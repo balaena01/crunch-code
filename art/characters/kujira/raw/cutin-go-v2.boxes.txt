@@ -1,0 +1,7 @@
+BOX face and hair: 348 46 771 610
+BOX scarf around the neck: 456 548 534 274
+BOX scarf end: 714 710 224 480
+BOX sleeve patches: 945 863 170 230
+BOX toggle button upper: 571 892 70 120
+BOX toggle button lower: 541 1046 72 118
+BOX chest badge: 681 823 85 94

@@ -1,0 +1,13 @@
+Saved [art/characters/kujira/raw/arena-win-v2.png](/C:/Users/Kujira/adhd_herness/art/characters/kujira/raw/arena-win-v2.png) — 1536 × 1024 px. 3 generations; selected #2.
+
+1. OK
+2. WRONG: Frame 1’s neck stripes bend instead of remaining straight vertical.
+3. OK
+4. OK
+5. OK
+6. WRONG: Toggles lack navy end tabs; pegs are off-center and cords are tan.
+7. OK
+8. OK
+9. OK
+
+Other failures: faint background alpha remains; the image exceeds 24 colors and has antialiased pixels.

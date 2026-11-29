@@ -1,0 +1,92 @@
+{
+  "id": "kujira",
+  "name": "夜汐くじら",
+  "romaji": "Yaseki Kujira",
+  "cutins": {
+    "go": "cutin-go.png",
+    "win": "cutin-win.png",
+    "peak": "cutin-peak.png",
+    "oops": "cutin-oops.png"
+  },
+  "arena": {
+    "file": "arena.png",
+    "cell": 88,
+    "cols": 6,
+    "feet": 84,
+    "figure": 64,
+    "facing": "right",
+    "rows": [
+      {
+        "name": "idle",
+        "frames": 4,
+        "fps": 6,
+        "loop": true,
+        "hold": false
+      },
+      {
+        "name": "run",
+        "frames": 6,
+        "fps": 12,
+        "loop": true,
+        "hold": false
+      },
+      {
+        "name": "attack",
+        "frames": 4,
+        "fps": 12,
+        "loop": false,
+        "hold": false
+      },
+      {
+        "name": "cast",
+        "frames": 4,
+        "fps": 10,
+        "loop": false,
+        "hold": false
+      },
+      {
+        "name": "wait",
+        "frames": 4,
+        "fps": 4,
+        "loop": true,
+        "hold": false
+      },
+      {
+        "name": "hit",
+        "frames": 2,
+        "fps": 10,
+        "loop": false,
+        "hold": false
+      },
+      {
+        "name": "down",
+        "frames": 4,
+        "fps": 8,
+        "loop": false,
+        "hold": true
+      },
+      {
+        "name": "win",
+        "frames": 4,
+        "fps": 8,
+        "loop": false,
+        "hold": true
+      }
+    ]
+  },
+  "portrait": {
+    "file": "portrait.png",
+    "cell": 48,
+    "faces": [
+      "normal",
+      "blink",
+      "watch",
+      "think",
+      "work",
+      "you",
+      "done",
+      "fail",
+      "peak"
+    ]
+  }
+}

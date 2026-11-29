@@ -1,0 +1,88 @@
+{
+  "id": "kujira",
+  "name": "夜汐くじら",
+  "romaji": "Yaseki Kujira",
+  "about": "Crunch Code's mascot: a downer but very talkative AI from the deep sea of a sunken Earth (https://yaseki-kujira.jp/).",
+  "refs": [
+    "ref/3view.png",
+    "ref/standing.png"
+  ],
+  "look": "a girl; short, fluffy, messy white hair with bright cyan tips and one cyan-tipped ahoge (antenna strand); dark brown skin; glowing cyan spiral eyes; a navy scarf with groups of three thin cyan stripes and navy fringed ends, worn high over the mouth; an oversized white duffle coat with toggle buttons (brown wooden pegs on navy tabs), a hood, wide rolled cuffs, a concentric-circle patch and a small cyan square patch on the sleeves; a white pleated skirt; navy thigh-high socks with cyan stripes at the top; glossy black combat boots. A small frame in a large coat.",
+  "details": [
+    "Girl: she is a girl with a soft, girlish face (large eyes, gentle round face, thin eyebrows). She must never look like a boy.",
+    "Scarf stripes: every stripe group on the navy scarf is exactly THREE thin parallel cyan lines side by side, never one, two or four. The stripes run ACROSS the width of the scarf, never along its length: on the part wrapped around the neck they stand as short straight VERTICAL lines (like ||| ), not diagonal and not horizontal; on the hanging end they lie as HORIZONTAL lines across it. Count the lines and check their direction in every visible part of the scarf.",
+    "Scarf fringe: the fringe at the scarf ends is navy, the same colour as the scarf. No cyan in the fringe.",
+    "Sleeve patch: a round concentric-circle (target) patch high on the outer sleeve, made only of dark navy and white rings with a dark navy centre. No cyan anywhere in this patch. The number of rings may vary a little.",
+    "Square patch: a separate small flat cyan square patch below the round patch on the same sleeve.",
+    "Toggle buttons: duffle-coat toggles = a brown wooden peg in the middle, two straight light grey cords running from it to dark navy rounded leather tabs at both ends. The cords are straight lines, not rings, ovals or loops around the peg. The peg is brown, not grey.",
+    "Hair: white; cyan only at the tips (the lower ends of the hair and the end of the ahoge). Length and volume as in the references: fluffy and full, the side locks fall to about the chin on both sides of the face; never cut short above the ears or made flat.",
+    "Eyes: glowing cyan spiral / concentric rings.",
+    "Socks (when visible): navy thigh-highs with a band of three thin cyan stripes at the top."
+  ],
+  "compare": [
+    {
+      "label": "face and hair",
+      "ref": "ref/3view.png",
+      "box": [
+        285,
+        110,
+        180,
+        170
+      ]
+    },
+    {
+      "label": "scarf around the neck",
+      "ref": "ref/3view.png",
+      "box": [
+        295,
+        225,
+        160,
+        135
+      ]
+    },
+    {
+      "label": "scarf end",
+      "ref": "ref/3view.png",
+      "box": [
+        1330,
+        700,
+        152,
+        90
+      ]
+    },
+    {
+      "label": "sleeve patches",
+      "ref": "ref/3view.png",
+      "box": [
+        1328,
+        558,
+        152,
+        64
+      ]
+    },
+    {
+      "label": "toggle button",
+      "ref": "ref/3view.png",
+      "box": [
+        1333,
+        633,
+        152,
+        60
+      ]
+    },
+    {
+      "label": "chest badge",
+      "ref": "ref/3view.png",
+      "box": [
+        1282,
+        812,
+        108,
+        108
+      ]
+    }
+  ],
+  "personality": "a downer AI from the deep sea: sleepy, half-lidded eyes and a calm, slightly gloomy mood, but very talkative and quietly kind. Even when excited, the joy shows mostly in the glowing eyes.",
+  "attack": "a whale tail made of cyan water bursts up from the ground in front of the character and slams down",
+  "skill": "1 dark wisps drift in toward the open hands, 2 they swirl into a cyan spiral between both hands, 3 the spiral is crushed into a tiny, very bright cyan core, 4 the character holds the core up.",
+  "notes": "The scarf covers the mouth in most expressions, so show emotion with the eyes, the eyebrows and the ahoge (it droops when sad and stands up when excited). Draw the eyes as glowing cyan rings (a simple spiral). The hair and the coat are both white: keep the navy scarf between them so they stay separate. The boots are black: give them grey highlights so they do not vanish on a black screen. Start from this palette: #FFFFFF, #E6F2FF, #00E5FF, #0D2B4D, #1E3A8A, #4A4A4A, plus brown skin tones. Use #0D2B4D for the outline."
+}

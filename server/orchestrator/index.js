@@ -1,0 +1,1172 @@
+// The orchestrator (PARTY / RAID). An orchestrated instruction is one session turn:
+//   1. start     detect isolation (worktrees, or serial with a reason), write run.json
+//   2. plan      the planner model (JSON), a workflow, or the player (authority Ⅲ); normalizePlan
+//   3. select    the policy suggests a model per slot
+//   4. form      Ⅰ AUTO fills the slots itself; Ⅱ DRAFT and Ⅲ MANUAL open the party gate
+//   5. execute   the DAG scheduler runs worker dispatches (worktree per writer, retries, timeouts)
+//   6. review    the reviewer judges each task → verdicts → ability stats
+//   7. merge     successful branches → private `int` worktree (+ conflict integrator) → dirty check
+//                → one merge_worktree BOSS → one --no-ff merge into the folder
+//   8. cleanup   worktrees removed; merged branches deleted; failed branches with commits kept
+//   9. report    the reviewer's report as text, orch.end, turn.end
+// STOP aborts everything: the gate cancels, waiting BOSSes are denied, worktrees get a WIP commit
+// and are removed, branches are kept. After a restart, recover() cleans up and marks the run
+// interrupted.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { OrchStore } from './store.js';
+import { Stats } from './stats.js';
+import { newRunId, saveRun, loadRun, saveWorker, loadWorker, listRunIds, snapshot, FINAL, DISPATCH_ID } from './runlog.js';
+import { PLAN_SCHEMA, SPECIFY_SCHEMA, PLANNER_SYSTEM, plannerPrompt, specifyPrompt, normalizePlan, fallbackPlan, expandWorkflow, hasCycle, addLevels, addFileDeps } from './planner.js';
+import { askJson } from './structured.js';
+import { assign, nextCandidate, providerOf, benchMatcher } from './policy.js';
+import { runDag } from './scheduler.js';
+import { newDispatch, workerPrompt, runDispatch, endDispatchStreams, summaryOf } from './worker.js';
+import { detect, dirtyFiles, Worktrees, cleanupRecorded, WORKTREES_DIR } from './worktree.js';
+import { requestApproval } from '../approvals.js';
+import { contentText } from '../tokens.js';
+import { msg } from '../i18n.js';
+import { httpError, sseHead, writeSSE } from '../sessions.js';
+import { replyRules } from '../prompt.js';
+import { INTEGRATE } from './catalog.js';
+
+const short = (s, n) => {
+  const a = Array.from(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
+  return a.length > n ? `${a.slice(0, n - 1).join('')}…` : a.join('');
+};
+const clone = (v) => JSON.parse(JSON.stringify(v));
+const TERMINAL = new Set(['completed', 'failed', 'blocked', 'cancelled']);
+class Abort extends Error {}
+
+export const REVIEW_SCHEMA = {
+  type: 'object',
+  required: ['verdicts'],
+  properties: {
+    report: { type: 'string' },
+    verdicts: { type: 'array', items: { type: 'object', required: ['taskId', 'success'], properties: { taskId: { type: 'string' }, success: { type: 'boolean' }, score: { type: 'number' }, reason: { type: 'string' }, merge: { type: 'boolean' } } } },
+  },
+};
+const REVIEW_SYSTEM = 'You are the reviewer of a Crunch Code RAID. Judge each task against its spec, then write the report for the user. Answer with one JSON object only.';
+
+function keepAlive(res) {
+  const hb = setInterval(() => {
+    if (!res.writableEnded && !res.destroyed) res.write(': hb\n\n');
+  }, 15000);
+  res.on('close', () => clearInterval(hb));
+}
+
+export class Orchestrator {
+  // runner = runTurn (server/index.js); harnesses = the HarnessRegistry (structured calls)
+  constructor({ settings, harnesses, runner }) {
+    this.settings = settings;
+    this.harnesses = harnesses;
+    this.runner = runner;
+    this.store = new OrchStore({ resolveModel: (ref) => settings.resolve(ref) });
+    this.stats = new Stats();
+    this.raids = new Map(); // sessionId → Raid
+  }
+
+  // ── roster (models + profiles with their ability stats) ────────────────
+  // benched: on the policy's bench (never picked by itself); a profile by its resolved model
+  rosterModels(lang = 'ja', bench = this.store.policy.bench) {
+    const benched = benchMatcher(bench);
+    return this.settings.models().map((m) => ({
+      modelRef: m.ref,
+      label: m.label,
+      providerLabel: m.providerLabel,
+      harness: !!m.harness,
+      ready: !!m.ready,
+      reason: m.reason ? msg(lang, `reason.${m.reason}`) : '',
+      efforts: m.efforts || null,
+      vision: !!m.vision,
+      benched: benched(m.ref),
+      stats: this.stats.summary('models', m.ref),
+    }));
+  }
+
+  rosterProfiles(sessionModelRef = null, bench = this.store.policy.bench) {
+    const benched = benchMatcher(bench);
+    const { profiles } = this.store.profiles;
+    return profiles.map((p) => {
+      const resolvedModelRef = p.modelRef || sessionModelRef;
+      return { ...p, sessionModel: !p.modelRef, resolvedModelRef, benched: benched(resolvedModelRef), stats: this.stats.summary('profiles', p.id) };
+    });
+  }
+
+  roster({ sessionModelRef = null, lang = 'ja' } = {}) {
+    const { bench } = this.store.policy;
+    return { models: this.rosterModels(lang, bench), profiles: this.rosterProfiles(sessionModelRef, bench), types: this.store.catalog, defaultWorker: this.store.profiles.defaultWorker, sessionModelRef, bench };
+  }
+
+  // ── one RAID = one turn ────────────────────────────────────────────────
+  async run(opts) {
+    const raid = new Raid(this, opts);
+    this.raids.set(opts.s.id, raid);
+    try {
+      await raid.play();
+    } finally {
+      this.raids.delete(opts.s.id);
+    }
+  }
+
+  // GET /api/sessions/:id/orch
+  snapshot(sessionId) {
+    const raid = this.raids.get(sessionId);
+    return raid ? snapshot(raid.rec) : null;
+  }
+
+  cancelTask(sessionId, taskId) {
+    const raid = this.raids.get(sessionId);
+    if (!raid) throw httpError(404, 'err.orch.noRun');
+    return raid.cancelTask(taskId);
+  }
+
+  // GET /api/sessions/:id/orch/dispatches/:did/stream — like /stream: replay, stream.live, live, stream.end
+  streamDispatch(sessionId, did, from, res) {
+    const raid = this.raids.get(sessionId);
+    const d = raid && raid.dispatches.get(did);
+    sseHead(res);
+    if (!d) {
+      const runId = raid ? raid.id : null;
+      const stored = runId && loadWorker(runId, did);
+      if (!stored) {
+        writeSSE(res, { type: 'stream.idle' });
+        res.end();
+        return;
+      }
+      for (const ev of (stored.events || []).slice(Math.max(0, from | 0))) writeSSE(res, ev);
+      writeSSE(res, { type: 'stream.end', outcome: stored.outcome, dispatchId: did });
+      res.end();
+      return;
+    }
+    for (let i = Math.max(0, from | 0); i < d.events.length; i++) writeSSE(res, d.events[i]);
+    if (d.closed) {
+      writeSSE(res, { type: 'stream.end', outcome: d.outcome, dispatchId: d.id });
+      res.end();
+      return;
+    }
+    writeSSE(res, { type: 'stream.live', dispatchId: d.id, taskId: d.taskId, label: d.label, runId: raid.id });
+    d.listeners.add(res);
+    keepAlive(res);
+    res.on('close', () => d.listeners.delete(res));
+  }
+
+  runRecord(runId) {
+    for (const raid of this.raids.values()) if (raid.id === runId) return raid.rec;
+    return loadRun(runId);
+  }
+
+  dispatchEvents(runId, did) {
+    if (!DISPATCH_ID.test(String(did))) return null;
+    for (const raid of this.raids.values()) {
+      if (raid.id !== runId) continue;
+      const d = raid.dispatches.get(did);
+      if (d) return { events: d.events, outcome: d.outcome, label: d.label, taskId: d.taskId };
+    }
+    const w = loadWorker(runId, did);
+    return w ? { events: w.events || [], outcome: w.outcome, label: w.label, taskId: w.taskId } : null;
+  }
+
+  // on server start: runs that were cut off are marked interrupted and their worktrees removed
+  async recover() {
+    const known = new Set();
+    for (const id of listRunIds()) {
+      known.add(id);
+      const rec = loadRun(id);
+      if (!rec) continue;
+      const leftovers = (rec.git && rec.git.worktrees && rec.git.worktrees.length) || listDir(path.join(WORKTREES_DIR, id)).length > 0;
+      if (FINAL.has(rec.status) && !leftovers) continue;
+      const kept = await cleanupRecorded({ repo: rec.repo, record: rec.git || {}, runId: id });
+      if (!FINAL.has(rec.status)) {
+        rec.status = 'interrupted';
+        rec.endedAt = Date.now();
+      }
+      rec.branchesKept = [...new Set([...(rec.branchesKept || []), ...kept])];
+      saveRun(rec);
+    }
+    // folders under worktrees/ without a run record cannot be pruned through git; just remove them
+    for (const d of listDir(WORKTREES_DIR)) if (!known.has(d)) await cleanupRecorded({ repo: null, record: {}, runId: d });
+  }
+}
+
+function listDir(dir) {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+// ── a RAID ─────────────────────────────────────────────────────────────
+class Raid {
+  constructor(orch, { s, run, content, display, model, effort, replyLang, uiLang, emit, signal, openGate, mode }) {
+    this.o = orch;
+    this.s = s;
+    this.turn = run;
+    this.emitS = emit;
+    this.signal = signal;
+    this.openGateFn = openGate;
+    this.mode = mode;
+    this.sessionId = s.id;
+    this.replyLang = replyLang;
+    this.lang = uiLang === 'en' ? 'en' : 'ja';
+    // the report is part of the AI's answer: it follows the reply language (ja / en), not the UI
+    this.rlang = replyLang && replyLang.mode === 'fixed' ? (replyLang.lang.id === 'ja' ? 'ja' : 'en') : this.lang;
+    this.model = model;
+    this.effort = effort;
+    this.runner = orch.runner;
+    this.config = orch.store.config;
+    this.profiles = orch.store.profiles;
+    this.policy = orch.store.policy;
+    this.objective = contentText(content).trim() || String((display && display.text) || '').trim();
+    this.title = short((display && display.text) || this.objective, 160);
+    this.id = newRunId();
+    const orchSet = s.orch || {};
+    this.authority = [1, 2, 3].includes(orchSet.authority) ? orchSet.authority : this.config.authority;
+    this.dispatches = new Map();
+    this.dseq = 0;
+    this.pseq = 0;
+    this.gseq = 0;
+    this.tasks = [];
+    this.tokens = { in: 0, out: 0 };
+    this.wt = null;
+    this.iso = null;
+    this.levelsStarted = new Set();
+    this.rec = {
+      v: 1,
+      id: this.id,
+      sessionId: s.id,
+      turnId: run.turnId,
+      objective: this.title,
+      authority: this.authority,
+      status: 'planning',
+      startedAt: Date.now(),
+      endedAt: null,
+      workspace: s.workspace,
+      repo: null,
+      isolation: null,
+      isolationReason: null,
+      branch: '',
+      baseCommit: null,
+      dirty: 0,
+      plan: { source: null, summary: '', workflowId: null },
+      tasks: this.tasks,
+      dispatches: [],
+      merge: { status: 'none', tasks: [] },
+      git: { worktrees: [], branches: [], junctions: [] },
+      branchesKept: [],
+      tokens: this.tokens,
+      report: '',
+      statsDelta: [],
+    };
+  }
+
+  emit(ev) {
+    this.emitS(ev);
+  }
+
+  save() {
+    saveRun(this.rec);
+  }
+
+  phaseOf(task) {
+    return task.phase || `L${task.level}`;
+  }
+
+  checkAbort() {
+    if (this.signal.aborted) throw new Abort('aborted');
+  }
+
+  typeDef(id) {
+    return this.o.store.typeDef(id) || { id, icon: '◆', writes: false, rank: 2, role: '' };
+  }
+
+  policyCtx() {
+    return {
+      profiles: this.profiles,
+      policy: this.policy,
+      sessionModelRef: this.s.modelRef,
+      models: this.o.settings.models(),
+      stats: this.o.stats,
+      providerLimits: this.config.providerLimits,
+      typeDef: (id) => this.o.store.typeDef(id),
+      resolve: (ref) => this.o.settings.resolve(ref),
+    };
+  }
+
+  defaultProfile() {
+    return this.profiles.profiles.find((p) => p.id === this.profiles.defaultWorker) || this.profiles.profiles[0];
+  }
+
+  // a harness model says which harness it runs on ("Default (recommended)" alone is ambiguous)
+  modelLabel(ref) {
+    const m = this.o.settings.resolve(ref);
+    if (!m) return String(ref || '?');
+    return m.provider === 'harness' ? `${m.providerLabel} · ${m.label}` : m.label;
+  }
+
+  memberLabel(t) {
+    return `${this.typeDef(t.type).icon} ${t.id} · ${t.slot && t.slot.modelRef ? this.modelLabel(t.slot.modelRef) : t.slot && t.slot.benched ? '🪑' : '?'}`;
+  }
+
+  // ── the whole run ───────────────────────────────────────────────────
+  async play() {
+    this.emit({ type: 'turn.start' });
+    try {
+      await this.start();
+      const form = await this.formParty();
+      if (!form) return await this.endCancelled();
+      await this.execute(form);
+      this.checkAbort();
+      await this.review();
+      this.checkAbort();
+      this.recordStats();
+      await this.merge();
+      await this.cleanup();
+      this.endReport();
+    } catch (err) {
+      if (this.signal.aborted || err instanceof Abort) {
+        await this.stopCleanup();
+        return;
+      }
+      await this.failRun(err);
+    }
+  }
+
+  // ── 1. start ────────────────────────────────────────────────────────
+  async start() {
+    const iso = await detect(this.s.workspace);
+    this.iso = iso;
+    Object.assign(this.rec, { repo: iso.repo, isolation: iso.isolation, isolationReason: iso.isolationReason, branch: iso.branch || '', baseCommit: iso.baseCommit, dirty: (iso.dirty || []).length, sub: iso.sub || '' });
+    if (iso.isolation === 'worktree') this.wt = new Worktrees({ repo: iso.repo, runId: this.id, record: this.rec.git, linkIgnoredDirs: this.config.linkIgnoredDirs, hooks: this.config.workerCommitHooks });
+    this.save();
+    this.emit({ type: 'orch.start', run: { id: this.id, objective: this.title, authority: this.authority, isolation: iso.isolation, isolationReason: iso.isolationReason, branch: iso.branch || '', dirty: (iso.dirty || []).length } });
+  }
+
+  warnings(plan) {
+    const w = [];
+    const n = this.rec.dirty;
+    if (this.iso.isolation === 'worktree' && n) w.push(msg(this.lang, 'orch.warn.dirty', { n }));
+    if (this.iso.isolation === 'serial') w.push(msg(this.lang, `orch.warn.serial.${this.iso.isolationReason || 'noGit'}`));
+    if (this.mode() === 'read') w.push(msg(this.lang, 'orch.warn.readOnly'));
+    if (plan && plan.source === 'fallback') w.push(msg(this.lang, 'orch.warn.fallback'));
+    return w;
+  }
+
+  // ── 2. plan ─────────────────────────────────────────────────────────
+  normalize(raw) {
+    return normalizePlan(raw, { catalog: this.o.store.catalog, maxTasks: this.config.maxTasks, readOnly: this.mode() === 'read' });
+  }
+
+  async plan({ hint = null, workflowId = null } = {}) {
+    const wf = workflowId ? this.o.store.workflow(workflowId, this.s.workspace) : null;
+    if (wf) {
+      const tasks = this.normalize(expandWorkflow(wf, this.objective));
+      await this.specify(tasks);
+      return { tasks, source: 'workflow', summary: wf.title, workflowId: wf.id };
+    }
+    const readOnly = this.mode() === 'read';
+    const workflows = this.o.store.workflows(this.s.workspace);
+    const prompt = plannerPrompt({ objective: this.objective, catalog: this.o.store.catalog, maxTasks: this.config.maxTasks, isolation: this.iso.isolation, workflows, workspace: this.s.workspace, readOnly, hint });
+    const r = await this.ask('plan', { system: PLANNER_SYSTEM, prompt, schema: PLAN_SCHEMA, mockInput: { objective: this.objective, readOnly, maxTasks: this.config.maxTasks, hint } });
+    this.checkAbort();
+    if (r.value && r.value.workflowId && !hint) {
+      const picked = this.o.store.workflow(r.value.workflowId, this.s.workspace);
+      if (picked) return this.plan({ workflowId: picked.id });
+    }
+    if (r.value) return { tasks: this.normalize(r.value.tasks), source: r.source, summary: short(r.value.summary || '', 200), workflowId: null };
+    return { tasks: this.normalize(fallbackPlan(this.objective, { readOnly })), source: 'fallback', summary: '', workflowId: null };
+  }
+
+  // empty specs (workflow tasks, the player's own tasks) are written by the planner
+  async specify(tasks) {
+    const missing = tasks.filter((t) => !String(t.spec || '').trim());
+    if (!missing.length) return;
+    const r = await this.ask('specify', { system: PLANNER_SYSTEM, prompt: specifyPrompt({ objective: this.objective, tasks }), schema: SPECIFY_SCHEMA, mockInput: { objective: this.objective, tasks: missing } });
+    this.checkAbort();
+    const got = new Map(((r.value && r.value.tasks) || []).map((x) => [String(x.id), x]));
+    for (const t of missing) {
+      const x = got.get(t.id);
+      t.spec = x && x.spec ? String(x.spec).slice(0, 6000) : `${t.title}: ${short(this.objective, 1500)}`;
+      if (x && Array.isArray(x.files) && !t.files.length) t.files = x.files.map(String).slice(0, 30);
+      if (x && x.acceptance && !t.acceptance) t.acceptance = String(x.acceptance).slice(0, 1000);
+    }
+    addFileDeps(tasks);
+  }
+
+  setPlan(plan) {
+    this.rec.plan = { source: plan.source, summary: plan.summary || '', workflowId: plan.workflowId || null };
+    this.save();
+    this.emit({ type: 'orch.plan', tasks: clone(plan.tasks), source: plan.source, summary: plan.summary || '' });
+  }
+
+  // a planner / reviewer call: a small transcript of its own (p1, v1 …), approvals answered READ
+  async ask(purpose, { system, prompt, schema, mockInput }) {
+    const profId = purpose === 'review' ? this.config.reviewerProfile : this.config.plannerProfile;
+    const prof = profId ? this.o.store.profile(profId) : null;
+    let model = this.o.settings.resolve((prof && prof.modelRef) || this.s.modelRef);
+    if (!model || !model.ready) model = this.model;
+    const effort = prof ? prof.effort : this.effort;
+    const id = `${purpose === 'review' ? 'v' : 'p'}${++this.pseq}`;
+    const label = `${purpose === 'review' ? '👁 REVIEWER' : '📋 PLANNER'} · ${this.modelLabel(model.ref)}`;
+    const aux = { id, taskId: purpose, attempt: 1, modelRef: model.ref, label, events: [], listeners: new Set(), outcome: null, startedAt: Date.now(), endedAt: null, closed: false };
+    const worker = { taskId: purpose, dispatchId: id, type: purpose, attempt: 1, modelRef: model.ref, label };
+    this.dispatches.set(id, aux);
+    const record = (ev) => {
+      const e = { t: Date.now(), ...ev };
+      if (e.type === 'turn.end') delete e.messages;
+      e.seq = aux.events.length;
+      aux.events.push(e);
+      for (const res of aux.listeners) writeSSE(res, e);
+      if (e.type === 'usage') this.addTokens(e);
+    };
+    const approve = (o) =>
+      requestApproval({
+        ...o,
+        id: `${id}.${o.id}`,
+        scope: this.sessionId,
+        mode: 'read', // a planner / reviewer never writes: every ask is an AUTO DODGE
+        autoReason: 'role:read',
+        signal: o.signal || this.signal,
+        details: { ...(o.details || {}), worker, note: [label, o.details && o.details.note].filter(Boolean).join(' · ') },
+        emit: (ev) => {
+          const e = { ...ev, worker };
+          record(e);
+          this.emit(e);
+        },
+      });
+    try {
+      const r = await askJson({ deps: { harnesses: this.o.harnesses }, model, effort, purpose, system: [system, '', ...replyRules(this.replyLang)].join('\n'), prompt, schema, signal: this.signal, workspace: this.s.workspace, emit: record, approve, mockInput, replyLang: this.replyLang });
+      aux.outcome = r.value ? 'completed' : 'failed';
+      return r;
+    } catch (err) {
+      aux.outcome = this.signal.aborted ? 'aborted' : 'failed';
+      if (this.signal.aborted) throw new Abort('aborted');
+      record({ type: 'error', message: short((err && err.message) || err, 300) });
+      return { value: null, source: 'fallback', errors: [String((err && err.message) || err)] };
+    } finally {
+      aux.endedAt = Date.now();
+      aux.closed = true;
+      saveWorker(this.id, aux);
+      endDispatchStreams(aux);
+    }
+  }
+
+  addTokens(u) {
+    this.tokens.in += Number(u.prompt) || 0;
+    this.tokens.out += Number(u.completion) || 0;
+  }
+
+  // ── 3/4. select + form ──────────────────────────────────────────────
+  async formParty() {
+    let plan = this.authority === 3 ? { tasks: [], source: 'user', summary: '', workflowId: null } : await this.plan({ workflowId: (this.s.orch || {}).workflowId || null });
+    this.setPlan(plan);
+    if (this.authority === 1) {
+      const { slots } = assign(plan.tasks, this.policyCtx(), { lang: this.lang, fill: true, bumpRR: (type) => this.o.store.bumpRoundRobin(type) });
+      this.fillMissingSlots(plan.tasks, slots);
+      this.rec.status = 'running';
+      // a task left without a model (everyone benched) shows as an empty slot in the formation
+      this.emit({ type: 'orch.party', auto: true, tasks: clone(plan.tasks), slots: clone(slots.filter((s) => s.modelRef)) });
+      return { tasks: plan.tasks, slots };
+    }
+    this.rec.status = 'forming';
+    this.save();
+    for (;;) {
+      const { slots, suggestions } = assign(plan.tasks, this.policyCtx(), { lang: this.lang, fill: false });
+      const answer = await this.gate(plan, slots, suggestions);
+      this.checkAbort();
+      if (answer.action === 'cancel') return null;
+      if (answer.action === 'replan') {
+        plan = await this.plan({ hint: answer.hint, workflowId: answer.workflowId });
+        this.setPlan(plan);
+        continue;
+      }
+      if (answer.needsSpecify) await this.specify(answer.tasks);
+      this.fillMissingSlots(answer.tasks, answer.slots);
+      this.rec.status = 'running';
+      return { tasks: answer.tasks, slots: answer.slots };
+    }
+  }
+
+  // a task nobody could take (no eligible model) goes to the default worker: on its own model when
+  // that one is ready, else on the session model. A benched model is never picked this way: when
+  // both are benched the slot gets no model, and runTask fails the task with orch.reason.benched
+  fillMissingSlots(tasks, slots) {
+    const def = this.defaultProfile();
+    const benched = benchMatcher(this.policy.bench);
+    const own = def.modelRef && this.o.settings.resolve(def.modelRef);
+    const ref = [own && own.ready ? def.modelRef : null, this.s.modelRef].find((r) => r && !benched(r)) || null;
+    for (const t of tasks) {
+      if (slots.some((s) => s.taskId === t.id)) continue;
+      if (ref) slots.push({ taskId: t.id, profileId: def.id, modelRef: ref, effort: def.effort || null, assignedBy: 'policy', reason: msg(this.lang, 'orch.reason.fallback') });
+      else slots.push({ taskId: t.id, profileId: def.id, modelRef: null, effort: null, assignedBy: 'policy', reason: msg(this.lang, 'orch.reason.benched'), benched: true });
+    }
+  }
+
+  gatePublic(plan, slots, suggestions) {
+    const manualStart = this.authority === 3 && plan.source === 'user';
+    return {
+      runId: this.id,
+      authority: this.authority,
+      objective: this.title,
+      tasks: manualStart ? [] : clone(plan.tasks),
+      slots: manualStart ? [] : clone(slots),
+      suggestions: manualStart ? {} : suggestions,
+      roster: { models: this.o.rosterModels(this.lang, this.policy.bench), profiles: this.o.rosterProfiles(this.s.modelRef, this.policy.bench), defaultWorker: this.profiles.defaultWorker },
+      catalog: this.o.store.catalog,
+      workflows: this.o.store.workflows(this.s.workspace).map((w) => ({ id: w.id, title: w.title, description: w.description, source: w.source, phases: w.phases })),
+      warnings: this.warnings(plan),
+      isolation: this.iso.isolation,
+      isolationReason: this.iso.isolationReason,
+      plannerSource: plan.source,
+      summary: plan.summary || '',
+    };
+  }
+
+  gate(plan, slots, suggestions) {
+    const id = `g${++this.gseq}`;
+    const pub = { gateId: id, ...this.gatePublic(plan, slots, suggestions) };
+    return this.openGateFn({ id, kind: 'party', public: pub, validate: (body) => this.validateGate(body, plan) });
+  }
+
+  // the party gate's answer → { action, tasks?, slots?, hint?, workflowId? }; throws 400 (gate stays open)
+  validateGate(body = {}, plan) {
+    const action = body.action;
+    if (!['start', 'cancel', 'replan'].includes(action)) throw httpError(400, 'err.orch.action');
+    if (action === 'cancel') return { action };
+    const wfId = body.workflowId ? String(body.workflowId) : null;
+    if (wfId && !this.o.store.workflow(wfId, this.s.workspace)) throw httpError(400, 'err.orch.workflowUnknown', { id: wfId });
+    if (action === 'replan') return { action, hint: short(body.hint || '', 600) || null, workflowId: wfId };
+    let tasks;
+    let pinnedByWorkflow = false;
+    if (Array.isArray(body.tasks)) tasks = this.userTasks(body.tasks, plan.tasks);
+    else if (wfId && wfId !== plan.workflowId) {
+      tasks = this.normalize(expandWorkflow(this.o.store.workflow(wfId, this.s.workspace), this.objective));
+      pinnedByWorkflow = true;
+    } else tasks = clone(plan.tasks);
+    if (!tasks.length) throw httpError(400, 'err.orch.noTasks');
+    if (tasks.length > this.config.maxTasks) throw httpError(400, 'err.orch.tooManyTasks', { max: this.config.maxTasks });
+    const idMap = tasks._idMap || new Map(tasks.map((t) => [t.id, [t.id]]));
+    const slots = [];
+    for (const raw of Array.isArray(body.slots) ? body.slots : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      for (const tid of idMap.get(String(raw.taskId)) || []) {
+        if (slots.some((s) => s.taskId === tid)) continue;
+        slots.push(this.checkSlot(raw, tasks.find((t) => t.id === tid)));
+      }
+    }
+    if (pinnedByWorkflow) {
+      // the player picked a workflow and started at once: the policy fills what is left
+      const { slots: auto } = assign(tasks, this.policyCtx(), { lang: this.lang, fill: true, existing: slots });
+      slots.splice(0, slots.length, ...auto);
+    }
+    const missing = tasks.find((t) => !slots.some((s) => s.taskId === t.id));
+    if (missing) throw httpError(400, 'err.orch.slotMissing', { task: `${missing.id} ${missing.title}` });
+    delete tasks._idMap;
+    return { action, tasks, slots, workflowId: wfId, needsSpecify: tasks.some((t) => !String(t.spec || '').trim()) };
+  }
+
+  // the player's own pick: a benched model is fine here (the bench only stops automatic picks)
+  checkSlot(raw, task) {
+    const profile = raw.profileId ? this.o.store.profile(String(raw.profileId)) : this.defaultProfile();
+    if (!profile) throw httpError(400, 'err.orch.profileUnknown', { id: String(raw.profileId), field: task.id });
+    const ref = raw.modelRef ? String(raw.modelRef) : profile.modelRef || this.s.modelRef;
+    const m = this.o.settings.resolve(ref);
+    if (!m) throw httpError(400, 'err.modelUnknown', { ref });
+    if (!m.ready) throw httpError(400, 'err.orch.modelNotReady', { model: m.label });
+    if (task.writes && profile.tools === false) throw httpError(400, 'err.orch.noTools', { task: task.id });
+    const effort = raw.effort && m.efforts && m.efforts.includes(raw.effort) ? raw.effort : null;
+    return { taskId: task.id, profileId: profile.id, modelRef: ref, effort, assignedBy: 'user', reason: '' };
+  }
+
+  // the player's board (authority Ⅱ edits, authority Ⅲ) → tasks t1…; client ids like n1 are fine
+  // an edited planned task (same id) keeps its expected files and acceptance unless they are sent
+  userTasks(list, planned = []) {
+    const catalog = this.o.store.catalog;
+    const known = new Map(catalog.map((t) => [t.id, t]));
+    const readOnly = this.mode() === 'read';
+    const idMap = new Map();
+    const out = [];
+    const total = list.reduce((a, t) => a + Math.min(4, Math.max(1, Number((t && t.count) || 1) | 0)), 0);
+    if (total > this.config.maxTasks) throw httpError(400, 'err.orch.tooManyTasks', { max: this.config.maxTasks });
+    for (const raw of list) {
+      if (!raw || typeof raw !== 'object') continue;
+      const def = known.get(raw.type);
+      if (!def) throw httpError(400, 'err.orch.typeUnknown', { type: String(raw.type) });
+      const count = Math.min(4, Math.max(1, Number(raw.count || 1) | 0));
+      const was = (raw.id != null && planned.find((t) => t.id === String(raw.id) && t.type === def.id)) || {};
+      const ids = [];
+      for (let c = 0; c < count; c++) {
+        const id = `t${out.length + 1}`;
+        ids.push(id);
+        out.push({
+          id,
+          type: def.id,
+          title: short(raw.title || `${def.label || def.id}${count > 1 ? ` ${c + 1}` : ''}`, 80),
+          spec: String(raw.spec || '').slice(0, 6000),
+          acceptance: String(raw.acceptance != null ? raw.acceptance : was.acceptance || '').slice(0, 1000),
+          files: (Array.isArray(raw.files) ? raw.files : was.files || []).map((f) => String(f).replace(/\\/g, '/')).slice(0, 30),
+          dependsOn: (Array.isArray(raw.dependsOn) ? raw.dependsOn : []).map(String),
+          writes: !!def.writes && !readOnly,
+          level: 0,
+          status: 'pending',
+        });
+      }
+      if (raw.id != null) idMap.set(String(raw.id), ids);
+    }
+    for (const t of out) {
+      const deps = [];
+      for (const d of t.dependsOn) {
+        const to = idMap.get(d) || (out.some((x) => x.id === d) && !idMap.has(d) ? [d] : null);
+        if (!to) throw httpError(400, 'err.orch.depUnknown', { task: t.id, dep: d });
+        deps.push(...to.filter((x) => x !== t.id));
+      }
+      t.dependsOn = [...new Set(deps)];
+    }
+    if (hasCycle(out)) throw httpError(400, 'err.orch.cycle');
+    addLevels(out);
+    addFileDeps(out);
+    out._idMap = idMap.size ? idMap : new Map(out.map((t) => [t.id, [t.id]]));
+    return out;
+  }
+
+  // ── 5. execute ──────────────────────────────────────────────────────
+  async execute({ tasks, slots }) {
+    for (const t of tasks) {
+      t.slot = slots.find((s) => s.taskId === t.id);
+      t.status = 'pending';
+      t.attempts = [];
+      t.verdict = null;
+      t.branchFinal = null;
+      t.commits = 0;
+      t.summary = '';
+      t.result = null;
+    }
+    this.tasks.splice(0, this.tasks.length, ...tasks);
+    this.save();
+    this.emit({ type: 'workflow.start', workflow: this.raidWorkflow() });
+    const limits = this.config.providerLimits || {};
+    await runDag({
+      tasks: this.tasks,
+      maxParallel: this.config.maxParallel,
+      serial: this.iso.isolation === 'serial',
+      signal: this.signal,
+      providerOf: (t) => providerOf(t.slot.modelRef),
+      limitOf: (p) => limits[p] || limits['*'] || 3,
+      runTask: (t) => this.runTask(t),
+      onStatus: (t, note) => this.onTaskStatus(t, note),
+    });
+  }
+
+  raidWorkflow() {
+    const levels = [...new Set(this.tasks.map((t) => t.level))].sort((a, b) => a - b);
+    const phases = levels.map((l, i) => ({ id: `L${l}`, title: `PHASE ${i + 1}`, members: this.tasks.filter((t) => t.level === l).map((t) => ({ id: t.id, label: this.memberLabel(t) })) }));
+    phases.push({ id: 'REVIEW', title: 'REVIEW', members: [{ id: '@review', label: '👁 REVIEW' }] });
+    phases.push({ id: 'MERGE', title: 'MERGE', members: [{ id: '@merge', label: '⛙ MERGE TITAN' }] });
+    return { id: this.id, title: 'RAID', phases };
+  }
+
+  onTaskStatus(t, note) {
+    if (t.status === 'ready' || t.status === 'dispatched') return; // dispatched is told by dispatch() with its id
+    this.emit({ type: 'orch.task', taskId: t.id, status: t.status, ...(note ? { note } : {}) });
+    if (TERMINAL.has(t.status)) {
+      const d = this.dispatches.get(t.attempts && t.attempts[t.attempts.length - 1]);
+      this.emit({ type: 'workflow.update', id: this.id, phaseId: this.phaseOf(t), memberId: t.id, status: t.status === 'completed' ? 'done' : 'failed', note: t.status === 'completed' ? '' : t.status, ...(d ? { tokens: Math.round(d.usage.completion || d.tokEst) } : {}) });
+      const level = this.tasks.filter((x) => x.level === t.level);
+      if (level.every((x) => TERMINAL.has(x.status))) this.emit({ type: 'workflow.update', id: this.id, phaseId: this.phaseOf(t), status: level.some((x) => x.status === 'completed') ? 'done' : 'failed' });
+    }
+    this.save();
+  }
+
+  cancelTask(taskId) {
+    const t = this.tasks.find((x) => x.id === taskId);
+    if (!t) throw httpError(404, 'err.orch.taskUnknown', { id: taskId });
+    if (TERMINAL.has(t.status)) return false;
+    t.cancelRequested = true;
+    if (t.status === 'pending' || t.status === 'ready') {
+      t.status = 'cancelled';
+      this.onTaskStatus(t, 'user');
+      return true;
+    }
+    const d = this.dispatches.get(t.attempts[t.attempts.length - 1]);
+    if (d && !d.endedAt) {
+      d.cancelled = true;
+      d.ac.abort();
+    }
+    return true;
+  }
+
+  // attempts for one task: retried on the policy's next candidate up to maxAttempts
+  async runTask(t) {
+    const tried = [];
+    let slot = t.slot;
+    if (!slot || !slot.modelRef) {
+      // nobody may take it (fillMissingSlots: every candidate is benched): fail without a dispatch
+      t.failNote = (slot && slot.reason) || msg(this.lang, 'orch.reason.benched');
+      t.status = 'failed';
+      this.onTaskStatus(t, t.failNote);
+      return 'failed';
+    }
+    for (let attempt = 1; attempt <= this.config.maxAttempts; attempt++) {
+      if (this.signal.aborted || t.cancelRequested) return 'cancelled';
+      const d = await this.dispatch(t, slot, attempt);
+      if (d.outcome === 'completed') {
+        t.branchFinal = d.branch;
+        t.commits = d.commits || 0;
+        t.summary = summaryOf(d.answer, 1500);
+        t.result = d.result;
+        t.finalSlot = slot;
+        return 'completed';
+      }
+      if (d.outcome === 'aborted' || d.outcome === 'cancelled' || t.cancelRequested) return 'cancelled';
+      tried.push({ profileId: slot.profileId, modelRef: slot.modelRef });
+      if (attempt < this.config.maxAttempts) {
+        const next = nextCandidate(t, this.policyCtx(), tried);
+        slot = next ? { ...next, taskId: t.id } : slot;
+      }
+      t.result = d.result;
+      t.summary = summaryOf(d.answer, 1500) || d.error || '';
+    }
+    return 'failed';
+  }
+
+  // the nearest writing tasks behind t (through read-only ones): their branches are t's base
+  writingAncestors(t, seen = new Set()) {
+    const out = [];
+    for (const id of t.dependsOn) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const dep = this.tasks.find((x) => x.id === id);
+      if (!dep) continue;
+      if (dep.writes && dep.branchFinal && dep.commits > 0) out.push(dep);
+      else out.push(...this.writingAncestors(dep, seen));
+    }
+    return out;
+  }
+
+  async prepareWorkspace(t, attempt, name) {
+    const sub = this.iso.sub || '';
+    if (!this.wt) return { cwd: this.s.workspace, branch: null, base: null, root: null };
+    const deps = this.writingAncestors(t);
+    if (t.writes) {
+      const w = await this.wt.addBranch({ name, base: deps.length ? deps[0].branchFinal : this.iso.baseCommit, merges: deps.slice(1).map((d) => d.branchFinal), who: name });
+      return { cwd: path.join(w.path, sub), branch: w.branch, base: w.base, root: w.path, notes: w.notes };
+    }
+    if (deps.length) {
+      const w = await this.wt.addView({ name, base: deps[0].branchFinal, merges: deps.slice(1).map((d) => d.branchFinal) });
+      return { cwd: path.join(w.path, sub), branch: null, base: w.base, root: w.path, notes: w.notes };
+    }
+    return { cwd: this.s.workspace, branch: null, base: null, root: null }; // read-only, nothing to see yet
+  }
+
+  earlierFor(t) {
+    let budget = 8000;
+    const out = [];
+    for (const id of t.dependsOn) {
+      const dep = this.tasks.find((x) => x.id === id);
+      if (!dep || dep.status !== 'completed') continue;
+      const summary = short(dep.summary, Math.max(200, Math.min(1500, budget)));
+      budget -= summary.length;
+      out.push({ id: dep.id, type: dep.type, status: (dep.result && dep.result.status) || 'done', summary });
+    }
+    return out;
+  }
+
+  siblingsOf(t) {
+    return this.tasks.filter((x) => x !== t && x.writes && x.level === t.level && x.files && x.files.length).map((x) => ({ id: x.id, files: x.files }));
+  }
+
+  // one dispatch: workspace → prompt → runner → commit → transcript. `integrate` runs the
+  // conflict resolver in the int worktree instead of a fresh one
+  async dispatch(t, slot, attempt, integrate = null) {
+    const id = `d${++this.dseq}`;
+    const profile = this.o.store.profile(slot.profileId) || this.defaultProfile();
+    let model = this.o.settings.resolve(slot.modelRef);
+    if (!model || !model.ready) model = this.model;
+    const task = integrate ? { ...t, type: INTEGRATE.id, writes: true, phase: 'MERGE' } : t;
+    const def = integrate ? INTEGRATE : this.typeDef(t.type);
+    const label = `${def.icon} ${t.id} · ${this.modelLabel(model.ref)}`;
+    const name = integrate ? null : attempt > 1 ? `${t.id}-a${attempt}` : t.id;
+    let ws;
+    let setupError = null;
+    try {
+      ws = integrate ? { cwd: integrate.cwd, branch: null, base: null, root: integrate.root } : await this.prepareWorkspace(t, attempt, name);
+    } catch (err) {
+      setupError = short(err.message, 300);
+      ws = { cwd: this.s.workspace, branch: null, base: null, root: null };
+    }
+    const d = newDispatch({ id, task, attempt, slot: { ...slot, modelRef: model.ref }, profile, model, label, cwd: ws.cwd, branch: ws.branch, base: ws.base });
+    d.member = integrate ? '@merge' : t.id;
+    d.root = ws.root;
+    this.dispatches.set(id, d);
+    if (!integrate) t.attempts.push(id);
+    const meta = { id, taskId: t.id, type: task.type, attempt, modelRef: model.ref, profileId: profile.id, label, outcome: null, tokens: { in: 0, out: 0 }, ms: 0, startedAt: d.startedAt, endedAt: null, branch: ws.branch, commits: 0, denied: [] };
+    this.rec.dispatches.push(meta);
+    this.save();
+    this.emit({ type: 'orch.task', taskId: t.id, status: 'dispatched', dispatchId: id, attempt, modelRef: model.ref, ...(integrate ? { note: 'integrate' } : {}) });
+    if (!integrate && !this.levelsStarted.has(t.level)) {
+      this.levelsStarted.add(t.level);
+      this.emit({ type: 'workflow.update', id: this.id, phaseId: this.phaseOf(t), status: 'running' });
+    }
+    if (setupError) {
+      d.error = setupError;
+      d.outcome = 'failed';
+      d.endedAt = Date.now();
+      d.events.push({ t: Date.now(), type: 'error', message: setupError, seq: 0 });
+    } else {
+      const prompt = workerPrompt({ task, def, profile, objective: this.objective, cwd: ws.cwd, branch: ws.branch, isolation: this.iso.isolation, siblings: integrate ? [] : this.siblingsOf(t), earlier: integrate ? [] : this.earlierFor(t), conflicts: integrate ? integrate.conflicts : [] });
+      await runDispatch(this, d, { ...prompt, worker: { taskId: t.id, attempt, type: task.type, writes: task.writes, objective: this.objective, conflicts: integrate ? integrate.conflicts : [] } });
+    }
+    // commit what the worker changed (a WIP commit after STOP); the integrator's merge is
+    // committed by the merge step instead
+    if (this.wt && d.branch && d.root) {
+      const stopped = d.outcome === 'aborted';
+      const c = await this.wt.commit(d.root, `${stopped ? 'WIP (stopped) ' : ''}${t.id}: ${short(t.title, 60)}`, `${t.id} · ${model.label}`);
+      if (c.error) d.events.push({ t: Date.now(), type: 'notice', level: 'warn', message: `commit failed: ${c.error}`, seq: d.events.length });
+      d.commits = await this.wt.count(d.base, d.branch);
+    }
+    this.addTokens(d.usage);
+    if (d.usage.prompt || d.usage.completion) this.emit({ type: 'usage', prompt: d.usage.prompt, completion: d.usage.completion, cacheHit: d.usage.cacheHit || null, reasoning: null, worker: d.worker });
+    Object.assign(meta, { outcome: d.outcome, tokens: { in: d.usage.prompt, out: d.usage.completion }, ms: d.endedAt - d.startedAt, endedAt: d.endedAt, commits: d.commits || 0, denied: d.denied.slice(0, 10), error: d.error || null });
+    this.emit({ type: 'orch.dispatch.end', dispatchId: id, taskId: t.id, outcome: d.outcome, tokens: { in: d.usage.prompt, out: d.usage.completion }, ms: d.endedAt - d.startedAt });
+    d.closed = true;
+    saveWorker(this.id, d);
+    endDispatchStreams(d);
+    this.save();
+    return d;
+  }
+
+  // ── 6. review ───────────────────────────────────────────────────────
+  async review() {
+    this.rec.status = 'reviewing';
+    this.save();
+    this.emit({ type: 'orch.review' });
+    this.emit({ type: 'workflow.update', id: this.id, phaseId: 'REVIEW', status: 'running' });
+    this.emit({ type: 'workflow.update', id: this.id, phaseId: 'REVIEW', memberId: '@review', status: 'running' });
+    const judged = this.tasks.filter((t) => t.status === 'completed');
+    for (const t of this.tasks) {
+      if (t.status === 'failed') t.verdict = { success: false, score: 0, reason: short((this.dispatches.get(t.attempts[t.attempts.length - 1]) || {}).error || t.failNote || t.status, 200), judgedBy: 'runtime' };
+    }
+    let report = '';
+    if (judged.length) {
+      const prompt = await this.reviewPrompt(judged);
+      const r = await this.ask('review', { system: REVIEW_SYSTEM, prompt, schema: REVIEW_SCHEMA, mockInput: { objective: this.objective, tasks: judged.map((t) => ({ id: t.id, type: t.type, title: t.title, outcome: 'completed', result: t.result })) } });
+      this.checkAbort();
+      const got = new Map(((r.value && r.value.verdicts) || []).map((v) => [String(v.taskId), v]));
+      for (const t of judged) {
+        const v = got.get(t.id);
+        if (v) t.verdict = { success: !!v.success, score: Math.max(0, Math.min(1, Number(v.score) || (v.success ? 0.8 : 0.2))), reason: short(v.reason || '', 240), judgedBy: 'model', ...(typeof v.merge === 'boolean' ? { merge: v.merge } : {}) };
+        else {
+          const partial = t.result && t.result.status === 'partial';
+          t.verdict = { success: !partial, score: partial ? 0.5 : 0.7, reason: (t.result && t.result.reason) || '', judgedBy: 'fallback' };
+        }
+      }
+      report = r.value && r.value.report ? String(r.value.report) : '';
+    }
+    for (const t of this.tasks) if (t.verdict) this.emit({ type: 'orch.verdict', taskId: t.id, success: t.verdict.success, score: t.verdict.score, reason: t.verdict.reason, judgedBy: t.verdict.judgedBy });
+    this.reviewReport = report;
+    this.emit({ type: 'workflow.update', id: this.id, phaseId: 'REVIEW', memberId: '@review', status: 'done' });
+    this.emit({ type: 'workflow.update', id: this.id, phaseId: 'REVIEW', status: 'done' });
+    this.save();
+  }
+
+  // spec, outcome, summary, RESULT, name-status, a capped diff (12 KB per task, 48 KB in all),
+  // denied approvals and the last command results — per task
+  async reviewPrompt(judged) {
+    let diffBudget = 48 * 1024;
+    const parts = [
+      '# Judge the RAID results',
+      '',
+      '## Objective',
+      this.objective,
+      '',
+      '## How to judge',
+      '- success: true when the task did what its spec asks and the work looks correct. A read-only task succeeds when its findings answer its spec.',
+      '- score: 0 to 1. reason: one short sentence.',
+      '- merge: false when a writing task ran but its change must not be merged.',
+      '- report: the answer to the user about the whole RAID: what was done, what was not, what to check next.',
+      '',
+      '## Tasks',
+    ];
+    for (const t of judged) {
+      const d = this.dispatches.get(t.attempts[t.attempts.length - 1]) || {};
+      parts.push('', `### ${t.id} · ${t.type} — ${t.title}`, `Spec: ${short(t.spec, 1500)}`, `Outcome: completed${t.result ? ` · RESULT: ${t.result.status} — ${t.result.reason}` : ' · no RESULT line'}`, `Summary: ${short(t.summary, 1500) || '(none)'}`);
+      if (t.writes && this.wt && d.base && t.branchFinal) {
+        const ns = await this.wt.nameStatus(d.base, t.branchFinal);
+        parts.push(`Changed files:\n${ns || '(none)'}`);
+        if (diffBudget > 0 && ns) {
+          const diff = await this.wt.diff(d.base, t.branchFinal, Math.min(12 * 1024, diffBudget));
+          diffBudget -= diff.length;
+          parts.push('Diff:', '```diff', diff, '```');
+        }
+      }
+      parts.push(`Denied approvals: ${(d.denied || []).join(', ') || 'none'}`);
+      if (d.cmds && d.cmds.length) parts.push(`Last commands: ${d.cmds.map((c) => `${c.call} → ${c.ok ? 'ok' : 'failed'} (${c.summary})`).join('; ')}`);
+    }
+    parts.push('', '## Answer', 'One JSON object: {"verdicts": [{"taskId": "t1", "success": true, "score": 0.9, "reason": "...", "merge": true}], "report": "..."}');
+    return parts.join('\n');
+  }
+
+  // each final verdict counts once; earlier failed attempts count as runtime failures; STOP and
+  // cancelled attempts do not count; a failure after a denied approval is excused
+  recordStats() {
+    const touched = new Map();
+    const before = (ref, type) => {
+      const key = `${ref}|${type}`;
+      if (!touched.has(key)) touched.set(key, { modelRef: ref, type, before: this.o.stats.bucket('models', ref, type) });
+    };
+    for (const t of this.tasks) {
+      const ds = t.attempts.map((id) => this.dispatches.get(id)).filter(Boolean);
+      ds.forEach((d, i) => {
+        const final = i === ds.length - 1;
+        const base = { modelRef: d.modelRef, profileId: d.profile.id, type: t.type, ms: (d.endedAt || 0) - d.startedAt, tokens: d.usage.completion || d.tokEst, runId: this.id, taskId: t.id };
+        if (!final) {
+          if (d.outcome !== 'failed' && d.outcome !== 'timeout') return;
+          before(d.modelRef, t.type);
+          this.o.stats.record({ ...base, success: false, excused: d.denied.length > 0, judgedBy: 'runtime' });
+          return;
+        }
+        if (!t.verdict || d.outcome === 'aborted' || d.outcome === 'cancelled') return;
+        before(d.modelRef, t.type);
+        this.o.stats.record({ ...base, success: t.verdict.success, excused: !t.verdict.success && d.denied.length > 0, score: t.verdict.score, judgedBy: t.verdict.judgedBy });
+      });
+    }
+    const view = (b) => {
+      const n = b.n || 0;
+      const rate = n ? (b.ok + 1) / (n + 2) : null;
+      const rank = !n ? '?' : rate >= 0.85 && n >= 5 ? 'S' : rate >= 0.7 ? 'A' : rate >= 0.55 ? 'B' : rate >= 0.4 ? 'C' : 'D';
+      return { rank, rate: rate == null ? null : Math.round(rate * 100) / 100, n };
+    };
+    this.rec.statsDelta = [...touched.values()].map((x) => ({ modelRef: x.modelRef, label: this.modelLabel(x.modelRef), type: x.type, before: view(x.before), after: view(this.o.stats.bucket('models', x.modelRef, x.type)) }));
+    this.save();
+  }
+
+  // ── 7. merge ────────────────────────────────────────────────────────
+  setMerge(m) {
+    this.rec.merge = m;
+    this.save();
+    this.emit({ type: 'orch.merge', ...m });
+  }
+
+  async merge() {
+    this.rec.status = 'merging';
+    const winners = this.tasks.filter((t) => t.writes && t.status === 'completed' && t.verdict && t.verdict.success && t.verdict.merge !== false && t.commits > 0).sort((a, b) => a.level - b.level || Number(a.id.slice(1)) - Number(b.id.slice(1)));
+    this.merged = [];
+    const mergeMember = (status, note = '') => {
+      this.emit({ type: 'workflow.update', id: this.id, phaseId: 'MERGE', memberId: '@merge', status, ...(note ? { note } : {}) });
+      if (status !== 'running') this.emit({ type: 'workflow.update', id: this.id, phaseId: 'MERGE', status });
+    };
+    if (!this.wt || !winners.length) {
+      this.setMerge({ status: 'none', tasks: [] });
+      mergeMember('done', this.wt ? 'nothing to merge' : 'serial');
+      return;
+    }
+    this.emit({ type: 'workflow.update', id: this.id, phaseId: 'MERGE', status: 'running' });
+    mergeMember('running', `⛙ ${winners.length}`);
+    const int = await this.wt.addBranch({ name: 'int', base: this.iso.baseCommit, who: 'int' });
+    this.int = int;
+    const conflicts = [];
+    let resolved = false;
+    for (const t of winners) {
+      const r = await this.wt.merge(int.path, t.branchFinal, `Crunch Code: merge ${t.id} (${short(t.title, 50)})`, `${t.id} merge`);
+      if (r.ok) {
+        this.merged.push(t);
+        continue;
+      }
+      if (this.config.resolveConflicts && !this.signal.aborted) {
+        const d = await this.dispatch(t, t.finalSlot || t.slot, 1, { cwd: path.join(int.path, this.iso.sub || ''), root: int.path, conflicts: r.conflicts });
+        if (d.outcome === 'completed') {
+          const fin = await this.wt.finishMerge(int.path, r.conflicts, `${t.id} integrator`);
+          if (fin.ok) {
+            this.merged.push(t);
+            conflicts.push({ taskId: t.id, files: r.conflicts, resolved: true });
+            resolved = true;
+            continue;
+          }
+        }
+      }
+      await this.wt.abortMerge(int.path);
+      t.mergeStatus = 'conflict';
+      conflicts.push({ taskId: t.id, files: r.conflicts, resolved: false });
+    }
+    this.checkAbort();
+    const allResolved = conflicts.every((c) => c.resolved);
+    const base = { tasks: this.merged.map((t) => t.id), ...(conflicts.length ? { conflicts: conflicts.map(({ taskId, files }) => ({ taskId, files })), resolved: allResolved } : {}) };
+    if (!this.merged.length) {
+      this.setMerge({ status: 'conflict', ...base });
+      mergeMember('failed', 'conflict');
+      return;
+    }
+    // no auto-stash: when the RAID changed a file that is uncommitted in the folder, stop here
+    const changed = await this.wt.changedFiles(this.iso.baseCommit, int.branch);
+    const dirtyNow = await dirtyFiles(this.iso.repo);
+    const overlap = changed.filter((f) => dirtyNow.includes(f));
+    if (overlap.length) {
+      this.setMerge({ status: 'blocked-dirty', ...base, files: overlap.slice(0, 20) });
+      mergeMember('failed', 'blocked-dirty');
+      return;
+    }
+    this.setMerge({ status: 'pending', ...base });
+    const stat = await this.wt.diffStat(this.iso.baseCommit, int.branch);
+    const dels = await this.wt.deletions(this.iso.baseCommit, int.branch);
+    const lines = this.merged.map((t) => `${this.typeDef(t.type).icon} ${t.id} ${short(t.title, 50)} · ${this.modelLabel((t.finalSlot || t.slot).modelRef)} · ✓ ${t.verdict.score}`);
+    const decision = await requestApproval({
+      id: `merge-${this.id}`,
+      tool: 'merge_worktree',
+      noAlways: true,
+      scope: this.sessionId,
+      mode: this.mode(),
+      signal: this.signal,
+      emit: (ev) => this.emit(ev),
+      details: {
+        target: `${this.merged.length} task${this.merged.length === 1 ? '' : 's'} → ${this.iso.branch}`,
+        preview: [...lines, ...(conflicts.length ? conflicts.map((c) => `${c.resolved ? '⛙ resolved' : '✗ left out'}: ${c.taskId} (${c.files.join(', ')})`) : []), '', stat].join('\n').slice(0, 4000),
+        risk: dels > 0 || changed.length > 25 || resolved ? 'high' : 'medium',
+        note: `RAID ${this.id} · ${changed.length} file${changed.length === 1 ? '' : 's'}`,
+      },
+    });
+    this.checkAbort();
+    if (decision === 'deny') {
+      this.setMerge({ status: 'denied', ...base });
+      mergeMember('failed', 'denied');
+      return;
+    }
+    const res = await this.wt.mergeIntoFolder({ ref: int.branch, message: `Crunch Code: ${short(this.title, 60)} (${this.id})`, branch: this.iso.branch });
+    this.setMerge({ status: res.status, ...base, ...(res.commit ? { commit: res.commit } : {}), ...(res.note && res.status !== 'merged' ? { note: res.note } : {}) });
+    mergeMember(res.status === 'merged' ? 'done' : 'failed', res.status === 'merged' ? res.commit.slice(0, 7) : res.status);
+  }
+
+  // ── 8. cleanup ──────────────────────────────────────────────────────
+  // worktrees go; a branch goes when its work is safe elsewhere (merged into int, or int merged
+  // into the folder) or it has no commits; keepBranches decides the rest
+  async cleanup() {
+    if (!this.wt) return;
+    await this.wt.removeAll();
+    const kb = this.config.keepBranches;
+    const landed = this.rec.merge.status === 'merged';
+    const intoInt = new Set((this.merged || []).map((t) => t.branchFinal));
+    const keep = new Set();
+    for (const b of this.rec.git.branches) {
+      const n = await this.wt.count(b.base, b.name);
+      if (!n || kb === 'none') continue;
+      if (kb === 'all') {
+        keep.add(b.name);
+        continue;
+      }
+      const isInt = b.task === 'int';
+      if (isInt ? !landed : !intoInt.has(b.name)) keep.add(b.name);
+    }
+    await this.wt.deleteBranches(keep);
+    this.rec.branchesKept = [...keep];
+    this.save();
+  }
+
+  // STOP: WIP commits were made by each dispatch; remove worktrees, keep branches with commits
+  async stopCleanup() {
+    this.rec.status = 'aborted';
+    this.rec.endedAt = Date.now();
+    try {
+      if (this.wt) {
+        await this.wt.removeAll();
+        const keep = new Set();
+        for (const b of this.rec.git.branches) if ((await this.wt.count(b.base, b.name)) > 0) keep.add(b.name);
+        await this.wt.deleteBranches(keep);
+        this.rec.branchesKept = [...keep];
+      }
+    } finally {
+      this.save();
+      // the RAID card gets its final state; there is no report and no turn.end after a STOP
+      const tasks = this.summaryTasks();
+      const merge = { status: this.rec.merge.status, commit: this.rec.merge.commit || null };
+      this.emit({ type: 'orch.end', status: 'aborted', tokens: { ...this.tokens }, summary: { tasks, merge, branchesKept: this.rec.branchesKept.slice(), statsDelta: [] } });
+      this.turn.orch = { runId: this.id, status: 'aborted', isolation: this.rec.isolation, tasks, merge, tokens: { ...this.tokens }, branchesKept: this.rec.branchesKept.slice() };
+    }
+  }
+
+  summaryTasks() {
+    return this.tasks.map((t) => {
+      const ref = (t.finalSlot || t.slot || {}).modelRef || null;
+      return { id: t.id, type: t.type, title: t.title, modelRef: ref, modelLabel: ref ? this.modelLabel(ref) : '', status: t.status, verdict: t.verdict ? { success: t.verdict.success, score: t.verdict.score, reason: t.verdict.reason } : null };
+    });
+  }
+
+  async failRun(err) {
+    const message = short((err && err.message) || err, 300);
+    this.rec.status = 'failed';
+    this.rec.error = message;
+    try {
+      if (this.wt) {
+        await this.wt.removeAll();
+        const keep = new Set();
+        for (const b of this.rec.git.branches) if ((await this.wt.count(b.base, b.name)) > 0) keep.add(b.name);
+        await this.wt.deleteBranches(keep);
+        this.rec.branchesKept = [...keep];
+      }
+    } catch {
+      /* cleaned up by recover() at the next start */
+    }
+    this.rec.endedAt = Date.now();
+    this.save();
+    const text = msg(this.rlang, 'orch.report.crashed', { message });
+    this.emit({ type: 'error', message });
+    this.finishTurn(text, 'failed');
+  }
+
+  // ── 9. report ───────────────────────────────────────────────────────
+  async endCancelled() {
+    this.rec.status = 'cancelled';
+    this.rec.endedAt = Date.now();
+    this.save();
+    this.finishTurn(msg(this.rlang, 'orch.report.cancelled'), 'cancelled');
+  }
+
+  mergeLine() {
+    const m = this.rec.merge;
+    const L = (key, vars) => msg(this.rlang, key, vars);
+    const kept = this.rec.branchesKept.length ? ` ${L('orch.report.kept', { list: this.rec.branchesKept.join(', ') })}` : '';
+    switch (m.status) {
+      case 'merged':
+        return `${L('orch.report.merged', { n: m.tasks.length, branch: this.iso.branch, commit: String(m.commit || '').slice(0, 7) })}${m.conflicts && !m.resolved ? ` ${L('orch.report.leftOut', { list: m.conflicts.map((c) => c.taskId).join(', ') })}` : ''}${kept}`;
+      case 'denied':
+        return `${L('orch.report.denied')}${kept}`;
+      case 'blocked-dirty':
+        return `${L('orch.report.dirty', { list: (m.files || []).join(', ') })}${kept}`;
+      case 'conflict':
+        return `${L('orch.report.conflict')}${kept}`;
+      case 'failed':
+        return `${L('orch.report.mergeFailed', { note: m.note || m.status })}${kept}`;
+      default:
+        return kept.trim();
+    }
+  }
+
+  fallbackReport() {
+    const ok = this.tasks.filter((t) => t.verdict && t.verdict.success).length;
+    const head = msg(this.rlang, 'orch.report.head', { ok, n: this.tasks.length });
+    return [head, '', ...this.tasks.map((t) => `- ${t.verdict && t.verdict.success ? '✓' : '✗'} ${t.id} · ${t.title}${t.verdict && t.verdict.reason ? ` — ${t.verdict.reason}` : ` (${t.status})`}`)].join('\n');
+  }
+
+  endReport() {
+    const ok = this.tasks.filter((t) => t.verdict && t.verdict.success).length;
+    const status = ok === 0 ? 'failed' : ok === this.tasks.length ? 'done' : 'partial';
+    const text = [this.reviewReport || this.fallbackReport(), '', this.mergeLine()].join('\n').trim();
+    this.rec.status = status === 'failed' ? 'failed' : 'done';
+    this.rec.result = status;
+    this.rec.endedAt = Date.now();
+    this.rec.report = text;
+    this.save();
+    this.emit({ type: 'workflow.end', id: this.id, status: status === 'failed' ? 'failed' : 'done' });
+    if (status === 'failed') this.emit({ type: 'error', message: msg(this.rlang, 'orch.report.allFailed') });
+    this.finishTurn(text, status);
+  }
+
+  finishTurn(text, status) {
+    const tasks = this.summaryTasks();
+    const merge = { status: this.rec.merge.status, commit: this.rec.merge.commit || null };
+    this.emit({ type: 'text.delta', text });
+    this.emit({ type: 'orch.end', status, tokens: { ...this.tokens }, summary: { tasks, merge, branchesKept: this.rec.branchesKept.slice(), statsDelta: this.rec.statsDelta.slice() } });
+    this.turn.orch = { runId: this.id, status, isolation: this.rec.isolation, tasks, merge, tokens: { ...this.tokens }, branchesKept: this.rec.branchesKept.slice() };
+    this.emit({ type: 'turn.end', messages: [{ role: 'assistant', content: text }] });
+  }
+}

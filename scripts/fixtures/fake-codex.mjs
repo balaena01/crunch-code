@@ -1,0 +1,186 @@
+// A stand-in for the `codex` CLI that speaks the app-server protocol (JSON-RPC over stdio, no
+// "jsonrpc" field), so the tests can drive a "Codex" session without the real one.
+//   codex --version          → codex-cli 9.9.9
+//   codex logout / login     → exit 0
+//   codex app-server         → initialize, account/read, model/list, thread/start|resume,
+//                              turn/start (reasoning, a command that asks approval, an answer),
+//                              turn/interrupt
+// The answer reports what it was given (resumed thread, developer instructions, model, effort,
+// images) so tests can check the adapter's requests.
+// turn/start with outputSchema (the orchestrator's reviewer / planner): no approval, the answer is
+// JSON that fits the schema (verdicts for every "### tN" in the prompt).
+import readline from 'node:readline';
+
+const argv = process.argv.slice(2);
+if (argv[0] === '--version') {
+  console.log('codex-cli 9.9.9');
+  process.exit(0);
+}
+if (argv[0] === 'logout' || argv[0] === 'login') process.exit(0);
+// codex exec (the character pipeline): the prompt arrives on stdin, the last message goes to -o.
+//   a drawing job ("copy only that PNG to <path>") → a test picture there + a self-check report
+//   the settings draft ("reply with ONLY one JSON object") → a JSON draft
+//   finding parts ("Reply with only the BOX lines") → BOX lines
+if (argv[0] === 'exec') {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { drawAsset } = await import('./fake-draw.mjs');
+  const get = (f) => {
+    const i = argv.indexOf(f);
+    return i >= 0 ? argv[i + 1] : null;
+  };
+  const cwd = get('-C') || process.cwd();
+  const out = get('-o');
+  const sandbox = get('--sandbox');
+  let prompt = '';
+  for await (const chunk of process.stdin) prompt += chunk;
+  const say = (text) => out && fs.writeFileSync(out, text);
+  if (/reply with ONLY one JSON object/i.test(prompt)) {
+    const ref = (prompt.match(/\b(ref\/[\w.-]+\.png)/) || [])[1] || 'ref/x.png';
+    say(`Here you go:\n${JSON.stringify({ look: 'a small test hero with brown skin, cyan eyes, a white coat and a red scarf', details: ['Scarf: one red band across the chest.', 'Eyes: two cyan squares.', 'Coat: plain white, no buttons.'], personality: 'cheerful and curious', attack: 'a red slash arcs forward', skill: '1 a spark, 2 it grows, 3 it bursts, 4 a pose', notes: 'palette #96644a #00dcff #f0f2f8 #c81e28, outline #101222', doubts: ['マフラーの帯は1本と書きました。横からの絵では2本に見えます。'], compare: [{ label: 'face', ref, box: [2, 2, 20, 20] }, { label: 'scarf', ref, box: [0, 30, 64, 10] }, { label: 'too big', ref, box: [0, 0, 999, 999] }] })}\n`);
+    process.exit(sandbox === 'read-only' ? 0 : 5);
+  }
+  if (/comparison sheet/.test(prompt)) {
+    if (sandbox !== 'read-only') process.exit(6);
+    say('COUNT 1: eyes | reference 2 | new 2 | SAME\nCOUNT 2: lines in the band | reference 1 | new 2 | DIFF');
+    process.exit(0);
+  }
+  if (/Reply with only the BOX lines/.test(prompt)) {
+    say('BOX face: 300 150 650 400\nBOX scarf: 300 520 650 60');
+    process.exit(0);
+  }
+  const m = prompt.match(/copy only that PNG to (\S+?) \(relative to the working directory\)/);
+  if (!m || sandbox !== 'workspace-write') process.exit(3);
+  const target = path.join(cwd, m[1]);
+  const asset = path.basename(target).replace(/(-v\d+)?\.png$/, '');
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, drawAsset(asset));
+  say(`Saved ${m[1]} (1 generation)\n1. OK\n2. ${asset === 'cutin-go' ? 'WRONG: the scarf band is too thin' : 'OK'}\n${asset.startsWith('cutin-') ? 'BOX face: 300 150 650 400\nBOX scarf: 300 520 650 60\n' : ''}`);
+  process.exit(0);
+}
+if (argv[0] !== 'app-server') process.exit(2);
+
+const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
+let initialized = false;
+let nextServerId = 100;
+const waiting = new Map(); // server request id → resolve
+const threads = new Map(); // id → { instructions }
+let current = null; // { threadId, turnId, interrupted }
+
+const notify = (method, params) => out({ method, params });
+const ask = (method, params) =>
+  new Promise((resolve) => {
+    const id = nextServerId++;
+    waiting.set(id, resolve);
+    out({ id, method, params });
+  });
+
+async function runTurn(params, thread) {
+  const threadId = params.threadId;
+  const turnId = `turn_${Date.now()}`;
+  current = { threadId, turnId, interrupted: false };
+  const text = (params.input || []).filter((i) => i.type === 'text').map((i) => i.text).join(' ');
+  const images = (params.input || []).filter((i) => i.type === 'localImage' || i.type === 'image').length;
+  notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+  if (params.outputSchema) {
+    const props = params.outputSchema.properties || {};
+    const ids = [...text.matchAll(/^### (t\d+)/gm)].map((m) => m[1]);
+    const value = props.verdicts
+      ? { verdicts: ids.map((id) => ({ taskId: id, success: true, score: 0.75, reason: 'fake codex says ok' })), report: 'Fake Codex report | schema=yes' }
+      : props.summary
+        ? { summary: 'fake codex plan', tasks: [{ id: 't1', type: 'research', title: 'Codex scout', spec: 'Look around.' }] }
+        : { tasks: [] };
+    const json = JSON.stringify(value);
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: json });
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: json } });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+    return;
+  }
+  notify('item/started', { threadId, turnId, item: { type: 'reasoning', id: 'r1', summary: [], content: [] } });
+  notify('item/reasoning/summaryTextDelta', { threadId, turnId, itemId: 'r1', delta: 'Plan the change.', summaryIndex: 0 });
+  notify('item/completed', { threadId, turnId, item: { type: 'reasoning', id: 'r1' } });
+  notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id: 'c1', command: 'npm test', cwd: '.', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null } });
+  const r = await ask('item/commandExecution/requestApproval', { threadId, turnId, itemId: 'c1', command: 'npm test', cwd: '.', reason: 'run the tests', availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'] });
+  if (current.interrupted) return;
+  const accepted = r && (r.decision === 'accept' || r.decision === 'acceptForSession');
+  if (accepted) notify('item/commandExecution/outputDelta', { threadId, turnId, itemId: 'c1', delta: 'PASS\n' });
+  notify('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: 'c1', status: accepted ? 'completed' : 'declined', aggregatedOutput: accepted ? 'PASS\n' : null, exitCode: accepted ? 0 : null, durationMs: 12 } });
+  const answer = `Codex done: ${text} | decision=${r && r.decision} | resumed=${thread.resumed ? 'yes' : 'no'} | thread=${threadId} | rules=${(thread.instructions || '').includes('ADHD readers') ? 'yes' : 'no'} | model=${params.model || thread.model || 'default'} | effort=${params.effort || 'none'} | images=${images} | sandbox=${params.sandboxPolicy && params.sandboxPolicy.type}`;
+  notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
+  for (const part of answer.match(/.{1,24}/g)) notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: part });
+  notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: answer } });
+  notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { last: { inputTokens: 300, cachedInputTokens: 200, outputTokens: 50, reasoningOutputTokens: 10 } } });
+  notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+  current = null;
+}
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (msg.jsonrpc) return out({ id: msg.id, error: { code: -32600, message: 'unexpected jsonrpc field' } });
+  if (msg.id != null && !msg.method) {
+    const resolve = waiting.get(msg.id);
+    waiting.delete(msg.id);
+    if (resolve) resolve(msg.result);
+    return;
+  }
+  const { method, id, params = {} } = msg;
+  if (method === 'initialize') {
+    initialized = true;
+    return out({ id, result: { userAgent: 'fake', codexHome: '/tmp/.codex', platformFamily: 'unix', platformOs: 'linux' } });
+  }
+  if (method === 'initialized') return;
+  if (!initialized) return out({ id, error: { code: -32600, message: 'Not initialized' } });
+  if (method === 'account/read') {
+    const loggedIn = process.env.FAKE_CODEX_LOGGED_OUT !== '1';
+    return out({ id, result: { account: loggedIn ? { type: 'chatgpt', email: 'someone@example.com', planType: 'plus' } : null, requiresOpenaiAuth: true } });
+  }
+  if (method === 'model/list') {
+    return out({
+      id,
+      result: {
+        data: [
+          { id: 'm2', model: 'fake-codex-mini', displayName: 'Fake Codex Mini', description: 'small', hidden: false, isDefault: false, supportedReasoningEfforts: [], inputModalities: ['text'] },
+          { id: 'm1', model: 'fake-codex', displayName: 'Fake Codex', description: 'the default', hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }], inputModalities: ['text', 'image'] },
+          { id: 'm3', model: 'hidden-model', displayName: 'Hidden', hidden: true },
+        ],
+        nextCursor: null,
+      },
+    });
+  }
+  if (method === 'thread/start') {
+    const tid = `thr_${Math.random().toString(36).slice(2, 8)}`;
+    threads.set(tid, { instructions: params.developerInstructions || '', model: params.model, resumed: false });
+    return out({ id, result: { thread: { id: tid }, model: params.model || 'fake-codex', cwd: params.cwd, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' } } });
+  }
+  if (method === 'thread/resume') {
+    const t = threads.get(params.threadId) || { instructions: 'ADHD readers (restored)', resumed: true };
+    t.resumed = true;
+    threads.set(params.threadId, t);
+    return out({ id, result: { thread: { id: params.threadId } } });
+  }
+  if (method === 'turn/start') {
+    const thread = threads.get(params.threadId) || { instructions: '', resumed: false };
+    out({ id, result: { turn: { id: 'pending', status: 'inProgress', items: [], error: null } } });
+    runTurn(params, thread);
+    return;
+  }
+  if (method === 'turn/interrupt') {
+    if (current) {
+      current.interrupted = true;
+      out({ id, result: {} });
+      notify('turn/completed', { threadId: current.threadId, turn: { id: current.turnId, status: 'interrupted', error: null } });
+      current = null;
+    } else out({ id, error: { code: -32600, message: 'no turn running' } });
+    return;
+  }
+  out({ id, error: { code: -32601, message: `unknown method ${method}` } });
+});
+rl.on('close', () => process.exit(0));

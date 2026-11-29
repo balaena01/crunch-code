@@ -1,0 +1,942 @@
+// OPTIONS: one place for every setting, laid out like a game's pause menu.
+// Client preferences (sound, visuals, alerts, voice) apply instantly and live in localStorage.
+// MODELS and FOLDERS live on the server (~/.crunch-code/config.json); each provider card saves
+// on its own. A value fixed by an environment variable is shown but locked.
+// LANGUAGE is the exception: it is read once at page load (i18n.js), so changing it reloads.
+
+import { api } from './api.js';
+import { FolderBrowser } from './newsession.js';
+import { t, LANGS, lang, langPref, setLang } from './i18n.js';
+import { PERMS } from './permission.js';
+import { pushState, enablePush, disablePush } from './push.js';
+
+export const KEYMAP = [
+  [t('opt.keys.group.input'), [['Enter', t('opt.keys.enter')], ['Ctrl+Enter', t('opt.keys.ctrlEnter')], ['Esc', t('opt.keys.esc')], ['Alt+V', t('opt.keys.altV')]]],
+  [t('opt.keys.group.session'), [[t('opt.keys.altNumKey'), t('opt.keys.altNum')], ['Alt+J', t('opt.keys.altJ')], ['Alt+[  /  Alt+]', t('opt.keys.altBrackets')], ['Alt+N', t('opt.keys.altN')], ['Alt+W', t('opt.keys.altW')], ['Ctrl+K', t('opt.keys.ctrlK')], [t('opt.keys.renameKey'), t('opt.keys.rename')]]],
+  [t('opt.keys.group.approval'), [['Enter', t('opt.keys.parry')], ['Shift+Enter', t('opt.keys.always')], ['Esc', t('opt.keys.dodge')], [t('opt.keys.holdKey'), t('opt.keys.hold')]]],
+  [t('opt.keys.group.other'), [['Alt+M', t('opt.keys.altM')], ['Alt+P', t('opt.keys.altP')], ['Alt+O', t('opt.keys.altO')], ['Alt+G', t('opt.keys.altG')], ['Alt+I', t('opt.keys.altI')], ['Ctrl+,', 'OPTIONS'], [t('opt.keys.arenaKey'), t('opt.keys.arena')]]],
+];
+
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+};
+
+export class OptionsMenu {
+  constructor(root, { prefs, onPref, getSession, onRevoke, onExport, onTestAlert, onRequestOS, onModelsChanged, onInstructionsChanged, tick }) {
+    Object.assign(this, { root, prefs, onPref, getSession, onRevoke, onExport, onTestAlert, onRequestOS, onModelsChanged: onModelsChanged || (() => {}), onInstructionsChanged: onInstructionsChanged || (() => {}), tick: tick || (() => {}) });
+    root.innerHTML = `
+      <div class="opt-card" role="dialog" aria-label="OPTIONS">
+        <div class="opt-head"><b>◆ OPTIONS</b><span class="opt-hint">${t('opt.hint')}</span><button class="chip icon opt-close" aria-label="${t('opt.close')}">✕</button></div>
+        <div class="opt-main"><nav class="opt-nav"></nav><div class="opt-body"></div></div>
+      </div>`;
+    this.nav = root.querySelector('.opt-nav');
+    this.body = root.querySelector('.opt-body');
+    root.querySelector('.opt-close').addEventListener('click', () => this.close());
+    root.addEventListener('pointerdown', (e) => {
+      if (e.target === root) this.close();
+    });
+    root.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        this.close();
+      }
+    });
+    this.sections = [
+      { id: 'language', icon: '🌐', label: 'LANGUAGE', build: () => this.buildLanguage() },
+      { id: 'sound', icon: '🔊', label: 'SOUND', build: () => this.buildSound() },
+      { id: 'visual', icon: '✨', label: 'VISUAL', build: () => this.buildVisual() },
+      { id: 'alerts', icon: '🔔', label: 'ALERTS', build: () => this.buildAlerts() },
+      { id: 'models', icon: '🤖', label: 'MODELS', build: () => this.buildModels() },
+      { id: 'instructions', icon: '📜', label: 'AGENTS.md', build: () => this.buildInstructions() },
+      { id: 'folders', icon: '📁', label: 'FOLDERS', build: () => this.buildFolders() },
+      { id: 'safety', icon: '🛡', label: 'SAFETY', build: () => this.buildSafety() },
+      { id: 'input', icon: '🎙', label: 'INPUT', build: () => this.buildInput() },
+      { id: 'keys', icon: '⌨', label: 'KEYS', build: () => this.buildKeys() },
+      { id: 'data', icon: '💾', label: 'DATA', build: () => this.buildData() },
+    ];
+    for (const s of this.sections) {
+      const b = el('button', 'opt-tab');
+      b.innerHTML = `<i>${s.icon}</i><span>${s.label}</span>`;
+      b.dataset.id = s.id;
+      b.addEventListener('click', () => this.show(s.id));
+      this.nav.appendChild(b);
+    }
+    this.current = 'sound';
+  }
+
+  get isOpen() {
+    return !this.root.hidden;
+  }
+
+  open(section) {
+    this.root.hidden = false;
+    this.show(section || this.current);
+  }
+
+  close() {
+    this.root.hidden = true;
+  }
+
+  show(id) {
+    this.current = id;
+    for (const b of this.nav.children) b.classList.toggle('on', b.dataset.id === id);
+    const s = this.sections.find((x) => x.id === id);
+    this.body.innerHTML = '';
+    const h = el('div', 'opt-title');
+    h.innerHTML = `<i>${s.icon}</i>${s.label}`;
+    this.body.appendChild(h);
+    s.build();
+    this.body.scrollTop = 0;
+  }
+
+  // ── controls ───────────────────────────────────────────────────────
+  row(label, help, control) {
+    const r = el('div', 'opt-row');
+    const lab = el('div', 'opt-label');
+    lab.appendChild(el('b', '', label));
+    if (help) lab.appendChild(el('small', '', help));
+    r.appendChild(lab);
+    if (control) r.appendChild(control);
+    this.body.appendChild(r);
+    return r;
+  }
+
+  note(html, cls = '') {
+    const n = el('div', `opt-note ${cls}`);
+    n.innerHTML = html;
+    this.body.appendChild(n);
+    return n;
+  }
+
+  set(key, value) {
+    this.prefs[key] = value;
+    this.onPref(key, value);
+    this.tick();
+  }
+
+  toggle(key, { invert = false, onChange } = {}) {
+    const b = el('button', 'switch');
+    const sync = () => {
+      const on = invert ? !this.prefs[key] : !!this.prefs[key];
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.innerHTML = `<i></i><span>${on ? 'ON' : 'OFF'}</span>`;
+    };
+    b.addEventListener('click', () => {
+      const on = b.getAttribute('aria-pressed') !== 'true';
+      this.set(key, invert ? !on : on);
+      sync();
+      if (onChange) onChange(on);
+    });
+    sync();
+    return b;
+  }
+
+  slider(key, min, max, step, fmt = (v) => `${Math.round(v * 100)}%`) {
+    const w = el('div', 'opt-slider');
+    const input = el('input');
+    Object.assign(input, { type: 'range', min, max, step, value: this.prefs[key] });
+    const out = el('output', '', fmt(Number(this.prefs[key])));
+    input.addEventListener('input', () => {
+      this.prefs[key] = Number(input.value);
+      this.onPref(key, Number(input.value));
+      out.textContent = fmt(Number(input.value));
+    });
+    input.addEventListener('change', () => this.tick());
+    w.append(input, out);
+    return w;
+  }
+
+  segmented(key, options) {
+    const w = el('div', 'seg');
+    const sync = () => [...w.children].forEach((b) => b.classList.toggle('on', String(this.prefs[key]) === b.dataset.v));
+    for (const o of options) {
+      const b = el('button', '', o.label);
+      b.dataset.v = String(o.value);
+      if (o.title) b.title = o.title;
+      b.addEventListener('click', () => {
+        this.set(key, o.value);
+        sync();
+      });
+      w.appendChild(b);
+    }
+    sync();
+    return w;
+  }
+
+  // ── sections ───────────────────────────────────────────────────────
+  // LANGUAGE: not a pref — saved by i18n.js and applied by reloading the page
+  buildLanguage() {
+    const w = el('div', 'seg lang-seg');
+    const current = LANGS.some((l) => l.id === langPref) ? langPref : 'auto';
+    for (const o of [{ id: 'auto', label: t('opt.lang.auto'), title: t('opt.lang.autoTitle') }, ...LANGS]) {
+      const b = el('button', o.id === current ? 'on' : '', o.label);
+      b.dataset.v = o.id;
+      if (o.id !== 'auto') b.lang = o.id; // each language's own name, in a font that has its letters
+      if (o.title) b.title = o.title;
+      b.addEventListener('click', () => {
+        if (o.id !== current) setLang(o.id);
+      });
+      w.appendChild(b);
+    }
+    this.row(t('opt.lang.label'), t('opt.lang.help'), w);
+    this.note(t('opt.lang.note'));
+    this.buildReplyLang();
+  }
+
+  // the language the AI writes its replies in: saved on the server and written into the
+  // system prompt (default: the same as the UI language)
+  async buildReplyLang() {
+    let s;
+    try {
+      s = await api('GET', '/api/settings');
+    } catch (err) {
+      this.note(t('opt.readFailed', { error: String(err.message).replace(/[&<>]/g, '') }));
+      return;
+    }
+    if (this.current !== 'language') return;
+    const uiName = (LANGS.find((l) => l.id === lang) || LANGS[0]).label;
+    const sel = el('select', 'opt-select lang-select');
+    const add = (value, label) => {
+      const o = el('option', '', label);
+      o.value = value;
+      sel.appendChild(o);
+    };
+    add('ui', t('opt.lang.replyUi', { lang: uiName }));
+    add('match', t('opt.lang.replyMatch'));
+    for (const l of s.replyLangs || []) add(l.id, l.native === l.name ? l.native : `${l.native} — ${l.name}`);
+    sel.value = s.replyLang || 'ui';
+    sel.addEventListener('change', async () => {
+      try {
+        await api('PUT', '/api/settings', { replyLang: sel.value });
+        this.tick();
+        saved.textContent = t('opt.lang.replySaved');
+      } catch (err) {
+        this.flash(err.message);
+      }
+    });
+    this.row(t('opt.lang.reply'), t('opt.lang.replyHelp'), sel);
+    const saved = this.note(t('opt.lang.replyNote'));
+  }
+
+  buildSound() {
+    this.row(t('opt.sound.volume'), t('opt.sound.volumeHelp'), this.slider('volume', 0, 1, 0.01));
+    this.row(t('opt.sound.mute'), t('opt.sound.muteHelp'), this.toggle('muted'));
+    this.row(t('opt.sound.music'), t('opt.sound.musicHelp'), this.toggle('music'));
+    this.row(t('opt.sound.typing'), t('opt.sound.typingHelp'), this.toggle('typingSound'));
+  }
+
+  buildVisual() {
+    this.row(t('opt.visual.fx'), t('opt.visual.fxHelp'), this.segmented('fx', [{ value: 0, label: 'FULL' }, { value: 1, label: 'LITE' }, { value: 2, label: 'CALM' }]));
+    this.row(t('opt.visual.shake'), t('opt.visual.shakeHelp'), this.toggle('shake'));
+    this.row(t('opt.visual.lowFlash'), t('opt.visual.lowFlashHelp'), this.toggle('lowFlash'));
+    this.row(t('opt.visual.kujira'), t('opt.visual.kujiraHelp'), this.toggle('kujira'));
+    this.row(t('opt.visual.autoArena'), t('opt.visual.autoArenaHelp'), this.toggle('autoArena'));
+  }
+
+  buildAlerts() {
+    this.note(t('opt.alerts.note'));
+    this.row(t('opt.alerts.toast'), t('opt.alerts.toastHelp'), this.toggle('alertToast'));
+    const snd = this.toggle('alertSound');
+    const test = el('div', 'opt-inline');
+    test.appendChild(snd);
+    for (const [k, label] of [['blocked', '☠'], ['done', '🎁'], ['error', '⚠']]) {
+      const b = el('button', 'chip mini', t('opt.alerts.test', { icon: label }));
+      b.addEventListener('click', () => this.onTestAlert(k));
+      test.appendChild(b);
+    }
+    this.row(t('opt.alerts.sound'), t('opt.alerts.soundHelp'), test);
+    const os = this.toggle('alertOS', {
+      onChange: async (on) => {
+        if (on && !(await this.onRequestOS())) {
+          this.set('alertOS', false);
+          this.show('alerts');
+        }
+      },
+    });
+    this.row(t('opt.alerts.os'), t('opt.alerts.osHelp'), os);
+    this.row(t('opt.alerts.title'), t('opt.alerts.titleHelp'), this.toggle('titleBadge'));
+    this.pushBlock();
+  }
+
+  // phone notifications (push.js / server/push.js): this device on or off, which moments, every device
+  pushBlock() {
+    const box = el('div', 'opt-push');
+    this.body.appendChild(box);
+    const row = (label, help, control) => {
+      const r = el('div', 'opt-row');
+      const lab = el('div', 'opt-label');
+      lab.appendChild(el('b', '', label));
+      if (help) lab.appendChild(el('small', '', help));
+      r.appendChild(lab);
+      if (control) r.appendChild(control);
+      box.appendChild(r);
+    };
+    const render = async () => {
+      const st = await pushState();
+      if (!box.isConnected) return;
+      box.replaceChildren();
+      const ctl = el('div', 'opt-inline opt-push-ctl');
+      const say = (key, cls = '') => ctl.appendChild(el('small', `opt-push-state ${cls}`, t(key)));
+      if (!st.available) say('opt.push.noServer');
+      else if (!st.secure) say('opt.push.needHttps');
+      else if (st.ios && !st.standalone) say('opt.push.needHome');
+      else if (!st.supported) say('opt.push.unsupported');
+      else if (st.permission === 'denied') say('opt.push.denied', 'bad');
+      else if (st.id) {
+        say('opt.push.on', 'ok');
+        const test = el('button', 'chip mini', t('opt.push.test'));
+        test.addEventListener('click', async () => {
+          test.disabled = true;
+          try {
+            const r = await api('POST', '/api/push/test', { id: st.id });
+            test.textContent = t(r.results.some((x) => x.status >= 200 && x.status < 300) ? 'opt.push.testSent' : 'opt.push.testFailed');
+          } catch (err) {
+            test.textContent = err.message;
+          }
+        });
+        const off = el('button', 'chip mini', t('opt.push.off'));
+        off.addEventListener('click', async () => {
+          off.disabled = true;
+          await disablePush();
+          this.tick();
+          render();
+        });
+        ctl.append(test, off);
+      } else {
+        const on = el('button', 'chip', t('opt.push.enable'));
+        on.addEventListener('click', async () => {
+          on.disabled = true;
+          try {
+            await enablePush({});
+            this.tick();
+          } catch (err) {
+            if (!err.permission) ctl.appendChild(el('small', 'opt-push-state bad', err.message));
+          }
+          render();
+        });
+        ctl.appendChild(on);
+      }
+      row(t('opt.push.title'), t('opt.push.help'), ctl);
+      const mine = st.devices.find((d) => d.id === st.id);
+      if (mine) {
+        const evs = el('div', 'opt-inline');
+        for (const k of ['boss', 'party', 'done', 'fail']) {
+          const lab = el('label', 'opt-check');
+          const cb = el('input');
+          cb.type = 'checkbox';
+          cb.checked = mine.events[k] !== false;
+          cb.addEventListener('change', () => api('PATCH', `/api/push/${mine.id}`, { events: { [k]: cb.checked } }).catch(() => (cb.checked = !cb.checked)));
+          lab.append(cb, el('span', '', t(`opt.push.ev.${k}`)));
+          evs.appendChild(lab);
+        }
+        row(t('opt.push.events'), t('opt.push.eventsHelp'), evs);
+      }
+      if (st.devices.length) {
+        const list = el('div', 'opt-push-devs');
+        for (const d of st.devices) {
+          const line = el('div', 'opt-push-dev');
+          line.appendChild(el('span', '', `${d.label}${d.id === st.id ? ` · ${t('opt.push.thisDevice')}` : ''}`));
+          line.appendChild(el('small', '', `${d.service} · ${new Date(d.createdAt).toLocaleDateString()}`));
+          const x = el('button', 'chip mini', '✕');
+          x.title = t('opt.push.remove');
+          x.addEventListener('click', async () => {
+            x.disabled = true;
+            if (d.id === st.id) await disablePush();
+            else await api('DELETE', `/api/push/${d.id}`).catch(() => {});
+            render();
+          });
+          line.appendChild(x);
+          list.appendChild(line);
+        }
+        row(t('opt.push.devices'), t('opt.push.devicesHelp'), list);
+      }
+    };
+    render();
+  }
+
+  buildInput() {
+    const sel = el('select', 'opt-select');
+    for (const [v, label] of [['auto', t('opt.input.voiceAuto')], ['ja-JP', t('opt.input.voiceJa')], ['en-US', 'English (US)']]) {
+      const o = el('option', '', label);
+      o.value = v;
+      sel.appendChild(o);
+    }
+    sel.value = this.prefs.voiceLang || 'auto';
+    sel.addEventListener('change', () => this.set('voiceLang', sel.value));
+    this.row(t('opt.input.voiceLang'), t('opt.input.voiceLangHelp'), sel);
+    this.note(t('opt.input.voiceNote'));
+  }
+
+  buildKeys() {
+    for (const [group, keys] of KEYMAP) {
+      this.body.appendChild(el('div', 'opt-sub', group));
+      const grid = el('div', 'opt-keys');
+      for (const [k, d] of keys) {
+        const r = el('div', 'opt-key');
+        r.appendChild(el('kbd', '', k));
+        r.appendChild(el('span', '', d));
+        grid.appendChild(r);
+      }
+      this.body.appendChild(grid);
+    }
+  }
+
+  // ── MODELS: providers as cards (dsh Settings → Models) ─────────────
+  async buildModels() {
+    const box = el('div', 'opt-loading', t('opt.models.loading'));
+    this.body.appendChild(box);
+    let s;
+    try {
+      s = await api('GET', '/api/settings');
+    } catch (err) {
+      box.textContent = t('opt.models.loadFailed', { error: err.message });
+      return;
+    }
+    if (this.current !== 'models') return;
+    box.remove();
+    this.renderModelsPage(s);
+  }
+
+  clearBelowTitle() {
+    while (this.body.children.length > 1) this.body.lastChild.remove();
+  }
+
+  renderModelsPage(s, editing = null) {
+    this.clearBelowTitle();
+    const ready = s.models.filter((m) => m.ready);
+    const sel = el('select', 'opt-select');
+    for (const m of ready) {
+      const o = el('option', '', `${m.label} — ${m.providerLabel}`);
+      o.value = m.ref;
+      sel.appendChild(o);
+    }
+    sel.value = s.defaultModel;
+    sel.disabled = !!s.locks.defaultModel;
+    sel.addEventListener('change', async () => {
+      try {
+        this.renderModelsPage(await api('PUT', '/api/settings', { defaultModel: sel.value }));
+        this.onModelsChanged();
+        this.tick();
+      } catch (err) {
+        this.flash(err.message);
+      }
+    });
+    this.row(t('opt.models.default'), s.locks.defaultModel ? t('opt.models.lockedEnv', { name: s.locks.defaultModel }) : t('opt.models.defaultHelp'), sel);
+    const steps = el('input', 'opt-text short');
+    Object.assign(steps, { type: 'number', min: 1, max: 50, value: s.maxSteps });
+    steps.disabled = !!s.locks.maxSteps;
+    steps.addEventListener('change', async () => {
+      try {
+        await api('PUT', '/api/settings', { maxSteps: Number(steps.value) });
+        this.tick();
+      } catch (err) {
+        this.flash(err.message);
+      }
+    });
+    this.row(t('opt.models.maxSteps'), s.locks.maxSteps ? t('opt.models.lockedEnv', { name: s.locks.maxSteps }) : t('opt.models.maxStepsHelp'), steps);
+    this.body.appendChild(el('div', 'opt-sub', t('opt.hx.title')));
+    this.note(t('opt.hx.about'));
+    const hx = el('div', 'hx-list');
+    this.body.appendChild(hx);
+    this.loadHarnesses(hx);
+    this.body.appendChild(el('div', 'opt-sub', t('opt.models.providers')));
+    for (const p of s.providers) this.body.appendChild(this.providerCard(s, p, editing && editing.id === p.id ? editing : null));
+    if (editing && editing.isNew) this.body.appendChild(this.providerCard(s, editing.draft, editing));
+    const add = el('div', 'pv-add');
+    add.appendChild(el('span', '', t('opt.models.addProvider')));
+    for (const pr of s.presets.filter((x) => !s.providers.some((p) => p.id === x.id))) {
+      const b = el('button', 'chip mini', pr.label);
+      b.addEventListener('click', () => this.renderModelsPage(s, { id: pr.id, isNew: true, draft: { id: pr.id, label: pr.label, baseURL: pr.baseURL, models: [], noKey: !!pr.noKey, keySource: '', hasKey: false } }));
+      add.appendChild(b);
+    }
+    const custom = el('button', 'chip mini', t('opt.models.custom'));
+    custom.addEventListener('click', () => this.renderModelsPage(s, { id: '', isNew: true, custom: true, draft: { id: '', label: '', baseURL: 'https://', models: [], keySource: '', hasKey: false } }));
+    add.appendChild(custom);
+    this.body.appendChild(add);
+    this.note(t('opt.models.keyNote', { dir: s.dataDir.replace(/[&<>]/g, '') }));
+    if (editing) {
+      const card = this.body.querySelector('.pv.editing');
+      if (card) card.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  // ── external harnesses: Claude Code / Codex run their own agent loop; we drive them ──
+  async loadHarnesses(box, { poll = 0 } = {}) {
+    let r;
+    try {
+      r = await api('GET', '/api/harnesses');
+    } catch (err) {
+      box.textContent = t('opt.readFailed', { error: String(err.message).replace(/[&<>]/g, '') });
+      return;
+    }
+    if (this.current !== 'models' || !box.isConnected) return;
+    box.innerHTML = '';
+    for (const h of r.harnesses) box.appendChild(this.harnessCard(box, h));
+    // keep checking while a status is still loading or a login terminal is open
+    const busy = r.harnesses.some((h) => h.checking || h.installed == null);
+    if (busy || poll > 0) {
+      clearTimeout(this.hxTimer);
+      this.hxTimer = setTimeout(() => this.loadHarnesses(box, { poll: Math.max(0, poll - 1) }), busy ? 1500 : 4000);
+    }
+  }
+
+  harnessCard(box, h) {
+    const card = el('div', `pv hx${h.loggedIn ? ' ok' : ''}`);
+    const head = el('div', 'pv-head');
+    head.innerHTML = '<b></b><code></code><span class="pv-url"></span><span class="pv-key"></span><span class="pv-actions"></span>';
+    head.querySelector('b').textContent = h.label;
+    head.querySelector('code').textContent = h.id;
+    head.querySelector('.pv-url').textContent = h.version ? `v${h.version}` : '';
+    const state = head.querySelector('.pv-key');
+    if (h.installed == null || h.checking) [state.className, state.textContent] = ['pv-key', t('opt.hx.checking')];
+    else if (!h.installed) [state.className, state.textContent] = ['pv-key warn', t('opt.hx.notInstalled')];
+    else if (!h.loggedIn) [state.className, state.textContent] = ['pv-key warn', t('opt.hx.notLoggedIn')];
+    else [state.className, state.textContent] = ['pv-key ok', t('opt.hx.loggedIn', { plan: [h.account && h.account.method, h.account && h.account.plan].filter(Boolean).join(' · ') || '—' })];
+    const actions = head.querySelector('.pv-actions');
+    const act = (label, fn, cls = 'chip mini') => {
+      const b = el('button', cls, label);
+      b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          await fn();
+        } catch (err) {
+          this.flash(err.message);
+        }
+        b.disabled = false;
+      });
+      actions.appendChild(b);
+      return b;
+    };
+    if (h.installed && !h.loggedIn) {
+      for (const m of h.loginMethods || []) {
+        act(t(`opt.hx.login.${h.id}.${m}`), async () => {
+          const r = await api('POST', `/api/harnesses/${h.id}/login`, { method: m });
+          this.tick();
+          card.appendChild(el('div', 'hx-msg', r.opened ? t('opt.hx.loginOpened') : t('opt.hx.loginFailed')));
+          this.loadHarnesses(box, { poll: 30 });
+        }, 'chip mini hx-login');
+      }
+    }
+    if (h.installed && h.loggedIn) {
+      act(t('opt.hx.logout'), async () => {
+        await api('POST', `/api/harnesses/${h.id}/logout`, {});
+        this.loadHarnesses(box);
+        this.onModelsChanged();
+      });
+    }
+    act(t('opt.hx.refresh'), async () => {
+      await api('POST', `/api/harnesses/${h.id}/refresh`, {});
+      await this.loadHarnesses(box);
+      this.onModelsChanged();
+      this.tick();
+    });
+    card.appendChild(head);
+    if (h.installed === false) {
+      const n = el('div', 'hx-msg');
+      n.innerHTML = t(`opt.hx.install.${h.id}`);
+      card.appendChild(n);
+    }
+    if (h.models && h.models.length) {
+      const list = el('div', 'hx-models');
+      list.appendChild(el('span', 'hx-models-label', t('opt.hx.models', { n: h.models.length })));
+      for (const m of h.models) {
+        const c = el('span', 'hx-model', m.label);
+        c.title = [m.id, m.description, m.efforts ? `◎ ${m.efforts.join(' / ')}` : ''].filter(Boolean).join('\n');
+        list.appendChild(c);
+      }
+      card.appendChild(list);
+    } else if (h.installed && h.loggedIn && !h.checking) {
+      card.appendChild(el('div', 'hx-msg', t('opt.hx.noModels')));
+    }
+    if (h.error) card.appendChild(el('div', 'hx-msg bad', h.error));
+    return card;
+  }
+
+  keyStatus(p) {
+    if (p.kind === 'mock') return ['ok', t('opt.key.demo')];
+    if (p.keySource === 'saved') return ['ok', t('opt.key.saved', { hint: p.keyHint })];
+    if (p.keySource && p.keySource.startsWith('env:')) return ['ok', t('opt.key.envNamed', { name: p.keySource.slice(4) })];
+    if (p.keySource === 'env') return ['ok', t('opt.key.env')];
+    if (p.noKey) return ['ok', t('opt.key.local')];
+    return ['warn', t('opt.key.missing')];
+  }
+
+  providerCard(s, p, editing) {
+    const card = el('div', `pv${editing ? ' editing' : ''}`);
+    const head = el('div', 'pv-head');
+    const [kc, kt] = this.keyStatus(p);
+    head.innerHTML = `<b></b><code></code><span class="pv-url"></span><span class="pv-key ${kc}"></span><span class="pv-actions"></span>`;
+    head.querySelector('b').textContent = p.label || t('opt.pv.newProvider');
+    head.querySelector('code').textContent = p.id || t('opt.pv.noId');
+    head.querySelector('.pv-url').textContent = p.baseURL || '';
+    head.querySelector('.pv-key').textContent = editing && editing.isNew ? '' : kt;
+    const actions = head.querySelector('.pv-actions');
+    card.appendChild(head);
+    if (!editing) {
+      if (p.kind !== 'mock' && !p.locked) {
+        const edit = el('button', 'chip mini', t('opt.pv.edit'));
+        edit.addEventListener('click', () => this.renderModelsPage(s, { id: p.id }));
+        actions.appendChild(edit);
+        if (!p.builtin || p.customModels || p.keySource === 'saved') {
+          const del = el('button', 'chip mini danger', p.builtin ? t('opt.pv.reset') : t('opt.pv.delete'));
+          del.title = p.builtin ? t('opt.pv.resetTitle') : t('opt.pv.deleteTitle');
+          del.addEventListener('click', async () => {
+            if (!del.classList.contains('armed')) {
+              del.classList.add('armed');
+              del.textContent = p.builtin ? t('opt.pv.resetConfirm') : t('opt.pv.deleteConfirm');
+              setTimeout(() => {
+                del.classList.remove('armed');
+                del.textContent = p.builtin ? t('opt.pv.reset') : t('opt.pv.delete');
+              }, 3000);
+              return;
+            }
+            try {
+              this.renderModelsPage(await api('DELETE', `/api/settings/providers/${p.id}`));
+              this.onModelsChanged();
+            } catch (err) {
+              this.flash(err.message);
+            }
+          });
+          actions.appendChild(del);
+        }
+      } else if (p.locked) actions.appendChild(el('span', 'opt-dim', t('opt.pv.locked')));
+      const chips = el('div', 'pv-models');
+      for (const m of p.models) {
+        const c = el('span', 'pv-model');
+        c.innerHTML = `<b></b><small></small>${m.vision ? '<i class="mb">🖼</i>' : ''}${m.efforts ? '<i class="mb">◎</i>' : ''}`;
+        c.querySelector('b').textContent = m.label;
+        c.querySelector('small').textContent = m.label !== m.id ? m.id : '';
+        chips.appendChild(c);
+      }
+      if (!p.models.length) chips.appendChild(el('span', 'opt-dim', t('opt.pv.noModels')));
+      card.appendChild(chips);
+      return card;
+    }
+    // ── edit form ──
+    const form = el('div', 'pv-form');
+    const field = (label, input, help = '') => {
+      const r = el('label', 'pv-field');
+      r.appendChild(el('span', '', label));
+      r.appendChild(input);
+      if (help) r.appendChild(el('small', '', help));
+      form.appendChild(r);
+      return input;
+    };
+    const inp = (value, placeholder = '', type = 'text') => {
+      const i = el('input', 'opt-text');
+      Object.assign(i, { value: value || '', placeholder, type, spellcheck: false, autocomplete: 'off' });
+      return i;
+    };
+    const idIn = editing.custom ? field('Provider ID', inp('', 'my-gateway'), t('opt.pv.idHelp')) : null;
+    const labelIn = field(t('opt.pv.label'), inp(p.label, 'My Gateway'));
+    const urlIn = field('Base URL', inp(p.baseURL, 'https://…/v1'), t('opt.pv.urlHelp'));
+    const keyIn = field(t('opt.pv.apiKey'), inp('', p.hasKey ? t('opt.pv.keyChange', { hint: p.keyHint || t('opt.pv.keySaved') }) : p.noKey ? t('opt.pv.keyNotNeeded') : 'sk-…', 'password'), p.keySource && p.keySource.startsWith('env:') ? t('opt.pv.keyEnvFallback', { name: p.keySource.slice(4) }) : '');
+    let clearKey = false;
+    if (p.keySource === 'saved') {
+      const clr = el('button', 'chip mini danger', t('opt.pv.clearKey'));
+      clr.addEventListener('click', () => {
+        clearKey = !clearKey;
+        clr.classList.toggle('armed', clearKey);
+        clr.textContent = clearKey ? t('opt.pv.clearKeyArmed') : t('opt.pv.clearKey');
+      });
+      form.appendChild(clr);
+    }
+    form.appendChild(el('div', 'opt-sub', t('opt.pv.models')));
+    const rows = el('div', 'pv-rows');
+    const addRow = (m = {}) => {
+      const r = el('div', 'pv-row');
+      r.innerHTML = `<input class="opt-text mid" placeholder="${t('opt.pv.modelIdPlaceholder')}"><input class="opt-text mid" placeholder="${t('opt.pv.modelLabelPlaceholder')}"><label class="pv-chk" title="${t('opt.pv.visionTitle')}"><input type="checkbox"> ${t('opt.pv.vision')}</label><label class="pv-chk" title="${t('opt.pv.effortTitle')}"><input type="checkbox"> ${t('opt.pv.effort')}</label><button class="chip mini danger" title="${t('opt.pv.removeRow')}">×</button>`;
+      const [id, label] = r.querySelectorAll('input.opt-text');
+      const [vis, eff] = r.querySelectorAll('input[type=checkbox]');
+      id.value = m.id || '';
+      label.value = m.label && m.label !== m.id ? m.label : '';
+      vis.checked = !!m.vision;
+      eff.checked = !!m.efforts;
+      r.querySelector('button').addEventListener('click', () => r.remove());
+      rows.appendChild(r);
+      return r;
+    };
+    p.models.forEach((m) => addRow(m));
+    if (!p.models.length) addRow();
+    form.appendChild(rows);
+    const tools = el('div', 'pv-tools');
+    const plus = el('button', 'chip mini', t('opt.pv.addRow'));
+    plus.addEventListener('click', () => addRow().querySelector('input').focus());
+    const disc = el('button', 'chip mini', t('opt.pv.discover'));
+    const found = el('div', 'pv-found');
+    disc.addEventListener('click', async () => {
+      found.textContent = t('opt.pv.discovering');
+      try {
+        const id = (idIn && idIn.value.trim()) || p.id || 'custom';
+        const r = await api('POST', `/api/settings/providers/${encodeURIComponent(id)}/discover`, { baseURL: urlIn.value.trim(), apiKey: keyIn.value.trim() });
+        found.innerHTML = '';
+        if (!r.ids.length) found.textContent = t('opt.pv.discoverNone');
+        const have = () => [...rows.querySelectorAll('.pv-row')].map((x) => x.querySelector('input').value.trim());
+        for (const mid of r.ids) {
+          const c = el('button', `pv-pick${have().includes(mid) ? ' on' : ''}`, mid);
+          c.addEventListener('click', () => {
+            const existing = [...rows.querySelectorAll('.pv-row')].find((x) => x.querySelector('input').value.trim() === mid);
+            if (existing) existing.remove();
+            else {
+              const blank = [...rows.querySelectorAll('.pv-row')].find((x) => !x.querySelector('input').value.trim());
+              if (blank) blank.querySelector('input').value = mid;
+              else addRow({ id: mid });
+            }
+            c.classList.toggle('on', have().includes(mid));
+          });
+          found.appendChild(c);
+        }
+      } catch (err) {
+        found.textContent = t('opt.pv.discoverFailed', { error: err.message });
+      }
+    });
+    tools.append(plus, disc);
+    form.appendChild(tools);
+    form.appendChild(found);
+    const bar = el('div', 'opt-save');
+    const save = el('button', 'chip save', t('opt.pv.save'));
+    const cancel = el('button', 'chip', t('opt.pv.cancel'));
+    const status = el('span', 'opt-status', '');
+    cancel.addEventListener('click', () => this.renderModelsPage(s));
+    save.addEventListener('click', async () => {
+      const id = idIn ? idIn.value.trim() : p.id;
+      const models = [...rows.querySelectorAll('.pv-row')]
+        .map((r) => {
+          const [mid, label] = r.querySelectorAll('input.opt-text');
+          const [vis, eff] = r.querySelectorAll('input[type=checkbox]');
+          return { id: mid.value.trim(), label: label.value.trim(), vision: vis.checked, efforts: eff.checked ? ['off', 'low', 'medium', 'high'] : null };
+        })
+        .filter((m) => m.id);
+      const body = { label: labelIn.value.trim(), baseURL: urlIn.value.trim(), models };
+      if (keyIn.value.trim()) body.apiKey = keyIn.value.trim();
+      if (clearKey) body.clearKey = true;
+      if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id || '')) {
+        status.textContent = t('opt.pv.badId');
+        status.className = 'opt-status bad';
+        return;
+      }
+      save.disabled = true;
+      try {
+        const next = await api('PUT', `/api/settings/providers/${id}`, body);
+        this.onModelsChanged();
+        this.tick();
+        this.renderModelsPage(next);
+      } catch (err) {
+        status.textContent = `✗ ${err.message}`;
+        status.className = 'opt-status bad';
+        save.disabled = false;
+      }
+    });
+    bar.append(save, cancel, status);
+    form.appendChild(bar);
+    card.appendChild(form);
+    setTimeout(() => (idIn || keyIn).focus(), 30);
+    return card;
+  }
+
+  flash(msg) {
+    const n = this.note(`✗ ${msg.replace(/[&<>]/g, '')}`, 'bad');
+    setTimeout(() => n.remove(), 4000);
+  }
+
+  // ── INSTRUCTIONS: the user-global AGENTS.md (dsh: $DSH_HOME/AGENTS.md) ─
+  async buildInstructions() {
+    let d;
+    try {
+      d = await api('GET', '/api/instructions');
+    } catch (err) {
+      this.note(t('opt.readFailed', { error: String(err.message).replace(/[&<>]/g, '') }));
+      return;
+    }
+    if (this.current !== 'instructions') return;
+    this.note(t('opt.ins.note'));
+    const box = el('div', 'ins-editor');
+    const head = el('div', 'ins-head');
+    head.appendChild(el('code', 'opt-path', d.path));
+    const count = el('span', 'ins-count');
+    head.appendChild(count);
+    const ta = el('textarea', 'ins-text');
+    ta.value = d.text;
+    ta.spellcheck = false;
+    ta.placeholder = [t('opt.ins.exampleHead'), t('opt.ins.example1'), t('opt.ins.example2'), t('opt.ins.example3'), t('opt.ins.example4')].join('\n');
+    const foot = el('div', 'ins-foot');
+    const state = el('span', 'ins-state');
+    const revert = el('button', 'chip mini', t('opt.ins.revert'));
+    const save = el('button', 'chip', t('opt.ins.save'));
+    let saved = d.text;
+    const sync = () => {
+      const bytes = new TextEncoder().encode(ta.value).length;
+      const dirty = ta.value !== saved;
+      count.textContent = `${(bytes / 1024).toFixed(1)} / ${d.max / 1024} KB`;
+      count.classList.toggle('over', bytes > d.max);
+      save.disabled = !dirty || bytes > d.max;
+      revert.disabled = !dirty;
+      state.textContent = dirty ? t('opt.ins.dirty') : saved.trim() ? t('opt.ins.saved') : t('opt.ins.empty');
+      state.className = `ins-state ${dirty ? 'dirty' : 'ok'}`;
+    };
+    ta.addEventListener('input', sync);
+    ta.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
+        e.preventDefault();
+        if (!save.disabled) save.click();
+      } else if (e.key === 'Escape' && ta.value !== saved) {
+        // don't lose an unsaved edit to Esc: the first one only steps out of the box
+        e.stopPropagation();
+        ta.blur();
+        state.textContent = t('opt.ins.dirtyEsc');
+      }
+    });
+    revert.addEventListener('click', () => {
+      ta.value = saved;
+      sync();
+    });
+    save.addEventListener('click', async () => {
+      try {
+        const r = await api('PUT', '/api/instructions', { text: ta.value });
+        saved = r.text;
+        ta.value = r.text;
+        sync();
+        this.tick();
+        this.onInstructionsChanged();
+        state.textContent = r.exists ? t('opt.ins.savedNext') : t('opt.ins.cleared');
+      } catch (err) {
+        this.flash(err.message);
+      }
+    });
+    foot.append(state, revert, save);
+    box.append(head, ta, foot);
+    this.body.appendChild(box);
+    sync();
+    this.note(t('opt.ins.folderNote'));
+  }
+
+  // ── FOLDERS: the registered project folders (dsh "Choose workspace") ─
+  async buildFolders() {
+    let w;
+    try {
+      w = await api('GET', '/api/workspaces');
+    } catch (err) {
+      this.note(t('opt.readFailed', { error: String(err.message).replace(/[&<>]/g, '') }));
+      return;
+    }
+    if (this.current !== 'folders') return;
+    this.renderFolders(w);
+  }
+
+  renderFolders(w) {
+    this.clearBelowTitle();
+    this.note(t('opt.folders.note'));
+    for (const f of w.list) {
+      const r = el('div', 'opt-row');
+      const lab = el('div', 'opt-label');
+      lab.appendChild(el('b', '', t(f.isDefault ? 'opt.folders.nameDefault' : 'opt.folders.name', { name: f.name })));
+      lab.appendChild(el('small', '', `${f.path}${f.branch ? `  ⎇ ${f.branch}` : ''}${f.sessions ? ` · ${t('opt.folders.sessions', { n: f.sessions })}` : ''}${f.exists ? '' : ` · ${t('opt.folders.missing')}`}`));
+      r.appendChild(lab);
+      if (!f.isDefault) {
+        const rm = el('button', 'chip mini', t('opt.folders.remove'));
+        rm.title = t('opt.folders.removeTitle');
+        rm.addEventListener('click', async () => this.renderFolders(await api('DELETE', `/api/workspaces?path=${encodeURIComponent(f.path)}`)));
+        r.appendChild(rm);
+      }
+      this.body.appendChild(r);
+    }
+    const add = el('button', 'chip', t('opt.folders.add'));
+    add.addEventListener('click', () => {
+      add.remove();
+      const fb = new FolderBrowser({
+        start: w.last,
+        onChoose: async (p) => {
+          try {
+            this.renderFolders(await api('POST', '/api/workspaces', { path: p }));
+            this.tick();
+          } catch (err) {
+            this.flash(err.message);
+          }
+        },
+      });
+      this.body.appendChild(fb.root);
+    });
+    this.body.appendChild(add);
+  }
+
+  async buildSafety() {
+    const sess = this.getSession();
+    // the permission mode new sessions start with (never FULL: that one is chosen per session)
+    const sel = el('select', 'opt-select');
+    for (const p of PERMS.filter((x) => x.id !== 'full')) {
+      const o = el('option', '', `${p.icon} ${p.label}`);
+      o.value = p.id;
+      sel.appendChild(o);
+    }
+    sel.disabled = true;
+    api('GET', '/api/settings')
+      .then((s) => {
+        sel.value = s.defaultPermission || 'ask';
+        sel.disabled = false;
+      })
+      .catch(() => {});
+    sel.addEventListener('change', async () => {
+      try {
+        await api('PUT', '/api/settings', { defaultPermission: sel.value });
+        this.tick();
+      } catch (err) {
+        this.flash(err.message);
+      }
+    });
+    this.row(t('opt.safety.defaultPerm'), t('opt.safety.defaultPermHelp'), sel);
+    this.note(t('opt.safety.permNote'));
+    this.body.appendChild(el('div', 'opt-sub', t('opt.safety.always')));
+    const list = el('div', 'opt-chips');
+    const always = (sess && sess.always) || [];
+    if (!always.length) list.appendChild(el('span', 'opt-dim', t('opt.safety.alwaysNone')));
+    for (const tool of always) {
+      const c = el('span', 'opt-chip');
+      c.appendChild(el('code', '', tool));
+      const x = el('button', 'chip mini', t('opt.safety.revoke'));
+      x.addEventListener('click', async () => {
+        await this.onRevoke(sess.id, tool);
+        c.remove();
+      });
+      c.appendChild(x);
+      list.appendChild(c);
+    }
+    this.body.appendChild(list);
+    this.note(t('opt.safety.alwaysNote'));
+    this.body.appendChild(el('div', 'opt-sub', t('opt.safety.gated')));
+    const grid = el('div', 'opt-keys');
+    for (const [k, d] of [['write_file', t('opt.safety.writeFile')], ['edit_file', t('opt.safety.editFile')], ['run_command', t('opt.safety.runCommand')]]) {
+      const r = el('div', 'opt-key');
+      r.appendChild(el('kbd', '', k));
+      r.appendChild(el('span', '', d));
+      grid.appendChild(r);
+    }
+    this.body.appendChild(grid);
+    this.note(t('opt.safety.dangerNote'));
+    let auto = false;
+    try {
+      auto = (await api('GET', '/api/settings')).autoApprove;
+    } catch {
+      auto = false;
+    }
+    if (this.current !== 'safety') return;
+    this.row(t('opt.safety.auto'), auto ? t('opt.safety.autoOn') : t('opt.safety.autoOff'), el('b', auto ? 'c-red' : 'c-mint', auto ? 'ON' : 'OFF'));
+  }
+
+  async buildData() {
+    let s = null;
+    try {
+      s = await api('GET', '/api/settings');
+    } catch {
+      s = null;
+    }
+    if (this.current !== 'data') return;
+    if (s) this.row(t('opt.data.dir'), t('opt.data.dirHelp'), el('code', 'opt-path', s.sessionsDir));
+    const exp = el('button', 'chip', t('opt.data.exportBtn'));
+    exp.addEventListener('click', () => this.onExport());
+    this.row(t('opt.data.export'), t('opt.data.exportHelp'), exp);
+    this.note(t('opt.data.archiveNote'));
+  }
+}

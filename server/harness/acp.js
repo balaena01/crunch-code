@@ -1,0 +1,416 @@
+// ACP (Agent Client Protocol): one adapter for every agent CLI that speaks it — Grok Build
+// (`grok agent stdio`), Gemini CLI (`gemini --experimental-acp`) and others. JSON-RPC 2.0 over
+// stdio, one JSON object per line.
+//   → initialize {protocolVersion:1, clientCapabilities:{fs:{…false}, terminal:false}}
+//   → (authenticate {methodId})   → session/new {cwd, mcpServers:[]}   (session/load to resume)
+//   → session/prompt {sessionId, prompt:[text / image blocks]}   ← {stopReason}
+//   ← session/update {update:{sessionUpdate:'agent_message_chunk' | 'agent_thought_chunk' |
+//                              'tool_call' | 'tool_call_update' | …}}
+//   ← session/request_permission {toolCall, options:[{optionId, kind:'allow_once'|…}]}  (agent → us)
+//   → {outcome:{outcome:'selected', optionId}} | {outcome:{outcome:'cancelled'}}
+//   → session/cancel (notification) on STOP
+// We offer no file system and no terminal of our own: the agent works with its own tools, and every
+// tool that needs permission asks through request_permission, which becomes a BOSS ENCOUNTER (the
+// session's permission mode applies). Auto-approve flags (--yolo, --always-approve) are never used.
+import { spawnBin, readJsonLines } from './bin.js';
+import { estimateTokens, contentText } from '../tokens.js';
+import { describeForApproval } from '../tools.js';
+
+const CLIENT_INFO = { name: 'crunch-code', title: 'Crunch Code', version: '0.1.0' };
+const IMAGE_FILE = /(?:[A-Za-z]:[\\/]|\/)[^\s"'<>|*?\n]+?\.(?:png|jpe?g|gif|webp|bmp|avif)\b/gi;
+
+// ── a JSON-RPC 2.0 peer over a child process ─────────────────────────────
+export class AcpPeer {
+  constructor(bin, args, { cwd, label = 'agent' } = {}) {
+    this.label = label;
+    this.child = spawnBin(bin, args, { cwd: cwd || process.cwd() });
+    this.nextId = 1;
+    this.pending = new Map();
+    this.onNotify = () => {};
+    this.onRequest = (msg) => this.respondError(msg.id, -32601, `method not supported: ${msg.method}`);
+    this.stderr = '';
+    this.exited = new Promise((resolve) => this.child.on('exit', (code) => resolve(code)));
+    this.child.on('error', (err) => {
+      for (const p of this.pending.values()) p.reject(err);
+      this.pending.clear();
+    });
+    this.child.stderr.on('data', (d) => (this.stderr = (this.stderr + d).slice(-4000)));
+    this.exited.then((code) => {
+      for (const p of this.pending.values()) p.reject(new Error(`${label} exited (${code}) ${this.tail()}`.trim()));
+      this.pending.clear();
+    });
+    // agents may log plain text on stdout: anything that is not JSON is ignored
+    readJsonLines(this.child.stdout, (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.method && msg.id != null) this.onRequest(msg);
+      else if (msg.method) this.onNotify(msg);
+      else if (msg.id != null && this.pending.has(msg.id)) {
+        const p = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) p.reject(Object.assign(new Error(msg.error.message || `${label} error`), { code: msg.error.code, data: msg.error.data }));
+        else p.resolve(msg.result || {});
+      }
+    }, () => {});
+  }
+
+  tail() {
+    return this.stderr.trim().split('\n').slice(-2).join(' ');
+  }
+
+  write(obj) {
+    if (!this.child.stdin.destroyed) this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...obj })}\n`);
+  }
+
+  // timeout 0 = wait as long as it takes (a prompt runs until the agent is done)
+  request(method, params, timeout = 60000) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = timeout ? setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`${this.label}: ${method} timed out`));
+      }, timeout) : null;
+      this.pending.set(id, {
+        resolve: (r) => (clearTimeout(timer), resolve(r)),
+        reject: (e) => (clearTimeout(timer), reject(e)),
+      });
+      this.write({ id, method, params: params || {} });
+    });
+  }
+
+  notify(method, params) {
+    this.write({ method, params: params || {} });
+  }
+
+  respond(id, result) {
+    this.write({ id, result });
+  }
+
+  respondError(id, code, message) {
+    this.write({ id, error: { code, message } });
+  }
+
+  initialize() {
+    return this.request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: CLIENT_INFO }, 60000);
+  }
+
+  close() {
+    try {
+      this.child.stdin.end();
+    } catch {
+      /* gone */
+    }
+    const t = setTimeout(() => {
+      try {
+        this.child.kill();
+      } catch {
+        /* gone */
+      }
+    }, 1500);
+    this.exited.then(() => clearTimeout(t));
+  }
+}
+
+const looksLikeAuth = (err) => err && (err.code === -32000 || /auth|login|sign.?in|credential/i.test(String(err.message || '')));
+
+// sign in with a non-interactive method the agent offers (a cached login, an API key in the env).
+// Methods that would open a browser are never started from here: the user signs in from OPTIONS.
+export async function authenticate(peer, authMethods, prefer) {
+  const ids = (authMethods || []).map((m) => m.id);
+  const pick = prefer.find((id) => ids.includes(id));
+  if (!pick) throw new Error(`${peer.label}: not signed in (sign in from OPTIONS → MODELS)`);
+  await peer.request('authenticate', { methodId: pick, _meta: { headless: true } }, 60000);
+  return pick;
+}
+
+const blockText = (b) => (b && b.type === 'text' ? String(b.text || '') : '');
+
+function contentOut(content) {
+  const out = [];
+  for (const c of content || []) {
+    if (!c) continue;
+    if (c.type === 'content') {
+      const t = blockText(c.content);
+      if (t) out.push(t);
+      else if (c.content && c.content.type === 'resource_link' && c.content.uri) out.push(String(c.content.uri));
+    } else if (c.type === 'diff') {
+      out.push(`── ${c.path || ''}\n${String(c.newText || '').slice(0, 1500)}`);
+    }
+  }
+  return out.join('\n');
+}
+
+const KIND_NAME = { read: 'read_file', edit: 'edit_file', delete: 'delete_file', move: 'move_file', search: 'search', execute: 'shell', fetch: 'web_fetch', think: 'think' };
+function toolName(u) {
+  if (KIND_NAME[u.kind]) return KIND_NAME[u.kind];
+  const title = String(u.title || '').trim();
+  if (/^image[_ ]?gen|generate.?image|imagine/i.test(title)) return 'image_gen';
+  const word = (title.match(/^[A-Za-z][\w.-]{0,30}/) || [''])[0];
+  return word ? word.toLowerCase() : 'tool';
+}
+function toolArgs(u) {
+  const raw = u.rawInput && typeof u.rawInput === 'object' ? { ...u.rawInput } : {};
+  if (u.title && !raw.title) raw.title = String(u.title);
+  const loc = (u.locations || []).find((l) => l && l.path);
+  if (loc && !raw.path && !raw.file_path) raw.path = String(loc.path);
+  return raw;
+}
+
+// what a permission request is, in BOSS ENCOUNTER terms
+async function describePermission(u, workspace) {
+  const raw = u.rawInput && typeof u.rawInput === 'object' ? u.rawInput : {};
+  const paths = (u.locations || []).map((l) => l && l.path).filter(Boolean);
+  const diffs = (u.content || []).filter((c) => c && c.type === 'diff');
+  if (u.kind === 'execute') {
+    const command = String(raw.command || raw.cmd || (Array.isArray(raw.argv) ? raw.argv.join(' ') : '') || u.title || '');
+    return { tool: 'run_command', details: await describeForApproval('run_command', { command }, workspace) };
+  }
+  if (u.kind === 'edit' || u.kind === 'delete' || u.kind === 'move') {
+    const targets = [...new Set([...paths, ...diffs.map((d) => d.path).filter(Boolean)])];
+    const fresh = diffs.length && diffs.every((d) => !d.oldText);
+    return {
+      tool: fresh ? 'write_file' : 'edit_file',
+      details: {
+        target: targets.join(', ') || String(u.title || '(files)'),
+        preview: diffs.map((d) => `── ${d.path}\n${String(d.newText || '').slice(0, 1500)}`).join('\n').slice(0, 2400) || String(u.title || ''),
+        note: u.kind === 'delete' ? 'delete' : u.kind === 'move' ? 'move' : targets.length > 1 ? `${targets.length} files` : '',
+        risk: u.kind === 'delete' ? 'high' : 'low',
+      },
+    };
+  }
+  return {
+    tool: toolName(u),
+    details: { target: String(u.title || toolName(u)), preview: JSON.stringify(raw, null, 1).slice(0, 1200), note: u.kind || '', risk: u.kind === 'fetch' ? 'medium' : 'low' },
+  };
+}
+
+// the earlier conversation, for an agent that cannot load its old session
+function historyText(messages) {
+  const lines = [];
+  for (const m of messages.slice(0, -1)) {
+    if (m._kind) continue;
+    const text = contentText(m.content).trim();
+    if (!text) continue;
+    lines.push(`${m.role === 'user' ? 'User' : 'Assistant'}: ${text.length > 1200 ? `${text.slice(0, 1199)}…` : text}`);
+  }
+  const all = lines.join('\n\n');
+  return all.length > 8000 ? `…\n${all.slice(-8000)}` : all;
+}
+
+function toPrompt(content, { images }) {
+  const blocks = [];
+  const texts = [];
+  for (const p of Array.isArray(content) ? content : [{ type: 'text', text: String(content || '') }]) {
+    if (p && p.type === 'image_url') {
+      const m = String((p.image_url && p.image_url.url) || '').match(/^data:(image\/[\w.+-]+);base64,(.+)$/);
+      if (m && images) blocks.push({ type: 'image', mimeType: m[1], data: m[2] });
+    } else if (p && p.type === 'text') texts.push(String(p.text || ''));
+  }
+  return [...blocks, { type: 'text', text: texts.join('\n') }];
+}
+
+// cfg: { label, bin(), args({model, effort}), authPrefer() → [method ids] }
+// runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession })
+export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession }) {
+  const b = cfg.bin();
+  if (!b) throw new Error(`${cfg.label} is not installed`);
+  const last = messages[messages.length - 1];
+  const peer = new AcpPeer(b, cfg.args({ model, effort }), { cwd: workspace, label: cfg.label });
+  let step = 0;
+  let prefillOpen = false;
+  let thinkingOpen = false;
+  let needStep = false;
+  let sessionId = null;
+  let loading = false;
+  let finalText = '';
+  let thoughts = '';
+  let cancelled = false;
+  const tools = new Map();
+
+  const startStep = (label, tokens) => {
+    step++;
+    emit({ type: 'step.start', step });
+    emit({ type: 'prefill.start', segments: [{ label, tokens: Math.max(1, tokens), cached: false }] });
+    prefillOpen = true;
+  };
+  const endPrefill = () => {
+    if (needStep) {
+      needStep = false;
+      emit({ type: 'step.end', step });
+      startStep('RESULTS', 1);
+    }
+    if (!prefillOpen) return;
+    prefillOpen = false;
+    emit({ type: 'prefill.end' });
+  };
+  const closeThinking = () => {
+    if (!thinkingOpen) return;
+    thinkingOpen = false;
+    emit({ type: 'thinking.end' });
+  };
+  const openTool = (u) => {
+    const t = { ...u, done: false };
+    tools.set(u.toolCallId, t);
+    endPrefill();
+    closeThinking();
+    emit({ type: 'tool.call', id: u.toolCallId, name: toolName(t), args: JSON.stringify(toolArgs(t)) });
+    return t;
+  };
+  const closeTool = (t) => {
+    if (t.done) return;
+    t.done = true;
+    const ok = t.status === 'completed';
+    const raw = t.rawOutput == null ? '' : typeof t.rawOutput === 'string' ? t.rawOutput : JSON.stringify(t.rawOutput, null, 1);
+    const output = [contentOut(t.content), raw].filter(Boolean).join('\n').slice(0, 4000);
+    // a picture the tool made (image generation reports where it saved the file): shown in the LOG
+    const images = ok ? [...new Set((output.match(IMAGE_FILE) || []).map((p) => p.trim()))].slice(0, 8) : [];
+    emit({ type: 'tool.result', id: t.toolCallId, ok, summary: ok ? String(t.title || 'done').slice(0, 80) : t.status === 'failed' ? 'failed' : String(t.status || 'done'), output, ...(images.length ? { images } : {}) });
+    needStep = true;
+  };
+
+  peer.onNotify = (msg) => {
+    if (msg.method !== 'session/update' || loading) return; // a loaded session replays its history first
+    const u = (msg.params && msg.params.update) || {};
+    switch (u.sessionUpdate) {
+      case 'agent_message_chunk': {
+        const text = blockText(u.content);
+        if (!text) break;
+        endPrefill();
+        closeThinking();
+        finalText += text;
+        emit({ type: 'text.delta', text });
+        break;
+      }
+      case 'agent_thought_chunk': {
+        const text = blockText(u.content);
+        if (!text) break;
+        endPrefill();
+        thinkingOpen = true;
+        thoughts += text;
+        emit({ type: 'thinking.delta', text });
+        break;
+      }
+      case 'tool_call':
+      case 'tool_call_update': {
+        if (!u.toolCallId) break;
+        const t = tools.get(u.toolCallId) || openTool(u);
+        for (const [k, v] of Object.entries(u)) if (v != null && k !== 'sessionUpdate') t[k] = v;
+        if (t.status === 'completed' || t.status === 'failed') closeTool(t);
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
+  peer.onRequest = async (msg) => {
+    if (msg.method !== 'session/request_permission') return peer.respondError(msg.id, -32601, `method not supported: ${msg.method}`);
+    const p = msg.params || {};
+    const tc = p.toolCall || {};
+    const u = { ...(tools.get(tc.toolCallId) || {}), ...tc };
+    let decision = 'deny';
+    try {
+      const { tool, details } = await describePermission(u, workspace);
+      decision = await approve({ id: tc.toolCallId || `perm-${msg.id}`, tool, emit, signal, details });
+    } catch {
+      decision = 'deny';
+    }
+    const options = Array.isArray(p.options) ? p.options : [];
+    // the first kind (in this order of preference) that the agent offers
+    const pick = (...kinds) => {
+      for (const k of kinds) {
+        const o = options.find((x) => x.kind === k);
+        if (o) return o.optionId;
+      }
+      return undefined;
+    };
+    const optionId = decision === 'always' ? pick('allow_always', 'allow_once') : decision === 'allow' ? pick('allow_once', 'allow_always') : pick('reject_once', 'reject_always');
+    peer.respond(msg.id, { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } });
+  };
+
+  const onAbort = () => {
+    cancelled = true;
+    if (sessionId) peer.notify('session/cancel', { sessionId });
+    setTimeout(() => peer.close(), 4000);
+  };
+  if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    emit({ type: 'turn.start' });
+    startStep('PROMPT', estimateTokens(contentText(last && last.content)));
+    const init = await peer.initialize();
+    const caps = init.agentCapabilities || {};
+    const authMethods = init.authMethods || [];
+    const open = async () => {
+      if (resume && caps.loadSession) {
+        loading = true;
+        try {
+          await peer.request('session/load', { sessionId: resume, cwd: workspace, mcpServers: [] }, 120000);
+          return { id: resume, loaded: true };
+        } catch {
+          /* the old session is gone: start a new one */
+        } finally {
+          loading = false;
+        }
+      }
+      const r = await peer.request('session/new', { cwd: workspace, mcpServers: [] }, 120000);
+      return { id: r.sessionId, loaded: false, models: r.models };
+    };
+    let opened;
+    try {
+      opened = await open();
+    } catch (err) {
+      if (!looksLikeAuth(err) || !authMethods.length) throw err;
+      await authenticate(peer, authMethods, cfg.authPrefer());
+      opened = await open();
+    }
+    sessionId = opened.id;
+    if (sessionId && onSession) onSession(sessionId);
+    if (model && model !== 'default' && model !== 'auto' && opened.models && Array.isArray(opened.models.availableModels) && opened.models.availableModels.some((m) => m.modelId === model)) {
+      await peer.request('session/set_model', { sessionId, modelId: model }, 30000).catch(() => {});
+    }
+    const prompt = toPrompt(last && last.content, { images: !!(caps.promptCapabilities && caps.promptCapabilities.image) });
+    const before = [];
+    if (appendSystemPrompt) before.push({ type: 'text', text: `<system-reminder>\n${appendSystemPrompt}\n</system-reminder>` });
+    if (!opened.loaded) {
+      const h = historyText(messages);
+      if (h) before.push({ type: 'text', text: `<earlier-conversation>\n${h}\n</earlier-conversation>` });
+    }
+    const res = await Promise.race([
+      peer.request('session/prompt', { sessionId, prompt: [...before, ...prompt] }, 0),
+      peer.exited.then((code) => {
+        throw new Error(cancelled ? 'aborted' : `${cfg.label} stopped (exit ${code}) ${peer.tail()}`.trim());
+      }),
+    ]);
+    endPrefill();
+    closeThinking();
+    for (const t of tools.values()) if (!t.done) closeTool({ ...t, status: t.status || 'completed' });
+    emit({ type: 'usage', prompt: estimateTokens(JSON.stringify(prompt)) + estimateTokens(appendSystemPrompt || ''), completion: estimateTokens(finalText + thoughts), cacheHit: 0, estimated: true });
+    emit({ type: 'step.end', step });
+    if ((signal && signal.aborted) || res.stopReason === 'cancelled') throw new Error('aborted');
+    if (res.stopReason === 'refusal') emit({ type: 'error', message: `${cfg.label} refused the request` });
+    else emit({ type: 'turn.end', messages: [{ role: 'assistant', content: finalText }] });
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort);
+    peer.close();
+  }
+}
+
+// a quick handshake for status checks: initialize, then (optionally) a silent sign-in
+export async function probe(bin, args, { label, cwd, authPrefer = null } = {}) {
+  const peer = new AcpPeer(bin, args, { cwd, label });
+  try {
+    const init = await Promise.race([peer.initialize(), peer.exited.then((c) => Promise.reject(new Error(`${label} exited (${c}) ${peer.tail()}`.trim())))]);
+    let signedIn = null;
+    if (authPrefer) {
+      try {
+        await authenticate(peer, init.authMethods || [], authPrefer);
+        signedIn = true;
+      } catch {
+        signedIn = false;
+      }
+    }
+    return { init, signedIn };
+  } finally {
+    peer.close();
+  }
+}

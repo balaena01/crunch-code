@@ -1,0 +1,14 @@
+Saved [art/characters/kujira/raw/cutin-oops-v2.png](art/characters/kujira/raw/cutin-oops-v2.png)  
+Size: 1254 × 1254 pixels  
+Generations: 3; selected #3
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. OK
+7. OK
+8. OK
+
+Socks are outside the crop. Real alpha is present, but antialiasing, excess colors, and an uneven pixel grid remain.

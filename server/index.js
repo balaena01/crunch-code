@@ -1,0 +1,652 @@
+import http from 'node:http';
+import https from 'node:https';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { exec } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { runMockTurn } from './mock.js';
+import { runAgentTurn } from './agent.js';
+import { answerApproval, approvalState } from './approvals.js';
+import { SessionStore, HttpError, httpError, sseHead, writeSSE } from './sessions.js';
+import { msg, reqLang } from './i18n.js';
+import { resolveReplyLang } from './languages.js';
+import { HarnessRegistry } from './harness/index.js';
+import { replyRules } from './prompt.js';
+import { Settings, DATA_DIR, DATA_DIR_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
+import { envOf } from './env.js';
+import { GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
+import { Orchestrator } from './orchestrator/index.js';
+import { runMockWorker } from './orchestrator/mockplay.js';
+import { WORKTREES_DIR } from './orchestrator/worktree.js';
+import { resolveImage, sendImage, codexImageDir } from './media.js';
+import { IMAGE_DIR as GROK_IMAGE_DIR } from './harness/grok.js';
+import { CharacterStudio } from './characters/studio.js';
+import { MAX_SHARE_BYTES } from './characters/share.js';
+import { Push } from './push.js';
+import { RUN_ID } from './orchestrator/runlog.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WEB_ROOT = path.join(ROOT, 'web');
+const PORT = Number(process.env.PORT || 3939);
+const HOST = process.env.HOST || '127.0.0.1';
+
+const settings = new Settings();
+// Claude Code / Codex: their status and model lists load in the background
+const harnesses = new HarnessRegistry();
+settings.harness = harnesses;
+harnesses.refreshAll().catch(() => {});
+
+// one turn with a resolved model in a given folder. The orchestrator's workers add:
+//   maxSteps  a profile's step limit;  system  the worker rules (a harness gets them appended to
+//   its system prompt; our loop reads them from the <system-reminder> in messages)
+//   worker    { taskId, attempt, type, writes, objective, conflicts }: the mock plays a RAID worker
+function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null }) {
+  const m = model || settings.resolve(settings.defaultModel);
+  if (m.provider === 'harness') {
+    // the harness runs its own loop and tools in the folder; we add our reply rules to its prompt
+    const rules = replyRules(replyLang);
+    return harnesses.runTurn(m.harness, { messages, emit, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: (system ? [system, '', ...rules] : rules).join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps });
+  }
+  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang }) : runMockTurn({ messages, emit, signal, approve, replyLang });
+  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission };
+  return runAgentTurn({ config, messages, emit, signal, approve });
+}
+
+// sessions used to live under workspaces/<folder>-<hash>/sessions; fold them into one list
+const SESSIONS_DIR = path.join(DATA_DIR, 'sessions');
+function migrateLegacySessions() {
+  const base = path.join(DATA_DIR, 'workspaces');
+  if (!fs.existsSync(base)) return;
+  const slug = `${path.basename(DEFAULT_WORKSPACE).replace(/[^\w.-]+/g, '_') || 'root'}-${crypto.createHash('sha1').update(DEFAULT_WORKSPACE).digest('hex').slice(0, 8)}`;
+  fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+  for (const d of fs.readdirSync(base)) {
+    const dir = path.join(base, d, 'sessions');
+    if (!fs.existsSync(dir)) continue;
+    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json'))) {
+      try {
+        const s = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+        // only the current folder's sessions can be matched to a path; the rest ask for a folder
+        if (!s.workspace) s.workspace = d === slug ? DEFAULT_WORKSPACE : null;
+        fs.writeFileSync(path.join(SESSIONS_DIR, f), JSON.stringify(s));
+        fs.unlinkSync(path.join(dir, f));
+      } catch (err) {
+        console.warn(`  ! could not migrate ${f}: ${err.message}`);
+      }
+    }
+  }
+}
+migrateLegacySessions();
+const store = new SessionStore({ dir: SESSIONS_DIR, runner: runTurn, settings });
+// orchestrator mode: a RAID is a session turn whose workers are child dispatches of runTurn
+const orchestrator = new Orchestrator({ settings, harnesses, runner: runTurn });
+store.orchestrator = orchestrator;
+// character sessions (GUILD → CHARACTERS): the studio runs their turns (server/characters/studio.js)
+const studio = new CharacterStudio({ dataDir: DATA_DIR, harnesses });
+store.characters = studio;
+// phone notifications (OPTIONS → ALERTS): a BOSS waiting, a PARTY to form, a turn done or failed
+const push = new Push({ dataDir: DATA_DIR, contact: envOf('PUSH_CONTACT') || undefined, allowLocal: envOf('PUSH_ALLOW_LOCAL') === '1' });
+store.notify = (kind, s, extra = {}) =>
+  push.notify(kind, (lang) => ({
+    title: msg(lang, `push.${kind}.title`),
+    body: msg(lang, `push.${kind}.body`, { session: `${s.sigil || ''} ${s.title || ''}`.trim(), tool: extra.tool || '', target: extra.target || '', summary: extra.summary || '' }).trim(),
+    tag: `${kind === 'done' || kind === 'fail' ? 'end' : kind}-${s.id}`,
+    url: `/#${s.id}`,
+  }));
+orchestrator.recover().catch((err) => console.warn(`  ! orchestrator recovery: ${err.message}`));
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+// ── request guard ─────────────────────────────────────────────────────────
+// The agent can write files and run commands, so the API must only answer this app's own page:
+//  - Host must be the local address (blocks DNS-rebinding pages from reading the API)
+//  - writes must come from our own origin with a JSON body (blocks cross-site form / no-cors POSTs)
+const allowedHosts = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, `[::1]:${PORT}`, ...String(envOf('ALLOWED_HOSTS') || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)]);
+function guard(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  if (!allowedHosts.has(host)) return [421, `unexpected Host "${host}" (set CRUNCH_ALLOWED_HOSTS to allow it)`];
+  if (req.method === 'GET' || req.method === 'HEAD') return null;
+  const origin = req.headers.origin;
+  if (origin && origin !== 'null') {
+    let oh = '';
+    try {
+      oh = new URL(origin).host.toLowerCase();
+    } catch {
+      oh = '';
+    }
+    if (!allowedHosts.has(oh)) return [403, 'cross-origin request refused'];
+  } else if (origin === 'null') return [403, 'opaque-origin request refused'];
+  // only POST can be sent cross-site without a CORS preflight (forms, no-cors fetch), and never as JSON
+  if (req.method === 'POST' && !/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) return [415, 'send JSON (Content-Type: application/json)'];
+  return null;
+}
+
+function readBody(req, limit = 32 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(new HttpError(413, 'request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+async function readJson(req, limit) {
+  const raw = await readBody(req, limit);
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    throw new HttpError(400, `invalid JSON: ${err.message}`);
+  }
+}
+
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+// settings errors are user errors
+const wrap = (fn) => {
+  try {
+    return fn();
+  } catch (err) {
+    throw err instanceof HttpError ? err : new HttpError(400, err.message, err.key, err.vars);
+  }
+};
+
+// "Fetch available models": ask an OpenAI-compatible endpoint for GET /models
+function fetchModelIds(baseURL, apiKey) {
+  return new Promise((resolve, reject) => {
+    let url;
+    try {
+      url = new URL(`${String(baseURL).replace(/\/+$/, '')}/models`);
+    } catch {
+      reject(httpError(400, 'err.baseUrlBad'));
+      return;
+    }
+    const lib = url.protocol === 'https:' ? https : http;
+    const req = lib.request(url, { method: 'GET', headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}, timeout: 12000 }, (res) => {
+      let buf = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => {
+        if (buf.length < 4e6) buf += c;
+      });
+      res.on('end', () => {
+        if (res.statusCode >= 400) {
+          reject(httpError(502, 'err.discoverHttp', { status: res.statusCode }));
+          return;
+        }
+        try {
+          const j = JSON.parse(buf);
+          const list = Array.isArray(j) ? j : j.data || j.models || [];
+          resolve([...new Set(list.map((m) => (typeof m === 'string' ? m : m.id || m.name)).filter(Boolean))].slice(0, 500));
+        } catch {
+          reject(httpError(502, 'err.discoverFormat'));
+        }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', (err) => reject(httpError(502, 'err.connect', { message: err.message })));
+    req.end();
+  });
+}
+
+// the user-global AGENTS.md (OPTIONS → AGENTS.md): read and written whole; empty removes it
+function readGlobalInstructions() {
+  let text = '';
+  try {
+    text = fs.readFileSync(GLOBAL_INSTRUCTIONS, 'utf8');
+  } catch {
+    text = '';
+  }
+  return { path: GLOBAL_INSTRUCTIONS, text, bytes: Buffer.byteLength(text), max: INSTRUCTION_BUDGET, exists: fs.existsSync(GLOBAL_INSTRUCTIONS) };
+}
+
+function writeGlobalInstructions(text) {
+  if (typeof text !== 'string') throw new HttpError(400, 'text must be a string');
+  const body = text.replace(/\r\n/g, '\n');
+  if (Buffer.byteLength(body) > INSTRUCTION_BUDGET) throw httpError(400, 'err.tooLong', { kb: INSTRUCTION_BUDGET / 1024 });
+  fs.mkdirSync(path.dirname(GLOBAL_INSTRUCTIONS), { recursive: true });
+  if (!body.trim()) {
+    fs.rmSync(GLOBAL_INSTRUCTIONS, { force: true });
+  } else {
+    const tmp = `${GLOBAL_INSTRUCTIONS}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, body.endsWith('\n') ? body : `${body}\n`);
+    fs.renameSync(tmp, GLOBAL_INSTRUCTIONS);
+  }
+  return readGlobalInstructions();
+}
+
+// stateless turn: the caller sends the whole history (scripts / recordings)
+async function handleTurn(req, res) {
+  const payload = await readJson(req);
+  const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  sseHead(res);
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort();
+  });
+  const emit = (event) => writeSSE(res, { t: Date.now(), ...event });
+  const heartbeat = setInterval(() => {
+    if (!res.writableEnded && !res.destroyed) res.write(': hb\n\n');
+  }, 15000);
+  try {
+    await runTurn({ messages, emit, signal: ac.signal, replyLang: resolveReplyLang(settings.replyLang, reqLang(req)) });
+  } catch (err) {
+    if (!ac.signal.aborted) emit({ type: 'error', message: String((err && err.message) || err) });
+  } finally {
+    clearInterval(heartbeat);
+    if (!res.writableEnded) res.end();
+  }
+}
+
+// /api/characters…: list, create (with its session), settings, reference images, draw-off pick,
+// and studio actions (they run as the character session's turns)
+// phone notifications: the VAPID key for subscribing, the devices, a test, and "I am on screen"
+async function pushRoute(req, res, p, m) {
+  if (p === '/api/push' && m === 'GET') return sendJson(res, 200, { publicKey: push.publicKey, devices: push.devices() });
+  if (p === '/api/push/subscribe' && m === 'POST') {
+    const r = push.subscribe({ ...(await readJson(req, 16 * 1024)), lang: reqLang(req) });
+    return r.error ? sendJson(res, 400, { error: msg(reqLang(req), `err.push.${r.error}`) }) : sendJson(res, 201, { id: r.id, devices: push.devices() });
+  }
+  if (p === '/api/push/test' && m === 'POST') {
+    const { id } = await readJson(req, 4096);
+    const results = await push.notify('test', (lang) => ({ title: msg(lang, 'push.test.title'), body: msg(lang, 'push.test.body'), tag: 'test', url: '/' }), { only: id ? String(id) : null, force: true });
+    return sendJson(res, 200, { results });
+  }
+  if (p === '/api/push/presence' && m === 'POST') {
+    const { id, visible } = await readJson(req, 4096);
+    push.presence(String(id || ''), !!visible);
+    return sendJson(res, 200, { ok: true });
+  }
+  const pm = p.match(/^\/api\/push\/([0-9a-f]{16})$/);
+  if (pm && m === 'PATCH') return push.update(pm[1], await readJson(req, 4096)) ? sendJson(res, 200, { devices: push.devices() }) : sendJson(res, 404, { error: 'not found' });
+  if (pm && m === 'DELETE') return push.remove(pm[1]) ? sendJson(res, 200, { devices: push.devices() }) : sendJson(res, 404, { error: 'not found' });
+  return sendJson(res, 404, { error: 'not found' });
+}
+
+async function characterRoute(req, res, url, p, m) {
+  if (p === '/api/characters' && m === 'GET') return sendJson(res, 200, { characters: studio.list(), backends: studio.backends() });
+  if (p === '/api/characters' && m === 'POST') {
+    const body = await readJson(req, 64 * 1024);
+    const id = studio.create(body);
+    const w = studio.where(id);
+    const s = store.createCharacterSession({ characterId: id, dir: w.dir, title: studio.summary(id).name });
+    studio.attachSession(id, s.id);
+    return sendJson(res, 201, { character: studio.detail(id), session: store.meta(s) });
+  }
+  // a character someone shared (one .crunch-character.json file) → a new character of your own
+  if (p === '/api/characters/import' && m === 'POST') {
+    const id = studio.importShare(await readJson(req, MAX_SHARE_BYTES));
+    return sendJson(res, 201, { character: studio.summary(id) });
+  }
+  const cm = p.match(/^\/api\/characters\/([a-z0-9-]{1,40})(?:\/(refs|adopt|run|session|export))?$/);
+  if (!cm) return sendJson(res, 404, { error: 'not found' });
+  const [, id, sub] = cm;
+  if (!sub && m === 'GET') return sendJson(res, 200, studio.detail(id));
+  if (!sub && m === 'PATCH') {
+    studio.patch(id, await readJson(req, 256 * 1024));
+    return sendJson(res, 200, studio.detail(id));
+  }
+  if (sub === 'refs' && m === 'POST') {
+    studio.addRef(id, await readJson(req, 12 * 1024 * 1024));
+    return sendJson(res, 200, studio.detail(id));
+  }
+  if (sub === 'refs' && m === 'DELETE') {
+    studio.removeRef(id, String(url.searchParams.get('ref') || ''));
+    return sendJson(res, 200, studio.detail(id));
+  }
+  if (sub === 'export' && m === 'GET') {
+    const { name, body } = studio.shareFile(id, { full: url.searchParams.get('full') === '1' });
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    return res.end(JSON.stringify(body));
+  }
+  if (sub === 'adopt' && m === 'POST') {
+    studio.adopt(id, String((await readJson(req, 4096)).backend || ''));
+    return sendJson(res, 200, studio.detail(id));
+  }
+  // the character's session (made again if it was deleted)
+  const sessionOf = () => {
+    const w = studio.must(id, { writable: true });
+    const sid = studio.summary(id).sessionId;
+    const known = sid && store.sessions.get(sid);
+    if (known && known.kind === 'character' && known.character === id) return known; // a copied folder may name another character's session
+    const s = store.createCharacterSession({ characterId: id, dir: w.dir, title: studio.summary(id).name });
+    studio.attachSession(id, s.id);
+    return s;
+  };
+  if (sub === 'session' && m === 'POST') return sendJson(res, 200, { session: store.meta(sessionOf()) });
+  if (sub === 'run' && m === 'POST') {
+    const body = await readJson(req, 64 * 1024);
+    const s = sessionOf();
+    const label = `🎨 ${String(body.action || '').toUpperCase()}${Array.isArray(body.assets) && body.assets.length ? ` · ${body.assets.join(', ')}` : ''}${body.note ? ` · ${String(body.note).slice(0, 80)}` : ''}`;
+    const r = store.startTurn(s.id, { content: label, display: { text: label }, character: body }, { uiLang: reqLang(req) });
+    return sendJson(res, 202, { ...r, sessionId: s.id });
+  }
+  return sendJson(res, 405, { error: 'method not allowed' });
+}
+
+function serveStatic(req, res, pathname) {
+  let rel;
+  try {
+    rel = decodeURIComponent(pathname);
+  } catch {
+    sendJson(res, 400, { error: 'bad path' });
+    return;
+  }
+  if (rel === '/') rel = '/index.html';
+  const ca = rel.match(/^\/assets\/characters\/([a-z0-9-]{1,40})\/([\w.-]{1,80})$/);
+  const own = ca && studio.assetFile(ca[1], ca[2]);
+  if (own && !own.startsWith(WEB_ROOT + path.sep)) {
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(own).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+    fs.createReadStream(own).pipe(res);
+    return;
+  }
+  const abs = path.resolve(WEB_ROOT, `.${rel}`);
+  if (!abs.startsWith(WEB_ROOT + path.sep)) {
+    sendJson(res, 403, { error: 'forbidden' });
+    return;
+  }
+  fs.stat(abs, (err, st) => {
+    if (err || !st.isFile()) {
+      sendJson(res, 404, { error: 'not found' });
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream',
+      'Cache-Control': 'no-cache',
+    });
+    fs.createReadStream(abs).pipe(res);
+  });
+}
+
+const publicConfig = () => {
+  const m = settings.resolve(settings.defaultModel);
+  return { model: m.label, modelRef: m.ref, provider: m.provider, workspace: path.basename(DEFAULT_WORKSPACE), vision: m.vision, approvals: approvalState() };
+};
+
+function workspaceList() {
+  const counts = {};
+  for (const s of store.sessions.values()) if (s.workspace) counts[s.workspace] = (counts[s.workspace] || 0) + 1;
+  return {
+    list: settings.workspaces.map((p) => ({ path: p, name: path.basename(p) || p, exists: fs.existsSync(p), branch: gitBranch(p), sessions: counts[p] || 0, isDefault: p === DEFAULT_WORKSPACE })),
+    last: settings.lastWorkspace,
+    default: DEFAULT_WORKSPACE,
+  };
+}
+
+// model.reason is a code ('noKey'); say it in the requester's language
+const localModels = (models, lang) => models.map((x) => (x.reason ? { ...x, reason: msg(lang, `reason.${x.reason}`) } : x));
+const publicSettings = (req) => {
+  const pub = settings.public();
+  return { ...pub, models: localModels(pub.models || [], reqLang(req)) };
+};
+
+// ── orchestrator settings / stats / runs ────────────────────────────────
+async function orchRoute(req, res, url, p, m) {
+  const o = orchestrator;
+  const lang = reqLang(req);
+  const sub = p.slice('/api/orchestrator/'.length);
+  const body = () => readJson(req, 512 * 1024);
+  if (sub === 'catalog' && m === 'GET') return sendJson(res, 200, { types: o.store.catalog });
+  if (sub === 'catalog' && m === 'PUT') {
+    const b = await body();
+    const custom = wrap(() => o.store.setCustomTypes(b.custom));
+    return sendJson(res, 200, { custom, types: o.store.catalog });
+  }
+  if (sub === 'config' && m === 'GET') return sendJson(res, 200, o.store.config);
+  if (sub === 'config' && m === 'PUT') {
+    const b = await body();
+    return sendJson(res, 200, wrap(() => o.store.setConfig(b)));
+  }
+  if (sub === 'profiles' && m === 'GET') return sendJson(res, 200, o.store.profiles);
+  if (sub === 'profiles' && m === 'PUT') {
+    const b = await body();
+    return sendJson(res, 200, wrap(() => o.store.setProfiles(b)));
+  }
+  if (sub === 'policy' && m === 'GET') return sendJson(res, 200, o.store.policy);
+  if (sub === 'policy' && m === 'PUT') {
+    const b = await body();
+    return sendJson(res, 200, wrap(() => o.store.setPolicy(b)));
+  }
+  if (sub === 'workflows' && m === 'GET') {
+    const ws = url.searchParams.get('workspace');
+    return sendJson(res, 200, { workflows: o.store.workflows(ws ? path.resolve(ws) : null) });
+  }
+  const wm = sub.match(/^workflows\/([^/]{1,60})$/);
+  if (wm && m === 'PUT') {
+    const b = await body();
+    return sendJson(res, 200, wrap(() => o.store.setWorkflow(decodeURIComponent(wm[1]), b)));
+  }
+  if (wm && m === 'DELETE') {
+    const gone = wrap(() => o.store.removeWorkflow(decodeURIComponent(wm[1])));
+    return sendJson(res, gone ? 200 : 404, gone ? { ok: true } : { error: msg(lang, 'err.orch.workflowUnknown', { id: wm[1] }) });
+  }
+  if (sub === 'roster' && m === 'GET') {
+    const sid = url.searchParams.get('session');
+    const s = sid && store.sessions.get(sid);
+    return sendJson(res, 200, o.roster({ sessionModelRef: s ? s.modelRef : settings.defaultModel, lang }));
+  }
+  if (sub === 'stats' && m === 'GET') return sendJson(res, 200, o.stats.view());
+  if (sub === 'stats' && m === 'DELETE') {
+    o.stats.reset(url.searchParams.get('modelRef') || null);
+    return sendJson(res, 200, o.stats.view());
+  }
+  const rm = sub.match(/^runs\/(r[0-9a-f]{6})(?:\/dispatches\/([a-z]\d{1,4}))?$/);
+  if (rm && m === 'GET' && RUN_ID.test(rm[1])) {
+    if (rm[2]) {
+      const d = o.dispatchEvents(rm[1], rm[2]);
+      if (!d) throw httpError(404, 'err.orch.dispatchUnknown');
+      return sendJson(res, 200, d);
+    }
+    const rec = o.runRecord(rm[1]);
+    if (!rec) throw httpError(404, 'err.orch.runUnknown');
+    return sendJson(res, 200, rec);
+  }
+  return sendJson(res, 404, { error: 'unknown endpoint' });
+}
+
+async function route(req, res, url) {
+  const p = url.pathname;
+  const m = req.method;
+  if (p === '/api/config' && m === 'GET') return sendJson(res, 200, publicConfig());
+  // ── models / settings ──
+  // ── external harnesses (Claude Code, Codex) ──
+  if (p === '/api/harnesses' && m === 'GET') {
+    harnesses.refreshAll().catch(() => {}); // a stale entry re-checks in the background
+    return sendJson(res, 200, { harnesses: harnesses.snapshot() });
+  }
+  const hm = p.match(/^\/api\/harnesses\/([a-z-]{2,20})\/(refresh|login|logout)$/);
+  if (hm && m === 'POST') {
+    const [, hid, action] = hm;
+    if (!harnesses.has(hid)) throw httpError(404, 'err.harnessUnknown');
+    if (action === 'refresh') await harnesses.refresh(hid, { force: true });
+    if (action === 'login') {
+      const body = await readJson(req, 16 * 1024);
+      return sendJson(res, 200, { opened: harnesses.login(hid, body.method), harness: harnesses.get(hid) });
+    }
+    if (action === 'logout') await harnesses.logout(hid);
+    return sendJson(res, 200, { harness: harnesses.get(hid) });
+  }
+  if (p === '/api/models' && m === 'GET') harnesses.refreshAll().catch(() => {});
+  if (p === '/api/models' && m === 'GET') return sendJson(res, 200, { models: localModels(settings.models(), reqLang(req)), defaultModel: settings.defaultModel, defaultEffort: settings.defaultEffort, defaultPermission: settings.defaultPermission });
+  if (p === '/api/settings' && m === 'GET') return sendJson(res, 200, publicSettings(req));
+  if (p === '/api/settings' && m === 'PUT') {
+    const body = await readJson(req, 64 * 1024);
+    wrap(() => {
+      if (body.maxSteps !== undefined) settings.setMaxSteps(body.maxSteps);
+      if (body.replyLang !== undefined) settings.setReplyLang(body.replyLang);
+      if (body.defaultPermission !== undefined) settings.setDefaultPermission(body.defaultPermission);
+      if (body.defaultModel !== undefined) {
+        if (!settings.resolve(body.defaultModel)) throw httpError(400, 'err.modelUnknownDefault');
+        settings.setDefaultModel(body.defaultModel, body.defaultEffort);
+      }
+    });
+    return sendJson(res, 200, publicSettings(req));
+  }
+  const pm = p.match(/^\/api\/settings\/providers\/([a-z0-9-]{1,32})(\/discover)?$/);
+  if (pm) {
+    const [, id, discover] = pm;
+    if (discover && m === 'POST') {
+      // use the form's base URL / key, or the saved ones
+      const body = await readJson(req, 64 * 1024);
+      const saved = settings.providers().find((x) => x.id === id);
+      const ids = await fetchModelIds(body.baseURL || (saved && saved.baseURL), (body.apiKey && body.apiKey.trim()) || (saved && saved.apiKey) || '');
+      return sendJson(res, 200, { ids });
+    }
+    if (!discover && m === 'PUT') {
+      const body = await readJson(req, 256 * 1024);
+      wrap(() => settings.upsertProvider(id, body));
+      return sendJson(res, 200, publicSettings(req));
+    }
+    if (!discover && m === 'DELETE') {
+      wrap(() => settings.removeProvider(id));
+      return sendJson(res, 200, publicSettings(req));
+    }
+  }
+  // ── workspaces / folder browser ──
+  if (p === '/api/workspaces' && m === 'GET') return sendJson(res, 200, workspaceList());
+  if (p === '/api/workspaces' && m === 'POST') {
+    const body = await readJson(req, 64 * 1024);
+    wrap(() => settings.addWorkspace(body.path));
+    return sendJson(res, 200, workspaceList());
+  }
+  if (p === '/api/workspaces' && m === 'DELETE') {
+    settings.removeWorkspace(url.searchParams.get('path'));
+    return sendJson(res, 200, workspaceList());
+  }
+  if (p === '/api/instructions' && m === 'GET') return sendJson(res, 200, readGlobalInstructions());
+  if (p === '/api/instructions' && m === 'PUT') return sendJson(res, 200, writeGlobalInstructions((await readJson(req, 256 * 1024)).text));
+  if (p === '/api/fs' && m === 'GET') return sendJson(res, 200, wrap(() => listDirs(url.searchParams.get('path') || '')));
+  // ── approvals / turns / sessions ──
+  if (p.startsWith('/api/push')) return pushRoute(req, res, p, m);
+  if (p === '/api/approval' && m === 'POST') {
+    const { id, decision } = await readJson(req, 64 * 1024);
+    const ok = answerApproval(String(id), String(decision));
+    return sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'no pending approval with that id' });
+  }
+  if (p === '/api/turn' && m === 'POST') return handleTurn(req, res);
+  if (p === '/api/events' && m === 'GET') return store.feed(res);
+  if (p === '/api/sessions' && m === 'GET') return sendJson(res, 200, { sessions: store.list() });
+  if (p === '/api/sessions' && m === 'POST') {
+    const body = await readJson(req, 64 * 1024);
+    const s = wrap(() => store.create({ title: body.title, workspace: body.workspace, modelRef: body.modelRef, effort: body.effort, permission: body.permission, orch: body.orch }));
+    return sendJson(res, 201, store.meta(s));
+  }
+  if (p.startsWith('/api/orchestrator/')) return orchRoute(req, res, url, p, m);
+  // ── a session's RAID: snapshot, party gate, task cancel, live worker transcripts ──
+  const om = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/orch(?:\/(party|tasks\/(t\d{1,3})\/cancel|dispatches\/([a-z]\d{1,4})\/stream))?$/);
+  if (om) {
+    const [, id, sub, taskId, did] = om;
+    if (!sub && m === 'GET') {
+      store.get(id);
+      return sendJson(res, 200, { run: orchestrator.snapshot(id), gate: store.gate(id) });
+    }
+    if (sub === 'party' && m === 'POST') return sendJson(res, 200, store.answerGate(id, await readJson(req, 512 * 1024)));
+    if (taskId && m === 'POST') {
+      store.get(id);
+      return sendJson(res, 200, { ok: true, cancelled: orchestrator.cancelTask(id, taskId) });
+    }
+    if (did && m === 'GET') {
+      store.get(id);
+      return orchestrator.streamDispatch(id, did, Number(url.searchParams.get('from')) || 0, res);
+    }
+  }
+  // ── characters: the studio (GUILD → CHARACTERS) ──
+  if (p.startsWith('/api/characters')) return characterRoute(req, res, url, p, m);
+  // ── a picture for the LOG: only image files in the session's own folders (server/media.js) ──
+  const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/file$/);
+  if (fm && (m === 'GET' || m === 'HEAD')) {
+    const s = store.get(fm[1]);
+    const hit = resolveImage(url.searchParams.get('path'), { base: s.workspace, roots: [s.workspace, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR] });
+    if (hit.status) return sendJson(res, hit.status, { error: hit.error });
+    return sendImage(res, hit);
+  }
+  const sm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})(?:\/(turn|stream|abort|context))?$/);
+  if (sm) {
+    const [, id, sub] = sm;
+    if (!sub && m === 'GET') return sendJson(res, 200, store.detail(id));
+    if (!sub && m === 'PATCH') return sendJson(res, 200, store.patch(id, await readJson(req, 64 * 1024)));
+    if (!sub && m === 'DELETE') {
+      store.remove(id);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (sub === 'turn' && m === 'POST') return sendJson(res, 202, store.startTurn(id, await readJson(req), { uiLang: reqLang(req) }));
+    if (sub === 'stream' && m === 'GET') return store.stream(id, Number(url.searchParams.get('from')) || 0, res);
+    if (sub === 'context' && m === 'GET') return sendJson(res, 200, store.context(id, { uiLang: reqLang(req) }));
+    if (sub === 'abort' && m === 'POST') return sendJson(res, 200, { aborted: store.abort(id) });
+  }
+  if (p.startsWith('/api/')) return sendJson(res, 404, { error: 'unknown endpoint' });
+  if (m === 'GET' || m === 'HEAD') return serveStatic(req, res, p);
+  return sendJson(res, 405, { error: 'method not allowed' });
+}
+
+const server = http.createServer((req, res) => {
+  const blocked = guard(req);
+  if (blocked) {
+    sendJson(res, blocked[0], { error: blocked[1] });
+    req.resume();
+    return;
+  }
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  route(req, res, url).catch((err) => {
+    const status = err instanceof HttpError ? err.status : 500;
+    if (status === 500) console.error(err);
+    // keyed errors are written in the requester's language (X-Crunch-Lang)
+    if (!res.headersSent) sendJson(res, status, { error: err.key ? msg(reqLang(req), err.key, err.vars || {}) : err.message || String(err) });
+    else if (!res.writableEnded) res.end();
+  });
+});
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`\n  ✗ port ${PORT} is already in use — is Crunch Code already running? Try PORT=${PORT + 1} npm start\n`);
+    process.exit(1);
+  }
+  throw err;
+});
+
+// save running sessions on Ctrl+C so they come back (as interrupted) next time
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    store.flushAll();
+    process.exit(0);
+  });
+}
+
+server.listen(PORT, HOST, () => {
+  const url = `http://${HOST}:${PORT}`;
+  const m = settings.resolve(settings.defaultModel);
+  const usable = settings.models().filter((x) => x.ready).length;
+  console.log('');
+  console.log('  ◆ CRUNCH CODE — code · combo · crunch');
+  if (DATA_DIR_NOTE) console.log(`  ▶ data     : ${DATA_DIR_NOTE}`);
+  console.log(`  ▶ ${url}`);
+  console.log(`  ▶ model    : ${m.label} (${m.ref}) · ${usable} model(s) ready${m.provider === 'mock' ? ' — add a key in OPTIONS → MODELS or set DEEPSEEK_API_KEY' : ''}`);
+  console.log(`  ▶ workspace: ${DEFAULT_WORKSPACE} (default for new sessions)`);
+  console.log(`  ▶ sessions : ${store.sessions.size} saved · ${SESSIONS_DIR}`);
+  console.log(`  ▶ AGENTS.md: ${GLOBAL_INSTRUCTIONS}${fs.existsSync(GLOBAL_INSTRUCTIONS) ? '' : ' (none yet — OPTIONS → AGENTS.md)'} + each workspace's AGENTS.md / CLAUDE.md`);
+  console.log('');
+  if (process.argv.includes('--open')) {
+    const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
+    exec(cmd, () => {});
+  }
+});

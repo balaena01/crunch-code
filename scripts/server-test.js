@@ -1,0 +1,1456 @@
+// Server checks:
+//  1. the mutating tools in a temp workspace
+//  1b. our own agent loop's step limit against a fake chat-completions endpoint
+//  2. a stateless HTTP turn against the mock agent (attachment + image, approvals allow → deny)
+//  3. the request guard (cross-origin / non-JSON / foreign Host are refused)
+//  4. sessions: two sessions in parallel, per-session "always", state feed
+//     (working → blocked → done → idle), persistence, and recovery after a restart mid-turn
+//  8. the orchestrator (PARTY / RAID) in temp git repositories: the party gate, worktrees, merge
+//     BOSS, conflicts, retries, timeouts, STOP, serial mode, structured output, restart recovery
+//
+//   node scripts/server-test.js            run the checks
+//   node scripts/server-test.js --orch     only the orchestrator checks (section 8)
+//   node scripts/server-test.js --record   record an all-approved demo turn into web/dev/replay.json
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const record = process.argv.includes('--record');
+const failures = [];
+const check = (ok, msg) => {
+  if (!ok) failures.push(msg);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-code-'));
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-code-data-'));
+process.env.CRUNCH_DATA_DIR = dataDir; // the in-process unit checks import server modules too
+fs.writeFileSync(path.join(tmp, 'a.txt'), 'alpha\nbeta\nbeta\n');
+
+// ── 1. tools ───────────────────────────────────────────────────────────
+const { executeTool, describeForApproval, needsApproval } = await import('../server/tools.js');
+if (!record) {
+  let r = await executeTool('write_file', { path: 'out/new.txt', content: 'hello\nworld' }, tmp);
+  check(r.ok && fs.readFileSync(path.join(tmp, 'out/new.txt'), 'utf8') === 'hello\nworld', `write_file failed: ${r.output}`);
+  r = await executeTool('edit_file', { path: 'a.txt', old_string: 'alpha', new_string: 'ALPHA' }, tmp);
+  check(r.ok && fs.readFileSync(path.join(tmp, 'a.txt'), 'utf8').startsWith('ALPHA'), `edit_file failed: ${r.output}`);
+  r = await executeTool('edit_file', { path: 'a.txt', old_string: 'beta', new_string: 'x' }, tmp);
+  check(!r.ok && /2 times/.test(r.output), 'edit_file should refuse a non-unique old_string');
+  r = await executeTool('write_file', { path: '../escape.txt', content: 'x' }, tmp);
+  check(!r.ok && /escapes/.test(r.output), 'write_file must refuse paths outside the workspace');
+  r = await executeTool('run_command', { command: `"${process.execPath}" -e "console.log('hi from node')"` }, tmp);
+  check(r.ok && /hi from node/.test(r.output), `run_command failed: ${r.output}`);
+  r = await executeTool('run_command', { command: `"${process.execPath}" -e "process.exit(3)"` }, tmp);
+  check(!r.ok && /exit 3/.test(r.summary), `run_command should report a non-zero exit: ${r.summary}`);
+  const d1 = await describeForApproval('run_command', { command: 'rm -rf /' }, tmp);
+  check(d1.risk === 'high', 'rm -rf must be classified high risk');
+  const d2 = await describeForApproval('edit_file', { path: 'a.txt', old_string: 'a', new_string: 'b' }, tmp);
+  check(d2.risk === 'low' && /- a/.test(d2.preview) && /\+ b/.test(d2.preview), 'edit_file preview should be a diff');
+  check(needsApproval('run_command') && !needsApproval('read_file'), 'needsApproval mapping is wrong');
+
+  // a link inside the folder must not lead outside it (a junction on Windows: no admin needed)
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-code-outside-'));
+  fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'TOP SECRET\n');
+  let linked = false;
+  try {
+    fs.symlinkSync(outsideDir, path.join(tmp, 'portal'), 'junction');
+    linked = true;
+  } catch (err) {
+    console.log(`  (skipped the link checks: ${err.code || err.message})`);
+  }
+  if (linked) {
+    r = await executeTool('read_file', { path: 'portal/secret.txt' }, tmp);
+    check(!r.ok && /outside the workspace/.test(r.output), `read_file must not follow a link out of the workspace: ${r.output}`);
+    r = await executeTool('write_file', { path: 'portal/new/planted.txt', content: 'x' }, tmp);
+    check(!r.ok && !fs.existsSync(path.join(outsideDir, 'new')), `write_file must not create files through a link: ${r.output}`);
+    r = await executeTool('edit_file', { path: 'portal/secret.txt', old_string: 'TOP', new_string: 'NO' }, tmp);
+    check(!r.ok && fs.readFileSync(path.join(outsideDir, 'secret.txt'), 'utf8').startsWith('TOP'), `edit_file must not edit through a link: ${r.output}`);
+    r = await executeTool('list_dir', { path: 'portal' }, tmp);
+    check(!r.ok, 'list_dir must not list a linked folder outside the workspace');
+    r = await executeTool('grep', { pattern: 'TOP SECRET' }, tmp);
+    check(r.ok && !/TOP SECRET/.test(r.output), `grep must not walk into a link: ${r.output}`);
+    const dl = await describeForApproval('write_file', { path: 'portal/x.txt', content: 'x' }, tmp);
+    check(dl.risk === 'high', 'a write through a link shows as high risk');
+    fs.unlinkSync(path.join(tmp, 'portal')); // removes the link only, never what it points to
+  }
+  fs.rmSync(outsideDir, { recursive: true, force: true });
+  r = await executeTool('write_file', { path: 'deep/er/new.txt', content: 'ok' }, tmp);
+  check(r.ok && fs.existsSync(path.join(tmp, 'deep', 'er', 'new.txt')), `a new file in new folders still works: ${r.output}`);
+  r = await executeTool('read_file', { path: 'a.txt' }, tmp);
+  check(r.ok, `plain reads still work: ${r.output}`);
+
+  // commands the AI runs don't see API keys or tokens
+  process.env.CRUNCH_TEST_API_KEY = 'sk-should-not-leak';
+  process.env.CRUNCH_TEST_TOKEN = 'tok-should-not-leak';
+  r = await executeTool('run_command', { command: `"${process.execPath}" -e "console.log('[' + (process.env.CRUNCH_TEST_API_KEY || '') + (process.env.CRUNCH_TEST_TOKEN || '') + '|' + (process.env.PATH || process.env.Path ? 'path' : '') + ']')"` }, tmp);
+  check(r.ok && /\[\|path\]/.test(r.output) && !/should-not-leak/.test(r.output), `run_command must not pass API keys or tokens: ${r.output}`);
+  delete process.env.CRUNCH_TEST_API_KEY;
+  delete process.env.CRUNCH_TEST_TOKEN;
+
+  // "always" never covers a high-risk request, and a high-risk answer never records one
+  const { requestApproval, answerApproval, approvalState } = await import('../server/approvals.js');
+  const evs = [];
+  const emit = (e) => evs.push(e);
+  const ask = (id, risk, answer) => {
+    const p = requestApproval({ id, tool: 'run_command', emit, scope: 'unit-always', mode: 'ask', details: { target: id, risk } });
+    if (answer) answerApproval(`unit-always:${id}`, answer);
+    return p;
+  };
+  check((await ask('c1', 'medium', 'always')) === 'always' && approvalState('unit-always').always.includes('run_command'), '"always" is remembered for a normal command');
+  check((await ask('c2', 'medium')) === 'always', 'a normal command then goes through by "always"');
+  const highP = ask('c3', 'high');
+  await sleep(20);
+  const highReq = evs.find((e) => e.type === 'approval.request' && e.id === 'unit-always:c3');
+  check(highReq && highReq.noAlways === true, `a high-risk command still asks after "always", without the "always" button: ${JSON.stringify(highReq)}`);
+  answerApproval('unit-always:c3', 'always');
+  check((await highP) === 'allow', 'answering "always" to a high-risk command allows only this once');
+  check((await requestApproval({ id: 'c4', tool: 'run_command', emit, scope: 'unit-always', mode: 'full', details: { risk: 'high' } })) === 'allow', 'FULL mode still lets a high-risk command through');
+  check((await requestApproval({ id: 'c5', tool: 'run_command', emit, scope: 'unit-always', mode: 'read', details: { risk: 'high' } })) === 'deny', 'READ mode refuses it');
+}
+
+// ── 1a. the rename: ~/.adhd-herness → ~/.crunch-code ──────────────────────
+if (!record) {
+  const where = (home) => {
+    const env = { ...process.env, USERPROFILE: home, HOME: home };
+    for (const k of ['CRUNCH_DATA_DIR', 'ADHD_DATA_DIR']) delete env[k];
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', "const m = await import(process.argv[1]); console.log(JSON.stringify([m.DATA_DIR, m.DATA_DIR_NOTE]));", new URL('../server/settings.js', import.meta.url).href], { env, encoding: 'utf8' });
+    return JSON.parse(out.trim().split('\n').pop());
+  };
+  const h1 = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-home-'));
+  fs.mkdirSync(path.join(h1, '.adhd-herness', 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(h1, '.adhd-herness', 'config.json'), '{"replyLang":"ja"}');
+  const [d1, n1] = where(h1);
+  check(d1 === path.join(h1, '.crunch-code') && /moved/.test(n1) && fs.readFileSync(path.join(h1, '.crunch-code', 'config.json'), 'utf8').includes('ja') && fs.existsSync(path.join(h1, '.crunch-code', 'sessions')) && !fs.existsSync(path.join(h1, '.adhd-herness')), `the old data folder moves to ~/.crunch-code on the first start: ${d1} · ${n1}`);
+  const [d1b, n1b] = where(h1);
+  check(d1b === path.join(h1, '.crunch-code') && !n1b, 'the next start just uses ~/.crunch-code');
+  const h2 = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-home-'));
+  fs.mkdirSync(path.join(h2, '.adhd-herness', 'worktrees', 'r1'), { recursive: true });
+  const [d2, n2] = where(h2);
+  check(d2 === path.join(h2, '.adhd-herness') && /worktrees/.test(n2) && !fs.existsSync(path.join(h2, '.crunch-code')), `a data folder with RAID worktrees still in it stays where it is: ${d2} · ${n2}`);
+  const h3 = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-home-'));
+  const [d3, n3] = where(h3);
+  check(d3 === path.join(h3, '.crunch-code') && !n3, 'a fresh install uses ~/.crunch-code');
+  for (const h of [h1, h2, h3]) fs.rmSync(h, { recursive: true, force: true });
+}
+
+// ── 1b. our own loop: the step limit ends on an answer, never on a bare tool result ──
+// A fake chat-completions endpoint. While tools are offered it calls read_file for the first
+// `toolsUntil` requests and then answers; without tools it answers (or, with toolOnLast, still
+// tries a tool call). An orchestrator worker's report is the text after its last tool call, so a
+// turn that ends on a tool result leaves the next task with "(no summary)".
+async function fakeModelTurn({ maxSteps, toolsUntil = Infinity, toolOnLast = false }) {
+  const { runAgentTurn } = await import('../server/agent.js');
+  const reqs = [];
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      const body = JSON.parse(raw);
+      reqs.push(body);
+      const n = reqs.length;
+      const send = (o) => res.write(`data: ${JSON.stringify(o)}\n\n`);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (body.tools ? n <= toolsUntil : toolOnLast) {
+        send({ choices: [{ index: 0, delta: { content: `looking ${n}` } }] });
+        send({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `c${n}`, type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: 'a.txt' }) } }] } }] });
+        send({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] });
+      } else {
+        send({ choices: [{ index: 0, delta: { content: `FINAL ANSWER ${n}` } }] });
+        send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] });
+      }
+      send({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } });
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const evs = [];
+  try {
+    await runAgentTurn({
+      config: { apiKey: 'x', baseURL: `http://127.0.0.1:${srv.address().port}/v1`, model: 'fake', vision: false, workspace: tmp, maxSteps, effort: null, replyLang: null, permission: 'ask' },
+      messages: [{ role: 'user', content: 'look around' }],
+      emit: (e) => evs.push(e),
+      signal: new AbortController().signal,
+      approve: async () => 'deny',
+    });
+  } catch (err) {
+    failures.push(`agent loop (maxSteps ${maxSteps}) threw: ${err.message}`);
+  } finally {
+    srv.close();
+  }
+  const end = evs[evs.length - 1];
+  const msgs = end && end.type === 'turn.end' ? end.messages : [];
+  const lastCall = evs.map((e) => e.type).lastIndexOf('tool.call');
+  return {
+    reqs,
+    evs,
+    msgs,
+    ended: !!(end && end.type === 'turn.end'),
+    steps: evs.filter((e) => e.type === 'step.start').map((e) => e.step).join(','),
+    results: evs.filter((e) => e.type === 'tool.result'),
+    // the worker's report rule (worker.js fold): text that comes after the last tool call
+    report: evs.slice(lastCall + 1).filter((e) => e.type === 'text.delta').map((e) => e.text).join(''),
+    dangling: msgs.flatMap((m) => (m.tool_calls || []).map((tc) => tc.id)).filter((id) => !msgs.some((m) => m.role === 'tool' && m.tool_call_id === id)),
+    lastMsg: msgs[msgs.length - 1] || {},
+    leaked: JSON.stringify(msgs).includes('Step limit reached'),
+  };
+}
+if (!record) {
+  // a model that keeps calling tools: one extra request without tools gets the final answer
+  const hit = await fakeModelTurn({ maxSteps: 2 });
+  const lastReq = hit.reqs[hit.reqs.length - 1] || { messages: [] };
+  const lastUser = lastReq.messages[lastReq.messages.length - 1] || {};
+  check(hit.ended && hit.reqs.length === 3 && hit.steps === '1,2,3', `step limit: ${hit.reqs.length} requests (want 3), steps ${hit.steps}`);
+  check(hit.reqs.length === 3 && !!hit.reqs[0].tools && !!hit.reqs[1].tools && !('tools' in lastReq), `step limit: the extra request sends no tools (tools: ${hit.reqs.map((r) => !!r.tools)})`);
+  check(lastUser.role === 'user' && /<system-reminder>/.test(lastUser.content) && /Step limit reached \(2 steps\)/.test(lastUser.content) && /do not call any tool/.test(lastUser.content), `step limit: the extra request ends with the limit reminder: ${JSON.stringify(lastUser).slice(0, 200)}`);
+  const lastPrefill = hit.evs.filter((e) => e.type === 'prefill.start').pop();
+  check(lastPrefill && !lastPrefill.segments.some((s) => s.label === 'TOOLS'), 'step limit: the extra step shows no TOOLS brick in the prefill wall');
+  check(hit.results.length === 2 && hit.results.every((e) => e.ok), `step limit: the two allowed steps ran their tools (${hit.results.length} results)`);
+  check(hit.lastMsg.role === 'assistant' && hit.lastMsg.content === 'FINAL ANSWER 3' && !hit.lastMsg.tool_calls, `step limit: the turn ends on an answer, not a tool result: ${JSON.stringify(hit.lastMsg).slice(0, 160)}`);
+  check(hit.report === 'FINAL ANSWER 3', `step limit: a worker would report the final answer (got "${hit.report}")`);
+  check(!hit.leaked && !hit.dangling.length, `step limit: the reminder stays out of the history and no tool call is left without a result (leaked ${hit.leaked}, dangling ${hit.dangling})`);
+  // answering on the last allowed step: no extra request, no reminder (unchanged behaviour)
+  const edge = await fakeModelTurn({ maxSteps: 2, toolsUntil: 1 });
+  check(edge.ended && edge.reqs.length === 2 && edge.reqs.every((r) => r.tools) && edge.steps === '1,2', `an answer on the last allowed step needs no extra request (${edge.reqs.length} requests, steps ${edge.steps})`);
+  check(!JSON.stringify(edge.reqs).includes('Step limit reached') && edge.lastMsg.content === 'FINAL ANSWER 2' && edge.report === 'FINAL ANSWER 2', `no limit reminder before the limit: ${JSON.stringify(edge.lastMsg).slice(0, 160)}`);
+  // a model that still calls a tool without tools: the call is dropped, its text is kept
+  const stub = await fakeModelTurn({ maxSteps: 1, toolOnLast: true });
+  check(stub.ended && stub.reqs.length === 2 && stub.results.length === 1, `a tool call past the limit never runs (${stub.reqs.length} requests, ${stub.results.length} tool results)`);
+  check(stub.lastMsg.role === 'assistant' && !stub.lastMsg.tool_calls && stub.lastMsg.content === 'looking 2' && !stub.dangling.length && stub.report === 'looking 2', `a tool call past the limit is dropped from the history: ${JSON.stringify(stub.lastMsg).slice(0, 160)}`);
+}
+
+// ── server helpers ──────────────────────────────────────────────────────
+const PORT = 4100 + Math.floor(Math.random() * 80); // away from the default 3939
+let server = null;
+async function startServer() {
+  // CRUNCH_* names; MOCK_SPEED uses the old ADHD_ spelling on purpose (it must keep working)
+  const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', ADHD_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: '', ADHD_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1' };
+  server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let err = '';
+  server.stderr.on('data', (d) => (err += d));
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`server did not start ${err}`)), 15000);
+    let out = ''; // the ready line can arrive split across chunks
+    server.stdout.on('data', (d) => {
+      out += d;
+      if (/sessions :/.test(out)) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    server.on('exit', (code) => reject(new Error(`server exited ${code} ${err}`)));
+  });
+}
+async function stopServer() {
+  if (!server) return;
+  const s = server;
+  server = null;
+  const gone = new Promise((r) => s.on('exit', r));
+  s.kill();
+  await gone;
+}
+
+// a GET that keeps the bytes and headers (for pictures)
+function rawGet(pathname, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: PORT, path: pathname, method: 'GET', headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, bytes: Buffer.concat(chunks).length }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function request(method, pathname, body, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? null : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+    const h = { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...headers };
+    const req = http.request({ host: '127.0.0.1', port: PORT, path: pathname, method, headers: h }, (res) => {
+      res.setEncoding('utf8');
+      let buf = '';
+      res.on('data', (c) => (buf += c));
+      res.on('end', () => {
+        let json = null;
+        try {
+          json = JSON.parse(buf);
+        } catch {
+          json = null;
+        }
+        resolve({ status: res.statusCode, json, body: buf });
+      });
+    });
+    req.on('error', reject);
+    req.end(data || undefined);
+  });
+}
+
+// open an SSE stream (GET or POST); resolves `done` when the server ends it
+function sse(method, pathname, body, onEvent) {
+  let req;
+  const done = new Promise((resolve, reject) => {
+    const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    req = http.request({ host: '127.0.0.1', port: PORT, path: pathname, method, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {} }, (res) => {
+      res.setEncoding('utf8');
+      let buf = '';
+      res.on('data', (chunk) => {
+        buf += chunk;
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const raw = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          for (const line of raw.split('\n')) if (line.startsWith('data:')) onEvent(JSON.parse(line.slice(5)));
+        }
+      });
+      res.on('end', () => resolve(res.statusCode));
+      res.on('close', () => resolve(res.statusCode));
+    });
+    req.on('error', (e) => (e.code === 'ECONNRESET' ? resolve(0) : reject(e)));
+    req.end(data || undefined);
+  });
+  return { done, close: () => req.destroy() };
+}
+
+await startServer();
+
+if (process.argv.includes('--orch')) {
+  await orchestratorChecks();
+  await stopServer();
+  fs.rmSync(tmp, { recursive: true, force: true });
+  fs.rmSync(dataDir, { recursive: true, force: true });
+  if (failures.length) {
+    console.error(`\n✗ ${failures.length} orchestrator check(s) failed:\n- ${failures.join('\n- ')}`);
+    process.exit(1);
+  }
+  console.log('✓ orchestrator checks passed');
+  process.exit(0);
+}
+
+// ── 2. stateless turn against the mock agent ────────────────────────────
+const prompt = record ? 'このリポジトリの構成を調べて\n改善ポイントを3つ挙げて\nワークフローで並列にレビューしてほしい！' : 'テスト: 添付を読んで修正して';
+const content = record
+  ? prompt
+  : [
+      { type: 'text', text: `${prompt}\n\n<attachment name="notes.md" lines="2">\n# notes\nfix the TODO\n</attachment>` },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' }, _name: 'screen.png' },
+    ];
+const events = [];
+let answered = 0;
+const decisions = record ? ['allow', 'allow'] : ['allow', 'deny'];
+try {
+  await sse('POST', '/api/turn', { messages: [{ role: 'user', content }] }, (ev) => {
+    events.push(ev);
+    if (ev.type === 'approval.request') {
+      const decision = decisions[answered++] || 'deny';
+      // the recording waits like a person reading the dialog, so replays show the encounter
+      setTimeout(() => request('POST', '/api/approval', { id: ev.id, decision }), record ? 1700 : 150);
+    }
+  }).done;
+} catch (err) {
+  failures.push(`turn request failed: ${err.message}`);
+}
+
+if (record) {
+  await stopServer();
+  fs.writeFileSync(path.join(ROOT, 'web/dev/replay.json'), JSON.stringify(events));
+  console.log(`recorded ${events.length} events (${((events[events.length - 1].t - events[0].t) / 1000).toFixed(1)}s) → web/dev/replay.json`);
+  process.exit(0);
+}
+
+const types = events.map((e) => e.type);
+const requests = events.filter((e) => e.type === 'approval.request');
+const resolved = events.filter((e) => e.type === 'approval.resolved');
+check(requests.length === 2, `expected 2 approval requests, got ${requests.length}`);
+check(requests.some((e) => e.tool === 'run_command') && requests.some((e) => e.tool === 'edit_file'), 'approvals should cover run_command and edit_file');
+check(requests.every((e) => e.preview && e.risk), 'approval requests need a preview and a risk level');
+check(resolved.map((e) => e.decision).join(',') === 'allow,deny', `resolved decisions: ${resolved.map((e) => e.decision).join(',')}`);
+const denied = events.find((e) => e.type === 'tool.result' && e.id === 't7');
+check(denied && denied.ok === false && /denied/.test(denied.summary), 'the denied edit should come back as a failed tool result');
+const prefill = events.find((e) => e.type === 'prefill.start');
+check(prefill && prefill.segments.some((sg) => sg.label === 'ATTACH'), 'first prefill should include an ATTACH wall');
+const answer = events.filter((e) => e.type === 'text.delta').map((e) => e.text).join('');
+check(/notes\.md/.test(answer) && /screen\.png/.test(answer), 'the answer should mention the attached file and image');
+check(types[types.length - 1] === 'turn.end', `stream should end with turn.end, got ${types[types.length - 1]}`);
+const bad = await request('POST', '/api/approval', { id: 'nope', decision: 'allow' });
+check(bad.status === 404, `answering an unknown approval should 404 (got ${bad.status})`);
+
+// ── 3. request guard ────────────────────────────────────────────────────
+const g1 = await request('POST', '/api/sessions', {}, { Origin: 'http://evil.example' });
+check(g1.status === 403, `a cross-origin POST must be refused (got ${g1.status})`);
+const g2 = await request('POST', '/api/sessions', '{}', { 'Content-Type': 'text/plain' });
+check(g2.status === 415, `a non-JSON POST must be refused (got ${g2.status})`);
+const g3 = await request('GET', '/api/sessions', undefined, { Host: 'evil.example' });
+check(g3.status === 421, `a foreign Host header must be refused (got ${g3.status})`);
+const g4 = await request('POST', '/api/sessions', {}, { Origin: `http://127.0.0.1:${PORT}` });
+check(g4.status === 201, `a same-origin POST should work (got ${g4.status})`);
+if (g4.json) await request('DELETE', `/api/sessions/${g4.json.id}`, undefined, {});
+
+// ── 4. sessions ─────────────────────────────────────────────────────────
+const feed = [];
+const feedStream = sse('GET', '/api/events', undefined, (ev) => feed.push(ev));
+const statesOf = (id) => feed.filter((e) => e.type === 'session' && e.session.id === id).map((e) => e.session.state);
+
+const A = (await request('POST', '/api/sessions', {})).json;
+const B = (await request('POST', '/api/sessions', {})).json;
+check(A && B && A.id !== B.id && A.hue !== B.hue, 'sessions should get distinct ids and colours');
+
+// run a session turn: start it, follow its stream, answer approvals with `answer(ev)`
+async function sessionTurn(id, text, answer) {
+  const start = await request('POST', `/api/sessions/${id}/turn`, { content: text, display: { text, info: { power: 10, mult: 1.5, lines: 1 } } });
+  const evs = [];
+  const st = sse('GET', `/api/sessions/${id}/stream?from=0`, undefined, (ev) => {
+    evs.push(ev);
+    if (ev.type === 'approval.request') {
+      const d = answer(ev);
+      if (d) setTimeout(() => request('POST', '/api/approval', { id: ev.id, decision: d }), 120);
+    }
+  });
+  return { start, evs, st };
+}
+
+const ta = await sessionTurn(A.id, 'ログイン画面のバグを直して', (ev) => (ev.tool === 'run_command' ? 'always' : 'allow'));
+const busy = await request('POST', `/api/sessions/${A.id}/turn`, { content: 'x', display: { text: 'x' } });
+check(ta.start.status === 202 && busy.status === 409, `a session runs one turn at a time (got ${ta.start.status}, then ${busy.status})`);
+const tb = await sessionTurn(B.id, 'READMEを書いて', () => 'allow');
+await Promise.all([ta.st.done, tb.st.done]);
+
+const reqA = ta.evs.filter((e) => e.type === 'approval.request');
+const reqB = tb.evs.filter((e) => e.type === 'approval.request');
+check(reqA.length === 2 && reqA.every((e) => e.id.startsWith(`${A.id}:`)), `approval ids should be scoped to their session: ${reqA.map((e) => e.id)}`);
+check(reqB.length === 2 && reqB.every((e) => e.id.startsWith(`${B.id}:`)), 'session B should get its own approvals');
+check(ta.evs.some((e) => e.type === 'stream.live') && ta.evs[ta.evs.length - 1].type === 'stream.end', 'a session stream marks the live edge and ends with stream.end');
+check(ta.evs.every((e, i) => e.type.startsWith('stream.') || e.seq === i - ta.evs.slice(0, i).filter((x) => x.type.startsWith('stream.')).length), 'stream events should carry their sequence number');
+
+let detail = (await request('GET', `/api/sessions/${A.id}`)).json;
+check(detail.session.title === 'ログイン画面のバグを直して' && detail.session.sigil === '🐛', `auto title / sigil: ${detail.session.title} ${detail.session.sigil}`);
+check(detail.session.state === 'done' && detail.session.unseen, `a finished, unseen session should be "done" (got ${detail.session.state})`);
+const rawDeltas = ta.evs.filter((e) => e.type === 'text.delta').length;
+const keptDeltas = detail.turns.length && detail.turns[0].events.filter((e) => e.type === 'text.delta').length;
+check(detail.turns.length === 1 && detail.turns[0].outcome === 'ok' && keptDeltas >= 1 && keptDeltas < rawDeltas / 4, `the stored turn should be complete with compacted text (${rawDeltas} → ${keptDeltas} deltas)`);
+check(detail.session.always.includes('run_command'), '"always" should be remembered for the session');
+const seA = statesOf(A.id);
+check(seA.includes('working') && seA.includes('blocked') && seA[seA.length - 1] === 'done', `feed states for A: ${[...new Set(seA)].join(' → ')}`);
+
+// "always" is per session: A auto-approves run_command, B still asks
+const ta2 = await sessionTurn(A.id, 'もう一度テストを走らせて', () => 'allow');
+await ta2.st.done;
+check(ta2.evs.some((e) => e.type === 'approval.auto' && e.tool === 'run_command'), 'session A should auto-approve run_command after "always"');
+check(!(await request('GET', `/api/sessions/${B.id}`)).json.session.always.length, 'session B must not inherit A\'s "always"');
+
+check(detail.turns[0].model && detail.turns[0].model.ref === 'mock/mock-agent', 'each stored turn records the model that answered');
+
+// ── 5. models + folders ──
+const models0 = (await request('GET', '/api/models')).json;
+check(models0.models.some((x) => x.ref === 'mock/mock-agent' && x.ready) && models0.models.some((x) => x.ref === 'deepseek/deepseek-reasoner'), 'built-in models: mock + DeepSeek');
+const addProv = await request('PUT', '/api/settings/providers/ollama', { baseURL: 'http://127.0.0.1:9/v1', models: [{ id: 'llama3:8b', label: 'Llama 3 8B', efforts: ['off', 'high'] }, { id: 'llava', vision: true }] });
+check(addProv.status === 200 && addProv.json.models.some((x) => x.ref === 'ollama/llama3:8b' && x.ready && x.efforts), `adding a local provider with models (got ${addProv.status} ${addProv.body.slice(0, 120)})`);
+const noKey = await request('PUT', '/api/settings/providers/gateway', { label: 'Gateway', baseURL: 'https://gateway.invalid/v1', apiKey: 'sk-test-1234567890', models: [{ id: 'gw-1' }] });
+check(noKey.status === 200 && !JSON.stringify(noKey.json).includes('sk-test-1234567890') && noKey.json.providers.find((x) => x.id === 'gateway').keyHint === '••••7890', 'API keys are write-only (only a hint comes back)');
+const badProv = await request('PUT', '/api/settings/providers/Bad_ID', { baseURL: 'https://x.invalid', models: [{ id: 'm' }] });
+check(badProv.status === 404 || badProv.status === 400, `an invalid provider id is refused (got ${badProv.status})`);
+const disc = await request('POST', '/api/settings/providers/ollama/discover', {});
+check(disc.status === 502, `model discovery reports an unreachable endpoint (got ${disc.status})`);
+fs.mkdirSync(path.join(tmp, 'proj-b'), { recursive: true });
+const browse = (await request('GET', `/api/fs?path=${encodeURIComponent(tmp)}`)).json;
+check(browse && browse.dirs.some((d) => d.name === 'proj-b'), 'the folder browser lists sub-folders');
+const C2 = await request('POST', '/api/sessions', { workspace: path.join(tmp, 'proj-b'), modelRef: 'ollama/llama3:8b', effort: 'high' });
+check(C2.status === 201 && C2.json.folder === 'proj-b' && C2.json.modelRef === 'ollama/llama3:8b' && C2.json.effort === 'high', `new session with folder + model + effort: ${C2.body.slice(0, 160)}`);
+const ws = (await request('GET', '/api/workspaces')).json;
+check(ws.list[0].path === path.join(tmp, 'proj-b') && ws.last === path.join(tmp, 'proj-b'), 'a chosen folder is registered and remembered as the last one');
+const badWs = await request('POST', '/api/sessions', { workspace: path.join(tmp, 'nope') });
+check(badWs.status === 400, `a missing folder is refused (got ${badWs.status})`);
+const sw = await request('PATCH', `/api/sessions/${C2.json.id}`, { modelRef: 'gateway/gw-1' });
+check(sw.status === 200 && sw.json.modelRef === 'gateway/gw-1' && sw.json.effort === null, 'switching model mid-session (effort resets when the model has no levels)');
+const repoint = await request('PATCH', `/api/sessions/${C2.json.id}`, { workspace: tmp });
+check(repoint.status === 200 && repoint.json.workspace === tmp, 'an empty session can still change its folder');
+
+// pictures for the LOG: only image files inside the session's folders (server/media.js)
+{
+  const PNG1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  fs.mkdirSync(path.join(tmp, 'art'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'art', 'pic.png'), PNG1);
+  fs.writeFileSync(path.join(tmp, 'secret.txt'), 'not a picture');
+  fs.writeFileSync(path.join(dataDir, 'outside.png'), PNG1);
+  const pic = (p) => rawGet(`/api/sessions/${C2.json.id}/file?path=${encodeURIComponent(p)}`);
+  const inRel = await pic('art/pic.png');
+  check(inRel.status === 200 && inRel.headers['content-type'] === 'image/png' && inRel.bytes === PNG1.length && inRel.headers['x-content-type-options'] === 'nosniff', `an image in the work folder is served (got ${inRel.status} ${inRel.headers['content-type']})`);
+  const inAbs = await pic(path.join(tmp, 'art', 'pic.png'));
+  check(inAbs.status === 200, `an absolute path inside the folder works too (got ${inAbs.status})`);
+  const up = await pic(path.relative(tmp, path.join(dataDir, 'outside.png')));
+  const abs = await pic(path.join(dataDir, 'outside.png'));
+  check(up.status === 403 && abs.status === 403, `a picture outside the folder is refused (got ${up.status}, ${abs.status})`);
+  const txt = await pic('secret.txt');
+  const svg = await pic('x.svg');
+  check(txt.status === 415 && svg.status === 415, `only image files (no text, no SVG) (got ${txt.status}, ${svg.status})`);
+  const gone = await pic('art/missing.png');
+  check(gone.status === 404, `a missing picture is a 404 (got ${gone.status})`);
+  const evil = await rawGet(`/api/sessions/${C2.json.id}/file?path=art/pic.png`, { Host: 'evil.example:80' });
+  check(evil.status === 421, `the picture route keeps the Host guard (got ${evil.status})`);
+}
+const lockedWs = await request('PATCH', `/api/sessions/${A.id}`, { workspace: path.join(tmp, 'proj-b') });
+check(lockedWs.status === 409, `a session that has worked keeps its folder (got ${lockedWs.status})`);
+await request('PUT', '/api/settings/providers/gateway', { clearKey: true });
+const blockedModel = await request('POST', `/api/sessions/${C2.json.id}/turn`, { content: 'x', display: { text: 'x' } });
+check(blockedModel.status === 400 && /API キー/.test(blockedModel.body), `a model without a key cannot run a turn (got ${blockedModel.status})`);
+const blockedEn = await request('POST', `/api/sessions/${C2.json.id}/turn`, { content: 'x', display: { text: 'x' } }, { 'X-Crunch-Lang': 'en' });
+check(blockedEn.status === 400 && /No API key for Gateway/.test(blockedEn.body), `errors come back in the UI language (X-Crunch-Lang: en): ${blockedEn.body}`);
+const modelsEn = (await request('GET', '/api/models', undefined, { 'X-Crunch-Lang': 'en' })).json;
+check(modelsEn.models.find((x) => x.ref === 'gateway/gw-1').reason === 'No API key', 'the reason a model is not ready is translated');
+await request('DELETE', `/api/sessions/${C2.json.id}`);
+
+// ── 6. what the model reads: system prompt, AGENTS.md chain, environment reminders ──
+const { apiMessages } = await import('../server/prompt.js');
+const merged = apiMessages([{ role: 'system', content: 'S' }, { role: 'user', _kind: 'runtime', _key: 'k', content: '<r>' }, { role: 'user', content: [{ type: 'text', text: 'hi' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA' }, _name: 'a.png' }] }], true).messages;
+check(merged.length === 2 && Array.isArray(merged[1].content) && merged[1].content[0].text === '<r>' && merged[1].content[2].type === 'image_url' && !JSON.stringify(merged).includes('_kind') && !JSON.stringify(merged).includes('_name'), `reminders merge into the prompt and client fields are stripped: ${JSON.stringify(merged).slice(0, 200)}`);
+const mergedText = apiMessages([{ role: 'user', _kind: 'runtime', content: '<r>' }, { role: 'user', content: [{ type: 'text', text: 'hi' }, { type: 'image_url', image_url: { url: 'x' }, _name: 'a.png' }] }], false).messages;
+check(mergedText.length === 1 && typeof mergedText[0].content === 'string' && mergedText[0].content.includes('[image attached: a.png'), 'without vision the merged prompt is plain text');
+
+const ins0 = (await request('GET', '/api/instructions')).json;
+check(ins0 && ins0.exists === false && ins0.text === '' && ins0.path === path.join(dataDir, 'AGENTS.md'), `no global AGENTS.md yet: ${JSON.stringify(ins0)}`);
+const insPut = await request('PUT', '/api/instructions', { text: 'Always answer like a pirate.' });
+check(insPut.status === 200 && insPut.json.exists && fs.readFileSync(path.join(dataDir, 'AGENTS.md'), 'utf8') === 'Always answer like a pirate.\n', 'OPTIONS → INSTRUCTIONS writes the global AGENTS.md');
+const insBig = await request('PUT', '/api/instructions', { text: 'x'.repeat(70 * 1024) });
+check(insBig.status === 400, `an oversized global AGENTS.md is refused (got ${insBig.status})`);
+const repo = path.join(tmp, 'proj-c');
+fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+fs.mkdirSync(path.join(repo, 'pkg'), { recursive: true });
+fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/feature/boss\n');
+fs.writeFileSync(path.join(repo, 'AGENTS.md'), '# repo rules\nUse pnpm.\n');
+fs.writeFileSync(path.join(repo, 'pkg', 'CLAUDE.md'), '# pkg rules\nComments in Japanese.\n');
+const D = (await request('POST', '/api/sessions', { workspace: path.join(repo, 'pkg') })).json;
+check(D.branch === 'feature/boss', `the branch is found from a sub-folder of the repository (got "${D.branch}")`);
+let cx = (await request('GET', `/api/sessions/${D.id}/context`)).json;
+check(cx.system.text.includes(path.join(repo, 'pkg')) && cx.system.text.includes(process.platform === 'win32' ? 'cmd.exe' : '/bin/sh') && cx.system.text.includes('<system-reminder>'), 'the system prompt names the workspace, the real shell and the reminder convention');
+check(/written for ADHD readers/.test(cx.system.text) && cx.system.text.includes('「包括的」'), 'the system prompt asks for low-effort, plain-word replies for ADHD readers');
+// AI reply language (OPTIONS → LANGUAGE): default = the UI language, written into the system prompt
+check(cx.system.text.includes('Write every reply in Japanese'), 'by default the AI replies in the UI language (ja without a header)');
+const cxEn = (await request('GET', `/api/sessions/${D.id}/context`, undefined, { 'X-Crunch-Lang': 'en' })).json;
+check(cxEn.system.text.includes('Write every reply in English'), 'with an English UI the default reply language is English');
+const setFr = await request('PUT', '/api/settings', { replyLang: 'fr' });
+check(setFr.status === 200 && setFr.json.replyLang === 'fr' && setFr.json.replyLangs.length >= 15, `the reply language can be set from the list (got ${setFr.status})`);
+check((await request('GET', `/api/sessions/${D.id}/context`, undefined, { 'X-Crunch-Lang': 'en' })).json.system.text.includes('Write every reply in French'), 'a fixed reply language wins over the UI language');
+await request('PUT', '/api/settings', { replyLang: 'match' });
+const cxMatch = (await request('GET', `/api/sessions/${D.id}/context`)).json.system.text;
+check(cxMatch.includes('Reply in the language the user writes in') && cxMatch.includes('reply in Japanese'), '"match" follows the message and falls back to the UI language');
+const setBad = await request('PUT', '/api/settings', { replyLang: 'klingon' }, { 'X-ADHD-Lang': 'en' }); // the old header name still works
+check(setBad.status === 400 && /can't be picked/.test(setBad.body), `an unknown reply language is refused (got ${setBad.status})`);
+await request('PUT', '/api/settings', { replyLang: 'en' });
+check(cx.instructions.files.map((f) => `${f.scope}:${f.name}`).join(',') === 'global:AGENTS.md,project:AGENTS.md,project:CLAUDE.md', `AGENTS.md chain: global, repo root, then the folder (got ${cx.instructions.files.map((f) => f.path).join(' | ')})`);
+check(cx.instructions.pending && !cx.instructions.sent && cx.runtime.pending && cx.runtime.text.includes('feature/boss'), 'before the first turn everything is pending');
+check(cx.tools.list.find((t) => t.name === 'write_file').approval && !cx.tools.list.find((t) => t.name === 'read_file').approval, 'the tool list marks the approval-gated tools');
+const td1 = await sessionTurn(D.id, 'pnpm のテストを直して', () => 'allow');
+await td1.st.done;
+check(td1.evs.filter((e) => e.type === 'text.delta').map((e) => e.text).join('').includes('This is the **mock agent**'), 'with the reply language set to English, a Japanese prompt gets an English answer');
+await request('PUT', '/api/settings', { replyLang: 'match' });
+const t1 = td1.evs.filter((e) => !e.type.startsWith('stream.')).map((e) => e.type);
+const ctx1 = td1.evs.find((e) => e.type === 'context');
+check(t1[0] === 'turn.start' && t1[1] === 'context' && ctx1.instructions.status === 'loaded' && ctx1.instructions.files.length === 3 && ctx1.runtime.branch === 'feature/boss', `the turn announces the loaded AGENTS.md right after turn.start: ${t1.slice(0, 3)} ${JSON.stringify(ctx1 && ctx1.instructions && ctx1.instructions.status)}`);
+check(td1.evs.some((e) => e.type === 'prefill.start' && e.segments.some((s) => s.label === 'CONTEXT' && s.tokens > 0)), 'the prefill wall gets a CONTEXT brick for the new reminders');
+check(td1.evs.some((e) => e.type === 'workflow.start'), 'reminders do not make the first turn look like a follow-up');
+const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${D.id}.json`), 'utf8'));
+check(stored.messages.map((m) => m._kind || m.role).join(',') === 'instructions,runtime,user,assistant' && stored.messages[0].content.includes('Always answer like a pirate.') && stored.messages[0].content.includes('Use pnpm.'), `reminders are stored in the history before the prompt: ${stored.messages.map((m) => m._kind || m.role)}`);
+cx = (await request('GET', `/api/sessions/${D.id}/context`)).json;
+check(cx.instructions.sent && !cx.instructions.pending && !cx.runtime.pending, 'after the turn the context counts as sent');
+const td2 = await sessionTurn(D.id, 'once more please', () => 'allow');
+await td2.st.done;
+check(td2.evs.filter((e) => e.type === 'text.delta').map((e) => e.text).join('').includes('This is the **mock agent**'), 'with "match", the mock agent answers an English prompt in English');
+await request('PUT', '/api/settings', { replyLang: 'ui' });
+check(!td2.evs.some((e) => e.type === 'context'), 'unchanged instructions are not sent again');
+fs.appendFileSync(path.join(repo, 'AGENTS.md'), 'Run pnpm test after edits.\n');
+check((await request('GET', `/api/sessions/${D.id}/context`)).json.instructions.pending, 'an edited AGENTS.md shows as pending');
+const td3 = await sessionTurn(D.id, '更新した？', () => 'allow');
+await td3.st.done;
+const ctx3 = td3.evs.find((e) => e.type === 'context');
+check(ctx3 && ctx3.instructions && ctx3.instructions.status === 'updated' && !ctx3.runtime, `an edited AGENTS.md is re-sent as an update (only that): ${JSON.stringify(ctx3)}`);
+const stored3 = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${D.id}.json`), 'utf8'));
+check(stored3.messages.filter((m) => m._kind === 'instructions').length === 2 && stored3.messages[0].content === stored.messages[0].content, 'earlier reminders are never rewritten (the cached prefix holds)');
+fs.writeFileSync(path.join(repo, 'pkg', 'CLAUDE.md'), `# big\n${'あ'.repeat(30000)}\n`);
+cx = (await request('GET', `/api/sessions/${D.id}/context`)).json;
+const big = cx.instructions.files.find((f) => f.name === 'CLAUDE.md');
+check(big && big.truncated && big.bytes + cx.instructions.files.find((f) => f.scope === 'project' && f.name === 'AGENTS.md').bytes === 64 * 1024 && /truncated/.test(cx.instructions.text), `an oversized project chain is truncated at 64KB and says so (got ${big && big.bytes})`);
+await request('PUT', '/api/instructions', { text: '' });
+check(!fs.existsSync(path.join(dataDir, 'AGENTS.md')), 'emptying the global instructions removes the file');
+await request('DELETE', `/api/sessions/${D.id}`);
+
+// ── 6b. permission modes (read / ask / edit / full), like dsh's Permissions selector ──
+const P1 = (await request('POST', '/api/sessions', { permission: 'edit' })).json;
+check(P1.permission === 'edit' && (await request('GET', '/api/settings')).json.defaultPermission === 'edit', 'a new session takes its permission mode, and it becomes the default');
+const tp1 = await sessionTurn(P1.id, 'edit mode please', () => 'allow');
+await tp1.st.done;
+check(tp1.evs.some((e) => e.type === 'approval.auto' && e.tool === 'edit_file' && e.decision === 'allow' && e.reason === 'mode:edit') && tp1.evs.some((e) => e.type === 'approval.request' && e.tool === 'run_command'), 'AUTO EDIT: edits go through by themselves, commands still ask');
+const tp2 = await sessionTurn(P1.id, 'now go full', () => null);
+for (let i = 0; i < 300 && !tp2.evs.some((e) => e.type === 'approval.request'); i++) await sleep(100);
+const sawBoss = tp2.evs.some((e) => e.type === 'approval.request');
+const toFull = await request('PATCH', `/api/sessions/${P1.id}`, { permission: 'full' });
+await tp2.st.done;
+check(sawBoss && toFull.json.permission === 'full' && tp2.evs.some((e) => e.type === 'approval.resolved' && e.decision === 'allow') && tp2.evs[tp2.evs.length - 1].outcome === 'ok', `switching to FULL while a boss waits lets it through, and the turn finishes (boss seen: ${sawBoss}, events: ${tp2.evs.filter((e) => /approval/.test(e.type)).map((e) => `${e.type}:${e.decision || e.tool}`).join(', ')}, end: ${tp2.evs[tp2.evs.length - 1].outcome})`);
+check((await request('GET', '/api/settings')).json.defaultPermission === 'edit', 'FULL ACCESS is never remembered as the default for new sessions');
+check((await request('GET', `/api/sessions/${P1.id}/context`)).json.system.text.includes('Permission mode: FULL ACCESS'), 'the system prompt tells the model the permission mode');
+await request('PATCH', `/api/sessions/${P1.id}`, { permission: 'read' });
+const tp3 = await sessionTurn(P1.id, 'read only', () => 'allow');
+await tp3.st.done;
+check(tp3.evs.filter((e) => e.type === 'approval.auto' && e.decision === 'deny').length === 2 && !tp3.evs.some((e) => e.type === 'approval.request'), 'READ ONLY: every write and command is refused by itself');
+const badPerm = await request('PATCH', `/api/sessions/${P1.id}`, { permission: 'god' });
+check(badPerm.status === 400, `an unknown permission mode is refused (got ${badPerm.status})`);
+await request('PATCH', `/api/sessions/${P1.id}`, { permission: 'ask' });
+await request('DELETE', `/api/sessions/${P1.id}`);
+
+// ── 7. external harnesses: fake Claude Code / Codex CLIs (scripts/fixtures) ──
+let hx = [];
+for (let i = 0; i < 80; i++) {
+  hx = (await request('GET', '/api/harnesses')).json.harnesses;
+  if (hx.every((h) => h.checkedAt && !h.checking)) break;
+  await sleep(250);
+}
+const hc = hx.find((h) => h.id === 'claude-code');
+const hd = hx.find((h) => h.id === 'codex');
+check(hc && hc.installed && hc.loggedIn && hc.version === '9.9.9' && hc.account.plan === 'max' && hc.models.map((m) => m.id).join(',') === 'default,sonnet', `Claude Code status + its model list: ${JSON.stringify(hc).slice(0, 300)}`);
+check(hd && hd.installed && hd.loggedIn && hd.models.map((m) => m.id).join(',') === 'fake-codex,fake-codex-mini' && hd.models[0].efforts.join('/') === 'low/high', `Codex status + model/list (default first, hidden left out): ${JSON.stringify(hd && hd.models)}`);
+check(!JSON.stringify(hx).includes('someone@example.com') && !JSON.stringify(hx).includes('Example Org'), 'harness status never passes on the e-mail address or organisation');
+const allModels = (await request('GET', '/api/models')).json.models;
+check(allModels.some((m) => m.ref === 'claude-code/default' && m.ready && m.efforts && m.providerLabel === 'Claude Code') && allModels.some((m) => m.ref === 'codex/fake-codex' && m.ready), 'harness models appear in the model menu list');
+const H1 = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'claude-code/default', effort: 'high' })).json;
+check(H1.modelHarness === 'Claude Code' && H1.effort === 'high', `a session can run on Claude Code: ${H1.modelHarness} ${H1.effort}`);
+const th1 = await sessionTurn(H1.id, 'fix the bug', () => 'allow');
+await th1.st.done;
+const said = (t) => t.evs.filter((e) => e.type === 'text.delta').map((e) => e.text).join('');
+check(th1.evs.some((e) => e.type === 'tool.call' && e.name === 'Bash') && th1.evs.some((e) => e.type === 'approval.request' && e.tool === 'run_command' && e.target === 'echo hi') && th1.evs.some((e) => e.type === 'tool.result' && e.ok), 'Claude Code asks permission → BOSS ENCOUNTER → the tool result comes back');
+check(said(th1).includes('allowed=true') && said(th1).includes('rules=yes') && said(th1).includes('effort=high') && said(th1).includes('resume=none') && !said(th1).includes('SUBAGENT'), `Claude Code turn (flags, reply rules, no subagent noise): ${said(th1)}`);
+check(th1.evs.some((e) => e.type === 'thinking.delta') && th1.evs.some((e) => e.type === 'usage' && e.cacheHit === 1000) && th1.evs[th1.evs.length - 1].outcome === 'ok', 'thinking, usage and a clean end come through');
+const th2 = await sessionTurn(H1.id, 'again', () => 'deny');
+await th2.st.done;
+check(said(th2).includes('resume=fake-session-1') && said(th2).includes('allowed=false'), `the next turn resumes the Claude Code session, and "deny" reaches it: ${said(th2)}`);
+const hctx = (await request('GET', `/api/sessions/${H1.id}/context`)).json;
+check(hctx.harness && hctx.harness.id === 'claude-code' && hctx.harness.session === 'fake-session-1' && hctx.system.text.includes('ADHD readers'), 'GRIMOIRE shows what is added to Claude Code');
+const storedH = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${H1.id}.json`), 'utf8'));
+check(!storedH.messages.some((m) => m._kind) && storedH.harnessSessions['claude-code'] === 'fake-session-1', 'a harness session stores the harness session id and gets no AGENTS.md reminders');
+const H2 = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'codex/fake-codex', effort: 'low' })).json;
+const tc1 = await sessionTurn(H2.id, 'run the tests', () => 'allow');
+await tc1.st.done;
+check(tc1.evs.some((e) => e.type === 'approval.request' && e.tool === 'run_command' && e.target === 'npm test') && tc1.evs.some((e) => e.type === 'tool.result' && e.ok && e.summary === 'exit 0'), 'Codex asks approval → BOSS ENCOUNTER → the command result comes back');
+check(['decision=accept', 'rules=yes', 'model=fake-codex', 'effort=low', 'resumed=no', 'sandbox=readOnly'].every((x) => said(tc1).includes(x)) && tc1.evs.some((e) => e.type === 'thinking.delta'), `Codex turn (read-only sandbox, reply rules, model, effort): ${said(tc1)}`);
+const tc2 = await sessionTurn(H2.id, 'again', () => 'deny');
+await tc2.st.done;
+check(said(tc2).includes('resumed=yes') && said(tc2).includes('decision=decline') && tc2.evs.some((e) => e.type === 'tool.result' && !e.ok && e.summary === 'denied by user'), `the next turn resumes the Codex thread, and "deny" becomes decline: ${said(tc2)}`);
+// STOP while the harness waits for approval: the encounter closes and the turn ends as aborted
+for (const H of [H1, H2]) {
+  const ts = await sessionTurn(H.id, 'stop me', () => null);
+  for (let i = 0; i < 80 && !ts.evs.some((e) => e.type === 'approval.request'); i++) await sleep(100);
+  await request('POST', `/api/sessions/${H.id}/abort`, {});
+  await ts.st.done;
+  const end = ts.evs[ts.evs.length - 1];
+  check(end.type === 'stream.end' && end.outcome === 'aborted' && ts.evs.some((e) => e.type === 'approval.resolved' && e.decision === 'deny'), `STOP during a ${H.modelHarness} approval aborts the turn (got ${end.outcome})`);
+}
+await request('DELETE', `/api/sessions/${H1.id}`);
+await request('DELETE', `/api/sessions/${H2.id}`);
+
+// ── 7b. ACP harnesses: fake Grok Build / Gemini CLI (scripts/fixtures/fake-acp.mjs) ──
+{
+  const hg = hx.find((h) => h.id === 'grok');
+  const hm = hx.find((h) => h.id === 'gemini');
+  check(hg && hg.installed && hg.loggedIn && hg.version === '3.2.1' && hg.models.map((m) => m.id).join(',') === 'default,grok-fake-1,grok-fake-mini', `Grok Build status (signs in silently with the cached login) + grok models: ${JSON.stringify(hg).slice(0, 300)}`);
+  check(hm && hm.installed && hm.loggedIn && hm.account.method === 'api key' && hm.models.map((m) => m.id).join(',') === 'auto,pro,flash,flash-lite', `Gemini CLI status (API key) + its model aliases: ${JSON.stringify(hm).slice(0, 300)}`);
+  const G1 = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'grok/grok-fake-mini' })).json;
+  check(G1.modelHarness === 'Grok Build', `a session can run on Grok Build: ${G1.modelHarness}`);
+  const tg1 = await sessionTurn(G1.id, 'look around [image]', () => 'allow');
+  await tg1.st.done;
+  check(tg1.evs.some((e) => e.type === 'approval.request' && e.tool === 'run_command' && e.target === 'echo hi') && tg1.evs.some((e) => e.type === 'tool.result' && e.ok && e.output === 'hi'), 'Grok asks permission over ACP → BOSS ENCOUNTER → the tool result comes back');
+  check(['allowed=true', 'picked=yes', 'resumed=no', 'model=grok-fake-mini', 'rules=yes', 'history=no'].every((x) => said(tg1).includes(x)) && tg1.evs.some((e) => e.type === 'thinking.delta'), `Grok turn (signs in, sets the model, reply rules): ${said(tg1)}`);
+  const art = tg1.evs.find((e) => e.type === 'tool.result' && Array.isArray(e.images));
+  check(tg1.evs.some((e) => e.type === 'tool.call' && e.name === 'image_gen') && art && art.images[0] === path.join(tmp, 'fake-art.png'), `a generated picture is reported with its file (for the LOG): ${JSON.stringify(art && art.images)}`);
+  const tg2 = await sessionTurn(G1.id, 'again', () => 'deny');
+  await tg2.st.done;
+  check(said(tg2).includes('resumed=yes') && said(tg2).includes('allowed=false') && said(tg2).includes('picked=no') && !said(tg2).includes('OLD REPLAY') && tg2.evs.some((e) => e.type === 'tool.result' && !e.ok), `the next turn loads the ACP session (its replay is not shown again), and "deny" becomes reject: ${said(tg2)}`);
+  const G2 = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'gemini/flash' })).json;
+  const tm1 = await sessionTurn(G2.id, 'hello', () => 'always');
+  await tm1.st.done;
+  check(said(tm1).includes('model=flash') && said(tm1).includes('picked=always') && tm1.evs[tm1.evs.length - 1].outcome === 'ok', `Gemini CLI turn (model by -m, "always" → allow_always): ${said(tm1)}`);
+  const tsg = await sessionTurn(G1.id, 'stop me', () => null);
+  for (let i = 0; i < 80 && !tsg.evs.some((e) => e.type === 'approval.request'); i++) await sleep(100);
+  await request('POST', `/api/sessions/${G1.id}/abort`, {});
+  await tsg.st.done;
+  const endG = tsg.evs[tsg.evs.length - 1];
+  check(endG.type === 'stream.end' && endG.outcome === 'aborted', `STOP during a Grok approval aborts the turn (got ${endG.outcome})`);
+  await request('DELETE', `/api/sessions/${G1.id}`);
+  await request('DELETE', `/api/sessions/${G2.id}`);
+}
+
+// ── 7c. the character studio (GUILD → CHARACTERS): fake Codex draws, fake Grok joins a draw-off ──
+{
+  const { decodeImage } = await import('../server/characters/image.js');
+  const jpg = decodeImage(fs.readFileSync(path.join(ROOT, 'scripts', 'fixtures', 'sample.jpg')));
+  const px = (x, y) => Array.from(jpg.data.slice((y * jpg.width + x) * 4, (y * jpg.width + x) * 4 + 3));
+  const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 24);
+  check(jpg && jpg.width === 67 && jpg.height === 45 && near(px(10, 8), [230, 40, 40]) && near(px(55, 8), [40, 200, 60]) && near(px(10, 38), [50, 70, 220]), `the JPEG reader (Grok saves JPEG): ${jpg && [jpg.width, jpg.height, px(10, 8), px(55, 8), px(10, 38)].join(' ')}`);
+  const until2 = async (fn) => {
+    for (let i = 0; i < 400; i++) {
+      if (await fn()) return true;
+      await sleep(100);
+    }
+    return false;
+  };
+  const list0 = (await request('GET', '/api/characters')).json;
+  check(list0.characters.some((c) => c.id === 'kujira' && c.builtIn && c.imported && c.portrait) && list0.backends.find((b) => b.id === 'codex').ready && list0.backends.find((b) => b.id === 'grok').ready && !list0.backends.find((b) => b.id === 'gemini').ready, `characters: the built-in one, and who can draw: ${JSON.stringify(list0.backends)}`);
+  check((await request('PATCH', '/api/characters/kujira', { look: 'x' })).status === 403, 'a built-in character cannot be changed from the app');
+  const made = await request('POST', '/api/characters', { name: 'テスト', romaji: 'Test Chara', description: '元気な子' });
+  const C = made.json && made.json.character;
+  const CS = made.json && made.json.session;
+  check(made.status === 201 && C.id === 'test-chara' && CS.kind === 'character' && CS.character === 'test-chara' && CS.workspace === path.join(dataDir, 'characters', 'test-chara'), `a new character gets its folder and its own session: ${made.body.slice(0, 200)}`);
+  check(!(await request('GET', '/api/workspaces')).json.list.some((w) => w.path.includes('characters')), 'the character folder is not added to the work folders');
+  const noRefs = await request('POST', '/api/characters/test-chara/run', { action: 'trial' });
+  check(noRefs.status === 202, 'a studio action starts as the session turn');
+  await until2(async () => !(await request('GET', `/api/sessions/${CS.id}`)).json.run);
+  const errTurn = (await request('GET', `/api/sessions/${CS.id}`)).json.turns.slice(-1)[0];
+  check(errTurn && errTurn.events.some((e) => e.type === 'error' && /参照画像/.test(e.message)), `drawing without reference images stops with a clear message`);
+  const composer = await request('POST', `/api/sessions/${CS.id}/turn`, { content: 'hi', display: { text: 'hi' } });
+  check(composer.status === 400, `typing into a character session is refused (the studio buttons run it) (got ${composer.status})`);
+  check((await request('POST', '/api/characters/test-chara/refs', { name: 'x.jpg', dataUrl: 'data:image/jpeg;base64,/9j/4AAQ' })).status === 400, 'reference images must be PNG');
+  const { encodePNG, blank } = await import('../server/characters/png.js');
+  const refImg = blank(64, 64);
+  for (let i = 0; i < refImg.data.length; i += 4) refImg.data.set([200, 120, 90, 255], i);
+  const withRef = await request('POST', '/api/characters/test-chara/refs', { name: 'Front View.png', dataUrl: `data:image/png;base64,${encodePNG(refImg).toString('base64')}` });
+  check(withRef.status === 200 && withRef.json.sheet.refs.join() === 'ref/front-view.png', `a reference image is stored: ${withRef.body.slice(0, 160)}`);
+  const runAndWait = async (body) => {
+    const r = await request('POST', '/api/characters/test-chara/run', body);
+    await until2(async () => !(await request('GET', `/api/sessions/${CS.id}`)).json.run);
+    return { r, turn: (await request('GET', `/api/sessions/${CS.id}`)).json.turns.slice(-1)[0] };
+  };
+  const dr = await runAndWait({ action: 'draft' });
+  const afterDraft = (await request('GET', '/api/characters/test-chara')).json;
+  check(dr.r.status === 202 && dr.turn.outcome === 'ok' && /white coat/.test(afterDraft.sheet.look) && afterDraft.sheet.details.length === 3 && afterDraft.sheet.compare.length === 2 && afterDraft.sheet.doubts.length === 1 && /AI が迷った/.test(dr.turn.events.filter((e) => e.type === 'text.delta').map((e) => e.text).join('')), `the settings draft (look, details; a box outside the picture is dropped): ${JSON.stringify(afterDraft.sheet).slice(0, 300)}`);
+  const tr = await runAndWait({ action: 'trial' });
+  const afterTrial = (await request('GET', '/api/characters/test-chara')).json;
+  const shown = tr.turn.events.filter((e) => e.type === 'tool.result' && Array.isArray(e.images)).map((e) => e.images[0]);
+  check(tr.turn.outcome === 'ok' && tr.turn.events.some((e) => e.type === 'workflow.start') && afterTrial.raws.find((x) => x.asset === 'arena-idle').file === 'raw/arena-idle.png' && afterTrial.raws.find((x) => x.asset === 'cutin-go').wrong.length === 2, `a trial drawing: idle + go, with the backend's own check and the count: ${JSON.stringify(afterTrial.raws.slice(0, 2))}`);
+  const goWrong = afterTrial.raws.find((x) => x.asset === 'cutin-go').wrong;
+  check(goWrong.some((l) => l.includes('WRONG (count): scarf · lines in the band: reference 1, new 2')) && tr.turn.events.some((e) => e.type === 'tool.call' && e.name === 'count_check') && /お手本とちがう所が 1 つ/.test(tr.turn.events.filter((e) => e.type === 'text.delta').map((e) => e.text).join('')), `after a cut-in is drawn, the stripes are counted side by side and a difference is listed: ${goWrong.join(' / ')}`);
+  check(!afterTrial.raws.find((x) => x.asset === 'arena-idle').wrong.some((l) => /count/.test(l)), 'arena sprites have no compare sheet, so no count');
+  check(shown.some((p) => p.endsWith(path.join('raw', 'arena-idle.png'))) && shown.some((p) => p.endsWith('preview.png')), `each picture is shown in the LOG: ${shown.join(' ')}`);
+  const arenaPng = await rawGet('/assets/characters/test-chara/arena.png');
+  const manifest = JSON.parse((await request('GET', '/assets/characters/test-chara/character.json')).body);
+  check(arenaPng.status === 200 && arenaPng.headers['content-type'] === 'image/png' && manifest.arena && manifest.arena.rows.find((r) => r.name === 'idle').frames === 4 && manifest.cutins.go, `the app loads the imported files from the data folder: ${JSON.stringify(manifest).slice(0, 200)}`);
+  check(fs.existsSync(path.join(dataDir, 'characters', 'test-chara', 'compare', 'cutin-go.png')), 'the compare sheet is made from the boxes the backend reported');
+  const off = await runAndWait({ action: 'trial', backends: ['codex', 'grok'] });
+  const afterOff = (await request('GET', '/api/characters/test-chara')).json;
+  check(off.turn.outcome === 'ok' && afterOff.trials.sort().join() === 'codex,grok' && afterOff.raws.find((x) => x.asset === 'cutin-go').trial.grok, `a draw-off: both backends draw into their own trial folders: ${JSON.stringify(afterOff.raws.find((x) => x.asset === 'cutin-go'))}`);
+  check(off.turn.events.some((e) => e.type === 'tool.result' && e.ok && Array.isArray(e.images) && e.images[0].includes(path.join('trial', 'grok'))), 'Grok (ACP) draws: its JPEG becomes a PNG, its stray command is refused');
+  const adopted = await request('POST', '/api/characters/test-chara/adopt', { backend: 'grok' });
+  check(adopted.status === 200 && adopted.json.sheet.backend === 'grok' && adopted.json.raws.find((x) => x.asset === 'cutin-go').file === 'raw/cutin-go-v2.png', `picking the draw-off winner makes its pictures the next versions: ${JSON.stringify(adopted.json.raws.find((x) => x.asset === 'cutin-go'))}`);
+  await request('PATCH', '/api/characters/test-chara', { backend: 'codex' });
+  const rd = await runAndWait({ action: 'redraw', assets: ['cutin-win'], note: 'bigger smile' });
+  check(rd.turn.outcome === 'ok' && rd.turn.events.some((e) => e.type === 'tool.call' && /bigger smile/.test(e.args)) && (await request('GET', '/api/characters/test-chara')).json.manifest.cutins.win, 'a redraw with one more instruction, then just that part is imported');
+  const ct = await runAndWait({ action: 'count' });
+  check(ct.r.status === 202 && ct.turn.outcome === 'ok' && ct.turn.events.filter((e) => e.type === 'tool.call' && e.name === 'count_check').length >= 2, `counting again on the review board covers every cut-in drawn: ${ct.turn.events.filter((e) => e.type === 'tool.call').map((e) => e.name + ':' + e.args).join(' ')}`);
+  // one file to pass a character around: export light / full, import as a new character, refuse a bad file
+  const exLight = await request('GET', '/api/characters/test-chara/export');
+  const exFull = await request('GET', '/api/characters/test-chara/export?full=1');
+  const light = exLight.json;
+  const full = exFull.json;
+  check(exLight.status === 200 && light.format === 'crunch-character' && Object.keys(light.files).every((k) => k.startsWith('assets/')) && light.files['assets/arena.png'] && !('sessionId' in light.sheet), `a light export: the settings and the app's files only: ${Object.keys(light.files || {}).join(' ')}`);
+  check(exFull.status === 200 && full.files['ref/front-view.png'] && full.files['raw/cutin-go-v2.png'] && full.files['raw/cutin-go-v2.check.txt'] && !full.files['raw/cutin-go.png'], `a full export adds the references and the latest picture of each asset: ${Object.keys(full.files || {}).filter((k) => !k.startsWith('assets/')).join(' ')}`);
+  const sumBefore = (await request('GET', '/api/characters')).json.characters.find((c) => c.id === 'test-chara');
+  check(sumBefore.share && sumBefore.share.light > 1000 && sumBefore.share.full > sumBefore.share.light, `the list says how big each file comes out: ${JSON.stringify(sumBefore.share)}`);
+  const inLight = await request('POST', '/api/characters/import', exLight.body);
+  const L2 = inLight.json && inLight.json.character;
+  check(inLight.status === 201 && L2.id === 'test-chara-2' && L2.fromFile && L2.imported && L2.hasArena && L2.drawn === 0 && !L2.builtIn, `a light file becomes a new character, ready to use: ${inLight.body.slice(0, 240)}`);
+  const m2 = JSON.parse((await request('GET', '/assets/characters/test-chara-2/character.json')).body);
+  check(m2.id === 'test-chara-2' && m2.arena && m2.cutins.go && (await rawGet('/assets/characters/test-chara-2/arena.png')).status === 200, `its app files are served under the new id: ${JSON.stringify(m2).slice(0, 120)}`);
+  const inFull = await request('POST', '/api/characters/import', exFull.body);
+  const F2 = inFull.json && inFull.json.character;
+  const F2d = F2 && (await request('GET', `/api/characters/${F2.id}`)).json;
+  check(inFull.status === 201 && F2.id === 'test-chara-3' && F2d.sheet.refs.join() === 'ref/front-view.png' && F2d.drawn === F2d.raws.filter((r) => r.file).length && F2d.drawn > 0 && JSON.stringify(F2d.raws.map((r) => [r.file, r.wrong])) === JSON.stringify((await request('GET', '/api/characters/test-chara')).json.raws.map((r) => [r.file, r.wrong])), `a full file can be redrawn: references, pictures and their checks came along: ${JSON.stringify(F2d && F2d.raws.slice(0, 2))}`);
+  const kujiraFile = await rawGet('/api/characters/kujira/export');
+  check(kujiraFile.status === 200 && /attachment; filename="kujira\.crunch-character\.json"/.test(kujiraFile.headers['content-disposition'] || ''), `a built-in character can be exported (as a download): ${kujiraFile.headers['content-disposition']}`);
+  const evil = JSON.parse(exLight.body);
+  evil.files['../../escape.png'] = evil.files['assets/arena.png'];
+  check((await request('POST', '/api/characters/import', evil)).status === 400 && !fs.existsSync(path.join(dataDir, 'escape.png')), 'a file with a path outside the character folder is refused');
+  const fake = JSON.parse(exLight.body);
+  fake.files['assets/arena.png'] = Buffer.from('<script>alert(1)</script>').toString('base64');
+  check((await request('POST', '/api/characters/import', fake)).status === 400, 'a "PNG" that does not decode is refused');
+  check((await request('POST', '/api/characters/import', { format: 'something-else' })).status === 400, 'a file of another kind is refused');
+  check(!fs.readdirSync(path.join(dataDir, 'characters')).some((d) => d.startsWith('.import-')), 'a refused import leaves nothing behind');
+  await request('DELETE', `/api/sessions/${CS.id}`);
+  const again = await request('POST', '/api/characters/test-chara/session', {});
+  check(again.status === 200 && again.json.session.id !== CS.id && again.json.session.kind === 'character', 'a deleted character session is made again when the character is opened');
+  await request('DELETE', `/api/sessions/${again.json.session.id}`);
+}
+
+// ── 7d. phone notifications (Web Push): a fake push service decrypts what the server sends ──
+{
+  const b64u = (buf) => Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const unb64u = (x) => Buffer.from(String(x).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  const hmac = (k, d) => crypto.createHmac('sha256', k).update(d).digest();
+  // the device: its key pair and auth secret (what a browser makes when it subscribes)
+  const ua = crypto.createECDH('prime256v1');
+  const uaPublic = ua.generateKeys();
+  const authSecret = crypto.randomBytes(16);
+  const got = [];
+  const svc = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      let message = null;
+      try {
+        // RFC 8291, the receiving side
+        const salt = body.subarray(0, 16);
+        const idlen = body[20];
+        const asPublic = body.subarray(21, 21 + idlen);
+        const shared = ua.computeSecret(asPublic);
+        const ikm = hmac(hmac(authSecret, shared), Buffer.concat([Buffer.from('WebPush: info\0'), uaPublic, asPublic, Buffer.from([1])]));
+        const prk = hmac(salt, ikm);
+        const cek = hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: aes128gcm\0'), Buffer.from([1])])).subarray(0, 16);
+        const nonce = hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: nonce\0'), Buffer.from([1])])).subarray(0, 12);
+        const ct = body.subarray(21 + idlen);
+        const d = crypto.createDecipheriv('aes-128-gcm', cek, nonce);
+        d.setAuthTag(ct.subarray(ct.length - 16));
+        const plain = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()]);
+        message = JSON.parse(plain.subarray(0, plain.lastIndexOf(2)).toString('utf8'));
+      } catch (err) {
+        message = { error: err.message };
+      }
+      got.push({ path: req.url, headers: req.headers, message });
+      res.writeHead(req.url.endsWith('/gone') ? 410 : 201);
+      res.end();
+    });
+  });
+  await new Promise((r) => svc.listen(0, '127.0.0.1', r));
+  const endpoint = `http://127.0.0.1:${svc.address().port}/push/device-1`;
+  const info = (await request('GET', '/api/push')).json;
+  check(info && unb64u(info.publicKey).length === 65 && Array.isArray(info.devices) && !info.devices.length, `the server has a VAPID key and no devices yet: ${JSON.stringify(info).slice(0, 120)}`);
+  check((await request('POST', '/api/push/subscribe', { subscription: { endpoint: 'https://evil.example.com/x', keys: { p256dh: b64u(uaPublic), auth: b64u(authSecret) } } })).status === 400, 'a push address outside the known push services is refused (no requests to arbitrary hosts)');
+  check((await request('POST', '/api/push/subscribe', { subscription: { endpoint, keys: { p256dh: 'short', auth: b64u(authSecret) } } })).status === 400, 'bad device keys are refused');
+  const sub = await request('POST', '/api/push/subscribe', { subscription: { endpoint, keys: { p256dh: b64u(uaPublic), auth: b64u(authSecret) } }, label: 'iPhone · Safari (app)' });
+  check(sub.status === 201 && /^[0-9a-f]{16}$/.test(sub.json.id) && sub.json.devices[0].label === 'iPhone · Safari (app)' && !JSON.stringify(sub.json.devices).includes('device-1'), `a device subscribes; the list never shows its push address: ${JSON.stringify(sub.json)}`);
+  const devId = sub.json.id;
+  const test = await request('POST', '/api/push/test', { id: devId });
+  const t1 = got[got.length - 1];
+  check(test.status === 200 && test.json.results[0].status === 201 && t1 && t1.message.title === '◆ 通知テスト' && /準備OK/.test(t1.message.body) && t1.headers['content-encoding'] === 'aes128gcm' && t1.headers.ttl, `a test notification arrives encrypted and decrypts on the device: ${JSON.stringify(t1 && t1.message)}`);
+  // the VAPID token: ES256 over the header and claims, by the key the server published
+  const m = /^vapid t=([^.]+)\.([^.]+)\.([^,]+), k=(.+)$/.exec(t1.headers.authorization || '');
+  const pub = unb64u(info.publicKey);
+  const key = crypto.createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: b64u(pub.subarray(1, 33)), y: b64u(pub.subarray(33)) }, format: 'jwk' });
+  const claims = m && JSON.parse(unb64u(m[2]).toString());
+  check(m && m[4] === info.publicKey && crypto.verify('sha256', Buffer.from(`${m[1]}.${m[2]}`), { key, dsaEncoding: 'ieee-p1363' }, unb64u(m[3])) && claims.aud === new URL(endpoint).origin && claims.exp > Date.now() / 1000 && /^mailto:|^https:/.test(claims.sub) && !/@gmail/.test(claims.sub), `the VAPID token verifies with the published key: ${JSON.stringify(claims)}`);
+  // a BOSS in a session reaches the phone; a device looking at the app gets nothing
+  const P = (await request('POST', '/api/sessions', {})).json;
+  const before = got.length;
+  const tp = await sessionTurn(P.id, '通知のテスト用', () => 'deny');
+  await tp.st.done;
+  await sleep(300);
+  const pushes = got.slice(before).map((g) => g.message);
+  check(pushes.some((x) => x.title === '⚔ BOSS襲来！' && x.url === `/#${P.id}` && x.tag === `boss-${P.id}`) && pushes.some((x) => /TURN CLEAR|ミッション失敗/.test(x.title)), `a BOSS and the end of the turn are pushed, with the way back to the session: ${JSON.stringify(pushes).slice(0, 300)}`);
+  await request('POST', '/api/push/presence', { id: devId, visible: true });
+  const before2 = got.length;
+  const tq = await sessionTurn(P.id, 'もう一度', () => 'deny');
+  await tq.st.done;
+  await sleep(300);
+  check(got.length === before2, `a device that has the app on screen gets no push (got ${got.length - before2})`);
+  await request('POST', '/api/push/presence', { id: devId, visible: false });
+  check((await request('PATCH', `/api/push/${devId}`, { events: { boss: false } })).json.devices[0].events.boss === false, 'which moments a device is told about can be changed');
+  // a device the push service says is gone (410) is dropped
+  const gone = await request('POST', '/api/push/subscribe', { subscription: { endpoint: endpoint.replace('device-1', 'gone'), keys: { p256dh: b64u(uaPublic), auth: b64u(authSecret) } }, label: 'old phone' });
+  await request('POST', '/api/push/test', { id: gone.json.id });
+  check(!(await request('GET', '/api/push')).json.devices.some((d) => d.id === gone.json.id), 'a device the push service reports gone (410) is removed');
+  check((await request('DELETE', `/api/push/${devId}`)).status === 200 && !(await request('GET', '/api/push')).json.devices.length, 'a device can be removed');
+  check(fs.existsSync(path.join(dataDir, 'push.json')) && !fs.readFileSync(path.join(dataDir, 'push.json'), 'utf8').includes(endpoint), 'the VAPID key is kept in the data folder; removed devices leave no address behind');
+  await request('DELETE', `/api/sessions/${P.id}`);
+  svc.close();
+}
+
+const seen =(await request('PATCH', `/api/sessions/${A.id}`, { seen: true, title: 'ログイン修正' })).json;
+check(seen.state === 'idle' && seen.title === 'ログイン修正' && seen.titleSource === 'user', `viewing clears "done" and renames: ${seen.state} ${seen.title}`);
+const closeRunning = await sessionTurn(B.id, 'まだ動いてる？', () => null);
+await sleep(300);
+const arch = await request('PATCH', `/api/sessions/${B.id}`, { archived: true });
+check(arch.status === 409, `a running session cannot be closed (got ${arch.status})`);
+
+// wait until B is blocked on an approval, then kill the server mid-turn
+for (let i = 0; i < 80 && !closeRunning.evs.some((e) => e.type === 'approval.request'); i++) await sleep(100);
+check(statesOf(B.id).includes('blocked'), 'B should be blocked on an approval before the restart');
+await sleep(1700); // let the debounced save land
+feedStream.close();
+closeRunning.st.close();
+await stopServer();
+check(fs.readdirSync(path.join(dataDir, 'sessions')).filter((f) => f.endsWith('.json')).length >= 2, 'sessions should be saved under the data dir');
+await startServer();
+const after = (await request('GET', `/api/sessions/${B.id}`)).json;
+check(after && after.session.state === 'error' && after.session.summaryKey === 'interrupted' && after.turns[after.turns.length - 1].outcome === 'interrupted', `a turn cut off by a restart comes back as interrupted (got ${after && after.session.state})`);
+const list = (await request('GET', '/api/sessions')).json.sessions;
+check(list.length === 2 && list[0].id === A.id && list[0].title === 'ログイン修正' && list[0].turns === 2, `sessions persist across restarts: ${JSON.stringify(list.map((x) => [x.title, x.turns, x.state]))}`);
+await orchestratorChecks();
+await stopServer();
+
+fs.rmSync(tmp, { recursive: true, force: true });
+fs.rmSync(dataDir, { recursive: true, force: true });
+console.log(`  events: ${events.length}, approvals: ${requests.map((e) => `${e.tool}(${e.risk})`).join(', ')} → ${resolved.map((e) => e.decision).join(', ')}`);
+console.log(`  sessions: A ${[...new Set(seA)].join('→')}, B interrupted → ${after && after.session.state}`);
+if (failures.length) {
+  console.error(`\n✗ ${failures.length} server check(s) failed:\n- ${failures.join('\n- ')}`);
+  process.exit(1);
+}
+console.log('✓ server checks passed');
+
+// ── 8. orchestrator (PARTY / RAID) ──────────────────────────────────────
+// Real git repositories in the temp folder, the mock provider for workers, planner and reviewer
+// (steered by directives in the objective, see server/orchestrator/mockplay.js), and the fake
+// Claude Code / Codex CLIs for structured output. `node scripts/server-test.js --orch` runs only this.
+async function orchestratorChecks() {
+  const unit = await orchUnitChecks();
+  // the fake Claude Code / Codex must be checked (ready) before a party can pick them
+  for (let i = 0; i < 80; i++) {
+    const hs = (await request('GET', '/api/harnesses')).json.harnesses;
+    if (hs.every((h) => h.checkedAt && !h.checking)) break;
+    await sleep(250);
+  }
+  let hasGit = true;
+  try {
+    execFileSync('git', ['--version'], { stdio: 'ignore' });
+  } catch {
+    hasGit = false;
+  }
+  const evOf = (t, type) => t.evs.filter((e) => e.type === type);
+  const one = (t, type) => t.evs.find((e) => e.type === type);
+  const said = (t) => t.evs.filter((e) => e.type === 'text.delta').map((e) => e.text).join('');
+  const statusOfTask = (t, id) => (evOf(t, 'orch.task').filter((e) => e.taskId === id).pop() || {}).status;
+  const putJson = (p, body, headers) => request('PUT', p, body, headers);
+  function makeRepo(name, files = { 'README.md': '# demo\n', 'app.txt': 'app v1\n' }) {
+    const dir = path.join(tmp, name);
+    fs.mkdirSync(dir, { recursive: true });
+    const g = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    g('init', '-q');
+    g('checkout', '-q', '-b', 'main');
+    g('config', 'user.name', 'Tester');
+    g('config', 'user.email', 'tester@example.com');
+    g('config', 'commit.gpgsign', 'false');
+    for (const [f, c] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), c);
+    g('add', '-A');
+    g('commit', '-q', '-m', 'init');
+    return { dir, g };
+  }
+  async function newSession(workspace, permission, authority) {
+    return (await request('POST', '/api/sessions', { workspace, permission, orch: { enabled: true, authority } })).json;
+  }
+  // start a RAID turn and follow its stream; answer(ev) answers BOSSes, gate(gate) the party gate
+  async function raid(id, text, { answer = () => 'allow', gate = null, onEvent = null } = {}) {
+    const start = await request('POST', `/api/sessions/${id}/turn`, { content: text, display: { text } });
+    const t = { start, evs: [] };
+    t.st = sse('GET', `/api/sessions/${id}/stream?from=0`, undefined, (ev) => {
+      t.evs.push(ev);
+      if (ev.type === 'approval.request') {
+        const d = answer(ev, t);
+        if (d) setTimeout(() => request('POST', '/api/approval', { id: ev.id, decision: typeof d === 'object' ? d.decision : d }), typeof d === 'object' ? d.after : 60);
+      }
+      if (ev.type === 'orch.party.request' && gate) gate(ev.gate, t);
+      if (onEvent) onEvent(ev, t);
+    });
+    return t;
+  }
+  const until = async (fn, ms = 15000) => {
+    for (let i = 0; i < ms / 50; i++) {
+      if (await fn()) return true;
+      await sleep(50);
+    }
+    return false;
+  };
+  const runOf = (t) => (one(t, 'orch.start') || { run: {} }).run.id;
+  const endOf = (t) => t.evs[t.evs.length - 1];
+  const wtDir = (runId) => path.join(dataDir, 'worktrees', runId);
+  const runJson = (runId) => JSON.parse(fs.readFileSync(path.join(dataDir, 'orchestrator', 'runs', runId, 'run.json'), 'utf8'));
+  const statsJson = () => JSON.parse(fs.readFileSync(path.join(dataDir, 'stats.json'), 'utf8'));
+  const done = [];
+
+  // ── toggle + settings API ──
+  const S0 = (await request('POST', '/api/sessions', {})).json;
+  check(S0.orch && S0.orch.enabled === false && S0.orch.authority === null && S0.orch.workflowId === null, `a new session has orchestrator mode off: ${JSON.stringify(S0.orch)}`);
+  const tog = await request('PATCH', `/api/sessions/${S0.id}`, { orch: { enabled: true, authority: 2, workflowId: 'feature-basic' } });
+  check(tog.status === 200 && tog.json.orch.enabled && tog.json.orch.authority === 2 && tog.json.orch.workflowId === 'feature-basic', `PATCH {orch} turns it on: ${JSON.stringify(tog.json && tog.json.orch)}`);
+  const togBad = await request('PATCH', `/api/sessions/${S0.id}`, { orch: { authority: 5 } }, { 'X-Crunch-Lang': 'en' });
+  check(togBad.status === 400 && /Authority must be/.test(togBad.body), `an unknown authority is refused in the UI language (got ${togBad.status} ${togBad.body})`);
+  await request('PATCH', `/api/sessions/${S0.id}`, { permission: 'full' });
+  const normal = await request('POST', `/api/sessions/${S0.id}/turn`, { content: 'just chat', display: { text: 'just chat' }, mode: 'normal' });
+  const normalDetail = (await request('GET', `/api/sessions/${S0.id}`)).json;
+  check(normal.status === 202 && normalDetail.run && normalDetail.run.kind === 'turn' && normalDetail.session.runKind === 'turn', `mode:'normal' runs a plain turn even with the mode on (kind ${normalDetail.run && normalDetail.run.kind})`);
+  await request('POST', `/api/sessions/${S0.id}/abort`, {});
+  await until(async () => (await request('GET', `/api/sessions/${S0.id}`)).json.session.state !== 'working');
+  const created = (await request('POST', '/api/sessions', { orch: { enabled: true, authority: 1 } })).json;
+  check(created.orch.enabled && created.orch.authority === 1, 'POST /api/sessions accepts orch');
+  await request('DELETE', `/api/sessions/${created.id}`);
+
+  const cat = (await request('GET', '/api/orchestrator/catalog')).json;
+  check(cat.types.length === 9 && cat.types.every((t) => t.builtin && !t.label) && !cat.types.some((t) => t.id === 'integrate'), `the catalog lists the 9 built-in types, no internal integrate: ${cat.types.map((t) => t.id)}`);
+  const catPut = await putJson('/api/orchestrator/catalog', { custom: [{ id: 'perf', label: 'Perf', icon: '⚡', color: '#ff8800', writes: true, rank: 2, role: 'Make it faster.' }] });
+  check(catPut.status === 200 && catPut.json.types.length === 10 && catPut.json.custom[0].label === 'Perf', `a custom task type can be added (got ${catPut.status})`);
+  const catBad = await putJson('/api/orchestrator/catalog', { custom: [{ id: 'implement', label: 'x' }] }, { 'X-Crunch-Lang': 'en' });
+  check(catBad.status === 400 && /built-in/.test(catBad.body), `a custom type cannot take a built-in id (got ${catBad.status} ${catBad.body})`);
+  const cfgBad = await putJson('/api/orchestrator/config', { maxParallel: 99 });
+  const cfg = await putJson('/api/orchestrator/config', { maxParallel: 3, keepBranches: 'failed' });
+  check(cfgBad.status === 400 && cfg.status === 200 && cfg.json.maxParallel === 3 && cfg.json.maxTasks === 6 && cfg.json.providerLimits.mock === 6, `config: out-of-range values are refused, partial updates are merged (got ${cfgBad.status}, ${cfg.status})`);
+  const profBad = await putJson('/api/orchestrator/profiles', { defaultWorker: 'ghost', profiles: [{ id: 'default', name: 'Default worker' }] });
+  const profs = await putJson('/api/orchestrator/profiles', {
+    defaultWorker: 'default',
+    profiles: [
+      { id: 'default', name: 'Default worker', icon: '🗡', modelRef: null, permission: 'inherit' },
+      { id: 'claude-planner', name: 'Claude planner', icon: '📋', modelRef: 'claude-code/default', permission: 'read' },
+      { id: 'codex-judge', name: 'Codex judge', icon: '⚖', modelRef: 'codex/fake-codex', permission: 'read', goodAt: ['review'] },
+    ],
+  });
+  check(profBad.status === 400 && profs.status === 200 && profs.json.profiles.length === 3 && profs.json.profiles[2].goodAt[0] === 'review', `profiles: the default worker must exist; a valid list is saved (got ${profBad.status}, ${profs.status} ${profs.body.slice(0, 160)})`);
+  const polBad = await putJson('/api/orchestrator/policy', { explore: 2 });
+  const pol = await putJson('/api/orchestrator/policy', { pool: 'profiles', explore: 0.25, rules: { review: { prefer: ['codex-judge'], strategy: 'fixed' }, '*': { strategy: 'best' } } });
+  check(polBad.status === 400 && pol.status === 200 && pol.json.rules.review.strategy === 'fixed' && pol.json.pool === 'profiles', `policy: exploration must be 0–1; rules are saved (got ${polBad.status}, ${pol.status})`);
+  // the tests keep the mock as the only worker: no policy rule may pick a fake harness
+  await putJson('/api/orchestrator/policy', { pool: 'profiles', explore: 0, rules: { '*': { strategy: 'best' } } });
+  // the bench: "provider/id" or "provider/*", trimmed and deduplicated; anything else → 400
+  const benchBad = await putJson('/api/orchestrator/policy', { bench: ['opus'] }, { 'X-Crunch-Lang': 'en' });
+  const benchMany = await putJson('/api/orchestrator/policy', { bench: Array.from({ length: 101 }, (_, i) => `p/m${i}`) });
+  const benchOk = await putJson('/api/orchestrator/policy', { bench: ['codex/*', 'mock/mock-agent', ' mock/mock-agent '] });
+  const benchGet = (await request('GET', '/api/orchestrator/policy')).json;
+  check(benchBad.status === 400 && /bench entry: opus/.test(benchBad.body) && benchMany.status === 400 && benchOk.status === 200 && benchOk.json.bench.join() === 'codex/*,mock/mock-agent' && benchOk.json.pool === 'profiles' && benchGet.bench.length === 2, `policy.bench: refs and provider wildcards, deduplicated; bad entries → 400 (got ${benchBad.status} ${benchBad.body}, ${benchMany.status}, ${benchOk.status} ${JSON.stringify(benchOk.json && benchOk.json.bench)})`);
+  const benchRoster = (await request('GET', `/api/orchestrator/roster?session=${S0.id}`)).json;
+  const bm = (ref) => benchRoster.models.find((m) => m.modelRef === ref) || {};
+  const bp = (id) => benchRoster.profiles.find((p) => p.id === id) || {};
+  const codexHeroes = benchRoster.models.filter((m) => m.modelRef.startsWith('codex/'));
+  check(bm('mock/mock-agent').benched === true && codexHeroes.length > 0 && codexHeroes.every((m) => m.benched === true) && benchRoster.models.filter((m) => m.modelRef.startsWith('claude-code/')).every((m) => m.benched === false) && bp('default').resolvedModelRef === 'mock/mock-agent' && bp('default').benched === true && bp('codex-judge').benched === true && bp('claude-planner').benched === false, `the roster marks benched models, and profiles by their resolved model: ${JSON.stringify(benchRoster.profiles.map((p) => [p.id, p.resolvedModelRef, p.benched]))}`);
+  await putJson('/api/orchestrator/policy', { bench: [] });
+  const wfPut = await putJson('/api/orchestrator/workflows/my-flow', { title: 'Mine', phases: [{ id: 'a', title: 'A', tasks: [{ key: 'x', type: 'research' }] }, { id: 'b', title: 'B', tasks: [{ key: 'y', type: 'implement', count: 2 }, { key: 'z', type: 'review', dependsOn: ['y'] }] }] });
+  const wfBad = await putJson('/api/orchestrator/workflows/bad-flow', { title: 'Bad', phases: [{ id: 'a', title: 'A', tasks: [{ key: 'x', type: 'research', dependsOn: ['nope'] }] }] });
+  const wfRepo = makeRepoOrPlain('wf-repo');
+  fs.mkdirSync(path.join(wfRepo, '.crunch-code', 'workflows'), { recursive: true });
+  fs.mkdirSync(path.join(wfRepo, '.adhd-herness', 'workflows'), { recursive: true });
+  fs.writeFileSync(path.join(wfRepo, '.adhd-herness', 'workflows', 'legacy.json'), JSON.stringify({ title: 'Old folder flow', phases: [{ id: 'p', title: 'P', tasks: [{ key: 'r', type: 'research' }] }] }));
+  fs.writeFileSync(path.join(wfRepo, '.adhd-herness', 'workflows', 'team.json'), JSON.stringify({ title: 'Shadowed', phases: [{ id: 'p', title: 'P', tasks: [{ key: 'r', type: 'research' }] }] }));
+  fs.writeFileSync(path.join(wfRepo, '.crunch-code', 'workflows', 'team.json'), JSON.stringify({ title: 'Team flow', phases: [{ id: 'p', title: 'P', tasks: [{ key: 'r', type: 'research' }] }] }));
+  const wfs = (await request('GET', `/api/orchestrator/workflows?workspace=${encodeURIComponent(wfRepo)}`)).json.workflows;
+  const wfRo = await putJson('/api/orchestrator/workflows/project:team', { title: 'x', phases: [] });
+  check(wfs.filter((w) => w.id === 'project:team').length === 1 && wfs.find((w) => w.id === 'project:team').title === 'Team flow' && wfs.some((w) => w.id === 'project:legacy'), `project workflows come from .crunch-code/workflows, and the old .adhd-herness/workflows is still read: ${wfs.filter((w) => w.source === 'project').map((w) => `${w.id}=${w.title}`)}`);
+  check(wfPut.status === 200 && wfBad.status === 400 && wfs.some((w) => w.id === 'feature-basic' && w.source === 'global') && wfs.some((w) => w.id === 'my-flow') && wfs.some((w) => w.id === 'project:team' && w.readOnly && w.source === 'project') && wfRo.status === 400, `workflows: saved, validated, seeded, project ones read-only (got ${wfPut.status}, ${wfBad.status}, ${wfs.map((w) => w.id)}, ${wfRo.status})`);
+  check((await request('DELETE', '/api/orchestrator/workflows/my-flow')).status === 200 && (await request('DELETE', '/api/orchestrator/workflows/my-flow')).status === 404, 'a workflow can be deleted once');
+  const roster = (await request('GET', `/api/orchestrator/roster?session=${S0.id}`)).json;
+  const mockHero = roster.models.find((m) => m.modelRef === 'mock/mock-agent');
+  check(mockHero && mockHero.ready && mockHero.stats && mockHero.stats.total && roster.profiles.some((p) => p.id === 'default' && p.stats) && roster.types.length === 10 && roster.defaultWorker === 'default', `the roster lists models and profiles with stats: ${JSON.stringify(mockHero).slice(0, 200)}`);
+  await request('DELETE', `/api/sessions/${S0.id}`);
+
+  if (!hasGit) {
+    console.log('  (git not found: the worktree parts of the orchestrator checks are skipped)');
+  } else {
+    // ── authority Ⅱ: plan → PARTY SELECT gate (400 / 409 / 200) → RAID → merge → cleanup → stats ──
+    const r1 = makeRepo('raid-two');
+    const S2 = await newSession(r1.dir, 'edit', 2);
+    let gateSeen = null;
+    const gateChecks = {};
+    const t2 = await raid(S2.id, 'Build the login [tasks: research, implement*2, review]', {
+      gate: async (gate) => {
+        gateSeen = gate;
+        const meta = (await request('GET', `/api/sessions/${S2.id}`)).json.session;
+        gateChecks.blocked = meta.state === 'blocked' && meta.pending && meta.pending.kind === 'party' && meta.pending.tool === 'party' && meta.pending.target === '4 slots' && meta.activity === '⚑ PARTY SELECT';
+        const snap = (await request('GET', `/api/sessions/${S2.id}/orch`)).json;
+        gateChecks.snap = !!(snap.gate && snap.gate.gateId === gate.gateId && snap.run && snap.run.id === gate.runId);
+        const slots = gate.tasks.map((t) => ({ taskId: t.id, profileId: 'default', modelRef: 'mock/mock-agent', effort: null }));
+        gateChecks.missing = await request('POST', `/api/sessions/${S2.id}/orch/party`, { gateId: gate.gateId, action: 'start', slots: slots.slice(1) });
+        gateChecks.stale = await request('POST', `/api/sessions/${S2.id}/orch/party`, { gateId: 'g999', action: 'start', slots });
+        gateChecks.stillOpen = !!(await request('GET', `/api/sessions/${S2.id}/orch`)).json.gate;
+        gateChecks.ok = await request('POST', `/api/sessions/${S2.id}/orch/party`, { gateId: gate.gateId, action: 'start', slots });
+      },
+    });
+    await t2.st.done;
+    const run2 = runOf(t2);
+    check(gateSeen && gateSeen.tasks.length === 4 && gateSeen.slots.length === 0 && Object.keys(gateSeen.suggestions).length === 4 && gateSeen.suggestions.t2[0].modelRef === 'mock/mock-agent' && gateSeen.isolation === 'worktree' && gateSeen.plannerSource === 'model' && gateSeen.catalog.length === 10 && gateSeen.roster.models.length > 0 && gateSeen.roster.defaultWorker === 'default' && gateSeen.workflows.some((w) => w.id === 'feature-basic' && w.phases.length === 3), `the party gate carries tasks, empty slots, suggestions, roster, catalog, workflows: ${JSON.stringify(gateSeen && { n: gateSeen.tasks.length, slots: gateSeen.slots.length, src: gateSeen.plannerSource, iso: gateSeen.isolation })}`);
+    check(gateChecks.blocked && gateChecks.snap, `while the gate is open the session is blocked on "party" and GET …/orch returns the gate (${JSON.stringify(gateChecks)})`);
+    check(gateChecks.missing && gateChecks.missing.status === 400 && gateChecks.stale.status === 409 && gateChecks.stillOpen && gateChecks.ok.status === 200, `gate answers: a missing slot → 400 (gate stays open), a stale gate → 409, a full party → 200 (got ${gateChecks.missing && gateChecks.missing.status}, ${gateChecks.stale && gateChecks.stale.status}, ${gateChecks.ok && gateChecks.ok.status})`);
+    const end2 = one(t2, 'orch.end');
+    const merge2 = evOf(t2, 'orch.merge').pop();
+    check(end2 && end2.status === 'done' && merge2.status === 'merged' && /^[0-9a-f]{40}$/.test(merge2.commit) && merge2.tasks.join() === 't2,t3', `the RAID merges both writers: ${JSON.stringify(merge2)}`);
+    const log2 = r1.g('log', '--format=%s', '-n', '1');
+    check(/^Crunch Code: Build the login/.test(log2) && fs.existsSync(path.join(r1.dir, 't2.txt')) && fs.existsSync(path.join(r1.dir, 't3.txt')), `one --no-ff merge commit lands in the folder: ${log2.trim()}`);
+    check(!r1.g('branch', '--list', 'crunch-code/*').trim() && r1.g('worktree', 'list').trim().split('\n').length === 1 && !fs.existsSync(wtDir(run2)), 'after the merge every worktree and RAID branch is gone');
+    check(evOf(t2, 'turn.end').length === 1 && evOf(t2, 'turn.start').length === 1 && !t2.evs.some((e) => ['tool.call', 'step.start', 'prefill.start', 'thinking.delta'].includes(e.type)) && !t2.evs.some((e) => e.type === 'error'), 'worker events never leak into the session stream (one turn.start, one turn.end, no tool calls)');
+    const wf2 = one(t2, 'workflow.start');
+    check(wf2 && wf2.workflow.id === run2 && wf2.workflow.phases.map((p) => p.id).join() === 'L0,L1,L2,REVIEW,MERGE' && wf2.workflow.phases[1].members.map((m) => m.id).join() === 't2,t3' && /🔨 t2 · MOCK AGENT/.test(wf2.workflow.phases[1].members[0].label), `RAID visuals: DAG levels + REVIEW + MERGE, members are task ids: ${JSON.stringify(wf2 && wf2.workflow.phases.map((p) => [p.id, p.members.map((m) => m.label)]))}`);
+    check(evOf(t2, 'orch.verdict').length === 4 && evOf(t2, 'orch.dispatch.end').every((e) => e.outcome === 'completed' && e.tokens.in > 0) && evOf(t2, 'usage').every((e) => e.worker && e.worker.dispatchId), 'verdicts for every task; dispatch ends with tokens; usage carries the worker');
+    const st2 = statsJson().models['mock/mock-agent'].byType;
+    check(st2.implement.n >= 2 && st2.implement.ok >= 2 && st2.research.n >= 1 && end2.summary.statsDelta.some((x) => x.type === 'implement' && x.after.n === x.before.n + 2), `ability stats count each task once: ${JSON.stringify(end2.summary.statsDelta)}`);
+    const det2 = (await request('GET', `/api/sessions/${S2.id}`)).json;
+    const turn2 = det2.turns[det2.turns.length - 1];
+    check(turn2.kind === 'orch' && turn2.orch.runId === run2 && turn2.orch.merge.status === 'merged' && turn2.outcome === 'ok' && said(t2).includes('main'), `the stored turn is kind:'orch' with the RAID summary: ${JSON.stringify(turn2.orch).slice(0, 160)}`);
+    const runApi = (await request('GET', `/api/orchestrator/runs/${run2}`)).json;
+    const dApi = (await request('GET', `/api/orchestrator/runs/${run2}/dispatches/d2`)).json;
+    check(runApi.status === 'done' && runApi.tasks.length === 4 && dApi.events.some((e) => e.type === 'turn.start') && dApi.events.some((e) => e.type === 'tool.call') && dApi.events.some((e) => e.type === 'turn.end'), 'run.json and the stored worker transcript are served');
+    done.push(S2.id);
+
+    // ── authority Ⅰ, edit mode: no gate, everything automatic ──
+    const S1 = await newSession(r1.dir, 'edit', 1);
+    const t1 = await raid(S1.id, 'Add a footer [tasks: implement]');
+    await t1.st.done;
+    check(one(t1, 'orch.party') && one(t1, 'orch.party').auto === true && one(t1, 'orch.party').slots.length === 1 && !one(t1, 'orch.party.request') && !one(t1, 'approval.request') && evOf(t1, 'orch.merge').pop().status === 'merged', `authority Ⅰ in edit mode forms the party by itself and merges without a BOSS`);
+    done.push(S1.id);
+
+    // ── authority Ⅰ, ask mode: the worker BOSS shows the worker; the MERGE TITAN is denied ──
+    const SA = await newSession(r1.dir, 'ask', 1);
+    let pendingWorker = null;
+    const tA = await raid(SA.id, 'Add a header [tasks: implement] [file:t1=header.txt]', {
+      answer: (ev) => {
+        if (ev.tool === 'merge_worktree') return 'deny';
+        request('GET', `/api/sessions/${SA.id}`).then((r) => (pendingWorker = r.json.session.pending));
+        return { decision: 'allow', after: 250 };
+      },
+    });
+    await tA.st.done;
+    const wReq = evOf(tA, 'approval.request').find((e) => e.tool === 'write_file');
+    const mReq = evOf(tA, 'approval.request').find((e) => e.tool === 'merge_worktree');
+    check(wReq && wReq.worker && wReq.worker.taskId === 't1' && wReq.worker.label === '🔨 t1 · MOCK AGENT' && wReq.id === `${SA.id}:d1.w1` && /🔨 t1/.test(wReq.note) && evOf(tA, 'approval.resolved').some((e) => e.id === wReq.id && e.worker), `a worker BOSS is scoped to the session and names the worker: ${JSON.stringify(wReq && { id: wReq.id, worker: wReq.worker, note: wReq.note })}`);
+    check(pendingWorker && pendingWorker.worker && pendingWorker.worker.taskId === 't1', `meta.pending carries the worker for the activity line: ${JSON.stringify(pendingWorker)}`);
+    const runA = runOf(tA);
+    check(mReq && mReq.noAlways === true && !mReq.worker && mReq.id === `${SA.id}:merge-${runA}` && /t1/.test(mReq.preview) && /1 file/.test(mReq.preview) && ['medium', 'high'].includes(mReq.risk), `the merge is one merge_worktree BOSS with a diff stat, no "always": ${JSON.stringify(mReq && { id: mReq.id, target: mReq.target, risk: mReq.risk })}`);
+    const mergeA = evOf(tA, 'orch.merge').pop();
+    const endA = one(tA, 'orch.end');
+    check(mergeA.status === 'denied' && endA.summary.branchesKept.some((b) => b === `crunch-code/${runA}/int`) && r1.g('branch', '--list', `crunch-code/${runA}/*`).includes('int') && !fs.existsSync(path.join(r1.dir, 'header.txt')), `a denied merge keeps the work on the int branch: ${JSON.stringify(endA.summary.branchesKept)}`);
+    done.push(SA.id);
+
+    // ── conflicts: with and without the integrator ──
+    const rc = makeRepo('raid-conflict');
+    const SC = await newSession(rc.dir, 'edit', 1);
+    const tC = await raid(SC.id, 'Two writers, one file [tasks: implement*2] [conflict]');
+    await tC.st.done;
+    const mC = evOf(tC, 'orch.merge').pop();
+    const confText = fs.readFileSync(path.join(rc.dir, 'conflict.txt'), 'utf8');
+    check(mC.status === 'merged' && mC.resolved === true && mC.conflicts[0].taskId === 't2' && /line from t1/.test(confText) && /line from t2/.test(confText) && !/<<<<<<<|>>>>>>>/.test(confText) && evOf(tC, 'orch.task').some((e) => e.note === 'integrate'), `the integrator resolves a conflict in the int worktree: ${JSON.stringify(mC)} ${JSON.stringify(confText)}`);
+    await putJson('/api/orchestrator/config', { resolveConflicts: false });
+    const rc2 = makeRepo('raid-conflict-2');
+    const SC2 = await newSession(rc2.dir, 'edit', 1);
+    const tC2 = await raid(SC2.id, 'Two writers, one file [tasks: implement*2] [conflict]');
+    await tC2.st.done;
+    const mC2 = evOf(tC2, 'orch.merge').pop();
+    const runC2 = runOf(tC2);
+    check(mC2.status === 'merged' && mC2.tasks.join() === 't1' && mC2.resolved === false && mC2.conflicts[0].taskId === 't2' && fs.readFileSync(path.join(rc2.dir, 'conflict.txt'), 'utf8').replace(/\r\n/g, '\n') === 'line from t1\n' && one(tC2, 'orch.end').summary.branchesKept.includes(`crunch-code/${runC2}/t2`), `without the integrator the conflicting task is left out and its branch kept: ${JSON.stringify(mC2)}`);
+    await putJson('/api/orchestrator/config', { resolveConflicts: true });
+    done.push(SC.id, SC2.id);
+
+    // ── retry on a failed attempt ──
+    const SR = await newSession(r1.dir, 'edit', 1);
+    const tR = await raid(SR.id, 'Flaky change [tasks: implement] [fail:t1@1] [file:t1=retry.txt]');
+    await tR.st.done;
+    const dR = evOf(tR, 'orch.dispatch.end');
+    check(dR.map((e) => e.outcome).join() === 'failed,completed' && evOf(tR, 'orch.task').some((e) => e.status === 'dispatched' && e.attempt === 2) && one(tR, 'orch.end').status === 'done' && evOf(tR, 'orch.merge').pop().status === 'merged', `a failed attempt is retried: ${dR.map((e) => e.outcome)}`);
+    done.push(SR.id);
+
+    // ── blocked dependents; every task failing → run-level error, the report is still committed ──
+    const SB = await newSession(r1.dir, 'edit', 1);
+    const tB = await raid(SB.id, 'Doomed change [tasks: implement, review] [fail:t1]');
+    await tB.st.done;
+    const statusOf = (t, id) => evOf(t, 'orch.task').filter((e) => e.taskId === id).pop();
+    const storedB = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${SB.id}.json`), 'utf8'));
+    check(statusOf(tB, 't1').status === 'failed' && statusOf(tB, 't2').status === 'blocked' && evOf(tB, 'orch.dispatch.end').length === 2 && one(tB, 'error') && one(tB, 'orch.end').status === 'failed' && endOf(tB).outcome === 'error', `a failed task blocks its dependents; all failing is a run-level error (end: ${endOf(tB).outcome})`);
+    check(storedB.messages[storedB.messages.length - 1].role === 'assistant' && /t1/.test(storedB.messages[storedB.messages.length - 1].content), 'the RAID report is committed to the conversation even when every task failed');
+    done.push(SB.id);
+
+    // ── the timeout pauses while a BOSS waits ──
+    await putJson('/api/orchestrator/config', { taskTimeoutMs: 1500, maxAttempts: 1 });
+    const ST = await newSession(r1.dir, 'ask', 1);
+    const tT = await raid(ST.id, 'Slow change [tasks: implement] [hang:t1]', { answer: (ev) => (ev.tool === 'write_file' ? { decision: 'allow', after: 2600 } : 'deny') });
+    await tT.st.done;
+    const dT = one(tT, 'orch.dispatch.end');
+    const wT = evOf(tT, 'approval.resolved').find((e) => e.tool === 'write_file');
+    check(wT && wT.decision === 'allow' && dT.outcome === 'timeout' && dT.ms >= 3800, `the timeout counts active time only: the BOSS was answered after the limit, then the hang timed out (decision ${wT && wT.decision}, ${dT && dT.outcome} after ${dT && dT.ms} ms)`);
+    await putJson('/api/orchestrator/config', { taskTimeoutMs: null, maxAttempts: 2 });
+    done.push(ST.id);
+
+    // ── the live worker transcript (dispatch SSE) and cancelling one task ──
+    const SK = await newSession(r1.dir, 'ask', 1);
+    const live = [];
+    let unknownCancel = null;
+    let cancelled = null;
+    const tK = await raid(SK.id, 'Cancel me [tasks: implement, review] [file:t1=cancel.txt]', {
+      answer: (ev) => {
+        if (ev.worker && ev.worker.taskId === 't1' && !live.length) {
+          const ds = sse('GET', `/api/sessions/${SK.id}/orch/dispatches/${ev.worker.dispatchId}/stream?from=0`, undefined, (x) => live.push(x));
+          live.push({ type: 'opened', ds });
+          setTimeout(async () => {
+            unknownCancel = await request('POST', `/api/sessions/${SK.id}/orch/tasks/t9/cancel`, {});
+            cancelled = await request('POST', `/api/sessions/${SK.id}/orch/tasks/t1/cancel`, {});
+          }, 300);
+        }
+        return null;
+      },
+    });
+    await tK.st.done;
+    const kinds = live.map((x) => x.type);
+    check(kinds.includes('turn.start') && kinds.includes('tool.call') && kinds.includes('approval.request') && kinds.includes('stream.live') && kinds[kinds.length - 1] === 'stream.end', `the dispatch stream replays the worker transcript, goes live and ends: ${kinds.join(' ')}`);
+    check(unknownCancel && unknownCancel.status === 404 && cancelled && cancelled.status === 200 && statusOfTask(tK, 't1') === 'cancelled' && statusOfTask(tK, 't2') === 'blocked' && one(tK, 'orch.dispatch.end').outcome === 'cancelled', `one task can be cancelled; its dependents are blocked (t1 ${statusOfTask(tK, 't1')}, t2 ${statusOfTask(tK, 't2')}, cancel ${unknownCancel && unknownCancel.status}/${cancelled && cancelled.status})`);
+    check((await request('GET', `/api/sessions/${SK.id}/orch`)).json.run === null, 'GET …/orch is empty once the RAID is over');
+    done.push(SK.id);
+
+    // ── STOP during a worker BOSS: WIP commit, worktrees removed, branch kept ──
+    const SS = await newSession(r1.dir, 'edit', 1);
+    const tS = await raid(SS.id, 'Tests please [tasks: test] [file:t1=stop.txt]', {
+      answer: (ev) => {
+        if (ev.tool === 'run_command') setTimeout(() => request('POST', `/api/sessions/${SS.id}/abort`, {}), 100);
+        return null;
+      },
+    });
+    await tS.st.done;
+    const runS = runOf(tS);
+    const branchS = `crunch-code/${runS}/t1`;
+    check(endOf(tS).outcome === 'aborted' && evOf(tS, 'approval.resolved').some((e) => e.tool === 'run_command' && e.decision === 'deny') && !fs.existsSync(wtDir(runS)) && runJson(runS).status === 'aborted' && one(tS, 'orch.end').status === 'aborted' && !one(tS, 'turn.end'), `STOP during a worker BOSS denies it and ends the RAID (end ${endOf(tS).outcome}, run ${runS && runJson(runS).status})`);
+    check(/^WIP \(stopped\) t1/.test(r1.g('log', '-1', '--format=%s', branchS).trim()), `the stopped worker's changes are kept as a WIP commit on its branch: ${r1.g('branch', '--list', 'crunch-code/*')}`);
+    done.push(SS.id);
+
+    // ── uncommitted changes in the folder: the merge stops (no auto-stash) ──
+    const rd = makeRepo('raid-dirty');
+    fs.writeFileSync(path.join(rd.dir, 'app.txt'), 'my unsaved work\n');
+    const SD = await newSession(rd.dir, 'edit', 1);
+    const tD = await raid(SD.id, 'Touch the app [tasks: implement] [file:t1=app.txt]');
+    await tD.st.done;
+    const mD = evOf(tD, 'orch.merge').pop();
+    check(one(tD, 'orch.start').run.dirty === 1 && mD.status === 'blocked-dirty' && mD.files.includes('app.txt') && fs.readFileSync(path.join(rd.dir, 'app.txt'), 'utf8') === 'my unsaved work\n' && !rd.g('stash', 'list').trim() && one(tD, 'orch.end').summary.branchesKept.length === 1, `a RAID that touched an uncommitted file does not merge, and nothing is stashed: ${JSON.stringify(mD)}`);
+    done.push(SD.id);
+
+    // ── fake Claude Code plans (structured), a Claude worker asks a BOSS, fake Codex reviews ──
+    await putJson('/api/orchestrator/config', { plannerProfile: 'claude-planner', reviewerProfile: 'codex-judge' });
+    const rf = makeRepo('raid-fake');
+    const SF = await newSession(rf.dir, 'ask', 2);
+    let gateF = null;
+    const tF = await raid(SF.id, 'Plan with Claude', {
+      gate: async (gate) => {
+        gateF = gate;
+        await request('POST', `/api/sessions/${SF.id}/orch/party`, { gateId: gate.gateId, action: 'start', slots: [{ taskId: 't1', profileId: 'default', modelRef: 'mock/mock-agent' }, { taskId: 't2', profileId: 'default', modelRef: 'claude-code/sonnet' }] });
+      },
+    });
+    await tF.st.done;
+    const dodge = evOf(tF, 'approval.auto').find((e) => e.worker && e.worker.taskId === 'plan');
+    const bossF = evOf(tF, 'approval.request').find((e) => e.worker && e.worker.taskId === 't2');
+    check(gateF && gateF.plannerSource === 'model' && gateF.tasks.map((t) => `${t.id}:${t.type}`).join() === 't1:research,t2:implement' && gateF.tasks[1].dependsOn.join() === 't1' && /denied=true/.test(gateF.summary) && /disallowed=Write,Edit,MultiEdit,NotebookEdit,Bash/.test(gateF.summary), `fake Claude Code plans through --json-schema with the write tools disallowed: ${JSON.stringify(gateF && { src: gateF.plannerSource, summary: gateF.summary })}`);
+    check(dodge && dodge.decision === 'deny' && dodge.tool === 'write_file' && /PLANNER/.test(dodge.worker.label), `a planner's write request is an AUTO DODGE (mode read): ${JSON.stringify(dodge && { tool: dodge.tool, decision: dodge.decision, worker: dodge.worker })}`);
+    check(bossF && bossF.tool === 'run_command' && bossF.target === 'echo hi' && bossF.worker.label === '🔨 t2 · Claude Code · Sonnet' && bossF.worker.modelRef === 'claude-code/sonnet', `a Claude Code worker's BOSS carries the worker label: ${JSON.stringify(bossF && bossF.worker)}`);
+    const vF = evOf(tF, 'orch.verdict');
+    check(vF.length === 2 && vF.every((v) => v.judgedBy === 'model' && v.reason === 'fake codex says ok') && said(tF).includes('Fake Codex report'), `fake Codex judges through outputSchema: ${JSON.stringify(vF)}`);
+    await putJson('/api/orchestrator/config', { plannerProfile: null, reviewerProfile: null });
+    done.push(SF.id);
+  }
+
+  // ── serial mode: a plain folder, writers one at a time, no merge ──
+  const plain = path.join(tmp, 'plain-raid');
+  fs.mkdirSync(plain, { recursive: true });
+  const SP = await newSession(plain, 'edit', 1);
+  const tP = await raid(SP.id, 'Plain folder [tasks: research, implement*2, review]');
+  await tP.st.done;
+  const order = tP.evs.filter((e) => (e.type === 'orch.task' && e.status === 'dispatched') || e.type === 'orch.dispatch.end').map((e) => `${e.type === 'orch.task' ? '+' : '-'}${e.taskId}`);
+  const i2 = order.indexOf('+t2');
+  const i3 = order.indexOf('+t3');
+  const firstEnd = order.indexOf(`-${i2 < i3 ? 't2' : 't3'}`);
+  check(one(tP, 'orch.start').run.isolation === 'serial' && one(tP, 'orch.start').run.isolationReason === (hasGit ? 'notRepo' : 'noGit') && firstEnd < Math.max(i2, i3) && evOf(tP, 'orch.merge').pop().status === 'none' && fs.readdirSync(plain).length === 0, `serial mode runs writers one at a time and the mock writes nothing outside a worktree: ${order.join(' ')}`);
+  done.push(SP.id);
+
+  // ── the planner: one repair round, then a fallback plan ──
+  const SJ = await newSession(plain, 'edit', 1);
+  const tJ = await raid(SJ.id, 'Broken JSON once [badjson] [tasks: research]');
+  await tJ.st.done;
+  const tJ2 = await raid(SJ.id, 'Fix the login page [badjson*2]');
+  await tJ2.st.done;
+  check(one(tJ, 'orch.plan').source === 'repair' && one(tJ, 'orch.plan').tasks.length === 1, `bad planner JSON gets one repair round (source ${one(tJ, 'orch.plan').source})`);
+  check(one(tJ2, 'orch.plan').source === 'fallback' && one(tJ2, 'orch.plan').tasks.map((t) => t.type).join() === 'implement,review', `twice-bad JSON falls back to implement → review (got ${one(tJ2, 'orch.plan').tasks.map((t) => t.type)})`);
+  done.push(SJ.id);
+
+  // ── a session workflow: the seeded feature-basic replaces the planner (same-phase dependsOn) ──
+  const SW = (await request('POST', '/api/sessions', { workspace: plain, permission: 'edit', orch: { enabled: true, authority: 1, workflowId: 'feature-basic' } })).json;
+  const tW = await raid(SW.id, 'Add a settings page');
+  await tW.st.done;
+  const planW = one(tW, 'orch.plan');
+  const tasksW = planW ? planW.tasks : [];
+  check(planW && planW.source === 'workflow' && tasksW.map((t) => `${t.id}:${t.type}:L${t.level}`).join() === 't1:research:L0,t2:implement:L1,t3:test:L2,t4:review:L3' && tasksW[3].dependsOn.sort().join() === 't2,t3' && tasksW.every((t) => t.spec) && /Add a settings page/.test(tasksW[0].spec) && one(tW, 'orch.end').status === 'done', `the session's workflow is expanded; v (review) waits for t (test) in its own phase; null specs are filled: ${JSON.stringify(tasksW.map((t) => [t.id, t.type, t.level, t.dependsOn]))}`);
+  done.push(SW.id);
+
+  // ── authority Ⅲ: the player builds the board; client ids are renumbered, empty specs filled ──
+  const SM = await newSession(plain, 'edit', 3);
+  let gateM = null;
+  let badM = null;
+  const tM = await raid(SM.id, 'Manual party', {
+    gate: async (gate) => {
+      gateM = gate;
+      badM = await request('POST', `/api/sessions/${SM.id}/orch/party`, { gateId: gate.gateId, action: 'start', tasks: [{ id: 'n1', type: 'warp', title: 'x' }], slots: [] });
+      await request('POST', `/api/sessions/${SM.id}/orch/party`, {
+        gateId: gate.gateId,
+        action: 'start',
+        tasks: [
+          { id: 'n1', type: 'research', title: 'Look around', spec: '' },
+          { id: 'n2', type: 'implement', title: 'Do it', spec: 'Change it.', count: 2, dependsOn: ['n1'] },
+        ],
+        slots: [{ taskId: 'n1', profileId: 'default', modelRef: 'mock/mock-agent' }, { taskId: 'n2', profileId: 'default', modelRef: 'mock/mock-agent' }],
+      });
+    },
+  });
+  await tM.st.done;
+  const wfM = one(tM, 'workflow.start');
+  check(gateM && gateM.authority === 3 && gateM.tasks.length === 0 && gateM.slots.length === 0 && badM.status === 400 && wfM && wfM.workflow.phases[1].members.map((m) => m.id).join() === 't2,t3' && one(tM, 'orch.end').status === 'done', `authority Ⅲ: an empty board, unknown types refused, n1/n2×2 become t1…t3 (got ${badM && badM.status}, ${wfM && JSON.stringify(wfM.workflow.phases.map((p) => p.members.map((m) => m.id)))})`);
+  done.push(SM.id);
+
+  // ── the bench: Ⅱ suggests nobody benched but takes a benched model by hand; Ⅰ fails a task nobody may take ──
+  await putJson('/api/orchestrator/policy', { bench: ['mock/*'] });
+  const SB = await newSession(plain, 'edit', 2);
+  let gateB = null;
+  let okB = null;
+  const tB = await raid(SB.id, 'Benched by hand [tasks: research]', {
+    gate: async (gate) => {
+      gateB = gate;
+      okB = await request('POST', `/api/sessions/${SB.id}/orch/party`, { gateId: gate.gateId, action: 'start', slots: [{ taskId: 't1', profileId: 'default', modelRef: 'mock/mock-agent', effort: null }] });
+    },
+  });
+  await tB.st.done;
+  const mockB = gateB && gateB.roster.models.find((m) => m.modelRef === 'mock/mock-agent');
+  const sentB = evOf(tB, 'orch.task').find((e) => e.taskId === 't1' && e.status === 'dispatched');
+  check(gateB && Array.isArray(gateB.suggestions.t1) && gateB.suggestions.t1.length === 0 && mockB && mockB.benched === true && gateB.roster.profiles.find((p) => p.id === 'default').benched === true && okB && okB.status === 200 && sentB && sentB.modelRef === 'mock/mock-agent' && one(tB, 'orch.end').status === 'done', `a benched model gets no ghost, but a player who drags it in is obeyed (got ${okB && okB.status}, suggestions ${JSON.stringify(gateB && gateB.suggestions)}, end ${(one(tB, 'orch.end') || {}).status})`);
+  done.push(SB.id);
+  const SB1 = await newSession(plain, 'edit', 1);
+  const tB1 = await raid(SB1.id, 'Nobody may take it [tasks: implement]');
+  await tB1.st.done;
+  const failB = evOf(tB1, 'orch.task').find((e) => e.taskId === 't1' && e.status === 'failed');
+  const endB = one(tB1, 'orch.end');
+  check(failB && /🪑/.test(failB.note) && one(tB1, 'orch.party').slots.length === 0 && !evOf(tB1, 'orch.dispatch.end').length && endB && endB.status === 'failed' && /🪑/.test(endB.summary.tasks[0].verdict.reason), `authority Ⅰ: when every candidate is benched the task fails with a clear note and nothing runs (note ${failB && failB.note}, end ${endB && endB.status})`);
+  done.push(SB1.id);
+  await putJson('/api/orchestrator/policy', { bench: [] });
+
+  // ── a server restart mid-RAID: interrupted, worktrees cleaned up by recover() ──
+  if (hasGit) {
+    const rr = makeRepo('raid-restart');
+    const SX = await newSession(rr.dir, 'ask', 1);
+    const tX = await raid(SX.id, 'Cut off [tasks: implement]', { answer: () => null });
+    await until(() => tX.evs.some((e) => e.type === 'approval.request'));
+    const runX = runOf(tX);
+    const hadWt = fs.existsSync(wtDir(runX));
+    await sleep(1700); // the debounced session save
+    tX.st.close();
+    await stopServer();
+    await startServer();
+    const recovered = await until(() => {
+      try {
+        return runJson(runX).status === 'interrupted' && !fs.existsSync(wtDir(runX));
+      } catch {
+        return false;
+      }
+    });
+    const sx = (await request('GET', `/api/sessions/${SX.id}`)).json;
+    check(hadWt && recovered && rr.g('worktree', 'list').trim().split('\n').length === 1 && sx.session.state === 'error' && sx.session.summaryKey === 'interrupted', `after a restart the RAID is interrupted and its worktree removed (had worktree: ${hadWt}, recovered: ${recovered}, state ${sx.session.state})`);
+    done.push(SX.id);
+  }
+  for (const id of done) await request('DELETE', `/api/sessions/${id}`);
+  return unit;
+
+  function makeRepoOrPlain(name) {
+    if (!hasGit) {
+      const d = path.join(tmp, name);
+      fs.mkdirSync(d, { recursive: true });
+      return d;
+    }
+    return makeRepo(name).dir;
+  }
+}
+
+// pure functions: extractJson, ranks, normalizePlan, the policy
+async function orchUnitChecks() {
+  const { extractJson, validate } = await import('../server/orchestrator/structured.js');
+  const { rankOf } = await import('../server/orchestrator/stats.js');
+  const { normalizePlan, PLAN_SCHEMA } = await import('../server/orchestrator/planner.js');
+  const { rankCandidates, assign, nextCandidate } = await import('../server/orchestrator/policy.js');
+  const { BUILTIN_TYPES } = await import('../server/orchestrator/catalog.js');
+  check(extractJson('{"a":1}').a === 1 && extractJson('Here:\n```json\n{"b":2}\n```\nok').b === 2, 'extractJson reads plain JSON and fenced JSON');
+  const tricky = extractJson('Sure! {"a":"}{ \\" ]","b":[1,{"c":2}]} and more {"d":3}');
+  check(tricky && tricky.a === '}{ " ]' && tricky.b[1].c === 2 && extractJson('no json here') === undefined && extractJson('{broken') === undefined, `extractJson finds the first object in prose and respects strings: ${JSON.stringify(tricky)}`);
+  check(validate(PLAN_SCHEMA, { tasks: [] }).length === 1 && validate(PLAN_SCHEMA, { tasks: [{ type: 'implement' }] }).some((e) => /title/.test(e)) && !validate(PLAN_SCHEMA, { tasks: [{ type: 'x', title: 'y' }] }).length, 'the schema check finds missing fields');
+  const r = (n, ok) => rankOf(n, ok).rank;
+  check(r(0, 0) === '?' && r(5, 5) === 'S' && r(4, 4) === 'A' && r(10, 6) === 'B' && r(2, 1) === 'C' && r(3, 0) === 'D', `ranks: ? S A B C D (got ${[r(0, 0), r(5, 5), r(4, 4), r(10, 6), r(2, 1), r(3, 0)]})`);
+  const catalog = BUILTIN_TYPES.map((t) => ({ ...t, builtin: true }));
+  const plan = normalizePlan(
+    [
+      { id: 'x', type: 'implementation', title: 'A', files: ['a.js'], dependsOn: ['w'] },
+      { id: 'y', type: 'weird', title: 'B', files: ['./a.js'] },
+      { id: 'z', type: 'review', title: 'C', dependsOn: ['x', 'y', 'z', 'nope'] },
+      { id: 'w', type: 'test', title: 'D', dependsOn: ['z'] },
+      { id: 'v', type: 'docs', title: 'E' },
+    ],
+    { catalog, maxTasks: 4 },
+  );
+  const byId = Object.fromEntries(plan.map((t) => [t.id, t]));
+  check(plan.map((t) => t.id).join() === 't1,t2,t3,t4' && plan.map((t) => t.type).join() === 'implement,implement,review,test', `normalizePlan renumbers, maps unknown types and caps at maxTasks: ${plan.map((t) => `${t.id}:${t.type}`)}`);
+  check(byId.t1.dependsOn.length === 0 && byId.t3.dependsOn.sort().join() === 't1,t2' && byId.t4.dependsOn.join() === 't3' && byId.t2.dependsOn.includes('t1') && byId.t4.level > byId.t3.level, `normalizePlan breaks the cycle, drops bad deps and orders same-level writers on the same file: ${JSON.stringify(plan.map((t) => [t.id, t.dependsOn, t.level]))}`);
+  check(normalizePlan([{ type: 'implement', title: 'x' }], { catalog, readOnly: true })[0].writes === false, 'in READ mode a writing type becomes read-only');
+  const models = [
+    { ref: 'p/a', label: 'A', ready: true, vision: true },
+    { ref: 'p/b', label: 'B', ready: true, vision: true },
+    { ref: 'q/c', label: 'C', ready: false },
+  ];
+  const buckets = { 'p/a': { n: 20, ok: 19, ms: 2000 }, 'p/b': { n: 10, ok: 1, ms: 1000 } };
+  const stats = { bucket: (k, ref) => ({ n: 0, ok: 0, ms: 0, ...(buckets[ref] || {}) }), totals: (k, ref) => buckets[ref] || { n: 0, ok: 0 } };
+  const ctx = (rules, extra = {}) => ({
+    profiles: { defaultWorker: 'default', profiles: [{ id: 'default', name: 'D', modelRef: null, tools: true, goodAt: [] }, { id: 'fast', name: 'F', modelRef: 'p/b', tools: true, goodAt: ['implement'] }] },
+    policy: { pool: 'all-ready', explore: 0, maxExplorePerRun: 1, exploreWrites: true, rules: { '*': { strategy: 'best' }, ...rules } },
+    sessionModelRef: 'p/a',
+    models,
+    stats,
+    providerLimits: { '*': 3 },
+    typeDef: () => ({ writes: true }),
+    resolve: (ref) => models.find((m) => m.ref === ref),
+    ...extra,
+  });
+  const task = { id: 't1', type: 'implement', writes: true };
+  const best = rankCandidates(task, ctx({})).list;
+  check(best[0].modelRef === 'p/a' && !best.some((c) => c.modelRef === 'q/c'), `"best" picks the strongest ready model: ${best.map((c) => `${c.profileId}/${c.modelRef}:${c.score.toFixed(2)}`)}`);
+  const fixed = assign([task], ctx({ implement: { prefer: ['fast'], strategy: 'fixed' } })).slots[0];
+  check(fixed.profileId === 'fast' && fixed.modelRef === 'p/b' && fixed.assignedBy === 'policy', `"fixed" takes the first preferred profile: ${JSON.stringify(fixed)}`);
+  const only = rankCandidates(task, ctx({ implement: { prefer: ['fast'], strategy: 'best', allowOthers: false } })).list;
+  check(only.length === 1 && only[0].profileId === 'fast', 'allowOthers:false keeps only the preferred profiles');
+  const tie = { bucket: (k, ref) => (ref === 'p/b' ? { n: 4, ok: 2, ms: 100 } : { n: 2, ok: 1, ms: 100 }), totals: () => ({ n: 0, ok: 0 }) };
+  const tied = rankCandidates({ id: 't1', type: 'research', writes: false }, ctx({}, { stats: tie, profiles: { defaultWorker: 'default', profiles: [{ id: 'default', name: 'D', modelRef: null, tools: true, goodAt: [] }] } })).list;
+  check(tied[0].modelRef === 'p/b', `a tie on score goes to the model with more results: ${tied.map((c) => `${c.modelRef}:${c.score.toFixed(3)}:${c.n}`)}`);
+  const ex = rankCandidates(task, ctx({}), undefined, { exclude: [{ profileId: 'default', modelRef: 'p/a' }] }).list;
+  check(ex.length && ex[0].modelRef === 'p/b', 'a retry skips the candidates already tried');
+  // the mock is a test double: never auto-picked for a real-model session, fine for a mock session
+  const withMock = [...models, { ref: 'mock/mock-agent', label: 'MOCK', ready: true, vision: true }];
+  const realPool = rankCandidates(task, ctx({}, { models: withMock, resolve: (ref) => withMock.find((m) => m.ref === ref) })).list;
+  const mockPool = rankCandidates(task, ctx({}, { models: withMock, sessionModelRef: 'mock/mock-agent', resolve: (ref) => withMock.find((m) => m.ref === ref) })).list;
+  check(!realPool.some((c) => c.modelRef === 'mock/mock-agent') && mockPool.some((c) => c.modelRef === 'mock/mock-agent'), `the mock joins the pool only in a mock session: real=${realPool.map((c) => c.modelRef)} mock=${mockPool.map((c) => c.modelRef)}`);
+  // the bench: a benched ref or a whole benched provider is never picked by itself
+  const benchedCtx = (bench, rules = {}) => {
+    const c = ctx(rules);
+    c.policy.bench = bench;
+    return c;
+  };
+  const noA = rankCandidates(task, benchedCtx(['p/a'])).list;
+  const noP = assign([task], benchedCtx(['p/*']));
+  const fixedB = assign([task], benchedCtx(['p/b'], { implement: { prefer: ['fast'], strategy: 'fixed' } })).slots[0];
+  const pinB = assign([{ ...task, profile: 'fast' }], benchedCtx(['p/b'])).slots[0];
+  const retryB = nextCandidate(task, benchedCtx(['p/b']), [{ profileId: 'default', modelRef: 'p/a' }]);
+  check(noA.length > 0 && !noA.some((c) => c.modelRef === 'p/a') && noP.slots.length === 0 && noP.suggestions.t1.length === 0, `a benched ref and a benched provider are skipped: ${noA.map((c) => c.modelRef)} / ${JSON.stringify(noP)}`);
+  check(fixedB.modelRef === 'p/a' && pinB.assignedBy === 'policy' && pinB.modelRef === 'p/a' && retryB === null, `a benched favourite, workflow pin or retry candidate is skipped: ${JSON.stringify({ fixedB, pinB, retryB })}`);
+  // a read-only task refuses file writes (task:read) but its commands follow the session mode
+  const { approveFor, dispatchPermission } = await import('../server/orchestrator/worker.js');
+  for (const [mode, cmdWant] of [['full', 'allow'], ['read', 'deny']]) {
+    const evs = [];
+    const raid = { sessionId: `unit-${mode}`, mode: () => mode, emit: (e) => evs.push(e) };
+    const d = { id: 'd9', task: { id: 't1', type: 'research', writes: false }, profile: { permission: 'inherit' }, worker: { taskId: 't1', label: '🔍 t1' }, label: '🔍 t1', ac: new AbortController(), denied: [], events: [], listeners: new Set(), blocked: 0 };
+    const ap = approveFor(raid, d);
+    const cmd = await ap({ id: 'c1', tool: 'run_command', details: { target: 'dir' } });
+    const wr = await ap({ id: 'w1', tool: 'write_file', details: { target: 'x.txt' } });
+    const wrEv = evs.find((e) => e.tool === 'write_file');
+    check(cmd === cmdWant && wr === 'deny' && wrEv && wrEv.reason === 'task:read' && dispatchPermission(raid, d) === (mode === 'read' ? 'read' : 'inspect'), `read-only task in ${mode}: command ${cmd} (want ${cmdWant}), write ${wr} (${wrEv && wrEv.reason}), permission ${dispatchPermission(raid, d)}`);
+  }
+  // the seeded workflow validates (review depends on test in the same phase) and expands in order
+  const { OrchStore, SEED_WORKFLOWS } = await import('../server/orchestrator/store.js');
+  const { expandWorkflow } = await import('../server/orchestrator/planner.js');
+  const seed = new OrchStore().cleanWorkflow(SEED_WORKFLOWS[0], 'feature-basic');
+  const exp = normalizePlan(expandWorkflow(seed, 'OBJ'), { catalog, maxTasks: 6 });
+  check(exp.map((t) => `${t.type}:${t.level}`).join() === 'research:0,implement:1,test:2,review:3' && exp[3].dependsOn.sort().join() === 't2,t3' && exp[0].spec.includes('OBJ') && exp[1].spec === '', `feature-basic expands with a same-phase dependency: ${JSON.stringify(exp.map((t) => [t.id, t.type, t.level, t.dependsOn]))}`);
+  let loop = null;
+  try {
+    new OrchStore().cleanWorkflow({ title: 'loop', phases: [{ id: 'a', title: 'A', tasks: [{ key: 'x', type: 'research', dependsOn: ['y'] }, { key: 'y', type: 'research' }] }] }, 'loop');
+  } catch (err) {
+    loop = err.key;
+  }
+  check(loop === 'err.orch.workflowBad', 'a dependsOn on a later or unknown key is refused (no cycles)');
+  return true;
+}

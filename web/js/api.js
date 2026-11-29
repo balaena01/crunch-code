@@ -1,0 +1,64 @@
+// Talking to the harness server: JSON calls and SSE streams (read with fetch, so a finished
+// stream simply ends instead of auto-reconnecting like EventSource would).
+// Every request says which UI language to answer in (error messages come back translated).
+
+import { lang } from './i18n.js';
+
+export async function api(method, path, body) {
+  const init = { method, headers: { 'X-Crunch-Lang': lang } };
+  if (body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = typeof body === 'string' ? body : JSON.stringify(body); // a string is JSON already (a file read as text)
+  }
+  const res = await fetch(path, init);
+  let json = null;
+  try {
+    json = await res.json();
+  } catch {
+    json = null;
+  }
+  if (!res.ok) {
+    const err = new Error((json && json.error) || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.body = json;
+    throw err;
+  }
+  return json;
+}
+
+export async function readSSE(url, { signal, onEvent, method = 'GET', body } = {}) {
+  const init = { method, signal, headers: { 'X-Crunch-Lang': lang } };
+  if (body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  const res = await fetch(url, init);
+  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const raw = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      for (const line of raw.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        let ev;
+        try {
+          ev = JSON.parse(line.slice(5));
+        } catch {
+          continue;
+        }
+        try {
+          onEvent(ev);
+        } catch (err) {
+          console.error('event handler failed', ev.type, err);
+        }
+      }
+    }
+  }
+}

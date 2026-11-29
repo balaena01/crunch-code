@@ -1,0 +1,436 @@
+// Codex as an external harness, through `codex app-server`: JSON-RPC over stdio, one JSON object
+// per line, no "jsonrpc" field.
+//   → {method:'initialize', id, params:{clientInfo}}   ← {id, result}   → {method:'initialized'}
+//   → thread/start {cwd, model, approvalPolicy:'on-request', sandbox:'read-only', …}  (or thread/resume)
+//   → turn/start {threadId, input:[…]}
+//   ← item/started · item/agentMessage/delta · item/reasoning/*Delta · item/completed · turn/completed
+//   ← item/commandExecution/requestApproval · item/fileChange/requestApproval   (server → client)
+//   → {id, result:{decision:'accept'|'acceptForSession'|'decline'}}
+// The sandbox is read-only and the approval policy "on-request": every file edit and every
+// command that writes or uses the network asks first, and each ask becomes a BOSS ENCOUNTER.
+// Each turn is one app-server process; the conversation continues with thread/resume.
+// The orchestrator's planner / reviewer pass jsonSchema: it goes to turn/start as outputSchema.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin.js';
+import { estimateTokens, contentText } from '../tokens.js';
+import { describeForApproval } from '../tools.js';
+
+export const ID = 'codex';
+export const LABEL = 'Codex';
+const BIN_ENV = 'CODEX_BIN'; // CRUNCH_CODEX_BIN
+export const INSTALL_HINT = 'npm i -g @openai/codex';
+const bin = () => resolveBin('codex', BIN_ENV);
+const CLIENT_INFO = { name: 'crunch_code', title: 'Crunch Code', version: '0.1.0' };
+const POLICY = { approvalPolicy: 'on-request', approvalsReviewer: 'user' };
+
+// ── a small JSON-RPC peer over a child process ───────────────────────────
+class AppServer {
+  constructor(b, { cwd } = {}) {
+    this.child = spawnBin(b, ['app-server'], { cwd: cwd || process.cwd() });
+    this.nextId = 1;
+    this.pending = new Map();
+    this.onNotify = () => {};
+    this.onRequest = (msg) => this.respondError(msg.id, -32000, `unsupported request: ${msg.method}`);
+    this.stderr = '';
+    this.exited = new Promise((resolve) => this.child.on('exit', (code) => resolve(code)));
+    this.child.on('error', (err) => {
+      for (const p of this.pending.values()) p.reject(err);
+      this.pending.clear();
+    });
+    this.child.stderr.on('data', (d) => (this.stderr = (this.stderr + d).slice(-4000)));
+    this.exited.then((code) => {
+      for (const p of this.pending.values()) p.reject(new Error(`codex app-server exited (${code}) ${this.stderr.trim().split('\n').slice(-2).join(' ')}`.trim()));
+      this.pending.clear();
+    });
+    readJsonLines(this.child.stdout, (msg) => {
+      if (msg.method && msg.id != null) this.onRequest(msg);
+      else if (msg.method) this.onNotify(msg);
+      else if (msg.id != null && this.pending.has(msg.id)) {
+        const p = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) p.reject(Object.assign(new Error(msg.error.message || 'codex error'), { code: msg.error.code }));
+        else p.resolve(msg.result || {});
+      }
+    });
+  }
+
+  write(obj) {
+    if (!this.child.stdin.destroyed) this.child.stdin.write(`${JSON.stringify(obj)}\n`);
+  }
+
+  request(method, params, timeout = 60000) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`codex: ${method} timed out`));
+      }, timeout);
+      this.pending.set(id, {
+        resolve: (r) => (clearTimeout(timer), resolve(r)),
+        reject: (e) => (clearTimeout(timer), reject(e)),
+      });
+      this.write({ method, id, params: params || {} });
+    });
+  }
+
+  notify(method, params) {
+    this.write(params ? { method, params } : { method });
+  }
+
+  respond(id, result) {
+    this.write({ id, result });
+  }
+
+  respondError(id, code, message) {
+    this.write({ id, error: { code, message } });
+  }
+
+  async handshake() {
+    await this.request('initialize', { clientInfo: CLIENT_INFO }, 30000);
+    this.notify('initialized');
+  }
+
+  close() {
+    try {
+      this.child.stdin.end();
+    } catch {
+      /* gone */
+    }
+    const t = setTimeout(() => {
+      try {
+        this.child.kill();
+      } catch {
+        /* gone */
+      }
+    }, 1500);
+    this.exited.then(() => clearTimeout(t));
+  }
+}
+
+async function withServer(fn, opts) {
+  const b = bin();
+  if (!b) throw new Error('Codex (codex) is not installed');
+  const s = new AppServer(b, opts);
+  try {
+    await s.handshake();
+    return await fn(s);
+  } finally {
+    s.close();
+  }
+}
+
+// ── status / login ──────────────────────────────────────────────────────
+// account details are kept to the sign-in type and plan (no e-mail)
+export async function status() {
+  const b = bin();
+  if (!b) return { installed: false };
+  const v = await runBin(b, ['--version'], { timeout: 20000 });
+  const version = (v.stdout.match(/\d+\.\d+\.\d+/) || [''])[0];
+  try {
+    const r = await withServer((s) => s.request('account/read', { refreshToken: false }, 30000));
+    const loggedIn = !!r.account || r.requiresOpenaiAuth === false;
+    return { installed: true, version, path: b.path, loggedIn, account: r.account ? { method: r.account.type || '', plan: r.account.planType || '' } : null, error: null };
+  } catch (err) {
+    return { installed: true, version, path: b.path, loggedIn: false, account: null, error: String(err.message || err).slice(0, 300) };
+  }
+}
+
+export const LOGIN_METHODS = [
+  { id: 'chatgpt', args: ['login'] },
+  { id: 'device', args: ['login', '--device-auth'] },
+];
+
+export function login(method = 'chatgpt') {
+  const b = bin();
+  if (!b) return false;
+  const m = LOGIN_METHODS.find((x) => x.id === method) || LOGIN_METHODS[0];
+  return openTerminal(b, m.args, 'Codex login');
+}
+
+export async function logout() {
+  const b = bin();
+  if (!b) return { ok: false };
+  const r = await runBin(b, ['logout'], { timeout: 20000 });
+  return { ok: r.code === 0, output: (r.stdout || r.stderr).trim().slice(0, 300) };
+}
+
+// ── models: model/list, all pages ───────────────────────────────────────
+export function listModels({ cwd } = {}) {
+  if (!bin()) return Promise.resolve([]);
+  return withServer(
+    async (s) => {
+      const out = [];
+      let cursor = null;
+      for (let page = 0; page < 10; page++) {
+        const r = await s.request('model/list', { limit: 100, includeHidden: false, ...(cursor ? { cursor } : {}) }, 30000);
+        for (const m of r.data || []) {
+          if (m.hidden) continue;
+          const efforts = (m.supportedReasoningEfforts || []).map((e) => String(e.reasoningEffort || e)).filter(Boolean);
+          out.push({
+            id: String(m.model || m.id),
+            label: String(m.displayName || m.model || m.id),
+            description: String(m.description || ''),
+            efforts: efforts.length ? efforts : null,
+            vision: !Array.isArray(m.inputModalities) || m.inputModalities.includes('image'),
+            isDefault: !!m.isDefault,
+          });
+        }
+        cursor = r.nextCursor || null;
+        if (!cursor) break;
+      }
+      // the default model first, like the CLI shows it
+      return out.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+    },
+    { cwd },
+  );
+}
+
+// ── one turn ─────────────────────────────────────────────────────────────
+// our content (string or text / image_url parts) → Codex input items; images go through temp
+// files (localImage), which are removed when the turn ends
+function toInput(content, tempFiles) {
+  if (!Array.isArray(content)) return [{ type: 'text', text: String(content || '') }];
+  const items = [];
+  const texts = [];
+  for (const p of content) {
+    if (p && p.type === 'image_url') {
+      const m = String((p.image_url && p.image_url.url) || '').match(/^data:image\/([\w.+-]+);base64,(.+)$/);
+      if (!m) continue;
+      const file = path.join(os.tmpdir(), `crunch-code-${crypto.randomBytes(6).toString('hex')}.${m[1].replace(/[^\w]/g, '') || 'png'}`);
+      fs.writeFileSync(file, Buffer.from(m[2], 'base64'));
+      tempFiles.push(file);
+      items.push({ type: 'localImage', path: file });
+    } else if (p && p.type === 'text') {
+      texts.push(String(p.text || ''));
+    }
+  }
+  return [...items, { type: 'text', text: texts.join('\n') }];
+}
+
+const headline = (s) => {
+  const line = String(s || '').split('\n').find((l) => l.trim()) || '';
+  return line.length > 70 ? `${line.slice(0, 69)}…` : line;
+};
+const DECISION = { allow: 'accept', always: 'acceptForSession', deny: 'decline' };
+
+// runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt,
+//           resume, onSession, jsonSchema }) — resolves when the turn is over
+export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null }) {
+  const b = bin();
+  if (!b) throw new Error('Codex (codex) is not installed');
+  const last = messages[messages.length - 1];
+  const tempFiles = [];
+  const s = new AppServer(b, { cwd: workspace });
+  let step = 0;
+  let prefillOpen = false;
+  let thinkingOpen = false;
+  let needStep = false;
+  let threadId = null;
+  let turnId = null;
+  let finalText = '';
+  let usage = null;
+  let failed = null;
+  let done = null;
+  const items = new Map(); // item id → item (fileChange diffs for their approval card)
+  const turnOver = new Promise((resolve) => (done = resolve));
+
+  const startStep = (label, tokens) => {
+    step++;
+    emit({ type: 'step.start', step });
+    emit({ type: 'prefill.start', segments: [{ label, tokens: Math.max(1, tokens), cached: false }] });
+    prefillOpen = true;
+  };
+  const endPrefill = () => {
+    if (needStep) {
+      needStep = false;
+      emit({ type: 'step.end', step });
+      startStep('RESULTS', 1);
+    }
+    if (!prefillOpen) return;
+    prefillOpen = false;
+    emit({ type: 'prefill.end' });
+  };
+  const closeThinking = () => {
+    if (!thinkingOpen) return;
+    thinkingOpen = false;
+    emit({ type: 'thinking.end' });
+  };
+
+  const toolCallFor = (item) => {
+    if (item.type === 'commandExecution') return { name: 'shell', args: { command: item.command, cwd: item.cwd } };
+    if (item.type === 'fileChange') return { name: 'apply_patch', args: { files: (item.changes || []).map((c) => c.path) } };
+    if (item.type === 'mcpToolCall') return { name: `${item.server || 'mcp'}:${item.tool || 'tool'}`, args: item.arguments || {} };
+    if (item.type === 'webSearch') return { name: 'web_search', args: { query: item.query || '' } };
+    if (item.type === 'imageGeneration') return { name: 'image_gen', args: { prompt: item.revisedPrompt || '' } };
+    return null;
+  };
+
+  s.onNotify = (msg) => {
+    const p = msg.params || {};
+    switch (msg.method) {
+      case 'item/started': {
+        const item = p.item || {};
+        items.set(item.id, item);
+        const call = toolCallFor(item);
+        if (call) {
+          endPrefill();
+          closeThinking();
+          emit({ type: 'tool.call', id: item.id, name: call.name, args: JSON.stringify(call.args) });
+        }
+        break;
+      }
+      case 'item/agentMessage/delta':
+        if (!p.delta) break;
+        endPrefill();
+        closeThinking();
+        emit({ type: 'text.delta', text: p.delta });
+        break;
+      case 'item/reasoning/summaryTextDelta':
+      case 'item/reasoning/textDelta':
+        if (!p.delta) break;
+        endPrefill();
+        thinkingOpen = true;
+        emit({ type: 'thinking.delta', text: p.delta });
+        break;
+      case 'item/completed': {
+        const item = p.item || {};
+        const was = items.get(item.id) || {};
+        const merged = { ...was, ...item };
+        items.set(item.id, merged);
+        if (item.type === 'agentMessage') {
+          finalText = String(merged.text || finalText);
+          closeThinking();
+        } else if (item.type === 'reasoning') {
+          closeThinking();
+        } else if (toolCallFor(merged)) {
+          const ok = merged.status === 'completed' && (merged.type !== 'commandExecution' || merged.exitCode === 0 || merged.exitCode == null);
+          let summary = merged.status || 'done';
+          let output = '';
+          if (merged.type === 'commandExecution') {
+            output = String(merged.aggregatedOutput || '');
+            summary = merged.status === 'declined' ? 'denied by user' : merged.exitCode != null ? `exit ${merged.exitCode}` : merged.status;
+          } else if (merged.type === 'fileChange') {
+            const n = (merged.changes || []).length;
+            summary = merged.status === 'declined' ? 'denied by user' : `${n} file${n === 1 ? '' : 's'} ${merged.status === 'completed' ? 'changed' : merged.status}`;
+            output = (merged.changes || []).map((c) => c.diff || c.path).join('\n');
+          } else if (merged.type === 'imageGeneration') {
+            output = String(merged.revisedPrompt || '');
+            summary = merged.savedPath ? path.basename(String(merged.savedPath)) : merged.status || 'done';
+          } else {
+            output = JSON.stringify(merged.result || merged.error || '', null, 1);
+          }
+          const images = merged.type === 'imageGeneration' && merged.savedPath ? [String(merged.savedPath)] : undefined;
+          emit({ type: 'tool.result', id: item.id, ok: ok || !!images, summary, output: output.slice(0, 4000), ...(images ? { images } : {}) });
+          needStep = true; // the model reads the result next
+        }
+        break;
+      }
+      case 'thread/tokenUsage/updated':
+        usage = (p.tokenUsage && (p.tokenUsage.last || p.tokenUsage.total)) || usage;
+        break;
+      case 'error':
+        if (p.willRetry) break;
+        failed = String((p.error && p.error.message) || 'Codex reported an error');
+        break;
+      case 'turn/completed': {
+        const turn = p.turn || {};
+        if (turn.status === 'failed') failed = failed || String((turn.error && turn.error.message) || 'Codex turn failed');
+        if (turn.status === 'interrupted' && !(signal && signal.aborted)) failed = failed || 'Codex stopped the turn';
+        done(turn.status || 'completed');
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
+  s.onRequest = async (msg) => {
+    const p = msg.params || {};
+    if (msg.method === 'item/commandExecution/requestApproval' || msg.method === 'item/fileChange/requestApproval') {
+      const isCmd = msg.method === 'item/commandExecution/requestApproval';
+      const item = items.get(p.itemId) || {};
+      let details;
+      let tool;
+      if (isCmd) {
+        tool = 'run_command';
+        details = await describeForApproval('run_command', { command: p.command || item.command || '' }, workspace);
+        if (p.reason) details.note = String(p.reason);
+      } else {
+        const changes = p.changes || item.changes || [];
+        tool = changes.length === 1 && changes[0].kind && changes[0].kind.type === 'add' ? 'write_file' : 'edit_file';
+        details = {
+          target: changes.map((c) => c.path).join(', ') || '(files)',
+          preview: changes.map((c) => `── ${c.path}\n${String(c.diff || '').slice(0, 1500)}`).join('\n').slice(0, 2400) || String(p.reason || ''),
+          note: p.reason ? String(p.reason) : changes.length > 1 ? `${changes.length} files` : '',
+          risk: changes.some((c) => c.kind && c.kind.type === 'delete') ? 'high' : 'low',
+        };
+      }
+      let decision = 'deny';
+      try {
+        decision = await approve({ id: p.itemId || String(msg.id), tool, emit, signal, details });
+      } catch {
+        decision = 'deny';
+      }
+      const offered = Array.isArray(p.availableDecisions) ? p.availableDecisions : null;
+      let answer = DECISION[decision] || 'decline';
+      if (offered && !offered.includes(answer)) answer = answer === 'acceptForSession' && offered.includes('accept') ? 'accept' : 'decline';
+      s.respond(msg.id, { decision: answer });
+      return;
+    }
+    // anything else gets the safe "no" (an unanswered request would hang the turn)
+    if (msg.method === 'execCommandApproval' || msg.method === 'applyPatchApproval') return s.respond(msg.id, { decision: 'abort' });
+    if (msg.method === 'item/permissions/requestApproval') return s.respond(msg.id, { permissions: {}, scope: 'turn', strictAutoReview: true });
+    if (msg.method === 'mcpServer/elicitation/request') return s.respond(msg.id, { action: 'decline', content: null, _meta: null });
+    return s.respondError(msg.id, -32000, `unsupported request: ${msg.method}`);
+  };
+
+  const onAbort = () => {
+    if (threadId && turnId) s.request('turn/interrupt', { threadId, turnId }, 5000).catch(() => {});
+    setTimeout(() => done('interrupted'), 4000);
+  };
+  if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    emit({ type: 'turn.start' });
+    startStep('PROMPT', estimateTokens(contentText(last && last.content)));
+    await s.handshake();
+    const sandbox = 'read-only';
+    let opened = null;
+    if (resume) {
+      try {
+        opened = await s.request('thread/resume', { threadId: resume, cwd: workspace, ...POLICY, sandbox, excludeTurns: true });
+      } catch {
+        opened = null; // the old thread is gone: start a new one
+      }
+    }
+    if (!opened) opened = await s.request('thread/start', { cwd: workspace, ...(model && model !== 'default' ? { model } : {}), ...POLICY, sandbox, threadSource: 'user', ...(appendSystemPrompt ? { developerInstructions: appendSystemPrompt } : {}) });
+    threadId = opened.thread && opened.thread.id;
+    if (threadId && onSession) onSession(threadId);
+    const started = await s.request('turn/start', {
+      threadId,
+      input: toInput(last && last.content, tempFiles),
+      ...POLICY,
+      sandboxPolicy: { type: 'readOnly' },
+      ...(model && model !== 'default' ? { model } : {}),
+      ...(effort && effort !== 'off' ? { effort } : {}),
+      ...(jsonSchema ? { outputSchema: jsonSchema } : {}),
+    });
+    turnId = started.turn && started.turn.id;
+    const status = await Promise.race([turnOver, s.exited.then((code) => (failed = failed || `Codex stopped (exit ${code}) ${s.stderr.trim().split('\n').slice(-2).join(' ')}`.trim()), 'failed')]);
+    endPrefill();
+    closeThinking();
+    if (usage) emit({ type: 'usage', prompt: usage.inputTokens || 0, completion: usage.outputTokens || 0, cacheHit: usage.cachedInputTokens || 0, reasoning: usage.reasoningOutputTokens || null });
+    emit({ type: 'step.end', step });
+    if (signal && signal.aborted) throw new Error('aborted');
+    if (failed || status === 'failed') emit({ type: 'error', message: failed || 'Codex turn failed' });
+    else emit({ type: 'turn.end', messages: [{ role: 'assistant', content: finalText || headline(finalText) }] });
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort);
+    s.close();
+    for (const f of tempFiles) fs.rmSync(f, { force: true });
+  }
+}

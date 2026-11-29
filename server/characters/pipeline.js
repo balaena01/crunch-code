@@ -1,0 +1,759 @@
+// The character pipeline, as a library (the server's character sessions and scripts/character.mjs use it):
+//   - promptFor: the prompt for one asset, from the templates in art/characters/prompts/ and the
+//     character's settings (character.json: look, details, personality, attack, skill, notes, …)
+//   - generate: has an image backend (server/characters/backends.js: Codex, Grok Build, Gemini CLI) draw
+//     assets into <dir>/raw/ (a new -v2, -v3 … file each time; nothing is overwritten), each with the
+//     backend's own check against the details checklist next to it (<file>.check.txt)
+//   - importCharacter: cleans the latest raw images (background out, pixel grid, palette, frames on one
+//     ground line) into the app's files (<outDir>: cutin-*.png, arena.png, portrait.png, character.json),
+//     a preview sheet and the side-by-side compare sheets (<dir>/compare/)
+// A character folder: character.json, ref/ (reference images), raw/, compare/, preview.png.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { decodePNG, encodePNG, blank } from './png.js';
+
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const PROMPTS = path.join(ROOT, 'art', 'characters', 'prompts');
+export const BUILTIN_ART = path.join(ROOT, 'art', 'characters'); // characters that ship with the app (くじら)
+export const BUILTIN_OUT = path.join(ROOT, 'web', 'assets', 'characters');
+
+export const CUTINS = {
+  go: 'determined and ready, eyes sharp, one arm pointing forward toward the left, as if saying "let\'s go".',
+  win: 'a happy, satisfied smile in the eyes, making a peace sign near the face.',
+  peak: 'the climax of the game, fired up and overjoyed. This overrides any usual sleepy or half-lidded look: the eyes are WIDE open, big and shining, with sparkles in them, the eyebrows raised; a slight blush on the cheeks; the ahoge standing straight up; one fist raised high. Nobody should read this face as tired or sad.',
+  oops: 'a wry, troubled look, scratching the back of the head, one sweat drop.',
+};
+export const ANIMS = [
+  { name: 'idle', frames: 4, fps: 6, loop: true, text: 'idle, 4 frames, a looping breathing cycle: 1 neutral, 2 body rises slightly, 3 neutral, 4 body sinks slightly; the hair sways a little.' },
+  { name: 'run', frames: 6, fps: 12, loop: true, text: 'run, 6 frames, a looping run cycle moving to the right.' },
+  { name: 'attack', frames: 4, fps: 12, text: 'attack, 4 frames: 1 ready stance, 2 wind-up, 3 strike ({{ATTACK}}), 4 recover.' },
+  { name: 'cast', frames: 4, fps: 10, text: 'cast a skill, 4 frames: {{SKILL}}' },
+  { name: 'wait', frames: 4, fps: 4, loop: true, text: 'wait for orders, 4 frames, looping: the character looks back toward the viewer and raises a hand: 1 glance back, 2 hand up, 3 small wave, 4 hand up.' },
+  { name: 'hit', frames: 2, fps: 10, float: true, text: 'hit, 2 frames: 1 knocked back with eyes shut, 2 regaining balance.' },
+  { name: 'down', frames: 4, fps: 8, hold: true, text: 'knocked out, 4 frames: 1 hit hard, 2 falling backward, 3 hitting the ground, 4 lying flat on the ground line.' },
+  { name: 'win', frames: 4, fps: 8, hold: true, float: true, text: 'victory, 4 frames: 1 crouch, 2 jump up, 3 victory pose in the air, 4 land in a proud victory pose.' },
+];
+// the corner portrait (web/js/kujira.js): 9 faces in a 3×3 grid, one per mood, in this order
+export const FACES = [
+  ['normal', 'standby: calm, half-lidded eyes looking at the viewer.'],
+  ['blink', 'exactly the same as the first cell, but with the eyes closed (a blink). Nothing else changes.'],
+  ['watch', 'watching the viewer type: eyes a little wider, looking down and slightly to the side, attentive.'],
+  ['think', 'thinking: eyes looking up and to the side, pondering.'],
+  ['work', 'working hard: narrowed, focused eyes looking down, concentrating.'],
+  ['you', 'calling the viewer (it is your turn): looking straight at the viewer, eyes wide, eyebrows raised, a small cyan "!" mark beside the head.'],
+  ['done', 'done and pleased: eyes closed in a smile (upward arcs), relieved and happy.'],
+  ['fail', 'oops: troubled, eyebrows drooping, eyes looking aside, one sweat drop.'],
+  ['peak', 'the climax, fired up and overjoyed: eyes WIDE open, big and shining with sparkles, eyebrows raised, a slight blush, the ahoge standing straight up. Never tired or sad.'],
+];
+const PORTRAIT_CELL = 48; // art pixels; shown at 2× (96 px) next to the input
+const PORTRAIT_HEAD = 56; // the median face (hair to scarf) is scaled to this height: a little more than the cell, so the eyes read
+const TARGET_HEIGHT = Number(process.env.CHAR_HEIGHT) || 64; // arena sprites: the character's height in art pixels (arena.txt asks for the same)
+export const ASSETS = [...Object.keys(CUTINS).map((k) => `cutin-${k}`), ...ANIMS.map((a) => `arena-${a.name}`), 'portrait'];
+
+
+const fill = (tpl, vars) => tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] != null ? String(vars[k]) : ''));
+const readJSON = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+
+
+export function loadSheet(dir) {
+  const f = path.join(dir, 'character.json');
+  if (!fs.existsSync(f)) throw new Error(`no character.json in ${dir}`);
+  return { dir, sheet: readJSON(f) };
+}
+
+export function promptFor(asset, sheet, note) {
+  const DETAILS = (sheet.details || []).map((d, i) => `${i + 1}. ${d}`).join('\n') || '(none: follow the reference images)';
+  const vars = { NAME: sheet.romaji ? `${sheet.romaji} (${sheet.name})` : sheet.name, LOOK: sheet.look, PERSONALITY: sheet.personality, NOTES: sheet.notes, ATTACK: sheet.attack, SKILL: sheet.skill, DETAILS };
+  let body;
+  if (asset === 'portrait') {
+    const FACES_TEXT = FACES.map(([k, d], i) => `${i + 1}. ${(sheet.faces && sheet.faces[k]) || d}`).join('\n');
+    body = fill(fs.readFileSync(path.join(PROMPTS, 'portrait.txt'), 'utf8'), { ...vars, FACES: FACES_TEXT });
+  } else if (asset.startsWith('cutin-')) {
+    const k = asset.slice(6);
+    body = fill(fs.readFileSync(path.join(PROMPTS, 'cutin.txt'), 'utf8'), { ...vars, POSE: (sheet.poses && sheet.poses[k]) || CUTINS[k] });
+  } else {
+    const a = ANIMS.find((x) => `arena-${x.name}` === asset);
+    body = fill(fs.readFileSync(path.join(PROMPTS, 'arena.txt'), 'utf8'), { ...vars, FRAMES: a.frames, ANIMATION: fill(a.text, vars) });
+  }
+  return note ? `${body}\nOne more instruction: ${note}\n` : body;
+}
+
+export function nextRaw(dir, asset) {
+  const raw = path.join(dir, 'raw');
+  fs.mkdirSync(raw, { recursive: true });
+  let n = 1;
+  const name = (i) => (i === 1 ? `${asset}.png` : `${asset}-v${i}.png`);
+  while (fs.existsSync(path.join(raw, name(n)))) n++;
+  return path.join(raw, name(n));
+}
+export function latestRaw(dir, asset) {
+  const raw = path.join(dir, 'raw');
+  if (!fs.existsSync(raw)) return null;
+  const re = new RegExp(`^${asset}(?:-v(\\d+))?\\.png$`);
+  let best = null;
+  for (const f of fs.readdirSync(raw)) {
+    const m = re.exec(f);
+    if (m && (!best || Number(m[1] || 1) > best.v)) best = { v: Number(m[1] || 1), file: path.join(raw, f) };
+  }
+  return best && best.file;
+}
+
+
+// the instructions around an asset's prompt: draw, check against the checklist and the references,
+// redraw up to 3 times, save. save: how the picture is kept (copy it to a path, or name it on a FINAL line)
+export function jobPrompt({ asset, sheet, note = '', save, extra = [] }) {
+  return [
+    'You are making a game asset for Crunch Code. Use your built-in image generation tool to generate the image described by the prompt below.',
+    'The attached images are reference images of the character (not edit targets): match the character design exactly. Ask for a transparent background.',
+    ...extra,
+    '',
+    'CHECK YOUR IMAGE BEFORE YOU SAVE IT. After each generation, open the generated image and look at it closely next to the reference images. Go through the checklist under "Details that must match" item by item: zoom in on every accessory and pattern, count stripes and rings, and compare the colour, direction, shape and position of each part with the reference images themselves (the checklist is the minimum, not the whole list). Also check the pose, the framing, the facing and the transparent background asked for in the prompt.',
+    'If any item is wrong, generate again and name the exact correction in the new image prompt (for example "the scarf has exactly three cyan stripes in each group"). Make at most 3 generations in total and keep the one that passes the most items.',
+    save,
+    'Reply with the saved path, the pixel size, how many generations you made, and then one line per checklist item in the form "N. OK", "N. WRONG: what is still off", or "N. SKIP: not in the frame" for an item this framing does not show at all (for example boots in a bust). Never SKIP an item that is visible, even partly: check what is visible.',
+    ...(asset.startsWith('cutin-') && (sheet.compare || []).length ? [boxAsk(sheet)] : []),
+    '',
+    'PROMPT:',
+    promptFor(asset, sheet, note),
+  ].join('\n');
+}
+
+// the reference images an asset is drawn from: the character's refs, plus the idle sheet for the other
+// animations (one look, size and style) and the go cut-in for the portrait faces
+export function inputsFor(dir, sheet, asset) {
+  const refs = (sheet.refs || []).map((r) => path.join(dir, r)).filter((r) => fs.existsSync(r));
+  const idle = asset.startsWith('arena-') && asset !== 'arena-idle' ? latestRaw(dir, 'arena-idle') : null;
+  const face = asset === 'portrait' ? latestRaw(dir, 'cutin-go') : null;
+  const extra = [];
+  if (idle) extra.push("The last attached image is this character's idle sprite sheet: draw the new animation in exactly that pixel-art style, size, proportions and palette.");
+  if (face) extra.push("The last attached image is one of this character's cut-ins: draw the faces with the same face, the same details and the same pixel-art style.");
+  return { images: [...refs, ...(idle ? [idle] : []), ...(face ? [face] : [])], extra };
+}
+
+// what the backend's check report says is still off ("N. WRONG: …" lines)
+export function wrongLines(report) {
+  if (!report || !fs.existsSync(report)) return null;
+  const own = fs.readFileSync(report, 'utf8').split('\n').map((l) => l.trim()).filter((l) => /WRONG/i.test(l));
+  // plus what the side-by-side count found (countCheck), when it ran
+  return [...own, ...countIssues(report.replace(/\.check\.txt$/, '.count.txt'))];
+}
+
+// draw assets with a backend, at most `jobs` at a time.
+// target(asset) → where the picture goes (default: the next raw/<asset>-vN.png)
+// onStart(asset) / onDone(result) report progress; result = { asset, ok, file, report, wrong, secs, error }
+export async function generate({ dir, sheet, assets, backend, note = '', jobs = 2, signal, target = null, onStart = () => {}, onDone = () => {} }) {
+  const queue = [...assets];
+  const results = [];
+  const worker = async () => {
+    for (;;) {
+      if (signal && signal.aborted) return;
+      const asset = queue.shift();
+      if (!asset) return;
+      const file = target ? target(asset) : nextRaw(dir, asset);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const report = file.replace(/\.png$/, '.check.txt');
+      const { images, extra } = inputsFor(dir, sheet, asset);
+      const t0 = Date.now();
+      onStart(asset);
+      let error = '';
+      try {
+        const r = await backend.draw({ asset, sheet, note, extra, images, cwd: dir, file, report, signal });
+        error = r && r.error ? r.error : '';
+      } catch (err) {
+        error = String((err && err.message) || err);
+      }
+      const ok = fs.existsSync(file);
+      const res = { asset, ok, file, report, wrong: wrongLines(report), secs: Math.round((Date.now() - t0) / 1000), error: ok ? '' : error || 'no image was saved' };
+      results.push(res);
+      onDone(res);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, jobs) }, worker));
+  return results;
+}
+
+// ── comparing the details with the reference ────────────────────────────
+// character.json "compare" lists parts of the reference images (a label and a box). Codex reports where the
+// same parts are in a cut-in ("BOX <label>: x y w h"); import puts each pair side by side in
+// art/characters/<id>/compare/, so a person can check the details at a glance.
+export function boxAsk(sheet, size) {
+  const labels = sheet.compare.map((c) => c.label).join(', ');
+  return `Also mark where these parts are in the saved image: ${labels}. For each part that is visible, add one line "BOX <label>: x y w h" with the pixel box of that part in the saved PNG${size ? ` (${size})` : ''}: x and y are the top-left corner, measured from the top-left of the image. Make each box a little larger than the part. Measure on the file itself (you may run a short script to check the numbers).`;
+}
+
+export function readBoxes(rawFile) {
+  const boxes = {};
+  for (const ext of ['.check.txt', '.boxes.txt']) {
+    const f = rawFile.replace(/\.png$/, ext);
+    if (!fs.existsSync(f)) continue;
+    for (const m of fs.readFileSync(f, 'utf8').matchAll(/BOX\s+([^:\n]+?)\s*:\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)[\s,]+(\d+)/gi)) {
+      boxes[m[1].trim().toLowerCase()] = [+m[2], +m[3], +m[4], +m[5]];
+    }
+  }
+  return boxes;
+}
+
+// a box of an image, scaled (nearest neighbour) to a height, transparent parts over the sheet colour
+function cropTo(img, [x, y, w, h], H) {
+  x = Math.max(0, Math.min(img.width - 1, x));
+  y = Math.max(0, Math.min(img.height - 1, y));
+  w = Math.max(1, Math.min(img.width - x, w));
+  h = Math.max(1, Math.min(img.height - y, h));
+  const k = H / h;
+  const out = blank(Math.max(1, Math.round(w * k)), H);
+  for (let oy = 0; oy < H; oy++) {
+    for (let ox = 0; ox < out.width; ox++) {
+      const s = ((y + Math.min(h - 1, (oy / k) | 0)) * img.width + x + Math.min(w - 1, (ox / k) | 0)) * 4;
+      const d = (oy * out.width + ox) * 4;
+      const a = img.data[s + 3] / 255;
+      out.data[d] = img.data[s] * a + 22 * (1 - a);
+      out.data[d + 1] = img.data[s + 1] * a + 24 * (1 - a);
+      out.data[d + 2] = img.data[s + 2] * a + 30 * (1 - a);
+      out.data[d + 3] = 255;
+    }
+  }
+  return out;
+}
+
+const refCache = new Map();
+// the parts that make it onto a picture's compare sheet, top to bottom: the ones the picture has a box for
+function compareParts(dir, sheet, rawFile) {
+  const boxes = readBoxes(rawFile);
+  const parts = [];
+  for (const c of sheet.compare || []) {
+    const L = c.label.toLowerCase();
+    const b = boxes[L] || boxes[Object.keys(boxes).find((k) => k.startsWith(L))]; // "toggle button upper" counts as "toggle button"
+    if (b && fs.existsSync(path.join(dir, c.ref))) parts.push({ ...c, at: b });
+  }
+  return parts;
+}
+
+function compareSheet(dir, sheet, rawFile, img, outFile) {
+  const rows = [];
+  for (const c of compareParts(dir, sheet, rawFile)) {
+    const refFile = path.join(dir, c.ref);
+    if (!refCache.has(refFile)) refCache.set(refFile, decodePNG(fs.readFileSync(refFile)));
+    const pad = (v, n) => [v[0] - n * v[2], v[1] - n * v[3], v[2] * (1 + 2 * n), v[3] * (1 + 2 * n)].map(Math.round);
+    rows.push([cropTo(refCache.get(refFile), c.box, 200), cropTo(img, pad(c.at, 0.06), 200)]);
+  }
+  if (!rows.length) return 0;
+  const W = Math.max(...rows.map(([a, b]) => a.width + b.width)) + 40;
+  const out = blank(W, rows.length * 216 + 16);
+  for (let i = 0; i < out.data.length; i += 4) { out.data[i] = 40; out.data[i + 1] = 42; out.data[i + 2] = 50; out.data[i + 3] = 255; }
+  rows.forEach(([a, b], i) => {
+    blit(a, out, 12, 12 + i * 216);
+    blit(b, out, 28 + a.width, 12 + i * 216);
+  });
+  fs.mkdirSync(path.dirname(outFile), { recursive: true });
+  fs.writeFileSync(outFile, encodePNG(out));
+  return rows.length;
+}
+
+// counting, side by side. The compare sheet puts each part of a reference image next to the same part of
+// the new picture; the backend only counts what repeats (stripes per group, rings, toggles, cords…) on both
+// sides and says where they differ. It counts on the reference itself, so a wrong number in the settings
+// (a draft that read two stripes where there are three) is caught as well. The answer is kept next to
+// the picture (<raw>.count.txt); its differences join the picture's "still off" list (wrongLines).
+export async function countCheck({ dir, sheet, asset, backend, signal }) {
+  const raw = latestRaw(dir, asset);
+  const cmp = path.join(dir, 'compare', `${asset}.png`);
+  if (!raw || !backend.look || !fs.existsSync(cmp) || fs.statSync(cmp).mtimeMs < fs.statSync(raw).mtimeMs) return null;
+  const parts = compareParts(dir, sheet, raw);
+  if (!parts.length) return null;
+  const out = raw.replace(/\.png$/, '.count.txt');
+  const prompt = [
+    `The attached image is a comparison sheet for the character ${sheet.romaji || sheet.name}. Do not create or change any file.`,
+    `It has ${parts.length} row(s). In each row the LEFT crop comes from the reference image (that one is correct) and the RIGHT crop shows the same part in a new picture. The rows, top to bottom:`,
+    ...parts.map((c, i) => `${i + 1}. ${c.label}`),
+    'For each row, zoom in on BOTH crops and count only what repeats INSIDE ONE UNIT, so the count does not depend on how much of the part each crop shows:',
+    '- the lines in one stripe group, the rings of one badge, the cords and the tabs of one toggle, the buttons in one row.',
+    '- Never count how many units are visible (how many toggles, stripe groups or badges a crop happens to show): the two crops are framed differently.',
+    '- Ignore hair strands and locks, facial marks, folds, shading, the outline shape of emblems and logos, and anything drawn too small to count.',
+    '- Direction (vertical, horizontal, diagonal): report it only when it plainly differs, like vertical against horizontal. A slight tilt from a fold or the viewing angle is the SAME.',
+    ...((sheet.details || []).length
+      ? [
+          '- The owner\'s checklist below is the final word, above the reference crops (a crop can come from a small swatch that is drawn simplified):',
+          '  - When it states a count, compare the new picture with that count and write "reference <n> (checklist)". When it says a count may vary, write SAME for that count.',
+          '  - When it states a direction (for example vertical, not diagonal), check that direction strictly on the new picture: a diagonal line where the checklist says vertical is a DIFF.',
+          ...sheet.details.map((d, i) => `  ${i + 1}. ${d}`),
+        ]
+      : []),
+    'Write at most 3 lines per row, the most important first. Reply with only these lines:',
+    'COUNT <row>: <what> | reference <number or direction> | new <number or direction> | SAME',
+    'Write DIFF instead of SAME when they differ, and NOT SHOWN when the right crop does not show that thing at all. A row with nothing countable: COUNT <row>: nothing to count | reference - | new - | SAME',
+  ].join('\n');
+  await backend.look({ prompt, images: [cmp], cwd: dir, out, signal });
+  // the row names go first, so the lines can be read later without the settings at hand
+  const said = fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : '';
+  fs.writeFileSync(out, `PARTS: ${parts.map((c) => c.label.replace(/[|\n]/g, ' ')).join(' | ')}\n${said}`);
+  return { file: out, parts: parts.length, diffs: countIssues(out) };
+}
+
+// the differences a count check found, as lines like the self-check's own ("C2. WRONG: …")
+export function countIssues(file) {
+  if (!file || !fs.existsSync(file)) return [];
+  const text = fs.readFileSync(file, 'utf8');
+  const head = text.match(/^PARTS:\s*(.*)$/m);
+  const labels = head ? head[1].split('|').map((x) => x.trim()) : null;
+  const out = [];
+  for (const m of text.matchAll(/^\s*COUNT\s+(\d+)\s*:\s*([^|\n]+?)\s*\|\s*reference\s+([^|\n]+?)\s*\|\s*new\s+([^|\n]+?)\s*\|\s*(DIFF)\b/gim)) {
+    const label = labels && labels[Number(m[1]) - 1] ? `${labels[Number(m[1]) - 1]} · ` : '';
+    out.push(`C${m[1]}. WRONG (count): ${label}${m[2]}: reference ${m[3]}, new ${m[4]}`);
+  }
+  return out;
+}
+
+// for images that have no BOX lines yet (made before, or drawn by hand): ask Codex only to find the parts
+
+// for images that have no BOX lines yet: ask the backend only to find the parts (read-only)
+export async function locate({ dir, sheet, assets, backend, signal }) {
+  if (!(sheet.compare || []).length || !backend.look) return [];
+  const found = [];
+  for (const asset of assets) {
+    const f = latestRaw(dir, asset);
+    if (!f) continue;
+    const img = decodePNG(fs.readFileSync(f));
+    const prompt = [`The attached image is a picture of ${sheet.romaji || sheet.name}. Do not create or change any file.`, boxAsk(sheet, `${img.width} x ${img.height} pixels`), 'Reply with only the BOX lines.'].join('\n');
+    await backend.look({ prompt, images: [f], cwd: dir, out: f.replace(/\.png$/, '.boxes.txt'), signal });
+    found.push({ asset, parts: Object.keys(readBoxes(f)).length });
+  }
+  return found;
+}
+
+// ── turning a generated image into clean pixel art ─────────────────────────
+const px = (img, x, y) => (y * img.width + x) * 4;
+
+// opaque = the character. Real alpha if the image has it, else the background colour seen from the edges
+// Which pixels belong to the character. Start from the alpha channel when the image has one (else
+// everything), then grow the background in through smooth colour changes, starting from the image border
+// and, for a sprite sheet, from the lines between its cells (where no character should be). A flat
+// backdrop, a gradient or a soft glow changes little from pixel to pixel; the character's outline is a
+// sharp step, so the growth stops there and colours inside the character survive. This also catches a
+// backdrop drawn on an image that does have transparency around it (the image AI sometimes does that).
+function maskOf(img, { cols = 1, rows = 1 } = {}) {
+  const { width: w, height: h, data } = img;
+  let clear = 0;
+  for (let i = 3; i < data.length; i += 4) if (data[i] < 128) clear++;
+  const mask = new Uint8Array(w * h);
+  const alpha = clear > w * h * 0.05;
+  if (alpha) for (let i = 0; i < w * h; i++) mask[i] = data[i * 4 + 3] >= 128 ? 1 : 0;
+  else mask.fill(1);
+  const step = (p, q) => Math.abs(data[p] - data[q]) + Math.abs(data[p + 1] - data[q + 1]) + Math.abs(data[p + 2] - data[q + 2]);
+  const stack = [];
+  // Seeds, one cell edge at a time. Without alpha the backdrop is everywhere, so the image border is enough.
+  // With alpha, an edge only seeds when a backdrop covers most of it: a character that pokes across a
+  // cell line (a big head, a raised hand) covers only a short stretch, and must not be eaten from there.
+  const edge = (pts) => {
+    if (alpha && pts.filter((i) => mask[i]).length < pts.length * 0.7) return;
+    for (const i of pts) stack.push(i, -1);
+  };
+  const xs = Array.from({ length: cols + 1 }, (_, c) => Math.min(w - 1, Math.round((c * w) / cols)));
+  const ys = Array.from({ length: rows + 1 }, (_, r) => Math.min(h - 1, Math.round((r * h) / rows)));
+  const run = (x0, y0, x1, y1) => {
+    const pts = [];
+    if (y0 === y1) for (let x = x0; x <= x1; x++) pts.push(y0 * w + x);
+    else for (let y = y0; y <= y1; y++) pts.push(y * w + x0);
+    return pts;
+  };
+  for (const [ri, y] of ys.entries()) {
+    if (!alpha && ri > 0 && ri < rows) continue;
+    for (let c = 0; c < cols; c++) edge(run(xs[c], y, xs[c + 1], y));
+  }
+  for (const [ci, x] of xs.entries()) {
+    if (!alpha && ci > 0 && ci < cols) continue;
+    for (let r = 0; r < rows; r++) edge(run(x, ys[r], x, ys[r + 1]));
+  }
+  while (stack.length) {
+    const from = stack.pop();
+    const i = stack.pop();
+    if (!mask[i] || (from >= 0 && step(i * 4, from * 4) > 26)) continue;
+    mask[i] = 0;
+    const x = i % w;
+    const y = (i / w) | 0;
+    if (x > 0) stack.push(i - 1, i);
+    if (x < w - 1) stack.push(i + 1, i);
+    if (y > 0) stack.push(i - w, i);
+    if (y < h - 1) stack.push(i + w, i);
+  }
+  return mask;
+}
+
+// the size of one art pixel in image pixels: colour edges line up on a grid of that size
+function pixelSize(img, mask) {
+  const { width: w, height: h, data } = img;
+  const edges = [];
+  for (let y = 0; y < h; y += 3) {
+    for (let x = 1; x < w; x++) {
+      const i = y * w + x;
+      if (!mask[i] && !mask[i - 1]) continue;
+      const a = i * 4, b = (i - 1) * 4;
+      const d = mask[i] !== mask[i - 1] ? 999 : Math.abs(data[a] - data[b]) + Math.abs(data[a + 1] - data[b + 1]) + Math.abs(data[a + 2] - data[b + 2]);
+      if (d > 60) edges.push(x);
+    }
+  }
+  if (edges.length < 50) return { p: Math.max(1, Math.round(w / 128)), phase: 0, score: 0 };
+  let best = [];
+  for (let p = 3; p <= 48; p++) {
+    const hist = new Array(p).fill(0);
+    for (const x of edges) hist[x % p]++;
+    let top = 0, phase = 0;
+    for (let k = 0; k < p; k++) {
+      const s = hist[k] + hist[(k + 1) % p] * 0.5 + hist[(k + p - 1) % p] * 0.5;
+      if (s > top) { top = s; phase = k; }
+    }
+    best.push({ p, phase, score: top / edges.length });
+  }
+  const max = Math.max(...best.map((b) => b.score));
+  // a grid of p also fits p/2, p/3 …: take the largest size that fits nearly as well as the best
+  const pick = best.filter((b) => b.score >= max * 0.9).sort((a, b) => b.p - a.p)[0];
+  return pick;
+}
+
+// one colour per art pixel: the most common colour in its block (transparent if the block is mostly empty)
+function downsample(img, mask, p, phase, x0, y0, x1, y1) {
+  const { width: w, data } = img;
+  const ax0 = Math.ceil((x0 - phase) / p), ay0 = Math.ceil((y0 - phase) / p);
+  const aw = Math.floor((x1 - phase) / p) - ax0, ah = Math.floor((y1 - phase) / p) - ay0;
+  const out = blank(Math.max(1, aw), Math.max(1, ah));
+  for (let ay = 0; ay < ah; ay++) {
+    for (let ax = 0; ax < aw; ax++) {
+      const bx = Math.round(phase + (ax0 + ax) * p), by = Math.round(phase + (ay0 + ay) * p);
+      const counts = new Map();
+      let opaque = 0, total = 0;
+      const m = Math.max(1, Math.floor(p * 0.2)); // skip the block's edges, where neighbours bleed in
+      for (let y = by + m; y < by + p - m; y++) {
+        for (let x = bx + m; x < bx + p - m; x++) {
+          if (x < 0 || y < 0 || x >= w || y >= img.height) continue;
+          total++;
+          const i = y * w + x;
+          if (!mask[i]) continue;
+          opaque++;
+          const k = ((data[i * 4] >> 3) << 10) | ((data[i * 4 + 1] >> 3) << 5) | (data[i * 4 + 2] >> 3);
+          const c = counts.get(k) || [0, 0, 0, 0];
+          c[0]++; c[1] += data[i * 4]; c[2] += data[i * 4 + 1]; c[3] += data[i * 4 + 2];
+          counts.set(k, c);
+        }
+      }
+      if (!total || opaque < total * 0.5) continue;
+      let top = null;
+      for (const c of counts.values()) if (!top || c[0] > top[0]) top = c;
+      const o = (ay * out.width + ax) * 4;
+      out.data[o] = top[1] / top[0]; out.data[o + 1] = top[2] / top[0]; out.data[o + 2] = top[3] / top[0]; out.data[o + 3] = 255;
+    }
+  }
+  return out;
+}
+
+// for shrinking finer art down to the size the game needs: each art pixel is the average of its block,
+// except that a block with enough dark outline in it stays dark (so the outline survives the shrink)
+function downsampleArea(img, mask, p, x0, y0, x1, y1) {
+  const { width: w, data } = img;
+  const aw = Math.max(1, Math.floor((x1 - x0) / p)), ah = Math.max(1, Math.floor((y1 - y0) / p));
+  const out = blank(aw, ah);
+  for (let ay = 0; ay < ah; ay++) {
+    for (let ax = 0; ax < aw; ax++) {
+      const bx0 = Math.round(x0 + ax * p), by0 = Math.round(y0 + ay * p);
+      const bx1 = Math.round(x0 + (ax + 1) * p), by1 = Math.round(y0 + (ay + 1) * p);
+      let total = 0, opaque = 0;
+      const dark = [0, 0, 0, 0];
+      const light = [0, 0, 0, 0];
+      for (let y = by0; y < by1 && y < img.height; y++) {
+        for (let x = bx0; x < bx1 && x < w; x++) {
+          total++;
+          const i = y * w + x;
+          if (!mask[i]) continue;
+          opaque++;
+          const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
+          const acc = 0.2126 * r + 0.7152 * g + 0.0722 * b < 60 ? dark : light;
+          acc[0]++; acc[1] += r; acc[2] += g; acc[3] += b;
+        }
+      }
+      if (!total || opaque < total * 0.45) continue;
+      const use = dark[0] >= opaque * 0.3 || !light[0] ? dark : light;
+      const o = (ay * aw + ax) * 4;
+      out.data[o] = use[1] / use[0]; out.data[o + 1] = use[2] / use[0]; out.data[o + 2] = use[3] / use[0]; out.data[o + 3] = 255;
+    }
+  }
+  return out;
+}
+
+// one shared palette of at most k colours (k-means over every opaque pixel of every image given)
+function reducePalette(images, k) {
+  const pts = [];
+  for (const im of images) for (let i = 0; i < im.data.length; i += 4) if (im.data[i + 3]) pts.push([im.data[i], im.data[i + 1], im.data[i + 2]]);
+  if (!pts.length) return;
+  const freq = new Map();
+  for (const p of pts) {
+    const key = ((p[0] >> 4) << 8) | ((p[1] >> 4) << 4) | (p[2] >> 4);
+    freq.set(key, (freq.get(key) || []).concat([p]));
+  }
+  // start from colours that are far apart (weighted a little by how common they are), so a small but
+  // distinct area (skin, glowing eyes) keeps its own colour instead of melting into a big neighbour
+  const groups = [...freq.values()].map((g) => ({ n: g.length, c: [0, 1, 2].map((c) => g.reduce((s, p) => s + p[c], 0) / g.length) })).sort((a, b) => b.n - a.n);
+  const dist = (a, b) => (a[0] - b[0]) ** 2 * 0.3 + (a[1] - b[1]) ** 2 * 0.59 + (a[2] - b[2]) ** 2 * 0.11;
+  let cents = [groups[0].c];
+  const minD = groups.map((g) => dist(g.c, groups[0].c));
+  while (cents.length < Math.min(k, groups.length)) {
+    let bi = -1, bs = -1;
+    groups.forEach((g, i) => {
+      const s = minD[i] * Math.sqrt(g.n);
+      if (s > bs) { bs = s; bi = i; }
+    });
+    if (bs <= 0) break;
+    cents.push(groups[bi].c);
+    groups.forEach((g, i) => (minD[i] = Math.min(minD[i], dist(g.c, groups[bi].c))));
+  }
+  const near = (p) => {
+    let bi = 0, bd = Infinity;
+    cents.forEach((c, i) => {
+      const d = (p[0] - c[0]) ** 2 * 0.3 + (p[1] - c[1]) ** 2 * 0.59 + (p[2] - c[2]) ** 2 * 0.11;
+      if (d < bd) { bd = d; bi = i; }
+    });
+    return bi;
+  };
+  for (let it = 0; it < 8; it++) {
+    const sum = cents.map(() => [0, 0, 0, 0]);
+    for (const p of pts) {
+      const s = sum[near(p)];
+      s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; s[3]++;
+    }
+    cents = cents.map((c, i) => (sum[i][3] ? [sum[i][0] / sum[i][3], sum[i][1] / sum[i][3], sum[i][2] / sum[i][3]] : c));
+  }
+  for (const im of images) {
+    for (let i = 0; i < im.data.length; i += 4) {
+      if (!im.data[i + 3]) continue;
+      const c = cents[near([im.data[i], im.data[i + 1], im.data[i + 2]])];
+      im.data[i] = c[0]; im.data[i + 1] = c[1]; im.data[i + 2] = c[2];
+    }
+  }
+  return cents.length;
+}
+
+function bbox(im) {
+  let x0 = im.width, y0 = im.height, x1 = -1, y1 = -1;
+  for (let y = 0; y < im.height; y++) for (let x = 0; x < im.width; x++) if (im.data[(y * im.width + x) * 4 + 3]) {
+    if (x < x0) x0 = x;
+    if (x > x1) x1 = x;
+    if (y < y0) y0 = y;
+    if (y > y1) y1 = y;
+  }
+  return x1 < 0 ? null : { x0, y0, x1, y1 };
+}
+function crop(im, b, pad = 0) {
+  const out = blank(b.x1 - b.x0 + 1 + pad * 2, b.y1 - b.y0 + 1 + pad * 2);
+  blit(im, out, pad - b.x0, pad - b.y0);
+  return out;
+}
+function blit(src, dst, dx, dy) {
+  for (let y = 0; y < src.height; y++) {
+    for (let x = 0; x < src.width; x++) {
+      const s = (y * src.width + x) * 4;
+      if (!src.data[s + 3]) continue;
+      const tx = x + dx, ty = y + dy;
+      if (tx < 0 || ty < 0 || tx >= dst.width || ty >= dst.height) continue;
+      const d = (ty * dst.width + tx) * 4;
+      dst.data[d] = src.data[s]; dst.data[d + 1] = src.data[s + 1]; dst.data[d + 2] = src.data[s + 2]; dst.data[d + 3] = src.data[s + 3];
+    }
+  }
+}
+function scale(im, n) {
+  const out = blank(im.width * n, im.height * n);
+  for (let y = 0; y < out.height; y++) for (let x = 0; x < out.width; x++) {
+    const s = (((y / n) | 0) * im.width + ((x / n) | 0)) * 4;
+    const d = (y * out.width + x) * 4;
+    out.data[d] = im.data[s]; out.data[d + 1] = im.data[s + 1]; out.data[d + 2] = im.data[s + 2]; out.data[d + 3] = im.data[s + 3];
+  }
+  return out;
+}
+// the 1-bit screen stage, to check that the character still reads in black and white
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+function mono(im) {
+  const out = blank(im.width, im.height);
+  for (let y = 0; y < im.height; y++) for (let x = 0; x < im.width; x++) {
+    const i = (y * im.width + x) * 4;
+    if (!im.data[i + 3]) continue;
+    const L = (0.2126 * im.data[i] + 0.7152 * im.data[i + 1] + 0.0722 * im.data[i + 2]) / 255;
+    const v = Math.min(1, Math.max(0, (L - 0.06) * 1.18)) > (BAYER[((y & 3) << 2) | (x & 3)] + 0.5) / 16 ? 241 : 14;
+    out.data[i] = out.data[i + 1] = out.data[i + 2] = v;
+    out.data[i + 3] = 255;
+  }
+  return out;
+}
+
+// only: e.g. ['portrait'] or ['cutin'] re-imports just those; the rest of the app's files stay as they were
+
+// only: e.g. ['portrait'] or ['cutin'] re-imports just those; the rest of the app's files stay as they were
+export function importCharacter({ dir, outDir, id = path.basename(dir), only = null }) {
+  const { sheet } = loadSheet(dir);
+  fs.mkdirSync(outDir, { recursive: true });
+  const want = (name) => !only || only.some((o) => name === o || name.startsWith(`${o}-`) || o.startsWith(`${name}-`));
+  // what is there already stays for every picture that has no raw to make it from (a character read
+  // from a shared file may come with the app's files only)
+  const before = fs.existsSync(path.join(outDir, 'character.json')) ? readJSON(path.join(outDir, 'character.json')) : {};
+  const manifest = { id, name: sheet.name, romaji: sheet.romaji || '', cutins: { ...(before.cutins || {}) }, arena: before.arena || null, ...(before.portrait ? { portrait: before.portrait } : {}) };
+  const report = [];
+  const previews = [];
+
+  // cut-ins: one bust each, snapped to its pixel grid, trimmed, 32 colours
+  for (const k of Object.keys(CUTINS)) {
+    const f = want(`cutin-${k}`) ? latestRaw(dir, `cutin-${k}`) : null;
+    if (!f) continue;
+    const img = decodePNG(fs.readFileSync(f));
+    const mask = maskOf(img);
+    const g = pixelSize(img, mask);
+    let art = downsample(img, mask, g.p, g.phase, 0, 0, img.width, img.height);
+    const b = bbox(art);
+    if (!b) continue;
+    art = crop(art, b, 1);
+    const colors = reducePalette([art], 32);
+    fs.writeFileSync(path.join(outDir, `cutin-${k}.png`), encodePNG(art));
+    manifest.cutins[k] = `cutin-${k}.png`;
+    const parts = compareSheet(dir, sheet, f, img, path.join(dir, 'compare', `cutin-${k}.png`));
+    report.push(`cutin-${k}: ${path.basename(f)} ${img.width}×${img.height} → ${art.width}×${art.height} art px (pixel ${g.p}px, grid fit ${(g.score * 100) | 0}%, ${colors} colours) · ${parts ? `compare: ${parts} parts` : 'compare: no boxes (run locate)'}`);
+    previews.push({ kind: 'cutin', name: k, art });
+  }
+
+  // arena: each animation is a 3×2 grid; frames are snapped, share one palette, and stand on one ground line
+  const frames = [];
+  for (const a of want('arena') ? ANIMS : []) {
+    const f = latestRaw(dir, `arena-${a.name}`);
+    if (!f) continue;
+    const img = decodePNG(fs.readFileSync(f));
+    const mask = maskOf(img, { cols: 3, rows: 2 });
+    const cw = img.width / 3, ch = img.height / 2;
+    const heights = [];
+    for (let i = 0; i < a.frames; i++) {
+      const cx = Math.round((i % 3) * cw), cy = Math.round(((i / 3) | 0) * ch);
+      let top = -1, bottom = -1;
+      for (let y = cy; y < cy + ch && y < img.height; y++) {
+        let any = false;
+        for (let x = cx; x < cx + cw && x < img.width; x++) if (mask[y * img.width + x]) { any = true; break; }
+        if (any) { if (top < 0) top = y; bottom = y; }
+      }
+      if (top >= 0) heights.push(bottom - top + 1);
+    }
+    heights.sort((p, q) => p - q);
+    const g = { p: Math.max(2, (heights[heights.length >> 1] || ch * 0.6) / TARGET_HEIGHT), phase: 0, score: 1 };
+    const got = [];
+    for (let i = 0; i < a.frames; i++) {
+      const cx = (i % 3) * cw, cy = ((i / 3) | 0) * ch;
+      const art = downsampleArea(img, mask, g.p, cx, cy, cx + cw, cy + ch);
+      const b = bbox(art);
+      got.push(b ? { art: crop(art, b), b } : null);
+    }
+    frames.push({ a, got, file: path.basename(f), g, size: `${img.width}×${img.height}` });
+  }
+  if (frames.length) {
+    reducePalette(frames.flatMap((F) => F.got.filter(Boolean).map((x) => x.art)), 24);
+    const maxW = Math.max(...frames.flatMap((F) => F.got.filter(Boolean).map((x) => x.art.width)));
+    const maxH = Math.max(...frames.flatMap((F) => F.got.filter(Boolean).map((x) => x.art.height)));
+    const cell = Math.ceil((Math.max(maxW, maxH) + 8) / 8) * 8;
+    const feet = cell - 4;
+    const cols = 6;
+    const sheetImg = blank(cell * cols, cell * ANIMS.length);
+    const rows = [];
+    ANIMS.forEach((a, r) => {
+      const F = frames.find((x) => x.a === a);
+      rows.push({ name: a.name, frames: F ? a.frames : 0, fps: a.fps, loop: !!a.loop, hold: !!a.hold });
+      if (!F) return;
+      // vertical: jumps and knock-backs keep their motion (one shared offset); the rest stand on the line
+      const lowest = Math.max(...F.got.filter(Boolean).map((x) => x.b.y1));
+      F.got.forEach((x, i) => {
+        if (!x) return;
+        const im = x.art;
+        // horizontal: centre on the lower body (the legs), so a swing or a skill effect doesn't push the body sideways
+        let sx = 0, n = 0;
+        for (let y = Math.floor(im.height * 0.65); y < im.height; y++) for (let xx = 0; xx < im.width; xx++) if (im.data[(y * im.width + xx) * 4 + 3]) { sx += xx; n++; }
+        const centre = n ? sx / n : im.width / 2;
+        const dx = Math.round(cell / 2 - centre);
+        const dy = a.float ? feet - im.height - (lowest - x.b.y1) : feet - im.height;
+        const tile = blank(cell, cell);
+        blit(im, tile, dx, dy);
+        blit(tile, sheetImg, i * cell, r * cell);
+      });
+      report.push(`arena-${a.name}: ${F.file} ${F.size} → ${F.got.filter(Boolean).length}/${a.frames} frames (1 art pixel = ${F.g.p.toFixed(1)}px)`);
+    });
+    fs.writeFileSync(path.join(outDir, 'arena.png'), encodePNG(sheetImg));
+    const stand = (frames.find((F) => F.a.name === 'idle') || frames[0]).got.filter(Boolean).map((x) => x.art.height).sort((p, q) => p - q);
+    manifest.arena = { file: 'arena.png', cell, cols, feet, figure: stand[stand.length >> 1], facing: 'right', rows };
+    for (const [r, a] of ANIMS.entries()) {
+      if (!frames.find((x) => x.a === a)) continue;
+      const row = blank(cell * a.frames, cell);
+      blit({ width: sheetImg.width, height: sheetImg.height, data: sheetImg.data }, row, 0, -r * cell);
+      previews.push({ kind: 'arena', name: a.name, art: row, cell });
+    }
+  }
+  // portrait: 9 faces, one shared palette, all heads moved by the same amount (so a blink never shifts the head)
+  const pf = want('portrait') ? latestRaw(dir, 'portrait') : null;
+  if (pf) {
+    const img = decodePNG(fs.readFileSync(pf));
+    const mask = maskOf(img, { cols: 3, rows: 3 });
+    const cw = img.width / 3, ch = img.height / 3;
+    const hs = [];
+    const cells = [];
+    for (let i = 0; i < FACES.length; i++) {
+      const cx = Math.round((i % 3) * cw), cy = Math.round(((i / 3) | 0) * ch);
+      let top = -1, bottom = -1;
+      for (let y = cy; y < cy + ch && y < img.height; y++) {
+        let any = false;
+        for (let x = cx; x < cx + cw && x < img.width; x++) if (mask[y * img.width + x]) { any = true; break; }
+        if (any) { if (top < 0) top = y; bottom = y; }
+      }
+      cells.push({ cx, cy });
+      if (top >= 0) hs.push(bottom - top + 1);
+    }
+    hs.sort((p, q) => p - q);
+    const p = Math.max(2, (hs[hs.length >> 1] || ch * 0.8) / PORTRAIT_HEAD);
+    const got = cells.map(({ cx, cy }) => {
+      const art = downsampleArea(img, mask, p, cx, cy, cx + cw, cy + ch);
+      const b = bbox(art);
+      return b ? { art: crop(art, b), b } : null;
+    });
+    const ok = got.filter(Boolean);
+    if (ok.length) {
+      reducePalette(ok.map((x) => x.art), 32);
+      const med = (arr) => arr.sort((a, b) => a - b)[arr.length >> 1];
+      const cxm = med(ok.map((x) => (x.b.x0 + x.b.x1) / 2));
+      const bym = med(ok.map((x) => x.b.y1));
+      const c = PORTRAIT_CELL;
+      // the bottom of the scarf may leave the cell a little, so more of the hair (and the ahoge, a mood sign) stays
+      const sx = Math.round(c / 2 - cxm), sy = Math.round(c - 1 - bym + 5);
+      const strip = blank(c * FACES.length, c);
+      got.forEach((x, i) => {
+        if (!x) return;
+        const tile = blank(c, c);
+        blit(x.art, tile, x.b.x0 + sx, x.b.y0 + sy);
+        blit(tile, strip, i * c, 0);
+      });
+      fs.writeFileSync(path.join(outDir, 'portrait.png'), encodePNG(strip));
+      manifest.portrait = { file: 'portrait.png', cell: c, faces: FACES.map(([k]) => k) };
+      previews.push({ kind: 'portrait', name: 'portrait', art: strip });
+      report.push(`portrait: ${path.basename(pf)} ${img.width}×${img.height} → ${ok.length}/${FACES.length} faces (1 art pixel = ${p.toFixed(1)}px)`);
+    }
+  }
+  fs.writeFileSync(path.join(outDir, 'character.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+
+  // preview sheet for a person to look at: cut-ins (colour + 1-bit) and the arena sheet, enlarged
+  const parts = [];
+  for (const P of previews) {
+    if (P.kind === 'cutin') parts.push(scale(P.art, 2), scale(mono(P.art), 2));
+    else if (P.kind === 'portrait') parts.push(scale(P.art, 3), scale(mono(P.art), 3));
+    else parts.push(scale(P.art, 3), scale(mono(P.art), 3));
+  }
+  if (parts.length) {
+    const W = Math.max(...parts.map((p) => p.width)) + 16;
+    let H = 8;
+    for (const p of parts) H += p.height + 8;
+    const pv = blank(W, H);
+    for (let i = 0; i < pv.data.length; i += 4) { pv.data[i] = 22; pv.data[i + 1] = 24; pv.data[i + 2] = 30; pv.data[i + 3] = 255; }
+    let y = 8;
+    for (const p of parts) {
+      blit(p, pv, 8, y);
+      y += p.height + 8;
+    }
+    fs.writeFileSync(path.join(dir, 'preview.png'), encodePNG(pv));
+  }
+  return { report, out: outDir, manifest };
+}
+
