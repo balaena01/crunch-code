@@ -1,14 +1,25 @@
-// The home-screen icons (web/icons/*.png, used by web/manifest.webmanifest and iOS "Add to Home Screen"),
-// made from a character's portrait: its first face, scaled up whole pixels at a time on black.
-//   node scripts/app-icons.mjs            # from くじら (web/assets/characters/kujira)
-//   node scripts/app-icons.mjs <id>       # from another character's app files
+// The home-screen icons (web/icons/: favicon, web/manifest.webmanifest, iOS "Add to Home Screen").
+// The official ones (web/assets/branding/icon: the white C and cyan spiral) are the default. Instead, they can
+// be made from a character's portrait: its first face, scaled up whole pixels at a time on black.
+//   node scripts/app-icons.mjs <id>       # from a character's app files (kujira, or one made in the studio)
+//   node scripts/app-icons.mjs --brand    # back to the official icons
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodePNG, encodePNG, blank } from '../server/characters/png.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const id = process.argv[2] || 'kujira';
+const OUT = path.join(ROOT, 'web', 'icons');
+if (!process.argv[2] || process.argv[2] === '--brand') {
+  // the official set, copied as it ships (never re-scaled: the sizes were made from the originals)
+  const B = path.join(ROOT, 'web', 'assets', 'branding', 'icon');
+  const map = { 'icon-192.png': 'icon-192.png', 'icon-512.png': 'icon-512.png', 'icon-maskable-512.png': 'icon-maskable-512.png', 'apple-touch-icon.png': 'apple-touch-icon.png', 'favicon-32.png': 'icon-32.png', 'favicon.ico': 'favicon.ico' };
+  fs.mkdirSync(OUT, { recursive: true });
+  for (const [to, from] of Object.entries(map)) fs.copyFileSync(path.join(B, from), path.join(OUT, to));
+  console.log(`official icons → web/icons: ${Object.keys(map).join(', ')}${process.argv[2] ? '' : '  (a character\'s face instead: node scripts/app-icons.mjs <id>)'}`);
+  process.exit(0);
+}
+const id = process.argv[2];
 const dir = path.join(ROOT, 'web', 'assets', 'characters', id);
 const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'character.json'), 'utf8'));
 if (!manifest.portrait) throw new Error(`${id} has no portrait yet (import it first)`);
@@ -40,8 +51,20 @@ function icon(size, fill) {
   return out;
 }
 
-const OUT = path.join(ROOT, 'web', 'icons');
 fs.mkdirSync(OUT, { recursive: true });
 const files = { 'icon-192.png': icon(192, 0.86), 'icon-512.png': icon(512, 0.86), 'icon-maskable-512.png': icon(512, 0.6), 'apple-touch-icon.png': icon(180, 0.8), 'favicon-32.png': icon(32, 1) };
 for (const [name, img] of Object.entries(files)) fs.writeFileSync(path.join(OUT, name), encodePNG(img));
-console.log(`icons from ${id} (face ${fw}×${fh}) → web/icons: ${Object.keys(files).join(', ')}`);
+// favicon.ico too, so the tab shows the same face: an ICO holding one 32px PNG (any browser since Vista-era reads it)
+const png32 = encodePNG(files['favicon-32.png']);
+const ico = Buffer.alloc(22);
+ico.writeUInt16LE(0, 0);
+ico.writeUInt16LE(1, 2); // icon
+ico.writeUInt16LE(1, 4); // one image
+ico.writeUInt8(32, 6);
+ico.writeUInt8(32, 7);
+ico.writeUInt16LE(1, 10); // planes
+ico.writeUInt16LE(32, 12); // bits per pixel
+ico.writeUInt32LE(png32.length, 14);
+ico.writeUInt32LE(22, 18); // the PNG follows the directory
+fs.writeFileSync(path.join(OUT, 'favicon.ico'), Buffer.concat([ico, png32]));
+console.log(`icons from ${id} (face ${fw}×${fh}) → web/icons: ${Object.keys(files).join(', ')}, favicon.ico  (back to the official ones: node scripts/app-icons.mjs --brand)`);
