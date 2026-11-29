@@ -1,0 +1,117 @@
+// Composer attachments: text files are inlined as <attachment> blocks, images become
+// OpenAI-style image_url parts (downscaled client-side). `_name` rides along for display and
+// for the server's text fallback; the server strips it before calling the model.
+
+import { t } from './i18n.js';
+
+const MAX_ITEMS = 8;
+const MAX_TEXT_BYTES = 400 * 1024;
+const MAX_IMAGE_SIDE = 1600;
+
+const readAsDataURL = (file) =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+
+const loadImage = (src) =>
+  new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('could not decode image'));
+    img.src = src;
+  });
+
+// a small JPEG preview for the session history (the full image goes to the model)
+export async function thumbnail(dataUrl, max = 220) {
+  const img = await loadImage(dataUrl);
+  const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(img.naturalWidth * k));
+  c.height = Math.max(1, Math.round(img.naturalHeight * k));
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.72);
+}
+
+const escAttr = (s) => String(s).replace(/[&"<>]/g, (c) => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c]);
+
+export class Attachments {
+  constructor({ onChange, onAdded, notify }) {
+    this.items = [];
+    this.onChange = onChange || (() => {});
+    this.onAdded = onAdded || (() => {});
+    this.notify = notify || (() => {});
+  }
+
+  get count() {
+    return this.items.length;
+  }
+
+  async addFiles(list) {
+    for (const file of Array.from(list || [])) {
+      if (this.items.length >= MAX_ITEMS) {
+        this.notify(t('att.max', { n: MAX_ITEMS }));
+        break;
+      }
+      try {
+        if (file.type.startsWith('image/')) await this.addImage(file);
+        else await this.addText(file);
+      } catch (err) {
+        this.notify(`${file.name}: ${err.message}`);
+      }
+    }
+  }
+
+  async addImage(file) {
+    const src = await readAsDataURL(file);
+    const img = await loadImage(src);
+    const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    let dataUrl = src;
+    if (scale < 1 || file.size > 1.5 * 1024 * 1024 || !/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      dataUrl = file.type === 'image/png' && w * h < 1200 * 1200 ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.86);
+    }
+    const item = { kind: 'image', name: file.name || 'pasted-image.png', dataUrl, w, h, bytes: Math.round((dataUrl.length * 3) / 4) };
+    this.items.push(item);
+    this.onAdded(item);
+    this.onChange(this.items);
+  }
+
+  async addText(file) {
+    if (file.size > MAX_TEXT_BYTES) throw new Error(t('att.tooBig', { size: Math.round(file.size / 1024), max: MAX_TEXT_BYTES / 1024 }));
+    const text = await file.text();
+    if (text.slice(0, 8192).includes('\u0000')) throw new Error(t('att.binary'));
+    const item = { kind: 'file', name: file.name, text, lines: text.split(/\r?\n/).length, bytes: file.size };
+    this.items.push(item);
+    this.onAdded(item);
+    this.onChange(this.items);
+  }
+
+  remove(i) {
+    this.items.splice(i, 1);
+    this.onChange(this.items);
+  }
+
+  clear() {
+    this.items = [];
+    this.onChange(this.items);
+  }
+
+  // message content for the API: a string, or [text, ...image_url] parts when images are attached
+  buildContent(text) {
+    let body = text;
+    for (const f of this.items.filter((i) => i.kind === 'file')) {
+      body += `\n\n<attachment name="${escAttr(f.name)}" lines="${f.lines}">\n${f.text}\n</attachment>`;
+    }
+    const images = this.items.filter((i) => i.kind === 'image');
+    if (!images.length) return body;
+    return [{ type: 'text', text: body }, ...images.map((i) => ({ type: 'image_url', image_url: { url: i.dataUrl }, _name: i.name }))];
+  }
+}

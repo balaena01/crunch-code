@@ -1,0 +1,323 @@
+import path from 'node:path';
+import { estimateTokens, messageTokens, contentText, splitAttachments } from './tokens.js';
+import { requestApproval } from './approvals.js';
+import { splitTurn } from './prompt.js';
+import { envOf } from './env.js';
+
+// A scripted agent that exercises every visual surface: prefill, thinking,
+// tool calls, a multi-phase workflow, approvals (BOSS ENCOUNTER), attachments and a
+// streamed Markdown answer. It never touches real files: approved actions return canned results.
+
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// CRUNCH_MOCK_SPEED=4 runs the scripted turn 4x faster (tests)
+const SPEED = Math.max(0.1, Number(envOf('MOCK_SPEED')) || 1);
+
+function sleep(ms, signal) {
+  ms /= SPEED;
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error('aborted'));
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+
+const MEMBER_NOTES = {
+  'ui-explorer': ['web/ を走査中', 'arena.js 1,900行を読んだ', 'grep requestAnimationFrame', 'CSS変数を棚卸し', '所見をまとめ中'],
+  'core-explorer': ['server/ を走査中', 'agent.js を精読', 'SSEの流れを追跡', 'エッジケース確認'],
+  'tool-explorer': ['tools.js を読む', 'パス検証を確認', 'grep の上限を確認'],
+  synthesizer: ['3件の報告を統合', '重複を除去', '優先度づけ', '要約を生成'],
+  'risk-auditor': ['安全性チェック開始', 'パストラバーサル検査', '承認フロー不在を検出', 'リスク表を作成'],
+  scribe: ['見出しを作成', '本文を書いてる', '推敲中', 'summary.md 完成'],
+};
+const MEMBER_NOTES_EN = {
+  'ui-explorer': ['scanning web/', 'read arena.js (1,900 lines)', 'grep requestAnimationFrame', 'listing CSS variables', 'writing up findings'],
+  'core-explorer': ['scanning server/', 'reading agent.js closely', 'tracing the SSE flow', 'checking edge cases'],
+  'tool-explorer': ['reading tools.js', 'checking path validation', 'checking grep limits'],
+  synthesizer: ['merging 3 reports', 'removing duplicates', 'ranking by priority', 'writing the summary'],
+  'risk-auditor': ['starting safety check', 'testing path traversal', 'found: no approval flow', 'making the risk table'],
+  scribe: ['writing headings', 'writing the body', 'editing', 'summary.md done'],
+};
+const JA_TEXT = /[\u3040-\u30ff\u4e00-\u9fff]/;
+
+export async function runMockTurn({ messages, emit, signal, approve = requestApproval, replyLang }) {
+  // the first turn of every conversation shows off the workflow raid
+  const firstTurn = messages.filter((x) => x.role === 'user' && !x._kind).length <= 1;
+  const last = [...messages].reverse().find((m) => m.role === 'user');
+  const fullText = contentText(last && last.content);
+  // the typed prompt without attachment bodies
+  const prompt = fullText.replace(/<attachment[\s\S]*?<\/attachment>/g, '').trim();
+  const att = splitAttachments(last);
+  const fileNames = [...fullText.matchAll(/<attachment name="([^"]+)"/g)].map((m) => m[1]);
+  const imageNames = Array.isArray(last && last.content) ? last.content.filter((x) => x && x.type === 'image_url').map((x) => x._name || 'image') : [];
+  const topic = prompt.replace(/\s+/g, ' ').slice(0, 36) + (prompt.length > 36 ? '…' : '');
+  // answer in the prompt's language (a prompt with no Japanese gets the English script)
+  // a fixed reply language wins (the mock only knows ja / en: anything else gets English)
+  const en = replyLang && replyLang.mode === 'fixed' ? replyLang.lang.id !== 'ja' : !!prompt && !JA_TEXT.test(prompt);
+  const L = (ja, eng) => (en ? eng : ja);
+  const list = (xs) => xs.join(L('、', ', '));
+  const wantsWorkflow = firstTurn || /workflow|ワークフロー|並列|調査|review|レビュー|全体/i.test(prompt) || Math.random() < 0.4;
+
+  const SYSTEM = 1840;
+  const TOOLS = 960;
+  const { prior, fresh } = splitTurn(messages);
+  const history = prior.reduce((s, m) => s + messageTokens(m), 0);
+  const ctxTok = fresh.reduce((s, m) => s + messageTokens(m), 0);
+  const promptTok = att.prompt || messageTokens(last);
+  const warm = prior.length > 0;
+  let thinkingAll = '';
+  let textAll = '';
+  let resultTokens = 0;
+
+  const stream = async (type, text, cps) => {
+    const chars = Array.from(text);
+    let i = 0;
+    while (i < chars.length) {
+      const n = Math.max(1, Math.round(rand(1, 5)));
+      const chunk = chars.slice(i, i + n).join('');
+      i += n;
+      if (type === 'thinking.delta') thinkingAll += chunk;
+      else textAll += chunk;
+      emit({ type, text: chunk });
+      await sleep((n / cps) * 1000 * rand(0.5, 1.5), signal);
+    }
+  };
+
+  const prefill = async (step) => {
+    const segments = [
+      { label: 'SYSTEM', tokens: SYSTEM, cached: warm || step > 1 },
+      { label: 'TOOLS', tokens: TOOLS, cached: warm || step > 1 },
+      { label: 'HISTORY', tokens: history, cached: true },
+      ...(ctxTok ? [{ label: 'CONTEXT', tokens: ctxTok, cached: step > 1 }] : []),
+      ...(step === 1 && att.attach ? [{ label: 'ATTACH', tokens: att.attach, cached: false }] : []),
+      step === 1 ? { label: 'PROMPT', tokens: promptTok, cached: false } : { label: 'RESULTS', tokens: resultTokens, cached: false },
+    ];
+    emit({ type: 'prefill.start', segments });
+    const uncached = segments.filter((s) => !s.cached).reduce((s, x) => s + x.tokens, 0);
+    await sleep(Math.min(4200, 650 + uncached * 0.4 + rand(0, 300)), signal);
+    emit({ type: 'prefill.end' });
+  };
+
+  const gatedTool = async (id, name, args, ms, result, details) => {
+    emit({ type: 'tool.call', id, name, args: JSON.stringify(args) });
+    const decision = await approve({ id, tool: name, emit, signal, details });
+    if (decision === 'deny') {
+      emit({ type: 'tool.result', id, ok: false, summary: 'denied by user', output: 'The user denied this action.' });
+      return false;
+    }
+    await sleep(ms * rand(0.7, 1.3), signal);
+    resultTokens += estimateTokens(result.output);
+    emit({ type: 'tool.result', id, ok: true, summary: result.summary, output: result.output, ms });
+    return true;
+  };
+
+  const tool = async (id, name, args, ms, result) => {
+    emit({ type: 'tool.call', id, name, args: JSON.stringify(args) });
+    await sleep(ms * rand(0.7, 1.3), signal);
+    resultTokens += estimateTokens(result.output);
+    emit({ type: 'tool.result', id, ok: result.ok !== false, summary: result.summary, output: result.output, ms });
+  };
+
+  emit({ type: 'turn.start' });
+
+  // "[img:path]" in the prompt: look at that picture and show it in the reply (the LOG's image display,
+  // for demos and tests; the file is read through the same safe route as a real agent's)
+  const img = prompt.match(/\[img:([^\]\n]+)\]/);
+  if (img) {
+    const p = img[1].trim();
+    emit({ type: 'step.start', step: 1 });
+    await prefill(1);
+    await tool('i1', 'read_file', { path: p }, 420, { summary: 'image', output: `(image) ${p}` });
+    await stream('text.delta', L(`画像を見ました。\n\n![${path.basename(p)}](${p})\n\nファイル: \`${p}\`\n`, `Here is the picture.\n\n![${path.basename(p)}](${p})\n\nFile: \`${p}\`\n`), 80);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok + resultTokens, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 1 });
+    emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+    return;
+  }
+
+  // ── step 1: think, then scout the workspace ──────────────────────────
+  emit({ type: 'step.start', step: 1 });
+  await prefill(1);
+  await stream(
+    'thinking.delta',
+    L(
+      `依頼は「${topic || '（空のプロンプト）'}」。\nまず前提を整理する。目的は何か、制約は何か、既存コードに手がかりはあるか。\n` +
+        'いきなり答えを書くより、ワークスペースの構造を見てから判断した方が速い。\n' +
+        'ディレクトリ一覧 → 設定ファイル → 関連箇所の検索、の順で当たりをつけよう。' +
+        (fileNames.length ? `\n添付ファイル ${list(fileNames)} も読んで、内容を前提に入れる。` : '') +
+        (imageNames.length ? `\n画像 ${list(imageNames)} が添付されている。スクリーンショットなら UI の状態を確認する。` : ''),
+      `The request: "${topic || '(empty prompt)'}".\nFirst, sort out the basics. What is the goal, what are the limits, does the existing code give hints?\n` +
+        'Looking at the workspace first is faster than guessing an answer.\n' +
+        'Plan: list the folders, read the config, then search for the related code.' +
+        (fileNames.length ? `\nAlso read the attached files ${list(fileNames)} and take them into account.` : '') +
+        (imageNames.length ? `\nImages attached: ${list(imageNames)}. If they are screenshots, check the UI state.` : ''),
+    ),
+    95,
+  );
+  emit({ type: 'thinking.end' });
+  await stream('text.delta', L('まずワークスペースを偵察します。\n\n', 'Scouting the workspace first.\n\n'), 60);
+  await tool('t1', 'list_dir', { path: '.' }, 520, {
+    summary: '9 entries',
+    output: 'server/\nweb/\ndocs/\nscripts/\nREADME.md\npackage.json\n.gitignore\nLICENSE\nCLAUDE.md',
+  });
+  await tool('t2', 'read_file', { path: 'package.json' }, 640, {
+    summary: '18/18 lines · 412 B',
+    output: '{\n  "name": "crunch-code",\n  "type": "module",\n  "scripts": { "start": "node server/index.js --open" }\n}',
+  });
+  emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(thinkingAll + textAll), cacheHit: warm ? SYSTEM + TOOLS + history : history });
+  emit({ type: 'step.end', step: 1 });
+
+  // ── step 2: optional workflow raid + search ──────────────────────────
+  emit({ type: 'step.start', step: 2 });
+  await prefill(2);
+  await stream('thinking.delta', L('\n構成は把握した。次は関連箇所を洗い出す。範囲が広いので手分けしたい。', '\nI know the layout now. Next, find the related code. It is a wide search, so split it up.'), 110);
+  emit({ type: 'thinking.end' });
+
+  if (wantsWorkflow) {
+    emit({ type: 'tool.call', id: 't3', name: 'run_workflow', args: JSON.stringify({ name: 'parallel-recon' }) });
+    const wf = {
+      id: `wf_${Date.now()}`,
+      title: 'Parallel Recon',
+      phases: [
+        { id: 'scout', title: 'SCOUT', members: [{ id: 'm1', label: 'ui-explorer' }, { id: 'm2', label: 'core-explorer' }, { id: 'm3', label: 'tool-explorer' }] },
+        { id: 'analyze', title: 'ANALYZE', members: [{ id: 'm4', label: 'synthesizer' }, { id: 'm5', label: 'risk-auditor' }] },
+        { id: 'report', title: 'REPORT', members: [{ id: 'm6', label: 'scribe' }] },
+      ],
+    };
+    emit({ type: 'workflow.start', workflow: wf });
+    for (const phase of wf.phases) {
+      emit({ type: 'workflow.update', id: wf.id, phaseId: phase.id, status: 'running' });
+      await Promise.all(
+        phase.members.map(async (m, i) => {
+          await sleep(120 * i + rand(0, 200), signal);
+          emit({ type: 'workflow.update', id: wf.id, phaseId: phase.id, memberId: m.id, status: 'running' });
+          // members report progress like subagents doing tool calls; risk-auditor is the slow one
+          const slow = m.id === 'm5';
+          const dur = slow ? rand(4800, 6200) : rand(1300, 3200);
+          const notes = (en ? MEMBER_NOTES_EN : MEMBER_NOTES)[m.label] || ['working…'];
+          const start = Date.now();
+          let tokens = 0;
+          let k = 0;
+          for (;;) {
+            const left = dur - (Date.now() - start);
+            if (left <= 0) break;
+            await sleep(Math.min(left, slow ? rand(1700, 2600) : rand(450, 1000)), signal);
+            tokens += Math.round(rand(150, 700));
+            if (Date.now() - start < dur) emit({ type: 'workflow.update', id: wf.id, phaseId: phase.id, memberId: m.id, status: 'running', note: notes[k++ % notes.length], tokens });
+          }
+          emit({ type: 'workflow.update', id: wf.id, phaseId: phase.id, memberId: m.id, status: 'done', tokens: tokens + Math.round(rand(200, 900)) });
+        }),
+      );
+      emit({ type: 'workflow.update', id: wf.id, phaseId: phase.id, status: 'done' });
+    }
+    emit({ type: 'workflow.end', id: wf.id, status: 'done' });
+    resultTokens += 900;
+    emit({ type: 'tool.result', id: 't3', ok: true, summary: '6/6 members done', output: 'scout: 3 reports\nanalyze: 2 reports\nreport: summary.md' });
+  }
+
+  // a slow LEGENDARY tool so the cast phase (active-reload timing, overchannel) gets screen time
+  const testsRan = await gatedTool(
+    't6',
+    'run_command',
+    { command: 'npm test' },
+    4200,
+    { summary: 'exit 0', output: '> crunch-code@0.1.0 test\n✓ composer combo math (12)\n✓ economy level curve (8)\n✓ arena raid honesty (14)\n✓ sse parser (8)\n42 passed in 4.1s\n[exit 0]' },
+    { target: 'npm test', preview: '$ npm test\n(cwd: mock workspace - nothing really runs)', risk: 'medium' },
+  );
+  await tool('t4', 'grep', { pattern: 'TODO|FIXME', path: '.' }, 760, {
+    summary: '3 hits · 41 files',
+    output: 'server/agent.js:88: // TODO approval flow\nweb/js/arena.js:12: // TODO boss fight for compaction\nREADME.md:40: TODO: sound packs',
+  });
+  if (Math.random() < 0.35) {
+    await tool('t5', 'read_file', { path: 'secrets/.env' }, 380, { ok: false, summary: 'path escapes workspace', output: 'error: path escapes workspace' });
+  }
+  const edited = await gatedTool(
+    't7',
+    'edit_file',
+    { path: 'server/agent.js', old_string: '// TODO approval flow', new_string: '// approvals: see server/approvals.js' },
+    500,
+    { summary: '+1 -1 lines', output: 'edited server/agent.js: -1 +1 lines' },
+    { target: 'server/agent.js', preview: '- // TODO approval flow\n+ // approvals: see server/approvals.js', risk: 'low' },
+  );
+  emit({ type: 'step.end', step: 2 });
+
+  // ── step 3: answer ───────────────────────────────────────────────────
+  emit({ type: 'step.start', step: 3 });
+  await prefill(3);
+  await stream('thinking.delta', L('\n材料は揃った。要点を3つに絞って、次の一手が分かる形で返す。', '\nI have what I need. Cut it to 3 points and make the next step clear.'), 120);
+  emit({ type: 'thinking.end' });
+  const answerJa = [
+    `## 「${topic || '…'}」への回答（モック）`,
+    '',
+    'これは **モックエージェント** の応答です。OPTIONS → MODELS で API キーを入れて、入力欄の下の 🤖 で持ち替えると実モデルになります。',
+    '',
+    '- **偵察**: `list_dir` と `read_file` で構成を把握',
+    wantsWorkflow ? '- **レイド**: 3フェーズ / 6メンバーのワークフローで並列調査' : '- **検索**: `grep` で関連箇所を特定',
+    testsRan ? '- **テスト**: `npm test` を承認付きで実行 → 42 passed' : '- **テスト**: `npm test` は拒否されたので実行していません',
+    edited ? '- **修正**: `server/agent.js` の TODO を承認付きで書き換え（モックなので実ファイルは変更していません）' : '- **修正**: 編集は拒否されたので行っていません',
+    ...(fileNames.length ? [`- **添付**: ${fileNames.map((n) => `\`${n}\``).join('、')} を読みました（${att.attach} tok 相当）`] : []),
+    ...(imageNames.length ? [`- **画像**: ${imageNames.join('、')} を受け取りました`] : []),
+    '',
+    '### 改善ポイント',
+    '',
+    '1. **承認フローがない** — 書き込み系ツールを入れる前に、ボス戦風の承認UIを用意したい',
+    '2. **コンパクション未対応** — 長い会話でコンテキストが溢れる。圧縮した分をXPに変換する演出案あり',
+    '3. **サウンドの個人差** — 打鍵音のパック（リニア／タクタイル／クリッキー）を選べるようにする',
+    '',
+    'どれも演出とセットで設計すると、待ち時間がそのまま楽しみに変わります。',
+    '',
+    '```js',
+    "// 例: コンボ倍率の計算",
+    'const gain = combo * mult;',
+    'mult += combo * rate; // 次の行はこの倍率で加算',
+    '```',
+    '',
+    'ターンをクリアしました。おつかれさま！',
+  ].join('\n');
+  const answerEn = [
+    `## Answer to "${topic || '…'}" (mock)`,
+    '',
+    'This is the **mock agent**. To use a real model, add an API key in OPTIONS → MODELS and pick the model with 🤖 under the input.',
+    '',
+    '- **Scout**: read the layout with `list_dir` and `read_file`',
+    wantsWorkflow ? '- **Raid**: searched in parallel with a 3-phase, 6-member workflow' : '- **Search**: found the related code with `grep`',
+    testsRan ? '- **Tests**: ran `npm test` after approval → 42 passed' : '- **Tests**: `npm test` was denied, so it did not run',
+    edited ? '- **Fix**: rewrote the TODO in `server/agent.js` after approval (mock: no real file changed)' : '- **Fix**: the edit was denied, so nothing changed',
+    ...(fileNames.length ? [`- **Attachments**: read ${fileNames.map((n) => `\`${n}\``).join(', ')} (about ${att.attach} tok)`] : []),
+    ...(imageNames.length ? [`- **Images**: received ${imageNames.join(', ')}`] : []),
+    '',
+    '### What to improve',
+    '',
+    '1. **No approval flow** — add a boss-fight style approval screen before the write tools',
+    '2. **No compaction** — long chats overflow the context. Idea: turn the compressed part into XP',
+    '3. **Typing sound taste differs** — let people pick a switch pack (linear / tactile / clicky)',
+    '',
+    'Designing each one together with its effect turns waiting time into fun.',
+    '',
+    '```js',
+    '// example: combo multiplier',
+    'const gain = combo * mult;',
+    'mult += combo * rate; // the next line adds at this multiplier',
+    '```',
+    '',
+    'Turn cleared. Nice work!',
+  ].join('\n');
+  const answer = en ? answerEn : answerJa;
+  await stream('text.delta', answer, 85);
+  emit({
+    type: 'usage',
+    prompt: SYSTEM + TOOLS + history + ctxTok + promptTok + resultTokens,
+    completion: estimateTokens(thinkingAll + textAll),
+    cacheHit: SYSTEM + TOOLS + history,
+  });
+  emit({ type: 'step.end', step: 3 });
+  emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+}

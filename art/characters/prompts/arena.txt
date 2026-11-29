@@ -1,0 +1,22 @@
+A pixel-art sprite sheet of {{NAME}} for a 2D game: one animation, {{FRAMES}} frames.
+
+Layout: one landscape image with a 3:2 aspect ratio, split evenly into a grid of 3 columns and 2 rows of equal square cells. Do not draw lines or borders between the cells. Frames are read left to right, then top to bottom. Leave unused cells completely empty (transparent).
+
+Each cell is one animation frame of a small chibi game sprite: about 80 x 80 art pixels per cell. The character is about 2.5 heads tall and about 64 art pixels tall, centered in its cell, with the feet on the same ground line a little above the bottom of the cell. The character has the same size and the same position in every frame; only the pose changes.
+Direction: like the hero of a side-scrolling action game, the character is turned toward the RIGHT edge of the image in a three-quarter side view. The face and body point to the right; the character does not look at the viewer (except where the animation says so).
+
+Match the attached reference images exactly: same hair, eyes, skin, outfit, colors and accessories. Key features: {{LOOK}}
+Personality: {{PERSONALITY}}
+Extra notes: {{NOTES}}
+
+Details that must match the reference images exactly. This is a checklist: every item is checked on the finished image. At this small size a detail may be simplified, but never changed (keep its colours and its count when it is visible at all).
+{{DETAILS}}
+
+Animation: {{ANIMATION}}
+
+Pixel art rules:
+- Real pixel art on a grid: every art pixel is a crisp square block of the same size. No anti-aliasing, no blur, no soft gradients, no glow, no noise.
+- At most 24 colors in total, the same palette in every frame.
+- A 1-pixel dark outline around the character (very dark navy, never pure black).
+- Strong lightness contrast between hair, skin and clothes, so the character still reads when turned black and white.
+- Background: completely transparent (real alpha) in every cell. Do not draw any background colour, gradient, vignette, glow, halo, aura, light panel or shadow behind or around the character; the pixels between the character and the cell edges stay fully transparent. No floor, no scenery, no text, no grid lines, no frame numbers.

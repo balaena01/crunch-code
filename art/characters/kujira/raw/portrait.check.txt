@@ -1,0 +1,15 @@
+Saved [art/characters/kujira/raw/portrait.png](/C:/Users/Kujira/adhd_herness/art/characters/kujira/raw/portrait.png) — 1254 × 1254 px. 3 generations; selected #3.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. OK
+7. OK
+8. OK
+9. OK
+
+Items 3–6 and 9 are outside the crop.
+
+Remaining issues: exceeds 32 colors, has partially transparent edge pixels, imperfect cell alignment, and changes beyond the eyelids in the blink frame.

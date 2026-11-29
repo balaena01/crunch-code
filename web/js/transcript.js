@@ -1,0 +1,544 @@
+import { toVar } from './theme.js';
+import { rarityOf, argsLabel, fmt } from './theme.js';
+import { t } from './i18n.js';
+import { typeInfo, typeLabel, authOf } from './orch.js';
+import { RANK_COLORS } from './radar.js';
+import { ic } from './icons.js';
+import { imagesInArgs, imagesInMarkdown, addThumbs } from './media.js';
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+// "C:\a\proj\AGENTS.md" → "proj"
+const folderOf = (p) => String(p || '').split(/[\\/]/).slice(-2, -1)[0] || '';
+const inline = (s) =>
+  esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\s*\)/g, (_, alt, src) => `<span class="md-imgref">${ic('image')}${alt || src.split(/[\\/]/).pop()}</span>`)
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
+
+// Small, safe Markdown subset: fences, headings, lists, paragraphs, inline code/bold/italic.
+export function renderMarkdown(src) {
+  const out = [];
+  let para = [];
+  let list = null;
+  let code = null;
+  const flushPara = () => {
+    if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`);
+    para = [];
+  };
+  const flushList = () => {
+    if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`);
+    list = null;
+  };
+  for (const line of src.split('\n')) {
+    if (code) {
+      if (/^```/.test(line)) {
+        out.push(`<pre data-lang="${esc(code.lang)}"><code>${esc(code.lines.join('\n'))}</code></pre>`);
+        code = null;
+      } else code.lines.push(line);
+      continue;
+    }
+    const fence = line.match(/^```(\w*)/);
+    if (fence) {
+      flushPara();
+      flushList();
+      code = { lang: fence[1] || '', lines: [] };
+      continue;
+    }
+    const h = line.match(/^(#{1,4})\s+(.*)/);
+    if (h) {
+      flushPara();
+      flushList();
+      out.push(`<h${h[1].length + 2}>${inline(h[2])}</h${h[1].length + 2}>`);
+      continue;
+    }
+    const li = line.match(/^\s*(?:([-*])|(\d+)\.)\s+(.*)/);
+    if (li) {
+      flushPara();
+      const tag = li[1] ? 'ul' : 'ol';
+      if (!list || list.tag !== tag) {
+        flushList();
+        list = { tag, items: [] };
+      }
+      list.items.push(li[3]);
+      continue;
+    }
+    if (!line.trim()) {
+      flushPara();
+      flushList();
+      continue;
+    }
+    flushList();
+    para.push(line);
+  }
+  flushPara();
+  flushList();
+  if (code) out.push(`<pre data-lang="${esc(code.lang)}" class="open"><code>${esc(code.lines.join('\n'))}</code></pre>`);
+  return out.join('');
+}
+
+// "🔨 t2 · Sonnet" on approvals a worker asked for (orchestrator mode)
+function workerTag(div, worker) {
+  if (!worker || !worker.label) return;
+  const w = document.createElement('span');
+  w.className = 'appr-worker';
+  w.textContent = worker.label;
+  div.insertBefore(w, div.firstChild);
+}
+
+export class Transcript {
+  constructor(el) {
+    this.el = el;
+    this.sid = null; // the session shown here: pictures in the log are fetched from its folders
+    this.quiet = false; // true while old turns are drawn: their pictures don't call for attention
+  }
+
+  clear() {
+    this.el.innerHTML = '';
+  }
+
+  get pinned() {
+    return this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 80;
+  }
+
+  scroll(force) {
+    if (force || this.pinned) this.el.scrollTop = this.el.scrollHeight;
+  }
+
+  addSystem(html) {
+    const div = document.createElement('div');
+    div.className = 'msg sys';
+    div.innerHTML = html;
+    this.el.appendChild(div);
+    this.scroll(true);
+    return div;
+  }
+
+  addUser(text, info, attachments = []) {
+    const div = document.createElement('div');
+    div.className = 'msg user';
+    div.innerHTML = `
+      <div class="msg-head"><span class="who">YOU</span>
+        <span class="score">+${fmt(info.power)} ◆ · x${info.mult.toFixed(2)} · ${info.lines} lines</span></div>
+      <div class="msg-body"></div>`;
+    div.querySelector('.msg-body').textContent = text;
+    if (attachments.length) {
+      const row = document.createElement('div');
+      row.className = 'msg-attach';
+      for (const a of attachments) {
+        if (a.kind === 'image' && a.dataUrl) {
+          const img = document.createElement('img');
+          img.src = a.dataUrl;
+          img.alt = a.name;
+          img.title = `${a.name} · ${a.w}×${a.h}`;
+          row.appendChild(img);
+        } else {
+          const f = document.createElement('span');
+          f.className = 'file';
+          f.textContent = a.kind === 'image' ? `🖼 ${a.name}` : `📄 ${a.name}${a.lines ? ` · ${a.lines} lines` : ''}`;
+          row.appendChild(f);
+        }
+      }
+      div.appendChild(row);
+    }
+    this.el.appendChild(div);
+    this.scroll(true);
+  }
+
+  startAssistant(model) {
+    const view = new AssistantView(this, model);
+    this.el.appendChild(view.root);
+    this.scroll(true);
+    return view;
+  }
+}
+
+class AssistantView {
+  constructor(tr, model) {
+    this.tr = tr;
+    this.root = document.createElement('div');
+    this.root.className = 'msg ai live';
+    this.root.innerHTML = `<div class="msg-head"><span class="who">AGENT</span><span class="model">${esc(model || '')}</span></div><div class="blocks"></div><div class="msg-foot"></div>`;
+    this.blocks = this.root.querySelector('.blocks');
+    this.foot = this.root.querySelector('.msg-foot');
+    this.last = null;
+    this.tools = new Map();
+    this.wfs = new Map();
+    this.pending = false;
+    this.pics = new Set(); // pictures already shown in this reply
+    this.dids = {}; // orchestrator: taskId → { did, attempt } (makes workflow members clickable)
+  }
+
+  push(el, kind) {
+    this.blocks.appendChild(el);
+    this.last = { el, kind };
+    this.tr.scroll();
+  }
+
+  thinking(text) {
+    if (!this.last || this.last.kind !== 'think') {
+      const d = document.createElement('details');
+      d.className = 'think';
+      d.open = true;
+      d.innerHTML = '<summary><span class="think-dot"></span>THINKING <span class="n">0</span></summary><div class="think-body"></div>';
+      d.tokens = 0;
+      this.push(d, 'think');
+    }
+    const d = this.last.el;
+    d.querySelector('.think-body').textContent += text;
+    d.tokens += text.length;
+    d.querySelector('.n').textContent = `${fmt(d.tokens)} chars`;
+    this.tr.scroll();
+  }
+
+  thinkingEnd() {
+    this.blocks.querySelectorAll('details.think:not(.done)').forEach((d) => {
+      d.open = false;
+      d.classList.add('done');
+    });
+    if (this.last && this.last.kind === 'think') this.last = { el: this.last.el, kind: 'think-done' };
+  }
+
+  text(text) {
+    if (!this.last || this.last.kind !== 'text') {
+      const div = document.createElement('div');
+      div.className = 'md';
+      div.src = '';
+      this.push(div, 'text');
+    }
+    const el = this.last.el;
+    el.src += text;
+    if (!this.pending) {
+      this.pending = true;
+      requestAnimationFrame(() => {
+        this.pending = false;
+        this.blocks.querySelectorAll('.md').forEach((m) => {
+          if (m.rendered !== m.src.length) {
+            m.innerHTML = renderMarkdown(m.src);
+            m.rendered = m.src.length;
+            const pics = imagesInMarkdown(m.src);
+            if (pics.length) addThumbs(m, this.tr.sid, pics, { seen: this.pics, announce: !this.tr.quiet });
+          }
+        });
+        this.tr.scroll();
+      });
+    }
+  }
+
+  tool(ev) {
+    const r = rarityOf(ev.name);
+    const d = document.createElement('details');
+    d.className = 'tool casting';
+    d.style.setProperty('--rar', toVar(r.color));
+    d.innerHTML = `<summary><span class="ico">${r.icon}</span><span class="tname">${esc(ev.name)}</span><span class="targ">${esc(argsLabel(ev.args))}</span><span class="tstat"><i class="spin"></i></span></summary><pre class="tout"></pre>`;
+    d.args = ev.args;
+    this.tools.set(ev.id, d);
+    this.push(d, 'tool');
+  }
+
+  toolResult(ev) {
+    const d = this.tools.get(ev.id);
+    if (!d) return;
+    d.classList.remove('casting');
+    d.classList.add(ev.ok ? 'ok' : 'fail');
+    d.querySelector('.tstat').textContent = `${ev.ok ? '✓' : '✗'} ${ev.summary || ''}`;
+    d.querySelector('.tout').textContent = ev.output || '';
+    // an image file this tool wrote, read or generated: shown under the card (re-fetched, it may be new)
+    const pics = [...(ev.ok ? imagesInArgs(d.args) : []), ...(Array.isArray(ev.images) ? ev.images : [])];
+    if (pics.length) addThumbs(d, this.tr.sid, pics, { bust: true, seen: this.pics, announce: !this.tr.quiet });
+    this.tr.scroll();
+  }
+
+  workflow(wf) {
+    const card = document.createElement('div');
+    card.className = 'wf';
+    card.dataset.run = wf.id || '';
+    card.innerHTML = `<div class="wf-head">⚑ ${esc(wf.title || 'Workflow')}</div><div class="wf-phases">${(wf.phases || [])
+      .map(
+        (p) => `<div class="wf-phase" data-p="${esc(p.id)}"><div class="wf-pt">${esc(p.title)}</div>${(p.members || [])
+          .map((m) => `<div class="wf-m" data-m="${esc(m.id)}"><i></i><span class="ml">${esc(m.label)}</span><span class="mn"></span></div>`)
+          .join('')}</div>`,
+      )
+      .join('<span class="wf-arrow">›</span>')}</div>`;
+    this.wfs.set(wf.id, card);
+    this.push(card, 'wf');
+    for (const [taskId, d] of Object.entries(this.dids)) this.linkMember(card, taskId, d);
+  }
+
+  // orchestrator: a task got a worker (dispatch) → its member row opens the worker log
+  orchTask(ev) {
+    if (!ev.dispatchId) return;
+    this.dids[ev.taskId] = { did: ev.dispatchId, attempt: ev.attempt || 1 };
+    for (const card of this.wfs.values()) this.linkMember(card, ev.taskId, this.dids[ev.taskId]);
+  }
+
+  linkMember(card, taskId, d) {
+    const m = [...card.querySelectorAll('.wf-m')].find((x) => x.dataset.m === taskId);
+    if (!m) return;
+    m.dataset.did = d.did;
+    m.dataset.attempt = String(d.attempt || 1);
+    m.classList.add('link');
+    m.tabIndex = 0;
+    m.setAttribute('role', 'button');
+    m.title = t('party.wl.openTitle');
+  }
+
+  workflowUpdate(ev) {
+    const card = this.wfs.get(ev.id);
+    if (!card) return;
+    const ph = [...card.querySelectorAll('.wf-phase')].find((p) => p.dataset.p === ev.phaseId);
+    if (!ph) return;
+    if (!ev.memberId) {
+      ph.dataset.s = ev.status;
+      return;
+    }
+    const m = [...ph.querySelectorAll('.wf-m')].find((x) => x.dataset.m === ev.memberId);
+    if (!m) return;
+    m.dataset.s = ev.status;
+    if (ev.note) m.querySelector('.mn').textContent = ev.note;
+    if (ev.status === 'done') m.querySelector('.mn').textContent = ev.tokens ? `${fmt(ev.tokens)} tok` : '';
+  }
+
+  workflowEnd(ev) {
+    const card = this.wfs.get(ev.id);
+    if (card) card.dataset.s = ev.status || 'done';
+  }
+
+  approval(ev, bossName) {
+    const div = document.createElement('div');
+    div.className = 'appr pending';
+    div.innerHTML = `<b>☠ ${esc(bossName)}</b><code>${esc(ev.tool)}</code><span class="appr-target"></span><span class="appr-state">${t('tr.appr.wait')}</span>`;
+    div.querySelector('.appr-target').textContent = ev.target || '';
+    workerTag(div, ev.worker);
+    this.approvals = this.approvals || new Map();
+    this.approvals.set(ev.id, div);
+    this.push(div, 'appr');
+  }
+
+  // decided by the permission mode or "always": one line, no waiting
+  approvalAuto(ev, bossName) {
+    const div = document.createElement('div');
+    const deny = ev.decision === 'deny';
+    div.className = `appr auto ${deny ? 'deny' : 'allow'}`;
+    div.innerHTML = `<b></b><code></code><span class="appr-target"></span><span class="appr-state"></span>`;
+    div.querySelector('b').textContent = `${deny ? '↯' : '⚡'} ${bossName}`;
+    div.querySelector('code').textContent = ev.tool;
+    div.querySelector('.appr-target').textContent = ev.target || '';
+    // say WHY it was decided: the session mode, "always", a read-only task, or the planner/reviewer role
+    const why = ev.reason === 'task:read' ? 'tr.appr.autoDodgeTask' : ev.reason === 'role:read' ? 'tr.appr.autoDodgeRole' : deny ? 'tr.appr.autoDodge' : ev.reason === 'always' ? 'tr.appr.autoTrusted' : 'tr.appr.autoParry';
+    div.querySelector('.appr-state').textContent = t(why);
+    workerTag(div, ev.worker);
+    this.push(div, 'appr');
+  }
+
+  // ── orchestrator (RAID) ──
+  // a compact line: ⚔ RAID started / 🔮 plan ready
+  raidLine(icon, text, cls = '') {
+    const div = document.createElement('div');
+    div.className = `raid-line ${cls}`;
+    div.innerHTML = '<i></i><span></span>';
+    div.querySelector('i').textContent = icon;
+    div.querySelector('span').textContent = text;
+    this.push(div, 'raid');
+    return div;
+  }
+
+  orchStart(run = {}) {
+    const a = authOf(run.authority || 2);
+    const iso = run.isolation === 'serial' ? `🐢 ${t('party.info.serial')}` : `🌿 ${t('party.info.worktree')}`;
+    const div = this.raidLine('⚔', `RAID · ${a.roman} ${a.name} · ${iso}${run.dirty ? ` · ${t('party.tr.dirty', { n: Array.isArray(run.dirty) ? run.dirty.length : run.dirty })}` : ''}`, 'start');
+    div.style.setProperty('--a', toVar(a.color));
+    if (run.isolationReason) div.title = run.isolationReason;
+  }
+
+  orchPlan(ev) {
+    const n = (ev.tasks || []).length;
+    const div = this.raidLine('🔮', `${t('party.tr.plan', { n })}${ev.summary ? ` — ${ev.summary}` : ''}`, 'plan');
+    div.title = (ev.tasks || []).map((x) => `${typeInfo(x.type).icon} ${x.id} ${x.title || ''}`).join('\n');
+  }
+
+  // the party gate: a button that brings PARTY SELECT back if you closed it
+  partyGate(gate = {}) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'party-gate';
+    b.dataset.act = 'party';
+    b.dataset.gate = gate.gateId || '';
+    const n = (gate.tasks || []).length;
+    b.innerHTML = '<i>⚑</i><b>PARTY SELECT</b><span></span><em></em>';
+    b.querySelector('span').textContent = n ? t('party.tr.gate', { n }) : t('party.tr.gate3');
+    b.querySelector('em').textContent = t('party.tr.gateOpen');
+    this.gates = this.gates || new Map();
+    this.gates.set(gate.gateId, b);
+    this.push(b, 'gate');
+  }
+
+  partyGateDone(ev) {
+    const b = this.gates && this.gates.get(ev.gateId);
+    if (!b) return;
+    b.disabled = true;
+    b.classList.add(`done-${ev.action}`);
+    b.querySelector('em').textContent = { start: t('party.tr.gateStart'), cancel: t('party.tr.gateCancel'), replan: t('party.tr.gateReplan') }[ev.action] || ev.action;
+  }
+
+  // orch.end: who did what, the merge, kept branches and hero stat changes
+  raidReport(ev) {
+    const s = ev.summary || {};
+    const status = ev.status || 'completed';
+    const div = document.createElement('div');
+    div.className = `raid-report st-${status}`;
+    const head = document.createElement('div');
+    head.className = 'rr-head';
+    head.innerHTML = '<b>★ RAID REPORT</b><span class="rr-status"></span><span class="rr-tok"></span>';
+    head.querySelector('.rr-status').textContent = { done: 'RAID CLEAR', completed: 'RAID CLEAR', partial: 'PARTIAL CLEAR', failed: 'RAID FAILED', cancelled: 'CANCELLED', aborted: 'STOPPED', interrupted: 'INTERRUPTED' }[status] || String(status).toUpperCase();
+    const tasks = s.tasks || [];
+    const good = (x) => (x.verdict && x.verdict.success != null ? x.verdict.success : x.status === 'completed');
+    const ok = tasks.filter(good).length;
+    head.querySelector('.rr-tok').textContent = `✓${ok} ✗${tasks.length - ok}${ev.tokens ? ` · ${fmt(ev.tokens.in || 0)} in · ${fmt(ev.tokens.out || 0)} out` : ''}`;
+    div.appendChild(head);
+    const list = document.createElement('div');
+    list.className = 'rr-tasks';
+    for (const x of tasks) {
+      const v = x.verdict || {};
+      const tp = typeInfo(x.type);
+      const row = document.createElement('div');
+      row.className = `rr-task ${good(x) ? 'ok' : 'bad'}`;
+      row.style.setProperty('--tc', toVar(tp.color));
+      row.innerHTML = '<i class="rr-mark"></i><span class="rr-ico"></span><code class="rr-id"></code><span class="rr-title"></span><span class="rr-model"></span><span class="rr-score"><i></i><b></b></span>';
+      row.querySelector('.rr-mark').textContent = good(x) ? '✓' : x.status === 'cancelled' ? '■' : x.status === 'blocked' ? '⛓' : '✗';
+      row.querySelector('.rr-ico').textContent = tp.icon;
+      row.querySelector('.rr-ico').title = typeLabel(tp);
+      row.querySelector('.rr-id').textContent = x.id;
+      row.querySelector('.rr-title').textContent = x.title || typeLabel(tp);
+      row.querySelector('.rr-model').textContent = x.modelLabel || x.modelRef || '';
+      const score = v.score != null ? Math.round(v.score * 100) : null;
+      row.querySelector('.rr-score i').style.width = `${score != null ? score : 0}%`;
+      row.querySelector('.rr-score b').textContent = score != null ? String(score) : '—';
+      row.querySelector('.rr-score').title = t('party.rr.score');
+      list.appendChild(row);
+      if (!good(x) && v.reason) {
+        const why = document.createElement('div');
+        why.className = 'rr-reason';
+        why.textContent = v.reason;
+        list.appendChild(why);
+      }
+    }
+    div.appendChild(list);
+    const m = s.merge || {};
+    if (m.status) {
+      const mg = document.createElement('div');
+      mg.className = `rr-merge m-${m.status}`;
+      const commit = m.commit ? String(m.commit).slice(0, 7) : '';
+      mg.innerHTML = '<b></b><span></span>';
+      mg.querySelector('b').textContent = { merged: `⛙ MERGED${commit ? ` · ${commit}` : ''}`, conflict: '⚠ CONFLICT', denied: '↯ MERGE DENIED', 'blocked-dirty': '⚠ MERGE BLOCKED', failed: '✗ MERGE FAILED', none: '· NO MERGE', pending: '⛙ …' }[m.status] || `⛙ ${m.status}`;
+      const left = (m.conflicts || []).map((c) => `${c.taskId}${c.files && c.files.length ? ` (${c.files.slice(0, 3).join(', ')})` : ''}`).join(' · ');
+      const key = `party.rr.merge.${m.status}`;
+      const sub = t(key, { tasks: left || '—' });
+      mg.querySelector('span').textContent = sub === key ? '' : sub;
+      div.appendChild(mg);
+    }
+    if ((s.branchesKept || []).length) {
+      const k = document.createElement('div');
+      k.className = 'rr-kept';
+      k.innerHTML = '<b></b>';
+      k.querySelector('b').textContent = `🌿 ${t('party.rr.kept')}`;
+      for (const br of s.branchesKept) {
+        const c = document.createElement('code');
+        c.textContent = br;
+        k.appendChild(c);
+      }
+      div.appendChild(k);
+    }
+    const deltas = s.statsDelta || [];
+    if (deltas.length) {
+      const box = document.createElement('div');
+      box.className = 'rr-stats';
+      const h = document.createElement('div');
+      h.className = 'rr-sh';
+      h.textContent = t('party.rr.stats');
+      box.appendChild(h);
+      const ORDER = { '?': 0, D: 1, C: 2, B: 3, A: 4, S: 5 };
+      for (const d of deltas) {
+        const b = (d.before && d.before.rank) || '?';
+        const a = (d.after && d.after.rank) || '?';
+        const dir = ORDER[a] > ORDER[b] ? 'up' : ORDER[a] < ORDER[b] ? 'down' : 'same';
+        const tp = typeInfo(d.type);
+        const row = document.createElement('div');
+        row.className = `rr-stat ${dir}${b === '?' && a !== '?' ? ' new' : ''}`;
+        row.innerHTML = '<span class="rr-who"></span><b class="rk b4"></b><i>→</i><b class="rk af"></b><em></em>';
+        row.querySelector('.rr-who').textContent = `${tp.icon} ${d.label || d.modelRef}`;
+        row.querySelector('.rr-who').title = `${typeLabel(tp)} · ${d.before ? d.before.n : 0} → ${d.after ? d.after.n : 0}`;
+        const rb = row.querySelector('.b4');
+        rb.textContent = b;
+        rb.style.setProperty('--rk', toVar(RANK_COLORS[b] || RANK_COLORS['?']));
+        const ra = row.querySelector('.af');
+        ra.textContent = a;
+        ra.style.setProperty('--rk', toVar(RANK_COLORS[a] || RANK_COLORS['?']));
+        row.querySelector('em').textContent = dir === 'up' ? (b === '?' ? 'NEW!' : 'RANK UP!') : dir === 'down' ? '↓' : '·';
+        box.appendChild(row);
+      }
+      div.appendChild(box);
+    }
+    this.push(div, 'report');
+    return div;
+  }
+
+  approvalDone(id, decision) {
+    const div = this.approvals && this.approvals.get(id);
+    if (!div) return;
+    div.className = `appr ${decision}`;
+    div.querySelector('.appr-state').textContent = { allow: t('tr.appr.allow'), always: t('tr.appr.always'), deny: t('tr.appr.deny') }[decision] || decision;
+    this.tr.scroll();
+  }
+
+  notice(message) {
+    const div = document.createElement('div');
+    div.className = 'notice';
+    div.textContent = `⚠ ${message}`;
+    this.push(div, 'notice');
+  }
+
+  // what the harness slipped in before the prompt: AGENTS.md files and/or the date + branch.
+  // Click → GRIMOIRE (the full text the model reads).
+  context(ev) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ctx-line';
+    const ins = ev.instructions;
+    const parts = [];
+    if (ins) {
+      const used = (ins.files || []).filter((f) => !f.omitted);
+      const cut = (ins.files || []).some((f) => f.truncated || f.omitted);
+      if (ins.status === 'cleared') parts.push(`<b>${t('tr.ctx.cleared')}</b>`);
+      else {
+        const names = used.map((f) => `<span class="ctx-file ${f.scope}">${esc(f.name)}<small>${f.scope === 'global' ? t('tr.ctx.global') : esc(folderOf(f.path))}</small></span>`).join('');
+        parts.push(`<b>${ins.status === 'updated' ? t('tr.ctx.updated') : t('tr.ctx.equipped')}</b> ×${used.length} ${names}${cut ? ` <em>${t('tr.ctx.cut')}</em>` : ''}`);
+      }
+      b.classList.add(ins.status);
+    }
+    if (ev.runtime) parts.push(`<span class="ctx-env">📅 ${esc(ev.runtime.date)}${ev.runtime.branch ? ` · ⎇ ${esc(ev.runtime.branch)}` : ''}</span>`);
+    b.innerHTML = `${parts.join('')}<i>GRIMOIRE ▸</i>`;
+    b.title = t('tr.ctx.title');
+    b.addEventListener('click', () => this.tr.onContext && this.tr.onContext());
+    this.push(b, 'ctx');
+  }
+
+  error(message) {
+    const div = document.createElement('div');
+    div.className = 'err';
+    div.textContent = `✗ ${message}`;
+    this.push(div, 'err');
+  }
+
+  finish(stats) {
+    this.thinkingEnd();
+    this.root.classList.remove('live');
+    const bits = [`${stats.time.toFixed(1)}s`];
+    if (stats.ttft != null) bits.push(`TTFT ${stats.ttft.toFixed(2)}s`);
+    bits.push(`in ${fmt(stats.tokIn)}`, `out ${fmt(stats.tokOut)}`);
+    if (stats.cacheRate != null) bits.push(`cache ${Math.round(stats.cacheRate * 100)}%`);
+    if (stats.tools) bits.push(`${stats.tools} tools`);
+    this.foot.innerHTML = `${bits.map(esc).join(' · ')} <b class="rank r-${esc(stats.rank)}">${esc(stats.rank)}</b>${stats.dopa > 0 ? ` <span class="gain">+${fmt(stats.dopa)} ◆</span>` : ''}`;
+    this.tr.scroll();
+  }
+}

@@ -1,0 +1,13 @@
+Saved [art/characters/kujira/raw/cutin-win-v3.png](/C:/Users/Kujira/adhd_herness/art/characters/kujira/raw/cutin-win-v3.png)  
+1254 × 1254 PNG · 3 generations · selected generation 2.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. OK
+7. OK
+8. OK
+
+Socks are outside the crop. Background has real alpha transparency. Remaining pixel-art issues: over 32 colours, uneven pixel grid, and edge artifacts.

@@ -1,0 +1,13 @@
+Saved: [art/characters/kujira/raw/cutin-go-v2.png](/C:/Users/Kujira/adhd_herness/art/characters/kujira/raw/cutin-go-v2.png)  
+Size: 1254 × 1254 pixels. Generations: 3.
+
+Remaining defects: inconsistent pixel grid, more than 32 colors, and translucent edge speckles. Socks are outside the crop.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. OK
+7. OK
+8. OK

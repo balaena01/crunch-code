@@ -1,0 +1,21 @@
+{
+  "name": "crunch-code",
+  "version": "0.1.0",
+  "description": "Crunch Code — a game-feel coding agent harness (code · combo · crunch)",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=16.17"
+  },
+  "scripts": {
+    "start": "node server/index.js --open",
+    "tailnet": "node scripts/tailnet.mjs",
+    "serve": "node server/index.js",
+    "check": "node scripts/check.js",
+    "test": "node scripts/check.js && node scripts/i18n-check.js && node scripts/simulate.js && node scripts/server-test.js",
+    "sim": "node scripts/simulate.js --verbose",
+    "record": "node scripts/server-test.js --record",
+    "i18n": "node scripts/i18n-check.js"
+  }
+}

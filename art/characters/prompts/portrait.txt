@@ -1,0 +1,20 @@
+Pixel art face portraits of {{NAME}}, for a small status icon that shows the character's mood at a glance.
+
+Match the attached reference images exactly: same face, hair, eyes, skin, outfit, colors and accessories. Key features: {{LOOK}}
+Personality: {{PERSONALITY}}
+Extra notes: {{NOTES}}
+
+Details that must match the reference images exactly. This is a checklist: every item that is visible is checked on the finished image. At this small size a detail may be simplified, but never changed (keep its colours, its count and its direction).
+{{DETAILS}}
+
+Layout: one square image split evenly into a grid of 3 columns and 3 rows of equal square cells (9 cells). Do not draw lines or borders between the cells. Cells are read left to right, then top to bottom.
+Every cell shows the same close-up: the head and the top of the scarf, facing the viewer (a slight three-quarter turn is fine), the head large in the cell. The head has exactly the same size and the same position in every cell; only the expression changes, so the faces can be swapped without the head jumping.
+Expressions, one per cell, in this order:
+{{FACES}}
+
+Pixel art rules:
+- Clean, readable pixel art: about 48 x 48 art pixels per cell. Every art pixel is a crisp square block of the same size on one grid. No anti-aliasing, no blur, no soft gradients.
+- Limited palette: at most 32 colors in total, the same palette in every cell, with clear light and shadow steps.
+- A 1-pixel dark outline (very dark navy, never pure black).
+- Strong lightness contrast between hair, skin and clothes, so the faces still read when turned black and white. The eyes carry the mood: make them read clearly at this small size.
+- Background: completely transparent (real alpha) in every cell. Do not draw any background colour, gradient, vignette, glow, halo or light panel; the pixels around the head stay fully transparent. No text.

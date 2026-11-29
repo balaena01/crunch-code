@@ -1,0 +1,416 @@
+// Orchestrator settings on disk (GUILD editors), all under DATA_DIR/orchestrator:
+//   config.json     authority, parallelism, limits, merge behaviour
+//   profiles.json   worker profiles + the default worker
+//   policy.json     how a model is picked per task type, and the bench (never picked by itself)
+//   catalog.json    custom task types
+//   state.json      small runtime memory (round-robin pointers)
+//   workflows/*.json  declarative workflows (global, editable)
+// Project workflows (<repo>/.crunch-code/workflows/*.json, or the old .adhd-herness/workflows/) are read-only and listed with a
+// "project:" id prefix. Every PUT validates the whole value and throws keyed errors (server/i18n.js).
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { DATA_DIR, gitRoot } from '../settings.js';
+import { keyed } from '../i18n.js';
+import { catalogList, cleanCustomTypes, typeDef } from './catalog.js';
+
+export const ORCH_DIR = path.join(DATA_DIR, 'orchestrator');
+const WF_DIR = path.join(ORCH_DIR, 'workflows');
+const file = (name) => path.join(ORCH_DIR, name);
+
+export const PROFILE_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+export const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const KEY_ID = /^[a-z0-9][a-z0-9_-]{0,15}$/;
+const PERMISSIONS = ['inherit', 'read', 'ask', 'edit'];
+const STRATEGIES = ['best', 'fixed', 'round-robin'];
+
+export function readJson(p, fallback) {
+  try {
+    const v = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return v == null ? fallback : v;
+  } catch {
+    return fallback;
+  }
+}
+
+// write to a temp file and rename, so a crash never leaves half a file
+export function writeJson(p, value) {
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const tmp = `${p}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2));
+    fs.renameSync(tmp, p);
+  } catch {
+    fs.writeFileSync(p, JSON.stringify(value, null, 2));
+  }
+}
+
+// ── defaults ────────────────────────────────────────────────────────────
+export const DEFAULT_CONFIG = {
+  v: 1,
+  authority: 2,
+  maxParallel: 3,
+  maxTasks: 6,
+  maxAttempts: 2,
+  providerLimits: { 'claude-code': 2, codex: 2, grok: 2, gemini: 2, mock: 6, '*': 3 },
+  taskTimeoutMs: null,
+  plannerProfile: null,
+  reviewerProfile: null,
+  resolveConflicts: true,
+  keepBranches: 'failed',
+  formationAnimation: true,
+  linkIgnoredDirs: [],
+  workerCommitHooks: false,
+};
+
+export const DEFAULT_PROFILE = { id: 'default', name: 'Default worker', icon: '🗡', modelRef: null, effort: null, permission: 'inherit', rolePrompt: '', goodAt: [], maxSteps: null, timeoutMs: null, tools: true };
+const DEFAULT_PROFILES = { defaultWorker: 'default', profiles: [DEFAULT_PROFILE] };
+const DEFAULT_POLICY = { v: 1, pool: 'all-ready', explore: 0.25, maxExplorePerRun: 1, exploreWrites: true, bench: [], rules: { '*': { strategy: 'best' } } };
+// a bench entry: one model ("provider/id") or a whole provider ("provider/*")
+export const BENCH_REF = /^[a-z0-9][a-z0-9-]{0,31}\/(\*|[^\s*]{1,200})$/;
+export const BENCH_MAX = 100;
+
+// shipped once, so the WORKFLOWS tab and the party screen have something to start from
+export const SEED_WORKFLOWS = [
+  {
+    v: 1,
+    id: 'feature-basic',
+    title: 'Research → build → verify',
+    description: 'Map the code, build the change, then test and review it.',
+    phases: [
+      { id: 'scout', title: 'SCOUT', tasks: [{ key: 'r', type: 'research', spec: 'Map the code that matters for: {{objective}}' }] },
+      { id: 'build', title: 'BUILD', tasks: [{ key: 'i', type: 'implement', spec: null }] },
+      { id: 'verify', title: 'VERIFY', tasks: [{ key: 't', type: 'test', spec: null }, { key: 'v', type: 'review', dependsOn: ['i', 't'], spec: null }] },
+    ],
+  },
+];
+
+// ── small validators ────────────────────────────────────────────────────
+const int = (v, min, max, field) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) throw keyed('err.orch.range', { field, min, max });
+  return n;
+};
+const bool = (v, field) => {
+  if (typeof v !== 'boolean') throw keyed('err.orch.field', { field });
+  return v;
+};
+const oneOf = (v, list, field) => {
+  if (!list.includes(v)) throw keyed('err.orch.field', { field });
+  return v;
+};
+const text = (v, max) => String(v == null ? '' : v).slice(0, max);
+const nullableInt = (v, min, max, field) => (v == null || v === '' ? null : int(v, min, max, field));
+
+export class OrchStore {
+  // resolveModel(ref) → the settings model or null (profiles may only name known models)
+  constructor({ resolveModel } = {}) {
+    this.resolveModel = resolveModel || (() => null);
+  }
+
+  // ── config ──────────────────────────────────────────────────────────
+  get config() {
+    const saved = readJson(file('config.json'), {});
+    return { ...DEFAULT_CONFIG, ...(saved && typeof saved === 'object' ? saved : {}), providerLimits: { ...DEFAULT_CONFIG.providerLimits, ...((saved && saved.providerLimits) || {}) } };
+  }
+
+  // a partial update is merged into the current config, then the whole thing is checked
+  setConfig(body = {}) {
+    if (!body || typeof body !== 'object') throw keyed('err.orch.field', { field: 'config' });
+    const cur = this.config;
+    const next = { ...cur, ...body, v: 1 };
+    const profiles = this.profiles.profiles.map((p) => p.id);
+    const out = {
+      v: 1,
+      authority: int(next.authority, 1, 3, 'authority'),
+      maxParallel: int(next.maxParallel, 1, 8, 'maxParallel'),
+      maxTasks: int(next.maxTasks, 1, 12, 'maxTasks'),
+      maxAttempts: int(next.maxAttempts, 1, 3, 'maxAttempts'),
+      providerLimits: this.cleanLimits(body.providerLimits !== undefined ? body.providerLimits : cur.providerLimits),
+      taskTimeoutMs: nullableInt(next.taskTimeoutMs, 1000, 24 * 3600 * 1000, 'taskTimeoutMs'),
+      plannerProfile: this.profileRef(next.plannerProfile, profiles, 'plannerProfile'),
+      reviewerProfile: this.profileRef(next.reviewerProfile, profiles, 'reviewerProfile'),
+      resolveConflicts: bool(next.resolveConflicts, 'resolveConflicts'),
+      keepBranches: oneOf(next.keepBranches, ['none', 'failed', 'all'], 'keepBranches'),
+      formationAnimation: bool(next.formationAnimation, 'formationAnimation'),
+      linkIgnoredDirs: this.cleanDirNames(next.linkIgnoredDirs),
+      workerCommitHooks: bool(next.workerCommitHooks, 'workerCommitHooks'),
+    };
+    writeJson(file('config.json'), out);
+    return out;
+  }
+
+  cleanLimits(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw keyed('err.orch.field', { field: 'providerLimits' });
+    const out = {};
+    for (const [k, n] of Object.entries(v)) {
+      if (!/^(\*|[a-z0-9][a-z0-9-]{0,31})$/.test(k)) throw keyed('err.orch.field', { field: `providerLimits.${k}` });
+      out[k] = int(n, 1, 8, `providerLimits.${k}`);
+    }
+    if (!out['*']) out['*'] = 3;
+    return out;
+  }
+
+  profileRef(v, ids, field) {
+    if (v == null || v === '') return null;
+    if (!ids.includes(v)) throw keyed('err.orch.profileUnknown', { id: String(v), field });
+    return v;
+  }
+
+  // folder names only: they are linked from the repository into each worktree
+  cleanDirNames(v) {
+    if (v == null) return [];
+    if (!Array.isArray(v) || v.length > 8) throw keyed('err.orch.field', { field: 'linkIgnoredDirs' });
+    return v.map((n) => {
+      const s = String(n || '').trim();
+      if (!s || /[\\/:*?"<>|]/.test(s) || s === '.' || s === '..' || s === '.git') throw keyed('err.orch.field', { field: 'linkIgnoredDirs' });
+      return s;
+    });
+  }
+
+  // ── custom task types ───────────────────────────────────────────────
+  get customTypes() {
+    const v = readJson(file('catalog.json'), {});
+    return Array.isArray(v.custom) ? v.custom : [];
+  }
+
+  get catalog() {
+    return catalogList(this.customTypes);
+  }
+
+  typeDef(id) {
+    return typeDef(id, this.customTypes);
+  }
+
+  setCustomTypes(list) {
+    const custom = cleanCustomTypes(list, keyed);
+    writeJson(file('catalog.json'), { v: 1, custom });
+    return custom;
+  }
+
+  // ── profiles ────────────────────────────────────────────────────────
+  get profiles() {
+    const v = readJson(file('profiles.json'), null);
+    if (!v || !Array.isArray(v.profiles) || !v.profiles.length) return JSON.parse(JSON.stringify(DEFAULT_PROFILES));
+    const profiles = v.profiles.map((p) => ({ ...DEFAULT_PROFILE, ...p }));
+    const defaultWorker = profiles.some((p) => p.id === v.defaultWorker) ? v.defaultWorker : profiles[0].id;
+    return { defaultWorker, profiles };
+  }
+
+  profile(id) {
+    return this.profiles.profiles.find((p) => p.id === id) || null;
+  }
+
+  setProfiles(body = {}) {
+    const list = body.profiles;
+    if (!Array.isArray(list) || !list.length || list.length > 24) throw keyed('err.orch.profilesList');
+    const types = new Set(this.catalog.map((t) => t.id));
+    const seen = new Set();
+    const profiles = list.map((p) => {
+      const id = String((p && p.id) || '');
+      if (!PROFILE_ID.test(id)) throw keyed('err.orch.profileId', { id });
+      if (seen.has(id)) throw keyed('err.orch.profileDup', { id });
+      seen.add(id);
+      const name = text(p.name, 40).trim();
+      if (!name) throw keyed('err.orch.profileName', { id });
+      let modelRef = p.modelRef == null || p.modelRef === '' ? null : String(p.modelRef);
+      if (modelRef && !this.resolveModel(modelRef)) throw keyed('err.modelUnknown', { ref: modelRef });
+      const model = modelRef ? this.resolveModel(modelRef) : null;
+      const effort = p.effort == null || p.effort === '' ? null : String(p.effort).slice(0, 16);
+      return {
+        id,
+        name,
+        icon: Array.from(String(p.icon || '🗡').trim()).slice(0, 4).join('') || '🗡',
+        modelRef,
+        effort: model && model.efforts && !model.efforts.includes(effort) ? null : effort,
+        permission: oneOf(p.permission == null ? 'inherit' : p.permission, PERMISSIONS, 'permission'),
+        rolePrompt: text(p.rolePrompt, 4000),
+        goodAt: (Array.isArray(p.goodAt) ? p.goodAt : []).filter((t) => types.has(t)).slice(0, 12),
+        maxSteps: nullableInt(p.maxSteps, 1, 50, 'maxSteps'),
+        timeoutMs: nullableInt(p.timeoutMs, 1000, 24 * 3600 * 1000, 'timeoutMs'),
+        tools: p.tools !== false,
+      };
+    });
+    const defaultWorker = body.defaultWorker == null ? profiles[0].id : String(body.defaultWorker);
+    if (!seen.has(defaultWorker)) throw keyed('err.orch.defaultWorker');
+    const out = { defaultWorker, profiles };
+    writeJson(file('profiles.json'), out);
+    return out;
+  }
+
+  // ── policy ──────────────────────────────────────────────────────────
+  get policy() {
+    const v = readJson(file('policy.json'), null);
+    if (!v || typeof v !== 'object') return JSON.parse(JSON.stringify(DEFAULT_POLICY));
+    const bench = Array.isArray(v.bench) ? v.bench.filter((x) => typeof x === 'string' && BENCH_REF.test(x)) : [];
+    return { ...DEFAULT_POLICY, ...v, bench, rules: { '*': { strategy: 'best' }, ...(v.rules || {}) } };
+  }
+
+  // the models the policy never picks by itself; unknown models are kept (a harness may come back)
+  cleanBench(v) {
+    if (v == null) return [];
+    if (!Array.isArray(v)) throw keyed('err.orch.field', { field: 'bench' });
+    const out = [];
+    for (const x of v) {
+      const ref = typeof x === 'string' ? x.trim() : '';
+      if (!BENCH_REF.test(ref)) throw keyed('err.orch.bench', { ref: typeof x === 'string' ? x : JSON.stringify(x) });
+      if (!out.includes(ref)) out.push(ref);
+    }
+    if (out.length > BENCH_MAX) throw keyed('err.orch.benchMany', { max: BENCH_MAX });
+    return out;
+  }
+
+  setPolicy(body = {}) {
+    if (!body || typeof body !== 'object') throw keyed('err.orch.field', { field: 'policy' });
+    const cur = this.policy;
+    const next = { ...cur, ...body };
+    const explore = Number(next.explore);
+    if (!(explore >= 0 && explore <= 1)) throw keyed('err.orch.range', { field: 'explore', min: 0, max: 1 });
+    const types = new Set(this.catalog.map((t) => t.id));
+    const rulesIn = next.rules && typeof next.rules === 'object' && !Array.isArray(next.rules) ? next.rules : {};
+    const rules = {};
+    for (const [type, r] of Object.entries(rulesIn)) {
+      if (type !== '*' && !types.has(type)) throw keyed('err.orch.typeUnknown', { type });
+      if (!r || typeof r !== 'object') throw keyed('err.orch.field', { field: `rules.${type}` });
+      const prefer = Array.isArray(r.prefer) ? r.prefer.map(String) : [];
+      if (prefer.length > 12 || prefer.some((id) => !PROFILE_ID.test(id))) throw keyed('err.orch.field', { field: `rules.${type}.prefer` });
+      rules[type] = { prefer: [...new Set(prefer)], strategy: oneOf(r.strategy || 'best', STRATEGIES, `rules.${type}.strategy`), allowOthers: r.allowOthers !== false };
+    }
+    if (!rules['*']) rules['*'] = { prefer: [], strategy: 'best', allowOthers: true };
+    const out = {
+      v: 1,
+      pool: oneOf(next.pool, ['all-ready', 'profiles'], 'pool'),
+      explore: Math.round(explore * 100) / 100,
+      maxExplorePerRun: int(next.maxExplorePerRun, 0, 6, 'maxExplorePerRun'),
+      exploreWrites: bool(next.exploreWrites, 'exploreWrites'),
+      bench: this.cleanBench(next.bench),
+      rules,
+    };
+    writeJson(file('policy.json'), out);
+    return out;
+  }
+
+  // ── state (round-robin pointers) ────────────────────────────────────
+  get state() {
+    const v = readJson(file('state.json'), {});
+    return { rr: {}, ...(v && typeof v === 'object' ? v : {}) };
+  }
+
+  bumpRoundRobin(type) {
+    const st = this.state;
+    st.rr = st.rr || {};
+    st.rr[type] = (Number(st.rr[type]) || 0) + 1;
+    writeJson(file('state.json'), st);
+    return st.rr[type] - 1;
+  }
+
+  // ── workflows ───────────────────────────────────────────────────────
+  seedWorkflows() {
+    if (fs.existsSync(WF_DIR)) return;
+    for (const wf of SEED_WORKFLOWS) writeJson(path.join(WF_DIR, `${wf.id}.json`), wf);
+  }
+
+  // global (editable) + project (read-only) workflows for a workspace
+  workflows(workspace) {
+    this.seedWorkflows();
+    const out = [];
+    for (const f of safeList(WF_DIR)) {
+      const wf = readJson(path.join(WF_DIR, f), null);
+      if (!wf) continue;
+      try {
+        out.push({ ...this.cleanWorkflow(wf, wf.id || f.replace(/\.json$/, '')), source: 'global', readOnly: false });
+      } catch {
+        /* a hand-edited file that no longer validates is skipped */
+      }
+    }
+    if (workspace) {
+      const root = gitRoot(workspace) || workspace;
+      const seen = new Set();
+      // the new folder first; a file with the same name in the old folder is skipped
+      const files = ['.crunch-code', '.adhd-herness'].flatMap((d) => safeList(path.join(root, d, 'workflows')).map((f) => path.join(root, d, 'workflows', f)));
+      for (const file of files) {
+        const wf = readJson(file, null);
+        const id = path.basename(file).replace(/\.json$/, '').toLowerCase();
+        if (!wf || !WORKFLOW_ID.test(id) || seen.has(id)) continue;
+        seen.add(id);
+        try {
+          out.push({ ...this.cleanWorkflow(wf, id), id: `project:${id}`, source: 'project', readOnly: true });
+        } catch {
+          /* skipped */
+        }
+      }
+    }
+    return out;
+  }
+
+  workflow(id, workspace) {
+    if (!id) return null;
+    return this.workflows(workspace).find((w) => w.id === id) || null;
+  }
+
+  setWorkflow(id, body) {
+    if (String(id).startsWith('project:')) throw keyed('err.orch.workflowReadOnly');
+    if (!WORKFLOW_ID.test(id)) throw keyed('err.orch.workflowId', { id });
+    const wf = this.cleanWorkflow(body, id);
+    this.seedWorkflows();
+    writeJson(path.join(WF_DIR, `${id}.json`), wf);
+    return { ...wf, source: 'global', readOnly: false };
+  }
+
+  removeWorkflow(id) {
+    if (String(id).startsWith('project:')) throw keyed('err.orch.workflowReadOnly');
+    if (!WORKFLOW_ID.test(id)) throw keyed('err.orch.workflowId', { id });
+    this.seedWorkflows();
+    const p = path.join(WF_DIR, `${id}.json`);
+    if (!fs.existsSync(p)) return false;
+    fs.rmSync(p, { force: true });
+    return true;
+  }
+
+  // phases → tasks; keys are unique; dependsOn names keys of earlier tasks
+  cleanWorkflow(wf, id) {
+    if (!wf || typeof wf !== 'object') throw keyed('err.orch.workflowBad', { reason: 'not an object' });
+    const title = text(wf.title, 60).trim() || id;
+    const phasesIn = wf.phases;
+    if (!Array.isArray(phasesIn) || !phasesIn.length || phasesIn.length > 8) throw keyed('err.orch.workflowBad', { reason: 'phases: 1–8' });
+    const types = new Map(this.catalog.map((t) => [t.id, t]));
+    const keys = new Set();
+    let total = 0;
+    const phases = phasesIn.map((ph, i) => {
+      if (!ph || typeof ph !== 'object') throw keyed('err.orch.workflowBad', { reason: `phase ${i + 1}` });
+      const tasksIn = ph.tasks;
+      if (!Array.isArray(tasksIn) || !tasksIn.length || tasksIn.length > 8) throw keyed('err.orch.workflowBad', { reason: `phase ${i + 1}: tasks 1–8` });
+      const tasks = tasksIn.map((t, j) => {
+        const where = `phase ${i + 1} task ${j + 1}`;
+        if (!t || typeof t !== 'object') throw keyed('err.orch.workflowBad', { reason: where });
+        const key = String(t.key || `k${i + 1}${j + 1}`);
+        if (!KEY_ID.test(key) || keys.has(key)) throw keyed('err.orch.workflowBad', { reason: `${where}: key "${key}"` });
+        if (!types.has(t.type)) throw keyed('err.orch.typeUnknown', { type: String(t.type) });
+        const count = t.count == null ? 1 : int(t.count, 1, 4, `${where}.count`);
+        const dependsOn = t.dependsOn == null ? null : (Array.isArray(t.dependsOn) ? t.dependsOn : []).map(String);
+        // dependencies name keys defined earlier (this phase or before), so there are no cycles
+        if (dependsOn && dependsOn.some((k) => !keys.has(k))) throw keyed('err.orch.workflowBad', { reason: `${where}: dependsOn` });
+        const profile = t.profile == null || t.profile === '' ? null : String(t.profile);
+        if (profile && !PROFILE_ID.test(profile)) throw keyed('err.orch.workflowBad', { reason: `${where}: profile` });
+        total += count;
+        keys.add(key);
+        const out = { key, type: t.type, count, spec: t.spec == null || t.spec === '' ? null : text(t.spec, 4000) };
+        if (t.title) out.title = text(t.title, 80);
+        if (profile) out.profile = profile;
+        if (dependsOn) out.dependsOn = dependsOn;
+        return out;
+      });
+      return { id: KEY_ID.test(String(ph.id || '')) ? String(ph.id) : `p${i + 1}`, title: text(ph.title, 24).trim() || `PHASE ${i + 1}`, tasks };
+    });
+    if (total > 12) throw keyed('err.orch.workflowBad', { reason: 'at most 12 tasks' });
+    return { v: 1, id, title, description: text(wf.description, 300), phases };
+  }
+}
+
+function safeList(dir) {
+  try {
+    return fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+  } catch {
+    return [];
+  }
+}

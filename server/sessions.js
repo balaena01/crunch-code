@@ -1,0 +1,848 @@
+// Sessions, herdr-style: every session owns its conversation and runs its turns on the server,
+// so several agents can work in parallel while you hop between tabs. The browser watches one
+// session's live stream at a time, plus a global feed with the state of every session.
+//
+// States (derived, never stored):
+//   working  a turn is running
+//   blocked  a turn is waiting for your approval            (strongest signal)
+//   done     a turn finished while you weren't looking       (cleared when you view it)
+//   error    a turn failed while you weren't looking         (cleared when you view it)
+//   idle     ready, and you've seen the latest result
+//
+// Persistence: one JSON file per session. If the server stops mid-turn, the session comes back
+// with the partial transcript and an "interrupted" error, but the turn itself is not resumed.
+//
+// Context (dsh-style): AGENTS.md instructions and the date / git branch are appended to the
+// history as <system-reminder> user messages right before a prompt, only when they changed.
+//
+// Orchestrator mode (PARTY / RAID): with s.orch.enabled a prompt becomes a RAID, still one turn
+// (server/orchestrator). Its party gate (PARTY SELECT) is a pending state like an approval: the
+// session shows as blocked until the browser answers POST /orch/party.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { estimateTokens } from './tokens.js';
+import { requestApproval, approvalState, revokeAlways, forgetScope, applyMode, PERMISSION_MODES } from './approvals.js';
+import { gitBranch } from './settings.js';
+import { contextUpdate, inspect, replyRules } from './prompt.js';
+import { msg } from './i18n.js';
+import { resolveReplyLang } from './languages.js';
+
+// key + vars (server/i18n.js) let the response be written in the requester's language
+export class HttpError extends Error {
+  constructor(status, message, key = null, vars = null) {
+    super(message);
+    this.status = status;
+    this.key = key;
+    this.vars = vars;
+  }
+}
+export const httpError = (status, key, vars = {}) => new HttpError(status, msg('ja', key, vars), key, vars);
+
+const short = (s, n) => {
+  const a = Array.from(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
+  return a.length > n ? `${a.slice(0, n - 1).join('')}…` : a.join('');
+};
+const fmtK = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n)));
+const argLabel = (args) => {
+  if (!args || typeof args !== 'object') return '';
+  const v = args.path ?? args.command ?? args.pattern ?? args.title ?? Object.values(args).find((x) => typeof x === 'string');
+  return v == null ? '' : short(v, 40);
+};
+
+// ── what is this session about? ──────────────────────────────────────────
+const SIGILS = [
+  [/バグ|不具合|bug|fix|修正|直し|直して|エラー|error|crash|落ちる|動かない/i, '🐛'],
+  [/テスト|test|spec|検証/i, '🧪'],
+  [/リファクタ|refactor|整理|clean|片付/i, '🧹'],
+  [/レビュー|review|チェック/i, '👁'],
+  [/調べ|調査|research|investigat|探して|読んで|構成|把握/i, '🔍'],
+  [/ui|デザイン|design|css|画面|見た目|style|演出|レイアウト/i, '🎨'],
+  [/音|sound|audio|bgm|se\b/i, '🎵'],
+  [/性能|perf|高速|速く|optimi|重い/i, '⚡'],
+  [/deploy|デプロイ|リリース|release|\bci\b|build|ビルド/i, '🚀'],
+  [/ドキュメント|docs?\b|readme|説明|文章|翻訳/i, '📜'],
+  [/実装|作って|作る|追加|add|implement|feature|機能/i, '🔨'],
+  [/設定|config|setting|環境/i, '⚙'],
+];
+const FALLBACK_SIGILS = ['🗡', '🛡', '🔮', '🧭', '🪄', '🏹', '💎', '🗝'];
+
+export function pickSigil(text, seq = 0) {
+  for (const [re, s] of SIGILS) if (re.test(text)) return s;
+  return FALLBACK_SIGILS[seq % FALLBACK_SIGILS.length];
+}
+
+export function autoTitle(text, fileNames = []) {
+  const line = String(text || '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .find(Boolean);
+  let t = (line || '')
+    .replace(/^(すみません|お願い(します)?|ちょっと|あの|えっと|では|じゃあ)[、,\s]*/u, '')
+    .replace(/[。．.！!？?]+$/u, '');
+  if (!t && fileNames.length) t = `📎 ${fileNames[0]}`;
+  return short(t || 'NEW SESSION', 26);
+}
+
+function headline(answer) {
+  const line = String(answer || '')
+    .split(/\r?\n/)
+    .map((s) => s.replace(/^[#>*\-\s\d.]+/, '').replace(/[`*_]/g, '').trim())
+    .find((s) => s.length > 1);
+  return short(line, 70);
+}
+
+// merge consecutive deltas so stored transcripts stay small
+function compact(events) {
+  const out = [];
+  for (const ev of events) {
+    const last = out[out.length - 1];
+    const delta = ev.type === 'thinking.delta' || ev.type === 'text.delta';
+    if (delta && last && last.type === ev.type) last.text += ev.text;
+    else out.push(delta ? { ...ev } : ev);
+  }
+  return out;
+}
+
+function sanitizeDisplay(d = {}) {
+  const info = d.info || {};
+  return {
+    text: String(d.text || '').slice(0, 20000),
+    info: { power: Number(info.power) || 0, mult: Number(info.mult) || 1, lines: Number(info.lines) || 0 },
+    attachments: (Array.isArray(d.attachments) ? d.attachments : []).slice(0, 8).map((a) => ({
+      kind: a.kind === 'image' ? 'image' : 'file',
+      name: short(a.name, 120),
+      lines: Number(a.lines) || 0,
+      w: Number(a.w) || 0,
+      h: Number(a.h) || 0,
+      thumb: typeof a.thumb === 'string' && a.thumb.startsWith('data:image/') && a.thumb.length < 80000 ? a.thumb : '',
+    })),
+  };
+}
+
+export function sseHead(res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
+}
+export function writeSSE(res, ev) {
+  if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+}
+function keepAlive(res) {
+  const hb = setInterval(() => {
+    if (!res.writableEnded && !res.destroyed) res.write(': hb\n\n');
+  }, 15000);
+  res.on('close', () => clearInterval(hb));
+}
+
+const ORCH_OFF = { enabled: false, authority: null, workflowId: null };
+const orchOf = (s) => ({ ...ORCH_OFF, ...(s.orch && typeof s.orch === 'object' ? s.orch : {}) });
+
+// {enabled?, authority?, workflowId?} → a clean orch setting, or a 400
+function cleanOrch(cur, body) {
+  if (!body || typeof body !== 'object') throw httpError(400, 'err.orch.field', { field: 'orch' });
+  const out = { ...cur };
+  if (body.enabled !== undefined) out.enabled = !!body.enabled;
+  if (body.authority !== undefined) {
+    if (body.authority !== null && ![1, 2, 3].includes(body.authority)) throw httpError(400, 'err.orch.authority');
+    out.authority = body.authority;
+  }
+  if (body.workflowId !== undefined) {
+    if (body.workflowId !== null && !/^(project:)?[a-z0-9][a-z0-9-]{0,39}$/.test(String(body.workflowId))) throw httpError(400, 'err.orch.workflowId', { id: String(body.workflowId) });
+    out.workflowId = body.workflowId;
+  }
+  return out;
+}
+
+const dirOk = (d) => {
+  try {
+    return !!d && fs.statSync(d).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+export class SessionStore {
+  // runner({ messages, emit, signal, approve, workspace, model, effort }) runs one turn
+  // settings: the model registry + registered workspaces (server/settings.js)
+  constructor({ dir, runner, settings }) {
+    this.dir = dir;
+    this.runner = runner;
+    this.settings = settings;
+    this.notify = null; // (kind, session, extra): a phone notification (server/push.js), set by index.js
+    this.sessions = new Map();
+    this.runs = new Map();
+    this.subs = new Set();
+    this.timers = new Map();
+    this.seq = 0;
+    fs.mkdirSync(dir, { recursive: true });
+    this.load();
+  }
+
+  load() {
+    for (const f of fs.readdirSync(this.dir)) {
+      if (!f.endsWith('.json')) continue;
+      try {
+        const s = JSON.parse(fs.readFileSync(path.join(this.dir, f), 'utf8'));
+        if (!s || !s.id || !Array.isArray(s.messages) || !Array.isArray(s.turns)) continue;
+        if (s.running) {
+          // the server stopped mid-turn: the transcript comes back, the turn doesn't
+          if (s.partial) s.turns.push({ ...s.partial, endedAt: s.updatedAt, outcome: 'interrupted', stats: s.partial.stats || null });
+          while (s.messages.length && s.messages[s.messages.length - 1].role === 'user') s.messages.pop(); // the prompt + its reminders
+          s.unseen = true;
+          s.lastOutcome = 'error';
+          s.lastSummary = '✗ interrupted';
+          s.summaryKey = 'interrupted'; // the browser shows it in its language
+        }
+        s.running = null;
+        s.partial = null;
+        if (!s.modelRef) s.modelRef = this.settings.defaultModel; // sessions from before models were per session
+        // summaries saved in Japanese before the UI had two languages
+        if (!s.summaryKey && s.lastSummary === '■ 中断しました') s.summaryKey = 'aborted';
+        if (!s.summaryKey && /^✗ 中断: サーバー/.test(s.lastSummary || '')) s.summaryKey = 'interrupted';
+        s.wsOk = dirOk(s.workspace);
+        if (s.wsOk) s.branch = gitBranch(s.workspace);
+        this.sessions.set(s.id, s);
+        this.seq = Math.max(this.seq, s.seq || 0);
+      } catch (err) {
+        console.warn(`  ! skipped unreadable session file ${f}: ${err.message}`);
+      }
+    }
+  }
+
+  get(id) {
+    const s = this.sessions.get(id);
+    if (!s) throw new HttpError(404, 'no such session');
+    return s;
+  }
+
+  meta(s) {
+    const run = this.runs.get(s.id);
+    // an open party gate is the strongest "needs you": it comes before any approval
+    const gate = run && run.gate ? run.gate.public : null;
+    const gatePending = gate ? { id: gate.gateId, kind: 'party', tool: 'party', target: `${(gate.tasks || []).length} slots`, risk: 'low' } : null;
+    const pending = gatePending || (run && run.pending.size ? [...run.pending.values()][0] : null);
+    const state = run ? (pending ? 'blocked' : 'working') : s.unseen ? (s.lastOutcome === 'error' ? 'error' : 'done') : 'idle';
+    const last = s.turns[s.turns.length - 1];
+    const model = this.settings.resolve(s.modelRef);
+    return {
+      id: s.id,
+      workspace: s.workspace || null,
+      folder: s.workspace ? path.basename(s.workspace) || s.workspace : '?',
+      branch: s.branch || '',
+      wsMissing: !s.wsOk,
+      modelRef: s.modelRef,
+      modelLabel: model ? model.label : `${s.modelRef || '?'} ✗`,
+      modelReady: !!(model && model.ready),
+      modelHarness: model && model.provider === 'harness' ? model.providerLabel : null,
+      modelVision: !!(model && model.vision),
+      efforts: model ? model.efforts : null,
+      effort: s.effort || null,
+      permission: PERMISSION_MODES.includes(s.permission) ? s.permission : 'ask',
+      seq: s.seq,
+      title: s.title,
+      titleSource: s.titleSource,
+      sigil: s.sigil,
+      hue: s.hue,
+      preview: s.preview || '',
+      createdAt: s.createdAt,
+      updatedAt: s.updatedAt,
+      archived: !!s.archived,
+      state,
+      unseen: !!s.unseen,
+      turns: s.turns.length,
+      activity: run ? run.activity : s.lastSummary || '',
+      summaryKey: run ? null : s.summaryKey || null,
+      phase: run ? run.phase : null,
+      pending,
+      pendingCount: run ? run.pending.size + (gate ? 1 : 0) : 0,
+      startedAt: run ? run.startedAt : null,
+      lastTurn: last ? { id: last.id, outcome: last.outcome, stats: last.stats || null, endedAt: last.endedAt } : null,
+      always: approvalState(s.id).always,
+      orch: orchOf(s),
+      runKind: run ? run.kind || 'turn' : null,
+      kind: s.kind || 'chat',
+      character: s.character || null,
+    };
+  }
+
+  list() {
+    return [...this.sessions.values()].map((s) => this.meta(s)).sort((a, b) => a.seq - b.seq);
+  }
+
+  detail(id) {
+    const s = this.get(id);
+    const run = this.runs.get(id);
+    return { session: this.meta(s), turns: s.turns, run: run ? { turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, effort: run.effort, kind: run.kind || 'turn' } : null };
+  }
+
+  // what the model reads in this session (GRIMOIRE): system prompt, tools, AGENTS.md, environment
+  context(id, { uiLang = 'ja' } = {}) {
+    const s = this.get(id);
+    if (!dirOk(s.workspace)) throw httpError(409, 'err.workFolderNotFound', { path: s.workspace });
+    const replyLang = resolveReplyLang(this.settings.replyLang, uiLang);
+    const base = inspect({ workspace: s.workspace, messages: s.messages, replyLang, permission: s.permission || 'ask' });
+    const model = this.settings.resolve(s.modelRef);
+    if (!model || model.provider !== 'harness') return base;
+    const appended = replyRules(replyLang).join('\n');
+    return { ...base, harness: { id: model.harness, label: model.providerLabel, session: (s.harnessSessions || {})[model.harness] || null }, system: { text: appended, tokens: estimateTokens(appended) } };
+  }
+
+  // workspace / model default to the last ones used (dsh: picking a model makes it the default)
+  // a character session (GUILD → CHARACTERS): its turns are studio actions (server/characters/studio.js)
+  createCharacterSession({ characterId, dir, title }) {
+    const s = this.create({ title, workspace: dir, register: false });
+    s.kind = 'character';
+    s.character = characterId;
+    s.sigil = '🎨';
+    s.permission = 'ask';
+    this.save(s, true);
+    this.broadcast(s);
+    return s;
+  }
+
+  create({ title, workspace, modelRef, effort, permission, orch, register = true } = {}) {
+    const orchSet = orch ? cleanOrch(ORCH_OFF, orch) : { ...ORCH_OFF };
+    const ws = workspace ? (register ? this.settings.addWorkspace(workspace, { last: true }) : workspace) : this.settings.lastWorkspace;
+    if (!dirOk(ws)) throw httpError(400, 'err.folderNotFound', { path: ws });
+    const picked = modelRef && this.settings.resolve(modelRef) ? modelRef : null;
+    if (picked) this.settings.setDefaultModel(picked, effort);
+    if (PERMISSION_MODES.includes(permission)) this.settings.setDefaultPermission(permission); // FULL is not remembered
+    const ref = picked || this.settings.defaultModel;
+    this.seq++;
+    const now = Date.now();
+    const s = {
+      v: 1,
+      id: crypto.randomBytes(6).toString('hex'),
+      seq: this.seq,
+      title: title ? short(title, 40) : 'NEW SESSION',
+      titleSource: title ? 'user' : 'auto',
+      sigil: FALLBACK_SIGILS[this.seq % FALLBACK_SIGILS.length],
+      // golden-angle hues: neighbouring tabs never share a colour
+      hue: Math.round((300 + this.seq * 137.508) % 360),
+      preview: '',
+      workspace: ws,
+      wsOk: true,
+      branch: gitBranch(ws),
+      modelRef: ref,
+      effort: effort || (ref === this.settings.defaultModel ? this.settings.defaultEffort : null),
+      permission: PERMISSION_MODES.includes(permission) ? permission : this.settings.defaultPermission,
+      orch: orchSet,
+      createdAt: now,
+      updatedAt: now,
+      archived: false,
+      unseen: false,
+      lastOutcome: null,
+      lastSummary: '',
+      messages: [],
+      turns: [],
+      running: null,
+      partial: null,
+    };
+    this.sessions.set(s.id, s);
+    this.save(s, true);
+    this.broadcast(s);
+    return s;
+  }
+
+  patch(id, body = {}) {
+    const s = this.get(id);
+    if (typeof body.title === 'string') {
+      const t = short(body.title, 40);
+      if (t) {
+        s.title = t;
+        s.titleSource = 'user';
+      }
+    }
+    if (typeof body.sigil === 'string' && body.sigil.trim()) s.sigil = Array.from(body.sigil.trim()).slice(0, 2).join('');
+    if (typeof body.archived === 'boolean') {
+      if (body.archived && this.runs.has(id)) throw httpError(409, 'err.archiveRunning');
+      s.archived = body.archived;
+    }
+    if (body.seen === true) s.unseen = false;
+    if (typeof body.modelRef === 'string') {
+      const m = this.settings.resolve(body.modelRef);
+      if (!m) throw httpError(400, 'err.modelUnknown', { ref: body.modelRef });
+      s.modelRef = body.modelRef;
+      s.effort = m.efforts && m.efforts.includes(body.effort) ? body.effort : null;
+      this.settings.setDefaultModel(s.modelRef, s.effort);
+    } else if (body.effort !== undefined) {
+      const m = this.settings.resolve(s.modelRef);
+      s.effort = m && m.efforts && m.efforts.includes(body.effort) ? body.effort : null;
+      this.settings.setDefaultModel(s.modelRef, s.effort);
+    }
+    if (typeof body.workspace === 'string') {
+      // a session's folder is fixed once it has worked there; it can be set while empty or re-pointed if the folder vanished
+      if (this.runs.has(id)) throw httpError(409, 'err.folderWhileRunning');
+      if (s.turns.length && s.wsOk) throw httpError(409, 'err.folderFixed');
+      let ws;
+      try {
+        ws = this.settings.addWorkspace(body.workspace, { last: true });
+      } catch (err) {
+        throw new HttpError(400, err.message, err.key, err.vars);
+      }
+      s.workspace = ws;
+      s.wsOk = true;
+      s.branch = gitBranch(ws);
+    }
+    if (body.turnStats && typeof body.turnStats === 'object') {
+      const t = s.turns.find((x) => x.id === body.turnStats.turnId);
+      if (t) t.clientStats = { rank: short(body.turnStats.rank, 2), dopa: Number(body.turnStats.dopa) || 0, ttft: Number(body.turnStats.ttft) || null };
+    }
+    if (typeof body.revokeAlways === 'string') revokeAlways(id, body.revokeAlways);
+    if (body.orch !== undefined) s.orch = cleanOrch(orchOf(s), body.orch);
+    if (typeof body.permission === 'string') {
+      if (!PERMISSION_MODES.includes(body.permission)) throw httpError(400, 'err.permission');
+      s.permission = body.permission;
+      this.settings.setDefaultPermission(body.permission); // FULL is not remembered
+      applyMode(id, body.permission); // a waiting boss that the new mode decides is answered now
+    }
+    this.save(s);
+    this.broadcast(s);
+    return this.meta(s);
+  }
+
+  remove(id) {
+    const s = this.get(id);
+    if (this.runs.has(id)) throw httpError(409, 'err.deleteRunning');
+    this.sessions.delete(id);
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
+    forgetScope(id);
+    try {
+      fs.unlinkSync(path.join(this.dir, `${s.id}.json`));
+    } catch {
+      /* already gone */
+    }
+    for (const res of this.subs) writeSSE(res, { type: 'session.removed', id });
+  }
+
+  // ── turns ──────────────────────────────────────────────────────────────
+  // uiLang: the requester's UI language, for the default AI reply language
+  // mode: 'orchestrate' | 'normal'; by default the session's orchestrator setting decides
+  startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja' } = {}) {
+    const s = this.get(id);
+    if (this.runs.has(id)) throw httpError(409, 'err.turnRunning');
+    if (s.kind === 'character') return this.startStudioTurn(s, { content, display, character }, { uiLang });
+    if (content == null || (typeof content !== 'string' && !Array.isArray(content))) throw new HttpError(400, 'content must be a string or an array of parts');
+    s.wsOk = dirOk(s.workspace);
+    if (!s.wsOk) throw httpError(409, 'err.workFolderPickAgain', { path: s.workspace });
+    let model = this.settings.resolve(s.modelRef);
+    if (!model) {
+      s.modelRef = this.settings.defaultModel;
+      model = this.settings.resolve(s.modelRef);
+    }
+    if (!model.ready && model.provider === 'harness') throw httpError(400, model.reason === 'notInstalled' ? 'err.harnessNotInstalled' : model.reason === 'checking' ? 'err.harnessChecking' : 'err.harnessNotLoggedIn', { harness: model.providerLabel });
+    if (!model.ready) throw httpError(400, 'err.noKey', { provider: model.providerLabel });
+    s.branch = gitBranch(s.workspace);
+    const effort = model.efforts && model.efforts.includes(s.effort) ? s.effort : null;
+    const now = Date.now();
+    const disp = sanitizeDisplay(display);
+    if (s.titleSource === 'auto' && s.turns.length === 0) {
+      const names = disp.attachments.map((a) => a.name);
+      s.title = autoTitle(disp.text, names);
+      s.sigil = pickSigil(`${disp.text} ${names.join(' ')}`, s.seq);
+      s.preview = short(disp.text, 200);
+    }
+    s.archived = false;
+    s.unseen = false;
+    const mark = s.messages.length;
+    // a harness reads its own instruction files (CLAUDE.md / AGENTS.md); ours are for our agent loop
+    const ctx = model.provider === 'harness' ? { add: [], event: null } : contextUpdate(s.messages, s.workspace);
+    s.messages.push(...ctx.add, { role: 'user', content });
+    const run = {
+      mark,
+      turnId: `${s.id}-${s.turns.length + 1}-${now.toString(36)}`,
+      startedAt: now,
+      display: disp,
+      events: [],
+      listeners: new Set(),
+      ac: new AbortController(),
+      model: { ref: model.ref, label: model.label },
+      effort,
+      pending: new Map(),
+      phase: 'prefill',
+      activity: '⛏ PREFILL…',
+      tokOut: 0,
+      tokThink: 0,
+      tools: 0,
+      raid: null,
+      answer: '',
+      error: null,
+      newMessages: null,
+      lastBroadcast: 0,
+      bcTimer: null,
+      kind: 'turn',
+      gate: null,
+      orch: null,
+    };
+    const orchestrate = !!this.orchestrator && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
+    if (orchestrate) {
+      run.kind = 'orch';
+      run.activity = '⚑ RAID…';
+    }
+    this.runs.set(id, run);
+    s.updatedAt = now;
+    this.save(s, true);
+    this.broadcast(s);
+    // the context event (AGENTS.md loaded / date / branch) follows the runner's turn.start
+    let ctxEvent = ctx.event;
+    const emit = (ev) => {
+      this.onEvent(s, run, { t: Date.now(), ...ev });
+      if (ctxEvent && ev.type === 'turn.start') {
+        const e = ctxEvent;
+        ctxEvent = null;
+        this.onEvent(s, run, { t: Date.now(), ...e });
+      }
+    };
+    // the mode is read when each request arrives, so switching it mid-turn takes effect at once
+    const approve = (opts) => requestApproval({ ...opts, scope: s.id, mode: s.permission || 'ask' });
+    (async () => {
+      try {
+        // a harness keeps its own conversation; we keep its id per harness to resume it next turn
+        const harnessSession = model.provider === 'harness' ? (s.harnessSessions || {})[model.harness] || null : null;
+        const onHarnessSession = (hid) => {
+          if (model.provider !== 'harness' || !hid) return;
+          s.harnessSessions = { ...(s.harnessSessions || {}), [model.harness]: hid };
+        };
+        const replyLang = resolveReplyLang(this.settings.replyLang, uiLang);
+        if (orchestrate) {
+          // a RAID: the orchestrator plans, runs worker dispatches, and emits turn.end with its report
+          await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask' });
+        } else {
+          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask' });
+        }
+      } catch (err) {
+        if (!run.ac.signal.aborted) emit({ type: 'error', message: String((err && err.message) || err) });
+      } finally {
+        this.finish(s, run);
+      }
+    })();
+    return { turnId: run.turnId };
+  }
+
+  // a studio action as a turn: the same run record, stream, STOP and summary as any turn
+  startStudioTurn(s, { content, display, character }, { uiLang }) {
+    if (!this.characters) throw httpError(400, 'err.character.unavailable');
+    if (!character || typeof character !== 'object' || !character.action) throw httpError(400, 'err.character.useStudio');
+    s.wsOk = dirOk(s.workspace);
+    const now = Date.now();
+    const disp = sanitizeDisplay(display || { text: String(content || character.action) });
+    s.archived = false;
+    s.unseen = false;
+    const mark = s.messages.length;
+    s.messages.push({ role: 'user', content: String(content || character.action) });
+    const run = { mark, turnId: `${s.id}-${s.turns.length + 1}-${now.toString(36)}`, startedAt: now, display: disp, events: [], listeners: new Set(), ac: new AbortController(), model: { ref: 'studio', label: 'STUDIO' }, effort: null, pending: new Map(), phase: 'prefill', activity: '🎨 STUDIO…', tokOut: 0, tokThink: 0, tools: 0, raid: null, answer: '', error: null, newMessages: null, lastBroadcast: 0, bcTimer: null, kind: 'character', gate: null, orch: null };
+    this.runs.set(s.id, run);
+    s.updatedAt = now;
+    this.save(s, true);
+    this.broadcast(s);
+    const emit = (ev) => this.onEvent(s, run, { t: Date.now(), ...ev });
+    (async () => {
+      try {
+        await this.characters.run({ s, body: character, emit, signal: run.ac.signal, uiLang });
+      } catch (err) {
+        if (!run.ac.signal.aborted) emit({ type: 'error', message: err && err.key ? msg(uiLang, err.key, err.vars || {}) : String((err && err.message) || err) });
+      } finally {
+        this.finish(s, run);
+      }
+    })();
+    return { turnId: run.turnId };
+  }
+
+  abort(id) {
+    this.get(id);
+    const run = this.runs.get(id);
+    if (!run) return false;
+    run.ac.abort();
+    return true;
+  }
+
+  // ── the party gate (orchestrator) ──────────────────────────────────────
+  // gate = { id, kind:'party', public, validate(body) } → resolves with validate's value, or
+  // { action:'cancel' } when the turn is stopped
+  openGate(s, run, gate) {
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        if (!run.gate || run.gate.id !== gate.id) return;
+        run.gate = null;
+        resolve({ action: 'cancel' });
+        this.broadcast(s);
+      };
+      run.gate = {
+        id: gate.id,
+        kind: gate.kind || 'party',
+        validate: gate.validate,
+        public: gate.public,
+        resolve: (v) => {
+          run.ac.signal.removeEventListener('abort', onAbort);
+          resolve(v);
+        },
+      };
+      if (run.ac.signal.aborted) {
+        onAbort();
+        return;
+      }
+      run.ac.signal.addEventListener('abort', onAbort, { once: true });
+      this.onEvent(s, run, { t: Date.now(), type: 'orch.party.request', gate: gate.public });
+    });
+  }
+
+  // POST /api/sessions/:id/orch/party
+  answerGate(id, body = {}) {
+    const s = this.get(id);
+    const run = this.runs.get(id);
+    if (!run) throw httpError(404, 'err.orch.noRun');
+    if (!run.gate || run.gate.id !== String(body.gateId || '')) throw httpError(409, 'err.gateStale');
+    const g = run.gate;
+    const value = g.validate ? g.validate(body) : { action: body.action }; // throws 400: the gate stays open
+    run.gate = null;
+    this.onEvent(s, run, { t: Date.now(), type: 'orch.party.resolved', gateId: g.id, action: value.action });
+    g.resolve(value);
+    this.broadcast(s);
+    return { ok: true };
+  }
+
+  gate(id) {
+    this.get(id);
+    const run = this.runs.get(id);
+    return run && run.gate ? run.gate.public : null;
+  }
+
+  onEvent(s, run, ev) {
+    if (ev.type === 'turn.end') {
+      run.newMessages = Array.isArray(ev.messages) ? ev.messages : [];
+      ev = { type: 'turn.end', t: ev.t }; // the browser doesn't need the raw messages
+    }
+    ev.seq = run.events.length;
+    run.events.push(ev);
+    for (const res of run.listeners) writeSSE(res, ev);
+    let urgent = false;
+    switch (ev.type) {
+      case 'prefill.start': {
+        const tok = (ev.segments || []).reduce((a, x) => a + (x.tokens || 0), 0);
+        run.phase = 'prefill';
+        run.activity = `⛏ PREFILL ${fmtK(tok)} tok`;
+        break;
+      }
+      case 'thinking.delta':
+        run.tokThink += estimateTokens(ev.text);
+        run.phase = 'think';
+        run.activity = `◎ THINKING ${fmtK(run.tokThink)} tok`;
+        break;
+      case 'text.delta':
+        run.tokOut += estimateTokens(ev.text);
+        // the summary is the last text block (the answer), not the narration before tool calls
+        if (run.afterTool) {
+          run.answer = '';
+          run.afterTool = false;
+        }
+        if (run.answer.length < 4000) run.answer += ev.text;
+        run.phase = 'write';
+        run.activity = `✎ WRITING ${fmtK(run.tokOut)} tok`;
+        break;
+      case 'tool.call':
+        run.tools++;
+        run.afterTool = true;
+        run.phase = 'tool';
+        run.activity = `✦ ${ev.name} ${argLabel(ev.args)}`.trim();
+        break;
+      case 'workflow.start': {
+        const total = ((ev.workflow && ev.workflow.phases) || []).reduce((a, p) => a + ((p.members || []).length || 0), 0);
+        run.raid = { done: 0, total };
+        run.phase = 'raid';
+        run.activity = `⚑ RAID 0/${total}`;
+        break;
+      }
+      case 'workflow.update':
+        if (run.raid && ev.memberId && ev.status === 'done') {
+          run.raid.done++;
+          run.activity = `⚑ RAID ${run.raid.done}/${run.raid.total}`;
+        }
+        break;
+      case 'approval.request':
+        run.pending.set(ev.id, { id: ev.id, tool: ev.tool, target: short(ev.target, 60), risk: ev.risk || 'medium', ...(ev.worker ? { worker: ev.worker } : {}) });
+        run.activity = `☠ ${ev.tool} ${short(ev.target, 40)}`.trim(); // the browser words it from meta.pending
+        urgent = true;
+        this.alert(s, 'boss', { tool: ev.tool, target: short(ev.target, 40) });
+        break;
+      case 'approval.resolved':
+        run.pending.delete(ev.id);
+        run.activity = ev.decision === 'deny' ? `↯ DODGE ${ev.tool}` : `⚔ PARRY ${ev.tool}`;
+        urgent = true;
+        break;
+      case 'error':
+        run.error = short(ev.message, 300);
+        urgent = true;
+        break;
+      case 'orch.start':
+        run.activity = '📋 PLANNING…';
+        urgent = true;
+        break;
+      case 'orch.plan':
+        run.activity = `📋 PLAN ${(ev.tasks || []).length}`;
+        break;
+      case 'orch.party.request':
+        run.phase = 'party';
+        run.activity = '⚑ PARTY SELECT';
+        urgent = true;
+        this.alert(s, 'party', {});
+        break;
+      case 'orch.party.resolved':
+      case 'orch.party':
+        run.phase = 'raid';
+        run.activity = '⚔ RAID START';
+        urgent = true;
+        break;
+      case 'orch.review':
+        run.activity = '👁 REVIEW';
+        break;
+      case 'orch.merge':
+        run.activity = `⛙ MERGE ${ev.status}`;
+        urgent = ev.status !== 'pending';
+        break;
+      case 'orch.end':
+        urgent = true;
+        break;
+      default:
+        break;
+    }
+    s.updatedAt = ev.t;
+    this.save(s);
+    const now = Date.now();
+    if (urgent || now - run.lastBroadcast > 400) {
+      clearTimeout(run.bcTimer);
+      run.bcTimer = null;
+      run.lastBroadcast = now;
+      this.broadcast(s);
+    } else if (!run.bcTimer) {
+      run.bcTimer = setTimeout(() => {
+        run.bcTimer = null;
+        run.lastBroadcast = Date.now();
+        if (this.runs.get(s.id) === run) this.broadcast(s);
+      }, 400);
+    }
+  }
+
+  finish(s, run) {
+    const aborted = run.ac.signal.aborted;
+    const outcome = aborted ? 'aborted' : run.error || !run.newMessages ? 'error' : 'ok';
+    if (run.newMessages && !aborted) s.messages.push(...run.newMessages);
+    else s.messages.length = Math.min(s.messages.length, run.mark); // never committed: drop the prompt and its reminders
+    const endedAt = Date.now();
+    const stats = { ms: endedAt - run.startedAt, tokOut: run.tokOut, tokThink: run.tokThink, tools: run.tools, raid: run.raid };
+    const rec = { id: run.turnId, startedAt: run.startedAt, endedAt, display: run.display, model: run.model, effort: run.effort, events: compact(run.events), outcome, stats, clientStats: null };
+    if (run.kind === 'orch') Object.assign(rec, { kind: 'orch', orch: run.orch || null });
+    s.turns.push(rec);
+    s.branch = gitBranch(s.workspace);
+    s.lastOutcome = outcome === 'ok' ? 'ok' : outcome === 'aborted' ? 'aborted' : 'error';
+    s.unseen = outcome !== 'aborted'; // you pressed STOP yourself: nothing new to look at
+    s.lastSummary = outcome === 'ok' ? `✓ ${headline(run.answer)}`.trim() : outcome === 'aborted' ? '■ aborted' : `✗ ${short(run.error || 'failed', 80)}`;
+    s.summaryKey = outcome === 'aborted' ? 'aborted' : outcome === 'error' && !run.error ? 'failed' : null;
+    s.updatedAt = endedAt;
+    clearTimeout(run.bcTimer);
+    this.runs.delete(s.id);
+    this.save(s, true); // on disk before anyone hears the turn is over
+    const end = { type: 'stream.end', t: endedAt, outcome, turnId: run.turnId };
+    for (const res of run.listeners) {
+      writeSSE(res, end);
+      res.end();
+    }
+    run.listeners.clear();
+    this.broadcast(s);
+    if (outcome !== 'aborted') this.alert(s, outcome === 'ok' ? 'done' : 'fail', { summary: short(outcome === 'ok' ? headline(run.answer) : run.error || 'failed', 80) });
+  }
+
+  // a phone notification for something worth coming back for (never blocks the turn)
+  alert(s, kind, extra) {
+    if (!this.notify) return;
+    try {
+      Promise.resolve(this.notify(kind, { id: s.id, title: s.title, sigil: s.sigil }, extra)).catch(() => {});
+    } catch {
+      // a notification is never worth a failed turn
+    }
+  }
+
+  // ── streams ────────────────────────────────────────────────────────────
+  // replay the running turn from `from`, then mark the live edge and keep streaming
+  stream(id, from, res) {
+    this.get(id);
+    const run = this.runs.get(id);
+    sseHead(res);
+    if (!run) {
+      writeSSE(res, { type: 'stream.idle' });
+      res.end();
+      return;
+    }
+    for (let i = Math.max(0, from | 0); i < run.events.length; i++) writeSSE(res, run.events[i]);
+    writeSSE(res, { type: 'stream.live', turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model });
+    run.listeners.add(res);
+    keepAlive(res);
+    res.on('close', () => run.listeners.delete(res));
+  }
+
+  feed(res) {
+    sseHead(res);
+    writeSSE(res, { type: 'sessions', sessions: this.list() });
+    this.subs.add(res);
+    keepAlive(res);
+    res.on('close', () => this.subs.delete(res));
+  }
+
+  broadcast(s) {
+    if (!this.subs.size) return;
+    const ev = { type: 'session', session: this.meta(s) };
+    for (const res of this.subs) writeSSE(res, ev);
+  }
+
+  // ── persistence ────────────────────────────────────────────────────────
+  save(s, now = false) {
+    clearTimeout(this.timers.get(s.id));
+    if (now) {
+      this.timers.delete(s.id);
+      this.write(s);
+      return;
+    }
+    this.timers.set(
+      s.id,
+      setTimeout(() => {
+        this.timers.delete(s.id);
+        if (this.sessions.has(s.id)) this.write(s);
+      }, 1500),
+    );
+  }
+
+  write(s) {
+    const run = this.runs.get(s.id);
+    const data = {
+      ...s,
+      running: run ? { turnId: run.turnId, startedAt: run.startedAt } : null,
+      partial: run ? { id: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, events: compact(run.events), stats: { ms: Date.now() - run.startedAt, tokOut: run.tokOut, tokThink: run.tokThink, tools: run.tools, raid: run.raid } } : null,
+    };
+    const file = path.join(this.dir, `${s.id}.json`);
+    const tmp = `${file}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(data));
+      fs.renameSync(tmp, file);
+    } catch (err) {
+      try {
+        fs.writeFileSync(file, JSON.stringify(data));
+      } catch {
+        console.warn(`  ! could not save session ${s.id}: ${err.message}`);
+      }
+    }
+  }
+
+  flushAll() {
+    for (const s of this.sessions.values()) {
+      clearTimeout(this.timers.get(s.id));
+      this.write(s);
+    }
+    this.timers.clear();
+  }
+}

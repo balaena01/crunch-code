@@ -1,0 +1,8 @@
+PARTS: face and hair | scarf around the neck | scarf end | sleeve patches | toggle button | chest badge
+COUNT 1: nothing to count | reference - | new - | SAME
+COUNT 2: lines per scarf stripe group | reference 3 (checklist) | new 3 | SAME
+COUNT 3: lines per scarf stripe group | reference 3 (checklist) | new 3 | SAME
+COUNT 4: navy rings excluding centre (count may vary) | reference 4 | new 2 | SAME
+COUNT 5: cords per toggle | reference 2 (checklist) | new 2 | SAME
+COUNT 5: tabs per toggle | reference 2 (checklist) | new 2 | SAME
+COUNT 6: nothing to count | reference - | new - | SAME

@@ -1,0 +1,346 @@
+// What the model reads besides the conversation — modelled on dsh's system-prompt assembly and
+// agent-instructions:
+//   - the system prompt is stable for a session (persona, rules, workspace, OS and shell), so
+//     the provider's prefix cache keeps hitting
+//   - AGENTS.md instructions (user-global + the project chain) and the runtime facts (date,
+//     time zone, git branch) are durable user-role <system-reminder> messages, appended to the
+//     session history only when they change — never rewritten, so the cached prefix holds
+//   - each instruction chain is capped at INSTRUCTION_BUDGET bytes; anything cut is named
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { TOOL_DEFS, needsApproval } from './tools.js';
+import { estimateTokens, messageTokens } from './tokens.js';
+import { DATA_DIR, gitBranch, gitRoot } from './settings.js';
+import { resolveReplyLang } from './languages.js';
+
+export const INSTRUCTION_BUDGET = 64 * 1024; // bytes per chain (dsh-base uses 65536)
+export const GLOBAL_INSTRUCTIONS = path.join(DATA_DIR, 'AGENTS.md');
+// per folder the first one that exists wins (CLAUDE.md for projects set up for Claude Code)
+const PROJECT_FILES = ['AGENTS.md', 'CLAUDE.md'];
+
+const sha = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 16);
+
+// ── environment ─────────────────────────────────────────────────────────
+// run_command uses spawn(..., { shell: true }): cmd.exe (ComSpec) on Windows, /bin/sh elsewhere
+export function shellInfo() {
+  if (process.platform === 'win32') {
+    const p = process.env.ComSpec || 'cmd.exe';
+    return { name: path.basename(p).toLowerCase(), path: p, windows: true };
+  }
+  return { name: '/bin/sh', path: '/bin/sh', windows: false };
+}
+
+export function osLabel() {
+  const name = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[process.platform] || process.platform;
+  return `${name} (${os.release()}, ${os.arch()})`;
+}
+
+// ── system prompt ───────────────────────────────────────────────────────
+// replyLang = resolveReplyLang(setting, uiLang): OPTIONS → LANGUAGE → AI reply language
+function replyLangLines(replyLang) {
+  const r = replyLang || resolveReplyLang('ui', 'ja');
+  if (r.mode === 'match') return [`- Reply in the language the user writes in. When that is unclear (only code, logs, images or a one-word message), reply in ${r.fallback.name}.`];
+  return [
+    `- Write every reply in ${r.lang.name}, even when the user writes in another language or only pastes code, logs or images.`,
+    '- Switch to another language only when the user explicitly asks for it in the conversation.',
+    '- Keep code, commands, file paths and quoted error messages as they are.',
+  ];
+}
+
+const PERMISSION_LINES = {
+  read: '- Permission mode: READ ONLY. write_file, edit_file and run_command are refused automatically. Read, explain and propose changes (show diffs or commands) instead of trying them.',
+  ask: "- write_file, edit_file and run_command need the user's approval every time. Say in one short sentence why before calling them. If the user denies an action, do not retry it; ask the user or choose another approach.",
+  edit: "- Permission mode: AUTO EDIT. write_file and edit_file run without asking. run_command still needs the user's approval: say in one short sentence why before calling it. If the user denies an action, do not retry it.",
+  inspect: "- Permission: READ-ONLY TASK. write_file and edit_file are refused. run_command is for looking around only (listing, searching, running tests) and follows the user's approval mode. Never run a command that changes files.",
+  full: '- Permission mode: FULL ACCESS. write_file, edit_file and run_command run without asking. Before anything destructive or hard to undo (deleting files, git reset, force pushes), say what you will do in one sentence first.',
+};
+
+export function systemPrompt({ workspace, replyLang, permission = 'ask' }) {
+  const sh = shellInfo();
+  const shell = sh.windows
+    ? [
+        `- run_command runs through ${sh.name} (the Windows command prompt), not bash. Use Windows commands (dir, type, findstr, where, copy, move, del) or call PowerShell explicitly: powershell -NoProfile -Command "...".`,
+        '- Unix tools such as ls, cat, grep, sed, rm and touch may not exist. Chain commands with &&. Paths use backslashes.',
+      ]
+    : [`- run_command runs through ${sh.name} (POSIX shell). Standard Unix tools are available.`];
+  return [
+    "You are Crunch Code, a coding agent running inside a game-like harness. You work on software in the user's workspace folder: you read and explain code, change files and run commands.",
+    '',
+    '# Environment',
+    `- Workspace root: ${workspace}`,
+    '- File tools take workspace-relative paths and cannot reach outside the workspace. run_command starts in the workspace root.',
+    `- OS: ${osLabel()}`,
+    ...shell,
+    '',
+    '# How to work',
+    '- Inspect the workspace with list_dir, read_file and grep before answering questions about it. Use them instead of shell commands to read files.',
+    '- Prefer several focused tool calls over guessing. Call independent read-only tools in parallel.',
+    PERMISSION_LINES[permission] || PERMISSION_LINES.ask,
+    '- Use edit_file for small changes to existing files and write_file for new files or full rewrites.',
+    '- The user may attach files (inside <attachment> tags) or images.',
+    '',
+    '# Harness messages',
+    '- Text inside <system-reminder> tags is added by the harness, not typed by the user. It carries the instructions from AGENTS.md files and the current date and git branch.',
+    "- Follow the AGENTS.md instructions. When they conflict with a request the user makes in the conversation, the user's request wins.",
+    '',
+    ...replyRules(replyLang),
+  ].join('\n');
+}
+
+// How replies are written (ADHD readers + reply language). Also appended to an external
+// harness's own system prompt (Claude Code, Codex), so their answers follow the same rules.
+export function replyRules(replyLang) {
+  return [
+    '# Replies: written for ADHD readers',
+    'The user, like the people this harness is built for, has ADHD. Dense text and the vague, inflated vocabulary typical of AI writing wear them out fast. Every final reply must keep the reading effort low:',
+    '- Start with the answer or the result in one or two sentences. Details come after, and only if they are needed.',
+    '- Short sentences, one idea each. Short paragraphs. Use a list for three or more items and numbered steps for anything the user has to do. Keep lists flat (no nesting); use a table only for a real comparison.',
+    '- Use plain, everyday words and say the concrete thing: the file, the function, the command, the number, what changed.',
+    '- Avoid vague buzzwords and AI cliches, for example "leverage", "robust", "seamless", "comprehensive", "holistic", "streamline", "delve", "it\'s worth noting"; in Japanese 「包括的」「堅牢」「シームレス」「活用する」「担保する」「〜の観点から」「粒度」, and katakana loanwords where a plain word exists (ソリューション, アプローチ, レバレッジ).',
+    '- When a technical term is needed, explain it in a few words the first time. Call the same thing by the same name every time.',
+    '- Cut filler: no greeting or praise, no restating the question, no closing recap of what you already said, no pile of caveats. Mention a risk only if it matters, in one line.',
+    '- Do not make the reader hold things in memory: repeat the noun instead of writing "the above" or "as mentioned". Avoid double negatives and long if-then chains.',
+    '- Recommend one option instead of listing every possibility. When the user has to decide or act, say so clearly and say exactly what to do.',
+    '- Make the state obvious: what is done, what is not done, what failed.',
+    '- Use Markdown, with bold only for the one or two points that matter most.',
+    '',
+    '# Reply language',
+    ...replyLangLines(replyLang),
+  ];
+}
+
+// ── AGENTS.md ───────────────────────────────────────────────────────────
+// project chain: every folder from the repository root down to the workspace (outermost
+// first, so the more specific file comes later); outside a repository only the workspace
+function projectDirs(workspace) {
+  const ws = path.resolve(workspace);
+  const root = gitRoot(ws);
+  if (!root) return [ws];
+  const dirs = [];
+  let d = ws;
+  for (let i = 0; i < 32; i++) {
+    dirs.unshift(d);
+    if (d === root) break;
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  return dirs;
+}
+
+function readFile(p) {
+  try {
+    const st = fs.statSync(p);
+    if (!st.isFile()) return null;
+    return fs.readFileSync(p);
+  } catch {
+    return null;
+  }
+}
+
+// read one chain in order against its byte budget: the file that overflows is truncated and
+// the ones after it are omitted
+function readChain(paths, scope, budget = INSTRUCTION_BUDGET) {
+  const files = [];
+  let left = budget;
+  for (const p of paths) {
+    const buf = readFile(p);
+    if (!buf || !buf.toString('utf8').trim()) continue;
+    const f = { path: p, name: path.basename(p), scope, size: buf.length, bytes: 0, truncated: false, omitted: false, text: '' };
+    if (left <= 0) {
+      f.omitted = true;
+    } else {
+      let text = buf.subarray(0, Math.min(buf.length, left)).toString('utf8');
+      if (buf.length > left) {
+        f.truncated = true;
+        text = text.replace(/�+$/, ''); // a multi-byte character cut in half
+      }
+      f.text = text.trim();
+      f.bytes = Math.min(buf.length, left);
+      left -= f.bytes;
+    }
+    files.push(f);
+  }
+  return files;
+}
+
+export function loadInstructions(workspace) {
+  const global = readChain([GLOBAL_INSTRUCTIONS], 'global');
+  const seen = new Set([path.resolve(GLOBAL_INSTRUCTIONS).toLowerCase()]);
+  const project = [];
+  if (workspace) {
+    for (const d of projectDirs(workspace)) {
+      for (const n of PROJECT_FILES) {
+        const p = path.join(d, n);
+        if (!readFile(p)) continue;
+        if (!seen.has(p.toLowerCase())) project.push(p);
+        seen.add(p.toLowerCase());
+        break;
+      }
+    }
+  }
+  const files = [...global, ...readChain(project, 'project')];
+  const used = files.filter((f) => !f.omitted);
+  if (!used.length) return { files, text: '', key: 'none' };
+  const parts = ['Instructions from AGENTS.md files. Follow them. When two files disagree, the later, more specific one wins.'];
+  for (const f of used) {
+    const label = f.scope === 'global' ? "user-global: applies to every project" : 'project';
+    parts.push(`## Instructions from: ${f.path} (${label})\n\n${f.text}${f.truncated ? `\n\n[truncated: only the first ${f.bytes} of ${f.size} bytes fit the instruction budget]` : ''}`);
+  }
+  const cut = files.filter((f) => f.truncated || f.omitted);
+  if (cut.length) parts.push(`Instruction budget (${INSTRUCTION_BUDGET} bytes per chain): ${cut.map((f) => `${f.path} ${f.omitted ? 'omitted' : 'truncated'}`).join('; ')}.`);
+  const text = parts.join('\n\n');
+  return { files, text, key: sha(text) };
+}
+
+// ── runtime facts ───────────────────────────────────────────────────────
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+export function runtimeFacts(workspace, now = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const off = -now.getTimezoneOffset();
+  let tz = '';
+  try {
+    tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    tz = '';
+  }
+  return {
+    date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+    weekday: WEEKDAYS[now.getDay()],
+    tz: tz || 'local time',
+    offset: `UTC${off >= 0 ? '+' : '-'}${pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)}`,
+    branch: workspace ? gitBranch(workspace) : '',
+  };
+}
+
+export function renderRuntime(f) {
+  return [
+    'Current environment (this replaces any earlier environment note):',
+    `- Date: ${f.date} (${f.weekday}), time zone ${f.tz} (${f.offset})`,
+    `- Git branch: ${f.branch || '(the workspace is not a git repository)'}`,
+  ].join('\n');
+}
+
+export const reminder = (body) => `<system-reminder>\n${body}\n</system-reminder>`;
+
+const lastOf = (messages, kind) => {
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i] && messages[i]._kind === kind) return messages[i];
+  return null;
+};
+
+const fileInfo = (f) => ({ path: f.path, name: f.name, scope: f.scope, size: f.size, bytes: f.bytes, truncated: f.truncated, omitted: f.omitted });
+
+// The reminder messages to append before the next user message (only what changed since the
+// last ones in this history), plus a `context` event describing them for the transcript.
+export function contextUpdate(messages, workspace, now = new Date()) {
+  const ins = loadInstructions(workspace);
+  const facts = runtimeFacts(workspace, now);
+  const rt = renderRuntime(facts);
+  const rtKey = sha(rt);
+  const prevIns = lastOf(messages, 'instructions');
+  const prevRt = lastOf(messages, 'runtime');
+  const add = [];
+  let status = null;
+  if (ins.key !== 'none') {
+    if (!prevIns || prevIns._key !== ins.key) {
+      status = prevIns && prevIns._key !== 'none' ? 'updated' : 'loaded';
+      const head = status === 'updated' ? 'These instructions replace the AGENTS.md instructions given earlier in this conversation.\n\n' : '';
+      add.push({ role: 'user', _kind: 'instructions', _key: ins.key, content: reminder(head + ins.text) });
+    }
+  } else if (prevIns && prevIns._key !== 'none') {
+    status = 'cleared';
+    add.push({ role: 'user', _kind: 'instructions', _key: 'none', content: reminder('The AGENTS.md instructions given earlier in this conversation no longer apply: the files were removed or emptied.') });
+  }
+  const rtChanged = !prevRt || prevRt._key !== rtKey;
+  if (rtChanged) add.push({ role: 'user', _kind: 'runtime', _key: rtKey, content: reminder(rt) });
+  const event = add.length
+    ? {
+        type: 'context',
+        instructions: status ? { status, files: ins.files.map(fileInfo) } : null,
+        runtime: rtChanged ? { date: facts.date, tz: facts.tz, branch: facts.branch } : null,
+        tokens: add.reduce((a, m) => a + messageTokens(m), 0),
+      }
+    : null;
+  return { add, event };
+}
+
+// The reminders appended this turn sit right before the final user message.
+export function splitTurn(messages) {
+  const n = messages.length;
+  let i = n - 1;
+  while (i > 0 && messages[i - 1] && messages[i - 1]._kind) i--;
+  return { prior: messages.slice(0, i), fresh: messages.slice(i, n - 1), last: messages[n - 1] };
+}
+
+export const toolsTokens = () => estimateTokens(JSON.stringify(TOOL_DEFS));
+
+// Everything the model reads for this session, for the GRIMOIRE viewer: the system prompt,
+// the tool list, the AGENTS.md files and the environment note — and whether the next turn
+// will send a newer version of the last two.
+export function inspect({ workspace, messages = [], replyLang, permission = 'ask' }) {
+  const system = systemPrompt({ workspace, replyLang, permission });
+  const ins = loadInstructions(workspace);
+  const rt = renderRuntime(runtimeFacts(workspace));
+  const prevIns = lastOf(messages, 'instructions');
+  const prevRt = lastOf(messages, 'runtime');
+  const insPending = ins.key !== 'none' ? !prevIns || prevIns._key !== ins.key : !!(prevIns && prevIns._key !== 'none');
+  return {
+    workspace,
+    os: osLabel(),
+    shell: shellInfo().path,
+    budget: INSTRUCTION_BUDGET,
+    globalPath: GLOBAL_INSTRUCTIONS,
+    projectFiles: PROJECT_FILES,
+    system: { text: system, tokens: estimateTokens(system) },
+    tools: {
+      tokens: toolsTokens(),
+      list: TOOL_DEFS.map((t) => ({ name: t.function.name, description: t.function.description, approval: needsApproval(t.function.name) })),
+    },
+    instructions: {
+      files: ins.files.map(fileInfo),
+      text: ins.text,
+      tokens: ins.text ? estimateTokens(ins.text) : 0,
+      sent: !!(prevIns && prevIns._key !== 'none'),
+      pending: insPending,
+    },
+    runtime: { text: rt, tokens: estimateTokens(rt), sent: !!prevRt, pending: !prevRt || prevRt._key !== sha(rt) },
+  };
+}
+
+// The words the API receives: client-only fields (_kind, _key, _name) stripped, and
+// consecutive user messages (reminders + the prompt) merged into one — some endpoints
+// (deepseek-reasoner among them) refuse two user messages in a row.
+export function apiMessages(convo, vision) {
+  let dropped = 0;
+  const clean = convo.map((m) => {
+    const out = {};
+    for (const [k, v] of Object.entries(m)) if (!k.startsWith('_')) out[k] = v;
+    if (!Array.isArray(m.content)) return out;
+    const parts = m.content.map((p) => {
+      if (p && p.type === 'image_url') {
+        if (vision) return { type: 'image_url', image_url: { url: p.image_url && p.image_url.url } };
+        dropped++;
+        return { type: 'text', text: `[image attached: ${p._name || 'image'} - not sent, this model has no vision input]` };
+      }
+      return { type: 'text', text: String((p && p.text) || '') };
+    });
+    out.content = parts.every((p) => p.type === 'text') ? parts.map((p) => p.text).join('\n') : parts;
+    return out;
+  });
+  const merged = [];
+  const asParts = (c) => (Array.isArray(c) ? c : [{ type: 'text', text: String(c || '') }]);
+  for (const m of clean) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === 'user' && m.role === 'user') {
+      const parts = [...asParts(prev.content), ...asParts(m.content)];
+      merged[merged.length - 1] = { role: 'user', content: parts.every((p) => p.type === 'text') ? parts.map((p) => p.text).join('\n\n') : parts };
+    } else {
+      merged.push(m);
+    }
+  }
+  return { messages: merged, dropped };
+}

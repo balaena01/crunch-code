@@ -1,0 +1,14 @@
+Saved: [art/characters/kujira/raw/arena-wait-v2.png](/C:/Users/Kujira/adhd_herness/art/characters/kujira/raw/arena-wait-v2.png)  
+1536 × 1024 pixels · 3 generations
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. OK
+7. OK
+8. OK
+9. OK
+
+Other mismatches remain: faint alpha residue, more than 24 colors, softened pixel edges, simplified boots, and slightly smaller head proportions.

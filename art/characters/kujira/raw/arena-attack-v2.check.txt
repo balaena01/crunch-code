@@ -1,0 +1,13 @@
+Saved [art/characters/kujira/raw/arena-attack-v2.png](/C:/Users/Kujira/adhd_herness/art/characters/kujira/raw/arena-attack-v2.png) — **1536 × 1024 px**, **3 generations**; selected generation 3.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. WRONG: Toggle connectors form a filled band instead of two separate cords.
+7. WRONG: Hair is less full than the reference.
+8. OK
+9. WRONG: Every sock has two cyan stripes instead of three.
+
+Other failures: background halos and partial transparency remain; palette exceeds 24 colors; scarf placement and character centering differ; the tail does not clearly slam downward.

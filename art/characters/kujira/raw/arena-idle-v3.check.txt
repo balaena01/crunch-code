@@ -1,0 +1,13 @@
+Saved [art/characters/kujira/raw/arena-idle-v3.png](/C:/Users/Kujira/adhd_herness/art/characters/kujira/raw/arena-idle-v3.png) — **1536 × 1024 pixels**, **3 generations**; selected generation 3.
+
+Other mismatches remain: antialiasing and excess colors, faint alpha residue, clipped frame-2 ahoge, viewer-facing gaze, and shortened coat.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. OK
+7. OK
+8. OK
+9. OK

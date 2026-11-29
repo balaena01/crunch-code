@@ -1,0 +1,13 @@
+Saved [art/characters/kujira/raw/arena-down-v2.png](/C:/Users/Kujira/adhd_herness/art/characters/kujira/raw/arena-down-v2.png) — 1536 × 1024 pixels. 3 generations; selected #1.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. WRONG: Toggles are rounded knobs rather than elongated wooden pegs.
+7. OK
+8. OK
+9. WRONG: Socks have two cyan stripes instead of three.
+
+Also unresolved: excess colors, blended pixel edges, and faint alpha residue in unused cells.

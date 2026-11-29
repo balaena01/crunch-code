@@ -1,0 +1,114 @@
+export const C = {
+  bg: '#0e0a1c',
+  panel: '#171030',
+  ink: '#f6efff',
+  dim: '#8f84b8',
+  line: '#2c2156',
+  pink: '#ff4fa3',
+  lemon: '#ffe14f',
+  mint: '#4fffb0',
+  cyan: '#4fd8ff',
+  grape: '#a37bff',
+  orange: '#ff8a3d',
+  red: '#ff4f5e',
+};
+
+export const FONT_DISPLAY = '"DotGothic16", "MS Gothic", monospace';
+export const FONT_MONO = '"M PLUS 1 Code", "BIZ UDGothic", Consolas, monospace';
+
+// The screen earns its colours with the combo (style.css, :root[data-tier]). A colour handed to the DOM
+// goes through toVar(), so it becomes the token of the current colour stage instead of a fixed hex.
+// The canvas keeps the hex values above.
+const VAR_OF = {
+  '#ff4fa3': 'var(--pink)', '#ffe14f': 'var(--lemon)', '#4fffb0': 'var(--mint)', '#7cf27c': 'var(--mint)',
+  '#4fd8ff': 'var(--cyan)', '#4fa8ff': 'var(--cyan)', '#a37bff': 'var(--grape)', '#c9b8ff': 'var(--grape)', '#c0b8ff': 'var(--grape)',
+  '#ff8a3d': 'var(--orange)', '#ff4f5e': 'var(--red)', '#ff3b5c': 'var(--red)', '#ff6b6b': 'var(--red)',
+  '#ffb347': 'var(--gold)', '#ffc94f': 'var(--gold)', '#ffd23f': 'var(--gold)',
+  '#f6efff': 'var(--ink)', '#ffffff': 'var(--ink)', '#fff': 'var(--ink)', '#8f84b8': 'var(--dim)', '#a9b1d6': 'var(--dim)', '#5a4f86': 'var(--dim)',
+};
+export const toVar = (c) => (typeof c === 'string' && VAR_OF[c.toLowerCase()]) || c;
+
+// Heat tiers follow the pachinko "激アツ" colour ladder: blue → green → red → gold → rainbow.
+// The UI tier is the higher of the combo tier and the chain-multiplier tier, so the colour
+// holds across lines while a chain is alive (a 確変-like hot state) and cools when it drains.
+export const TIERS = [
+  { at: 0, mult: 1, label: '', color: C.ink },
+  { at: 10, mult: 1.5, label: 'NICE', color: '#4fa8ff' },
+  { at: 25, mult: 3, label: 'GREAT', color: '#4fffb0' },
+  { at: 50, mult: 6, label: 'AWESOME', color: '#ff3b5c' },
+  { at: 100, mult: 12, label: 'DOPAMINE!!', color: '#ffd23f' },
+  { at: 200, mult: 25, label: 'HYPERFOCUS', color: '#ff4fa3', rainbow: true },
+  { at: 400, mult: 50, label: '∞ FLOW STATE', color: '#ffffff', rainbow: true },
+];
+
+export function tierIndex(combo) {
+  let i = 0;
+  for (let k = 0; k < TIERS.length; k++) if (combo >= TIERS[k].at) i = k;
+  return i;
+}
+
+export function multTierIndex(mult) {
+  let i = 0;
+  for (let k = 0; k < TIERS.length; k++) if (mult >= TIERS[k].mult) i = k;
+  return i;
+}
+
+// Rarity follows the genre's colour grammar: cool and muted at the bottom,
+// warmer as it climbs, gold at the top, and rainbow for the mythic tier.
+export const RARITY_COLORS = ['#a9b1d6', C.mint, C.cyan, C.grape, '#ffb347', C.pink];
+export const RARITY_LABELS = ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY', 'MYTHIC'];
+
+export function rarityOf(name = '') {
+  const n = String(name).toLowerCase();
+  const make = (tier, icon) => ({ tier, label: RARITY_LABELS[tier], color: RARITY_COLORS[tier], icon });
+  if (/workflow|subagent|agent|team|task/.test(n)) return make(5, '✦');
+  if (/bash|shell|exec|run|terminal|command/.test(n)) return make(4, '⚡');
+  if (/write|edit|patch|apply|create|delete|move/.test(n)) return make(3, '✎');
+  if (/grep|search|find|glob|web|fetch|query/.test(n)) return make(2, '⌕');
+  if (/read|cat|view|open/.test(n)) return make(1, '❐');
+  return make(0, '▤');
+}
+
+// rainbow for the mythic tier, flat colour otherwise
+export function rarityColor(tier, t = 0) {
+  return tier >= 5 ? `hsl(${(t * 140) % 360},100%,66%)` : RARITY_COLORS[Math.max(0, Math.min(4, tier))];
+}
+
+export function estimateTokens(text = '') {
+  let ascii = 0;
+  let other = 0;
+  for (const ch of String(text)) {
+    if (ch.charCodeAt(0) < 128) ascii++;
+    else other++;
+  }
+  return ascii / 4 + other * 0.75;
+}
+
+export const fmt = (n) => Math.floor(n).toLocaleString('en-US');
+
+export function fmtBig(n) {
+  n = Math.floor(n);
+  if (n < 100000) return n.toLocaleString('en-US');
+  const units = ['K', 'M', 'B', 'T', 'Qa', 'Qi'];
+  let u = -1;
+  let v = n;
+  while (v >= 1000 && u < units.length - 1) {
+    v /= 1000;
+    u++;
+  }
+  return `${v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0)}${units[u]}`;
+}
+
+export function argsLabel(args) {
+  let obj = args;
+  if (typeof args === 'string') {
+    try {
+      obj = JSON.parse(args);
+    } catch {
+      return args.slice(0, 48);
+    }
+  }
+  if (!obj || typeof obj !== 'object') return '';
+  const v = obj.path || obj.pattern || obj.name || obj.command || obj.query || Object.values(obj)[0];
+  return v == null ? '' : String(v).slice(0, 48);
+}

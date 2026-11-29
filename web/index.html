@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Crunch Code</title>
+  <!-- home screen: opens full screen like an app (manifest for Android / desktop, the apple-* tags for iOS) -->
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#08090a">
+  <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Crunch">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DotGothic16&family=M+PLUS+1+Code:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/party.css">
+  <link rel="stylesheet" href="/guild.css">
+</head>
+<body>
+  <div id="app">
+    <header class="hud">
+      <div class="brand">
+        <span class="brand-mark">◆</span>
+        <div class="brand-text"><b>CRUNCH</b> CODE<small>code · combo · crunch</small></div>
+      </div>
+      <div class="hud-dopa" id="dopa"><span class="gem">◆</span><span id="dopa-val">0</span><small>Cr</small></div>
+      <div class="hud-level">
+        <div class="lv-row"><span id="lv">LV 1</span><small id="xp-text">0 / 120 XP</small></div>
+        <div class="xpbar"><i id="xp-fill"></i></div>
+      </div>
+      <div class="hud-spacer"></div>
+      <button class="chip" id="btn-demo" title="Demo: types a message and sends it for you" data-i18n-title="html.demo.title">▶ DEMO</button>
+      <button class="chip shop-btn" id="btn-shop">SHOP</button>
+      <button class="chip guild-btn" id="btn-guild">⚔ GUILD</button>
+      <button class="chip icon" id="btn-sound" aria-label="Sound on/off" title="Mute on/off" data-i18n-aria-label="html.sound.aria" data-i18n-title="html.sound.title">🔊</button>
+      <button class="chip" id="btn-options" title="OPTIONS (Ctrl+,)">⚙ OPTIONS</button>
+    </header>
+
+    <nav id="sessions" class="sessions" aria-label="Sessions" data-i18n-aria-label="html.sessions.aria"></nav>
+
+    <main class="grid">
+      <section class="panel log-panel">
+        <div class="panel-title"><span>LOG</span><span class="log-session" id="log-session" hidden></span></div>
+        <div id="studio" class="studio" hidden></div>
+        <div id="transcript" class="transcript"></div>
+      </section>
+      <aside class="side">
+        <section class="panel arena-panel">
+          <div class="panel-title"><span>ARENA</span><span class="phase" id="phase">IDLE · CHARGE</span></div>
+          <div class="arena-wrap">
+            <canvas id="arena"></canvas>
+            <div id="encounter" class="encounter" hidden role="alertdialog" aria-labelledby="enc-name" aria-describedby="enc-preview">
+              <div class="enc-head"><span class="enc-title" data-i18n="html.enc.title">⚠ Approval needed</span><span class="enc-risk" id="enc-risk">MEDIUM</span></div>
+              <div class="enc-name" id="enc-name"></div>
+              <div class="enc-note" id="enc-note"></div>
+              <pre class="enc-preview" id="enc-preview"></pre>
+              <div class="enc-actions">
+                <button class="enc-btn allow" id="enc-allow"><i class="enc-hold" id="enc-hold"></i><span>⚔ PARRY</span><small id="enc-allow-key" data-i18n="html.enc.allowKey">Allow · Enter</small></button>
+                <button class="enc-btn always" id="enc-always"><span>ALWAYS</span><small data-i18n="html.enc.alwaysKey">Always allow · Shift+Enter</small></button>
+                <button class="enc-btn deny" id="enc-deny"><span>DODGE</span><small data-i18n="html.enc.denyKey">Deny · Esc</small></button>
+              </div>
+              <div class="enc-queue" id="enc-queue"></div>
+            </div>
+          </div>
+        </section>
+        <section class="panel quest-panel">
+          <div class="panel-title"><span>QUEST LOG</span></div>
+          <ol id="quest" class="quest"></ol>
+        </section>
+      </aside>
+    </main>
+
+    <footer class="composer panel">
+      <div class="input-wrap">
+        <textarea id="input" spellcheck="false" placeholder="Type here. The more you type, the bigger the COMBO. Enter ends a line, Ctrl+Enter sends. Drop or paste files and images." data-i18n-placeholder="html.input.placeholder"></textarea>
+        <div class="voice-bubble" id="voice-bubble" hidden></div>
+        <div class="drop-hint" id="drop-hint">DROP TO ATTACH ◆</div>
+        <div class="input-tools">
+          <button class="tool-btn" id="btn-attach" title="Attach files or images (you can also drop or paste them)" data-i18n-title="html.attach.title">📎 FILE</button>
+          <button class="tool-btn" id="btn-voice" title="Voice input (Alt+V). In Chrome/Edge, speech is turned into text by the browser's cloud service" data-i18n-title="html.voice.title">🎙 VOICE<i class="lvl" id="voice-lvl"></i></button>
+          <div class="chips" id="chips"></div>
+          <button class="tool-btn ctx-btn" id="btn-ctx" title="Instructions and system prompt for the AI (Alt+I)" data-i18n-title="html.ctx.title">📜 …</button>
+          <button class="tool-btn ws-btn" id="btn-ws">📁 …</button>
+          <button class="tool-btn orch-btn" id="btn-orch">⚔ PARTY</button>
+          <button class="tool-btn perm-btn" id="btn-perm" data-i18n-title="html.perm.title">🛡 …</button>
+          <button class="tool-btn model-btn" id="btn-model">🤖 … ▾</button>
+          <input type="file" id="file-input" multiple hidden>
+        </div>
+      </div>
+      <div class="model-menu perm-menu" id="perm-menu" hidden role="menu" aria-label="Permissions"></div>
+      <div class="model-menu" id="model-menu" hidden role="menu" aria-label="Model" data-i18n-aria-label="html.model.aria"></div>
+      <div class="kujira" id="kujira" data-state="normal">
+        <canvas class="kj-face" width="32" height="32" role="img" aria-label="Yaseki Kujira" data-i18n-aria-label="html.kujira.aria"></canvas>
+        <b class="kj-state" aria-live="polite">STANDBY</b>
+      </div>
+      <div class="combo-box" id="combo-box">
+        <div class="combo-main">
+          <small id="tier">COMBO</small>
+          <span id="combo">0</span>
+        </div>
+        <div class="combo-side">
+          <div class="mult-row"><span id="mult">x1.00</span></div>
+          <div class="chain"><i id="chain-fill"></i></div>
+          <div class="power-row"><small>POWER</small><b id="power">0</b></div>
+          <div class="stage-row"><small data-i18n="html.stage">SCREEN</small><b id="stage-name">MONO</b></div>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="send" id="btn-send">SEND<small>Ctrl + ⏎</small></button>
+        <button class="stop" id="btn-stop">STOP<small>Esc</small></button>
+      </div>
+    </footer>
+
+    <!-- phones (mobile.js): MENU ← LOG → STATUS, swiped; the desktop parts are moved in here -->
+    <div class="m-pager" id="m-pager">
+      <nav class="m-pane m-menu" id="m-menu" aria-label="Menu" data-i18n-aria-label="html.m.menu"><div class="m-menu-btns" id="m-menu-btns"></div></nav>
+      <div class="m-pane m-main" id="m-main">
+        <div class="m-top">
+          <button class="m-btn" id="m-open-menu" aria-label="Open the menu (sessions, options)" data-i18n-aria-label="html.m.openMenu">☰<span class="m-badge" id="m-badge" hidden>!</span></button>
+          <canvas class="m-face" id="m-face" width="32" height="32" aria-hidden="true"></canvas>
+          <div class="m-title"><b id="m-title"></b><small id="m-st"></small></div>
+          <span class="m-combo" id="m-combo"></span>
+          <span class="m-dots" id="m-dots" aria-hidden="true"><i></i><i class="on"></i><i></i></span>
+          <button class="m-btn" id="m-open-side" aria-label="Open the status page (arena, Kujira, combo, quest log)" data-i18n-aria-label="html.m.openSide">▦</button>
+        </div>
+        <button class="m-scrim" id="m-scrim" tabindex="-1" aria-label="Close the menu" data-i18n-aria-label="html.m.closeMenu"></button>
+      </div>
+      <div class="m-pane m-side" id="m-side" aria-label="Status" data-i18n-aria-label="html.m.status"><div class="m-row" id="m-row"></div></div>
+    </div>
+  </div>
+
+  <div class="modal" id="shop" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><b>◆ Cr SHOP</b><button class="chip icon" id="shop-close" aria-label="Close" data-i18n-aria-label="html.close.aria">✕</button></div>
+      <div id="shop-list" class="shop-list"></div>
+      <div class="modal-sub">TOOL DEX <span id="dex-count"></span></div>
+      <div id="shop-dex" class="dex"></div>
+      <div class="modal-sub">STATS</div>
+      <div id="shop-stats" class="shop-stats"></div>
+    </div>
+  </div>
+
+  <div class="modal switcher" id="switcher" hidden></div>
+  <div class="modal options" id="options" hidden></div>
+  <div class="modal newsession" id="newsession" hidden></div>
+  <div class="modal grimoire" id="grimoire" hidden></div>
+  <div class="modal party" id="party" hidden></div>
+  <div class="modal guild" id="guild" hidden></div>
+  <aside class="worker-log" id="worker-log" hidden></aside>
+
+  <div id="toast" class="toast"></div>
+  <div class="cutin" id="cutin" aria-hidden="true"><div class="ci-band"><b class="ci-text"></b></div><canvas class="ci-face"></canvas></div>
+  <div id="banner" class="banner"><div class="b-title"></div><div class="b-sub"></div></div>
+  <canvas id="fx"></canvas>
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

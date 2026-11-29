@@ -1,0 +1,83 @@
+// grimoire strings. Keys: see web/js/i18n.js.
+const plural = (n, one, many) => (n === 1 ? one : many);
+
+export default {
+  ja: {
+    'gm.close': '閉じる',
+    'gm.loading': 'ページをめくっています…',
+    'gm.error': '読めませんでした: {msg}',
+    // wall strip status
+    'gm.st.system': '毎ターン先頭',
+    'gm.st.none': 'なし',
+    'gm.st.pending': '⟳ 次のターンで送信',
+    'gm.st.sent': '✓ 送信済み',
+    'gm.st.tools': '{n} 本',
+    // SYSTEM
+    'gm.sys.help': 'セッションの間は固定（プロバイダのキャッシュが効くように）。OS・シェル・作業フォルダはここに入ります。',
+    // AGENTS.md
+    'gm.agents.title': 'AGENTS.md — 指示書',
+    'gm.agents.help': '全体用 → リポジトリのルートから作業フォルダまでの順に読み、後のものほど優先。フォルダごとに {files} の先にある方。上限は全体用・プロジェクト用それぞれ {budget}。',
+    'gm.agents.empty': 'まだ指示書がありません',
+    'gm.agents.global': '全体',
+    'gm.agents.omitted': '✗ 上限超過で省略 ({size})',
+    'gm.agents.caption': 'AI に渡す本文（<system-reminder> の中身）',
+    'gm.agents.edit': '✎ 全体の指示を書く（OPTIONS → AGENTS.md）',
+    // markup: used with innerHTML; the <code></code> is filled with the path afterwards
+    'gm.agents.hint': 'このフォルダ用は <code></code> を置くと自動で読みます',
+    // ENV
+    'gm.env.help': '日付・タイムゾーン・git ブランチ。変わったときだけ、プロンプトの直前に足します。',
+    'gm.env.shell': 'run_command のシェル',
+    'gm.env.workspace': '作業フォルダ',
+    // TOOLS
+    'gm.tools.help': 'API の tools パラメータで渡すツール。🔒 は毎回 BOSS ENCOUNTER で承認。',
+    // footer
+    'gm.foot.total': '会話以外で毎ターン読む量 ≈ {n} tok（推定）',
+    'gm.foot.keys': 'Esc で閉じる · Alt+I',
+    'gm.hx.added': '足している文',
+    'gm.hx.title': '{harness} に足している文',
+    'gm.hx.help': 'このセッションは {harness} が自分の system prompt・ツール・指示ファイル（CLAUDE.md / AGENTS.md）で動きます。Crunch Code が足すのは、下の返答のルールだけです。',
+    'gm.hx.caption': '{harness} の system prompt の後ろに足す文',
+    'gm.hx.session': '{harness} のセッション ID',
+    'gm.hx.foot': '{harness} 本体の system prompt とツールは {harness} 側にあります',
+    // text blocks
+    'gm.pre.lines': '{n} 行',
+    'gm.copy': 'コピー',
+    'gm.copied': '✓ コピーしました',
+    'gm.copyFail': 'コピーできません',
+  },
+  en: {
+    'gm.close': 'Close',
+    'gm.loading': 'Turning the pages…',
+    'gm.error': 'Could not read it: {msg}',
+    'gm.st.system': 'First, every turn',
+    'gm.st.none': 'None',
+    'gm.st.pending': '⟳ Sent next turn',
+    'gm.st.sent': '✓ Sent',
+    'gm.st.tools': (v) => `${v.n} ${plural(v.n, 'tool', 'tools')}`,
+    'gm.sys.help': 'Stays the same for the whole session (so the provider’s cache works). The OS, shell and working folder go here.',
+    'gm.agents.title': 'AGENTS.md — instructions',
+    'gm.agents.help': 'Read in this order: global, then each folder from the repo root down to the working folder. Later ones win. In each folder, the first one found of {files}. Limit: {budget} each for global and project.',
+    'gm.agents.empty': 'No instructions yet',
+    'gm.agents.global': 'global',
+    'gm.agents.omitted': '✗ Over the limit, left out ({size})',
+    'gm.agents.caption': 'Text sent to the AI (inside <system-reminder>)',
+    'gm.agents.edit': '✎ Write global instructions (OPTIONS → AGENTS.md)',
+    'gm.agents.hint': 'For this folder, add <code></code> and it is read automatically',
+    'gm.env.help': 'Date, time zone and git branch. Added just before your prompt, only when they change.',
+    'gm.env.shell': 'Shell for run_command',
+    'gm.env.workspace': 'Working folder',
+    'gm.tools.help': 'Tools sent in the API tools parameter. 🔒 means you approve each use in a BOSS ENCOUNTER.',
+    'gm.foot.total': 'Read every turn, besides the chat ≈ {n} tok (estimate)',
+    'gm.foot.keys': 'Esc to close · Alt+I',
+    'gm.hx.added': 'what we add',
+    'gm.hx.title': 'Added to {harness}',
+    'gm.hx.help': "This session runs on {harness}'s own system prompt, tools and instruction files (CLAUDE.md / AGENTS.md). Crunch Code adds only the reply rules below.",
+    'gm.hx.caption': "Appended after {harness}'s system prompt",
+    'gm.hx.session': '{harness} session ID',
+    'gm.hx.foot': "{harness}'s own system prompt and tools live inside {harness}",
+    'gm.pre.lines': (v) => `${v.n} ${plural(v.n, 'line', 'lines')}`,
+    'gm.copy': 'Copy',
+    'gm.copied': '✓ Copied',
+    'gm.copyFail': 'Could not copy',
+  },
+};

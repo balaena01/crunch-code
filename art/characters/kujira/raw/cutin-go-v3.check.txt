@@ -1,0 +1,22 @@
+Saved [raw/cutin-go-v3.png](C:/Users/Kujira/adhd_herness/art/characters/kujira/raw/cutin-go-v3.png) — **1254 × 1254 px**, **3 generations**.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. OK
+7. OK
+8. OK
+9. SKIP: not in the frame
+
+Remaining mismatches: exceeds 32 colors, uneven pixel grid, translucent edge noise, tight margins, and simplified chest badge.
+
+```text
+BOX face and hair: 160 0 1010 770
+BOX scarf around the neck: 395 610 550 305
+BOX scarf end: 300 830 270 410
+BOX sleeve patches: 925 915 185 250
+BOX toggle button: 515 1035 310 135
+BOX chest badge: 720 885 150 170
+```

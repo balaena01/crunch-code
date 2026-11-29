@@ -1,0 +1,18 @@
+High-quality pixel art bust-up portrait of {{NAME}}, for a game cut-in.
+
+Match the attached reference images exactly: same face, hair, eyes, skin, outfit, colors and accessories. Key features: {{LOOK}}
+Personality: {{PERSONALITY}} Keep the expression in character.
+Extra notes: {{NOTES}}
+
+Details that must match the reference images exactly. This is a checklist: every item is checked on the finished image.
+{{DETAILS}}
+
+Framing: from the chest up, facing slightly to the left (three-quarter view). The head is large in the frame, the whole bust is centered with a little empty space around it. Square image.
+Expression and pose: {{POSE}}
+
+Pixel art rules:
+- Real, detailed high-resolution pixel art: about 128 x 128 art pixels for the whole image. Every art pixel is a crisp square block of the same size on one grid. No anti-aliasing, no blur, no soft gradients, no painterly brush strokes, no noise or dithering texture inside flat areas.
+- Limited palette: at most 32 colors, with clear light and shadow steps (cel-style shading).
+- A 1-pixel dark outline around the character (very dark navy, never pure black).
+- Strong lightness contrast between hair, skin and clothes, so the character still reads when turned black and white.
+- Background: completely transparent (real alpha). Do not draw any background colour, gradient, vignette, glow, halo or light panel; the pixels around the character stay fully transparent. No floor, no scenery, no frame, no text, no effects, no speed lines.

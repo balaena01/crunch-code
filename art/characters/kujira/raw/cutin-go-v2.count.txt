@@ -1,0 +1,10 @@
+PARTS: face and hair | scarf around the neck | scarf end | sleeve patches | toggle button | chest badge
+COUNT 1: nothing to count | reference - | new - | SAME
+COUNT 2: lines per stripe group | reference 3 (checklist) | new 3 | SAME
+COUNT 2: neck stripe direction | reference vertical (checklist) | new diagonal | DIFF
+COUNT 3: lines per stripe group | reference 3 (checklist) | new 3 | SAME
+COUNT 3: hanging-end stripe direction | reference horizontal (checklist) | new horizontal | SAME
+COUNT 4: white rings per round patch (count may vary) | reference 4 | new 2 | SAME
+COUNT 5: cords per toggle | reference 2 (checklist) | new 2 | SAME
+COUNT 5: tabs per toggle | reference 2 (checklist) | new - | NOT SHOWN
+COUNT 6: nothing to count | reference - | new - | SAME

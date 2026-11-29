@@ -1,0 +1,454 @@
+// Settings: model providers, models, registered workspaces, defaults. Modeled on dsh's
+// Settings → Models / Choose workspace:
+//   - a provider = endpoint + write-only API key + its model list (DeepSeek is built in)
+//   - a model is referenced as "<provider>/<model id>" (the model id may itself contain "/")
+//   - each model declares image input and optional reasoning-effort levels
+//   - workspaces are registered project folders; a session works in exactly one
+// Stored in ~/.crunch-code/config.json. Environment variables win and show up as locked.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { keyed } from './i18n.js';
+import { REPLY_LANGS, isReplyLang } from './languages.js';
+import { envOf, envKey } from './env.js';
+
+// ~/.crunch-code. The app used to be ADHD Herness: on the first start after the rename the old
+// ~/.adhd-herness folder (settings, sessions, stats, RAID records) is moved over in one piece.
+// It stays where it is when RAID worktrees are still in it (git remembers their paths) or when
+// the move fails; DATA_DIR_NOTE then says why, and the server prints it at start.
+export let DATA_DIR_NOTE = '';
+function pickDataDir() {
+  const fromEnv = envOf('DATA_DIR');
+  if (fromEnv) return path.resolve(fromEnv);
+  const dir = path.join(os.homedir(), '.crunch-code');
+  const old = path.join(os.homedir(), '.adhd-herness');
+  if (fs.existsSync(dir) || !fs.existsSync(old)) return dir;
+  let busy = false;
+  try {
+    busy = fs.readdirSync(path.join(old, 'worktrees')).length > 0;
+  } catch {
+    busy = false;
+  }
+  if (busy) {
+    DATA_DIR_NOTE = `kept ${old}: RAID worktrees are still inside`;
+    return old;
+  }
+  try {
+    fs.renameSync(old, dir);
+    DATA_DIR_NOTE = `moved ${old} → ${dir}`;
+    return dir;
+  } catch (err) {
+    DATA_DIR_NOTE = `kept ${old}: could not move it (${err.code || err.message})`;
+    return old;
+  }
+}
+export const DATA_DIR = pickDataDir();
+const FILE = path.join(DATA_DIR, 'config.json');
+export const DEFAULT_WORKSPACE = path.resolve(envOf('WORKSPACE') || process.cwd());
+const EFFORTS = ['off', 'low', 'medium', 'high'];
+
+// providers you can add with one click (the model list is yours to fill or fetch)
+export const PRESETS = [
+  { id: 'openai', label: 'OpenAI', baseURL: 'https://api.openai.com/v1', keyEnv: 'OPENAI_API_KEY' },
+  { id: 'openrouter', label: 'OpenRouter', baseURL: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY' },
+  { id: 'ollama', label: 'Ollama (local)', baseURL: 'http://127.0.0.1:11434/v1', noKey: true },
+];
+
+const BUILTIN = {
+  mock: { id: 'mock', label: 'MOCK', kind: 'mock', builtin: true, models: [{ id: 'mock-agent', label: 'MOCK AGENT', vision: true }] },
+  deepseek: {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    baseURL: 'https://api.deepseek.com',
+    keyEnv: 'DEEPSEEK_API_KEY',
+    builtin: true,
+    models: [
+      { id: 'deepseek-chat', label: 'DeepSeek Chat' },
+      { id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' },
+    ],
+  },
+};
+
+const isLocalURL = (u) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(u || '');
+const short = (s, n) => String(s == null ? '' : s).trim().slice(0, n);
+
+function readFile() {
+  try {
+    const v = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    return v && typeof v === 'object' ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+function cleanModel(m) {
+  const id = short(m && m.id, 200);
+  if (!id || /\s/.test(id)) return null;
+  const efforts = Array.isArray(m.efforts) ? m.efforts.filter((e) => EFFORTS.includes(e)) : null;
+  return { id, label: short(m.label, 60) || id, vision: !!m.vision, efforts: efforts && efforts.some((e) => e !== 'off') ? efforts : null };
+}
+
+export class Settings {
+  constructor() {
+    this.file = readFile();
+    this.migrateLegacy();
+    if (!this.file.providers || typeof this.file.providers !== 'object') this.file.providers = {};
+    if (!Array.isArray(this.file.workspaces)) this.file.workspaces = [];
+    if (!this.file.workspaces.includes(DEFAULT_WORKSPACE)) this.file.workspaces.unshift(DEFAULT_WORKSPACE);
+    this.env = this.readEnv();
+  }
+
+  // the previous single-model OPTIONS wrote provider/model/baseURL/apiKey/vision at the top level
+  migrateLegacy() {
+    const f = this.file;
+    if (!('provider' in f) && !('apiKey' in f) && !('model' in f) && !('baseURL' in f)) return;
+    f.providers = f.providers || {};
+    const model = f.model || 'deepseek-chat';
+    if (f.apiKey || f.provider === 'openai') {
+      if (!f.baseURL || /deepseek/i.test(f.baseURL)) {
+        f.providers.deepseek = { ...(f.providers.deepseek || {}), apiKey: f.apiKey || undefined };
+        f.defaultModel = `deepseek/${model}`;
+      } else {
+        f.providers.custom = { label: 'Custom', baseURL: f.baseURL, apiKey: f.apiKey || '', models: [{ id: model, label: model, vision: !!f.vision }] };
+        f.defaultModel = `custom/${model}`;
+      }
+    } else if (f.provider === 'mock') f.defaultModel = 'mock/mock-agent';
+    for (const k of ['provider', 'apiKey', 'model', 'baseURL', 'vision']) delete f[k];
+  }
+
+  readEnv() {
+    const e = process.env;
+    const ownKey = envOf('API_KEY');
+    const key = ownKey || e.DEEPSEEK_API_KEY || '';
+    const baseURL = envOf('BASE_URL');
+    const modelEnv = envOf('MODEL');
+    const provider = envOf('PROVIDER');
+    const out = { keys: {}, extra: null, defaultModel: null, locks: {} };
+    if (baseURL && !/deepseek/i.test(baseURL)) {
+      // a custom endpoint given on the command line becomes a locked "env" provider
+      const model = modelEnv || 'default';
+      out.extra = { id: 'env', label: 'ENV', baseURL, apiKey: ownKey || e.OPENAI_API_KEY || '', locked: true, models: [{ id: model, label: model, vision: envOf('VISION') === '1' }] };
+      out.defaultModel = `env/${model}`;
+    } else {
+      if (key) out.keys.deepseek = ownKey ? envKey('API_KEY') : 'DEEPSEEK_API_KEY';
+      if (modelEnv) out.defaultModel = `deepseek/${modelEnv}`;
+    }
+    if (e.OPENAI_API_KEY) out.keys.openai = 'OPENAI_API_KEY';
+    if (e.OPENROUTER_API_KEY) out.keys.openrouter = 'OPENROUTER_API_KEY';
+    if (provider === 'mock') out.defaultModel = 'mock/mock-agent';
+    else if (provider === 'openai' && !out.defaultModel) out.defaultModel = 'deepseek/deepseek-chat';
+    if (out.defaultModel) out.locks.defaultModel = provider === 'mock' ? envKey('PROVIDER') : envKey('MODEL');
+    if (envOf('MAX_STEPS')) out.locks.maxSteps = envKey('MAX_STEPS');
+    return out;
+  }
+
+  save() {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(FILE, JSON.stringify(this.file, null, 2), { mode: 0o600 });
+  }
+
+  get maxSteps() {
+    return Number(envOf('MAX_STEPS') || this.file.maxSteps || 12);
+  }
+
+  // ── providers ────────────────────────────────────────────────────────
+  providers() {
+    const list = [];
+    const saved = this.file.providers;
+    const add = (base, over = {}) => {
+      const envName = this.env.keys[base.id] || (base.keyEnv && process.env[base.keyEnv] ? base.keyEnv : '');
+      const apiKey = over.apiKey || (envName ? process.env[envName] : '') || base.apiKey || '';
+      const models = (Array.isArray(over.models) && over.models.length ? over.models : base.models || []).map(cleanModel).filter(Boolean);
+      list.push({
+        id: base.id,
+        label: over.label || base.label,
+        kind: base.kind || 'openai',
+        baseURL: over.baseURL || base.baseURL || '',
+        apiKey,
+        keySource: over.apiKey ? 'saved' : envName ? `env:${envName}` : base.apiKey ? 'env' : '',
+        noKey: !!base.noKey || isLocalURL(over.baseURL || base.baseURL),
+        builtin: !!base.builtin,
+        locked: !!base.locked,
+        customModels: Array.isArray(over.models) && over.models.length > 0,
+        models,
+      });
+    };
+    add(BUILTIN.mock);
+    add(BUILTIN.deepseek, saved.deepseek || {});
+    if (this.env.extra) add(this.env.extra);
+    for (const [id, p] of Object.entries(saved)) {
+      if (BUILTIN[id] || id === 'env' || !p || typeof p !== 'object') continue;
+      const preset = PRESETS.find((x) => x.id === id) || {};
+      add({ id, label: p.label || preset.label || id, baseURL: p.baseURL || preset.baseURL, keyEnv: preset.keyEnv, noKey: preset.noKey, models: [] }, p);
+    }
+    return list;
+  }
+
+  // external harnesses (Claude Code, Codex): set by server/index.js
+  harnessProviders() {
+    return this.harness ? this.harness.providers() : [];
+  }
+
+  models() {
+    const out = [];
+    for (const p of this.providers()) {
+      const ready = p.kind === 'mock' || !!p.apiKey || p.noKey;
+      for (const m of p.models) {
+        out.push({ ref: `${p.id}/${m.id}`, provider: p.id, providerLabel: p.label, id: m.id, label: m.label, vision: p.kind === 'mock' || m.vision, efforts: m.efforts, ready, reason: ready ? '' : 'noKey' });
+      }
+    }
+    for (const h of this.harnessProviders()) {
+      for (const m of h.models) {
+        out.push({ ref: `${h.id}/${m.id}`, provider: h.id, providerLabel: h.label, id: m.id, label: m.label, description: m.description || '', vision: m.vision !== false, efforts: m.efforts || null, ready: h.ready, reason: h.ready ? '' : h.reason, harness: true });
+      }
+    }
+    return out;
+  }
+
+  resolve(ref) {
+    if (!ref || typeof ref !== 'string') return null;
+    const i = ref.indexOf('/');
+    if (i < 1) return null;
+    // a harness model resolves even before (or without) the harness's live model list, so a
+    // session keeps its model across restarts; "ready" says whether it can run right now
+    const h = this.harnessProviders().find((x) => x.id === ref.slice(0, i));
+    if (h) {
+      const id = ref.slice(i + 1);
+      const m = h.models.find((x) => x.id === id) || { id, label: id, efforts: null };
+      return { ref, label: m.label, provider: 'harness', harness: h.id, providerLabel: h.label, model: m.id, vision: m.vision !== false, efforts: m.efforts || null, ready: h.ready, reason: h.reason };
+    }
+    const p = this.providers().find((x) => x.id === ref.slice(0, i));
+    const m = p && p.models.find((x) => x.id === ref.slice(i + 1));
+    if (!m) return null;
+    return {
+      ref,
+      label: m.label,
+      provider: p.kind === 'mock' ? 'mock' : 'openai',
+      providerLabel: p.label,
+      baseURL: p.baseURL,
+      apiKey: p.apiKey,
+      model: m.id,
+      vision: p.kind === 'mock' || m.vision,
+      efforts: m.efforts,
+      ready: p.kind === 'mock' || !!p.apiKey || p.noKey,
+    };
+  }
+
+  get defaultModel() {
+    const want = this.env.defaultModel || this.file.defaultModel;
+    if (this.resolve(want)) return want;
+    // first usable real model, else the mock
+    const first = this.models().find((m) => m.ready && m.provider !== 'mock');
+    return first ? first.ref : 'mock/mock-agent';
+  }
+
+  setDefaultModel(ref, effort) {
+    if (this.env.locks.defaultModel || !this.resolve(ref)) return;
+    this.file.defaultModel = ref;
+    this.file.defaultEffort = effort || null;
+    this.save();
+  }
+
+  get defaultEffort() {
+    return this.file.defaultEffort || null;
+  }
+
+  upsertProvider(id, body = {}) {
+    if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id)) throw keyed('err.providerId');
+    if (['mock', 'env', 'claude-code', 'codex', 'grok', 'gemini'].includes(id)) throw keyed('err.idReserved');
+    const cur = this.file.providers[id] || {};
+    const next = { ...cur };
+    if (body.label !== undefined) next.label = short(body.label, 40);
+    if (body.baseURL !== undefined) {
+      let ok = false;
+      try {
+        ok = /^https?:$/.test(new URL(String(body.baseURL)).protocol);
+      } catch {
+        ok = false;
+      }
+      if (!ok) throw keyed('err.baseUrlScheme');
+      next.baseURL = String(body.baseURL).replace(/\/+$/, '');
+    }
+    if (body.clearKey) delete next.apiKey;
+    else if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
+      const k = body.apiKey.trim();
+      if (k.length > 400 || /\s/.test(k)) throw keyed('err.keyFormat');
+      next.apiKey = k;
+    }
+    if (body.models !== undefined) {
+      if (!Array.isArray(body.models)) throw new Error('models must be a list');
+      const ms = body.models.map(cleanModel).filter(Boolean);
+      const seen = new Set();
+      next.models = ms.filter((m) => !seen.has(m.id) && seen.add(m.id));
+      if (!next.models.length && !BUILTIN[id]) throw keyed('err.needModel');
+    }
+    if (!BUILTIN[id] && !next.baseURL) throw keyed('err.baseUrlNeeded');
+    this.file.providers[id] = next;
+    this.save();
+  }
+
+  removeProvider(id) {
+    if (BUILTIN[id]) {
+      // a built-in provider can only be reset (key and model list)
+      delete this.file.providers[id];
+    } else delete this.file.providers[id];
+    if (this.file.defaultModel && this.file.defaultModel.startsWith(`${id}/`)) delete this.file.defaultModel;
+    this.save();
+  }
+
+  setMaxSteps(n) {
+    if (this.env.locks.maxSteps) throw keyed('err.maxStepsLocked');
+    const v = Math.round(Number(n));
+    if (!(v >= 1 && v <= 50)) throw keyed('err.maxStepsRange');
+    this.file.maxSteps = v;
+    this.save();
+  }
+
+  // permission mode for new sessions: read | ask | edit. FULL is never a default: it is picked
+  // per session, on purpose
+  get defaultPermission() {
+    return ['read', 'ask', 'edit'].includes(this.file.defaultPermission) ? this.file.defaultPermission : 'ask';
+  }
+
+  setDefaultPermission(v) {
+    if (!['read', 'ask', 'edit'].includes(v)) return;
+    this.file.defaultPermission = v;
+    this.save();
+  }
+
+  // AI reply language: 'ui' (same as the UI, default) | 'match' | a REPLY_LANGS id
+  get replyLang() {
+    return isReplyLang(this.file.replyLang) ? this.file.replyLang : 'ui';
+  }
+
+  setReplyLang(v) {
+    if (!isReplyLang(v)) throw keyed('err.replyLang');
+    this.file.replyLang = v;
+    this.save();
+  }
+
+  // ── workspaces ───────────────────────────────────────────────────────
+  get workspaces() {
+    return this.file.workspaces.slice();
+  }
+
+  get lastWorkspace() {
+    const w = this.file.lastWorkspace;
+    return w && this.file.workspaces.includes(w) ? w : DEFAULT_WORKSPACE;
+  }
+
+  addWorkspace(p, { last = false } = {}) {
+    const abs = path.resolve(String(p || ''));
+    let st;
+    try {
+      st = fs.statSync(abs);
+    } catch {
+      throw keyed('err.folderNotFound', { path: abs });
+    }
+    if (!st.isDirectory()) throw keyed('err.notFolder', { path: abs });
+    const list = this.file.workspaces.filter((x) => x !== abs);
+    list.unshift(abs);
+    this.file.workspaces = list.slice(0, 30);
+    if (last) this.file.lastWorkspace = abs;
+    this.save();
+    return abs;
+  }
+
+  removeWorkspace(p) {
+    const abs = path.resolve(String(p || ''));
+    this.file.workspaces = this.file.workspaces.filter((x) => x !== abs);
+    if (!this.file.workspaces.length) this.file.workspaces = [DEFAULT_WORKSPACE];
+    if (this.file.lastWorkspace === abs) delete this.file.lastWorkspace;
+    this.save();
+  }
+
+  // what the OPTIONS screen sees: keys are never sent back, only where they come from
+  public() {
+    return {
+      providers: this.providers().map((p) => ({
+        id: p.id,
+        label: p.label,
+        kind: p.kind,
+        baseURL: p.baseURL,
+        hasKey: !!p.apiKey,
+        keyHint: p.keySource === 'saved' && p.apiKey.length > 8 ? `••••${p.apiKey.slice(-4)}` : p.apiKey ? '••••' : '',
+        keySource: p.keySource,
+        noKey: p.noKey,
+        builtin: p.builtin,
+        locked: p.locked,
+        customModels: p.customModels,
+        models: p.models,
+      })),
+      presets: PRESETS,
+      models: this.models(),
+      defaultModel: this.defaultModel,
+      defaultEffort: this.defaultEffort,
+      maxSteps: this.maxSteps,
+      replyLang: this.replyLang,
+      defaultPermission: this.defaultPermission,
+      replyLangs: REPLY_LANGS,
+      locks: this.env.locks,
+      workspaces: this.workspaces,
+      defaultWorkspace: DEFAULT_WORKSPACE,
+      dataDir: DATA_DIR,
+      autoApprove: envOf('AUTO_APPROVE') === '1',
+    };
+  }
+}
+
+// ── folder browser (names of directories only) ─────────────────────────
+const SKIP = new Set(['node_modules', '$RECYCLE.BIN', 'System Volume Information']);
+// the repository that contains `dir`, found by walking up like git does; null outside a repo
+export function gitRoot(dir) {
+  if (!dir) return null;
+  let d = path.resolve(dir);
+  for (let i = 0; i < 64; i++) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    const up = path.dirname(d);
+    if (up === d) return null;
+    d = up;
+  }
+  return null;
+}
+
+export function gitBranch(dir) {
+  const root = gitRoot(dir);
+  if (!root) return '';
+  try {
+    let gitDir = path.join(root, '.git');
+    if (fs.statSync(gitDir).isFile()) {
+      // worktrees and submodules: ".git" is a file that says "gitdir: <path>"
+      const m = fs.readFileSync(gitDir, 'utf8').match(/^gitdir:\s*(.+)$/m);
+      if (!m) return '';
+      gitDir = path.resolve(root, m[1].trim());
+    }
+    const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+    const m = head.match(/^ref: refs\/heads\/(.+)$/);
+    return m ? m[1] : head.slice(0, 7);
+  } catch {
+    return '';
+  }
+}
+
+export function listDirs(p) {
+  const abs = path.resolve(p || os.homedir());
+  let entries;
+  try {
+    entries = fs.readdirSync(abs, { withFileTypes: true });
+  } catch (err) {
+    throw keyed('err.cantOpen', { path: abs, code: err.code || err.message });
+  }
+  const dirs = entries
+    .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !SKIP.has(e.name))
+    .slice(0, 600)
+    .map((e) => {
+      const full = path.join(abs, e.name);
+      return { name: e.name, path: full, git: fs.existsSync(path.join(full, '.git')) };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+  const parent = path.dirname(abs);
+  let roots = ['/'];
+  if (process.platform === 'win32') roots = 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((d) => `${d}:\\`).filter((d) => fs.existsSync(d));
+  return { path: abs, parent: parent !== abs ? parent : null, dirs, roots, home: os.homedir(), git: fs.existsSync(path.join(abs, '.git')), branch: gitBranch(abs) };
+}

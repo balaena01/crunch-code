@@ -1,0 +1,3047 @@
+import { toVar } from './theme.js';
+import { Sfx } from './audio.js';
+import { FX } from './fx.js';
+import { Economy, UPGRADES, CARD_LEVELS, cardLevel } from './economy.js';
+import { Composer } from './composer.js';
+import { Arena } from './arena.js';
+import { Transcript } from './transcript.js';
+import { api, readSSE } from './api.js';
+import { SessionHub, SessionBar, Switcher, STATES, isRunning } from './sessions.js';
+import { OptionsMenu } from './settings.js';
+import { NewSessionDialog, ModelMenu } from './newsession.js';
+import { Grimoire } from './grimoire.js';
+import { Guild } from './guild.js';
+import { PermissionMenu, permOf } from './permission.js';
+import { replayTurn } from './replay.js';
+import { Attachments, thumbnail } from './attachments.js';
+import { Voice } from './voice.js';
+import { C, TIERS, fmt, fmtBig, estimateTokens, rarityOf, argsLabel } from './theme.js';
+import { t, applyStatic } from './i18n.js';
+import { PartySelect, PARTY_DEMO, rankUp } from './party.js';
+import { showPopover, hidePopover, closeOnOutside, openPopover } from './popover.js';
+import { OrchMenu, WorkerLog, orchChip, orchLevel, authOf, typeInfo, typeLabel } from './orch.js';
+import { RANK_COLORS } from './radar.js';
+import { startIconizer, plain } from './icons.js';
+import { Kujira } from './kujira.js';
+import { Mobile } from './mobile.js';
+import { startMarquee } from './marquee.js';
+import { startPushPresence, onNotificationOpen } from './push.js';
+import { CutIn } from './cutin.js';
+import { lightbox } from './media.js';
+import { Studio } from './studio.js';
+import { castFor } from './faces.js';
+
+// no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
+startIconizer(document.body);
+
+// fill the static markup (index.html data-i18n*) before anything reads or replaces it
+applyStatic();
+
+const $ = (id) => document.getElementById(id);
+const root = document.documentElement;
+const appEl = document.getElementById('app');
+
+const sfx = new Sfx();
+const fx = new FX($('fx'));
+const econ = new Economy();
+const transcript = new Transcript($('transcript'));
+// orchestrator mode: PARTY SELECT, the worker log drawer, and the global orchestrator config
+let orchConfig = { authority: 2, formationAnimation: true };
+let charList = []; // GET /api/characters → characters (faces in PARTY SELECT)
+const party = new PartySelect($('party'), {
+  sfx,
+  fx,
+  toast: (msg) => toast(msg, C.lemon),
+  onGuild: () => guild.open('heroes'),
+  faceOf: (ref) => charList.find((c) => c.id === castFor(settings.cast, settings.mascot, ref)) || null,
+  onStarted: ({ tasks }) => {
+    quest('⚔', `RAID START · ${tasks} tasks`, C.lemon);
+    celebrate(3, 'RAID START!', { kind: 'raid', color: C.lemon, sub: t('party.start.sub', { n: tasks }) });
+  },
+});
+// GUILD: hero stats and the orchestrator editors (profiles, policy, task types, workflows, settings)
+const guild = new Guild($('guild'), {
+  sfx,
+  toast: (msg, color) => toast(msg, color || C.lemon),
+  getSession: () => hub.get(focusId),
+  openSession: (id) => focusSession(id),
+  getMascot: () => settings.mascot || 'kujira',
+  setMascot: (id) => setMascot(id),
+  getCast: () => settings.cast || {},
+  setCast: (key, id) => setCast(key, id),
+  onChanged: (kind, value) => {
+    if (kind === 'config' && value && typeof value === 'object') orchConfig = { ...orchConfig, ...value };
+    if (kind === 'characters' && value && Array.isArray(value.characters)) charList = value.characters;
+  },
+});
+const workerLog = new WorkerLog($('worker-log'), {
+  sfx,
+  viewEvent: (v, ev) => viewEvent(v, ev),
+  createView: (body, label) => {
+    const tr = new Transcript(body);
+    tr.sid = focusId; // a worker's pictures come from the same session's folders
+    return tr.startAssistant(label);
+  },
+});
+
+const params = new URLSearchParams(location.search);
+// dev: ?replay plays web/dev/replay.json; ?raid=demo plays a recorded orchestrator RAID (party arena)
+const RAID_DEMO = params.get('raid');
+const REPLAY = params.has('replay') || params.has('raid');
+const REPLAY_URL = RAID_DEMO ? '/dev/raid-replay.json' : '/dev/replay.json';
+let busy = false;
+let focusId = null; // the session on screen
+let streamCtl = null; // its live stream
+let abortCtl = null;
+let model = 'mock-agent';
+let serverVision = true;
+let turn = null;
+
+// ── settings ──────────────────────────────────────────────────────────
+const SETTINGS_KEY = 'adhd-herness:settings:v1'; // old app name kept on purpose: saved progress and settings carry over
+const FX_LEVELS = [
+  { label: 'FX: FULL', density: 1 },
+  { label: 'FX: LITE', density: 0.35 },
+  { label: 'FX: CALM', density: 0 },
+];
+let settings = { volume: 0.7, muted: false, fx: 0, music: true, typingSound: true, shake: true, lowFlash: false, kujira: true, mascot: 'kujira', cast: {}, autoArena: false, alertToast: true, alertSound: true, alertOS: false, titleBadge: true, voiceLang: 'auto' };
+try {
+  settings = { ...settings, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') };
+} catch {
+  /* defaults */
+}
+const saveSettings = () => {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    /* non-persistent */
+  }
+};
+
+// ── HUD ───────────────────────────────────────────────────────────────
+const hud = { shown: econ.dopa, val: $('dopa-val'), box: $('dopa') };
+const hudTarget = () => {
+  const r = hud.box.getBoundingClientRect();
+  return { x: r.left + 22, y: r.top + r.height / 2 };
+};
+const arenaCenter = () => {
+  const r = $('arena').getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+};
+
+function flyCoins(n, from, color = C.lemon) {
+  const to = hudTarget();
+  for (let i = 0; i < n; i++) {
+    fx.coin(from.x + (Math.random() - 0.5) * 60, from.y + (Math.random() - 0.5) * 40, to.x, to.y, { color, delay: i * 0.04, onArrive: () => sfx.coin() });
+  }
+}
+
+let lastBump = 0;
+econ.on('gain', () => {
+  const now = performance.now();
+  if (now - lastBump < 90) return;
+  lastBump = now;
+  hud.box.animate([{ transform: 'scale(1.08)' }, { transform: 'scale(1)' }], { duration: 160, easing: 'ease-out' });
+  refreshShopBadge();
+});
+
+econ.on('levelup', (lv) => {
+  const t = hudTarget();
+  cutin.show('win', { stage: Number(root.dataset.tier || 0), text: `LV ${lv}` });
+  celebrate(lv % 5 === 0 ? 4 : 3, 'LEVEL UP!', { sub: `LV ${lv}`, color: C.mint, x: t.x + 120, y: t.y + 40, kind: 'level' });
+  refreshShopBadge();
+});
+
+// ── celebrations ───────────────────────────────────────────────────────
+// One entry point for every "stage up" moment: slot-style sound (5 tiers), a BIG WIN banner,
+// full-screen sunburst / flash / confetti / coin shower, and a screen shake.
+// A smaller moment never stomps on a bigger one that is still playing.
+let appShake = 0;
+let lastCelebration = { at: -1e9, level: 0 };
+let finaleUntil = 0;
+
+// Each kind of moment has its own visual vocabulary; combo/chain tiers get a fixed,
+// escalating look per tier (so "spiral" comes to mean GREAT), other kinds rotate without
+// repeating back to back. Level 4+ adds the slot-cabinet marquee, level 5 adds fireworks.
+const STYLE_SETS = {
+  combo: [['starfall'], ['spiral'], ['sunburst', 'lightning'], ['fireworks', 'marquee'], ['sunburst', 'spiral', 'starfall', 'marquee'], ['fireworks', 'spiral', 'lightning', 'marquee', 'starfall']],
+  chain: [['ripple'], ['ripple', 'spiral'], ['ripple', 'lightning'], ['ripple', 'sunburst', 'marquee'], ['ripple', 'spiral', 'starfall', 'marquee'], ['ripple', 'fireworks', 'lightning', 'marquee']],
+  level: [['spiral', 'starfall'], ['spiral', 'fireworks'], ['starfall', 'sunburst']],
+  money: [['fountain', 'sunburst'], ['fountain', 'marquee'], ['fountain', 'fireworks']],
+  raid: [['lightning', 'sunburst'], ['lightning', 'fireworks'], ['ripple', 'lightning']],
+  card: [['sunburst'], ['spiral', 'starfall'], ['ripple', 'sunburst']],
+  rank: [['fireworks', 'starfall'], ['fireworks', 'marquee']],
+  special: [['lightning'], ['sunburst', 'lightning'], ['fireworks', 'lightning']],
+  think: [['spiral'], ['starfall', 'spiral'], ['ripple', 'starfall']],
+};
+const ENTRANCE = { combo: 'slam', chain: 'spin', level: 'letters', money: 'drop', raid: 'slam', card: 'spin', rank: 'letters', special: 'slam', finale: 'letters', think: 'spin' };
+const lastStyle = {};
+function pickStyles(kind, level, tier) {
+  const sets = STYLE_SETS[kind] || STYLE_SETS.level;
+  let set;
+  if ((kind === 'combo' || kind === 'chain') && tier) set = sets[Math.min(sets.length - 1, tier - 1)];
+  else {
+    let i = Math.floor(Math.random() * sets.length);
+    if (sets.length > 1 && i === lastStyle[kind]) i = (i + 1) % sets.length;
+    lastStyle[kind] = i;
+    set = sets[i];
+  }
+  const out = [...set];
+  if (level >= 4 && !out.includes('marquee')) out.push('marquee');
+  if (level >= 5 && !out.includes('fireworks')) out.push('fireworks');
+  return out;
+}
+
+// ── celebrations ───────────────────────────────────────────────────────
+// One entry point for every "stage up" moment: a kind-specific sound cue (5 tiers), a BIG WIN
+// banner with a kind-specific entrance, full-screen styles, and a screen shake.
+// A smaller moment never stomps on a bigger one that is still playing, and nothing interrupts
+// the payout finale.
+function celebrate(level, title, { color = C.lemon, rainbow = false, sub = '', x, y, kind = '', tier, entrance } = {}) {
+  level = Math.max(1, Math.min(5, Math.round(level)));
+  const now = performance.now();
+  const stillPlaying = now - lastCelebration.at < 450 + lastCelebration.level * 280;
+  if (now < finaleUntil || (stillPlaying && level < lastCelebration.level)) {
+    if (x != null) fx.burst(x, y, { count: 20 * level, colors: [color, '#fff'], speed: 420, life: 0.7 });
+    return;
+  }
+  lastCelebration = { at: now, level };
+  sfx.celebrate(level, kind, { tier });
+  showBanner(title, { level, color, rainbow, sub, kind, entrance: entrance || ENTRANCE[kind] || 'slam' });
+  if (settings.fx === 2) return; // CALM: sound + banner only
+  fx.celebrate({ x: x ?? window.innerWidth / 2, y: y ?? window.innerHeight * 0.32, level, color, rainbow, styles: pickStyles(kind, level, tier) });
+  appShake = Math.max(appShake, [0, 3, 6, 10, 14, 20][level]);
+}
+
+const BANNER_IN = {
+  slam: [
+    { opacity: 0, transform: 'translate(-50%, -10px) scale(3.2) rotate(-12deg)', filter: 'blur(8px)' },
+    { opacity: 1, transform: 'translate(-50%, 0) scale(0.9) rotate(-3deg)', filter: 'blur(0px)' },
+  ],
+  drop: [
+    { opacity: 0, transform: 'translate(-50%, -280px) scale(1) rotate(-3deg)' },
+    { opacity: 1, transform: 'translate(-50%, 16px) scale(1.06, 0.88) rotate(-3deg)' },
+  ],
+  spin: [
+    { opacity: 0, transform: 'translate(-50%, 0) perspective(700px) rotateY(-540deg) scale(0.4) rotate(-3deg)' },
+    { opacity: 1, transform: 'translate(-50%, 0) perspective(700px) rotateY(12deg) scale(1.08) rotate(-3deg)' },
+  ],
+  letters: [
+    { opacity: 1, transform: 'translate(-50%, 0) scale(1) rotate(-2deg)' },
+    { opacity: 1, transform: 'translate(-50%, 0) scale(1) rotate(-3deg)' },
+  ],
+};
+
+function showBanner(title, { level = 2, color = C.pink, rainbow = false, sub = '', kind = '', entrance = 'slam', hold } = {}) {
+  const el = $('banner');
+  const titleEl = el.querySelector('.b-title');
+  el.getAnimations({ subtree: true }).forEach((a) => a.cancel());
+  el.className = `banner lv-${level}${rainbow ? ' rainbow' : ''}${kind ? ` k-${kind}` : ''}${entrance === 'letters' ? ' letters' : ''}`;
+  el.style.setProperty('--c', toVar(color));
+  titleEl.textContent = '';
+  if (entrance === 'letters') {
+    Array.from(title).forEach((ch, i) => {
+      const sp = document.createElement('span');
+      sp.textContent = ch === ' ' ? ' ' : ch;
+      titleEl.appendChild(sp);
+      sp.animate(
+        [{ transform: 'translateY(-80px) scale(0)', opacity: 0 }, { transform: 'translateY(10px) scale(1.4)', opacity: 1, offset: 0.6 }, { transform: 'translateY(0) scale(1)', opacity: 1 }],
+        { duration: 440, delay: i * 45, easing: 'cubic-bezier(.2,1.4,.4,1)', fill: 'backwards' },
+      );
+    });
+  } else titleEl.textContent = title;
+  el.querySelector('.b-sub').textContent = sub;
+  hold = hold ?? 650 + level * 330;
+  const total = hold + 650;
+  const [from, land] = BANNER_IN[entrance] || BANNER_IN.slam;
+  el.animate(
+    [
+      from,
+      { ...land, offset: 140 / total },
+      { opacity: 1, transform: 'translate(-50%, 0) scale(1) rotate(-3deg)', offset: 260 / total },
+      { opacity: 1, transform: 'translate(-50%, 0) scale(1) rotate(-3deg)', offset: Math.min(0.97, (260 + hold) / total) },
+      { opacity: 0, transform: 'translate(-50%, -34px) scale(1.35) rotate(-3deg)', filter: 'blur(5px)' },
+    ],
+    { duration: total, easing: 'cubic-bezier(.2,1,.3,1)' },
+  );
+  if (level >= 4) titleEl.animate([{ transform: 'translate(-4px, 1px)' }, { transform: 'translate(4px, -1px)' }], { duration: 55, iterations: Math.round(hold / 55), direction: 'alternate' });
+}
+
+// The turn's payout climax, slot-machine style: the cabinet marquee chases, "TOTAL WIN" drops
+// in and the counter rolls up under a siren and riser, then the tier name lands with a huge hit,
+// fireworks, a coin fountain and a long fanfare over a victory beat.
+function payoutFinale(total, tier, rank) {
+  const NAMES = ['', 'BIG WIN!', 'MEGA WIN!!', 'GRAND JACKPOT!!!'];
+  const COLORS = ['', '#ffd23f', '#ff3b5c', '#ffd23f'];
+  const hit = sfx.jackpotFinale(tier);
+  const now = performance.now();
+  finaleUntil = now + (hit + 2.4) * 1000;
+  lastCelebration = { at: now + hit * 1000, level: 6 };
+  const calm = settings.fx === 2;
+  if (!calm) {
+    fx.marqueeFor(hit + 2.8, tier >= 3 ? [C.pink, C.lemon, C.cyan, C.mint, C.grape] : null);
+    fx.celebrate({ level: 2, styles: ['starfall'], color: '#ffd23f' });
+    appShake = Math.max(appShake, 4);
+  }
+  showBanner('TOTAL WIN', { level: 3, kind: 'money', color: '#ffd23f', sub: '0 ◆', entrance: 'drop', hold: hit * 1000 - 200 });
+  const subEl = $('banner').querySelector('.b-sub');
+  const start = performance.now();
+  const roll = () => {
+    const k = Math.min(1, (performance.now() - start) / (hit * 1000));
+    subEl.textContent = `${fmt(total * k * k)} ◆`;
+    if (k < 1) requestAnimationFrame(roll);
+  };
+  requestAnimationFrame(roll);
+  setTimeout(() => {
+    showBanner(NAMES[tier], { level: 3 + tier, kind: 'finale', rainbow: tier >= 3, color: COLORS[tier], sub: `+${fmt(total)} ◆${rank ? `  ·  RANK ${rank}` : ''}`, entrance: 'letters', hold: 2200 + tier * 400 });
+    if (calm) return;
+    const styles = ['fireworks', 'fountain', 'sunburst'];
+    if (tier >= 2) styles.push('starfall', 'ripple');
+    if (tier >= 3) styles.push('lightning', 'spiral');
+    fx.celebrate({ level: 5, color: COLORS[tier], rainbow: tier >= 3, styles });
+    appShake = Math.max(appShake, 14 + tier * 4);
+  }, hit * 1000);
+}
+
+function hudFrame(dt) {
+  const target = econ.dopa;
+  if (hud.shown < target) hud.shown = Math.min(target, hud.shown + Math.max(1, (target - hud.shown) * Math.min(1, dt * 6)));
+  else hud.shown = target;
+  hud.val.textContent = fmtBig(hud.shown);
+  $('lv').textContent = `LV ${econ.level}`;
+  const need = econ.xpFor(econ.level);
+  const into = Math.max(0, econ.xpInto);
+  $('xp-fill').style.transform = `scaleX(${Math.min(1, into / need)})`;
+  $('xp-text').textContent = `${fmtBig(into)} / ${fmtBig(need)} XP`;
+}
+
+// ── quest log ─────────────────────────────────────────────────────────
+const questEl = $('quest');
+function quest(icon, text, color = C.ink) {
+  const li = document.createElement('li');
+  const d = new Date();
+  li.innerHTML = `<span class="qi"></span><span class="qt"></span><span class="qtime">${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}</span>`;
+  li.querySelector('.qi').textContent = icon;
+  li.querySelector('.qi').style.color = toVar(color);
+  li.querySelector('.qt').textContent = text;
+  questEl.appendChild(li);
+  while (questEl.children.length > 120) questEl.firstChild.remove();
+  questEl.scrollTop = questEl.scrollHeight;
+  return li;
+}
+
+// ── arena / composer ──────────────────────────────────────────────────
+const phaseEl = $('phase');
+const arena = new Arena($('arena'), {
+  onCelebrate: (level, title, opts) => celebrate(level, title, opts),
+  onPartyClick: () => party.reopen(),
+  sfx,
+  econ,
+  onReward: (amount, x, y, crit) => {
+    econ.add(amount, 'click');
+    flyCoins(crit ? 5 : 1, { x, y });
+  },
+  onLoot: ({ amount, x, y, count, color }) => {
+    const r = $('arena').getBoundingClientRect();
+    econ.add(amount, 'loot');
+    flyCoins(Math.min(14, count), { x: r.left + x, y: r.top + y }, color);
+  },
+  onScene: (name, info) => {
+    phaseEl.textContent = info.label;
+    phaseEl.style.setProperty('--c', toVar(info.color));
+    phaseEl.animate([{ transform: 'scale(1.25)' }, { transform: 'scale(1)' }], { duration: 220, easing: 'cubic-bezier(.2,1.6,.4,1)' });
+  },
+});
+
+// the character studio at the top of a character session's LOG (studio.js)
+const studio = new Studio($('studio'), {
+  input: $('input'),
+  toast: (m) => toast(m, C.orange),
+  getMascot: () => settings.mascot || 'kujira',
+  onMascot: (id) => setMascot(id),
+  // a studio action finished: its pictures may be new, so load that character again wherever it shows
+  onUpdated: (id) => {
+    loadCharList();
+    arena.spriteFor(id, { fresh: true });
+    if (id === (settings.mascot || 'kujira')) {
+      kujira.loadPortrait(id, { fresh: true });
+      cutin.load(id, { fresh: true });
+    }
+  },
+  // a studio action is this session's turn: show it in the LOG and follow it like a sent prompt
+  onStarted: (id, turnId, label) => {
+    if (id !== focusId || turn) return;
+    transcript.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove());
+    const info = { power: 0, mult: 1, lines: 0 };
+    transcript.addUser(label, info, []);
+    setBusy(true);
+    mobile.turnStarted({ auto: !!settings.autoArena });
+    attachRun(id, { turnId, startedAt: Date.now(), display: { text: label, info }, model: { label: 'STUDIO' } }, { own: true, info });
+  },
+  sfx,
+});
+// 夜汐くじら's cut-ins at the big moments (cutin.js) — or the mascot picked in GUILD → CHARACTERS
+const cutin = new CutIn($('cutin'), { sfx, character: settings.mascot || 'kujira' });
+// 夜汐くじら next to the input: her face follows what is going on (kujira.js)
+const kujira = new Kujira($('kujira'), {
+  mirror: $('m-face'),
+  onChange: (mood) => {
+    if (mood === 'you' || mood === 'done' || mood === 'fail' || mood === 'peak' || mood === 'look') mobile.popFace();
+    if (mood === 'you') sfx.kujiraCall();
+    if (mood === 'look') sfx.sparkle({ vol: 0.03 });
+  },
+});
+// a mascot picked earlier (GUILD → CHARACTERS) replaces くじら's face and the arena heroes
+if ((settings.mascot || 'kujira') !== 'kujira') {
+  kujira.loadPortrait(settings.mascot);
+  arena.loadHero(settings.mascot);
+}
+// heroes with their own character (GUILD → CHARACTERS → who plays whom)
+arena.setCast(settings.cast || {});
+loadCharList();
+// a picture appeared in the LOG (media.js): くじら says "look!" and holds it up in a bubble for a moment
+let lookAt = 0;
+window.addEventListener('crunch:log-image', (e) => {
+  const now = performance.now();
+  if (now - lookAt < 1500) return; // a burst of pictures gets one bubble
+  lookAt = now;
+  kujira.react('look', 2.8);
+  const host = $('kujira');
+  if (!host || host.hidden || !host.offsetParent) return;
+  const old = host.querySelector('.kj-bubble');
+  if (old) old.remove();
+  const { url, name } = e.detail || {};
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'kj-bubble';
+  b.title = `${name} · ${t('main.media.open')}`;
+  const img = document.createElement('img');
+  img.src = url;
+  img.alt = name || '';
+  const cap = document.createElement('span');
+  cap.textContent = t('main.kujira.look');
+  b.append(img, cap);
+  b.addEventListener('click', () => lightbox(url, name));
+  host.appendChild(b);
+  setTimeout(() => b.classList.add('out'), 2700);
+  setTimeout(() => b.remove(), 3100);
+});
+// the sound button: the icon, plus words where there is room for them (the phone menu)
+function paintSound() {
+  $('btn-sound').innerHTML = `${settings.muted ? '🔇' : '🔊'}<span class="snd-label"> ${t(settings.muted ? 'main.sound.off' : 'main.sound.on')}</span>`;
+}
+// phones: MENU ← LOG → STATUS swipe pages (mobile.js)
+const mobile = new Mobile({ onLayout: () => arena.resize() });
+startMarquee(); // labels cut off with "…" slide to show the rest (phones only)
+// phone notifications: tell the server while this device is looking (no push then), and open a tapped one
+startPushPresence();
+onNotificationOpen((url) => {
+  const hash = new URL(url, location.href).hash;
+  if (hash && hash !== location.hash) location.hash = hash;
+});
+
+const composer = new Composer({
+  el: $('input'),
+  sfx,
+  fx,
+  econ,
+  ui: { combo: $('combo'), tier: $('tier'), mult: $('mult'), chain: $('chain-fill'), power: $('power'), box: $('combo-box'), stage: $('stage-name') },
+  hudTarget,
+  isBusy: () => busy,
+  hasAttachments: () => attachments.count > 0,
+  canSend: () => checkSendable(),
+  onSend: (text, info) => runTurn(text, info),
+  onKick: (intensity, crit, key) => {
+    arena.kick(intensity, crit, key);
+    kujira.typing();
+  },
+  onLine: (combo) => arena.lineAttack(combo),
+  onTierUp: ({ level, label, sub, color, rainbow, x, y, kind }) => {
+    celebrate(level, label, { sub, color, rainbow, x, y: y - 40, kind, tier: level });
+    if (level >= 5) cutin.show('peak', { stage: level });
+  },
+});
+
+function applyFx() {
+  const lvl = FX_LEVELS[settings.fx] || FX_LEVELS[0];
+  fx.density = lvl.density;
+  arena.density = Math.max(0.25, lvl.density);
+  document.body.classList.toggle('calm', lvl.density === 0);
+}
+
+// ── turn ──────────────────────────────────────────────────────────────
+function reward(amount, source, burst = false) {
+  if (!turn || !(amount > 0)) return;
+  econ.add(amount, source);
+  turn.coinAcc += amount;
+  const per = Math.max(3, econ.effect('dividend') * 4);
+  let n = burst ? 3 : 0;
+  while (turn.coinAcc >= per && n < 6) {
+    turn.coinAcc -= per;
+    n++;
+  }
+  if (n) flyCoins(n, arenaCenter(), source === 'think' ? C.grape : C.lemon);
+}
+
+// transcript rendering of one event — shared by live turns and stored history
+function viewEvent(v, ev) {
+  switch (ev.type) {
+    case 'thinking.delta':
+      v.thinking(ev.text);
+      break;
+    case 'thinking.end':
+      v.thinkingEnd();
+      break;
+    case 'text.delta':
+      v.text(ev.text);
+      break;
+    case 'tool.call':
+      v.tool(ev);
+      break;
+    case 'tool.result':
+      v.toolResult(ev);
+      break;
+    case 'workflow.start':
+      v.workflow(ev.workflow);
+      break;
+    case 'workflow.update':
+      v.workflowUpdate(ev);
+      break;
+    case 'workflow.end':
+      v.workflowEnd(ev);
+      break;
+    case 'approval.request':
+      v.approval(ev, (BOSS_OF[ev.tool] || { name: 'UNKNOWN BEAST' }).name);
+      break;
+    case 'approval.resolved':
+      v.approvalDone(ev.id, ev.decision);
+      break;
+    case 'approval.auto':
+      v.approvalAuto(ev, (BOSS_OF[ev.tool] || { name: 'UNKNOWN BEAST' }).name);
+      break;
+    case 'notice':
+      v.notice(ev.key ? t(ev.key, ev.vars) : ev.message);
+      break;
+    case 'context':
+      v.context(ev);
+      break;
+    case 'error':
+      v.error(ev.message);
+      break;
+    // orchestrator (RAID)
+    case 'orch.start':
+      v.orchStart(ev.run);
+      break;
+    case 'orch.plan':
+      v.orchPlan(ev);
+      break;
+    case 'orch.task':
+      v.orchTask(ev);
+      break;
+    case 'orch.party.request':
+      v.partyGate(ev.gate);
+      break;
+    case 'orch.party.resolved':
+      v.partyGateDone(ev);
+      break;
+    case 'orch.end':
+      v.raidReport(ev);
+      break;
+    default:
+      break;
+  }
+}
+
+// a live event: transcript + arena + economy
+// the line under the arena on a phone (mobile.ticker): the reply's newest line as it is written, else
+// what is going on (thinking, a tool, a BOSS). A heading mark or list bullet in front is dropped.
+function lastLine(text) {
+  const lines = String(text).split('\n').map((l) => l.replace(/^\s*(#{1,6}\s+|[-*+>]\s+|\d+[.)]\s+)/, '').replace(/`+|\*\*|__/g, '').trim()).filter(Boolean);
+  return lines.length ? lines[lines.length - 1] : '';
+}
+function liveLine(T, ev) {
+  if (!mobile.on) return;
+  switch (ev.type) {
+    case 'thinking.delta':
+      if (!T.lineText) mobile.ticker('◎', t('main.m.thinking'));
+      break;
+    case 'text.delta': {
+      T.lineBuf = `${T.lineBuf || ''}${ev.text}`;
+      // inside a code block: say so instead of showing code
+      if ((T.lineBuf.match(/```/g) || []).length % 2) {
+        mobile.ticker('⌨', t('main.m.coding'));
+        break;
+      }
+      const line = lastLine(T.lineBuf.replace(/```[\s\S]*?```/g, '').slice(-800));
+      if (line) {
+        T.lineText = line;
+        mobile.ticker('💬', line);
+      }
+      break;
+    }
+    case 'tool.call':
+      T.lineBuf = '';
+      T.lineText = '';
+      mobile.ticker(rarityOf(ev.name).icon, `${ev.name} ${argsLabel(ev.args)}`.trim());
+      break;
+    case 'approval.request':
+      mobile.ticker('⚔', `BOSS · ${ev.tool} ${ev.target || ''}`.trim());
+      break;
+    case 'workflow.start':
+      mobile.ticker('⚑', `RAID · ${(ev.workflow && ev.workflow.title) || ''}`.trim());
+      break;
+    default:
+  }
+}
+
+function handle(ev) {
+  const T = turn;
+  if (!T) return;
+  viewEvent(T.view, ev);
+  liveLine(T, ev);
+  switch (ev.type) {
+    case 'step.start':
+      if (ev.step > 1) quest('↻', `STEP ${ev.step}`, C.dim);
+      break;
+    case 'prefill.start': {
+      const tok = ev.segments.reduce((a, s) => a + s.tokens, 0);
+      const glass = ev.segments.filter((s) => s.cached).reduce((a, s) => a + s.tokens, 0);
+      T.prefillAt = performance.now();
+      arena.startPrefill(ev.segments, T.info.power);
+      const li = quest('⛏', `PREFILL ${fmt(tok)} tok${glass ? ` · glass ${fmt(glass)}` : ''}`, C.orange);
+      li.classList.add('link');
+      li.title = t('main.quest.prefillTitle');
+      li.addEventListener('click', () => openGrimoire('system'));
+      break;
+    }
+    case 'prefill.end': {
+      arena.prefillEnd();
+      if (T.firstAt == null) T.firstAt = performance.now();
+      if (T.firstWall == null && ev.t) T.firstWall = ev.t;
+      quest('✦', `FIRST TOKEN ${((performance.now() - T.prefillAt) / 1000).toFixed(2)}s`, C.lemon);
+      break;
+    }
+    case 'thinking.delta': {
+      arena.request('think');
+      const tok = estimateTokens(ev.text);
+      arena.thinkDelta(ev.text, tok);
+      T.tokThink += tok;
+      reward(tok * econ.effect('dividend') * econ.effect('insight') * 0.5, 'think');
+      if (!T.inThink) {
+        T.inThink = true;
+        quest('◎', 'THINKING', C.grape);
+      }
+      break;
+    }
+    case 'thinking.end':
+      T.inThink = false;
+      break;
+    case 'text.delta': {
+      arena.request('write');
+      const tok = estimateTokens(ev.text);
+      const dopa = tok * econ.effect('dividend');
+      arena.textDelta(ev.text, tok, dopa);
+      T.tokOut += tok;
+      sfx.lootTick();
+      reward(dopa, 'text');
+      break;
+    }
+    case 'tool.call': {
+      const card = econ.cardUse(ev.name);
+      T.toolNames[ev.id] = ev.name;
+      arena.request('tool');
+      arena.toolCall(ev, card);
+      T.tools++;
+      const r = rarityOf(ev.name);
+      quest(r.icon, `${ev.name} ${argsLabel(ev.args)}`, r.color);
+      if (card.isNew) quest('★', `NEW CARD: ${ev.name} (${r.label})`, C.lemon);
+      else if (card.levelUp) quest('★', `${ev.name} CARD LV ${card.level}`, C.mint);
+      break;
+    }
+    case 'tool.result':
+      // loot for tools is paid by the arena when the card releases (charge / chain aware)
+      arena.toolResult(ev);
+      econ.cardResult(T.toolNames[ev.id], ev.ok);
+      quest(ev.ok ? '✓' : '✗', ev.summary || '', ev.ok ? C.mint : C.red);
+      econ.stat('tools', 1);
+      break;
+    case 'workflow.start':
+      arena.workflowStart(ev.workflow);
+      T.raid = true;
+      (ev.workflow.phases || []).forEach((p) => (p.members || []).forEach((m) => (T.members[m.id] = m.label)));
+      quest('⚑', `WORKFLOW ${ev.workflow.title}`, C.pink);
+      break;
+    case 'workflow.update':
+      arena.workflowUpdate(ev);
+      if (ev.memberId && ev.status === 'done') {
+        quest('·', `${T.members[ev.memberId] || ev.memberId} ✓`, C.mint);
+        if (!arena.pm) reward(3 * econ.effect('dividend'), 'raid', true); // party mode: the loot drops from the lane
+      } else if (ev.memberId && ev.status === 'failed') {
+        quest('·', `${T.members[ev.memberId] || ev.memberId} ✗`, C.red);
+      }
+      break;
+    case 'workflow.end':
+      arena.workflowEnd(ev);
+      quest('★', 'RAID CLEAR', C.lemon);
+      reward(20 * econ.effect('dividend'), 'raid', true);
+      break;
+    case 'approval.request':
+      if (arena.pm) arena.orchEvent(ev); // party mode: the asking hero freezes on its lane
+      openEncounter(ev);
+      break;
+    case 'approval.resolved':
+      if (encounter.active && encounter.active.id === ev.id) closeEncounter(ev.decision, false);
+      encounter.queue = encounter.queue.filter((q) => q.id !== ev.id);
+      if (arena.pm) arena.orchEvent(ev);
+      break;
+    case 'approval.auto':
+      if (arena.pm) arena.orchEvent(ev);
+      autoEncounter(ev);
+      break;
+    case 'notice':
+      quest('⚠', ev.key ? t(ev.key, ev.vars) : ev.message, C.lemon);
+      break;
+    case 'context':
+      onContextEvent(ev);
+      break;
+    case 'usage':
+      T.usage.push(ev);
+      break;
+    case 'error':
+      T.failed = true;
+      quest('✗', ev.message, C.red);
+      break;
+    case 'dev.planner': // a replay carries the planner's transcript (live: tapPlanner)
+      if (ev.ev) arena.plannerDelta(ev.ev.text);
+      break;
+    default:
+      if (ev.type.startsWith('orch.')) {
+        arena.orchEvent(ev); // the party arena: WAR ROOM → RAID FIELD → JUDGEMENT → MERGE TITAN
+        orchEvent(T, ev);
+      }
+      break;
+  }
+}
+
+function newTurn({ view, info, startWall, turnId = null, sessionId = null, live = true }) {
+  return {
+    view,
+    info: info || { power: 0, mult: 1, lines: 0 },
+    start: performance.now(),
+    startWall: startWall || Date.now(),
+    firstAt: null,
+    firstWall: null,
+    prefillAt: performance.now(),
+    tokThink: 0,
+    tokOut: 0,
+    tools: 0,
+    raid: false,
+    members: {},
+    orch: null, // orchestrator run: { run, dispatches: { did: {tokens, ms, outcome} } }
+    holdFinale: 0,
+    toolNames: {},
+    usage: [],
+    coinAcc: 0,
+    dopaStart: econ.lifetime,
+    failed: false,
+    aborted: false,
+    turnId,
+    sessionId,
+    live,
+  };
+}
+
+function setBusy(on) {
+  busy = on;
+  document.body.classList.toggle('busy', on);
+}
+
+async function runTurn(text, info) {
+  sfx.send();
+  const ir = $('input').getBoundingClientRect();
+  fx.burst(ir.left + ir.width / 2, ir.top, { count: 70, colors: [C.pink, C.lemon, C.cyan], speed: 600, life: 0.9, angle: -Math.PI / 2, spread: 1.4, size: 3 });
+  fx.ring(ir.left + ir.width / 2, ir.top + ir.height / 2, { color: C.pink, radius: 300, width: 8, life: 0.6 });
+  const sent = attachments.items.slice();
+  if (sent.length) {
+    info.power += sent.length * 40;
+    quest('◆', `ITEM BONUS · ${sent.length} attachment(s) +${sent.length * 40} POWER`, C.lemon);
+  }
+  if (REPLAY) return runReplay(text, info, sent);
+
+  const id = focusId || (await ensureSession());
+  if (!id) return;
+  const content = attachments.buildContent(text);
+  const display = { text, info, attachments: await displayAttachments(sent) };
+  transcript.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove());
+  transcript.addUser(text || '(attachments)', info, sent);
+  attachments.clear();
+  setBusy(true);
+  mobile.turnStarted({ auto: !!settings.autoArena }); // a phone points at the arena (or goes there)
+  mobile.ticker('▶', text ? lastLine(text) || text : t('main.m.sent'));
+  quest('▶', `SEND · POWER ${fmt(info.power)} · x${info.mult.toFixed(2)}`, C.pink);
+  let r;
+  try {
+    r = await api('POST', `/api/sessions/${id}/turn`, { content, display });
+  } catch (err) {
+    if (focusId === id) setBusy(false);
+    transcript.addSystem(t('main.sys.sendFailed', { error: escHtml(err.message) }));
+    sfx.deny();
+    return;
+  }
+  if (focusId !== id) return; // you already hopped elsewhere: it keeps running in the background
+  attachRun(id, { turnId: r.turnId, startedAt: Date.now(), display }, { own: true, info });
+}
+
+// dev: play web/dev/replay.json instead of talking to the server
+async function runReplay(text, info, sent) {
+  transcript.addUser(text || '(attachments)', info, sent);
+  attachments.clear();
+  setBusy(true);
+  arena.resetTurn();
+  turn = newTurn({ view: transcript.startAssistant(model), info });
+  quest('▶', `SEND · POWER ${fmt(info.power)} · x${info.mult.toFixed(2)}`, C.pink);
+  abortCtl = new AbortController();
+  try {
+    const seek = Number(params.get('seek')) || 0;
+    const wasMuted = sfx.muted;
+    if (seek) sfx.setMuted(true); // don't fire a burst of sounds while fast-forwarding
+    await replayTurn({
+      url: REPLAY_URL,
+      signal: abortCtl.signal,
+      onEvent: handle,
+      speed: Number(params.get('replay')) || 1,
+      seek,
+      hold: params.has('hold'),
+      onStep: (dt) => {
+        demoBot.step(dt);
+        arena.frame(dt);
+        fx.frame(dt);
+      },
+      onSeeked: () => seek && sfx.setMuted(wasMuted),
+    });
+  } catch (err) {
+    if (abortCtl.signal.aborted) turn.aborted = true;
+    else {
+      turn.failed = true;
+      turn.view.error(err.message);
+    }
+  }
+  finishTurn({ outcome: turn.aborted ? 'aborted' : turn.failed ? 'error' : 'ok' });
+}
+
+// Follow a session's running turn. Events that happened before we arrived (the backlog) are
+// written into the log quietly; at the live edge the arena picks up whatever is still open
+// (raid, casting tools, a pending approval) and the rest plays with full effects.
+function attachRun(id, run, { own = false, info = null } = {}) {
+  const d = run.display || {};
+  if (!own) transcript.addUser(d.text || '(attachments)', d.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(d.attachments));
+  arena.resetTurn();
+  const sm = hub.get(id);
+  const T = newTurn({ view: transcript.startAssistant((run.model && run.model.label) || (sm && sm.modelLabel) || model), info: info || d.info, startWall: run.startedAt, turnId: run.turnId, sessionId: id, live: own });
+  turn = T;
+  setBusy(true);
+  if (!own) {
+    const s = hub.get(id);
+    quest('↻', t('main.quest.join', { name: s ? `${s.sigil} ${s.title}` : id }), C.cyan);
+  }
+  const ctl = new AbortController();
+  streamCtl = ctl;
+  const back = { tools: new Map(), wf: null, appr: new Map(), last: null };
+  let end = null;
+  readSSE(`/api/sessions/${id}/stream?from=0`, {
+    signal: ctl.signal,
+    onEvent: (ev) => {
+      if (turn !== T) return;
+      if (ev.type === 'stream.live') {
+        if (!T.live) {
+          T.live = true;
+          catchUp(back);
+        }
+        return;
+      }
+      if (ev.type === 'stream.end' || ev.type === 'stream.idle') {
+        end = ev;
+        return;
+      }
+      if (T.live) handle(ev);
+      else backlog(T, back, ev);
+    },
+  })
+    .then(() => {
+      if (turn !== T) return;
+      if (end && end.type === 'stream.idle') {
+        // it finished between loading the session and connecting: just show the stored result
+        detachTurn();
+        focusSession(id, { force: true });
+        return;
+      }
+      finishTurn(end || { outcome: 'error' });
+    })
+    .catch((err) => {
+      if (ctl.signal.aborted || turn !== T) return;
+      T.view.error(t('main.err.streamLost', { error: err.message }));
+      finishTurn({ outcome: 'error' });
+    });
+}
+
+function backlog(T, back, ev) {
+  viewEvent(T.view, ev);
+  switch (ev.type) {
+    case 'tool.call':
+      T.tools++;
+      T.toolNames[ev.id] = ev.name;
+      back.tools.set(ev.id, ev);
+      break;
+    case 'tool.result':
+      back.tools.delete(ev.id);
+      break;
+    case 'workflow.start':
+      back.wf = { wf: ev.workflow, updates: [] };
+      T.raid = true;
+      (ev.workflow.phases || []).forEach((p) => (p.members || []).forEach((m) => (T.members[m.id] = m.label)));
+      break;
+    case 'workflow.update':
+      if (back.wf) back.wf.updates.push(ev);
+      break;
+    case 'workflow.end':
+      back.wf = null;
+      break;
+    case 'approval.request':
+      back.appr.set(ev.id, ev);
+      break;
+    case 'approval.resolved':
+      back.appr.delete(ev.id);
+      break;
+    case 'orch.start':
+      T.orch = { run: ev.run || {}, dispatches: {} };
+      back.orch = [];
+      break;
+    case 'orch.party.request':
+      back.gate = ev.gate;
+      break;
+    case 'orch.party.resolved':
+      if (back.gate && back.gate.gateId === ev.gateId) back.gate = null;
+      break;
+    case 'orch.dispatch.end':
+      if (T.orch) T.orch.dispatches[ev.dispatchId] = ev;
+      break;
+    case 'thinking.delta':
+      T.tokThink += estimateTokens(ev.text);
+      break;
+    case 'text.delta':
+      T.tokOut += estimateTokens(ev.text);
+      break;
+    case 'usage':
+      T.usage.push(ev);
+      break;
+    case 'prefill.end':
+      if (T.firstWall == null) T.firstWall = ev.t;
+      break;
+    case 'error':
+      T.failed = true;
+      break;
+    default:
+      break;
+  }
+  // a RAID in progress: the party arena is rebuilt from these at the live edge
+  if (back.orch && /^(orch|workflow|approval)\./.test(ev.type)) back.orch.push(ev);
+  if (ev.type !== 'usage') back.last = ev.type;
+}
+
+function catchUp(back) {
+  // a RAID in progress opens on its party arena stage (WAR ROOM, AWAITING ORDERS, RAID FIELD…)
+  const partyOn = !!(back.orch && arena.orchRestore(back.orch));
+  if (partyOn && turn && arena.pm && arena.pm.stage === 'plan') tapPlanner(turn);
+  if (back.wf && !partyOn) {
+    arena.workflowStart(back.wf.wf);
+    back.wf.updates.forEach((u) => arena.workflowUpdate(u));
+  }
+  for (const ev of back.tools.values()) {
+    arena.request('tool');
+    arena.toolCall(ev, { level: cardLevel((econ.cards[ev.name] || {}).uses || 0) });
+  }
+  if (!back.wf && !back.tools.size) {
+    if (back.last === 'thinking.delta') arena.request('think');
+    else if (back.last === 'text.delta') arena.request('write');
+  }
+  for (const ev of back.appr.values()) openEncounter(ev);
+  // a PARTY SELECT gate still waiting: open it (from the replayed event, else ask the server)
+  const T = turn;
+  if (back.gate) openPartyGate(back.gate, T && T.sessionId);
+  else if (T && T.sessionId) {
+    const s = hub.get(T.sessionId);
+    if (s && s.pending && s.pending.kind === 'party') fetchPartyGate(T.sessionId);
+  }
+}
+
+// leave a running turn without finishing it (you switched tabs; it keeps running on the server)
+function detachTurn() {
+  if (streamCtl) {
+    streamCtl.abort();
+    streamCtl = null;
+  }
+  party.close();
+  workerLog.close();
+  if (!turn) return;
+  turn = null;
+  demoBot.on = false;
+  hideEncounter();
+  setBusy(false);
+  mobile.hideHints();
+}
+
+function stopTurn() {
+  if (REPLAY) {
+    if (abortCtl) abortCtl.abort();
+    return;
+  }
+  if (focusId && busy) api('POST', `/api/sessions/${focusId}/abort`, {}).catch((err) => toast(t('main.toast.stopFailed', { error: err.message }), C.red));
+}
+
+function finishTurn(end = {}) {
+  const T = turn;
+  if (!T) return;
+  if (T.sessionId) refreshCtxChip(T.sessionId);
+  streamCtl = null;
+  demoBot.on = false;
+  if (encounter.active) closeEncounter('deny', false);
+  encounter.queue = [];
+  if (party.pendingGate || party.mode === 'replanning') party.close();
+  setBusy(false);
+  mobile.turnEnded({ auto: !!settings.autoArena });
+  if (T.lineText || end.outcome) mobile.ticker((end.outcome || 'ok') === 'ok' ? '✓' : '✗', T.lineText || t((end.outcome || 'ok') === 'ok' ? 'main.m.cleared' : 'main.m.stopped'), { done: true });
+  abortCtl = null;
+  const outcome = end.outcome || 'ok';
+  kujira.react(outcome === 'ok' ? 'done' : 'fail', outcome === 'ok' ? 2.6 : 2.4);
+  if (outcome === 'aborted') {
+    T.aborted = true;
+    T.view.error('aborted');
+    quest('■', 'ABORTED', C.red);
+  } else if (outcome !== 'ok') T.failed = true;
+
+  const time = (Date.now() - T.startWall) / 1000;
+  const ttft = T.firstWall ? (T.firstWall - T.startWall) / 1000 : T.firstAt ? (T.firstAt - T.start) / 1000 : null;
+  const promptSum = T.usage.reduce((a, u) => a + (u.prompt || 0), 0);
+  const cacheKnown = T.usage.filter((u) => u.cacheHit != null);
+  const cacheSum = cacheKnown.reduce((a, u) => a + u.cacheHit, 0);
+  const promptKnown = cacheKnown.reduce((a, u) => a + (u.prompt || 0), 0);
+  const dopa = econ.lifetime - T.dopaStart;
+  const ratio = dopa / econ.xpFor(econ.level);
+  const rank = ratio >= 0.5 ? 'S' : ratio >= 0.25 ? 'A' : ratio >= 0.1 ? 'B' : 'C';
+  const stats = {
+    time,
+    ttft,
+    tokIn: promptSum,
+    tokOut: T.tokOut,
+    tokThink: T.tokThink,
+    cacheRate: promptKnown ? cacheSum / promptKnown : null,
+    tools: T.tools,
+    raid: T.raid,
+    dopa,
+    rank,
+    failed: T.failed,
+    aborted: T.aborted,
+  };
+  arena.showResult(stats);
+  T.view.finish(stats);
+  const loot = arena.wr ? { jackpots: arena.wr.jackpots, cashouts: arena.wr.cashouts } : { jackpots: 0, cashouts: 0 };
+  let finale = 0;
+  if (!T.failed && !T.aborted) {
+    if (loot.jackpots >= 3 || ratio >= 0.6 || (rank === 'S' && loot.jackpots >= 1)) finale = 3;
+    else if (loot.jackpots >= 2 || loot.cashouts >= 1 || ratio >= 0.3) finale = 2;
+    else if (loot.jackpots >= 1 || ratio >= 0.15) finale = 1;
+  }
+  if (T.failed || T.aborted) sfx.fail();
+  else if (finale) {
+    quest('★', `CLEAR · RANK ${rank} · ${['', 'BIG WIN', 'MEGA WIN', 'GRAND JACKPOT'][finale]} +${fmt(dopa)} ◆`, C.lemon);
+    setTimeout(() => payoutFinale(dopa, finale, rank), 600 + (T.holdFinale || 0)); // let a RAID rank-up banner finish first
+  } else {
+    sfx.clear(rank);
+    quest('★', `CLEAR · RANK ${rank} · +${fmt(dopa)} ◆`, C.lemon);
+    if (rank === 'S') celebrate(4, 'S RANK!!', { sub: `+${fmt(dopa)} ◆`, color: C.lemon, kind: 'rank' });
+    else if (rank === 'A') celebrate(2, 'A RANK!', { sub: `+${fmt(dopa)} ◆`, color: C.pink, kind: 'rank' });
+  }
+  econ.stat('turns', 1);
+  econ.stat('tokensIn', promptSum);
+  econ.stat('tokensOut', T.tokOut + T.tokThink);
+  if (T.turnId) econ.markPaid(T.turnId); // you watched it: no idle loot for this one later
+  econ.save();
+  refreshShopBadge();
+  if (T.sessionId && !REPLAY) {
+    const body = { turnStats: { turnId: T.turnId, rank: T.failed || T.aborted ? '✗' : rank, dopa: Math.round(dopa), ttft } };
+    if (!document.hidden) body.seen = true;
+    api('PATCH', `/api/sessions/${T.sessionId}`, body)
+      .then((m) => hub.upsert(m))
+      .catch(() => {});
+  }
+  turn = null;
+}
+
+// ── sessions ──────────────────────────────────────────────────────────
+const LAST_FOCUS_KEY = 'adhd-herness:focus'; // old app name kept on purpose: saved progress and settings carry over
+let focusSeq = 0;
+const hueColor = (s) => (s ? `hsl(${s.hue} 90% 66%)` : C.ink);
+const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+let readyHtml = '';
+
+function historyAttachments(list = []) {
+  return (list || []).map((a) => ({ ...a, dataUrl: a.thumb || '' }));
+}
+
+async function displayAttachments(sent) {
+  return Promise.all(
+    sent.map(async (a) =>
+      a.kind === 'image' ? { kind: 'image', name: a.name, w: a.w, h: a.h, thumb: await thumbnail(a.dataUrl, 220).catch(() => '') } : { kind: 'file', name: a.name, lines: a.lines },
+    ),
+  );
+}
+
+function turnStats(t) {
+  const usage = t.events.filter((e) => e.type === 'usage');
+  const promptSum = usage.reduce((a, u) => a + (u.prompt || 0), 0);
+  const cacheKnown = usage.filter((u) => u.cacheHit != null);
+  const promptKnown = cacheKnown.reduce((a, u) => a + (u.prompt || 0), 0);
+  const pe = t.events.find((e) => e.type === 'prefill.end');
+  const cs = t.clientStats || {};
+  const st = t.stats || {};
+  return {
+    time: ((t.endedAt || t.startedAt) - t.startedAt) / 1000,
+    ttft: cs.ttft != null ? cs.ttft : pe ? (pe.t - t.startedAt) / 1000 : null,
+    tokIn: promptSum,
+    tokOut: st.tokOut || 0,
+    cacheRate: promptKnown ? cacheKnown.reduce((a, u) => a + u.cacheHit, 0) / promptKnown : null,
+    tools: st.tools || 0,
+    rank: cs.rank || ({ ok: '·', aborted: '■' }[t.outcome] || '✗'),
+    dopa: cs.dopa || 0,
+  };
+}
+
+function renderHistory(d) {
+  const s = d.session;
+  if (!d.turns.length && !d.run && s.kind === 'character') {
+    transcript.addSystem(escHtml(t('studio.empty'))).classList.add('empty-hint');
+    return;
+  }
+  if (!d.turns.length && !d.run) {
+    const div = transcript.addSystem(
+      `${t('main.empty.intro', { name: `${escHtml(s.sigil)} ${escHtml(s.title)}` })}<br>` +
+        `<span class="setup-line">📁 <code title="${escHtml(s.workspace || '')}">${escHtml(s.workspace || t('main.folder.unset'))}</code> <button class="chip mini" data-act="setup">${t('main.empty.changeSetup')}</button></span>` +
+        `<span class="setup-line">🤖 <b>${escHtml(s.modelLabel)}</b>${s.modelReady ? '' : ` <span class="c-red">${t('main.empty.noKey')}</span>`} <button class="chip mini" data-act="model">${t('main.empty.swap')}</button> <button class="chip mini" data-act="models">${t('main.empty.addModels')}</button></span><br>${readyHtml}`,
+    );
+    div.classList.add('empty-hint');
+    return;
+  }
+  transcript.quiet = true; // old turns: their pictures don't make くじら call out
+  for (const rec of d.turns) {
+    const disp = rec.display || {};
+    transcript.addUser(disp.text || '(attachments)', disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments));
+    const v = transcript.startAssistant(rec.model ? `${rec.model.label}${rec.effort ? ` · ◎${rec.effort}` : ''}` : model);
+    for (const ev of rec.events) viewEvent(v, ev);
+    if (rec.outcome === 'interrupted') v.error(t('main.err.interrupted'));
+    else if (rec.outcome === 'aborted') v.error('aborted');
+    v.finish(turnStats(rec));
+  }
+  transcript.quiet = false;
+  transcript.scroll(true);
+}
+
+// the mascot (GUILD → CHARACTERS): its cut-ins, its face next to the input, the arena heroes
+function setMascot(id) {
+  settings.mascot = id;
+  saveSettings();
+  cutin.load(id);
+  kujira.loadPortrait(id);
+  arena.loadHero(id);
+}
+
+// the characters (for their faces in PARTY SELECT): a summary list, loaded at start and after changes
+function loadCharList() {
+  api('GET', '/api/characters')
+    .then((d) => (charList = (d && d.characters) || []))
+    .catch(() => {});
+}
+
+// who plays whom in the arena: key = a model ref ("codex/gpt-5.1-codex") or a provider ("codex");
+// id = a character, or '' to go back to the default (the provider's character, then the mascot)
+function setCast(key, id) {
+  const cast = { ...(settings.cast || {}) };
+  if (id) cast[key] = id;
+  else delete cast[key];
+  settings.cast = cast;
+  saveSettings();
+  arena.setCast(cast);
+}
+
+let identityId = null; // the session the phone ticker speaks about
+function applySessionIdentity(s) {
+  studio.sync(s);
+  if ((s && s.id) !== identityId) {
+    identityId = s && s.id;
+    mobile.ticker(null); // another session: its own line comes with its next turn
+  }
+  const tag = $('log-session');
+  if (!s) {
+    tag.hidden = true;
+    return;
+  }
+  tag.hidden = false;
+  tag.textContent = `${s.sigil} ${s.title} · 📁 ${s.folder}`;
+  tag.title = `${s.workspace || ''}${s.branch ? `  ⎇ ${s.branch}` : ''}\n🤖 ${s.modelLabel}`;
+  root.style.setProperty('--s-hue', s.hue);
+  updateComposerMeta(s);
+  updateBadge();
+}
+
+// ── GRIMOIRE: what the model reads besides the conversation ─────────────
+function openGrimoire(focus) {
+  const s = hub.get(focusId);
+  if (!s) {
+    toast(t('main.toast.grimoireNoSession'), C.dim);
+    return;
+  }
+  modelMenu.close();
+  grimoire.open(s, { focus });
+}
+
+// the 📜 chip: how many AGENTS.md files this session's folder gives the model
+let ctxSeq = 0;
+async function refreshCtxChip(id) {
+  const b = $('btn-ctx');
+  if (!id || REPLAY) {
+    b.textContent = '📜 —';
+    return;
+  }
+  const my = ++ctxSeq;
+  let d;
+  try {
+    d = await api('GET', `/api/sessions/${id}/context`);
+  } catch {
+    if (my === ctxSeq) b.textContent = '📜 ?';
+    return;
+  }
+  if (my !== ctxSeq || id !== focusId) return;
+  const used = d.instructions.files.filter((f) => !f.omitted);
+  b.innerHTML = `📜 <span>${used.length ? `AGENTS ×${used.length}` : t('main.ctx.none')}</span>${d.instructions.pending && used.length ? ' <small>⟳</small>' : ''}`;
+  b.classList.toggle('has', used.length > 0);
+  const lines = used.length ? used.map((f) => t(f.scope === 'global' ? 'main.ctx.fileGlobal' : 'main.ctx.fileFolder', { path: f.path })) : [t('main.ctx.noneHint')];
+  if (d.instructions.pending && used.length) lines.push(t('main.ctx.pending'));
+  b.title = [t('main.ctx.title'), ...lines].join('\n');
+}
+
+// AGENTS.md (re)loaded / date or branch changed — announced once, before the agent starts
+function onContextEvent(ev) {
+  const ins = ev.instructions;
+  if (ins && ins.status !== 'cleared') {
+    const n = ins.files.filter((f) => !f.omitted).length;
+    const li = quest('📜', ins.status === 'updated' ? t('main.quest.insUpdated', { n, tokens: fmt(ev.tokens) }) : t('main.quest.insEquipped', { n, tokens: fmt(ev.tokens) }), C.lemon);
+    li.classList.add('link');
+    li.addEventListener('click', () => openGrimoire('agents'));
+    sfx.scroll('equip');
+  } else if (ins) {
+    quest('📜', t('main.quest.insCleared'), C.dim);
+  }
+  if (ev.runtime) quest('📅', `${ev.runtime.date}${ev.runtime.branch ? ` · ⎇ ${ev.runtime.branch}` : ''}`, C.dim);
+}
+
+// the folder + model chips under the chat input
+function updateComposerMeta(s) {
+  const ws = $('btn-ws');
+  const mb = $('btn-model');
+  if (!s) return;
+  ws.textContent = `📁 ${s.folder}${s.branch ? ` ⎇ ${s.branch}` : ''}`;
+  ws.title = `${s.workspace || t('main.folder.unset')}\n${s.turns ? t('main.ws.locked') : t('main.ws.clickToChange')}`;
+  ws.classList.toggle('warn', !!s.wsMissing);
+  mb.innerHTML = `🤖 <span></span>${s.effort ? ` <small>◎${s.effort}</small>` : ''} ▾`;
+  mb.querySelector('span').textContent = s.modelHarness ? `${s.modelHarness} · ${s.modelLabel}` : s.modelLabel;
+  mb.classList.toggle('harness', !!s.modelHarness);
+  paintKnob(s);
+  mb.title = `${s.modelRef}${s.modelVision ? t('main.model.vision') : ''}\n${t('main.model.clickToSwap')}`;
+  mb.classList.toggle('warn', !s.modelReady);
+  updateOrchChip(s);
+}
+
+function checkSendable() {
+  if (REPLAY) return true;
+  const s = hub.get(focusId);
+  if (!s) return true; // a session is created with the defaults on send
+  if (s.wsMissing) {
+    toast(t('main.toast.wsMissing'), C.red);
+    setupSession();
+    return false;
+  }
+  if (!s.modelReady) {
+    toast(t('main.toast.modelNoKey', { model: s.modelLabel }), C.red);
+    modelMenu.open(s);
+    return false;
+  }
+  return true;
+}
+
+function switchFx(s) {
+  const r = $('transcript').getBoundingClientRect();
+  $('transcript').animate([{ opacity: 0.2, transform: 'translateX(18px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'cubic-bezier(.2,1,.3,1)' });
+  fx.ring(r.left + 60, r.top + 10, { color: hueColor(s), radius: 160, width: 5, life: 0.4 });
+}
+
+async function focusSession(id, { force = false } = {}) {
+  if (!id || (id === focusId && !force)) return;
+  const my = ++focusSeq;
+  const prevId = focusId;
+  detachTurn();
+  focusId = id;
+  try {
+    localStorage.setItem(LAST_FOCUS_KEY, id);
+  } catch {
+    /* non-persistent */
+  }
+  // the URL names the session, so a reload (or a bookmark) comes back to it
+  if (location.hash.slice(1) !== id) history.replaceState(null, '', `${location.pathname}${location.search}#${id}`);
+  const meta = hub.get(id);
+  applySessionIdentity(meta);
+  refreshCtxChip(id);
+  bar.render();
+  transcript.clear();
+  transcript.sid = id;
+  arena.resetTurn();
+  arena.encounterDismiss();
+  if (prevId && prevId !== id) {
+    sfx.sessionSwitch(meta ? meta.hue : 0);
+    switchFx(meta);
+    if (meta) quest('⇄', `${meta.sigil} ${meta.title}`, hueColor(meta));
+  }
+  let d;
+  try {
+    d = await api('GET', `/api/sessions/${id}`);
+  } catch (err) {
+    if (my === focusSeq) transcript.addSystem(t('main.sys.openFailed', { error: escHtml(err.message) }));
+    return;
+  }
+  if (my !== focusSeq) return;
+  hub.upsert(d.session);
+  if (d.session.archived) api('PATCH', `/api/sessions/${id}`, { archived: false }).then((m) => hub.upsert(m)).catch(() => {});
+  renderHistory(d);
+  if (d.run) attachRun(id, d.run);
+  else if (d.session.unseen && !document.hidden) collect(d.session);
+  if (!encounter.active) focusInput();
+}
+
+// a finished background turn pays out when you come to look at it (herdr's "done → seen")
+function collect(meta) {
+  api('PATCH', `/api/sessions/${meta.id}`, { seen: true })
+    .then((m) => hub.upsert(m))
+    .catch(() => {});
+  const lt = meta.lastTurn;
+  if (!lt || econ.isPaid(lt.id)) return;
+  econ.markPaid(lt.id);
+  if (lt.outcome !== 'ok' || !lt.stats) {
+    sfx.fail();
+    return;
+  }
+  const s = lt.stats;
+  const div = econ.effect('dividend');
+  const amount = Math.round((s.tokOut * div + s.tokThink * div * econ.effect('insight') * 0.5 + s.tools * 10 * div + (s.raid ? (s.raid.done * 3 + 20) * div : 0)) * 0.6);
+  if (amount <= 0) return;
+  econ.add(amount, 'idle');
+  const r = bar.rect(meta.id);
+  flyCoins(14, r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : arenaCenter(), C.cyan);
+  sfx.chestOpen();
+  celebrate(2, 'LOOT COLLECTED!', { kind: 'money', color: C.cyan, sub: t('main.loot.idleSub', { amount: fmt(amount) }) });
+  quest('🎁', `LOOT · ${meta.sigil} ${meta.title} +${fmt(amount)} ◆`, C.cyan);
+}
+
+async function createSession() {
+  const m = await api('POST', '/api/sessions', {});
+  hub.upsert(m);
+  return m;
+}
+
+// reuse an empty tab instead of piling up blank ones
+async function ensureSession() {
+  const empty = hub.open().find((s) => !s.turns && !isRunning(s));
+  try {
+    const target = empty || (await createSession());
+    await focusSession(target.id);
+    return target.id;
+  } catch (err) {
+    toast(t('main.toast.createFailed', { error: err.message }), C.red);
+    return null;
+  }
+}
+
+async function newSession() {
+  sfx.init();
+  const res = await newDialog.open({ mode: 'new' });
+  if (!res) return;
+  const cur = hub.get(focusId);
+  try {
+    let meta;
+    if (cur && !cur.turns && !isRunning(cur)) {
+      const body = { workspace: res.workspace, modelRef: res.modelRef, effort: res.effort, permission: res.permission, orch: res.orch };
+      if (res.title) body.title = res.title;
+      meta = await api('PATCH', `/api/sessions/${cur.id}`, body);
+      hub.upsert(meta);
+      await focusSession(cur.id, { force: true });
+    } else {
+      meta = await api('POST', '/api/sessions', res);
+      hub.upsert(meta);
+      await focusSession(meta.id);
+    }
+    sfx.sessionNew();
+    bar.ping(meta.id);
+    quest('＋', `NEW SESSION · 📁 ${meta.folder} · 🤖 ${meta.modelLabel}`, hueColor(meta));
+    focusInput();
+  } catch (err) {
+    toast(err.message, C.red);
+  }
+}
+
+// change folder (only while the session is empty, or if its folder vanished) and model
+async function setupSession() {
+  const cur = hub.get(focusId);
+  if (!cur) return newSession();
+  const res = await newDialog.open({ mode: 'setup', session: cur, error: cur.wsMissing ? t('main.setup.wsMissing', { path: cur.workspace || t('main.setup.unset') }) : '' });
+  if (!res) return;
+  const body = { modelRef: res.modelRef, effort: res.effort, permission: res.permission, orch: res.orch };
+  if ((!cur.turns && !isRunning(cur)) || cur.wsMissing) body.workspace = res.workspace; // a running first turn already uses its folder
+  else if (res.workspace !== cur.workspace) toast(t('main.toast.wsFixed'), C.dim);
+  try {
+    hub.upsert(await api('PATCH', `/api/sessions/${cur.id}`, body));
+    if (!cur.turns) focusSession(cur.id, { force: true });
+    sfx.equip();
+  } catch (err) {
+    toast(err.message, C.red);
+  }
+}
+
+async function pickModel(ref, effort) {
+  const id = focusId;
+  if (!id) return;
+  try {
+    const meta = await api('PATCH', `/api/sessions/${id}`, { modelRef: ref, effort });
+    hub.upsert(meta);
+    sfx.equip();
+    const r = $('btn-model').getBoundingClientRect();
+    fx.burst(r.left + r.width / 2, r.top, { count: 26, colors: [C.mint, C.cyan, '#fff'], speed: 320, life: 0.6 });
+    toast(t(busy ? 'main.toast.equipNextTurn' : 'main.toast.equipNextSend', { model: `${meta.modelLabel}${meta.effort ? ` · ◎${meta.effort}` : ''}` }), C.mint);
+    quest('🤖', `EQUIP ${meta.modelLabel}${meta.effort ? ` ◎${meta.effort}` : ''}`, C.mint);
+    if (!meta.turns) focusSession(id, { force: true });
+  } catch (err) {
+    toast(err.message, C.red);
+  }
+}
+
+// ── permissions (dsh: Permissions selector) ─────────────────────────────
+async function pickPermission(mode) {
+  const id = focusId;
+  if (!id) return;
+  try {
+    const meta = await api('PATCH', `/api/sessions/${id}`, { permission: mode });
+    hub.upsert(meta);
+    const p = permOf(meta.permission);
+    const r = $('btn-perm').getBoundingClientRect();
+    if (mode === 'full') {
+      // a deliberate power-up: red flash, louder equip
+      sfx.equip();
+      sfx.encounterStart('medium');
+      fx.burst(r.left + r.width / 2, r.top, { count: 60, colors: [C.red, C.lemon, '#fff'], speed: 520, life: 0.8 });
+      fx.ring(r.left + r.width / 2, r.top + r.height / 2, { color: C.red, radius: 220, width: 6, life: 0.5 });
+    } else {
+      sfx.equip();
+      fx.burst(r.left + r.width / 2, r.top, { count: 24, colors: [C.mint, C.cyan, '#fff'], speed: 300, life: 0.6 });
+    }
+    toast(t('common.perm.changed', { mode: `${p.icon} ${p.label}` }), mode === 'full' ? C.red : C.mint);
+    quest(p.icon, t('common.perm.changed', { mode: p.label }), mode === 'full' ? C.red : C.mint);
+  } catch (err) {
+    toast(err.message, C.red);
+  }
+}
+
+// a request the permission mode (or "always") decided by itself: the boss still shows up for a
+// moment and is parried (or dodged) on its own, without opening the dialog
+function autoEncounter(ev) {
+  const boss = BOSS_OF[ev.tool] || { name: 'UNKNOWN BEAST', color: C.red };
+  const deny = ev.decision === 'deny';
+  const label = deny ? 'AUTO-DODGE' : ev.reason === 'always' ? 'TRUSTED PARRY' : 'AUTO-PARRY';
+  const why = ev.reason === 'task:read' ? ` (${t('main.auto.taskRead')})` : ev.reason === 'role:read' ? ` (${t('main.auto.roleRead')})` : '';
+  quest(deny ? '↯' : '⚡', `${label}${why} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${boss.name} · ${ev.tool} ${ev.target || ''}`.trim(), deny ? C.cyan : C.lemon);
+  if (encounter.active) return; // a real decision is on screen: don't cover it
+  arena.encounterStart({ tool: ev.tool, name: boss.name, color: ev.risk === 'high' ? '#ff3b5c' : boss.color, risk: ev.risk, target: ev.target, auto: true, worker: ev.worker || null, id: ev.id });
+  setTimeout(() => {
+    arena.encounterResolve(deny ? 'deny' : 'allow', { auto: true, label: `${label}!` });
+    if (deny) sfx.dodge();
+    else sfx.parry();
+  }, 300);
+}
+
+// after picking from a chip menu you go on typing: focus goes back to the chat input
+const backToInput = () => $('input').focus({ preventScroll: true });
+// back to the composer after something closed. Never on a phone: focusing would turn the page to the LOG (the
+// pager scrolls to show it) and could open the keyboard while you are watching the arena.
+function focusInput() {
+  if (mobile.on) return;
+  $('input').focus({ preventScroll: true });
+}
+
+// chip menus open next to their chip (popover.js); opening one closes the others
+const permMenu = new PermissionMenu($('perm-menu'), {
+  anchor: $('btn-perm'),
+  onPick: (mode) => {
+    backToInput();
+    pickPermission(mode);
+  },
+});
+// ── the permission knob and the PARTY lever ──────────────────────────────
+// A click turns them one notch (with a click sound); right-click, a long press or the shortcut opens the
+// full menu. The new position is sent once you stop turning, so passing a notch on the way never applies it.
+// FULL ACCESS is not on the knob's way round: it sits behind the safety cover in the menu.
+const KNOB = [
+  { id: 'read', a: -120 },
+  { id: 'ask', a: -40 },
+  { id: 'edit', a: 40 },
+  { id: 'full', a: 120 },
+];
+let knobTurn = null; // { id: session, mode } while being turned
+let leverTurn = null; // { id: session, level }
+function paintKnob(s) {
+  const pb = $('btn-perm');
+  if (knobTurn && knobTurn.id !== s.id) knobTurn = null;
+  const perm = permOf(knobTurn ? knobTurn.mode : s.permission);
+  if (!pb.querySelector('.knob-ptr')) {
+    const ticks = KNOB.map((k, i) => {
+      const r = ((k.a - 90) * Math.PI) / 180;
+      const [x1, y1, x2, y2] = [Math.cos(r) * 8.5, Math.sin(r) * 8.5, Math.cos(r) * 11, Math.sin(r) * 11].map((v) => v.toFixed(1));
+      const guard = i === 3 ? `<rect class="knob-guard" x="${(x2 - 2.6).toFixed(1)}" y="${(y2 - 2.6).toFixed(1)}" width="5.2" height="5.2"></rect>` : '';
+      return `<line class="knob-tick" data-i="${i}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"></line>${guard}`;
+    }).join('');
+    pb.innerHTML = `<svg class="knob-svg" viewBox="-13 -13 26 26" aria-hidden="true">${ticks}<polygon class="knob-body" points="2.9,-7 7,-2.9 7,2.9 2.9,7 -2.9,7 -7,2.9 -7,-2.9 -2.9,-7"></polygon><line class="knob-ptr" x1="0" y1="-1" x2="0" y2="-6"></line></svg><span class="dial-text"><small></small><b></b></span>`;
+  }
+  const k = KNOB.find((x) => x.id === perm.id) || KNOB[1];
+  pb.querySelector('.knob-ptr').style.transform = `rotate(${k.a}deg)`;
+  pb.querySelectorAll('.knob-tick').forEach((tk) => tk.classList.toggle('cur', Number(tk.dataset.i) === KNOB.indexOf(k)));
+  pb.querySelector('.dial-text small').textContent = t('main.perm.caption');
+  pb.querySelector('.dial-text b').textContent = perm.label;
+  pb.className = `tool-btn perm-btn knob perm-${perm.id}`;
+  pb.title = `${perm.help}\n${t('main.perm.knobHint')}`;
+  pb.setAttribute('aria-label', `${t('main.perm.caption')}: ${perm.label}`);
+}
+function turnKnob(dir) {
+  const s = hub.get(focusId);
+  if (!s) return;
+  const cur = knobTurn ? knobTurn.mode : s.permission || 'ask';
+  const steps = ['read', 'ask', 'edit'];
+  const i = steps.indexOf(cur);
+  const mode = steps[i < 0 ? (dir > 0 ? 0 : 2) : (i + dir + steps.length) % steps.length];
+  knobTurn = { id: s.id, mode };
+  paintKnob(s);
+  sfx.tick();
+  clearTimeout(turnKnob.timer);
+  turnKnob.timer = setTimeout(async () => {
+    const turn = knobTurn;
+    if (!turn || turn.id !== focusId) return;
+    if (turn.mode !== (hub.get(turn.id) || {}).permission) await pickPermission(turn.mode);
+    if (knobTurn === turn) knobTurn = null;
+    const now = hub.get(focusId);
+    if (now) paintKnob(now);
+  }, 650);
+}
+function turnLever(dir) {
+  const s = hub.get(focusId);
+  if (!s) return;
+  const cur = leverTurn ? leverTurn.level : orchLevel(s, orchConfig);
+  const level = (cur + dir + 4) % 4;
+  leverTurn = { id: s.id, level };
+  updateOrchChip(s);
+  sfx.tick();
+  clearTimeout(turnLever.timer);
+  turnLever.timer = setTimeout(async () => {
+    const turn = leverTurn;
+    if (!turn || turn.id !== focusId) return;
+    if (turn.level !== orchLevel(hub.get(turn.id), orchConfig)) await pickOrch(turn.level ? { enabled: true, authority: turn.level } : { enabled: false });
+    if (leverTurn === turn) leverTurn = null;
+    const now = hub.get(focusId);
+    if (now) updateOrchChip(now);
+  }, 650);
+}
+// click = one notch; right-click / long press (touch) = the menu; arrow keys turn it too
+function dial(btn, turn, openMenu) {
+  let press = 0;
+  let long = false;
+  btn.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') return;
+    long = false;
+    press = setTimeout(() => {
+      long = true;
+      sfx.init();
+      openMenu();
+    }, 450);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, () => clearTimeout(press));
+  btn.addEventListener('click', () => {
+    sfx.init();
+    if (long) {
+      long = false;
+      return;
+    }
+    turn(1);
+  });
+  btn.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    sfx.init();
+    openMenu();
+  });
+  btn.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') turn(1);
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') turn(-1);
+    else return;
+    e.preventDefault();
+  });
+}
+dial($('btn-perm'), turnKnob, () => permMenu.toggle(hub.get(focusId)));
+
+const newDialog = new NewSessionDialog($('newsession'), { onManageModels: () => options.open('models'), tick: () => sfx.tick() });
+const modelMenu = new ModelMenu($('model-menu'), {
+  anchor: $('btn-model'),
+  onPick: (ref, effort) => {
+    backToInput();
+    pickModel(ref, effort);
+  },
+  onManage: () => options.open('models'),
+});
+$('btn-model').addEventListener('click', () => {
+  sfx.init();
+  modelMenu.toggle(hub.get(focusId));
+});
+
+// 📁 chip: before the first message it opens the folder setup; after that the folder is fixed,
+// so a small card next to the chip shows the path and offers a new session elsewhere
+class FolderMenu {
+  constructor(root, anchor) {
+    Object.assign(this, { root, anchor });
+    closeOnOutside(this);
+  }
+
+  get isOpen() {
+    return !this.root.hidden;
+  }
+
+  open(s) {
+    this.root.innerHTML = '';
+    const head = document.createElement('div');
+    head.className = 'mm-head';
+    head.innerHTML = '<b>📁 FOLDER</b><small></small>';
+    head.querySelector('small').textContent = t('main.ws.sub');
+    const where = document.createElement('div');
+    where.className = 'ws-where';
+    where.innerHTML = '<code></code><small></small>';
+    where.querySelector('code').textContent = s.workspace || '';
+    where.querySelector('small').textContent = s.branch ? `⎇ ${s.branch}` : '';
+    const acts = document.createElement('div');
+    acts.className = 'ws-acts';
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'mm-manage ws-copy';
+    copy.textContent = t('main.ws.copy');
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(s.workspace || '');
+        copy.textContent = t('main.ws.copied');
+        sfx.tick();
+      } catch {
+        getSelection().selectAllChildren(where.querySelector('code')); // copy by hand
+      }
+    });
+    const fresh = document.createElement('button');
+    fresh.type = 'button';
+    fresh.className = 'pm-row ws-new';
+    fresh.innerHTML = '<span class="mm-check"></span><i class="pm-icon">＋</i><span class="pm-text"><b></b><small>Alt + N</small></span>';
+    fresh.querySelector('b').textContent = t('main.ws.new');
+    fresh.addEventListener('click', () => {
+      this.close();
+      newSession();
+    });
+    acts.append(fresh, copy);
+    this.root.append(head, where, acts);
+    showPopover(this, this.anchor);
+    fresh.focus();
+  }
+
+  close(refocus = false) {
+    hidePopover(this, refocus);
+  }
+
+  toggle(s) {
+    if (this.isOpen) this.close();
+    else this.open(s);
+  }
+}
+const folderMenuEl = document.createElement('div');
+folderMenuEl.className = 'model-menu perm-menu ws-menu';
+folderMenuEl.hidden = true;
+folderMenuEl.setAttribute('role', 'menu');
+folderMenuEl.setAttribute('aria-label', 'FOLDER');
+document.body.appendChild(folderMenuEl);
+const folderMenu = new FolderMenu(folderMenuEl, $('btn-ws'));
+$('btn-ws').addEventListener('click', () => {
+  const s = hub.get(focusId);
+  if (!s || s.wsMissing || (!s.turns && !isRunning(s))) setupSession();
+  else folderMenu.toggle(s);
+});
+$('transcript').addEventListener('click', (e) => {
+  const m = e.target.closest('.wf-m[data-did]');
+  if (m) {
+    openWorkerFromMember(m);
+    return;
+  }
+  const a = e.target.closest('[data-act]');
+  if (!a) return;
+  if (a.dataset.act === 'setup') setupSession();
+  else if (a.dataset.act === 'model') modelMenu.toggle(hub.get(focusId), { anchor: a }); // opens next to the button that was clicked
+  else if (a.dataset.act === 'models') options.open('models');
+  else if (a.dataset.act === 'party' && !party.reopen()) toast(t('party.toast.gateGone'), C.dim);
+});
+$('transcript').addEventListener('keydown', (e) => {
+  const m = e.target.closest && e.target.closest('.wf-m[data-did]');
+  if (!m || (e.key !== 'Enter' && e.key !== ' ')) return;
+  e.preventDefault();
+  openWorkerFromMember(m);
+});
+
+// ── orchestrator: ⚔ PARTY chip · PARTY SELECT · RAID events · worker log ───
+async function loadOrchConfig() {
+  try {
+    orchConfig = { ...orchConfig, ...(await api('GET', '/api/orchestrator/config')) };
+  } catch {
+    /* engine not there yet: defaults */
+  }
+  const s = hub.get(focusId);
+  if (s) updateComposerMeta(s);
+}
+
+// the ⚔ PARTY chip + the SEND button follow the session's orchestrator mode
+function updateOrchChip(s) {
+  if (leverTurn && leverTurn.id !== s.id) leverTurn = null;
+  const lv = orchChip($('btn-orch'), s, orchConfig, leverTurn ? leverTurn.level : null);
+  $('btn-orch').title = `${$('btn-orch').title.split('\n')[0]}\n${t('main.party.leverHint')}`;
+  const send = $('btn-send');
+  if (send.dataset.raid !== String(lv)) {
+    send.dataset.raid = String(lv);
+    send.innerHTML = `${lv ? 'RAID ▶' : 'SEND'}<small>Ctrl + ⏎</small>`;
+    send.classList.toggle('raid', !!lv);
+    if (lv) send.style.setProperty('--a', toVar(authOf(lv).color));
+    $('input').placeholder = lv ? t('party.input.placeholder') : t('html.input.placeholder');
+  }
+}
+
+async function pickOrch(patch) {
+  const id = focusId;
+  if (!id) return;
+  try {
+    const meta = await api('PATCH', `/api/sessions/${id}`, { orch: patch });
+    hub.upsert(meta);
+    if (patch.workflowId !== undefined) {
+      sfx.scroll('equip');
+      toast(patch.workflowId ? t('party.toast.workflow', { id: patch.workflowId }) : t('party.toast.workflowNone'), C.mint);
+      return;
+    }
+    if (patch.enabled && !(meta.orch && meta.orch.enabled)) {
+      toast(t('party.toast.notSaved'), C.red);
+      sfx.deny();
+      return;
+    }
+    const lv = orchLevel(meta, orchConfig);
+    const r = $('btn-orch').getBoundingClientRect();
+    if (lv) {
+      const a = authOf(lv);
+      sfx.equip();
+      sfx.cardSlam(2);
+      fx.burst(r.left + r.width / 2, r.top, { count: 44, colors: [a.color, C.lemon, '#fff'], speed: 420, life: 0.7 });
+      fx.ring(r.left + r.width / 2, r.top + r.height / 2, { color: a.color, radius: 200, width: 6, life: 0.5 });
+      toast(t('party.toast.on', { mode: `${a.roman} ${a.name}` }), a.color);
+      quest('⚔', `PARTY MODE ${a.roman} ${a.name}`, a.color);
+    } else {
+      sfx.tick();
+      toast(t('party.toast.off'), C.dim);
+      quest('○', t('party.toast.off'), C.dim);
+    }
+  } catch (err) {
+    toast(err.message, C.red);
+  }
+}
+
+const orchMenuEl = document.createElement('div');
+orchMenuEl.className = 'model-menu perm-menu orch-menu';
+orchMenuEl.id = 'orch-menu';
+orchMenuEl.hidden = true;
+orchMenuEl.setAttribute('role', 'menu');
+orchMenuEl.setAttribute('aria-label', 'PARTY MODE');
+$('perm-menu').after(orchMenuEl);
+const orchMenu = new OrchMenu(orchMenuEl, {
+  anchor: $('btn-orch'),
+  onPick: (o) => {
+    backToInput();
+    pickOrch(o);
+  },
+  onWorkflow: (wf) => pickOrch({ workflowId: wf }),
+  loadWorkflows: (s) => api('GET', `/api/orchestrator/workflows?workspace=${encodeURIComponent((s && s.workspace) || '')}`).then((d) => d.workflows || []),
+});
+function toggleOrchMenu() {
+  sfx.init();
+  orchMenu.toggle(hub.get(focusId), orchConfig);
+}
+dial($('btn-orch'), turnLever, toggleOrchMenu);
+
+function openPartyGate(gate, sessionId) {
+  if (!gate) return;
+  if (party.pendingGate && party.pendingGate.gateId === gate.gateId) {
+    party.reopen(); // the same gate again (re-join): keep what you already arranged
+    return;
+  }
+  const s = hub.get(sessionId || focusId);
+  party.open(gate, { sessionId: sessionId || focusId, sessionModelRef: s && s.modelRef, workspace: s && s.workspace, demo: REPLAY });
+  if (params.has('mini')) setTimeout(() => party.minimize(), 60); // dev: screenshots of the arena behind it
+  quest('⚑', t('party.quest.gate', { n: (gate.tasks || []).length }), authOf(gate.authority).color);
+}
+
+async function fetchPartyGate(id) {
+  try {
+    const d = await api('GET', `/api/sessions/${id}/orch`);
+    if (id === focusId && d && d.gate && !party.pendingGate) openPartyGate(d.gate, id);
+  } catch {
+    /* the gate will come with the stream */
+  }
+}
+
+// formation (Ⅰ AUTO): show who was picked for a moment; needs the roster for the hero cards
+async function playFormation(ev, T) {
+  if (orchConfig.formationAnimation === false) return;
+  const s = hub.get(T.sessionId);
+  let roster = null;
+  try {
+    roster = await Promise.race([api('GET', `/api/orchestrator/roster?session=${encodeURIComponent(T.sessionId || '')}`), new Promise((r) => setTimeout(() => r(null), 700))]);
+  } catch {
+    roster = null;
+  }
+  if (turn !== T) return;
+  party.formation(ev, { sessionModelRef: s && s.modelRef, roster: roster && { models: roster.models, profiles: roster.profiles, defaultWorker: roster.defaultWorker }, catalog: roster && roster.types, objective: (T.orch && T.orch.run.objective) || '', isolation: T.orch && T.orch.run.isolation });
+}
+
+// The planner's own transcript streams on its dispatch (p1, then p2… for a replan). Its words go
+// on the WAR ROOM scroll, so planning shows real work. Best effort: when there is nothing to tap
+// (yet), the scroll writes the objective's words and doodles.
+async function tapPlanner(T, k = 1) {
+  if (REPLAY || !T || !T.sessionId) return;
+  if (T.plannerTap) T.plannerTap.abort();
+  const ctl = new AbortController();
+  T.plannerTap = ctl;
+  const alive = () => turn === T && !ctl.signal.aborted && arena.pm && arena.pm.stage === 'plan';
+  for (let tries = 0; tries < 60 && alive(); tries++) {
+    let seen = false;
+    try {
+      await readSSE(`/api/sessions/${T.sessionId}/orch/dispatches/p${k}/stream?from=0`, {
+        signal: ctl.signal,
+        onEvent: (ev) => {
+          if (ev.type === 'stream.idle') return;
+          seen = true;
+          if (turn === T && (ev.type === 'thinking.delta' || ev.type === 'text.delta')) arena.plannerDelta(ev.text);
+        },
+      });
+    } catch {
+      if (ctl.signal.aborted) return;
+    }
+    if (seen) {
+      T.plannerK = k;
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+const memberLabel = (T, id) => T.members[id] || id;
+
+// live orchestrator events: quest log lines, sounds, PARTY SELECT, celebrations
+function orchEvent(T, ev) {
+  switch (ev.type) {
+    case 'orch.start': {
+      T.orch = { run: ev.run || {}, dispatches: {} };
+      T.raid = true;
+      const a = authOf((ev.run && ev.run.authority) || 2);
+      quest('⚔', `RAID · ${a.roman} ${a.name} · ${ev.run && ev.run.isolation === 'serial' ? 'SERIAL' : 'WORKTREE'}`, a.color);
+      cutin.show('go', { stage: Number(root.dataset.tier || 0), text: 'RAID START' });
+      if (!arena.pm) sfx.encounterStart('low'); // the party arena opens the WAR ROOM with its own sound
+      tapPlanner(T);
+      break;
+    }
+    case 'orch.plan':
+      quest('🔮', `PLAN · ${(ev.tasks || []).length} tasks${ev.source && ev.source !== 'model' ? ` · ${ev.source}` : ''}`, C.grape);
+      if (!arena.pm) sfx.scroll('equip'); // the arena deals the cards (a flick per card)
+      if (T.plannerTap) T.plannerTap.abort(); // the plan is in: stop listening to the planner
+      break;
+    case 'orch.party':
+      quest('⚔', `FORMATION · ${(ev.slots || []).length} heroes`, C.mint);
+      playFormation(ev, T);
+      break;
+    case 'orch.party.request':
+      openPartyGate(ev.gate, T.sessionId);
+      break;
+    case 'orch.party.resolved':
+      party.resolved(ev.gateId, ev.action);
+      if (ev.action === 'cancel') quest('■', 'RAID CANCELLED', C.dim);
+      else if (ev.action === 'replan') {
+        quest('🔮', 'REPLAN…', C.grape);
+        tapPlanner(T, (T.plannerK || 1) + 1);
+      }
+      break;
+    case 'orch.task':
+      if (ev.status === 'dispatched') {
+        quest(ev.attempt > 1 ? '↻' : '▶', `${ev.attempt > 1 ? `RETRY #${ev.attempt} · ` : ''}${memberLabel(T, ev.taskId)}`, ev.attempt > 1 ? C.orange : C.cyan);
+        sfx.nodeRun();
+      } else if (ev.status === 'blocked') quest('⛓', `${memberLabel(T, ev.taskId)} · BLOCKED`, C.dim);
+      else if (ev.status === 'cancelled') quest('■', `${memberLabel(T, ev.taskId)} · CANCELLED`, C.dim);
+      break;
+    case 'orch.dispatch.end':
+      if (T.orch) T.orch.dispatches[ev.dispatchId] = ev;
+      if (ev.outcome === 'timeout') quest('⏱', `${memberLabel(T, ev.taskId)} · TIMEOUT`, C.orange);
+      break;
+    case 'orch.review':
+      quest('👁', 'REVIEW · JUDGE', C.grape);
+      if (!arena.pm) sfx.scroll('open'); // the arena's judge knocks the gavel
+      break;
+    case 'orch.verdict': {
+      const score = ev.score != null ? ` ${Math.round(ev.score * 100)}` : '';
+      quest(ev.success ? '✓' : '✗', `VERDICT ${memberLabel(T, ev.taskId)}${score}`, ev.success ? C.mint : C.red);
+      // party mode: the judge stamps each lane in turn and the coins drop there
+      if (!arena.pm) {
+        sfx.stamp(!!ev.success);
+        if (ev.success) reward(5 * econ.effect('dividend'), 'raid', true);
+      }
+      break;
+    }
+    case 'orch.merge': {
+      const st = ev.status;
+      if (st === 'pending') quest('⛙', 'MERGE TITAN', '#4fd8ff');
+      else if (st === 'merged') {
+        quest('⛙', `MERGED${ev.commit ? ` · ${String(ev.commit).slice(0, 7)}` : ''}`, C.mint);
+        if (!arena.pm) {
+          // party mode: the MERGE TITAN shatters (sound, celebration and loot come from the arena)
+          sfx.chestOpen();
+          celebrate(3, 'MERGED!', { kind: 'raid', color: '#4fd8ff', sub: ev.commit ? String(ev.commit).slice(0, 7) : '' });
+          reward(15 * econ.effect('dividend'), 'raid', true);
+        }
+      } else if (st === 'conflict') quest('⚠', `MERGE CONFLICT · ${(ev.conflicts || []).map((c) => c.taskId).join(', ')}`, C.orange);
+      else if (st === 'denied') quest('↯', 'MERGE DENIED', C.cyan);
+      else if (st === 'blocked-dirty') quest('⚠', t('party.quest.dirty'), C.orange);
+      else if (st === 'failed') quest('✗', 'MERGE FAILED', C.red);
+      break;
+    }
+    case 'orch.end': {
+      if (T.plannerTap) T.plannerTap.abort();
+      const s = ev.summary || {};
+      const tasks = s.tasks || [];
+      const ok = tasks.filter((x) => (x.verdict ? x.verdict.success : x.status === 'completed')).length;
+      quest('★', `RAID REPORT · ✓${ok} ✗${tasks.length - ok}`, ok === tasks.length ? C.lemon : C.orange);
+      if (tasks.length && ok === tasks.length) cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'RAID CLEAR' });
+      else if (tasks.length && !ok) cutin.show('oops', { stage: Number(root.dataset.tier || 0), text: 'RAID FAILED' });
+      raidRankUps(T, s.statsDelta || []);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// a hero ranked up in the RAID: the loudest moment of the report
+function raidRankUps(T, deltas) {
+  const ups = deltas.filter((d) => d.before && d.after && rankUp(d.before.rank || '?', d.after.rank || '?'));
+  if (!ups.length) return;
+  const ORDER = { '?': 0, D: 1, C: 2, B: 3, A: 4, S: 5 };
+  ups.sort((a, b) => ORDER[b.after.rank] - ORDER[a.after.rank]);
+  const best = ups[0];
+  const tp = typeInfo(best.type);
+  for (const d of ups) quest('⬆', `RANK UP · ${d.label || d.modelRef} ${typeInfo(d.type).icon} ${d.before.rank} → ${d.after.rank}`, RANK_COLORS[d.after.rank] || C.lemon);
+  const big = best.after.rank === 'S' || best.after.rank === 'A';
+  T.holdFinale = 2200;
+  celebrate(big ? 4 : 3, best.after.rank === 'S' ? 'S RANK HERO!!' : 'RANK UP!', {
+    kind: 'rank',
+    color: RANK_COLORS[best.after.rank] || C.lemon,
+    sub: `${best.label || best.modelRef} · ${tp.icon} ${typeLabel(tp)} ${best.before.rank} → ${best.after.rank}${ups.length > 1 ? `  +${ups.length - 1}` : ''}`,
+  });
+}
+
+// a workflow card member (= a RAID task) → its worker's transcript
+function openWorkerFromMember(m) {
+  const card = m.closest('.wf');
+  const label = (m.querySelector('.ml') || m).textContent;
+  const first = label.split(' ')[0];
+  const T = turn;
+  const live = !!(T && T.sessionId === focusId && T.view.root.contains(m));
+  const end = T && T.orch && T.orch.dispatches[m.dataset.did];
+  const info = {
+    sessionId: focusId,
+    runId: card ? card.dataset.run : '',
+    dispatchId: m.dataset.did,
+    taskId: m.dataset.m,
+    label,
+    icon: /[\w]/.test(first) ? '⚔' : first,
+    status: m.dataset.s || 'running',
+    attempt: Number(m.dataset.attempt) || 1,
+    live: live && m.dataset.s !== 'done' && m.dataset.s !== 'failed',
+    tokens: end && end.tokens,
+    ms: end && end.ms,
+  };
+  if (card && card.dataset.demo) info.events = PARTY_DEMO.workerEvents();
+  sfx.init();
+  workerLog.open(info);
+}
+
+async function closeSession(id) {
+  const s = hub.get(id);
+  if (!s) return;
+  if (isRunning(s)) {
+    toast(t('main.toast.closeBusy'), C.red);
+    bar.ping(id);
+    sfx.deny();
+    return;
+  }
+  const open = hub.open();
+  const i = open.findIndex((x) => x.id === id);
+  try {
+    if (!s.turns) await api('DELETE', `/api/sessions/${id}`);
+    else hub.upsert(await api('PATCH', `/api/sessions/${id}`, { archived: true }));
+  } catch (err) {
+    toast(err.message, C.red);
+    return;
+  }
+  if (!s.turns) {
+    hub.map.delete(id);
+    bar.render();
+  } else toast(t('main.toast.archived', { title: s.title }), C.dim);
+  sfx.tick();
+  if (id === focusId) {
+    const next = open[i + 1] || open[i - 1];
+    if (next && next.id !== id) focusSession(next.id);
+    else {
+      focusId = null;
+      ensureSession();
+    }
+  }
+}
+
+async function renameSession(id, title) {
+  try {
+    hub.upsert(await api('PATCH', `/api/sessions/${id}`, { title }));
+    sfx.tick();
+  } catch (err) {
+    toast(err.message, C.red);
+  }
+}
+
+async function archiveSession(id, archived) {
+  if (archived) return closeSession(id);
+  try {
+    hub.upsert(await api('PATCH', `/api/sessions/${id}`, { archived: false }));
+    bar.ping(id);
+  } catch (err) {
+    toast(err.message, C.red);
+  }
+}
+
+async function deleteSession(id) {
+  try {
+    await api('DELETE', `/api/sessions/${id}`);
+  } catch (err) {
+    toast(err.message, C.red);
+    return;
+  }
+  hub.map.delete(id);
+  bar.render();
+  switcher.refresh();
+  if (id === focusId) {
+    focusId = null;
+    const next = hub.open()[0];
+    if (next) focusSession(next.id);
+    else ensureSession();
+  }
+}
+
+// Alt+J: blocked first, then failed, then finished — oldest first
+function jumpAttention() {
+  const list = hub.attention().filter((s) => s.id !== focusId);
+  if (!list.length) {
+    toast(t('main.toast.noAttention'), C.mint);
+    return;
+  }
+  focusSession(list[0].id);
+}
+
+function cycleSession(dir) {
+  const open = hub.open();
+  if (open.length < 2) return;
+  const i = open.findIndex((s) => s.id === focusId);
+  focusSession(open[(i + dir + open.length) % open.length].id);
+}
+
+function sessionAlert(kind, meta) {
+  const st = STATES[kind];
+  bar.ping(meta.id);
+  const msg = {
+    blocked:
+      meta.pending && meta.pending.kind === 'party'
+        ? t('party.alert.gate', { name: `${meta.sigil} ${meta.title}` })
+        : t('main.alert.blocked', { name: `${meta.sigil} ${meta.title}`, tool: (meta.pending && meta.pending.tool) || '' }),
+    done: t('main.alert.done', { name: `${meta.sigil} ${meta.title}` }),
+    error: t('main.alert.error', { name: `${meta.sigil} ${meta.title}` }),
+  }[kind];
+  if (settings.alertToast) toast(t('main.alert.toast', { msg }), st.color, () => focusSession(meta.id));
+  if (settings.alertSound) sfx.sessionAlert(kind);
+  quest(st.glyph || '•', msg, st.color);
+  if (settings.alertOS && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+    try {
+      const n = new Notification(plain(msg), { body: plain(meta.activity || ''), tag: `crunch-${meta.id}` });
+      n.onclick = () => {
+        window.focus();
+        focusSession(meta.id);
+        n.close();
+      };
+    } catch {
+      /* notifications unavailable */
+    }
+  }
+}
+
+function onSessionChange(meta, prev, initial) {
+  bar.render();
+  switcher.refresh();
+  updateBadge();
+  if (meta.id === focusId) applySessionIdentity(meta);
+  if (initial || !prev || prev.state === meta.state) return;
+  if (meta.id === focusId && !document.hidden) return; // you're looking right at it
+  if (meta.state === 'blocked') sessionAlert('blocked', meta);
+  else if ((meta.state === 'done' || meta.state === 'error') && isRunning(prev)) sessionAlert(meta.state, meta);
+}
+
+// browser tab title + favicon carry the counts while you're elsewhere
+const faviconEl = (() => {
+  let l = document.querySelector('link[rel="icon"]');
+  if (!l) {
+    l = document.createElement('link');
+    l.rel = 'icon';
+    document.head.appendChild(l);
+  }
+  return l;
+})();
+let lastBadge = '';
+function updateBadge() {
+  const att = hub.attention();
+  const b = att.filter((s) => s.state === 'blocked').length;
+  const d = att.length - b;
+  const on = settings.titleBadge !== false;
+  const cur = hub.get(focusId);
+  document.title = on && (b || d) ? `${b ? `!${b} ` : ''}${d ? `✓${d} ` : ''}· Crunch Code` : cur && cur.turns ? `${plain(`${cur.sigil} ${cur.title}`)} · Crunch Code` : 'Crunch Code';
+  const key = on ? `${b}:${d}` : '0:0';
+  if (key === lastBadge) return;
+  lastBadge = key;
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  // a stand-in until the logo is done: a white pixel diamond on the black screen (always one-colour)
+  g.fillStyle = '#08090a';
+  g.fillRect(0, 0, 64, 64);
+  g.fillStyle = '#f1f1ea';
+  for (let y = 1; y < 15; y++) {
+    const half = Math.round(7.5 - Math.abs(7.5 - y));
+    g.fillRect((8 - half) * 4, y * 4, half * 8, 4);
+  }
+  if (on && (b || d)) {
+    // the count in a corner block: an inverse block when a session is waiting for you, an outline when one is done
+    g.fillStyle = b ? '#f1f1ea' : '#08090a';
+    g.fillRect(30, 0, 34, 34);
+    g.strokeStyle = '#f1f1ea';
+    g.lineWidth = 4;
+    g.strokeRect(32, 2, 30, 30);
+    g.fillStyle = b ? '#08090a' : '#f1f1ea';
+    g.font = 'bold 26px monospace';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(String(Math.min(9, b || d)), 47, 18);
+  }
+  faviconEl.href = c.toDataURL('image/png');
+}
+
+async function exportSession(id) {
+  if (!id) return;
+  let d;
+  try {
+    d = await api('GET', `/api/sessions/${id}`);
+  } catch (err) {
+    toast(err.message, C.red);
+    return;
+  }
+  const s = d.session;
+  let md = `# ${s.sigil} ${s.title}\n\n- created: ${new Date(s.createdAt).toLocaleString()}\n- turns: ${d.turns.length}\n`;
+  for (const rec of d.turns) {
+    const disp = rec.display || {};
+    md += `\n---\n\n## YOU · ${new Date(rec.startedAt).toLocaleString()}\n\n${disp.text || '(attachments)'}\n`;
+    if ((disp.attachments || []).length) md += `\n${disp.attachments.map((a) => `- 📎 ${a.name}`).join('\n')}\n`;
+    md += '\n## AGENT\n\n';
+    for (const ev of rec.events) {
+      if (ev.type === 'text.delta') md += ev.text;
+      else if (ev.type === 'tool.call') md += `\n\n> ✦ \`${ev.name}\` ${argsLabel(ev.args)}\n`;
+      else if (ev.type === 'tool.result') md += `> ${ev.ok ? '✓' : '✗'} ${ev.summary || ''}\n\n`;
+      else if (ev.type === 'approval.resolved') md += `> ${ev.decision === 'deny' ? t('main.export.denied') : t('main.export.allowed')}: ${ev.tool}\n`;
+      else if (ev.type === 'error') md += `\n\n> ✗ ${ev.message}\n\n`;
+    }
+    md += `\n\n_${rec.outcome} · ${(((rec.endedAt || rec.startedAt) - rec.startedAt) / 1000).toFixed(1)}s_\n`;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }));
+  a.download = `${s.title.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40) || 'session'}.md`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast(t('main.toast.exported', { file: a.download }), C.mint);
+}
+
+const hub = new SessionHub({
+  onChange: (meta, prev, initial) => onSessionChange(meta, prev, initial),
+  onRemove: (id) => {
+    bar.render();
+    switcher.refresh();
+    updateBadge();
+    if (id === focusId) {
+      focusId = null;
+      const next = hub.open()[0];
+      if (next) focusSession(next.id);
+    }
+  },
+  onStatus: (online) => bar.setOnline(online),
+});
+const bar = new SessionBar($('sessions'), {
+  hub,
+  focused: () => focusId,
+  onSelect: (id) => focusSession(id),
+  onNew: () => newSession(),
+  onClose: (id) => closeSession(id),
+  onRename: (id, title) => renameSession(id, title),
+  onSwitcher: () => switcher.open(),
+  onJump: () => jumpAttention(),
+});
+const switcher = new Switcher($('switcher'), {
+  hub,
+  focused: () => focusId,
+  onSelect: (id) => focusSession(id),
+  onRename: (id, title) => renameSession(id, title),
+  onArchive: (id, archived) => archiveSession(id, archived),
+  onDelete: (id) => deleteSession(id),
+  onNew: () => newSession(),
+});
+window.addEventListener('hashchange', () => {
+  const id = location.hash.slice(1);
+  if (id && id !== focusId && hub.get(id)) focusSession(id);
+});
+document.addEventListener('visibilitychange', () => {
+  updateBadge();
+  if (document.hidden) return;
+  const s = hub.get(focusId);
+  if (s && s.unseen && !isRunning(s) && !turn) collect(s);
+});
+
+// ── shop ──────────────────────────────────────────────────────────────
+function renderShop() {
+  const list = $('shop-list');
+  list.innerHTML = '';
+  for (const u of UPGRADES) {
+    const lvl = econ.lvl(u.id);
+    const maxed = lvl >= u.max;
+    const cost = econ.cost(u.id);
+    const row = document.createElement('div');
+    row.className = 'up';
+    row.innerHTML = `
+      <div class="up-ico">${u.icon}</div>
+      <div class="up-main"><div class="up-name">${u.name} <span class="up-lv">LV ${lvl}/${u.max}</span></div><div class="up-desc"></div></div>
+      <button class="up-buy"></button>`;
+    row.querySelector('.up-desc').textContent = maxed ? 'MAX' : u.desc(lvl);
+    const btn = row.querySelector('.up-buy');
+    btn.textContent = maxed ? 'MAX' : `◆ ${fmtBig(cost)}`;
+    btn.disabled = maxed || econ.dopa < cost;
+    btn.addEventListener('click', (e) => {
+      if (!econ.buy(u.id)) {
+        sfx.deny();
+        return;
+      }
+      sfx.purchase();
+      const r = e.currentTarget.getBoundingClientRect();
+      fx.burst(r.left + r.width / 2, r.top + r.height / 2, { count: 40, colors: [C.lemon, C.mint, C.pink], speed: 360, life: 0.7 });
+      fx.text(r.left + r.width / 2, r.top - 8, `${u.name} UP!`, { color: C.mint, size: 18 });
+      renderShop();
+      refreshShopBadge();
+    });
+    list.appendChild(row);
+  }
+  renderDex();
+  const s = econ.stats;
+  $('shop-stats').innerHTML = [
+    ['KEYS', fmt(s.keys)],
+    ['LINES', fmt(s.lines)],
+    ['BEST COMBO', fmt(s.bestCombo)],
+    ['BEST MULT', `x${(s.bestMult || 1).toFixed(2)}`],
+    ['CRITS', fmt(s.crits)],
+    ['TURNS', fmt(s.turns)],
+    ['TOOLS', fmt(s.tools)],
+    ['TOKENS', `${fmtBig(s.tokensIn)} in / ${fmtBig(s.tokensOut)} out`],
+    ['LIFETIME', `◆ ${fmtBig(econ.lifetime)}`],
+  ]
+    .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`)
+    .join('');
+}
+
+// tool dex: each tool is a card that levels up with use; the bar shows the way to the next star
+function renderDex() {
+  const dex = $('shop-dex');
+  const names = Object.keys(econ.cards).sort((a, b) => rarityOf(b).tier - rarityOf(a).tier || econ.cards[b].uses - econ.cards[a].uses);
+  $('dex-count').textContent = `${names.length} CARDS`;
+  if (!names.length) {
+    dex.innerHTML = `<div class="dex-empty">${t('main.dex.empty')}</div>`;
+    return;
+  }
+  dex.innerHTML = '';
+  for (const name of names) {
+    const c = econ.cards[name];
+    const r = rarityOf(name);
+    const lvl = cardLevel(c.uses);
+    const prev = CARD_LEVELS[lvl - 1] || 0;
+    const next = CARD_LEVELS[lvl];
+    const frac = next ? (c.uses - prev) / (next - prev) : 1;
+    const tile = document.createElement('div');
+    tile.className = 'dex-card';
+    tile.style.setProperty('--rar', toVar(r.color));
+    tile.innerHTML = `
+      <div class="dex-top"><span class="dex-ico">${r.icon}</span><span class="dex-rar">${r.label}</span></div>
+      <div class="dex-name"></div>
+      <div class="dex-stars">${'★'.repeat(lvl)}<span>${'☆'.repeat(Math.max(0, CARD_LEVELS.length - lvl))}</span></div>
+      <div class="dex-bar"><i style="transform:scaleX(${frac.toFixed(3)})"></i></div>
+      <div class="dex-meta">${fmt(c.uses)} uses · ${next ? `next ★ at ${next}` : 'MAX'} · ✓${fmt(c.ok)} ✗${fmt(c.fail)}</div>`;
+    tile.querySelector('.dex-name').textContent = name;
+    dex.appendChild(tile);
+  }
+}
+
+function refreshShopBadge() {
+  const affordable = UPGRADES.some((u) => econ.lvl(u.id) < u.max && econ.dopa >= econ.cost(u.id));
+  $('btn-shop').classList.toggle('has-deal', affordable);
+}
+
+function openShop(open) {
+  const m = $('shop');
+  m.hidden = !open;
+  if (open) {
+    renderShop();
+    sfx.tick();
+  } else focusInput();
+}
+
+// ── demo / attract mode ───────────────────────────────────────────────
+const DEMO_TEXT = t('main.demo.text');
+let demoRunning = false;
+
+// during a demo turn a bot plays the raid: rush, throw glyphs, LINE BREAKER, rockets
+const demoBot = {
+  on: false,
+  t: 0,
+  acc: 0,
+  n: 0,
+  beamAt: -1,
+  step(dt) {
+    if (!this.on) return;
+    if (encounter.active && !params.has('hold') && performance.now() > encounter.armedAt + 1100) {
+      decide('allow', true);
+      return;
+    }
+    // SKILL CAST: hit the gold zone (mostly perfect, sometimes just good)
+    const cast = arena.scene === 'tool' && arena.focusCast();
+    if (cast && arena.t >= cast.lockUntil) {
+      const d = Math.abs(((((cast.needle - cast.zone.a) % (Math.PI * 2)) + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+      if (d <= cast.zone.core * (Math.random() < 0.75 ? 0.35 : 1.4)) {
+        const r = $('arena').getBoundingClientRect();
+        arena.click({ clientX: r.left + cast.px, clientY: r.top + cast.py }, true);
+      }
+    }
+    if (!arena.raidAlive()) return;
+    this.t += dt;
+    this.acc += dt;
+    const bp = arena.bossPos();
+    const c = this.t % 6.5;
+    const jx = () => bp.x + (Math.random() - 0.5) * bp.R;
+    const jy = () => bp.y + (Math.random() - 0.5) * bp.R;
+    if (c < 2.4) {
+      if (this.acc >= 0.085) {
+        this.acc = 0;
+        if (this.n++ % 12 === 0) arena.playerSmash(jx(), jy(), Math.random() < 0.15);
+        else arena.playerFlurry(jx(), jy());
+      }
+    } else if (c < 3.8) {
+      if (this.acc >= 0.1) {
+        this.acc = 0;
+        arena.typeAttack(DEMO_TEXT[this.n++ % DEMO_TEXT.length], Math.random() < 0.08);
+      }
+    } else if (c < 4.4) {
+      const cycle = Math.floor(this.t / 6.5);
+      if (this.beamAt !== cycle) {
+        this.beamAt = cycle;
+        arena.lineAttack(28);
+      }
+    } else if (c < 5.4 && this.acc >= 0.05) {
+      this.acc = 0;
+      arena.wheelAttack(110 + Math.random() * (arena.h - 160));
+    }
+  },
+};
+async function runDemo() {
+  if (busy || demoRunning) return;
+  demoRunning = true;
+  const el = $('input');
+  el.focus();
+  el.value = '';
+  for (const ch of Array.from(DEMO_TEXT)) {
+    composer.simulate(ch);
+    await new Promise((r) => setTimeout(r, ch === '\n' ? 420 : 45 + Math.random() * 70));
+  }
+  await new Promise((r) => setTimeout(r, 500));
+  demoRunning = false;
+  demoBot.on = true;
+  demoBot.t = 0;
+  composer.send();
+}
+
+// ── toast ─────────────────────────────────────────────────────────────
+function toast(msg, color = C.lemon, onClick = null) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.style.borderColor = toVar(color);
+  el.classList.toggle('clickable', !!onClick);
+  el.onclick = onClick
+    ? () => {
+        el.getAnimations().forEach((a) => a.cancel());
+        el.classList.remove('clickable');
+        onClick();
+      }
+    : null;
+  el.getAnimations().forEach((a) => a.cancel());
+  const anim = el.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'translateY(0)', offset: 0.08 }, { opacity: 1, offset: 0.9 }, { opacity: 0 }], { duration: onClick ? 5200 : 3200 });
+  anim.onfinish = () => el.classList.remove('clickable');
+}
+
+// ── attachments ───────────────────────────────────────────────────────
+const attachments = new Attachments({
+  notify: (msg) => toast(msg, C.red),
+  onAdded: (item) => {
+    const r = $('chips').getBoundingClientRect();
+    fx.burst(r.left + Math.min(r.width, 40), r.top + 10, { count: 26, colors: [C.lemon, C.cyan, '#fff'], speed: 300, life: 0.6 });
+    const n = attachments.count;
+    fx.text(r.left + 40 + n * 70, r.top - 8 - (n % 2) * 18, item.kind === 'image' ? 'PHOTO GET!' : 'ITEM GET!', { color: C.lemon, size: 16 });
+    if (item.kind === 'image') {
+      sfx.shutter();
+      const sv = hub.get(focusId);
+      if (sv ? !sv.modelVision : !serverVision) toast(t('main.toast.noVision', { model: sv ? sv.modelLabel : t('main.toast.thisModel') }));
+    } else sfx.pickup();
+  },
+  onChange: (items) => {
+    const box = $('chips');
+    box.innerHTML = '';
+    items.forEach((it, i) => {
+      const chip = document.createElement('span');
+      chip.className = 'chip-att';
+      if (it.kind === 'image') {
+        const img = document.createElement('img');
+        img.src = it.dataUrl;
+        img.alt = '';
+        chip.appendChild(img);
+      } else chip.appendChild(document.createTextNode('📄'));
+      const name = document.createElement('span');
+      name.textContent = it.name.length > 22 ? `${it.name.slice(0, 21)}…` : it.name;
+      chip.appendChild(name);
+      const meta = document.createElement('small');
+      meta.textContent = it.kind === 'image' ? `${it.w}×${it.h}` : `${it.lines}L`;
+      chip.appendChild(meta);
+      const x = document.createElement('button');
+      x.textContent = '×';
+      x.title = t('main.att.remove');
+      x.addEventListener('click', () => attachments.remove(i));
+      chip.appendChild(x);
+      box.appendChild(chip);
+    });
+  },
+});
+$('btn-attach').addEventListener('click', () => $('file-input').click());
+$('file-input').addEventListener('change', (e) => {
+  attachments.addFiles(e.target.files);
+  e.target.value = '';
+});
+const composerEl = document.querySelector('.composer');
+let dragDepth = 0;
+composerEl.addEventListener('dragenter', (e) => {
+  if (!e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+  e.preventDefault();
+  dragDepth++;
+  composerEl.classList.add('dragging');
+});
+composerEl.addEventListener('dragover', (e) => {
+  if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault();
+});
+composerEl.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) composerEl.classList.remove('dragging');
+});
+composerEl.addEventListener('drop', (e) => {
+  dragDepth = 0;
+  composerEl.classList.remove('dragging');
+  if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+  e.preventDefault();
+  attachments.addFiles(e.dataTransfer.files);
+});
+// pasted files / screenshots attach instead of triggering the text PASTE BOMB
+document.querySelector('.input-wrap').addEventListener(
+  'paste',
+  (e) => {
+    const files = e.clipboardData && e.clipboardData.files;
+    if (!files || !files.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    attachments.addFiles(files);
+  },
+  true,
+);
+
+// ── voice input ───────────────────────────────────────────────────────
+let lastVoiceKick = 0;
+const voice = new Voice({
+  onInterim: (text) => {
+    const b = $('voice-bubble');
+    b.hidden = !text;
+    b.textContent = text ? `🎙 ${text}` : '';
+  },
+  onFinal: (text) => {
+    if (!text) return;
+    composer.voiceLine(text);
+    const r = $('btn-voice').getBoundingClientRect();
+    fx.burst(r.left + r.width / 2, r.top, { count: 30, colors: [C.mint, C.cyan, '#fff'], speed: 320, life: 0.6 });
+  },
+  onLevel: (level) => {
+    $('btn-voice').style.setProperty('--lvl', level.toFixed(3));
+    const now = performance.now();
+    if (level > 0.18 && now - lastVoiceKick > 120) {
+      lastVoiceKick = now;
+      arena.kick(level * 0.6, false);
+    }
+  },
+  onState: (state, detail) => {
+    $('btn-voice').classList.toggle('live', state === 'on');
+    if (state === 'on' || state === 'off') sfx.voiceToggle(state === 'on');
+    if (state === 'error') toast(detail === 'not-allowed' ? t('main.voice.denied') : t('main.voice.error', { error: detail }), C.red);
+  },
+});
+if (!voice.supported) {
+  $('btn-voice').disabled = true;
+  $('btn-voice').title = t('main.voice.unsupported');
+}
+$('btn-voice').addEventListener('click', () => {
+  sfx.init();
+  voice.toggle();
+});
+
+// ── approval: BOSS ENCOUNTER ──────────────────────────────────────────
+const BOSS_OF = {
+  write_file: { name: 'FILE GOLEM', color: '#ff8a3d' },
+  edit_file: { name: 'PATCH HYDRA', color: '#a37bff' },
+  run_command: { name: 'SHELL DRAGON', color: '#ff3b5c' },
+  merge_worktree: { name: 'MERGE TITAN', color: '#4fd8ff' }, // orchestrator: merge the RAID's branches
+};
+// the worker that asked (orchestrator mode): an extra line under the boss name
+const encWorker = document.createElement('div');
+encWorker.className = 'enc-worker';
+encWorker.hidden = true;
+$('enc-name').after(encWorker);
+const encounter = { active: null, queue: [], armedAt: 0, holdStart: 0, holding: false };
+
+function renderPreview(text) {
+  const pre = $('enc-preview');
+  pre.textContent = '';
+  for (const line of String(text || '').split('\n')) {
+    const span = document.createElement('span');
+    span.className = /^\+/.test(line) ? 'add' : /^-/.test(line) ? 'del' : /^\$/.test(line) ? 'cmd' : '';
+    span.textContent = `${line}\n`;
+    pre.appendChild(span);
+  }
+}
+
+function openEncounter(ev) {
+  if (encounter.active) {
+    encounter.queue.push(ev);
+    $('enc-queue').textContent = `+${encounter.queue.length} more waiting`;
+    return;
+  }
+  encounter.active = ev;
+  encounter.armedAt = performance.now() + 450; // ignore keys typed just before it appeared
+  const boss = BOSS_OF[ev.tool] || { name: 'UNKNOWN BEAST', color: C.red };
+  const high = ev.risk === 'high';
+  const el = $('encounter');
+  el.style.setProperty('--enc', toVar(high ? '#ff3b5c' : boss.color));
+  $('enc-name').textContent = `${boss.name} · ${ev.tool}`;
+  $('enc-risk').textContent = `RISK ${String(ev.risk || 'medium').toUpperCase()}`;
+  $('enc-note').textContent = [ev.target, ev.note].filter(Boolean).join(' — ');
+  encWorker.hidden = !(ev.worker && ev.worker.label);
+  encWorker.textContent = ev.worker && ev.worker.label ? t('party.enc.worker', { label: ev.worker.label }) : '';
+  renderPreview(ev.preview);
+  $('enc-always').hidden = high; // never offer "always" for destructive commands
+  $('enc-allow-key').textContent = high ? t('main.enc.allowHold') : t('main.enc.allowKey');
+  $('enc-queue').textContent = encounter.queue.length ? `+${encounter.queue.length} more waiting` : '';
+  $('enc-hold').style.transform = 'scaleX(0)';
+  el.hidden = false;
+  el.classList.add('arming');
+  setTimeout(() => el.classList.remove('arming'), 450);
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  // a decision must never sit behind a celebration: clear the banner (its resting state is hidden)
+  $('banner').getAnimations({ subtree: true }).forEach((a) => a.cancel());
+  arena.encounterStart({ tool: ev.tool, name: boss.name, color: high ? '#ff3b5c' : boss.color, risk: ev.risk, target: ev.target, worker: ev.worker || null, id: ev.id });
+  sfx.encounterStart(ev.risk);
+  mobile.showStatus(); // on a phone the BOSS lives on the STATUS page: go there, and back once it is answered
+  quest('☠', `BOSS: ${boss.name} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${ev.tool} ${ev.target || ''}`, boss.color);
+}
+
+// hide without deciding (you switched to another session; the request keeps waiting there)
+function hideEncounter() {
+  encounter.active = null;
+  encounter.queue = [];
+  encounter.holding = false;
+  $('encounter').hidden = true;
+  arena.encounterDismiss();
+}
+
+// hide the dialog; `local` = the user decided here (vs. resolved by the stream / turn end)
+function closeEncounter(decision, local) {
+  const ev = encounter.active;
+  if (!ev) return;
+  mobile.restore();
+  encounter.active = null;
+  encounter.holding = false;
+  $('encounter').hidden = true;
+  arena.encounterResolve(decision);
+  if (turn) turn.view.approvalDone(ev.id, decision);
+  if (local) {
+    if (decision === 'deny') {
+      sfx.dodge();
+      celebrate(1, 'DODGE!', { kind: 'raid', color: C.cyan, sub: t('main.enc.deniedSub', { tool: ev.tool }) });
+    } else {
+      sfx.parry();
+      celebrate(1, decision === 'always' ? 'TRUSTED PARRY!' : 'PARRY!', { kind: 'raid', color: C.lemon, sub: decision === 'always' ? t('main.enc.alwaysSub', { tool: ev.tool }) : t('main.enc.allowedSub', { tool: ev.tool }) });
+    }
+  }
+  quest(decision === 'deny' ? '↯' : '⚔', `${decision === 'deny' ? 'DODGE' : 'PARRY'} · ${ev.tool}${decision === 'always' ? ' (always)' : ''}`, decision === 'deny' ? C.cyan : C.lemon);
+  focusInput();
+  // the next waiting BOSS (it may have been answered elsewhere in the meantime)
+  if (encounter.queue.length) setTimeout(() => encounter.queue.length && !encounter.active && openEncounter(encounter.queue.shift()), 450);
+}
+
+function decide(decision, force = false) {
+  const ev = encounter.active;
+  if (!ev || (!force && performance.now() < encounter.armedAt)) return;
+  if (decision === 'always' && ev.risk === 'high') decision = 'allow';
+  if (!REPLAY) {
+    fetch('/api/approval', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: ev.id, decision }) }).catch(() => {});
+  }
+  closeEncounter(decision, true);
+}
+
+// high-risk actions need Enter (or the button) held down for 0.9 s
+function startHold() {
+  if (!encounter.active || encounter.holding || performance.now() < encounter.armedAt) return;
+  encounter.holding = true;
+  encounter.holdStart = performance.now();
+  const tick = () => {
+    if (!encounter.holding || !encounter.active) return;
+    const k = Math.min(1, (performance.now() - encounter.holdStart) / 900);
+    $('enc-hold').style.transform = `scaleX(${k})`;
+    if (Math.floor(k * 9) !== Math.floor((k - 0.02) * 9)) sfx.tick();
+    if (k >= 1) {
+      encounter.holding = false;
+      decide('allow');
+      return;
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+function cancelHold() {
+  if (!encounter.holding) return;
+  encounter.holding = false;
+  $('enc-hold').style.transform = 'scaleX(0)';
+}
+
+$('enc-allow').addEventListener('pointerdown', () => {
+  if (encounter.active && encounter.active.risk === 'high') startHold();
+});
+['pointerup', 'pointerleave'].forEach((t) => $('enc-allow').addEventListener(t, cancelHold));
+$('enc-allow').addEventListener('click', () => {
+  if (encounter.active && encounter.active.risk !== 'high') decide('allow');
+});
+$('enc-always').addEventListener('click', () => decide('always'));
+$('enc-deny').addEventListener('click', () => decide('deny'));
+// while a decision is pending the dialog owns Enter / Esc (capture phase, before the composer)
+window.addEventListener(
+  'keydown',
+  (e) => {
+    if (!encounter.active || e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      decide('deny');
+    } else if (e.key === 'Enter') {
+      // Enter inside the prompt box stays a newline: approving needs focus outside of it
+      if (document.activeElement === $('input')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
+      if (encounter.active.risk === 'high') startHold();
+      else decide(e.shiftKey ? 'always' : 'allow');
+    }
+  },
+  true,
+);
+window.addEventListener('keyup', (e) => {
+  if (e.key === 'Enter') cancelHold();
+}, true);
+// Alt+V toggles the microphone
+window.addEventListener('keydown', (e) => {
+  if (e.altKey && (e.key === 'v' || e.key === 'V')) {
+    e.preventDefault();
+    if (voice.supported) {
+      sfx.init();
+      voice.toggle();
+    }
+  }
+});
+
+// ── wiring ────────────────────────────────────────────────────────────
+['pointerdown', 'keydown'].forEach((t) => window.addEventListener(t, () => sfx.init(), { passive: true }));
+$('btn-send').addEventListener('click', () => {
+  sfx.init();
+  composer.send();
+});
+$('btn-stop').addEventListener('click', () => stopTurn());
+$('btn-shop').addEventListener('click', () => openShop(true));
+$('shop-close').addEventListener('click', () => openShop(false));
+$('shop').addEventListener('pointerdown', (e) => {
+  if (e.target === $('shop')) openShop(false);
+});
+$('btn-demo').addEventListener('click', runDemo);
+$('btn-sound').addEventListener('click', () => {
+  settings.muted = !settings.muted;
+  sfx.setMuted(settings.muted);
+  paintSound();
+  saveSettings();
+});
+function applyMusic() {
+  sfx.musicOff = !settings.music;
+  if (!settings.music) sfx.musicStop(false);
+}
+function applyPref(key) {
+  saveSettings();
+  if (key === 'volume') sfx.setVolume(settings.volume);
+  else if (key === 'muted') {
+    sfx.setMuted(settings.muted);
+    paintSound();
+  } else if (key === 'music') applyMusic();
+  else if (key === 'fx') applyFx();
+  else if (key === 'typingSound') sfx.typingOff = !settings.typingSound;
+  else if (key === 'titleBadge') updateBadge();
+  else if (key === 'voiceLang') voice.lang = settings.voiceLang;
+}
+const options = new OptionsMenu($('options'), {
+  prefs: settings,
+  onPref: (key) => applyPref(key),
+  getSession: () => hub.get(focusId),
+  onRevoke: async (id, tool) => hub.upsert(await api('PATCH', `/api/sessions/${id}`, { revokeAlways: tool })),
+  onExport: () => exportSession(focusId),
+  onTestAlert: (kind) => sfx.sessionAlert(kind),
+  onRequestOS: async () => {
+    if (!('Notification' in window)) {
+      toast(t('main.toast.noNotify'), C.red);
+      return false;
+    }
+    if (Notification.permission === 'granted') return true;
+    return (await Notification.requestPermission()) === 'granted';
+  },
+  onInstructionsChanged: () => refreshCtxChip(focusId),
+  onModelsChanged: () => {
+    api('GET', '/api/sessions')
+      .then((r) => r.sessions.forEach((s) => hub.upsert(s)))
+      .catch(() => {});
+  },
+  tick: () => sfx.tick(),
+});
+$('btn-guild').addEventListener('click', () => {
+  sfx.init();
+  guild.open();
+});
+$('btn-options').addEventListener('click', () => {
+  sfx.init();
+  options.open();
+});
+const grimoire = new Grimoire($('grimoire'), { sfx, onEditGlobal: () => options.open('instructions') });
+transcript.onContext = () => openGrimoire('agents');
+$('btn-ctx').addEventListener('click', () => {
+  sfx.init();
+  openGrimoire();
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.isComposing) return;
+  if (party.isOpen) {
+    if (party.mode === 'formation') party.endFormation();
+    else party.minimize();
+  } else if (guild.isOpen) guild.close();
+  else if (grimoire.isOpen) grimoire.close();
+  else if (workerLog.isOpen) workerLog.close();
+  else if (openPopover()) openPopover().close();
+  else if (options.isOpen) options.close();
+  else if (switcher.isOpen) switcher.close();
+  else if (!$('shop').hidden) openShop(false);
+  else if (busy) stopTurn();
+});
+// session + menu shortcuts (Alt+letters use the physical key so IME / layouts don't matter)
+window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && !e.altKey && (e.key === 'k' || e.key === 'K')) {
+    e.preventDefault();
+    if (switcher.isOpen) switcher.close();
+    else switcher.open();
+    return;
+  }
+  if (mod && !e.altKey && e.key === ',') {
+    e.preventDefault();
+    if (options.isOpen) options.close();
+    else options.open();
+    return;
+  }
+  if (e.key === 'F2' && !switcher.isOpen && !options.isOpen) {
+    e.preventDefault();
+    bar.rename(focusId);
+    return;
+  }
+  if (!e.altKey || mod) return;
+  const code = e.code;
+  const dir = e.key === '[' ? -1 : e.key === ']' ? 1 : code === 'BracketLeft' ? -1 : code === 'BracketRight' ? 1 : 0;
+  if (/^Digit[1-9]$/.test(code)) {
+    e.preventDefault();
+    const s = hub.open()[Number(code.slice(5)) - 1];
+    if (s) focusSession(s.id);
+  } else if (code === 'KeyJ') {
+    e.preventDefault();
+    jumpAttention();
+  } else if (code === 'KeyN') {
+    e.preventDefault();
+    newSession();
+  } else if (code === 'KeyW') {
+    e.preventDefault();
+    closeSession(focusId);
+  } else if (code === 'KeyI') {
+    e.preventDefault();
+    if (grimoire.isOpen) grimoire.close();
+    else openGrimoire();
+  } else if (code === 'KeyP') {
+    e.preventDefault();
+    permMenu.toggle(hub.get(focusId));
+  } else if (code === 'KeyM') {
+    e.preventDefault();
+    modelMenu.toggle(hub.get(focusId));
+  } else if (code === 'KeyO') {
+    e.preventDefault();
+    toggleOrchMenu();
+  } else if (code === 'KeyG') {
+    e.preventDefault();
+    if (guild.isOpen) guild.close();
+    else guild.open();
+  } else if (code === 'KeyK') {
+    e.preventDefault();
+    switcher.open();
+  } else if (dir) {
+    e.preventDefault();
+    cycleSession(dir);
+  }
+});
+window.addEventListener('beforeunload', () => econ.save());
+setInterval(() => econ.dirty && econ.save(), 5000);
+
+sfx.setVolume(settings.volume);
+sfx.setMuted(settings.muted);
+sfx.typingOff = !settings.typingSound;
+voice.lang = settings.voiceLang;
+paintSound();
+applyFx();
+applyMusic();
+refreshShopBadge();
+
+async function boot() {
+  try {
+    const cfg = await api('GET', '/api/config');
+    model = REPLAY ? 'replay' : cfg.model;
+    serverVision = cfg.vision !== false;
+    readyHtml =
+      `<b>◆ READY</b> — ${cfg.provider === 'mock' ? t('main.ready.mock') : t('main.ready.model', { model: escHtml(cfg.model) })}<br>` +
+      `${t('main.ready.line1')}<br>` +
+      `${t('main.ready.line2')}<br>` +
+      t('main.ready.line3');
+  } catch {
+    transcript.addSystem(t('main.sys.noServer'));
+    return;
+  }
+  if (REPLAY) {
+    transcript.addSystem(readyHtml);
+    return;
+  }
+  hub.start();
+  loadOrchConfig();
+  await hub.ready;
+  let last = null;
+  try {
+    last = localStorage.getItem(LAST_FOCUS_KEY);
+  } catch {
+    last = null;
+  }
+  const open = hub.open();
+  const fromHash = hub.get(location.hash.slice(1));
+  const pick = fromHash || (last && open.find((s) => s.id === last)) || [...open].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  if (pick) await focusSession(pick.id);
+  else await ensureSession();
+}
+boot();
+
+let lastT = performance.now();
+let rainbowHue = 190;
+let mobileSyncT = 0;
+function loop(now) {
+  const dt = Math.min(0.05, (now - lastT) / 1000);
+  lastT = now;
+  const heat = composer.tick(dt);
+  root.style.setProperty('--heat', heat.toFixed(3));
+  // the rainbow tiers cycle the colour tokens themselves (style.css reads --cyc); low-flash mode slows it right down
+  const tierNow = Number(root.dataset.tier || 0);
+  if (tierNow >= 5) {
+    rainbowHue = (rainbowHue + dt * (settings.lowFlash ? 12 : tierNow === 6 ? 120 : 45)) % 360;
+    root.style.setProperty('--cyc', rainbowHue.toFixed(0));
+  }
+  const kujiraOn = settings.kujira !== false;
+  if (kujira.root.hidden === kujiraOn) kujira.root.hidden = !kujiraOn;
+  kujira.frame(dt, { tier: tierNow, needYou: !!(encounter.active || party.pendingGate), scene: arena.scene, busy });
+  mobileSyncT -= dt;
+  if (mobile.on && mobileSyncT <= 0) {
+    mobileSyncT = 0.25;
+    mobile.sync({ combo: composer.combo });
+  }
+  arena.setDraft({ power: composer.power + Math.round(composer.combo * composer.mult), mult: composer.mult, combo: composer.combo });
+  demoBot.step(dt);
+  if (!settings.shake) {
+    arena.shake = 0;
+    appShake = 0;
+  }
+  if (settings.lowFlash) arena.flashAll = Math.min(arena.flashAll, 0.08);
+  arena.lowFlash = !!settings.lowFlash;
+  fx.flashScale = settings.lowFlash ? 0.2 : 1;
+  arena.frame(dt);
+  fx.frame(dt);
+  hudFrame(dt);
+  if (appShake > 0.3) {
+    appEl.style.transform = `translate(${((Math.random() - 0.5) * appShake).toFixed(1)}px, ${((Math.random() - 0.5) * appShake).toFixed(1)}px)`;
+    appShake *= Math.pow(0.003, dt);
+  } else if (appEl.style.transform) {
+    appEl.style.transform = '';
+    appShake = 0;
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+focusInput();
+if (params.has('demo')) setTimeout(runDemo, 600);
+// dev: ?raid=demo plays web/dev/raid-replay.json, a recorded mock RAID (Ⅱ DRAFT: planner → PARTY
+// SELECT → workers with BOSSes and a retry → review → MERGE TITAN) on the party arena.
+// &seek=N&hold freezes N seconds in (screenshots); &mini keeps PARTY SELECT minimised.
+async function runRaidDemo() {
+  if (busy) return;
+  let objective = 'RAID';
+  try {
+    const evs = await (await fetch(REPLAY_URL)).json();
+    const st = evs.find((e) => e.type === 'orch.start');
+    if (st && st.run && st.run.objective) objective = st.run.objective;
+  } catch {
+    /* the replay reports a missing file itself */
+  }
+  runReplay(objective, { power: 0, mult: 1, lines: 1 }, []);
+}
+if (RAID_DEMO && !params.has('demo')) setTimeout(runRaidDemo, 700);
+if (params.has('shop')) setTimeout(() => openShop(true), 300);
+// dev: ?switcher opens SESSION SELECT, ?options=agent opens OPTIONS on a section
+if (params.has('switcher')) setTimeout(() => switcher.open(), 1500);
+if (params.has('newsession')) setTimeout(() => newSession(), 1500);
+if (params.has('folderbrowser')) setTimeout(() => {
+  newSession();
+  setTimeout(() => newDialog.openBrowser(), 1000);
+}, 1500);
+if (params.has('grimoire')) setTimeout(() => openGrimoire(params.get('grimoire') || undefined), 1800);
+if (params.has('permmenu')) setTimeout(() => permMenu.open(hub.get(focusId)), 1800);
+if (params.has('modelmenu')) setTimeout(() => modelMenu.open(hub.get(focusId)), 1800);
+if (params.has('options')) setTimeout(() => options.open(params.get('options') || 'sound'), 900);
+if (params.has('orchmenu')) setTimeout(() => toggleOrchMenu(), 1800);
+// dev: ?party=demo (Ⅱ DRAFT) | manual (Ⅲ) | auto (Ⅰ formation; add &hold to keep it) | report
+// (a finished RAID in the log), ?workerlog=demo: fixture data, no engine needed
+if (params.has('guild')) setTimeout(() => (params.get('guild') === 'demo' ? guild.open('heroes', { demo: true }) : guild.open(params.get('guild') || 'heroes')), 1500);
+if (params.has('party')) setTimeout(() => partyDemo(params.get('party') || 'demo'), 1500);
+if (params.get('workerlog') === 'demo') {
+  setTimeout(() => workerLog.open({ label: '🔨 t2 · Codex coder', icon: '🔨', taskId: 't2', dispatchId: 'd2', attempt: 1, status: 'live', tokens: { in: 8210, out: 1630 }, ms: 41200, events: PARTY_DEMO.workerEvents() }), 1600);
+}
+function partyDemo(kind) {
+  const ref = PARTY_DEMO.sessionModelRef;
+  if (kind === 'manual') party.open(PARTY_DEMO.gate(3), { demo: true, sessionModelRef: ref });
+  else if (kind === 'auto') party.formation(PARTY_DEMO.autoParty(), { roster: PARTY_DEMO.roster(), sessionModelRef: ref, objective: t('party.demo.objective'), isolation: 'worktree', hold: params.has('hold') });
+  else if (kind === 'report') {
+    transcript.addUser(t('party.demo.objective'), { power: 0, mult: 1, lines: 1 });
+    const v = transcript.startAssistant('RAID · demo');
+    const T = newTurn({ view: v, live: true });
+    for (const ev of PARTY_DEMO.raidEvents()) {
+      viewEvent(v, ev);
+      if (ev.type === 'workflow.start') (ev.workflow.phases || []).forEach((p) => (p.members || []).forEach((m) => (T.members[m.id] = m.label)));
+      if (ev.type.startsWith('orch.') && ev.type !== 'orch.party.request') orchEvent(T, ev);
+    }
+    v.root.querySelectorAll('.wf').forEach((c) => (c.dataset.demo = '1'));
+    v.finish({ time: 184.2, ttft: 2.1, tokIn: 48210, tokOut: 12940, cacheRate: null, tools: 37, rank: 'A', dopa: 0 });
+    transcript.scroll(true);
+  } else party.open(PARTY_DEMO.gate(2), { demo: true, sessionModelRef: ref });
+}
+// dev: ?attachdemo attaches a sample text file and a generated screenshot
+if (params.has('attachdemo')) {
+  const c = document.createElement('canvas');
+  c.width = 640;
+  c.height = 400;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 640, 400);
+  grad.addColorStop(0, '#ff4fa3');
+  grad.addColorStop(1, '#4fd8ff');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 640, 400);
+  g.fillStyle = '#0e0a1c';
+  g.font = 'bold 64px sans-serif';
+  g.fillText('SCREENSHOT', 90, 220);
+  c.toBlob((blob) => {
+    const notes = ['# notes', 'fix the TODO in server/agent.js', ''].join('\n');
+    attachments.addFiles([new File([notes], 'notes.md', { type: 'text/markdown' }), new File([blob], 'screen.png', { type: 'image/png' })]);
+  }, 'image/png');
+}
+// dev previews: ?celebrate=1..5 fires a celebration, ?tier=0..6 sets the heat colour
+if (params.has('tier')) {
+  composer.mult = TIERS[Math.max(0, Math.min(TIERS.length - 1, Number(params.get('tier')) || 0))].mult;
+  composer.lastKey = performance.now() + 1e9; // keep the chain from draining while previewing
+  composer.render();
+}
+if (params.has('finale')) setTimeout(() => payoutFinale(12345, Math.max(1, Math.min(3, Number(params.get('finale')) || 3)), 'S'), 500);
+if (params.has('celebrate')) {
+  const lv = Number(params.get('celebrate')) || 3;
+  setTimeout(() => celebrate(lv, ['', 'NICE', 'GREAT', 'JACKPOT!', 'MEGA WIN!!', 'HYPERFOCUS'][Math.min(5, lv)], { sub: `LEVEL ${lv} PREVIEW`, color: TIERS[Math.min(5, lv)].color, rainbow: lv >= 5 }), 400);
+}

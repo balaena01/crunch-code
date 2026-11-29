@@ -1,0 +1,14 @@
+Saved: [art/characters/kujira/raw/cutin-oops-v4.png](/C:/Users/Kujira/adhd_herness/art/characters/kujira/raw/cutin-oops-v4.png)  
+Size: 1254 × 1254 pixels. Generations: 3.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. OK
+7. OK
+8. OK
+9. OK
+
+Socks are outside the crop. Remaining deviations: uneven pixel grid, over 32 colours, softened/blue-speckled transparency edges, and simplified badge/cuff details.
