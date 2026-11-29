@@ -56,6 +56,7 @@ const party = new PartySelect($('party'), {
   toast: (msg) => toast(msg, C.lemon),
   onGuild: () => guild.open('heroes'),
   faceOf: (ref) => charList.find((c) => c.id === castFor(settings.cast, settings.mascot, ref)) || null,
+  equipInfo: () => ({ list: equipStore.list, max: equipStore.max, session: (hub.get(focusId) || {}).equipments || [] }),
   onStarted: ({ tasks }) => {
     quest('⚔', `RAID START · ${tasks} tasks`, C.lemon);
     celebrate(3, 'RAID START!', { kind: 'raid', color: C.lemon, sub: t('party.start.sub', { n: tasks }) });
@@ -258,14 +259,22 @@ function showBanner(title, { level = 2, color = C.pink, rainbow = false, sub = '
   el.querySelector('.b-sub').textContent = sub;
   hold = hold ?? 650 + level * 330;
   const total = hold + 650;
-  const [from, land] = BANNER_IN[entrance] || BANNER_IN.slam;
+  let [from, land] = BANNER_IN[entrance] || BANNER_IN.slam;
+  // phones: no filter in the motion either (Safari renders a filtered layer at low resolution: blurry words)
+  const phone = root.classList.contains('is-mobile');
+  const noBlur = (k) => {
+    if (!phone) return k;
+    const { filter, ...rest } = k; // eslint-disable-line no-unused-vars
+    return rest;
+  };
+  [from, land] = [noBlur(from), noBlur(land)];
   el.animate(
     [
       from,
       { ...land, offset: 140 / total },
       { opacity: 1, transform: 'translate(-50%, 0) scale(1) rotate(-3deg)', offset: 260 / total },
       { opacity: 1, transform: 'translate(-50%, 0) scale(1) rotate(-3deg)', offset: Math.min(0.97, (260 + hold) / total) },
-      { opacity: 0, transform: 'translate(-50%, -34px) scale(1.35) rotate(-3deg)', filter: 'blur(5px)' },
+      noBlur({ opacity: 0, transform: 'translate(-50%, -34px) scale(1.35) rotate(-3deg)', filter: 'blur(5px)' }),
     ],
     { duration: total, easing: 'cubic-bezier(.2,1,.3,1)' },
   );
@@ -1697,18 +1706,62 @@ function focusInput() {
 const equipMenu = new EquipMenu($('equip-menu'), {
   anchor: $('btn-equip'),
   store: equipStore,
-  onPick: (ids) => {
+  onPick: (ids, change) => {
     if (!focusId) return;
+    const before = (hub.get(focusId) || {}).equipWeight || 0;
+    if (change) equipFx(change); // at once, before the server answers: the click is the moment
     api('PATCH', `/api/sessions/${focusId}`, { equipments: ids })
       .then((m) => {
         hub.upsert(m);
         updateComposerMeta(m);
-        sfx.equip();
+        countWeight(before, m.equipWeight || 0);
       })
       .catch((err) => toast(err.message, C.red));
   },
   onManage: () => guild.open('equipments'),
 });
+// EQUIP: the chip punches out and back, sparks in the equipment's colour, "EQUIP!" over it, a latch clack and
+// three notes climbing; taking it off is a grey puff and a clunk going down
+function equipFx({ id, on }) {
+  const e = equipStore.byId(id);
+  const btn = $('btn-equip');
+  const r = btn.getBoundingClientRect();
+  const x = r.left + r.width / 2;
+  const y = r.top + r.height / 2;
+  const col = (e && e.color) || C.orange;
+  if (on) {
+    sfx.equipOn();
+    btn.animate([{ transform: 'scale(1.45) rotate(-4deg)' }, { transform: 'scale(0.9)' }, { transform: 'none' }], { duration: 280, easing: 'cubic-bezier(.2,1.6,.4,1)' });
+    if (settings.fx !== 2) {
+      fx.burst(x, y, { count: 36, colors: [col, '#ffffff', C.lemon], speed: 440, life: 0.5 });
+      appShake = Math.max(appShake, 4);
+    }
+    fx.text(x, r.top - 12, `EQUIP! ${e ? `${e.icon} ${e.name}` : ''}`.trim(), { color: col, size: 16 });
+  } else {
+    sfx.equipOff();
+    btn.animate([{ transform: 'scale(0.8)' }, { transform: 'scale(1.06)' }, { transform: 'none' }], { duration: 240, easing: 'ease-out' });
+    if (settings.fx !== 2) fx.burst(x, y, { count: 14, colors: [C.dim, '#5a5a5a'], speed: 170, life: 0.4 });
+    fx.text(x, r.top - 12, 'UNEQUIP', { color: C.dim, size: 13 });
+  }
+}
+
+// the chip's weight counts to its new value in a few quick, crunchy ticks
+function countWeight(from, to) {
+  const small = $('btn-equip').querySelector('small');
+  if (!small || from === to) return;
+  const t0 = performance.now();
+  const dur = 320;
+  let ticks = 0;
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / dur);
+    const v = Math.round(from + (to - from) * (1 - Math.pow(1 - k, 3)));
+    small.textContent = t('guild.eq.weight', { w: fmt(v) });
+    if (k * 6 >= ticks + 1) sfx.theaterTick('rummage', ticks++);
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
 $('btn-equip').addEventListener('click', () => {
   const s = hub.get(focusId);
   equipMenu.toggle(s, { harness: !!(s && s.modelHarness) });

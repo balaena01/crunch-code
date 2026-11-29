@@ -1313,9 +1313,10 @@ async function orchestratorChecks() {
     profiles: [
       { id: 'default', name: 'Default worker', icon: '🗡', modelRef: null, permission: 'inherit' },
       { id: 'claude-planner', name: 'Claude planner', icon: '📋', modelRef: 'claude-code/default', permission: 'read' },
-      { id: 'codex-judge', name: 'Codex judge', icon: '⚖', modelRef: 'codex/fake-codex', permission: 'read', goodAt: ['review'] },
+      { id: 'codex-judge', name: 'Codex judge', icon: '⚖', modelRef: 'codex/fake-codex', permission: 'read', goodAt: ['review'], equipments: ['github', 'BAD id!', 'github', 'calc'] },
     ],
   });
+  check(profs.json && profs.json.profiles[2].equipments.join() === 'github,calc' && profs.json.profiles[0].equipments.length === 0, `a profile keeps its own equipment ids (cleaned, deduplicated): ${JSON.stringify(profs.json && profs.json.profiles[2].equipments)}`);
   check(profBad.status === 400 && profs.status === 200 && profs.json.profiles.length === 3 && profs.json.profiles[2].goodAt[0] === 'review', `profiles: the default worker must exist; a valid list is saved (got ${profBad.status}, ${profs.status} ${profs.body.slice(0, 160)})`);
   const polBad = await putJson('/api/orchestrator/policy', { explore: 2 });
   const pol = await putJson('/api/orchestrator/policy', { pool: 'profiles', explore: 0.25, rules: { review: { prefer: ['codex-judge'], strategy: 'fixed' }, '*': { strategy: 'best' } } });

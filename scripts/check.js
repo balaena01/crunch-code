@@ -26,4 +26,14 @@ function walk(dir) {
 }
 
 for (const r of roots) walk(r);
+
+// CSS: a custom property defined from itself (--gold: var(--gold)) is invalid, and everything inside that
+// rule which uses it silently loses its colour or border
+for (const f of fs.readdirSync('web').filter((n) => n.endsWith('.css'))) {
+  const css = fs.readFileSync(path.join('web', f), 'utf8');
+  for (const m of css.matchAll(/(--[a-z0-9-]+)\s*:\s*var\(\s*\1\s*[,)]/gi)) {
+    failed++;
+    console.log(`FAIL web/${f}: ${m[1]} is defined from itself (line ${css.slice(0, m.index).split('\n').length})`);
+  }
+}
 process.exit(failed ? 1 : 0);

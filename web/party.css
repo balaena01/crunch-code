@@ -454,3 +454,11 @@
 @media (prefers-reduced-motion: reduce) {
   .ps-card, .ps-card *, .raid-report, .raid-report *, .party-gate, .worker-log, .send.raid { animation: none !important; transition: none !important; }
 }
+/* the equipment a hero would wear (emblems + weight) and the party's MCP gauge (equipments.js) */
+.hero .hc-equip { display: flex; align-items: center; gap: 3px; margin-top: 4px; min-width: 0; }
+.hero .hc-equip i { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--eq, var(--orange)); color: #150d2c; font-style: normal; font-size: 9px; flex: none; }
+.hero .hc-equip small { font: 10px var(--mono); color: var(--orange); margin-left: 2px; white-space: nowrap; }
+.ps-equip { font: 10px var(--mono); color: var(--orange); border: 1px solid color-mix(in srgb, var(--orange) 45%, var(--line)); padding: 1px 6px; margin-left: 6px; white-space: nowrap; flex: none; }
+.ps-equip[hidden] { display: none; }
+.ps-equip.over { color: var(--red); border-color: var(--red); animation: blink 1s steps(2) infinite; }
+html.is-mobile .ps-progress { flex-wrap: wrap; justify-content: center; row-gap: 2px; }

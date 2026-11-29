@@ -314,7 +314,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
         return { role: 'tool', tool_call_id: tc.id, content: res.output };
       };
       if (name === 'equipment_tools') {
-        emit({ type: 'tool.call', id: tc.id, name, args: tc.function.arguments, card: { act: 'search', rarity: 1 } });
+        emit({ type: 'tool.call', id: tc.id, name, args: tc.function.arguments, card: { act: 'rummage', rarity: 1 } });
         if (wfId) emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', memberId: tc.id, status: 'running' });
         if (!kit) return finish({ ok: false, output: 'No equipment is equipped.', summary: 'no equipment' });
         if (!a) return finish({ ok: false, output: 'invalid JSON arguments', summary: 'bad args' });
