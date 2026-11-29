@@ -1623,3 +1623,7 @@ html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: 
 .colorwash.show .cw-label { animation: cw-label 1.6s cubic-bezier(.2, .9, .2, 1) both; }
 @keyframes cw-label { 0% { opacity: 0; transform: translate(-30%, -50%) skewY(3deg) scale(1.6); } 16% { opacity: 1; transform: translate(-50%, -50%) skewY(3deg) scale(1); } 82% { opacity: 1; } 100% { opacity: 0; transform: translate(-70%, -50%) skewY(3deg); } }
 .streak-row.has-floor i { color: var(--orange); }
+/* the line at the top of a long session's LOG: older turns load as it comes near (or on a click) */
+.history-more { align-self: center; font: 11px var(--mono); letter-spacing: 0.08em; color: var(--dim); background: none; border: 1px dashed var(--line); padding: 6px 14px; cursor: pointer; }
+.history-more:hover { color: var(--ink); border-color: var(--ink2); }
+.transcript { overflow-anchor: none; } /* older turns keep their place by hand (Transcript.prepend), the same on every browser */

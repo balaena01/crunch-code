@@ -587,10 +587,11 @@ async function route(req, res, url) {
     if (hit.status) return sendJson(res, hit.status, { error: hit.error });
     return sendImage(res, hit);
   }
-  const sm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})(?:\/(turn|stream|abort|context))?$/);
+  const sm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})(?:\/(turn|turns|stream|abort|context))?$/);
   if (sm) {
     const [, id, sub] = sm;
-    if (!sub && m === 'GET') return sendJson(res, 200, store.detail(id));
+    if (!sub && m === 'GET') return sendJson(res, 200, store.detail(id, { last: Number(url.searchParams.get('last')) || 0 }));
+    if (sub === 'turns' && m === 'GET') return sendJson(res, 200, store.turns(id, { before: Number(url.searchParams.get('before')) || 0, limit: Number(url.searchParams.get('limit')) || 8 }));
     if (!sub && m === 'PATCH') return sendJson(res, 200, store.patch(id, await readJson(req, 64 * 1024)));
     if (!sub && m === 'DELETE') {
       store.remove(id);

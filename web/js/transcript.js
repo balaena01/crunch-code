@@ -101,8 +101,40 @@ export class Transcript {
     return this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 80;
   }
 
+  // while old turns are drawn (quiet) nothing is measured: reading the scroll position after every block made
+  // the browser lay the page out again each time (slow on long sessions); the caller scrolls once at the end
   scroll(force) {
+    if (this.quiet) return;
     if (force || this.pinned) this.el.scrollTop = this.el.scrollHeight;
+  }
+
+  // older turns go on top: drawn off-screen by build() (with the usual add… calls), then put in before the
+  // first message, and the scroll position moved by their height so what you were reading stays put
+  prepend(build) {
+    const real = this.el;
+    const box = document.createElement('div');
+    const quiet = this.quiet;
+    this.el = box;
+    this.quiet = true;
+    try {
+      build();
+    } finally {
+      this.el = real;
+      this.quiet = quiet;
+    }
+    const line = real.querySelector(':scope > .history-more');
+    const at = line ? line.nextSibling : real.firstChild; // the oldest message shown so far: it must not move
+    const y0 = at && at.getBoundingClientRect ? at.getBoundingClientRect().top : 0;
+    const frag = document.createDocumentFragment();
+    while (box.firstChild) frag.appendChild(box.firstChild);
+    real.insertBefore(frag, at);
+    const keep = () => {
+      if (at && at.isConnected && at.getBoundingClientRect) real.scrollTop += at.getBoundingClientRect().top - y0;
+    };
+    keep();
+    // the new turns' text is drawn on the next frame (TurnView.text): keep the place again right after it,
+    // in the same frame, so nothing jumps
+    requestAnimationFrame(keep);
   }
 
   addSystem(html) {
