@@ -1,4 +1,4 @@
-// Starting a session the dsh way: pick the working folder and the model.
+// Starting a session: pick the working folder and the model.
 //   FolderBrowser    server-side directory picker (a browser can't hand us absolute paths)
 //   NewSessionDialog folder list + model list + optional title; Enter starts with what's selected,
 //                    so Alt+N → Enter repeats the last setup in one keystroke
@@ -198,7 +198,7 @@ export class NewSessionDialog {
     this.finish({ workspace: this.sel.workspace, modelRef: this.sel.modelRef, effort: m.efforts ? this.sel.effort : null, permission: this.sel.permission, orch: this.sel.orch ? { enabled: true, authority: this.sel.orch } : { enabled: false }, title: this.root.querySelector('.ns-name').value.trim() });
   }
 
-  // how much the agent may do without asking (dsh: Permissions)
+  // how much the agent may do without asking
   renderPerm() {
     this.permBox.innerHTML = '';
     this.permBox.appendChild(el('span', 'ns-perm-label', t('common.perm.label')));

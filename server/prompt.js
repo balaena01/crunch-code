@@ -1,5 +1,4 @@
-// What the model reads besides the conversation — modelled on dsh's system-prompt assembly and
-// agent-instructions:
+// What the model reads besides the conversation (system prompt, AGENTS.md instructions, environment):
 //   - the system prompt is stable for a session (persona, rules, workspace, OS and shell), so
 //     the provider's prefix cache keeps hitting
 //   - AGENTS.md instructions (user-global + the project chain) and the runtime facts (date,
@@ -16,7 +15,7 @@ import { estimateTokens, messageTokens } from './tokens.js';
 import { DATA_DIR, gitBranch, gitRoot } from './settings.js';
 import { resolveReplyLang } from './languages.js';
 
-export const INSTRUCTION_BUDGET = 64 * 1024; // bytes per chain (dsh-base uses 65536)
+export const INSTRUCTION_BUDGET = 64 * 1024; // bytes per chain
 export const GLOBAL_INSTRUCTIONS = path.join(DATA_DIR, 'AGENTS.md');
 // per folder the first one that exists wins (CLAUDE.md for projects set up for Claude Code)
 const PROJECT_FILES = ['AGENTS.md', 'CLAUDE.md'];

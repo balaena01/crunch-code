@@ -1,4 +1,4 @@
-// Session tabs, herdr-style. Three jobs:
+// Session tabs. Three jobs:
 //   1. what is it?   a stable number, an auto sigil + colour, a title from your first prompt
 //   2. where is it?  Alt+1..9, Alt+J (next session that needs you), Ctrl+K (SESSION SELECT)
 //   3. how is it?    a state glyph + motion per state, and a live activity line

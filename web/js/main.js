@@ -1,7 +1,7 @@
 import { toVar } from './theme.js';
 import { Sfx } from './audio.js';
 import { FX } from './fx.js';
-import { Economy, UPGRADES, CARD_LEVELS, cardLevel, streakMult } from './economy.js';
+import { Economy, UPGRADES, CARD_LEVELS, cardLevel, streakMult, streakFloor } from './economy.js';
 import { Composer } from './composer.js';
 import { Arena } from './arena.js';
 import { Transcript } from './transcript.js';
@@ -498,13 +498,16 @@ function renderStreak() {
   const key = n ? `${n}` : '';
   if (key === streakShown) return;
   streakShown = key;
+  heat.setFloor(streakFloor(n)); // a long streak keeps some colour on the screen
   const row = $('streak-row');
   if (!row) return;
   row.hidden = !n;
   if (!n) return;
   $('streak-n').textContent = String(n);
   $('streak-next').textContent = `×${streakMult(n + 1).toFixed(1)}`;
-  row.title = t('main.streak.title', { n, next: streakMult(n + 1).toFixed(1) });
+  const floor = streakFloor(n);
+  row.title = t('main.streak.title', { n, next: streakMult(n + 1).toFixed(1) }) + (floor ? ` ${t('main.streak.floor', { stage: t(`main.stage.${floor}`) })}` : '');
+  row.classList.toggle('has-floor', floor > 0);
 }
 const STREAK_MARKS = [3, 5, 10, 15, 20];
 
@@ -1189,7 +1192,7 @@ function finishTurn(end = {}) {
   if (streak >= 2) {
     quest('🔥', `STREAK ${streak} · SCORE ×${streakMult(streak).toFixed(1)} · NEXT ×${streakMult(streak + 1).toFixed(1)}`, C.orange);
     setTimeout(() => sfx.streakUp(streak), 1500);
-    if (STREAK_MARKS.includes(streak)) setTimeout(() => celebrate(streak >= 10 ? 3 : 2, `STREAK ${streak}!`, { sub: `SCORE ×${streakMult(streak).toFixed(1)}`, color: C.orange, kind: 'rank' }), 2600 + (T.holdFinale || 0));
+    if (STREAK_MARKS.includes(streak)) setTimeout(() => celebrate(streak >= 10 ? 3 : 2, `STREAK ${streak}!`, { sub: `SCORE ×${streakMult(streak).toFixed(1)}${streakFloor(streak) > streakFloor(streak - 1) ? ` · FLOOR ${STAGE_TAG[streakFloor(streak)]}` : ''}`, color: C.orange, kind: 'rank' }), 2600 + (T.holdFinale || 0));
   }
   if (lostStreak >= 2) {
     quest('✗', `STREAK ${lostStreak} → 0`, C.red);
@@ -1461,7 +1464,7 @@ async function focusSession(id, { force = false } = {}) {
   if (!encounter.active) focusInput();
 }
 
-// a finished background turn pays out when you come to look at it (herdr's "done → seen")
+// a finished background turn pays out when you come to look at it (done → seen)
 function collect(meta) {
   api('PATCH', `/api/sessions/${meta.id}`, { seen: true })
     .then((m) => hub.upsert(m))
@@ -1566,7 +1569,7 @@ async function pickModel(ref, effort) {
   }
 }
 
-// ── permissions (dsh: Permissions selector) ─────────────────────────────
+// ── permissions ──────────────────────────────────────────────────────────
 async function pickPermission(mode) {
   const id = focusId;
   if (!id) return;
@@ -2273,7 +2276,7 @@ faviconArt.onload = () => {
   lastBadge = '';
   updateBadge();
 };
-faviconArt.src = '/assets/branding/icon/icon-64.png';
+faviconArt.src = '/assets/branding/icon/icon-16-pixel.png'; // the pixel-art C: sharp at tab size, scaled up whole pixels
 let lastBadge = '';
 function updateBadge() {
   const att = hub.attention();
@@ -2292,6 +2295,7 @@ function updateBadge() {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
   const g = c.getContext('2d');
+  g.imageSmoothingEnabled = false;
   if (faviconArt.complete && faviconArt.naturalWidth) g.drawImage(faviconArt, 0, 0, 64, 64); // its edge stays transparent, like the icon file
   else {
     g.fillStyle = '#101015'; // Abyss Ink until the icon has loaded

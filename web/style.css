@@ -240,7 +240,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 @keyframes deal { 50% { box-shadow: 3px 3px 0 var(--shadow), 0 0 16px color-mix(in srgb, var(--lemon) 50%, transparent); } }
 
-/* ── session tabs (herdr-style: identity = hue + sigil + title, state = glyph + motion) ── */
+/* ── session tabs (identity = hue + sigil + title, state = glyph + motion) ── */
 .sessions { display: flex; align-items: center; gap: 8px; min-height: 52px; min-width: 0; }
 .stabs { display: flex; gap: 7px; overflow-x: auto; scrollbar-width: none; padding: 5px 4px 6px 2px; min-width: 0; flex: 0 1 auto; mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent); }
 .stabs::-webkit-scrollbar { display: none; }
@@ -417,7 +417,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .toast.clickable { pointer-events: auto; cursor: pointer; }
 .toast.clickable:hover { filter: brightness(1.15); }
 
-/* ── composer: folder + model chips (dsh-style picker under the input) ── */
+/* ── composer: folder + model chips (the picker under the input) ── */
 .ws-btn { margin-left: auto; max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 10px; letter-spacing: 0; color: var(--ink); }
 .model-btn { max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--mint); border-color: color-mix(in srgb, var(--mint) 40%, var(--line)); }
 .model-btn small { font-family: var(--mono); color: var(--lemon); font-size: 9px; }
@@ -1622,3 +1622,4 @@ html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: 
 .colorwash .cw-label small { font: clamp(11px, 1.4vw, 16px)/1 var(--mono); letter-spacing: 0.08em; -webkit-text-stroke: 0.3em #000; }
 .colorwash.show .cw-label { animation: cw-label 1.6s cubic-bezier(.2, .9, .2, 1) both; }
 @keyframes cw-label { 0% { opacity: 0; transform: translate(-30%, -50%) skewY(3deg) scale(1.6); } 16% { opacity: 1; transform: translate(-50%, -50%) skewY(3deg) scale(1); } 82% { opacity: 1; } 100% { opacity: 0; transform: translate(-70%, -50%) skewY(3deg); } }
+.streak-row.has-floor i { color: var(--orange); }

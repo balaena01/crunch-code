@@ -77,7 +77,7 @@
 - モックと DeepSeek は最初から入っています（`server/settings.js:27-40`）。
 - 環境変数で決めた値が優先され、画面ではロック表示になります（`server/settings.js:94-96`）。
 
-### 9. セッションの状態が一目でわかる（herdr 方式）
+### 9. セッションの状態が一目でわかる
 
 - 状態は working / blocked / done / error / idle の 5 つです。保存せず毎回計算します（`server/sessions.js:5-13`）。
 - ターンの途中でサーバーが止まっても、途中までの記録が「中断」として残ります（`server/sessions.js:194-199`）。

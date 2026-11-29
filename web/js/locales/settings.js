@@ -205,7 +205,7 @@ export default {
     'opt.readFailed': '読めませんでした: {error}',
 
     // AGENTS.md (instructions)
-    'opt.ins.note': 'すべてのセッション・すべてのフォルダで AI に渡す指示です（dsh の <code>~/.dsh/AGENTS.md</code> と同じ役割）。口調・言語・好きなツール・やってほしくないことなどを書いておけます。保存すると<b>次のターンから</b>効きます。',
+    'opt.ins.note': 'すべてのセッション・すべてのフォルダで AI に渡す指示です。口調・言語・好きなツール・やってほしくないことなどを書いておけます。保存すると<b>次のターンから</b>効きます。',
     'opt.ins.exampleHead': '例:',
     'opt.ins.example1': '- 日本語で答えて。コードのコメントは英語で',
     'opt.ins.example2': '- パッケージ管理は pnpm',
@@ -458,7 +458,7 @@ export default {
     'opt.readFailed': 'Could not load: {error}',
 
     // AGENTS.md (instructions)
-    'opt.ins.note': 'Instructions the AI gets in every session and every folder (the same job as <code>~/.dsh/AGENTS.md</code> in dsh). Write your tone, language, favorite tools, things you do not want it to do, and so on. Once saved, they work <b>from the next turn</b>.',
+    'opt.ins.note': 'Instructions the AI gets in every session and every folder. Write your tone, language, favorite tools, things you do not want it to do, and so on. Once saved, they work <b>from the next turn</b>.',
     'opt.ins.exampleHead': 'Example:',
     'opt.ins.example1': '- Answer in plain English. Write code comments in English too',
     'opt.ins.example2': '- Use pnpm for packages',
