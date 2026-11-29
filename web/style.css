@@ -1594,3 +1594,7 @@ html.is-mobile .ns-perm, html.is-mobile .ns-effort { padding: 8px 12px; }
 /* phone: a long celebration title wraps instead of running off both edges of the screen */
 html.is-mobile .banner { white-space: normal; width: max-content; max-width: calc(100vw - 16px); }
 html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: anywhere; }
+/* the turn's score in the LOG footer (POWER × MULT × BATTLE × RANK) */
+.msg .score { color: var(--lemon); font-family: var(--mono); font-size: 11px; }
+/* the combo box while the battle runs (main.js battleBox): it shows the battle's combo and multiplier */
+.combo-box.battle .combo-tier, #combo-box.battle #tier { color: var(--lemon); letter-spacing: 0.12em; }

@@ -48,6 +48,8 @@ OPTIONS → ALERTS →「スマホに通知」で、BOSS（承認待ち）・PAR
 | `PORT` | `3939` | |
 | `CRUNCH_DATA_DIR` | `~/.crunch-code` | セッションと設定ファイルの保存先。旧名の `~/.adhd-herness` があれば、最初の起動でここへ引っ越す（RAID の worktree が残っているときは引っ越さない） |
 | `CRUNCH_ALLOWED_HOSTS` | なし | `127.0.0.1` / `localhost` 以外の Host で開くときに許可するホスト（カンマ区切り） |
+| `CRUNCH_TAILNET_USERS` | この PC の Tailscale の持ち主 | Tailscale 経由で入れるアカウント（カンマ区切り）。ほかのアカウントの端末は 403 |
+| `CRUNCH_FIRST_BYTE_TIMEOUT` / `CRUNCH_STREAM_IDLE_TIMEOUT` | 180 / 90（秒） | モデルの返事が始まるまで・返事の途中で止まったときに、ターンを止めるまでの時間（遅いローカルモデル向けに延ばせる） |
 | `CRUNCH_CLAUDE_BIN` / `CRUNCH_CODEX_BIN` / `CRUNCH_GROK_BIN` / `CRUNCH_GEMINI_BIN` | PATH から探す | Claude Code / Codex / Grok Build / Gemini CLI の実行ファイル。`.js` / `.mjs` を指すと node で動かす（テストの偽 CLI 用） |
 
 旧名の `ADHD_*`（`ADHD_DATA_DIR` など）もそのまま使える。両方あるときは `CRUNCH_*` が優先。
@@ -345,6 +347,11 @@ GET  /api/orchestrator/roster?session=                    GET/DELETE /api/orches
 - **SHOP**: Chain Window / Mult Rate / Crit Keys / Drill Power / Token Dividend / Insight Mine
 - **TOOL DEX**（SHOP 内）: 使ったツールがカードとして集まる。使用回数 1 / 3 / 8 / 20 / 50 / 120 / 300 で星が増え、次の星までのバーが常に見える
 - **RANK**: ターン終了時に S/A/B/C を判定
+- **SCORE（入力 × バトル × ランク）**: 1ターンの成績は3段の掛け算（`web/js/heat.js`）。
+  1. 入力: 打鍵で作った POWER と MULT。SEND しても消えず、バトルに持ち込む
+  2. バトル: AI の作業中にアリーナで起きたこと（ツールの成功、BOSS の PARRY、RAID のメンバー撃破、返事の文章、アリーナのタップ）で BATTLE 倍率が育つ。近い間隔で続くとバトルのコンボが伸びて1つずつの重みが増え、静かな時間が続くと少しずつ下がる。タップは打つほど1回の重みが減る（タップだけでは上まで行けない）
+  3. 結果: SCORE = POWER × MULT × BATTLE × ランク（S ×3 / A ×2 / B ×1.5）。TURN CLEAR の画面で1つずつ掛かっていき、SCORE からも Cr が入る
+  - 画面の色の段（白黒 → 4色 → 16色 → 256色 → フルカラー → 虹）は SEND で白黒に戻らない。打鍵で届いた段から始まり、BATTLE が2倍になるごとに1段上がる。結果で数秒その色を保ち、そのあと1段ずつ冷める。作業中で入力していないときは、COMBO の箱がバトルのコンボと倍率を出す
 - 進行状況はブラウザの localStorage に保存される
 
 ### ARENA: エージェントのフェーズごとの演出

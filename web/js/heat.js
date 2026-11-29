@@ -1,0 +1,157 @@
+// The turn's score in three stages that multiply, and the screen's colour stage that follows it.
+//   1 INPUT   what you typed: POWER × MULT (composer.js). SEND carries it into the battle, it is not lost.
+//   2 BATTLE  what happens in the arena while the AI works grows a BATTLE multiplier: tool hits, PARRY on a
+//             BOSS, a RAID member cleared, the reply being written, your taps on the arena. Hits close
+//             together build a battle combo that makes each one count more; a quiet spell lets it sag.
+//   3 RESULT  SCORE = POWER × MULT × BATTLE × RANK (S ×3, A ×2, B ×1.5, C ×1)
+// The colour stage (style.css :root[data-tier], 0 black and white … 6 rainbow max) is never thrown away on SEND:
+// the battle starts at the stage your typing reached and climbs one stage each time BATTLE doubles. The
+// result holds the peak for a moment, then the screen cools a stage at a time; typing warms it again.
+import { t } from './i18n.js';
+
+export const RANK_MULT = { S: 3, A: 2, B: 1.5, C: 1 };
+const MAX_STAGE = 6;
+const COMBO_WINDOW = 6; // seconds between hits that still count as one battle combo
+const QUIET = 10; // seconds without a hit before BATTLE starts to sag (never below 1, never below the start stage)
+const HOLD = 3.2; // seconds the result keeps its peak colour
+const COOL = 2.2; // seconds per stage while cooling
+
+export class Heat {
+  // onStageUp(stage, from): the battle (or the result) raised the screen a stage
+  constructor({ root, stageLabel = null, onStageUp = () => {} } = {}) {
+    this.root = root;
+    this.stageLabel = stageLabel;
+    this.onStageUp = onStageUp;
+    this.typed = 0; // the composer's own stage while you type
+    this.run = null; // the turn in progress (after SEND)
+    this.glow = null; // after the result: { stage, at }
+    this.now = 0;
+    this.shown = -1;
+  }
+
+  // the composer's stage as you type (combo / chain tiers)
+  typing(stage) {
+    this.typed = stage;
+    this.apply();
+  }
+
+  // SEND: the input's score and the stage it reached go into the battle
+  start({ power = 0, mult = 1, stage = 0 } = {}) {
+    this.run = { power: Math.max(1, Math.round(power)), mult: Math.max(1, mult), start: Math.max(stage, this.glowStage()), battle: 1, combo: 0, lastHit: -99, writeAcc: 0 };
+    this.glow = null;
+    this.apply();
+  }
+
+  // something went well in the arena; weight ≈ how much (a tool call 0.06 … a PARRY or a RAID member 0.4).
+  // Tuned so a plain turn earns about one stage, an eventful one (a RAID, BOSSes) two or three, and the top
+  // (rainbow) takes good typing as well as a big battle.
+  hit(weight) {
+    const R = this.run;
+    if (!R || !(weight > 0)) return;
+    R.combo = this.now - R.lastHit <= COMBO_WINDOW ? R.combo + 1 : 1;
+    R.lastHit = this.now;
+    R.battle += weight * Math.min(1.5, 1 + R.combo / 40);
+    this.apply();
+  }
+
+  // your taps on the arena: each one counts a little less than the one before in this turn, and taps keep a
+  // battle combo alive without building it (so tapping helps, but cannot carry the screen to the top alone)
+  tap(crit = false) {
+    const R = this.run;
+    if (!R) return;
+    R.taps = (R.taps || 0) + 1;
+    if (this.now - R.lastHit <= COMBO_WINDOW) R.lastHit = this.now;
+    R.battle += (crit ? 0.07 : 0.02) / (1 + R.taps / 40);
+    this.apply();
+  }
+
+  // the reply being written counts too, a little at a time (tokens)
+  write(tokens, thinking = false) {
+    const R = this.run;
+    if (!R) return;
+    R.writeAcc += tokens * (thinking ? 0.5 : 1);
+    while (R.writeAcc >= 400) {
+      R.writeAcc -= 400;
+      this.hit(0.04);
+    }
+  }
+
+  // the turn went away without a result (send failed, you switched sessions): cool down from here
+  cancel() {
+    if (!this.run) return;
+    this.glow = { stage: this.runStage(), at: this.now - HOLD };
+    this.run = null;
+    this.apply();
+  }
+
+  // the stage the battle has reached (never below where the typing left it)
+  runStage() {
+    const R = this.run;
+    if (!R) return 0;
+    return Math.min(MAX_STAGE, R.start + Math.floor(Math.log2(Math.max(1, R.battle))));
+  }
+
+  glowStage() {
+    const G = this.glow;
+    if (!G) return 0;
+    const age = this.now - G.at;
+    if (age < HOLD) return G.stage;
+    return Math.max(0, G.stage - Math.floor((age - HOLD) / COOL) - 1);
+  }
+
+  get battle() {
+    return this.run ? this.run.battle : 1;
+  }
+
+  get combo() {
+    return this.run && this.now - this.run.lastHit <= COMBO_WINDOW ? this.run.combo : 0;
+  }
+
+  // the turn ended: the score, multiplied out, and the peak colour held for a moment
+  finish({ rank = 'C', ok = true } = {}) {
+    const R = this.run;
+    this.run = null;
+    if (!R) return null;
+    const rankMult = ok ? RANK_MULT[rank] || 1 : 1;
+    const battle = Math.round(R.battle * 100) / 100;
+    const mult = Math.round(R.mult * 100) / 100;
+    const score = ok ? Math.round(R.power * mult * battle * rankMult) : 0;
+    const peak = Math.min(MAX_STAGE, R.start + Math.floor(Math.log2(Math.max(1, R.battle))) + (ok && rank === 'S' ? 1 : 0));
+    this.glow = { stage: ok ? peak : Math.min(peak, 1), at: this.now };
+    this.apply();
+    return { power: R.power, mult, battle, rank, rankMult, score };
+  }
+
+  // call every frame: quiet spells let BATTLE sag, the afterglow cools
+  tick(dt) {
+    this.now += dt;
+    const R = this.run;
+    if (R && R.battle > 1 && this.now - R.lastHit > QUIET) R.battle = Math.max(1, R.battle * (1 - 0.035 * dt));
+    if (this.glow && this.glowStage() === 0 && this.now - this.glow.at > HOLD) this.glow = null;
+    this.apply();
+  }
+
+  // 0..1 for the CSS --heat glow, so the battle warms the screen the way typing does
+  heat() {
+    const s = Math.max(this.runStage(), this.glowStage());
+    return s / MAX_STAGE;
+  }
+
+  stage() {
+    return Math.max(this.typed, this.runStage(), this.glowStage());
+  }
+
+  apply() {
+    const s = this.stage();
+    if (s === this.shown) return;
+    const from = this.shown;
+    this.shown = s;
+    const root = this.root;
+    root.dataset.tier = String(s);
+    root.style.setProperty('--tier-color', s > 0 ? 'var(--acc)' : 'var(--line)');
+    document.body.classList.toggle('tier-rainbow', s >= 5);
+    if (this.stageLabel) this.stageLabel.textContent = t(`main.stage.${s}`);
+    // only the battle's own climbs are announced (typing has its own tier-up banners)
+    if (from >= 0 && s > from && s > this.typed && (this.run || this.glow)) this.onStageUp(s, from);
+  }
+}

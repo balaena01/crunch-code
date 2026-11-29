@@ -1,6 +1,29 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+
+// Stop a command and everything it started (Issue #1). A shell command runs under cmd.exe / sh, and
+// killing only that leaves its children running (a dev server, npm test's workers). Windows: taskkill /T
+// (the whole tree). Elsewhere the command leads its own process group, and the group is signalled.
+function killTree(child) {
+  if (!child.pid || child.exitCode !== null) return;
+  if (process.platform === 'win32') {
+    execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGTERM');
+  } catch {
+    child.kill('SIGTERM');
+  }
+  setTimeout(() => {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // the group is gone already
+    }
+  }, 2000).unref();
+}
 
 // Workspace tools. Everything is confined to the workspace root.
 // Read-only tools run freely; write_file / edit_file / run_command need the user's approval
@@ -266,7 +289,7 @@ function runCommand(workspace, args, signal) {
   // UTF-8 console on Windows so Japanese output doesn't turn into mojibake
   const line = process.platform === 'win32' ? `chcp 65001>nul & ${command}` : command;
   return new Promise((resolve) => {
-    const child = spawn(line, { cwd: workspace, shell: true, windowsHide: true, env: safeEnv() });
+    const child = spawn(line, { cwd: workspace, shell: true, windowsHide: true, env: safeEnv(), detached: process.platform !== 'win32' }); // its own process group, so the whole group can be stopped
     let out = '';
     let killed = '';
     const onData = (d) => {
@@ -276,11 +299,11 @@ function runCommand(workspace, args, signal) {
     child.stderr.on('data', onData);
     const timer = setTimeout(() => {
       killed = `killed after ${timeout} ms`;
-      child.kill();
+      killTree(child);
     }, timeout);
     const onAbort = () => {
       killed = 'aborted';
-      child.kill();
+      killTree(child);
     };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     child.on('error', (err) => {

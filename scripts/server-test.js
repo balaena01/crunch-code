@@ -48,6 +48,25 @@ if (!record) {
   check(r.ok && /hi from node/.test(r.output), `run_command failed: ${r.output}`);
   r = await executeTool('run_command', { command: `"${process.execPath}" -e "process.exit(3)"` }, tmp);
   check(!r.ok && /exit 3/.test(r.summary), `run_command should report a non-zero exit: ${r.summary}`);
+  {
+    // Issue #1: a stopped command takes what it started with it (a child that starts a grandchild)
+    const pidFile = path.join(tmp, 'grandchild.pid');
+    fs.writeFileSync(path.join(tmp, 'tree.js'), `const { spawn } = require('child_process'); const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(g.pid)); setInterval(() => {}, 1000);`);
+    const t0 = Date.now();
+    r = await executeTool('run_command', { command: `"${process.execPath}" tree.js`, timeout_ms: 1500 }, tmp);
+    const gpid = Number(fs.readFileSync(pidFile, 'utf8'));
+    let alive = true;
+    for (let i = 0; i < 30 && alive; i++) {
+      try {
+        process.kill(gpid, 0);
+        await new Promise((res) => setTimeout(res, 100));
+      } catch {
+        alive = false;
+      }
+    }
+    if (alive) try { process.kill(gpid); } catch { /* best effort */ }
+    check(!r.ok && /killed after 1500 ms/.test(r.summary) && !alive && Date.now() - t0 < 10000, `a command stopped by its time limit takes its grandchild with it (grandchild ${alive ? 'still running' : 'gone'}, ${r.summary})`);
+  }
   const d1 = await describeForApproval('run_command', { command: 'rm -rf /' }, tmp);
   check(d1.risk === 'high', 'rm -rf must be classified high risk');
   const d2 = await describeForApproval('edit_file', { path: 'a.txt', old_string: 'a', new_string: 'b' }, tmp);
@@ -229,7 +248,7 @@ const PORT = 4100 + Math.floor(Math.random() * 80); // away from the default 393
 let server = null;
 async function startServer() {
   // CRUNCH_* names; MOCK_SPEED uses the old ADHD_ spelling on purpose (it must keep working)
-  const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', ADHD_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: '', ADHD_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com' };
+  const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', ADHD_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: '', ADHD_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5' };
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   server.stderr.on('data', (d) => (err += d));
@@ -475,6 +494,40 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
   check(typed.status === 200 && seenKeys.pop() === '/elsewhere/models Bearer typed-key', 'a key typed for the new URL is used for it');
   await request('DELETE', '/api/settings/providers/keyed');
   fake.close();
+}
+{
+  // Issue #5: a model that goes quiet mid-answer, or whose stream is cut off, ends the turn with a clear error
+  const chunk = (text, finish = null) => `data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: finish }] })}\n\n`;
+  const llm = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const model = JSON.parse(body).model;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(chunk('はい、'));
+      if (model === 'cut') return res.end(); // no finish_reason, no [DONE]
+      if (model === 'ok') return res.end(`${chunk('どうぞ。', 'stop')}data: [DONE]\n\n`);
+      // 'stall': says one word, then nothing (the connection stays open)
+    });
+  });
+  await new Promise((r) => llm.listen(0, '127.0.0.1', r));
+  await request('PUT', '/api/settings/providers/flaky', { label: 'Flaky', baseURL: `http://127.0.0.1:${llm.address().port}/v1`, apiKey: 'test-key', models: [{ id: 'ok' }, { id: 'cut' }, { id: 'stall' }] });
+  const turnWith = async (model) => {
+    const S2 = (await request('POST', '/api/sessions', { modelRef: `flaky/${model}` })).json;
+    const t2 = await sessionTurn(S2.id, 'こんにちは', () => 'deny');
+    await t2.st.done;
+    await request('DELETE', `/api/sessions/${S2.id}`);
+    return t2.evs;
+  };
+  const okEvs = await turnWith('ok');
+  check(!okEvs.some((e) => e.type === 'error') && okEvs.some((e) => e.type === 'text.delta' && /どうぞ/.test(e.text)), 'a stream that finishes properly is a normal answer');
+  const cutEvs = await turnWith('cut');
+  check(cutEvs.some((e) => e.type === 'error' && /最後まで届かないまま切れました/.test(e.message)), `a stream cut off before its end is an error, not a finished answer: ${JSON.stringify(cutEvs.filter((e) => e.type === 'error'))}`);
+  const t0 = Date.now();
+  const stallEvs = await turnWith('stall');
+  check(stallEvs.some((e) => e.type === 'error' && /途中で 5 秒止まった/.test(e.message)) && Date.now() - t0 < 20000, `a model that goes quiet mid-answer is stopped after the idle limit (${Date.now() - t0} ms): ${JSON.stringify(stallEvs.filter((e) => e.type === 'error'))}`);
+  await request('DELETE', '/api/settings/providers/flaky');
+  llm.close();
 }
 {
   // Issue #4: a config.json that cannot be read is kept aside, never overwritten with empty settings
