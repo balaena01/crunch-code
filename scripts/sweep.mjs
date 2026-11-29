@@ -4,7 +4,8 @@
 //   SIDEWAYS  a box can be scrolled sideways (code blocks and pictures are allowed to)
 //   CLIPPED   a box cuts off what is inside it (text running out of a card); "…" text is fine, it slides
 //   SQUEEZED  text pressed into a column too narrow for it (it ends up written vertically)
-// Decorations that are wider than the screen on purpose (the cut-in band, loading bars) are left out.
+// Decorations that are wider than the screen on purpose or only for a moment (the cut-in band, the
+// celebration banner while it slams in, loading bars) are left out.
 // It runs its own server with the fake AIs and a throwaway data folder (a git folder with a long name, a
 // finished turn, a character), so nothing real is touched and no model is called.
 // Without Chrome / Edge / Chromium installed it says so and passes (set CHROME_PATH to point at one).
@@ -119,7 +120,7 @@ try {
     const res = { out: [], sideways: [], clipped: [], squeezed: [], wide: document.documentElement.scrollWidth > W + 1 ? document.documentElement.scrollWidth : 0 };
     for (const n of document.body.getElementsByTagName('*')) {
       const r = n.getBoundingClientRect();
-      if (!r.width || !r.height || r.bottom < 0 || r.top > H || n.closest('canvas,svg,pre,.lightbox,#cutin,.gd-loading,[aria-hidden="true"]')) continue;
+      if (!r.width || !r.height || r.bottom < 0 || r.top > H || n.closest('canvas,svg,pre,.lightbox,#cutin,#banner,.gd-loading,[aria-hidden="true"]')) continue;
       if (pager && pager.contains(n) && (r.right < pr.left - 1 || r.left > pr.right + 1)) continue; // another page of the pager
       if (r.right > W + 1 || r.left < -1) {
         const p = n.parentElement && n.parentElement.getBoundingClientRect();
