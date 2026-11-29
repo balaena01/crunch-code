@@ -435,6 +435,8 @@ const mobile = new Mobile({ onLayout: () => arena.resize() });
 startMarquee(); // labels cut off with "…" slide to show the rest (phones only)
 // phone notifications: tell the server while this device is looking (no push then), and open a tapped one
 startPushPresence();
+// a page the browser kept in its back/forward cache had its streams closed on the way out (api.js): show it fresh
+window.addEventListener('pageshow', (e) => e.persisted && location.reload());
 onNotificationOpen((url) => {
   const hash = new URL(url, location.href).hash;
   if (hash && hash !== location.hash) location.hash = hash;
@@ -2983,7 +2985,8 @@ if (params.has('switcher')) setTimeout(() => switcher.open(), 1500);
 if (params.has('newsession')) setTimeout(() => newSession(), 1500);
 if (params.has('folderbrowser')) setTimeout(() => {
   newSession();
-  setTimeout(() => newDialog.openBrowser(), 1000);
+  const browse = (n = 0) => (newDialog.sel ? newDialog.openBrowser() : n < 50 && setTimeout(() => browse(n + 1), 200)); // once its lists are in
+  setTimeout(browse, 300);
 }, 1500);
 if (params.has('grimoire')) setTimeout(() => openGrimoire(params.get('grimoire') || undefined), 1800);
 if (params.has('permmenu')) setTimeout(() => permMenu.open(hub.get(focusId)), 1800);

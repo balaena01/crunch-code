@@ -229,7 +229,7 @@ const PORT = 4100 + Math.floor(Math.random() * 80); // away from the default 393
 let server = null;
 async function startServer() {
   // CRUNCH_* names; MOCK_SPEED uses the old ADHD_ spelling on purpose (it must keep working)
-  const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', ADHD_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: '', ADHD_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1' };
+  const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', ADHD_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: '', ADHD_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com' };
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   server.stderr.on('data', (d) => (err += d));
@@ -456,6 +456,38 @@ const badProv = await request('PUT', '/api/settings/providers/Bad_ID', { baseURL
 check(badProv.status === 404 || badProv.status === 400, `an invalid provider id is refused (got ${badProv.status})`);
 const disc = await request('POST', '/api/settings/providers/ollama/discover', {});
 check(disc.status === 502, `model discovery reports an unreachable endpoint (got ${disc.status})`);
+{
+  // Issue #2: a saved key is sent only to the URL it was saved for
+  const seenKeys = [];
+  const fake = http.createServer((req, res) => {
+    seenKeys.push(`${req.url} ${req.headers.authorization || '-'}`);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: 'fake-1' }, { id: 'fake-2' }] }));
+  });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${fake.address().port}`;
+  await request('PUT', '/api/settings/providers/keyed', { label: 'Keyed', baseURL: `${base}/v1`, apiKey: 'saved-key-for-v1', models: [{ id: 'fake-1' }] });
+  const same = await request('POST', '/api/settings/providers/keyed/discover', {});
+  check(same.status === 200 && same.json.ids.join() === 'fake-1,fake-2' && seenKeys.pop() === '/v1/models Bearer saved-key-for-v1', `the saved key goes to its own URL: ${same.body.slice(0, 80)}`);
+  const moved = await request('POST', '/api/settings/providers/keyed/discover', { baseURL: `${base}/elsewhere` });
+  check(moved.status === 400 && /保存済みのキーは送りません/.test(moved.body) && !seenKeys.length, `a changed URL never gets the saved key (got ${moved.status}, the endpoint saw ${seenKeys.length} request(s))`);
+  const typed = await request('POST', '/api/settings/providers/keyed/discover', { baseURL: `${base}/elsewhere`, apiKey: 'typed-key' });
+  check(typed.status === 200 && seenKeys.pop() === '/elsewhere/models Bearer typed-key', 'a key typed for the new URL is used for it');
+  await request('DELETE', '/api/settings/providers/keyed');
+  fake.close();
+}
+{
+  // Issue #4: a config.json that cannot be read is kept aside, never overwritten with empty settings
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-cfg-'));
+  fs.writeFileSync(path.join(dir, 'config.json'), '{"providers": {"deepseek": {"apiKey": "kept-key-text"}  ');
+  const url = new URL(`file:///${path.join(ROOT, 'server', 'settings.js').replace(/\\/g, '/')}`).href;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(url)}); const s = new m.Settings(); s.save(); console.log(JSON.stringify({ note: m.CONFIG_NOTE }));`], { env: { ...process.env, CRUNCH_DATA_DIR: dir }, encoding: 'utf8' });
+  const files = fs.readdirSync(dir);
+  const aside = files.find((f) => f.startsWith('config.json.broken-'));
+  const note = JSON.parse(out.trim().split('\n').pop()).note;
+  check(aside && fs.readFileSync(path.join(dir, aside), 'utf8').includes('kept-key-text') && files.includes('config.json') && !files.some((f) => f.endsWith('.tmp')) && /could not be read/.test(note), `a broken config.json is kept aside with its keys, and the start says so: ${files.join(' ')} · ${note.slice(0, 80)}`);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
 fs.mkdirSync(path.join(tmp, 'proj-b'), { recursive: true });
 const browse = (await request('GET', `/api/fs?path=${encodeURIComponent(tmp)}`)).json;
 check(browse && browse.dirs.some((d) => d.name === 'proj-b'), 'the folder browser lists sub-folders');
@@ -779,6 +811,24 @@ await request('DELETE', `/api/sessions/${H2.id}`);
   const again = await request('POST', '/api/characters/test-chara/session', {});
   check(again.status === 200 && again.json.session.id !== CS.id && again.json.session.kind === 'character', 'a deleted character session is made again when the character is opened');
   await request('DELETE', `/api/sessions/${again.json.session.id}`);
+}
+
+// ── 7e. over Tailscale only the machine's owner gets in (server/tailnet.js) ──
+{
+  const ts = (login, extra = {}) => ({ host: 'box.tail1234.ts.net', 'x-forwarded-for': '100.101.102.103', 'tailscale-headers-info': 'https://tailscale.com/s/serve-headers', ...(login ? { 'tailscale-user-login': login } : {}), ...extra });
+  const mine = await request('GET', '/api/sessions', undefined, ts('owner@example.com'));
+  const theirs = await request('GET', '/api/sessions', undefined, ts('someone-else@example.com'));
+  const nobody = await request('GET', '/api/sessions', undefined, ts(null));
+  const page = await request('GET', '/', undefined, ts('someone-else@example.com'));
+  const local = await request('GET', '/api/sessions');
+  check(mine.status === 200 && Array.isArray(mine.json.sessions), `the machine's own Tailscale account gets in through tailscale serve (got ${mine.status})`);
+  check(theirs.status === 403 && /another Tailscale user/.test(theirs.body), `another Tailscale account is refused (got ${theirs.status})`);
+  check(nobody.status === 403, `a tailnet device with no user (a tagged node) is refused (got ${nobody.status})`);
+  check(page.status === 403 && /別の Tailscale アカウント/.test(page.body), `a stranger opening the page gets a plain explanation (got ${page.status})`);
+  check(local.status === 200, 'this machine itself (127.0.0.1) is not affected');
+  const w = await request('POST', '/api/sessions', {}, ts('owner@example.com', { origin: 'https://box.tail1234.ts.net' }));
+  check(w.status === 201 || w.status === 200, `the owner can also write from the tailnet origin (got ${w.status})`);
+  if (w.json && w.json.id) await request('DELETE', `/api/sessions/${w.json.id}`);
 }
 
 // ── 7d. phone notifications (Web Push): a fake push service decrypts what the server sends ──

@@ -455,11 +455,15 @@ GET  /api/orchestrator/roster?session=                    GET/DELETE /api/orches
 ## テスト
 
 ```sh
-npm test        # 構文チェック + 言語チェック + 回帰シミュレーション + サーバーテスト
+npm test        # 構文チェック + 秘密の混入チェック + 言語チェック + 回帰シミュレーション + サーバーテスト
+npm run sweep   # 全画面をスマホの幅（390px）で開いて、はみ出し・横スクロール・切れた文字・縦書きを探す（Chrome / Edge が要る）
+npm run secrets # API キー・トークン・秘密鍵・個人のメールアドレスがリポジトリに入っていないか
 npm run i18n    # 日本語・英語の辞書のチェックだけ
 npm run sim     # シミュレーションの詳細出力（--trace でシーン遷移を1秒ごとに表示）
 npm run record  # 全承認のデモターンを録画して web/dev/replay.json を更新
 ```
+
+GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.github/workflows/test.yml`）。`npm run sweep` は偽の AI と使い捨てのデータフォルダで自分のサーバーを立てるので、本物の設定やモデルには触らない。`SWEEP_ONLY=guild,options` で画面を絞れて、`SWEEP_CSS="..."` でわざと崩した CSS を足して、検査が崩れを見つけることを確かめられる。
 
 `scripts/server-test.js` は、一時ワークスペースで書き込み・置換・コマンド実行・ワークスペース外の拒否・危険コマンドの判定を確かめる。続けてモックサーバーに添付ファイルと画像付きのターンを送り、承認に「許可、拒否」と答えて両方の流れを検証する。さらに次の項目を確かめる。
 

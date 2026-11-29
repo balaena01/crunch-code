@@ -73,11 +73,28 @@ const BUILTIN = {
 const isLocalURL = (u) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(u || '');
 const short = (s, n) => String(s == null ? '' : s).trim().slice(0, n);
 
+// a config.json that exists but cannot be read is moved aside (config.json.broken-<time>) and reported at
+// start (CONFIG_NOTE), instead of being treated as empty and overwritten by the next save
+export let CONFIG_NOTE = '';
 function readFile() {
+  let text;
   try {
-    const v = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    return v && typeof v === 'object' ? v : {};
+    text = fs.readFileSync(FILE, 'utf8');
   } catch {
+    return {}; // no file yet
+  }
+  try {
+    const v = JSON.parse(text);
+    if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+    throw new Error('not an object');
+  } catch (err) {
+    const aside = `${FILE}.broken-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    try {
+      fs.renameSync(FILE, aside);
+      CONFIG_NOTE = `config.json could not be read (${err.message}); kept it as ${path.basename(aside)} and started with fresh settings — copy your keys back from it`;
+    } catch {
+      CONFIG_NOTE = `config.json could not be read (${err.message}) and could not be moved aside`;
+    }
     return {};
   }
 }
@@ -145,7 +162,9 @@ export class Settings {
 
   save() {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(FILE, JSON.stringify(this.file, null, 2), { mode: 0o600 });
+    const tmp = `${FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.file, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, FILE); // whole or not at all
   }
 
   get maxSteps() {

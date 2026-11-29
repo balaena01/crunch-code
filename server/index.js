@@ -13,7 +13,7 @@ import { msg, reqLang } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 import { HarnessRegistry } from './harness/index.js';
 import { replyRules } from './prompt.js';
-import { Settings, DATA_DIR, DATA_DIR_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
+import { Settings, DATA_DIR, DATA_DIR_NOTE, CONFIG_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
 import { envOf } from './env.js';
 import { GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
 import { Orchestrator } from './orchestrator/index.js';
@@ -24,6 +24,7 @@ import { IMAGE_DIR as GROK_IMAGE_DIR } from './harness/grok.js';
 import { CharacterStudio } from './characters/studio.js';
 import { MAX_SHARE_BYTES } from './characters/share.js';
 import { Push } from './push.js';
+import { TailnetGate } from './tailnet.js';
 import { RUN_ID } from './orchestrator/runlog.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -506,10 +507,16 @@ async function route(req, res, url) {
   if (pm) {
     const [, id, discover] = pm;
     if (discover && m === 'POST') {
-      // use the form's base URL / key, or the saved ones
+      // use the form's base URL / key, or the saved ones. A saved key only ever goes to the URL it was saved
+      // for: with a changed URL the key has to be typed again (else the form could send it anywhere)
       const body = await readJson(req, 64 * 1024);
       const saved = settings.providers().find((x) => x.id === id);
-      const ids = await fetchModelIds(body.baseURL || (saved && saved.baseURL), (body.apiKey && body.apiKey.trim()) || (saved && saved.apiKey) || '');
+      const norm = (u) => String(u || '').trim().replace(/\/+$/, '').toLowerCase();
+      const baseURL = body.baseURL || (saved && saved.baseURL);
+      const typed = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+      const sameURL = !!saved && norm(baseURL) === norm(saved.baseURL);
+      if (!typed && saved && saved.apiKey && !sameURL) throw httpError(400, 'err.discoverKeyForUrl');
+      const ids = await fetchModelIds(baseURL, typed || (sameURL ? saved.apiKey : '') || '');
       return sendJson(res, 200, { ids });
     }
     if (!discover && m === 'PUT') {
@@ -599,10 +606,17 @@ async function route(req, res, url) {
   return sendJson(res, 405, { error: 'method not allowed' });
 }
 
-const server = http.createServer((req, res) => {
-  const blocked = guard(req);
+// over Tailscale, only the account that owns this machine gets in (server/tailnet.js)
+const tailnet = new TailnetGate({ users: envOf('TAILNET_USERS') || '' });
+
+const server = http.createServer(async (req, res) => {
+  const blocked = guard(req) || (await tailnet.check(req).catch(() => [503, 'could not check the Tailscale user']));
   if (blocked) {
-    sendJson(res, blocked[0], { error: blocked[1] });
+    const page = (req.method === 'GET' || req.method === 'HEAD') && !String(req.url).startsWith('/api/');
+    if (page && blocked[0] === 403) {
+      res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Crunch Code</title><body style="background:#08090a;color:#e8e8e8;font:15px/1.7 system-ui;padding:24px"><h1 style="font-size:18px">◆ Crunch Code</h1><p>${blocked[1]}.</p><p>この Crunch Code は、別の Tailscale アカウントの持ち物です。</p></body>`);
+    } else sendJson(res, blocked[0], { error: blocked[1] });
     req.resume();
     return;
   }
@@ -639,6 +653,7 @@ server.listen(PORT, HOST, () => {
   console.log('');
   console.log('  ◆ CRUNCH CODE — code · combo · crunch');
   if (DATA_DIR_NOTE) console.log(`  ▶ data     : ${DATA_DIR_NOTE}`);
+  if (CONFIG_NOTE) console.log(`  ⚠ settings : ${CONFIG_NOTE}`);
   console.log(`  ▶ ${url}`);
   console.log(`  ▶ model    : ${m.label} (${m.ref}) · ${usable} model(s) ready${m.provider === 'mock' ? ' — add a key in OPTIONS → MODELS or set DEEPSEEK_API_KEY' : ''}`);
   console.log(`  ▶ workspace: ${DEFAULT_WORKSPACE} (default for new sessions)`);
