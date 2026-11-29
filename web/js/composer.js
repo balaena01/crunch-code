@@ -9,7 +9,9 @@ const STAGE_TAG = ['', '4 COLOR', '16 COLOR', '256 COLOR', 'FULL COLOR', 'RAINBO
 //  - Enter: the line is confirmed → gain = combo × mult, then mult += combo × rate
 //    (so the next line is scored with the multiplier this line built)
 //  - idle longer than the chain window: the multiplier drains back toward x1
-//  - Ctrl/Cmd+Enter: send. The draft's total score becomes drill POWER for the prefill.
+//  - Ctrl/Cmd+Enter: send. The draft's total score becomes drill POWER for the prefill, and POWER × MULT
+//    with the colour stage it reached is carried into the battle (heat.js), so sending never turns the
+//    screen back to black and white
 
 const MIRROR_PROPS = [
   'boxSizing', 'width', 'height', 'overflowX', 'overflowY', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth',
@@ -49,8 +51,10 @@ function caretXY(ta) {
 }
 
 export class Composer {
-  constructor({ el, sfx, fx, econ, ui, hudTarget, onSend, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend }) {
-    Object.assign(this, { el, sfx, fx, econ, ui, hudTarget, onSend, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend });
+  // onStage(stage): the colour stage the typing has reached (heat.js decides what the screen shows)
+  // onLaunch(info): SEND, just before the composer empties: { power, mult, lines, stage }
+  constructor({ el, sfx, fx, econ, ui, hudTarget, onSend, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend, onStage, onLaunch }) {
+    Object.assign(this, { el, sfx, fx, econ, ui, hudTarget, onSend, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend, onStage: onStage || (() => {}), onLaunch: onLaunch || (() => {}) });
     this.combo = 0;
     this.mult = 1;
     this.power = 0;
@@ -210,7 +214,8 @@ export class Composer {
     }
     if (this.canSend && !this.canSend()) return; // e.g. the session's folder or model isn't usable: keep the draft
     if (this.combo > 0) this.confirmLine();
-    const info = { power: this.power, mult: this.mult, lines: this.lines };
+    const info = { power: this.power, mult: this.mult, lines: this.lines, stage: Math.max(0, this.uiTier) };
+    this.onLaunch(info); // the battle takes the score and the colour over before the box empties
     this.el.value = '';
     this.combo = 0;
     this.mult = 1;
@@ -284,13 +289,9 @@ export class Composer {
     this.ui.tier.textContent = TIERS[ti].label || (ui > 0 ? `CHAIN ${TIERS[ui].label}` : 'COMBO');
     this.ui.box.style.setProperty('--tier', ui > 0 ? 'var(--acc)' : 'var(--ink)');
     if (ui !== this.uiTier) {
-      // the whole screen changes colour stage: data-tier picks the palette in style.css (mono → 4 → 16 → 256 → full → rainbow)
+      // the typing's colour stage; heat.js turns it (with the battle's) into the screen's data-tier
       this.uiTier = ui;
-      const root = document.documentElement;
-      root.style.setProperty('--tier-color', ui > 0 ? 'var(--acc)' : 'var(--line)');
-      root.dataset.tier = String(ui);
-      if (this.ui.stage) this.ui.stage.textContent = t(`main.stage.${ui}`);
-      document.body.classList.toggle('tier-rainbow', !!TIERS[ui].rainbow);
+      this.onStage(ui);
     }
     this.ui.mult.textContent = `x${this.mult.toFixed(2)}`;
     this.ui.power.textContent = fmt(this.power + Math.round(this.combo * this.mult));

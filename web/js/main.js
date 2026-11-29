@@ -25,6 +25,7 @@ import { startIconizer, plain } from './icons.js';
 import { Kujira } from './kujira.js';
 import { Mobile } from './mobile.js';
 import { startMarquee } from './marquee.js';
+import { Heat } from './heat.js';
 import { startPushPresence, onNotificationOpen } from './push.js';
 import { CutIn } from './cutin.js';
 import { lightbox } from './media.js';
@@ -338,10 +339,12 @@ const arena = new Arena($('arena'), {
   sfx,
   econ,
   onReward: (amount, x, y, crit) => {
+    heat.tap(crit);
     econ.add(amount, 'click');
     flyCoins(crit ? 5 : 1, { x, y });
   },
   onLoot: ({ amount, x, y, count, color }) => {
+    heat.hit(0.2);
     const r = $('arena').getBoundingClientRect();
     econ.add(amount, 'loot');
     flyCoins(Math.min(14, count), { x: r.left + x, y: r.top + y }, color);
@@ -442,8 +445,23 @@ onNotificationOpen((url) => {
   if (hash && hash !== location.hash) location.hash = hash;
 });
 
+// the turn's score (input × battle × rank) and the screen's colour stage (heat.js)
+const STAGE_TAG = ['', '4 COLOR', '16 COLOR', '256 COLOR', 'FULL COLOR', 'RAINBOW', 'RAINBOW MAX'];
+const heat = new Heat({
+  root: document.documentElement,
+  stageLabel: $('stage-name'),
+  onStageUp: (stage) => {
+    if (!heat.run) return; // the result's own peak is part of the result screen
+    quest('✦', `COLOR UP · ${STAGE_TAG[stage]} · BATTLE ×${heat.battle.toFixed(1)}`, C.lemon);
+    celebrate(Math.min(3, Math.max(1, stage - 2)), STAGE_TAG[stage], { sub: `BATTLE ×${heat.battle.toFixed(1)}`, color: C.lemon, kind: 'combo', tier: stage });
+    if (stage >= 5) cutin.show('peak', { stage, text: 'BATTLE' });
+  },
+});
+
 const composer = new Composer({
   el: $('input'),
+  onStage: (stage) => heat.typing(stage),
+  onLaunch: (info) => heat.start(info),
   sfx,
   fx,
   econ,
@@ -596,11 +614,46 @@ function liveLine(T, ev) {
   }
 }
 
+// what counts in the battle (heat.js): weights ≈ how much each event is worth
+function battleHit(ev) {
+  switch (ev.type) {
+    case 'tool.call':
+      heat.hit(0.06);
+      break;
+    case 'tool.result':
+      if (ev.ok !== false) heat.hit(0.1);
+      break;
+    case 'approval.resolved':
+      heat.hit(ev.decision === 'deny' ? 0.12 : 0.4); // a PARRY is the big one
+      break;
+    case 'approval.auto':
+      heat.hit(0.12);
+      break;
+    case 'workflow.update':
+      if (ev.memberId && ev.status === 'done') heat.hit(0.4);
+      break;
+    case 'orch.dispatch.end':
+      if (ev.outcome === 'done' || ev.outcome === 'ok') heat.hit(0.25);
+      break;
+    case 'orch.verdict':
+      if (ev.success) heat.hit(0.3);
+      break;
+    case 'text.delta':
+      heat.write(estimateTokens(ev.text));
+      break;
+    case 'thinking.delta':
+      heat.write(estimateTokens(ev.text), true);
+      break;
+    default:
+  }
+}
+
 function handle(ev) {
   const T = turn;
   if (!T) return;
   viewEvent(T.view, ev);
   liveLine(T, ev);
+  battleHit(ev);
   switch (ev.type) {
     case 'step.start':
       if (ev.step > 1) quest('↻', `STEP ${ev.step}`, C.dim);
@@ -771,7 +824,10 @@ async function runTurn(text, info) {
   if (REPLAY) return runReplay(text, info, sent);
 
   const id = focusId || (await ensureSession());
-  if (!id) return;
+  if (!id) {
+    heat.cancel();
+    return;
+  }
   const content = attachments.buildContent(text);
   const display = { text, info, attachments: await displayAttachments(sent) };
   transcript.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove());
@@ -786,6 +842,7 @@ async function runTurn(text, info) {
     r = await api('POST', `/api/sessions/${id}/turn`, { content, display });
   } catch (err) {
     if (focusId === id) setBusy(false);
+    heat.cancel();
     transcript.addSystem(t('main.sys.sendFailed', { error: escHtml(err.message) }));
     sfx.deny();
     return;
@@ -842,6 +899,7 @@ function attachRun(id, run, { own = false, info = null } = {}) {
   const T = newTurn({ view: transcript.startAssistant((run.model && run.model.label) || (sm && sm.modelLabel) || model), info: info || d.info, startWall: run.startedAt, turnId: run.turnId, sessionId: id, live: own });
   turn = T;
   setBusy(true);
+  if (!heat.run) heat.start({ power: (d.info && d.info.power) || 0, mult: (d.info && d.info.mult) || 1, stage: 0 });
   if (!own) {
     const s = hub.get(id);
     quest('↻', t('main.quest.join', { name: s ? `${s.sigil} ${s.title}` : id }), C.cyan);
@@ -990,6 +1048,7 @@ function detachTurn() {
   hideEncounter();
   setBusy(false);
   mobile.hideHints();
+  heat.cancel(); // you left the turn: its colour cools down
 }
 
 function stopTurn() {
@@ -1030,7 +1089,11 @@ function finishTurn(end = {}) {
   const dopa = econ.lifetime - T.dopaStart;
   const ratio = dopa / econ.xpFor(econ.level);
   const rank = ratio >= 0.5 ? 'S' : ratio >= 0.25 ? 'A' : ratio >= 0.1 ? 'B' : 'C';
+  const score = heat.finish({ rank, ok: !T.failed && !T.aborted });
+  const scoreBonus = score && score.score ? Math.round(Math.sqrt(score.score) * 2 * econ.effect('dividend')) : 0;
   const stats = {
+    score,
+    scoreBonus,
     time,
     ttft,
     tokIn: promptSum,
@@ -1062,6 +1125,11 @@ function finishTurn(end = {}) {
     quest('★', `CLEAR · RANK ${rank} · +${fmt(dopa)} ◆`, C.lemon);
     if (rank === 'S') celebrate(4, 'S RANK!!', { sub: `+${fmt(dopa)} ◆`, color: C.lemon, kind: 'rank' });
     else if (rank === 'A') celebrate(2, 'A RANK!', { sub: `+${fmt(dopa)} ◆`, color: C.pink, kind: 'rank' });
+  }
+  if (scoreBonus) {
+    econ.add(scoreBonus, 'score');
+    setTimeout(() => flyCoins(Math.min(14, 3 + Math.floor(Math.log2(scoreBonus + 1))), arenaCenter(), C.lemon), 1900);
+    quest('✖', `SCORE ${fmt(score.power)} × ${score.mult.toFixed(2)} × BATTLE ${score.battle.toFixed(2)} × ${score.rank} ${score.rankMult} = ${fmt(score.score)} · +${fmt(scoreBonus)} ◆`, C.lemon);
   }
   econ.stat('turns', 1);
   econ.stat('tokensIn', promptSum);
@@ -2917,13 +2985,38 @@ async function boot() {
 boot();
 
 let lastT = performance.now();
+// while the AI works and you are not typing, the combo box shows the battle: its combo and multiplier
+let battleShown = false;
+let battleBoxT = 0;
+function battleBox(dt) {
+  battleBoxT -= dt;
+  if (battleBoxT > 0) return;
+  battleBoxT = 0.15;
+  const idle = composer.combo === 0 && composer.power === 0 && !$('input').value;
+  const R = heat.run;
+  if (R && idle) {
+    battleShown = true;
+    $('combo').textContent = fmt(heat.combo);
+    $('tier').textContent = 'BATTLE';
+    $('mult').textContent = `×${heat.battle.toFixed(2)}`;
+    $('power').textContent = fmt(Math.round(R.power * R.mult * heat.battle));
+    $('combo-box').classList.add('battle');
+  } else if (battleShown) {
+    battleShown = false;
+    $('combo-box').classList.remove('battle');
+    composer.render(); // back to the typing numbers
+  }
+}
+
 let rainbowHue = 190;
 let mobileSyncT = 0;
 function loop(now) {
   const dt = Math.min(0.05, (now - lastT) / 1000);
   lastT = now;
-  const heat = composer.tick(dt);
-  root.style.setProperty('--heat', heat.toFixed(3));
+  heat.tick(dt);
+  const warmth = Math.max(composer.tick(dt), heat.heat() * 0.85);
+  root.style.setProperty('--heat', warmth.toFixed(3));
+  battleBox(dt);
   // the rainbow tiers cycle the colour tokens themselves (style.css reads --cyc); low-flash mode slows it right down
   const tierNow = Number(root.dataset.tier || 0);
   if (tierNow >= 5) {

@@ -6646,13 +6646,27 @@ export class Arena {
       g.fillText('RANK', W * 0.84, H * 0.42 + Math.min(52, H * 0.2));
     }
 
+    // SCORE = POWER × MULT × BATTLE × RANK (heat.js): one factor every 0.3s, then the total counts up
+    const S = R.score;
+    let scoreText = '—';
+    if (S && S.score) {
+      const parts = [fmt(S.power), `× ${S.mult.toFixed(2)}`, `× ${S.battle.toFixed(2)}`, `× ${S.rank}${S.rankMult}`];
+      const shown = Math.max(0, Math.min(parts.length, Math.floor((age - 0.8) / 0.3) + 1));
+      if (shown > (R.factors || 0)) {
+        R.factors = shown;
+        if (this.sfx.coin) this.sfx.coin();
+      }
+      scoreText = parts.slice(0, Math.max(1, shown)).join(' ');
+      if (shown >= parts.length && age > 2) scoreText += ` = ${fmt(S.score * ease((age - 2) / 0.8))}`;
+    }
     const rows = [
       ['TIME', `${R.time.toFixed(1)}s`],
       ['FIRST TOKEN', R.ttft != null ? `${R.ttft.toFixed(2)}s` : '—'],
       ['IN', `${fmt(R.tokIn)} tok${R.cacheRate != null ? ` · cache ${Math.round(R.cacheRate * 100)}%` : ''}`],
       ['THINK / OUT', `${fmt(R.tokThink)} / ${fmt(R.tokOut)} tok`],
       ['TOOLS', `${R.tools}${R.raid ? ' · RAID ✓' : ''}`],
-      ['Cr', `+${fmt(R.dopa * ease((age - 0.6) / 1.0))}`],
+      ['SCORE', scoreText],
+      ['Cr', `+${fmt(R.dopa * ease((age - 0.6) / 1.0))}${R.scoreBonus ? ` +${fmt(R.scoreBonus * ease((age - 2.4) / 0.6))}` : ''}`],
     ];
     g.textBaseline = 'alphabetic';
     const y0 = 88;
@@ -6666,8 +6680,8 @@ export class Arena {
       g.font = `10px ${FONT_MONO}`;
       g.fillStyle = C.dim;
       g.fillText(k, 18 - (1 - a) * 20, y);
-      g.font = `${k === 'Cr' ? 15 : 12}px ${FONT_DISPLAY}`;
-      g.fillStyle = k === 'Cr' ? C.lemon : C.ink;
+      g.font = `${k === 'Cr' ? 15 : k === 'SCORE' ? 11 : 12}px ${FONT_DISPLAY}`;
+      g.fillStyle = k === 'Cr' || k === 'SCORE' ? C.lemon : C.ink;
       g.fillText(v, 118 - (1 - a) * 20, y);
     });
     g.globalAlpha = 1;

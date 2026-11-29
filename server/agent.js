@@ -4,6 +4,16 @@ import { TOOL_DEFS, executeTool, needsApproval, describeForApproval } from './to
 import { messageTokens, splitAttachments } from './tokens.js';
 import { requestApproval } from './approvals.js';
 import { systemPrompt, splitTurn, toolsTokens, apiMessages, reminder } from './prompt.js';
+import { envOf } from './env.js';
+
+// How long a model may stay silent (Issue #5): before its first byte, and between two pieces of the stream
+// once it is talking. Keep-alive lines count as talking. CRUNCH_FIRST_BYTE_TIMEOUT / CRUNCH_STREAM_IDLE_TIMEOUT
+// (seconds) change them, for slow local models.
+const secs = (name, d) => Math.max(5, Number(envOf(name)) || d) * 1000;
+const FIRST_BYTE_MS = secs('FIRST_BYTE_TIMEOUT', 180);
+const IDLE_MS = secs('STREAM_IDLE_TIMEOUT', 90);
+// a turn error with a key, worded in the reader's language by the session (sessions.js)
+const keyed = (key, vars, text) => Object.assign(new Error(text), { key, vars });
 
 // Streams one chat-completions request. Calls onFirst at the first generated token
 // (the end of prefill) and onDelta for reasoning/content chunks.
@@ -13,6 +23,21 @@ function streamCompletion({ config, body, signal, onFirst, onDelta }) {
     const lib = url.protocol === 'http:' ? http : https;
     const out = { content: '', reasoning: '', toolCalls: [], usage: null, finishReason: null };
     let first = true;
+    let done = false; // [DONE] arrived
+    let timer = null;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      req.destroy();
+      reject(err);
+    };
+    // silence for too long ends the request: first while waiting for the model, then between chunks
+    const quiet = (ms, key) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => fail(keyed(key, { s: Math.round(ms / 1000) }, `no answer from the model for ${Math.round(ms / 1000)} s`)), ms);
+    };
     const req = lib.request(
       url,
       {
@@ -25,10 +50,11 @@ function streamCompletion({ config, body, signal, onFirst, onDelta }) {
       },
       (res) => {
         res.setEncoding('utf8');
+        quiet(IDLE_MS, 'err.model.silent');
         if (res.statusCode !== 200) {
           let errBody = '';
           res.on('data', (c) => (errBody += c));
-          res.on('end', () => reject(new Error(`HTTP ${res.statusCode}: ${errBody.slice(0, 600)}`)));
+          res.on('end', () => fail(new Error(`HTTP ${res.statusCode}: ${errBody.slice(0, 600)}`)));
           return;
         }
         let buf = '';
@@ -62,6 +88,7 @@ function streamCompletion({ config, body, signal, onFirst, onDelta }) {
           }
         };
         res.on('data', (chunk) => {
+          quiet(IDLE_MS, 'err.model.silent');
           buf += chunk;
           let idx;
           while ((idx = buf.indexOf('\n')) >= 0) {
@@ -69,6 +96,7 @@ function streamCompletion({ config, body, signal, onFirst, onDelta }) {
             buf = buf.slice(idx + 1);
             if (!line.startsWith('data:')) continue;
             const data = line.slice(5).trim();
+            if (data === '[DONE]') done = true;
             if (!data || data === '[DONE]') continue;
             try {
               handle(JSON.parse(data));
@@ -77,14 +105,22 @@ function streamCompletion({ config, body, signal, onFirst, onDelta }) {
             }
           }
         });
-        res.on('end', () => resolve(out));
-        res.on('error', reject);
+        res.on('end', () => {
+          if (settled) return;
+          // a stream that stops without [DONE] or a finish reason was cut off: not a finished reply
+          if (!done && !out.finishReason) return fail(keyed('err.model.cutOff', {}, 'the reply was cut off before it finished'));
+          settled = true;
+          clearTimeout(timer);
+          resolve(out);
+        });
+        res.on('error', fail);
       },
     );
-    const onAbort = () => req.destroy(new Error('aborted'));
+    quiet(FIRST_BYTE_MS, 'err.model.noStart');
+    const onAbort = () => fail(new Error('aborted'));
     if (signal.aborted) onAbort();
     signal.addEventListener('abort', onAbort, { once: true });
-    req.on('error', reject);
+    req.on('error', fail);
     req.write(JSON.stringify(body));
     req.end();
   });

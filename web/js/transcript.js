@@ -538,7 +538,10 @@ class AssistantView {
     bits.push(`in ${fmt(stats.tokIn)}`, `out ${fmt(stats.tokOut)}`);
     if (stats.cacheRate != null) bits.push(`cache ${Math.round(stats.cacheRate * 100)}%`);
     if (stats.tools) bits.push(`${stats.tools} tools`);
-    this.foot.innerHTML = `${bits.map(esc).join(' · ')} <b class="rank r-${esc(stats.rank)}">${esc(stats.rank)}</b>${stats.dopa > 0 ? ` <span class="gain">+${fmt(stats.dopa)} ◆</span>` : ''}`;
+    const sc = stats.score && stats.score.score ? stats.score : null;
+    const scoreBit = sc ? ` <span class="score" title="POWER × MULT × BATTLE × RANK">${esc(`${fmt(sc.power)} × ${sc.mult.toFixed(2)} × ${sc.battle.toFixed(2)} × ${sc.rank}${sc.rankMult} = ${fmt(sc.score)}`)}</span>` : '';
+    const gain = (stats.dopa || 0) + (stats.scoreBonus || 0);
+    this.foot.innerHTML = `${bits.map(esc).join(' · ')} <b class="rank r-${esc(stats.rank)}">${esc(stats.rank)}</b>${scoreBit}${gain > 0 ? ` <span class="gain">+${fmt(gain)} ◆</span>` : ''}`;
     this.tr.scroll();
   }
 }

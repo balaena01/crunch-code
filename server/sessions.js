@@ -518,7 +518,7 @@ export class SessionStore {
           await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask' });
         }
       } catch (err) {
-        if (!run.ac.signal.aborted) emit({ type: 'error', message: String((err && err.message) || err) });
+        if (!run.ac.signal.aborted) emit({ type: 'error', message: err && err.key ? msg(uiLang, err.key, err.vars || {}) : String((err && err.message) || err) });
       } finally {
         this.finish(s, run);
       }
