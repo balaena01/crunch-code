@@ -22,7 +22,7 @@ import { PartySelect, PARTY_DEMO, rankUp } from './party.js';
 import { showPopover, hidePopover, closeOnOutside, openPopover } from './popover.js';
 import { OrchMenu, WorkerLog, orchChip, orchLevel, authOf, typeInfo, typeLabel } from './orch.js';
 import { RANK_COLORS } from './radar.js';
-import { startIconizer, plain } from './icons.js';
+import { startIconizer, plain, equipGlyph } from './icons.js';
 import { Kujira } from './kujira.js';
 import { Mobile } from './mobile.js';
 import { startMarquee } from './marquee.js';
@@ -672,7 +672,7 @@ function liveLine(T, ev) {
       mobile.ticker(rarityOf(ev.name).icon, `${ev.name} ${argsLabel(ev.args)}`.trim());
       break;
     case 'approval.request':
-      mobile.ticker('⚔', `BOSS · ${toolShown(ev.tool)} ${ev.target || ''}`.trim());
+      mobile.ticker('⚔', `BOSS · ${toolAndTarget(ev)}`.trim());
       break;
     case 'workflow.start':
       mobile.ticker('⚑', `RAID · ${(ev.workflow && ev.workflow.title) || ''}`.trim());
@@ -771,6 +771,7 @@ function handle(ev) {
     case 'tool.call': {
       const card = econ.cardUse(ev.name);
       T.toolNames[ev.id] = ev.name;
+      (T.toolArgs || (T.toolArgs = {}))[ev.id] = ev.args;
       arena.request('tool');
       arena.toolCall(ev, card);
       T.tools++;
@@ -786,6 +787,14 @@ function handle(ev) {
       econ.cardResult(T.toolNames[ev.id], ev.ok);
       quest(ev.ok ? '✓' : '✗', ev.summary || '', ev.ok ? C.mint : C.red);
       econ.stat('tools', 1);
+      if (!ev.ok && !/denied/.test(ev.summary || '')) {
+        // the same call failing the same way again: the model is going round in circles
+        const sig = `${T.toolNames[ev.id]}|${(T.toolArgs || {})[ev.id] || ''}`;
+        const fails = T.fails || (T.fails = new Map());
+        const n = (fails.get(sig) || 0) + 1;
+        fails.set(sig, n);
+        if (n >= 2) stuckFx(T.toolNames[ev.id], n);
+      }
       break;
     case 'workflow.start':
       arena.workflowStart(ev.workflow);
@@ -1682,9 +1691,9 @@ function autoEncounter(ev) {
   const deny = ev.decision === 'deny';
   const label = deny ? 'AUTO-DODGE' : ev.reason === 'always' ? 'TRUSTED PARRY' : 'AUTO-PARRY';
   const why = ev.reason === 'task:read' ? ` (${t('main.auto.taskRead')})` : ev.reason === 'role:read' ? ` (${t('main.auto.roleRead')})` : '';
-  quest(deny ? '↯' : '⚡', `${label}${why} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${boss.name} · ${toolShown(ev.tool)} ${ev.target || ''}`.trim(), deny ? C.cyan : C.lemon);
+  quest(deny ? '↯' : '⚡', `${label}${why} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${boss.name} · ${toolAndTarget(ev)}`.trim(), deny ? C.cyan : C.lemon);
   if (encounter.active) return; // a real decision is on screen: don't cover it
-  arena.encounterStart({ tool: ev.tool, name: boss.name, color: ev.risk === 'high' ? '#ff3b5c' : boss.color, risk: ev.risk, target: ev.target, auto: true, worker: ev.worker || null, id: ev.id });
+  arena.encounterStart({ tool: ev.tool, name: boss.name, color: ev.risk === 'high' ? '#ff3b5c' : boss.color, risk: ev.risk, target: ev.target, auto: true, worker: ev.worker || null, id: ev.id, equip: ev.equip || null });
   setTimeout(() => {
     arena.encounterResolve(deny ? 'deny' : 'allow', { auto: true, label: `${label}!` });
     if (deny) sfx.dodge();
@@ -1736,13 +1745,21 @@ function equipFx({ id, on }) {
       fx.burst(x, y, { count: 36, colors: [col, '#ffffff', C.lemon], speed: 440, life: 0.5 });
       appShake = Math.max(appShake, 4);
     }
-    fx.text(x, r.top - 12, `EQUIP! ${e ? `${e.icon} ${e.name}` : ''}`.trim(), { color: col, size: 16 });
+    fx.text(x, r.top - 12, `EQUIP! ${e ? e.name : ''}`.trim(), { color: col, size: 16 }); // canvas text: no emoji
   } else {
     sfx.equipOff();
     btn.animate([{ transform: 'scale(0.8)' }, { transform: 'scale(1.06)' }, { transform: 'none' }], { duration: 240, easing: 'ease-out' });
     if (settings.fx !== 2) fx.burst(x, y, { count: 14, colors: [C.dim, '#5a5a5a'], speed: 170, life: 0.4 });
     fx.text(x, r.top - 12, 'UNEQUIP', { color: C.dim, size: 13 });
   }
+}
+
+// STUCK: a dull double buzz, the arena jolts, "STUCK ×n" over it and a red line in the quest log, so a model
+// repeating a failing call is visible at once (our own loop also tells the model, server/agent.js)
+function stuckFx(name, n) {
+  sfx.stuck();
+  arena.stuck(n);
+  quest('↻', `STUCK ×${n} · ${name}`, C.red);
 }
 
 // the chip's weight counts to its new value in a few quick, crunchy ticks
@@ -2855,12 +2872,17 @@ const BOSS_OF = {
   merge_worktree: { name: 'MERGE TITAN', color: '#4fd8ff' }, // orchestrator: merge the RAID's branches
 };
 // what a request is called on screen: an equipment tool without its internal prefix ("use_equipment:calc/add" → "calc/add")
-const toolShown = (tool) => String(tool || '').replace(/^use_equipment:/, '');
+const toolShown = (tool) => String(tool || '').replace(/^(use_equipment|mcp):/, '');
+// the tool and what it acts on, once (an equipment tool's target is its own name)
+const toolAndTarget = (ev) => {
+  const shown = toolShown(ev.tool);
+  return ev.target && ev.target !== shown ? `${shown} ${ev.target}` : shown;
+};
 // the boss for a request: the built-in ones by tool; an equipment's tool meets the RELIC WARDEN in the
 // equipment's colour
 function bossOf(ev) {
   if (BOSS_OF[ev.tool]) return BOSS_OF[ev.tool];
-  if (String(ev.tool || '').startsWith('use_equipment:')) return { name: 'RELIC WARDEN', color: (ev.equip && ev.equip.color) || '#00e5ff' };
+  if (/^(use_equipment|mcp):/.test(String(ev.tool || ''))) return { name: 'RELIC WARDEN', color: (ev.equip && ev.equip.color) || '#00e5ff' };
   return { name: 'UNKNOWN BEAST', color: C.red };
 }
 // the worker that asked (orchestrator mode): an extra line under the boss name
@@ -2897,7 +2919,7 @@ function openEncounter(ev) {
   $('enc-risk').textContent = `RISK ${String(ev.risk || 'medium').toUpperCase()}`;
   $('enc-note').textContent = [ev.target, ev.note].filter(Boolean).join(' — ');
   // who asks: a RAID worker, and / or the equipment whose tool it is
-  const asks = [ev.worker && ev.worker.label ? t('party.enc.worker', { label: ev.worker.label }) : '', ev.equip ? t('main.enc.equip', { name: `${ev.equip.icon || ''} ${ev.equip.name || ev.equip.id}`.trim() }) : ''].filter(Boolean);
+  const asks = [ev.worker && ev.worker.label ? t('party.enc.worker', { label: ev.worker.label }) : '', ev.equip ? t('main.enc.equip', { name: `${equipGlyph(ev.equip.icon)} ${ev.equip.name || ev.equip.id}` }) : ''].filter(Boolean);
   encWorker.hidden = !asks.length;
   encWorker.textContent = asks.join(' · ');
   renderPreview(ev.preview);
@@ -2911,10 +2933,10 @@ function openEncounter(ev) {
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   // a decision must never sit behind a celebration: clear the banner (its resting state is hidden)
   $('banner').getAnimations({ subtree: true }).forEach((a) => a.cancel());
-  arena.encounterStart({ tool: ev.tool, name: boss.name, color: high ? '#ff3b5c' : boss.color, risk: ev.risk, target: ev.target, worker: ev.worker || null, id: ev.id });
+  arena.encounterStart({ tool: ev.tool, name: boss.name, color: high ? '#ff3b5c' : boss.color, risk: ev.risk, target: ev.target, worker: ev.worker || null, id: ev.id, equip: ev.equip || null });
   sfx.encounterStart(ev.risk);
   mobile.showStatus(); // on a phone the BOSS lives on the STATUS page: go there, and back once it is answered
-  quest('☠', `BOSS: ${boss.name} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${toolShown(ev.tool)} ${ev.target || ''}`, boss.color);
+  quest('☠', `BOSS: ${boss.name} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${toolAndTarget(ev)}`, boss.color);
 }
 
 // hide without deciding (you switched to another session; the request keeps waiting there)

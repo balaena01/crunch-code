@@ -6,6 +6,7 @@ import { api } from './api.js';
 import { t } from './i18n.js';
 import { registerCard, fmt } from './theme.js';
 import { showPopover, hidePopover, closeOnOutside } from './popover.js';
+import { equipGlyph } from './icons.js';
 
 export class EquipStore {
   constructor() {
@@ -57,7 +58,7 @@ export function paintEquipChip(btn, session, store, harness = false) {
   btn.classList.toggle('off', harness && worn.length > 0);
   const w = (session && session.equipWeight) || 0;
   btn.innerHTML = worn.length ? `🎒 <span>×${worn.length}</span> <small>${t('guild.eq.weight', { w: fmt(w) })}</small>` : `🎒 <span>${t('guild.eq.chip.none')}</span>`;
-  btn.title = [t('guild.eq.chip.title'), ...worn.map((e) => `${e.icon} ${e.name} · ${t('guild.eq.weight', { w: fmt(e.weight) })}`), harness && worn.length ? t('guild.eq.menu.harness') : ''].filter(Boolean).join('\n');
+  btn.title = [t('guild.eq.chip.title'), ...worn.map((e) => `${e.name} · ${t('guild.eq.weight', { w: fmt(e.weight) })}`), harness && worn.length ? t('guild.eq.menu.harness') : ''].filter(Boolean).join('\n');
 }
 
 const el = (tag, cls, text) => {
@@ -93,7 +94,7 @@ export class EquipMenu {
       const text = el('span', 'pm-text');
       text.append(el('b', '', e.name), el('small', '', `${t('guild.eq.weight', { w: fmt(e.weight) })} · ${e.tools ? t('guild.eq.tools', { n: e.tools.length }) : t('guild.eq.toolsUnreadShort')}`));
       // the same three columns as the other menus: tick, the equipment's emblem, the words
-      row.append(el('span', 'mm-check', on ? '✓' : ''), el('i', 'pm-icon', e.icon), text);
+      row.append(el('span', 'mm-check', on ? '✓' : ''), el('i', 'pm-icon', equipGlyph(e.icon)), text);
       row.addEventListener('click', () => {
         if (worn.has(e.id)) worn.delete(e.id);
         else worn.add(e.id);
@@ -201,7 +202,7 @@ export function renderEquipTab({ h, guild, store }) {
         { style: { '--eq': e.color } },
         h(
           'div.eq-head',
-          h('span.eq-emblem', e.icon),
+          h('span.eq-emblem', equipGlyph(e.icon)),
           h('b.eq-name', e.name),
           h('small.eq-scope', t(e.scope === 'folder' ? 'guild.eq.scope.folder' : 'guild.eq.scope.shared')),
           h('span.eq-state', { class: busy.length ? 'on' : null }, state),
@@ -241,7 +242,7 @@ export function renderEquipTab({ h, guild, store }) {
         h(
           'div.eq-pv',
           { style: { '--eq': it.color } },
-          h('div.eq-head', h('span.eq-emblem', it.icon), h('b.eq-name', it.name), h('small.eq-scope', t(it.scope === 'folder' ? 'guild.eq.scope.folder' : 'guild.eq.scope.shared'))),
+          h('div.eq-head', h('span.eq-emblem', equipGlyph(it.icon)), h('b.eq-name', it.name), h('small.eq-scope', t(it.scope === 'folder' ? 'guild.eq.scope.folder' : 'guild.eq.scope.shared'))),
           h('small', t('guild.eq.confirm.command')),
           h('code.eq-cmd', it.command),
           it.env.length ? h('div', h('small', t('guild.eq.confirm.env')), ' ', it.env.map((v) => h('span.eq-tool', `${v.name} · ${v.given ? t('guild.eq.confirm.given') : t('guild.eq.confirm.missing')}`))) : null,

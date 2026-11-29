@@ -6,7 +6,8 @@
 //   env_check {}       → which variables it can see (our secrets must not be there)
 //   roots {}           → asks the client for roots/list and returns what it got
 //   fail {}            → an error result
-// FAKE_MCP_PAGES=1 splits tools/list over two pages. It writes its pid to FAKE_MCP_PID_DIR if set.
+// FAKE_MCP_PAGES=1 splits tools/list over two pages. FAKE_MCP_LONG=1 adds a tool with a very long name first
+// (layout checks). It writes its pid to FAKE_MCP_PID_DIR if set.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -21,6 +22,8 @@ const TOOLS = [
   { name: 'roots', description: 'Ask the client for its roots.', inputSchema: { type: 'object' } },
   { name: 'fail', description: 'Always fails.', inputSchema: { type: 'object' } },
 ];
+
+if (process.env.FAKE_MCP_LONG) TOOLS.unshift({ name: 'search_repositories_with_a_really_long_tool_name', description: 'A tool whose name does not fit a phone.', inputSchema: { type: 'object' } });
 
 const send = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
 const waiting = new Map();

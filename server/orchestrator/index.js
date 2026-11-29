@@ -76,7 +76,7 @@ export class Orchestrator {
       label: m.label,
       providerLabel: m.providerLabel,
       harness: !!m.harness,
-      equipWorks: !m.harness || m.provider === 'claude-code', // equipment: our loop, the mock, Claude Code
+      equipWorks: !m.harness || m.provider === 'claude-code' || m.provider === 'codex', // equipment: our loop, the mock, Claude Code, Codex
       ready: !!m.ready,
       reason: m.reason ? msg(lang, `reason.${m.reason}`) : '',
       efforts: m.efforts || null,

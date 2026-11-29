@@ -1379,6 +1379,15 @@ export class Sfx {
     this.tone({ t: 0.12, f: 120, f2: 55, dur: 0.12, vol: 0.22, wet: 0.02 });
   }
 
+  // STUCK: the same failing call again: two low buzzes that drop, like a gear that will not turn
+  stuck() {
+    if (!this.live || !this.gate('stuck', 600)) return;
+    for (let i = 0; i < 2; i++) {
+      this.tone({ t: i * 0.13, f: 140 - i * 30, f2: 90 - i * 25, type: 'square', dur: 0.11, vol: 0.045, wet: 0.05 });
+      this.noise({ t: i * 0.13, dur: 0.05, vol: 0.06, type: 'bandpass', f: 700, q: 3, wet: 0.03 });
+    }
+  }
+
   // EQUIP: a metal latch snapping shut (thud + clack + crack), then three quick notes climbing
   equipOn() {
     if (!this.live) return;

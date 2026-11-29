@@ -16,8 +16,9 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin.js';
+import { resultText } from '../equipments/mcp.js';
 import { estimateTokens, contentText } from '../tokens.js';
-import { describeForApproval } from '../tools.js';
+import { describeForApproval, safeEnv } from '../tools.js';
 
 export const ID = 'codex';
 export const LABEL = 'Codex';
@@ -29,8 +30,9 @@ const POLICY = { approvalPolicy: 'on-request', approvalsReviewer: 'user' };
 
 // ── a small JSON-RPC peer over a child process ───────────────────────────
 class AppServer {
-  constructor(b, { cwd } = {}) {
-    this.child = spawnBin(b, ['app-server'], { cwd: cwd || process.cwd() });
+  // extraArgs: -c overrides (the session's equipment); env: variables to add (the equipment's values)
+  constructor(b, { cwd, extraArgs = [], env = null } = {}) {
+    this.child = spawnBin(b, ['app-server', ...extraArgs], { cwd: cwd || process.cwd(), ...(env ? { env: { ...safeEnv(b.keep), ...env } } : {}) });
     this.nextId = 1;
     this.pending = new Map();
     this.onNotify = () => {};
@@ -219,12 +221,15 @@ const DECISION = { allow: 'accept', always: 'acceptForSession', deny: 'decline' 
 
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt,
 //           resume, onSession, jsonSchema }) — resolves when the turn is over
-export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null }) {
+export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null }) {
   const b = bin();
   if (!b) throw new Error('Codex (codex) is not installed');
   const last = messages[messages.length - 1];
   const tempFiles = [];
-  const s = new AppServer(b, { cwd: workspace });
+  // the session's equipment as MCP servers Codex runs itself, asking before every use (prompt)
+  const cx = equipKit ? equipKit.codexConfig() : null;
+  const asEquip = (server, tool) => (cx && cx.ids.includes(server) ? equipKit.resolve(`${server}/${tool}`) : null);
+  const s = new AppServer(b, { cwd: workspace, extraArgs: cx ? cx.args : [], env: cx ? cx.env : null });
   let step = 0;
   let prefillOpen = false;
   let thinkingOpen = false;
@@ -279,7 +284,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         if (call) {
           endPrefill();
           closeThinking();
-          emit({ type: 'tool.call', id: item.id, name: call.name, args: JSON.stringify(call.args) });
+          const eq = item.type === 'mcpToolCall' ? asEquip(item.server, item.tool) : null;
+          emit({ type: 'tool.call', id: item.id, name: eq ? eq.full : call.name, args: JSON.stringify(call.args), ...(eq ? { equip: eq.equip, card: eq.card } : {}) });
         }
         break;
       }
@@ -320,6 +326,14 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
           } else if (merged.type === 'imageGeneration') {
             output = String(merged.revisedPrompt || '');
             summary = merged.savedPath ? path.basename(String(merged.savedPath)) : merged.status || 'done';
+          } else if (merged.type === 'mcpToolCall' && merged.result && !merged.error) {
+            // an MCP result reads like our own equipment's: its text, and a status of what it holds
+            const r = resultText(merged.result);
+            output = r.output;
+            summary = r.summary;
+          } else if (merged.type === 'mcpToolCall' && merged.error) {
+            output = String(merged.error.message || 'failed');
+            summary = /rejected/i.test(output) ? 'denied by user' : output.slice(0, 60);
           } else {
             output = JSON.stringify(merged.result || merged.error || '', null, 1);
           }
@@ -384,7 +398,22 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     // anything else gets the safe "no" (an unanswered request would hang the turn)
     if (msg.method === 'execCommandApproval' || msg.method === 'applyPatchApproval') return s.respond(msg.id, { decision: 'abort' });
     if (msg.method === 'item/permissions/requestApproval') return s.respond(msg.id, { permissions: {}, scope: 'turn', strictAutoReview: true });
-    if (msg.method === 'mcpServer/elicitation/request') return s.respond(msg.id, { action: 'decline', content: null, _meta: null });
+    if (msg.method === 'mcpServer/elicitation/request') {
+      // Codex asking before an MCP tool runs: a BOSS like any other (the equipment's RELIC WARDEN); other
+      // elicitations (forms) are declined
+      const meta = p._meta || {};
+      if (meta.codex_approval_kind !== 'mcp_tool_call') return s.respond(msg.id, { action: 'decline', content: null, _meta: null });
+      const eq = asEquip(p.serverName, meta.tool_name);
+      const full = eq ? eq.full : `${p.serverName || 'mcp'}/${meta.tool_name || 'tool'}`;
+      const details = { target: full, preview: `${full}\n${JSON.stringify(meta.tool_params || {}, null, 2)}`.slice(0, 2000), risk: 'medium', ...(eq ? { equip: eq.equip } : { note: String(p.message || '').slice(0, 200) }) };
+      let decision = 'deny';
+      try {
+        decision = await approve({ id: `mcp-${msg.id}`, tool: eq ? `use_equipment:${full}` : `mcp:${full}`, emit, signal, details });
+      } catch {
+        decision = 'deny';
+      }
+      return s.respond(msg.id, decision === 'deny' ? { action: 'decline', content: null, _meta: null } : { action: 'accept', content: {}, _meta: null });
+    }
     return s.respondError(msg.id, -32000, `unsupported request: ${msg.method}`);
   };
 

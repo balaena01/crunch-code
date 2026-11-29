@@ -1033,11 +1033,84 @@ const ICONS = {
     '................',
     '................',
   ],
+  bag: [
+    '................',
+    '.....######.....',
+    '....#......#....',
+    '....#......#....',
+    '..############..',
+    '..#++++++++++#..',
+    '..#++++++++++#..',
+    '..############..',
+    '..#..........#..',
+    '..#...####...#..',
+    '..#...#..#...#..',
+    '..#...####...#..',
+    '..#..........#..',
+    '..############..',
+    '................',
+    '................',
+  ],
+  octo: [
+    '................',
+    '.....######.....',
+    '....#++++++#....',
+    '...#++++++++#...',
+    '...#+#++++#+#...',
+    '...#++++++++#...',
+    '...#++++++++#...',
+    '....########....',
+    '...#.#.##.#.#...',
+    '..#..#.##.#..#..',
+    '..#.#..##..#.#..',
+    '...#..#..#..#...',
+    '......#..#......',
+    '................',
+    '................',
+    '................',
+  ],
+  abacus: [
+    '................',
+    '.##############.',
+    '.#............#.',
+    '.#+##++++#++++#.',
+    '.#............#.',
+    '.#++++##+++#++#.',
+    '.#............#.',
+    '.#+#++++##++++#.',
+    '.#............#.',
+    '.#++##++++++#+#.',
+    '.#............#.',
+    '.##############.',
+    '..#..........#..',
+    '................',
+    '................',
+    '................',
+  ],
+  fire: [
+    '................',
+    '.......#........',
+    '......##........',
+    '......###.......',
+    '.....####...#...',
+    '....#####..##...',
+    '....######.##...',
+    '...##########...',
+    '...####++####...',
+    '..####++++####..',
+    '..###++++++###..',
+    '..###++++++###..',
+    '...##++++++##...',
+    '....###++###....',
+    '......####......',
+    '................',
+  ],
 };
 
 // Emoji the UI still carries in its data, labels and saved sessions → the icon that is drawn instead.
 // The iconizer below swaps these for icons wherever they appear as text on the screen.
 const EMOJI = {
+  '🎒': 'bag', '🐙': 'octo', '🧮': 'abacus', '🔥': 'fire',
   '📁': 'folder', '📄': 'file', '📋': 'file', '📜': 'scroll', '🤖': 'chip', '🐋': 'chip', '🦙': 'chip', '🛡': 'shield', '👁': 'eye',
   '✎': 'pencil', '✋': 'pencil', '⚡': 'bolt', '⚔': 'sword', '🗡': 'sword', '🏹': 'sword', '⚙': 'gear', '▶': 'play',
   '🔊': 'sound', '🔇': 'mute', '🎙': 'mic', '📎': 'clip', '🔒': 'lock', '🔑': 'key', '🗝': 'key', '🗑': 'trash', '💾': 'disk',
@@ -1074,6 +1147,10 @@ const EMOJI_OF = {};
 for (const [e, name] of Object.entries(EMOJI)) if (!EMOJI_OF[name]) EMOJI_OF[name] = e;
 export const emojiOf = (name) => EMOJI_OF[name] || name;
 export const hasIcon = (name) => Object.prototype.hasOwnProperty.call(ICONS, name);
+// an equipment's icon as something we draw: its emoji when it maps to one of our icons, else the backpack
+// (a share file may carry any emoji, and a phone would show it as a colour emoji)
+export const equipGlyph = (icon) => (icon && iconOf(icon) ? icon : '🎒');
+
 export function iconOf(s) {
   const k = String(s || '').replace(/️/g, '').trim();
   return hasIcon(k) ? k : EMOJI[k] || MARKS[k] || null;

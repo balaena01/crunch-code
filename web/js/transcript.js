@@ -3,7 +3,7 @@ import { rarityOf, argsLabel, fmt } from './theme.js';
 import { t } from './i18n.js';
 import { typeInfo, typeLabel, authOf } from './orch.js';
 import { RANK_COLORS } from './radar.js';
-import { ic } from './icons.js';
+import { ic, equipGlyph } from './icons.js';
 import { imagesInArgs, imagesInMarkdown, addThumbs } from './media.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -263,7 +263,7 @@ class AssistantView {
     d.className = 'tool casting';
     d.style.setProperty('--rar', toVar(r.color));
     // an equipment's tool: its emblem (icon + name, in its colour) and the tool's own name
-    const eq = ev.equip ? `<span class="tequip" style="--eq:${esc(ev.equip.color || '')}" title="${esc(ev.equip.name || '')}">${esc(ev.equip.icon || '🎒')} ${esc(ev.equip.name || ev.equip.id || '')}</span>` : '';
+    const eq = ev.equip ? `<span class="tequip" style="--eq:${esc(ev.equip.color || '')}" title="${esc(ev.equip.name || '')}">${esc(equipGlyph(ev.equip.icon))} ${esc(ev.equip.name || ev.equip.id || '')}</span>` : '';
     const tname = ev.equip ? String(ev.name).slice(String(ev.name).indexOf('/') + 1) : ev.name;
     d.innerHTML = `<summary><span class="ico">${r.icon}</span>${eq}<span class="tname">${esc(tname)}</span><span class="targ">${esc(argsLabel(ev.args))}</span><span class="tstat"><i class="spin"></i></span></summary><pre class="tout"></pre>`;
     d.args = ev.args;

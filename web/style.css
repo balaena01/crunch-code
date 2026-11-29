@@ -627,9 +627,12 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .tool summary { cursor: pointer; display: flex; gap: 8px; align-items: center; padding: 6px 10px; list-style: none; }
 .tool summary::-webkit-details-marker { display: none; }
 .tool .ico { color: var(--rar); font-size: 14px; width: 16px; text-align: center; }
-.tool .tname { color: var(--ink); font-weight: 700; }
+/* one line, whatever comes back: the name, the argument and the status each give way with "…" (a long JSON
+   status once squeezed the name into one letter per line on a phone) */
+.tool summary > * { white-space: nowrap; overflow-wrap: normal; }
+.tool .tname { color: var(--ink); font-weight: 700; flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; }
 .tool .targ { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
-.tool .tstat { color: var(--dim); white-space: nowrap; }
+.tool .tstat { color: var(--dim); white-space: nowrap; flex: 0 1 auto; min-width: 0; max-width: 42%; overflow: hidden; text-overflow: ellipsis; }
 .tool.ok .tstat { color: var(--mint); }
 .tool.fail .tstat { color: var(--red); }
 .tool.fail { --rar: var(--red); }

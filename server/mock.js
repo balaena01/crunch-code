@@ -196,7 +196,7 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     emit({ type: 'tool.call', id: 'e2', name: r.full, args: '{}', equip: r.equip, card: r.card });
     const decision = await approve({ id: 'e2', tool: `use_equipment:${r.full}`, emit, signal, details: { target: r.full, preview: `${r.full}\n{}\n(mock: nothing really runs)`, risk: 'medium', equip: r.equip } });
     await sleep(600 * rand(0.7, 1.3), signal);
-    emit({ type: 'tool.result', id: 'e2', ok: decision !== 'deny', summary: decision === 'deny' ? 'denied by user' : 'mock', output: decision === 'deny' ? 'The user denied this action.' : L('（モック: 本物の装備は動かしていません）', '(mock: the real equipment was not run)'), ms: 600 });
+    emit({ type: 'tool.result', id: 'e2', ok: decision !== 'deny', summary: decision === 'deny' ? 'denied by user' : L('モック: 本物の装備は動かしていません（結果はありません）', 'mock: the real equipment was not run (no result)'), output: decision === 'deny' ? 'The user denied this action.' : L('（モック: 本物の装備は動かしていません）', '(mock: the real equipment was not run)'), ms: 600 });
   }
   emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(thinkingAll + textAll), cacheHit: warm ? SYSTEM + TOOLS + history : history });
   emit({ type: 'step.end', step: 1 });

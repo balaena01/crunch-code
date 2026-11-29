@@ -167,8 +167,9 @@ const dirOk = (d) => {
   }
 };
 
-// where equipment works: our agent loop, the mock, and Claude Code (it takes the servers with --mcp-config)
-const equipWorksFor = (model) => !model || model.provider !== 'harness' || model.harness === 'claude-code';
+// where equipment works: our agent loop, the mock, Claude Code (--mcp-config) and Codex (-c mcp_servers…, asking
+// first); the ACP CLIs (Grok, Gemini) keep their own MCP setup
+const equipWorksFor = (model) => !model || model.provider !== 'harness' || model.harness === 'claude-code' || model.harness === 'codex';
 
 export class SessionStore {
   // runner({ messages, emit, signal, approve, workspace, model, effort }) runs one turn
@@ -496,8 +497,8 @@ export class SessionStore {
     s.unseen = false;
     const mark = s.messages.length;
     // a harness reads its own instruction files (CLAUDE.md / AGENTS.md); ours are for our agent loop
-    // the equipment: our agent loop, the mock and Claude Code wear it (Codex and the ACP CLIs keep their own MCP
-    // setup); only our loop reads the listing reminder (Claude Code sees the MCP tools itself)
+    // the equipment: our agent loop, the mock, Claude Code and Codex wear it (the ACP CLIs keep their own MCP
+    // setup); only our loop reads the listing reminder (the harnesses see the MCP tools themselves)
     const kit = equipWorksFor(model) && this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: s.workspace }) : null;
     const ctx = model.provider === 'harness' ? { add: [], event: null } : contextUpdate(s.messages, s.workspace, new Date(), kit);
     s.messages.push(...ctx.add, { role: 'user', content });
@@ -713,10 +714,10 @@ export class SessionStore {
         break;
       case 'approval.request':
         // shown on the tab and in notifications: an equipment tool without its internal prefix
-        run.pending.set(ev.id, { id: ev.id, tool: String(ev.tool || '').replace(/^use_equipment:/, ''), target: short(ev.target, 60), risk: ev.risk || 'medium', ...(ev.worker ? { worker: ev.worker } : {}) });
+        run.pending.set(ev.id, { id: ev.id, tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''), target: short(ev.target, 60), risk: ev.risk || 'medium', ...(ev.worker ? { worker: ev.worker } : {}) });
         run.activity = `☠ ${ev.tool} ${short(ev.target, 40)}`.trim(); // the browser words it from meta.pending
         urgent = true;
-        this.alert(s, 'boss', { tool: String(ev.tool || '').replace(/^use_equipment:/, ''), target: short(ev.target, 40) });
+        this.alert(s, 'boss', { tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''), target: short(ev.target, 40) });
         break;
       case 'approval.resolved':
         run.pending.delete(ev.id);
