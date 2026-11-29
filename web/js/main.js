@@ -1760,6 +1760,8 @@ function stuckFx(name, n) {
   sfx.stuck();
   arena.stuck(n);
   quest('↻', `STUCK ×${n} · ${name}`, C.red);
+  // the third time: the mascot cuts in and says to try another way
+  if (n === 3) setTimeout(() => cutin.show('oops', { stage: Number(root.dataset.tier || 0), text: t('arena.stuckCutin') }), 260);
 }
 
 // the chip's weight counts to its new value in a few quick, crunchy ticks
@@ -2202,6 +2204,14 @@ function orchEvent(T, ev) {
         sfx.nodeRun();
       } else if (ev.status === 'blocked') quest('⛓', `${memberLabel(T, ev.taskId)} · BLOCKED`, C.dim);
       else if (ev.status === 'cancelled') quest('■', `${memberLabel(T, ev.taskId)} · CANCELLED`, C.dim);
+      break;
+    case 'orch.kernel':
+      // the Lean kernel watched every move of this RAID (server/kernel/witness.js)
+      if (ev.broken) quest('✗', `KERNEL · ${ev.broken}`, C.dim);
+      else if (ev.rejected || ev.mismatches) {
+        quest('✗', `KERNEL REJECT · ${ev.first ? `${ev.first.move} · ${ev.first.error}` : `${ev.mismatches} mismatch`}`, C.red);
+        sfx.stuck();
+      } else quest('✓', `KERNEL ✓ ${ev.checked} moves · ${ev.theorems} theorems`, C.mint);
       break;
     case 'orch.dispatch.end':
       if (T.orch) T.orch.dispatches[ev.dispatchId] = ev;
@@ -3337,6 +3347,8 @@ async function runRaidDemo() {
 }
 if (RAID_DEMO && !params.has('demo')) setTimeout(runRaidDemo, 700);
 if (params.has('shop')) setTimeout(() => openShop(true), 300);
+// dev: ?stuck plays the STUCK ×3 moment (buzz, STUCK pop, the mascot's cut-in)
+if (params.has('stuck')) setTimeout(() => stuckFx('read_file', 3), 2500);
 // dev: ?switcher opens SESSION SELECT, ?options=agent opens OPTIONS on a section
 if (params.has('switcher')) setTimeout(() => switcher.open(), 1500);
 if (params.has('newsession')) setTimeout(() => newSession(), 1500);

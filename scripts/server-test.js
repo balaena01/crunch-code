@@ -1720,6 +1720,7 @@ async function orchestratorChecks() {
     done.push(SX.id);
   }
   for (const id of done) await request('DELETE', `/api/sessions/${id}`);
+  await kernelWitnessChecks();
   return unit;
 
   function makeRepoOrPlain(name) {
@@ -1730,6 +1731,29 @@ async function orchestratorChecks() {
     }
     return makeRepo(name).dir;
   }
+}
+
+// the kernel (kernel/, Lean) watched every RAID above: no move refused, and its view of every task the same
+// as RAID's at the end. Skipped when the kernel is not built (npm run kernel needs Lean).
+async function kernelWitnessChecks() {
+  const { kernelPath } = await import(new URL('../server/kernel/index.js', import.meta.url));
+  if (!kernelPath()) {
+    console.log('  kernel: not built, witness checks skipped (npm run kernel)');
+    return;
+  }
+  const runsDir = path.join(dataDir, 'orchestrator', 'runs');
+  const recs = fs.readdirSync(runsDir).map((id) => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(runsDir, id, 'run.json'), 'utf8'));
+    } catch {
+      return null;
+    }
+  }).filter((r) => r && r.kernel);
+  const moves = recs.reduce((n, r) => n + r.kernel.checked, 0);
+  const bad = recs.filter((r) => r.kernel.rejected || r.kernel.mismatches.length || r.kernel.broken);
+  check(recs.length >= 8 && moves >= 50, `the kernel watched the RAIDs (${recs.length} runs, ${moves} moves)`);
+  check(!bad.length, `the kernel accepted every RAID move and agrees on every task: ${JSON.stringify(bad.slice(0, 2).map((r) => ({ objective: String(r.objective || '').slice(0, 40), rejects: r.kernel.rejects.slice(0, 3), mismatches: r.kernel.mismatches.slice(0, 3), broken: r.kernel.broken })))}`);
+  console.log(`  kernel: ${recs.length} RAIDs, ${moves} moves checked, ${bad.length} with problems`);
 }
 
 // pure functions: extractJson, ranks, normalizePlan, the policy

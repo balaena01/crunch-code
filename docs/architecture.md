@@ -145,6 +145,19 @@ PATCH /api/sessions/:id {equipments:[ids]}    セッションの装備（次の�
 
 - **サーバーからの文字**: ブラウザはリクエストごとに `X-Crunch-Lang` ヘッダーで言語を伝え、エラーはその言語で返る。中断・失敗のまとめや、画像を送れなかったという通知は、キーで届いてブラウザ側で訳す。
 
+## カーネル（kernel/, Lean）
+
+タスクの状態・依存・書き込みロックのルールを Lean で書き、証明したもの。別プロセスで動き、1行1リクエスト（タブ区切り）で受けて、1行の JSON で答える。形式は `kernel/Kernel/Protocol.lean` の先頭。
+
+- `Kernel/Model.lean`: 状態（タスクの列とロックの列）と、1手の `step : State → Cmd → Except Err State`。手は post・claim・handoff・release・start・finish・retry・cancel・lock・unlock。カーネルは手を断るだけで、だれが何をするかは決めない。
+- `Kernel/Proofs.lean`: 不変条件 `Inv`（依存は前のタスクだけ・持ち主は claimed/running の間だけ・running/done は依存が全部 done・ロックは重ならない）を、全ての手が保つことの証明。到達できる状態（`Reachable`）では必ず成り立つ。見出しの定理は6つ: `deps_point_back` `runs_after_deps` `held_iff_active` `locks_never_overlap` `step_edges` `done_is_final`。
+- `Kernel/Audit.lean`: 6つの定理が Lean の標準の3つの公理（propext・Classical.choice・Quot.sound）しか使っていないことを `#guard_msgs` で確かめる。`sorry` があるとビルドが落ちる。
+- `Main.lean`: 入出力のループ。状態を変えるのは `step` だけ（断られた手は状態を変えない）。
+- `server/kernel/index.js`: 起動（`CRUNCH_KERNEL` → `kernel/.lake/build/bin/` → `kernel/bin/`）、`hello`、順番どおりの送受信、時間切れで止める。環境変数は `safeEnv` だけ渡す。
+- `server/kernel/witness.js`: RAID の立会人。RAID は今まで通り自分で動き、その手を待たずにカーネルへ送る（RAID は遅くならない）。最後に `dump` して、各タスクの状態が RAID と合うかを比べ、run の記録の `kernel`（checked・rejected・rejects・mismatches）と `orch.kernel` イベントに出す。カーネルがない・落ちた → 立会人なしで RAID はそのまま。
+- パスは `normPath`（絶対パス・`/` 区切り・末尾の `/` なし・Windows は小文字）にしてから送る。カーネルは文字列の前方一致（`a` と `a/…`）で重なりを見る。
+- 配布: CI が Linux と Windows でビルドし、実行ファイルを artifact に残す。
+
 ## オーケストレーター
 
 API:
@@ -161,4 +174,4 @@ GET/PUT/DELETE /api/orchestrator/workflows[/:id]
 GET  /api/orchestrator/roster?session=                    GET/DELETE /api/orchestrator/stats[?modelRef=]
 ```
 
-イベント: `orch.start | plan | party | party.request | party.resolved | task | dispatch.end | review | verdict | merge | end`。RAID の見た目は `workflow.*` をそのまま使う。`approval.*` と `usage` には `worker` が付く。ワーカーのイベントは、セッションの流れには混ぜない。
+イベント: `orch.start | plan | party | party.request | party.resolved | task | dispatch.end | review | verdict | merge | kernel | end`。RAID の見た目は `workflow.*` をそのまま使う。`approval.*` と `usage` には `worker` が付く。ワーカーのイベントは、セッションの流れには混ぜない。

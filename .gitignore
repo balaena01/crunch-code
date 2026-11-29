@@ -7,3 +7,5 @@ Thumbs.db
 
 # internal notes: design rationale and the harnesses we referenced stay out of the repo
 docs/internal/
+# the kernel build (npm run kernel)
+kernel/.lake/
