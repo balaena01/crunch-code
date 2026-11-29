@@ -25,6 +25,7 @@ import { MAX_SHARE_BYTES } from './characters/share.js';
 import { Push } from './push.js';
 import { TailnetGate } from './tailnet.js';
 import { RUN_ID } from './orchestrator/runlog.js';
+import { Equipments } from './equipments/index.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB_ROOT = path.join(ROOT, 'web');
@@ -41,15 +42,15 @@ harnesses.refreshAll().catch(() => {});
 //   maxSteps  a profile's step limit;  system  the worker rules (a harness gets them appended to
 //   its system prompt; our loop reads them from the <system-reminder> in messages)
 //   worker    { taskId, attempt, type, writes, objective, conflicts }: the mock plays a RAID worker
-function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null }) {
+function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   if (m.provider === 'harness') {
     // the harness runs its own loop and tools in the folder; we add our reply rules to its prompt
     const rules = replyRules(replyLang);
     return harnesses.runTurn(m.harness, { messages, emit, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: (system ? [system, '', ...rules] : rules).join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps });
   }
-  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang }) : runMockTurn({ messages, emit, signal, approve, replyLang });
-  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission };
+  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit });
+  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit };
   return runAgentTurn({ config, messages, emit, signal, approve });
 }
 
@@ -84,6 +85,9 @@ store.orchestrator = orchestrator;
 // character sessions (GUILD → CHARACTERS): the studio runs their turns (server/characters/studio.js)
 const studio = new CharacterStudio({ dataDir: DATA_DIR, harnesses });
 store.characters = studio;
+// equipment (GUILD → EQUIPMENTS): MCP servers a session can wear, run as their own processes
+const equipments = new Equipments();
+store.equipments = equipments;
 // phone notifications (OPTIONS → ALERTS): a BOSS waiting, a PARTY to form, a turn done or failed
 const push = new Push({ dataDir: DATA_DIR, contact: envOf('PUSH_CONTACT') || undefined, allowLocal: envOf('PUSH_ALLOW_LOCAL') === '1' });
 store.notify = (kind, s, extra = {}) =>
@@ -281,6 +285,60 @@ async function pushRoute(req, res, p, m) {
   if (pm && m === 'PATCH') return push.update(pm[1], await readJson(req, 4096)) ? sendJson(res, 200, { devices: push.devices() }) : sendJson(res, 404, { error: 'not found' });
   if (pm && m === 'DELETE') return push.remove(pm[1]) ? sendJson(res, 200, { devices: push.devices() }) : sendJson(res, 404, { error: 'not found' });
   return sendJson(res, 404, { error: 'not found' });
+}
+
+// ── equipment: install (after a preview the user confirms), take off, variables, tool list, share file ──
+async function equipRoute(req, res, url, p, m) {
+  try {
+    if (p === '/api/equipments' && m === 'GET') return sendJson(res, 200, { equipments: equipments.list(), running: equipments.pool.status(), max: equipments.pool.max });
+    if (p === '/api/equipments/preview' && m === 'POST') {
+      const body = await readJson(req, 4 * 1024 * 1024);
+      return sendJson(res, 200, { items: equipments.preview(body.text, { name: body.name }) });
+    }
+    if (p === '/api/equipments' && m === 'POST') {
+      const body = await readJson(req, 4 * 1024 * 1024);
+      const ids = equipments.install(body.text, { replace: body.replace === true, name: body.name });
+      return sendJson(res, 201, { ids, equipments: equipments.list() });
+    }
+    const em = p.match(/^\/api\/equipments\/([a-z0-9][a-z0-9-]{0,31})(?:\/(env|default|check|export|cards\/[\w-]{1,60}\.png))?$/);
+    if (!em) return sendJson(res, 404, { error: 'not found' });
+    const [, id, sub] = em;
+    if (!sub && m === 'DELETE') {
+      equipments.remove(id);
+      return sendJson(res, 200, { equipments: equipments.list() });
+    }
+    if (sub === 'env' && m === 'PUT') {
+      equipments.setEnv(id, (await readJson(req, 64 * 1024)).values || {});
+      return sendJson(res, 200, { equipment: equipments.summary(id) });
+    }
+    if (sub === 'default' && m === 'PUT') {
+      equipments.setDefault(id, (await readJson(req, 4096)).on === true);
+      return sendJson(res, 200, { equipment: equipments.summary(id) });
+    }
+    if (sub === 'check' && m === 'POST') {
+      // start the server (if needed) and read its tools: the way to test an install and its variables
+      try {
+        await equipments.refreshTools(id, { workspace: settings.lastWorkspace });
+      } catch (e) {
+        if (e.status) throw e;
+        return sendJson(res, 502, { error: String(e.message || e).slice(0, 400), equipment: equipments.summary(id) });
+      }
+      return sendJson(res, 200, { equipment: equipments.summary(id) });
+    }
+    if (sub === 'export' && m === 'GET') {
+      res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Disposition': `attachment; filename="${id}.crunch-equipment.json"`, 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify(equipments.exportShare(id), null, 2));
+    }
+    if (sub && sub.startsWith('cards/') && m === 'GET') {
+      const file = equipments.artFile(id, sub.slice(6));
+      if (!file) return sendJson(res, 404, { error: 'not found' });
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+      return fs.createReadStream(file).pipe(res);
+    }
+    return sendJson(res, 405, { error: 'method not allowed' });
+  } catch (e) {
+    throw e instanceof HttpError ? e : e && e.status ? new HttpError(e.status, e.message, e.key, e.vars) : e;
+  }
 }
 
 async function characterRoute(req, res, url, p, m) {
@@ -579,6 +637,7 @@ async function route(req, res, url) {
   }
   // ── characters: the studio (GUILD → CHARACTERS) ──
   if (p.startsWith('/api/characters')) return characterRoute(req, res, url, p, m);
+  if (p === '/api/equipments' || p.startsWith('/api/equipments/')) return equipRoute(req, res, url, p, m);
   // ── a picture for the LOG: only image files in the session's own folders (server/media.js) ──
   const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/file$/);
   if (fm && (m === 'GET' || m === 'HEAD')) {
@@ -643,6 +702,7 @@ server.on('error', (err) => {
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     store.flushAll();
+    equipments.pool.stopAll(); // the MCP servers end with us
     process.exit(0);
   });
 }

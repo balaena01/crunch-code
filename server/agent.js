@@ -1,9 +1,9 @@
 import http from 'node:http';
 import https from 'node:https';
-import { TOOL_DEFS, executeTool, needsApproval, describeForApproval } from './tools.js';
-import { messageTokens, splitAttachments } from './tokens.js';
+import { TOOL_DEFS, EQUIP_TOOL_DEFS, executeTool, needsApproval, describeForApproval } from './tools.js';
+import { messageTokens, splitAttachments, estimateTokens } from './tokens.js';
 import { requestApproval } from './approvals.js';
-import { systemPrompt, splitTurn, toolsTokens, apiMessages, reminder } from './prompt.js';
+import { systemPrompt, splitTurn, apiMessages, reminder } from './prompt.js';
 import { envOf } from './env.js';
 
 // How long a model may stay silent (Issue #5): before its first byte, and between two pieces of the stream
@@ -141,17 +141,29 @@ export async function runCompletion({ config, messages, signal, json = false, on
   return { content: r.content || '', reasoning: r.reasoning || '', usage: r.usage };
 }
 
+// config.equipKit: the equipment the session wears (server/equipments/), or null
 export async function runAgentTurn({ config, messages, emit, signal, approve = requestApproval }) {
   const isDeepSeek = /deepseek/i.test(config.baseURL);
+  const kit = config.equipKit || null;
+  const defs = kit ? [...TOOL_DEFS, ...EQUIP_TOOL_DEFS] : TOOL_DEFS;
   const sys = { role: 'system', content: systemPrompt({ workspace: config.workspace, replyLang: config.replyLang, permission: config.permission }) };
   const convo = [sys, ...messages];
+  // the equipped listing: a session keeps it in its history (prompt.js contextUpdate); a RAID worker's
+  // fresh conversation gets it here, just before the task
+  if (kit && !messages.some((m) => m._kind === 'equipments' && m._key === kit.key)) convo.splice(convo.length - 1, 0, { role: 'user', _kind: 'equipments', _key: kit.key, content: reminder(kit.listing) });
   const committed = [];
   const sysTokens = messageTokens(sys);
-  const toolTokens = toolsTokens();
+  const toolTokens = Math.round(estimateTokens(JSON.stringify(defs)));
   // AGENTS.md / environment reminders added this turn are new to the cache; older ones are history
   const { prior, fresh } = splitTurn(messages);
-  const priorTokens = prior.reduce((s, m) => s + messageTokens(m), 0);
-  const ctxTokens = fresh.reduce((s, m) => s + messageTokens(m), 0);
+  let priorTokens = prior.reduce((s, m) => s + messageTokens(m), 0);
+  let ctxTokens = fresh.reduce((s, m) => s + messageTokens(m), 0);
+  // the equipment's weight is its own wall in BREAKTHROUGH (taken out of the history / context it sits in)
+  const equipMsg = kit ? [...convo].reverse().find((m) => m._kind === 'equipments' && m._key === kit.key) : null;
+  const equipTokens = equipMsg ? messageTokens(equipMsg) : 0;
+  const equipCached = !!equipMsg && prior.includes(equipMsg);
+  if (equipMsg && equipCached) priorTokens -= equipTokens;
+  else if (equipMsg && fresh.includes(equipMsg)) ctxTokens -= equipTokens;
   const lastSplit = splitAttachments(messages[messages.length - 1]);
 
   emit({ type: 'turn.start' });
@@ -176,6 +188,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       segments: [
         { label: 'SYSTEM', tokens: sysTokens, cached: warm },
         ...(last ? [] : [{ label: 'TOOLS', tokens: toolTokens, cached: warm }]),
+        ...(equipTokens ? [{ label: 'EQUIP', tokens: equipTokens, cached: equipCached || step > 1 }] : []),
         { label: 'HISTORY', tokens: priorTokens, cached: true },
         ...(ctxTokens ? [{ label: 'CONTEXT', tokens: ctxTokens, cached: step > 1 }] : []),
         ...(step === 1 && lastSplit.attach ? [{ label: 'ATTACH', tokens: lastSplit.attach, cached: false }] : []),
@@ -186,7 +199,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     const body = {
       model: config.model,
       messages: apiMessages(convo, config.vision).messages,
-      ...(last ? {} : { tools: TOOL_DEFS }),
+      ...(last ? {} : { tools: defs }),
       stream: true,
       stream_options: { include_usage: true },
     };
@@ -266,6 +279,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     const runOne = async (tc) => {
       const name = tc.function.name;
       const args = tc.function.arguments;
+      if (name === 'equipment_tools' || name === 'use_equipment') return runEquip(tc);
       emit({ type: 'tool.call', id: tc.id, name, args });
       if (wfId) emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', memberId: tc.id, status: 'running' });
       const started = Date.now();
@@ -282,6 +296,41 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: res.output.slice(0, 4000), ms: Date.now() - started });
       if (wfId) emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', memberId: tc.id, status: res.ok ? 'done' : 'failed' });
       return { role: 'tool', tool_call_id: tc.id, content: res.output };
+    };
+    // the equipment's two tools: looking a tool up (a bag search on stage), and running one. The card and
+    // the BOSS show the equipment's own tool ("github/create_issue"), with its emblem; ALWAYS is per tool.
+    const runEquip = async (tc) => {
+      const name = tc.function.name;
+      let a = {};
+      try {
+        a = JSON.parse(tc.function.arguments || '{}') || {};
+      } catch {
+        a = null;
+      }
+      const started = Date.now();
+      const finish = (res) => {
+        emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: res.output.slice(0, 4000), ms: Date.now() - started });
+        if (wfId) emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', memberId: tc.id, status: res.ok ? 'done' : 'failed' });
+        return { role: 'tool', tool_call_id: tc.id, content: res.output };
+      };
+      if (name === 'equipment_tools') {
+        emit({ type: 'tool.call', id: tc.id, name, args: tc.function.arguments, card: { act: 'search', rarity: 1 } });
+        if (wfId) emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', memberId: tc.id, status: 'running' });
+        if (!kit) return finish({ ok: false, output: 'No equipment is equipped.', summary: 'no equipment' });
+        if (!a) return finish({ ok: false, output: 'invalid JSON arguments', summary: 'bad args' });
+        return finish(await kit.find(a, signal));
+      }
+      const r = kit && a ? kit.resolve(a.tool) : null;
+      if (!r) {
+        emit({ type: 'tool.call', id: tc.id, name, args: tc.function.arguments });
+        return finish({ ok: false, output: !a ? 'invalid JSON arguments' : `Unknown equipment tool "${String(a.tool || '')}". Call equipment_tools to see the tools.`, summary: 'unknown tool' });
+      }
+      const inner = a.arguments && typeof a.arguments === 'object' ? a.arguments : {};
+      emit({ type: 'tool.call', id: tc.id, name: r.full, args: JSON.stringify(inner), equip: r.equip, card: r.card });
+      const details = { target: r.full, preview: `${r.full}\n${JSON.stringify(inner, null, 2)}`.slice(0, 2000), risk: 'medium', equip: r.equip };
+      const decision = await approve({ id: tc.id, tool: `use_equipment:${r.full}`, emit, signal, details });
+      if (decision === 'deny') return finish({ ok: false, output: 'The user denied this action. Do not retry it; ask the user or choose another approach.', summary: 'denied by user' });
+      return finish(await kit.call(r.full, inner, signal));
     };
     const results = [];
     if (gated) {

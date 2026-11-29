@@ -608,6 +608,36 @@ try {
 } catch (err) {
   failures.push(`party exception: ${err.stack || err}`);
 }
+// an equipment's card (equipments.js): the looks it brings win over the name guess; the card shows its
+// emblem (a disc in the equipment's colour), its own art instead of the icon, and the tool's own name
+{
+  const { registerCard, rarityOf } = await import('../web/js/theme.js');
+  const { actKind } = await import('../web/js/theater.js');
+  registerCard('calc/add', { rarity: 4, act: 'forge' });
+  check(rarityOf('calc/add').tier === 4 && actKind('calc/add') === 'forge', 'an equipment card look sets the rarity and the act');
+  check(actKind('calc/list_issues') === 'scan' && rarityOf('calc/read_page').tier === 1, 'without a look, an equipment tool is guessed from its own name');
+  const calls = [];
+  const rec = new Proxy(
+    {},
+    {
+      get: (t, k) => {
+        if (k === 'measureText') return (s) => ({ width: String(s).length * 6 });
+        if (k in t) return t[k];
+        return (...a) => calls.push([k, a]);
+      },
+      set: (t, k, v) => {
+        t[k] = v;
+        if (k === 'fillStyle') calls.push(['fillStyle=', [v]]);
+        return true;
+      },
+    },
+  );
+  const art = { complete: true, naturalWidth: 16 };
+  arena.drawCard(rec, { name: 'calc/add', label: '', r: rarityOf('calc/add'), equip: { id: 'calc', name: 'Calc', icon: '🧮', color: '#ffe34d' }, art, charge: 0, kick: 0, level: 1, uses: 1 }, 120, 170);
+  check(calls.some(([k, a]) => k === 'drawImage' && a[0] === art), "an equipment card draws the equipment's own art");
+  check(calls.some(([k, a]) => k === 'fillStyle=' && a[0] === '#ffe34d'), "the emblem is in the equipment's colour");
+  check(calls.some(([k, a]) => k === 'fillText' && a[0] === 'add') && !calls.some(([k, a]) => k === 'fillText' && a[0] === 'calc/add'), 'the card shows the tool name without the equipment id');
+}
 check(maxActive < 700, `audio voice budget exceeded in party mode: ${maxActive} active sources`);
 check(fx.rockets.length === 0 && fx.stars.length === 0 && fx.bolts.length === 0 && fx.queue.length === 0, 'fx styles left objects behind after the party RAID');
 

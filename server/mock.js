@@ -48,7 +48,8 @@ const MEMBER_NOTES_EN = {
 };
 const JA_TEXT = /[\u3040-\u30ff\u4e00-\u9fff]/;
 
-export async function runMockTurn({ messages, emit, signal, approve = requestApproval, replyLang }) {
+// equipKit: the session's equipment: the mock looks a tool up and "uses" it (asking first), never for real
+export async function runMockTurn({ messages, emit, signal, approve = requestApproval, replyLang, equipKit = null }) {
   // the first turn of every conversation shows off the workflow raid
   const firstTurn = messages.filter((x) => x.role === 'user' && !x._kind).length <= 1;
   const last = [...messages].reverse().find((m) => m.role === 'user');
@@ -95,6 +96,7 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     const segments = [
       { label: 'SYSTEM', tokens: SYSTEM, cached: warm || step > 1 },
       { label: 'TOOLS', tokens: TOOLS, cached: warm || step > 1 },
+      ...(equipKit ? [{ label: 'EQUIP', tokens: equipKit.weight, cached: warm || step > 1 }] : []),
       { label: 'HISTORY', tokens: history, cached: true },
       ...(ctxTok ? [{ label: 'CONTEXT', tokens: ctxTok, cached: step > 1 }] : []),
       ...(step === 1 && att.attach ? [{ label: 'ATTACH', tokens: att.attach, cached: false }] : []),
@@ -172,6 +174,30 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     summary: '18/18 lines · 412 B',
     output: '{\n  "name": "crunch-code",\n  "type": "module",\n  "scripts": { "start": "node server/index.js --open" }\n}',
   });
+  // the equipment (GUILD → EQUIPMENTS): look a tool up, then "use" it — the mock never runs it for real
+  if (equipKit) {
+    const eid = equipKit.ids[0];
+    const it = equipKit.mgr.get(eid);
+    const tools = it.tools || [];
+    // a tool with its own card art shows the equipment best
+    const pick = tools.find((x) => (it.manifest.cards[x.name] || {}).art) || tools[0];
+    const first = pick ? pick.name : 'tool';
+    emit({ type: 'tool.call', id: 'e1', name: 'equipment_tools', args: JSON.stringify({ equipment: eid }), card: { act: 'search', rarity: 1 } });
+    await sleep(500 * rand(0.7, 1.3), signal);
+    emit({
+      type: 'tool.result',
+      id: 'e1',
+      ok: true,
+      summary: `${tools.length} tools`,
+      output: tools.length ? tools.map((t) => `${eid}/${t.name}`).join('\n') : L('（道具の一覧はまだ読んでいません。GUILD → EQUIPMENTS の「確かめる」で読めます）', '(the tool list is not read yet: GUILD → EQUIPMENTS → CHECK reads it)'),
+      ms: 500,
+    });
+    const r = equipKit.resolve(`${eid}/${first}`) || { full: `${eid}/${first}`, equip: { id: eid, name: it.manifest.name, icon: it.manifest.icon, color: it.manifest.color }, card: {} };
+    emit({ type: 'tool.call', id: 'e2', name: r.full, args: '{}', equip: r.equip, card: r.card });
+    const decision = await approve({ id: 'e2', tool: `use_equipment:${r.full}`, emit, signal, details: { target: r.full, preview: `${r.full}\n{}\n(mock: nothing really runs)`, risk: 'medium', equip: r.equip } });
+    await sleep(600 * rand(0.7, 1.3), signal);
+    emit({ type: 'tool.result', id: 'e2', ok: decision !== 'deny', summary: decision === 'deny' ? 'denied by user' : 'mock', output: decision === 'deny' ? 'The user denied this action.' : L('（モック: 本物の装備は動かしていません）', '(mock: the real equipment was not run)'), ms: 600 });
+  }
   emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(thinkingAll + textAll), cacheHit: warm ? SYSTEM + TOOLS + history : history });
   emit({ type: 'step.end', step: 1 });
 

@@ -467,3 +467,38 @@ body.calm .gd-card *, body.calm .gd-card { animation-iteration-count: 1 !importa
   .gd-tab-text small { display: none; }
   .gd-row { flex-wrap: wrap; }
 }
+/* ── GUILD → EQUIPMENTS (equipments.js) ── */
+.eq-list { display: flex; flex-direction: column; gap: 10px; }
+.eq-empty { color: var(--dim); font-size: 12px; }
+.eq-card, .eq-pv { border: 1px solid var(--line); border-left: 3px solid var(--eq, var(--tc)); background: var(--panel); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.eq-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.eq-emblem { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--eq, var(--tc)); color: #150d2c; font-size: 13px; flex: none; }
+.eq-name { font: 15px var(--display); color: var(--ink); }
+.eq-scope { font: 10px var(--mono); color: var(--dim); border: 1px solid var(--line); padding: 0 6px; }
+.eq-state { margin-left: auto; font: 10px var(--mono); color: var(--dim); }
+.eq-state.on { color: var(--acc); }
+.eq-desc { margin: 0; font-size: 12px; color: var(--ink2); }
+.eq-weight { display: flex; align-items: center; gap: 8px; font: 11px var(--mono); color: var(--orange); }
+.eq-weight i { flex: 1; max-width: 160px; height: 6px; border: 1px solid var(--line); }
+.eq-weight i b { display: block; height: 100%; background: var(--orange); }
+.eq-weight small { color: var(--dim); }
+.eq-cmd { display: block; font: 11px var(--mono); color: var(--ink2); background: var(--bg2); padding: 5px 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.eq-envs { display: flex; flex-direction: column; gap: 4px; }
+.eq-envs > small, .eq-tools > small, .eq-pv > small { font: 10px var(--mono); color: var(--dim); }
+.eq-env { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.eq-env code { font: 11px var(--mono); }
+.eq-env .ok { color: var(--acc); font-size: 11px; }
+.eq-env .miss { color: var(--red); font-size: 11px; }
+.eq-env .gd-input { flex: 1; min-width: 140px; padding: 4px 8px; font-size: 12px; }
+.eq-tools { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.eq-tool { font: 10px var(--mono); border: 1px solid var(--line); padding: 1px 6px; color: var(--ink2); }
+.eq-error { margin: 0; font: 11px var(--mono); color: var(--red); overflow-wrap: anywhere; }
+.eq-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.eq-default { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--ink2); }
+.eq-note { font-size: 11px; color: var(--dim); overflow-wrap: anywhere; }
+.eq-install { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; border-top: 1px dashed var(--line); padding-top: 12px; }
+.eq-paste { width: 100%; font: 12px var(--mono); resize: vertical; }
+.eq-confirm { display: flex; flex-direction: column; gap: 8px; border: 2px solid var(--red); padding: 10px; }
+.eq-confirm[hidden] { display: none; }
+.eq-warn { margin: 0; color: var(--red); font-size: 12px; }
+.eq-pool { font: 11px var(--mono); color: var(--dim); }

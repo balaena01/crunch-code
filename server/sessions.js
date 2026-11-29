@@ -175,6 +175,7 @@ export class SessionStore {
     this.runner = runner;
     this.settings = settings;
     this.notify = null; // (kind, session, extra): a phone notification (server/push.js), set by index.js
+    this.equipments = null; // installed equipment (server/equipments/), set by index.js
     this.sessions = new Map();
     this.runs = new Map();
     this.subs = new Set();
@@ -265,6 +266,8 @@ export class SessionStore {
       lastTurn: last ? { id: last.id, outcome: last.outcome, stats: last.stats || null, endedAt: last.endedAt } : null,
       always: approvalState(s.id).always,
       orch: orchOf(s),
+      equipments: this.equippedOf(s),
+      equipWeight: this.equipWeight(s),
       runKind: run ? run.kind || 'turn' : null,
       kind: s.kind || 'chat',
       character: s.character || null,
@@ -298,12 +301,24 @@ export class SessionStore {
     return { turns: s.turns.slice(from, end), from };
   }
 
+  // the equipment ids a session wears that are still installed
+  equippedOf(s) {
+    const list = Array.isArray(s.equipments) ? s.equipments : [];
+    return this.equipments ? list.filter((id) => this.equipments.items.has(id)) : [];
+  }
+
+  equipWeight(s) {
+    const kit = this.equipments ? this.equipments.kit(this.equippedOf(s)) : null;
+    return kit ? kit.weight : 0;
+  }
+
   // what the model reads in this session (GRIMOIRE): system prompt, tools, AGENTS.md, environment
   context(id, { uiLang = 'ja' } = {}) {
     const s = this.get(id);
     if (!dirOk(s.workspace)) throw httpError(409, 'err.workFolderNotFound', { path: s.workspace });
     const replyLang = resolveReplyLang(this.settings.replyLang, uiLang);
-    const base = inspect({ workspace: s.workspace, messages: s.messages, replyLang, permission: s.permission || 'ask' });
+    const equip = this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: s.workspace }) : null;
+    const base = inspect({ workspace: s.workspace, messages: s.messages, replyLang, permission: s.permission || 'ask', equip });
     const model = this.settings.resolve(s.modelRef);
     if (!model || model.provider !== 'harness') return base;
     const appended = replyRules(replyLang).join('\n');
@@ -350,6 +365,7 @@ export class SessionStore {
       effort: effort || (ref === this.settings.defaultModel ? this.settings.defaultEffort : null),
       permission: PERMISSION_MODES.includes(permission) ? permission : this.settings.defaultPermission,
       orch: orchSet,
+      equipments: this.equipments ? this.equipments.defaults() : [],
       createdAt: now,
       updatedAt: now,
       archived: false,
@@ -413,6 +429,12 @@ export class SessionStore {
     }
     if (typeof body.revokeAlways === 'string') revokeAlways(id, body.revokeAlways);
     if (body.orch !== undefined) s.orch = cleanOrch(orchOf(s), body.orch);
+    if (body.equipments !== undefined) {
+      // what to wear from the next turn (the AI is told what changed then); unknown ids are dropped
+      if (!Array.isArray(body.equipments)) throw httpError(400, 'err.equip.list');
+      const have = this.equipments ? this.equipments.items : new Map();
+      s.equipments = [...new Set(body.equipments.filter((x) => typeof x === 'string' && have.has(x)))].slice(0, 8);
+    }
     if (typeof body.permission === 'string') {
       if (!PERMISSION_MODES.includes(body.permission)) throw httpError(400, 'err.permission');
       s.permission = body.permission;
@@ -470,7 +492,9 @@ export class SessionStore {
     s.unseen = false;
     const mark = s.messages.length;
     // a harness reads its own instruction files (CLAUDE.md / AGENTS.md); ours are for our agent loop
-    const ctx = model.provider === 'harness' ? { add: [], event: null } : contextUpdate(s.messages, s.workspace);
+    // the equipment: our agent loop and the mock wear it (a harness has its own MCP setup)
+    const kit = model.provider !== 'harness' && this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: s.workspace }) : null;
+    const ctx = model.provider === 'harness' ? { add: [], event: null } : contextUpdate(s.messages, s.workspace, new Date(), kit);
     s.messages.push(...ctx.add, { role: 'user', content });
     const run = {
       mark,
@@ -530,9 +554,9 @@ export class SessionStore {
         const replyLang = resolveReplyLang(this.settings.replyLang, uiLang);
         if (orchestrate) {
           // a RAID: the orchestrator plans, runs worker dispatches, and emits turn.end with its report
-          await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask' });
+          await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask', equipFor: (ws) => (this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: ws }) : null) });
         } else {
-          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask' });
+          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: kit });
         }
       } catch (err) {
         if (!run.ac.signal.aborted) emit({ type: 'error', message: err && err.key ? msg(uiLang, err.key, err.vars || {}) : String((err && err.message) || err) });
@@ -683,10 +707,11 @@ export class SessionStore {
         }
         break;
       case 'approval.request':
-        run.pending.set(ev.id, { id: ev.id, tool: ev.tool, target: short(ev.target, 60), risk: ev.risk || 'medium', ...(ev.worker ? { worker: ev.worker } : {}) });
+        // shown on the tab and in notifications: an equipment tool without its internal prefix
+        run.pending.set(ev.id, { id: ev.id, tool: String(ev.tool || '').replace(/^use_equipment:/, ''), target: short(ev.target, 60), risk: ev.risk || 'medium', ...(ev.worker ? { worker: ev.worker } : {}) });
         run.activity = `☠ ${ev.tool} ${short(ev.target, 40)}`.trim(); // the browser words it from meta.pending
         urgent = true;
-        this.alert(s, 'boss', { tool: ev.tool, target: short(ev.target, 40) });
+        this.alert(s, 'boss', { tool: String(ev.tool || '').replace(/^use_equipment:/, ''), target: short(ev.target, 40) });
         break;
       case 'approval.resolved':
         run.pending.delete(ev.id);

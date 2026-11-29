@@ -15,7 +15,8 @@ import { PermissionMenu, permOf } from './permission.js';
 import { replayTurn } from './replay.js';
 import { Attachments, thumbnail } from './attachments.js';
 import { Voice } from './voice.js';
-import { C, TIERS, fmt, fmtBig, estimateTokens, rarityOf, argsLabel } from './theme.js';
+import { C, TIERS, fmt, fmtBig, estimateTokens, rarityOf, argsLabel, registerCard } from './theme.js';
+import { EquipStore, EquipMenu, paintEquipChip } from './equipments.js';
 import { t, applyStatic } from './i18n.js';
 import { PartySelect, PARTY_DEMO, rankUp } from './party.js';
 import { showPopover, hidePopover, closeOnOutside, openPopover } from './popover.js';
@@ -61,7 +62,10 @@ const party = new PartySelect($('party'), {
   },
 });
 // GUILD: hero stats and the orchestrator editors (profiles, policy, task types, workflows, settings)
+// the installed equipment (GUILD → EQUIPMENTS) and the card looks it brings
+const equipStore = new EquipStore();
 const guild = new Guild($('guild'), {
+  equipStore,
   sfx,
   toast: (msg, color) => toast(msg, color || C.lemon),
   getSession: () => hub.get(focusId),
@@ -569,6 +573,7 @@ function viewEvent(v, ev) {
       v.text(ev.text);
       break;
     case 'tool.call':
+      if (ev.card) registerCard(ev.name, ev.card); // an equipment's tool: the look it brings (theme.js)
       v.tool(ev);
       break;
     case 'tool.result':
@@ -584,13 +589,13 @@ function viewEvent(v, ev) {
       v.workflowEnd(ev);
       break;
     case 'approval.request':
-      v.approval(ev, (BOSS_OF[ev.tool] || { name: 'UNKNOWN BEAST' }).name);
+      v.approval(ev, bossOf(ev).name);
       break;
     case 'approval.resolved':
       v.approvalDone(ev.id, ev.decision);
       break;
     case 'approval.auto':
-      v.approvalAuto(ev, (BOSS_OF[ev.tool] || { name: 'UNKNOWN BEAST' }).name);
+      v.approvalAuto(ev, bossOf(ev).name);
       break;
     case 'notice':
       v.notice(ev.key ? t(ev.key, ev.vars) : ev.message);
@@ -658,7 +663,7 @@ function liveLine(T, ev) {
       mobile.ticker(rarityOf(ev.name).icon, `${ev.name} ${argsLabel(ev.args)}`.trim());
       break;
     case 'approval.request':
-      mobile.ticker('⚔', `BOSS · ${ev.tool} ${ev.target || ''}`.trim());
+      mobile.ticker('⚔', `BOSS · ${toolShown(ev.tool)} ${ev.target || ''}`.trim());
       break;
     case 'workflow.start':
       mobile.ticker('⚑', `RAID · ${(ev.workflow && ev.workflow.title) || ''}`.trim());
@@ -1460,6 +1465,7 @@ function updateComposerMeta(s) {
   mb.title = `${s.modelRef}${s.modelVision ? t('main.model.vision') : ''}\n${t('main.model.clickToSwap')}`;
   mb.classList.toggle('warn', !s.modelReady);
   updateOrchChip(s);
+  paintEquipChip($('btn-equip'), s, equipStore, !!s.modelHarness);
 }
 
 function checkSendable() {
@@ -1663,11 +1669,11 @@ async function pickPermission(mode) {
 // a request the permission mode (or "always") decided by itself: the boss still shows up for a
 // moment and is parried (or dodged) on its own, without opening the dialog
 function autoEncounter(ev) {
-  const boss = BOSS_OF[ev.tool] || { name: 'UNKNOWN BEAST', color: C.red };
+  const boss = bossOf(ev);
   const deny = ev.decision === 'deny';
   const label = deny ? 'AUTO-DODGE' : ev.reason === 'always' ? 'TRUSTED PARRY' : 'AUTO-PARRY';
   const why = ev.reason === 'task:read' ? ` (${t('main.auto.taskRead')})` : ev.reason === 'role:read' ? ` (${t('main.auto.roleRead')})` : '';
-  quest(deny ? '↯' : '⚡', `${label}${why} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${boss.name} · ${ev.tool} ${ev.target || ''}`.trim(), deny ? C.cyan : C.lemon);
+  quest(deny ? '↯' : '⚡', `${label}${why} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${boss.name} · ${toolShown(ev.tool)} ${ev.target || ''}`.trim(), deny ? C.cyan : C.lemon);
   if (encounter.active) return; // a real decision is on screen: don't cover it
   arena.encounterStart({ tool: ev.tool, name: boss.name, color: ev.risk === 'high' ? '#ff3b5c' : boss.color, risk: ev.risk, target: ev.target, auto: true, worker: ev.worker || null, id: ev.id });
   setTimeout(() => {
@@ -1687,6 +1693,31 @@ function focusInput() {
 }
 
 // chip menus open next to their chip (popover.js); opening one closes the others
+// 🎒 what this session wears (from its next turn; the AI is told what changed)
+const equipMenu = new EquipMenu($('equip-menu'), {
+  anchor: $('btn-equip'),
+  store: equipStore,
+  onPick: (ids) => {
+    if (!focusId) return;
+    api('PATCH', `/api/sessions/${focusId}`, { equipments: ids })
+      .then((m) => {
+        hub.upsert(m);
+        updateComposerMeta(m);
+        sfx.equip();
+      })
+      .catch((err) => toast(err.message, C.red));
+  },
+  onManage: () => guild.open('equipments'),
+});
+$('btn-equip').addEventListener('click', () => {
+  const s = hub.get(focusId);
+  equipMenu.toggle(s, { harness: !!(s && s.modelHarness) });
+});
+equipStore.onChange(() => {
+  const s = hub.get(focusId);
+  if (s) paintEquipChip($('btn-equip'), s, equipStore, !!s.modelHarness);
+});
+equipStore.load();
 const permMenu = new PermissionMenu($('perm-menu'), {
   anchor: $('btn-perm'),
   onPick: (mode) => {
@@ -2402,7 +2433,7 @@ async function exportSession(id) {
       if (ev.type === 'text.delta') md += ev.text;
       else if (ev.type === 'tool.call') md += `\n\n> ✦ \`${ev.name}\` ${argsLabel(ev.args)}\n`;
       else if (ev.type === 'tool.result') md += `> ${ev.ok ? '✓' : '✗'} ${ev.summary || ''}\n\n`;
-      else if (ev.type === 'approval.resolved') md += `> ${ev.decision === 'deny' ? t('main.export.denied') : t('main.export.allowed')}: ${ev.tool}\n`;
+      else if (ev.type === 'approval.resolved') md += `> ${ev.decision === 'deny' ? t('main.export.denied') : t('main.export.allowed')}: ${toolShown(ev.tool)}\n`;
       else if (ev.type === 'error') md += `\n\n> ✗ ${ev.message}\n\n`;
     }
     md += `\n\n_${rec.outcome} · ${(((rec.endedAt || rec.startedAt) - rec.startedAt) / 1000).toFixed(1)}s_\n`;
@@ -2770,6 +2801,15 @@ const BOSS_OF = {
   run_command: { name: 'SHELL DRAGON', color: '#ff3b5c' },
   merge_worktree: { name: 'MERGE TITAN', color: '#4fd8ff' }, // orchestrator: merge the RAID's branches
 };
+// what a request is called on screen: an equipment tool without its internal prefix ("use_equipment:calc/add" → "calc/add")
+const toolShown = (tool) => String(tool || '').replace(/^use_equipment:/, '');
+// the boss for a request: the built-in ones by tool; an equipment's tool meets the RELIC WARDEN in the
+// equipment's colour
+function bossOf(ev) {
+  if (BOSS_OF[ev.tool]) return BOSS_OF[ev.tool];
+  if (String(ev.tool || '').startsWith('use_equipment:')) return { name: 'RELIC WARDEN', color: (ev.equip && ev.equip.color) || '#00e5ff' };
+  return { name: 'UNKNOWN BEAST', color: C.red };
+}
 // the worker that asked (orchestrator mode): an extra line under the boss name
 const encWorker = document.createElement('div');
 encWorker.className = 'enc-worker';
@@ -2796,15 +2836,17 @@ function openEncounter(ev) {
   }
   encounter.active = ev;
   encounter.armedAt = performance.now() + 450; // ignore keys typed just before it appeared
-  const boss = BOSS_OF[ev.tool] || { name: 'UNKNOWN BEAST', color: C.red };
+  const boss = bossOf(ev);
   const high = ev.risk === 'high';
   const el = $('encounter');
   el.style.setProperty('--enc', toVar(high ? '#ff3b5c' : boss.color));
-  $('enc-name').textContent = `${boss.name} · ${ev.tool}`;
+  $('enc-name').textContent = `${boss.name} · ${toolShown(ev.tool)}`;
   $('enc-risk').textContent = `RISK ${String(ev.risk || 'medium').toUpperCase()}`;
   $('enc-note').textContent = [ev.target, ev.note].filter(Boolean).join(' — ');
-  encWorker.hidden = !(ev.worker && ev.worker.label);
-  encWorker.textContent = ev.worker && ev.worker.label ? t('party.enc.worker', { label: ev.worker.label }) : '';
+  // who asks: a RAID worker, and / or the equipment whose tool it is
+  const asks = [ev.worker && ev.worker.label ? t('party.enc.worker', { label: ev.worker.label }) : '', ev.equip ? t('main.enc.equip', { name: `${ev.equip.icon || ''} ${ev.equip.name || ev.equip.id}`.trim() }) : ''].filter(Boolean);
+  encWorker.hidden = !asks.length;
+  encWorker.textContent = asks.join(' · ');
   renderPreview(ev.preview);
   $('enc-always').hidden = high; // never offer "always" for destructive commands
   $('enc-allow-key').textContent = high ? t('main.enc.allowHold') : t('main.enc.allowKey');
@@ -2819,7 +2861,7 @@ function openEncounter(ev) {
   arena.encounterStart({ tool: ev.tool, name: boss.name, color: high ? '#ff3b5c' : boss.color, risk: ev.risk, target: ev.target, worker: ev.worker || null, id: ev.id });
   sfx.encounterStart(ev.risk);
   mobile.showStatus(); // on a phone the BOSS lives on the STATUS page: go there, and back once it is answered
-  quest('☠', `BOSS: ${boss.name} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${ev.tool} ${ev.target || ''}`, boss.color);
+  quest('☠', `BOSS: ${boss.name} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${toolShown(ev.tool)} ${ev.target || ''}`, boss.color);
 }
 
 // hide without deciding (you switched to another session; the request keeps waiting there)
@@ -2844,13 +2886,13 @@ function closeEncounter(decision, local) {
   if (local) {
     if (decision === 'deny') {
       sfx.dodge();
-      celebrate(1, 'DODGE!', { kind: 'raid', color: C.cyan, sub: t('main.enc.deniedSub', { tool: ev.tool }) });
+      celebrate(1, 'DODGE!', { kind: 'raid', color: C.cyan, sub: t('main.enc.deniedSub', { tool: toolShown(ev.tool) }) });
     } else {
       sfx.parry();
-      celebrate(1, decision === 'always' ? 'TRUSTED PARRY!' : 'PARRY!', { kind: 'raid', color: C.lemon, sub: decision === 'always' ? t('main.enc.alwaysSub', { tool: ev.tool }) : t('main.enc.allowedSub', { tool: ev.tool }) });
+      celebrate(1, decision === 'always' ? 'TRUSTED PARRY!' : 'PARRY!', { kind: 'raid', color: C.lemon, sub: decision === 'always' ? t('main.enc.alwaysSub', { tool: toolShown(ev.tool) }) : t('main.enc.allowedSub', { tool: toolShown(ev.tool) }) });
     }
   }
-  quest(decision === 'deny' ? '↯' : '⚔', `${decision === 'deny' ? 'DODGE' : 'PARRY'} · ${ev.tool}${decision === 'always' ? ' (always)' : ''}`, decision === 'deny' ? C.cyan : C.lemon);
+  quest(decision === 'deny' ? '↯' : '⚔', `${decision === 'deny' ? 'DODGE' : 'PARRY'} · ${toolShown(ev.tool)}${decision === 'always' ? ' (always)' : ''}`, decision === 'deny' ? C.cyan : C.lemon);
   focusInput();
   // the next waiting BOSS (it may have been answered elsewhere in the meantime)
   if (encounter.queue.length) setTimeout(() => encounter.queue.length && !encounter.active && openEncounter(encounter.queue.shift()), 450);
@@ -3230,6 +3272,7 @@ if (params.has('folderbrowser')) setTimeout(() => {
 }, 1500);
 if (params.has('grimoire')) setTimeout(() => openGrimoire(params.get('grimoire') || undefined), 1800);
 if (params.has('permmenu')) setTimeout(() => permMenu.open(hub.get(focusId)), 1800);
+if (params.has('equipmenu')) setTimeout(() => equipMenu.open(hub.get(focusId)), 1800);
 if (params.has('modelmenu')) setTimeout(() => modelMenu.open(hub.get(focusId)), 1800);
 if (params.has('options')) setTimeout(() => options.open(params.get('options') || 'sound'), 900);
 if (params.has('orchmenu')) setTimeout(() => toggleOrchMenu(), 1800);

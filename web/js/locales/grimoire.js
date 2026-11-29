@@ -29,6 +29,7 @@ export default {
     'gm.env.shell': 'run_command のシェル',
     'gm.env.workspace': '作業フォルダ',
     // TOOLS
+    'gm.tools.equip': '🎒 毎ターン AI が読む装備の一覧（{w} tok）。道具の説明は、使うときに equipment_tools で読みます。',
     'gm.tools.help': 'API の tools パラメータで渡すツール。🔒 は毎回 BOSS ENCOUNTER で承認。',
     // footer
     'gm.foot.total': '会話以外で毎ターン読む量 ≈ {n} tok（推定）',
@@ -66,6 +67,7 @@ export default {
     'gm.env.help': 'Date, time zone and git branch. Added just before your prompt, only when they change.',
     'gm.env.shell': 'Shell for run_command',
     'gm.env.workspace': 'Working folder',
+    'gm.tools.equip': '🎒 The equipment listing the AI reads every turn ({w} tok). Its tools are looked up with equipment_tools when needed.',
     'gm.tools.help': 'Tools sent in the API tools parameter. 🔒 means you approve each use in a BOSS ENCOUNTER.',
     'gm.foot.total': 'Read every turn, besides the chat ≈ {n} tok (estimate)',
     'gm.foot.keys': 'Esc to close · Alt+I',

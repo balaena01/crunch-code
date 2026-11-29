@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { TOOL_DEFS, needsApproval } from './tools.js';
+import { TOOL_DEFS, EQUIP_TOOL_DEFS, needsApproval } from './tools.js';
 import { estimateTokens, messageTokens } from './tokens.js';
 import { DATA_DIR, gitBranch, gitRoot } from './settings.js';
 import { resolveReplyLang } from './languages.js';
@@ -235,7 +235,9 @@ const fileInfo = (f) => ({ path: f.path, name: f.name, scope: f.scope, size: f.s
 
 // The reminder messages to append before the next user message (only what changed since the
 // last ones in this history), plus a `context` event describing them for the transcript.
-export function contextUpdate(messages, workspace, now = new Date()) {
+// equip: the session's equipment kit (server/equipments/) or null: its listing is sent like AGENTS.md, only
+// when it changed (equipped, taken off, or the tool list read for the first time)
+export function contextUpdate(messages, workspace, now = new Date(), equip = null) {
   const ins = loadInstructions(workspace);
   const facts = runtimeFacts(workspace, now);
   const rt = renderRuntime(facts);
@@ -256,11 +258,21 @@ export function contextUpdate(messages, workspace, now = new Date()) {
   }
   const rtChanged = !prevRt || prevRt._key !== rtKey;
   if (rtChanged) add.push({ role: 'user', _kind: 'runtime', _key: rtKey, content: reminder(rt) });
+  const prevEq = lastOf(messages, 'equipments');
+  let equipStatus = null;
+  if (equip && (!prevEq || prevEq._key !== equip.key)) {
+    equipStatus = prevEq && prevEq._key !== 'none' ? 'updated' : 'equipped';
+    add.push({ role: 'user', _kind: 'equipments', _key: equip.key, content: reminder(equip.listing) });
+  } else if (!equip && prevEq && prevEq._key !== 'none') {
+    equipStatus = 'removed';
+    add.push({ role: 'user', _kind: 'equipments', _key: 'none', content: reminder('You are no longer wearing equipment: equipment_tools and use_equipment are gone, and the equipment tools listed earlier are not available.') });
+  }
   const event = add.length
     ? {
         type: 'context',
         instructions: status ? { status, files: ins.files.map(fileInfo) } : null,
         runtime: rtChanged ? { date: facts.date, tz: facts.tz, branch: facts.branch } : null,
+        equipments: equipStatus ? { status: equipStatus, ids: equip ? equip.ids : [], weight: equip ? equip.weight : 0 } : null,
         tokens: add.reduce((a, m) => a + messageTokens(m), 0),
       }
     : null;
@@ -275,12 +287,11 @@ export function splitTurn(messages) {
   return { prior: messages.slice(0, i), fresh: messages.slice(i, n - 1), last: messages[n - 1] };
 }
 
-export const toolsTokens = () => estimateTokens(JSON.stringify(TOOL_DEFS));
 
 // Everything the model reads for this session, for the GRIMOIRE viewer: the system prompt,
 // the tool list, the AGENTS.md files and the environment note — and whether the next turn
 // will send a newer version of the last two.
-export function inspect({ workspace, messages = [], replyLang, permission = 'ask' }) {
+export function inspect({ workspace, messages = [], replyLang, permission = 'ask', equip = null }) {
   const system = systemPrompt({ workspace, replyLang, permission });
   const ins = loadInstructions(workspace);
   const rt = renderRuntime(runtimeFacts(workspace));
@@ -296,8 +307,8 @@ export function inspect({ workspace, messages = [], replyLang, permission = 'ask
     projectFiles: PROJECT_FILES,
     system: { text: system, tokens: estimateTokens(system) },
     tools: {
-      tokens: toolsTokens(),
-      list: TOOL_DEFS.map((t) => ({ name: t.function.name, description: t.function.description, approval: needsApproval(t.function.name) })),
+      tokens: Math.round(estimateTokens(JSON.stringify(equip ? [...TOOL_DEFS, ...EQUIP_TOOL_DEFS] : TOOL_DEFS))),
+      list: (equip ? [...TOOL_DEFS, ...EQUIP_TOOL_DEFS] : TOOL_DEFS).map((t) => ({ name: t.function.name, description: t.function.description, approval: needsApproval(t.function.name) })),
     },
     instructions: {
       files: ins.files.map(fileInfo),
@@ -307,6 +318,7 @@ export function inspect({ workspace, messages = [], replyLang, permission = 'ask
       pending: insPending,
     },
     runtime: { text: rt, tokens: estimateTokens(rt), sent: !!prevRt, pending: !prevRt || prevRt._key !== sha(rt) },
+    equipments: equip ? { text: equip.listing, tokens: Math.round(estimateTokens(equip.listing)), ids: equip.ids } : null,
   };
 }
 

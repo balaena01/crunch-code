@@ -1,0 +1,287 @@
+// Equipment in the browser: the list of what is installed (and the card looks it brings), the 🎒 chip and
+// menu under the input (what this session wears), and the GUILD → EQUIPMENTS tab (install after a
+// confirmation, the values a server needs, CHECK, share file, remove). The servers themselves run on the
+// server side, each as its own process (server/equipments/).
+import { api } from './api.js';
+import { t } from './i18n.js';
+import { registerCard, fmt } from './theme.js';
+import { showPopover, hidePopover, closeOnOutside } from './popover.js';
+
+export class EquipStore {
+  constructor() {
+    this.list = [];
+    this.running = [];
+    this.max = 4;
+    this.listeners = new Set();
+  }
+
+  async load() {
+    try {
+      const d = await api('GET', '/api/equipments');
+      this.set(d);
+    } catch {
+      /* the server may be older: no equipment then */
+    }
+    return this.list;
+  }
+
+  set(d) {
+    if (d.equipments) this.list = d.equipments;
+    if (d.running) this.running = d.running;
+    if (d.max) this.max = d.max;
+    // the card looks each equipment brings for its tools (the arena and the log read them, theme.js)
+    for (const e of this.list) {
+      for (const tool of e.tools || []) {
+        const look = (e.cards && (e.cards[tool.name] || e.cards['*'])) || null;
+        if (look) registerCard(`${e.id}/${tool.name}`, look);
+      }
+    }
+    for (const fn of this.listeners) fn(this.list);
+  }
+
+  byId(id) {
+    return this.list.find((e) => e.id === id) || null;
+  }
+
+  onChange(fn) {
+    this.listeners.add(fn);
+  }
+}
+
+// the 🎒 chip under the input: how many the session wears and how heavy they are
+export function paintEquipChip(btn, session, store, harness = false) {
+  const ids = (session && session.equipments) || [];
+  const worn = ids.map((id) => store.byId(id)).filter(Boolean);
+  btn.hidden = !store.list.length && !worn.length;
+  btn.classList.toggle('has', worn.length > 0);
+  btn.classList.toggle('off', harness && worn.length > 0);
+  const w = (session && session.equipWeight) || 0;
+  btn.innerHTML = worn.length ? `🎒 <span>×${worn.length}</span> <small>${t('guild.eq.weight', { w: fmt(w) })}</small>` : `🎒 <span>${t('guild.eq.chip.none')}</span>`;
+  btn.title = [t('guild.eq.chip.title'), ...worn.map((e) => `${e.icon} ${e.name} · ${t('guild.eq.weight', { w: fmt(e.weight) })}`), harness && worn.length ? t('guild.eq.menu.harness') : ''].filter(Boolean).join('\n');
+}
+
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+};
+
+// the menu the chip opens: tick what this session wears (from its next turn)
+export class EquipMenu {
+  constructor(root, { anchor, store, onPick, onManage }) {
+    Object.assign(this, { root, anchor, store, onPick, onManage });
+    closeOnOutside(this);
+  }
+
+  get isOpen() {
+    return !this.root.hidden;
+  }
+
+  open(session, { harness = false } = {}) {
+    const worn = new Set((session && session.equipments) || []);
+    this.root.innerHTML = '';
+    const head = el('div', 'mm-head');
+    head.append(el('b', '', t('guild.eq.menu.title')), el('small', '', t('guild.eq.menu.sub')));
+    this.root.append(head);
+    if (!this.store.list.length) this.root.append(el('div', 'pm-note', t('guild.eq.menu.none')));
+    for (const e of this.store.list) {
+      const on = worn.has(e.id);
+      const row = el('button', `pm-row eq-row${on ? ' on' : ''}`);
+      row.type = 'button';
+      row.style.setProperty('--eq', e.color);
+      const text = el('span', 'pm-text');
+      text.append(el('b', '', e.name), el('small', '', `${t('guild.eq.weight', { w: fmt(e.weight) })} · ${e.tools ? t('guild.eq.tools', { n: e.tools.length }) : t('guild.eq.toolsUnreadShort')}`));
+      // the same three columns as the other menus: tick, the equipment's emblem, the words
+      row.append(el('span', 'mm-check', on ? '✓' : ''), el('i', 'pm-icon', e.icon), text);
+      row.addEventListener('click', () => {
+        if (worn.has(e.id)) worn.delete(e.id);
+        else worn.add(e.id);
+        row.classList.toggle('on', worn.has(e.id));
+        row.querySelector('.mm-check').textContent = worn.has(e.id) ? '✓' : '';
+        this.onPick([...worn]);
+      });
+      this.root.append(row);
+    }
+    if (harness) this.root.append(el('div', 'pm-note', t('guild.eq.menu.harness')));
+    const manage = el('button', 'pm-row eq-manage', t('guild.eq.menu.manage'));
+    manage.type = 'button';
+    manage.addEventListener('click', () => {
+      this.close();
+      this.onManage();
+    });
+    this.root.append(manage);
+    showPopover(this, this.anchor);
+    const first = this.root.querySelector('.pm-row');
+    if (first) first.focus();
+  }
+
+  close(refocus = false) {
+    hidePopover(this, refocus);
+  }
+
+  toggle(session, opts) {
+    if (this.isOpen) this.close();
+    else this.open(session, opts);
+  }
+}
+
+// GUILD → EQUIPMENTS. h: guild.js's element helper; guild: for toast / rerender / the cache
+export function renderEquipTab({ h, guild, store }) {
+  const data = guild.cache.equipments || { equipments: [], running: [], max: 4 };
+  store.set(data);
+  const reload = async () => {
+    guild.cache.equipments = await api('GET', '/api/equipments');
+    store.set(guild.cache.equipments);
+    guild.rerender();
+  };
+  const fail = (err) => guild.toast(err.message || String(err));
+  const body = guild.body;
+
+  const list = h('div.eq-list');
+  if (!data.equipments.length) list.append(h('p.eq-empty', t('guild.eq.empty')));
+  for (const e of data.equipments) {
+    const busy = (data.running || []).filter((r) => r.equipId === e.id);
+    const state = busy.length ? (busy.some((r) => r.starting) ? t('guild.eq.starting') : t('guild.eq.running')) : t('guild.eq.stopped');
+    const note = h('small.eq-note');
+    const envRows = e.env.map((v) => {
+      const input = h('input.gd-input', { type: 'password', placeholder: v.set ? v.hint : t('guild.eq.envPlaceholder'), autocomplete: 'off', spellcheck: false });
+      return h(
+        'div.eq-env',
+        h('code', v.name),
+        h('span', { class: v.set ? 'ok' : 'miss' }, v.set ? t('guild.eq.envSet') : t('guild.eq.envUnset')),
+        input,
+        h(
+          'button.chip.mini',
+          {
+            type: 'button',
+            on: {
+              click: async () => {
+                try {
+                  await api('PUT', `/api/equipments/${e.id}/env`, { values: { [v.name]: input.value } });
+                  await reload();
+                } catch (err) {
+                  fail(err);
+                }
+              },
+            },
+          },
+          t('guild.eq.envSave'),
+        ),
+      );
+    });
+    const check = h('button.chip', { type: 'button' }, t('guild.eq.check'));
+    check.addEventListener('click', async () => {
+      check.disabled = true;
+      note.textContent = t('guild.eq.checking');
+      try {
+        const r = await api('POST', `/api/equipments/${e.id}/check`, {});
+        guild.toast(t('guild.eq.checked', { n: (r.equipment.tools || []).length }));
+        await reload();
+      } catch (err) {
+        check.disabled = false;
+        note.textContent = err.message;
+      }
+    });
+    const dflt = h('input', { type: 'checkbox', checked: !!e.isDefault });
+    dflt.addEventListener('change', () => api('PUT', `/api/equipments/${e.id}/default`, { on: dflt.checked }).then(reload, fail));
+    const remove = h('button.chip.danger', { type: 'button' }, t('guild.eq.remove'));
+    remove.addEventListener('click', async () => {
+      if (!window.confirm(t('guild.eq.removeConfirm', { name: e.name }))) return;
+      try {
+        await api('DELETE', `/api/equipments/${e.id}`);
+        await reload();
+      } catch (err) {
+        fail(err);
+      }
+    });
+    list.append(
+      h(
+        'div.eq-card',
+        { style: { '--eq': e.color } },
+        h(
+          'div.eq-head',
+          h('span.eq-emblem', e.icon),
+          h('b.eq-name', e.name),
+          h('small.eq-scope', t(e.scope === 'folder' ? 'guild.eq.scope.folder' : 'guild.eq.scope.shared')),
+          h('span.eq-state', { class: busy.length ? 'on' : null }, state),
+        ),
+        e.description ? h('p.eq-desc', e.description) : null,
+        h('div.eq-weight', h('span', t('guild.eq.weight', { w: fmt(e.weight) })), h('i', h('b', { style: { width: `${Math.min(100, (e.weight / 400) * 100)}%` } })), e.full != null ? h('small', t('guild.eq.full', { w: fmt(e.full) })) : null),
+        h('code.eq-cmd', e.command),
+        envRows.length ? h('div.eq-envs', h('small', t('guild.eq.env')), envRows) : null,
+        h('div.eq-tools', e.tools ? [h('small', t('guild.eq.tools', { n: e.tools.length })), ' ', e.tools.map((x) => h('span.eq-tool', { title: x.description }, x.name))] : h('small', t('guild.eq.toolsUnread'))),
+        e.error ? h('p.eq-error', e.error) : null,
+        h(
+          'div.eq-acts',
+          check,
+          h('label.eq-default', dflt, h('span', t('guild.eq.default'))),
+          h('a.chip', { href: `/api/equipments/${e.id}/export`, download: `${e.id}.crunch-equipment.json` }, t('guild.eq.export')),
+          remove,
+          note,
+        ),
+      ),
+    );
+  }
+
+  // install: paste (or pick a file) → the confirmation (what it will run) → install
+  const text = h('textarea.gd-input.eq-paste', { rows: 5, spellcheck: false, placeholder: t('guild.eq.install.placeholder') });
+  const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
+  file.addEventListener('change', async () => {
+    const f = file.files && file.files[0];
+    if (f) text.value = await f.text();
+    file.value = '';
+  });
+  const confirmBox = h('div.eq-confirm', { hidden: true });
+  const preview = async () => {
+    try {
+      const r = await api('POST', '/api/equipments/preview', { text: text.value });
+      const replace = h('input', { type: 'checkbox' });
+      const items = r.items.map((it) =>
+        h(
+          'div.eq-pv',
+          { style: { '--eq': it.color } },
+          h('div.eq-head', h('span.eq-emblem', it.icon), h('b.eq-name', it.name), h('small.eq-scope', t(it.scope === 'folder' ? 'guild.eq.scope.folder' : 'guild.eq.scope.shared'))),
+          h('small', t('guild.eq.confirm.command')),
+          h('code.eq-cmd', it.command),
+          it.env.length ? h('div', h('small', t('guild.eq.confirm.env')), ' ', it.env.map((v) => h('span.eq-tool', `${v.name} · ${v.given ? t('guild.eq.confirm.given') : t('guild.eq.confirm.missing')}`))) : null,
+          it.cards || it.art ? h('small', t('guild.eq.confirm.cards', { n: it.cards, a: it.art })) : null,
+        ),
+      );
+      const exists = r.items.some((it) => it.exists);
+      const go = h('button.chip.go', { type: 'button' }, t('guild.eq.confirm.install'));
+      go.addEventListener('click', async () => {
+        go.disabled = true;
+        try {
+          const done = await api('POST', '/api/equipments', { text: text.value, replace: replace.checked });
+          guild.toast(t('guild.eq.installed', { ids: done.ids.join(', ') }));
+          text.value = '';
+          guild.cache.equipments = { equipments: done.equipments, running: data.running, max: data.max };
+          store.set(guild.cache.equipments);
+          guild.rerender();
+        } catch (err) {
+          go.disabled = false;
+          fail(err);
+        }
+      });
+      const cancel = h('button.chip', { type: 'button', on: { click: () => (confirmBox.hidden = true) } }, t('guild.eq.confirm.cancel'));
+      // (replaceChildren takes nodes one by one: no arrays, no nulls)
+      confirmBox.replaceChildren(...[h('p.eq-warn', '⚠ ', t('guild.eq.confirm.warn')), ...items, exists ? h('label.eq-default', replace, h('span', t('guild.eq.confirm.replace'))) : null, h('div.eq-acts', go, cancel)].filter(Boolean));
+      confirmBox.hidden = false;
+    } catch (err) {
+      fail(err);
+    }
+  };
+  body.append(
+    list,
+    h(
+      'div.eq-install',
+      h('b', t('guild.eq.install.title')),
+      text,
+      file,
+      h('div.eq-acts', h('button.chip', { type: 'button', on: { click: () => file.click() } }, t('guild.eq.install.file')), h('button.chip.go', { type: 'button', on: { click: preview } }, t('guild.eq.install.preview'))),
+      confirmBox,
+    ),
+  );
+  guild.foot.append(h('small.eq-pool', t('guild.eq.pool', { n: (data.running || []).length, max: data.max })));
+}

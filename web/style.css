@@ -1627,3 +1627,14 @@ html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: 
 .history-more { align-self: center; font: 11px var(--mono); letter-spacing: 0.08em; color: var(--dim); background: none; border: 1px dashed var(--line); padding: 6px 14px; cursor: pointer; }
 .history-more:hover { color: var(--ink); border-color: var(--ink2); }
 .transcript { overflow-anchor: none; } /* older turns keep their place by hand (Transcript.prepend), the same on every browser */
+/* ── equipment (equipments.js): the 🎒 chip, its menu, the emblem on equipment tools in the LOG ── */
+.equip-btn { white-space: nowrap; color: var(--dim); }
+.equip-btn.has { color: var(--orange); border-color: color-mix(in srgb, var(--orange) 40%, var(--line)); }
+.equip-btn.off { opacity: 0.55; text-decoration: line-through; }
+.equip-btn small { font-size: 10px; opacity: 0.8; }
+.eq-menu .eq-row b { color: var(--ink); }
+.eq-menu .eq-row .pm-icon { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--eq, var(--orange)); color: #150d2c; font-style: normal; font-size: 12px; }
+.eq-menu .eq-row.on b { color: var(--eq, var(--orange)); }
+.eq-menu .eq-manage { display: block; text-align: center; color: var(--dim); font-size: 11px; }
+.tool .tequip { font: 10px var(--mono); padding: 1px 6px; border: 1px solid var(--eq, var(--line)); color: var(--eq, var(--ink)); white-space: nowrap; flex: 0 1 auto; min-width: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+.ctx-equip { font: 10px var(--mono); color: var(--orange); margin-left: 8px; }

@@ -200,8 +200,9 @@ function listDir(dir) {
 
 // ── a RAID ─────────────────────────────────────────────────────────────
 class Raid {
-  constructor(orch, { s, run, content, display, model, effort, replyLang, uiLang, emit, signal, openGate, mode }) {
+  constructor(orch, { s, run, content, display, model, effort, replyLang, uiLang, emit, signal, openGate, mode, equipFor }) {
     this.o = orch;
+    this.equipFor = equipFor || (() => null); // (folder) → the session's equipment kit for a worker there
     this.s = s;
     this.turn = run;
     this.emitS = emit;
