@@ -86,8 +86,14 @@ try {
     }
     await sleep(250);
   }
+  // an installed equipment with a long description, a long command and a value it needs (GUILD → EQUIPMENTS,
+  // the 🎒 menu); CHECK reads its tools so the tool chips are there too
+  const fakeMcp = path.join(ROOT, 'scripts', 'fixtures', 'fake-mcp.mjs');
+  await api('POST', '/api/equipments', { text: JSON.stringify({ mcpServers: { 'A Very Long Equipment Name For Layout Checks': { command: 'node', args: [fakeMcp, '--some-really-long-option-name=with-a-long-value-that-should-wrap'], env: { SOME_VERY_LONG_ENVIRONMENT_VARIABLE_NAME_TOKEN: 'x' } } } }) });
+  await api('POST', '/api/equipments/a-very-long-equipment-name-for-l/check', {});
   // a session with one finished turn (the mock asks to run a command: say no)
-  const chat = await api('POST', '/api/sessions', {});
+  const chat = await api('POST', '/api/sessions', { });
+  await api('PATCH', `/api/sessions/${chat.id}`, { equipments: ['a-very-long-equipment-name-for-l'] });
   await api('POST', `/api/sessions/${chat.id}/turn`, { content: 'このリポジトリの構成を調べて', display: { text: 'このリポジトリの構成を調べて' } });
   for (let i = 0; i < 160; i++) {
     const d = await api('GET', `/api/sessions/${chat.id}`);
@@ -133,7 +139,16 @@ try {
       if (n.scrollWidth > n.clientWidth + 2 && n !== pager && !/^(PRE|TEXTAREA|INPUT|SELECT)$/.test(n.tagName)) {
         const s = getComputedStyle(n);
         if (/(auto|scroll)/.test(s.overflowX)) res.sideways.push(where(n) + ' ' + n.scrollWidth + '/' + n.clientWidth);
-        else if (/(hidden|clip)/.test(s.overflowX) && s.textOverflow !== 'ellipsis' && !n.classList.contains('marq')) res.clipped.push(where(n) + ' ' + n.scrollWidth + '/' + n.clientWidth);
+        else if (/(hidden|clip)/.test(s.overflowX) && s.textOverflow !== 'ellipsis' && !n.classList.contains('marq')) {
+          // name the widest thing inside, so the report says what to fix
+          const box = n.getBoundingClientRect();
+          let worst = null;
+          for (const c of n.querySelectorAll('*')) {
+            const b = c.getBoundingClientRect();
+            if (b.width && b.right > box.right + 1 && (!worst || b.right > worst.r)) worst = { r: b.right, w: where(c) };
+          }
+          res.clipped.push(where(n) + ' ' + n.scrollWidth + '/' + n.clientWidth + (worst ? ' ← ' + worst.w : ''));
+        }
       }
       if (r.width < 56) {
         let own = '';
@@ -143,15 +158,15 @@ try {
     }
     return res;
   })()`;
-  const READY = { newsession: '#newsession:not([hidden]) .ns-ws-row', switcher: '#switcher:not([hidden]) .sw-row', studio: '#studio .st-block', party: '.ps-card .hero', folderbrowser: '.fb-list > *', workerlog: '#worker-log:not([hidden])', shop: '#shop:not([hidden])', grimoire: '#grimoire:not([hidden])', modelmenu: '#model-menu:not([hidden])', permmenu: '#perm-menu:not([hidden])' };
+  const READY = { newsession: '#newsession:not([hidden]) .ns-ws-row', switcher: '#switcher:not([hidden]) .sw-row', studio: '#studio .st-block', party: '.ps-card .hero', folderbrowser: '.fb-list > *', workerlog: '#worker-log:not([hidden])', shop: '#shop:not([hidden])', grimoire: '#grimoire:not([hidden])', modelmenu: '#model-menu:not([hidden])', permmenu: '#perm-menu:not([hidden])', equipmenu: '#equip-menu:not([hidden])' };
   const ready = (label) => READY[label] || (label.startsWith('GUILD') ? '#guild:not([hidden]) .gd-body > :not(.gd-loading)' : label.startsWith('OPTIONS') ? '.opt-body > *' : null);
   const screens = [
     ['LOG (a finished turn)', `#${chat.id}`],
     ['LOG (new session)', ''],
     ['studio', `#${made.session.id}`],
-    ...['heroes', 'characters', 'profiles', 'policy', 'types', 'workflows', 'settings'].map((t) => [`GUILD ${t}`, `?guild=${t}`]),
+    ...['heroes', 'characters', 'equipments', 'profiles', 'policy', 'types', 'workflows', 'settings'].map((t) => [`GUILD ${t}`, `?guild=${t}`]),
     ...['language', 'sound', 'visual', 'alerts', 'models', 'instructions', 'folders', 'safety', 'input', 'keys', 'data'].map((s) => [`OPTIONS ${s}`, `?options=${s}`]),
-    ...['newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'orchmenu', 'party=demo', 'workerlog=demo', 'shop', 'grimoire'].map((q) => [q.replace('=demo', ''), `?${q}`]),
+    ...['newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'equipmenu', 'orchmenu', 'party=demo', 'workerlog=demo', 'shop', 'grimoire'].map((q) => [q.replace('=demo', ''), `?${q}`]),
   ];
   let bad = 0;
   let n = 0;

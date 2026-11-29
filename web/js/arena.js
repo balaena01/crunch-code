@@ -59,7 +59,8 @@ export const SCENES = {
   party: { label: 'PARTY · WAR ROOM', color: C.grape },
 };
 
-const WALL_COLORS = { SYSTEM: C.grape, TOOLS: C.cyan, HISTORY: C.mint, CONTEXT: '#ffc94f', PROMPT: C.pink, RESULTS: C.orange };
+// EQUIP: the equipment's weight (its listing); the heavier the equipment, the thicker this wall
+const WALL_COLORS = { SYSTEM: C.grape, TOOLS: C.cyan, EQUIP: '#ff8c32', HISTORY: C.mint, CONTEXT: '#ffc94f', PROMPT: C.pink, RESULTS: C.orange };
 
 // one boss per workflow phase; each member owns SHARE hit points of it
 const SHARE = 1000;
@@ -182,6 +183,17 @@ const MONSTERS = {
 };
 const MONSTER_SHAPES = ['wisp', 'golem', 'page', 'slime', 'tangle', 'bug', 'ghost', 'mimic', 'imp'];
 const monsterOf = (type) => MONSTERS[type] || { name: `${String(type || 'TASK').toUpperCase().slice(0, 10)} BEAST`, shape: MONSTER_SHAPES[hashOf(type) % MONSTER_SHAPES.length] };
+// card art an equipment brings (/api/equipments/<id>/cards/x.png), loaded once
+const CARD_ART = new Map();
+function cardArt(url) {
+  if (!/^\/api\/equipments\/[a-z0-9-]+\/cards\/[\w-]+\.png$/.test(url)) return null;
+  if (!CARD_ART.has(url)) {
+    const img = new Image();
+    img.src = url;
+    CARD_ART.set(url, img);
+  }
+  return CARD_ART.get(url);
+}
 const BOSS_LOOK = {
   write_file: { name: 'FILE GOLEM', color: '#ff8a3d' },
   edit_file: { name: 'PATCH HYDRA', color: '#a37bff' },
@@ -1344,6 +1356,8 @@ export class Arena {
       args,
       r,
       kind: actKind(ev.name),
+      equip: ev.equip || null, // the equipment it came from: emblem and inner frame on the card
+      art: ev.card && ev.card.art ? cardArt(ev.card.art) : null,
       created: this.t,
       phase: 'queued',
       summonDur: [0.25, 0.32, 0.42, 0.55, 0.75, 0.95][r.tier],
@@ -1642,6 +1656,7 @@ export class Arena {
 
   drawCard(g, c, w, h) {
     const border = rarityColor(c.r.tier, this.t);
+    const name = c.equip ? c.name.slice(c.name.indexOf('/') + 1) : c.name;
     g.save();
     g.shadowColor = border;
     g.shadowBlur = 10 + c.r.tier * 5 + c.charge * 4 + (c.kick || 0) * 14;
@@ -1664,12 +1679,44 @@ export class Arena {
     g.font = `8px ${FONT_DISPLAY}`;
     g.fillStyle = border;
     g.fillText(c.r.label, 0, -h / 2 + 12);
-    g.font = `${Math.round(h * 0.25)}px ${FONT_DISPLAY}`;
-    g.fillStyle = c.r.color;
-    glyph(g, c.r.icon, 0, -h * 0.14);
+    if (c.art && c.art.complete && c.art.naturalWidth) {
+      // the equipment's own card art, whole pixels (pixel art stays sharp)
+      const s = Math.round(h * 0.36);
+      g.save();
+      g.imageSmoothingEnabled = false;
+      g.drawImage(c.art, -s / 2, -h * 0.14 - s / 2, s, s);
+      g.restore();
+    } else {
+      g.font = `${Math.round(h * 0.25)}px ${FONT_DISPLAY}`;
+      g.fillStyle = c.r.color;
+      glyph(g, c.r.icon, 0, -h * 0.14);
+    }
+    if (c.equip) {
+      const ec = c.equip.color || C.cyan;
+      g.save();
+      g.globalAlpha = 0.75;
+      roundRect(g, -w / 2 + 5, -h / 2 + 5, w - 10, h - 10, 7);
+      g.lineWidth = 1;
+      g.strokeStyle = ec;
+      g.stroke();
+      g.globalAlpha = 1;
+      // the emblem: the equipment's icon on a disc of its colour
+      g.translate(-w / 2 + 11, -h / 2 + 11);
+      g.beginPath();
+      g.arc(0, 0, 8, 0, TAU);
+      g.fillStyle = ec;
+      g.fill();
+      g.lineWidth = 1.5;
+      g.strokeStyle = '#150d2c';
+      g.stroke();
+      g.font = `9px ${FONT_DISPLAY}`;
+      g.fillStyle = '#150d2c';
+      glyph(g, c.equip.icon || '◆', 0, 1);
+      g.restore();
+    }
     g.font = `11px ${FONT_DISPLAY}`;
     g.fillStyle = C.ink;
-    g.fillText(fitText(g, c.name, w - 12), 0, h * 0.12);
+    g.fillText(fitText(g, name, w - 12), 0, h * 0.12);
     g.font = `8px ${FONT_MONO}`;
     g.fillStyle = C.dim;
     g.fillText(fitText(g, c.label || '—', w - 12), 0, h * 0.23);
@@ -5042,7 +5089,7 @@ export class Arena {
         this.drawMonster(g, mx, mid, R, M, L);
         g.restore();
         if (L.wait && !asking) {
-          const boss = BOSS_LOOK[L.wait.tool] || { color: C.red };
+          const boss = BOSS_LOOK[L.wait.tool] || { color: String(L.wait.tool || '').startsWith('use_equipment:') ? '#00e5ff' : C.red };
           g.textAlign = 'center';
           g.font = `${Math.round(clamp(R, 9, 14))}px ${FONT_DISPLAY}`;
           g.fillStyle = boss.color;

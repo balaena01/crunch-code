@@ -58,9 +58,25 @@ export function multTierIndex(mult) {
 export const RARITY_COLORS = ['#a9b1d6', C.mint, C.cyan, C.grape, '#ffb347', C.pink];
 export const RARITY_LABELS = ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY', 'MYTHIC'];
 
+// Card looks an equipment brings for its tools ("github/create_issue" → { rarity, act }): they win over the
+// guess from the name below. Registered from tool.call events and the equipment list (main.js).
+const CARD_LOOKS = new Map();
+const TIER_ICON = ['▤', '❐', '⌕', '✎', '⚡', '✦'];
+export function registerCard(name, look) {
+  if (!name || !look) return;
+  const keep = {};
+  if (Number.isInteger(look.rarity) && look.rarity >= 0 && look.rarity <= 5) keep.rarity = look.rarity;
+  if (typeof look.act === 'string') keep.act = look.act;
+  if (Object.keys(keep).length) CARD_LOOKS.set(String(name), keep);
+}
+export const cardLook = (name) => CARD_LOOKS.get(String(name)) || null;
+
 export function rarityOf(name = '') {
-  const n = String(name).toLowerCase();
   const make = (tier, icon) => ({ tier, label: RARITY_LABELS[tier], color: RARITY_COLORS[tier], icon });
+  const look = CARD_LOOKS.get(String(name));
+  if (look && look.rarity != null) return make(look.rarity, TIER_ICON[look.rarity]);
+  // an equipment tool is guessed from its own name, not the equipment's
+  const n = String(name).toLowerCase().replace(/^[a-z0-9-]+\//, '');
   if (/workflow|subagent|agent|team|task/.test(n)) return make(5, '✦');
   if (/bash|shell|exec|run|terminal|command/.test(n)) return make(4, '⚡');
   if (/write|edit|patch|apply|create|delete|move/.test(n)) return make(3, '✎');

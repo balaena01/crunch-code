@@ -282,6 +282,7 @@ export async function runDispatch(raid, d, { messages, system, worker }) {
       maxSteps: d.profile.maxSteps || null,
       system,
       worker,
+      equipKit: raid.equipFor(d.cwd), // shared servers serve every worker; folder ones run per worktree (pool.js)
     });
   } catch (err) {
     if (!d.ac.signal.aborted) d.error = d.error || short((err && err.message) || err, 300);

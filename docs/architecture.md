@@ -87,6 +87,45 @@ turn.end {messages}      ← 会話履歴に追加するメッセージ
 error {message}
 ```
 
+## 装備（MCP サーバー）
+
+`server/equipments/`: `index.js`（入れる・外す・値・道具の一覧・AI 用の一覧と重さ）、`pool.js`（動いているプロセス。共有 / フォルダごと、上限、使わないものを止める）、`mcp.js`（stdio の JSON-RPC。initialize・tools/list・tools/call。シェルは通さない）。画面は `web/js/equipments.js`（🎒 のメニュー、GUILD → EQUIPMENTS）。
+
+保存先は `~/.crunch-code/equipments/<id>/`: `equipment.json`（入れるときに確認したマニフェスト）、`env.json`（値。画面へは返さない）、`tools.json`（最後に読んだ道具の一覧）、`cards/*.png`。AI のファイル操作はこのフォルダに入れない。
+
+AI に渡すもの: 装備しているときだけ、ツール `equipment_tools`（道具の説明と引数を返す）と `use_equipment`（`"<装備>/<道具>"` と引数で実行。承認つき）。装備の一覧は AGENTS.md と同じ `<system-reminder>`（`_kind: 'equipments'`）で、変わったときだけ送る。RAID のワーカーには、そのつど会話の中に足す。
+
+`.crunch-equipment.json`:
+
+```json
+{
+  "format": "crunch-equipment", "v": 1,
+  "id": "github", "name": "GitHub", "icon": "🐙", "color": "#36d66b", "description": "…",
+  "mcp": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "env": ["GITHUB_PERSONAL_ACCESS_TOKEN"], "scope": "shared" },
+  "cards": { "create_issue": { "rarity": 3, "act": "forge", "art": "cards/create_issue.png" }, "*": { "rarity": 2 } },
+  "files": { "cards/create_issue.png": "<base64 PNG, 512px まで>" }
+}
+```
+
+`scope` は `shared`（1つを全員で）か `folder`（作業フォルダごと。引数の `${workspace}` が作業フォルダになる）。`act` は `scan / read / search / exec / forge / summon / generic`。
+
+API:
+
+```
+GET  /api/equipments                          一覧（値は返さない）、動いているもの、上限
+POST /api/equipments/preview {text, name?}    取り込む前の確認（動かすコマンド・必要な値）
+POST /api/equipments {text, replace?, name?}  入れる（MCP の設定か .crunch-equipment.json）
+DELETE /api/equipments/:id                    外して消す
+PUT  /api/equipments/:id/env {values}         値（書き込み専用。空文字で消す）
+PUT  /api/equipments/:id/default {on}         新しいセッションで装備するか
+POST /api/equipments/:id/check                起動して道具を読む
+GET  /api/equipments/:id/export               .crunch-equipment.json（値は入らない）
+GET  /api/equipments/:id/cards/<file>.png     カード絵
+PATCH /api/sessions/:id {equipments:[ids]}    セッションの装備（次のターンから）
+```
+
+イベント: 装備の道具の `tool.call` は `name: "<装備>/<道具>"` と `equip`（id・名前・アイコン・色）・`card`（レア度・演目・絵）を持つ。承認は `tool: "use_equipment:<装備>/<道具>"`（「常に許可」が道具ごとになる）。`prefill.start` に `EQUIP` の段、`context` に `equipments: {status, ids, weight}`。
+
 ## 連携ハーネスのしくみ
 
 どれもターンごとに1プロセス。

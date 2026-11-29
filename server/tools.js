@@ -35,7 +35,7 @@ function offLimits(p) {
 // Stop a command and everything it started (Issue #1). A shell command runs under cmd.exe / sh, and
 // killing only that leaves its children running (a dev server, npm test's workers). Windows: taskkill /T
 // (the whole tree). Elsewhere the command leads its own process group, and the group is signalled.
-function killTree(child) {
+export function killTree(child) {
   if (!child.pid || child.exitCode !== null) return;
   if (process.platform === 'win32') {
     execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
@@ -150,8 +150,43 @@ export const TOOL_DEFS = [
   },
 ];
 
+// The two tools behind the equipment a session wears (server/equipments/): only sent when something is
+// equipped. The equipped tools themselves stay out of the tool list (they are many, and they would make
+// every request heavier): the AI reads a short listing, asks for a tool's parameters, then runs it.
+export const EQUIP_TOOL_DEFS = [
+  {
+    type: 'function',
+    function: {
+      name: 'equipment_tools',
+      description: 'Show the tools of your equipment with their parameters. Give an equipment id, a word to search for, or both.',
+      parameters: {
+        type: 'object',
+        properties: {
+          equipment: { type: 'string', description: 'Equipment id from the equipped list (optional).' },
+          query: { type: 'string', description: 'A word in the tool name or description (optional).' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'use_equipment',
+      description: 'Run one equipment tool. The user approves it first.',
+      parameters: {
+        type: 'object',
+        properties: {
+          tool: { type: 'string', description: 'The tool as "<equipment>/<tool>", e.g. "github/create_issue".' },
+          arguments: { type: 'object', description: 'The tool arguments, following the parameters equipment_tools showed.' },
+        },
+        required: ['tool'],
+      },
+    },
+  },
+];
+
 // tools that change the machine; each call waits for the user's decision
-const MUTATING = new Set(['write_file', 'edit_file', 'run_command']);
+const MUTATING = new Set(['write_file', 'edit_file', 'run_command', 'use_equipment']);
 export const needsApproval = (name) => MUTATING.has(name);
 
 // commands that get the "hold to parry" treatment and never an "always allow"

@@ -76,7 +76,7 @@ export function onPath(name) {
 }
 
 // an npm shim (name.cmd) → the package's node entry, found next to the shim
-function unshim(cmdPath) {
+export function unshim(cmdPath) {
   const dir = path.dirname(cmdPath);
   let text = '';
   try {

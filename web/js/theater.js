@@ -1,4 +1,4 @@
-import { C, FONT_DISPLAY, FONT_MONO } from './theme.js';
+import { C, FONT_DISPLAY, FONT_MONO, cardLook } from './theme.js';
 
 // SPELL THEATER — what a tool call looks like on the SKILL CAST stage.
 // Each act has two halves:
@@ -35,7 +35,9 @@ function lines(output) {
 }
 
 export function actKind(name = '') {
-  const n = String(name).toLowerCase();
+  const look = cardLook(name);
+  if (look && look.act) return look.act;
+  const n = String(name).toLowerCase().replace(/^[a-z0-9-]+\//, ''); // an equipment tool: its own name
   if (/workflow|subagent|agent|team|task/.test(n)) return 'summon';
   if (/bash|shell|exec|run|terminal|command|test/.test(n)) return 'exec';
   if (/write|edit|patch|apply|create|delete|move/.test(n)) return 'forge';

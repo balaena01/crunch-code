@@ -50,6 +50,12 @@ GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.git
 
 - **チェック**: `npm run i18n` で、日本語と英語のキーがそろっていること、使っているキーがあること、画面のコードに日本語が残っていないことを確かめる（`npm test` にも入っている）。
 
+## 装備（MCP）
+
+- `scripts/fixtures/fake-mcp.mjs`: テスト用の MCP サーバー（echo / add / slow / env_check / roots / fail）。
+- サーバーテストでは、偽の LLM が `equipment_tools` → `use_equipment` と呼び、承認（RELIC WARDEN）・カード・EQUIP の壁・一覧を毎回は送らないこと・読むだけモードの拒否を確かめる。プロセスの上限・使わないものの停止・秘密を渡さないことも確かめる。
+- シミュレーションでは、装備のカードが紋章の色・カード絵・道具名で描かれることを確かめる。
+
 ## オーケストレーター
 
 - `node scripts/server-test.js --orch` で、オーケストレーターの確認だけを動かす。

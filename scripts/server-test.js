@@ -631,6 +631,117 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
   llm.close();
 }
 {
+  // ── equipment: an MCP server a session wears (scripts/fixtures/fake-mcp.mjs) ──
+  const fake = path.join(ROOT, 'scripts', 'fixtures', 'fake-mcp.mjs');
+  const cfg = JSON.stringify({ mcpServers: { Fake: { command: 'node', args: [fake], env: { FAKE_TOKEN: 'tok-123456' } } } });
+  check((await request('GET', '/api/equipments')).json.equipments.length === 0, 'no equipment at first');
+  const pv = await request('POST', '/api/equipments/preview', { text: cfg });
+  check(pv.status === 200 && pv.json.items[0].id === 'fake' && pv.json.items[0].command.includes('fake-mcp.mjs') && pv.json.items[0].env[0].given === true && !pv.body.includes('tok-123456'), `the preview shows the command it will run, not the values (${pv.body.slice(0, 160)})`);
+  check((await request('GET', '/api/equipments')).json.equipments.length === 0, 'a preview installs nothing');
+  const inst = await request('POST', '/api/equipments', { text: cfg });
+  check(inst.status === 201 && inst.json.ids.join() === 'fake', `install from an MCP config (${inst.status} ${inst.body.slice(0, 100)})`);
+  check((await request('POST', '/api/equipments', { text: cfg })).status === 409, 'installing the same id again needs replace');
+  const bad = await request('POST', '/api/equipments/preview', { text: 'not json' }, { 'X-Crunch-Lang': 'en' });
+  check(bad.status === 400 && /not JSON/.test(bad.body), `a paste that is not JSON is refused in words (${bad.body.slice(0, 80)})`);
+  const listed = await request('GET', '/api/equipments');
+  const eq = listed.json.equipments[0];
+  check(eq.env[0].set && eq.env[0].hint === '••••3456' && !listed.body.includes('tok-123456'), 'the variable values are write-only (only a hint comes back)');
+  const chk = await request('POST', '/api/equipments/fake/check', {});
+  check(chk.status === 200 && chk.json.equipment.tools.map((t) => t.name).join() === 'echo,add,slow,env_check,roots,fail' && chk.json.equipment.weight > 0, `CHECK starts the server and reads its tools (${chk.status} ${chk.body.slice(0, 120)})`);
+  const exp = await request('GET', '/api/equipments/fake/export');
+  check(exp.status === 200 && exp.json.format === 'crunch-equipment' && !exp.body.includes('tok-123456'), 'the share file never carries the values');
+
+  // a fake model that looks a tool up, uses it, then answers with the result
+  const seen = [];
+  const say = (delta, finish = null) => `data: ${JSON.stringify({ choices: [{ delta, finish_reason: finish }] })}\n\n`;
+  const call = (name, args) => say({ tool_calls: [{ index: 0, id: `c_${name}_${seen.length}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+  const llm = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const j = JSON.parse(body);
+      seen.push(j);
+      const tools = j.messages.filter((m) => m.role === 'tool');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const turnTools = j.messages.length - 1 - j.messages.map((m) => m.role).lastIndexOf('user');
+      if (turnTools === 0) return res.end(`${call('equipment_tools', { equipment: 'fake', query: 'add' })}${say({}, 'tool_calls')}data: [DONE]\n\n`);
+      if (turnTools === 2) return res.end(`${call('use_equipment', { tool: 'fake/add', arguments: { a: 2, b: 3 } })}${say({}, 'tool_calls')}data: [DONE]\n\n`);
+      res.end(`${say({ content: `結果は ${tools[tools.length - 1].content}` }, 'stop')}data: [DONE]\n\n`);
+    });
+  });
+  await new Promise((r) => llm.listen(0, '127.0.0.1', r));
+  await request('PUT', '/api/settings/providers/equipllm', { label: 'Equip LLM', baseURL: `http://127.0.0.1:${llm.address().port}/v1`, apiKey: 'test-key', models: [{ id: 'm' }] });
+  const ES = (await request('POST', '/api/sessions', { modelRef: 'equipllm/m' })).json;
+  const worn = (await request('PATCH', `/api/sessions/${ES.id}`, { equipments: ['fake', 'nope'] })).json;
+  check(worn.equipments.join() === 'fake' && worn.equipWeight > 0, `a session wears installed equipment only (${JSON.stringify(worn.equipments)}, weight ${worn.equipWeight})`);
+  const t1 = await sessionTurn(ES.id, '足し算して', () => 'allow');
+  await t1.st.done;
+  const first = seen[0];
+  const listing = first.messages.filter((m) => m.role === 'user' && /You are wearing equipment/.test(typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
+  check(first.tools.some((t) => t.function.name === 'use_equipment') && first.tools.some((t) => t.function.name === 'equipment_tools') && !first.tools.some((t) => t.function.name === 'add'), 'the model gets the two equipment tools, not the equipped tools themselves');
+  check(listing.length === 1 && /fake \(Fake\)/.test(JSON.stringify(listing[0].content)) && /add/.test(JSON.stringify(listing[0].content)), 'the model reads the equipped listing once');
+  const found = seen[1].messages.filter((m) => m.role === 'tool').pop();
+  check(found && /fake\/add/.test(found.content) && /"a"/.test(found.content), `equipment_tools hands over the tool's parameters (${found && found.content.slice(0, 80)})`);
+  const ask = t1.evs.find((e) => e.type === 'approval.request');
+  const card = t1.evs.find((e) => e.type === 'tool.call' && e.name === 'fake/add');
+  const res = t1.evs.find((e) => e.type === 'tool.result' && card && e.id === card.id);
+  check(ask && ask.tool === 'use_equipment:fake/add' && ask.equip && ask.equip.id === 'fake', `using equipment asks first, per tool, showing the equipment (${ask && ask.tool})`);
+  check(card && card.equip && card.equip.name === 'Fake' && res && res.ok && res.output === '5', `the card is the equipment's own tool, and it really ran (${res && res.output})`);
+  check(t1.evs.some((e) => e.type === 'prefill.start' && e.segments.some((s) => s.label === 'EQUIP' && s.tokens > 0)), 'the equipment is its own wall in BREAKTHROUGH');
+  check(seen[2].messages.filter((m) => m.role === 'tool').pop().content === '5' && t1.evs.some((e) => e.type === 'text.delta' && /結果は 5/.test(e.text)), 'the result goes back to the model');
+  const t2 = await sessionTurn(ES.id, 'もう一回', () => 'allow');
+  await t2.st.done;
+  const again = seen[3].messages.filter((m) => m.role === 'user' && /You are wearing equipment/.test(typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
+  check(again.length === 1, `the listing is not sent again while it is the same (${again.length})`);
+  await request('PATCH', `/api/sessions/${ES.id}`, { permission: 'read' });
+  const t3 = await sessionTurn(ES.id, '読むだけで', () => 'allow');
+  await t3.st.done;
+  const denied = t3.evs.find((e) => e.type === 'tool.result' && /denied/.test(e.summary || ''));
+  check(denied && t3.evs.some((e) => e.type === 'approval.auto' && e.decision === 'deny'), 'READ mode refuses equipment use by itself');
+  await request('DELETE', `/api/sessions/${ES.id}`);
+  await request('DELETE', '/api/settings/providers/equipllm');
+  llm.close();
+
+  // a .crunch-equipment.json with card art and card looks
+  const { encodePNG } = await import('../server/characters/png.js');
+  const px = new Uint8Array(4 * 4 * 4).fill(200);
+  const share = { format: 'crunch-equipment', v: 1, id: 'arty', name: 'Arty', icon: '🗡', color: '#ff3948', mcp: { command: 'node', args: [fake] }, cards: { echo: { rarity: 4, act: 'forge', art: 'cards/echo.png' } }, files: { 'cards/echo.png': encodePNG({ width: 4, height: 4, data: px }).toString('base64'), 'cards/evil.png': Buffer.from('<script>').toString('base64') } };
+  const pv2 = await request('POST', '/api/equipments/preview', { text: JSON.stringify(share) });
+  check(pv2.json.items[0].art === 1 && pv2.json.items[0].cards === 1, `card art that is not a picture is left out (${pv2.body.slice(0, 120)})`);
+  await request('POST', '/api/equipments', { text: JSON.stringify(share) });
+  const art = await new Promise((resolve) => http.get({ host: '127.0.0.1', port: PORT, path: '/api/equipments/arty/cards/echo.png' }, (r) => (r.resume(), resolve(`${r.statusCode} ${r.headers['content-type']}`))));
+  check(art === '200 image/png', `card art is served as a picture (${art})`);
+  check((await request('GET', '/api/equipments/arty/cards/evil.png')).status === 404, 'nothing else is served from the equipment folder');
+  check((await request('DELETE', '/api/equipments/fake')).status === 200 && (await request('DELETE', '/api/equipments/arty')).status === 200 && (await request('GET', '/api/equipments')).json.equipments.length === 0, 'equipment can be taken off and removed');
+}
+{
+  // the process pool: shared servers, the cap, idle stop, no secrets (in-process)
+  const { Equipments } = await import('../server/equipments/index.js');
+  const { McpPool } = await import('../server/equipments/pool.js');
+  const fake = path.join(ROOT, 'scripts', 'fixtures', 'fake-mcp.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-equip-'));
+  const mgr = new Equipments({ dir, pool: new McpPool({ max: 1, idleMs: 300 }) });
+  mgr.install(JSON.stringify({ mcpServers: { a: { command: 'node', args: [fake] }, b: { command: 'node', args: [fake] } } }));
+  process.env.CRUNCH_TEST_SECRET_KEY = 'sk-must-not-leak';
+  const kit = mgr.kit(['a', 'b'], { workspace: tmp });
+  const env = await kit.call('a/env_check', {});
+  check(env.ok && JSON.parse(env.output).testKey === false, `an MCP server starts without our secrets (${env.output})`);
+  delete process.env.CRUNCH_TEST_SECRET_KEY;
+  const t0 = Date.now();
+  const [slow, other] = await Promise.all([kit.call('a/slow', { ms: 700 }), (async () => {
+    await new Promise((r) => setTimeout(r, 100));
+    const r = await kit.call('b/echo', { text: 'hi' });
+    return { r, at: Date.now() - t0, running: mgr.pool.status().length };
+  })()]);
+  check(slow.ok && other.r.ok && other.r.output === 'hi' && other.at >= 650 && other.running === 1, `with a cap of 1 the second server waits for the first to finish (${other.at} ms, ${other.running} running)`);
+  await new Promise((r) => setTimeout(r, 1600));
+  check(mgr.pool.status().length === 0, 'a server nobody uses is stopped after the idle time');
+  const bad = await kit.call('a/fail', {});
+  check(!bad.ok && bad.output === 'it broke', 'an error result comes back as a failed tool');
+  mgr.pool.stopAll();
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+{
   // Issue #4: a config.json that cannot be read is kept aside, never overwritten with empty settings
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-cfg-'));
   fs.writeFileSync(path.join(dir, 'config.json'), '{"providers": {"deepseek": {"apiKey": "kept-key-text"}  ');

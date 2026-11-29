@@ -18,6 +18,7 @@ import { radarSVG, rankOf, RANK_COLORS } from './radar.js';
 import { PERMS } from './permission.js';
 import { ICON_NAMES, icEl, iconOf, emojiOf } from './icons.js';
 import { faceCanvas, castFor } from './faces.js';
+import { renderEquipTab } from './equipments.js';
 
 const API = '/api/orchestrator';
 // harnesses whose CLI can draw pictures (the character studio's drawing AIs)
@@ -33,6 +34,7 @@ const LIMIT_KEY = /^(\*|[a-z0-9][a-z0-9-]{0,31})$/;
 const TABS = [
   { id: 'heroes', icon: '🛡', color: '#ffe14f' },
   { id: 'characters', icon: '🎨', color: '#7af0ff' },
+  { id: 'equipments', icon: '🎒', color: '#ff8c32' },
   { id: 'profiles', icon: '🗡', color: '#ff4fa3' },
   { id: 'policy', icon: '⚖', color: '#4fd8ff' },
   { id: 'types', icon: '🔨', color: '#ff8a3d' },
@@ -44,6 +46,7 @@ const TABS = [
 const NEEDS = {
   heroes: { req: ['roster'], opt: ['catalog', 'policy', 'characters'] },
   characters: { req: ['characters'], opt: ['roster'] },
+  equipments: { req: ['equipments'] },
   profiles: { req: ['profiles'], opt: ['roster', 'catalog'] },
   policy: { req: ['policy'], opt: ['profiles', 'catalog', 'roster'] },
   types: { req: ['catalog'] },
@@ -387,7 +390,8 @@ function demoData() {
 
 // ── the modal ─────────────────────────────────────────────────────────
 export class Guild {
-  constructor(root, { sfx, toast, onChanged, getSession, openSession, getMascot, setMascot, getCast, setCast } = {}) {
+  constructor(root, { sfx, toast, onChanged, getSession, openSession, getMascot, setMascot, getCast, setCast, equipStore } = {}) {
+    this.equipStore = equipStore; // the installed equipment (equipments.js), shared with the 🎒 chip
     this.root = root;
     this.sfx = sfx || null;
     this.toast = toast || (() => {});
@@ -508,6 +512,7 @@ export class Guild {
   url(k) {
     const s = this.getSession() || {};
     if (k === 'characters') return '/api/characters';
+    if (k === 'equipments') return '/api/equipments';
     if (k === 'roster') return `${API}/roster${s.id ? `?session=${encodeURIComponent(s.id)}` : ''}`;
     if (k === 'workflows') return `${API}/workflows${s.workspace ? `?workspace=${encodeURIComponent(s.workspace)}` : ''}`;
     return `${API}/${k}`;
@@ -580,6 +585,7 @@ export class Guild {
     try {
       if (this.tab === 'heroes') this.renderHeroes();
       else if (this.tab === 'characters') this.renderCharacters();
+      else if (this.tab === 'equipments') renderEquipTab({ h, guild: this, store: this.equipStore });
       else if (this.tab === 'profiles') this.renderProfiles();
       else if (this.tab === 'policy') this.renderPolicy();
       else if (this.tab === 'types') this.renderTypes();

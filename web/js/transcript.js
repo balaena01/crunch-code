@@ -262,7 +262,10 @@ class AssistantView {
     const d = document.createElement('details');
     d.className = 'tool casting';
     d.style.setProperty('--rar', toVar(r.color));
-    d.innerHTML = `<summary><span class="ico">${r.icon}</span><span class="tname">${esc(ev.name)}</span><span class="targ">${esc(argsLabel(ev.args))}</span><span class="tstat"><i class="spin"></i></span></summary><pre class="tout"></pre>`;
+    // an equipment's tool: its emblem (icon + name, in its colour) and the tool's own name
+    const eq = ev.equip ? `<span class="tequip" style="--eq:${esc(ev.equip.color || '')}" title="${esc(ev.equip.name || '')}">${esc(ev.equip.icon || '🎒')} ${esc(ev.equip.name || ev.equip.id || '')}</span>` : '';
+    const tname = ev.equip ? String(ev.name).slice(String(ev.name).indexOf('/') + 1) : ev.name;
+    d.innerHTML = `<summary><span class="ico">${r.icon}</span>${eq}<span class="tname">${esc(tname)}</span><span class="targ">${esc(argsLabel(ev.args))}</span><span class="tstat"><i class="spin"></i></span></summary><pre class="tout"></pre>`;
     d.args = ev.args;
     this.tools.set(ev.id, d);
     this.push(d, 'tool');
@@ -339,7 +342,7 @@ class AssistantView {
   approval(ev, bossName) {
     const div = document.createElement('div');
     div.className = 'appr pending';
-    div.innerHTML = `<b>☠ ${esc(bossName)}</b><code>${esc(ev.tool)}</code><span class="appr-target"></span><span class="appr-state">${t('tr.appr.wait')}</span>`;
+    div.innerHTML = `<b>☠ ${esc(bossName)}</b><code>${esc(String(ev.tool || '').replace(/^use_equipment:/, ''))}</code><span class="appr-target"></span><span class="appr-state">${t('tr.appr.wait')}</span>`;
     div.querySelector('.appr-target').textContent = ev.target || '';
     workerTag(div, ev.worker);
     this.approvals = this.approvals || new Map();
@@ -354,7 +357,7 @@ class AssistantView {
     div.className = `appr auto ${deny ? 'deny' : 'allow'}`;
     div.innerHTML = `<b></b><code></code><span class="appr-target"></span><span class="appr-state"></span>`;
     div.querySelector('b').textContent = `${deny ? '↯' : '⚡'} ${bossName}`;
-    div.querySelector('code').textContent = ev.tool;
+    div.querySelector('code').textContent = String(ev.tool || '').replace(/^use_equipment:/, '');
     div.querySelector('.appr-target').textContent = ev.target || '';
     // say WHY it was decided: the session mode, "always", a read-only task, or the planner/reviewer role
     const why = ev.reason === 'task:read' ? 'tr.appr.autoDodgeTask' : ev.reason === 'role:read' ? 'tr.appr.autoDodgeRole' : deny ? 'tr.appr.autoDodge' : ev.reason === 'always' ? 'tr.appr.autoTrusted' : 'tr.appr.autoParry';
@@ -549,6 +552,8 @@ class AssistantView {
       b.classList.add(ins.status);
     }
     if (ev.runtime) parts.push(`<span class="ctx-env">📅 ${esc(ev.runtime.date)}${ev.runtime.branch ? ` · ⎇ ${esc(ev.runtime.branch)}` : ''}</span>`);
+    const eq = ev.equipments;
+    if (eq) parts.push(`<span class="ctx-equip">🎒 ${eq.status === 'removed' ? t('tr.ctx.equipOff') : t('tr.ctx.equipOn', { n: eq.ids.length, w: eq.weight })}</span>`);
     b.innerHTML = `${parts.join('')}<i>GRIMOIRE ▸</i>`;
     b.title = t('tr.ctx.title');
     b.addEventListener('click', () => this.tr.onContext && this.tr.onContext());

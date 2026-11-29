@@ -198,6 +198,8 @@ export class Grimoire {
       list.appendChild(r);
     }
     tl.appendChild(list);
+    // the equipment listing the AI reads (its tools stay out of the list above until it looks them up)
+    if (d.equipments) tl.appendChild(this.pre(d.equipments.text, t('gm.tools.equip', { w: d.equipments.tokens })));
 
     for (const p of PAGES) this.body.appendChild(pages[p.id]);
     const total = tokens.system + tokens.agents + tokens.env + tokens.tools;
