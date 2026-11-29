@@ -19,3 +19,49 @@ jobs:
       # every screen at phone size in headless Chrome: nothing sticking out, scrolling sideways, cut off or
       # squeezed into vertical text (scripts/sweep.mjs, same fake AIs)
       - run: npm run sweep
+
+  # The Lean kernel (kernel/): building it checks every proof (Kernel/Audit.lean fails the build on a
+  # `sorry`). Then its own tests, and on Linux the RAID tests again with the kernel watching every move.
+  # The built program is kept as an artifact (a prebuilt kernel for each OS).
+  kernel:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # elan (Lean's installer), pinned and checksum-checked; it then fetches the version in kernel/lean-toolchain
+      - name: Install elan (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          curl -sSfL -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  elan.tar.gz" | sha256sum -c -
+          tar -xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Install elan (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          curl.exe -sSfL -o elan.zip https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-pc-windows-msvc.zip
+          if ((Get-FileHash elan.zip -Algorithm SHA256).Hash -ne '63F50605424284927799702347E2BDBD99D017B9D80AE083C65EE2189C4CAF75') { throw 'elan checksum mismatch' }
+          Expand-Archive elan.zip -DestinationPath elan
+          .\elan\elan-init.exe -y --default-toolchain none
+          echo "$env:USERPROFILE\.elan\bin" >> $env:GITHUB_PATH
+      - run: lake build
+        working-directory: kernel
+      - run: node scripts/kernel-test.mjs
+      - if: runner.os == 'Linux'
+        run: git config --global user.name ci && git config --global user.email ci@example.invalid && node scripts/server-test.js --orch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crunch-kernel-${{ runner.os }}
+          path: |
+            kernel/.lake/build/bin/crunch-kernel
+            kernel/.lake/build/bin/crunch-kernel.exe
+          if-no-files-found: error

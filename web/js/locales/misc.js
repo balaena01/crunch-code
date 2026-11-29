@@ -49,6 +49,7 @@ export default {
     'att.binary': 'バイナリファイルは添付できません（テキストか画像のみ）',
     // arena.js
     'arena.lastStand': 'LAST STAND · エージェントの完了待ち',
+    'arena.stuckCutin': '別の道を試して',
   },
   en: {
     'tr.appr.autoParry': '⚡ AUTO-PARRY · allowed by the permission mode',
@@ -94,5 +95,6 @@ export default {
     'att.tooBig': 'Too big ({size}KB > {max}KB)',
     'att.binary': 'Can’t attach binary files (text or images only)',
     'arena.lastStand': 'LAST STAND · waiting for the agent to finish',
+    'arena.stuckCutin': 'TRY ANOTHER WAY',
   },
 };

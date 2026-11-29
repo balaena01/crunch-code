@@ -1,0 +1,10 @@
+name = "crunch-kernel"
+version = "0.1.0"
+defaultTargets = ["crunch-kernel"]
+
+[[lean_lib]]
+name = "Kernel"
+
+[[lean_exe]]
+name = "crunch-kernel"
+root = "Main"

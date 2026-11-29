@@ -30,6 +30,7 @@ import { msg } from '../i18n.js';
 import { httpError, sseHead, writeSSE } from '../sessions.js';
 import { replyRules } from '../prompt.js';
 import { INTEGRATE } from './catalog.js';
+import { Witness } from '../kernel/witness.js';
 
 const short = (s, n) => {
   const a = Array.from(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
@@ -647,8 +648,30 @@ class Raid {
     }
     this.tasks.splice(0, this.tasks.length, ...tasks);
     this.save();
+    // the kernel (kernel/, proved in Lean) watches every move RAID makes; missing → RAID runs as before
+    this.witness = await Witness.open().catch(() => null);
+    if (this.witness) this.witness.post(this.tasks);
     this.emit({ type: 'workflow.start', workflow: this.raidWorkflow() });
     const limits = this.config.providerLimits || {};
+    try {
+      await this.runTasks(limits);
+    } finally {
+      await this.endWitness();
+    }
+  }
+
+  // the kernel's verdict on the run: every move checked, and its view of each task the same as RAID's
+  async endWitness() {
+    const w = this.witness;
+    this.witness = null;
+    if (!w) return;
+    const k = await w.finish(this.tasks);
+    this.rec.kernel = k;
+    this.save();
+    this.emit({ type: 'orch.kernel', checked: k.checked, rejected: k.rejected, mismatches: k.mismatches.length, theorems: k.theorems.length, ...(k.broken ? { broken: k.broken } : {}), ...(k.rejects.length ? { first: k.rejects[0] } : {}) });
+  }
+
+  async runTasks(limits) {
     await runDag({
       tasks: this.tasks,
       maxParallel: this.config.maxParallel,
@@ -670,6 +693,7 @@ class Raid {
   }
 
   onTaskStatus(t, note) {
+    if (this.witness) this.witness.taskStatus(t.id, t.status);
     if (t.status === 'ready' || t.status === 'dispatched') return; // dispatched is told by dispatch() with its id
     this.emit({ type: 'orch.task', taskId: t.id, status: t.status, ...(note ? { note } : {}) });
     if (TERMINAL.has(t.status)) {
@@ -807,6 +831,7 @@ class Raid {
     this.rec.dispatches.push(meta);
     this.save();
     this.emit({ type: 'orch.task', taskId: t.id, status: 'dispatched', dispatchId: id, attempt, modelRef: model.ref, ...(integrate ? { note: 'integrate' } : {}) });
+    if (this.witness && !integrate) this.witness.dispatched(t.id, id, !setupError && task.writes ? ws.root || ws.cwd : null);
     if (!integrate && !this.levelsStarted.has(t.level)) {
       this.levelsStarted.add(t.level);
       this.emit({ type: 'workflow.update', id: this.id, phaseId: this.phaseOf(t), status: 'running' });
@@ -828,6 +853,7 @@ class Raid {
       if (c.error) d.events.push({ t: Date.now(), type: 'notice', level: 'warn', message: `commit failed: ${c.error}`, seq: d.events.length });
       d.commits = await this.wt.count(d.base, d.branch);
     }
+    if (this.witness && !integrate) this.witness.dispatchEnd(t.id, id, d.outcome);
     this.addTokens(d.usage);
     if (d.usage.prompt || d.usage.completion) this.emit({ type: 'usage', prompt: d.usage.prompt, completion: d.usage.completion, cacheHit: d.usage.cacheHit || null, reasoning: null, worker: d.worker });
     Object.assign(meta, { outcome: d.outcome, tokens: { in: d.usage.prompt, out: d.usage.completion }, ms: d.endedAt - d.startedAt, endedAt: d.endedAt, commits: d.commits || 0, denied: d.denied.slice(0, 10), error: d.error || null });
