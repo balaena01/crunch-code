@@ -53,6 +53,7 @@ OPTIONS → ALERTS →「スマホに通知」で、BOSS（承認待ち）・PAR
 | `CRUNCH_ALLOWED_HOSTS` | なし | `127.0.0.1` / `localhost` 以外の Host で開くときに許可するホスト（カンマ区切り） |
 | `CRUNCH_TAILNET_USERS` | この PC の Tailscale の持ち主 | Tailscale 経由で入れるアカウント（カンマ区切り）。ほかのアカウントの端末は 403 |
 | `CRUNCH_FIRST_BYTE_TIMEOUT` / `CRUNCH_STREAM_IDLE_TIMEOUT` | 180 / 90（秒） | モデルの返事が始まるまで・返事の途中で止まったときに、ターンを止めるまでの時間（遅いローカルモデル向けに延ばせる） |
+| `CRUNCH_GREP_TIMEOUT` | 10（秒） | AI の grep 検索の時間の上限。重い正規表現はここで打ち切られ、サーバーは止まらない |
 | `CRUNCH_CLAUDE_BIN` / `CRUNCH_CODEX_BIN` / `CRUNCH_GROK_BIN` / `CRUNCH_GEMINI_BIN` | PATH から探す | Claude Code / Codex / Grok Build / Gemini CLI の実行ファイル。`.js` / `.mjs` を指すと node で動かす（テストの偽 CLI 用） |
 
 旧名の `ADHD_*`（`ADHD_DATA_DIR` など）もそのまま使える。両方あるときは `CRUNCH_*` が優先。

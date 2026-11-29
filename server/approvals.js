@@ -46,13 +46,14 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   if (details && details.risk === 'high') noAlways = true;
   const key = scope ? `${scope}:${id}` : String(id);
   const eff = narrow(mode, cap);
-  const byMode = modeDecision(eff, tool);
+  // details.sensitive: it touches the app's own data folder (saved keys): READ refuses, every other mode asks
+  const byMode = details && details.sensitive ? (eff === 'read' ? 'deny' : null) : modeDecision(eff, tool);
   if (byMode) {
     emit({ type: 'approval.auto', id: key, tool, reason: autoReason || `mode:${eff}`, mode: eff, decision: byMode, ...details });
     return Promise.resolve(byMode);
   }
   const trusted = always.get(scope);
-  if ((autoApprove && details.risk !== 'high') || (!noAlways && trusted && trusted.has(tool))) {
+  if ((autoApprove && details.risk !== 'high' && !details.sensitive) || (!noAlways && trusted && trusted.has(tool))) {
     const decision = noAlways ? 'allow' : 'always';
     emit({ type: 'approval.auto', id: key, tool, reason: autoApprove ? 'CRUNCH_AUTO_APPROVE' : 'always', decision, ...details });
     return Promise.resolve(decision);

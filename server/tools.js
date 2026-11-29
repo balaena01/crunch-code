@@ -1,6 +1,36 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
+import { DATA_DIR } from './settings.js';
+
+// The app's own data folder (settings with saved API keys, sessions, push keys) is never the AI's to read
+// or write (Issue #6), even when the work folder contains it (a work folder set to the home folder).
+// A command that names it is high risk and always asks, whatever the permission mode (approvals.js).
+// The one exception: <data folder>/worktrees, where RAID workers do their tasks (each in its own folder,
+// and the usual workspace check keeps a worker inside its own).
+export const OFF_LIMITS = [DATA_DIR]; // (exported so the tests can add stand-in folders)
+export const OFF_LIMITS_EXCEPT = [path.join(DATA_DIR, 'worktrees')];
+// the folder's names, also as globs (.crunch*, .adhd-h*)
+const DATA_DIR_WORDS = /\.crunch|\.adhd-h/i;
+const norm = (p) => String(p).toLowerCase().replace(/\\/g, '/');
+export function touchesDataDir(text) {
+  let low = norm(text || '');
+  // a worker naming its own worktree is fine; climbing out of it (worktrees/..) is not
+  for (const w of OFF_LIMITS_EXCEPT) low = low.split(norm(w)).join('<worktrees>');
+  low = low.replace(/[~$%\w:./-]*?\.(crunch-code|adhd-herness)\/worktrees/g, '<worktrees>');
+  if (/<worktrees>\/?\.\./.test(low)) return true;
+  if (DATA_DIR_WORDS.test(low)) return true;
+  return OFF_LIMITS.some((d) => low.includes(norm(d)));
+}
+// is p (an absolute path) in the data folder, outside its worktrees?
+function offLimits(p) {
+  const within = (dir) => {
+    const rel = path.relative(dir, p);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+  return OFF_LIMITS.some(within) && !OFF_LIMITS_EXCEPT.some(within);
+}
 
 // Stop a command and everything it started (Issue #1). A shell command runs under cmd.exe / sh, and
 // killing only that leaves its children running (a dev server, npm test's workers). Windows: taskkill /T
@@ -125,7 +155,35 @@ const MUTATING = new Set(['write_file', 'edit_file', 'run_command']);
 export const needsApproval = (name) => MUTATING.has(name);
 
 // commands that get the "hold to parry" treatment and never an "always allow"
-const DANGER = /\brm\s+-[a-z]*[rf]|\bdel\s+\/[sq]|\brmdir\b|\brd\s+\/s|\bformat\b|\bmkfs|git\s+push\b.*(--force|\s-f\b)|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|curl[^|]*\|\s*(sh|bash)|\bshutdown\b|\breboot\b|Remove-Item\b.*-Recurse|\bdd\s+if=|>\s*\/dev\/sd|\bchmod\s+-R\s+777/i;
+// High-risk commands (they ask every time and never ride on "always"). A list, so it errs on the side of
+// asking: deleting trees in sh / cmd / PowerShell (and their short aliases), wiping disks and partitions,
+// throwing away git history or uncommitted work, running code fetched from the net, stopping the machine.
+const DANGER = new RegExp(
+  [
+    String.raw`\brm\s+-[a-z]*[rf]`, // rm -rf, rm -r, rm -f
+    String.raw`\b(del|erase)\b[^\n|&;]*\s\/[sqf]\b`, // del /s /q … (the switches may come last)
+    String.raw`\b(rd|rmdir)\b`, // rd /s, rmdir (any form)
+    String.raw`\b(ri|rm|rmdir|del|erase|rd|remove-item)\b[^\n|&;]*\s-(r|re|rec|recu|recur|recurs|recurse|fo|for|forc|force)\b`, // PowerShell aliases, -r / -fo prefixes
+    String.raw`(^|[;&|(]\s*)format(\.com)?\s+`, // format as a command (format D:), not the word in npm run format:check
+    String.raw`\b(format-volume|clear-disk|remove-partition|initialize-disk|diskpart|mkfs\S*)\b`,
+    String.raw`\bdd\s+if=`,
+    String.raw`>\s*\/dev\/(sd|nvme|disk)`,
+    String.raw`\b(cipher\s+\/w|vssadmin\b.*\bdelete|wbadmin\b.*\bdelete|reg\s+delete|bcdedit|takeown)\b`,
+    String.raw`\b(shutdown|reboot|halt|poweroff|stop-computer|restart-computer)\b`,
+    String.raw`\bgit\s+push\b[^\n]*(--force|--mirror|--delete|\s-f\b|\s\+\S)`, // force, mirror, delete, +refspec
+    String.raw`\bgit\s+reset\s+--hard`,
+    String.raw`\bgit\s+clean\s+-[a-z]*f`,
+    String.raw`\bgit\s+(checkout|restore)\s+(--\s+)?\.(\s|$)`, // throw away every uncommitted change
+    String.raw`\bgit\s+(branch\s+-D|stash\s+(drop|clear)|filter-branch|update-ref\s+-d)\b`,
+    String.raw`\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*\|\s*(sh|bash|zsh|iex|invoke-expression|python3?|node|pwsh|powershell)\b`,
+    String.raw`\b(iex|invoke-expression)\b`,
+    String.raw`\bfind\b[^\n]*\s-delete\b`,
+    String.raw`\bxargs\b[^\n]*\brm\b`,
+    String.raw`\bchmod\s+-R\s+777`,
+    String.raw`:\(\)\s*\{[^}]*\};\s*:`, // fork bomb
+  ].join('|'),
+  'i',
+);
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.venv', '__pycache__']);
 const MAX_OUTPUT = 24000;
@@ -160,7 +218,9 @@ export async function resolveInside(workspace, rel = '.') {
   const abs = path.resolve(workspace, String(rel || '.'));
   if (escapes(workspace, abs)) throw new Error(`path escapes workspace: ${rel}`);
   const root = await realOf(path.resolve(workspace));
-  if (escapes(root, await realOf(abs))) throw new Error(`path leads outside the workspace through a link: ${rel}`);
+  const real = await realOf(abs);
+  if (escapes(root, real)) throw new Error(`path leads outside the workspace through a link: ${rel}`);
+  if (offLimits(abs) || offLimits(real)) throw new Error(`the app's own data folder (settings, keys) is off limits: ${rel}`);
   return abs;
 }
 
@@ -204,50 +264,34 @@ async function readFile(workspace, args) {
 }
 
 async function grep(workspace, args) {
-  let re;
+  const pattern = String(args.pattern || '');
+  if (pattern.length > 500) throw new Error('pattern too long (500 characters at most)');
   try {
-    re = new RegExp(String(args.pattern || ''), 'i');
+    new RegExp(pattern, 'i'); // eslint-disable-line no-new
   } catch (err) {
     throw new Error(`bad regex: ${err.message}`);
   }
   const root = await resolveInside(workspace, args.path);
   const max = Math.max(1, Math.min(200, Number(args.max_results) || 50));
-  const hits = [];
-  let scanned = 0;
-  async function walk(dir) {
-    if (hits.length >= max || scanned > 3000) return;
-    let entries;
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      if (hits.length >= max || scanned > 3000) return;
-      const abs = path.join(dir, e.name);
-      if (e.isSymbolicLink()) continue;
-      if (e.isDirectory()) {
-        if (!SKIP_DIRS.has(e.name)) await walk(abs);
-        continue;
-      }
-      scanned++;
-      let text;
-      try {
-        const st = await fs.stat(abs);
-        if (st.size > 1024 * 1024) continue;
-        text = await fs.readFile(abs, 'utf8');
-      } catch {
-        continue;
-      }
-      if (text.includes('\u0000')) continue;
-      const lines = text.split(/\r?\n/);
-      for (let i = 0; i < lines.length && hits.length < max; i++) {
-        if (re.test(lines[i])) hits.push(`${path.relative(workspace, abs)}:${i + 1}: ${lines[i].trim().slice(0, 200)}`);
-      }
-    }
-  }
-  await walk(root);
-  return { output: hits.join('\n') || '(no matches)', summary: `${hits.length} hits · ${scanned} files` };
+  // the search runs on its own thread with a time limit: a pattern that backtracks forever stops there,
+  // not in the server (Issue #10)
+  const GREP_MS = Math.max(1, Number(process.env.CRUNCH_GREP_TIMEOUT) || 10) * 1000; // seconds (CRUNCH_GREP_TIMEOUT)
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./grep-worker.js', import.meta.url), { workerData: { pattern, root, workspace, max, skipDirs: [...SKIP_DIRS], offLimits: OFF_LIMITS, except: OFF_LIMITS_EXCEPT } });
+    const timer = setTimeout(() => {
+      worker.terminate();
+      reject(new Error(`the search took longer than ${GREP_MS / 1000} s and was stopped (a simpler pattern, or a narrower path, will do)`));
+    }, GREP_MS);
+    worker.once('message', ({ hits, scanned }) => {
+      clearTimeout(timer);
+      worker.terminate();
+      resolve({ output: hits.join('\n') || '(no matches)', summary: `${hits.length} hits · ${scanned} files` });
+    });
+    worker.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
 }
 
 async function writeFile(workspace, args) {
@@ -337,6 +381,7 @@ export async function describeForApproval(name, rawArgs, workspace) {
   };
   if (name === 'run_command') {
     const cmd = String(args.command || '');
+    if (touchesDataDir(cmd)) return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})\n⚠ names the app's own data folder (settings, saved keys): always asked`, risk: 'high', sensitive: true };
     return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})`, risk: DANGER.test(cmd) ? 'high' : 'medium' };
   }
   if (name === 'write_file') {
