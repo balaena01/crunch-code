@@ -16,7 +16,7 @@ import { api } from './api.js';
 import { t, hasKey } from './i18n.js';
 import { radarSVG, rankOf, RANK_COLORS } from './radar.js';
 import { PERMS } from './permission.js';
-import { ICON_NAMES, icEl, iconOf, emojiOf } from './icons.js';
+import { ICON_NAMES, icEl, iconOf, emojiOf, equipGlyph } from './icons.js';
 import { faceCanvas, castFor } from './faces.js';
 import { renderEquipTab } from './equipments.js';
 
@@ -1657,7 +1657,7 @@ export class Guild {
         const eq = h('div.gd-chips');
         for (const e of kit) {
           const on = (p.equipments || []).includes(e.id);
-          const c = h('button.gd-chipt', { type: 'button', class: on ? 'on' : null, style: { '--c': e.color || '#ff8c32' }, 'aria-pressed': on ? 'true' : 'false', title: t('guild.eq.weight', { w: e.weight }) }, h('i', e.icon), e.name);
+          const c = h('button.gd-chipt', { type: 'button', class: on ? 'on' : null, style: { '--c': e.color || '#ff8c32' }, 'aria-pressed': on ? 'true' : 'false', title: t('guild.eq.weight', { w: e.weight }) }, h('i', equipGlyph(e.icon)), e.name);
           c.addEventListener('click', () => {
             const cur = (p.equipments || []).slice();
             const i = cur.indexOf(e.id);

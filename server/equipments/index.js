@@ -427,6 +427,38 @@ class Kit {
     return { file, ids, dispose: () => fs.rmSync(file, { force: true }) };
   }
 
+  // Codex takes MCP servers as -c overrides of its config (~/.codex/config.toml itself is never touched):
+  // command, args, the variables to pass through (their values go in the Codex process's environment), and
+  // default_tools_approval_mode = "prompt", without which Codex runs MCP tools without asking (checked with a
+  // real Codex 0.172 turn: with "prompt" it sends mcpServer/elicitation/request, kind mcp_tool_call, first)
+  codexConfig() {
+    const args = [];
+    const env = {};
+    const ids = [];
+    for (const id of this.ids) {
+      const { manifest } = this.mgr.get(id);
+      const values = this.mgr.envOf(id);
+      if (manifest.mcp.env.some((n) => !values[n])) continue;
+      let bin;
+      try {
+        bin = resolveCommand(manifest.mcp.command);
+      } catch {
+        continue;
+      }
+      const root = manifest.mcp.scope === 'folder' ? path.resolve(this.workspace || '.') : null;
+      const a = manifest.mcp.args.map((x) => (root ? x.split('${workspace}').join(root) : x));
+      const key = `mcp_servers.${id}`;
+      // JSON strings are valid TOML basic strings, so JSON.stringify quotes paths and arrays safely
+      args.push('-c', `${key}.command=${JSON.stringify(bin.command)}`, '-c', `${key}.args=${JSON.stringify([...bin.prefix, ...a])}`, '-c', `${key}.default_tools_approval_mode="prompt"`);
+      if (manifest.mcp.env.length) {
+        args.push('-c', `${key}.env_vars=${JSON.stringify(manifest.mcp.env)}`);
+        for (const n of manifest.mcp.env) env[n] = values[n];
+      }
+      ids.push(id);
+    }
+    return ids.length ? { args, env, ids } : null;
+  }
+
   // a tool named by itself: "github/get_me", or "get_me" when exactly one equipped equipment has it → its full
   // name, or null
   findTool(name) {

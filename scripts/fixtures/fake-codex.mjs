@@ -107,7 +107,25 @@ async function runTurn(params, thread) {
   const accepted = r && (r.decision === 'accept' || r.decision === 'acceptForSession');
   if (accepted) notify('item/commandExecution/outputDelta', { threadId, turnId, itemId: 'c1', delta: 'PASS\n' });
   notify('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: 'c1', status: accepted ? 'completed' : 'declined', aggregatedOutput: accepted ? 'PASS\n' : null, exitCode: accepted ? 0 : null, durationMs: 12 } });
-  const answer = `Codex done: ${text} | decision=${r && r.decision} | resumed=${thread.resumed ? 'yes' : 'no'} | thread=${threadId} | rules=${(thread.instructions || '').includes('ADHD readers') ? 'yes' : 'no'} | model=${params.model || thread.model || 'default'} | effort=${params.effort || 'none'} | images=${images} | sandbox=${params.sandboxPolicy && params.sandboxPolicy.type}`;
+  // -c mcp_servers.<id>.default_tools_approval_mode="prompt": call <id>'s "add", asking first (elicitation)
+  let mcpNote = 'none';
+  const mcpArg = argv.find((x) => /^mcp_servers\.[\w-]+\.command=/.test(x));
+  if (mcpArg) {
+    const server = mcpArg.match(/^mcp_servers\.([\w-]+)\./)[1];
+    const prompt = argv.some((x) => x === `mcp_servers.${server}.default_tools_approval_mode="prompt"`);
+    const vars = (argv.find((x) => x.startsWith(`mcp_servers.${server}.env_vars=`)) || '').split('=').slice(1).join('=');
+    const names = vars ? JSON.parse(vars) : [];
+    notify('item/started', { threadId, turnId, item: { type: 'mcpToolCall', id: 'm1', server, tool: 'add', arguments: { a: 2, b: 3 }, status: 'inProgress' } });
+    let ok = true;
+    if (prompt) {
+      const e = await ask('mcpServer/elicitation/request', { threadId, turnId, serverName: server, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'add', tool_params: { a: 2, b: 3 } }, message: `Allow the ${server} MCP server to run tool "add"?`, requestedSchema: { type: 'object', properties: {} } });
+      ok = !!(e && e.action === 'accept');
+    }
+    if (current.interrupted) return;
+    notify('item/completed', { threadId, turnId, item: { type: 'mcpToolCall', id: 'm1', server, tool: 'add', status: ok ? 'completed' : 'failed', result: ok ? { content: [{ type: 'text', text: '5' }] } : null, error: ok ? null : { message: 'user rejected MCP tool call' } } });
+    mcpNote = `${server}:prompt=${prompt}:allowed=${ok}:env=${names.map((n) => `${n}=${process.env[n] ? 'set' : 'missing'}`).join(',')}`;
+  }
+  const answer = `Codex done: ${text} | mcp=${mcpNote} | decision=${r && r.decision} | resumed=${thread.resumed ? 'yes' : 'no'} | thread=${threadId} | rules=${(thread.instructions || '').includes('ADHD readers') ? 'yes' : 'no'} | model=${params.model || thread.model || 'default'} | effort=${params.effort || 'none'} | images=${images} | sandbox=${params.sandboxPolicy && params.sandboxPolicy.type}`;
   notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
   for (const part of answer.match(/.{1,24}/g)) notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: part });
   notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: answer } });

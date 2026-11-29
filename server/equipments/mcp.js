@@ -32,6 +32,28 @@ export function resolveCommand(cmd) {
   return { command: found, prefix: [] };
 }
 
+// the one-line status of a result: a JSON answer (most MCP servers send one) as what it holds ("16 found",
+// "30 issues", a name), not its first characters; anything else as its first line
+export function summarize(output) {
+  const t = String(output || '').trim();
+  if (/^[[{]/.test(t)) {
+    try {
+      const j = JSON.parse(t);
+      if (Array.isArray(j)) return `${j.length} items`;
+      if (j && typeof j === 'object') {
+        if (typeof j.total_count === 'number') return `${j.total_count} found`;
+        for (const [k, v] of Object.entries(j)) if (Array.isArray(v)) return `${v.length} ${k.replace(/_/g, ' ')}`;
+        for (const k of ['login', 'full_name', 'title', 'name', 'path', 'sha']) if (typeof j[k] === 'string') return j[k].slice(0, 60);
+        const keys = Object.keys(j);
+        return `{${keys.slice(0, 3).join(', ')}${keys.length > 3 ? ', …' : ''}}`;
+      }
+    } catch {
+      /* not one JSON value: fall through */
+    }
+  }
+  return (t.split('\n').find((l) => l.trim()) || '').slice(0, 80);
+}
+
 // a tools/call result → text for the model ({ ok, output, summary })
 export function resultText(result) {
   const parts = [];
@@ -46,8 +68,7 @@ export function resultText(result) {
   let output = parts.join('\n') || '(no output)';
   if (output.length > MAX_RESULT) output = `${output.slice(0, MAX_RESULT)}\n… (cut: ${output.length - MAX_RESULT} more characters)`;
   const ok = !(result && result.isError);
-  const first = output.split('\n').find((l) => l.trim()) || '';
-  return { ok, output, summary: `${ok ? '' : 'error · '}${first.slice(0, 80)}` };
+  return { ok, output, summary: `${ok ? '' : 'error · '}${summarize(output)}` };
 }
 
 export class McpClient {

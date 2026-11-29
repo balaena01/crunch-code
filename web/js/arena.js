@@ -4,7 +4,7 @@ import { actKind, createAct } from './theater.js';
 import { t } from './i18n.js';
 import { typeInfo, typeLabel, BUILTIN_TYPES } from './orch.js';
 import { RANK_COLORS } from './radar.js';
-import { drawIcon, iconOf, plain } from './icons.js';
+import { drawIcon, iconOf, plain, equipGlyph } from './icons.js';
 import { DeepSea } from './deepsea.js';
 import { Screen } from './screen.js';
 import { Sprite } from './sprites.js';
@@ -1711,7 +1711,7 @@ export class Arena {
       g.stroke();
       g.font = `9px ${FONT_DISPLAY}`;
       g.fillStyle = '#150d2c';
-      glyph(g, c.equip.icon || '◆', 0, 1);
+      glyph(g, equipGlyph(c.equip.icon), 0, 1);
       g.restore();
     }
     g.font = `11px ${FONT_DISPLAY}`;
@@ -6415,11 +6415,19 @@ export class Arena {
   // There is deliberately no timer or charge meter: the boss waits as long as you need, and
   // allowing and denying get equally sized feedback, so nothing nudges you toward "yes".
   // auto: decided by the permission mode — the boss only flashes in before it is dealt with
-  encounterStart({ tool, name, color, risk, target, auto = false, worker = null, id = null }) {
+  // STUCK ×n: the model repeating a failing call; a jolt and a red word over the stage
+  stuck(n) {
+    this.shake = Math.max(this.shake, 6 + Math.min(10, n * 2));
+    this.flashAll = Math.max(this.flashAll, 0.12);
+    this.pop(this.w / 2, this.h * 0.32, `STUCK ×${n}`, C.red, 22 + Math.min(10, n * 2));
+  }
+
+  // equip: the equipment whose tool asks (its emblem becomes the RELIC WARDEN's face)
+  encounterStart({ tool, name, color, risk, target, auto = false, worker = null, id = null, equip = null }) {
     // party mode: the boss shows up on the asking worker's lane (or as the MERGE TITAN); the field
     // keeps moving above the dialog instead of cutting to the boss scene
     if (this.pm && !this.pm.done) return this.pmEncounter({ tool, name, color, risk, target, auto, worker, id });
-    this.enc = { tool, name, color, risk, target, born: this.t, state: 'wait', resolvedAt: 0, decision: null, beatT: auto ? 9 : 0.2, auto };
+    this.enc = { tool, name, color, risk, target, equip, born: this.t, state: 'wait', resolvedAt: 0, decision: null, beatT: auto ? 9 : 0.2, auto };
     this.lockUntil = 0;
     this.setScene('boss');
     this.shake = Math.max(this.shake, auto ? 3 : risk === 'high' ? 12 : 7);
@@ -6529,6 +6537,7 @@ export class Arena {
     g.shadowBlur = 20 + beat * 20;
     if (E.tool === 'run_command') this.drawDragon(g, R, E.color);
     else if (E.tool === 'write_file') this.drawGolem(g, R, E.color);
+    else if (/^(use_equipment|mcp):/.test(String(E.tool || ''))) this.drawWarden(g, R, E.color, E.equip);
     else this.drawHydra(g, R, E.color);
     g.restore();
 
@@ -6566,6 +6575,55 @@ export class Arena {
       g.fillText('THE BOSS WAITS FOR YOUR CALL — no time limit', W / 2, y + R * 1.55 + 10);
       g.globalAlpha = 1;
     }
+  }
+
+  // RELIC WARDEN (an equipment's tool asks): a floating stone tablet in the equipment's colour with the
+  // equipment's own emblem as its face (GitHub: the octopus), runes circling it, eyes that blink
+  drawWarden(g, R, color, equip) {
+    const t = this.t;
+    const bob = Math.sin(t * 2.2) * R * 0.06;
+    g.save();
+    g.translate(0, bob);
+    // the tablet: an octagon, a dark core, a bright rim
+    const oct = (r) => {
+      g.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = Math.PI / 8 + (i * Math.PI) / 4;
+        g.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      g.closePath();
+    };
+    g.fillStyle = color;
+    oct(R * 1.05);
+    g.fill();
+    g.shadowBlur = 0;
+    g.fillStyle = '#120a26';
+    oct(R * 0.88);
+    g.fill();
+    g.strokeStyle = color;
+    g.lineWidth = 2;
+    oct(R * 0.74);
+    g.stroke();
+    // the face: the equipment's emblem, big, pixel for pixel
+    const size = Math.round(R * 1.1);
+    g.fillStyle = color;
+    if (!drawIcon(g, equipGlyph(equip && equip.icon), -size / 2, -size / 2, size)) drawIcon(g, '🎒', -size / 2, -size / 2, size);
+    // eyes over the face: a slow blink
+    const open = Math.abs(Math.sin(t * 0.9)) > 0.08 ? 1 : 0.15;
+    g.fillStyle = C.lemon;
+    for (const s of [-1, 1]) g.fillRect(s * R * 0.36 - R * 0.07, -R * 0.62, R * 0.14, R * 0.1 * open);
+    g.restore();
+    // runes circling the tablet
+    for (let i = 0; i < 6; i++) {
+      const a = t * 1.3 + (i * Math.PI) / 3;
+      const rx = Math.cos(a) * R * 1.45;
+      const ry = Math.sin(a) * R * 0.55 + bob;
+      g.globalAlpha = 0.55 + 0.45 * Math.sin(a * 2);
+      g.fillStyle = i % 2 ? color : C.lemon;
+      g.fillRect(rx - 3, ry - 3, 6, 6);
+      g.fillRect(rx - 1, ry - 7, 2, 14);
+    }
+    g.globalAlpha = 1;
   }
 
   drawDragon(g, R, color) {

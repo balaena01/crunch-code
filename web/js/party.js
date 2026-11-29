@@ -10,6 +10,7 @@
 import { toVar } from './theme.js';
 import { api } from './api.js';
 import { t } from './i18n.js';
+import { equipGlyph } from './icons.js';
 import { placeNear } from './popover.js';
 import { radarSVG, rankOf, RANK_COLORS } from './radar.js';
 import { authOf, BUILTIN_TYPES, typeInfo, typeLabel } from './orch.js';
@@ -926,7 +927,7 @@ export class PartySelect {
     if (eq.length) {
       const row = el('div', 'hc-equip');
       for (const e of eq) {
-        const b = el('i', '', e.icon);
+        const b = el('i', '', equipGlyph(e.icon));
         b.style.setProperty('--eq', e.color);
         b.title = e.name;
         row.appendChild(b);

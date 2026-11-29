@@ -173,6 +173,16 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   const defs = kit ? [...TOOL_DEFS, ...EQUIP_TOOL_DEFS] : TOOL_DEFS;
   const known = new Set(defs.map((d) => d.function.name));
   const routeCall = routeFor(kit, known);
+  // the same call failing again (one model retried a wrong tool name five times): the result says so
+  const fails = new Map();
+  const nudge = (tc, res) => {
+    if (res.ok || /denied/.test(res.summary || '')) return res;
+    const key = `${tc.function.name}|${tc.function.arguments || ''}`;
+    const n = (fails.get(key) || 0) + 1;
+    fails.set(key, n);
+    if (n < 2) return res;
+    return { ...res, output: `${res.output}\n\n(This exact call has now failed ${n} times. Do not repeat it: change the tool, its name or its arguments, or ask the user.)` };
+  };
   const sys = { role: 'system', content: systemPrompt({ workspace: config.workspace, replyLang: config.replyLang, permission: config.permission }) };
   const convo = [sys, ...messages];
   // the equipped listing: a session keeps it in its history (prompt.js contextUpdate); a RAID worker's
@@ -310,7 +320,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       emit({ type: 'tool.call', id: tc.id, name, args });
       if (!known.has(name)) {
         // say what exists, so the model can correct itself instead of retrying the same call
-        const output = `Unknown tool "${name}". The tools you have are exactly: ${[...known].join(', ')}.${kit ? ` Equipment tools are not called by name: use equipment_tools to look one up and use_equipment to run it.` : ''}`;
+        const output = nudge(tc, { ok: false, summary: 'unknown tool', output: `Unknown tool "${name}". The tools you have are exactly: ${[...known].join(', ')}.${kit ? ` Equipment tools are not called by name: use equipment_tools to look one up and use_equipment to run it.` : ''}` }).output;
         emit({ type: 'tool.result', id: tc.id, ok: false, summary: 'unknown tool', output, ms: 0 });
         if (wfId) emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', memberId: tc.id, status: 'failed' });
         return { role: 'tool', tool_call_id: tc.id, content: output };
@@ -327,6 +337,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       } else {
         res = await executeTool(name, args, config.workspace, signal);
       }
+      res = nudge(tc, res);
       emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: res.output.slice(0, 4000), ms: Date.now() - started });
       if (wfId) emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', memberId: tc.id, status: res.ok ? 'done' : 'failed' });
       return { role: 'tool', tool_call_id: tc.id, content: res.output };
@@ -342,7 +353,8 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
         a = null;
       }
       const started = Date.now();
-      const finish = (res) => {
+      const finish = (r0) => {
+        const res = nudge(tc, r0);
         emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: res.output.slice(0, 4000), ms: Date.now() - started });
         if (wfId) emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', memberId: tc.id, status: res.ok ? 'done' : 'failed' });
         return { role: 'tool', tool_call_id: tc.id, content: res.output };

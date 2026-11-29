@@ -89,7 +89,7 @@ try {
   // an installed equipment with a long description, a long command and a value it needs (GUILD → EQUIPMENTS,
   // the 🎒 menu); CHECK reads its tools so the tool chips are there too
   const fakeMcp = path.join(ROOT, 'scripts', 'fixtures', 'fake-mcp.mjs');
-  await api('POST', '/api/equipments', { text: JSON.stringify({ mcpServers: { 'A Very Long Equipment Name For Layout Checks': { command: 'node', args: [fakeMcp, '--some-really-long-option-name=with-a-long-value-that-should-wrap'], env: { SOME_VERY_LONG_ENVIRONMENT_VARIABLE_NAME_TOKEN: 'x' } } } }) });
+  await api('POST', '/api/equipments', { text: JSON.stringify({ mcpServers: { 'A Very Long Equipment Name For Layout Checks': { command: 'node', args: [fakeMcp, '--some-really-long-option-name=with-a-long-value-that-should-wrap'], env: { SOME_VERY_LONG_ENVIRONMENT_VARIABLE_NAME_TOKEN: 'x', FAKE_MCP_LONG: '1' } } } }) });
   await api('POST', '/api/equipments/a-very-long-equipment-name-for-l/check', {});
   // a session with one finished turn (the mock asks to run a command: say no)
   const chat = await api('POST', '/api/sessions', { });
@@ -98,7 +98,9 @@ try {
   for (let i = 0; i < 160; i++) {
     const d = await api('GET', `/api/sessions/${chat.id}`);
     const p = d && d.session && d.session.pending;
-    if (p && p.id && p.kind !== 'party') await api('POST', '/api/approval', { id: p.id, decision: 'deny' });
+    // the equipment's tool ("<equipment>/<tool>") is allowed, so its row gets a long status (the mock runs
+    // nothing); everything else is refused
+    if (p && p.id && p.kind !== 'party') await api('POST', '/api/approval', { id: p.id, decision: String(p.tool || '').includes('/') ? 'allow' : 'deny' });
     if (d && !d.run && d.turns.length) break;
     await sleep(250);
   }

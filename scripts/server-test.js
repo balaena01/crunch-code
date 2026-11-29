@@ -672,7 +672,7 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
         if (turnTools === 2) return res.end(`${call('add', { a: 1, b: 2 })}${say({}, 'tool_calls')}data: [DONE]
 
 `);
-        if (turnTools === 4) return res.end(`${call('nonsense', {})}${say({}, 'tool_calls')}data: [DONE]
+        if (turnTools === 4 || turnTools === 6) return res.end(`${call('nonsense', {})}${say({}, 'tool_calls')}data: [DONE]
 
 `);
         return res.end(`${say({ content: 'done' }, 'stop')}data: [DONE]
@@ -726,7 +726,8 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
     check(calls[1] && calls[1].name === 'fake/add' && ts.evs.some((e) => e.type === 'approval.request' && e.tool === 'use_equipment:fake/add') && results[1] && results[1].output === '3', `an equipped tool called by its bare name runs through use_equipment, asking first (${calls[1] && calls[1].name} → ${results[1] && results[1].output})`);
     check(results[2] && !results[2].ok && /exactly: .*equipment_tools, use_equipment/.test(results[2].output), `an unknown tool is answered with the tools that exist (${results[2] && results[2].output.slice(0, 90)})`);
     const hist = seen.filter((j) => j.model === 'sloppy').pop().messages.filter((m) => m.role === 'assistant' && m.tool_calls).map((m) => m.tool_calls[0].function.name);
-    check(hist.join() === 'equipment_tools,use_equipment,nonsense', `the history keeps the routed names (${hist.join()})`);
+    check(hist.join() === 'equipment_tools,use_equipment,nonsense,nonsense', `the history keeps the routed names (${hist.join()})`);
+    check(results[3] && /has now failed 2 times. Do not repeat it/.test(results[3].output) && !/failed 2 times/.test(results[2].output), `the same failing call twice: the second result tells the model to change course (${results[3] && results[3].output.slice(-90)})`);
     await request('DELETE', `/api/sessions/${SS.id}`);
   }
   await request('DELETE', '/api/settings/providers/equipllm');
@@ -994,8 +995,18 @@ await request('DELETE', `/api/sessions/${H2.id}`);
   const runDir = path.join(dataDir, 'run');
   const left = fs.existsSync(runDir) ? fs.readdirSync(runDir).filter((f) => f.startsWith('mcp-')) : [];
   check(left.length === 0, `the MCP config with the values is removed after the turn (${left.join(', ') || 'none left'})`);
+  // and through Codex: -c mcp_servers.<id>… with default_tools_approval_mode=prompt; Codex asks (elicitation,
+  // kind mcp_tool_call) and that is the BOSS; the values reach it through the environment (env_vars)
   const CX = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'codex/fake-codex' })).json;
-  check(CX.equipWorks === false, 'Codex keeps its own MCP setup: equipment is marked as not working there');
+  const cxWorn = (await request('PATCH', `/api/sessions/${CX.id}`, { equipments: ['fakeq'], permission: 'ask' })).json;
+  check(cxWorn.equipWorks === true, 'equipment works with Codex too');
+  const tx = await sessionTurn(CX.id, '装備を使って', () => 'allow');
+  await tx.st.done;
+  const xsaid = tx.evs.filter((e) => e.type === 'text.delta').map((e) => e.text).join('');
+  const xcall = tx.evs.find((e) => e.type === 'tool.call' && e.name === 'fakeq/add');
+  const xres = xcall && tx.evs.find((e) => e.type === 'tool.result' && e.id === xcall.id);
+  check(/mcp=fakeq:prompt=true:allowed=true:env=FAKE_TOKEN=set/.test(xsaid), `Codex gets the equipment with prompt mode and its values (${(xsaid.match(/mcp=[^|]*/) || [''])[0]})`);
+  check(xcall && xcall.equip && tx.evs.some((e) => e.type === 'approval.request' && e.tool === 'use_equipment:fakeq/add') && xres && xres.ok && xres.output === '5', `Codex's MCP call asks as the equipment's tool and its result reads as text (${xres && xres.output})`);
   await request('DELETE', `/api/sessions/${CE.id}`);
   await request('DELETE', `/api/sessions/${CX.id}`);
   await request('DELETE', '/api/equipments/fakeq');
