@@ -354,6 +354,7 @@ function serveStatic(req, res, pathname) {
     return;
   }
   if (rel === '/') rel = '/index.html';
+  if (rel === '/favicon.ico') rel = '/icons/favicon.ico'; // asked for by browsers before (or without) the page's own <link>
   const ca = rel.match(/^\/assets\/characters\/([a-z0-9-]{1,40})\/([\w.-]{1,80})$/);
   const own = ca && studio.assetFile(ca[1], ca[2]);
   if (own && !own.startsWith(WEB_ROOT + path.sep)) {

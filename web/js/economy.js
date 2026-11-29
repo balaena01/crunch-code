@@ -19,6 +19,11 @@ const KEY = 'adhd-herness:save:v1'; // old app name kept on purpose: saved progr
 export const CARD_LEVELS = [1, 3, 8, 20, 50, 120, 300];
 export const cardLevel = (uses) => CARD_LEVELS.filter((n) => uses >= n).length;
 
+// STREAK: how long after the last clear's SEND a new turn may be sent and still continue it
+export const STREAK_IDLE = 30 * 60 * 1000;
+// its multiplier: ×1 for the first clear, +0.1 for each one after, up to ×3 (21 in a row)
+export const streakMult = (n) => Math.round((1 + 0.1 * Math.min(20, Math.max(0, n - 1))) * 10) / 10;
+
 export class Economy {
   constructor() {
     this.listeners = {};
@@ -29,6 +34,7 @@ export class Economy {
     this.stats = { keys: 0, lines: 0, bestCombo: 0, bestMult: 1, turns: 0, tokensIn: 0, tokensOut: 0, tools: 0, crits: 0, perfects: 0 };
     this.cards = {};
     this.paid = []; // turn ids already rewarded (watched live or collected)
+    this.streak = { n: 0, at: 0, best: 0 }; // consecutive clears (STREAK); at: when the last one was sent
     this.load();
   }
 
@@ -124,10 +130,33 @@ export class Economy {
     this.dirty = true;
   }
 
+  // STREAK: clears in a row. A turn sent within STREAK_IDLE of the last clear's SEND continues it; a failed
+  // turn ends it (a turn you stop yourself neither adds nor ends). Its multiplier joins the SCORE (heat.js).
+  streakNow(at = Date.now()) {
+    const S = this.streak;
+    return S.n && at - S.at <= STREAK_IDLE ? S.n : 0;
+  }
+
+  // a clear: the streak it makes (sentAt: when the turn was sent, so a long turn never breaks it)
+  streakClear(sentAt = Date.now()) {
+    const n = this.streakNow(sentAt) + 1;
+    this.streak = { n, at: Math.max(sentAt, this.streak.at || 0), best: Math.max(this.streak.best || 0, n) };
+    this.dirty = true;
+    return n;
+  }
+
+  // a failed turn: returns the streak that was lost (0 when there was none)
+  streakBreak(at = Date.now()) {
+    const lost = this.streakNow(at);
+    this.streak = { n: 0, at: 0, best: this.streak.best || 0 };
+    this.dirty = true;
+    return lost;
+  }
+
   save() {
     this.dirty = false;
     try {
-      localStorage.setItem(KEY, JSON.stringify({ dopa: this.dopa, lifetime: this.lifetime, level: this.level, levels: this.levels, stats: this.stats, cards: this.cards, paid: this.paid }));
+      localStorage.setItem(KEY, JSON.stringify({ dopa: this.dopa, lifetime: this.lifetime, level: this.level, levels: this.levels, stats: this.stats, cards: this.cards, paid: this.paid, streak: this.streak }));
     } catch {
       /* storage may be unavailable (private mode) — progress just won't persist */
     }
@@ -145,6 +174,7 @@ export class Economy {
       this.stats = { ...this.stats, ...(s.stats || {}) };
       this.cards = s.cards && typeof s.cards === 'object' ? s.cards : {};
       this.paid = Array.isArray(s.paid) ? s.paid.slice(-300) : [];
+      if (s.streak && typeof s.streak === 'object') this.streak = { n: Number(s.streak.n) || 0, at: Number(s.streak.at) || 0, best: Number(s.streak.best) || 0 };
     } catch {
       /* corrupt or unavailable save — start fresh */
     }

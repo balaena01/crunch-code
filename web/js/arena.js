@@ -6646,11 +6646,12 @@ export class Arena {
       g.fillText('RANK', W * 0.84, H * 0.42 + Math.min(52, H * 0.2));
     }
 
-    // SCORE = POWER × MULT × BATTLE × RANK (heat.js): one factor every 0.3s, then the total counts up
+    // SCORE = POWER × MULT × BATTLE × RANK × STREAK (heat.js): one factor every 0.3s, then the total counts up
     const S = R.score;
     let scoreText = '—';
     if (S && S.score) {
       const parts = [fmt(S.power), `× ${S.mult.toFixed(2)}`, `× ${S.battle.toFixed(2)}`, `× ${S.rank}${S.rankMult}`];
+      if (S.streakMult > 1) parts.push(`× STREAK ${S.streakMult.toFixed(1)}`);
       const shown = Math.max(0, Math.min(parts.length, Math.floor((age - 0.8) / 0.3) + 1));
       if (shown > (R.factors || 0)) {
         R.factors = shown;
@@ -6680,7 +6681,18 @@ export class Arena {
       g.font = `10px ${FONT_MONO}`;
       g.fillStyle = C.dim;
       g.fillText(k, 18 - (1 - a) * 20, y);
-      g.font = `${k === 'Cr' ? 15 : k === 'SCORE' ? 11 : 12}px ${FONT_DISPLAY}`;
+      // a long value (the SCORE sum on a phone) shrinks to fit before the RANK letter / the edge
+      let size = k === 'Cr' ? 15 : k === 'SCORE' ? 11 : 12;
+      // the RANK letter (Math.min(90, H * 0.36) px, centred at W * 0.84, H * 0.42) is in the way of the rows beside it
+      const rankPx = Math.min(90, H * 0.36);
+      const besideRank = !R.aborted && !R.failed && Math.abs(y - 4 - H * 0.42) < rankPx * 0.6 + 8;
+      const room = (besideRank ? W * 0.84 - rankPx * 0.45 - 8 : W - 12) - 118;
+      g.font = `${size}px ${FONT_DISPLAY}`;
+      const wide = g.measureText(v).width;
+      if (wide > room && room > 0) {
+        size = Math.max(7, Math.floor((size * room) / wide));
+        g.font = `${size}px ${FONT_DISPLAY}`;
+      }
       g.fillStyle = k === 'Cr' || k === 'SCORE' ? C.lemon : C.ink;
       g.fillText(v, 118 - (1 - a) * 20, y);
     });

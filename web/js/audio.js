@@ -19,6 +19,8 @@ const MOTIFS = {
   cascade: [[19, 0.25], [16, 0.25], [12, 0.25], [7, 0.25], [4, 0.25], [7, 0.25], [12, 1.25]],
   sparkle: [[12, 0.125], [16, 0.125], [19, 0.125], [24, 0.125], [19, 0.125], [24, 0.75]],
 };
+// STREAK ticks climb a major scale
+const RUN_STREAK = [0, 2, 4, 5, 7, 9, 11, 12];
 // combo / chain tiers each get their own phrase, climbing in complexity
 const TIER_MOTIF = ['rise', 'rise', 'hop', 'swing', 'power', 'triumph', 'sparkle'];
 const KIND_SOUND = {
@@ -670,6 +672,53 @@ export class Sfx {
   // pachinko pre-notice chirps → siren + riser while the counter rolls → a huge landing →
   // a long fanfare over a victory beat, bell towers, and a coin hopper that keeps paying.
   // Returns the landing time (seconds) so the visuals can sync.
+  // COLOR UP: the screen unlocks more colours, like an old computer switching graphics mode. A chip
+  // arpeggio runs up through the new palette: each stage starts higher, runs longer (4 notes at 4 COLOR …
+  // 14 at RAINBOW MAX) and adds a layer (lead, bell, kyuin, crash, sub), so you can hear which stage it is.
+  colorUp(stage = 1) {
+    if (!this.live || performance.now() < (this.blockUntil || 0)) return;
+    stage = Math.max(1, Math.min(6, stage));
+    const RUN = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26, 28, 31];
+    const key = [0, 0, 2, 4, 5, 7, 9][stage];
+    const n = 2 + stage * 2;
+    const step = 0.05 - stage * 0.003;
+    const lead = stage >= 4 ? 0.22 : 0; // the bigger stages wind up first
+    if (stage >= 4) this.kyuin({ vol: 0.05, high: 0.9 + stage * 0.08 });
+    this.noise({ t: lead, dur: n * step + 0.1, vol: 0.03 + stage * 0.006, type: 'bandpass', f: 700, f2: 4000 + stage * 1200, q: 2, a: n * step, wet: 0.5 });
+    for (let i = 0; i < n; i++) {
+      const at = lead + i * step;
+      const semi = key + RUN[i];
+      this.note('chip', { t: at, semi, dur: 0.08, vol: 0.04, pan: (i / n - 0.5) * 1.4 });
+      if (stage >= 3 && i % 2 === 0) this.note('lead', { t: at, semi: semi + 12, dur: 0.1, vol: 0.02 });
+    }
+    const land = lead + n * step;
+    // the landing chord: the new stage's own key
+    this.impact({ t: land, power: 0.3 + stage * 0.12 });
+    this.brass({ t: land, notes: [key, key + 4, key + 7, key + 12], base: 12, dur: 0.5 + stage * 0.08, vol: 0.03 + stage * 0.006 });
+    if (stage >= 4) this.bellTower({ t: land, n: 2 + stage, vol: 0.035 });
+    if (stage >= 5) {
+      this.crash({ t: land, vol: 0.09 });
+      this.sub({ t: land, f: 60, f2: 26, dur: 1.1, vol: 0.3 });
+    }
+    if (stage >= 6) this.sparkle({ t: land + 0.15, vol: 0.03 });
+  }
+
+  // STREAK +1: n quick rising ticks (up to 8), then a bell a step higher for every clear in a row
+  streakUp(n = 1) {
+    if (!this.live || !this.gate('streak', 400)) return;
+    const k = Math.min(8, Math.max(1, n));
+    for (let i = 0; i < k; i++) this.note('chip', { t: i * 0.045, semi: 7 + RUN_STREAK[i], dur: 0.05, vol: 0.03 });
+    this.bell({ t: k * 0.045, f: hz(Math.min(24, n) + 12), vol: 0.05, dur: 0.9 });
+  }
+
+  // the streak is lost: a soft power-down (a sigh, not a punishment)
+  streakBreak() {
+    if (!this.live) return;
+    this.tone({ f: 520, f2: 130, type: 'sawtooth', dur: 0.5, vol: 0.03, a: 0.01, wet: 0.3 });
+    this.note('pluck', { t: 0.08, semi: 4, vol: 0.04 });
+    this.note('pluck', { t: 0.22, semi: -1, vol: 0.04 });
+  }
+
   jackpotFinale(level = 2) {
     const roll = 1.0 + level * 0.25;
     const t1 = 0.2;

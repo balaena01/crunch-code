@@ -530,6 +530,20 @@ check(detail.turns[0].model && detail.turns[0].model.ref === 'mock/mock-agent', 
 // ── 5. models + folders ──
 const models0 = (await request('GET', '/api/models')).json;
 check(models0.models.some((x) => x.ref === 'mock/mock-agent' && x.ready) && models0.models.some((x) => x.ref === 'deepseek/deepseek-reasoner'), 'built-in models: mock + DeepSeek');
+{
+  // the brand icons: every icon the manifest and the page name is served, with the right type
+  const typeOf = (p) => new Promise((resolve) => http.get({ host: '127.0.0.1', port: PORT, path: p }, (res) => (res.resume(), resolve(`${res.statusCode} ${String(res.headers['content-type']).split(';')[0]}`))).on('error', () => resolve('error')));
+  const page = (await request('GET', '/')).body;
+  const manifest = JSON.parse((await request('GET', '/manifest.webmanifest')).body);
+  const named = [...new Set([...manifest.icons.map((i) => i.src), ...[...page.matchAll(/<link rel="(?:icon|apple-touch-icon)"[^>]*href="([^"]+)"/g)].map((m) => m[1]), ...[...page.matchAll(/<img[^>]*src="(\/assets\/branding\/[^"]+)"/g)].map((m) => m[1])])];
+  const bad = [];
+  for (const p of named) {
+    const got = await typeOf(p);
+    if (!/^200 image\/(png|x-icon)$/.test(got)) bad.push(`${p} → ${got}`);
+  }
+  check(named.length >= 6 && !bad.length, `every brand icon the manifest / page names is served (${named.length} checked${bad.length ? `; bad: ${bad.join(', ')}` : ''})`);
+  check((await typeOf('/favicon.ico')) === '200 image/x-icon', '/favicon.ico (asked for by browsers on their own) is the official icon');
+}
 const addProv = await request('PUT', '/api/settings/providers/ollama', { baseURL: 'http://127.0.0.1:9/v1', models: [{ id: 'llama3:8b', label: 'Llama 3 8B', efforts: ['off', 'high'] }, { id: 'llava', vision: true }] });
 check(addProv.status === 200 && addProv.json.models.some((x) => x.ref === 'ollama/llama3:8b' && x.ready && x.efforts), `adding a local provider with models (got ${addProv.status} ${addProv.body.slice(0, 120)})`);
 const noKey = await request('PUT', '/api/settings/providers/gateway', { label: 'Gateway', baseURL: 'https://gateway.invalid/v1', apiKey: 'sk-test-1234567890', models: [{ id: 'gw-1' }] });
