@@ -37,6 +37,7 @@ function lines(output) {
 export function actKind(name = '') {
   const look = cardLook(name);
   if (look && look.act) return look.act;
+  if (name === 'equipment_tools') return 'rummage'; // looking up an equipment's tools: the bag
   const n = String(name).toLowerCase().replace(/^[a-z0-9-]+\//, ''); // an equipment tool: its own name
   if (/workflow|subagent|agent|team|task/.test(n)) return 'summon';
   if (/bash|shell|exec|run|terminal|command|test/.test(n)) return 'exec';
@@ -956,7 +957,160 @@ class GenericAct extends Act {
   }
 }
 
-const ACTS = { scan: ScanAct, read: ReadAct, search: SearchAct, exec: ExecAct, forge: ForgeAct, summon: SummonAct, generic: GenericAct };
+// ── equipment_tools: rummaging in the bag. Fast and crunchy: the bag shakes (squash and stretch, a rustle on
+// every beat), rips open, and the tools it found fly out in arcs one after another (each a pop that climbs,
+// a thud and a crack under it, faster and faster), then the flap slams shut under the stamp
+class RummageAct extends Act {
+  constructor(card, env) {
+    super(card, env);
+    this.kind = 'rummage';
+    this.color = (card.equip && card.equip.color) || C.orange;
+    this.kick = 0;
+  }
+
+  get beatEvery() {
+    return 0.11;
+  }
+
+  get cap() {
+    return 16;
+  }
+
+  onBeat() {
+    this.kick = 1;
+  }
+
+  updateWork(dt) {
+    this.kick = Math.max(0, this.kick - dt * 9);
+  }
+
+  startPayoff(result) {
+    super.startPayoff(result);
+    if (!this.ok) return;
+    this.next = 0.14; // the rip comes first, then the tools
+    this.interval = clamp(0.7 / Math.max(1, this.items.length), 0.035, 0.09);
+    this.env.sfx.rummageOpen();
+    this.env.beat(1);
+  }
+
+  // equipment_tools prints one JSON object per tool ({"tool":"github/list_issues",…}); the mock prints names
+  parse(result) {
+    return lines(result.output)
+      .map((s) => {
+        try {
+          const j = JSON.parse(s);
+          return j && j.tool ? { name: String(j.tool).replace(/^[^/]*\//, '') } : null;
+        } catch {
+          return /^[\w.-]+\/[\w.-]+$/.test(s) ? { name: s.replace(/^[^/]*\//, '') } : null;
+        }
+      })
+      .filter(Boolean);
+  }
+
+  stampText() {
+    return this.total ? `${this.total} TOOLS` : 'EMPTY';
+  }
+
+  // the bag: a pixel backpack; squash = how hard it is being shaken, open = how far the flap is up
+  drawBag(g, x, y, s, squash, open) {
+    const col = this.color;
+    g.save();
+    g.translate(x, y);
+    g.scale(s * (1 + squash * 0.12), s * (1 - squash * 0.1));
+    g.fillStyle = '#05030b';
+    g.fillRect(-25, -18, 50, 44); // outline
+    g.fillStyle = col;
+    g.fillRect(-23, -16, 46, 40); // body
+    g.fillStyle = 'rgba(0,0,0,0.28)';
+    g.fillRect(-23, 14, 46, 10); // shade
+    g.fillRect(-12, 2, 24, 12); // pocket
+    g.fillStyle = '#05030b';
+    g.fillRect(-4, 6, 8, 3); // pocket buckle
+    g.fillRect(-14, -26, 28, 4); // handle
+    g.fillRect(-14, -26, 4, 10);
+    g.fillRect(10, -26, 4, 10);
+    // the flap, hinged at the back edge
+    g.save();
+    g.translate(0, -16);
+    g.rotate(-open * 1.9);
+    g.fillStyle = '#05030b';
+    g.fillRect(-26, -3, 52, 16);
+    g.fillStyle = col;
+    g.fillRect(-24, -1, 48, 12);
+    g.fillStyle = 'rgba(255,255,255,0.35)';
+    g.fillRect(-24, -1, 48, 3);
+    g.restore();
+    g.restore();
+  }
+
+  drawWork(g) {
+    const b = this.box;
+    const shake = this.kick;
+    const x = b.cx + Math.sin(this.t * 61) * 4 * shake;
+    const y = b.cy + 6 - shake * 5;
+    this.drawBag(g, x, y, 1.5, shake, 0.12 + shake * 0.25);
+    // dust and question marks puffing out of the gap
+    g.font = `11px ${FONT_DISPLAY}`;
+    g.textAlign = 'center';
+    for (let i = 0; i < 4; i++) {
+      const a = (this.t * 1.7 + i / 4) % 1;
+      g.globalAlpha = 1 - a;
+      g.fillStyle = i % 2 ? C.lemon : this.color;
+      g.fillText(i % 2 ? '?' : '·', x + Math.sin(i * 2.4 + this.t * 3) * 26, y - 32 - a * 30);
+    }
+    g.globalAlpha = 1;
+    this.header(g, 'RUMMAGING', String(this.card.label || ''));
+  }
+
+  drawPayoff(g) {
+    const b = this.box;
+    const n = this.items.length;
+    const cols = clamp(Math.ceil(Math.sqrt(n * 2.2)), 2, 5);
+    const cw = (b.w - 16) / cols;
+    const top = b.y + 42;
+    const bagX = b.cx;
+    const bagY = b.y + b.h - 40;
+    const closing = this.doneAt != null ? clamp((this.pt - this.doneAt) / 0.12, 0, 1) : 0;
+    const open = this.pt < 0.14 ? back(this.pt / 0.14) : 1 - closing;
+    const recoil = this.shown && this.age(this.shown - 1) >= 0 ? Math.max(0, 1 - this.age(this.shown - 1) / 0.08) : 0;
+    this.drawBag(g, bagX, bagY, 1.2, recoil * 0.6 + closing * 0.8, open);
+    this.header(g, `FOUND ${Math.min(this.shown, n)}/${this.total}`, String(this.card.label || ''));
+    g.font = `12px ${FONT_MONO}`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    this.items.forEach((it, i) => {
+      const age = this.age(i);
+      if (age < 0) return;
+      const tx = b.x + 8 + (i % cols) * cw + cw / 2;
+      const ty = top + Math.floor(i / cols) * 26;
+      if (ty > bagY - 30) return;
+      // a ballistic arc out of the bag, a little overshoot, then it sits
+      const k = clamp(age / 0.2, 0, 1);
+      const x = bagX + (tx - bagX) * ease(k);
+      const y = bagY - 20 + (ty - bagY + 20) * k - Math.sin(k * Math.PI) * 46;
+      const s = k < 1 ? 0.6 + k * 0.5 : 1 + Math.max(0, 0.15 - (age - 0.2)) ;
+      g.save();
+      g.translate(x, y);
+      g.rotate((1 - k) * (i % 2 ? 0.5 : -0.5));
+      g.scale(s, s);
+      const w = Math.min(cw - 6, g.measureText(it.name).width + 14);
+      g.fillStyle = '#05030b';
+      g.fillRect(-w / 2 - 2, -12, w + 4, 24);
+      g.fillStyle = k < 1 ? '#ffffff' : this.color;
+      g.fillRect(-w / 2, -10, w, 20);
+      g.fillStyle = '#05030b';
+      g.fillText(fit(g, it.name, w - 6), 0, 1);
+      g.restore();
+    });
+  }
+
+  onItem(i) {
+    this.env.sfx.theaterTick('rummage', i);
+    this.env.beat(0.5);
+  }
+}
+
+const ACTS = { scan: ScanAct, read: ReadAct, search: SearchAct, exec: ExecAct, forge: ForgeAct, summon: SummonAct, rummage: RummageAct, generic: GenericAct };
 
 export function createAct(card, env) {
   const Cls = ACTS[card.kind] || GenericAct;

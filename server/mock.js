@@ -182,7 +182,7 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     // a tool with its own card art shows the equipment best
     const pick = tools.find((x) => (it.manifest.cards[x.name] || {}).art) || tools[0];
     const first = pick ? pick.name : 'tool';
-    emit({ type: 'tool.call', id: 'e1', name: 'equipment_tools', args: JSON.stringify({ equipment: eid }), card: { act: 'search', rarity: 1 } });
+    emit({ type: 'tool.call', id: 'e1', name: 'equipment_tools', args: JSON.stringify({ equipment: eid }), card: { act: 'rummage', rarity: 1 } });
     await sleep(500 * rand(0.7, 1.3), signal);
     emit({
       type: 'tool.result',

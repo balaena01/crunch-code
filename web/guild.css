@@ -2,7 +2,7 @@
    The card takes the active tab's colour as --tc; hero cards take their rank colour as --rc.
    Localized text uses var(--body); the display font is for English titles and rank letters. */
 
-.guild { --gd: var(--grape); --gold: var(--gold); }
+.guild { --gd: var(--grape); }
 .gd-card {
   --tc: var(--lemon);
   position: relative;

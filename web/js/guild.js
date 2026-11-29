@@ -1455,7 +1455,7 @@ export class Guild {
 
   renderProfiles() {
     const src = this.cache.profiles || {};
-    const norm = (p) => ({ id: '', name: '', icon: '🗡', modelRef: null, effort: null, permission: 'inherit', rolePrompt: '', goodAt: [], maxSteps: null, timeoutMs: null, tools: true, ...p });
+    const norm = (p) => ({ id: '', name: '', icon: '🗡', modelRef: null, effort: null, permission: 'inherit', rolePrompt: '', goodAt: [], maxSteps: null, timeoutMs: null, tools: true, equipments: [], ...p });
     const d = this.draft('profiles', () => ({ defaultWorker: src.defaultWorker || 'default', profiles: (src.profiles || []).map(norm) }));
     const v = d.value;
     if (this.ui.profIdx >= v.profiles.length) this.ui.profIdx = Math.max(0, v.profiles.length - 1);
@@ -1651,6 +1651,28 @@ export class Guild {
         chips.append(c);
       }
       form.append(field(t('guild.prof.goodAt'), chips, t('guild.prof.goodAtHelp'), true));
+      // its own equipment: a worker with this profile wears these instead of the session's
+      const kit = this.equipStore ? this.equipStore.list : [];
+      if (kit.length) {
+        const eq = h('div.gd-chips');
+        for (const e of kit) {
+          const on = (p.equipments || []).includes(e.id);
+          const c = h('button.gd-chipt', { type: 'button', class: on ? 'on' : null, style: { '--c': e.color || '#ff8c32' }, 'aria-pressed': on ? 'true' : 'false', title: t('guild.eq.weight', { w: e.weight }) }, h('i', e.icon), e.name);
+          c.addEventListener('click', () => {
+            const cur = (p.equipments || []).slice();
+            const i = cur.indexOf(e.id);
+            if (i >= 0) cur.splice(i, 1);
+            else cur.push(e.id);
+            p.equipments = cur;
+            c.classList.toggle('on', i < 0);
+            c.setAttribute('aria-pressed', i < 0 ? 'true' : 'false');
+            this.tick();
+            touch();
+          });
+          eq.append(c);
+        }
+        form.append(field(t('guild.prof.equip'), eq, t('guild.prof.equipHelp'), true));
+      }
       form.append(
         h(
           'div.gd-form3',

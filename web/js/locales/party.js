@@ -121,6 +121,8 @@ export default {
     'party.hero.overall': '全体のランク',
     'party.hero.rankFor': '{type} のランク',
     // footer
+    'party.foot.equip': 'この編成で動く MCP サーバー: {n} 個（同時に動かすのは最大 {max} 個）',
+    'party.foot.equipOver': 'この編成では MCP サーバーが {n} 個動きます。上限 {max} 個を超える分は、空くまで順番待ちになります（その分遅くなります）',
     'party.foot.set': 'ヒーロー配置',
     'party.foot.autoSub': 'おすすめを全部採用',
     'party.foot.autoTitle': '空いているスロットに、薄く出ているおすすめを入れる',
@@ -322,6 +324,8 @@ export default {
     'party.hero.used': (v) => `In ${v.n} ${plural(v.n, 'slot', 'slots')} of this party`,
     'party.hero.overall': 'Overall rank',
     'party.hero.rankFor': 'Rank for {type}',
+    'party.foot.equip': 'MCP servers this party runs: {n} (at most {max} at once)',
+    'party.foot.equipOver': 'This party runs {n} MCP servers. Past the cap of {max}, the extra ones wait their turn (slower)',
     'party.foot.set': 'heroes set',
     'party.foot.autoSub': 'take every suggestion',
     'party.foot.autoTitle': 'Fill every empty slot with its faded suggestion',

@@ -554,7 +554,7 @@ export class SessionStore {
         const replyLang = resolveReplyLang(this.settings.replyLang, uiLang);
         if (orchestrate) {
           // a RAID: the orchestrator plans, runs worker dispatches, and emits turn.end with its report
-          await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask', equipFor: (ws) => (this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: ws }) : null) });
+          await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask', equipFor: (ws, ids) => (this.equipments ? this.equipments.kit(ids && ids.length ? ids : this.equippedOf(s), { workspace: ws }) : null) });
         } else {
           await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: kit });
         }

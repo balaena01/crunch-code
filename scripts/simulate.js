@@ -637,6 +637,25 @@ try {
   check(calls.some(([k, a]) => k === 'drawImage' && a[0] === art), "an equipment card draws the equipment's own art");
   check(calls.some(([k, a]) => k === 'fillStyle=' && a[0] === '#ffe34d'), "the emblem is in the equipment's colour");
   check(calls.some(([k, a]) => k === 'fillText' && a[0] === 'add') && !calls.some(([k, a]) => k === 'fillText' && a[0] === 'calc/add'), 'the card shows the tool name without the equipment id');
+  // equipment_tools plays the bag: it shakes while the lookup runs, then the tools it found fly out
+  const { createAct } = await import('../web/js/theater.js');
+  check(actKind('equipment_tools') === 'rummage', 'equipment_tools is the bag act');
+  const env = { sfx, beat() {}, pop() {}, complete() {} };
+  const act = createAct({ name: 'equipment_tools', kind: 'rummage', r: rarityOf('equipment_tools'), label: 'calc', args: {}, equip: null }, env);
+  const box = { x: 0, y: 0, w: 300, h: 200, cx: 150, cy: 100 };
+  for (let i = 0; i < 30; i++) {
+    act.update(1 / 60, box);
+    act.draw(ctx2d);
+  }
+  act.startPayoff({ ok: true, output: '{"tool":"calc/add","description":"x"}\n{"tool":"calc/echo"}\ncalc/slow' });
+  let frames = 0;
+  while (!act.finished && frames < 240) {
+    act.update(1 / 60, box);
+    act.draw(ctx2d);
+    frames++;
+  }
+  check(act.finished && act.total === 3 && act.stampText() === '3 TOOLS' && act.items.map((x) => x.name).join() === 'add,echo,slow', `the bag finds the tools and stamps (${act.total} tools, ${frames} frames)`);
+  check(frames < 90, `the bag is quick: done in ${(frames / 60).toFixed(2)} s`);
 }
 check(maxActive < 700, `audio voice budget exceeded in party mode: ${maxActive} active sources`);
 check(fx.rockets.length === 0 && fx.stars.length === 0 && fx.bolts.length === 0 && fx.queue.length === 0, 'fx styles left objects behind after the party RAID');

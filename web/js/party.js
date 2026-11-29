@@ -77,6 +77,8 @@ function buildHeroes(gate, sessionModelRef) {
       isDefault: p.id === def,
       tools: p.tools !== false,
       goodAt: p.goodAt || [],
+      equipments: p.equipments || [],
+      harness: !!(m && m.harness),
       sessionModel: !p.modelRef,
       benched: !!p.benched, // on the policy's bench: never picked automatically, still draggable
     });
@@ -97,6 +99,7 @@ function buildHeroes(gate, sessionModelRef) {
       stats: m.stats || null,
       color: colorOf(m.providerLabel || providerOf(m.modelRef)),
       tools: true,
+      harness: !!m.harness,
       goodAt: [],
       benched: !!m.benched,
     });
@@ -181,8 +184,9 @@ function expandWorkflow(wf, objective, firstN) {
 export class PartySelect {
   // onStarted({tasks}) after START RAID succeeds · onGuild() opens the GUILD (optional)
   // faceOf(modelRef) → the character that hero is drawn as in the arena ({ name, portrait, … }) or null
-  constructor(root, { sfx, fx, toast, onStarted, onGuild, faceOf } = {}) {
-    Object.assign(this, { root, sfx, fx, toast: toast || (() => {}), onStarted, onGuild, faceOf: faceOf || (() => null) });
+  // equipInfo() → { list, max, session }: the installed equipment, the MCP cap, what the session wears
+  constructor(root, { sfx, fx, toast, onStarted, onGuild, faceOf, equipInfo } = {}) {
+    Object.assign(this, { root, sfx, fx, toast: toast || (() => {}), onStarted, onGuild, faceOf: faceOf || (() => null), equipInfo: equipInfo || (() => ({ list: [], max: 4, session: [] })) });
     this.timers = [];
     this.gate = null;
     root.addEventListener('keydown', (e) => this.onKey(e));
@@ -402,7 +406,7 @@ export class PartySelect {
         <div class="ps-foot">
           <button class="ps-btn auto" type="button" data-act="autofill">⚡ AUTO FILL<small></small></button>
           <button class="ps-btn replan" type="button" data-act="replan">🔮 REPLAN<small></small></button>
-          <div class="ps-progress"><span class="ps-pips"></span><b class="ps-count"></b><small class="ps-count-label"></small></div>
+          <div class="ps-progress"><span class="ps-pips"></span><b class="ps-count"></b><small class="ps-count-label"></small><small class="ps-equip" hidden></small></div>
           <button class="ps-btn cancel" type="button" data-act="cancel">CANCEL<small></small></button>
           <button class="ps-start" type="button" data-act="start"><span>START RAID ▶</span><small>Ctrl + ⏎</small></button>
         </div>
@@ -917,7 +921,54 @@ export class PartySelect {
       card.querySelector('.hc-top').appendChild(u);
     }
     if (topIdx >= 0) card.appendChild(el('span', 'hc-crown', ['👑', '②', '③'][topIdx]));
+    // the equipment this hero would wear: emblems and its weight
+    const eq = this.heroEquip(h);
+    if (eq.length) {
+      const row = el('div', 'hc-equip');
+      for (const e of eq) {
+        const b = el('i', '', e.icon);
+        b.style.setProperty('--eq', e.color);
+        b.title = e.name;
+        row.appendChild(b);
+      }
+      row.appendChild(el('small', '', `🎒 ${eq.reduce((s, e) => s + (e.weight || 0), 0)}`));
+      card.appendChild(row);
+    }
     return card;
+  }
+
+  // what a hero would wear: its profile's own equipment, else (a plain model plays the default profile) that
+  // profile's, else the session's
+  heroEquip(h) {
+    const info = this.equipInfo();
+    if (!h || !info.list.length) return [];
+    // Claude Code, Codex and the other harnesses keep their own MCP setup: equipment does nothing for them
+    if (h.harness) return [];
+    const byId = new Map(info.list.map((e) => [e.id, e]));
+    let ids = h.equipments && h.equipments.length ? h.equipments : [];
+    if (!ids.length && h.kind === 'model') {
+      const def = this.heroes.find((x) => x.kind === 'profile' && x.profileId === h.profileId);
+      if (def && def.equipments && def.equipments.length) ids = def.equipments;
+    }
+    if (!ids.length) ids = info.session || [];
+    return ids.map((id) => byId.get(id)).filter(Boolean);
+  }
+
+  // how many MCP servers the party would run: a shared equipment once, a folder one per task that uses it
+  equipLoad() {
+    const info = this.equipInfo();
+    if (!info.list.length) return null;
+    const shared = new Set();
+    let folder = 0;
+    for (const x of this.tasks) {
+      const s = this.slots.get(x.id);
+      if (!s) continue;
+      for (const e of this.heroEquip(this.heroes.find((h) => h.key === s.heroKey))) {
+        if (e.scope === 'folder') folder++;
+        else shared.add(e.id);
+      }
+    }
+    return { n: shared.size + folder, max: info.max };
   }
 
   // the big rank letter follows the hovered / selected slot's type (cheap, no re-sort)
@@ -951,6 +1002,15 @@ export class PartySelect {
       pips.appendChild(p);
     }
     this.$('.ps-count').textContent = `${filled}/${total}`;
+    // the MCP gauge: over the cap is allowed, but the extra servers wait their turn (slower)
+    const load = this.equipLoad();
+    const gauge = this.$('.ps-equip');
+    gauge.hidden = !load || !load.n;
+    if (load && load.n) {
+      gauge.textContent = `🎒 MCP ${load.n}/${load.max}`;
+      gauge.classList.toggle('over', load.n > load.max);
+      gauge.title = load.n > load.max ? t('party.foot.equipOver', { n: load.n, max: load.max }) : t('party.foot.equip', { n: load.n, max: load.max });
+    }
     const start = this.$('.ps-start');
     const ready = total > 0 && filled === total;
     start.classList.toggle('ready', ready);

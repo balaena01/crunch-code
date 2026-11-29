@@ -1361,9 +1361,41 @@ export class Sfx {
       case 'summon':
         this.tone({ f: hz(penta(5 + (n % 8)) + 12), dur: 0.6, vol: 0.03, wet: 0.7, pan });
         break;
+      case 'rummage': // a rustle in the bag: a short scrape of cloth and a clack of something hard inside
+        this.noise({ dur: 0.06, vol: 0.07, type: 'bandpass', f: 2600 * jitter(0.25), f2: 1100, q: 1.2, wet: 0.04, pan });
+        if (n % 2) this.noise({ t: 0.02, dur: 0.006, vol: 0.06, type: 'highpass', f: 5500, wet: 0.02, pan });
+        if (n % 3 === 0) this.tone({ t: 0.015, f: 140 * jitter(0.1), f2: 90, dur: 0.05, vol: 0.06, wet: 0.02 });
+        break;
       default:
         this.tone({ f: 220, f2: 330, dur: 0.15, vol: 0.035, wet: 0.2 });
     }
+  }
+
+  // the bag rips open: a zip tearing upward and a thump
+  rummageOpen() {
+    if (!this.live) return;
+    this.noise({ dur: 0.13, vol: 0.12, type: 'bandpass', f: 1200, f2: 7000, q: 2.5, a: 0.002, wet: 0.05 });
+    for (let i = 0; i < 6; i++) this.noise({ t: i * 0.02, dur: 0.008, vol: 0.06, type: 'highpass', f: 4000 + i * 600, wet: 0.02 });
+    this.tone({ t: 0.12, f: 120, f2: 55, dur: 0.12, vol: 0.22, wet: 0.02 });
+  }
+
+  // EQUIP: a metal latch snapping shut (thud + clack + crack), then three quick notes climbing
+  equipOn() {
+    if (!this.live) return;
+    this.tone({ f: 130, f2: 48, dur: 0.1, vol: 0.28, wet: 0.02 });
+    this.tone({ f: 2400, type: 'square', dur: 0.014, vol: 0.05, wet: 0.05 });
+    this.noise({ dur: 0.025, vol: 0.14, type: 'bandpass', f: 3400, q: 2, wet: 0.04 });
+    this.noise({ t: 0.03, dur: 0.012, vol: 0.08, type: 'highpass', f: 6000, wet: 0.03 });
+    [0, 4, 7].forEach((s, i) => this.note('chip', { t: 0.06 + i * 0.04, semi: 12 + s, dur: 0.07, vol: 0.045 }));
+    this.tone({ t: 0.18, f: hz(31), dur: 0.35, vol: 0.025, wet: 0.6 });
+  }
+
+  // taken off: the latch opening, a dull clunk going down
+  equipOff() {
+    if (!this.live) return;
+    this.noise({ dur: 0.02, vol: 0.09, type: 'bandpass', f: 1800, q: 2, wet: 0.04 });
+    this.tone({ t: 0.01, f: 95, f2: 40, dur: 0.12, vol: 0.18, wet: 0.02 });
+    [7, 3].forEach((s, i) => this.note('pluck', { t: 0.05 + i * 0.06, semi: s, vol: 0.035 }));
   }
 
   // payoff ticks: one per revealed item, climbing the scale (Balatro-style tally)
@@ -1397,6 +1429,11 @@ export class Sfx {
         break;
       case 'summon':
         this.tone({ f: f * 1.5, dur: 0.5, vol: 0.035, wet: 0.6, pan });
+        break;
+      case 'rummage': // each tool popping out: a square pop on the climbing note, a thud and a crack under it
+        this.tone({ f: f * 2, type: 'square', dur: 0.045, vol: 0.035, wet: 0.1, pan });
+        this.tone({ f: 160, f2: 70, dur: 0.05, vol: 0.09, wet: 0.02 });
+        this.noise({ dur: 0.012, vol: 0.08, type: 'bandpass', f: 3200 * jitter(0.1), q: 2.5, wet: 0.02, pan });
         break;
       default:
         break;

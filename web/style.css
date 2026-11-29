@@ -1638,3 +1638,11 @@ html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: 
 .eq-menu .eq-manage { display: block; text-align: center; color: var(--dim); font-size: 11px; }
 .tool .tequip { font: 10px var(--mono); padding: 1px 6px; border: 1px solid var(--eq, var(--line)); color: var(--eq, var(--ink)); white-space: nowrap; flex: 0 1 auto; min-width: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
 .ctx-equip { font: 10px var(--mono); color: var(--orange); margin-left: 8px; }
+/* phones: the big words without filter. Safari draws an element with a CSS filter (the drop-shadow glow, the
+   blur in the entrance) at a lower resolution, so MEGA WIN and friends came out blurred. Solid colour, a dark
+   outline drawn under the fill, a hard offset shadow and a glow from text-shadow instead */
+html.is-mobile .banner .b-title { background: none !important; -webkit-background-clip: border-box !important; background-clip: border-box !important; color: var(--c); -webkit-text-stroke: 0.08em #05030b; paint-order: stroke fill; filter: none !important; animation: none; text-shadow: 0.05em 0.05em 0 #05030b, 0 0 0.25em var(--c), 0 0 0.6em var(--c); }
+html.is-mobile .banner.k-money .b-title, html.is-mobile .banner.k-finale:not(.rainbow) .b-title { color: #ffd23f; text-shadow: 0.05em 0.05em 0 #05030b, 0 0 0.25em #ffb347, 0 0 0.6em #ff8c32; }
+html.is-mobile .banner.rainbow:not(.letters) .b-title { color: #fff; text-shadow: 0.05em 0.05em 0 #05030b, 0 0 0.25em #ff4fa3, 0 0 0.6em #4fd8ff; }
+html.is-mobile .banner.k-chain .b-title { color: #fff; -webkit-text-stroke: 0.06em var(--c); }
+html.is-mobile .banner .b-sub { -webkit-text-stroke: 0.06em #05030b; paint-order: stroke fill; }

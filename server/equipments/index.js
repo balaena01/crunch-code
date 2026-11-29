@@ -20,7 +20,7 @@ export const EQUIP_DIR = path.join(DATA_DIR, 'equipments');
 const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const TOOL_NAME = /^[\w.*-]{1,64}$/;
-export const ACTS = ['scan', 'read', 'search', 'exec', 'forge', 'summon', 'generic'];
+export const ACTS = ['scan', 'read', 'search', 'exec', 'forge', 'summon', 'rummage', 'generic'];
 const MAX_ART = 256 * 1024;
 const MAX_SHARE = 3 * 1024 * 1024;
 

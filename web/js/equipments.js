@@ -99,7 +99,7 @@ export class EquipMenu {
         else worn.add(e.id);
         row.classList.toggle('on', worn.has(e.id));
         row.querySelector('.mm-check').textContent = worn.has(e.id) ? '✓' : '';
-        this.onPick([...worn]);
+        this.onPick([...worn], { id: e.id, on: worn.has(e.id) });
       });
       this.root.append(row);
     }

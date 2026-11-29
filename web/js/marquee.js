@@ -1,6 +1,9 @@
 // Text that does not fit, on a phone: a label cut off with "…" waits, slides slowly to show its end, waits,
 // and slides back. No markup changes: any element the stylesheets cut with text-overflow: ellipsis is a
-// candidate, and the slide is its own scrollLeft (so the app can keep rewriting the text).
+// candidate (so the app can keep rewriting the text).
+// The slide is a negative text-indent, not scrollLeft: Safari lays the "…" into the line itself, so scrolling
+// a cut line only showed the cut text ("hd_hernes…"). Changing the indent lays the line out again each frame,
+// with text-overflow: clip set on the element while it slides.
 // Runs only while html.is-mobile is on and the page is visible; never with prefers-reduced-motion.
 const SPEED = 26; // px per second
 const WAIT = 1.6; // seconds at each end
@@ -51,8 +54,14 @@ function scan() {
   }
 }
 
+const slide = (el, on) => {
+  el.classList.toggle('marq', on);
+  el.style.textOverflow = on ? 'clip' : '';
+  if (!on) el.style.textIndent = '';
+};
+
 function stop(el) {
-  el.classList.remove('marq');
+  slide(el, false);
   el.scrollLeft = 0;
   active.delete(el);
 }
@@ -66,24 +75,37 @@ function frame(now) {
       stop(el);
       continue;
     }
-    const dist = el.scrollWidth - el.clientWidth;
-    if (dist <= 2) {
-      stop(el);
-      continue;
+    // how far to slide: measured while resting (no indent), so the text can change between slides
+    if (s.phase === 'wait0') {
+      const dist = el.scrollWidth - el.clientWidth;
+      if (dist <= 2) {
+        stop(el);
+        continue;
+      }
+      s.dist = dist;
     }
+    const dist = s.dist || 0;
     s.t += dt;
     if (s.phase === 'wait0') {
-      if (s.t > WAIT) Object.assign(s, { phase: 'go', t: 0 });
+      if (s.t > WAIT) {
+        slide(el, true);
+        // a flex / grid box has no line to indent: it slides by scrolling, as before
+        s.scroll = /flex|grid/.test(getComputedStyle(el).display);
+        Object.assign(s, { phase: 'go', t: 0 });
+      }
     } else if (s.phase === 'go') {
-      el.classList.add('marq');
-      el.scrollLeft = Math.min(dist, s.t * SPEED);
-      if (el.scrollLeft >= dist - 0.5) Object.assign(s, { phase: 'wait1', t: 0 });
+      const x = Math.min(dist, s.t * SPEED);
+      if (s.scroll) el.scrollLeft = x;
+      else el.style.textIndent = `${-x}px`;
+      if (x >= dist - 0.5) Object.assign(s, { phase: 'wait1', t: 0 });
     } else if (s.phase === 'wait1') {
       if (s.t > WAIT) Object.assign(s, { phase: 'back', t: 0 });
     } else {
-      el.scrollLeft = Math.max(0, dist - s.t * SPEED * 2);
-      if (el.scrollLeft <= 0.5) {
-        el.classList.remove('marq');
+      const x = Math.max(0, dist - s.t * SPEED * 2);
+      if (s.scroll) el.scrollLeft = x;
+      else el.style.textIndent = `${-x}px`;
+      if (x <= 0.5) {
+        slide(el, false);
         Object.assign(s, { phase: 'wait0', t: 0 });
       }
     }

@@ -63,7 +63,7 @@ export const DEFAULT_CONFIG = {
   workerCommitHooks: false,
 };
 
-export const DEFAULT_PROFILE = { id: 'default', name: 'Default worker', icon: '🗡', modelRef: null, effort: null, permission: 'inherit', rolePrompt: '', goodAt: [], maxSteps: null, timeoutMs: null, tools: true };
+export const DEFAULT_PROFILE = { id: 'default', name: 'Default worker', icon: '🗡', modelRef: null, effort: null, permission: 'inherit', rolePrompt: '', goodAt: [], maxSteps: null, timeoutMs: null, tools: true, equipments: [] };
 const DEFAULT_PROFILES = { defaultWorker: 'default', profiles: [DEFAULT_PROFILE] };
 const DEFAULT_POLICY = { v: 1, pool: 'all-ready', explore: 0.25, maxExplorePerRun: 1, exploreWrites: true, bench: [], rules: { '*': { strategy: 'best' } } };
 // a bench entry: one model ("provider/id") or a whole provider ("provider/*")
@@ -229,6 +229,9 @@ export class OrchStore {
         maxSteps: nullableInt(p.maxSteps, 1, 50, 'maxSteps'),
         timeoutMs: nullableInt(p.timeoutMs, 1000, 24 * 3600 * 1000, 'timeoutMs'),
         tools: p.tools !== false,
+        // its own equipment (GUILD → EQUIPMENTS ids): a worker with this profile wears these instead of the
+        // session's; empty = the session's
+        equipments: [...new Set((Array.isArray(p.equipments) ? p.equipments : []).filter((x) => typeof x === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(x)))].slice(0, 8),
       };
     });
     const defaultWorker = body.defaultWorker == null ? profiles[0].id : String(body.defaultWorker);
