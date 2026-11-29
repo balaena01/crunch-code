@@ -2255,16 +2255,25 @@ function onSessionChange(meta, prev, initial) {
   else if ((meta.state === 'done' || meta.state === 'error') && isRunning(prev)) sessionAlert(meta.state, meta);
 }
 
-// browser tab title + favicon carry the counts while you're elsewhere
-const faviconEl = (() => {
-  let l = document.querySelector('link[rel="icon"]');
-  if (!l) {
-    l = document.createElement('link');
+// browser tab title + favicon carry the counts while you're elsewhere. The tab shows the official icon
+// (index.html's <link rel="icon">s); with a count, the icon is redrawn with the count in a corner block.
+const faviconLinks = (() => {
+  const ls = [...document.querySelectorAll('link[rel="icon"]')];
+  if (!ls.length) {
+    const l = document.createElement('link');
     l.rel = 'icon';
+    l.href = '/icons/favicon.ico';
     document.head.appendChild(l);
+    ls.push(l);
   }
-  return l;
+  return ls.map((l) => ({ l, href: l.getAttribute('href') }));
 })();
+const faviconArt = new Image();
+faviconArt.onload = () => {
+  lastBadge = '';
+  updateBadge();
+};
+faviconArt.src = '/assets/branding/icon/icon-64.png';
 let lastBadge = '';
 function updateBadge() {
   const att = hub.attention();
@@ -2276,18 +2285,19 @@ function updateBadge() {
   const key = on ? `${b}:${d}` : '0:0';
   if (key === lastBadge) return;
   lastBadge = key;
+  if (!(on && (b || d))) {
+    for (const { l, href } of faviconLinks) l.href = href; // nothing to count: the official icon files
+    return;
+  }
   const c = document.createElement('canvas');
   c.width = c.height = 64;
   const g = c.getContext('2d');
-  // a stand-in until the logo is done: a white pixel diamond on the black screen (always one-colour)
-  g.fillStyle = '#08090a';
-  g.fillRect(0, 0, 64, 64);
-  g.fillStyle = '#f1f1ea';
-  for (let y = 1; y < 15; y++) {
-    const half = Math.round(7.5 - Math.abs(7.5 - y));
-    g.fillRect((8 - half) * 4, y * 4, half * 8, 4);
+  if (faviconArt.complete && faviconArt.naturalWidth) g.drawImage(faviconArt, 0, 0, 64, 64); // its edge stays transparent, like the icon file
+  else {
+    g.fillStyle = '#101015'; // Abyss Ink until the icon has loaded
+    g.fillRect(0, 0, 64, 64);
   }
-  if (on && (b || d)) {
+  {
     // the count in a corner block: an inverse block when a session is waiting for you, an outline when one is done
     g.fillStyle = b ? '#f1f1ea' : '#08090a';
     g.fillRect(30, 0, 34, 34);
@@ -2300,7 +2310,8 @@ function updateBadge() {
     g.textBaseline = 'middle';
     g.fillText(String(Math.min(9, b || d)), 47, 18);
   }
-  faviconEl.href = c.toDataURL('image/png');
+  const url = c.toDataURL('image/png');
+  for (const { l } of faviconLinks) l.href = url;
 }
 
 async function exportSession(id) {
