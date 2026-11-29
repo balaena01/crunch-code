@@ -4,7 +4,7 @@
 // sessions can produce the same tool-call id, and "always" only covers the session it was
 // granted in (and only until the server restarts).
 //
-// Permission modes (per session, like dsh's Permissions selector), read when a request arrives:
+// Permission modes (per session), read when a request arrives:
 //   read  everything that writes or runs is refused automatically (AUTO DODGE)
 //   ask   every request waits for the user (BOSS ENCOUNTER) — the default
 //   edit  file edits go through automatically; commands still ask

@@ -753,7 +753,7 @@ await request('PUT', '/api/instructions', { text: '' });
 check(!fs.existsSync(path.join(dataDir, 'AGENTS.md')), 'emptying the global instructions removes the file');
 await request('DELETE', `/api/sessions/${D.id}`);
 
-// ── 6b. permission modes (read / ask / edit / full), like dsh's Permissions selector ──
+// ── 6b. permission modes (read / ask / edit / full) ──
 const P1 = (await request('POST', '/api/sessions', { permission: 'edit' })).json;
 check(P1.permission === 'edit' && (await request('GET', '/api/settings')).json.defaultPermission === 'edit', 'a new session takes its permission mode, and it becomes the default');
 const tp1 = await sessionTurn(P1.id, 'edit mode please', () => 'allow');

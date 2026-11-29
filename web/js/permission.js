@@ -1,4 +1,4 @@
-// Permission modes, like dsh's Permissions selector: how much the agent may do without asking.
+// Permission modes: how much the agent may do without asking.
 //   read  👁 READ ONLY    writes and commands are refused by themselves (AUTO DODGE)
 //   ask   🛡 ASK          every write and command waits for you (BOSS ENCOUNTER), the default
 //   edit  ✎ AUTO EDIT    file edits go through by themselves; commands still ask

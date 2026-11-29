@@ -1,4 +1,4 @@
-// Sessions, herdr-style: every session owns its conversation and runs its turns on the server,
+// Sessions: every session owns its conversation and runs its turns on the server,
 // so several agents can work in parallel while you hop between tabs. The browser watches one
 // session's live stream at a time, plus a global feed with the state of every session.
 //
@@ -12,7 +12,7 @@
 // Persistence: one JSON file per session. If the server stops mid-turn, the session comes back
 // with the partial transcript and an "interrupted" error, but the turn itself is not resumed.
 //
-// Context (dsh-style): AGENTS.md instructions and the date / git branch are appended to the
+// Context: AGENTS.md instructions and the date / git branch are appended to the
 // history as <system-reminder> user messages right before a prompt, only when they changed.
 //
 // Orchestrator mode (PARTY / RAID): with s.orch.enabled a prompt becomes a RAID, still one turn
@@ -293,7 +293,7 @@ export class SessionStore {
     return { ...base, harness: { id: model.harness, label: model.providerLabel, session: (s.harnessSessions || {})[model.harness] || null }, system: { text: appended, tokens: estimateTokens(appended) } };
   }
 
-  // workspace / model default to the last ones used (dsh: picking a model makes it the default)
+  // workspace / model default to the last ones used (picking a model makes it the default)
   // a character session (GUILD → CHARACTERS): its turns are studio actions (server/characters/studio.js)
   createCharacterSession({ characterId, dir, title }) {
     const s = this.create({ title, workspace: dir, register: false });

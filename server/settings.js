@@ -1,5 +1,4 @@
-// Settings: model providers, models, registered workspaces, defaults. Modeled on dsh's
-// Settings → Models / Choose workspace:
+// Settings: model providers, models, registered workspaces, defaults:
 //   - a provider = endpoint + write-only API key + its model list (DeepSeek is built in)
 //   - a model is referenced as "<provider>/<model id>" (the model id may itself contain "/")
 //   - each model declares image input and optional reasoning-effort levels

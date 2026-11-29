@@ -8,6 +8,7 @@
 // The colour stage (style.css :root[data-tier], 0 black and white … 6 rainbow max) is never thrown away on SEND:
 // the battle starts at the stage your typing reached and climbs one stage each time BATTLE doubles. The
 // result holds the peak for a moment, then the screen cools a stage at a time; typing warms it again.
+// A long STREAK sets a floor the screen never cools below (5 in a row: 4 COLOR, 10: 16 COLOR, 20: 256 COLOR).
 import { t } from './i18n.js';
 
 export const RANK_MULT = { S: 3, A: 2, B: 1.5, C: 1 };
@@ -28,6 +29,13 @@ export class Heat {
     this.glow = null; // after the result: { stage, at }
     this.now = 0;
     this.shown = -1;
+    this.floor = 0; // the STREAK floor (setFloor)
+  }
+
+  // the lowest stage the screen keeps while the streak lasts
+  setFloor(stage) {
+    this.floor = Math.max(0, Math.min(MAX_STAGE, stage | 0));
+    this.apply();
   }
 
   // the composer's stage as you type (combo / chain tiers)
@@ -38,7 +46,7 @@ export class Heat {
 
   // SEND: the input's score and the stage it reached go into the battle
   start({ power = 0, mult = 1, stage = 0 } = {}) {
-    this.run = { power: Math.max(1, Math.round(power)), mult: Math.max(1, mult), start: Math.max(stage, this.glowStage()), battle: 1, combo: 0, lastHit: -99, writeAcc: 0 };
+    this.run = { power: Math.max(1, Math.round(power)), mult: Math.max(1, mult), start: Math.max(stage, this.glowStage(), this.floor), battle: 1, combo: 0, lastHit: -99, writeAcc: 0 };
     this.glow = null;
     this.apply();
   }
@@ -135,12 +143,12 @@ export class Heat {
 
   // 0..1 for the CSS --heat glow, so the battle warms the screen the way typing does
   heat() {
-    const s = Math.max(this.runStage(), this.glowStage());
+    const s = Math.max(this.runStage(), this.glowStage(), this.floor);
     return s / MAX_STAGE;
   }
 
   stage() {
-    return Math.max(this.typed, this.runStage(), this.glowStage());
+    return Math.max(this.typed, this.runStage(), this.glowStage(), this.floor);
   }
 
   apply() {

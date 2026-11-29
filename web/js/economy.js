@@ -23,6 +23,8 @@ export const cardLevel = (uses) => CARD_LEVELS.filter((n) => uses >= n).length;
 export const STREAK_IDLE = 30 * 60 * 1000;
 // its multiplier: ×1 for the first clear, +0.1 for each one after, up to ×3 (21 in a row)
 export const streakMult = (n) => Math.round((1 + 0.1 * Math.min(20, Math.max(0, n - 1))) * 10) / 10;
+// and the colour stage the screen keeps while it lasts: 5 in a row → 4 COLOR, 10 → 16 COLOR, 20 → 256 COLOR
+export const streakFloor = (n) => (n >= 20 ? 3 : n >= 10 ? 2 : n >= 5 ? 1 : 0);
 
 export class Economy {
   constructor() {

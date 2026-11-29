@@ -1,0 +1,124 @@
+# しくみ
+
+ファイル構成、API、イベントの形、連携ハーネスと AI への渡し方。使い方は [README](../README.md)。
+
+```
+server/
+  index.js    HTTPサーバー、静的配信、API のルーティング、リクエストの検査（オリジン / Host）
+  sessions.js セッション: サーバー側で並列に実行、状態の導出、保存と復元、SSE の配信
+  settings.js プロバイダ・モデル・作業フォルダの登録（既定値 < config.json < 環境変数）、フォルダブラウザ
+  prompt.js   AI が読むもの: system prompt、AGENTS.md の読み込み、日付・ブランチの reminder、API 用のメッセージ整形
+  agent.js    OpenAI互換のストリーミング・エージェントループ（DeepSeekの reasoning_content / cache hit に対応）
+  mock.js     全演出を一通り出すスクリプト化されたエージェント
+  tools.js    list_dir / read_file / grep と、承認が必要な write_file / edit_file / run_command
+  i18n.js     サーバーのメッセージの日本語・英語（X-Crunch-Lang で切り替え）
+  harness/    連携ハーネス: index.js（状態とモデル一覧のキャッシュ）、claude.js（stream-json）、codex.js（app-server）、bin.js（実行ファイルの検出・ログイン用ターミナル）
+  approvals.js 承認の待ち合わせ（セッションごとのスコープ。/api/approval で答える。中断されたら拒否）
+web/
+  js/main.js        イベント → 演出のオーケストレーション、セッションの切り替え
+  js/api.js         JSON API と SSE の読み取り（X-Crunch-Lang を付ける）
+  js/i18n.js        画面の言語: t(), 言語の決定, data-i18n の反映
+  js/locales/*.js   画面の文字の辞書（ファイルごとに ja / en）
+  js/sessions.js    セッションタブ、SESSION SELECT、全セッションの状態フィード
+  js/settings.js    OPTIONS 画面（MODELS / FOLDERS など）
+  js/newsession.js  NEW SESSION（フォルダ + モデル）、フォルダブラウザ、入力欄の下のモデルメニュー
+  js/popover.js     ボタンから開くメニューの共通部品（ボタンの隣に置く、1つだけ開く、キー操作）
+  js/grimoire.js    📜 GRIMOIRE（AI に渡す system prompt・ツール・AGENTS.md・環境の表示）
+  js/composer.js    コンボエンジン
+  js/arena.js       フェーズ別のシーン（canvas）
+  js/audio.js       ASMRサウンドエンジン
+  js/fx.js          全画面パーティクル、コインの飛行、ポップアップ文字
+  js/economy.js     Cr / LV / アップグレード / 統計
+  js/transcript.js  ログ表示（安全なMarkdownサブセット、承認の記録、添付の表示）
+  js/attachments.js ファイル・画像の添付
+  js/media.js       LOG に出る画像（小さな絵・拡大表示）
+  js/voice.js       音声入力（Web Speech API ＋ マイクの音量）
+  js/theater.js     SKILL CAST の舞台の演目
+  js/weapons.js     RAID の武器
+```
+
+## API
+
+```
+GET  /api/events                     全セッションの状態（SSE: sessions → session / session.removed）
+GET  /api/sessions                   一覧        POST /api/sessions {title?, workspace?, modelRef?, effort?}  新規
+GET  /api/sessions/:id               詳細（保存済みターン + 実行中のターン）
+PATCH /api/sessions/:id              {title, archived, seen, modelRef, effort, workspace（空のときだけ）, turnStats, revokeAlways}
+DELETE /api/sessions/:id
+POST /api/sessions/:id/turn          {content, display} → 202（裏で実行開始）
+GET  /api/sessions/:id/stream?from=N 実行中のターンのイベント（N番目から再生 → stream.live → … → stream.end）
+POST /api/sessions/:id/abort
+GET  /api/sessions/:id/context       GRIMOIRE: system prompt・ツール・AGENTS.md・環境と、次のターンで送り直すかどうか
+GET/PUT /api/instructions            全体用 AGENTS.md（{text}。空にするとファイルを消す。64KB まで）
+POST /api/approval                   {id, decision: allow|always|deny}
+GET  /api/models                     モデル一覧（ready / 🖼 / ◎）と既定
+GET/PUT /api/settings                既定モデル・最大ステップ数（GET はプロバイダ一覧も。キーは返さない）
+PUT/DELETE /api/settings/providers/:id   プロバイダの追加・編集・削除（組み込みはリセット）
+POST /api/settings/providers/:id/discover  エンドポイントの GET /models を代理で呼ぶ
+GET/POST/DELETE /api/workspaces      登録済みの作業フォルダ
+GET  /api/fs?path=                   フォルダブラウザ（サブフォルダ名だけを返す）
+GET  /api/harnesses                  連携ハーネス（Claude Code / Codex）の状態とモデル一覧
+POST /api/harnesses/:id/refresh|login|logout   再チェック / ログイン用のターミナルを開く {method} / ログアウト
+POST /api/turn                       会話履歴を丸ごと渡すステートレス版（スクリプト・録画用）
+```
+
+## イベントプロトコル（ターンの SSE）
+
+バックエンドを差し替えても同じ演出が動くよう、ターンは turn / step / tool の流れで届く。
+
+```
+turn.start
+  context {instructions:{status,files}, runtime:{date,tz,branch}, tokens}   ← AGENTS.md / 環境を足したターンだけ
+  step.start {step}
+    prefill.start {segments:[{label,tokens,cached}]}   → BREAKTHROUGH
+    prefill.end                                        → 初回トークン
+    thinking.delta {text} … thinking.end               → DEEP DIVE
+    text.delta {text}                                  → LOOT STREAM
+    tool.call {id,name,args} / tool.result {id,ok,summary,output}
+    workflow.start {workflow:{id,title,phases:[{id,title,members:[{id,label}]}]}}
+    workflow.update {id,phaseId,memberId?,status} / workflow.end {id,status}
+    usage {prompt,completion,cacheHit,reasoning}
+  step.end
+    approval.request {id,tool,target,preview,risk,note} → POST /api/approval {id,decision}
+    approval.resolved {id,decision} / approval.auto {id,tool}
+    notice {message}
+turn.end {messages}      ← 会話履歴に追加するメッセージ
+error {message}
+```
+
+## 連携ハーネスのしくみ
+
+どれもターンごとに1プロセス。
+- Claude Code: `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio --permission-mode default`。Claude Agent SDK と同じ制御プロトコル（`initialize` でモデル一覧、`can_use_tool` で承認、`interrupt` で中断）。
+- Codex: `codex app-server`（JSON-RPC。`model/list`・`account/read`・`thread/start`・`turn/start`・`item/*/requestApproval`・`turn/interrupt`）。
+- Grok Build / Gemini CLI: **ACP**（Agent Client Protocol。JSON-RPC 2.0）。1つの仕組み（`server/harness/acp.js`）で両方を動かす。`initialize` → `session/new`（続きは `session/load`）→ `session/prompt`。返事・考え・ツールは `session/update` で届き、STOP は `session/cancel`。ACP に対応したほかの CLI も、同じ仕組みで足せる。
+  - Grok Build: `grok agent stdio`。ログインは `grok login`（ブラウザ / `--device-auth`）か `XAI_API_KEY`。状態の確認では、保存済みのログインで黙ってサインインできるかを試す。モデル一覧は `grok models`。
+  - Gemini CLI: `gemini --experimental-acp`（モデルは `-m`。一覧は auto / pro / flash / flash-lite）。ログインは Google アカウント（初回に gemini を開くと聞かれる）か `GEMINI_API_KEY`。状態の確認ではブラウザが開かないよう、保存済みのログインとキーがあるかだけを見る。Node.js 20 以上が必要。
+
+## AI への渡し方（system prompt・AGENTS.md・環境）
+
+- **送るタイミング**: AGENTS.md と ENV は、`<system-reminder>` で包んだ user メッセージとしてプロンプトの直前に履歴へ足す。足すのは初回と、内容が変わったときだけ。
+- **キャッシュ**: 過去の分は書き換えないので、キャッシュ済みの先頭部分はそのまま使われる。AGENTS.md を編集すると、次のターンで「更新」として送り直す。
+- **API への整形**: 送るときは、続けて並んだ user メッセージを1つにまとめる（deepseek-reasoner など、user が2連続するのを断るエンドポイントがあるため）。
+
+## サーバーからの文字の言語
+
+- **サーバーからの文字**: ブラウザはリクエストごとに `X-Crunch-Lang` ヘッダーで言語を伝え、エラーはその言語で返る。中断・失敗のまとめや、画像を送れなかったという通知は、キーで届いてブラウザ側で訳す。
+
+## オーケストレーター
+
+API:
+
+```
+PATCH /api/sessions/:id {orch:{enabled, authority, workflowId}}    POST /api/sessions/:id/turn {content, display, mode?}
+GET  /api/sessions/:id/orch                              実行中の RAID とパーティ選択
+POST /api/sessions/:id/orch/party {gateId, action: start|cancel|replan, tasks?, slots, hint?, workflowId?}
+POST /api/sessions/:id/orch/tasks/:taskId/cancel
+GET  /api/sessions/:id/orch/dispatches/:did/stream?from=N  ワーカーのログ（SSE）
+GET  /api/orchestrator/runs/:runId[/dispatches/:did]       保存した RAID とワーカーのログ
+GET/PUT /api/orchestrator/config | profiles | policy | catalog
+GET/PUT/DELETE /api/orchestrator/workflows[/:id]
+GET  /api/orchestrator/roster?session=                    GET/DELETE /api/orchestrator/stats[?modelRef=]
+```
+
+イベント: `orch.start | plan | party | party.request | party.resolved | task | dispatch.end | review | verdict | merge | end`。RAID の見た目は `workflow.*` をそのまま使う。`approval.*` と `usage` には `worker` が付く。ワーカーのイベントは、セッションの流れには混ぜない。

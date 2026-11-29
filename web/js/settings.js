@@ -384,7 +384,7 @@ export class OptionsMenu {
     }
   }
 
-  // ── MODELS: providers as cards (dsh Settings → Models) ─────────────
+  // ── MODELS: providers as cards ─────────────────────────────────────
   async buildModels() {
     const box = el('div', 'opt-loading', t('opt.models.loading'));
     this.body.appendChild(box);
@@ -742,7 +742,7 @@ export class OptionsMenu {
     setTimeout(() => n.remove(), 4000);
   }
 
-  // ── INSTRUCTIONS: the user-global AGENTS.md (dsh: $DSH_HOME/AGENTS.md) ─
+  // ── INSTRUCTIONS: the user-global AGENTS.md ─────────────────────────
   async buildInstructions() {
     let d;
     try {
@@ -813,7 +813,7 @@ export class OptionsMenu {
     this.note(t('opt.ins.folderNote'));
   }
 
-  // ── FOLDERS: the registered project folders (dsh "Choose workspace") ─
+  // ── FOLDERS: the registered project folders ─────────────────────────
   async buildFolders() {
     let w;
     try {

@@ -12,10 +12,9 @@ import { SessionStore, HttpError, httpError, sseHead, writeSSE } from './session
 import { msg, reqLang } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 import { HarnessRegistry } from './harness/index.js';
-import { replyRules } from './prompt.js';
 import { Settings, DATA_DIR, DATA_DIR_NOTE, CONFIG_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
 import { envOf } from './env.js';
-import { GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
+import { replyRules, GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
 import { Orchestrator } from './orchestrator/index.js';
 import { runMockWorker } from './orchestrator/mockplay.js';
 import { WORKTREES_DIR } from './orchestrator/worktree.js';
