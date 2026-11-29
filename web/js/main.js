@@ -1194,7 +1194,8 @@ function renderHistory(d) {
   }
   if (!d.turns.length && !d.run) {
     const div = transcript.addSystem(
-      `${t('main.empty.intro', { name: `${escHtml(s.sigil)} ${escHtml(s.title)}` })}<br>` +
+      `<img class="welcome-logo" src="/assets/branding/logo/crunch-logo.png" alt="Crunch Code" width="420" height="140">` +
+        `${t('main.empty.intro', { name: `${escHtml(s.sigil)} ${escHtml(s.title)}` })}<br>` +
         `<span class="setup-line">📁 <code title="${escHtml(s.workspace || '')}">${escHtml(s.workspace || t('main.folder.unset'))}</code> <button class="chip mini" data-act="setup">${t('main.empty.changeSetup')}</button></span>` +
         `<span class="setup-line">🤖 <b>${escHtml(s.modelLabel)}</b>${s.modelReady ? '' : ` <span class="c-red">${t('main.empty.noKey')}</span>`} <button class="chip mini" data-act="model">${t('main.empty.swap')}</button> <button class="chip mini" data-act="models">${t('main.empty.addModels')}</button></span><br>${readyHtml}`,
     );

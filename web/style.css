@@ -72,7 +72,7 @@
 .ic .ic-dim { opacity: 0.45; }
 .ic.lg { width: 32px; height: 32px; }
 /* any emoji that still slips through (the AI's own text) stays one-colour and grey */
-:root:is([data-tier="0"], [data-tier="1"], [data-tier="2"]) :is(.model-btn, .stab-sigil, .pm-icon, .mm-row, .ns-model, .up-ico, .dex-ico) { filter: grayscale(1); }
+:root:is([data-tier="0"], [data-tier="1"], [data-tier="2"]) :is(.model-btn, .stab-sigil, .pm-icon, .mm-row, .ns-model, .up-ico, .dex-ico, .brand-mark, .welcome-logo) { filter: grayscale(1); }
 
 html, body {
   margin: 0;
@@ -169,13 +169,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
   min-height: 52px;
 }
 .brand { display: flex; align-items: center; gap: 10px; }
-.brand-mark {
-  font-size: 22px;
-  color: var(--pink);
-  text-shadow: 0 0 18px var(--pink);
-  animation: spin 6s linear infinite;
-  display: inline-block;
-}
+/* the official minimal icon (web/assets/branding): white C, cyan spiral on black ink */
+.brand-mark { width: 30px; height: 30px; object-fit: contain; flex: none; display: block; }
 @keyframes spin { to { transform: rotateY(360deg); } }
 .brand-text { font-family: var(--display); font-size: 16px; line-height: 1; letter-spacing: 0.08em; }
 .brand-text b { color: var(--lemon); font-weight: 400; }
@@ -1598,3 +1593,5 @@ html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: 
 .msg .score { color: var(--lemon); font-family: var(--mono); font-size: 11px; }
 /* the combo box while the battle runs (main.js battleBox): it shows the battle's combo and multiplier */
 .combo-box.battle .combo-tier, #combo-box.battle #tier { color: var(--lemon); letter-spacing: 0.12em; }
+/* the logo on a new session's welcome card (3:1, never cropped); grey until the screen earns colour */
+.welcome-logo { display: block; width: min(100%, 420px); aspect-ratio: 3 / 1; height: auto; object-fit: contain; margin: 2px 0 10px; transition: filter 0.4s; }

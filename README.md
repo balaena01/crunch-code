@@ -1,4 +1,7 @@
-# ◆ Crunch Code
+<p align="center"><img src="web/assets/branding/logo/crunch-logo.png" alt="Crunch Code" width="600"></p>
+<p align="center"><b>CODE · COMBO · CRUNCH</b> — AI開発を、遊びに変える。</p>
+
+# Crunch Code
 
 **code · combo · crunch** — AI開発を「遊び」にするエージェントハーネス。開発しまくる（crunch する）ほど **Cr**（クレジット）が貯まる。旧名は ADHD Herness。
 
@@ -20,7 +23,7 @@ npm run tailnet      # スマホ・タブレットからも開く（Tailscale。
 
 - Tailscale の管理画面で **MagicDNS** と **HTTPS Certificates** が有効なら: サーバーは `127.0.0.1` のまま、`tailscale serve` が `https://<この機械>.<tailnet>.ts.net/` をつなぐ。HTTPS なので、スマホでもマイク（音声入力）が使える。
 - 無効なら: サーバーがこの機械の Tailscale のアドレス（`http://100.x.y.z:3939`）だけで待つ（LAN には出さない）。
-- 出てきた QR コードをスマホのカメラで読むと開く。iPhone は共有ボタン →「ホーム画面に追加」で、アプリのように全画面で開ける（アイコンはくじらの顔。`node scripts/app-icons.mjs <キャラ>` で自分のキャラの顔に作り直せる）。
+- 出てきた QR コードをスマホのカメラで読むと開く。iPhone は共有ボタン →「ホーム画面に追加」で、アプリのように全画面で開ける（アイコンは公式の C と螺旋。`node scripts/app-icons.mjs <キャラ>` でキャラの顔に変えられ、`--brand` で公式に戻る）。ロゴ・アイコン・色の決まりは [docs/brand-guidelines.md](docs/brand-guidelines.md)、ファイルは `web/assets/branding/`。
 - `Ctrl`+`C` で、サーバーと、このとき足した `tailscale serve` を一緒に止める。ほかの用途の `tailscale serve` があれば、上書きせずに止まる。
 - アプリ自体にログインはない。tailnet に入っている端末からは誰でも操作できるので、tailnet を人と共有しているときは気をつける。
 - スマホでは:
