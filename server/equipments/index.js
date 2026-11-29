@@ -11,10 +11,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
 import { estimateTokens } from '../tokens.js';
 import { decodePNG } from '../characters/png.js';
 import { McpPool } from './pool.js';
+import { resolveCommand } from './mcp.js';
 
 export const EQUIP_DIR = path.join(DATA_DIR, 'equipments');
 const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -351,7 +353,7 @@ class Kit {
   get listing() {
     return [
       'You are wearing equipment: extra tools from MCP servers. They are not in your tool list.',
-      'To use one: call equipment_tools (with the equipment id or a word to search) to read its parameters, then use_equipment with tool "<equipment>/<tool>" and its arguments. use_equipment asks the user first.',
+      'Two tools reach them, named exactly equipment_tools and use_equipment. Call equipment_tools (with the equipment id or a word to search) to read a tool\'s parameters, then use_equipment with tool "<equipment>/<tool>" and its arguments. use_equipment asks the user first.',
       '',
       ...this.ids.map((id) => this.mgr.listingOf(id)),
     ].join('\n');
@@ -395,6 +397,47 @@ class Kit {
     if (hits.length > shown.length) lines.push(`(${hits.length - shown.length} more: search with a narrower word)`);
     if (errors.length) lines.push(`could not start: ${errors.join('; ')}`);
     return { ok: shown.length > 0, output: lines.join('\n') || 'no matching tool', summary: `${shown.length} tools` };
+  }
+
+  // Claude Code starts MCP servers itself (--mcp-config): the config for this kit, written to a file only this
+  // turn uses (it carries the equipment's values) in the data folder, out of the AI's reach; dispose() removes
+  // it. An equipment whose program is missing or whose values are not set is left out.
+  harnessConfig() {
+    const mcpServers = {};
+    for (const id of this.ids) {
+      const { manifest } = this.mgr.get(id);
+      const env = this.mgr.envOf(id);
+      if (manifest.mcp.env.some((n) => !env[n])) continue;
+      let bin;
+      try {
+        bin = resolveCommand(manifest.mcp.command);
+      } catch {
+        continue;
+      }
+      const root = manifest.mcp.scope === 'folder' ? path.resolve(this.workspace || '.') : null;
+      const args = manifest.mcp.args.map((a) => (root ? a.split('${workspace}').join(root) : a));
+      mcpServers[id] = { type: 'stdio', command: bin.command, args: [...bin.prefix, ...args], env };
+    }
+    const ids = Object.keys(mcpServers);
+    if (!ids.length) return null;
+    const dir = path.join(path.dirname(this.mgr.dir), 'run');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `mcp-${crypto.randomBytes(6).toString('hex')}.json`);
+    fs.writeFileSync(file, JSON.stringify({ mcpServers }), { mode: 0o600 });
+    return { file, ids, dispose: () => fs.rmSync(file, { force: true }) };
+  }
+
+  // a tool named by itself: "github/get_me", or "get_me" when exactly one equipped equipment has it → its full
+  // name, or null
+  findTool(name) {
+    const n = String(name || '');
+    if (this.resolve(n)) return n;
+    const hits = [];
+    for (const id of this.ids) {
+      const it = this.mgr.get(id);
+      if (it.tools && it.tools.some((t) => t.name === n)) hits.push(`${id}/${n}`);
+    }
+    return hits.length === 1 ? hits[0] : null;
   }
 
   // "<equipment>/<tool>" → what the approval and the arena card show, or null

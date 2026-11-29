@@ -167,6 +167,9 @@ const dirOk = (d) => {
   }
 };
 
+// where equipment works: our agent loop, the mock, and Claude Code (it takes the servers with --mcp-config)
+const equipWorksFor = (model) => !model || model.provider !== 'harness' || model.harness === 'claude-code';
+
 export class SessionStore {
   // runner({ messages, emit, signal, approve, workspace, model, effort }) runs one turn
   // settings: the model registry + registered workspaces (server/settings.js)
@@ -267,6 +270,7 @@ export class SessionStore {
       always: approvalState(s.id).always,
       orch: orchOf(s),
       equipments: this.equippedOf(s),
+      equipWorks: equipWorksFor(model),
       equipWeight: this.equipWeight(s),
       runKind: run ? run.kind || 'turn' : null,
       kind: s.kind || 'chat',
@@ -492,8 +496,9 @@ export class SessionStore {
     s.unseen = false;
     const mark = s.messages.length;
     // a harness reads its own instruction files (CLAUDE.md / AGENTS.md); ours are for our agent loop
-    // the equipment: our agent loop and the mock wear it (a harness has its own MCP setup)
-    const kit = model.provider !== 'harness' && this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: s.workspace }) : null;
+    // the equipment: our agent loop, the mock and Claude Code wear it (Codex and the ACP CLIs keep their own MCP
+    // setup); only our loop reads the listing reminder (Claude Code sees the MCP tools itself)
+    const kit = equipWorksFor(model) && this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: s.workspace }) : null;
     const ctx = model.provider === 'harness' ? { add: [], event: null } : contextUpdate(s.messages, s.workspace, new Date(), kit);
     s.messages.push(...ctx.add, { role: 'user', content });
     const run = {

@@ -1,0 +1,180 @@
+{
+  "format": "crunch-equipment",
+  "v": 1,
+  "id": "github",
+  "name": "GitHub",
+  "icon": "🐙",
+  "color": "#7ee787",
+  "description": "Read GitHub: repositories, files, issues, pull requests and Actions runs (read-only).",
+  "mcp": {
+    "command": "github-mcp-server",
+    "args": [
+      "stdio",
+      "--read-only",
+      "--toolsets=context,repos,issues,pull_requests,actions"
+    ],
+    "env": [
+      "GITHUB_PERSONAL_ACCESS_TOKEN"
+    ],
+    "scope": "shared"
+  },
+  "cards": {
+    "*": {
+      "art": "cards/other.png",
+      "act": "read",
+      "rarity": 1
+    },
+    "actions_get": {
+      "art": "cards/actions.png",
+      "act": "scan",
+      "rarity": 3
+    },
+    "actions_list": {
+      "art": "cards/actions.png",
+      "act": "scan",
+      "rarity": 3
+    },
+    "get_commit": {
+      "art": "cards/commit.png",
+      "act": "read",
+      "rarity": 1
+    },
+    "get_file_contents": {
+      "art": "cards/file.png",
+      "act": "read",
+      "rarity": 2
+    },
+    "get_job_logs": {
+      "art": "cards/actions.png",
+      "act": "read",
+      "rarity": 3
+    },
+    "get_label": {
+      "art": "cards/tag.png",
+      "act": "read",
+      "rarity": 1
+    },
+    "get_latest_release": {
+      "art": "cards/tag.png",
+      "act": "read",
+      "rarity": 1
+    },
+    "get_me": {
+      "art": "cards/people.png",
+      "act": "read",
+      "rarity": 0
+    },
+    "get_release_by_tag": {
+      "art": "cards/tag.png",
+      "act": "read",
+      "rarity": 1
+    },
+    "get_tag": {
+      "art": "cards/tag.png",
+      "act": "read",
+      "rarity": 1
+    },
+    "get_team_members": {
+      "art": "cards/people.png",
+      "act": "read",
+      "rarity": 0
+    },
+    "get_teams": {
+      "art": "cards/people.png",
+      "act": "read",
+      "rarity": 0
+    },
+    "issue_read": {
+      "art": "cards/issue.png",
+      "act": "read",
+      "rarity": 2
+    },
+    "list_branches": {
+      "art": "cards/branch.png",
+      "act": "scan",
+      "rarity": 1
+    },
+    "list_commits": {
+      "art": "cards/commit.png",
+      "act": "scan",
+      "rarity": 1
+    },
+    "list_issue_fields": {
+      "art": "cards/issue.png",
+      "act": "scan",
+      "rarity": 2
+    },
+    "list_issue_types": {
+      "art": "cards/issue.png",
+      "act": "scan",
+      "rarity": 2
+    },
+    "list_issues": {
+      "art": "cards/issue.png",
+      "act": "scan",
+      "rarity": 2
+    },
+    "list_pull_requests": {
+      "art": "cards/pr.png",
+      "act": "scan",
+      "rarity": 3
+    },
+    "list_releases": {
+      "art": "cards/tag.png",
+      "act": "scan",
+      "rarity": 1
+    },
+    "list_repository_collaborators": {
+      "art": "cards/people.png",
+      "act": "read",
+      "rarity": 0
+    },
+    "list_tags": {
+      "art": "cards/tag.png",
+      "act": "scan",
+      "rarity": 1
+    },
+    "pull_request_read": {
+      "art": "cards/pr.png",
+      "act": "read",
+      "rarity": 3
+    },
+    "search_code": {
+      "art": "cards/search.png",
+      "act": "search",
+      "rarity": 2
+    },
+    "search_commits": {
+      "art": "cards/commit.png",
+      "act": "search",
+      "rarity": 2
+    },
+    "search_issues": {
+      "art": "cards/issue.png",
+      "act": "search",
+      "rarity": 2
+    },
+    "search_pull_requests": {
+      "art": "cards/pr.png",
+      "act": "search",
+      "rarity": 2
+    },
+    "search_repositories": {
+      "art": "cards/search.png",
+      "act": "search",
+      "rarity": 2
+    }
+  },
+  "files": {
+    "cards/issue.png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAXUlEQVR42mNgwANYmbn/gzADKQCmCYTNrmWDMbIYQc0wTbgwTkOwaUZ3CU5D0BWhOxebQSiGoPsXVyDiUodVglgxggoJGkKxARR7geqBSFY0UpyQqJKUqZKZyMnOAITkICCOqQFRAAAAAElFTkSuQmCC",
+    "cards/pr.png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWUlEQVR42mNggAJWZu7/yJiBFADSsLj6PwpGNoSggbgMgGFkPkkGoIuhuwynIbg04zUE3QB8hhBlAHLMoLuKaAPQo5hsA4iRH+oGEJOU8UblwBtATHbGJQ8ABlFQLJGBFGkAAAAASUVORK5CYII=",
+    "cards/actions.png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAU0lEQVR42mNgwAFYmbn/I2MGYgFMw/8eIxRMlEHYNGIziGzNOA0hRTNWQ7AaAAOEDMBpOzLAZwhRBuAwiI4GkBUOxGqmSjRSnJCokpSpkpnIyc4A5YnYkP/VndkAAAAASUVORK5CYII=",
+    "cards/file.png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAATElEQVR42mNgQAKszNz/cWEGQgCk6OXj/zgxQUMIGTCr/wh+Q4gxAK8hhAwg6B2qGhAV2IAV088AiryAy3ZkV4wG4n/8qZEYzEBNAAAYvM1UjnmhbwAAAABJRU5ErkJggg==",
+    "cards/search.png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAZUlEQVR42mNgwAFYmbn/M5AKQJpg2P/G///IfKI0gzThwngNIaSZoCHIBoDYIIDuHaINQAZEGYDufGQX4JIn6AVkRSR7AdnvZIXBwEUloZRItCG48gJZhhAT5RQZQpYByGEFYgMAVfsrCVcVjh4AAAAASUVORK5CYII=",
+    "cards/commit.png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAP0lEQVR42mNgGL6AlZn7PzImWfP/x74omGhDsGnGawi6U9E14BKDew2fbbgMRsaUG0CxFygORKpHI1US0tACAEdb4SlS/zqoAAAAAElFTkSuQmCC",
+    "cards/branch.png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAV0lEQVR42mNgQAKszNz/kTEDKQCkwf//BhSMbgheQwkZAJPHaQg+A9DliDIEl2a8hmAzgGIXUMULZBtATNQSjAmiNRMKcaJSJja/Ep2kSfbv4DOA3OwMADTpDgceAVr0AAAAAElFTkSuQmCC",
+    "cards/tag.png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAQUlEQVR42mNgoBVgZeb+jw8T1PzffzFejNMQYjTjNIBYzbQxgBTNGAaga4aFNP0MoNgLgyMWqJKQiM0HBPMCXQEA4iZrVsVnHaYAAAAASUVORK5CYII=",
+    "cards/people.png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAQUlEQVR42mNgoBVgZeb+j4xJ1jzv9H8UTLQh2DSTZMgwMIDiQMQWhURHJUwhWV7Ap5EoQ4g1AKchw8AAfNGHLzoBOVdYO9h3XrwAAAAASUVORK5CYII=",
+    "cards/other.png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAUUlEQVR42mNgoCVgZeb+D8Jka6573g7GJBuCrJlkQ7BpJtoQbJpBgChDcNkMA3gNwedsZIDTEHwGEB0epBhCcjhQHBNUSQsUpUaK8gPZmokFAFcFGYrqG7Q4AAAAAElFTkSuQmCC"
+  }
+}

@@ -1646,3 +1646,8 @@ html.is-mobile .banner.k-money .b-title, html.is-mobile .banner.k-finale:not(.ra
 html.is-mobile .banner.rainbow:not(.letters) .b-title { color: #fff; text-shadow: 0.05em 0.05em 0 #05030b, 0 0 0.25em #ff4fa3, 0 0 0.6em #4fd8ff; }
 html.is-mobile .banner.k-chain .b-title { color: #fff; -webkit-text-stroke: 0.06em var(--c); }
 html.is-mobile .banner .b-sub { -webkit-text-stroke: 0.06em #05030b; paint-order: stroke fill; }
+/* YOU and AGENT apart without colour (the black-and-white stages): YOU is inverse video with a thick edge and a
+   faint panel, AGENT an outlined tag on a thin edge. Colour stages tint both the usual way. */
+.msg.user { border-left-width: 4px; background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.msg.user .who { background: var(--pink); color: var(--on); padding: 1px 7px; font-weight: 700; }
+.msg.ai .who { border: 1px solid var(--cyan); padding: 0 6px; }

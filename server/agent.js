@@ -141,11 +141,38 @@ export async function runCompletion({ config, messages, signal, json = false, on
   return { content: r.content || '', reasoning: r.reasoning || '', usage: r.usage };
 }
 
+// A model may get a tool's name a little wrong (one called "equipment" for equipment_tools five times in a row:
+// the error never said what exists), or call an equipped tool by its own name ("github/get_me"). Those are
+// routed to what was meant before the call goes into the history; anything else unknown is answered with
+// the list of tools that do exist (runOne).
+const LOOKUP_ALIASES = /^(equipments?|equipment_?tool|equipment_?list|list_?equipments?|find_?equipment|search_?equipments?|equipment_?search|get_?equipment(_?tools?)?|show_?equipment)$/i;
+const USE_ALIASES = /^(use_?equipment_?tool|equipment_?use|run_?equipment|call_?equipment|equipment_?call|use_?equip)$/i;
+function routeFor(kit, known) {
+  return (tc) => {
+    const name = tc.function.name;
+    if (known.has(name) || !kit) return tc;
+    const as = (n, args = tc.function.arguments) => ({ ...tc, function: { name: n, arguments: args } });
+    if (LOOKUP_ALIASES.test(name)) return as('equipment_tools');
+    if (USE_ALIASES.test(name)) return as('use_equipment');
+    const full = kit.findTool(name);
+    if (!full) return tc;
+    let args = {};
+    try {
+      args = JSON.parse(tc.function.arguments || '{}') || {};
+    } catch {
+      args = {};
+    }
+    return as('use_equipment', JSON.stringify({ tool: full, arguments: args }));
+  };
+}
+
 // config.equipKit: the equipment the session wears (server/equipments/), or null
 export async function runAgentTurn({ config, messages, emit, signal, approve = requestApproval }) {
   const isDeepSeek = /deepseek/i.test(config.baseURL);
   const kit = config.equipKit || null;
   const defs = kit ? [...TOOL_DEFS, ...EQUIP_TOOL_DEFS] : TOOL_DEFS;
+  const known = new Set(defs.map((d) => d.function.name));
+  const routeCall = routeFor(kit, known);
   const sys = { role: 'system', content: systemPrompt({ workspace: config.workspace, replyLang: config.replyLang, permission: config.permission }) };
   const convo = [sys, ...messages];
   // the equipped listing: a session keeps it in its history (prompt.js contextUpdate); a RAID worker's
@@ -245,7 +272,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     const toolCalls = last ? [] : r.toolCalls.filter((tc) => tc && tc.name);
     const assistant = { role: 'assistant', content: r.content || '' };
     if (toolCalls.length) {
-      assistant.tool_calls = toolCalls.map((tc, i) => ({
+      assistant.tool_calls = toolCalls.map((tc, i) => routeCall({
         id: tc.id || `call_${step}_${i}`,
         type: 'function',
         function: { name: tc.name, arguments: tc.arguments || '{}' },
@@ -281,6 +308,13 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       const args = tc.function.arguments;
       if (name === 'equipment_tools' || name === 'use_equipment') return runEquip(tc);
       emit({ type: 'tool.call', id: tc.id, name, args });
+      if (!known.has(name)) {
+        // say what exists, so the model can correct itself instead of retrying the same call
+        const output = `Unknown tool "${name}". The tools you have are exactly: ${[...known].join(', ')}.${kit ? ` Equipment tools are not called by name: use equipment_tools to look one up and use_equipment to run it.` : ''}`;
+        emit({ type: 'tool.result', id: tc.id, ok: false, summary: 'unknown tool', output, ms: 0 });
+        if (wfId) emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', memberId: tc.id, status: 'failed' });
+        return { role: 'tool', tool_call_id: tc.id, content: output };
+      }
       if (wfId) emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', memberId: tc.id, status: 'running' });
       const started = Date.now();
       let res;

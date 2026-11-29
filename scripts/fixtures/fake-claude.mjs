@@ -12,6 +12,8 @@
 //                                      result with structured_output: a plan, verdicts for every
 //                                      "### tN" in the prompt, or specs
 import readline from 'node:readline';
+import fs from 'node:fs';
+import path from 'node:path';
 
 const argv = process.argv.slice(2);
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
@@ -141,7 +143,26 @@ rl.on('line', async (line) => {
     });
     if (interrupted) return;
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: allowed ? 'hi' : 'The user denied this action.', is_error: !allowed }] }, parent_tool_use_id: null, session_id: session });
-    const answer = `Done: ${prompt} | allowed=${allowed} | resume=${flag('--resume') || 'none'} | model=${model} | effort=${flag('--effort') || 'none'} | images=${images} | rules=${appended.includes('ADHD readers') ? 'yes' : 'no'}`;
+    // --mcp-config: read the servers it was given and use the first one's "add" tool (asking first), the way
+    // Claude Code calls an MCP tool: mcp__<server>__<tool>
+    let mcpNote = 'none';
+    const mcpFile = flag('--mcp-config');
+    if (mcpFile) {
+      const cfg = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+      const [server, def] = Object.entries(cfg.mcpServers || {})[0] || [];
+      if (server) {
+        const tool = `mcp__${server}__add`;
+        out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_m', name: tool, input: { a: 2, b: 3 } }] }, parent_tool_use_id: null, session_id: session });
+        const ok = await new Promise((resolve) => {
+          pendingPermission = resolve;
+          out({ type: 'control_request', request_id: 'perm-m', request: { subtype: 'can_use_tool', tool_name: tool, input: { a: 2, b: 3 }, tool_use_id: 'toolu_m' } });
+        });
+        if (interrupted) return;
+        out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_m', content: ok ? '5' : 'denied', is_error: !ok }] }, parent_tool_use_id: null, session_id: session });
+        mcpNote = `${server}:${path.basename(String(def.command))}:${(def.args || []).length}args:token=${def.env && def.env.FAKE_TOKEN ? 'yes' : 'no'}:mcpAllowed=${ok}`;
+      }
+    }
+    const answer = `Done: ${prompt} | allowed=${allowed} | resume=${flag('--resume') || 'none'} | model=${model} | effort=${flag('--effort') || 'none'} | images=${images} | rules=${appended.includes('ADHD readers') ? 'yes' : 'no'} | mcp=${mcpNote}`;
     ev({ type: 'message_start', message: { usage: { input_tokens: 40 } } });
     ev({ type: 'content_block_start', index: 0, content_block: { type: 'text' } });
     ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: answer } });

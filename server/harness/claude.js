@@ -166,7 +166,7 @@ const headline = (s) => {
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt,
 //           resume, onSession, permission, jsonSchema, disallowedTools, maxTurns }) — resolves
 //           when the turn is over
-export function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null }) {
+export function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null }) {
   const b = bin();
   if (!b) throw new Error('Claude Code (claude) is not installed');
   const last = messages[messages.length - 1];
@@ -180,9 +180,21 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
   if (jsonSchema) args.push('--json-schema', JSON.stringify(jsonSchema));
   if (Array.isArray(disallowedTools) && disallowedTools.length) args.push('--disallowedTools', disallowedTools.join(','));
   if (maxTurns) args.push('--max-turns', String(maxTurns));
+  // the session's equipment: Claude Code runs the MCP servers itself and asks before each use (can_use_tool);
+  // its tools "mcp__<equipment>__<tool>" are shown and approved as the equipment's own
+  const mcp = equipKit ? equipKit.harnessConfig() : null;
+  if (mcp) args.push('--mcp-config', mcp.file);
+  const asEquip = (name) => {
+    const m = /^mcp__(.+?)__(.+)$/.exec(String(name || ''));
+    return m && mcp && mcp.ids.includes(m[1]) ? equipKit.resolve(`${m[1]}/${m[2]}`) : null;
+  };
 
   return new Promise((resolve, reject) => {
     const child = spawnBin(b, args, { cwd: workspace });
+    if (mcp) {
+      child.once('exit', () => mcp.dispose());
+      child.once('error', () => mcp.dispose());
+    }
     const send = (obj) => {
       if (!child.stdin.destroyed) child.stdin.write(`${JSON.stringify(obj)}\n`);
     };
@@ -286,7 +298,8 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
                 endPrefill();
                 closeThinking();
                 toolCalls.add(c.id);
-                emit({ type: 'tool.call', id: c.id, name: c.name, args: JSON.stringify(c.input || {}) });
+                const eq = asEquip(c.name);
+                emit({ type: 'tool.call', id: c.id, name: eq ? eq.full : c.name, args: JSON.stringify(c.input || {}), ...(eq ? { equip: eq.equip, card: eq.card } : {}) });
               }
             }
             sawText = false;
@@ -317,7 +330,10 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
               asking.set(msg.request_id, ctl);
               const onTurnAbort = () => ctl.abort();
               if (signal) signal.addEventListener('abort', onTurnAbort, { once: true });
-              const { tool, details } = await approvalFor(req.tool_name, input, workspace);
+              const eq = asEquip(req.tool_name);
+              const { tool, details } = eq
+                ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
+                : await approvalFor(req.tool_name, input, workspace);
               if (req.decision_reason && !details.note) details.note = String(req.decision_reason).slice(0, 200);
               let decision = 'deny';
               try {

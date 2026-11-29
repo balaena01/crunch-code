@@ -1474,7 +1474,7 @@ function updateComposerMeta(s) {
   mb.title = `${s.modelRef}${s.modelVision ? t('main.model.vision') : ''}\n${t('main.model.clickToSwap')}`;
   mb.classList.toggle('warn', !s.modelReady);
   updateOrchChip(s);
-  paintEquipChip($('btn-equip'), s, equipStore, !!s.modelHarness);
+  paintEquipChip($('btn-equip'), s, equipStore, s.equipWorks === false);
 }
 
 function checkSendable() {
@@ -1764,11 +1764,11 @@ function countWeight(from, to) {
 
 $('btn-equip').addEventListener('click', () => {
   const s = hub.get(focusId);
-  equipMenu.toggle(s, { harness: !!(s && s.modelHarness) });
+  equipMenu.toggle(s, { harness: !!(s && s.equipWorks === false) });
 });
 equipStore.onChange(() => {
   const s = hub.get(focusId);
-  if (s) paintEquipChip($('btn-equip'), s, equipStore, !!s.modelHarness);
+  if (s) paintEquipChip($('btn-equip'), s, equipStore, s.equipWorks === false);
 });
 equipStore.load();
 const permMenu = new PermissionMenu($('perm-menu'), {
