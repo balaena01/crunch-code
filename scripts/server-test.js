@@ -512,6 +512,17 @@ check(ta.evs.every((e, i) => e.type.startsWith('stream.') || e.seq === i - ta.ev
 let detail = (await request('GET', `/api/sessions/${A.id}`)).json;
 check(detail.session.title === 'ログイン画面のバグを直して' && detail.session.sigil === '🐛', `auto title / sigil: ${detail.session.title} ${detail.session.sigil}`);
 check(detail.session.state === 'done' && detail.session.unseen, `a finished, unseen session should be "done" (got ${detail.session.state})`);
+{
+  // a long session opens with its newest turns only; the older ones come page by page
+  const all = detail.turns;
+  const lastOne = (await request('GET', `/api/sessions/${A.id}?last=1`)).json;
+  check(lastOne.turns.length === 1 && lastOne.turnsTotal === all.length && lastOne.turnsFrom === all.length - 1 && lastOne.turns[0].id === all[all.length - 1].id, `?last=1 sends only the newest turn (${lastOne.turns.length} of ${lastOne.turnsTotal}, from ${lastOne.turnsFrom})`);
+  check(detail.turnsFrom === 0 && detail.turnsTotal === all.length, 'without ?last every turn comes, from 0');
+  const page = (await request('GET', `/api/sessions/${A.id}/turns?before=${all.length}&limit=5`)).json;
+  check(page.from === Math.max(0, all.length - 5) && page.turns.map((x) => x.id).join() === all.slice(-5).map((x) => x.id).join(), `/turns?before=N gives the turns just before N (from ${page.from})`);
+  const none = (await request('GET', `/api/sessions/${A.id}/turns?before=0`)).json;
+  check(none.from === 0 && none.turns.length === 0, 'nothing before the first turn');
+}
 const rawDeltas = ta.evs.filter((e) => e.type === 'text.delta').length;
 const keptDeltas = detail.turns.length && detail.turns[0].events.filter((e) => e.type === 'text.delta').length;
 check(detail.turns.length === 1 && detail.turns[0].outcome === 'ok' && keptDeltas >= 1 && keptDeltas < rawDeltas / 4, `the stored turn should be complete with compacted text (${rawDeltas} → ${keptDeltas} deltas)`);

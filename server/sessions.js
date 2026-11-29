@@ -275,10 +275,27 @@ export class SessionStore {
     return [...this.sessions.values()].map((s) => this.meta(s)).sort((a, b) => a.seq - b.seq);
   }
 
-  detail(id) {
+  // last: only the newest N turns (opening a long session); turnsFrom = the index of the first one sent, so the
+  // browser can ask for the ones before it (turns()) as you scroll up. Without last, every turn.
+  detail(id, { last = 0 } = {}) {
     const s = this.get(id);
     const run = this.runs.get(id);
-    return { session: this.meta(s), turns: s.turns, run: run ? { turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, effort: run.effort, kind: run.kind || 'turn' } : null };
+    const from = last > 0 ? Math.max(0, s.turns.length - last) : 0;
+    return {
+      session: this.meta(s),
+      turns: from ? s.turns.slice(from) : s.turns,
+      turnsFrom: from,
+      turnsTotal: s.turns.length,
+      run: run ? { turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, effort: run.effort, kind: run.kind || 'turn' } : null,
+    };
+  }
+
+  // older turns: the `limit` turns just before index `before` (turns are only ever appended, so indexes stay put)
+  turns(id, { before = 0, limit = 8 } = {}) {
+    const s = this.get(id);
+    const end = Math.max(0, Math.min(s.turns.length, before | 0));
+    const from = Math.max(0, end - Math.max(1, Math.min(50, limit | 0)));
+    return { turns: s.turns.slice(from, end), from };
   }
 
   // what the model reads in this session (GRIMOIRE): system prompt, tools, AGENTS.md, environment

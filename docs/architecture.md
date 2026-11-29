@@ -42,7 +42,8 @@ web/
 ```
 GET  /api/events                     全セッションの状態（SSE: sessions → session / session.removed）
 GET  /api/sessions                   一覧        POST /api/sessions {title?, workspace?, modelRef?, effort?}  新規
-GET  /api/sessions/:id               詳細（保存済みターン + 実行中のターン）
+GET  /api/sessions/:id[?last=N]      詳細（保存済みターン + 実行中のターン）。last で最新 N ターンだけ（turnsFrom / turnsTotal 付き）
+GET  /api/sessions/:id/turns?before=K&limit=N   K 番目より前の N ターン（上へスクロールしたとき）
 PATCH /api/sessions/:id              {title, archived, seen, modelRef, effort, workspace（空のときだけ）, turnStats, revokeAlways}
 DELETE /api/sessions/:id
 POST /api/sessions/:id/turn          {content, display} → 202（裏で実行開始）

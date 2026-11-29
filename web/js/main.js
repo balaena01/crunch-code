@@ -1272,8 +1272,18 @@ function renderHistory(d) {
     div.classList.add('empty-hint');
     return;
   }
-  transcript.quiet = true; // old turns: their pictures don't make くじら call out
-  for (const rec of d.turns) {
+  transcript.quiet = true; // old turns: their pictures don't make くじら call out, and nothing is measured
+  drawTurns(d.turns);
+  transcript.quiet = false;
+  logPage = { id: s.id, from: d.turnsFrom || 0 };
+  historyMore();
+  transcript.scroll(true);
+  // the turns' text is drawn on the next frame: go to the bottom again after it
+  requestAnimationFrame(() => transcript.scroll(true));
+}
+
+function drawTurns(turns) {
+  for (const rec of turns) {
     const disp = rec.display || {};
     transcript.addUser(disp.text || '(attachments)', disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments));
     const v = transcript.startAssistant(rec.model ? `${rec.model.label}${rec.effort ? ` · ◎${rec.effort}` : ''}` : model);
@@ -1282,8 +1292,59 @@ function renderHistory(d) {
     else if (rec.outcome === 'aborted') v.error('aborted');
     v.finish(turnStats(rec));
   }
-  transcript.quiet = false;
-  transcript.scroll(true);
+}
+
+// A long session opens with only its newest turns; the older ones come a page at a time as you scroll up
+// (a line at the top of the LOG loads the next page when it comes near, or on a click).
+const HISTORY_PAGE = 6;
+let logPage = null; // { id, from }: the focused session and the index of the oldest turn drawn
+let moreObserver = null;
+let loadingOlder = false;
+
+function historyMore() {
+  const el = $('transcript');
+  let row = el.querySelector(':scope > .history-more');
+  if (!logPage || !logPage.from) {
+    if (row) row.remove();
+    return;
+  }
+  if (!row) {
+    row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'history-more';
+    row.addEventListener('click', loadOlder);
+    el.insertBefore(row, el.firstChild);
+    if (moreObserver) moreObserver.disconnect();
+    if ('IntersectionObserver' in window) {
+      moreObserver = new IntersectionObserver((list) => list.some((e) => e.isIntersecting) && loadOlder(), { root: el, rootMargin: '400px 0px 0px 0px' });
+      moreObserver.observe(row);
+    }
+  }
+  row.textContent = t('main.history.more', { n: logPage.from });
+}
+
+async function loadOlder() {
+  if (!logPage || !logPage.from || loadingOlder) return;
+  const { id, from } = logPage;
+  loadingOlder = true;
+  const row = $('transcript').querySelector(':scope > .history-more');
+  if (row) row.textContent = t('main.history.loading');
+  let more = false;
+  try {
+    const d = await api('GET', `/api/sessions/${id}/turns?before=${from}&limit=${HISTORY_PAGE}`);
+    if (!logPage || logPage.id !== id || focusId !== id) return;
+    transcript.prepend(() => drawTurns(d.turns));
+    logPage.from = d.from;
+    // a short page may leave the line still in view (no new intersection to wake the observer): go on
+    const r = $('transcript').querySelector(':scope > .history-more');
+    more = !!(r && logPage.from && r.getBoundingClientRect().bottom > $('transcript').getBoundingClientRect().top - 400);
+  } catch (err) {
+    toast(err.message, C.red);
+  } finally {
+    loadingOlder = false;
+    if (logPage && logPage.id === id) historyMore();
+  }
+  if (more) loadOlder();
 }
 
 // the mascot (GUILD → CHARACTERS): its cut-ins, its face next to the input, the arena heroes
@@ -1441,6 +1502,8 @@ async function focusSession(id, { force = false } = {}) {
   applySessionIdentity(meta);
   refreshCtxChip(id);
   bar.render();
+  logPage = null;
+  if (moreObserver) moreObserver.disconnect();
   transcript.clear();
   transcript.sid = id;
   arena.resetTurn();
@@ -1452,7 +1515,7 @@ async function focusSession(id, { force = false } = {}) {
   }
   let d;
   try {
-    d = await api('GET', `/api/sessions/${id}`);
+    d = await api('GET', `/api/sessions/${id}?last=${HISTORY_PAGE}`);
   } catch (err) {
     if (my === focusSeq) transcript.addSystem(t('main.sys.openFailed', { error: escHtml(err.message) }));
     return;
