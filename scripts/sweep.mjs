@@ -1,0 +1,212 @@
+// npm run sweep: every screen at phone size (390 × 844, touch, an iPhone's user agent) in a headless
+// Chrome / Edge, failing on what a phone user trips over:
+//   OUT       something sticks out of the screen (the page gets wider than the phone)
+//   SIDEWAYS  a box can be scrolled sideways (code blocks and pictures are allowed to)
+//   CLIPPED   a box cuts off what is inside it (text running out of a card); "…" text is fine, it slides
+//   SQUEEZED  text pressed into a column too narrow for it (it ends up written vertically)
+// Decorations that are wider than the screen on purpose (the cut-in band, loading bars) are left out.
+// It runs its own server with the fake AIs and a throwaway data folder (a git folder with a long name, a
+// finished turn, a character), so nothing real is touched and no model is called.
+// Without Chrome / Edge / Chromium installed it says so and passes (set CHROME_PATH to point at one).
+//   SWEEP_ONLY=guild,options npm run sweep     only the screens whose name contains one of these words
+//   SWEEP_CSS="..." npm run sweep             add CSS first (to check that the sweep catches a broken layout)
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { launchBrowser } from './lib/cdp.mjs';
+import { encodePNG, blank } from '../server/characters/png.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = 4300 + Math.floor(Math.random() * 300);
+const BASE = `http://127.0.0.1:${PORT}`;
+const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const browser = await launchBrowser();
+if (!browser) {
+  console.log('skip sweep: no Chrome / Edge / Chromium found (set CHROME_PATH)');
+  process.exit(0);
+}
+
+// ── a throwaway world ──
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-sweep-'));
+const dataDir = path.join(tmp, 'data');
+const ws = path.join(tmp, 'a-project-folder-with-a-rather-long-name-for-phones');
+fs.mkdirSync(ws, { recursive: true });
+fs.writeFileSync(path.join(ws, 'README.md'), '# demo\n');
+const git = (...a) => execFileSync('git', a, { cwd: ws, stdio: 'ignore' });
+try {
+  git('init', '-q', '-b', 'feature/a-branch-name-that-is-long');
+  git('add', '.');
+  git('-c', 'user.name=sweep', '-c', 'user.email=sweep@example.invalid', 'commit', '-qm', 'init');
+} catch {
+  // no git: the folder still works, just without a branch line
+}
+const F = path.join(ROOT, 'scripts', 'fixtures');
+const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: ws, CRUNCH_DATA_DIR: dataDir, ADHD_MOCK_SPEED: '4', CRUNCH_AUTO_APPROVE: '', CRUNCH_CLAUDE_BIN: path.join(F, 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(F, 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(F, 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(F, 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1' };
+const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], { cwd: ROOT, env, stdio: 'ignore' });
+const finish = (code) => {
+  browser.close();
+  server.kill();
+  setTimeout(() => {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+    process.exit(code);
+  }, 1000);
+};
+
+const api = (method, p, body) =>
+  new Promise((resolve, reject) => {
+    const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const req = http.request({ host: '127.0.0.1', port: PORT, path: p, method, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {} }, (res) => {
+      let b = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => (b += c));
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(b));
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+    req.on('error', reject);
+    req.end(data || undefined);
+  });
+
+try {
+  for (let i = 0; i < 80; i++) {
+    try {
+      if (await api('GET', '/api/sessions')) break;
+    } catch {
+      // not up yet
+    }
+    await sleep(250);
+  }
+  // a session with one finished turn (the mock asks to run a command: say no)
+  const chat = await api('POST', '/api/sessions', {});
+  await api('POST', `/api/sessions/${chat.id}/turn`, { content: 'このリポジトリの構成を調べて', display: { text: 'このリポジトリの構成を調べて' } });
+  for (let i = 0; i < 160; i++) {
+    const d = await api('GET', `/api/sessions/${chat.id}`);
+    const p = d && d.session && d.session.pending;
+    if (p && p.id && p.kind !== 'party') await api('POST', '/api/approval', { id: p.id, decision: 'deny' });
+    if (d && !d.run && d.turns.length) break;
+    await sleep(250);
+  }
+  await api('POST', '/api/sessions', {}); // and an empty one
+  // a character with a drafted settings sheet (fake Codex)
+  const made = await api('POST', '/api/characters', { name: 'スイープ', romaji: 'Sweep Test' });
+  const ref = blank(64, 64);
+  for (let i = 0; i < ref.data.length; i += 4) ref.data.set([200, 120, 90, 255], i);
+  await api('POST', `/api/characters/${made.character.id}/refs`, { name: 'front.png', dataUrl: `data:image/png;base64,${encodePNG(ref).toString('base64')}` });
+  await api('POST', `/api/characters/${made.character.id}/run`, { action: 'draft' });
+  for (let i = 0; i < 80; i++) {
+    const d = await api('GET', `/api/sessions/${made.session.id}`);
+    if (d && !d.run) break;
+    await sleep(250);
+  }
+
+  const page = await browser.page({ width: 390, height: 844, mobile: true, userAgent: IPHONE });
+  // the screen check, run in the page: cheap tests first, styles only for candidates
+  const probe = `(() => {
+    const W = innerWidth, H = innerHeight;
+    const name = (n) => { const c = typeof n.className === 'string' ? n.className.trim().split(/\\s+/).slice(0, 2).join('.') : ''; return n.tagName.toLowerCase() + (n.id ? '#' + n.id : '') + (c ? '.' + c : ''); };
+    const where = (n) => { const out = []; for (let p = n; p && p !== document.body && out.length < 3; p = p.parentElement) out.unshift(name(p)); return out.join(' > '); };
+    const pager = document.getElementById('m-pager');
+    const pr = pager ? pager.getBoundingClientRect() : null;
+    const res = { out: [], sideways: [], clipped: [], squeezed: [], wide: document.documentElement.scrollWidth > W + 1 ? document.documentElement.scrollWidth : 0 };
+    for (const n of document.body.getElementsByTagName('*')) {
+      const r = n.getBoundingClientRect();
+      if (!r.width || !r.height || r.bottom < 0 || r.top > H || n.closest('canvas,svg,pre,.lightbox,#cutin,.gd-loading,[aria-hidden="true"]')) continue;
+      if (pager && pager.contains(n) && (r.right < pr.left - 1 || r.left > pr.right + 1)) continue; // another page of the pager
+      if (r.right > W + 1 || r.left < -1) {
+        const p = n.parentElement && n.parentElement.getBoundingClientRect();
+        let inside = false;
+        for (let a = n.parentElement; a && a !== document.body; a = a.parentElement) if (a.scrollWidth > a.clientWidth + 1 && /(auto|scroll)/.test(getComputedStyle(a).overflowX)) { inside = true; break; }
+        if (!inside && !(p && (p.right > W + 1 || p.left < -1))) res.out.push(where(n) + ' ' + Math.round(r.left) + '..' + Math.round(r.right));
+      }
+      if (n.scrollWidth > n.clientWidth + 2 && n !== pager && !/^(PRE|TEXTAREA|INPUT|SELECT)$/.test(n.tagName)) {
+        const s = getComputedStyle(n);
+        if (/(auto|scroll)/.test(s.overflowX)) res.sideways.push(where(n) + ' ' + n.scrollWidth + '/' + n.clientWidth);
+        else if (/(hidden|clip)/.test(s.overflowX) && s.textOverflow !== 'ellipsis' && !n.classList.contains('marq')) res.clipped.push(where(n) + ' ' + n.scrollWidth + '/' + n.clientWidth);
+      }
+      if (r.width < 56) {
+        let own = '';
+        for (const c of n.childNodes) if (c.nodeType === 3) own += c.textContent.trim();
+        if (own.length > 3 && r.height > parseFloat(getComputedStyle(n).fontSize) * 3.2) res.squeezed.push(where(n) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' «' + own.slice(0, 14) + '»');
+      }
+    }
+    return res;
+  })()`;
+  const READY = { newsession: '#newsession:not([hidden]) .ns-ws-row', switcher: '#switcher:not([hidden]) .sw-row', studio: '#studio .st-block', party: '.ps-card .hero', folderbrowser: '.fb-list > *', workerlog: '#worker-log:not([hidden])', shop: '#shop:not([hidden])', grimoire: '#grimoire:not([hidden])', modelmenu: '#model-menu:not([hidden])', permmenu: '#perm-menu:not([hidden])' };
+  const ready = (label) => READY[label] || (label.startsWith('GUILD') ? '#guild:not([hidden]) .gd-body > :not(.gd-loading)' : label.startsWith('OPTIONS') ? '.opt-body > *' : null);
+  const screens = [
+    ['LOG (a finished turn)', `#${chat.id}`],
+    ['LOG (new session)', ''],
+    ['studio', `#${made.session.id}`],
+    ...['heroes', 'characters', 'profiles', 'policy', 'types', 'workflows', 'settings'].map((t) => [`GUILD ${t}`, `?guild=${t}`]),
+    ...['language', 'sound', 'visual', 'alerts', 'models', 'instructions', 'folders', 'safety', 'input', 'keys', 'data'].map((s) => [`OPTIONS ${s}`, `?options=${s}`]),
+    ...['newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'orchmenu', 'party=demo', 'workerlog=demo', 'shop', 'grimoire'].map((q) => [q.replace('=demo', ''), `?${q}`]),
+  ];
+  let bad = 0;
+  let n = 0;
+  let checked = 0;
+  const only = String(process.env.SWEEP_ONLY || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean);
+  for (const [label, q] of screens) {
+    if (only.length && !only.some((w) => label.toLowerCase().includes(w))) continue;
+    checked++;
+    await page.go(`${BASE}/?sweep=${n++}${q.startsWith('?') ? `&${q.slice(1)}` : q}`);
+    // the page settles: the phone layout is on, async lists arrived, the screen opened
+    for (let i = 0; i < 40; i++) {
+      await sleep(150);
+      if (await page.eval(`document.readyState === 'complete' && document.documentElement.classList.contains('is-mobile')`).catch(() => false)) break;
+    }
+    const sel = ready(label);
+    let opened = !sel;
+    for (let i = 0; sel && i < 75; i++) {
+      if (await page.eval(`!!document.querySelector(${JSON.stringify(sel)}) && !document.querySelector('.gd-loading, .ns-loading')`).catch(() => false)) {
+        opened = true;
+        break;
+      }
+      await sleep(200);
+    }
+    if (!opened) {
+      // a screen that never opened was not checked: that is a failure, not a pass
+      bad++;
+      const seen = await page.eval(`(() => { const g = document.getElementById('guild'); const slow = performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/')).map((e) => e.name.replace(location.origin, '') + ' ' + Math.round(e.duration) + 'ms').join(' | '); return (g ? 'guild ' + (g.hidden ? 'hidden' : 'open') : 'no guild') + ' · api: ' + slow; })()`).catch((e) => e.message);
+      console.log(`✗    ${label}: never opened (${sel}) · ${seen} · still waiting for: ${page.pending().map((u) => u.replace(BASE, '')).join(' | ')}`);
+      continue;
+    }
+    await sleep(1600);
+    if (process.env.SWEEP_CSS) await page.eval(`(() => { const st = document.createElement('style'); st.textContent = ${JSON.stringify(process.env.SWEEP_CSS)}; document.head.appendChild(st); })()`);
+    await sleep(process.env.SWEEP_CSS ? 300 : 0);
+    if (label.startsWith('studio')) await page.eval(`document.querySelectorAll('#studio .st-block').forEach((d) => (d.open = true))`).catch(() => {});
+    for (const pane of label.startsWith('LOG (a finished') ? [1, 0, 2] : [null]) {
+      if (pane != null) {
+        await page.eval(`(() => { const p = document.getElementById('m-pager'); p.scrollTo({ left: p.clientWidth * ${pane}, behavior: 'instant' }); })()`);
+        await sleep(400);
+      }
+      const where = pane == null ? label : `${label} · ${['MENU', 'LOG', 'STATUS'][pane]}`;
+      let r;
+      try {
+        r = await page.eval(probe);
+      } catch (err) {
+        console.log(`?    ${where}: could not check (${err.message.slice(0, 80)})`);
+        continue;
+      }
+      const problems = [...(r.wide ? [`page is ${r.wide}px wide`] : []), ...r.out.map((x) => `OUT ${x}`), ...r.sideways.map((x) => `SIDEWAYS ${x}`), ...r.clipped.map((x) => `CLIPPED ${x}`), ...r.squeezed.map((x) => `SQUEEZED ${x}`)];
+      if (problems.length) {
+        bad++;
+        console.log(`✗    ${where}\n       ${problems.slice(0, 8).join('\n       ')}`);
+      } else console.log(`ok   ${where}`);
+    }
+  }
+  if (page.errors.length) console.log(`  page errors: ${page.errors.slice(0, 3).join(' | ')}`);
+  console.log(bad ? `\n✗ sweep: ${bad} screen(s) a phone user would trip over` : `\n✓ sweep: ${checked} screens fit a phone (390px)`);
+  finish(bad ? 1 : 0);
+} catch (err) {
+  console.error(err);
+  finish(1);
+}

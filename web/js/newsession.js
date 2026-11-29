@@ -254,7 +254,7 @@ export class NewSessionDialog {
     const back = el('button', 'ns-back', t('ns.ws.back'));
     back.addEventListener('click', () => this.closeBrowser(true));
     this.wsBox.appendChild(back);
-    const cur = this.sel.workspace || '';
+    const cur = (this.sel && this.sel.workspace) || ''; // the dialog may still be loading its lists
     this.browser = new FolderBrowser({
       start: cur ? cur.replace(/[\\/][^\\/]+[\\/]?$/, '') || cur : '',
       onChoose: (p) => {

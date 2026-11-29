@@ -16,3 +16,6 @@ jobs:
       # the RAID tests commit in throwaway repositories
       - run: git config --global user.name ci && git config --global user.email ci@example.invalid
       - run: npm test
+      # every screen at phone size in headless Chrome: nothing sticking out, scrolling sideways, cut off or
+      # squeezed into vertical text (scripts/sweep.mjs, same fake AIs)
+      - run: npm run sweep

@@ -66,19 +66,37 @@ export class SessionHub {
   }
 
   start() {
+    // leaving the page closes the feed (a browser allows only ~6 open connections to one server over
+    // plain HTTP: feeds left open by reloads or a page kept in the back/forward cache would starve the
+    // rest); coming back to a kept page opens it again
+    window.addEventListener('pagehide', () => {
+      this.leaving = true;
+      if (this.ctl) this.ctl.abort();
+    });
+    window.addEventListener('pageshow', (e) => {
+      if (!e.persisted) return;
+      this.leaving = false;
+      this.attempt = 0;
+      this.connect();
+    });
     this.connect();
   }
 
   async connect() {
+    if (this.leaving) return;
+    if (this.ctl) this.ctl.abort();
+    const ctl = (this.ctl = new AbortController());
     try {
-      await readSSE('/api/events', { onEvent: (ev) => this.onEvent(ev) });
+      await readSSE('/api/events', { signal: ctl.signal, onEvent: (ev) => this.onEvent(ev) });
     } catch {
       /* dropped */
     }
+    if (ctl !== this.ctl) return; // a newer connection took over
     if (this.online) {
       this.online = false;
       this.onStatus(false);
     }
+    if (this.leaving) return;
     setTimeout(() => this.connect(), Math.min(8000, 500 * 2 ** this.attempt++));
   }
 

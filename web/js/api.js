@@ -26,7 +26,27 @@ export async function api(method, path, body) {
   return json;
 }
 
+// every open stream, closed when the page goes away: over plain HTTP a browser keeps only ~6 connections
+// to one server, and streams left open by reloads (or a page kept in the back/forward cache) would starve
+// every other request
+const liveStreams = new Set();
+if (typeof window !== 'undefined') window.addEventListener('pagehide', () => liveStreams.forEach((c) => c.abort()));
+
 export async function readSSE(url, { signal, onEvent, method = 'GET', body } = {}) {
+  const own = new AbortController();
+  if (signal) {
+    if (signal.aborted) own.abort();
+    else signal.addEventListener('abort', () => own.abort(), { once: true });
+  }
+  liveStreams.add(own);
+  try {
+    return await readStream(url, { signal: own.signal, onEvent, method, body });
+  } finally {
+    liveStreams.delete(own);
+  }
+}
+
+async function readStream(url, { signal, onEvent, method, body }) {
   const init = { method, signal, headers: { 'X-Crunch-Lang': lang } };
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
