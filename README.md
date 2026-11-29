@@ -8,6 +8,8 @@
 打鍵はコンボになり、送信は壁を砕くドリルになり、AIの思考は星座になり、ツール呼び出しはカードになる。
 待ち時間を「待ち」にしないこと、手を動かすほど気持ちいいことを最優先に設計している。
 
+![LOG に AI の作業、右の ARENA に承認待ちのボス。画面は 256 色まで上がっている](docs/images/arena-boss.png)
+
 ## 起動
 
 ```sh
@@ -16,6 +18,8 @@ npm run tailnet      # スマホ・タブレットからも開く（Tailscale。
 ```
 
 ### スマホから使う（Tailscale）
+
+<img src="docs/images/phone-log.png" alt="スマホの LOG。色が 16 色に上がった瞬間と、ARENA へのヒント" width="260">
 
 `npm run tailnet` で、Tailscale につながっている自分の端末から開けるようになる。インターネットには出さない（`tailscale funnel` は使わない）。
 
@@ -268,6 +272,8 @@ AI が画像を作ったり読んだりすると、LOG にその画像の小さ�
 - **モック**: `run_command` と `edit_file` の承認を体験できる。ただし実際のファイルやコマンドには一切触れない。
 
 ### オーケストレーター: PARTY / RAID
+
+![PARTY SELECT: タスクの列にヒーロー（モデル）を入れていく](docs/images/party-select.png)
 
 指示を1つ出すと、複数の AI が手分けして進める。入力欄の下の `⚔ PARTY` で切り替える（`Alt`+`O`）。NEW SESSION でも選べる。
 

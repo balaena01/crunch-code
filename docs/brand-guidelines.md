@@ -1,5 +1,3 @@
-<!-- Added here: at 16 px the spiral turns to mud, so the 16 px favicon is pixel art: the white C with a Spiral Cyan
-     circle where the spiral is (icon-16-pixel.png, favicon-pixel.ico; made by scripts/brand-pixel-icon.mjs). -->
 <!-- from the brand asset pack (crunch-code-brand-assets.zip, 2026-11-29). The files it names live in web/assets/branding/ (icon/, logo/); the mascot sticker was not taken in. -->
 
 # Crunch Code — Brand Guidelines
