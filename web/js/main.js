@@ -1145,6 +1145,7 @@ function finishTurn(end = {}) {
   // STREAK: a clear adds one (the turn's SEND time counts, so a long turn never breaks it); a failure ends it;
   // a turn you stopped yourself leaves it as it was
   const cleared = !T.failed && !T.aborted;
+  const bestBefore = econ.streak.best || 0;
   const streak = cleared ? econ.streakClear(T.startWall || Date.now()) : 0;
   const lostStreak = T.failed && !T.aborted ? econ.streakBreak() : 0;
   const score = heat.finish({ rank, ok: cleared, streak, streakMult: streakMult(streak) });
@@ -1191,6 +1192,7 @@ function finishTurn(end = {}) {
   }
   if (streak >= 2) {
     quest('🔥', `STREAK ${streak} · SCORE ×${streakMult(streak).toFixed(1)} · NEXT ×${streakMult(streak + 1).toFixed(1)}`, C.orange);
+    if (streak > bestBefore && streak >= 3) quest('★', `NEW BEST STREAK ${streak} · OLD ${bestBefore}`, C.lemon);
     setTimeout(() => sfx.streakUp(streak), 1500);
     if (STREAK_MARKS.includes(streak)) setTimeout(() => celebrate(streak >= 10 ? 3 : 2, `STREAK ${streak}!`, { sub: `SCORE ×${streakMult(streak).toFixed(1)}${streakFloor(streak) > streakFloor(streak - 1) ? ` · FLOOR ${STAGE_TAG[streakFloor(streak)]}` : ''}`, color: C.orange, kind: 'rank' }), 2600 + (T.holdFinale || 0));
   }
@@ -2276,7 +2278,7 @@ faviconArt.onload = () => {
   lastBadge = '';
   updateBadge();
 };
-faviconArt.src = '/assets/branding/icon/icon-16-pixel.png'; // the pixel-art C: sharp at tab size, scaled up whole pixels
+faviconArt.src = '/assets/branding/icon/icon-64.png';
 let lastBadge = '';
 function updateBadge() {
   const att = hub.attention();
@@ -2295,7 +2297,6 @@ function updateBadge() {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
   const g = c.getContext('2d');
-  g.imageSmoothingEnabled = false;
   if (faviconArt.complete && faviconArt.naturalWidth) g.drawImage(faviconArt, 0, 0, 64, 64); // its edge stays transparent, like the icon file
   else {
     g.fillStyle = '#101015'; // Abyss Ink until the icon has loaded
@@ -2434,6 +2435,7 @@ function renderShop() {
     ['LINES', fmt(s.lines)],
     ['BEST COMBO', fmt(s.bestCombo)],
     ['BEST MULT', `x${(s.bestMult || 1).toFixed(2)}`],
+    ['BEST STREAK', `${fmt(econ.streak.best || 0)}${econ.streakNow() ? ` · NOW ${econ.streakNow()}` : ''}`],
     ['CRITS', fmt(s.crits)],
     ['TURNS', fmt(s.turns)],
     ['TOOLS', fmt(s.tools)],

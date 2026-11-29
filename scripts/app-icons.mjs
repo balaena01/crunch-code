@@ -13,7 +13,7 @@ const OUT = path.join(ROOT, 'web', 'icons');
 if (!process.argv[2] || process.argv[2] === '--brand') {
   // the official set, copied as it ships (never re-scaled: the sizes were made from the originals)
   const B = path.join(ROOT, 'web', 'assets', 'branding', 'icon');
-  const map = { 'icon-192.png': 'icon-192.png', 'icon-512.png': 'icon-512.png', 'icon-maskable-512.png': 'icon-maskable-512.png', 'apple-touch-icon.png': 'apple-touch-icon.png', 'favicon-32.png': 'icon-32.png', 'favicon-16.png': 'icon-16-pixel.png', 'favicon.ico': 'favicon-pixel.ico' }; // 16 px: the pixel-art C (scripts/brand-pixel-icon.mjs)
+  const map = { 'icon-192.png': 'icon-192.png', 'icon-512.png': 'icon-512.png', 'icon-maskable-512.png': 'icon-maskable-512.png', 'apple-touch-icon.png': 'apple-touch-icon.png', 'favicon-32.png': 'icon-32.png', 'favicon-16.png': 'icon-16.png', 'favicon.ico': 'favicon.ico' };
   fs.mkdirSync(OUT, { recursive: true });
   for (const [to, from] of Object.entries(map)) fs.copyFileSync(path.join(B, from), path.join(OUT, to));
   console.log(`official icons → web/icons: ${Object.keys(map).join(', ')}${process.argv[2] ? '' : '  (a character\'s face instead: node scripts/app-icons.mjs <id>)'}`);
