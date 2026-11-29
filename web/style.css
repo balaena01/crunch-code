@@ -1577,3 +1577,17 @@ html.is-mobile .m-ticker:not([hidden]) { display: flex; align-items: center; gap
 html.is-mobile .m-ticker i { flex: none; font-style: normal; width: 1.4em; text-align: center; }
 html.is-mobile .m-ticker .m-ticker-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 html.is-mobile .m-ticker.done { color: var(--dim); }
+/* phone NEW SESSION: one page that scrolls top to bottom (folder, model, permission, RAID), START stays at the
+   bottom; a folder's branch / sessions line goes under its name instead of beside it */
+html.is-mobile .ns-card { height: calc(100dvh - 16px); max-height: none; display: block; overflow-y: auto; overflow-x: hidden; }
+html.is-mobile .ns-body { display: block; }
+html.is-mobile .ns-col { max-height: none; overflow: visible; padding: 10px 12px; min-width: 0; }
+html.is-mobile .ns-col + .ns-col { border-left: 0; border-top: 2px solid var(--line); }
+html.is-mobile .ns-ws-row { grid-template-columns: 14px minmax(0, 1fr); row-gap: 2px; }
+html.is-mobile .ns-ws-meta { grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+html.is-mobile .ns-ws-row, html.is-mobile .ns-model { padding: 6px 10px; }
+html.is-mobile .ns-head { position: sticky; top: 0; z-index: 2; background: var(--panel2); }
+html.is-mobile .ns-sub { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.is-mobile .ns-foot { position: sticky; bottom: 0; z-index: 2; background: var(--panel); padding: 8px 12px; }
+html.is-mobile .ns-hint { display: none; }
+html.is-mobile .ns-perm, html.is-mobile .ns-effort { padding: 8px 12px; }
