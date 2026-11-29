@@ -47,7 +47,7 @@ function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPAC
   if (m.provider === 'harness') {
     // the harness runs its own loop and tools in the folder; we add our reply rules to its prompt
     const rules = replyRules(replyLang);
-    return harnesses.runTurn(m.harness, { messages, emit, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: (system ? [system, '', ...rules] : rules).join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps });
+    return harnesses.runTurn(m.harness, { messages, emit, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: (system ? [system, '', ...rules] : rules).join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit });
   }
   if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit });
   const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit };

@@ -664,13 +664,28 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
       const tools = j.messages.filter((m) => m.role === 'tool');
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const turnTools = j.messages.length - 1 - j.messages.map((m) => m.role).lastIndexOf('user');
+      if (j.model === 'sloppy') {
+        // a model that gets names wrong: "equipment" for the lookup, the tool's bare name, then a made-up one
+        if (turnTools === 0) return res.end(`${call('equipment', { equipment: 'fake' })}${say({}, 'tool_calls')}data: [DONE]
+
+`);
+        if (turnTools === 2) return res.end(`${call('add', { a: 1, b: 2 })}${say({}, 'tool_calls')}data: [DONE]
+
+`);
+        if (turnTools === 4) return res.end(`${call('nonsense', {})}${say({}, 'tool_calls')}data: [DONE]
+
+`);
+        return res.end(`${say({ content: 'done' }, 'stop')}data: [DONE]
+
+`);
+      }
       if (turnTools === 0) return res.end(`${call('equipment_tools', { equipment: 'fake', query: 'add' })}${say({}, 'tool_calls')}data: [DONE]\n\n`);
       if (turnTools === 2) return res.end(`${call('use_equipment', { tool: 'fake/add', arguments: { a: 2, b: 3 } })}${say({}, 'tool_calls')}data: [DONE]\n\n`);
       res.end(`${say({ content: `結果は ${tools[tools.length - 1].content}` }, 'stop')}data: [DONE]\n\n`);
     });
   });
   await new Promise((r) => llm.listen(0, '127.0.0.1', r));
-  await request('PUT', '/api/settings/providers/equipllm', { label: 'Equip LLM', baseURL: `http://127.0.0.1:${llm.address().port}/v1`, apiKey: 'test-key', models: [{ id: 'm' }] });
+  await request('PUT', '/api/settings/providers/equipllm', { label: 'Equip LLM', baseURL: `http://127.0.0.1:${llm.address().port}/v1`, apiKey: 'test-key', models: [{ id: 'm' }, { id: 'sloppy' }] });
   const ES = (await request('POST', '/api/sessions', { modelRef: 'equipllm/m' })).json;
   const worn = (await request('PATCH', `/api/sessions/${ES.id}`, { equipments: ['fake', 'nope'] })).json;
   check(worn.equipments.join() === 'fake' && worn.equipWeight > 0, `a session wears installed equipment only (${JSON.stringify(worn.equipments)}, weight ${worn.equipWeight})`);
@@ -699,6 +714,21 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
   const denied = t3.evs.find((e) => e.type === 'tool.result' && /denied/.test(e.summary || ''));
   check(denied && t3.evs.some((e) => e.type === 'approval.auto' && e.decision === 'deny'), 'READ mode refuses equipment use by itself');
   await request('DELETE', `/api/sessions/${ES.id}`);
+  {
+    // names a model gets wrong are routed, and an unknown one is answered with what exists
+    const SS = (await request('POST', '/api/sessions', { modelRef: 'equipllm/sloppy' })).json;
+    await request('PATCH', `/api/sessions/${SS.id}`, { equipments: ['fake'], permission: 'ask' }); // (the test before left READ as the default)
+    const ts = await sessionTurn(SS.id, '試して', () => 'allow');
+    await ts.st.done;
+    const calls = ts.evs.filter((e) => e.type === 'tool.call');
+    const results = ts.evs.filter((e) => e.type === 'tool.result');
+    check(calls[0] && calls[0].name === 'equipment_tools' && results[0] && results[0].ok && /fake\/add/.test(results[0].output), `"equipment" is taken as equipment_tools (${calls[0] && calls[0].name}: ${results[0] && results[0].output.slice(0, 60)})`);
+    check(calls[1] && calls[1].name === 'fake/add' && ts.evs.some((e) => e.type === 'approval.request' && e.tool === 'use_equipment:fake/add') && results[1] && results[1].output === '3', `an equipped tool called by its bare name runs through use_equipment, asking first (${calls[1] && calls[1].name} → ${results[1] && results[1].output})`);
+    check(results[2] && !results[2].ok && /exactly: .*equipment_tools, use_equipment/.test(results[2].output), `an unknown tool is answered with the tools that exist (${results[2] && results[2].output.slice(0, 90)})`);
+    const hist = seen.filter((j) => j.model === 'sloppy').pop().messages.filter((m) => m.role === 'assistant' && m.tool_calls).map((m) => m.tool_calls[0].function.name);
+    check(hist.join() === 'equipment_tools,use_equipment,nonsense', `the history keeps the routed names (${hist.join()})`);
+    await request('DELETE', `/api/sessions/${SS.id}`);
+  }
   await request('DELETE', '/api/settings/providers/equipllm');
   llm.close();
 
@@ -946,6 +976,30 @@ for (const H of [H1, H2]) {
 }
 await request('DELETE', `/api/sessions/${H1.id}`);
 await request('DELETE', `/api/sessions/${H2.id}`);
+
+{
+  // equipment through Claude Code: the servers go in with --mcp-config, its mcp__<id>__<tool> calls show and ask
+  // as the equipment's tools, and the config file (it carries the values) is gone after the turn
+  const fake = path.join(ROOT, 'scripts', 'fixtures', 'fake-mcp.mjs');
+  await request('POST', '/api/equipments', { text: JSON.stringify({ mcpServers: { fakeq: { command: 'node', args: [fake], env: { FAKE_TOKEN: 'tok-claude' } } } }), replace: true });
+  const CE = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'claude-code/default' })).json;
+  const worn = (await request('PATCH', `/api/sessions/${CE.id}`, { equipments: ['fakeq'], permission: 'ask' })).json;
+  check(worn.equipWorks === true && worn.equipments.join() === 'fakeq', `equipment works with Claude Code (${worn.equipWorks})`);
+  const tc = await sessionTurn(CE.id, '装備を使って', () => 'allow');
+  await tc.st.done;
+  const said = tc.evs.filter((e) => e.type === 'text.delta').map((e) => e.text).join('');
+  const call = tc.evs.find((e) => e.type === 'tool.call' && e.name === 'fakeq/add');
+  check(/mcp=fakeq:node(\.exe)?:1args:token=yes:mcpAllowed=true/.test(said), `Claude Code gets the equipment as an MCP server with its values (${(said.match(/mcp=[^|]*/) || [''])[0]})`);
+  check(call && call.equip && call.equip.id === 'fakeq' && tc.evs.some((e) => e.type === 'approval.request' && e.tool === 'use_equipment:fakeq/add' && e.equip), `its MCP call shows and asks as the equipment's tool (${call && call.name})`);
+  const runDir = path.join(dataDir, 'run');
+  const left = fs.existsSync(runDir) ? fs.readdirSync(runDir).filter((f) => f.startsWith('mcp-')) : [];
+  check(left.length === 0, `the MCP config with the values is removed after the turn (${left.join(', ') || 'none left'})`);
+  const CX = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'codex/fake-codex' })).json;
+  check(CX.equipWorks === false, 'Codex keeps its own MCP setup: equipment is marked as not working there');
+  await request('DELETE', `/api/sessions/${CE.id}`);
+  await request('DELETE', `/api/sessions/${CX.id}`);
+  await request('DELETE', '/api/equipments/fakeq');
+}
 
 // ── 7b. ACP harnesses: fake Grok Build / Gemini CLI (scripts/fixtures/fake-acp.mjs) ──
 {

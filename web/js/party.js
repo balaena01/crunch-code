@@ -78,7 +78,7 @@ function buildHeroes(gate, sessionModelRef) {
       tools: p.tools !== false,
       goodAt: p.goodAt || [],
       equipments: p.equipments || [],
-      harness: !!(m && m.harness),
+      equipWorks: m ? m.equipWorks !== false : true,
       sessionModel: !p.modelRef,
       benched: !!p.benched, // on the policy's bench: never picked automatically, still draggable
     });
@@ -99,7 +99,7 @@ function buildHeroes(gate, sessionModelRef) {
       stats: m.stats || null,
       color: colorOf(m.providerLabel || providerOf(m.modelRef)),
       tools: true,
-      harness: !!m.harness,
+      equipWorks: m.equipWorks !== false,
       goodAt: [],
       benched: !!m.benched,
     });
@@ -942,8 +942,8 @@ export class PartySelect {
   heroEquip(h) {
     const info = this.equipInfo();
     if (!h || !info.list.length) return [];
-    // Claude Code, Codex and the other harnesses keep their own MCP setup: equipment does nothing for them
-    if (h.harness) return [];
+    // Codex and the ACP CLIs keep their own MCP setup: equipment does nothing for them (Claude Code takes it)
+    if (h.equipWorks === false) return [];
     const byId = new Map(info.list.map((e) => [e.id, e]));
     let ids = h.equipments && h.equipments.length ? h.equipments : [];
     if (!ids.length && h.kind === 'model') {
