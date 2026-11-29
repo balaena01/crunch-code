@@ -1591,3 +1591,6 @@ html.is-mobile .ns-sub { min-width: 0; white-space: nowrap; overflow: hidden; te
 html.is-mobile .ns-foot { position: sticky; bottom: 0; z-index: 2; background: var(--panel); padding: 8px 12px; }
 html.is-mobile .ns-hint { display: none; }
 html.is-mobile .ns-perm, html.is-mobile .ns-effort { padding: 8px 12px; }
+/* phone: a long celebration title wraps instead of running off both edges of the screen */
+html.is-mobile .banner { white-space: normal; width: max-content; max-width: calc(100vw - 16px); }
+html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: anywhere; }
