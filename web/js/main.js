@@ -1,7 +1,7 @@
 import { toVar } from './theme.js';
 import { Sfx } from './audio.js';
 import { FX } from './fx.js';
-import { Economy, UPGRADES, CARD_LEVELS, cardLevel } from './economy.js';
+import { Economy, UPGRADES, CARD_LEVELS, cardLevel, streakMult } from './economy.js';
 import { Composer } from './composer.js';
 import { Arena } from './arena.js';
 import { Transcript } from './transcript.js';
@@ -452,11 +452,61 @@ const heat = new Heat({
   stageLabel: $('stage-name'),
   onStageUp: (stage) => {
     if (!heat.run) return; // the result's own peak is part of the result screen
-    quest('✦', `COLOR UP · ${STAGE_TAG[stage]} · BATTLE ×${heat.battle.toFixed(1)}`, C.lemon);
-    celebrate(Math.min(3, Math.max(1, stage - 2)), STAGE_TAG[stage], { sub: `BATTLE ×${heat.battle.toFixed(1)}`, color: C.lemon, kind: 'combo', tier: stage });
-    if (stage >= 5) cutin.show('peak', { stage, text: 'BATTLE' });
+    colorUp(stage);
   },
 });
+
+// COLOR UP: the battle unlocked more colours. Its own sound (a chip run that grows with the stage), a band of
+// the new palette sweeping the screen, the banner, the stage name flashing, and くじら from FULL COLOR up.
+const WASH_CELLS = [0, 4, 16, 24, 32, 40, 48];
+function colorUp(stage) {
+  const tag = STAGE_TAG[stage];
+  quest('✦', `COLOR UP · ${tag} · BATTLE ×${heat.battle.toFixed(1)}`, C.lemon);
+  sfx.colorUp(stage);
+  const name = $('stage-name');
+  name.classList.remove('stage-pop');
+  void name.offsetWidth;
+  name.classList.add('stage-pop');
+  if (stage >= 4) setTimeout(() => cutin.show('peak', { stage, text: tag }), 380);
+  // the band carries its own label, so it never waits behind another banner (a NEW CARD, a JACKPOT)
+  const wash = $('colorwash');
+  if (!wash) return;
+  if (settings.fx === 2 || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    showBanner(tag, { level: 2, color: C.lemon, sub: `BATTLE ×${heat.battle.toFixed(1)}`, kind: 'combo', entrance: 'slam' }); // CALM: sound + label
+    return;
+  }
+  const level = stage >= 5 ? 3 : 2;
+  fx.celebrate({ x: window.innerWidth / 2, y: window.innerHeight * 0.2, level, color: C.lemon, rainbow: stage >= 5, styles: pickStyles('combo', level, stage) });
+  appShake = Math.max(appShake, [0, 3, 5, 7, 10, 14, 18][stage]);
+  // the palette as cells: 4 / 16 hard colours, then more and more of the spectrum; RAINBOW keeps moving
+  const n = WASH_CELLS[stage] || 4;
+  const FIXED = [C.ink, C.cyan, C.pink, C.lemon];
+  wash.innerHTML = Array.from({ length: n }, (_, i) => {
+    const col = stage <= 1 ? FIXED[i % 4] : `hsl(${Math.round((i / n) * 360)} ${stage <= 2 ? 70 : 90}% ${stage <= 2 ? 55 : 60}%)`;
+    return `<i style="background:${col};animation-delay:${Math.round((i / n) * 260)}ms"></i>`;
+  }).join('') + `<b class="cw-label">${escHtml(tag)}<small>BATTLE ×${heat.battle.toFixed(1)}</small></b>`;
+  wash.dataset.stage = String(stage);
+  wash.classList.remove('show');
+  void wash.offsetWidth;
+  wash.classList.add('show');
+}
+
+// STREAK: clears in a row (economy.js). Shown under the screen stage while it lasts; it multiplies the SCORE.
+let streakShown = '';
+function renderStreak() {
+  const n = econ.streakNow();
+  const key = n ? `${n}` : '';
+  if (key === streakShown) return;
+  streakShown = key;
+  const row = $('streak-row');
+  if (!row) return;
+  row.hidden = !n;
+  if (!n) return;
+  $('streak-n').textContent = String(n);
+  $('streak-next').textContent = `×${streakMult(n + 1).toFixed(1)}`;
+  row.title = t('main.streak.title', { n, next: streakMult(n + 1).toFixed(1) });
+}
+const STREAK_MARKS = [3, 5, 10, 15, 20];
 
 const composer = new Composer({
   el: $('input'),
@@ -1089,7 +1139,12 @@ function finishTurn(end = {}) {
   const dopa = econ.lifetime - T.dopaStart;
   const ratio = dopa / econ.xpFor(econ.level);
   const rank = ratio >= 0.5 ? 'S' : ratio >= 0.25 ? 'A' : ratio >= 0.1 ? 'B' : 'C';
-  const score = heat.finish({ rank, ok: !T.failed && !T.aborted });
+  // STREAK: a clear adds one (the turn's SEND time counts, so a long turn never breaks it); a failure ends it;
+  // a turn you stopped yourself leaves it as it was
+  const cleared = !T.failed && !T.aborted;
+  const streak = cleared ? econ.streakClear(T.startWall || Date.now()) : 0;
+  const lostStreak = T.failed && !T.aborted ? econ.streakBreak() : 0;
+  const score = heat.finish({ rank, ok: cleared, streak, streakMult: streakMult(streak) });
   const scoreBonus = score && score.score ? Math.round(Math.sqrt(score.score) * 2 * econ.effect('dividend')) : 0;
   const stats = {
     score,
@@ -1129,8 +1184,18 @@ function finishTurn(end = {}) {
   if (scoreBonus) {
     econ.add(scoreBonus, 'score');
     setTimeout(() => flyCoins(Math.min(14, 3 + Math.floor(Math.log2(scoreBonus + 1))), arenaCenter(), C.lemon), 1900);
-    quest('✖', `SCORE ${fmt(score.power)} × ${score.mult.toFixed(2)} × BATTLE ${score.battle.toFixed(2)} × ${score.rank} ${score.rankMult} = ${fmt(score.score)} · +${fmt(scoreBonus)} ◆`, C.lemon);
+    quest('✖', `SCORE ${fmt(score.power)} × ${score.mult.toFixed(2)} × BATTLE ${score.battle.toFixed(2)} × ${score.rank} ${score.rankMult}${score.streakMult > 1 ? ` × STREAK ${score.streakMult.toFixed(1)}` : ''} = ${fmt(score.score)} · +${fmt(scoreBonus)} ◆`, C.lemon);
   }
+  if (streak >= 2) {
+    quest('🔥', `STREAK ${streak} · SCORE ×${streakMult(streak).toFixed(1)} · NEXT ×${streakMult(streak + 1).toFixed(1)}`, C.orange);
+    setTimeout(() => sfx.streakUp(streak), 1500);
+    if (STREAK_MARKS.includes(streak)) setTimeout(() => celebrate(streak >= 10 ? 3 : 2, `STREAK ${streak}!`, { sub: `SCORE ×${streakMult(streak).toFixed(1)}`, color: C.orange, kind: 'rank' }), 2600 + (T.holdFinale || 0));
+  }
+  if (lostStreak >= 2) {
+    quest('✗', `STREAK ${lostStreak} → 0`, C.red);
+    setTimeout(() => sfx.streakBreak(), 700);
+  }
+  renderStreak();
   econ.stat('turns', 1);
   econ.stat('tokensIn', promptSum);
   econ.stat('tokensOut', T.tokOut + T.tokThink);
@@ -2993,6 +3058,7 @@ function battleBox(dt) {
   battleBoxT -= dt;
   if (battleBoxT > 0) return;
   battleBoxT = 0.15;
+  renderStreak();
   const idle = composer.combo === 0 && composer.power === 0 && !$('input').value;
   const R = heat.run;
   if (R && idle) {

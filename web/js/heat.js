@@ -3,7 +3,8 @@
 //   2 BATTLE  what happens in the arena while the AI works grows a BATTLE multiplier: tool hits, PARRY on a
 //             BOSS, a RAID member cleared, the reply being written, your taps on the arena. Hits close
 //             together build a battle combo that makes each one count more; a quiet spell lets it sag.
-//   3 RESULT  SCORE = POWER × MULT × BATTLE × RANK (S ×3, A ×2, B ×1.5, C ×1)
+//   3 RESULT  SCORE = POWER × MULT × BATTLE × RANK (S ×3, A ×2, B ×1.5, C ×1) × STREAK (clears in a row:
+//             ×1, ×1.1, ×1.2 … up to ×3; economy.js keeps the count)
 // The colour stage (style.css :root[data-tier], 0 black and white … 6 rainbow max) is never thrown away on SEND:
 // the battle starts at the stage your typing reached and climbs one stage each time BATTLE doubles. The
 // result holds the peak for a moment, then the screen cools a stage at a time; typing warms it again.
@@ -108,18 +109,19 @@ export class Heat {
   }
 
   // the turn ended: the score, multiplied out, and the peak colour held for a moment
-  finish({ rank = 'C', ok = true } = {}) {
+  finish({ rank = 'C', ok = true, streak = 0, streakMult = 1 } = {}) {
     const R = this.run;
     this.run = null;
     if (!R) return null;
     const rankMult = ok ? RANK_MULT[rank] || 1 : 1;
     const battle = Math.round(R.battle * 100) / 100;
     const mult = Math.round(R.mult * 100) / 100;
-    const score = ok ? Math.round(R.power * mult * battle * rankMult) : 0;
+    const sm = ok ? Math.max(1, streakMult) : 1;
+    const score = ok ? Math.round(R.power * mult * battle * rankMult * sm) : 0;
     const peak = Math.min(MAX_STAGE, R.start + Math.floor(Math.log2(Math.max(1, R.battle))) + (ok && rank === 'S' ? 1 : 0));
     this.glow = { stage: ok ? peak : Math.min(peak, 1), at: this.now };
     this.apply();
-    return { power: R.power, mult, battle, rank, rankMult, score };
+    return { power: R.power, mult, battle, rank, rankMult, streak: ok ? streak : 0, streakMult: sm, score };
   }
 
   // call every frame: quiet spells let BATTLE sag, the afterglow cools

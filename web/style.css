@@ -1595,3 +1595,30 @@ html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: 
 .combo-box.battle .combo-tier, #combo-box.battle #tier { color: var(--lemon); letter-spacing: 0.12em; }
 /* the logo on a new session's welcome card (3:1, never cropped); grey until the screen earns colour */
 .welcome-logo { display: block; width: min(100%, 420px); aspect-ratio: 3 / 1; height: auto; object-fit: contain; margin: 2px 0 10px; transition: filter 0.4s; }
+/* COLOR UP (main.js colorUp): a band of the new palette sweeps across the screen, cell by cell
+   (4 / 16 hard colours, then more and more of the spectrum; RAINBOW keeps cycling). Decoration only. */
+/* between the banners (top 13%) and the cut-in band (44%), so it never hides under either */
+.colorwash { position: fixed; left: -4%; right: -4%; top: 31vh; height: clamp(40px, 6.4vw, 78px); z-index: 44; pointer-events: none; display: flex; visibility: hidden; transform: skewY(-3deg); box-shadow: 0 0 0 3px var(--bg); }
+.colorwash::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(0deg, transparent 0 3px, rgb(0 0 0 / 0.28) 3px 4px); }
+.colorwash.show { visibility: visible; animation: cw-band 1.6s cubic-bezier(.2, .8, .2, 1) both; }
+.colorwash i { flex: 1 1 0; min-width: 0; opacity: 0; }
+.colorwash.show i { animation: cw-cell 1.6s cubic-bezier(.2, .9, .2, 1) both; }
+.colorwash.show[data-stage="5"] i, .colorwash.show[data-stage="6"] i { animation: cw-cell 1.6s cubic-bezier(.2, .9, .2, 1) both, cw-hue 0.5s linear infinite; }
+@keyframes cw-band { 0% { clip-path: inset(0 100% 0 0); } 22% { clip-path: inset(0 0 0 0); } 78% { clip-path: inset(0 0 0 0); } 100% { clip-path: inset(0 0 0 100%); } }
+@keyframes cw-cell { 0% { opacity: 0; transform: scaleY(0.2); } 10% { opacity: 1; transform: scaleY(1.25); } 18% { transform: scaleY(1); } 80% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes cw-hue { to { filter: hue-rotate(360deg); } }
+/* the stage name flashes when the battle raises it */
+#stage-name.stage-pop { display: inline-block; animation: stage-pop 0.9s cubic-bezier(.2, .9, .2, 1); }
+@keyframes stage-pop { 0% { transform: scale(1.8); color: #fff; } 100% { transform: scale(1); } }
+/* STREAK: clears in a row and what the next one multiplies the SCORE by */
+.streak-row { display: flex; align-items: baseline; gap: 6px; font: 11px var(--mono); }
+.streak-row[hidden] { display: none; }
+.streak-row small { flex: 1; font-size: 10px; color: var(--dim); letter-spacing: 0.1em; }
+.streak-row b { font-weight: 700; color: var(--orange); }
+.streak-row i { font-style: normal; color: var(--dim); }
+@media (prefers-reduced-motion: reduce) { .colorwash { display: none; } #stage-name.stage-pop { animation: none; } }
+/* the band's own label: white on black outline, readable on any cell (text-stroke survives the mono stages) */
+.colorwash .cw-label { position: absolute; left: 50%; top: 50%; z-index: 1; transform: translate(-50%, -50%) skewY(3deg); display: flex; align-items: baseline; gap: 0.6em; font: clamp(24px, 4.6vw, 60px)/1 var(--display); font-weight: normal; letter-spacing: 0.06em; color: #fff; -webkit-text-stroke: 0.14em #000; paint-order: stroke fill; white-space: nowrap; }
+.colorwash .cw-label small { font: clamp(11px, 1.4vw, 16px)/1 var(--mono); letter-spacing: 0.08em; -webkit-text-stroke: 0.3em #000; }
+.colorwash.show .cw-label { animation: cw-label 1.6s cubic-bezier(.2, .9, .2, 1) both; }
+@keyframes cw-label { 0% { opacity: 0; transform: translate(-30%, -50%) skewY(3deg) scale(1.6); } 16% { opacity: 1; transform: translate(-50%, -50%) skewY(3deg) scale(1); } 82% { opacity: 1; } 100% { opacity: 0; transform: translate(-70%, -50%) skewY(3deg); } }
