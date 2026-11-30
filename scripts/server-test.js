@@ -1923,6 +1923,15 @@ async function kernelWitnessChecks({ hasGit, makeRepo }) {
     check(lsD && lsD.merge && lsD.merge.status === 'denied' && lg('rev-parse', 'HEAD').trim() === headD && brThere,
       `a refused MERGE TITAN merges nothing and keeps the shared branch (${JSON.stringify(lsD && lsD.merge)}, branch there ${!!brThere})`);
     if (brThere) lg('branch', '-D', keptBr);
+    // a holder silent past its lease: the kernel takes the task back for another agent ([reclaim]: a 400 ms lease)
+    const lvR = await runLive({ goal: 'take it back [reclaim]' });
+    const lsR = await waitLive(lvR.json && lvR.json.id);
+    if (lvR.stream) await lvR.stream.done;
+    const expired = lvR.evs.filter((e) => e.type === 'swarm.expired');
+    const staleFile = path.join(liveWs, 'swarm-out', 'stale.md');
+    check(lsR && lsR.status === 'done' && lsR.tasks.join() === 'done' && lsR.refusals.join() === 'badState,notOwner' && expired.length === 1 && expired[0].from === 'B' && expired[0].by === 'C'
+      && lsR.mockNotes && /held by B/.test(lsR.mockNotes.early) && /no longer hold task 1/.test(lsR.mockNotes.late) && lsR.merge && lsR.merge.status === 'merged' && fs.existsSync(staleFile) && /^from C/.test(fs.readFileSync(staleFile, 'utf8')),
+      `a task whose holder was silent past its lease: refused while the lease runs, taken back by the kernel after it, the old holder refused, the new holder's work merged (${JSON.stringify(lsR && { status: lsR.status, tasks: lsR.tasks, refusals: lsR.refusals, notes: lsR.mockNotes, merge: lsR.merge && lsR.merge.status })}, expired ${JSON.stringify(expired)})`);
     const kf = path.join(dataDir, 'swarm', 'runs', lv.json && lv.json.id, 'kernel.jsonl');
     const krp = fs.existsSync(kf) ? await replayFile(kf) : null;
     check(krp && krp.moves > 15 && !krp.diffs.length, `the live Swarm's kernel log is on disk and replays with the same answers (${krp ? `${krp.moves} operations, ${krp.diffs.length} different` : 'no file'})`);

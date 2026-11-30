@@ -54,7 +54,7 @@ GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.git
 
 - `scripts/fixtures/fake-mcp.mjs`: テスト用の MCP サーバー（echo / add / slow / env_check / roots / fail）。
 - サーバーテストでは、偽の LLM が `equipment_tools` → `use_equipment` と呼び、承認（RELIC WARDEN）・カード・EQUIP の壁・一覧を毎回は送らないこと・読むだけモードの拒否を確かめる。プロセスの上限・使わないものの停止・秘密を渡さないことも確かめる。
-- シミュレーションでは、装備のカードが紋章の色・カード絵・道具名で描かれることを確かめる。
+- シミュレーションでは、装備のカードが紋章の色・カード絵・ツール名で描かれることを確かめる。
 
 ## カーネル
 

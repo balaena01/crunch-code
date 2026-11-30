@@ -7,6 +7,12 @@
 // not carried out, and the agent gets the reason back as the tool's result. Commands are refused. Without a
 // kernel the Swarm does not run.
 //
+// Leases: a claim holds a task for LEASE (3 minutes) on the kernel's clock (the app sends tick). Every
+// operation of the holder extends its leases (renew). A task whose holder made no operation for longer than
+// that can be claimed by another agent: the kernel takes it back first (expire, accepted only after the
+// lease), the old holder's changes for it are undone, and the old holder's later operations on it are
+// refused (it is no longer the owner, or its epoch is old).
+//
 // Files: the Swarm runs only in a git repository on a branch. Each agent works in its own git worktree under
 // DATA_DIR (a branch from the folder's commit); nothing is written into the folder while it runs.
 //   - A write happens only when, right then, the kernel says one of the agent's tasks holds that path
@@ -38,7 +44,7 @@ import { detect, Worktrees, dirtyFiles, cleanupRecorded } from '../orchestrator/
 import { requestApproval } from '../approvals.js';
 import { recordKernelRun } from '../kernel/stats.js';
 
-const LEASE = 10 * 60 * 1000;
+const LEASE = 3 * 60 * 1000;
 const MERGE_WAIT = 10 * 60 * 1000; // how long the MERGE TITAN waits for an answer
 const NAMES = ['A', 'B', 'C', 'D', 'E'];
 const MERGER = '@merge';
@@ -47,10 +53,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SYSTEM = {
   ja: [
     'あなたは Swarm の AI の1人。計画役はいない。複数の AI が1つの目標に向けて、タスクを出し、取り、仕事をして、終える。',
-    '使える操作（道具）:',
+    '使える操作（ツール）:',
     '- swarm_board: 盤面（タスク・状態・持ち主・依存・成果物・最近の発言）を読む。最初に必ず読む。',
     '- swarm_post: 必要な仕事をタスクとして出す。依存（hard: 相手が done / artifact: 相手がその名前の成果物を出した / soft: 記録だけ）を付けられる。盤面に同じ内容のタスクがあれば、出さずにそれを取る。',
-    '- swarm_claim → swarm_start: タスクを取って始める。依存が満たされるまで start は拒否される。',
+    '- swarm_claim → swarm_start: タスクを取って始める。依存が満たされるまで start は拒否される。持ち主が {lease} 秒間なにも操作しないと、そのタスクの期限が切れる。期限が切れたタスク（盤面の lease_left_s が 0）は swarm_claim で取り直せる。',
     '- swarm_acquire: ファイルに書く前に、そのパスを取る。取っていないパスへの書き込みは拒否される。',
     '- swarm_publish: 途中の成果物を名前付きで出す（その名前を待つタスクが始められる）。',
     '- swarm_finish: 終える（ok と短い要約）。ok なら、取ったパスの変更が共有ブランチに入る。取った資源は返る。',
@@ -64,7 +70,7 @@ const SYSTEM = {
     'Your operations (tools):',
     '- swarm_board: read the board (tasks, status, holder, dependencies, artifacts, recent messages). Read it first.',
     '- swarm_post: post work that is needed as a task, with dependencies (hard: the other is done / artifact: the other published that artifact / soft: noted only). If the board already has the same work, take that task instead.',
-    '- swarm_claim then swarm_start: take a task and begin. A start is refused until its dependencies are met.',
+    '- swarm_claim then swarm_start: take a task and begin. A start is refused until its dependencies are met. When a holder makes no operation for {lease} seconds, its task\'s lease runs out; such a task (lease_left_s 0 on the board) can be claimed again with swarm_claim.',
     '- swarm_acquire: take a path before you write it. A write to a path you do not hold is refused.',
     '- swarm_publish: publish a named intermediate result (tasks waiting for that name can start).',
     '- swarm_finish: end the task (ok and a short summary). With ok, the changes to the paths it held go into the shared branch. Its resources are given back.',
@@ -78,7 +84,7 @@ const SYSTEM = {
 const TOOLS = [
   ['swarm_board', 'Read the board: tasks, their status, holder, dependencies, artifacts, and recent messages.', {}],
   ['swarm_post', 'Post a task for work that is needed.', { title: { type: 'string' }, deps: { type: 'array', items: { type: 'object', properties: { task: { type: 'integer' }, kind: { type: 'string', enum: ['hard', 'artifact', 'soft'] }, name: { type: 'string' } }, required: ['task', 'kind'] } } }, ['title']],
-  ['swarm_claim', 'Take a task nobody holds.', { task: { type: 'integer' } }, ['task']],
+  ['swarm_claim', 'Take a task nobody holds, or one whose holder made no operation for longer than its lease (lease_left_s 0 on the board): the kernel takes it back first.', { task: { type: 'integer' } }, ['task']],
   ['swarm_start', 'Begin a task you hold (refused until its dependencies are met).', { task: { type: 'integer' } }, ['task']],
   ['swarm_acquire', 'Take paths (relative to the working folder) for writing before you write them; all at once.', { task: { type: 'integer' }, paths: { type: 'array', items: { type: 'string' } } }, ['task', 'paths']],
   ['swarm_publish', 'Publish a named intermediate result of a running task.', { task: { type: 'integer' }, name: { type: 'string' }, summary: { type: 'string' } }, ['task', 'name']],
@@ -152,6 +158,10 @@ class LiveSwarm extends SwarmEvents {
     this.chain = Promise.resolve(); // merges onto the shared branch, one at a time, in the order tasks finished
     this.merger = null;
     this.stopped = false;
+    // the mock's lease story ([reclaim] in the goal) uses a short lease, so a test does not wait 3 minutes
+    this.lease = this.model.provider === 'mock' && /\[reclaim\]/.test(this.goal) ? 400 : LEASE;
+    this.ticked = -1;
+    this.lost = new Map(); // "<agent>:<task>" → the epoch it held before the kernel took the task back
     this.ac = new AbortController();
     setMaxListeners(100, this.ac.signal); // every model request of every agent listens on this one signal
     this.stopAc = new AbortController(); // STOP only (the time limit does not take back a merge BOSS)
@@ -267,6 +277,55 @@ class LiveSwarm extends SwarmEvents {
   }
 
   // ── the kernel ──────────────────────────────────────────────────────
+  now() {
+    return Date.now() - this.t0;
+  }
+
+  // the kernel's clock follows the app's (ms since the run began); a lease is measured on it
+  async clock() {
+    const now = this.now();
+    if (now <= this.ticked) return;
+    this.ticked = now;
+    await this.gate.move(['tick', now], 'clock');
+  }
+
+  // every operation of an agent extends the leases of the tasks it holds (at most every quarter lease)
+  async touch(agent) {
+    for (const [task, h] of this.held) {
+      if (h.agent !== agent || this.now() - (h.renewed || 0) < this.lease / 4) continue;
+      h.renewed = this.now();
+      try {
+        await this.gate.withTask(task, async () => {
+          await this.clock();
+          await this.gate.move(['renew', agent, task, h.epoch, this.lease], agent);
+        });
+        h.deadline = this.now() + this.lease;
+      } catch {
+        /* refused: the task is no longer this agent's (taken back); its next operation says so */
+      }
+    }
+  }
+
+  // the holder of `task` was silent past its lease: the kernel takes it back (expire). → true when it did
+  async reclaim(agent, task) {
+    const h = this.held.get(task);
+    if (!h || h.agent === agent) return false;
+    const r = await this.gate.withTask(task, async () => {
+      await this.clock();
+      return this.move(agent, ['expire', agent, task], task);
+    });
+    if (r.error) return false;
+    this.held.delete(task);
+    this.lost.set(`${h.agent}:${task}`, h.epoch);
+    await this.undo(h.agent, task);
+    const meta = this.tasks.get(task);
+    if (meta) meta.paths.clear();
+    this.emit({ type: 'swarm.expired', task, from: h.agent, by: agent });
+    this.emit({ type: 'swarm.status', task, status: 'todo', agent: h.agent });
+    this.emit({ type: 'swarm.lock', agent: h.agent, task, key: '', on: false });
+    return true;
+  }
+
   // one operation through the gate; the reason comes back to the agent when it is refused
   async move(agent, fields, task = null) {
     try {
@@ -282,13 +341,17 @@ class LiveSwarm extends SwarmEvents {
     }
   }
 
-  refusedText(error) {
+  refusedText(error, agent = null, task = null) {
+    if (agent && task != null && this.lost.has(`${agent}:${task}`))
+      return { ok: false, summary: `refused: ${error}`, output: `The kernel refused this operation (${error}). You no longer hold task ${task}: you made no operation for longer than its lease, so the kernel took it back, and your changes for it were undone. Read swarm_board.` };
     return { ok: false, summary: `refused: ${error}`, output: `The kernel refused this operation (${error}). It was not carried out. Read swarm_board and use a different operation.` };
   }
 
+  // the epoch this agent holds the task at (or held it at, before the kernel took it back)
   epochOf(agent, task) {
     const h = this.held.get(task);
-    return h && h.agent === agent ? h.epoch : 0;
+    if (h && h.agent === agent) return h.epoch;
+    return this.lost.get(`${agent}:${task}`) || 0;
   }
 
   // the board without the merger's own task
@@ -300,7 +363,8 @@ class LiveSwarm extends SwarmEvents {
   async board(agent) {
     const tasks = (await this.boardTasks()).map((t) => {
       const meta = this.tasks.get(t.id) || {};
-      return { id: t.id, title: meta.title || '', status: t.status, holder: t.owner, deps: t.deps.map((d) => ({ task: d.on, kind: d.kind === 'art' ? 'artifact' : d.kind, ...(d.name ? { name: d.name } : {}) })), paths: meta.paths ? [...meta.paths] : [], artifacts: meta.artifacts || {}, summary: meta.summary || '' };
+      const h = this.held.get(t.id);
+      return { id: t.id, title: meta.title || '', status: t.status, holder: t.owner, ...(h ? { lease_left_s: Math.max(0, Math.ceil((h.deadline - this.now()) / 1000)) } : {}), deps: t.deps.map((d) => ({ task: d.on, kind: d.kind === 'art' ? 'artifact' : d.kind, ...(d.name ? { name: d.name } : {}) })), paths: meta.paths ? [...meta.paths] : [], artifacts: meta.artifacts || {}, summary: meta.summary || '' };
     });
     return { goal: this.goal, you: agent, folder: this.roots.get(agent).root, tasks, yours: tasks.filter((t) => t.holder === agent).map((t) => t.id), messages: this.messages.slice(-12) };
   }
@@ -331,15 +395,25 @@ class LiveSwarm extends SwarmEvents {
         return { ok: true, summary: `posted t${t}`, output: `Posted task ${t}.` };
       },
       swarm_claim: async ({ task }) => {
-        const r = await this.move(agent, ['claim', agent, task, LEASE], task);
+        await this.clock();
+        // held by another agent that was silent past its lease: the kernel takes it back before the claim
+        const h0 = this.held.get(task);
+        if (h0 && h0.agent !== agent && h0.deadline <= this.now()) await this.reclaim(agent, task);
+        const r = await this.move(agent, ['claim', agent, task, this.lease], task);
+        const h = this.held.get(task);
+        if (r.error === 'badState' && h && h.agent !== agent) {
+          const left = Math.max(1, Math.ceil((h.deadline - this.now()) / 1000));
+          return { ok: false, summary: `held by ${h.agent}`, output: `The kernel refused the claim: task ${task} is held by agent ${h.agent}. If ${h.agent} makes no operation for ${left} more seconds, its lease runs out and you can claim it.` };
+        }
         if (r.error) return this.refusedText(r.error);
-        this.held.set(task, { agent, epoch: r.res.epoch });
+        this.lost.delete(`${agent}:${task}`);
+        this.held.set(task, { agent, epoch: r.res.epoch, deadline: this.now() + this.lease, renewed: this.now() });
         this.emit({ type: 'swarm.status', task, status: 'claimed', agent });
         return { ok: true, summary: `claimed t${task}`, output: `You hold task ${task}.` };
       },
       swarm_start: async ({ task }) => {
         const r = await this.move(agent, ['start', agent, task, this.epochOf(agent, task)], task);
-        if (r.error) return this.refusedText(r.error);
+        if (r.error) return this.refusedText(r.error, agent, task);
         this.emit({ type: 'swarm.status', task, status: 'running', agent });
         // an artifact feeding this task: show it flowing from the agent who made it
         for (const d of (this.tasks.get(task) || {}).deps || []) {
@@ -354,7 +428,7 @@ class LiveSwarm extends SwarmEvents {
         if (!rels.length) return { ok: false, summary: 'no paths', output: 'Give at least one path.' };
         if (rels.some((x) => !x)) return { ok: false, summary: 'outside', output: 'Every path must be inside your working folder.' };
         const r = await this.move(agent, ['acquire', agent, task, this.epochOf(agent, task), ...rels.map((x) => `x:${this.keyOf(x)}`)], task);
-        if (r.error) return this.refusedText(r.error);
+        if (r.error) return this.refusedText(r.error, agent, task);
         if (r.res.granted === false) {
           this.emit({ type: 'swarm.refused', agent, move: 'acquire', task, error: 'busy' });
           return this.refusedText('busy: another task holds one of these paths; wait or choose other paths');
@@ -368,7 +442,7 @@ class LiveSwarm extends SwarmEvents {
       swarm_publish: async ({ task, name, summary = '' }) => {
         const n = String(name || 'result').replace(/[\t\r\n]/g, ' ').slice(0, 60);
         const r = await this.move(agent, ['publish', agent, task, this.epochOf(agent, task), n], task);
-        if (r.error) return this.refusedText(r.error);
+        if (r.error) return this.refusedText(r.error, agent, task);
         const meta = this.tasks.get(task);
         if (meta) {
           meta.artifacts[n] = String(summary).slice(0, 300);
@@ -379,7 +453,7 @@ class LiveSwarm extends SwarmEvents {
       },
       swarm_finish: async ({ task, ok = true, summary = '' }) => {
         const r = await this.move(agent, ['finish', agent, task, this.epochOf(agent, task), ok ? 'ok' : 'fail'], task);
-        if (r.error) return this.refusedText(r.error);
+        if (r.error) return this.refusedText(r.error, agent, task);
         const meta = this.tasks.get(task);
         if (meta) Object.assign(meta, { summary: String(summary).slice(0, 300), doneBy: agent });
         this.held.delete(task);
@@ -410,7 +484,7 @@ class LiveSwarm extends SwarmEvents {
       },
       swarm_release: async ({ task }) => {
         const r = await this.move(agent, ['release', agent, task, this.epochOf(agent, task)], task);
-        if (r.error) return this.refusedText(r.error);
+        if (r.error) return this.refusedText(r.error, agent, task);
         this.held.delete(task);
         await this.undo(agent, task);
         this.emit({ type: 'swarm.status', task, status: 'todo', agent });
@@ -428,6 +502,13 @@ class LiveSwarm extends SwarmEvents {
         return { ok: true, summary: 'done', output: 'Noted. You will be asked again only if new work appears.' };
       },
     };
+    for (const k of Object.keys(H)) {
+      const fn = H[k];
+      H[k] = async (args) => {
+        await this.touch(agent);
+        return fn(args);
+      };
+    }
     return H;
   }
 
@@ -437,6 +518,7 @@ class LiveSwarm extends SwarmEvents {
       const rel = this.relOf(agent, abs);
       if (!rel) return { refused: 'the path is outside your working folder' };
       const key = this.keyOf(rel);
+      await this.touch(agent);
       for (const [task, h] of this.held) {
         if (h.agent !== agent) continue;
         const ok = await this.gate.withTask(task, () => this.gate.covers(task, h.epoch, key));
@@ -461,7 +543,7 @@ class LiveSwarm extends SwarmEvents {
       : (L === 'en' ? `Round ${round}. The board may have changed. Read swarm_board and continue; call swarm_done when nothing is left for you.` : `ラウンド ${round}。盤面が変わっているかもしれない。swarm_board を読んで続けて。自分の仕事がもうなければ swarm_done を呼んで。`);
     // our loop takes no separate system text: the Swarm's rules go first in the message
     await this.runner({
-      messages: [{ role: 'user', content: `${SYSTEM[L]}\n\n${prompt}` }],
+      messages: [{ role: 'user', content: `${SYSTEM[L].replace('{lease}', String(Math.round(this.lease / 1000)))}\n\n${prompt}` }],
       emit: () => {},
       signal: this.ac.signal,
       approve: async ({ tool }) => (tool === 'write_file' || tool === 'edit_file' ? 'allow' : 'deny'),
@@ -485,6 +567,7 @@ class LiveSwarm extends SwarmEvents {
   async mockPlay(agents) {
     const [A, B, C] = agents;
     const h = Object.fromEntries(agents.map((x) => [x, this.handlers(x)]));
+    if (/\[reclaim\]/.test(this.goal)) return this.mockReclaim(agents, h);
     const step = async () => {
       if (this.ac.signal.aborted) throw Object.assign(new Error('stopped'), { code: 'stopped' });
       await sleep(Number(process.env.CRUNCH_MOCK_SPEED) ? 20 : 120);
@@ -517,6 +600,32 @@ class LiveSwarm extends SwarmEvents {
     await h[B].swarm_finish({ task: 1, ok: true, summary: 'outline written' });
     await step();
     await h[C].swarm_finish({ task: 2, ok: true, summary: 'notes written' });
+    for (const x of agents) await h[x].swarm_done();
+  }
+
+  // [reclaim]: B takes a task and goes silent; C must wait for the lease, then the kernel takes it back for C
+  async mockReclaim(agents, h) {
+    const [A, B, C] = agents;
+    const abs = (agent, rel) => path.resolve(this.roots.get(agent).root, rel);
+    const write = (agent, rel, content) =>
+      this.guardFor(agent)(abs(agent, rel), async () => {
+        fs.mkdirSync(path.dirname(abs(agent, rel)), { recursive: true });
+        fs.writeFileSync(abs(agent, rel), content);
+      });
+    await h[A].swarm_post({ title: 'stale work', deps: [] });
+    await h[B].swarm_claim({ task: 1 });
+    await h[B].swarm_start({ task: 1 });
+    await h[B].swarm_acquire({ task: 1, paths: ['swarm-out/stale.md'] });
+    await write(B, 'swarm-out/stale.md', 'from B\n'); // B goes silent after this
+    const early = await h[C].swarm_claim({ task: 1 }); // refused: the lease has time left
+    this.mockNotes = { early: early.summary };
+    await sleep(this.lease + 250);
+    await h[C].swarm_claim({ task: 1 }); // the kernel takes it back, then C holds it
+    await h[C].swarm_start({ task: 1 });
+    this.mockNotes.late = (await h[B].swarm_finish({ task: 1, ok: true })).output; // refused: B is not the owner
+    await h[C].swarm_acquire({ task: 1, paths: ['swarm-out/stale.md'] });
+    await write(C, 'swarm-out/stale.md', `from C: ${this.goal}\n`);
+    await h[C].swarm_finish({ task: 1, ok: true, summary: 'done after the take-back' });
     for (const x of agents) await h[x].swarm_done();
   }
 
@@ -652,7 +761,7 @@ class LiveSwarm extends SwarmEvents {
     const byError = {};
     for (const r of this.gate.rejects) byError[r.error] = (byError[r.error] || 0) + 1;
     recordKernelRun({ mode: 'enforced', checked: log.filter((e) => e.res).length, byError }, 'swarm');
-    this.summary = { status, merge, mergeFails: this.mergeFails, errors: this.errors.slice(0, 10), moves: log.filter((e) => e.res && !e.line.startsWith('covers')).length, covers: log.filter((e) => e.line.startsWith('covers')).length, refused: this.gate.rejects.length, refusals: this.gate.rejects.map((r) => r.error), tasks: tasks.map((t) => t.status), log };
+    this.summary = { status, merge, mockNotes: this.mockNotes || null, mergeFails: this.mergeFails, errors: this.errors.slice(0, 10), moves: log.filter((e) => e.res && !e.line.startsWith('covers')).length, covers: log.filter((e) => e.line.startsWith('covers')).length, refused: this.gate.rejects.length, refusals: this.gate.rejects.map((r) => r.error), tasks: tasks.map((t) => t.status), log };
     this.gate.close();
     this.emit({ type: 'swarm.end', status, merge, moves: this.summary.moves, refused: this.summary.refused, tasks: this.summary.tasks });
     this.finished();
