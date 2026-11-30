@@ -3386,6 +3386,35 @@ async function startSwarm(opts = {}) {
   const ac = new AbortController();
   swarmRun = ac;
   quest('▶', t('main.swarm.start'), C.mint);
+  // STOP on the arena: the live Swarm is stopped on the server (nothing merged); the demo just stops showing
+  document.querySelectorAll('.swarm-stop').forEach((b) => b.remove());
+  const stopBtn = document.createElement('button');
+  stopBtn.type = 'button';
+  stopBtn.className = 'swarm-stop';
+  stopBtn.textContent = t('main.swarm.stop');
+  stopBtn.title = opts.live ? t('main.swarm.stopHelp') : '';
+  stopBtn.addEventListener('click', async () => {
+    stopBtn.disabled = true;
+    stopBtn.textContent = t('main.swarm.stopping');
+    if (!opts.live) {
+      ac.abort();
+      quest('■', t('main.swarm.failed', { why: 'stopped' }), C.dim);
+      return;
+    }
+    try {
+      await api('POST', `/api/swarm/runs/${id}/stop`, {});
+    } catch {
+      ac.abort();
+    }
+  });
+  (document.querySelector('.arena-wrap') || document.body).append(stopBtn);
+  const mergeLine = (m) => {
+    if (!m || m.status === 'none') return [t('main.swarm.merge.none'), C.dim];
+    if (m.status === 'merged') return [t('main.swarm.merge.merged', { sha: String(m.commit || '').slice(0, 7), n: (m.files || []).length }), C.mint];
+    if (m.status === 'blocked-dirty') return [t('main.swarm.merge.dirty', { files: (m.files || []).join(', '), branch: m.branch || '?' }), C.orange];
+    if (m.status === 'kept') return [t('main.swarm.merge.kept', { branch: m.branch || '?' }), C.lemon];
+    return [t('main.swarm.merge.failed', { note: m.note || (m.conflicts || []).join(', ') || m.status, branch: m.branch || '?' }), C.red];
+  };
   try {
     await readSSE(`/api/swarm/runs/${id}/stream?from=0`, {
       signal: ac.signal,
@@ -3395,13 +3424,18 @@ async function startSwarm(opts = {}) {
         else if (ev.type === 'swarm.error') quest('✗', t('main.swarm.error', { agent: ev.agent, message: ev.message }), C.red);
         else if (ev.type === 'swarm.say') quest('›', `${ev.agent}: ${ev.text}`, C.ink);
         else if (ev.type === 'swarm.post') quest('+', `${ev.agent} → t${ev.task} ${ev.title}`, C.lemon);
+        else if (ev.type === 'swarm.mergefail') quest('✗', t('main.swarm.mergeFail', { agent: ev.agent, task: ev.task, why: ev.why }), C.red);
         else if (ev.type === 'swarm.refused') {
           const why = refusalText(ev.error);
           arena.shield(why);
           sfx.shield();
           quest('✗', t('main.kernel.refusedBy', { agent: ev.agent, op: ev.move, why }), C.mint);
         } else if (ev.type === 'swarm.end') {
-          quest(ev.status === 'done' ? '★' : '✗', ev.status === 'done' ? t('main.swarm.clear', { moves: ev.moves, refused: ev.refused }) : t('main.swarm.failed', { why: ev.status }), ev.status === 'done' ? C.mint : C.red);
+          stopBtn.remove();
+          if (ev.status === 'done') quest('★', t('main.swarm.clear', { moves: ev.moves, refused: ev.refused }), C.mint);
+          else if (ev.status === 'stopped') quest('■', t('main.swarm.stopped', { moves: ev.moves }), C.dim);
+          else quest('✗', t('main.swarm.failed', { why: ev.status }), C.red);
+          if (ev.merge) quest('⎇', ...mergeLine(ev.merge));
           if (ev.status === 'done') cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'SWARM CLEAR' });
         }
       },
@@ -3409,6 +3443,7 @@ async function startSwarm(opts = {}) {
   } catch {
     /* stopped */
   }
+  stopBtn.remove();
   if (swarmRun === ac) swarmRun = null;
 }
 

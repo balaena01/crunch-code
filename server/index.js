@@ -29,13 +29,15 @@ import { Equipments } from './equipments/index.js';
 import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
 import { readKernelStats } from './kernel/stats.js';
 import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
-import { startLiveSwarm, getLiveRun } from './swarm/live.js';
+import { startLiveSwarm, getLiveRun, recoverLiveSwarms } from './swarm/live.js';
 const getSwarmRun = (id) => getDemoRun(id) || getLiveRun(id);
 
 // the Swarm (round 1: mock agents, every move through the enforced kernel gate; server/swarm/index.js)
 //   POST /api/swarm/runs {lang?, speed?} → {id}; 503 without a kernel (round 1: scripted mock agents)
 //   POST /api/swarm/runs {mode: 'live', goal, workspace, modelRef, agents?, lang?} → {id} (round 2: the agents
-//        are one of our own models deciding their own moves; 400 for a harness model or a missing folder)
+//        are one of our own models choosing their own operations, each in its own worktree; 400 for a harness
+//        model, a missing folder, or a folder that is not a git repository on a branch)
+//   POST /api/swarm/runs/:id/stop             STOP a live Swarm (no merge into the folder)
 //   GET  /api/swarm/runs/:id/stream?from=N   its events (SSE)
 //   GET  /api/swarm/runs/:id                 how it ended
 async function swarmRoute(req, res, p, m, url) {
@@ -52,9 +54,11 @@ async function swarmRoute(req, res, p, m, url) {
     if (r.error) throw new HttpError(503, 'swarm: kernel', 'err.swarm.kernel');
     return sendJson(res, 201, r);
   }
-  const mm = p.match(/^\/api\/swarm\/runs\/(s[0-9a-f]{6})(\/stream)?$/);
+  const mm = p.match(/^\/api\/swarm\/runs\/(s[0-9a-f]{6})(\/stream|\/stop)?$/);
   const run = mm && getSwarmRun(mm[1]);
   if (!run) return sendJson(res, 404, { error: 'not found' });
+  // STOP (the live Swarm): every agent turn is aborted, nothing is merged into the folder
+  if (mm[2] === '/stop' && m === 'POST') return sendJson(res, 200, { stopped: typeof run.stop === 'function' ? run.stop() : false });
   if (mm[2] && m === 'GET') {
     sseHead(res);
     const off = run.subscribe((ev) => {
@@ -165,6 +169,7 @@ store.notify = (kind, s, extra = {}) =>
     url: `/#${s.id}`,
   }));
 orchestrator.recover().catch((err) => console.warn(`  ! orchestrator recovery: ${err.message}`));
+recoverLiveSwarms().catch((err) => console.warn(`  ! swarm recovery: ${err.message}`));
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',

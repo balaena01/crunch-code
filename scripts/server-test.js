@@ -1797,7 +1797,7 @@ async function orchestratorChecks() {
     await putJson('/api/orchestrator/config', { kernelMode: 'shadow', kernelLeaseMs: 600000, maxAttempts: 2 });
   }
   for (const id of done) await request('DELETE', `/api/sessions/${id}`);
-  await kernelWitnessChecks();
+  await kernelWitnessChecks({ hasGit, makeRepo });
   return unit;
 
   function makeRepoOrPlain(name) {
@@ -1812,7 +1812,7 @@ async function orchestratorChecks() {
 
 // the kernel (kernel/, Lean) watched every RAID above: no move refused, and its view of every task the same
 // as RAID's at the end. Skipped when the kernel is not built (npm run kernel needs Lean).
-async function kernelWitnessChecks() {
+async function kernelWitnessChecks({ hasGit, makeRepo }) {
   const { kernelPath } = await import(new URL('../server/kernel/index.js', import.meta.url));
   if (!kernelPath()) {
     console.log('  kernel: not built, witness checks skipped (npm run kernel)');
@@ -1867,24 +1867,51 @@ async function kernelWitnessChecks() {
   const kinds = (k) => swEvs.filter((e) => e.type === k).length;
   check(kinds('swarm.start') === 1 && kinds('swarm.post') === 7 && kinds('swarm.refused') === 2 && kinds('swarm.flow') === 1 && kinds('swarm.merge') === 2 && kinds('swarm.end') === 1,
     `the Swarm's stream tells the story (${['swarm.post', 'swarm.refused', 'swarm.flow', 'swarm.merge', 'swarm.end'].map((k) => `${k} ${kinds(k)}`).join(', ')})`);
-  // ── the Swarm, round 2 (live): agents choose their moves through tools; with the mock model a fixed policy
-  // plays them through the same handlers and the same write guard ──
-  const liveWs = path.join(tmp, 'swarm-live');
-  fs.rmSync(liveWs, { recursive: true, force: true });
-  fs.mkdirSync(liveWs, { recursive: true });
-  const lv = await request('POST', '/api/swarm/runs', { mode: 'live', goal: 'write the notes', workspace: liveWs, modelRef: 'mock/mock-agent', lang: 'en' });
-  check(lv.status === 201 && lv.json && lv.json.id, `a live Swarm starts (${lv.status} ${lv.body.slice(0, 120)})`);
-  let lr = null;
-  for (let i = 0; i < 300 && lv.json; i++) {
-    lr = (await request('GET', `/api/swarm/runs/${lv.json.id}`)).json;
-    if (lr && lr.done) break;
-    await sleep(100);
+  // ── the Swarm, round 2 (live): agents choose their operations through tools, each in its own worktree; with
+  // the mock model a fixed policy plays them through the same handlers and write guard; the result goes into
+  // the folder with one merge ──
+  if (hasGit) {
+    const { dir: liveWs, g: lg } = makeRepo('swarm-live');
+    const runLive = async () => (await request('POST', '/api/swarm/runs', { mode: 'live', goal: 'write the notes', workspace: liveWs, modelRef: 'mock/mock-agent', lang: 'en' }));
+    const waitLive = async (id) => {
+      let r = null;
+      for (let i = 0; i < 400 && id; i++) {
+        r = (await request('GET', `/api/swarm/runs/${id}`)).json;
+        if (r && r.done) break;
+        await sleep(100);
+      }
+      return r && r.summary;
+    };
+    const lv = await runLive();
+    check(lv.status === 201 && lv.json && lv.json.id, `a live Swarm starts (${lv.status} ${lv.body.slice(0, 160)})`);
+    const ls = await waitLive(lv.json && lv.json.id);
+    const outline = path.join(liveWs, 'swarm-out', 'outline.md');
+    const head = lg('log', '-1', '--format=%s').trim();
+    const leftWt = fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${lv.json && lv.json.id}`));
+    const leftBr = lg('branch', '--list', 'crunch-code/*').trim();
+    check(ls && ls.status === 'done' && ls.tasks.join() === 'done,done' && ls.refusals.join() === 'badState,depsNotMet' && ls.covers >= 3 && ls.merge && ls.merge.status === 'merged' && fs.existsSync(outline) && /write the notes/.test(fs.readFileSync(outline, 'utf8')) && fs.existsSync(path.join(liveWs, 'swarm-out', 'notes.md')) && /^Crunch Code Swarm/.test(head) && !leftWt && !leftBr,
+      `the live Swarm: 2 tasks done, the second claim and the early start refused, every write checked with the kernel (covers), the result merged into the folder once, worktrees and branches gone (${JSON.stringify(ls && { status: ls.status, tasks: ls.tasks, refusals: ls.refusals, covers: ls.covers, merge: ls.merge, errors: ls.errors })}, head ${head}, worktree left ${leftWt}, branches ${leftBr || '-'})`);
+    const lvEvs = [];
+    await sse('GET', `/api/swarm/runs/${lv.json && lv.json.id}/stream?from=0`, undefined, (ev) => lvEvs.push(ev)).done;
+    const lk = (k) => lvEvs.filter((e) => e.type === k).length;
+    check(lk('swarm.post') === 2 && lk('swarm.merge') === 2, `the same title posted twice became one task, and both tasks went into the shared branch (post ${lk('swarm.post')}, merge ${lk('swarm.merge')})`);
+    const kf = path.join(dataDir, 'swarm', 'runs', lv.json && lv.json.id, 'kernel.jsonl');
+    const krp = fs.existsSync(kf) ? await replayFile(kf) : null;
+    check(krp && krp.moves > 15 && !krp.diffs.length, `the live Swarm's kernel log is on disk and replays with the same answers (${krp ? `${krp.moves} operations, ${krp.diffs.length} different` : 'no file'})`);
+    // STOP right away: nothing merged into the folder, no worktrees left
+    const before = lg('rev-parse', 'HEAD').trim();
+    const lv2 = await runLive();
+    const stop = await request('POST', `/api/swarm/runs/${lv2.json && lv2.json.id}/stop`, {});
+    const ls2 = await waitLive(lv2.json && lv2.json.id);
+    check(stop.status === 200 && ls2 && ls2.status === 'stopped' && lg('rev-parse', 'HEAD').trim() === before && !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${lv2.json && lv2.json.id}`)),
+      `STOP: the live Swarm stops and merges nothing (${stop.status} ${JSON.stringify(ls2 && { status: ls2.status, merge: ls2.merge })})`);
+    // a folder that is not a git repository: refused, with the reason
+    const plainWs = path.join(tmp, 'swarm-plain');
+    fs.mkdirSync(plainWs, { recursive: true });
+    const notRepo = await request('POST', '/api/swarm/runs', { mode: 'live', goal: 'x', workspace: plainWs, modelRef: 'mock/mock-agent', lang: 'en' });
+    check(notRepo.status === 400 && /git/.test(notRepo.body), `the live Swarm refuses a folder that is not a git repository (${notRepo.status} ${notRepo.body.slice(0, 120)})`);
   }
-  const ls = lr && lr.summary;
-  const outline = path.join(liveWs, 'swarm-out', 'outline.md');
-  check(ls && ls.status === 'done' && ls.tasks.join() === 'done,done' && ls.refusals.join() === 'badState,depsNotMet' && ls.covers >= 3 && fs.existsSync(outline) && /write the notes/.test(fs.readFileSync(outline, 'utf8')) && fs.existsSync(path.join(liveWs, 'swarm-out', 'notes.md')),
-    `the live Swarm: 2 tasks done, the second claim and the early start refused, every write checked with the kernel (covers) and written only when held (${JSON.stringify(ls && { status: ls.status, tasks: ls.tasks, refusals: ls.refusals, covers: ls.covers })})`);
-  const harnessLive = await request('POST', '/api/swarm/runs', { mode: 'live', goal: 'x', workspace: liveWs, modelRef: 'claude-code/default' });
+  const harnessLive = await request('POST', '/api/swarm/runs', { mode: 'live', goal: 'x', workspace: tmp, modelRef: 'claude-code/default' });
   check(harnessLive.status === 400 || harnessLive.status === 503, `the live Swarm refuses a harness model (${harnessLive.status})`);
 
 }
