@@ -3370,7 +3370,7 @@ async function startSwarm(opts = {}) {
   if (swarmRun) swarmRun.abort();
   const lang = document.documentElement.lang === 'en' ? 'en' : 'ja';
   const s = hub.get(focusId) || {};
-  const body = opts.live ? { mode: 'live', goal: opts.goal, workspace: s.workspace, modelRef: s.modelRef, lang } : { lang, speed: 1 };
+  const body = opts.live ? { mode: 'live', goal: opts.goal, workspace: s.workspace, modelRef: s.modelRef, sessionId: s.id, lang } : { lang, speed: 1 };
   let id;
   try {
     ({ id } = await api('POST', '/api/swarm/runs', body));
@@ -3413,6 +3413,7 @@ async function startSwarm(opts = {}) {
     if (m.status === 'merged') return [t('main.swarm.merge.merged', { sha: String(m.commit || '').slice(0, 7), n: (m.files || []).length }), C.mint];
     if (m.status === 'blocked-dirty') return [t('main.swarm.merge.dirty', { files: (m.files || []).join(', '), branch: m.branch || '?' }), C.orange];
     if (m.status === 'kept') return [t('main.swarm.merge.kept', { branch: m.branch || '?' }), C.lemon];
+    if (m.status === 'denied') return [t('main.swarm.merge.denied', { branch: m.branch || '?' }), C.cyan];
     return [t('main.swarm.merge.failed', { note: m.note || (m.conflicts || []).join(', ') || m.status, branch: m.branch || '?' }), C.red];
   };
   try {
@@ -3425,6 +3426,12 @@ async function startSwarm(opts = {}) {
         else if (ev.type === 'swarm.say') quest('›', `${ev.agent}: ${ev.text}`, C.ink);
         else if (ev.type === 'swarm.post') quest('+', `${ev.agent} → t${ev.task} ${ev.title}`, C.lemon);
         else if (ev.type === 'swarm.mergefail') quest('✗', t('main.swarm.mergeFail', { agent: ev.agent, task: ev.task, why: ev.why }), C.red);
+        // the MERGE TITAN before the merge into the folder (the starting session's permission mode)
+        else if (ev.type === 'approval.request') openEncounter(ev);
+        else if (ev.type === 'approval.resolved') {
+          if (encounter.active && encounter.active.id === ev.id) closeEncounter(ev.decision, false);
+          else encounter.queue = encounter.queue.filter((q) => q.id !== ev.id);
+        } else if (ev.type === 'approval.auto') quest(ev.decision === 'deny' ? '↯' : '⚔', t('main.swarm.mergeAuto', { decision: ev.decision === 'deny' ? 'DODGE' : 'PARRY', mode: ev.mode || '' }), ev.decision === 'deny' ? C.cyan : C.lemon);
         else if (ev.type === 'swarm.refused') {
           const why = refusalText(ev.error);
           arena.shield(why);

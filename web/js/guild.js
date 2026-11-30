@@ -336,7 +336,7 @@ function demoData() {
     for (const b of Object.values(byType)) (n += b.n), (ok += b.ok);
     return { level: ok, total: { n, ok }, byType };
   };
-  const types = BUILTIN_TYPES.map((x) => ({ ...x, role: t(`guild.demo.role.${x.id}`) })).concat([{ id: 'perf', label: t('guild.demo.type.perf'), icon: '⚡', color: '#ffd23f', writes: true, rank: 2, builtin: false, role: t('guild.demo.type.perfRole') }]);
+  const types = BUILTIN_TYPES.map((x) => ({ ...x, role: t(`guild.type.role.${x.id}`) })).concat([{ id: 'perf', label: t('guild.demo.type.perf'), icon: '⚡', color: '#ffd23f', writes: true, rank: 2, builtin: false, role: t('guild.demo.type.perfRole') }]);
   const models = [
     { modelRef: 'claude-code/opus', label: 'Opus 5.5', providerLabel: 'Claude Code', harness: true, ready: true, reason: '', efforts: ['low', 'medium', 'high'], vision: true, stats: S({ research: B(6, 5, 38000, 9800, '111'), design: B(5, 5, 61000, 14200, '11'), implement: B(12, 10, 84000, 22100, '11011'), ui: B(3, 2, 90000, 25000, '10'), debug: B(4, 3, 72000, 18000, '101'), test: B(2, 2, 40000, 9100, '1'), review: B(9, 9, 30000, 8200, '1111') }) },
     { modelRef: 'claude-code/sonnet', label: 'Sonnet 5', providerLabel: 'Claude Code', harness: true, ready: true, reason: '', efforts: ['low', 'medium', 'high'], vision: true, stats: S({ research: B(4, 3, 30000, 7600, '101'), implement: B(9, 6, 66000, 17400, '1101'), ui: B(5, 4, 70000, 19900, '111'), refactor: B(3, 2, 52000, 12800, '10'), test: B(4, 3, 36000, 8800, '11'), docs: B(3, 3, 24000, 6100, '11'), review: B(3, 2, 26000, 7000, '01') }) },
@@ -2095,7 +2095,7 @@ export class Guild {
             { style: { '--c': tp.color || '#8f84b8' } },
             h('div.gd-type-ico', tp.icon),
             h('div.gd-type-main', h('div', h('b', typeLabel(tp)), h('code', tp.id)), h('div.gd-type-tags', this.writesTag(tp.writes), this.stageTag(tp.rank))),
-            tp.role ? h('p.gd-type-role', { title: tp.role }, tp.role) : null,
+            tp.role ? h('p.gd-type-role', { title: t('guild.types.prompt', { text: tp.role }) }, hasKey(`guild.type.role.${tp.id}`) ? t(`guild.type.role.${tp.id}`) : tp.role) : null,
           ),
         ),
       ),

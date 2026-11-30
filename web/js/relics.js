@@ -66,6 +66,7 @@ export function renderKernelTab({ h, guild }) {
       h(
         'div.rl-nums',
         h('span', h('b', String(stats.runs || 0)), t('guild.kernel.runs')),
+        h('span', h('b', String(stats.swarmRuns || 0)), t('guild.kernel.swarmRuns')),
         h('span', h('b', String(stats.moves || 0)), t('guild.kernel.moves')),
         h('span', h('b', String(Object.values(stats.refusals || {}).reduce((a, b) => a + b, 0))), t('guild.kernel.refused')),
         h('span.rl-mode', { class: k.mode === 'enforced' ? 'on' : '' }, k.mode === 'enforced' ? t('guild.kernel.enforced.short') : t('guild.kernel.shadow.short')),
