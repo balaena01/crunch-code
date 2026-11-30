@@ -21,13 +21,14 @@ jobs:
       - run: npm run sweep
 
   # The Lean kernel (kernel/): building it checks every proof (Kernel/Audit.lean fails the build on a
-  # `sorry`). Then its own tests, and on Linux the RAID tests again with the kernel watching every move.
-  # The built program is kept as an artifact (a prebuilt kernel for each OS).
+  # `sorry`). The bundled copy in kernel/bin/ must be byte-identical to this build when it is for this source
+  # (scripts/kernel-bundle.mjs verify). Then the kernel's own tests, and on Linux the RAID tests with the
+  # kernel watching every move. Each platform's build is kept as an artifact for kernel/bin/.
   kernel:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -44,6 +45,14 @@ jobs:
           tar -xzf elan.tar.gz
           ./elan-init -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Install elan (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          curl -sSfL -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-aarch64-apple-darwin.tar.gz
+          echo "27af24edeace839730e8c9119783f12d5f694327d4771605021ca09db1ab0a87  elan.tar.gz" | shasum -a 256 -c -
+          tar -xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Install elan (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -55,12 +64,16 @@ jobs:
           echo "$env:USERPROFILE\.elan\bin" >> $env:GITHUB_PATH
       - run: lake build
         working-directory: kernel
+      - run: node scripts/kernel-bundle.mjs verify
       - run: node scripts/kernel-test.mjs
       - if: runner.os == 'Linux'
         run: git config --global user.name ci && git config --global user.email ci@example.invalid && node scripts/server-test.js --orch
+      - id: plat
+        run: node -e "console.log('name=crunch-kernel-' + process.platform + '-' + process.arch)" >> "$GITHUB_OUTPUT"
+        shell: bash
       - uses: actions/upload-artifact@v4
         with:
-          name: crunch-kernel-${{ runner.os }}
+          name: ${{ steps.plat.outputs.name }}
           path: |
             kernel/.lake/build/bin/crunch-kernel
             kernel/.lake/build/bin/crunch-kernel.exe

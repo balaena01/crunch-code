@@ -1,13 +1,15 @@
 /-
-The rules of the world the agents work in: tasks, who holds them, and which folders are taken.
+The rules of the world the agents work in: tasks, what they wait for, who holds them, and which
+resources are taken.
 
-The kernel is not a manager. It never decides who does what; the agents do (post a task, claim it,
-hand it to someone else, give it up). The kernel only refuses moves that break the rules, the way
-physics refuses to let two bodies stand in one place. Kernel/Proofs.lean proves that whatever
-commands arrive, in whatever order, the rules hold.
+The kernel is a referee, not a manager. It never decides who does what and it never waits: each
+command is one atomic step that is accepted or refused at once. LLM calls, tools and git all run
+outside, in the app; the kernel only records what they claim to have done and refuses what breaks a
+rule. Kernel/Proofs/ proves both sides: nothing bad is allowed (safety, no deadlock) and nothing
+independent is held back (parallel moves, moves that commute).
 
 Everything here is pure: `step` takes a state and a command and gives the next state or a reason
-for refusing. Main.lean runs exactly this `step`; nothing else touches the state.
+for refusing. Main.lean runs exactly this `step`.
 -/
 namespace Kernel
 
@@ -16,116 +18,349 @@ inductive Status where
   | todo       -- posted, nobody holds it
   | claimed    -- an agent took it and has not started
   | running    -- its agent is working on it
+  | blocked    -- its agent paused it to wait for something (await)
   | done       -- finished well
   | failed     -- finished badly (can be retried)
   | cancelled  -- given up for good
   deriving DecidableEq, Repr, Inhabited
 
-structure Task where
-  /-- tasks that must be done before this one runs (always ones posted earlier) -/
-  deps   : List Nat
-  status : Status
-  /-- the agent holding it (only while claimed or running) -/
-  owner  : Option String
-  deriving Repr, Inhabited
-
-/-- A folder or file an agent is writing in. -/
-structure Lock where
-  path   : String
-  holder : String
+/-- What a dependency waits for. Only what is really needed: an artifact or a merge can be waited
+for without waiting for the whole task, and a soft dependency never waits at all. -/
+inductive Kind where
+  | hard                       -- the other task is done
+  | artifact (name : String)   -- the other task has published this (it may still be running)
+  | merge                      -- the other task's work has been merged
+  | soft                       -- nice to have: recorded, never waited for
   deriving DecidableEq, Repr
+
+structure Dep where
+  on   : Nat
+  kind : Kind
+  deriving DecidableEq, Repr
+
+/-- Does this dependency make the task wait? -/
+def Dep.blocking (d : Dep) : Bool := d.kind != .soft
+
+/-- Shared: many may hold it at once (reading). Exclusive: only one (writing). -/
+inductive Mode where
+  | shared
+  | exclusive
+  deriving DecidableEq, Repr
+
+/-- A real resource, named by the app: `fs:<absolute path>` (a git worktree is its own path, so the
+same file in two worktrees never clashes), `merge:<repository>`, `mcp:<server>`, … -/
+structure Res where
+  key  : String
+  mode : Mode
+  deriving DecidableEq, Repr
+
+/-- A resource held by a task (not by an agent: the work holds it, and loses it when the work ends). -/
+structure Lock where
+  res  : Res
+  task : Nat
+  deriving DecidableEq, Repr
+
+structure Task where
+  deps      : List Dep
+  status    : Status
+  /-- the agent holding it (only while claimed, running or blocked) -/
+  owner     : Option String
+  /-- goes up on every claim and handoff; moves carry it, and an old one is refused (fencing) -/
+  epoch     : Nat
+  /-- the holder's lease runs out at this time (the app's clock, see `tick`) -/
+  lease     : Nat
+  /-- how many times it has been claimed, at most `cap` -/
+  attempts  : Nat
+  cap       : Nat
+  /-- what it has published so far (never removed) -/
+  artifacts : List String
+  /-- its work has been merged (only once done) -/
+  merged    : Bool
+  /-- bookkeeping for the proofs: everything it waits for has a smaller rank -/
+  rank      : Nat
+  /-- the resources it asked for and did not get yet (empty: it is not waiting for any) -/
+  wants     : List Res
+  deriving Repr, Inhabited
 
 structure State where
   /-- a task's id is its position -/
   tasks : List Task := []
   locks : List Lock := []
+  /-- the app's clock (only moves forward) -/
+  now   : Nat := 0
   deriving Repr
 
 inductive Err where
   | noTask       -- no task with that id
   | badState     -- the task is not in a state where that move is allowed
   | notOwner     -- only the agent holding the task may do that
-  | depUnknown   -- a task can only wait for tasks that already exist
-  | depsNotDone  -- a task runs only after everything it waits for is done
-  | lockHeld     -- someone is already writing there (or above, or below)
-  | notHeld      -- that agent does not hold that lock
+  | stale        -- the epoch is old: someone else holds the task now (or the lease ran out)
+  | depUnknown   -- it can only wait for a task that exists, and not for itself
+  | wouldCycle   -- waiting for that would make a circle of tasks waiting for each other
+  | depsNotMet   -- something it waits for is not there yet
+  | capReached   -- claimed as many times as allowed
+  | holdsLocks   -- resources are taken all at once: give back what you hold first
+  | notHeld      -- that task does not hold that resource
+  | notMerger    -- merging needs a running task holding the merge resource exclusively
+  | badRequest   -- the request itself makes no sense (an empty list, a soft await, …)
+  | notExpired   -- the lease has not run out
+  | internal     -- the kernel could not finish its own check (never expected)
   deriving DecidableEq, Repr
 
 /-- What an agent can do. The first argument is always the agent doing it. -/
 inductive Cmd where
-  | post    (agent : String) (deps : List Nat)          -- put a new task on the board
-  | claim   (agent : String) (id : Nat)                 -- take a task nobody holds
-  | handoff (agent : String) (id : Nat) (to : String)   -- pass a claimed task to another agent
-  | release (agent : String) (id : Nat)                 -- give a claimed or running task back
-  | start   (agent : String) (id : Nat)                 -- begin work on a claimed task
-  | finish  (agent : String) (id : Nat) (ok : Bool)     -- end work: done or failed
-  | retry   (agent : String) (id : Nat)                 -- put a failed task back on the board
-  | cancel  (agent : String) (id : Nat)                 -- give a task up for good
-  | lock    (agent : String) (path : String)            -- start writing in a folder or file
-  | unlock  (agent : String) (path : String)            -- stop writing there
+  | post    (agent : String) (deps : List Dep) (cap : Nat)         -- put a new task on the board
+  | addDep  (agent : String) (id : Nat) (dep : Dep)                 -- make a task wait for one more thing
+  | claim   (agent : String) (id : Nat) (lease : Nat)               -- take a task nobody holds
+  | handoff (agent : String) (id epoch : Nat) (to : String)         -- pass a held task to another agent
+  | release (agent : String) (id epoch : Nat)                       -- give a held task back
+  | start   (agent : String) (id epoch : Nat)                       -- begin work
+  | await   (agent : String) (id epoch : Nat) (dep : Dep)           -- pause to wait for something
+  | resume  (agent : String) (id epoch : Nat)                       -- go on after waiting
+  | publish (agent : String) (id epoch : Nat) (name : String)       -- make an artifact available
+  | finish  (agent : String) (id epoch : Nat) (ok : Bool)           -- end work: done or failed
+  | renew   (agent : String) (id epoch : Nat) (lease : Nat)         -- extend the lease
+  | retry   (agent : String) (id : Nat)                             -- put a failed task back
+  | cancel  (agent : String) (id : Nat)                             -- give a task up for good
+  | expire  (agent : String) (id : Nat)                             -- take back a task whose lease ran out
+  | acquire (agent : String) (id epoch : Nat) (rs : List Res)       -- take resources, all at once
+  | unlock  (agent : String) (id epoch : Nat) (key : String)        -- give one resource back
+  | merge   (agent : String) (id epoch : Nat) (key : String) (target : Nat) -- mark a done task merged
+  | tick    (now : Nat)                                             -- the app's clock moves on
   deriving Repr
+
+/-! ### Reading the state -/
 
 def State.statusOf (s : State) (i : Nat) : Option Status := s.tasks[i]?.map Task.status
 
-def State.depsDone (s : State) (t : Task) : Bool :=
-  t.deps.all fun d => decide (s.statusOf d = some .done)
+def State.rankOf (s : State) (i : Nat) : Nat := (s.tasks[i]?.map Task.rank).getD 0
 
-def State.put (s : State) (i : Nat) (t : Task) : State := { s with tasks := s.tasks.set i t }
+/-- Is this dependency there yet? -/
+def State.met (s : State) (d : Dep) : Bool :=
+  match d.kind with
+  | .hard => decide (s.statusOf d.on = some .done)
+  | .artifact n => (s.tasks[d.on]?.map fun u => u.artifacts.contains n).getD false
+  | .merge => (s.tasks[d.on]?.map Task.merged).getD false
+  | .soft => true
 
-/-- `b` is inside folder `a` (paths are normalised by the caller: forward slashes, no trailing one). -/
+def State.depsMet (s : State) (t : Task) : Bool := t.deps.all s.met
+
+def held (st : Status) : Bool := st == .claimed || st == .running || st == .blocked
+
+/-- Does task `i` hold any resource? -/
+def State.holds (s : State) (i : Nat) : Bool := s.locks.any fun l => l.task == i
+
+/-- `b` is inside `a` (keys are normalised by the app: forward slashes, no trailing one). -/
 def under (a b : String) : Bool := b.startsWith (a ++ "/")
 
-/-- Two paths clash when they are the same or one is inside the other. -/
+/-- Two keys name overlapping resources: the same one, or one inside the other. -/
 def overlaps (a b : String) : Bool := a == b || under a b || under b a
 
-/-- Run `k` on task `i`, or refuse when there is no such task. -/
-def withTask (s : State) (i : Nat) (k : Task → Except Err State) : Except Err State :=
+/-- Two requests for overlapping resources clash unless both only read. -/
+def clashRes (a b : Res) : Bool :=
+  overlaps a.key b.key && (a.mode == .exclusive || b.mode == .exclusive)
+
+/-- Two held locks clash: different tasks, clashing resources. -/
+def clash (a b : Lock) : Bool := a.task != b.task && clashRes a.res b.res
+
+/-- Would task `i` asking for `rs` clash with what others hold? -/
+def State.busy (s : State) (i : Nat) (rs : List Res) : Bool :=
+  rs.any fun r => s.locks.any fun l => l.task != i && clashRes r l.res
+
+/-! ### Changing one task -/
+
+/-- Replace task `i`; with `drop`, it also gives back every resource it holds. -/
+def State.upd (s : State) (i : Nat) (t : Task) (drop : Bool) : State :=
+  { s with tasks := s.tasks.set i t,
+           locks := if drop then s.locks.filter (fun l => l.task != i) else s.locks }
+
+/-- The moves that change only their own task (and maybe give back its resources). -/
+def Cmd.target : Cmd → Option Nat
+  | .claim _ i _ | .handoff _ i _ _ | .release _ i _ | .start _ i _ | .resume _ i _
+  | .publish _ i _ _ | .finish _ i _ _ | .renew _ i _ _ | .retry _ i | .cancel _ i
+  | .expire _ i => some i
+  | .merge _ _ _ _ j => some j
+  | _ => none
+
+/-- Does the move give back its task's resources? -/
+def Cmd.drops : Cmd → Bool
+  | .release .. | .finish .. | .cancel .. | .expire .. => true
+  | _ => false
+
+/-- What a one-task move makes of its task. It depends only on the task itself and the clock. -/
+def Cmd.eff (c : Cmd) (t : Task) (now : Nat) : Task :=
+  match c with
+  | .claim a _ n => { t with status := .claimed, owner := some a, epoch := t.epoch + 1,
+                             attempts := t.attempts + 1, lease := now + n, wants := [] }
+  | .handoff _ _ _ b => { t with owner := some b, epoch := t.epoch + 1 }
+  | .release .. => { t with status := .todo, owner := none, wants := [] }
+  | .start .. => { t with status := .running }
+  | .resume .. => { t with status := .running }
+  | .publish _ _ _ n => { t with artifacts := if t.artifacts.contains n then t.artifacts else n :: t.artifacts }
+  | .finish _ _ _ ok => { t with status := if ok then .done else .failed, owner := none, wants := [] }
+  | .renew _ _ _ n => { t with lease := now + n }
+  | .retry .. => { t with status := .todo }
+  | .cancel .. => { t with status := .cancelled, owner := none, wants := [] }
+  | .expire .. => { t with status := .todo, owner := none, wants := [] }
+  | .merge .. => { t with merged := true }
+  | _ => t
+
+/-- Is task `m` a merger: running, held by `a` at epoch `e`, holding `key` (a `merge:` resource)
+exclusively? -/
+def State.merger (s : State) (m : Nat) (a : String) (e : Nat) (key : String) : Bool :=
+  match s.tasks[m]? with
+  | some mt => mt.status == .running && mt.owner == some a && mt.epoch == e &&
+      key.startsWith "merge:" && s.locks.contains ⟨⟨key, .exclusive⟩, m⟩
+  | none => false
+
+/-- Why a one-task move is refused, or `none` when it is allowed. The holder's own moves need the
+right agent and the current epoch (an old epoch is refused: `stale`). -/
+def Cmd.check (c : Cmd) (s : State) (t : Task) : Option Err :=
+  match c with
+  | .claim _ _ _ =>
+    if t.status ≠ .todo then some .badState
+    else if t.attempts ≥ t.cap then some .capReached else none
+  | .handoff a _ e _ | .release a _ e | .renew a _ e _ =>
+    if held t.status = false then some .badState
+    else if t.owner ≠ some a then some .notOwner
+    else if t.epoch ≠ e then some .stale else none
+  | .start a _ e =>
+    if t.status ≠ .claimed then some .badState
+    else if t.owner ≠ some a then some .notOwner
+    else if t.epoch ≠ e then some .stale
+    else if s.depsMet t = false then some .depsNotMet else none
+  | .resume a _ e =>
+    if t.status ≠ .blocked then some .badState
+    else if t.owner ≠ some a then some .notOwner
+    else if t.epoch ≠ e then some .stale
+    else if s.depsMet t = false then some .depsNotMet else none
+  | .publish a _ e _ | .finish a _ e _ =>
+    if t.status ≠ .running then some .badState
+    else if t.owner ≠ some a then some .notOwner
+    else if t.epoch ≠ e then some .stale else none
+  | .retry .. => if t.status ≠ .failed then some .badState else none
+  | .cancel a _ =>
+    if t.status = .todo ∨ t.status = .failed then none
+    else if held t.status = false then some .badState
+    else if t.owner ≠ some a then some .notOwner else none
+  | .expire .. =>
+    if held t.status = false then some .badState
+    else if s.now ≤ t.lease then some .notExpired else none
+  | .merge a m e key _ =>
+    if t.status ≠ .done then some .badState
+    else if t.merged = true then some .badState
+    else if s.merger m a e key = false then some .notMerger else none
+  | _ => some .badRequest
+
+/-- A one-task move: look at the task, check, change only it. -/
+def localStep (s : State) (c : Cmd) (i : Nat) : Except Err State :=
   match s.tasks[i]? with
   | none => .error .noTask
-  | some t => k t
+  | some t =>
+    match c.check s t with
+    | some e => .error e
+    | none => .ok (s.upd i (c.eff t s.now) c.drops)
 
-/-- Go on only when `c` holds; otherwise refuse with `e`. -/
-def need (c : Prop) [Decidable c] (e : Err) (k : Except Err State) : Except Err State :=
-  if c then k else .error e
+/-! ### Waiting for more: dependencies added on the fly, never a circle -/
 
-/-- One move. -/
+/-- One round of "who waits for someone already in `S`": the tasks waiting (blocking) on `S`. -/
+def State.grow (s : State) (S : List Nat) : List Nat :=
+  S ++ (List.range s.tasks.length).filter fun k =>
+    !S.contains k &&
+      match s.tasks[k]? with
+      | some u => u.deps.any fun d => d.blocking && S.contains d.on
+      | none => false
+
+def State.growN (s : State) : Nat → List Nat → List Nat
+  | 0, S => S
+  | n + 1, S => s.growN n (s.grow S)
+
+/-- Everything that (through blocking dependencies) waits for task `i`, and `i` itself. -/
+def State.above (s : State) (i : Nat) : List Nat := s.growN (s.tasks.length + 1) [i]
+
+/-- Nothing outside `S` waits for something inside it (checked, so the proofs never rely on how
+`above` found it). -/
+def State.closedUp (s : State) (S : List Nat) : Bool :=
+  (List.range s.tasks.length).all fun k =>
+    match s.tasks[k]? with
+    | none => true
+    | some u => u.deps.all fun d => !(d.blocking && S.contains d.on) || S.contains k
+
+/-- Raise the rank of every task in `S` by `by`. -/
+def State.bump (s : State) (S : List Nat) (by_ : Nat) : State :=
+  { s with tasks := s.tasks.mapIdx fun k u => if S.contains k then { u with rank := u.rank + by_ } else u }
+
+/-- Task `i` (now `t`) also waits for `d`; `st` is its new status. For a blocking `d`, refused when
+`d.on` already waits for `i` (that would be a circle); otherwise everything waiting for `i` is lifted
+above `d.on`, so ranks keep going down along every wait. -/
+def State.addWait (s : State) (i : Nat) (t : Task) (d : Dep) (st : Status) (drop : Bool) : Except Err State :=
+  if d.on ≥ s.tasks.length ∨ d.on = i then .error .depUnknown
+  else if d.blocking = false then
+    .ok (s.upd i { t with deps := d :: t.deps, status := st } drop)
+  else
+    let S := s.above i
+    if S.contains d.on then .error .wouldCycle
+    else if s.closedUp S = false then .error .internal
+    else
+      let s' := s.bump S (s.rankOf d.on + 1 - t.rank)
+      .ok (s'.upd i { t with deps := d :: t.deps, status := st, rank := t.rank + (s.rankOf d.on + 1 - t.rank) } drop)
+
+/-- One more than the highest rank among the tasks `ds` waits for (0 when it waits for none). -/
+def State.topRank (s : State) : List Dep → Nat
+  | [] => 0
+  | d :: ds => if d.blocking then max (s.rankOf d.on + 1) (s.topRank ds) else s.topRank ds
+
+/-! ### One move -/
+
 def step (s : State) : Cmd → Except Err State
-  | .post _ deps =>
-    need (deps.all (· < s.tasks.length) = true) .depUnknown <|
-      .ok { s with tasks := s.tasks ++ [{ deps, status := .todo, owner := none }] }
-  | .claim a i => withTask s i fun t =>
-    need (t.status = .todo) .badState <|
-      .ok (s.put i { t with status := .claimed, owner := some a })
-  | .handoff a i b => withTask s i fun t =>
-    need (t.status = .claimed) .badState <|
-    need (t.owner = some a) .notOwner <|
-      .ok (s.put i { t with owner := some b })
-  | .release a i => withTask s i fun t =>
-    need (t.status = .claimed ∨ t.status = .running) .badState <|
-    need (t.owner = some a) .notOwner <|
-      .ok (s.put i { t with status := .todo, owner := none })
-  | .start a i => withTask s i fun t =>
-    need (t.status = .claimed) .badState <|
-    need (t.owner = some a) .notOwner <|
-    need (s.depsDone t = true) .depsNotDone <|
-      .ok (s.put i { t with status := .running })
-  | .finish a i ok => withTask s i fun t =>
-    need (t.status = .running) .badState <|
-    need (t.owner = some a) .notOwner <|
-      .ok (s.put i { t with status := if ok then .done else .failed, owner := none })
-  | .retry _ i => withTask s i fun t =>
-    need (t.status = .failed) .badState <|
-      .ok (s.put i { t with status := .todo, owner := none })
-  | .cancel a i => withTask s i fun t =>
-    need (t.status = .todo ∨ t.status = .failed ∨
-          ((t.status = .claimed ∨ t.status = .running) ∧ t.owner = some a)) .badState <|
-      .ok (s.put i { t with status := .cancelled, owner := none })
-  | .lock a p =>
-    need ((s.locks.any fun l => overlaps l.path p || overlaps p l.path) = false) .lockHeld <|
-      .ok { s with locks := ⟨p, a⟩ :: s.locks }
-  | .unlock a p =>
-    need (s.locks.contains ⟨p, a⟩ = true) .notHeld <|
-      .ok { s with locks := s.locks.filter fun l => l != ⟨p, a⟩ }
+  | .post _ deps cap =>
+    if cap = 0 then .error .badRequest
+    else if (deps.all fun d => d.on < s.tasks.length) = false then .error .depUnknown
+    else
+      let r := s.topRank deps
+      .ok { s with tasks := s.tasks ++ [{ deps, status := .todo, owner := none, epoch := 0, lease := 0,
+                                          attempts := 0, cap, artifacts := [], merged := false,
+                                          rank := r, wants := [] }] }
+  | .addDep a i d =>
+    match s.tasks[i]? with
+    | none => .error .noTask
+    | some t =>
+      if t.status = .todo then s.addWait i t d .todo false
+      else if t.status = .claimed ∨ t.status = .blocked then
+        if t.owner ≠ some a then .error .notOwner else s.addWait i t d t.status false
+      else .error .badState
+  | .await a i e d =>
+    match s.tasks[i]? with
+    | none => .error .noTask
+    | some t =>
+      if t.status ≠ .running then .error .badState
+      else if t.owner ≠ some a then .error .notOwner
+      else if t.epoch ≠ e then .error .stale
+      else if d.blocking = false then .error .badRequest
+      else s.addWait i { t with wants := [] } d .blocked true
+  | .acquire a i e rs =>
+    match s.tasks[i]? with
+    | none => .error .noTask
+    | some t =>
+      if t.status ≠ .running then .error .badState
+      else if t.owner ≠ some a then .error .notOwner
+      else if t.epoch ≠ e then .error .stale
+      else if rs = [] then .error .badRequest
+      else if s.holds i = true then .error .holdsLocks
+      else if s.busy i rs = true then .ok (s.upd i { t with wants := rs } false)
+      else .ok { (s.upd i { t with wants := [] } false) with locks := rs.map (fun r => ⟨r, i⟩) ++ s.locks }
+  | .unlock a i e key =>
+    match s.tasks[i]? with
+    | none => .error .noTask
+    | some t =>
+      if t.owner ≠ some a then .error .notOwner
+      else if t.epoch ≠ e then .error .stale
+      else if (s.locks.any fun l => l.task == i && l.res.key == key) = false then .error .notHeld
+      else .ok { s with locks := s.locks.filter fun l => !(l.task == i && l.res.key == key) }
+  | .tick n => .ok { s with now := max s.now n }
+  | c => match c.target with
+    | some i => localStep s c i
+    | none => .error .badRequest
 
 /-- What the running kernel does with a command: the next state, or the same state when refused. -/
 def exec (s : State) (c : Cmd) : State :=

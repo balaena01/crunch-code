@@ -1,0 +1,8 @@
+# The kernel source has one form everywhere (its fingerprint and its build must not depend on the OS),
+# and the prebuilt kernels are binaries.
+kernel/**/*.lean text eol=lf
+kernel/*.lean text eol=lf
+kernel/lean-toolchain text eol=lf
+kernel/lake-manifest.json text eol=lf
+kernel/bin/** binary
+kernel/bin/manifest.json text eol=lf

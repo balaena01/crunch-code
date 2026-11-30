@@ -2,22 +2,67 @@
 The build fails if any headline theorem stops being a real proof: each may use only Lean's three
 standard axioms. A `sorry` would show up here as `sorryAx` and break the build.
 -/
-import Kernel.Proofs
+import Kernel.Proofs.Fencing
 
-/-- info: 'Kernel.deps_point_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Kernel.deps_point_back
+/-- info: 'Kernel.reachable_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.reachable_inv
 
-/-- info: 'Kernel.runs_after_deps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Kernel.runs_after_deps
+/-- info: 'Kernel.no_dep_cycle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.no_dep_cycle
 
-/-- info: 'Kernel.held_iff_active' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Kernel.held_iff_active
+/-- info: 'Kernel.refuses_only_cycles' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.refuses_only_cycles
 
-/-- info: 'Kernel.locks_never_overlap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Kernel.locks_never_overlap
+/-- info: 'Kernel.await_refuses_only_cycles' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.await_refuses_only_cycles
 
-/-- info: 'Kernel.step_edges' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Kernel.step_edges
+/-- info: 'Kernel.no_wait_cycle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.no_wait_cycle
 
-/-- info: 'Kernel.done_is_final' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Kernel.done_is_final
+/-- info: 'Kernel.someone_free' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.someone_free
+
+/-- info: 'Kernel.deadlock_free' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.deadlock_free
+
+/-- info: 'Kernel.free_needs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.free_needs
+
+/-- info: 'Kernel.claim_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.claim_ok
+
+/-- info: 'Kernel.start_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.start_ok
+
+/-- info: 'Kernel.finish_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.finish_ok
+
+/-- info: 'Kernel.acquire_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.acquire_ok
+
+/-- info: 'Kernel.parallel_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.parallel_start
+
+/-- info: 'Kernel.local_comm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.local_comm
+
+/-- info: 'Kernel.independent_comm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.independent_comm
+
+/-- info: 'Kernel.acquire_comm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.acquire_comm
+
+/-- info: 'Kernel.two_workers_same_file' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.two_workers_same_file
+
+/-- info: 'Kernel.stale_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.stale_refused
+
+/-- info: 'Kernel.stale_refused_more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.stale_refused_more
+
+/-- info: 'Kernel.step_counters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.step_counters
+
+/-- info: 'Kernel.claims_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.claims_bounded
