@@ -25,6 +25,10 @@ const HOLDS_FILE = path.join(USAGE_DIR, 'holds.json');
 const HISTORY_DIR = path.join(USAGE_DIR, 'history');
 const HISTORY_DAYS = 8; // kept; the page draws the last 7
 const HISTORY_GAP = 10 * 60 * 1000; // one point per agent per 10 minutes at most
+const HOUR = 3600000;
+export const AUTO_EVERY = 30 * 60 * 1000; // the server reads every agent this often by itself (startAutoRecord)
+const AUTO_FIRST = 2 * 60 * 1000; // its first read after the start
+const AUTO_FRESH = 15 * 60 * 1000; // an agent read less than this ago (by a page) is not read again
 
 const readJsonFile = (p, fallback) => {
   try {
@@ -238,8 +242,10 @@ export function nearLimitFrom(value, model, threshold = 90) {
 }
 
 // → (ref) → nearLimitFrom(...) from the values already read (nothing is read here; values older than maxAge
-// are not used). The page reads them again every 15 minutes while it is open (USAGE button).
-export function nearLimit(models, { threshold = 90, maxAge = 30 * 60 * 1000 } = {}) {
+// are not used). The server reads them every 30 minutes (startAutoRecord, unless turned off) and the page
+// every 15 minutes while it is open (USAGE button). 45 minutes: the server's round leaves out an agent a page
+// read less than 15 minutes before, so a value can be up to 30 + 15 minutes old between two reads.
+export function nearLimit(models, { threshold = 90, maxAge = AUTO_EVERY + AUTO_FRESH } = {}) {
   const byRef = new Map((models || []).map((m) => [m.ref, m]));
   return (ref) => {
     const m = byRef.get(ref);
@@ -317,7 +323,8 @@ function record(key, v) {
   writeJsonFile(file, h);
 }
 
-// GET /api/usage/history: every agent's points of the last 7 days → { items: { key: { series, points } } }
+// GET /api/usage/history: every agent's points of the last 7 days → { items: { key: { series, points } }, auto }
+// auto: whether the server reads by itself every 30 minutes (and when it last did)
 export function usageHistory(deps) {
   const from = Date.now() - 7 * 86400000;
   const items = {};
@@ -325,7 +332,123 @@ export function usageHistory(deps) {
     const h = readJsonFile(histFile(tg.key), null);
     if (h && Array.isArray(h.points)) items[tg.key] = { series: h.series || {}, points: h.points.filter((p) => p[0] >= from) };
   }
-  return { items, from, to: Date.now() };
+  return { items, from, to: Date.now(), auto: { on: !!(deps.settings && deps.settings.usageAuto), minutes: AUTO_EVERY / 60000, last: autoState.last || null } };
+}
+
+// ── forecast: when a window reaches 100 % at its recent pace ─────────────
+// From one window's points: only those since the window last started (its reset time minus its length), since
+// its value last went down (a reset), and within the lookback (a 5-hour window: the last 2 hours; a day: 9.6
+// hours; a week or a window without a length: 24 hours). The pace is the least-squares slope of those points.
+//   → { state: 'eta', at }             100 % at about this time (before the reset, or within 30 days without one)
+//     { state: 'safe', atReset }       not 100 % before the reset; about atReset % at the reset
+//     { state: 'slow' }                no reset, and not 100 % within 30 days
+//     { state: 'few', have, need }     too few values: no forecast (need: 3 points over a quarter of the lookback)
+//   each with basis { hours, points } (what it was worked out from) and perHour (% per hour); null: no forecast
+// for this bar (free-model requests, x-ratelimit headers, already full, or a reset time already past)
+const FC_POINTS = 3;
+const FC_FAR = 30 * 86400000;
+const round1 = (v) => Math.round(v * 10) / 10;
+export function forecastBar(bar, points, { now = Date.now(), at = null } = {}) {
+  if (!bar || bar.scope === 'free' || bar.label === 'requests' || bar.label === 'tokens') return null;
+  const used = Number(bar.usedPercent);
+  if (!Number.isFinite(used) || used >= 100) return null;
+  if (bar.resetsAt && bar.resetsAt <= now) return null;
+  const id = barId(bar);
+  const look = bar.minutes ? Math.min(24 * HOUR, Math.max(2 * HOUR, (bar.minutes * 60000) / 2.5)) : 24 * HOUR;
+  let from = now - look;
+  // the window's start; one that would lie ahead (a reset time further away than the window's length, e.g. a
+  // time read in another time zone) is not used
+  const start = bar.minutes && bar.resetsAt ? bar.resetsAt - bar.minutes * 60000 : 0;
+  if (start && start <= now) from = Math.max(from, start);
+  let run = (points || []).filter((p) => p && p[0] >= from && p[0] <= now && p[1] && Number.isFinite(p[1][id])).map((p) => [p[0], p[1][id]]);
+  if (at && at >= from && at <= now && (!run.length || at - run[run.length - 1][0] > 60000)) run.push([at, used]);
+  for (let i = run.length - 1; i > 0; i--) {
+    if (run[i - 1][1] > run[i][1] + 1) {
+      run = run.slice(i);
+      break;
+    }
+  }
+  const n = run.length;
+  const span = n ? run[n - 1][0] - run[0][0] : 0;
+  const basis = { hours: round1(span / HOUR), points: n };
+  if (n < FC_POINTS || span < look / 4) return { state: 'few', have: basis, need: { hours: round1(look / 4 / HOUR), points: FC_POINTS } };
+  const mt = run.reduce((s, p) => s + p[0], 0) / n;
+  const mv = run.reduce((s, p) => s + p[1], 0) / n;
+  let num = 0;
+  let den = 0;
+  for (const [t, v] of run) {
+    num += (t - mt) * (v - mv);
+    den += (t - mt) * (t - mt);
+  }
+  const slope = den > 0 ? num / den : 0; // % per ms
+  const perHour = round2(slope * HOUR);
+  const [lt, lv] = run[n - 1];
+  const flat = !(perHour >= 0.05);
+  const eta = flat ? Infinity : lt + (100 - lv) / slope;
+  const atMin = (ms) => Math.round(ms / 600000) * 600000; // "about 18:00": to 10 minutes
+  if (bar.resetsAt) {
+    if (eta >= bar.resetsAt) return { state: 'safe', atReset: Math.min(100, Math.round(lv + Math.max(0, slope) * (bar.resetsAt - lt))), basis, perHour };
+    return { state: 'eta', at: atMin(eta), basis, perHour };
+  }
+  if (eta - now > FC_FAR) return { state: 'slow', basis, perHour };
+  return { state: 'eta', at: atMin(eta), basis, perHour };
+}
+
+// one agent's value → the same value with a forecast on each bar (from its history file)
+function withForecast(key, v) {
+  if (!v || v.state !== 'ok' || !(v.bars || []).length) return v;
+  const h = readJsonFile(histFile(key), null);
+  const points = h && Array.isArray(h.points) ? h.points : [];
+  return {
+    ...v,
+    bars: v.bars.map((b) => {
+      const f = forecastBar(b, points, { at: v.at });
+      return f ? { ...b, forecast: f } : b;
+    }),
+  };
+}
+
+// ── the server's own reads: every 30 minutes, with or without a page open ──
+// An agent a page read less than 15 minutes ago (its last history point, or the value in memory) is left out,
+// so an open page and the server do not both run "claude -p /usage" for the same half hour.
+const autoState = { last: 0 };
+const lastReadAt = (key) => {
+  const h = readJsonFile(histFile(key), null);
+  const p = h && Array.isArray(h.points) && h.points.length ? h.points[h.points.length - 1] : null;
+  const c = cache.get(key);
+  return Math.max(p ? p[0] : 0, c && c.value ? c.at : 0);
+};
+export function autoDue(deps, now = Date.now()) {
+  return targets(deps)
+    .filter((tg) => now - lastReadAt(tg.key) >= AUTO_FRESH)
+    .map((tg) => tg.key);
+}
+
+// one round: reads the agents that are due (each read is kept in the history as usual) → their keys
+export async function autoRead(deps) {
+  const due = autoDue(deps);
+  autoState.last = Date.now();
+  await Promise.all(due.map((key) => usageItem(deps, key).catch(() => null)));
+  return due;
+}
+
+// starts the rounds (server/index.js): the first 2 minutes after the start, then every 30 minutes. isOn() is
+// asked before each round (OPTIONS → DATA, CRUNCH_USAGE_AUTO), so turning it off or on needs no restart.
+export function startAutoRecord(deps, { isOn = () => true, first = AUTO_FIRST, every = AUTO_EVERY } = {}) {
+  let timer = null;
+  const schedule = (ms, tries) => {
+    timer = setTimeout(() => tick(tries), ms);
+    if (timer.unref) timer.unref();
+  };
+  const tick = async (tries) => {
+    // the harnesses are still being checked (just after the start): look again in 15 s, for 2 minutes at most
+    const checking = deps.harnesses.snapshot().some((h) => h.checking || h.installed == null);
+    if (checking && tries < 8) return schedule(15000, tries + 1);
+    if (isOn()) await autoRead(deps).catch(() => {});
+    schedule(every, 0);
+  };
+  schedule(first, 0);
+  return { stop: () => clearTimeout(timer) };
 }
 
 // every agent the user has: installed harnesses, providers with a key (or on this computer)
@@ -344,15 +467,16 @@ export function usageList(deps) {
   return {
     items: targets(deps).map(({ key, id, label, kind }) => {
       const c = cache.get(key);
-      return { key, id, label, kind, value: c && c.value && Date.now() - c.at < TTL ? c.value : null };
+      return { key, id, label, kind, value: c && c.value && Date.now() - c.at < TTL ? withForecast(key, c.value) : null };
     }),
   };
 }
 
-// GET /api/usage/item?key=…: one agent, read now (or the result of the last 60 s; UPDATE: the last 15 s)
+// GET /api/usage/item?key=…: one agent, read now (or the result of the last 60 s; UPDATE: the last 15 s), each
+// bar with its forecast
 export function usageItem(deps, key, force = false) {
   const tg = targets(deps).find((x) => x.key === key);
-  return tg ? cached(key, force, tg.make).then((v) => ({ ...v, id: tg.id, label: tg.label, kind: tg.kind })) : null;
+  return tg ? cached(key, force, tg.make).then((v) => ({ ...withForecast(key, v), id: tg.id, label: tg.label, kind: tg.kind })) : null;
 }
 
 // every agent at once (the tests)

@@ -123,6 +123,7 @@ export class Settings {
     if (provider === 'mock') out.defaultModel = 'mock/mock-agent';
     if (out.defaultModel) out.locks.defaultModel = provider === 'mock' ? envKey('PROVIDER') : envKey('BASE_URL');
     if (envOf('MAX_STEPS')) out.locks.maxSteps = envKey('MAX_STEPS');
+    if (envOf('USAGE_AUTO')) out.locks.usageAuto = envKey('USAGE_AUTO');
     return out;
   }
 
@@ -290,6 +291,21 @@ export class Settings {
     this.save();
   }
 
+  // USAGE: the server reads every agent's usage every 30 minutes by itself (server/usage.js startAutoRecord).
+  // On unless turned off in OPTIONS → DATA. CRUNCH_USAGE_AUTO=off (or 0) turns it off, any other value on;
+  // either way the switch is locked.
+  get usageAuto() {
+    const e = envOf('USAGE_AUTO');
+    if (e !== undefined) return !/^(off|0|false|no)$/i.test(e.trim());
+    return this.file.usageAuto !== false;
+  }
+
+  setUsageAuto(v) {
+    if (this.env.locks.usageAuto) throw keyed('err.usageAutoLocked');
+    this.file.usageAuto = !!v;
+    this.save();
+  }
+
   // permission mode for new sessions: read | ask | edit. FULL is never a default: it is picked
   // per session, on purpose
   get defaultPermission() {
@@ -370,6 +386,7 @@ export class Settings {
       defaultModel: this.defaultModel,
       defaultEffort: this.defaultEffort,
       maxSteps: this.maxSteps,
+      usageAuto: this.usageAuto,
       replyLang: this.replyLang,
       defaultPermission: this.defaultPermission,
       replyLangs: REPLY_LANGS,

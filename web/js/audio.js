@@ -172,6 +172,26 @@ export class Sfx {
     this.init();
   }
 
+  // OPTIONS → SOUND: what the sound is doing now, read without starting anything.
+  // state: 'none' (no tap yet) | 'running' | 'suspended' | 'interrupted' (iOS) | 'closed'
+  soundState() {
+    return { state: this.ctx ? this.ctx.state : 'none', muted: !!this.muted, volume: this.volume };
+  }
+
+  // OPTIONS → SOUND "Play a test sound": opens the sound inside the tap (init), waits up to 0.8 s for the
+  // context to run, then plays two short notes at the master volume → soundState() after it
+  async testSound() {
+    this.init();
+    const ctx = this.ctx;
+    if (!ctx) return this.soundState();
+    if (ctx.state !== 'running') await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 800))]);
+    if (this.live && this.volume > 0) {
+      this.tone({ f: hz(12), type: 'triangle', dur: 0.22, vol: 0.14, wet: 0.15 });
+      this.tone({ t: 0.2, f: hz(19), type: 'triangle', dur: 0.35, vol: 0.14, wet: 0.25 });
+    }
+    return this.soundState();
+  }
+
   // Only schedule while the context is actually running; otherwise sounds
   // queued during an autoplay block would all fire at once on resume.
   get live() {

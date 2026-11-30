@@ -3146,6 +3146,7 @@ function applyPref(key) {
 }
 const options = new OptionsMenu($('options'), {
   prefs: settings,
+  sfx, // OPTIONS → SOUND: the sound's state and a test sound
   onPref: (key) => applyPref(key),
   getSession: () => hub.get(focusId),
   onRevoke: async (id, tool) => hub.upsert(await api('PATCH', `/api/sessions/${id}`, { revokeAlways: tool })),
