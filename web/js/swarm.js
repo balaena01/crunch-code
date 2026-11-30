@@ -47,6 +47,7 @@ export class SwarmBoard {
         break;
       case 'swarm.status': {
         const t = this.tasks.get(ev.task);
+        if (t && ev.status === 'done' && t.status !== 'done') this.hitBoss(t);
         if (t) Object.assign(t, { status: ev.status, owner: ev.agent, changed: now });
         const a = this.agents.get(ev.agent);
         if (a) Object.assign(a, ev.status === 'done' ? { state: 'idle', task: null } : { state: ev.status, task: ev.task });
@@ -77,14 +78,63 @@ export class SwarmBoard {
       case 'swarm.merge': {
         const t = this.tasks.get(ev.task);
         if (t) t.merged = true;
+        this.mergeHit(t);
         break;
       }
       case 'swarm.end':
         this.ended = { status: ev.status, at: now };
+        if (ev.status === 'done') this.bossDown();
         break;
       default:
         break;
     }
+  }
+
+  // where the HP bar is (the hits land there)
+  hpPos() {
+    return { x: this.a.w / 2, y: this.a.h * 0.06 + 34 };
+  }
+
+  // a task finished: the HP bar loses its share, with a hit that lands on the bar
+  hitBoss(t) {
+    const a = this.a;
+    const { x, y } = this.hpPos();
+    a.shake = Math.max(a.shake, 6);
+    a.ring(x, y, 26, C.red, 0.3, 3);
+    a.spawn(x, y, 22, { colors: [C.red, '#ffffff', C.lemon], speed: 260, g: 600, life: 0.6 });
+    a.pop(x, y + 18, `-1 · t${t.id}`, C.red, 16);
+    if (a.sfx) {
+      a.sfx.heroHit(t.id % 4);
+      a.sfx.impact({ power: 0.35 });
+    }
+  }
+
+  // a merge landed: a bigger hit, with a flash over the whole stage
+  mergeHit(t) {
+    const a = this.a;
+    const { x, y } = this.hpPos();
+    a.shake = Math.max(a.shake, 12);
+    a.flashAll = Math.max(a.flashAll, 0.35);
+    a.hitstopReq(0.07);
+    a.ring(x, y, 60, C.lemon, 0.45, 6);
+    a.ring(x, y, 34, '#ffffff', 0.35, 4);
+    a.spawn(x, y, 48, { colors: [C.lemon, '#ffffff', C.mint], speed: 420, g: 500, life: 0.9 });
+    a.pop(x, y + 22, t ? `MERGE · t${t.id}` : 'MERGE', C.lemon, 22);
+    if (a.sfx) {
+      a.sfx.impact({ power: 0.8 });
+      a.sfx.monsterDown(1);
+    }
+  }
+
+  // the goal is reached: the boss goes down
+  bossDown() {
+    const a = this.a;
+    const { x, y } = this.hpPos();
+    a.shake = Math.max(a.shake, 16);
+    a.flashAll = Math.max(a.flashAll, 0.5);
+    a.ring(x, y, 120, C.mint, 0.7, 8);
+    a.spawn(x, y, 90, { colors: [C.mint, C.lemon, '#ffffff', C.pink], speed: 520, g: 380, life: 1.3 });
+    if (a.sfx) a.sfx.bossDown();
   }
 
   agentPos(a) {
