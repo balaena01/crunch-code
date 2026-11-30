@@ -247,6 +247,35 @@ export function renderEquipTab({ h, guild, store }) {
   // the forge: name a server; the session's model looks it up and proposes its config. A proposal fills the box
   // below and opens the same confirmation (nothing is installed before that)
   const ses = (guild.getSession && guild.getSession()) || {};
+  // the model that looks: chosen here (like the character studio's drawing AI), the session's model at first;
+  // choosing one here does not change the session's model. The choice is remembered in this browser.
+  const models = ((guild.cache.models && guild.cache.models.models) || []).filter((m) => m && m.ref);
+  let pick = null;
+  try {
+    pick = localStorage.getItem('crunch.forge.model');
+  } catch {
+    pick = null;
+  }
+  if (!models.some((m) => m.ref === pick && m.ready)) pick = ses.modelRef || (guild.cache.models && guild.cache.models.defaultModel) || '';
+  const labelOf = (ref) => (models.find((m) => m.ref === ref) || {}).label || ses.modelLabel || ref || '—';
+  const reads = h('small', t(`guild.eq.find.reads.${modelKind(pick)}`));
+  const modelSel = models.length
+    ? h(
+        'select.gd-select.eq-model',
+        { 'aria-label': t('guild.eq.find.model') },
+        models.map((m) => h('option', { value: m.ref, selected: m.ref === pick, disabled: !m.ready }, `${m.label}${m.providerLabel ? ` · ${m.providerLabel}` : ''}${m.ready ? '' : ` — ${t('guild.eq.find.notReady')}`}`)),
+      )
+    : null;
+  if (modelSel)
+    modelSel.addEventListener('change', () => {
+      pick = modelSel.value;
+      reads.textContent = t(`guild.eq.find.reads.${modelKind(pick)}`);
+      try {
+        localStorage.setItem('crunch.forge.model', pick);
+      } catch {
+        /* remembered for this page only */
+      }
+    });
   const findIn = h('input.gd-input', { type: 'text', placeholder: t('guild.eq.find.placeholder'), maxlength: 200, spellcheck: false });
   const findBtn = h('button.chip.go', { type: 'button' }, t('guild.eq.find.go'));
   const findOut = h('div.eq-find-out', { hidden: true });
@@ -256,11 +285,11 @@ export function renderEquipTab({ h, guild, store }) {
     findBtn.disabled = true;
     const t0 = Date.now();
     findOut.hidden = false;
-    const tick = () => findOut.replaceChildren(h('p.eq-finding', h('i.eq-spin'), t('guild.eq.find.working', { s: Math.round((Date.now() - t0) / 1000), model: ses.modelLabel || '—' })));
+    const tick = () => findOut.replaceChildren(h('p.eq-finding', h('i.eq-spin'), t('guild.eq.find.working', { s: Math.round((Date.now() - t0) / 1000), model: labelOf(pick) })));
     tick();
     const timer = setInterval(tick, 1000);
     try {
-      const r = await api('POST', '/api/equipments/find', { query: q, sessionId: ses.id });
+      const r = await api('POST', '/api/equipments/find', { query: q, sessionId: ses.id, ...(pick ? { modelRef: pick } : {}) });
       const cards = r.proposals.map((p) =>
         h(
           'div.eq-pv',
@@ -332,9 +361,10 @@ export function renderEquipTab({ h, guild, store }) {
     h(
       'div.eq-install',
       h('b', t('guild.eq.find.title')),
-      h('small', t('guild.eq.find.help', { model: ses.modelLabel || '—' })),
+      h('small', t('guild.eq.find.help')),
+      modelSel ? h('div.eq-find', h('span.eq-find-l', t('guild.eq.find.model')), modelSel) : null,
       // what the model can read while it looks depends on what kind of model it is
-      h('small', t(`guild.eq.find.reads.${modelKind(ses.modelRef)}`)),
+      reads,
       h('div.eq-find', findIn, findBtn),
       findOut,
       h('b', t('guild.eq.install.title')),

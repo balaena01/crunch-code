@@ -48,7 +48,7 @@ const TABS = [
 const NEEDS = {
   heroes: { req: ['roster'], opt: ['catalog', 'policy', 'characters'] },
   characters: { req: ['characters'], opt: ['roster'] },
-  equipments: { req: ['equipments'] },
+  equipments: { req: ['equipments'], opt: ['models'] },
   profiles: { req: ['profiles'], opt: ['roster', 'catalog'] },
   policy: { req: ['policy'], opt: ['profiles', 'catalog', 'roster'] },
   types: { req: ['catalog'] },
@@ -519,6 +519,7 @@ export class Guild {
     const s = this.getSession() || {};
     if (k === 'characters') return '/api/characters';
     if (k === 'equipments') return '/api/equipments';
+    if (k === 'models') return '/api/models';
     if (k === 'kernel') return '/api/kernel';
     if (k === 'roster') return `${API}/roster${s.id ? `?session=${encodeURIComponent(s.id)}` : ''}`;
     if (k === 'workflows') return `${API}/workflows${s.workspace ? `?workspace=${encodeURIComponent(s.workspace)}` : ''}`;
