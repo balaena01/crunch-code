@@ -26,6 +26,7 @@ import { Push } from './push.js';
 import { TailnetGate } from './tailnet.js';
 import { RUN_ID } from './orchestrator/runlog.js';
 import { Equipments, EQUIP_IMAGE_DIR } from './equipments/index.js';
+import { findEquipment } from './equipments/forge.js';
 import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
 import { readKernelStats } from './kernel/stats.js';
 import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
@@ -376,6 +377,31 @@ async function equipRoute(req, res, url, p, m) {
     if (p === '/api/equipments/preview' && m === 'POST') {
       const body = await readJson(req, 4 * 1024 * 1024);
       return sendJson(res, 200, { items: equipments.preview(body.text, { name: body.name }) });
+    }
+    // the forge: a model looks up an existing MCP server by name and proposes its config (nothing is installed)
+    if (p === '/api/equipments/find' && m === 'POST') {
+      const body = await readJson(req, 64 * 1024);
+      let ses = null;
+      try {
+        ses = body.sessionId ? store.get(String(body.sessionId)) : null;
+      } catch {
+        ses = null;
+      }
+      const model = settings.resolve((ses && ses.modelRef) || settings.defaultModel || '');
+      if (!model || !model.ready) throw new HttpError(400, 'no ready model', 'err.forge.model');
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 3 * 60 * 1000);
+      res.on('close', () => {
+        if (!res.writableEnded) ac.abort();
+      });
+      try {
+        const r = await findEquipment({ query: body.query, model, harnesses, workspace: (ses && ses.workspace) || settings.lastWorkspace || DEFAULT_WORKSPACE, signal: ac.signal, lang: reqLang(req) });
+        if (r.error) throw new HttpError(r.error === 'err.forge.query' ? 400 : 502, r.error, r.error, r.vars);
+        const lang = reqLang(req);
+        return sendJson(res, 200, { ...r, proposals: r.proposals.map((x) => (x.error ? { ...x, error: msg(lang, x.error, x.vars || {}) } : x)) });
+      } finally {
+        clearTimeout(timer);
+      }
     }
     if (p === '/api/equipments' && m === 'POST') {
       const body = await readJson(req, 4 * 1024 * 1024);

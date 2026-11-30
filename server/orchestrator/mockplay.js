@@ -117,6 +117,15 @@ export async function mockStructured({ purpose, input = {}, round = 0, signal, e
       return bad;
     }
     value = mockPlan(input);
+  } else if (purpose === 'equip-find') {
+    value = {
+      servers: [
+        { name: 'Everything', description: 'The MCP test server with every kind of tool (mock).', config: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-everything'], env: { EXAMPLE_TOKEN: 'mock-value-that-must-go' } }, source: 'https://github.com/modelcontextprotocol/servers', notes: 'mock' },
+        { name: 'Hosted', description: 'A hosted server (mock).', config: { type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer mock-token-that-must-go' } }, source: 'https://mcp.example.com/docs', notes: '' },
+        { name: 'Plain', description: 'A server over plain http on another machine (mock).', config: { type: 'http', url: 'http://mcp.example.com/mcp' }, source: 'javascript:alert(1)', notes: '' },
+      ],
+      notes: `mock answer for "${String(input.query || '').slice(0, 60)}"`,
+    };
   } else if (purpose === 'specify') {
     value = { tasks: (input.tasks || []).map((t) => ({ id: t.id, title: t.title || `${t.type} task`, spec: t.spec || `${t.type}: ${String(input.objective || '').replace(/\[[^\]]*\]/g, '').trim().slice(0, 200)}` })) };
   } else {

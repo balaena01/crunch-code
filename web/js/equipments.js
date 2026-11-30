@@ -234,6 +234,50 @@ export function renderEquipTab({ h, guild, store }) {
     file.value = '';
   });
   const confirmBox = h('div.eq-confirm', { hidden: true });
+  // the forge: name a server; the session's model looks it up and proposes its config. A proposal fills the box
+  // below and opens the same confirmation (nothing is installed before that)
+  const ses = (guild.getSession && guild.getSession()) || {};
+  const findIn = h('input.gd-input', { type: 'text', placeholder: t('guild.eq.find.placeholder'), maxlength: 200, spellcheck: false });
+  const findBtn = h('button.chip.go', { type: 'button' }, t('guild.eq.find.go'));
+  const findOut = h('div.eq-find-out', { hidden: true });
+  const find = async () => {
+    const q = findIn.value.trim();
+    if (!q) return findIn.focus();
+    findBtn.disabled = true;
+    const t0 = Date.now();
+    findOut.hidden = false;
+    const tick = () => findOut.replaceChildren(h('p.eq-finding', h('i.eq-spin'), t('guild.eq.find.working', { s: Math.round((Date.now() - t0) / 1000), model: ses.modelLabel || '—' })));
+    tick();
+    const timer = setInterval(tick, 1000);
+    try {
+      const r = await api('POST', '/api/equipments/find', { query: q, sessionId: ses.id });
+      const cards = r.proposals.map((p) =>
+        h(
+          'div.eq-pv',
+          h('div.eq-head', h('b.eq-name', p.name)),
+          p.description ? h('p.eq-desc', p.description) : null,
+          p.source ? h('a.eq-src', { href: p.source, target: '_blank', rel: 'noopener noreferrer' }, p.source) : h('small', t('guild.eq.find.noSource')),
+          p.notes ? h('small.eq-note', p.notes) : null,
+          p.error
+            ? h('p.eq-error', p.error)
+            : h(
+                'div.eq-acts',
+                h('button.chip.go', { type: 'button', on: { click: () => ((text.value = p.text), preview(), confirmBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' })) } }, t('guild.eq.find.use')),
+              ),
+        ),
+      );
+      findOut.replaceChildren(...[h('p.eq-warn', '⚠ ', t('guild.eq.find.warn')), ...cards, r.notes ? h('small.eq-note', r.notes) : null].filter(Boolean));
+    } catch (err) {
+      findOut.replaceChildren(h('p.eq-error', String((err && err.message) || err)));
+    } finally {
+      clearInterval(timer);
+      findBtn.disabled = false;
+    }
+  };
+  findBtn.addEventListener('click', find);
+  findIn.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) find();
+  });
   const preview = async () => {
     try {
       const r = await api('POST', '/api/equipments/preview', { text: text.value });
@@ -277,6 +321,10 @@ export function renderEquipTab({ h, guild, store }) {
     list,
     h(
       'div.eq-install',
+      h('b', t('guild.eq.find.title')),
+      h('small', t('guild.eq.find.help', { model: ses.modelLabel || '—' })),
+      h('div.eq-find', findIn, findBtn),
+      findOut,
       h('b', t('guild.eq.install.title')),
       text,
       file,

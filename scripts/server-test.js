@@ -667,6 +667,22 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
   const pv = await request('POST', '/api/equipments/preview', { text: cfg });
   check(pv.status === 200 && pv.json.items[0].id === 'fake' && pv.json.items[0].command.includes('fake-mcp.mjs') && pv.json.items[0].env[0].given === true && !pv.body.includes('tok-123456'), `the preview shows the command it will run, not the values (${pv.body.slice(0, 160)})`);
   check((await request('GET', '/api/equipments')).json.equipments.length === 0, 'a preview installs nothing');
+  // the forge: a model proposes configs by name (the mock answers); values are dropped, nothing is installed
+  {
+    const fs0 = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'mock/mock-agent' })).json;
+    const found = await request('POST', '/api/equipments/find', { query: 'test server', sessionId: fs0 && fs0.id }, { 'X-Crunch-Lang': 'en' });
+    const ps = (found.json && found.json.proposals) || [];
+    const [everything, hosted, plain] = ps;
+    check(found.status === 200 && ps.length === 3 && everything.text.includes('server-everything') && /"EXAMPLE_TOKEN": ""/.test(everything.text) && !found.body.includes('mock-value-that-must-go') && !found.body.includes('mock-token-that-must-go') && hosted.text.includes('Bearer ${TOKEN}') && everything.source.startsWith('https://') && plain.error && /URL/.test(plain.error) && plain.source === '',
+      `the forge proposes configs without the values the model wrote, refuses a plain-http URL with the reason, and drops a non-web source (${found.status} ${found.body.slice(0, 300)})`);
+    const noQuery = await request('POST', '/api/equipments/find', { query: '  ', sessionId: fs0 && fs0.id });
+    check(noQuery.status === 400 && (await request('GET', '/api/equipments')).json.equipments.length === 0, `the forge needs a name, and installs nothing by itself (${noQuery.status})`);
+    if (everything && everything.text) {
+      const pvF = await request('POST', '/api/equipments/preview', { text: everything.text });
+      check(pvF.status === 200 && pvF.json.items[0].command.includes('server-everything') && pvF.json.items[0].env[0].given === false, `a proposal goes through the same preview, its value left to fill in (${pvF.body.slice(0, 160)})`);
+    }
+    if (fs0) await request('DELETE', `/api/sessions/${fs0.id}`);
+  }
   const inst = await request('POST', '/api/equipments', { text: cfg });
   check(inst.status === 201 && inst.json.ids.join() === 'fake', `install from an MCP config (${inst.status} ${inst.body.slice(0, 100)})`);
   check((await request('POST', '/api/equipments', { text: cfg })).status === 409, 'installing the same id again needs replace');
