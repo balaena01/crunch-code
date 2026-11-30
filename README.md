@@ -350,6 +350,7 @@ AI が画像を作ったり読んだりすると、LOG にその画像の小さ�
   - **shadow**（既定）: RAID の動きをカーネルにも見せるだけ。終わると QUEST LOG に `KERNEL ✓ 24 moves · 16 theorems`。違反があれば `KERNEL REJECT`。カーネルがなくても RAID は動く。
   - **enforced**: 全部の動きでカーネルの「はい」を待つ。断られたら、ワーカーを始めない・結果を受け取らない・書き込まない・マージしない。カーネルがない・落ちたら RAID を止める。黙ったワーカーは期限（`kernelLeaseMs`）が切れたら止める。
 - **設定**: `CRUNCH_KERNEL=off` で使わない。`CRUNCH_KERNEL=<パス>` で別のカーネル。`CRUNCH_KERNEL_MODE=enforced` で強制モード。`CRUNCH_KERNEL_FETCH=off` で自動ダウンロードしない。自分でビルドするなら Lean（https://lean-lang.org の elan）を入れて `npm run kernel`。
+- **GUILD → KERNEL**: 証明済みのルールを、レリックのカードで並べる（名前・定理・何を守るか・これまでに断った回数）。カーネルが手を断ると、アリーナにそのルールの盾が出て、QUEST LOG に `KERNEL REFUSED` と出る。
 - 何を保証して何を保証しないかの一覧は [docs/kernel.md](docs/kernel.md)。これから作る Swarm は enforced だけで動く。
 
 ### インクリメンタル要素

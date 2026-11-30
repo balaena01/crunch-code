@@ -31,6 +31,7 @@ import { httpError, sseHead, writeSSE } from '../sessions.js';
 import { replyRules } from '../prompt.js';
 import { INTEGRATE } from './catalog.js';
 import { Witness } from '../kernel/witness.js';
+import { recordKernelRun } from '../kernel/stats.js';
 import { normPath } from '../kernel/index.js';
 
 const short = (s, n) => {
@@ -660,6 +661,8 @@ class Raid {
         leaseMs: this.config.kernelLeaseMs || 10 * 60 * 1000,
         onExpire: (taskId, did) => this.kernelExpired(taskId, did),
         onFatal: (err) => this.kernelFatal(err),
+        // a refused move as it happens: the arena raises the rule's shield
+        onReject: (r) => this.emit({ type: 'orch.kernel.refused', move: r.move, error: r.error, taskId: r.note || null }),
       });
     } catch (err) {
       throw new Error(this.kernelFatal(err));
@@ -725,6 +728,7 @@ class Raid {
       /* the record still says what happened */
     }
     delete k.log;
+    recordKernelRun(k);
     this.rec.kernel = k;
     this.save();
     this.emit({ type: 'orch.kernel', checked: k.checked, rejected: k.rejected, mismatches: k.mismatches.length, theorems: k.theorems.length, ...(k.broken ? { broken: k.broken } : {}), ...(k.rejects.length ? { first: k.rejects[0] } : {}) });

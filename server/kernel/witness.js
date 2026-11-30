@@ -54,8 +54,8 @@ export class Witness {
     }
   }
 
-  static async open({ mode = 'shadow', ...opts } = {}) {
-    const gate = await Gate.open(mode); // enforced: throws GateDown when there is no kernel
+  static async open({ mode = 'shadow', onReject = null, ...opts } = {}) {
+    const gate = await Gate.open(mode, { onReject }); // enforced: throws GateDown when there is no kernel
     return gate ? new Witness(gate, opts) : null;
   }
 
@@ -290,6 +290,8 @@ export class Witness {
     out.checked = gate.log.filter((e) => e.res).length;
     out.rejected = gate.rejects.length;
     out.rejects = gate.rejects.slice(0, 20);
+    out.byError = {};
+    for (const r of gate.rejects) out.byError[r.error] = (out.byError[r.error] || 0) + 1;
     out.log = gate.log;
     if (gate.broken) out.broken = gate.broken;
     return out;

@@ -29,6 +29,7 @@ import { startMarquee } from './marquee.js';
 import { Heat } from './heat.js';
 import { startPushPresence, onNotificationOpen } from './push.js';
 import { CutIn } from './cutin.js';
+import { relicName, ruleOf } from './relics.js';
 import { lightbox } from './media.js';
 import { Studio } from './studio.js';
 import { castFor } from './faces.js';
@@ -2205,6 +2206,14 @@ function orchEvent(T, ev) {
       } else if (ev.status === 'blocked') quest('⛓', `${memberLabel(T, ev.taskId)} · BLOCKED`, C.dim);
       else if (ev.status === 'cancelled') quest('■', `${memberLabel(T, ev.taskId)} · CANCELLED`, C.dim);
       break;
+    case 'orch.kernel.refused': {
+      // the kernel refused a move as it happened: the rule's shield (web/js/relics.js names the rule)
+      const name = relicName(ruleOf(ev.error));
+      arena.shield(name);
+      sfx.shield();
+      quest('✗', `KERNEL REFUSED · ${name} · ${ev.move}`, C.mint);
+      break;
+    }
     case 'orch.kernel':
       // the Lean kernel watched every move of this RAID (server/kernel/witness.js)
       if (ev.broken) quest('✗', `KERNEL · ${ev.broken}`, C.dim);
@@ -3349,6 +3358,8 @@ if (RAID_DEMO && !params.has('demo')) setTimeout(runRaidDemo, 700);
 if (params.has('shop')) setTimeout(() => openShop(true), 300);
 // dev: ?stuck plays the STUCK ×3 moment (buzz, STUCK pop, the mascot's cut-in)
 if (params.has('stuck')) setTimeout(() => stuckFx('read_file', 3), 2500);
+// dev: ?shield plays a kernel refusal (the rule's shield in the arena)
+if (params.has('shield')) setTimeout(() => (arena.shield(relicName(ruleOf('busy'))), sfx.shield()), 1500);
 // dev: ?switcher opens SESSION SELECT, ?options=agent opens OPTIONS on a section
 if (params.has('switcher')) setTimeout(() => switcher.open(), 1500);
 if (params.has('newsession')) setTimeout(() => newSession(), 1500);

@@ -1379,6 +1379,14 @@ export class Sfx {
     this.tone({ t: 0.12, f: 120, f2: 55, dur: 0.12, vol: 0.22, wet: 0.02 });
   }
 
+  // the kernel refused a move: a short metal clang on a shield
+  shield() {
+    if (!this.live || !this.gate('shield', 400)) return;
+    this.tone({ t: 0, f: 1180, f2: 900, type: 'square', dur: 0.08, vol: 0.05, wet: 0.2 });
+    this.tone({ t: 0.01, f: 1760, f2: 1500, type: 'triangle', dur: 0.22, vol: 0.035, wet: 0.35 });
+    this.noise({ t: 0, dur: 0.06, vol: 0.08, type: 'highpass', f: 2500, q: 1, wet: 0.15 });
+  }
+
   // STUCK: the same failing call again: two low buzzes that drop, like a gear that will not turn
   stuck() {
     if (!this.live || !this.gate('stuck', 600)) return;

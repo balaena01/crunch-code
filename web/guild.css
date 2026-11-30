@@ -502,3 +502,24 @@ body.calm .gd-card *, body.calm .gd-card { animation-iteration-count: 1 !importa
 .eq-confirm[hidden] { display: none; }
 .eq-warn { margin: 0; color: var(--red); font-size: 12px; }
 .eq-pool { font: 11px var(--mono); color: var(--dim); }
+
+/* GUILD → KERNEL: the proved rules as relics */
+.rl-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; border: 1px solid var(--line); border-left: 3px solid var(--tc); background: var(--panel); padding: 10px 12px; margin-bottom: 10px; min-width: 0; }
+.rl-seal .ic { width: 32px; height: 32px; color: var(--tc); }
+.rl-what { display: flex; flex-direction: column; gap: 2px; flex: 1 1 220px; min-width: 0; }
+.rl-what small { color: var(--dim); }
+.rl-nums { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.rl-nums span { display: flex; align-items: baseline; gap: 4px; color: var(--dim); font-size: 12px; }
+.rl-nums b { color: var(--ink); font-size: 16px; }
+.rl-mode { border: 1px solid var(--line); padding: 1px 8px; }
+.rl-mode.on { border-color: var(--tc); color: var(--tc); }
+.rl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.rl-card { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); background: var(--panel); padding: 10px; min-width: 0; }
+.rl-card.off { opacity: 0.45; }
+.rl-icon .ic { width: 28px; height: 28px; color: var(--tc); }
+.rl-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rl-text code { color: var(--dim); font-size: 11px; overflow-wrap: anywhere; }
+.rl-text small { color: var(--ink); opacity: 0.8; }
+.rl-held { color: var(--tc); font-style: normal; font-size: 12px; }
+.rl-foot { color: var(--dim); font-size: 12px; margin-top: 10px; }
+@media (max-width: 600px) { .rl-grid { grid-template-columns: 1fr; } }

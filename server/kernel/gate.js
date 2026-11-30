@@ -43,9 +43,10 @@ export class GateRefused extends Error {
 }
 
 export class Gate {
-  constructor(kernel, mode) {
+  constructor(kernel, mode, { onReject = null } = {}) {
     this.k = kernel;
     this.mode = mode;
+    this.onReject = onReject; // a refusal, as it happens (the arena shows it)
     this.log = [];
     this.pending = [];
     this.rejects = [];
@@ -54,14 +55,14 @@ export class Gate {
   }
 
   // shadow: null when there is no kernel; enforced: throws GateDown
-  static async open(mode = 'shadow') {
+  static async open(mode = 'shadow', opts = {}) {
     const fault = testFault();
     const k = fault === 'open' ? null : await Kernel.open();
     if (!k) {
       if (mode === 'enforced') throw new GateDown('no kernel for this machine (see README, kernel)');
       return null;
     }
-    const g = new Gate(k, mode);
+    const g = new Gate(k, mode, opts);
     if (fault && fault.startsWith('after:')) g.killAfter = Number(fault.slice(6));
     return g;
   }
@@ -84,7 +85,11 @@ export class Gate {
       (res) => {
         entry.res = res;
         // a refusal, or a resource handed out that the kernel would not (two writers in one place)
-        if (!res.ok || res.granted === false) this.rejects.push({ move: line.replace(/\t/g, ' '), error: res.error || 'busy', note });
+        if (!res.ok || res.granted === false) {
+          const r = { move: line.replace(/\t/g, ' '), error: res.error || 'busy', note };
+          this.rejects.push(r);
+          if (this.onReject) this.onReject(r);
+        }
         return res;
       },
       (err) => {
