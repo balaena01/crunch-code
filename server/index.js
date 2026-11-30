@@ -28,17 +28,29 @@ import { RUN_ID } from './orchestrator/runlog.js';
 import { Equipments } from './equipments/index.js';
 import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
 import { readKernelStats } from './kernel/stats.js';
-import { startSwarm, getRun as getSwarmRun } from './swarm/index.js';
+import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
+import { startLiveSwarm, getLiveRun } from './swarm/live.js';
+const getSwarmRun = (id) => getDemoRun(id) || getLiveRun(id);
 
 // the Swarm (round 1: mock agents, every move through the enforced kernel gate; server/swarm/index.js)
-//   POST /api/swarm/runs {lang?, speed?} → {id}; 503 without a kernel
+//   POST /api/swarm/runs {lang?, speed?} → {id}; 503 without a kernel (round 1: scripted mock agents)
+//   POST /api/swarm/runs {mode: 'live', goal, workspace, modelRef, agents?, lang?} → {id} (round 2: the agents
+//        are one of our own models deciding their own moves; 400 for a harness model or a missing folder)
 //   GET  /api/swarm/runs/:id/stream?from=N   its events (SSE)
 //   GET  /api/swarm/runs/:id                 how it ended
 async function swarmRoute(req, res, p, m, url) {
   if (p === '/api/swarm/runs' && m === 'POST') {
     const body = (await readJson(req).catch(() => null)) || {};
+    if (body.mode === 'live') {
+      const model = settings.resolve(body.modelRef || settings.defaultModel || '');
+      if (!model || !model.ready) throw new HttpError(400, 'No ready model for the Swarm.', 'err.swarm.model');
+      const lr = await startLiveSwarm({ goal: body.goal, workspace: body.workspace ? path.resolve(String(body.workspace)) : '', model, runner: runTurn, agents: body.agents, lang: body.lang });
+      if (lr.error) throw new HttpError(lr.error === 'kernel' ? 503 : 400, `swarm: ${lr.error}`, `err.swarm.${lr.error}`);
+      return sendJson(res, 201, lr);
+    }
     const r = await startSwarm({ lang: body.lang, speed: body.speed });
-    return r.error ? sendJson(res, 503, { error: 'err.swarm.kernel', message: 'The Swarm needs the kernel (README, kernel).' }) : sendJson(res, 201, r);
+    if (r.error) throw new HttpError(503, 'swarm: kernel', 'err.swarm.kernel');
+    return sendJson(res, 201, r);
   }
   const mm = p.match(/^\/api\/swarm\/runs\/(s[0-9a-f]{6})(\/stream)?$/);
   const run = mm && getSwarmRun(mm[1]);
@@ -97,7 +109,7 @@ harnesses.refreshAll().catch(() => {});
 //   maxSteps  a profile's step limit;  system  the worker rules (a harness gets them appended to
 //   its system prompt; our loop reads them from the <system-reminder> in messages)
 //   worker    { taskId, attempt, type, writes, objective, conflicts }: the mock plays a RAID worker
-function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null }) {
+function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   if (m.provider === 'harness') {
     // the harness runs its own loop and tools in the folder; we add our reply rules to its prompt
@@ -105,7 +117,7 @@ function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPAC
     return harnesses.runTurn(m.harness, { messages, emit, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: (system ? [system, '', ...rules] : rules).join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit });
   }
   if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit });
-  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite };
+  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools };
   return runAgentTurn({ config, messages, emit, signal, approve });
 }
 

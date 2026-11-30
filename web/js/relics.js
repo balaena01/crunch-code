@@ -71,6 +71,26 @@ export function renderKernelTab({ h, guild }) {
       ),
     ),
   );
+  if (k.available && guild.onSwarm) {
+    body.append(
+      h(
+        'div.rl-swarm',
+        h('button.chip', { type: 'button', on: { click: () => guild.onSwarm() } }, t('guild.kernel.swarm')),
+        h('small', t('guild.kernel.swarmHelp')),
+      ),
+    );
+    // round 2: the current session's model decides the moves, in the current session's folder
+    const s = (guild.getSession && guild.getSession()) || {};
+    const goal = h('input.gd-input', { type: 'text', placeholder: t('guild.kernel.livePh'), maxlength: 400, spellcheck: false });
+    body.append(
+      h(
+        'div.rl-swarm',
+        goal,
+        h('button.chip', { type: 'button', on: { click: () => (goal.value.trim() ? guild.onSwarm({ live: true, goal: goal.value.trim() }) : goal.focus()) } }, t('guild.kernel.live')),
+        h('small', { title: s.workspace || '' }, t('guild.kernel.liveHelp', { folder: s.folder || (s.workspace ? s.workspace.split(/[\\/]/).filter(Boolean).pop() : '—'), model: s.modelLabel || s.modelRef || '—' })),
+      ),
+    );
+  }
   const ids = (k.theorems && k.theorems.length ? k.theorems : Object.keys(RELIC_ICON)).filter((id) => RELIC_ICON[id]);
   body.append(
     h(
@@ -91,14 +111,5 @@ export function renderKernelTab({ h, guild }) {
       ),
     ),
   );
-  if (k.available && guild.onSwarm) {
-    body.append(
-      h(
-        'div.rl-swarm',
-        h('button.chip', { type: 'button', on: { click: () => guild.onSwarm() } }, t('guild.kernel.swarm')),
-        h('small', t('guild.kernel.swarmHelp')),
-      ),
-    );
-  }
   body.append(h('p.rl-foot', t('guild.kernel.foot')));
 }

@@ -524,4 +524,5 @@ body.calm .gd-card *, body.calm .gd-card { animation-iteration-count: 1 !importa
 .rl-foot { color: var(--dim); font-size: 12px; margin-top: 10px; }
 @media (max-width: 600px) { .rl-grid { grid-template-columns: 1fr; } }
 .rl-swarm { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
-.rl-swarm small { color: var(--dim); flex: 1 1 240px; min-width: 0; }
+.rl-swarm small { color: var(--dim); flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.rl-swarm .gd-input { flex: 1 1 220px; }

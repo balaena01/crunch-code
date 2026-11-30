@@ -69,9 +69,9 @@ const party = new PartySelect($('party'), {
 const equipStore = new EquipStore();
 const guild = new Guild($('guild'), {
   equipStore,
-  onSwarm: () => {
+  onSwarm: (opts) => {
     guild.close();
-    startSwarm();
+    startSwarm(opts);
   },
   sfx,
   toast: (msg, color) => toast(msg, color || C.lemon),
@@ -3366,13 +3366,16 @@ if (params.has('stuck')) setTimeout(() => stuckFx('read_file', 3), 2500);
 // the Swarm (round 1: mock agents, every move through the enforced kernel; server/swarm/index.js): its
 // board takes the arena, its words and the kernel's answers go to the quest log
 let swarmRun = null;
-async function startSwarm() {
+async function startSwarm(opts = {}) {
   if (swarmRun) swarmRun.abort();
+  const lang = document.documentElement.lang === 'en' ? 'en' : 'ja';
+  const s = hub.get(focusId) || {};
+  const body = opts.live ? { mode: 'live', goal: opts.goal, workspace: s.workspace, modelRef: s.modelRef, lang } : { lang, speed: 1 };
   let id;
   try {
-    ({ id } = await api('POST', '/api/swarm/runs', { lang: document.documentElement.lang === 'en' ? 'en' : 'ja', speed: 1 }));
-  } catch {
-    toast(t('main.swarm.noKernel'), C.red);
+    ({ id } = await api('POST', '/api/swarm/runs', body));
+  } catch (err) {
+    toast(opts.live && err && err.message ? err.message : t('main.swarm.noKernel'), C.red);
     return;
   }
   const board = new SwarmBoard(arena);
@@ -3388,7 +3391,9 @@ async function startSwarm() {
       signal: ac.signal,
       onEvent: (ev) => {
         board.onEvent(ev);
-        if (ev.type === 'swarm.say') quest('›', `${ev.agent}: ${ev.text}`, C.ink);
+        if (ev.type === 'swarm.start' && ev.live) quest('◎', t('main.swarm.goal', { goal: ev.goal, n: ev.agents.length }), C.mint);
+        else if (ev.type === 'swarm.error') quest('✗', t('main.swarm.error', { agent: ev.agent, message: ev.message }), C.red);
+        else if (ev.type === 'swarm.say') quest('›', `${ev.agent}: ${ev.text}`, C.ink);
         else if (ev.type === 'swarm.post') quest('+', `${ev.agent} → t${ev.task} ${ev.title}`, C.lemon);
         else if (ev.type === 'swarm.refused') {
           const why = refusalText(ev.error);

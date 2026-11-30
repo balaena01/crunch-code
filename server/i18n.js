@@ -157,6 +157,10 @@ const DICT = {
     'orch.report.cancelled': 'RAID を取りやめました。',
     'orch.report.allFailed': 'RAID のタスクがすべて失敗しました',
     'orch.kernel.down': 'カーネルが使えないので RAID を止めました（強制モード）: {why}',
+    'err.swarm.kernel': 'Swarm はカーネルがないと動きません（README のカーネルの項）',
+    'err.swarm.goal': 'Swarm の目標を書いてください',
+    'err.swarm.workspace': '作業フォルダがありません。フォルダを開いたセッションで始めてください',
+    'err.swarm.model': 'AI が自分で手を選ぶ Swarm は、自前のループのモデルだけで動きます（Claude Code・Codex などの外部ハーネスでは動きません）',
     'orch.report.crashed': 'RAID が途中で止まりました: {message}',
   },
   en: {
@@ -312,6 +316,10 @@ const DICT = {
     'orch.report.cancelled': 'The RAID was called off.',
     'orch.report.allFailed': 'Every RAID task failed.',
     'orch.kernel.down': 'The kernel is not available, so the RAID stopped (enforced mode): {why}',
+    'err.swarm.kernel': 'The Swarm needs the kernel (README, kernel).',
+    'err.swarm.goal': 'Give the Swarm a goal.',
+    'err.swarm.workspace': 'The working folder does not exist. Start from a session that has a folder open.',
+    'err.swarm.model': 'The Swarm where agents choose their moves runs only with models in our own loop (not external harnesses such as Claude Code or Codex).',
     'orch.report.crashed': 'The RAID stopped part-way: {message}',
   },
 };

@@ -1867,6 +1867,25 @@ async function kernelWitnessChecks() {
   const kinds = (k) => swEvs.filter((e) => e.type === k).length;
   check(kinds('swarm.start') === 1 && kinds('swarm.post') === 7 && kinds('swarm.refused') === 2 && kinds('swarm.flow') === 1 && kinds('swarm.merge') === 2 && kinds('swarm.end') === 1,
     `the Swarm's stream tells the story (${['swarm.post', 'swarm.refused', 'swarm.flow', 'swarm.merge', 'swarm.end'].map((k) => `${k} ${kinds(k)}`).join(', ')})`);
+  // ── the Swarm, round 2 (live): agents choose their moves through tools; with the mock model a fixed policy
+  // plays them through the same handlers and the same write guard ──
+  const liveWs = path.join(tmp, 'swarm-live');
+  fs.rmSync(liveWs, { recursive: true, force: true });
+  fs.mkdirSync(liveWs, { recursive: true });
+  const lv = await request('POST', '/api/swarm/runs', { mode: 'live', goal: 'write the notes', workspace: liveWs, modelRef: 'mock/mock-agent', lang: 'en' });
+  check(lv.status === 201 && lv.json && lv.json.id, `a live Swarm starts (${lv.status} ${lv.body.slice(0, 120)})`);
+  let lr = null;
+  for (let i = 0; i < 300 && lv.json; i++) {
+    lr = (await request('GET', `/api/swarm/runs/${lv.json.id}`)).json;
+    if (lr && lr.done) break;
+    await sleep(100);
+  }
+  const ls = lr && lr.summary;
+  const outline = path.join(liveWs, 'swarm-out', 'outline.md');
+  check(ls && ls.status === 'done' && ls.tasks.join() === 'done,done' && ls.refusals.join() === 'badState,depsNotMet' && ls.covers >= 3 && fs.existsSync(outline) && /write the notes/.test(fs.readFileSync(outline, 'utf8')) && fs.existsSync(path.join(liveWs, 'swarm-out', 'notes.md')),
+    `the live Swarm: 2 tasks done, the second claim and the early start refused, every write checked with the kernel (covers) and written only when held (${JSON.stringify(ls && { status: ls.status, tasks: ls.tasks, refusals: ls.refusals, covers: ls.covers })})`);
+  const harnessLive = await request('POST', '/api/swarm/runs', { mode: 'live', goal: 'x', workspace: liveWs, modelRef: 'claude-code/default' });
+  check(harnessLive.status === 400 || harnessLive.status === 503, `the live Swarm refuses a harness model (${harnessLive.status})`);
 
 }
 
