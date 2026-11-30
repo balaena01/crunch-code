@@ -18,8 +18,10 @@
 //     cherry-picked onto the shared branch, and the kernel records the merge (one merger task holding
 //     merge:<repo>, as in RAID). A task that fails or is released has its changes to those files undone.
 //   - At the end (every task done, or the time limit) the shared branch is merged into the folder with one
-//     --no-ff merge, unless the folder has uncommitted changes in a file the Swarm changed. STOP merges
-//     nothing and keeps the shared branch.
+//     --no-ff merge, unless the folder has uncommitted changes in a file the Swarm changed. Before it, the
+//     MERGE TITAN (merge_worktree) follows the permission mode of the session that started the Swarm: ask
+//     shows the BOSS, edit and full let it through, read refuses it. Refused, unanswered for 10 minutes, or
+//     STOP: nothing is merged and the shared branch stays.
 // The kernel log of every run is written to DATA_DIR/swarm/runs/<id>/kernel.jsonl (scripts/kernel-replay.mjs).
 //
 // With the mock model there is no language model to decide: a small fixed policy plays three agents instead
@@ -33,8 +35,11 @@ import { normPath } from '../kernel/index.js';
 import { SwarmEvents, SWARM_RUNS_DIR, saveSwarmLog } from './events.js';
 import { resolveReplyLang } from '../languages.js';
 import { detect, Worktrees, dirtyFiles, cleanupRecorded } from '../orchestrator/worktree.js';
+import { requestApproval } from '../approvals.js';
+import { recordKernelRun } from '../kernel/stats.js';
 
 const LEASE = 10 * 60 * 1000;
+const MERGE_WAIT = 10 * 60 * 1000; // how long the MERGE TITAN waits for an answer
 const NAMES = ['A', 'B', 'C', 'D', 'E'];
 const MERGER = '@merge';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -92,8 +97,9 @@ export const getLiveRun = (id) => runs.get(id) || null;
 const sameTitle = (s) => String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 
 // goal, workspace (an existing folder in a git repository on a branch), model (resolved), runner
-// (server/index.js runTurn), agents (2..5) → { id } or { error }
-export async function startLiveSwarm({ goal, workspace, model, runner, agents = 3, lang = 'ja', timeoutMs = 8 * 60 * 1000 }) {
+// (server/index.js runTurn), agents (2..5), session: { id, mode: () => permission mode } of the session that
+// started it (its mode decides the merge BOSS; without one the BOSS always asks) → { id } or { error }
+export async function startLiveSwarm({ goal, workspace, model, runner, agents = 3, lang = 'ja', timeoutMs = 8 * 60 * 1000, session = null }) {
   if (!goal || !String(goal).trim()) return { error: 'goal' };
   if (!workspace || !fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) return { error: 'workspace' };
   if (model.provider === 'harness') return { error: 'model' };
@@ -102,7 +108,7 @@ export async function startLiveSwarm({ goal, workspace, model, runner, agents = 
   const gate = await Gate.open('enforced').catch(() => null);
   if (!gate) return { error: 'kernel' };
   const id = `s${crypto.randomBytes(3).toString('hex')}`;
-  const run = new LiveSwarm({ id, gate, iso, goal: String(goal).slice(0, 400), workspace, model, runner, n: Math.max(2, Math.min(5, Number(agents) || 3)), lang: lang === 'en' ? 'en' : 'ja', timeoutMs });
+  const run = new LiveSwarm({ id, gate, iso, goal: String(goal).slice(0, 400), workspace, model, runner, n: Math.max(2, Math.min(5, Number(agents) || 3)), lang: lang === 'en' ? 'en' : 'ja', timeoutMs, session });
   runs.set(id, run);
   for (const old of [...runs.keys()].slice(0, Math.max(0, runs.size - 5))) runs.delete(old);
   run.play().catch(() => {});
@@ -148,6 +154,7 @@ class LiveSwarm extends SwarmEvents {
     this.stopped = false;
     this.ac = new AbortController();
     setMaxListeners(100, this.ac.signal); // every model request of every agent listens on this one signal
+    this.stopAc = new AbortController(); // STOP only (the time limit does not take back a merge BOSS)
   }
 
   // STOP: every agent turn is aborted; nothing is merged into the folder
@@ -155,6 +162,7 @@ class LiveSwarm extends SwarmEvents {
     if (this.over) return false;
     this.stopped = true;
     this.ac.abort();
+    this.stopAc.abort();
     return true;
   }
 
@@ -562,6 +570,40 @@ class LiveSwarm extends SwarmEvents {
     await this.end(status);
   }
 
+  // the MERGE TITAN before the merge into the folder, in the starting session's permission mode
+  async askMerge(changed) {
+    const { baseCommit, branch } = this.iso;
+    const stat = await this.wts.diffStat(baseCommit, this.int.branch);
+    const dels = await this.wts.deletions(baseCommit, this.int.branch);
+    const done = [...this.tasks.entries()].filter(([, m]) => m.doneBy && m.summary !== undefined);
+    const lines = done.map(([id, m]) => `t${id} ${m.title.slice(0, 60)} · ${m.doneBy}`);
+    const wait = new AbortController();
+    const timer = setTimeout(() => wait.abort(), MERGE_WAIT);
+    timer.unref();
+    const onStop = () => wait.abort();
+    this.stopAc.signal.addEventListener('abort', onStop, { once: true });
+    try {
+      return await requestApproval({
+        id: `swarm-merge-${this.id}`,
+        tool: 'merge_worktree',
+        noAlways: true,
+        scope: this.session ? this.session.id : `swarm-${this.id}`,
+        mode: this.session ? this.session.mode() : 'ask',
+        signal: wait.signal,
+        emit: (ev) => this.emit(ev),
+        details: {
+          target: `SWARM → ${branch}`,
+          preview: [...lines, '', stat].join('\n').slice(0, 4000),
+          risk: dels > 0 || changed.length > 25 ? 'high' : 'medium',
+          note: `SWARM ${this.id} · ${changed.length} file${changed.length === 1 ? '' : 's'}`,
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+      this.stopAc.signal.removeEventListener('abort', onStop);
+    }
+  }
+
   // the shared branch into the folder (done or time limit), worktrees away, the kernel log saved
   async finishFiles(status) {
     if (!this.wts || !this.int) return { status: 'none' };
@@ -573,6 +615,7 @@ class LiveSwarm extends SwarmEvents {
       const dirty = new Set(await dirtyFiles(repo));
       const overlap = changed.filter((f) => dirty.has(f));
       if (overlap.length) merge = { status: 'blocked-dirty', files: overlap.slice(0, 8) };
+      else if ((await this.askMerge(changed)) === 'deny') merge = { status: 'denied' };
       else merge = await this.wts.mergeIntoFolder({ ref: this.int.branch, message: `Crunch Code Swarm: ${this.goal.slice(0, 72)} (${this.id})`, branch });
       if (merge.status === 'merged') merge.files = changed.slice(0, 20);
     } else if (n > 0) merge = { status: 'kept' };
@@ -605,6 +648,10 @@ class LiveSwarm extends SwarmEvents {
     const log = this.gate.log;
     saveSwarmLog(this.id, log);
     this.saveRecord(status);
+    // GUILD → KERNEL counts what the kernel checked and refused for real agents (the demo is scripted: not counted)
+    const byError = {};
+    for (const r of this.gate.rejects) byError[r.error] = (byError[r.error] || 0) + 1;
+    recordKernelRun({ mode: 'enforced', checked: log.filter((e) => e.res).length, byError }, 'swarm');
     this.summary = { status, merge, mergeFails: this.mergeFails, errors: this.errors.slice(0, 10), moves: log.filter((e) => e.res && !e.line.startsWith('covers')).length, covers: log.filter((e) => e.line.startsWith('covers')).length, refused: this.gate.rejects.length, refusals: this.gate.rejects.map((r) => r.error), tasks: tasks.map((t) => t.status), log };
     this.gate.close();
     this.emit({ type: 'swarm.end', status, merge, moves: this.summary.moves, refused: this.summary.refused, tasks: this.summary.tasks });

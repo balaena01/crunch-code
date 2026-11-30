@@ -46,7 +46,17 @@ async function swarmRoute(req, res, p, m, url) {
     if (body.mode === 'live') {
       const model = settings.resolve(body.modelRef || settings.defaultModel || '');
       if (!model || !model.ready) throw new HttpError(400, 'No ready model for the Swarm.', 'err.swarm.model');
-      const lr = await startLiveSwarm({ goal: body.goal, workspace: body.workspace ? path.resolve(String(body.workspace)) : '', model, runner: runTurn, agents: body.agents, lang: body.lang });
+      // the session that started it: its permission mode, read when the merge BOSS comes (a deleted one: ask)
+      const sesOf = (id) => {
+        try {
+          return store.get(String(id));
+        } catch {
+          return null;
+        }
+      };
+      const ses = body.sessionId ? sesOf(body.sessionId) : null;
+      const session = ses ? { id: ses.id, mode: () => (sesOf(ses.id) || {}).permission || 'ask' } : null;
+      const lr = await startLiveSwarm({ goal: body.goal, workspace: body.workspace ? path.resolve(String(body.workspace)) : '', model, runner: runTurn, agents: body.agents, lang: body.lang, session });
       if (lr.error) throw new HttpError(lr.error === 'kernel' ? 503 : 400, `swarm: ${lr.error}`, `err.swarm.${lr.error}`);
       return sendJson(res, 201, lr);
     }

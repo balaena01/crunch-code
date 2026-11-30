@@ -1872,7 +1872,18 @@ async function kernelWitnessChecks({ hasGit, makeRepo }) {
   // the folder with one merge ──
   if (hasGit) {
     const { dir: liveWs, g: lg } = makeRepo('swarm-live');
-    const runLive = async () => (await request('POST', '/api/swarm/runs', { mode: 'live', goal: 'write the notes', workspace: liveWs, modelRef: 'mock/mock-agent', lang: 'en' }));
+    // a run, followed on its stream; answer = the reply to the MERGE TITAN (null: do not answer)
+    const runLive = async ({ goal = 'write the notes', sessionId, answer = 'allow' } = {}) => {
+      const r = await request('POST', '/api/swarm/runs', { mode: 'live', goal, workspace: liveWs, modelRef: 'mock/mock-agent', sessionId, lang: 'en' });
+      r.evs = [];
+      if (r.json && r.json.id) {
+        r.stream = sse('GET', `/api/swarm/runs/${r.json.id}/stream?from=0`, undefined, (ev) => {
+          r.evs.push(ev);
+          if (ev.type === 'approval.request' && answer) request('POST', '/api/approval', { id: ev.id, decision: answer });
+        });
+      }
+      return r;
+    };
     const waitLive = async (id) => {
       let r = null;
       for (let i = 0; i < 400 && id; i++) {
@@ -1891,10 +1902,27 @@ async function kernelWitnessChecks({ hasGit, makeRepo }) {
     const leftBr = lg('branch', '--list', 'crunch-code/*').trim();
     check(ls && ls.status === 'done' && ls.tasks.join() === 'done,done' && ls.refusals.join() === 'badState,depsNotMet' && ls.covers >= 3 && ls.merge && ls.merge.status === 'merged' && fs.existsSync(outline) && /write the notes/.test(fs.readFileSync(outline, 'utf8')) && fs.existsSync(path.join(liveWs, 'swarm-out', 'notes.md')) && /^Crunch Code Swarm/.test(head) && !leftWt && !leftBr,
       `the live Swarm: 2 tasks done, the second claim and the early start refused, every write checked with the kernel (covers), the result merged into the folder once, worktrees and branches gone (${JSON.stringify(ls && { status: ls.status, tasks: ls.tasks, refusals: ls.refusals, covers: ls.covers, merge: ls.merge, errors: ls.errors })}, head ${head}, worktree left ${leftWt}, branches ${leftBr || '-'})`);
-    const lvEvs = [];
-    await sse('GET', `/api/swarm/runs/${lv.json && lv.json.id}/stream?from=0`, undefined, (ev) => lvEvs.push(ev)).done;
-    const lk = (k) => lvEvs.filter((e) => e.type === k).length;
-    check(lk('swarm.post') === 2 && lk('swarm.merge') === 2, `the same title posted twice became one task, and both tasks went into the shared branch (post ${lk('swarm.post')}, merge ${lk('swarm.merge')})`);
+    if (lv.stream) await lv.stream.done;
+    const lk = (k) => lv.evs.filter((e) => e.type === k).length;
+    const boss = lv.evs.find((e) => e.type === 'approval.request');
+    check(lk('swarm.post') === 2 && lk('swarm.merge') === 2 && boss && boss.tool === 'merge_worktree' && lk('approval.resolved') === 1,
+      `the same title posted twice became one task, both tasks went into the shared branch, and the merge into the folder waited for the MERGE TITAN (post ${lk('swarm.post')}, merge ${lk('swarm.merge')}, boss ${boss && boss.tool})`);
+    // the starting session in edit mode: the merge goes through by itself
+    const edSes = (await request('POST', '/api/sessions', { workspace: liveWs, permission: 'edit' })).json;
+    const lvE = await runLive({ goal: 'write the notes again', sessionId: edSes && edSes.id, answer: null });
+    const lsE = await waitLive(lvE.json && lvE.json.id);
+    const autoE = lvE.evs.find((e) => e.type === 'approval.auto');
+    check(lsE && lsE.merge && lsE.merge.status === 'merged' && autoE && autoE.decision === 'allow', `a session in edit mode lets the Swarm's merge through by itself (${JSON.stringify(lsE && lsE.merge)}, auto ${autoE && autoE.decision})`);
+    if (edSes) await request('DELETE', `/api/sessions/${edSes.id}`);
+    // the BOSS refused: nothing merged, the result kept on a branch
+    const headD = lg('rev-parse', 'HEAD').trim();
+    const lvD = await runLive({ goal: 'write other notes', answer: 'deny' });
+    const lsD = await waitLive(lvD.json && lvD.json.id);
+    const keptBr = lsD && lsD.merge && lsD.merge.branch;
+    const brThere = keptBr ? lg('branch', '--list', keptBr).trim() : '';
+    check(lsD && lsD.merge && lsD.merge.status === 'denied' && lg('rev-parse', 'HEAD').trim() === headD && brThere,
+      `a refused MERGE TITAN merges nothing and keeps the shared branch (${JSON.stringify(lsD && lsD.merge)}, branch there ${!!brThere})`);
+    if (brThere) lg('branch', '-D', keptBr);
     const kf = path.join(dataDir, 'swarm', 'runs', lv.json && lv.json.id, 'kernel.jsonl');
     const krp = fs.existsSync(kf) ? await replayFile(kf) : null;
     check(krp && krp.moves > 15 && !krp.diffs.length, `the live Swarm's kernel log is on disk and replays with the same answers (${krp ? `${krp.moves} operations, ${krp.diffs.length} different` : 'no file'})`);
