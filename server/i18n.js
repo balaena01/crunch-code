@@ -317,7 +317,7 @@ const DICT = {
 };
 
 export function reqLang(req) {
-  const h = String((req && req.headers && (req.headers['x-crunch-lang'] || req.headers['x-adhd-lang'])) || '').toLowerCase();
+  const h = String((req && req.headers && req.headers['x-crunch-lang']) || '').toLowerCase();
   return DICT[h] ? h : 'ja';
 }
 

@@ -196,30 +196,6 @@ if (!record) {
   check((await requestApproval({ id: 'c5', tool: 'run_command', emit, scope: 'unit-always', mode: 'read', details: { risk: 'high' } })) === 'deny', 'READ mode refuses it');
 }
 
-// ── 1a. the rename: ~/.adhd-herness → ~/.crunch-code ──────────────────────
-if (!record) {
-  const where = (home) => {
-    const env = { ...process.env, USERPROFILE: home, HOME: home };
-    delete env.CRUNCH_DATA_DIR;
-    const out = execFileSync(process.execPath, ['--input-type=module', '-e', "const m = await import(process.argv[1]); console.log(JSON.stringify([m.DATA_DIR, m.DATA_DIR_NOTE]));", new URL('../server/settings.js', import.meta.url).href], { env, encoding: 'utf8' });
-    return JSON.parse(out.trim().split('\n').pop());
-  };
-  const h1 = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-home-'));
-  fs.mkdirSync(path.join(h1, '.adhd-herness', 'sessions'), { recursive: true });
-  fs.writeFileSync(path.join(h1, '.adhd-herness', 'config.json'), '{"replyLang":"ja"}');
-  const [d1, n1] = where(h1);
-  check(d1 === path.join(h1, '.crunch-code') && /moved/.test(n1) && fs.readFileSync(path.join(h1, '.crunch-code', 'config.json'), 'utf8').includes('ja') && fs.existsSync(path.join(h1, '.crunch-code', 'sessions')) && !fs.existsSync(path.join(h1, '.adhd-herness')), `the old data folder moves to ~/.crunch-code on the first start: ${d1} · ${n1}`);
-  const [d1b, n1b] = where(h1);
-  check(d1b === path.join(h1, '.crunch-code') && !n1b, 'the next start just uses ~/.crunch-code');
-  const h2 = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-home-'));
-  fs.mkdirSync(path.join(h2, '.adhd-herness', 'worktrees', 'r1'), { recursive: true });
-  const [d2, n2] = where(h2);
-  check(d2 === path.join(h2, '.adhd-herness') && /worktrees/.test(n2) && !fs.existsSync(path.join(h2, '.crunch-code')), `a data folder with RAID worktrees still in it stays where it is: ${d2} · ${n2}`);
-  const h3 = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-home-'));
-  const [d3, n3] = where(h3);
-  check(d3 === path.join(h3, '.crunch-code') && !n3, 'a fresh install uses ~/.crunch-code');
-  for (const h of [h1, h2, h3]) fs.rmSync(h, { recursive: true, force: true });
-}
 
 // ── 1b. our own loop: the step limit ends on an answer, never on a bare tool result ──
 // A fake chat-completions endpoint. While tools are offered it calls read_file for the first
@@ -865,7 +841,7 @@ check((await request('GET', `/api/sessions/${D.id}/context`, undefined, { 'X-Cru
 await request('PUT', '/api/settings', { replyLang: 'match' });
 const cxMatch = (await request('GET', `/api/sessions/${D.id}/context`)).json.system.text;
 check(cxMatch.includes('Reply in the language the user writes in') && cxMatch.includes('reply in Japanese'), '"match" follows the message and falls back to the UI language');
-const setBad = await request('PUT', '/api/settings', { replyLang: 'klingon' }, { 'X-ADHD-Lang': 'en' }); // the old header name still works
+const setBad = await request('PUT', '/api/settings', { replyLang: 'klingon' }, { 'X-Crunch-Lang': 'en' });
 check(setBad.status === 400 && /can't be picked/.test(setBad.body), `an unknown reply language is refused (got ${setBad.status})`);
 await request('PUT', '/api/settings', { replyLang: 'en' });
 check(cx.instructions.files.map((f) => `${f.scope}:${f.name}`).join(',') === 'global:AGENTS.md,project:AGENTS.md,project:CLAUDE.md', `AGENTS.md chain: global, repo root, then the folder (got ${cx.instructions.files.map((f) => f.path).join(' | ')})`);
@@ -1403,13 +1379,10 @@ async function orchestratorChecks() {
   const wfBad = await putJson('/api/orchestrator/workflows/bad-flow', { title: 'Bad', phases: [{ id: 'a', title: 'A', tasks: [{ key: 'x', type: 'research', dependsOn: ['nope'] }] }] });
   const wfRepo = makeRepoOrPlain('wf-repo');
   fs.mkdirSync(path.join(wfRepo, '.crunch-code', 'workflows'), { recursive: true });
-  fs.mkdirSync(path.join(wfRepo, '.adhd-herness', 'workflows'), { recursive: true });
-  fs.writeFileSync(path.join(wfRepo, '.adhd-herness', 'workflows', 'legacy.json'), JSON.stringify({ title: 'Old folder flow', phases: [{ id: 'p', title: 'P', tasks: [{ key: 'r', type: 'research' }] }] }));
-  fs.writeFileSync(path.join(wfRepo, '.adhd-herness', 'workflows', 'team.json'), JSON.stringify({ title: 'Shadowed', phases: [{ id: 'p', title: 'P', tasks: [{ key: 'r', type: 'research' }] }] }));
   fs.writeFileSync(path.join(wfRepo, '.crunch-code', 'workflows', 'team.json'), JSON.stringify({ title: 'Team flow', phases: [{ id: 'p', title: 'P', tasks: [{ key: 'r', type: 'research' }] }] }));
   const wfs = (await request('GET', `/api/orchestrator/workflows?workspace=${encodeURIComponent(wfRepo)}`)).json.workflows;
   const wfRo = await putJson('/api/orchestrator/workflows/project:team', { title: 'x', phases: [] });
-  check(wfs.filter((w) => w.id === 'project:team').length === 1 && wfs.find((w) => w.id === 'project:team').title === 'Team flow' && wfs.some((w) => w.id === 'project:legacy'), `project workflows come from .crunch-code/workflows, and the old .adhd-herness/workflows is still read: ${wfs.filter((w) => w.source === 'project').map((w) => `${w.id}=${w.title}`)}`);
+  check(wfs.filter((w) => w.id === 'project:team').length === 1 && wfs.find((w) => w.id === 'project:team').title === 'Team flow', `project workflows come from .crunch-code/workflows: ${wfs.filter((w) => w.source === 'project').map((w) => `${w.id}=${w.title}`)}`);
   check(wfPut.status === 200 && wfBad.status === 400 && wfs.some((w) => w.id === 'feature-basic' && w.source === 'global') && wfs.some((w) => w.id === 'my-flow') && wfs.some((w) => w.id === 'project:team' && w.readOnly && w.source === 'project') && wfRo.status === 400, `workflows: saved, validated, seeded, project ones read-only (got ${wfPut.status}, ${wfBad.status}, ${wfs.map((w) => w.id)}, ${wfRo.status})`);
   check((await request('DELETE', '/api/orchestrator/workflows/my-flow')).status === 200 && (await request('DELETE', '/api/orchestrator/workflows/my-flow')).status === 404, 'a workflow can be deleted once');
   const roster = (await request('GET', `/api/orchestrator/roster?session=${S0.id}`)).json;

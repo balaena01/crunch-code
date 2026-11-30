@@ -12,7 +12,7 @@ import { SessionStore, HttpError, httpError, sseHead, writeSSE } from './session
 import { msg, reqLang } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 import { HarnessRegistry } from './harness/index.js';
-import { Settings, DATA_DIR, DATA_DIR_NOTE, CONFIG_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
+import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
 import { envOf } from './env.js';
 import { replyRules, GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
 import { Orchestrator } from './orchestrator/index.js';
@@ -776,7 +776,6 @@ server.listen(PORT, HOST, () => {
   const usable = settings.models().filter((x) => x.ready).length;
   console.log('');
   console.log('  ◆ CRUNCH CODE — code · combo · crunch');
-  if (DATA_DIR_NOTE) console.log(`  ▶ data     : ${DATA_DIR_NOTE}`);
   if (CONFIG_NOTE) console.log(`  ⚠ settings : ${CONFIG_NOTE}`);
   console.log(`  ▶ ${url}`);
   console.log(`  ▶ model    : ${m.label} (${m.ref}) · ${usable} model(s) ready${m.provider === 'mock' ? ' — add a key in OPTIONS → MODELS' : ''}`);

@@ -50,7 +50,7 @@ OPTIONS → ALERTS →「スマホに通知」で、BOSS（承認待ち）・PAR
 | `CRUNCH_VISION` | なし | `1` で `env` プロバイダのモデルを画像対応にする（他のモデルは OPTIONS → MODELS の 🖼 で設定） |
 | `CRUNCH_AUTO_APPROVE` | なし | `1` で承認を省略（高危険コマンドは省略しない。自分専用の使い捨て環境以外では非推奨） |
 | `PORT` | `3939` | |
-| `CRUNCH_DATA_DIR` | `~/.crunch-code` | セッションと設定ファイルの保存先。旧名の `~/.adhd-herness` があれば、最初の起動でここへ引っ越す（RAID の worktree が残っているときは引っ越さない） |
+| `CRUNCH_DATA_DIR` | `~/.crunch-code` | セッションと設定ファイルの保存先 |
 | `CRUNCH_ALLOWED_HOSTS` | なし | `127.0.0.1` / `localhost` 以外の Host で開くときに許可するホスト（カンマ区切り） |
 | `CRUNCH_TAILNET_USERS` | この PC の Tailscale の持ち主 | Tailscale 経由で入れるアカウント（カンマ区切り）。ほかのアカウントの端末は 403 |
 | `CRUNCH_FIRST_BYTE_TIMEOUT` / `CRUNCH_STREAM_IDLE_TIMEOUT` | 180 / 90（秒） | モデルの返事が始まるまで・返事の途中で止まったときに、ターンを止めるまでの時間（遅いローカルモデル向けに延ばせる） |
@@ -329,7 +329,7 @@ AI が画像を作ったり読んだりすると、LOG にその画像の小さ�
 - **能力値（GUILD → HEROES）**: モデル × タスクの種類ごとに成功を数える。rate = (成功+1)/(回数+2)。S（.85 以上で5回以上）・A（.70）・B（.55）・C（.40）・D・?（未経験）。Lv は成功の合計。
 - **方針（GUILD → POLICY）**: 候補は、優先プロファイル → 得意なプロファイル → 既定のワーカー → 準備できている全モデルの順。成功率に、未経験のモデルを試す分（1回の RAID で決めた数まで）と、得意・優先のボーナスを足して選ぶ。選び方は `best` / `fixed` / `round-robin`。
 - **ベンチ（GUILD → POLICY / HEROES の 🪑）**: ベンチに入れたモデルは、自動では選ばない（Ⅰ の割り当て、Ⅱ のおすすめ、やり直し）。PARTY SELECT で手でドラッグすれば使える。1つずつ（`claude-code/opus`）か、プロバイダごと（`codex/*`）。Ⅰ で候補が全員ベンチなら、既定のワーカーを使う（そのモデルもベンチなら、そのタスクは失敗にする）。
-- **ワークフロー**: フェーズ → タスクの形で、決まった手順を保存できる。`{{objective}}` に指示が入る。プロジェクトの `.crunch-code/workflows/*.json` も読む（読むだけ。旧名の `.adhd-herness/workflows/` も読む）。
+- **ワークフロー**: フェーズ → タスクの形で、決まった手順を保存できる。`{{objective}}` に指示が入る。プロジェクトの `.crunch-code/workflows/*.json` も読む（読むだけ）。
 - **保存先**: `~/.crunch-code/orchestrator/`（config・profiles・policy・catalog・state・workflows、`runs/<run>/run.json` と `workers/*.json`）と `~/.crunch-code/stats.json`。
 
 ### カーネル: タスクと資源の規則を Lean で証明したプログラム
