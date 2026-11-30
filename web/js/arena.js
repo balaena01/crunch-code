@@ -6415,6 +6415,42 @@ export class Arena {
   // There is deliberately no timer or charge meter: the boss waits as long as you need, and
   // allowing and denying get equally sized feedback, so nothing nudges you toward "yes".
   // auto: decided by the permission mode — the boss only flashes in before it is dealt with
+  // the kernel refused a move: a shield slams down over the stage with the rule's name
+  shield(label) {
+    this.shieldFx = { t: this.t, label };
+    this.shake = Math.max(this.shake, 8);
+    this.flashAll = Math.max(this.flashAll, 0.18);
+    this.ring(this.w / 2, this.h * 0.42, Math.min(this.w, this.h) * 0.32, C.mint, 0.45, 6);
+    this.spawn(this.w / 2, this.h * 0.42, 34, { colors: [C.mint, '#ffffff'], speed: 380, g: 500, life: 0.7 });
+  }
+
+  drawShield(g) {
+    const s = this.shieldFx;
+    if (!s) return;
+    const age = this.t - s.t;
+    if (age > 1.6) {
+      this.shieldFx = null;
+      return;
+    }
+    const slam = age < 0.14 ? 1.9 - (age / 0.14) * 0.9 : 1;
+    const alpha = age > 1.2 ? 1 - (age - 1.2) / 0.4 : 1;
+    const size = Math.round(Math.min(this.w, this.h) * 0.22 * slam);
+    g.save();
+    g.globalAlpha = alpha;
+    g.fillStyle = C.mint;
+    drawIcon(g, 'shield', Math.round(this.w / 2 - size / 2), Math.round(this.h * 0.42 - size / 2), size);
+    g.textAlign = 'center';
+    g.font = `14px ${FONT_DISPLAY}`;
+    const text = `REFUSED · ${s.label}`;
+    const tw = g.measureText(text).width + 24;
+    const ty = this.h * 0.42 + size / 2 + 20;
+    g.fillStyle = 'rgba(0,0,0,0.78)';
+    g.fillRect(Math.round(this.w / 2 - tw / 2), Math.round(ty - 16), Math.round(tw), 24);
+    g.fillStyle = C.mint;
+    g.fillText(text, this.w / 2, ty);
+    g.restore();
+  }
+
   // STUCK ×n: the model repeating a failing call; a jolt and a red word over the stage
   stuck(n) {
     this.shake = Math.max(this.shake, 6 + Math.min(10, n * 2));
@@ -6944,6 +6980,7 @@ export class Arena {
     }
     this.drawParts(g);
     if (this.scene === 'party') this.drawPartyTop(g);
+    this.drawShield(g); // over every scene: a kernel refusal can come at any time
     g.restore();
 
     if (this.flashAll > 0) {

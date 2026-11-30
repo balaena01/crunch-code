@@ -26,7 +26,31 @@ import { Push } from './push.js';
 import { TailnetGate } from './tailnet.js';
 import { RUN_ID } from './orchestrator/runlog.js';
 import { Equipments } from './equipments/index.js';
-import { kernelPath, readRelease, fetchKernel } from './kernel/index.js';
+import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
+import { readKernelStats } from './kernel/stats.js';
+
+// GUILD → KERNEL: is there a kernel, which one, what it proves, what it has done (hello is cached a minute)
+let kernelHello = { at: 0, info: null };
+async function kernelInfo() {
+  const file = kernelPath();
+  if (file && Date.now() - kernelHello.at > 60000) {
+    const k = await Kernel.open().catch(() => null);
+    kernelHello = { at: Date.now(), info: k ? k.info : null };
+    if (k) k.close();
+  }
+  const info = file ? kernelHello.info : null;
+  const rel = readRelease();
+  const local = !!file && /[\\/]\.lake[\\/]/.test(file);
+  return {
+    available: !!info,
+    source: !file ? null : process.env.CRUNCH_KERNEL ? 'env' : local ? 'local' : 'release',
+    release: rel ? rel.tag : null,
+    version: info ? info.version : null,
+    theorems: info ? info.theorems : [],
+    mode: process.env.CRUNCH_KERNEL_MODE || orchestrator.store.config.kernelMode || 'shadow',
+    stats: readKernelStats(),
+  };
+}
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB_ROOT = path.join(ROOT, 'web');
@@ -639,6 +663,7 @@ async function route(req, res, url) {
   // ── characters: the studio (GUILD → CHARACTERS) ──
   if (p.startsWith('/api/characters')) return characterRoute(req, res, url, p, m);
   if (p === '/api/equipments' || p.startsWith('/api/equipments/')) return equipRoute(req, res, url, p, m);
+  if (p === '/api/kernel' && m === 'GET') return sendJson(res, 200, await kernelInfo());
   // ── a picture for the LOG: only image files in the session's own folders (server/media.js) ──
   const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/file$/);
   if (fm && (m === 'GET' || m === 'HEAD')) {

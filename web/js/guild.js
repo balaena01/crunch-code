@@ -19,6 +19,7 @@ import { PERMS } from './permission.js';
 import { ICON_NAMES, icEl, iconOf, emojiOf, equipGlyph } from './icons.js';
 import { faceCanvas, castFor } from './faces.js';
 import { renderEquipTab } from './equipments.js';
+import { renderKernelTab } from './relics.js';
 
 const API = '/api/orchestrator';
 // harnesses whose CLI can draw pictures (the character studio's drawing AIs)
@@ -40,6 +41,7 @@ const TABS = [
   { id: 'types', icon: '🔨', color: '#ff8a3d' },
   { id: 'workflows', icon: '🗺', color: '#4fffb0' },
   { id: 'settings', icon: '⚙', color: '#a37bff' },
+  { id: 'kernel', icon: '🔒', color: '#4fffb0' },
 ];
 
 // what each tab loads: req fails → friendly error; opt fails → the tab works with less
@@ -52,6 +54,7 @@ const NEEDS = {
   types: { req: ['catalog'] },
   workflows: { req: ['workflows'], opt: ['catalog', 'profiles'] },
   settings: { req: ['config'], opt: ['profiles', 'roster'] },
+  kernel: { req: ['kernel'] },
 };
 
 const STRATS = ['best', 'fixed', 'round-robin'];
@@ -515,6 +518,7 @@ export class Guild {
     const s = this.getSession() || {};
     if (k === 'characters') return '/api/characters';
     if (k === 'equipments') return '/api/equipments';
+    if (k === 'kernel') return '/api/kernel';
     if (k === 'roster') return `${API}/roster${s.id ? `?session=${encodeURIComponent(s.id)}` : ''}`;
     if (k === 'workflows') return `${API}/workflows${s.workspace ? `?workspace=${encodeURIComponent(s.workspace)}` : ''}`;
     return `${API}/${k}`;
@@ -592,6 +596,7 @@ export class Guild {
       else if (this.tab === 'policy') this.renderPolicy();
       else if (this.tab === 'types') this.renderTypes();
       else if (this.tab === 'workflows') this.renderWorkflows();
+      else if (this.tab === 'kernel') renderKernelTab({ h, guild: this });
       else this.renderSettings();
     } catch (err) {
       console.error('guild render failed', err);
