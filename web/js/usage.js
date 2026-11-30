@@ -352,16 +352,18 @@ export class UsagePanel {
         card.append(d);
       }
       const hist = this.history && this.history.items && this.history.items[it.key];
-      if (hist && hist.points.length >= 2) card.append(this.chart(hist, this.history.from, this.history.to));
-      else if (this.history && (v.bars || []).length) card.append(el('div', 'us-note dim', t('usage.hist.none')));
+      const auto = (this.history && this.history.auto) || null;
+      if (hist && hist.points.length >= 2) card.append(this.chart(hist, this.history.from, this.history.to, auto));
+      else if (this.history && (v.bars || []).length) card.append(el('div', 'us-note dim', auto && auto.on ? t('usage.hist.noneAuto', { n: auto.minutes }) : t('usage.hist.none')));
       if (v.source) card.append(el('div', 'us-source', t('usage.source', { source: v.source })));
     }
     return card;
   }
 
   // the last 7 days of one agent: one line per window (0-100 %), a gap where nothing was read, day lines,
-  // a legend (2 or more lines) and the values under the finger / pointer
-  chart(hist, from, to) {
+  // a legend (2 or more lines) and the values under the finger / pointer. The caption says who records:
+  // the server every 30 minutes, or only an open page.
+  chart(hist, from, to, auto = null) {
     const ids = Object.keys(hist.series)
       .sort((a, b) => (hist.series[a].minutes || 1e9) - (hist.series[b].minutes || 1e9) || a.localeCompare(b))
       .slice(0, 3);
@@ -391,13 +393,14 @@ export class UsagePanel {
         svg.append(tx);
       }
     }
-    // the lines: broken where two reads are more than 40 minutes apart
+    // the lines: broken where two reads are more than 65 minutes apart (two of the server's 30-minute reads
+    // and a few minutes; it skips an agent a page read less than 15 minutes before)
     ids.forEach((id, i) => {
       let dpath = '';
       let prev = null;
       for (const [at, vals] of hist.points) {
         if (vals[id] == null) continue;
-        dpath += `${!prev || at - prev > 40 * 60000 ? 'M' : 'L'}${x(at).toFixed(1)},${y(vals[id]).toFixed(1)}`;
+        dpath += `${!prev || at - prev > 65 * 60000 ? 'M' : 'L'}${x(at).toFixed(1)},${y(vals[id]).toFixed(1)}`;
         prev = at;
       }
       if (dpath) svg.append(svgEl('path', { d: dpath, class: 'l', ...(DASH[i] ? { 'stroke-dasharray': DASH[i] } : {}) }));
@@ -441,7 +444,8 @@ export class UsagePanel {
     svg.addEventListener('pointermove', show);
     svg.addEventListener('pointerdown', show);
     svg.addEventListener('pointerleave', hide);
-    box.append(el('figcaption', 'us-hist-cap', t('usage.hist.title')), svg, tip);
+    const who = auto ? ` · ${auto.on ? t('usage.hist.auto', { n: auto.minutes }) : t('usage.hist.manual')}` : '';
+    box.append(el('figcaption', 'us-hist-cap', `${t('usage.hist.title')}${who}`), svg, tip);
     if (ids.length >= 2) {
       const leg = el('div', 'us-legend');
       ids.forEach((id, i) => {
@@ -479,7 +483,33 @@ export class UsagePanel {
       if (b.resetsText) sub.push(t('usage.resetsRaw', { text: b.resetsText }));
       if (sub.length) row.append(el('div', 'us-bar-sub', sub.join(' · ')));
     }
+    const fc = this.forecastLine(b.forecast);
+    if (fc) row.append(fc);
     return row;
+  }
+
+  // under a bar: when it reaches 100 % at its recent pace (server/usage.js forecastBar), and in small type what
+  // that came from (hours, points, % per hour). Too few values: says so instead of guessing.
+  forecastLine(f) {
+    if (!f) return null;
+    const line = el('div', `us-fc ${f.state}`);
+    const main = el('span', 'us-fc-main');
+    if (f.state === 'eta') {
+      main.dataset.at = String(f.at);
+      main.textContent = this.etaText(f.at);
+    } else if (f.state === 'safe') main.textContent = t('usage.fc.safe', { pct: f.atReset });
+    else if (f.state === 'slow') main.textContent = t('usage.fc.slow');
+    else main.textContent = t('usage.fc.few', { hours: f.need.hours, points: f.need.points });
+    line.append(main);
+    if (f.state !== 'few' && f.basis) {
+      const r = Math.max(0, Number(f.perHour) || 0);
+      line.append(el('small', 'us-fc-basis', t('usage.fc.basis', { hours: f.basis.hours, points: f.basis.points, rate: r < 1 ? r.toFixed(2) : r.toFixed(1) })));
+    }
+    return line;
+  }
+
+  etaText(at) {
+    return t('usage.fc.eta', { when: fmtWhen(at), left: fmtLeft(at - Date.now()) });
   }
 
   resetText(at) {
@@ -490,5 +520,6 @@ export class UsagePanel {
   retime() {
     if (!this.isOpen) return;
     for (const s of this.body.querySelectorAll('.us-reset[data-at]')) s.textContent = this.resetText(Number(s.dataset.at));
+    for (const s of this.body.querySelectorAll('.us-fc-main[data-at]')) s.textContent = this.etaText(Number(s.dataset.at));
   }
 }

@@ -12,7 +12,7 @@ import { SessionStore, HttpError, httpError, sseHead, writeSSE } from './session
 import { msg, reqLang } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 import { HarnessRegistry } from './harness/index.js';
-import { usageList, usageItem, usageHistory, noteLimit } from './usage.js';
+import { usageList, usageItem, usageHistory, noteLimit, startAutoRecord } from './usage.js';
 import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
 import { envOf } from './env.js';
 import { replyRules, GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
@@ -721,6 +721,7 @@ async function route(req, res, url) {
     const body = await readJson(req, 64 * 1024);
     wrap(() => {
       if (body.maxSteps !== undefined) settings.setMaxSteps(body.maxSteps);
+      if (body.usageAuto !== undefined) settings.setUsageAuto(body.usageAuto === true);
       if (body.replyLang !== undefined) settings.setReplyLang(body.replyLang);
       if (body.defaultPermission !== undefined) settings.setDefaultPermission(body.defaultPermission);
       if (body.defaultModel !== undefined) {
@@ -879,6 +880,11 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 }
 
 server.listen(PORT, HOST, () => {
+  // USAGE: the server reads every agent every 30 minutes by itself, so the 7-day graph goes on while no page is
+  // open (off: OPTIONS → DATA or CRUNCH_USAGE_AUTO=off; then only an open page records, as before). Tests can
+  // move the first round earlier (CRUNCH_TEST_HOOKS=1 + CRUNCH_TEST_USAGE_FIRST in ms).
+  const testFirst = process.env.CRUNCH_TEST_HOOKS === '1' ? Number(process.env.CRUNCH_TEST_USAGE_FIRST) || 0 : 0;
+  startAutoRecord({ settings, harnesses }, { isOn: () => settings.usageAuto, ...(testFirst > 0 ? { first: testFirst } : {}) });
   // the kernel: when there is none yet, fetch the prebuilt one pinned in kernel/release.json (hash-checked)
   if (!kernelPath() && process.env.CRUNCH_KERNEL_FETCH !== 'off' && readRelease()) {
     fetchKernel({ log: (msg) => console.log(`  ▶ ${msg}`) })
@@ -896,6 +902,7 @@ server.listen(PORT, HOST, () => {
   console.log(`  ▶ workspace: ${DEFAULT_WORKSPACE} (default for new sessions)`);
   console.log(`  ▶ sessions : ${store.sessions.size} saved · ${SESSIONS_DIR}`);
   console.log(`  ▶ AGENTS.md: ${GLOBAL_INSTRUCTIONS}${fs.existsSync(GLOBAL_INSTRUCTIONS) ? '' : ' (none yet — OPTIONS → AGENTS.md)'} + each workspace's AGENTS.md / CLAUDE.md`);
+  console.log(`  ▶ USAGE    : ${settings.usageAuto ? 'the server reads it every 30 min (OPTIONS → DATA to stop)' : 'recorded only while a page is open'}${settings.env.locks.usageAuto ? ` (${settings.env.locks.usageAuto})` : ''}`);
   console.log('');
   if (process.argv.includes('--open')) {
     const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;

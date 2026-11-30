@@ -25,8 +25,8 @@ const el = (tag, cls, text) => {
 };
 
 export class OptionsMenu {
-  constructor(root, { prefs, onPref, getSession, onRevoke, onExport, onTestAlert, onRequestOS, onModelsChanged, onInstructionsChanged, tick }) {
-    Object.assign(this, { root, prefs, onPref, getSession, onRevoke, onExport, onTestAlert, onRequestOS, onModelsChanged: onModelsChanged || (() => {}), onInstructionsChanged: onInstructionsChanged || (() => {}), tick: tick || (() => {}) });
+  constructor(root, { prefs, sfx, onPref, getSession, onRevoke, onExport, onTestAlert, onRequestOS, onModelsChanged, onInstructionsChanged, tick }) {
+    Object.assign(this, { root, prefs, sfx, onPref, getSession, onRevoke, onExport, onTestAlert, onRequestOS, onModelsChanged: onModelsChanged || (() => {}), onInstructionsChanged: onInstructionsChanged || (() => {}), tick: tick || (() => {}) });
     root.innerHTML = `
       <div class="opt-card" role="dialog" aria-label="OPTIONS">
         <div class="opt-head"><b>◆ OPTIONS</b><span class="opt-hint">${t('opt.hint')}</span><button class="chip icon opt-close" aria-label="${t('opt.close')}">✕</button></div>
@@ -226,6 +226,46 @@ export class OptionsMenu {
     this.row(t('opt.sound.mute'), t('opt.sound.muteHelp'), this.toggle('muted'));
     this.row(t('opt.sound.music'), t('opt.sound.musicHelp'), this.toggle('music'));
     this.row(t('opt.sound.typing'), t('opt.sound.typingHelp'), this.toggle('typingSound'));
+    this.soundCheck();
+  }
+
+  // "no sound on the iPhone": the app's own state (the AudioContext, mute, volume) next to a test sound, so the
+  // app stopping its sound can be told apart from the phone being silent (iOS silent mode mutes web audio).
+  // The state is read again every second while this section is open.
+  soundCheck() {
+    if (!this.sfx) return;
+    const GLYPH = { running: '▶', interrupted: '⏸', suspended: '■', closed: '✕', none: '○' };
+    const badge = el('b', 'opt-sound-st');
+    this.row(t('opt.sound.state'), t('opt.sound.stateHelp'), badge);
+    const btn = el('button', 'chip mini', t('opt.sound.testBtn'));
+    this.row(t('opt.sound.test'), t('opt.sound.testHelp'), btn);
+    const why = this.note('', 'opt-sound-why');
+    const said = el('div', 'opt-status');
+    this.body.appendChild(said);
+    const keyOf = (s) => (GLYPH[s.state] ? s.state : 'none');
+    const name = (s) => t(`opt.sound.st.${keyOf(s)}`);
+    let timer = null;
+    const paint = () => {
+      if (!badge.isConnected) return clearInterval(timer);
+      if (!this.isOpen) return;
+      const s = this.sfx.soundState();
+      const k = keyOf(s);
+      badge.className = `opt-sound-st ${k}`;
+      badge.textContent = `${GLYPH[k]} ${name(s)}`;
+      why.textContent = [t(`opt.sound.why.${k}`), s.muted ? t('opt.sound.mutedNote') : !(s.volume > 0) ? t('opt.sound.volumeZero') : ''].filter(Boolean).join(' ');
+    };
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      const s = await this.sfx.testSound();
+      if (s.muted) [said.textContent, said.className] = [t('opt.sound.testMuted'), 'opt-status bad'];
+      else if (s.state !== 'running') [said.textContent, said.className] = [t('opt.sound.testBlocked', { state: name(s) }), 'opt-status bad'];
+      else if (!(s.volume > 0)) [said.textContent, said.className] = [t('opt.sound.testZero'), 'opt-status bad'];
+      else [said.textContent, said.className] = [t('opt.sound.testPlayed', { state: name(s) }), 'opt-status ok'];
+      paint();
+      btn.disabled = false;
+    });
+    paint();
+    timer = setInterval(paint, 1000);
   }
 
   buildVisual() {
@@ -938,5 +978,32 @@ export class OptionsMenu {
     exp.addEventListener('click', () => this.onExport());
     this.row(t('opt.data.export'), t('opt.data.exportHelp'), exp);
     this.note(t('opt.data.archiveNote'));
+    if (s) this.usageAutoRow(s);
+  }
+
+  // USAGE: whether the server reads every agent's usage every 30 minutes by itself (server/usage.js
+  // startAutoRecord). Saved on the server; CRUNCH_USAGE_AUTO locks it.
+  usageAutoRow(s) {
+    const locked = s.locks && s.locks.usageAuto;
+    const b = el('button', 'switch');
+    const paint = (on) => {
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.innerHTML = `<i></i><span>${on ? 'ON' : 'OFF'}</span>`;
+    };
+    paint(!!s.usageAuto);
+    b.disabled = !!locked;
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        const r = await api('PUT', '/api/settings', { usageAuto: b.getAttribute('aria-pressed') !== 'true' });
+        paint(!!r.usageAuto);
+        this.tick();
+      } catch (err) {
+        this.flash(err.message);
+      }
+      b.disabled = false;
+    });
+    this.row(t('opt.data.usageAuto'), locked ? t('opt.models.lockedEnv', { name: locked }) : t('opt.data.usageAutoHelp'), b);
+    this.note(t('opt.data.usageAutoNote'));
   }
 }

@@ -9,7 +9,7 @@ server/
   settings.js プロバイダ・モデル・作業フォルダの登録（既定値 < config.json < 環境変数）、フォルダブラウザ
   prompt.js   AI が読むもの: system prompt、AGENTS.md の読み込み、日付・ブランチの reminder、API 用のメッセージ整形
   agent.js    OpenAI互換のストリーミング・エージェントループ（DeepSeekの reasoning_content / cache hit に対応）。最後の答えの x-ratelimit-* ヘッダーをエンドポイントごとに覚える
-  usage.js    ◔ USAGE: 各エージェントの使用量・上限・残高を公式の方法だけで読む（claude -p /usage、Codex の account/rateLimits/read、Ollama Cloud・DeepSeek・OpenRouter の残高 API、ほかは x-ratelimit-* ヘッダー）。GET /api/usage（一覧）と /api/usage/item?key=（1つずつ）。nearLimit() は読んだ値から、RAID の割り当てで最後に回すモデルを決める（policy.js）。noteLimit() は「使い切った」知らせを usage/holds.json に残し、limitHolds() がリセット時刻までそのモデルを RAID のベンチ扱いにする（raidBench）。読んだ値は usage/history/ に残る（GET /api/usage/history）
+  usage.js    ◔ USAGE: 各エージェントの使用量・上限・残高を公式の方法だけで読む（claude -p /usage、Codex の account/rateLimits/read、Ollama Cloud・DeepSeek・OpenRouter の残高 API、ほかは x-ratelimit-* ヘッダー）。GET /api/usage（一覧）と /api/usage/item?key=（1つずつ）。nearLimit() は読んだ値から、RAID の割り当てで最後に回すモデルを決める（policy.js）。noteLimit() は「使い切った」知らせを usage/holds.json に残し、limitHolds() がリセット時刻までそのモデルを RAID のベンチ扱いにする（raidBench）。読んだ値は usage/history/ に残る（GET /api/usage/history。auto に自動記録の ON / OFF と最後に読んだ時刻）。startAutoRecord() はサーバーが30分ごとに全部のエージェントを読む（index.js が起動時に呼ぶ。毎回 settings.usageAuto を見るので、OPTIONS → DATA と CRUNCH_USAGE_AUTO の変更に再起動は要らない。ページが15分以内に読んだものは autoDue() で飛ばす）。forecastBar() は枠ごとの履歴から 100% に届く時刻を出し、/api/usage と /api/usage/item の各バーに forecast として付ける（eta / safe / slow / few）
   mock.js     全演出を一通り出すスクリプト化されたエージェント
   tools.js    list_dir / read_file / grep と、承認が必要な write_file / edit_file / run_command
   i18n.js     サーバーのメッセージの日本語・英語（X-Crunch-Lang で切り替え）
@@ -21,14 +21,14 @@ web/
   js/i18n.js        画面の言語: t(), 言語の決定, data-i18n の反映
   js/locales/*.js   画面の文字の辞書（ファイルごとに ja / en）
   js/sessions.js    セッションタブ、SESSION SELECT、全セッションの状態フィード
-  js/settings.js    OPTIONS 画面（MODELS / FOLDERS など）
+  js/settings.js    OPTIONS 画面（MODELS / FOLDERS など。SOUND に音の状態と試し鳴らし、DATA に USAGE の自動記録）
   js/newsession.js  NEW SESSION（フォルダ + モデル）、フォルダブラウザ、入力欄の下のモデルメニュー
   js/popover.js     ボタンから開くメニューの共通部品（ボタンの隣に置く、1つだけ開く、キー操作）
   js/grimoire.js    📜 GRIMOIRE（AI に渡す system prompt・ツール・AGENTS.md・環境の表示）
-  js/usage.js       ◔ USAGE（エージェントごとのカードを先に出し、読めたものから埋める）
+  js/usage.js       ◔ USAGE（エージェントごとのカードを先に出し、読めたものから埋める。各枠の下に使い切る時刻の予測）
   js/composer.js    コンボエンジン
   js/arena.js       フェーズ別のシーン（canvas）
-  js/audio.js       ASMRサウンドエンジン
+  js/audio.js       ASMRサウンドエンジン（soundState() / testSound() は OPTIONS → SOUND 用）
   js/fx.js          全画面パーティクル、コインの飛行、ポップアップ文字
   js/economy.js     Cr / LV / アップグレード / 統計
   js/transcript.js  ログ表示（安全なMarkdownサブセット、承認の記録、添付の表示）

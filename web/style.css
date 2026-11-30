@@ -403,6 +403,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .opt-chip { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 4px 4px 4px 10px; }
 .opt-dim { color: var(--dim); font-size: 12px; }
 .opt-inline { display: flex; gap: 6px; align-items: center; }
+/* OPTIONS → SOUND: the sound's state on this device (web/js/settings.js soundCheck) */
+.opt-sound-st { flex: none; font: 12px var(--mono); padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; color: var(--dim); white-space: nowrap; }
+.opt-sound-st.running { color: var(--mint); border-color: var(--mint); }
+.opt-sound-st.interrupted, .opt-sound-st.suspended, .opt-sound-st.closed { color: var(--orange); border-color: var(--orange); }
+.opt-sound-why { margin-top: 10px; }
 .opt-loading { color: var(--dim); font: 12px var(--mono); padding: 20px 0; }
 .chip.mini { padding: 3px 8px; font-size: 10px; box-shadow: 2px 2px 0 var(--shadow); }
 .opt-save { display: flex; gap: 12px; align-items: center; margin-top: 18px; }
@@ -1704,6 +1709,11 @@ html.is-mobile .banner .b-sub { -webkit-text-stroke: 0.06em #05030b; paint-order
 .us-bar.hot .us-track i { background: repeating-linear-gradient(90deg, var(--b) 0 8px, transparent 8px 10px), repeating-linear-gradient(45deg, rgba(0, 0, 0, 0.45) 0 3px, transparent 3px 6px); background-blend-mode: multiply; }
 @keyframes us-grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 .us-bar-sub { margin-top: 3px; font-size: 11px; color: var(--dim); }
+/* the forecast under a bar (web/js/usage.js forecastLine): 100 % before the reset is the one that stands out */
+.us-fc { margin-top: 2px; font-size: 11px; line-height: 1.5; color: var(--dim); overflow-wrap: anywhere; }
+.us-fc.eta .us-fc-main { color: var(--orange); }
+.us-fc.eta .us-fc-main::before { content: "▲ "; }
+.us-fc-basis { display: block; font: 10px var(--mono); color: var(--dim); opacity: 0.8; }
 .us-lines { margin: 8px 0 2px; padding: 0 0 0 16px; font-size: 12px; color: var(--ink2, var(--ink)); line-height: 1.6; }
 .us-note { font-size: 12px; color: var(--ink2, var(--ink)); line-height: 1.6; margin: 4px 0; }
 .us-note.err { color: var(--red); }

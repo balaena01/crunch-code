@@ -341,7 +341,7 @@ if (!record) {
 const PORT = 4100 + Math.floor(Math.random() * 80); // away from the default 3939
 let server = null;
 async function startServer() {
-  const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_KERNEL_FETCH: 'off' };
+  const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_KERNEL_FETCH: 'off' };
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   server.stderr.on('data', (d) => (err += d));
@@ -1135,6 +1135,22 @@ check(!JSON.stringify(hx).includes('someone@example.com') && !JSON.stringify(hx)
 // USAGE: Claude Code's /usage text and Codex's account/rateLimits/read, shaped for the page, without e-mail,
 // organization or account ids; the mock is not listed
 {
+  // the server reads by itself (CRUNCH_TEST_USAGE_FIRST: its first round 1 s after the start, once the harnesses
+  // are checked): a history point is there before anything here asked for USAGE
+  let auto = null;
+  for (let i = 0; i < 120; i++) {
+    auto = (await request('GET', '/api/usage/history')).json;
+    if (auto && auto.items && auto.items['h:claude-code'] && auto.items['h:codex']) break;
+    await sleep(250);
+  }
+  const ap = auto && auto.items && auto.items['h:claude-code'];
+  check(ap && ap.points.length === 1 && ap.points[0][1]['300|'] === 12 && auto.items['h:codex'] && auto.auto.on === true && auto.auto.minutes === 30 && auto.auto.last > 0,
+    `the server records USAGE by itself, with no page asking (${JSON.stringify(auto).slice(0, 240)})`);
+  // OPTIONS → DATA turns it off and on again; the history says which
+  const off = await request('PUT', '/api/settings', { usageAuto: false });
+  const offH = (await request('GET', '/api/usage/history')).json;
+  const on = await request('PUT', '/api/settings', { usageAuto: true });
+  check(off.status === 200 && off.json.usageAuto === false && offH.auto.on === false && on.json.usageAuto === true && !off.json.locks.usageAuto, `the server's own USAGE reads can be turned off and on (${off.status} ${off.json.usageAuto} → ${on.json.usageAuto})`);
   const ul = await request('GET', '/api/usage');
   const keys = ul.json.items.map((x) => x.key);
   check(ul.status === 200 && keys.includes('h:claude-code') && keys.includes('h:codex') && !keys.some((k) => k.includes('mock')), `USAGE lists the installed harnesses and not the mock (${keys.join(', ')})`);
@@ -1153,6 +1169,9 @@ check(!JSON.stringify(hx).includes('someone@example.com') && !JSON.stringify(hx)
   const uh = await request('GET', '/api/usage/history');
   const hc2 = uh.json && uh.json.items && uh.json.items['h:claude-code'];
   check(uh.status === 200 && hc2 && hc2.points.length === 1 && hc2.points[0][1]['300|'] === 12 && hc2.points[0][1]['10080|Fable'] === 91 && hc2.series['10080|Fable'].scope === 'Fable', `USAGE keeps a history point per read (${uh.body.slice(0, 200)})`);
+  // one point is too few for a forecast: each window says so, with what it needs
+  const fcs = cb.map((b) => b.forecast).filter(Boolean);
+  check(fcs.length >= 1 && fcs.every((f) => f.state === 'few' && f.need.points === 3 && f.have.points <= 2), `with one point, every window says "not enough values" instead of a forecast (${JSON.stringify(fcs).slice(0, 240)})`);
 }
 const allModels = (await request('GET', '/api/models')).json.models;
 check(allModels.some((m) => m.ref === 'claude-code/default' && m.ready && m.efforts && m.providerLabel === 'Claude Code') && allModels.some((m) => m.ref === 'codex/fake-codex' && m.ready), 'harness models appear in the model menu list');
@@ -2209,6 +2228,58 @@ async function orchUnitChecks() {
     check(orr.bars[0].minutes === 10080 && orr.bars[0].usedPercent === 20 && orr.bars[1].scope === 'free' && orr.bars[1].usedPercent === 20 && !JSON.stringify(orr).includes('sk-or'), 'OpenRouter: the key limit and the free-model requests, never the key label');
     const hh = shapeHeaders({ at: 1000000, headers: { 'x-ratelimit-limit-requests': '500', 'x-ratelimit-remaining-requests': '450', 'x-ratelimit-reset-requests': '1m30s', 'x-ratelimit-limit-tokens': '1000', 'x-ratelimit-remaining-tokens': '1000' } });
     check(hh.bars[0].usedPercent === 10 && hh.bars[0].resetsAt === 1090000 && hh.bars[1].usedPercent === 0 && hh.seenAt === 1000000 && shapeHeaders(null) === null, 'x-ratelimit headers of the last answer: requests and tokens, reset times from the answer time');
+  }
+  {
+    // USAGE forecast: the recent pace of a window → when it reaches 100 %, or "not before the reset"
+    const { forecastBar } = await import('../server/usage.js');
+    const H = 3600000;
+    const now = Date.UTC(2026, 11, 1, 9, 0);
+    const week = { minutes: 10080, label: '', scope: '', resetsAt: now + 72 * H };
+    // a point every 30 minutes over the last 24 hours, rising `perHour` % per hour up to `last` %
+    const pts = (perHour, last, hours = 24, id = '10080|') => Array.from({ length: hours * 2 + 1 }, (_, i) => [now - (hours * 2 - i) * 1800000, { [id]: Math.round((last - perHour * (hours - i / 2)) * 10) / 10 }]);
+    const fast = forecastBar({ ...week, usedPercent: 52 }, pts(1, 52), { now });
+    const slow = forecastBar({ ...week, usedPercent: 52 }, pts(0.5, 52), { now });
+    check(fast.state === 'eta' && Math.abs(fast.at - (now + 48 * H)) <= 10 * 60000 && fast.basis.points === 49 && fast.basis.hours === 24 && fast.perHour === 1, `1 %/h from 52 %: 100 % in about 48 hours, before the reset (${JSON.stringify(fast)})`);
+    check(slow.state === 'safe' && slow.atReset === 88 && slow.perHour === 0.5, `0.5 %/h from 52 %: not 100 % before the reset in 72 hours, about 88 % then (${JSON.stringify(slow)})`);
+    const few = forecastBar({ ...week, usedPercent: 52 }, pts(1, 52, 1).slice(-2), { now });
+    check(few.state === 'few' && few.need.points === 3 && few.need.hours === 6 && few.have.points === 2, `two points are too few: no forecast, and what it needs (${JSON.stringify(few)})`);
+    // the values before the window went down (a reset) are not used: 80 → 90, reset, then 1 %/h from 2 %
+    const reset = [[now - 12 * H, { '10080|': 80 }], [now - 11 * H, { '10080|': 90 }], ...Array.from({ length: 11 }, (_, i) => [now - (10 - i) * H, { '10080|': 2 + i }])];
+    const afterReset = forecastBar({ ...week, usedPercent: 12 }, reset, { now });
+    check(afterReset.state === 'safe' && afterReset.atReset === 84 && afterReset.basis.points === 11 && afterReset.perHour === 1, `only the points since the last reset count (${JSON.stringify(afterReset)})`);
+    // a 5-hour window looks back 2 hours; points from before the window started (reset time minus 5 hours) are left out
+    const fiveH = forecastBar({ minutes: 300, label: '', scope: '', resetsAt: null, usedPercent: 30 }, pts(5, 30, 6, '300|'), { now });
+    const fiveStart = forecastBar({ minutes: 300, label: '', scope: '', resetsAt: now + 4 * H, usedPercent: 30 }, pts(5, 30, 6, '300|'), { now });
+    check(fiveH.state === 'eta' && fiveH.basis.hours === 2 && fiveH.basis.points === 5 && Math.abs(fiveH.at - (now + 14 * H)) <= 10 * 60000, `a 5-hour window looks back 2 hours (${JSON.stringify(fiveH)})`);
+    check(fiveStart.state === 'safe' && fiveStart.basis.hours === 1 && fiveStart.basis.points === 3 && fiveStart.atReset === 50, `…and not before the window started (${JSON.stringify(fiveStart)})`);
+    const farReset = forecastBar({ minutes: 300, label: '', scope: '', resetsAt: now + 9 * H, usedPercent: 30 }, pts(5, 30, 6, '300|'), { now });
+    check(farReset.state === 'safe' && farReset.basis.points === 5, `a reset further away than the window's length does not put the window's start ahead (${JSON.stringify(farReset)})`);
+    const noReset = forecastBar({ minutes: null, label: 'total', scope: '', resetsAt: null, usedPercent: 20 }, pts(0, 20, 24, 'total|'), { now });
+    check(noReset.state === 'slow', `no reset and no rise: "not within 30 days" (${JSON.stringify(noReset)})`);
+    check(forecastBar({ ...week, scope: 'free', usedPercent: 10 }, [], { now }) === null && forecastBar({ minutes: null, label: 'requests', usedPercent: 10 }, [], { now }) === null && forecastBar({ ...week, usedPercent: 100 }, [], { now }) === null && forecastBar({ ...week, resetsAt: now - 1, usedPercent: 10 }, [], { now }) === null,
+      'no forecast for free-model requests, x-ratelimit headers, a full window, or a reset already past');
+    // the server's rounds: an agent read less than 15 minutes ago is left out; one never read, or read longer ago, is due
+    const { autoDue, autoRead } = await import('../server/usage.js');
+    const deps = { settings: { providers: () => [] }, harnesses: { snapshot: () => [{ id: 'x-test', label: 'X', installed: true, loggedIn: false }] } };
+    const hfile = path.join(dataDir, 'usage', 'history', 'h_x-test.json');
+    const due0 = autoDue(deps).join();
+    fs.mkdirSync(path.dirname(hfile), { recursive: true });
+    fs.writeFileSync(hfile, JSON.stringify({ series: {}, points: [[Date.now() - 5 * 60000, { '300|': 1 }]] }));
+    const due1 = autoDue(deps).join();
+    fs.writeFileSync(hfile, JSON.stringify({ series: {}, points: [[Date.now() - 20 * 60000, { '300|': 1 }]] }));
+    const due2 = autoDue(deps).join();
+    const read = await autoRead(deps);
+    const due3 = autoDue(deps).join();
+    check(due0 === 'h:x-test' && due1 === '' && due2 === 'h:x-test' && read.join() === 'h:x-test' && due3 === '', `the server's round skips an agent read in the last 15 minutes (${[due0, due1, due2, read.join(), due3].join(' / ')})`);
+    fs.rmSync(hfile, { force: true });
+    // CRUNCH_USAGE_AUTO=off turns the rounds off and locks the switch
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-cfg-'));
+    const url = new URL(`file:///${path.join(ROOT, 'server', 'settings.js').replace(/\\/g, '/')}`).href;
+    const run = (v) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(url)}); const s = new m.Settings(); let err = ''; try { s.setUsageAuto(true); } catch (e) { err = e.key || e.message; } console.log(JSON.stringify({ on: s.usageAuto, lock: s.public().locks.usageAuto || '', err }));`], { env: { ...process.env, CRUNCH_DATA_DIR: dir, CRUNCH_USAGE_AUTO: v }, encoding: 'utf8' }).trim().split('\n').pop());
+    const lockedOff = run('off');
+    const free = run('');
+    check(lockedOff.on === false && lockedOff.lock === 'CRUNCH_USAGE_AUTO' && lockedOff.err === 'err.usageAutoLocked' && free.on === true && !free.lock && !free.err, `CRUNCH_USAGE_AUTO=off stops the rounds and locks the switch (${JSON.stringify([lockedOff, free])})`);
+    fs.rmSync(dir, { recursive: true, force: true });
   }
   check(extractJson('{"a":1}').a === 1 && extractJson('Here:\n```json\n{"b":2}\n```\nok').b === 2, 'extractJson reads plain JSON and fenced JSON');
   const tricky = extractJson('Sure! {"a":"}{ \\" ]","b":[1,{"c":2}]} and more {"d":3}');
