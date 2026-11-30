@@ -3104,7 +3104,12 @@ window.addEventListener('keydown', (e) => {
 });
 
 // ── wiring ────────────────────────────────────────────────────────────
-['pointerdown', 'keydown'].forEach((t) => window.addEventListener(t, () => sfx.init(), { passive: true }));
+// audio opens on a gesture; iPhone counts touchend / click (not pointerdown), so all of them are listened to.
+// Back on screen, a paused or interrupted context is resumed as soon as it can be (sfx.init on the next tap).
+['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'].forEach((t) => window.addEventListener(t, () => sfx.init(), { passive: true, capture: true }));
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && sfx.ctx && sfx.ctx.state !== 'running') sfx.ctx.resume().catch(() => {});
+});
 $('btn-send').addEventListener('click', () => {
   sfx.init();
   composer.send();
@@ -3117,6 +3122,7 @@ $('shop').addEventListener('pointerdown', (e) => {
 });
 $('btn-demo').addEventListener('click', runDemo);
 $('btn-sound').addEventListener('click', () => {
+  sfx.init();
   settings.muted = !settings.muted;
   sfx.setMuted(settings.muted);
   paintSound();

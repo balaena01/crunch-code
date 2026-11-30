@@ -32,7 +32,7 @@ GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.git
 - `X-Crunch-Lang: en` を付けるとエラーが英語で返ること
 - 許可モード: 編集は自動（編集だけ自動で通す）、ボスが待っている最中にフルアクセスへ切り替えると進むこと、フルアクセスが既定にならないこと、読むだけで全部断ること、system prompt にモードが入ること
 - 連携ハーネス（`scripts/fixtures/` の偽 Claude Code / 偽 Codex / 偽 ACP エージェント（Grok Build・Gemini CLI 役）を使う）: 状態とモデル一覧、メールアドレスを出さないこと、承認が BOSS ENCOUNTER になること、拒否が届くこと、次のターンで会話を再開すること、返答のルールを足すこと、承認待ちで STOP すると中断になること
-- USAGE: 偽 Claude Code の `/usage` の文と偽 Codex の `account/rateLimits/read` が枠・リセット時刻・クレジットになること、メールアドレス・組織・アカウント ID・クレジットの ID が出ないこと、モックは一覧に出ないこと。Ollama Cloud・DeepSeek・OpenRouter の答えと x-ratelimit-* ヘッダーの形は、プロセスの中で関数を呼んで確かめる（本物の API は呼ばない）。ターン中の知らせ（偽 Claude Code の `[limit]` で `rate_limit_event` を2回送り、`limit` のイベントが1回だけ届く）、Codex の `account/rateLimits/updated` の形、上限が近いモデルを RAID の割り当てで最後に回すこと
+- USAGE: 偽 Claude Code の `/usage` の文と偽 Codex の `account/rateLimits/read` が枠・リセット時刻・クレジットになること、メールアドレス・組織・アカウント ID・クレジットの ID が出ないこと、モックは一覧に出ないこと。Ollama Cloud・DeepSeek・OpenRouter の答えと x-ratelimit-* ヘッダーの形は、プロセスの中で関数を呼んで確かめる（本物の API は呼ばない）。ターン中の知らせ（偽 Claude Code の `[limit]` で `rate_limit_event` を2回送り、`limit` のイベントが1回だけ届く）、Codex の `account/rateLimits/updated` の形、上限が近いモデルを RAID の割り当てで最後に回すこと、リセット時刻を過ぎた枠を数えないこと、「使い切った」知らせでその枠のモデルだけを止めること、読んだ値が履歴に残ること、モックの自動ベンチがモックのセッションでは効かず、手で入れたベンチは効くこと
 - AI の返答の言語: 既定は表示言語、指定した言語は表示言語より優先、「書いた言語に合わせる」は表示言語に戻ること、知らない言語は断ること
 
 `scripts/simulate.js` は、本物の ARENA / 音 / FX / 経済のモジュールを、canvas と WebAudio のスタブの上で動かす。`web/dev/replay.json` の1ターンを 60fps で再生しつつ、あらゆる入力を連打する「プレイヤー」に遊ばせ、最後に全種類 × 全段階の当たり演出の音と払い出しクライマックスを鳴らす。次の条件が崩れたら失敗する。

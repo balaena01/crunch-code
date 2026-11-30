@@ -20,8 +20,8 @@ import { Stats } from './stats.js';
 import { newRunId, saveRun, loadRun, saveWorker, loadWorker, listRunIds, snapshot, FINAL, DISPATCH_ID, RUNS_DIR } from './runlog.js';
 import { PLAN_SCHEMA, SPECIFY_SCHEMA, PLANNER_SYSTEM, plannerPrompt, specifyPrompt, normalizePlan, fallbackPlan, expandWorkflow, hasCycle, addLevels, addFileDeps } from './planner.js';
 import { askJson } from './structured.js';
-import { assign, nextCandidate, providerOf, benchMatcher, olderVersions, newestVersions } from './policy.js';
-import { nearLimit } from '../usage.js';
+import { assign, nextCandidate, providerOf, benchMatcher, raidBench, olderVersions, newestVersions } from './policy.js';
+import { nearLimit, limitHolds } from '../usage.js';
 import { runDag } from './scheduler.js';
 import { newDispatch, workerPrompt, runDispatch, endDispatchStreams, summaryOf } from './worker.js';
 import { detect, dirtyFiles, Worktrees, cleanupRecorded, WORKTREES_DIR } from './worktree.js';
@@ -72,14 +72,17 @@ export class Orchestrator {
   }
 
   // ── the bench ──────────────────────────────────────────────────────────
-  // an older version of a model ("Opus 4.8" when "Opus 5.5" is there, same provider) goes on the bench by
-  // itself, unless the user brought it back (policy.unbenched). Called when the roster, the policy or a RAID
+  // an older version of a model ("Opus 4.8" when "Opus 5.5" is there, same provider) and the mock (canned
+  // answers: a test double, not a worker) go on the bench by themselves, unless the user brought them back
+  // (policy.unbenched). Called when the roster, the policy or a RAID
   // reads it. → the policy
   syncBench() {
     const pol = this.store.policy;
     const on = benchMatcher(pol.bench);
     const back = new Set(pol.unbenched || []);
-    const add = [...olderVersions(this.settings.models())].filter((ref) => !on(ref) && !back.has(ref));
+    const models = this.settings.models();
+    const mocks = models.filter((m) => m.provider === 'mock').map((m) => m.ref);
+    const add = [...olderVersions(models), ...mocks].filter((ref) => !on(ref) && !back.has(ref));
     if (!add.length) return pol;
     return this.store.setPolicy({ bench: [...pol.bench, ...add].slice(0, 100), autoBench: [...new Set([...(pol.autoBench || []), ...add])] });
   }
@@ -112,6 +115,7 @@ export class Orchestrator {
     const models = this.settings.models();
     const newest = newestVersions(models);
     const auto = new Set(autoBench);
+    const held = limitHolds(models);
     return models.map((m) => ({
       modelRef: m.ref,
       label: m.label,
@@ -125,6 +129,8 @@ export class Orchestrator {
       benched: benched(m.ref),
       ...(newest.has(m.ref) ? { newer: newest.get(m.ref) } : {}),
       autoBench: benched(m.ref) && auto.has(m.ref),
+      mock: m.provider === 'mock',
+      ...(held(m.ref) ? { held: (({ until, minutes, scope, label }) => ({ until, minutes, scope, label }))(held(m.ref)) } : {}),
       stats: this.stats.summary('models', m.ref),
     }));
   }
@@ -338,6 +344,7 @@ class Raid {
       typeDef: (id) => this.o.store.typeDef(id),
       resolve: (ref) => this.o.settings.resolve(ref),
       nearLimit: nearLimit(this.o.settings.models()),
+      held: limitHolds(this.o.settings.models()),
     };
   }
 
@@ -542,7 +549,7 @@ class Raid {
   // both are benched the slot gets no model, and runTask fails the task with orch.reason.benched
   fillMissingSlots(tasks, slots) {
     const def = this.defaultProfile();
-    const benched = benchMatcher(this.policy.bench);
+    const benched = raidBench(this.policy.bench, this.s.modelRef, limitHolds(this.o.settings.models()), this.policy.autoBench);
     const own = def.modelRef && this.o.settings.resolve(def.modelRef);
     const ref = [own && own.ready ? def.modelRef : null, this.s.modelRef].find((r) => r && !benched(r)) || null;
     for (const t of tasks) {

@@ -51,9 +51,25 @@ export class Sfx {
     this.hum = null;
   }
 
+  // Called on every tap / key. iPhone (Safari / home-screen app) needs three things:
+  //   - resume() from a gesture iOS counts (touchend / click, not touchstart / pointerdown: main.js listens to both)
+  //   - every state other than "running" resumed: iOS leaves a context "interrupted" (not "suspended") after the
+  //     app was in the background, a call or another app's sound, and the old check never resumed that one
+  //   - a context that says "running" but whose clock stopped (seen on iOS after an audio route change) is
+  //     closed and built again
+  // A one-sample silent sound is played in the gesture too, the usual way to open iOS audio.
   init() {
     if (this.ctx) {
-      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+      const st = this.ctx.state;
+      if (st === 'closed') {
+        this.rebuild();
+        return;
+      }
+      if (st !== 'running') {
+        this.ctx.resume().catch(() => {});
+        this.unlockTick();
+      } else if (this.clockStuck()) this.rebuild();
+      else this.clockMark = { wall: performance.now(), audio: this.ctx.currentTime };
       return;
     }
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -111,7 +127,49 @@ export class Sfx {
     verbOut.gain.value = 0.34;
     this.verb.connect(verbTone).connect(verbOut).connect(this.master);
     this.noiseBuf = this._noiseBuffer(2);
-    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    if (ctx.state !== 'running') ctx.resume().catch(() => {});
+    this.unlockTick();
+  }
+
+  // a silent one-sample sound, played inside the gesture (opens audio on iOS); also notes the clock
+  unlockTick() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      /* not now */
+    }
+    this.clockMark = { wall: performance.now(), audio: ctx.currentTime };
+  }
+
+  // "running" but the audio clock has not moved for more than a second of wall time
+  clockStuck() {
+    const m = this.clockMark;
+    if (!m || !this.ctx) return false;
+    const wall = (performance.now() - m.wall) / 1000;
+    return wall > 1.2 && this.ctx.currentTime - m.audio < 0.05;
+  }
+
+  // a new context and signal chain (the old one closed or stuck); a running hum or music stops with it
+  rebuild() {
+    try {
+      this.humStop();
+    } catch {
+      /* gone */
+    }
+    try {
+      if (this.musicStop) this.musicStop(false);
+    } catch {
+      /* gone */
+    }
+    const old = this.ctx;
+    this.ctx = null;
+    if (old && old.state !== 'closed' && typeof old.close === 'function') Promise.resolve(old.close()).catch(() => {});
+    this.init();
   }
 
   // Only schedule while the context is actually running; otherwise sounds

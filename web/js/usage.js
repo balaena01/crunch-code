@@ -3,7 +3,16 @@
 // (Claude Code's /usage takes a few seconds) never holds the others.
 
 import { api } from './api.js';
-import { t } from './i18n.js';
+import { t, lang } from './i18n.js';
+
+const SVG = 'http://www.w3.org/2000/svg';
+const svgEl = (tag, attrs = {}) => {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+  return e;
+};
+const DASH = ['', '6 4', '2 3']; // the lines of one card: told apart by their pattern (the mono screen has one colour)
+const DAY = 86400000;
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -166,6 +175,7 @@ export class UsagePanel {
         if (Number.isFinite(p) && (!top || p > top.p)) top = { p, b, name: this.labels.get(key) || v.label || key, at: v.at };
       }
     }
+    this.scheduleReset();
     this.btn.classList.toggle('warm', !!top && top.p >= 70 && top.p < 90);
     this.btn.classList.toggle('hot', !!top && top.p >= 90);
     this.pct.hidden = !top;
@@ -175,6 +185,32 @@ export class UsagePanel {
     }
     this.pct.textContent = `${Math.round(top.p)}%`;
     this.btn.title = t('usage.badge.title', { name: top.name, win: windowName(top.b), pct: Math.round(top.p * 10) / 10, time: fmtWhen(top.at || Date.now()) });
+  }
+
+  // a window's reset time passed: that agent is read again 30 s later (not "91 %" until the next 15-minute read)
+  scheduleReset() {
+    clearTimeout(this.resetTimer);
+    const now = Date.now();
+    let next = Infinity;
+    for (const v of this.values.values()) for (const b of (v && v.bars) || []) if (b.resetsAt > now && b.resetsAt < next) next = b.resetsAt;
+    if (next === Infinity) return;
+    const wait = Math.min(next - now + 30000, 6 * 3600000); // a far reset: look again in 6 hours
+    this.resetTimer = setTimeout(() => this.readReset(), wait);
+  }
+
+  async readReset() {
+    const now = Date.now();
+    const due = [...this.values].filter(([, v]) => ((v && v.bars) || []).some((b) => b.resetsAt && b.resetsAt <= now)).map(([k]) => k);
+    await Promise.all(
+      due.map(async (key) => {
+        const v = await api('GET', `/api/usage/item?key=${encodeURIComponent(key)}&force=1`).catch(() => null);
+        if (!v) return;
+        this.values.set(key, v);
+        if (this.isOpen && this.cards.has(key)) this.fill(key, { key, id: v.id, label: v.label, kind: v.kind }, v);
+      }),
+    );
+    this.paintBadge();
+    this.scheduleReset();
   }
 
   get isOpen() {
@@ -207,6 +243,12 @@ export class UsagePanel {
       return;
     }
     const items = list.items || [];
+    api('GET', '/api/usage/history')
+      .then((h) => {
+        this.history = h;
+        for (const it of items) if (this.values.has(it.key) && this.cards.has(it.key)) this.fill(it.key, it, this.values.get(it.key));
+      })
+      .catch(() => {});
     if (!items.length) {
       this.body.replaceChildren(el('div', 'us-empty', t('usage.empty')));
       this.updateBtn.disabled = false;
@@ -309,9 +351,109 @@ export class UsagePanel {
         d.append(el('summary', null, t('usage.detail', { name: it.label })), el('pre', null, v.detail));
         card.append(d);
       }
+      const hist = this.history && this.history.items && this.history.items[it.key];
+      if (hist && hist.points.length >= 2) card.append(this.chart(hist, this.history.from, this.history.to));
+      else if (this.history && (v.bars || []).length) card.append(el('div', 'us-note dim', t('usage.hist.none')));
       if (v.source) card.append(el('div', 'us-source', t('usage.source', { source: v.source })));
     }
     return card;
+  }
+
+  // the last 7 days of one agent: one line per window (0-100 %), a gap where nothing was read, day lines,
+  // a legend (2 or more lines) and the values under the finger / pointer
+  chart(hist, from, to) {
+    const ids = Object.keys(hist.series)
+      .sort((a, b) => (hist.series[a].minutes || 1e9) - (hist.series[b].minutes || 1e9) || a.localeCompare(b))
+      .slice(0, 3);
+    const W = 320;
+    const H = 70;
+    const P = { l: 2, r: 2, t: 6, b: 14 };
+    const x = (at) => P.l + ((at - from) / (to - from)) * (W - P.l - P.r);
+    const y = (p) => P.t + (1 - Math.min(100, Math.max(0, p)) / 100) * (H - P.t - P.b);
+    const box = el('figure', 'us-hist');
+    const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', role: 'img' });
+    const names = ids.map((id) => windowName(hist.series[id]));
+    const lastVals = ids.map((id) => {
+      const p = [...hist.points].reverse().find((q) => q[1][id] != null);
+      return p ? p[1][id] : null;
+    });
+    svg.setAttribute('aria-label', t('usage.hist.aria', { lines: names.map((n, i) => `${n} ${lastVals[i] == null ? '?' : lastVals[i]}%`).join(', ') }));
+    // grid: 0 / 50 / 100 %, and a line at each midnight with the day under it
+    for (const p of [0, 50, 100]) svg.append(svgEl('line', { x1: P.l, x2: W - P.r, y1: y(p), y2: y(p), class: 'g' }));
+    const d0 = new Date(from);
+    d0.setHours(24, 0, 0, 0);
+    const dayFmt = new Intl.DateTimeFormat(lang, { weekday: 'short' });
+    for (let d = d0.getTime(); d < to; d += DAY) {
+      svg.append(svgEl('line', { x1: x(d), x2: x(d), y1: P.t, y2: H - P.b, class: 'g' }));
+      if (d + DAY / 2 < to) {
+        const tx = svgEl('text', { x: x(d + DAY / 2), y: H - 3, class: 'd' });
+        tx.textContent = dayFmt.format(new Date(d));
+        svg.append(tx);
+      }
+    }
+    // the lines: broken where two reads are more than 40 minutes apart
+    ids.forEach((id, i) => {
+      let dpath = '';
+      let prev = null;
+      for (const [at, vals] of hist.points) {
+        if (vals[id] == null) continue;
+        dpath += `${!prev || at - prev > 40 * 60000 ? 'M' : 'L'}${x(at).toFixed(1)},${y(vals[id]).toFixed(1)}`;
+        prev = at;
+      }
+      if (dpath) svg.append(svgEl('path', { d: dpath, class: 'l', ...(DASH[i] ? { 'stroke-dasharray': DASH[i] } : {}) }));
+    });
+    // hover: a vertical line, a dot per line, the values in a box
+    const cross = svgEl('line', { y1: P.t, y2: H - P.b, class: 'x' });
+    const dots = ids.map(() => svgEl('circle', { r: 2.6, class: 'p' }));
+    const hoverG = svgEl('g', { class: 'hv' });
+    hoverG.append(cross, ...dots);
+    svg.append(hoverG);
+    const tip = el('div', 'us-tip');
+    tip.hidden = true;
+    const show = (e) => {
+      const r = svg.getBoundingClientRect();
+      const at = from + ((e.clientX - r.left) / r.width) * (to - from);
+      let best = null;
+      for (const p of hist.points) if (!best || Math.abs(p[0] - at) < Math.abs(best[0] - at)) best = p;
+      if (!best) return;
+      hoverG.style.display = 'inline';
+      cross.setAttribute('x1', x(best[0]));
+      cross.setAttribute('x2', x(best[0]));
+      ids.forEach((id, i) => {
+        const v = best[1][id];
+        dots[i].style.display = v == null ? 'none' : 'inline';
+        if (v != null) {
+          dots[i].setAttribute('cx', x(best[0]));
+          dots[i].setAttribute('cy', y(v));
+        }
+      });
+      tip.hidden = false;
+      tip.textContent = `${fmtWhen(best[0])} · ${ids.map((id, i) => `${names[i]} ${best[1][id] == null ? '–' : `${best[1][id]}%`}`).join(' · ')}`;
+      const left = ((x(best[0]) / W) * 100).toFixed(1);
+      tip.style.left = `${left}%`;
+      tip.classList.toggle('flip', Number(left) > 60);
+    };
+    const hide = () => {
+      hoverG.style.display = 'none';
+      tip.hidden = true;
+    };
+    hide();
+    svg.addEventListener('pointermove', show);
+    svg.addEventListener('pointerdown', show);
+    svg.addEventListener('pointerleave', hide);
+    box.append(el('figcaption', 'us-hist-cap', t('usage.hist.title')), svg, tip);
+    if (ids.length >= 2) {
+      const leg = el('div', 'us-legend');
+      ids.forEach((id, i) => {
+        const item = el('span', 'us-leg');
+        const sw = svgEl('svg', { viewBox: '0 0 22 6', width: 22, height: 6 });
+        sw.append(svgEl('line', { x1: 0, x2: 22, y1: 3, y2: 3, class: 'l', ...(DASH[i] ? { 'stroke-dasharray': DASH[i] } : {}) }));
+        item.append(sw, document.createTextNode(names[i]));
+        leg.append(item);
+      });
+      box.append(leg);
+    }
+    return box;
   }
 
   bar(b) {

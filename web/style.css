@@ -1731,3 +1731,21 @@ html.is-mobile .us-foot { padding: 6px 14px 10px; }
 .usage-btn.warm { border-color: var(--orange); color: var(--orange); }
 .usage-btn.hot { border-color: var(--red); color: var(--red); }
 .usage-btn.hot .usage-pct::before { content: "! "; }
+
+/* USAGE: the last 7 days of an agent (web/js/usage.js chart) */
+.us-hist { position: relative; margin: 10px 0 2px; }
+.us-hist-cap { font-size: 10px; color: var(--dim); margin-bottom: 3px; }
+.us-hist > svg { display: block; width: 100%; height: 76px; overflow: visible; touch-action: pan-y; }
+.us-hist .g { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.us-hist .d { fill: var(--dim); font: 8px var(--mono); text-anchor: middle; }
+.us-hist .l { fill: none; stroke: var(--c); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.us-hist .x { stroke: var(--ink); stroke-width: 1; vector-effect: non-scaling-stroke; opacity: 0.6; }
+.us-hist .p { fill: var(--c); stroke: var(--bg2); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.us-tip { position: absolute; top: -6px; transform: translateX(8px); max-width: 70%; padding: 4px 7px; font: 10px var(--mono); color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; pointer-events: none; white-space: normal; z-index: 1; }
+.us-tip.flip { transform: translateX(calc(-100% - 8px)); }
+.us-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; font-size: 10px; color: var(--dim); }
+.us-leg { display: inline-flex; align-items: center; gap: 5px; }
+.us-leg svg { display: block; flex: none; width: 22px; height: 6px; }
+.us-leg .l { stroke: var(--c); stroke-width: 2; }
+/* HEROES: a model whose plan window is used up */
+.gd-held { margin-top: 6px; font-size: 11px; color: var(--red); line-height: 1.4; }
