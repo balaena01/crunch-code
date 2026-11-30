@@ -211,6 +211,7 @@ function pickStyles(kind, level, tier) {
 // A smaller moment never stomps on a bigger one that is still playing, and nothing interrupts
 // the payout finale.
 function celebrate(level, title, { color = C.lemon, rainbow = false, sub = '', x, y, kind = '', tier, entrance } = {}) {
+  if (catchingUp) return; // what happened while the connection was lost is replayed without banners
   level = Math.max(1, Math.min(5, Math.round(level)));
   const now = performance.now();
   const stillPlaying = now - lastCelebration.at < 450 + lastCelebration.level * 280;
@@ -337,7 +338,46 @@ function hudFrame(dt) {
 }
 
 // ── quest log ─────────────────────────────────────────────────────────
+// Every line is kept (up to QUEST_KEEP; past that the oldest go). The page shows the newest QUEST_SHOW; scrolling
+// up to the top puts older lines back, QUEST_SHOW at a time. It follows the newest line unless you scrolled up
+// yourself (then new lines are added below without moving what you read).
 const questEl = $('quest');
+const QUEST_SHOW = 120;
+const QUEST_KEEP = 2000;
+const questLines = []; // every kept <li>, oldest first
+let questFrom = 0; // index in questLines of the first line on the page
+let questFollow = true;
+let questAuto = -1; // the scrollTop we set ourselves
+let questLast = 0;
+function questSetTop(v) {
+  questEl.scrollTop = v;
+  questAuto = questEl.scrollTop;
+  questLast = questAuto;
+}
+function questOlder() {
+  if (!questFrom) return;
+  const from = Math.max(0, questFrom - QUEST_SHOW);
+  const anchor = questEl.firstChild;
+  const y0 = anchor ? anchor.getBoundingClientRect().top : 0;
+  const frag = document.createDocumentFragment();
+  for (let i = from; i < questFrom; i++) frag.appendChild(questLines[i]);
+  questEl.insertBefore(frag, anchor);
+  questFrom = from;
+  if (anchor) questSetTop(questEl.scrollTop + anchor.getBoundingClientRect().top - y0);
+}
+questEl.addEventListener('scroll', () => {
+  const top = questEl.scrollTop;
+  if (questAuto >= 0 && Math.abs(top - questAuto) <= 1) {
+    questLast = top;
+    return;
+  }
+  questAuto = -1;
+  const gap = questEl.scrollHeight - top - questEl.clientHeight;
+  const up = top < questLast - 1;
+  questLast = top;
+  questFollow = up ? gap < 4 : gap < 30;
+  if (top < 60) questOlder();
+}, { passive: true });
 function quest(icon, text, color = C.ink) {
   const li = document.createElement('li');
   const d = new Date();
@@ -345,9 +385,20 @@ function quest(icon, text, color = C.ink) {
   li.querySelector('.qi').textContent = icon;
   li.querySelector('.qi').style.color = toVar(color);
   li.querySelector('.qt').textContent = text;
+  questLines.push(li);
   questEl.appendChild(li);
-  while (questEl.children.length > 120) questEl.firstChild.remove();
-  questEl.scrollTop = questEl.scrollHeight;
+  if (questLines.length > QUEST_KEEP) {
+    const drop = questLines.splice(0, questLines.length - QUEST_KEEP);
+    drop.forEach((n) => n.remove());
+    questFrom = Math.max(0, questFrom - drop.length);
+  }
+  if (questFollow) {
+    // following: only the newest QUEST_SHOW stay on the page (the rest are kept for scrolling up)
+    const extra = questLines.length - questFrom - QUEST_SHOW;
+    for (let i = 0; i < extra; i++) questLines[questFrom + i].remove();
+    if (extra > 0) questFrom += extra;
+    questSetTop(questEl.scrollHeight);
+  }
   return li;
 }
 
@@ -458,8 +509,9 @@ const mobile = new Mobile({ onLayout: () => arena.resize() });
 startMarquee(); // labels cut off with "…" slide to show the rest (phones only); text cut after a few lines scrolls up (every screen)
 // phone notifications: tell the server while this device is looking (no push then), and open a tapped one
 startPushPresence();
-// a page the browser kept in its back/forward cache had its streams closed on the way out (api.js): show it fresh
-window.addEventListener('pageshow', (e) => e.persisted && location.reload());
+// a page the browser kept in its back/forward cache had its streams closed on the way out (api.js): show it fresh.
+// A running turn reconnects by itself instead (linkRetry below), so the arena keeps where it was
+window.addEventListener('pageshow', (e) => e.persisted && !(turn && turn.link) && location.reload());
 onNotificationOpen((url) => {
   const hash = new URL(url, location.href).hash;
   if (hash && hash !== location.hash) location.hash = hash;
@@ -1038,42 +1090,168 @@ function attachRun(id, run, { own = false, info = null } = {}) {
   const ctl = new AbortController();
   streamCtl = ctl;
   const back = { tools: new Map(), wf: null, appr: new Map(), last: null };
-  let end = null;
-  readSSE(`/api/sessions/${id}/stream?from=0`, {
-    signal: ctl.signal,
-    onEvent: (ev) => {
-      if (turn !== T) return;
-      if (ev.type === 'stream.live') {
-        if (!T.live) {
-          T.live = true;
-          catchUp(back);
+  // the connection: every event carries its index (seq); after a cut we ask for the events after the last one
+  // we got, so nothing is shown twice and nothing is missed
+  T.lastSeq = -1;
+  T.link = { cut: false, tries: 0, timer: 0, sub: null, chunkAt: performance.now(), connect: null };
+  const connect = () => {
+    const L = T.link;
+    if (turn !== T || ctl.signal.aborted) return;
+    clearTimeout(L.timer);
+    if (L.sub) L.sub.abort(); // a connection still hanging is replaced
+    const sub = new AbortController();
+    L.sub = sub;
+    ctl.signal.addEventListener('abort', () => sub.abort(), { once: true });
+    L.chunkAt = performance.now();
+    const again = L.cut; // a reconnect: what happened meanwhile is played without sounds or banners
+    if (again) setCatchingUp(true);
+    let end = null;
+    readSSE(`/api/sessions/${id}/stream?from=${T.lastSeq + 1}`, {
+      signal: sub.signal,
+      onChunk: () => (L.chunkAt = performance.now()),
+      onEvent: (ev) => {
+        if (turn !== T || sub !== L.sub) return;
+        if (ev.seq != null) {
+          if (ev.seq <= T.lastSeq) return;
+          T.lastSeq = ev.seq;
         }
-        return;
-      }
-      if (ev.type === 'stream.end' || ev.type === 'stream.idle') {
-        end = ev;
-        return;
-      }
-      if (T.live) handle(ev);
-      else backlog(T, back, ev);
-    },
-  })
-    .then(() => {
-      if (turn !== T) return;
-      if (end && end.type === 'stream.idle') {
-        // it finished between loading the session and connecting: just show the stored result
-        detachTurn();
-        focusSession(id, { force: true });
-        return;
-      }
-      finishTurn(end || { outcome: 'error' });
+        if (ev.type === 'stream.live') {
+          linkUp(T);
+          if (!T.live) {
+            T.live = true;
+            catchUp(back);
+          }
+          return;
+        }
+        if (ev.type === 'stream.end' || ev.type === 'stream.idle') {
+          end = ev;
+          return;
+        }
+        if (T.live) handle(ev);
+        else backlog(T, back, ev);
+      },
     })
-    .catch((err) => {
-      if (ctl.signal.aborted || turn !== T) return;
-      T.view.error(t('main.err.streamLost', { error: err.message }));
-      finishTurn({ outcome: 'error' });
-    });
+      .then(() => {
+        if (turn !== T || sub !== L.sub) return;
+        setCatchingUp(false);
+        if (end && end.type === 'stream.end') return finishTurn(end); // the server says how it ended
+        if (end && end.type === 'stream.idle') {
+          if (T.lastSeq < 0 && !again) {
+            // it finished between loading the session and connecting: just show the stored result
+            detachTurn();
+            focusSession(id, { force: true });
+          } else endedWhileAway(T, id);
+          return;
+        }
+        linkLost(T); // the stream closed without saying the turn ended: the turn goes on, connect again
+      })
+      .catch(() => {
+        if (ctl.signal.aborted || turn !== T || sub !== L.sub) return;
+        setCatchingUp(false);
+        linkLost(T);
+      });
+  };
+  T.link.connect = connect;
+  connect();
 }
+
+// ── the turn's connection: lost → reconnect ───────────────────────────
+// A phone that puts the app away, a page hidden (pagehide closes every stream) or a network that drops cuts
+// the stream while the turn goes on on the server. That is not a failure: the ARENA and the LOG say the
+// connection was lost and that it is reconnecting, and it reconnects by itself (now, when the page is shown
+// again, when the network is back, else after 0.5 / 1 / 2 / 4 / 8 / 15 s). After LINK_TRIES failed tries it
+// says so and offers a button. TURN FAILED only comes from the server's own end of the turn.
+const LINK_TRIES = 6;
+const LINK_WAIT = [500, 1000, 2000, 4000, 8000, 15000];
+const LINK_STALE = 45000; // the server sends a heartbeat every 15 s: this long without a byte = a dead connection
+let catchingUp = false;
+function setCatchingUp(on) {
+  if (catchingUp === on) return;
+  catchingUp = on;
+  sfx.setMuted(on || !!settings.muted);
+}
+
+function linkLost(T) {
+  const L = T.link;
+  if (!L || turn !== T) return;
+  const first = !L.cut;
+  L.cut = true;
+  L.tries++;
+  if (first) quest('⚠', t('main.link.lostQuest'), C.orange);
+  clearTimeout(L.timer);
+  showLink(L.tries > LINK_TRIES ? 'failed' : 'retry', L.tries);
+  if (L.tries <= LINK_TRIES) L.timer = setTimeout(() => L.connect(), LINK_WAIT[Math.min(L.tries - 1, LINK_WAIT.length - 1)]);
+}
+
+function linkUp(T) {
+  const L = T.link;
+  if (!L) return;
+  clearTimeout(L.timer);
+  setCatchingUp(false);
+  if (L.cut) quest('↻', t('main.link.backQuest'), C.mint);
+  L.cut = false;
+  L.tries = 0;
+  showLink(null);
+}
+
+// try again at once (the page came back, the network came back, or the button)
+function linkRetry(fresh = true) {
+  const T = turn;
+  if (!T || !T.link) return;
+  const L = T.link;
+  if (L.cut) {
+    if (fresh) L.tries = Math.min(L.tries, LINK_TRIES - 1);
+    showLink('retry', L.tries + 1);
+    L.connect();
+  } else if (performance.now() - L.chunkAt > 20000 && L.sub) L.sub.abort(); // no byte for 20 s (a heartbeat comes every 15 s): replace it
+}
+
+// the turn ended while we were away: how it ended comes from the stored turn
+async function endedWhileAway(T, id) {
+  showLink(null);
+  let outcome = 'ok';
+  try {
+    const d = await api('GET', `/api/sessions/${id}?last=1`);
+    const rec = (d.turns || []).find((r) => r.id === T.turnId);
+    outcome = rec ? (rec.outcome === 'ok' ? 'ok' : rec.outcome === 'aborted' ? 'aborted' : 'error') : d.session && d.session.lastOutcome === 'error' ? 'error' : 'ok';
+  } catch {
+    /* the outcome stays unknown: shown as cleared, the stored turn below says the rest */
+  }
+  if (turn !== T) return;
+  quest('↻', t('main.link.endedAway'), C.cyan);
+  finishTurn({ outcome });
+  if (focusId === id) focusSession(id, { force: true }); // the LOG gets the whole stored turn
+}
+
+// the box in the ARENA and the line in the LOG: null hides both
+function showLink(state, n = 1) {
+  for (const id of ['arena-conn', 'log-conn']) {
+    const el = $(id);
+    if (!el) continue;
+    if (!state) {
+      el.hidden = true;
+      continue;
+    }
+    el.hidden = false;
+    el.classList.toggle('failed', state === 'failed');
+    el.querySelector('b').textContent = state === 'failed' ? t('main.link.failedTitle') : t('main.link.lost');
+    el.querySelector('span').textContent = state === 'failed' ? t('main.link.failed', { n: LINK_TRIES }) : t('main.link.retrying', { n });
+    el.querySelector('button').hidden = state !== 'failed';
+  }
+  if (state && mobile.on) mobile.ticker('⚠', state === 'failed' ? t('main.link.failedTitle') : t('main.link.lost'));
+}
+for (const id of ['arena-conn', 'log-conn']) {
+  const b = $(id) && $(id).querySelector('button');
+  if (b) b.addEventListener('click', () => linkRetry(true));
+}
+window.addEventListener('online', () => linkRetry(true));
+window.addEventListener('pageshow', () => linkRetry(true));
+document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && linkRetry(true));
+// a connection that went silent (no heartbeat) is replaced
+setInterval(() => {
+  const L = turn && turn.link;
+  if (L && !L.cut && L.sub && performance.now() - L.chunkAt > LINK_STALE) L.sub.abort();
+}, 5000);
 
 function backlog(T, back, ev) {
   viewEvent(T.view, ev);
@@ -1196,6 +1374,9 @@ function detachTurn() {
   party.close();
   workerLog.close();
   if (!turn) return;
+  if (turn.link) clearTimeout(turn.link.timer);
+  showLink(null);
+  setCatchingUp(false);
   turn = null;
   demoBot.on = false;
   hideEncounter();
@@ -1215,6 +1396,12 @@ function stopTurn() {
 function finishTurn(end = {}) {
   const T = turn;
   if (!T) return;
+  if (T.link) {
+    clearTimeout(T.link.timer);
+    if (T.link.sub) T.link.sub = null; // a late answer of the old connection is not this turn's any more
+  }
+  showLink(null);
+  setCatchingUp(false);
   if (T.sessionId) refreshCtxChip(T.sessionId);
   streamCtl = null;
   demoBot.on = false;
@@ -3012,7 +3199,14 @@ $('enc-name').after(encWorker);
 const encScope = document.createElement('div');
 encScope.className = 'enc-scope';
 encScope.hidden = true;
-document.querySelector('#encounter .enc-actions').before(encScope);
+$('enc-body').appendChild(encScope); // the last thing in the part that scrolls; the buttons stay below it
+// the scrolling part fades out at its bottom while more of the request is below (style.css .enc-body.more)
+function encMore() {
+  const b = $('enc-body');
+  b.classList.toggle('more', b.scrollHeight - b.scrollTop - b.clientHeight > 2);
+}
+$('enc-body').addEventListener('scroll', encMore, { passive: true });
+window.addEventListener('resize', () => !$('encounter').hidden && encMore());
 // "… {heads} …" with each head as <code>, joined by "or"
 function headsInto(node, key, heads) {
   const [before, after = ''] = t(key, { heads: '\u0000' }).split('\u0000');
@@ -3078,10 +3272,13 @@ function openEncounter(ev) {
   renderPreview(ev.preview);
   $('enc-always').hidden = high || !!ev.noAlways; // never offer "always" for destructive commands, nor where the server takes no "always" (a merge)
   renderScope(ev);
+  $('enc-body').scrollTop = 0; // a long request scrolls inside the card; it opens at its top
   $('enc-allow-key').textContent = high ? t('main.enc.allowHold') : t('main.enc.allowKey');
   $('enc-queue').textContent = encounter.queue.length ? `+${encounter.queue.length} more waiting` : '';
   $('enc-hold').style.transform = 'scaleX(0)';
   el.hidden = false;
+  requestAnimationFrame(encMore);
+  setTimeout(encMore, 400); // again after the arena has grown (phones) and the card's entrance
   el.classList.add('arming');
   setTimeout(() => el.classList.remove('arming'), 450);
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
@@ -3448,8 +3645,10 @@ const COMBO_HOLD_AFTER = 2;
 function quietSeconds(now) {
   const T = turn;
   if (!T || !T.live || !busy || encounter.active || party.pendingGate || T.lastEvAt == null) return 0;
+  if (T.link && T.link.cut) return 0; // the connection is lost: that box shows instead of WAITING
   return Math.max(0, (now - T.lastEvAt) / 1000);
 }
+const linkCut = () => !!(turn && turn.link && turn.link.cut);
 
 let rainbowHue = 190;
 let mobileSyncT = 0;
@@ -3458,7 +3657,7 @@ function loop(now) {
   lastT = now;
   const quiet = quietSeconds(now);
   arena.waiting(quiet);
-  heat.tick(dt, { waiting: quiet >= COMBO_HOLD_AFTER });
+  heat.tick(dt, { waiting: quiet >= COMBO_HOLD_AFTER || linkCut() }); // a lost connection is waiting too
   const warmth = Math.max(composer.tick(dt), heat.heat() * 0.85);
   root.style.setProperty('--heat', warmth.toFixed(3));
   battleBox(dt);
@@ -3625,6 +3824,9 @@ const DEV_CMD_BOSS = {
   code: { command: 'node -e "console.log(process.version)"', headsWhy: 'code', noAlways: true },
   wrap: { command: 'timeout 580 node scripts/server-test.js', heads: ['timeout 580 node scripts/'] },
   high: { command: 'rm -rf build', heads: ['rm -rf'], risk: 'high', noAlways: true },
+  // the shapes that pushed the buttons out of a phone's arena: many heads, a long command
+  many: { command: 'cat scripts/check.js | head -40 && node scripts/i18n-check.js 2>&1 | tail -15 && git diff --stat && npm run sweep', heads: ['cat scripts/', 'head -40', 'node scripts/', 'tail -15', 'git diff', 'npm run sweep'] },
+  long: { command: `node -e "${'const a = require(\\"fs\\").readFileSync(\\"web/js/arena.js\\", \\"utf8\\"); console.log(a.split(\\"\\\\n\\").length); '.repeat(4)}" && echo done`, heads: ['node -e', 'echo done'] },
 };
 if (DEV_CMD_BOSS[params.get('boss')]) {
   const b = DEV_CMD_BOSS[params.get('boss')];

@@ -1395,6 +1395,38 @@ check(th1.evs.some((e) => e.type === 'thinking.delta') && th1.evs.some((e) => e.
   const end = th0.evs.find((e) => e.type === 'thinking.end');
   check(start && end && end.seq > start.seq && end.t - start.t >= 250 && !th0.evs.some((e) => e.type === 'thinking.delta') && th0.evs[th0.evs.length - 1].outcome === 'ok', `a thinking block without text: thinking.start, then thinking.end about 300 ms later, no delta (${start && end ? end.t - start.t : '?'} ms)`);
 }
+{
+  // a stream cut in the middle of a turn (a phone put the app away): the page reconnects from the event after
+  // the last one it got. Nothing is missed or shown twice, the turn went on meanwhile, and the end says how it
+  // ended. Once the turn is over, a reconnect gets stream.idle and the stored turn has the outcome.
+  const text = 'cut me [hidden-think:500] [slow-tool:700]';
+  const allow = (ev) => ev.type === 'approval.request' && setTimeout(() => request('POST', '/api/approval', { id: ev.id, decision: 'allow' }), 50);
+  const begun = await request('POST', `/api/sessions/${H1.id}/turn`, { content: text, display: { text } });
+  const first = [];
+  const s1 = sse('GET', `/api/sessions/${H1.id}/stream?from=0`, undefined, (ev) => {
+    first.push(ev);
+    allow(ev);
+  });
+  for (let i = 0; i < 150 && !first.some((e) => e.type === 'thinking.start'); i++) await sleep(20);
+  s1.close();
+  await sleep(800); // the turn goes on while nobody listens (its BOSS waits for the reconnect to answer it)
+  const lastSeq = Math.max(...first.filter((e) => e.seq != null).map((e) => e.seq));
+  const second = [];
+  await sse('GET', `/api/sessions/${H1.id}/stream?from=${lastSeq + 1}`, undefined, (ev) => {
+    second.push(ev);
+    allow(ev);
+  }).done;
+  const seqs = [...first, ...second].filter((e) => e.seq != null).map((e) => e.seq);
+  const tail = second[second.length - 1] || {};
+  const next = second.find((e) => e.seq != null);
+  check(begun.status === 202 && first.some((e) => e.type === 'thinking.start') && seqs.every((s, i) => s === i) && next && next.seq === lastSeq + 1 && tail.type === 'stream.end' && tail.outcome === 'ok' && second.some((e) => e.type === 'tool.result'),
+    `a cut stream picks up from the next event: none missed or doubled, the end has its outcome (cut after seq ${lastSeq}, then ${second.length} events from ${next && next.seq}, last ${tail.type}:${tail.outcome}, in order ${seqs.every((s, i) => s === i)}, tool result ${second.some((e) => e.type === 'tool.result')}, types ${second.map((e) => e.type).join(' ')})`);
+  const idle = [];
+  await sse('GET', `/api/sessions/${H1.id}/stream?from=${lastSeq + 1}`, undefined, (ev) => idle.push(ev)).done;
+  const after = (await request('GET', `/api/sessions/${H1.id}?last=1`)).json;
+  const rec = after && after.turns && after.turns[after.turns.length - 1];
+  check(idle.length === 1 && idle[0].type === 'stream.idle' && rec && rec.id === begun.json.turnId && rec.outcome === 'ok', `after the end a reconnect gets stream.idle, and the stored turn says how it ended (${idle.map((e) => e.type).join()}, ${rec && rec.outcome})`);
+}
 // a limit notice during the turn (rate_limit_event) becomes one 'limit' event, said once
 {
   const tl = await sessionTurn(H1.id, 'check [limit]', () => 'deny');

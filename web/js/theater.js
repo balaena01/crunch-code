@@ -755,13 +755,23 @@ class ForgeAct extends Act {
     return 0.42;
   }
 
+  // the beat is the moment the hammer lands: sparks fly up from the anvil's face
   onBeat() {
     const b = this.box;
-    this.env.spawn(b.cx + 10, b.cy + 6, 14, { colors: [C.orange, C.lemon, '#fff'], speed: 260, g: 600, life: 0.5 });
+    this.env.spawn(b.cx + 6, b.cy + 20, 14, { colors: [C.orange, C.lemon, '#fff'], speed: 260, g: 600, life: 0.5, angle: -Math.PI / 2, spread: Math.PI * 0.9 });
   }
 
   stampText() {
     return 'FORGED';
+  }
+
+  // the hammer's angle around its grip over one beat (p 0 → 1). 0 = the head flat on the anvil, positive =
+  // raised above it. It lands at p = 0 (the beat), bounces a little, rises slowly, then slams down.
+  static swing(p) {
+    if (p < 0.12) return 0.16 * Math.sin((p / 0.12) * Math.PI);
+    if (p < 0.8) return 1.2 * ease((p - 0.12) / 0.68);
+    const k = (p - 0.8) / 0.2;
+    return 1.2 * (1 - k * k);
   }
 
   drawWork(g) {
@@ -784,10 +794,13 @@ class ForgeAct extends Act {
     glow.addColorStop(1, '#ff8a3d');
     g.fillStyle = glow;
     g.fillRect(ax - 36, ay - 10, 72, 9);
+    // the grip is to the right of the anvil; the handle points left from it, the head at its far end. A positive
+    // angle turns the head up (a clockwise turn on screen moves a left-pointing handle upward), so it comes
+    // down onto the anvil from above
     const p = clamp((this.beatEvery - this.beatT) / this.beatEvery, 0, 1);
-    const ang = -1.4 + 1.4 * (p < 0.25 ? ease(p / 0.25) : 1 - (p - 0.25) / 0.75);
+    const ang = ForgeAct.swing(p);
     g.save();
-    g.translate(ax + 70, ay - 30);
+    g.translate(ax + 70, ay - 24); // at angle 0 the head's lower edge (y + 14) rests on the anvil's face (ay - 10)
     g.rotate(ang);
     g.fillStyle = '#8a5a2b';
     g.fillRect(-60, -3, 60, 6);

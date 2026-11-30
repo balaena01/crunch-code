@@ -81,7 +81,14 @@ export default {
     'main.sys.sendFailed': '<b>✗</b> 送信できませんでした: {error}',
     'main.sys.openFailed': '<b>✗</b> セッションを開けません: {error}',
     'main.sys.noServer': '<b>✗</b> サーバーに接続できません',
-    'main.err.streamLost': 'ストリームが切れました: {error}',
+    // the turn's connection (attachRun): lost, reconnecting, given up
+    'main.link.lost': '接続が切れました。つなぎ直しています',
+    'main.link.retrying': '{n} 回目。接続が切れても、サーバーはターンを止めません。',
+    'main.link.failedTitle': '接続が戻りません',
+    'main.link.failed': '{n} 回つなぎ直せませんでした。ターンはサーバーで続いているかもしれません。画面に戻ったとき・ネットが戻ったときにも、もう一度つなぎます。',
+    'main.link.lostQuest': '接続が切れました。つなぎ直しています',
+    'main.link.backQuest': '接続が戻りました',
+    'main.link.endedAway': '接続が戻ったとき、ターンはもう終わっていました',
     'main.err.interrupted': '中断: サーバーが停止したため、このターンは完了していません',
 
     // empty-session card (HTML)
@@ -263,7 +270,13 @@ export default {
     'main.sys.sendFailed': '<b>✗</b> Could not send: {error}',
     'main.sys.openFailed': "<b>✗</b> Can't open the session: {error}",
     'main.sys.noServer': "<b>✗</b> Can't connect to the server",
-    'main.err.streamLost': 'Lost the stream: {error}',
+    'main.link.lost': 'Connection lost. Reconnecting',
+    'main.link.retrying': 'Try {n}. A lost connection does not stop the turn on the server.',
+    'main.link.failedTitle': 'The connection is not back',
+    'main.link.failed': 'Could not reconnect after {n} tries. The turn may still be running on the server. It tries again when you come back to the page or the network returns.',
+    'main.link.lostQuest': 'Connection lost. Reconnecting',
+    'main.link.backQuest': 'Connection back',
+    'main.link.endedAway': 'When the connection came back, the turn had already ended',
     'main.err.interrupted': 'Stopped: the server shut down, so this turn did not finish',
 
     // empty-session card (HTML)

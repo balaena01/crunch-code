@@ -758,10 +758,11 @@ html:not(.is-mobile) .touch-only { display: none; }
   left: 10px;
   right: 10px;
   bottom: 10px;
-  max-height: calc(100% - 20px); /* grows only as far as its content needs: the buttons always stay inside */
+  max-height: calc(100% - 20px); /* grows only as far as its content needs */
   display: flex;
   flex-direction: column;
   gap: 6px;
+  overflow: hidden;
   padding: 10px 12px;
   background: rgba(6, 7, 8, 0.94);
   border: 2px solid var(--enc);
@@ -772,6 +773,13 @@ html:not(.is-mobile) .touch-only { display: none; }
 }
 .encounter[hidden] { display: none; }
 @keyframes enc-in { from { transform: translateY(24px) scale(0.96); opacity: 0; } }
+/* everything above the buttons scrolls inside the card when it does not fit; the buttons never leave it */
+.enc-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.enc-body > *, .enc-body .enc-preview { flex: none; }
+.enc-body.more { -webkit-mask-image: linear-gradient(#000 calc(100% - 22px), transparent); mask-image: linear-gradient(#000 calc(100% - 22px), transparent); }
+.enc-actions, .enc-queue { flex: none; }
+/* on a phone the arena gets more of the page while a BOSS waits, so more of the request can be read */
+html.is-mobile .arena-panel:has(.encounter:not([hidden])) { flex-basis: 58%; }
 .enc-head { display: flex; justify-content: space-between; align-items: center; }
 .enc-title { font-family: var(--body); font-size: 11px; letter-spacing: 0.08em; color: var(--enc); }
 .enc-risk { font-family: var(--body); font-size: 10px; padding: 2px 8px; border-radius: 6px; background: var(--enc); color: var(--on); }
@@ -1312,6 +1320,11 @@ html.is-mobile .m-menu #sessions { flex-direction: column; align-items: stretch;
 html.is-mobile .m-menu .stabs { flex-direction: column; overflow: visible; mask-image: none; padding: 0; }
 html.is-mobile .m-menu .stab { max-width: none; min-width: 0; flex: none; }
 .m-menu-btns { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid var(--line); }
+/* the menu scrolls as one long page: nothing in it may shrink to fit (with many sessions the list was squeezed
+   and ran over DEMO / SESSIONS / SHOP, more so on iPhone where buttons shrink below their text) */
+html.is-mobile .m-menu > *, html.is-mobile .m-menu #sessions > *, html.is-mobile .m-menu .stabs > *, html.is-mobile .m-menu-btns > * { flex: none; }
+html.is-mobile .m-menu #sessions .sbar-spacer { display: none; }
+html.is-mobile .m-menu { padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); }
 html.is-mobile .m-menu-btns .chip { text-align: left; padding: 10px 12px; font-size: 13px; }
 @media (prefers-reduced-motion: reduce) { .m-badge { animation: none; } }
 
@@ -1663,6 +1676,25 @@ html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: 
 /* the line at the top of a long session's LOG: older turns load as it comes near (or on a click) */
 .history-more { align-self: center; font: 11px var(--mono); letter-spacing: 0.08em; color: var(--dim); background: none; border: 1px dashed var(--line); padding: 6px 14px; cursor: pointer; }
 .history-more:hover { color: var(--ink); border-color: var(--ink2); }
+/* inside a long turn: the older blocks kept off the page (transcript.js TURN_SHOW) */
+.turn-fold { display: block; width: 100%; margin: 2px 0 6px; font: 11px var(--mono); letter-spacing: 0.04em; color: var(--dim); background: none; border: 1px dashed var(--line); padding: 6px 10px; text-align: left; cursor: pointer; }
+.turn-fold:hover { color: var(--ink); border-color: var(--ink2); }
+/* the turn's connection was lost (main.js showLink): a box over the ARENA and a line at the bottom of the LOG */
+.conn-box { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 8px 12px; background: rgba(0, 0, 0, 0.86); border: 1px solid var(--orange); color: var(--ink); font: 12px/1.45 var(--body); z-index: 5; }
+.conn-box[hidden] { display: none; }
+.conn-box b { color: var(--orange); font-weight: 700; }
+.conn-box span { color: var(--ink2); }
+.conn-box button { margin-left: auto; }
+.conn-box.failed { border-color: var(--red); }
+.conn-box.failed b { color: var(--red); }
+.arena-conn { position: absolute; left: 10px; right: 10px; top: 10px; }
+.log-conn { position: absolute; left: 10px; right: 10px; bottom: 10px; }
+html.is-mobile .conn-box { font-size: 13px; }
+html.is-mobile .conn-box button { padding: 8px 14px; font-size: 13px; }
+/* ▼ NEWEST: something new came while you read further up (a tap goes down and follows again) */
+.log-newest { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 3; padding: 7px 14px; font: 12px var(--body); color: var(--on); background: var(--ink); border: 1px solid var(--ink); box-shadow: 0 0 0 3px var(--bg); white-space: nowrap; }
+.log-newest[hidden] { display: none; }
+html.is-mobile .log-newest { font-size: 13px; padding: 9px 16px; }
 .transcript { overflow-anchor: none; } /* older turns keep their place by hand (Transcript.prepend), the same on every browser */
 /* ── equipment (equipments.js): the 🎒 chip, its menu, the emblem on equipment tools in the LOG ── */
 .equip-btn { white-space: nowrap; color: var(--dim); }
@@ -1777,3 +1809,4 @@ html.is-mobile .us-foot { padding: 6px 14px 10px; }
 .us-leg .l { stroke: var(--c); stroke-width: 2; }
 /* HEROES: a model whose plan window is used up */
 .gd-held { margin-top: 6px; font-size: 11px; color: var(--red); line-height: 1.4; }
+.log-conn:not([hidden]) ~ .log-newest { bottom: 76px; }

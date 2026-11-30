@@ -142,16 +142,27 @@ export function fmtBig(n) {
   return `${v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0)}${units[u]}`;
 }
 
+// The short description of a tool call (its card, the quest log, the LOG row): the argument that says what
+// it works on, in this order; else the first other text argument. A true / false / number alone is never it
+// (Claude Code's Edit sends replace_all: false, which showed as "Edit false"). A long path keeps its end.
+const LABEL_KEYS = ['file_path', 'path', 'notebook_path', 'command', 'pattern', 'url', 'query', 'name', 'title', 'description', 'prompt', 'skill'];
+const PATH_KEYS = new Set(['file_path', 'path', 'notebook_path']);
+const LABEL_MAX = 48;
 export function argsLabel(args) {
   let obj = args;
   if (typeof args === 'string') {
     try {
       obj = JSON.parse(args);
     } catch {
-      return args.slice(0, 48);
+      return args.slice(0, LABEL_MAX);
     }
   }
-  if (!obj || typeof obj !== 'object') return '';
-  const v = obj.path || obj.pattern || obj.name || obj.command || obj.query || Object.values(obj)[0];
-  return v == null ? '' : String(v).slice(0, 48);
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return '';
+  const text = (v) => (typeof v === 'string' && v.trim() && !/^(true|false)$/i.test(v.trim()) ? v.trim() : '');
+  let key = LABEL_KEYS.find((k) => text(obj[k]));
+  if (!key) key = Object.keys(obj).find((k) => text(obj[k]));
+  if (!key) return '';
+  const v = text(obj[key]).replace(/\s+/g, ' ');
+  if (v.length <= LABEL_MAX) return v;
+  return PATH_KEYS.has(key) ? `…${v.slice(-(LABEL_MAX - 1))}` : v.slice(0, LABEL_MAX);
 }

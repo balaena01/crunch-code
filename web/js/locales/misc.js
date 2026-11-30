@@ -47,6 +47,9 @@ export default {
     'att.max': '添付は{n}件までです',
     'att.tooBig': '大きすぎます（{size}KB > {max}KB）',
     'att.binary': 'バイナリファイルは添付できません（テキストか画像のみ）',
+    // transcript.js: the newest-line button, a long turn's folded blocks
+    'tr.newest': '▼ 最新へ',
+    'tr.fold.more': '＋ 前の {n} 件のうち {k} 件を表示',
     // transcript.js: a thinking block that sent no text
     'tr.thinkHidden': '中身は届かなかった',
     'tr.thinkHiddenFor': '{s}秒 · 中身は届かなかった',
@@ -118,6 +121,8 @@ export default {
     'att.max': (v) => (v.n === 1 ? 'Only 1 attachment allowed' : `Up to ${v.n} attachments`),
     'att.tooBig': 'Too big ({size}KB > {max}KB)',
     'att.binary': 'Can’t attach binary files (text or images only)',
+    'tr.newest': '▼ NEWEST',
+    'tr.fold.more': (v) => `+ Show ${v.k} of ${v.n} earlier item${v.n === 1 ? '' : 's'}`,
     'tr.thinkHidden': 'text not sent',
     'tr.thinkHiddenFor': '{s}s · text not sent',
     'arena.lastStand': 'LAST STAND · waiting for the agent to finish',
