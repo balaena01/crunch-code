@@ -192,6 +192,38 @@ function cached(key, force, make) {
   return job;
 }
 
+// ── for the RAID: models whose plan is nearly used up ─────────────────────
+// one model against one agent's last values → { pct, minutes, label, scope } of its fullest window at or above
+// the threshold, or null. A window without a scope covers every model of that agent; a scoped one ("Fable",
+// "Opus") the models whose id or label contains it; OpenRouter's free-model requests are left out.
+export function nearLimitFrom(value, model, threshold = 90) {
+  if (!value || value.state !== 'ok') return null;
+  const name = `${model.id || ''} ${model.label || ''}`.toLowerCase();
+  let top = null;
+  for (const b of value.bars || []) {
+    if (b.scope === 'free' || (b.scope && !name.includes(String(b.scope).toLowerCase()))) continue;
+    const pct = Number(b.usedPercent);
+    if (!(pct >= threshold)) continue;
+    if (!top || pct > top.pct) top = { pct: Math.round(pct), minutes: b.minutes || null, label: b.label || '', scope: b.scope || '' };
+  }
+  if (!top && value.blocked) top = { pct: 100, minutes: null, label: '', scope: '' };
+  return top;
+}
+
+// → (ref) → nearLimitFrom(...) from the values already read (nothing is read here; values older than maxAge
+// are not used). The page reads them again every 15 minutes while it is open (USAGE button).
+export function nearLimit(models, { threshold = 90, maxAge = 30 * 60 * 1000 } = {}) {
+  const byRef = new Map((models || []).map((m) => [m.ref, m]));
+  return (ref) => {
+    const m = byRef.get(ref);
+    if (!m) return null;
+    const prov = m.provider || String(ref).split('/')[0];
+    const c = cache.get(`h:${prov}`) || cache.get(`p:${prov}`);
+    if (!c || !c.value || Date.now() - c.at > maxAge) return null;
+    return nearLimitFrom(c.value, m, threshold);
+  };
+}
+
 // every agent the user has: installed harnesses, providers with a key (or on this computer)
 function targets({ settings, harnesses }) {
   const out = [];

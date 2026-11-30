@@ -1159,6 +1159,13 @@ const said = (t) => t.evs.filter((e) => e.type === 'text.delta').map((e) => e.te
 check(th1.evs.some((e) => e.type === 'tool.call' && e.name === 'Bash') && th1.evs.some((e) => e.type === 'approval.request' && e.tool === 'run_command' && e.target === 'echo hi') && th1.evs.some((e) => e.type === 'tool.result' && e.ok), 'Claude Code asks permission → BOSS ENCOUNTER → the tool result comes back');
 check(said(th1).includes('allowed=true') && said(th1).includes('rules=yes') && said(th1).includes('effort=high') && said(th1).includes('resume=none') && !said(th1).includes('SUBAGENT'), `Claude Code turn (flags, reply rules, no subagent noise): ${said(th1)}`);
 check(th1.evs.some((e) => e.type === 'thinking.delta') && th1.evs.some((e) => e.type === 'usage' && e.cacheHit === 1000) && th1.evs[th1.evs.length - 1].outcome === 'ok', 'thinking, usage and a clean end come through');
+// a limit notice during the turn (rate_limit_event) becomes one 'limit' event, said once
+{
+  const tl = await sessionTurn(H1.id, 'check [limit]', () => 'deny');
+  await tl.st.done;
+  const lims = tl.evs.filter((e) => e.type === 'limit');
+  check(lims.length === 1 && lims[0].level === 'warning' && lims[0].minutes === 300 && lims[0].usedPercent === 91 && lims[0].resetsAt === 1900000000000 && lims[0].label === 'Claude Code', `Claude Code's limit notice comes through once (${JSON.stringify(lims)})`);
+}
 const th2 = await sessionTurn(H1.id, 'again', () => 'deny');
 await th2.st.done;
 check(said(th2).includes('resume=fake-session-1') && said(th2).includes('allowed=false'), `the next turn resumes the Claude Code session, and "deny" reaches it: ${said(th2)}`);
@@ -2151,13 +2158,22 @@ async function orchUnitChecks() {
   const { extractJson, validate } = await import('../server/orchestrator/structured.js');
   const { rankOf } = await import('../server/orchestrator/stats.js');
   const { normalizePlan, PLAN_SCHEMA } = await import('../server/orchestrator/planner.js');
-  const { rankCandidates, assign, nextCandidate, olderVersions, newestVersions } = await import('../server/orchestrator/policy.js');
+  const { rankCandidates, assign, nextCandidate, olderVersions, newestVersions, reasonOf } = await import('../server/orchestrator/policy.js');
   const { BUILTIN_TYPES } = await import('../server/orchestrator/catalog.js');
   {
     // the bench takes older versions of a model by itself: same provider, same name once the version number is out
     const ms = [['claude-code/opus', 'Opus 5.5'], ['claude-code/opus-5', 'Opus 5'], ['claude-code/opus-4-8', 'Opus 4.8'], ['claude-code/fable', 'Fable 5.1'], ['claude-code/fable-5-2', 'Fable 5.2'], ['claude-code/default', 'Default (recommended)'], ['codex/gpt-6.2-sol', 'GPT-6.2-Sol'], ['codex/gpt-6-sol', 'GPT-6-Sol'], ['codex/gpt-6-luna', 'GPT-6-Luna'], ['codex/gpt-6.2-astra', 'GPT-6.2-Astra'], ['other/opus-4', 'Opus 4'], ['ollama/inkling-2-small', 'Inkling 2 Small'], ['ollama/inkling-3', 'Inkling 3']].map(([ref, label]) => ({ ref, label, provider: ref.split('/')[0] }));
     const old = [...olderVersions(ms)].sort().join();
     check(old === 'claude-code/fable,claude-code/opus-4-8,claude-code/opus-5,codex/gpt-6-sol', `older versions of the same name and provider, and nothing else (${old})`);
+    // USAGE → the RAID: a model whose window is 90 % used or more goes last, and is picked only when nothing else is left
+    const { nearLimitFrom } = await import('../server/usage.js');
+    const val = { state: 'ok', bars: [{ minutes: 10080, scope: '', usedPercent: 40 }, { minutes: 10080, scope: 'Fable', usedPercent: 93 }] };
+    check(nearLimitFrom(val, { id: 'fable', label: 'Fable 5.1' }).pct === 93 && nearLimitFrom(val, { id: 'opus', label: 'Opus 5.5' }) === null && nearLimitFrom({ state: 'ok', bars: [], blocked: true }, { id: 'x' }).pct === 100 && nearLimitFrom({ state: 'error' }, { id: 'x' }) === null,
+      'a scoped window counts only for the models it names; a blocked agent counts as 100 %');
+    const { limitEventsOf } = await import('../server/harness/codex.js');
+    const le = limitEventsOf({ rateLimits: { limitId: 'codex', primary: { usedPercent: 95, windowDurationMins: 300, resetsAt: 1900000000 }, secondary: { usedPercent: 20, windowDurationMins: 10080 } } });
+    const lr = limitEventsOf({ rateLimits: { limitId: 'codex', primary: { usedPercent: 100, windowDurationMins: 300 }, rateLimitReachedType: 'primary' } });
+    check(le.length === 1 && le[0].level === 'warning' && le[0].minutes === 300 && le[0].resetsAt === 1900000000000 && lr.length === 1 && lr[0].level === 'reached', `Codex's account/rateLimits/updated → a warning at 90 %, "reached" at the limit (${JSON.stringify([le, lr])})`);
     const nv = newestVersions(ms);
     check(nv.get('claude-code/opus-4-8').label === 'Opus 5.5' && nv.get('claude-code/fable').ref === 'claude-code/fable-5-2' && nv.get('codex/gpt-6-sol').label === 'GPT-6.2-Sol' && !nv.has('claude-code/opus'), 'each older version knows the newest version of its name (the HEROES card says it)');
   }
@@ -2224,6 +2240,14 @@ async function orchUnitChecks() {
   const tie = { bucket: (k, ref) => (ref === 'p/b' ? { n: 4, ok: 2, ms: 100 } : { n: 2, ok: 1, ms: 100 }), totals: () => ({ n: 0, ok: 0 }) };
   const tied = rankCandidates({ id: 't1', type: 'research', writes: false }, ctx({}, { stats: tie, profiles: { defaultWorker: 'default', profiles: [{ id: 'default', name: 'D', modelRef: null, tools: true, goodAt: [] }] } })).list;
   check(tied[0].modelRef === 'p/b', `a tie on score goes to the model with more results: ${tied.map((c) => `${c.modelRef}:${c.score.toFixed(3)}:${c.n}`)}`);
+  // near its plan's limit (USAGE): the strongest model goes last and is not picked while another is left
+  const nearA = (ref) => (ref === 'p/a' ? { pct: 94 } : null);
+  const nl = rankCandidates(task, ctx({}, { nearLimit: nearA })).list;
+  const nlSlot = assign([task], ctx({}, { nearLimit: nearA })).slots[0];
+  const nlFixed = assign([task], ctx({ implement: { prefer: ['fast'], strategy: 'fixed' } }, { nearLimit: (ref) => (ref === 'p/b' ? { pct: 99 } : null) })).slots[0];
+  const nlAll = assign([task], ctx({}, { nearLimit: () => ({ pct: 95 }) })).slots[0];
+  check(nl[nl.length - 1].modelRef === 'p/a' && nl[0].modelRef === 'p/b' && nlSlot.modelRef === 'p/b' && nlFixed.modelRef === 'p/a' && nlAll && nlAll.modelRef === 'p/a' && /94%|95%/.test(reasonOf(nl[nl.length - 1], 'en') + reasonOf({ ...nl[nl.length - 1], nearLimit: { pct: 95 } }, 'en')),
+    `a model near its limit goes last, even past "fixed"; when every one is near, the best is still picked (${nl.map((c) => c.modelRef)} ${nlSlot.modelRef} ${nlFixed.modelRef} ${nlAll && nlAll.modelRef})`);
   const ex = rankCandidates(task, ctx({}), undefined, { exclude: [{ profileId: 'default', modelRef: 'p/a' }] }).list;
   check(ex.length && ex[0].modelRef === 'p/b', 'a retry skips the candidates already tried');
   // the mock is a test double: never auto-picked for a real-model session, fine for a mock session

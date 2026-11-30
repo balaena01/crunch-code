@@ -272,6 +272,11 @@ export class Arena {
       if (this.t > 0) this.frame(0);
     }).observe(canvas);
     canvas.addEventListener('pointerdown', (e) => this.click(e));
+    // a long press on a phone is a hold (below), not a text selection or a context menu (style.css also turns
+    // selection off on the arena panel)
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    const panel = typeof canvas.closest === 'function' ? canvas.closest('.arena-panel') : null;
+    if (panel) panel.addEventListener('selectstart', (e) => e.preventDefault());
     // hold = rapid repeat (rush in RAID, repeated smashes in PREFILL)
     canvas.addEventListener('pointermove', (e) => {
       if (!this.hold) return;
@@ -6462,6 +6467,13 @@ export class Arena {
   }
 
   // STUCK ×n: the model repeating a failing call; a jolt and a red word over the stage
+  // a plan window nearly (or fully) used up, said by the harness during the turn
+  limit(text, reached) {
+    this.shake = Math.max(this.shake, reached ? 10 : 4);
+    this.flashAll = Math.max(this.flashAll, reached ? 0.14 : 0.06);
+    this.pop(this.w / 2, this.h * 0.26, text, reached ? C.red : C.orange, reached ? 24 : 18);
+  }
+
   stuck(n) {
     this.shake = Math.max(this.shake, 6 + Math.min(10, n * 2));
     this.flashAll = Math.max(this.flashAll, 0.12);

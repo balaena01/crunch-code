@@ -131,6 +131,8 @@ rl.on('line', async (line) => {
     const prompt = typeof content === 'string' ? content : content.filter((b) => b.type === 'text').map((b) => b.text).join(' ');
     const images = Array.isArray(content) ? content.filter((b) => b.type === 'image').length : 0;
     out({ type: 'system', subtype: 'init', session_id: session, model, tools: ['Read', 'Bash', 'Edit'] });
+    // "[limit]" in the prompt: the plan's 5-hour window is nearly used up (said twice: the harness says it once)
+    if (prompt.includes('[limit]')) for (let i = 0; i < 2; i++) out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', rateLimitType: 'five_hour', utilization: 0.91, resetsAt: 1900000000 }, session_id: session });
     const ev = (event) => out({ type: 'stream_event', event, session_id: session, parent_tool_use_id: null });
     ev({ type: 'message_start', message: { usage: { input_tokens: 120 } } });
     ev({ type: 'content_block_start', index: 0, content_block: { type: 'thinking' } });

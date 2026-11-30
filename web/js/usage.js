@@ -16,7 +16,7 @@ const fmtNum = (n) => (n == null ? '?' : Number(n).toLocaleString(undefined, { m
 const fmtTok = (n) => (n == null ? '?' : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
 
 // "12/1 12:59" (the year only when it is not this year)
-function fmtWhen(ms) {
+export function fmtWhen(ms) {
   const d = new Date(ms);
   const y = d.getFullYear() !== new Date().getFullYear() ? `${d.getFullYear()}/` : '';
   return `${y}${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -30,7 +30,7 @@ function fmtLeft(ms) {
   return t('usage.left.dh', { d: Math.floor(h / 24), h: h % 24 });
 }
 
-function windowName(b) {
+export function windowName(b) {
   let name;
   if (b.label === 'session') name = t('usage.win.session');
   else if (b.label === 'period') name = t('usage.win.period');
@@ -114,6 +114,67 @@ export class UsagePanel {
     });
     this.cards = new Map(); // key → element
     this.timer = null;
+    this.values = new Map(); // key → the last value read (the button's number)
+    this.labels = new Map(); // key → the agent's name
+  }
+
+  // the USAGE button shows the fullest window of all agents: read 5 s after the page opens, then every 15
+  // minutes while the page is on screen (the server keeps a value 60 s, so several pages read once). The RAID
+  // uses the same values to put a model near its limit last (server/usage.js nearLimit).
+  startBadge(btn) {
+    this.btn = btn;
+    this.pct = document.createElement('b');
+    this.pct.className = 'usage-pct';
+    this.pct.hidden = true;
+    btn.append(this.pct);
+    this.baseTitle = btn.title;
+    setTimeout(() => this.refreshBadge(), 5000);
+    setInterval(() => {
+      if (document.visibilityState === 'visible') this.refreshBadge();
+    }, 15 * 60 * 1000);
+  }
+
+  async refreshBadge(force = false) {
+    if (this.badgeBusy) return;
+    this.badgeBusy = true;
+    try {
+      const list = await api('GET', '/api/usage');
+      await Promise.all(
+        (list.items || []).map(async (it) => {
+          this.labels.set(it.key, it.label);
+          let v = force ? null : it.value;
+          if (!v) v = await api('GET', `/api/usage/item?key=${encodeURIComponent(it.key)}${force ? '&force=1' : ''}`).catch(() => null);
+          if (v) this.values.set(it.key, v);
+        }),
+      );
+    } catch {
+      /* the button keeps what it shows */
+    } finally {
+      this.badgeBusy = false;
+    }
+    this.paintBadge();
+  }
+
+  paintBadge() {
+    if (!this.btn) return;
+    let top = null;
+    for (const [key, v] of this.values) {
+      if (!v || v.state !== 'ok') continue;
+      for (const b of v.bars || []) {
+        if (b.scope === 'free') continue;
+        const p = Number(b.usedPercent);
+        if (Number.isFinite(p) && (!top || p > top.p)) top = { p, b, name: this.labels.get(key) || v.label || key, at: v.at };
+      }
+    }
+    this.btn.classList.toggle('warm', !!top && top.p >= 70 && top.p < 90);
+    this.btn.classList.toggle('hot', !!top && top.p >= 90);
+    this.pct.hidden = !top;
+    if (!top) {
+      this.btn.title = this.baseTitle;
+      return;
+    }
+    this.pct.textContent = `${Math.round(top.p)}%`;
+    this.btn.title = t('usage.badge.title', { name: top.name, win: windowName(top.b), pct: Math.round(top.p * 10) / 10, time: fmtWhen(top.at || Date.now()) });
   }
 
   get isOpen() {
@@ -181,6 +242,11 @@ export class UsagePanel {
   }
 
   fill(key, it, v) {
+    if (v) {
+      this.values.set(key, v);
+      this.labels.set(key, it.label);
+      this.paintBadge();
+    }
     const old = this.cards.get(key);
     if (!old || !this.isOpen) return;
     const fresh = this.draw(it, v);

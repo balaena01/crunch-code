@@ -121,6 +121,17 @@ export async function usage({ version, cwd } = {}) {
   return { state: 'ok', source: 'claude -p /usage', ...parsed };
 }
 
+// a rate_limit_event during a turn → our 'limit' event (shown at once in the ARENA and the quest log), or null
+// when there is nothing to say: 'allowed_warning' = the window is nearly used up, 'rejected' = it is used up
+const LIMIT_WINDOW = { five_hour: [300, ''], seven_day: [10080, ''], seven_day_opus: [10080, 'Opus'], seven_day_sonnet: [10080, 'Sonnet'] };
+export function limitEventOf(info = {}) {
+  const level = info.status === 'rejected' ? 'reached' : info.status === 'allowed_warning' ? 'warning' : '';
+  if (!level) return null;
+  const [minutes, scope] = LIMIT_WINDOW[info.rateLimitType] || [null, ''];
+  const u = Number(info.utilization);
+  return { type: 'limit', source: 'claude-code', label: 'Claude Code', level, minutes, scope, usedPercent: Number.isFinite(u) ? Math.round(u * 1000) / 10 : null, resetsAt: Number(info.resetsAt) ? Number(info.resetsAt) * 1000 : null };
+}
+
 export const LOGIN_METHODS = [
   { id: 'claudeai', args: ['auth', 'login', '--claudeai'] },
   { id: 'console', args: ['auth', 'login', '--console'] },
@@ -273,6 +284,7 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
     let failed = null;
     let stderr = '';
     const toolCalls = new Set();
+    const limitsSaid = new Set(); // a limit notice is said once per turn (per level and window)
     const asking = new Map(); // can_use_tool request id → AbortController (closes the encounter if withdrawn)
     const blocks = new Map(); // stream content-block index → kind
 
@@ -328,6 +340,15 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
           case 'system':
             if (msg.subtype === 'init' && msg.session_id && onSession) onSession(msg.session_id);
             break;
+          case 'rate_limit_event': {
+            const lim = limitEventOf(msg.rate_limit_info || {});
+            const k = lim && `${lim.level}|${lim.minutes}|${lim.scope}`;
+            if (lim && !limitsSaid.has(k)) {
+              limitsSaid.add(k);
+              emit(lim);
+            }
+            break;
+          }
           case 'stream_event': {
             const ev = msg.event || {};
             if (ev.type === 'content_block_start') {

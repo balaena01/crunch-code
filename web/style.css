@@ -706,6 +706,9 @@ code { font-family: var(--mono); }
   mix-blend-mode: multiply;
 }
 #arena { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: manipulation; }
+/* holding a finger on the arena is a game input (rapid repeat): on a phone it must not start a text selection
+   or open the copy / look-up menu, on the arena or on the boxes next to it */
+.arena-panel, .arena-panel *, #kujira, #kujira *, #combo-box, #combo-box *, #m-row, #m-row * { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 /* the monitor (screen.js) shows the arena; the 2D canvas stays on top, invisible, and takes the clicks */
 .arena-wrap > canvas { position: absolute; inset: 0; }
 .arena-screen { width: 100%; height: 100%; display: block; pointer-events: none; }
@@ -1665,13 +1668,14 @@ html.is-mobile .banner .b-sub { -webkit-text-stroke: 0.06em #05030b; paint-order
 
 /* ── USAGE: each agent's plan usage (web/js/usage.js) ───────────────────── */
 .usage-btn { position: relative; }
-.us-card { width: min(760px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; background: linear-gradient(180deg, var(--panel2), var(--panel)); border: 2px solid var(--cyan); border-radius: 16px; box-shadow: 8px 8px 0 var(--shadow), 0 0 50px color-mix(in srgb, var(--cyan) 12%, transparent); overflow: hidden; outline: none; animation: gm-open 0.28s cubic-bezier(.2, 1.3, .4, 1); transform-origin: 50% 0; }
+.us-card { width: min(760px, 100%); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; background: linear-gradient(180deg, var(--panel2), var(--panel)); border: 2px solid var(--cyan); border-radius: 16px; box-shadow: 8px 8px 0 var(--shadow), 0 0 50px color-mix(in srgb, var(--cyan) 12%, transparent); overflow: hidden; outline: none; animation: gm-open 0.28s cubic-bezier(.2, 1.3, .4, 1); transform-origin: 50% 0; }
 .us-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 2px solid var(--line); }
 .us-head b { font: 400 16px var(--display); color: var(--cyan); letter-spacing: 0.06em; flex: none; }
 .us-sub { flex: 1; min-width: 0; font-size: 11px; color: var(--dim); line-height: 1.5; }
 .us-update { flex: none; }
 .us-update:disabled { opacity: 0.5; cursor: progress; }
-.us-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px 6px; display: flex; flex-direction: column; gap: 10px; }
+.us-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 12px 16px 6px; display: flex; flex-direction: column; gap: 10px; }
+.us-body > * { flex: none; }
 .us-foot { padding: 8px 16px 12px; font-size: 11px; color: var(--dim); border-top: 1px dashed var(--line); }
 .us-empty, .us-error { padding: 18px 4px; color: var(--dim); font-size: 13px; line-height: 1.6; }
 .us-agent { --c: var(--lemon); position: relative; padding: 10px 12px 10px 14px; border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: 10px; background: var(--bg2); overflow: hidden; }
@@ -1708,6 +1712,11 @@ html.is-mobile .banner .b-sub { -webkit-text-stroke: 0.06em #05030b; paint-order
 .us-detail summary { cursor: pointer; }
 .us-detail pre { margin: 6px 0 0; padding: 8px 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 11px/1.5 var(--mono); color: var(--ink2, var(--ink)); background: rgba(0, 0, 0, 0.25); border: 1px solid var(--line); border-radius: 8px; }
 .us-source { margin-top: 6px; font: 10px var(--mono); color: var(--dim); word-break: break-all; }
+/* a phone: the card fits the visible screen (100dvh, not 100vh: Safari's toolbars are not counted out of
+   100vh), the header and the footer stay, the list scrolls between them */
+html.is-mobile .modal.usage { padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom)); }
+html.is-mobile .us-card { max-height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); border-radius: 12px; }
+html.is-mobile .us-foot { padding: 6px 14px 10px; }
 @media (max-width: 640px) {
   .us-head { flex-wrap: wrap; }
   .us-sub { flex-basis: 100%; order: 3; }
@@ -1716,3 +1725,9 @@ html.is-mobile .banner .b-sub { -webkit-text-stroke: 0.06em #05030b; paint-order
 @media (prefers-reduced-motion: reduce) {
   .us-track i, .us-scan::after, .us-agent.reading::before, .us-agent.reading .us-when { animation: none; }
 }
+
+/* the USAGE button: the fullest window of all agents (web/js/usage.js startBadge) */
+.usage-btn .usage-pct { margin-left: 6px; font: 400 11px var(--mono); letter-spacing: 0; }
+.usage-btn.warm { border-color: var(--orange); color: var(--orange); }
+.usage-btn.hot { border-color: var(--red); color: var(--red); }
+.usage-btn.hot .usage-pct::before { content: "! "; }

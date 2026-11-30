@@ -190,6 +190,20 @@ export function shapeCodexLimits(r = {}) {
   return { plan, bars, lines, blocked: r.ordinaryUsageAllowed === false };
 }
 
+// account/rateLimits/updated during a turn → our 'limit' events: a window 90 % used or more ('warning'), or a
+// limit reached ('reached')
+export function limitEventsOf(params = {}) {
+  const shaped = shapeCodexLimits(params.rateLimits ? { rateLimits: params.rateLimits } : params);
+  const out = [];
+  const reached = shaped.lines.find((l) => l.key === 'reached');
+  for (const b of shaped.bars) {
+    if (b.usedPercent >= 100 || (reached && b.usedPercent >= 90)) out.push({ type: 'limit', source: 'codex', label: 'Codex', level: 'reached', minutes: b.minutes, scope: b.scope, usedPercent: b.usedPercent, resetsAt: b.resetsAt });
+    else if (b.usedPercent >= 90) out.push({ type: 'limit', source: 'codex', label: 'Codex', level: 'warning', minutes: b.minutes, scope: b.scope, usedPercent: b.usedPercent, resetsAt: b.resetsAt });
+  }
+  if (reached && !out.some((e) => e.level === 'reached')) out.push({ type: 'limit', source: 'codex', label: 'Codex', level: 'reached', minutes: null, scope: '', usedPercent: null, resetsAt: null });
+  return out;
+}
+
 export async function usage({ cwd } = {}) {
   if (!bin()) return { state: 'notInstalled' };
   try {
@@ -278,6 +292,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   let turnId = null;
   let finalText = '';
   let usage = null;
+  const limitsSaid = new Set(); // a limit notice is said once per turn (per level and window)
   let failed = null;
   let done = null;
   const items = new Map(); // item id → item (fileChange diffs for their approval card)
@@ -385,6 +400,14 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       }
       case 'thread/tokenUsage/updated':
         usage = (p.tokenUsage && (p.tokenUsage.last || p.tokenUsage.total)) || usage;
+        break;
+      case 'account/rateLimits/updated':
+        for (const lim of limitEventsOf(p)) {
+          const k = `${lim.level}|${lim.minutes}|${lim.scope}`;
+          if (limitsSaid.has(k)) continue;
+          limitsSaid.add(k);
+          emit(lim);
+        }
         break;
       case 'error':
         if (p.willRetry) break;
