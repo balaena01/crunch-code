@@ -128,6 +128,16 @@ export class EquipMenu {
 }
 
 // GUILD → EQUIPMENTS. h: guild.js's element helper; guild: for toast / rerender / the cache
+// the kind of model behind a model ref ("<provider>/<model>"): what the forge's model can read depends on it
+const modelKind = (ref) => {
+  const provider = String(ref || '').split('/')[0];
+  if (provider === 'claude-code') return 'claude';
+  if (provider === 'codex') return 'codex';
+  if (provider === 'grok' || provider === 'gemini') return 'acp';
+  if (provider === 'mock') return 'mock';
+  return 'own';
+};
+
 export function renderEquipTab({ h, guild, store }) {
   const data = guild.cache.equipments || { equipments: [], running: [], max: 4 };
   store.set(data);
@@ -323,6 +333,8 @@ export function renderEquipTab({ h, guild, store }) {
       'div.eq-install',
       h('b', t('guild.eq.find.title')),
       h('small', t('guild.eq.find.help', { model: ses.modelLabel || '—' })),
+      // what the model can read while it looks depends on what kind of model it is
+      h('small', t(`guild.eq.find.reads.${modelKind(ses.modelRef)}`)),
       h('div.eq-find', findIn, findBtn),
       findOut,
       h('b', t('guild.eq.install.title')),
