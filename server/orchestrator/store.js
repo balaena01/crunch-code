@@ -67,7 +67,8 @@ export const DEFAULT_CONFIG = {
 
 export const DEFAULT_PROFILE = { id: 'default', name: 'Default worker', icon: '🗡', modelRef: null, effort: null, permission: 'inherit', rolePrompt: '', goodAt: [], maxSteps: null, timeoutMs: null, tools: true, equipments: [] };
 const DEFAULT_PROFILES = { defaultWorker: 'default', profiles: [DEFAULT_PROFILE] };
-const DEFAULT_POLICY = { v: 1, pool: 'all-ready', explore: 0.25, maxExplorePerRun: 1, exploreWrites: true, bench: [], rules: { '*': { strategy: 'best' } } };
+// unbenched: models the user brought back off the bench; an older version of a model is not put back on it
+const DEFAULT_POLICY = { v: 1, pool: 'all-ready', explore: 0.25, maxExplorePerRun: 1, exploreWrites: true, bench: [], unbenched: [], rules: { '*': { strategy: 'best' } } };
 // a bench entry: one model ("provider/id") or a whole provider ("provider/*")
 export const BENCH_REF = /^[a-z0-9][a-z0-9-]{0,31}\/(\*|[^\s*]{1,200})$/;
 export const BENCH_MAX = 100;
@@ -250,7 +251,8 @@ export class OrchStore {
     const v = readJson(file('policy.json'), null);
     if (!v || typeof v !== 'object') return JSON.parse(JSON.stringify(DEFAULT_POLICY));
     const bench = Array.isArray(v.bench) ? v.bench.filter((x) => typeof x === 'string' && BENCH_REF.test(x)) : [];
-    return { ...DEFAULT_POLICY, ...v, bench, rules: { '*': { strategy: 'best' }, ...(v.rules || {}) } };
+    const unbenched = Array.isArray(v.unbenched) ? v.unbenched.filter((x) => typeof x === 'string' && BENCH_REF.test(x)) : [];
+    return { ...DEFAULT_POLICY, ...v, bench, unbenched, rules: { '*': { strategy: 'best' }, ...(v.rules || {}) } };
   }
 
   // the models the policy never picks by itself; unknown models are kept (a harness may come back)
@@ -291,6 +293,7 @@ export class OrchStore {
       maxExplorePerRun: int(next.maxExplorePerRun, 0, 6, 'maxExplorePerRun'),
       exploreWrites: bool(next.exploreWrites, 'exploreWrites'),
       bench: this.cleanBench(next.bench),
+      unbenched: (Array.isArray(next.unbenched) ? next.unbenched : []).filter((x) => typeof x === 'string' && BENCH_REF.test(x)).slice(-BENCH_MAX),
       rules,
     };
     writeJson(file('policy.json'), out);

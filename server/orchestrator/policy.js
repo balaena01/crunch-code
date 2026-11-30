@@ -24,6 +24,42 @@ export function benchMatcher(bench) {
   return (ref) => !!ref && (exact.has(ref) || whole.has(providerOf(ref)));
 }
 
+// "Opus 4.8" → { family: "opus", version: [4, 8] }: the first number with dots is the version, the rest of the
+// label (letters and digits, lower case) is the name. null when the label has no version.
+export function familyOf(label) {
+  const s = String(label || '');
+  const m = s.match(/\d+(?:\.\d+)*/);
+  if (!m) return null;
+  const family = (s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length)).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (!/[a-z]/.test(family)) return null;
+  return { family, version: m[0].split('.').map(Number) };
+}
+
+const newer = (a, b) => {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] || 0;
+    const y = b[i] || 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+};
+
+// the refs of models that have a newer version with the same name from the same provider
+// (models: [{ ref, provider, label }]); "Opus 4.8" and "Opus 5" → Opus 4.8; "GPT-6-Sol" and "GPT-6.2-Sol" → GPT-6-Sol
+export function olderVersions(models) {
+  const best = new Map(); // provider|family → newest version
+  const parsed = [];
+  for (const m of models || []) {
+    const f = familyOf(m.label);
+    if (!f || !m.ref) continue;
+    const key = `${m.provider || providerOf(m.ref)}|${f.family}`;
+    parsed.push({ ref: m.ref, key, version: f.version });
+    const top = best.get(key);
+    if (!top || newer(f.version, top)) best.set(key, f.version);
+  }
+  return new Set(parsed.filter((p) => newer(best.get(p.key), p.version)).map((p) => p.ref));
+}
+
 // a profile with its model filled in (null = the session's model)
 function candidate(profile, modelRef, extra = {}) {
   return { profileId: profile.id, modelRef, effort: profile.effort || null, profile, ...extra };

@@ -206,6 +206,9 @@
 .gd-hero:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .gd-hero:active { transform: translateY(-1px) scale(0.98); }
 .gd-hero.rk-S { animation: gd-deal 0.42s cubic-bezier(.2, 1.3, .4, 1) both, gd-sglow 2.6s ease-in-out 0.5s infinite; animation-delay: calc(var(--i, 0) * 45ms), 0.5s; }
+/* a card rebuilt in place (a bench change): no deal-in again */
+.gd-hero.static { animation: none; }
+.gd-hero.static.rk-S { animation: gd-sglow 2.6s ease-in-out infinite; }
 @keyframes gd-sglow { 50% { box-shadow: 4px 4px 0 var(--shadow), 0 0 34px color-mix(in srgb, var(--lemon) 42%, transparent); } }
 .gd-hero.rk-S::after { content: ""; position: absolute; inset: -30% -70%; pointer-events: none; background: linear-gradient(105deg, transparent 44%, rgba(255, 240, 170, 0.16) 50%, transparent 56%); animation: gd-sheen 3.4s ease-in-out infinite; }
 @keyframes gd-sheen { from { transform: translateX(-40%); } 55%, to { transform: translateX(40%); } }

@@ -1185,6 +1185,7 @@ export class Guild {
       class: `rk-${rankCls(overall.rank)}${hero.ready ? '' : ' off'}${hero.kind === 'profile' ? ' prof' : ''}${hero.benched ? ' benched' : ''}`,
       role: 'button',
       tabIndex: 0,
+      dataset: { hk: `${hero.kind}:${hero.key}`, medal: medal || '', i: String(index) },
       style: { '--rc': rc, '--i': index },
       title: t('guild.heroes.open'),
       on: {
@@ -1382,35 +1383,74 @@ export class Guild {
     );
   }
 
-  // saves the policy's bench right away (PUT {bench} merges into the saved policy)
+  // the quick bench: the card changes at once, in place (no re-deal, no re-sort), and the save follows behind,
+  // one PUT at a time in the order of the presses (PUT {bench} merges into the saved policy)
   async quickBench(hero) {
-    if (this.benchBusy) return;
-    this.benchBusy = true;
-    try {
-      if (!this.savedBench()) await this.need({ req: ['policy'] });
-      const siblings = this.models().filter((m) => provOf(m.modelRef) === provOf(hero.key)).map((m) => m.modelRef);
-      const next = benchToggle(this.savedBench() || [], hero.key, siblings);
-      const r = await this.put(`${API}/policy`, { bench: next });
-      const bench = r && Array.isArray(r.bench) ? r.bench : next;
-      this.cache.policy = r && r.rules ? r : { ...(this.cache.policy || {}), bench };
-      // an open POLICY draft keeps its own edits but takes the new bench (not counted as a change)
-      const d = this.drafts.policy;
-      if (d) {
-        d.value.bench = clone(bench);
-        const base = JSON.parse(d.base);
-        base.bench = clone(bench);
-        d.base = JSON.stringify(base);
+    if (!this.savedBench()) {
+      try {
+        await this.need({ req: ['policy'] });
+      } catch {
+        /* the roster's own bench is used */
       }
-      const on = onBench(bench, hero.key);
-      this.sound(on ? 'deny' : 'equip');
-      this.toast(t(on ? 'guild.bench.onDone' : 'guild.bench.offDone', { name: hero.name }), on ? BENCH_COLOR : '#4fffb0');
-      this.onChanged('policy', this.cache.policy);
-      if (this.isOpen && this.tab === 'heroes') this.rerender();
-    } catch (err) {
-      this.sound('deny');
-      this.toast(t('guild.bench.failed', { error: err.message }), '#ff4f5e');
-    } finally {
-      this.benchBusy = false;
+    }
+    const siblings = this.models().filter((m) => provOf(m.modelRef) === provOf(hero.key)).map((m) => m.modelRef);
+    const next = benchToggle(this.savedBench() || [], hero.key, siblings);
+    this.setBenchLocal(next);
+    const on = onBench(next, hero.key);
+    this.sound(on ? 'deny' : 'equip');
+    this.toast(t(on ? 'guild.bench.onDone' : 'guild.bench.offDone', { name: hero.name }), on ? BENCH_COLOR : '#4fffb0');
+    this.refreshHeroesInPlace();
+    this.benchChain = (this.benchChain || Promise.resolve()).then(async () => {
+      try {
+        const r = await this.put(`${API}/policy`, { bench: next });
+        // the newest press wins: a later toggle already changed the local bench, so only the rest is taken
+        this.cache.policy = r && r.rules ? { ...r, bench: this.savedBench() || r.bench } : this.cache.policy;
+        this.onChanged('policy', this.cache.policy);
+      } catch (err) {
+        this.sound('deny');
+        this.toast(t('guild.bench.failed', { error: err.message }), '#ff4f5e');
+        // back to what the server has
+        delete this.cache.policy;
+        try {
+          await this.need({ req: ['policy'] });
+        } catch {
+          /* shown as it was */
+        }
+        this.refreshHeroesInPlace();
+      }
+    });
+  }
+
+  // the bench in memory (and in an open POLICY draft, not counted as a change there)
+  setBenchLocal(bench) {
+    this.cache.policy = { ...(this.cache.policy || {}), bench };
+    const d = this.drafts.policy;
+    if (d) {
+      d.value.bench = clone(bench);
+      const base = JSON.parse(d.base);
+      base.bench = clone(bench);
+      d.base = JSON.stringify(base);
+    }
+  }
+
+  // every hero card rebuilt where it is, without the deal-in animation and without sorting again (a bench
+  // change must not shuffle or replay the grid); the detail view is drawn again, its animations off
+  refreshHeroesInPlace() {
+    if (!this.isOpen || this.tab !== 'heroes') return;
+    if (this.ui.detail) {
+      this.rerender();
+      for (const e of this.body.querySelectorAll('.gd-detail, .gd-meter i, .gd-pip')) e.style.animation = 'none';
+      return;
+    }
+    const all = this.heroes();
+    const types = this.types();
+    const byKey = new Map([...all.models, ...all.profiles].map((x) => [`${x.kind}:${x.key}`, x]));
+    for (const el of this.body.querySelectorAll('.gd-hero[data-hk]')) {
+      const hero = byKey.get(el.dataset.hk);
+      if (!hero) continue;
+      const fresh = this.heroCard(hero, types, el.dataset.medal || null, Number(el.dataset.i) || 0);
+      fresh.classList.add('static');
+      el.replaceWith(fresh);
     }
   }
 

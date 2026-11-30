@@ -623,10 +623,10 @@ async function orchRoute(req, res, url, p, m) {
     const b = await body();
     return sendJson(res, 200, wrap(() => o.store.setProfiles(b)));
   }
-  if (sub === 'policy' && m === 'GET') return sendJson(res, 200, o.store.policy);
+  if (sub === 'policy' && m === 'GET') return sendJson(res, 200, o.syncBench());
   if (sub === 'policy' && m === 'PUT') {
     const b = await body();
-    return sendJson(res, 200, wrap(() => o.store.setPolicy(b)));
+    return sendJson(res, 200, wrap(() => o.setPolicy(b)));
   }
   if (sub === 'workflows' && m === 'GET') {
     const ws = url.searchParams.get('workspace');
