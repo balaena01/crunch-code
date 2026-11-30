@@ -1,7 +1,8 @@
 // Equipments: what a session can put on besides the built-in tools. One equipment = one folder under
 // DATA_DIR/equipments/<id>/ (out of the AI's reach, server/tools.js OFF_LIMITS):
 //   equipment.json  the manifest the user approved at install: name, icon, colour, the MCP server to run
-//                   (command, args, the variables it needs, shared or per folder), card looks per tool
+//                   (command, args, the variables it needs, shared or per folder) or to reach over HTTP (url,
+//                   headers whose values are ${VARIABLES}), card looks per tool
 //   env.json        the values of those variables (tokens…): written, never sent back to the browser
 //   tools.json      the server's tool list from its last start (listing and weight work without starting it)
 //   cards/*.png     card art
@@ -16,7 +17,23 @@ import { DATA_DIR } from '../settings.js';
 import { estimateTokens } from '../tokens.js';
 import { decodePNG } from '../characters/png.js';
 import { McpPool } from './pool.js';
-import { resolveCommand } from './mcp.js';
+import { resolveCommand, fillHeaders } from './mcp.js';
+
+const HEADER_NAME = /^[A-Za-z0-9-]{1,64}$/;
+const VAR_REF = /\$\{([A-Za-z_][A-Za-z0-9_]{0,63})\}/g;
+// an HTTP server's address: https, or http on this computer only (a token never goes over plain http to
+// another machine); no user:password in it → the URL, or throws err.equip.badUrl
+function safeUrl(raw, id) {
+  let u;
+  try {
+    u = new URL(String(raw || '').trim());
+  } catch {
+    throw err(400, 'err.equip.badUrl', { id });
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(u.hostname);
+  if (String(raw).length > 500 || u.username || u.password || !(u.protocol === 'https:' || (u.protocol === 'http:' && local))) throw err(400, 'err.equip.badUrl', { id });
+  return u.href;
+}
 
 export const EQUIP_DIR = path.join(DATA_DIR, 'equipments');
 const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -55,13 +72,15 @@ export function cleanManifest(m) {
   if (!ID.test(id)) throw err(400, 'err.equip.badId', { id: id.slice(0, 40) });
   const mcp = m.mcp && typeof m.mcp === 'object' ? m.mcp : null;
   if (!mcp) throw err(400, 'err.equip.noServer', { id });
-  const command = String(mcp.command || '').trim();
-  if (!command || command.length > 300 || /[\r\n\0]/.test(command)) throw err(400, 'err.equip.badCommand', { id });
-  const args = Array.isArray(mcp.args) ? mcp.args : [];
-  if (args.length > 40 || args.some((a) => typeof a !== 'string' || a.length > 1000 || /[\0]/.test(a))) throw err(400, 'err.equip.badArgs', { id });
-  const env = (Array.isArray(mcp.env) ? mcp.env : []).filter((n) => typeof n === 'string' && ENV_NAME.test(n)).slice(0, 20);
-  const usesFolder = args.some((a) => a.includes('${workspace}'));
-  const scope = mcp.scope === 'folder' || usesFolder ? 'folder' : 'shared';
+  const looks = {
+    format: 'crunch-equipment',
+    v: 1,
+    id,
+    name: str(m.name || id, 40) || id,
+    icon: str(m.icon || '🎒', 4) || '🎒',
+    color: /^#[0-9a-f]{6}$/i.test(m.color || '') ? m.color : '#00e5ff',
+    description: str(m.description, 300),
+  };
   const cards = {};
   for (const [tool, c] of Object.entries(m.cards && typeof m.cards === 'object' ? m.cards : {}).slice(0, 200)) {
     if (!TOOL_NAME.test(tool) || !c || typeof c !== 'object') continue;
@@ -71,23 +90,35 @@ export function cleanManifest(m) {
     if (typeof c.art === 'string' && /^cards\/[\w-]{1,60}\.png$/.test(c.art)) card.art = c.art;
     if (Object.keys(card).length) cards[tool] = card;
   }
-  return {
-    format: 'crunch-equipment',
-    v: 1,
-    id,
-    name: str(m.name || id, 40) || id,
-    icon: str(m.icon || '🎒', 4) || '🎒',
-    color: /^#[0-9a-f]{6}$/i.test(m.color || '') ? m.color : '#00e5ff',
-    description: str(m.description, 300),
-    mcp: { command, args, env, scope },
-    cards,
-  };
+  // an HTTP server: its URL and headers; a header value names the equipment's variables as ${NAME}
+  if (mcp.url != null && mcp.url !== '') {
+    const url = safeUrl(mcp.url, id);
+    const headers = {};
+    for (const [k, v] of Object.entries(mcp.headers && typeof mcp.headers === 'object' ? mcp.headers : {}).slice(0, 20)) {
+      if (!HEADER_NAME.test(k) || typeof v !== 'string' || v.length > 1000 || /[\r\n\0]/.test(v)) throw err(400, 'err.equip.badHeader', { id, name: String(k).slice(0, 64) });
+      headers[k] = v;
+    }
+    const env = (Array.isArray(mcp.env) ? mcp.env : []).filter((n) => typeof n === 'string' && ENV_NAME.test(n));
+    for (const v of Object.values(headers)) for (const r of v.matchAll(VAR_REF)) if (!env.includes(r[1])) env.push(r[1]);
+    return { ...looks, mcp: { transport: 'http', url, headers, env: env.slice(0, 20), scope: 'shared' }, cards };
+  }
+  const command = String(mcp.command || '').trim();
+  if (!command || command.length > 300 || /[\r\n\0]/.test(command)) throw err(400, 'err.equip.badCommand', { id });
+  const args = Array.isArray(mcp.args) ? mcp.args : [];
+  if (args.length > 40 || args.some((a) => typeof a !== 'string' || a.length > 1000 || /[\0]/.test(a))) throw err(400, 'err.equip.badArgs', { id });
+  const env = (Array.isArray(mcp.env) ? mcp.env : []).filter((n) => typeof n === 'string' && ENV_NAME.test(n)).slice(0, 20);
+  const usesFolder = args.some((a) => a.includes('${workspace}'));
+  const scope = mcp.scope === 'folder' || usesFolder ? 'folder' : 'shared';
+  return { ...looks, mcp: { transport: 'stdio', command, args, env, scope }, cards };
 }
 
 // The text the user pasted or the file they chose → [{ manifest, env, files }]. It can be:
 //   - a .crunch-equipment.json (one manifest, card art inside as base64)
 //   - an MCP config: { "mcpServers": { "<name>": { command, args, env } } } (Claude Code, Codex and most
 //     MCP READMEs use it), or one server { command, args, env } — one equipment per server
+//   - an HTTP server in the same config: { "type": "http", "url": …, "headers": {…} }. A header value written
+//     out (a token) becomes a variable (HEADER_<NAME>) whose value goes to env.json, never into the manifest;
+//     "${NAME}" in a header stays a variable to fill in. The old SSE-only transport ("type": "sse") is refused.
 export function parseImport(text, { name } = {}) {
   if (String(text || '').length > MAX_SHARE) throw err(413, 'err.equip.tooBig');
   let j;
@@ -115,11 +146,31 @@ export function parseImport(text, { name } = {}) {
     }
     return [{ manifest, env: {}, files }];
   }
-  const servers = j && j.mcpServers && typeof j.mcpServers === 'object' ? j.mcpServers : j && j.command ? { [name || j.name || 'mcp']: j } : null;
+  const servers = j && j.mcpServers && typeof j.mcpServers === 'object' ? j.mcpServers : j && (j.command || j.url) ? { [name || j.name || 'mcp']: j } : null;
   if (!servers || !Object.keys(servers).length) throw err(400, 'err.equip.unknownFormat');
   return Object.entries(servers)
     .slice(0, 20)
     .map(([key, s]) => {
+      if (s && typeof s === 'object' && s.type === 'sse') throw err(400, 'err.equip.sseOnly', { id: slug(key) });
+      if (s && typeof s === 'object' && (s.url || s.type === 'http' || s.type === 'streamable-http')) {
+        const headers = {};
+        const env = {};
+        for (const [k, v] of Object.entries(s.headers && typeof s.headers === 'object' ? s.headers : {})) {
+          if (typeof v !== 'string') continue;
+          if (/\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(v)) headers[k] = v;
+          else if (/^authorization$/i.test(k) && /^Bearer\s+\S/i.test(v)) {
+            // a bearer token: only the token is the value (Codex takes it as bearer_token_env_var)
+            headers[k] = 'Bearer ${BEARER_TOKEN}';
+            env.BEARER_TOKEN = v.replace(/^Bearer\s+/i, '').slice(0, 4095);
+          } else {
+            const n = `HEADER_${String(k).toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '')}`.slice(0, 64);
+            headers[k] = `\${${n}}`;
+            env[n] = v.slice(0, 4095);
+          }
+        }
+        const manifest = cleanManifest({ id: slug(key), name: key, mcp: { url: s.url, headers } });
+        return { manifest, env, files: {} };
+      }
       if (!s || typeof s !== 'object' || !s.command) throw err(400, 'err.equip.noCommand', { id: slug(key) });
       const envVals = s.env && typeof s.env === 'object' ? s.env : {};
       const manifest = cleanManifest({ id: slug(key), name: key, mcp: { command: s.command, args: s.args || [], env: Object.keys(envVals), scope: s.scope } });
@@ -130,7 +181,10 @@ export function parseImport(text, { name } = {}) {
 }
 
 // what the browser may see of an install candidate or an installed one (never the variable values)
-const commandLine = (mcp) => [mcp.command, ...mcp.args].map((a) => (/[\s"]/.test(a) ? JSON.stringify(a) : a)).join(' ');
+const commandLine = (mcp) =>
+  mcp.transport === 'http'
+    ? `${mcp.url}${Object.keys(mcp.headers).length ? `  (headers: ${Object.keys(mcp.headers).join(', ')})` : ''}`
+    : [mcp.command, ...mcp.args].map((a) => (/[\s"]/.test(a) ? JSON.stringify(a) : a)).join(' ');
 
 export class Equipments {
   constructor({ dir = EQUIP_DIR, pool = new McpPool() } = {}) {
@@ -193,6 +247,7 @@ export class Equipments {
       color: m.color,
       description: m.description,
       scope: m.mcp.scope,
+      transport: m.mcp.transport,
       command: commandLine(m.mcp),
       env: m.mcp.env.map((n) => ({ name: n, set: !!env[n], hint: env[n] ? `••••${String(env[n]).slice(-4)}` : '' })),
       tools: it.tools ? it.tools.map((t) => ({ name: t.name, description: t.description.slice(0, 200) })) : null,
@@ -231,6 +286,7 @@ export class Equipments {
       color: manifest.color,
       description: manifest.description,
       scope: manifest.mcp.scope,
+      transport: manifest.mcp.transport,
       command: commandLine(manifest.mcp),
       env: manifest.mcp.env.map((n) => ({ name: n, given: !!env[n] })),
       cards: Object.keys(manifest.cards).length,
@@ -408,6 +464,10 @@ class Kit {
       const { manifest } = this.mgr.get(id);
       const env = this.mgr.envOf(id);
       if (manifest.mcp.env.some((n) => !env[n])) continue;
+      if (manifest.mcp.transport === 'http') {
+        mcpServers[id] = { type: 'http', url: manifest.mcp.url, headers: fillHeaders(manifest.mcp.headers, env) };
+        continue;
+      }
       let bin;
       try {
         bin = resolveCommand(manifest.mcp.command);
@@ -430,7 +490,10 @@ class Kit {
   // Codex takes MCP servers as -c overrides of its config (~/.codex/config.toml itself is never touched):
   // command, args, the variables to pass through (their values go in the Codex process's environment), and
   // default_tools_approval_mode = "prompt", without which Codex runs MCP tools without asking (checked with a
-  // real Codex 0.172 turn: with "prompt" it sends mcpServer/elicitation/request, kind mcp_tool_call, first)
+  // real Codex 0.172 turn: with "prompt" it sends mcpServer/elicitation/request, kind mcp_tool_call, first).
+  // An HTTP server goes as url, and "Authorization: Bearer ${VAR}" as bearer_token_env_var = "VAR" (the keys
+  // `codex mcp add --url … --bearer-token-env-var` writes, Codex 0.172); an HTTP equipment with any other
+  // header is left out for Codex (how Codex takes other headers is not checked).
   codexConfig() {
     const args = [];
     const env = {};
@@ -439,6 +502,19 @@ class Kit {
       const { manifest } = this.mgr.get(id);
       const values = this.mgr.envOf(id);
       if (manifest.mcp.env.some((n) => !values[n])) continue;
+      if (manifest.mcp.transport === 'http') {
+        const hs = Object.entries(manifest.mcp.headers);
+        const bearer = hs.length === 1 && /^authorization$/i.test(hs[0][0]) ? hs[0][1].match(/^Bearer \$\{([A-Za-z_][A-Za-z0-9_]*)\}$/) : null;
+        if (hs.length && !bearer) continue;
+        const key = `mcp_servers.${id}`;
+        args.push('-c', `${key}.url=${JSON.stringify(manifest.mcp.url)}`, '-c', `${key}.default_tools_approval_mode="prompt"`);
+        if (bearer) {
+          args.push('-c', `${key}.bearer_token_env_var=${JSON.stringify(bearer[1])}`);
+          env[bearer[1]] = values[bearer[1]];
+        }
+        ids.push(id);
+        continue;
+      }
       let bin;
       try {
         bin = resolveCommand(manifest.mcp.command);
