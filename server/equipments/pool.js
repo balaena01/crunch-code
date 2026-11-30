@@ -7,7 +7,7 @@
 //     the next call
 import path from 'node:path';
 import { envOf } from '../env.js';
-import { McpClient } from './mcp.js';
+import { McpClient, McpHttpClient, fillHeaders } from './mcp.js';
 
 const num = (name, dflt) => {
   const v = Number(envOf(name));
@@ -48,8 +48,10 @@ export class McpPool {
         continue;
       }
       const root = equip.mcp.scope === 'folder' ? path.resolve(workspace || '.') : null;
-      const args = equip.mcp.args.map((a) => (root ? a.split('${workspace}').join(root) : a));
-      const client = new McpClient({ command: equip.mcp.command, args, env, cwd: root || cwd, root, label: equip.id });
+      const client =
+        equip.mcp.transport === 'http'
+          ? new McpHttpClient({ url: equip.mcp.url, headers: fillHeaders(equip.mcp.headers, env), label: equip.id })
+          : new McpClient({ command: equip.mcp.command, args: equip.mcp.args.map((a) => (root ? a.split('${workspace}').join(root) : a)), env, cwd: root || cwd, root, label: equip.id });
       const entry = { client, equipId: equip.id, root, starting: null };
       client.onExit = () => {
         if (this.running.get(key) === entry) this.running.delete(key);

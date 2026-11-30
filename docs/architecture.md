@@ -89,7 +89,7 @@ error {message}
 
 ## 装備（MCP サーバー）
 
-`server/equipments/`: `index.js`（入れる・外す・値・ツールの一覧・AI 用の一覧と重さ）、`pool.js`（動いているプロセス。共有 / フォルダごと、上限、使わないものを止める）、`mcp.js`（stdio の JSON-RPC。initialize・tools/list・tools/call。シェルは通さない）。画面は `web/js/equipments.js`（🎒 のメニュー、GUILD → EQUIPMENTS）。
+`server/equipments/`: `index.js`（入れる・外す・値・ツールの一覧・AI 用の一覧と重さ）、`pool.js`（動いているプロセス。共有 / フォルダごと、上限、使わないものを止める）、`mcp.js`（`McpClient`: stdio の JSON-RPC。initialize・tools/list・tools/call。シェルは通さない。`McpHttpClient`: Streamable HTTP。1メッセージを1つの POST で送り、返事は JSON か SSE。`Mcp-Session-Id` を付け、サーバーがセッションを終えた 404 で止まり、次の呼び出しで新しいセッションを始める。リダイレクトは追わない）。画面は `web/js/equipments.js`（🎒 のメニュー、GUILD → EQUIPMENTS）。
 
 保存先は `~/.crunch-code/equipments/<id>/`: `equipment.json`（入れるときに確認したマニフェスト）、`env.json`（値。画面へは返さない）、`tools.json`（最後に読んだツールの一覧）、`cards/*.png`。AI のファイル操作はこのフォルダに入れない。
 

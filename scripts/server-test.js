@@ -802,6 +802,98 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
   fs.rmSync(dir, { recursive: true, force: true });
 }
 {
+  // an MCP server over HTTP (Streamable HTTP): a bearer token, a session id, an SSE answer that carries the
+  // server's own ping first, and a session the server ends (in-process, a fake server on 127.0.0.1)
+  const { Equipments } = await import('../server/equipments/index.js');
+  const { McpPool } = await import('../server/equipments/pool.js');
+  const seenHttp = { sessions: [], pinged: false, inits: 0 };
+  let expireNext = false;
+  const mcpSrv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      if (req.method === 'DELETE') return res.end();
+      if (req.headers.authorization !== 'Bearer t0ken-http') {
+        res.writeHead(401);
+        return res.end('no');
+      }
+      const m = JSON.parse(body || '{}');
+      if (m.method === 'initialize') {
+        seenHttp.inits++;
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': `sess-${seenHttp.inits}` });
+        return res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', serverInfo: { name: 'fake-http', version: '1' }, capabilities: { tools: {} } } }));
+      }
+      if (m.id === 'p1') {
+        // our answer to the server's ping
+        seenHttp.pinged = true;
+        res.writeHead(202);
+        return res.end();
+      }
+      if (m.id == null) {
+        res.writeHead(202);
+        return res.end();
+      }
+      seenHttp.sessions.push(req.headers['mcp-session-id'] || '');
+      if (expireNext) {
+        expireNext = false;
+        res.writeHead(404);
+        return res.end();
+      }
+      if (m.method === 'tools/list') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'echo', description: 'Say it back.', inputSchema: { type: 'object' } }] } }));
+      }
+      if (m.method === 'tools/call') {
+        // SSE: the server's own request first, then the answer; the stream stays open (the client stops reading)
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: 'p1', method: 'ping' })}\n\n`);
+        res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: `echo: ${m.params.arguments.text}` }] } })}\n\n`);
+        setTimeout(() => res.end(), 5000).unref();
+        return;
+      }
+      res.writeHead(400);
+      res.end();
+    });
+  });
+  await new Promise((r) => mcpSrv.listen(0, '127.0.0.1', r));
+  const port = mcpSrv.address().port;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-equip-http-'));
+  const mgr = new Equipments({ dir, pool: new McpPool({ max: 2, idleMs: 60000 }) });
+  const cfgHttp = JSON.stringify({ mcpServers: { Remote: { type: 'http', url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: 'Bearer t0ken-http' } } } });
+  const pvH = mgr.preview(cfgHttp)[0];
+  check(pvH.transport === 'http' && pvH.command.includes(`127.0.0.1:${port}/mcp`) && pvH.env[0].name === 'BEARER_TOKEN' && pvH.env[0].given && !JSON.stringify(pvH).includes('t0ken-http'), `an HTTP MCP config: the preview shows the URL and the header names, the token is a write-only value (${JSON.stringify(pvH)})`);
+  mgr.install(cfgHttp);
+  const onDisk = fs.readFileSync(path.join(dir, 'remote', 'equipment.json'), 'utf8');
+  check(!onDisk.includes('t0ken-http') && onDisk.includes('Bearer ${BEARER_TOKEN}'), 'the token is not in the manifest, only in the values');
+  const toolsH = await mgr.refreshTools('remote', {});
+  const kitH = mgr.kit(['remote'], { workspace: tmp });
+  const callH = await kitH.call('remote/echo', { text: 'over http' });
+  await new Promise((r) => setTimeout(r, 300));
+  check(toolsH.map((t) => t.name).join() === 'echo' && callH.ok && callH.output === 'echo: over http' && seenHttp.pinged && seenHttp.sessions.every((x) => x === 'sess-1'),
+    `the HTTP server answers with its session, an SSE answer comes through, and its ping is answered (${JSON.stringify({ tools: toolsH.map((t) => t.name), call: callH, pinged: seenHttp.pinged, sessions: [...new Set(seenHttp.sessions)] })})`);
+  // the server ends the session: that call fails, the next one starts a new session
+  expireNext = true;
+  const lostH = await kitH.call('remote/echo', { text: 'x' });
+  const againH = await kitH.call('remote/echo', { text: 'again' });
+  check(!lostH.ok && /ended the session/.test(lostH.output) && againH.ok && againH.output === 'echo: again' && seenHttp.inits === 2, `a session the server ended starts again on the next call (${lostH.output.slice(0, 80)} / ${againH.output}, inits ${seenHttp.inits})`);
+  // Claude Code gets it as type http with the value filled in; Codex as url + bearer_token_env_var
+  const cc = kitH.harnessConfig();
+  const ccJson = JSON.parse(fs.readFileSync(cc.file, 'utf8'));
+  cc.dispose();
+  const cx = kitH.codexConfig();
+  const cxLine = cx ? cx.args.join(' ') : '';
+  check(ccJson.mcpServers.remote.type === 'http' && ccJson.mcpServers.remote.headers.Authorization === 'Bearer t0ken-http' && cxLine.includes('mcp_servers.remote.bearer_token_env_var="BEARER_TOKEN"') && cxLine.includes('default_tools_approval_mode="prompt"') && cx.env.BEARER_TOKEN === 't0ken-http' && !cxLine.includes('t0ken-http'),
+    `Claude Code gets the HTTP server with its header, Codex gets url + bearer_token_env_var and asks first (${cxLine})`);
+  // a wrong token: refused with the reason
+  mgr.setEnv('remote', { BEARER_TOKEN: 'wrong' });
+  const denied = await mgr.refreshTools('remote', {}).then(() => 'ok', (e) => e.message);
+  check(/HTTP 401/.test(denied), `a wrong token is reported as refused by the server (${denied})`);
+  mgr.pool.stopAll();
+  await new Promise((r) => setTimeout(r, 200));
+  mcpSrv.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+{
   // Issue #4: a config.json that cannot be read is kept aside, never overwritten with empty settings
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-cfg-'));
   fs.writeFileSync(path.join(dir, 'config.json'), '{"providers": {"deepseek": {"apiKey": "kept-key-text"}  ');
