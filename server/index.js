@@ -723,7 +723,7 @@ server.listen(PORT, HOST, () => {
   if (DATA_DIR_NOTE) console.log(`  ▶ data     : ${DATA_DIR_NOTE}`);
   if (CONFIG_NOTE) console.log(`  ⚠ settings : ${CONFIG_NOTE}`);
   console.log(`  ▶ ${url}`);
-  console.log(`  ▶ model    : ${m.label} (${m.ref}) · ${usable} model(s) ready${m.provider === 'mock' ? ' — add a key in OPTIONS → MODELS or set DEEPSEEK_API_KEY' : ''}`);
+  console.log(`  ▶ model    : ${m.label} (${m.ref}) · ${usable} model(s) ready${m.provider === 'mock' ? ' — add a key in OPTIONS → MODELS' : ''}`);
   console.log(`  ▶ workspace: ${DEFAULT_WORKSPACE} (default for new sessions)`);
   console.log(`  ▶ sessions : ${store.sessions.size} saved · ${SESSIONS_DIR}`);
   console.log(`  ▶ AGENTS.md: ${GLOBAL_INSTRUCTIONS}${fs.existsSync(GLOBAL_INSTRUCTIONS) ? '' : ' (none yet — OPTIONS → AGENTS.md)'} + each workspace's AGENTS.md / CLAUDE.md`);

@@ -45,7 +45,7 @@ async function call(id, name, args = {}) {
     if (cancelled.has(id)) return;
     return text('done');
   }
-  if (name === 'env_check') return text(JSON.stringify({ deepseek: !!process.env.DEEPSEEK_API_KEY, testKey: !!process.env.CRUNCH_TEST_SECRET_KEY, fakeToken: process.env.FAKE_TOKEN ? process.env.FAKE_TOKEN.length : 0, cwd: process.cwd() }));
+  if (name === 'env_check') return text(JSON.stringify({ testKey: !!process.env.CRUNCH_TEST_SECRET_KEY, fakeToken: process.env.FAKE_TOKEN ? process.env.FAKE_TOKEN.length : 0, cwd: process.cwd() }));
   if (name === 'roots') return text(JSON.stringify(await ask('roots/list', {})));
   if (name === 'fail') return send({ id, result: { content: [{ type: 'text', text: 'it broke' }], isError: true } });
   send({ id, error: { code: -32602, message: `unknown tool ${name}` } });
