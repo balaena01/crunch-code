@@ -32,6 +32,7 @@ GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.git
 - `X-Crunch-Lang: en` を付けるとエラーが英語で返ること
 - 許可モード: 編集は自動（編集だけ自動で通す）、ボスが待っている最中にフルアクセスへ切り替えると進むこと、フルアクセスが既定にならないこと、読むだけで全部断ること、system prompt にモードが入ること
 - 連携ハーネス（`scripts/fixtures/` の偽 Claude Code / 偽 Codex / 偽 ACP エージェント（Grok Build・Gemini CLI 役）を使う）: 状態とモデル一覧、メールアドレスを出さないこと、承認が BOSS ENCOUNTER になること、拒否が届くこと、次のターンで会話を再開すること、返答のルールを足すこと、承認待ちで STOP すると中断になること
+- USAGE: 偽 Claude Code の `/usage` の文と偽 Codex の `account/rateLimits/read` が枠・リセット時刻・クレジットになること、メールアドレス・組織・アカウント ID・クレジットの ID が出ないこと、モックは一覧に出ないこと。Ollama Cloud・DeepSeek・OpenRouter の答えと x-ratelimit-* ヘッダーの形は、プロセスの中で関数を呼んで確かめる（本物の API は呼ばない）
 - AI の返答の言語: 既定は表示言語、指定した言語は表示言語より優先、「書いた言語に合わせる」は表示言語に戻ること、知らない言語は断ること
 
 `scripts/simulate.js` は、本物の ARENA / 音 / FX / 経済のモジュールを、canvas と WebAudio のスタブの上で動かす。`web/dev/replay.json` の1ターンを 60fps で再生しつつ、あらゆる入力を連打する「プレイヤー」に遊ばせ、最後に全種類 × 全段階の当たり演出の音と払い出しクライマックスを鳴らす。次の条件が崩れたら失敗する。
@@ -60,11 +61,11 @@ GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.git
 
 - `npm run kernel`（`kernel/` で `lake build`）がビルドで、ここで全部の証明が検査される。`Kernel/Audit.lean` が `sorry` を見つけるとビルドが落ちる。
 - `node scripts/kernel-test.mjs`（`npm test` に入っている。この機械用のカーネルがなければ飛ばす）:
-  - 外から見た形式（hello、壊れた行、知らない手）
+  - 外から見た形式（hello、壊れた行、知らない操作）
   - Swarm の話: 調査役が DB の分析を頼む → B が引き受け、途中で成果物を出す → C はその成果物だけを待って、B が走っている間に始める → 別の worktree の同じファイルを2人が書く → 古いタスクが新しいベンチマークを待って一時停止し、終わったら再開 → マージ役だけがマージでき、マージ待ちのタスクはマージで始まる → 黙った持ち主の期限切れ、古い epoch の拒否、handoff 後の遅れた結果の拒否 → 読むだけは同時に、書くのは待つ（欲しい資源が記録される）
   - 断られるべき手: 2人目の claim、輪になる待ち、持ったままの追加取得、マージ役でない merge、まだない依存、上限を超える claim、終わったタスクの finish
   - 決まった種で 4000 手のランダムな手（ときどきマージ役が入る）。1手ごとに: 状態の変化が決まった道筋か、断られた手が何も変えていないか、epoch・claim 回数が下がらないか、done が変わらないか、成果物とマージが消えないか。25手ごとに: 不変条件の全部、依存グラフと待ちグラフ（資源の待ちも入れる）に輪がないかを、JS 側でも確かめる（Lean とは別に）。
-- `server-test.js` のオーケストレーターの確認の最後で、カーネルがあれば、全部の RAID の記録を見て「断られた手が0・最後の状態が RAID と同じ」を確かめる。スケジューラーの依存チェックをわざと外すと、カーネルが `depsNotMet` で断り、このテストが落ちることを確かめた。
+- `server-test.js` のオーケストレーターの確認の最後で、カーネルがあれば、全部の RAID の記録を見て「断られた操作が0・最後の状態が RAID と同じ」を確かめる。スケジューラーの依存チェックをわざと外すと、カーネルが `depsNotMet` で断り、このテストが落ちることを確かめた。
 - enforced モード（`server-test.js`）: 通常（ワーカーはカーネルの「はい」で始まり、書き込みは `covers` で確かめ、マージは記録される）・カーネルなし（ワーカーを1つも始めずに止まる）・途中で落ちる（止まり、マージしない）・黙ったワーカー（期限切れで取り戻して止める）。カーネルの故障は `CRUNCH_TEST_HOOKS=1` のときだけ効く `DATA_DIR/test-kernel-fault` で起こす。
 - Replay: 記録した全 run（`runs/<run>/kernel.jsonl`）を新しいカーネルに流し直し、答えが全部同じかを確かめる（`scripts/kernel-replay.mjs`）。
 - CI の kernel ジョブ（Linux・Windows・Mac）は、自分でビルドしたものが `kernel/release.json` で pin したリリースのファイルと1バイトも違わないかを `scripts/kernel-release.mjs verify` で確かめる。
@@ -72,6 +73,7 @@ GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.git
 ## オーケストレーター
 
 - `node scripts/server-test.js --orch` で、オーケストレーターの確認だけを動かす。
+- `CHECK_LIVE=1` を付けると、落ちた確認をその場で1行ずつ出す（途中で例外で止まったときに、それまでに落ちたものが分かる）。
 - 一時的な git リポジトリと、偽の Claude Code / Codex を使う。
 - モックの動きは、指示の中の印で決める: `[tasks: research, implement*2, review]` `[conflict]` `[fail:t2@1]` `[hang:t1]` `[file:t2=app.txt]` `[badjson]`。
 - モックのワーカーは、worktree の中にしか書かない。

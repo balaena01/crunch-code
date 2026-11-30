@@ -8,7 +8,8 @@ server/
   sessions.js セッション: サーバー側で並列に実行、状態の導出、保存と復元、SSE の配信
   settings.js プロバイダ・モデル・作業フォルダの登録（既定値 < config.json < 環境変数）、フォルダブラウザ
   prompt.js   AI が読むもの: system prompt、AGENTS.md の読み込み、日付・ブランチの reminder、API 用のメッセージ整形
-  agent.js    OpenAI互換のストリーミング・エージェントループ（DeepSeekの reasoning_content / cache hit に対応）
+  agent.js    OpenAI互換のストリーミング・エージェントループ（DeepSeekの reasoning_content / cache hit に対応）。最後の答えの x-ratelimit-* ヘッダーをエンドポイントごとに覚える
+  usage.js    ◔ USAGE: 各エージェントの使用量・上限・残高を公式の方法だけで読む（claude -p /usage、Codex の account/rateLimits/read、Ollama Cloud・DeepSeek・OpenRouter の残高 API、ほかは x-ratelimit-* ヘッダー）。GET /api/usage（一覧）と /api/usage/item?key=（1つずつ）
   mock.js     全演出を一通り出すスクリプト化されたエージェント
   tools.js    list_dir / read_file / grep と、承認が必要な write_file / edit_file / run_command
   i18n.js     サーバーのメッセージの日本語・英語（X-Crunch-Lang で切り替え）
@@ -24,6 +25,7 @@ web/
   js/newsession.js  NEW SESSION（フォルダ + モデル）、フォルダブラウザ、入力欄の下のモデルメニュー
   js/popover.js     ボタンから開くメニューの共通部品（ボタンの隣に置く、1つだけ開く、キー操作）
   js/grimoire.js    📜 GRIMOIRE（AI に渡す system prompt・ツール・AGENTS.md・環境の表示）
+  js/usage.js       ◔ USAGE（エージェントごとのカードを先に出し、読めたものから埋める）
   js/composer.js    コンボエンジン
   js/arena.js       フェーズ別のシーン（canvas）
   js/audio.js       ASMRサウンドエンジン

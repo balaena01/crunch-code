@@ -160,6 +160,46 @@ export async function logout() {
   return { ok: r.code === 0, output: (r.stdout || r.stderr).trim().slice(0, 300) };
 }
 
+// ── plan usage: account/rateLimits/read (no model turn) ─────────────────
+// → { plan, bars: [{ minutes, scope, usedPercent, resetsAt }], lines, blocked }; the account id and the reset
+// credits' ids are left out
+export function shapeCodexLimits(r = {}) {
+  const groups = r.rateLimitsByLimitId && typeof r.rateLimitsByLimitId === 'object' ? Object.values(r.rateLimitsByLimitId) : r.rateLimits ? [r.rateLimits] : [];
+  const bars = [];
+  const lines = [];
+  let plan = '';
+  let credits = null;
+  let reached = '';
+  for (const g of groups) {
+    if (!g || typeof g !== 'object') continue;
+    const scope = g.limitId && g.limitId !== 'codex' ? String(g.limitName || g.limitId).slice(0, 40) : '';
+    for (const w of [g.primary, g.secondary]) {
+      if (!w || !Number.isFinite(Number(w.usedPercent))) continue;
+      bars.push({ minutes: Number(w.windowDurationMins) || null, scope, usedPercent: Number(w.usedPercent), resetsAt: Number(w.resetsAt) ? Number(w.resetsAt) * 1000 : null });
+    }
+    plan = plan || String(g.planType || '');
+    credits = credits || (g.credits && typeof g.credits === 'object' ? g.credits : null);
+    if (g.rateLimitReachedType) reached = String(g.rateLimitReachedType).slice(0, 60);
+    if (g.spendControlReached) reached = reached || 'spendControl';
+  }
+  if (credits && (credits.hasCredits || credits.unlimited)) lines.push(credits.unlimited ? { key: 'creditsUnlimited' } : { key: 'credits', value: Math.round(Number(credits.balance) * 100) / 100 });
+  const rc = r.rateLimitResetCredits;
+  const avail = rc && Array.isArray(rc.credits) ? rc.credits.filter((c) => c && c.status === 'available') : [];
+  if (avail.length) lines.push({ key: 'resetCredits', n: Number(rc.availableCount) || avail.length, until: Math.min(...avail.map((c) => Number(c.expiresAt) * 1000 || Infinity)) || null });
+  if (reached) lines.push({ key: 'reached', value: reached });
+  return { plan, bars, lines, blocked: r.ordinaryUsageAllowed === false };
+}
+
+export async function usage({ cwd } = {}) {
+  if (!bin()) return { state: 'notInstalled' };
+  try {
+    const r = await withServer((s) => s.request('account/rateLimits/read', {}, 30000), { cwd });
+    return { state: 'ok', source: 'codex app-server · account/rateLimits/read', ...shapeCodexLimits(r) };
+  } catch (err) {
+    return { state: 'error', error: String(err.message || err).slice(0, 300) };
+  }
+}
+
 // ── models: model/list, all pages ───────────────────────────────────────
 export function listModels({ cwd } = {}) {
   if (!bin()) return Promise.resolve([]);

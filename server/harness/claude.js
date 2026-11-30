@@ -55,6 +55,72 @@ export async function status() {
   };
 }
 
+// ── plan usage: Claude Code's own /usage command ─────────────────────────
+// "claude -p /usage" prints the plan's usage (the same text as /usage in the CLI) without a model turn.
+// A CLI older than USAGE_MIN_VERSION is not asked: there "/usage" could go to the model as a prompt.
+export const USAGE_MIN_VERSION = '2.1.318';
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const HAS_EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+export function versionAtLeast(v, min) {
+  const a = String(v || '').split('.').map(Number);
+  const b = String(min).split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return true;
+}
+
+// "Dec 1, 12:59pm (Asia/Tokyo)" or "3pm (Asia/Tokyo)" → epoch ms in this computer's time zone, or null
+export function claudeResetTime(text, now = Date.now()) {
+  const m = String(text || '').match(/(?:([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
+  if (!m) return null;
+  let hour = Number(m[3]) % 12;
+  if (/pm/i.test(m[5])) hour += 12;
+  const base = new Date(now);
+  const d = new Date(base.getFullYear(), base.getMonth(), base.getDate(), hour, Number(m[4] || 0), 0, 0);
+  if (m[1]) {
+    const mon = MONTHS.indexOf(m[1].toLowerCase());
+    if (mon < 0) return null;
+    d.setMonth(mon, Number(m[2]));
+    // a date already more than a day behind is next year's
+    if (d.getTime() < now - 86400000) d.setFullYear(d.getFullYear() + 1);
+  } else if (d.getTime() < now - 60000) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+
+// the /usage text → { bars: [{ minutes, scope, usedPercent, resetsAt, resetsText }], detail }
+// lines with an e-mail address or an organization are left out (the page never shows them)
+export function parseClaudeUsage(text) {
+  const bars = [];
+  const rest = [];
+  for (const raw of String(text || '').replace(/\r/g, '').split('\n')) {
+    if (/organi[sz]ation/i.test(raw) || HAS_EMAIL.test(raw)) continue;
+    const m = raw.match(/^\s*([^:]{2,80}?):\s*(\d+(?:\.\d+)?)%\s*used(?:\s*[·•|-]\s*resets\s+(.+?))?\s*$/i);
+    if (!m) {
+      rest.push(raw);
+      continue;
+    }
+    const label = m[1].trim();
+    const scope = (label.match(/\(([^)]*)\)/) || [])[1] || '';
+    const minutes = /session/i.test(label) ? 300 : /week/i.test(label) ? 10080 : null;
+    bars.push({ minutes, label: minutes ? '' : label, scope: /^all models$/i.test(scope) ? '' : scope, usedPercent: Number(m[2]), resetsAt: claudeResetTime(m[3]), resetsText: (m[3] || '').trim() });
+  }
+  const detail = rest.join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 4000);
+  return { bars, detail };
+}
+
+export async function usage({ version, cwd } = {}) {
+  const b = bin();
+  if (!b) return { state: 'notInstalled' };
+  if (!versionAtLeast(version, USAGE_MIN_VERSION)) return { state: 'old', version: version || '?', min: USAGE_MIN_VERSION };
+  const r = await runBin(b, ['-p', '/usage'], { cwd, timeout: 60000, input: '' });
+  if (r.code !== 0) return { state: 'error', error: (r.stderr || r.stdout || 'claude -p /usage failed').replace(EMAIL, '…').trim().slice(0, 300) };
+  const parsed = parseClaudeUsage(r.stdout);
+  return { state: 'ok', source: 'claude -p /usage', ...parsed };
+}
+
 export const LOGIN_METHODS = [
   { id: 'claudeai', args: ['auth', 'login', '--claudeai'] },
   { id: 'console', args: ['auth', 'login', '--console'] },

@@ -18,13 +18,14 @@ import serverNs from './locales/server.js';
 import partyNs from './locales/party.js';
 import studioNs from './locales/studio.js';
 import guildNs from './locales/guild.js';
+import usageNs from './locales/usage.js';
 
 export const LANGS = [
   { id: 'ja', label: '日本語' },
   { id: 'en', label: 'English' },
 ];
 const PREF_KEY = 'adhd-herness:lang'; // old app name kept on purpose: saved progress and settings carry over
-const NAMESPACES = [settingsNs, mainNs, htmlNs, sessionsNs, newsessionNs, grimoireNs, miscNs, serverNs, partyNs, guildNs, studioNs];
+const NAMESPACES = [settingsNs, mainNs, htmlNs, sessionsNs, newsessionNs, grimoireNs, miscNs, serverNs, partyNs, guildNs, studioNs, usageNs];
 
 const dicts = { ja: {}, en: {} };
 for (const ns of NAMESPACES) for (const id of Object.keys(dicts)) Object.assign(dicts[id], (ns && ns[id]) || {});

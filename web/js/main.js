@@ -11,6 +11,7 @@ import { OptionsMenu } from './settings.js';
 import { NewSessionDialog, ModelMenu } from './newsession.js';
 import { Grimoire } from './grimoire.js';
 import { Guild } from './guild.js';
+import { UsagePanel } from './usage.js';
 import { PermissionMenu, permOf } from './permission.js';
 import { replayTurn } from './replay.js';
 import { Attachments, thumbnail } from './attachments.js';
@@ -3138,6 +3139,11 @@ $('btn-guild').addEventListener('click', () => {
   sfx.init();
   guild.open();
 });
+const usage = new UsagePanel($('usage'), { sfx });
+$('btn-usage').addEventListener('click', () => {
+  sfx.init();
+  usage.open();
+});
 $('btn-options').addEventListener('click', () => {
   sfx.init();
   options.open();
@@ -3154,6 +3160,7 @@ window.addEventListener('keydown', (e) => {
     if (party.mode === 'formation') party.endFormation();
     else party.minimize();
   } else if (guild.isOpen) guild.close();
+  else if (usage.isOpen) usage.close();
   else if (grimoire.isOpen) grimoire.close();
   else if (workerLog.isOpen) workerLog.close();
   else if (openPopover()) openPopover().close();

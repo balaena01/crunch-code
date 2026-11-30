@@ -12,6 +12,7 @@ import { SessionStore, HttpError, httpError, sseHead, writeSSE } from './session
 import { msg, reqLang } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 import { HarnessRegistry } from './harness/index.js';
+import { usageList, usageItem } from './usage.js';
 import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
 import { envOf } from './env.js';
 import { replyRules, GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
@@ -27,7 +28,7 @@ import { TailnetGate } from './tailnet.js';
 import { RUN_ID } from './orchestrator/runlog.js';
 import { Equipments, EQUIP_IMAGE_DIR } from './equipments/index.js';
 import { findEquipment } from './equipments/forge.js';
-import { designEquipment, testEquipment, installEquipment } from './equipments/smith.js';
+import { designEquipment, testEquipment, installEquipment, shareForged, unpackForged, writeForged } from './equipments/smith.js';
 import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
 import { readKernelStats } from './kernel/stats.js';
 import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
@@ -375,9 +376,20 @@ async function pushRoute(req, res, p, m) {
 async function equipRoute(req, res, url, p, m) {
   try {
     if (p === '/api/equipments' && m === 'GET') return sendJson(res, 200, { equipments: equipments.list(), running: equipments.pool.status(), max: equipments.pool.max });
+    // a share file of a forged equipment carries its design: the confirmation gets the whole server file
+    const forged = (text) => {
+      try {
+        return unpackForged(text);
+      } catch (e) {
+        throw new HttpError(400, e.message, e.key);
+      }
+    };
     if (p === '/api/equipments/preview' && m === 'POST') {
       const body = await readJson(req, 4 * 1024 * 1024);
-      return sendJson(res, 200, { items: equipments.preview(body.text, { name: body.name }) });
+      const fx = forged(body.text);
+      const items = equipments.preview(fx ? fx.text : body.text, { name: body.name });
+      if (fx) items[0] = { ...items[0], forged: true, code: fx.code, tools: fx.spec.tools.map((x) => ({ name: x.name, description: x.description, readOnly: x.readOnly })) };
+      return sendJson(res, 200, { items });
     }
     // the forge: a model looks up an existing MCP server by name and proposes its config (nothing is installed)
     const forgeModel = (body) => {
@@ -439,7 +451,9 @@ async function equipRoute(req, res, url, p, m) {
     }
     if (p === '/api/equipments' && m === 'POST') {
       const body = await readJson(req, 4 * 1024 * 1024);
-      const ids = equipments.install(body.text, { replace: body.replace === true, name: body.name });
+      const fx = forged(body.text);
+      const ids = equipments.install(fx ? fx.text : body.text, { replace: body.replace === true, name: body.name });
+      if (fx) writeForged(fx.spec);
       return sendJson(res, 201, { ids, equipments: equipments.list() });
     }
     const em = p.match(/^\/api\/equipments\/([a-z0-9][a-z0-9-]{0,31})(?:\/(env|default|check|export|cards\/[\w-]{1,60}\.png))?$/);
@@ -469,7 +483,7 @@ async function equipRoute(req, res, url, p, m) {
     }
     if (sub === 'export' && m === 'GET') {
       res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Disposition': `attachment; filename="${id}.crunch-equipment.json"`, 'Cache-Control': 'no-store' });
-      return res.end(JSON.stringify(equipments.exportShare(id), null, 2));
+      return res.end(JSON.stringify(shareForged(equipments.exportShare(id)), null, 2));
     }
     if (sub && sub.startsWith('cards/') && m === 'GET') {
       const file = equipments.artFile(id, sub.slice(6));
@@ -686,6 +700,13 @@ async function route(req, res, url) {
     }
     if (action === 'logout') await harnesses.logout(hid);
     return sendJson(res, 200, { harness: harnesses.get(hid) });
+  }
+  // ── USAGE: each agent's plan usage / balance, from official sources only (server/usage.js) ──
+  if (p === '/api/usage' && m === 'GET') return sendJson(res, 200, usageList({ settings, harnesses }));
+  if (p === '/api/usage/item' && m === 'GET') {
+    const item = await usageItem({ settings, harnesses }, String(url.searchParams.get('key') || ''), url.searchParams.get('force') === '1');
+    if (!item) throw httpError(404, 'err.usage.unknown');
+    return sendJson(res, 200, item);
   }
   if (p === '/api/models' && m === 'GET') harnesses.refreshAll().catch(() => {});
   if (p === '/api/models' && m === 'GET') return sendJson(res, 200, { models: localModels(settings.models(), reqLang(req)), defaultModel: settings.defaultModel, defaultEffort: settings.defaultEffort, defaultPermission: settings.defaultPermission });

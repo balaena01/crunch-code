@@ -25,6 +25,7 @@ const record = process.argv.includes('--record');
 const failures = [];
 const check = (ok, msg) => {
   if (!ok) failures.push(msg);
+  if (!ok && process.env.CHECK_LIVE) console.log(`FAIL: ${String(msg).slice(0, 400)}`);
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -674,7 +675,7 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
     const spec = d1.json && d1.json.spec;
     check(d1.status === 200 && spec && spec.id === 'dice' && spec.tools.map((x) => x.name).join() === 'roll,token_state' && /const HANDLERS = \{/.test(d1.json.code) && /tools\/list/.test(d1.json.code), `the forge designs a server and assembles it into the fixed skeleton (${d1.status} ${d1.body.slice(0, 160)})`);
     const t1 = spec ? await request('POST', '/api/equipments/forge/test', { spec }) : { json: null };
-    check(t1.json && t1.json.ok && t1.json.tools.join() === 'roll,token_state' && /of 6/.test(t1.json.results[0].output) && t1.json.results[1].output === 'no token' && fs.existsSync(path.join(dataDir, 'forge', 'dice', 'server.mjs')),
+    check(t1.json && t1.json.ok && t1.json.tools.join() === 'roll,token_state' && /of 6/.test(t1.json.results[0].output) && t1.json.results[1].output === 'no token' && fs.existsSync(path.join(dataDir, 'forge', 'dice', 'test', 'server.mjs')),
       `a test writes the file, starts it without secrets, lists its tools and makes the test calls (${JSON.stringify(t1.json)})`);
     const d2 = await mk({ want: 'roll dice [broken]' });
     const t2 = await request('POST', '/api/equipments/forge/test', { spec: d2.json.spec });
@@ -688,6 +689,25 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
     check(inst.status === 201 && eqD && eqD.env[0].set && !inst.body.includes('dice-secret-1234') && chkD.status === 200 && chkD.json.equipment.tools.map((x) => x.name).join() === 'roll,token_state',
       `the made server installs as equipment, its value saved write-only, and CHECK starts it (${inst.status} ${chkD.status} ${chkD.body.slice(0, 120)})`);
     check((await mk({ want: '   ' })).status === 400, 'the forge needs to be told what the equipment should do');
+    // testing another design with the same id writes its own file: the installed equipment still starts
+    await request('POST', '/api/equipments/forge/test', { spec: d2.json.spec });
+    const chkD2 = await request('POST', '/api/equipments/dice/check', {});
+    check(chkD2.status === 200, `a test of a broken design leaves the installed equipment's file as it was (${chkD2.status} ${chkD2.body.slice(0, 120)})`);
+    // its share file carries the design (the tools' code), not this computer's path; importing it shows the
+    // whole file and installs a server that works
+    const shared = await request('GET', '/api/equipments/dice/export');
+    const sj = shared.json || {};
+    check(shared.status === 200 && sj.forge && sj.forge.tools.length === 2 && sj.mcp.args.join() === 'server.mjs' && !shared.body.includes(path.basename(dataDir)) &&!shared.body.includes('dice-secret-1234'), `a forged equipment's share file carries its design, without this computer's path or the value (${shared.body.slice(0, 160)})`);
+    await request('DELETE', '/api/equipments/dice');
+    const pvF = await request('POST', '/api/equipments/preview', { text: shared.body });
+    const itF = pvF.json && pvF.json.items[0];
+    check(pvF.status === 200 && itF.forged && /const HANDLERS = {/.test(itF.code) && itF.tools.map((x) => x.name).join() === 'roll,token_state' && itF.command.includes('server.mjs'), `importing it shows the tools and the whole file to run (${pvF.body.slice(0, 160)})`);
+    const inF = await request('POST', '/api/equipments', { text: shared.body });
+    await request('PUT', '/api/equipments/dice/env', { values: { DICE_TOKEN: 'dice-secret-5678' } }); // values are never in a share file
+    const chkF = await request('POST', '/api/equipments/dice/check', {});
+    check(inF.status === 201 && chkF.status === 200 && chkF.json.equipment.tools.map((x) => x.name).join() === 'roll,token_state', `the imported design installs and starts (${inF.status} ${chkF.status} ${chkF.body.slice(0, 120)})`);
+    const badF = await request('POST', '/api/equipments/preview', { text: JSON.stringify({ ...sj, forge: { tools: [] } }) });
+    check(badF.status === 400, `a share file whose design has no tools is refused (${badF.status})`);
     await request('DELETE', '/api/equipments/dice');
   }
   // the forge: a model proposes configs by name (the mock answers); values are dropped, nothing is installed
@@ -1112,6 +1132,23 @@ const hd = hx.find((h) => h.id === 'codex');
 check(hc && hc.installed && hc.loggedIn && hc.version === '9.9.9' && hc.account.plan === 'max' && hc.models.map((m) => m.id).join(',') === 'default,sonnet', `Claude Code status + its model list: ${JSON.stringify(hc).slice(0, 300)}`);
 check(hd && hd.installed && hd.loggedIn && hd.models.map((m) => m.id).join(',') === 'fake-codex,fake-codex-mini' && hd.models[0].efforts.join('/') === 'low/high', `Codex status + model/list (default first, hidden left out): ${JSON.stringify(hd && hd.models)}`);
 check(!JSON.stringify(hx).includes('someone@example.com') && !JSON.stringify(hx).includes('Example Org'), 'harness status never passes on the e-mail address or organisation');
+// USAGE: Claude Code's /usage text and Codex's account/rateLimits/read, shaped for the page, without e-mail,
+// organization or account ids; the mock is not listed
+{
+  const ul = await request('GET', '/api/usage');
+  const keys = ul.json.items.map((x) => x.key);
+  check(ul.status === 200 && keys.includes('h:claude-code') && keys.includes('h:codex') && !keys.some((k) => k.includes('mock')), `USAGE lists the installed harnesses and not the mock (${keys.join(', ')})`);
+  const uc = await request('GET', '/api/usage/item?key=h%3Aclaude-code');
+  const cb = (uc.json && uc.json.bars) || [];
+  check(uc.status === 200 && uc.json.state === 'ok' && uc.json.plan === 'max' && cb.length === 3 && cb[0].minutes === 300 && cb[0].usedPercent === 12 && cb[2].scope === 'Fable' && cb[2].usedPercent === 91 && Number.isFinite(cb[1].resetsAt) && /contributing/.test(uc.json.detail),
+    `Claude Code's /usage becomes windows with their reset times (${uc.body.slice(0, 300)})`);
+  const ux = await request('GET', '/api/usage/item?key=h%3Acodex');
+  check(ux.status === 200 && ux.json.state === 'ok' && ux.json.bars.map((b) => `${b.minutes}:${b.usedPercent}`).join() === '300:5,10080:32' && ux.json.bars[0].resetsAt === 1900000000000 && ux.json.lines.some((l) => l.key === 'credits' && l.value === 1234.57) && ux.json.lines.some((l) => l.key === 'resetCredits' && l.n === 2 && l.until === 1900100000000),
+    `Codex's rate limits become windows, credits and the reset count (${ux.body.slice(0, 300)})`);
+  const both = uc.body + ux.body;
+  check(!/someone@example.com|Example Org|acct-0000-secret|RateLimitResetCredit_secret/.test(both), 'USAGE never passes on an e-mail address, organization, account id or credit id');
+  check((await request('GET', '/api/usage/item?key=h%3Anope')).status === 404, 'an unknown USAGE item is 404');
+}
 const allModels = (await request('GET', '/api/models')).json.models;
 check(allModels.some((m) => m.ref === 'claude-code/default' && m.ready && m.efforts && m.providerLabel === 'Claude Code') && allModels.some((m) => m.ref === 'codex/fake-codex' && m.ready), 'harness models appear in the model menu list');
 const H1 = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'claude-code/default', effort: 'high' })).json;
@@ -1571,6 +1608,20 @@ async function orchestratorChecks() {
   const codexHeroes = benchRoster.models.filter((m) => m.modelRef.startsWith('codex/'));
   check(bm('mock/mock-agent').benched === true && codexHeroes.length > 0 && codexHeroes.every((m) => m.benched === true) && benchRoster.models.filter((m) => m.modelRef.startsWith('claude-code/')).every((m) => m.benched === false) && bp('default').resolvedModelRef === 'mock/mock-agent' && bp('default').benched === true && bp('codex-judge').benched === true && bp('claude-planner').benched === false, `the roster marks benched models, and profiles by their resolved model: ${JSON.stringify(benchRoster.profiles.map((p) => [p.id, p.resolvedModelRef, p.benched]))}`);
   await putJson('/api/orchestrator/policy', { bench: [] });
+  // an older version goes on the bench by itself, and the roster says which newer one put it there; brought
+  // back by hand, it stays off and is no longer "benched by the app"
+  {
+    await request('PUT', '/api/settings/providers/vers', { label: 'Vers', baseURL: 'https://vers.invalid/v1', apiKey: 'k-vers-1', models: [{ id: 'foo-1', label: 'Foo 1' }, { id: 'foo-2', label: 'Foo 2' }] });
+    const r1 = (await request('GET', `/api/orchestrator/roster?session=${S0.id}`)).json;
+    const f1 = r1.models.find((m) => m.modelRef === 'vers/foo-1') || {};
+    const f2 = r1.models.find((m) => m.modelRef === 'vers/foo-2') || {};
+    check(f1.benched && f1.autoBench && f1.newer && f1.newer.label === 'Foo 2' && !f2.benched && !f2.newer && r1.bench.includes('vers/foo-1'), `an older version starts on the bench, marked as benched by the app because of the newer one (${JSON.stringify([f1.benched, f1.autoBench, f1.newer])})`);
+    const back = await putJson('/api/orchestrator/policy', { bench: [] });
+    const r2 = (await request('GET', `/api/orchestrator/roster?session=${S0.id}`)).json;
+    const g1 = r2.models.find((m) => m.modelRef === 'vers/foo-1') || {};
+    check(!g1.benched && !g1.autoBench && back.json.unbenched.includes('vers/foo-1') && !back.json.autoBench.includes('vers/foo-1'), `brought back by hand, it stays off the bench (${JSON.stringify(back.json.autoBench)})`);
+    await request('DELETE', '/api/settings/providers/vers');
+  }
   const wfPut = await putJson('/api/orchestrator/workflows/my-flow', { title: 'Mine', phases: [{ id: 'a', title: 'A', tasks: [{ key: 'x', type: 'research' }] }, { id: 'b', title: 'B', tasks: [{ key: 'y', type: 'implement', count: 2 }, { key: 'z', type: 'review', dependsOn: ['y'] }] }] });
   const wfBad = await putJson('/api/orchestrator/workflows/bad-flow', { title: 'Bad', phases: [{ id: 'a', title: 'A', tasks: [{ key: 'x', type: 'research', dependsOn: ['nope'] }] }] });
   const wfRepo = makeRepoOrPlain('wf-repo');
@@ -2100,13 +2151,29 @@ async function orchUnitChecks() {
   const { extractJson, validate } = await import('../server/orchestrator/structured.js');
   const { rankOf } = await import('../server/orchestrator/stats.js');
   const { normalizePlan, PLAN_SCHEMA } = await import('../server/orchestrator/planner.js');
-  const { rankCandidates, assign, nextCandidate, olderVersions } = await import('../server/orchestrator/policy.js');
+  const { rankCandidates, assign, nextCandidate, olderVersions, newestVersions } = await import('../server/orchestrator/policy.js');
   const { BUILTIN_TYPES } = await import('../server/orchestrator/catalog.js');
   {
     // the bench takes older versions of a model by itself: same provider, same name once the version number is out
     const ms = [['claude-code/opus', 'Opus 5.5'], ['claude-code/opus-5', 'Opus 5'], ['claude-code/opus-4-8', 'Opus 4.8'], ['claude-code/fable', 'Fable 5.1'], ['claude-code/fable-5-2', 'Fable 5.2'], ['claude-code/default', 'Default (recommended)'], ['codex/gpt-6.2-sol', 'GPT-6.2-Sol'], ['codex/gpt-6-sol', 'GPT-6-Sol'], ['codex/gpt-6-luna', 'GPT-6-Luna'], ['codex/gpt-6.2-astra', 'GPT-6.2-Astra'], ['other/opus-4', 'Opus 4'], ['ollama/inkling-2-small', 'Inkling 2 Small'], ['ollama/inkling-3', 'Inkling 3']].map(([ref, label]) => ({ ref, label, provider: ref.split('/')[0] }));
     const old = [...olderVersions(ms)].sort().join();
     check(old === 'claude-code/fable,claude-code/opus-4-8,claude-code/opus-5,codex/gpt-6-sol', `older versions of the same name and provider, and nothing else (${old})`);
+    const nv = newestVersions(ms);
+    check(nv.get('claude-code/opus-4-8').label === 'Opus 5.5' && nv.get('claude-code/fable').ref === 'claude-code/fable-5-2' && nv.get('codex/gpt-6-sol').label === 'GPT-6.2-Sol' && !nv.has('claude-code/opus'), 'each older version knows the newest version of its name (the HEROES card says it)');
+  }
+  {
+    // USAGE: the official answers of Ollama Cloud, DeepSeek and OpenRouter, and x-ratelimit headers → bars and lines
+    const { shapeOllama, shapeDeepseek, shapeOpenRouter, shapeHeaders } = await import('../server/usage.js');
+    const o1 = shapeOllama({ included: { balance_usd: 72.5, allowance_usd: 100, period: { until: '2026-10-15T09:30:00Z' } }, purchased: { balance_usd: 25 } }, { totals: { request_count: 15 } });
+    const o2 = shapeOllama({ included: { session: { remaining_percent: 75, resets_at: '2026-10-01T07:00:00Z' }, weekly: { remaining_percent: 40, resets_at: '2026-10-05T00:00:00Z' } }, purchased: { balance_usd: 0 } });
+    check(o1.bars[0].usedPercent === 27.5 && o1.bars[0].amount.left === 72.5 && o1.lines.some((l) => l.key === 'purchasedUsd' && l.value === 25) && o1.lines.some((l) => l.key === 'used7d' && l.requests === 15 && l.input == null) && o2.bars.map((b) => `${b.label || b.minutes}:${b.usedPercent}`).join() === 'session:25,10080:60' && !o2.lines.length,
+      `Ollama Cloud: credits of the period, or the session and weekly windows (${JSON.stringify([o1, o2]).slice(0, 200)})`);
+    const d = shapeDeepseek({ is_available: false, balance_infos: [{ currency: 'CNY', total_balance: '110.00', granted_balance: '10.00', topped_up_balance: '100.00' }] });
+    check(d.lines[0].value === 110 && d.lines[0].currency === 'CNY' && d.blocked && d.lines.some((l) => l.key === 'unavailable'), 'DeepSeek: the balance per currency, and "cannot be used" when it is out');
+    const orr = shapeOpenRouter({ data: { label: 'sk-or-v1-abc...6ed', limit: 500, limit_reset: 'weekly', limit_remaining: 400, usage_daily: 1, usage_weekly: 2, usage_monthly: 3, free_model_daily_requests: { used: 10, limit: 50 } } });
+    check(orr.bars[0].minutes === 10080 && orr.bars[0].usedPercent === 20 && orr.bars[1].scope === 'free' && orr.bars[1].usedPercent === 20 && !JSON.stringify(orr).includes('sk-or'), 'OpenRouter: the key limit and the free-model requests, never the key label');
+    const hh = shapeHeaders({ at: 1000000, headers: { 'x-ratelimit-limit-requests': '500', 'x-ratelimit-remaining-requests': '450', 'x-ratelimit-reset-requests': '1m30s', 'x-ratelimit-limit-tokens': '1000', 'x-ratelimit-remaining-tokens': '1000' } });
+    check(hh.bars[0].usedPercent === 10 && hh.bars[0].resetsAt === 1090000 && hh.bars[1].usedPercent === 0 && hh.seenAt === 1000000 && shapeHeaders(null) === null, 'x-ratelimit headers of the last answer: requests and tokens, reset times from the answer time');
   }
   check(extractJson('{"a":1}').a === 1 && extractJson('Here:\n```json\n{"b":2}\n```\nok').b === 2, 'extractJson reads plain JSON and fenced JSON');
   const tricky = extractJson('Sure! {"a":"}{ \\" ]","b":[1,{"c":2}]} and more {"d":3}');

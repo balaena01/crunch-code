@@ -9,8 +9,12 @@
 //            with node --check, started without our secrets (values the user typed for this test only),
 //            its tools listed and the test calls made, then stopped
 //   fix      the failed results and the user's words go back to the model for a new design
-//   install  the same file becomes an equipment (command node, the file as its argument), through the same
-//            parser as any other equipment
+//   install  the design becomes an equipment (command node, DATA_DIR/forge/<id>/server.mjs as its argument),
+//            through the same parser as any other equipment; the design is kept next to it (spec.json). A test
+//            writes its own file (forge/<id>/test/server.mjs), so testing a new design never changes the
+//            installed equipment.
+//   share    the equipment's share file carries the design (the tools' code), not this computer's path; on
+//            import the app assembles the file again from it, and the confirmation shows the whole file
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -199,13 +203,54 @@ export function assemble(spec) {
   );
 }
 
-const fileOf = (spec) => path.join(FORGE_DIR, spec.id, 'server.mjs');
+export const liveFile = (id) => path.join(FORGE_DIR, id, 'server.mjs');
+const testFile = (id) => path.join(FORGE_DIR, id, 'test', 'server.mjs');
+const specFile = (id) => path.join(FORGE_DIR, id, 'spec.json');
 
-function writeServer(spec) {
-  const file = fileOf(spec);
+function writeServer(spec, file) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, assemble(spec));
   return file;
+}
+
+// the installed equipment's file and its design
+export function writeForged(spec) {
+  writeServer(spec, liveFile(spec.id));
+  fs.writeFileSync(specFile(spec.id), JSON.stringify(spec, null, 2));
+}
+
+// a share file (Equipments.exportShare) of a forged equipment: the design goes in, this computer's path out
+export function shareForged(share) {
+  const m = share && share.mcp;
+  if (!m || m.transport !== 'stdio' || m.command !== 'node' || m.args.length !== 1 || path.resolve(m.args[0]) !== path.resolve(liveFile(share.id))) return share;
+  let spec;
+  try {
+    spec = cleanSpec({ ...JSON.parse(fs.readFileSync(specFile(share.id), 'utf8')), id: share.id });
+  } catch {
+    return share; // no design kept (made before designs were kept): shared as it is
+  }
+  return { ...share, mcp: { ...m, args: ['server.mjs'] }, forge: spec };
+}
+
+// an import that carries a design → { text: the manifest with this computer's file, spec, code } (or null when
+// it carries none); a design that is not usable throws err.forge.*
+export function unpackForged(text) {
+  let j;
+  try {
+    j = JSON.parse(String(text || ''));
+  } catch {
+    return null;
+  }
+  if (!j || typeof j !== 'object' || j.format !== 'crunch-equipment' || !j.forge || typeof j.forge !== 'object') return null;
+  if (!ID.test(String(j.id || ''))) return null; // the manifest check reports the id
+  let spec;
+  try {
+    spec = cleanSpec({ ...j.forge, id: j.id });
+  } catch (e) {
+    throw Object.assign(new Error(e.message), { status: 400, key: e.key || 'err.forge.noTools' });
+  }
+  const { forge, ...rest } = j;
+  return { text: JSON.stringify({ ...rest, mcp: { command: 'node', args: [liveFile(spec.id)], env: spec.env } }), spec, code: assemble(spec) };
 }
 
 // node --check: does the file parse? → '' or the error
@@ -253,7 +298,7 @@ export async function designEquipment({ want, previous = null, fix = '', results
 // write, check, start (no secrets: only the values typed for this test), list, call each test, stop
 export async function testEquipment({ spec: raw, values = {} }) {
   const spec = cleanSpec(raw);
-  const file = writeServer(spec);
+  const file = writeServer(spec, testFile(spec.id));
   const syntax = await syntaxCheck(file);
   if (syntax) return { ok: false, stage: 'syntax', error: syntax, results: [] };
   const env = {};
@@ -282,10 +327,12 @@ export async function testEquipment({ spec: raw, values = {} }) {
   }
 }
 
-// the design → an installed equipment (command node, the forge's file as its argument)
+// the design → an installed equipment (command node, the forge's file as its argument). The equipment is
+// installed first, so an id that is taken (409) leaves the installed one's file as it was.
 export function installEquipment({ spec: raw, equipments, replace = false }) {
   const spec = cleanSpec(raw);
-  const file = writeServer(spec);
-  const manifest = cleanManifest({ id: spec.id, name: spec.name, icon: '🔨', color: '#ffb347', description: spec.description, mcp: { command: 'node', args: [file], env: spec.env } });
-  return equipments.install(JSON.stringify({ ...manifest, files: {} }), { replace });
+  const manifest = cleanManifest({ id: spec.id, name: spec.name, icon: '🔨', color: '#ffb347', description: spec.description, mcp: { command: 'node', args: [liveFile(spec.id)], env: spec.env } });
+  const ids = equipments.install(JSON.stringify({ ...manifest, files: {} }), { replace });
+  writeForged(spec);
+  return ids;
 }

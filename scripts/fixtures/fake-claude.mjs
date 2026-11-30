@@ -32,6 +32,11 @@ if (argv[0] === 'auth' && argv[1] === 'status') {
   process.exit(0);
 }
 if (argv[0] === 'auth') process.exit(0);
+// "claude -p /usage": the plan usage text (with an e-mail and an organization line the page must never get)
+if (argv[0] === '-p' && argv[1] === '/usage') {
+  console.log(['You are currently using your subscription to power your Claude Code usage', '', 'Current session: 12% used · resets 3pm (Asia/Tokyo)', 'Current week (all models): 47% used · resets Dec 1, 12:59pm (Asia/Tokyo)', 'Current week (Fable): 91% used · resets Dec 1, 12:59pm (Asia/Tokyo)', 'Signed in as someone@example.com', 'Organization: Example Org', '', "What's contributing to your usage?", '  96%  Start fresh when you switch tasks'].join('\n'));
+  process.exit(0);
+}
 
 const session = flag('--resume') || 'fake-session-1';
 const appended = flag('--append-system-prompt') || '';

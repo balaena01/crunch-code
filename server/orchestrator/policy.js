@@ -44,10 +44,11 @@ const newer = (a, b) => {
   return false;
 };
 
-// the refs of models that have a newer version with the same name from the same provider
-// (models: [{ ref, provider, label }]); "Opus 4.8" and "Opus 5" → Opus 4.8; "GPT-6-Sol" and "GPT-6.2-Sol" → GPT-6-Sol
-export function olderVersions(models) {
-  const best = new Map(); // provider|family → newest version
+// models that have a newer version with the same name from the same provider → Map(ref → the newest
+// { ref, label }) (models: [{ ref, provider, label }]); "Opus 4.8" and "Opus 5" → Opus 4.8 → Opus 5;
+// "GPT-6-Sol" and "GPT-6.2-Sol" → GPT-6-Sol → GPT-6.2-Sol
+export function newestVersions(models) {
+  const best = new Map(); // provider|family → { version, ref, label } of the newest
   const parsed = [];
   for (const m of models || []) {
     const f = familyOf(m.label);
@@ -55,10 +56,18 @@ export function olderVersions(models) {
     const key = `${m.provider || providerOf(m.ref)}|${f.family}`;
     parsed.push({ ref: m.ref, key, version: f.version });
     const top = best.get(key);
-    if (!top || newer(f.version, top)) best.set(key, f.version);
+    if (!top || newer(f.version, top.version)) best.set(key, { version: f.version, ref: m.ref, label: m.label });
   }
-  return new Set(parsed.filter((p) => newer(best.get(p.key), p.version)).map((p) => p.ref));
+  const out = new Map();
+  for (const p of parsed) {
+    const top = best.get(p.key);
+    if (newer(top.version, p.version)) out.set(p.ref, { ref: top.ref, label: top.label });
+  }
+  return out;
 }
+
+// the refs of the older versions (see newestVersions)
+export const olderVersions = (models) => new Set(newestVersions(models).keys());
 
 // a profile with its model filled in (null = the session's model)
 function candidate(profile, modelRef, extra = {}) {

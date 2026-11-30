@@ -439,6 +439,14 @@ export function renderEquipTab({ h, guild, store }) {
           h('code.eq-cmd', it.command),
           it.env.length ? h('div', h('small', t('guild.eq.confirm.env')), ' ', it.env.map((v) => h('span.eq-tool', `${v.name} · ${v.given ? t('guild.eq.confirm.given') : t('guild.eq.confirm.missing')}`))) : null,
           it.cards || it.art ? h('small', t('guild.eq.confirm.cards', { n: it.cards, a: it.art })) : null,
+          // a forged equipment: its tools and the whole file it will run, open, to read before installing
+          ...(it.forged
+            ? [
+                h('p.eq-warn', '⚠ ', t('guild.eq.confirm.forged')),
+                ...(it.tools || []).map((x) => h('div.eq-tooldef', h('code', x.name), x.readOnly ? h('small.eq-scope', t('guild.eq.make.readOnly')) : null, h('small', x.description))),
+                h('details.eq-codebox', { open: true }, h('summary', t('guild.eq.make.code', { n: String(it.code || '').split('\n').length })), h('pre.eq-code', it.code || '')),
+              ]
+            : []),
         ),
       );
       const exists = r.items.some((it) => it.exists);
