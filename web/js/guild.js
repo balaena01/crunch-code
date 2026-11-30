@@ -12,6 +12,7 @@
 // open(tab, { demo: true }) shows built-in sample data and makes no API calls (screenshots).
 
 import { toVar } from './theme.js';
+import { windowName as usageWindow, fmtWhen as usageWhen } from './usage.js';
 import { api } from './api.js';
 import { t, hasKey } from './i18n.js';
 import { radarSVG, rankOf, RANK_COLORS } from './radar.js';
@@ -1080,7 +1081,7 @@ export class Guild {
 
   heroes() {
     const r = this.cache.roster || {};
-    const models = (r.models || []).map((m) => ({ kind: 'model', key: m.modelRef, name: m.label || m.modelRef, sub: m.modelRef, provider: m.providerLabel || String(m.modelRef || '').split('/')[0], ready: m.ready !== false, reason: m.reason, harness: !!m.harness, vision: !!m.vision, efforts: m.efforts, benched: this.heroBenched(m.modelRef, m.benched), newer: m.newer || null, autoBench: !!m.autoBench && this.heroBenched(m.modelRef, m.benched), stats: m.stats || {} }));
+    const models = (r.models || []).map((m) => ({ kind: 'model', key: m.modelRef, name: m.label || m.modelRef, sub: m.modelRef, provider: m.providerLabel || String(m.modelRef || '').split('/')[0], ready: m.ready !== false, reason: m.reason, harness: !!m.harness, vision: !!m.vision, efforts: m.efforts, benched: this.heroBenched(m.modelRef, m.benched), newer: m.newer || null, held: m.held || null, autoBench: !!m.autoBench && this.heroBenched(m.modelRef, m.benched), mock: !!m.mock || String(m.modelRef || '').startsWith('mock/'), stats: m.stats || {} }));
     const plist = r.profiles || (this.cache.profiles && this.cache.profiles.profiles) || [];
     const def = r.defaultWorker || (this.cache.profiles && this.cache.profiles.defaultWorker);
     // a profile is benched when the model it runs on is
@@ -1101,6 +1102,8 @@ export class Guild {
       return tt.n ? rankOf(tt.n, tt.ok).rate : -1;
     };
     return [...list].sort((a, b) => {
+      // the mock (canned answers, for trying the app) is always last
+      if (!!a.mock !== !!b.mock) return a.mock ? 1 : -1;
       if (a.ready !== b.ready) return a.ready ? -1 : 1;
       if (by === 'name') return a.name.localeCompare(b.name);
       if (by === 'type') return rate(b) - rate(a) || nOf(b) - nOf(a) || levelOf(b.stats) - levelOf(a.stats) || a.name.localeCompare(b.name);
@@ -1301,7 +1304,8 @@ export class Guild {
     const avg = averages(st);
     card.append(h('div.gd-hero-foot', h('span', { title: t('guild.heroes.winsHelp') }, `✓ ${total.ok}/${total.n}`), h('span', { title: t('guild.heroes.timeHelp') }, `⏱ ${fmtMs(avg.ms)}`), h('span', { title: t('guild.heroes.tokHelp') }, `◈ ${fmtK(avg.tok)}`)));
     if (!hero.ready) card.append(h('div.gd-notready', `⛔ ${hero.reason || t('guild.heroes.notReady')}`));
-    if (hero.autoBench && hero.newer) card.append(h('div.gd-autobench', `🪑 ${t('guild.bench.auto', { name: hero.newer.label })}`));
+    if (hero.held) card.append(h('div.gd-held', `⏳ ${t('guild.held', { when: usageWhen(hero.held.until), win: usageWindow({ minutes: hero.held.minutes, scope: hero.held.scope, label: '' }), name: hero.held.label })}`));
+    if (hero.autoBench && (hero.newer || hero.mock)) card.append(h('div.gd-autobench', `🪑 ${hero.mock ? t('guild.bench.autoMock') : t('guild.bench.auto', { name: hero.newer.label })}`));
     const olds = !old && hero.kind === 'model' && this.oldGroups ? this.oldGroups.get(hero.key) : null;
     if (olds && olds.length) {
       const open = this.ui.openOld.has(hero.key);
@@ -1348,7 +1352,7 @@ export class Guild {
       h(
         'div.gd-dhead',
         rankBadge(overall.rank, 'xl', t('guild.heroes.overall', { rank: overall.rank })),
-        h('div.gd-dname', h('b', hero.icon ? `${hero.icon} ${hero.name}` : hero.name), h('small', hero.kind === 'model' ? `${hero.provider} · ${hero.key}` : `${hero.sub} · ${hero.key}`), hero.ready ? null : h('em.gd-dnr', `⛔ ${hero.reason || t('guild.heroes.notReady')}`), hero.benched ? h('em.gd-dbench', `🪑 ${t('guild.bench.badge')} · ${hero.autoBench && hero.newer ? t('guild.bench.auto', { name: hero.newer.label }) : t(hero.kind === 'model' ? 'guild.bench.badgeHelp' : 'guild.bench.badgeProfHelp')}`) : null, hero.newer ? h('em.gd-dnewer', t('guild.heroes.newer', { name: hero.newer.label })) : null),
+        h('div.gd-dname', h('b', hero.icon ? `${hero.icon} ${hero.name}` : hero.name), h('small', hero.kind === 'model' ? `${hero.provider} · ${hero.key}` : `${hero.sub} · ${hero.key}`), hero.ready ? null : h('em.gd-dnr', `⛔ ${hero.reason || t('guild.heroes.notReady')}`), hero.benched ? h('em.gd-dbench', `🪑 ${t('guild.bench.badge')} · ${hero.autoBench && hero.mock ? t('guild.bench.autoMock') : hero.autoBench && hero.newer ? t('guild.bench.auto', { name: hero.newer.label }) : t(hero.kind === 'model' ? 'guild.bench.badgeHelp' : 'guild.bench.badgeProfHelp')}`) : null, hero.newer ? h('em.gd-dnewer', t('guild.heroes.newer', { name: hero.newer.label })) : null),
         h('div.gd-dstats', stat(t('guild.lv'), String(levelOf(st)), 'lv'), stat(t('guild.heroes.wins'), `${total.ok}/${total.n}`), stat(t('guild.heroes.rate'), pct(overall.rate)), stat(t('guild.heroes.avgTime'), fmtMs(avg.ms)), stat(t('guild.heroes.avgTok'), fmtK(avg.tok))),
       ),
     );

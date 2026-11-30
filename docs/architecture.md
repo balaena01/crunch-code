@@ -9,7 +9,7 @@ server/
   settings.js プロバイダ・モデル・作業フォルダの登録（既定値 < config.json < 環境変数）、フォルダブラウザ
   prompt.js   AI が読むもの: system prompt、AGENTS.md の読み込み、日付・ブランチの reminder、API 用のメッセージ整形
   agent.js    OpenAI互換のストリーミング・エージェントループ（DeepSeekの reasoning_content / cache hit に対応）。最後の答えの x-ratelimit-* ヘッダーをエンドポイントごとに覚える
-  usage.js    ◔ USAGE: 各エージェントの使用量・上限・残高を公式の方法だけで読む（claude -p /usage、Codex の account/rateLimits/read、Ollama Cloud・DeepSeek・OpenRouter の残高 API、ほかは x-ratelimit-* ヘッダー）。GET /api/usage（一覧）と /api/usage/item?key=（1つずつ）。nearLimit() は読んだ値から、RAID の割り当てで最後に回すモデルを決める（policy.js）
+  usage.js    ◔ USAGE: 各エージェントの使用量・上限・残高を公式の方法だけで読む（claude -p /usage、Codex の account/rateLimits/read、Ollama Cloud・DeepSeek・OpenRouter の残高 API、ほかは x-ratelimit-* ヘッダー）。GET /api/usage（一覧）と /api/usage/item?key=（1つずつ）。nearLimit() は読んだ値から、RAID の割り当てで最後に回すモデルを決める（policy.js）。noteLimit() は「使い切った」知らせを usage/holds.json に残し、limitHolds() がリセット時刻までそのモデルを RAID のベンチ扱いにする（raidBench）。読んだ値は usage/history/ に残る（GET /api/usage/history）
   mock.js     全演出を一通り出すスクリプト化されたエージェント
   tools.js    list_dir / read_file / grep と、承認が必要な write_file / edit_file / run_command
   i18n.js     サーバーのメッセージの日本語・英語（X-Crunch-Lang で切り替え）

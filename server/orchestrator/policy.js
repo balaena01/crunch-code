@@ -24,6 +24,19 @@ export function benchMatcher(bench) {
   return (ref) => !!ref && (exact.has(ref) || whole.has(providerOf(ref)));
 }
 
+// the bench as a RAID uses it. The app puts the mock on the bench by itself (autoBench); in a session on the
+// mock that entry does not count (the mock is the only model there: the demo, a first start without keys, the
+// tests). A mock the user benched by hand ("mock/*", or benched again after bringing it back) stays benched.
+// held(ref): a model whose plan window is used up (server/usage.js limitHolds) is benched until it resets.
+export function raidBench(bench, sessionModelRef, held = null, autoBench = []) {
+  const list = Array.isArray(bench) ? bench : [];
+  const on = benchMatcher(list);
+  const auto = new Set(autoBench || []);
+  const byHand = benchMatcher(list.filter((x) => !(auto.has(x) && providerOf(x) === 'mock')));
+  const mockSession = providerOf(sessionModelRef) === 'mock';
+  return (ref) => (mockSession && providerOf(ref) === 'mock' ? byHand(ref) : on(ref)) || !!(held && ref && held(ref));
+}
+
 // "Opus 4.8" → { family: "opus", version: [4, 8] }: the first number with dots is the version, the rest of the
 // label (letters and digits, lower case) is the name. null when the label has no version.
 export function familyOf(label) {
@@ -78,7 +91,7 @@ export function candidatesFor(type, ctx) {
   const { profiles, policy, sessionModelRef } = ctx;
   const rule = (policy.rules && (policy.rules[type] || policy.rules['*'])) || { strategy: 'best' };
   const byId = new Map(profiles.profiles.map((p) => [p.id, p]));
-  const benched = benchMatcher(policy.bench);
+  const benched = raidBench(policy.bench, sessionModelRef, ctx.held, policy.autoBench);
   const out = [];
   const seen = new Set();
   const push = (c) => {
@@ -198,7 +211,7 @@ function note(run, c) {
 // fill=false only computes suggestions (authority Ⅱ leaves the slots to the player)
 export function assign(tasks, ctx, { lang = 'ja', fill = true, existing = [], bumpRR } = {}) {
   const run = newRunState();
-  const benched = benchMatcher(ctx.policy && ctx.policy.bench);
+  const benched = raidBench(ctx.policy && ctx.policy.bench, ctx.sessionModelRef, ctx.held, ctx.policy && ctx.policy.autoBench);
   const slots = [];
   const suggestions = {};
   for (const t of tasks) {

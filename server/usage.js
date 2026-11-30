@@ -9,6 +9,8 @@
 // A provider's key is sent only to that provider's own host (the host of its endpoint must be the official
 // one). No e-mail address, organization or account id goes to the page.
 
+import fs from 'node:fs';
+import path from 'node:path';
 import https from 'node:https';
 import * as claude from './harness/claude.js';
 import * as codex from './harness/codex.js';
@@ -18,6 +20,28 @@ import { DATA_DIR } from './settings.js';
 const TTL = 60 * 1000; // a result is kept this long
 const MIN_FORCE = 15 * 1000; // UPDATE does not ask again sooner than this
 const cache = new Map(); // item id → { at, value, job }
+const USAGE_DIR = path.join(DATA_DIR, 'usage');
+const HOLDS_FILE = path.join(USAGE_DIR, 'holds.json');
+const HISTORY_DIR = path.join(USAGE_DIR, 'history');
+const HISTORY_DAYS = 8; // kept; the page draws the last 7
+const HISTORY_GAP = 10 * 60 * 1000; // one point per agent per 10 minutes at most
+
+const readJsonFile = (p, fallback) => {
+  try {
+    return JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch {
+    return fallback;
+  }
+};
+const writeJsonFile = (p, v) => {
+  try {
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(`${p}.tmp`, JSON.stringify(v));
+    fs.renameSync(`${p}.tmp`, p);
+  } catch {
+    /* the next write tries again */
+  }
+};
 
 const isLocal = (u) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(u || '');
 const hostOf = (u) => {
@@ -186,6 +210,7 @@ function cached(key, force, make) {
     .then((value) => {
       const v = { ...value, key, at: Date.now() };
       cache.set(key, { at: v.at, value: v });
+      record(key, v);
       return v;
     });
   cache.set(key, { ...(c || {}), job });
@@ -200,8 +225,10 @@ export function nearLimitFrom(value, model, threshold = 90) {
   if (!value || value.state !== 'ok') return null;
   const name = `${model.id || ''} ${model.label || ''}`.toLowerCase();
   let top = null;
+  const now = Date.now();
   for (const b of value.bars || []) {
     if (b.scope === 'free' || (b.scope && !name.includes(String(b.scope).toLowerCase()))) continue;
+    if (b.resetsAt && b.resetsAt <= now) continue; // the window has reset since this was read
     const pct = Number(b.usedPercent);
     if (!(pct >= threshold)) continue;
     if (!top || pct > top.pct) top = { pct: Math.round(pct), minutes: b.minutes || null, label: b.label || '', scope: b.scope || '' };
@@ -222,6 +249,83 @@ export function nearLimit(models, { threshold = 90, maxAge = 30 * 60 * 1000 } = 
     if (!c || !c.value || Date.now() - c.at > maxAge) return null;
     return nearLimitFrom(c.value, m, threshold);
   };
+}
+
+// ── a window used up: the models it covers are not picked by themselves until it resets ──
+// A 'limit' event with level 'reached' and a reset time (server/harness/claude.js, codex.js) holds the
+// agent's models (a scoped window: the models it names) until then. Kept in DATA_DIR/usage/holds.json.
+let holds = null;
+const loadHolds = () => {
+  if (!holds) holds = (readJsonFile(HOLDS_FILE, []) || []).filter((x) => x && x.until > Date.now());
+  return holds;
+};
+
+export function noteLimit(ev) {
+  if (!ev || ev.type !== 'limit') return;
+  const key = `h:${ev.source}`;
+  const c = cache.get(key);
+  if (c && !c.job) cache.delete(key); // the next read is a fresh one
+  if (ev.level !== 'reached' || !(ev.resetsAt > Date.now())) return;
+  const list = loadHolds().filter((x) => x.until > Date.now() && !(x.source === ev.source && x.scope === (ev.scope || '') && x.minutes === (ev.minutes || null)));
+  list.push({ source: ev.source, label: ev.label || ev.source, scope: ev.scope || '', minutes: ev.minutes || null, until: ev.resetsAt, at: Date.now() });
+  holds = list;
+  writeJsonFile(HOLDS_FILE, holds);
+}
+
+// one model → the hold that covers it (the latest reset), or null
+export function holdFor(model) {
+  const now = Date.now();
+  const name = `${model.id || ''} ${model.label || ''}`.toLowerCase();
+  const prov = model.provider || String(model.ref || '').split('/')[0];
+  let top = null;
+  for (const x of loadHolds()) {
+    if (x.until <= now || x.source !== prov || (x.scope && !name.includes(x.scope.toLowerCase()))) continue;
+    if (!top || x.until > top.until) top = x;
+  }
+  return top;
+}
+
+// → (ref) → holdFor(...) for the RAID (raidBench) and the roster
+export function limitHolds(models) {
+  const byRef = new Map((models || []).map((m) => [m.ref, m]));
+  return (ref) => {
+    const m = byRef.get(ref);
+    return m ? holdFor(m) : null;
+  };
+}
+
+// ── history: a point per read (bars only), 8 days, one file per agent ──
+const histFile = (key) => path.join(HISTORY_DIR, `${key.replace(/[^a-z0-9-]+/gi, '_')}.json`);
+const barId = (b) => `${b.minutes || b.label || 'w'}|${b.scope || ''}`;
+function record(key, v) {
+  if (!v || v.state !== 'ok' || !(v.bars || []).length) return;
+  const file = histFile(key);
+  const h = readJsonFile(file, null) || { series: {}, points: [] };
+  const last = h.points[h.points.length - 1];
+  if (last && v.at - last[0] < HISTORY_GAP) return;
+  const vals = {};
+  for (const b of v.bars) {
+    if (b.scope === 'free' || !Number.isFinite(Number(b.usedPercent))) continue;
+    const id = barId(b);
+    h.series[id] = { minutes: b.minutes || null, label: b.label || '', scope: b.scope || '' };
+    vals[id] = Math.round(Number(b.usedPercent) * 10) / 10;
+  }
+  if (!Object.keys(vals).length) return;
+  h.points.push([v.at, vals]);
+  const from = Date.now() - HISTORY_DAYS * 86400000;
+  h.points = h.points.filter((p) => p[0] >= from);
+  writeJsonFile(file, h);
+}
+
+// GET /api/usage/history: every agent's points of the last 7 days → { items: { key: { series, points } } }
+export function usageHistory(deps) {
+  const from = Date.now() - 7 * 86400000;
+  const items = {};
+  for (const tg of targets(deps)) {
+    const h = readJsonFile(histFile(tg.key), null);
+    if (h && Array.isArray(h.points)) items[tg.key] = { series: h.series || {}, points: h.points.filter((p) => p[0] >= from) };
+  }
+  return { items, from, to: Date.now() };
 }
 
 // every agent the user has: installed harnesses, providers with a key (or on this computer)

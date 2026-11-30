@@ -1148,6 +1148,11 @@ check(!JSON.stringify(hx).includes('someone@example.com') && !JSON.stringify(hx)
   const both = uc.body + ux.body;
   check(!/someone@example.com|Example Org|acct-0000-secret|RateLimitResetCredit_secret/.test(both), 'USAGE never passes on an e-mail address, organization, account id or credit id');
   check((await request('GET', '/api/usage/item?key=h%3Anope')).status === 404, 'an unknown USAGE item is 404');
+  // each read is kept as a point of the 7-day history (one per 10 minutes at most)
+  await request('GET', '/api/usage/item?key=h%3Aclaude-code&force=1');
+  const uh = await request('GET', '/api/usage/history');
+  const hc2 = uh.json && uh.json.items && uh.json.items['h:claude-code'];
+  check(uh.status === 200 && hc2 && hc2.points.length === 1 && hc2.points[0][1]['300|'] === 12 && hc2.points[0][1]['10080|Fable'] === 91 && hc2.series['10080|Fable'].scope === 'Fable', `USAGE keeps a history point per read (${uh.body.slice(0, 200)})`);
 }
 const allModels = (await request('GET', '/api/models')).json.models;
 check(allModels.some((m) => m.ref === 'claude-code/default' && m.ready && m.efforts && m.providerLabel === 'Claude Code') && allModels.some((m) => m.ref === 'codex/fake-codex' && m.ready), 'harness models appear in the model menu list');
@@ -2168,6 +2173,20 @@ async function orchUnitChecks() {
     // USAGE → the RAID: a model whose window is 90 % used or more goes last, and is picked only when nothing else is left
     const { nearLimitFrom } = await import('../server/usage.js');
     const val = { state: 'ok', bars: [{ minutes: 10080, scope: '', usedPercent: 40 }, { minutes: 10080, scope: 'Fable', usedPercent: 93 }] };
+    check(nearLimitFrom({ state: 'ok', bars: [{ minutes: 300, usedPercent: 99, resetsAt: Date.now() - 1000 }] }, { id: 'x' }) === null, 'a window whose reset time has passed no longer counts as near its limit');
+    // a used-up window holds the models it covers until it resets; the RAID treats them as benched
+    const { noteLimit, holdFor } = await import('../server/usage.js');
+    const { raidBench } = await import('../server/orchestrator/policy.js');
+    noteLimit({ type: 'limit', source: 'claude-code', label: 'Claude Code', level: 'reached', minutes: 10080, scope: 'Opus', resetsAt: Date.now() + 3600000 });
+    noteLimit({ type: 'limit', source: 'codex', level: 'warning', minutes: 300, resetsAt: Date.now() + 3600000 });
+    const hOpus = holdFor({ ref: 'claude-code/opus', provider: 'claude-code', id: 'opus', label: 'Opus 5.5' });
+    const heldFn = (ref) => (ref === 'claude-code/opus' ? hOpus : null);
+    check(hOpus && hOpus.minutes === 10080 && hOpus.until > Date.now() && !holdFor({ ref: 'claude-code/sonnet', provider: 'claude-code', id: 'sonnet', label: 'Sonnet' }) && !holdFor({ ref: 'codex/x', provider: 'codex', id: 'x' }) && raidBench([], 'p/a', heldFn)('claude-code/opus') && !raidBench([], 'p/a', heldFn)('claude-code/sonnet'),
+      'a used-up window (not a warning) holds only the models it names, and the RAID treats them as benched');
+    fs.rmSync(path.join(dataDir, 'usage', 'holds.json'), { force: true });
+    // the mock starts on the bench, but a RAID in a mock session still uses it
+    const auto = ['mock/mock-agent'];
+    check(raidBench(auto, 'claude-code/default', null, auto)('mock/mock-agent') && !raidBench(auto, 'mock/mock-agent', null, auto)('mock/mock-agent') && raidBench(['mock/*', ...auto], 'mock/mock-agent', null, auto)('mock/mock-agent'), "the app's own mock bench applies to a real session, not to a mock session; a mock benched by hand stays benched");
     check(nearLimitFrom(val, { id: 'fable', label: 'Fable 5.1' }).pct === 93 && nearLimitFrom(val, { id: 'opus', label: 'Opus 5.5' }) === null && nearLimitFrom({ state: 'ok', bars: [], blocked: true }, { id: 'x' }).pct === 100 && nearLimitFrom({ state: 'error' }, { id: 'x' }) === null,
       'a scoped window counts only for the models it names; a blocked agent counts as 100 %');
     const { limitEventsOf } = await import('../server/harness/codex.js');

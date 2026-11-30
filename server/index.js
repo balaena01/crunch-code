@@ -12,7 +12,7 @@ import { SessionStore, HttpError, httpError, sseHead, writeSSE } from './session
 import { msg, reqLang } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 import { HarnessRegistry } from './harness/index.js';
-import { usageList, usageItem } from './usage.js';
+import { usageList, usageItem, usageHistory, noteLimit } from './usage.js';
 import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
 import { envOf } from './env.js';
 import { replyRules, GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
@@ -131,7 +131,12 @@ function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPAC
   if (m.provider === 'harness') {
     // the harness runs its own loop and tools in the folder; we add our reply rules to its prompt
     const rules = replyRules(replyLang);
-    return harnesses.runTurn(m.harness, { messages, emit, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: (system ? [system, '', ...rules] : rules).join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit });
+    // a limit notice of the harness: a used-up window holds its models until it resets (server/usage.js)
+    const emitH = (ev) => {
+      if (ev && ev.type === 'limit') noteLimit(ev);
+      emit(ev);
+    };
+    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: (system ? [system, '', ...rules] : rules).join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit });
   }
   if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit });
   const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools };
@@ -703,6 +708,7 @@ async function route(req, res, url) {
   }
   // ── USAGE: each agent's plan usage / balance, from official sources only (server/usage.js) ──
   if (p === '/api/usage' && m === 'GET') return sendJson(res, 200, usageList({ settings, harnesses }));
+  if (p === '/api/usage/history' && m === 'GET') return sendJson(res, 200, usageHistory({ settings, harnesses }));
   if (p === '/api/usage/item' && m === 'GET') {
     const item = await usageItem({ settings, harnesses }, String(url.searchParams.get('key') || ''), url.searchParams.get('force') === '1');
     if (!item) throw httpError(404, 'err.usage.unknown');
