@@ -11,14 +11,14 @@ import { DATA_DIR } from './settings.js';
 // and the usual workspace check keeps a worker inside its own).
 export const OFF_LIMITS = [DATA_DIR]; // (exported so the tests can add stand-in folders)
 export const OFF_LIMITS_EXCEPT = [path.join(DATA_DIR, 'worktrees')];
-// the folder's names, also as globs (.crunch*, .adhd-h*)
-const DATA_DIR_WORDS = /\.crunch|\.adhd-h/i;
+// the folder's name, also as a glob (.crunch*)
+const DATA_DIR_WORDS = /\.crunch/i;
 const norm = (p) => String(p).toLowerCase().replace(/\\/g, '/');
 export function touchesDataDir(text) {
   let low = norm(text || '');
   // a worker naming its own worktree is fine; climbing out of it (worktrees/..) is not
   for (const w of OFF_LIMITS_EXCEPT) low = low.split(norm(w)).join('<worktrees>');
-  low = low.replace(/[~$%\w:./-]*?\.(crunch-code|adhd-herness)\/worktrees/g, '<worktrees>');
+  low = low.replace(/[~$%\w:./-]*?\.crunch-code\/worktrees/g, '<worktrees>');
   if (/<worktrees>\/?\.\./.test(low)) return true;
   if (DATA_DIR_WORDS.test(low)) return true;
   return OFF_LIMITS.some((d) => low.includes(norm(d)));

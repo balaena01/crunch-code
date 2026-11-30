@@ -12,35 +12,10 @@ import { keyed } from './i18n.js';
 import { REPLY_LANGS, isReplyLang } from './languages.js';
 import { envOf, envKey } from './env.js';
 
-// ~/.crunch-code. The app used to be ADHD Herness: on the first start after the rename the old
-// ~/.adhd-herness folder (settings, sessions, stats, RAID records) is moved over in one piece.
-// It stays where it is when RAID worktrees are still in it (git remembers their paths) or when
-// the move fails; DATA_DIR_NOTE then says why, and the server prints it at start.
-export let DATA_DIR_NOTE = '';
+// where everything is kept: CRUNCH_DATA_DIR, or ~/.crunch-code
 function pickDataDir() {
   const fromEnv = envOf('DATA_DIR');
-  if (fromEnv) return path.resolve(fromEnv);
-  const dir = path.join(os.homedir(), '.crunch-code');
-  const old = path.join(os.homedir(), '.adhd-herness');
-  if (fs.existsSync(dir) || !fs.existsSync(old)) return dir;
-  let busy = false;
-  try {
-    busy = fs.readdirSync(path.join(old, 'worktrees')).length > 0;
-  } catch {
-    busy = false;
-  }
-  if (busy) {
-    DATA_DIR_NOTE = `kept ${old}: RAID worktrees are still inside`;
-    return old;
-  }
-  try {
-    fs.renameSync(old, dir);
-    DATA_DIR_NOTE = `moved ${old} → ${dir}`;
-    return dir;
-  } catch (err) {
-    DATA_DIR_NOTE = `kept ${old}: could not move it (${err.code || err.message})`;
-    return old;
-  }
+  return fromEnv ? path.resolve(fromEnv) : path.join(os.homedir(), '.crunch-code');
 }
 export const DATA_DIR = pickDataDir();
 const FILE = path.join(DATA_DIR, 'config.json');

@@ -5,7 +5,7 @@
 //   catalog.json    custom task types
 //   state.json      small runtime memory (round-robin pointers)
 //   workflows/*.json  declarative workflows (global, editable)
-// Project workflows (<repo>/.crunch-code/workflows/*.json, or the old .adhd-herness/workflows/) are read-only and listed with a
+// Project workflows (<repo>/.crunch-code/workflows/*.json) are read-only and listed with a
 // "project:" id prefix. Every PUT validates the whole value and throws keyed errors (server/i18n.js).
 
 import fs from 'node:fs';
@@ -333,8 +333,7 @@ export class OrchStore {
     if (workspace) {
       const root = gitRoot(workspace) || workspace;
       const seen = new Set();
-      // the new folder first; a file with the same name in the old folder is skipped
-      const files = ['.crunch-code', '.adhd-herness'].flatMap((d) => safeList(path.join(root, d, 'workflows')).map((f) => path.join(root, d, 'workflows', f)));
+      const files = safeList(path.join(root, '.crunch-code', 'workflows')).map((f) => path.join(root, '.crunch-code', 'workflows', f));
       for (const file of files) {
         const wf = readJson(file, null);
         const id = path.basename(file).replace(/\.json$/, '').toLowerCase();
