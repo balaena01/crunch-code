@@ -57,7 +57,8 @@ const PERMISSION_LINES = {
   full: '- Permission mode: FULL ACCESS. write_file, edit_file and run_command run without asking. Before anything destructive or hard to undo (deleting files, git reset, force pushes), say what you will do in one sentence first.',
 };
 
-export function systemPrompt({ workspace, replyLang, permission = 'ask' }) {
+// scratch: the session's scratch folder (DATA_DIR/scratch/<session id>), or null
+export function systemPrompt({ workspace, replyLang, permission = 'ask', scratch = null }) {
   const sh = shellInfo();
   const shell = sh.windows
     ? [
@@ -70,7 +71,10 @@ export function systemPrompt({ workspace, replyLang, permission = 'ask' }) {
     '',
     '# Environment',
     `- Workspace root: ${workspace}`,
-    '- File tools take workspace-relative paths and cannot reach outside the workspace. run_command starts in the workspace root.',
+    scratch
+      ? '- File tools take workspace-relative paths and cannot reach outside the workspace, except the scratch folder below (give its absolute path). run_command starts in the workspace root.'
+      : '- File tools take workspace-relative paths and cannot reach outside the workspace. run_command starts in the workspace root.',
+    ...(scratch ? scratchLines(scratch) : []),
     `- OS: ${osLabel()}`,
     ...shell,
     '',
@@ -87,6 +91,19 @@ export function systemPrompt({ workspace, replyLang, permission = 'ask' }) {
     '',
     ...replyRules(replyLang),
   ].join('\n');
+}
+
+// The scratch folder, for our own loop (in the system prompt) and for an external harness (appended to its
+// own prompt with scratchRules)
+function scratchLines(scratch) {
+  return [
+    `- Scratch folder: ${scratch}`,
+    "- Put the temporary files you make here: screenshots, logs, test output, downloads. Reading and writing here is treated like the workspace. Do not put temporary files in the user's workspace, and do not change .gitignore or other project files for them.",
+    '- The scratch folder belongs to this session and is deleted with the session.',
+  ];
+}
+export function scratchRules(scratch) {
+  return scratch ? ['# Scratch folder', ...scratchLines(scratch)] : [];
 }
 
 // How replies are written (ADHD readers + reply language). Also appended to an external
@@ -291,8 +308,8 @@ export function splitTurn(messages) {
 // Everything the model reads for this session, for the GRIMOIRE viewer: the system prompt,
 // the tool list, the AGENTS.md files and the environment note — and whether the next turn
 // will send a newer version of the last two.
-export function inspect({ workspace, messages = [], replyLang, permission = 'ask', equip = null }) {
-  const system = systemPrompt({ workspace, replyLang, permission });
+export function inspect({ workspace, messages = [], replyLang, permission = 'ask', equip = null, scratch = null }) {
+  const system = systemPrompt({ workspace, replyLang, permission, scratch });
   const ins = loadInstructions(workspace);
   const rt = renderRuntime(runtimeFacts(workspace));
   const prevIns = lastOf(messages, 'instructions');

@@ -256,7 +256,7 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     { command: 'npm test' },
     4200,
     { summary: 'exit 0', output: '> crunch-code@0.1.0 test\n✓ composer combo math (12)\n✓ economy level curve (8)\n✓ arena raid honesty (14)\n✓ sse parser (8)\n42 passed in 4.1s\n[exit 0]' },
-    { target: 'npm test', preview: '$ npm test\n(cwd: mock workspace - nothing really runs)', risk: 'medium' },
+    { target: 'npm test', preview: '$ npm test\n(cwd: mock workspace - nothing really runs)', risk: 'medium', heads: ['npm test'] },
   );
   await tool('t4', 'grep', { pattern: 'TODO|FIXME', path: '.' }, 760, {
     summary: '3 hits · 41 files',

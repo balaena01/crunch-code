@@ -15,7 +15,7 @@ import { HarnessRegistry } from './harness/index.js';
 import { usageList, usageItem, usageHistory, noteLimit, startAutoRecord } from './usage.js';
 import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
 import { envOf } from './env.js';
-import { replyRules, GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
+import { replyRules, scratchRules, GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
 import { Orchestrator } from './orchestrator/index.js';
 import { runMockWorker } from './orchestrator/mockplay.js';
 import { WORKTREES_DIR } from './orchestrator/worktree.js';
@@ -126,20 +126,22 @@ harnesses.refreshAll().catch(() => {});
 //   maxSteps  a profile's step limit;  system  the worker rules (a harness gets them appended to
 //   its system prompt; our loop reads them from the <system-reminder> in messages)
 //   worker    { taskId, attempt, type, writes, objective, conflicts }: the mock plays a RAID worker
-function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null }) {
+//   scratch   the session's scratch folder (DATA_DIR/scratch/<id>): our loop's file tools may use it, and
+//             the agent is told to put its temporary files there (a session turn; RAID workers have none)
+function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   if (m.provider === 'harness') {
-    // the harness runs its own loop and tools in the folder; we add our reply rules to its prompt
-    const rules = replyRules(replyLang);
+    // the harness runs its own loop and tools in the folder; we add the scratch folder and our reply rules to its prompt
+    const appended = [...(system ? [system, ''] : []), ...(scratch ? [...scratchRules(scratch), ''] : []), ...replyRules(replyLang)];
     // a limit notice of the harness: a used-up window holds its models until it resets (server/usage.js)
     const emitH = (ev) => {
       if (ev && ev.type === 'limit') noteLimit(ev);
       emit(ev);
     };
-    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: (system ? [system, '', ...rules] : rules).join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit });
+    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch });
   }
   if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit });
-  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools };
+  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch };
   return runAgentTurn({ config, messages, emit, signal, approve });
 }
 

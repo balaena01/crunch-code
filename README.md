@@ -110,10 +110,11 @@ IME（日本語入力）対応: 変換中のキー入力も打鍵としてカウ
 この PC に入っている **Claude Code**・**Codex**・**Grok Build**・**Gemini CLI** を、Crunch Code のセッションからそのまま動かす。ツールの実行（ファイルを読む・書く・コマンド）は各ハーネスが自分で行い、Crunch Code は画面・演出・承認を受け持つ。
 
 - **モデルの選び方**: OPTIONS → MODELS の「連携ハーネス」にログイン状態とモデル一覧が出る。モデルメニュー（入力欄の下・NEW SESSION）には `Claude Code` / `Codex` のグループで、そのハーネスで今使えるモデルが並ぶ。選ぶとそのセッションはハーネスで動き、入力欄の下のチップが `🤖 Claude Code · Opus 5.5` のようになる。
-- **承認**: 編集・コマンドなど許可が要る操作は、ハーネスからの問い合わせを **BOSS ENCOUNTER** にする。許可しない限り実行されない。「常に許可」はそのセッションの中だけ。
-  - Claude Code: パーミッションモード `default`（編集とコマンドで聞く）。問い合わせは `can_use_tool` で届く。
-  - Codex: サンドボックス `read-only` と承認ポリシー `on-request`。ファイルの変更と、書き込みやネットが要るコマンドで聞く。
+- **承認**: 編集・コマンドなど許可が要る操作は、ハーネスからの問い合わせを **BOSS ENCOUNTER** にする。許可しない限り実行されない。「常に許可」はそのセッションの中だけ。コマンドの「常に許可」は先頭ごと（[承認: BOSS ENCOUNTER](#承認-boss-encounter)）。コマンドの「常に許可」はハーネス自身には覚えさせず、次のコマンドも Crunch Code が判定する。
+  - Claude Code: パーミッションモード `default`（編集とコマンドで聞く）。問い合わせは `can_use_tool` で届く。`Bash` と `PowerShell` はどちらもコマンドとして扱う。
+  - Codex: サンドボックス `read-only` と承認ポリシー `on-request`。ファイルの変更と、書き込みやネットが要るコマンドで聞く。`bash -lc '…'` のように包まれたコマンドは、中のコマンドで先頭を決める。
   - Grok Build / Gemini CLI: ACP の `session/request_permission` で届く。こちらはファイルやターミナルを貸さないので、エージェントは自分のツールで作業し、許可が要るものは全部問い合わせになる。
+- **作業場所**: セッションごとの作業場所（データフォルダの `scratch/<セッション id>/`）を、追加の指示文で伝える。Claude Code には `--add-dir` でも渡すので、ここのファイルは聞かずに読める（書き込みは作業フォルダと同じく聞く）。
   - 全部許可するモード（`--dangerously-skip-permissions`・`--yolo`・`--always-approve` など）は使わない。
 - **会話の続き**: ハーネスは自分で会話を持つ。Crunch Code はハーネスのセッション ID（Claude Code の session_id、Codex の thread id）を覚え、次のターンで再開する（`--resume` / `thread/resume`）。
 - **返答のルール**: ADHD 向けの書き方と返答の言語（OPTIONS → LANGUAGE）を、ハーネスの system prompt の後ろに足す（Claude Code は `--append-system-prompt`、Codex は `developerInstructions`）。足している文は 📜 GRIMOIRE で見られる。ハーネスは自分の指示ファイル（CLAUDE.md / AGENTS.md）を自分で読むので、Crunch Code の AGENTS.md の reminder は送らない。
@@ -204,7 +205,7 @@ IME（日本語入力）対応: 変換中のキー入力も打鍵としてカウ
 | MODELS | プロバイダとモデル（上記）、既定モデル、最大ステップ数 |
 | AGENTS.md | 全セッション共通の指示（`~/.crunch-code/AGENTS.md`）を書く。64KB まで。`Ctrl`+`S` で保存し、空にするとファイルを消す |
 | FOLDERS | 登録済みの作業フォルダ |
-| SAFETY | このセッションで「常に許可」したツールの取り消し、承認が必要なツールと危険コマンドのルール、自動承認の状態 |
+| SAFETY | このセッションで「常に許可」したもの（コマンドは先頭ごと、ほかはツールごと）の一覧と取り消し、承認が必要なツールと危険コマンドのルール、自動承認の状態 |
 | INPUT | 音声認識の言語 |
 | KEYS | ショートカット一覧 |
 | DATA | セッションの保存先、今のセッションを Markdown で書き出す、USAGE を30分ごとに記録する（ON / OFF。`CRUNCH_USAGE_AUTO` で固定できる） |
@@ -324,18 +325,42 @@ AI が画像を作ったり読んだりすると、LOG にその画像の小さ�
 `write_file`（作成・上書き）、`edit_file`（一意な文字列の置換）、`run_command`（ワークスペースでシェルコマンドを実行）は、毎回ユーザーの承認が必要。
 
 - **ボス**: ツールごとにボスが現れる（FILE GOLEM / PATCH HYDRA / SHELL DRAGON）。ダイアログには対象、差分やコマンド、危険度を表示する。
-- **操作**: `Enter`＝⚔ PARRY（許可）、`Shift+Enter`＝ALWAYS（このセッションでは、このツールを常に許可。サーバーを再起動するまで）、`Esc`＝DODGE（拒否）。ボタンでも操作できる。
+- **操作**: `Enter`＝⚔ PARRY（許可）、`Shift+Enter`＝ALWAYS（このセッションでは常に許可。サーバーを再起動するまで）、`Esc`＝DODGE（拒否）。ボタンでも操作できる。ボタンの上に、ALWAYS で何を許可するかを出す。
+- **ALWAYS の範囲**:
+  - コマンド（`run_command`、Claude Code の `Bash`・`PowerShell`、Codex・Grok Build・Gemini CLI のコマンド）は、先頭が同じコマンドだけを許可する。先頭は、プログラム名と最初の引数（引数がパスか URL なら最後の `/` まで）。例: `node scripts/check.js` → `node scripts/`、`git status` → `git status`、`npm test` → `npm test`。サブフォルダは別の先頭になる（`node scripts/sub/x.js` → `node scripts/sub/`）
+  - 最初の引数がオプション（`-` で始まる）なら、オプションでない最初の語まで先頭に入れる。例: `curl -s http://127.0.0.1:3943/api/usage` → `curl -s http://127.0.0.1:3943/api/`、`node --check scripts/a.js` → `node --check scripts/`、`ls -la` → `ls -la`。値を取るオプション（`curl` の `-d`・`-H`・`-o` など）は、その値も入れて先を見る（`curl -s -d @file https://example.com/upload` → `curl -s -d @file https://example.com/`）
+  - 後ろのコマンドを動かす前置き（`timeout`・`env`・`nice`・`nohup`・`time`・`exec`・`command`・`sudo`・`doas`・`start`・`call`・`runas`・`watch`・`npx`・`npm exec`・`uv run` など）は、前置きとそのオプション・値に、後ろのコマンドの先頭をつなげる。例: `timeout 580 node scripts/server-test.js` → `timeout 580 node scripts/`
+  - 前に付けた環境変数の指定は、そのまま先頭に入れる。例: `CHECK_LIVE=1 node scripts/x.js` → `CHECK_LIVE=1 node scripts/`（`NODE_OPTIONS=… node scripts/x.js` は別の先頭）
+  - git は、サブコマンドの前のオプション（`-C <値>`・`-c <値>`・`--git-dir`・`--work-tree`）とサブコマンドまで入れる。例: `git -C repo status` → `git -C repo status`。`npm run`・`go run`・`deno run` などは、動かすスクリプトまで入れる（`npm run build` → `npm run build`）
+  - `bash -lc '…'`・`powershell -Command "…"`・`cmd /c "…"` のように引用符で包んだスクリプトが1つだけなら、中のコマンドで先頭を決める
+  - `&&`・`||`・`;`・`|`・`&`・改行でつないだコマンドは、全部の部分の先頭が許可済みのときだけ通る。1つでも違えば BOSS を出す。ALWAYS を押すと、全部の部分の先頭を許可する
+  - 次のコマンドは先頭を決められないので、ALWAYS を出さず毎回聞く。BOSS に理由を出す:
+    - `$( )`・`` ` ``・`( )` を含む、`{ }` を含む、`>` でファイルに書き出す（`2>&1`・`>/dev/null`・`>nul` はよい）、引用符が閉じていない、`\"`・`^"` を含む
+    - コードを引数や入力で渡す: node・deno・bun の `-e`・`--eval`・`-p`・`--print`、`deno eval`、python の `-c`、ruby・perl の `-e`、php の `-r`、`eval`、中身を取り出せない `bash -c`・`powershell -Command`、`powershell -EncodedCommand`、パイプや `<` でプログラムを受け取るインタープリター（`| python`、`node < x.js`）、`ssh` で別の PC に渡すコマンド
+    - 受け取ったものを使ってコマンドを動かす: `xargs`、`parallel`、`find -exec`
+    - プログラム名が変数（`$X`、`%X%`）
+    - `run_command`（Windows では cmd.exe が読む）と Grok Build・Gemini CLI では、`' '` の中に `&`・`|`・`;`・`"` があるコマンド（cmd.exe は `'` を引用符として読まないため）
+  - ファイルの読み書きなど、コマンド以外のツールはツールごと（`write_file` を ALWAYS にすると、そのセッションのファイル作成は全部通る）
+  - 一覧と取り消しは OPTIONS → SAFETY
 - **安全のための設計**:
   - 出現直後の0.45秒は入力を受け付けない（打鍵中の Enter が誤って許可にならないように）
   - 入力欄にフォーカスがあるときの Enter は普通の改行のまま。承認は入力欄の外で押したときだけ効く
   - `rm -rf`、`git push --force`、`git reset --hard` などの高危険コマンドは、Enter かボタンを0.9秒長押ししないと許可できず、ALWAYS も出さない
-  - 高危険コマンドは、前に ALWAYS を押したツールでも毎回聞く（サーバー側でも止める）。通すのはフルアクセスのときだけ
+  - 高危険コマンドは、先頭が ALWAYS 済みでも毎回聞く（サーバー側でも止める）。通すのはフルアクセスのときだけ
+  - ダウンロードをパイプでプログラムに渡すコマンドは、受け取ったものをプログラムとして動かすときだけ高危険: `curl … | sh`、`| bash`、`| bash -s`、`| node`、`| python -`、`| powershell` など（スクリプトの引数がない、または `-`・`-s` のとき）。`| node -e "…"`、`| python -c "…"`、`| node file.js` は普通の扱い。`iex`・`Invoke-Expression` はいつも高危険
+  - データフォルダ（保存したキーなど）: 自前のループのファイルのツールは読み書きしない。データフォルダの場所や名前（`.crunch*`）を含むコマンドは、フルアクセスでも毎回聞く（読むだけなら断る）。例外は RAID の worktree と、各セッションの作業場所（下）
   - ファイルのツールは、作業フォルダの中にあるシンボリックリンクやジャンクションをたどって外に出ない（リンク先の本当の場所で確かめる）。`grep` はリンクの中に入らない
   - AI が実行するコマンドには、API キー・トークン・パスワードらしい環境変数を渡さない（名前に `API_KEY`、`TOKEN`、`SECRET`、`PASSWORD` などを含むもの）。Claude Code・Codex・Grok Build・Gemini CLI には、それぞれ自分のログイン用の変数（`ANTHROPIC_*`・`CLAUDE_*` / `OPENAI_*`・`CODEX_*` / `XAI_*`・`GROK_*` / `GEMINI_*`・`GOOGLE_*`）だけ残す
   - 時間制限もチャージゲージもない。ボスはいつまでも待つ
   - 許可と拒否の演出は同じ大きさにして、「はい」を押したくなる誘導をしない
   - ターンを中断（STOP / `Esc`）すると、承認待ちは拒否として扱う。ブラウザを閉じても承認待ちは残り、次に開いたときに答えられる
 - **実行の順番**: 承認が必要なツールは1つずつ順番に実行する（読み取り専用のツールだけのときは並列）。
+- **作業場所（scratch）**: セッションごとに、データフォルダの `scratch/<セッション id>/` を用意する。エージェントには「一時ファイル（スクリーンショット・ログなど）はここに置く」と伝える（自前のループは system prompt、Claude Code・Codex・Grok Build・Gemini CLI は追加の指示文）。
+  - ここの読み書きは、作業フォルダの中と同じ扱い。書き込みは許可モードに従って聞き、高危険にはならないので ALWAYS も効く。自前のループのファイルのツールは、ここを絶対パスで使える
+  - Claude Code には `--add-dir` でも渡すので、ここのファイルは聞かずに読める
+  - 自前のループのファイルのツールは、ほかのセッションの作業場所と、作業場所の外のデータフォルダには触れない。作業場所から `..` で上がるコマンドは、データフォルダに触れるものとして毎回聞く
+  - セッションを消すと、作業場所も中身ごと消す（サーバーが止まっている間に消えたセッションの分は、次の起動時に消す）。ユーザーのリポジトリのファイル（`.gitignore` など）は変えない
+  - 作業場所を渡すのは通常のターンだけ。RAID のワーカーには渡さない
 - **モック**: `run_command` と `edit_file` の承認を体験できる。ただし実際のファイルやコマンドには一切触れない。
 
 ### オーケストレーター: PARTY / RAID

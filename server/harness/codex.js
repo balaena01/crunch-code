@@ -275,7 +275,8 @@ const DECISION = { allow: 'accept', always: 'acceptForSession', deny: 'decline' 
 
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt,
 //           resume, onSession, jsonSchema }) — resolves when the turn is over
-export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null }) {
+// scratch: the session's scratch folder (named in appendSystemPrompt; its paths count as inside)
+export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null }) {
   const b = bin();
   if (!b) throw new Error('Codex (codex) is not installed');
   const last = messages[messages.length - 1];
@@ -434,7 +435,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       let tool;
       if (isCmd) {
         tool = 'run_command';
-        details = await describeForApproval('run_command', { command: p.command || item.command || '' }, workspace);
+        // the command arrives as its argv joined the sh way (bash -lc '…', powershell -Command '…')
+        details = await describeForApproval('run_command', { command: p.command || item.command || '' }, workspace, { dialect: 'posix', roots: scratch ? [scratch] : [] });
         if (p.reason) details.note = String(p.reason);
       } else {
         const changes = p.changes || item.changes || [];
@@ -453,7 +455,9 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         decision = 'deny';
       }
       const offered = Array.isArray(p.availableDecisions) ? p.availableDecisions : null;
-      let answer = DECISION[decision] || 'decline';
+      // a command allowed by ALWAYS is answered "accept": our own list (by the command's head) decides the
+      // next one, not Codex's session memory
+      let answer = isCmd && decision === 'always' ? 'accept' : DECISION[decision] || 'decline';
       if (offered && !offered.includes(answer)) answer = answer === 'acceptForSession' && offered.includes('accept') ? 'accept' : 'decline';
       s.respond(msg.id, { decision: answer });
       return;

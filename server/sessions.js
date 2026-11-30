@@ -25,7 +25,8 @@ import crypto from 'node:crypto';
 import { estimateTokens } from './tokens.js';
 import { requestApproval, approvalState, revokeAlways, forgetScope, applyMode, PERMISSION_MODES } from './approvals.js';
 import { gitBranch } from './settings.js';
-import { contextUpdate, inspect, replyRules } from './prompt.js';
+import { contextUpdate, inspect, replyRules, scratchRules } from './prompt.js';
+import { SCRATCH_ROOT, scratchDirOf } from './tools.js';
 import { msg } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 
@@ -187,6 +188,38 @@ export class SessionStore {
     this.seq = 0;
     fs.mkdirSync(dir, { recursive: true });
     this.load();
+    this.sweepScratch();
+  }
+
+  // ── the scratch folder: DATA_DIR/scratch/<session id> ──────────────────
+  // where the session's agent puts its temporary files (screenshots, logs). The file tools treat it like
+  // the workspace (server/tools.js), and it goes with the session. Made when a turn starts.
+  scratchOf(s) {
+    const dir = scratchDirOf(s.id);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch {
+      return null;
+    }
+    return dir;
+  }
+
+  // scratch folders whose session is gone (deleted while the server was down) are removed at start
+  sweepScratch() {
+    let names = [];
+    try {
+      names = fs.readdirSync(SCRATCH_ROOT);
+    } catch {
+      return;
+    }
+    for (const n of names) {
+      if (!/^[0-9a-f]{12}$/.test(n) || this.sessions.has(n)) continue;
+      try {
+        fs.rmSync(path.join(SCRATCH_ROOT, n), { recursive: true, force: true });
+      } catch {
+        /* a file still open (Windows): tried again at the next start */
+      }
+    }
   }
 
   load() {
@@ -323,10 +356,11 @@ export class SessionStore {
     if (!dirOk(s.workspace)) throw httpError(409, 'err.workFolderNotFound', { path: s.workspace });
     const replyLang = resolveReplyLang(this.settings.replyLang, uiLang);
     const equip = this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: s.workspace }) : null;
-    const base = inspect({ workspace: s.workspace, messages: s.messages, replyLang, permission: s.permission || 'ask', equip });
+    const scratch = scratchDirOf(s.id); // (shown as it will be; made when a turn starts)
+    const base = inspect({ workspace: s.workspace, messages: s.messages, replyLang, permission: s.permission || 'ask', equip, scratch });
     const model = this.settings.resolve(s.modelRef);
     if (!model || model.provider !== 'harness') return base;
-    const appended = replyRules(replyLang).join('\n');
+    const appended = [...scratchRules(scratch), '', ...replyRules(replyLang)].join('\n');
     return { ...base, harness: { id: model.harness, label: model.providerLabel, session: (s.harnessSessions || {})[model.harness] || null }, system: { text: appended, tokens: estimateTokens(appended) } };
   }
 
@@ -463,6 +497,11 @@ export class SessionStore {
     } catch {
       /* already gone */
     }
+    try {
+      fs.rmSync(scratchDirOf(s.id), { recursive: true, force: true }); // its scratch folder goes with it
+    } catch {
+      /* a file still open (Windows): left for the sweep at the next start */
+    }
     for (const res of this.subs) writeSSE(res, { type: 'session.removed', id });
   }
 
@@ -562,7 +601,7 @@ export class SessionStore {
           // a RAID: the orchestrator plans, runs worker dispatches, and emits turn.end with its report
           await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask', equipFor: (ws, ids) => (this.equipments ? this.equipments.kit(ids && ids.length ? ids : this.equippedOf(s), { workspace: ws }) : null) });
         } else {
-          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: kit });
+          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: kit, scratch: this.scratchOf(s) });
         }
       } catch (err) {
         if (!run.ac.signal.aborted) emit({ type: 'error', message: err && err.key ? msg(uiLang, err.key, err.vars || {}) : String((err && err.message) || err) });

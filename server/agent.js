@@ -218,7 +218,9 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     if (n < 2) return res;
     return { ...res, output: `${res.output}\n\n(This exact call has now failed ${n} times. Do not repeat it: change the tool, its name or its arguments, or ask the user.)` };
   };
-  const sys = { role: 'system', content: systemPrompt({ workspace: config.workspace, replyLang: config.replyLang, permission: config.permission }) };
+  const sys = { role: 'system', content: systemPrompt({ workspace: config.workspace, replyLang: config.replyLang, permission: config.permission, scratch: config.scratch || null }) };
+  // the session's scratch folder counts as inside for the file tools (server/tools.js)
+  const toolOpts = { roots: config.scratch ? [config.scratch] : [] };
   const convo = [sys, ...messages];
   // the equipped listing: a session keeps it in its history (prompt.js contextUpdate); a RAID worker's
   // fresh conversation gets it here, just before the task
@@ -376,13 +378,13 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       const started = Date.now();
       let res;
       if (needsApproval(name)) {
-        const details = await describeForApproval(name, args, config.workspace);
+        const details = await describeForApproval(name, args, config.workspace, toolOpts);
         const decision = await approve({ id: tc.id, tool: name, emit, signal, details });
         res = decision === 'deny'
           ? { ok: false, output: 'The user denied this action. Do not retry it; ask the user or choose another approach.', summary: 'denied by user' }
-          : await guarded(name, args, () => executeTool(name, args, config.workspace, signal));
+          : await guarded(name, args, () => executeTool(name, args, config.workspace, signal, toolOpts));
       } else {
-        res = await executeTool(name, args, config.workspace, signal);
+        res = await executeTool(name, args, config.workspace, signal, toolOpts);
       }
       res = nudge(tc, res);
       emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: res.output.slice(0, 4000), ms: Date.now() - started });

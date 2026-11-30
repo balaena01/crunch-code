@@ -169,7 +169,7 @@ rl.on('line', async (line) => {
         mcpNote = `${server}:${path.basename(String(def.command))}:${(def.args || []).length}args:token=${def.env && def.env.FAKE_TOKEN ? 'yes' : 'no'}:mcpAllowed=${ok}`;
       }
     }
-    const answer = `Done: ${prompt} | allowed=${allowed} | resume=${flag('--resume') || 'none'} | model=${model} | effort=${flag('--effort') || 'none'} | images=${images} | rules=${appended.includes('ADHD readers') ? 'yes' : 'no'} | mcp=${mcpNote}`;
+    const answer = `Done: ${prompt} | allowed=${allowed} | resume=${flag('--resume') || 'none'} | model=${model} | effort=${flag('--effort') || 'none'} | images=${images} | rules=${appended.includes('ADHD readers') ? 'yes' : 'no'} | mcp=${mcpNote} | adddir=${flag('--add-dir') || 'none'} | scratch=${appended.includes('# Scratch folder') ? 'yes' : 'no'}`;
     ev({ type: 'message_start', message: { usage: { input_tokens: 40 } } });
     ev({ type: 'content_block_start', index: 0, content_block: { type: 'text' } });
     ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: answer } });

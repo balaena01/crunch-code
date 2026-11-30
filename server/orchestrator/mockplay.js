@@ -250,7 +250,7 @@ export async function runMockWorker({ emit, signal, approve, workspace, worker =
     if (ok && worker.type === 'test') {
       // a command BOSS; the mock never runs it
       emit({ type: 'tool.call', id: 'c1', name: 'run_command', args: JSON.stringify({ command: 'npm test' }) });
-      const decision = await approve({ id: 'c1', tool: 'run_command', emit, signal, details: { target: 'npm test', preview: '$ npm test\n(mock: nothing really runs)', risk: 'medium' } });
+      const decision = await approve({ id: 'c1', tool: 'run_command', emit, signal, details: { target: 'npm test', preview: '$ npm test\n(mock: nothing really runs)', risk: 'medium', heads: ['npm test'] } });
       await sleep(120, signal);
       emit({ type: 'tool.result', id: 'c1', ok: decision !== 'deny', summary: decision === 'deny' ? 'denied by user' : 'exit 0', output: decision === 'deny' ? 'The user denied this action.' : '4 passed\n[exit 0]' });
     }

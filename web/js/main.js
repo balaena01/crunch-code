@@ -2941,6 +2941,42 @@ const encWorker = document.createElement('div');
 encWorker.className = 'enc-worker';
 encWorker.hidden = true;
 $('enc-name').after(encWorker);
+// what ALWAYS would allow, just above the buttons: a command by its heads (the program and its first
+// argument, server/tools.js commandHeads), any other tool as a whole — or why ALWAYS is not offered
+const encScope = document.createElement('div');
+encScope.className = 'enc-scope';
+encScope.hidden = true;
+document.querySelector('#encounter .enc-actions').before(encScope);
+// "… {heads} …" with each head as <code>, joined by "or"
+function headsInto(node, key, heads) {
+  const [before, after = ''] = t(key, { heads: '\u0000' }).split('\u0000');
+  node.append(before);
+  heads.forEach((h, i) => {
+    if (i) node.append(t('main.enc.headsOr'));
+    const c = document.createElement('code');
+    c.textContent = h;
+    node.append(c);
+  });
+  node.append(after);
+}
+const headsText = (heads) => heads.join(t('main.enc.headsOr'));
+function renderScope(ev) {
+  encScope.textContent = '';
+  encScope.classList.toggle('warn', false);
+  const high = ev.risk === 'high';
+  if (ev.tool === 'run_command' && high) {
+    encScope.textContent = t('main.enc.scopeHigh');
+    encScope.classList.add('warn');
+  } else if (ev.tool === 'run_command' && Array.isArray(ev.heads) && ev.heads.length && !ev.noAlways) {
+    headsInto(encScope, 'main.enc.scopeCmd', ev.heads);
+  } else if (ev.tool === 'run_command' && ev.headsWhy) {
+    encScope.textContent = t(`main.enc.scopeWhy.${ev.headsWhy}`);
+    encScope.classList.add('warn');
+  } else if (ev.tool !== 'run_command' && !high && !ev.noAlways) {
+    encScope.textContent = t('main.enc.scopeTool', { tool: toolShown(ev.tool) });
+  }
+  encScope.hidden = !encScope.textContent;
+}
 const encounter = { active: null, queue: [], armedAt: 0, holdStart: 0, holding: false };
 
 function renderPreview(text) {
@@ -2975,6 +3011,7 @@ function openEncounter(ev) {
   encWorker.textContent = asks.join(' · ');
   renderPreview(ev.preview);
   $('enc-always').hidden = high || !!ev.noAlways; // never offer "always" for destructive commands, nor where the server takes no "always" (a merge)
+  renderScope(ev);
   $('enc-allow-key').textContent = high ? t('main.enc.allowHold') : t('main.enc.allowKey');
   $('enc-queue').textContent = encounter.queue.length ? `+${encounter.queue.length} more waiting` : '';
   $('enc-hold').style.transform = 'scaleX(0)';
@@ -3015,7 +3052,8 @@ function closeEncounter(decision, local) {
       celebrate(1, 'DODGE!', { kind: 'raid', color: C.cyan, sub: t('main.enc.deniedSub', { tool: toolShown(ev.tool) }) });
     } else {
       sfx.parry();
-      celebrate(1, decision === 'always' ? 'TRUSTED PARRY!' : 'PARRY!', { kind: 'raid', color: C.lemon, sub: decision === 'always' ? t('main.enc.alwaysSub', { tool: toolShown(ev.tool) }) : t('main.enc.allowedSub', { tool: toolShown(ev.tool) }) });
+      const alwaysSub = Array.isArray(ev.heads) && ev.heads.length && ev.tool === 'run_command' ? t('main.enc.alwaysSubCmd', { heads: headsText(ev.heads) }) : t('main.enc.alwaysSub', { tool: toolShown(ev.tool) });
+      celebrate(1, decision === 'always' ? 'TRUSTED PARRY!' : 'PARRY!', { kind: 'raid', color: C.lemon, sub: decision === 'always' ? alwaysSub : t('main.enc.allowedSub', { tool: toolShown(ev.tool) }) });
     }
   }
   quest(decision === 'deny' ? '↯' : '⚔', `${decision === 'deny' ? 'DODGE' : 'PARRY'} · ${toolShown(ev.tool)}${decision === 'always' ? ' (always)' : ''}`, decision === 'deny' ? C.cyan : C.lemon);
@@ -3027,7 +3065,7 @@ function closeEncounter(decision, local) {
 function decide(decision, force = false) {
   const ev = encounter.active;
   if (!ev || (!force && performance.now() < encounter.armedAt)) return;
-  if (decision === 'always' && ev.risk === 'high') decision = 'allow';
+  if (decision === 'always' && (ev.risk === 'high' || ev.noAlways)) decision = 'allow'; // Shift+Enter where ALWAYS is not offered
   if (!REPLAY) {
     fetch('/api/approval', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: ev.id, decision }) }).catch(() => {});
   }
@@ -3501,7 +3539,19 @@ if (params.has('swarm')) setTimeout(() => startSwarm(), 1500);
 // dev: ?shield plays a kernel refusal (the rule's shield in the arena)
 if (params.has('shield')) setTimeout(() => (arena.shield(refusalText('busy')), sfx.shield()), 1500);
 // dev: ?boss=github shows the REPO KRAKEN, ?boss=relic the RELIC WARDEN (an equipment tool asking; nothing runs)
-if (params.has('boss')) {
+// ?boss=cmd / chain / wrap / subst / code / high: the SHELL DRAGON with what ALWAYS would allow (or why it is not offered)
+const DEV_CMD_BOSS = {
+  cmd: { command: 'node scripts/check.js', heads: ['node scripts/'] },
+  chain: { command: 'git status && npm test 2>&1 | tail -5', heads: ['git status', 'npm test', 'tail -5'] },
+  subst: { command: 'git log $(git merge-base HEAD main)..HEAD', headsWhy: 'subst', noAlways: true },
+  code: { command: 'node -e "console.log(process.version)"', headsWhy: 'code', noAlways: true },
+  wrap: { command: 'timeout 580 node scripts/server-test.js', heads: ['timeout 580 node scripts/'] },
+  high: { command: 'rm -rf build', heads: ['rm -rf'], risk: 'high', noAlways: true },
+};
+if (DEV_CMD_BOSS[params.get('boss')]) {
+  const b = DEV_CMD_BOSS[params.get('boss')];
+  setTimeout(() => openEncounter({ id: 'dev-boss', tool: 'run_command', target: b.command, risk: b.risk || 'medium', preview: `$ ${b.command}\n(cwd: dev - nothing runs)`, heads: b.heads, headsWhy: b.headsWhy, noAlways: !!b.noAlways }), 1500);
+} else if (params.has('boss')) {
   const gh = params.get('boss') !== 'relic';
   const equip = gh ? { id: 'github', name: 'GitHub', icon: '🐙', color: '#7ee787' } : { id: 'calc', name: 'Calculator', icon: '🧮', color: '#ffb347' };
   setTimeout(() => openEncounter({ id: 'dev-boss', tool: `use_equipment:${equip.id}/${gh ? 'list_issues' : 'add'}`, target: `${equip.id}/${gh ? 'list_issues' : 'add'}`, risk: 'medium', preview: gh ? '{"owner":"balaena01","repo":"crunch-code"}' : '{"a":1,"b":2}', equip, noAlways: false }), 1500);

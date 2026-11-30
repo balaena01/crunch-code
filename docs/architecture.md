@@ -46,7 +46,7 @@ GET  /api/events                     全セッションの状態（SSE: sessions
 GET  /api/sessions                   一覧        POST /api/sessions {title?, workspace?, modelRef?, effort?}  新規
 GET  /api/sessions/:id[?last=N]      詳細（保存済みターン + 実行中のターン）。last で最新 N ターンだけ（turnsFrom / turnsTotal 付き）
 GET  /api/sessions/:id/turns?before=K&limit=N   K 番目より前の N ターン（上へスクロールしたとき）
-PATCH /api/sessions/:id              {title, archived, seen, modelRef, effort, workspace（空のときだけ）, turnStats, revokeAlways}
+PATCH /api/sessions/:id              {title, archived, seen, modelRef, effort, workspace（空のときだけ）, turnStats, revokeAlways（always の key）}
 DELETE /api/sessions/:id
 POST /api/sessions/:id/turn          {content, display} → 202（裏で実行開始）
 GET  /api/sessions/:id/stream?from=N 実行中のターンのイベント（N番目から再生 → stream.live → … → stream.end）
@@ -82,12 +82,32 @@ turn.start
     workflow.update {id,phaseId,memberId?,status} / workflow.end {id,status}
     usage {prompt,completion,cacheHit,reasoning}
   step.end
-    approval.request {id,tool,target,preview,risk,note} → POST /api/approval {id,decision}
+    approval.request {id,tool,target,preview,risk,note,heads?,headsWhy?,noAlways?} → POST /api/approval {id,decision}
     approval.resolved {id,decision} / approval.auto {id,tool}
     notice {message}
 turn.end {messages}      ← 会話履歴に追加するメッセージ
 error {message}
 ```
+
+### 「常に許可」の単位（`server/approvals.js`・`server/tools.js` の `commandHeads`）
+
+- コマンド（`tool: "run_command"`。自前の `run_command`、Claude Code の `Bash`・`PowerShell`、Codex と ACP のコマンド）は、`describeForApproval` がコマンドの先頭の一覧 `heads` を付ける。`&&`・`||`・`;`・`|`・`&`・改行で区切った部分ごとに1つ（`partHeads`）:
+  - プログラム名と最初の引数。引数がパスか URL なら最後の `/` か `\` まで（URL はホストまでは残す。`sed`・`awk`・`grep`・`jq` の最初の引数は切らない）。
+  - 最初の引数がオプションなら、オプションでない最初の語まで。値を取るオプション（`ARG_VALUES`: curl・wget・node・python・sh・ssh・scp・make・npm・docker・ruby・php・PowerShell）は値も入れて先を見る。
+  - 前の `VAR=値` はそのまま入れる。後ろのコマンドを動かす前置き（`WRAPPERS`: timeout・env・nice・nohup・time・exec・command・sudo・doas・start・call・runas・watch・npx・npm exec・uv run など）は、前置きとそのオプション・値に、後ろのコマンドの先頭をつなげる（`watch` は `-x` がなければ残りを1つのシェルの行として読む）。
+  - git はサブコマンドの前のオプション（`-C`・`-c`・`--git-dir`・`--work-tree` などは値も）とサブコマンド。`npm|pnpm|yarn|bun run`・`go run`・`deno run` はスクリプトまで（`RUNS_SCRIPT`）。
+  - `bash -lc '…'`・`powershell -Command "…"`・`cmd /c "…"` のように引用符で包んだスクリプトが1つだけなら、中のスクリプトで決める（`cmd /c` は引用符がなくても残りの語）。
+- 先頭を決められない行は `heads` の代わりに `headsWhy` を付ける（`subst`: `$( )`・`` ` ``・`( )`、`block`: `{ }`、`redirect`: ファイルへの `>`、`quote`: 閉じない引用符・`\"`・`^"`・cmd.exe での `' '` の中の区切り、`code`: コードを引数や入力で渡す形（node -e、python -c、ruby/perl -e、php -r、deno eval、eval、取り出せない sh -c / powershell -Command、-EncodedCommand、パイプや `<` からプログラムを読むインタープリター、ssh の遠隔コマンド）、`runs`: xargs・parallel・find -exec、`var`: プログラム名が変数、`empty`）。このときは `noAlways`（毎回聞く）。
+- 行の読み方は `dialect` で変える。`cmd`（Windows での自前の `run_command` と ACP のコマンド）は `'` を引用符として扱わない。`posix`（Claude Code・Codex と、Windows 以外の `run_command`・ACP）は `' '` の中をそのままの文字として扱う。
+- `always` はセッションごとに `{ key, tool, head? }` を持つ。コマンドは `key = "run_command:<先頭>"`、ほかは `key = <ツール>`。コマンドは全部の `heads` が `always` にあるときだけ自動で通す。高危険（`risk: "high"`）は覚えず、自動でも通さない。
+- セッションの `always`（`GET /api/sessions/:id` の `session.always`）は `[{ key, tool, head? }]`。取り消しは `PATCH {revokeAlways: key}`。
+- コマンドを ALWAYS で許可しても、Codex には `accept`、ACP には `allow_once` で答える（ハーネス側の広い記憶を使わず、次も Crunch Code が判定する）。
+
+### 作業場所（scratch）
+
+- `DATA_DIR/scratch/<セッション id>/`。ターンの開始時に作り、セッションを消すと消す。起動時に、セッションのない分を消す（`SessionStore.sweepScratch`）。
+- `server/tools.js`: `OFF_LIMITS_EXCEPT` に `scratch` を入れる（`worktrees` と同じ扱い。`touchesDataDir` はここを名指しするコマンドを止めない。ここから `..` で上がるコマンドは止める）。ファイルのツールは `executeTool(…, { roots: [scratch] })` で、このセッションの作業場所だけを作業フォルダと同じに扱う。
+- 伝え方: 自前のループは system prompt の Environment、ハーネスは追加の指示文の先頭（`prompt.js` の `scratchRules`）。Claude Code には `--add-dir <scratch>` も渡す。RAID のワーカーには渡さない。
 
 ## 装備（MCP サーバー）
 

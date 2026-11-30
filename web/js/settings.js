@@ -930,14 +930,23 @@ export class OptionsMenu {
     this.note(t('opt.safety.permNote'));
     this.body.appendChild(el('div', 'opt-sub', t('opt.safety.always')));
     const list = el('div', 'opt-chips');
+    // entries: { key, tool, head? } — a command is allowed by its head ("node scripts/"), any other tool as a whole
     const always = (sess && sess.always) || [];
     if (!always.length) list.appendChild(el('span', 'opt-dim', t('opt.safety.alwaysNone')));
-    for (const tool of always) {
+    for (const entry of always) {
+      const e = typeof entry === 'string' ? { key: entry, tool: entry } : entry;
       const c = el('span', 'opt-chip');
-      c.appendChild(el('code', '', tool));
+      if (e.head) {
+        const [before, after = ''] = t('opt.safety.alwaysCmd', { head: '\u0000' }).split('\u0000');
+        const label = el('span', '');
+        label.append(before, el('code', '', e.head), after);
+        c.appendChild(label);
+      } else {
+        c.appendChild(el('code', '', String(e.tool || e.key).replace(/^(use_equipment|mcp):/, '')));
+      }
       const x = el('button', 'chip mini', t('opt.safety.revoke'));
       x.addEventListener('click', async () => {
-        await this.onRevoke(sess.id, tool);
+        await this.onRevoke(sess.id, e.key);
         c.remove();
       });
       c.appendChild(x);

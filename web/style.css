@@ -745,7 +745,7 @@ code { font-family: var(--mono); }
   left: 10px;
   right: 10px;
   bottom: 10px;
-  max-height: 64%;
+  max-height: calc(100% - 20px); /* grows only as far as its content needs: the buttons always stay inside */
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -779,6 +779,11 @@ code { font-family: var(--mono); }
 .enc-btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow); }
 .enc-hold { position: absolute; inset: 0; background: rgba(255, 255, 255, 0.55); transform-origin: left; transform: scaleX(0); }
 .encounter.arming .enc-btn { opacity: 0.45; pointer-events: none; }
+/* what ALWAYS would allow (or why it is not offered), just above the buttons */
+.enc-scope { flex: none; font-family: var(--body); font-size: 11px; line-height: 1.45; color: var(--ink2); overflow-wrap: anywhere; }
+.enc-scope code { font-family: var(--mono); color: var(--lemon); background: var(--bg2); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+.enc-scope.warn { color: var(--dim); }
+.enc-scope[hidden] { display: none; }
 .enc-queue { font-family: var(--mono); font-size: 10px; color: var(--dim); text-align: right; }
 .enc-queue:empty { display: none; }
 
