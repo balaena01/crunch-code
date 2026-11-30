@@ -317,6 +317,115 @@ export function renderEquipTab({ h, guild, store }) {
   findIn.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.isComposing) find();
   });
+  // the forge, "make new": the chosen model designs a small MCP server (the app's fixed skeleton around the
+  // tools' code); the user reads the code, tests it on this PC when they press test, has it fixed, installs it
+  const wantIn = h('textarea.gd-input.eq-want', { rows: 3, maxlength: 1000, spellcheck: false, placeholder: t('guild.eq.make.placeholder') });
+  const makeBtn = h('button.chip.go', { type: 'button' }, t('guild.eq.make.go'));
+  const makeOut = h('div.eq-find-out', { hidden: true });
+  let design = null; // { spec, code }
+  let lastTest = null;
+  const values = {};
+  const working = (label) => {
+    const t0 = Date.now();
+    const tick = () => makeOut.replaceChildren(h('p.eq-finding', h('i.eq-spin'), t(label, { s: Math.round((Date.now() - t0) / 1000), model: labelOf(pick) })));
+    tick();
+    return setInterval(tick, 1000);
+  };
+  const askDesign = async (extra = {}) => {
+    makeBtn.disabled = true;
+    makeOut.hidden = false;
+    const timer = working('guild.eq.make.working');
+    try {
+      const r = await api('POST', '/api/equipments/forge/design', { want: wantIn.value.trim(), sessionId: ses.id, ...(pick ? { modelRef: pick } : {}), ...extra });
+      design = { spec: r.spec, code: r.code };
+      lastTest = null;
+      showDesign();
+    } catch (err) {
+      makeOut.replaceChildren(h('p.eq-error', String((err && err.message) || err)));
+    } finally {
+      clearInterval(timer);
+      makeBtn.disabled = false;
+    }
+  };
+  const showDesign = () => {
+    const { spec, code } = design;
+    const lines = code.split('\n').length;
+    const exists = ((data && data.equipments) || []).some((e) => e.id === spec.id);
+    const replace = h('input', { type: 'checkbox' });
+    const testBtn = h('button.chip.go', { type: 'button' }, t('guild.eq.make.test'));
+    const fixBtn = h('button.chip', { type: 'button' }, t('guild.eq.make.fix'));
+    const installBtn = h('button.chip.go', { type: 'button', disabled: !(lastTest && lastTest.ok) }, t('guild.eq.make.install'));
+    const fixIn = h('textarea.gd-input.eq-want', { rows: 2, maxlength: 1000, spellcheck: false, placeholder: t('guild.eq.make.fixPlaceholder') });
+    const fixGo = h('button.chip.go', { type: 'button' }, t('guild.eq.make.fixGo'));
+    const fixBox = h('div.eq-fix', { hidden: true }, fixIn, h('div.eq-acts', fixGo));
+    const resultBox = h('div.eq-results');
+    const envRows = spec.env.map((n) => {
+      const input = h('input.gd-input', { type: 'password', autocomplete: 'off', spellcheck: false, placeholder: n, value: values[n] || '' });
+      input.addEventListener('input', () => (values[n] = input.value));
+      return h('label.eq-envrow', h('code', n), input);
+    });
+    const showResults = (r) => {
+      const rows = [];
+      if (r.error) rows.push(h('p.eq-error', t(`guild.eq.make.stage.${r.stage}`)), h('pre.eq-code', r.error));
+      if (r.missing && r.missing.length) rows.push(h('p.eq-error', t('guild.eq.make.missing', { names: r.missing.join(', ') })));
+      for (const x of r.results || []) rows.push(h('div.eq-res', { class: x.ok ? 'ok' : 'bad' }, h('b', `${x.ok ? '✓' : '✗'} ${x.tool}(${JSON.stringify(x.args)})`), x.expect ? h('small', t('guild.eq.make.expect', { text: x.expect })) : null, h('pre.eq-code', x.output)));
+      if (r.stage === 'run' && !(r.results || []).length) rows.push(h('small', t('guild.eq.make.noTests')));
+      rows.unshift(h('p', { class: r.ok ? 'eq-ok' : 'eq-error' }, r.ok ? t('guild.eq.make.passed', { n: (r.tools || []).length }) : t('guild.eq.make.failed')));
+      resultBox.replaceChildren(...rows.filter(Boolean));
+    };
+    testBtn.addEventListener('click', async () => {
+      testBtn.disabled = true;
+      resultBox.replaceChildren(h('p.eq-finding', h('i.eq-spin'), t('guild.eq.make.testing')));
+      try {
+        lastTest = await api('POST', '/api/equipments/forge/test', { spec, values });
+        showResults(lastTest);
+        installBtn.disabled = !lastTest.ok;
+      } catch (err) {
+        resultBox.replaceChildren(h('p.eq-error', String((err && err.message) || err)));
+      } finally {
+        testBtn.disabled = false;
+      }
+    });
+    fixBtn.addEventListener('click', () => {
+      fixBox.hidden = !fixBox.hidden;
+      if (!fixBox.hidden) fixIn.focus();
+    });
+    fixGo.addEventListener('click', () => askDesign({ previous: spec, fix: fixIn.value.trim(), results: lastTest ? { ok: lastTest.ok, stage: lastTest.stage, error: lastTest.error, missing: lastTest.missing, results: lastTest.results } : null }));
+    installBtn.addEventListener('click', async () => {
+      installBtn.disabled = true;
+      try {
+        const done = await api('POST', '/api/equipments/forge/install', { spec, values, replace: replace.checked });
+        guild.toast(t('guild.eq.installed', { ids: done.ids.join(', ') }));
+        guild.cache.equipments = { equipments: done.equipments, running: data.running, max: data.max };
+        store.set(guild.cache.equipments);
+        guild.rerender();
+      } catch (err) {
+        installBtn.disabled = false;
+        fail(err);
+      }
+    });
+    makeOut.replaceChildren(
+      ...[
+        h('p.eq-warn', '⚠ ', t('guild.eq.make.warn')),
+        h(
+          'div.eq-pv',
+          h('div.eq-head', h('span.eq-emblem', equipGlyph('🔨')), h('b.eq-name', spec.name), h('small.eq-scope', spec.id)),
+          spec.description ? h('p.eq-desc', spec.description) : null,
+          h('small', t('guild.eq.make.tools', { n: spec.tools.length })),
+          ...spec.tools.map((x) => h('div.eq-tooldef', h('code', x.name), x.readOnly ? h('small.eq-scope', t('guild.eq.make.readOnly')) : null, h('small', x.description))),
+          spec.env.length ? h('small', t('guild.eq.make.env')) : null,
+          ...envRows,
+          spec.notes ? h('small.eq-note', spec.notes) : null,
+          h('details.eq-codebox', h('summary', t('guild.eq.make.code', { n: lines })), h('pre.eq-code', code)),
+          exists ? h('label.eq-default', replace, h('span', t('guild.eq.confirm.replace'))) : null,
+          h('div.eq-acts', testBtn, fixBtn, installBtn),
+          fixBox,
+          resultBox,
+        ),
+      ].filter(Boolean),
+    );
+  };
+  makeBtn.addEventListener('click', () => (wantIn.value.trim() ? askDesign() : wantIn.focus()));
   const preview = async () => {
     try {
       const r = await api('POST', '/api/equipments/preview', { text: text.value });
@@ -367,6 +476,11 @@ export function renderEquipTab({ h, guild, store }) {
       reads,
       h('div.eq-find', findIn, findBtn),
       findOut,
+      h('b', t('guild.eq.make.title')),
+      h('small', t('guild.eq.make.help')),
+      wantIn,
+      h('div.eq-acts', makeBtn),
+      makeOut,
       h('b', t('guild.eq.install.title')),
       text,
       file,

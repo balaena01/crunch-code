@@ -496,6 +496,22 @@ body.calm .gd-card *, body.calm .gd-card { animation-iteration-count: 1 !importa
 @media (prefers-reduced-motion: reduce) { .eq-spin { animation: none; } }
 .eq-src { font: 11px var(--mono); color: var(--ink); overflow-wrap: anywhere; }
 .eq-note { color: var(--dim); }
+/* the forge, "make new" (equipments.js) */
+.eq-want { width: 100%; resize: vertical; }
+.eq-tooldef { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+.eq-tooldef small { color: var(--dim); flex: 1 1 200px; min-width: 0; }
+.eq-envrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.eq-envrow .gd-input { flex: 1 1 200px; min-width: 0; }
+.eq-codebox summary { cursor: pointer; font-size: 12px; }
+.eq-code { margin: 4px 0 0; max-height: 280px; overflow: auto; background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: 11px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.eq-results { display: flex; flex-direction: column; gap: 6px; }
+.eq-res { border-left: 3px solid var(--line); padding-left: 8px; }
+.eq-res.ok { border-left-color: var(--mint); }
+.eq-res.bad { border-left-color: var(--red); }
+.eq-ok { color: var(--mint); margin: 0; }
+.eq-fix { display: flex; flex-direction: column; gap: 6px; }
+.eq-fix[hidden], .eq-find-out[hidden] { display: none; }
+.eq-tooldef small.eq-scope { flex: none; }
 .eq-empty { color: var(--dim); font-size: 12px; }
 .eq-card, .eq-pv { border: 1px solid var(--line); border-left: 3px solid var(--eq, var(--tc)); background: var(--panel); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .eq-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
