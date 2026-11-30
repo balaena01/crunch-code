@@ -46,10 +46,21 @@ const short = (s, n) => {
   return a.length > n ? `${a.slice(0, n - 1).join('')}…` : a.join('');
 };
 const fmtK = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n)));
+// a tool call's short description on the session tab: the argument that says what it works on (the same
+// order as web/js/theme.js argsLabel); never a true / false / number alone. Args may come as JSON text.
+const LABEL_KEYS = ['file_path', 'path', 'notebook_path', 'command', 'pattern', 'url', 'query', 'name', 'title', 'description', 'prompt', 'skill'];
 const argLabel = (args) => {
-  if (!args || typeof args !== 'object') return '';
-  const v = args.path ?? args.command ?? args.pattern ?? args.title ?? Object.values(args).find((x) => typeof x === 'string');
-  return v == null ? '' : short(v, 40);
+  if (typeof args === 'string') {
+    try {
+      args = JSON.parse(args);
+    } catch {
+      return short(args, 40);
+    }
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return '';
+  const text = (v) => (typeof v === 'string' && v.trim() && !/^(true|false)$/i.test(v.trim()) ? v.trim() : '');
+  const key = LABEL_KEYS.find((k) => text(args[k])) || Object.keys(args).find((k) => text(args[k]));
+  return key ? short(text(args[key]).replace(/\s+/g, ' '), 40) : '';
 };
 
 // ── what is this session about? ──────────────────────────────────────────

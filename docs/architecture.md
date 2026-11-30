@@ -49,7 +49,7 @@ GET  /api/sessions/:id/turns?before=K&limit=N   K 番目より前の N ターン
 PATCH /api/sessions/:id              {title, archived, seen, modelRef, effort, workspace（空のときだけ）, turnStats, revokeAlways（always の key）}
 DELETE /api/sessions/:id
 POST /api/sessions/:id/turn          {content, display} → 202（裏で実行開始）
-GET  /api/sessions/:id/stream?from=N 実行中のターンのイベント（N番目から再生 → stream.live → … → stream.end）
+GET  /api/sessions/:id/stream?from=N 実行中のターンのイベント（N番目から再生 → stream.live → … → stream.end）。各イベントの seq が N にあたる。画面は切れたら最後の seq + 1 からつなぎ直す（web/js/main.js attachRun）。ターンが終わったあとは stream.idle だけ
 POST /api/sessions/:id/abort
 GET  /api/sessions/:id/context       GRIMOIRE: system prompt・ツール・AGENTS.md・環境と、次のターンで送り直すかどうか
 GET/PUT /api/instructions            全体用 AGENTS.md（{text}。空にするとファイルを消す。64KB まで）

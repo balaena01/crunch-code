@@ -656,6 +656,19 @@ try {
   }
   check(act.finished && act.total === 3 && act.stampText() === '3 TOOLS' && act.items.map((x) => x.name).join() === 'add,echo,slow', `the bag finds the tools and stamps (${act.total} tools, ${frames} frames)`);
   check(frames < 90, `the bag is quick: done in ${(frames / 60).toFixed(2)} s`);
+  // FORGING: the hammer lands on the anvil at the beat and is raised above it in between (it used to swing up
+  // from below). The head sits 66 px out along a left-pointing handle: its height is -66 · sin(angle)
+  const forge = createAct({ name: 'Edit', kind: 'forge', r: rarityOf('Edit'), label: 'a.js', args: {}, equip: null }, env);
+  const swing = forge.constructor.swing;
+  const headY = (p) => -66 * Math.sin(swing(p));
+  check(typeof swing === 'function' && Math.abs(headY(0)) < 0.5 && headY(0.6) < -40 && [0.2, 0.4, 0.6, 0.8, 0.9].every((p) => headY(p) < 0), `the forge hammer comes down from above (head y at p=0 ${swing ? headY(0).toFixed(1) : '?'}, p=0.6 ${swing ? headY(0.6).toFixed(1) : '?'})`);
+  // the short description of a tool call: the argument that says what it works on, never "false"
+  const { argsLabel } = await import('../web/js/theme.js');
+  const edit = argsLabel(JSON.stringify({ replace_all: false, file_path: 'C:\\Users\\me\\project\\web\\js\\arena.js', old_string: 'a', new_string: 'b' }));
+  check(edit.endsWith('arena.js') && !/false/.test(edit), `Claude Code Edit shows its file, not "false" (${edit})`);
+  check(argsLabel({ command: 'npm test', run_in_background: true }) === 'npm test' && argsLabel({ verbose: true, n: 3 }) === '' && argsLabel({ url: 'https://example.com/x', timeout: 30 }) === 'https://example.com/x', 'a command / url wins; true, false and numbers alone are never the label');
+  const longPath = argsLabel({ path: `/home/me/${'deep/'.repeat(20)}file.txt` });
+  check(longPath.startsWith('…') && longPath.endsWith('file.txt') && longPath.length <= 48, `a long path keeps its end (${longPath})`);
 }
 // ── waiting for the AI, a thinking block without text, a long tool, the tap line ──
 // What a phone showed during an Opus 5.5 turn: PREFILL, then a thinking block that sends no text, then a

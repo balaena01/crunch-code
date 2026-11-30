@@ -86,26 +86,115 @@ function workerTag(div, worker) {
   div.insertBefore(w, div.firstChild);
 }
 
+// A long turn shows its newest TURN_SHOW blocks (tool rows, text, thinking…); the older ones are kept off the
+// page behind "+ show earlier", TURN_PAGE at a time (a click, or scrolling up to it)
+export const TURN_SHOW = 40;
+const TURN_PAGE = 40;
+
 export class Transcript {
   constructor(el) {
     this.el = el;
+    this.root = el; // el is swapped while older turns are built off-page (prepend); root never is
     this.sid = null; // the session shown here: pictures in the log are fetched from its folders
     this.quiet = false; // true while old turns are drawn: their pictures don't call for attention
+    // Following the newest line is decided by what you did, not measured after a line was added (a tall block
+    // used to look like "you scrolled away"): scrolling up yourself stops it, scrolling back down to the
+    // bottom (or ▼ NEWEST) starts it again
+    this.follow = true;
+    this.autoTop = -1; // the scrollTop we set ourselves: its scroll event is not yours
+    this.lastTop = 0;
+    if (el && el.addEventListener) {
+      el.addEventListener('scroll', () => this.onScroll(), { passive: true });
+      // ▼ NEWEST: shown when something new came while you read further up
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'log-newest';
+      b.hidden = true;
+      b.textContent = t('tr.newest');
+      b.addEventListener('click', () => this.toNewest());
+      if (el.parentNode) el.parentNode.appendChild(b);
+      this.newBtn = b;
+    }
   }
 
   clear() {
     this.el.innerHTML = '';
+    this.follow = true;
+    this.hideNew();
   }
 
-  get pinned() {
-    return this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 80;
+  onScroll() {
+    const el = this.root;
+    const top = el.scrollTop;
+    if (this.autoTop >= 0 && Math.abs(top - this.autoTop) <= 1) {
+      this.lastTop = top;
+      return;
+    }
+    this.autoTop = -1;
+    const gap = el.scrollHeight - top - el.clientHeight;
+    const up = top < this.lastTop - 1;
+    this.lastTop = top;
+    // moving up leaves the newest line at once; moving down to (nearly) the bottom comes back to it
+    const was = this.follow;
+    this.follow = up ? gap < 4 : gap < 40;
+    if (this.follow) this.hideNew();
+    if (this.follow && !was) this.refold();
   }
 
-  // while old turns are drawn (quiet) nothing is measured: reading the scroll position after every block made
-  // the browser lay the page out again each time (slow on long sessions); the caller scrolls once at the end
+  // back at the newest line: the turn that was left unfolded while you read it is folded again
+  refold() {
+    const v = this.view;
+    if (!v || !v.root.isConnected || v.shown <= TURN_SHOW) return;
+    v.trim();
+    this.setTop(this.root.scrollHeight);
+  }
+
+  // set the scroll position ourselves (it does not count as your scrolling)
+  setTop(v) {
+    const el = this.root;
+    el.scrollTop = v;
+    this.autoTop = el.scrollTop;
+    this.lastTop = el.scrollTop;
+  }
+
+  toNewest() {
+    this.follow = true;
+    this.refold();
+    this.setTop(this.root.scrollHeight);
+    this.hideNew();
+  }
+
+  showNew() {
+    if (this.newBtn && this.newBtn.hidden) this.newBtn.hidden = false;
+  }
+
+  hideNew() {
+    if (this.newBtn && !this.newBtn.hidden) this.newBtn.hidden = true;
+  }
+
+  // something was added. While old turns are drawn (quiet) nothing is measured: reading the scroll position
+  // after every block made the browser lay the page out again each time (slow on long sessions); the caller
+  // scrolls once at the end. force: go to the newest line and follow it again (you sent a prompt, a session
+  // opened)
   scroll(force) {
     if (this.quiet) return;
-    if (force || this.pinned) this.el.scrollTop = this.el.scrollHeight;
+    if (force) this.follow = true;
+    if (this.follow) {
+      this.setTop(this.root.scrollHeight);
+      this.hideNew();
+    } else this.showNew();
+  }
+
+  // put older content in above `anchor` without moving what you are reading
+  keepPlace(anchor, insert) {
+    const y0 = anchor && anchor.isConnected && anchor.getBoundingClientRect ? anchor.getBoundingClientRect().top : null;
+    insert();
+    if (y0 == null) return;
+    const keep = () => {
+      if (anchor.isConnected) this.setTop(this.root.scrollTop + anchor.getBoundingClientRect().top - y0);
+    };
+    keep();
+    requestAnimationFrame(keep);
   }
 
   // older turns go on top: drawn off-screen by build() (with the usual add… calls), then put in before the
@@ -129,7 +218,7 @@ export class Transcript {
     while (box.firstChild) frag.appendChild(box.firstChild);
     real.insertBefore(frag, at);
     const keep = () => {
-      if (at && at.isConnected && at.getBoundingClientRect) real.scrollTop += at.getBoundingClientRect().top - y0;
+      if (at && at.isConnected && at.getBoundingClientRect) this.setTop(real.scrollTop + at.getBoundingClientRect().top - y0);
     };
     keep();
     // the new turns' text is drawn on the next frame (TurnView.text): keep the place again right after it,
@@ -180,6 +269,7 @@ export class Transcript {
   startAssistant(model) {
     const view = new AssistantView(this, model);
     this.el.appendChild(view.root);
+    if (this.el === this.root) this.view = view; // the newest turn (older ones built off-page for prepend are not)
     this.scroll(true);
     return view;
   }
@@ -199,12 +289,88 @@ class AssistantView {
     this.pending = false;
     this.pics = new Set(); // pictures already shown in this reply
     this.dids = {}; // orchestrator: taskId → { did, attempt } (makes workflow members clickable)
+    this.folded = []; // older blocks kept off the page, oldest first (TURN_SHOW)
+    this.shown = 0; // blocks on the page
+    this.foldRow = null;
+    this.foldSeen = null;
   }
 
   push(el, kind) {
     this.blocks.appendChild(el);
+    this.shown++;
     this.last = { el, kind };
+    this.trim();
     this.tr.scroll();
+  }
+
+  // keep only the newest TURN_SHOW blocks on the page. Not while you read this turn further up (nothing is
+  // taken away from under you); once you follow the newest line again the extra ones fold away
+  trim() {
+    if (this.shown <= TURN_SHOW) return;
+    if (!this.tr.quiet && !this.tr.follow) return;
+    let n = this.foldRow ? this.foldRow.nextElementSibling : this.blocks.firstElementChild;
+    while (this.shown > TURN_SHOW && n && n !== this.last.el) {
+      const next = n.nextElementSibling;
+      n.remove();
+      this.folded.push(n);
+      this.shown--;
+      n = next;
+    }
+    this.renderFold();
+  }
+
+  // put the newest TURN_PAGE folded blocks back on the page, above the ones shown, keeping your place
+  reveal() {
+    if (!this.folded.length) return;
+    const page = this.folded.splice(-TURN_PAGE);
+    const anchor = this.foldRow ? this.foldRow.nextElementSibling : this.blocks.firstElementChild;
+    this.tr.keepPlace(anchor, () => {
+      const frag = document.createDocumentFragment();
+      for (const n of page) frag.appendChild(n);
+      this.blocks.insertBefore(frag, anchor);
+      this.shown += page.length;
+      this.renderMd();
+      this.renderFold();
+    });
+  }
+
+  // "+ show earlier" at the top of the turn while blocks are folded; it opens a page by a click, or when it
+  // comes into view as you scroll up
+  renderFold() {
+    if (!this.folded.length) {
+      if (this.foldRow) this.foldRow.remove();
+      this.foldRow = null;
+      if (this.foldSeen) this.foldSeen.disconnect();
+      this.foldSeen = null;
+      return;
+    }
+    if (!this.foldRow) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'turn-fold';
+      b.addEventListener('click', () => this.reveal());
+      this.foldRow = b;
+      if (typeof IntersectionObserver !== 'undefined') {
+        this.foldSeen = new IntersectionObserver((list) => {
+          if (list.some((e) => e.isIntersecting) && !this.tr.follow) this.reveal();
+        }, { root: this.tr.root, rootMargin: '300px 0px 0px 0px' });
+        this.foldSeen.observe(b);
+      }
+    }
+    if (this.blocks.firstElementChild !== this.foldRow) this.blocks.insertBefore(this.foldRow, this.blocks.firstElementChild);
+    this.foldRow.textContent = t('tr.fold.more', { n: this.folded.length, k: Math.min(TURN_PAGE, this.folded.length) });
+  }
+
+  // markdown blocks on the page whose text changed since they were drawn
+  renderMd() {
+    this.blocks.querySelectorAll('.md').forEach((m) => {
+      if (m.rendered !== m.src.length) {
+        m.innerHTML = renderMarkdown(m.src);
+        m.rendered = m.src.length;
+        const pics = imagesInMarkdown(m.src);
+        if (pics.length) addThumbs(m, this.tr.sid, pics, { seen: this.pics, announce: !this.tr.quiet });
+      }
+    });
   }
 
   thinkBlock(at = null) {
@@ -234,7 +400,8 @@ class AssistantView {
   }
 
   thinkingEnd(at = null) {
-    this.blocks.querySelectorAll('details.think:not(.done)').forEach((d) => {
+    const open = [...this.blocks.querySelectorAll('details.think:not(.done)'), ...this.folded.filter((n) => n.matches && n.matches('details.think:not(.done)'))];
+    open.forEach((d) => {
       // no text came: how long it thought, and that the text was not sent
       if (!d.tokens) {
         const secs = d.startedAt && at ? Math.max(0, (at - d.startedAt) / 1000) : null;
@@ -260,14 +427,7 @@ class AssistantView {
       this.pending = true;
       requestAnimationFrame(() => {
         this.pending = false;
-        this.blocks.querySelectorAll('.md').forEach((m) => {
-          if (m.rendered !== m.src.length) {
-            m.innerHTML = renderMarkdown(m.src);
-            m.rendered = m.src.length;
-            const pics = imagesInMarkdown(m.src);
-            if (pics.length) addThumbs(m, this.tr.sid, pics, { seen: this.pics, announce: !this.tr.quiet });
-          }
-        });
+        this.renderMd();
         this.tr.scroll();
       });
     }

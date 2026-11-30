@@ -32,7 +32,8 @@ export async function api(method, path, body) {
 const liveStreams = new Set();
 if (typeof window !== 'undefined') window.addEventListener('pagehide', () => liveStreams.forEach((c) => c.abort()));
 
-export async function readSSE(url, { signal, onEvent, method = 'GET', body } = {}) {
+// onChunk: called for every piece that arrives, heartbeats included (to tell a live connection from a dead one)
+export async function readSSE(url, { signal, onEvent, onChunk = null, method = 'GET', body } = {}) {
   const own = new AbortController();
   if (signal) {
     if (signal.aborted) own.abort();
@@ -40,13 +41,13 @@ export async function readSSE(url, { signal, onEvent, method = 'GET', body } = {
   }
   liveStreams.add(own);
   try {
-    return await readStream(url, { signal: own.signal, onEvent, method, body });
+    return await readStream(url, { signal: own.signal, onEvent, onChunk, method, body });
   } finally {
     liveStreams.delete(own);
   }
 }
 
-async function readStream(url, { signal, onEvent, method, body }) {
+async function readStream(url, { signal, onEvent, onChunk, method, body }) {
   const init = { method, signal, headers: { 'X-Crunch-Lang': lang } };
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
@@ -60,6 +61,7 @@ async function readStream(url, { signal, onEvent, method, body }) {
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
+    if (onChunk) onChunk();
     buf += dec.decode(value, { stream: true });
     let i;
     while ((i = buf.indexOf('\n\n')) >= 0) {

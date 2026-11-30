@@ -8,7 +8,8 @@
 //                                      (can_use_tool), its result, a final answer, a result
 //     the answer reports which flags it got (resume id, appended prompt) so tests can check them
 //     markers in the prompt slow it down, to look at the waiting screens: [hidden-think:ms] (a thinking
-//     block with no text), [slow-tooluse:ms] (a pause before the tool call), [slow-tool:ms] (a long command)
+//     block with no text), [slow-tooluse:ms] (a pause before the tool call), [slow-tool:ms] (a long command),
+//     [many-tools:n] (n more Read calls: a long turn)
 //   claude -p … --json-schema <schema> --disallowedTools <list>   (the orchestrator's planner / reviewer)
 //     one user message               → asks to Write once (must come back denied: READ), then a
 //                                      result with structured_output: a plan, verdicts for every
@@ -163,6 +164,22 @@ rl.on('line', async (line) => {
     if (allowed && slow) await new Promise((r) => setTimeout(r, Math.min(300000, Number(slow[1]) || 0)));
     if (interrupted) return;
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: allowed ? 'hi' : 'The user denied this action.', is_error: !allowed }] }, parent_tool_use_id: null, session_id: session });
+    // "[many-tools:60]": 60 more Read calls (no permission asked, as for Read), a line of text every 10, one
+    // every 150 ms ("[many-tools:60:40]": every 40 ms) — a long turn for the LOG
+    const many = /\[many-tools:(\d+)(?::(\d+))?\]/.exec(prompt);
+    for (let i = 0; many && i < Math.min(400, Number(many[1])); i++) {
+      if (interrupted) return;
+      await new Promise((r) => setTimeout(r, Number(many[2]) || 150));
+      if (i % 10 === 0) {
+        ev({ type: 'message_start', message: { usage: { input_tokens: 10 } } });
+        ev({ type: 'content_block_start', index: 0, content_block: { type: 'text' } });
+        ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `Step ${i / 10 + 1}: reading the next files.\n` } });
+        ev({ type: 'content_block_stop', index: 0 });
+      }
+      const id = `toolu_r${i}`;
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: `src/file${i}.js` } }] }, parent_tool_use_id: null, session_id: session });
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: `line 1 of file${i}\nline 2` }] }, parent_tool_use_id: null, session_id: session });
+    }
     // --mcp-config: read the servers it was given and use the first one's "add" tool (asking first), the way
     // Claude Code calls an MCP tool: mcp__<server>__<tool>
     let mcpNote = 'none';
