@@ -146,7 +146,7 @@
 
 
 - `run_command` は `env: process.env` をそのまま渡します（`server/tools.js:228`）。
-- `DEEPSEEK_API_KEY` などのキーが、AI の実行するコマンドから読めます。
+- API キーなどの環境変数が、AI の実行するコマンドから読めます。
 
 ### 4. [中] 止めたコマンドの子プロセスが残る ✔ 再確認 → Issue #1
 

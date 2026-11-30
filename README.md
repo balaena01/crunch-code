@@ -44,9 +44,8 @@ OPTIONS → ALERTS →「スマホに通知」で、BOSS（承認待ち）・PAR
 
 | 環境変数 | 既定値 | 説明 |
 |---|---|---|
-| `DEEPSEEK_API_KEY` / `CRUNCH_API_KEY` | なし | DeepSeek のキー（OPTIONS → MODELS で入れてもよい）。どのモデルも使えなければモックエージェント |
-| `CRUNCH_BASE_URL` | なし | DeepSeek 以外の OpenAI 互換エンドポイントを指定すると、ロックされた `env` プロバイダになる |
-| `CRUNCH_MODEL` | なし | 既定モデルを固定する（`CRUNCH_BASE_URL` があれば `env/<名前>`、なければ `deepseek/<名前>`） |
+| `CRUNCH_BASE_URL` | なし | OpenAI 互換エンドポイントを指定すると、ロックされた `env` プロバイダになり、既定モデルになる。キーやモデルは普通は OPTIONS → MODELS で入れる。どのモデルも使えなければモックエージェント |
+| `CRUNCH_API_KEY` / `CRUNCH_MODEL` | なし / `default` | `env` プロバイダのキーとモデル名（`CRUNCH_BASE_URL` と一緒に使う） |
 | `CRUNCH_WORKSPACE` | カレントディレクトリ | 起動フォルダ。新しいセッションの作業フォルダの初期値 |
 | `CRUNCH_VISION` | なし | `1` で `env` プロバイダのモデルを画像対応にする（他のモデルは OPTIONS → MODELS の 🖼 で設定） |
 | `CRUNCH_AUTO_APPROVE` | なし | `1` で承認を省略（高危険コマンドは省略しない。自分専用の使い捨て環境以外では非推奨） |
@@ -58,8 +57,6 @@ OPTIONS → ALERTS →「スマホに通知」で、BOSS（承認待ち）・PAR
 | `CRUNCH_MCP_MAX` / `CRUNCH_MCP_IDLE` | 4 / 10（分） | 装備（MCP サーバー）を同時に動かす数の上限と、使わないものを止めるまでの時間 |
 | `CRUNCH_GREP_TIMEOUT` | 10（秒） | AI の grep 検索の時間の上限。重い正規表現はここで打ち切られ、サーバーは止まらない |
 | `CRUNCH_CLAUDE_BIN` / `CRUNCH_CODEX_BIN` / `CRUNCH_GROK_BIN` / `CRUNCH_GEMINI_BIN` | PATH から探す | Claude Code / Codex / Grok Build / Gemini CLI の実行ファイル。`.js` / `.mjs` を指すと node で動かす（テストの偽 CLI 用） |
-
-旧名の `ADHD_*`（`ADHD_DATA_DIR` など）もそのまま使える。両方あるときは `CRUNCH_*` が優先。
 
 モデルとプロバイダは画面の **⚙ OPTIONS → MODELS** で設定する（`~/.crunch-code/config.json` に保存）。環境変数で指定した値はそちらが優先され、画面では変更できない（ロック表示）。
 

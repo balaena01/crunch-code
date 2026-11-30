@@ -60,7 +60,6 @@ const BUILTIN = {
     id: 'deepseek',
     label: 'DeepSeek',
     baseURL: 'https://api.deepseek.com',
-    keyEnv: 'DEEPSEEK_API_KEY',
     builtin: true,
     models: [
       { id: 'deepseek-chat', label: 'DeepSeek Chat' },
@@ -135,26 +134,19 @@ export class Settings {
 
   readEnv() {
     const e = process.env;
-    const ownKey = envOf('API_KEY');
-    const key = ownKey || e.DEEPSEEK_API_KEY || '';
     const baseURL = envOf('BASE_URL');
-    const modelEnv = envOf('MODEL');
     const provider = envOf('PROVIDER');
     const out = { keys: {}, extra: null, defaultModel: null, locks: {} };
-    if (baseURL && !/deepseek/i.test(baseURL)) {
-      // a custom endpoint given on the command line becomes a locked "env" provider
-      const model = modelEnv || 'default';
-      out.extra = { id: 'env', label: 'ENV', baseURL, apiKey: ownKey || e.OPENAI_API_KEY || '', locked: true, models: [{ id: model, label: model, vision: envOf('VISION') === '1' }] };
+    if (baseURL) {
+      // an OpenAI-compatible endpoint given on the command line becomes a locked "env" provider
+      const model = envOf('MODEL') || 'default';
+      out.extra = { id: 'env', label: 'ENV', baseURL, apiKey: envOf('API_KEY') || e.OPENAI_API_KEY || '', locked: true, models: [{ id: model, label: model, vision: envOf('VISION') === '1' }] };
       out.defaultModel = `env/${model}`;
-    } else {
-      if (key) out.keys.deepseek = ownKey ? envKey('API_KEY') : 'DEEPSEEK_API_KEY';
-      if (modelEnv) out.defaultModel = `deepseek/${modelEnv}`;
     }
     if (e.OPENAI_API_KEY) out.keys.openai = 'OPENAI_API_KEY';
     if (e.OPENROUTER_API_KEY) out.keys.openrouter = 'OPENROUTER_API_KEY';
     if (provider === 'mock') out.defaultModel = 'mock/mock-agent';
-    else if (provider === 'openai' && !out.defaultModel) out.defaultModel = 'deepseek/deepseek-chat';
-    if (out.defaultModel) out.locks.defaultModel = provider === 'mock' ? envKey('PROVIDER') : envKey('MODEL');
+    if (out.defaultModel) out.locks.defaultModel = provider === 'mock' ? envKey('PROVIDER') : envKey('BASE_URL');
     if (envOf('MAX_STEPS')) out.locks.maxSteps = envKey('MAX_STEPS');
     return out;
   }

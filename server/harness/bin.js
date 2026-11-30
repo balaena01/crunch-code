@@ -1,11 +1,11 @@
 // Finding and starting the external harness CLIs (Claude Code, Codex).
-//   - CRUNCH_CLAUDE_BIN / CRUNCH_CODEX_BIN (or the old ADHD_ names) override the lookup (a .js/.mjs/.cjs file runs with node:
+//   - CRUNCH_CLAUDE_BIN / CRUNCH_CODEX_BIN override the lookup (a .js/.mjs/.cjs file runs with node:
 //     the tests use small fake CLIs that speak the same protocol)
 //   - on Windows an npm "shim" (codex.cmd) is resolved to its node script, so nothing ever goes
 //     through a shell and no argument needs shell quoting
 //   - login runs the harness's own login command in a new terminal window, where the CLI can
 //     show its prompts and open the browser itself
-//   - the CLIs start without our other secrets (DEEPSEEK_API_KEY, GITHUB_TOKEN…): only their own
+//   - the CLIs start without our other secrets (API keys, GITHUB_TOKEN…): only their own
 //     login variables are kept, so the commands they run can't read the rest
 
 import fs from 'node:fs';
@@ -95,7 +95,7 @@ export function unshim(cmdPath) {
 const OWN_ENV = { claude: /^(ANTHROPIC|CLAUDE)_/i, codex: /^(OPENAI|CODEX)_/i, grok: /^(XAI|GROK)_/i, gemini: /^(GEMINI|GOOGLE)_/i };
 
 // → { command, prefix: [], path, keep } ready for spawn(command, [...prefix, ...args]), or null
-// envName: the variable without its prefix, e.g. 'CLAUDE_BIN' (CRUNCH_CLAUDE_BIN or ADHD_CLAUDE_BIN)
+// envName: the variable without its prefix, e.g. 'CLAUDE_BIN' (CRUNCH_CLAUDE_BIN)
 export function resolveBin(name, envName) {
   const override = envOf(envName);
   const candidate = override ? path.resolve(override) : onPath(name);

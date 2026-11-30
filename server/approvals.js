@@ -28,7 +28,7 @@ export function narrow(mode, cap) {
 
 const pending = new Map(); // key -> { resolve, tool, scope, cap }
 const always = new Map(); // scope -> Set(tool)
-const autoApprove = envOf('AUTO_APPROVE') === '1'; // CRUNCH_AUTO_APPROVE (or the old ADHD_AUTO_APPROVE)
+const autoApprove = envOf('AUTO_APPROVE') === '1'; // CRUNCH_AUTO_APPROVE
 
 // what a mode decides on its own for this tool, or null when the user has to answer
 export function modeDecision(mode, tool) {
