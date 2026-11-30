@@ -148,7 +148,7 @@ export default {
 
     // BOSS ENCOUNTER
     'main.enc.allowHold': '許可 · Enter 長押し',
-    'main.enc.equip': '装備: {name}（外のプログラム）',
+    'main.enc.equip': '装備: {name}（外部のツール）',
     'main.enc.allowKey': '許可 · Enter',
     'main.enc.deniedSub': '{tool} を拒否',
     'main.enc.alwaysSub': '{tool} を常に許可',
@@ -309,7 +309,7 @@ export default {
 
     // BOSS ENCOUNTER
     'main.enc.allowHold': 'Allow · hold Enter',
-    'main.enc.equip': 'Equipment: {name} (an outside program)',
+    'main.enc.equip': 'Equipment: {name} (an external tool)',
     'main.enc.allowKey': 'Allow · Enter',
     'main.enc.deniedSub': '{tool} denied',
     'main.enc.alwaysSub': '{tool} always allowed',
