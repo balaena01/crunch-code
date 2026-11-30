@@ -6441,14 +6441,23 @@ export class Arena {
     g.fillStyle = C.mint;
     drawIcon(g, 'shield', Math.round(this.w / 2 - size / 2), Math.round(this.h * 0.42 - size / 2), size);
     g.textAlign = 'center';
-    g.font = `14px ${FONT_DISPLAY}`;
-    const text = `REFUSED · ${s.label}`;
-    const tw = g.measureText(text).width + 24;
-    const ty = this.h * 0.42 + size / 2 + 20;
-    g.fillStyle = 'rgba(0,0,0,0.78)';
-    g.fillRect(Math.round(this.w / 2 - tw / 2), Math.round(ty - 16), Math.round(tw), 24);
+    g.font = `13px ${FONT_DISPLAY}`;
+    const max = Math.min(this.w - 32, 460);
+    const lines = ['REFUSED'];
+    let cur = '';
+    for (const ch of Array.from(String(s.label || ''))) {
+      if (g.measureText(cur + ch).width > max - 24) {
+        lines.push(cur);
+        cur = ch.trim() ? ch : '';
+      } else cur += ch;
+    }
+    if (cur) lines.push(cur);
+    const tw = Math.min(max, Math.max(...lines.map((l) => g.measureText(l).width)) + 24);
+    const top = this.h * 0.42 + size / 2 + 6;
+    g.fillStyle = 'rgba(0,0,0,0.8)';
+    g.fillRect(Math.round(this.w / 2 - tw / 2), Math.round(top), Math.round(tw), lines.length * 18 + 8);
     g.fillStyle = C.mint;
-    g.fillText(text, this.w / 2, ty);
+    lines.forEach((l, i) => g.fillText(l, this.w / 2, top + 18 + i * 18));
     g.restore();
   }
 
