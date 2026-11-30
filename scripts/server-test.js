@@ -1815,6 +1815,32 @@ async function kernelWitnessChecks() {
     if (r.diffs.length) diff.push({ f: path.basename(path.dirname(f)), d: r.diffs[0] });
   }
   check(files.length >= 8 && !diff.length, `every recorded run replays with the same answers (${files.length} runs, ${replayed} moves, different: ${JSON.stringify(diff.slice(0, 2))})`);
+
+  // ── the Swarm, round 1: mock agents organising themselves, every move through the enforced gate ──
+  const sw = await request('POST', '/api/swarm/runs', { lang: 'en', speed: 20 });
+  check(sw.status === 201 && sw.json && /^s[0-9a-f]{6}$/.test(sw.json.id), `a Swarm starts (${sw.status} ${sw.body.slice(0, 80)})`);
+  let sr = null;
+  for (let i = 0; i < 300 && sw.json; i++) {
+    sr = (await request('GET', `/api/swarm/runs/${sw.json.id}`)).json;
+    if (sr && sr.done) break;
+    await sleep(100);
+  }
+  const ss = sr && sr.summary;
+  check(ss && ss.status === 'done' && ss.tasks.length === 7 && ss.tasks.every((x) => x === 'done') && ss.refusals.join() === 'badState,depsNotMet',
+    `the Swarm finishes: 7 tasks done, refused exactly the second grab of one request and the test that started too early (${JSON.stringify(ss && { status: ss.status, tasks: ss.tasks, refusals: ss.refusals, error: ss.error })})`);
+  if (sr && sr.log) {
+    const lf = path.join(dataDir, 'swarm-kernel.jsonl');
+    fs.writeFileSync(lf, sr.log.map((e) => JSON.stringify(e)).join('\n') + '\n');
+    const rp = await replayFile(lf);
+    check(rp.moves > 30 && !rp.diffs.length, `the Swarm's moves replay with the same answers (${rp.moves} moves, ${rp.diffs.length} different)`);
+  }
+  const swEvs = [];
+  const swSt = sse('GET', `/api/swarm/runs/${sw.json && sw.json.id}/stream?from=0`, undefined, (ev) => swEvs.push(ev));
+  await swSt.done;
+  const kinds = (k) => swEvs.filter((e) => e.type === k).length;
+  check(kinds('swarm.start') === 1 && kinds('swarm.post') === 7 && kinds('swarm.refused') === 2 && kinds('swarm.flow') === 1 && kinds('swarm.merge') === 2 && kinds('swarm.end') === 1,
+    `the Swarm's stream tells the story (${['swarm.post', 'swarm.refused', 'swarm.flow', 'swarm.merge', 'swarm.end'].map((k) => `${k} ${kinds(k)}`).join(', ')})`);
+
 }
 
 // pure functions: extractJson, ranks, normalizePlan, the policy

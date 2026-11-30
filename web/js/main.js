@@ -30,6 +30,7 @@ import { Heat } from './heat.js';
 import { startPushPresence, onNotificationOpen } from './push.js';
 import { CutIn } from './cutin.js';
 import { relicName, ruleOf } from './relics.js';
+import { SwarmBoard } from './swarm.js';
 import { lightbox } from './media.js';
 import { Studio } from './studio.js';
 import { castFor } from './faces.js';
@@ -68,6 +69,10 @@ const party = new PartySelect($('party'), {
 const equipStore = new EquipStore();
 const guild = new Guild($('guild'), {
   equipStore,
+  onSwarm: () => {
+    guild.close();
+    startSwarm();
+  },
   sfx,
   toast: (msg, color) => toast(msg, color || C.lemon),
   getSession: () => hub.get(focusId),
@@ -3358,6 +3363,52 @@ if (RAID_DEMO && !params.has('demo')) setTimeout(runRaidDemo, 700);
 if (params.has('shop')) setTimeout(() => openShop(true), 300);
 // dev: ?stuck plays the STUCK ×3 moment (buzz, STUCK pop, the mascot's cut-in)
 if (params.has('stuck')) setTimeout(() => stuckFx('read_file', 3), 2500);
+// the Swarm (round 1: mock agents, every move through the enforced kernel; server/swarm/index.js): its
+// board takes the arena, its words and the kernel's answers go to the quest log
+let swarmRun = null;
+async function startSwarm() {
+  if (swarmRun) swarmRun.abort();
+  let id;
+  try {
+    ({ id } = await api('POST', '/api/swarm/runs', { lang: document.documentElement.lang === 'en' ? 'en' : 'ja', speed: 1 }));
+  } catch {
+    toast(t('main.swarm.noKernel'), C.red);
+    return;
+  }
+  const board = new SwarmBoard(arena);
+  arena.swarmBoard = board;
+  arena.setScene('swarm');
+  mobile.showStatus();
+  sfx.raidStart?.();
+  const ac = new AbortController();
+  swarmRun = ac;
+  quest('▶', t('main.swarm.start'), C.mint);
+  try {
+    await readSSE(`/api/swarm/runs/${id}/stream?from=0`, {
+      signal: ac.signal,
+      onEvent: (ev) => {
+        board.onEvent(ev);
+        if (ev.type === 'swarm.say') quest('›', `${ev.agent}: ${ev.text}`, C.ink);
+        else if (ev.type === 'swarm.post') quest('+', `${ev.agent} → t${ev.task} ${ev.title}`, C.lemon);
+        else if (ev.type === 'swarm.refused') {
+          const name = relicName(ruleOf(ev.error));
+          arena.shield(name);
+          sfx.shield();
+          quest('✗', `KERNEL REFUSED · ${ev.agent} ${ev.move} · ${name}`, C.mint);
+        } else if (ev.type === 'swarm.end') {
+          quest(ev.status === 'done' ? '★' : '✗', ev.status === 'done' ? t('main.swarm.clear', { moves: ev.moves, refused: ev.refused }) : t('main.swarm.failed', { why: ev.status }), ev.status === 'done' ? C.mint : C.red);
+          if (ev.status === 'done') cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'SWARM CLEAR' });
+        }
+      },
+    });
+  } catch {
+    /* stopped */
+  }
+  if (swarmRun === ac) swarmRun = null;
+}
+
+// dev: ?swarm plays the Swarm demo on the arena
+if (params.has('swarm')) setTimeout(() => startSwarm(), 1500);
 // dev: ?shield plays a kernel refusal (the rule's shield in the arena)
 if (params.has('shield')) setTimeout(() => (arena.shield(relicName(ruleOf('busy'))), sfx.shield()), 1500);
 // dev: ?switcher opens SESSION SELECT, ?options=agent opens OPTIONS on a section
