@@ -17,7 +17,7 @@ import { DATA_DIR } from '../settings.js';
 import { estimateTokens } from '../tokens.js';
 import { decodePNG } from '../characters/png.js';
 import { McpPool } from './pool.js';
-import { resolveCommand, fillHeaders } from './mcp.js';
+import { resolveCommand, fillHeaders, PICTURE_TYPES } from './mcp.js';
 
 const HEADER_NAME = /^[A-Za-z0-9-]{1,64}$/;
 const VAR_REF = /\$\{([A-Za-z_][A-Za-z0-9_]{0,63})\}/g;
@@ -36,6 +36,29 @@ function safeUrl(raw, id) {
 }
 
 export const EQUIP_DIR = path.join(DATA_DIR, 'equipments');
+// pictures equipment tools returned, for the LOG (server/index.js serves images from here); the newest 300 stay
+export const EQUIP_IMAGE_DIR = path.join(EQUIP_DIR, '.images');
+const KEEP_PICTURES = 300;
+const MAX_PICTURE = 8 * 1024 * 1024;
+
+function savePictures(dir, equipId, pictures) {
+  const out = [];
+  fs.mkdirSync(dir, { recursive: true });
+  for (const p of pictures || []) {
+    const buf = Buffer.from(String(p.data || ''), 'base64');
+    if (!buf.length || buf.length > MAX_PICTURE || !PICTURE_TYPES[p.mime]) continue;
+    const file = path.join(dir, `${equipId}-${crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16)}${PICTURE_TYPES[p.mime]}`);
+    if (!fs.existsSync(file)) fs.writeFileSync(file, buf);
+    out.push(file);
+  }
+  try {
+    const all = fs.readdirSync(dir).map((f) => ({ f, at: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.at - a.at);
+    for (const old of all.slice(KEEP_PICTURES)) fs.rmSync(path.join(dir, old.f), { force: true });
+  } catch {
+    /* the pictures stay; only the oldest are removed */
+  }
+  return out;
+}
 const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const TOOL_NAME = /^[\w.*-]{1,64}$/;
@@ -578,7 +601,11 @@ class Kit {
       return { ok: false, output: `The equipment "${r.id}" could not start: ${e.key ? `${e.key} ${JSON.stringify(e.vars || {})}` : e.message}`, summary: 'could not start' };
     }
     try {
-      return await lease.client.callTool(r.tool, args, { signal });
+      const res = await lease.client.callTool(r.tool, args, { signal });
+      if (!res.pictures) return res;
+      const { pictures, ...rest } = res;
+      const images = savePictures(path.join(this.mgr.dir, '.images'), r.id, pictures);
+      return images.length ? { ...rest, images } : rest;
     } catch (e) {
       return { ok: false, output: `${r.full} failed: ${e.message}`, summary: 'failed' };
     } finally {

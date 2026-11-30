@@ -676,7 +676,7 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
   const eq = listed.json.equipments[0];
   check(eq.env[0].set && eq.env[0].hint === '••••3456' && !listed.body.includes('tok-123456'), 'the variable values are write-only (only a hint comes back)');
   const chk = await request('POST', '/api/equipments/fake/check', {});
-  check(chk.status === 200 && chk.json.equipment.tools.map((t) => t.name).join() === 'echo,add,slow,env_check,roots,fail' && chk.json.equipment.weight > 0, `CHECK starts the server and reads its tools (${chk.status} ${chk.body.slice(0, 120)})`);
+  check(chk.status === 200 && chk.json.equipment.tools.map((t) => t.name).join() === 'echo,add,slow,env_check,roots,fail,picture' && chk.json.equipment.weight > 0, `CHECK starts the server and reads its tools (${chk.status} ${chk.body.slice(0, 120)})`);
   const exp = await request('GET', '/api/equipments/fake/export');
   check(exp.status === 200 && exp.json.format === 'crunch-equipment' && !exp.body.includes('tok-123456'), 'the share file never carries the values');
 
@@ -798,6 +798,13 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
   check(mgr.pool.status().length === 0, 'a server nobody uses is stopped after the idle time');
   const bad = await kit.call('a/fail', {});
   check(!bad.ok && bad.output === 'it broke', 'an error result comes back as a failed tool');
+  // a picture a tool returns: saved for the LOG (png yes, svg no), the model reads that the user sees it
+  const pic = await kit.call('a/picture', {});
+  const picFile = pic.images && pic.images[0];
+  const { resolveImage } = await import('../server/media.js');
+  const served = picFile ? resolveImage(picFile, { base: tmp, roots: [path.join(dir, '.images')] }) : {};
+  check(pic.ok && pic.images && pic.images.length === 1 && /\.png$/.test(picFile) && fs.existsSync(picFile) && path.dirname(picFile) === path.join(dir, '.images') && /shown to the user in the LOG/.test(pic.output) && /image\/svg\+xml.*not shown/.test(pic.output) && !pic.pictures && served.type === 'image/png',
+    `a tool's picture is saved for the LOG and the model is told the user sees it; an SVG is not shown (${JSON.stringify({ images: pic.images, output: pic.output, served: served.type || served.error })})`);
   mgr.pool.stopAll();
   fs.rmSync(dir, { recursive: true, force: true });
 }

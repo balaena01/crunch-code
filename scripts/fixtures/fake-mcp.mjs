@@ -6,6 +6,7 @@
 //   env_check {}       → which variables it can see (our secrets must not be there)
 //   roots {}           → asks the client for roots/list and returns what it got
 //   fail {}            → an error result
+//   picture {}         → a 1×1 PNG and a line of text
 // FAKE_MCP_PAGES=1 splits tools/list over two pages. FAKE_MCP_LONG=1 adds a tool with a very long name first
 // (layout checks). It writes its pid to FAKE_MCP_PID_DIR if set.
 import fs from 'node:fs';
@@ -21,7 +22,9 @@ const TOOLS = [
   { name: 'env_check', description: 'Which variables can I see.', inputSchema: { type: 'object' } },
   { name: 'roots', description: 'Ask the client for its roots.', inputSchema: { type: 'object' } },
   { name: 'fail', description: 'Always fails.', inputSchema: { type: 'object' } },
+  { name: 'picture', description: 'A tiny picture.', inputSchema: { type: 'object' } },
 ];
+const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 if (process.env.FAKE_MCP_LONG) TOOLS.unshift({ name: 'search_repositories_with_a_really_long_tool_name', description: 'A tool whose name does not fit a phone.', inputSchema: { type: 'object' } });
 
@@ -48,6 +51,7 @@ async function call(id, name, args = {}) {
   if (name === 'env_check') return text(JSON.stringify({ testKey: !!process.env.CRUNCH_TEST_SECRET_KEY, fakeToken: process.env.FAKE_TOKEN ? process.env.FAKE_TOKEN.length : 0, cwd: process.cwd() }));
   if (name === 'roots') return text(JSON.stringify(await ask('roots/list', {})));
   if (name === 'fail') return send({ id, result: { content: [{ type: 'text', text: 'it broke' }], isError: true } });
+  if (name === 'picture') return send({ id, result: { content: [{ type: 'text', text: 'a dot' }, { type: 'image', mimeType: 'image/png', data: PNG_1PX }, { type: 'image', mimeType: 'image/svg+xml', data: 'PHN2Zy8+' }] } });
   send({ id, error: { code: -32602, message: `unknown tool ${name}` } });
 }
 

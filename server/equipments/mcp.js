@@ -60,13 +60,23 @@ export function summarize(output) {
   return (t.split('\n').find((l) => l.trim()) || '').slice(0, 80);
 }
 
-// a tools/call result → text for the model ({ ok, output, summary })
+// the pictures a tool may return that the LOG shows (SVG is left out: it could run script)
+export const PICTURE_TYPES = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
+const MAX_PICTURES = 4;
+
+// a tools/call result → text for the model ({ ok, output, summary, pictures: [{ mime, data }] }); a picture
+// the LOG can show is kept (base64) and the model reads one line saying the user sees it
 export function resultText(result) {
   const parts = [];
+  const pictures = [];
   for (const c of (result && result.content) || []) {
     if (!c || typeof c !== 'object') continue;
+    const bytes = Math.round(((c.data || '').length * 3) / 4);
     if (c.type === 'text') parts.push(String(c.text || ''));
-    else if (c.type === 'image' || c.type === 'audio') parts.push(`[${c.type}: ${c.mimeType || '?'}, ${Math.round(((c.data || '').length * 3) / 4)} bytes, not shown]`);
+    else if (c.type === 'image' && PICTURE_TYPES[c.mimeType] && typeof c.data === 'string' && pictures.length < MAX_PICTURES) {
+      pictures.push({ mime: c.mimeType, data: c.data });
+      parts.push(`[image: ${c.mimeType}, ${bytes} bytes, shown to the user in the LOG]`);
+    } else if (c.type === 'image' || c.type === 'audio') parts.push(`[${c.type}: ${c.mimeType || '?'}, ${bytes} bytes, not shown]`);
     else if (c.type === 'resource' && c.resource) parts.push(c.resource.text != null ? String(c.resource.text) : `[resource ${c.resource.uri || ''}]`);
     else if (c.type === 'resource_link') parts.push(`[link ${c.uri || ''}${c.name ? ` ${c.name}` : ''}]`);
   }
@@ -74,7 +84,7 @@ export function resultText(result) {
   let output = parts.join('\n') || '(no output)';
   if (output.length > MAX_RESULT) output = `${output.slice(0, MAX_RESULT)}\n… (cut: ${output.length - MAX_RESULT} more characters)`;
   const ok = !(result && result.isError);
-  return { ok, output, summary: `${ok ? '' : 'error · '}${summarize(output)}` };
+  return { ok, output, summary: `${ok ? '' : 'error · '}${summarize(output)}`, ...(pictures.length ? { pictures } : {}) };
 }
 
 export class McpClient {

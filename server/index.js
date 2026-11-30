@@ -25,7 +25,7 @@ import { MAX_SHARE_BYTES } from './characters/share.js';
 import { Push } from './push.js';
 import { TailnetGate } from './tailnet.js';
 import { RUN_ID } from './orchestrator/runlog.js';
-import { Equipments } from './equipments/index.js';
+import { Equipments, EQUIP_IMAGE_DIR } from './equipments/index.js';
 import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
 import { readKernelStats } from './kernel/stats.js';
 import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
@@ -726,7 +726,7 @@ async function route(req, res, url) {
   const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/file$/);
   if (fm && (m === 'GET' || m === 'HEAD')) {
     const s = store.get(fm[1]);
-    const hit = resolveImage(url.searchParams.get('path'), { base: s.workspace, roots: [s.workspace, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR] });
+    const hit = resolveImage(url.searchParams.get('path'), { base: s.workspace, roots: [s.workspace, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR, EQUIP_IMAGE_DIR] });
     if (hit.status) return sendJson(res, hit.status, { error: hit.error });
     return sendImage(res, hit);
   }

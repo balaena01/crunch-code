@@ -389,7 +389,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       const started = Date.now();
       const finish = (r0) => {
         const res = nudge(tc, r0);
-        emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: res.output.slice(0, 4000), ms: Date.now() - started });
+        emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: res.output.slice(0, 4000), ms: Date.now() - started, ...(Array.isArray(res.images) && res.images.length ? { images: res.images } : {}) });
         if (wfId) emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', memberId: tc.id, status: res.ok ? 'done' : 'failed' });
         return { role: 'tool', tool_call_id: tc.id, content: res.output };
       };
