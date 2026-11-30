@@ -40,6 +40,10 @@ export const RULE_OF_ERROR = {
 export const ruleOf = (error) => RULE_OF_ERROR[error] || 'reachable_inv';
 export const relicName = (id) => t(`guild.relic.${id}`);
 
+const REFUSALS = new Set(['depsNotMet', 'busy', 'lockHeld', 'wouldCycle', 'stale', 'notOwner', 'capReached', 'holdsLocks', 'badState']);
+// why the kernel refused a move, as the exact condition (shown on the arena and in the quest log)
+export const refusalText = (error) => t(`guild.refusal.${REFUSALS.has(error) ? error : 'other'}`);
+
 export function renderKernelTab({ h, guild }) {
   const k = guild.cache.kernel || { available: false, theorems: [], stats: { runs: 0, moves: 0, refusals: {} } };
   const body = guild.body;

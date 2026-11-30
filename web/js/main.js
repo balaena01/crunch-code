@@ -29,7 +29,7 @@ import { startMarquee } from './marquee.js';
 import { Heat } from './heat.js';
 import { startPushPresence, onNotificationOpen } from './push.js';
 import { CutIn } from './cutin.js';
-import { relicName, ruleOf } from './relics.js';
+import { refusalText } from './relics.js';
 import { SwarmBoard } from './swarm.js';
 import { lightbox } from './media.js';
 import { Studio } from './studio.js';
@@ -2213,10 +2213,10 @@ function orchEvent(T, ev) {
       break;
     case 'orch.kernel.refused': {
       // the kernel refused a move as it happened: the rule's shield (web/js/relics.js names the rule)
-      const name = relicName(ruleOf(ev.error));
-      arena.shield(name);
+      const why = refusalText(ev.error);
+      arena.shield(why);
       sfx.shield();
-      quest('✗', `KERNEL REFUSED · ${name} · ${ev.move}`, C.mint);
+      quest('✗', `KERNEL REFUSED · ${ev.move} · ${why}`, C.mint);
       break;
     }
     case 'orch.kernel':
@@ -3391,10 +3391,10 @@ async function startSwarm() {
         if (ev.type === 'swarm.say') quest('›', `${ev.agent}: ${ev.text}`, C.ink);
         else if (ev.type === 'swarm.post') quest('+', `${ev.agent} → t${ev.task} ${ev.title}`, C.lemon);
         else if (ev.type === 'swarm.refused') {
-          const name = relicName(ruleOf(ev.error));
-          arena.shield(name);
+          const why = refusalText(ev.error);
+          arena.shield(why);
           sfx.shield();
-          quest('✗', `KERNEL REFUSED · ${ev.agent} ${ev.move} · ${name}`, C.mint);
+          quest('✗', `KERNEL REFUSED · ${ev.agent} ${ev.move} · ${why}`, C.mint);
         } else if (ev.type === 'swarm.end') {
           quest(ev.status === 'done' ? '★' : '✗', ev.status === 'done' ? t('main.swarm.clear', { moves: ev.moves, refused: ev.refused }) : t('main.swarm.failed', { why: ev.status }), ev.status === 'done' ? C.mint : C.red);
           if (ev.status === 'done') cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'SWARM CLEAR' });
@@ -3410,7 +3410,7 @@ async function startSwarm() {
 // dev: ?swarm plays the Swarm demo on the arena
 if (params.has('swarm')) setTimeout(() => startSwarm(), 1500);
 // dev: ?shield plays a kernel refusal (the rule's shield in the arena)
-if (params.has('shield')) setTimeout(() => (arena.shield(relicName(ruleOf('busy'))), sfx.shield()), 1500);
+if (params.has('shield')) setTimeout(() => (arena.shield(refusalText('busy')), sfx.shield()), 1500);
 // dev: ?switcher opens SESSION SELECT, ?options=agent opens OPTIONS on a section
 if (params.has('switcher')) setTimeout(() => switcher.open(), 1500);
 if (params.has('newsession')) setTimeout(() => newSession(), 1500);
