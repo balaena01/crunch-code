@@ -20,7 +20,7 @@ import { Stats } from './stats.js';
 import { newRunId, saveRun, loadRun, saveWorker, loadWorker, listRunIds, snapshot, FINAL, DISPATCH_ID, RUNS_DIR } from './runlog.js';
 import { PLAN_SCHEMA, SPECIFY_SCHEMA, PLANNER_SYSTEM, plannerPrompt, specifyPrompt, normalizePlan, fallbackPlan, expandWorkflow, hasCycle, addLevels, addFileDeps } from './planner.js';
 import { askJson } from './structured.js';
-import { assign, nextCandidate, providerOf, benchMatcher } from './policy.js';
+import { assign, nextCandidate, providerOf, benchMatcher, olderVersions } from './policy.js';
 import { runDag } from './scheduler.js';
 import { newDispatch, workerPrompt, runDispatch, endDispatchStreams, summaryOf } from './worker.js';
 import { detect, dirtyFiles, Worktrees, cleanupRecorded, WORKTREES_DIR } from './worktree.js';
@@ -70,6 +70,35 @@ export class Orchestrator {
     this.raids = new Map(); // sessionId → Raid
   }
 
+  // ── the bench ──────────────────────────────────────────────────────────
+  // an older version of a model ("Opus 4.8" when "Opus 5.5" is there, same provider) goes on the bench by
+  // itself, unless the user brought it back (policy.unbenched). Called when the roster, the policy or a RAID
+  // reads it. → the policy
+  syncBench() {
+    const pol = this.store.policy;
+    const on = benchMatcher(pol.bench);
+    const back = new Set(pol.unbenched || []);
+    const add = [...olderVersions(this.settings.models())].filter((ref) => !on(ref) && !back.has(ref));
+    if (!add.length) return pol;
+    return this.store.setPolicy({ bench: [...pol.bench, ...add].slice(0, 100) });
+  }
+
+  // the policy from the page: a model that leaves the bench is remembered as brought back (it is not put back
+  // by syncBench), a model that goes on it is forgotten from that list
+  setPolicy(body = {}) {
+    if (!body || !Array.isArray(body.bench)) return this.store.setPolicy(body);
+    const cur = this.store.policy;
+    const refs = this.settings.models().map((m) => m.ref);
+    const was = benchMatcher(cur.bench);
+    const will = benchMatcher(body.bench);
+    const back = new Set(cur.unbenched || []);
+    for (const ref of refs) {
+      if (was(ref) && !will(ref)) back.add(ref);
+      if (will(ref)) back.delete(ref);
+    }
+    return this.store.setPolicy({ ...body, unbenched: [...back] });
+  }
+
   // ── roster (models + profiles with their ability stats) ────────────────
   // benched: on the policy's bench (never picked by itself); a profile by its resolved model
   rosterModels(lang = 'ja', bench = this.store.policy.bench) {
@@ -99,7 +128,7 @@ export class Orchestrator {
   }
 
   roster({ sessionModelRef = null, lang = 'ja' } = {}) {
-    const { bench } = this.store.policy;
+    const { bench } = this.syncBench();
     return { models: this.rosterModels(lang, bench), profiles: this.rosterProfiles(sessionModelRef, bench), types: this.store.catalog, defaultWorker: this.store.profiles.defaultWorker, sessionModelRef, bench };
   }
 
@@ -223,7 +252,7 @@ class Raid {
     this.runner = orch.runner;
     this.config = orch.store.config;
     this.profiles = orch.store.profiles;
-    this.policy = orch.store.policy;
+    this.policy = orch.syncBench();
     this.objective = contentText(content).trim() || String((display && display.text) || '').trim();
     this.title = short((display && display.text) || this.objective, 160);
     this.id = newRunId();

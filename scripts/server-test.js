@@ -2100,8 +2100,14 @@ async function orchUnitChecks() {
   const { extractJson, validate } = await import('../server/orchestrator/structured.js');
   const { rankOf } = await import('../server/orchestrator/stats.js');
   const { normalizePlan, PLAN_SCHEMA } = await import('../server/orchestrator/planner.js');
-  const { rankCandidates, assign, nextCandidate } = await import('../server/orchestrator/policy.js');
+  const { rankCandidates, assign, nextCandidate, olderVersions } = await import('../server/orchestrator/policy.js');
   const { BUILTIN_TYPES } = await import('../server/orchestrator/catalog.js');
+  {
+    // the bench takes older versions of a model by itself: same provider, same name once the version number is out
+    const ms = [['claude-code/opus', 'Opus 5.5'], ['claude-code/opus-5', 'Opus 5'], ['claude-code/opus-4-8', 'Opus 4.8'], ['claude-code/fable', 'Fable 5.1'], ['claude-code/fable-5-2', 'Fable 5.2'], ['claude-code/default', 'Default (recommended)'], ['codex/gpt-6.2-sol', 'GPT-6.2-Sol'], ['codex/gpt-6-sol', 'GPT-6-Sol'], ['codex/gpt-6-luna', 'GPT-6-Luna'], ['codex/gpt-6.2-astra', 'GPT-6.2-Astra'], ['other/opus-4', 'Opus 4'], ['ollama/inkling-2-small', 'Inkling 2 Small'], ['ollama/inkling-3', 'Inkling 3']].map(([ref, label]) => ({ ref, label, provider: ref.split('/')[0] }));
+    const old = [...olderVersions(ms)].sort().join();
+    check(old === 'claude-code/fable,claude-code/opus-4-8,claude-code/opus-5,codex/gpt-6-sol', `older versions of the same name and provider, and nothing else (${old})`);
+  }
   check(extractJson('{"a":1}').a === 1 && extractJson('Here:\n```json\n{"b":2}\n```\nok').b === 2, 'extractJson reads plain JSON and fenced JSON');
   const tricky = extractJson('Sure! {"a":"}{ \\" ]","b":[1,{"c":2}]} and more {"d":3}');
   check(tricky && tricky.a === '}{ " ]' && tricky.b[1].c === 2 && extractJson('no json here') === undefined && extractJson('{broken') === undefined, `extractJson finds the first object in prose and respects strings: ${JSON.stringify(tricky)}`);
