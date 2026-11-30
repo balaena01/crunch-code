@@ -1,4 +1,4 @@
-// Replay recorded runs into a fresh kernel: every move a RAID made (kept in <run>/kernel.jsonl) is sent
+// Replay recorded runs into a fresh kernel: every operation a RAID or a Swarm sent (kept in <run>/kernel.jsonl) is sent
 // again, in order, and every answer must be the same as the first time. The kernel is a pure function of
 // the moves it was given, so a difference means the kernel or its build changed what it decides.
 //
@@ -28,13 +28,17 @@ export async function replayFile(file) {
   return { file, moves, diffs };
 }
 
+// RAID runs (orchestrator/runs) and Swarm runs (swarm/runs)
 export function recordedRuns(dataDir) {
-  const runs = path.join(dataDir, 'orchestrator', 'runs');
-  if (!fs.existsSync(runs)) return [];
-  return fs
-    .readdirSync(runs)
-    .map((id) => path.join(runs, id, 'kernel.jsonl'))
-    .filter((f) => fs.existsSync(f));
+  const out = [];
+  for (const runs of [path.join(dataDir, 'orchestrator', 'runs'), path.join(dataDir, 'swarm', 'runs')]) {
+    if (!fs.existsSync(runs)) continue;
+    for (const id of fs.readdirSync(runs)) {
+      const f = path.join(runs, id, 'kernel.jsonl');
+      if (fs.existsSync(f)) out.push(f);
+    }
+  }
+  return out;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -1510,6 +1510,10 @@ html.is-mobile .ps-col { flex: none; max-width: none; }
 html.is-mobile .ps-arrow { width: auto; transform: rotate(90deg); line-height: 1; }
 /* a label sliding to show its end (marquee.js) shows its real end, not "…" */
 .marq { text-overflow: clip !important; }
+/* STOP on the arena while a Swarm runs (main.js startSwarm) */
+.swarm-stop { position: absolute; bottom: 8px; right: 8px; z-index: 5; font: 700 12px var(--mono); letter-spacing: 0.06em; color: var(--ink); background: color-mix(in srgb, var(--bg) 82%, transparent); border: 2px solid var(--red); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.swarm-stop:hover { background: color-mix(in srgb, var(--red) 22%, var(--bg)); }
+.swarm-stop:disabled { opacity: 0.6; cursor: default; }
 /* text cut after a few lines, scrolling up to show the rest (marquee.js): a soft edge says there is more */
 .marq-v { overflow: hidden !important; mask-image: linear-gradient(180deg, transparent 0, #000 6px, #000 calc(100% - 6px), transparent 100%); }
 /* the way to the arena and back on a phone (mobile.js): a tab on the edge of the page, tap or swipe */
