@@ -4,7 +4,7 @@ import { actKind, createAct } from './theater.js';
 import { t } from './i18n.js';
 import { typeInfo, typeLabel, BUILTIN_TYPES } from './orch.js';
 import { RANK_COLORS } from './radar.js';
-import { drawIcon, iconOf, plain, equipGlyph } from './icons.js';
+import { drawIcon, iconOf, plain, equipGlyph, isKrakenEquip } from './icons.js';
 import { DeepSea } from './deepsea.js';
 import { Screen } from './screen.js';
 import { Sprite } from './sprites.js';
@@ -6583,7 +6583,10 @@ export class Arena {
     g.shadowBlur = 20 + beat * 20;
     if (E.tool === 'run_command') this.drawDragon(g, R, E.color);
     else if (E.tool === 'write_file') this.drawGolem(g, R, E.color);
-    else if (/^(use_equipment|mcp):/.test(String(E.tool || ''))) this.drawWarden(g, R, E.color, E.equip);
+    else if (/^(use_equipment|mcp):/.test(String(E.tool || ''))) {
+      if (isKrakenEquip(E.equip)) this.drawKraken(g, R, E.color, E.risk);
+      else this.drawWarden(g, R, E.color, E.equip);
+    }
     else this.drawHydra(g, R, E.color);
     g.restore();
 
@@ -6621,6 +6624,129 @@ export class Arena {
       g.fillText('THE BOSS WAITS FOR YOUR CALL — no time limit', W / 2, y + R * 1.55 + 10);
       g.globalAlpha = 1;
     }
+  }
+
+  // REPO KRAKEN (a GitHub equipment's tool asks): a round head with two eyes in the equipment's colour and eight
+  // tentacles that sway; their tips hold the marks of a repository in turn: a commit (a ringed dot), a branch
+  // (a fork of three dots), a pull request (an arrow into a dot). Over the head, a small commit graph glows.
+  // An original creature: it is drawn from shapes here, not from GitHub's logo.
+  drawKraken(g, R, color, risk) {
+    const t = this.t;
+    const fast = risk === 'high' ? 1.8 : 1;
+    const bob = Math.sin(t * 1.8) * R * 0.06;
+    g.save();
+    g.translate(0, bob);
+    // tentacles behind the head: out to the left and right from the head's lower edge, curling up at the tips
+    // (the BOSS window covers the lower half of the arena, so they spread sideways, not down)
+    const N = 8;
+    for (let k = 0; k < N; k++) {
+      const u = k / (N - 1); // 0 … 1, left to right
+      const side = u < 0.5 ? -1 : 1;
+      const out = Math.abs(u - 0.5) * 2; // 0 in the middle, 1 at the outer ones
+      const bx = (u - 0.5) * R * 1.2;
+      const by = R * 0.12;
+      const len = R * (0.7 + 1.0 * out);
+      const SEG = 12;
+      const pts = [[bx, by]];
+      let dir = Math.PI / 2 - side * out * 1.45; // down in the middle, sideways at the outside
+      for (let i = 1; i <= SEG; i++) {
+        const f = i / SEG;
+        dir -= side * (0.09 + 0.05 * out) + Math.sin(t * 2.4 * fast + k * 0.9 + f * 3) * 0.06; // curl up, and sway
+        const [px, py] = pts[i - 1];
+        pts.push([px + Math.cos(dir) * (len / SEG), py + Math.sin(dir) * (len / SEG)]);
+      }
+      g.strokeStyle = color;
+      g.lineCap = 'round';
+      for (let i = 0; i < SEG; i++) {
+        g.lineWidth = Math.max(2, R * 0.22 * (1 - i / SEG));
+        g.beginPath();
+        g.moveTo(pts[i][0], pts[i][1]);
+        g.lineTo(pts[i + 1][0], pts[i + 1][1]);
+        g.stroke();
+      }
+      // suckers: small dark dots along the first half
+      g.fillStyle = '#120a26';
+      for (let i = 2; i < SEG / 2; i += 2) g.fillRect(pts[i][0] - 1.5, pts[i][1] - 1.5, 3, 3);
+      // the tip holds a repository mark
+      const [tx, ty] = pts[SEG];
+      const m = (k + Math.floor(t * 0.5)) % 3;
+      g.save();
+      g.translate(tx, ty);
+      g.shadowBlur = 0;
+      g.strokeStyle = C.lemon;
+      g.fillStyle = C.lemon;
+      g.lineWidth = 2;
+      const s = Math.max(3, R * 0.09);
+      if (m === 0) {
+        // a commit: a dot in a ring
+        g.beginPath();
+        g.arc(0, 0, s * 1.4, 0, Math.PI * 2);
+        g.stroke();
+        g.fillRect(-s / 2, -s / 2, s, s);
+      } else if (m === 1) {
+        // a branch: one dot below that forks into two above
+        g.beginPath();
+        g.moveTo(0, s * 1.6);
+        g.lineTo(0, -s * 1.4);
+        g.moveTo(0, s * 0.2);
+        g.lineTo(s * 1.4, -s * 1.4);
+        g.stroke();
+        for (const [qx, qy] of [[0, s * 1.6], [0, -s * 1.4], [s * 1.4, -s * 1.4]]) g.fillRect(qx - s / 2, qy - s / 2, s, s);
+      } else {
+        // a pull request: an arrow from one dot into another
+        g.fillRect(-s * 1.6 - s / 2, -s / 2, s, s);
+        g.fillRect(s * 1.6 - s / 2, -s / 2, s, s);
+        g.beginPath();
+        g.moveTo(-s, 0);
+        g.lineTo(s * 0.9, 0);
+        g.moveTo(s * 0.3, -s * 0.6);
+        g.lineTo(s * 0.9, 0);
+        g.lineTo(s * 0.3, s * 0.6);
+        g.stroke();
+      }
+      g.restore();
+    }
+    // the head: a dome in the equipment's colour, a darker band, pixel spots
+    g.fillStyle = color;
+    g.beginPath();
+    g.ellipse(0, -R * 0.25, R * 0.78, R * 0.66, 0, 0, Math.PI * 2);
+    g.fill();
+    g.shadowBlur = 0;
+    g.fillStyle = 'rgba(18,10,38,0.35)';
+    g.beginPath();
+    g.ellipse(0, R * 0.12, R * 0.72, R * 0.2, 0, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = 'rgba(18,10,38,0.45)';
+    for (const [sx, sy] of [[-0.42, -0.62], [0.36, -0.7], [-0.15, -0.82], [0.5, -0.38], [-0.55, -0.3]]) g.fillRect(sx * R - 2, sy * R - 2, 4, 4);
+    // eyes: dark sockets, lemon pupils that look side to side, a blink now and then
+    const open = Math.abs(Math.sin(t * 0.8)) > 0.07 ? 1 : 0.12;
+    const look = Math.sin(t * 0.7) * R * 0.06;
+    for (const sx of [-1, 1]) {
+      g.fillStyle = '#120a26';
+      g.beginPath();
+      g.ellipse(sx * R * 0.3, -R * 0.22, R * 0.17, R * 0.19 * open, 0, 0, Math.PI * 2);
+      g.fill();
+      if (open > 0.5) {
+        g.fillStyle = C.lemon;
+        g.fillRect(sx * R * 0.3 + look - R * 0.06, -R * 0.27, R * 0.12, R * 0.12);
+      }
+    }
+    // the commit graph over the head: three nodes on a line, the newest one pulsing
+    const gy = -R * 1.12;
+    g.strokeStyle = C.lemon;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(-R * 0.45, gy);
+    g.lineTo(R * 0.45, gy);
+    g.stroke();
+    for (let i = 0; i < 3; i++) {
+      const nx = (i - 1) * R * 0.45;
+      const pulse = i === 2 ? 1 + 0.35 * Math.sin(t * 5) : 1;
+      const ns = R * 0.08 * pulse;
+      g.fillStyle = i === 2 ? C.lemon : color;
+      g.fillRect(nx - ns, gy - ns, ns * 2, ns * 2);
+    }
+    g.restore();
   }
 
   // RELIC WARDEN (an equipment's tool asks): a floating stone tablet in the equipment's colour with the

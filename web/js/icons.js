@@ -1150,6 +1150,8 @@ export const hasIcon = (name) => Object.prototype.hasOwnProperty.call(ICONS, nam
 // an equipment's icon as something we draw: its emoji when it maps to one of our icons, else the backpack
 // (a share file may carry any emoji, and a phone would show it as a colour emoji)
 export const equipGlyph = (icon) => (icon && iconOf(icon) ? icon : '🎒');
+// the GitHub equipment (id github, or the octopus icon) meets its own boss, the REPO KRAKEN, instead of the RELIC WARDEN
+export const isKrakenEquip = (equip) => !!equip && (equip.id === 'github' || equip.icon === '🐙');
 
 export function iconOf(s) {
   const k = String(s || '').replace(/️/g, '').trim();

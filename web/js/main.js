@@ -22,7 +22,7 @@ import { PartySelect, PARTY_DEMO, rankUp } from './party.js';
 import { showPopover, hidePopover, closeOnOutside, openPopover } from './popover.js';
 import { OrchMenu, WorkerLog, orchChip, orchLevel, authOf, typeInfo, typeLabel } from './orch.js';
 import { RANK_COLORS } from './radar.js';
-import { startIconizer, plain, equipGlyph } from './icons.js';
+import { startIconizer, plain, equipGlyph, isKrakenEquip } from './icons.js';
 import { Kujira } from './kujira.js';
 import { Mobile } from './mobile.js';
 import { startMarquee } from './marquee.js';
@@ -2906,7 +2906,7 @@ const toolAndTarget = (ev) => {
 // equipment's colour
 function bossOf(ev) {
   if (BOSS_OF[ev.tool]) return BOSS_OF[ev.tool];
-  if (/^(use_equipment|mcp):/.test(String(ev.tool || ''))) return { name: 'RELIC WARDEN', color: (ev.equip && ev.equip.color) || '#00e5ff' };
+  if (/^(use_equipment|mcp):/.test(String(ev.tool || ''))) return { name: isKrakenEquip(ev.equip) ? 'REPO KRAKEN' : 'RELIC WARDEN', color: (ev.equip && ev.equip.color) || '#00e5ff' };
   return { name: 'UNKNOWN BEAST', color: C.red };
 }
 // the worker that asked (orchestrator mode): an extra line under the boss name
@@ -3459,6 +3459,12 @@ async function startSwarm(opts = {}) {
 if (params.has('swarm')) setTimeout(() => startSwarm(), 1500);
 // dev: ?shield plays a kernel refusal (the rule's shield in the arena)
 if (params.has('shield')) setTimeout(() => (arena.shield(refusalText('busy')), sfx.shield()), 1500);
+// dev: ?boss=github shows the REPO KRAKEN, ?boss=relic the RELIC WARDEN (an equipment tool asking; nothing runs)
+if (params.has('boss')) {
+  const gh = params.get('boss') !== 'relic';
+  const equip = gh ? { id: 'github', name: 'GitHub', icon: '🐙', color: '#7ee787' } : { id: 'calc', name: 'Calculator', icon: '🧮', color: '#ffb347' };
+  setTimeout(() => openEncounter({ id: 'dev-boss', tool: `use_equipment:${equip.id}/${gh ? 'list_issues' : 'add'}`, target: `${equip.id}/${gh ? 'list_issues' : 'add'}`, risk: 'medium', preview: gh ? '{"owner":"balaena01","repo":"crunch-code"}' : '{"a":1,"b":2}', equip, noAlways: false }), 1500);
+}
 // dev: ?switcher opens SESSION SELECT, ?options=agent opens OPTIONS on a section
 if (params.has('switcher')) setTimeout(() => switcher.open(), 1500);
 if (params.has('newsession')) setTimeout(() => newSession(), 1500);
