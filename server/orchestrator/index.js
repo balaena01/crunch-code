@@ -20,7 +20,7 @@ import { Stats } from './stats.js';
 import { newRunId, saveRun, loadRun, saveWorker, loadWorker, listRunIds, snapshot, FINAL, DISPATCH_ID, RUNS_DIR } from './runlog.js';
 import { PLAN_SCHEMA, SPECIFY_SCHEMA, PLANNER_SYSTEM, plannerPrompt, specifyPrompt, normalizePlan, fallbackPlan, expandWorkflow, hasCycle, addLevels, addFileDeps } from './planner.js';
 import { askJson } from './structured.js';
-import { assign, nextCandidate, providerOf, benchMatcher, olderVersions } from './policy.js';
+import { assign, nextCandidate, providerOf, benchMatcher, olderVersions, newestVersions } from './policy.js';
 import { runDag } from './scheduler.js';
 import { newDispatch, workerPrompt, runDispatch, endDispatchStreams, summaryOf } from './worker.js';
 import { detect, dirtyFiles, Worktrees, cleanupRecorded, WORKTREES_DIR } from './worktree.js';
@@ -80,11 +80,12 @@ export class Orchestrator {
     const back = new Set(pol.unbenched || []);
     const add = [...olderVersions(this.settings.models())].filter((ref) => !on(ref) && !back.has(ref));
     if (!add.length) return pol;
-    return this.store.setPolicy({ bench: [...pol.bench, ...add].slice(0, 100) });
+    return this.store.setPolicy({ bench: [...pol.bench, ...add].slice(0, 100), autoBench: [...new Set([...(pol.autoBench || []), ...add])] });
   }
 
   // the policy from the page: a model that leaves the bench is remembered as brought back (it is not put back
-  // by syncBench), a model that goes on it is forgotten from that list
+  // by syncBench), a model that goes on it is forgotten from that list; one that leaves it is no longer one the
+  // app benched (benched again by hand, it is the user's)
   setPolicy(body = {}) {
     if (!body || !Array.isArray(body.bench)) return this.store.setPolicy(body);
     const cur = this.store.policy;
@@ -92,18 +93,25 @@ export class Orchestrator {
     const was = benchMatcher(cur.bench);
     const will = benchMatcher(body.bench);
     const back = new Set(cur.unbenched || []);
+    const auto = new Set(cur.autoBench || []);
     for (const ref of refs) {
       if (was(ref) && !will(ref)) back.add(ref);
       if (will(ref)) back.delete(ref);
+      if (!will(ref)) auto.delete(ref);
     }
-    return this.store.setPolicy({ ...body, unbenched: [...back] });
+    return this.store.setPolicy({ ...body, unbenched: [...back], autoBench: [...auto] });
   }
 
   // ── roster (models + profiles with their ability stats) ────────────────
   // benched: on the policy's bench (never picked by itself); a profile by its resolved model
-  rosterModels(lang = 'ja', bench = this.store.policy.bench) {
+  // newer: the newest version of the same name ({ ref, label }) when this one is older; autoBench: the app put it
+  // on the bench because of that
+  rosterModels(lang = 'ja', bench = this.store.policy.bench, autoBench = this.store.policy.autoBench || []) {
     const benched = benchMatcher(bench);
-    return this.settings.models().map((m) => ({
+    const models = this.settings.models();
+    const newest = newestVersions(models);
+    const auto = new Set(autoBench);
+    return models.map((m) => ({
       modelRef: m.ref,
       label: m.label,
       providerLabel: m.providerLabel,
@@ -114,6 +122,8 @@ export class Orchestrator {
       efforts: m.efforts || null,
       vision: !!m.vision,
       benched: benched(m.ref),
+      ...(newest.has(m.ref) ? { newer: newest.get(m.ref) } : {}),
+      autoBench: benched(m.ref) && auto.has(m.ref),
       stats: this.stats.summary('models', m.ref),
     }));
   }
@@ -128,8 +138,8 @@ export class Orchestrator {
   }
 
   roster({ sessionModelRef = null, lang = 'ja' } = {}) {
-    const { bench } = this.syncBench();
-    return { models: this.rosterModels(lang, bench), profiles: this.rosterProfiles(sessionModelRef, bench), types: this.store.catalog, defaultWorker: this.store.profiles.defaultWorker, sessionModelRef, bench };
+    const { bench, autoBench } = this.syncBench();
+    return { models: this.rosterModels(lang, bench, autoBench), profiles: this.rosterProfiles(sessionModelRef, bench), types: this.store.catalog, defaultWorker: this.store.profiles.defaultWorker, sessionModelRef, bench };
   }
 
   // ── one RAID = one turn ────────────────────────────────────────────────

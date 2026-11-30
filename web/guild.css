@@ -573,3 +573,12 @@ body.calm .gd-card *, body.calm .gd-card { animation-iteration-count: 1 !importa
 .rl-swarm { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
 .rl-swarm small { color: var(--dim); flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 .rl-swarm .gd-input { flex: 1 1 220px; }
+
+/* older versions under their newest card (HEROES) */
+.gd-oldbtn { display: block; width: 100%; margin-top: 8px; padding: 5px 8px; font: 11px var(--body); color: var(--dim); background: transparent; border: 1px dashed var(--line); border-radius: 8px; cursor: pointer; text-align: center; }
+.gd-oldbtn:hover, .gd-oldbtn:focus-visible { color: var(--ink); border-color: var(--ink); }
+.gd-oldbtn.on { color: var(--ink); border-style: solid; }
+.gd-hero.old { opacity: 0.86; border-style: dashed; }
+.gd-oldof { font: 10px var(--mono); color: var(--dim); margin: -2px 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gd-autobench { margin-top: 6px; font-size: 11px; color: var(--dim); line-height: 1.4; }
+.gd-dnewer { display: block; font-size: 11px; color: var(--dim); font-style: normal; }

@@ -16,6 +16,18 @@ const IDLE_MS = secs('STREAM_IDLE_TIMEOUT', 90);
 // a turn error with a key, worded in the reader's language by the session (sessions.js)
 const keyed = (key, vars, text) => Object.assign(new Error(text), { key, vars });
 
+// the rate-limit headers (x-ratelimit-*, retry-after) of the last answer from each endpoint: USAGE shows them
+// for a provider that has no official usage API. Only these headers are kept (numbers and times).
+const RATE_SEEN = new Map(); // endpoint → { at, headers }
+const RATE_HEADER = /^(x-ratelimit-|ratelimit-|retry-after$)/i;
+const endpointOf = (baseURL) => String(baseURL || '').replace(/\/+$/, '').toLowerCase();
+function noteRate(baseURL, headers) {
+  const kept = {};
+  for (const [k, v] of Object.entries(headers || {})) if (RATE_HEADER.test(k) && typeof v === 'string' && v.length < 80) kept[k.toLowerCase()] = v;
+  if (Object.keys(kept).length) RATE_SEEN.set(endpointOf(baseURL), { at: Date.now(), headers: kept });
+}
+export const lastRateHeaders = (baseURL) => RATE_SEEN.get(endpointOf(baseURL)) || null;
+
 // Streams one chat-completions request. Calls onFirst at the first generated token
 // (the end of prefill) and onDelta for reasoning/content chunks.
 function streamCompletion({ config, body, signal, onFirst, onDelta }) {
@@ -51,6 +63,7 @@ function streamCompletion({ config, body, signal, onFirst, onDelta }) {
       },
       (res) => {
         res.setEncoding('utf8');
+        noteRate(config.baseURL, res.headers);
         quiet(IDLE_MS, 'err.model.silent');
         if (res.statusCode !== 200) {
           let errBody = '';

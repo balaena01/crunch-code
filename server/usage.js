@@ -1,0 +1,225 @@
+// USAGE: how much of each agent's plan or balance is used, read only from official sources:
+//   - Claude Code: its own command "claude -p /usage" (no model turn)
+//   - Codex: the app-server's account/rateLimits/read (no model turn)
+//   - Ollama Cloud: GET https://ollama.com/api/balance and /api/usage
+//   - DeepSeek: GET https://api.deepseek.com/user/balance
+//   - OpenRouter: GET https://openrouter.ai/api/v1/key
+//   - any other OpenAI-compatible provider: the rate-limit headers of the last answer our own loop got
+//     (x-ratelimit-*), when the provider sends them
+// A provider's key is sent only to that provider's own host (the host of its endpoint must be the official
+// one). No e-mail address, organization or account id goes to the page.
+
+import https from 'node:https';
+import * as claude from './harness/claude.js';
+import * as codex from './harness/codex.js';
+import { lastRateHeaders } from './agent.js';
+import { DATA_DIR } from './settings.js';
+
+const TTL = 60 * 1000; // a result is kept this long
+const MIN_FORCE = 15 * 1000; // UPDATE does not ask again sooner than this
+const cache = new Map(); // item id → { at, value, job }
+
+const isLocal = (u) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(u || '');
+const hostOf = (u) => {
+  try {
+    return new URL(u).host.toLowerCase();
+  } catch {
+    return '';
+  }
+};
+const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+const round2 = (v) => (v == null ? null : Math.round(v * 100) / 100);
+const pctUsed = (used, limit) => (limit > 0 ? Math.max(0, Math.min(999, (used / limit) * 100)) : null);
+
+// GET a JSON document with the key as a bearer token → { status, json } (the key never appears in an error)
+export function getJson(url, key, { timeout = 15000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    if (u.protocol !== 'https:') return reject(new Error('https only'));
+    const req = https.request(u, { method: 'GET', headers: { Accept: 'application/json', Authorization: `Bearer ${key}`, 'User-Agent': 'crunch-code' }, timeout }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => {
+        body += c;
+        if (body.length > 512 * 1024) req.destroy(new Error('answer too big'));
+      });
+      res.on('end', () => {
+        let json = null;
+        try {
+          json = JSON.parse(body);
+        } catch {
+          json = null;
+        }
+        if (res.statusCode !== 200) {
+          const why = (json && (typeof json.error === 'string' ? json.error : json.error && json.error.message)) || body.slice(0, 160);
+          return reject(new Error(`HTTP ${res.statusCode}${why ? `: ${String(why).split(key).join('…').slice(0, 200)}` : ''}`));
+        }
+        if (!json) return reject(new Error('not JSON'));
+        resolve(json);
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error(`no answer in ${Math.round(timeout / 1000)} s`)));
+    req.on('error', (e) => reject(new Error(String(e.message || e).split(key).join('…').slice(0, 200))));
+    req.end();
+  });
+}
+
+// ── the shapes the page draws: bars (a used share of a window) and lines (a number with a key) ──
+// bar: { minutes, label, scope, usedPercent, resetsAt, amount? }   line: { key, ...values }
+
+export function shapeOllama(balance = {}, usage = null) {
+  const bars = [];
+  const lines = [];
+  const inc = balance.included && typeof balance.included === 'object' ? balance.included : {};
+  if (inc.session || inc.weekly) {
+    // older plans: a session limit and a weekly limit, as the share that is left
+    for (const [k, w] of [['session', inc.session], ['weekly', inc.weekly]]) {
+      if (!w || num(w.remaining_percent) == null) continue;
+      bars.push({ minutes: k === 'weekly' ? 10080 : null, label: k === 'session' ? 'session' : '', scope: '', usedPercent: round2(100 - num(w.remaining_percent)), resetsAt: Date.parse(w.resets_at) || null });
+    }
+  }
+  if (num(inc.allowance_usd) != null && num(inc.balance_usd) != null) {
+    const left = num(inc.balance_usd);
+    const all = num(inc.allowance_usd);
+    bars.push({ minutes: null, label: 'period', scope: '', usedPercent: round2(pctUsed(all - left, all)), resetsAt: Date.parse(inc.period && inc.period.until) || null, amount: { unit: 'USD', left: round2(left), of: round2(all) } });
+  }
+  const bought = balance.purchased && num(balance.purchased.balance_usd);
+  if (bought) lines.push({ key: 'purchasedUsd', value: round2(bought) });
+  const t = usage && usage.totals;
+  if (t && num(t.request_count) != null) lines.push({ key: 'used7d', requests: num(t.request_count), usd: t.usage_usd == null ? null : Math.round(num(t.usage_usd) * 10000) / 10000, input: num(t.input_tokens), output: num(t.output_tokens) });
+  return { bars, lines };
+}
+
+export function shapeDeepseek(j = {}) {
+  const lines = [];
+  for (const b of Array.isArray(j.balance_infos) ? j.balance_infos.slice(0, 4) : []) {
+    lines.push({ key: 'balance', currency: String(b.currency || '').slice(0, 8), value: num(b.total_balance), granted: num(b.granted_balance), toppedUp: num(b.topped_up_balance) });
+  }
+  if (j.is_available === false) lines.push({ key: 'unavailable' });
+  return { bars: [], lines, blocked: j.is_available === false };
+}
+
+const RESET_MIN = { daily: 1440, weekly: 10080, monthly: null };
+export function shapeOpenRouter(j = {}) {
+  const d = j.data && typeof j.data === 'object' ? j.data : {};
+  const bars = [];
+  const lines = [];
+  const limit = num(d.limit);
+  if (limit != null && num(d.limit_remaining) != null) {
+    const left = num(d.limit_remaining);
+    bars.push({ minutes: RESET_MIN[d.limit_reset] ?? null, label: d.limit_reset === 'monthly' ? 'month' : d.limit_reset ? '' : 'total', scope: '', usedPercent: round2(pctUsed(limit - left, limit)), resetsAt: null, amount: { unit: 'credits', left: round2(left), of: round2(limit) } });
+  }
+  const free = d.free_model_daily_requests;
+  if (free && num(free.limit)) bars.push({ minutes: 1440, label: '', scope: 'free', usedPercent: round2(pctUsed(num(free.used) || 0, num(free.limit))), resetsAt: null, amount: { unit: 'requests', left: Math.max(0, num(free.limit) - (num(free.used) || 0)), of: num(free.limit) } });
+  if (num(d.usage_daily) != null) lines.push({ key: 'spent', day: round2(num(d.usage_daily)), week: round2(num(d.usage_weekly)), month: round2(num(d.usage_monthly)), unit: 'credits' });
+  if (d.is_free_tier) lines.push({ key: 'freeTier' });
+  return { bars, lines };
+}
+
+// the x-ratelimit-* headers of the last answer → bars (requests, tokens) relative to the time they came
+const DUR = /(\d+(?:\.\d+)?)(ms|h|m|s)/g;
+function resetMs(v, at) {
+  const s = String(v || '').trim();
+  if (!s) return null;
+  if (/^\d+(\.\d+)?$/.test(s)) return at + Number(s) * 1000;
+  let ms = 0;
+  let hit = false;
+  for (const m of s.matchAll(DUR)) {
+    hit = true;
+    ms += Number(m[1]) * { ms: 1, s: 1000, m: 60000, h: 3600000 }[m[2]];
+  }
+  if (hit) return at + ms;
+  const t = Date.parse(s);
+  return Number.isFinite(t) ? t : null;
+}
+export function shapeHeaders(seen) {
+  if (!seen) return null;
+  const h = seen.headers || {};
+  const bars = [];
+  for (const kind of ['requests', 'tokens']) {
+    const limit = num(h[`x-ratelimit-limit-${kind}`]);
+    const left = num(h[`x-ratelimit-remaining-${kind}`]);
+    if (limit == null || left == null) continue;
+    bars.push({ minutes: null, label: kind, scope: '', usedPercent: round2(pctUsed(limit - left, limit)), resetsAt: resetMs(h[`x-ratelimit-reset-${kind}`], seen.at), amount: { unit: kind, left, of: limit } });
+  }
+  return bars.length ? { bars, seenAt: seen.at } : null;
+}
+
+// ── the items ──────────────────────────────────────────────────────────
+async function harnessItem(h) {
+  const base = { id: h.id, label: h.label, kind: 'harness', plan: (h.account && h.account.plan) || '' };
+  if (!h.loggedIn) return { ...base, state: 'notLoggedIn' };
+  if (h.id === 'claude-code') return { ...base, ...(await claude.usage({ version: h.version, cwd: DATA_DIR })) };
+  if (h.id === 'codex') {
+    const r = await codex.usage({ cwd: DATA_DIR });
+    return { ...base, ...r, plan: r.plan || base.plan };
+  }
+  return { ...base, state: 'none' };
+}
+
+async function providerItem(p) {
+  const base = { id: p.id, label: p.label, kind: 'api', plan: '' };
+  if (isLocal(p.baseURL)) return { ...base, state: 'local' };
+  const host = hostOf(p.baseURL);
+  const key = p.apiKey;
+  try {
+    if (host === 'ollama.com' && key) {
+      const [bal, use] = await Promise.all([getJson('https://ollama.com/api/balance', key), getJson('https://ollama.com/api/usage?range=7d', key).catch(() => null)]);
+      return { ...base, state: 'ok', source: 'GET https://ollama.com/api/balance', ...shapeOllama(bal, use) };
+    }
+    if (host === 'api.deepseek.com' && key) return { ...base, state: 'ok', source: 'GET https://api.deepseek.com/user/balance', ...shapeDeepseek(await getJson('https://api.deepseek.com/user/balance', key)) };
+    if (host === 'openrouter.ai' && key) return { ...base, state: 'ok', source: 'GET https://openrouter.ai/api/v1/key', ...shapeOpenRouter(await getJson('https://openrouter.ai/api/v1/key', key)) };
+  } catch (err) {
+    return { ...base, state: 'error', error: String(err.message || err).slice(0, 300) };
+  }
+  const seen = shapeHeaders(lastRateHeaders(p.baseURL));
+  return seen ? { ...base, state: 'ok', source: 'x-ratelimit-* headers', ...seen, lines: [] } : { ...base, state: 'none' };
+}
+
+function cached(key, force, make) {
+  const c = cache.get(key);
+  const now = Date.now();
+  if (c && c.job) return c.job;
+  if (c && c.value && now - c.at < (force ? MIN_FORCE : TTL)) return Promise.resolve(c.value);
+  const job = make()
+    .catch((err) => ({ state: 'error', error: String(err.message || err).slice(0, 300) }))
+    .then((value) => {
+      const v = { ...value, key, at: Date.now() };
+      cache.set(key, { at: v.at, value: v });
+      return v;
+    });
+  cache.set(key, { ...(c || {}), job });
+  return job;
+}
+
+// every agent the user has: installed harnesses, providers with a key (or on this computer)
+function targets({ settings, harnesses }) {
+  const out = [];
+  for (const h of harnesses.snapshot()) if (h.installed) out.push({ key: `h:${h.id}`, id: h.id, label: h.label, kind: 'harness', make: () => harnessItem(h) });
+  for (const p of settings.providers()) {
+    if (p.kind === 'mock' || !p.models.length || !(p.apiKey || p.noKey)) continue;
+    out.push({ key: `p:${p.id}`, id: p.id, label: p.label, kind: 'api', make: () => providerItem(p) });
+  }
+  return out;
+}
+
+// GET /api/usage: the list at once (with what is still fresh), so the page can draw every card before reading
+export function usageList(deps) {
+  return {
+    items: targets(deps).map(({ key, id, label, kind }) => {
+      const c = cache.get(key);
+      return { key, id, label, kind, value: c && c.value && Date.now() - c.at < TTL ? c.value : null };
+    }),
+  };
+}
+
+// GET /api/usage/item?key=…: one agent, read now (or the result of the last 60 s; UPDATE: the last 15 s)
+export function usageItem(deps, key, force = false) {
+  const tg = targets(deps).find((x) => x.key === key);
+  return tg ? cached(key, force, tg.make).then((v) => ({ ...v, id: tg.id, label: tg.label, kind: tg.kind })) : null;
+}
+
+// every agent at once (the tests)
+export async function readUsage(deps, force = false) {
+  return { items: await Promise.all(targets(deps).map((tg) => usageItem(deps, tg.key, force))), at: Date.now() };
+}

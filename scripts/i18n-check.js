@@ -23,6 +23,7 @@ const PREFIX = {
   'party.js': ['party.', 'orch.'],
   'guild.js': ['guild.'],
   'studio.js': ['studio.'],
+  'usage.js': ['usage.'],
 };
 const JA = /[぀-ヿ一-鿿]/;
 const problems = [];

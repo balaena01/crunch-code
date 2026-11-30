@@ -419,7 +419,7 @@ export class Guild {
     this.footRefs = null;
     this.newProfiles = new WeakSet();
     this.newTypes = new WeakSet();
-    this.ui = { sort: 'level', sortType: null, detail: null, profIdx: 0, wfSel: null, wfMode: {}, wfJson: {}, newSeq: 0 };
+    this.ui = { sort: 'level', sortType: null, detail: null, profIdx: 0, wfSel: null, wfMode: {}, wfJson: {}, newSeq: 0, openOld: new Set() };
 
     this.sub = h('span.gd-sub');
     this.demoTag = h('span.gd-demo', { hidden: true }, t('guild.demoTag'));
@@ -1080,7 +1080,7 @@ export class Guild {
 
   heroes() {
     const r = this.cache.roster || {};
-    const models = (r.models || []).map((m) => ({ kind: 'model', key: m.modelRef, name: m.label || m.modelRef, sub: m.modelRef, provider: m.providerLabel || String(m.modelRef || '').split('/')[0], ready: m.ready !== false, reason: m.reason, harness: !!m.harness, vision: !!m.vision, efforts: m.efforts, benched: this.heroBenched(m.modelRef, m.benched), stats: m.stats || {} }));
+    const models = (r.models || []).map((m) => ({ kind: 'model', key: m.modelRef, name: m.label || m.modelRef, sub: m.modelRef, provider: m.providerLabel || String(m.modelRef || '').split('/')[0], ready: m.ready !== false, reason: m.reason, harness: !!m.harness, vision: !!m.vision, efforts: m.efforts, benched: this.heroBenched(m.modelRef, m.benched), newer: m.newer || null, autoBench: !!m.autoBench && this.heroBenched(m.modelRef, m.benched), stats: m.stats || {} }));
     const plist = r.profiles || (this.cache.profiles && this.cache.profiles.profiles) || [];
     const def = r.defaultWorker || (this.cache.profiles && this.cache.profiles.defaultWorker);
     // a profile is benched when the model it runs on is
@@ -1147,21 +1147,23 @@ export class Guild {
     this.body.append(h('div.gd-toolbar', h('span.gd-tlabel', t('guild.heroes.sort')), sortSeg, typeSel, h('span.gd-spacer'), h('span.gd-count', t('guild.heroes.count', { models: all.models.length, profiles: all.profiles.length }))));
 
     if (!all.models.length && !all.profiles.length) this.body.append(h('div.gd-empty', t('guild.heroes.empty')));
-    const section = (title, help, list) => {
+    this.oldGroups = this.foldGroups(all.models);
+    const section = (title, help, list, fold) => {
       if (!list.length) return;
       this.body.append(sec(title, help));
       const grid = h('div.gd-grid');
-      const sorted = this.sortHeroes(list);
+      const sorted = this.sortHeroes(fold ? list.filter((x) => !this.isFolded(x)) : list);
       let medal = 0;
       sorted.forEach((hero, i) => {
         const b = this.ui.sort === 'type' && hero.ready ? bucketOf(hero.stats.byType && hero.stats.byType[this.ui.sortType]) : null;
         const m = b && b.n && medal < 3 ? MEDALS[medal++] : null;
         grid.append(this.heroCard(hero, types, m, i));
+        if (fold && this.ui.openOld.has(hero.key)) (this.oldGroups.get(hero.key) || []).forEach((o, j) => grid.append(this.heroCard(o, types, null, j, { old: hero })));
       });
       this.body.append(grid);
     };
-    section(t('guild.heroes.profiles'), t('guild.heroes.profilesHelp'), all.profiles);
-    section(t('guild.heroes.models'), t('guild.heroes.modelsHelp'), all.models);
+    section(t('guild.heroes.profiles'), t('guild.heroes.profilesHelp'), all.profiles, false);
+    section(t('guild.heroes.models'), t('guild.heroes.modelsHelp'), all.models, true);
 
     // footer: what the letters mean + reset everything
     const legend = h('div.gd-legend', RANK_ORDER.map((r) => h('span', rankBadge(r, 'sm'), h('small', t(`guild.rank.${rankCls(r)}`)))));
@@ -1169,7 +1171,52 @@ export class Guild {
     this.foot.replaceChildren(legend, h('span.gd-spacer'), h('span.gd-hint', t('guild.heroes.hint')), resetAll);
   }
 
-  heroCard(hero, types, medal, index) {
+  // older versions under their newest card: Map(newest ref → [older heroes, in the grid's order])
+  foldGroups(models) {
+    const present = new Set(models.map((x) => x.key));
+    const groups = new Map();
+    for (const x of this.sortHeroes(models)) {
+      if (!x.newer || !present.has(x.newer.ref)) continue;
+      if (!groups.has(x.newer.ref)) groups.set(x.newer.ref, []);
+      groups.get(x.newer.ref).push(x);
+    }
+    return groups;
+  }
+
+  isFolded(hero) {
+    return !!(hero.kind === 'model' && hero.newer && this.oldGroups && this.oldGroups.has(hero.newer.ref));
+  }
+
+  // show / hide one model's older versions, in place: the newest card is rebuilt (its button) and the older
+  // cards are put right after it or taken out; nothing else moves
+  toggleOld(key) {
+    const open = !this.ui.openOld.has(key);
+    if (open) this.ui.openOld.add(key);
+    else this.ui.openOld.delete(key);
+    this.sound(open ? 'equip' : 'tick');
+    const all = this.heroes();
+    this.oldGroups = this.foldGroups(all.models);
+    const card = [...this.body.querySelectorAll('.gd-hero[data-hk]')].find((el) => el.dataset.hk === `model:${key}` && !el.classList.contains('old'));
+    const hero = all.models.find((x) => x.key === key);
+    if (!card || !hero) return this.rerender();
+    for (const el of [...this.body.querySelectorAll('.gd-hero.old')]) if (el.dataset.of === key) el.remove();
+    const types = this.types();
+    const fresh = this.heroCard(hero, types, card.dataset.medal || null, Number(card.dataset.i) || 0);
+    fresh.classList.add('static');
+    card.replaceWith(fresh);
+    if (open) {
+      let at = fresh;
+      (this.oldGroups.get(key) || []).forEach((o, j) => {
+        const c = this.heroCard(o, types, null, j, { old: hero });
+        at.after(c);
+        at = c;
+      });
+    }
+    const btn = fresh.querySelector('.gd-oldbtn');
+    if (btn) btn.focus({ preventScroll: true });
+  }
+
+  heroCard(hero, types, medal, index, { old = null } = {}) {
     const st = hero.stats || {};
     const total = totalOf(st);
     const overall = bucketOf(total);
@@ -1182,10 +1229,10 @@ export class Guild {
       this.body.scrollTop = 0;
     };
     const card = h('div.gd-hero', {
-      class: `rk-${rankCls(overall.rank)}${hero.ready ? '' : ' off'}${hero.kind === 'profile' ? ' prof' : ''}${hero.benched ? ' benched' : ''}`,
+      class: `rk-${rankCls(overall.rank)}${hero.ready ? '' : ' off'}${hero.kind === 'profile' ? ' prof' : ''}${hero.benched ? ' benched' : ''}${old ? ' old' : ''}`,
       role: 'button',
       tabIndex: 0,
-      dataset: { hk: `${hero.kind}:${hero.key}`, medal: medal || '', i: String(index) },
+      dataset: { hk: `${hero.kind}:${hero.key}`, medal: medal || '', i: String(index), ...(old ? { of: old.key } : {}) },
       style: { '--rc': rc, '--i': index },
       title: t('guild.heroes.open'),
       on: {
@@ -1215,6 +1262,7 @@ export class Guild {
       const perm = PERMS.find((p) => p.id === hero.permission);
       if (perm) badges.append(h('span.gd-badge.ico', { title: t('guild.badge.perm', { mode: perm.label }) }, perm.icon));
     }
+    if (old) card.append(h('div.gd-oldof', `↳ ${t('guild.old.of', { name: old.name })}`));
     card.append(
       h(
         'div.gd-hero-top',
@@ -1253,6 +1301,31 @@ export class Guild {
     const avg = averages(st);
     card.append(h('div.gd-hero-foot', h('span', { title: t('guild.heroes.winsHelp') }, `✓ ${total.ok}/${total.n}`), h('span', { title: t('guild.heroes.timeHelp') }, `⏱ ${fmtMs(avg.ms)}`), h('span', { title: t('guild.heroes.tokHelp') }, `◈ ${fmtK(avg.tok)}`)));
     if (!hero.ready) card.append(h('div.gd-notready', `⛔ ${hero.reason || t('guild.heroes.notReady')}`));
+    if (hero.autoBench && hero.newer) card.append(h('div.gd-autobench', `🪑 ${t('guild.bench.auto', { name: hero.newer.label })}`));
+    const olds = !old && hero.kind === 'model' && this.oldGroups ? this.oldGroups.get(hero.key) : null;
+    if (olds && olds.length) {
+      const open = this.ui.openOld.has(hero.key);
+      const outside = olds.filter((o) => !o.benched).length;
+      card.append(
+        h(
+          'button.gd-oldbtn',
+          {
+            type: 'button',
+            class: open ? 'on' : null,
+            'aria-expanded': open ? 'true' : 'false',
+            title: t('guild.old.help', { names: olds.map((o) => o.name).join(' · ') }),
+            on: {
+              click: (e) => {
+                e.stopPropagation();
+                this.toggleOld(hero.key);
+              },
+              keydown: (e) => e.stopPropagation(),
+            },
+          },
+          open ? `− ${t('guild.old.hide')}` : `＋ ${t('guild.old.show', { n: olds.length })}${outside ? t('guild.old.outside', { n: outside }) : ''}`,
+        ),
+      );
+    }
     return card;
   }
 
@@ -1275,7 +1348,7 @@ export class Guild {
       h(
         'div.gd-dhead',
         rankBadge(overall.rank, 'xl', t('guild.heroes.overall', { rank: overall.rank })),
-        h('div.gd-dname', h('b', hero.icon ? `${hero.icon} ${hero.name}` : hero.name), h('small', hero.kind === 'model' ? `${hero.provider} · ${hero.key}` : `${hero.sub} · ${hero.key}`), hero.ready ? null : h('em.gd-dnr', `⛔ ${hero.reason || t('guild.heroes.notReady')}`), hero.benched ? h('em.gd-dbench', `🪑 ${t('guild.bench.badge')} · ${t(hero.kind === 'model' ? 'guild.bench.badgeHelp' : 'guild.bench.badgeProfHelp')}`) : null),
+        h('div.gd-dname', h('b', hero.icon ? `${hero.icon} ${hero.name}` : hero.name), h('small', hero.kind === 'model' ? `${hero.provider} · ${hero.key}` : `${hero.sub} · ${hero.key}`), hero.ready ? null : h('em.gd-dnr', `⛔ ${hero.reason || t('guild.heroes.notReady')}`), hero.benched ? h('em.gd-dbench', `🪑 ${t('guild.bench.badge')} · ${hero.autoBench && hero.newer ? t('guild.bench.auto', { name: hero.newer.label }) : t(hero.kind === 'model' ? 'guild.bench.badgeHelp' : 'guild.bench.badgeProfHelp')}`) : null, hero.newer ? h('em.gd-dnewer', t('guild.heroes.newer', { name: hero.newer.label })) : null),
         h('div.gd-dstats', stat(t('guild.lv'), String(levelOf(st)), 'lv'), stat(t('guild.heroes.wins'), `${total.ok}/${total.n}`), stat(t('guild.heroes.rate'), pct(overall.rate)), stat(t('guild.heroes.avgTime'), fmtMs(avg.ms)), stat(t('guild.heroes.avgTok'), fmtK(avg.tok))),
       ),
     );
@@ -1397,6 +1470,7 @@ export class Guild {
     const next = benchToggle(this.savedBench() || [], hero.key, siblings);
     this.setBenchLocal(next);
     const on = onBench(next, hero.key);
+    if (!on && this.cache.roster && Array.isArray(this.cache.roster.models)) for (const m of this.cache.roster.models) if (m.modelRef === hero.key) m.autoBench = false;
     this.sound(on ? 'deny' : 'equip');
     this.toast(t(on ? 'guild.bench.onDone' : 'guild.bench.offDone', { name: hero.name }), on ? BENCH_COLOR : '#4fffb0');
     this.refreshHeroesInPlace();
@@ -1444,11 +1518,13 @@ export class Guild {
     }
     const all = this.heroes();
     const types = this.types();
+    this.oldGroups = this.foldGroups(all.models);
     const byKey = new Map([...all.models, ...all.profiles].map((x) => [`${x.kind}:${x.key}`, x]));
     for (const el of this.body.querySelectorAll('.gd-hero[data-hk]')) {
       const hero = byKey.get(el.dataset.hk);
       if (!hero) continue;
-      const fresh = this.heroCard(hero, types, el.dataset.medal || null, Number(el.dataset.i) || 0);
+      const old = el.dataset.of ? byKey.get(`model:${el.dataset.of}`) || null : null;
+      const fresh = this.heroCard(hero, types, el.dataset.medal || null, Number(el.dataset.i) || 0, { old });
       fresh.classList.add('static');
       el.replaceWith(fresh);
     }

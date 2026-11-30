@@ -160,6 +160,10 @@ rl.on('line', (line) => {
     const loggedIn = process.env.FAKE_CODEX_LOGGED_OUT !== '1';
     return out({ id, result: { account: loggedIn ? { type: 'chatgpt', email: 'someone@example.com', planType: 'plus' } : null, requiresOpenaiAuth: true } });
   }
+  if (method === 'account/rateLimits/read') {
+    const lim = { limitId: 'codex', primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: 1900000000 }, secondary: { usedPercent: 32, windowDurationMins: 10080, resetsAt: 1900400000 }, credits: { hasCredits: true, unlimited: false, balance: '1234.5678' }, planType: 'plus', rateLimitReachedType: null };
+    return out({ id, result: { ordinaryUsageAllowed: true, rateLimits: lim, rateLimitsByLimitId: { codex: lim }, rateLimitResetCredits: { availableCount: 2, credits: [{ id: 'RateLimitResetCredit_secret1', status: 'available', expiresAt: 1900100000 }, { id: 'RateLimitResetCredit_secret2', status: 'available', expiresAt: 1900200000 }] }, accountId: 'acct-0000-secret', email: 'someone@example.com' } });
+  }
   if (method === 'model/list') {
     return out({
       id,
