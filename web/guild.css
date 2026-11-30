@@ -487,6 +487,8 @@ body.calm .gd-card *, body.calm .gd-card { animation-iteration-count: 1 !importa
 /* the forge: find an MCP server by name (equipments.js) */
 .eq-find { display: flex; gap: 8px; flex-wrap: wrap; }
 .eq-find .gd-input { flex: 1 1 240px; min-width: 0; }
+.eq-find .eq-model { flex: 1 1 240px; min-width: 0; max-width: 100%; }
+.eq-find-l { align-self: center; font-size: 12px; color: var(--dim); }
 .eq-find-out { display: flex; flex-direction: column; gap: 8px; }
 .eq-finding { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 12px; margin: 0; }
 .eq-spin { width: 10px; height: 10px; border: 2px solid var(--ink); border-right-color: transparent; border-radius: 2px; animation: eq-spin 0.8s linear infinite; }

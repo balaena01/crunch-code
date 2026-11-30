@@ -681,6 +681,10 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
       const pvF = await request('POST', '/api/equipments/preview', { text: everything.text });
       check(pvF.status === 200 && pvF.json.items[0].command.includes('server-everything') && pvF.json.items[0].env[0].given === false, `a proposal goes through the same preview, its value left to fill in (${pvF.body.slice(0, 160)})`);
     }
+    // the model chosen on the page, without a session; a model that is not ready is refused
+    const byRef = await request('POST', '/api/equipments/find', { query: 'test server', modelRef: 'mock/mock-agent' });
+    const notReady = await request('POST', '/api/equipments/find', { query: 'test server', modelRef: 'no-such/model' });
+    check(byRef.status === 200 && byRef.json.proposals.length === 3 && notReady.status === 400, `the forge uses the model the page chose, and refuses one that is not ready (${byRef.status}, ${notReady.status})`);
     if (fs0) await request('DELETE', `/api/sessions/${fs0.id}`);
   }
   const inst = await request('POST', '/api/equipments', { text: cfg });

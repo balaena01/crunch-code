@@ -387,7 +387,7 @@ async function equipRoute(req, res, url, p, m) {
       } catch {
         ses = null;
       }
-      const model = settings.resolve((ses && ses.modelRef) || settings.defaultModel || '');
+      const model = settings.resolve((body.modelRef && String(body.modelRef)) || (ses && ses.modelRef) || settings.defaultModel || '');
       if (!model || !model.ready) throw new HttpError(400, 'no ready model', 'err.forge.model');
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), 3 * 60 * 1000);
