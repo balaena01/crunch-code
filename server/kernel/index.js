@@ -2,30 +2,89 @@
 // small program, one request per line in, one JSON line out (kernel/Kernel/Protocol.lean). The app does
 // the work; the kernel only says whether a move is allowed. It never decides who does what.
 //
-// Where it is: CRUNCH_KERNEL (a path, or "off"), else kernel/.lake/build/bin/ (after `npm run kernel`),
-// else kernel/bin/ (a prebuilt copy). No kernel → kernelPath() is null and nothing uses it.
+// Where it is: CRUNCH_KERNEL (a path, or "off"), else kernel/.lake/build/bin/ (after `npm run kernel`, needs
+// Lean), else the prebuilt copy for this machine in kernel/bin/<platform>-<arch>/ (no Lean needed). The
+// prebuilt copy is used only when kernel/bin/manifest.json says it was built from exactly the kernel source
+// in this folder (a fingerprint of the Lean files) and its own hash matches; CI rebuilds it from the source
+// and checks the bytes are the same. No kernel → kernelPath() is null and nothing uses it.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { safeEnv, killTree } from '../tools.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const EXE = process.platform === 'win32' ? 'crunch-kernel.exe' : 'crunch-kernel';
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const KDIR = path.join(ROOT, 'kernel');
+export const EXE = process.platform === 'win32' ? 'crunch-kernel.exe' : 'crunch-kernel';
+export const PLATFORM = `${process.platform}-${process.arch}`;
 
+export const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
+// the kernel source files, in a fixed order
+export function kernelSources() {
+  const out = ['lean-toolchain', 'lakefile.lean', 'lake-manifest.json', 'Main.lean', 'Kernel.lean'];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(path.join(KDIR, dir), { withFileTypes: true }).sort((x, y) => (x.name < y.name ? -1 : 1))) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) walk(rel);
+      else if (e.name.endsWith('.lean')) out.push(rel);
+    }
+  };
+  walk('Kernel');
+  return out;
+}
+
+// a fingerprint of the kernel source (line endings ignored, so a Windows checkout gives the same one)
+export function sourceHash() {
+  const h = crypto.createHash('sha256');
+  for (const rel of kernelSources()) {
+    h.update(`${rel}\n`);
+    h.update(fs.readFileSync(path.join(KDIR, rel), 'utf8').replace(/\r\n/g, '\n'));
+    h.update('\n');
+  }
+  return h.digest('hex');
+}
+
+export function readManifest() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(KDIR, 'bin', 'manifest.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// the prebuilt kernel for this machine, if it matches this source
+export function bundled() {
+  const m = readManifest();
+  const rel = `${PLATFORM}/${EXE}`;
+  if (!m || !m.files || !m.files[rel]) return { path: null, why: 'none for this machine' };
+  const file = path.join(KDIR, 'bin', rel);
+  try {
+    if (m.source !== sourceHash()) return { path: null, why: 'built from an older kernel source' };
+    if (sha256(fs.readFileSync(file)) !== m.files[rel]) return { path: null, why: 'does not match its hash' };
+    return { path: file, why: '' };
+  } catch {
+    return { path: null, why: 'cannot be read' };
+  }
+}
+
+let found;
 export function kernelPath() {
   const env = process.env.CRUNCH_KERNEL;
   if (env === 'off') return null;
-  const candidates = [env, path.join(ROOT, 'kernel', '.lake', 'build', 'bin', EXE), path.join(ROOT, 'kernel', 'bin', EXE)];
-  for (const f of candidates) {
-    if (!f) continue;
+  if (found !== undefined && !env) return found;
+  const isFile = (f) => {
     try {
-      if (fs.statSync(f).isFile()) return f;
+      return fs.statSync(f).isFile();
     } catch {
-      /* not there */
+      return false;
     }
-  }
-  return null;
+  };
+  if (env) return isFile(env) ? env : null;
+  const local = path.join(KDIR, '.lake', 'build', 'bin', EXE);
+  found = isFile(local) ? local : bundled().path;
+  return found;
 }
 
 // a field on the wire: tabs and line breaks would split it

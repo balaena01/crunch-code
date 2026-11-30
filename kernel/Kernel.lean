@@ -1,5 +1,9 @@
--- The Crunch Code kernel: the rules (Model), their proofs (Proofs, checked by Audit) and the wire format.
 import Kernel.Model
-import Kernel.Proofs
+import Kernel.Proofs.Basic
+import Kernel.Proofs.Safety
+import Kernel.Proofs.Step
+import Kernel.Proofs.Graph
+import Kernel.Proofs.Concurrency
+import Kernel.Proofs.Fencing
 import Kernel.Protocol
 import Kernel.Audit

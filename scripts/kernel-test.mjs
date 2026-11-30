@@ -1,11 +1,12 @@
-// The kernel (kernel/, proved in Lean) from the outside: the wire format, a Swarm-style story played as
-// kernel moves (agents posting, taking and handing over work, with the moves that must be refused), and a
-// few thousand random moves after which every rule is checked again here, independently of Lean.
-// Skipped when the kernel is not built (`npm run kernel`, needs Lean: https://lean-lang.org).
+// The kernel (kernel/, proved in Lean) from the outside: the wire format, a Swarm story played as kernel
+// moves (agents asking for help, taking work, waiting for an artifact or for a newer task, merging,
+// leases running out), the moves that must be refused, and thousands of random moves after which every
+// rule is checked again here, independently of Lean.
+// Skipped when there is no kernel (`npm run kernel` builds it; kernel/bin/ holds prebuilt copies).
 import { Kernel, kernelPath } from '../server/kernel/index.js';
 
 if (!kernelPath()) {
-  console.log('- kernel: not built, skipped (npm run kernel)');
+  console.log('- kernel: none for this machine, skipped (npm run kernel)');
   process.exit(0);
 }
 
@@ -15,120 +16,236 @@ const check = (ok, what) => {
 };
 
 const k = await Kernel.open();
-check(k && k.info.theorems.length === 6, `the kernel says hello with its six theorems (${k && k.info.theorems.join(', ')})`);
-const send = (...f) => k.send(f);
-const expect = async (f, error, what) => {
+check(k && k.info.theorems.length >= 10, `the kernel says hello with its theorems (${k && k.info.theorems.join(', ')})`);
+const expect = async (f, want, what) => {
   const r = await k.send(f);
-  check(error ? r.ok === false && r.error === error : r.ok === true, `${what}: ${f.join(' ')} → ${JSON.stringify(r)}`);
+  const ok = typeof want === 'string' ? r.ok === false && r.error === want : r.ok === true && Object.entries(want || {}).every(([key, v]) => r[key] === v);
+  check(ok, `${what}: ${f.join(' ')} → ${JSON.stringify(r)}`);
   return r;
 };
+const dump = () => k.send('dump');
 
 // ── 1. the swarm story: "make this web app faster", nobody plans it all up front ──
-// A looks around and starts investigating
-await expect(['post', 'A', ''], null, 'A posts "find why it is slow"'); // t0
-await expect(['claim', 'A', 0], null, 'A takes it');
-await expect(['start', 'A', 0], null, 'A starts');
-// A: "the DB queries look slow, can someone dig in?"
-await expect(['post', 'A', ''], null, 'A asks for a DB analysis'); // t1
-await expect(['claim', 'B', 1], null, 'B takes the DB analysis');
-await expect(['claim', 'E', 1], 'badState', 'E cannot take it too: one holder');
-await expect(['start', 'B', 1], null, 'B starts');
-await expect(['finish', 'B', 1, 'ok'], null, 'B finds the missing index');
-// C fixes it with B's finding: the fix waits for the analysis
-await expect(['post', 'C', '1'], null, 'C posts the fix, waiting for the analysis'); // t2
-await expect(['claim', 'C', 2], null, 'C takes the fix');
-await expect(['lock', 'C', 'c:/app/db'], null, 'C writes in c:/app/db');
-await expect(['start', 'C', 2], null, 'C starts (the analysis is done)');
-// D's test waits for the fix
-await expect(['post', 'D', '2'], null, 'D posts a test of the fix'); // t3
-await expect(['claim', 'D', 3], null, 'D takes the test');
-await expect(['start', 'D', 3], 'depsNotDone', 'D cannot start before the fix is done');
-await expect(['lock', 'D', 'c:/app'], 'lockHeld', 'D cannot write in c:/app while C writes inside it');
-await expect(['lock', 'D', 'c:/app/db/index.sql'], 'lockHeld', 'nor inside c:/app/db');
-await expect(['lock', 'D', 'c:/app/dbx'], null, 'c:/app/dbx is a different folder');
-await expect(['unlock', 'D', 'c:/app/dbx'], null, 'D lets it go');
-await expect(['finish', 'C', 2, 'ok'], null, 'C finishes the fix');
-await expect(['unlock', 'C', 'c:/app/db'], null, 'C stops writing');
-await expect(['start', 'D', 3], null, 'now D can start');
-// D: "the fix made another page slow" — a new task appears during the run
-await expect(['post', 'D', '2'], null, 'D posts a follow-up nobody planned'); // t4
-await expect(['finish', 'D', 3, 'ok'], null, 'D finishes the test');
-await expect(['claim', 'E', 4], null, 'E is free and takes the follow-up');
-await expect(['handoff', 'A', 4, 'B'], 'notOwner', 'A cannot hand over a task it does not hold');
-await expect(['handoff', 'E', 4, 'B'], null, 'E hands it to B');
-await expect(['start', 'E', 4], 'notOwner', 'E no longer holds it');
-await expect(['start', 'B', 4], null, 'B starts the follow-up');
-await expect(['finish', 'B', 4, 'fail'], null, 'B fails once');
-await expect(['retry', 'E', 4], null, 'E puts it back on the board');
-await expect(['claim', 'E', 4], null, 'E takes it');
-await expect(['start', 'E', 4], null, 'E starts');
-await expect(['finish', 'E', 4, 'ok'], null, 'E fixes it');
-// A is done investigating and joins the review
-await expect(['finish', 'A', 0, 'ok'], null, 'A finishes the investigation');
-await expect(['post', 'A', '2,3,4'], null, 'A posts the review of everything'); // t5
-await expect(['claim', 'A', 5], null, 'A takes the review');
-await expect(['start', 'A', 5], null, 'A starts the review');
+await expect(['post', 'A', 3], { id: 0 }, 'A posts "find why it is slow"');
+await expect(['claim', 'A', 0, 1000], { epoch: 1 }, 'A takes it');
+await expect(['start', 'A', 0, 1], null, 'A starts');
+await expect(['post', 'A', 3], { id: 1 }, 'A asks: can someone analyse the DB?');
+await expect(['claim', 'B', 1, 1000], { epoch: 1 }, 'B takes the DB analysis');
+await expect(['claim', 'E', 1, 1000], 'badState', 'E cannot take it too: one holder');
+await expect(['start', 'B', 1, 1], null, 'B starts');
+await expect(['publish', 'B', 1, 1, 'index-report'], null, 'B publishes its finding while still working');
+// C needs only B's finding, not the whole analysis: it starts while B is still running
+await expect(['post', 'C', 3, 'art:1:index-report'], { id: 2 }, 'C posts the fix, waiting for the finding only');
+await expect(['claim', 'C', 2, 1000], { epoch: 1 }, 'C takes the fix');
+await expect(['start', 'C', 2, 1], null, 'C starts while B is still running (artifact, not the whole task)');
+await expect(['finish', 'B', 1, 1, 'ok'], null, 'B finishes');
+// two worktrees, the same file: both may write
+await expect(['acquire', 'C', 2, 1, 'x:fs:/data/wt/t2/src/db.js'], { granted: true }, 'C writes src/db.js in its worktree');
+await expect(['post', 'D', 3, 'hard:2'], { id: 3 }, 'D posts a test of the fix');
+await expect(['claim', 'D', 3, 1000], { epoch: 1 }, 'D takes the test');
+await expect(['start', 'D', 3, 1], 'depsNotMet', 'D cannot start before the fix is done');
+// the old investigation waits for a newer task: allowed, it is no circle
+await expect(['post', 'A', 3], { id: 4 }, 'A posts a benchmark it wants to see first');
+await expect(['await', 'A', 0, 1, 'hard:4'], null, 'A pauses its (older) task to wait for the newer one');
+await expect(['claim', 'E', 4, 1000], { epoch: 1 }, 'E is free and takes the benchmark');
+await expect(['start', 'E', 4, 1], null, 'E starts');
+await expect(['acquire', 'E', 4, 1, 'x:fs:/data/wt/t4/src/db.js'], { granted: true }, 'E writes the same file in another worktree');
+await expect(['resume', 'A', 0, 1], 'depsNotMet', 'A cannot go on before the benchmark is done');
+await expect(['finish', 'E', 4, 1, 'ok'], null, 'E finishes (and gives its file back)');
+await expect(['resume', 'A', 0, 1], null, 'A goes on');
+// circles are refused, only circles
+await expect(['await', 'C', 2, 1, 'hard:3'], 'wouldCycle', 'the fix cannot wait for the test that waits for it');
+await expect(['adddep', 'D', 3, 'soft:0'], null, 'a soft dependency is only noted, it never makes anyone wait');
+// resources: all at once, shared reading, one writer
+await expect(['acquire', 'C', 2, 1, 'x:fs:/data/wt/t2/x'], 'holdsLocks', 'C takes resources all at once, not one more while holding');
+await expect(['acquire', 'A', 0, 1, 's:fs:/repo/README.md'], { granted: true }, 'A reads README.md');
+await expect(['post', 'F', 3], { id: 5 }, 'F posts a docs check');
+await expect(['claim', 'F', 5, 1000], { epoch: 1 }, 'F takes it');
+await expect(['start', 'F', 5, 1], null, 'F starts');
+await expect(['acquire', 'F', 5, 1, 's:fs:/repo/README.md'], { granted: true }, 'F reads README.md at the same time');
+await expect(['post', 'G', 3], { id: 6 }, 'G posts a docs rewrite');
+await expect(['claim', 'G', 6, 1000], { epoch: 1 }, 'G takes it');
+await expect(['start', 'G', 6, 1], null, 'G starts');
+await expect(['acquire', 'G', 6, 1, 'x:fs:/repo'], { granted: false }, 'G cannot write /repo while others read inside it: it waits');
+let d = await dump();
+check(d.tasks[6].wants.length === 1, `G's wish is on record (a wait the kernel knows about): ${JSON.stringify(d.tasks[6].wants)}`);
+await expect(['finish', 'C', 2, 1, 'ok'], null, 'C finishes the fix');
+await expect(['start', 'D', 3, 1], null, 'now D can start');
+// merging: one merger at a time, and a merge dependency waits only for the merge
+await expect(['post', 'M', 3], { id: 7 }, 'M posts the integration');
+await expect(['claim', 'M', 7, 1000], { epoch: 1 }, 'M takes it');
+await expect(['start', 'M', 7, 1], null, 'M starts');
+await expect(['acquire', 'M', 7, 1, 'x:merge:/repo'], { granted: true }, 'M holds the merge');
+await expect(['merge', 'D', 3, 1, 'merge:/repo', 2], 'notMerger', 'D does not hold the merge');
+await expect(['post', 'R', 3, 'merge:2'], { id: 8 }, 'R posts a release waiting for the fix to be merged');
+await expect(['claim', 'R', 8, 1000], { epoch: 1 }, 'R takes it');
+await expect(['start', 'R', 8, 1], 'depsNotMet', 'not merged yet');
+await expect(['merge', 'M', 7, 1, 'merge:/repo', 2], null, 'M merges the fix');
+await expect(['start', 'R', 8, 1], null, 'R starts once it is merged');
+// leases and late results
+await expect(['post', 'H', 3], { id: 9 }, 'H posts something');
+await expect(['claim', 'H', 9, 10], { epoch: 1 }, 'H takes it with a short lease');
+await expect(['start', 'H', 9, 1], null, 'H starts, then goes silent');
+await expect(['expire', 'X', 9], 'notExpired', 'the lease has not run out yet');
+await expect(['tick', 50], null, 'time passes');
+await expect(['expire', 'X', 9], null, 'anyone may take back a task whose lease ran out');
+await expect(['claim', 'H', 9, 1000], { epoch: 2 }, 'H comes back and takes it again: a new epoch');
+await expect(['start', 'H', 9, 1], 'stale', 'its old epoch is refused');
+await expect(['start', 'H', 9, 2], null, 'with the new epoch it may start');
+await expect(['handoff', 'H', 9, 2, 'I'], { epoch: 3 }, 'H hands it to I (the epoch goes up again)');
+await expect(['finish', 'H', 9, 2, 'ok'], 'notOwner', "H's late result cannot land");
 // moves that are never allowed
-await expect(['finish', 'C', 2, 'ok'], 'badState', 'a finished task stays finished');
-await expect(['cancel', 'B', 2], 'badState', 'a finished task cannot be cancelled');
-await expect(['post', 'A', '9'], 'depUnknown', 'a task cannot wait for one that does not exist yet (no cycles)');
-await expect(['claim', 'A', 42], 'noTask', 'no task 42');
-await expect(['unlock', 'B', 'c:/app/db'], 'notHeld', 'B never held c:/app/db');
-await expect(['claim', 'A', 'x'], 'parse', 'garbage is refused');
+await expect(['finish', 'C', 2, 1, 'ok'], 'badState', 'a finished task stays finished');
+await expect(['post', 'A', 3, 'hard:99'], 'depUnknown', 'a task cannot wait for one that does not exist');
+await expect(['post', 'Z', 1], { id: 10 }, 'Z posts something it may try once');
+await expect(['claim', 'Z', 10, 1000], { epoch: 1 }, 'Z takes it');
+await expect(['release', 'Z', 10, 1], null, 'Z gives it back');
+await expect(['claim', 'Z', 10, 1000], 'capReached', 'only once: no task is worked on forever');
+await expect(['claim', 'A', 'x', 1], 'parse', 'garbage is refused');
 await expect(['fly', 'A'], 'parse', 'unknown moves are refused');
-const story = await k.send('dump');
-check(story.tasks.map((t) => t.status).join() === 'done,done,done,done,done,running' && story.locks.length === 0, `the story ends as told: ${story.tasks.map((t) => t.status).join()}`);
+d = await dump();
+check(d.tasks[2].merged && d.tasks[0].status === 'running' && d.tasks[4].status === 'done', `the story ends as told: ${d.tasks.map((t) => t.status).join()}`);
 
 // ── 2. random moves: every rule still holds, checked here without Lean ──
 const k2 = await Kernel.open();
 const agents = ['A', 'B', 'C', 'D'];
-const paths = ['c:/w', 'c:/w/src', 'c:/w/src/a.js', 'c:/w/docs', 'c:/x', 'c:/w2'];
+const keys = ['fs:/w', 'fs:/w/src', 'fs:/w/src/a.js', 'fs:/w/docs', 'fs:/x', 'fs:/w2', 'merge:/repo'];
 let seed = 20261130;
 const rnd = (n) => {
   seed = (seed * 1103515245 + 12345) % 2147483648;
   return seed % n;
 };
 const overlaps = (a, b) => a === b || b.startsWith(`${a}/`) || a.startsWith(`${b}/`);
-const EDGES = new Set(['todo>claimed', 'claimed>claimed', 'claimed>todo', 'running>todo', 'claimed>running', 'running>done', 'running>failed', 'failed>todo', 'todo>cancelled', 'claimed>cancelled', 'running>cancelled', 'failed>cancelled']);
+const clashRes = (a, b) => overlaps(a.key, b.key) && (a.mode === 'x' || b.mode === 'x');
+const blocking = (dp) => dp.kind !== 'soft';
+const met = (s, dp) => {
+  const u = s.tasks[dp.on];
+  if (!u) return false;
+  if (dp.kind === 'hard') return u.status === 'done';
+  if (dp.kind === 'art') return u.artifacts.includes(dp.name);
+  if (dp.kind === 'merge') return u.merged;
+  return true;
+};
+const held = (st) => st === 'claimed' || st === 'running' || st === 'blocked';
+const EDGES = new Set(['todo>claimed', 'claimed>todo', 'running>todo', 'blocked>todo', 'claimed>running', 'blocked>running',
+  'running>blocked', 'running>done', 'running>failed', 'failed>todo', 'todo>cancelled', 'claimed>cancelled',
+  'running>cancelled', 'blocked>cancelled', 'failed>cancelled', 'todo>todo', 'claimed>claimed', 'blocked>blocked']);
+const depStr = (n) => {
+  const on = rnd(n + 1);
+  const r = rnd(10);
+  return r < 5 ? `hard:${on}` : r < 7 ? `art:${on}:a${rnd(3)}` : r < 9 ? `merge:${on}` : `soft:${on}`;
+};
+const hasCycle = (nodes, edges) => {
+  const state = new Map();
+  const visit = (v) => {
+    if (state.get(v) === 1) return true;
+    if (state.get(v) === 2) return false;
+    state.set(v, 1);
+    for (const w of edges.get(v) || []) if (visit(w)) return true;
+    state.set(v, 2);
+    return false;
+  };
+  return nodes.some((v) => visit(v));
+};
+
+let s = await k2.send('dump');
 let accepted = 0;
-let tasks = 0;
-let prev = [];
+const kinds = new Map();
 const MOVES = 4000;
+const queue = []; // planned moves: now and then a merger shows up, and a paused task tries to go on
 for (let n = 0; n < MOVES; n++) {
   const a = agents[rnd(agents.length)];
-  const id = rnd(tasks + 2);
+  const N = s.tasks.length;
+  const id = rnd(N + 1);
+  const t = s.tasks[id];
+  const e = t && rnd(5) ? t.epoch : rnd(4);
+  if (n % 200 === 199) {
+    const done = s.tasks.filter((u) => u.status === 'done' && !u.merged);
+    if (done.length) queue.push(['post', 'M', 1], ['claim', 'M', N, 99], ['start', 'M', N, 1], ['acquire', 'M', N, 1, 'x:merge:/repo'], ['merge', 'M', N, 1, 'merge:/repo', done[rnd(done.length)].id]);
+    const paused = s.tasks.find((u) => u.status === 'blocked' && u.deps.every((dp) => met(s, dp)));
+    if (paused) queue.push(['resume', paused.owner, paused.id, paused.epoch]);
+  }
   const r = rnd(100);
   let f;
-  if (r < 12) f = ['post', a, [...new Set(Array.from({ length: rnd(3) }, () => rnd(tasks + 2)))].join(',')];
-  else if (r < 30) f = ['claim', a, id];
-  else if (r < 45) f = ['start', a, id];
-  else if (r < 60) f = ['finish', a, id, rnd(3) ? 'ok' : 'fail'];
-  else if (r < 66) f = ['release', a, id];
-  else if (r < 71) f = ['handoff', a, id, agents[rnd(agents.length)]];
-  else if (r < 76) f = ['retry', a, id];
-  else if (r < 81) f = ['cancel', a, id];
-  else if (r < 92) f = ['lock', a, paths[rnd(paths.length)]];
-  else f = ['unlock', a, paths[rnd(paths.length)]];
-  const res = await k2.send(f);
-  if (res.ok) accepted++;
-  if (res.ok && f[0] === 'post') tasks++;
-  // a move changes at most one task, along an arrow
-  const d = await k2.send('dump');
-  const changed = d.tasks.filter((t, i) => prev[i] && prev[i] !== t.status);
-  for (const t of changed) if (!EDGES.has(`${prev[t.id]}>${t.status}`)) failures.push(`move ${f.join(' ')} took t${t.id} ${prev[t.id]} → ${t.status}`);
-  if (changed.length > 1) failures.push(`move ${f.join(' ')} changed ${changed.length} tasks`);
-  if (!res.ok && (changed.length || d.tasks.length !== prev.length)) failures.push(`refused move ${f.join(' ')} changed something`);
-  prev = d.tasks.map((t) => t.status);
-  if (n % 50 !== 49 && n !== MOVES - 1) continue;
-  for (const t of d.tasks) {
-    if (t.deps.some((x) => x >= t.id)) failures.push(`t${t.id} waits for a later task ${t.deps}`);
-    if ((t.owner !== null) !== (t.status === 'claimed' || t.status === 'running')) failures.push(`t${t.id} ${t.status} with holder ${t.owner}`);
-    if ((t.status === 'running' || t.status === 'done') && t.deps.some((x) => d.tasks[x].status !== 'done')) failures.push(`t${t.id} ${t.status} before its deps are done`);
+  if (queue.length) f = queue.shift();
+  else if (r < 9) f = ['post', a, 1 + rnd(3), ...Array.from({ length: rnd(3) }, () => depStr(N))];
+  else if (r < 13) f = ['adddep', a, id, depStr(N)];
+  else if (r < 24) f = ['claim', a, id, rnd(40)];
+  else if (r < 33) f = ['start', t && t.owner && rnd(4) ? t.owner : a, id, e];
+  else if (r < 38) f = ['await', t && t.owner ? t.owner : a, id, e, depStr(N)];
+  else if (r < 42) f = ['resume', t && t.owner ? t.owner : a, id, e];
+  else if (r < 46) f = ['publish', t && t.owner ? t.owner : a, id, e, `a${rnd(3)}`];
+  else if (r < 55) f = ['finish', t && t.owner && rnd(4) ? t.owner : a, id, e, rnd(3) ? 'ok' : 'fail'];
+  else if (r < 58) f = ['release', t && t.owner ? t.owner : a, id, e];
+  else if (r < 60) f = ['handoff', t && t.owner ? t.owner : a, id, e, agents[rnd(agents.length)]];
+  else if (r < 62) f = ['renew', t && t.owner ? t.owner : a, id, e, rnd(40)];
+  else if (r < 65) f = ['retry', a, id];
+  else if (r < 68) f = ['cancel', t && t.owner ? t.owner : a, id];
+  else if (r < 71) f = ['expire', a, id];
+  else if (r < 84) f = ['acquire', t && t.owner ? t.owner : a, id, e, ...Array.from({ length: 1 + rnd(2) }, () => `${rnd(2) ? 'x' : 's'}:${keys[rnd(keys.length)]}`)];
+  else if (r < 89) f = ['unlock', t && t.owner ? t.owner : a, id, e, keys[rnd(keys.length)]];
+  else if (r < 93) {
+    // aim at whoever holds the merge (if anyone) and at a done task
+    const ml = s.locks.find((l) => l.key === 'merge:/repo' && l.mode === 'x');
+    const m = ml && rnd(4) ? s.tasks[ml.task] : t;
+    const done = s.tasks.filter((u) => u.status === 'done' && !u.merged);
+    const target = done.length && rnd(4) ? done[rnd(done.length)].id : rnd(N + 1);
+    f = ['merge', m && m.owner ? m.owner : a, m ? m.id : id, m && rnd(5) ? m.epoch : e, 'merge:/repo', target];
   }
-  for (let i = 0; i < d.locks.length; i++) for (let j = i + 1; j < d.locks.length; j++) if (overlaps(d.locks[i].path, d.locks[j].path)) failures.push(`locks clash: ${d.locks[i].path} / ${d.locks[j].path}`);
+  else f = ['tick', s.now + rnd(20)];
+  const res = await k2.send(f);
+  const s2 = await k2.send('dump');
+  if (res.ok) {
+    accepted++;
+    kinds.set(f[0], (kinds.get(f[0]) || 0) + 1);
+  } else if (JSON.stringify(s2) !== JSON.stringify(s)) failures.push(`refused move ${f.join(' ')} changed the state`);
+  // one move: statuses only along the arrows; counters only up; finished stays finished
+  for (const u of s.tasks) {
+    const v = s2.tasks[u.id];
+    if (!v) { failures.push(`task ${u.id} vanished`); continue; }
+    if (u.status !== v.status && !EDGES.has(`${u.status}>${v.status}`)) failures.push(`${f.join(' ')} took t${u.id} ${u.status} → ${v.status}`);
+    if (v.epoch < u.epoch || v.attempts < u.attempts || v.cap !== u.cap) failures.push(`${f.join(' ')}: counters of t${u.id} went down`);
+    if (u.status === 'done' && v.status !== 'done') failures.push(`${f.join(' ')}: done t${u.id} changed`);
+    if (u.artifacts.some((x) => !v.artifacts.includes(x)) || (u.merged && !v.merged)) failures.push(`${f.join(' ')}: t${u.id} lost what others wait for`);
+  }
+  if (s2.now < s.now) failures.push(`${f.join(' ')}: the clock went back`);
+  s = s2;
+  if (n % 25 !== 24 && n !== MOVES - 1) continue;
+  // the whole invariant, and both graphs free of circles
+  const holds = (i) => s.locks.some((l) => l.task === i);
+  const depEdges = new Map();
+  const waitEdges = new Map();
+  for (const u of s.tasks) {
+    for (const dp of u.deps) {
+      if (dp.on >= s.tasks.length) failures.push(`t${u.id} waits for a task that does not exist`);
+      else if (blocking(dp)) {
+        if (!(s.tasks[dp.on].rank < u.rank)) failures.push(`rank does not go down t${u.id} → t${dp.on}`);
+        depEdges.set(u.id, [...(depEdges.get(u.id) || []), dp.on]);
+        const tgt = s.tasks[dp.on];
+        if (u.status !== 'done' && u.status !== 'cancelled' && !met(s, dp) && tgt.status !== 'done' && tgt.status !== 'cancelled') waitEdges.set(u.id, [...(waitEdges.get(u.id) || []), dp.on]);
+      }
+    }
+    if ((u.owner !== null) !== held(u.status)) failures.push(`t${u.id} ${u.status} with holder ${u.owner}`);
+    if ((u.status === 'running' || u.status === 'done') && !u.deps.every((dp) => met(s, dp))) failures.push(`t${u.id} ${u.status} without what it waits for`);
+    if (u.merged && u.status !== 'done') failures.push(`t${u.id} merged but ${u.status}`);
+    if (u.attempts > u.cap) failures.push(`t${u.id} claimed ${u.attempts} > ${u.cap}`);
+    if (u.wants.length && (u.status !== 'running' || holds(u.id))) failures.push(`t${u.id} wants while ${u.status}/holding`);
+    if (u.wants.length) for (const w of u.wants) for (const l of s.locks) if (l.task !== u.id && clashRes(w, l)) waitEdges.set(u.id, [...(waitEdges.get(u.id) || []), l.task]);
+  }
+  for (const l of s.locks) if (!s.tasks[l.task] || s.tasks[l.task].status !== 'running') failures.push(`lock ${l.key} held by a task that is not running`);
+  for (let x = 0; x < s.locks.length; x++)
+    for (let y = x + 1; y < s.locks.length; y++) {
+      const p = s.locks[x];
+      const q = s.locks[y];
+      if (p.task !== q.task && clashRes(p, q)) failures.push(`locks clash: ${p.key}/${p.mode} t${p.task} · ${q.key}/${q.mode} t${q.task}`);
+    }
+  const ids = s.tasks.map((u) => u.id);
+  if (hasCycle(ids, depEdges)) failures.push('the task graph has a circle');
+  if (hasCycle(ids, waitEdges)) failures.push('the wait-for graph has a circle');
   if (failures.length > 10) break;
 }
-check(accepted > 600 && tasks > 50, `the random moves did something (${accepted} accepted, ${tasks} tasks)`);
+const kindsSeen = ['post', 'adddep', 'claim', 'start', 'await', 'publish', 'finish', 'acquire', 'merge', 'expire'].filter((x) => !kinds.get(x));
+check(accepted > 1000 && !kindsSeen.length, `the random moves did something (${accepted} accepted; never accepted: ${kindsSeen.join(', ') || 'none'})`);
 k.close();
 k2.close();
 
@@ -136,4 +253,4 @@ if (failures.length) {
   console.error(`✗ kernel: ${failures.length} problem(s):\n- ${failures.slice(0, 12).join('\n- ')}`);
   process.exit(1);
 }
-console.log(`ok   kernel: the swarm story, ${MOVES} random moves (${accepted} accepted, ${tasks} tasks), every rule held`);
+console.log(`ok   kernel: the swarm story, ${MOVES} random moves (${accepted} accepted), every rule held`);

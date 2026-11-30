@@ -1,31 +1,42 @@
 /-
 The kernel's wire format. One request per line, fields separated by tabs; one JSON answer per line.
+Every move goes through `step` (Kernel/Model.lean); a refused move leaves the state as it was.
 
-  hello                         → {"ok":true,"kernel":"crunch-kernel","version":…,"theorems":[…]}
-  post    AGENT DEPS            → {"ok":true,"id":N}        DEPS: comma-separated ids, may be empty
-  claim   AGENT ID
-  handoff AGENT ID TO
-  release AGENT ID
-  start   AGENT ID
-  finish  AGENT ID ok|fail
+  hello                                   → {"ok":true,"kernel":"crunch-kernel","version":…,"theorems":[…]}
+  dump                                    → {"ok":true,"now":N,"tasks":[…],"locks":[…]}
+  post    AGENT CAP DEP…                  → {"ok":true,"id":N}
+  adddep  AGENT ID DEP
+  claim   AGENT ID LEASE                  → {"ok":true,"epoch":E}
+  handoff AGENT ID EPOCH TO               → {"ok":true,"epoch":E}
+  release AGENT ID EPOCH
+  start   AGENT ID EPOCH
+  await   AGENT ID EPOCH DEP
+  resume  AGENT ID EPOCH
+  publish AGENT ID EPOCH NAME
+  finish  AGENT ID EPOCH ok|fail
+  renew   AGENT ID EPOCH LEASE
   retry   AGENT ID
   cancel  AGENT ID
-  lock    AGENT PATH
-  unlock  AGENT PATH            → {"ok":true} or {"ok":false,"error":"depsNotDone"}
-  dump                          → {"ok":true,"tasks":[…],"locks":[…]}
+  expire  AGENT ID
+  acquire AGENT ID EPOCH RES…             → {"ok":true,"granted":true|false}
+  unlock  AGENT ID EPOCH KEY
+  merge   AGENT ID EPOCH KEY TARGET
+  tick    NOW
+  anything refused                        → {"ok":false,"error":"depsNotMet"}
 
-Every move goes through `step` (Kernel/Model.lean); a refused move leaves the state as it was.
+  DEP: hard:N · art:N:NAME · merge:N · soft:N        RES: x:KEY (exclusive) · s:KEY (shared)
 -/
 import Kernel.Model
 
 namespace Kernel
 
-def version : String := "0.1.0"
+def version : String := "0.2.0"
 
-/-- The theorems Kernel/Proofs.lean proves (the names the app shows). -/
+/-- The headline theorems (Kernel/Proofs/), checked by Kernel/Audit.lean. -/
 def theorems : List String :=
-  ["deps_point_back", "runs_after_deps", "held_iff_active", "locks_never_overlap",
-   "step_edges", "done_is_final"]
+  ["reachable_inv", "no_dep_cycle", "refuses_only_cycles", "no_wait_cycle", "someone_free",
+   "start_ok", "parallel_start", "independent_comm", "acquire_comm", "two_workers_same_file",
+   "stale_refused", "claims_bounded"]
 
 inductive Req where
   | hello
@@ -50,10 +61,13 @@ where
 
 def jsonList (xs : List String) : String := "[" ++ ",".intercalate xs ++ "]"
 
+def jsonBool (b : Bool) : String := if b then "true" else "false"
+
 def Status.name : Status → String
   | .todo => "todo"
   | .claimed => "claimed"
   | .running => "running"
+  | .blocked => "blocked"
   | .done => "done"
   | .failed => "failed"
   | .cancelled => "cancelled"
@@ -62,47 +76,109 @@ def Err.name : Err → String
   | .noTask => "noTask"
   | .badState => "badState"
   | .notOwner => "notOwner"
+  | .stale => "stale"
   | .depUnknown => "depUnknown"
-  | .depsNotDone => "depsNotDone"
-  | .lockHeld => "lockHeld"
+  | .wouldCycle => "wouldCycle"
+  | .depsNotMet => "depsNotMet"
+  | .capReached => "capReached"
+  | .holdsLocks => "holdsLocks"
   | .notHeld => "notHeld"
-
-def parseDeps (s : String) : Option (List Nat) :=
-  if s.isEmpty then some [] else (s.splitOn ",").mapM String.toNat?
+  | .notMerger => "notMerger"
+  | .badRequest => "badRequest"
+  | .notExpired => "notExpired"
+  | .internal => "internal"
 
 def okName (s : String) : Bool := !s.isEmpty
+
+def parseDep (s : String) : Option Dep :=
+  match s.splitOn ":" with
+  | ["hard", n] => n.toNat?.map fun i => ⟨i, .hard⟩
+  | ["merge", n] => n.toNat?.map fun i => ⟨i, .merge⟩
+  | ["soft", n] => n.toNat?.map fun i => ⟨i, .soft⟩
+  | "art" :: n :: rest =>
+    let name := ":".intercalate rest
+    if name.isEmpty then none else n.toNat?.map fun i => ⟨i, .artifact name⟩
+  | _ => none
+
+def parseRes (s : String) : Option Res :=
+  match s.splitOn ":" with
+  | "x" :: rest => let k := ":".intercalate rest; if k.isEmpty then none else some ⟨k, .exclusive⟩
+  | "s" :: rest => let k := ":".intercalate rest; if k.isEmpty then none else some ⟨k, .shared⟩
+  | _ => none
 
 def parse (line : String) : Option Req :=
   match line.splitOn "\t" with
   | ["hello"] => some .hello
   | ["dump"] => some .dump
-  | ["post", a, ds] => if okName a then (parseDeps ds).map (fun d => .move (.post a d)) else none
-  | ["claim", a, i] => if okName a then i.toNat?.map (fun n => .move (.claim a n)) else none
-  | ["handoff", a, i, b] =>
-    if okName a && okName b then i.toNat?.map (fun n => .move (.handoff a n b)) else none
-  | ["release", a, i] => if okName a then i.toNat?.map (fun n => .move (.release a n)) else none
-  | ["start", a, i] => if okName a then i.toNat?.map (fun n => .move (.start a n)) else none
-  | ["finish", a, i, r] =>
-    if okName a && (r == "ok" || r == "fail") then
-      i.toNat?.map (fun n => .move (.finish a n (r == "ok")))
+  | "post" :: a :: cap :: deps =>
+    if okName a then do
+      let c ← cap.toNat?
+      let ds ← deps.mapM parseDep
+      pure (.move (.post a ds c))
     else none
-  | ["retry", a, i] => if okName a then i.toNat?.map (fun n => .move (.retry a n)) else none
-  | ["cancel", a, i] => if okName a then i.toNat?.map (fun n => .move (.cancel a n)) else none
-  | ["lock", a, p] => if okName a && okName p then some (.move (.lock a p)) else none
-  | ["unlock", a, p] => if okName a && okName p then some (.move (.unlock a p)) else none
+  | ["adddep", a, i, d] =>
+    if okName a then do pure (.move (.addDep a (← i.toNat?) (← parseDep d))) else none
+  | ["claim", a, i, n] =>
+    if okName a then do pure (.move (.claim a (← i.toNat?) (← n.toNat?))) else none
+  | ["handoff", a, i, e, b] =>
+    if okName a && okName b then do pure (.move (.handoff a (← i.toNat?) (← e.toNat?) b)) else none
+  | ["release", a, i, e] => if okName a then do pure (.move (.release a (← i.toNat?) (← e.toNat?))) else none
+  | ["start", a, i, e] => if okName a then do pure (.move (.start a (← i.toNat?) (← e.toNat?))) else none
+  | ["await", a, i, e, d] =>
+    if okName a then do pure (.move (.await a (← i.toNat?) (← e.toNat?) (← parseDep d))) else none
+  | ["resume", a, i, e] => if okName a then do pure (.move (.resume a (← i.toNat?) (← e.toNat?))) else none
+  | ["publish", a, i, e, n] =>
+    if okName a && okName n then do pure (.move (.publish a (← i.toNat?) (← e.toNat?) n)) else none
+  | ["finish", a, i, e, r] =>
+    if okName a && (r == "ok" || r == "fail") then
+      do pure (.move (.finish a (← i.toNat?) (← e.toNat?) (r == "ok")))
+    else none
+  | ["renew", a, i, e, n] =>
+    if okName a then do pure (.move (.renew a (← i.toNat?) (← e.toNat?) (← n.toNat?))) else none
+  | ["retry", a, i] => if okName a then do pure (.move (.retry a (← i.toNat?))) else none
+  | ["cancel", a, i] => if okName a then do pure (.move (.cancel a (← i.toNat?))) else none
+  | ["expire", a, i] => if okName a then do pure (.move (.expire a (← i.toNat?))) else none
+  | "acquire" :: a :: i :: e :: rs =>
+    if okName a then do
+      pure (.move (.acquire a (← i.toNat?) (← e.toNat?) (← rs.mapM parseRes)))
+    else none
+  | ["unlock", a, i, e, k] =>
+    if okName a && okName k then do pure (.move (.unlock a (← i.toNat?) (← e.toNat?) k)) else none
+  | ["merge", a, i, e, k, j] =>
+    if okName a && okName k then do pure (.move (.merge a (← i.toNat?) (← e.toNat?) k (← j.toNat?))) else none
+  | ["tick", n] => do pure (.move (.tick (← n.toNat?)))
   | _ => none
+
+def depJson (d : Dep) : String :=
+  let kind := match d.kind with
+    | .hard => "\"hard\""
+    | .artifact n => "\"art\",\"name\":" ++ jsonStr n
+    | .merge => "\"merge\""
+    | .soft => "\"soft\""
+  "{\"on\":" ++ toString d.on ++ ",\"kind\":" ++ kind ++ "}"
+
+def resJson (r : Res) : String :=
+  "{\"key\":" ++ jsonStr r.key ++ ",\"mode\":" ++ (if r.mode == .exclusive then "\"x\"" else "\"s\"") ++ "}"
 
 def taskJson (i : Nat) (t : Task) : String :=
   "{\"id\":" ++ toString i ++ ",\"status\":" ++ jsonStr t.status.name ++
   ",\"owner\":" ++ (match t.owner with | some o => jsonStr o | none => "null") ++
-  ",\"deps\":" ++ jsonList (t.deps.map toString) ++ "}"
+  ",\"epoch\":" ++ toString t.epoch ++ ",\"lease\":" ++ toString t.lease ++
+  ",\"attempts\":" ++ toString t.attempts ++ ",\"cap\":" ++ toString t.cap ++
+  ",\"rank\":" ++ toString t.rank ++ ",\"merged\":" ++ jsonBool t.merged ++
+  ",\"artifacts\":" ++ jsonList (t.artifacts.map jsonStr) ++
+  ",\"wants\":" ++ jsonList (t.wants.map resJson) ++
+  ",\"deps\":" ++ jsonList (t.deps.map depJson) ++ "}"
 
 def lockJson (l : Lock) : String :=
-  "{\"path\":" ++ jsonStr l.path ++ ",\"holder\":" ++ jsonStr l.holder ++ "}"
+  "{\"key\":" ++ jsonStr l.res.key ++ ",\"mode\":" ++ (if l.res.mode == .exclusive then "\"x\"" else "\"s\"") ++
+  ",\"task\":" ++ toString l.task ++ "}"
 
 def dumpJson (s : State) : String :=
-  "{\"ok\":true,\"tasks\":" ++ jsonList (s.tasks.mapIdx taskJson) ++
+  "{\"ok\":true,\"now\":" ++ toString s.now ++ ",\"tasks\":" ++ jsonList (s.tasks.mapIdx taskJson) ++
   ",\"locks\":" ++ jsonList (s.locks.map lockJson) ++ "}"
+
+def epochOf (s : State) (i : Nat) : String := toString ((s.tasks[i]?.map Task.epoch).getD 0)
 
 /-- One line in, the next state and one line out. Moves go through `step` and nothing else. -/
 def handle (s : State) (line : String) : State × String :=
@@ -115,9 +191,13 @@ def handle (s : State) (line : String) : State × String :=
   | some (.move c) =>
     match step s c with
     | .ok s' =>
-      match c with
-      | .post _ _ => (s', "{\"ok\":true,\"id\":" ++ toString (s'.tasks.length - 1) ++ "}")
-      | _ => (s', "{\"ok\":true}")
+      let extra := match c with
+        | .post .. => ",\"id\":" ++ toString (s'.tasks.length - 1)
+        | .claim _ i _ => ",\"epoch\":" ++ epochOf s' i
+        | .handoff _ i _ _ => ",\"epoch\":" ++ epochOf s' i
+        | .acquire _ i _ _ => ",\"granted\":" ++ jsonBool ((s'.tasks[i]?.map fun t => t.wants.isEmpty).getD false)
+        | _ => ""
+      (s', "{\"ok\":true" ++ extra ++ "}")
     | .error e => (s, "{\"ok\":false,\"error\":" ++ jsonStr e.name ++ "}")
 
 end Kernel

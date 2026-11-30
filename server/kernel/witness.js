@@ -1,12 +1,17 @@
 // The kernel as a witness to a RAID: RAID keeps doing its own scheduling, and every move it makes (a worker
-// takes a task, starts, finishes, a folder is written in) is also sent to the kernel. The kernel accepts
-// it or says which rule it breaks. At the end the kernel's view of every task is compared with RAID's.
+// takes a task, starts, finishes, writes in a folder) is also sent to the kernel. The kernel accepts it
+// or says which rule it breaks. At the end the kernel's view of every task is compared with RAID's.
 //
 // It never slows RAID down or stops it: moves are queued without waiting, and a kernel that dies or is
 // missing just means no witness (RAID runs as before). The result goes in the run record as `kernel`.
+//
+// RAID is only watched here, not gated: it can still act without the kernel's yes. The Swarm will go
+// through the kernel for every move instead (docs/architecture.md, "kernel").
 import { Kernel, field, normPath } from './index.js';
 
 const SYSTEM = 'raid'; // who makes the moves no worker makes (blocking, cancelling a task nobody holds)
+const CAP = 100; // claims per task (RAID retries on its own; this only has to be high enough)
+const LEASE = 1e12; // RAID has its own timeouts, so the kernel's leases never run out here
 
 // what each RAID status may be in the kernel at the end
 const EXPECT = {
@@ -25,7 +30,8 @@ export class Witness {
     this.ids = new Map(); // RAID task id → kernel id
     this.status = new Map(); // kernel id → what the kernel should now say (if it accepted everything)
     this.owner = new Map(); // kernel id → the dispatch holding it
-    this.locks = new Map(); // dispatch id → path
+    this.epoch = new Map(); // kernel id → its epoch (one up per claim)
+    this.locks = new Map(); // dispatch id → { k, key }
     this.checked = 0;
     this.rejects = [];
     this.pending = [];
@@ -43,6 +49,8 @@ export class Witness {
       (r) => {
         this.checked++;
         if (!r.ok) this.rejects.push({ move: fields.map(field).join(' '), error: r.error, note: note || '' });
+        // a resource RAID handed out that the kernel would not: two writers in one place
+        else if (r.granted === false) this.rejects.push({ move: fields.map(field).join(' '), error: 'busy', note: note || '' });
         return r;
       },
       (err) => {
@@ -58,10 +66,11 @@ export class Witness {
     order.forEach((t, i) => {
       this.ids.set(t.id, i);
       this.status.set(i, 'todo');
+      this.epoch.set(i, 0);
     });
     for (const t of order) {
-      const deps = t.dependsOn.filter((d) => this.ids.has(d) && this.ids.get(d) < this.ids.get(t.id)).map((d) => this.ids.get(d));
-      this.move(['post', SYSTEM, deps.join(',')], t.id);
+      const deps = t.dependsOn.filter((d) => this.ids.has(d) && this.ids.get(d) < this.ids.get(t.id)).map((d) => `hard:${this.ids.get(d)}`);
+      this.move(['post', SYSTEM, CAP, ...deps], t.id);
     }
   }
 
@@ -71,15 +80,17 @@ export class Witness {
     if (k == null) return;
     const st = this.status.get(k);
     if (st === 'failed') this.move(['retry', SYSTEM, k], taskId);
-    else if (st === 'claimed' || st === 'running') this.move(['release', this.owner.get(k), k], taskId);
-    this.move(['claim', did, k], taskId);
-    this.move(['start', did, k], taskId);
+    else if (st === 'claimed' || st === 'running') this.move(['release', this.owner.get(k), k, this.epoch.get(k)], taskId);
+    const e = this.epoch.get(k) + 1;
+    this.epoch.set(k, e);
+    this.move(['claim', did, k, LEASE], taskId);
+    this.move(['start', did, k, e], taskId);
     this.status.set(k, 'running');
     this.owner.set(k, did);
     if (writesIn) {
-      const p = normPath(writesIn);
-      this.locks.set(did, p);
-      this.move(['lock', did, p], taskId);
+      const key = `fs:${normPath(writesIn)}`;
+      this.locks.set(did, { k, key });
+      this.move(['acquire', did, k, e, `x:${key}`], taskId);
     }
   }
 
@@ -87,14 +98,15 @@ export class Witness {
   // RAID to say cancelled)
   dispatchEnd(taskId, did, outcome) {
     const k = this.ids.get(taskId);
-    if (this.locks.has(did)) {
-      this.move(['unlock', did, this.locks.get(did)], taskId);
+    const lock = this.locks.get(did);
+    if (lock) {
       this.locks.delete(did);
+      if (this.owner.get(lock.k) === did) this.move(['unlock', did, lock.k, this.epoch.get(lock.k), lock.key], taskId);
     }
     if (k == null || this.owner.get(k) !== did) return;
     if (outcome === 'completed' || outcome === 'failed' || outcome === 'timeout') {
       const ok = outcome === 'completed';
-      this.move(['finish', did, k, ok ? 'ok' : 'fail'], taskId);
+      this.move(['finish', did, k, this.epoch.get(k), ok ? 'ok' : 'fail'], taskId);
       this.status.set(k, ok ? 'done' : 'failed');
       this.owner.delete(k);
     }
@@ -108,7 +120,7 @@ export class Witness {
     const end = status === 'blocked' || status === 'cancelled' || (status === 'failed' && st !== 'failed');
     if (!end || st === 'cancelled' || st === 'done') return;
     if (status === 'failed' && st === 'running') {
-      this.move(['finish', this.owner.get(k), k, 'fail'], taskId);
+      this.move(['finish', this.owner.get(k), k, this.epoch.get(k), 'fail'], taskId);
       this.status.set(k, 'failed');
     } else {
       this.move(['cancel', st === 'claimed' || st === 'running' ? this.owner.get(k) : SYSTEM, k], taskId);
