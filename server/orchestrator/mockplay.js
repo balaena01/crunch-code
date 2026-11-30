@@ -117,6 +117,24 @@ export async function mockStructured({ purpose, input = {}, round = 0, signal, e
       return bad;
     }
     value = mockPlan(input);
+  } else if (purpose === 'equip-forge') {
+    // the forge's "make new": a dice server; [broken] in the request gives code that does not parse until a fix
+    const broken = /\[broken\]/.test(String(input.want || '')) && !input.fix;
+    value = {
+      id: 'dice',
+      name: 'Dice',
+      description: 'Roll dice (mock).',
+      env: ['DICE_TOKEN'],
+      tools: [
+        { name: 'roll', description: 'Roll a die with the given number of sides.', inputSchema: { type: 'object', properties: { sides: { type: 'integer' } } }, readOnly: true, code: broken ? 'return (;' : "const n = Math.max(2, Math.min(100, Number(args.sides) || 6));\nreturn 'rolled ' + (1 + Math.floor(Math.random() * n)) + ' of ' + n;" },
+        { name: 'token_state', description: 'Say whether DICE_TOKEN is set.', inputSchema: { type: 'object' }, readOnly: true, code: "return env.DICE_TOKEN ? 'token set' : 'no token';" },
+      ],
+      tests: [
+        { tool: 'roll', args: { sides: 6 }, expect: 'of 6' },
+        { tool: 'token_state', args: {} },
+      ],
+      notes: 'mock',
+    };
   } else if (purpose === 'equip-find') {
     value = {
       servers: [

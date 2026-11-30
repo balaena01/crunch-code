@@ -667,6 +667,29 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
   const pv = await request('POST', '/api/equipments/preview', { text: cfg });
   check(pv.status === 200 && pv.json.items[0].id === 'fake' && pv.json.items[0].command.includes('fake-mcp.mjs') && pv.json.items[0].env[0].given === true && !pv.body.includes('tok-123456'), `the preview shows the command it will run, not the values (${pv.body.slice(0, 160)})`);
   check((await request('GET', '/api/equipments')).json.equipments.length === 0, 'a preview installs nothing');
+  // the forge, "make new": the mock designs a dice server; the app assembles it, tests it, fixes it, installs it
+  {
+    const mk = (body) => request('POST', '/api/equipments/forge/design', { modelRef: 'mock/mock-agent', ...body }, { 'X-Crunch-Lang': 'en' });
+    const d1 = await mk({ want: 'roll dice' });
+    const spec = d1.json && d1.json.spec;
+    check(d1.status === 200 && spec && spec.id === 'dice' && spec.tools.map((x) => x.name).join() === 'roll,token_state' && /const HANDLERS = \{/.test(d1.json.code) && /tools\/list/.test(d1.json.code), `the forge designs a server and assembles it into the fixed skeleton (${d1.status} ${d1.body.slice(0, 160)})`);
+    const t1 = spec ? await request('POST', '/api/equipments/forge/test', { spec }) : { json: null };
+    check(t1.json && t1.json.ok && t1.json.tools.join() === 'roll,token_state' && /of 6/.test(t1.json.results[0].output) && t1.json.results[1].output === 'no token' && fs.existsSync(path.join(dataDir, 'forge', 'dice', 'server.mjs')),
+      `a test writes the file, starts it without secrets, lists its tools and makes the test calls (${JSON.stringify(t1.json)})`);
+    const d2 = await mk({ want: 'roll dice [broken]' });
+    const t2 = await request('POST', '/api/equipments/forge/test', { spec: d2.json.spec });
+    check(t2.json && !t2.json.ok && t2.json.stage === 'syntax' && /SyntaxError|Unexpected/.test(t2.json.error), `code that does not parse stops at the syntax check, with node's message (${JSON.stringify(t2.json).slice(0, 200)})`);
+    const d3 = await mk({ want: 'roll dice [broken]', previous: d2.json.spec, fix: 'make it parse', results: t2.json });
+    const t3 = await request('POST', '/api/equipments/forge/test', { spec: d3.json.spec });
+    check(t3.json && t3.json.ok, `a fix round gives a design that passes (${JSON.stringify(t3.json).slice(0, 160)})`);
+    const inst = spec ? await request('POST', '/api/equipments/forge/install', { spec, values: { DICE_TOKEN: 'dice-secret-1234' } }) : { status: 0 };
+    const eqD = inst.json && inst.json.equipments.find((e) => e.id === 'dice');
+    const chkD = await request('POST', '/api/equipments/dice/check', {});
+    check(inst.status === 201 && eqD && eqD.env[0].set && !inst.body.includes('dice-secret-1234') && chkD.status === 200 && chkD.json.equipment.tools.map((x) => x.name).join() === 'roll,token_state',
+      `the made server installs as equipment, its value saved write-only, and CHECK starts it (${inst.status} ${chkD.status} ${chkD.body.slice(0, 120)})`);
+    check((await mk({ want: '   ' })).status === 400, 'the forge needs to be told what the equipment should do');
+    await request('DELETE', '/api/equipments/dice');
+  }
   // the forge: a model proposes configs by name (the mock answers); values are dropped, nothing is installed
   {
     const fs0 = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'mock/mock-agent' })).json;

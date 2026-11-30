@@ -27,6 +27,7 @@ import { TailnetGate } from './tailnet.js';
 import { RUN_ID } from './orchestrator/runlog.js';
 import { Equipments, EQUIP_IMAGE_DIR } from './equipments/index.js';
 import { findEquipment } from './equipments/forge.js';
+import { designEquipment, testEquipment, installEquipment } from './equipments/smith.js';
 import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
 import { readKernelStats } from './kernel/stats.js';
 import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
@@ -379,8 +380,7 @@ async function equipRoute(req, res, url, p, m) {
       return sendJson(res, 200, { items: equipments.preview(body.text, { name: body.name }) });
     }
     // the forge: a model looks up an existing MCP server by name and proposes its config (nothing is installed)
-    if (p === '/api/equipments/find' && m === 'POST') {
-      const body = await readJson(req, 64 * 1024);
+    const forgeModel = (body) => {
       let ses = null;
       try {
         ses = body.sessionId ? store.get(String(body.sessionId)) : null;
@@ -389,6 +389,40 @@ async function equipRoute(req, res, url, p, m) {
       }
       const model = settings.resolve((body.modelRef && String(body.modelRef)) || (ses && ses.modelRef) || settings.defaultModel || '');
       if (!model || !model.ready) throw new HttpError(400, 'no ready model', 'err.forge.model');
+      return { model, ses };
+    };
+    // the forge, "make new": a model designs a small MCP server; the app assembles it, tests it when the user
+    // presses test, and installs it (server/equipments/smith.js)
+    if (p === '/api/equipments/forge/design' && m === 'POST') {
+      const body = await readJson(req, 512 * 1024);
+      const { model, ses } = forgeModel(body);
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 4 * 60 * 1000);
+      res.on('close', () => {
+        if (!res.writableEnded) ac.abort();
+      });
+      try {
+        const r = await designEquipment({ want: body.want, previous: body.previous || null, fix: body.fix || '', results: body.results || null, model, harnesses, workspace: (ses && ses.workspace) || settings.lastWorkspace || DEFAULT_WORKSPACE, signal: ac.signal, lang: reqLang(req) });
+        if (r.error) throw new HttpError(r.error === 'err.forge.want' ? 400 : 502, r.error, r.error, r.vars);
+        return sendJson(res, 200, r);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    if (p === '/api/equipments/forge/test' && m === 'POST') {
+      const body = await readJson(req, 512 * 1024);
+      return sendJson(res, 200, await testEquipment({ spec: body.spec, values: body.values || {} }));
+    }
+    if (p === '/api/equipments/forge/install' && m === 'POST') {
+      const body = await readJson(req, 512 * 1024);
+      const ids = installEquipment({ spec: body.spec, equipments, replace: body.replace === true });
+      const values = Object.fromEntries(Object.entries(body.values || {}).filter(([, v]) => typeof v === 'string' && v));
+      if (Object.keys(values).length) equipments.setEnv(ids[0], values);
+      return sendJson(res, 201, { ids, equipments: equipments.list() });
+    }
+    if (p === '/api/equipments/find' && m === 'POST') {
+      const body = await readJson(req, 64 * 1024);
+      const { model, ses } = forgeModel(body);
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), 3 * 60 * 1000);
       res.on('close', () => {
