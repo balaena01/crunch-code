@@ -168,10 +168,14 @@ function routeFor(kit, known) {
 }
 
 // config.equipKit: the equipment the session wears (server/equipments/), or null
+// config.extraTools: more tools for this turn, [{ def: { type: 'function', function: {name, description,
+// parameters} }, run: async (args) => ({ ok, summary, output }) }] (the Swarm's coordination moves). They
+// touch no files, so they run without an approval.
 export async function runAgentTurn({ config, messages, emit, signal, approve = requestApproval }) {
   const isDeepSeek = /deepseek/i.test(config.baseURL);
   const kit = config.equipKit || null;
-  const defs = kit ? [...TOOL_DEFS, ...EQUIP_TOOL_DEFS] : TOOL_DEFS;
+  const extra = new Map((config.extraTools || []).map((x) => [x.def.function.name, x]));
+  const defs = [...TOOL_DEFS, ...(kit ? EQUIP_TOOL_DEFS : []), ...[...extra.values()].map((x) => x.def)];
   const known = new Set(defs.map((d) => d.function.name));
   // enforced RAID: a file write first asks the kernel (through the gate) whether this worker still holds the
   // task and the path; the check and the write are one step, so a lease cannot run out in between
@@ -336,6 +340,18 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       const args = tc.function.arguments;
       if (name === 'equipment_tools' || name === 'use_equipment') return runEquip(tc);
       emit({ type: 'tool.call', id: tc.id, name, args });
+      if (extra.has(name)) {
+        const started = Date.now();
+        let res;
+        try {
+          res = await extra.get(name).run(JSON.parse(args || '{}'));
+        } catch (err) {
+          res = { ok: false, summary: 'error', output: String((err && err.message) || err) };
+        }
+        res = nudge(tc, res);
+        emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: String(res.output).slice(0, 4000), ms: Date.now() - started });
+        return { role: 'tool', tool_call_id: tc.id, content: String(res.output) };
+      }
       if (!known.has(name)) {
         // say what exists, so the model can correct itself instead of retrying the same call
         const output = nudge(tc, { ok: false, summary: 'unknown tool', output: `Unknown tool "${name}". The tools you have are exactly: ${[...known].join(', ')}.${kit ? ` Equipment tools are not called by name: use equipment_tools to look one up and use_equipment to run it.` : ''}` }).output;
