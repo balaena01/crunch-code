@@ -188,6 +188,7 @@ PATCH /api/sessions/:id {equipments:[ids]}    セッションの装備（次の�
 
 - `server/kernel/index.js`: 起動（`CRUNCH_KERNEL` → `kernel/.lake/build/bin/` → `kernel/bin/<platform>-<arch>/`）、`hello`、順番どおりの送受信、時間切れで止める。環境変数は `safeEnv` だけ渡す。
 - `kernel/bin/`: Windows・Linux・Mac 用のビルド済みカーネルと `manifest.json`（ソースの指紋と各ファイルのハッシュ）。指紋が今のソースと合わないビルド済みは使わない。CI はビルドしたものと1バイトずつ比べる（`scripts/kernel-bundle.mjs verify`。Windows はリンカーの時刻を入れない設定で、同じソースから同じバイトになる）。カーネルを変えたら、CI の artifact を `scripts/kernel-bundle.mjs add` で入れ直す。
+  - 動く範囲: Windows x64・Linux x64（glibc 2.17 以上。Alpine などの musl は不可）・Mac（Apple Silicon）。Windows の実行ファイルが使うのは Windows 標準の DLL だけ。Mac で zip をブラウザから落とした場合は、隔離属性のせいで起動できないことがある（git clone なら問題ない）。起動できないときはカーネルなしで動く。
 - `server/kernel/witness.js`: RAID の立会人。RAID は今まで通り自分で動き、その手を待たずにカーネルへ送る。最後に `dump` して、各タスクの状態が RAID と合うかを比べ、run の記録の `kernel` と `orch.kernel` イベントに出す。
 
 ### 実行時にカーネルを迂回できるか（確認した結果）
