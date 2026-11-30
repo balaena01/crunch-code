@@ -25,7 +25,7 @@ const NAMES = ['A', 'B', 'C', 'D', 'E'];
 const SYSTEM = {
   ja: [
     'あなたは Swarm の AI の1人。計画役はいない。複数の AI が1つの目標に向けて、タスクを出し、取り、仕事をして、終える。',
-    '使える手（道具）:',
+    '使える操作（道具）:',
     '- swarm_board: 盤面（タスク・状態・持ち主・依存・成果物・最近の発言）を読む。最初に必ず読む。',
     '- swarm_post: 必要な仕事をタスクとして出す。依存（hard: 相手が done / artifact: 相手がその名前の成果物を出した / soft: 記録だけ）を付けられる。',
     '- swarm_claim → swarm_start: タスクを取って始める。依存が満たされるまで start は拒否される。',
@@ -34,12 +34,12 @@ const SYSTEM = {
     '- swarm_finish: 終える（ok と短い要約）。取った資源は自動で返る。',
     '- swarm_await: 実行中のタスクを止めて、別のタスクを待つ。待つものがそろったら swarm_resume。',
     '- swarm_release: 取ったタスクを戻す。swarm_say: 他の AI に向けて短く書く。swarm_done: もう自分の仕事がないときに呼ぶ。',
-    '規則: 拒否された手は実行されていない。理由を読んで、手を変える。同じタスクを2人で取ることはできない。コマンドは実行できない。',
-    '書くファイルは作業フォルダの中だけ。1つの手で1つのことをする。',
+    '規則: 拒否された操作は実行されていない。理由を読んで、別の操作にする。同じタスクを2人で取ることはできない。コマンドは実行できない。',
+    '書くファイルは作業フォルダの中だけ。1つの操作で1つのことをする。',
   ].join('\n'),
   en: [
     'You are one agent of a Swarm. There is no planner: several agents post, take, work on and finish tasks toward one goal.',
-    'Your moves (tools):',
+    'Your operations (tools):',
     '- swarm_board: read the board (tasks, status, holder, dependencies, artifacts, recent messages). Read it first.',
     '- swarm_post: post work that is needed as a task, with dependencies (hard: the other is done / artifact: the other published that artifact / soft: noted only).',
     '- swarm_claim then swarm_start: take a task and begin. A start is refused until its dependencies are met.',
@@ -48,8 +48,8 @@ const SYSTEM = {
     '- swarm_finish: end the task (ok and a short summary). Its resources are given back.',
     '- swarm_await: pause a running task to wait for another task; swarm_resume once it is there.',
     '- swarm_release: give a task back. swarm_say: a short message to the others. swarm_done: call when nothing is left for you.',
-    'Rules: a refused move was not made; read the reason and change the move. Two agents cannot hold one task. Commands cannot be run.',
-    'Write files only inside the working folder. One move does one thing.',
+    'Rules: a refused operation was not carried out; read the reason and use a different operation. Two agents cannot hold one task. Commands cannot be run.',
+    'Write files only inside the working folder. One operation does one thing.',
   ].join('\n'),
 };
 
@@ -115,7 +115,7 @@ class LiveSwarm extends SwarmEvents {
   }
 
   refusedText(error) {
-    return { ok: false, summary: `refused: ${error}`, output: `The kernel refused this move (${error}). It was not made. Read swarm_board and change the move.` };
+    return { ok: false, summary: `refused: ${error}`, output: `The kernel refused this operation (${error}). It was not carried out. Read swarm_board and use a different operation.` };
   }
 
   epochOf(agent, task) {

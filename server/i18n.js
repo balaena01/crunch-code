@@ -160,7 +160,7 @@ const DICT = {
     'err.swarm.kernel': 'Swarm はカーネルがないと動きません（README のカーネルの項）',
     'err.swarm.goal': 'Swarm の目標を書いてください',
     'err.swarm.workspace': '作業フォルダがありません。フォルダを開いたセッションで始めてください',
-    'err.swarm.model': 'AI が自分で手を選ぶ Swarm は、自前のループのモデルだけで動きます（Claude Code・Codex などの外部ハーネスでは動きません）',
+    'err.swarm.model': 'AI が自分で操作を選ぶ Swarm は、自前のループのモデルだけで動きます（Claude Code・Codex などの外部ハーネスでは動きません）',
     'orch.report.crashed': 'RAID が途中で止まりました: {message}',
   },
   en: {
@@ -319,7 +319,7 @@ const DICT = {
     'err.swarm.kernel': 'The Swarm needs the kernel (README, kernel).',
     'err.swarm.goal': 'Give the Swarm a goal.',
     'err.swarm.workspace': 'The working folder does not exist. Start from a session that has a folder open.',
-    'err.swarm.model': 'The Swarm where agents choose their moves runs only with models in our own loop (not external harnesses such as Claude Code or Codex).',
+    'err.swarm.model': 'The Swarm where agents choose their operations runs only with models in our own loop (not external harnesses such as Claude Code or Codex).',
     'orch.report.crashed': 'The RAID stopped part-way: {message}',
   },
 };

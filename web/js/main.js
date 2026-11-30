@@ -454,7 +454,7 @@ function paintSound() {
 }
 // phones: MENU ← LOG → STATUS swipe pages (mobile.js)
 const mobile = new Mobile({ onLayout: () => arena.resize() });
-startMarquee(); // labels cut off with "…" slide to show the rest (phones only)
+startMarquee(); // labels cut off with "…" slide to show the rest (phones only); text cut after a few lines scrolls up (every screen)
 // phone notifications: tell the server while this device is looking (no push then), and open a tapped one
 startPushPresence();
 // a page the browser kept in its back/forward cache had its streams closed on the way out (api.js): show it fresh
@@ -2212,20 +2212,20 @@ function orchEvent(T, ev) {
       else if (ev.status === 'cancelled') quest('■', `${memberLabel(T, ev.taskId)} · CANCELLED`, C.dim);
       break;
     case 'orch.kernel.refused': {
-      // the kernel refused a move as it happened: the rule's shield (web/js/relics.js names the rule)
+      // the kernel refused an operation as it happened: the rule's shield (web/js/relics.js names the rule)
       const why = refusalText(ev.error);
       arena.shield(why);
       sfx.shield();
-      quest('✗', `KERNEL REFUSED · ${ev.move} · ${why}`, C.mint);
+      quest('✗', t('main.kernel.refused', { op: ev.move, why }), C.mint);
       break;
     }
     case 'orch.kernel':
-      // the Lean kernel watched every move of this RAID (server/kernel/witness.js)
+      // the Lean kernel checked every operation of this RAID (server/kernel/witness.js)
       if (ev.broken) quest('✗', `KERNEL · ${ev.broken}`, C.dim);
       else if (ev.rejected || ev.mismatches) {
         quest('✗', `KERNEL REJECT · ${ev.first ? `${ev.first.move} · ${ev.first.error}` : `${ev.mismatches} mismatch`}`, C.red);
         sfx.stuck();
-      } else quest('✓', `KERNEL ✓ ${ev.checked} moves · ${ev.theorems} theorems`, C.mint);
+      } else quest('✓', t('main.kernel.ok', { n: ev.checked, th: ev.theorems }), C.mint);
       break;
     case 'orch.dispatch.end':
       if (T.orch) T.orch.dispatches[ev.dispatchId] = ev;
@@ -3399,7 +3399,7 @@ async function startSwarm(opts = {}) {
           const why = refusalText(ev.error);
           arena.shield(why);
           sfx.shield();
-          quest('✗', `KERNEL REFUSED · ${ev.agent} ${ev.move} · ${why}`, C.mint);
+          quest('✗', t('main.kernel.refusedBy', { agent: ev.agent, op: ev.move, why }), C.mint);
         } else if (ev.type === 'swarm.end') {
           quest(ev.status === 'done' ? '★' : '✗', ev.status === 'done' ? t('main.swarm.clear', { moves: ev.moves, refused: ev.refused }) : t('main.swarm.failed', { why: ev.status }), ev.status === 'done' ? C.mint : C.red);
           if (ev.status === 'done') cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'SWARM CLEAR' });

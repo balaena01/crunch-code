@@ -147,14 +147,14 @@ PATCH /api/sessions/:id {equipments:[ids]}    セッションの装備（次の�
 
 ## カーネル（kernel/, Lean）
 
-タスク・依存・資源の規則を Lean で書き、その規則について定理を証明したもの。エージェントの手を1つずつ受け取り、規則に合えば受け付け、合わなければ拒否する。どのエージェントに何をさせるかは決めない。LLM もツールも git もカーネルの外で動き、カーネルは何も待たない（1手は1回の純粋な `step`）。別プロセスで動き、1行1リクエスト（タブ区切り）で受けて、1行の JSON で答える。形式は `kernel/Kernel/Protocol.lean` の先頭。
+タスク・依存・資源の規則を Lean で書き、その規則について定理を証明したもの。エージェントの操作を1つずつ受け取り、規則に合えば受け付け、合わなければ拒否する。どのエージェントに何をさせるかは決めない。LLM もツールも git もカーネルの外で動き、カーネルは何も待たない（1操作は1回の純粋な `step`）。別プロセスで動き、1行1リクエスト（タブ区切り）で受けて、1行の JSON で答える。形式は `kernel/Kernel/Protocol.lean` の先頭。
 
 - `Kernel/Model.lean`: 状態と `step`。タスク（状態・持ち主・epoch・期限・claim 回数・成果物・マージ済み・rank・欲しい資源）、依存の種類（hard・artifact・merge・soft）、資源（本物の名前、shared / exclusive）。
 - `Kernel/Proofs/`: Safety（`Safety.lean` `Step.lean`）、グラフと待ち（`Graph.lean`）、並列性と可換性（`Concurrency.lean`）、フェンシングと Termination（`Fencing.lean`）、進行と拒否の必要性（`Progress.lean`）。
 - `Kernel/Audit.lean`: 見出しの定理が標準の3つの公理しか使わないことをビルドで確かめる。
 - `server/kernel/index.js`: カーネルの起動と、ビルド済みのダウンロード（`kernel/release.json`）。
 - `server/kernel/gate.js`: RAID と Swarm 共通の入口（shadow / enforced、`withTask`、記録）。
-- `server/kernel/witness.js`: RAID の手をカーネルの手にする（enforced では待ち、断られたら動かない）。
+- `server/kernel/witness.js`: RAID の操作をカーネルの操作にする（enforced では待ち、断られたら動かない）。
 
 保証の一覧、TOCTOU とフェンシング、迂回できるかどうかは [docs/kernel.md](kernel.md)。
 

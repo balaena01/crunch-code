@@ -928,7 +928,7 @@ export class PartySelect {
       const row = el('div', 'hc-equip');
       for (const e of eq) {
         const b = el('i', '', equipGlyph(e.icon));
-        b.style.setProperty('--eq', e.color);
+        b.style.setProperty('--eq', toVar(e.color));
         b.title = e.name;
         row.appendChild(b);
       }
