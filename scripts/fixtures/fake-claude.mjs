@@ -7,6 +7,8 @@
 //     one user message               → thinking, text, a Bash tool call that asks permission
 //                                      (can_use_tool), its result, a final answer, a result
 //     the answer reports which flags it got (resume id, appended prompt) so tests can check them
+//     markers in the prompt slow it down, to look at the waiting screens: [hidden-think:ms] (a thinking
+//     block with no text), [slow-tooluse:ms] (a pause before the tool call), [slow-tool:ms] (a long command)
 //   claude -p … --json-schema <schema> --disallowedTools <list>   (the orchestrator's planner / reviewer)
 //     one user message               → asks to Write once (must come back denied: READ), then a
 //                                      result with structured_output: a plan, verdicts for every
@@ -136,11 +138,18 @@ rl.on('line', async (line) => {
     const ev = (event) => out({ type: 'stream_event', event, session_id: session, parent_tool_use_id: null });
     ev({ type: 'message_start', message: { usage: { input_tokens: 120 } } });
     ev({ type: 'content_block_start', index: 0, content_block: { type: 'thinking' } });
-    ev({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Look at the folder first.' } });
+    // "[hidden-think]" in the prompt: the thinking text never comes (as with Opus 5.5), only a pause
+    // ("[hidden-think:9000]": a pause of 9 s, to look at the screen while it waits)
+    const hidden = /\[hidden-think(?::(\d+))?\]/.exec(prompt);
+    if (hidden) await new Promise((r) => setTimeout(r, Math.min(120000, Number(hidden[1]) || 300)));
+    else ev({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Look at the folder first.' } });
     ev({ type: 'content_block_stop', index: 0 });
     ev({ type: 'content_block_start', index: 1, content_block: { type: 'text' } });
     ev({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Checking. ' } });
     ev({ type: 'content_block_stop', index: 1 });
+    // "[slow-tooluse:6000]": 6 s pass between the text and the tool call (the model writes a long tool input)
+    const slowUse = /\[slow-tooluse:(\d+)\]/.exec(prompt);
+    if (slowUse) await new Promise((r) => setTimeout(r, Math.min(120000, Number(slowUse[1]) || 0)));
     out({ type: 'assistant', message: { content: [{ type: 'text', text: 'Checking. ' }, { type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'echo hi', description: 'say hi' } }] }, parent_tool_use_id: null, session_id: session });
     // a subagent's message must not show up in the main transcript
     out({ type: 'assistant', message: { content: [{ type: 'text', text: 'SUBAGENT NOISE' }] }, parent_tool_use_id: 'toolu_task', session_id: session });
@@ -148,6 +157,10 @@ rl.on('line', async (line) => {
       pendingPermission = resolve;
       out({ type: 'control_request', request_id: 'perm-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'echo hi', description: 'say hi' }, tool_use_id: 'toolu_1' } });
     });
+    if (interrupted) return;
+    // "[slow-tool:40000]": the allowed command runs 40 s before its result comes (a long Bash)
+    const slow = /\[slow-tool:(\d+)\]/.exec(prompt);
+    if (allowed && slow) await new Promise((r) => setTimeout(r, Math.min(300000, Number(slow[1]) || 0)));
     if (interrupted) return;
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: allowed ? 'hi' : 'The user denied this action.', is_error: !allowed }] }, parent_tool_use_id: null, session_id: session });
     // --mcp-config: read the servers it was given and use the first one's "add" tool (asking first), the way

@@ -74,8 +74,10 @@ turn.start
   context {instructions:{status,files}, runtime:{date,tz,branch}, tokens}   ← AGENTS.md / 環境を足したターンだけ
   step.start {step}
     prefill.start {segments:[{label,tokens,cached}]}   → BREAKTHROUGH
-    prefill.end                                        → 初回トークン
-    thinking.delta {text} … thinking.end               → DEEP DIVE
+    prefill.end                                        → モデルが答え始めた（PREFILL CLEAR!）
+    thinking.start {redacted?}                         → DEEP DIVE（思考のブロックが始まった。中身が来なくても出る）
+    thinking.delta {text} … thinking.end               → DEEP DIVE（delta が1つもなければ「中身は届かなかった」と秒数）
+    ※ FIRST TOKEN / TTFT は prefill.end ではなく、最初の thinking.delta・text.delta・tool.call の t で測る
     text.delta {text}                                  → LOOT STREAM
     tool.call {id,name,args} / tool.result {id,ok,summary,output}
     workflow.start {workflow:{id,title,phases:[{id,title,members:[{id,label}]}]}}

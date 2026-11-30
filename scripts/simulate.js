@@ -657,6 +657,128 @@ try {
   check(act.finished && act.total === 3 && act.stampText() === '3 TOOLS' && act.items.map((x) => x.name).join() === 'add,echo,slow', `the bag finds the tools and stamps (${act.total} tools, ${frames} frames)`);
   check(frames < 90, `the bag is quick: done in ${(frames / 60).toFixed(2)} s`);
 }
+// ── waiting for the AI, a thinking block without text, a long tool, the tap line ──
+// What a phone showed during an Opus 5.5 turn: PREFILL, then a thinking block that sends no text, then a
+// Bash that runs for a minute. Nothing may look or sound stopped, and the tap line must match the scene.
+const waits = { thinkPulses: 0, waitTicks: 0, castPulses: 0, marks: [], coreReward: 0, hints: {} };
+try {
+  const { hasKey } = await import('../web/js/i18n.js');
+  const count = (name, fn) => {
+    const orig = sfx[name].bind(sfx);
+    sfx[name] = (...a) => {
+      fn(...a);
+      return orig(...a);
+    };
+  };
+  count('thinkPulse', () => waits.thinkPulses++);
+  count('waitTick', () => waits.waitTicks++);
+  count('castPulse', () => waits.castPulses++);
+  count('castMilestone', (lv) => waits.marks.push(lv));
+  const frames = (sec, quiet = null) => {
+    for (let k = 0; k < sec * 60; k++) {
+      if (quiet) arena.waiting(quiet());
+      stepFrame();
+    }
+  };
+  arena.resetTurn();
+  arena.lockUntil = 0;
+  arena.setScene('idle');
+  const hint = () => {
+    const h = arena.tapHint();
+    waits.hints[arena.scene] = h.tap;
+    check(hasKey(h.tap) && (!h.hold || hasKey(h.hold)), `tap line: ${h.tap} / ${h.hold} must be in the locale files`);
+    return h;
+  };
+  check(hint().tap === 'arena.tap.idle', 'idle: the tap line says taps earn Cr only while the AI works');
+  // PREFILL: hit the wall, hold for rapid hits
+  arena.startPrefill([{ label: 'PROMPT', tokens: 595, cached: false }], 100);
+  frames(0.3);
+  const hp = hint();
+  check(arena.scene === 'prefill' && hp.tap === 'arena.tap.prefill' && hp.hold === 'arena.tap.rapid', `prefill tap line: ${hp.tap} / ${hp.hold}`);
+  // the prefill ends with the start of a thinking block; no text and no other event follows
+  arena.prefillEnd();
+  frames(1);
+  check(arena.tapHint().tap === 'arena.tap.prefillDone', `after the walls: ${arena.tapHint().tap}`);
+  arena.waiting(1);
+  check(!arena.waitShown(), 'one quiet second is not a wait yet');
+  let quietFrom = arena.t;
+  frames(6, () => arena.t - quietFrom);
+  check(arena.waitShown() && waits.waitTicks >= 2, `the stopped BREAKTHROUGH screen says WAITING after 3 s and ticks every 2 s (${waits.waitTicks} ticks in 6 s)`);
+  arena.request('think');
+  arena.thinkStart();
+  quietFrom = arena.t;
+  frames(12, () => arena.t - quietFrom);
+  check(arena.scene === 'think' && arena.thinkBlind && !arena.waitShown(), `a thinking block without text is the THINK scene with its own count (scene ${arena.scene}, blind ${arena.thinkBlind})`);
+  check(waits.thinkPulses >= 4, `thinking without text pulses every 2.5 s (${waits.thinkPulses} in 12 s)`);
+  const ht = hint();
+  check(ht.tap === 'arena.tap.thinkCore', `thinking without stars: the tap line points at the core (${ht.tap})`);
+  const onReward = arena.onReward;
+  arena.onReward = (amount) => (waits.coreReward += amount);
+  arena.click({ clientX: 800 + arena.w / 2, clientY: 80 + arena.h * 0.5 });
+  arena.onReward = onReward;
+  arena.hold = null;
+  check(waits.coreReward > 0, 'a tap on the core pays while the thinking text does not come');
+  arena.thinkEnd();
+  check(!arena.thinkBlind && arena.th.lastSecs >= 11.9, `thinkEnd closes the block (${arena.th.lastSecs && arena.th.lastSecs.toFixed(1)} s)`);
+  // a Bash that runs for 65 s: a tick every 2.5 s and marks at 10 s, 30 s and 1:00
+  arena.toolCall({ id: 'long1', name: 'Bash', args: JSON.stringify({ command: 'npm test' }) }, { level: 1 });
+  arena.request('tool');
+  quietFrom = arena.t;
+  frames(65, () => arena.t - quietFrom);
+  const c = arena.tl.cur;
+  check(arena.scene === 'tool' && c && c.phase === 'work' && !arena.waitShown(), `a running tool card keeps the stage and counts the time itself (scene ${arena.scene}, ${c && c.phase})`);
+  check(waits.marks.join() === '1,2,3' && c && c.markI === 3, `marks at 10 s, 30 s, 1:00 (${waits.marks.join()})`);
+  check(waits.castPulses >= 24, `a tick every 2.5 s while it runs (${waits.castPulses} in 65 s)`);
+  check(arena.tapHint().tap === 'arena.tap.tool', `tool tap line: ${arena.tapHint().tap}`);
+  const stampsBefore = stamps.length;
+  arena.toolResult({ id: 'long1', ok: true, summary: 'exit 0', output: 'ok 1\nok 2' });
+  arena.waiting(0);
+  frames(3);
+  check(stamps.length === stampsBefore + 1 && !arena.tl.cur, 'the long card still lands its stamp when the result comes');
+  // write / boss lines, and no wait while a BOSS waits on you
+  arena.request('write');
+  arena.textDelta('hello world', 3, 3);
+  frames(0.5);
+  check(hint().tap === 'arena.tap.write', `write tap line: ${arena.tapHint().tap}`);
+  arena.encounterStart({ tool: 'run_command', name: 'run_command', color: '#ff3b5c', risk: 'medium', target: 'rm -rf x' });
+  arena.waiting(30);
+  check(arena.scene === 'boss' && !arena.waitShown() && hint().tap === 'arena.tap.boss', `a BOSS shows no WAITING and its tap line says the buttons answer (${arena.scene}, ${arena.tapHint().tap})`);
+  arena.encounterResolve('deny');
+  arena.waiting(0);
+  frames(2);
+  arena.resetTurn();
+  arena.setScene('idle');
+  frames(1);
+} catch (err) {
+  failures.push(`waiting exception: ${err.stack || err}`);
+}
+// the battle clock stops while the AI is quiet: the COMBO does not run out (heat.js)
+{
+  const doc = globalThis.document;
+  globalThis.document = { body: { classList: { toggle() {} } }, documentElement: { classList: { contains: () => false } } };
+  try {
+    const { Heat } = await import('../web/js/heat.js');
+    const root = { dataset: {}, style: { setProperty() {} } };
+    const h = new Heat({ root });
+    h.start({ power: 100, mult: 1 });
+    h.hit(0.4);
+    h.hit(0.4);
+    const tick = (sec, waiting) => {
+      for (let k = 0; k < sec * 60; k++) h.tick(1 / 60, { waiting });
+    };
+    tick(1, false);
+    const battle = h.battle;
+    tick(45, true);
+    check(h.combo === 2 && h.battle === battle, `45 s of waiting keeps the COMBO and BATTLE (combo ${h.combo}, battle ${h.battle.toFixed(2)} vs ${battle.toFixed(2)})`);
+    tick(7, false);
+    check(h.combo === 0, `without the wait the COMBO still runs out after its window (combo ${h.combo})`);
+    waits.heat = `combo kept through 45 s of waiting`;
+  } catch (err) {
+    failures.push(`heat exception: ${err.stack || err}`);
+  }
+  if (doc === undefined) delete globalThis.document;
+  else globalThis.document = doc;
+}
 check(maxActive < 700, `audio voice budget exceeded in party mode: ${maxActive} active sources`);
 check(fx.rockets.length === 0 && fx.stars.length === 0 && fx.bolts.length === 0 && fx.queue.length === 0, 'fx styles left objects behind after the party RAID');
 
@@ -665,6 +787,7 @@ Object.assign(summary, {
   partyJoin: party.restore,
   partyBenched: party.benched,
   partyStop: party.stop,
+  waiting: `wait ticks ${waits.waitTicks} · think pulses ${waits.thinkPulses} · cast ticks ${waits.castPulses} · marks ${waits.marks.join('/')} · ${waits.heat || 'heat ?'}`,
   maxActiveVoices: maxActive,
 });
 

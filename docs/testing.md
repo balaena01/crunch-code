@@ -53,6 +53,11 @@ GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.git
 - BGM が止まる
 - 同時発音数が上限内に収まる
 - FX のオブジェクトが残らない
+- AI を待つ場面（Opus 5.5 のターンをまねる）: 壁が割れたあと3秒で WAITING と2秒ごとの音、中身のない思考は THINK の場面で2.5秒ごとの音と核のタップで Cr、65秒動く Bash は2.5秒ごとの音と 10秒・30秒・1分の区切り、結果が来ればスタンプまで届く、BOSS の間は WAITING を出さない
+- ARENA の下のタップの行が、場面ごとに正しいキーを出し、そのキーが言語ファイルにある
+- 待っている間（`heat.tick` の `waiting`）は COMBO と BATTLE が下がらず、待ちが終われば COMBO は時間で切れる
+
+サーバーテストでは、偽 Claude Code の思考が `prefill.end → thinking.start → thinking.delta → thinking.end` の順で届くこと、プロンプトに `[hidden-think]` があると中身のない思考（`thinking.start` から約300ms後に `thinking.end`、delta なし）になること、偽 Codex の reasoning が `thinking.start` から始まることを確かめる。偽 Claude Code は、画面を見るための目印 `[hidden-think:ミリ秒]`・`[slow-tooluse:ミリ秒]`・`[slow-tool:ミリ秒]` で、思考・ツール呼び出し・コマンドの結果を遅らせられる。
 
 ## 言語
 

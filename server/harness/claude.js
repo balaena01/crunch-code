@@ -367,7 +367,15 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
             if (ev.type === 'content_block_start') {
               const kind = ev.content_block && ev.content_block.type;
               blocks.set(ev.index, kind);
-              if (kind === 'thinking' || kind === 'redacted_thinking') endPrefill();
+              // the model has started its answer with a thinking block. Some models (Opus 5.5) never send
+              // its text (no thinking_delta), so the block start itself says "thinking" to the page
+              if (kind === 'thinking' || kind === 'redacted_thinking') {
+                endPrefill();
+                if (!thinkingOpen) {
+                  thinkingOpen = true;
+                  emit({ type: 'thinking.start', ...(kind === 'redacted_thinking' ? { redacted: true } : {}) });
+                }
+              }
             } else if (ev.type === 'content_block_delta') {
               const d = ev.delta || {};
               if (d.type === 'thinking_delta' && d.thinking) {
@@ -381,7 +389,8 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
                 emit({ type: 'text.delta', text: d.text });
               }
             } else if (ev.type === 'content_block_stop') {
-              if (blocks.get(ev.index) === 'thinking') closeThinking();
+              const kind = blocks.get(ev.index);
+              if (kind === 'thinking' || kind === 'redacted_thinking') closeThinking();
             } else if (ev.type === 'message_delta' && ev.usage) {
               // usage arrives with the final result too; nothing to do per message
             }

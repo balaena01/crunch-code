@@ -1838,4 +1838,40 @@ export class Sfx {
     if (!this.gate('ui', 25)) return;
     this.tone({ f: 2100, dur: 0.02, vol: 0.03, wet: 0.05 });
   }
+
+  // ── waiting for the AI ──
+  // These are in the middle of the range on purpose: a phone speaker drops the low hum and the tiny clicks,
+  // so a long wait sounded silent on an iPhone.
+  // no event for a few seconds: a soft wooden tick-tock, and every 4th one a quiet note that climbs
+  waitTick(n = 0) {
+    if (!this.live || !this.gate('wait', 400)) return;
+    const pan = n % 2 ? 0.25 : -0.25;
+    this.tone({ f: n % 2 ? 1180 : 1480, type: 'triangle', dur: 0.05, vol: 0.045, wet: 0.12, pan });
+    this.noise({ dur: 0.012, vol: 0.035, type: 'bandpass', f: 2600, q: 4, wet: 0.05, pan });
+    if (n % 4 === 3) this.shepard({ step: n, t: 0.06, dur: 0.5, vol: 0.026, type: 'sine', pan: -pan });
+  }
+
+  // a thinking block whose text never comes: a soft ping that climbs its own endless ladder
+  thinkPulse(n = 0) {
+    if (!this.live || !this.gate('thinkPulse', 400)) return;
+    this.shepard({ step: n * 2, dur: 0.7, vol: 0.034, type: 'sine', pan: Math.sin(n) * 0.5 });
+    this.tone({ t: 0.02, f: hz(penta(9 + (n % 5)) + 12), dur: 0.4, vol: 0.018, wet: 0.7 });
+  }
+
+  // a tool that keeps running: a clock tick every couple of seconds (a lower tock every 4th)
+  castPulse(n = 0) {
+    if (!this.live || !this.gate('castPulse', 400)) return;
+    const low = n % 4 === 0;
+    this.tone({ f: low ? 660 : 990, type: 'triangle', dur: 0.06, vol: low ? 0.05 : 0.04, wet: 0.15 });
+    this.noise({ dur: 0.01, vol: 0.04, type: 'bandpass', f: 3200, q: 3, wet: 0.05 });
+  }
+
+  // a running tool passed 10 s / 30 s / 60 s / 120 s…: a short rising figure, longer for each mark
+  castMilestone(level = 1) {
+    if (!this.live) return;
+    const notes = [[0, 7], [0, 4, 7], [0, 4, 7, 12], [0, 4, 7, 12, 16]][Math.min(3, Math.max(0, level - 1))];
+    notes.forEach((s, i) => this.note('chip', { t: i * 0.07, semi: 12 + s, dur: 0.09, vol: 0.05 }));
+    if (level >= 2) this.noise({ dur: 0.25, vol: 0.04, type: 'bandpass', f: 1200, f2: 6000, q: 1.2, wet: 0.2 });
+    if (level >= 3) this.bell({ t: notes.length * 0.07, f: hz(36), vol: 0.045, dur: 1.1 });
+  }
 }

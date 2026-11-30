@@ -1384,6 +1384,17 @@ check((() => {
   return b && JSON.stringify(b.heads) === '["echo hi"]';
 })(), 'a Claude Code Bash request carries the command\'s heads');
 check(th1.evs.some((e) => e.type === 'thinking.delta') && th1.evs.some((e) => e.type === 'usage' && e.cacheHit === 1000) && th1.evs[th1.evs.length - 1].outcome === 'ok', 'thinking, usage and a clean end come through');
+{
+  // a thinking block is said by its start: once, after the prefill, closed by thinking.end
+  const order = th1.evs.map((e) => e.type).filter((x) => ['prefill.end', 'thinking.start', 'thinking.delta', 'thinking.end'].includes(x));
+  check(order.slice(0, 4).join() === 'prefill.end,thinking.start,thinking.delta,thinking.end', `Claude Code: prefill.end → thinking.start → thinking.delta → thinking.end (${order.join(', ')})`);
+  // Opus 5.5 style: the thinking block sends no text; the page still hears that it is thinking, and for how long
+  const th0 = await sessionTurn(H1.id, 'think quietly [hidden-think]', () => 'deny');
+  await th0.st.done;
+  const start = th0.evs.find((e) => e.type === 'thinking.start');
+  const end = th0.evs.find((e) => e.type === 'thinking.end');
+  check(start && end && end.seq > start.seq && end.t - start.t >= 250 && !th0.evs.some((e) => e.type === 'thinking.delta') && th0.evs[th0.evs.length - 1].outcome === 'ok', `a thinking block without text: thinking.start, then thinking.end about 300 ms later, no delta (${start && end ? end.t - start.t : '?'} ms)`);
+}
 // a limit notice during the turn (rate_limit_event) becomes one 'limit' event, said once
 {
   const tl = await sessionTurn(H1.id, 'check [limit]', () => 'deny');
@@ -1403,6 +1414,10 @@ const tc1 = await sessionTurn(H2.id, 'run the tests', () => 'allow');
 await tc1.st.done;
 check(tc1.evs.some((e) => e.type === 'approval.request' && e.tool === 'run_command' && e.target === 'npm test') && tc1.evs.some((e) => e.type === 'tool.result' && e.ok && e.summary === 'exit 0'), 'Codex asks approval → BOSS ENCOUNTER → the command result comes back');
 check(['decision=accept', 'rules=yes', 'scratch=yes', 'model=fake-codex', 'effort=low', 'resumed=no', 'sandbox=readOnly'].every((x) => said(tc1).includes(x)) && tc1.evs.some((e) => e.type === 'thinking.delta'), `Codex turn (read-only sandbox, reply rules, scratch folder, model, effort): ${said(tc1)}`);
+{
+  const order = tc1.evs.map((e) => e.type).filter((x) => ['thinking.start', 'thinking.delta', 'thinking.end'].includes(x));
+  check(order.slice(0, 3).join() === 'thinking.start,thinking.delta,thinking.end', `Codex: a reasoning item says thinking.start before its text (${order.join(', ')})`);
+}
 const tc2 = await sessionTurn(H2.id, 'again', () => 'deny');
 await tc2.st.done;
 check(said(tc2).includes('resumed=yes') && said(tc2).includes('decision=decline') && tc2.evs.some((e) => e.type === 'tool.result' && !e.ok && e.summary === 'denied by user'), `the next turn resumes the Codex thread, and "deny" becomes decline: ${said(tc2)}`);

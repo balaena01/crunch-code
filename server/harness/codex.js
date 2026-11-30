@@ -336,6 +336,15 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       case 'item/started': {
         const item = p.item || {};
         items.set(item.id, item);
+        // a reasoning item: the model is thinking, even when no summary text follows
+        if (item.type === 'reasoning') {
+          endPrefill();
+          if (!thinkingOpen) {
+            thinkingOpen = true;
+            emit({ type: 'thinking.start' });
+          }
+          break;
+        }
         const call = toolCallFor(item);
         if (call) {
           endPrefill();
