@@ -197,11 +197,65 @@ if (!record) {
 }
 
 
+{
+  const ok = await guardedWriteTurn(false);
+  check(ok.asked.length === 1 && ok.asked[0] === ok.target && ok.written && ok.result && ok.result.ok, `our own loop asks the write guard with the absolute path, and writes when allowed (${JSON.stringify(ok.asked)}, written ${ok.written})`);
+  const no = await guardedWriteTurn(true);
+  check(no.asked.length === 1 && !no.written && no.result && !no.result.ok && /kernel refused/.test(no.result.summary), `a write the guard refuses does not happen (${no.result && no.result.summary}, written ${no.written})`);
+}
+
 // ── 1b. our own loop: the step limit ends on an answer, never on a bare tool result ──
 // A fake chat-completions endpoint. While tools are offered it calls read_file for the first
 // `toolsUntil` requests and then answers; without tools it answers (or, with toolOnLast, still
 // tries a tool call). An orchestrator worker's report is the text after its last tool call, so a
 // turn that ends on a tool result leaves the next task with "(no summary)".
+// enforced RAID: our own loop's write_file must reach the write guard with its absolute path (the
+// arguments arrive as JSON text), and a refused write must not happen
+async function guardedWriteTurn(refuse) {
+  const { runAgentTurn } = await import('../server/agent.js');
+  let n = 0;
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      n++;
+      const send = (o) => res.write(`data: ${JSON.stringify(o)}\n\n`);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (n === 1) {
+        send({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'w1', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'guarded/out.txt', content: 'hi' }) } }] } }] });
+        send({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] });
+      } else {
+        send({ choices: [{ index: 0, delta: { content: 'done' } }] });
+        send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] });
+      }
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const asked = [];
+  const evs = [];
+  const target = path.join(tmp, 'guarded', 'out.txt');
+  fs.rmSync(path.join(tmp, 'guarded'), { recursive: true, force: true });
+  try {
+    await runAgentTurn({
+      config: {
+        apiKey: 'x', baseURL: `http://127.0.0.1:${srv.address().port}/v1`, model: 'fake', vision: false, workspace: tmp, maxSteps: 3, effort: null, replyLang: null, permission: 'edit',
+        guardWrite: async (abs, run) => {
+          asked.push(abs);
+          return refuse ? { refused: 'the task does not hold it' } : { result: await run() };
+        },
+      },
+      messages: [{ role: 'user', content: 'write it' }],
+      emit: (e) => evs.push(e),
+      signal: new AbortController().signal,
+      approve: async () => 'allow',
+    });
+  } finally {
+    srv.close();
+  }
+  const result = evs.find((e) => e.type === 'tool.result');
+  return { asked, result, written: fs.existsSync(target), target };
+}
+
 async function fakeModelTurn({ maxSteps, toolsUntil = Infinity, toolOnLast = false }) {
   const { runAgentTurn } = await import('../server/agent.js');
   const reqs = [];

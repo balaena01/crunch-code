@@ -175,9 +175,18 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   const known = new Set(defs.map((d) => d.function.name));
   // enforced RAID: a file write first asks the kernel (through the gate) whether this worker still holds the
   // task and the path; the check and the write are one step, so a lease cannot run out in between
-  const guarded = async (name, args, run) => {
-    if (!config.guardWrite || (name !== 'write_file' && name !== 'edit_file') || !args || typeof args.path !== 'string') return run();
-    const g = await config.guardWrite(path.resolve(config.workspace, args.path), run);
+  // (the arguments arrive as the model's JSON text; a write whose path cannot be read is refused, not let through)
+  const guarded = async (name, rawArgs, run) => {
+    if (!config.guardWrite || (name !== 'write_file' && name !== 'edit_file')) return run();
+    let target = null;
+    try {
+      const a = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : rawArgs;
+      target = a && typeof a.path === 'string' && a.path ? a.path : null;
+    } catch {
+      target = null;
+    }
+    if (!target) return { ok: false, summary: 'kernel refused', output: 'The kernel could not check this write: the path is missing. Do not retry; stop and report.' };
+    const g = await config.guardWrite(path.resolve(config.workspace, target), run);
     if (g.refused) return { ok: false, summary: 'kernel refused', output: `The kernel refused this write: ${g.refused}. Do not retry; stop and report.` };
     return g.result;
   };
