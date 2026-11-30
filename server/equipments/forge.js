@@ -7,8 +7,9 @@
 //   - each proposal must pass the same parser as a pasted config (index.js parseImport)
 //   - it then goes through the same preview (the command it runs, the URL it connects to) and is installed
 //     only when the user confirms
-// While the model works, it may read (Claude Code: WebSearch, WebFetch, Read, Grep, Glob); every other
-// approval it asks for is refused, so it writes nothing and runs nothing.
+// What the model can read depends on its kind: our own loop gets no tools here (it writes from what it
+// remembers); a harness may read (Claude Code: WebSearch, WebFetch, Read, Grep, Glob) and every other approval
+// it asks for is refused, so it writes nothing and runs nothing.
 import { askJson } from '../orchestrator/structured.js';
 import { parseImport } from './index.js';
 
