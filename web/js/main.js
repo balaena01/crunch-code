@@ -11,7 +11,7 @@ import { OptionsMenu } from './settings.js';
 import { NewSessionDialog, ModelMenu } from './newsession.js';
 import { Grimoire } from './grimoire.js';
 import { Guild } from './guild.js';
-import { UsagePanel } from './usage.js';
+import { UsagePanel, windowName as usageWindow, fmtWhen as usageWhen } from './usage.js';
 import { PermissionMenu, permOf } from './permission.js';
 import { replayTurn } from './replay.js';
 import { Attachments, thumbnail } from './attachments.js';
@@ -616,6 +616,9 @@ function viewEvent(v, ev) {
     case 'notice':
       v.notice(ev.key ? t(ev.key, ev.vars) : ev.message);
       break;
+    case 'limit':
+      v.notice(limitText(ev));
+      break;
     case 'context':
       v.context(ev);
       break;
@@ -838,6 +841,9 @@ function handle(ev) {
       break;
     case 'notice':
       quest('⚠', ev.key ? t(ev.key, ev.vars) : ev.message, C.lemon);
+      break;
+    case 'limit':
+      limitFx(ev);
       break;
     case 'context':
       onContextEvent(ev);
@@ -1762,6 +1768,26 @@ function equipFx({ id, on }) {
 }
 
 // STUCK: a dull double buzz, the arena jolts, "STUCK ×n" over it and a red line in the quest log, so a model
+// a harness says during the turn that a plan window is nearly or fully used up (server/harness/claude.js,
+// codex.js): the ARENA, the quest log and a toast say it at once, and the USAGE button reads again
+function limitText(ev) {
+  const win = usageWindow({ minutes: ev.minutes, scope: ev.scope, label: '' });
+  const when = ev.resetsAt ? t('main.limit.resets', { when: usageWhen(ev.resetsAt) }) : '';
+  if (ev.level === 'reached') return t('main.limit.reached', { name: ev.label, win, when });
+  return t('main.limit.warning', { name: ev.label, win, pct: ev.usedPercent == null ? '?' : ev.usedPercent, when });
+}
+function limitFx(ev) {
+  const text = limitText(ev);
+  const reached = ev.level === 'reached';
+  if (reached) sfx.stuck();
+  else sfx.tick();
+  arena.limit(reached ? 'LIMIT!' : `LIMIT ${ev.usedPercent == null ? '' : `${Math.round(ev.usedPercent)}%`}`.trim(), reached);
+  quest(reached ? '⛔' : '◔', text, reached ? C.red : C.orange);
+  toast(text, reached ? C.red : C.orange, () => usage.open());
+  if (mobile.on) mobile.ticker('◔', text);
+  usage.refreshBadge(true);
+}
+
 // repeating a failing call is visible at once (our own loop also tells the model, server/agent.js)
 function stuckFx(name, n) {
   sfx.stuck();
@@ -3140,6 +3166,7 @@ $('btn-guild').addEventListener('click', () => {
   guild.open();
 });
 const usage = new UsagePanel($('usage'), { sfx });
+usage.startBadge($('btn-usage'));
 $('btn-usage').addEventListener('click', () => {
   sfx.init();
   usage.open();

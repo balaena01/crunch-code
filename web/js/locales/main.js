@@ -1,6 +1,9 @@
 // main strings. Keys: see web/js/i18n.js.
 export default {
   ja: {
+    'main.limit.warning': '{name} の上限が近い: {win} {pct}% 使用{when}',
+    'main.limit.reached': '{name} の上限に達しました: {win}{when}',
+    'main.limit.resets': '。リセット {when}',
     'main.sound.on': '音 ON',
     'main.swarm.noKernel': 'Swarm はカーネルがないと動きません（README のカーネルの項）',
     'main.swarm.start': 'SWARM 開始 · 計画なし、全部の操作はカーネルを通る',
@@ -162,6 +165,9 @@ export default {
     'main.ready.line3': 'セッションは並列に走る: <kbd>Alt</kbd>+<kbd>N</kbd> 新規（フォルダとモデルを選ぶ）、<kbd>Alt</kbd>+<kbd>M</kbd> モデル持ち替え、<kbd>Alt</kbd>+<kbd>1〜9</kbd> 移動、<kbd>Alt</kbd>+<kbd>J</kbd> 承認待ち・完了へジャンプ、<kbd>Ctrl</kbd>+<kbd>K</kbd> 一覧。',
   },
   en: {
+    'main.limit.warning': '{name} is near its limit: {win} {pct}% used{when}',
+    'main.limit.reached': '{name} reached its limit: {win}{when}',
+    'main.limit.resets': '. Resets {when}',
     'main.sound.on': 'SOUND ON',
     'main.swarm.noKernel': 'The Swarm needs the kernel (README, kernel)',
     'main.swarm.start': 'SWARM START · no plan, every operation through the kernel',

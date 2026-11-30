@@ -21,6 +21,7 @@ import { newRunId, saveRun, loadRun, saveWorker, loadWorker, listRunIds, snapsho
 import { PLAN_SCHEMA, SPECIFY_SCHEMA, PLANNER_SYSTEM, plannerPrompt, specifyPrompt, normalizePlan, fallbackPlan, expandWorkflow, hasCycle, addLevels, addFileDeps } from './planner.js';
 import { askJson } from './structured.js';
 import { assign, nextCandidate, providerOf, benchMatcher, olderVersions, newestVersions } from './policy.js';
+import { nearLimit } from '../usage.js';
 import { runDag } from './scheduler.js';
 import { newDispatch, workerPrompt, runDispatch, endDispatchStreams, summaryOf } from './worker.js';
 import { detect, dirtyFiles, Worktrees, cleanupRecorded, WORKTREES_DIR } from './worktree.js';
@@ -336,6 +337,7 @@ class Raid {
       providerLimits: this.config.providerLimits,
       typeDef: (id) => this.o.store.typeDef(id),
       resolve: (ref) => this.o.settings.resolve(ref),
+      nearLimit: nearLimit(this.o.settings.models()),
     };
   }
 

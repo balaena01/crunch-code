@@ -136,10 +136,13 @@ export function rankCandidates(task, ctx, run = newRunState(), { exclude = [] } 
     const prov = providerOf(c.modelRef);
     const limit = providerLimits[prov] || providerLimits['*'] || 99;
     if ((run.providers.get(prov) || 0) >= limit) score -= 0.1;
-    return { ...c, n: b.n, ok: b.ok, meanMs: b.n ? b.ms / b.n : Infinity, base, score, goodAt, untried: b.n === 0, explores: b.n === 0 && anyTried };
+    // a model whose plan is 90 % used or more (USAGE) goes after every other candidate
+    const nearLimit = ctx.nearLimit ? ctx.nearLimit(c.modelRef) : null;
+    return { ...c, n: b.n, ok: b.ok, meanMs: b.n ? b.ms / b.n : Infinity, base, score, goodAt, untried: b.n === 0, explores: b.n === 0 && anyTried, nearLimit };
   });
   scored.sort(
     (a, b) =>
+      (a.nearLimit ? 1 : 0) - (b.nearLimit ? 1 : 0) ||
       b.score - a.score ||
       b.n - a.n ||
       (a.preferIdx == null ? Infinity : a.preferIdx) - (b.preferIdx == null ? Infinity : b.preferIdx) ||
@@ -157,6 +160,7 @@ export function reasonOf(c, lang = 'ja') {
   if (c.preferIdx != null) parts.push(msg(lang, 'orch.reason.preferred'));
   if (c.goodAt) parts.push(msg(lang, 'orch.reason.goodAt'));
   parts.push(c.n ? `${pct(c.base)} · ${c.ok}/${c.n}` : msg(lang, 'orch.reason.untried'));
+  if (c.nearLimit) parts.push(msg(lang, 'orch.reason.nearLimit', { pct: c.nearLimit.pct }));
   return parts.join(' · ');
 }
 
@@ -164,13 +168,16 @@ export function suggestionOf(c, lang) {
   const n = c.n || 0;
   const rate = n ? (c.ok + 1) / (n + 2) : null;
   const rank = !n ? '?' : rate >= 0.85 && n >= 5 ? 'S' : rate >= 0.7 ? 'A' : rate >= 0.55 ? 'B' : rate >= 0.4 ? 'C' : 'D';
-  return { modelRef: c.modelRef, profileId: c.profileId, label: c.model ? c.model.label : c.modelRef, score: Math.round(c.score * 100) / 100, reason: reasonOf(c, lang), rank };
+  return { modelRef: c.modelRef, profileId: c.profileId, label: c.model ? c.model.label : c.modelRef, score: Math.round(c.score * 100) / 100, reason: reasonOf(c, lang), rank, ...(c.nearLimit ? { nearLimit: c.nearLimit.pct } : {}) };
 }
 
 // pick one candidate by the rule's strategy; bumpRR(type) → the round-robin pointer
+// (a model near its plan's limit is picked only when nothing else is left)
 function pick(task, ranked, ctx, { bumpRR }) {
-  const { rule, list } = ranked;
-  if (!list.length) return null;
+  const { rule } = ranked;
+  if (!ranked.list.length) return null;
+  const room = ranked.list.filter((c) => !c.nearLimit);
+  const list = room.length ? room : ranked.list;
   if (rule.strategy === 'fixed') return list.filter((c) => c.preferIdx != null).sort((a, b) => a.preferIdx - b.preferIdx)[0] || list[0];
   if (rule.strategy === 'round-robin') {
     const pool = list.some((c) => c.preferIdx != null) ? list.filter((c) => c.preferIdx != null).sort((a, b) => a.preferIdx - b.preferIdx) : list.slice().sort((a, b) => a.order - b.order);
