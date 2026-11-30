@@ -6,7 +6,8 @@
 //   node scripts/kernel-release.mjs status        what is pinned, and whether it matches the source
 //   node scripts/kernel-release.mjs fetch         download this machine's kernel now (also done on first need)
 //   node scripts/kernel-release.mjs pin <tag>     pin a release that CI built (kernel-release.yml) after a
-//                                                 kernel change: reads its SHA256SUMS and SOURCE
+//                                                 kernel change: reads its SHA256SUMS and SOURCE, and adds
+//                                                 the release line to site/changelog.json
 //   node scripts/kernel-release.mjs verify        CI: this machine's build must be byte-identical to the
 //                                                 pinned file (when the pin is for this source)
 import fs from 'node:fs';
@@ -43,6 +44,10 @@ if (cmd === 'status') {
   if (source !== sourceHash()) console.log(`::warning::${tag} was built from source ${source.slice(0, 12)}, the checkout has ${sourceHash().slice(0, 12)}`);
   fs.writeFileSync(RELEASE, `${JSON.stringify({ tag, repo, source, files }, null, 2)}\n`);
   console.log(`pinned ${tag}: ${Object.keys(files).join(', ')}`);
+  // the website's changelog gets the release line (both languages) on the tag's date
+  const { addRelease } = await import('./site-changelog.mjs');
+  const added = addRelease(tag);
+  console.log(`site/changelog.json ${added.date}: ${added.item.en}`);
 } else if (cmd === 'verify') {
   const r = readRelease();
   const built = path.join(ROOT, 'kernel', '.lake', 'build', 'bin', EXE);
