@@ -7,19 +7,23 @@ import { DATA_DIR } from './settings.js';
 // The app's own data folder (settings with saved API keys, sessions, push keys) is never the AI's to read
 // or write (Issue #6), even when the work folder contains it (a work folder set to the home folder).
 // A command that names it is high risk and always asks, whatever the permission mode (approvals.js).
-// The one exception: <data folder>/worktrees, where RAID workers do their tasks (each in its own folder,
-// and the usual workspace check keeps a worker inside its own).
+// Two exceptions: <data folder>/worktrees, where RAID workers do their tasks (each in its own folder,
+// and the usual workspace check keeps a worker inside its own), and <data folder>/scratch, where each
+// session keeps its temporary files (scratch/<session id>, deleted with the session).
 export const OFF_LIMITS = [DATA_DIR]; // (exported so the tests can add stand-in folders)
-export const OFF_LIMITS_EXCEPT = [path.join(DATA_DIR, 'worktrees')];
+export const SCRATCH_ROOT = path.join(DATA_DIR, 'scratch');
+export const OFF_LIMITS_EXCEPT = [path.join(DATA_DIR, 'worktrees'), SCRATCH_ROOT];
+export const scratchDirOf = (sessionId) => path.join(SCRATCH_ROOT, String(sessionId));
 // the folder's name, also as a glob (.crunch*)
 const DATA_DIR_WORDS = /\.crunch/i;
 const norm = (p) => String(p).toLowerCase().replace(/\\/g, '/');
 export function touchesDataDir(text) {
   let low = norm(text || '');
-  // a worker naming its own worktree is fine; climbing out of it (worktrees/..) is not
-  for (const w of OFF_LIMITS_EXCEPT) low = low.split(norm(w)).join('<worktrees>');
-  low = low.replace(/[~$%\w:./-]*?\.crunch-code\/worktrees/g, '<worktrees>');
-  if (/<worktrees>\/?\.\./.test(low)) return true;
+  // naming a worktree or a scratch folder is fine; climbing out of it (worktrees/.., scratch/..) is not
+  for (const w of OFF_LIMITS_EXCEPT) low = low.split(norm(w)).join('<work>');
+  low = low.replace(/[~$%\w:./-]*?\.crunch-code\/(worktrees|scratch)(?![\w.-])/g, '<work>');
+  // (any ".." segment counts: "cd <scratch> && type ..\..\config.json" climbs out just the same)
+  if (low.includes('<work>') && /(^|[^\w.])\.\.([^\w.]|$)/.test(low)) return true;
   if (DATA_DIR_WORDS.test(low)) return true;
   return OFF_LIMITS.some((d) => low.includes(norm(d)));
 }
@@ -210,7 +214,7 @@ const DANGER = new RegExp(
     String.raw`\bgit\s+clean\s+-[a-z]*f`,
     String.raw`\bgit\s+(checkout|restore)\s+(--\s+)?\.(\s|$)`, // throw away every uncommitted change
     String.raw`\bgit\s+(branch\s+-D|stash\s+(drop|clear)|filter-branch|update-ref\s+-d)\b`,
-    String.raw`\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*\|\s*(sh|bash|zsh|iex|invoke-expression|python3?|node|pwsh|powershell)\b`,
+    // (a download piped into sh / node / python…: runsDownloadedCode below)
     String.raw`\b(iex|invoke-expression)\b`,
     String.raw`\bfind\b[^\n]*\s-delete\b`,
     String.raw`\bxargs\b[^\n]*\brm\b`,
@@ -219,6 +223,518 @@ const DANGER = new RegExp(
   ].join('|'),
   'i',
 );
+
+// ── a download piped into a program that runs what it reads ──────────────
+// High risk only when the program after the pipe reads its input as a program: "| sh", "| bash -s",
+// "| node", "| python -", "| powershell". With the code or a script given as an argument ("| node -e …",
+// "| python -c …", "| node file.js", "| python -m json.tool"), the download is only data: normal risk.
+const FETCH_CMD = /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b/i;
+const RUNS_INPUT = /^(sh|bash|zsh|dash|ksh|fish|python[\d.]*|py|node|nodejs|deno|bun|ruby|perl|php|pwsh|powershell)$/;
+// per program: options that take the code from the next argument, and options that take some other value
+const CODE_OPTS = {
+  sh: /^-[a-z]*c[a-z]*$/,
+  python: /^(-[a-z]*[cm]|--command)$/i,
+  node: /^(-e|--eval|-p|--print)$/,
+  ruby: /^-[a-z]*e$/i,
+  php: /^(-r|-f)$/,
+  pwsh: /^-(c|co|com|comm|comma|comman|command|f|fi|fil|file|e|ec|en|enc|enco|encod|encode|encoded|encodedc\w*)$/i,
+};
+const VALUE_OPTS = {
+  sh: /^[-+][oO]$/,
+  python: /^-[WXQ]$/,
+  node: /^(-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--title|--input-type)$/,
+  ruby: /^-[Ir]$/,
+  php: /^-[cdz]$/,
+  pwsh: /^-(ex|ep|executionpolicy|wd|workingdirectory|of|outputformat|if|inputformat|w|windowstyle|v|version|configurationname|settingsfile|psconsolefile)$/i,
+};
+const familyOf = (p) => (/^(sh|bash|zsh|dash|ksh|fish)$/.test(p) ? 'sh' : /^(python[\d.]*|py)$/.test(p) ? 'python' : /^(node|nodejs|deno|bun)$/.test(p) ? 'node' : /^(ruby|perl)$/.test(p) ? 'ruby' : p === 'php' ? 'php' : 'pwsh');
+const progName = (tok) => path.basename(String(tok || '').replace(/\\/g, '/')).replace(/\.exe$/i, '').toLowerCase();
+
+// does this program, with these arguments, read its standard input as a program?
+function readsInputAsCode(prog, args) {
+  const fam = familyOf(prog);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '-' || (fam === 'sh' && a === '-s')) return true; // "read the program from the input"
+    if (a === '--') continue;
+    if (CODE_OPTS[fam].test(a)) return args[i + 1] === '-'; // the code is the next argument (unless it is "-")
+    if (VALUE_OPTS[fam].test(a)) {
+      i++;
+      continue;
+    }
+    if (/^[-+]/.test(a)) continue; // another option
+    return false; // a script file or a command as an argument
+  }
+  return true; // no script and no code: the program reads its input
+}
+
+export function runsDownloadedCode(command) {
+  const text = String(command || '');
+  const m = FETCH_CMD.exec(text);
+  if (!m) return false;
+  // every program after a single | that follows the download
+  const rest = text.slice(m.index);
+  const pipes = /(?<!\|)\|&?(?!\|)([^|;&\n)]*)/g;
+  let p;
+  while ((p = pipes.exec(rest))) {
+    const words = (p[1].match(/"[^"]*"|'[^']*'|\S+/g) || []).map((w) => w.replace(/^(["'])([\s\S]*)\1$/, '$2'));
+    let i = 0;
+    // sudo, env and assignments before the program
+    while (i < words.length && (/^(sudo|env|command|exec|nohup|time)$/i.test(words[i]) || /^-/.test(words[i]) || /^\w+=/.test(words[i]))) i++;
+    const prog = progName(words[i]);
+    if (RUNS_INPUT.test(prog) && readsInputAsCode(prog, words.slice(i + 1))) return true;
+  }
+  return false;
+}
+
+// ── "always" for a command: by the command's head ────────────────────────
+// ALWAYS on a command allows later commands with the same head (approvals.js). The head of a command:
+//   - the program and its first argument; an argument that is a path or a URL is cut after its last /
+//     (node scripts/check.js → "node scripts/", git status → "git status", npm test → "npm test")
+//   - when the first argument is an option (-…): the words up to the first one that is not an option
+//     (curl -s http://h/api/usage → "curl -s http://h/api/", node --check scripts/a.js → "node --check scripts/",
+//     ls -la → "ls -la"); an option known to take a value keeps it and the search goes on
+//     (curl -s -d @file https://x/up → "curl -s -d @file https://x/")
+//   - environment settings in front stay in it (CHECK_LIVE=1 node scripts/x.js → "CHECK_LIVE=1 node scripts/")
+//   - a program that runs the command after it (timeout, env, nice, nohup, time, exec, command, sudo, doas, start,
+//     call, runas, watch, npx, npm exec, uv run…) keeps its options and their values, and the command after it gets
+//     its own head (timeout 580 node scripts/x.js → "timeout 580 node scripts/")
+//   - git: its options before the subcommand (-C <dir>, -c <name=value>, --git-dir, --work-tree) and the subcommand
+//     (git -C repo status → "git -C repo status")
+//   - npm / pnpm / yarn / bun run, go run, deno run: the script too (npm run build → "npm run build")
+//   - a shell with one quoted script (bash -lc '…', powershell -Command "…", cmd /c "…", the way Codex sends its
+//     commands) is judged by the script inside
+// A line joined with && || ; | & or a line break is split into its parts, one head each; ALWAYS covers a later
+// command only when every part's head is one already allowed.
+// commandHeads(command, { dialect }) → { heads: [...] } or { why } when no head is safe to give (then ALWAYS is
+// not offered and it asks every time):
+//   subst     $( … ), backticks, ( … ) — they run other commands inside the line
+//   block     { … } — a script block or a brace group
+//   redirect  > into a file (2>&1, >/dev/null, >nul and $null are fine)
+//   quote     a quote escaped with \ or ^, an unclosed quote, or (cmd.exe) separators or " inside ' '
+//   code      code given as an argument or as input: node / deno / bun -e -p, python -c, ruby / perl -e, php -r,
+//             deno eval, eval, sh -c or powershell -Command whose script can't be taken out, powershell
+//             -EncodedCommand, an interpreter reading its program from a pipe or a < redirection, a command run
+//             on another machine over ssh
+//   runs      runs commands built from what it receives: xargs, parallel, find -exec
+//   var       the program is a variable ($X, %X%)
+//   empty     no command
+// dialect: 'cmd' = cmd.exe reads the line (our run_command on Windows): ' is not a quote there, so a separator
+// inside ' ' is not hidden. 'posix' = sh, bash, zsh or PowerShell: ' ' hides everything.
+
+// split a line into its parts → { parts: [{ text, piped }] } (piped: its input comes from a | before it) or { why }
+function splitParts(line, dialect) {
+  // harmless redirections first: 2>&1, >&2, >/dev/null, 2>nul, *>$null, &>/dev/null
+  const s = String(line)
+    .replace(/(?:\d|&|\*)?>>?&\d(?!\w)/g, ' ')
+    .replace(/(?:\d|&|\*)?>>?\s*(?:\/dev\/null|nul|\$null)(?=\s|$|[;&|)])/gi, ' ');
+  const parts = [];
+  let cur = '';
+  let piped = false;
+  let dq = false;
+  let sq = false;
+  const push = (nextPiped) => {
+    if (cur.trim()) parts.push({ text: cur.trim(), piped });
+    cur = '';
+    piped = nextPiped;
+  };
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    const next = s[i + 1];
+    if ((c === '\\' || c === '^') && (next === '"' || next === "'")) return { why: 'quote' };
+    if (sq) {
+      if (c === "'") sq = false;
+      else if (dialect === 'cmd' && '"&|;<>\r\n'.includes(c)) return { why: 'quote' };
+      cur += c;
+      continue;
+    }
+    if (c === '`') return { why: 'subst' };
+    if (dq) {
+      if (c === '"') dq = false;
+      else if (c === '$' && next === '(') return { why: 'subst' };
+      else if (dialect === 'cmd' && (c === '\r' || c === '\n')) return { why: 'quote' };
+      cur += c;
+      continue;
+    }
+    if (c === '"') dq = true;
+    else if (c === "'") sq = true;
+    else if (c === '(' || c === ')') return { why: 'subst' };
+    else if (c === '{' || c === '}') return { why: 'block' };
+    else if (c === '>') return { why: 'redirect' };
+    else if (c === '|') {
+      // || runs the next part on failure; | and |& hand it this part's output
+      if (next === '|') {
+        i++;
+        push(false);
+      } else {
+        if (next === '&') i++;
+        push(true);
+      }
+      continue;
+    } else if ('&;\r\n'.includes(c)) {
+      if (c === '&' && next === '&') i++;
+      push(false);
+      continue;
+    }
+    cur += c;
+  }
+  if (dq || sq) return { why: 'quote' };
+  push(false);
+  return { parts };
+}
+
+// one part → its words, quotes kept (they are taken off by unquote)
+const wordsOf = (part) => part.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) || [];
+const unquote = (w) => String(w).replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => (a !== undefined ? a : b));
+const isOpt = (w) => /^-/.test(w);
+const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const quotedOnce = (w) => typeof w === 'string' && /^(["'])[\s\S]*\1$/.test(w) && unquote(w) === w.slice(1, -1);
+
+// a path or a URL, cut after its last / (a URL keeps at least its host); anything else as it is
+function cutPath(a) {
+  if (/\s/.test(a)) return a;
+  const url = /^[a-z][\w+.-]*:\/\/[^/?#]*/i.exec(a);
+  if (url) {
+    const rest = a.slice(url[0].length).split(/[?#]/)[0];
+    const k = rest.lastIndexOf('/');
+    return k < 0 ? url[0] : url[0] + rest.slice(0, k + 1);
+  }
+  if (!/[\\/]/.test(a)) return a;
+  return a.slice(0, Math.max(a.lastIndexOf('/'), a.lastIndexOf('\\')) + 1);
+}
+
+const PWSH_COMMAND = /^-(c|co|com|comm|comma|comman|command)$/i;
+const PWSH_ENCODED = /^-(e|ec|en|enc|enco|encod|encode|encoded|encodedc\w*)$/i;
+const PWSH_FILE = /^-(f|fi|fil|file)$/i;
+const PWSH_VALUE = /^-(ex|ep|executionpolicy|w|windowstyle|wd|workingdirectory|if|inputformat|of|outputformat|v|version|configurationname|settingsfile|psconsolefile|custompipename)$/i;
+
+// the programs whose first argument is a pattern or a program text, never a path: kept whole
+const NO_CUT = new Set(['sed', 'gsed', 'awk', 'gawk', 'mawk', 'nawk', 'jq', 'grep', 'egrep', 'fgrep', 'rg']);
+// options that take the next word as their value, per program family (the value is not the target)
+const ARG_VALUES = {
+  curl: /^(-[oKTdFHXuAebcEwxUmrCDYyzQP]|--(output|config|upload-file|data|data-raw|data-binary|data-urlencode|data-ascii|json|form|form-string|header|request|user|user-agent|referer|cookie|cookie-jar|cert|key|cacert|capath|write-out|proxy|proxy-user|max-time|connect-timeout|range|continue-at|resolve|connect-to|dump-header|retry|retry-delay|retry-max-time|limit-rate|interface|dns-servers|time-cond|url|ftp-port|quote|variable|output-dir|unix-socket))$/,
+  wget: /^(-[OoaPeUitTQ]|--(output-document|output-file|append-output|directory-prefix|execute|user-agent|input-file|tries|timeout|header|post-data|post-file|body-data|body-file|method|user|password|referer|load-cookies|save-cookies))$/,
+  node: /^(-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--input-type|--title|--env-file)$/,
+  python: /^-[mWXQ]$/,
+  sh: /^([-+][oO]|--rcfile|--init-file)$/,
+  ssh: /^-[bcDEeFIiJLlmOopQRSWwB]$/,
+  scp: /^-[cFiJloPS]$/,
+  make: /^(-[CfIjlOoW]|--(directory|file|include-dir|jobs|load-average|old-file|what-if))$/,
+  npm: /^(--prefix|-w|--workspace|-C|--dir|--filter|--cwd)$/,
+  docker: /^(-H|--host|-c|--context|--config|-l|--log-level)$/,
+  ruby: /^-[Ir]$/,
+  php: /^-[cdz]$/,
+  pwsh: PWSH_VALUE,
+};
+const FAMILY = (name) =>
+  /^(bash|sh|zsh|dash|ksh)$/.test(name) ? 'sh'
+    : /^(python[\d.]*|py|pythonw)$/.test(name) ? 'python'
+      : /^(node|nodejs|deno|bun)$/.test(name) ? 'node'
+        : /^(ruby|perl)$/.test(name) ? 'ruby'
+          : /^(pnpm|yarn)$/.test(name) ? 'npm'
+            : /^(pwsh|powershell)$/.test(name) ? 'pwsh'
+              : name;
+// options that take the code itself as their value (and the program then runs it)
+const CODE_ARG = {
+  node: /^(-e|-p|-pe|-ep|--eval|--print)(=|$)/,
+  python: /^-[A-Za-z]*c$/,
+  ruby: /^-[A-Za-z]*[eE]$/,
+  php: /^-[rRBE]$/,
+  osascript: /^-e$/,
+};
+const READS_PROGRAM = new Set(['sh', 'python', 'node', 'ruby', 'php']); // from its input, without a script
+const VERSION_OR_HELP = /^(-v|-V|--version|-h|--help|-VV)$/;
+
+// a program that runs the command after it: its own options (value: those that take a value), a fixed number of
+// words before the command (positional), VAR=value words (assigns), Windows /options (win), a quoted title first
+// (title), an option that makes it run code (code), the command as one string for a shell (shell: watch without
+// -x) or for cmd.exe (script: runas)
+const TIMEOUT = { value: /^(-s|--signal|-k|--kill-after)$/, positional: 1 };
+const NPX = { value: /^(-p|--package)$/, code: /^(-c|--call)(=|$)/ };
+const START = { win: true, value: /^(\/d|-filepath|-argumentlist|-workingdirectory|-verb|-windowstyle|-redirectstandard\w*|-credential)$/i };
+const WRAPPERS = {
+  timeout: TIMEOUT,
+  gtimeout: TIMEOUT,
+  env: { value: /^(-u|--unset|-C|--chdir|-P)$/, code: /^(-S|--split-string)(=|$)/, assigns: true },
+  nice: { value: /^(-n|--adjustment)$/ },
+  ionice: { value: /^(-c|--class|-n|--classdata)$/ },
+  nohup: {},
+  setsid: {},
+  unbuffer: {},
+  builtin: {},
+  command: {},
+  time: { value: /^(-o|--output|-f|--format)$/ },
+  exec: { value: /^-a$/ },
+  stdbuf: { value: /^-[ioe]$/ },
+  sudo: { value: /^(-u|--user|-g|--group|-p|--prompt|-C|--close-from|-D|--chdir|-r|--role|-t|--type|-U|--other-user|-T|--command-timeout|-h|--host)$/, assigns: true },
+  doas: { value: /^-[uC]$/ },
+  start: { ...START, title: true },
+  'start-process': START,
+  saps: START,
+  call: {},
+  runas: { win: true, script: true },
+  watch: { value: /^(-n|--interval|-q|--equexit)$/, shell: true },
+  npx: NPX,
+  pnpx: NPX,
+  bunx: { value: /^(-p|--package)$/ },
+  uvx: { value: /^(--from|--with|-p|--python)$/ },
+  'npm exec': NPX,
+  'npm x': NPX,
+  'pnpm exec': {},
+  'pnpm dlx': { value: /^(-p|--package)$/ },
+  'yarn exec': {},
+  'yarn dlx': { value: /^(-p|--package)$/ },
+  'bun x': {},
+  'uv run': { value: /^(--with|-p|--python|--project|--directory|--package|--env-file|--extra|--group)$/ },
+  'poetry run': {},
+  'pipenv run': {},
+  'pdm run': {},
+  'conda run': { value: /^(-n|--name|-p|--prefix)$/ },
+  'bundle exec': {},
+};
+// subcommands that run a script: the script is part of the head (npm run build → "npm run build")
+const RUNS_SCRIPT = { npm: ['run', 'run-script'], pnpm: ['run', 'run-script'], yarn: ['run'], bun: ['run'], go: ['run'], deno: ['run'] };
+const GIT_VALUES = /^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env|--super-prefix|--attr-source)$/;
+
+// the program and the words after it → the head (rule for the first argument, see above)
+function argHead(prog, fam, args) {
+  const out = [prog];
+  if (!args.length) return prog;
+  const keep = NO_CUT.has(fam) ? (a) => a : cutPath;
+  if (!isOpt(args[0])) return `${prog} ${keep(args[0])}`;
+  const takes = ARG_VALUES[fam];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (isOpt(a)) {
+      out.push(a);
+      if (takes && takes.test(a) && i + 1 < args.length) out.push(args[++i]);
+      continue;
+    }
+    out.push(keep(a));
+    break;
+  }
+  return out.join(' ');
+}
+
+// does the program get its code as an argument? (only options before the script or the module count: what comes
+// after them is the script's own)
+function codeInArgs(fam, args) {
+  const code = CODE_ARG[fam];
+  if (!code) return false;
+  const takes = ARG_VALUES[fam];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!isOpt(a)) return false;
+    if (code.test(a)) return true;
+    if (fam === 'python' && a === '-m') return false;
+    if (takes && takes.test(a)) i++;
+  }
+  return false;
+}
+
+// the first word that is not an option (values of known options skipped), or -1
+function firstPlain(fam, args) {
+  const takes = ARG_VALUES[fam];
+  for (let i = 0; i < args.length; i++) {
+    if (!isOpt(args[i])) return i;
+    if (takes && takes.test(args[i])) i++;
+  }
+  return -1;
+}
+
+// words of one part → { heads } or { why }. ctx: { dialect, depth, piped (its input comes from a pipe) }
+function partHeads(raw, ctx) {
+  // input redirections (< file, <<EOF, <<<text) are data for most programs, the program itself for an interpreter
+  let input = false;
+  const words = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (/^\d?<{1,3}-?$/.test(raw[i])) {
+      input = true;
+      i++;
+    } else if (/^\d?<{1,3}/.test(raw[i])) input = true;
+    else words.push(raw[i]);
+  }
+  const stdin = ctx.piped || input;
+  // environment settings in front stay in the head
+  const assigns = [];
+  let i = 0;
+  while (i < words.length && ASSIGN.test(unquote(words[i]))) assigns.push(unquote(words[i++]));
+  const withAssigns = (heads) => ({ heads: heads.map((h) => [...assigns, h].join(' ')) });
+  if (i >= words.length) return assigns.length ? { heads: [assigns.join(' ')] } : { why: 'empty' };
+  const prog = unquote(words[i]);
+  const rawArgs = words.slice(i + 1);
+  const args = rawArgs.map(unquote);
+  const name = progName(prog);
+  const fam = FAMILY(name);
+  if (/[$%]/.test(prog)) return { why: 'var' };
+  if (name === 'xargs' || name === 'parallel') return { why: 'runs' };
+  if (name === 'find' && args.some((a) => /^-(exec|execdir|ok|okdir)$/.test(a))) return { why: 'runs' };
+  if (/^(eval|iex|invoke-expression)$/.test(name)) return { why: 'code' };
+
+  // a program that runs the command after it
+  const two = args.length ? `${name} ${args[0].toLowerCase()}` : '';
+  const wkey = WRAPPERS[two] ? two : WRAPPERS[name] ? name : null;
+  if (wkey) {
+    const w = WRAPPERS[wkey];
+    const pre = wkey === two ? [prog, args[0]] : [prog];
+    let k = wkey === two ? 1 : 0;
+    let positional = w.positional || 0;
+    let shell = !!w.shell;
+    while (k < args.length) {
+      const a = args[k];
+      if (a === '--') {
+        pre.push(a);
+        k++;
+        break;
+      }
+      if (w.code && w.code.test(a)) return { why: 'code' };
+      if (isOpt(a) || (w.win && /^\//.test(a))) {
+        if (w.shell && /^(-x|--exec)$/.test(a)) shell = false;
+        pre.push(a);
+        k++;
+        if (w.value && w.value.test(a) && k < args.length) pre.push(args[k++]);
+        continue;
+      }
+      if (w.title && k === 0 && /^"/.test(rawArgs[k])) {
+        pre.push(rawArgs[k]);
+        k++;
+        continue;
+      }
+      if (w.assigns && ASSIGN.test(a)) {
+        pre.push(a);
+        k++;
+        continue;
+      }
+      if (positional > 0) {
+        pre.push(a);
+        k++;
+        positional--;
+        continue;
+      }
+      break;
+    }
+    if (k >= args.length) return withAssigns([pre.join(' ')]); // nothing to run: the whole part is the head
+    let inner;
+    if (shell) inner = headsOf(args.slice(k).join(' '), 'posix', ctx.depth + 1, stdin); // watch: sh -c "<the rest>"
+    else if (w.script) inner = rawArgs.length - k === 1 ? headsOf(args[k], 'cmd', ctx.depth + 1, stdin) : { why: 'code' }; // runas: one string
+    else inner = partHeads(rawArgs.slice(k), { ...ctx, depth: ctx.depth + 1, piped: stdin });
+    if (inner.why) return inner;
+    return withAssigns(inner.heads.map((h) => `${pre.join(' ')} ${h}`));
+  }
+
+  // git: its options before the subcommand, with their values, and the subcommand
+  if (name === 'git') {
+    const out = [prog];
+    let k = 0;
+    while (k < args.length && isOpt(args[k])) {
+      out.push(args[k]);
+      if (GIT_VALUES.test(args[k]) && k + 1 < args.length) out.push(args[++k]);
+      k++;
+    }
+    if (k < args.length) out.push(args[k]);
+    return withAssigns([out.join(' ')]);
+  }
+
+  // a shell: the script inside when it can be taken out; code when it can't
+  if (fam === 'sh' || name === 'pwsh' || name === 'powershell' || name === 'cmd') {
+    const inner = (text, dialect) => (ctx.depth < 2 ? headsOf(text, dialect, ctx.depth + 1, stdin) : { why: 'code' });
+    if (name === 'cmd') {
+      const c = args.findIndex((a) => /^\/[ck]$/i.test(a));
+      if (c >= 0 && args.slice(0, c).every((a) => /^\/[a-z](:\w*)?$/i.test(a))) {
+        const rest = rawArgs.slice(c + 1);
+        if (!rest.length) return { why: 'empty' };
+        const r = inner(rest.length === 1 && quotedOnce(rest[0]) ? rest[0].slice(1, -1) : rest.join(' '), 'cmd');
+        return r.why ? r : withAssigns(r.heads);
+      }
+      if (stdin) return { why: 'code' };
+    } else if (fam === 'sh') {
+      let k = 0;
+      let script = false;
+      while (k < args.length && isOpt(args[k])) {
+        if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(args[k])) script = true;
+        if (ARG_VALUES.sh.test(args[k])) k++;
+        k++;
+      }
+      if (script) {
+        // bash -c '<script>' with nothing after it: the script; anything else can't be read for sure
+        if (rawArgs.length - k === 1 && quotedOnce(rawArgs[k])) {
+          const r = inner(rawArgs[k].slice(1, -1), 'posix');
+          return r.why ? r : withAssigns(r.heads);
+        }
+        return { why: 'code' };
+      }
+    } else {
+      // PowerShell: -Command '<script>', -EncodedCommand (can't be read), -File <script>; a bare argument is a
+      // command for powershell (Windows PowerShell 5) and a script file for pwsh
+      let k = 0;
+      let mode = null;
+      while (k < args.length && isOpt(args[k])) {
+        if (PWSH_ENCODED.test(args[k])) return { why: 'code' };
+        if (PWSH_COMMAND.test(args[k])) {
+          mode = 'command';
+          k++;
+          break;
+        }
+        if (PWSH_FILE.test(args[k])) {
+          mode = 'file';
+          break;
+        }
+        if (PWSH_VALUE.test(args[k])) k++;
+        k++;
+      }
+      if (!mode && k < args.length && name === 'powershell') mode = 'command';
+      if (mode === 'command') {
+        if (rawArgs.length - k === 1 && quotedOnce(rawArgs[k])) {
+          const r = inner(rawArgs[k].slice(1, -1), 'posix');
+          return r.why ? r : withAssigns(r.heads);
+        }
+        if (rawArgs.length - k === 1 && args[k] !== '-' && /^[\w.:\\/-]+$/.test(args[k])) {
+          const r = inner(args[k], 'posix'); // one plain word: a command without arguments
+          return r.why ? r : withAssigns(r.heads);
+        }
+        return { why: 'code' };
+      }
+      if (mode === 'file' && args[k + 1] === '-') return { why: 'code' };
+      if (!mode && k >= args.length && stdin) return { why: 'code' };
+    }
+  }
+
+  // an interpreter: code as an argument, or its program from the input
+  if (codeInArgs(fam, args)) return { why: 'code' };
+  if (name === 'deno' && args[0] === 'eval') return { why: 'code' };
+  if (READS_PROGRAM.has(fam)) {
+    const hasProgram = firstPlain(fam, args) >= 0 || (fam === 'python' && args.includes('-m'));
+    const dash = args.includes('-') || (fam === 'sh' && args.some((a) => /^-[a-zA-Z]*s[a-zA-Z]*$/.test(a)));
+    if (dash || (stdin && !hasProgram && !args.some((a) => VERSION_OR_HELP.test(a)))) return { why: 'code' };
+  }
+  // ssh with a command after the host: that command runs on the other machine
+  if (name === 'ssh') {
+    const host = firstPlain('ssh', args);
+    if (host >= 0 && host < args.length - 1) return { why: 'code' };
+  }
+  // a subcommand that runs a script: the script too
+  if (RUNS_SCRIPT[name] && args.length && RUNS_SCRIPT[name].includes(args[0])) {
+    return withAssigns([argHead(`${prog} ${args[0]}`, FAMILY(name), args.slice(1))]);
+  }
+  return withAssigns([argHead(prog, fam, args)]);
+}
+// stdin: the line's input comes from outside (a shell wrapper that is itself fed by a pipe)
+function headsOf(command, dialect, depth, stdin = false) {
+  const split = splitParts(command, dialect);
+  if (split.why) return split;
+  if (!split.parts.length) return { why: 'empty' };
+  const heads = [];
+  for (const part of split.parts) {
+    const r = partHeads(wordsOf(part.text), { dialect, depth, piped: part.piped || stdin });
+    if (r.why) return r;
+    heads.push(...r.heads);
+  }
+  return { heads: [...new Set(heads)] };
+}
+
+export function commandHeads(command, { dialect = process.platform === 'win32' ? 'cmd' : 'posix' } = {}) {
+  return headsOf(String(command || ''), dialect === 'cmd' ? 'cmd' : 'posix', 0);
+}
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.venv', '__pycache__']);
 const MAX_OUTPUT = 24000;
@@ -249,12 +765,13 @@ async function realOf(abs) {
 // A workspace path → its absolute path, or an error when it leaves the workspace. Checked twice:
 // by the text of the path, then by where it really lands, so a symlink or junction inside the
 // folder can't lead outside it.
-export async function resolveInside(workspace, rel = '.') {
+// extraRoots: more folders that count as inside (the session's scratch folder), reached by absolute paths
+export async function resolveInside(workspace, rel = '.', extraRoots = []) {
   const abs = path.resolve(workspace, String(rel || '.'));
-  if (escapes(workspace, abs)) throw new Error(`path escapes workspace: ${rel}`);
-  const root = await realOf(path.resolve(workspace));
+  const root = [path.resolve(workspace), ...(extraRoots || []).filter(Boolean).map((r) => path.resolve(r))].find((r) => !escapes(r, abs));
+  if (!root) throw new Error(`path escapes workspace: ${rel}`);
   const real = await realOf(abs);
-  if (escapes(root, real)) throw new Error(`path leads outside the workspace through a link: ${rel}`);
+  if (escapes(await realOf(root), real)) throw new Error(`path leads outside the workspace through a link: ${rel}`);
   if (offLimits(abs) || offLimits(real)) throw new Error(`the app's own data folder (settings, keys) is off limits: ${rel}`);
   return abs;
 }
@@ -276,16 +793,17 @@ function clip(text) {
   return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n… (truncated ${text.length - MAX_OUTPUT} chars)` : text;
 }
 
-async function listDir(workspace, args) {
-  const abs = await resolveInside(workspace, args.path);
+// ctx.roots: folders besides the workspace that the file tools may use (the session's scratch folder)
+async function listDir(workspace, args, signal, ctx = {}) {
+  const abs = await resolveInside(workspace, args.path, ctx.roots);
   const entries = await fs.readdir(abs, { withFileTypes: true });
   entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
   const lines = entries.map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
   return { output: lines.join('\n') || '(empty)', summary: `${entries.length} entries` };
 }
 
-async function readFile(workspace, args) {
-  const abs = await resolveInside(workspace, args.path);
+async function readFile(workspace, args, signal, ctx = {}) {
+  const abs = await resolveInside(workspace, args.path, ctx.roots);
   const st = await fs.stat(abs);
   if (st.size > 2 * 1024 * 1024) throw new Error(`file too large (${st.size} bytes)`);
   const text = await fs.readFile(abs, 'utf8');
@@ -298,7 +816,7 @@ async function readFile(workspace, args) {
   return { output: clip(body), summary: `${slice.length}/${all.length} lines · ${st.size} B` };
 }
 
-async function grep(workspace, args) {
+async function grep(workspace, args, signal, ctx = {}) {
   const pattern = String(args.pattern || '');
   if (pattern.length > 500) throw new Error('pattern too long (500 characters at most)');
   try {
@@ -306,13 +824,14 @@ async function grep(workspace, args) {
   } catch (err) {
     throw new Error(`bad regex: ${err.message}`);
   }
-  const root = await resolveInside(workspace, args.path);
+  const root = await resolveInside(workspace, args.path, ctx.roots);
+  const shownFrom = escapes(path.resolve(workspace), root) ? null : workspace; // hits outside the workspace: absolute paths
   const max = Math.max(1, Math.min(200, Number(args.max_results) || 50));
   // the search runs on its own thread with a time limit: a pattern that backtracks forever stops there,
   // not in the server (Issue #10)
   const GREP_MS = Math.max(1, Number(process.env.CRUNCH_GREP_TIMEOUT) || 10) * 1000; // seconds (CRUNCH_GREP_TIMEOUT)
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./grep-worker.js', import.meta.url), { workerData: { pattern, root, workspace, max, skipDirs: [...SKIP_DIRS], offLimits: OFF_LIMITS, except: OFF_LIMITS_EXCEPT } });
+    const worker = new Worker(new URL('./grep-worker.js', import.meta.url), { workerData: { pattern, root, workspace: shownFrom, max, skipDirs: [...SKIP_DIRS], offLimits: OFF_LIMITS, except: OFF_LIMITS_EXCEPT } });
     const timer = setTimeout(() => {
       worker.terminate();
       reject(new Error(`the search took longer than ${GREP_MS / 1000} s and was stopped (a simpler pattern, or a narrower path, will do)`));
@@ -329,8 +848,8 @@ async function grep(workspace, args) {
   });
 }
 
-async function writeFile(workspace, args) {
-  const abs = await resolveInside(workspace, args.path);
+async function writeFile(workspace, args, signal, ctx = {}) {
+  const abs = await resolveInside(workspace, args.path, ctx.roots);
   const content = String(args.content ?? '');
   let existed = false;
   try {
@@ -346,8 +865,8 @@ async function writeFile(workspace, args) {
   return { output: `${verb} ${args.path} (${lines} lines, ${Buffer.byteLength(content)} B)`, summary: `${verb} · ${lines} lines` };
 }
 
-async function editFile(workspace, args) {
-  const abs = await resolveInside(workspace, args.path);
+async function editFile(workspace, args, signal, ctx = {}) {
+  const abs = await resolveInside(workspace, args.path, ctx.roots);
   const text = await fs.readFile(abs, 'utf8');
   const oldS = String(args.old_string ?? '');
   const newS = String(args.new_string ?? '');
@@ -399,16 +918,20 @@ function runCommand(workspace, args, signal) {
 }
 
 // What the approval dialog shows: target, a readable preview, and a risk level.
-export async function describeForApproval(name, rawArgs, workspace) {
+// A command also carries what ALWAYS would allow: heads (see commandHeads), or headsWhy when it can't.
+// opts.roots: folders besides the workspace that count as inside (the session's scratch folder)
+// opts.dialect: who reads a command line ('cmd' | 'posix'; by default cmd.exe on Windows, like run_command)
+export async function describeForApproval(name, rawArgs, workspace, opts = {}) {
   let args = {};
   try {
     args = typeof rawArgs === 'string' ? (rawArgs.trim() ? JSON.parse(rawArgs) : {}) : rawArgs || {};
   } catch {
     return { target: '(invalid arguments)', preview: String(rawArgs).slice(0, 2000), risk: 'medium' };
   }
+  const roots = opts.roots || [];
   const outside = async (rel) => {
     try {
-      await resolveInside(workspace, rel);
+      await resolveInside(workspace, rel, roots);
       return false;
     } catch {
       return true;
@@ -416,14 +939,16 @@ export async function describeForApproval(name, rawArgs, workspace) {
   };
   if (name === 'run_command') {
     const cmd = String(args.command || '');
-    if (touchesDataDir(cmd)) return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})\n⚠ names the app's own data folder (settings, saved keys): always asked`, risk: 'high', sensitive: true };
-    return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})`, risk: DANGER.test(cmd) ? 'high' : 'medium' };
+    const h = commandHeads(cmd, { dialect: opts.dialect });
+    const always = h.heads ? { heads: h.heads } : { headsWhy: h.why };
+    if (touchesDataDir(cmd)) return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})\n⚠ names the app's own data folder (settings, saved keys): always asked`, risk: 'high', sensitive: true, ...always };
+    return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})`, risk: DANGER.test(cmd) || runsDownloadedCode(cmd) ? 'high' : 'medium', ...always };
   }
   if (name === 'write_file') {
     if (await outside(args.path)) return { target: String(args.path), preview: 'path escapes the workspace (the tool will refuse)', risk: 'high' };
     let existed = false;
     try {
-      await fs.stat(await resolveInside(workspace, args.path));
+      await fs.stat(await resolveInside(workspace, args.path, roots));
       existed = true;
     } catch {
       existed = false;
@@ -448,7 +973,8 @@ export async function describeForApproval(name, rawArgs, workspace) {
 
 const IMPL = { list_dir: listDir, read_file: readFile, grep, write_file: writeFile, edit_file: editFile, run_command: runCommand };
 
-export async function executeTool(name, rawArgs, workspace, signal) {
+// opts.roots: folders besides the workspace that the file tools may use (the session's scratch folder)
+export async function executeTool(name, rawArgs, workspace, signal, opts = {}) {
   const impl = IMPL[name];
   if (!impl) return { ok: false, output: `unknown tool: ${name}`, summary: 'unknown tool' };
   let args = {};
@@ -458,7 +984,7 @@ export async function executeTool(name, rawArgs, workspace, signal) {
     return { ok: false, output: `invalid JSON arguments: ${err.message}`, summary: 'bad args' };
   }
   try {
-    const r = await impl(workspace, args, signal);
+    const r = await impl(workspace, args, signal, { roots: opts.roots || [] });
     return { ok: true, ...r };
   } catch (err) {
     return { ok: false, output: `error: ${err.message}`, summary: err.message.slice(0, 80) };

@@ -47,7 +47,8 @@ async function walk(dir) {
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length && hits.length < max; i++) {
       const line = lines[i].length > MAX_LINE ? lines[i].slice(0, MAX_LINE) : lines[i];
-      if (re.test(line)) hits.push(`${path.relative(workspace, abs)}:${i + 1}: ${line.trim().slice(0, 200)}`);
+      // a search in the scratch folder (outside the workspace) shows absolute paths
+      if (re.test(line)) hits.push(`${workspace ? path.relative(workspace, abs) : abs}:${i + 1}: ${line.trim().slice(0, 200)}`);
     }
   }
 }

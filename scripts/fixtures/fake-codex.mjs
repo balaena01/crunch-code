@@ -125,7 +125,7 @@ async function runTurn(params, thread) {
     notify('item/completed', { threadId, turnId, item: { type: 'mcpToolCall', id: 'm1', server, tool: 'add', status: ok ? 'completed' : 'failed', result: ok ? { content: [{ type: 'text', text: '5' }] } : null, error: ok ? null : { message: 'user rejected MCP tool call' } } });
     mcpNote = `${server}:prompt=${prompt}:allowed=${ok}:env=${names.map((n) => `${n}=${process.env[n] ? 'set' : 'missing'}`).join(',')}`;
   }
-  const answer = `Codex done: ${text} | mcp=${mcpNote} | decision=${r && r.decision} | resumed=${thread.resumed ? 'yes' : 'no'} | thread=${threadId} | rules=${(thread.instructions || '').includes('ADHD readers') ? 'yes' : 'no'} | model=${params.model || thread.model || 'default'} | effort=${params.effort || 'none'} | images=${images} | sandbox=${params.sandboxPolicy && params.sandboxPolicy.type}`;
+  const answer = `Codex done: ${text} | mcp=${mcpNote} | decision=${r && r.decision} | resumed=${thread.resumed ? 'yes' : 'no'} | thread=${threadId} | rules=${(thread.instructions || '').includes('ADHD readers') ? 'yes' : 'no'} | scratch=${(thread.instructions || '').includes('# Scratch folder') ? 'yes' : 'no'} | model=${params.model || thread.model || 'default'} | effort=${params.effort || 'none'} | images=${images} | sandbox=${params.sandboxPolicy && params.sandboxPolicy.type}`;
   notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
   for (const part of answer.match(/.{1,24}/g)) notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: part });
   notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: answer } });

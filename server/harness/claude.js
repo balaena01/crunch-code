@@ -193,21 +193,31 @@ export function listModels({ cwd } = {}) {
 }
 
 // ── approvals: Claude Code's permission prompt → our BOSS ENCOUNTER ──────
-const TOOL_AS = { Bash: 'run_command', Edit: 'edit_file', MultiEdit: 'edit_file', NotebookEdit: 'edit_file', Write: 'write_file' };
+// Bash and PowerShell are both commands: ALWAYS covers the command's head (approvals.js), not the tool
+const TOOL_AS = { Bash: 'run_command', PowerShell: 'run_command', Edit: 'edit_file', MultiEdit: 'edit_file', NotebookEdit: 'edit_file', Write: 'write_file' };
+const within = (dir, p) => {
+  const rel = path.relative(dir, p);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
 
-async function approvalFor(name, input, workspace) {
+// scratch: the session's scratch folder; a file there is treated like one in the workspace
+async function approvalFor(name, input, workspace, scratch = null) {
   const as = TOOL_AS[name] || name;
   const file = input.file_path || input.notebook_path || '';
-  const rel = file ? path.relative(workspace, path.resolve(workspace, file)) : '';
-  const outside = !!file && (rel.startsWith('..') || path.isAbsolute(rel));
+  const abs = file ? path.resolve(workspace, file) : '';
+  const inScratch = !!file && !!scratch && within(scratch, abs);
+  const rel = inScratch ? abs : file ? path.relative(workspace, abs) : '';
+  const outside = !!file && !inScratch && !within(workspace, abs);
+  // Bash (bash) and PowerShell read ' as a quote, like sh
+  const opts = { roots: scratch ? [scratch] : [], dialect: 'posix' };
   try {
-    if (as === 'run_command') return { tool: as, details: await describeForApproval('run_command', { command: input.command || '' }, workspace) };
+    if (as === 'run_command') return { tool: as, details: await describeForApproval('run_command', { command: input.command || '' }, workspace, opts) };
     if (outside) return { tool: as, details: { target: file, note: 'outside the session folder', preview: JSON.stringify(input, null, 2).slice(0, 1600), risk: 'high' } };
-    if (name === 'Write') return { tool: as, details: await describeForApproval('write_file', { path: rel, content: input.content || '' }, workspace) };
-    if (name === 'Edit') return { tool: as, details: await describeForApproval('edit_file', { path: rel, old_string: input.old_string || '', new_string: input.new_string || '' }, workspace) };
+    if (name === 'Write') return { tool: as, details: await describeForApproval('write_file', { path: rel, content: input.content || '' }, workspace, opts) };
+    if (name === 'Edit') return { tool: as, details: await describeForApproval('edit_file', { path: rel, old_string: input.old_string || '', new_string: input.new_string || '' }, workspace, opts) };
     if (name === 'MultiEdit' && Array.isArray(input.edits)) {
       const first = input.edits[0] || {};
-      const d = await describeForApproval('edit_file', { path: rel, old_string: first.old_string || '', new_string: first.new_string || '' }, workspace);
+      const d = await describeForApproval('edit_file', { path: rel, old_string: first.old_string || '', new_string: first.new_string || '' }, workspace, opts);
       return { tool: as, details: { ...d, note: `${input.edits.length} edits` } };
     }
   } catch {
@@ -243,13 +253,16 @@ const headline = (s) => {
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt,
 //           resume, onSession, permission, jsonSchema, disallowedTools, maxTurns }) — resolves
 //           when the turn is over
-export function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null }) {
+// scratch: the session's scratch folder — given with --add-dir, so Claude Code reads there without asking
+// (writes still ask, like in the workspace)
+export function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null }) {
   const b = bin();
   if (!b) throw new Error('Claude Code (claude) is not installed');
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
   // READ ONLY uses plan mode so Claude plans instead of trying edits that would be refused
   const args = [...BASE_ARGS, '--include-partial-messages', '--permission-mode', permission === 'read' ? 'plan' : 'default'];
+  if (scratch) args.push('--add-dir', scratch);
   if (model && model !== 'default') args.push('--model', model);
   if (effort && effort !== 'off') args.push('--effort', effort);
   if (resume) args.push('--resume', resume);
@@ -420,7 +433,7 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
               const eq = asEquip(req.tool_name);
               const { tool, details } = eq
                 ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
-                : await approvalFor(req.tool_name, input, workspace);
+                : await approvalFor(req.tool_name, input, workspace, scratch);
               if (req.decision_reason && !details.note) details.note = String(req.decision_reason).slice(0, 200);
               let decision = 'deny';
               try {

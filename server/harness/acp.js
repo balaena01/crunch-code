@@ -156,13 +156,14 @@ function toolArgs(u) {
 }
 
 // what a permission request is, in BOSS ENCOUNTER terms
-async function describePermission(u, workspace) {
+// (a command: which shell the CLI uses is not said, so the line is read the stricter way: cmd.exe on Windows)
+async function describePermission(u, workspace, scratch = null) {
   const raw = u.rawInput && typeof u.rawInput === 'object' ? u.rawInput : {};
   const paths = (u.locations || []).map((l) => l && l.path).filter(Boolean);
   const diffs = (u.content || []).filter((c) => c && c.type === 'diff');
   if (u.kind === 'execute') {
     const command = String(raw.command || raw.cmd || (Array.isArray(raw.argv) ? raw.argv.join(' ') : '') || u.title || '');
-    return { tool: 'run_command', details: await describeForApproval('run_command', { command }, workspace) };
+    return { tool: 'run_command', details: await describeForApproval('run_command', { command }, workspace, { roots: scratch ? [scratch] : [] }) };
   }
   if (u.kind === 'edit' || u.kind === 'delete' || u.kind === 'move') {
     const targets = [...new Set([...paths, ...diffs.map((d) => d.path).filter(Boolean)])];
@@ -210,7 +211,7 @@ function toPrompt(content, { images }) {
 
 // cfg: { label, bin(), args({model, effort}), authPrefer() → [method ids] }
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession })
-export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession }) {
+export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null }) {
   const b = cfg.bin();
   if (!b) throw new Error(`${cfg.label} is not installed`);
   const last = messages[messages.length - 1];
@@ -308,12 +309,17 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     const tc = p.toolCall || {};
     const u = { ...(tools.get(tc.toolCallId) || {}), ...tc };
     let decision = 'deny';
+    let isCmd = false;
     try {
-      const { tool, details } = await describePermission(u, workspace);
+      const { tool, details } = await describePermission(u, workspace, scratch);
+      isCmd = tool === 'run_command';
       decision = await approve({ id: tc.toolCallId || `perm-${msg.id}`, tool, emit, signal, details });
     } catch {
       decision = 'deny';
     }
+    // a command allowed by ALWAYS is answered "allow once": the CLI's own "always" can be wider (a whole
+    // program), and our list by the command's head decides the next one
+    if (isCmd && decision === 'always') decision = 'allow';
     const options = Array.isArray(p.options) ? p.options : [];
     // the first kind (in this order of preference) that the agent offers
     const pick = (...kinds) => {

@@ -253,10 +253,11 @@ export default {
     'opt.folders.add': '＋ フォルダを追加…',
 
     // SAFETY
-    'opt.safety.always': 'このセッションで「常に許可」したツール',
+    'opt.safety.always': 'このセッションで「常に許可」したもの',
     'opt.safety.alwaysNone': 'なし — すべて毎回 BOSS ENCOUNTER で確認します',
+    'opt.safety.alwaysCmd': '{head} で始まるコマンド',
     'opt.safety.revoke': '取り消す',
-    'opt.safety.alwaysNote': '「常に許可」はそのセッションの中だけ、サーバーを再起動するまで有効です。',
+    'opt.safety.alwaysNote': '「常に許可」はそのセッションの中だけ、サーバーを再起動するまで有効です。コマンドは先頭ごとに許可します。先頭は、プログラム名と最初の引数です（引数がパスか URL なら最後の / まで。例: <code>node scripts/check.js</code> → <code>node scripts/</code>）。最初の引数がオプションなら、オプションでない最初の語まで入れます（<code>curl -s http://127.0.0.1:3943/api/usage</code> → <code>curl -s http://127.0.0.1:3943/api/</code>）。<code>timeout</code>・<code>env</code>・<code>sudo</code> などの前置きは、後ろのコマンドまで入れます（<code>timeout 580 node scripts/</code>）。git は <code>-C</code> などとサブコマンドまで入れます（<code>git -C repo status</code>）。<code>&amp;&amp;</code>・<code>||</code>・<code>;</code>・<code>|</code> でつないだコマンドは、全部の部分の先頭が許可済みのときだけ通ります。<code>node -e</code>・<code>python -c</code>・<code>xargs</code> のように、コードやコマンドを引数で渡す形は毎回確認します。ファイルの書き込みなど、コマンド以外はツールごとに許可します。',
     'opt.safety.gated': '承認が必要なツール',
     'opt.safety.writeFile': 'ファイルの作成・上書き',
     'opt.safety.editFile': '一意な文字列の置換（差分を表示）',
@@ -530,10 +531,11 @@ export default {
     'opt.folders.add': '＋ Add folder…',
 
     // SAFETY
-    'opt.safety.always': 'Tools set to ALWAYS (always allow) in this session',
+    'opt.safety.always': 'Allowed with ALWAYS in this session',
     'opt.safety.alwaysNone': 'None — every call is checked in a BOSS ENCOUNTER',
+    'opt.safety.alwaysCmd': 'commands that start with {head}',
     'opt.safety.revoke': 'Remove',
-    'opt.safety.alwaysNote': 'ALWAYS only counts inside that session, and only until the server restarts.',
+    'opt.safety.alwaysNote': 'ALWAYS only counts inside that session, and only until the server restarts. A command is allowed by its head: the program and its first argument (an argument that is a path or a URL is cut after its last /, e.g. <code>node scripts/check.js</code> → <code>node scripts/</code>). When the first argument is an option, the head goes on to the first word that is not an option (<code>curl -s http://127.0.0.1:3943/api/usage</code> → <code>curl -s http://127.0.0.1:3943/api/</code>). A program in front such as <code>timeout</code>, <code>env</code> or <code>sudo</code> takes in the command after it (<code>timeout 580 node scripts/</code>). For git, options like <code>-C</code> and the subcommand are in it (<code>git -C repo status</code>). A command joined with <code>&amp;&amp;</code>, <code>||</code>, <code>;</code> or <code>|</code> goes through only when the head of every part is allowed. Forms that pass code or commands as arguments, like <code>node -e</code>, <code>python -c</code> or <code>xargs</code>, are checked every time. Anything that is not a command (writing files and so on) is allowed per tool.',
     'opt.safety.gated': 'Tools that need approval',
     'opt.safety.writeFile': 'Create or overwrite a file',
     'opt.safety.editFile': 'Replace a unique piece of text (shows the diff)',

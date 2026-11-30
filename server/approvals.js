@@ -13,11 +13,21 @@
 // The orchestrator's merge (merge_worktree, the MERGE TITAN) follows the same modes: read refuses
 // it, ask shows the BOSS, edit and full let it through. It never offers "always" (noAlways).
 // A worker profile can narrow the mode (cap): applyMode then never widens past the cap.
+//
+// What "always" covers:
+//   a command (run_command: our own tool, Claude Code's Bash / PowerShell, Codex and the ACP CLIs'
+//   commands)  only commands with the same head (tools.js commandHeads: the program and its first
+//   argument, a path cut after its last /; options, a program in front like timeout, and git's options are
+//   followed further, see there). details.heads lists a command's heads, one per part of a
+//   line joined with && || ; | &; it goes through by "always" only when every head is allowed. A command
+//   without heads (details.headsWhy: $( ), a redirection into a file…) never rides on "always".
+//   any other tool  the tool itself (write_file, use_equipment:github/create_issue…)
 
 import { envOf } from './env.js';
 
 export const PERMISSION_MODES = ['read', 'ask', 'edit', 'full'];
 const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'merge_worktree']);
+const COMMAND_TOOLS = new Set(['run_command']);
 const ORDER = ['read', 'ask', 'edit', 'full'];
 
 // the narrower of a session mode and a profile ceiling (inherit | read | ask | edit)
@@ -27,8 +37,16 @@ export function narrow(mode, cap) {
 }
 
 const pending = new Map(); // key -> { resolve, tool, scope, cap }
-const always = new Map(); // scope -> Set(tool)
+// scope -> Map(entry key -> { key, tool, head? }); entry key = the tool, or "run_command:<head>" for a command
+const always = new Map();
 const autoApprove = envOf('AUTO_APPROVE') === '1'; // CRUNCH_AUTO_APPROVE
+const headKey = (tool, head) => `${tool}:${head}`;
+// what "always" would record for this request: entries, or null when it records nothing
+function entriesFor(tool, details) {
+  if (!COMMAND_TOOLS.has(tool)) return [{ key: tool, tool }];
+  const heads = details && Array.isArray(details.heads) ? details.heads.filter((h) => typeof h === 'string' && h) : [];
+  return heads.length ? heads.map((head) => ({ key: headKey(tool, head), tool, head })) : null;
+}
 
 // what a mode decides on its own for this tool, or null when the user has to answer
 export function modeDecision(mode, tool) {
@@ -43,7 +61,10 @@ export function modeDecision(mode, tool) {
 // folder…) never rides on an earlier "always" and never records one: it asks every time,
 // unless the session's mode decides it (FULL lets it through, READ refuses it).
 export function requestApproval({ id, tool, emit, signal, details = {}, scope = '', mode = 'ask', noAlways = false, cap = null, autoReason = null }) {
-  if (details && details.risk === 'high') noAlways = true;
+  details = details || {};
+  if (details.risk === 'high') noAlways = true;
+  const entries = entriesFor(tool, details);
+  if (!entries) noAlways = true; // a command whose heads are unknown: asked every time
   const key = scope ? `${scope}:${id}` : String(id);
   const eff = narrow(mode, cap);
   // details.sensitive: it touches the app's own data folder (saved keys): READ refuses, every other mode asks
@@ -53,7 +74,8 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
     return Promise.resolve(byMode);
   }
   const trusted = always.get(scope);
-  if ((autoApprove && details.risk !== 'high' && !details.sensitive) || (!noAlways && trusted && trusted.has(tool))) {
+  const covered = !noAlways && !!trusted && entries.every((e) => trusted.has(e.key));
+  if ((autoApprove && details.risk !== 'high' && !details.sensitive) || covered) {
     const decision = noAlways ? 'allow' : 'always';
     emit({ type: 'approval.auto', id: key, tool, reason: autoApprove ? 'CRUNCH_AUTO_APPROVE' : 'always', decision, ...details });
     return Promise.resolve(decision);
@@ -71,8 +93,8 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   }).then((answer) => {
     const decision = noAlways && answer === 'always' ? 'allow' : answer;
     if (decision === 'always') {
-      if (!always.has(scope)) always.set(scope, new Set());
-      always.get(scope).add(tool);
+      if (!always.has(scope)) always.set(scope, new Map());
+      for (const e of entries) always.get(scope).set(e.key, e);
     }
     emit({ type: 'approval.resolved', id: key, tool, decision });
     return decision;
@@ -102,15 +124,16 @@ export function applyMode(scope, mode) {
   return n;
 }
 
+// always: [{ key, tool, head? }] — a command's entry carries its head; revokeAlways takes the key
 export function approvalState(scope = '') {
   let n = 0;
   for (const p of pending.values()) if (p.scope === scope) n++;
-  return { pending: n, always: [...(always.get(scope) || [])], autoApprove };
+  return { pending: n, always: [...(always.get(scope) || new Map()).values()].map((e) => ({ ...e })), autoApprove };
 }
 
-export function revokeAlways(scope, tool) {
+export function revokeAlways(scope, key) {
   const set = always.get(scope);
-  return !!(set && set.delete(tool));
+  return !!(set && set.delete(key));
 }
 
 export function forgetScope(scope) {
