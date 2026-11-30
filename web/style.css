@@ -755,7 +755,7 @@ code { font-family: var(--mono); }
 .enc-title { font-family: var(--body); font-size: 11px; letter-spacing: 0.08em; color: var(--enc); }
 .enc-risk { font-family: var(--body); font-size: 10px; padding: 2px 8px; border-radius: 6px; background: var(--enc); color: var(--on); }
 .enc-name { font-family: var(--display); font-size: 16px; color: var(--ink); }
-.enc-note { font-family: var(--mono); font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.enc-note { flex: none; font-family: var(--mono); font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .enc-preview { margin: 0; flex: 1; min-height: 40px; max-height: 130px; overflow: auto; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-family: var(--mono); font-size: 11px; line-height: 1.5; color: var(--ink2); white-space: pre; }
 .enc-preview .add { color: var(--mint); }
 .enc-preview .del { color: var(--red); }
@@ -1514,6 +1514,8 @@ html.is-mobile .ps-arrow { width: auto; transform: rotate(90deg); line-height: 1
 .swarm-stop { position: absolute; bottom: 8px; right: 8px; z-index: 5; font: 700 12px var(--mono); letter-spacing: 0.06em; color: var(--ink); background: color-mix(in srgb, var(--bg) 82%, transparent); border: 2px solid var(--red); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 .swarm-stop:hover { background: color-mix(in srgb, var(--red) 22%, var(--bg)); }
 .swarm-stop:disabled { opacity: 0.6; cursor: default; }
+/* a BOSS on the arena (the merge into the folder) has its own DODGE: STOP steps aside */
+.encounter:not([hidden]) ~ .swarm-stop { display: none; }
 /* text cut after a few lines, scrolling up to show the rest (marquee.js): a soft edge says there is more */
 .marq-v { overflow: hidden !important; mask-image: linear-gradient(180deg, transparent 0, #000 6px, #000 calc(100% - 6px), transparent 100%); }
 /* the way to the arena and back on a phone (mobile.js): a tab on the edge of the page, tap or swipe */
