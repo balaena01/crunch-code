@@ -11,6 +11,30 @@ Crunch Code の紹介サイト。依存ゼロの静的ファイル（HTML・CSS�
 - `site/404.html`・`site/_headers`（セキュリティヘッダーとキャッシュ）・`site/robots.txt`・`site/assets/img/og.png`（SNS 用 1200×630）。
 - 画像はアプリの `web/assets/` と `docs/images/` から。大きいものは WebP にした（ロゴ 1MB → 64KB）。
 
+## RAID REPLAY（本物の記録の再生）
+
+- 本物の RAID の記録を2回分、タブで切り替えて再生する（EPISODE 1 = `site/assets/raid-replay.json`、EPISODE 2 = `site/assets/raid-replay-dodge.json`）。中身は記録から作る:
+
+```
+node scripts/site-raid-replay.mjs ~/.crunch-code/orchestrator/runs/<run> [english.json] [出力名]
+```
+
+- 入るのは、タスク名・モデル名・道具の名前とファイル名（パスは入れない。コマンドの中のパスも最後の部分だけにする）・BOSS の場面・判定（不合格ならレビュー役の理由も）・マージ・カーネルの手の数・報告の最初の1文だけ。最後に `paths: none` と出ることを確かめる。
+- `english.json` は英語ページ用の訳（`{ "objective": "...", "titles": { "t1": "..." }, "reasons": { "t2": "..." }, "summary": "..." }`）。`出力名` は `site/assets/` の下のファイル名（省略すると `raid-replay.json`）。
+- EPISODE 1（全員合格）: Codex（GPT-6.2-Sol）が calc.js に mul を足し、Claude Code（Sonnet 5.5）がテストを書き、Claude Code がレビュー。強制モードでカーネルが 135 手を確認・拒否 0、マージ済み。MANUAL で人がパーティーを選んでいた待ちは縮めてある（作業が始まってからの時間は本物のまま）。
+- EPISODE 2（BOSS で断った回）: div を足してテストを「動かして確かめて」と頼み、`node --test` を BOSS で断った。テストは「通るか確かめていない」と判定されて t1 だけマージ（2/3）。Codex は途中で止まり、Claude Code が t1 をやり直した。カーネルは 111 手を確認・拒否 0。ボス戦の欄の「本物の記録で、コマンドを断った回を見る」から開く。
+- 再生は、長い待ちを縮めて全体が約 20 秒になるように速める。セクションが見えたら自動で始まる。
+
+## 更新履歴（/changelog）
+
+- `site/changelog.html` が `site/changelog.json` を読んで並べる。新しい日を先頭に足す:
+  `{ "date": "2026-12-01", "tag": "kernel-v0.4.0" か null, "items": [{ "type": "...", "ja": "...", "en": "..." }] }`
+- `type` でアイコンが決まる: `swarm` `kernel` `boss` `equip` `phone` `ui` `fix` `speed` `start`。
+- 一行は短く、動詞で終える（体言止めの見出しにしない）。
+- カーネルのリリースは自動で入る: `node scripts/kernel-release.mjs pin <タグ>` が、タグの日付にリリースの1行（日本語・英語）を足す（`node scripts/site-changelog.mjs release <タグ>` だけでも足せる。同じタグなら置き換えるので二重にならない）。
+- ほかの行の材料: `node scripts/site-changelog.mjs commits` が、更新履歴の一番新しい日からのコミットの件名を日付ごとに出す（ファイルは変えない）。
+- トップで稼いだ色の段階は、このページにも引き継ぐ。
+
 ## 手元で見る
 
 ```

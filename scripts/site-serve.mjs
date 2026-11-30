@@ -11,6 +11,7 @@ http.createServer((req, res) => {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (p.endsWith('/')) p += 'index.html';
   let f = path.join(ROOT, p);
+  if (!path.extname(f) && fs.existsSync(`${f}.html`)) f = `${f}.html`;
   if (!f.startsWith(path.resolve(ROOT)) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) {
     res.writeHead(404, { 'Content-Type': TYPES['.html'] });
     return fs.createReadStream(path.join(ROOT, '404.html')).on('error', () => res.end('404')).pipe(res);
