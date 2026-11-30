@@ -28,6 +28,36 @@ import { RUN_ID } from './orchestrator/runlog.js';
 import { Equipments } from './equipments/index.js';
 import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
 import { readKernelStats } from './kernel/stats.js';
+import { startSwarm, getRun as getSwarmRun } from './swarm/index.js';
+
+// the Swarm (round 1: mock agents, every move through the enforced kernel gate; server/swarm/index.js)
+//   POST /api/swarm/runs {lang?, speed?} → {id}; 503 without a kernel
+//   GET  /api/swarm/runs/:id/stream?from=N   its events (SSE)
+//   GET  /api/swarm/runs/:id                 how it ended
+async function swarmRoute(req, res, p, m, url) {
+  if (p === '/api/swarm/runs' && m === 'POST') {
+    const body = (await readJson(req).catch(() => null)) || {};
+    const r = await startSwarm({ lang: body.lang, speed: body.speed });
+    return r.error ? sendJson(res, 503, { error: 'err.swarm.kernel', message: 'The Swarm needs the kernel (README, kernel).' }) : sendJson(res, 201, r);
+  }
+  const mm = p.match(/^\/api\/swarm\/runs\/(s[0-9a-f]{6})(\/stream)?$/);
+  const run = mm && getSwarmRun(mm[1]);
+  if (!run) return sendJson(res, 404, { error: 'not found' });
+  if (mm[2] && m === 'GET') {
+    sseHead(res);
+    const off = run.subscribe((ev) => {
+      writeSSE(res, ev);
+      if (ev.type === 'swarm.end') res.end();
+    }, Number(url.searchParams.get('from') || 0));
+    req.on('close', off);
+    return;
+  }
+  if (m === 'GET') {
+    const s = run.summary;
+    return sendJson(res, 200, { id: run.id, done: run.done, events: run.events.length, summary: s ? { ...s, log: undefined } : null, log: s ? s.log : null });
+  }
+  return sendJson(res, 405, { error: 'method' });
+}
 
 // GUILD → KERNEL: is there a kernel, which one, what it proves, what it has done (hello is cached a minute)
 let kernelHello = { at: 0, info: null };
@@ -664,6 +694,7 @@ async function route(req, res, url) {
   if (p.startsWith('/api/characters')) return characterRoute(req, res, url, p, m);
   if (p === '/api/equipments' || p.startsWith('/api/equipments/')) return equipRoute(req, res, url, p, m);
   if (p === '/api/kernel' && m === 'GET') return sendJson(res, 200, await kernelInfo());
+  if (p === '/api/swarm/runs' || p.startsWith('/api/swarm/runs/')) return swarmRoute(req, res, p, m, url);
   // ── a picture for the LOG: only image files in the session's own folders (server/media.js) ──
   const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/file$/);
   if (fm && (m === 'GET' || m === 'HEAD')) {

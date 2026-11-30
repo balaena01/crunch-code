@@ -59,6 +59,7 @@
 - `server/kernel/gate.js` が、RAID と Swarm 共通の入口。
   - **shadow**（今の既定）: 手を待たずに送る。断られても RAID は止めず `KERNEL REJECT` を出す。カーネルがなければ Gate もなく、RAID はそのまま動く。
   - **enforced**: 手ごとに返事を待つ。断られたらその行動をしない（ワーカーを始めない・結果を受け取らない・書き込まない・マージしない）。カーネルがない・落ちた・答えないときは `GateDown` で RAID を止め、動いているワーカーも止める。
+- **Swarm**（`server/swarm/index.js`、第1回はモック）は Gate を enforced だけで使う。カーネルがなければ始めない（`POST /api/swarm/runs` が 503）。手の記録は Replay と同じ形で、テストは毎回流し直す。
 - RAID の設定は GUILD → SETTINGS の `kernelMode`（`shadow` / `enforced`）と `kernelLeaseMs`（enforced で、黙ったワーカーを止めるまでの時間。話している間は期限を延ばす）。環境変数 `CRUNCH_KERNEL_MODE` でも変えられる。Swarm は enforced だけで動かす。
 - **見える化**: Gate は断られた手をその場で `orch.kernel.refused`（手・理由）として出し、アリーナはそのルールの盾を出す。RAID ごとの手の数と理由ごとの拒否は `DATA_DIR/kernel-stats.json` に積み、`GET /api/kernel`（GUILD → KERNEL）で見せる。
 - **Replay**: Gate はすべての手と返事を順に記録し、run の終わりに `runs/<run>/kernel.jsonl` に書く。`node scripts/kernel-replay.mjs` で、新しいカーネルに流し直して答えが同じかを確かめる（カーネルは手の列だけで決まる）。テストは記録した全 run を流し直す。

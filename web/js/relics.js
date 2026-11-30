@@ -87,5 +87,14 @@ export function renderKernelTab({ h, guild }) {
       ),
     ),
   );
+  if (k.available && guild.onSwarm) {
+    body.append(
+      h(
+        'div.rl-swarm',
+        h('button.chip', { type: 'button', on: { click: () => guild.onSwarm() } }, t('guild.kernel.swarm')),
+        h('small', t('guild.kernel.swarmHelp')),
+      ),
+    );
+  }
   body.append(h('p.rl-foot', t('guild.kernel.foot')));
 }

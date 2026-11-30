@@ -395,7 +395,8 @@ function demoData() {
 
 // ── the modal ─────────────────────────────────────────────────────────
 export class Guild {
-  constructor(root, { sfx, toast, onChanged, getSession, openSession, getMascot, setMascot, getCast, setCast, equipStore } = {}) {
+  constructor(root, { sfx, toast, onChanged, getSession, openSession, getMascot, setMascot, getCast, setCast, equipStore, onSwarm } = {}) {
+    this.onSwarm = onSwarm || null; // GUILD → KERNEL: start the Swarm demo on the arena
     this.equipStore = equipStore; // the installed equipment (equipments.js), shared with the 🎒 chip
     this.root = root;
     this.sfx = sfx || null;

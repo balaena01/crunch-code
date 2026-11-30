@@ -57,6 +57,7 @@ export const SCENES = {
   clear: { label: 'RESULT', color: C.lemon },
   boss: { label: 'APPROVAL · BOSS ENCOUNTER', color: C.red },
   party: { label: 'PARTY · WAR ROOM', color: C.grape },
+  swarm: { label: 'SWARM · RAID FIELD', color: C.mint },
 };
 
 // EQUIP: the equipment's weight (its listing); the heavier the equipment, the thicker this wall
@@ -6974,6 +6975,9 @@ export class Arena {
         break;
       case 'party':
         this.drawParty(g);
+        break;
+      case 'swarm':
+        if (this.swarmBoard) this.swarmBoard.draw(g);
         break;
       default:
         break;

@@ -2,6 +2,10 @@
 export default {
   ja: {
     'main.sound.on': '音 ON',
+    'main.swarm.noKernel': 'Swarm はカーネルがないと動きません（README のカーネルの項）',
+    'main.swarm.start': 'SWARM 開始 · 計画なし、全部の手はカーネルを通る',
+    'main.swarm.clear': 'SWARM CLEAR · カーネルが見た手 {moves} · 断った手 {refused}',
+    'main.swarm.failed': 'SWARM が止まりました: {why}',
     'main.m.toArena': 'ARENA ▶',
     'main.m.toArenaSub': 'スワイプで見る',
     'main.m.thinking': '考えています…',
@@ -141,6 +145,10 @@ export default {
   },
   en: {
     'main.sound.on': 'SOUND ON',
+    'main.swarm.noKernel': 'The Swarm needs the kernel (README, kernel)',
+    'main.swarm.start': 'SWARM START · no plan, every move through the kernel',
+    'main.swarm.clear': 'SWARM CLEAR · {moves} moves checked · {refused} refused',
+    'main.swarm.failed': 'The SWARM stopped: {why}',
     'main.m.toArena': 'ARENA ▶',
     'main.m.toArenaSub': 'swipe to watch',
     'main.m.thinking': 'Thinking…',
