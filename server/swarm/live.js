@@ -585,7 +585,9 @@ class LiveSwarm extends SwarmEvents {
     await h[C].swarm_post({ title: 'Outline!', deps: [] }); // the same work again: not posted
     await step();
     await h[B].swarm_claim({ task: 1 });
-    await Promise.all([h[C].swarm_claim({ task: 2 }), h[A].swarm_claim({ task: 2 })]); // one holder only
+    // one holder only: C claims first, A second (in this order: claims sent at once would race on the clock tick)
+    await h[C].swarm_claim({ task: 2 });
+    await h[A].swarm_claim({ task: 2 });
     await h[C].swarm_start({ task: 2 }); // refused: the outline is not there yet
     await step();
     await h[B].swarm_start({ task: 1 });
