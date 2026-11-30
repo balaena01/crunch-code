@@ -3425,6 +3425,7 @@ async function startSwarm(opts = {}) {
         else if (ev.type === 'swarm.error') quest('✗', t('main.swarm.error', { agent: ev.agent, message: ev.message }), C.red);
         else if (ev.type === 'swarm.say') quest('›', `${ev.agent}: ${ev.text}`, C.ink);
         else if (ev.type === 'swarm.post') quest('+', `${ev.agent} → t${ev.task} ${ev.title}`, C.lemon);
+        else if (ev.type === 'swarm.expired') quest('⏱', t('main.swarm.expired', { task: ev.task, from: ev.from, by: ev.by }), C.orange);
         else if (ev.type === 'swarm.mergefail') quest('✗', t('main.swarm.mergeFail', { agent: ev.agent, task: ev.task, why: ev.why }), C.red);
         // the MERGE TITAN before the merge into the folder (the starting session's permission mode)
         else if (ev.type === 'approval.request') openEncounter(ev);

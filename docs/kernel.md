@@ -52,14 +52,14 @@
 | git でないフォルダ（serial モード） | 期限切れのプロセスが止まるまでの書き込みは共有フォルダに入る | worktree の分離がない。ロックはプロセスが終わってから返すので、次の書き手と重ならない |
 | 外のハーネスの、ファイル以外の副作用 | 止められない | 承認（BOSS）、サンドボックス、装備の読むだけ設定。カーネルは関与しない |
 
-**外のハーネスで制御できない副作用**（明記）: worktree の外への書き込み（サンドボックスがフルアクセスのとき）・ネットワークへの送信（API、`git push`、Web）・MCP 装備の書き込み系の道具・ハーネス自身の設定やキャッシュへの書き込み・止める信号からプロセスが終わるまでの書き込み。
+**外のハーネスで制御できない副作用**（明記）: worktree の外への書き込み（サンドボックスがフルアクセスのとき）・ネットワークへの送信（API、`git push`、Web）・MCP 装備の書き込み系のツール・ハーネス自身の設定やキャッシュへの書き込み・止める信号からプロセスが終わるまでの書き込み。
 
 ## 4. 実行時の強制（Gate）
 
 - `server/kernel/gate.js` が、RAID と Swarm 共通の入口。
   - **shadow**（今の既定）: 操作を待たずに送る。断られても RAID は止めず `KERNEL REJECT` を出す。カーネルがなければ Gate もなく、RAID はそのまま動く。
   - **enforced**: 操作ごとに返事を待つ。断られたらその行動をしない（ワーカーを始めない・結果を受け取らない・書き込まない・マージしない）。カーネルがない・落ちた・答えないときは `GateDown` で RAID を止め、動いているワーカーも止める。
-- **Swarm**（`server/swarm/index.js` は台本のモック、`server/swarm/live.js` は AI が道具で操作を選ぶ版）は Gate を enforced だけで使う。live 版は AI ごとの git worktree で書く。書き込みは、その AI が保持するタスクのどれかについて `covers` が真のときだけ行い、確認と書き込みを `withTask` で1操作にする。`fs:` のキーはフォルダからの相対パスなので、worktree が違っても同じファイルは同じキーになる。ok で終えたタスクは、持っていたパスだけをコミットして共有ブランチに cherry-pick し、run の間ずっと `merge:<repo>` を持つマージ役タスクが `merge` 操作で記録する。共有ブランチからフォルダへのマージ（終わりに1回）はアプリが行い、カーネルは関わらない。操作の記録は `swarm/runs/<id>/kernel.jsonl`。
+- **Swarm**（`server/swarm/index.js` は台本のモック、`server/swarm/live.js` は AI がツールで操作を選ぶ版）は Gate を enforced だけで使う。live 版は AI ごとの git worktree で書く。書き込みは、その AI が保持するタスクのどれかについて `covers` が真のときだけ行い、確認と書き込みを `withTask` で1操作にする。`fs:` のキーはフォルダからの相対パスなので、worktree が違っても同じファイルは同じキーになる。ok で終えたタスクは、持っていたパスだけをコミットして共有ブランチに cherry-pick し、run の間ずっと `merge:<repo>` を持つマージ役タスクが `merge` 操作で記録する。共有ブランチからフォルダへのマージ（終わりに1回）はアプリが行い、カーネルは関わらない。タスクの期限はカーネルの時計（アプリが `tick` で進める）で3分。持ち主の操作のたびに `renew` で延ばす。期限が過ぎたタスクをほかの AI が取るときは、先に `expire`（期限が過ぎていなければ `notExpired` で拒否される）を送る。操作の記録は `swarm/runs/<id>/kernel.jsonl`。
 - RAID の設定は GUILD → SETTINGS の `kernelMode`（`shadow` / `enforced`）と `kernelLeaseMs`（enforced で、黙ったワーカーを止めるまでの時間。話している間は期限を延ばす）。環境変数 `CRUNCH_KERNEL_MODE` でも変えられる。Swarm は enforced だけで動かす。
 - **見える化**: Gate は断られた操作をその場で `orch.kernel.refused`（操作・理由）として出し、アリーナはそのルールの盾を出す。RAID ごとの操作の数と理由ごとの拒否は `DATA_DIR/kernel-stats.json` に積み、`GET /api/kernel`（GUILD → KERNEL）で見せる。
 - **Replay**: Gate はすべての操作と返事を順に記録し、run の終わりに `runs/<run>/kernel.jsonl` に書く。`node scripts/kernel-replay.mjs` で、新しいカーネルに流し直して答えが同じかを確かめる（カーネルは操作の列だけで決まる）。テストは記録した全 run を流し直す。

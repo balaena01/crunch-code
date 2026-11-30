@@ -189,7 +189,7 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
       id: 'e1',
       ok: true,
       summary: `${tools.length} tools`,
-      output: tools.length ? tools.map((t) => `${eid}/${t.name}`).join('\n') : L('（道具の一覧はまだ読んでいません。GUILD → EQUIPMENTS の「確かめる」で読めます）', '(the tool list is not read yet: GUILD → EQUIPMENTS → CHECK reads it)'),
+      output: tools.length ? tools.map((t) => `${eid}/${t.name}`).join('\n') : L('（ツールの一覧はまだ読んでいません。GUILD → EQUIPMENTS の「確かめる」で読めます）', '(the tool list is not read yet: GUILD → EQUIPMENTS → CHECK reads it)'),
       ms: 500,
     });
     const r = equipKit.resolve(`${eid}/${first}`) || { full: `${eid}/${first}`, equip: { id: eid, name: it.manifest.name, icon: it.manifest.icon, color: it.manifest.color }, card: {} };
