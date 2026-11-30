@@ -2947,7 +2947,7 @@ function openEncounter(ev) {
   encWorker.hidden = !asks.length;
   encWorker.textContent = asks.join(' · ');
   renderPreview(ev.preview);
-  $('enc-always').hidden = high; // never offer "always" for destructive commands
+  $('enc-always').hidden = high || !!ev.noAlways; // never offer "always" for destructive commands, nor where the server takes no "always" (a merge)
   $('enc-allow-key').textContent = high ? t('main.enc.allowHold') : t('main.enc.allowKey');
   $('enc-queue').textContent = encounter.queue.length ? `+${encounter.queue.length} more waiting` : '';
   $('enc-hold').style.transform = 'scaleX(0)';

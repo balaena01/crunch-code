@@ -31,7 +31,7 @@
 .ns-orch-help.a-3 { color: var(--gold); }
 
 /* the worker that asked, inside the BOSS ENCOUNTER */
-.enc-worker { font: 700 11px var(--body); color: var(--lemon); background: color-mix(in srgb, var(--lemon) 8%, transparent); border-left: 3px solid var(--lemon); padding: 2px 8px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.enc-worker { flex: none; font: 700 11px var(--body); color: var(--lemon); background: color-mix(in srgb, var(--lemon) 8%, transparent); border-left: 3px solid var(--lemon); padding: 2px 8px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .enc-worker[hidden] { display: none; }
 
 /* ── transcript: RAID lines, the gate button, clickable workflow members, worker tags ── */
