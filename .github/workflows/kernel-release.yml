@@ -84,9 +84,17 @@ jobs:
           cd dist && sha256sum crunch-kernel-* > SHA256SUMS && cat SHA256SUMS && cd ..
           node --input-type=module -e "import('./server/kernel/index.js').then((m) => process.stdout.write(m.sourceHash() + '\n'))" > dist/SOURCE
           cat dist/SOURCE
-      - name: Publish the release
+      # a tag pushed again (history rewritten, a re-run): the release stays as it is, and this build must be
+      # byte-identical to it
+      - name: Publish the release (or check the existing one is the same)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --title "Kernel $GITHUB_REF_NAME" \
-            --notes "Prebuilt Crunch Code kernels (Linux x64, Windows x64, macOS arm64), built and tested by CI from $GITHUB_SHA. Verify with SHA256SUMS; SOURCE is the kernel source fingerprint (kernel/release.json pins both)."
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --pattern SOURCE --dir published
+            diff published/SHA256SUMS dist/SHA256SUMS
+            diff published/SOURCE dist/SOURCE
+            echo "the release already exists and this build is byte-identical to it"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "Kernel $GITHUB_REF_NAME"               --notes "Prebuilt Crunch Code kernels (Linux x64, Windows x64, macOS arm64), built and tested by CI from $GITHUB_SHA. Verify with SHA256SUMS; SOURCE is the kernel source fingerprint (kernel/release.json pins both)."
+          fi
