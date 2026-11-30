@@ -716,6 +716,10 @@ export class SessionStore {
         run.activity = `⛏ PREFILL ${fmtK(tok)} tok`;
         break;
       }
+      case 'thinking.start': // a thinking block whose text may never come (Opus 5.5)
+        run.phase = 'think';
+        run.activity = run.tokThink ? `◎ THINKING ${fmtK(run.tokThink)} tok` : '◎ THINKING';
+        break;
       case 'thinking.delta':
         run.tokThink += estimateTokens(ev.text);
         run.phase = 'think';

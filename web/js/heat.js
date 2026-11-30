@@ -3,6 +3,7 @@
 //   2 BATTLE  what happens in the arena while the AI works grows a BATTLE multiplier: tool hits, PARRY on a
 //             BOSS, a RAID member cleared, the reply being written, your taps on the arena. Hits close
 //             together build a battle combo that makes each one count more; a quiet spell lets it sag.
+//             Time spent waiting for the AI (no event for a few seconds) does not count: the clock stops.
 //   3 RESULT  SCORE = POWER × MULT × BATTLE × RANK (S ×3, A ×2, B ×1.5, C ×1) × STREAK (clears in a row:
 //             ×1, ×1.1, ×1.2 … up to ×3; economy.js keeps the count)
 // The colour stage (style.css :root[data-tier], 0 black and white … 6 rainbow max) is never thrown away on SEND:
@@ -132,10 +133,16 @@ export class Heat {
     return { power: R.power, mult, battle, rank, rankMult, streak: ok ? streak : 0, streakMult: sm, score };
   }
 
-  // call every frame: quiet spells let BATTLE sag, the afterglow cools
-  tick(dt) {
+  // call every frame: quiet spells let BATTLE sag, the afterglow cools.
+  // waiting = the AI is quiet (no event for a few seconds: a long think, a long command). While it waits,
+  // the battle clock stops: the COMBO does not run out and BATTLE does not sag (main.js decides when).
+  tick(dt, { waiting = false } = {}) {
     this.now += dt;
     const R = this.run;
+    if (R && waiting) {
+      R.lastHit += dt;
+      R.waited = (R.waited || 0) + dt;
+    }
     if (R && R.battle > 1 && this.now - R.lastHit > QUIET) R.battle = Math.max(1, R.battle * (1 - 0.035 * dt));
     if (this.glow && this.glowStage() === 0 && this.now - this.glow.at > HOLD) this.glow = null;
     this.apply();

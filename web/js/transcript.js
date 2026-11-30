@@ -207,24 +207,40 @@ class AssistantView {
     this.tr.scroll();
   }
 
-  thinking(text) {
+  thinkBlock(at = null) {
     if (!this.last || this.last.kind !== 'think') {
       const d = document.createElement('details');
       d.className = 'think';
       d.open = true;
-      d.innerHTML = '<summary><span class="think-dot"></span>THINKING <span class="n">0</span></summary><div class="think-body"></div>';
+      d.innerHTML = '<summary><span class="think-dot"></span>THINKING <span class="n"></span></summary><div class="think-body"></div>';
       d.tokens = 0;
+      d.startedAt = at;
       this.push(d, 'think');
     }
-    const d = this.last.el;
+    return this.last.el;
+  }
+
+  // a thinking block began (its text may never come: Opus 5.5 sends none)
+  thinkingStart(at = null) {
+    this.thinkBlock(at);
+  }
+
+  thinking(text) {
+    const d = this.thinkBlock();
     d.querySelector('.think-body').textContent += text;
     d.tokens += text.length;
     d.querySelector('.n').textContent = `${fmt(d.tokens)} chars`;
     this.tr.scroll();
   }
 
-  thinkingEnd() {
+  thinkingEnd(at = null) {
     this.blocks.querySelectorAll('details.think:not(.done)').forEach((d) => {
+      // no text came: how long it thought, and that the text was not sent
+      if (!d.tokens) {
+        const secs = d.startedAt && at ? Math.max(0, (at - d.startedAt) / 1000) : null;
+        d.querySelector('.n').textContent = secs != null ? t('tr.thinkHiddenFor', { s: secs.toFixed(1) }) : t('tr.thinkHidden');
+        d.classList.add('hidden-text');
+      }
       d.open = false;
       d.classList.add('done');
     });

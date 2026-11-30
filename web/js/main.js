@@ -579,11 +579,14 @@ function reward(amount, source, burst = false) {
 // transcript rendering of one event — shared by live turns and stored history
 function viewEvent(v, ev) {
   switch (ev.type) {
+    case 'thinking.start':
+      v.thinkingStart(ev.t);
+      break;
     case 'thinking.delta':
       v.thinking(ev.text);
       break;
     case 'thinking.end':
-      v.thinkingEnd();
+      v.thinkingEnd(ev.t);
       break;
     case 'text.delta':
       v.text(ev.text);
@@ -659,6 +662,7 @@ function lastLine(text) {
 function liveLine(T, ev) {
   if (!mobile.on) return;
   switch (ev.type) {
+    case 'thinking.start':
     case 'thinking.delta':
       if (!T.lineText) mobile.ticker('◎', t('main.m.thinking'));
       break;
@@ -725,9 +729,25 @@ function battleHit(ev) {
   }
 }
 
+// FIRST TOKEN: the first thing the model sends that can be shown (thinking text, reply text or a tool call),
+// once per step, timed from that step's prefill.start on the server's clock (events carry t; a phone in the
+// background gets them in a burst, so its own clock could say 0.00 s). The end of the prefill does not count:
+// a thinking block may start there and send no text for a long time (Opus 5.5).
+// A turn without a prefill (a RAID's report in the session stream) has no FIRST TOKEN, as before.
+function firstContent(T, ev) {
+  if (T.prefillWall == null) return;
+  if (T.firstWall == null) T.firstWall = ev.t || Date.now();
+  if (T.firstAt == null) T.firstAt = performance.now();
+  if (T.stepFirst) return;
+  T.stepFirst = true;
+  const secs = ev.t && T.prefillWall ? (ev.t - T.prefillWall) / 1000 : (performance.now() - T.prefillAt) / 1000;
+  quest('✦', `FIRST TOKEN ${Math.max(0, secs).toFixed(2)}s`, C.lemon);
+}
+
 function handle(ev) {
   const T = turn;
   if (!T) return;
+  if (ev.type !== 'usage') T.lastEvAt = performance.now(); // the AI is not quiet (see the waiting check in loop)
   viewEvent(T.view, ev);
   liveLine(T, ev);
   battleHit(ev);
@@ -739,6 +759,8 @@ function handle(ev) {
       const tok = ev.segments.reduce((a, s) => a + s.tokens, 0);
       const glass = ev.segments.filter((s) => s.cached).reduce((a, s) => a + s.tokens, 0);
       T.prefillAt = performance.now();
+      T.prefillWall = ev.t || Date.now();
+      T.stepFirst = false;
       arena.startPrefill(ev.segments, T.info.power);
       const li = quest('⛏', `PREFILL ${fmt(tok)} tok${glass ? ` · glass ${fmt(glass)}` : ''}`, C.orange);
       li.classList.add('link');
@@ -746,18 +768,27 @@ function handle(ev) {
       li.addEventListener('click', () => openGrimoire('system'));
       break;
     }
-    case 'prefill.end': {
+    case 'prefill.end':
       arena.prefillEnd();
-      if (T.firstAt == null) T.firstAt = performance.now();
-      if (T.firstWall == null && ev.t) T.firstWall = ev.t;
-      quest('✦', `FIRST TOKEN ${((performance.now() - T.prefillAt) / 1000).toFixed(2)}s`, C.lemon);
       break;
-    }
+    case 'thinking.start':
+      // a thinking block began; its text may never come (Opus 5.5): the arena counts the seconds instead
+      arena.request('think');
+      arena.thinkStart();
+      T.thinkAt = ev.t || Date.now();
+      T.thinkText = false;
+      if (!T.inThink) {
+        T.inThink = true;
+        quest('◎', 'THINKING', C.grape);
+      }
+      break;
     case 'thinking.delta': {
       arena.request('think');
       const tok = estimateTokens(ev.text);
       arena.thinkDelta(ev.text, tok);
       T.tokThink += tok;
+      T.thinkText = true;
+      firstContent(T, ev);
       reward(tok * econ.effect('dividend') * econ.effect('insight') * 0.5, 'think');
       if (!T.inThink) {
         T.inThink = true;
@@ -767,6 +798,10 @@ function handle(ev) {
     }
     case 'thinking.end':
       T.inThink = false;
+      arena.thinkEnd();
+      // a block that sent no text: say how long it thought, and that its text did not come
+      if (T.thinkAt && !T.thinkText) quest('◎', t('main.quest.thinkHidden', { s: (Math.max(0, (ev.t || Date.now()) - T.thinkAt) / 1000).toFixed(1) }), C.grape);
+      T.thinkAt = null;
       break;
     case 'text.delta': {
       arena.request('write');
@@ -774,11 +809,13 @@ function handle(ev) {
       const dopa = tok * econ.effect('dividend');
       arena.textDelta(ev.text, tok, dopa);
       T.tokOut += tok;
+      firstContent(T, ev);
       sfx.lootTick();
       reward(dopa, 'text');
       break;
     }
     case 'tool.call': {
+      firstContent(T, ev);
       const card = econ.cardUse(ev.name);
       T.toolNames[ev.id] = ev.name;
       (T.toolArgs || (T.toolArgs = {}))[ev.id] = ev.args;
@@ -874,8 +911,13 @@ function newTurn({ view, info, startWall, turnId = null, sessionId = null, live 
     start: performance.now(),
     startWall: startWall || Date.now(),
     firstAt: null,
-    firstWall: null,
+    firstWall: null, // the first shown content's server time (the result screen's TTFT)
     prefillAt: performance.now(),
+    prefillWall: null, // the server time of this step's prefill.start (null: no prefill seen yet)
+    stepFirst: false, // this step's FIRST TOKEN is logged
+    lastEvAt: performance.now(), // when the last event arrived (the waiting check in loop)
+    thinkAt: null,
+    thinkText: false,
     tokThink: 0,
     tokOut: 0,
     tools: 0,
@@ -1035,6 +1077,14 @@ function attachRun(id, run, { own = false, info = null } = {}) {
 
 function backlog(T, back, ev) {
   viewEvent(T.view, ev);
+  // FIRST TOKEN / TTFT as firstContent() keeps them live: the first shown content after a prefill
+  if (ev.type === 'prefill.start') {
+    T.prefillWall = ev.t || Date.now();
+    T.stepFirst = false;
+  } else if ((ev.type === 'thinking.delta' || ev.type === 'text.delta' || ev.type === 'tool.call') && T.prefillWall != null) {
+    if (T.firstWall == null) T.firstWall = ev.t;
+    T.stepFirst = true;
+  }
   switch (ev.type) {
     case 'tool.call':
       T.tools++;
@@ -1074,17 +1124,21 @@ function backlog(T, back, ev) {
     case 'orch.dispatch.end':
       if (T.orch) T.orch.dispatches[ev.dispatchId] = ev;
       break;
+    case 'thinking.start':
+      back.think = { at: ev.t || Date.now(), text: false };
+      break;
     case 'thinking.delta':
       T.tokThink += estimateTokens(ev.text);
+      if (back.think) back.think.text = true;
+      break;
+    case 'thinking.end':
+      back.think = null;
       break;
     case 'text.delta':
       T.tokOut += estimateTokens(ev.text);
       break;
     case 'usage':
       T.usage.push(ev);
-      break;
-    case 'prefill.end':
-      if (T.firstWall == null) T.firstWall = ev.t;
       break;
     case 'error':
       T.failed = true;
@@ -1110,9 +1164,19 @@ function catchUp(back) {
     arena.toolCall(ev, { level: cardLevel((econ.cards[ev.name] || {}).uses || 0) });
   }
   if (!back.wf && !back.tools.size) {
-    if (back.last === 'thinking.delta') arena.request('think');
+    if (back.think) {
+      // a thinking block still open: the THINK scene counts from when it began (and says if no text came)
+      arena.request('think');
+      arena.thinkStart({ since: Math.min(3600, Math.max(0, (Date.now() - back.think.at) / 1000)), text: back.think.text });
+      if (turn) {
+        turn.thinkAt = back.think.at;
+        turn.thinkText = back.think.text;
+        turn.inThink = true;
+      }
+    } else if (back.last === 'thinking.delta') arena.request('think');
     else if (back.last === 'text.delta') arena.request('write');
   }
+  if (turn) turn.lastEvAt = performance.now(); // joined just now: the waiting count starts here
   for (const ev of back.appr.values()) openEncounter(ev);
   // a PARTY SELECT gate still waiting: open it (from the replayed event, else ask the server)
   const T = turn;
@@ -1277,7 +1341,9 @@ function turnStats(t) {
   const promptSum = usage.reduce((a, u) => a + (u.prompt || 0), 0);
   const cacheKnown = usage.filter((u) => u.cacheHit != null);
   const promptKnown = cacheKnown.reduce((a, u) => a + (u.prompt || 0), 0);
-  const pe = t.events.find((e) => e.type === 'prefill.end');
+  // TTFT: the first content that could be shown (as FIRST TOKEN in the quest log), not the end of the prefill
+  const pi = t.events.findIndex((e) => e.type === 'prefill.start');
+  const pe = pi < 0 ? null : t.events.slice(pi).find((e) => e.type === 'thinking.delta' || e.type === 'text.delta' || e.type === 'tool.call');
   const cs = t.clientStats || {};
   const st = t.stats || {};
   return {
@@ -3320,11 +3386,11 @@ async function boot() {
     const cfg = await api('GET', '/api/config');
     model = REPLAY ? 'replay' : cfg.model;
     serverVision = cfg.vision !== false;
+    // a computer gets the keys; a phone (html.is-mobile, style.css) gets only what is done by tapping
     readyHtml =
       `<b>◆ READY</b> — ${cfg.provider === 'mock' ? t('main.ready.mock') : t('main.ready.model', { model: escHtml(cfg.model) })}<br>` +
-      `${t('main.ready.line1')}<br>` +
-      `${t('main.ready.line2')}<br>` +
-      t('main.ready.line3');
+      `<span class="kb-only">${t('main.ready.line1')}<br>${t('main.ready.line2')}<br>${t('main.ready.line3')}</span>` +
+      `<span class="touch-only">${t('main.ready.touch1')}<br>${t('main.ready.touch2')}</span>`;
   } catch {
     transcript.addSystem(t('main.sys.noServer'));
     return;
@@ -3375,12 +3441,24 @@ function battleBox(dt) {
   }
 }
 
+// Waiting for the AI: a turn runs, no BOSS or PARTY SELECT waits on you, and no event has come for a while.
+// The arena shows it (WAITING + seconds + a soft tick, after arena.WAIT_AFTER s), and after COMBO_HOLD_AFTER s
+// the battle clock stops, so the COMBO does not run out while the AI thinks or a command runs.
+const COMBO_HOLD_AFTER = 2;
+function quietSeconds(now) {
+  const T = turn;
+  if (!T || !T.live || !busy || encounter.active || party.pendingGate || T.lastEvAt == null) return 0;
+  return Math.max(0, (now - T.lastEvAt) / 1000);
+}
+
 let rainbowHue = 190;
 let mobileSyncT = 0;
 function loop(now) {
   const dt = Math.min(0.05, (now - lastT) / 1000);
   lastT = now;
-  heat.tick(dt);
+  const quiet = quietSeconds(now);
+  arena.waiting(quiet);
+  heat.tick(dt, { waiting: quiet >= COMBO_HOLD_AFTER });
   const warmth = Math.max(composer.tick(dt), heat.heat() * 0.85);
   root.style.setProperty('--heat', warmth.toFixed(3));
   battleBox(dt);

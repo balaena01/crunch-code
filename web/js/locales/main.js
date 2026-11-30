@@ -71,6 +71,7 @@ export default {
     'main.perm.chipHint': 'クリック / Alt+P で許可モードを変える（すぐ効く）',
     // quest log
     'main.quest.prefillTitle': 'AI が読んでいる中身を見る（GRIMOIRE）',
+    'main.quest.thinkHidden': 'THINKING {s}秒 · 中身は届かなかった',
     'main.quest.join': 'JOIN · {name} — 進行中のターンに合流',
     'main.quest.insUpdated': '指示書を更新 ×{n} · {tokens} tok',
     'main.quest.insEquipped': '指示書を装備 ×{n} · {tokens} tok',
@@ -177,6 +178,9 @@ export default {
     'main.ready.line1': '打鍵で <b>COMBO</b>、<kbd>Enter</kbd> で行を確定して倍率チェーン、<kbd>Ctrl</kbd>+<kbd>Enter</kbd> で送信。AIの作業中は <b>ARENA をクリック</b>して稼げる。<kbd>Esc</kbd> で中断。',
     'main.ready.line2': 'ファイル・画像はドロップ / 貼り付け / 📎、音声は 🎙（<kbd>Alt</kbd>+<kbd>V</kbd>）。書き込み・コマンド実行は <b>BOSS ENCOUNTER</b> で承認（<kbd>Enter</kbd> 許可 / <kbd>Esc</kbd> 拒否）。',
     'main.ready.line3': 'セッションは並列に走る: <kbd>Alt</kbd>+<kbd>N</kbd> 新規（フォルダとモデルを選ぶ）、<kbd>Alt</kbd>+<kbd>M</kbd> モデル持ち替え、<kbd>Alt</kbd>+<kbd>1〜9</kbd> 移動、<kbd>Alt</kbd>+<kbd>J</kbd> 承認待ち・完了へジャンプ、<kbd>Ctrl</kbd>+<kbd>K</kbd> 一覧。',
+    // a phone: no keys, only what is done by tapping
+    'main.ready.touch1': '文字を打つと <b>COMBO</b> がたまる。AI の作業中は、右のページの <b>ARENA をタップ</b>して Cr を稼げる。タップで何が起きるかは ARENA の下に出る。',
+    'main.ready.touch2': 'ファイル・画像は 📎、音声は 🎙。書き込みとコマンドの実行は <b>BOSS ENCOUNTER</b> で止まる。<b>PARRY</b>（許可）か <b>DODGE</b>（拒否）をタップする。',
   },
   en: {
     'main.limit.warning': '{name} is near its limit: {win} {pct}% used{when}',
@@ -249,6 +253,7 @@ export default {
     'main.perm.chipHint': 'Click or Alt+P to change permissions (takes effect now)',
     // quest log
     'main.quest.prefillTitle': 'See what the AI is reading (GRIMOIRE)',
+    'main.quest.thinkHidden': 'THINKING {s}s · text not sent',
     'main.quest.join': 'JOIN · {name} — joined the turn in progress',
     'main.quest.insUpdated': 'Instructions updated ×{n} · {tokens} tok',
     'main.quest.insEquipped': 'Instructions equipped ×{n} · {tokens} tok',
@@ -355,5 +360,7 @@ export default {
     'main.ready.line1': 'Type to build a <b>COMBO</b>. <kbd>Enter</kbd> ends a line and grows the multiplier chain. <kbd>Ctrl</kbd>+<kbd>Enter</kbd> sends. While the AI works, <b>click the ARENA</b> to earn. <kbd>Esc</kbd> stops.',
     'main.ready.line2': 'Add files and images by drop, paste or 📎. Voice: 🎙 (<kbd>Alt</kbd>+<kbd>V</kbd>). File writes and commands need your approval in a <b>BOSS ENCOUNTER</b> (<kbd>Enter</kbd> allow / <kbd>Esc</kbd> deny).',
     'main.ready.line3': "Sessions run side by side: <kbd>Alt</kbd>+<kbd>N</kbd> new (pick folder and model), <kbd>Alt</kbd>+<kbd>M</kbd> switch model, <kbd>Alt</kbd>+<kbd>1–9</kbd> go to a session, <kbd>Alt</kbd>+<kbd>J</kbd> jump to what's waiting for approval or done, <kbd>Ctrl</kbd>+<kbd>K</kbd> session list.",
+    'main.ready.touch1': 'Typing builds a <b>COMBO</b>. While the AI works, <b>tap the ARENA</b> on the right page to earn Cr. The line under the ARENA says what a tap does.',
+    'main.ready.touch2': 'Files and images: 📎. Voice: 🎙. File writes and commands stop at a <b>BOSS ENCOUNTER</b>: tap <b>PARRY</b> (allow) or <b>DODGE</b> (deny).',
   },
 };

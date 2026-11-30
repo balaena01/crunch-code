@@ -34,7 +34,9 @@ function glyph(g, s, x, y) {
 //   workflow → RAID: a route of phases; each phase is a boss the members fight
 //   party    → orchestrator turn: WAR ROOM → RAID FIELD → JUDGEMENT → MERGE TITAN (see below)
 //   clear    → result screen with rank
-// Clicking during any live phase is a mini-game that pays Cr.
+// Clicking during any live phase is a mini-game that pays Cr; the line under the arena says what a tap does
+// in the scene on screen (tapHint). When the AI sends nothing for a few seconds the scene says so (WAITING,
+// the seconds, a soft tick), and a tool that runs long ticks and is marked at 10 s / 30 s / 1:00 ….
 
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -228,6 +230,18 @@ const textUnits = (s) => {
   return n;
 };
 const numId = (id) => Number(String(id).replace(/\D+/g, '')) || 0;
+// waiting for the AI: after WAIT_AFTER seconds without an event the scene says so (a counter, motion, a tick
+// every WAIT_BEAT seconds). A tool that runs long ticks every LONG_PULSE seconds and is marked at longMark(i).
+export const WAIT_AFTER = 3;
+const WAIT_BEAT = 2;
+const LONG_PULSE = 2.5;
+const LONG_MARKS = [10, 30, 60, 120, 300, 600];
+export const longMark = (i) => (i < LONG_MARKS.length ? LONG_MARKS[i] : 600 + (i - LONG_MARKS.length + 1) * 300);
+// 9 → "9s", 75 → "1:15"
+export const fmtSecs = (s) => {
+  s = Math.max(0, Math.floor(s));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
 const fmtK = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(Math.round(n || 0)));
 
 export class Arena {
@@ -263,6 +277,16 @@ export class Arena {
     this.hold = null;
     this.pc = { n: 0, lastAt: -9, total: 0, fired: {}, pop: 0, ever: 0 };
     this.idle = { power: 0, mult: 1, combo: 0, kick: 0, scroll: 0, spin: 0 };
+    // waiting: seconds since the AI's last event while a turn runs and nothing waits on you (main.js: waiting())
+    this.quiet = 0;
+    this.wt = { n: 0, beatAt: -9 };
+    // the comfort setting: the motion added for waits and long tools stops (the numbers and sounds stay)
+    this.reduceMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // the line under the arena that says what a tap (click) does in this scene (syncTapHint)
+    const tapPanel = typeof canvas.closest === 'function' ? canvas.closest('.arena-panel') : null;
+    this.tapEl = tapPanel ? tapPanel.querySelector('.arena-tap') : null;
+    this.tapShown = '';
+    this.tapT = 0;
     this.resetTurn();
     this.resize();
     // a resize clears the canvas: paint the current frame again right away (a background or
@@ -309,7 +333,14 @@ export class Arena {
     this.wf = null;
     this.res = null;
     this.pm = null;
+    this.quiet = 0;
+    this.wt = { n: 0, beatAt: -9 };
     if (this.scene === 'party') this.setScene('idle');
+  }
+
+  // a phone (mobile.js sets html.is-mobile): taps instead of clicks, no wheel or keys
+  get touch() {
+    return typeof document !== 'undefined' && document.documentElement.classList.contains('is-mobile');
   }
 
   resize() {
@@ -590,7 +621,9 @@ export class Arena {
     if (this.scene === 'prefill') this.sfx.firstToken();
     const left = P.walls.filter((w) => !w.broken).length;
     this.lockUntil = this.t + 0.35 + left * 0.08;
-    if (this.scene === 'prefill') this.pop(this.w / 2, this.h * 0.2, 'FIRST TOKEN!', C.lemon, 24);
+    // the prefill is over: the model has started its answer. The first token we can show may come much later
+    // (a thinking block without text), so this is not called FIRST TOKEN (main.js logs that when it arrives)
+    if (this.scene === 'prefill') this.pop(this.w / 2, this.h * 0.2, 'PREFILL CLEAR!', C.lemon, 24);
   }
 
   layoutWalls() {
@@ -823,20 +856,39 @@ export class Arena {
     g.fillStyle = C.dim;
     g.fillText(`CRUNCH ${fmt(P.crunched)} / ${fmt(P.total)} tok · DRILL x${P.speedMul.toFixed(2)}`, 12, 40);
     if (P.cachedTok) g.fillText(`GLASS ✧ = likely prefix-cache hit (${fmt(P.cachedTok)} tok)`, 12, 53);
-    if (!P.done) {
-      g.textAlign = 'right';
-      g.globalAlpha = 0.45 + 0.45 * Math.sin(this.t * 5);
-      g.font = `11px ${FONT_DISPLAY}`;
-      g.fillStyle = C.lemon;
-      g.fillText('CLICK TO SMASH ⛏', this.w - 12, 24);
-      g.globalAlpha = 1;
-    }
+    // what a tap does is said under the arena (syncTapHint)
   }
 
   // ── thinking: deep dive ─────────────────────────────────────────────
   ensureThink() {
-    if (!this.th) this.th = { nodes: [], tokens: 0, text: '', rot: 0, energy: 0, acc: 0, buf: '', seen: new Map(), pending: [], words: [], nextWord: 0, insights: 0, milestone: 0 };
+    // open / startedAt / blockTok: the thinking block in progress (main.js: thinkStart / thinkEnd) and its tokens
+    if (!this.th) this.th = { nodes: [], tokens: 0, text: '', rot: 0, energy: 0, acc: 0, buf: '', seen: new Map(), pending: [], words: [], nextWord: 0, insights: 0, milestone: 0, open: false, startedAt: 0, blockTok: 0, pulseN: 0, coreHit: 0 };
     return this.th;
+  }
+
+  // a thinking block began (thinking.start). Its text may never come (Opus 5.5 sends none): then the scene
+  // shows how long it has been thinking instead of a growing constellation
+  // since: seconds it has already been thinking (joining a running turn); text: some of its text came already
+  thinkStart({ since = 0, text = false } = {}) {
+    const T = this.ensureThink();
+    if (T.open) return;
+    T.open = true;
+    T.startedAt = this.t - since;
+    T.blockTok = text ? 1 : 0;
+    T.pulseN = Math.floor(since / 2.5);
+  }
+
+  thinkEnd() {
+    const T = this.th;
+    if (!T || !T.open) return;
+    T.open = false;
+    T.lastSecs = this.t - T.startedAt;
+  }
+
+  // the block in progress has sent no text so far
+  get thinkBlind() {
+    const T = this.th;
+    return !!(T && T.open && T.blockTok === 0);
   }
 
   // pull content words out of the reasoning stream: kanji compounds, katakana words,
@@ -865,6 +917,8 @@ export class Arena {
 
   thinkDelta(text, tok) {
     const T = this.ensureThink();
+    if (!T.open) this.thinkStart();
+    T.blockTok += tok;
     T.tokens += tok;
     T.text = (T.text + text).slice(-320);
     T.buf += text;
@@ -899,6 +953,18 @@ export class Arena {
     const T = this.th;
     T.rot += dt * (0.22 + T.energy * 0.9);
     T.energy *= Math.pow(0.55, dt);
+    T.coreHit = Math.max(0, T.coreHit - dt * 3);
+    // thinking without text: the core keeps breathing, and every 2.5 s a pulse (a soft ping and a ring)
+    if (this.thinkBlind && this.scene === 'think') {
+      const el = this.t - T.startedAt;
+      if (!this.reduceMotion) T.energy = Math.max(T.energy, 0.22 + 0.12 * Math.sin(el * 2.4));
+      const n = Math.floor(el / 2.5);
+      if (n > T.pulseN) {
+        T.pulseN = n;
+        this.sfx.thinkPulse(n);
+        if (!this.reduceMotion) this.ring(this.w / 2, this.h * 0.5, Math.min(this.w, this.h) * 0.36, C.grape, 1.1, 2);
+      }
+    }
     if (this.scene === 'think') this.sfx.humLevel(T.energy);
     // release harvested words one at a time; they spiral into the core and get absorbed
     if (T.pending.length && this.t >= T.nextWord && T.words.length < 9) {
@@ -931,6 +997,18 @@ export class Arena {
       }
     });
     if (best < 0) {
+      // the core in the middle can always be hit (it is all there is while the thinking text does not come)
+      const cx = this.w / 2;
+      const cy = this.h * 0.5;
+      const reach = Math.max(36, Math.min(this.w, this.h) * 0.16);
+      if ((x - cx) ** 2 + (y - cy) ** 2 <= reach * reach) {
+        T.energy = Math.min(1, T.energy + 0.2);
+        T.coreHit = 1;
+        this.spawn(cx, cy, 14, { colors: [C.grape, C.cyan, '#fff'], speed: 200, g: 0, life: 0.5 });
+        if (!this.reduceMotion) this.ring(cx, cy, reach * 1.6, C.grape, 0.4, 3);
+        this.sfx.pop();
+        return Math.ceil(this.econ.effect('insight'));
+      }
       this.spawn(x, y, 4, { colors: [C.grape], speed: 80, g: 0, life: 0.4 });
       return 0;
     }
@@ -1020,8 +1098,33 @@ export class Arena {
 
     g.fillStyle = '#fff';
     g.beginPath();
-    g.arc(cx, cy, 4 + T.energy * 7, 0, TAU);
+    g.arc(cx, cy, 4 + T.energy * 7 + T.coreHit * 5, 0, TAU);
     g.fill();
+
+    // a thinking block that sends no text: how long it has been thinking, and that the text does not come
+    if (this.thinkBlind) {
+      const el = this.t - T.startedAt;
+      g.save();
+      if (!this.reduceMotion) {
+        // a slow sweep around the core: it is still at work
+        g.strokeStyle = 'rgba(163,123,255,0.7)';
+        g.lineWidth = 2;
+        g.beginPath();
+        g.arc(cx, cy, R * 0.32, el * 1.6, el * 1.6 + Math.PI * 0.6);
+        g.stroke();
+      }
+      g.textAlign = 'center';
+      g.textBaseline = 'alphabetic';
+      g.font = `${Math.round(clamp(H * 0.075, 16, 26))}px ${FONT_DISPLAY}`;
+      g.fillStyle = C.ink;
+      g.fillText(`${el.toFixed(el < 10 ? 1 : 0)}s`, cx, cy + R * 0.32 + Math.round(clamp(H * 0.075, 16, 26)) + 6);
+      if (el > 1.2) {
+        g.font = `12px ${FONT_BODY}`;
+        g.fillStyle = 'rgba(246,239,255,0.8)';
+        g.fillText(fitText(g, t('arena.think.hidden'), W - 24), cx, Math.min(H - 10, cy + R * 0.32 + Math.round(clamp(H * 0.075, 16, 26)) + 26));
+      }
+      g.restore();
+    }
 
     // insight words spiralling into the core (the model's actual vocabulary)
     g.save();
@@ -1583,6 +1686,7 @@ export class Arena {
     if (c.phase === 'work' || c.phase === 'payoff') {
       c.needle = (((c.needle + c.omega * dt) % TAU) + TAU) % TAU;
       if (Math.random() < 0.45 + c.kick) this.stream(c.px + 24, c.py, box.cx, box.cy, c.r.color);
+      if (c.phase === 'work' && !c.result) this.updateLongCast(c);
       c.act.update(dt * ts, box);
       if (c.phase === 'work' && c.result && this.t - c.workStart >= 0.35 / ts) {
         c.phase = 'payoff';
@@ -1597,6 +1701,38 @@ export class Arena {
       T.inv.push({ r: c.r, ok: c.result.ok, born: this.t, level: c.level });
       if (T.inv.length > 16) T.inv.shift();
       T.cur = null;
+    }
+  }
+
+  // a tool that keeps running (a long Bash): a clock tick every 2.5 s that the card breathes on, and a mark
+  // at 10 s, 30 s, 1:00, 2:00, 5:00, 10:00 (then every 5 minutes) — each a little bigger than the one before
+  updateLongCast(c) {
+    const el = this.t - c.workStart;
+    const n = Math.floor(el / LONG_PULSE);
+    if (n > (c.pulseN || 0)) {
+      c.pulseN = n;
+      c.pulseAt = this.t;
+      this.sfx.castPulse(n);
+      if (!this.reduceMotion) {
+        c.kick = Math.max(c.kick, 0.7);
+        this.ring(c.px, c.py, this.castRing() + 14, rarityColor(c.r.tier, this.t), 0.5, 2);
+      }
+    }
+    c.markI = c.markI || 0;
+    if (el >= longMark(c.markI)) {
+      const secs = longMark(c.markI);
+      c.markI++;
+      const lv = Math.min(4, c.markI);
+      c.mark = { secs, lv, at: this.t };
+      this.sfx.castMilestone(lv);
+      const R = this.castRing();
+      this.pop(c.px, Math.max(30, c.py - R - 30), `LONG CAST ${fmtSecs(secs)}`, lv >= 3 ? C.orange : C.lemon, 15 + lv * 3);
+      if (!this.reduceMotion) {
+        this.ring(c.px, c.py, R * 1.6 + lv * 18, lv >= 3 ? C.orange : C.lemon, 0.6, 2 + lv);
+        this.spawn(c.px, c.py, 12 + lv * 8, { colors: [C.lemon, '#fff', c.r.color], speed: 200 + lv * 40, g: 0, life: 0.6 });
+        this.shake = Math.max(this.shake, 1 + lv * 2);
+        if (lv >= 3) this.flashAll = Math.max(this.flashAll, 0.08);
+      }
     }
   }
 
@@ -1886,13 +2022,34 @@ export class Arena {
       }
     }
     g.restore();
+    // a long run: a ring filling toward the next mark (10 s, 30 s, 1:00 …)
+    const long = c.phase === 'work' && !c.result && el >= LONG_PULSE;
+    if (long) {
+      const i = c.markI || 0;
+      const prev = i ? longMark(i - 1) : 0;
+      const k = clamp((el - prev) / (longMark(i) - prev), 0, 1);
+      g.save();
+      g.translate(c.px, c.py);
+      g.lineWidth = 3;
+      g.strokeStyle = 'rgba(255,255,255,0.12)';
+      g.beginPath();
+      g.arc(0, 0, R + 14, 0, TAU);
+      g.stroke();
+      g.strokeStyle = i >= 2 ? C.orange : C.lemon;
+      g.beginPath();
+      g.arc(0, 0, R + 14, -Math.PI / 2, -Math.PI / 2 + TAU * k);
+      g.stroke();
+      g.restore();
+    }
     g.textAlign = 'center';
     g.textBaseline = 'alphabetic';
-    g.font = `9px ${FONT_MONO}`;
-    g.fillStyle = hot ? C.orange : C.dim;
-    const tags = [c.phase === 'work' ? `${el.toFixed(1)}s` : 'RESOLVING'];
+    const tags = [c.phase === 'work' ? (el < 10 ? `${el.toFixed(1)}s` : fmtSecs(el)) : 'RESOLVING'];
     if (c.charge > 0) tags.push(`${'◆'.repeat(Math.floor(c.charge))}${c.charge % 1 ? '◇' : ''}`);
-    g.fillText(tags.join('  '), c.px, Math.min(this.h - 34, c.py + R + 14));
+    // the running time grows with the wait, so it can be read from across the room (or on a phone)
+    const big = c.phase === 'work' && el >= 3;
+    g.font = big ? `${Math.round(clamp(R * 0.32, 12, 17))}px ${FONT_DISPLAY}` : `9px ${FONT_MONO}`;
+    g.fillStyle = big ? ((c.markI || 0) >= 2 ? C.orange : C.lemon) : hot ? C.orange : C.dim;
+    g.fillText(tags.join('  '), c.px, Math.min(this.h - 34, c.py + R + (long ? 30 : 14)));
     if (hot) {
       g.globalAlpha = 0.6 + 0.4 * Math.sin(this.t * 10);
       g.font = `10px ${FONT_DISPLAY}`;
@@ -1903,7 +2060,7 @@ export class Arena {
 
   drawTools(g) {
     const T = this.tl;
-    const { w: W, h: H } = this;
+    const { h: H } = this;
     const { cw, ch } = this.cardSize();
     const box = this.stageBox();
     g.save();
@@ -1980,14 +2137,7 @@ export class Arena {
     g.font = `14px ${FONT_DISPLAY}`;
     g.fillStyle = C.cyan;
     g.fillText('SKILL CAST', 12, 24);
-    if (this.focusCast()) {
-      g.textAlign = 'right';
-      g.font = `9px ${FONT_DISPLAY}`;
-      g.globalAlpha = 0.5 + 0.3 * Math.sin(this.t * 5);
-      g.fillStyle = C.lemon;
-      g.fillText('CLICK WHEN THE NEEDLE HITS GOLD', W - 12, 24);
-      g.globalAlpha = 1;
-    }
+    // what a tap does (the needle) is said under the arena (syncTapHint)
   }
 
   // ── workflow: raid ──────────────────────────────────────────────────
@@ -2900,7 +3050,8 @@ export class Arena {
       g.fillStyle = C.lemon;
       g.fillText('BOSS ENRAGED — CLICK IT · POP THE MINIONS!', W / 2, H - 22);
       g.globalAlpha = 1;
-    } else if (P.ever < 12 && !Wf.done) {
+    } else if (P.ever < 12 && !Wf.done && !this.touch) {
+      // the keyboard / wheel inputs (a phone has the tap line under the arena instead)
       g.globalAlpha = 0.5 + 0.3 * Math.sin(this.t * 4);
       g.fillStyle = C.ink;
       g.fillText('CLICK=HAMMER · HOLD=RUSH · TYPE=THROW · ⏎=BEAM · WHEEL=ROCKETS', W / 2, H - 22);
@@ -6264,7 +6415,7 @@ export class Arena {
       g.globalAlpha = 0.7 + 0.3 * Math.sin(now * 3);
       g.fillText(`${t('party.arena.judging')}${'.'.repeat(1 + (Math.floor(now * 2.5) % 3))}`, W / 2, H - 18);
     } else if (P.stage === 'field') {
-      if (this.pc.ever < 12 && this.pmLanes().some((L) => this.pmLive(L))) {
+      if (this.pc.ever < 12 && !this.touch && this.pmLanes().some((L) => this.pmLive(L))) {
         g.globalAlpha = 0.5 + 0.3 * Math.sin(now * 4);
         g.fillStyle = C.ink;
         const hint = 'CLICK=HAMMER · HOLD=RUSH · TYPE=THROW · ⏎=BEAM · WHEEL=ROCKETS';
@@ -6520,8 +6671,9 @@ export class Arena {
     }
     this.lockUntil = this.t + (auto ? 0.45 : 0.9);
     // back to the fight when a raid is still running (the raid holds the stage, so 'tool' would
-    // leave the arena parked on the resolved boss until the raid ends)
-    this.queued = this.raidActive ? 'workflow' : 'tool';
+    // leave the arena parked on the resolved boss until the raid ends). A result screen already waiting
+    // stays next (an AUTO-PARRY resolves 0.3 s late; a fast turn may have ended meanwhile)
+    if (this.queued !== 'clear') this.queued = this.raidActive ? 'workflow' : 'tool';
   }
 
   // drop the encounter without a verdict (switched to another session)
@@ -6996,6 +7148,151 @@ export class Arena {
     }
   }
 
+  // ── waiting for the AI ──────────────────────────────────────────────
+  // main.js calls this every frame: seconds since the AI's last event while a turn runs and no BOSS or
+  // PARTY SELECT waits on you (0 otherwise)
+  waiting(sec) {
+    this.quiet = sec > 0 ? sec : 0;
+  }
+
+  // the generic wait is shown when the scene on screen has stopped moving and has no wait of its own
+  // (a thinking block without text and a running tool card count the time themselves; RAID and the party
+  // field have their own idle motion; a BOSS waits on you, not on the AI)
+  waitShown() {
+    if (this.quiet < WAIT_AFTER) return false;
+    switch (this.scene) {
+      case 'prefill':
+        return !!(this.pf && this.pf.done);
+      case 'think':
+        return !this.thinkBlind;
+      case 'write':
+        return true;
+      case 'tool': {
+        const c = this.tl.cur;
+        return !(c && c.phase === 'work' && !c.result);
+      }
+      default:
+        return false;
+    }
+  }
+
+  // a soft tick every WAIT_BEAT seconds while the wait is shown (the first one when it appears)
+  updateWait() {
+    const W = this.wt;
+    if (!this.waitShown()) {
+      W.n = 0;
+      return;
+    }
+    if (W.n === 0 || this.t - W.beatAt >= WAIT_BEAT) {
+      W.beatAt = this.t;
+      this.sfx.waitTick(W.n++);
+    }
+  }
+
+  // a box low in the arena: a spinner, WAITING, and how long nothing has come from the AI
+  drawWait(g) {
+    const { w: W, h: H } = this;
+    const bw = Math.min(W - 24, 320);
+    const bh = 42;
+    const x = Math.round(W / 2 - bw / 2);
+    const y = Math.round(Math.max(30, H - bh - 38));
+    g.save();
+    g.fillStyle = 'rgba(0,0,0,0.75)';
+    g.fillRect(x, y, bw, bh);
+    g.strokeStyle = 'rgba(255,255,255,0.4)';
+    g.lineWidth = 1;
+    g.strokeRect(x + 0.5, y + 0.5, bw - 1, bh - 1);
+    const sx = x + 21;
+    const sy = y + bh / 2;
+    g.strokeStyle = C.ink;
+    g.lineWidth = 2;
+    const a0 = this.reduceMotion ? -Math.PI / 2 : this.t * 4;
+    g.beginPath();
+    g.arc(sx, sy, 8, a0, a0 + Math.PI * 1.3);
+    g.stroke();
+    const beat = this.reduceMotion ? 0 : Math.max(0, 1 - (this.t - this.wt.beatAt) / 0.6);
+    if (beat > 0) {
+      g.globalAlpha = beat;
+      g.beginPath();
+      g.arc(sx, sy, 8 + (1 - beat) * 11, 0, TAU);
+      g.stroke();
+      g.globalAlpha = 1;
+    }
+    g.textAlign = 'left';
+    g.textBaseline = 'alphabetic';
+    g.font = `12px ${FONT_DISPLAY}`;
+    g.fillStyle = C.ink;
+    g.fillText(`WAITING${this.reduceMotion ? '…' : '.'.repeat(1 + (Math.floor(this.t * 2) % 3))}`, x + 38, y + 17);
+    g.font = `12px ${FONT_BODY}`;
+    g.fillStyle = 'rgba(246,239,255,0.85)';
+    g.fillText(fitText(g, t('arena.wait.quiet', { s: Math.floor(this.quiet) }), bw - 46), x + 38, y + 34);
+    g.restore();
+  }
+
+  // ── what a tap (click) does ─────────────────────────────────────────
+  // locale keys for the scene on screen: tap = one tap, hold = a long press (null: a long press does
+  // nothing more). Matches click() / clickXxx below and the rapid repeat in frame().
+  tapHint() {
+    const none = { tap: 'arena.tap.none', hold: null };
+    switch (this.scene) {
+      case 'idle':
+      case 'clear':
+        return { tap: 'arena.tap.idle', hold: null };
+      case 'prefill':
+        return { tap: this.pf && this.pf.walls.some((w) => !w.broken) ? 'arena.tap.prefill' : 'arena.tap.prefillDone', hold: 'arena.tap.rapid' };
+      case 'think':
+        return { tap: this.th && this.th.nodes.length ? 'arena.tap.think' : 'arena.tap.thinkCore', hold: null };
+      case 'write':
+        return { tap: 'arena.tap.write', hold: null };
+      case 'tool':
+        return this.tl.cur || this.tl.queue.length ? { tap: 'arena.tap.tool', hold: null } : none;
+      case 'workflow':
+        return this.raidAlive() ? { tap: 'arena.tap.raid', hold: 'arena.tap.rush' } : none;
+      case 'party': {
+        const P = this.pm;
+        if (!P) return none;
+        if (P.stage === 'gate' || (P.stage === 'deal' && P.gateWanted)) return { tap: 'arena.tap.partyGate', hold: null };
+        if (P.stage === 'plan' || P.stage === 'deal') return { tap: 'arena.tap.partyPlan', hold: null };
+        if (this.pmFighting()) return { tap: 'arena.tap.partyField', hold: 'arena.tap.rush' };
+        return none;
+      }
+      case 'boss':
+        return { tap: 'arena.tap.boss', hold: null };
+      default:
+        return none;
+    }
+  }
+
+  // writes tapHint() into the line under the arena when it changes (a phone says TAP, a computer CLICK)
+  syncTapHint(dt) {
+    if (!this.tapEl) return;
+    this.tapT -= dt;
+    if (this.tapT > 0) return;
+    this.tapT = 0.2;
+    const h = this.tapHint();
+    const touch = this.touch;
+    const key = `${touch}|${h.tap}|${h.hold}`;
+    if (key === this.tapShown) return;
+    this.tapShown = key;
+    const el = this.tapEl;
+    el.textContent = '';
+    const item = (label, text) => {
+      const s = document.createElement('span');
+      s.className = 'at-item';
+      const b = document.createElement('b');
+      b.textContent = label;
+      s.append(b, document.createTextNode(text));
+      el.appendChild(s);
+    };
+    item(t(touch ? 'arena.tap.tapLabel' : 'arena.tap.clickLabel'), t(h.tap));
+    if (h.hold) item(t('arena.tap.holdLabel'), t(h.hold));
+    el.classList.toggle('quiet', h.tap === 'arena.tap.none' || h.tap === 'arena.tap.idle' || h.tap === 'arena.tap.boss');
+    // a short highlight when it changes (style.css; none with reduced motion)
+    el.classList.remove('changed');
+    void el.offsetWidth;
+    el.classList.add('changed');
+  }
+
   // ── input ───────────────────────────────────────────────────────────
   click(e, repeat = false) {
     this.sfx.init();
@@ -7083,6 +7380,7 @@ export class Arena {
     if (this.pm) this.pmUpdate(simDt, dt);
     if (this.enc) this.updateEncounter(dt);
     this.updateTools(dt);
+    this.updateWait();
     this.updateParts(simDt);
 
     const g = this.g;
@@ -7129,6 +7427,7 @@ export class Arena {
       default:
         break;
     }
+    if (this.waitShown()) this.drawWait(g);
     this.drawParts(g);
     if (this.scene === 'party') this.drawPartyTop(g);
     this.drawShield(g); // over every scene: a kernel refusal can come at any time
@@ -7159,5 +7458,6 @@ export class Arena {
       this.wipe = Math.max(0, this.wipe - dt * 3.5);
     }
     if (this.screen.ok) this.screen.render(Number(document.documentElement.dataset.tier || 0), this.t * (this.lowFlash ? 0.25 : 1), { dpr: this.dpr });
+    this.syncTapHint(dt);
   }
 }
