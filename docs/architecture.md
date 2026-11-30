@@ -147,62 +147,16 @@ PATCH /api/sessions/:id {equipments:[ids]}    セッションの装備（次の�
 
 ## カーネル（kernel/, Lean）
 
-タスク・依存・資源のルールを Lean で書き、証明したもの。審判であって管理者ではない: 手（move）を出すのはいつもエージェントで、カーネルは1手ずつ受けるか断るだけ。LLM もツールも git もカーネルの外で動き、カーネルは何も待たない（1手は1回の純粋な `step`）。別プロセスで動き、1行1リクエスト（タブ区切り）で受けて、1行の JSON で答える。形式は `kernel/Kernel/Protocol.lean` の先頭。
+タスク・依存・資源のルールを Lean で書き、証明したもの。審判であって管理者ではない: 手を出すのはいつもエージェントで、カーネルは1手ずつ受けるか断るだけ。LLM もツールも git もカーネルの外で動き、カーネルは何も待たない（1手は1回の純粋な `step`）。別プロセスで動き、1行1リクエスト（タブ区切り）で受けて、1行の JSON で答える。形式は `kernel/Kernel/Protocol.lean` の先頭。
 
-### モデル（`Kernel/Model.lean`）
+- `Kernel/Model.lean`: 状態と `step`。タスク（状態・持ち主・epoch・期限・claim 回数・成果物・マージ済み・rank・欲しい資源）、依存の種類（hard・artifact・merge・soft）、資源（本物の名前、shared / exclusive）。
+- `Kernel/Proofs/`: Safety（`Safety.lean` `Step.lean`）、グラフと待ち（`Graph.lean`）、並列性と可換性（`Concurrency.lean`）、フェンシングと Termination（`Fencing.lean`）、進行と拒否の必要性（`Progress.lean`）。
+- `Kernel/Audit.lean`: 見出しの定理が標準の3つの公理しか使わないことをビルドで確かめる。
+- `server/kernel/index.js`: カーネルの起動と、ビルド済みのダウンロード（`kernel/release.json`）。
+- `server/kernel/gate.js`: RAID と Swarm 共通の入口（shadow / enforced、`withTask`、記録）。
+- `server/kernel/witness.js`: RAID の手をカーネルの手にする（enforced では待ち、断られたら動かない）。
 
-- タスク: 状態（todo・claimed・running・blocked・done・failed・cancelled）、持ち主、epoch（claim と handoff のたびに上がる番号。持ち主の手はこれを持ってくる）、lease（期限）、claim 回数と上限、出した成果物、マージ済みか、rank（証明用）、欲しい資源。
-- 依存の種類: `hard`（相手が done）・`artifact`（相手がその成果物を出した。相手が走っている途中でもよい）・`merge`（相手の成果がマージされた）・`soft`（記録だけ。待たない）。必要な分しか待たないので、並列度を下げない。
-- 依存はあとから足せる（`adddep`、走っているタスクなら `await` で一時停止して待つ）。古いタスクが新しいタスクを待ってもよい。輪になるときだけ断る（`wouldCycle`）。足すときは、そのタスクを（つながりで）待っている全部の rank を持ち上げるので、rank はいつも待つ向きに下がる。
-- 資源: 本物の資源の名前で取る。`fs:<絶対パス>`（worktree ごとにパスが違うので、別の worktree の同じ相対パスはぶつからない）、`merge:<リポジトリ>`、`mcp:<サーバー>` など。読む（shared）と書く（exclusive）があり、重なる場所（同じ・中・外）で片方でも書くならぶつかる。資源はタスクが持つ（走っている間だけ）。終わる・手放す・取り消す・期限切れで自動で返る。
-- 取り方は一度に全部（`acquire` は全部取れるか、何も取らずに「欲しい」を記録するか）。持ったまま追加はできない（`holdsLocks`）。持ったまま待つことがないので、資源で輪になって待てない。
-- 時計はアプリが進める（`tick`）。期限が切れたタスクはだれでも取り戻せる（`expire`）。次の claim で epoch が上がるので、古い持ち主の遅れた結果は断られる（`stale` / `notOwner`）。
-- マージ: `merge:` 資源を exclusive で持って走っているタスクだけが、done のタスクを merged にできる。
-
-### 証明（`Kernel/Proofs/`、見出しの定理は `Kernel/Audit.lean` が検査）
-
-4つの性質を分けて定義している。
-
-| 性質 | 意味 | 定理 |
-|---|---|---|
-| Safety | 届きうるどの状態でも不変条件 `Inv` が成り立つ（依存は存在し rank が下がる・持ち主は claimed/running/blocked の間だけ・running と done は待つものがそろっている・merged は done だけ・claim は上限まで・資源を持つのは running だけ・持っている資源はぶつからない・欲しがるタスクは running で何も持たない） | `reachable_inv` |
-| Deadlock freedom | 依存グラフに輪がない。資源の待ちも入れた待ちグラフにも輪がない。終わっていない仕事があれば、だれも待っていないタスクが必ずある | `no_dep_cycle` `no_wait_cycle` `someone_free` `deadlock_free` |
-| Liveness | どのタスクもいつか終わる。これはエージェントが動き続けることと、黙った持ち主の期限が切れることが前提で、カーネルだけでは約束できない。カーネルが約束する分: いつもだれかが動ける・持ち主の手は他人を必要としない・黙った持ち主のタスクは `expire` で戻る | `someone_free` `start_ok` `finish_ok` |
-| Termination | どのタスクも、どんな手の列でも claim は上限回まで | `claims_bounded` |
-
-止めすぎていないことの証明（並列性）:
-
-- `claim_ok` `start_ok` `finish_ok` `acquire_ok`: 持ち主の手が通る条件は、そのタスク自身と、それが待つものだけ。全体の上限も順番待ちもない。
-- `parallel_start`: 待つものがそろった claimed のタスク2つは、続けて両方とも始められる。
-- `two_workers_same_file`: 2人が同時に走り、それぞれ自分の worktree の `src/app.js` を exclusive で持つ状態に届く（具体的な手の列で）。
-- `local_comm`: 別々のタスクへの1タスクの手は、両方の順が通るなら同じ状態になる。
-- `independent_comm`: ワーカーの手（claim・start・finish など）で、互いを待たないタスクへの手なら、両方の順が必ず通り、同じ状態になる。T_A(T_B(s)) = T_B(T_A(s))。
-- `acquire_comm`: ぶつからない資源の取得は、どちらの順でも通り、持っている資源は同じ（並び順だけ違う）。
-- `refuses_only_cycles` `await_refuses_only_cycles`: 依存を断るのは、本当に輪ができるときだけ。
-
-フェンシング: `stale_refused` `stale_refused_more`（古い epoch の手は断る）、`step_counters`（epoch は下がらない。claim と handoff で上がる）。
-
-`Kernel/Audit.lean` は見出しの定理が Lean の標準の3つの公理（propext・Classical.choice・Quot.sound）しか使っていないことを `#guard_msgs` で確かめる。`sorry` があるとビルドが落ちる。
-
-### アプリ側
-
-- `server/kernel/index.js`: 起動（`CRUNCH_KERNEL` → `kernel/.lake/build/bin/` → `kernel/bin/<platform>-<arch>/`）、`hello`、順番どおりの送受信、時間切れで止める。環境変数は `safeEnv` だけ渡す。
-- `kernel/bin/`: Windows・Linux・Mac 用のビルド済みカーネルと `manifest.json`（ソースの指紋と各ファイルのハッシュ）。指紋が今のソースと合わないビルド済みは使わない。CI はビルドしたものと1バイトずつ比べる（`scripts/kernel-bundle.mjs verify`。Windows はリンカーの時刻を入れない設定で、同じソースから同じバイトになる）。カーネルを変えたら、CI の artifact を `scripts/kernel-bundle.mjs add` で入れ直す。
-  - 動く範囲: Windows x64・Linux x64（glibc 2.17 以上。Alpine などの musl は不可）・Mac（Apple Silicon）。Windows の実行ファイルが使うのは Windows 標準の DLL だけ。Mac で zip をブラウザから落とした場合は、隔離属性のせいで起動できないことがある（git clone なら問題ない）。起動できないときはカーネルなしで動く。
-- `server/kernel/witness.js`: RAID の立会人。RAID は今まで通り自分で動き、その手を待たずにカーネルへ送る。最後に `dump` して、各タスクの状態が RAID と合うかを比べ、run の記録の `kernel` と `orch.kernel` イベントに出す。
-
-### 実行時にカーネルを迂回できるか（確認した結果）
-
-- **RAID（今）: 迂回できる。わざとそうしている。** RAID は自分で決めて動き、カーネルはあとから見るだけ（カーネルがなくても RAID は動く、と決めたため）。迂回は見つかる: カーネルが断った手は `KERNEL REJECT` になり、テストは0件を求める。スケジューラーの依存チェックを外すと `depsNotMet` で落ちることを確かめた。RAID のマージ（int worktree → フォルダ）はまだカーネルを通していない。
-- **ワーカーの書き込み**: 自前のループのファイル道具も、Claude Code / Codex も、カーネルに聞かずに worktree の中へ書く。守っているのは worktree（タスクごとの別フォルダ）とサンドボックスで、カーネルではない。
-- **カーネルの状態**: プロセスの中にだけあり、保存しない。落ちたら RAID の立会人は止まる（RAID は続く）。
-- **証明と実行ファイルの間**: 証明は Lean の `step` についてのもの。実行ファイルは同じ `step` を Lean コンパイラでビルドしたもの（信頼するのは Lean のコンパイラと C コンパイラ）。入出力の解析（`Protocol.lean`）は証明していないので、ランダムな手のテストで確かめる。
-- **Swarm（これから）: 迂回できない作りにする。**
-  1. すべての手を `server/kernel/gate.js` 1か所から出し、カーネルの「はい」を待ってから動く（claim が通ってからワーカーを起こす、acquire が通ってから書かせる、merge は `merge:` 資源を持つときだけ）。
-  2. 自前のループの書き込み道具は、書く前に「このタスク（この epoch）がこのパスを exclusive で持っているか」をカーネルに聞く。外のハーネスは、持っている資源の worktree の中でだけ動かす。
-  3. 結果には epoch を付け、古い epoch の結果は捨てる（ブランチをマージしない）。
-  4. 受け付けた手を順に記録し、カーネルが落ちても記録を流し直して同じ状態に戻す（`step` は決定的）。
-  5. `check.js` で、Swarm のコードが worktree やマージの関数を gate を通さずに呼んでいないかを調べる。
+保証の一覧、TOCTOU とフェンシング、迂回できるかどうかは [docs/kernel.md](kernel.md)。
 
 ## オーケストレーター
 

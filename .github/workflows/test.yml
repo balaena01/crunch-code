@@ -21,9 +21,9 @@ jobs:
       - run: npm run sweep
 
   # The Lean kernel (kernel/): building it checks every proof (Kernel/Audit.lean fails the build on a
-  # `sorry`). The bundled copy in kernel/bin/ must be byte-identical to this build when it is for this source
-  # (scripts/kernel-bundle.mjs verify). Then the kernel's own tests, and on Linux the RAID tests with the
-  # kernel watching every move. Each platform's build is kept as an artifact for kernel/bin/.
+  # `sorry`). The release pinned in kernel/release.json must be byte-identical to this build when it is for this source
+  # (scripts/kernel-release.mjs verify). Then the kernel's own tests, and on Linux the RAID tests with the
+  # kernel watching every move. Releases come from kernel-release.yml.
   kernel:
     strategy:
       fail-fast: false
@@ -64,7 +64,7 @@ jobs:
           echo "$env:USERPROFILE\.elan\bin" >> $env:GITHUB_PATH
       - run: lake build
         working-directory: kernel
-      - run: node scripts/kernel-bundle.mjs verify
+      - run: node scripts/kernel-release.mjs verify
       - run: node scripts/kernel-test.mjs
       - if: runner.os == 'Linux'
         run: git config --global user.name ci && git config --global user.email ci@example.invalid && node scripts/server-test.js --orch

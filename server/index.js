@@ -26,6 +26,7 @@ import { Push } from './push.js';
 import { TailnetGate } from './tailnet.js';
 import { RUN_ID } from './orchestrator/runlog.js';
 import { Equipments } from './equipments/index.js';
+import { kernelPath, readRelease, fetchKernel } from './kernel/index.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB_ROOT = path.join(ROOT, 'web');
@@ -42,15 +43,15 @@ harnesses.refreshAll().catch(() => {});
 //   maxSteps  a profile's step limit;  system  the worker rules (a harness gets them appended to
 //   its system prompt; our loop reads them from the <system-reminder> in messages)
 //   worker    { taskId, attempt, type, writes, objective, conflicts }: the mock plays a RAID worker
-function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null }) {
+function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   if (m.provider === 'harness') {
     // the harness runs its own loop and tools in the folder; we add our reply rules to its prompt
     const rules = replyRules(replyLang);
     return harnesses.runTurn(m.harness, { messages, emit, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: (system ? [system, '', ...rules] : rules).join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit });
   }
-  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit });
-  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit };
+  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit });
+  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite };
   return runAgentTurn({ config, messages, emit, signal, approve });
 }
 
@@ -708,6 +709,12 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 }
 
 server.listen(PORT, HOST, () => {
+  // the kernel: when there is none yet, fetch the prebuilt one pinned in kernel/release.json (hash-checked)
+  if (!kernelPath() && process.env.CRUNCH_KERNEL_FETCH !== 'off' && readRelease()) {
+    fetchKernel({ log: (msg) => console.log(`  ▶ ${msg}`) })
+      .then((r) => r.path || console.log(`  ▶ kernel: ${r.why}`))
+      .catch(() => {});
+  }
   const url = `http://${HOST}:${PORT}`;
   const m = settings.resolve(settings.defaultModel);
   const usable = settings.models().filter((x) => x.ready).length;

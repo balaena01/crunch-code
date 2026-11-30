@@ -89,6 +89,8 @@ const CONFIG_DEFAULTS = {
   formationAnimation: true,
   linkIgnoredDirs: [],
   workerCommitHooks: false,
+  kernelMode: 'shadow',
+  kernelLeaseMs: 600000,
 };
 
 // ── small helpers ─────────────────────────────────────────────────────
@@ -3054,6 +3056,21 @@ export class Guild {
           c.workerCommitHooks = on;
           touch();
         }),
+      ),
+    );
+    // the kernel (docs/kernel.md): shadow watches, enforced waits for its yes on every move
+    B.append(
+      row(
+        t('guild.set.kernel'),
+        t('guild.set.kernelHelp'),
+        this.seg(
+          ['shadow', 'enforced'].map((k) => ({ value: k, label: t(`guild.kernel.${k}`), title: t(`guild.kernel.${k}.help`) })),
+          c.kernelMode || 'shadow',
+          (val) => {
+            c.kernelMode = val;
+            touch();
+          },
+        ),
       ),
     );
     B.append(

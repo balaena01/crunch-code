@@ -448,6 +448,12 @@ export default {
 
     // settings
     'guild.set.raid': 'レイド',
+    'guild.set.kernel': 'カーネル（審判）',
+    'guild.set.kernelHelp': 'RAID の動きを、証明済みのルールで見るか、止めるか',
+    'guild.kernel.shadow': '見張る',
+    'guild.kernel.shadow.help': 'shadow: カーネルは見るだけ。違反は KERNEL REJECT で知らせる。カーネルがなくても RAID は動く',
+    'guild.kernel.enforced': '強制',
+    'guild.kernel.enforced.help': 'enforced: 全部の動きでカーネルの「はい」を待つ。断られたらしない。カーネルがないと RAID を止める',
     'guild.set.raidHelp': '1 回のレイドの大きさと進め方',
     'guild.set.authority': '権限レベル (既定)',
     'guild.set.authorityHelp': '誰がパーティーを組むか。セッションごとにも変えられます。',
@@ -977,6 +983,12 @@ export default {
 
     // settings
     'guild.set.raid': 'RAID',
+    'guild.set.kernel': 'Kernel (referee)',
+    'guild.set.kernelHelp': 'Whether the proved rules only watch RAID or stop it',
+    'guild.kernel.shadow': 'Watch',
+    'guild.kernel.shadow.help': 'shadow: the kernel only watches; a broken rule shows as KERNEL REJECT. RAID runs without a kernel',
+    'guild.kernel.enforced': 'Enforce',
+    'guild.kernel.enforced.help': 'enforced: every move waits for the kernel’s yes and is not made when refused. No kernel stops the RAID',
     'guild.set.raidHelp': 'How big a raid is and how it runs',
     'guild.set.authority': 'Authority (default)',
     'guild.set.authorityHelp': 'Who forms the party. Each session can change it.',

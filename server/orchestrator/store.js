@@ -61,6 +61,8 @@ export const DEFAULT_CONFIG = {
   formationAnimation: true,
   linkIgnoredDirs: [],
   workerCommitHooks: false,
+  kernelMode: 'shadow', // shadow: the kernel watches; enforced: every move waits for its yes (README, kernel)
+  kernelLeaseMs: 600000, // enforced: a worker silent this long is taken back and stopped
 };
 
 export const DEFAULT_PROFILE = { id: 'default', name: 'Default worker', icon: '🗡', modelRef: null, effort: null, permission: 'inherit', rolePrompt: '', goodAt: [], maxSteps: null, timeoutMs: null, tools: true, equipments: [] };
@@ -135,6 +137,8 @@ export class OrchStore {
       formationAnimation: bool(next.formationAnimation, 'formationAnimation'),
       linkIgnoredDirs: this.cleanDirNames(next.linkIgnoredDirs),
       workerCommitHooks: bool(next.workerCommitHooks, 'workerCommitHooks'),
+      kernelMode: oneOf(next.kernelMode || 'shadow', ['shadow', 'enforced'], 'kernelMode'),
+      kernelLeaseMs: int(next.kernelLeaseMs == null ? 600000 : next.kernelLeaseMs, 1000, 24 * 3600 * 1000, 'kernelLeaseMs'),
     };
     writeJson(file('config.json'), out);
     return out;

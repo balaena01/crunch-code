@@ -3,16 +3,20 @@
 // the work; the kernel only says whether a move is allowed. It never decides who does what.
 //
 // Where it is: CRUNCH_KERNEL (a path, or "off"), else kernel/.lake/build/bin/ (after `npm run kernel`, needs
-// Lean), else the prebuilt copy for this machine in kernel/bin/<platform>-<arch>/ (no Lean needed). The
-// prebuilt copy is used only when kernel/bin/manifest.json says it was built from exactly the kernel source
-// in this folder (a fingerprint of the Lean files) and its own hash matches; CI rebuilds it from the source
-// and checks the bytes are the same. No kernel → kernelPath() is null and nothing uses it.
+// Lean), else the prebuilt kernel for this machine from the GitHub release pinned in kernel/release.json,
+// downloaded once into the data folder (no Lean needed). The download is used only when its SHA-256 is the
+// pinned one and the release was built from exactly the kernel source in this folder (a fingerprint of the
+// Lean files); CI rebuilds it from the source and checks the bytes are the same. No kernel → kernelPath()
+// is null: shadow mode runs without it, enforced mode refuses to run.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import os from 'node:os';
+import https from 'node:https';
+import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { safeEnv, killTree } from '../tools.js';
+import { DATA_DIR } from '../settings.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const KDIR = path.join(ROOT, 'kernel');
@@ -46,27 +50,99 @@ export function sourceHash() {
   return h.digest('hex');
 }
 
-export function readManifest() {
+export function readRelease() {
   try {
-    return JSON.parse(fs.readFileSync(path.join(KDIR, 'bin', 'manifest.json'), 'utf8'));
+    return JSON.parse(fs.readFileSync(path.join(KDIR, 'release.json'), 'utf8'));
   } catch {
     return null;
   }
 }
 
-// the prebuilt kernel for this machine, if it matches this source
-export function bundled() {
-  const m = readManifest();
-  const rel = `${PLATFORM}/${EXE}`;
-  if (!m || !m.files || !m.files[rel]) return { path: null, why: 'none for this machine' };
-  const file = path.join(KDIR, 'bin', rel);
+// where the pinned release's kernel for this machine goes once downloaded
+function fetchedPath(r) {
+  return path.join(DATA_DIR, 'kernel', String(r.tag).replace(/[^\w.-]/g, '_'), PLATFORM, EXE);
+}
+
+// the downloaded kernel for this machine, if it is the pinned one and matches this source
+export function fetched() {
+  const r = readRelease();
+  if (!r || !r.files || !r.files[PLATFORM]) return { path: null, why: 'no prebuilt kernel for this machine' };
+  if (r.source !== sourceHash()) return { path: null, why: 'the pinned release is for an older kernel source' };
+  const file = fetchedPath(r);
   try {
-    if (m.source !== sourceHash()) return { path: null, why: 'built from an older kernel source' };
-    if (sha256(fs.readFileSync(file)) !== m.files[rel]) return { path: null, why: 'does not match its hash' };
+    if (sha256(fs.readFileSync(file)) !== r.files[PLATFORM].sha256) return { path: null, why: 'the download does not match its hash' };
     return { path: file, why: '' };
   } catch {
-    return { path: null, why: 'cannot be read' };
+    return { path: null, why: 'not downloaded yet' };
   }
+}
+
+function getUrl(url, hops = 0) {
+  return new Promise((resolve, reject) => {
+    https
+      .get(url, { headers: { 'User-Agent': 'crunch-code-kernel-fetch', Accept: 'application/octet-stream' }, timeout: 60000 }, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops < 5) {
+          res.resume();
+          resolve(getUrl(new URL(res.headers.location, url).toString(), hops + 1));
+          return;
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          reject(new Error(`HTTP ${res.statusCode}`));
+          return;
+        }
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve(Buffer.concat(chunks)));
+        res.on('error', reject);
+      })
+      .on('error', reject)
+      .on('timeout', function () {
+        this.destroy(new Error('timed out'));
+      });
+  });
+}
+
+// download the pinned kernel for this machine (gh first: it works for a private repository with the
+// user's own login; then a plain download, which works once the repository is public). Never runs anything
+// it fetched unless the SHA-256 is the pinned one.
+let fetching = null;
+export function fetchKernel({ log = () => {} } = {}) {
+  if (fetching) return fetching;
+  fetching = (async () => {
+    const have = fetched();
+    if (have.path || have.why !== 'not downloaded yet') return have;
+    const r = readRelease();
+    const want = r.files[PLATFORM];
+    const dest = fetchedPath(r);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-fetch-'));
+    let buf = null;
+    try {
+      buf = await new Promise((resolve) => {
+        execFile('gh', ['release', 'download', r.tag, '--repo', r.repo, '--pattern', want.name, '--dir', tmp], { windowsHide: true, timeout: 120000 }, (err) => {
+          if (err) return resolve(null);
+          try {
+            resolve(fs.readFileSync(path.join(tmp, want.name)));
+          } catch {
+            resolve(null);
+          }
+        });
+      });
+      if (!buf) buf = await getUrl(`https://github.com/${r.repo}/releases/download/${encodeURIComponent(r.tag)}/${encodeURIComponent(want.name)}`).catch(() => null);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+    if (!buf) return { path: null, why: `could not download ${want.name} from ${r.repo} ${r.tag} (a private repository needs \`gh auth login\`)` };
+    if (sha256(buf) !== want.sha256) return { path: null, why: `${want.name} does not match the pinned SHA-256; not used` };
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, buf, { mode: 0o755 });
+    found = undefined;
+    log(`kernel: downloaded ${r.tag} ${want.name} (${want.sha256.slice(0, 12)})`);
+    return { path: dest, why: '' };
+  })().finally(() => {
+    fetching = null;
+  });
+  return fetching;
 }
 
 let found;
@@ -83,7 +159,7 @@ export function kernelPath() {
   };
   if (env) return isFile(env) ? env : null;
   const local = path.join(KDIR, '.lake', 'build', 'bin', EXE);
-  found = isFile(local) ? local : bundled().path;
+  found = isFile(local) ? local : fetched().path;
   return found;
 }
 

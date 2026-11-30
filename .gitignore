@@ -9,3 +9,5 @@ Thumbs.db
 docs/internal/
 # the kernel build (npm run kernel)
 kernel/.lake/
+# prebuilt kernels come from GitHub Releases (kernel/release.json), never the repository
+kernel/bin/

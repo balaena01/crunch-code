@@ -1,5 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
+import path from 'node:path';
 import { TOOL_DEFS, EQUIP_TOOL_DEFS, executeTool, needsApproval, describeForApproval } from './tools.js';
 import { messageTokens, splitAttachments, estimateTokens } from './tokens.js';
 import { requestApproval } from './approvals.js';
@@ -172,6 +173,14 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   const kit = config.equipKit || null;
   const defs = kit ? [...TOOL_DEFS, ...EQUIP_TOOL_DEFS] : TOOL_DEFS;
   const known = new Set(defs.map((d) => d.function.name));
+  // enforced RAID: a file write first asks the kernel (through the gate) whether this worker still holds the
+  // task and the path; the check and the write are one step, so a lease cannot run out in between
+  const guarded = async (name, args, run) => {
+    if (!config.guardWrite || (name !== 'write_file' && name !== 'edit_file') || !args || typeof args.path !== 'string') return run();
+    const g = await config.guardWrite(path.resolve(config.workspace, args.path), run);
+    if (g.refused) return { ok: false, summary: 'kernel refused', output: `The kernel refused this write: ${g.refused}. Do not retry; stop and report.` };
+    return g.result;
+  };
   const routeCall = routeFor(kit, known);
   // the same call failing again (one model retried a wrong tool name five times): the result says so
   const fails = new Map();
@@ -333,7 +342,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
         const decision = await approve({ id: tc.id, tool: name, emit, signal, details });
         res = decision === 'deny'
           ? { ok: false, output: 'The user denied this action. Do not retry it; ask the user or choose another approach.', summary: 'denied by user' }
-          : await executeTool(name, args, config.workspace, signal);
+          : await guarded(name, args, () => executeTool(name, args, config.workspace, signal));
       } else {
         res = await executeTool(name, args, config.workspace, signal);
       }

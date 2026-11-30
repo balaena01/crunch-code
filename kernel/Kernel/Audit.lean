@@ -2,10 +2,13 @@
 The build fails if any headline theorem stops being a real proof: each may use only Lean's three
 standard axioms. A `sorry` would show up here as `sorryAx` and break the build.
 -/
-import Kernel.Proofs.Fencing
+import Kernel.Proofs.Progress
 
 /-- info: 'Kernel.reachable_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kernel.reachable_inv
+
+/-- info: 'Kernel.exec_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.exec_refused
 
 /-- info: 'Kernel.no_dep_cycle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kernel.no_dep_cycle
@@ -24,6 +27,15 @@ import Kernel.Proofs.Fencing
 
 /-- info: 'Kernel.deadlock_free' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kernel.deadlock_free
+
+/-- info: 'Kernel.progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.progress
+
+/-- info: 'Kernel.dead_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.dead_stays
+
+/-- info: 'Kernel.step_final_frozen' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.step_final_frozen
 
 /-- info: 'Kernel.free_needs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kernel.free_needs
@@ -55,6 +67,15 @@ import Kernel.Proofs.Fencing
 /-- info: 'Kernel.two_workers_same_file' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kernel.two_workers_same_file
 
+/-- info: 'Kernel.start_refusal_needed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.start_refusal_needed
+
+/-- info: 'Kernel.claim_cap_needed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.claim_cap_needed
+
+/-- info: 'Kernel.acquire_clash_needed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.acquire_clash_needed
+
 /-- info: 'Kernel.stale_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kernel.stale_refused
 
@@ -66,3 +87,6 @@ import Kernel.Proofs.Fencing
 
 /-- info: 'Kernel.claims_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kernel.claims_bounded
+
+/-- info: 'Kernel.merge_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.merge_ok

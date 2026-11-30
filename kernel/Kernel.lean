@@ -5,5 +5,6 @@ import Kernel.Proofs.Step
 import Kernel.Proofs.Graph
 import Kernel.Proofs.Concurrency
 import Kernel.Proofs.Fencing
+import Kernel.Proofs.Progress
 import Kernel.Protocol
 import Kernel.Audit

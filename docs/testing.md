@@ -65,7 +65,9 @@ GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.git
   - 断られるべき手: 2人目の claim、輪になる待ち、持ったままの追加取得、マージ役でない merge、まだない依存、上限を超える claim、終わったタスクの finish
   - 決まった種で 4000 手のランダムな手（ときどきマージ役が入る）。1手ごとに: 状態の変化が決まった道筋か、断られた手が何も変えていないか、epoch・claim 回数が下がらないか、done が変わらないか、成果物とマージが消えないか。25手ごとに: 不変条件の全部、依存グラフと待ちグラフ（資源の待ちも入れる）に輪がないかを、JS 側でも確かめる（Lean とは別に）。
 - `server-test.js` のオーケストレーターの確認の最後で、カーネルがあれば、全部の RAID の記録を見て「断られた手が0・最後の状態が RAID と同じ」を確かめる。スケジューラーの依存チェックをわざと外すと、カーネルが `depsNotMet` で断り、このテストが落ちることを確かめた。
-- `node scripts/kernel-bundle.mjs status` でビルド済みカーネルの状態を見る。CI の kernel ジョブ（Linux・Windows・Mac）は、自分でビルドしたものが `kernel/bin/` と1バイトも違わないかを `verify` で確かめる。
+- enforced モード（`server-test.js`）: 通常（ワーカーはカーネルの「はい」で始まり、書き込みは `covers` で確かめ、マージは記録される）・カーネルなし（ワーカーを1つも始めずに止まる）・途中で落ちる（止まり、マージしない）・黙ったワーカー（期限切れで取り戻して止める）。カーネルの故障は `CRUNCH_TEST_HOOKS=1` のときだけ効く `DATA_DIR/test-kernel-fault` で起こす。
+- Replay: 記録した全 run（`runs/<run>/kernel.jsonl`）を新しいカーネルに流し直し、答えが全部同じかを確かめる（`scripts/kernel-replay.mjs`）。
+- CI の kernel ジョブ（Linux・Windows・Mac）は、自分でビルドしたものが `kernel/release.json` で pin したリリースのファイルと1バイトも違わないかを `scripts/kernel-release.mjs verify` で確かめる。
 
 ## オーケストレーター
 

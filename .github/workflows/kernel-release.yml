@@ -1,0 +1,92 @@
+# A kernel release: push a tag `kernel-v<version>` and this builds the kernel on Linux, Windows and macOS
+# (building checks every proof; Kernel/Audit.lean fails on a `sorry`), runs the kernel tests on each, and
+# publishes the three programs with SHA256SUMS and SOURCE (the fingerprint of the kernel source they were
+# built from) as a GitHub release. Then `node scripts/kernel-release.mjs pin <tag>` writes kernel/release.json,
+# which the app uses to download and check its kernel. Binaries never go into the repository.
+name: kernel-release
+on:
+  push:
+    tags: ['kernel-v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install elan (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          curl -sSfL -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  elan.tar.gz" | sha256sum -c -
+          tar -xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Install elan (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          curl -sSfL -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-aarch64-apple-darwin.tar.gz
+          echo "27af24edeace839730e8c9119783f12d5f694327d4771605021ca09db1ab0a87  elan.tar.gz" | shasum -a 256 -c -
+          tar -xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Install elan (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          curl.exe -sSfL -o elan.zip https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-pc-windows-msvc.zip
+          if ((Get-FileHash elan.zip -Algorithm SHA256).Hash -ne '63F50605424284927799702347E2BDBD99D017B9D80AE083C65EE2189C4CAF75') { throw 'elan checksum mismatch' }
+          Expand-Archive elan.zip -DestinationPath elan
+          .\elan\elan-init.exe -y --default-toolchain none
+          echo "$env:USERPROFILE\.elan\bin" >> $env:GITHUB_PATH
+      - run: lake build
+        working-directory: kernel
+      - run: node scripts/kernel-test.mjs
+      - name: Name the program for its platform
+        shell: bash
+        run: |
+          node -e "
+            const fs = require('fs');
+            const p = process.platform + '-' + process.arch;
+            const exe = process.platform === 'win32' ? '.exe' : '';
+            fs.mkdirSync('out', { recursive: true });
+            fs.copyFileSync('kernel/.lake/build/bin/crunch-kernel' + exe, 'out/crunch-kernel-' + p + exe);
+          "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ matrix.os }}
+          path: out/*
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums and source fingerprint
+        run: |
+          cd dist && sha256sum crunch-kernel-* > SHA256SUMS && cat SHA256SUMS && cd ..
+          node --input-type=module -e "import('./server/kernel/index.js').then((m) => process.stdout.write(m.sourceHash() + '\n'))" > dist/SOURCE
+          cat dist/SOURCE
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Kernel $GITHUB_REF_NAME" \
+            --notes "Prebuilt Crunch Code kernels (Linux x64, Windows x64, macOS arm64), built and tested by CI from $GITHUB_SHA. Verify with SHA256SUMS; SOURCE is the kernel source fingerprint (kernel/release.json pins both)."

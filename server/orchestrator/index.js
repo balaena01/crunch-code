@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { OrchStore } from './store.js';
 import { Stats } from './stats.js';
-import { newRunId, saveRun, loadRun, saveWorker, loadWorker, listRunIds, snapshot, FINAL, DISPATCH_ID } from './runlog.js';
+import { newRunId, saveRun, loadRun, saveWorker, loadWorker, listRunIds, snapshot, FINAL, DISPATCH_ID, RUNS_DIR } from './runlog.js';
 import { PLAN_SCHEMA, SPECIFY_SCHEMA, PLANNER_SYSTEM, plannerPrompt, specifyPrompt, normalizePlan, fallbackPlan, expandWorkflow, hasCycle, addLevels, addFileDeps } from './planner.js';
 import { askJson } from './structured.js';
 import { assign, nextCandidate, providerOf, benchMatcher } from './policy.js';
@@ -31,6 +31,7 @@ import { httpError, sseHead, writeSSE } from '../sessions.js';
 import { replyRules } from '../prompt.js';
 import { INTEGRATE } from './catalog.js';
 import { Witness } from '../kernel/witness.js';
+import { normPath } from '../kernel/index.js';
 
 const short = (s, n) => {
   const a = Array.from(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
@@ -327,8 +328,10 @@ class Raid {
       this.recordStats();
       await this.merge();
       await this.cleanup();
+      await this.endWitness();
       this.endReport();
     } catch (err) {
+      await this.endWitness().catch(() => {});
       if (this.signal.aborted || err instanceof Abort) {
         await this.stopCleanup();
         return;
@@ -648,15 +651,64 @@ class Raid {
     }
     this.tasks.splice(0, this.tasks.length, ...tasks);
     this.save();
-    // the kernel (kernel/, proved in Lean) watches every move RAID makes; missing → RAID runs as before
-    this.witness = await Witness.open().catch(() => null);
-    if (this.witness) this.witness.post(this.tasks);
+    // the kernel (kernel/, proved in Lean) through the gate: shadow (default) watches every move and RAID runs
+    // as before without a kernel; enforced waits for each yes and stops when the kernel is missing or dies
+    this.witness = null;
+    try {
+      this.witness = await Witness.open({
+        mode: this.kernelMode(),
+        leaseMs: this.config.kernelLeaseMs || 10 * 60 * 1000,
+        onExpire: (taskId, did) => this.kernelExpired(taskId, did),
+        onFatal: (err) => this.kernelFatal(err),
+      });
+    } catch (err) {
+      throw new Error(this.kernelFatal(err));
+    }
+    if (this.witness) {
+      try {
+        await this.witness.post(this.tasks);
+      } catch (err) {
+        throw new Error(this.kernelFatal(err));
+      }
+    }
     this.emit({ type: 'workflow.start', workflow: this.raidWorkflow() });
     const limits = this.config.providerLimits || {};
+    await this.runTasks(limits);
+    if (this.fatal) throw new Error(this.fatal);
+  }
+
+  kernelMode() {
+    const m = process.env.CRUNCH_KERNEL_MODE || this.config.kernelMode;
+    return m === 'enforced' ? 'enforced' : 'shadow';
+  }
+
+  // enforced mode: the kernel is gone, so nothing more runs unchecked: stop every worker, fail the RAID
+  kernelFatal(err) {
+    if (!this.fatal) {
+      this.fatal = msg(this.lang, 'orch.kernel.down', { why: short((err && err.message) || String(err), 200) });
+      for (const d of this.dispatches.values()) if (!d.endedAt && d.ac) d.ac.abort();
+    }
+    return this.fatal;
+  }
+
+  // enforced mode: a worker stayed silent past its lease; the kernel took the task back, stop the worker
+  kernelExpired(taskId, did) {
+    const d = this.dispatches.get(did);
+    if (!d || d.endedAt) return;
+    d.timedOut = true;
+    d.error = 'kernel: the lease ran out';
+    d.events.push({ t: Date.now(), type: 'notice', level: 'warn', message: 'kernel: the lease ran out, the worker was stopped', seq: d.events.length });
+    if (d.ac) d.ac.abort();
+  }
+
+  // a witness step: true when accepted, false when refused (enforced); a dead kernel stops the RAID
+  async kernelStep(fn) {
     try {
-      await this.runTasks(limits);
-    } finally {
-      await this.endWitness();
+      const r = await fn();
+      return r === undefined ? true : r;
+    } catch (err) {
+      if (err && err.code === 'kernelRefused') return false;
+      throw new Error(this.kernelFatal(err));
     }
   }
 
@@ -666,6 +718,13 @@ class Raid {
     this.witness = null;
     if (!w) return;
     const k = await w.finish(this.tasks);
+    // every move and answer, for replaying the run into a fresh kernel (scripts/kernel-replay.mjs)
+    try {
+      fs.writeFileSync(path.join(RUNS_DIR, this.id, 'kernel.jsonl'), k.log.map((e) => JSON.stringify(e)).join('\n') + '\n');
+    } catch {
+      /* the record still says what happened */
+    }
+    delete k.log;
     this.rec.kernel = k;
     this.save();
     this.emit({ type: 'orch.kernel', checked: k.checked, rejected: k.rejected, mismatches: k.mismatches.length, theorems: k.theorems.length, ...(k.broken ? { broken: k.broken } : {}), ...(k.rejects.length ? { first: k.rejects[0] } : {}) });
@@ -831,7 +890,15 @@ class Raid {
     this.rec.dispatches.push(meta);
     this.save();
     this.emit({ type: 'orch.task', taskId: t.id, status: 'dispatched', dispatchId: id, attempt, modelRef: model.ref, ...(integrate ? { note: 'integrate' } : {}) });
-    if (this.witness && !integrate) this.witness.dispatched(t.id, id, !setupError && task.writes ? ws.root || ws.cwd : null);
+    if (this.fatal && !setupError) setupError = this.fatal;
+    if (this.witness && !integrate && !setupError) {
+      try {
+        const g = await this.witness.dispatched(t.id, id, task.writes ? ws.root || ws.cwd : null);
+        if (!g.ok) setupError = `kernel refused: ${g.error}`;
+      } catch (err) {
+        setupError = this.kernelFatal(err);
+      }
+    }
     if (!integrate && !this.levelsStarted.has(t.level)) {
       this.levelsStarted.add(t.level);
       this.emit({ type: 'workflow.update', id: this.id, phaseId: this.phaseOf(t), status: 'running' });
@@ -853,7 +920,19 @@ class Raid {
       if (c.error) d.events.push({ t: Date.now(), type: 'notice', level: 'warn', message: `commit failed: ${c.error}`, seq: d.events.length });
       d.commits = await this.wt.count(d.base, d.branch);
     }
-    if (this.witness && !integrate) this.witness.dispatchEnd(t.id, id, d.outcome);
+    if (this.witness && !integrate) {
+      try {
+        const r = await this.witness.dispatchEnd(t.id, id, d.outcome);
+        // enforced: a result the kernel refused (its lease ran out, someone else holds the task) does not count
+        if (!r.ok && d.outcome === 'completed') {
+          d.outcome = 'failed';
+          d.error = `kernel refused the result: ${r.error}`;
+        }
+      } catch (err) {
+        d.outcome = 'failed';
+        d.error = this.kernelFatal(err);
+      }
+    }
     this.addTokens(d.usage);
     if (d.usage.prompt || d.usage.completion) this.emit({ type: 'usage', prompt: d.usage.prompt, completion: d.usage.completion, cacheHit: d.usage.cacheHit || null, reasoning: null, worker: d.worker });
     Object.assign(meta, { outcome: d.outcome, tokens: { in: d.usage.prompt, out: d.usage.completion }, ms: d.endedAt - d.startedAt, endedAt: d.endedAt, commits: d.commits || 0, denied: d.denied.slice(0, 10), error: d.error || null });
@@ -990,6 +1069,30 @@ class Raid {
       mergeMember('done', this.wt ? 'nothing to merge' : 'serial');
       return;
     }
+    // the kernel: one merger at a time, holding merge:<repo>; only tasks the kernel has as done get merged
+    if (this.witness) {
+      const ok = await this.kernelStep(() => this.witness.mergeBegin(`merge:${normPath(this.iso.repo)}`));
+      if (!ok) {
+        this.setMerge({ status: 'blocked-kernel', tasks: [] });
+        mergeMember('failed', 'kernel');
+        return;
+      }
+      if (this.witness.enforced) winners.splice(0, winners.length, ...winners.filter((t) => this.witness.isDone(t.id)));
+      if (!winners.length) {
+        await this.kernelStep(() => this.witness.mergeEnd());
+        this.setMerge({ status: 'none', tasks: [] });
+        mergeMember('done', 'nothing to merge');
+        return;
+      }
+    }
+    try {
+      await this.mergeWinners(winners, mergeMember);
+    } finally {
+      if (this.witness) await this.kernelStep(() => this.witness.mergeEnd());
+    }
+  }
+
+  async mergeWinners(winners, mergeMember) {
     this.emit({ type: 'workflow.update', id: this.id, phaseId: 'MERGE', status: 'running' });
     mergeMember('running', `⛙ ${winners.length}`);
     const int = await this.wt.addBranch({ name: 'int', base: this.iso.baseCommit, who: 'int' });
@@ -1061,6 +1164,8 @@ class Raid {
       return;
     }
     const res = await this.wt.mergeIntoFolder({ ref: int.branch, message: `Crunch Code: ${short(this.title, 60)} (${this.id})`, branch: this.iso.branch });
+    // checked before (merger holds the merge, tasks done), landed in git, now recorded: never refused (merge_ok)
+    if (res.status === 'merged' && this.witness) await this.kernelStep(() => this.witness.merged(this.merged.map((t) => t.id)));
     this.setMerge({ status: res.status, ...base, ...(res.commit ? { commit: res.commit } : {}), ...(res.note && res.status !== 'merged' ? { note: res.note } : {}) });
     mergeMember(res.status === 'merged' ? 'done' : 'failed', res.status === 'merged' ? res.commit.slice(0, 7) : res.status);
   }
