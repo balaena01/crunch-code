@@ -148,7 +148,7 @@ export function resolveMarkers(text) {
   return String(text).replace(/^<{7}[^\n]*\n([\s\S]*?)^={7}[^\n]*\n([\s\S]*?)^>{7}[^\n]*(\n|$)/gm, (m, a, b) => `${a}${b}`);
 }
 
-export async function runMockWorker({ emit, signal, approve, workspace, worker = {}, replyLang }) {
+export async function runMockWorker({ emit, signal, approve, workspace, worker = {}, replyLang, guardWrite = null }) {
   const d = parseDirectives(worker.objective);
   const en = english(worker.objective, replyLang);
   const L = (ja, e) => (en ? e : ja);
@@ -173,8 +173,16 @@ export async function runMockWorker({ emit, signal, approve, workspace, worker =
     }
     const abs = real ? within(workspace, rel) : null;
     if (abs) {
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, content);
+      const doWrite = async () => {
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, content);
+      };
+      // enforced RAID: the kernel must agree this worker still holds the task and the path (one step)
+      const g = guardWrite ? await guardWrite(abs, doWrite) : (await doWrite(), {});
+      if (g.refused) {
+        emit({ type: 'tool.result', id, ok: false, summary: 'kernel refused', output: `The kernel refused this write: ${g.refused}` });
+        return false;
+      }
     }
     await sleep(120, signal);
     emit({ type: 'tool.result', id, ok: true, summary: abs ? `wrote ${rel}` : `${rel} (mock: nothing written)`, output: abs ? `wrote ${rel}` : 'mock: outside a worktree nothing is written' });

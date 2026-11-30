@@ -153,6 +153,7 @@ function block(d, delta) {
 }
 
 function fold(raid, d, ev) {
+  if (raid.witness) raid.witness.heartbeat(d.taskId, d.id); // enforced: a talking worker keeps its lease
   const e = { t: Date.now(), ...ev };
   if (e.type === 'turn.end') {
     d.turnEnd = Array.isArray(e.messages) ? e.messages : [];
@@ -285,6 +286,8 @@ export async function runDispatch(raid, d, { messages, system, worker }) {
       // the profile's own equipment, or the session's; shared servers serve every worker, folder ones run per
       // worktree (pool.js)
       equipKit: raid.equipFor(d.cwd, d.profile && d.profile.equipments),
+      // enforced: each write first asks the kernel whether this worker still holds the task and the path
+      guardWrite: raid.witness && d.member !== '@merge' ? raid.witness.guardFor(d.taskId, d.id) : null,
     });
   } catch (err) {
     if (!d.ac.signal.aborted) d.error = d.error || short((err && err.message) || err, 300);

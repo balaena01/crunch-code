@@ -1,0 +1,151 @@
+// The gate: the one way RAID and the Swarm talk to the kernel.
+//
+//   shadow    the move is sent and RAID goes on without waiting; a refusal is recorded (and shown as
+//             KERNEL REJECT) but changes nothing. No kernel → no gate, and RAID runs as before.
+//   enforced  the move waits for the kernel's answer; a refusal throws GateRefused and the caller does not
+//             act. No kernel, a kernel that dies or stops answering → GateDown, and the caller stops: nothing
+//             runs unchecked.
+//
+// Every move and every answer is kept in order (`log`), so a run can be replayed into a fresh kernel and
+// must give the same answers (scripts/kernel-replay.mjs). `withTask` runs a check and the action it allows
+// as one step for that task (a write after `covers`, or taking a task back after its lease ran out), so
+// the two cannot interleave.
+import fs from 'node:fs';
+import path from 'node:path';
+import { Kernel, field } from './index.js';
+import { DATA_DIR } from '../settings.js';
+
+// tests only (CRUNCH_TEST_HOOKS=1): DATA_DIR/test-kernel-fault says "open" (no kernel) or "after:N" (the
+// kernel dies after N moves), so the server tests can check that enforced mode stops
+function testFault() {
+  if (process.env.CRUNCH_TEST_HOOKS !== '1') return null;
+  try {
+    return fs.readFileSync(path.join(DATA_DIR, 'test-kernel-fault'), 'utf8').trim();
+  } catch {
+    return null;
+  }
+}
+
+export class GateDown extends Error {
+  constructor(why) {
+    super(`kernel unavailable: ${why}`);
+    this.code = 'kernelDown';
+  }
+}
+
+export class GateRefused extends Error {
+  constructor(error, move) {
+    super(`kernel refused ${move}: ${error}`);
+    this.code = 'kernelRefused';
+    this.error = error;
+    this.move = move;
+  }
+}
+
+export class Gate {
+  constructor(kernel, mode) {
+    this.k = kernel;
+    this.mode = mode;
+    this.log = [];
+    this.pending = [];
+    this.rejects = [];
+    this.broken = null;
+    this.locks = new Map(); // task → the tail of its chain of steps (withTask)
+  }
+
+  // shadow: null when there is no kernel; enforced: throws GateDown
+  static async open(mode = 'shadow') {
+    const fault = testFault();
+    const k = fault === 'open' ? null : await Kernel.open();
+    if (!k) {
+      if (mode === 'enforced') throw new GateDown('no kernel for this machine (see README, kernel)');
+      return null;
+    }
+    const g = new Gate(k, mode);
+    if (fault && fault.startsWith('after:')) g.killAfter = Number(fault.slice(6));
+    return g;
+  }
+
+  get info() {
+    return this.k.info;
+  }
+
+  // one move; fields as for the wire (kernel/Kernel/Protocol.lean)
+  move(fields, note = '') {
+    const line = Array.isArray(fields) ? fields.map(field).join('\t') : String(fields);
+    if (this.broken) {
+      if (this.mode === 'enforced') return Promise.reject(new GateDown(this.broken));
+      return Promise.resolve(null);
+    }
+    const entry = { line, res: null };
+    this.log.push(entry);
+    if (this.killAfter != null && this.log.length > this.killAfter) this.k.child.kill();
+    const p = this.k.send(line).then(
+      (res) => {
+        entry.res = res;
+        // a refusal, or a resource handed out that the kernel would not (two writers in one place)
+        if (!res.ok || res.granted === false) this.rejects.push({ move: line.replace(/\t/g, ' '), error: res.error || 'busy', note });
+        return res;
+      },
+      (err) => {
+        this.broken = err.message;
+        return null;
+      },
+    );
+    if (this.mode === 'shadow') {
+      this.pending.push(p);
+      return Promise.resolve(null);
+    }
+    return p.then((res) => {
+      if (!res) throw new GateDown(this.broken || 'no answer');
+      if (!res.ok) throw new GateRefused(res.error, line.replace(/\t/g, ' '));
+      return res;
+    });
+  }
+
+  // a read-only question; in shadow mode the answer is always yes (nothing is enforced)
+  async covers(task, epoch, key) {
+    if (this.mode === 'shadow') return true;
+    if (this.broken) throw new GateDown(this.broken);
+    const line = ['covers', task, epoch, key].map(field).join('\t');
+    const entry = { line, res: null };
+    this.log.push(entry);
+    let res;
+    try {
+      res = await this.k.send(line);
+    } catch (err) {
+      this.broken = err.message;
+      throw new GateDown(err.message);
+    }
+    entry.res = res;
+    return !!(res && res.ok && res.covers);
+  }
+
+  async dump() {
+    if (this.broken) throw new GateDown(this.broken);
+    try {
+      return await this.k.send('dump');
+    } catch (err) {
+      this.broken = err.message;
+      throw new GateDown(err.message);
+    }
+  }
+
+  // run fn as one step for this task: no other withTask for the same task interleaves
+  withTask(task, fn) {
+    const prev = this.locks.get(task) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.catch(() => {});
+    this.locks.set(task, tail);
+    return run;
+  }
+
+  // every answer in (shadow moves too)
+  async settle() {
+    await Promise.all(this.pending);
+  }
+
+  close() {
+    this.k.close();
+  }
+}

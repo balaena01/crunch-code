@@ -311,7 +311,7 @@ const PORT = 4100 + Math.floor(Math.random() * 80); // away from the default 393
 let server = null;
 async function startServer() {
   // CRUNCH_* names; MOCK_SPEED uses the old ADHD_ spelling on purpose (it must keep working)
-  const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', ADHD_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: '', ADHD_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5' };
+  const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', ADHD_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: '', ADHD_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_KERNEL_FETCH: 'off' };
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   server.stderr.on('data', (d) => (err += d));
@@ -1719,6 +1719,57 @@ async function orchestratorChecks() {
     check(hadWt && recovered && rr.g('worktree', 'list').trim().split('\n').length === 1 && sx.session.state === 'error' && sx.session.summaryKey === 'interrupted', `after a restart the RAID is interrupted and its worktree removed (had worktree: ${hadWt}, recovered: ${recovered}, state ${sx.session.state})`);
     done.push(SX.id);
   }
+  // ── the kernel gate, enforced: a worker starts only on the kernel's yes, each write is checked, the merge
+  // is recorded; no kernel or a dead kernel stops the RAID; a silent worker is taken back and stopped ──
+  const { kernelPath } = await import(new URL('../server/kernel/index.js', import.meta.url));
+  if (kernelPath() && hasGit) {
+    const fault = path.join(dataDir, 'test-kernel-fault');
+    const klog = (runId) => fs.readFileSync(path.join(dataDir, 'orchestrator', 'runs', runId, 'kernel.jsonl'), 'utf8');
+    await putJson('/api/orchestrator/config', { kernelMode: 'enforced', maxAttempts: 1 });
+    const re = makeRepo('raid-enforced');
+    const SE = await newSession(re.dir, 'edit', 1);
+    const tE = await raid(SE.id, 'Enforced change [tasks: implement] [file:t1=app.txt]');
+    await tE.st.done;
+    const runE = runOf(tE);
+    const recE = runJson(runE);
+    const logE = klog(runE);
+    check(recE.kernel && recE.kernel.mode === 'enforced' && recE.kernel.rejected === 0 && !recE.kernel.mismatches.length &&
+      recE.merge.status === 'merged' && /"line":"covers\\t/.test(logE) && /"line":"merge\\t/.test(logE),
+      `enforced: the worker ran on the kernel's yes, its write was checked (covers), the merge recorded (${JSON.stringify(recE.kernel && { mode: recE.kernel.mode, rejected: recE.kernel.rejected, mm: recE.kernel.mismatches })}, merge ${recE.merge.status})`);
+    done.push(SE.id);
+
+    fs.writeFileSync(fault, 'open');
+    const SD = await newSession(re.dir, 'edit', 1);
+    const tD = await raid(SD.id, 'No kernel [tasks: implement] [file:t1=app.txt]');
+    await tD.st.done;
+    const recD = runJson(runOf(tD));
+    const errD = one(tD, 'error');
+    check(recD.dispatches.length === 0 && recD.status === 'failed' && errD && /カーネル|kernel/i.test(errD.message),
+      `enforced without a kernel: the RAID stops before any worker runs (${recD.dispatches.length} dispatches, ${recD.status}, ${errD && errD.message})`);
+    done.push(SD.id);
+
+    fs.writeFileSync(fault, 'after:6');
+    const SK = await newSession(re.dir, 'edit', 1);
+    const tK = await raid(SK.id, 'Kernel dies [tasks: implement*3] [file:t1=app.txt]');
+    await tK.st.done;
+    const recK = runJson(runOf(tK));
+    const errK = one(tK, 'error');
+    check(recK.status === 'failed' && recK.kernel && recK.kernel.broken && errK && /カーネル|kernel/i.test(errK.message) && recK.merge.status !== 'merged',
+      `enforced, the kernel dies mid-run: the RAID stops and nothing is merged (${recK.status}, broken: ${recK.kernel && recK.kernel.broken}, merge ${recK.merge.status})`);
+    done.push(SK.id);
+    fs.rmSync(fault, { force: true });
+
+    await putJson('/api/orchestrator/config', { kernelLeaseMs: 1500 });
+    const SL = await newSession(re.dir, 'edit', 1);
+    const tL = await raid(SL.id, 'Silent worker [tasks: implement] [hang:t1]');
+    await tL.st.done;
+    const dL = one(tL, 'orch.dispatch.end');
+    const logL = klog(runOf(tL));
+    check(dL && dL.outcome === 'timeout' && /"line":"expire\\t/.test(logL),
+      `enforced: a worker silent past its lease is taken back (expire) and stopped (${dL && dL.outcome})`);
+    done.push(SL.id);
+    await putJson('/api/orchestrator/config', { kernelMode: 'shadow', kernelLeaseMs: 600000, maxAttempts: 2 });
+  }
   for (const id of done) await request('DELETE', `/api/sessions/${id}`);
   await kernelWitnessChecks();
   return unit;
@@ -1750,10 +1801,21 @@ async function kernelWitnessChecks() {
     }
   }).filter((r) => r && r.kernel);
   const moves = recs.reduce((n, r) => n + r.kernel.checked, 0);
-  const bad = recs.filter((r) => r.kernel.rejected || r.kernel.mismatches.length || r.kernel.broken);
+  const bad = recs.filter((r) => r.kernel.mode !== 'enforced' && (r.kernel.rejected || r.kernel.mismatches.length || r.kernel.broken));
   check(recs.length >= 8 && moves >= 50, `the kernel watched the RAIDs (${recs.length} runs, ${moves} moves)`);
   check(!bad.length, `the kernel accepted every RAID move and agrees on every task: ${JSON.stringify(bad.slice(0, 2).map((r) => ({ objective: String(r.objective || '').slice(0, 40), rejects: r.kernel.rejects.slice(0, 3), mismatches: r.kernel.mismatches.slice(0, 3), broken: r.kernel.broken })))}`);
   console.log(`  kernel: ${recs.length} RAIDs, ${moves} moves checked, ${bad.length} with problems`);
+  // every recorded run replays into a fresh kernel with the same answers
+  const { replayFile, recordedRuns } = await import(new URL('./kernel-replay.mjs', import.meta.url));
+  const files = recordedRuns(dataDir);
+  let replayed = 0;
+  const diff = [];
+  for (const f of files) {
+    const r = await replayFile(f);
+    replayed += r.moves;
+    if (r.diffs.length) diff.push({ f: path.basename(path.dirname(f)), d: r.diffs[0] });
+  }
+  check(files.length >= 8 && !diff.length, `every recorded run replays with the same answers (${files.length} runs, ${replayed} moves, different: ${JSON.stringify(diff.slice(0, 2))})`);
 }
 
 // pure functions: extractJson, ranks, normalizePlan, the policy

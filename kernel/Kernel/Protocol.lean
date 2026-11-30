@@ -22,6 +22,9 @@ Every move goes through `step` (Kernel/Model.lean); a refused move leaves the st
   unlock  AGENT ID EPOCH KEY
   merge   AGENT ID EPOCH KEY TARGET
   tick    NOW
+  covers  ID EPOCH PATH                   → {"ok":true,"covers":true|false}   (read-only: may task ID at
+                                            EPOCH write PATH? It runs and holds PATH or a folder above it
+                                            exclusively. The app asks this right before a write.)
   anything refused                        → {"ok":false,"error":"depsNotMet"}
 
   DEP: hard:N · art:N:NAME · merge:N · soft:N        RES: x:KEY (exclusive) · s:KEY (shared)
@@ -30,17 +33,18 @@ import Kernel.Model
 
 namespace Kernel
 
-def version : String := "0.2.0"
+def version : String := "0.3.0"
 
 /-- The headline theorems (Kernel/Proofs/), checked by Kernel/Audit.lean. -/
 def theorems : List String :=
-  ["reachable_inv", "no_dep_cycle", "refuses_only_cycles", "no_wait_cycle", "someone_free",
-   "start_ok", "parallel_start", "independent_comm", "acquire_comm", "two_workers_same_file",
-   "stale_refused", "claims_bounded"]
+  ["reachable_inv", "no_dep_cycle", "refuses_only_cycles", "no_wait_cycle", "someone_free", "progress",
+   "dead_stays", "start_ok", "parallel_start", "independent_comm", "acquire_comm", "two_workers_same_file",
+   "start_refusal_needed", "acquire_clash_needed", "stale_refused", "claims_bounded"]
 
 inductive Req where
   | hello
   | dump
+  | covers (i e : Nat) (path : String)
   | move (c : Cmd)
 
 def hex4 (n : Nat) : String :=
@@ -147,6 +151,7 @@ def parse (line : String) : Option Req :=
   | ["merge", a, i, e, k, j] =>
     if okName a && okName k then do pure (.move (.merge a (← i.toNat?) (← e.toNat?) k (← j.toNat?))) else none
   | ["tick", n] => do pure (.move (.tick (← n.toNat?)))
+  | ["covers", i, e, p] => if okName p then do pure (.covers (← i.toNat?) (← e.toNat?) p) else none
   | _ => none
 
 def depJson (d : Dep) : String :=
@@ -178,6 +183,14 @@ def dumpJson (s : State) : String :=
   "{\"ok\":true,\"now\":" ++ toString s.now ++ ",\"tasks\":" ++ jsonList (s.tasks.mapIdx taskJson) ++
   ",\"locks\":" ++ jsonList (s.locks.map lockJson) ++ "}"
 
+/-- May task `i` at epoch `e` write `p`: it is running at that epoch and holds `p`, or a folder above
+it, exclusively. Read-only; the app asks right before each write. -/
+def State.covers (s : State) (i e : Nat) (p : String) : Bool :=
+  match s.tasks[i]? with
+  | some t => t.status == .running && t.epoch == e &&
+      s.locks.any fun l => l.task == i && l.res.mode == .exclusive && (l.res.key == p || under l.res.key p)
+  | none => false
+
 def epochOf (s : State) (i : Nat) : String := toString ((s.tasks[i]?.map Task.epoch).getD 0)
 
 /-- One line in, the next state and one line out. Moves go through `step` and nothing else. -/
@@ -188,6 +201,7 @@ def handle (s : State) (line : String) : State × String :=
     (s, "{\"ok\":true,\"kernel\":\"crunch-kernel\",\"version\":" ++ jsonStr version ++
       ",\"theorems\":" ++ jsonList (theorems.map jsonStr) ++ "}")
   | some .dump => (s, dumpJson s)
+  | some (.covers i e p) => (s, "{\"ok\":true,\"covers\":" ++ jsonBool (s.covers i e p) ++ "}")
   | some (.move c) =>
     match step s c with
     | .ok s' =>

@@ -156,6 +156,7 @@ const DICT = {
     'orch.report.kept': '残したブランチ: {list}',
     'orch.report.cancelled': 'RAID を取りやめました。',
     'orch.report.allFailed': 'RAID のタスクがすべて失敗しました',
+    'orch.kernel.down': 'カーネルが使えないので RAID を止めました（強制モード）: {why}',
     'orch.report.crashed': 'RAID が途中で止まりました: {message}',
   },
   en: {
@@ -310,6 +311,7 @@ const DICT = {
     'orch.report.kept': 'Branches kept: {list}',
     'orch.report.cancelled': 'The RAID was called off.',
     'orch.report.allFailed': 'Every RAID task failed.',
+    'orch.kernel.down': 'The kernel is not available, so the RAID stopped (enforced mode): {why}',
     'orch.report.crashed': 'The RAID stopped part-way: {message}',
   },
 };

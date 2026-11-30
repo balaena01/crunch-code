@@ -135,12 +135,22 @@ theorem await_refuses_only_cycles {s : State} {a : String} {i e : Nat} {d : Dep}
 def NonFinal (s : State) (k : Nat) : Prop :=
   ∃ t, s.tasks[k]? = some t ∧ t.status ≠ .done ∧ t.status ≠ .cancelled
 
-/-- Task `a` waits for task `b` right now: an unfinished `a` needs something unfinished `b` has not
-delivered yet, or `a` asked for a resource that `b` holds. -/
+/-- Is this lock the merge (a `merge:` resource held exclusively)? -/
+def isMergeLock (l : Lock) : Bool := l.res.mode == .exclusive && l.res.key.startsWith "merge:"
+
+/-- Task `a` waits for task `b` right now. Every kind of blocking at once (the composed graph):
+  * a dependency still to come from unfinished `b`: a whole task (hard), an artifact, a merge, or an
+    answer to a question (a question to another agent is a task the asker awaits);
+  * the merge of a done task, while `b` holds the merge (whoever merges must finish first);
+  * a resource `b` holds that clashes with one `a` asked for: files, the merge, worker slots
+    (a provider's N slots are N exclusive resources `slot:<provider>#k`). -/
 def WaitsOn (s : State) (a b : Nat) : Prop :=
   ∃ t, s.tasks[a]? = some t ∧
     ((t.status ≠ .done ∧ t.status ≠ .cancelled ∧
         ∃ d ∈ t.deps, d.blocking = true ∧ d.on = b ∧ s.met d = false ∧ NonFinal s b) ∨
+     (t.status ≠ .done ∧ t.status ≠ .cancelled ∧
+        ∃ d ∈ t.deps, d.kind = .merge ∧ s.met d = false ∧ s.statusOf d.on = some .done ∧
+          ∃ l ∈ s.locks, l.task = b ∧ b ≠ a ∧ isMergeLock l = true) ∨
      (t.wants ≠ [] ∧ ∃ r ∈ t.wants, ∃ l ∈ s.locks, l.task = b ∧ b ≠ a ∧ clashRes r l.res = true))
 
 /-- A chain of waits. -/
@@ -153,7 +163,8 @@ def State.pot (s : State) (k : Nat) : Nat := if s.holds k then 0 else s.rankOf k
 
 theorem waits_down {s : State} {a b : Nat} (hs : Inv s) (h : WaitsOn s a b) : s.pot b < s.pot a := by
   obtain ⟨t, ht, h⟩ := h
-  rcases h with ⟨hnd, _, d, hd, hb, rfl, hm, _⟩ | ⟨hw, r, _, l, hl, rfl, _, _⟩
+  rcases h with ⟨hnd, _, d, hd, hb, rfl, hm, _⟩ | ⟨_, _, d, hd, _, hm, _, l, hl, rfl, _, _⟩ |
+    ⟨hw, r, _, l, hl, rfl, _, _⟩
   · -- waiting on a dependency: not running, so it holds nothing; ranks go down
     have hnr : t.status ≠ .running := by
       intro hr
@@ -167,6 +178,22 @@ theorem waits_down {s : State} {a b : Nat} (hs : Inv s) (h : WaitsOn s a b) : s.
     have hpa : s.pot a = t.rank + 1 := by simp [State.pot, hna, rankOf_some ht]
     have hpb : s.pot d.on ≤ s.rankOf d.on + 1 := by unfold State.pot; split <;> omega
     omega
+  · -- waiting for a merge: not running, so it holds nothing; the merger holds the merge
+    have hnr : t.status ≠ .running := by
+      intro hr
+      have := hs.ready a t ht (.inl hr)
+      unfold State.depsMet at this
+      rw [List.all_eq_true] at this
+      rw [this d hd] at hm
+      cases hm
+    have hna : s.holds a = false := not_holds hs ht hnr
+    have hhb : s.holds l.task = true := by
+      unfold State.holds
+      rw [List.any_eq_true]
+      exact ⟨l, hl, by simp⟩
+    unfold State.pot
+    rw [hna, hhb]
+    simp
   · -- waiting on a resource: it holds nothing, the holder holds something
     have hna := (hs.wants a t ht hw).2
     have hhb : s.holds l.task = true := by
@@ -188,8 +215,11 @@ theorem no_wait_cycle {s : State} (h : Reachable s) (a : Nat) : ¬ WaitPath s a 
 
 theorem waits_target {s : State} {a b : Nat} (hs : Inv s) (h : WaitsOn s a b) : NonFinal s b := by
   obtain ⟨t, _, h⟩ := h
-  rcases h with ⟨_, _, d, _, _, rfl, _, hnf⟩ | ⟨_, _, _, l, hl, rfl, _, _⟩
+  rcases h with ⟨_, _, d, _, _, rfl, _, hnf⟩ | ⟨_, _, _, _, _, _, _, l, hl, rfl, _, _⟩ |
+    ⟨_, _, _, l, hl, rfl, _, _⟩
   · exact hnf
+  · obtain ⟨u, hu, hr⟩ := hs.lockRun l hl
+    exact ⟨u, hu, by rw [hr]; decide, by rw [hr]; decide⟩
   · obtain ⟨u, hu, hr⟩ := hs.lockRun l hl
     exact ⟨u, hu, by rw [hr]; decide, by rw [hr]; decide⟩
 

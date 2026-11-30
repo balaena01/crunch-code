@@ -41,6 +41,10 @@ await expect(['start', 'C', 2, 1], null, 'C starts while B is still running (art
 await expect(['finish', 'B', 1, 1, 'ok'], null, 'B finishes');
 // two worktrees, the same file: both may write
 await expect(['acquire', 'C', 2, 1, 'x:fs:/data/wt/t2/src/db.js'], { granted: true }, 'C writes src/db.js in its worktree');
+await expect(['covers', 2, 1, 'fs:/data/wt/t2/src/db.js'], { covers: true }, 'C may write the file it holds');
+await expect(['covers', 2, 0, 'fs:/data/wt/t2/src/db.js'], { covers: false }, 'not with an old epoch');
+await expect(['covers', 2, 1, 'fs:/data/wt/t2/src/other.js'], { covers: false }, 'not a file it does not hold');
+await expect(['covers', 1, 1, 'fs:/data/wt/t2/src/db.js'], { covers: false }, 'and no other task may');
 await expect(['post', 'D', 3, 'hard:2'], { id: 3 }, 'D posts a test of the fix');
 await expect(['claim', 'D', 3, 1000], { epoch: 1 }, 'D takes the test');
 await expect(['start', 'D', 3, 1], 'depsNotMet', 'D cannot start before the fix is done');

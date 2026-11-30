@@ -14,6 +14,7 @@
     "serve": "node server/index.js",
     "check": "node scripts/check.js",
     "kernel": "cd kernel && lake build",
+    "kernel:fetch": "node scripts/kernel-release.mjs fetch",
     "test": "node scripts/check.js && node scripts/secrets-check.js && node scripts/i18n-check.js && node scripts/simulate.js && node scripts/kernel-test.mjs && node scripts/server-test.js",
     "sim": "node scripts/simulate.js --verbose",
     "record": "node scripts/server-test.js --record",
