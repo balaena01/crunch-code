@@ -1510,6 +1510,8 @@ html.is-mobile .ps-col { flex: none; max-width: none; }
 html.is-mobile .ps-arrow { width: auto; transform: rotate(90deg); line-height: 1; }
 /* a label sliding to show its end (marquee.js) shows its real end, not "…" */
 .marq { text-overflow: clip !important; }
+/* text cut after a few lines, scrolling up to show the rest (marquee.js): a soft edge says there is more */
+.marq-v { overflow: hidden !important; mask-image: linear-gradient(180deg, transparent 0, #000 6px, #000 calc(100% - 6px), transparent 100%); }
 /* the way to the arena and back on a phone (mobile.js): a tab on the edge of the page, tap or swipe */
 .m-hint { display: none; }
 html.is-mobile .m-hint:not([hidden]) { display: flex; flex-direction: column; align-items: center; gap: 2px; position: absolute; top: 46%; z-index: 7; padding: 10px 8px; border: 2px solid var(--ink); background: var(--bg); color: var(--ink); font: 13px var(--display); letter-spacing: 0.06em; box-shadow: 4px 4px 0 var(--shadow); animation: m-hint-in 0.3s cubic-bezier(.2, 1.4, .4, 1), m-hint-pulse 1.4s ease-in-out 0.3s infinite; transition: opacity 0.4s, transform 0.4s; }

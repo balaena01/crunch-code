@@ -4,7 +4,7 @@
 // server side, each as its own process (server/equipments/).
 import { api } from './api.js';
 import { t } from './i18n.js';
-import { registerCard, fmt } from './theme.js';
+import { registerCard, fmt, toVar } from './theme.js';
 import { showPopover, hidePopover, closeOnOutside } from './popover.js';
 import { equipGlyph } from './icons.js';
 
@@ -90,7 +90,7 @@ export class EquipMenu {
       const on = worn.has(e.id);
       const row = el('button', `pm-row eq-row${on ? ' on' : ''}`);
       row.type = 'button';
-      row.style.setProperty('--eq', e.color);
+      row.style.setProperty('--eq', toVar(e.color));
       const text = el('span', 'pm-text');
       text.append(el('b', '', e.name), el('small', '', `${t('guild.eq.weight', { w: fmt(e.weight) })} · ${e.tools ? t('guild.eq.tools', { n: e.tools.length }) : t('guild.eq.toolsUnreadShort')}`));
       // the same three columns as the other menus: tick, the equipment's emblem, the words

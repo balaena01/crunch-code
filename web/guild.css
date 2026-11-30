@@ -508,6 +508,7 @@ body.calm .gd-card *, body.calm .gd-card { animation-iteration-count: 1 !importa
 .rl-seal .ic { width: 32px; height: 32px; color: var(--tc); }
 .rl-what { display: flex; flex-direction: column; gap: 2px; flex: 1 1 220px; min-width: 0; }
 .rl-what small { color: var(--dim); }
+.rl-what small.rl-def { color: var(--ink); margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--line); }
 .rl-nums { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
 .rl-nums span { display: flex; align-items: baseline; gap: 4px; color: var(--dim); font-size: 12px; }
 .rl-nums b { color: var(--ink); font-size: 16px; }

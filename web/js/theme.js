@@ -26,7 +26,34 @@ const VAR_OF = {
   '#ffb347': 'var(--gold)', '#ffc94f': 'var(--gold)', '#ffd23f': 'var(--gold)',
   '#f6efff': 'var(--ink)', '#ffffff': 'var(--ink)', '#fff': 'var(--ink)', '#8f84b8': 'var(--dim)', '#a9b1d6': 'var(--dim)', '#5a4f86': 'var(--dim)',
 };
-export const toVar = (c) => (typeof c === 'string' && VAR_OF[c.toLowerCase()]) || c;
+// A hex colour that is not in the table (a type's colour picked in GUILD, a new built-in) goes to the token
+// whose hue is closest, so it follows the colour stage too instead of staying coloured on the mono screen.
+const HUES = [
+  [330, 'var(--pink)'], [355, 'var(--red)'], [25, 'var(--orange)'], [42, 'var(--gold)'], [55, 'var(--lemon)'],
+  [150, 'var(--mint)'], [195, 'var(--cyan)'], [262, 'var(--grape)'],
+];
+function nearestVar(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = (n >> 16) / 255;
+  const g = ((n >> 8) & 255) / 255;
+  const b = (n & 255) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  // grey: no hue to follow
+  if (d < 0.12) return max > 0.7 ? 'var(--ink)' : 'var(--dim)';
+  let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h = (h * 60 + 360) % 360;
+  let best = HUES[0];
+  for (const x of HUES) if (Math.min(Math.abs(x[0] - h), 360 - Math.abs(x[0] - h)) < Math.min(Math.abs(best[0] - h), 360 - Math.abs(best[0] - h))) best = x;
+  return best[1];
+}
+export const toVar = (c) => {
+  if (typeof c !== 'string') return c;
+  const k = c.toLowerCase();
+  if (VAR_OF[k]) return VAR_OF[k];
+  return /^#[0-9a-f]{6}$/.test(k) ? nearestVar(k) : c;
+};
 
 // Heat tiers follow the pachinko "激アツ" colour ladder: blue → green → red → gold → rainbow.
 // The UI tier is the higher of the combo tier and the chain-multiplier tier, so the colour

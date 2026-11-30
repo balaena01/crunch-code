@@ -61,6 +61,7 @@ export function renderKernelTab({ h, guild }) {
         h('b', k.available ? t('guild.kernel.verified', { v: k.version || '?', n: (k.theorems || []).length }) : t('guild.kernel.missing')),
         h('small', k.available ? t('guild.kernel.axioms') : t('guild.kernel.missingHelp')),
         h('small', source),
+        k.available ? h('small.rl-def', t('guild.kernel.opDef')) : null,
       ),
       h(
         'div.rl-nums',
