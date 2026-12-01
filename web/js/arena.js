@@ -25,6 +25,14 @@ function glyph(g, s, x, y) {
   drawIcon(g, s, Math.round(left), Math.round(top), size);
 }
 
+// a skill's card on the SKILL CAST (server/skills/: the tool.call carries ev.skill): its rarity from its LV (the
+// same steps as the tool cards), its own icon and colour
+export function skillRarity(sk) {
+  const lv = (sk && sk.level) || 0;
+  const tier = lv >= 6 ? 5 : lv >= 5 ? 4 : lv >= 4 ? 3 : lv >= 2 ? 2 : 1;
+  return { tier, label: 'SKILL', color: (sk && sk.look && sk.look.color) || C.lemon, icon: (sk && sk.look && sk.look.icon) || '🃏' }; // i18n-ok
+}
+
 // The ARENA: one canvas, one scene per agent phase.
 //   idle     → charge the POWER gem by typing
 //   prefill  → BREAKTHROUGH: a drill crunches context walls (glass = cache hit)
@@ -1532,7 +1540,9 @@ export class Arena {
   // A backlog speeds the theater up so fast bursts still read as rapid combos.
   toolCall(ev, info = {}) {
     const T = this.tl;
-    const r = rarityOf(ev.name);
+    // a skill's use shows the skill's card: its name, LV and uses (the server counts them, server/skills/usage.js)
+    const sk = ev.skill && ev.skill.name ? ev.skill : null;
+    const r = sk ? skillRarity(sk) : rarityOf(ev.name);
     let args = {};
     try {
       args = typeof ev.args === 'string' ? JSON.parse(ev.args || '{}') : ev.args || {};
@@ -1546,7 +1556,8 @@ export class Arena {
     const label = argsLabel(ev.args);
     T.queue.push({
       id: ev.id,
-      name: ev.name,
+      name: sk ? sk.name : ev.name,
+      skill: sk,
       label,
       args,
       r,
@@ -1564,10 +1575,10 @@ export class Arena {
       charge: 0,
       streak: 0,
       lockUntil: 0,
-      level: info.level || 0,
-      isNew: !!info.isNew,
-      levelUp: !!info.levelUp,
-      uses: info.uses || 0,
+      level: sk ? sk.level || 0 : info.level || 0,
+      isNew: sk ? false : !!info.isNew,
+      levelUp: sk ? !!sk.levelUp : !!info.levelUp,
+      uses: sk ? sk.uses || 0 : info.uses || 0,
       runes: `${ev.name}${label}`.replace(/\s+/g, '').slice(0, 26) || '◆◆◆◆',
       cracks: makeCracks(),
       chain: T.chain,
@@ -1593,7 +1604,7 @@ export class Arena {
     const i = T.queue.indexOf(c);
     if (i >= 0) T.queue.splice(i, 1);
     if (T.cur === c) T.cur = null;
-    T.inv.push({ r: c.r, ok: !c.result || c.result.ok, born: this.t, level: c.level });
+    T.inv.push({ r: c.r, ok: !c.result || c.result.ok, born: this.t, level: c.level, skill: !!c.skill });
     if (T.inv.length > 16) T.inv.shift();
   }
 
@@ -1763,13 +1774,15 @@ export class Arena {
         this.spawn(c.px, c.py + ch * 0.45, 14, { colors: ['#8f84b8', '#fff'], speed: 170, g: 300, life: 0.5, angle: -Math.PI / 2, spread: Math.PI });
         if (c.r.tier >= 3) this.pop(c.px, c.py - ch * 0.72, `${c.r.label}${'!'.repeat(c.r.tier - 2)}`, rarityColor(c.r.tier, this.t), 14 + c.r.tier * 2);
         if (c.r.tier >= 4) this.celebrate(c.r.tier - 1, `${c.r.label}${'!'.repeat(c.r.tier - 2)}`, { sub: c.name, color: c.r.color, rainbow: c.r.tier >= 5, x: c.px, y: c.py, kind: 'card' });
+        if (c.skill && !c.skill.again) this.pop(c.px, c.py - ch * 0.72 - 16, 'SKILL!', C.lemon, 16);
         if (c.isNew) {
           this.pop(c.px, c.py + ch * 0.72, 'NEW CARD!', C.lemon, 18);
           this.celebrate(2, 'NEW CARD!', { sub: c.name, color: C.lemon, x: c.px, y: c.py, kind: 'card' });
           this.loot(Math.ceil(10 * this.econ.effect('dividend')), c.px, c.py, 8);
         } else if (c.levelUp) {
-          this.pop(c.px, c.py + ch * 0.72, `CARD LV UP ★${c.level}`, C.mint, 16);
-          this.celebrate(2, `CARD LV UP ★${c.level}`, { sub: c.name, color: C.mint, x: c.px, y: c.py, kind: 'card' });
+          const up = `${c.skill ? 'SKILL' : 'CARD'} LV UP ★${c.level}`;
+          this.pop(c.px, c.py + ch * 0.72, up, C.mint, 16);
+          this.celebrate(2, up, { sub: c.name, color: C.mint, x: c.px, y: c.py, kind: 'card' });
         }
       }
       if (this.t >= c.workAt) {
@@ -1792,7 +1805,7 @@ export class Arena {
       }
     }
     if (c.phase === 'exit' && this.t - c.exitAt > 0.35 / ts) {
-      T.inv.push({ r: c.r, ok: c.result.ok, born: this.t, level: c.level });
+      T.inv.push({ r: c.r, ok: c.result.ok, born: this.t, level: c.level, skill: !!c.skill });
       if (T.inv.length > 16) T.inv.shift();
       T.cur = null;
     }
@@ -2113,6 +2126,20 @@ export class Arena {
       g.font = `${Math.round(h * 0.25)}px ${FONT_DISPLAY}`;
       g.fillStyle = c.r.color;
       glyph(g, c.r.icon, 0, -h * 0.14);
+    }
+    if (c.skill) {
+      // a skill's card: a second, gold frame inside, and its upgrades (+N) under the stars
+      g.save();
+      roundRect(g, -w / 2 + 5, -h / 2 + 5, w - 10, h - 10, 7);
+      g.lineWidth = 1.5;
+      g.strokeStyle = C.lemon;
+      g.stroke();
+      g.restore();
+      if (c.skill.plus) {
+        g.font = `8px ${FONT_MONO}`;
+        g.fillStyle = C.mint;
+        g.fillText(`+${c.skill.plus}`, w / 2 - 14, h / 2 - 9);
+      }
     }
     if (c.equip) {
       const ec = c.equip.color || C.cyan;
@@ -2485,6 +2512,12 @@ export class Arena {
       g.strokeStyle = it.ok ? rarityColor(it.r.tier, this.t) : C.red;
       g.lineWidth = 1.5;
       g.stroke();
+      if (it.skill && it.ok) {
+        roundRect(g, -7, -7, 14, 14, 3);
+        g.strokeStyle = C.lemon;
+        g.lineWidth = 1;
+        g.stroke();
+      }
       g.fillStyle = it.ok ? it.r.color : C.red;
       g.font = `10px ${FONT_DISPLAY}`;
       g.textAlign = 'center';

@@ -25,6 +25,7 @@ const PREFIX = {
   'studio.js': ['studio.'],
   'usage.js': ['usage.'],
   'rules.js': ['rules.'],
+  'skills.js': ['skills.', 'guild.tab.skills'],
 };
 const JA = /[぀-ヿ一-鿿]/;
 const problems = [];

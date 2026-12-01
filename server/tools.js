@@ -9,12 +9,14 @@ import { DATA_DIR } from './settings.js';
 // The app's own data folder (settings with saved API keys, sessions, push keys) is never the AI's to read
 // or write (Issue #6), even when the work folder contains it (a work folder set to the home folder).
 // A command that names it is high risk and always asks, whatever the permission mode (approvals.js).
-// Two exceptions: <data folder>/worktrees, where RAID workers do their tasks (each in its own folder,
-// and the usual workspace check keeps a worker inside its own), and <data folder>/scratch, where each
-// session keeps its temporary files (scratch/<session id>, deleted with the session).
+// Three exceptions: <data folder>/worktrees, where RAID workers do their tasks (each in its own folder,
+// and the usual workspace check keeps a worker inside its own), <data folder>/scratch, where each
+// session keeps its temporary files (scratch/<session id>, deleted with the session), and
+// <data folder>/skills/home, the person's own skills (server/skills/): an AI reads them and runs their scripts.
 export const OFF_LIMITS = [DATA_DIR]; // (exported so the tests can add stand-in folders)
 export const SCRATCH_ROOT = path.join(DATA_DIR, 'scratch');
-export const OFF_LIMITS_EXCEPT = [path.join(DATA_DIR, 'worktrees'), SCRATCH_ROOT];
+export const SKILLS_HOME_ROOT = path.join(DATA_DIR, 'skills', 'home');
+export const OFF_LIMITS_EXCEPT = [path.join(DATA_DIR, 'worktrees'), SCRATCH_ROOT, SKILLS_HOME_ROOT];
 export const scratchDirOf = (sessionId) => path.join(SCRATCH_ROOT, String(sessionId));
 // the folder's name, also as a glob (.crunch*). ".crunch" followed by a separator, a space, a quote or the end
 // is a repository's own .crunch/ folder (rules and prohibitions, server/prohibitions.js), not the data folder
@@ -22,9 +24,9 @@ const DATA_DIR_WORDS = /\.crunch(?![\\/\s"'`;&|)<>]|$)/i;
 const norm = (p) => String(p).toLowerCase().replace(/\\/g, '/');
 export function touchesDataDir(text) {
   let low = norm(text || '');
-  // naming a worktree or a scratch folder is fine; climbing out of it (worktrees/.., scratch/..) is not
+  // naming a worktree, a scratch folder or the home skills is fine; climbing out of it (scratch/..) is not
   for (const w of OFF_LIMITS_EXCEPT) low = low.split(norm(w)).join('<work>');
-  low = low.replace(/[~$%\w:./-]*?\.crunch-code\/(worktrees|scratch)(?![\w.-])/g, '<work>');
+  low = low.replace(/[~$%\w:./-]*?\.crunch-code\/(worktrees|scratch|skills\/home)(?![\w.-])/g, '<work>');
   // (any ".." segment counts: "cd <scratch> && type ..\..\config.json" climbs out just the same)
   if (low.includes('<work>') && /(^|[^\w.])\.\.([^\w.]|$)/.test(low)) return true;
   if (DATA_DIR_WORDS.test(low)) return true;

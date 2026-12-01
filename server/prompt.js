@@ -15,6 +15,7 @@ import { estimateTokens, messageTokens } from './tokens.js';
 import { DATA_DIR, gitBranch, gitRoot } from './settings.js';
 import { resolveReplyLang } from './languages.js';
 import { promptMaterial } from './prohibitions.js';
+import { listing as skillListing, SKILL_TOOL_DEFS } from './skills/index.js';
 
 export const INSTRUCTION_BUDGET = 64 * 1024; // bytes per chain
 export const GLOBAL_INSTRUCTIONS = path.join(DATA_DIR, 'AGENTS.md');
@@ -341,6 +342,19 @@ export function contextUpdate(messages, workspace, now = new Date(), equip = nul
   }
   const rtChanged = !prevRt || prevRt._key !== rtKey;
   if (rtChanged) add.push({ role: 'user', _kind: 'runtime', _key: rtKey, content: reminder(rt) });
+  // the skills (server/skills/): their listing, only when it changed (our loop opens one with use_skill)
+  let skillStatus = null;
+  if (workspace) {
+    const sk = skillListing(workspace);
+    const prevSk = lastOf(messages, 'skills');
+    if (sk && (!prevSk || prevSk._key !== sk.key)) {
+      skillStatus = prevSk && prevSk._key !== 'none' ? 'updated' : 'loaded';
+      add.push({ role: 'user', _kind: 'skills', _key: sk.key, content: reminder(sk.text) });
+    } else if (!sk && prevSk && prevSk._key !== 'none') {
+      skillStatus = 'cleared';
+      add.push({ role: 'user', _kind: 'skills', _key: 'none', content: reminder('The skills listed earlier in this conversation are gone: use_skill has nothing to open.') });
+    }
+  }
   const prevEq = lastOf(messages, 'equipments');
   let equipStatus = null;
   if (equip && (!prevEq || prevEq._key !== equip.key)) {
@@ -357,6 +371,7 @@ export function contextUpdate(messages, workspace, now = new Date(), equip = nul
         runtime: rtChanged ? { date: facts.date, tz: facts.tz, branch: facts.branch } : null,
         equipments: equipStatus ? { status: equipStatus, ids: equip ? equip.ids : [], weight: equip ? equip.weight : 0 } : null,
         prohibitions: rulesStatus ? { status: rulesStatus } : null,
+        skills: skillStatus ? { status: skillStatus } : null,
         tokens: add.reduce((a, m) => a + messageTokens(m), 0),
       }
     : null;
@@ -382,6 +397,7 @@ export function inspect({ workspace, messages = [], replyLang, permission = 'ask
   const prevIns = lastOf(messages, 'instructions');
   const prevRt = lastOf(messages, 'runtime');
   const insPending = ins.key !== 'none' ? !prevIns || prevIns._key !== ins.key : !!(prevIns && prevIns._key !== 'none');
+  const defs = [...TOOL_DEFS, ...RULE_TOOL_DEFS, ...(equip ? EQUIP_TOOL_DEFS : []), ...(workspace && skillListing(workspace) ? SKILL_TOOL_DEFS : [])];
   return {
     workspace,
     os: osLabel(),
@@ -391,8 +407,8 @@ export function inspect({ workspace, messages = [], replyLang, permission = 'ask
     projectFiles: PROJECT_FILES,
     system: { text: system, tokens: estimateTokens(system) },
     tools: {
-      tokens: Math.round(estimateTokens(JSON.stringify([...TOOL_DEFS, ...RULE_TOOL_DEFS, ...(equip ? EQUIP_TOOL_DEFS : [])]))),
-      list: [...TOOL_DEFS, ...RULE_TOOL_DEFS, ...(equip ? EQUIP_TOOL_DEFS : [])].map((t) => ({ name: t.function.name, description: t.function.description, approval: needsApproval(t.function.name) || t.function.name === 'request_prohibition_change' })),
+      tokens: Math.round(estimateTokens(JSON.stringify(defs))),
+      list: defs.map((t) => ({ name: t.function.name, description: t.function.description, approval: needsApproval(t.function.name) || t.function.name === 'request_prohibition_change' })),
     },
     instructions: {
       files: ins.files.map(fileInfo),

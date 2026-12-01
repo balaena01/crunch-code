@@ -3,7 +3,10 @@
 //   claude --version                 → 9.9.9 (Claude Code)
 //   claude auth status --json        → signed in (FAKE_CLAUDE_LOGGED_OUT=1 → signed out)
 //   claude -p --input-format stream-json …
-//     initialize                     → a model list
+//     initialize                     → a model list, and as commands the skills in <cwd>/.claude/skills and in
+//                                      <each --add-dir>/.claude/skills
+//     [skill:<name>] in the prompt   → the Skill tool for that name, then a Read of its SKILL.md; the answer
+//                                      names every --add-dir (adddirs=…)
 //     one user message               → thinking, text, a Bash tool call that asks permission
 //                                      (can_use_tool), its result, a final answer, a result
 //     the answer reports which flags it got (resume id, appended prompt) so tests can check them
@@ -46,6 +49,33 @@ const flag = (name) => {
   const i = argv.indexOf(name);
   return i >= 0 ? argv[i + 1] : null;
 };
+// every --add-dir value, in order
+const addDirs = () => argv.flatMap((a, i) => (a === '--add-dir' && argv[i + 1] ? [argv[i + 1]] : []));
+// the skills Claude Code would list in the initialize answer's commands: <cwd>/.claude/skills and
+// <added folder>/.claude/skills, as "<description> (project)"
+function skillCommands() {
+  const out = [{ name: 'compact', description: 'Clear conversation history but keep a summary' }];
+  for (const base of [process.cwd(), ...addDirs()]) {
+    const dir = path.join(base, '.claude', 'skills');
+    let names = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      let text = '';
+      try {
+        text = fs.readFileSync(path.join(dir, n, 'SKILL.md'), 'utf8');
+      } catch {
+        continue;
+      }
+      const d = /^description:\s*(.*)$/m.exec(text);
+      out.push({ name: n, description: `${d ? d[1].trim() : ''} (project)` });
+    }
+  }
+  return out;
+}
 
 if (argv[0] === '--version') {
   console.log('9.9.9 (Claude Code)');
@@ -150,7 +180,7 @@ rl.on('line', async (line) => {
         subtype: 'success',
         request_id: msg.request_id,
         response: {
-          commands: [],
+          commands: skillCommands(),
           models: [
             { value: 'default', displayName: 'Default (recommended)', description: 'Fake Opus', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'max'] },
             { value: 'sonnet', displayName: 'Sonnet', description: 'Fake Sonnet', supportsEffort: false },
@@ -355,6 +385,16 @@ rl.on('line', async (line) => {
     if (allowed && slow) await new Promise((r) => setTimeout(r, Math.min(300000, Number(slow[1]) || 0)));
     if (interrupted) return;
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: allowed ? 'hi' : 'The user denied this action.', is_error: !allowed }] }, parent_tool_use_id: null, session_id: session });
+    // "[skill:<name>]": the Skill tool, as Claude Code calls it for a skill it loaded (no permission asked); then a
+    // Read of the same skill's SKILL.md (the same skill once more in the same turn)
+    for (const m of prompt.matchAll(/\[skill:([a-z0-9][a-z0-9-]{0,39})\]/g)) {
+      const id = `toolu_s_${m[1]}`;
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Skill', input: { skill: m[1] } }] }, parent_tool_use_id: null, session_id: session });
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: `Launching skill: ${m[1]}` }] }, parent_tool_use_id: null, session_id: session });
+      const file = path.join(process.cwd(), '.claude', 'skills', m[1], 'SKILL.md');
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `${id}_r`, name: 'Read', input: { file_path: file } }] }, parent_tool_use_id: null, session_id: session });
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `${id}_r`, content: fs.existsSync(file) ? fs.readFileSync(file, 'utf8').slice(0, 400) : 'no such file' }] }, parent_tool_use_id: null, session_id: session });
+    }
     // "[read-image]" / "[read-image-big]": Read of a picture (no permission asked, as for Read); the result is the
     // picture itself, the way Claude Code returns an image file to the model
     for (const [mark, id] of [['[read-image]', 'toolu_img'], ['[read-image-big]', 'toolu_imgbig']]) {
@@ -400,7 +440,7 @@ rl.on('line', async (line) => {
         mcpNote = `${server}:${path.basename(String(def.command))}:${(def.args || []).length}args:token=${def.env && def.env.FAKE_TOKEN ? 'yes' : 'no'}:mcpAllowed=${ok}`;
       }
     }
-    const answer = `Done: ${prompt} | allowed=${allowed} | resume=${flag('--resume') || 'none'} | model=${model} | effort=${flag('--effort') || 'none'} | images=${images} | rules=${appended.includes('ADHD readers') ? 'yes' : 'no'} | mcp=${mcpNote} | adddir=${flag('--add-dir') || 'none'} | scratch=${appended.includes('# Scratch folder') ? 'yes' : 'no'} | edit=${appended.includes('# Changing files') ? 'yes' : 'no'} | sdkstate=${stateOn ? 'yes' : 'no'}`;
+    const answer = `Done: ${prompt} | allowed=${allowed} | resume=${flag('--resume') || 'none'} | model=${model} | effort=${flag('--effort') || 'none'} | images=${images} | rules=${appended.includes('ADHD readers') ? 'yes' : 'no'} | mcp=${mcpNote} | adddir=${flag('--add-dir') || 'none'} | adddirs=${addDirs().join(',') || 'none'} | scratch=${appended.includes('# Scratch folder') ? 'yes' : 'no'} | edit=${appended.includes('# Changing files') ? 'yes' : 'no'} | sdkstate=${stateOn ? 'yes' : 'no'}`;
     ev({ type: 'message_start', message: { usage: { input_tokens: 40 } } });
     ev({ type: 'content_block_start', index: 0, content_block: { type: 'text' } });
     ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: answer } });

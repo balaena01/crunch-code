@@ -166,6 +166,22 @@ PATCH /api/sessions/:id {equipments:[ids]}    セッションの装備（次の�
 
 イベント: 装備のツールの `tool.call` は `name: "<装備>/<ツール>"` と `equip`（id・名前・アイコン・色）・`card`（レア度・演目・絵）を持つ。承認は `tool: "use_equipment:<装備>/<ツール>"`（「常に許可」がツールごとになる）。`prefill.start` に `EQUIP` の段、`context` に `equipments: {status, ids, weight}`。
 
+## スキル
+
+`server/skills/`: `index.js`（場所: リポジトリの `.claude/skills/`、データフォルダの `skills/home/.claude/skills/`、Codex の `.agents/skills/`、CLI の個人スキル。SKILL.md の頭の読み取り、ハーネスへの渡し方: Claude Code の `--add-dir`、Codex の `skills/extraRoots/set`、ACP の指示の文、自前のループの一覧と `use_skill`）、`usage.js`（ツールの呼び出しから「使った」を見分ける、回数と LV、`skills/usage.json`）、`turn.js`（1ターンに1回数え、`tool.call` にカードを付ける）、`api.js`（GUILD → SKILLS）。画面は `web/js/skills.js`。ハーネスの `CAPS.skills` は `'claude'`・`'roots'`・`'text'`（言わないハーネスは `'text'`）。詳しくは [skills.md](skills.md)。
+
+```
+GET    /api/skills?session=<id>                 デッキ（スキル、カードの数字、AI ごとの渡し方）
+GET    /api/skills/item?session=&key=           1つのスキル（SKILL.md、ファイル、履歴）
+GET    /api/skills/file?session=&key=&path=     スキルの1ファイル（文字だけ、256 KB まで）
+PUT    /api/skills/item {session, key, text}    SKILL.md を人が直す（このリポジトリと自分だけ）
+DELETE /api/skills/item?session=&key=           消す（このリポジトリと自分だけ）
+POST   /api/skills/move {session, key, to}      このリポジトリ ↔ 自分だけ
+POST   /api/skills/probe {session, harness}     ハーネスに見えているスキル（Claude Code: initialize、Codex: skills/list）
+```
+
+イベント: スキルを使った `tool.call` は `skill`（key・名前・場所・LV・+N・回数・`levelUp`・見た目。同じターンの2回目からは `again: true`）を持つ。`context` に `skills: {status}`（自前のループ）。
+
 ## 連携ハーネスのしくみ
 
 どれもターンごとに1プロセス。

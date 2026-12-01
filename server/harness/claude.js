@@ -26,6 +26,7 @@ import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin
 import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, safeEnv } from '../tools.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
+import { homeRoot } from '../skills/index.js';
 
 export const ID = 'claude-code';
 export const LABEL = 'Claude Code';
@@ -160,14 +161,37 @@ export async function logout() {
   return { ok: r.code === 0, output: (r.stdout || r.stderr).trim().slice(0, 300) };
 }
 
+// ── the skills Claude Code sees in a folder (GUILD → SKILLS "check"), from the same handshake (no tokens used) ──
+// → [{ name, description }] of the commands it lists (skills and slash commands), with the home skills added the
+// way a turn adds them; null when it is not installed
+export function seenSkills({ cwd } = {}) {
+  const b = bin();
+  if (!b) return Promise.resolve(null);
+  const home = homeRoot();
+  return initAnswer(b, { cwd, extraArgs: home ? ['--add-dir', home] : [] }).then((r) => (Array.isArray(r.commands) ? r.commands : []).map((c) => ({ name: String((c && c.name) || ''), description: String((c && c.description) || '').slice(0, 200) })).filter((c) => c.name));
+}
+
 // ── models: the CLI's own list, from the SDK initialize handshake (no tokens used) ──
 export function listModels({ cwd } = {}) {
   const b = bin();
   if (!b) return Promise.resolve([]);
+  return initAnswer(b, { cwd }).then((r) =>
+    (Array.isArray(r.models) ? r.models : []).map((m) => ({
+      id: String(m.value),
+      label: String(m.displayName || m.value),
+      description: String(m.description || ''),
+      efforts: m.supportsEffort && Array.isArray(m.supportedEffortLevels) && m.supportedEffortLevels.length ? m.supportedEffortLevels.map(String) : null,
+      vision: true,
+    })),
+  );
+}
+
+// the answer to the SDK initialize request (models, commands, account…), then the process is stopped
+function initAnswer(b, { cwd, extraArgs = [] } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawnBin(b, BASE_ARGS, { cwd: cwd || process.cwd() });
+    const child = spawnBin(b, [...BASE_ARGS, ...extraArgs], { cwd: cwd || process.cwd() });
     let settled = false;
-    const finish = (err, models) => {
+    const finish = (err, answer) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -178,7 +202,7 @@ export function listModels({ cwd } = {}) {
         /* gone */
       }
       if (err) reject(err);
-      else resolve(models);
+      else resolve(answer);
     };
     const timer = setTimeout(() => finish(new Error('claude did not answer the initialize request')), 30000);
     let stderr = '';
@@ -187,15 +211,7 @@ export function listModels({ cwd } = {}) {
     child.on('exit', (code) => finish(new Error(`claude exited (${code}) ${stderr.trim().slice(0, 200)}`)));
     readJsonLines(child.stdout, (msg) => {
       if (msg.type !== 'control_response' || !msg.response || msg.response.request_id !== 'init') return;
-      const r = msg.response.response || {};
-      const models = (Array.isArray(r.models) ? r.models : []).map((m) => ({
-        id: String(m.value),
-        label: String(m.displayName || m.value),
-        description: String(m.description || ''),
-        efforts: m.supportsEffort && Array.isArray(m.supportedEffortLevels) && m.supportedEffortLevels.length ? m.supportedEffortLevels.map(String) : null,
-        vision: true,
-      }));
-      finish(null, models);
+      finish(null, msg.response.response || {});
     });
     child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: 'init', request: { subtype: 'initialize', hooks: null } })}\n`);
   });
@@ -211,8 +227,9 @@ const within = (dir, p) => {
 
 // what Claude Code can do for the prohibitions (server/prohibitions.js): its PreToolUse hook shows every tool
 // call before it runs, a deny carries words for the model, and the appended prompt is given every turn.
-// For the backstage model (server/backstage.js): answers in a JSON schema (--json-schema), every tool off (--tools "")
-export const CAPS = { preToolHook: true, reasons: true, instructionsEachTurn: true, structured: 'schema', toolsOff: true };
+// For the backstage model (server/backstage.js): answers in a JSON schema (--json-schema), every tool off (--tools "").
+// Skills (server/skills/): it reads .claude/skills itself, and the home skills through --add-dir ('claude')
+export const CAPS = { preToolHook: true, reasons: true, instructionsEachTurn: true, structured: 'schema', toolsOff: true, skills: 'claude' };
 
 // the change a file tool makes, for the prohibitions' operation (details.op.change)
 function changeOf(name, input) {
@@ -359,12 +376,16 @@ export function runTurn(opts) {
   return stopProcess(prev.child, prev.exited).then(() => startTurn(b, opts, true));
 }
 
-function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false }, stoppedPrev) {
+function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true }, stoppedPrev) {
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
   // READ ONLY uses plan mode so Claude plans instead of trying edits that would be refused
   const args = [...BASE_ARGS, '--include-partial-messages', '--permission-mode', permission === 'read' ? 'plan' : 'default'];
   if (scratch) args.push('--add-dir', scratch);
+  // the person's own skills (server/skills/): Claude Code loads <dir>/.claude/skills of an added folder. The
+  // repository's .claude/skills it reads by itself
+  const skillsHome = !noTools && skills !== false ? homeRoot() : null;
+  if (skillsHome) args.push('--add-dir', skillsHome);
   if (model && model !== 'default') args.push('--model', model);
   if (effort && effort !== 'off') args.push('--effort', effort);
   if (resume) args.push('--resume', resume);

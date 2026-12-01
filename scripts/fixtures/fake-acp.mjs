@@ -10,6 +10,8 @@
 // A prompt: a thought, a shell tool that asks permission, an answer that reports what the agent was
 // given (allowed, resumed, model, rules, history, images). "[image]" in the prompt also "generates" a
 // picture: it writes fake-art.png in the work folder and reports the path, like image_gen does.
+// "[skill:<name>]": a read of that skill's SKILL.md at the path the "# Skills (Crunch Code)" words gave; the
+// answer says how many skills those words listed (skills=n).
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -95,7 +97,16 @@ async function prompt(params, loaded) {
     update(sid, { sessionUpdate: 'tool_call', toolCallId: 'call_2', title: 'image_gen', kind: 'other', status: 'in_progress', rawInput: { prompt: 'a whale', aspect_ratio: '1:1' } });
     update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_2', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: `Saved image to ${art}` } }] });
   }
-  const said = [`allowed=${allowed}`, `picked=${picked}`, `resumed=${loaded ? 'yes' : 'no'}`, `model=${model}`, `rules=${/<system-reminder>/.test(text) ? 'yes' : 'no'}`, `history=${/<earlier-conversation>/.test(text) ? 'yes' : 'no'}`, `images=${images}`, `art=${art ? 'yes' : 'no'}`].join(' ');
+  // "[skill:<name>]": a read of that skill's SKILL.md, at the path the "# Skills" words gave (ACP agents read the
+  // file: there is no skill tool to call)
+  for (const m of text.matchAll(/\[skill:([a-z0-9][a-z0-9-]{0,39})\]/g)) {
+    const line = text.split('\n').find((l) => l.startsWith(`- ${m[1]}`) && /SKILL\.md\s*$/.test(l));
+    const file = line ? line.split(' — ').pop().trim() : path.join(cwd, '.claude', 'skills', m[1], 'SKILL.md');
+    update(sid, { sessionUpdate: 'tool_call', toolCallId: `call_s_${m[1]}`, title: `Read ${file}`, kind: 'read', status: 'completed', rawInput: { path: file }, locations: [{ path: file }] });
+  }
+  const skillPart = text.includes('# Skills (Crunch Code)') ? text.split('# Skills (Crunch Code)')[1].split('</system-reminder>')[0] : '';
+  const skillWords = (skillPart.match(/^- [a-z0-9-]+[: ]/gm) || []).length;
+  const said = [`allowed=${allowed}`, `picked=${picked}`, `resumed=${loaded ? 'yes' : 'no'}`, `model=${model}`, `rules=${/<system-reminder>/.test(text) ? 'yes' : 'no'}`, `history=${/<earlier-conversation>/.test(text) ? 'yes' : 'no'}`, `images=${images}`, `art=${art ? 'yes' : 'no'}`, `skills=${skillWords}`].join(' ');
   for (const part of [said.slice(0, 40), said.slice(40)]) update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: part } });
   return { stopReason: 'end_turn' };
 }

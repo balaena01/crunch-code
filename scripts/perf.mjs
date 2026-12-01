@@ -31,13 +31,12 @@
 // data folder is made inside the output folder and removed at the end. The browser uses one of the profile folders
 // that are kept and used again (<data folder>/browser-profiles, lib/cdp.mjs). It refuses to start when the port
 // already answers (a server that is not its own) and refuses port 3939.
-import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './lib/cdp.mjs';
+import { keeper, request, portAnswers as portAnswersAt, startServer as startTestServer } from './lib/testserver.mjs';
 
 const HERE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
@@ -70,95 +69,8 @@ if (unknown.length) {
   process.exit(3);
 }
 
-// ── what this script started, and stopping it (by the remembered process ids) ──
-// live: pid → { name, group (its own process group outside Windows), watcher (pid of its watcher, below) }
-const live = new Map();
-const dirs = new Set(); // throwaway folders to remove at the end
-function killTree(pid, group) {
-  try {
-    if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
-    else process.kill(group ? -pid : pid, 'SIGKILL');
-  } catch {
-    // already gone
-  }
-}
-// If this script itself is killed from outside (no exit handler runs then), a small watcher started next to each
-// process stops it: the watcher holds a pipe from this script, and when the pipe closes (this script is gone) it
-// stops the process id it was given, with its child processes. When this script stops a process itself, it stops
-// that watcher first with a plain kill (then the watcher's own code does not run).
-const WATCHER = `
-const pid = Number(process.argv[1]);
-const done = () => {
-  try {
-    if (process.platform === 'win32') require('child_process').execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
-    else process.kill(-pid, 'SIGKILL');
-  } catch {}
-  process.exit(0);
-};
-process.stdin.on('end', done);
-process.stdin.on('error', done);
-process.stdin.on('data', () => {});
-process.stdin.resume();
-`;
-function track(pid, name, group) {
-  const w = spawn(process.execPath, ['-e', WATCHER, String(pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
-  w.unref();
-  w.stdin.on('error', () => {});
-  w.stdin.unref();
-  live.set(pid, { name, group, watcher: w.pid });
-  console.log(`  started ${name}: pid ${pid}`);
-}
-function stop(pid) {
-  const p = live.get(pid);
-  if (!p) return;
-  try {
-    process.kill(p.watcher);
-  } catch {
-    // the watcher is gone already
-  }
-  killTree(pid, p.group);
-  live.delete(pid);
-}
-const alive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
-// stop it and wait (up to 5 s) until the process is gone, so its files are no longer held
-async function stopAndWait(pid) {
-  stop(pid);
-  for (let i = 0; i < 50 && alive(pid); i++) await sleep(100);
-}
-// a folder whose files a process that is just going away may still hold (a browser's child processes take a few
-// seconds): quick tries for up to about 5 s. (rmSync's own maxRetries waits up to seconds per held file, which
-// takes minutes on a browser profile.)
-async function removeDir(dir) {
-  for (let i = 0; i < 10 && fs.existsSync(dir); i++) {
-    try {
-      await fs.promises.rm(dir, { recursive: true, force: true });
-    } catch {
-      await sleep(500);
-    }
-  }
-  if (fs.existsSync(dir)) console.log(`  (could not remove ${dir})`);
-  dirs.delete(dir);
-}
-// on the way out (synchronous): stop everything, one quick try at the folders
-function stopAll() {
-  for (const pid of [...live.keys()]) stop(pid);
-  for (const dir of [...dirs]) {
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // still held: the temp folder keeps it
-    }
-  }
-  dirs.clear();
-}
-process.on('exit', stopAll); // also runs on process.exit() and a normal end (synchronous)
+// ── what this script started, and stopping it (by the remembered process ids, lib/testserver.mjs) ──
+const { track, stop, stopAndWait, removeDir, dirs } = keeper();
 // the browser that is open now: on Ctrl+C, a failure or the time limit it is closed the normal way first
 // (Browser.close, lib/cdp.mjs), then everything else is stopped on the way out. A second Ctrl+C leaves at once.
 let openBrowser = null;
@@ -193,69 +105,10 @@ setTimeout(() => {
   leave(2);
 }, LIMIT).unref();
 
-// ── the throwaway server ──
-const req = (method, p, body) =>
-  new Promise((resolve, reject) => {
-    const data = body ? Buffer.from(JSON.stringify(body)) : null;
-    const r = http.request({ host: '127.0.0.1', port: PORT, path: p, method, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {} }, (res) => {
-      let b = '';
-      res.on('data', (c) => (b += c));
-      res.on('end', () => {
-        try {
-          resolve(JSON.parse(b));
-        } catch {
-          resolve(b);
-        }
-      });
-    });
-    r.on('error', reject);
-    r.setTimeout(5000, () => r.destroy(new Error('timeout')));
-    r.end(data || undefined);
-  });
-const portAnswers = () =>
-  req('GET', '/api/config').then(
-    () => true,
-    () => false,
-  );
-
-async function startServer(root, world) {
-  const ws = path.join(world, 'project');
-  fs.mkdirSync(ws, { recursive: true });
-  fs.writeFileSync(path.join(ws, 'README.md'), '# demo\n');
-  const F = fs.existsSync(path.join(root, 'scripts', 'fixtures')) ? path.join(root, 'scripts', 'fixtures') : path.join(HERE, 'scripts', 'fixtures');
-  const env = {
-    ...process.env,
-    PORT: String(PORT),
-    CRUNCH_PROVIDER: 'mock',
-    CRUNCH_WORKSPACE: ws,
-    CRUNCH_DATA_DIR: path.join(world, 'data'),
-    CRUNCH_MOCK_SPEED: '4',
-    CRUNCH_AUTO_APPROVE: '',
-    CRUNCH_USAGE_AUTO: 'off',
-    CRUNCH_CLAUDE_BIN: path.join(F, 'fake-claude.mjs'),
-    CRUNCH_CODEX_BIN: path.join(F, 'fake-codex.mjs'),
-    CRUNCH_GROK_BIN: path.join(F, 'fake-acp.mjs'),
-    CRUNCH_GEMINI_BIN: path.join(F, 'fake-acp.mjs'),
-    GEMINI_API_KEY: 'fake-gemini-key',
-    FAKE_ACP_SIGNIN: '1',
-  };
-  const group = process.platform !== 'win32';
-  const server = spawn(process.execPath, [path.join(root, 'server', 'index.js')], { cwd: root, env, stdio: 'ignore', detached: group, windowsHide: true });
-  track(server.pid, 'server', group);
-  let exited = null;
-  server.on('exit', (code) => (exited = code));
-  for (let i = 0; i < 120 && !(await portAnswers()); i++) {
-    if (exited !== null) throw new Error(`the server stopped while starting (exit ${exited})`);
-    await sleep(250);
-  }
-  if (!(await portAnswers())) throw new Error('the server did not answer');
-  for (let i = 0; i < 80; i++) {
-    const hx = (await req('GET', '/api/harnesses')).harnesses || [];
-    if (hx.length && hx.every((h) => h.checkedAt && !h.checking)) break;
-    await sleep(250);
-  }
-  return { pid: server.pid, ws };
-}
+// ── the throwaway server (lib/testserver.mjs) ──
+const req = (method, p, body) => request(PORT, method, p, body);
+const portAnswers = () => portAnswersAt(PORT);
+const startServer = (root, world) => startTestServer({ root, world, port: PORT, keep: { track }, fallbackFixtures: path.join(HERE, 'scripts', 'fixtures') });
 
 // ── measuring ──
 const metrics = async (page) => {

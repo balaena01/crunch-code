@@ -311,6 +311,16 @@ AI が画像を作ったり読んだりすると、LOG にその画像の小さ�
 - **画像**: 自前のループで装備のツールが画像を返すと、LOG のツールのカードの下に出る（PNG・JPEG・GIF・WebP。1回に4枚まで、1枚8MBまで。SVG は出さない）。画像はデータフォルダの `equipments/.images` に保存し、新しい300枚を残す。AI には「画像はユーザーに LOG で見せた」という1行だけを渡す。Claude Code・Codex に装備させたときは、そのハーネスの出す結果のまま。
 - 今はまだない: 装備が持ち込む画面パネルやフック。
 
+### スキル（GUILD → SKILLS）: やり方のカード
+
+スキルは、手順の説明（`SKILL.md`）と、その手順で使うスクリプトを入れたフォルダ。書き方は Claude Code の SKILL.md と同じ。
+
+- **置き場所**: このリポジトリのスキルは `.claude/skills/<名前>/`（git に残り、人と共有できる）。自分だけのスキルはデータフォルダの `skills/home/.claude/skills/<名前>/`（どのリポジトリでも使う）。Codex の `.agents/skills/` と、各 CLI の個人スキル（`~/.claude/skills/` など）は、読むだけで一覧に出る。
+- **AI への渡し方**: Claude Code は自分で読む（自分だけのスキルは `--add-dir` で渡す）。Codex には場所を足して渡す。Gemini CLI・Grok には、指示の文で一覧と SKILL.md の場所を渡す。自前のループには `use_skill` ツールで渡す。GUILD → SKILLS の「AI ごとの渡し方」の「確かめる」で、Claude Code と Codex に見えているかを聞ける（モデルは呼ばない）。
+- **カード**: AI がスキルを使うと、ARENA の SKILL CAST にスキルのカード（金の内枠、スキルのアイコン、★LV）が出て、LOG と QUEST LOG にスキルの名前が出る。1つのターンで1回だけ数え、使われた回数で LV が上がる（1・3・8・20・50・120・300 回）。回数はデータフォルダに残り、git には残らない。
+- **GUILD → SKILLS**: カードの一覧。押すと中身（SKILL.md、ファイル、履歴、AI ごとの渡し方）が出る。SKILL.md を直す、このリポジトリ ↔ 自分だけに移す、消す、ができる。
+- 詳しくは [docs/skills.md](docs/skills.md)。
+
 ### 許可モード
 
 入力欄の下の 🛡 チップ（`Alt`+`P`）と NEW SESSION で、AI が聞かずにやっていい範囲をセッションごとに選ぶ。
@@ -622,7 +632,8 @@ ARENA の下の行に、いまの場面でタップすると何が起きるか�
 ## もっと詳しく
 
 - [docs/development.md](docs/development.md): 開発用の URL パラメータ、言語の足し方
-- [docs/testing.md](docs/testing.md): テストの動かし方と、確かめていること
+- [docs/testing.md](docs/testing.md): テストの動かし方と、確かめていること（画面のスクリーンショット `npm run shot` も）
+- [docs/skills.md](docs/skills.md): スキルの置き場所、AI ごとの渡し方、使われた回数と LV
 - [docs/architecture.md](docs/architecture.md): ファイル構成、API、イベント、連携ハーネスのしくみ
 - [docs/character-sprites.md](docs/character-sprites.md): キャラの絵の作り方と決まり
 - [docs/brand-guidelines.md](docs/brand-guidelines.md): ロゴ、アイコン、色

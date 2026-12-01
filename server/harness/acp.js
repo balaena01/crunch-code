@@ -17,6 +17,8 @@ import { spawnBin, readJsonLines } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval } from '../tools.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
+import { skillsText } from '../skills/index.js';
+import { usage } from '../skills/usage.js';
 
 const CLIENT_INFO = { name: 'crunch-code', title: 'Crunch Code', version: '0.1.0' };
 const IMAGE_FILE = /(?:[A-Za-z]:[\\/]|\/)[^\s"'<>|*?\n]+?\.(?:png|jpe?g|gif|webp|bmp|avif)\b/gi;
@@ -159,8 +161,9 @@ function toolArgs(u) {
 
 // what an ACP agent can do for the prohibitions (server/prohibitions.js): it asks only for the tools it wants
 // permission for (no hook for reads), an answer carries no words, and our words go with every prompt.
-// Not a backstage model (server/backstage.js): no JSON schema for its answer, and its read tools can't be turned off
-export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: true, structured: 'text', toolsOff: false };
+// Not a backstage model (server/backstage.js): no JSON schema for its answer, and its read tools can't be turned off.
+// Skills (server/skills/): ACP has no way to hand them over, so they go in the words with each prompt ('text')
+export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: true, structured: 'text', toolsOff: false, skills: 'text' };
 
 // what a permission request is, in BOSS ENCOUNTER terms
 // (a command: which shell the CLI uses is not said, so the line is read the stricter way: cmd.exe on Windows;
@@ -227,7 +230,7 @@ function toPrompt(content, { images }) {
 // cfg: { label, bin(), args({model, effort}), authPrefer() → [method ids] }
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession })
 // notice: words before the prompt (sessions.js harnessNotice: actions a prohibition stopped last turn)
-export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '' }) {
+export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '', skills = true }) {
   const b = cfg.bin();
   if (!b) throw new Error(`${cfg.label} is not installed`);
   const last = messages[messages.length - 1];
@@ -393,7 +396,10 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     }
     const prompt = toPrompt(last && last.content, { images: !!(caps.promptCapabilities && caps.promptCapabilities.image) });
     const before = [];
-    if (appendSystemPrompt) before.push({ type: 'text', text: `<system-reminder>\n${appendSystemPrompt}\n</system-reminder>` });
+    // the skills, as words with the path of each SKILL.md (ACP has no way to hand them over: CAPS.skills 'text')
+    const skillWords = skills !== false ? skillsText(workspace, { usesOf: (k) => usage.usesOf(k) }) : '';
+    const appended = [appendSystemPrompt, skillWords].filter(Boolean).join('\n\n');
+    if (appended) before.push({ type: 'text', text: `<system-reminder>\n${appended}\n</system-reminder>` });
     if (notice) before.push({ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` });
     if (!opened.loaded) {
       const h = historyText(messages);
@@ -408,7 +414,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     endPrefill();
     closeThinking();
     for (const t of tools.values()) if (!t.done) closeTool({ ...t, status: t.status || 'completed' });
-    emit({ type: 'usage', prompt: estimateTokens(JSON.stringify(prompt)) + estimateTokens(appendSystemPrompt || ''), completion: estimateTokens(finalText + thoughts), cacheHit: 0, estimated: true });
+    emit({ type: 'usage', prompt: estimateTokens(JSON.stringify(prompt)) + estimateTokens(appended || ''), completion: estimateTokens(finalText + thoughts), cacheHit: 0, estimated: true });
     emit({ type: 'step.end', step });
     if ((signal && signal.aborted) || res.stopReason === 'cancelled') throw new Error('aborted');
     if (res.stopReason === 'refusal') emit({ type: 'error', message: `${cfg.label} refused the request` });

@@ -23,6 +23,7 @@ import crypto from 'node:crypto';
 import { rulesUnitChecks, rulesServerChecks } from './lib/rules-checks.mjs';
 import { suggestUnitChecks, suggestServerChecks } from './lib/rules-suggest-checks.mjs';
 import { backstageUnitChecks, backstageServerChecks } from './lib/backstage-checks.mjs';
+import { skillsUnitChecks, skillsServerChecks } from './lib/skills-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -36,6 +37,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-code-'));
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-code-data-'));
 process.env.CRUNCH_DATA_DIR = dataDir; // the in-process unit checks import server modules too
+process.env.CRUNCH_CLI_SKILLS = 'off'; // the skills in this PC's ~/.claude, ~/.agents, ~/.codex stay out (server/skills/)
 fs.writeFileSync(path.join(tmp, 'a.txt'), 'alpha\nbeta\nbeta\n');
 
 // ── 1. tools ───────────────────────────────────────────────────────────
@@ -487,6 +489,8 @@ if (!record) await rulesUnitChecks({ check, sleep });
 if (!record) await suggestUnitChecks({ check });
 // 1a''. the backstage model's call times and the BOSS's one-line description (scripts/lib/backstage-checks.mjs)
 if (!record) await backstageUnitChecks({ check, sleep });
+// 1a'''. the skills: places, how each harness gets them, uses and levels (scripts/lib/skills-checks.mjs)
+if (!record) await skillsUnitChecks({ check });
 
 {
   const ok = await guardedWriteTurn(false);
@@ -1822,6 +1826,8 @@ await rulesServerChecks({ check, request, sessionTurn, sleep, said, tmp });
 await suggestServerChecks({ check, request, sse, sleep, dataDir, tmp });
 // ── 7h. the BOSS's one-line description from the backstage model (scripts/lib/backstage-checks.mjs) ──
 await backstageServerChecks({ check, request, sse, sleep, tmp });
+// ── 7i. the skills from every harness, and GUILD → SKILLS (scripts/lib/skills-checks.mjs) ──
+await skillsServerChecks({ check, request, sessionTurn, said, sleep, tmp, dataDir });
 
 // ── 7c. the character studio (GUILD → CHARACTERS): fake Codex draws, fake Grok joins a draw-off ──
 {
