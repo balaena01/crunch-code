@@ -90,6 +90,11 @@ function globReaches(globAbs) {
   const g = String(globAbs).replace(/\\/g, '/').split('/').filter(Boolean);
   const flags = process.platform === 'win32' ? 'i' : '';
   const segRe = (s) => new RegExp(`^${s.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, flags);
+  // the fixed part before the first wildcard inside an exception (a worktree, a scratch folder, the skills), with no
+  // ".." to climb out: everything the glob can match is inside it too (ls <worktree>/src/*.js)
+  const lead = String(globAbs).replace(/\\/g, '/').startsWith('/') ? '/' : '';
+  const fixed = g.slice(0, g.findIndex((s) => /[*?]/.test(s)));
+  if (fixed.length && !g.includes('..') && OFF_LIMITS_EXCEPT.some((d) => within(d, lead + fixed.join('/')))) return false;
   return OFF_LIMITS.some((d) => {
     const ds = segs(d);
     if (g.length < ds.length) return false;
