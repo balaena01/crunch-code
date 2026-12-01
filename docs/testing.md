@@ -68,6 +68,8 @@ GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.git
 
 サーバーテストでは、偽 Claude Code の思考が `prefill.end → thinking.start → thinking.delta → thinking.end` の順で届くこと、プロンプトに `[hidden-think]` があると中身のない思考（`thinking.start` から約300ms後に `thinking.end`、delta なし）になること、偽 Codex の reasoning が `thinking.start` から始まることを確かめる。ターンのストリームを途中で切って（`thinking.start` のあとで閉じ、0.8秒あける）、最後に受け取った番号の次から `?from=` でつなぎ直すと、抜けも重なりもなく続きが届き、間に出た BOSS にも答えられて、最後に `stream.end`（outcome: ok）が来ることを確かめる。終わったあとにつなぎ直すと `stream.idle` が来て、保存されたターンに結果が入っていることも確かめる。偽 Claude Code は、画面を見るための目印 `[hidden-think:ミリ秒]`・`[slow-tooluse:ミリ秒]`・`[slow-tool:ミリ秒]` で、思考・ツール呼び出し・コマンドの結果を遅らせられる。
 
+Claude Code は `result` のあとも動き続けることがある（裏の作業の知らせで自分でターンを始める、再開したセッションが最初にモデルを使わない `result` を出す）。サーバーテストでは、そのあとのツールでも PreToolUse のフックと許可の問い合わせに答えられ、ツールが動くことを確かめる（偽 Claude Code の目印 `[bg-task]`・`[orphan-notice]`。`[nostate]` を足すと、状態の知らせ `session_state_changed` を出さない古い CLI になる）。偽 Claude Code は本物と同じく、入力が閉じたあとの問い合わせを「The user doesn't want to take this action right now」で取り消すので、入力を早く閉じるとテストが落ちる。ほかに、裏の作業が終わってもターンが続かないとき約3秒でターンが終わること（`[bg-task-silent]`）、裏の作業を待つ間の STOP（`[bg-task-forever]`）、Claude Code が自分で取り消したツールに「ユーザーが断ったのではない」の LOG が出ること（`[cli-cancel]`）、同じセッションの前のプロセスが動いているときは止めてから次のターンを始めることを確かめる。
+
 ## 画面の重さ（`scripts/perf.mjs`）
 
 画面を開いている間の、メインのスレッドの忙しさを測る。ヘッドレスの Chrome / Edge と、スクリプトが自分で立てる使い捨てのサーバーを使う（偽の AI、出力フォルダの中のデータフォルダ、`CRUNCH_USAGE_AUTO=off`）。本物のモデルは呼ばず、本物のデータフォルダにも触らない。ブラウザが要り、数字が PC によって変わるので、CI では動かさない。

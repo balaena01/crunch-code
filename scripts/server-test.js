@@ -1608,6 +1608,91 @@ const hctx = (await request('GET', `/api/sessions/${H1.id}/context`)).json;
 check(hctx.harness && hctx.harness.id === 'claude-code' && hctx.harness.session === 'fake-session-1' && hctx.system.text.includes('ADHD readers') && hctx.system.text.includes(`Scratch folder: ${scratchH1}`), 'GRIMOIRE shows what is added to Claude Code (the scratch folder and the reply rules)');
 const storedH = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${H1.id}.json`), 'utf8'));
 check(!storedH.messages.some((m) => m._kind) && storedH.harnessSessions['claude-code'] === 'fake-session-1', 'a harness session stores the harness session id and gets no AGENTS.md reminders');
+{
+  // after a result Claude Code may go on: background work reports back and it starts a turn of its own, or a resumed
+  // session first reports a task its previous process left behind (a result without a model turn). stdin stays open
+  // until Claude Code is idle with nothing in the background, so its PreToolUse hook and permission questions still
+  // reach us. Closed too early, the CLI cancels the tool itself and tells the model "The user doesn't want to take
+  // this action right now" (the fake does the same)
+  check(said(th1).includes('sdkstate=yes'), 'Claude Code is started with CLAUDE_CODE_SDK_READS_SESSION_STATE=1 (it reports idle / running, as for the Agent SDK)');
+  const BG = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'claude-code/default' })).json;
+  const keysOf = (t) => t.evs.filter((e) => e.type === 'notice').map((e) => e.key);
+  const seqOf = (t, pred) => (t.evs.find(pred) || { seq: -1 }).seq;
+  const tb = await sessionTurn(BG.id, 'sweep in the background [bg-task]', () => 'allow');
+  await tb.st.done;
+  const asksB = tb.evs.filter((e) => e.type === 'approval.request').map((e) => e.target);
+  const secondB = tb.evs.find((e) => e.type === 'tool.result' && e.id === 'toolu_bg2');
+  check(['first=ran', 'second=ran', 'hook2=answered', 'state=yes', 'input=open'].every((x) => said(tb).includes(x)) && secondB && secondB.ok && asksB.includes('cat sweep.log') && tb.evs[tb.evs.length - 1].outcome === 'ok',
+    `a turn Claude Code starts after its background work reports back: its hook and permission question are answered, the tool runs (asked: ${asksB.join(', ')}; ${said(tb).slice(-110)})`);
+  const waitAt = seqOf(tb, (e) => e.key === 'srv.notice.bgWait');
+  const goAt = seqOf(tb, (e) => e.key === 'srv.notice.bgContinue');
+  const callAt = seqOf(tb, (e) => e.type === 'tool.call' && e.id === 'toolu_bg2');
+  const goNotice = tb.evs.find((e) => e.key === 'srv.notice.bgContinue');
+  check(waitAt > 0 && goAt > waitAt && callAt > goAt && goNotice.vars.what.includes('node sweep.mjs') && tb.evs.find((e) => e.key === 'srv.notice.bgWait').vars.list === 'node sweep.mjs',
+    `the LOG says Claude Code waits for its background work, then that it goes on because of the task's notice (${keysOf(tb).join(', ')})`);
+  await sleep(300);
+  const storedBG = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${BG.id}.json`), 'utf8'));
+  const answerBG = storedBG.messages[storedBG.messages.length - 1];
+  check(answerBG && answerBG.role === 'assistant' && String(answerBG.content).includes('I will wait for its notice') && String(answerBG.content).includes('bg-continue'), `the turn's answer keeps both results (${JSON.stringify(answerBG && answerBG.content).slice(0, 160)})`);
+  // a CLI that reports no state: the background list alone keeps stdin open
+  const tn = await sessionTurn(BG.id, 'sweep [bg-task] [nostate]', () => 'allow');
+  await tn.st.done;
+  check(['second=ran', 'hook2=answered', 'state=no', 'input=open'].every((x) => said(tn).includes(x)) && tn.evs[tn.evs.length - 1].outcome === 'ok', `without state reports the background list keeps stdin open (${said(tn).slice(-90)})`);
+  // the task finishes and no turn follows: stdin is closed 3 s later and the turn ends
+  const t0 = Date.now();
+  const ts = await sessionTurn(BG.id, 'sweep [bg-task-silent]', () => 'allow');
+  await ts.st.done;
+  const took = Date.now() - t0;
+  check(ts.evs[ts.evs.length - 1].outcome === 'ok' && !ts.evs.some((e) => e.id === 'toolu_bg2') && took >= 3000 && took < 12000, `background work that ends with no turn after it: the turn ends about 3 s later (${took} ms)`);
+  // a resumed session's first result has no model turn: the prompt's own tool still gets its questions answered,
+  // and that empty result shows nothing (no usage, the prefill stays open until the model answers)
+  const to = await sessionTurn(BG.id, 'count the failures [orphan-notice]', () => 'allow');
+  await to.st.done;
+  const usages = to.evs.filter((e) => e.type === 'usage');
+  check(['tool=ran', 'hook=answered', 'input=open'].every((x) => said(to).includes(x)) && usages.length && usages.every((u) => u.prompt > 0) && to.evs[to.evs.length - 1].outcome === 'ok',
+    `a result without a model turn first (a resumed session's leftover task) does not end the turn: the tool after it is asked and runs (${said(to).slice(-70)})`);
+  const tnn = await sessionTurn(BG.id, 'count the failures [orphan-notice] [nostate]', () => 'allow');
+  await tnn.st.done;
+  check(['tool=ran', 'hook=answered', 'input=open'].every((x) => said(tnn).includes(x)), `the same without state reports (${said(tnn).slice(-70)})`);
+  // Claude Code cancelling a tool itself: the LOG says the user did not refuse it; a refusal by the user is not
+  const tc = await sessionTurn(BG.id, 'read [cli-cancel]', () => 'allow');
+  await tc.st.done;
+  const cn = tc.evs.find((e) => e.type === 'notice' && e.key === 'srv.notice.cliCancelled');
+  check(cn && cn.vars.tool === 'Bash' && tc.evs.some((e) => e.type === 'tool.result' && e.id === 'toolu_c1' && !e.ok && e.cancelledBy === 'claude-code') && !keysOf(th2).includes('srv.notice.cliCancelled'),
+    `a tool Claude Code cancelled by itself gets a LOG line that the user did not refuse it; a "deny" gets none (${keysOf(tc).join(', ')})`);
+  // STOP while Claude Code waits for its background work ends the turn
+  const tf = await sessionTurn(BG.id, 'watch [bg-task-forever]', () => 'allow');
+  for (let i = 0; i < 200 && !keysOf(tf).includes('srv.notice.bgWait'); i++) await sleep(25);
+  await request('POST', `/api/sessions/${BG.id}/abort`, {});
+  await tf.st.done;
+  check(keysOf(tf).includes('srv.notice.bgWait') && tf.evs[tf.evs.length - 1].outcome === 'aborted', `STOP while Claude Code waits for background work ends the turn (${tf.evs[tf.evs.length - 1].outcome})`);
+  await request('DELETE', `/api/sessions/${BG.id}`);
+}
+{
+  // the next turn of a session whose earlier Claude Code process still runs (it waits for background work): that
+  // process is stopped first (end_session), then the new one starts, and the LOG says so. The server runs one turn per
+  // session, so this is driven on the harness directly
+  const prevBin = process.env.CRUNCH_CLAUDE_BIN;
+  process.env.CRUNCH_CLAUDE_BIN = path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs');
+  const claudeH = await import('../server/harness/claude.js');
+  const turnOf = (text) => {
+    const evs = [];
+    const p = claudeH.runTurn({ messages: [{ role: 'user', content: text }], emit: (e) => evs.push({ at: Date.now(), ...e }), approve: async () => 'allow', workspace: tmp, resume: 'live-1', onSession: () => {} });
+    return { evs, p };
+  };
+  const first = turnOf('watch [bg-task-forever]');
+  for (let i = 0; i < 200 && !first.evs.some((e) => e.key === 'srv.notice.bgWait'); i++) await sleep(25);
+  let firstEnded = 0;
+  first.p.then(() => (firstEnded = Date.now()));
+  const next = turnOf('again');
+  await next.p;
+  await first.p;
+  const nextStart = next.evs.find((e) => e.type === 'turn.start');
+  check(first.evs.some((e) => e.key === 'srv.notice.bgWait') && firstEnded > 0 && nextStart && firstEnded <= nextStart.at && next.evs.some((e) => e.key === 'srv.notice.prevStopped') && said(next).includes('resume=live-1') && next.evs[next.evs.length - 1].type === 'turn.end',
+    `a turn on a session whose earlier process still runs stops that process first, then starts (earlier ended ${nextStart ? nextStart.at - firstEnded : '?'} ms before; ${next.evs.filter((e) => e.type === 'notice').map((e) => e.key).join(', ')})`);
+  if (prevBin === undefined) delete process.env.CRUNCH_CLAUDE_BIN;
+  else process.env.CRUNCH_CLAUDE_BIN = prevBin;
+}
 const H2 = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'codex/fake-codex', effort: 'low' })).json;
 const tc1 = await sessionTurn(H2.id, 'run the tests', () => 'allow');
 await tc1.st.done;
