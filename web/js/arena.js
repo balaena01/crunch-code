@@ -235,6 +235,12 @@ const numId = (id) => Number(String(id).replace(/\D+/g, '')) || 0;
 export const WAIT_AFTER = 3;
 const WAIT_BEAT = 2;
 const LONG_PULSE = 2.5;
+// IDLE, RESULT (after its entrance) and the WAITING box move slowly: there the arena is drawn, and sent to the
+// screen pass, CALM_FPS times a second. Every other scene, and any effect, tap or keystroke, is drawn on every
+// animation frame (everyFrame). The updates (timers, sounds, scene changes) run on every frame either way.
+const CALM_FPS = 20;
+const CALM_STEP = 1 / CALM_FPS - 0.004; // a little under, so 3 frames at 60 Hz count even with timer jitter
+const CLEAR_INTRO = 3.6; // seconds: the RESULT rows slide in, SCORE and Cr count up, the coin sounds play
 
 // TAP RUSH: every tap on the arena pays Cr, in every scene. Taps less than RUSH_WINDOW s apart count up; at each
 // step the Cr of every tap is multiplied and the hit gets heavier (hit-stop, a shake that knocks the screen back
@@ -339,6 +345,9 @@ export class Arena {
     this.tapEl = tapPanel ? tapPanel.querySelector('.arena-tap') : null;
     this.tapShown = '';
     this.tapT = 0;
+    // drawing: the seconds since the last drawn frame, and a request to draw on the next one (a tap, a resize)
+    this.sinceDraw = 0;
+    this.drawNow = true;
     this.resetTurn();
     this.resize();
     // a resize clears the canvas: paint the current frame again right away (a background or
@@ -404,6 +413,7 @@ export class Arena {
     this.h = Math.max(10, r.height);
     this.c.width = Math.round(this.w * this.dpr);
     this.c.height = Math.round(this.h * this.dpr);
+    this.drawNow = true; // a resize clears the canvas
   }
 
   // ── scene control ───────────────────────────────────────────────────
@@ -7602,6 +7612,7 @@ export class Arena {
   // ── input ───────────────────────────────────────────────────────────
   click(e, repeat = false) {
     this.sfx.init();
+    this.drawNow = true; // the tap shows on the next frame, even on a calm screen
     const r = this.c.getBoundingClientRect();
     const x = e.clientX - r.left;
     const y = e.clientY - r.top;
@@ -7839,19 +7850,34 @@ export class Arena {
     this.updateWait();
     this.updateParts(simDt);
 
+    // a calm screen is drawn CALM_FPS times a second; on the frames in between the 2D canvas keeps its picture
+    // and the screen pass only draws again if its own look changed (the colour stage)
+    this.sinceDraw += dt;
+    const tier = typeof document !== 'undefined' ? Number(document.documentElement.dataset.tier || 0) : 0;
+    const screenT = this.t * (this.lowFlash ? 0.25 : 1);
+    if (!this.drawNow && this.sinceDraw < CALM_STEP && !this.everyFrame(tier)) {
+      if (this.screen.ok) this.screen.render(tier, screenT, { dpr: this.dpr, fresh: false });
+      this.syncTapHint(dt);
+      return;
+    }
+    // the time since the last drawn frame: what the drawing below moves by (dt when every frame is drawn)
+    const ddt = this.sinceDraw;
+    this.sinceDraw = 0;
+    this.drawNow = false;
+
     const g = this.g;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    this.sea.backdrop(g, this.w, this.h, this.t, { intensity: this.scene === 'idle' ? 1 : 0.55, dt });
+    this.sea.backdrop(g, this.w, this.h, this.t, { intensity: this.scene === 'idle' ? 1 : 0.55, dt: ddt });
 
     g.save();
     if (this.shake > 0.3) {
       g.translate((Math.random() - 0.5) * this.shake, (Math.random() - 0.5) * this.shake);
-      this.shake *= Math.pow(0.002, dt);
+      this.shake *= Math.pow(0.002, ddt);
     }
     // a tap knocks the screen back from the finger; it springs back in about a tenth of a second
     if (Math.abs(this.recoil.x) + Math.abs(this.recoil.y) > 0.2) {
       g.translate(this.recoil.x, this.recoil.y);
-      const k = Math.pow(0.0005, dt);
+      const k = Math.pow(0.0005, ddt);
       this.recoil.x *= k;
       this.recoil.y *= k;
     }
@@ -7920,9 +7946,23 @@ export class Arena {
       g.closePath();
       g.fill();
       g.restore();
-      this.wipe = Math.max(0, this.wipe - dt * 3.5);
+      this.wipe = Math.max(0, this.wipe - ddt * 3.5);
     }
-    if (this.screen.ok) this.screen.render(Number(document.documentElement.dataset.tier || 0), this.t * (this.lowFlash ? 0.25 : 1), { dpr: this.dpr });
+    if (this.screen.ok) this.screen.render(tier, screenT, { dpr: this.dpr, fresh: true });
     this.syncTapHint(dt);
+  }
+
+  // true while something on the arena moves fast: then it is drawn on every animation frame. Calm (false):
+  // IDLE, RESULT after its entrance, and any scene while it shows the WAITING box, with no effect running.
+  everyFrame(tier) {
+    if (tier >= 5) return true; // the rainbow stages cycle their colours
+    if (this.wipe > 0 || this.flashAll > 0 || this.hitstop > 0 || this.shake > 0.3 || this.hold || this.shieldFx) return true;
+    if (Math.abs(this.recoil.x) + Math.abs(this.recoil.y) > 0.2) return true;
+    if (this.parts.length || this.rings.length || this.pops.length || this.impacts.length) return true;
+    if (this.idle.kick > 0.02) return true; // typing: the crystal answers each key
+    if (this.rush.n >= 3 && this.t - this.rush.at <= RUSH_WINDOW) return true; // the TAP RUSH bar runs down
+    if (this.scene === 'idle') return false;
+    if (this.scene === 'clear') return !this.res || this.t - this.res.born < CLEAR_INTRO;
+    return !this.waitShown();
   }
 }

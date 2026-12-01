@@ -192,6 +192,10 @@ export class FX {
   frame(dt) {
     const g = this.g;
     this.t += dt;
+    // nothing to show: the overlay was cleared once and is left alone until something starts
+    const empty = !(this.parts.length || this.texts.length || this.rings.length || this.coins.length || this.rays.length || this.flashes.length || this.falls.length || this.stars.length || this.bolts.length || this.rockets.length || this.queue.length || this.marquee);
+    if (empty && this.blank) return;
+    this.blank = empty;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     g.clearRect(0, 0, this.w, this.h);
 

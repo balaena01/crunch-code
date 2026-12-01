@@ -325,16 +325,31 @@ function payoutFinale(total, tier, rank) {
   }, hit * 1000);
 }
 
+// The HUD (Cr, LV, the XP bar) is written only when a value changes: writing the same text again still makes the
+// browser lay the page out again.
+const hudEls = { lv: $('lv'), fill: $('xp-fill'), xp: $('xp-text') };
+const hudLast = { cr: NaN, lv: NaN, into: NaN, need: NaN };
 function hudFrame(dt) {
   const target = econ.dopa;
   if (hud.shown < target) hud.shown = Math.min(target, hud.shown + Math.max(1, (target - hud.shown) * Math.min(1, dt * 6)));
   else hud.shown = target;
-  hud.val.textContent = fmtBig(hud.shown);
-  $('lv').textContent = `LV ${econ.level}`;
+  const cr = Math.floor(hud.shown);
+  if (cr !== hudLast.cr) {
+    hudLast.cr = cr;
+    hud.val.textContent = fmtBig(cr);
+  }
+  if (econ.level !== hudLast.lv) {
+    hudLast.lv = econ.level;
+    hudEls.lv.textContent = `LV ${econ.level}`;
+  }
   const need = econ.xpFor(econ.level);
   const into = Math.max(0, econ.xpInto);
-  $('xp-fill').style.transform = `scaleX(${Math.min(1, into / need)})`;
-  $('xp-text').textContent = `${fmtBig(into)} / ${fmtBig(need)} XP`;
+  if (into !== hudLast.into || need !== hudLast.need) {
+    hudLast.into = into;
+    hudLast.need = need;
+    hudEls.fill.style.transform = `scaleX(${Math.min(1, into / need)})`;
+    hudEls.xp.textContent = `${fmtBig(into)} / ${fmtBig(need)} XP`;
+  }
 }
 
 // ── quest log ─────────────────────────────────────────────────────────
@@ -3671,14 +3686,18 @@ const linkCut = () => !!(turn && turn.link && turn.link.cut);
 
 let rainbowHue = 190;
 let mobileSyncT = 0;
+let heatShown = ''; // the --heat value last written (written again only when it changes)
 function loop(now) {
   const dt = Math.min(0.05, (now - lastT) / 1000);
   lastT = now;
   const quiet = quietSeconds(now);
   arena.waiting(quiet);
   heat.tick(dt, { waiting: quiet >= COMBO_HOLD_AFTER || linkCut() }); // a lost connection is waiting too
-  const warmth = Math.max(composer.tick(dt), heat.heat() * 0.85);
-  root.style.setProperty('--heat', warmth.toFixed(3));
+  const warmth = Math.max(composer.tick(dt), heat.heat() * 0.85).toFixed(3);
+  if (warmth !== heatShown) {
+    heatShown = warmth;
+    root.style.setProperty('--heat', warmth);
+  }
   battleBox(dt);
   // the rainbow tiers cycle the colour tokens themselves (style.css reads --cyc); low-flash mode slows it right down
   const tierNow = Number(root.dataset.tier || 0);

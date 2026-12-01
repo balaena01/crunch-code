@@ -171,10 +171,11 @@ export class DeepSea {
     const tris = this.sea.slice();
     this.whale(t, tris);
     this.paint(g, tris, view);
-    // marine snow
+    // marine snow (the sideways drift is per second, as at 60 frames a second, so a calm arena drawn less often
+    // drifts the same)
     for (const s of this.snow) {
       s.y += s.v * dt * 2;
-      s.x += Math.sin(t * 0.7 + s.y * 9) * 0.0004;
+      s.x += Math.sin(t * 0.7 + s.y * 9) * 0.0004 * dt * 60;
       if (s.y > 1) {
         s.y = 0;
         s.x = Math.random();

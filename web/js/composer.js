@@ -275,7 +275,12 @@ export class Composer {
       this.multTier = Math.min(this.multTier, multTierIndex(this.mult));
       this.render();
     }
-    this.ui.chain.style.transform = `scaleX(${fill})`;
+    // written only when it changes (the same value again still costs the browser a style pass)
+    const chain = `scaleX(${fill})`;
+    if (chain !== this.chainShown) {
+      this.chainShown = chain;
+      this.ui.chain.style.transform = chain;
+    }
     this.ui.box.classList.toggle('draining', this.draining && this.mult > 1);
     const targetHeat = Math.min(1, this.combo / 160 + (this.mult - 1) / 25) * Math.min(1, fill + 0.2);
     this.heat += (targetHeat - this.heat) * Math.min(1, dt * 4);
