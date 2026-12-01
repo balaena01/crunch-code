@@ -36,6 +36,7 @@ import { lightbox } from './media.js';
 import { Studio } from './studio.js';
 import { castFor } from './faces.js';
 import { Hazard } from './hazard.js';
+import { CrossBoss } from './xboss.js';
 
 // no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
 startIconizer(document.body);
@@ -1830,6 +1831,7 @@ async function focusSession(id, { force = false } = {}) {
   applySessionIdentity(meta);
   refreshCtxChip(id);
   bar.render();
+  xboss.sync({ quiet: !prevId }); // this session's items leave the cards; the one you left joins them
   logPage = null;
   if (moreObserver) moreObserver.disconnect();
   transcript.clear();
@@ -2738,8 +2740,10 @@ function sessionAlert(kind, meta) {
     done: t('main.alert.done', { name: `${meta.sigil} ${meta.title}` }),
     error: t('main.alert.error', { name: `${meta.sigil} ${meta.title}` }),
   }[kind];
-  if (settings.alertToast) toast(t('main.alert.toast', { msg }), st.color, () => focusSession(meta.id));
-  if (settings.alertSound) sfx.sessionAlert(kind);
+  // a card for this session's waiting item is on screen (xboss.js): it has its own, quieter sound
+  const carded = kind === 'blocked' && xboss.covers(meta.id);
+  if (settings.alertToast && !carded) toast(t('main.alert.toast', { msg }), st.color, () => focusSession(meta.id));
+  if (settings.alertSound && !carded) sfx.sessionAlert(kind);
   quest(st.glyph || '•', msg, st.color);
   if (settings.alertOS && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
     try {
@@ -2759,6 +2763,7 @@ function onSessionChange(meta, prev, initial) {
   bar.render();
   switcher.refresh();
   updateBadge();
+  xboss.sync({ quiet: initial }); // before the alert below: a card takes the place of its toast and sound
   if (meta.id === focusId) applySessionIdentity(meta);
   if (initial || !prev || prev.state === meta.state) return;
   if (meta.id === focusId && !document.hidden) return; // you're looking right at it
@@ -2864,6 +2869,7 @@ const hub = new SessionHub({
     bar.render();
     switcher.refresh();
     updateBadge();
+    xboss.sync();
     if (id === focusId) {
       focusId = null;
       const next = hub.open()[0];
@@ -2890,6 +2896,24 @@ const switcher = new Switcher($('switcher'), {
   onArchive: (id, archived) => archiveSession(id, archived),
   onDelete: (id) => deleteSession(id),
   onNew: () => newSession(),
+});
+// another session waits for an answer: its card, and the BOSS QUEUE behind the "!" (xboss.js)
+const xboss = new CrossBoss({
+  hub,
+  focused: () => focusId,
+  open: (id) => {
+    if (mobile.on) mobile.go(1, false); // its BOSS then opens on the STATUS page and comes back to the LOG
+    focusSession(id);
+  },
+  sfx,
+  quest: (glyph, text, color) => quest(glyph, text, color),
+  toast: (text, color) => toast(text, color),
+  calm: () => settings.fx === 2 || matchMedia('(prefers-reduced-motion: reduce)').matches,
+  sound: () => settings.alertSound !== false,
+  bossOf: (ev) => bossOf(ev),
+  toolShown: (tool) => toolShown(tool),
+  phone: () => mobile.on,
+  off: REPLAY,
 });
 window.addEventListener('hashchange', () => {
   const id = location.hash.slice(1);

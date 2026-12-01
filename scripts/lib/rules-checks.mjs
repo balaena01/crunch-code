@@ -324,6 +324,13 @@ export async function rulesServerChecks({ check, request, sessionTurn, sleep, sa
     for (let i = 0; i < 80 && !t2.evs.some((e) => e.type === 'approval.request' && e.prohibited); i++) await sleep(50);
     const meta = (await request('GET', `/api/sessions/${S.id}`)).json.session;
     check(meta.state === 'blocked' && meta.pending && meta.pending.prohibited === true, `a waiting warning makes the session NEEDS YOU (${meta.state}, ${JSON.stringify(meta.pending)})`);
+    // the card of another session only opens a warning: an answer from a card is refused, and it keeps waiting
+    const wid = meta.pending.id;
+    const cardAllow = await request('POST', '/api/approval', { id: wid, decision: 'allow', from: 'card' });
+    const cardDeny = await request('POST', '/api/approval', { id: wid, decision: 'deny', from: 'card' });
+    const still = (await request('GET', `/api/sessions/${S.id}`)).json.session;
+    const wp = still.pendings.find((p) => p.id === wid);
+    check(cardAllow.status === 403 && cardDeny.status === 403 && wp && wp.prohibited && wp.rule === 'git add -A を使わない', `a card's answer to a prohibition warning is refused; the warning keeps waiting, with its words for the card (${cardAllow.status}/${cardDeny.status}, ${JSON.stringify(wp)})`);
     const fix = await request('PUT', `/api/sessions/${S.id}/prohibitions/${itemId}`, { item: { commands: ['git push -f'] } });
     for (let i = 0; i < 80 && !t2.evs.some((e) => e.type === 'approval.request' && e.prohibited && e.prohibited.builtin); i++) await sleep(50);
     const first = t2.evs.find((e) => e.type === 'approval.resolved' && e.prohibited === 'fixed');

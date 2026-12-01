@@ -1242,6 +1242,16 @@ export class Sfx {
     }
   }
 
+  // the card of another session slides in (web/js/xboss.js): two short card flicks and two soft high notes.
+  // Quieter than the BOSS and the session alert, and without their horn, siren or low hit
+  crossCard() {
+    if (!this.live) return;
+    this.noise({ dur: 0.035, vol: 0.05, type: 'bandpass', f: 2600, q: 2.2, wet: 0.1, pan: 0.3 });
+    this.noise({ t: 0.06, dur: 0.035, vol: 0.04, type: 'bandpass', f: 3300, q: 2.2, wet: 0.1, pan: 0.3 });
+    this.tone({ t: 0.1, f: hz(19), type: 'sine', dur: 0.16, vol: 0.028, wet: 0.35, pan: 0.3 });
+    this.tone({ t: 0.19, f: hz(24), type: 'sine', dur: 0.22, vol: 0.02, wet: 0.45, pan: 0.3 });
+  }
+
   // 夜汐くじら calls you (your turn): a sonar ping from the deep sea and its echo, after any BOSS sting
   kujiraCall() {
     if (!this.live) return;

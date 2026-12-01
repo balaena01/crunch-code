@@ -296,8 +296,10 @@ export class SessionStore {
     const run = this.runs.get(s.id);
     // an open party gate is the strongest "needs you": it comes before any approval
     const gate = run && run.gate ? run.gate.public : null;
-    const gatePending = gate ? { id: gate.gateId, kind: 'party', tool: 'party', target: `${(gate.tasks || []).length} slots`, risk: 'low' } : null;
+    const gatePending = gate ? { id: gate.gateId, kind: 'party', tool: 'party', target: `${(gate.tasks || []).length} slots`, risk: 'low', at: run.gate.at || run.startedAt } : null;
     const pending = gatePending || (run && run.pending.size ? [...run.pending.values()][0] : null);
+    // everything that waits for an answer, oldest first (the cards of other sessions and the BOSS QUEUE)
+    const pendings = run ? [...(gatePending ? [gatePending] : []), ...run.pending.values()].sort((a, b) => (a.at || 0) - (b.at || 0)) : [];
     const state = run ? (pending ? 'blocked' : 'working') : s.unseen ? (s.lastOutcome === 'error' ? 'error' : 'done') : 'idle';
     const last = s.turns[s.turns.length - 1];
     const model = this.settings.resolve(s.modelRef);
@@ -331,6 +333,7 @@ export class SessionStore {
       summaryKey: run ? null : s.summaryKey || null,
       phase: run ? run.phase : null,
       pending,
+      pendings,
       pendingCount: run ? run.pending.size + (gate ? 1 : 0) : 0,
       startedAt: run ? run.startedAt : null,
       lastTurn: last ? { id: last.id, outcome: last.outcome, stats: last.stats || null, endedAt: last.endedAt } : null,
@@ -726,6 +729,7 @@ export class SessionStore {
       };
       run.gate = {
         id: gate.id,
+        at: Date.now(),
         kind: gate.kind || 'party',
         validate: gate.validate,
         public: gate.public,
@@ -823,7 +827,25 @@ export class SessionStore {
         // shown on the tab and in notifications: an equipment tool without its internal prefix. A prohibition's
         // warning is a request too (NEEDS YOU, the same notification switch), marked as one
         const warn = ev.prohibited && Array.isArray(ev.prohibited.hits) ? ev.prohibited : null;
-        run.pending.set(ev.id, { id: ev.id, tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''), target: short(ev.target, 60), risk: ev.risk || 'medium', ...(ev.worker ? { worker: ev.worker } : {}), ...(warn ? { prohibited: true } : {}) });
+        // the card of another session (web/js/xboss.js) also reads: when it began, the full tool name (which BOSS),
+        // a longer target, why ALWAYS is not offered, the equipment, and the prohibition's words
+        const hit = warn && warn.hits[0];
+        const before = run.pending.get(ev.id); // shown again (a prohibition edited): it keeps its place in the line
+        run.pending.set(ev.id, {
+          id: ev.id,
+          tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''),
+          target: short(ev.target, 60),
+          risk: ev.risk || 'medium',
+          ...(ev.worker ? { worker: ev.worker } : {}),
+          ...(warn ? { prohibited: true } : {}),
+          at: before && before.at ? before.at : ev.t || Date.now(),
+          call: short(ev.tool, 120),
+          targetLong: short(ev.target, 240),
+          ...(ev.headsWhy ? { headsWhy: short(ev.headsWhy, 24) } : {}),
+          ...(ev.noAlways ? { noAlways: true } : {}),
+          ...(ev.equip ? { equip: { id: short(ev.equip.id, 60), name: short(ev.equip.name, 60), icon: short(ev.equip.icon, 40), color: short(ev.equip.color, 32) } } : {}),
+          ...(hit ? { rule: short(hit.text, 160), ...(hit.builtin ? { builtin: short(hit.id, 40) } : {}) } : {}),
+        });
         run.activity = `${warn ? '☣' : '☠'} ${ev.tool} ${short(ev.target, 40)}`.trim(); // the browser words it from meta.pending
         urgent = true;
         if (!ev.again) this.alert(s, 'boss', { tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''), target: short(ev.target, 40), ...(warn ? { prohibited: short((warn.hits[0] && warn.hits[0].text) || '', 80), builtin: warn.hits[0] && warn.hits[0].builtin ? warn.hits[0].id : null } : {}) });

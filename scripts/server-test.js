@@ -428,6 +428,26 @@ if (!record) {
     check((await requestApproval({ id: 'c6', tool: 'run_command', emit, scope: 'unit-always', mode: 'read', details: { risk: 'high', sensitive: true } })) === 'deny', 'READ mode refuses it');
   }
   check((await requestApproval({ id: 'c5', tool: 'run_command', emit, scope: 'unit-always', mode: 'read', details: { risk: 'high' } })) === 'deny', 'READ mode refuses it');
+  {
+    // a card's answer (the card of another session, the BOSS QUEUE): allow / deny only, and never for a high-risk
+    // request; nothing is answered by a refused one
+    const { cardRefusal } = await import('../server/approvals.js');
+    const pm = requestApproval({ id: 'k1', tool: 'run_command', emit, scope: 'unit-card', mode: 'ask', details: { risk: 'medium', heads: ['npm test'] } });
+    const ph = requestApproval({ id: 'k2', tool: 'run_command', emit, scope: 'unit-card', mode: 'ask', details: { risk: 'high', heads: ['rm -rf'] } });
+    const pd = requestApproval({ id: 'k3', tool: 'run_command', emit, scope: 'unit-card', mode: 'full', details: { risk: 'high', sensitive: true } });
+    const always = cardRefusal('unit-card:k1', 'always');
+    const high = cardRefusal('unit-card:k2', 'allow');
+    const highDeny = cardRefusal('unit-card:k2', 'deny');
+    const data = cardRefusal('unit-card:k3', 'allow');
+    const ok = cardRefusal('unit-card:k1', 'allow');
+    const none = cardRefusal('unit-card:nope', 'allow');
+    check(always && always.status === 400 && high && high.status === 403 && highDeny && highDeny.status === 403 && data && data.status === 403 && ok === null && none && none.status === 404, `a card may send allow / deny for a normal request only (always ${always && always.status}, high ${high && high.status}/${highDeny && highDeny.status}, data folder ${data && data.status}, normal ${JSON.stringify(ok)}, unknown ${none && none.status})`);
+    check(approvalState('unit-card').pending === 3, 'a refused card answer leaves the requests waiting');
+    answerApproval('unit-card:k1', 'deny');
+    answerApproval('unit-card:k2', 'deny');
+    answerApproval('unit-card:k3', 'deny');
+    await Promise.all([pm, ph, pd]);
+  }
 }
 // 1a. rules and prohibitions, and the ALWAYS head fixes (scripts/lib/rules-checks.mjs)
 if (!record) await rulesUnitChecks({ check, sleep });
@@ -793,6 +813,32 @@ const reqA = ta.evs.filter((e) => e.type === 'approval.request');
 const reqB = tb.evs.filter((e) => e.type === 'approval.request');
 check(reqA.length === 2 && reqA.every((e) => e.id.startsWith(`${A.id}:`)), `approval ids should be scoped to their session: ${reqA.map((e) => e.id)}`);
 check(reqB.length === 2 && reqB.every((e) => e.id.startsWith(`${B.id}:`)), 'session B should get its own approvals');
+{
+  // the card of another session (web/js/xboss.js): meta.pendings lists what waits, with what the card shows; an
+  // answer from a card (from: 'card') takes allow and deny, never ALWAYS
+  const K = (await request('POST', '/api/sessions', {})).json;
+  const tk = await sessionTurn(K.id, 'カードのテスト', () => null);
+  const asks = () => tk.evs.filter((e) => e.type === 'approval.request');
+  // the mock takes its time to reach a tool (no CRUNCH_MOCK_SPEED here): wait up to a minute for each request
+  for (let i = 0; i < 1200 && !asks().length; i++) await sleep(50);
+  const r1 = asks()[0];
+  const m1 = r1 ? (await request('GET', `/api/sessions/${K.id}`)).json.session : null;
+  const p1 = m1 && Array.isArray(m1.pendings) ? m1.pendings.find((p) => p.id === r1.id) : null;
+  const viaAlways = r1 ? await request('POST', '/api/approval', { id: r1.id, decision: 'always', from: 'card' }) : null;
+  const still = r1 ? (await request('GET', `/api/sessions/${K.id}`)).json.session : null;
+  const viaAllow = r1 ? await request('POST', '/api/approval', { id: r1.id, decision: 'allow', from: 'card' }) : null;
+  check(p1 && p1.at > 0 && p1.call === r1.tool && p1.targetLong === r1.target && viaAlways && viaAlways.status === 400 && still && still.pendings.some((p) => p.id === r1.id) && viaAllow && viaAllow.status === 200, `meta.pendings carries the card's item; a card's ALWAYS is refused and leaves it waiting, its allow is taken (${JSON.stringify(p1)}, always ${viaAlways && viaAlways.status}, allow ${viaAllow && viaAllow.status})`);
+  for (let i = 0; i < 1200 && r1 && asks().length < 2; i++) await sleep(50);
+  const r2 = asks()[1];
+  const viaDeny = r2 ? await request('POST', '/api/approval', { id: r2.id, decision: 'deny', from: 'card' }) : null;
+  // a check above failed: stop the turn instead of leaving a request waiting (the rest of the checks go on)
+  if (!(viaAllow && viaAllow.status === 200 && viaDeny && viaDeny.status === 200)) await request('POST', `/api/sessions/${K.id}/abort`, {});
+  await tk.st.done;
+  const decided = tk.evs.filter((e) => e.type === 'approval.resolved').map((e) => e.decision).join(',');
+  const after = (await request('GET', `/api/sessions/${K.id}`)).json.session;
+  check(viaDeny && viaDeny.status === 200 && decided === 'allow,deny' && after.pendings.length === 0 && !after.always.length, `a card's deny is taken; nothing was saved as ALWAYS (${decided}, always ${JSON.stringify(after.always)})`);
+  await request('DELETE', `/api/sessions/${K.id}`);
+}
 check(ta.evs.some((e) => e.type === 'stream.live') && ta.evs[ta.evs.length - 1].type === 'stream.end', 'a session stream marks the live edge and ends with stream.end');
 check(ta.evs.every((e, i) => e.type.startsWith('stream.') || e.seq === i - ta.evs.slice(0, i).filter((x) => x.type.startsWith('stream.')).length), 'stream events should carry their sequence number');
 
