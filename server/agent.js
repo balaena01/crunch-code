@@ -224,7 +224,12 @@ function readOpOf(name, rawArgs, workspace) {
 // config.extraTools: more tools for this turn, [{ def: { type: 'function', function: {name, description,
 // parameters} }, run: async (args) => ({ ok, summary, output }) }] (the Swarm's coordination moves). They
 // touch no files, so they run without an approval.
-export async function runAgentTurn({ config, messages, emit, signal, approve = requestApproval }) {
+// inbox: the user's instructions sent while this turn runs (sessions.js), or null. At the start of every step
+// after the first, the unread ones go into the conversation as user messages (and into the turn's messages, so
+// the session keeps them); the model sees them in that step. A step that answers without a tool call while
+// instructions wait is followed by one more step, inside the step limit. Instructions still unread when the turn
+// ends are left to sessions.js (they become the next turn).
+export async function runAgentTurn({ config, messages, emit, signal, approve = requestApproval, inbox = null }) {
   const isDeepSeek = /deepseek/i.test(config.baseURL);
   const kit = config.equipKit || null;
   const extra = new Map((config.extraTools || []).map((x) => [x.def.function.name, x]));
@@ -297,6 +302,18 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   // (an orchestrator worker's report is its last text; without it the task had no summary).
   for (let step = 1; step <= config.maxSteps + 1; step++) {
     const last = step > config.maxSteps;
+    // the instructions sent while the turn runs: the model reads them from this step on
+    if (step > 1 && inbox) {
+      const got = inbox.take();
+      if (got.length) {
+        for (const it of got) {
+          const msg = { role: 'user', content: it.content };
+          convo.push(msg);
+          committed.push(msg);
+        }
+        emit({ type: 'steer.read', ids: got.map((it) => it.id) });
+      }
+    }
     if (last) {
       convo.push({ role: 'user', content: reminder(`Step limit reached (${config.maxSteps} steps). Tools are no longer available: do not call any tool. Write your final answer now from what you found so far, in the reply format you were given, and say what is left undone.`) });
     }
@@ -378,6 +395,8 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
 
     if (!toolCalls.length) {
       emit({ type: 'step.end', step });
+      // an instruction came while the model wrote this answer: one more step reads it (inside the step limit)
+      if (inbox && inbox.size > 0 && step < config.maxSteps && !signal.aborted) continue;
       break;
     }
 
