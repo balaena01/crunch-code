@@ -848,7 +848,8 @@ html.is-mobile .enc-btn .enc-short { display: inline; }
 .msg-attach .file { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; color: var(--cyan); }
 
 /* ── toast ── */
-.toast { position: fixed; right: 18px; bottom: 170px; z-index: 46; font-family: var(--mono); font-size: 12px; background: var(--panel2); color: var(--ink); border: 2px solid var(--lemon); border-radius: 10px; padding: 8px 12px; box-shadow: 4px 4px 0 var(--shadow); opacity: 0; pointer-events: none; max-width: 420px; }
+/* 49: over the prohibition review (47) and the warning (48), under the CRT scanlines (50) */
+.toast { position: fixed; right: 18px; bottom: 170px; z-index: 49; font-family: var(--mono); font-size: 12px; background: var(--panel2); color: var(--ink); border: 2px solid var(--lemon); border-radius: 10px; padding: 8px 12px; box-shadow: 4px 4px 0 var(--shadow); opacity: 0; pointer-events: none; max-width: 420px; }
 
 /* ── composer ────────────────────────────────────────── */
 .composer {
