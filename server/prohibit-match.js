@@ -167,6 +167,7 @@ function parse(text, dialect, env, out) {
   let start = -1;
   let redirects = [];
   let pending = null;
+  let pendingFd = null; // 2> file → '2', &> file → '&', > file → null
   let cwd = env.cwd;
   const word = () => (cur = cur || { text: '', alt: '', quoted: false });
   const add = (t, a = t) => {
@@ -178,8 +179,9 @@ function parse(text, dialect, env, out) {
     if (!cur) return;
     if (pending === 'heredoc') pending = null; // the end word of <<EOF
     else if (pending) {
-      redirects.push({ word: cur, mode: pending });
+      redirects.push({ word: cur, mode: pending, fd: pendingFd });
       pending = null;
+      pendingFd = null;
     } else words.push(cur);
     cur = null;
   };
@@ -190,6 +192,7 @@ function parse(text, dialect, env, out) {
     redirects = [];
     start = -1;
     pending = null;
+    pendingFd = null;
   };
   const sub = (inner, via, d = dialect) => parse(inner, d, { depth: env.depth + 1, cwd, via: [...env.via, via], line: env.line }, out);
   const unclosed = () => out.opaque.push({ text, via: env.via });
@@ -210,6 +213,7 @@ function parse(text, dialect, env, out) {
       if (text[i + 1] === '>') {
         flush();
         pending = 'write';
+        pendingFd = '&';
         i += text[i + 2] === '>' ? 3 : 2;
         continue;
       }
@@ -223,7 +227,11 @@ function parse(text, dialect, env, out) {
       continue;
     }
     if (c === '>' || c === '<') {
-      if (cur && !cur.quoted && /^[\d*]$/.test(cur.text)) cur = null; // 2> file, *> file
+      let fd = null;
+      if (cur && !cur.quoted && /^[\d*]$/.test(cur.text)) {
+        fd = cur.text; // 2> file, *> file
+        cur = null;
+      }
       flush();
       i++;
       if (c === '<' && text[i] === '<') {
@@ -242,6 +250,7 @@ function parse(text, dialect, env, out) {
       }
       if (text[i] === '|') i++;
       pending = c === '>' ? 'write' : 'read';
+      pendingFd = fd;
       continue;
     }
     if (c === '$' && text[i + 1] === '(') {
@@ -659,8 +668,16 @@ export function parseShape(line) {
     } else if (!seenOpt) positional.push(t);
     else required.push(t);
   }
-  return { prog: u.prog, positional, options, required };
+  // "cat > *": the command must put its output in a file
+  const writes = (u.redirects || []).filter((r) => r.mode === 'write').map((r) => r.word.alt);
+  return { prog: u.prog, positional, options, required, writes };
 }
+
+// a redirect that puts the command's output in a file: not 2> err.log, not > /dev/null
+const NULL_DEVICE = /^(\/dev\/null|nul|\$null)$/i;
+const outputRedirect = (r) => r.mode === 'write' && (!r.fd || r.fd === '1' || r.fd === '&' || r.fd === '*') && !NULL_DEVICE.test(r.word.alt);
+// the same in text that can't be read for sure: a > that is not 2>, >&, => or -> and not to /dev/null
+const OUTPUT_REDIRECT_TEXT = /(^|[^\d&>=-])(1|&|\*)?>>?(?![&>])\s*(?!(\/dev\/null|nul|\$null)(?![\w./-]))\S/i;
 
 function optionGroup(shape, opt) {
   for (const key of [`${shape.prog} ${shape.positional[0] || ''}`.trim(), shape.prog]) {
@@ -716,7 +733,8 @@ const wordEq = (p, w) => variants(w).some((v) => (/[*?]/.test(p) ? globRe(p).tes
 function unitMatches(shape, unit) {
   if (!unit.prog) return false;
   if (![...unit.progs].some((p) => sameProgram(shape.prog, p))) return false;
-  const ps = { cmdlet: isCmdletName(unit.prog) || isCmdletName(shape.prog), alias: GROUP_OF.has(unit.prog) };
+  for (const p of shape.writes || []) if (!(unit.redirects || []).some((r) => outputRedirect(r) && wordEq(p, r.word))) return false;
+  const ps ={ cmdlet: isCmdletName(unit.prog) || isCmdletName(shape.prog), alias: GROUP_OF.has(unit.prog) };
   const args = unit.args;
   // the command's positional words (git's options before the subcommand skipped)
   let k = 0;
@@ -735,8 +753,9 @@ function tokensOf(text) {
   const all = new Set([...split(t), ...split(t.replace(/[`^]/g, '')), ...split(t.replace(/\\(?=\S)/g, ''))]);
   return [...all].map((x) => ({ text: x, alt: x }));
 }
-function opaqueMatches(shape, tokens) {
+function opaqueMatches(shape, tokens, text = '') {
   if (!tokens.some((w) => sameProgram(shape.prog, progNameOf(w.text)))) return false;
+  if ((shape.writes || []).length && !OUTPUT_REDIRECT_TEXT.test(text)) return false;
   const ps = { cmdlet: isCmdletName(shape.prog), alias: GROUP_OF.has(shape.prog) };
   for (const p of shape.positional) if (!tokens.some((w) => wordEq(p, w))) return false;
   for (const o of shape.options) if (!optionIn(shape, o, tokens, ps)) return false;
@@ -787,7 +806,7 @@ export function matchOperation(op, items, { root = null } = {}) {
         hit = { ...base(item), kind: 'command', pattern: line, unit: { text: u.src, via: viaText(u.via) } };
         break;
       }
-      const o = opaque.find((x) => opaqueMatches(shape, x.tokens));
+      const o = opaque.find((x) => opaqueMatches(shape, x.tokens, x.text));
       if (o) {
         hit = { ...base(item), kind: 'command', pattern: line, unit: { text: o.text.slice(0, 400), via: viaText(o.via) }, opaque: true };
         break;

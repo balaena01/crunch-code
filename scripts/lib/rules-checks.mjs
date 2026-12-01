@@ -95,6 +95,13 @@ export async function rulesUnitChecks({ check, sleep }) {
   const missBoth = evasions.filter((c) => !hits(c, item, 'both'));
   const falseHits = fine.filter((c) => hits(c, item));
   check(!miss.length && !missBoth.length && !falseHits.length && hits('g^it add -A', item, 'cmd'), `a command shape is not dodged by option order, --all, quotes, escapes, ; && ||, for, $( ), subshells, bash -c, cmd /c, powershell -Command / -EncodedCommand, programs in front, variables or code as text (missed: ${[...miss, ...missBoth.map((x) => `(both) ${x}`)].join(' | ') || 'none'}; false: ${falseHits.join(' | ') || 'none'})`);
+  // a shape with > needs the output to go to a file: "cat > *" is not every cat
+  const catItem = { id: 'p2', text: 'no cat >', commands: ['cat > *', 'cat >> *'], paths: [] };
+  const catWrites = ['cat > a.txt', 'cat >> README.md', 'cat a b > c', 'cat a &> b', 'cat a 1> b', 'cat <<EOF > x.md\nhi\nEOF', 'bash -c "cat > x"', 'Get-Content a > b'];
+  const catReads = ['cat a.log', 'cat a.log 2>/dev/null | tail -5', 'cat a 2>&1', 'cat a > /dev/null', 'cat a 2> err.log', 'cat a > NUL', 'grep -n x f | head; cat x.log 2>/dev/null | tail -5'];
+  const catMiss = catWrites.filter((c) => !hits(c, catItem, 'both'));
+  const catFalse = catReads.filter((c) => hits(c, catItem, 'both'));
+  check(!catMiss.length && !catFalse.length, `a shape with > ("cat > *") hits only when the output goes to a file, not a plain cat, 2> or > /dev/null (missed: ${catMiss.join(' | ') || 'none'}; false: ${catFalse.join(' | ') || 'none'})`);
   const agents = { id: 'builtin:instructions', builtin: true, text: 'agents', commands: [], paths: ['AGENTS.md', 'CLAUDE.md'] };
   const pfile = { id: 'builtin:prohibitions', builtin: true, text: 'file', commands: [], paths: ['.crunch-code/prohibitions.json', '.crunch/prohibitions.json'] };
   const writes = ['echo x >> AGENTS.md', 'sed -i s/a/b/ AGENTS.md', 'cp x AGENTS.md', 'cd docs && rm ../AGENTS.md', 'git checkout -- AGENTS.md', 'Set-Content -Path .\\agents.MD x', `node -e "fs.writeFileSync('AGENTS.md','')"`, 'for f in AGENTS.md; do rm $f; done', 'mv CLAUDE.md x', `awk '{print > "AGENTS.md"}' a`, 'tee docs/AGENTS.md'];
