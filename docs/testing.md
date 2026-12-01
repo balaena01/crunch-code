@@ -10,7 +10,7 @@ npm run record  # 全承認のデモターンを録画して web/dev/replay.json
 node scripts/perf.mjs  # 画面の重さを測る（Chrome / Edge が要る。CI では動かさない。下の「画面の重さ」）
 ```
 
-GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.github/workflows/test.yml`）。`npm run sweep` は偽の AI と使い捨てのデータフォルダで自分のサーバーを立てるので、本物の設定やモデルには触らない。`SWEEP_ONLY=guild,options` で画面を絞れて、`SWEEP_CSS="..."` でわざと崩した CSS を足して、検査が崩れを見つけることを確かめられる。
+GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.github/workflows/test.yml`）。`npm run sweep` は偽の AI と使い捨てのデータフォルダで自分のサーバーを立てるので、本物の設定やモデルには触らない。`SWEEP_ONLY=guild,options` で画面を絞れて、`SWEEP_CSS="..."` でわざと崩した CSS を足して、検査が崩れを見つけることを確かめられる。`SWEEP_LANG=en`（または `ja`）で画面の言語を決められる。決めないときはブラウザの言語になる（CI は英語、日本語の Windows は日本語）。英語の単語は途中で折り返せないので、狭い所で先に押しつぶされる。画面を直したときは、英語でも通すこと。字の幅に余裕があるかは、`SWEEP_CSS='body * { letter-spacing: 0.1em !important; }'` で字の間を広げて確かめられる。
 
 `scripts/server-test.js` は、一時ワークスペースで書き込み・置換・コマンド実行・ワークスペース外の拒否・危険コマンドの判定を確かめる。続けてモックサーバーに添付ファイルと画像付きのターンを送り、承認に「許可、拒否」と答えて両方の流れを検証する。さらに次の項目を確かめる。
 

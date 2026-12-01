@@ -402,7 +402,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .opt-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .opt-chip { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 4px 4px 4px 10px; }
 .opt-dim { color: var(--dim); font-size: 12px; }
-.opt-inline { display: flex; gap: 6px; align-items: center; }
+/* a row's controls side by side; on a narrow OPTIONS they wrap to more lines instead of pressing a button's text
+   into a column (720 px wide with English: "☠ test" ended 38 px wide) */
+.opt-inline { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; align-items: center; }
+.opt-inline > .chip { flex: none; white-space: nowrap; }
 /* OPTIONS → SOUND: the sound's state on this device (web/js/settings.js soundCheck) */
 .opt-sound-st { flex: none; font: 12px var(--mono); padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; color: var(--dim); white-space: nowrap; }
 .opt-sound-st.running { color: var(--mint); border-color: var(--mint); }
@@ -797,6 +800,17 @@ html.is-mobile .arena-panel:has(.encounter:not([hidden])) { flex-basis: 58%; }
 .enc-btn { position: relative; overflow: hidden; border-radius: 9px; border: 2px solid var(--shadow); padding: 6px 8px; font-family: var(--body); font-size: 13px; display: flex; flex-direction: column; align-items: center; gap: 1px; box-shadow: 3px 3px 0 var(--shadow); transition: transform 0.08s, opacity 0.2s; }
 .enc-btn span, .enc-btn small { position: relative; z-index: 1; }
 .enc-btn small { font-family: var(--mono); font-size: 9px; opacity: 0.85; }
+/* the small line has two forms (main.js paintEncKeys): what the button does with its key, and what it does only.
+   The short one on a phone, and on a BOSS card under 400 px wide (an open foldable): there English with the key was
+   pressed into a column (720 px wide: "Always allow · Shift+Enter" in 51 px) */
+.encounter { container: enc / inline-size; }
+.enc-btn .enc-short { display: none; }
+html.is-mobile .enc-btn .enc-long { display: none; }
+html.is-mobile .enc-btn .enc-short { display: inline; }
+@container enc (max-width: 400px) {
+  .enc-btn .enc-long { display: none; }
+  .enc-btn .enc-short { display: inline; }
+}
 .enc-btn.allow { background: var(--lemon); color: var(--on); }
 .enc-btn.always { background: var(--panel2); color: var(--lemon); border-color: color-mix(in srgb, var(--lemon) 50%, var(--line)); }
 .enc-btn.deny { background: var(--panel2); color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 50%, var(--line)); }
