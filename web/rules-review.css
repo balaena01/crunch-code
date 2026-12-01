@@ -11,7 +11,9 @@
   --hz-dim: var(--dim, #7d7d77);
   position: fixed;
   inset: 0;
-  z-index: 190;
+  /* over the screen, the banner and the cut-ins, under the prohibition warning (48), the toasts (49) and the CRT
+     scanlines (body::after, 50) */
+  z-index: 47;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -450,11 +452,11 @@
   color: var(--dim, #7d7d77);
   overflow-wrap: anywhere;
 }
-/* the GRIMOIRE page's waiting card sits over the page */
+/* the GRIMOIRE page's waiting card sits over the page (and under the CRT scanlines, like the review) */
 .rv-wait {
   position: fixed;
   inset: 0;
-  z-index: 189;
+  z-index: 47;
   display: flex;
   align-items: center;
   justify-content: center;

@@ -10,7 +10,9 @@
   --hz-dim: #d2b4b9;
   position: fixed;
   inset: 0;
-  z-index: 200;
+  /* over every screen part, the celebration banner and the cut-ins, but under the CRT scanlines (body::after, 50)
+     and the toasts (49) */
+  z-index: 48;
   display: flex;
   align-items: center;
   justify-content: center;
