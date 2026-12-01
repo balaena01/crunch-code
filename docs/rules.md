@@ -1,12 +1,14 @@
 # ルールと禁則事項
 
-作業フォルダのリポジトリの `.crunch/` に置く、作業のやり方（ルール）と、やってはいけないこと（禁則事項）。リポジトリでないフォルダでは、作業フォルダの `.crunch/` に置く。
+作業フォルダのリポジトリの `.crunch-code/` に置く、作業のやり方（ルール）と、やってはいけないこと（禁則事項）。リポジトリでないフォルダでは、作業フォルダの `.crunch-code/` に置く。同じフォルダに、そのリポジトリのスキル（`.crunch-code/skills/`、[skills.md](skills.md)）とワークフロー（`.crunch-code/workflows/`）も置く。
+
+- 前の置き場所 `.crunch/`: `.crunch/prohibitions.json`・`.crunch/rules.md` があって、`.crunch-code/` に同じ名前のファイルがないときは、サーバーが最初に読むときに `.crunch-code/` へ移す。中身（`sources`・`items` など）は1バイトも変えない。`.crunch-code/` にもうあるファイルは上書きしない（古いほうはそのまま残る）。空になった `.crunch/` は消す。git の上では、消えたファイルと新しいファイルに見えるので、コミットのときに `git mv .crunch .crunch-code` として入れる。
 
 - 画面: 📜 GRIMOIRE の RULES のページで、見る・足す・直す・消す・有効と無効を切り替える。
 - AI へ: 全部のハーネス（自前のループ、Claude Code、Codex、Gemini CLI、Grok、偽の AI）に、同じ文で前もって渡す。CLAUDE.md・AGENTS.md の中身は写さない（ハーネスが自分で読むため）。
 - 仕組み: `server/prohibitions.js`（読み書き）、`server/prohibit-match.js`（当てはめ）、`server/approvals.js`（止める場所）、`web/js/hazard.js`（警告の場面）、`server/rules-suggest.js`・`web/js/rules-review.js`（CLAUDE.md・AGENTS.md からの候補）、`server/backstage.js`（裏方モデル）。
 
-## ルール: `.crunch/rules.md`
+## ルール: `.crunch-code/rules.md`
 
 Markdown。中身をそのまま AI に渡す。当てはめはしない。
 
@@ -17,7 +19,7 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 - 一時ファイルは作業場所に置く。
 ```
 
-## 禁則事項: `.crunch/prohibitions.json`
+## 禁則事項: `.crunch-code/prohibitions.json`
 
 ```json
 {
@@ -70,10 +72,10 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 
 | id | 文 | 当たるもの |
 |---|---|---|
-| `builtin:prohibitions` | 禁則事項のファイルを書き換えない | そのリポジトリの `.crunch/prohibitions.json` |
+| `builtin:prohibitions` | 禁則事項のファイルを書き換えない | そのリポジトリの `.crunch-code/prohibitions.json`（移す前の `.crunch/prohibitions.json` も） |
 | `builtin:instructions` | AGENTS.md・CLAUDE.md を書き換えない | 名前が `AGENTS.md`・`CLAUDE.md` のファイル（どのフォルダでも。大文字・小文字は見ない） |
 
-ファイルのツールでも、場所が書かれたコマンドでも当たる。警告の場面で、変更（ファイルのツールなら前と後、コマンドなら全文）を出す。`.crunch/rules.md` は組み込みにしていない。
+ファイルのツールでも、場所が書かれたコマンドでも当たる。警告の場面で、変更（ファイルのツールなら前と後、コマンドなら全文）を出す。`.crunch-code/rules.md` は組み込みにしていない。
 
 ## コマンドの形
 
@@ -198,14 +200,14 @@ Codex と Gemini CLI・Grok には、ALWAYS で通したときも「今回だけ
 `server/prompt.js` の `prohibitionRules`。全部のハーネスに同じ文を渡す。最後の1行（変更の頼み方）だけが違う。
 
 ```
-# Rules and prohibitions (Crunch Code, from .crunch/ in this repository)
+# Rules and prohibitions (Crunch Code, from .crunch-code/ in this repository)
 ## Rules
 - 画面の確認は 3943 番か 3944 番で、一時的なデータフォルダを使う。
 ## Prohibitions
 Never do these. Crunch Code checks commands and file changes against the ones marked [checked] and stops a match until the user decides. The ones marked [instruction] are not checked automatically; follow them anyway.
 - [checked] (p-1a2b3c) git add -A を使わない。ファイルを1つずつ指定する
 - [instruction] (p-4d5e6f) コミットとプッシュは、頼まれたときだけ
-- [checked] Do not edit the prohibitions file .crunch/prohibitions.json.
+- [checked] Do not edit the prohibitions file .crunch-code/prohibitions.json.
 - [checked] Do not edit AGENTS.md or CLAUDE.md.
 If a prohibition is in the way, stop and tell the user which one and why. Do not try another way to do the same thing.
 To ask for a change to a prohibition, call request_prohibition_change.
@@ -218,8 +220,8 @@ To ask for a change to a prohibition, call request_prohibition_change.
 
 ## AI から禁則事項の変更を頼む
 
-- 自前のループ: `request_prohibition_change`（`action`: `add`・`change`・`disable`・`enable`・`remove`、`id`、`text`、`commands`、`paths`、`reads`、`reason`）。`.crunch/prohibitions.json` への書き込みとして扱うので、組み込みの禁則事項で警告が出る（差分つき）。今回だけ許す → 保存（そのときのファイルから作り直すので、間に書いたものは消えない）。
-- Claude Code・Codex・Gemini CLI・Grok: `.crunch/prohibitions.json` をファイルのツールで書き換えるように伝える。組み込みの禁則事項で警告が出る（差分つき）。
+- 自前のループ: `request_prohibition_change`（`action`: `add`・`change`・`disable`・`enable`・`remove`、`id`、`text`、`commands`、`paths`、`reads`、`reason`）。`.crunch-code/prohibitions.json` への書き込みとして扱うので、組み込みの禁則事項で警告が出る（差分つき）。今回だけ許す → 保存（そのときのファイルから作り直すので、間に書いたものは消えない）。
+- Claude Code・Codex・Gemini CLI・Grok: `.crunch-code/prohibitions.json` をファイルのツールで書き換えるように伝える。組み込みの禁則事項で警告が出る（差分つき）。
 
 ## API
 
@@ -258,7 +260,7 @@ To ask for a change to a prohibition, call request_prohibition_change.
 |---|---|
 | 裏方モデルの「禁則事項の候補」が「使わない」 | 何もしない |
 | CLAUDE.md も AGENTS.md もない | 何もしない |
-| `.crunch/prohibitions.json` が読めない | 何もしない。LOG に1行 |
+| `.crunch-code/prohibitions.json` が読めない | 何もしない。LOG に1行 |
 | 今あるファイルが全部、`sources` に同じ印である（消えたファイルは数えない） | 何もしない |
 | ファイルの組が、データフォルダの記録（「あとで」「やめる」「新しい候補なし」）と同じ | 何もしない |
 | 別のセッションが同じリポジトリで、候補を出している・確認の画面を出している | 何もしない。LOG に1行 |

@@ -140,7 +140,7 @@ function guardOf(scope, details) {
 // what the AI is told when a prohibition stopped its action
 export function blockedReason(hits) {
   const list = (hits || []).map((h) => `"${String(h.text).replace(/\s*\n\s*/g, ' ')}"`).join(', ');
-  return `Crunch Code stopped this action: it matches the prohibition ${list} (.crunch/prohibitions.json). Do not try another way to do the same thing. Tell the user what you wanted to do and why.`;
+  return `Crunch Code stopped this action: it matches the prohibition ${list} (.crunch-code/prohibitions.json). Do not try another way to do the same thing. Tell the user what you wanted to do and why.`;
 }
 
 // what the warning shows (approval.request's prohibited)

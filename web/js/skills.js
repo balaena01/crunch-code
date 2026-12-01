@@ -22,23 +22,28 @@ const q = (o) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(v)
 const fmtSize = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
 
 const placeLabel = (s) => (s.place === 'cli' ? t('skills.place.cli', { where: t(`skills.where.${s.where || 'agents'}`) }) : t(`skills.place.${s.place}`));
-const outside = (s) => s.place === 'agents' || s.place === 'cli';
+// read only here: Claude Code's and Codex's own places in the repository, and the CLIs' own skills
+const outside = (s) => s.place === 'claude' || s.place === 'agents' || s.place === 'cli';
 
-// how a harness gets this skill: { ok, key } (key: skills.given.*)
+// how a harness gets this skill: { ok, key } (key: skills.given.*). A skill whose name another place has first is
+// not handed over (s.given false: its card says sameName)
 function givenBy(s, how) {
   if (s.standIn) return { ok: false, key: 'no' };
-  if (s.place === 'repo') return { ok: true, key: how === 'claude' ? 'reads' : how };
-  if (s.place === 'home') return { ok: true, key: how === 'claude' ? 'addDir' : how };
-  if (s.place === 'agents') return how === 'roots' ? { ok: true, key: 'reads' } : how === 'claude' ? { ok: false, key: 'no' } : { ok: true, key: how };
-  // a CLI's own: only that CLI reads it (~/.agents/skills: Codex)
-  const mine = (s.where === 'claude' && how === 'claude') || ((s.where === 'codex' || s.where === 'agents') && how === 'roots');
-  return mine ? { ok: true, key: 'reads' } : { ok: false, key: 'no' };
+  if (s.place === 'cli') {
+    // a CLI's own: only that CLI reads it (~/.agents/skills: Codex)
+    const mine = (s.where === 'claude' && how === 'claude') || ((s.where === 'codex' || s.where === 'agents') && how === 'roots');
+    return mine ? { ok: true, key: 'reads' } : { ok: false, key: 'no' };
+  }
+  // the place a harness reads by itself
+  if ((s.place === 'claude' && how === 'claude') || (s.place === 'agents' && how === 'roots')) return { ok: true, key: 'reads' };
+  if (s.given === false) return { ok: false, key: 'sameName' };
+  return { ok: true, key: how === 'claude' || how === 'roots' ? 'link' : how };
 }
 
 // demo data (open(tab, { demo: true }) makes no API calls)
 export function skillsDemo() {
   const card = (uses, plus = 0) => ({ uses, level: [1, 3, 8, 20, 50, 120, 300].filter((n) => uses >= n).length, plus, next: [1, 3, 8, 20, 50, 120, 300].find((n) => n > uses) || null, lastAt: uses ? new Date(Date.now() - 3600e3).toISOString() : null, history: plus ? [{ at: new Date().toISOString(), what: 'fixed', by: 'smith' }] : [] });
-  const sk = (name, place, description, icon, color, uses, plus, extra = {}) => ({ key: `${place}:demo:${name}`, name, place, where: null, rel: place === 'repo' ? `.claude/skills/${name}` : `home/.claude/skills/${name}`, description, look: { icon, color }, files: [{ path: 'SKILL.md', size: 1200 }, ...(extra.files || [])], problems: [], editable: place === 'repo' || place === 'home', card: card(uses, plus), ...extra });
+  const sk = (name, place, description, icon, color, uses, plus, extra = {}) => ({ key: `${place}:demo:${name}`, name, place, where: null, rel: place === 'repo' ? `.crunch-code/skills/${name}` : `~/.crunch-code/skills/${name}`, description, look: { icon, color }, files: [{ path: 'SKILL.md', size: 1200 }, ...(extra.files || [])], problems: [], editable: place === 'repo' || place === 'home', given: true, card: card(uses, plus), ...extra });
   return {
     root: '/demo',
     skills: [
@@ -54,7 +59,7 @@ export function skillsDemo() {
       { id: 'grok', label: 'Grok Build', ready: false, skills: 'text' },
       { id: 'gemini', label: 'Gemini CLI', ready: false, skills: 'text' },
     ],
-    homeDir: '~/.crunch-code/skills/home/.claude/skills',
+    homeDir: '~/.crunch-code/skills',
   };
 }
 
@@ -223,7 +228,10 @@ function renderDetail({ h, guild, data, ui, s, reload, fail }) {
       const g = givenBy(s, hx.skills);
       return h('span.sk-given-row', { class: g.ok ? 'ok' : 'no' }, `${g.ok ? '✓' : '·'} ${hx.label}: ${t(`skills.given.${g.key}`)}`);
     }),
-    h('span.sk-given-row', { class: s.place === 'cli' || s.standIn ? 'no' : 'ok' }, `${s.place === 'cli' || s.standIn ? '·' : '✓'} ${t('skills.harness.own')}: ${t(`skills.given.${s.place === 'cli' || s.standIn ? 'no' : 'tool'}`)}`),
+    (() => {
+      const own = s.place === 'cli' || s.standIn ? 'no' : s.given === false ? 'sameName' : 'tool';
+      return h('span.sk-given-row', { class: own === 'tool' ? 'ok' : 'no' }, `${own === 'tool' ? '✓' : '·'} ${t('skills.harness.own')}: ${t(`skills.given.${own}`)}`);
+    })(),
   );
 
   const tabs = h(

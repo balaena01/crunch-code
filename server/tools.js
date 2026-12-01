@@ -9,36 +9,141 @@ import { DATA_DIR } from './settings.js';
 // The app's own data folder (settings with saved API keys, sessions, push keys) is never the AI's to read
 // or write (Issue #6), even when the work folder contains it (a work folder set to the home folder).
 // A command that names it is high risk and always asks, whatever the permission mode (approvals.js).
-// Three exceptions: <data folder>/worktrees, where RAID workers do their tasks (each in its own folder,
+// The default place (~/.crunch-code) is off limits too when this server keeps its data elsewhere (a test server):
+// the keys saved there are the person's.
+// Four exceptions: <data folder>/worktrees, where RAID workers do their tasks (each in its own folder,
 // and the usual workspace check keeps a worker inside its own), <data folder>/scratch, where each
-// session keeps its temporary files (scratch/<session id>, deleted with the session), and
-// <data folder>/skills/home, the person's own skills (server/skills/): an AI reads them and runs their scripts.
-export const OFF_LIMITS = [DATA_DIR]; // (exported so the tests can add stand-in folders)
+// session keeps its temporary files (scratch/<session id>, deleted with the session), <data folder>/skills, the
+// person's own skills (server/skills/: an AI reads them and runs their scripts; a write there always asks,
+// server/skills/guard.js), and <data folder>/skill-links, the links a turn gets to them.
+// A repository's own .crunch-code/ folder (rules, prohibitions, skills) is an ordinary folder of the repository.
+export const DEFAULT_DATA_DIR = path.join(os.homedir(), '.crunch-code');
+const sameDir = (a, b) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
+export const OFF_LIMITS = sameDir(DATA_DIR, DEFAULT_DATA_DIR) ? [DATA_DIR] : [DATA_DIR, DEFAULT_DATA_DIR]; // (exported so the tests can add stand-in folders)
 export const SCRATCH_ROOT = path.join(DATA_DIR, 'scratch');
-export const SKILLS_HOME_ROOT = path.join(DATA_DIR, 'skills', 'home');
-export const OFF_LIMITS_EXCEPT = [path.join(DATA_DIR, 'worktrees'), SCRATCH_ROOT, SKILLS_HOME_ROOT];
+export const SKILLS_ROOT = path.join(DATA_DIR, 'skills');
+export const SKILL_LINKS_ROOT = path.join(DATA_DIR, 'skill-links');
+export const OFF_LIMITS_EXCEPT = [path.join(DATA_DIR, 'worktrees'), SCRATCH_ROOT, SKILLS_ROOT, SKILL_LINKS_ROOT];
 export const scratchDirOf = (sessionId) => path.join(SCRATCH_ROOT, String(sessionId));
-// the folder's name, also as a glob (.crunch*). ".crunch" followed by a separator, a space, a quote or the end
-// is a repository's own .crunch/ folder (rules and prohibitions, server/prohibitions.js), not the data folder
-const DATA_DIR_WORDS = /\.crunch(?![\\/\s"'`;&|)<>]|$)/i;
-const norm = (p) => String(p).toLowerCase().replace(/\\/g, '/');
-export function touchesDataDir(text) {
-  let low = norm(text || '');
-  // naming a worktree, a scratch folder or the home skills is fine; climbing out of it (scratch/..) is not
-  for (const w of OFF_LIMITS_EXCEPT) low = low.split(norm(w)).join('<work>');
-  low = low.replace(/[~$%\w:./-]*?\.crunch-code\/(worktrees|scratch|skills\/home)(?![\w.-])/g, '<work>');
-  // (any ".." segment counts: "cd <scratch> && type ..\..\config.json" climbs out just the same)
-  if (low.includes('<work>') && /(^|[^\w.])\.\.([^\w.]|$)/.test(low)) return true;
-  if (DATA_DIR_WORDS.test(low)) return true;
-  return OFF_LIMITS.some((d) => low.includes(norm(d)));
-}
-// is p (an absolute path) in the data folder, outside its worktrees?
+
+const within = (dir, p) => {
+  const rel = path.relative(dir, p);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+// is p (an absolute path) in the data folder, outside its exceptions?
 function offLimits(p) {
-  const within = (dir) => {
-    const rel = path.relative(dir, p);
-    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return OFF_LIMITS.some((d) => within(d, p)) && !OFF_LIMITS_EXCEPT.some((d) => within(d, p));
+}
+
+// ── does a command reach the data folder? ───────────────────────────────
+// First by places: each word of the command that may be a path is made absolute (~, $HOME, %USERPROFILE% and
+// $env:USERPROFILE are the home folder; Git Bash's /c/… is C:/…; a relative word from the work folder, from every
+// folder a cd / pushd / Set-Location in the line names, and from the home folder when a cd names no folder) and
+// checked against OFF_LIMITS. The words inside a quoted command (sh -c "…", node -e "…") are checked the same way. A
+// glob is checked against the folders it could match (cat ~/.crunch*/config.json). A word that still holds an
+// unknown variable and names the data folder's own name ($D/.crunch-code/config.json) counts too: what the variable
+// holds can't be known.
+// Then by the data folder's name (.crunch-code, also as a glob .crunch*), where the place can't be read from a word:
+// - the name in a word that is not only a path: code (a call, a join, a +, a comma) or a variable;
+// - a word that starts with /.crunch-code or \.crunch-code (what is left of a join: homedir() + '/.crunch-code/…');
+// - the name in a relative word while the command also names the home folder (homedir, expanduser, $HOME,
+//   USERPROFILE, getenv, GetFolderPath, a lone ~ …): Join-Path ~ .crunch-code.
+// So a repository's own .crunch-code/rules.md, named as a plain relative path from the work folder, passes.
+const HOME_VARS = /^(?:~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%|\$USERPROFILE)(?=[\\/]|$)/i;
+const CD_WORDS = /(?:^|[\s;&|(])(?:cd|pushd|chdir|set-location|sl)\s+(?:\/d\s+)?(?:"([^"]*)"|'([^']*)'|([^\s;&|()]+))/gi;
+// a cd that names no folder (bash: the home folder)
+const CD_HOME = /(?:^|[\s;&|(])(?:cd|chdir|set-location|sl)\s*(?=$|[;&|)\r\n])/i;
+// the default data folder's name, also as a glob (.crunch*). ".crunch" followed by a separator, a space, a quote, a
+// comma or the end is a repository's old .crunch/ folder (server/prohibitions.js moves it), not the data folder
+const NAME_WORD = /\.crunch(?![\\/\s"'`;&|)<>,]|$)/i;
+// a word that is a path and nothing else (letters of any language, digits, _ . ~ : / \ - and a glob's * ?), or
+// key=path
+const PLAIN_WORD = /^(?:[\p{L}\p{N}_-]+=)?[\p{L}\p{N}_.~:\/\\*?-]+$/u;
+// words that name the home folder in code or in a shell
+const HOME_WORDS = /home_?dir|expanduser|userprofile|homepath|homedrive|getenv|getfolderpath|specialfolder|\benviron\b|user\.home|(?:path|dir)\.home\b|\$\{?home\b|env:home\b/i;
+const HOME_WORDS_CASED = /\bHOME\b|(?:^|[\s(,='"])~(?=$|[\s),;|&'"])/;
+const isAbs = (s) => path.isAbsolute(s) || /^[A-Za-z]:[\\/]/.test(s);
+// (\ is read as / on every OS: a Windows path in a command run elsewhere is still caught)
+function expandWord(word) {
+  let s = String(word || '').replace(HOME_VARS, os.homedir()).replace(/\\/g, '/');
+  if (process.platform === 'win32') {
+    const m = /^\/([a-zA-Z])(?=\/|$)/.exec(s);
+    if (m) s = `${m[1]}:${s.slice(2) || '/'}`;
+  }
+  return s;
+}
+// the words of a command line (quoted ones whole), and the part after "=" of a word (--out=…)
+function commandWords(text) {
+  const out = [];
+  for (const m of String(text || '').matchAll(/"([^"]*)"|'([^']*)'|([^\s"'`;&|()<>]+)/g)) {
+    const w = m[1] ?? m[2] ?? m[3] ?? '';
+    if (!w) continue;
+    out.push(w);
+    const eq = w.indexOf('=');
+    if (eq > 0 && eq < w.length - 1) out.push(w.slice(eq + 1));
+  }
+  return out;
+}
+// a glob path (absolute) that could match one of the off-limits folders or something inside it
+function globReaches(globAbs) {
+  const segs = (p) => path.resolve(p).replace(/\\/g, '/').split('/').filter(Boolean);
+  const g = String(globAbs).replace(/\\/g, '/').split('/').filter(Boolean);
+  const flags = process.platform === 'win32' ? 'i' : '';
+  const segRe = (s) => new RegExp(`^${s.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, flags);
+  return OFF_LIMITS.some((d) => {
+    const ds = segs(d);
+    if (g.length < ds.length) return false;
+    return ds.every((seg, i) => segRe(g[i]).test(seg));
+  });
+}
+export function touchesDataDir(text, cwd = null) {
+  const src = String(text || '');
+  const names = OFF_LIMITS.map((d) => path.basename(d).toLowerCase());
+  const bases = [];
+  if (cwd) bases.push(path.resolve(cwd));
+  if (CD_HOME.test(src)) bases.push(os.homedir());
+  for (const m of src.matchAll(CD_WORDS)) {
+    const w = expandWord(m[1] ?? m[2] ?? m[3] ?? '');
+    if (!w || /[$%*?]/.test(w)) continue;
+    if (isAbs(w)) bases.push(path.resolve(w));
+    else if (cwd) bases.push(path.resolve(cwd, w));
+  }
+  const nameSaid = NAME_WORD.test(src);
+  const homeSaid = HOME_WORDS.test(src) || HOME_WORDS_CASED.test(src);
+  // a word without spaces: the data folder named by a variable or by its name (the rules above)
+  const byName = (part) => {
+    const w = expandWord(part);
+    if (/\$|%[^%\s]+%/.test(w) && names.some((n) => w.toLowerCase().includes(`/${n}`))) return true;
+    if (!nameSaid || !NAME_WORD.test(w)) return false;
+    if (!PLAIN_WORD.test(w)) return true;
+    const bare = w.replace(/^[\p{L}\p{N}_-]+=/u, '');
+    if (/^\/\.crunch/i.test(bare) || /^~[^/]/.test(bare)) return true; // a join's remnant; another person's home (~name)
+    return homeSaid && !isAbs(bare);
   };
-  return OFF_LIMITS.some(within) && !OFF_LIMITS_EXCEPT.some(within);
+  const byPlace = (word) => {
+    const w = expandWord(word);
+    const places = isAbs(w) ? [w] : bases.map((b) => path.join(b, w));
+    for (const p of places) {
+      if (/[*?]/.test(p)) {
+        if (globReaches(p)) return true;
+        continue;
+      }
+      if (offLimits(path.resolve(p))) return true;
+    }
+    return false;
+  };
+  for (const word of commandWords(src)) {
+    if (byPlace(word)) return true;
+    // the words of a quoted command, and the paths inside code (readFileSync('C:/…/config.json'))
+    const parts = /\s/.test(word) ? word.split(/\s+/).filter(Boolean) : [word];
+    for (const part of parts) {
+      if (byName(part)) return true;
+      if (part !== word && byPlace(part)) return true;
+      if (PLAIN_WORD.test(part)) continue;
+      for (const piece of part.split(/[\s"'`;&|()<>,+=[\]]+/)) if (piece && piece !== part && byPlace(piece)) return true;
+    }
+  }
+  return false;
 }
 
 // Stop a command and everything it started (Issue #1). A shell command runs under cmd.exe / sh, and
@@ -1365,7 +1470,7 @@ export async function describeForApproval(name, rawArgs, workspace, opts = {}) {
     const h = commandHeads(cmd, { dialect: opts.dialect, cwd: workspace, writable: roots });
     const always = h.heads ? { heads: h.heads, ...(h.readOnly ? { headsReadOnly: h.readOnly } : {}) } : { headsWhy: h.why };
     const op = { kind: 'command', command: cmd, dialect, cwd: workspace };
-    if (touchesDataDir(cmd)) return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})\n⚠ names the app's own data folder (settings, saved keys): always asked`, risk: 'high', sensitive: true, op, ...always };
+    if (touchesDataDir(cmd, workspace)) return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})\n⚠ names the app's own data folder (settings, saved keys): always asked`, risk: 'high', sensitive: true, op, ...always };
     return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})`, risk: isHighRisk(cmd) ? 'high' : 'medium', op, ...always };
   }
   if (name === 'write_file') {

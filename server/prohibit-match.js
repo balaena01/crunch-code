@@ -549,7 +549,7 @@ export function pathMatches(pattern, abs, root, rel = null) {
   return false;
 }
 
-// the fixed part of a path shape, to look for in text that can't be read (AGENTS.md, .crunch/prohibitions.json)
+// the fixed part of a path shape, to look for in text that can't be read (AGENTS.md, .crunch-code/prohibitions.json)
 function anchorOf(pattern) {
   const pat = slashes(String(pattern || '').trim()).replace(/^\.\//, '').replace(/^(\*\*\/)+/, '');
   const lit = pat.split(/[*?]/)[0];

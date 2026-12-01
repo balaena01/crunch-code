@@ -45,12 +45,15 @@ function pathText(args) {
   return low(slashes(parts.join('\n')));
 }
 
-// a skill's folder as it may be written in a command: absolute (first pass), or by the end of its path from the
-// repository (".claude/skills/<name>/", ".agents/skills/<name>/": a path from the root, or "../.claude/…" from a
-// sub folder; second pass)
+// a skill's folder as it may be written in a command: absolute (first pass), through a turn's folder of links
+// (skill-links/<id>/.claude/skills/<name>/, links.js), or by the end of its path from the repository
+// (".crunch-code/skills/<name>/", ".claude/skills/<name>/", ".agents/skills/<name>/": a path from the root, or
+// "../.crunch-code/…" from a sub folder; last pass)
 const absForm = (skill) => `${low(slashes(path.resolve(skill.dir)))}/`;
+const LINKED = /skill-links\/[^/\s'"]+\/\.claude\/skills\/([a-z0-9][a-z0-9-]{0,39})\//;
 function tailForm(skill) {
-  if (skill.place === 'repo') return `.claude/skills/${low(skill.name)}/`;
+  if (skill.place === 'repo') return `.crunch-code/skills/${low(skill.name)}/`;
+  if (skill.place === 'claude') return `.claude/skills/${low(skill.name)}/`;
   if (skill.place === 'agents') return `.agents/skills/${low(skill.name)}/`;
   return null;
 }
@@ -66,7 +69,8 @@ export function callSkill(ev, { skills = [], workspace = null, harness = null } 
     const want = String(n || '').trim().replace(/^\//, '');
     const bare = want.includes(':') ? want.split(':').pop() : want;
     if (!bare) return null;
-    const hit = skills.find((s) => s.name === bare && (s.place === 'repo' || s.place === 'home')) || skills.find((s) => s.name === bare);
+    // the one handed over first (repo, home, claude, agents: the list's order), else a CLI's own
+    const hit = skills.find((s) => s.name === bare && s.place !== 'cli') || skills.find((s) => s.name === bare);
     if (hit) return hit;
     const where = harness === 'claude-code' ? 'claude' : harness || 'agent';
     return { key: `cli:${where}:${want.toLowerCase().slice(0, 80)}`, name: want.slice(0, 80), place: 'cli', where, look: { icon: '🃏', color: '#ffe14f' }, standIn: true };
@@ -80,6 +84,11 @@ export function callSkill(ev, { skills = [], workspace = null, harness = null } 
   const text = pathText(a);
   if (!text || !/skills\//.test(text)) return null;
   for (const s of skills) if (!s.standIn && text.includes(absForm(s))) return { skill: s, how: 'path' };
+  const linked = LINKED.exec(text);
+  if (linked) {
+    const s = byName(linked[1]);
+    if (s && !s.standIn) return { skill: s, how: 'path' };
+  }
   for (const s of skills) {
     const tail = tailForm(s);
     if (tail && hasTail(text, tail)) return { skill: s, how: 'path' };

@@ -82,7 +82,7 @@ export async function suggestUnitChecks({ check }) {
   check(rs.decide(path.join(r1, 'pkg')).reason === 'seen' && rs.decide(path.join(r1, 'pkg'), { ignoreSeen: true }).ask && rs.suggestState(path.join(r1, 'pkg')).state === 'later', '"later" for these files: not asked again (the GRIMOIRE page can still open it)');
   fs.rmSync(path.join(r1, 'pkg', 'CLAUDE.md'));
   check(rs.decide(path.join(r1, 'pkg')).reason === 'same', 'a file that was removed does not count');
-  fs.writeFileSync(path.join(r1, '.crunch', 'prohibitions.json'), '{ broken');
+  fs.writeFileSync(path.join(r1, '.crunch-code', 'prohibitions.json'), '{ broken');
   check(rs.decide(r1).reason === 'unreadable', 'an unreadable list: nothing to ask (the page says so)');
 
   // the candidate check: quote → line, unreadable shape dropped, examples against the real matcher, known ones out
@@ -149,7 +149,7 @@ export async function suggestServerChecks({ check, request, sse, sleep, dataDir,
   const types = (t) => t.evs.map((e) => e.type).filter((x) => !x.startsWith('stream.'));
   const fileOf = (repo) => {
     try {
-      return JSON.parse(fs.readFileSync(path.join(repo, '.crunch', 'prohibitions.json'), 'utf8'));
+      return JSON.parse(fs.readFileSync(path.join(repo, '.crunch-code', 'prohibitions.json'), 'utf8'));
     } catch {
       return null;
     }

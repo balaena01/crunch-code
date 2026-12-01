@@ -13,7 +13,7 @@
 // The page's own action: no prohibition check (like the GRIMOIRE editors). Nothing here calls a model.
 import fs from 'node:fs';
 import path from 'node:path';
-import { listSkills, publicSkill, parseFrontmatter, readSkill, HOME_SKILLS, HOME_ROOT, NAME, LIMITS } from './index.js';
+import { listSkills, givenSkills, publicSkill, parseFrontmatter, readSkill, HOME_SKILLS, SKILLS_DIR, REPO_DIR, NAME, LIMITS } from './index.js';
 import { usage } from './usage.js';
 import { HttpError } from '../sessions.js';
 import { msg } from '../i18n.js';
@@ -28,7 +28,9 @@ const inside = (dir, p) => {
 // the deck for a work folder
 export function deckOf(workspace, { harnesses = null } = {}) {
   const list = listSkills(workspace);
-  const skills = list.skills.map((s) => ({ ...publicSkill(s, list.root), card: usage.cardOf(s.key) }));
+  // given: the one skill of its name that is handed over (repo, home, claude, agents: the first)
+  const given = new Set(givenSkills(list).map((s) => s.key));
+  const skills = list.skills.map((s) => ({ ...publicSkill(s, list.root), given: given.has(s.key), card: usage.cardOf(s.key) }));
   const known = new Set(skills.map((s) => s.key));
   // a CLI's own skill used by name that is not in its folder (a plugin's skill): counted, shown read only
   const standIns = usage.standIns(known).map((x) => ({ ...x, rel: '', description: '', look: { icon: '🃏', color: '#ffe14f' }, files: [], problems: [], editable: false, standIn: true, card: usage.cardOf(x.key) }));
@@ -98,7 +100,7 @@ export function removeItem(workspace, key) {
   const { s, list } = find(workspace, key);
   editable(s);
   const base = s.place === 'home' ? HOME_SKILLS : path.dirname(s.dir);
-  // only a folder right inside a skills folder (…/.claude/skills/<name>)
+  // only a folder right inside a skills folder (<repo>/.crunch-code/skills/<name>, DATA_DIR/skills/<name>)
   if (path.basename(base) !== 'skills' || !inside(base, s.dir) || path.dirname(s.dir) !== base || !NAME.test(s.name)) throw keyed(400, 'err.skills.badPlace');
   fs.rmSync(s.dir, { recursive: true, force: true });
   usage.move(s.key, null);
@@ -111,13 +113,13 @@ export function moveItem(workspace, key, to) {
   editable(s);
   if (to !== 'home' && to !== 'repo') throw keyed(400, 'err.skills.badPlace');
   if (to === s.place) throw keyed(400, 'err.skills.samePlace');
-  const destBase = to === 'home' ? HOME_SKILLS : path.join(list.root, '.claude', 'skills');
+  const destBase = to === 'home' ? HOME_SKILLS : path.join(list.root, REPO_DIR, 'skills');
   const dest = path.join(destBase, s.name);
   if (fs.existsSync(dest)) throw keyed(409, 'err.skills.exists', { name: s.name });
   fs.mkdirSync(destBase, { recursive: true });
   fs.cpSync(s.dir, dest, { recursive: true, errorOnExist: true });
   fs.rmSync(s.dir, { recursive: true, force: true });
-  const moved = readSkill(dest, { place: to, base: to === 'home' ? HOME_ROOT : list.root });
+  const moved = readSkill(dest, { place: to, base: to === 'home' ? SKILLS_DIR : list.root });
   usage.move(s.key, moved.key);
   usage.mark(moved, 'moved', { by: 'user' });
   return { key: moved.key };

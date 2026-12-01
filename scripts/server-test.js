@@ -136,9 +136,10 @@ if (!record) {
     check(r.ok && wr.ok && wg.ok && /task\.txt/.test(wg.output), `a worker in its worktree reads, writes and searches as usual: ${r.output.slice(0, 60)} / ${wr.output.slice(0, 60)}`);
     r = await executeTool('read_file', { path: '../../../config.json' }, wt);
     check(!r.ok, 'a worker cannot climb out of its worktree to the settings');
+    // commands: decided by the place a word names, not by its letters (server/tools.js touchesDataDir)
+    check(!tools.touchesDataDir(`cd ${wt} && npm test`) && !tools.touchesDataDir('npm test', wt), 'a command in a worker\'s own worktree is not flagged');
+    check(tools.touchesDataDir(`type ${path.join(fake, 'worktrees', '..', 'config.json')}`) && tools.touchesDataDir('cat ../../../config.json', wt) && tools.touchesDataDir('cat ~/.crunch*/config.json'), 'climbing out of worktrees (absolute or relative), or a glob that reaches the folder, is flagged');
     tools.OFF_LIMITS_EXCEPT.pop();
-    check(!tools.touchesDataDir('cd C:\\Users\\me\\.crunch-code\\worktrees\\r1\\t1 && npm test'), 'a command in a worker\'s own worktree is not flagged');
-    check(tools.touchesDataDir('type C:\\Users\\me\\.crunch-code\\worktrees\\..\\config.json') && tools.touchesDataDir('cat ~/.crunch*/config.json'), 'climbing out of worktrees, or a glob of the folder name, is flagged');
     tools.OFF_LIMITS.pop();
     fs.rmSync(fake, { recursive: true, force: true });
     {

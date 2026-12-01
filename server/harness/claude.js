@@ -26,7 +26,7 @@ import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin
 import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, safeEnv } from '../tools.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
-import { homeRoot } from '../skills/index.js';
+import { linkSkills } from '../skills/links.js';
 
 export const ID = 'claude-code';
 export const LABEL = 'Claude Code';
@@ -162,13 +162,18 @@ export async function logout() {
 }
 
 // ── the skills Claude Code sees in a folder (GUILD → SKILLS "check"), from the same handshake (no tokens used) ──
-// → [{ name, description }] of the commands it lists (skills and slash commands), with the home skills added the
-// way a turn adds them; null when it is not installed
+// → [{ name, description }] of the commands it lists (skills and slash commands), with the skills' links added the
+// way a turn adds them (and removed after); null when it is not installed
 export function seenSkills({ cwd } = {}) {
   const b = bin();
   if (!b) return Promise.resolve(null);
-  const home = homeRoot();
-  return initAnswer(b, { cwd, extraArgs: home ? ['--add-dir', home] : [] }).then((r) => (Array.isArray(r.commands) ? r.commands : []).map((c) => ({ name: String((c && c.name) || ''), description: String((c && c.description) || '').slice(0, 200) })).filter((c) => c.name));
+  const links = linkSkills(cwd, { native: 'claude', tag: 'probe' });
+  return initAnswer(b, { cwd, extraArgs: links ? ['--add-dir', links.root] : [] })
+    .then((r) => (Array.isArray(r.commands) ? r.commands : []).map((c) => ({ name: String((c && c.name) || ''), description: String((c && c.description) || '').slice(0, 200) })).filter((c) => c.name))
+    .finally(() => {
+      // (the process is stopped by now: initAnswer kills it when it answers)
+      if (links) setTimeout(() => links.dispose(), 500);
+    });
 }
 
 // ── models: the CLI's own list, from the SDK initialize handshake (no tokens used) ──
@@ -228,7 +233,8 @@ const within = (dir, p) => {
 // what Claude Code can do for the prohibitions (server/prohibitions.js): its PreToolUse hook shows every tool
 // call before it runs, a deny carries words for the model, and the appended prompt is given every turn.
 // For the backstage model (server/backstage.js): answers in a JSON schema (--json-schema), every tool off (--tools "").
-// Skills (server/skills/): it reads .claude/skills itself, and the home skills through --add-dir ('claude')
+// Skills (server/skills/): it reads .claude/skills itself, and the others through a folder of links given with
+// --add-dir ('claude')
 export const CAPS = { preToolHook: true, reasons: true, instructionsEachTurn: true, structured: 'schema', toolsOff: true, skills: 'claude' };
 
 // the change a file tool makes, for the prohibitions' operation (details.op.change)
@@ -382,10 +388,11 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
   // READ ONLY uses plan mode so Claude plans instead of trying edits that would be refused
   const args = [...BASE_ARGS, '--include-partial-messages', '--permission-mode', permission === 'read' ? 'plan' : 'default'];
   if (scratch) args.push('--add-dir', scratch);
-  // the person's own skills (server/skills/): Claude Code loads <dir>/.claude/skills of an added folder. The
-  // repository's .claude/skills it reads by itself
-  const skillsHome = !noTools && skills !== false ? homeRoot() : null;
-  if (skillsHome) args.push('--add-dir', skillsHome);
+  // the skills (server/skills/): Claude Code loads <dir>/.claude/skills of an added folder, so this turn gets a
+  // folder of links to the ones it does not read by itself (the repository's .crunch-code/skills, DATA_DIR/skills,
+  // .agents/skills; one per name). The links go when the process ends (server/skills/links.js)
+  const links = !noTools && skills !== false ? linkSkills(workspace, { native: 'claude', tag: scratch ? path.basename(scratch) : '' }) : null;
+  if (links) args.push('--add-dir', links.root);
   if (model && model !== 'default') args.push('--model', model);
   if (effort && effort !== 'off') args.push('--effort', effort);
   if (resume) args.push('--resume', resume);
@@ -406,13 +413,17 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
   // the prohibitions alone (approvals.js checkProhibited), when the session gives it: the hook is registered then
   const hookCheck = approve && typeof approve.check === 'function' ? approve.check : null;
 
-  return new Promise((resolve, reject) => {
+  const turn = new Promise((resolve, reject) => {
     const child = spawnBin(b, args, { cwd: workspace, env: { ...safeEnv(b.keep), ...STATE_ENV } });
     const exited = new Promise((r) => child.once('exit', r));
     child.stdin.on('error', () => {}); // a process gone before a write: its exit says what happened
     if (mcp) {
       child.once('exit', () => mcp.dispose());
       child.once('error', () => mcp.dispose());
+    }
+    if (links) {
+      child.once('exit', () => links.dispose());
+      child.once('error', () => links.dispose());
     }
     // this process under its Claude Code session id (from --resume, then from init)
     let liveId = null;
@@ -832,4 +843,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     send({ type: 'control_request', request_id: 'init', request: { subtype: 'initialize', hooks: hookCheck ? HOOKS : null } });
     send({ type: 'user', message: { role: 'user', content: toClaudeContent(last && last.content) }, parent_tool_use_id: null, session_id: resume || '' });
   });
+  // the process could not even start: its links go now
+  if (links) turn.catch(() => links.dispose());
+  return turn;
 }
