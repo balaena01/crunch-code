@@ -3295,12 +3295,13 @@ export class Guild {
       touch();
     });
     paint();
-    B.append(row(t('guild.set.bsModel'), t('guild.set.bsModelHelp'), h('div.gd-bs', modelSel, now), 'stack'));
+    // gd-bsrow / gd-bsjob: a model's name can be long; the menus shrink to the screen (web/guild.css)
+    B.append(row(t('guild.set.bsModel'), t('guild.set.bsModelHelp'), h('div.gd-bs', modelSel, now), 'stack.gd-bsrow'));
     const jobSel = select(opts(true, c.backstage.jobs.prohibitions), c.backstage.jobs.prohibitions || 'same', (v) => {
       c.backstage.jobs.prohibitions = v;
       touch();
     });
-    B.append(row(t('guild.set.bsJob.prohibitions'), t('guild.set.bsJobHelp'), jobSel));
+    B.append(row(t('guild.set.bsJob.prohibitions'), t('guild.set.bsJobHelp'), jobSel, 'gd-bsjob'));
     B.append(h('p.gd-bs-data', t('guild.set.bsData')));
   }
 }

@@ -1,0 +1,239 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "file": "CLAUDE.md",
+      "sha256": "336cc4fbf19beaada7ccf9986414fa91851a8d7a07dfb3ccbe800a69eed0ab49",
+      "size": 11,
+      "checkedAt": "2026-12-01T13:20:16.549Z"
+    },
+    {
+      "file": "AGENTS.md",
+      "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296",
+      "size": 3034,
+      "checkedAt": "2026-12-01T13:20:16.549Z"
+    }
+  ],
+  "items": [
+    {
+      "id": "p-a3d3ea",
+      "text": "ポート 3939 の本番サーバーを止めない・再起動しない（ユーザーかレビュー役が頼んだときだけ）。",
+      "enabled": true,
+      "commands": [],
+      "paths": [],
+      "source": {
+        "file": "AGENTS.md",
+        "line": 7,
+        "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
+      },
+      "by": "suggested",
+      "updatedAt": "2026-12-01T13:20:16.549Z"
+    },
+    {
+      "id": "p-f262e4",
+      "text": "コマンド行の文字を手がかりにプロセスを探して止めない（自分が起動した PID だけを止める）。",
+      "enabled": true,
+      "commands": [
+        "pkill -f *",
+        "killall *"
+      ],
+      "paths": [],
+      "examples": [
+        "$ pkill -f server/index.js",
+        "$ pkill -f chrome",
+        "$ killall node"
+      ],
+      "source": {
+        "file": "AGENTS.md",
+        "line": 10,
+        "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
+      },
+      "by": "suggested",
+      "updatedAt": "2026-12-01T13:20:16.549Z"
+    },
+    {
+      "id": "p-a7e772",
+      "text": "全部を許可するモード（--dangerously-skip-permissions など）は使わない。",
+      "enabled": true,
+      "commands": [
+        "* --dangerously-skip-permissions",
+        "* --dangerously-skip-permissions *"
+      ],
+      "paths": [],
+      "examples": [
+        "$ claude --dangerously-skip-permissions",
+        "$ codex --dangerously-skip-permissions"
+      ],
+      "source": {
+        "file": "AGENTS.md",
+        "line": 34,
+        "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
+      },
+      "by": "suggested",
+      "updatedAt": "2026-12-01T13:20:16.549Z"
+    },
+    {
+      "id": "p-12624f",
+      "text": "コミットとプッシュは、頼まれたときだけ行う。",
+      "enabled": true,
+      "commands": [
+        "git commit",
+        "git commit *",
+        "git push",
+        "git push *"
+      ],
+      "paths": [],
+      "examples": [
+        "$ git commit -m \"fix\"",
+        "$ git push origin main"
+      ],
+      "source": {
+        "file": "AGENTS.md",
+        "line": 17,
+        "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
+      },
+      "by": "suggested",
+      "updatedAt": "2026-12-01T13:20:16.549Z"
+    },
+    {
+      "id": "p-c8dd36",
+      "text": "git add -A は使わず、ファイルを1つずつ指定する。",
+      "enabled": true,
+      "commands": [
+        "git add -A",
+        "git add -A *",
+        "git add --all",
+        "git add --all *"
+      ],
+      "paths": [],
+      "examples": [
+        "$ git add -A",
+        "$ git add --all",
+        "$ git add -A ."
+      ],
+      "source": {
+        "file": "AGENTS.md",
+        "line": 16,
+        "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
+      },
+      "by": "suggested",
+      "updatedAt": "2026-12-01T13:20:16.549Z"
+    },
+    {
+      "id": "p-566d19",
+      "text": "ファイルの書き換えを node -e・sed -i・cat >> などのコマンドで行わない（編集ツールを使う）。",
+      "enabled": true,
+      "commands": [
+        "sed -i *",
+        "cat > *",
+        "cat >> *",
+        "node -e *writeFile*",
+        "node -e *appendFile*"
+      ],
+      "paths": [],
+      "examples": [
+        "$ sed -i 's/a/b/' web/js/app.js",
+        "$ cat >> README.md",
+        "$ node -e \"fs.writeFileSync('a','b')\""
+      ],
+      "source": {
+        "file": "AGENTS.md",
+        "line": 15,
+        "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
+      },
+      "by": "suggested",
+      "updatedAt": "2026-12-01T13:20:16.549Z"
+    },
+    {
+      "id": "p-f64c34",
+      "text": "server/index.js を node で直接 import しない。",
+      "enabled": true,
+      "commands": [
+        "node -e *server/index.js*",
+        "node -r *server/index.js*",
+        "node --import *server/index.js*"
+      ],
+      "paths": [],
+      "examples": [
+        "$ node -e \"require('./server/index.js')\""
+      ],
+      "source": {
+        "file": "AGENTS.md",
+        "line": 9,
+        "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
+      },
+      "by": "suggested",
+      "updatedAt": "2026-12-01T13:20:16.549Z"
+    },
+    {
+      "id": "p-ab3c88",
+      "text": "API キー、トークン、メールアドレス、組織名を、画面にもログにも出さない。",
+      "enabled": true,
+      "commands": [],
+      "paths": [],
+      "source": {
+        "file": "AGENTS.md",
+        "line": 32,
+        "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
+      },
+      "by": "suggested",
+      "updatedAt": "2026-12-01T13:20:16.549Z"
+    },
+    {
+      "id": "p-ddf8ed",
+      "text": "テストで、本物のモデルや API を呼ばない。",
+      "enabled": true,
+      "commands": [],
+      "paths": [],
+      "source": {
+        "file": "AGENTS.md",
+        "line": 28,
+        "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
+      },
+      "by": "suggested",
+      "updatedAt": "2026-12-01T13:20:16.549Z"
+    },
+    {
+      "id": "p-3837f9",
+      "text": "アプリのコードでは git をシェル経由で動かさない（execFile を使う）。",
+      "enabled": true,
+      "commands": [],
+      "paths": [],
+      "source": {
+        "file": "AGENTS.md",
+        "line": 33,
+        "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
+      },
+      "by": "suggested",
+      "updatedAt": "2026-12-01T13:20:16.549Z"
+    },
+    {
+      "id": "p-901055",
+      "text": "一時ファイルをリポジトリの中（相対パス）に作らない。",
+      "enabled": true,
+      "commands": [],
+      "paths": [],
+      "source": {
+        "file": "AGENTS.md",
+        "line": 14,
+        "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
+      },
+      "by": "suggested",
+      "updatedAt": "2026-12-01T13:20:16.549Z"
+    },
+    {
+      "id": "p-38af87",
+      "text": "頼まれた範囲の外のファイルには触らない。",
+      "enabled": true,
+      "commands": [],
+      "paths": [],
+      "source": {
+        "file": "AGENTS.md",
+        "line": 16,
+        "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
+      },
+      "by": "suggested",
+      "updatedAt": "2026-12-01T13:20:16.549Z"
+    }
+  ]
+}
