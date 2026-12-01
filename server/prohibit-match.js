@@ -1,0 +1,813 @@
+// Prohibitions: does an operation match one? (server/prohibitions.js keeps the list, approvals.js asks here
+// before anything else, whatever the permission mode or an ALWAYS says.)
+//
+// An operation (op) is the same shape for every harness (tools.js describeForApproval and each harness):
+//   { kind: 'command', command, dialect: 'posix' | 'cmd' | 'both', cwd }
+//   { kind: 'write', paths: [absolute…], cwd }      a file written, edited, deleted or moved
+//   { kind: 'read',  paths: [absolute…], cwd }      a file read (only prohibitions with reads: true)
+//
+// A command shape (one line, written like a command):
+//   - the first word is the program: case, .exe and the folder do not count; PowerShell's aliases are the same
+//     program (rm / del / ri = Remove-Item, kill / spps = Stop-Process…)
+//   - words that start with - (and short Windows switches like /F, /PID, Git Bash's //F) are options: anywhere
+//     in the command, in any order. -vA holds -A; --x=v is --x; for PowerShell, case does not count and a
+//     shortened name is the same (-Rec = -Recurse). SAME_OPTIONS lists options that mean the same (--all = -A)
+//   - other words before the first option (subcommands): the command's first words, in this order (git's -C
+//     <dir> and -c <x=y> are skipped); other words after the first option: anywhere in the command
+//   - * inside a word is any characters
+// A path shape: from the repository root, with / (\ counts as /; case does not count on Windows); * within one
+// folder, ** across folders; a shape without / (.env) is that name in any folder; absolute shapes (C:/…, ~/…)
+// work too. A folder's shape covers the files in it.
+//
+// The command is split leniently into units (one simple command each): at ; && || | & and line breaks, and
+// inside $( ), backticks, ( ), { }, bash -c "…", cmd /c, powershell -Command / -EncodedCommand, eval, iex,
+// watch, ssh; a program in front (timeout, env, sudo, npx, xargs, find -exec…) gives a unit for what it runs.
+// Quotes and escapes (\ ^ `) are taken off before words are compared. What can't be read for sure (a variable
+// as the program or among the words, code given as text to node -e / python -c / awk / sed, a heredoc, an
+// unclosed quote) is read as text: a shape matches it when its program and words are all in that text.
+// This errs on the side of matching: a prohibition stops more, never less.
+
+import os from 'node:os';
+import path from 'node:path';
+import { READ_ONLY } from './tools.js';
+
+const WIN = process.platform === 'win32';
+const MAX_DEPTH = 4;
+const MAX_UNITS = 400;
+const NUL = '\u0000';
+
+// ── program names ───────────────────────────────────────────────────────
+export function progNameOf(word) {
+  const base = String(word || '').replace(/\\+/g, '/').split('/').pop() || '';
+  return base.replace(/\.(exe|cmd|bat|com|ps1)$/i, '').toLowerCase();
+}
+const PS_GROUPS = [
+  ['remove-item', 'rm', 'del', 'ri', 'rd', 'rmdir', 'erase'],
+  ['stop-process', 'kill', 'spps'],
+  ['copy-item', 'cp', 'copy', 'cpi'],
+  ['move-item', 'mv', 'move', 'mi'],
+  ['set-content', 'sc'],
+  ['add-content', 'ac'],
+  ['get-content', 'cat', 'type', 'gc'],
+  ['invoke-expression', 'iex'],
+  ['start-process', 'start', 'saps'],
+  ['set-location', 'cd', 'chdir', 'sl'],
+  ['get-childitem', 'ls', 'dir', 'gci'],
+  ['new-item', 'ni'],
+  ['rename-item', 'ren', 'rni'],
+  ['clear-content', 'clc'],
+  ['invoke-webrequest', 'iwr', 'curl', 'wget'],
+];
+const GROUP_OF = new Map();
+for (const g of PS_GROUPS) for (const n of g) GROUP_OF.set(n, g[0]);
+export const PS_ALIASES = PS_GROUPS.map((g) => ({ cmdlet: g[0], aliases: g.slice(1) }));
+const sameProgram = (a, b) => a === b || (GROUP_OF.has(a) && GROUP_OF.get(a) === GROUP_OF.get(b));
+const isCmdletName = (n) => /^[a-z]+-[a-z]+$/.test(n);
+
+// options that mean the same, per program (and subcommand)
+export const SAME_OPTIONS = {
+  'git add': [['-A', '--all', '--no-ignore-removal']],
+  'git push': [['-f', '--force', '--force-with-lease', '--force-if-includes']],
+  'git commit': [['-a', '--all'], ['-n', '--no-verify']],
+  'git clean': [['-f', '--force']],
+  'git checkout': [['-f', '--force']],
+  'git switch': [['-f', '--force', '--discard-changes']],
+  rm: [['-r', '-R', '--recursive'], ['-f', '--force']],
+};
+const GIT_VALUES = /^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env|--super-prefix|--attr-source)$/;
+
+// ── words ───────────────────────────────────────────────────────────────
+// an option word: -x, --x, /X (a short Windows switch, letters only), //X (Git Bash)
+const isOptWord = (w) => /^-/.test(w) || /^\/\/?[A-Za-z?][A-Za-z0-9:_-]*$/.test(w);
+const slashOpt = (w) => w.replace(/^\/\//, '/');
+const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const hasVarText = (s) => /\$|%[^%\s]+%/.test(String(s || ''));
+const globRe = (pat, flags = 'i') => new RegExp(`^${String(pat).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, flags);
+const variants = (w) => (w.text === w.alt ? [w.text] : [w.text, w.alt]);
+
+// ── splitting a line into units ─────────────────────────────────────────
+const SH_LEAD = /^(do|then|else|elif|if|while|until|!)$/;
+const SH_END = /^(done|fi|esac)$/;
+const CD = new Set(['cd', 'chdir', 'pushd', 'set-location', 'sl']);
+const WRAPPERS = new Set(['timeout', 'gtimeout', 'env', 'nice', 'ionice', 'nohup', 'setsid', 'unbuffer', 'builtin', 'command', 'time', 'exec', 'stdbuf', 'sudo', 'doas', 'start', 'start-process', 'saps', 'call', 'watch', 'npx', 'pnpx', 'bunx', 'uvx', 'xargs', 'parallel', 'nocorrect', 'noglob', 'chronic', 'caffeinate']);
+const WRAPPERS2 = new Set(['npm exec', 'npm x', 'pnpm exec', 'pnpm dlx', 'yarn exec', 'yarn dlx', 'bun x', 'uv run', 'poetry run', 'pipenv run', 'pdm run', 'conda run', 'bundle exec']);
+const SH = /^(bash|sh|zsh|dash|ksh|fish|ash|mksh|su)$/;
+// code given as text: per program, the options whose value is code (sed and awk: their script)
+const CODE_OPTS = [
+  [/^(node|nodejs|bun)$/, /^(-e|-p|-pe|-ep|--eval|--print)(=|$)/],
+  [/^(python[\d.]*|py|pythonw)$/, /^-[A-Za-z]*c$/],
+  [/^(perl|ruby)$/, /^-[A-Za-z]*[eE]$/],
+  [/^php$/, /^-[rR]$/],
+  [/^(osascript|rscript|lua)$/, /^-e$/],
+  [/^(sed|gsed)$/, /^(-e|--expression)(=|$)/],
+  [/^(awk|gawk|mawk|nawk)$/, /^(-e|--source)(=|$)/],
+];
+// the code a program is given as text (not its file arguments), or []
+function codeTexts(name, args) {
+  const row = CODE_OPTS.find(([p]) => p.test(name));
+  if (!row && name === 'deno') {
+    const at = args.findIndex((w) => w.alt === 'eval');
+    return at >= 0 ? args.slice(at + 1).map((w) => w.text) : [];
+  }
+  if (!row) return [];
+  const out = [];
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k].alt;
+    if (!row[1].test(a)) continue;
+    const eq = a.indexOf('=');
+    if (eq > 0 && /^--/.test(a)) out.push(a.slice(eq + 1));
+    else if (k + 1 < args.length) out.push(args[++k].text);
+  }
+  // sed and awk without -e: the first word that is not an option (or an option's value) is the script
+  if (!out.length && /^(sed|gsed|awk|gawk|mawk|nawk)$/.test(name) && !args.some((w) => /^(-f|--file)/.test(w.alt))) {
+    for (let k = 0; k < args.length; k++) {
+      if (/^(-F|-v|--assign|--field-separator|-l)$/.test(args[k].alt)) k++;
+      else if (!/^-/.test(args[k].alt)) {
+        out.push(args[k].text);
+        break;
+      }
+    }
+  }
+  return out;
+}
+const PWSH_COMMAND = /^[-/](c|co|com|comm|comma|comman|command)$/i;
+const PWSH_ENCODED = /^[-/](e|ec|en|enc|enco|encod|encode|encoded|encodedc\w*)$/i;
+
+// the index just past the matching close of text[open], skipping quotes; text.length when it never closes
+function closeOf(text, at, open, close, dialect) {
+  let depth = 0;
+  for (let k = at; k < text.length; k++) {
+    const ch = text[k];
+    if (ch === '"') {
+      k++;
+      while (k < text.length && text[k] !== '"') k += dialect !== 'cmd' && text[k] === '\\' ? 2 : 1;
+    } else if (ch === "'" && dialect !== 'cmd') {
+      const e = text.indexOf("'", k + 1);
+      k = e < 0 ? text.length : e;
+    } else if (ch === open) depth++;
+    else if (ch === close && --depth === 0) return k;
+  }
+  return text.length;
+}
+
+function parse(text, dialect, env, out) {
+  if (dialect === 'both') {
+    parse(text, 'posix', env, out);
+    parse(text, 'cmd', env, out);
+    return;
+  }
+  if (env.depth > MAX_DEPTH || out.units.length > MAX_UNITS) {
+    out.opaque.push({ text, via: env.via });
+    return;
+  }
+  const n = text.length;
+  let i = 0;
+  let words = [];
+  let cur = null;
+  let start = -1;
+  let redirects = [];
+  let pending = null;
+  let cwd = env.cwd;
+  const word = () => (cur = cur || { text: '', alt: '', quoted: false });
+  const add = (t, a = t) => {
+    word();
+    cur.text += t;
+    cur.alt += a;
+  };
+  const flush = () => {
+    if (!cur) return;
+    if (pending === 'heredoc') pending = null; // the end word of <<EOF
+    else if (pending) {
+      redirects.push({ word: cur, mode: pending });
+      pending = null;
+    } else words.push(cur);
+    cur = null;
+  };
+  const finish = (end) => {
+    flush();
+    if (words.length || redirects.length) cwd = emitCommand(words, redirects, text.slice(Math.max(0, start), end).trim(), dialect, { ...env, cwd }, out);
+    words = [];
+    redirects = [];
+    start = -1;
+    pending = null;
+  };
+  const sub = (inner, via, d = dialect) => parse(inner, d, { depth: env.depth + 1, cwd, via: [...env.via, via], line: env.line }, out);
+  const unclosed = () => out.opaque.push({ text, via: env.via });
+  while (i < n) {
+    const c = text[i];
+    if (c === ' ' || c === '\t') {
+      flush();
+      i++;
+      continue;
+    }
+    if (start < 0) start = i;
+    if (c === '\n' || c === '\r' || c === ';') {
+      finish(i);
+      i++;
+      continue;
+    }
+    if (c === '&') {
+      if (text[i + 1] === '>') {
+        flush();
+        pending = 'write';
+        i += text[i + 2] === '>' ? 3 : 2;
+        continue;
+      }
+      finish(i);
+      i += text[i + 1] === '&' ? 2 : 1;
+      continue;
+    }
+    if (c === '|') {
+      finish(i);
+      i += text[i + 1] === '|' || text[i + 1] === '&' ? 2 : 1;
+      continue;
+    }
+    if (c === '>' || c === '<') {
+      if (cur && !cur.quoted && /^[\d*]$/.test(cur.text)) cur = null; // 2> file, *> file
+      flush();
+      i++;
+      if (c === '<' && text[i] === '<') {
+        // a heredoc or a here-string: its body is data or code, read as text
+        out.opaque.push({ text, via: env.via });
+        i++;
+        if (text[i] === '<') i++;
+        else pending = 'heredoc';
+        continue;
+      }
+      if (text[i] === '>') i++;
+      if (text[i] === '&') {
+        i++;
+        while (i < n && /[\d-]/.test(text[i])) i++;
+        continue;
+      }
+      if (text[i] === '|') i++;
+      pending = c === '>' ? 'write' : 'read';
+      continue;
+    }
+    if (c === '$' && text[i + 1] === '(') {
+      const end = closeOf(text, i + 1, '(', ')', dialect);
+      if (end >= n) unclosed();
+      sub(text.slice(i + 2, end), '$( )');
+      add(NUL);
+      i = end + 1;
+      continue;
+    }
+    if (c === '`' && dialect === 'posix') {
+      let end = text.indexOf('`', i + 1);
+      if (end < 0) {
+        unclosed();
+        end = n;
+      }
+      sub(text.slice(i + 1, end), '` `');
+      add(NUL);
+      i = end + 1;
+      continue;
+    }
+    if (c === '(') {
+      const end = closeOf(text, i, '(', ')', dialect);
+      if (end >= n) unclosed();
+      sub(text.slice(i + 1, end), '( )');
+      add(NUL);
+      i = end + 1;
+      continue;
+    }
+    if (c === '{') {
+      if (cur && /\$$/.test(cur.text)) {
+        // ${VAR}
+        const end = text.indexOf('}', i);
+        const seg = text.slice(i, end < 0 ? n : end + 1);
+        add(seg);
+        i = end < 0 ? n : end + 1;
+        continue;
+      }
+      if (text[i + 1] === '}') {
+        add('{}');
+        i += 2;
+        continue;
+      }
+      const end = closeOf(text, i, '{', '}', dialect);
+      if (end >= n) unclosed();
+      sub(text.slice(i + 1, end), '{ }');
+      add(NUL);
+      i = end + 1;
+      continue;
+    }
+    if (c === ')' || c === '}') {
+      flush();
+      i++;
+      continue;
+    }
+    if (c === '"') {
+      word();
+      cur.quoted = true;
+      i++;
+      while (i < n && text[i] !== '"') {
+        const ch = text[i];
+        if (dialect === 'posix' && ch === '\\' && i + 1 < n) {
+          add(ch + text[i + 1], text[i + 1]);
+          i += 2;
+        } else if (dialect === 'posix' && ch === '$' && text[i + 1] === '(') {
+          const end = closeOf(text, i + 1, '(', ')', dialect);
+          sub(text.slice(i + 2, end), '$( )');
+          add(NUL);
+          i = end + 1;
+        } else if (dialect === 'posix' && ch === '`') {
+          let end = text.indexOf('`', i + 1);
+          if (end < 0) end = n;
+          sub(text.slice(i + 1, end), '` `');
+          add(NUL);
+          i = end + 1;
+        } else {
+          add(ch, ch === '`' ? '' : ch);
+          i++;
+        }
+      }
+      if (i >= n) unclosed();
+      i++;
+      continue;
+    }
+    if (c === "'" && dialect === 'posix') {
+      word();
+      cur.quoted = true;
+      const end = text.indexOf("'", i + 1);
+      if (end < 0) unclosed();
+      add(text.slice(i + 1, end < 0 ? n : end));
+      i = end < 0 ? n : end + 1;
+      continue;
+    }
+    if (c === '\\' && dialect === 'posix' && i + 1 < n) {
+      add(c + text[i + 1], text[i + 1]);
+      i += 2;
+      continue;
+    }
+    if (c === '^' && dialect === 'cmd' && i + 1 < n) {
+      add(text[i + 1]);
+      i += 2;
+      continue;
+    }
+    if (c === '`' && dialect === 'cmd') {
+      add(c, ''); // PowerShell's escape
+      i++;
+      continue;
+    }
+    add(c);
+    i++;
+  }
+  finish(n);
+}
+
+function pushUnit(out, unit) {
+  if (out.units.length < MAX_UNITS && unit.progs.size && ![...unit.progs].every((p) => !p || p.includes(NUL))) out.units.push(unit);
+}
+
+function makeUnit(ws, redirects, src, env) {
+  const progs = new Set([progNameOf(ws[0].text), progNameOf(ws[0].alt)].filter(Boolean));
+  return { progs, prog: progNameOf(ws[0].alt) || progNameOf(ws[0].text), args: ws.slice(1), redirects, src, cwd: env.cwd, via: env.via };
+}
+
+// one simple command → its unit (and the units inside it); returns the folder the next command runs in
+function emitCommand(words, redirects, src, dialect, env, out) {
+  let ws = words;
+  while (ws.length && !ws[0].quoted && SH_LEAD.test(ws[0].alt)) ws = ws.slice(1);
+  if (!ws.length) {
+    if (redirects.length) out.units.push({ progs: new Set(), prog: '', args: [], redirects, src, cwd: env.cwd, via: env.via });
+    return env.cwd;
+  }
+  const first = ws[0].alt.toLowerCase();
+  if (!ws[0].quoted && (SH_END.test(first) || first === 'for' || first === 'select' || first === 'case')) {
+    if (redirects.length) out.units.push({ progs: new Set(), prog: '', args: [], redirects, src, cwd: env.cwd, via: env.via });
+    return env.cwd;
+  }
+  if (dialect === 'cmd' && (first === 'if' || first === 'for')) {
+    // cmd.exe's if / for: the command comes after a condition; every word may start it
+    out.opaque.push({ text: src, via: env.via });
+    for (let k = 1; k < ws.length && k < 12; k++) if (!isOptWord(ws[k].alt)) pushUnit(out, makeUnit(ws.slice(k), redirects, src, { ...env, via: [...env.via, first] }));
+    return env.cwd;
+  }
+  let k = 0;
+  while (k < ws.length - 1 && ASSIGN.test(ws[k].alt)) k++;
+  if (ASSIGN.test(ws[k].alt) && k === ws.length - 1) return env.cwd; // only assignments
+  ws = ws.slice(k);
+  const unit = makeUnit(ws, redirects, src, env);
+  pushUnit(out, unit);
+  // a variable as the program, or among the words of a program that may write or run: what it holds is decided
+  // later, so the whole line is read as text too (c="git add -A"; $c → the words of the line)
+  if (hasVarText(ws[0].text) || (ws.slice(1).some((w) => hasVarText(w.text)) && !onlyReads(unit))) out.opaque.push({ text: env.line, via: env.via, line: true });
+  descend(unit, ws, dialect, env, out);
+  if (CD.has(unit.prog)) {
+    const rest = unit.args.filter((w) => !/^(\/d|-L|-P|--|-Path|-LiteralPath)$/i.test(w.alt));
+    if (!rest.length) return os.homedir();
+    if (rest.length > 1) return null;
+    const p = placeWord(rest[0].text, env.cwd);
+    return p || null;
+  }
+  return env.cwd;
+}
+
+// the units inside a unit: what a program in front runs, a shell's script, code given as text
+function descend(unit, ws, dialect, env, out) {
+  const name = unit.prog;
+  const args = unit.args;
+  const deeper = (via) => ({ ...env, depth: env.depth + 1, via: [...env.via, via] });
+  const fromEach = (from, via) => {
+    let n = 0;
+    for (let k = from; k < args.length && n < 6; k++) {
+      if (isOptWord(args[k].alt)) continue;
+      pushUnit(out, makeUnit(args.slice(k), [], unit.src, deeper(via)));
+      descend(makeUnit(args.slice(k), [], unit.src, deeper(via)), args.slice(k), dialect, deeper(via), out);
+      n++;
+    }
+  };
+  const restText = (from) => args.slice(from).map((w) => w.text).join(' ');
+  const two = args.length ? `${name} ${args[0].alt.toLowerCase()}` : '';
+  if (env.depth > MAX_DEPTH) return;
+  if (WRAPPERS2.has(two)) return fromEach(1, two);
+  if (WRAPPERS.has(name)) {
+    if (name === 'watch') parse(restText(0), 'posix', deeper('watch'), out);
+    return fromEach(0, name);
+  }
+  if (name === 'find') {
+    const at = args.findIndex((w) => /^-(exec|execdir|ok|okdir)$/.test(w.alt));
+    if (at >= 0) fromEach(at + 1, 'find -exec');
+    return;
+  }
+  if (SH.test(name)) {
+    const c = args.findIndex((w) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w.alt));
+    if (c >= 0 && c + 1 < args.length) parse(args[c + 1].text, 'posix', deeper(`${name} -c`), out);
+    return;
+  }
+  if (name === 'cmd') {
+    const c = args.findIndex((w) => /^\/\/?[ck]$/i.test(w.alt));
+    if (c >= 0) parse(restText(c + 1), 'cmd', deeper('cmd /c'), out);
+    return;
+  }
+  if (name === 'powershell' || name === 'pwsh') {
+    const e = args.findIndex((w) => PWSH_ENCODED.test(w.alt));
+    if (e >= 0 && e + 1 < args.length) {
+      let code = '';
+      try {
+        code = Buffer.from(args[e + 1].alt, 'base64').toString('utf16le');
+      } catch {
+        code = '';
+      }
+      if (code) parse(code, 'both', deeper(`${name} -EncodedCommand`), out);
+      return;
+    }
+    const c = args.findIndex((w) => PWSH_COMMAND.test(w.alt));
+    if (c >= 0) return parse(restText(c + 1), 'both', deeper(`${name} -Command`), out);
+    const plain = args.findIndex((w) => !isOptWord(w.alt));
+    if (plain >= 0 && name === 'powershell') parse(restText(plain), 'both', deeper(name), out);
+    return;
+  }
+  if (name === 'eval') return parse(restText(0), 'posix', deeper('eval'), out);
+  if (name === 'iex' || name === 'invoke-expression') return parse(restText(0), 'both', deeper(name), out);
+  if (name === 'runas') {
+    const last = args.filter((w) => !isOptWord(w.alt)).pop();
+    if (last) parse(last.text, 'cmd', deeper('runas'), out);
+    return;
+  }
+  if (name === 'ssh') {
+    const host = args.findIndex((w) => !isOptWord(w.alt));
+    if (host >= 0 && host + 1 < args.length) parse(restText(host + 1), 'posix', deeper('ssh'), out);
+    return;
+  }
+  for (const code of codeTexts(name, args)) out.opaque.push({ text: code, via: [...env.via, name] });
+}
+
+export function parseCommand(command, dialect = 'both', cwd = null) {
+  const out = { units: [], opaque: [] };
+  const line = String(command || '');
+  parse(line, dialect === 'posix' || dialect === 'cmd' ? dialect : 'both', { depth: 0, cwd: cwd ? path.resolve(cwd) : null, via: [], line }, out);
+  return out;
+}
+
+// ── paths ───────────────────────────────────────────────────────────────
+const fold = (s) => (WIN ? s.toLowerCase() : s);
+const slashes = (s) => String(s).replace(/\\+/g, '/');
+
+// a path written in a command → its absolute path, or null (a variable, or relative with no known folder)
+function placeWord(word, cwd) {
+  let s = String(word || '').replace(new RegExp(NUL, 'g'), '');
+  if (!s || hasVarText(s) || s === '-') return null;
+  if (WIN) {
+    const m = /^\/([a-zA-Z])(?=\/|$)/.exec(s);
+    if (m) s = `${m[1]}:${s.slice(2) || '/'}`;
+  }
+  if (s === '~' || /^~[\\/]/.test(s)) s = path.join(os.homedir(), s.slice(1));
+  s = slashes(s);
+  if (path.isAbsolute(s) || /^[A-Za-z]:\//.test(s)) return path.resolve(s);
+  return cwd ? path.resolve(cwd, s) : null;
+}
+
+const ABS_PATTERN = /^([A-Za-z]:\/|\/|~\/)/;
+function patternRe(pat) {
+  let re = '';
+  const s = pat;
+  for (let k = 0; k < s.length; k++) {
+    const ch = s[k];
+    if (ch === '*' && s[k + 1] === '*') {
+      if (s[k + 2] === '/') {
+        re += '(?:.*/)?';
+        k += 2;
+      } else {
+        re += '.*';
+        k += 1;
+      }
+    } else if (ch === '*') re += '[^/]*';
+    else if (ch === '?') re += '[^/]';
+    else re += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}(?:/.*)?$`, WIN ? 'i' : '');
+}
+
+// does the absolute path abs (or, with no folder known, a relative rel) fall under the path shape?
+export function pathMatches(pattern, abs, root, rel = null) {
+  let pat = slashes(String(pattern || '').trim()).replace(/^\.\//, '');
+  if (!pat) return false;
+  if (pat.startsWith('~/')) pat = slashes(path.join(os.homedir(), pat.slice(2)));
+  const nameOnly = !pat.replace(/\/+$/, '').includes('/');
+  const re = patternRe(pat.replace(/\/+$/, ''));
+  if (abs) {
+    const a = slashes(path.resolve(abs));
+    if (ABS_PATTERN.test(pat)) return re.test(a) || (WIN && re.test(a.toLowerCase()));
+    const inside = root ? slashes(path.relative(root, abs)) : null;
+    const within = inside != null && inside !== '' && !inside.startsWith('../') && !path.isAbsolute(inside) && inside !== '..';
+    if (nameOnly) {
+      const segs = within ? inside.split('/') : [a.split('/').pop()];
+      return segs.some((seg) => re.test(seg));
+    }
+    return within && re.test(inside);
+  }
+  if (rel != null) {
+    const r = slashes(rel).replace(/^(\.\.?\/)+/, '');
+    if (nameOnly) return r.split('/').some((seg) => re.test(seg));
+    if (ABS_PATTERN.test(pat)) return false;
+    return re.test(r);
+  }
+  return false;
+}
+
+// the fixed part of a path shape, to look for in text that can't be read (AGENTS.md, .crunch/prohibitions.json)
+function anchorOf(pattern) {
+  const pat = slashes(String(pattern || '').trim()).replace(/^\.\//, '').replace(/^(\*\*\/)+/, '');
+  const lit = pat.split(/[*?]/)[0];
+  return lit.length >= 3 ? lit.toLowerCase() : null;
+}
+function textHasAnchor(text, anchor, whole) {
+  const t = slashes(String(text || '')).toLowerCase();
+  let at = t.indexOf(anchor);
+  while (at >= 0) {
+    const after = t[at + anchor.length];
+    if (!whole || after === undefined || !/[\w.-]/.test(after)) return true;
+    at = t.indexOf(anchor, at + 1);
+  }
+  return false;
+}
+
+// programs that only read the files they name (the paths in them are not writes)
+const READS = new Set([...READ_ONLY, 'less', 'more', 'file', 'md5sum', 'sha1sum', 'sha256sum', 'tree', 'bat', 'test', '[', 'xxd', 'od', 'hexdump', 'strings', 'cmp', 'certutil', 'get-filehash', 'measure-object', 'select-object', 'format-hex', 'code', 'start', 'explorer', 'open', 'xdg-open']);
+// git subcommands that do not change files in the working folder
+const GIT_READS = new Set(['status', 'log', 'diff', 'show', 'blame', 'ls-files', 'grep', 'add', 'commit', 'rev-parse', 'cat-file', 'describe', 'shortlog', 'whatchanged', 'ls-tree', 'annotate', 'difftool', 'fetch', 'remote', 'config', 'branch', 'tag', 'notes']);
+
+// does the unit's program only read the files it names? (sed -i, sort -o, find -delete, git checkout write)
+function onlyReads(unit) {
+  const name = unit.prog;
+  if (!name) return false;
+  if (name === 'sed' || name === 'gsed') return !unit.args.some((w) => /^-[a-zA-Z]*i|^--in-place/.test(w.alt));
+  if (name === 'sort') return !unit.args.some((w) => /^-[a-zA-Z]*o|^--output/.test(w.alt));
+  if (name === 'find') return !unit.args.some((w) => /^-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/.test(w.alt));
+  if (/^(awk|gawk|mawk|nawk)$/.test(name)) return true; // its own writes are in its program (read as code text)
+  if (name === 'git') {
+    let k = 0;
+    while (k < unit.args.length && isOptWord(unit.args[k].alt)) k += GIT_VALUES.test(unit.args[k].alt) ? 2 : 1;
+    return GIT_READS.has(unit.args[k] ? unit.args[k].alt.toLowerCase() : '');
+  }
+  return READS.has(name) || READS.has(GROUP_OF.get(name) || '');
+}
+
+// the words of a unit that may be paths, each with whether the unit writes it
+function pathWords(unit) {
+  const out = [];
+  for (const r of unit.redirects || []) out.push({ word: r.word, write: r.mode === 'write' });
+  if (!unit.prog) return out;
+  const name = unit.prog;
+  const plain = [];
+  for (const w of unit.args) {
+    if (/^-/.test(w.text) || /^\/\//.test(w.text)) {
+      const eq = w.text.indexOf('=');
+      if (eq > 0) plain.push({ text: w.text.slice(eq + 1), alt: w.alt.slice(w.alt.indexOf('=') + 1) });
+      continue;
+    }
+    plain.push(w);
+  }
+  const reads = onlyReads(unit);
+  const copies = /^(cp|copy|copy-item|cpi|xcopy)$/.test(name);
+  const robo = name === 'robocopy';
+  plain.forEach((w, k) => {
+    let write = !reads;
+    if (copies) write = k === plain.length - 1 && plain.length > 1;
+    if (robo) write = k === 1;
+    out.push({ word: w, write });
+  });
+  return out;
+}
+
+// ── command shapes ──────────────────────────────────────────────────────
+export function parseShape(line) {
+  const out = parseCommand(String(line || ''), 'posix');
+  const u = out.units[0];
+  if (!u || !u.prog) return null;
+  const positional = [];
+  const options = [];
+  const required = [];
+  let seenOpt = false;
+  for (const w of u.args) {
+    const t = w.alt;
+    if (isOptWord(t)) {
+      options.push(slashOpt(t));
+      seenOpt = true;
+    } else if (!seenOpt) positional.push(t);
+    else required.push(t);
+  }
+  return { prog: u.prog, positional, options, required };
+}
+
+function optionGroup(shape, opt) {
+  for (const key of [`${shape.prog} ${shape.positional[0] || ''}`.trim(), shape.prog]) {
+    const groups = SAME_OPTIONS[key] || SAME_OPTIONS[GROUP_OF.get(key)] || [];
+    const g = groups.find((x) => x.includes(opt));
+    if (g) return g;
+  }
+  return [opt];
+}
+
+// the forms that mean the same as a shape (for the editor: "also matches")
+export function sameAs(line) {
+  const s = parseShape(line);
+  if (!s) return [];
+  const text = String(line).trim();
+  const out = new Set();
+  for (const o of s.options) {
+    const at = new RegExp(`(^|\\s)${o.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s|$)`);
+    for (const alt of optionGroup(s, o)) if (alt !== o) out.add(text.replace(at, `$1${alt}`));
+  }
+  const g = GROUP_OF.get(s.prog);
+  if (g) for (const n of PS_GROUPS.find((x) => x[0] === g)) if (n !== s.prog) out.add(text.replace(/^\S+/, n));
+  return [...out].slice(0, 8);
+}
+
+function optEq(p, w, ps) {
+  if (!w) return false;
+  if (/[*?]/.test(p)) return globRe(p, '').test(w) || globRe(p, '').test(w.split('=')[0]);
+  if (p.startsWith('/')) {
+    const lw = w.toLowerCase();
+    const lp = p.toLowerCase();
+    return lw === lp || lw.startsWith(`${lp}:`);
+  }
+  if (w === p || w.startsWith(`${p}=`)) return true;
+  // -vA holds -A (not a PowerShell name like -Force, and not for a cmdlet)
+  if (/^-[A-Za-z0-9]$/.test(p) && /^-[A-Za-z0-9]{2,}$/.test(w) && !/^-[A-Z][a-z]{2,}/.test(w) && !ps.cmdlet && w.slice(1).includes(p[1])) return true;
+  if ((ps.cmdlet || ps.alias) && /^-[A-Za-z]/.test(p) && /^-[A-Za-z]/.test(w) && !p.startsWith('--') && !w.startsWith('--')) {
+    const a = p.toLowerCase().split(/[:=]/)[0];
+    const b = w.toLowerCase().split(/[:=]/)[0];
+    if (a === b) return true;
+    if (ps.cmdlet || /^-[A-Z][a-z]/.test(w) || a.length > 2) return b.startsWith(a) || a.startsWith(b);
+  }
+  return false;
+}
+
+function optionIn(shape, opt, words, ps) {
+  for (const alt of optionGroup(shape, opt)) for (const w of words) for (const v of variants(w)) if (optEq(alt, slashOpt(v), ps)) return true;
+  return false;
+}
+
+const wordEq = (p, w) => variants(w).some((v) => (/[*?]/.test(p) ? globRe(p).test(v) : v.toLowerCase() === p.toLowerCase()));
+
+function unitMatches(shape, unit) {
+  if (!unit.prog) return false;
+  if (![...unit.progs].some((p) => sameProgram(shape.prog, p))) return false;
+  const ps = { cmdlet: isCmdletName(unit.prog) || isCmdletName(shape.prog), alias: GROUP_OF.has(unit.prog) };
+  const args = unit.args;
+  // the command's positional words (git's options before the subcommand skipped)
+  let k = 0;
+  if (unit.prog === 'git') while (k < args.length && isOptWord(args[k].alt)) k += GIT_VALUES.test(args[k].alt) ? 2 : 1;
+  const pos = args.slice(k).filter((w) => !isOptWord(w.alt));
+  for (let i = 0; i < shape.positional.length; i++) if (!pos[i] || !wordEq(shape.positional[i], pos[i])) return false;
+  for (const o of shape.options) if (!optionIn(shape, o, args, ps)) return false;
+  for (const r of shape.required) if (!args.some((w) => wordEq(r, w))) return false;
+  return true;
+}
+
+// text that can't be read for sure: the shape's program and every word in it
+function tokensOf(text) {
+  const t = String(text || '');
+  const split = (s) => s.split(/[\s'"`,;()[\]{}|&<>]+/).filter(Boolean);
+  const all = new Set([...split(t), ...split(t.replace(/[`^]/g, '')), ...split(t.replace(/\\(?=\S)/g, ''))]);
+  return [...all].map((x) => ({ text: x, alt: x }));
+}
+function opaqueMatches(shape, tokens) {
+  if (!tokens.some((w) => sameProgram(shape.prog, progNameOf(w.text)))) return false;
+  const ps = { cmdlet: isCmdletName(shape.prog), alias: GROUP_OF.has(shape.prog) };
+  for (const p of shape.positional) if (!tokens.some((w) => wordEq(p, w))) return false;
+  for (const o of shape.options) if (!optionIn(shape, o, tokens, ps)) return false;
+  for (const r of shape.required) if (!tokens.some((w) => wordEq(r, w))) return false;
+  return true;
+}
+
+const viaText = (via) => (via && via.length ? via.join(' › ') : '');
+
+// ── one operation against the list ──────────────────────────────────────
+// items: [{ id, text, builtin?, commands: [], paths: [], reads }] (enabled ones only)
+// → [{ id, text, builtin, kind: 'command' | 'path', pattern, unit?: { text, via }, path?, opaque? }]
+export function matchOperation(op, items, { root = null } = {}) {
+  if (!op || !Array.isArray(items) || !items.length) return [];
+  const hits = [];
+  const shown = (abs) => {
+    if (!root) return abs;
+    const r = slashes(path.relative(root, abs));
+    return r && !r.startsWith('../') && !path.isAbsolute(r) ? r : slashes(abs);
+  };
+  const base = (item) => ({ id: item.id, text: item.text, builtin: !!item.builtin });
+  if (op.kind === 'write' || op.kind === 'read') {
+    for (const item of items) {
+      if (!item.paths || !item.paths.length) continue;
+      if (op.kind === 'read' && !item.reads) continue;
+      let hit = null;
+      for (const p of op.paths || []) {
+        const pat = item.paths.find((x) => pathMatches(x, p, root));
+        if (pat) {
+          hit = { ...base(item), kind: 'path', pattern: pat, path: shown(p) };
+          break;
+        }
+      }
+      if (hit) hits.push(hit);
+    }
+    return hits;
+  }
+  if (op.kind !== 'command') return hits;
+  const parsed = parseCommand(op.command, op.dialect, op.cwd);
+  const opaque = parsed.opaque.map((o) => ({ ...o, tokens: tokensOf(o.text) }));
+  for (const item of items) {
+    let hit = null;
+    for (const line of item.commands || []) {
+      const shape = parseShape(line);
+      if (!shape) continue;
+      const u = parsed.units.find((x) => unitMatches(shape, x));
+      if (u) {
+        hit = { ...base(item), kind: 'command', pattern: line, unit: { text: u.src, via: viaText(u.via) } };
+        break;
+      }
+      const o = opaque.find((x) => opaqueMatches(shape, x.tokens));
+      if (o) {
+        hit = { ...base(item), kind: 'command', pattern: line, unit: { text: o.text.slice(0, 400), via: viaText(o.via) }, opaque: true };
+        break;
+      }
+    }
+    if (!hit && item.paths && item.paths.length) {
+      outer: for (const u of parsed.units) {
+        for (const pw of pathWords(u)) {
+          if (!pw.write && !item.reads) continue;
+          const abs = placeWord(pw.word.text, u.cwd);
+          const rel = abs ? null : pw.word.alt;
+          if (!abs && (!rel || hasVarText(rel))) continue;
+          const pat = item.paths.find((x) => pathMatches(x, abs, root, rel));
+          if (pat) {
+            hit = { ...base(item), kind: 'path', pattern: pat, path: abs ? shown(abs) : rel, unit: { text: u.src, via: viaText(u.via) } };
+            break outer;
+          }
+        }
+      }
+      if (!hit) {
+        for (const pat of item.paths) {
+          const anchor = anchorOf(pat);
+          if (!anchor) continue;
+          const whole = !/[*?]/.test(pat);
+          const o = opaque.find((x) => textHasAnchor(x.text, anchor, whole));
+          if (o) {
+            hit = { ...base(item), kind: 'path', pattern: pat, path: anchor, unit: { text: o.text.slice(0, 400), via: viaText(o.via) }, opaque: true };
+            break;
+          }
+        }
+      }
+    }
+    if (hit) hits.push(hit);
+  }
+  return hits;
+}
+
+// an example of an item ("$ git add --all" is a command, anything else a path written to) → does the item match it?
+export function exampleMatches(item, example, { root = null, cwd = null } = {}) {
+  const ex = String(example || '').trim();
+  if (!ex) return false;
+  const here = cwd || root;
+  const op = /^\$\s/.test(ex) ? { kind: 'command', command: ex.replace(/^\$\s+/, ''), dialect: 'both', cwd: here } : { kind: item.reads ? 'read' : 'write', paths: [placeWord(ex, here) || path.resolve(here || '.', ex)], cwd: here };
+  return matchOperation(op, [item], { root }).length > 0;
+}
+
+// is a command shape usable? → null or the reason
+export function shapeProblem(line) {
+  const s = String(line || '').trim();
+  if (!s) return 'empty';
+  if (/^-/.test(s)) return 'option';
+  return parseShape(s) ? null : 'program';
+}

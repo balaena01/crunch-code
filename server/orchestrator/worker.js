@@ -12,7 +12,7 @@
 //   approval.*           → through approveFor's emit (session stream, with `worker`)
 // Every worker event goes to the dispatch transcript (d.events) and its SSE listeners.
 
-import { requestApproval, narrow } from '../approvals.js';
+import { requestApproval, checkProhibited, narrow } from '../approvals.js';
 import { estimateTokens } from '../tokens.js';
 import { reminder } from '../prompt.js';
 import { writeSSE } from '../sessions.js';
@@ -231,9 +231,9 @@ export function dispatchPermission(raid, d) {
 // A read-only task type refuses file writes (AUTO-DODGE, reason 'task:read'); its commands and
 // other tools follow the session's mode like any other worker's.
 export function approveFor(raid, d) {
-  return (o) => {
+  const args = (o) => {
     const lockWrite = !d.task.writes && WRITE_TOOLS.has(o.tool);
-    return requestApproval({
+    return {
       ...o,
       id: `${d.id}.${o.id}`,
       scope: raid.sessionId,
@@ -245,15 +245,19 @@ export function approveFor(raid, d) {
       emit: (ev) => {
         const e = { t: Date.now(), ...ev, worker: d.worker };
         record(d, e);
-        if (e.type === 'approval.request') block(d, 1);
+        if (e.type === 'approval.request' && !e.again) block(d, 1);
         else if (e.type === 'approval.resolved') {
           block(d, -1);
           if (e.decision === 'deny') d.denied.push(e.tool);
         } else if (e.type === 'approval.auto' && e.decision === 'deny') d.denied.push(e.tool);
         raid.emit(e);
       },
-    });
+    };
   };
+  const approve = (o) => requestApproval(args(o));
+  // the prohibitions alone (a worker's read tools, Claude Code's PreToolUse hook), like a session's
+  approve.check = (o) => checkProhibited(args(o));
+  return approve;
 }
 
 // run the dispatch to its end → outcome: completed | failed | timeout | aborted | cancelled

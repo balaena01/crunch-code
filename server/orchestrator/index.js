@@ -25,7 +25,7 @@ import { nearLimit, limitHolds } from '../usage.js';
 import { runDag } from './scheduler.js';
 import { newDispatch, workerPrompt, runDispatch, endDispatchStreams, summaryOf } from './worker.js';
 import { detect, dirtyFiles, Worktrees, cleanupRecorded, WORKTREES_DIR } from './worktree.js';
-import { requestApproval } from '../approvals.js';
+import { requestApproval, checkProhibited } from '../approvals.js';
 import { contentText } from '../tokens.js';
 import { msg } from '../i18n.js';
 import { httpError, sseHead, writeSSE } from '../sessions.js';
@@ -476,21 +476,23 @@ class Raid {
       for (const res of aux.listeners) writeSSE(res, e);
       if (e.type === 'usage') this.addTokens(e);
     };
-    const approve = (o) =>
-      requestApproval({
-        ...o,
-        id: `${id}.${o.id}`,
-        scope: this.sessionId,
-        mode: 'read', // a planner / reviewer never writes: every ask is an AUTO DODGE
-        autoReason: 'role:read',
-        signal: o.signal || this.signal,
-        details: { ...(o.details || {}), worker, note: [label, o.details && o.details.note].filter(Boolean).join(' · ') },
-        emit: (ev) => {
-          const e = { ...ev, worker };
-          record(e);
-          this.emit(e);
-        },
-      });
+    const args = (o) => ({
+      ...o,
+      id: `${id}.${o.id}`,
+      scope: this.sessionId,
+      mode: 'read', // a planner / reviewer never writes: every ask is an AUTO DODGE
+      autoReason: 'role:read',
+      signal: o.signal || this.signal,
+      details: { ...(o.details || {}), worker, note: [label, o.details && o.details.note].filter(Boolean).join(' · ') },
+      emit: (ev) => {
+        const e = { ...ev, worker };
+        record(e);
+        this.emit(e);
+      },
+    });
+    const approve = (o) => requestApproval(args(o));
+    approve.check = (o) => checkProhibited(args(o)); // the prohibitions that stop reading a path
+
     try {
       const r = await askJson({ deps: { harnesses: this.o.harnesses }, model, effort, purpose, system: [system, '', ...replyRules(this.replyLang)].join('\n'), prompt, schema, signal: this.signal, workspace: this.s.workspace, emit: record, approve, mockInput, replyLang: this.replyLang });
       aux.outcome = r.value ? 'completed' : 'failed';

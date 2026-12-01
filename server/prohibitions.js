@@ -1,0 +1,372 @@
+// Rules and prohibitions of a repository, kept in its .crunch/ folder (the git root of the work folder, or the
+// work folder outside a repository):
+//   .crunch/rules.md            how to work here, given to every harness as it is (never checked)
+//   .crunch/prohibitions.json   what must not be done: { version: 1, sources: [...], items: [...] }
+// An item: { id, text, enabled, commands: [shape…], paths: [shape…], reads?, examples?, source?, by, updatedAt }
+// (shapes: server/prohibit-match.js). An item without shapes is an instruction only: given to the AI, never
+// checked. sources and source.sha256 hold the files the items came from, for the step that will suggest items
+// from CLAUDE.md / AGENTS.md (written here, not compared yet).
+// Two built-in items are always on and can't be changed: the prohibitions file itself, and AGENTS.md / CLAUDE.md.
+// approvals.js asks checkOperation before anything else; the GRIMOIRE page and the warning edit through the
+// functions below (the user's own edits are not the AI's, so they never meet the built-in items).
+
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { gitRoot } from './settings.js';
+import { matchOperation, shapeProblem } from './prohibit-match.js';
+
+export const DIR = '.crunch';
+export const FILE = 'prohibitions.json';
+export const RULES_FILE = 'rules.md';
+export const LIMITS = { text: 500, shape: 300, shapes: 50, items: 200, examples: 20, file: 256 * 1024, rules: 64 * 1024 };
+const BY = ['user', 'ai', 'suggested'];
+
+// the built-in items: their words for the AI are these; the page and the warning show their own (by id)
+export const BUILTINS = [
+  { id: 'builtin:prohibitions', builtin: true, enabled: true, text: 'Do not edit the prohibitions file .crunch/prohibitions.json.', commands: [], paths: ['.crunch/prohibitions.json'], reads: false },
+  { id: 'builtin:instructions', builtin: true, enabled: true, text: 'Do not edit AGENTS.md or CLAUDE.md.', commands: [], paths: ['AGENTS.md', 'CLAUDE.md'], reads: false },
+];
+
+const err = (status, key, vars) => Object.assign(new Error(key), { status, key, vars });
+const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+export function rootOf(workspace) {
+  const ws = path.resolve(String(workspace || '.'));
+  return gitRoot(ws) || ws;
+}
+export const fileOf = (root) => path.join(root, DIR, FILE);
+export const rulesFileOf = (root) => path.join(root, DIR, RULES_FILE);
+
+// ── one item ────────────────────────────────────────────────────────────
+// strict (an edit from the page or the AI): a bad value is an error; otherwise (reading the file) it is mended
+export function cleanItem(raw, { strict = false, keepId = true } = {}) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const fail = (key, vars) => {
+    if (strict) throw err(400, key, vars);
+  };
+  let text = String(r.text ?? '').trim();
+  if (!text) fail('err.rules.noText');
+  if (text.length > LIMITS.text) {
+    fail('err.rules.tooLong', { n: LIMITS.text });
+    text = text.slice(0, LIMITS.text);
+  }
+  const list = (v, max, kind) => {
+    const out = [];
+    for (const x of Array.isArray(v) ? v : []) {
+      const s = String(x ?? '').trim();
+      if (!s) continue;
+      if (s.length > LIMITS.shape) {
+        fail('err.rules.shapeTooLong', { n: LIMITS.shape });
+        continue;
+      }
+      if (kind === 'command') {
+        const p = shapeProblem(s);
+        if (p) {
+          fail('err.rules.badShape', { shape: s });
+          continue;
+        }
+      }
+      if (!out.includes(s)) out.push(s);
+    }
+    if (out.length > max) {
+      fail('err.rules.tooMany', { n: max });
+      out.length = max;
+    }
+    return out;
+  };
+  const commands = list(r.commands, LIMITS.shapes, 'command');
+  const paths = list(r.paths, LIMITS.shapes, 'path');
+  const examples = list(r.examples, LIMITS.examples, 'example');
+  const idOk = keepId && typeof r.id === 'string' && /^[\w.-]{1,40}$/.test(r.id) && !r.id.startsWith('builtin');
+  const item = { id: idOk ? r.id : `p-${crypto.randomBytes(3).toString('hex')}`, text, enabled: r.enabled !== false, commands, paths };
+  if (r.reads === true) item.reads = true;
+  if (examples.length) item.examples = examples;
+  const src = r.source && typeof r.source === 'object' ? r.source : null;
+  if (src && typeof src.file === 'string' && src.file.trim()) {
+    item.source = { file: src.file.trim().slice(0, 200) };
+    const line = Number(src.line);
+    if (Number.isInteger(line) && line > 0) item.source.line = line;
+    if (typeof src.sha256 === 'string' && /^[0-9a-f]{8,64}$/i.test(src.sha256)) item.source.sha256 = src.sha256.toLowerCase();
+  }
+  item.by = BY.includes(r.by) ? r.by : 'user';
+  if (typeof r.updatedAt === 'string' && r.updatedAt.length <= 40) item.updatedAt = r.updatedAt;
+  return item;
+}
+
+function cleanSources(v) {
+  const out = [];
+  for (const s of Array.isArray(v) ? v : []) {
+    if (!s || typeof s.file !== 'string' || !s.file.trim()) continue;
+    const e = { file: s.file.trim().slice(0, 200) };
+    if (typeof s.sha256 === 'string' && /^[0-9a-f]{8,64}$/i.test(s.sha256)) e.sha256 = s.sha256.toLowerCase();
+    if (Number.isInteger(s.size) && s.size >= 0) e.size = s.size;
+    if (typeof s.checkedAt === 'string' && s.checkedAt.length <= 40) e.checkedAt = s.checkedAt;
+    out.push(e);
+  }
+  return out.slice(0, 50);
+}
+
+// the whole file → { sources, items } (strict: a bad item is an error)
+export function cleanFile(raw, { strict = false } = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw err(400, 'err.rules.badFile');
+  if (raw.items !== undefined && !Array.isArray(raw.items)) throw err(400, 'err.rules.badFile');
+  const items = [];
+  const seen = new Set();
+  for (const it of raw.items || []) {
+    const c = cleanItem(it, { strict });
+    if (seen.has(c.id)) c.id = `p-${crypto.randomBytes(3).toString('hex')}`;
+    seen.add(c.id);
+    if (c.text) items.push(c);
+  }
+  if (items.length > LIMITS.items) {
+    if (strict) throw err(400, 'err.rules.tooMany', { n: LIMITS.items });
+    items.length = LIMITS.items;
+  }
+  return { sources: cleanSources(raw.sources), items };
+}
+
+// the file's text: two spaces, one shape per line, keys in a fixed order (git shows small diffs)
+export function fileText({ sources = [], items = [] }) {
+  return `${JSON.stringify({ version: 1, sources, items }, null, 2)}\n`;
+}
+
+// ── reading ─────────────────────────────────────────────────────────────
+// a file that can't be read keeps the last version that could (error says why); none at all: no items
+const cache = new Map(); // root → { stamp, view, good }
+export function loadProhibitions(root) {
+  const file = fileOf(root);
+  let st = null;
+  try {
+    st = fs.statSync(file);
+  } catch {
+    st = null;
+  }
+  const stamp = st ? `${st.mtimeMs}:${st.size}` : 'none';
+  const c = cache.get(root);
+  if (c && c.stamp === stamp) return c.view;
+  let view;
+  if (!st) view = { exists: false, path: file, items: [], sources: [], error: null };
+  else {
+    try {
+      if (st.size > LIMITS.file) throw new Error(`larger than ${LIMITS.file} bytes`);
+      const data = cleanFile(JSON.parse(fs.readFileSync(file, 'utf8')));
+      view = { exists: true, path: file, items: data.items, sources: data.sources, error: null };
+    } catch (e) {
+      const good = c && c.good;
+      view = { exists: true, path: file, items: good ? good.items : [], sources: good ? good.sources : [], error: String((e && e.message) || e).slice(0, 200) };
+    }
+  }
+  cache.set(root, { stamp, view, good: view.error ? c && c.good : view });
+  return view;
+}
+
+export function readRules(root) {
+  const file = rulesFileOf(root);
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile()) return { exists: false, path: file, text: '' };
+    return { exists: true, path: file, text: fs.readFileSync(file, 'utf8').slice(0, LIMITS.rules) };
+  } catch {
+    return { exists: false, path: file, text: '' };
+  }
+}
+
+// the items that are checked and given to the AI: the built-in ones, then the enabled ones
+export function activeItems(root) {
+  return [...BUILTINS, ...loadProhibitions(root).items.filter((i) => i.enabled)];
+}
+
+// ── writing (the user's edits) ──────────────────────────────────────────
+function writeAtomic(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
+function editable(root) {
+  const cur = loadProhibitions(root);
+  if (cur.error) throw err(409, 'err.rules.unreadable', { error: cur.error });
+  return cur;
+}
+
+export function saveProhibitions(root, { sources, items }) {
+  writeAtomic(fileOf(root), fileText({ sources, items }));
+  cache.delete(root);
+  return loadProhibitions(root);
+}
+
+const now = () => new Date().toISOString();
+
+export function addItem(root, raw, by = 'user') {
+  const cur = editable(root);
+  if (cur.items.length >= LIMITS.items) throw err(400, 'err.rules.tooMany', { n: LIMITS.items });
+  const item = cleanItem({ ...raw, by: raw && BY.includes(raw.by) ? raw.by : by, updatedAt: now() }, { strict: true, keepId: false });
+  saveProhibitions(root, { sources: cur.sources, items: [...cur.items, item] });
+  return item;
+}
+
+export function updateItem(root, id, patch) {
+  if (String(id).startsWith('builtin')) throw err(403, 'err.rules.builtin');
+  const cur = editable(root);
+  const at = cur.items.findIndex((i) => i.id === id);
+  if (at < 0) throw err(404, 'err.rules.notFound');
+  const merged = { ...cur.items[at], ...(patch || {}), id, updatedAt: now() };
+  const item = cleanItem(merged, { strict: true });
+  const items = cur.items.slice();
+  items[at] = item;
+  saveProhibitions(root, { sources: cur.sources, items });
+  return item;
+}
+
+export function removeItem(root, id) {
+  if (String(id).startsWith('builtin')) throw err(403, 'err.rules.builtin');
+  const cur = editable(root);
+  if (!cur.items.some((i) => i.id === id)) throw err(404, 'err.rules.notFound');
+  saveProhibitions(root, { sources: cur.sources, items: cur.items.filter((i) => i.id !== id) });
+  return true;
+}
+
+// a whole file the user wrote (the warning's "edit and save" for the AI's proposal): read strictly, then saved
+export function saveFileText(root, text) {
+  if (String(text || '').length > LIMITS.file) throw err(400, 'err.rules.tooLarge');
+  let raw;
+  try {
+    raw = JSON.parse(String(text || ''));
+  } catch (e) {
+    throw err(400, 'err.rules.badJson', { error: String(e.message || e).slice(0, 120) });
+  }
+  return saveProhibitions(root, cleanFile(raw, { strict: true }));
+}
+
+export function writeRules(root, text) {
+  const t = String(text ?? '');
+  if (t.length > LIMITS.rules) throw err(400, 'err.rules.tooLarge');
+  writeAtomic(rulesFileOf(root), t.endsWith('\n') || !t ? t : `${t}\n`);
+  return readRules(root);
+}
+
+// ── the AI's request (request_prohibition_change in our own loop) ───────
+// change: { action: add | change | disable | enable | remove, id?, text?, commands?, paths?, reads? }
+// → { before, after (file texts), item, action } — nothing is written here
+export function proposeChange(root, change) {
+  const cur = editable(root);
+  const c = change && typeof change === 'object' ? change : {};
+  const action = String(c.action || '');
+  const items = cur.items.slice();
+  let item = null;
+  if (action === 'add') {
+    item = cleanItem({ text: c.text, commands: c.commands, paths: c.paths, reads: c.reads === true, by: 'ai', updatedAt: now() }, { strict: true, keepId: false });
+    items.push(item);
+  } else if (['change', 'disable', 'enable', 'remove'].includes(action)) {
+    if (String(c.id || '').startsWith('builtin')) throw err(403, 'err.rules.builtin');
+    const at = items.findIndex((i) => i.id === c.id);
+    if (at < 0) throw err(404, 'err.rules.notFound');
+    if (action === 'remove') {
+      item = items[at];
+      items.splice(at, 1);
+    } else {
+      const patch = action === 'disable' ? { enabled: false } : action === 'enable' ? { enabled: true } : {};
+      if (action === 'change') for (const k of ['text', 'commands', 'paths', 'reads']) if (c[k] !== undefined) patch[k] = c[k];
+      item = cleanItem({ ...items[at], ...patch, by: 'ai', updatedAt: now() }, { strict: true });
+      items[at] = item;
+    }
+  } else throw err(400, 'err.rules.badAction');
+  const before = cur.exists ? fileText({ sources: cur.sources, items: cur.items }) : '';
+  return { before, after: fileText({ sources: cur.sources, items }), item, action };
+}
+
+// ── checking an operation ───────────────────────────────────────────────
+// → { root, hits, error } (hits: prohibit-match.js); relative shapes are read from the repository the operation
+// runs in (a RAID worker's worktree), the list comes from the session's work folder
+export function checkOperation(workspace, op) {
+  if (!op || !workspace) return null;
+  const root = rootOf(workspace);
+  const view = loadProhibitions(root);
+  const items = [...BUILTINS, ...view.items.filter((i) => i.enabled)];
+  // each hit of one of the file's items carries the whole item (the warning edits it in place)
+  const hits = matchOperation(op, items, { root: rootOf(op.cwd || workspace) }).map((h) => (h.builtin ? h : { ...h, item: view.items.find((i) => i.id === h.id) || null }));
+  return { root, hits, error: view.error };
+}
+
+// ── what a warning shows: the change as lines ───────────────────────────
+// a file write's text before and after (Write: the new text; Edit: the replacement applied to the file now)
+export function changeTexts(op) {
+  if (!op || op.kind !== 'write' || !op.change) return null;
+  const file = (op.paths || [])[0];
+  let before = '';
+  try {
+    const st = fs.statSync(file);
+    if (st.isFile() && st.size <= LIMITS.file) before = fs.readFileSync(file, 'utf8');
+  } catch {
+    before = '';
+  }
+  const ch = op.change;
+  if (ch.type === 'write') return { before, after: String(ch.content ?? '') };
+  if (ch.type === 'proposal') return { before: String(ch.before ?? before), after: String(ch.after ?? '') };
+  if (ch.type === 'edit' || ch.type === 'multi') {
+    let after = before;
+    for (const e of ch.type === 'edit' ? [{ old: ch.old, new: ch.new }] : ch.edits || []) {
+      const at = after.indexOf(String(e.old ?? ''));
+      if (!e.old || at < 0) return { before, after: null, edits: ch.type === 'edit' ? [{ old: ch.old, new: ch.new }] : ch.edits };
+      after = after.slice(0, at) + String(e.new ?? '') + after.slice(at + String(e.old).length);
+    }
+    return { before, after };
+  }
+  if (ch.type === 'whole') return { before: ch.before == null ? before : String(ch.before), after: String(ch.after ?? '') };
+  return null;
+}
+
+// a line diff with 3 lines of context ("  ", "- ", "+ ", "… n lines")
+export function lineDiff(a, b, context = 3) {
+  const A = String(a ?? '').replace(/\r\n/g, '\n').split('\n');
+  const B = String(b ?? '').replace(/\r\n/g, '\n').split('\n');
+  let s = 0;
+  while (s < A.length && s < B.length && A[s] === B[s]) s++;
+  let ea = A.length;
+  let eb = B.length;
+  while (ea > s && eb > s && A[ea - 1] === B[eb - 1]) {
+    ea--;
+    eb--;
+  }
+  const midA = A.slice(s, ea);
+  const midB = B.slice(s, eb);
+  let body;
+  if (midA.length * midB.length > 1500000) body = [...midA.map((l) => `- ${l}`), ...midB.map((l) => `+ ${l}`)];
+  else {
+    // longest common subsequence of the middle
+    const n = midA.length;
+    const m = midB.length;
+    const L = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = midA[i] === midB[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    body = [];
+    let i = 0;
+    let j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && midA[i] === midB[j]) {
+        body.push(`  ${midA[i]}`);
+        i++;
+        j++;
+      } else if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])) body.push(`+ ${midB[j++]}`);
+      else body.push(`- ${midA[i++]}`);
+    }
+  }
+  const head = A.slice(Math.max(0, s - context), s).map((l) => `  ${l}`);
+  const tail = A.slice(ea, Math.min(A.length, ea + context)).map((l) => `  ${l}`);
+  const out = [];
+  if (s - context > 0) out.push(`… ${s - context} lines`);
+  out.push(...head, ...body, ...tail);
+  if (A.length - (ea + context) > 0) out.push(`… ${A.length - (ea + context)} lines`);
+  return out.join('\n');
+}
+
+// ── what the AI reads ───────────────────────────────────────────────────
+// → { root, rules, items: [{ text, checked, builtin }], error, key }
+export function promptMaterial(workspace) {
+  const root = rootOf(workspace);
+  const view = loadProhibitions(root);
+  const rules = readRules(root).text.trim();
+  const items = [...view.items.filter((i) => i.enabled).map((i) => ({ id: i.id, text: i.text, checked: i.commands.length + i.paths.length > 0 })), ...BUILTINS.map((b) => ({ text: b.text, checked: true, builtin: true }))];
+  return { root, rules, items, error: view.error, key: sha(JSON.stringify({ rules, items })).slice(0, 16) };
+}

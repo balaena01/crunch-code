@@ -7,6 +7,7 @@ import path from 'node:path';
 import { resolveBin, runBin, openTerminal } from './bin.js';
 import { runAcpTurn, probe } from './acp.js';
 
+export { CAPS } from './acp.js'; // what it can do for the prohibitions (asks only for some tools, no words back)
 export const ID = 'grok';
 export const LABEL = 'Grok Build';
 const BIN_ENV = 'GROK_BIN'; // CRUNCH_GROK_BIN

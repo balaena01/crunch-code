@@ -17,6 +17,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin.js';
 import { resultText } from '../equipments/mcp.js';
+import { keepToolImages, pictureFromFile, imageFields } from '../tool-images.js';
 import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, safeEnv } from '../tools.js';
 
@@ -271,12 +272,20 @@ const headline = (s) => {
   const line = String(s || '').split('\n').find((l) => l.trim()) || '';
   return line.length > 70 ? `${line.slice(0, 69)}…` : line;
 };
-const DECISION = { allow: 'accept', always: 'acceptForSession', deny: 'decline' };
+// ALWAYS is answered "accept" (this once) for commands and file changes alike: Codex's "acceptForSession" would
+// stop it from asking for the rest of the session, past our ALWAYS list and the prohibitions
+const DECISION = { allow: 'accept', always: 'accept', deny: 'decline' };
+
+// what Codex can do for the prohibitions (server/prohibitions.js): it asks only for what leaves its read-only
+// sandbox (no hook for reads), a decline carries no words, and developerInstructions are read when the thread
+// starts only (sessions.js sends what changed before the prompt: notice)
+export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: false };
 
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt,
 //           resume, onSession, jsonSchema }) — resolves when the turn is over
 // scratch: the session's scratch folder (named in appendSystemPrompt; its paths count as inside)
-export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null }) {
+// notice: words before the prompt (sessions.js harnessNotice), as a <system-reminder>
+export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '' }) {
   const b = bin();
   if (!b) throw new Error('Codex (codex) is not installed');
   const last = messages[messages.length - 1];
@@ -327,7 +336,14 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     if (item.type === 'mcpToolCall') return { name: `${item.server || 'mcp'}:${item.tool || 'tool'}`, args: item.arguments || {} };
     if (item.type === 'webSearch') return { name: 'web_search', args: { query: item.query || '' } };
     if (item.type === 'imageGeneration') return { name: 'image_gen', args: { prompt: item.revisedPrompt || '' } };
+    if (item.type === 'imageView') return { name: 'view_image', args: { path: item.path || '' } };
     return null;
+  };
+  const called = new Set(); // tool items whose card is out (view_image may arrive only as item/completed)
+  const callCard = (item, call) => {
+    called.add(item.id);
+    const eq = item.type === 'mcpToolCall' ? asEquip(item.server, item.tool) : null;
+    emit({ type: 'tool.call', id: item.id, name: eq ? eq.full : call.name, args: JSON.stringify(call.args), ...(eq ? { equip: eq.equip, card: eq.card } : {}) });
   };
 
   s.onNotify = (msg) => {
@@ -349,8 +365,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         if (call) {
           endPrefill();
           closeThinking();
-          const eq = item.type === 'mcpToolCall' ? asEquip(item.server, item.tool) : null;
-          emit({ type: 'tool.call', id: item.id, name: eq ? eq.full : call.name, args: JSON.stringify(call.args), ...(eq ? { equip: eq.equip, card: eq.card } : {}) });
+          callCard(item, call);
         }
         break;
       }
@@ -378,9 +393,15 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         } else if (item.type === 'reasoning') {
           closeThinking();
         } else if (toolCallFor(merged)) {
-          const ok = merged.status === 'completed' && (merged.type !== 'commandExecution' || merged.exitCode === 0 || merged.exitCode == null);
+          if (!called.has(item.id)) {
+            endPrefill();
+            closeThinking();
+            callCard(merged, toolCallFor(merged));
+          }
+          let ok = merged.status === 'completed' && (merged.type !== 'commandExecution' || merged.exitCode === 0 || merged.exitCode == null);
           let summary = merged.status || 'done';
           let output = '';
+          let kept = { images: [], over: 0 }; // pictures the tool handed to the model, kept for the LOG
           if (merged.type === 'commandExecution') {
             output = String(merged.aggregatedOutput || '');
             summary = merged.status === 'declined' ? 'denied by user' : merged.exitCode != null ? `exit ${merged.exitCode}` : merged.status;
@@ -396,6 +417,16 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
             const r = resultText(merged.result);
             output = r.output;
             summary = r.summary;
+            kept = keepToolImages(r.pictures);
+          } else if (merged.type === 'imageView') {
+            // view_image: the picture the model looked at (it has no status; the file being there is the result)
+            const file = String(merged.path || '');
+            const pic = pictureFromFile(file);
+            if (pic && !pic.over) kept = keepToolImages([pic]);
+            else if (pic) kept = { images: [], over: 1 };
+            ok = !!pic;
+            output = file;
+            summary = pic ? path.basename(file) : 'no such image';
           } else if (merged.type === 'mcpToolCall' && merged.error) {
             output = String(merged.error.message || 'failed');
             summary = /rejected/i.test(output) ? 'denied by user' : output.slice(0, 60);
@@ -403,7 +434,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
             output = JSON.stringify(merged.result || merged.error || '', null, 1);
           }
           const images = merged.type === 'imageGeneration' && merged.savedPath ? [String(merged.savedPath)] : undefined;
-          emit({ type: 'tool.result', id: item.id, ok: ok || !!images, summary, output: output.slice(0, 4000), ...(images ? { images } : {}) });
+          emit({ type: 'tool.result', id: item.id, ok: ok || !!images, summary, output: output.slice(0, 4000), ...(images ? { images } : imageFields(kept)) });
           needStep = true; // the model reads the result next
         }
         break;
@@ -446,15 +477,29 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         tool = 'run_command';
         // the command arrives as its argv joined the sh way (bash -lc '…', powershell -Command '…')
         details = await describeForApproval('run_command', { command: p.command || item.command || '' }, workspace, { dialect: 'posix', roots: scratch ? [scratch] : [] });
-        if (p.reason) details.note = String(p.reason);
+        if (p.reason) {
+          details.note = String(p.reason);
+          details.why = String(p.reason).slice(0, 600);
+        }
       } else {
         const changes = p.changes || item.changes || [];
         tool = changes.length === 1 && changes[0].kind && changes[0].kind.type === 'add' ? 'write_file' : 'edit_file';
+        const preview = changes.map((c) => `── ${c.path}\n${String(c.diff || '').slice(0, 1500)}`).join('\n').slice(0, 2400);
+        // the files it touches (a move: both names) and what it writes, for the prohibitions
+        const paths = [];
+        for (const c of changes) {
+          if (c && c.path) paths.push(path.resolve(workspace, String(c.path)));
+          if (c && c.kind && c.kind.move_path) paths.push(path.resolve(workspace, String(c.kind.move_path)));
+        }
+        const one = changes.length === 1 ? changes[0] : null;
+        const change = one && one.kind && one.kind.type === 'add' ? { type: 'whole', before: '', after: String(one.diff || '') } : { type: 'diff', text: changes.map((c) => `── ${c.path}\n${String(c.diff || '')}`).join('\n').slice(0, 16000) };
         details = {
           target: changes.map((c) => c.path).join(', ') || '(files)',
-          preview: changes.map((c) => `── ${c.path}\n${String(c.diff || '').slice(0, 1500)}`).join('\n').slice(0, 2400) || String(p.reason || ''),
+          preview: preview || String(p.reason || ''),
           note: p.reason ? String(p.reason) : changes.length > 1 ? `${changes.length} files` : '',
           risk: changes.some((c) => c.kind && c.kind.type === 'delete') ? 'high' : 'low',
+          op: { kind: 'write', paths, cwd: workspace, change },
+          ...(p.reason ? { why: String(p.reason).slice(0, 600) } : {}),
         };
       }
       let decision = 'deny';
@@ -464,9 +509,9 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         decision = 'deny';
       }
       const offered = Array.isArray(p.availableDecisions) ? p.availableDecisions : null;
-      // a command allowed by ALWAYS is answered "accept": our own list (by the command's head) decides the
-      // next one, not Codex's session memory
-      let answer = isCmd && decision === 'always' ? 'accept' : DECISION[decision] || 'decline';
+      // allowed by ALWAYS is answered "accept": our own list (by the command's head, or the tool) decides the next
+      // one, not Codex's session memory
+      let answer = DECISION[decision] || 'decline';
       if (offered && !offered.includes(answer)) answer = answer === 'acceptForSession' && offered.includes('accept') ? 'accept' : 'decline';
       s.respond(msg.id, { decision: answer });
       return;
@@ -515,9 +560,11 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     if (!opened) opened = await s.request('thread/start', { cwd: workspace, ...(model && model !== 'default' ? { model } : {}), ...POLICY, sandbox, threadSource: 'user', ...(appendSystemPrompt ? { developerInstructions: appendSystemPrompt } : {}) });
     threadId = opened.thread && opened.thread.id;
     if (threadId && onSession) onSession(threadId);
+    const input = toInput(last && last.content, tempFiles);
+    if (notice) input.unshift({ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` });
     const started = await s.request('turn/start', {
       threadId,
-      input: toInput(last && last.content, tempFiles),
+      input,
       ...POLICY,
       sandboxPolicy: { type: 'readOnly' },
       ...(model && model !== 'default' ? { model } : {}),

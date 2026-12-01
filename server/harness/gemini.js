@@ -10,6 +10,8 @@ import path from 'node:path';
 import { resolveBin, runBin, openTerminal } from './bin.js';
 import { runAcpTurn } from './acp.js';
 
+export { CAPS } from './acp.js'; // what it can do for the prohibitions (asks only for some tools, no words back)
+
 export const ID = 'gemini';
 export const LABEL = 'Gemini CLI';
 const BIN_ENV = 'GEMINI_BIN'; // CRUNCH_GEMINI_BIN

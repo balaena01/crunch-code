@@ -1,6 +1,11 @@
 // Phones: three pages side by side, swiped with the browser's own scroll snapping.
-//   MENU (swipe right) ← LOG + input, where you start → STATUS (swipe left): arena, くじら + COMBO, quest log
+//   MENU (swipe right) ← LOG + input, where you start → STATUS (swipe left): くじら + COMBO, quest log, and the
+//   arena at the bottom, where the thumb reaches (side by side when the phone is held sideways, style.css)
 // The desktop elements are moved into the pages and back again, so nothing is built twice.
+// Which layout: PHONE when the screen is under 700px wide, or under 500px tall on a touch screen (a phone held
+// sideways); otherwise the computer layout (an open foldable too). Under 1100px wide the computer layout is NARROW:
+// くじら and COMBO move from the input row to the side column, between ARENA and QUEST LOG, so the input keeps its
+// width (html.is-narrow).
 // A top bar on the LOG page keeps the essentials in view: the session, its state, the combo,
 // a "!" on ☰ when another session needs you, and くじら's face for a moment when something happens.
 // The arena is a page away, so a sent prompt points at it ("ARENA ▶", tap or swipe) and a finished turn
@@ -11,7 +16,9 @@ const $ = (id) => document.getElementById(id);
 
 export class Mobile {
   constructor({ onLayout } = {}) {
-    this.mq = window.matchMedia('(max-width: 760px)');
+    this.mq = window.matchMedia('(max-width: 699px), (max-height: 499px) and (pointer: coarse)');
+    this.mqNarrow = window.matchMedia('(max-width: 1100px)');
+    this.mode = 'wide';
     this.pager = $('m-pager');
     this.panes = [$('m-menu'), $('m-main'), $('m-side')];
     this.homes = new Map();
@@ -41,6 +48,7 @@ export class Mobile {
       if (e.target.closest('.stab:not(.stab-new)')) setTimeout(() => this.go(1), 60);
     });
     this.mq.addEventListener('change', () => this.layout());
+    this.mqNarrow.addEventListener('change', () => this.layout());
     this.layout();
   }
 
@@ -59,10 +67,18 @@ export class Mobile {
   }
 
   layout() {
-    const mobile = this.mq.matches;
-    if (mobile === this.on) return;
+    const mode = this.mq.matches ? 'phone' : this.mqNarrow.matches ? 'narrow' : 'wide';
+    if (mode === this.mode) return;
     const root = document.documentElement;
-    if (mobile) {
+    // back to the computer layout first, then into the new one
+    root.classList.remove('is-mobile', 'is-narrow');
+    for (const [el, ph] of this.homes) {
+      ph.parentNode.insertBefore(el, ph);
+      ph.remove();
+    }
+    this.homes.clear();
+    this.mode = mode;
+    if (mode === 'phone') {
       root.classList.add('is-mobile');
       const [menu, main, side] = this.panes;
       const q = (s) => document.querySelector(s);
@@ -75,11 +91,12 @@ export class Mobile {
       this.park(q('.composer'), main, $('m-scrim'));
       // the composer's buttons get the whole width under the input and SEND (two rows at most, no sideways scroll)
       this.park(q('.input-tools'), q('.composer'));
-      this.park(q('.arena-panel'), side, $('m-row'));
-      if (this.tickerEl) side.insertBefore(this.tickerEl, $('m-row'));
+      // STATUS, top to bottom: くじら + COMBO, the quest log, the one-line ticker, the arena (nearest the thumb)
       this.park($('kujira'), $('m-row'));
       this.park($('combo-box'), $('m-row'));
       this.park(q('.quest-panel'), side);
+      if (this.tickerEl) side.appendChild(this.tickerEl);
+      this.park(q('.arena-panel'), side);
       this.cur = -1;
       requestAnimationFrame(() => {
         this.go(this.want, false);
@@ -87,12 +104,13 @@ export class Mobile {
         if (this.onLayout) this.onLayout();
       });
     } else {
-      root.classList.remove('is-mobile');
-      for (const [el, ph] of this.homes) {
-        ph.parentNode.insertBefore(el, ph);
-        ph.remove();
+      if (mode === 'narrow') {
+        root.classList.add('is-narrow');
+        this.park($('kujira'), $('side-row'));
+        this.park($('combo-box'), $('side-row'));
+        // the composer's buttons get their own row under the input and SEND, the full width (style.css)
+        this.park(document.querySelector('.input-tools'), document.querySelector('.composer'));
       }
-      this.homes.clear();
       requestAnimationFrame(() => this.onLayout && this.onLayout());
     }
   }

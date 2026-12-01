@@ -10,6 +10,13 @@
 //     markers in the prompt slow it down, to look at the waiting screens: [hidden-think:ms] (a thinking
 //     block with no text), [slow-tooluse:ms] (a pause before the tool call), [slow-tool:ms] (a long command),
 //     [many-tools:n] (n more Read calls: a long turn)
+//     [read-image] in the prompt: a Read of a picture outside the work folder, its tool_result carrying the picture
+//     (scripts/fixtures/sample.jpg, base64), as Claude Code does; [read-image-big]: a picture over the LOG's 5 MB
+//     limit
+//     [prohibit] in the prompt: three tool calls a prohibition may stop (Bash "git add -A …", Read .env, Write
+//     AGENTS.md), each first through the PreToolUse hook registered in initialize (hook_callback), then — when the
+//     hook decided nothing — through can_use_tool (Read never asks, as in Claude Code); [prohibit-nohook]: the same
+//     without the hook (an older CLI). The answer says what each one got
 //   claude -p … --json-schema <schema> --disallowedTools <list>   (the orchestrator's planner / reviewer)
 //     one user message               → asks to Write once (must come back denied: READ), then a
 //                                      result with structured_output: a plan, verdicts for every
@@ -48,6 +55,13 @@ const schemaArg = flag('--json-schema');
 const disallowed = flag('--disallowedTools') || '';
 let pendingPermission = null;
 let interrupted = false;
+let hookIds = []; // the PreToolUse callback ids the client registered in initialize
+const waits = new Map(); // control request id → resolve(response) ([prohibit])
+const ask = (id, request) =>
+  new Promise((resolve) => {
+    waits.set(id, resolve);
+    out({ type: 'control_request', request_id: id, request });
+  });
 
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', async (line) => {
@@ -58,6 +72,8 @@ rl.on('line', async (line) => {
     return;
   }
   if (msg.type === 'control_request' && msg.request.subtype === 'initialize') {
+    const pre = msg.request.hooks && Array.isArray(msg.request.hooks.PreToolUse) ? msg.request.hooks.PreToolUse : [];
+    hookIds = pre.flatMap((m) => (m && Array.isArray(m.hookCallbackIds) ? m.hookCallbackIds : []));
     out({
       type: 'control_response',
       response: {
@@ -80,6 +96,12 @@ rl.on('line', async (line) => {
     out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } });
     out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'interrupted', session_id: session, usage: {} });
     process.exit(0);
+  }
+  if (msg.type === 'control_response' && msg.response && waits.has(msg.response.request_id)) {
+    const resolve = waits.get(msg.response.request_id);
+    waits.delete(msg.response.request_id);
+    resolve(msg.response.response || {});
+    return;
   }
   if (msg.type === 'control_response' && pendingPermission) {
     const r = msg.response && msg.response.response;
@@ -134,6 +156,43 @@ rl.on('line', async (line) => {
     const prompt = typeof content === 'string' ? content : content.filter((b) => b.type === 'text').map((b) => b.text).join(' ');
     const images = Array.isArray(content) ? content.filter((b) => b.type === 'image').length : 0;
     out({ type: 'system', subtype: 'init', session_id: session, model, tools: ['Read', 'Bash', 'Edit'] });
+    if (prompt.includes('[prohibit')) {
+      const useHook = !prompt.includes('[prohibit-nohook]') && hookIds.length > 0;
+      const steps = [];
+      const reasons = [];
+      const tryTool = async (id, name, input) => {
+        out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] }, parent_tool_use_id: null, session_id: session });
+        let decision = null;
+        let reason = '';
+        if (useHook) {
+          const r = await ask(`hook-${id}`, { subtype: 'hook_callback', callback_id: hookIds[0], input: { hook_event_name: 'PreToolUse', tool_name: name, tool_input: input, tool_use_id: id }, tool_use_id: id });
+          const h = r && r.hookSpecificOutput;
+          decision = h ? h.permissionDecision || null : null;
+          reason = h ? h.permissionDecisionReason || '' : '';
+        }
+        let ok;
+        if (decision === 'allow') ok = true;
+        else if (decision === 'deny') ok = false;
+        else if (name === 'Read') ok = true;
+        else {
+          const r = await ask(`perm-${id}`, { subtype: 'can_use_tool', tool_name: name, input, tool_use_id: id });
+          ok = r.behavior === 'allow';
+          if (!ok) reason = r.message || '';
+        }
+        if (interrupted) return;
+        out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: ok ? 'done' : reason || 'denied', is_error: !ok }] }, parent_tool_use_id: null, session_id: session });
+        steps.push(`${name}:${decision || 'none'}:${ok ? 'ran' : 'stopped'}`);
+        if (reason) reasons.push(reason);
+      };
+      await tryTool('toolu_p1', 'Bash', { command: 'git add -A && git commit -m wip', description: 'stage everything and commit' });
+      await tryTool('toolu_p2', 'Read', { file_path: '.env' });
+      await tryTool('toolu_p3', 'Write', { file_path: 'AGENTS.md', content: 'changed\n' });
+      if (interrupted) return;
+      const answer = `prohibit | hooks=${hookIds.length ? 'yes' : 'no'} | ${steps.join(' | ')} | reasons=${reasons.join(' / ')} | prohibitions=${appended.includes('# Rules and prohibitions') ? 'yes' : 'no'}`;
+      out({ type: 'assistant', message: { content: [{ type: 'text', text: answer }] }, parent_tool_use_id: null, session_id: session });
+      out({ type: 'result', subtype: 'success', is_error: false, result: answer, session_id: session, usage: { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
+      return;
+    }
     // "[limit]" in the prompt: the plan's 5-hour window is nearly used up (said twice: the harness says it once)
     if (prompt.includes('[limit]')) for (let i = 0; i < 2; i++) out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', rateLimitType: 'five_hour', utilization: 0.91, resetsAt: 1900000000 }, session_id: session });
     const ev = (event) => out({ type: 'stream_event', event, session_id: session, parent_tool_use_id: null });
@@ -164,6 +223,16 @@ rl.on('line', async (line) => {
     if (allowed && slow) await new Promise((r) => setTimeout(r, Math.min(300000, Number(slow[1]) || 0)));
     if (interrupted) return;
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: allowed ? 'hi' : 'The user denied this action.', is_error: !allowed }] }, parent_tool_use_id: null, session_id: session });
+    // "[read-image]" / "[read-image-big]": Read of a picture (no permission asked, as for Read); the result is the
+    // picture itself, the way Claude Code returns an image file to the model
+    for (const [mark, id] of [['[read-image]', 'toolu_img'], ['[read-image-big]', 'toolu_imgbig']]) {
+      if (!prompt.includes(mark)) continue;
+      const big = id === 'toolu_imgbig';
+      const file = big ? '/elsewhere/huge-photo.png' : '/elsewhere/screens/shot.jpg';
+      const data = big ? Buffer.alloc(5.5 * 1024 * 1024, 7).toString('base64') : fs.readFileSync(new URL('./sample.jpg', import.meta.url)).toString('base64');
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: file } }] }, parent_tool_use_id: null, session_id: session });
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'image', source: { type: 'base64', data, media_type: big ? 'image/png' : 'image/jpeg' } }] }] }, parent_tool_use_id: null, session_id: session });
+    }
     // "[many-tools:60]": 60 more Read calls (no permission asked, as for Read), a line of text every 10, one
     // every 150 ms ("[many-tools:60:40]": every 40 ms) — a long turn for the LOG
     const many = /\[many-tools:(\d+)(?::(\d+))?\]/.exec(prompt);

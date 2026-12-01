@@ -24,11 +24,13 @@
 // profile (a CPU profile of the idle screens, top functions), anims (the CSS animations running on the idle
 // desktop page).
 //
-// The server and the browser it starts are stopped by the process ids it remembered when it started them (with
-// their child processes), also when a step fails, on Ctrl+C and after the time limit (PERF_LIMIT ms, 20 min). If
+// The browser it starts is closed the normal way (CDP Browser.close; after 5 s, by its process id with its child
+// processes, lib/cdp.mjs), and the server is stopped by the process id it remembered when it started it (with its
+// child processes): at the end, when a step fails, on Ctrl+C and after the time limit (PERF_LIMIT ms, 20 min). If
 // this script itself is killed from outside, a small watcher process next to each of them stops it. The server's
-// data folder and the browser profile are made inside the output folder and removed at the end. It refuses to
-// start when the port already answers (a server that is not its own) and refuses port 3939.
+// data folder is made inside the output folder and removed at the end. The browser uses one of the profile folders
+// that are kept and used again (<data folder>/browser-profiles, lib/cdp.mjs). It refuses to start when the port
+// already answers (a server that is not its own) and refuses port 3939.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -157,23 +159,38 @@ function stopAll() {
   dirs.clear();
 }
 process.on('exit', stopAll); // also runs on process.exit() and a normal end (synchronous)
+// the browser that is open now: on Ctrl+C, a failure or the time limit it is closed the normal way first
+// (Browser.close, lib/cdp.mjs), then everything else is stopped on the way out. A second Ctrl+C leaves at once.
+let openBrowser = null;
+let leaving = false;
+async function closeBrowser(b) {
+  await b.close();
+  stop(b.pid); // its watcher (the browser itself is gone already, or was stopped by its process id)
+  if (openBrowser === b) openBrowser = null;
+}
+async function leave(code) {
+  if (leaving) process.exit(code);
+  leaving = true;
+  if (openBrowser) await closeBrowser(openBrowser).catch(() => {});
+  process.exit(code);
+}
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(sig, () => {
     console.error(`\n${sig}: stopping what this script started`);
-    process.exit(130);
+    leave(130);
   });
 }
 process.on('uncaughtException', (e) => {
   console.error(e);
-  process.exit(1);
+  leave(1);
 });
 process.on('unhandledRejection', (e) => {
   console.error(e);
-  process.exit(1);
+  leave(1);
 });
 setTimeout(() => {
   console.error(`time limit (${LIMIT} ms): stopping`);
-  process.exit(2);
+  leave(2);
 }, LIMIT).unref();
 
 // ── the throwaway server ──
@@ -541,7 +558,8 @@ async function runVersion(label, root) {
   for (const f of ['server/index.js', 'web/index.html']) if (!fs.existsSync(path.join(root, f))) throw new Error(`${root} has no ${f}`);
   if (await portAnswers()) throw new Error(`port ${PORT} already answers: not starting (choose another with --port)`);
   console.log(`\n${label}: ${root}`);
-  // the server's data folder, the project folder and the browser profile, all removed at the end
+  // the server's data folder and the project folder, both removed at the end (the browser uses one of the kept
+  // profile folders, lib/cdp.mjs)
   const world = fs.mkdtempSync(path.join(OUT, `world-${label}-`));
   dirs.add(world);
   const rows = [];
@@ -549,16 +567,17 @@ async function runVersion(label, root) {
   let server = null;
   try {
     server = await startServer(root, world);
-    browser = await launchBrowser({ group: true, profileRoot: world });
+    browser = await launchBrowser({ group: true });
     if (!browser) throw new Error('no Chrome / Edge / Chromium found (set CHROME_PATH)');
-    track(browser.pid, 'browser', process.platform !== 'win32');
+    openBrowser = browser;
+    track(browser.pid, `browser (${browser.kind})`, process.platform !== 'win32');
     const run = makeRun(label, server.ws, browser, rows);
     for (const name of ONLY) {
       if (!run[name]) throw new Error(`unknown screen: ${name} (known: ${Object.keys(run).join(', ')})`);
       await run[name]();
     }
   } finally {
-    if (browser) await stopAndWait(browser.pid);
+    if (browser) await closeBrowser(browser);
     if (server) await stopAndWait(server.pid);
     await removeDir(world);
   }

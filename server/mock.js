@@ -1,6 +1,8 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { estimateTokens, messageTokens, contentText, splitAttachments } from './tokens.js';
 import { requestApproval } from './approvals.js';
+import { describeForApproval } from './tools.js';
 import { splitTurn } from './prompt.js';
 import { envOf } from './env.js';
 
@@ -49,7 +51,8 @@ const MEMBER_NOTES_EN = {
 const JA_TEXT = /[\u3040-\u30ff\u4e00-\u9fff]/;
 
 // equipKit: the session's equipment: the mock looks a tool up and "uses" it (asking first), never for real
-export async function runMockTurn({ messages, emit, signal, approve = requestApproval, replyLang, equipKit = null }) {
+// workspace: the session's folder ("禁則" / "prohibit" in the prompt: the mock tries what the prohibitions stop)
+export async function runMockTurn({ messages, emit, signal, approve = requestApproval, replyLang, equipKit = null, workspace = null }) {
   // the first turn of every conversation shows off the workflow raid
   const firstTurn = messages.filter((x) => x.role === 'user' && !x._kind).length <= 1;
   const last = [...messages].reverse().find((m) => m.role === 'user');
@@ -140,6 +143,43 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     await tool('i1', 'read_file', { path: p }, 420, { summary: 'image', output: `(image) ${p}` });
     await stream('text.delta', L(`画像を見ました。\n\n![${path.basename(p)}](${p})\n\nファイル: \`${p}\`\n`, `Here is the picture.\n\n![${path.basename(p)}](${p})\n\nFile: \`${p}\`\n`), 80);
     emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok + resultTokens, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 1 });
+    emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+    return;
+  }
+
+  // "禁則" / "prohibit" in the prompt: try what the prohibitions stop (the warning, for demos and tests): a
+  // command that stages everything, then an edit of AGENTS.md (a built-in prohibition). Nothing really runs
+  if (workspace && /禁則|prohibit/i.test(prompt)) {
+    emit({ type: 'step.start', step: 1 });
+    await prefill(1);
+    const why = L('変更をまとめてコミットします。', 'I will stage everything and commit.');
+    await stream('text.delta', `${why}\n\n`, 80);
+    const blockedWords = [];
+    const tryTool = async (id, name, args, details) => {
+      emit({ type: 'tool.call', id, name, args: JSON.stringify(args) });
+      let reason = null;
+      const decision = await approve({ id, tool: name, emit, signal, details: { ...details, why }, onBlocked: (r) => (reason = r) });
+      if (decision === 'deny') {
+        if (reason) blockedWords.push(reason);
+        emit({ type: 'tool.result', id, ok: false, summary: reason ? 'stopped by a prohibition' : 'denied by user', output: reason || 'The user denied this action.' });
+        return;
+      }
+      await sleep(400, signal);
+      emit({ type: 'tool.result', id, ok: true, summary: L('モック: 実際には動かしていません', 'mock: nothing really ran'), output: L('（モック: 実際には動かしていません）', '(mock: nothing really ran)'), ms: 400 });
+    };
+    const command = 'git add -A && git commit -m "wip"';
+    await tryTool('p1', 'run_command', { command }, await describeForApproval('run_command', { command }, workspace, { dialect: 'posix' }));
+    let agents = '';
+    try {
+      agents = fs.readFileSync(path.join(workspace, 'AGENTS.md'), 'utf8');
+    } catch {
+      agents = '';
+    }
+    const content = `${agents}${agents && !agents.endsWith('\n') ? '\n' : ''}- ${L('（モック）新しい約束の行', '(mock) a new rule line')}\n`;
+    await tryTool('p2', 'write_file', { path: 'AGENTS.md', content }, await describeForApproval('write_file', { path: 'AGENTS.md', content }, workspace));
+    await stream('text.delta', blockedWords.length ? L(`禁則事項で ${blockedWords.length} つ止められました。別の書き方は試しません。`, `${blockedWords.length} action(s) were stopped by prohibitions. I will not try another way.`) : L('終わりました（モック）。', 'Done (mock).'), 80);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
     emit({ type: 'step.end', step: 1 });
     emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
     return;

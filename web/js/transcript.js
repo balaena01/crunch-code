@@ -454,9 +454,21 @@ class AssistantView {
     d.classList.add(ev.ok ? 'ok' : 'fail');
     d.querySelector('.tstat').textContent = `${ev.ok ? '✓' : '✗'} ${ev.summary || ''}`;
     d.querySelector('.tout').textContent = ev.output || '';
-    // an image file this tool wrote, read or generated: shown under the card (re-fetched, it may be new)
-    const pics = [...(ev.ok ? imagesInArgs(d.args) : []), ...(Array.isArray(ev.images) ? ev.images : [])];
-    if (pics.length) addThumbs(d, this.tr.sid, pics, { bust: true, seen: this.pics, announce: !this.tr.quiet });
+    // an image file this tool wrote, read or generated: shown under the card (re-fetched, it may be new). Pictures
+    // the tool returned (for a Read, the server's copy of what the agent saw) take the place of the files named in
+    // its arguments, so a picture read from inside the folder is not shown twice
+    const returned = Array.isArray(ev.images) ? ev.images : [];
+    const named = imagesInArgs(d.args);
+    // a kept copy is named by its content: its caption is the file the tool was given, when they pair up
+    const pics = returned.length ? returned.map((src, i) => ({ src, alt: named.length === returned.length ? named[i].split(/[\\/]/).pop() : '' })) : ev.ok ? named : [];
+    const row = pics.length ? addThumbs(d, this.tr.sid, pics, { bust: true, seen: this.pics, announce: !this.tr.quiet }) : null;
+    if (ev.imagesOver) {
+      const note = document.createElement('div');
+      note.className = 'log-img-ext log-img-over';
+      note.innerHTML = `${ic('image')} `;
+      note.append(t('tr.imageOver', { n: ev.imagesOver, mb: 5 }));
+      (row || d).after(note);
+    }
     this.tr.scroll();
   }
 

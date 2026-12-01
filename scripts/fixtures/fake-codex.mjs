@@ -6,7 +6,9 @@
 //                              turn/start (reasoning, a command that asks approval, an answer),
 //                              turn/interrupt
 // The answer reports what it was given (resumed thread, developer instructions, model, effort,
-// images) so tests can check the adapter's requests.
+// images) so tests can check the adapter's requests. "[view-image]" in the prompt: a view_image item and an MCP
+// tool that returns a picture. "[prohibit]": a command that stages everything and a change to AGENTS.md, each
+// asking approval; the answer says the decisions and whether a notice came before the prompt.
 // turn/start with outputSchema (the orchestrator's reviewer / planner): no approval, the answer is
 // JSON that fits the schema (verdicts for every "### tN" in the prompt).
 import readline from 'node:readline';
@@ -98,6 +100,26 @@ async function runTurn(params, thread) {
     current = null;
     return;
   }
+  if (text.includes('[prohibit]')) {
+    const decisions = ['accept', 'acceptForSession', 'decline', 'cancel'];
+    const command = "/bin/bash -lc 'git add -A && git commit -m wip'";
+    notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id: 'p1', command, cwd: '.', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null } });
+    const r1 = await ask('item/commandExecution/requestApproval', { threadId, turnId, itemId: 'p1', command, cwd: '.', reason: 'commit everything', availableDecisions: decisions });
+    if (current.interrupted) return;
+    notify('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: 'p1', status: r1 && r1.decision === 'accept' ? 'completed' : 'declined', aggregatedOutput: null, exitCode: r1 && r1.decision === 'accept' ? 0 : null } });
+    const changes = [{ path: 'AGENTS.md', kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-old line\n+new line\n' }];
+    notify('item/started', { threadId, turnId, item: { type: 'fileChange', id: 'p2', changes, status: 'inProgress' } });
+    const r2 = await ask('item/fileChange/requestApproval', { threadId, turnId, itemId: 'p2', changes, reason: 'update the rules', availableDecisions: decisions });
+    if (current.interrupted) return;
+    notify('item/completed', { threadId, turnId, item: { type: 'fileChange', id: 'p2', changes, status: r2 && r2.decision === 'accept' ? 'completed' : 'declined' } });
+    const answer = `prohibit | cmd=${r1 && r1.decision} | file=${r2 && r2.decision} | notice=${text.includes('Last turn, Crunch Code stopped') ? 'yes' : 'no'} | rulesNotice=${text.includes('# Rules and prohibitions') ? 'yes' : 'no'} | rules=${(thread.instructions || '').includes('# Rules and prohibitions') ? 'yes' : 'no'}`;
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: answer });
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: answer } });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+    return;
+  }
   notify('item/started', { threadId, turnId, item: { type: 'reasoning', id: 'r1', summary: [], content: [] } });
   notify('item/reasoning/summaryTextDelta', { threadId, turnId, itemId: 'r1', delta: 'Plan the change.', summaryIndex: 0 });
   notify('item/completed', { threadId, turnId, item: { type: 'reasoning', id: 'r1' } });
@@ -107,6 +129,16 @@ async function runTurn(params, thread) {
   const accepted = r && (r.decision === 'accept' || r.decision === 'acceptForSession');
   if (accepted) notify('item/commandExecution/outputDelta', { threadId, turnId, itemId: 'c1', delta: 'PASS\n' });
   notify('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: 'c1', status: accepted ? 'completed' : 'declined', aggregatedOutput: accepted ? 'PASS\n' : null, exitCode: accepted ? 0 : null, durationMs: 12 } });
+  // "[view-image]": view_image on a picture (scripts/fixtures/sample.jpg), sent only as item/completed with no
+  // status, as the app-server does; then an MCP tool that returns a picture in its result
+  if (text.includes('[view-image]')) {
+    const { fileURLToPath } = await import('node:url');
+    const fs = await import('node:fs');
+    const file = fileURLToPath(new URL('./sample.jpg', import.meta.url));
+    notify('item/completed', { threadId, turnId, item: { type: 'imageView', id: 'v1', path: file } });
+    notify('item/started', { threadId, turnId, item: { type: 'mcpToolCall', id: 'm2', server: 'shots', tool: 'screenshot', arguments: {}, status: 'inProgress' } });
+    notify('item/completed', { threadId, turnId, item: { type: 'mcpToolCall', id: 'm2', server: 'shots', tool: 'screenshot', status: 'completed', result: { content: [{ type: 'text', text: 'a screenshot' }, { type: 'image', mimeType: 'image/jpeg', data: fs.readFileSync(file).toString('base64') }] }, error: null } });
+  }
   // -c mcp_servers.<id>.default_tools_approval_mode="prompt": call <id>'s "add", asking first (elicitation)
   let mcpNote = 'none';
   const mcpArg = argv.find((x) => /^mcp_servers\.[\w-]+\.command=/.test(x));

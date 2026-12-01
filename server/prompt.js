@@ -14,6 +14,7 @@ import { TOOL_DEFS, EQUIP_TOOL_DEFS, needsApproval } from './tools.js';
 import { estimateTokens, messageTokens } from './tokens.js';
 import { DATA_DIR, gitBranch, gitRoot } from './settings.js';
 import { resolveReplyLang } from './languages.js';
+import { promptMaterial } from './prohibitions.js';
 
 export const INSTRUCTION_BUDGET = 64 * 1024; // bytes per chain
 export const GLOBAL_INSTRUCTIONS = path.join(DATA_DIR, 'AGENTS.md');
@@ -115,6 +116,50 @@ export function editRules() {
     '- Use shell commands to run programs, tests and builds, and to read files.',
   ];
 }
+
+// ── rules and prohibitions (.crunch/ in the repository, server/prohibitions.js) ──
+// The same words for every harness; only the last line differs: our own loop asks for a change with its tool,
+// a harness edits the file (which meets the built-in prohibition, and the user sees the diff).
+// The contents of CLAUDE.md / AGENTS.md are never copied here: the harnesses read those themselves.
+export const RULE_TOOL_DEFS = [
+  {
+    type: 'function',
+    function: {
+      name: 'request_prohibition_change',
+      description: "Ask the user to change this repository's prohibitions (.crunch/prohibitions.json). The user sees the change and decides; nothing changes without them.",
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['add', 'change', 'disable', 'enable', 'remove'] },
+          id: { type: 'string', description: 'The prohibition id, in ( ) in the prohibitions list (change, disable, enable, remove).' },
+          text: { type: 'string', description: 'The prohibition, one short sentence (add, change).' },
+          commands: { type: 'array', items: { type: 'string' }, description: 'Command shapes it stops, each written like a command: "git add -A" (add, change).' },
+          paths: { type: 'array', items: { type: 'string' }, description: 'Path shapes it stops writing, from the repository root: "docs/internal/**", ".env" (add, change).' },
+          reads: { type: 'boolean', description: 'Stop reading those paths too.' },
+          reason: { type: 'string', description: 'Why, in one sentence, for the user.' },
+        },
+        required: ['action', 'reason'],
+      },
+    },
+  },
+];
+
+// → the lines, or [] when there is nothing to say (never: the built-in items are always there)
+export function prohibitionRules(material, { ownLoop = false } = {}) {
+  const m = material || { rules: '', items: [] };
+  const lines = ['# Rules and prohibitions (Crunch Code, from .crunch/ in this repository)'];
+  if (m.rules) lines.push('## Rules', m.rules);
+  lines.push(
+    '## Prohibitions',
+    'Never do these. Crunch Code checks commands and file changes against the ones marked [checked] and stops a match until the user decides. The ones marked [instruction] are not checked automatically; follow them anyway.',
+  );
+  for (const it of m.items || []) lines.push(`- [${it.checked ? 'checked' : 'instruction'}] ${it.id ? `(${it.id}) ` : ''}${String(it.text).replace(/\s*\n\s*/g, ' ')}`);
+  if (m.error) lines.push(`(The prohibitions file could not be read: ${m.error}. The list above is the last one that could be read.)`);
+  lines.push('If a prohibition is in the way, stop and tell the user which one and why. Do not try another way to do the same thing.');
+  lines.push(ownLoop ? 'To ask for a change to a prohibition, call request_prohibition_change.' : 'To ask for a change to a prohibition, edit .crunch/prohibitions.json with your file editing tool; the user sees the diff and decides.');
+  return lines;
+}
+export const prohibitionText = (workspace, opts) => prohibitionRules(promptMaterial(workspace), opts).join('\n');
 
 // How replies are written (ADHD readers + reply language). Also appended to an external
 // harness's own system prompt (Claude Code, Codex), so their answers follow the same rules.
@@ -283,6 +328,17 @@ export function contextUpdate(messages, workspace, now = new Date(), equip = nul
     status = 'cleared';
     add.push({ role: 'user', _kind: 'instructions', _key: 'none', content: reminder('The AGENTS.md instructions given earlier in this conversation no longer apply: the files were removed or emptied.') });
   }
+  // the repository's rules and prohibitions (.crunch/): like AGENTS.md, only when they changed
+  let rulesStatus = null;
+  if (workspace) {
+    const pm = promptMaterial(workspace);
+    const prevRules = lastOf(messages, 'prohibitions');
+    if (!prevRules || prevRules._key !== pm.key) {
+      rulesStatus = prevRules ? 'updated' : 'loaded';
+      const head = prevRules ? 'These rules and prohibitions replace the ones given earlier in this conversation.\n\n' : '';
+      add.push({ role: 'user', _kind: 'prohibitions', _key: pm.key, content: reminder(head + prohibitionRules(pm, { ownLoop: true }).join('\n')) });
+    }
+  }
   const rtChanged = !prevRt || prevRt._key !== rtKey;
   if (rtChanged) add.push({ role: 'user', _kind: 'runtime', _key: rtKey, content: reminder(rt) });
   const prevEq = lastOf(messages, 'equipments');
@@ -300,6 +356,7 @@ export function contextUpdate(messages, workspace, now = new Date(), equip = nul
         instructions: status ? { status, files: ins.files.map(fileInfo) } : null,
         runtime: rtChanged ? { date: facts.date, tz: facts.tz, branch: facts.branch } : null,
         equipments: equipStatus ? { status: equipStatus, ids: equip ? equip.ids : [], weight: equip ? equip.weight : 0 } : null,
+        prohibitions: rulesStatus ? { status: rulesStatus } : null,
         tokens: add.reduce((a, m) => a + messageTokens(m), 0),
       }
     : null;
@@ -334,8 +391,8 @@ export function inspect({ workspace, messages = [], replyLang, permission = 'ask
     projectFiles: PROJECT_FILES,
     system: { text: system, tokens: estimateTokens(system) },
     tools: {
-      tokens: Math.round(estimateTokens(JSON.stringify(equip ? [...TOOL_DEFS, ...EQUIP_TOOL_DEFS] : TOOL_DEFS))),
-      list: (equip ? [...TOOL_DEFS, ...EQUIP_TOOL_DEFS] : TOOL_DEFS).map((t) => ({ name: t.function.name, description: t.function.description, approval: needsApproval(t.function.name) })),
+      tokens: Math.round(estimateTokens(JSON.stringify([...TOOL_DEFS, ...RULE_TOOL_DEFS, ...(equip ? EQUIP_TOOL_DEFS : [])]))),
+      list: [...TOOL_DEFS, ...RULE_TOOL_DEFS, ...(equip ? EQUIP_TOOL_DEFS : [])].map((t) => ({ name: t.function.name, description: t.function.description, approval: needsApproval(t.function.name) || t.function.name === 'request_prohibition_change' })),
     },
     instructions: {
       files: ins.files.map(fileInfo),
