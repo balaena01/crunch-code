@@ -526,9 +526,7 @@ function paintSound() {
 const mobile = new Mobile({
   onLayout: () => {
     arena.resize();
-    // phone ↔ computer: the input's hint and the BOSS buttons' small lines, with or without the keys
-    paintInputHint();
-    paintEncKeys();
+    paintInputHint(); // phone ↔ computer: the input's hint with or without the keys
   },
 });
 // the arena is not drawn while it is on another page; when the pages scroll it into view, the first frame draws it
@@ -3332,15 +3330,19 @@ function renderPreview(text) {
   }
 }
 
-// the small line under PARRY / ALWAYS / DODGE: what the button does and its key on a computer; a phone
-// (html.is-mobile) gets what it does only, and the hold for a high-risk PARRY. Painted when a BOSS opens and when
-// the layout changes
+// the small line under PARRY / ALWAYS / DODGE, in two forms: what the button does with its key (.enc-long), and what
+// it does only (.enc-short; a high-risk PARRY keeps "hold"). style.css shows the short one on a phone and on a
+// narrow BOSS card (an open foldable, where English with the key was pressed into a column). Painted when a BOSS
+// opens
 function paintEncKeys() {
-  const phone = mobile.on;
   const high = $('enc-allow-key').dataset.high === '1';
-  $('enc-allow-key').textContent = high ? t(phone ? 'main.enc.allowHoldTouch' : 'main.enc.allowHold') : t(phone ? 'main.enc.allowTouch' : 'main.enc.allowKey');
-  $('enc-always-key').textContent = t(phone ? 'main.enc.alwaysTouch' : 'html.enc.alwaysKey');
-  $('enc-deny-key').textContent = t(phone ? 'main.enc.denyTouch' : 'html.enc.denyKey');
+  const put = (id, long, short) => {
+    const span = (cls, text) => Object.assign(document.createElement('span'), { className: cls, textContent: text });
+    $(id).replaceChildren(span('enc-long', long), span('enc-short', short));
+  };
+  put('enc-allow-key', t(high ? 'main.enc.allowHold' : 'main.enc.allowKey'), t(high ? 'main.enc.allowHoldTouch' : 'main.enc.allowTouch'));
+  put('enc-always-key', t('html.enc.alwaysKey'), t('main.enc.alwaysTouch'));
+  put('enc-deny-key', t('html.enc.denyKey'), t('main.enc.denyTouch'));
 }
 
 function openEncounter(ev) {

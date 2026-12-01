@@ -333,7 +333,7 @@ AI が画像を作ったり読んだりすると、LOG にその画像の小さ�
 
 - **ボス**: ツールごとにボスが現れる（FILE GOLEM / PATCH HYDRA / SHELL DRAGON）。ダイアログには対象、差分やコマンド、危険度を表示する。
 - **操作**: `Enter`＝⚔ PARRY（許可）、`Shift+Enter`＝ALWAYS（このセッションでは常に許可。セッションと一緒に保存するので、サーバーを再起動しても残る。セッションを消すと消える）、`Esc`＝DODGE（拒否）。ボタンでも操作できる。ボタンの上に、ALWAYS で何を許可するかを出す。
-- **ボタンはいつも見える**: PARRY・ALWAYS・DODGE はカードの下に固定してある。対象・差分・ALWAYS の範囲が長いときは、その上の部分がカードの中でスクロールする（開いたときは先頭）。スマホでは、BOSS が出ている間だけアリーナが STATUS ページの58%まで高くなる。幅が 700〜1100px で高さが 760px 以下の画面（開いた折りたたみ端末など）では、BOSS が出ている間だけ QUEST LOG を隠して、アリーナを高くする。
+- **ボタンはいつも見える**: PARRY・ALWAYS・DODGE はカードの下に固定してある。対象・差分・ALWAYS の範囲が長いときは、その上の部分がカードの中でスクロールする（開いたときは先頭）。スマホでは、BOSS が出ている間だけアリーナが STATUS ページの58%まで高くなる。幅が 700〜1100px で高さが 760px 以下の画面（開いた折りたたみ端末など）では、BOSS が出ている間だけ QUEST LOG を隠して、アリーナを高くする。BOSS のカードの幅が 400px 以下のときは、スマホと同じく、ボタンの下の小さな文字にキーを出さない（「許可」「常に許可」「拒否」だけ）。
 - **ALWAYS の範囲**:
   - コマンド（`run_command`、Claude Code の `Bash`・`PowerShell`、Codex・Grok Build・Gemini CLI のコマンド）は、先頭が同じコマンドだけを許可する。先頭は、プログラム名と最初の引数（引数がパスか URL なら最後の `/` まで）。例: `node scripts/check.js` → `node scripts/`、`git status` → `git status`、`npm test` → `npm test`。サブフォルダは別の先頭になる（`node scripts/sub/x.js` → `node scripts/sub/`）
   - 読むだけのコマンドは、プログラム名（と読むだけのオプション）が先頭。パターン・行数・ファイルが変わっても同じ先頭になる。対象: `grep`・`rg`・`sed`（`-n` があれば `sed -n`）・`awk`・`head`・`tail`・`cat`・`wc`・`ls`・`find`・`sort`・`uniq`・`cut`・`echo`・`pwd`・`diff`・`jq`・`git status`・`git log`・`git diff`・`git show`・PowerShell の `Get-Content`・`Get-ChildItem`・`Select-String` など。例: `tail -20 a.log` を ALWAYS にすると `tail -6 b.log` も通る

@@ -21,6 +21,9 @@
 // Without Chrome / Edge / Chromium installed it says so and passes (set CHROME_PATH to point at one).
 //   SWEEP_ONLY=guild,options npm run sweep     only the screens whose name contains one of these words
 //   SWEEP_CSS="..." npm run sweep             add CSS first (to check that the sweep catches a broken layout)
+//   SWEEP_LANG=en npm run sweep               the screen language (en / ja; else the browser's own: English on
+//                                             CI, Japanese on a Japanese Windows). English words do not break
+//                                             anywhere, so they are the first to be pressed into a column
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -41,13 +44,14 @@ const FOLDS = [
   { width: 890, height: 626 },
 ];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const LANG = ['en', 'ja'].includes(process.env.SWEEP_LANG) ? process.env.SWEEP_LANG : null;
 
 const browser = await launchBrowser();
 if (!browser) {
   console.log('skip sweep: no Chrome / Edge / Chromium found (set CHROME_PATH)');
   process.exit(0);
 }
-console.log(`browser: ${browser.kind} · pid ${browser.pid}`);
+console.log(`browser: ${browser.kind} · pid ${browser.pid}${LANG ? ` · screen language: ${LANG}` : ''}`);
 
 // ── a throwaway world ──
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-sweep-'));
@@ -137,7 +141,13 @@ try {
     await sleep(250);
   }
 
-  const page = await browser.page({ width: 390, height: 844, mobile: true, userAgent: IPHONE });
+  // a page in the chosen language: the app reads its language from this key (web/js/i18n.js) before it draws
+  const pageAt = async (opts) => {
+    const p = await browser.page(opts);
+    if (LANG) await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('adhd-herness:lang', ${JSON.stringify(LANG)}); } catch {}` });
+    return p;
+  };
+  const page = await pageAt({ width: 390, height: 844, mobile: true, userAgent: IPHONE });
   // the screen check, run in the page: cheap tests first, styles only for candidates
   const probe = `(() => {
     const W = innerWidth, H = innerHeight;
@@ -310,7 +320,7 @@ try {
   await page.go('about:blank');
   page.close();
   for (const fold of FOLDS) {
-    const fp = await browser.page({ ...fold, mobile: true, userAgent: FOLD_UA });
+    const fp = await pageAt({ ...fold, mobile: true, userAgent: FOLD_UA });
     await sweepAt(fp, foldScreens, { phone: false, size: `${fold.width}×${fold.height} ` });
     await fp.go('about:blank');
     fp.close();
