@@ -28,6 +28,8 @@ export default {
     'html.ctx.title': 'AI に渡す指示書・システムプロンプト（Alt+I）',
     'html.model.aria': 'モデル',
     'html.close.aria': '閉じる',
+    'html.steer.label': '今伝える',
+    'html.steer.title': '作業中の AI に今伝える。AI は次の一手から読みます（Ctrl+Shift+Enter）',
   },
   en: {
     'html.perm.title': 'Permissions (Alt+P)',
@@ -57,5 +59,7 @@ export default {
     'html.ctx.title': 'Instructions and system prompt for the AI (Alt+I)',
     'html.model.aria': 'Model',
     'html.close.aria': 'Close',
+    'html.steer.label': 'TELL NOW',
+    'html.steer.title': 'Tell the working AI now. It reads this from its next step (Ctrl+Shift+Enter)',
   },
 };
