@@ -528,7 +528,10 @@ const mobile = new Mobile({
   onLayout: () => {
     arena.resize();
     paintInputHint(); // phone ↔ computer: the input's hint with or without the keys
-    setTimeout(() => composerRest(), 0); // a phone's composer rests; the computer's never (after this file has run)
+    setTimeout(() => {
+      composerRest(); // a phone's composer rests; the computer's never (after this file has run)
+      pushPrompt(); // the queued prompts' list may have another height now
+    }, 0);
   },
 });
 // the arena is not drawn while it is on another page; when the pages scroll it into view, the first frame draws it
@@ -640,6 +643,7 @@ const composer = new Composer({
   hasAttachments: () => attachments.count > 0,
   canSend: () => checkSendable(),
   onSend: (text, info) => runTurn(text, info),
+  onSendBusy: (text, o) => sendWhileBusy(text, o),
   onKick: (intensity, crit, key) => {
     arena.kick(intensity, crit, key);
     kujira.typing();
@@ -769,6 +773,17 @@ function viewEvent(v, ev) {
     case 'skill.candidate':
       v.skillCandidate(ev);
       break;
+    // a prompt told to the running turn (TELL NOW), then read by the AI, or moved to the next turn when the turn
+    // ended before the AI read it
+    case 'steer':
+      v.steer(ev);
+      break;
+    case 'steer.read':
+      v.steerRead(ev.ids);
+      break;
+    case 'steer.queued':
+      v.steerQueued(ev.ids);
+      break;
     default:
       break;
   }
@@ -876,6 +891,12 @@ function handle(ev) {
   switch (ev.type) {
     case 'step.start':
       if (ev.step > 1) quest('↻', `STEP ${ev.step}`, C.dim);
+      break;
+    case 'steer.read':
+      quest('↪', t('main.steer.readQuest'), C.cyan);
+      break;
+    case 'steer.queued':
+      quest('⏭', t('main.steer.queuedQuest'), C.cyan);
       break;
     case 'prefill.start': {
       const tok = ev.segments.reduce((a, s) => a + s.tokens, 0);
@@ -1073,8 +1094,14 @@ function newTurn({ view, info, startWall, turnId = null, sessionId = null, live 
 }
 
 function setBusy(on) {
+  const was = busy;
   busy = on;
   document.body.classList.toggle('busy', on);
+  // the battle has the HUD while the AI works; the typing numbers start again from 0 after the turn (composer.js)
+  if (on && !was) composer.hold();
+  paintSendBtn();
+  paintInputHint();
+  renderQueue();
 }
 
 async function runTurn(text, info) {
@@ -1143,6 +1170,224 @@ async function joinElsewhere(id) {
   }
 }
 
+// ── prompts sent while the AI works ───────────────────────────────────
+// A: SEND (Ctrl+Enter) while a turn runs queues the prompt on the server (POST /queue). When the turn ends (cleared
+//    or failed; after a BOSS has been answered), the server sends the first one as the next turn by itself. The
+//    queue is part of the session's meta (meta.queue), so a reload or another device shows the same list.
+// B: TELL NOW (Ctrl+Shift+Enter) adds the prompt to the running turn, for the AI's next step (POST /steer). Only an
+//    agent that can take a message in the middle of a turn does this (meta.canSteer: our own loop, Claude Code).
+//    Without it the TELL NOW button is not shown, and the key still sends: the server queues it as A and says so.
+// Neither touches the battle: no drill, no POWER carried, the HUD stays the battle's. A turn started from the
+// queue goes on from where the last battle stopped (heat.resume), not from the typing.
+const QUEUE_MAX = 3;
+let resumeTurnId = null; // a turn this page started from the queue: it goes on from the last battle (attachRun)
+async function sendWhileBusy(text, { steer = false } = {}) {
+  const id = focusId;
+  if (!id || REPLAY) return;
+  const sent = attachments.items.slice();
+  const content = attachments.buildContent(text);
+  const display = { text, info: { power: 0, mult: 1, lines: 0 }, attachments: await displayAttachments(sent) };
+  let r;
+  try {
+    r = await api('POST', `/api/sessions/${id}/${steer ? 'steer' : 'queue'}`, { content, display });
+  } catch (err) {
+    // nothing is lost: the draft goes back into the box
+    const el = $('input');
+    el.value = el.value.trim() ? `${text}\n${el.value}` : text;
+    sfx.deny();
+    queueNote(err.message);
+    toast(err.message, C.red);
+    return;
+  }
+  attachments.clear();
+  sfx.scroll('equip');
+  // the list above the input, the LOG and the QUEST LOG say what happened; a toast only when it is not what the
+  // button said (told → queued, queued → started at once)
+  if (r.mode === 'steer') {
+    // the LOG line comes with the turn's own `steer` event
+    quest('↪', t('main.steer.quest'), C.cyan);
+  } else if (r.mode === 'queued') {
+    localQueue(id, (q) => (q.some((x) => x.id === r.item.id) ? q : [...q, r.item]));
+    if (focusId === id) renderQueue(hub.get(id), r.item);
+    const n = queueOf(hub.get(id), r.item).length;
+    quest('⏭', t('main.queue.quest', { n, max: QUEUE_MAX }), C.cyan);
+    if (steer) toast(t('main.steer.queuedInstead', { n, max: QUEUE_MAX }), C.cyan);
+  } else if (r.mode === 'started') {
+    // the turn had already ended: the prompt started the next one (this page joins it when the session says it runs)
+    resumeTurnId = r.turnId;
+    toast(t('main.queue.startedNow'), C.cyan);
+  }
+}
+
+// a turn that began from a queued prompt: the battle goes on from the run that ended last (heat.resume), so the
+// arena's drill uses the battle's POWER, not the typing's. typed: the start when there is no run to go on from
+function startFromQueue(T, typed) {
+  if (resumeTurnId === T.turnId) resumeTurnId = null;
+  heat.resume(typed);
+  if (heat.run) T.info = { power: heat.run.power, mult: heat.run.mult, lines: 0 };
+  quest('⏭', t('main.queue.startedQuest'), C.cyan);
+}
+
+// the session's queued prompts (meta.queue), with one just queued here that the meta does not carry yet
+function queueOf(s, extra = null) {
+  const q = s && Array.isArray(s.queue) ? s.queue.slice() : [];
+  if (extra && !q.some((x) => x.id === extra.id)) q.push(extra);
+  return q;
+}
+
+// the queued prompts above the input: one line each (cut to one line; a phone slides a long one, marquee.js),
+// with FIX (edit in place), CANCEL, and SEND NOW while no turn runs. Drawn from the session's meta, so a change
+// made on another device shows here too. A row being edited stays as it is while its prompt is still queued.
+let queueEditId = null;
+let queueNoteText = '';
+function renderQueue(s = hub.get(focusId), extra = null) {
+  const box = $('queue-list');
+  if (!box) return;
+  const q = queueOf(s, extra);
+  if (queueEditId && !q.some((x) => x.id === queueEditId)) queueEditId = null;
+  if (!q.length && !queueNoteText) {
+    if (!box.hidden) {
+      box.hidden = true;
+      box.replaceChildren();
+      pushPrompt();
+    }
+    return;
+  }
+  const editing = queueEditId ? box.querySelector(`.ql-row[data-id="${CSS.escape(queueEditId)}"]`) : null;
+  const head = document.createElement('div');
+  head.className = 'ql-head';
+  head.innerHTML = '<b></b><span></span>';
+  head.querySelector('b').textContent = `⏭ ${t('main.queue.count', { n: q.length, max: QUEUE_MAX })}`;
+  head.querySelector('span').textContent = t(busy ? 'main.queue.headBusy' : 'main.queue.headIdle');
+  const rows = q.slice(0, QUEUE_MAX).map((item, i) => {
+    if (editing && item.id === queueEditId) return editing;
+    const row = document.createElement('div');
+    row.className = 'ql-row';
+    row.dataset.id = item.id;
+    const att = Array.isArray(item.attachments) ? item.attachments.length : 0;
+    row.innerHTML = `<i class="ql-n">${i + 1}</i><span class="ql-text"></span>${att ? `<small class="ql-att">📎${att}</small>` : ''}` +
+      `<button type="button" class="ql-btn" data-act="edit"></button><button type="button" class="ql-btn" data-act="del"></button>` +
+      (busy ? '' : '<button type="button" class="ql-btn go" data-act="send"></button>');
+    row.querySelector('.ql-text').textContent = String(item.text || '').replace(/\s+/g, ' ').trim() || t('main.queue.attachOnly');
+    row.querySelector('.ql-text').title = item.text || '';
+    row.querySelector('[data-act="edit"]').textContent = t('main.queue.edit');
+    row.querySelector('[data-act="del"]').textContent = t('main.queue.cancel');
+    const go = row.querySelector('[data-act="send"]');
+    if (go) go.textContent = t('main.queue.sendNow');
+    return row;
+  });
+  const nodes = q.length ? [head, ...rows] : [];
+  if (queueNoteText) {
+    const note = document.createElement('div');
+    note.className = 'ql-note';
+    note.textContent = `⚠ ${queueNoteText}`;
+    nodes.push(note);
+  }
+  box.replaceChildren(...nodes);
+  box.hidden = false;
+  pushPrompt();
+}
+
+// a reason the queue could not take or send a prompt, under the list (gone after a while)
+let queueNoteTimer = 0;
+function queueNote(text) {
+  queueNoteText = String(text || '');
+  clearTimeout(queueNoteTimer);
+  queueNoteTimer = setTimeout(() => {
+    queueNoteText = '';
+    renderQueue();
+  }, 8000);
+  renderQueue();
+}
+
+// the input's ">" stays beside the input when the list stands above it
+function pushPrompt() {
+  const box = $('queue-list');
+  const h = box && !box.hidden ? box.offsetHeight + 6 : 0;
+  box.parentElement.style.setProperty('--ql-push', `${h}px`);
+}
+
+function queueEditStart(row) {
+  const s = hub.get(focusId);
+  const item = queueOf(s).find((x) => x.id === row.dataset.id);
+  if (!item) return;
+  queueEditId = item.id;
+  row.classList.add('editing');
+  row.innerHTML = '<textarea class="ql-edit" rows="2" spellcheck="false"></textarea><button type="button" class="ql-btn go" data-act="save"></button><button type="button" class="ql-btn" data-act="stop"></button>';
+  const ta = row.querySelector('textarea');
+  ta.value = item.text || '';
+  row.querySelector('[data-act="save"]').textContent = t('main.queue.save');
+  row.querySelector('[data-act="stop"]').textContent = t('main.queue.keep');
+  if (!mobile.on) row.querySelector('[data-act="save"]').title = 'Ctrl + ⏎';
+  ta.addEventListener('keydown', (e) => {
+    // its own keys: they never reach the composer, STOP (Esc) or a BOSS (Enter)
+    e.stopPropagation();
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      queueEditEnd();
+    } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      queueSave(row);
+    }
+  });
+  pushPrompt();
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+
+function queueEditEnd() {
+  queueEditId = null;
+  const box = $('queue-list');
+  box.replaceChildren(); // drawn again from the meta, the edited row too
+  renderQueue();
+}
+
+async function queueSave(row) {
+  const id = focusId;
+  const qid = row.dataset.id;
+  const text = row.querySelector('textarea').value.trim();
+  if (!text) {
+    sfx.deny();
+    return;
+  }
+  try {
+    await api('PATCH', `/api/sessions/${id}/queue/${encodeURIComponent(qid)}`, { text });
+  } catch (err) {
+    queueNote(err.message);
+    return;
+  }
+  sfx.scroll('equip');
+  localQueue(id, (q) => q.map((x) => (x.id === qid ? { ...x, text } : x)));
+  queueEditEnd();
+}
+
+// a change made here is drawn at once; the session's next meta from the server draws the list again
+function localQueue(id, fn) {
+  const m = hub.get(id);
+  if (m && Array.isArray(m.queue)) m.queue = fn(m.queue.slice());
+}
+
+async function queueAct(row, act) {
+  const id = focusId;
+  const qid = row.dataset.id;
+  if (!id || !qid) return;
+  try {
+    if (act === 'del') {
+      await api('DELETE', `/api/sessions/${id}/queue/${encodeURIComponent(qid)}`);
+      localQueue(id, (q) => q.filter((x) => x.id !== qid));
+      if (focusId === id) renderQueue();
+      quest('⏭', t('main.queue.cancelled'), C.dim);
+    } else if (act === 'send') {
+      const r = await api('POST', `/api/sessions/${id}/queue/${encodeURIComponent(qid)}/send`, {});
+      if (r && r.turnId) resumeTurnId = r.turnId;
+      sfx.scroll('equip');
+    }
+  } catch (err) {
+    queueNote(err.message);
+  }
+}
+
 // dev: play web/dev/replay.json instead of talking to the server
 async function runReplay(text, info, sent) {
   transcript.addUser(text || '(attachments)', info, sent);
@@ -1185,13 +1430,20 @@ async function runReplay(text, info, sent) {
 // (raid, casting tools, a pending approval) and the rest plays with full effects.
 function attachRun(id, run, { own = false, info = null } = {}) {
   const d = run.display || {};
-  if (!own) transcript.addUser(d.text || '(attachments)', d.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(d.attachments));
-  arena.resetTurn();
   const sm = hub.get(id);
+  // a turn the server started from the queue (run / meta.running origin, or this page's own SEND NOW)
+  const fromQueue = run.origin === 'queue' || (!!sm && !!sm.running && sm.running.turnId === run.turnId && sm.running.origin === 'queue') || (!!resumeTurnId && resumeTurnId === run.turnId);
+  const userEl = own ? null : transcript.addUser(d.text || '(attachments)', d.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(d.attachments), { queued: fromQueue });
+  arena.resetTurn();
   const T = newTurn({ view: transcript.startAssistant((run.model && run.model.label) || (sm && sm.modelLabel) || model), info: info || d.info, startWall: run.startedAt, turnId: run.turnId, sessionId: id, live: own });
+  T.userEl = userEl;
+  T.fromQueue = fromQueue;
   turn = T;
   setBusy(true);
-  if (!heat.run) heat.start({ power: (d.info && d.info.power) || 0, mult: (d.info && d.info.mult) || 1, stage: 0 });
+  const typed = { power: (d.info && d.info.power) || 0, mult: (d.info && d.info.mult) || 1, stage: 0 };
+  // from the queue: the battle goes on from the last one, the typing does not count (heat.js resume)
+  if (fromQueue) startFromQueue(T, typed);
+  else if (!heat.run) heat.start(typed);
   if (!own) {
     const s = hub.get(id);
     quest('↻', t('main.quest.join', { name: s ? `${s.sigil} ${s.title}` : id }), C.cyan);
@@ -1225,6 +1477,12 @@ function attachRun(id, run, { own = false, info = null } = {}) {
           T.lastSeq = ev.seq;
         }
         if (ev.type === 'stream.live') {
+          // the server says only now that this turn came from the queue: the battle goes on from the last one
+          if (ev.origin === 'queue' && !T.fromQueue) {
+            T.fromQueue = true;
+            if (T.userEl) transcript.markQueued(T.userEl);
+            startFromQueue(T, null);
+          }
           linkUp(T);
           if (!T.live) {
             T.live = true;
@@ -1695,7 +1953,7 @@ function renderHistory(d) {
 function drawTurns(turns) {
   for (const rec of turns) {
     const disp = rec.display || {};
-    transcript.addUser(disp.text || '(attachments)', disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments));
+    transcript.addUser(disp.text || '(attachments)', disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments), { queued: rec.origin === 'queue' });
     const v = transcript.startAssistant(rec.model ? `${rec.model.label}${rec.effort ? ` · ◎${rec.effort}` : ''}` : model);
     for (const ev of rec.events) viewEvent(v, ev);
     if (rec.outcome === 'interrupted') v.error(t('main.err.interrupted'));
@@ -1794,6 +2052,7 @@ function applySessionIdentity(s) {
   const tag = $('log-session');
   if (!s) {
     tag.hidden = true;
+    renderQueue(null);
     return;
   }
   tag.hidden = false;
@@ -2446,15 +2705,37 @@ function updateOrchChip(s) {
   const send = $('btn-send');
   if (send.dataset.raid !== String(lv)) {
     send.dataset.raid = String(lv);
-    send.innerHTML = `${lv ? 'RAID ▶' : 'SEND'}<small class="kb-only">Ctrl + ⏎</small>`;
-    send.classList.toggle('raid', !!lv);
     if (lv) send.style.setProperty('--a', toVar(authOf(lv).color));
   }
+  paintSendBtn();
   paintInputHint();
+  renderQueue(s);
+}
+
+// SEND says what pressing it does now: SEND / RAID ▶, or, while the AI works, QUEUE (the prompt waits for the
+// next turn). TELL NOW stands beside it only while the AI works and the session's agent can take a message in the
+// middle of a turn (meta.canSteer); otherwise it is not shown (see sendWhileBusy).
+function paintSendBtn() {
+  const send = $('btn-send');
+  const lv = Number(send.dataset.raid || 0);
+  const key = busy ? 'busy' : `idle:${lv}`;
+  if (send.dataset.shown !== key) {
+    send.dataset.shown = key;
+    send.innerHTML = busy ? `<span></span><small class="kb-only">Ctrl + ⏎</small>` : `${lv ? 'RAID ▶' : 'SEND'}<small class="kb-only">Ctrl + ⏎</small>`;
+    if (busy) send.querySelector('span').textContent = t('main.queue.btn');
+    send.title = busy ? t('main.queue.btnTitle') : '';
+    send.classList.toggle('queue', busy);
+    send.classList.toggle('raid', !busy && !!lv);
+  }
+  const s = hub.get(focusId);
+  const steer = $('btn-steer');
+  const show = busy && !REPLAY && !!s && !!s.canSteer;
+  if (steer.hidden === show) steer.hidden = !show;
 }
 
 // the input's hint: a computer gets the keys, a phone (html.is-mobile) only what is done by tapping. Painted on
-// every session change (a character session's studio puts its own back on leaving) and when the layout changes
+// every session change (a character session's studio puts its own back on leaving) and when the layout changes.
+// While the AI works it says that a prompt written now is queued (or told now, where the agent can take it)
 function paintInputHint() {
   if (root.classList.contains('studio-mode')) return; // studio.js shows its own
   const raid = Number($('btn-send').dataset.raid || 0) > 0;
@@ -2462,6 +2743,11 @@ function paintInputHint() {
   // the composer at rest on a phone has one line: a short hint (composerRest)
   const rest = phone && document.querySelector('.composer').classList.contains('rest');
   const kind = rest ? 'Rest' : phone ? 'Touch' : '';
+  if (busy) {
+    const s = hub.get(focusId);
+    $('input').placeholder = t(`main.input.busy${kind}${!rest && s && s.canSteer ? 'Steer' : ''}`);
+    return;
+  }
   $('input').placeholder = t(`${raid ? 'party' : 'html'}.input.placeholder${kind}`);
 }
 
@@ -3002,6 +3288,16 @@ const hub = new SessionHub({
   // a skill candidate for a turn that just ended: drawn under it when that turn is the newest one on screen
   onNote: (ev) => {
     const m = hub.get(ev.sessionId);
+    if (ev.type === 'queue.error') {
+      // a queued prompt could not be sent as the next turn: the reason under the list and in the LOG (this session),
+      // else a toast that names the session
+      const msg = t('main.queue.error', { error: ev.message || '?' });
+      if (ev.sessionId === focusId) {
+        queueNote(ev.message || '?');
+        transcript.addSystem(escHtml(`⚠ ${msg}`));
+      } else toast(`${m ? `${m.sigil} ${m.title} · ` : ''}${msg}`, C.red);
+      return;
+    }
     if (ev.type !== 'skill.candidate' || ev.sessionId !== focusId || !m || m.state === 'working' || m.state === 'blocked' || !m.lastTurn || m.lastTurn.id !== ev.turnId) return;
     transcript.addSkillCandidate(ev);
   },
@@ -3374,15 +3670,17 @@ $('btn-voice').addEventListener('click', () => {
 // waits until the tap is over. (composerEl: the composer, declared with the file drop above)
 let composerTouchAt = 0;
 function composerRest() {
-  const rest = mobile.on && document.activeElement !== $('input') && !$('input').value.trim() && !attachments.count && !voice.on;
+  const rest = mobile.on && document.activeElement !== $('input') && !$('input').value.trim() && !attachments.count && !voice.on && !queueEditId; // a queued prompt being fixed keeps it awake
   if (composerEl.classList.contains('rest') === rest) return;
   composerEl.classList.toggle('rest', rest);
   paintInputHint();
+  pushPrompt(); // at rest the queued prompts show as their count only
 }
 const wakeComposer = () => {
   if (!composerEl.classList.contains('rest')) return;
   composerEl.classList.remove('rest');
   paintInputHint();
+  pushPrompt();
 };
 composerEl.classList.toggle('voiceless', !voice.supported); // no voice input: SEND stays in its place
 // a tap on the input wakes the composer only after the finger is up: waking moves the input up, and the tap's click
@@ -3685,6 +3983,7 @@ window.addEventListener(
   'keydown',
   (e) => {
     if (!encounter.active || hazard.isOpen || e.isComposing || e.keyCode === 229) return; // the warning has its own keys
+    if (document.activeElement && document.activeElement.closest('#queue-list')) return; // a queued prompt being fixed has its own keys
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -3725,6 +4024,23 @@ document.addEventListener('visibilitychange', () => {
 $('btn-send').addEventListener('click', () => {
   sfx.init();
   composer.send();
+});
+// TELL NOW: shown only while the AI works and its agent can take a message in the middle of a turn (paintSendBtn)
+$('btn-steer').addEventListener('click', () => {
+  sfx.init();
+  composer.send({ steer: true });
+});
+// the queued prompts above the input (renderQueue): FIX / CANCEL / SEND NOW, and SAVE / KEEP while fixing one
+$('queue-list').addEventListener('click', (e) => {
+  const b = e.target.closest('.ql-btn');
+  const row = b && b.closest('.ql-row');
+  if (!row) return;
+  sfx.init();
+  const act = b.dataset.act;
+  if (act === 'edit') queueEditStart(row);
+  else if (act === 'save') queueSave(row);
+  else if (act === 'stop') queueEditEnd();
+  else queueAct(row, act);
 });
 $('btn-stop').addEventListener('click', () => stopTurn());
 $('btn-shop').addEventListener('click', () => openShop(true));
@@ -3945,14 +4261,15 @@ function battleBox(dt) {
   renderStreak();
   const idle = composer.combo === 0 && composer.power === 0 && !$('input').value;
   const R = heat.run;
-  if (R && idle) {
+  // while the AI works the battle keeps the box, even with a draft in the input (composer.js: a quiet draft)
+  if (R && (busy || idle)) {
     battleShown = true;
     $('combo').textContent = fmt(heat.combo);
     $('tier').textContent = 'BATTLE';
     $('mult').textContent = `×${heat.battle.toFixed(2)}`;
     $('power').textContent = fmt(Math.round(R.power * R.mult * heat.battle));
     $('combo-box').classList.add('battle');
-  } else if (battleShown) {
+  } else if (battleShown && !busy) {
     battleShown = false;
     $('combo-box').classList.remove('battle');
     composer.render(); // back to the typing numbers
