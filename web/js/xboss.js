@@ -11,6 +11,8 @@
 //   - one card at a time, the oldest first, with "N more"; answering slides in the next
 //   - untouched for 10 s it folds into a small tab at the right edge (☠2, ☣ when a warning waits); the tab opens it
 //   - answered elsewhere (in its session, on another device): the card goes away
+//   - while the open sessions are in more than one folder, the card and the queue rows show the folder (as the tabs)
+//   - OPTIONS → ALERTS can turn the cards off: then a waiting session gets the usual toast and sound only
 // The "!" in the top bar (computer: the session bar; phone: next to ☰) opens the BOSS QUEUE: everything waiting in
 // every session, one row each, with the same buttons and the same limits.
 // Data: each session's meta.pendings (server/sessions.js meta), from /api/events.
@@ -41,9 +43,11 @@ function limitOf(p) {
 export class CrossBoss {
   // hub: SessionHub; focused(): the session on screen; open(id): go to that session (its BOSS, warning or gate
   // opens there); sfx, quest(glyph, text, color), toast(text, color); calm(): reduced motion; sound(): the
-  // session-alert sound setting; bossOf(ev) / toolShown(tool): main.js; phone(): the phone layout; off: replays
-  constructor({ hub, focused, open, sfx, quest, toast, calm, sound, bossOf, toolShown, phone, off = false }) {
-    Object.assign(this, { hub, focused, open, sfx, quest, toast, calm, sound, bossOf, toolShown, phone, off });
+  // session-alert sound setting; bossOf(ev) / toolShown(tool): main.js; phone(): the phone layout; off: replays;
+  // cards(): OPTIONS → ALERTS "cards for other sessions" (off: no card, only the usual toast and sound; the BOSS
+  // QUEUE stays)
+  constructor({ hub, focused, open, sfx, quest, toast, calm, sound, bossOf, toolShown, phone, cards = () => true, off = false }) {
+    Object.assign(this, { hub, focused, open, sfx, quest, toast, calm, sound, bossOf, toolShown, phone, cards, off });
     this.items = []; // [{ p, s }] waiting in other sessions, oldest first
     this.cur = null; // the id on the card
     this.folded = false;
@@ -154,7 +158,7 @@ export class CrossBoss {
     for (const x of fresh) this.seen.add(x.p.id);
     this.paintCount();
     if (!this.queue.hidden) this.renderQueue();
-    if (!this.items.length) return this.hideCard();
+    if (!this.items.length || !this.cards()) return this.hideCard();
     if (fresh.length && !quiet && this.sound() && this.sfx.crossCard) this.sfx.crossCard();
     const keep = this.cur && this.items.find((x) => x.p.id === this.cur);
     if (this.folded && !fresh.length) {
@@ -167,7 +171,7 @@ export class CrossBoss {
 
   // does a card announce this session's waiting item? (main.js then skips the louder session alert)
   covers(id) {
-    return !this.off && this.items.some((x) => x.s.id === id);
+    return !this.off && this.cards() && this.items.some((x) => x.s.id === id);
   }
 
   // ── the card ──
@@ -315,7 +319,11 @@ export class CrossBoss {
     const ses = el('div', 'xb-ses');
     ses.appendChild(el('span', 'stab-sigil', s.sigil || '◆'));
     ses.appendChild(el('b', 'xb-title', s.title));
-    ses.appendChild(el('small', 'xb-model', `🤖 ${s.modelLabel || '?'}`));
+    // the folder, as on the tabs: only while the open sessions are in more than one folder (sessions.js folderTag)
+    const multi = new Set(this.hub.open().map((o) => o.workspace)).size > 1;
+    const model = el('small', 'xb-model', `${multi ? `📁${s.folder || '?'} · ` : ''}🤖 ${s.modelLabel || '?'}`);
+    if (multi) model.title = `📁 ${s.workspace || '?'}\n🤖 ${s.modelLabel || '?'}`;
+    ses.appendChild(model);
     body.appendChild(ses);
     const kind = el('div', 'xb-kind');
     const lim = limitOf(p);

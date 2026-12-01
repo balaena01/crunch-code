@@ -119,7 +119,7 @@ const FX_LEVELS = [
   { label: 'FX: LITE', density: 0.35 },
   { label: 'FX: CALM', density: 0 },
 ];
-let settings = { volume: 0.7, muted: false, fx: 0, music: true, typingSound: true, shake: true, lowFlash: false, kujira: true, mascot: 'kujira', cast: {}, autoArena: false, alertToast: true, alertSound: true, alertOS: false, titleBadge: true, voiceLang: 'auto' };
+let settings = { volume: 0.7, muted: false, fx: 0, music: true, typingSound: true, shake: true, lowFlash: false, kujira: true, mascot: 'kujira', cast: {}, autoArena: false, alertToast: true, alertSound: true, crossCard: true, alertOS: false, titleBadge: true, voiceLang: 'auto' };
 try {
   settings = { ...settings, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') };
 } catch {
@@ -523,7 +523,14 @@ function paintSound() {
   $('btn-sound').innerHTML = `${settings.muted ? '🔇' : '🔊'}<span class="snd-label"> ${t(settings.muted ? 'main.sound.off' : 'main.sound.on')}</span>`;
 }
 // phones: MENU ← LOG → STATUS swipe pages (mobile.js)
-const mobile = new Mobile({ onLayout: () => arena.resize() });
+const mobile = new Mobile({
+  onLayout: () => {
+    arena.resize();
+    // phone ↔ computer: the input's hint and the BOSS buttons' small lines, with or without the keys
+    paintInputHint();
+    paintEncKeys();
+  },
+});
 // the arena is not drawn while it is on another page; when the pages scroll it into view, the first frame draws it
 if ($('m-pager')) $('m-pager').addEventListener('scroll', () => arena.checkSeen(), { passive: true });
 // iPhone: tapping the arena fast must not zoom the page. touch-action: manipulation (style.css) is not enough
@@ -2358,11 +2365,20 @@ function updateOrchChip(s) {
   const send = $('btn-send');
   if (send.dataset.raid !== String(lv)) {
     send.dataset.raid = String(lv);
-    send.innerHTML = `${lv ? 'RAID ▶' : 'SEND'}<small>Ctrl + ⏎</small>`;
+    send.innerHTML = `${lv ? 'RAID ▶' : 'SEND'}<small class="kb-only">Ctrl + ⏎</small>`;
     send.classList.toggle('raid', !!lv);
     if (lv) send.style.setProperty('--a', toVar(authOf(lv).color));
-    $('input').placeholder = lv ? t('party.input.placeholder') : t('html.input.placeholder');
   }
+  paintInputHint();
+}
+
+// the input's hint: a computer gets the keys, a phone (html.is-mobile) only what is done by tapping. Painted on
+// every session change (a character session's studio puts its own back on leaving) and when the layout changes
+function paintInputHint() {
+  if (root.classList.contains('studio-mode')) return; // studio.js shows its own
+  const raid = Number($('btn-send').dataset.raid || 0) > 0;
+  const phone = mobile.on;
+  $('input').placeholder = raid ? t(phone ? 'party.input.placeholderTouch' : 'party.input.placeholder') : t(phone ? 'html.input.placeholderTouch' : 'html.input.placeholder');
 }
 
 async function pickOrch(patch) {
@@ -2913,6 +2929,7 @@ const xboss = new CrossBoss({
   bossOf: (ev) => bossOf(ev),
   toolShown: (tool) => toolShown(tool),
   phone: () => mobile.on,
+  cards: () => settings.crossCard !== false,
   off: REPLAY,
 });
 window.addEventListener('hashchange', () => {
@@ -3315,6 +3332,17 @@ function renderPreview(text) {
   }
 }
 
+// the small line under PARRY / ALWAYS / DODGE: what the button does and its key on a computer; a phone
+// (html.is-mobile) gets what it does only, and the hold for a high-risk PARRY. Painted when a BOSS opens and when
+// the layout changes
+function paintEncKeys() {
+  const phone = mobile.on;
+  const high = $('enc-allow-key').dataset.high === '1';
+  $('enc-allow-key').textContent = high ? t(phone ? 'main.enc.allowHoldTouch' : 'main.enc.allowHold') : t(phone ? 'main.enc.allowTouch' : 'main.enc.allowKey');
+  $('enc-always-key').textContent = t(phone ? 'main.enc.alwaysTouch' : 'html.enc.alwaysKey');
+  $('enc-deny-key').textContent = t(phone ? 'main.enc.denyTouch' : 'html.enc.denyKey');
+}
+
 function openEncounter(ev) {
   if (ev.prohibited) return hazard.open(ev);
   if (encounter.active) {
@@ -3339,7 +3367,8 @@ function openEncounter(ev) {
   $('enc-always').hidden = high || !!ev.noAlways; // never offer "always" for destructive commands, nor where the server takes no "always" (a merge)
   renderScope(ev);
   $('enc-body').scrollTop = 0; // a long request scrolls inside the card; it opens at its top
-  $('enc-allow-key').textContent = high ? t('main.enc.allowHold') : t('main.enc.allowKey');
+  $('enc-allow-key').dataset.high = high ? '1' : '';
+  paintEncKeys();
   $('enc-queue').textContent = encounter.queue.length ? `+${encounter.queue.length} more waiting` : '';
   $('enc-hold').style.transform = 'scaleX(0)';
   el.hidden = false;
@@ -3511,6 +3540,7 @@ function applyPref(key) {
   else if (key === 'typingSound') sfx.typingOff = !settings.typingSound;
   else if (key === 'titleBadge') updateBadge();
   else if (key === 'voiceLang') voice.lang = settings.voiceLang;
+  else if (key === 'crossCard') xboss.sync({ quiet: true });
 }
 const options = new OptionsMenu($('options'), {
   prefs: settings,

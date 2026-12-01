@@ -36,11 +36,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # elan (Lean's installer), pinned and checksum-checked; it then fetches the version in kernel/lean-toolchain
+      # elan (Lean's installer), pinned and checksum-checked; it then fetches the version in kernel/lean-toolchain.
+      # The download is tried up to 5 times: GitHub's release downloads sometimes fail for a moment
       - name: Install elan (Linux)
         if: runner.os == 'Linux'
         run: |
-          curl -sSfL -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          curl -sSfL --retry 4 --retry-all-errors --retry-delay 5 -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
           echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  elan.tar.gz" | sha256sum -c -
           tar -xzf elan.tar.gz
           ./elan-init -y --default-toolchain none
@@ -48,7 +49,7 @@ jobs:
       - name: Install elan (macOS)
         if: runner.os == 'macOS'
         run: |
-          curl -sSfL -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-aarch64-apple-darwin.tar.gz
+          curl -sSfL --retry 4 --retry-all-errors --retry-delay 5 -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-aarch64-apple-darwin.tar.gz
           echo "27af24edeace839730e8c9119783f12d5f694327d4771605021ca09db1ab0a87  elan.tar.gz" | shasum -a 256 -c -
           tar -xzf elan.tar.gz
           ./elan-init -y --default-toolchain none
@@ -57,7 +58,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          curl.exe -sSfL -o elan.zip https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-pc-windows-msvc.zip
+          curl.exe -sSfL --retry 4 --retry-all-errors --retry-delay 5 -o elan.zip https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-pc-windows-msvc.zip
           if ((Get-FileHash elan.zip -Algorithm SHA256).Hash -ne '63F50605424284927799702347E2BDBD99D017B9D80AE083C65EE2189C4CAF75') { throw 'elan checksum mismatch' }
           Expand-Archive elan.zip -DestinationPath elan
           .\elan\elan-init.exe -y --default-toolchain none
