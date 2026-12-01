@@ -37,6 +37,12 @@
 //     [orphan-notice]    a resumed session's first result has no model turn (num_turns 0, empty), then the answer
 //                        to the prompt comes, with a Bash
 //     [cli-cancel]       a Bash whose result is the CLI's own cancel text, without a question
+//     Instructions during a turn (server/harness/claude.js, "instructions during a turn"):
+//     steer-wait         (in the prompt) it waits up to 5 s for another user line on stdin, takes it with the next tool
+//                        result (a Read), as Claude Code does, and answers "steered: <its text>" ("steered: none"
+//                        when none came)
+//     another user line that comes while a turn runs (and no steer-wait waits for it) is queued, and answered as a
+//     turn of its own after that turn's result, as Claude Code does when the model ended its turn before reading it
 //   end_session → ends the process (Claude Code stops its background work and exits)
 //   claude -p … --json-schema <schema> --disallowedTools <list>   (the orchestrator's planner / reviewer)
 //     one user message               → asks to Write once (must come back denied: READ), then a
@@ -129,6 +135,15 @@ const ask = (id, request) =>
         out({ type: 'control_request', request_id: id, request });
       });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// a user message's text (a string, or its text blocks)
+const textOf = (msg) => {
+  const content = msg.message && msg.message.content;
+  return typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b) => b.type === 'text').map((b) => b.text).join(' ') : '';
+};
+// instructions during a turn: steer-wait's wait for the next user line, and the lines queued behind a running turn
+let steerWaiter = null;
+let turnActive = false;
+const lineQueue = [];
 const stateOn = process.env.CLAUDE_CODE_SDK_READS_SESSION_STATE === '1';
 const zeroUsage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
 const someUsage = { input_tokens: 50, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
@@ -174,7 +189,35 @@ async function useTool(id, name, input) {
 }
 
 const rl = readline.createInterface({ input: process.stdin });
+// a user line: steer-wait's instruction, queued behind a running turn, or a turn now (the queue's next one after it)
 rl.on('line', async (line) => {
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (msg.type !== 'user') return onLine(line);
+  if (steerWaiter) {
+    const resolve = steerWaiter;
+    steerWaiter = null;
+    resolve(textOf(msg));
+    return;
+  }
+  if (turnActive) {
+    lineQueue.push(line);
+    return;
+  }
+  turnActive = true;
+  try {
+    await onLine(line);
+  } finally {
+    turnActive = false;
+  }
+  const next = lineQueue.shift();
+  if (next) setImmediate(() => rl.emit('line', next));
+});
+const onLine = async (line) => {
   let msg;
   try {
     msg = JSON.parse(line);
@@ -274,6 +317,27 @@ rl.on('line', async (line) => {
     const st = (state) => withState && out({ type: 'system', subtype: 'session_state_changed', state, sdk_host_only: true, session_id: session });
     const result = (text, usage = someUsage, turns = 2) => out({ type: 'result', subtype: 'success', is_error: false, result: text, num_turns: turns, session_id: session, usage });
     const tail = () => `state=${withState ? 'yes' : 'no'} | input=${inputClosed ? 'closed' : 'open'}`;
+    if (prompt.includes('steer-wait')) {
+      st('running');
+      speak('Working on it. ');
+      // up to 5 s for an instruction on stdin (the line goes to steerWaiter, not to a new turn)
+      const steer = await new Promise((resolve) => {
+        steerWaiter = resolve;
+        setTimeout(() => {
+          if (steerWaiter !== resolve) return;
+          steerWaiter = null;
+          resolve(null);
+        }, 5000);
+      });
+      // Claude Code takes a queued line at its next step, with the next tool result
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_sw', name: 'Read', input: { file_path: 'README.md' } }] }, parent_tool_use_id: null, session_id: session });
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_sw', content: '# demo' }] }, parent_tool_use_id: null, session_id: session });
+      const answer = `steered: ${steer == null ? 'none' : steer} | ${tail()}`;
+      speak(answer);
+      result(answer);
+      st('idle');
+      return;
+    }
     if (prompt.includes('[bg-task')) {
       busy++;
       st('running');
@@ -479,7 +543,7 @@ rl.on('line', async (line) => {
     out({ type: 'result', subtype: 'success', is_error: false, result: answer, session_id: session, usage: { input_tokens: 160, output_tokens: 42, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0 } });
     st('idle');
   }
-});
+};
 // stdin closed: the open questions reach nobody (they are cancelled); a flow still going on ends the process itself
 rl.on('close', () => {
   inputClosed = true;

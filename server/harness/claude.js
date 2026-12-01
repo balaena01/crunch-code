@@ -4,6 +4,8 @@
 // stdin/stdout carry one JSON object per line:
 //   → {type:'control_request', request_id, request:{subtype:'initialize'|'interrupt'}}
 //   → {type:'user', message:{role:'user', content}}          (one turn)
+//   → {type:'user', message:{role:'user', content}, parent_tool_use_id:null, session_id}
+//                                                              (an instruction sent while the turn runs: see below)
 //   ← {type:'system', subtype:'init', session_id, …}
 //   ← {type:'stream_event', event:{…Anthropic stream event…}}  (text / thinking deltas)
 //   ← {type:'assistant'|'user', message:{content:[…]}}         (tool_use / tool_result blocks)
@@ -235,7 +237,9 @@ const within = (dir, p) => {
 // For the backstage model (server/backstage.js): answers in a JSON schema (--json-schema), every tool off (--tools "").
 // Skills (server/skills/): it reads .claude/skills itself, and the others through a folder of links given with
 // --add-dir ('claude')
-export const CAPS = { preToolHook: true, reasons: true, instructionsEachTurn: true, structured: 'schema', toolsOff: true, skills: 'claude' };
+// Instructions sent while a turn runs (steer): a user line written to stdin during the turn (see "instructions during
+// a turn" below)
+export const CAPS = { preToolHook: true, reasons: true, instructionsEachTurn: true, structured: 'schema', toolsOff: true, skills: 'claude', steer: true };
 
 // the change a file tool makes, for the prohibitions' operation (details.op.change)
 function changeOf(name, input) {
@@ -343,6 +347,25 @@ const SETTLE_NO_STATE_MS = 15000;
 const TASK_DONE = new Set(['completed', 'failed', 'killed', 'stopped']);
 // Claude Code's words in a tool result when it cancelled the tool itself (nobody could answer its question)
 export const CLI_CANCEL = "The user doesn't want to take this action right now";
+
+// ── instructions during a turn (steer) ───────────────────────────────────
+// What Claude Code 2.1.318 does with a user line that comes on stdin while a turn runs (read from claude.exe's own
+// JS, no model call):
+//   - the -p loop reads stdin the whole time; a user line goes into its command queue, also while a turn runs (it
+//     marks it "behindRunningTurn")
+//   - at its next step the running turn takes the queued prompts as queued_command attachments
+//     (getQueuedCommandAttachments; counted as "input_host_mid_turn_prompt"), worded for the model as
+//     "The user sent a new message while you were working:\n<text>\n\nThis is how Claude Code surfaces messages the
+//     user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate
+//     conversation turn. Address the message above as you continue this turn."
+//   - so the model reads it after the next tool result, in the same turn. When the model ends its turn without
+//     another tool call, the line stays queued and Claude Code answers it as a new turn right after the result: one
+//     more result (the Agent SDK's streaming input describes the same queue: messages are processed in order)
+// Here: an instruction is written as soon as it comes (inbox.onPush), while stdin is open, and the page is told it
+// was read (steer.read). A result after such a write may come before Claude Code took it: stdin then stays open a
+// little longer (SETTLE_MS with state reports, SETTLE_NO_STATE_MS without), and the turn it starts is shown as a new
+// step. Written after the last result (Claude Code was done), it starts a new turn at once: stdin stays open until
+// that turn's result. The answers of all the turns are joined (texts).
 // the processes still running, by Claude Code session id: a turn that resumes a session whose process runs stops it
 const live = new Map();
 
@@ -372,6 +395,7 @@ function stopProcess(child, exited) {
 //           when the turn is over (the process has exited)
 // scratch: the session's scratch folder — given with --add-dir, so Claude Code reads there without asking
 // (writes still ask, like in the workspace)
+// inbox: the instructions sent while the turn runs (sessions.js), or null (see "instructions during a turn")
 export function runTurn(opts) {
   const b = bin();
   if (!b) throw new Error('Claude Code (claude) is not installed');
@@ -382,7 +406,7 @@ export function runTurn(opts) {
   return stopProcess(prev.child, prev.exited).then(() => startTurn(b, opts, true));
 }
 
-function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true }, stoppedPrev) {
+function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null }, stoppedPrev) {
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
   // READ ONLY uses plan mode so Claude plans instead of trying edits that would be refused
@@ -467,6 +491,11 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     let lastNotice = ''; // the last task notification since the result (what Claude Code goes on with)
     let settleTimer = null;
     let ceilingTimer = null;
+    // instructions during a turn (see above); not for a structured answer or the backstage model
+    const steerInbox = inbox && !jsonSchema && !noTools ? inbox : null;
+    let promptSent = false;
+    let steerQueued = false; // one was written while a model turn ran: Claude Code may answer it after the result
+    let steerTurnWait = false; // one was written after a result: the turn that answers it is still to come
 
     const closeInput = () => {
       if (inputClosed) return;
@@ -508,11 +537,19 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
       clearTimeout(settleTimer);
       if (!afterResult) return;
       afterResult = false;
-      if (waitSaid || lastNotice) {
+      if (steerTurnWait) {
+        // the turn that answers an instruction written after the result (its step is already shown)
+      } else if (waitSaid || lastNotice) {
         emit({ type: 'notice', level: 'info', key: 'srv.notice.bgContinue', vars: { what: lastNotice }, message: `Claude Code goes on after a background task's notice${lastNotice ? `: ${lastNotice}` : ''}` });
         emit({ type: 'step.end', step });
         startStep('RESULTS', estimateTokens(lastNotice));
+      } else if (steerQueued) {
+        // the instruction written during the turn was still queued: Claude Code answers it in a turn of its own
+        emit({ type: 'step.end', step });
+        startStep('PROMPT', 1);
       }
+      steerTurnWait = false;
+      steerQueued = false;
       waitSaid = false;
       lastNotice = '';
     };
@@ -529,10 +566,15 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
         return armCeiling();
       }
       if (asking.size) return;
+      // an instruction written after the result: stdin stays open for the turn that answers it (the ceiling still
+      // closes it when nothing comes)
+      if (steerTurnWait) return armCeiling();
       if (state && state !== 'idle') return armCeiling();
       let wait = 0;
       if (!fresh) wait = state ? SETTLE_MS : SETTLE_NO_STATE_MS;
       else if (!state && lastModelLess && !modelSpoke) wait = SETTLE_NO_STATE_MS; // our prompt's turn is still to come
+      // an instruction written during the turn may still be queued: Claude Code answers it right after this result
+      if (steerQueued) wait = Math.max(wait, state ? SETTLE_MS : SETTLE_NO_STATE_MS);
       if (!wait) return closeInput();
       settleTimer = setTimeout(() => {
         if (afterResult && !bg.size && !asking.size && (!state || state === 'idle')) closeInput();
@@ -561,6 +603,34 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
       emit({ type: 'thinking.end' });
     };
 
+    // the instructions waiting in the inbox → user lines on stdin (see "instructions during a turn"); with stdin
+    // closed they stay in the inbox (sessions.js makes them the next turn)
+    const writeSteer = () => {
+      if (!steerInbox || !promptSent || inputClosed || !child.stdin.writable || !steerInbox.size) return;
+      const got = steerInbox.take();
+      if (!got.length) return;
+      for (const it of got) send({ type: 'user', message: { role: 'user', content: toClaudeContent(it.content) }, parent_tool_use_id: null, session_id: liveId || resume || '' });
+      emit({ type: 'steer.read', ids: got.map((it) => it.id) });
+      if (!afterResult) {
+        steerQueued = true;
+        return;
+      }
+      // Claude Code was done (a result came): the instruction starts a new turn, and stdin stays open until that
+      // turn goes on (resumed), then until its result. After a result without a model turn our prompt's turn is still
+      // to come, and may take it instead (steerQueued: a short wait after that turn's result)
+      if (!steerTurnWait) {
+        steerTurnWait = true;
+        steerQueued = steerQueued || lastModelLess;
+        emit({ type: 'step.end', step });
+        startStep('PROMPT', got.reduce((s, it) => s + estimateTokens(String(it.text || contentText(it.content))), 0));
+      }
+      clearTimeout(settleTimer);
+      clearTimeout(ceilingTimer);
+      ceilingTimer = null;
+      armCeiling();
+    };
+    const offPush = steerInbox ? steerInbox.onPush(writeSteer) : () => {};
+
     const onAbort = () => {
       send({ type: 'control_request', request_id: `interrupt-${Date.now()}`, request: { subtype: 'interrupt' } });
       // background work running: Claude Code ends it (a killed process would leave it running)
@@ -582,12 +652,14 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     child.on('error', (err) => {
       stopTimers();
       disown();
+      offPush();
       reject(err);
     });
     child.stderr.on('data', (d) => (stderr = (stderr + d).slice(-4000)));
     child.on('exit', (code) => {
       stopTimers();
       disown();
+      offPush();
       if (signal) signal.removeEventListener('abort', onAbort);
       endPrefill();
       closeThinking();
@@ -612,7 +684,14 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
             } else if (msg.subtype === 'session_state_changed') {
               state = typeof msg.state === 'string' ? msg.state : null;
               if (state === 'idle') maybeClose(true);
-              else clearTimeout(settleTimer); // a turn of its own begins (or a question waits)
+              else {
+                clearTimeout(settleTimer); // a turn of its own begins (or a question waits)
+                // the turn that answers an instruction written after the result has begun: no ceiling while it runs
+                if (steerTurnWait && state === 'running') {
+                  clearTimeout(ceilingTimer);
+                  ceilingTimer = null;
+                }
+              }
             } else if (msg.subtype === 'background_tasks_changed' && Array.isArray(msg.tasks)) {
               bg.clear();
               for (const t of msg.tasks) if (t && !t.ambient) noteTask(t.task_id, t.description || t.task_type);
@@ -842,6 +921,9 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     // the PreToolUse hook (prohibitions): a long wait for the user's answer; a failed answer blocks the tool
     send({ type: 'control_request', request_id: 'init', request: { subtype: 'initialize', hooks: hookCheck ? HOOKS : null } });
     send({ type: 'user', message: { role: 'user', content: toClaudeContent(last && last.content) }, parent_tool_use_id: null, session_id: resume || '' });
+    // instructions that came before the process started go in now (Claude Code queues them behind the prompt)
+    promptSent = true;
+    writeSteer();
   });
   // the process could not even start: its links go now
   if (links) turn.catch(() => links.dispose());

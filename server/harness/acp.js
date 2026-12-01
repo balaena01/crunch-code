@@ -163,7 +163,12 @@ function toolArgs(u) {
 // permission for (no hook for reads), an answer carries no words, and our words go with every prompt.
 // Not a backstage model (server/backstage.js): no JSON schema for its answer, and its read tools can't be turned off.
 // Skills (server/skills/): ACP has no way to hand them over, so they go in the words with each prompt ('text')
-export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: true, structured: 'text', toolsOff: false, skills: 'text' };
+// Instructions sent while a turn runs (steer): ACP has no way to add one. session/prompt answers only when the turn
+// ends, and the only message a client sends into a running turn is the session/cancel notification (the stable
+// schema's client → agent methods: initialize, authenticate, logout, session/new, load, resume, list, close, delete,
+// prompt, set_mode, set_config_option, and session/cancel; agentclientprotocol.com, checked 2026-12). So steer: false,
+// and such an instruction waits for the next turn (sessions.js)
+export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: true, structured: 'text', toolsOff: false, skills: 'text', steer: false };
 
 // what a permission request is, in BOSS ENCOUNTER terms
 // (a command: which shell the CLI uses is not said, so the line is read the stricter way: cmd.exe on Windows;
