@@ -238,6 +238,12 @@ export async function skillsUnitChecks({ check }) {
     ['git commit -m "Read the rules from .crunch-code/ (was .crunch/)"', repo, false],
     ['cd app && cat ../.crunch-code/rules.md', repo, false],
     ['node -e "console.log(1+2)"', repo, false],
+    // a glob inside an exception (a worker's worktree, the skills) passes; one that can reach the rest asks
+    ['ls src/*.js && grep -n x web/js/*.js', path.join(DATA_DIR, 'worktrees', 'r1', 't1'), false],
+    [`ls ${path.join(sk.SKILLS_DIR, '*', 'SKILL.md').replace(/\\/g, '/')}`, repo, false],
+    [`cat ${path.join(DATA_DIR, 's*', 'x').replace(/\\/g, '/')}`, repo, true],
+    [`cat ${path.join(DATA_DIR, 'worktrees').replace(/\\/g, '/')}/../*.json`, repo, true],
+    ['cat ../../../*.json', path.join(DATA_DIR, 'worktrees', 'r1', 't1'), true],
   ];
   const dataWrong = dataCases.filter(([c, cwd, want]) => tools.touchesDataDir(c, cwd) !== want).map(([c]) => c);
   check(!dataWrong.length && tools.DEFAULT_DATA_DIR === path.join(os.homedir(), '.crunch-code'), `the data folder: the repository's .crunch-code/ and DATA_DIR/skills pass; the saved keys (by path, ~, a variable, a relative path from home, climbing out, a glob, a cd with no folder, the name in code or joined to the home folder) ask (wrong: ${dataWrong.join(' | ') || 'none'})`);
