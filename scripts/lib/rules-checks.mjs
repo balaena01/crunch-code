@@ -106,6 +106,9 @@ export async function rulesUnitChecks({ check, sleep }) {
   const at = (p) => path.join(root, p);
   const fileHits = (p, it, kind = 'write') => matchOperation({ kind, paths: [p], cwd: root }, [it], { root }).length > 0;
   check(fileHits(at('AGENTS.md'), agents) && fileHits(at('docs/AGENTS.md'), agents) && fileHits(path.join(os.tmpdir(), 'CLAUDE.md'), agents) && !fileHits(at('README.md'), agents) && fileHits(at('.crunch/prohibitions.json'), pfile) && !fileHits(at('AGENTS.md'), agents, 'read'), 'the file tools: AGENTS.md / CLAUDE.md in any folder, the prohibitions file; a read is not a write');
+  // case never counts and \ is /, on every OS (on Linux too: matching more is the safe side)
+  const absItem = { id: 'p3', text: 'abs', commands: [], paths: [`${root.replace(/\\/g, '/')}/Secret/**`] };
+  check(fileHits(at('docs/agents.MD'), agents) && fileHits(at('.CRUNCH/Prohibitions.JSON'), pfile) && fileHits(at('secret/key.txt'), absItem) && fileHits(at('SECRET/key.txt'), absItem) && hits('rm docs\\Agents.Md', agents, 'both') && hits('echo {} > .Crunch\\prohibitions.JSON', pfile, 'both'), 'path shapes ignore case and read \\ as / on every OS (agents.MD, .CRUNCH/…, an absolute shape)');
   const envItem = { id: 'p2', text: 'no .env', commands: [], paths: ['.env', 'docs/internal/**'], reads: true };
   check(fileHits(at('.env'), envItem, 'read') && fileHits(at('sub/.env'), envItem, 'read') && fileHits(at('docs/internal/plan.md'), envItem) && !fileHits(at('.envrc'), envItem, 'read') && hits('cat .env', envItem, 'both') && !hits('cat .envrc', envItem, 'both'), 'reads: true stops reading too (.env in any folder, a folder shape covers its files; .envrc is another name)');
   const k3939 = { id: 'k', text: '3939', commands: ['kill-port 3939', 'taskkill /IM node.exe', 'Stop-Process -Name node', 'rm -r'], paths: [] };
@@ -321,6 +324,13 @@ export async function rulesServerChecks({ check, request, sessionTurn, sleep, sa
     for (let i = 0; i < 80 && !t2.evs.some((e) => e.type === 'approval.request' && e.prohibited); i++) await sleep(50);
     const meta = (await request('GET', `/api/sessions/${S.id}`)).json.session;
     check(meta.state === 'blocked' && meta.pending && meta.pending.prohibited === true, `a waiting warning makes the session NEEDS YOU (${meta.state}, ${JSON.stringify(meta.pending)})`);
+    // the card of another session only opens a warning: an answer from a card is refused, and it keeps waiting
+    const wid = meta.pending.id;
+    const cardAllow = await request('POST', '/api/approval', { id: wid, decision: 'allow', from: 'card' });
+    const cardDeny = await request('POST', '/api/approval', { id: wid, decision: 'deny', from: 'card' });
+    const still = (await request('GET', `/api/sessions/${S.id}`)).json.session;
+    const wp = still.pendings.find((p) => p.id === wid);
+    check(cardAllow.status === 403 && cardDeny.status === 403 && wp && wp.prohibited && wp.rule === 'git add -A を使わない', `a card's answer to a prohibition warning is refused; the warning keeps waiting, with its words for the card (${cardAllow.status}/${cardDeny.status}, ${JSON.stringify(wp)})`);
     const fix = await request('PUT', `/api/sessions/${S.id}/prohibitions/${itemId}`, { item: { commands: ['git push -f'] } });
     for (let i = 0; i < 80 && !t2.evs.some((e) => e.type === 'approval.request' && e.prohibited && e.prohibited.builtin); i++) await sleep(50);
     const first = t2.evs.find((e) => e.type === 'approval.resolved' && e.prohibited === 'fixed');
