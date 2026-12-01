@@ -521,7 +521,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
         return done({ ok: false, output: `The change can't be made: ${ruleError(err)}`, summary: 'bad request' });
       }
       const details = {
-        target: '.crunch/prohibitions.json',
+        target: '.crunch-code/prohibitions.json',
         note: String(a.reason || '').slice(0, 300),
         preview: lineDiff(p.before, p.after).slice(0, 4000),
         risk: 'medium',

@@ -5,20 +5,25 @@
 - 画面: GUILD → SKILLS（カードの一覧、中身、直す・移す・消す、AI ごとの渡し方）。
 - ARENA: スキルを使ったツールの呼び出しは、SKILL CAST にスキルのカードで出る（金の内枠、スキルのアイコン、★LV、+N）。
 - LOG: スキルを使った行に、スキルの名前と LV が出る。
-- 仕組み: `server/skills/index.js`（場所と読み取り、ハーネスへの渡し方）、`server/skills/usage.js`（使われたことの見分け方と回数）、`server/skills/turn.js`（1ターンに1回数える）、`server/skills/api.js`（GUILD の API）、`web/js/skills.js`（GUILD → SKILLS）。
+- 仕組み: `server/skills/index.js`（場所と読み取り）、`server/skills/links.js`（ターンごとのリンクのフォルダ）、`server/skills/usage.js`（使われたことの見分け方と回数）、`server/skills/turn.js`（1ターンに1回数える）、`server/skills/api.js`（GUILD の API）、`web/js/skills.js`（GUILD → SKILLS）。
 
 ## 置き場所
 
+Claude Code の `~/.claude` と `<リポジトリ>/.claude` と同じ考え方で、データフォルダ（`~/.crunch-code`）と、リポジトリの `.crunch-code/` に置く。
+
 | 種類 | 場所 | git | ここで直せるか |
 |---|---|---|---|
-| このリポジトリのスキル | `<リポジトリの一番上>/.claude/skills/<名前>/`（作業フォルダまでの途中のフォルダの `.claude/skills/` も） | 残る | 直せる |
-| 自分だけのスキル | `<データフォルダ>/skills/home/.claude/skills/<名前>/` | 残らない | 直せる |
+| このリポジトリのスキル | `<リポジトリの一番上>/.crunch-code/skills/<名前>/`（作業フォルダまでの途中のフォルダの `.crunch-code/skills/` も） | 残る | 直せる |
+| 自分だけのスキル | `<データフォルダ>/skills/<名前>/`（例 `~/.crunch-code/skills/<名前>/`） | 残らない | 直せる |
+| Claude Code の場所 | `<リポジトリ>/.claude/skills/<名前>/` | 残る | 読むだけ |
 | Codex の場所 | `<リポジトリ>/.agents/skills/<名前>/` | 残る | 読むだけ |
 | CLI の個人スキル | `~/.claude/skills/`、`~/.agents/skills/`、`~/.codex/skills/` | — | 読むだけ（回数は数える） |
 
-- データフォルダは `CRUNCH_DATA_DIR`、なければ `~/.crunch-code`。
-- 同じ名前が「このリポジトリ」と「自分だけ」の両方にあると、カードに ⚠ が出る。指示の文で渡すとき（下の `'text'` と `'tool'`）は、このリポジトリの分を渡す。
-- 自分だけのスキルのフォルダは、データフォルダの中でも、AI が読んでスクリプトを動かしてよい場所として扱う（作業場所と同じ）。データフォルダのほかの場所（設定、キー、`skills/usage.json`）は今まで通り。
+- データフォルダは `CRUNCH_DATA_DIR`、なければ `~/.crunch-code`。`<データフォルダ>/skills/` の中のファイル（`usage.json` など）はスキルではない（スキルは `SKILL.md` のあるフォルダ）。
+- AI に渡すのは、1つの名前につき1つ。このリポジトリ → 自分だけ → Claude Code の場所 → Codex の場所の順で、最初のもの。同じ名前がほかにもあると、カードに ⚠ が出て、渡さないほうには「渡していない」と出る。
+- 前の置き場所からの引き継ぎ: `<データフォルダ>/skills/home/.claude/skills/<名前>/` にあるスキルは、サーバーが起動したとき `<データフォルダ>/skills/<名前>/` に移す（同じ名前がもうあれば、古いほうはそのまま残す）。前に `.claude/skills/` に置いたリポジトリのスキルは、「Claude Code の場所」として読むだけで出る（GUILD で「直す」には `.crunch-code/skills/` へ動かす）。
+- 自分だけのスキルのフォルダは、データフォルダの中でも、AI が読んでスクリプトを動かしてよい場所として扱う（作業場所と同じ）。データフォルダのほかの場所（設定、キー）は今まで通り。
+- データフォルダかどうかは、コマンドの文字（`.crunch-code` という言葉）ではなく、実際の場所で決める。コマンドの中のパスを絶対パスにして（`~`・`$HOME`・`%USERPROFILE%` はホーム、相対パスは作業フォルダと `cd` の先から）、本当にデータフォルダの中かを見る。リポジトリの `.crunch-code/`（`cat .crunch-code/rules.md` など）は、普通のリポジトリのファイルとして聞かない。`cat ~/.crunch-code/config.json`、知らない変数の後ろのデータフォルダの名前（`$D/.crunch-code/…`）、`~/.crunch*` のようなワイルドカードは聞く。このサーバーが別のデータフォルダを使っているとき（テスト用サーバー）も、本人の `~/.crunch-code` は同じく守る。仕組みは `server/tools.js` の `touchesDataDir`。
 - ただし、自分だけのスキルは全部のリポジトリで使われるので、そこへの **書き込み・削除・名前の変更** は、許可のモード（編集は自動、フルアクセスも）に関係なく、毎回 BOSS で聞く。ALWAYS は出さない（押しても今回だけ）。ファイルのツール（Write・Edit、Codex のファイルの変更、ACP の編集）でも、コマンド（`rm`・`mv`・`cp`・`>`・`node -e` の中でフォルダを名指しするものなど）でも同じ。読むこと（`cat`）と、スクリプトを動かすこと（`node <スキル>/scripts/x.mjs`）は聞かない。仕組みは `server/skills/guard.js`（コマンドが書くパスは `server/prohibit-match.js` の `commandWrites`）。
 - 読むだけモードでは、ほかの書き込みと同じく自動で断る。GUILD の「直す・移す・消す」は、Crunch Code 自身の操作なので聞かない（これから足すミニセッションの「入れますか？」も同じ）。
 
@@ -50,12 +55,15 @@ metadata:
 
 | CAPS.skills | ハーネス | 渡し方 |
 |---|---|---|
-| `'claude'` | Claude Code | このリポジトリの `.claude/skills/` は自分で読む。自分だけのスキルは `--add-dir <データフォルダ>/skills/home`（Claude Code は、足したフォルダの `.claude/skills/` を読む） |
-| `'roots'` | Codex | `.agents/skills/` は自分で読む。このリポジトリの `.claude/skills/` と自分だけのスキルは、app-server の `skills/extraRoots/set` で足す（その process の間だけ。`~/.codex/config.toml` は変えない） |
+| `'claude'` | Claude Code | `.claude/skills/` は自分で読む。ほかのスキルは、ターンごとのリンクのフォルダ（下）を `--add-dir` で渡す（Claude Code は、足したフォルダの `.claude/skills/` を読む） |
+| `'roots'` | Codex | `.agents/skills/` は自分で読む。ほかのスキルは、ターンごとのリンクのフォルダの `.claude/skills/` を、app-server の `skills/extraRoots/set` で足す（その process の間だけ。`~/.codex/config.toml` は変えない） |
 | `'text'` | Gemini CLI、Grok（ACP） | ACP にスキルを渡す決まりがないので、指示の文に「# Skills (Crunch Code)」の節を足す。1行に1つ、名前・説明・SKILL.md の場所。2,000 文字まで（多いときは、使われた回数の多い順に、説明付き → 名前と場所だけ → 載せない） |
 | `'tool'` | 自前のループ（API のモデル）、モック | 一覧を `<system-reminder>` で渡す（変わったときだけ）。`use_skill` ツールが SKILL.md とファイルの一覧を返す。`file` でスキルのほかのファイルも読める |
 
-- 裏方モデル（禁則事項の候補、BOSS の1行説明）と、キャラ作りの絵を描くターンには渡さない。
+- **リンクのフォルダ**: ターンを始めるとき、`<データフォルダ>/skill-links/<セッション>-<時刻>-<乱数>/.claude/skills/<名前>` に、渡すスキルの本物のフォルダへのリンクを作る（Windows はディレクトリのジャンクションで、管理者の権限は要らない。macOS・Linux はシンボリックリンク）。コピーしないので、スキルを直すとそのまま見える。ハーネスが自分で読む場所のスキルと同じ名前は、リンクしない（2つ見えてしまうため）。
+- リンクのフォルダは、そのターンのプロセスが終わったら消す。消すときは、リンクを1つずつ外してから空のフォルダだけを消す（中身ごと消す消し方は使わない）ので、リンク先の本物のスキルは消えない。リンクのはずの場所に本物のフォルダがあれば、触らずに残す。サーバーが止まって残ったフォルダは、次の起動で消す。
+- リンクを通した書き込みも、自分だけのスキルへの書き込みと同じく、毎回 BOSS で聞く。
+- 裏方モデル（禁則事項の候補、BOSS の1行説明、スキルの候補）と、キャラ作りの絵を描くターンには渡さない。
 - GUILD → SKILLS →「AI ごとの渡し方」の「確かめる」: Claude Code は `initialize` の答え、Codex は `skills/list` で、見えているスキルを聞く。どちらもモデルは呼ばない。ACP の AI は答えられない。
 
 ## 使われた回数と LV

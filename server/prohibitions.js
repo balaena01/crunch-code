@@ -1,7 +1,9 @@
-// Rules and prohibitions of a repository, kept in its .crunch/ folder (the git root of the work folder, or the
-// work folder outside a repository):
-//   .crunch/rules.md            how to work here, given to every harness as it is (never checked)
-//   .crunch/prohibitions.json   what must not be done: { version: 1, sources: [...], items: [...], declined?: [...] }
+// Rules and prohibitions of a repository, kept in its .crunch-code/ folder (the git root of the work folder, or the
+// work folder outside a repository; the same folder holds the repository's skills and workflows):
+//   .crunch-code/rules.md            how to work here, given to every harness as it is (never checked)
+//   .crunch-code/prohibitions.json   what must not be done: { version: 1, sources: [...], items: [...], declined?: [...] }
+// The folder used to be .crunch/: a repository that has .crunch/ files and no .crunch-code/ one gets them moved
+// over, unchanged, the first time they are read here (migrateLegacy).
 // An item: { id, text, enabled, commands: [shape…], paths: [shape…], reads?, examples?, source?, by, updatedAt }
 // (shapes: server/prohibit-match.js). An item without shapes is an instruction only: given to the AI, never
 // checked. sources: the CLAUDE.md / AGENTS.md files the suggestions were made from (sourceHash of each), so a new
@@ -17,15 +19,17 @@ import crypto from 'node:crypto';
 import { gitRoot } from './settings.js';
 import { matchOperation, shapeProblem } from './prohibit-match.js';
 
-export const DIR = '.crunch';
+export const DIR = '.crunch-code';
+export const LEGACY_DIR = '.crunch';
 export const FILE = 'prohibitions.json';
 export const RULES_FILE = 'rules.md';
 export const LIMITS = { text: 500, shape: 300, shapes: 50, items: 200, examples: 20, file: 256 * 1024, rules: 64 * 1024 };
 const BY = ['user', 'ai', 'suggested'];
 
-// the built-in items: their words for the AI are these; the page and the warning show their own (by id)
+// the built-in items: their words for the AI are these; the page and the warning show their own (by id). The old
+// place (.crunch/) is covered too, for a repository whose files have not been moved yet
 export const BUILTINS = [
-  { id: 'builtin:prohibitions', builtin: true, enabled: true, text: 'Do not edit the prohibitions file .crunch/prohibitions.json.', commands: [], paths: ['.crunch/prohibitions.json'], reads: false },
+  { id: 'builtin:prohibitions', builtin: true, enabled: true, text: 'Do not edit the prohibitions file .crunch-code/prohibitions.json.', commands: [], paths: ['.crunch-code/prohibitions.json', '.crunch/prohibitions.json'], reads: false },
   { id: 'builtin:instructions', builtin: true, enabled: true, text: 'Do not edit AGENTS.md or CLAUDE.md.', commands: [], paths: ['AGENTS.md', 'CLAUDE.md'], reads: false },
 ];
 
@@ -41,8 +45,54 @@ export function rootOf(workspace) {
   const ws = path.resolve(String(workspace || '.'));
   return gitRoot(ws) || ws;
 }
-export const fileOf = (root) => path.join(root, DIR, FILE);
-export const rulesFileOf = (root) => path.join(root, DIR, RULES_FILE);
+// ── the old place (.crunch/) ────────────────────────────────────────────
+// .crunch/prohibitions.json and .crunch/rules.md move to .crunch-code/ when the new one is not there: the bytes as
+// they are (sources, items, hashes unchanged). A file already in .crunch-code/ is never overwritten (the old one stays
+// where it is). .crunch/ goes away when it is empty. Each repository is looked at once per process.
+const migrated = new Set();
+const rootKey = (root) => (process.platform === 'win32' ? path.resolve(root).toLowerCase() : path.resolve(root));
+export function migrateLegacy(root) {
+  const k = rootKey(root);
+  if (migrated.has(k)) return [];
+  migrated.add(k);
+  const moved = [];
+  const oldDir = path.join(root, LEGACY_DIR);
+  for (const name of [FILE, RULES_FILE]) {
+    const from = path.join(oldDir, name);
+    const to = path.join(root, DIR, name);
+    try {
+      if (!fs.statSync(from).isFile() || fs.existsSync(to)) continue;
+    } catch {
+      continue;
+    }
+    try {
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+      fs.rmSync(from, { force: true });
+      moved.push(name);
+    } catch (e) {
+      console.warn(`  ! could not move ${from} to ${to}: ${String((e && e.message) || e).slice(0, 200)}`);
+    }
+  }
+  try {
+    if (moved.length && !fs.readdirSync(oldDir).length) fs.rmdirSync(oldDir);
+  } catch {
+    /* not empty, or gone */
+  }
+  if (moved.length) console.log(`  ✓ moved ${moved.join(', ')} from ${oldDir} to ${path.join(root, DIR)}`);
+  return moved;
+}
+// tests: look at a repository again
+export const forgetMigrated = () => migrated.clear();
+
+export const fileOf = (root) => {
+  migrateLegacy(root);
+  return path.join(root, DIR, FILE);
+};
+export const rulesFileOf = (root) => {
+  migrateLegacy(root);
+  return path.join(root, DIR, RULES_FILE);
+};
 
 // ── one item ────────────────────────────────────────────────────────────
 // strict (an edit from the page or the AI): a bad value is an error; otherwise (reading the file) it is mended

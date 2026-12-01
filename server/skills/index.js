@@ -1,19 +1,25 @@
 // Skills (docs/skills.md): a procedure written in SKILL.md (Claude Code's format) and the scripts it uses, kept in a
-// folder of its own. Where they are:
-//   repo    <repository root>/.claude/skills/<name>/, and the same folder in every folder from the root down to the
-//           work folder (Claude Code reads these itself; shared with people, kept in git)
-//   home    DATA_DIR/skills/home/.claude/skills/<name>/ — this person's own skills, for every repository. Claude Code
-//           reads them through --add-dir DATA_DIR/skills/home (it loads <dir>/.claude/skills of an added folder)
+// folder of its own. Where they are (the same idea as Claude Code's ~/.claude and <repo>/.claude):
+//   repo    <repository root>/.crunch-code/skills/<name>/, and the same folder in every folder from the root down to
+//           the work folder (shared with people, kept in git)
+//   home    DATA_DIR/skills/<name>/ (~/.crunch-code/skills/<name>/) — this person's own skills, for every repository.
+//           Files in DATA_DIR/skills itself (usage.json, candidates.json…) are not skills
+//   claude  <repository>/.claude/skills/<name>/ — Claude Code's own place; shown, read only here
 //   agents  <repository>/.agents/skills/<name>/ — Codex's own place; shown, read only here
 //   cli     ~/.claude/skills, ~/.agents/skills, ~/.codex/skills — each CLI reads its own; shown read only, counted
+// One skill per name is handed over (givenSkills): repo, then home, then claude, then agents. The others with the
+// same name are marked on their cards ('sameName').
 // How each harness gets them (its CAPS.skills, server/harness/*.js):
-//   'claude'  Claude Code: the repo ones by itself, the home ones with --add-dir (homeRoot)
-//   'roots'   Codex: skills/extraRoots/set with the repo's .claude/skills folders and the home folder (codexRoots);
-//             .agents/skills it reads by itself
+//   'claude'  Claude Code reads .claude/skills itself and <dir>/.claude/skills of a folder given with --add-dir. A
+//             turn gets a folder of its own (DATA_DIR/skill-links/<turn>/.claude/skills/<name>) holding a link to
+//             each skill it does not read by itself (links.js); the links are removed when the turn's process ends
+//   'roots'   Codex reads .agents/skills itself; the others the same way, as one folder of links given with
+//             skills/extraRoots/set
 //   'text'    the ACP agents (Gemini CLI, Grok) and any harness that says nothing: a "# Skills" part in the words
 //             appended to its prompt, one line per skill with the path of its SKILL.md (skillsText)
 //   'tool'    our own loop and the mock: a listing reminder and the use_skill tool (listing, readSkill)
-// Nothing here calls a model.
+// The old places (DATA_DIR/skills/home/.claude/skills/<name>, and .claude/skills as the repository's own place)
+// are moved over by migrateHome / shown as 'claude'. Nothing here calls a model.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,11 +28,57 @@ import crypto from 'node:crypto';
 import { DATA_DIR, gitRoot } from '../settings.js';
 
 export const SKILLS_DIR = path.join(DATA_DIR, 'skills');
-export const HOME_ROOT = path.join(SKILLS_DIR, 'home'); // the folder given to Claude Code with --add-dir
-export const HOME_SKILLS = path.join(HOME_ROOT, '.claude', 'skills');
+export const HOME_SKILLS = SKILLS_DIR; // the person's own skills: DATA_DIR/skills/<name>
+export const LINKS_ROOT = path.join(DATA_DIR, 'skill-links'); // the folders of links a turn gets (links.js)
+export const REPO_DIR = '.crunch-code'; // <repository>/.crunch-code/skills
 export const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const LIMITS = { file: 256 * 1024, description: 1024, files: 50, text: 2000 };
-const PLACES = ['repo', 'home', 'agents', 'cli'];
+const PLACES = ['repo', 'home', 'claude', 'agents', 'cli'];
+
+// ── the old home place (DATA_DIR/skills/home/.claude/skills/<name>) → DATA_DIR/skills/<name> ──
+// Moved once per process, the first time skills are listed. A name already in the new place stays where it was.
+let homeMoved = false;
+export function migrateHome() {
+  if (homeMoved) return [];
+  homeMoved = true;
+  const oldRoot = path.join(SKILLS_DIR, 'home');
+  const oldSkills = path.join(oldRoot, '.claude', 'skills');
+  const moved = [];
+  let names = [];
+  try {
+    names = fs.readdirSync(oldSkills, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  } catch {
+    return moved;
+  }
+  for (const n of names) {
+    const from = path.join(oldSkills, n);
+    const to = path.join(SKILLS_DIR, n);
+    if (fs.existsSync(to)) {
+      console.warn(`  ! skill ${n}: ${to} is there already; ${from} stays where it is`);
+      continue;
+    }
+    try {
+      fs.renameSync(from, to);
+      moved.push(n);
+    } catch (e) {
+      console.warn(`  ! could not move the skill ${from}: ${String((e && e.message) || e).slice(0, 200)}`);
+    }
+  }
+  // the old folders go when they are empty
+  for (const d of [oldSkills, path.join(oldRoot, '.claude'), oldRoot]) {
+    try {
+      if (!fs.readdirSync(d).length) fs.rmdirSync(d);
+    } catch {
+      /* not empty, or gone */
+    }
+  }
+  if (moved.length) console.log(`  ✓ moved your own skills ${moved.join(', ')} to ${SKILLS_DIR}`);
+  return moved;
+}
+// tests: look again
+export const forgetHomeMoved = () => {
+  homeMoved = false;
+};
 
 const slashes = (p) => String(p).replace(/\\/g, '/');
 const keyPath = (p) => {
@@ -238,34 +290,30 @@ export function cliDirs(env = process.env) {
 }
 
 // ── the skills a work folder sees ───────────────────────────────────────
-// → { root, skills: [skill], repoDirs: [<dir>/.claude/skills that exist], same: { name: [keys] } }
-// Order: repo (outermost first), home, agents, cli. A name that is in more than one managed place (repo / home)
-// is marked on each (problems 'sameName'); the first one wins where a harness can take only one.
+// → { root, skills: [skill], same: { name: [keys] } }
+// Order: repo (outermost first), home, claude, agents, cli. A name in more than one of repo / home / claude / agents
+// is marked on each (problems 'sameName'); the first one is the one handed over (givenSkills).
 export function listSkills(workspace, { cli = true } = {}) {
+  migrateHome();
   const { root, dirs } = chainOf(workspace);
   const skills = [];
-  const repoDirs = [];
-  for (const d of dirs) {
-    const sd = path.join(d, '.claude', 'skills');
-    if (isDir(sd)) repoDirs.push(sd);
-    skills.push(...readSkillsDir(sd, { place: 'repo', base: d }));
-  }
-  skills.push(...readSkillsDir(HOME_SKILLS, { place: 'home', base: HOME_ROOT }));
+  for (const d of dirs) skills.push(...readSkillsDir(path.join(d, REPO_DIR, 'skills'), { place: 'repo', base: d }));
+  skills.push(...readSkillsDir(HOME_SKILLS, { place: 'home', base: SKILLS_DIR }));
+  for (const d of dirs) skills.push(...readSkillsDir(path.join(d, '.claude', 'skills'), { place: 'claude', base: d }));
   for (const d of dirs) skills.push(...readSkillsDir(path.join(d, '.agents', 'skills'), { place: 'agents', base: d }));
   if (cli) for (const c of cliDirs()) skills.push(...readSkillsDir(c.dir, { place: 'cli', base: c.base, where: c.where }));
   const same = {};
   for (const s of skills) {
-    if (s.place !== 'repo' && s.place !== 'home') continue;
+    if (s.place === 'cli') continue;
     (same[s.name] = same[s.name] || []).push(s.key);
   }
   for (const s of skills) if (same[s.name] && same[s.name].length > 1 && same[s.name].includes(s.key)) s.problems.push('sameName');
   for (const n of Object.keys(same)) if (same[n].length < 2) delete same[n];
-  return { root, skills, repoDirs, same };
+  return { root, skills, same };
 }
 
-// the skills Crunch Code hands to a harness that does not read them itself ('text', 'tool'): the managed ones
-// (repo, home) and the agents place; a name already given is not given again (the first wins). The CLIs' own
-// folders are each CLI's business.
+// one skill per name, the first in the list's order (repo, home, claude, agents); a CLI's own folders are each
+// CLI's business; a skill the AI may not start itself (disable-model-invocation) or that can't be read is left out
 export function givenSkills(list) {
   const seen = new Set();
   const out = [];
@@ -279,15 +327,13 @@ export function givenSkills(list) {
 }
 
 // ── handing them over ───────────────────────────────────────────────────
-// Claude Code: the folder for --add-dir, when it holds at least one skill (else nothing is added)
-export function homeRoot() {
-  return readSkillsDir(HOME_SKILLS, { place: 'home', base: HOME_ROOT }).length ? HOME_ROOT : null;
-}
-
-// Codex: the folders for skills/extraRoots/set (the repo's .claude/skills folders, then the home skills folder)
-export function codexRoots(workspace) {
-  const { repoDirs } = listSkills(workspace, { cli: false });
-  return [...repoDirs, ...(isDir(HOME_SKILLS) ? [HOME_SKILLS] : [])];
+// the skills a harness needs links to: the given ones it does not read by itself. native: the place it reads
+// ('claude' for Claude Code, 'agents' for Codex); a name it already reads there is not linked again (it would see
+// two)
+export function linkedFor(workspace, native) {
+  const list = listSkills(workspace, { cli: false });
+  const own = new Set(list.skills.filter((s) => s.place === native).map((s) => s.name));
+  return givenSkills(list).filter((s) => s.place !== native && !own.has(s.name));
 }
 
 // 'text': the part appended to the harness's prompt, or '' when there is no skill. At most LIMITS.text characters:
@@ -373,7 +419,7 @@ export function useSkill(workspace, args) {
 // ── what the screen shows ───────────────────────────────────────────────
 // a skill for the GUILD (no file contents; the card's numbers come from usage.js)
 export function publicSkill(s, root) {
-  const rel = s.place === 'repo' || s.place === 'agents' ? slashes(path.relative(root, s.dir)) : s.place === 'home' ? `home/.claude/skills/${s.name}` : slashes(s.dir).replace(slashes(os.homedir()), '~');
+  const rel = s.place === 'repo' || s.place === 'claude' || s.place === 'agents' ? slashes(path.relative(root, s.dir)) : slashes(s.dir).replace(slashes(os.homedir()), '~');
   return { key: s.key, name: s.name, place: s.place, where: s.where, rel, description: s.description, whenToUse: s.whenToUse, look: s.look, userInvocable: s.userInvocable, modelInvocation: s.modelInvocation, files: s.files, hash: s.hash, problems: s.problems, editable: s.place === 'repo' || s.place === 'home' };
 }
 

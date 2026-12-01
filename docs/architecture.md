@@ -168,7 +168,7 @@ PATCH /api/sessions/:id {equipments:[ids]}    セッションの装備（次の�
 
 ## スキル
 
-`server/skills/`: `index.js`（場所: リポジトリの `.claude/skills/`、データフォルダの `skills/home/.claude/skills/`、Codex の `.agents/skills/`、CLI の個人スキル。SKILL.md の頭の読み取り、ハーネスへの渡し方: Claude Code の `--add-dir`、Codex の `skills/extraRoots/set`、ACP の指示の文、自前のループの一覧と `use_skill`）、`usage.js`（ツールの呼び出しから「使った」を見分ける、回数と LV、`skills/usage.json`）、`turn.js`（1ターンに1回数え、`tool.call` にカードを付ける）、`api.js`（GUILD → SKILLS）。画面は `web/js/skills.js`。ハーネスの `CAPS.skills` は `'claude'`・`'roots'`・`'text'`（言わないハーネスは `'text'`）。詳しくは [skills.md](skills.md)。
+`server/skills/`: `index.js`（場所: リポジトリの `.crunch-code/skills/`、データフォルダの `skills/`、Claude Code の `.claude/skills/` と Codex の `.agents/skills/`（読むだけ）、CLI の個人スキル。1つの名前につき1つを渡す（`givenSkills`）。SKILL.md の頭の読み取り、前の置き場所からの引き継ぎ（`migrateHome`）、ACP の指示の文、自前のループの一覧と `use_skill`）、`links.js`（ターンごとのリンクのフォルダ `skill-links/<id>/.claude/skills/<名前>`: Claude Code には `--add-dir`、Codex には `skills/extraRoots/set`。プロセスが終わったらリンクを外してから空のフォルダを消す。起動時に残りを消す）、`usage.js`（ツールの呼び出しから「使った」を見分ける、回数と LV、`skills/usage.json`）、`turn.js`（1ターンに1回数え、`tool.call` にカードを付ける）、`api.js`（GUILD → SKILLS）。画面は `web/js/skills.js`。ハーネスの `CAPS.skills` は `'claude'`・`'roots'`・`'text'`（言わないハーネスは `'text'`）。詳しくは [skills.md](skills.md)。
 
 ```
 GET    /api/skills?session=<id>                 デッキ（スキル、カードの数字、AI ごとの渡し方）
@@ -185,7 +185,7 @@ PUT    /api/skills/settings {find}              候補を探す頻度（off | lo
 
 候補（`digest.js`・`suggest.js`）: `sessions.js` の `finish` のあとに `SkillScout.afterTurn` が短い記録を作り、しるしがあれば裏方モデルの仕事 `skills` に読ませる（1つずつ、裏で）。見つかった候補は `noteTurn` でターンの記録の `events` に `{ type: 'skill.candidate', candidate, again? }` として足し、全体の流れ（`/api/events`）にも `{ type: 'skill.candidate', sessionId, turnId, candidate, again? }` を送る。
 
-自分だけのスキルへの書き込み（`guard.js`）: `approvals.js` の `requestApproval` と `checkProhibited`（Claude Code の PreToolUse のフック）で、操作（`op`）が `<データフォルダ>/skills/home` に書く・消す・移すものなら、`sensitive`・`risk: 'high'`・`skillsHome` を付けて、どのモードでも BOSS で聞く（ALWAYS なし）。
+自分だけのスキルへの書き込み（`guard.js`）: `approvals.js` の `requestApproval` と `checkProhibited`（Claude Code の PreToolUse のフック）で、操作（`op`）が `<データフォルダ>/skills` か `<データフォルダ>/skill-links` に書く・消す・移すものなら、`sensitive`・`risk: 'high'`・`skillsHome` を付けて、どのモードでも BOSS で聞く（ALWAYS なし）。
 
 イベント: スキルを使った `tool.call` は `skill`（key・名前・場所・LV・+N・回数・`levelUp`・見た目。同じターンの2回目からは `again: true`）を持つ。`context` に `skills: {status}`（自前のループ）。
 

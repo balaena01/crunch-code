@@ -1,7 +1,7 @@
 // Prohibition suggestions from CLAUDE.md / AGENTS.md (the second half of the rules and prohibitions, docs/rules.md).
 // When a new session gets its first prompt, before the AI starts (sessions.js startTurn → rulesCheck):
 //   1. the CLAUDE.md and AGENTS.md files from the repository root down to the work folder are compared with the
-//      `sources` of .crunch/prohibitions.json (sourceHash of each). Nothing changed: nothing happens (a few file
+//      `sources` of .crunch-code/prohibitions.json (sourceHash of each). Nothing changed: nothing happens (a few file
 //      reads, no wait)
 //   2. something changed, or there is no list yet: the backstage model (server/backstage.js) reads the files and
 //      answers with candidates in a JSON schema; each candidate is checked here (its shapes, its example operations
@@ -175,7 +175,7 @@ export const SUGGEST_SYSTEM = [
   'Rules:',
   '- Only prohibitions: things not to do, or things allowed only under a condition ("only when asked"). Leave out style rules, explanations, and things to do.',
   '- When a prohibition cannot be written as command or path shapes (for example "commit only when asked"), leave commands and paths empty: it becomes an instruction for the AI, not a check.',
-  '- Leave out the ones already in the list or declined before (given below), and "do not edit AGENTS.md / CLAUDE.md / .crunch/prohibitions.json" (built in).',
+  '- Leave out the ones already in the list or declined before (given below), and "do not edit AGENTS.md / CLAUDE.md / .crunch-code/prohibitions.json" (built in).',
   `- At most ${MAX_CANDIDATES} candidates, the most important first.`,
 ].join('\n');
 

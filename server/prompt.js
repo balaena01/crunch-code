@@ -118,7 +118,7 @@ export function editRules() {
   ];
 }
 
-// ── rules and prohibitions (.crunch/ in the repository, server/prohibitions.js) ──
+// ── rules and prohibitions (.crunch-code/ in the repository, server/prohibitions.js) ──
 // The same words for every harness; only the last line differs: our own loop asks for a change with its tool,
 // a harness edits the file (which meets the built-in prohibition, and the user sees the diff).
 // The contents of CLAUDE.md / AGENTS.md are never copied here: the harnesses read those themselves.
@@ -127,7 +127,7 @@ export const RULE_TOOL_DEFS = [
     type: 'function',
     function: {
       name: 'request_prohibition_change',
-      description: "Ask the user to change this repository's prohibitions (.crunch/prohibitions.json). The user sees the change and decides; nothing changes without them.",
+      description: "Ask the user to change this repository's prohibitions (.crunch-code/prohibitions.json). The user sees the change and decides; nothing changes without them.",
       parameters: {
         type: 'object',
         properties: {
@@ -148,7 +148,7 @@ export const RULE_TOOL_DEFS = [
 // → the lines, or [] when there is nothing to say (never: the built-in items are always there)
 export function prohibitionRules(material, { ownLoop = false } = {}) {
   const m = material || { rules: '', items: [] };
-  const lines = ['# Rules and prohibitions (Crunch Code, from .crunch/ in this repository)'];
+  const lines = ['# Rules and prohibitions (Crunch Code, from .crunch-code/ in this repository)'];
   if (m.rules) lines.push('## Rules', m.rules);
   lines.push(
     '## Prohibitions',
@@ -157,7 +157,7 @@ export function prohibitionRules(material, { ownLoop = false } = {}) {
   for (const it of m.items || []) lines.push(`- [${it.checked ? 'checked' : 'instruction'}] ${it.id ? `(${it.id}) ` : ''}${String(it.text).replace(/\s*\n\s*/g, ' ')}`);
   if (m.error) lines.push(`(The prohibitions file could not be read: ${m.error}. The list above is the last one that could be read.)`);
   lines.push('If a prohibition is in the way, stop and tell the user which one and why. Do not try another way to do the same thing.');
-  lines.push(ownLoop ? 'To ask for a change to a prohibition, call request_prohibition_change.' : 'To ask for a change to a prohibition, edit .crunch/prohibitions.json with your file editing tool; the user sees the diff and decides.');
+  lines.push(ownLoop ? 'To ask for a change to a prohibition, call request_prohibition_change.' : 'To ask for a change to a prohibition, edit .crunch-code/prohibitions.json with your file editing tool; the user sees the diff and decides.');
   return lines;
 }
 export const prohibitionText = (workspace, opts) => prohibitionRules(promptMaterial(workspace), opts).join('\n');
@@ -329,7 +329,7 @@ export function contextUpdate(messages, workspace, now = new Date(), equip = nul
     status = 'cleared';
     add.push({ role: 'user', _kind: 'instructions', _key: 'none', content: reminder('The AGENTS.md instructions given earlier in this conversation no longer apply: the files were removed or emptied.') });
   }
-  // the repository's rules and prohibitions (.crunch/): like AGENTS.md, only when they changed
+  // the repository's rules and prohibitions (.crunch-code/): like AGENTS.md, only when they changed
   let rulesStatus = null;
   if (workspace) {
     const pm = promptMaterial(workspace);

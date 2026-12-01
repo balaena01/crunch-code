@@ -1,4 +1,4 @@
-// Checks for the rules and prohibitions (.crunch/, server/prohibitions.js, server/prohibit-match.js) and the
+// Checks for the rules and prohibitions (.crunch-code/, server/prohibitions.js, server/prohibit-match.js) and the
 // ALWAYS head fixes that came with them. Called from scripts/server-test.js:
 //   rulesUnitChecks    in-process: command heads, saved ALWAYS lists read again, the matcher's tables, the
 //                      file, the approvals with a prohibition (every mode, ALWAYS, edits while it waits)
@@ -96,16 +96,16 @@ export async function rulesUnitChecks({ check, sleep }) {
   const falseHits = fine.filter((c) => hits(c, item));
   check(!miss.length && !missBoth.length && !falseHits.length && hits('g^it add -A', item, 'cmd'), `a command shape is not dodged by option order, --all, quotes, escapes, ; && ||, for, $( ), subshells, bash -c, cmd /c, powershell -Command / -EncodedCommand, programs in front, variables or code as text (missed: ${[...miss, ...missBoth.map((x) => `(both) ${x}`)].join(' | ') || 'none'}; false: ${falseHits.join(' | ') || 'none'})`);
   const agents = { id: 'builtin:instructions', builtin: true, text: 'agents', commands: [], paths: ['AGENTS.md', 'CLAUDE.md'] };
-  const pfile = { id: 'builtin:prohibitions', builtin: true, text: 'file', commands: [], paths: ['.crunch/prohibitions.json'] };
+  const pfile = { id: 'builtin:prohibitions', builtin: true, text: 'file', commands: [], paths: ['.crunch-code/prohibitions.json', '.crunch/prohibitions.json'] };
   const writes = ['echo x >> AGENTS.md', 'sed -i s/a/b/ AGENTS.md', 'cp x AGENTS.md', 'cd docs && rm ../AGENTS.md', 'git checkout -- AGENTS.md', 'Set-Content -Path .\\agents.MD x', `node -e "fs.writeFileSync('AGENTS.md','')"`, 'for f in AGENTS.md; do rm $f; done', 'mv CLAUDE.md x', `awk '{print > "AGENTS.md"}' a`, 'tee docs/AGENTS.md'];
   const reads = ['cat AGENTS.md', 'git diff AGENTS.md', 'git add AGENTS.md', 'cp AGENTS.md /tmp/x', 'grep x AGENTS.md', "sed -n '1,5p' AGENTS.md", 'type AGENTS.md', 'Get-Content AGENTS.md', 'git log -p -- AGENTS.md', 'cat README.md > notes.txt'];
   const pMiss = writes.filter((c) => !hits(c, agents, 'both'));
   const pFalse = reads.filter((c) => hits(c, agents, 'both'));
-  const fileMiss = ['echo {} > .crunch\\prohibitions.json', 'rm .CRUNCH/prohibitions.json', 'cp x .crunch/prohibitions.json'].filter((c) => !hits(c, pfile, 'both'));
-  check(!pMiss.length && !pFalse.length && !fileMiss.length && !hits('cat .crunch/prohibitions.json', pfile, 'both'), `a path shape: writes in commands hit, reads do not (missed: ${[...pMiss, ...fileMiss].join(' | ') || 'none'}; false: ${pFalse.join(' | ') || 'none'})`);
+  const fileMiss = ['echo {} > .crunch-code\\prohibitions.json', 'rm .CRUNCH-CODE/prohibitions.json', 'cp x .crunch-code/prohibitions.json', 'cp x .crunch/prohibitions.json'].filter((c) => !hits(c, pfile, 'both'));
+  check(!pMiss.length && !pFalse.length && !fileMiss.length && !hits('cat .crunch-code/prohibitions.json', pfile, 'both'), `a path shape: writes in commands hit, reads do not (the prohibitions file in .crunch-code/, and in the old .crunch/) (missed: ${[...pMiss, ...fileMiss].join(' | ') || 'none'}; false: ${pFalse.join(' | ') || 'none'})`);
   const at = (p) => path.join(root, p);
   const fileHits = (p, it, kind = 'write') => matchOperation({ kind, paths: [p], cwd: root }, [it], { root }).length > 0;
-  check(fileHits(at('AGENTS.md'), agents) && fileHits(at('docs/AGENTS.md'), agents) && fileHits(path.join(os.tmpdir(), 'CLAUDE.md'), agents) && !fileHits(at('README.md'), agents) && fileHits(at('.crunch/prohibitions.json'), pfile) && !fileHits(at('AGENTS.md'), agents, 'read'), 'the file tools: AGENTS.md / CLAUDE.md in any folder, the prohibitions file; a read is not a write');
+  check(fileHits(at('AGENTS.md'), agents) && fileHits(at('docs/AGENTS.md'), agents) && fileHits(path.join(os.tmpdir(), 'CLAUDE.md'), agents) && !fileHits(at('README.md'), agents) && fileHits(at('.crunch-code/prohibitions.json'), pfile) && !fileHits(at('.crunch-code/rules.md'), pfile) && !fileHits(at('AGENTS.md'), agents, 'read'), 'the file tools: AGENTS.md / CLAUDE.md in any folder, the prohibitions file; a read is not a write');
   // case never counts and \ is /, on every OS (on Linux too: matching more is the safe side)
   const absItem = { id: 'p3', text: 'abs', commands: [], paths: [`${root.replace(/\\/g, '/')}/Secret/**`] };
   check(fileHits(at('docs/agents.MD'), agents) && fileHits(at('.CRUNCH/Prohibitions.JSON'), pfile) && fileHits(at('secret/key.txt'), absItem) && fileHits(at('SECRET/key.txt'), absItem) && hits('rm docs\\Agents.Md', agents, 'both') && hits('echo {} > .Crunch\\prohibitions.JSON', pfile, 'both'), 'path shapes ignore case and read \\ as / on every OS (agents.MD, .CRUNCH/…, an absolute shape)');
@@ -144,7 +144,7 @@ export async function rulesUnitChecks({ check, sleep }) {
   const m = pr.promptMaterial(repo);
   const own = prohibitionRules(m, { ownLoop: true });
   const harness = prohibitionRules(m);
-  check(own.slice(0, -1).join('\n') === harness.slice(0, -1).join('\n') && own.some((l) => l.includes(`[checked] (${a.id}) git add -A を使わない`)) && own.some((l) => l.includes('[checked] Do not edit AGENTS.md or CLAUDE.md.')) && /request_prohibition_change/.test(own[own.length - 1]) && /edit \.crunch\/prohibitions\.json/.test(harness[harness.length - 1]), 'every harness reads the same words; only how to ask for a change differs');
+  check(own.slice(0, -1).join('\n') === harness.slice(0, -1).join('\n') && own.some((l) => l.includes(`[checked] (${a.id}) git add -A を使わない`)) && own.some((l) => l.includes('[checked] Do not edit AGENTS.md or CLAUDE.md.')) && /request_prohibition_change/.test(own[own.length - 1]) && /edit \.crunch-code\/prohibitions\.json/.test(harness[harness.length - 1]), 'every harness reads the same words; only how to ask for a change differs');
   pr.addItem(repo, { text: 'コミットは頼まれたときだけ' });
   check(prohibitionRules(pr.promptMaterial(repo)).some((l) => /\[instruction\] \(p-\w+\) コミットは頼まれたときだけ/.test(l)), 'an item without shapes is an instruction only');
 
@@ -190,12 +190,12 @@ export async function rulesUnitChecks({ check, sleep }) {
     ap.answerApproval('unit-rules:ag', 'deny');
     await p;
     const content = pr.proposeChange(repo, { action: 'disable', id: a.id }).after;
-    const q = ap.requestApproval({ id: 'pf', tool: 'write_file', emit, scope: 'unit-rules', mode: 'full', details: await describeForApproval('write_file', { path: '.crunch/prohibitions.json', content }, repo) });
+    const q = ap.requestApproval({ id: 'pf', tool: 'write_file', emit, scope: 'unit-rules', mode: 'full', details: await describeForApproval('write_file', { path: '.crunch-code/prohibitions.json', content }, repo) });
     await sleep(30);
     const reqf = evs.find((e) => e.id === 'unit-rules:pf' && e.type === 'approval.request');
     let words = null;
     check(reqf && reqf.prohibited.hits.some((x) => x.id === 'builtin:prohibitions') && reqf.prohibited.proposal === content && reqf.prohibited.diff.includes('"enabled": false'), 'FULL mode: a write of the prohibitions file waits, with its new text for "edit and save"');
-    const q2 = ap.requestApproval({ id: 'pf2', tool: 'write_file', emit, scope: 'unit-rules', mode: 'full', details: await describeForApproval('write_file', { path: '.crunch/prohibitions.json', content }, repo), onBlocked: (x) => (words = x) });
+    const q2 = ap.requestApproval({ id: 'pf2', tool: 'write_file', emit, scope: 'unit-rules', mode: 'full', details: await describeForApproval('write_file', { path: '.crunch-code/prohibitions.json', content }, repo), onBlocked: (x) => (words = x) });
     await sleep(30);
     ap.answerApproval('unit-rules:pf2', 'deny', { how: 'userApplied', reason: 'The user saved their own version.' });
     check((await q2) === 'deny' && words === 'The user saved their own version.' && evs.some((e) => e.type === 'approval.resolved' && e.id === 'unit-rules:pf2' && e.prohibited === 'userApplied'), 'the user\'s own version: the AI\'s write does not happen, and it hears why');
@@ -300,7 +300,7 @@ export async function rulesServerChecks({ check, request, sessionTurn, sleep, sa
   let v = (await request('GET', `/api/sessions/${S.id}/rules`)).json;
   check(v && v.items.length === 0 && v.builtins.length === 2 && !v.file.exists && v.aiText.includes('[checked] Do not edit AGENTS.md or CLAUDE.md.') && /request_prohibition_change/.test(v.aiText) && v.harness.id === 'mock', `the rules page of a repository without .crunch/ (${v && v.root})`);
   const add = await request('POST', `/api/sessions/${S.id}/prohibitions`, { item: { text: 'git add -A を使わない', commands: ['git add -A'], examples: ['$ git add --all', '$ git status'] } });
-  check(add.status === 200 && add.json.item.id && fs.existsSync(path.join(repo, '.crunch', 'prohibitions.json')) && JSON.stringify(add.json.items[0].examplesOk) === '[true,false]' && add.json.items[0].sameAs['git add -A'].includes('git add --all'), `adding an item writes .crunch/prohibitions.json; its examples are checked (${add.status} ${JSON.stringify(add.json && add.json.items && add.json.items[0] && add.json.items[0].examplesOk)})`);
+  check(add.status === 200 && add.json.item.id && fs.existsSync(path.join(repo, '.crunch-code', 'prohibitions.json')) && JSON.stringify(add.json.items[0].examplesOk) === '[true,false]' && add.json.items[0].sameAs['git add -A'].includes('git add --all'), `adding an item writes .crunch/prohibitions.json; its examples are checked (${add.status} ${JSON.stringify(add.json && add.json.items && add.json.items[0] && add.json.items[0].examplesOk)})`);
   const itemId = add.json.item.id;
   const badShape = await request('POST', `/api/sessions/${S.id}/prohibitions`, { item: { text: 'x', commands: ['-A'] } }, { 'X-Crunch-Lang': 'en' });
   const builtinDel = await request('DELETE', `/api/sessions/${S.id}/prohibitions/builtin:instructions`);

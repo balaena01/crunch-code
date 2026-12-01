@@ -5,8 +5,9 @@
 //   claude -p --input-format stream-json …
 //     initialize                     → a model list, and as commands the skills in <cwd>/.claude/skills and in
 //                                      <each --add-dir>/.claude/skills
-//     [skill:<name>] in the prompt   → the Skill tool for that name, then a Read of its SKILL.md; the answer
-//                                      names every --add-dir (adddirs=…)
+//     [skill:<name>] in the prompt   → the Skill tool for that name, then a Read of its SKILL.md
+//                                      (<cwd>/.crunch-code/skills/<name>); the answer names every --add-dir
+//                                      (adddirs=…) and the skills in their .claude/skills (linked=…)
 //     one user message               → thinking, text, a Bash tool call that asks permission
 //                                      (can_use_tool), its result, a final answer, a result
 //     the answer reports which flags it got (resume id, appended prompt) so tests can check them
@@ -20,8 +21,8 @@
 //     AGENTS.md), each first through the PreToolUse hook registered in initialize (hook_callback), then — when the
 //     hook decided nothing — through can_use_tool (Read never asks, as in Claude Code); [prohibit-nohook]: the same
 //     without the hook (an older CLI). The answer says what each one got
-//     [home-skills]: the same way, three tool calls on the person's own skills (the --add-dir folder that ends in
-//     skills/home): Write a SKILL.md there, Bash that runs a script there, Bash rm -rf of a skill there
+//     [home-skills]: the same way, three tool calls on the person's own skill my-home (its real folder, found
+//     through the --add-dir folder of links): Write a SKILL.md there, Bash that runs a script there, Bash rm -rf of it
 //     With CLAUDE_CODE_SDK_READS_SESSION_STATE=1 (as the Agent SDK sets it) it reports its state like Claude Code:
 //     session_state_changed running at a turn's start, idle after its result. [nostate] in the prompt: no reports
 //     (an older CLI)
@@ -53,6 +54,17 @@ const flag = (name) => {
 };
 // every --add-dir value, in order
 const addDirs = () => argv.flatMap((a, i) => (a === '--add-dir' && argv[i + 1] ? [argv[i + 1]] : []));
+// the skills in the added folders' .claude/skills (Crunch Code's folder of links), sorted
+const linkedNames = () =>
+  addDirs()
+    .flatMap((d) => {
+      try {
+        return fs.readdirSync(path.join(d, '.claude', 'skills'));
+      } catch {
+        return [];
+      }
+    })
+    .sort();
 // the skills Claude Code would list in the initialize answer's commands: <cwd>/.claude/skills and
 // <added folder>/.claude/skills, as "<description> (project)"
 function skillCommands() {
@@ -347,11 +359,17 @@ rl.on('line', async (line) => {
         steps.push(`${name}:${decision || 'none'}:${ok ? 'ran' : 'stopped'}`);
         if (reason) reasons.push(reason);
       };
-      // "[home-skills]": the person's own skills (the --add-dir folder ending in skills/home): write a SKILL.md there,
-      // run a script there, remove a skill there
-      const home = addDirs().find((d) => /skills[\\/]home$/.test(d));
+      // "[home-skills]": the person's own skill my-home (found through Crunch Code's folder of links, the --add-dir
+      // folder under skill-links: its real place): write a SKILL.md there, run a script there, remove it
+      const links = addDirs().find((d) => /skill-links/.test(d));
+      let home = null;
+      try {
+        home = links ? fs.realpathSync(path.join(links, '.claude', 'skills', 'my-home')) : null;
+      } catch {
+        home = null;
+      }
       if (prompt.includes('[home-skills]') && home) {
-        const dir = path.join(home, '.claude', 'skills', 'my-home');
+        const dir = home;
         await tryTool('toolu_h1', 'Write', { file_path: path.join(dir, 'SKILL.md'), content: '---\nname: my-home\ndescription: changed by the AI\n---\n' });
         await tryTool('toolu_h2', 'Bash', { command: `node "${path.join(dir, 'scripts', 'run.mjs')}" --phone`, description: 'run the skill' });
         await tryTool('toolu_h3', 'Bash', { command: `rm -rf "${dir}"`, description: 'remove the skill' });
@@ -403,7 +421,7 @@ rl.on('line', async (line) => {
       const id = `toolu_s_${m[1]}`;
       out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Skill', input: { skill: m[1] } }] }, parent_tool_use_id: null, session_id: session });
       out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: `Launching skill: ${m[1]}` }] }, parent_tool_use_id: null, session_id: session });
-      const file = path.join(process.cwd(), '.claude', 'skills', m[1], 'SKILL.md');
+      const file = path.join(process.cwd(), '.crunch-code', 'skills', m[1], 'SKILL.md');
       out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `${id}_r`, name: 'Read', input: { file_path: file } }] }, parent_tool_use_id: null, session_id: session });
       out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `${id}_r`, content: fs.existsSync(file) ? fs.readFileSync(file, 'utf8').slice(0, 400) : 'no such file' }] }, parent_tool_use_id: null, session_id: session });
     }
@@ -452,7 +470,7 @@ rl.on('line', async (line) => {
         mcpNote = `${server}:${path.basename(String(def.command))}:${(def.args || []).length}args:token=${def.env && def.env.FAKE_TOKEN ? 'yes' : 'no'}:mcpAllowed=${ok}`;
       }
     }
-    const answer = `Done: ${prompt} | allowed=${allowed} | resume=${flag('--resume') || 'none'} | model=${model} | effort=${flag('--effort') || 'none'} | images=${images} | rules=${appended.includes('ADHD readers') ? 'yes' : 'no'} | mcp=${mcpNote} | adddir=${flag('--add-dir') || 'none'} | adddirs=${addDirs().join(',') || 'none'} | scratch=${appended.includes('# Scratch folder') ? 'yes' : 'no'} | edit=${appended.includes('# Changing files') ? 'yes' : 'no'} | sdkstate=${stateOn ? 'yes' : 'no'}`;
+    const answer = `Done: ${prompt} | allowed=${allowed} | resume=${flag('--resume') || 'none'} | model=${model} | effort=${flag('--effort') || 'none'} | images=${images} | rules=${appended.includes('ADHD readers') ? 'yes' : 'no'} | mcp=${mcpNote} | adddir=${flag('--add-dir') || 'none'} | adddirs=${addDirs().join(',') || 'none'} | linked=${linkedNames().join(',') || 'none'} | scratch=${appended.includes('# Scratch folder') ? 'yes' : 'no'} | edit=${appended.includes('# Changing files') ? 'yes' : 'no'} | sdkstate=${stateOn ? 'yes' : 'no'}`;
     ev({ type: 'message_start', message: { usage: { input_tokens: 40 } } });
     ev({ type: 'content_block_start', index: 0, content_block: { type: 'text' } });
     ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: answer } });

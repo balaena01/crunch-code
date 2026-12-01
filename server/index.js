@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { runMockTurn } from './mock.js';
 import { runAgentTurn } from './agent.js';
 import { answerApproval, approvalState, cardRefusal, recheckProhibited, warningOfPending } from './approvals.js';
-import { rootOf, loadProhibitions, readRules, writeRules, addItem, updateItem, removeItem, saveFileText, promptMaterial, BUILTINS, LIMITS as RULE_LIMITS } from './prohibitions.js';
+import { rootOf, loadProhibitions, readRules, writeRules, addItem, updateItem, removeItem, saveFileText, promptMaterial, BUILTINS, LIMITS as RULE_LIMITS, DIR as PROHIBITIONS_DIR } from './prohibitions.js';
 import { exampleMatches, sameAs, matchOperation } from './prohibit-match.js';
 import { suggestNow, stopScan, reviewOf, answerReview, suggestState, jobNow } from './rules-suggest.js';
 import { pickAuto, backstageOf, canBackstage, destinationOf, jobView, speedOf, JOBS as BACKSTAGE_JOBS } from './backstage.js';
@@ -37,6 +37,8 @@ import { findEquipment } from './equipments/forge.js';
 import { designEquipment, testEquipment, installEquipment, shareForged, unpackForged, writeForged } from './equipments/smith.js';
 import { skillsRoute } from './skills/api.js';
 import { SkillScout } from './skills/suggest.js';
+import { sweepLinks } from './skills/links.js';
+import { migrateHome } from './skills/index.js';
 import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
 import { readKernelStats } from './kernel/stats.js';
 import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
@@ -141,7 +143,7 @@ function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPAC
   const m = model || settings.resolve(settings.defaultModel);
   if (m.provider === 'harness') {
     // the harness runs its own loop and tools in the folder; we add the scratch folder, the repository's rules
-    // and prohibitions (.crunch/) and our reply rules to its prompt
+    // and prohibitions (.crunch-code/) and our reply rules to its prompt
     const appended = [...(system ? [system, ''] : []), ...(scratch ? [...scratchRules(scratch), ''] : []), ...editRules(), '', ...prohibitionRules(promptMaterial(workspace)), '', ...replyRules(replyLang)];
     // a limit notice of the harness: a used-up window holds its models until it resets (server/usage.js)
     const emitH = (ev) => {
@@ -197,6 +199,10 @@ store.bossLines = new BossLines(store.rulesDeps);
 // the skill candidates after a turn (backstage job 'skills', server/skills/suggest.js)
 const scout = new SkillScout({ ...store.rulesDeps, store });
 store.scout = scout;
+// the skills' folders of links a stopped server left behind (server/skills/links.js), and the person's own skills
+// still in their old place (DATA_DIR/skills/home/.claude/skills → DATA_DIR/skills)
+sweepLinks();
+migrateHome();
 // phone notifications (OPTIONS → ALERTS): a BOSS waiting, a PARTY to form, a turn done or failed
 const push = new Push({ dataDir: DATA_DIR, contact: envOf('PUSH_CONTACT') || undefined, allowLocal: envOf('PUSH_ALLOW_LOCAL') === '1' });
 // a prohibition's warning goes out with the BOSS switch, in its own words (extra.prohibited: the rule's text), and so
@@ -303,7 +309,7 @@ function rulesView(s) {
   const items = view.items.map((it) => ({ ...it, checked: it.commands.length + it.paths.length > 0, examplesOk: (it.examples || []).map((ex) => exampleMatches(it, ex, { root })), sameAs: Object.fromEntries(it.commands.map((c) => [c, sameAs(c)])) }));
   return {
     root,
-    dir: path.join(root, '.crunch'),
+    dir: path.join(root, PROHIBITIONS_DIR),
     file: { path: view.path, exists: view.exists, error: view.error, sources: view.sources },
     rules: { path: rules.path, exists: rules.exists, text: rules.text },
     items,
@@ -918,7 +924,7 @@ async function route(req, res, url) {
     if (hit.status) return sendJson(res, hit.status, { error: hit.error });
     return sendImage(res, hit);
   }
-  // the repository's rules and prohibitions (.crunch/, server/prohibitions.js): the GRIMOIRE page and the warning.
+  // the repository's rules and prohibitions (.crunch-code/, server/prohibitions.js): the GRIMOIRE page and the warning.
   // Every change is checked against the waiting warnings at once (approvals.js recheckProhibited)
   const rm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/(rules|prohibitions)(?:\/([\w.:-]{1,40}))?$/);
   if (rm) {
@@ -966,7 +972,7 @@ async function route(req, res, url) {
       const b = await readJson(req, RULE_LIMITS.file + 4096);
       rulesCall(() => saveFileText(root, b.text));
       const w = b.approvalId ? warningOfPending(String(b.approvalId)) : null;
-      if (w && w.scope === s.id) answerApproval(String(b.approvalId), 'deny', { how: 'userApplied', reason: 'The user saved their own version of .crunch/prohibitions.json instead of your change. Read the file again before you continue.' });
+      if (w && w.scope === s.id) answerApproval(String(b.approvalId), 'deny', { how: 'userApplied', reason: 'The user saved their own version of .crunch-code/prohibitions.json instead of your change. Read the file again before you continue.' });
       return sendJson(res, 200, changed(rulesView(s)));
     }
     if (what === 'prohibitions' && sub && m === 'PUT') {

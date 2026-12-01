@@ -19,7 +19,7 @@ const fmtBytes = (n) => (n >= 1024 ? `${(n / 1024).toFixed(1)}KB` : `${n}B`);
 const folderOf = (p) => String(p || '').split(/[\\/]/).slice(-2, -1)[0] || '';
 
 // the prefill wall order: SYSTEM, TOOLS, (history), CONTEXT = AGENTS.md + ENV; then the repository's rules and
-// prohibitions (.crunch/, sent with the context)
+// prohibitions (.crunch-code/, sent with the context)
 const PAGES = [
   { id: 'system', label: 'SYSTEM', color: 'var(--grape)' },
   { id: 'tools', label: 'TOOLS', color: 'var(--cyan)' },
@@ -290,7 +290,7 @@ export class Grimoire {
     }
   }
 
-  // ── the rules and prohibitions of the work folder's repository (.crunch/) ──
+  // ── the rules and prohibitions of the work folder's repository (.crunch-code/) ──
   // r: GET /api/sessions/:id/rules. Every change goes to the server and the page is drawn again from its answer
   rulesPage(r) {
     const sec = this.page('rules', t('rules.gm.title'), t('rules.gm.help', { dir: r.dir }));

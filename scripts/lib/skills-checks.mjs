@@ -37,36 +37,61 @@ export async function skillsUnitChecks({ check }) {
   check(fm.data.name === 'a-skill' && fm.data.description === 'Takes two lines.' && fm.data.when_to_use === 'after a "change"' && fm.data.notes === 'one\ntwo' && fm.data.metadata['crunch-icon'] === '📸' && fm.body === 'Body\n', `SKILL.md's header is read (${JSON.stringify(fm.data)})`);
   check(sk.parseFrontmatter('# no header').error === 'noFrontmatter' && sk.lookOf({ 'crunch-icon': '📸', 'crunch-color': '#4FD8FF' }).color === '#4fd8ff' && sk.lookOf({ 'crunch-icon': 'abc', 'crunch-color': 'red' }).icon === '🃏', 'a SKILL.md without a header is told; the card look takes an emoji and a #rrggbb colour only');
 
-  // the places: a repository (git) with a skill at its root and one in a sub folder, the home skills, Codex's place
+  // the places: a repository (git) with skills in .crunch-code/skills at its root and in a sub folder, the home
+  // skills (DATA_DIR/skills), Claude Code's and Codex's own places (read only)
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-skills-'));
   fs.mkdirSync(path.join(repo, '.git'));
   const work = path.join(repo, 'app');
-  makeSkill(path.join(repo, '.claude', 'skills'), 'shot', 'Take screenshots.', { extra: 'metadata:\n  crunch-icon: "📸"\n', files: { 'scripts/shot.mjs': 'console.log(1)\n', 'scripts/blob.bin': Buffer.from([1, 0, 2]) } });
-  makeSkill(path.join(work, '.claude', 'skills'), 'app-only', 'Only in the app folder.');
-  makeSkill(path.join(repo, '.claude', 'skills'), 'bad-name', 'x').toString();
-  fs.writeFileSync(path.join(repo, '.claude', 'skills', 'bad-name', 'SKILL.md'), '---\nname: other\n---\nno description\n');
+  const RS = (base) => path.join(base, '.crunch-code', 'skills');
+  makeSkill(RS(repo), 'shot', 'Take screenshots.', { extra: 'metadata:\n  crunch-icon: "📸"\n', files: { 'scripts/shot.mjs': 'console.log(1)\n', 'scripts/blob.bin': Buffer.from([1, 0, 2]) } });
+  makeSkill(RS(work), 'app-only', 'Only in the app folder.');
+  makeSkill(RS(repo), 'bad-name', 'x').toString();
+  fs.writeFileSync(path.join(RS(repo), 'bad-name', 'SKILL.md'), '---\nname: other\n---\nno description\n');
   makeSkill(sk.HOME_SKILLS, 'my-notes', 'My own notes.');
   makeSkill(sk.HOME_SKILLS, 'shot', 'A home skill with the same name.');
+  makeSkill(path.join(repo, '.claude', 'skills'), 'claude-only', 'In Claude Code’s place.');
   makeSkill(path.join(repo, '.agents', 'skills'), 'codex-one', 'In Codex’s place.');
   const list = sk.listSkills(work, { cli: false });
   const by = (key) => list.skills.find((s) => s.key === key);
-  const rk = (name, base = repo) => `repo:${path.resolve(base).replace(/\\/g, '/')[process.platform === 'win32' ? 'toLowerCase' : 'toString']()}:${name}`;
-  check(path.resolve(list.root) === path.resolve(repo) && list.skills.map((s) => s.place).join() === 'repo,repo,repo,home,home,agents' && by(rk('shot')) && by(rk('app-only', work)) && by('home:my-notes') && list.repoDirs.length === 2, `the places, outermost first: the repository's root and sub folder, home, Codex's place (${list.skills.map((s) => s.key).join(' | ')})`);
+  const kp = (p) => path.resolve(p).replace(/\\/g, '/')[process.platform === 'win32' ? 'toLowerCase' : 'toString']();
+  const rk = (name, base = repo) => `repo:${kp(base)}:${name}`;
+  check(sk.HOME_SKILLS === sk.SKILLS_DIR && path.resolve(list.root) === path.resolve(repo) && list.skills.map((s) => s.place).join() === 'repo,repo,repo,home,home,claude,agents' && by(rk('shot')) && by(rk('app-only', work)) && by('home:my-notes') && by(`claude:${kp(repo)}:claude-only`), `the places, outermost first: .crunch-code/skills of the repository's root and sub folder, DATA_DIR/skills, .claude/skills, .agents/skills (${list.skills.map((s) => s.key).join(' | ')})`);
   const shot = by(rk('shot'));
   check(shot.look.icon === '📸' && shot.files.map((f) => f.path).join() === 'SKILL.md,scripts/blob.bin,scripts/shot.mjs' && /^[0-9a-f]{16}$/.test(shot.hash) && shot.problems.join() === 'sameName' && by('home:shot').problems.includes('sameName'), `a skill's look, files and mark; the same name in repo and home is marked on both (${JSON.stringify(shot.problems)})`);
   check(by(rk('bad-name')).problems.includes('nameMismatch') && by(rk('bad-name')).problems.includes('noDescription'), `a header whose name is not the folder's, and no description, are told (${by(rk('bad-name')).problems})`);
 
-  // what each harness gets
+  // what each harness gets: one per name (repo, home, claude, agents)
   const given = sk.givenSkills(list).map((s) => s.key);
-  check(given.includes(rk('shot')) && !given.includes('home:shot') && given.includes('home:my-notes') && given.includes('agents:' + path.resolve(repo).replace(/\\/g, '/')[process.platform === 'win32' ? 'toLowerCase' : 'toString']() + ':codex-one'), `the skills handed over by words or use_skill: one per name, the repo's first (${given.length})`);
+  check(given.includes(rk('shot')) && !given.includes('home:shot') && given.includes('home:my-notes') && given.includes(`claude:${kp(repo)}:claude-only`) && given.includes(`agents:${kp(repo)}:codex-one`), `the skills handed over: one per name, the repo's first (${given.length})`);
   const text = sk.skillsText(work);
-  check(text.startsWith('# Skills (Crunch Code)') && text.includes(`- shot: Take screenshots. — ${path.join(repo, '.claude', 'skills', 'shot', 'SKILL.md')}`) && text.includes('- my-notes: My own notes.') && !text.includes('A home skill with the same name'), `the words for an ACP agent: name, description and the SKILL.md's path`);
-  check(sk.codexRoots(work).join('|') === [path.join(repo, '.claude', 'skills'), path.join(work, '.claude', 'skills'), sk.HOME_SKILLS].join('|') && sk.homeRoot() === sk.HOME_ROOT, `Codex gets the repo's .claude/skills folders and the home folder; Claude Code gets the home root for --add-dir (${sk.codexRoots(work).length})`);
-  for (let i = 0; i < 30; i++) makeSkill(path.join(work, '.claude', 'skills'), `many-${String(i).padStart(2, '0')}`, `A long description number ${i} `.repeat(6).trim());
+  check(text.startsWith('# Skills (Crunch Code)') && text.includes(`- shot: Take screenshots. — ${path.join(RS(repo), 'shot', 'SKILL.md')}`) && text.includes('- my-notes: My own notes.') && !text.includes('A home skill with the same name'), `the words for an ACP agent: name, description and the SKILL.md's path`);
+  // the folders of links (server/skills/links.js): Claude Code gets all but .claude/skills, Codex all but .agents
+  const lk = await import('../../server/skills/links.js');
+  const lc = lk.linkSkills(work, { native: 'claude', tag: 'unit' });
+  const lx = lk.linkSkills(work, { native: 'agents', tag: 'unit' });
+  const target = (link) => fs.realpathSync(link);
+  const lcShot = lc && path.join(lc.dir, 'shot');
+  check(lc && lc.names.sort().join() === 'app-only,bad-name,codex-one,my-notes,shot' && lx && lx.names.sort().join() === 'app-only,bad-name,claude-only,my-notes,shot' && fs.lstatSync(lcShot).isSymbolicLink() && target(lcShot) === fs.realpathSync(path.join(RS(repo), 'shot')) && fs.readFileSync(path.join(lcShot, 'SKILL.md'), 'utf8').includes('Take screenshots.') && lc.root.startsWith(sk.LINKS_ROOT), `a turn's folder of links: Claude Code's leaves out .claude/skills, Codex's leaves out .agents/skills; the same name links the repo's one; a link reads through to the real skill (${lc && lc.names} / ${lx && lx.names})`);
+  // a real folder in a folder of links (not ours) is left alone; removing never touches what a link points to
+  fs.mkdirSync(path.join(lx.dir, 'not-a-link'));
+  fs.writeFileSync(path.join(lx.dir, 'not-a-link', 'keep.txt'), 'x');
+  const goneC = lc.dispose();
+  const goneX = lx.dispose();
+  check(goneC && !fs.existsSync(lc.root) && !goneX && fs.existsSync(path.join(lx.dir, 'not-a-link', 'keep.txt')) && !fs.existsSync(path.join(lx.dir, 'shot')) && fs.existsSync(path.join(RS(repo), 'shot', 'SKILL.md')) && fs.existsSync(path.join(RS(repo), 'shot', 'scripts', 'shot.mjs')) && fs.existsSync(path.join(sk.HOME_SKILLS, 'my-notes', 'SKILL.md')), `removing the links: the folder goes, the skills stay; a real folder found there is kept (${goneC} ${goneX})`);
+  fs.rmSync(path.join(lx.dir, 'not-a-link'), { recursive: true, force: true });
+  const left = lk.linkSkills(work, { native: 'claude', tag: 'left' });
+  check(left && lk.sweepLinks() >= 1 && !fs.existsSync(left.root) && fs.existsSync(path.join(RS(repo), 'shot', 'SKILL.md')), 'at start, the folders a stopped server left behind are removed (the skills stay)');
+  // the same name in .claude/skills: Claude Code reads its own one, so the repository's is not linked for it
+  makeSkill(path.join(repo, '.claude', 'skills'), 'shot', 'Claude Code’s own shot.');
+  const lc2 = lk.linkSkills(work, { native: 'claude', tag: 'unit' });
+  check(lc2 && !lc2.names.includes('shot') && sk.listSkills(work, { cli: false }).skills.filter((s) => s.name === 'shot').every((s) => s.problems.includes('sameName')), `a name Claude Code reads in .claude/skills is not linked again (it would see two); every one of that name is marked (${lc2 && lc2.names})`);
+  lc2.dispose();
+  fs.rmSync(path.join(repo, '.claude', 'skills', 'shot'), { recursive: true, force: true });
+  for (let i = 0; i < 30; i++) makeSkill(RS(work), `many-${String(i).padStart(2, '0')}`, `A long description number ${i} `.repeat(6).trim());
   const long = sk.skillsText(work, { usesOf: (k) => (k.endsWith(':many-29') ? 50 : 0) });
   const order = [...long.matchAll(/^- (many-\d\d)/gm)].map((m) => m[1]);
   check(long.length <= sk.LIMITS.text && /- many-29: A long description number 29/.test(long) && /^- many-\d\d — /m.test(long) && /more skills not listed here/.test(long) && order.join() === [...order].sort().join(), `past ${sk.LIMITS.text} characters: the most used keep their description, then names only, then left out (said in a last line); the list keeps its order (${long.length} characters)`);
-  for (let i = 0; i < 30; i++) fs.rmSync(path.join(work, '.claude', 'skills', `many-${String(i).padStart(2, '0')}`), { recursive: true });
+  for (let i = 0; i < 30; i++) fs.rmSync(path.join(RS(work), `many-${String(i).padStart(2, '0')}`), { recursive: true });
 
   // use_skill
   const u1 = sk.useSkill(work, { name: 'shot' });
@@ -77,14 +102,15 @@ export async function skillsUnitChecks({ check }) {
 
   // telling a use from each harness's tool call
   const skills = list.skills;
-  const abs = (rel) => path.join(repo, '.claude', 'skills', 'shot', rel);
+  const abs = (rel) => path.join(RS(repo), 'shot', rel);
   const C = (name, args, harness) => us.callSkill({ name, args: JSON.stringify(args) }, { skills, workspace: work, harness });
   const hits = {
     claude: C('Skill', { skill: 'shot' }, 'claude-code'),
     plugin: C('Skill', { skill: 'some-plugin:shot' }, 'claude-code'),
     unknown: C('Skill', { skill: 'treg' }, 'claude-code'),
     codex: C('shell', { command: `cat '${abs('SKILL.md')}'`, cwd: '.' }, 'codex'),
-    codexRel: C('shell', { command: `node ../.claude/skills/shot/scripts/shot.mjs --phone` }, 'codex'),
+    codexRel: C('shell', { command: `node ../.crunch-code/skills/shot/scripts/shot.mjs --phone` }, 'codex'),
+    linked: C('shell', { command: `cat '${path.join(sk.LINKS_ROOT, 'abc-1', '.claude', 'skills', 'my-notes', 'SKILL.md')}'` }, 'codex'),
     acp: C('Read', { path: abs('SKILL.md') }, 'grok'),
     gemini: C('activate_skill', { name: 'my-notes' }, 'gemini'),
     own: C('use_skill', { name: 'shot' }, null),
@@ -92,7 +118,7 @@ export async function skillsUnitChecks({ check }) {
     other: C('Read', { file_path: path.join(repo, 'README.md') }, 'claude-code'),
   };
   check(hits.claude.skill.key === rk('shot') && hits.plugin.skill.key === rk('shot') && hits.unknown.skill.key === 'cli:claude:treg' && hits.unknown.skill.standIn, `Claude Code's Skill tool: a listed name, a plugin's name, a name not listed (a CLI's own skill) (${hits.unknown.skill.key})`);
-  check(hits.codex && hits.codex.skill.key === rk('shot') && hits.codex.how === 'path' && hits.codexRel && hits.codexRel.skill.key === rk('shot') && hits.acp && hits.acp.skill.key === rk('shot') && hits.gemini.skill.key === 'home:my-notes' && hits.own.skill.key === rk('shot') && !hits.none && !hits.other, 'Codex (a command naming the folder, absolute or relative), an ACP read, activate_skill and use_skill are uses; other commands and reads are not');
+  check(hits.codex && hits.codex.skill.key === rk('shot') && hits.codex.how === 'path' && hits.codexRel && hits.codexRel.skill.key === rk('shot') && hits.linked && hits.linked.skill.key === 'home:my-notes' && hits.acp && hits.acp.skill.key === rk('shot') && hits.gemini.skill.key === 'home:my-notes' && hits.own.skill.key === rk('shot') && !hits.none && !hits.other, 'Codex (a command naming the folder, absolute, relative or through a folder of links), an ACP read, activate_skill and use_skill are uses; other commands and reads are not');
   check(us.promptSkill('/shot --phone', skills).name === 'shot' && !us.promptSkill('please /shot', skills) && !us.promptSkill('/nope', skills), 'a prompt that starts with /<name> is a use of that skill');
 
   // the counts: once per turn, the level steps, +N, a move, a removal
@@ -143,11 +169,22 @@ export async function skillsUnitChecks({ check }) {
       return e.key;
     }
   })();
+  const roClaude = (() => {
+    try {
+      api.removeItem(work, `claude:${kp(repo)}:claude-only`);
+      return null;
+    } catch (e) {
+      return e.key;
+    }
+  })();
   const f1 = api.readFile(work, rk('shot'), 'scripts/blob.bin');
-  check(ro === 'err.skills.readOnly' && f1.binary === true && api.readFile(work, rk('shot'), 'scripts/shot.mjs').text === 'console.log(1)\n', 'Codex\'s place is read only; a binary file is not shown, a script is');
+  check(ro === 'err.skills.readOnly' && roClaude === 'err.skills.readOnly' && fs.existsSync(path.join(repo, '.claude', 'skills', 'claude-only', 'SKILL.md')) && f1.binary === true && api.readFile(work, rk('shot'), 'scripts/shot.mjs').text === 'console.log(1)\n', 'Codex\'s and Claude Code\'s places are read only; a binary file is not shown, a script is');
   const moved = api.moveItem(work, rk('app-only', work), 'home');
   const after = sk.listSkills(work, { cli: false });
-  check(moved.key === 'home:app-only' && after.skills.some((s) => s.key === 'home:app-only') && !fs.existsSync(path.join(work, '.claude', 'skills', 'app-only')), `a skill moved to home is there and gone from the repo (${moved.key})`);
+  check(moved.key === 'home:app-only' && after.skills.some((s) => s.key === 'home:app-only') && fs.existsSync(path.join(sk.SKILLS_DIR, 'app-only', 'SKILL.md')) && !fs.existsSync(path.join(RS(work), 'app-only')), `a skill moved to home is in DATA_DIR/skills and gone from the repo (${moved.key})`);
+  const back = api.moveItem(work, 'home:app-only', 'repo');
+  check(back.key === rk('app-only') && fs.existsSync(path.join(RS(repo), 'app-only', 'SKILL.md')), `moved back to the repository: its .crunch-code/skills (${back.key})`);
+  api.moveItem(work, back.key, 'home');
   const dup = (() => {
     try {
       api.moveItem(work, 'home:shot', 'repo');
@@ -159,16 +196,51 @@ export async function skillsUnitChecks({ check }) {
   api.removeItem(work, 'home:app-only');
   check(dup === 'err.skills.exists' && !fs.existsSync(path.join(sk.HOME_SKILLS, 'app-only')), `a move onto a name that is there is refused; a removal takes the folder away (${dup})`);
   const deck = api.deckOf(work, { harnesses: { snapshot: () => [{ id: 'claude-code', label: 'Claude Code', installed: true, loggedIn: true }], caps: () => ({ skills: 'claude' }) } });
-  check(deck.skills.some((s) => s.name === 'shot' && s.editable && s.card) && deck.harnesses[0].skills === 'claude' && deck.same.shot && deck.same.shot.length === 2, 'the deck: skills with their cards, the same names, how each harness gets them');
+  check(deck.skills.some((s) => s.name === 'shot' && s.place === 'repo' && s.editable && s.card && s.given) && deck.skills.some((s) => s.key === 'home:shot' && s.given === false) && deck.harnesses[0].skills === 'claude' && deck.same.shot && deck.same.shot.length === 2 && deck.homeDir === sk.SKILLS_DIR.replace(/\\/g, '/'), 'the deck: skills with their cards, which one of a name is handed over, how each harness gets them, where your own skills are');
 
   // harnesses say how they take skills
   const { HarnessRegistry } = await import('../../server/harness/index.js');
   const hr = new HarnessRegistry();
   check(hr.caps('claude-code').skills === 'claude' && hr.caps('codex').skills === 'roots' && hr.caps('grok').skills === 'text' && hr.caps('gemini').skills === 'text', 'CAPS.skills: Claude Code reads them, Codex takes folders, the ACP agents get words');
 
-  // the home skills are not the data folder (an AI runs their scripts); the rest of it still is
+  // the data folder is decided by places, not by the words ".crunch-code": the repository's own .crunch-code/ is an
+  // ordinary folder; DATA_DIR/skills is read and run like the work folder; the rest of the data folder (and the
+  // default ~/.crunch-code of the person, when this server keeps its data elsewhere) asks
   const tools = await import('../../server/tools.js');
-  check(!tools.touchesDataDir(`node ${path.join(sk.HOME_SKILLS, 'my-notes', 'scripts', 'x.mjs')}`) && tools.touchesDataDir(`type ${path.join(sk.SKILLS_DIR, 'usage.json')}`) && tools.touchesDataDir(`cd ${sk.HOME_SKILLS} && type ..\\..\\..\\config.json`), 'a command on the home skills is not a data-folder command; usage.json and climbing out are');
+  const { DATA_DIR } = await import('../../server/settings.js');
+  const dataCases = [
+    ['cat .crunch-code/rules.md', repo, false],
+    ['cat .crunch-code/prohibitions.json && node .crunch-code/skills/shot/scripts/shot.mjs', work, false],
+    [`node ${path.join(sk.HOME_SKILLS, 'my-notes', 'scripts', 'x.mjs')}`, repo, false],
+    [`cat "${path.join(sk.SKILLS_DIR, 'usage.json')}"`, repo, false],
+    [`cat ${path.join(DATA_DIR, 'config.json')}`, repo, true],
+    ['cat ~/.crunch-code/config.json', repo, true],
+    ['cat $D/.crunch-code/config.json', repo, true],
+    ['cat .crunch-code/config.json', os.homedir(), true],
+    [`cd ${sk.SKILLS_DIR} && cat ../config.json`, repo, true],
+    ['type %USERPROFILE%\\.crunch-code\\config.json', repo, true],
+    ['cat ~/.crunch*/config.json', repo, true],
+    // the name in code, joined to the home folder, or after a cd to the home folder: asks
+    ["node -e \"console.log(require('fs').readFileSync(require('os').homedir()+'/.crunch-code/settings.json','utf8'))\"", repo, true],
+    ["node -e \"const p=require('path').join(require('os').homedir(),'.crunch-code','settings.json')\"", repo, true],
+    ["python -c \"import os; print(open(os.path.join(os.path.expanduser('~'), '.crunch-code', 'settings.json')).read())\"", repo, true],
+    ["$p = [Environment]::GetFolderPath('UserProfile'); Get-Content ($p + '/.crunch-code/settings.json')", repo, true],
+    ["Get-Content (Join-Path $HOME '.crunch-code/settings.json')", repo, true],
+    ['Get-Content (Join-Path ~ .crunch-code/settings.json)', repo, true],
+    ['cd && cat .crunch-code/settings.json', repo, true],
+    ['cd; cat .crunch-code/settings.json', repo, true],
+    ['cd ~ && cat .crunch-code/settings.json', repo, true],
+    ['sh -c "cat ~/.crunch-code/settings.json"', repo, true],
+    [`node -e "require('fs').readFileSync('${path.join(DATA_DIR, 'config.json').replace(/\\/g, '/')}')"`, repo, true],
+    // the repository's own .crunch-code/ named as a plain path: passes
+    ['node .crunch-code/skills/x/run.mjs', repo, false],
+    ['ls .crunch-code/skills/* && git mv .crunch .crunch-code', repo, false],
+    ['git commit -m "Read the rules from .crunch-code/ (was .crunch/)"', repo, false],
+    ['cd app && cat ../.crunch-code/rules.md', repo, false],
+    ['node -e "console.log(1+2)"', repo, false],
+  ];
+  const dataWrong = dataCases.filter(([c, cwd, want]) => tools.touchesDataDir(c, cwd) !== want).map(([c]) => c);
+  check(!dataWrong.length && tools.DEFAULT_DATA_DIR === path.join(os.homedir(), '.crunch-code'), `the data folder: the repository's .crunch-code/ and DATA_DIR/skills pass; the saved keys (by path, ~, a variable, a relative path from home, climbing out, a glob, a cd with no folder, the name in code or joined to the home folder) ask (wrong: ${dataWrong.join(' | ') || 'none'})`);
 
   // our own loop: the listing reminder once, again only when it changes; GRIMOIRE's tool list has use_skill
   const prompt = await import('../../server/prompt.js');
@@ -195,6 +267,49 @@ export async function skillsUnitChecks({ check }) {
   fs.rmSync(repo, { recursive: true, force: true });
   await skillsGuardChecks({ check });
   await skillsCandidateChecks({ check });
+  await skillsMoveChecks({ check });
+}
+
+// ── the old places: <repo>/.crunch/ → <repo>/.crunch-code/, DATA_DIR/skills/home/.claude/skills → DATA_DIR/skills ──
+async function skillsMoveChecks({ check }) {
+  const pr = await import('../../server/prohibitions.js');
+  const sk = await import('../../server/skills/index.js');
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-move-'));
+  fs.mkdirSync(path.join(repo, '.git'));
+  fs.mkdirSync(path.join(repo, '.crunch'));
+  // the bytes as they were (a CRLF and a key order the writer would not use) and a workflows folder already there
+  const oldText = '{\r\n  "version": 1,\r\n  "sources": [ { "file": "AGENTS.md", "sha256": "abcdef12", "size": 3 } ],\r\n  "items": [ { "id": "p-aaaaaa", "text": "git add -A を使わない", "enabled": true, "commands": ["git add -A"], "paths": [] } ]\r\n}\r\n';
+  fs.writeFileSync(path.join(repo, '.crunch', 'prohibitions.json'), oldText);
+  fs.writeFileSync(path.join(repo, '.crunch', 'rules.md'), '# ルール\n\n- 3943 番で確かめる\n');
+  fs.mkdirSync(path.join(repo, '.crunch-code', 'workflows'), { recursive: true });
+  pr.forgetMigrated();
+  const view = pr.loadProhibitions(repo);
+  const rules = pr.readRules(repo);
+  check(view.items.length === 1 && view.items[0].id === 'p-aaaaaa' && view.sources[0].sha256 === 'abcdef12' && rules.text.includes('3943') && fs.readFileSync(path.join(repo, '.crunch-code', 'prohibitions.json'), 'utf8') === oldText && fs.existsSync(path.join(repo, '.crunch-code', 'rules.md')) && !fs.existsSync(path.join(repo, '.crunch')) && fs.existsSync(path.join(repo, '.crunch-code', 'workflows')), `the old .crunch/: moved to .crunch-code/ the first time it is read, the bytes unchanged (sources, items), next to the workflows folder; .crunch/ goes when empty`);
+  // a repository that has both: the new file wins and the old one stays where it is
+  const both = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-move-'));
+  fs.mkdirSync(path.join(both, '.git'));
+  fs.mkdirSync(path.join(both, '.crunch'));
+  fs.mkdirSync(path.join(both, '.crunch-code'));
+  fs.writeFileSync(path.join(both, '.crunch', 'prohibitions.json'), '{"version":1,"items":[]}');
+  fs.writeFileSync(path.join(both, '.crunch-code', 'prohibitions.json'), '{"version":1,"items":[{"id":"p-bbbbbb","text":"new one","commands":["rm -rf dist"],"paths":[]}]}');
+  check(pr.loadProhibitions(both).items[0].id === 'p-bbbbbb' && fs.existsSync(path.join(both, '.crunch', 'prohibitions.json')), 'both places: .crunch-code/ is read, the old file is not overwritten or removed');
+  check(pr.BUILTINS[0].paths.includes('.crunch-code/prohibitions.json') && pr.BUILTINS[0].paths.includes('.crunch/prohibitions.json') && /\.crunch-code\/prohibitions\.json/.test(pr.BUILTINS[0].text), 'the built-in prohibition covers the prohibitions file in .crunch-code/ (and in the old .crunch/)');
+  fs.rmSync(repo, { recursive: true, force: true });
+  fs.rmSync(both, { recursive: true, force: true });
+
+  // the person's own skills in the old place
+  const oldHome = path.join(sk.SKILLS_DIR, 'home', '.claude', 'skills');
+  makeSkill(oldHome, 'old-one', 'An own skill in the old place.', { files: { 'scripts/a.mjs': 'console.log(1)\n' } });
+  makeSkill(oldHome, 'kept', 'Already in the new place too.');
+  makeSkill(sk.SKILLS_DIR, 'kept', 'The new place wins.');
+  sk.forgetHomeMoved();
+  const moved = sk.migrateHome();
+  const list = sk.listSkills(os.tmpdir(), { cli: false });
+  check(moved.join() === 'old-one' && fs.existsSync(path.join(sk.SKILLS_DIR, 'old-one', 'scripts', 'a.mjs')) && !fs.existsSync(path.join(oldHome, 'old-one')) && fs.existsSync(path.join(oldHome, 'kept')) && list.skills.some((s) => s.key === 'home:old-one') && list.skills.find((s) => s.key === 'home:kept').description === 'The new place wins.', `your own skills move from skills/home/.claude/skills to skills/ (a name already there stays in the old place) (${moved})`);
+  fs.rmSync(path.join(sk.SKILLS_DIR, 'home'), { recursive: true, force: true });
+  fs.rmSync(path.join(sk.SKILLS_DIR, 'old-one'), { recursive: true, force: true });
+  fs.rmSync(path.join(sk.SKILLS_DIR, 'kept'), { recursive: true, force: true });
 }
 
 // ── the home skills: reading and running pass, writing / removing / renaming always asks ──
@@ -202,7 +317,7 @@ async function skillsGuardChecks({ check }) {
   const sk = await import('../../server/skills/index.js');
   const { skillsHomeWrite } = await import('../../server/skills/guard.js');
   const ap = await import('../../server/approvals.js');
-  const d = path.join(sk.HOME_ROOT, '.claude', 'skills', 'my-home');
+  const d = path.join(sk.HOME_SKILLS, 'my-home');
   const fwd = d.replace(/\\/g, '/');
   const cases = [
     [`rm -rf "${d}"`, 'posix', true],
@@ -221,7 +336,9 @@ async function skillsGuardChecks({ check }) {
   ];
   const wrong = cases.filter(([c, dl, want]) => !!skillsHomeWrite({ kind: 'command', command: c, dialect: dl, cwd: os.tmpdir() }) !== want).map(([c]) => c.slice(0, 60));
   check(!wrong.length, `the home skills: writing, removing, moving and code that names the folder are writes; reading, running a script and cd are not (wrong: ${wrong.join(' | ') || 'none'})`);
-  check(!!skillsHomeWrite({ kind: 'write', paths: [path.join(d, 'SKILL.md')] }) && !skillsHomeWrite({ kind: 'write', paths: [path.join(os.tmpdir(), 'x.txt')] }) && !skillsHomeWrite({ kind: 'read', paths: [path.join(d, 'SKILL.md')] }), 'a file write in the home skills is one; elsewhere, or a read, is not');
+  const viaLink = path.join(sk.LINKS_ROOT, 'abc-1', '.claude', 'skills', 'my-home', 'SKILL.md');
+  const repoSkill = path.join(os.tmpdir(), 'some-repo', '.crunch-code', 'skills', 'x', 'SKILL.md');
+  check(!!skillsHomeWrite({ kind: 'write', paths: [path.join(d, 'SKILL.md')] }) && !!skillsHomeWrite({ kind: 'write', paths: [viaLink] }) && !!skillsHomeWrite({ kind: 'command', command: `rm -rf ${path.join(sk.SKILLS_DIR, 'my-home').replace(/\\/g, '/')}`, dialect: 'posix', cwd: os.tmpdir() }) && !skillsHomeWrite({ kind: 'write', paths: [repoSkill] }) && !skillsHomeWrite({ kind: 'command', command: 'rm -rf .crunch-code/skills/x', dialect: 'posix', cwd: path.join(os.tmpdir(), 'some-repo') }) && !skillsHomeWrite({ kind: 'write', paths: [path.join(os.tmpdir(), 'x.txt')] }) && !skillsHomeWrite({ kind: 'read', paths: [path.join(d, 'SKILL.md')] }), 'a file write in the home skills (or through a folder of links) is one; a repository\'s .crunch-code/skills, elsewhere, or a read, is not');
 
   // the approval: asked in EDIT and in FULL, never ALWAYS (an ALWAYS answer counts once and records nothing)
   const S = 'unit-skills-home';
@@ -366,9 +483,24 @@ async function skillsCandidateChecks({ check }) {
 export async function skillsServerChecks({ check, request, sse, sessionTurn, said, sleep, tmp, dataDir }) {
   const ws = path.join(tmp, 'skills-proj');
   fs.mkdirSync(ws, { recursive: true });
-  makeSkill(path.join(ws, '.claude', 'skills'), 'demo-skill', 'A demo skill for the tests.', { files: { 'scripts/run.mjs': 'console.log("demo")\n' } });
-  const home = path.join(dataDir, 'skills', 'home');
-  makeSkill(path.join(home, '.claude', 'skills'), 'my-home', 'A home skill for the tests.');
+  makeSkill(path.join(ws, '.crunch-code', 'skills'), 'demo-skill', 'A demo skill for the tests.', { files: { 'scripts/run.mjs': 'console.log("demo")\n' } });
+  const home = path.join(dataDir, 'skills');
+  const links = path.join(dataDir, 'skill-links');
+  makeSkill(home, 'my-home', 'A home skill for the tests.');
+  // the turns' folders of links are gone once their processes ended (the skills stay)
+  const linksGone = async () => {
+    for (let i = 0; i < 60; i++) {
+      let left = [];
+      try {
+        left = fs.readdirSync(links);
+      } catch {
+        left = [];
+      }
+      if (!left.length) return true;
+      await sleep(100);
+    }
+    return false;
+  };
   const turn = async (modelRef, text) => {
     const S = (await request('POST', '/api/sessions', { workspace: ws, modelRef })).json;
     const t = await sessionTurn(S.id, text, () => 'allow');
@@ -377,15 +509,19 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   };
   const skillKey = (name) => `repo:${path.resolve(ws).replace(/\\/g, '/')[process.platform === 'win32' ? 'toLowerCase' : 'toString']()}:${name}`;
 
-  // Claude Code: the Skill tool, then a Read of the same SKILL.md (one use); the home skills by --add-dir
+  // Claude Code: the Skill tool, then a Read of the same SKILL.md (one use); the skills come in a folder of links
+  // given with --add-dir (Claude Code reads <dir>/.claude/skills of it: the fake lists them in its answer)
   const cc = await turn('claude-code/default', 'use it [skill:demo-skill]');
   const ccSkill = cc.calls.filter((e) => e.skill);
-  check(ccSkill.length === 2 && ccSkill[0].name === 'Skill' && ccSkill[0].skill.key === skillKey('demo-skill') && ccSkill[0].skill.uses === 1 && !ccSkill[0].skill.again && ccSkill[1].skill.again && said(cc.t).includes(`adddirs=`) && said(cc.t).includes(home), `Claude Code: the Skill call carries the card (once counted, the Read of its SKILL.md marked again), and the home skills come with --add-dir (${JSON.stringify(ccSkill.map((e) => e.skill))} ${said(cc.t).slice(-200)})`);
+  const ccSaid = said(cc.t);
+  check(ccSkill.length === 2 && ccSkill[0].name === 'Skill' && ccSkill[0].skill.key === skillKey('demo-skill') && ccSkill[0].skill.uses === 1 && !ccSkill[0].skill.again && ccSkill[1].skill.again && ccSaid.includes(`adddirs=`) && ccSaid.includes(links) && /linked=demo-skill,my-home\b/.test(ccSaid), `Claude Code: the Skill call carries the card (once counted, the Read of its SKILL.md marked again); the repo's and your own skills come as links in a folder given with --add-dir (${JSON.stringify(ccSkill.map((e) => e.skill))} ${ccSaid.slice(-260)})`);
+  check((await linksGone()) && fs.existsSync(path.join(ws, '.crunch-code', 'skills', 'demo-skill', 'SKILL.md')) && fs.existsSync(path.join(home, 'my-home', 'SKILL.md')), 'after the turn its folder of links is gone; the skills themselves stay');
 
-  // Codex: the extra folders, and a shell command reading the SKILL.md is a use
+  // Codex: the folder of links, and a shell command reading the SKILL.md through it is a use
   const cx = await turn('codex/fake-codex', 'use it [skill:demo-skill]');
   const cxSkill = cx.calls.find((e) => e.skill);
-  check(said(cx.t).includes(path.join(ws, '.claude', 'skills')) && said(cx.t).includes(path.join(home, '.claude', 'skills')) && cxSkill && cxSkill.name === 'shell' && cxSkill.skill.key === skillKey('demo-skill') && cxSkill.skill.uses === 2, `Codex: skills/extraRoots/set gets the repo's .claude/skills and the home skills; its command on the SKILL.md is a use (${said(cx.t).slice(0, 160)} · ${cxSkill && JSON.stringify(cxSkill.skill)})`);
+  check(said(cx.t).includes(links) && /listed=demo-skill,my-home\b/.test(said(cx.t)) && cxSkill && cxSkill.name === 'shell' && cxSkill.skill.key === skillKey('demo-skill') && cxSkill.skill.uses === 2, `Codex: skills/extraRoots/set gets the folder of links (both skills in it); its command on the SKILL.md is a use (${said(cx.t).slice(0, 220)} · ${cxSkill && JSON.stringify(cxSkill.skill)})`);
+  check(await linksGone(), 'Codex\'s folder of links is gone after its process ended');
 
   // an ACP agent: the words list both skills; its read of a SKILL.md is a use
   const gk = await turn('grok/grok-fake-1', 'use it [skill:demo-skill]');
@@ -400,7 +536,7 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   // the GUILD's API
   const deck = (await request('GET', `/api/skills?session=${cc.S.id}`)).json;
   const demo = (deck.skills || []).find((s) => s.key === skillKey('demo-skill'));
-  check(demo && demo.card.uses === 4 && demo.card.level === 2 && demo.rel === '.claude/skills/demo-skill' && (deck.skills || []).some((s) => s.key === 'home:my-home') && deck.harnesses.some((h) => h.id === 'codex' && h.skills === 'roots'), `GET /api/skills: the deck with the counts and how each harness gets them (${demo && JSON.stringify(demo.card)})`);
+  check(demo && demo.card.uses === 4 && demo.card.level === 2 && demo.rel === '.crunch-code/skills/demo-skill' && (deck.skills || []).some((s) => s.key === 'home:my-home') && deck.harnesses.some((h) => h.id === 'codex' && h.skills === 'roots'), `GET /api/skills: the deck with the counts and how each harness gets them (${demo && JSON.stringify(demo.card)})`);
   const item = await request('GET', `/api/skills/item?session=${cc.S.id}&key=${encodeURIComponent(skillKey('demo-skill'))}`);
   const file = await request('GET', `/api/skills/file?session=${cc.S.id}&key=${encodeURIComponent(skillKey('demo-skill'))}&path=scripts/run.mjs`);
   check(item.status === 200 && item.json.text.includes('A demo skill') && file.json.text === 'console.log("demo")\n', 'GET /api/skills/item and /file: SKILL.md and a script');
@@ -413,13 +549,13 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   check(probeC.can && probeC.names.includes('demo-skill') && probeC.names.includes('my-home') && probeX.can && probeX.names.includes('demo-skill') && probeX.names.includes('my-home') && probeG.can === false && probeG.how === 'text', `the check asks Claude Code (initialize) and Codex (skills/list) without a model call; an ACP agent cannot say (${JSON.stringify({ c: probeC.names, x: probeX.names, g: probeG })})`);
   const mv = await request('POST', '/api/skills/move', { session: cc.S.id, key: skillKey('demo-skill'), to: 'home' });
   const rm = await request('DELETE', `/api/skills/item?session=${cc.S.id}&key=${encodeURIComponent('home:demo-skill')}`);
-  check(mv.status === 200 && mv.json.key === 'home:demo-skill' && rm.status === 200 && !fs.existsSync(path.join(home, '.claude', 'skills', 'demo-skill')) && !fs.existsSync(path.join(ws, '.claude', 'skills', 'demo-skill')), 'POST /api/skills/move and DELETE /api/skills/item: moved to home, then removed');
+  check(mv.status === 200 && mv.json.key === 'home:demo-skill' && rm.status === 200 && !fs.existsSync(path.join(home, 'demo-skill')) && !fs.existsSync(path.join(ws, '.crunch-code', 'skills', 'demo-skill')), 'POST /api/skills/move and DELETE /api/skills/item: moved to home, then removed');
   const gone = await request('GET', `/api/skills/item?session=${cc.S.id}&key=${encodeURIComponent(skillKey('demo-skill'))}`);
   check(gone.status === 404, `a skill that is gone: 404 (${gone.status})`);
 
   // the home skills from Claude Code in FULL mode: writing a SKILL.md there and removing a skill there ask (no
   // ALWAYS), running its script does not (the PreToolUse hook sees each one first)
-  makeSkill(path.join(home, '.claude', 'skills'), 'my-home', 'A home skill for the tests.');
+  makeSkill(home, 'my-home', 'A home skill for the tests.');
   {
     const H = (await request('POST', '/api/sessions', { workspace: ws, modelRef: 'claude-code/default', permission: 'full' })).json;
     const t = await sessionTurn(H.id, '[home-skills]', (ev) => (ev.tool === 'run_command' ? 'deny' : 'allow'));
@@ -485,6 +621,6 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
 
   for (const x of [cc, cx, gk, mk]) await request('DELETE', `/api/sessions/${x.S.id}`);
   // the home skills would go to every later turn: taken away
-  fs.rmSync(path.join(home, '.claude', 'skills', 'my-home'), { recursive: true, force: true });
+  fs.rmSync(path.join(home, 'my-home'), { recursive: true, force: true });
   await sleep(10);
 }

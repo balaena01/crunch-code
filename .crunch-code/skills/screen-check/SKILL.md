@@ -30,7 +30,7 @@ npm run shot -- --phone --desk --query guild=skills --out <作業場所>
 | `--click "#btn-guild"` | 開いたあとに押す（何回でも、順に） |
 | `--wait 2500` / `--wait .gd-tabs` | 撮る前に待つ（ミリ秒、または CSS で要素が出るまで） |
 | `--lang en` | 画面の言語（最初は ja）。画面を直したら英語でも撮る |
-| `--attach --port 3943` | もう立っているテスト用サーバーを使う（止めない） |
+| `--attach --port 3945` | もう立っているテスト用サーバーを使う（止めない） |
 | `--name guild` | ファイル名の頭 |
 
 ## 手順
