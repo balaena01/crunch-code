@@ -12,6 +12,10 @@ const STAGE_TAG = ['', '4 COLOR', '16 COLOR', '256 COLOR', 'FULL COLOR', 'RAINBO
 //  - Ctrl/Cmd+Enter: send. The draft's total score becomes drill POWER for the prefill, and POWER × MULT
 //    with the colour stage it reached is carried into the battle (heat.js), so sending never turns the
 //    screen back to black and white
+// While the AI works (isBusy), the HUD belongs to the battle: you can write a draft, but it scores nothing and
+// shows nothing (no combo, sparks, sounds, tier-ups, colour stage). SEND then hands the draft to onSendBusy as it
+// is (queued for the next turn, or told to this turn with Ctrl+Shift+Enter): no drill, no POWER carried. When the
+// turn ends the typing numbers come back from 0, even with a draft left in the box.
 
 const MIRROR_PROPS = [
   'boxSizing', 'width', 'height', 'overflowX', 'overflowY', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth',
@@ -53,8 +57,9 @@ function caretXY(ta) {
 export class Composer {
   // onStage(stage): the colour stage the typing has reached (heat.js decides what the screen shows)
   // onLaunch(info): SEND, just before the composer empties: { power, mult, lines, stage }
-  constructor({ el, sfx, fx, econ, ui, hudTarget, onSend, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend, onStage, onLaunch }) {
-    Object.assign(this, { el, sfx, fx, econ, ui, hudTarget, onSend, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend, onStage: onStage || (() => {}), onLaunch: onLaunch || (() => {}) });
+  // onSendBusy(text, { steer }): SEND while the AI works (steer: Ctrl+Shift+Enter or the TELL NOW button)
+  constructor({ el, sfx, fx, econ, ui, hudTarget, onSend, onSendBusy, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend, onStage, onLaunch }) {
+    Object.assign(this, { el, sfx, fx, econ, ui, hudTarget, onSend, onSendBusy, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend, onStage: onStage || (() => {}), onLaunch: onLaunch || (() => {}) });
     this.combo = 0;
     this.mult = 1;
     this.power = 0;
@@ -71,14 +76,36 @@ export class Composer {
     this.render();
   }
 
+  // the AI works: typing is a quiet draft (see the top of this file)
+  quiet() {
+    return !!(this.isBusy && this.isBusy());
+  }
+
+  // a turn began: the typing numbers go back to 0 without touching the HUD (the battle has it now)
+  hold() {
+    this.combo = 0;
+    this.mult = 1;
+    this.power = 0;
+    this.lines = 0;
+    this.tier = 0;
+    this.multTier = 0;
+    this.draining = false;
+    if (this.uiTier > 0) {
+      // the typing's colour stage is let go: the screen follows the battle (heat.js)
+      this.uiTier = 0;
+      this.onStage(0);
+    }
+  }
+
   onKeyDown(e) {
     this.sfx.init();
     const ime = e.isComposing || e.keyCode === 229;
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !ime) {
       e.preventDefault();
-      this.send();
+      this.send({ steer: e.shiftKey });
       return;
     }
+    if (this.quiet()) return; // a draft while the AI works: the keys only type
     if (e.key === 'Enter' && !ime) {
       this.confirmLine();
       return;
@@ -188,7 +215,7 @@ export class Composer {
 
   onPaste(e) {
     const text = (e.clipboardData && e.clipboardData.getData('text')) || '';
-    if (!text) return;
+    if (!text || this.quiet()) return;
     const bonus = Math.min(120, Math.round(Math.sqrt(text.length) * 2));
     this.combo += bonus;
     this.lastKey = performance.now();
@@ -204,12 +231,20 @@ export class Composer {
     this.render();
   }
 
-  send() {
+  // steer: tell the running turn now (B) instead of queueing for the next one (A); only while the AI works
+  send({ steer = false } = {}) {
     const text = this.el.value.trim();
     const hasAtt = this.hasAttachments && this.hasAttachments();
-    if ((!text && !hasAtt) || (this.isBusy && this.isBusy())) {
+    if (!text && !hasAtt) {
       this.sfx.deny();
       this.el.animate([{ transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'translateX(0)' }], { duration: 180 });
+      return;
+    }
+    if (this.quiet()) {
+      // the AI works: the draft is handed over as it is. No drill, no POWER carried, the battle keeps the HUD
+      if (!this.onSendBusy) return;
+      this.el.value = '';
+      this.onSendBusy(text, { steer });
       return;
     }
     if (this.canSend && !this.canSend()) return; // e.g. the session's folder or model isn't usable: keep the draft
@@ -236,6 +271,12 @@ export class Composer {
     el.value += pre + t;
     el.selectionStart = el.selectionEnd = el.value.length;
     el.scrollTop = el.scrollHeight;
+    if (this.quiet()) {
+      // a draft while the AI works: the words are written, nothing is scored
+      el.value += '\n';
+      el.selectionStart = el.selectionEnd = el.value.length;
+      return;
+    }
     this.combo += Math.min(80, Array.from(t).length);
     this.lastKey = performance.now();
     this.draining = false;
@@ -288,6 +329,7 @@ export class Composer {
   }
 
   render() {
+    if (this.quiet()) return; // the HUD shows the battle while the AI works (main.js battleBox)
     const ti = tierIndex(this.combo);
     const ui = Math.max(ti, multTierIndex(this.mult));
     this.ui.combo.textContent = fmt(this.combo);
