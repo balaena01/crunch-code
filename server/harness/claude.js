@@ -11,7 +11,10 @@
 //   → {type:'control_response', response:{subtype:'success', request_id, response:{behavior, toolUseID}}}
 //   ← {type:'control_cancel_request', request_id}               (the CLI withdrew a question)
 //   ← {type:'result', subtype, result, session_id, usage, is_error}
-// Each turn is one process; the conversation continues with --resume <session id>.
+//   ← {type:'system', subtype:'session_state_changed', state}    (idle / running / requires_action)
+//   ← {type:'system', subtype:'background_tasks_changed', tasks} (task_started / task_updated / task_notification)
+// Each turn is one process; the conversation continues with --resume <session id>. The process may outlive its
+// first result (background work reports back and Claude Code goes on): see "after a result" below.
 // The orchestrator adds: jsonSchema (--json-schema: the answer arrives as structured_output),
 // disallowedTools (--disallowedTools: the planner / reviewer never get the write tools) and
 // maxTurns (--max-turns: a worker profile's step limit).
@@ -21,7 +24,7 @@
 import path from 'node:path';
 import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
-import { describeForApproval } from '../tools.js';
+import { describeForApproval, safeEnv } from '../tools.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
 
 export const ID = 'claude-code';
@@ -286,14 +289,76 @@ const headline = (s) => {
   return line.length > 70 ? `${line.slice(0, 69)}…` : line;
 };
 
+// ── after a result: Claude Code may go on ────────────────────────────────
+// A result ends a model turn, not always the process:
+//   - background work the model started (Bash run_in_background, Monitor, a background agent) reports back later.
+//     Claude Code then starts a turn of its own and may use tools, asking us first (PreToolUse hook, can_use_tool)
+//   - a resumed session first reports a task its previous process left behind: a result without a model turn
+//     (num_turns 0, empty result) comes before the answer to our prompt
+// Those questions come and are answered through stdin. With stdin closed nobody answers: Claude Code cancels the tool
+// itself and tells the model "The user doesn't want to take this action right now. STOP…", and the model stops and
+// waits for the user. So stdin stays open until Claude Code is done, decided the way the Agent SDK decides it: with
+// CLAUDE_CODE_SDK_READS_SESSION_STATE=1 Claude Code reports its state (session_state_changed), and stdin is closed
+// when a result came, the state is idle (or the CLI reports none) and no background task runs
+// (background_tasks_changed, task_started / task_updated / task_notification).
+const STATE_ENV = { CLAUDE_CODE_SDK_READS_SESSION_STATE: '1' };
+// Claude Code's own limit for background work after the last turn in -p mode (CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS,
+// default 10 minutes, 0 = none): past it the background work is stopped and the turn ends
+export function bgCeilingMs(env = process.env) {
+  const raw = env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS;
+  const v = raw == null || raw === '' ? NaN : Number(raw);
+  return Number.isFinite(v) && v >= 0 ? v : 600000;
+}
+// a result, nothing in the background, the state not idle: stdin is closed after this long without any news
+// (Claude Code reports idle at the end of each turn; a turn it starts by itself shows within seconds)
+const NO_IDLE_MS = 60000;
+// the background list emptied after the result: the turn the finished task starts is awaited this long (it starts at
+// once; with a CLI that reports no state it shows only when the model answers)
+const SETTLE_MS = 3000;
+const SETTLE_NO_STATE_MS = 15000;
+const TASK_DONE = new Set(['completed', 'failed', 'killed', 'stopped']);
+// Claude Code's words in a tool result when it cancelled the tool itself (nobody could answer its question)
+export const CLI_CANCEL = "The user doesn't want to take this action right now";
+// the processes still running, by Claude Code session id: a turn that resumes a session whose process runs stops it
+const live = new Map();
+
+// end_session (Claude Code stops its background work and exits), stdin closed, killed after 3 s; resolves when it
+// has exited (or after 6 s)
+function stopProcess(child, exited) {
+  try {
+    if (child.stdin.writable) {
+      child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: `end-${Date.now()}`, request: { subtype: 'end_session' } })}\n`);
+      child.stdin.end();
+    }
+  } catch {
+    /* gone */
+  }
+  const kill = setTimeout(() => {
+    try {
+      child.kill();
+    } catch {
+      /* gone */
+    }
+  }, 3000);
+  return Promise.race([exited, new Promise((r) => setTimeout(r, 6000))]).finally(() => clearTimeout(kill));
+}
+
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt,
 //           resume, onSession, permission, jsonSchema, disallowedTools, maxTurns }) — resolves
-//           when the turn is over
+//           when the turn is over (the process has exited)
 // scratch: the session's scratch folder — given with --add-dir, so Claude Code reads there without asking
 // (writes still ask, like in the workspace)
-export function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null }) {
+export function runTurn(opts) {
   const b = bin();
   if (!b) throw new Error('Claude Code (claude) is not installed');
+  const prev = opts.resume ? live.get(opts.resume) : null;
+  if (!prev) return startTurn(b, opts, false);
+  // the session's earlier process still runs (its questions would reach nobody, and both would write the same
+  // session): it is stopped first, and the LOG says so
+  return stopProcess(prev.child, prev.exited).then(() => startTurn(b, opts, true));
+}
+
+function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null }, stoppedPrev) {
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
   // READ ONLY uses plan mode so Claude plans instead of trying edits that would be refused
@@ -318,26 +383,131 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
   const hookCheck = approve && typeof approve.check === 'function' ? approve.check : null;
 
   return new Promise((resolve, reject) => {
-    const child = spawnBin(b, args, { cwd: workspace });
+    const child = spawnBin(b, args, { cwd: workspace, env: { ...safeEnv(b.keep), ...STATE_ENV } });
+    const exited = new Promise((r) => child.once('exit', r));
+    child.stdin.on('error', () => {}); // a process gone before a write: its exit says what happened
     if (mcp) {
       child.once('exit', () => mcp.dispose());
       child.once('error', () => mcp.dispose());
     }
+    // this process under its Claude Code session id (from --resume, then from init)
+    let liveId = null;
+    const disown = () => {
+      if (liveId && live.get(liveId) && live.get(liveId).child === child) live.delete(liveId);
+    };
+    const own = (id) => {
+      if (!id || id === liveId) return;
+      disown();
+      liveId = id;
+      live.set(id, { child, exited });
+    };
+    own(resume);
     const send = (obj) => {
-      if (!child.stdin.destroyed) child.stdin.write(`${JSON.stringify(obj)}\n`);
+      if (child.stdin.writable) child.stdin.write(`${JSON.stringify(obj)}\n`);
     };
     let step = 0;
     let prefillOpen = false;
     let thinkingOpen = false;
     let sawText = false;
-    let finalText = '';
     let resultSeen = false;
     let failed = null;
     let stderr = '';
+    const texts = []; // each model turn's result text (a turn Claude Code started by itself adds one)
+    let structured = null; // --json-schema: the last structured_output, as JSON text
     const toolCalls = new Set();
+    const toolNames = new Map(); // tool_use id → the name shown
+    const denied = new Set(); // tool_use ids we answered "deny" (hook or permission)
     const limitsSaid = new Set(); // a limit notice is said once per turn (per level and window)
     const asking = new Map(); // can_use_tool request id → AbortController (closes the encounter if withdrawn)
     const blocks = new Map(); // stream content-block index → kind
+    // after a result (see above)
+    let state = null; // session_state_changed: 'running' | 'idle' | 'requires_action'; null: the CLI reports none
+    let afterResult = false; // a result came, and no model output or tool question since
+    let lastModelLess = false; // that result had no model turn
+    let modelSpoke = false; // the model has answered in this process
+    let inputClosed = false;
+    const bg = new Map(); // running background tasks: task id → description
+    const taskNames = new Map(); // task id → description (task_started)
+    let waitSaid = false; // the LOG has said that Claude Code waits for background work (once per wait)
+    let lastNotice = ''; // the last task notification since the result (what Claude Code goes on with)
+    let settleTimer = null;
+    let ceilingTimer = null;
+
+    const closeInput = () => {
+      if (inputClosed) return;
+      inputClosed = true;
+      clearTimeout(settleTimer);
+      clearTimeout(ceilingTimer);
+      try {
+        child.stdin.end();
+      } catch {
+        /* gone */
+      }
+    };
+    const bgList = () => [...bg.values()].map((d) => headline(d) || '?').join(', ').slice(0, 300);
+    // nothing new for too long after a result: with background work running it is stopped (Claude Code's own limit);
+    // without, stdin is closed (no idle report came)
+    let ceilingForBg = false;
+    const armCeiling = () => {
+      if (inputClosed || (ceilingTimer && ceilingForBg === bg.size > 0)) return;
+      clearTimeout(ceilingTimer);
+      ceilingTimer = null;
+      ceilingForBg = bg.size > 0;
+      const ms = ceilingForBg ? bgCeilingMs() : NO_IDLE_MS;
+      if (!ms) return;
+      ceilingTimer = setTimeout(() => {
+        ceilingTimer = null;
+        if (inputClosed || !afterResult) return;
+        if (!bg.size) return closeInput();
+        const min = Math.round(ms / 60000);
+        emit({ type: 'notice', level: 'warn', key: 'srv.notice.bgCeiling', vars: { list: bgList(), min }, message: `Claude Code's background work (${bgList()}) was still running ${min} min after its last turn: it was stopped` });
+        inputClosed = true;
+        clearTimeout(settleTimer);
+        stopProcess(child, exited);
+      }, ms);
+    };
+    // Claude Code goes on after a result (model output, a tool question): the LOG says why, in a step of its own
+    const resumed = () => {
+      clearTimeout(ceilingTimer);
+      ceilingTimer = null;
+      clearTimeout(settleTimer);
+      if (!afterResult) return;
+      afterResult = false;
+      if (waitSaid || lastNotice) {
+        emit({ type: 'notice', level: 'info', key: 'srv.notice.bgContinue', vars: { what: lastNotice }, message: `Claude Code goes on after a background task's notice${lastNotice ? `: ${lastNotice}` : ''}` });
+        emit({ type: 'step.end', step });
+        startStep('RESULTS', estimateTokens(lastNotice));
+      }
+      waitSaid = false;
+      lastNotice = '';
+    };
+    // fresh: called for a result or an idle report; otherwise the background list changed after the result, and the
+    // turn a finished task starts may still come
+    const maybeClose = (fresh) => {
+      if (inputClosed || !afterResult) return;
+      clearTimeout(settleTimer);
+      if (bg.size) {
+        if (!waitSaid) {
+          waitSaid = true;
+          emit({ type: 'notice', level: 'info', key: 'srv.notice.bgWait', vars: { list: bgList(), n: bg.size }, message: `Claude Code's background work is still running (${bgList()}). The turn stays open: Claude Code goes on when it reports back. STOP ends it, with the background work.` });
+        }
+        return armCeiling();
+      }
+      if (asking.size) return;
+      if (state && state !== 'idle') return armCeiling();
+      let wait = 0;
+      if (!fresh) wait = state ? SETTLE_MS : SETTLE_NO_STATE_MS;
+      else if (!state && lastModelLess && !modelSpoke) wait = SETTLE_NO_STATE_MS; // our prompt's turn is still to come
+      if (!wait) return closeInput();
+      settleTimer = setTimeout(() => {
+        if (afterResult && !bg.size && !asking.size && (!state || state === 'idle')) closeInput();
+      }, wait);
+    };
+    // the background list from Claude Code's messages; ambient tasks (long-lived watchers) are not waited for
+    const noteTask = (id, desc) => {
+      if (!id) return;
+      bg.set(String(id), String(desc || taskNames.get(String(id)) || ''));
+    };
 
     const startStep = (label, tokens) => {
       step++;
@@ -358,6 +528,8 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
 
     const onAbort = () => {
       send({ type: 'control_request', request_id: `interrupt-${Date.now()}`, request: { subtype: 'interrupt' } });
+      // background work running: Claude Code ends it (a killed process would leave it running)
+      if (bg.size) send({ type: 'control_request', request_id: `end-${Date.now()}`, request: { subtype: 'end_session' } });
       setTimeout(() => {
         try {
           child.kill();
@@ -368,9 +540,19 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
     };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
-    child.on('error', (err) => reject(err));
+    const stopTimers = () => {
+      clearTimeout(settleTimer);
+      clearTimeout(ceilingTimer);
+    };
+    child.on('error', (err) => {
+      stopTimers();
+      disown();
+      reject(err);
+    });
     child.stderr.on('data', (d) => (stderr = (stderr + d).slice(-4000)));
     child.on('exit', (code) => {
+      stopTimers();
+      disown();
       if (signal) signal.removeEventListener('abort', onAbort);
       endPrefill();
       closeThinking();
@@ -378,7 +560,7 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
       if (failed) emit({ type: 'error', message: failed });
       else if (!resultSeen) emit({ type: 'error', message: `Claude Code stopped (exit ${code}) ${stderr.trim().split('\n').slice(-3).join(' ')}`.trim() });
       emit({ type: 'step.end', step });
-      if (!failed && resultSeen) emit({ type: 'turn.end', messages: [{ role: 'assistant', content: finalText }] });
+      if (!failed && resultSeen) emit({ type: 'turn.end', messages: [{ role: 'assistant', content: structured != null ? structured : texts.join('\n\n') }] });
       resolve();
     });
 
@@ -389,7 +571,30 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
         if (msg.parent_tool_use_id) return;
         switch (msg.type) {
           case 'system':
-            if (msg.subtype === 'init' && msg.session_id && onSession) onSession(msg.session_id);
+            if (msg.subtype === 'init' && msg.session_id) {
+              own(msg.session_id);
+              if (onSession) onSession(msg.session_id);
+            } else if (msg.subtype === 'session_state_changed') {
+              state = typeof msg.state === 'string' ? msg.state : null;
+              if (state === 'idle') maybeClose(true);
+              else clearTimeout(settleTimer); // a turn of its own begins (or a question waits)
+            } else if (msg.subtype === 'background_tasks_changed' && Array.isArray(msg.tasks)) {
+              bg.clear();
+              for (const t of msg.tasks) if (t && !t.ambient) noteTask(t.task_id, t.description || t.task_type);
+              maybeClose(false);
+            } else if (msg.subtype === 'task_started' && msg.task_id) {
+              taskNames.set(String(msg.task_id), String(msg.description || msg.task_type || ''));
+              if (msg.is_backgrounded === true && !msg.ambient) noteTask(msg.task_id, msg.description);
+              maybeClose(false);
+            } else if (msg.subtype === 'task_updated' && msg.task_id && msg.patch) {
+              if (msg.patch.is_backgrounded === true) noteTask(msg.task_id);
+              if (TASK_DONE.has(msg.patch.status)) bg.delete(String(msg.task_id));
+              maybeClose(false);
+            } else if (msg.subtype === 'task_notification' && msg.task_id) {
+              if (!msg.status || TASK_DONE.has(msg.status)) bg.delete(String(msg.task_id));
+              if (afterResult) lastNotice = headline(msg.summary || taskNames.get(String(msg.task_id)) || '');
+              maybeClose(false);
+            }
             break;
           case 'control_response': {
             // the answer to our initialize: a CLI that did not take the PreToolUse hook (hooks_applied false, or an
@@ -411,6 +616,8 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
           }
           case 'stream_event': {
             const ev = msg.event || {};
+            resumed();
+            modelSpoke = true;
             if (ev.type === 'content_block_start') {
               const kind = ev.content_block && ev.content_block.type;
               blocks.set(ev.index, kind);
@@ -445,6 +652,8 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
           }
           case 'assistant': {
             const content = (msg.message && msg.message.content) || [];
+            resumed();
+            modelSpoke = true;
             for (const c of content) {
               if (c.type === 'text' && !sawText && c.text) {
                 // no partial messages (older CLI): show the whole block at once
@@ -455,6 +664,7 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
                 closeThinking();
                 toolCalls.add(c.id);
                 const eq = asEquip(c.name);
+                toolNames.set(c.id, eq ? eq.full : c.name);
                 emit({ type: 'tool.call', id: c.id, name: eq ? eq.full : c.name, args: JSON.stringify(c.input || {}), ...(eq ? { equip: eq.equip, card: eq.card } : {}) });
               }
             }
@@ -467,11 +677,19 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
             let any = false;
             for (const c of Array.isArray(content) ? content : []) {
               if (c.type !== 'tool_result') continue;
+              if (!any) resumed();
               any = true;
               const out = resultText(c.content);
               resultTokens += estimateTokens(out);
               const pics = keepToolImages(resultPictures(c.content));
-              emit({ type: 'tool.result', id: c.tool_use_id, ok: !c.is_error, summary: c.is_error ? headline(out) || 'error' : headline(out) || 'done', output: out.slice(0, 4000), ...imageFields(pics) });
+              // Claude Code cancelled the tool itself (its question reached nobody), with words that read as the
+              // user's refusal: the LOG says it was not the user
+              const cliCancelled = !!c.is_error && out.startsWith(CLI_CANCEL) && !denied.has(c.tool_use_id) && !(signal && signal.aborted);
+              emit({ type: 'tool.result', id: c.tool_use_id, ok: !c.is_error, summary: c.is_error ? headline(out) || 'error' : headline(out) || 'done', output: out.slice(0, 4000), ...imageFields(pics), ...(cliCancelled ? { cancelledBy: 'claude-code' } : {}) });
+              if (cliCancelled) {
+                const tool = toolNames.get(c.tool_use_id) || 'tool';
+                emit({ type: 'notice', level: 'warn', key: 'srv.notice.cliCancelled', vars: { tool }, message: `Claude Code cancelled ${tool} by itself (Crunch Code could not answer its question). The user did not refuse it.` });
+              }
             }
             if (any) {
               emit({ type: 'step.end', step });
@@ -482,6 +700,7 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
           case 'control_request': {
             const req = msg.request || {};
             if (req.subtype === 'can_use_tool') {
+              resumed();
               const input = req.input || {};
               const ctl = new AbortController();
               asking.set(msg.request_id, ctl);
@@ -503,6 +722,7 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
               asking.delete(msg.request_id);
               if (ctl.withdrawn) break; // the CLI took the question back: no answer is expected
               const toolUseID = req.tool_use_id;
+              if (decision === 'deny' && toolUseID) denied.add(toolUseID);
               const response = decision === 'deny' ? { behavior: 'deny', message: reason || 'The user denied this action. Do not retry it; ask the user or choose another approach.', toolUseID } : { behavior: 'allow', updatedInput: input, toolUseID };
               send({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response } });
             } else if (req.subtype === 'hook_callback') {
@@ -511,6 +731,7 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
               // can_use_tool when it would). A prohibition matches: the warning decides, allow or deny with words
               const input = req.input || {};
               let output = {};
+              if (input.hook_event_name === 'PreToolUse') resumed();
               if (req.callback_id === PRE_HOOK && hookCheck && input.hook_event_name === 'PreToolUse') {
                 const ctl = new AbortController();
                 asking.set(msg.request_id, ctl);
@@ -527,6 +748,7 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
                 if (signal) signal.removeEventListener('abort', onTurnAbort);
                 asking.delete(msg.request_id);
                 if (ctl.withdrawn) break;
+                if (decision === 'deny' && (input.tool_use_id || req.tool_use_id)) denied.add(input.tool_use_id || req.tool_use_id);
                 if (decision === 'allow') output = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'The user allowed this action once, although it matches a prohibition.' } };
                 else if (decision === 'deny') output = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason || 'Crunch Code stopped this action: it matches a prohibition.' } };
               }
@@ -546,16 +768,30 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
           }
           case 'result': {
             resultSeen = true;
-            endPrefill();
-            closeThinking();
-            if (msg.session_id && onSession) onSession(msg.session_id);
-            const u = msg.usage || {};
-            const cacheRead = u.cache_read_input_tokens || 0;
-            emit({ type: 'usage', prompt: (u.input_tokens || 0) + cacheRead + (u.cache_creation_input_tokens || 0), completion: u.output_tokens || 0, cacheHit: cacheRead, reasoning: null });
-            if (msg.is_error || (msg.subtype && msg.subtype !== 'success')) failed = String(msg.result || (Array.isArray(msg.errors) && msg.errors.join('; ')) || msg.subtype || 'Claude Code reported an error');
-            // with --json-schema the validated answer is structured_output; keep it as JSON text
-            finalText = msg.structured_output != null ? JSON.stringify(msg.structured_output) : String(msg.result || '');
-            child.stdin.end(); // the turn is over; the process exits
+            clearTimeout(ceilingTimer);
+            ceilingTimer = null;
+            if (msg.session_id) {
+              own(msg.session_id);
+              if (onSession) onSession(msg.session_id);
+            }
+            // a result without a model turn (a resumed session reporting a task its previous process left behind):
+            // nothing to show, and our prompt's turn still comes
+            const modelLess = msg.subtype === 'success' && !msg.is_error && msg.num_turns === 0 && !msg.result && msg.structured_output == null;
+            if (!modelLess) {
+              endPrefill();
+              closeThinking();
+              const u = msg.usage || {};
+              const cacheRead = u.cache_read_input_tokens || 0;
+              emit({ type: 'usage', prompt: (u.input_tokens || 0) + cacheRead + (u.cache_creation_input_tokens || 0), completion: u.output_tokens || 0, cacheHit: cacheRead, reasoning: null });
+              failed = msg.is_error || (msg.subtype && msg.subtype !== 'success') ? String(msg.result || (Array.isArray(msg.errors) && msg.errors.join('; ')) || msg.subtype || 'Claude Code reported an error') : null;
+              // with --json-schema the validated answer is structured_output; keep it as JSON text
+              if (msg.structured_output != null) structured = JSON.stringify(msg.structured_output);
+              else if (msg.result) texts.push(String(msg.result));
+            }
+            lastModelLess = modelLess;
+            afterResult = true;
+            // stdin stays open while Claude Code may go on (see "after a result"); closed, the process exits
+            maybeClose(true);
             break;
           }
           default:
@@ -566,6 +802,7 @@ export function runTurn({ messages, emit, signal, approve, workspace, model, eff
     );
 
     emit({ type: 'turn.start' });
+    if (stoppedPrev) emit({ type: 'notice', level: 'warn', key: 'srv.notice.prevStopped', message: "This session's earlier Claude Code process was still running: it was stopped before this turn" });
     startStep('PROMPT', estimateTokens(contentText(last && last.content)));
     // the PreToolUse hook (prohibitions): a long wait for the user's answer; a failed answer blocks the tool
     send({ type: 'control_request', request_id: 'init', request: { subtype: 'initialize', hooks: hookCheck ? HOOKS : null } });

@@ -17,6 +17,21 @@
 //     AGENTS.md), each first through the PreToolUse hook registered in initialize (hook_callback), then — when the
 //     hook decided nothing — through can_use_tool (Read never asks, as in Claude Code); [prohibit-nohook]: the same
 //     without the hook (an older CLI). The answer says what each one got
+//     With CLAUDE_CODE_SDK_READS_SESSION_STATE=1 (as the Agent SDK sets it) it reports its state like Claude Code:
+//     session_state_changed running at a turn's start, idle after its result. [nostate] in the prompt: no reports
+//     (an older CLI)
+//     After a result the process goes on like Claude Code does when there is more to do; a question it asks then
+//     with stdin closed is cancelled the way the real CLI does it (the tool result says "The user doesn't want to
+//     take this action right now…"):
+//     [bg-task]          a Bash with run_in_background (task_started, background_tasks_changed), a result, idle;
+//                        400 ms later the task finishes (task_notification, an empty list) and the CLI starts a turn
+//                        of its own that uses Bash again. The answer says how each tool went and whether stdin was open
+//     [bg-task-silent]   the task finishes, and no turn follows
+//     [bg-task-forever]  the task never finishes (end_session, an interrupt or a kill ends the process)
+//     [orphan-notice]    a resumed session's first result has no model turn (num_turns 0, empty), then the answer
+//                        to the prompt comes, with a Bash
+//     [cli-cancel]       a Bash whose result is the CLI's own cancel text, without a question
+//   end_session → ends the process (Claude Code stops its background work and exits)
 //   claude -p … --json-schema <schema> --disallowedTools <list>   (the orchestrator's planner / reviewer)
 //     one user message               → asks to Write once (must come back denied: READ), then a
 //                                      result with structured_output: a plan, verdicts for every
@@ -56,12 +71,63 @@ const disallowed = flag('--disallowedTools') || '';
 let pendingPermission = null;
 let interrupted = false;
 let hookIds = []; // the PreToolUse callback ids the client registered in initialize
-const waits = new Map(); // control request id → resolve(response) ([prohibit])
+const waits = new Map(); // control request id → resolve(response) ([prohibit], the flows after a result)
+// stdin closed: a question can reach nobody; the real CLI then cancels the tool with these words
+let inputClosed = false;
+let busy = 0; // flows that go on after their result: stdin closing does not end the process then
+const CANCELLED = Symbol('cancelled');
+const CLI_CANCEL_TEXT = "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed.";
 const ask = (id, request) =>
-  new Promise((resolve) => {
-    waits.set(id, resolve);
-    out({ type: 'control_request', request_id: id, request });
-  });
+  inputClosed
+    ? Promise.resolve(CANCELLED)
+    : new Promise((resolve) => {
+        waits.set(id, resolve);
+        out({ type: 'control_request', request_id: id, request });
+      });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const stateOn = process.env.CLAUDE_CODE_SDK_READS_SESSION_STATE === '1';
+const zeroUsage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+const someUsage = { input_tokens: 50, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+// a flow that went on after its result is over: the process ends now if stdin is already closed
+const done = () => {
+  busy--;
+  if (inputClosed && !busy) process.exit(0);
+};
+// text from the model: stream events, then the whole assistant message
+const speak = (text) => {
+  const ev = (event) => out({ type: 'stream_event', event, session_id: session, parent_tool_use_id: null });
+  ev({ type: 'message_start', message: { usage: { input_tokens: 10 } } });
+  ev({ type: 'content_block_start', index: 0, content_block: { type: 'text' } });
+  ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } });
+  ev({ type: 'content_block_stop', index: 0 });
+  out({ type: 'assistant', message: { content: [{ type: 'text', text }] }, parent_tool_use_id: null, session_id: session });
+};
+// a tool call the way Claude Code makes one: the PreToolUse hook first (when the client registered one), then
+// can_use_tool unless the hook decided. → { how: ran | denied | cancelled, hook: none | answered | cancelled }
+async function useTool(id, name, input) {
+  out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] }, parent_tool_use_id: null, session_id: session });
+  let hook = 'none';
+  let how = '';
+  if (hookIds.length) {
+    const r = await ask(`hook-${id}`, { subtype: 'hook_callback', callback_id: hookIds[0], input: { hook_event_name: 'PreToolUse', tool_name: name, tool_input: input, tool_use_id: id }, tool_use_id: id });
+    if (r === CANCELLED) {
+      hook = 'cancelled';
+      how = 'cancelled';
+    } else {
+      hook = 'answered';
+      const d = r && r.hookSpecificOutput ? r.hookSpecificOutput.permissionDecision : null;
+      if (d === 'deny') how = 'denied';
+      else if (d === 'allow') how = 'ran';
+    }
+  }
+  if (!how) {
+    const r = await ask(`perm-${id}`, { subtype: 'can_use_tool', tool_name: name, input, tool_use_id: id });
+    how = r === CANCELLED ? 'cancelled' : r.behavior === 'allow' ? 'ran' : 'denied';
+  }
+  const content = how === 'ran' ? 'done' : how === 'cancelled' ? CLI_CANCEL_TEXT : 'denied';
+  out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: how !== 'ran' }] }, parent_tool_use_id: null, session_id: session });
+  return { how, hook };
+}
 
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', async (line) => {
@@ -70,6 +136,10 @@ rl.on('line', async (line) => {
     msg = JSON.parse(line);
   } catch {
     return;
+  }
+  if (msg.type === 'control_request' && msg.request.subtype === 'end_session') {
+    out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } });
+    process.exit(0);
   }
   if (msg.type === 'control_request' && msg.request.subtype === 'initialize') {
     const pre = msg.request.hooks && Array.isArray(msg.request.hooks.PreToolUse) ? msg.request.hooks.PreToolUse : [];
@@ -156,6 +226,67 @@ rl.on('line', async (line) => {
     const prompt = typeof content === 'string' ? content : content.filter((b) => b.type === 'text').map((b) => b.text).join(' ');
     const images = Array.isArray(content) ? content.filter((b) => b.type === 'image').length : 0;
     out({ type: 'system', subtype: 'init', session_id: session, model, tools: ['Read', 'Bash', 'Edit'] });
+    const withState = stateOn && !prompt.includes('[nostate]');
+    const st = (state) => withState && out({ type: 'system', subtype: 'session_state_changed', state, sdk_host_only: true, session_id: session });
+    const result = (text, usage = someUsage, turns = 2) => out({ type: 'result', subtype: 'success', is_error: false, result: text, num_turns: turns, session_id: session, usage });
+    const tail = () => `state=${withState ? 'yes' : 'no'} | input=${inputClosed ? 'closed' : 'open'}`;
+    if (prompt.includes('[bg-task')) {
+      busy++;
+      st('running');
+      speak('Starting the sweep in the background. ');
+      const first = await useTool('toolu_bg1', 'Bash', { command: 'node sweep.mjs > sweep.log', run_in_background: true, description: 'run the sweep in the background' });
+      if (first.how === 'ran') {
+        out({ type: 'system', subtype: 'task_started', task_id: 'bg1', tool_use_id: 'toolu_bg1', description: 'node sweep.mjs', task_type: 'local_bash', is_backgrounded: true, session_id: session });
+        out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'bg1', task_type: 'local_bash', description: 'node sweep.mjs' }], session_id: session });
+      }
+      const waiting = 'The sweep runs in the background. I will wait for its notice.';
+      speak(waiting);
+      result(waiting);
+      st('idle'); // Claude Code reports idle while only a background shell runs
+      if (prompt.includes('[bg-task-forever]') || first.how !== 'ran') {
+        if (first.how !== 'ran') done();
+        return;
+      }
+      await sleep(400);
+      // the task finishes: Claude Code says so, and starts a turn of its own with the notification
+      out({ type: 'system', subtype: 'task_updated', task_id: 'bg1', patch: { status: 'completed', end_time: Date.now() }, session_id: session });
+      out({ type: 'system', subtype: 'task_notification', task_id: 'bg1', tool_use_id: 'toolu_bg1', status: 'completed', output_file: '', summary: 'Background command "node sweep.mjs" completed (exit code 0)', session_id: session });
+      out({ type: 'system', subtype: 'background_tasks_changed', tasks: [], session_id: session });
+      if (prompt.includes('[bg-task-silent]')) return done();
+      st('running');
+      await sleep(50);
+      speak('The sweep finished. Reading its log. ');
+      const second = await useTool('toolu_bg2', 'Bash', { command: 'cat sweep.log', description: 'read the sweep log' });
+      const answer = `bg-continue | first=${first.how} | second=${second.how} | hook2=${second.hook} | ${tail()}`;
+      speak(answer);
+      result(answer);
+      st('idle');
+      return done();
+    }
+    if (prompt.includes('[orphan-notice]')) {
+      busy++;
+      st('running');
+      // a resumed session first reports a task its previous process left behind: a turn without the model
+      result('', zeroUsage, 0);
+      await sleep(150); // the model's answer to the prompt takes a moment
+      speak('Looking at the log. ');
+      const r = await useTool('toolu_o1', 'Bash', { command: 'grep -c fail sweep.log', description: 'count the failures' });
+      const answer = `orphan | tool=${r.how} | hook=${r.hook} | ${tail()}`;
+      speak(answer);
+      result(answer);
+      st('idle');
+      return done();
+    }
+    if (prompt.includes('[cli-cancel]')) {
+      st('running');
+      speak('Reading the log. ');
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_c1', name: 'Bash', input: { command: 'cat sweep.log' } }] }, parent_tool_use_id: null, session_id: session });
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_c1', content: CLI_CANCEL_TEXT, is_error: true }] }, parent_tool_use_id: null, session_id: session });
+      speak('cli-cancel | the tool was cancelled');
+      result('cli-cancel | the tool was cancelled');
+      st('idle');
+      return;
+    }
     if (prompt.includes('[prohibit')) {
       const useHook = !prompt.includes('[prohibit-nohook]') && hookIds.length > 0;
       const steps = [];
@@ -193,6 +324,7 @@ rl.on('line', async (line) => {
       out({ type: 'result', subtype: 'success', is_error: false, result: answer, session_id: session, usage: { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
       return;
     }
+    st('running');
     // "[limit]" in the prompt: the plan's 5-hour window is nearly used up (said twice: the harness says it once)
     if (prompt.includes('[limit]')) for (let i = 0; i < 2; i++) out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', rateLimitType: 'five_hour', utilization: 0.91, resetsAt: 1900000000 }, session_id: session });
     const ev = (event) => out({ type: 'stream_event', event, session_id: session, parent_tool_use_id: null });
@@ -268,13 +400,20 @@ rl.on('line', async (line) => {
         mcpNote = `${server}:${path.basename(String(def.command))}:${(def.args || []).length}args:token=${def.env && def.env.FAKE_TOKEN ? 'yes' : 'no'}:mcpAllowed=${ok}`;
       }
     }
-    const answer = `Done: ${prompt} | allowed=${allowed} | resume=${flag('--resume') || 'none'} | model=${model} | effort=${flag('--effort') || 'none'} | images=${images} | rules=${appended.includes('ADHD readers') ? 'yes' : 'no'} | mcp=${mcpNote} | adddir=${flag('--add-dir') || 'none'} | scratch=${appended.includes('# Scratch folder') ? 'yes' : 'no'} | edit=${appended.includes('# Changing files') ? 'yes' : 'no'}`;
+    const answer = `Done: ${prompt} | allowed=${allowed} | resume=${flag('--resume') || 'none'} | model=${model} | effort=${flag('--effort') || 'none'} | images=${images} | rules=${appended.includes('ADHD readers') ? 'yes' : 'no'} | mcp=${mcpNote} | adddir=${flag('--add-dir') || 'none'} | scratch=${appended.includes('# Scratch folder') ? 'yes' : 'no'} | edit=${appended.includes('# Changing files') ? 'yes' : 'no'} | sdkstate=${stateOn ? 'yes' : 'no'}`;
     ev({ type: 'message_start', message: { usage: { input_tokens: 40 } } });
     ev({ type: 'content_block_start', index: 0, content_block: { type: 'text' } });
     ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: answer } });
     ev({ type: 'content_block_stop', index: 0 });
     out({ type: 'assistant', message: { content: [{ type: 'text', text: answer }] }, parent_tool_use_id: null, session_id: session });
     out({ type: 'result', subtype: 'success', is_error: false, result: answer, session_id: session, usage: { input_tokens: 160, output_tokens: 42, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0 } });
+    st('idle');
   }
 });
-rl.on('close', () => process.exit(0));
+// stdin closed: the open questions reach nobody (they are cancelled); a flow still going on ends the process itself
+rl.on('close', () => {
+  inputClosed = true;
+  for (const resolve of waits.values()) resolve(CANCELLED);
+  waits.clear();
+  if (!busy) process.exit(0);
+});
