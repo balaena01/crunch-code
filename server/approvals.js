@@ -2,7 +2,8 @@
 // A request resolves with 'allow' | 'always' | 'deny'. Aborting the turn denies.
 // Requests are scoped per session: ids are namespaced ("<session>:<tool call id>") because two
 // sessions can produce the same tool-call id, and "always" only covers the session it was
-// granted in (and only until the server restarts).
+// granted in. The session keeps its "always" list in its own file (sessions.js: onAlwaysChange, restoreAlways), so
+// it stays across server restarts and goes with the session.
 //
 // Permission modes (per session), read when a request arrives:
 //   read  everything that writes or runs is refused automatically (AUTO DODGE)
@@ -41,11 +42,38 @@ const pending = new Map(); // key -> { resolve, tool, scope, cap }
 const always = new Map();
 const autoApprove = envOf('AUTO_APPROVE') === '1'; // CRUNCH_AUTO_APPROVE
 const headKey = (tool, head) => `${tool}:${head}`;
+// told when a scope's "always" list changes (sessions.js saves it with the session)
+let alwaysListener = null;
+export function onAlwaysChange(fn) {
+  alwaysListener = typeof fn === 'function' ? fn : null;
+}
+const alwaysChanged = (scope) => {
+  try {
+    if (alwaysListener) alwaysListener(scope);
+  } catch {
+    // saving is never worth a failed approval
+  }
+};
+// a saved list back into memory (at start): each entry checked, its key rebuilt from the tool and the head
+export function restoreAlways(scope, entries) {
+  const map = new Map();
+  for (const e of Array.isArray(entries) ? entries : []) {
+    if (!e || typeof e.tool !== 'string' || !e.tool || e.tool.length > 200) continue;
+    const head = typeof e.head === 'string' && e.head && e.head.length <= 1000 ? e.head : null;
+    if (COMMAND_TOOLS.has(e.tool) && !head) continue; // a command entry is always a head
+    const entry = head ? { key: headKey(e.tool, head), tool: e.tool, head, ...(e.ro === true ? { ro: true } : {}) } : { key: e.tool, tool: e.tool };
+    map.set(entry.key, entry);
+  }
+  if (map.size) always.set(scope, map);
+  else always.delete(scope);
+}
 // what "always" would record for this request: entries, or null when it records nothing
 function entriesFor(tool, details) {
   if (!COMMAND_TOOLS.has(tool)) return [{ key: tool, tool }];
   const heads = details && Array.isArray(details.heads) ? details.heads.filter((h) => typeof h === 'string' && h) : [];
-  return heads.length ? heads.map((head) => ({ key: headKey(tool, head), tool, head })) : null;
+  // ro: the head of a read-only command (shown as such; the head alone decides what matches)
+  const ro = new Set(Array.isArray(details.headsReadOnly) ? details.headsReadOnly : []);
+  return heads.length ? heads.map((head) => ({ key: headKey(tool, head), tool, head, ...(ro.has(head) ? { ro: true } : {}) })) : null;
 }
 
 // what a mode decides on its own for this tool, or null when the user has to answer
@@ -95,6 +123,7 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
     if (decision === 'always') {
       if (!always.has(scope)) always.set(scope, new Map());
       for (const e of entries) always.get(scope).set(e.key, e);
+      alwaysChanged(scope);
     }
     emit({ type: 'approval.resolved', id: key, tool, decision });
     return decision;
@@ -133,7 +162,9 @@ export function approvalState(scope = '') {
 
 export function revokeAlways(scope, key) {
   const set = always.get(scope);
-  return !!(set && set.delete(key));
+  const gone = !!(set && set.delete(key));
+  if (gone) alwaysChanged(scope);
+  return gone;
 }
 
 export function forgetScope(scope) {

@@ -206,7 +206,10 @@ export class Sfx {
   setMuted(m) {
     this.muted = m;
     if (this.master) this.master.gain.setTargetAtTime(m ? 0 : this.volume, this.ctx.currentTime, 0.03);
-    if (m) this.humStop();
+    if (m) {
+      this.humStop();
+      if (this.drone) this.castDrone(0);
+    }
   }
 
   // Voice budget: big moments can schedule thousands of nodes. Past a soft cap, quiet layers
@@ -1552,20 +1555,126 @@ export class Sfx {
     this.noise({ dur: 0.25, vol: 0.08, type: 'bandpass', f: 900, q: 4, wet: 0.05 });
   }
 
-  // active-reload grades: perfect climbs the scale with the streak
-  castHit(grade, streak) {
+  // the needle game (CAST CHAIN). A hit climbs the scale with the chain (Peggle), gets a strike, a body and a
+  // sub that grow with the chain's step, and coins; PERFECT adds a bright bell and shimmer. A miss is a soft,
+  // low knock with one dull coin: it says "not that one" without punishing the ear.
+  castHit(grade, chain = 0, stage = 0) {
     if (!this.live) return;
-    if (grade === 'perfect') {
-      const f = hz(penta(5 + Math.min(9, streak)) + 12);
-      this.tone({ f, dur: 0.6, vol: 0.09, wet: 0.5 });
-      this.tone({ f: f * 2, dur: 0.35, vol: 0.035, wet: 0.5 });
-      this.noise({ dur: 0.25, vol: 0.08, type: 'highpass', f: 6500, wet: 0.6 });
-      this.tone({ f: 140, f2: 60, dur: 0.1, vol: 0.15, wet: 0 });
-    } else if (grade === 'good') {
-      this.tone({ f: hz(penta(7) + 12), type: 'triangle', dur: 0.2, vol: 0.06, wet: 0.3 });
-    } else {
-      this.tone({ f: 180, f2: 120, type: 'square', dur: 0.09, vol: 0.04, wet: 0.05 });
+    const pan = (Math.random() - 0.5) * 0.4;
+    if (grade === 'miss') {
+      this.tone({ f: 210, f2: 150, type: 'triangle', dur: 0.08, vol: 0.05, wet: 0.08 });
+      this._clink({ base: 1300 * jitter(0.05), vol: 0.025, decay: 0.07, partials: 2, pan, wet: 0.05 });
+      return;
     }
+    const perfect = grade === 'perfect';
+    const f = hz(penta(5 + Math.min(16, chain)) + 12);
+    this.noise({ dur: 0.012, vol: 0.18 + 0.03 * stage, type: 'highpass', f: 3200, wet: 0.03, pan });
+    this.tone({ f: 160, f2: 60, dur: 0.12 + 0.03 * stage, vol: 0.2 + 0.04 * stage, wet: 0.03 });
+    if (perfect || stage >= 2) this.sub({ f: 72, f2: 36, dur: 0.25 + 0.06 * stage, vol: 0.18 + 0.05 * stage });
+    this.tone({ f, type: perfect ? 'sine' : 'triangle', dur: perfect ? 0.7 : 0.35, vol: perfect ? 0.09 : 0.065, wet: 0.5, pan });
+    this.tone({ f: f / 2, type: 'triangle', dur: 0.3, vol: 0.04, wet: 0.3 }); // the octave below: weight
+    if (perfect) {
+      this.tone({ f: f * 2, dur: 0.4, vol: 0.04, wet: 0.55, pan });
+      this.noise({ dur: 0.3, vol: 0.08, type: 'highpass', f: 6500, wet: 0.6 });
+    }
+    this.jangle(2 + stage * 2 + (perfect ? 3 : 0), 0.18 + stage * 0.04, 0.045, 0.01);
+  }
+
+  // TAP RUSH: every tap. Layered like a game hit (a sharp strike + a body + a thump, and a sub from the second
+  // step), in one of three timbres that never repeat twice in a row (wood, metal, glass); then coins that climb
+  // a pentatonic ladder with the rush (one more coin per step), an accent bell at every 15th tap, and a "kyuin"
+  // with a bell on a crit. light: the scene played its own hit (the SKILL CAST needle) — coins and pitch only.
+  tapHit({ n = 1, stage = 0, crit = false, light = false, voice = 0 } = {}) {
+    if (!this.live || !this.gate('tap', 40)) return;
+    const pan = (Math.random() - 0.5) * 0.6;
+    const W = 0.55 + stage * 0.12 + (crit ? 0.4 : 0);
+    if (!light) {
+      this.noise({ dur: 0.012, vol: 0.16 * W, type: 'highpass', f: 3200 + Math.random() * 1500, wet: 0.02, pan });
+      if (voice === 0) this.noise({ dur: 0.06 + 0.04 * W, vol: 0.22 * W, type: 'bandpass', f: 900 + 200 * stage, q: 1.4, wet: 0.05, pan }); // wood
+      else if (voice === 1) [1, 2.76].forEach((m, i) => this.tone({ f: 420 * m * jitter(0.02), dur: 0.12 + 0.05 * W, vol: (0.05 - i * 0.02) * W, wet: 0.25, pan })); // metal
+      else this.tone({ f: 1760 * jitter(0.03), f2: 1320, dur: 0.12, vol: 0.05 * W, wet: 0.4, pan }); // glass
+      this.tone({ f: 150, f2: 55, dur: 0.09 + 0.03 * stage, vol: 0.2 * W, wet: 0.02 });
+      if (stage >= 2 || crit) this.sub({ f: 70, f2: 34, dur: 0.22 + 0.05 * stage, vol: 0.14 + 0.05 * stage + (crit ? 0.12 : 0) });
+    }
+    const step = (n - 1) % 15;
+    this.tone({ t: 0.005, f: hz(penta(7 + step) + 12), type: 'triangle', dur: 0.16, vol: 0.05, wet: 0.35, pan });
+    const coins = 1 + stage + (crit ? 4 : 0);
+    for (let i = 0; i < coins; i++) this._clink({ t: 0.008 + i * 0.022 + Math.random() * 0.01, base: 2100 + Math.random() * 1400 + step * 60, vol: 0.035, decay: 0.12 + Math.random() * 0.1, partials: 3, pan: pan + (Math.random() - 0.5) * 0.4 });
+    if (step === 14) this.bell({ t: 0.03, f: hz(penta(17) + 12), vol: 0.05, dur: 0.9 });
+    if (crit) {
+      this.kyuin({ t: 0.02, vol: 0.05, high: 1.1 });
+      this.bell({ t: 0.05, f: hz(penta(15) + 12), vol: 0.06, dur: 1.0 });
+    }
+  }
+
+  // a GRAND CAST stage: the spell's next level lands with an impact and a sub an octave lower than the last
+  // stage's, a chord whose key rises a step per stage, and from stage 4 a peal of bells (celebrate() adds its
+  // own fanfare of that level on top)
+  grandStage(stage = 1) {
+    if (!this.live) return;
+    const p = Math.min(1.3, 0.45 + stage * 0.11);
+    this.impact({ power: p });
+    this.sub({ f: 64 - Math.min(24, stage * 3), f2: 28, dur: 0.6 + stage * 0.08, vol: Math.min(0.5, 0.25 + stage * 0.04) });
+    const key = Math.min(12, stage * 2);
+    [0, 4, 7, 12].forEach((s, i) => this.tone({ t: 0.04 + i * 0.03, f: hz(key + s), type: 'triangle', dur: 1.1, vol: 0.04, wet: 0.6 }));
+    this.tone({ t: 0.04, f: hz(key - 12), type: 'sawtooth', dur: 0.9, vol: 0.03, wet: 0.3 }); // one octave below the chord
+    if (stage >= 4) this.bellTower({ t: 0.1, n: Math.min(8, stage), vol: 0.04 });
+    if (stage >= 6) this.crash({ t: 0.05, vol: 0.1 });
+  }
+
+  // the spell released (its tool's result came): a huge impact, a crash, a long jangle and hopper of coins sized
+  // by the stage it reached, bells, and the tally ticking up
+  grandRelease(stage = 1) {
+    if (!this.live) return;
+    this.impact({ power: Math.min(1.4, 0.7 + stage * 0.1) });
+    this.crash({ t: 0.04, vol: 0.11 });
+    this.jangle(Math.min(60, 18 + stage * 6), 0.6 + stage * 0.08, 0.055, 0.05);
+    this.hopper({ t: 0.15, dur: Math.min(2.4, 0.6 + stage * 0.22), rate: 20, vol: 0.035 });
+    this.bellTower({ t: 0.2, n: Math.min(9, 3 + stage), vol: 0.045 });
+    this.tally(Math.min(16, 6 + stage), 0.5 + stage * 0.06, 0.2);
+  }
+
+  // the GRAND CAST drone: a low, slowly beating chord under a growing spell. level = its stage (0 stops it); each
+  // stage opens the filter and adds weight, so the wait sounds bigger the longer it runs
+  castDrone(level = 0) {
+    if (!this.live || this.muted) level = 0;
+    const D = this.drone;
+    if (!level) {
+      if (!D) return;
+      const t0 = this.ctx.currentTime;
+      D.g.gain.cancelScheduledValues(t0);
+      D.g.gain.setTargetAtTime(0.0001, t0, 0.3);
+      D.oscs.forEach((o) => o.stop(t0 + 1.5));
+      this.drone = null;
+      return;
+    }
+    if (!D) {
+      const ctx = this.ctx;
+      const t0 = ctx.currentTime;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      const flt = ctx.createBiquadFilter();
+      flt.type = 'lowpass';
+      flt.Q.value = 3;
+      flt.frequency.value = 200;
+      const oscs = [[55, 'sawtooth'], [55.4, 'sawtooth'], [82.4, 'triangle'], [110.2, 'sine']].map(([f, type]) => {
+        const o = ctx.createOscillator();
+        o.type = type;
+        o.frequency.value = f;
+        o.connect(flt);
+        o.start(t0);
+        return o;
+      });
+      flt.connect(g);
+      this._route(g, 0.45, 0);
+      this.drone = { g, flt, oscs, level: 0 };
+    }
+    const d = this.drone;
+    if (d.level === level) return;
+    d.level = level;
+    const t0 = this.ctx.currentTime;
+    d.g.gain.setTargetAtTime(Math.min(0.07, 0.022 + level * 0.006), t0, 0.4);
+    d.flt.frequency.setTargetAtTime(Math.min(2400, 220 + level * 220), t0, 0.5);
   }
 
   // success: whoosh + rarity chord + coins sized by the output
@@ -1866,12 +1975,4 @@ export class Sfx {
     this.noise({ dur: 0.01, vol: 0.04, type: 'bandpass', f: 3200, q: 3, wet: 0.05 });
   }
 
-  // a running tool passed 10 s / 30 s / 60 s / 120 s…: a short rising figure, longer for each mark
-  castMilestone(level = 1) {
-    if (!this.live) return;
-    const notes = [[0, 7], [0, 4, 7], [0, 4, 7, 12], [0, 4, 7, 12, 16]][Math.min(3, Math.max(0, level - 1))];
-    notes.forEach((s, i) => this.note('chip', { t: i * 0.07, semi: 12 + s, dur: 0.09, vol: 0.05 }));
-    if (level >= 2) this.noise({ dur: 0.25, vol: 0.04, type: 'bandpass', f: 1200, f2: 6000, q: 1.2, wet: 0.2 });
-    if (level >= 3) this.bell({ t: notes.length * 0.07, f: hz(36), vol: 0.045, dur: 1.1 });
-  }
 }

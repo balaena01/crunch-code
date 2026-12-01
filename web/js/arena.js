@@ -231,12 +231,60 @@ const textUnits = (s) => {
 };
 const numId = (id) => Number(String(id).replace(/\D+/g, '')) || 0;
 // waiting for the AI: after WAIT_AFTER seconds without an event the scene says so (a counter, motion, a tick
-// every WAIT_BEAT seconds). A tool that runs long ticks every LONG_PULSE seconds and is marked at longMark(i).
+// every WAIT_BEAT seconds). A tool that runs long ticks every LONG_PULSE seconds and grows a GRAND CAST.
 export const WAIT_AFTER = 3;
 const WAIT_BEAT = 2;
 const LONG_PULSE = 2.5;
-const LONG_MARKS = [10, 30, 60, 120, 300, 600];
-export const longMark = (i) => (i < LONG_MARKS.length ? LONG_MARKS[i] : 600 + (i - LONG_MARKS.length + 1) * 300);
+
+// TAP RUSH: every tap on the arena pays Cr, in every scene. Taps less than RUSH_WINDOW s apart count up; at each
+// step the Cr of every tap is multiplied and the hit gets heavier (hit-stop, a shake that knocks the screen back
+// from the finger, an impact flash, more coins, a bigger number, a fuller sound). Each step is announced with
+// celebrate() at its own level (1 … 5), like a slot machine's bigger wins. (The Guitar Hero multiplier steps up
+// every 10 notes; here the steps come sooner, then spread out.)
+const RUSH_WINDOW = 1.0;
+export const RUSH = [
+  { at: 0, mult: 1, name: '' },
+  { at: 8, mult: 1.5, name: 'RUSH' },
+  { at: 20, mult: 2, name: 'BARRAGE' },
+  { at: 40, mult: 3, name: 'FEVER' },
+  { at: 70, mult: 4, name: 'OVERDRIVE' },
+  { at: 110, mult: 6, name: 'GOD HAND' },
+];
+const stepOf = (table, n) => {
+  let s = 0;
+  for (let i = 1; i < table.length; i++) if (n >= table[i].at) s = i;
+  return s;
+};
+export const rushStage = (n) => stepOf(RUSH, n);
+// the heat colours (blue → green → red → gold → rainbow), one per step
+const STEP_COLORS = [C.ink, C.cyan, C.mint, C.red, '#ffd23f'];
+const stepColor = (s, t) => (s >= 5 ? `hsl(${Math.round((t * 240) % 360)},100%,66%)` : STEP_COLORS[Math.max(0, s)]);
+
+// CAST CHAIN: needle hits in a row on the SKILL CAST ring. Each step raises the Cr of the hits and of the card's
+// release; a miss halves the chain instead of ending it (it should not break the mood).
+export const CAST = [
+  { at: 0, mult: 1 },
+  { at: 3, mult: 1.5 },
+  { at: 6, mult: 2 },
+  { at: 10, mult: 3 },
+  { at: 15, mult: 4 },
+  { at: 25, mult: 6 },
+];
+export const castStage = (n) => stepOf(CAST, n);
+
+// GRAND CAST: a tool that keeps running grows a spell, one stage at each of these seconds (then every 90 s):
+// circles that multiply and turn, pillars of light, a circle the size of the arena, lightning, a rune sky. Each
+// stage is a celebrate() of its level; when the result comes the spell is released and pays grandBonus(stage).
+const GRAND = [4, 10, 20, 35, 55, 85, 130, 200];
+export const grandAt = (i) => (i < GRAND.length ? GRAND[i] : GRAND[GRAND.length - 1] + (i - GRAND.length + 1) * 90);
+export const grandStage = (sec) => {
+  let s = 0;
+  while (sec >= grandAt(s)) s++;
+  return s;
+};
+const GRAND_NAMES = ['', 'MANA SURGE', 'TWIN CIRCLE', 'PILLARS OF LIGHT', 'GRAND CIRCLE', 'ARCANE STORM', 'SKYFALL RUNES', 'ASTRAL GATE', 'ETERNAL CHANT'];
+const grandName = (s) => (s < GRAND_NAMES.length ? GRAND_NAMES[s] : `${GRAND_NAMES[GRAND_NAMES.length - 1]} ×${s - GRAND_NAMES.length + 2}`);
+export const grandBonus = (stage, dividend = 1) => (stage > 0 ? Math.ceil(6 * Math.pow(stage, 1.6) * dividend) : 0);
 // 9 → "9s", 75 → "1:15"
 export const fmtSecs = (s) => {
   s = Math.max(0, Math.floor(s));
@@ -277,6 +325,10 @@ export class Arena {
     this.hold = null;
     this.pc = { n: 0, lastAt: -9, total: 0, fired: {}, pop: 0, ever: 0 };
     this.idle = { power: 0, mult: 1, combo: 0, kick: 0, scroll: 0, spin: 0 };
+    // TAP RUSH (tapStrike): the taps in a row, the impacts drawn on top, the screen knocked back from the finger
+    this.rush = { n: 0, at: -9, stage: 0, best: 0, lastShape: -1, lastVoice: -1 };
+    this.impacts = [];
+    this.recoil = { x: 0, y: 0 };
     // waiting: seconds since the AI's last event while a turn runs and nothing waits on you (main.js: waiting())
     this.quiet = 0;
     this.wt = { n: 0, beatAt: -9 };
@@ -329,7 +381,9 @@ export class Arena {
     this.pf = null;
     this.th = null;
     this.wr = null;
-    this.tl = { queue: [], cur: null, inv: [], chain: 0, multi: 0, lastResultAt: -9, lastCallAt: -9 };
+    // cast: the CAST CHAIN of needle hits, kept for the whole turn (across cards)
+    this.tl = { queue: [], cur: null, inv: [], chain: 0, multi: 0, lastResultAt: -9, lastCallAt: -9, cast: { chain: 0, best: 0, stage: 0 } };
+    if (this.sfx && this.sfx.castDrone) this.sfx.castDrone(0);
     this.wf = null;
     this.res = null;
     this.pm = null;
@@ -733,7 +787,7 @@ export class Arena {
       this.shake = Math.max(this.shake, crit ? 9 : 4);
     }
     this.spawn(x, y, crit ? 26 : 10, { colors: [C.lemon, C.orange, '#fff'], speed: 300, g: 600, life: 0.5 });
-    return Math.ceil(drill);
+    return Math.ceil(2 * drill);
   }
 
   drawPrefill(g) {
@@ -984,11 +1038,11 @@ export class Arena {
     }
   }
 
+  // a star near the finger pops (worth 2); anywhere else the tap goes to the core in the middle, which flares
   clickThink(x, y) {
-    const T = this.th;
-    if (!T) return 0;
+    const T = this.ensureThink();
     let best = -1;
-    let bd = 30 * 30;
+    let bd = 34 * 34;
     T.nodes.forEach((n, i) => {
       const d = (n.sx - x) ** 2 + (n.sy - y) ** 2;
       if (d < bd) {
@@ -996,26 +1050,20 @@ export class Arena {
         best = i;
       }
     });
+    const insight = this.econ.effect('insight');
     if (best < 0) {
-      // the core in the middle can always be hit (it is all there is while the thinking text does not come)
       const cx = this.w / 2;
       const cy = this.h * 0.5;
-      const reach = Math.max(36, Math.min(this.w, this.h) * 0.16);
-      if ((x - cx) ** 2 + (y - cy) ** 2 <= reach * reach) {
-        T.energy = Math.min(1, T.energy + 0.2);
-        T.coreHit = 1;
-        this.spawn(cx, cy, 14, { colors: [C.grape, C.cyan, '#fff'], speed: 200, g: 0, life: 0.5 });
-        if (!this.reduceMotion) this.ring(cx, cy, reach * 1.6, C.grape, 0.4, 3);
-        this.sfx.pop();
-        return Math.ceil(this.econ.effect('insight'));
-      }
-      this.spawn(x, y, 4, { colors: [C.grape], speed: 80, g: 0, life: 0.4 });
-      return 0;
+      T.energy = Math.min(1, T.energy + 0.2);
+      T.coreHit = 1;
+      this.spawn(cx, cy, 14, { colors: [C.grape, C.cyan, '#fff'], speed: 200, g: 0, life: 0.5 });
+      if (!this.reduceMotion) this.ring(cx, cy, Math.min(this.w, this.h) * 0.25, C.grape, 0.4, 3);
+      return { base: Math.ceil(2 * insight) };
     }
     const n = T.nodes.splice(best, 1)[0];
     this.spawn(n.sx, n.sy, 16, { colors: [n.color, '#fff'], speed: 180, g: 0, life: 0.6 });
     this.sfx.pop();
-    return Math.ceil(2 * this.econ.effect('insight'));
+    return { base: Math.ceil(3 * insight) };
   }
 
   drawThink(g) {
@@ -1101,7 +1149,7 @@ export class Arena {
     g.arc(cx, cy, 4 + T.energy * 7 + T.coreHit * 5, 0, TAU);
     g.fill();
 
-    // a thinking block that sends no text: how long it has been thinking, and that the text does not come
+    // a thinking block that sends no text: how long it has been thinking (the seconds only)
     if (this.thinkBlind) {
       const el = this.t - T.startedAt;
       g.save();
@@ -1118,11 +1166,6 @@ export class Arena {
       g.font = `${Math.round(clamp(H * 0.075, 16, 26))}px ${FONT_DISPLAY}`;
       g.fillStyle = C.ink;
       g.fillText(`${el.toFixed(el < 10 ? 1 : 0)}s`, cx, cy + R * 0.32 + Math.round(clamp(H * 0.075, 16, 26)) + 6);
-      if (el > 1.2) {
-        g.font = `12px ${FONT_BODY}`;
-        g.fillStyle = 'rgba(246,239,255,0.8)';
-        g.fillText(fitText(g, t('arena.think.hidden'), W - 24), cx, Math.min(H - 10, cy + R * 0.32 + Math.round(clamp(H * 0.075, 16, 26)) + 26));
-      }
       g.restore();
     }
 
@@ -1301,11 +1344,12 @@ export class Arena {
     return Math.max(60, (this.h - 90) * 0.3);
   }
 
+  // the coins fall onto the hoard (they count toward the CASH OUT line); the coin sound is the TAP RUSH's
   clickWrite(x, y) {
+    const Wr = this.ensureWrite();
     this.spawn(x, y, 10, { colors: [C.mint, C.lemon], speed: 260, g: 700, life: 0.6 });
-    this.spawn(x, y, 5, { colors: ['#ffd23f'], speed: 240, g: 800, life: 1.0, kind: 'coin' });
-    this.sfx.jangle(5, 0.15, 0.04);
-    return Math.ceil(this.econ.effect('dividend'));
+    for (let i = 0; i < 2; i++) Wr.falling.push({ ch: '◆', x: clamp(x / this.w + (Math.random() - 0.5) * 0.06, 0.04, 0.96), y, vy: -120 - Math.random() * 80, color: C.lemon, lucky: false }); // i18n-ok: a coin glyph
+    return this.tapBase();
   }
 
   drawWrite(g) {
@@ -1535,12 +1579,15 @@ export class Arena {
     return Math.min(3, 1 + 0.7 * this.tl.queue.length);
   }
 
+  // the caster stands far enough from the left edge for its whole needle ring (on a phone 17 % of the width is not)
   casterPos() {
-    return { x: this.w * 0.17, y: this.h * 0.54 };
+    const R = this.castRing();
+    return { x: Math.max(this.w * 0.17, R + this.needleWidth(R) + 14), y: this.h * 0.54 };
   }
 
   stageBox() {
-    const x = this.w * 0.34;
+    const R = this.castRing();
+    const x = Math.max(this.w * 0.34, this.casterPos().x + R + this.needleWidth(R) + 16);
     const y = 40;
     const w = this.w - x - 12;
     const h = this.h - y - 40;
@@ -1552,9 +1599,10 @@ export class Arena {
     return { cw: 118 * s, ch: 156 * s };
   }
 
+  // the caster's ring (the needle game): at least 42 px, so it reads on a phone
   castRing() {
     const { ch } = this.cardSize();
-    return Math.min(ch * 0.68, this.w * 0.15);
+    return Math.max(42, Math.min(ch * 0.72, this.w * 0.17));
   }
 
   focusCast() {
@@ -1601,16 +1649,18 @@ export class Arena {
       const bytes = res.output.length;
       const el = Math.max(0, res.at - (c.workStart || res.at));
       const over = el > 3 ? 1 + Math.min(2, (el - 3) * 0.2) : 1;
-      const mult = (1 + 0.5 * c.charge) * (1 + 0.15 * (c.chain - 1)) * over;
+      const castMult = CAST[T.cast.stage].mult; // the CAST CHAIN raises every card's release too
+      const mult = (1 + 0.5 * c.charge) * (1 + 0.15 * (c.chain - 1)) * over * castMult;
       const size = Math.min(1, Math.log2(1 + bytes / 64) / 8);
       const amount = Math.ceil((3 + Math.log2(1 + bytes / 64)) * this.econ.effect('dividend') * mult);
       this.sfx.spellRelease(c.r.tier, size);
       this.spawn(b.cx, b.cy, 40, { colors: [c.r.color, '#fff', C.lemon], speed: 340, g: 0, life: 0.6 });
       this.ring(b.cx, b.cy, Math.min(b.w, b.h) * 0.6, c.r.color, 0.45, 6);
       this.ring(c.px, c.py, 70, c.r.color, 0.35, 4);
-      const tags = [c.charge >= 0.5 ? `CHARGE ×${(1 + 0.5 * c.charge).toFixed(1)}` : '', over > 1 ? `OVERCHANNEL ×${over.toFixed(1)}` : '', c.chain >= 2 ? `CHAIN ×${(1 + 0.15 * (c.chain - 1)).toFixed(2)}` : ''].filter(Boolean).join('  ');
+      const tags = [c.charge >= 0.5 ? `CHARGE ×${(1 + 0.5 * c.charge).toFixed(1)}` : '', over > 1 ? `OVERCHANNEL ×${over.toFixed(1)}` : '', c.chain >= 2 ? `CHAIN ×${(1 + 0.15 * (c.chain - 1)).toFixed(2)}` : '', castMult > 1 ? `CAST ×${castMult}` : ''].filter(Boolean).join('  ');
       if (tags) this.pop(b.cx, b.y + b.h - 6, tags, C.lemon, 11);
       this.loot(amount, b.cx, b.cy, Math.min(12, 3 + Math.round(Math.log2(1 + amount))));
+      if (c.grand) this.grandRelease(c);
     } else {
       this.sfx.fizzle();
       this.shake = Math.max(this.shake, 7);
@@ -1630,6 +1680,8 @@ export class Arena {
       this.startCard(next);
     }
     const c = T.cur;
+    // the GRAND CAST's drone: on while a growing spell is on the stage, heavier with each stage, off otherwise
+    this.sfx.castDrone(live && c && c.phase === 'work' && !c.result ? c.grand || 0 : 0);
     if (!c) return;
     const ts = c.ts || 1;
     if (!live) {
@@ -1704,8 +1756,9 @@ export class Arena {
     }
   }
 
-  // a tool that keeps running (a long Bash): a clock tick every 2.5 s that the card breathes on, and a mark
-  // at 10 s, 30 s, 1:00, 2:00, 5:00, 10:00 (then every 5 minutes) — each a little bigger than the one before
+  // a tool that keeps running (a long Bash) grows a GRAND CAST: a clock tick every 2.5 s that the card breathes
+  // on, and a stage at 4 s, 10 s, 20 s, 35 s, 55 s, 1:25, 2:10, 3:20 (then every 90 s). Each stage is a
+  // celebrate() of its level with a heavier sound; the spell (drawGrand) gets bigger and wider with each.
   updateLongCast(c) {
     const el = this.t - c.workStart;
     const n = Math.floor(el / LONG_PULSE);
@@ -1718,60 +1771,246 @@ export class Arena {
         this.ring(c.px, c.py, this.castRing() + 14, rarityColor(c.r.tier, this.t), 0.5, 2);
       }
     }
-    c.markI = c.markI || 0;
-    if (el >= longMark(c.markI)) {
-      const secs = longMark(c.markI);
-      c.markI++;
-      const lv = Math.min(4, c.markI);
-      c.mark = { secs, lv, at: this.t };
-      this.sfx.castMilestone(lv);
-      const R = this.castRing();
-      this.pop(c.px, Math.max(30, c.py - R - 30), `LONG CAST ${fmtSecs(secs)}`, lv >= 3 ? C.orange : C.lemon, 15 + lv * 3);
-      if (!this.reduceMotion) {
-        this.ring(c.px, c.py, R * 1.6 + lv * 18, lv >= 3 ? C.orange : C.lemon, 0.6, 2 + lv);
-        this.spawn(c.px, c.py, 12 + lv * 8, { colors: [C.lemon, '#fff', c.r.color], speed: 200 + lv * 40, g: 0, life: 0.6 });
-        this.shake = Math.max(this.shake, 1 + lv * 2);
-        if (lv >= 3) this.flashAll = Math.max(this.flashAll, 0.08);
-      }
+    const s = grandStage(el);
+    if (s <= (c.grand || 0)) return;
+    c.grand = s;
+    c.grandAt = this.t;
+    const lv = Math.min(5, s);
+    const col = stepColor(Math.min(5, Math.ceil(s * 0.66)), this.t);
+    this.sfx.grandStage(s);
+    this.celebrate(lv, `${grandName(s)}!`, { sub: `GRAND CAST LV ${s} · ${fmtSecs(el)}`, color: col, rainbow: s >= 7, x: c.px, y: c.py, kind: s % 2 ? 'special' : 'raid' });
+    const R = this.castRing();
+    this.pop(c.px, Math.max(30, c.py - R - 34), `LV ${s}`, col, 18 + Math.min(5, s) * 3);
+    if (!this.reduceMotion) {
+      this.ring(c.px, c.py, R * 1.8 + s * 26, col, 0.7, 3 + Math.min(6, s));
+      if (s >= 4) this.ring(this.w / 2, this.h / 2, Math.max(this.w, this.h) * 0.75, col, 0.9, 5);
+      this.spawn(c.px, c.py, 20 + Math.min(6, s) * 10, { colors: [col, '#fff', C.lemon], speed: 220 + s * 40, g: 0, life: 0.8 });
+      this.shake = Math.max(this.shake, 3 + Math.min(6, s) * 2);
+      this.flashAll = Math.max(this.flashAll, 0.06 + Math.min(6, s) * 0.03);
     }
   }
 
+  // the result of a grown spell: it is released, and pays out by the stage it reached (grandBonus)
+  grandRelease(c) {
+    const s = c.grand;
+    const bonus = grandBonus(s, this.econ.effect('dividend'));
+    const col = stepColor(Math.min(5, Math.ceil(s * 0.66)), this.t);
+    const b = this.stageBox();
+    this.sfx.grandRelease(s);
+    this.celebrate(Math.min(5, 1 + Math.ceil(s / 2)), 'SPELL RELEASE!', { sub: `GRAND CAST LV ${s} · +${fmt(bonus)} ◆`, color: col, rainbow: s >= 6, x: b.cx, y: b.cy, kind: 'money' });
+    this.pop(b.cx, b.cy - 20, `+${fmt(bonus)}`, C.lemon, 26 + Math.min(6, s) * 4);
+    if (!this.reduceMotion) {
+      this.flashAll = Math.max(this.flashAll, 0.25 + Math.min(6, s) * 0.04);
+      this.shake = Math.max(this.shake, 8 + Math.min(6, s) * 2);
+      this.hitstopReq(0.08 + Math.min(6, s) * 0.01);
+      for (let i = 0; i < Math.min(4, 1 + Math.floor(s / 2)); i++) this.ring(b.cx, b.cy, Math.max(this.w, this.h) * (0.4 + i * 0.25), i % 2 ? '#fff' : col, 0.6 + i * 0.15, 6 - i);
+      this.spawn(b.cx, b.cy, 30 + Math.min(6, s) * 12, { colors: ['#ffd23f', '#fff3a8', '#e09f1c'], kind: 'coin', speed: 420 + s * 30, g: 700, life: 1.6 });
+    }
+    this.loot(bonus, b.cx, b.cy, Math.min(20, 6 + s * 2), C.lemon);
+  }
+
+  // the GRAND CAST itself, by stage, growing between stages too (k = stage + how far to the next):
+  //   1 a rune circle on the floor under the caster   2 a second circle around the caster, turning the other way
+  //   3 pillars of light from the floor circle         4 a circle the size of the arena
+  //   5 lightning from the caster to the stage         6+ runes falling over the whole arena
+  // back: drawn behind the card and the stage; front: in front of them. Nothing moves with reduced motion.
+  drawGrand(g, c, front) {
+    const s = c.grand || 0;
+    if (!s || this.reduceMotion || c.phase !== 'work') return;
+    const el = this.t - c.workStart;
+    const a0 = grandAt(s - 1);
+    const k = s + clamp((el - a0) / (grandAt(s) - a0), 0, 1);
+    const t = this.t;
+    const col = stepColor(Math.min(5, Math.ceil(s * 0.66)), t);
+    const R = this.castRing();
+    const cx = c.px;
+    const cy = c.py;
+    const W = this.w;
+    const H = this.h;
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    if (!front) {
+      const fy = Math.min(H - 20, cy + R * 0.95);
+      const rx = R * (1.1 + 0.22 * k);
+      // 1: the floor circle (flattened), dashes turning, runes on its rim
+      g.strokeStyle = col;
+      g.globalAlpha = 0.55 + 0.25 * Math.sin(t * 3);
+      g.lineWidth = 2.5;
+      g.beginPath();
+      g.ellipse(cx, fy, rx, rx * 0.3, 0, 0, TAU);
+      g.stroke();
+      g.setLineDash([10, 8]);
+      g.lineDashOffset = -t * 40;
+      g.beginPath();
+      g.ellipse(cx, fy, rx * 0.78, rx * 0.23, 0, 0, TAU);
+      g.stroke();
+      g.setLineDash([]);
+      g.font = `${Math.round(10 + k)}px ${FONT_DISPLAY}`;
+      g.fillStyle = col;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      const runes = 10 + Math.round(k * 2);
+      for (let i = 0; i < runes; i++) {
+        const a = (i / runes) * TAU + t * 0.7;
+        g.fillText(RUNE_GLYPHS[i % RUNE_GLYPHS.length], cx + Math.cos(a) * rx * 0.9, fy + Math.sin(a) * rx * 0.27);
+      }
+      // 2: a circle around the caster, turning the other way, with a hexagram
+      if (s >= 2) {
+        const r2 = R * (1.25 + 0.12 * k);
+        g.globalAlpha = 0.6;
+        g.lineWidth = 2;
+        g.save();
+        g.translate(cx, cy);
+        g.rotate(-t * 0.8);
+        g.beginPath();
+        g.arc(0, 0, r2, 0, TAU);
+        g.stroke();
+        for (let tri = 0; tri < 2; tri++) {
+          g.beginPath();
+          for (let i = 0; i <= 3; i++) {
+            const a = (i / 3) * TAU + tri * Math.PI / 3;
+            if (i) g.lineTo(Math.cos(a) * r2, Math.sin(a) * r2);
+            else g.moveTo(Math.cos(a) * r2, Math.sin(a) * r2);
+          }
+          g.stroke();
+        }
+        g.restore();
+      }
+      // 3: pillars of light rising from the floor circle
+      if (s >= 3) {
+        const n = 3 + Math.min(5, s - 2);
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * TAU + t * 0.5;
+          const px = cx + Math.cos(a) * rx * 0.85;
+          const py = fy + Math.sin(a) * rx * 0.25;
+          const hgt = (H * 0.45 + k * 18) * (0.75 + 0.25 * Math.sin(t * 5 + i));
+          const gr = g.createLinearGradient(0, py - hgt, 0, py);
+          gr.addColorStop(0, 'rgba(255,255,255,0)');
+          gr.addColorStop(1, col.startsWith('hsl') ? '#ffffff' : col);
+          g.globalAlpha = 0.35;
+          g.fillStyle = gr;
+          g.fillRect(px - 3 - k * 0.4, py - hgt, 6 + k * 0.8, hgt);
+        }
+      }
+    } else {
+      // 4: one circle the size of the arena, centred on it, slow (in front: the stage's terminal is opaque)
+      if (s >= 4) {
+        const RR = Math.min(W, H) * (0.42 + 0.02 * k);
+        g.globalAlpha = 0.5 + 0.15 * Math.sin(t * 2);
+        g.lineWidth = 4;
+        g.save();
+        g.translate(W / 2, H / 2);
+        g.rotate(t * 0.25);
+        g.beginPath();
+        g.arc(0, 0, RR, 0, TAU);
+        g.stroke();
+        g.beginPath();
+        g.arc(0, 0, RR * 0.82, 0, TAU);
+        g.stroke();
+        const n = 16;
+        g.font = `${Math.round(12 + k)}px ${FONT_DISPLAY}`;
+        g.fillStyle = col;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * TAU;
+          g.fillText(RUNE_GLYPHS[(i * 5) % RUNE_GLYPHS.length], Math.cos(a) * RR * 0.91, Math.sin(a) * RR * 0.91);
+        }
+        g.restore();
+      }
+      // motes rising around the caster (from stage 1), more with each stage
+      if (Math.random() < 0.25 + 0.1 * Math.min(6, s)) this.spawn(cx + (Math.random() - 0.5) * R * 2.4, Math.min(H - 20, cy + R), 1, { colors: [col, '#fff'], speed: 60 + s * 12, g: -60 - s * 10, life: 1.2, angle: -Math.PI / 2, spread: 0.4, size: 2 });
+      // 5: lightning from the caster to the stage, a new bolt now and then
+      if (s >= 5) {
+        const box = this.stageBox();
+        if (!c.bolt || t - c.bolt.at > 0.18) c.bolt = { at: t, tx: box.x + Math.random() * box.w, ty: box.y + Math.random() * box.h, seed: Math.random() };
+        const bk = 1 - (t - c.bolt.at) / 0.18;
+        g.globalAlpha = Math.max(0, bk);
+        g.strokeStyle = '#fff';
+        g.lineWidth = 2.5;
+        g.beginPath();
+        g.moveTo(cx, cy);
+        for (let i = 1; i <= 6; i++) {
+          const q = i / 6;
+          g.lineTo(cx + (c.bolt.tx - cx) * q + (i < 6 ? (Math.sin(c.bolt.seed * 50 + i * 7) * 18) : 0), cy + (c.bolt.ty - cy) * q + (i < 6 ? (Math.cos(c.bolt.seed * 30 + i * 5) * 18) : 0));
+        }
+        g.stroke();
+      }
+      // 6+: runes falling over the whole arena
+      if (s >= 6) {
+        g.font = `14px ${FONT_DISPLAY}`;
+        g.fillStyle = col;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        const n = 14 + (s - 6) * 4;
+        for (let i = 0; i < n; i++) {
+          const x = ((i * 97.3) % 1) * W + ((i * 53) % W);
+          const y = ((t * (40 + (i % 5) * 12) + i * 61) % (H + 40)) - 20;
+          g.globalAlpha = 0.25 + 0.2 * Math.sin(t * 3 + i);
+          g.fillText(RUNE_GLYPHS[i % RUNE_GLYPHS.length], x % W, y);
+        }
+      }
+    }
+    g.restore();
+  }
+
+  // the needle game on the caster's ring. A hit (GOOD in the zone, PERFECT in its core) adds to the CAST CHAIN:
+  // each step multiplies the hits' Cr and the card's release, and the hit gets heavier (hit-stop, flash, rings,
+  // a bigger label, a sound that climbs and fills out). The needle speeds up a little and stops at an easy
+  // pace; the zone narrows a little. A miss halves the chain and still pays a small GRAZE. A tap while the ring
+  // is locked (just after a hit or miss), or with no card on the ring, is a plain strike.
   clickTool(x, y) {
     const c = this.focusCast();
-    if (!c) {
-      this.spawn(x, y, 8, { colors: [C.cyan], speed: 160, g: 200, life: 0.4 });
-      this.sfx.tick();
-      return 0;
-    }
-    if (this.t < c.lockUntil) return 0;
+    if (!c || this.t < c.lockUntil) return { base: this.tapBase() };
+    const K = this.tl.cast;
     const R = this.castRing();
     const nx = c.px + Math.cos(c.needle) * R;
     const ny = c.py + Math.sin(c.needle) * R;
     const d = Math.abs(((((c.needle - c.zone.a) % TAU) + TAU * 1.5) % TAU) - Math.PI);
+    const div = this.econ.effect('dividend');
     if (d <= c.zone.w / 2) {
       const perfect = d <= c.zone.core / 2;
+      K.chain++;
+      K.best = Math.max(K.best, K.chain);
+      const s = castStage(K.chain);
+      const up = s > K.stage;
+      K.stage = s;
       c.streak = perfect ? c.streak + 1 : 0;
       c.charge = Math.min(6, c.charge + (perfect ? 1 : 0.5));
       // next zone lands a little ahead of the needle (in its direction of travel) so attempts come quickly
       c.zone.a = (((c.needle + Math.sign(c.omega) * Math.PI * (0.35 + Math.random() * 0.45)) % TAU) + TAU) % TAU;
-      c.omega = Math.min(7, Math.abs(c.omega) * 1.12) * (Math.random() < 0.3 ? -Math.sign(c.omega) : Math.sign(c.omega));
-      c.zone.w = Math.max(0.36, c.zone.w * 0.93);
-      c.zone.core = Math.max(0.14, c.zone.core * 0.95);
-      c.lockUntil = this.t + 0.15;
+      c.omega = Math.min(4.2, Math.abs(c.omega) * 1.05) * (Math.random() < 0.25 ? -Math.sign(c.omega) : Math.sign(c.omega));
+      c.zone.w = Math.max(0.6, c.zone.w * 0.97);
+      c.zone.core = Math.max(0.24, c.zone.core * 0.98);
+      c.lockUntil = this.t + 0.12;
       c.kick = 1;
-      this.sfx.castHit(perfect ? 'perfect' : 'good', c.streak);
-      this.spawn(nx, ny, perfect ? 30 : 14, { colors: perfect ? [C.lemon, '#fff', c.r.color] : [c.r.color, '#fff'], speed: perfect ? 300 : 180, g: 0, life: 0.5 });
-      this.ring(nx, ny, perfect ? 60 : 35, perfect ? C.lemon : c.r.color, 0.3, 3);
-      this.pop(nx, ny - 16, perfect ? (c.streak >= 2 ? `PERFECT ×${c.streak}` : 'PERFECT!') : 'GOOD', perfect ? C.lemon : C.ink, perfect ? 18 : 14);
+      c.hitAt = this.t;
+      c.hitPerfect = perfect;
+      const col = perfect ? C.lemon : stepColor(s, this.t);
+      this.sfx.castHit(perfect ? 'perfect' : 'good', K.chain, s);
+      if (!this.reduceMotion) {
+        this.hitstopReq(perfect ? 0.09 : 0.05);
+        this.flashAll = Math.max(this.flashAll, perfect ? 0.22 : 0.1);
+        this.shake = Math.max(this.shake, (perfect ? 6 : 4) + s * 1.5);
+        this.spawn(nx, ny, (perfect ? 34 : 18) + s * 8, { colors: perfect ? [C.lemon, '#fff', c.r.color] : [col, '#fff'], speed: (perfect ? 340 : 220) + s * 40, g: 0, life: 0.55 });
+        this.ring(nx, ny, (perfect ? 70 : 40) + s * 12, col, 0.35, 4 + s);
+        this.ring(c.px, c.py, R + 18 + s * 6, col, 0.4, 3);
+        if (perfect) this.ring(nx, ny, 120 + s * 20, '#fff', 0.45, 2);
+      }
+      this.pop(nx, ny - 40, perfect ? 'PERFECT!' : 'GOOD', col, (perfect ? 20 : 16) + s * 3);
+      if (K.chain >= 2) this.pop(c.px, Math.max(24, c.py - R - 22), `${t('arena.cast.chain', { n: K.chain })} ×${CAST[s].mult}`, stepColor(s, this.t), 14 + s * 2);
       if (perfect) this.econ.stat('perfects', 1);
-      if (perfect && c.streak >= 3 && c.streak % 3 === 0) this.celebrate(2, `PERFECT ×${c.streak}`, { color: C.lemon, x: nx, y: ny, kind: 'card' });
-      return Math.ceil((perfect ? 2 + c.charge : 1) * this.econ.effect('dividend'));
+      if (up) this.celebrate(s, `CAST CHAIN ×${CAST[s].mult}!`, { sub: t('arena.cast.chain', { n: K.chain }), color: stepColor(s, this.t), rainbow: s >= 5, x: c.px, y: c.py, kind: s % 2 ? 'card' : 'special' });
+      return { base: (perfect ? 3 + c.charge : 2) * div, mult: CAST[s].mult, at: { x: nx, y: ny }, fx: 'light' };
     }
+    // a miss: the chain is halved (not lost), a small GRAZE still pays, and the ring locks only briefly
+    K.chain = Math.floor(K.chain / 2);
+    K.stage = castStage(K.chain);
     c.streak = 0;
-    c.lockUntil = this.t + 0.45; // accuracy over speed
-    this.sfx.castHit('miss', 0);
-    this.pop(nx, ny - 14, 'MISS', C.dim, 13);
-    return 0;
+    c.lockUntil = this.t + 0.25;
+    this.sfx.castHit('miss', K.chain, K.stage);
+    this.pop(nx, ny - 40, 'GRAZE', C.dim, 14);
+    return { base: Math.ceil(div), at: { x: nx, y: ny }, fx: 'light' };
   }
 
   drawCardBack(g, c, w, h) {
@@ -1976,35 +2215,13 @@ export class Arena {
     });
     g.restore();
     g.globalAlpha = 1;
-    // active-reload zone + needle
-    g.lineCap = 'round';
-    g.strokeStyle = 'rgba(255,225,79,0.4)';
-    g.lineWidth = 7;
-    g.beginPath();
-    g.arc(0, 0, R, c.zone.a - c.zone.w / 2, c.zone.a + c.zone.w / 2);
-    g.stroke();
-    g.strokeStyle = C.lemon;
-    g.lineWidth = 8 + Math.sin(this.t * 10) * 1.5;
-    g.shadowColor = C.lemon;
-    g.shadowBlur = 12;
-    g.beginPath();
-    g.arc(0, 0, R, c.zone.a - c.zone.core / 2, c.zone.a + c.zone.core / 2);
-    g.stroke();
-    g.shadowBlur = 0;
-    const locked = this.t < c.lockUntil;
-    g.strokeStyle = locked ? C.dim : '#fff';
-    g.lineWidth = 3;
-    g.beginPath();
-    g.moveTo(Math.cos(c.needle) * (R - 16), Math.sin(c.needle) * (R - 16));
-    g.lineTo(Math.cos(c.needle) * (R + 9), Math.sin(c.needle) * (R + 9));
-    g.stroke();
-    g.lineCap = 'butt';
     g.restore();
-    // the card leans toward the stage and thrusts on every beat
+    // the card leans toward the stage and thrusts on every beat (a little smaller while it casts, so the
+    // needle ring around it stays clear)
     g.save();
     g.translate(c.px + c.kick * 10, c.py + Math.sin(this.t * 3) * 2);
     g.rotate(0.06 + c.kick * 0.08);
-    g.scale(1 + c.kick * 0.06, 1 + c.kick * 0.06);
+    g.scale(0.8 + c.kick * 0.05, 0.8 + c.kick * 0.05);
     this.drawCard(g, c, cw, ch);
     if (c.phase === 'payoff' && !c.result.ok) {
       const k = clamp((this.t - c.payoffAt) / 0.35, 0, 1);
@@ -2022,40 +2239,137 @@ export class Arena {
       }
     }
     g.restore();
-    // a long run: a ring filling toward the next mark (10 s, 30 s, 1:00 …)
+    // the needle game, over the card so nothing hides it
+    this.drawNeedle(g, c, R);
+    const lw = this.needleWidth(R);
+    // a long run: a ring filling toward the next GRAND CAST stage
     const long = c.phase === 'work' && !c.result && el >= LONG_PULSE;
     if (long) {
-      const i = c.markI || 0;
-      const prev = i ? longMark(i - 1) : 0;
-      const k = clamp((el - prev) / (longMark(i) - prev), 0, 1);
+      const i = c.grand || 0;
+      const prev = i ? grandAt(i - 1) : 0;
+      const k = clamp((el - prev) / (grandAt(i) - prev), 0, 1);
       g.save();
       g.translate(c.px, c.py);
       g.lineWidth = 3;
-      g.strokeStyle = 'rgba(255,255,255,0.12)';
+      g.strokeStyle = 'rgba(255,255,255,0.14)';
       g.beginPath();
-      g.arc(0, 0, R + 14, 0, TAU);
+      g.arc(0, 0, R + lw + 12, 0, TAU);
       g.stroke();
-      g.strokeStyle = i >= 2 ? C.orange : C.lemon;
+      g.strokeStyle = stepColor(Math.min(5, Math.ceil(i * 0.66)), this.t);
       g.beginPath();
-      g.arc(0, 0, R + 14, -Math.PI / 2, -Math.PI / 2 + TAU * k);
+      g.arc(0, 0, R + lw + 12, -Math.PI / 2, -Math.PI / 2 + TAU * k);
       g.stroke();
       g.restore();
     }
     g.textAlign = 'center';
     g.textBaseline = 'alphabetic';
     const tags = [c.phase === 'work' ? (el < 10 ? `${el.toFixed(1)}s` : fmtSecs(el)) : 'RESOLVING'];
+    if (c.grand) tags.push(`LV ${c.grand}`);
     if (c.charge > 0) tags.push(`${'◆'.repeat(Math.floor(c.charge))}${c.charge % 1 ? '◇' : ''}`);
     // the running time grows with the wait, so it can be read from across the room (or on a phone)
     const big = c.phase === 'work' && el >= 3;
     g.font = big ? `${Math.round(clamp(R * 0.32, 12, 17))}px ${FONT_DISPLAY}` : `9px ${FONT_MONO}`;
-    g.fillStyle = big ? ((c.markI || 0) >= 2 ? C.orange : C.lemon) : hot ? C.orange : C.dim;
-    g.fillText(tags.join('  '), c.px, Math.min(this.h - 34, c.py + R + (long ? 30 : 14)));
+    g.fillStyle = big ? stepColor(Math.min(5, Math.ceil((c.grand || 0) * 0.66)), this.t) : hot ? C.orange : C.dim;
+    g.fillText(tags.join('  '), c.px, Math.min(this.h - 34, c.py + R + lw + (long ? 30 : 18)));
     if (hot) {
       g.globalAlpha = 0.6 + 0.4 * Math.sin(this.t * 10);
       g.font = `10px ${FONT_DISPLAY}`;
       g.fillText('OVERCHANNEL', c.px, c.py - R - 6);
       g.globalAlpha = 1;
     }
+  }
+
+  needleWidth(R) {
+    return clamp(R * 0.17, 7, 13);
+  }
+
+  // the needle ring, drawn to read on a phone: a dark backing and a wide track; the zone glows brighter as the
+  // needle comes near; the core is white-hot; the needle is a bar with a round head and a short trail; around it
+  // a meter fills toward the next CAST CHAIN step; a hit flashes the whole ring
+  drawNeedle(g, c, R) {
+    const K = this.tl.cast;
+    const s = K.stage;
+    const lw = this.needleWidth(R);
+    const col = stepColor(s, this.t);
+    const d = Math.abs(((((c.needle - c.zone.a) % TAU) + TAU * 1.5) % TAU) - Math.PI);
+    const near = clamp(1 - (d - c.zone.w / 2) / 0.9, 0, 1);
+    const locked = this.t < c.lockUntil;
+    const arc = (r, a0, a1) => {
+      g.beginPath();
+      g.arc(0, 0, r, a0, a1);
+      g.stroke();
+    };
+    g.save();
+    g.translate(c.px, c.py);
+    g.lineCap = 'round';
+    g.strokeStyle = 'rgba(0,0,0,0.78)';
+    g.lineWidth = lw + 7;
+    arc(R, 0, TAU);
+    g.strokeStyle = 'rgba(255,255,255,0.3)';
+    g.lineWidth = lw;
+    arc(R, 0, TAU);
+    g.strokeStyle = C.lemon;
+    g.globalAlpha = 0.5 + 0.5 * near;
+    g.lineWidth = lw + 3 * near;
+    arc(R, c.zone.a - c.zone.w / 2, c.zone.a + c.zone.w / 2);
+    g.globalAlpha = 1;
+    g.strokeStyle = '#fff';
+    g.lineWidth = lw + 4;
+    g.shadowColor = C.lemon;
+    g.shadowBlur = 10 + 10 * near;
+    arc(R, c.zone.a - c.zone.core / 2, c.zone.a + c.zone.core / 2);
+    g.shadowBlur = 0;
+    // the CAST CHAIN meter around the outside
+    const next = CAST[s + 1];
+    const frac = next ? (K.chain - CAST[s].at) / (next.at - CAST[s].at) : 1;
+    if (K.chain > 0) {
+      g.strokeStyle = col;
+      g.lineWidth = 4;
+      arc(R + lw / 2 + 5, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(frac, 0, 1));
+    }
+    // the needle: trail, a dark-outlined bar, a round head
+    const dir = Math.sign(c.omega) || 1;
+    for (let i = 3; i >= 1; i--) {
+      const a = c.needle - dir * 0.08 * i;
+      g.globalAlpha = 0.28 / i;
+      g.fillStyle = '#fff';
+      g.beginPath();
+      g.arc(Math.cos(a) * R, Math.sin(a) * R, lw * 0.6, 0, TAU);
+      g.fill();
+    }
+    g.globalAlpha = 1;
+    const x0 = Math.cos(c.needle) * (R - lw - 7);
+    const y0 = Math.sin(c.needle) * (R - lw - 7);
+    const x1 = Math.cos(c.needle) * (R + lw + 7);
+    const y1 = Math.sin(c.needle) * (R + lw + 7);
+    g.strokeStyle = '#0b0717';
+    g.lineWidth = 8;
+    g.beginPath();
+    g.moveTo(x0, y0);
+    g.lineTo(x1, y1);
+    g.stroke();
+    g.strokeStyle = locked ? C.dim : '#fff';
+    g.lineWidth = 4.5;
+    g.beginPath();
+    g.moveTo(x0, y0);
+    g.lineTo(x1, y1);
+    g.stroke();
+    g.fillStyle = locked ? C.dim : '#fff';
+    g.strokeStyle = '#0b0717';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.arc(Math.cos(c.needle) * R, Math.sin(c.needle) * R, lw * 0.75, 0, TAU);
+    g.fill();
+    g.stroke();
+    // a hit: the ring flashes in the chain's colour
+    const hk = c.hitAt ? (this.t - c.hitAt) / 0.25 : 1;
+    if (hk < 1 && !this.reduceMotion) {
+      g.globalAlpha = 1 - hk;
+      g.strokeStyle = c.hitPerfect ? '#fff' : col;
+      g.lineWidth = lw + 8;
+      arc(R, 0, TAU);
+    }
+    g.restore();
   }
 
   drawTools(g) {
@@ -2069,6 +2383,7 @@ export class Arena {
     g.strokeRect(box.x, box.y, box.w, box.h);
     g.restore();
     const c = T.cur;
+    if (c) this.drawGrand(g, c, false); // a long tool's growing spell, behind everything else
     if (c && c.act && (c.phase === 'work' || c.phase === 'payoff' || c.phase === 'exit')) {
       g.save();
       if (c.phase === 'exit') g.globalAlpha = 1 - clamp((this.t - c.exitAt) / (0.35 / c.ts), 0, 1);
@@ -2078,7 +2393,10 @@ export class Arena {
     if (c) {
       if (c.phase === 'summon') this.drawSummon(g, c, cw, ch);
       else if (c.phase === 'reveal') this.drawReveal(g, c, cw, ch);
-      else if (c.phase === 'work' || c.phase === 'payoff') this.drawCaster(g, c, cw, ch);
+      else if (c.phase === 'work' || c.phase === 'payoff') {
+        this.drawCaster(g, c, cw, ch);
+        this.drawGrand(g, c, true);
+      }
       else if (c.phase === 'exit' && c.result.ok) {
         const k = clamp((this.t - c.exitAt) / (0.35 / c.ts), 0, 1);
         g.save();
@@ -2630,9 +2948,11 @@ export class Arena {
     }
   }
 
+  // a minion pops (worth 3); while the boss lives every other tap is a thrown weapon that pays when it lands
+  // (null); after the raid a tap is a plain strike
   clickWorkflow(x, y, crit, repeat) {
     const Wf = this.wf;
-    if (!Wf) return 0;
+    if (!Wf) return repeat ? null : { base: this.tapBase() };
     const div = this.econ.effect('dividend');
     for (let i = 0; i < Wf.minions.length; i++) {
       const mn = Wf.minions[i];
@@ -2642,15 +2962,16 @@ export class Arena {
         this.spawn(mn.x, mn.y, 6, { colors: ['#ffd23f'], speed: 220, g: 600, life: 1.0, kind: 'coin' });
         this.hitstopReq(0.03);
         this.sfx.minionPop();
-        return Math.ceil(3 * div);
+        return { base: Math.ceil(3 * div) };
       }
     }
     // anywhere else in the arena: every input becomes an attack on the boss
     if (this.raidAlive()) {
       if (repeat) this.playerFlurry(x, y);
       else this.playerSmash(x, y, crit);
+      return null; // paid on impact
     }
-    return 0; // paid on impact
+    return repeat ? null : { base: this.tapBase() };
   }
 
   drawBoss(g, ph, b, bp) {
@@ -4048,18 +4369,15 @@ export class Arena {
 
   pmClick(x, y, crit, repeat) {
     const P = this.pm;
-    if (!P) return 0;
+    if (!P) return repeat ? null : { base: this.tapBase() };
     if (P.stage === 'gate' || (P.stage === 'deal' && P.gateWanted)) {
-      // the table is the PARTY SELECT screen's handle: clicking it opens the screen again
-      if (!repeat) {
-        if (this.onPartyClick) this.onPartyClick();
-        this.spawn(x, y, 8, { colors: [C.lemon, '#fff'], speed: 150, g: 100, life: 0.45 });
-        this.sfx.tick();
-      }
-      return 0;
+      // the table is the PARTY SELECT screen's handle: clicking it opens the screen again (and still pays)
+      if (repeat) return null;
+      if (this.onPartyClick) this.onPartyClick();
+      return { base: this.tapBase() };
     }
     if (P.stage === 'plan' || P.stage === 'deal') {
-      if (repeat) return 0;
+      if (repeat) return null;
       let best = -1;
       let bd = 28 * 28;
       P.runes.forEach((r, i) => {
@@ -4073,23 +4391,15 @@ export class Arena {
         const r = P.runes.splice(best, 1)[0];
         this.spawn(r.x, r.y, 14, { colors: [r.color, '#fff'], speed: 170, g: 0, life: 0.5 });
         this.sfx.pop();
-        return Math.ceil(this.econ.effect('insight'));
+        return { base: Math.ceil(3 * this.econ.effect('insight')) };
       }
-      this.spawn(x, y, 6, { colors: [C.grape, C.cyan], speed: 120, g: 0, life: 0.4 });
-      this.sfx.tick();
-      return 0;
+      return { base: this.tapBase() };
     }
     const L = P.stage === 'field' ? this.pmPickLane(x, y) : null;
-    if (!L) {
-      if (!repeat) {
-        this.spawn(x, y, 8, { colors: [C.pink, C.cyan], speed: 160, g: 200, life: 0.5 });
-        this.sfx.tick();
-      }
-      return 0;
-    }
+    if (!L) return repeat ? null : { base: this.tapBase() }; // JUDGEMENT, MERGE TITAN, the finale: a plain strike
     if (repeat) this.pmFlurry(L, x, y);
     else this.pmSmash(L, x, y, crit);
-    return 0; // paid on impact
+    return null; // paid on impact
   }
 
   pmSmash(L, x, y, crit) {
@@ -7233,11 +7543,8 @@ export class Arena {
   // locale keys for the scene on screen: tap = one tap, hold = a long press (null: a long press does
   // nothing more). Matches click() / clickXxx below and the rapid repeat in frame().
   tapHint() {
-    const none = { tap: 'arena.tap.none', hold: null };
+    const strike = { tap: 'arena.tap.strike', hold: null }; // every scene pays: a plain strike where nothing else is
     switch (this.scene) {
-      case 'idle':
-      case 'clear':
-        return { tap: 'arena.tap.idle', hold: null };
       case 'prefill':
         return { tap: this.pf && this.pf.walls.some((w) => !w.broken) ? 'arena.tap.prefill' : 'arena.tap.prefillDone', hold: 'arena.tap.rapid' };
       case 'think':
@@ -7245,21 +7552,21 @@ export class Arena {
       case 'write':
         return { tap: 'arena.tap.write', hold: null };
       case 'tool':
-        return this.tl.cur || this.tl.queue.length ? { tap: 'arena.tap.tool', hold: null } : none;
+        return this.focusCast() ? { tap: 'arena.tap.tool', hold: null } : strike;
       case 'workflow':
-        return this.raidAlive() ? { tap: 'arena.tap.raid', hold: 'arena.tap.rush' } : none;
+        return this.raidAlive() ? { tap: 'arena.tap.raid', hold: 'arena.tap.rush' } : strike;
       case 'party': {
         const P = this.pm;
-        if (!P) return none;
+        if (!P) return strike;
         if (P.stage === 'gate' || (P.stage === 'deal' && P.gateWanted)) return { tap: 'arena.tap.partyGate', hold: null };
         if (P.stage === 'plan' || P.stage === 'deal') return { tap: 'arena.tap.partyPlan', hold: null };
         if (this.pmFighting()) return { tap: 'arena.tap.partyField', hold: 'arena.tap.rush' };
-        return none;
+        return strike;
       }
       case 'boss':
         return { tap: 'arena.tap.boss', hold: null };
       default:
-        return none;
+        return strike;
     }
   }
 
@@ -7286,7 +7593,6 @@ export class Arena {
     };
     item(t(touch ? 'arena.tap.tapLabel' : 'arena.tap.clickLabel'), t(h.tap));
     if (h.hold) item(t('arena.tap.holdLabel'), t(h.hold));
-    el.classList.toggle('quiet', h.tap === 'arena.tap.none' || h.tap === 'arena.tap.idle' || h.tap === 'arena.tap.boss');
     // a short highlight when it changes (style.css; none with reduced motion)
     el.classList.remove('changed');
     void el.offsetWidth;
@@ -7308,37 +7614,187 @@ export class Arena {
       }
     }
     const crit = Math.random() < this.econ.effect('crit');
-    let reward = 0;
+    // each scene does its own part of the hit and says what it is worth: { base, mult?, at?, fx? }, or null when
+    // the hit is a thrown weapon that pays when it lands (RAID, the party field)
+    let hit;
     switch (this.scene) {
       case 'prefill':
-        reward = this.clickPrefill(x, y, crit);
+        hit = { base: this.clickPrefill(x, y, crit) };
         break;
       case 'think':
-        reward = this.clickThink(x, y);
+        hit = this.clickThink(x, y);
         break;
       case 'write':
-        reward = this.clickWrite(x, y);
+        hit = { base: this.clickWrite(x, y) };
         break;
       case 'tool':
-        reward = this.clickTool(x, y);
+        hit = this.clickTool(x, y);
         break;
       case 'workflow':
-        reward = this.clickWorkflow(x, y, crit, repeat);
+        hit = this.clickWorkflow(x, y, crit, repeat);
         break;
       case 'party':
-        reward = this.pmClick(x, y, crit, repeat);
+        hit = this.pmClick(x, y, crit, repeat);
         break;
       default:
         if (repeat) return;
-        this.kick(0.5, false);
-        this.spawn(x, y, 8, { colors: [C.pink, C.cyan], speed: 160, g: 200, life: 0.5 });
-        this.sfx.tick();
+        hit = this.clickGeneric(x, y);
     }
-    if (reward > 0) {
-      if (crit) reward *= 5;
-      this.pop(x, y - 12, `+${fmt(reward)}${crit ? ' CRIT' : ''}`, crit ? C.lemon : C.ink, crit ? 20 : 15);
-      if (this.onReward) this.onReward(reward, e.clientX, e.clientY, crit);
+    if (!hit) return;
+    const { amount, stage } = this.tapStrike(x, y, crit, hit.base, hit);
+    if (this.onReward) {
+      const r = this.c.getBoundingClientRect();
+      const at = hit.at || { x, y };
+      this.onReward(amount, r.left + at.x, r.top + at.y, crit, stage);
     }
+  }
+
+  // what a plain tap is worth before the TAP RUSH multiplier (2, so every step shows: 2 → 3 → 4 → 6 → 8 → 12)
+  tapBase() {
+    return Math.ceil(2 * this.econ.effect('dividend'));
+  }
+
+  // a scene with no tap game of its own (IDLE, RESULT, a BOSS waiting, the party's JUDGEMENT …): a plain strike.
+  // The idle crystal is knocked by it
+  clickGeneric() {
+    if (this.scene === 'idle') this.idle.kick = Math.min(1.6, this.idle.kick + 0.5);
+    return { base: this.tapBase() };
+  }
+
+  // TAP RUSH: the shared part of every tap. Counts the rush, pays base × step multiplier × (5 on a crit), and gives
+  // the hit its weight by step: hit-stop, a shake that knocks the screen back from the finger, an impact flash
+  // (its shape never the same twice in a row), rings, sparks, coins, a number that grows with the rush, and a
+  // layered sound with coins that climb in pitch. A new step is a celebrate() of that level. With reduced motion
+  // only the number, the sound and the rush counter stay.
+  // opts.at: where the number goes (the SKILL CAST needle); opts.fx 'light': the scene made the big hit itself;
+  // opts.mult: the scene's own multiplier (the CAST CHAIN)
+  tapStrike(x, y, crit, base = 1, { at = null, fx = 'full', mult = 1 } = {}) {
+    const R = this.rush;
+    R.n = this.t - R.at <= RUSH_WINDOW ? R.n + 1 : 1;
+    R.at = this.t;
+    R.best = Math.max(R.best, R.n);
+    const s = rushStage(R.n);
+    const up = s > R.stage;
+    R.stage = s;
+    const st = RUSH[s];
+    const amount = Math.max(1, Math.round(Math.max(1, base) * st.mult * mult * (crit ? 5 : 1)));
+    const col = crit ? C.lemon : stepColor(s, this.t);
+    const light = fx === 'light';
+    let voice = Math.floor(Math.random() * 3);
+    if (voice === R.lastVoice) voice = (voice + 1) % 3;
+    R.lastVoice = voice;
+    this.sfx.tapHit({ n: R.n, stage: s, crit, light, voice });
+    if (!this.reduceMotion) {
+      this.hitstopReq(crit ? 0.075 : (light ? 0.012 : 0.022) + s * 0.009);
+      this.shake = Math.max(this.shake, crit ? 11 : (light ? 1.5 : 2.5) + s * 1.6);
+      // the screen is knocked back, away from where the finger landed
+      const dx = x - this.w / 2;
+      const dy = y - this.h / 2;
+      const d = Math.hypot(dx, dy) || 1;
+      const push = (crit ? 12 : 3 + s * 1.8) * (light ? 0.5 : 1);
+      this.recoil.x = clamp(this.recoil.x - (dx / d) * push, -24, 24);
+      this.recoil.y = clamp(this.recoil.y - (dy / d) * push, -24, 24);
+      this.flashAll = Math.max(this.flashAll, crit ? 0.2 : 0.03 + s * 0.025);
+      let shape = Math.floor(Math.random() * 3);
+      if (shape === R.lastShape) shape = (shape + 1) % 3;
+      R.lastShape = shape;
+      this.impacts.push({ x, y, born: this.t, s, crit, shape, color: col });
+      if (this.impacts.length > 24) this.impacts.shift();
+      this.ring(x, y, crit ? 110 : 30 + s * 16, col, 0.32, 3 + s);
+      if (s >= 3 || crit) this.ring(x, y, crit ? 170 : 60 + s * 18, '#fff', 0.45, 2);
+      this.spawn(x, y, crit ? 34 : 8 + s * 6, { colors: [col, '#fff', C.lemon], speed: 240 + s * 50 + (crit ? 200 : 0), g: 300, life: 0.45 });
+      this.spawn(x, y, crit ? 12 : 2 + s * 2, { colors: ['#ffd23f', '#fff3a8', '#e09f1c'], kind: 'coin', speed: 320 + s * 30, g: 900, life: 1.1, angle: -Math.PI / 2, spread: 1.6 });
+    }
+    // the number grows with the rush (and a crit): a long rush reads as a big one
+    const p = at || { x, y };
+    const size = Math.round((17 + s * 5 + Math.min(8, R.n * 0.12)) * (crit ? 1.45 : 1));
+    this.pop(p.x, p.y - 14, `+${fmt(amount)}${crit ? ' CRIT!' : ''}`, col, size, (Math.random() - 0.5) * 0.25);
+    if (up) {
+      // a new step: the slot machine's bigger win, at its level (the kinds alternate, so it is not the same twice)
+      this.celebrate(s, `${st.name}!`, { sub: `×${st.mult} Cr · ${t('arena.rush.hits', { n: R.n })}`, color: stepColor(s, this.t), rainbow: s >= 5, x, y, kind: s % 2 ? 'special' : 'money' });
+      if (!this.reduceMotion) this.ring(this.w / 2, this.h / 2, Math.max(this.w, this.h) * 0.7, stepColor(s, this.t), 0.6, 6);
+    }
+    return { amount, stage: s };
+  }
+
+  // the rush counter: the taps in a row, the multiplier, and a bar for the time left to keep it going
+  drawRush(g) {
+    const R = this.rush;
+    if (R.n < 3 || this.t - R.at > RUSH_WINDOW) return;
+    if (this.scene === 'workflow' || (this.scene === 'party' && this.pmFighting())) return; // RAID counts its own hits
+    const s = R.stage;
+    const left = 1 - (this.t - R.at) / RUSH_WINDOW;
+    const col = stepColor(s, this.t);
+    const cx = this.w / 2;
+    const y = Math.min(78, this.h * 0.3);
+    const beat = this.reduceMotion ? 0 : Math.max(0, 1 - (this.t - R.at) / 0.15);
+    g.save();
+    g.textAlign = 'center';
+    g.textBaseline = 'alphabetic';
+    g.font = `${Math.round(22 + s * 4 + beat * 6)}px ${FONT_DISPLAY}`;
+    g.lineWidth = 5;
+    g.lineJoin = 'round';
+    g.strokeStyle = '#0b0717';
+    const label = `${t('arena.rush.hits', { n: R.n })}${RUSH[s].mult > 1 ? `  ×${RUSH[s].mult}` : ''}`;
+    g.strokeText(label, cx, y);
+    g.fillStyle = col;
+    g.fillText(label, cx, y);
+    const bw = 120 + s * 14;
+    g.fillStyle = 'rgba(255,255,255,0.15)';
+    g.fillRect(cx - bw / 2, y + 6, bw, 4);
+    g.fillStyle = col;
+    g.fillRect(cx - bw / 2, y + 6, bw * left, 4);
+    // the next step: how many taps to go
+    const next = RUSH[s + 1];
+    if (next) {
+      g.font = `10px ${FONT_DISPLAY}`;
+      g.fillStyle = C.dim;
+      g.fillText(`NEXT ${next.name} ×${next.mult} · ${next.at - R.n}`, cx, y + 22);
+    }
+    g.restore();
+  }
+
+  // the impact flashes of the taps: a starburst, an X or a diamond, white-hot for a tenth of a second
+  drawImpacts(g) {
+    if (!this.impacts.length) return;
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    for (let i = this.impacts.length - 1; i >= 0; i--) {
+      const it = this.impacts[i];
+      const k = (this.t - it.born) / (it.crit ? 0.22 : 0.14);
+      if (k >= 1) {
+        this.impacts.splice(i, 1);
+        continue;
+      }
+      const R = (it.crit ? 46 : 18 + it.s * 6) * (0.6 + 0.6 * ease(k));
+      g.globalAlpha = 1 - k;
+      g.fillStyle = '#fff';
+      g.beginPath();
+      g.arc(it.x, it.y, R * 0.35 * (1 - k), 0, TAU);
+      g.fill();
+      g.strokeStyle = it.color;
+      g.lineWidth = 2 + it.s * 0.6 + (it.crit ? 2 : 0);
+      g.beginPath();
+      const rays = it.shape === 0 ? 10 + it.s * 2 : it.shape === 1 ? 4 : 8;
+      for (let r = 0; r < rays; r++) {
+        const a = (r / rays) * TAU + (it.shape === 1 ? Math.PI / 4 : 0);
+        const r0 = it.shape === 2 ? R * 0.55 : R * 0.3;
+        const r1 = it.shape === 2 ? R * 0.8 : R * (r % 2 ? 0.8 : 1.15);
+        g.moveTo(it.x + Math.cos(a) * r0, it.y + Math.sin(a) * r0);
+        g.lineTo(it.x + Math.cos(a) * r1, it.y + Math.sin(a) * r1);
+      }
+      g.stroke();
+      if (it.shape === 2) {
+        g.beginPath();
+        g.moveTo(it.x, it.y - R);
+        g.lineTo(it.x + R * 0.6, it.y);
+        g.lineTo(it.x, it.y + R);
+        g.lineTo(it.x - R * 0.6, it.y);
+        g.closePath();
+        g.stroke();
+      }
+    }
+    g.restore();
   }
 
   // ── frame ───────────────────────────────────────────────────────────
@@ -7392,6 +7848,13 @@ export class Arena {
       g.translate((Math.random() - 0.5) * this.shake, (Math.random() - 0.5) * this.shake);
       this.shake *= Math.pow(0.002, dt);
     }
+    // a tap knocks the screen back from the finger; it springs back in about a tenth of a second
+    if (Math.abs(this.recoil.x) + Math.abs(this.recoil.y) > 0.2) {
+      g.translate(this.recoil.x, this.recoil.y);
+      const k = Math.pow(0.0005, dt);
+      this.recoil.x *= k;
+      this.recoil.y *= k;
+    }
     g.textBaseline = 'alphabetic';
     switch (this.scene) {
       case 'idle':
@@ -7429,6 +7892,8 @@ export class Arena {
     }
     if (this.waitShown()) this.drawWait(g);
     this.drawParts(g);
+    this.drawImpacts(g);
+    this.drawRush(g);
     if (this.scene === 'party') this.drawPartyTop(g);
     this.drawShield(g); // over every scene: a kernel refusal can come at any time
     g.restore();

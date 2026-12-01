@@ -409,10 +409,11 @@ const arena = new Arena($('arena'), {
   onPartyClick: () => party.reopen(),
   sfx,
   econ,
-  onReward: (amount, x, y, crit) => {
+  // a tap paid (arena.tapStrike): stage = the TAP RUSH step, so a longer rush throws more coins at the counter
+  onReward: (amount, x, y, crit, stage = 0) => {
     heat.tap(crit);
     econ.add(amount, 'click');
-    flyCoins(crit ? 5 : 1, { x, y });
+    flyCoins(Math.min(14, (crit ? 5 : 1) + stage * 2), { x, y });
   },
   onLoot: ({ amount, x, y, count, color }) => {
     heat.hit(0.2);
@@ -506,6 +507,23 @@ function paintSound() {
 }
 // phones: MENU ← LOG → STATUS swipe pages (mobile.js)
 const mobile = new Mobile({ onLayout: () => arena.resize() });
+// iPhone: tapping the arena fast must not zoom the page. touch-action: manipulation (style.css) is not enough
+// there: WebKit still zooms on a double tap over an absolutely positioned element, which the arena canvas is. A
+// second touchend within 350 ms is cancelled (the arena already took the tap on pointerdown). Two fingers (pinch)
+// are never cancelled, and buttons, fields and the BOSS card keep their own taps.
+function noDoubleTapZoom(el) {
+  if (!el) return;
+  let last = 0;
+  el.addEventListener('touchend', (e) => {
+    if (e.touches.length || e.changedTouches.length !== 1) return;
+    if (e.target && e.target.closest && e.target.closest('button, a, input, textarea, select, .encounter')) return;
+    const now = performance.now();
+    if (now - last < 350) e.preventDefault();
+    last = now;
+  }, { passive: false });
+}
+noDoubleTapZoom(document.querySelector('.arena-panel'));
+noDoubleTapZoom($('m-row'));
 startMarquee(); // labels cut off with "…" slide to show the rest (phones only); text cut after a few lines scrolls up (every screen)
 // phone notifications: tell the server while this device is looking (no push then), and open a tapped one
 startPushPresence();
@@ -3207,8 +3225,8 @@ function encMore() {
 }
 $('enc-body').addEventListener('scroll', encMore, { passive: true });
 window.addEventListener('resize', () => !$('encounter').hidden && encMore());
-// "… {heads} …" with each head as <code>, joined by "or"
-function headsInto(node, key, heads) {
+// "… {heads} …" with each head as <code>, joined by "or"; a read-only command's head says so (ro: a Set of them)
+function headsInto(node, key, heads, ro = new Set()) {
   const [before, after = ''] = t(key, { heads: '\u0000' }).split('\u0000');
   node.append(before);
   heads.forEach((h, i) => {
@@ -3216,6 +3234,7 @@ function headsInto(node, key, heads) {
     const c = document.createElement('code');
     c.textContent = h;
     node.append(c);
+    if (ro.has(h)) node.append(t('main.enc.headRo'));
   });
   node.append(after);
 }
@@ -3228,7 +3247,7 @@ function renderScope(ev) {
     encScope.textContent = t('main.enc.scopeHigh');
     encScope.classList.add('warn');
   } else if (ev.tool === 'run_command' && Array.isArray(ev.heads) && ev.heads.length && !ev.noAlways) {
-    headsInto(encScope, 'main.enc.scopeCmd', ev.heads);
+    headsInto(encScope, 'main.enc.scopeCmd', ev.heads, new Set(Array.isArray(ev.headsReadOnly) ? ev.headsReadOnly : []));
   } else if (ev.tool === 'run_command' && ev.headsWhy) {
     encScope.textContent = t(`main.enc.scopeWhy.${ev.headsWhy}`);
     encScope.classList.add('warn');
@@ -3816,9 +3835,10 @@ if (params.has('swarm')) setTimeout(() => startSwarm(), 1500);
 // dev: ?shield plays a kernel refusal (the rule's shield in the arena)
 if (params.has('shield')) setTimeout(() => (arena.shield(refusalText('busy')), sfx.shield()), 1500);
 // dev: ?boss=github shows the REPO KRAKEN, ?boss=relic the RELIC WARDEN (an equipment tool asking; nothing runs)
-// ?boss=cmd / chain / wrap / subst / code / high: the SHELL DRAGON with what ALWAYS would allow (or why it is not offered)
+// ?boss=cmd / read / chain / wrap / subst / code / high: the SHELL DRAGON with what ALWAYS would allow (or why it is not offered)
 const DEV_CMD_BOSS = {
   cmd: { command: 'node scripts/check.js', heads: ['node scripts/'] },
+  read: { command: 'grep -n "BOSS" web/js/main.js | head -40 && node scripts/check.js > ~/.crunch-code/scratch/dev/check.log', heads: ['grep', 'head', 'node scripts/'], headsReadOnly: ['grep', 'head'] },
   chain: { command: 'git status && npm test 2>&1 | tail -5', heads: ['git status', 'npm test', 'tail -5'] },
   subst: { command: 'git log $(git merge-base HEAD main)..HEAD', headsWhy: 'subst', noAlways: true },
   code: { command: 'node -e "console.log(process.version)"', headsWhy: 'code', noAlways: true },
@@ -3830,7 +3850,7 @@ const DEV_CMD_BOSS = {
 };
 if (DEV_CMD_BOSS[params.get('boss')]) {
   const b = DEV_CMD_BOSS[params.get('boss')];
-  setTimeout(() => openEncounter({ id: 'dev-boss', tool: 'run_command', target: b.command, risk: b.risk || 'medium', preview: `$ ${b.command}\n(cwd: dev - nothing runs)`, heads: b.heads, headsWhy: b.headsWhy, noAlways: !!b.noAlways }), 1500);
+  setTimeout(() => openEncounter({ id: 'dev-boss', tool: 'run_command', target: b.command, risk: b.risk || 'medium', preview: `$ ${b.command}\n(cwd: dev - nothing runs)`, heads: b.heads, headsReadOnly: b.headsReadOnly, headsWhy: b.headsWhy, noAlways: !!b.noAlways }), 1500);
 } else if (params.has('boss')) {
   const gh = params.get('boss') !== 'relic';
   const equip = gh ? { id: 'github', name: 'GitHub', icon: '🐙', color: '#7ee787' } : { id: 'calc', name: 'Calculator', icon: '🧮', color: '#ffb347' };

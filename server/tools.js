@@ -1,4 +1,6 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
@@ -322,7 +324,9 @@ export function runsDownloadedCode(command) {
 // dialect: 'cmd' = cmd.exe reads the line (our run_command on Windows): ' is not a quote there, so a separator
 // inside ' ' is not hidden. 'posix' = sh, bash, zsh or PowerShell: ' ' hides everything.
 
-// split a line into its parts → { parts: [{ text, piped }] } (piped: its input comes from a | before it) or { why }
+// split a line into its parts → { parts: [{ text, piped, redirects }] } or { why }
+// piped: its input comes from a | before it. redirects: where its output goes (> file, >> file, 2> file, &> file);
+// headsOf lets them through only into the session's scratch folder
 function splitParts(line, dialect) {
   // harmless redirections first: 2>&1, >&2, >/dev/null, 2>nul, *>$null, &>/dev/null
   const s = String(line)
@@ -331,12 +335,14 @@ function splitParts(line, dialect) {
   const parts = [];
   let cur = '';
   let piped = false;
+  let redirects = [];
   let dq = false;
   let sq = false;
   const push = (nextPiped) => {
-    if (cur.trim()) parts.push({ text: cur.trim(), piped });
+    if (cur.trim() || redirects.length) parts.push({ text: cur.trim(), piped, redirects });
     cur = '';
     piped = nextPiped;
+    redirects = [];
   };
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
@@ -360,8 +366,27 @@ function splitParts(line, dialect) {
     else if (c === "'") sq = true;
     else if (c === '(' || c === ')') return { why: 'subst' };
     else if (c === '{' || c === '}') return { why: 'block' };
-    else if (c === '>') return { why: 'redirect' };
-    else if (c === '|') {
+    else if (c === '>' || (c === '&' && next === '>')) {
+      // an output redirection: its target is kept for headsOf, and the part's head is judged without it
+      let j = i + (c === '&' ? 2 : 1);
+      if (c === '>' && /(^|\s)[\d*]$/.test(cur)) cur = cur.slice(0, -1); // 2> file, *> file (PowerShell)
+      if (s[j] === '>' || s[j] === '|') j++; // >> and >|
+      while (s[j] === ' ' || s[j] === '\t') j++;
+      let target = '';
+      if (s[j] === '"' || (s[j] === "'" && dialect !== 'cmd')) {
+        const k = s.indexOf(s[j], j + 1);
+        if (k < 0) return { why: 'quote' };
+        target = s.slice(j + 1, k);
+        j = k + 1;
+      } else {
+        while (j < s.length && !/[\s;&|<>()"'`{}]/.test(s[j])) target += s[j++];
+      }
+      // the target must end here: "a"b or a"b" would be read by the shell as one longer name
+      if (!target || (j < s.length && !/[\s;&|<>()]/.test(s[j]))) return { why: 'redirect' };
+      redirects.push(target);
+      i = j - 1;
+      continue;
+    } else if (c === '|') {
       // || runs the next part on failure; | and |& hand it this part's output
       if (next === '|') {
         i++;
@@ -542,7 +567,207 @@ function firstPlain(fam, args) {
   return -1;
 }
 
-// words of one part → { heads } or { why }. ctx: { dialect, depth, piped (its input comes from a pipe) }
+// ── read-only commands: the head is the program (and its read-only options) ──
+// grep -n "x" f, sed -n '1,40p' f, tail -6 → "grep", "sed -n", "tail": one ALWAYS covers other patterns, line numbers
+// and files. Forms that write or run something are left out: they keep the usual head (sed -i, sed's w, awk's
+// print >, git diff --output, find -fprint, sort -o) or ask every time (sed's e, awk's system( and pipes, rg --pre)
+const READ_ONLY = new Set(['grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'cat', 'tac', 'wc', 'ls', 'nl', 'cut', 'echo', 'printf', 'pwd', 'basename', 'dirname', 'realpath', 'which', 'where', 'stat', 'du', 'df', 'diff', 'cmp', 'jq', 'findstr', 'type', 'dir', 'get-content', 'gc', 'get-childitem', 'gci', 'select-string', 'sls', 'get-item', 'gi', 'test-path', 'resolve-path']);
+const READ_ONLY_GIT = new Set(['status', 'log', 'diff', 'show']);
+
+// a sed script → 'read' | 'runs' (the e command, s///e) | 'writes' (w, W, s///w) | 'unknown'
+function sedScriptKind(script) {
+  const s = String(script);
+  const n = s.length;
+  let i = 0;
+  const closes = (d) => {
+    while (i < n) {
+      if (s[i] === '\\') i += 2;
+      else if (s[i++] === d) return true;
+    }
+    return false;
+  };
+  const address = () => {
+    if (/[0-9]/.test(s[i] || '')) {
+      while (/[0-9~]/.test(s[i] || '')) i++;
+      return true;
+    }
+    if (s[i] === '$') return ++i > 0;
+    if (s[i] === '/' || s[i] === '\\') {
+      const d = s[i] === '/' ? '/' : s[i + 1];
+      i += s[i] === '/' ? 1 : 2;
+      if (!d || !closes(d)) return null;
+      while (/[IM]/.test(s[i] || '')) i++;
+      return true;
+    }
+    return false;
+  };
+  for (;;) {
+    while (i < n && /[\s;]/.test(s[i])) i++;
+    if (i >= n) return 'read';
+    let a = address();
+    if (a === null) return 'unknown';
+    if (a) {
+      while (s[i] === ' ') i++;
+      if (s[i] === ',') {
+        i++;
+        while (s[i] === ' ') i++;
+        if (s[i] === '+' || s[i] === '~') {
+          i++;
+          while (/[0-9]/.test(s[i] || '')) i++;
+        } else if (!(a = address())) return 'unknown';
+      }
+    }
+    while (s[i] === ' ' || s[i] === '!') i++;
+    const c = s[i++];
+    if (c === undefined) return 'unknown';
+    if (c === '{' || c === '}') continue;
+    if (c === '#') {
+      while (i < n && s[i] !== '\n') i++;
+      continue;
+    }
+    if (c === 'e') return 'runs';
+    if (c === 'w' || c === 'W') return 'writes';
+    if (c === 's' || c === 'y') {
+      const d = s[i++];
+      if (!d || /[\s\\]/.test(d) || !closes(d) || !closes(d)) return 'unknown';
+      while (c === 's' && /[gpiImMew0-9]/.test(s[i] || '')) {
+        if (s[i] === 'e') return 'runs';
+        if (s[i] === 'w') return 'writes';
+        i++;
+      }
+      continue;
+    }
+    if ('pPdDnNgGhHxlq=QzF'.includes(c)) {
+      while (/[0-9]/.test(s[i] || '')) i++; // q 5, l 70
+      continue;
+    }
+    if ('rRbtT:aic'.includes(c)) {
+      // a file to read (r, R), a label (b, t, T, :) or text (a, i, c): to the end of the line
+      while (i < n && s[i] !== '\n' && (s[i] !== ';' || 'aic'.includes(c))) i++;
+      continue;
+    }
+    return 'unknown';
+  }
+}
+
+// an awk program → 'read' | 'runs' (system(, a pipe to or from a command, gawk's @) | 'writes' (print > file)
+function awkProgramKind(program) {
+  if (/\/inet[46]?\//.test(program)) return 'writes'; // gawk's network files
+  // strings and regular expressions out: they may hold > | or the word system
+  const t = String(program)
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/(^|[(,!~{};&|])(\s*)\/(?:\\.|[^/\\\n])+\//g, '$1$2//');
+  if (/\bsystem\s*\(/.test(t) || /@/.test(t)) return 'runs';
+  if (/\|/.test(t.replace(/\|\|/g, ''))) return 'runs'; // print | "cmd", "cmd" | getline, |&
+  if (/\bprintf?\b[^;{}\n]*>/.test(t)) return 'writes';
+  return 'read';
+}
+
+function sedHead(prog, args) {
+  let quiet = false;
+  let keep = false;
+  const scripts = [];
+  let plainSeen = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') {
+      if (!scripts.length && i + 1 < args.length) scripts.push(args[i + 1]);
+      break;
+    }
+    if (/^--(quiet|silent)$/.test(a)) quiet = true;
+    else if (/^--in-place/.test(a) || /^--file/.test(a)) keep = true;
+    else if (a === '--expression') scripts.push(args[++i] || '');
+    else if (/^--expression=/.test(a)) scripts.push(a.slice(13));
+    else if (/^--(regexp-extended|separate|unbuffered|null-data|posix|sandbox|debug|follow-symlinks|line-length=\d+)$/.test(a)) continue;
+    else if (/^--/.test(a)) keep = true;
+    else if (/^-./.test(a)) {
+      // a cluster of short options: -n, -E, -r, -s, -u, -z, -i[SUFFIX], -e SCRIPT, -f FILE, -l N
+      for (let k = 1; k < a.length; k++) {
+        const o = a[k];
+        if (o === 'n') quiet = true;
+        else if ('Ersuz'.includes(o)) continue;
+        else if (o === 'i' || o === 'f') {
+          keep = true;
+          break;
+        } else if (o === 'e') {
+          scripts.push(k + 1 < a.length ? a.slice(k + 1) : args[++i] || '');
+          break;
+        } else if (o === 'l') {
+          if (k + 1 >= a.length) i++;
+          break;
+        } else {
+          keep = true;
+          break;
+        }
+      }
+    } else if (!plainSeen && !scripts.length) {
+      plainSeen = true;
+      scripts.push(a); // the script; the words after it are files
+    }
+  }
+  const plain = quiet ? `${prog} -n` : prog;
+  if (keep || !scripts.length) return { keep: true, plain };
+  const kinds = scripts.map(sedScriptKind);
+  if (kinds.includes('runs')) return { why: 'code' };
+  if (kinds.some((k) => k !== 'read')) return { keep: true, plain };
+  return { head: plain };
+}
+
+function awkHead(prog, args) {
+  let program = null;
+  let fromSource = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') {
+      if (program === null && i + 1 < args.length) program = args[i + 1];
+      break;
+    }
+    if (/^(-f|--file|-i|--include|-E|--exec)$/.test(a) || /^(-f.|-i.|-E.)/.test(a) || /^--(file|include|exec)=/.test(a)) return { keep: true, plain: prog };
+    if (/^(-l|--load)$/.test(a) || /^-l./.test(a) || /^--load=/.test(a)) return { why: 'code' };
+    if (/^(-e|--source)$/.test(a)) {
+      program = `${fromSource ? `${program}\n` : ''}${args[++i] || ''}`;
+      fromSource = true;
+      continue;
+    }
+    if (/^(-v|-F|--assign|--field-separator)$/.test(a)) {
+      i++;
+      continue;
+    }
+    if (isOpt(a)) continue; // -F: and -vX=1 (glued), --posix…
+    if (program === null) program = a; // the program; the words after it are files
+    else if (!fromSource) break;
+  }
+  if (program === null) return { keep: true, plain: prog };
+  const kind = awkProgramKind(program);
+  if (kind === 'runs') return { why: 'code' };
+  if (kind === 'writes') return { keep: true, plain: prog };
+  return { head: prog };
+}
+
+// → { head } | { why } | { keep, plain } (a form that writes: the usual head, never equal to plain) | null
+function readOnlyHead(prog, name, args) {
+  if (name === 'git') {
+    if (!args.length || !READ_ONLY_GIT.has(args[0])) return null; // options before the subcommand: the usual git head
+    const head = `${prog} ${args[0]}`;
+    return args.some((a) => /^--output(=|$)/.test(a)) ? { keep: true, plain: head } : { head };
+  }
+  if (name === 'rg') return args.some((a) => /^--pre(-glob)?(=|$)/.test(a)) ? { why: 'runs' } : { head: prog };
+  if (name === 'find') return args.some((a) => /^-(fprint0?|fprintf|fls|delete)$/.test(a)) ? { keep: true, plain: prog } : { head: prog };
+  if (name === 'sort') return args.some((a) => /^-[a-zA-Z]*o/.test(a) || /^--(output|compress-program)/.test(a) || /^\/o/i.test(a)) ? { keep: true, plain: prog } : { head: prog };
+  if (name === 'uniq') {
+    let files = 0;
+    for (let i = 0; i < args.length; i++) {
+      if (/^-[fsw]$/.test(args[i])) i++;
+      else if (!isOpt(args[i])) files++;
+    }
+    return files >= 2 ? { keep: true, plain: prog } : { head: prog }; // uniq IN OUT writes OUT
+  }
+  if (name === 'sed' || name === 'gsed') return sedHead(prog, args);
+  if (/^(awk|gawk|mawk|nawk)$/.test(name)) return awkHead(prog, args);
+  return READ_ONLY.has(name) ? { head: prog } : null;
+}
+
+// words of one part → { heads } or { why }. ctx: { dialect, depth, piped (its input comes from a pipe), env }
 function partHeads(raw, ctx) {
   // input redirections (< file, <<EOF, <<<text) are data for most programs, the program itself for an interpreter
   let input = false;
@@ -560,6 +785,8 @@ function partHeads(raw, ctx) {
   let i = 0;
   while (i < words.length && ASSIGN.test(unquote(words[i]))) assigns.push(unquote(words[i++]));
   const withAssigns = (heads) => ({ heads: heads.map((h) => [...assigns, h].join(' ')) });
+  // heads from an unwrapped script: the read-only ones stay marked (readOnly: the heads of read-only commands)
+  const marked = (r) => ({ ...withAssigns(r.heads), ...(r.readOnly ? { readOnly: withAssigns(r.readOnly).heads } : {}) });
   if (i >= words.length) return assigns.length ? { heads: [assigns.join(' ')] } : { why: 'empty' };
   const prog = unquote(words[i]);
   const rawArgs = words.slice(i + 1);
@@ -615,11 +842,22 @@ function partHeads(raw, ctx) {
     }
     if (k >= args.length) return withAssigns([pre.join(' ')]); // nothing to run: the whole part is the head
     let inner;
-    if (shell) inner = headsOf(args.slice(k).join(' '), 'posix', ctx.depth + 1, stdin); // watch: sh -c "<the rest>"
-    else if (w.script) inner = rawArgs.length - k === 1 ? headsOf(args[k], 'cmd', ctx.depth + 1, stdin) : { why: 'code' }; // runas: one string
+    if (shell) inner = headsOf(args.slice(k).join(' '), 'posix', ctx.depth + 1, stdin, ctx.env); // watch: sh -c "<the rest>"
+    else if (w.script) inner = rawArgs.length - k === 1 ? headsOf(args[k], 'cmd', ctx.depth + 1, stdin, ctx.env) : { why: 'code' }; // runas: one string
     else inner = partHeads(rawArgs.slice(k), { ...ctx, depth: ctx.depth + 1, piped: stdin });
     if (inner.why) return inner;
-    return withAssigns(inner.heads.map((h) => `${pre.join(' ')} ${h}`));
+    const wrap = (hs) => withAssigns(hs.map((h) => `${pre.join(' ')} ${h}`)).heads;
+    return { heads: wrap(inner.heads), ...(inner.readOnly ? { readOnly: wrap(inner.readOnly) } : {}) };
+  }
+
+  // a read-only command: the program (and its read-only options), whatever comes after
+  const ro = readOnlyHead(prog, name, args);
+  if (ro && ro.why) return ro;
+  if (ro && ro.head) return { ...withAssigns([ro.head]), readOnly: withAssigns([ro.head]).heads };
+  if (ro && ro.keep) {
+    // a form that writes keeps the usual head; if that would read the same as the read-only head, the whole part
+    const usual = name === 'git' ? `${prog} ${args[0]}` : argHead(prog, fam, args);
+    return withAssigns([usual === ro.plain ? [prog, ...args].join(' ') : usual]);
   }
 
   // git: its options before the subcommand, with their values, and the subcommand
@@ -637,14 +875,14 @@ function partHeads(raw, ctx) {
 
   // a shell: the script inside when it can be taken out; code when it can't
   if (fam === 'sh' || name === 'pwsh' || name === 'powershell' || name === 'cmd') {
-    const inner = (text, dialect) => (ctx.depth < 2 ? headsOf(text, dialect, ctx.depth + 1, stdin) : { why: 'code' });
+    const inner = (text, dialect) => (ctx.depth < 2 ? headsOf(text, dialect, ctx.depth + 1, stdin, ctx.env) : { why: 'code' });
     if (name === 'cmd') {
       const c = args.findIndex((a) => /^\/[ck]$/i.test(a));
       if (c >= 0 && args.slice(0, c).every((a) => /^\/[a-z](:\w*)?$/i.test(a))) {
         const rest = rawArgs.slice(c + 1);
         if (!rest.length) return { why: 'empty' };
         const r = inner(rest.length === 1 && quotedOnce(rest[0]) ? rest[0].slice(1, -1) : rest.join(' '), 'cmd');
-        return r.why ? r : withAssigns(r.heads);
+        return r.why ? r : marked(r);
       }
       if (stdin) return { why: 'code' };
     } else if (fam === 'sh') {
@@ -659,7 +897,7 @@ function partHeads(raw, ctx) {
         // bash -c '<script>' with nothing after it: the script; anything else can't be read for sure
         if (rawArgs.length - k === 1 && quotedOnce(rawArgs[k])) {
           const r = inner(rawArgs[k].slice(1, -1), 'posix');
-          return r.why ? r : withAssigns(r.heads);
+          return r.why ? r : marked(r);
         }
         return { why: 'code' };
       }
@@ -686,11 +924,11 @@ function partHeads(raw, ctx) {
       if (mode === 'command') {
         if (rawArgs.length - k === 1 && quotedOnce(rawArgs[k])) {
           const r = inner(rawArgs[k].slice(1, -1), 'posix');
-          return r.why ? r : withAssigns(r.heads);
+          return r.why ? r : marked(r);
         }
         if (rawArgs.length - k === 1 && args[k] !== '-' && /^[\w.:\\/-]+$/.test(args[k])) {
           const r = inner(args[k], 'posix'); // one plain word: a command without arguments
-          return r.why ? r : withAssigns(r.heads);
+          return r.why ? r : marked(r);
         }
         return { why: 'code' };
       }
@@ -718,22 +956,106 @@ function partHeads(raw, ctx) {
   }
   return withAssigns([argHead(prog, fam, args)]);
 }
+// ── where a line runs, and where it may write ──
+// env: { workspace, scratch: [the session's scratch folder], cwd, sure }. cwd: where the line runs now (a cd moves
+// it); sure: an absolute cd in this line set it, so a relative path can be placed for sure.
+const NO_ENV = { workspace: null, scratch: [], cwd: null, sure: false };
+const inside = (dir, p) => {
+  const rel = path.relative(dir, p);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+// the real location (links followed); a path that does not exist yet through its nearest existing parent
+function realOfSync(p) {
+  let cur = p;
+  const rest = [];
+  for (let k = 0; k < 64; k++) {
+    try {
+      return path.join(fsSync.realpathSync(cur), ...rest);
+    } catch {
+      const up = path.dirname(cur);
+      if (up === cur) return p;
+      rest.unshift(path.basename(cur));
+      cur = up;
+    }
+  }
+  return p;
+}
+const insideReal = (dir, p) => inside(dir, p) && inside(realOfSync(dir), realOfSync(p));
+// a path written in a command → { dir, abs } or null (a variable, a wildcard, or relative with no known cwd).
+// Git Bash's /c/Users/… is C:\Users\… on Windows; ~ is the home folder
+function placePath(p, here) {
+  let s = String(p);
+  if (!s || /[$%*?`]/.test(s) || s === '-') return null;
+  if (process.platform === 'win32') {
+    const m = /^\/([a-zA-Z])(?=\/|$)/.exec(s);
+    if (m) s = `${m[1]}:${s.slice(2) || '\\'}`;
+  }
+  if (s === '~' || /^~[\\/]/.test(s)) s = path.join(os.homedir(), s.slice(1));
+  if (path.isAbsolute(s)) return { dir: path.resolve(s), abs: true };
+  return here.cwd ? { dir: path.resolve(here.cwd, s), abs: false } : null;
+}
+// > target: only into the session's scratch folder (a relative target only when the cwd is known for sure)
+function writable(target, here) {
+  const p = placePath(target, here);
+  if (!p || (!p.abs && !here.sure)) return false;
+  return here.scratch.some((d) => insideReal(d, p.dir));
+}
+// cd / pushd / Set-Location with one place → that place, or null
+function cdTarget(words) {
+  if (!words.length || !/^(cd|chdir|pushd|set-location|sl)$/.test(progName(unquote(words[0])))) return null;
+  const rest = words.slice(1).map(unquote).filter((a) => !/^(\/d|-L|-P|--|-Path|-LiteralPath)$/i.test(a));
+  return rest.length === 1 ? rest[0] : null;
+}
+
 // stdin: the line's input comes from outside (a shell wrapper that is itself fed by a pipe)
-function headsOf(command, dialect, depth, stdin = false) {
+function headsOf(command, dialect, depth, stdin = false, env = NO_ENV) {
   const split = splitParts(command, dialect);
   if (split.why) return split;
   if (!split.parts.length) return { why: 'empty' };
+  const here = { ...env };
   const heads = [];
+  const readOnly = [];
+  const skipped = [];
   for (const part of split.parts) {
-    const r = partHeads(wordsOf(part.text), { dialect, depth, piped: part.piped || stdin });
+    // output into the session's scratch folder is fine; anywhere else asks every time
+    for (const t of part.redirects) if (!writable(t, here)) return { why: 'redirect' };
+    if (!part.text) continue;
+    const words = wordsOf(part.text);
+    // a cd into the workspace or into the scratch folder is not a head
+    const to = cdTarget(words);
+    if (to != null) {
+      const p = placePath(to, here);
+      if (p && [here.workspace, ...here.scratch].some((d) => d && insideReal(d, p.dir))) {
+        here.cwd = p.dir;
+        here.sure = p.abs || here.sure;
+        skipped.push(words);
+        continue;
+      }
+      here.cwd = p ? p.dir : null;
+      here.sure = false;
+    }
+    const r = partHeads(words, { dialect, depth, piped: part.piped || stdin, env: here });
     if (r.why) return r;
     heads.push(...r.heads);
+    if (r.readOnly) readOnly.push(...r.readOnly);
   }
-  return { heads: [...new Set(heads)] };
+  // a line that is only cd: those cd count after all
+  if (!heads.length) {
+    for (const w of skipped) {
+      const r = partHeads(w, { dialect, depth, piped: false, env: here });
+      if (r.why) return r;
+      heads.push(...r.heads);
+    }
+  }
+  if (!heads.length) return { why: 'empty' };
+  return { heads: [...new Set(heads)], ...(readOnly.length ? { readOnly: [...new Set(readOnly)] } : {}) };
 }
 
-export function commandHeads(command, { dialect = process.platform === 'win32' ? 'cmd' : 'posix' } = {}) {
-  return headsOf(String(command || ''), dialect === 'cmd' ? 'cmd' : 'posix', 0);
+// opts.cwd: the workspace (where the command starts); opts.writable: the session's scratch folder(s)
+export function commandHeads(command, { dialect = process.platform === 'win32' ? 'cmd' : 'posix', cwd = null, writable: dirs = [] } = {}) {
+  const ws = cwd ? path.resolve(cwd) : null;
+  const env = { workspace: ws, scratch: (dirs || []).filter(Boolean).map((d) => path.resolve(d)), cwd: ws, sure: false };
+  return headsOf(String(command || ''), dialect === 'cmd' ? 'cmd' : 'posix', 0, false, env);
 }
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.venv', '__pycache__']);
@@ -939,8 +1261,8 @@ export async function describeForApproval(name, rawArgs, workspace, opts = {}) {
   };
   if (name === 'run_command') {
     const cmd = String(args.command || '');
-    const h = commandHeads(cmd, { dialect: opts.dialect });
-    const always = h.heads ? { heads: h.heads } : { headsWhy: h.why };
+    const h = commandHeads(cmd, { dialect: opts.dialect, cwd: workspace, writable: roots });
+    const always = h.heads ? { heads: h.heads, ...(h.readOnly ? { headsReadOnly: h.readOnly } : {}) } : { headsWhy: h.why };
     if (touchesDataDir(cmd)) return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})\n⚠ names the app's own data folder (settings, saved keys): always asked`, risk: 'high', sensitive: true, ...always };
     return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})`, risk: DANGER.test(cmd) || runsDownloadedCode(cmd) ? 'high' : 'medium', ...always };
   }

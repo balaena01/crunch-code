@@ -937,7 +937,7 @@ export class OptionsMenu {
       const e = typeof entry === 'string' ? { key: entry, tool: entry } : entry;
       const c = el('span', 'opt-chip');
       if (e.head) {
-        const [before, after = ''] = t('opt.safety.alwaysCmd', { head: '\u0000' }).split('\u0000');
+        const [before, after = ''] = t(e.ro ? 'opt.safety.alwaysCmdRo' : 'opt.safety.alwaysCmd', { head: '\u0000' }).split('\u0000');
         const label = el('span', '');
         label.append(before, el('code', '', e.head), after);
         c.appendChild(label);
