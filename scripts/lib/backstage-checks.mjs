@@ -42,9 +42,13 @@ export async function backstageUnitChecks({ check, sleep }) {
   check(noApi.ref === null && noApi.steps.length === 1 && noApi.steps[0].id === 'api' && withApi.ref === 'a/inkling-small' && b.pickAuto(models, { speed: () => null }).ref === 'claude-code/haiku', `the BOSS line's auto uses only small API models; the prohibitions' auto still goes on to Haiku (${JSON.stringify(noApi.steps)})`);
   check(b.backstageOf({}).jobs.bossLine === 'same' && b.cleanBackstage({ model: 'auto', jobs: { prohibitions: 'off' } }).jobs.bossLine === 'same', 'the BOSS line job: "same" by default');
 
-  // keys that can be told by their shape are taken out of a command before it is sent
-  const red = bl.redactSecrets('curl -H "Authorization: Bearer abcdefgh12345678" https://x && OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwx node a.js --password hunter2 --token=ghp_abcdefghijklmnopqrstuvwxyz0123');
-  check(!/abcdefgh1234|sk-abcdef|hunter2|ghp_/.test(red) && /Bearer \[secret\]/.test(red) && /OPENAI_API_KEY=\[secret\]/.test(red) && /--password \[secret\]/.test(red) && /^curl -H/.test(red) && bl.redactSecrets('npm test') === 'npm test', `keys and tokens become [secret] (${red})`);
+  // keys that can be told by their shape are taken out of a command before it is sent. The fake keys are put together
+  // when the check runs, so no key-shaped text sits in this file (the secret scan in scripts/check.js would flag it)
+  const fakeOpenAi = ['sk', 'abcdefghijklmnopqrstuvwx'].join('-');
+  const fakeGitHub = ['gh', 'p_', 'abcdefghijklmnopqrstuvwxyz0123'].join('');
+  const red = bl.redactSecrets(`curl -H "Authorization: Bearer abcdefgh12345678" https://x && OPENAI_API_KEY=${fakeOpenAi} node a.js --password hunter2 --token=${fakeGitHub}`);
+  // nothing of them stays, not even their first letters (sk-abcdef…, the GitHub prefix)
+  check(!['abcdefgh1234', fakeOpenAi.slice(0, 9), 'hunter2', fakeGitHub.slice(0, 4)].some((s) => red.includes(s)) && /Bearer \[secret\]/.test(red) && /OPENAI_API_KEY=\[secret\]/.test(red) && /--password \[secret\]/.test(red) && /^curl -H/.test(red) && bl.redactSecrets('npm test') === 'npm test', `keys and tokens become [secret] (${red})`);
 
   // a line from the mock, then the same command again without a call; a broken answer; a BOSS answered first
   b.clearSpeeds();
