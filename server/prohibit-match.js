@@ -15,7 +15,7 @@
 //   - other words before the first option (subcommands): the command's first words, in this order (git's -C
 //     <dir> and -c <x=y> are skipped); other words after the first option: anywhere in the command
 //   - * inside a word is any characters
-// A path shape: from the repository root, with / (\ counts as /; case does not count on Windows); * within one
+// A path shape: from the repository root, with / (\ counts as /; case does not count, on any OS); * within one
 // folder, ** across folders; a shape without / (.env) is that name in any folder; absolute shapes (C:/…, ~/…)
 // work too. A folder's shape covers the files in it.
 //
@@ -31,7 +31,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { READ_ONLY } from './tools.js';
 
-const WIN = process.platform === 'win32';
+const WIN = process.platform === 'win32'; // only for Git Bash's /c/… paths (placeWord); never for matching
 const MAX_DEPTH = 4;
 const MAX_UNITS = 400;
 const NUL = '\u0000';
@@ -482,13 +482,15 @@ export function parseCommand(command, dialect = 'both', cwd = null) {
 }
 
 // ── paths ───────────────────────────────────────────────────────────────
-const fold = (s) => (WIN ? s.toLowerCase() : s);
+// The path shapes match the same on every OS: case never counts and \ is /. On Linux this also stops a file whose
+// name differs only in case (AGENTS.MD next to AGENTS.md): matching more is the safe side for a prohibition.
 const slashes = (s) => String(s).replace(/\\+/g, '/');
 
 // a path written in a command → its absolute path, or null (a variable, or relative with no known folder)
 function placeWord(word, cwd) {
   let s = String(word || '').replace(new RegExp(NUL, 'g'), '');
   if (!s || hasVarText(s) || s === '-') return null;
+  // Git Bash writes C:\Users\… as /c/Users/…: only Windows reads it that way (elsewhere /c is a real folder)
   if (WIN) {
     const m = /^\/([a-zA-Z])(?=\/|$)/.exec(s);
     if (m) s = `${m[1]}:${s.slice(2) || '/'}`;
@@ -517,7 +519,7 @@ function patternRe(pat) {
     else if (ch === '?') re += '[^/]';
     else re += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   }
-  return new RegExp(`^${re}(?:/.*)?$`, WIN ? 'i' : '');
+  return new RegExp(`^${re}(?:/.*)?$`, 'i'); // case never counts, on any OS
 }
 
 // does the absolute path abs (or, with no folder known, a relative rel) fall under the path shape?
@@ -529,7 +531,7 @@ export function pathMatches(pattern, abs, root, rel = null) {
   const re = patternRe(pat.replace(/\/+$/, ''));
   if (abs) {
     const a = slashes(path.resolve(abs));
-    if (ABS_PATTERN.test(pat)) return re.test(a) || (WIN && re.test(a.toLowerCase()));
+    if (ABS_PATTERN.test(pat)) return re.test(a);
     const inside = root ? slashes(path.relative(root, abs)) : null;
     const within = inside != null && inside !== '' && !inside.startsWith('../') && !path.isAbsolute(inside) && inside !== '..';
     if (nameOnly) {
