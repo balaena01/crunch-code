@@ -6,6 +6,15 @@
 //   SQUEEZED  text pressed into a column too narrow for it (it ends up written vertically)
 // Decorations that are wider than the screen on purpose or only for a moment (the cut-in band, the
 // celebration banner while it slams in, loading bars) are left out.
+// Then the same checks on two open foldables (720 × 620 and 890 × 626, touch): they get the computer layout
+// (mobile.js), so a part of the screens is opened there too, with a BOSS and a prohibition's warning, and also:
+//   LAYOUT    the phone layout came up where the computer layout belongs
+//   ARENA     the arena is too small, sticks out of the screen, starts below it, or leaves its frame
+//   MODAL     a dialog, a menu, the BOSS or the warning sticks out of the screen (up or down only counts when
+//             nothing around it scrolls), a BOSS button is outside its card, or the BOSS shows less than 72 px of
+//             what it asks while that part has to scroll
+// The arena seen is canvas.arena-screen (screen.js, WebGL); #arena is its 2D source and is transparent on purpose.
+// SIDEWAYS there allows the two strips the computer layout scrolls on purpose: the session tabs and the RAID board.
 // It runs its own server with the fake AIs and a throwaway data folder (a git folder with a long name, a
 // finished turn, a character), so nothing real is touched and no model is called. The browser uses one of the
 // profile folders that are kept and used again (<data folder>/browser-profiles, lib/cdp.mjs).
@@ -25,6 +34,12 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 4300 + Math.floor(Math.random() * 300);
 const BASE = `http://127.0.0.1:${PORT}`;
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+const FOLD_UA = 'Mozilla/5.0 (Linux; Android 14; SM-F946B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+// open foldables, inner screen in CSS pixels (the computer layout: mobile.js)
+const FOLDS = [
+  { width: 720, height: 620 },
+  { width: 890, height: 626 },
+];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const browser = await launchBrowser();
@@ -145,7 +160,7 @@ try {
       }
       if (n.scrollWidth > n.clientWidth + 2 && n !== pager && !/^(PRE|TEXTAREA|INPUT|SELECT)$/.test(n.tagName)) {
         const s = getComputedStyle(n);
-        if (/(auto|scroll)/.test(s.overflowX)) res.sideways.push(where(n) + ' ' + n.scrollWidth + '/' + n.clientWidth);
+        if (/(auto|scroll)/.test(s.overflowX)) { if (!(window.__sweepSideways && n.matches(window.__sweepSideways))) res.sideways.push(where(n) + ' ' + n.scrollWidth + '/' + n.clientWidth); }
         else if (/(hidden|clip)/.test(s.overflowX) && s.textOverflow !== 'ellipsis' && !n.classList.contains('marq')) {
           // name the widest thing inside, so the report says what to fix
           const box = n.getBoundingClientRect();
@@ -165,8 +180,49 @@ try {
     }
     return res;
   })()`;
+  // the computer layout on a foldable: the arena, and every dialog / menu / BOSS / warning on screen
+  const foldProbe = `(() => {
+    const W = innerWidth, H = innerHeight;
+    const name = (n) => { const c = typeof n.className === 'string' ? n.className.trim().split(/\\s+/).slice(0, 2).join('.') : ''; return n.tagName.toLowerCase() + (n.id ? '#' + n.id : '') + (c ? '.' + c : ''); };
+    const shown = (n) => { if (!n) return false; const r = n.getBoundingClientRect(); if (!r.width || !r.height) return false; for (let a = n; a && a !== document.body; a = a.parentElement) { const st = getComputedStyle(a); if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false; } return true; };
+    const scrolls = (n) => { for (let a = n.parentElement; a && a !== document.documentElement; a = a.parentElement) { const st = getComputedStyle(a); if (/(auto|scroll)/.test(st.overflowY) && a.scrollHeight > a.clientHeight + 1) return true; } return false; };
+    const span = (r) => Math.round(r.left) + '..' + Math.round(r.right) + ' × ' + Math.round(r.top) + '..' + Math.round(r.bottom);
+    const res = { layout: document.documentElement.classList.contains('is-mobile') ? 'the phone layout is on' : '', arena: [], modal: [], size: '' };
+    // the arena that is seen: with WebGL, screen.js draws it on canvas.arena-screen and keeps #arena (the 2D source,
+    // class screen-src) at opacity 0 on purpose; without WebGL, #arena itself
+    const cv = document.querySelector('.arena-wrap > canvas.arena-screen') || document.getElementById('arena');
+    if (!shown(cv)) res.arena.push('not on screen');
+    else {
+      const r = cv.getBoundingClientRect(), f = cv.parentElement.getBoundingClientRect();
+      res.size = Math.round(r.width) + 'x' + Math.round(r.height);
+      if (r.width < 200 || r.height < 100) res.arena.push('only ' + res.size);
+      if (r.left < -1 || r.right > W + 1) res.arena.push('sticks out sideways ' + span(r));
+      if (r.top > H - 60) res.arena.push('starts below the screen ' + span(r));
+      if (r.left < f.left - 1 || r.right > f.right + 1 || r.top < f.top - 1 || r.bottom > f.bottom + 1) res.arena.push('leaves its frame ' + span(r) + ' / ' + span(f));
+    }
+    const boxes = [...document.querySelectorAll('.modal:not([hidden]) > *:first-child, .model-menu:not([hidden]), #worker-log:not([hidden]), #encounter:not([hidden]), .hz-card')].filter(shown);
+    for (const b of boxes) {
+      const r = b.getBoundingClientRect();
+      if (r.left < -1 || r.right > W + 1) res.modal.push(name(b) + ' sideways ' + span(r));
+      if ((r.top < -1 || r.bottom > H + 1) && !scrolls(b)) res.modal.push(name(b) + ' up/down ' + span(r));
+    }
+    const enc = document.getElementById('encounter');
+    if (shown(enc)) {
+      const e = enc.getBoundingClientRect();
+      // what the BOSS asks (name, target, command, the ALWAYS scope) scrolls inside the card; a sliver of it is not
+      // readable: when it has to scroll, at least 72 px of it shows
+      const body = document.getElementById('enc-body');
+      if (body && body.scrollHeight > body.clientHeight + 1 && body.clientHeight < 72) res.modal.push('the BOSS shows only ' + body.clientHeight + ' px of what it asks (' + body.scrollHeight + ' px)');
+      for (const btn of enc.querySelectorAll('.enc-btn')) {
+        if (!shown(btn)) continue;
+        const r = btn.getBoundingClientRect();
+        if (r.left < e.left - 1 || r.right > e.right + 1 || r.top < e.top - 1 || r.bottom > e.bottom + 1 || r.right > W + 1 || r.bottom > H + 1) res.modal.push('BOSS button ' + name(btn) + ' ' + span(r) + ' outside its card ' + span(e));
+      }
+    }
+    return res;
+  })()`;
   const READY = { newsession: '#newsession:not([hidden]) .ns-ws-row', switcher: '#switcher:not([hidden]) .sw-row', studio: '#studio .st-block', party: '.ps-card .hero', folderbrowser: '.fb-list > *', workerlog: '#worker-log:not([hidden])', shop: '#shop:not([hidden])', grimoire: '#grimoire:not([hidden])', modelmenu: '#model-menu:not([hidden])', permmenu: '#perm-menu:not([hidden])', equipmenu: '#equip-menu:not([hidden])' };
-  const ready = (label) => READY[label] || (label.startsWith('GUILD') ? '#guild:not([hidden]) .gd-body > :not(.gd-loading)' : label.startsWith('OPTIONS') ? '.opt-body > *' : null);
+  const ready = (label) => READY[label] || (label.startsWith('GUILD') ? '#guild:not([hidden]) .gd-body > :not(.gd-loading)' : label.startsWith('OPTIONS') ? '.opt-body > *' : label.startsWith('BOSS') ? '#encounter:not([hidden]) .enc-actions' : label.startsWith('warning') ? '.hz-card' : null);
   const screens = [
     ['LOG (a finished turn)', `#${chat.id}`],
     ['LOG (new session)', ''],
@@ -175,61 +231,92 @@ try {
     ...['language', 'sound', 'visual', 'alerts', 'models', 'instructions', 'folders', 'safety', 'input', 'keys', 'data'].map((s) => [`OPTIONS ${s}`, `?options=${s}`]),
     ...['newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'equipmenu', 'orchmenu', 'party=demo', 'workerlog=demo', 'shop', 'grimoire'].map((q) => [q.replace('=demo', ''), `?${q}`]),
   ];
+  // on the foldables: one of each kind of screen, and the BOSS (many heads, high risk) and a long warning over the arena
+  const FOLD_LABELS = new Set(['LOG (a finished turn)', 'LOG (new session)', 'studio', 'GUILD heroes', 'GUILD equipments', 'GUILD workflows', 'GUILD settings', 'OPTIONS alerts', 'OPTIONS models', 'OPTIONS safety', 'OPTIONS data', 'newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'equipmenu', 'orchmenu', 'party', 'workerlog', 'shop', 'grimoire']);
+  const foldScreens = [...screens.filter(([label]) => FOLD_LABELS.has(label)), ['BOSS (many heads)', `?boss=many#${chat.id}`], ['BOSS (high risk)', `?boss=high#${chat.id}`], ['warning (long)', `?hazard=long#${chat.id}`]];
   let bad = 0;
   let n = 0;
   let checked = 0;
   const only = String(process.env.SWEEP_ONLY || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean);
-  for (const [label, q] of screens) {
-    if (only.length && !only.some((w) => label.toLowerCase().includes(w))) continue;
-    checked++;
-    await page.go(`${BASE}/?sweep=${n++}${q.startsWith('?') ? `&${q.slice(1)}` : q}`);
-    // the page settles: the phone layout is on, async lists arrived, the screen opened
-    for (let i = 0; i < 40; i++) {
-      await sleep(150);
-      if (await page.eval(`document.readyState === 'complete' && document.documentElement.classList.contains('is-mobile')`).catch(() => false)) break;
-    }
-    const sel = ready(label);
-    let opened = !sel;
-    for (let i = 0; sel && i < 75; i++) {
-      if (await page.eval(`!!document.querySelector(${JSON.stringify(sel)}) && !document.querySelector('.gd-loading, .ns-loading')`).catch(() => false)) {
-        opened = true;
-        break;
+  // one size: phone (the pages MENU / LOG / STATUS) or a foldable (the computer layout and foldProbe)
+  async function sweepAt(page, list, { phone, size }) {
+    for (const [label, q] of list) {
+      if (only.length && !only.some((w) => label.toLowerCase().includes(w))) continue;
+      checked++;
+      await page.go(`${BASE}/?sweep=${n++}${q.startsWith('?') ? `&${q.slice(1)}` : q}`);
+      // the page settles: the layout is on, async lists arrived, the screen opened
+      for (let i = 0; i < 40; i++) {
+        await sleep(150);
+        if (await page.eval(`document.readyState === 'complete' && ${phone ? '' : '!'}document.documentElement.classList.contains('is-mobile') && !!document.getElementById('btn-send')`).catch(() => false)) break;
       }
-      await sleep(200);
-    }
-    if (!opened) {
-      // a screen that never opened was not checked: that is a failure, not a pass
-      bad++;
-      const seen = await page.eval(`(() => { const g = document.getElementById('guild'); const slow = performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/')).map((e) => e.name.replace(location.origin, '') + ' ' + Math.round(e.duration) + 'ms').join(' | '); return (g ? 'guild ' + (g.hidden ? 'hidden' : 'open') : 'no guild') + ' · api: ' + slow; })()`).catch((e) => e.message);
-      console.log(`✗    ${label}: never opened (${sel}) · ${seen} · still waiting for: ${page.pending().map((u) => u.replace(BASE, '')).join(' | ')}`);
-      continue;
-    }
-    await sleep(1600);
-    if (process.env.SWEEP_CSS) await page.eval(`(() => { const st = document.createElement('style'); st.textContent = ${JSON.stringify(process.env.SWEEP_CSS)}; document.head.appendChild(st); })()`);
-    await sleep(process.env.SWEEP_CSS ? 300 : 0);
-    if (label.startsWith('studio')) await page.eval(`document.querySelectorAll('#studio .st-block').forEach((d) => (d.open = true))`).catch(() => {});
-    for (const pane of label.startsWith('LOG (a finished') ? [1, 0, 2] : [null]) {
-      if (pane != null) {
-        await page.eval(`(() => { const p = document.getElementById('m-pager'); p.scrollTo({ left: p.clientWidth * ${pane}, behavior: 'instant' }); })()`);
-        await sleep(400);
+      const sel = ready(label);
+      let opened = !sel;
+      for (let i = 0; sel && i < 75; i++) {
+        if (await page.eval(`!!document.querySelector(${JSON.stringify(sel)}) && !document.querySelector('.gd-loading, .ns-loading')`).catch(() => false)) {
+          opened = true;
+          break;
+        }
+        await sleep(200);
       }
-      const where = pane == null ? label : `${label} · ${['MENU', 'LOG', 'STATUS'][pane]}`;
-      let r;
-      try {
-        r = await page.eval(probe);
-      } catch (err) {
-        console.log(`?    ${where}: could not check (${err.message.slice(0, 80)})`);
+      if (!opened) {
+        // a screen that never opened was not checked: that is a failure, not a pass
+        bad++;
+        const seen = await page.eval(`(() => { const g = document.getElementById('guild'); const slow = performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/')).map((e) => e.name.replace(location.origin, '') + ' ' + Math.round(e.duration) + 'ms').join(' | '); return (g ? 'guild ' + (g.hidden ? 'hidden' : 'open') : 'no guild') + ' · api: ' + slow; })()`).catch((e) => e.message);
+        console.log(`✗    ${size}${label}: never opened (${sel}) · ${seen} · still waiting for: ${page.pending().map((u) => u.replace(BASE, '')).join(' | ')}`);
         continue;
       }
-      const problems = [...(r.wide ? [`page is ${r.wide}px wide`] : []), ...r.out.map((x) => `OUT ${x}`), ...r.sideways.map((x) => `SIDEWAYS ${x}`), ...r.clipped.map((x) => `CLIPPED ${x}`), ...r.squeezed.map((x) => `SQUEEZED ${x}`)];
-      if (problems.length) {
-        bad++;
-        console.log(`✗    ${where}\n       ${problems.slice(0, 8).join('\n       ')}`);
-      } else console.log(`ok   ${where}`);
+      await sleep(1600);
+      if (process.env.SWEEP_CSS) await page.eval(`(() => { const st = document.createElement('style'); st.textContent = ${JSON.stringify(process.env.SWEEP_CSS)}; document.head.appendChild(st); })()`);
+      await sleep(process.env.SWEEP_CSS ? 300 : 0);
+      if (label.startsWith('studio')) await page.eval(`document.querySelectorAll('#studio .st-block').forEach((d) => (d.open = true))`).catch(() => {});
+      for (const pane of phone && label.startsWith('LOG (a finished') ? [1, 0, 2] : [null]) {
+        if (pane != null) {
+          await page.eval(`(() => { const p = document.getElementById('m-pager'); p.scrollTo({ left: p.clientWidth * ${pane}, behavior: 'instant' }); })()`);
+          await sleep(400);
+        }
+        const where = `${size}${pane == null ? label : `${label} · ${['MENU', 'LOG', 'STATUS'][pane]}`}`;
+        let r;
+        let f = null;
+        try {
+          // the computer layout scrolls two strips sideways on purpose: the session tabs (.stabs, faded at the edge)
+          // and the RAID board (.ps-board, its own scrollbar). A phone allows none
+          await page.eval(`window.__sweepSideways = ${JSON.stringify(phone ? '' : '.stabs, .ps-board')}`);
+          r = await page.eval(probe);
+          if (!phone) f = await page.eval(foldProbe);
+        } catch (err) {
+          console.log(`?    ${where}: could not check (${err.message.slice(0, 80)})`);
+          continue;
+        }
+        const problems = [
+          ...(r.wide ? [`page is ${r.wide}px wide`] : []),
+          ...(f && f.layout ? [`LAYOUT ${f.layout}`] : []),
+          ...r.out.map((x) => `OUT ${x}`),
+          ...r.sideways.map((x) => `SIDEWAYS ${x}`),
+          ...r.clipped.map((x) => `CLIPPED ${x}`),
+          ...r.squeezed.map((x) => `SQUEEZED ${x}`),
+          ...(f ? f.arena.map((x) => `ARENA ${x}`) : []),
+          ...(f ? f.modal.map((x) => `MODAL ${x}`) : []),
+        ];
+        if (problems.length) {
+          bad++;
+          console.log(`✗    ${where}\n       ${problems.slice(0, 8).join('\n       ')}`);
+        } else console.log(`ok   ${where}${f && f.size ? ` · arena ${f.size}` : ''}`);
+      }
     }
+    if (page.errors.length) console.log(`  page errors${size ? ` (${size.trim()})` : ''}: ${page.errors.slice(0, 3).join(' | ')}`);
   }
-  if (page.errors.length) console.log(`  page errors: ${page.errors.slice(0, 3).join(' | ')}`);
-  console.log(bad ? `\n✗ sweep: ${bad} screen(s) a phone user would trip over` : `\n✓ sweep: ${checked} screens fit a phone (390px)`);
+  // a page that is done goes to about:blank (the app stops drawing there); Browser.close at the end closes the tabs
+  await sweepAt(page, screens, { phone: true, size: '' });
+  await page.go('about:blank');
+  page.close();
+  for (const fold of FOLDS) {
+    const fp = await browser.page({ ...fold, mobile: true, userAgent: FOLD_UA });
+    await sweepAt(fp, foldScreens, { phone: false, size: `${fold.width}×${fold.height} ` });
+    await fp.go('about:blank');
+    fp.close();
+  }
+  const sizes = `a phone (390px) and open foldables (${FOLDS.map((f) => `${f.width}×${f.height}`).join(', ')})`;
+  console.log(bad ? `\n✗ sweep: ${bad} screen(s) that do not fit ${sizes}` : `\n✓ sweep: ${checked} screens fit ${sizes}`);
   finish(bad ? 1 : 0);
 } catch (err) {
   console.error(err);

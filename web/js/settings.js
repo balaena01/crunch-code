@@ -288,6 +288,7 @@ export class OptionsMenu {
       test.appendChild(b);
     }
     this.row(t('opt.alerts.sound'), t('opt.alerts.soundHelp'), test);
+    this.row(t('opt.alerts.crossCard'), t('opt.alerts.crossCardHelp'), this.toggle('crossCard'));
     const os = this.toggle('alertOS', {
       onChange: async (on) => {
         if (on && !(await this.onRequestOS())) {

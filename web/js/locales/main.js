@@ -159,6 +159,10 @@ export default {
 
     // BOSS ENCOUNTER
     'main.enc.allowHold': '許可 · Enter 長押し',
+    'main.enc.allowHoldTouch': '許可 · 長押し',
+    'main.enc.allowTouch': '許可',
+    'main.enc.alwaysTouch': '常に許可',
+    'main.enc.denyTouch': '拒否',
     'main.enc.equip': '装備: {name}（外部のツール）',
     'main.enc.allowKey': '許可 · Enter',
     'main.enc.deniedSub': '{tool} を拒否',
@@ -370,6 +374,10 @@ export default {
 
     // BOSS ENCOUNTER
     'main.enc.allowHold': 'Allow · hold Enter',
+    'main.enc.allowHoldTouch': 'Allow · press and hold',
+    'main.enc.allowTouch': 'Allow',
+    'main.enc.alwaysTouch': 'Always allow',
+    'main.enc.denyTouch': 'Deny',
     'main.enc.equip': 'Equipment: {name} (an external tool)',
     'main.enc.allowKey': 'Allow · Enter',
     'main.enc.deniedSub': '{tool} denied',

@@ -448,6 +448,36 @@ if (!record) {
     answerApproval('unit-card:k3', 'deny');
     await Promise.all([pm, ph, pd]);
   }
+  {
+    // ALWAYS also lets through the requests of the same session that were already waiting and that it now covers;
+    // another head, a high-risk request, the data folder and another session keep waiting
+    const S = 'unit-sweep';
+    const wait = (id, tool, details, scope = S) => requestApproval({ id, tool, emit, scope, mode: 'ask', details });
+    const done = {};
+    const track = (id, p) => p.then((d) => (done[id] = d));
+    const ps = [
+      track('q2', wait('q2', 'run_command', { risk: 'medium', heads: ['npm test'] })),
+      track('q3', wait('q3', 'run_command', { risk: 'medium', heads: ['npm test', 'git status'] })),
+      track('q4', wait('q4', 'run_command', { risk: 'medium', heads: ['npm run build'] })),
+      track('q5', wait('q5', 'run_command', { risk: 'high', heads: ['npm test'] })),
+      track('q6', wait('q6', 'run_command', { risk: 'high', sensitive: true, heads: ['npm test'] })),
+      track('q7', wait('q7', 'write_file', { risk: 'low', target: 'a.txt' })),
+      track('q8', wait('q8', 'run_command', { risk: 'medium', heads: ['npm test'] }, 'unit-sweep-other')),
+      track('q9', wait('q9', 'run_command', { risk: 'medium', heads: ['npm test'] })),
+    ];
+    const first = wait('q1', 'run_command', { risk: 'medium', heads: ['npm test'] });
+    answerApproval(`${S}:q1`, 'always');
+    check((await first) === 'always', 'the request answered with ALWAYS goes through');
+    await sleep(20);
+    const passed = Object.keys(done).sort().join();
+    const resolvedQ2 = evs.find((e) => e.type === 'approval.resolved' && e.id === `${S}:q2`);
+    check(passed === 'q2,q9' && resolvedQ2 && resolvedQ2.decision === 'always' && resolvedQ2.passedBy === `${S}:q1`, `ALWAYS on npm test also passes the waiting npm test requests of the same session, and only those (passed: ${passed || 'none'}, ${JSON.stringify(resolvedQ2 && { decision: resolvedQ2.decision, passedBy: resolvedQ2.passedBy })})`);
+    check(approvalState(S).pending === 5 && approvalState('unit-sweep-other').pending === 1, `another head, a high-risk request, the data folder and a file write keep waiting, and so does the other session (${approvalState(S).pending} / ${approvalState('unit-sweep-other').pending})`);
+    check(evs.filter((e) => e.type === 'approval.resolved' && e.passedBy).length === 2, 'each request let through this way is resolved once');
+    for (const id of ['q3', 'q4', 'q5', 'q6', 'q7']) answerApproval(`${S}:${id}`, 'deny');
+    answerApproval('unit-sweep-other:q8', 'deny');
+    await Promise.all(ps);
+  }
 }
 // 1a. rules and prohibitions, and the ALWAYS head fixes (scripts/lib/rules-checks.mjs)
 if (!record) await rulesUnitChecks({ check, sleep });
@@ -1404,7 +1434,11 @@ await request('DELETE', `/api/sessions/${D.id}`);
 // ── 6b. permission modes (read / ask / edit / full) ──
 const P1 = (await request('POST', '/api/sessions', { permission: 'edit' })).json;
 check(P1.permission === 'edit' && (await request('GET', '/api/settings')).json.defaultPermission === 'edit', 'a new session takes its permission mode, and it becomes the default');
-const tp1 = await sessionTurn(P1.id, 'edit mode please', () => 'allow');
+{
+  const sd = (await request('GET', '/api/settings')).json.sessionsDir;
+  check(typeof sd === 'string' && path.resolve(sd) === path.resolve(dataDir, 'sessions'), `the settings carry where the sessions are saved, the place only (OPTIONS → DATA): ${sd}`);
+}
+const tp1 =await sessionTurn(P1.id, 'edit mode please', () => 'allow');
 await tp1.st.done;
 check(tp1.evs.some((e) => e.type === 'approval.auto' && e.tool === 'edit_file' && e.decision === 'allow' && e.reason === 'mode:edit') && tp1.evs.some((e) => e.type === 'approval.request' && e.tool === 'run_command'), 'AUTO EDIT: edits go through by themselves, commands still ask');
 const tp2 = await sessionTurn(P1.id, 'now go full', () => null);

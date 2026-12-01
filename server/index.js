@@ -669,9 +669,10 @@ function workspaceList() {
 
 // model.reason is a code ('noKey'); say it in the requester's language
 const localModels = (models, lang) => models.map((x) => (x.reason ? { ...x, reason: msg(lang, `reason.${x.reason}`) } : x));
+// sessionsDir: where the sessions are saved (OPTIONS → DATA shows the place only, never what is in it)
 const publicSettings = (req) => {
   const pub = settings.public();
-  return { ...pub, models: localModels(pub.models || [], reqLang(req)) };
+  return { ...pub, models: localModels(pub.models || [], reqLang(req)), sessionsDir: SESSIONS_DIR };
 };
 
 // ── orchestrator settings / stats / runs ────────────────────────────────

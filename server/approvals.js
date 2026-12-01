@@ -33,6 +33,8 @@
 //   without heads (details.headsWhy: $( ), a redirection into a file, a variable, a process stop…) never
 //   rides on "always".
 //   any other tool  the tool itself (write_file, use_equipment:github/create_issue…)
+// An ALWAYS answer also lets through the requests of the same session that were already waiting and that the
+// list now covers (passCovered); high-risk ones, the data folder and prohibitions still wait one by one.
 
 import { envOf } from './env.js';
 import { reviseSavedHead } from './tools.js';
@@ -242,8 +244,11 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
     emit({ type: 'approval.auto', id: key, tool, reason: autoApprove ? 'CRUNCH_AUTO_APPROVE' : 'always', decision, ...pub });
     return Promise.resolve(decision);
   }
+  // waiting.entries: what would let it through by "always" later (null: it never rides on "always")
+  let waiting = null;
   return new Promise((resolve) => {
-    pending.set(key, { resolve, tool, scope, cap, risk: details.risk || 'medium' });
+    waiting = { resolve, tool, scope, cap, risk: details.risk || 'medium', entries: noAlways ? null : entries, passedBy: null };
+    pending.set(key, waiting);
     emit({ type: 'approval.request', id: key, tool, ...(noAlways ? { noAlways: true } : {}), ...pub });
     const onAbort = () => {
       if (pending.delete(key)) resolve('deny');
@@ -254,14 +259,34 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
     }
   }).then((answer) => {
     const decision = noAlways && answer === 'always' ? 'allow' : answer;
-    if (decision === 'always') {
+    if (decision === 'always' && !waiting.passedBy) {
       if (!always.has(scope)) always.set(scope, new Map());
       for (const e of entries) always.get(scope).set(e.key, e);
       alwaysChanged(scope);
+      passCovered(scope, key);
     }
-    emit({ type: 'approval.resolved', id: key, tool, decision });
+    emit({ type: 'approval.resolved', id: key, tool, decision, ...(waiting.passedBy ? { passedBy: waiting.passedBy } : {}) });
     return decision;
   });
+}
+
+// An ALWAYS answer (on the request `by`) also lets through the requests of the same session that were already
+// waiting and that the session's list now covers. A high-risk request, one that touches the data folder, and a
+// prohibition's warning never ride on "always" (their entries are null, or they are warnings): each still waits
+// for its own answer. → how many went through
+function passCovered(scope, by) {
+  const trusted = always.get(scope);
+  if (!trusted) return 0;
+  let n = 0;
+  for (const [key, p] of [...pending]) {
+    if (key === by || p.scope !== scope || p.warning || !p.entries || p.risk === 'high') continue;
+    if (!p.entries.every((e) => trusted.has(e.key))) continue;
+    pending.delete(key);
+    p.passedBy = by;
+    p.resolve('always');
+    n++;
+  }
+  return n;
 }
 
 // extra (a warning only): { how: 'userApplied', reason } — how it ended and the words for the AI

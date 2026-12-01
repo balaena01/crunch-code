@@ -1140,6 +1140,10 @@ html.is-narrow :is(.send, .stop) { font-size: 24px; }
 @media (max-height: 760px) {
   html.is-narrow .side-row .kj-face { width: 48px; height: 48px; }
   html.is-narrow .side-row .stage-row { display: none; }
+  /* a BOSS on a short narrower computer (an open foldable): the QUEST LOG steps aside while it waits, so the arena
+     has room to show what the BOSS asks without scrolling a sliver of it (a phone: the arena grows to 58%, above) */
+  html.is-narrow .side:has(.encounter:not([hidden])) { grid-template-rows: minmax(150px, 1fr) auto; }
+  html.is-narrow .side:has(.encounter:not([hidden])) .quest-panel { display: none; }
 }
 /* a short computer screen (an open foldable, a phone-sized tablet held sideways, a small window): smaller bars
    and input, so the panels keep their height */
@@ -1655,6 +1659,7 @@ html.is-mobile .lever-knob { width: 8px; height: 8px; }
 html.is-mobile .setup-line code { flex: 1 1 120px; min-width: 0; }
 /* OPTIONS → ALERTS → phone notifications */
 .opt-push-ctl { flex-wrap: wrap; justify-content: flex-end; }
+.opt-push-ctl .chip { white-space: nowrap; } /* a narrow OPTIONS (720 px wide) pressed "turn on here" into a column */
 .opt-push-state { color: var(--dim); font-size: 11px; line-height: 1.5; }
 .opt-push-state.ok { color: var(--ink); }
 .opt-push-state.bad { color: var(--red); }
@@ -1680,8 +1685,10 @@ html.is-mobile .ns-card { height: calc(100dvh - 16px); max-height: none; display
 html.is-mobile .ns-body { display: block; }
 html.is-mobile .ns-col { max-height: none; overflow: visible; padding: 10px 12px; min-width: 0; }
 html.is-mobile .ns-col + .ns-col { border-left: 0; border-top: 2px solid var(--line); }
-html.is-mobile .ns-ws-row { grid-template-columns: 14px minmax(0, 1fr); row-gap: 2px; }
-html.is-mobile .ns-ws-meta { grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* the branch line goes under the folder name (phones and narrower computers: a long branch took the whole row at
+   720 px and the folder name was not seen) */
+html:is(.is-mobile, .is-narrow) .ns-ws-row { grid-template-columns: 14px minmax(0, 1fr); row-gap: 2px; }
+html:is(.is-mobile, .is-narrow) .ns-ws-meta { grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 html.is-mobile .ns-ws-row, html.is-mobile .ns-model { padding: 6px 10px; }
 html.is-mobile .ns-head { position: sticky; top: 0; z-index: 2; background: var(--panel2); }
 html.is-mobile .ns-sub { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
