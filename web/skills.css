@@ -67,6 +67,40 @@
 .tool .tskill { font: 700 10px var(--mono); padding: 1px 6px; border: 1px solid var(--lemon); border-radius: 4px; color: var(--lemon); white-space: nowrap; flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
 .tool .tskill.up { background: color-mix(in srgb, var(--mint) 18%, transparent); border-color: var(--mint); color: var(--mint); }
 
+/* the LOG: a skill candidate under its turn (web/js/transcript.js skillCard). Small, at the right; on a phone the
+   whole width. Not an alarm: no colour of its own until it is pressed */
+.sk-cand { align-self: flex-end; margin: 8px 0 2px auto; max-width: 360px; padding: 8px 10px; border: 1px dashed var(--line); border-left: 3px solid var(--lemon); border-radius: 8px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.sk-cand.off { opacity: 0.6; border-left-color: var(--line); }
+.sk-cand-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.sk-cand-head b { font: 700 11px var(--mono); color: var(--lemon); letter-spacing: 0.04em; }
+.sk-cand-head small, .sk-cand-why { color: var(--dim); }
+.sk-cand-name { font-weight: 700; overflow-wrap: anywhere; }
+.sk-cand-more summary { cursor: pointer; color: var(--dim); font-size: 11px; }
+.sk-cand-more ol { margin: 4px 0; padding-left: 18px; }
+.sk-cand-more pre { margin: 2px 0 0; padding: 4px 6px; background: var(--bg2); border: 1px solid var(--line); border-radius: 4px; font: 10px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
+.sk-cand-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sk-cand-state { color: var(--dim); font-size: 11px; }
+.sk-cand-again { margin: 6px 0 0 auto; color: var(--dim); font-size: 11px; text-align: right; }
+html.is-mobile .sk-cand { max-width: none; margin-left: 0; }
+html.is-mobile .sk-cand-acts .chip { flex: 1 1 30%; }
+
+/* GUILD → SKILLS → Candidates */
+.sk-cand-set { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; padding: 9px 12px; border: 1px solid var(--line); border-left: 3px solid var(--tc); background: var(--panel); }
+.sk-cand-set small { color: var(--dim); font-size: 12px; line-height: 1.5; }
+.sk-cand-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.sk-cands { display: flex; flex-direction: column; gap: 8px; }
+.sk-cand-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 9px 12px; border: 1px solid var(--line); border-left: 3px solid var(--lemon); background: var(--panel); font-size: 12px; }
+.sk-cand-item.declined { border-left-color: var(--line); opacity: 0.75; }
+.sk-cand-item p { margin: 0; color: var(--dim); }
+.sk-cand-item ol { margin: 0; padding-left: 18px; }
+.sk-cand-ihead { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; min-width: 0; }
+.sk-cand-ihead b { overflow-wrap: anywhere; }
+.sk-cand-ihead code { color: var(--dim); font-size: 11px; }
+.sk-cand-ihead small { color: var(--dim); }
+.sk-cand-tag { color: var(--mint) !important; }
+.sk-cand-old { margin-top: 12px; }
+.sk-cand-old summary { cursor: pointer; color: var(--dim); font-size: 12px; margin-bottom: 6px; }
+
 /* phone: two cards a row; the contents are a sheet over the deck, with a back button */
 html.is-mobile .sk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 html.is-mobile .sk-card { min-height: 118px; }

@@ -57,11 +57,14 @@ export function activityText(s) {
 
 // ── data: the global feed of every session's state ─────────────────────
 export class SessionHub {
-  constructor({ onChange, onRemove, onStatus }) {
+  // onNote(ev): something found about a finished turn (a skill candidate: { type: 'skill.candidate', sessionId,
+  // turnId, candidate, again? }, server/sessions.js noteTurn)
+  constructor({ onChange, onRemove, onStatus, onNote }) {
     this.map = new Map();
     this.onChange = onChange || (() => {});
     this.onRemove = onRemove || (() => {});
     this.onStatus = onStatus || (() => {});
+    this.onNote = onNote || (() => {});
     this.online = false;
     this.attempt = 0;
     this.ready = new Promise((r) => (this.resolveReady = r));
@@ -119,6 +122,8 @@ export class SessionHub {
     } else if (ev.type === 'session.removed') {
       this.map.delete(ev.id);
       this.onRemove(ev.id);
+    } else if (ev.type === 'skill.candidate') {
+      this.onNote(ev);
     }
   }
 

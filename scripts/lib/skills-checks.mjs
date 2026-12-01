@@ -193,11 +193,177 @@ export async function skillsUnitChecks({ check }) {
   fs.rmSync(path.join(sk.HOME_SKILLS, 'my-notes'), { recursive: true, force: true });
   fs.rmSync(path.join(sk.HOME_SKILLS, 'shot'), { recursive: true, force: true });
   fs.rmSync(repo, { recursive: true, force: true });
+  await skillsGuardChecks({ check });
+  await skillsCandidateChecks({ check });
+}
+
+// ── the home skills: reading and running pass, writing / removing / renaming always asks ──
+async function skillsGuardChecks({ check }) {
+  const sk = await import('../../server/skills/index.js');
+  const { skillsHomeWrite } = await import('../../server/skills/guard.js');
+  const ap = await import('../../server/approvals.js');
+  const d = path.join(sk.HOME_ROOT, '.claude', 'skills', 'my-home');
+  const fwd = d.replace(/\\/g, '/');
+  const cases = [
+    [`rm -rf "${d}"`, 'posix', true],
+    [`node "${path.join(d, 'scripts', 'run.mjs')}" --phone`, 'posix', false],
+    [`Remove-Item -Recurse "${d}"`, 'both', true],
+    [`cd ${fwd} && node scripts/a.mjs`, 'posix', false],
+    [`cd ${fwd} && echo x > out.txt`, 'posix', true],
+    [`cat "${path.join(d, 'SKILL.md')}"`, 'posix', false],
+    [`mv ${fwd} ${fwd}-old`, 'posix', true],
+    [`cp a.mjs ${fwd}/scripts/`, 'posix', true],
+    [`node -e "require('fs').writeFileSync('${fwd}/x','1')"`, 'posix', true],
+    [`npx tsx ${fwd}/scripts/a.ts`, 'posix', false],
+    [`del "${path.join(d, 'SKILL.md')}"`, 'cmd', true],
+    [`type "${path.join(d, 'SKILL.md')}"`, 'cmd', false],
+    ['npm test', 'posix', false],
+  ];
+  const wrong = cases.filter(([c, dl, want]) => !!skillsHomeWrite({ kind: 'command', command: c, dialect: dl, cwd: os.tmpdir() }) !== want).map(([c]) => c.slice(0, 60));
+  check(!wrong.length, `the home skills: writing, removing, moving and code that names the folder are writes; reading, running a script and cd are not (wrong: ${wrong.join(' | ') || 'none'})`);
+  check(!!skillsHomeWrite({ kind: 'write', paths: [path.join(d, 'SKILL.md')] }) && !skillsHomeWrite({ kind: 'write', paths: [path.join(os.tmpdir(), 'x.txt')] }) && !skillsHomeWrite({ kind: 'read', paths: [path.join(d, 'SKILL.md')] }), 'a file write in the home skills is one; elsewhere, or a read, is not');
+
+  // the approval: asked in EDIT and in FULL, never ALWAYS (an ALWAYS answer counts once and records nothing)
+  const S = 'unit-skills-home';
+  const evs = [];
+  const emit = (e) => evs.push(e);
+  const write = { target: path.join(d, 'SKILL.md'), risk: 'low', op: { kind: 'write', paths: [path.join(d, 'SKILL.md')], cwd: os.tmpdir() } };
+  const p1 = ap.requestApproval({ id: 'h1', tool: 'write_file', emit, details: write, scope: S, mode: 'edit' });
+  const r1 = evs.find((e) => e.type === 'approval.request' && e.id === `${S}:h1`);
+  ap.answerApproval(`${S}:h1`, 'always');
+  const d1 = await p1;
+  const p2 = ap.requestApproval({ id: 'h2', tool: 'run_command', emit, details: { target: `rm -rf ${fwd}`, risk: 'medium', heads: ['rm'], op: { kind: 'command', command: `rm -rf ${fwd}`, dialect: 'posix', cwd: os.tmpdir() } }, scope: S, mode: 'full' });
+  const r2 = evs.find((e) => e.type === 'approval.request' && e.id === `${S}:h2`);
+  ap.answerApproval(`${S}:h2`, 'deny');
+  const d2 = await p2;
+  const auto = await ap.requestApproval({ id: 'h3', tool: 'write_file', emit, details: { target: 'a.txt', risk: 'low', op: { kind: 'write', paths: [path.join(os.tmpdir(), 'a.txt')], cwd: os.tmpdir() } }, scope: S, mode: 'edit' });
+  check(r1 && r1.noAlways && r1.risk === 'high' && Array.isArray(r1.skillsHome) && /your own skills/.test(r1.note) && d1 === 'allow' && r2 && r2.noAlways && d2 === 'deny' && auto === 'allow' && !ap.approvalState(S).always.length, `a write in the home skills asks in EDIT, a removal asks in FULL, no ALWAYS (answered ALWAYS → this once); a write elsewhere still goes through in EDIT (${JSON.stringify({ r1: r1 && { noAlways: r1.noAlways, risk: r1.risk }, d1, d2, auto })})`);
+  // the hook's check (Claude Code: a command its own settings allow): asks too; running a script there does not
+  const p4 = ap.checkProhibited({ id: 'h4', tool: 'run_command', emit, details: { target: 'mv', risk: 'medium', op: { kind: 'command', command: `mv ${fwd} ${fwd}2`, dialect: 'posix', cwd: os.tmpdir() } }, scope: S, mode: 'full' });
+  const r4 = evs.find((e) => e.type === 'approval.request' && e.id === `${S}:h4`);
+  ap.answerApproval(`${S}:h4`, 'always');
+  const d4 = await p4;
+  const d5 = await ap.checkProhibited({ id: 'h5', tool: 'run_command', emit, details: { target: 'node', risk: 'medium', op: { kind: 'command', command: `node ${fwd}/scripts/run.mjs`, dialect: 'posix', cwd: os.tmpdir() } }, scope: S, mode: 'full' });
+  check(r4 && r4.noAlways && d4 === 'allow' && d5 === null && !ap.approvalState(S).always.length, `the hook's check asks for a move in the home skills (ALWAYS counts once), and says nothing for running a script there (${d4}, ${d5})`);
+  ap.forgetScope(S);
+}
+
+// ── the skill candidates: the turn's record, the signs, the backstage model (the mock), no repeats, the limits ──
+async function skillsCandidateChecks({ check }) {
+  const dg = await import('../../server/skills/digest.js');
+  const sg = await import('../../server/skills/suggest.js');
+  const { scratchDirOf } = await import('../../server/tools.js');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-cands-'));
+  fs.mkdirSync(path.join(work, '.git'));
+  const sid = 'aaaaaaaaaaaa';
+  const scratch = scratchDirOf(sid);
+  // the fake keys are put together when the check runs, so no key-shaped text sits in this file (the secret scan)
+  const fakeOpenAi = ['sk', 'abcdefghijklmnopqrstuvwx'].join('-');
+  const fakeGitHub = ['gh', 'p_', 'abcdefghijklmnopqrstuvwxyz0123'].join('');
+  const code = `import { launchBrowser } from '../scripts/lib/cdp.mjs';\nconst apiKey = 'abcdef123456';\nconsole.log('owner@example.com', '${fakeOpenAi}');\n`;
+  let n = 0;
+  const call = (name, args, ok = true, output = '') => {
+    const id = `t${++n}`;
+    return [{ type: 'tool.call', id, name, args: JSON.stringify(args) }, { type: 'tool.result', id, ok, ms: 1200, output, summary: '' }];
+  };
+  // a turn's events in a session: a script written in its own scratch folder and run twice
+  const eventsOf = (sessionId) => {
+    const script = path.join(scratchDirOf(sessionId), 'shot.mjs');
+    return [
+      ...call('Read', { file_path: path.join(work, 'web', 'a.js') }),
+      ...call('Write', { file_path: script, content: code }),
+      ...call('Bash', { command: `node ${script} --port 3944 --token=${fakeGitHub}` }),
+      ...call('Edit', { file_path: path.join(work, 'web', 'a.css') }),
+      ...call('Bash', { command: `node ${script} --port 3944` }, false, 'Error: no browser\n  at x\n  at y\n  at z'),
+    ];
+  };
+  const events = eventsOf(sid);
+  const digest = dg.turnDigest({ events, prompt: `GUILD の画面をスマホ幅で確かめて直して。キーは ${fakeOpenAi}`, answer: '直しました\n詳しくは…', workspace: work, scratch, earlier: [] });
+  const t = digest.text;
+  check(t.startsWith('goal: GUILD の画面') && /^w1 new {2}<scratch>\/shot\.mjs \(4 lines\) {2}← in the scratch folder$/m.test(t) && /^c1 ok 1\.2s {2}\$ node <scratch>\/shot\.mjs --port 3944 --token=\[secret\]$/m.test(t) && /^c2 FAILED 1\.2s/m.test(t) && /Error: no browser/.test(t) && /^w2 changed {2}<ws>\/web\/a\.css$/m.test(t) && /^reads: 1 files/m.test(t) && /^repeat: "node <scratch>\/shot\.mjs" ×2$/m.test(t) && /^script <scratch>\/shot\.mjs \(run by c1, c2; first 60 lines\):$/m.test(t) && /apiKey = '\[secret\]'/.test(t) && /\[email\]/.test(t) && ![fakeOpenAi.slice(0, 9), fakeGitHub.slice(0, 4), 'owner@example'].some((s) => t.includes(s)) && /^answer: 直しました$/m.test(t), `the turn's record: the goal, commands with their result, files written, the scratch script's lines, repeats; keys and e-mail addresses taken out, folders named <ws> / <scratch>:\n${t}`);
+  check(digest.ids.has('c1') && digest.ids.has('w1') && digest.signals.repeat.length === 1 && digest.signals.scratchRun.join() === 'shot.mjs' && dg.worthReading(digest, 'normal') && !dg.worthReading(digest, 'low') && !dg.worthReading(digest, 'off') && digest.fpOf(['c1']) && digest.fpOf(['c1']) === digest.fpOf(['c2']), `the signs: a repeat and a scratch script run → read at "normal", not at "low" (nothing from an earlier turn); the same head gives the same fingerprint (${JSON.stringify(digest.signals)})`);
+  const later = dg.turnDigest({ events, prompt: 'again', workspace: work, scratch, earlier: [digest.shape] });
+  check(later.signals.scriptAgain.length === 1 && dg.worthReading(later, 'low') && /seen before: a scratch script with the same imports/.test(later.text), `a script with the same imports as one in an earlier turn: read even at "low" (${JSON.stringify(later.signals.scriptAgain)})`);
+  const few = dg.turnDigest({ events: events.slice(0, 4), prompt: 'x', workspace: work, scratch });
+  check(!dg.worthReading(few, 'normal') && dg.headOf('FOO=1 npm run shot -- --phone') === 'npm run' && dg.headOf('"C:/x/node.exe" -v') === 'C:/x/node', `fewer than ${dg.MIN_TOOLS} tools: not read; a command's head`);
+
+  // the answer's check
+  const skills = [{ name: 'screen-check', place: 'repo' }, { name: 'run-tests', place: 'repo' }];
+  const raw = {
+    candidates: [
+      { name: 'Shot Tool!', title: 'スクショの道具', why: 'w', steps: ['a', 'b'], evidence: ['w1', 'c1', 'c9'] },
+      { name: 'no-evidence', title: 'x', why: 'w', steps: [], evidence: ['c9'] },
+      { name: 'screen-check', title: 'same as a skill', why: 'w', steps: [], evidence: ['c1'] },
+      { name: 'screen-check', title: 'fix a skill', why: 'w', steps: [], evidence: ['c2'], improves: 'screen-check' },
+    ],
+  };
+  const cl = sg.cleanSuggestions(raw, { digest, skills, items: [] });
+  check(cl.fresh.length === 2 && cl.fresh[0].name === 'shot-tool' && cl.fresh[0].evidence.length === 2 && cl.fresh[0].evidence[0].startsWith('w1 new') && cl.fresh[1].improves === 'screen-check' && cl.dropped.bad === 1 && cl.dropped.known === 1, `the answer's check: a name made a folder name, evidence kept to the record's lines, no evidence dropped, an existing skill's name dropped unless it improves it (${JSON.stringify(cl.dropped)})`);
+
+  // the scout with the mock backstage model
+  const notes = [];
+  const mock = { ref: 'mock/mock-agent', provider: 'mock', id: 'mock-agent', label: 'MOCK AGENT', ready: true };
+  const deps = {
+    config: () => ({ backstage: { model: 'mock/mock-agent', jobs: { prohibitions: 'off', bossLine: 'off', skills: 'same' } } }),
+    settings: { models: () => [mock], resolve: (ref) => (ref === mock.ref ? mock : null) },
+    harnesses: { caps: () => null, snapshot: () => [] },
+    store: { noteTurn: (sessionId, turnId, ev) => notes.push({ sessionId, turnId, ev }) },
+  };
+  const scout = new sg.SkillScout(deps, { file: path.join(work, 'cands.json'), settingsFile: path.join(work, 'skills-settings.json') });
+  scout.setSettings({ find: 'normal' });
+  const turn = (id, extra = {}) => ({ s: { id, workspace: work, kind: 'chat', ...extra.s }, run: { kind: 'turn', events: eventsOf(id), answer: 'ok', uiLang: 'ja', ...extra.run }, rec: { id: `${id}-turn`, display: { text: 'GUILD の画面を直して' } }, outcome: extra.outcome || 'ok' });
+  const q1 = scout.afterTurn(turn(sid));
+  await scout.idle();
+  const l1 = scout.list(work);
+  check(q1 === 'queued' && l1.items.length === 1 && l1.items[0].name === 'shot' && l1.items[0].state === 'new' && l1.items[0].seen === 1 && notes.length === 1 && notes[0].ev.type === 'skill.candidate' && notes[0].turnId === `${sid}-turn` && !notes[0].ev.again && l1.last.outcome === 'candidates' && l1.today.scans === 1, `a turn with signs is read in the background; one candidate (from the scratch script), told to its turn (${q1}, ${JSON.stringify(l1.items.map((x) => x.name))}, ${l1.last && l1.last.outcome})`);
+  check(scout.afterTurn(turn(sid)) === 'recent', 'the same session again within 20 minutes: not read');
+  const q2 = scout.afterTurn(turn('bbbbbbbbbbbb'));
+  await scout.idle();
+  const l2 = scout.list(work);
+  check(q2 === 'queued' && l2.items.length === 1 && l2.items[0].seen === 2 && notes.length === 2 && notes[1].ev.again === true && l2.last.outcome === 'again', `the same candidate from another turn: not a new one; counted and told as "again" (${l2.items[0].seen})`);
+  const dec = scout.act(work, l2.items[0].id, 'decline');
+  const q3 = scout.afterTurn(turn('cccccccccccc'));
+  await scout.idle();
+  const l3 = scout.list(work);
+  check(dec.state === 'declined' && q3 === 'queued' && !l3.items.length && l3.declined.length === 1 && l3.declined[0].seen === 3 && notes.length === 2, `a declined candidate is never shown again (only counted: ${l3.declined[0] && l3.declined[0].seen})`);
+  const back = scout.act(work, l3.declined[0].id, 'restore');
+  const bad = (() => {
+    try {
+      scout.act(work, 'k-none', 'later');
+      return null;
+    } catch (e) {
+      return e.key;
+    }
+  })();
+  check(back.state === 'new' && scout.act(work, back.id, 'later').state === 'later' && bad === 'err.skills.noCandidate', 'a declined one can be brought back, then kept for later; an unknown one is refused');
+  check(scout.afterTurn(turn('dddddddddddd', { outcome: 'aborted' })) === 'outcome' && scout.afterTurn(turn('dddddddddddd', { s: { kind: 'skill' } })) === 'kind' && scout.afterTurn(turn('dddddddddddd', { run: { kind: 'orch' } })) === 'kind', 'a stopped turn, a skill mini session and a RAID turn are not read');
+  scout.setSettings({ find: 'low' });
+  check(scout.afterTurn(turn('eeeeeeeeeeee', { run: { events: eventsOf('eeeeeeeeeeee').filter((e) => !/Write/.test(JSON.stringify(e))) } })) === 'quiet', '"low": a turn whose signs are only from itself is not read');
+  scout.setSettings({ find: 'normal' });
+  const all = scout.read();
+  for (const r of Object.values(all.repos)) r.scans = sg.LIMITS.perDay;
+  scout.write(all);
+  check(scout.afterTurn(turn('ffffffffffff')) === 'day' && scout.list(work).last.outcome === 'day', `at most ${sg.LIMITS.perDay} reads a day per repository`);
+  scout.setSettings({ find: 'off' });
+  check(scout.afterTurn(turn('gggggggggggg')) === 'off', '"off": nothing is read');
+  const off = new sg.SkillScout({ ...deps, config: () => ({ backstage: { model: 'auto', jobs: { skills: 'off' } } }) }, { file: path.join(work, 'c2.json'), settingsFile: path.join(work, 's2.json') });
+  off.setSettings({ find: 'normal' });
+  check(off.afterTurn(turn('hhhhhhhhhhhh')) === 'noModel' && off.list(work).last.outcome === 'off', 'the backstage job turned off: not read, and said so');
+  const badFind = (() => {
+    try {
+      scout.setSettings({ find: 'always' });
+      return null;
+    } catch (e) {
+      return e.key;
+    }
+  })();
+  check(badFind === 'err.skills.find', 'how often: off, low or normal only');
+  fs.rmSync(work, { recursive: true, force: true });
 }
 
 // ── against the test server ─────────────────────────────────────────────
 // tmp: the tests' work folder; dataDir: the test server's data folder
-export async function skillsServerChecks({ check, request, sessionTurn, said, sleep, tmp, dataDir }) {
+export async function skillsServerChecks({ check, request, sse, sessionTurn, said, sleep, tmp, dataDir }) {
   const ws = path.join(tmp, 'skills-proj');
   fs.mkdirSync(ws, { recursive: true });
   makeSkill(path.join(ws, '.claude', 'skills'), 'demo-skill', 'A demo skill for the tests.', { files: { 'scripts/run.mjs': 'console.log("demo")\n' } });
@@ -250,6 +416,72 @@ export async function skillsServerChecks({ check, request, sessionTurn, said, sl
   check(mv.status === 200 && mv.json.key === 'home:demo-skill' && rm.status === 200 && !fs.existsSync(path.join(home, '.claude', 'skills', 'demo-skill')) && !fs.existsSync(path.join(ws, '.claude', 'skills', 'demo-skill')), 'POST /api/skills/move and DELETE /api/skills/item: moved to home, then removed');
   const gone = await request('GET', `/api/skills/item?session=${cc.S.id}&key=${encodeURIComponent(skillKey('demo-skill'))}`);
   check(gone.status === 404, `a skill that is gone: 404 (${gone.status})`);
+
+  // the home skills from Claude Code in FULL mode: writing a SKILL.md there and removing a skill there ask (no
+  // ALWAYS), running its script does not (the PreToolUse hook sees each one first)
+  makeSkill(path.join(home, '.claude', 'skills'), 'my-home', 'A home skill for the tests.');
+  {
+    const H = (await request('POST', '/api/sessions', { workspace: ws, modelRef: 'claude-code/default', permission: 'full' })).json;
+    const t = await sessionTurn(H.id, '[home-skills]', (ev) => (ev.tool === 'run_command' ? 'deny' : 'allow'));
+    await t.st.done;
+    const asks = t.evs.filter((e) => e.type === 'approval.request');
+    const ans = said(t);
+    check(asks.length === 2 && asks.every((e) => e.noAlways && e.risk === 'high' && Array.isArray(e.skillsHome)) && asks[0].tool === 'write_file' && asks[1].tool === 'run_command' && /Write:allow:ran \| Bash:none:ran \| Bash:deny:stopped/.test(ans), `the home skills in FULL mode: the write and the removal ask (no ALWAYS), the script runs without asking (${asks.map((e) => e.tool).join(', ')} · ${ans.slice(0, 160)})`);
+    await request('DELETE', `/api/sessions/${H.id}`);
+  }
+
+  // the skill candidates: the mock backstage model reads a turn that ran the same command twice
+  const put = await request('PUT', '/api/orchestrator/config', { backstage: { model: 'mock/mock-agent', jobs: { prohibitions: 'off', bossLine: 'off', skills: 'same' } } });
+  const on = await request('PUT', '/api/skills/settings', { find: 'normal' });
+  check(put.status === 200 && put.json.backstage.jobs.skills === 'same' && on.status === 200 && on.json.find === 'normal', `the backstage job "skills" and how often are saved (${put.status} ${JSON.stringify(put.json && put.json.backstage)})`);
+  const feed = [];
+  const fs1 = sse('GET', '/api/events', undefined, (ev) => ev.type === 'skill.candidate' && feed.push(ev));
+  const candTurn = async () => {
+    const S = (await request('POST', '/api/sessions', { workspace: ws, modelRef: 'mock/mock-agent' })).json;
+    const tt = await sessionTurn(S.id, 'スクショを撮って [skill-repeat]', () => 'allow');
+    await tt.st.done;
+    return S;
+  };
+  const cands = async (S, until, ms = 15000) => {
+    const end = Date.now() + ms;
+    let r = null;
+    while (Date.now() < end) {
+      r = (await request('GET', `/api/skills/candidates?session=${S.id}`)).json;
+      if (until(r)) return r;
+      await sleep(150);
+    }
+    return r;
+  };
+  const S1 = await candTurn();
+  const c1 = await cands(S1, (r) => r.items && r.items.length);
+  const d1 = (await request('GET', `/api/sessions/${S1.id}`)).json;
+  const rec1 = d1.turns[d1.turns.length - 1];
+  const inRec = rec1.events.filter((e) => e.type === 'skill.candidate');
+  for (let i = 0; i < 40 && !feed.length; i++) await sleep(50);
+  check(c1.items.length === 1 && c1.items[0].name === 'npm-run' && c1.items[0].evidence.some((l) => /npm run shot/.test(l)) && inRec.length === 1 && inRec[0].candidate.id === c1.items[0].id && feed.length === 1 && feed[0].sessionId === S1.id && feed[0].turnId === rec1.id && c1.last.outcome === 'candidates', `a candidate after the turn: in GUILD's list, in the turn's record (the LOG) and on the feed (${JSON.stringify(c1.items.map((x) => x.name))}, record ${inRec.length}, feed ${feed.length})`);
+  const S2 = await candTurn();
+  const c2 = await cands(S2, (r) => r.items && r.items[0] && r.items[0].seen === 2);
+  const d2 = (await request('GET', `/api/sessions/${S2.id}`)).json;
+  const again = d2.turns[d2.turns.length - 1].events.filter((e) => e.type === 'skill.candidate');
+  check(c2.items.length === 1 && c2.items[0].seen === 2 && again.length === 1 && again[0].again === true, `the same procedure in another session: not a new candidate, one line "again" in that turn (seen ${c2.items[0] && c2.items[0].seen})`);
+  const dec = await request('POST', '/api/skills/candidates/act', { session: S2.id, id: c2.items[0].id, action: 'decline' });
+  const S3 = await candTurn();
+  const c3 = await cands(S3, (r) => r.declined && r.declined[0] && r.declined[0].seen === 3);
+  const d3 = (await request('GET', `/api/sessions/${S3.id}`)).json;
+  check(dec.status === 200 && dec.json.candidate.state === 'declined' && !c3.items.length && c3.declined[0].seen === 3 && !d3.turns[d3.turns.length - 1].events.some((e) => e.type === 'skill.candidate'), 'a declined candidate: never shown again, only counted');
+  const back = await request('POST', '/api/skills/candidates/act', { session: S3.id, id: c3.declined[0].id, action: 'restore' }, { 'X-Crunch-Lang': 'en' });
+  const badAct = await request('POST', '/api/skills/candidates/act', { session: S3.id, id: c3.declined[0].id, action: 'make-it' }, { 'X-Crunch-Lang': 'en' });
+  const badFind = await request('PUT', '/api/skills/settings', { find: 'always' }, { 'X-Crunch-Lang': 'en' });
+  check(back.status === 200 && back.json.candidate.state === 'new' && badAct.status === 400 && /not known/.test(badAct.json.error) && badFind.status === 400, `restore; an unknown answer and an unknown setting are refused in the requester's language (${badAct.json.error})`);
+  await request('PUT', '/api/skills/settings', { find: 'off' });
+  const before = (await request('GET', `/api/skills/candidates?session=${S3.id}`)).json.last;
+  const S4 = await candTurn();
+  await sleep(600);
+  const after = (await request('GET', `/api/skills/candidates?session=${S4.id}`)).json.last;
+  check(after && before && after.at === before.at && after.turnId === before.turnId, '"off": the turn is not read');
+  fs1.close();
+  await request('PUT', '/api/orchestrator/config', { backstage: { model: 'auto', jobs: { prohibitions: 'same', bossLine: 'same', skills: 'off' } } });
+  for (const S of [S1, S2, S3, S4]) await request('DELETE', `/api/sessions/${S.id}`);
 
   for (const x of [cc, cx, gk, mk]) await request('DELETE', `/api/sessions/${x.S.id}`);
   // the home skills would go to every later turn: taken away

@@ -98,10 +98,10 @@ const CONFIG_DEFAULTS = {
   workerCommitHooks: false,
   kernelMode: 'shadow',
   kernelLeaseMs: 600000,
-  backstage: { model: 'auto', jobs: { prohibitions: 'same', bossLine: 'same' } },
+  backstage: { model: 'auto', jobs: { prohibitions: 'same', bossLine: 'same', skills: 'same' } },
 };
 // the backstage model's jobs (server/backstage.js JOBS), one row each in SETTINGS
-const BACKSTAGE_JOBS = ['prohibitions', 'bossLine'];
+const BACKSTAGE_JOBS = ['prohibitions', 'bossLine', 'skills'];
 
 // ── small helpers ─────────────────────────────────────────────────────
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));

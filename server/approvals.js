@@ -39,6 +39,7 @@
 import { envOf } from './env.js';
 import { reviseSavedHead } from './tools.js';
 import { checkOperation, changeTexts, lineDiff, LIMITS } from './prohibitions.js';
+import { skillsHomeWrite, markSkillsHome } from './skills/guard.js';
 
 export const PERMISSION_MODES = ['read', 'ask', 'edit', 'full'];
 const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'merge_worktree']);
@@ -205,7 +206,13 @@ const lastWarning = new Map();
 export function checkProhibited({ id, tool, emit, signal, details = {}, scope = '', mode = 'ask', cap = null, autoReason = null, onBlocked = null }) {
   details = details || {};
   const guard = guardOf(scope, details);
-  if (!guard || !guard.hits.length) return Promise.resolve(null);
+  if (!guard || !guard.hits.length) {
+    // the home skills: a tool that would not otherwise ask (Claude Code's hook sees a command its settings allow)
+    // still asks, on the usual BOSS (server/skills/guard.js); 'always' counts as this once
+    const home = details.sensitive ? null : skillsHomeWrite(details.op);
+    if (!home) return Promise.resolve(null);
+    return requestApproval({ id, tool, emit, signal, details: markSkillsHome(details, home), scope, mode, noAlways: true, cap, autoReason, onBlocked }).then((d) => (d === 'deny' ? 'deny' : 'allow'));
+  }
   const key = scope ? `${scope}:${id}` : String(id);
   const eff = narrow(mode, cap);
   if (eff === 'read' && details.op.kind !== 'read') {
@@ -225,6 +232,9 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   details = details || {};
   const guard = guardOf(scope, details);
   if (guard && guard.hits.length) return checkProhibited({ id, tool, emit, signal, details, scope, mode, cap, autoReason, onBlocked });
+  // a write, a removal or a rename in the home skills (server/skills/guard.js): asked whatever the mode, no ALWAYS
+  const home = details.sensitive ? null : skillsHomeWrite(details.op);
+  if (home) details = markSkillsHome(details, home);
   if (details.risk === 'high') noAlways = true;
   const entries = entriesFor(tool, details);
   if (!entries) noAlways = true; // a command whose heads are unknown: asked every time

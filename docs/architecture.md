@@ -178,7 +178,14 @@ PUT    /api/skills/item {session, key, text}    SKILL.md を人が直す（こ�
 DELETE /api/skills/item?session=&key=           消す（このリポジトリと自分だけ）
 POST   /api/skills/move {session, key, to}      このリポジトリ ↔ 自分だけ
 POST   /api/skills/probe {session, harness}     ハーネスに見えているスキル（Claude Code: initialize、Codex: skills/list）
+GET    /api/skills/candidates?session=          候補（新しい・あとで・いらない・作った、最後に読んだ結果、今日の回数、読むモデル）
+POST   /api/skills/candidates/act {session, id, action}   later | decline | restore
+PUT    /api/skills/settings {find}              候補を探す頻度（off | low | normal）
 ```
+
+候補（`digest.js`・`suggest.js`）: `sessions.js` の `finish` のあとに `SkillScout.afterTurn` が短い記録を作り、しるしがあれば裏方モデルの仕事 `skills` に読ませる（1つずつ、裏で）。見つかった候補は `noteTurn` でターンの記録の `events` に `{ type: 'skill.candidate', candidate, again? }` として足し、全体の流れ（`/api/events`）にも `{ type: 'skill.candidate', sessionId, turnId, candidate, again? }` を送る。
+
+自分だけのスキルへの書き込み（`guard.js`）: `approvals.js` の `requestApproval` と `checkProhibited`（Claude Code の PreToolUse のフック）で、操作（`op`）が `<データフォルダ>/skills/home` に書く・消す・移すものなら、`sensitive`・`risk: 'high'`・`skillsHome` を付けて、どのモードでも BOSS で聞く（ALWAYS なし）。
 
 イベント: スキルを使った `tool.call` は `skill`（key・名前・場所・LV・+N・回数・`levelUp`・見た目。同じターンの2回目からは `again: true`）を持つ。`context` に `skills: {status}`（自前のループ）。
 

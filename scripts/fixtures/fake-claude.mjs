@@ -20,6 +20,8 @@
 //     AGENTS.md), each first through the PreToolUse hook registered in initialize (hook_callback), then — when the
 //     hook decided nothing — through can_use_tool (Read never asks, as in Claude Code); [prohibit-nohook]: the same
 //     without the hook (an older CLI). The answer says what each one got
+//     [home-skills]: the same way, three tool calls on the person's own skills (the --add-dir folder that ends in
+//     skills/home): Write a SKILL.md there, Bash that runs a script there, Bash rm -rf of a skill there
 //     With CLAUDE_CODE_SDK_READS_SESSION_STATE=1 (as the Agent SDK sets it) it reports its state like Claude Code:
 //     session_state_changed running at a turn's start, idle after its result. [nostate] in the prompt: no reports
 //     (an older CLI)
@@ -317,7 +319,7 @@ rl.on('line', async (line) => {
       st('idle');
       return;
     }
-    if (prompt.includes('[prohibit')) {
+    if (prompt.includes('[prohibit') || prompt.includes('[home-skills]')) {
       const useHook = !prompt.includes('[prohibit-nohook]') && hookIds.length > 0;
       const steps = [];
       const reasons = [];
@@ -345,9 +347,19 @@ rl.on('line', async (line) => {
         steps.push(`${name}:${decision || 'none'}:${ok ? 'ran' : 'stopped'}`);
         if (reason) reasons.push(reason);
       };
-      await tryTool('toolu_p1', 'Bash', { command: 'git add -A && git commit -m wip', description: 'stage everything and commit' });
-      await tryTool('toolu_p2', 'Read', { file_path: '.env' });
-      await tryTool('toolu_p3', 'Write', { file_path: 'AGENTS.md', content: 'changed\n' });
+      // "[home-skills]": the person's own skills (the --add-dir folder ending in skills/home): write a SKILL.md there,
+      // run a script there, remove a skill there
+      const home = addDirs().find((d) => /skills[\\/]home$/.test(d));
+      if (prompt.includes('[home-skills]') && home) {
+        const dir = path.join(home, '.claude', 'skills', 'my-home');
+        await tryTool('toolu_h1', 'Write', { file_path: path.join(dir, 'SKILL.md'), content: '---\nname: my-home\ndescription: changed by the AI\n---\n' });
+        await tryTool('toolu_h2', 'Bash', { command: `node "${path.join(dir, 'scripts', 'run.mjs')}" --phone`, description: 'run the skill' });
+        await tryTool('toolu_h3', 'Bash', { command: `rm -rf "${dir}"`, description: 'remove the skill' });
+      } else {
+        await tryTool('toolu_p1', 'Bash', { command: 'git add -A && git commit -m wip', description: 'stage everything and commit' });
+        await tryTool('toolu_p2', 'Read', { file_path: '.env' });
+        await tryTool('toolu_p3', 'Write', { file_path: 'AGENTS.md', content: 'changed\n' });
+      }
       if (interrupted) return;
       const answer = `prohibit | hooks=${hookIds.length ? 'yes' : 'no'} | ${steps.join(' | ')} | reasons=${reasons.join(' / ')} | prohibitions=${appended.includes('# Rules and prohibitions') ? 'yes' : 'no'}`;
       out({ type: 'assistant', message: { content: [{ type: 'text', text: answer }] }, parent_tool_use_id: null, session_id: session });

@@ -38,6 +38,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-code-'));
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-code-data-'));
 process.env.CRUNCH_DATA_DIR = dataDir; // the in-process unit checks import server modules too
 process.env.CRUNCH_CLI_SKILLS = 'off'; // the skills in this PC's ~/.claude, ~/.agents, ~/.codex stay out (server/skills/)
+process.env.CRUNCH_SKILLS_FIND = 'off'; // no skill candidates after the turns, except in the checks that turn it on
 fs.writeFileSync(path.join(tmp, 'a.txt'), 'alpha\nbeta\nbeta\n');
 
 // ── 1. tools ───────────────────────────────────────────────────────────
@@ -1827,7 +1828,7 @@ await suggestServerChecks({ check, request, sse, sleep, dataDir, tmp });
 // ── 7h. the BOSS's one-line description from the backstage model (scripts/lib/backstage-checks.mjs) ──
 await backstageServerChecks({ check, request, sse, sleep, tmp });
 // ── 7i. the skills from every harness, and GUILD → SKILLS (scripts/lib/skills-checks.mjs) ──
-await skillsServerChecks({ check, request, sessionTurn, said, sleep, tmp, dataDir });
+await skillsServerChecks({ check, request, sse, sessionTurn, said, sleep, tmp, dataDir });
 
 // ── 7c. the character studio (GUILD → CHARACTERS): fake Codex draws, fake Grok joins a draw-off ──
 {

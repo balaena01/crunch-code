@@ -614,6 +614,34 @@ function pathWords(unit) {
   return out;
 }
 
+// ── the paths a command writes (the home skills' guard, server/skills/guard.js) ──
+// The same reading as a path prohibition (pathWords), except: running a script is not writing it (the first path
+// word of node / python / bash … is the script it runs), cd and a program in front (npx, timeout…) change no file
+// themselves (what they run is its own unit). matchOperation does not use this.
+// → { paths: [absolute…], rels: [words that could not be placed], opaque: [texts that can't be read] }
+const RUNNERS = /^(node|nodejs|deno|bun|python[\d.]*|py|pythonw|ruby|perl|php|bash|sh|zsh|dash|ksh|fish|pwsh|powershell|tsx|ts-node)$/;
+export function commandWrites(command, dialect = 'both', cwd = null) {
+  const parsed = parseCommand(String(command || ''), dialect, cwd);
+  const paths = [];
+  const rels = [];
+  for (const u of parsed.units) {
+    if (u.prog && (CD.has(u.prog) || WRAPPERS.has(u.prog) || (u.args[0] && WRAPPERS2.has(`${u.prog} ${u.args[0].alt.toLowerCase()}`)))) continue;
+    const redirects = (u.redirects || []).length;
+    let script = !!(u.prog && RUNNERS.test(u.prog));
+    pathWords(u).forEach((pw, k) => {
+      if (!pw.write) return;
+      if (script && k >= redirects) {
+        script = false; // the script it runs
+        return;
+      }
+      const abs = placeWord(pw.word.text, u.cwd);
+      if (abs) paths.push(abs);
+      else if (pw.word.alt && !hasVarText(pw.word.alt)) rels.push(pw.word.alt);
+    });
+  }
+  return { paths, rels, opaque: parsed.opaque.map((o) => o.text) };
+}
+
 // ── command shapes ──────────────────────────────────────────────────────
 export function parseShape(line) {
   const out = parseCommand(String(line || ''), 'posix');
