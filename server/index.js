@@ -7,7 +7,7 @@ import { exec } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runMockTurn } from './mock.js';
 import { runAgentTurn } from './agent.js';
-import { answerApproval, approvalState, recheckProhibited, warningOfPending } from './approvals.js';
+import { answerApproval, approvalState, cardRefusal, recheckProhibited, warningOfPending } from './approvals.js';
 import { rootOf, loadProhibitions, readRules, writeRules, addItem, updateItem, removeItem, saveFileText, promptMaterial, BUILTINS, LIMITS as RULE_LIMITS } from './prohibitions.js';
 import { exampleMatches, sameAs, matchOperation } from './prohibit-match.js';
 import { SessionStore, HttpError, httpError, sseHead, writeSSE } from './sessions.js';
@@ -828,7 +828,12 @@ async function route(req, res, url) {
   // ── approvals / turns / sessions ──
   if (p.startsWith('/api/push')) return pushRoute(req, res, p, m);
   if (p === '/api/approval' && m === 'POST') {
-    const { id, decision } = await readJson(req, 64 * 1024);
+    const { id, decision, from } = await readJson(req, 64 * 1024);
+    // from: 'card' = the card of another session or the BOSS QUEUE: allow / deny only, not high risk, not a warning
+    if (from === 'card') {
+      const no = cardRefusal(String(id), String(decision));
+      if (no) return sendJson(res, no.status, { error: no.error });
+    }
     const ok = answerApproval(String(id), String(decision));
     return sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'no pending approval with that id' });
   }

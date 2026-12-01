@@ -1325,9 +1325,6 @@ html.is-mobile .m-pager::-webkit-scrollbar { display: none; }
 html.is-mobile .m-top { display: flex; align-items: center; gap: 8px; min-height: 40px; }
 .m-btn { position: relative; width: 42px; height: 38px; flex: none; border: 1px solid var(--line); background: none; color: var(--ink); font: 16px/1 var(--display); }
 .m-btn:active { background: var(--ink); color: var(--on); }
-.m-badge { position: absolute; top: -7px; right: -7px; min-width: 17px; height: 17px; padding: 0 3px; background: var(--red); color: var(--on); font: 12px/17px var(--display); text-align: center; animation: m-badge 1.6s steps(1) infinite; }
-.m-badge[hidden] { display: none; }
-@keyframes m-badge { 50% { background: var(--ink); } }
 .m-face { display: none; height: 32px; image-rendering: auto; flex: none; }
 html.is-mobile .m-face { display: block; width: 0; opacity: 0; transition: width 0.18s steps(3), opacity 0.18s steps(3); }
 html.is-mobile .m-face.show { width: 32px; opacity: 1; }
@@ -1380,7 +1377,6 @@ html.is-mobile .m-menu > *, html.is-mobile .m-menu #sessions > *, html.is-mobile
 html.is-mobile .m-menu #sessions .sbar-spacer { display: none; }
 html.is-mobile .m-menu { padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); }
 html.is-mobile .m-menu-btns .chip { text-align: left; padding: 10px 12px; font-size: 13px; }
-@media (prefers-reduced-motion: reduce) { .m-badge { animation: none; } }
 
 /* ── the permission knob and the PARTY lever (an old machine's controls) ── */
 .tool-btn:is(.knob, .lever) { display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px 1px 4px; }

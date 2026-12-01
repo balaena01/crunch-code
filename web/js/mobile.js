@@ -7,7 +7,8 @@
 // くじら and COMBO move from the input row to the side column, between ARENA and QUEST LOG, so the input keeps its
 // width (html.is-narrow).
 // A top bar on the LOG page keeps the essentials in view: the session, its state, the combo,
-// a "!" on ☰ when another session needs you, and くじら's face for a moment when something happens.
+// a "!" next to ☰ when another session waits for an answer (xboss.js: it opens the BOSS QUEUE), and くじら's face
+// for a moment when something happens.
 // The arena is a page away, so a sent prompt points at it ("ARENA ▶", tap or swipe) and a finished turn
 // seen from the arena points back ("◀ 結果"). With settings.autoArena the pages turn by themselves.
 import { t } from './i18n.js';
@@ -237,10 +238,7 @@ export class Mobile {
     const stText = need ? `! ${act}` : act;
     if (st.textContent !== stText) st.textContent = stText;
     st.classList.toggle('need', need);
-    const others = document.querySelectorAll('#sessions .stab[data-state="blocked"]:not(.active)').length;
-    const badge = $('m-badge');
-    badge.hidden = !others;
-    if (others) badge.textContent = others > 1 ? String(others) : '!';
+    // (the "!" for other sessions is its own button next to ☰: xboss.js, the BOSS QUEUE)
     const c = combo ? `${combo} COMBO` : '';
     if ($('m-combo').textContent !== c) $('m-combo').textContent = c;
   }

@@ -49,7 +49,7 @@ export function narrow(mode, cap) {
   return ORDER.indexOf(cap) < ORDER.indexOf(mode) ? cap : mode;
 }
 
-const pending = new Map(); // key -> { resolve, tool, scope, cap, warning? }
+const pending = new Map(); // key -> { resolve, tool, scope, cap, risk?, warning? }
 // scope -> Map(entry key -> { key, tool, head? }); entry key = the tool, or "run_command:<head>" for a command
 const always = new Map();
 const autoApprove = envOf('AUTO_APPROVE') === '1'; // CRUNCH_AUTO_APPROVE
@@ -243,7 +243,7 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
     return Promise.resolve(decision);
   }
   return new Promise((resolve) => {
-    pending.set(key, { resolve, tool, scope, cap });
+    pending.set(key, { resolve, tool, scope, cap, risk: details.risk || 'medium' });
     emit({ type: 'approval.request', id: key, tool, ...(noAlways ? { noAlways: true } : {}), ...pub });
     const onAbort = () => {
       if (pending.delete(key)) resolve('deny');
@@ -278,6 +278,20 @@ export function answerApproval(id, decision, extra = null) {
   }
   p.resolve(['allow', 'always', 'deny'].includes(decision) ? decision : 'deny');
   return true;
+}
+
+// An answer from the card of another session or from the BOSS QUEUE (web/js/xboss.js; POST /api/approval with
+// from: 'card'). The card offers allow and deny only: never ALWAYS (its scope is read on the BOSS itself). A
+// high-risk request (the BOSS asks for a hold there) and a prohibition's warning (its words, its hold) are
+// answered on their own screen, so a card's answer to them is refused. → null when the answer may be taken,
+// else { status, error }
+export function cardRefusal(id, decision) {
+  const p = pending.get(id);
+  if (!p) return { status: 404, error: 'no pending approval with that id' };
+  if (decision !== 'allow' && decision !== 'deny') return { status: 400, error: 'a card answers allow or deny only' };
+  if (p.warning) return { status: 403, error: 'a prohibition warning is answered on its own screen' };
+  if (p.risk === 'high') return { status: 403, error: 'a high-risk request is answered on its own screen' };
+  return null;
 }
 
 // a waiting warning (for the edit-and-save of the AI's proposal): { scope, tool } or null
