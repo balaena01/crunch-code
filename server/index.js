@@ -15,7 +15,7 @@ import { HarnessRegistry } from './harness/index.js';
 import { usageList, usageItem, usageHistory, noteLimit, startAutoRecord } from './usage.js';
 import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
 import { envOf } from './env.js';
-import { replyRules, scratchRules, GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
+import { replyRules, scratchRules, editRules, GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
 import { Orchestrator } from './orchestrator/index.js';
 import { runMockWorker } from './orchestrator/mockplay.js';
 import { WORKTREES_DIR } from './orchestrator/worktree.js';
@@ -132,7 +132,7 @@ function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPAC
   const m = model || settings.resolve(settings.defaultModel);
   if (m.provider === 'harness') {
     // the harness runs its own loop and tools in the folder; we add the scratch folder and our reply rules to its prompt
-    const appended = [...(system ? [system, ''] : []), ...(scratch ? [...scratchRules(scratch), ''] : []), ...replyRules(replyLang)];
+    const appended = [...(system ? [system, ''] : []), ...(scratch ? [...scratchRules(scratch), ''] : []), ...editRules(), '', ...replyRules(replyLang)];
     // a limit notice of the harness: a used-up window holds its models until it resets (server/usage.js)
     const emitH = (ev) => {
       if (ev && ev.type === 'limit') noteLimit(ev);

@@ -23,9 +23,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { estimateTokens } from './tokens.js';
-import { requestApproval, approvalState, revokeAlways, forgetScope, applyMode, PERMISSION_MODES } from './approvals.js';
+import { requestApproval, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, PERMISSION_MODES } from './approvals.js';
 import { gitBranch } from './settings.js';
-import { contextUpdate, inspect, replyRules, scratchRules } from './prompt.js';
+import { contextUpdate, inspect, replyRules, scratchRules, editRules } from './prompt.js';
 import { SCRATCH_ROOT, scratchDirOf } from './tools.js';
 import { msg } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
@@ -200,6 +200,14 @@ export class SessionStore {
     fs.mkdirSync(dir, { recursive: true });
     this.load();
     this.sweepScratch();
+    // ALWAYS is kept with the session (s.always): back in memory now, saved whenever it changes
+    for (const s of this.sessions.values()) if (Array.isArray(s.always) && s.always.length) restoreAlways(s.id, s.always);
+    onAlwaysChange((scope) => {
+      const s = this.sessions.get(scope);
+      if (!s) return;
+      s.always = approvalState(scope).always;
+      this.save(s);
+    });
   }
 
   // ── the scratch folder: DATA_DIR/scratch/<session id> ──────────────────
@@ -371,7 +379,7 @@ export class SessionStore {
     const base = inspect({ workspace: s.workspace, messages: s.messages, replyLang, permission: s.permission || 'ask', equip, scratch });
     const model = this.settings.resolve(s.modelRef);
     if (!model || model.provider !== 'harness') return base;
-    const appended = [...scratchRules(scratch), '', ...replyRules(replyLang)].join('\n');
+    const appended = [...scratchRules(scratch), '', ...editRules(), '', ...replyRules(replyLang)].join('\n');
     return { ...base, harness: { id: model.harness, label: model.providerLabel, session: (s.harnessSessions || {})[model.harness] || null }, system: { text: appended, tokens: estimateTokens(appended) } };
   }
 

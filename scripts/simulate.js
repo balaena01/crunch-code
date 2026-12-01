@@ -686,7 +686,8 @@ try {
   count('thinkPulse', () => waits.thinkPulses++);
   count('waitTick', () => waits.waitTicks++);
   count('castPulse', () => waits.castPulses++);
-  count('castMilestone', (lv) => waits.marks.push(lv));
+  count('grandStage', (s) => waits.marks.push(s));
+  count('grandRelease', (s) => (waits.release = s));
   const frames = (sec, quiet = null) => {
     for (let k = 0; k < sec * 60; k++) {
       if (quiet) arena.waiting(quiet());
@@ -702,7 +703,7 @@ try {
     check(hasKey(h.tap) && (!h.hold || hasKey(h.hold)), `tap line: ${h.tap} / ${h.hold} must be in the locale files`);
     return h;
   };
-  check(hint().tap === 'arena.tap.idle', 'idle: the tap line says taps earn Cr only while the AI works');
+  check(hint().tap === 'arena.tap.strike', `idle: the tap line says a tap earns Cr (${arena.tapHint().tap})`);
   // PREFILL: hit the wall, hold for rapid hits
   arena.startPrefill([{ label: 'PROMPT', tokens: 595, cached: false }], 100);
   frames(0.3);
@@ -733,21 +734,32 @@ try {
   check(waits.coreReward > 0, 'a tap on the core pays while the thinking text does not come');
   arena.thinkEnd();
   check(!arena.thinkBlind && arena.th.lastSecs >= 11.9, `thinkEnd closes the block (${arena.th.lastSecs && arena.th.lastSecs.toFixed(1)} s)`);
-  // a Bash that runs for 65 s: a tick every 2.5 s and marks at 10 s, 30 s and 1:00
+  // a Bash that runs for 65 s: a tick every 2.5 s and a GRAND CAST stage at 4, 10, 20, 35 and 55 s, a drone
+  // under it, and a release that pays by the stage when the result comes
+  const celebBefore = celebrations.length;
   arena.toolCall({ id: 'long1', name: 'Bash', args: JSON.stringify({ command: 'npm test' }) }, { level: 1 });
   arena.request('tool');
   quietFrom = arena.t;
   frames(65, () => arena.t - quietFrom);
   const c = arena.tl.cur;
   check(arena.scene === 'tool' && c && c.phase === 'work' && !arena.waitShown(), `a running tool card keeps the stage and counts the time itself (scene ${arena.scene}, ${c && c.phase})`);
-  check(waits.marks.join() === '1,2,3' && c && c.markI === 3, `marks at 10 s, 30 s, 1:00 (${waits.marks.join()})`);
+  check(waits.marks.join() === '1,2,3,4,5' && c && c.grand === 5, `GRAND CAST stages at 4, 10, 20, 35, 55 s (${waits.marks.join()})`);
+  const grandCelebs = celebrations.slice(celebBefore).filter((x) => /MANA SURGE|TWIN CIRCLE|PILLARS|GRAND CIRCLE|ARCANE STORM/.test(x));
+  check(grandCelebs.map((x) => x.split(':')[0]).join() === '1,2,3,4,5', `each GRAND CAST stage is a celebrate() of its level (${grandCelebs.join(' | ')})`);
+  check(!!sfx.drone && sfx.drone.level === 5, `the drone runs under the growing spell at its stage (${sfx.drone && sfx.drone.level})`);
   check(waits.castPulses >= 24, `a tick every 2.5 s while it runs (${waits.castPulses} in 65 s)`);
   check(arena.tapHint().tap === 'arena.tap.tool', `tool tap line: ${arena.tapHint().tap}`);
   const stampsBefore = stamps.length;
+  const looted = [];
+  const onLoot = arena.onLoot;
+  arena.onLoot = (o) => looted.push(o.amount);
   arena.toolResult({ id: 'long1', ok: true, summary: 'exit 0', output: 'ok 1\nok 2' });
   arena.waiting(0);
   frames(3);
+  arena.onLoot = onLoot;
+  const { grandBonus } = await import('../web/js/arena.js');
   check(stamps.length === stampsBefore + 1 && !arena.tl.cur, 'the long card still lands its stamp when the result comes');
+  check(waits.release === 5 && looted.includes(grandBonus(5, econ.effect('dividend'))) && grandBonus(5) > grandBonus(1) * 10 && !sfx.drone, `the spell is released and pays by its stage, and the drone stops (release LV ${waits.release}, loot ${looted.join('/')})`);
   // write / boss lines, and no wait while a BOSS waits on you
   arena.request('write');
   arena.textDelta('hello world', 3, 3);
@@ -764,6 +776,99 @@ try {
   frames(1);
 } catch (err) {
   failures.push(`waiting exception: ${err.stack || err}`);
+}
+// TAP RUSH: every scene pays a tap; taps less than 1 s apart climb steps that multiply the Cr and are each a
+// celebrate() of their level. CAST CHAIN: needle hits in a row multiply; a miss halves the chain and still pays.
+const rush = { amounts: [], scenesPaid: [], cast: '' };
+try {
+  const { RUSH, CAST, castStage } = await import('../web/js/arena.js');
+  const paid = [];
+  const onReward = arena.onReward;
+  arena.onReward = (amount, x, y, crit, stage) => paid.push({ amount, crit, stage });
+  const tap = (x = 300, y = 200) => {
+    arena.click({ clientX: 800 + x, clientY: 80 + y });
+    arena.hold = null;
+  };
+  const step = (sec) => {
+    for (let k = 0; k < sec * 60; k++) stepFrame();
+  };
+  const crit = econ.effect.bind(econ);
+  econ.effect = (k) => (k === 'crit' ? 0 : crit(k)); // no random crits here: the amounts are checked
+  arena.resetTurn();
+  arena.lockUntil = 0;
+  arena.setScene('idle');
+  step(1.5);
+  const celebBefore = celebrations.length;
+  for (let i = 0; i < 25; i++) {
+    tap();
+    step(0.1);
+  }
+  const amounts = paid.map((p) => p.amount);
+  rush.amounts = amounts.join(',');
+  const steps = celebrations.slice(celebBefore).filter((x) => /RUSH!|BARRAGE!/.test(x));
+  check(paid.length === 25 && amounts[0] >= 1 && amounts[24] >= amounts[0] * RUSH[2].mult && arena.rush.stage === 2, `25 quick taps reach BARRAGE and each tap pays more (${amounts.join(',')}, step ${arena.rush.stage})`);
+  check(steps.map((x) => x.split(':')[0]).join() === '1,2', `RUSH and BARRAGE are celebrate() levels 1 and 2 (${steps.join(' | ')})`);
+  check(arena.impacts.length > 0, `the taps leave impact flashes (${arena.impacts.length})`);
+  step(1.3);
+  tap();
+  check(arena.rush.n === 1, `a pause over 1 s starts a new rush (n ${arena.rush.n})`);
+  // every scene pays (the old "no effect" scenes included)
+  const scenes = [['idle', () => arena.setScene('idle')], ['clear', () => arena.showResult({ time: 1, ttft: 1, tokIn: 1, tokOut: 1, tokThink: 0, cacheRate: null, tools: 0, raid: false, dopa: 1, rank: 'C' })], ['boss', () => arena.encounterStart({ tool: 'run_command', name: 'x', color: '#ff3b5c', risk: 'medium', target: 'ls' })], ['swarm', () => arena.setScene('swarm')], ['write', () => { arena.setScene('write'); arena.textDelta('abc', 1, 1); }], ['think', () => arena.setScene('think')], ['tool', () => arena.setScene('tool')]];
+  for (const [name, open] of scenes) {
+    arena.lockUntil = 0;
+    open();
+    step(1.2);
+    const before = paid.length;
+    tap(80, 120);
+    if (paid.length === before + 1 && paid[paid.length - 1].amount > 0) rush.scenesPaid.push(name);
+    if (name === 'boss') arena.encounterResolve('deny');
+  }
+  check(rush.scenesPaid.length === scenes.length, `a tap pays in every scene (${rush.scenesPaid.join(', ')} of ${scenes.map((s) => s[0]).join(', ')})`);
+  // reduced motion: the same Cr and sound, no shake / flash / impact
+  arena.reduceMotion = true;
+  arena.impacts.length = 0;
+  const shake0 = (arena.shake = 0);
+  step(1.2);
+  tap();
+  check(arena.impacts.length === 0 && arena.shake === shake0 && paid[paid.length - 1].amount > 0, 'with reduced motion a tap still pays, without impact flash or shake');
+  arena.reduceMotion = false;
+  // CAST CHAIN on the SKILL CAST ring
+  arena.resetTurn();
+  arena.lockUntil = 0;
+  arena.toolCall({ id: 'cast1', name: 'Bash', args: JSON.stringify({ command: 'sleep 9' }) }, { level: 1 });
+  arena.request('tool');
+  step(1.5);
+  const card = arena.tl.cur;
+  const hitNow = (perfect = true) => {
+    card.lockUntil = 0;
+    card.needle = perfect ? card.zone.a : (card.zone.a + Math.PI) % (Math.PI * 2);
+    const before = paid.length;
+    tap(20, 20);
+    return paid.slice(before)[0];
+  };
+  const castCelebBefore = celebrations.length;
+  const hits = [];
+  for (let i = 0; i < 6; i++) {
+    hits.push(hitNow(true));
+    step(0.05);
+  }
+  const chainAt6 = arena.tl.cast.chain;
+  const graze = hitNow(false);
+  const castSteps = celebrations.slice(castCelebBefore).filter((x) => /CAST CHAIN/.test(x));
+  rush.cast = `chain ${chainAt6} → miss → ${arena.tl.cast.chain}, hits ${hits.map((h) => h && h.amount).join('/')}, graze ${graze && graze.amount}`;
+  check(card && chainAt6 === 6 && arena.tl.cast.stage === castStage(3) && arena.tl.cast.chain === 3 && graze && graze.amount > 0, `six hits make a chain of 6, a miss halves it and still pays (${rush.cast})`);
+  check(hits[5] && hits[0] && hits[5].amount >= hits[0].amount * CAST[2].mult, `hits pay more as the chain grows (${hits.map((h) => h && h.amount).join('/')})`);
+  check(castSteps.map((x) => x.split(':')[0]).join() === '1,2', `CAST CHAIN steps are celebrate() levels 1 and 2 (${castSteps.join(' | ')})`);
+  check(card && card.omega <= 4.2 && card.zone.w >= 0.6, `the needle stays at an easy pace and the zone stays wide enough (ω ${card && card.omega.toFixed(2)}, zone ${card && card.zone.w.toFixed(2)})`);
+  arena.toolResult({ id: 'cast1', ok: true, summary: 'exit 0', output: 'done' });
+  step(3);
+  econ.effect = crit;
+  arena.onReward = onReward;
+  arena.resetTurn();
+  arena.setScene('idle');
+  step(1);
+} catch (err) {
+  failures.push(`tap rush exception: ${err.stack || err}`);
 }
 // the battle clock stops while the AI is quiet: the COMBO does not run out (heat.js)
 {
@@ -800,7 +905,8 @@ Object.assign(summary, {
   partyJoin: party.restore,
   partyBenched: party.benched,
   partyStop: party.stop,
-  waiting: `wait ticks ${waits.waitTicks} · think pulses ${waits.thinkPulses} · cast ticks ${waits.castPulses} · marks ${waits.marks.join('/')} · ${waits.heat || 'heat ?'}`,
+  waiting: `wait ticks ${waits.waitTicks} · think pulses ${waits.thinkPulses} · cast ticks ${waits.castPulses} · grand stages ${waits.marks.join('/')} · release LV ${waits.release} · ${waits.heat || 'heat ?'}`,
+  tapRush: `amounts ${rush.amounts} · paid in ${rush.scenesPaid.join('/')} · ${rush.cast}`,
   maxActiveVoices: maxActive,
 });
 

@@ -94,22 +94,24 @@ error {message}
 ### 「常に許可」の単位（`server/approvals.js`・`server/tools.js` の `commandHeads`）
 
 - コマンド（`tool: "run_command"`。自前の `run_command`、Claude Code の `Bash`・`PowerShell`、Codex と ACP のコマンド）は、`describeForApproval` がコマンドの先頭の一覧 `heads` を付ける。`&&`・`||`・`;`・`|`・`&`・改行で区切った部分ごとに1つ（`partHeads`）:
+  - 読むだけのコマンド（`readOnlyHead`: grep・rg・sed・awk・head・tail・cat・wc・ls・find・sort・uniq・cut・echo・diff・jq・git status/log/diff/show・PowerShell の Get-Content などの読む cmdlet）は、プログラム名（sed は `-n` も、git はサブコマンドも）。`describeForApproval` は `headsReadOnly` でそれを示す。書いたり動かしたりできる形（sed -i・sed の w・awk の print >・git diff --output・find -fprint・sort -o・uniq IN OUT）はいつもの先頭（読むだけの先頭と同じ文字になるときは、その部分の全文）。sed の e・awk の system( とパイプ・rg --pre は `code` / `runs`。sed のスクリプトは `sedScriptKind`、awk のプログラムは `awkProgramKind` で読む。
   - プログラム名と最初の引数。引数がパスか URL なら最後の `/` か `\` まで（URL はホストまでは残す。`sed`・`awk`・`grep`・`jq` の最初の引数は切らない）。
   - 最初の引数がオプションなら、オプションでない最初の語まで。値を取るオプション（`ARG_VALUES`: curl・wget・node・python・sh・ssh・scp・make・npm・docker・ruby・php・PowerShell）は値も入れて先を見る。
   - 前の `VAR=値` はそのまま入れる。後ろのコマンドを動かす前置き（`WRAPPERS`: timeout・env・nice・nohup・time・exec・command・sudo・doas・start・call・runas・watch・npx・npm exec・uv run など）は、前置きとそのオプション・値に、後ろのコマンドの先頭をつなげる（`watch` は `-x` がなければ残りを1つのシェルの行として読む）。
   - git はサブコマンドの前のオプション（`-C`・`-c`・`--git-dir`・`--work-tree` などは値も）とサブコマンド。`npm|pnpm|yarn|bun run`・`go run`・`deno run` はスクリプトまで（`RUNS_SCRIPT`）。
   - `bash -lc '…'`・`powershell -Command "…"`・`cmd /c "…"` のように引用符で包んだスクリプトが1つだけなら、中のスクリプトで決める（`cmd /c` は引用符がなくても残りの語）。
-- 先頭を決められない行は `heads` の代わりに `headsWhy` を付ける（`subst`: `$( )`・`` ` ``・`( )`、`block`: `{ }`、`redirect`: ファイルへの `>`、`quote`: 閉じない引用符・`\"`・`^"`・cmd.exe での `' '` の中の区切り、`code`: コードを引数や入力で渡す形（node -e、python -c、ruby/perl -e、php -r、deno eval、eval、取り出せない sh -c / powershell -Command、-EncodedCommand、パイプや `<` からプログラムを読むインタープリター、ssh の遠隔コマンド）、`runs`: xargs・parallel・find -exec、`var`: プログラム名が変数、`empty`）。このときは `noAlways`（毎回聞く）。
+  - `commandHeads(command, { dialect, cwd, writable })`: `cwd` は作業フォルダ、`writable` はセッションの作業場所。作業フォルダか作業場所の中への `cd`・`pushd`・`Set-Location` は先頭に数えず、行の中の今の場所を動かす（Git Bash の `/c/…` は `C:…`）。`>`・`>>`・`2>`・`&>` の書き出し先は、作業場所の中（リンクをたどった本当の場所でも）だけ通す。相対パスは、同じ行で絶対パスの `cd` をしたあとだけ。
+- 先頭を決められない行は `heads` の代わりに `headsWhy` を付ける（`subst`: `$( )`・`` ` ``・`( )`、`block`: `{ }`、`redirect`: 作業場所の外への `>`、`quote`: 閉じない引用符・`\"`・`^"`・cmd.exe での `' '` の中の区切り、`code`: コードを引数や入力で渡す形（node -e、python -c、ruby/perl -e、php -r、deno eval、eval、取り出せない sh -c / powershell -Command、-EncodedCommand、パイプや `<` からプログラムを読むインタープリター、ssh の遠隔コマンド）、`runs`: xargs・parallel・find -exec、`var`: プログラム名が変数、`empty`）。このときは `noAlways`（毎回聞く）。
 - 行の読み方は `dialect` で変える。`cmd`（Windows での自前の `run_command` と ACP のコマンド）は `'` を引用符として扱わない。`posix`（Claude Code・Codex と、Windows 以外の `run_command`・ACP）は `' '` の中をそのままの文字として扱う。
-- `always` はセッションごとに `{ key, tool, head? }` を持つ。コマンドは `key = "run_command:<先頭>"`、ほかは `key = <ツール>`。コマンドは全部の `heads` が `always` にあるときだけ自動で通す。高危険（`risk: "high"`）は覚えず、自動でも通さない。
-- セッションの `always`（`GET /api/sessions/:id` の `session.always`）は `[{ key, tool, head? }]`。取り消しは `PATCH {revokeAlways: key}`。
+- `always` はセッションごとに `{ key, tool, head?, ro? }` を持つ（`ro`: 読むだけのコマンドの先頭。表示だけに使い、当たるかどうかは `head` で決める）。セッションの保存ファイルの `always` に書き、起動時に `restoreAlways` で戻す（変わるたびに `onAlwaysChange` で保存）。セッションを消すと消える。コマンドは `key = "run_command:<先頭>"`、ほかは `key = <ツール>`。コマンドは全部の `heads` が `always` にあるときだけ自動で通す。高危険（`risk: "high"`）は覚えず、自動でも通さない。
+- セッションの `always`（`GET /api/sessions/:id` の `session.always`）は `[{ key, tool, head?, ro? }]`。取り消しは `PATCH {revokeAlways: key}`。
 - コマンドを ALWAYS で許可しても、Codex には `accept`、ACP には `allow_once` で答える（ハーネス側の広い記憶を使わず、次も Crunch Code が判定する）。
 
 ### 作業場所（scratch）
 
 - `DATA_DIR/scratch/<セッション id>/`。ターンの開始時に作り、セッションを消すと消す。起動時に、セッションのない分を消す（`SessionStore.sweepScratch`）。
 - `server/tools.js`: `OFF_LIMITS_EXCEPT` に `scratch` を入れる（`worktrees` と同じ扱い。`touchesDataDir` はここを名指しするコマンドを止めない。ここから `..` で上がるコマンドは止める）。ファイルのツールは `executeTool(…, { roots: [scratch] })` で、このセッションの作業場所だけを作業フォルダと同じに扱う。
-- 伝え方: 自前のループは system prompt の Environment、ハーネスは追加の指示文の先頭（`prompt.js` の `scratchRules`）。Claude Code には `--add-dir <scratch>` も渡す。RAID のワーカーには渡さない。
+- 伝え方: 自前のループは system prompt の Environment、ハーネスは追加の指示文の先頭（`prompt.js` の `scratchRules`）。ハーネスには `editRules`（ファイルは編集のツールで書き換え、`node -e`・`sed -i`・`cat >>` などのコマンドで書き換えない）も足す。Claude Code には `--add-dir <scratch>` も渡す。RAID のワーカーには渡さない。
 
 ## 装備（MCP サーバー）
 

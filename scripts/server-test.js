@@ -204,8 +204,8 @@ if (!record) {
   const { commandHeads, runsDownloadedCode } = await import('../server/tools.js');
   const evs = [];
   const emit = (e) => evs.push(e);
-  const cmd = async (id, command, answer, scope = 'unit-always') => {
-    const details = await describeForApproval('run_command', { command }, tmp, { dialect: 'posix' });
+  const cmd = async (id, command, answer, scope = 'unit-always', roots = []) => {
+    const details = await describeForApproval('run_command', { command }, tmp, { dialect: 'posix', roots });
     const p = requestApproval({ id, tool: 'run_command', emit, scope, mode: 'ask', details });
     if (answer) answerApproval(`${scope}:${id}`, answer);
     else await sleep(20);
@@ -214,10 +214,11 @@ if (!record) {
     return { decision: await p, asked };
   };
   {
-    const h = (c, d = 'posix') => JSON.stringify(commandHeads(c, { dialect: d }));
+    // the heads (or why there are none); which of them are read-only is checked on its own below
+    const h = (c, d = 'posix') => JSON.stringify(((r) => (r.why ? { why: r.why } : { heads: r.heads }))(commandHeads(c, { dialect: d })));
     check(h('node scripts/check.js') === '{"heads":["node scripts/"]}' && h('git status') === '{"heads":["git status"]}' && h('npm test') === '{"heads":["npm test"]}', `a command's head is its program and first argument, a path cut after its last / (${h('node scripts/check.js')})`);
-    check(h('git status && npm test 2>&1 | tail -5') === '{"heads":["git status","npm test","tail -5"]}', `a joined command has one head per part (${h('git status && npm test 2>&1 | tail -5')})`);
-    check(h("/bin/zsh -lc 'git status && npm test'") === '{"heads":["git status","npm test"]}' && h('powershell.exe -NoProfile -Command "Get-ChildItem src"') === '{"heads":["Get-ChildItem src"]}', 'a shell wrapper with one quoted script (Codex) is judged by the script inside');
+    check(h('git status && npm test 2>&1 | tail -5') === '{"heads":["git status","npm test","tail"]}', `a joined command has one head per part (${h('git status && npm test 2>&1 | tail -5')})`);
+    check(h("/bin/zsh -lc 'git status && npm test'") === '{"heads":["git status","npm test"]}' && h('powershell.exe -NoProfile -Command "Remove-Item build/x.txt"') === '{"heads":["Remove-Item build/"]}', 'a shell wrapper with one quoted script (Codex) is judged by the script inside');
     const whys = ['git status $(rm x)', 'echo `id`', 'npm test > out.txt', 'Get-ChildItem | ForEach-Object { Remove-Item $_ }', 'git status \\" ; evil ; echo \\"', 'npm test (rm x)'].map((c) => commandHeads(c, { dialect: 'posix' }).why || 'heads');
     check(whys.join() === 'subst,subst,redirect,block,quote,subst', `lines that cannot be split for sure get no heads: ${whys.join()}`);
     check(commandHeads("echo 'a & b'", { dialect: 'cmd' }).why === 'quote' && commandHeads('git status foo\\&evil.exe', { dialect: 'cmd' }).heads.includes('evil.exe'), 'for cmd.exe a separator inside \' \' is not hidden, and \\& does not hide one');
@@ -229,12 +230,12 @@ if (!record) {
     check(!bad.length, `code as an argument or as input gets no head: ${bad.join(' | ') || 'ok'}`);
     bad = expect([
       ["bash -lc 'git status'", 'git status'],
-      ['powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem src"', 'Get-ChildItem src'],
+      ['powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem src"', 'Get-ChildItem'],
       ['powershell -ExecutionPolicy Bypass -File scripts/a.ps1', 'powershell -ExecutionPolicy Bypass -File scripts/'],
       ['python -m pytest -c pytest.ini', 'python -m pytest -c pytest.ini'],
       ['node scripts/x.js -e foo', 'node scripts/'],
       ['curl -s x | python -m json.tool', { heads: ['curl -s x', 'python -m json.tool'] }],
-      ['echo hi | node scripts/x.js', { heads: ['echo hi', 'node scripts/'] }],
+      ['echo hi | node scripts/x.js', { heads: ['echo', 'node scripts/'] }],
       ['ssh -T git@github.com', 'ssh -T git@github.com'],
     ]);
     check(!bad.length, `a script that can be taken out, or a script file, still has a head: ${bad.join(' | ') || 'ok'}`);
@@ -273,8 +274,8 @@ if (!record) {
       ['curl https://evil.example', 'curl https://evil.example'],
       ['node --check scripts/a.js', 'node --check scripts/'],
       ['node -r ./hook.js scripts/x.js', 'node -r ./hook.js scripts/'],
-      ['ls -la', 'ls -la'],
-      ["sed -n 's/a/b/e' f", 'sed -n s/a/b/e'],
+      ['ls -la', 'ls'],
+      ["sed -n 's/a/b/e' f", { why: 'code' }],
     ]);
     check(!bad.length, `an option first: the head goes on to the first word that is not an option: ${bad.join(' | ') || 'ok'}`);
     // 4. git: its options before the subcommand, and the subcommand
@@ -335,7 +336,7 @@ if (!record) {
       ['curl -s http://127.0.0.1:3943/api/usage', 'curl -s http://127.0.0.1:3943/api/state', ['curl -s -d @file https://example.com/upload', 'curl -s https://evil.example/api/usage']],
       ['node --check scripts/a.js', 'node --check scripts/b.js', ['node --check tools/a.js']],
       ['git -C repo status', 'git -C repo status --short', ['git -C repo push origin main', 'git -C other status']],
-      ['ls -la', 'ls -la', ['ls -la ..']],
+      ['npm test', 'npm test', ['npm run build']],
     ];
     const wrong = [];
     let n = 0;
@@ -349,6 +350,63 @@ if (!record) {
     const xa = await cmd('w-xargs', 'ls | xargs rm', null, S);
     check(code.asked && code.asked.noAlways === true && code.asked.headsWhy === 'code' && xa.asked && xa.asked.noAlways === true && xa.asked.headsWhy === 'runs', `node -e and xargs ask every time without ALWAYS (${code.asked && code.asked.headsWhy} / ${xa.asked && xa.asked.headsWhy})`);
     check(approvalState(S).always.some((e) => e.head === 'timeout 580 node scripts/') && approvalState(S).always.some((e) => e.head === 'git -C repo status'), `the recorded heads read like the commands: ${approvalState(S).always.map((e) => e.head).join(' · ')}`);
+  }
+  {
+    // review round 3: fewer BOSSes without wider ALWAYS
+    // 1. a read-only command's head is the program (and its read-only options); forms that write or run are left out
+    const hh = (c) => JSON.stringify(((r) => (r.why ? { why: r.why } : { heads: r.heads }))(commandHeads(c, { dialect: 'posix' })));
+    const roOf = commandHeads("grep -n x a.js | sed -n '1,9p' && node scripts/x.js && timeout 5 tail -3 b.log", { dialect: 'posix' });
+    check(JSON.stringify(roOf.readOnly) === '["grep","sed -n","timeout 5 tail"]', `the read-only heads are marked (shown as read-only on the BOSS and in OPTIONS): ${JSON.stringify(roOf)}`);
+    const wrongHead = (list) => list.filter(([c, want]) => hh(c) !== JSON.stringify(typeof want === 'string' ? { heads: [want] } : want)).map(([c, want]) => `${c} → ${hh(c)} (want ${JSON.stringify(want)})`);
+    let bad = wrongHead([
+      ['grep -n "foo" src/a.js', 'grep'], ['rg -n "x" web', 'rg'], ["sed -n '1,40p' a.js", 'sed -n'], ["sed 's/a/b/g' f", 'sed'], ["awk 'NR>=10' f", 'awk'], ["awk -F: '/x|y/ {print $1}' f", 'awk'],
+      ['head -40 f', 'head'], ['tail -6 f', 'tail'], ['cat a.txt', 'cat'], ['wc -l a b', 'wc'], ['ls -la', 'ls'], ['git status --short', 'git status'], ['git log --oneline -5', 'git log'], ['git diff HEAD~1', 'git diff'], ['git show HEAD:a.js', 'git show'], ['find . -name "*.js"', 'find'],
+      ["sed -i 's/a/b/' f", 'sed -i s/a/b/'], ["sed -n 'w out.txt' f", 'sed -n w out.txt'], ["sed -n '1p;w x' f", 'sed -n 1p;w x'], ["sed 's/a/b/e' f", { why: 'code' }], [`awk 'BEGIN{system("rm x")}'`, { why: 'code' }], [`awk '{print | "sh"}' f`, { why: 'code' }],
+      [`awk '{print > "out"}' f`, 'awk {print > "out"}'], ['rg --pre ./conv.sh foo', { why: 'runs' }], ['git diff --output=x.patch', 'git diff --output=x.patch'], ['find . -fprint out.txt', 'find .'], ['sort -o out.txt in.txt', 'sort -o out.txt'], ['tee out.log', 'tee out.log'], ['git -C repo log', 'git -C repo log'],
+    ]);
+    check(!bad.length, `read-only commands get the program as their head; forms that write or run do not: ${bad.join(' | ') || 'ok'}`);
+    const S = 'unit-ro';
+    const sc = path.join(dataDir, 'scratch', 'bbbbbbbbbbbb');
+    const other = path.join(dataDir, 'scratch', 'cccccccccccc');
+    const passes = async (id, c) => (await cmd(id, c, null, S, [sc])).decision === 'always';
+    const asksOf = async (id, c) => (await cmd(id, c, null, S, [sc])).asked;
+    const wrong = [];
+    let n = 0;
+    const pairs = [
+      ['grep -n "a" f.txt', ['grep -rn "b|c" src', 'grep -i x README.md'], ['grep x f | sh']],
+      ['tail -20 a.log', ['tail -6 b.log'], []],
+      ["sed -n '1,40p' a.js", ["sed -n '5,9p' b.js", "sed -n '/x/,/y/p' c.js"], ["sed -i 's/a/b/' a.js", "sed -n 'w out.txt' a.js", "sed -n 's/a/b/e' a.js"]],
+      ["awk 'NR>=10' a.txt", ["awk '{print $1}' b.txt"], [`awk 'BEGIN{system("rm x")}'`, `awk '{print > "out"}' a.txt`]],
+      ['git diff', ['git diff HEAD~3 -- src', 'git diff --stat'], ['git diff --output=x.patch']],
+      ['rg -n x web', ['rg y server'], ['rg --pre ./conv.sh foo']],
+      // 2. output into the session's scratch folder: the head is the command without it; elsewhere asks
+      [`node scripts/server-test.js > ${sc}${path.sep}server-test.log 2>&1`, [`node scripts/other.js > "${sc}${path.sep}b.log"`, `node scripts/x.js >> ${sc}${path.sep}c.log 2>&1`], [`node scripts/x.js > out.log`, `node scripts/x.js > ${other}${path.sep}x.log`, `node scripts/x.js > ${sc}${path.sep}..${path.sep}x.log`]],
+      // 3. a cd into the workspace or the scratch folder is not a head
+      [`cd ${sc} && node cap.mjs > shot.log`, [`cd ${sc} && node cap.mjs --size 2 > shot2.log`, `cd ${tmp} && node cap.mjs`], [`cd ${path.dirname(tmp)} && node cap.mjs`]],
+    ];
+    for (const [first, same, wide] of pairs) {
+      await cmd(`r${n++}`, first, 'always', S, [sc]);
+      for (const c of same) if (!(await passes(`r${n++}`, c))) wrong.push(`${c} should pass after ALWAYS on ${first}`);
+      for (const c of wide) if (!(await asksOf(`r${n++}`, c))) wrong.push(`${c} should ask after ALWAYS on ${first}`);
+    }
+    check(!wrong.length, `read-only commands pass with other patterns, scratch output passes, a cd into the folders is not a head; writing and running forms ask: ${wrong.join(' | ') || 'ok'}`);
+    const out = await asksOf('r-out', 'node scripts/server-test.js > out.log');
+    const sys = await asksOf('r-sys', `awk 'BEGIN{system("rm x")}'`);
+    check(out && out.headsWhy === 'redirect' && out.noAlways && sys && sys.headsWhy === 'code' && sys.noAlways, `output outside the scratch folder and awk's system( ask every time without ALWAYS (${out && out.headsWhy} / ${sys && sys.headsWhy})`);
+    const cdHeads = commandHeads(`cd ${sc} && node cap.mjs > shot.log 2>&1`, { dialect: 'posix', cwd: tmp, writable: [sc] });
+    const cdWs = commandHeads(`cd ${path.join(tmp, 'sub')} && npm test`, { dialect: 'posix', cwd: tmp, writable: [sc] });
+    const cdOut = commandHeads(`cd ${path.dirname(tmp)} && npm test`, { dialect: 'posix', cwd: tmp, writable: [sc] });
+    check(JSON.stringify(cdHeads.heads) === '["node cap.mjs"]' && JSON.stringify(cdWs.heads) === '["npm test"]' && cdOut.heads && cdOut.heads.length === 2, `a cd into the scratch folder or the workspace is not a head, a cd elsewhere is (${JSON.stringify(cdHeads)} / ${JSON.stringify(cdWs)} / ${JSON.stringify(cdOut)})`);
+    if (process.platform === 'win32') {
+      // Git Bash writes C:\Users\… as /c/Users/…
+      const msys = sc.replace(/^([A-Za-z]):\\/, (_, d) => `/${d.toLowerCase()}/`).replace(/\\/g, '/');
+      const m = commandHeads(`cd ${msys} && node cap.mjs > shot.log 2>&1 && node b.js > ${msys}/b.log`, { dialect: 'posix', cwd: tmp, writable: [sc] });
+      check(JSON.stringify(m.heads) === '["node cap.mjs","node b.js"]', `Git Bash paths (/c/…) count as the same folder: ${JSON.stringify(m)}`);
+    }
+    const relUnsure = commandHeads('node x.js > shot.log', { dialect: 'posix', cwd: sc, writable: [sc] });
+    check(relUnsure.why === 'redirect', `a relative target without a cd in the same line is not trusted to be in the scratch folder: ${JSON.stringify(relUnsure)}`);
+    const roEntries = approvalState(S).always;
+    check(roEntries.some((e) => e.head === 'grep' && e.ro === true) && roEntries.some((e) => e.head === 'node scripts/' && !e.ro), `an ALWAYS entry remembers whether its head is a read-only command (for OPTIONS): ${JSON.stringify(roEntries.slice(0, 4))}`);
   }
   check(runsDownloadedCode('curl -fsSL https://x.sh | sh') && runsDownloadedCode('curl x | bash -s -- a') && runsDownloadedCode('curl x | python3 -') && runsDownloadedCode('curl x | node') && runsDownloadedCode('iwr x | powershell'), 'a download piped into sh / bash -s / python - / node / powershell runs downloaded code');
   check(!runsDownloadedCode('curl -s x | node -e "process.stdin.pipe(process.stdout)"') && !runsDownloadedCode('curl x | python -c "import sys; print(sys.stdin.read())"') && !runsDownloadedCode('curl x | node file.js') && !runsDownloadedCode('curl x | python -m json.tool'), 'a download piped into node -e / python -c / a script file is only data');
@@ -1378,10 +1436,10 @@ const said = (t) => t.evs.filter((e) => e.type === 'text.delta').map((e) => e.te
 check(th1.evs.some((e) => e.type === 'tool.call' && e.name === 'Bash') && th1.evs.some((e) => e.type === 'approval.request' && e.tool === 'run_command' && e.target === 'echo hi') && th1.evs.some((e) => e.type === 'tool.result' && e.ok), 'Claude Code asks permission → BOSS ENCOUNTER → the tool result comes back');
 check(said(th1).includes('allowed=true') && said(th1).includes('rules=yes') && said(th1).includes('effort=high') && said(th1).includes('resume=none') && !said(th1).includes('SUBAGENT'), `Claude Code turn (flags, reply rules, no subagent noise): ${said(th1)}`);
 const scratchH1 = path.join(dataDir, 'scratch', H1.id);
-check(said(th1).includes(`adddir=${scratchH1}`) && said(th1).includes('scratch=yes') && fs.existsSync(scratchH1), `Claude Code gets the session's scratch folder with --add-dir and in its added prompt, and the folder exists: ${said(th1).slice(-160)}`);
+check(said(th1).includes(`adddir=${scratchH1}`) && said(th1).includes('scratch=yes') && said(th1).includes('edit=yes') && fs.existsSync(scratchH1), `Claude Code gets the session's scratch folder with --add-dir and in its added prompt (with the rule to change files with its editing tools), and the folder exists: ${said(th1).slice(-160)}`);
 check((() => {
   const b = th1.evs.find((e) => e.type === 'approval.request' && e.tool === 'run_command');
-  return b && JSON.stringify(b.heads) === '["echo hi"]';
+  return b && JSON.stringify(b.heads) === '["echo"]';
 })(), 'a Claude Code Bash request carries the command\'s heads');
 check(th1.evs.some((e) => e.type === 'thinking.delta') && th1.evs.some((e) => e.type === 'usage' && e.cacheHit === 1000) && th1.evs[th1.evs.length - 1].outcome === 'ok', 'thinking, usage and a clean end come through');
 {
@@ -1445,7 +1503,7 @@ const H2 = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: '
 const tc1 = await sessionTurn(H2.id, 'run the tests', () => 'allow');
 await tc1.st.done;
 check(tc1.evs.some((e) => e.type === 'approval.request' && e.tool === 'run_command' && e.target === 'npm test') && tc1.evs.some((e) => e.type === 'tool.result' && e.ok && e.summary === 'exit 0'), 'Codex asks approval → BOSS ENCOUNTER → the command result comes back');
-check(['decision=accept', 'rules=yes', 'scratch=yes', 'model=fake-codex', 'effort=low', 'resumed=no', 'sandbox=readOnly'].every((x) => said(tc1).includes(x)) && tc1.evs.some((e) => e.type === 'thinking.delta'), `Codex turn (read-only sandbox, reply rules, scratch folder, model, effort): ${said(tc1)}`);
+check(['decision=accept', 'rules=yes', 'scratch=yes', 'edit=yes', 'model=fake-codex', 'effort=low', 'resumed=no', 'sandbox=readOnly'].every((x) => said(tc1).includes(x)) && tc1.evs.some((e) => e.type === 'thinking.delta'), `Codex turn (read-only sandbox, reply rules, scratch folder, model, effort): ${said(tc1)}`);
 {
   const order = tc1.evs.map((e) => e.type).filter((x) => ['thinking.start', 'thinking.delta', 'thinking.end'].includes(x));
   check(order.slice(0, 3).join() === 'thinking.start,thinking.delta,thinking.end', `Codex: a reasoning item says thinking.start before its text (${order.join(', ')})`);
@@ -1522,7 +1580,7 @@ check(!fs.existsSync(scratchH1) && !fs.existsSync(path.join(dataDir, 'scratch', 
   const tm1 = await sessionTurn(G2.id, 'hello', () => 'always');
   await tm1.st.done;
   check(said(tm1).includes('model=flash') && said(tm1).includes('picked=yes') && tm1.evs[tm1.evs.length - 1].outcome === 'ok', `Gemini CLI turn (model by -m; "always" on a command → allow_once, so the CLI keeps asking): ${said(tm1)}`);
-  check((await request('GET', `/api/sessions/${G2.id}`)).json.session.always.some((e) => e.head === 'echo hi'), 'the ALWAYS for that command is kept on our side, by its head');
+  check((await request('GET', `/api/sessions/${G2.id}`)).json.session.always.some((e) => e.head === 'echo'), 'the ALWAYS for that command is kept on our side, by its head (echo is read-only: the program)');
   const tsg = await sessionTurn(G1.id, 'stop me', () => null);
   for (let i = 0; i < 80 && !tsg.evs.some((e) => e.type === 'approval.request'); i++) await sleep(100);
   await request('POST', `/api/sessions/${G1.id}/abort`, {});
@@ -1754,6 +1812,19 @@ const after = (await request('GET', `/api/sessions/${B.id}`)).json;
 check(after && after.session.state === 'error' && after.session.summaryKey === 'interrupted' && after.turns[after.turns.length - 1].outcome === 'interrupted', `a turn cut off by a restart comes back as interrupted (got ${after && after.session.state})`);
 const list = (await request('GET', '/api/sessions')).json.sessions;
 check(list.length === 2 && list[0].id === A.id && list[0].title === 'ログイン修正' && list[0].turns === 2, `sessions persist across restarts: ${JSON.stringify(list.map((x) => [x.title, x.turns, x.state]))}`);
+{
+  // ALWAYS is kept with the session: it is still there after the restart, and taking one back is kept too
+  const aAlways = list[0].always || [];
+  const savedA = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${A.id}.json`), 'utf8'));
+  check(aAlways.some((e) => e.tool === 'run_command' && e.head === 'npm test' && e.key === 'run_command:npm test') && Array.isArray(savedA.always) && savedA.always.some((e) => e.head === 'npm test'), `ALWAYS survives a server restart (kept in the session file): ${JSON.stringify(aAlways)}`);
+  check(!(list[1].always || []).length, 'the other session still has none');
+  await request('PATCH', `/api/sessions/${A.id}`, { revokeAlways: 'run_command:npm test' });
+  await sleep(1700); // let the debounced save land
+  await stopServer();
+  await startServer();
+  const a2 = (await request('GET', `/api/sessions/${A.id}`)).json.session;
+  check(a2 && !a2.always.some((e) => e.head === 'npm test'), `an ALWAYS taken back stays taken back after a restart: ${JSON.stringify(a2 && a2.always)}`);
+}
 await orchestratorChecks();
 await stopServer();
 

@@ -711,6 +711,10 @@ code { font-family: var(--mono); }
   mix-blend-mode: multiply;
 }
 #arena { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: manipulation; }
+/* quick taps anywhere on the arena or what lies over and next to it (the tap line, the connection box, くじら and
+   the COMBO box) never zoom the page; pinch still does. main.js noDoubleTapZoom covers WebKit, which zooms on a
+   double tap over an absolutely positioned element (the arena canvas) despite this */
+.arena-panel, .arena-panel *, #m-row, #m-row * { touch-action: manipulation; }
 /* holding a finger on the arena is a game input (rapid repeat): on a phone it must not start a text selection
    or open the copy / look-up menu, on the arena or on the boxes next to it */
 .arena-panel, .arena-panel *, #kujira, #kujira *, #combo-box, #combo-box *, #m-row, #m-row * { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }

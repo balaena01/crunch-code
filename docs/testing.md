@@ -18,6 +18,9 @@ GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.git
 - 「常に許可」がセッション内だけで効くこと
 - コマンドの「常に許可」が先頭ごとに効くこと（先頭が違うコマンドは聞く、つないだコマンドの一部が違えば聞く、高危険は ALWAYS 後も聞く、`$( )` などを含むコマンドは ALWAYS を出さない）
 - 先頭が広すぎないこと: `node -e`・`python -c`・`xargs` などは ALWAYS を出さない、`timeout 580 …` は後ろのコマンドまで、`CHECK_LIVE=1 …` は環境変数の指定ごと、`curl -s <URL>` は URL まで、`git -C repo status` はサブコマンドまでが先頭になり、広い形（`timeout 580 curl …`、`NODE_OPTIONS=… node …`、`curl -s -d @file https://…`、`git -C repo push`）は当たらない
+- 読むだけのコマンド（`grep`・`sed -n`・`awk`・`tail`・`git diff` など）はパターンや行数が変わっても通り、書いたり動かしたりする形（`sed -i`・`sed` の `w` と `e`・`awk` の `system(` と `print >`・`git diff --output`・`rg --pre`）は通らないこと
+- 作業場所への `>` の書き出しは通り、作業フォルダや作業場所の外への書き出しは毎回聞くこと。作業フォルダか作業場所への `cd` は先頭に数えないこと（Git Bash の `/c/…` も）
+- 「常に許可」がサーバーの再起動のあとも残り、取り消しも残ること
 - テスト用サーバーのポートは 4100〜4179 から、使われていないものを選ぶ（ほかの作業が使っているポートは避ける）
 - `curl … | sh` は高危険、`curl … | node -e "…"` は普通の扱いになること
 - セッションの作業場所（`scratch/<id>`）を作業フォルダと同じに扱い、作業場所の外のデータフォルダ（保存したキー）は今まで通り拒否・確認すること。セッションを消すと作業場所も消えること
@@ -53,8 +56,10 @@ GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.git
 - BGM が止まる
 - 同時発音数が上限内に収まる
 - FX のオブジェクトが残らない
-- AI を待つ場面（Opus 5.5 のターンをまねる）: 壁が割れたあと3秒で WAITING と2秒ごとの音、中身のない思考は THINK の場面で2.5秒ごとの音と核のタップで Cr、65秒動く Bash は2.5秒ごとの音と 10秒・30秒・1分の区切り、結果が来ればスタンプまで届く、BOSS の間は WAITING を出さない
+- AI を待つ場面（Opus 5.5 のターンをまねる）: 壁が割れたあと3秒で WAITING と2秒ごとの音、中身のない思考は THINK の場面で2.5秒ごとの音と核のタップで Cr、65秒動く Bash は2.5秒ごとの音と GRAND CAST の段階（4・10・20・35・55秒、それぞれ `celebrate()` の Lv1〜5）、持続音、結果が来ればスタンプまで届き、段階に応じた Cr（`grandBonus`）が払い出され、持続音が止まる。BOSS の間は WAITING を出さない
 - ARENA の下のタップの行が、場面ごとに正しいキーを出し、そのキーが言語ファイルにある
+- TAP RUSH: 0.1秒おきの25回のタップで RUSH → BARRAGE に上がり（`celebrate()` の Lv1・Lv2）、1回の Cr が増える。1秒あけると連打が1から数え直しになる。IDLE・RESULT・BOSS・SWARM・LOOT STREAM・DEEP DIVE・カードのない SKILL CAST のどれでもタップで Cr が入る。動きを減らす設定では、Cr は入るが衝撃の光と揺れは出ない
+- CAST CHAIN: 針を6回当てると連続6（Lv1・Lv2 の演出）、当たりの Cr が増え、外すと連続が半分になって GRAZE で少し入る。針は ω 4.2 を超えず、金色の範囲は 0.6 rad より狭くならない
 - 待っている間（`heat.tick` の `waiting`）は COMBO と BATTLE が下がらず、待ちが終われば COMBO は時間で切れる
 - SKILL CAST の鍛冶（FORGING）で、ハンマーが拍のときに金床に当たり、その間は金床の上にある（下から上へ振らない）
 - ツールの短い説明（`argsLabel`）: Claude Code の Edit はファイル名を出し、`false` を出さない。command・url が優先され、true / false / 数だけの引数は出さない。長いパスは後ろを残す

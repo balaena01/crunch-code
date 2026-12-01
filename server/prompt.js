@@ -82,7 +82,7 @@ export function systemPrompt({ workspace, replyLang, permission = 'ask', scratch
     '- Inspect the workspace with list_dir, read_file and grep before answering questions about it. Use them instead of shell commands to read files.',
     '- Prefer several focused tool calls over guessing. Call independent read-only tools in parallel.',
     PERMISSION_LINES[permission] || PERMISSION_LINES.ask,
-    '- Use edit_file for small changes to existing files and write_file for new files or full rewrites.',
+    '- Use edit_file for small changes to existing files and write_file for new files or full rewrites. Do not change files with run_command (node -e, sed -i, cat >>, echo >): such a command asks the user every time.',
     '- The user may attach files (inside <attachment> tags) or images.',
     '',
     '# Harness messages',
@@ -104,6 +104,16 @@ function scratchLines(scratch) {
 }
 export function scratchRules(scratch) {
   return scratch ? ['# Scratch folder', ...scratchLines(scratch)] : [];
+}
+
+// How an external harness (Claude Code, Codex, Grok Build, Gemini CLI) changes files: with its editing tools, which
+// follow the session's permission mode ("edit" lets them through), never with a command, which asks every time
+export function editRules() {
+  return [
+    '# Changing files',
+    "- Change files with your file editing tools (Edit, MultiEdit and Write in Claude Code; apply_patch in Codex). Do not change files with shell commands such as node -e \"…\", python -c \"…\", sed -i, perl -pi, cat >>, echo > or Set-Content. Such a command needs the user's approval every time, while the editing tools follow the session's permission mode.",
+    '- Use shell commands to run programs, tests and builds, and to read files.',
+  ];
 }
 
 // How replies are written (ADHD readers + reply language). Also appended to an external
