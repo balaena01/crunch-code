@@ -4,6 +4,7 @@ import { estimateTokens, messageTokens, contentText, splitAttachments } from './
 import { requestApproval } from './approvals.js';
 import { describeForApproval } from './tools.js';
 import { splitTurn } from './prompt.js';
+import { useSkill } from './skills/index.js';
 import { envOf } from './env.js';
 
 // A scripted agent that exercises every visual surface: prefill, thinking,
@@ -179,6 +180,24 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     const content = `${agents}${agents && !agents.endsWith('\n') ? '\n' : ''}- ${L('（モック）新しい約束の行', '(mock) a new rule line')}\n`;
     await tryTool('p2', 'write_file', { path: 'AGENTS.md', content }, await describeForApproval('write_file', { path: 'AGENTS.md', content }, workspace));
     await stream('text.delta', blockedWords.length ? L(`禁則事項で ${blockedWords.length} つ止められました。別の書き方は試しません。`, `${blockedWords.length} action(s) were stopped by prohibitions. I will not try another way.`) : L('終わりました（モック）。', 'Done (mock).'), 80);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 1 });
+    emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+    return;
+  }
+
+  // "skill:<name>" in the prompt: open that skill with use_skill (server/skills/; for demos and tests: the SKILL
+  // CAST shows the skill's card). The skill's file is really read; nothing runs
+  const sk = workspace ? prompt.match(/skill:([a-z0-9][a-z0-9-]{0,39})/i) : null;
+  if (sk) {
+    emit({ type: 'step.start', step: 1 });
+    await prefill(1);
+    await stream('text.delta', L(`スキル ${sk[1]} を開きます。\n\n`, `Opening the skill ${sk[1]}.\n\n`), 80);
+    const r = useSkill(workspace, { name: sk[1].toLowerCase() });
+    emit({ type: 'tool.call', id: 's1', name: 'use_skill', args: JSON.stringify({ name: sk[1].toLowerCase() }) });
+    await sleep(500 * rand(0.7, 1.3), signal);
+    emit({ type: 'tool.result', id: 's1', ok: r.ok, summary: r.summary, output: String(r.output).slice(0, 4000), ms: 500 });
+    await stream('text.delta', r.ok ? L('スキルの手順を読みました（モック: 手順は実行していません）。', 'I read the skill (mock: its steps were not run).') : L('そのスキルはありませんでした。', 'There is no such skill.'), 80);
     emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
     emit({ type: 'step.end', step: 1 });
     emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });

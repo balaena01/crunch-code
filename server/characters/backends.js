@@ -110,7 +110,7 @@ function acpBackend({ id, label, mod, outDirs }) {
       else if (ev.type === 'error') failed = ev.message;
     };
     const approve = async ({ tool, details }) => policy(tool, details || {}, cwd, { pictures });
-    await mod.runTurn({ messages: [{ role: 'user', content }], emit, signal, approve, workspace: cwd, model: null, effort: null, appendSystemPrompt: '', resume: null, onSession: () => {} });
+    await mod.runTurn({ messages: [{ role: 'user', content }], emit, signal, approve, workspace: cwd, model: null, effort: null, appendSystemPrompt: '', resume: null, onSession: () => {}, skills: false });
     return { text, failed, pics };
   };
   return {

@@ -20,6 +20,7 @@ import { resultText } from '../equipments/mcp.js';
 import { keepToolImages, pictureFromFile, imageFields } from '../tool-images.js';
 import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, safeEnv } from '../tools.js';
+import { codexRoots } from '../skills/index.js';
 
 export const ID = 'codex';
 export const LABEL = 'Codex';
@@ -215,6 +216,23 @@ export async function usage({ cwd } = {}) {
   }
 }
 
+// ── the skills Codex sees in a folder (GUILD → SKILLS "check"; no thread, no turn, no model call) ──
+// → [{ name, scope, path }] with the same extra folders a turn gets
+export async function seenSkills({ cwd } = {}) {
+  if (!bin()) return null;
+  return withServer(
+    async (s) => {
+      const roots = codexRoots(cwd);
+      if (roots.length) await s.request('skills/extraRoots/set', { extraRoots: roots }, 10000).catch(() => {});
+      const r = await s.request('skills/list', { cwds: [cwd], forceReload: true }, 30000);
+      const out = [];
+      for (const e of (r && r.data) || []) for (const k of e.skills || []) out.push({ name: String(k.name || ''), scope: String(k.scope || ''), path: String(k.path || '') });
+      return out;
+    },
+    { cwd },
+  );
+}
+
 // ── models: model/list, all pages ───────────────────────────────────────
 export function listModels({ cwd } = {}) {
   if (!bin()) return Promise.resolve([]);
@@ -279,8 +297,9 @@ const DECISION = { allow: 'accept', always: 'accept', deny: 'decline' };
 // what Codex can do for the prohibitions (server/prohibitions.js): it asks only for what leaves its read-only
 // sandbox (no hook for reads), a decline carries no words, and developerInstructions are read when the thread
 // starts only (sessions.js sends what changed before the prompt: notice).
-// For the backstage model (server/backstage.js): answers in a JSON schema (outputSchema), tools off (NO_TOOLS)
-export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: false, structured: 'schema', toolsOff: true };
+// For the backstage model (server/backstage.js): answers in a JSON schema (outputSchema), tools off (NO_TOOLS).
+// Skills (server/skills/): it reads .agents/skills itself and takes more folders with skills/extraRoots/set ('roots')
+export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: false, structured: 'schema', toolsOff: true, skills: 'roots' };
 
 // the backstage model's thread: no shell, no web search, no apps, and every MCP server and plugin of the user's own
 // Codex config turned off (config overrides on thread/start; Codex 0.172 takes them and names any it does not
@@ -305,7 +324,7 @@ export function noToolsConfig(home = process.env.CODEX_HOME || path.join(os.home
 //           resume, onSession, jsonSchema }) — resolves when the turn is over
 // scratch: the session's scratch folder (named in appendSystemPrompt; its paths count as inside)
 // notice: words before the prompt (sessions.js harnessNotice), as a <system-reminder>
-export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '', noTools = false }) {
+export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '', noTools = false, skills = true }) {
   const b = bin();
   if (!b) throw new Error('Codex (codex) is not installed');
   const last = messages[messages.length - 1];
@@ -568,6 +587,10 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     emit({ type: 'turn.start' });
     startStep('PROMPT', estimateTokens(contentText(last && last.content)));
     await s.handshake();
+    // the skills Codex does not find by itself (server/skills/): the repository's .claude/skills folders and the
+    // person's own skills, for this process only (an older Codex without the method: nothing happens)
+    const roots = !noTools && skills !== false ? codexRoots(workspace) : [];
+    if (roots.length) await s.request('skills/extraRoots/set', { extraRoots: roots }, 10000).catch(() => {});
     const sandbox = 'read-only';
     let opened = null;
     if (resume) {

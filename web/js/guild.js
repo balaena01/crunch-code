@@ -20,6 +20,7 @@ import { PERMS } from './permission.js';
 import { ICON_NAMES, icEl, iconOf, emojiOf, equipGlyph } from './icons.js';
 import { faceCanvas, castFor } from './faces.js';
 import { renderEquipTab } from './equipments.js';
+import { renderSkillsTab, skillsDemo, skillsUrl } from './skills.js';
 import { renderKernelTab } from './relics.js';
 
 const API = '/api/orchestrator';
@@ -37,6 +38,7 @@ const TABS = [
   { id: 'heroes', icon: '🛡', color: '#ffe14f' },
   { id: 'characters', icon: '🎨', color: '#7af0ff' },
   { id: 'equipments', icon: '🎒', color: '#ff8c32' },
+  { id: 'skills', icon: '🃏', color: '#ffe14f' },
   { id: 'profiles', icon: '🗡', color: '#ff4fa3' },
   { id: 'policy', icon: '⚖', color: '#4fd8ff' },
   { id: 'types', icon: '🔨', color: '#ff8a3d' },
@@ -50,6 +52,7 @@ const NEEDS = {
   heroes: { req: ['roster'], opt: ['catalog', 'policy', 'characters'] },
   characters: { req: ['characters'], opt: ['roster'] },
   equipments: { req: ['equipments'], opt: ['models'] },
+  skills: { req: ['skills'] },
   profiles: { req: ['profiles'], opt: ['roster', 'catalog'] },
   policy: { req: ['policy'], opt: ['profiles', 'catalog', 'roster'] },
   types: { req: ['catalog'] },
@@ -393,6 +396,7 @@ function demoData() {
     catalog: { types },
     workflows: { workflows },
     config: { v: 1, authority: 2, maxParallel: 3, maxTasks: 6, maxAttempts: 2, providerLimits: { 'claude-code': 2, codex: 2, grok: 2, gemini: 2, mock: 6, '*': 3 }, taskTimeoutMs: null, plannerProfile: null, reviewerProfile: 'opus-reviewer', resolveConflicts: true, keepBranches: 'failed', formationAnimation: true, linkIgnoredDirs: ['node_modules'], workerCommitHooks: false },
+    skills: skillsDemo(),
     stats: null,
   };
 }
@@ -523,6 +527,7 @@ export class Guild {
     const s = this.getSession() || {};
     if (k === 'characters') return '/api/characters';
     if (k === 'equipments') return '/api/equipments';
+    if (k === 'skills') return skillsUrl(this);
     if (k === 'models') return '/api/models';
     if (k === 'kernel') return '/api/kernel';
     if (k === 'roster') return `${API}/roster${s.id ? `?session=${encodeURIComponent(s.id)}` : ''}`;
@@ -598,6 +603,7 @@ export class Guild {
       if (this.tab === 'heroes') this.renderHeroes();
       else if (this.tab === 'characters') this.renderCharacters();
       else if (this.tab === 'equipments') renderEquipTab({ h, guild: this, store: this.equipStore });
+      else if (this.tab === 'skills') renderSkillsTab({ h, guild: this });
       else if (this.tab === 'profiles') this.renderProfiles();
       else if (this.tab === 'policy') this.renderPolicy();
       else if (this.tab === 'types') this.renderTypes();

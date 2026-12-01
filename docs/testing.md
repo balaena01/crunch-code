@@ -8,7 +8,25 @@ npm run i18n    # 日本語・英語の辞書のチェックだけ
 npm run sim     # シミュレーションの詳細出力（--trace でシーン遷移を1秒ごとに表示）
 npm run record  # 全承認のデモターンを録画して web/dev/replay.json を更新
 node scripts/perf.mjs  # 画面の重さを測る（Chrome / Edge が要る。CI では動かさない。下の「画面の重さ」）
+npm run shot -- --phone --desk --query guild=skills   # 画面のスクリーンショット（下の「スクリーンショット」）
 ```
+
+## スクリーンショット
+
+`npm run shot` は、テスト用のサーバー（偽の AI、一時的なデータフォルダ、`CRUNCH_USAGE_AUTO=off`）を自分で立てて、ヘッドレスの Chrome / Edge で画面を撮る。撮った PNG のパスを1行ずつ出す（進み具合は stderr）。本物のモデルは呼ばない。スキル `screen-check`（`.claude/skills/screen-check/SKILL.md`）が、AI に使い方を伝える。
+
+```sh
+npm run shot -- --phone --desk --query guild=skills --out <作業場所>
+npm run shot -- --phone --prompt "テストを流して" --wait 2500      # 先にモックで1ターン動かしてから撮る
+npm run shot -- --attach --port 3943 --size 1280x800 --click "#btn-guild" --wait .gd-tabs
+```
+
+- `--port`（最初 3944）: 3939 は断る。ポートがもう答えるときは断る（`--attach` で、そのテスト用サーバーを使う。止めない）。
+- 大きさ: `--phone`（390×844、DPR 2）、`--desk`（1440×900、最初の値）、`--size 1280x800`。並べると1つにつき1枚。
+- 開く画面: `--query`（`?` の後ろ。`guild=<タブ>`、`options=sound`、`grimoire` など）、`--hash`、`--prompt`（新しいセッションに指示を送り、ターンが終わるか BOSS が出るまで最大60秒待つ）、`--click <css>`（何回でも、順に）。
+- `--wait <ミリ秒か CSS>`（最初 1500）、`--lang ja|en`（最初 ja）、`--name`（ファイル名の頭）、`--out`（最初は OS の一時フォルダの新しいフォルダ）。
+- 立てたサーバーとブラウザは、起動したときに覚えたプロセス ID だけで止める（普通の終わり、失敗、Ctrl+C、3分の時間切れ。スクリプトが外から止められたときも、横の見張りのプロセスが止める）。サーバーとブラウザの立て方は `scripts/lib/testserver.mjs`（`scripts/perf.mjs` と共通）。
+- 終わりのコード: 0 撮れた、2 オプションの間違い、3 ポートを断った・使われている、4 ブラウザがない、1 そのほか。
 
 GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.github/workflows/test.yml`）。`npm run sweep` は偽の AI と使い捨てのデータフォルダで自分のサーバーを立てるので、本物の設定やモデルには触らない。`SWEEP_ONLY=guild,options` で画面を絞れて、`SWEEP_CSS="..."` でわざと崩した CSS を足して、検査が崩れを見つけることを確かめられる。`SWEEP_LANG=en`（または `ja`）で画面の言語を決められる。決めないときはブラウザの言語になる（CI は英語、日本語の Windows は日本語）。英語の単語は途中で折り返せないので、狭い所で先に押しつぶされる。画面を直したときは、英語でも通すこと。字の幅に余裕があるかは、`SWEEP_CSS='body * { letter-spacing: 0.1em !important; }'` で字の間を広げて確かめられる。
 

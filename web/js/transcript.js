@@ -442,7 +442,11 @@ class AssistantView {
     // an equipment's tool: its emblem (icon + name, in its colour) and the tool's own name
     const eq = ev.equip ? `<span class="tequip" style="--eq:${esc(ev.equip.color || '')}" title="${esc(ev.equip.name || '')}">${esc(equipGlyph(ev.equip.icon))} ${esc(ev.equip.name || ev.equip.id || '')}</span>` : '';
     const tname = ev.equip ? String(ev.name).slice(String(ev.name).indexOf('/') + 1) : ev.name;
-    d.innerHTML = `<summary><span class="ico">${r.icon}</span>${eq}<span class="tname">${esc(tname)}</span><span class="targ">${esc(argsLabel(ev.args))}</span><span class="tstat"><i class="spin"></i></span></summary><pre class="tout"></pre>`;
+    // a skill's use (server/skills/): its card on the row (icon, name, LV); a level reached says so
+    const sk = ev.skill && ev.skill.name ? ev.skill : null;
+    const skTitle = sk ? t(sk.levelUp ? 'skills.log.levelUp' : 'skills.log.use', { name: sk.name, lv: sk.level }) : '';
+    const skill = sk ? `<span class="tskill${sk.levelUp ? ' up' : ''}" title="${esc(skTitle)}">${esc((sk.look && sk.look.icon) || '🃏')} ${esc(sk.name)} ★${esc(sk.level)}</span>` : '';
+    d.innerHTML = `<summary><span class="ico">${r.icon}</span>${eq}${skill}<span class="tname">${esc(tname)}</span><span class="targ">${esc(argsLabel(ev.args))}</span><span class="tstat"><i class="spin"></i></span></summary><pre class="tout"></pre>`;
     d.args = ev.args;
     this.tools.set(ev.id, d);
     this.push(d, 'tool');

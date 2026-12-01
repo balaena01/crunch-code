@@ -26,6 +26,7 @@ import { estimateTokens } from './tokens.js';
 import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, PERMISSION_MODES } from './approvals.js';
 import { promptMaterial } from './prohibitions.js';
 import { rulesCheck } from './rules-suggest.js';
+import { turnSkills } from './skills/turn.js';
 import { prohibitionRules } from './prompt.js';
 import { gitBranch } from './settings.js';
 import { contextUpdate, inspect, replyRules, scratchRules, editRules } from './prompt.js';
@@ -644,6 +645,10 @@ export class SessionStore {
       run.kind = 'orch';
       run.activity = '⚑ RAID…';
     }
+    // the skills used in this turn (server/skills/turn.js): each counted once, their card on the tool.call events.
+    // A prompt that starts with /<name> is a use for Claude Code, which runs the skill itself
+    run.skills = turnSkills({ workspace: s.workspace, harness: model.provider === 'harness' ? model.harness : null, sessionId: s.id });
+    run.skills.prompt(content);
     this.runs.set(id, run);
     s.updatedAt = now;
     this.save(s, true);
@@ -802,6 +807,14 @@ export class SessionStore {
     if (ev.type === 'turn.end') {
       run.newMessages = Array.isArray(ev.messages) ? ev.messages : [];
       ev = { type: 'turn.end', t: ev.t }; // the browser doesn't need the raw messages
+    }
+    // a tool call that uses a skill carries the skill's card (ev.skill) for the ARENA and the LOG
+    if (ev.type === 'tool.call' && run.skills) {
+      try {
+        run.skills.toolCall(ev);
+      } catch {
+        /* a skill that cannot be read: the call goes on without its card */
+      }
     }
     ev.seq = run.events.length;
     run.events.push(ev);

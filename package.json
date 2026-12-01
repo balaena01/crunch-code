@@ -20,6 +20,7 @@
     "record": "node scripts/server-test.js --record",
     "i18n": "node scripts/i18n-check.js",
     "secrets": "node scripts/secrets-check.js",
-    "sweep": "node scripts/sweep.mjs"
+    "sweep": "node scripts/sweep.mjs",
+    "shot": "node scripts/shot.mjs"
   }
 }

@@ -943,6 +943,8 @@ function handle(ev) {
       quest(r.icon, `${ev.name} ${argsLabel(ev.args)}`, r.color);
       if (card.isNew) quest('★', `NEW CARD: ${ev.name} (${r.label})`, C.lemon);
       else if (card.levelUp) quest('★', `${ev.name} CARD LV ${card.level}`, C.mint);
+      // a skill's use (server/skills/): once per turn, and its level when it went up
+      if (ev.skill && ev.skill.name && !ev.skill.again) quest((ev.skill.look && ev.skill.look.icon) || '🃏', t(ev.skill.levelUp ? 'skills.log.levelUp' : 'skills.log.use', { name: ev.skill.name, lv: ev.skill.level }), ev.skill.levelUp ? C.mint : C.lemon);
       break;
     }
     case 'tool.result':

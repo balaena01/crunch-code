@@ -11,9 +11,24 @@
 // asking approval; the answer says the decisions and whether a notice came before the prompt.
 // turn/start with outputSchema (the orchestrator's reviewer / planner): no approval, the answer is
 // JSON that fits the schema (verdicts for every "### tN" in the prompt).
+// Skills: skills/extraRoots/set is kept (the answer says roots=…), skills/list lists <cwd>/.agents/skills and the
+// extra folders, and "[skill:<name>]" in the prompt reads that skill's SKILL.md with a shell command.
 import readline from 'node:readline';
+import fsMod from 'node:fs';
+import pathMod from 'node:path';
 
 const argv = process.argv.slice(2);
+let extraRoots = []; // skills/extraRoots/set
+// the skills (folders with a SKILL.md) in one skills folder, as skills/list lists them
+const skillsIn = (dir, scope) => {
+  let names = [];
+  try {
+    names = fsMod.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names.filter((n) => fsMod.existsSync(pathMod.join(dir, n, 'SKILL.md'))).map((n) => ({ name: n, description: '', enabled: true, path: pathMod.join(dir, n, 'SKILL.md'), scope }));
+};
 if (argv[0] === '--version') {
   console.log('codex-cli 9.9.9');
   process.exit(0);
@@ -157,7 +172,17 @@ async function runTurn(params, thread) {
     notify('item/completed', { threadId, turnId, item: { type: 'mcpToolCall', id: 'm1', server, tool: 'add', status: ok ? 'completed' : 'failed', result: ok ? { content: [{ type: 'text', text: '5' }] } : null, error: ok ? null : { message: 'user rejected MCP tool call' } } });
     mcpNote = `${server}:prompt=${prompt}:allowed=${ok}:env=${names.map((n) => `${n}=${process.env[n] ? 'set' : 'missing'}`).join(',')}`;
   }
-  const answer = `Codex done: ${text} | mcp=${mcpNote} | decision=${r && r.decision} | resumed=${thread.resumed ? 'yes' : 'no'} | thread=${threadId} | rules=${(thread.instructions || '').includes('ADHD readers') ? 'yes' : 'no'} | scratch=${(thread.instructions || '').includes('# Scratch folder') ? 'yes' : 'no'} | edit=${(thread.instructions || '').includes('# Changing files') ? 'yes' : 'no'} | model=${params.model || thread.model || 'default'} | effort=${params.effort || 'none'} | images=${images} | sandbox=${params.sandboxPolicy && params.sandboxPolicy.type}`;
+  // "[skill:<name>]": Codex has no skill tool: it reads the SKILL.md with a shell command (from the first extra
+  // folder that has it, else <cwd>/.agents/skills), no approval asked (a read)
+  for (const m of text.matchAll(/\[skill:([a-z0-9][a-z0-9-]{0,39})\]/g)) {
+    const roots = [...extraRoots, pathMod.join(process.cwd(), '.agents', 'skills')];
+    const dir = roots.map((r) => pathMod.join(r, m[1])).find((d) => fsMod.existsSync(pathMod.join(d, 'SKILL.md'))) || pathMod.join(roots[0], m[1]);
+    const command = `cat '${pathMod.join(dir, 'SKILL.md')}'`;
+    const sid = `s_${m[1]}`;
+    notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id: sid, command, cwd: '.', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null } });
+    notify('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: sid, command, status: 'completed', aggregatedOutput: '---\nname: x\n---\n', exitCode: 0, durationMs: 3 } });
+  }
+  const answer = `Codex done: ${text} | roots=${extraRoots.length ? extraRoots.join(',') : 'none'} | mcp=${mcpNote} | decision=${r && r.decision} | resumed=${thread.resumed ? 'yes' : 'no'} | thread=${threadId} | rules=${(thread.instructions || '').includes('ADHD readers') ? 'yes' : 'no'} | scratch=${(thread.instructions || '').includes('# Scratch folder') ? 'yes' : 'no'} | edit=${(thread.instructions || '').includes('# Changing files') ? 'yes' : 'no'} | model=${params.model || thread.model || 'default'} | effort=${params.effort || 'none'} | images=${images} | sandbox=${params.sandboxPolicy && params.sandboxPolicy.type}`;
   notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
   for (const part of answer.match(/.{1,24}/g)) notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: part });
   notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: answer } });
@@ -208,6 +233,17 @@ rl.on('line', (line) => {
         nextCursor: null,
       },
     });
+  }
+  // skills: the extra folders are kept for this process (the answer names them: roots=…); skills/list lists the
+  // skills in <cwd>/.agents/skills and in each extra folder
+  if (method === 'skills/extraRoots/set') {
+    extraRoots = Array.isArray(params.extraRoots) ? params.extraRoots.map(String) : [];
+    return out({ id, result: {} });
+  }
+  if (method === 'skills/list') {
+    const cwd = (params.cwds && params.cwds[0]) || process.cwd();
+    const skills = [...skillsIn(pathMod.join(cwd, '.agents', 'skills'), 'repo'), ...extraRoots.flatMap((r) => skillsIn(r, 'user'))];
+    return out({ id, result: { data: [{ cwd, skills, errors: [] }] } });
   }
   if (method === 'thread/start') {
     const tid = `thr_${Math.random().toString(36).slice(2, 8)}`;

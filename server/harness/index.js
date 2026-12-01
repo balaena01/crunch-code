@@ -111,11 +111,22 @@ export class HarnessRegistry {
     return r;
   }
 
-  // what a harness can do for the prohibitions: { preToolHook, reasons, instructionsEachTurn } (sessions.js,
-  // the GRIMOIRE page)
+  // what a harness can do: for the prohibitions { preToolHook, reasons, instructionsEachTurn } (sessions.js, the
+  // GRIMOIRE page), for the backstage model { structured, toolsOff }, for skills { skills: 'claude' | 'roots' |
+  // 'text' } (server/skills/; a harness that says nothing gets them as words: 'text')
   caps(id) {
     const m = this.mod(id);
-    return m && m.CAPS ? { ...m.CAPS } : { preToolHook: false, reasons: false, instructionsEachTurn: true };
+    const caps = m && m.CAPS ? { ...m.CAPS } : { preToolHook: false, reasons: false, instructionsEachTurn: true };
+    if (!caps.skills) caps.skills = 'text';
+    return caps;
+  }
+
+  // the skills a harness sees in a folder, asked without a model call (Claude Code: initialize; Codex: skills/list)
+  // → [{ name, … }] or null (it cannot say, or is not installed)
+  async seenSkills(id, { cwd } = {}) {
+    const m = this.mod(id);
+    if (!m || typeof m.seenSkills !== 'function') return null;
+    return m.seenSkills({ cwd });
   }
 
   runTurn(id, opts) {

@@ -6,6 +6,7 @@ import { rootOf, fileOf, proposeChange, saveFileText, lineDiff } from './prohibi
 import { messageTokens, splitAttachments, estimateTokens } from './tokens.js';
 import { requestApproval } from './approvals.js';
 import { systemPrompt, splitTurn, apiMessages, reminder, RULE_TOOL_DEFS } from './prompt.js';
+import { listing as skillListing, SKILL_TOOL_DEFS, useSkill } from './skills/index.js';
 import { envOf } from './env.js';
 
 // How long a model may stay silent (Issue #5): before its first byte, and between two pieces of the stream
@@ -227,7 +228,9 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   const isDeepSeek = /deepseek/i.test(config.baseURL);
   const kit = config.equipKit || null;
   const extra = new Map((config.extraTools || []).map((x) => [x.def.function.name, x]));
-  const defs = [...TOOL_DEFS, ...RULE_TOOL_DEFS, ...(kit ? EQUIP_TOOL_DEFS : []), ...[...extra.values()].map((x) => x.def)];
+  // the skills (server/skills/): use_skill opens one, when the work folder has any
+  const skillDefs = config.workspace && config.skills !== false && skillListing(config.workspace) ? SKILL_TOOL_DEFS : [];
+  const defs = [...TOOL_DEFS, ...RULE_TOOL_DEFS, ...(kit ? EQUIP_TOOL_DEFS : []), ...skillDefs, ...[...extra.values()].map((x) => x.def)];
   const known = new Set(defs.map((d) => d.function.name));
   // the prohibitions alone (approvals.js checkProhibited), when the session gives it: read tools ask it first
   const check = typeof approve.check === 'function' ? approve.check : null;
@@ -266,6 +269,9 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   // the equipped listing: a session keeps it in its history (prompt.js contextUpdate); a RAID worker's
   // fresh conversation gets it here, just before the task
   if (kit && !messages.some((m) => m._kind === 'equipments' && m._key === kit.key)) convo.splice(convo.length - 1, 0, { role: 'user', _kind: 'equipments', _key: kit.key, content: reminder(kit.listing) });
+  // the skills listing the same way (a session has it in its history already)
+  const skillList = skillDefs.length ? skillListing(config.workspace) : null;
+  if (skillList && !messages.some((m) => m._kind === 'skills' && m._key === skillList.key)) convo.splice(convo.length - 1, 0, { role: 'user', _kind: 'skills', _key: skillList.key, content: reminder(skillList.text) });
   const committed = [];
   const sysTokens = messageTokens(sys);
   const toolTokens = Math.round(estimateTokens(JSON.stringify(defs)));
@@ -399,6 +405,19 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       if (name === 'equipment_tools' || name === 'use_equipment') return runEquip(tc);
       if (name === 'request_prohibition_change') return runRuleChange(tc);
       emit({ type: 'tool.call', id: tc.id, name, args });
+      if (name === 'use_skill' && skillDefs.length) {
+        // reads the skill's own files only (the home skills are outside the work folder)
+        let a = null;
+        try {
+          a = JSON.parse(args || '{}');
+        } catch {
+          a = null;
+        }
+        const res = nudge(tc, a ? useSkill(config.workspace, a) : { ok: false, summary: 'bad args', output: 'invalid JSON arguments' });
+        emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: String(res.output).slice(0, 4000), ms: 0 });
+        if (wfId) emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', memberId: tc.id, status: res.ok ? 'done' : 'failed' });
+        return { role: 'tool', tool_call_id: tc.id, content: String(res.output) };
+      }
       if (extra.has(name)) {
         const started = Date.now();
         let res;

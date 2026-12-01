@@ -237,7 +237,7 @@ try {
     ['LOG (a finished turn)', `#${chat.id}`],
     ['LOG (new session)', ''],
     ['studio', `#${made.session.id}`],
-    ...['heroes', 'characters', 'equipments', 'profiles', 'policy', 'types', 'workflows', 'settings', 'kernel'].map((t) => [`GUILD ${t}`, `?guild=${t}`]),
+    ...['heroes', 'characters', 'equipments', 'skills', 'profiles', 'policy', 'types', 'workflows', 'settings', 'kernel'].map((t) => [`GUILD ${t}`, `?guild=${t}`]),
     ...['language', 'sound', 'visual', 'alerts', 'models', 'instructions', 'folders', 'safety', 'input', 'keys', 'data'].map((s) => [`OPTIONS ${s}`, `?options=${s}`]),
     ...['newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'equipmenu', 'orchmenu', 'party=demo', 'workerlog=demo', 'shop', 'grimoire'].map((q) => [q.replace('=demo', ''), `?${q}`]),
   ];

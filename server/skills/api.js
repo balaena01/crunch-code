@@ -1,0 +1,178 @@
+// GUILD → SKILLS (web/js/skills.js): the HTTP side. Every request names a session (its work folder decides the
+// repository's skills). A skill is named by its key (server/skills/index.js), in the query or the body.
+//   GET    /api/skills?session=<id>                 the deck: the skills, their cards, how each harness gets them
+//   GET    /api/skills/item?session=&key=           one skill: SKILL.md, its files, its card and history
+//   GET    /api/skills/file?session=&key=&path=     one file of a skill (text, up to 256 KB)
+//   PUT    /api/skills/item {session, key, text}    SKILL.md written by hand (repo and home only); not a +N
+//   DELETE /api/skills/item?session=&key=           the folder removed (repo and home only)
+//   POST   /api/skills/move {session, key, to}      repo ↔ home (the folder is moved; its count goes with it)
+//   POST   /api/skills/probe {session, harness}     which skills the harness sees, asked without a model call
+// The page's own action: no prohibition check (like the GRIMOIRE editors). Nothing here calls a model.
+import fs from 'node:fs';
+import path from 'node:path';
+import { listSkills, publicSkill, parseFrontmatter, readSkill, HOME_SKILLS, HOME_ROOT, NAME, LIMITS } from './index.js';
+import { usage } from './usage.js';
+import { HttpError } from '../sessions.js';
+import { msg } from '../i18n.js';
+
+const keyed = (status, key, vars = {}) => Object.assign(new Error(key), { status, key, vars });
+const slashes = (p) => String(p).replace(/\\/g, '/');
+const inside = (dir, p) => {
+  const rel = path.relative(dir, p);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+};
+
+// the deck for a work folder
+export function deckOf(workspace, { harnesses = null } = {}) {
+  const list = listSkills(workspace);
+  const skills = list.skills.map((s) => ({ ...publicSkill(s, list.root), card: usage.cardOf(s.key) }));
+  const known = new Set(skills.map((s) => s.key));
+  // a CLI's own skill used by name that is not in its folder (a plugin's skill): counted, shown read only
+  const standIns = usage.standIns(known).map((x) => ({ ...x, rel: '', description: '', look: { icon: '🃏', color: '#ffe14f' }, files: [], problems: [], editable: false, standIn: true, card: usage.cardOf(x.key) }));
+  const hx = harnesses && harnesses.snapshot ? harnesses.snapshot().map((h) => ({ id: h.id, label: h.label, ready: !!(h.installed && h.loggedIn), skills: harnesses.caps(h.id).skills })) : [];
+  return { root: list.root, workspace, skills: [...skills, ...standIns], same: list.same, harnesses: hx, homeDir: slashes(HOME_SKILLS) };
+}
+
+// the skill with this key in the work folder's list (throws 404)
+function find(workspace, key) {
+  const list = listSkills(workspace);
+  const s = list.skills.find((x) => x.key === String(key || ''));
+  if (!s) throw keyed(404, 'err.skills.unknown');
+  return { s, list };
+}
+const editable = (s) => {
+  if (s.place !== 'repo' && s.place !== 'home') throw keyed(403, 'err.skills.readOnly');
+};
+
+// SKILL.md written by hand: a header with name (= the folder) and description, at most LIMITS.file
+export function checkSkillText(name, text) {
+  const t = String(text == null ? '' : text);
+  if (Buffer.byteLength(t) > LIMITS.file) throw keyed(400, 'err.skills.tooLarge');
+  const fm = parseFrontmatter(t);
+  if (fm.error) throw keyed(400, 'err.skills.noFrontmatter');
+  if (fm.data.name && String(fm.data.name) !== name) throw keyed(400, 'err.skills.nameMismatch', { name });
+  if (!String(fm.data.description || '').trim()) throw keyed(400, 'err.skills.noDescription');
+  return t;
+}
+
+export function readItem(workspace, key) {
+  const { s, list } = find(workspace, key);
+  let text = '';
+  try {
+    text = fs.readFileSync(s.file, 'utf8').slice(0, LIMITS.file);
+  } catch {
+    text = '';
+  }
+  return { skill: { ...publicSkill(s, list.root), card: usage.cardOf(s.key) }, text };
+}
+
+export function readFile(workspace, key, rel) {
+  const { s } = find(workspace, key);
+  const want = slashes(String(rel || '')).replace(/^\.?\//, '');
+  const f = s.files.find((x) => x.path === want);
+  if (!f) throw keyed(404, 'err.skills.noFile');
+  const abs = path.join(s.dir, f.path);
+  if (!inside(s.dir, abs)) throw keyed(404, 'err.skills.noFile');
+  const buf = fs.readFileSync(abs);
+  if (buf.length > LIMITS.file) return { path: f.path, size: buf.length, text: '', tooLarge: true };
+  // a binary file (a NUL byte in the first 8 KB) is not shown
+  if (buf.subarray(0, 8192).includes(0)) return { path: f.path, size: buf.length, text: '', binary: true };
+  return { path: f.path, size: buf.length, text: buf.toString('utf8') };
+}
+
+export function writeItem(workspace, key, text, { sessionId = null } = {}) {
+  const { s } = find(workspace, key);
+  editable(s);
+  const t = checkSkillText(s.name, text);
+  const tmp = `${s.file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, t);
+  fs.renameSync(tmp, s.file);
+  usage.mark(s, 'edited', { by: 'user', sessionId });
+  return readItem(workspace, key);
+}
+
+export function removeItem(workspace, key) {
+  const { s, list } = find(workspace, key);
+  editable(s);
+  const base = s.place === 'home' ? HOME_SKILLS : path.dirname(s.dir);
+  // only a folder right inside a skills folder (…/.claude/skills/<name>)
+  if (path.basename(base) !== 'skills' || !inside(base, s.dir) || path.dirname(s.dir) !== base || !NAME.test(s.name)) throw keyed(400, 'err.skills.badPlace');
+  fs.rmSync(s.dir, { recursive: true, force: true });
+  usage.move(s.key, null);
+  return { removed: s.key, root: list.root };
+}
+
+// repo ↔ home: the folder is copied, then the old one removed; a name already there is refused
+export function moveItem(workspace, key, to) {
+  const { s, list } = find(workspace, key);
+  editable(s);
+  if (to !== 'home' && to !== 'repo') throw keyed(400, 'err.skills.badPlace');
+  if (to === s.place) throw keyed(400, 'err.skills.samePlace');
+  const destBase = to === 'home' ? HOME_SKILLS : path.join(list.root, '.claude', 'skills');
+  const dest = path.join(destBase, s.name);
+  if (fs.existsSync(dest)) throw keyed(409, 'err.skills.exists', { name: s.name });
+  fs.mkdirSync(destBase, { recursive: true });
+  fs.cpSync(s.dir, dest, { recursive: true, errorOnExist: true });
+  fs.rmSync(s.dir, { recursive: true, force: true });
+  const moved = readSkill(dest, { place: to, base: to === 'home' ? HOME_ROOT : list.root });
+  usage.move(s.key, moved.key);
+  usage.mark(moved, 'moved', { by: 'user' });
+  return { key: moved.key };
+}
+
+// which skills a harness sees (Claude Code: initialize; Codex: skills/list) → { harness, names, can }
+export async function probe(workspace, harnessId, harnesses) {
+  if (!harnesses || !harnesses.has(harnessId)) throw keyed(404, 'err.harnessUnknown');
+  const caps = harnesses.caps(harnessId);
+  let seen = null;
+  try {
+    seen = await harnesses.seenSkills(harnessId, { cwd: workspace });
+  } catch (err) {
+    return { harness: harnessId, how: caps.skills, can: true, error: String((err && err.message) || err).slice(0, 200) };
+  }
+  if (!seen) return { harness: harnessId, how: caps.skills, can: false };
+  return { harness: harnessId, how: caps.skills, can: true, names: [...new Set(seen.map((x) => x.name.split(':').pop()))] };
+}
+
+// the route; deps: { store (sessions), harnesses, readJson, sendJson }
+export async function skillsRoute(req, res, url, p, m, { store, harnesses, readJson, sendJson }) {
+  const q = url.searchParams;
+  const sessionOf = (id) => store.get(String(id || ''));
+  // a keyed error becomes an HTTP error in the requester's language (index.js writes it)
+  const call = (fn) => {
+    try {
+      return fn();
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      if (err && err.key) throw new HttpError(err.status || 400, msg('ja', err.key, err.vars || {}), err.key, err.vars || {});
+      throw new HttpError(400, String((err && err.message) || err));
+    }
+  };
+  if (p === '/api/skills' && m === 'GET') return sendJson(res, 200, deckOf(sessionOf(q.get('session')).workspace, { harnesses }));
+  if (p === '/api/skills/item' && m === 'GET') return sendJson(res, 200, call(() => readItem(sessionOf(q.get('session')).workspace, q.get('key'))));
+  if (p === '/api/skills/file' && m === 'GET') return sendJson(res, 200, call(() => readFile(sessionOf(q.get('session')).workspace, q.get('key'), q.get('path'))));
+  if (p === '/api/skills/item' && m === 'PUT') {
+    const b = await readJson(req, LIMITS.file + 8192);
+    const s = sessionOf(b.session);
+    return sendJson(res, 200, call(() => writeItem(s.workspace, b.key, b.text, { sessionId: s.id })));
+  }
+  if (p === '/api/skills/item' && m === 'DELETE') return sendJson(res, 200, call(() => removeItem(sessionOf(q.get('session')).workspace, q.get('key'))));
+  if (p === '/api/skills/move' && m === 'POST') {
+    const b = await readJson(req, 16 * 1024);
+    return sendJson(res, 200, call(() => moveItem(sessionOf(b.session).workspace, b.key, b.to)));
+  }
+  if (p === '/api/skills/probe' && m === 'POST') {
+    const b = await readJson(req, 16 * 1024);
+    const ws = sessionOf(b.session).workspace;
+    let r;
+    try {
+      r = await probe(ws, String(b.harness || ''), harnesses);
+    } catch (err) {
+      return call(() => {
+        throw err;
+      });
+    }
+    return sendJson(res, 200, r);
+  }
+  return sendJson(res, 404, { error: 'unknown endpoint' });
+}
