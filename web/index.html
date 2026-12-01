@@ -90,6 +90,8 @@
 
     <footer class="composer panel">
       <div class="input-wrap">
+        <!-- prompts queued while the AI works (main.js renderQueue): sent one by one as the next turns -->
+        <div class="queue-list" id="queue-list" hidden aria-live="polite"></div>
         <textarea id="input" spellcheck="false" placeholder="Type here. The more you type, the bigger the COMBO. Enter ends a line, Ctrl+Enter sends. Drop or paste files and images." data-i18n-placeholder="html.input.placeholder"></textarea>
         <div class="voice-bubble" id="voice-bubble" hidden></div>
         <div class="drop-hint" id="drop-hint">DROP TO ATTACH ◆</div>
@@ -128,6 +130,8 @@
       </div>
       <div class="actions">
         <button class="send" id="btn-send">SEND<small class="kb-only">Ctrl + ⏎</small></button>
+        <!-- while the AI works, where its agent can take a message in the middle of a turn (main.js paintSendBtn) -->
+        <button class="steer" id="btn-steer" hidden title="Tell the AI now: it reads this from its next step" data-i18n-title="html.steer.title"><span data-i18n="html.steer.label">TELL NOW</span><small class="kb-only">Ctrl + ⇧ + ⏎</small></button>
         <button class="mic" id="btn-mic" title="Voice input" aria-label="Voice input" data-i18n-title="html.mic.title" data-i18n-aria-label="html.mic.title">🎙</button>
         <button class="stop" id="btn-stop">STOP<small class="kb-only">Esc</small></button>
       </div>

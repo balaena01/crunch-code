@@ -58,7 +58,8 @@ export function activityText(s) {
 // ── data: the global feed of every session's state ─────────────────────
 export class SessionHub {
   // onNote(ev): something found about a finished turn (a skill candidate: { type: 'skill.candidate', sessionId,
-  // turnId, candidate, again? }, server/sessions.js noteTurn)
+  // turnId, candidate, again? }, server/sessions.js noteTurn), or a queued prompt that could not be sent
+  // ({ type: 'queue.error', sessionId, message })
   constructor({ onChange, onRemove, onStatus, onNote }) {
     this.map = new Map();
     this.onChange = onChange || (() => {});
@@ -122,7 +123,8 @@ export class SessionHub {
     } else if (ev.type === 'session.removed') {
       this.map.delete(ev.id);
       this.onRemove(ev.id);
-    } else if (ev.type === 'skill.candidate') {
+    } else if (ev.type === 'skill.candidate' || ev.type === 'queue.error') {
+      // queue.error: a queued prompt could not be sent as the next turn ({ sessionId, message })
       this.onNote(ev);
     }
   }

@@ -10,6 +10,8 @@
 // the battle starts at the stage your typing reached and climbs one stage each time BATTLE doubles. The
 // result holds the peak for a moment, then the screen cools a stage at a time; typing warms it again.
 // A long STREAK sets a floor the screen never cools below (5 in a row: 4 COLOR, 10: 16 COLOR, 20: 256 COLOR).
+// A prompt sent while the AI works (queued for the next turn, or told to this turn) never touches the battle: the
+// queued turn goes on from where the last battle stopped (resume), not from the typing's POWER and MULT.
 import { t } from './i18n.js';
 
 export const RANK_MULT = { S: 3, A: 2, B: 1.5, C: 1 };
@@ -27,6 +29,7 @@ export class Heat {
     this.onStageUp = onStageUp;
     this.typed = 0; // the composer's own stage while you type
     this.run = null; // the turn in progress (after SEND)
+    this.last = null; // the run that ended last (finish / cancel): a queued turn goes on from it (resume)
     this.glow = null; // after the result: { stage, at }
     this.now = 0;
     this.shown = -1;
@@ -49,6 +52,24 @@ export class Heat {
   start({ power = 0, mult = 1, stage = 0 } = {}) {
     this.run = { power: Math.max(1, Math.round(power)), mult: Math.max(1, mult), start: Math.max(stage, this.glowStage(), this.floor), battle: 1, combo: 0, lastHit: -99, writeAcc: 0 };
     this.glow = null;
+    this.apply();
+  }
+
+  // a turn started from a queued prompt: the battle goes on from the run that ended last (its POWER, MULT, BATTLE,
+  // battle combo and colour stage), not from what is typed now. With no run to go on from (the page was opened
+  // after it ended), it starts from `fallback` as SEND would, or keeps the run it has (fallback null).
+  resume(fallback = null) {
+    const L = this.last;
+    if (!L) {
+      if (!this.run && fallback) this.start(fallback);
+      return;
+    }
+    // a battle combo still alive when the last turn ended goes on (its clock starts again now)
+    const alive = L.endedCombo > 0;
+    this.run = { ...L, start: Math.max(L.start, this.floor), combo: alive ? L.endedCombo : 0, lastHit: alive ? this.now : -99, writeAcc: 0, taps: 0, waited: 0 };
+    delete this.run.endedCombo;
+    this.glow = null;
+    this.shown = -1; // the stage it goes on at is not a climb: no COLOR UP for it (apply)
     this.apply();
   }
 
@@ -90,6 +111,7 @@ export class Heat {
   cancel() {
     if (!this.run) return;
     this.glow = { stage: this.runStage(), at: this.now - HOLD };
+    this.last = { ...this.run, endedCombo: this.combo };
     this.run = null;
     this.apply();
   }
@@ -120,8 +142,9 @@ export class Heat {
   // the turn ended: the score, multiplied out, and the peak colour held for a moment
   finish({ rank = 'C', ok = true, streak = 0, streakMult = 1 } = {}) {
     const R = this.run;
-    this.run = null;
     if (!R) return null;
+    this.last = { ...R, endedCombo: this.combo };
+    this.run = null;
     const rankMult = ok ? RANK_MULT[rank] || 1 : 1;
     const battle = Math.round(R.battle * 100) / 100;
     const mult = Math.round(R.mult * 100) / 100;
