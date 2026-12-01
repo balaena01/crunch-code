@@ -1105,17 +1105,58 @@ body.calm .brand-mark { animation: none; }
   .hud-level { display: none; }
   .brand-text small { display: none; }
 }
+/* Every width is either the phone layout (mobile.js html.is-mobile: under 700px wide, or under 500px tall on a
+   touch screen) or this computer layout; the computer layout never stacks its panels. */
+/* narrower computers and open foldables (mobile.js html.is-narrow: 700–1100px wide): the same layout, tighter.
+   くじら and COMBO sit in the side column between ARENA and QUEST LOG (#side-row); the input row keeps its width */
+.side-row { display: none; }
+html.is-narrow #app { gap: 8px; padding: 10px 12px 12px; }
+html.is-narrow .hud { gap: 10px; flex-wrap: wrap; row-gap: 6px; }
+html.is-narrow .hud-dopa { min-width: 0; padding: 3px 10px 5px 8px; }
+html.is-narrow .hud .chip { padding: 4px 8px; }
+html.is-narrow .grid { grid-template-columns: minmax(0, 1fr) minmax(300px, 42%); gap: 10px; }
+html.is-narrow .side { grid-template-rows: minmax(150px, 1fr) auto minmax(64px, 0.4fr); gap: 14px; }
+html.is-narrow .side-row { display: flex; gap: 8px; min-width: 0; }
+html.is-narrow .side-row .kujira { min-width: 0; padding: 4px 8px; }
+html.is-narrow .side-row .kj-face { width: 64px; height: 64px; }
+html.is-narrow .side-row .combo-box { flex: 1; min-width: 0; gap: 10px; padding: 6px 10px; }
+html.is-narrow .side-row :is(.combo-main, .combo-side) { min-width: 0; }
+html.is-narrow .side-row .combo-main { flex: none; }
+html.is-narrow .side-row #combo { font-size: 32px; }
+html.is-narrow .side-row #mult { font-size: 20px; }
+html.is-narrow .composer { grid-template-columns: minmax(0, 1fr) auto; grid-auto-flow: row; gap: 8px 10px; padding: 8px; }
+html.is-narrow .composer > .input-tools { grid-column: 1 / -1; grid-row: 2; flex-wrap: wrap; row-gap: 4px; }
+html.is-narrow .input-tools .ctx-btn { margin-left: 0; }
+html.is-narrow .input-tools .tool-btn { max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html.is-narrow .actions { width: 92px; }
+html.is-narrow :is(.send, .stop) { font-size: 24px; }
 @media (max-width: 900px) {
-  html, body { overflow: auto; }
-  #app { height: auto; min-height: 100vh; grid-template-rows: auto auto auto; }
-  .hud { flex-wrap: wrap; }
-  .hud-spacer { display: none; }
-  .grid { grid-template-columns: 1fr; }
-  .side { grid-template-rows: 280px 180px; order: -1; }
-  .log-panel { min-height: 50vh; }
-  .composer { grid-template-columns: 1fr; grid-auto-flow: row; position: sticky; bottom: 8px; }
-  .combo-box { min-width: 0; }
-  .actions { flex-direction: row; width: auto; height: 52px; }
+  html.is-narrow .brand-text { display: none; }
+}
+@media (max-width: 800px) {
+  html.is-narrow .input-tools .tool-btn { padding: 3px 7px; }
+  html.is-narrow .input-tools :is(.ws-btn, .model-btn, .ctx-btn) { max-width: 9em; }
+}
+@media (max-height: 760px) {
+  html.is-narrow .side-row .kj-face { width: 48px; height: 48px; }
+  html.is-narrow .side-row .stage-row { display: none; }
+}
+/* a short computer screen (an open foldable, a phone-sized tablet held sideways, a small window): smaller bars
+   and input, so the panels keep their height */
+@media (max-height: 760px) {
+  html:not(.is-mobile) #app { gap: 8px; padding-top: 8px; padding-bottom: 10px; }
+  html:not(.is-mobile) .hud { min-height: 40px; }
+  html:not(.is-mobile) .hud-dopa #dopa-val { font-size: 24px; }
+  html:not(.is-mobile) .sessions { min-height: 44px; }
+  html:not(.is-mobile) .sessions .stab { height: 38px; }
+  html:not(.is-mobile) #input { height: 58px; }
+  html:not(.is-mobile) .kj-face { width: 72px; height: 72px; }
+  html:not(.is-mobile) #combo { font-size: 40px; }
+}
+/* shorter still (a window under 560px tall): the page scrolls instead of squeezing the panels */
+@media (max-height: 559px) {
+  html:not(.is-mobile), html:not(.is-mobile) body { overflow-y: auto; }
+  html:not(.is-mobile) #app { height: 560px; }
 }
 .ns-ws, .ns-models { display: flex; flex-direction: column; gap: 6px; }
 .ns-ws-row, .ns-model, .ns-add, .ns-back { width: 100%; }
@@ -1308,9 +1349,18 @@ html.is-mobile .input-tools { flex-wrap: nowrap; overflow-x: auto; scrollbar-wid
 html.is-mobile .input-tools > * { flex: none; }
 html.is-mobile .actions { width: auto; height: auto; flex-direction: column; }
 html.is-mobile :is(.send, .stop) { font-size: 16px; padding: 0 12px; }
-/* STATUS page */
+/* STATUS page, top to bottom: くじら + COMBO, QUEST LOG, the ticker, ARENA (at the bottom, where the thumb
+   reaches; the page's bottom padding keeps it above the home bar) */
 html.is-mobile .arena-panel { flex: 0 0 40%; margin-top: 10px; }
 .m-row { display: flex; gap: 10px; flex: none; }
+/* a phone held sideways: ARENA on the left at the full height, くじら + COMBO, QUEST LOG and the ticker on the right */
+@media (orientation: landscape) {
+  html.is-mobile .m-side { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: 8px 12px; }
+  html.is-mobile .m-side > .arena-panel { grid-column: 1; grid-row: 1 / -1; min-height: 0; }
+  html.is-mobile .m-side > .m-row { grid-column: 2; grid-row: 1; }
+  html.is-mobile .m-side > .quest-panel { grid-column: 2; grid-row: 2; }
+  html.is-mobile .m-side > .m-ticker { grid-column: 2; grid-row: 3; }
+}
 html.is-mobile .kujira { flex: none; min-width: 0; }
 html.is-mobile .combo-box { flex: 1; min-width: 0; gap: 10px; padding: 8px 10px; }
 html.is-mobile :is(.combo-main, .combo-side) { min-width: 0; }
@@ -1393,6 +1443,8 @@ html.is-mobile .ci-text { font-size: 32px; }
 .log-img img { display: block; max-width: 100%; max-height: 240px; object-fit: contain; background: repeating-conic-gradient(var(--panel2) 0 25%, var(--bg) 0 50%) 0 0 / 16px 16px; }
 .log-img .cap { font-size: 11px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log-img-ext { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--dim); border: 1px dashed var(--line); padding: 4px 8px; }
+/* pictures a tool returned that were too big to keep (transcript.js toolResult) */
+.log-img-over { align-self: flex-start; margin: 2px 0 8px; }
 .md-imgref { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border: 1px solid var(--line); color: var(--ink2); font-size: 0.9em; }
 .lightbox { position: fixed; inset: 0; z-index: 80; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: max(24px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); background: color-mix(in srgb, var(--bg) 92%, transparent); }
 .lb-stage { flex: 1; width: 100%; min-height: 0; display: grid; place-items: center; overflow: hidden; touch-action: none; cursor: default; }

@@ -1267,6 +1267,34 @@ export class Sfx {
     this.tone({ t: 0.1, f: hz(-5), f2: hz(-17), type: 'sawtooth', dur: 0.8, vol: 0.05, wet: 0.4 });
   }
 
+  // ── the prohibition warning (web/js/hazard.js): not the BOSS's sound. A low thud, then two tones a fourth apart
+  // with an inharmonic overtone (×1.414), in the 3 + 2 pulses of a high-priority alarm (IEC 60601-1-8). Rings again
+  // every 5 s while it waits: loud twice, then quieter (docs/internal/sound-and-effects.md)
+  hazard(round = 0) {
+    if (!this.live) return;
+    const loud = round < 2 ? 1 : 0.45;
+    if (round === 0) {
+      this.sub({ f: 58, f2: 30, dur: 0.5, vol: 0.3 });
+      this.noise({ dur: 0.2, vol: 0.1, type: 'lowpass', f: 420, wet: 0.2 });
+    }
+    const pulse = (t, f) => {
+      this.tone({ t, f, type: 'square', dur: 0.1, vol: 0.032 * loud, a: 0.003, wet: 0.1 });
+      this.tone({ t, f: f * 1.414, type: 'sawtooth', dur: 0.1, vol: 0.016 * loud, a: 0.003, wet: 0.1 });
+    };
+    const hi = 988;
+    const lo = 740;
+    [0, 0.15, 0.3].forEach((t, i) => pulse(0.12 + t, i % 2 ? lo : hi));
+    [0.62, 0.77].forEach((t, i) => pulse(0.12 + t, i % 2 ? lo : hi));
+  }
+
+  // the warning answered: a short falling pair (stop) or a plain rising pair (this once); no fanfare
+  hazardDone(decision = 'deny') {
+    if (!this.live) return;
+    const [a, b] = decision === 'deny' ? [660, 440] : [440, 660];
+    this.tone({ f: a, type: 'triangle', dur: 0.09, vol: 0.05, wet: 0.2 });
+    this.tone({ t: 0.09, f: b, type: 'triangle', dur: 0.14, vol: 0.05, wet: 0.25 });
+  }
+
   // heartbeat while the boss waits ("lub-dub")
   encounterBeat(risk = 'medium') {
     if (!this.live) return;

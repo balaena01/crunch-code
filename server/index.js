@@ -7,7 +7,9 @@ import { exec } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runMockTurn } from './mock.js';
 import { runAgentTurn } from './agent.js';
-import { answerApproval, approvalState } from './approvals.js';
+import { answerApproval, approvalState, recheckProhibited, warningOfPending } from './approvals.js';
+import { rootOf, loadProhibitions, readRules, writeRules, addItem, updateItem, removeItem, saveFileText, promptMaterial, BUILTINS, LIMITS as RULE_LIMITS } from './prohibitions.js';
+import { exampleMatches, sameAs, matchOperation } from './prohibit-match.js';
 import { SessionStore, HttpError, httpError, sseHead, writeSSE } from './sessions.js';
 import { msg, reqLang } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
@@ -15,11 +17,12 @@ import { HarnessRegistry } from './harness/index.js';
 import { usageList, usageItem, usageHistory, noteLimit, startAutoRecord } from './usage.js';
 import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
 import { envOf } from './env.js';
-import { replyRules, scratchRules, editRules, GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
+import { replyRules, scratchRules, editRules, prohibitionRules, GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
 import { Orchestrator } from './orchestrator/index.js';
 import { runMockWorker } from './orchestrator/mockplay.js';
 import { WORKTREES_DIR } from './orchestrator/worktree.js';
 import { resolveImage, sendImage, codexImageDir } from './media.js';
+import { TOOL_IMAGE_DIR } from './tool-images.js';
 import { IMAGE_DIR as GROK_IMAGE_DIR } from './harness/grok.js';
 import { CharacterStudio } from './characters/studio.js';
 import { MAX_SHARE_BYTES } from './characters/share.js';
@@ -128,19 +131,21 @@ harnesses.refreshAll().catch(() => {});
 //   worker    { taskId, attempt, type, writes, objective, conflicts }: the mock plays a RAID worker
 //   scratch   the session's scratch folder (DATA_DIR/scratch/<id>): our loop's file tools may use it, and
 //             the agent is told to put its temporary files there (a session turn; RAID workers have none)
-function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null }) {
+// notice: words a harness hears before the prompt (sessions.js harnessNotice: actions a prohibition stopped last turn)
+function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '' }) {
   const m = model || settings.resolve(settings.defaultModel);
   if (m.provider === 'harness') {
-    // the harness runs its own loop and tools in the folder; we add the scratch folder and our reply rules to its prompt
-    const appended = [...(system ? [system, ''] : []), ...(scratch ? [...scratchRules(scratch), ''] : []), ...editRules(), '', ...replyRules(replyLang)];
+    // the harness runs its own loop and tools in the folder; we add the scratch folder, the repository's rules
+    // and prohibitions (.crunch/) and our reply rules to its prompt
+    const appended = [...(system ? [system, ''] : []), ...(scratch ? [...scratchRules(scratch), ''] : []), ...editRules(), '', ...prohibitionRules(promptMaterial(workspace)), '', ...replyRules(replyLang)];
     // a limit notice of the harness: a used-up window holds its models until it resets (server/usage.js)
     const emitH = (ev) => {
       if (ev && ev.type === 'limit') noteLimit(ev);
       emit(ev);
     };
-    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch });
+    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch, notice });
   }
-  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit });
+  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit, workspace });
   const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch };
   return runAgentTurn({ config, messages, emit, signal, approve });
 }
@@ -181,13 +186,18 @@ const equipments = new Equipments();
 store.equipments = equipments;
 // phone notifications (OPTIONS → ALERTS): a BOSS waiting, a PARTY to form, a turn done or failed
 const push = new Push({ dataDir: DATA_DIR, contact: envOf('PUSH_CONTACT') || undefined, allowLocal: envOf('PUSH_ALLOW_LOCAL') === '1' });
+// a prohibition's warning goes out with the BOSS switch, in its own words (extra.prohibited: the rule's text)
 store.notify = (kind, s, extra = {}) =>
-  push.notify(kind, (lang) => ({
-    title: msg(lang, `push.${kind}.title`),
-    body: msg(lang, `push.${kind}.body`, { session: `${s.sigil || ''} ${s.title || ''}`.trim(), tool: extra.tool || '', target: extra.target || '', summary: extra.summary || '' }).trim(),
-    tag: `${kind === 'done' || kind === 'fail' ? 'end' : kind}-${s.id}`,
-    url: `/#${s.id}`,
-  }));
+  push.notify(kind, (lang) => {
+    const words = kind === 'boss' && extra.prohibited != null ? 'prohibited' : kind;
+    const rule = extra.builtin ? msg(lang, `push.rule.${extra.builtin}`) : extra.prohibited || '';
+    return {
+      title: msg(lang, `push.${words}.title`),
+      body: msg(lang, `push.${words}.body`, { session: `${s.sigil || ''} ${s.title || ''}`.trim(), tool: extra.tool || '', target: extra.target || '', summary: extra.summary || '', rule }).trim(),
+      tag: `${kind === 'done' || kind === 'fail' ? 'end' : kind}-${s.id}`,
+      url: `/#${s.id}`,
+    };
+  });
 orchestrator.recover().catch((err) => console.warn(`  ! orchestrator recovery: ${err.message}`));
 recoverLiveSwarms().catch((err) => console.warn(`  ! swarm recovery: ${err.message}`));
 
@@ -257,6 +267,48 @@ async function readJson(req, limit) {
 function sendJson(res, status, body) {
   res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(body));
+}
+
+// ── rules and prohibitions (the GRIMOIRE page, the warning) ──
+// errors from server/prohibitions.js carry their status and key
+const rulesCall = (fn) => {
+  try {
+    return fn();
+  } catch (err) {
+    throw err instanceof HttpError ? err : new HttpError(err.status || 400, err.message, err.key || null, err.vars || null);
+  }
+};
+// what the page shows: the files, the items with their examples checked, the built-in items, the words the AI
+// reads, and what this session's harness can do for them
+function rulesView(s) {
+  const root = rootOf(s.workspace);
+  const view = loadProhibitions(root);
+  const rules = readRules(root);
+  const model = settings.resolve(s.modelRef);
+  const harness = model && model.provider === 'harness' ? { id: model.harness, label: model.providerLabel, caps: harnesses.caps(model.harness) } : { id: model && model.provider === 'mock' ? 'mock' : 'own', label: model ? model.label || '' : '', caps: { preToolHook: true, reasons: true, instructionsEachTurn: true } };
+  const items = view.items.map((it) => ({ ...it, checked: it.commands.length + it.paths.length > 0, examplesOk: (it.examples || []).map((ex) => exampleMatches(it, ex, { root })), sameAs: Object.fromEntries(it.commands.map((c) => [c, sameAs(c)])) }));
+  return {
+    root,
+    dir: path.join(root, '.crunch'),
+    file: { path: view.path, exists: view.exists, error: view.error, sources: view.sources },
+    rules: { path: rules.path, exists: rules.exists, text: rules.text },
+    items,
+    builtins: BUILTINS.map((b) => ({ id: b.id, builtin: true, enabled: true, checked: true, commands: [], paths: b.paths })),
+    aiText: prohibitionRules(promptMaterial(s.workspace), { ownLoop: harness.id === 'own' || harness.id === 'mock' }).join('\n'),
+    harness,
+    limits: RULE_LIMITS,
+  };
+}
+// an item being written (the editor): does it match the waiting operation (approvalId), its examples, and what
+// else its command shapes match → { matches, hit, examples: [bool], sameAs: { shape: [...] } }
+function testProhibition(s, body) {
+  const root = rootOf(s.workspace);
+  const raw = body && body.item && typeof body.item === 'object' ? body.item : {};
+  const item = { id: 'draft', text: String(raw.text || ''), commands: (Array.isArray(raw.commands) ? raw.commands : []).map(String).filter((x) => x.trim()).slice(0, RULE_LIMITS.shapes), paths: (Array.isArray(raw.paths) ? raw.paths : []).map(String).filter((x) => x.trim()).slice(0, RULE_LIMITS.shapes), reads: raw.reads === true };
+  const w = body && body.approvalId ? warningOfPending(String(body.approvalId)) : null;
+  const hits = w && w.scope === s.id && w.op ? matchOperation(w.op, [item], { root: rootOf(w.op.cwd || s.workspace) }) : [];
+  const examples = (Array.isArray(raw.examples) ? raw.examples : []).slice(0, RULE_LIMITS.examples).map((ex) => exampleMatches(item, String(ex), { root }));
+  return { matches: hits.length > 0, hit: hits[0] || null, examples, sameAs: Object.fromEntries(item.commands.map((c) => [c, sameAs(c)])) };
 }
 
 // settings errors are user errors
@@ -816,9 +868,48 @@ async function route(req, res, url) {
   const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/file$/);
   if (fm && (m === 'GET' || m === 'HEAD')) {
     const s = store.get(fm[1]);
-    const hit = resolveImage(url.searchParams.get('path'), { base: s.workspace, roots: [s.workspace, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR, EQUIP_IMAGE_DIR] });
+    const hit = resolveImage(url.searchParams.get('path'), { base: s.workspace, roots: [s.workspace, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR, EQUIP_IMAGE_DIR, TOOL_IMAGE_DIR] });
     if (hit.status) return sendJson(res, hit.status, { error: hit.error });
     return sendImage(res, hit);
+  }
+  // the repository's rules and prohibitions (.crunch/, server/prohibitions.js): the GRIMOIRE page and the warning.
+  // Every change is checked against the waiting warnings at once (approvals.js recheckProhibited)
+  const rm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/(rules|prohibitions)(?:\/([\w.:-]{1,40}))?$/);
+  if (rm) {
+    const [, id, what, sub] = rm;
+    const s = store.get(id);
+    const root = rootOf(s.workspace);
+    const changed = (body) => ({ ...body, recheck: recheckProhibited(root) });
+    if (what === 'rules' && !sub && m === 'GET') return sendJson(res, 200, rulesView(s));
+    if (what === 'rules' && !sub && m === 'PUT') {
+      const b = await readJson(req, RULE_LIMITS.rules + 4096);
+      rulesCall(() => writeRules(root, b.text));
+      return sendJson(res, 200, rulesView(s));
+    }
+    if (what === 'prohibitions' && !sub && m === 'POST') {
+      const b = await readJson(req, 64 * 1024);
+      const item = rulesCall(() => addItem(root, b.item || {}));
+      return sendJson(res, 200, changed({ item, ...rulesView(s) }));
+    }
+    if (what === 'prohibitions' && sub === 'test' && m === 'POST') return sendJson(res, 200, testProhibition(s, await readJson(req, 64 * 1024)));
+    if (what === 'prohibitions' && sub === 'file' && m === 'PUT') {
+      // the whole file the user wrote (the warning's edit of the AI's proposal): saved, and the AI's own change is
+      // not made (it hears that the user saved their version) — answered before the others are checked again
+      const b = await readJson(req, RULE_LIMITS.file + 4096);
+      rulesCall(() => saveFileText(root, b.text));
+      const w = b.approvalId ? warningOfPending(String(b.approvalId)) : null;
+      if (w && w.scope === s.id) answerApproval(String(b.approvalId), 'deny', { how: 'userApplied', reason: 'The user saved their own version of .crunch/prohibitions.json instead of your change. Read the file again before you continue.' });
+      return sendJson(res, 200, changed(rulesView(s)));
+    }
+    if (what === 'prohibitions' && sub && m === 'PUT') {
+      const b = await readJson(req, 64 * 1024);
+      const item = rulesCall(() => updateItem(root, sub, b.item || {}));
+      return sendJson(res, 200, changed({ item, ...rulesView(s) }));
+    }
+    if (what === 'prohibitions' && sub && m === 'DELETE') {
+      rulesCall(() => removeItem(root, sub));
+      return sendJson(res, 200, changed(rulesView(s)));
+    }
   }
   const sm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})(?:\/(turn|turns|stream|abort|context))?$/);
   if (sm) {

@@ -55,6 +55,17 @@ async function prompt(params, loaded) {
   const blocks = params.prompt || [];
   const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
   const images = blocks.filter((b) => b.type === 'image').length;
+  // "[prohibit]": a shell command that stages everything, asking permission; the answer says what came back
+  if (text.includes('[prohibit]')) {
+    const raw = { command: 'bash -c "git add -A"' };
+    update(sid, { sessionUpdate: 'tool_call', toolCallId: 'call_p', title: raw.command, kind: 'execute', status: 'pending', rawInput: raw });
+    const r = await ask('session/request_permission', { sessionId: sid, toolCall: { toolCallId: 'call_p', title: raw.command, kind: 'execute', rawInput: raw }, options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'always', name: 'Always allow', kind: 'allow_always' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }] });
+    const picked = r && r.outcome && r.outcome.outcome === 'selected' ? r.outcome.optionId : 'cancelled';
+    update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_p', status: picked === 'yes' || picked === 'always' ? 'completed' : 'failed' });
+    const answer = `prohibit | picked=${picked} | notice=${text.includes('Last turn, Crunch Code stopped') ? 'yes' : 'no'} | rules=${text.includes('# Rules and prohibitions') ? 'yes' : 'no'}`;
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } });
+    return { stopReason: cancelled ? 'cancelled' : 'end_turn' };
+  }
   update(sid, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Let me look at the folder first.' } });
   update(sid, { sessionUpdate: 'tool_call', toolCallId: 'call_1', title: 'echo hi', kind: 'execute', status: 'pending', rawInput: { command: 'echo hi' } });
   const r = await ask('session/request_permission', {

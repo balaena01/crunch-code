@@ -12,9 +12,11 @@
 // We offer no file system and no terminal of our own: the agent works with its own tools, and every
 // tool that needs permission asks through request_permission, which becomes a BOSS ENCOUNTER (the
 // session's permission mode applies). Auto-approve flags (--yolo, --always-approve) are never used.
+import path from 'node:path';
 import { spawnBin, readJsonLines } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval } from '../tools.js';
+import { keepToolImages, imageFields } from '../tool-images.js';
 
 const CLIENT_INFO = { name: 'crunch-code', title: 'Crunch Code', version: '0.1.0' };
 const IMAGE_FILE = /(?:[A-Za-z]:[\\/]|\/)[^\s"'<>|*?\n]+?\.(?:png|jpe?g|gif|webp|bmp|avif)\b/gi;
@@ -155,19 +157,30 @@ function toolArgs(u) {
   return raw;
 }
 
+// what an ACP agent can do for the prohibitions (server/prohibitions.js): it asks only for the tools it wants
+// permission for (no hook for reads), an answer carries no words, and our words go with every prompt
+export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: true };
+
 // what a permission request is, in BOSS ENCOUNTER terms
-// (a command: which shell the CLI uses is not said, so the line is read the stricter way: cmd.exe on Windows)
+// (a command: which shell the CLI uses is not said, so the line is read the stricter way: cmd.exe on Windows;
+// the prohibitions read it both ways: op.dialect 'both')
 async function describePermission(u, workspace, scratch = null) {
   const raw = u.rawInput && typeof u.rawInput === 'object' ? u.rawInput : {};
   const paths = (u.locations || []).map((l) => l && l.path).filter(Boolean);
   const diffs = (u.content || []).filter((c) => c && c.type === 'diff');
   if (u.kind === 'execute') {
     const command = String(raw.command || raw.cmd || (Array.isArray(raw.argv) ? raw.argv.join(' ') : '') || u.title || '');
-    return { tool: 'run_command', details: await describeForApproval('run_command', { command }, workspace, { roots: scratch ? [scratch] : [] }) };
+    const details = await describeForApproval('run_command', { command }, workspace, { roots: scratch ? [scratch] : [] });
+    if (details.op) details.op.dialect = 'both';
+    if (raw.description) details.why = String(raw.description).slice(0, 600);
+    return { tool: 'run_command', details };
   }
   if (u.kind === 'edit' || u.kind === 'delete' || u.kind === 'move') {
     const targets = [...new Set([...paths, ...diffs.map((d) => d.path).filter(Boolean)])];
     const fresh = diffs.length && diffs.every((d) => !d.oldText);
+    // the files it touches and, for one file, its whole new text (ACP diffs carry the full text)
+    const one = diffs.length === 1 ? diffs[0] : null;
+    const change = one && typeof one.newText === 'string' ? { type: 'whole', before: typeof one.oldText === 'string' ? one.oldText : null, after: one.newText } : { type: 'diff', text: diffs.map((d) => `── ${d.path}\n${String(d.newText || '')}`).join('\n').slice(0, 16000) };
     return {
       tool: fresh ? 'write_file' : 'edit_file',
       details: {
@@ -175,6 +188,7 @@ async function describePermission(u, workspace, scratch = null) {
         preview: diffs.map((d) => `── ${d.path}\n${String(d.newText || '').slice(0, 1500)}`).join('\n').slice(0, 2400) || String(u.title || ''),
         note: u.kind === 'delete' ? 'delete' : u.kind === 'move' ? 'move' : targets.length > 1 ? `${targets.length} files` : '',
         risk: u.kind === 'delete' ? 'high' : 'low',
+        op: { kind: 'write', paths: targets.map((p) => path.resolve(workspace, String(p))), cwd: workspace, change },
       },
     };
   }
@@ -211,7 +225,8 @@ function toPrompt(content, { images }) {
 
 // cfg: { label, bin(), args({model, effort}), authPrefer() → [method ids] }
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession })
-export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null }) {
+// notice: words before the prompt (sessions.js harnessNotice: actions a prohibition stopped last turn)
+export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '' }) {
   const b = cfg.bin();
   if (!b) throw new Error(`${cfg.label} is not installed`);
   const last = messages[messages.length - 1];
@@ -264,7 +279,10 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     const output = [contentOut(t.content), raw].filter(Boolean).join('\n').slice(0, 4000);
     // a picture the tool made (image generation reports where it saved the file): shown in the LOG
     const images = ok ? [...new Set((output.match(IMAGE_FILE) || []).map((p) => p.trim()))].slice(0, 8) : [];
-    emit({ type: 'tool.result', id: t.toolCallId, ok, summary: ok ? String(t.title || 'done').slice(0, 80) : t.status === 'failed' ? 'failed' : String(t.status || 'done'), output, ...(images.length ? { images } : {}) });
+    // a picture the tool handed back itself (an image content block): kept for the LOG (tool-images.js)
+    const kept = keepToolImages((t.content || []).filter((c) => c && c.type === 'content' && c.content && c.content.type === 'image' && typeof c.content.data === 'string').map((c) => ({ mime: c.content.mimeType, data: c.content.data })));
+    const pics = { images: [...images, ...kept.images], over: kept.over };
+    emit({ type: 'tool.result', id: t.toolCallId, ok, summary: ok ? String(t.title || 'done').slice(0, 80) : t.status === 'failed' ? 'failed' : String(t.status || 'done'), output, ...imageFields(pics) });
     needStep = true;
   };
 
@@ -309,17 +327,15 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     const tc = p.toolCall || {};
     const u = { ...(tools.get(tc.toolCallId) || {}), ...tc };
     let decision = 'deny';
-    let isCmd = false;
     try {
       const { tool, details } = await describePermission(u, workspace, scratch);
-      isCmd = tool === 'run_command';
       decision = await approve({ id: tc.toolCallId || `perm-${msg.id}`, tool, emit, signal, details });
     } catch {
       decision = 'deny';
     }
-    // a command allowed by ALWAYS is answered "allow once": the CLI's own "always" can be wider (a whole
-    // program), and our list by the command's head decides the next one
-    if (isCmd && decision === 'always') decision = 'allow';
+    // allowed by ALWAYS is answered "allow once": the CLI's own "always" can be wider (a whole program, every
+    // edit) and would stop it from asking, past our list and the prohibitions; our list decides the next one
+    if (decision === 'always') decision = 'allow';
     const options = Array.isArray(p.options) ? p.options : [];
     // the first kind (in this order of preference) that the agent offers
     const pick = (...kinds) => {
@@ -377,6 +393,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     const prompt = toPrompt(last && last.content, { images: !!(caps.promptCapabilities && caps.promptCapabilities.image) });
     const before = [];
     if (appendSystemPrompt) before.push({ type: 'text', text: `<system-reminder>\n${appendSystemPrompt}\n</system-reminder>` });
+    if (notice) before.push({ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` });
     if (!opened.loaded) {
       const h = historyText(messages);
       if (h) before.push({ type: 'text', text: `<earlier-conversation>\n${h}\n</earlier-conversation>` });

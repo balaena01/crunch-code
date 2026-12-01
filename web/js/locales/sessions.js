@@ -17,6 +17,7 @@ export default {
     // activityText()
     'ses.act.empty': 'まだ空 · 最初の一言がタイトルになる',
     'ses.act.blocked': '☠ 承認待ち: {tool} {target}',
+    'ses.act.prohibited': '☣ 禁則事項の警告: {tool} {target}',
     // tab strip
     'ses.bar.aria': 'セッション',
     'ses.bar.new': '新しいセッション (Alt+N)',
@@ -62,6 +63,7 @@ export default {
     'ses.ago.day': (v) => `${v.n} ${plural(v.n, 'day', 'days')} ago`,
     'ses.act.empty': 'Empty · your first message becomes the title',
     'ses.act.blocked': '☠ Waiting for approval: {tool} {target}',
+    'ses.act.prohibited': '☣ Prohibition warning: {tool} {target}',
     'ses.bar.aria': 'Sessions',
     'ses.bar.new': 'New session (Alt+N)',
     'ses.bar.newAria': 'New session',

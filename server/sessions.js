@@ -23,7 +23,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { estimateTokens } from './tokens.js';
-import { requestApproval, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, PERMISSION_MODES } from './approvals.js';
+import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, PERMISSION_MODES } from './approvals.js';
+import { promptMaterial } from './prohibitions.js';
+import { prohibitionRules } from './prompt.js';
 import { gitBranch } from './settings.js';
 import { contextUpdate, inspect, replyRules, scratchRules, editRules } from './prompt.js';
 import { SCRATCH_ROOT, scratchDirOf } from './tools.js';
@@ -200,8 +202,20 @@ export class SessionStore {
     fs.mkdirSync(dir, { recursive: true });
     this.load();
     this.sweepScratch();
-    // ALWAYS is kept with the session (s.always): back in memory now, saved whenever it changes
-    for (const s of this.sessions.values()) if (Array.isArray(s.always) && s.always.length) restoreAlways(s.id, s.always);
+    // ALWAYS is kept with the session (s.always): back in memory now, saved whenever it changes. A list read
+    // again with today's rules (heads dropped or shortened) is saved back at once
+    for (const s of this.sessions.values()) {
+      if (!Array.isArray(s.always) || !s.always.length) continue;
+      if (restoreAlways(s.id, s.always)) {
+        s.always = approvalState(s.id).always;
+        this.save(s, true);
+      }
+    }
+    // the prohibitions of a request come from its session's work folder (approvals.js)
+    setWorkspaceOf((scope) => {
+      const s = this.sessions.get(scope);
+      return s ? s.workspace : null;
+    });
     onAlwaysChange((scope) => {
       const s = this.sessions.get(scope);
       if (!s) return;
@@ -379,8 +393,26 @@ export class SessionStore {
     const base = inspect({ workspace: s.workspace, messages: s.messages, replyLang, permission: s.permission || 'ask', equip, scratch });
     const model = this.settings.resolve(s.modelRef);
     if (!model || model.provider !== 'harness') return base;
-    const appended = [...scratchRules(scratch), '', ...editRules(), '', ...replyRules(replyLang)].join('\n');
+    const appended = [...scratchRules(scratch), '', ...editRules(), '', ...prohibitionRules(promptMaterial(s.workspace)), '', ...replyRules(replyLang)].join('\n');
     return { ...base, harness: { id: model.harness, label: model.providerLabel, session: (s.harnessSessions || {})[model.harness] || null }, system: { text: appended, tokens: estimateTokens(appended) } };
+  }
+
+  // the words a harness hears before the prompt: the actions a prohibition stopped last turn (for a harness whose
+  // answers carry no words: Codex, the ACP CLIs), and, for a harness that reads its instructions only when its
+  // conversation starts (Codex), the rules and prohibitions when they changed since
+  harnessNotice(s, model, caps) {
+    const parts = [];
+    if (Array.isArray(s.blockedNotes) && s.blockedNotes.length) {
+      parts.push(['Last turn, Crunch Code stopped these actions because they match prohibitions:', ...s.blockedNotes.map((r) => `- ${r}`)].join('\n'));
+      s.blockedNotes = [];
+    }
+    if (caps && caps.instructionsEachTurn === false) {
+      const pm = promptMaterial(s.workspace);
+      const keys = s.harnessRules || {};
+      if ((s.harnessSessions || {})[model.harness] && keys[model.harness] !== pm.key) parts.push(prohibitionRules(pm).join('\n'));
+      s.harnessRules = { ...keys, [model.harness]: pm.key };
+    }
+    return parts.join('\n\n');
   }
 
   // workspace / model default to the last ones used (picking a model makes it the default)
@@ -605,8 +637,21 @@ export class SessionStore {
         this.onEvent(s, run, { t: Date.now(), ...e });
       }
     };
-    // the mode is read when each request arrives, so switching it mid-turn takes effect at once
-    const approve = (opts) => requestApproval({ ...opts, scope: s.id, mode: s.permission || 'ask' });
+    // the mode is read when each request arrives, so switching it mid-turn takes effect at once.
+    // approve.check: the prohibitions alone (our loop's read tools, Claude Code's PreToolUse hook).
+    // A prohibition's words for the AI are kept (run.blocked): a harness whose answers carry no words (Codex,
+    // the ACP CLIs) hears them at the start of the next turn
+    run.blocked = [];
+    const blocked = (opts) => (r, info) => {
+      const line = info && info.target ? `${info.tool} ${short(info.target, 200)} — ${r}` : r;
+      if (!run.blocked.includes(line)) run.blocked.push(line);
+      if (opts && typeof opts.onBlocked === 'function') opts.onBlocked(r, info);
+    };
+    const approve = (opts) => requestApproval({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts) });
+    approve.check = (opts) => checkProhibited({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts) });
+    const caps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
+    run.reasonsLater = !!(caps && !caps.reasons);
+    const notice = model.provider === 'harness' ? this.harnessNotice(s, model, caps) : '';
     (async () => {
       try {
         // a harness keeps its own conversation; we keep its id per harness to resume it next turn
@@ -620,7 +665,7 @@ export class SessionStore {
           // a RAID: the orchestrator plans, runs worker dispatches, and emits turn.end with its report
           await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask', equipFor: (ws, ids) => (this.equipments ? this.equipments.kit(ids && ids.length ? ids : this.equippedOf(s), { workspace: ws }) : null) });
         } else {
-          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: kit, scratch: this.scratchOf(s) });
+          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: kit, scratch: this.scratchOf(s), notice });
         }
       } catch (err) {
         if (!run.ac.signal.aborted) emit({ type: 'error', message: err && err.key ? msg(uiLang, err.key, err.vars || {}) : String((err && err.message) || err) });
@@ -774,13 +819,16 @@ export class SessionStore {
           run.activity = `⚑ RAID ${run.raid.done}/${run.raid.total}`;
         }
         break;
-      case 'approval.request':
-        // shown on the tab and in notifications: an equipment tool without its internal prefix
-        run.pending.set(ev.id, { id: ev.id, tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''), target: short(ev.target, 60), risk: ev.risk || 'medium', ...(ev.worker ? { worker: ev.worker } : {}) });
-        run.activity = `☠ ${ev.tool} ${short(ev.target, 40)}`.trim(); // the browser words it from meta.pending
+      case 'approval.request': {
+        // shown on the tab and in notifications: an equipment tool without its internal prefix. A prohibition's
+        // warning is a request too (NEEDS YOU, the same notification switch), marked as one
+        const warn = ev.prohibited && Array.isArray(ev.prohibited.hits) ? ev.prohibited : null;
+        run.pending.set(ev.id, { id: ev.id, tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''), target: short(ev.target, 60), risk: ev.risk || 'medium', ...(ev.worker ? { worker: ev.worker } : {}), ...(warn ? { prohibited: true } : {}) });
+        run.activity = `${warn ? '☣' : '☠'} ${ev.tool} ${short(ev.target, 40)}`.trim(); // the browser words it from meta.pending
         urgent = true;
-        this.alert(s, 'boss', { tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''), target: short(ev.target, 40) });
+        if (!ev.again) this.alert(s, 'boss', { tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''), target: short(ev.target, 40), ...(warn ? { prohibited: short((warn.hits[0] && warn.hits[0].text) || '', 80), builtin: warn.hits[0] && warn.hits[0].builtin ? warn.hits[0].id : null } : {}) });
         break;
+      }
       case 'approval.resolved':
         run.pending.delete(ev.id);
         run.activity = ev.decision === 'deny' ? `↯ DODGE ${ev.tool}` : `⚔ PARRY ${ev.tool}`;
@@ -842,6 +890,8 @@ export class SessionStore {
   finish(s, run) {
     const aborted = run.ac.signal.aborted;
     const outcome = aborted ? 'aborted' : run.error || !run.newMessages ? 'error' : 'ok';
+    // a harness whose answers carried no words hears next turn which actions a prohibition stopped
+    if (run.reasonsLater && Array.isArray(run.blocked) && run.blocked.length) s.blockedNotes = run.blocked.slice(-5);
     if (run.newMessages && !aborted) s.messages.push(...run.newMessages);
     else s.messages.length = Math.min(s.messages.length, run.mark); // never committed: drop the prompt and its reminders
     const endedAt = Date.now();

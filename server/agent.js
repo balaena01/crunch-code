@@ -2,9 +2,10 @@ import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { TOOL_DEFS, EQUIP_TOOL_DEFS, executeTool, needsApproval, describeForApproval } from './tools.js';
+import { rootOf, fileOf, proposeChange, saveFileText, lineDiff } from './prohibitions.js';
 import { messageTokens, splitAttachments, estimateTokens } from './tokens.js';
 import { requestApproval } from './approvals.js';
-import { systemPrompt, splitTurn, apiMessages, reminder } from './prompt.js';
+import { systemPrompt, splitTurn, apiMessages, reminder, RULE_TOOL_DEFS } from './prompt.js';
 import { envOf } from './env.js';
 
 // How long a model may stay silent (Issue #5): before its first byte, and between two pieces of the stream
@@ -180,6 +181,44 @@ function routeFor(kit, known) {
   };
 }
 
+// the last sentence of what the AI said before its tool calls (the warning's "the AI's reason")
+function lastSentence(text) {
+  const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return '';
+  const parts = lines[lines.length - 1].split(/(?<=[.!?。！？])\s*/).filter((s) => s.trim());
+  const s = (parts[parts.length - 1] || lines[lines.length - 1]).trim();
+  return s.length > 300 ? `${s.slice(0, 299)}…` : s;
+}
+// a prohibitions error (server/prohibitions.js) in words for the AI
+function ruleError(err) {
+  const v = (err && err.vars) || {};
+  const words = {
+    'err.rules.notFound': 'there is no prohibition with that id',
+    'err.rules.builtin': 'the built-in prohibitions cannot be changed',
+    'err.rules.noText': 'the text is empty',
+    'err.rules.tooLong': `the text is longer than ${v.n} characters`,
+    'err.rules.badShape': `this command shape is not usable: ${v.shape}`,
+    'err.rules.shapeTooLong': `a shape is longer than ${v.n} characters`,
+    'err.rules.tooMany': `more than ${v.n} entries`,
+    'err.rules.badAction': 'action must be add, change, disable, enable or remove',
+    'err.rules.unreadable': 'the prohibitions file cannot be read; the user has to fix it first',
+  };
+  return words[err && err.key] || String((err && err.message) || err).slice(0, 200);
+}
+// a read tool's operation, for the prohibitions that stop reading a path: { target, op } or null
+function readOpOf(name, rawArgs, workspace) {
+  if (name !== 'read_file' && name !== 'grep') return null;
+  let a = {};
+  try {
+    a = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : rawArgs || {};
+  } catch {
+    return null;
+  }
+  const rel = name === 'read_file' ? a.path : a.path || '.';
+  if (typeof rel !== 'string' || !rel) return null;
+  return { target: rel, op: { kind: 'read', paths: [path.resolve(workspace, rel)], cwd: workspace } };
+}
+
 // config.equipKit: the equipment the session wears (server/equipments/), or null
 // config.extraTools: more tools for this turn, [{ def: { type: 'function', function: {name, description,
 // parameters} }, run: async (args) => ({ ok, summary, output }) }] (the Swarm's coordination moves). They
@@ -188,8 +227,10 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   const isDeepSeek = /deepseek/i.test(config.baseURL);
   const kit = config.equipKit || null;
   const extra = new Map((config.extraTools || []).map((x) => [x.def.function.name, x]));
-  const defs = [...TOOL_DEFS, ...(kit ? EQUIP_TOOL_DEFS : []), ...[...extra.values()].map((x) => x.def)];
+  const defs = [...TOOL_DEFS, ...RULE_TOOL_DEFS, ...(kit ? EQUIP_TOOL_DEFS : []), ...[...extra.values()].map((x) => x.def)];
   const known = new Set(defs.map((d) => d.function.name));
+  // the prohibitions alone (approvals.js checkProhibited), when the session gives it: read tools ask it first
+  const check = typeof approve.check === 'function' ? approve.check : null;
   // enforced RAID: a file write first asks the kernel (through the gate) whether this worker still holds the
   // task and the path; the check and the write are one step, so a lease cannot run out in between
   // (the arguments arrive as the model's JSON text; a write whose path cannot be read is refused, not let through)
@@ -211,7 +252,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   // the same call failing again (one model retried a wrong tool name five times): the result says so
   const fails = new Map();
   const nudge = (tc, res) => {
-    if (res.ok || /denied/.test(res.summary || '')) return res;
+    if (res.ok || /denied|prohibition|own version/.test(res.summary || '')) return res;
     const key = `${tc.function.name}|${tc.function.arguments || ''}`;
     const n = (fails.get(key) || 0) + 1;
     fails.set(key, n);
@@ -336,7 +377,9 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
 
     // Mutating tools wait for approval and then run one at a time; read-only batches run in
     // parallel and are presented as a one-phase workflow.
-    const gated = assistant.tool_calls.some((tc) => needsApproval(tc.function.name));
+    const gated = assistant.tool_calls.some((tc) => needsApproval(tc.function.name) || tc.function.name === 'request_prohibition_change');
+    // what the AI said before its tool calls: the warning shows its last sentence as the AI's reason
+    const why = lastSentence(r.content);
     const wfId = !gated && toolCalls.length >= 2 ? `wf_${Date.now()}` : null;
     if (wfId) {
       emit({
@@ -354,6 +397,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       const name = tc.function.name;
       const args = tc.function.arguments;
       if (name === 'equipment_tools' || name === 'use_equipment') return runEquip(tc);
+      if (name === 'request_prohibition_change') return runRuleChange(tc);
       emit({ type: 'tool.call', id: tc.id, name, args });
       if (extra.has(name)) {
         const started = Date.now();
@@ -379,12 +423,18 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       let res;
       if (needsApproval(name)) {
         const details = await describeForApproval(name, args, config.workspace, toolOpts);
-        const decision = await approve({ id: tc.id, tool: name, emit, signal, details });
+        if (why) details.why = why;
+        let reason = null; // a prohibition's words
+        const decision = await approve({ id: tc.id, tool: name, emit, signal, details, onBlocked: (x) => (reason = x) });
         res = decision === 'deny'
-          ? { ok: false, output: 'The user denied this action. Do not retry it; ask the user or choose another approach.', summary: 'denied by user' }
+          ? { ok: false, output: reason || 'The user denied this action. Do not retry it; ask the user or choose another approach.', summary: reason ? 'stopped by a prohibition' : 'denied by user' }
           : await guarded(name, args, () => executeTool(name, args, config.workspace, signal, toolOpts));
       } else {
-        res = await executeTool(name, args, config.workspace, signal, toolOpts);
+        // a read: prohibitions that stop reading a path ask first
+        const op = check ? readOpOf(name, args, config.workspace) : null;
+        let reason = null;
+        const decision = op ? await check({ id: tc.id, tool: name, emit, signal, details: { target: op.target, preview: op.target, risk: 'low', op: op.op, ...(why ? { why } : {}) }, onBlocked: (x) => (reason = x) }) : null;
+        res = decision === 'deny' ? { ok: false, output: reason || 'Stopped by a prohibition.', summary: 'stopped by a prohibition' } : await executeTool(name, args, config.workspace, signal, toolOpts);
       }
       res = nudge(tc, res);
       emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: res.output.slice(0, 4000), ms: Date.now() - started });
@@ -426,6 +476,52 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       const decision = await approve({ id: tc.id, tool: `use_equipment:${r.full}`, emit, signal, details });
       if (decision === 'deny') return finish({ ok: false, output: 'The user denied this action. Do not retry it; ask the user or choose another approach.', summary: 'denied by user' });
       return finish(await kit.call(r.full, inner, signal));
+    };
+    // request_prohibition_change: the change as the prohibitions file before and after. It is a write to that
+    // file, so the built-in prohibition shows it on the warning with its diff; allowed once, it is saved (made again
+    // from the file as it is then, so nothing written in between is lost)
+    const runRuleChange = async (tc) => {
+      const started = Date.now();
+      emit({ type: 'tool.call', id: tc.id, name: tc.function.name, args: tc.function.arguments });
+      const done = (r0) => {
+        const res = nudge(tc, r0);
+        emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: res.output.slice(0, 4000), ms: Date.now() - started });
+        return { role: 'tool', tool_call_id: tc.id, content: res.output };
+      };
+      let a = null;
+      try {
+        a = JSON.parse(tc.function.arguments || '{}') || {};
+      } catch {
+        return done({ ok: false, output: 'invalid JSON arguments', summary: 'bad args' });
+      }
+      const root = rootOf(config.workspace);
+      let p;
+      try {
+        p = proposeChange(root, a);
+      } catch (err) {
+        return done({ ok: false, output: `The change can't be made: ${ruleError(err)}`, summary: 'bad request' });
+      }
+      const details = {
+        target: '.crunch/prohibitions.json',
+        note: String(a.reason || '').slice(0, 300),
+        preview: lineDiff(p.before, p.after).slice(0, 4000),
+        risk: 'medium',
+        op: { kind: 'write', paths: [fileOf(root)], cwd: config.workspace, change: { type: 'proposal', before: p.before, after: p.after } },
+        ...(a.reason || why ? { why: String(a.reason || why).slice(0, 600) } : {}),
+      };
+      let reason = null;
+      const decision = await approve({ id: tc.id, tool: 'request_prohibition_change', emit, signal, details, onBlocked: (x) => (reason = x) });
+      if (decision === 'deny') {
+        const own = !!reason && /own version/.test(reason);
+        return done({ ok: false, output: own ? reason : 'The user did not make this change to the prohibitions. Do not try another way to do it; ask the user if it matters.', summary: own ? 'user saved their own version' : 'denied by user' });
+      }
+      try {
+        const fresh = proposeChange(root, a);
+        saveFileText(root, fresh.after);
+        return done({ ok: true, output: `The user accepted the change (${fresh.action}): ${fresh.item.id} — ${fresh.item.text}`, summary: `${fresh.action} ${fresh.item.id}` });
+      } catch (err) {
+        return done({ ok: false, output: `The change could not be saved: ${ruleError(err)}`, summary: 'not saved' });
+      }
     };
     const results = [];
     if (gated) {

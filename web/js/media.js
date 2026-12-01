@@ -1,7 +1,9 @@
 // Pictures in the LOG. When the agent writes, reads or generates an image file, or names one in its reply
 // (![alt](path) or `path.png`), a thumbnail appears under it; a click opens it large. Files come from the
 // server's /api/sessions/<id>/file route, which only hands out image files inside the session's own
-// folders (server/media.js). Pictures on the internet are never loaded: a reply could use one to leak data.
+// folders (server/media.js). A picture a tool handed to the agent (a Read of an image file, an MCP tool's
+// picture, Codex's view_image) comes as the server's saved copy (server/tool-images.js), so a file outside the
+// work folder shows too. Pictures on the internet are never loaded: a reply could use one to leak data.
 import { t } from './i18n.js';
 import { ic } from './icons.js';
 

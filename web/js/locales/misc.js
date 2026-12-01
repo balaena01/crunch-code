@@ -53,6 +53,8 @@ export default {
     // transcript.js: a thinking block that sent no text
     'tr.thinkHidden': '中身は届かなかった',
     'tr.thinkHiddenFor': '{s}秒 · 中身は届かなかった',
+    // transcript.js: pictures a tool returned that are over the size limit for the LOG
+    'tr.imageOver': '画像{n}枚は {mb}MB より大きいので、LOG には出していません',
     // arena.js
     'arena.lastStand': 'LAST STAND · エージェントの完了待ち',
     'arena.stuckCutin': '別の道を試して',
@@ -127,6 +129,7 @@ export default {
     'tr.fold.more': (v) => `+ Show ${v.k} of ${v.n} earlier item${v.n === 1 ? '' : 's'}`,
     'tr.thinkHidden': 'text not sent',
     'tr.thinkHiddenFor': '{s}s · text not sent',
+    'tr.imageOver': (v) => `${v.n === 1 ? '1 image is' : `${v.n} images are`} larger than ${v.mb} MB, so not shown in the LOG`,
     'arena.lastStand': 'LAST STAND · waiting for the agent to finish',
     'arena.stuckCutin': 'TRY ANOTHER WAY',
     'arena.wait.quiet': 'Nothing from the AI for {s}s',

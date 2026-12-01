@@ -111,6 +111,13 @@ export class HarnessRegistry {
     return r;
   }
 
+  // what a harness can do for the prohibitions: { preToolHook, reasons, instructionsEachTurn } (sessions.js,
+  // the GRIMOIRE page)
+  caps(id) {
+    const m = this.mod(id);
+    return m && m.CAPS ? { ...m.CAPS } : { preToolHook: false, reasons: false, instructionsEachTurn: true };
+  }
+
   runTurn(id, opts) {
     const m = this.mod(id);
     if (!m) throw new Error(`unknown harness: ${id}`);

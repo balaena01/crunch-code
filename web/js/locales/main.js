@@ -172,13 +172,14 @@ export default {
     'main.enc.headRo': '（読むだけの形）',
     'main.enc.scopeHigh': '高危険のコマンドは毎回確認します。ALWAYS は出ません。',
     'main.enc.scopeWhy.subst': '$( )、`、( ) を含むコマンドは毎回確認します。ALWAYS は出ません。',
-    'main.enc.scopeWhy.block': '{ } を含むコマンドは毎回確認します。ALWAYS は出ません。',
+    'main.enc.scopeWhy.block': '{ } を含むコマンドと、cmd.exe の if・for は毎回確認します。ALWAYS は出ません。',
+    'main.enc.scopeWhy.kill': 'プロセスを止めるコマンド（taskkill、Stop-Process、kill、pkill など）は毎回確認します。PID や名前は、そのときどきで別のプロセスを指すためです。ALWAYS は出ません。',
     'main.enc.scopeWhy.redirect': '> でファイルに書き出すコマンドは毎回確認します。ALWAYS は出ません。',
     'main.enc.scopeWhy.quote': "引用符が閉じていない、\\\" か ^\" を含む、または ' ' の中に & | ; \" があるコマンドは毎回確認します。ALWAYS は出ません。",
     'main.enc.scopeWhy.empty': 'コマンドが空です。ALWAYS は出ません。',
     'main.enc.scopeWhy.code': 'コードを引数や入力で渡すコマンド（node -e、python -c、中身を取り出せない bash -c、| python、ssh で別の PC に渡すコマンドなど）は毎回確認します。ALWAYS は出ません。',
     'main.enc.scopeWhy.runs': 'xargs や find -exec のように、受け取ったものを使ってコマンドを動かすコマンドは毎回確認します。ALWAYS は出ません。',
-    'main.enc.scopeWhy.var': 'プログラム名が変数（$X、%X%）のコマンドは毎回確認します。ALWAYS は出ません。',
+    'main.enc.scopeWhy.var': '変数（$X、${X}、%X%）を使うコマンドは毎回確認します。変数の中身は、あとから変えられるためです。ALWAYS は出ません。',
 
     // READY text (HTML)
     'main.ready.mock': 'モックエージェントで動作中（OPTIONS → MODELS で DeepSeek などの API キーを入れると実モデル）',
@@ -361,13 +362,14 @@ export default {
     'main.enc.headRo': ' (read-only forms)',
     'main.enc.scopeHigh': 'High-risk commands are checked every time. ALWAYS is not offered.',
     'main.enc.scopeWhy.subst': 'Commands with $( ), ` or ( ) are checked every time. ALWAYS is not offered.',
-    'main.enc.scopeWhy.block': 'Commands with { } are checked every time. ALWAYS is not offered.',
+    'main.enc.scopeWhy.block': "Commands with { }, and cmd.exe's if and for, are checked every time. ALWAYS is not offered.",
+    'main.enc.scopeWhy.kill': 'Commands that stop processes (taskkill, Stop-Process, kill, pkill…) are checked every time: a PID or a name points at another process each time. ALWAYS is not offered.',
     'main.enc.scopeWhy.redirect': 'Commands that write to a file with > are checked every time. ALWAYS is not offered.',
     'main.enc.scopeWhy.quote': "Commands with an unclosed quote, a \\\" or ^\", or & | ; \" inside ' ' are checked every time. ALWAYS is not offered.",
     'main.enc.scopeWhy.empty': 'The command is empty. ALWAYS is not offered.',
     'main.enc.scopeWhy.code': 'Commands that pass code as an argument or as input (node -e, python -c, a bash -c whose script cannot be taken out, | python, a command sent to another computer over ssh…) are checked every time. ALWAYS is not offered.',
     'main.enc.scopeWhy.runs': 'Commands that run other commands from what they receive, like xargs or find -exec, are checked every time. ALWAYS is not offered.',
-    'main.enc.scopeWhy.var': 'Commands whose program name is a variable ($X, %X%) are checked every time. ALWAYS is not offered.',
+    'main.enc.scopeWhy.var': 'Commands that use a variable ($X, ${X}, %X%) are checked every time: what the variable holds can be changed later. ALWAYS is not offered.',
 
     // READY text (HTML)
     'main.ready.mock': 'Running the mock agent (add an API key, like DeepSeek, in OPTIONS → MODELS to use a real model)',

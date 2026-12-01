@@ -7,7 +7,8 @@
 // Decorations that are wider than the screen on purpose or only for a moment (the cut-in band, the
 // celebration banner while it slams in, loading bars) are left out.
 // It runs its own server with the fake AIs and a throwaway data folder (a git folder with a long name, a
-// finished turn, a character), so nothing real is touched and no model is called.
+// finished turn, a character), so nothing real is touched and no model is called. The browser uses one of the
+// profile folders that are kept and used again (<data folder>/browser-profiles, lib/cdp.mjs).
 // Without Chrome / Edge / Chromium installed it says so and passes (set CHROME_PATH to point at one).
 //   SWEEP_ONLY=guild,options npm run sweep     only the screens whose name contains one of these words
 //   SWEEP_CSS="..." npm run sweep             add CSS first (to check that the sweep catches a broken layout)
@@ -31,6 +32,7 @@ if (!browser) {
   console.log('skip sweep: no Chrome / Edge / Chromium found (set CHROME_PATH)');
   process.exit(0);
 }
+console.log(`browser: ${browser.kind} · pid ${browser.pid}`);
 
 // ── a throwaway world ──
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-sweep-'));
@@ -49,14 +51,17 @@ try {
 const F = path.join(ROOT, 'scripts', 'fixtures');
 const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: ws, CRUNCH_DATA_DIR: dataDir, CRUNCH_MOCK_SPEED: '4', CRUNCH_AUTO_APPROVE: '', CRUNCH_CLAUDE_BIN: path.join(F, 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(F, 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(F, 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(F, 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1' };
 const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], { cwd: ROOT, env, stdio: 'ignore' });
-const finish = (code) => {
-  browser.close();
-  server.kill();
-  setTimeout(() => {
+// the browser closes the normal way (Browser.close, lib/cdp.mjs) at the end, on a failure and on Ctrl+C
+let finishing = null;
+const finish = (code) =>
+  (finishing ||= (async () => {
+    await browser.close();
+    server.kill();
+    await sleep(1000);
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
     process.exit(code);
-  }, 1000);
-};
+  })());
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => finish(130));
 
 const api = (method, p, body) =>
   new Promise((resolve, reject) => {

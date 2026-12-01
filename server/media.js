@@ -1,7 +1,8 @@
 // Images for the LOG: the browser asks for a picture the agent wrote, read or generated, and gets it only
 // when it is an image file inside one of the allowed folders: the session's work folder, the orchestrator's
-// worktrees (workers write there), and the folders where Codex and Grok save the pictures they generate. Nothing
-// else on the disk, and never a URL from the internet (that would let a reply leak data by loading it).
+// worktrees (workers write there), the folders where Codex and Grok save the pictures they generate, and the copies
+// of pictures a tool handed to the agent (tool-images.js). Nothing else on the disk, and never a URL from the
+// internet (that would let a reply leak data by loading it).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

@@ -17,13 +17,18 @@ const fmtK = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : 
 const fmtBytes = (n) => (n >= 1024 ? `${(n / 1024).toFixed(1)}KB` : `${n}B`);
 const folderOf = (p) => String(p || '').split(/[\\/]/).slice(-2, -1)[0] || '';
 
-// the prefill wall order: SYSTEM, TOOLS, (history), CONTEXT = AGENTS.md + ENV
+// the prefill wall order: SYSTEM, TOOLS, (history), CONTEXT = AGENTS.md + ENV; then the repository's rules and
+// prohibitions (.crunch/, sent with the context)
 const PAGES = [
   { id: 'system', label: 'SYSTEM', color: 'var(--grape)' },
   { id: 'tools', label: 'TOOLS', color: 'var(--cyan)' },
   { id: 'agents', label: 'AGENTS.md', color: 'var(--lemon)' },
   { id: 'env', label: 'ENV', color: 'color-mix(in srgb, var(--lemon) 55%, var(--orange))' },
+  { id: 'rules', label: 'RULES', color: '#ff3b5c' },
 ];
+const lines = (v) => String(v || '').split('\n').map((x) => x.trim()).filter(Boolean);
+// which operations each kind of harness lets us stop (docs/rules.md has the same table)
+const COVERAGE = ['own', 'claude-code', 'codex', 'acp', 'all'];
 
 export class Grimoire {
   constructor(root, { onEditGlobal, sfx }) {
@@ -70,14 +75,17 @@ export class Grimoire {
     this.body.innerHTML = `<div class="gm-loading">${t('gm.loading')}</div>`;
     if (this.sfx) this.sfx.scroll('open');
     let d;
+    let rules = null;
     try {
-      d = await api('GET', `/api/sessions/${session.id}/context`);
+      [d, rules] = await Promise.all([api('GET', `/api/sessions/${session.id}/context`), api('GET', `/api/sessions/${session.id}/rules`).catch(() => null)]);
     } catch (err) {
       this.body.innerHTML = '';
       this.body.appendChild(el('div', 'gm-error', t('gm.error', { msg: err.message })));
       return;
     }
     if (this.root.hidden) return;
+    this.sessionId = session.id;
+    this.rules = rules;
     this.render(d);
     if (focus) this.jump(focus, false);
   }
@@ -111,6 +119,20 @@ export class Grimoire {
       sec.appendChild(facts);
     }
     this.body.appendChild(sec);
+    // the repository's rules and prohibitions: the same page as for our own loop
+    if (this.rules) {
+      const rb = el('button', 'gm-brick ok');
+      rb.dataset.page = 'rules';
+      rb.style.setProperty('--c', toVar('#ff3b5c'));
+      rb.innerHTML = '<b>RULES</b><small></small><em></em>';
+      rb.querySelector('small').textContent = t('rules.gm.count', { n: this.rules.items.length + this.rules.builtins.length });
+      rb.querySelector('em').textContent = t('rules.gm.brick');
+      rb.addEventListener('click', () => this.jump('rules'));
+      this.wall.appendChild(rb);
+      b.dataset.page = 'system';
+      b.addEventListener('click', () => this.jump('system'));
+      this.body.appendChild(this.rulesPage(this.rules));
+    }
     this.foot.innerHTML = '';
     this.foot.appendChild(el('span', '', t('gm.hx.foot', { harness: h.label })));
     this.foot.appendChild(el('span', 'gm-keys', t('gm.foot.keys')));
@@ -120,17 +142,20 @@ export class Grimoire {
     if (d.harness) return this.renderHarness(d);
     const ins = d.instructions;
     const used = ins.files.filter((f) => !f.omitted);
-    const tokens = { system: d.system.tokens, agents: ins.tokens, env: d.runtime.tokens, tools: d.tools.tokens };
+    const r = this.rules;
+    const tokens = { system: d.system.tokens, agents: ins.tokens, env: d.runtime.tokens, tools: d.tools.tokens, rules: r ? Math.round(r.aiText.length / 3.5) : 0 };
     const status = {
       system: { text: t('gm.st.system'), cls: 'ok' },
       agents: !used.length && !ins.pending ? { text: t('gm.st.none'), cls: 'none' } : ins.pending ? { text: t('gm.st.pending'), cls: 'pending' } : { text: t('gm.st.sent'), cls: 'ok' },
       env: d.runtime.pending ? { text: t('gm.st.pending'), cls: 'pending' } : { text: t('gm.st.sent'), cls: 'ok' },
       tools: { text: t('gm.st.tools', { n: d.tools.list.length }), cls: 'ok' },
+      rules: { text: r ? t('rules.gm.count', { n: r.items.length + r.builtins.length }) : '', cls: r && r.file.error ? 'pending' : 'ok' },
     };
 
     // the wall strip
     this.wall.innerHTML = '';
     for (const p of PAGES) {
+      if (p.id === 'rules' && !r) continue;
       const b = el('button', `gm-brick ${status[p.id].cls}`);
       b.dataset.page = p.id;
       b.style.setProperty('--c', toVar(p.color));
@@ -201,8 +226,9 @@ export class Grimoire {
     // the equipment listing the AI reads (its tools stay out of the list above until it looks them up)
     if (d.equipments) tl.appendChild(this.pre(d.equipments.text, t('gm.tools.equip', { w: d.equipments.tokens })));
 
-    for (const p of PAGES) this.body.appendChild(pages[p.id]);
-    const total = tokens.system + tokens.agents + tokens.env + tokens.tools;
+    if (r) pages.rules = this.rulesPage(r);
+    for (const p of PAGES) if (pages[p.id]) this.body.appendChild(pages[p.id]);
+    const total = tokens.system + tokens.agents + tokens.env + tokens.tools + tokens.rules;
     this.foot.innerHTML = '';
     this.foot.appendChild(el('span', '', t('gm.foot.total', { n: fmtK(total) })));
     this.foot.appendChild(el('span', 'gm-keys', t('gm.foot.keys')));
@@ -217,6 +243,215 @@ export class Grimoire {
     h.appendChild(el('b', '', title));
     if (help) h.appendChild(el('small', '', help));
     sec.appendChild(h);
+    return sec;
+  }
+
+  // ── the rules and prohibitions of the work folder's repository (.crunch/) ──
+  // r: GET /api/sessions/:id/rules. Every change goes to the server and the page is drawn again from its answer
+  rulesPage(r) {
+    const sec = this.page('rules', t('rules.gm.title'), t('rules.gm.help', { dir: r.dir }));
+    sec.classList.add('gm-rules');
+    const redraw = (next) => {
+      this.rules = next;
+      const fresh = this.rulesPage(next);
+      sec.replaceWith(fresh);
+    };
+    const call = async (method, url, body, errEl) => {
+      try {
+        const res = await api(method, `/api/sessions/${this.sessionId}${url}`, body);
+        redraw(res.items ? res : await api('GET', `/api/sessions/${this.sessionId}/rules`));
+        return true;
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = t('rules.ed.failed', { error: err.message });
+          errEl.hidden = false;
+        }
+        return false;
+      }
+    };
+    if (r.file.error) sec.appendChild(el('div', 'gm-rules-error', t('rules.gm.unreadable', { error: r.file.error })));
+
+    // RULES (rules.md)
+    sec.appendChild(el('h4', 'gm-rules-h', t('rules.gm.rules')));
+    sec.appendChild(el('small', 'gm-rules-sub', t('rules.gm.rulesHelp')));
+    const rulesBox = el('div', 'gm-rules-box');
+    const showRules = () => {
+      rulesBox.innerHTML = '';
+      if (r.rules.text.trim()) rulesBox.appendChild(this.pre(r.rules.text, t('rules.gm.rulesFile')));
+      else rulesBox.appendChild(el('div', 'gm-empty', t('rules.gm.noRules')));
+      const b = el('button', 'chip', t('rules.gm.editRules'));
+      b.addEventListener('click', () => {
+        rulesBox.innerHTML = '';
+        const a = el('textarea', 'gm-rules-text');
+        a.rows = 8;
+        a.value = r.rules.text || `${t('rules.gm.rulesStart')}\n`;
+        const err = el('p', 'gm-rules-err');
+        err.hidden = true;
+        const row = el('div', 'gm-acts');
+        const save = el('button', 'chip', t('rules.ed.save'));
+        save.addEventListener('click', () => call('PUT', '/rules', { text: a.value }, err));
+        const cancel = el('button', 'chip', t('rules.ed.back'));
+        cancel.addEventListener('click', showRules);
+        row.append(save, cancel);
+        rulesBox.append(a, err, row);
+        a.focus();
+      });
+      const row = el('div', 'gm-acts');
+      row.appendChild(b);
+      rulesBox.appendChild(row);
+    };
+    showRules();
+    sec.appendChild(rulesBox);
+
+    // PROHIBITIONS
+    sec.appendChild(el('h4', 'gm-rules-h', t('rules.gm.items')));
+    sec.appendChild(el('small', 'gm-rules-sub', t('rules.gm.itemsHelp')));
+    const list = el('div', 'gm-rules-list');
+    const editor = (item, host, onDone) => {
+      host.innerHTML = '';
+      const form = el('div', 'gm-rules-form');
+      const field = (label, node, help) => {
+        const row = el('label', 'gm-rules-field');
+        row.appendChild(el('span', '', label));
+        row.appendChild(node);
+        if (help) row.appendChild(el('small', '', help));
+        form.appendChild(row);
+        return node;
+      };
+      const area = (v, rows) => {
+        const a = el('textarea');
+        a.rows = rows;
+        a.value = v;
+        a.spellcheck = false;
+        return a;
+      };
+      const text = field(t('rules.ed.text'), area(item ? item.text : '', 2));
+      const commands = field(t('rules.ed.commands'), area(item ? (item.commands || []).join('\n') : '', 3), t('rules.ed.commandsHelp'));
+      const paths = field(t('rules.ed.paths'), area(item ? (item.paths || []).join('\n') : '', 2), t('rules.ed.pathsHelp'));
+      const examples = field(t('rules.ed.examples'), area(item ? (item.examples || []).join('\n') : '', 2), t('rules.ed.examplesHelp'));
+      const checks = el('div', 'gm-rules-checks');
+      const box = (label, on) => {
+        const l = el('label');
+        const c = el('input');
+        c.type = 'checkbox';
+        c.checked = !!on;
+        l.append(c, el('span', '', label));
+        checks.appendChild(l);
+        return c;
+      };
+      const reads = box(t('rules.ed.reads'), item && item.reads);
+      const enabled = box(t('rules.ed.enabled'), !item || item.enabled !== false);
+      form.appendChild(checks);
+      const note = el('p', 'gm-rules-note');
+      form.appendChild(note);
+      const err = el('p', 'gm-rules-err');
+      err.hidden = true;
+      form.appendChild(err);
+      const draft = () => ({ text: text.value.trim(), commands: lines(commands.value), paths: lines(paths.value), examples: lines(examples.value), reads: reads.checked, enabled: enabled.checked });
+      let timer = null;
+      const test = () => {
+        clearTimeout(timer);
+        timer = setTimeout(async () => {
+          const d = draft();
+          const parts = [];
+          if (!d.commands.length && !d.paths.length) parts.push(t('rules.ed.instruction'));
+          try {
+            const res = await api('POST', `/api/sessions/${this.sessionId}/prohibitions/test`, { item: d });
+            const alts = Object.values(res.sameAs || {}).flat();
+            if (alts.length) parts.push(t('rules.ed.sameAs', { list: alts.slice(0, 6).join(' / ') }));
+            if (d.examples.length) parts.push(d.examples.map((ex, i) => `${res.examples[i] ? '✓' : '✗'} ${ex}`).join('   '));
+          } catch {
+            /* the note stays as it is */
+          }
+          note.textContent = parts.join('\n');
+        }, 250);
+      };
+      for (const n of [text, commands, paths, examples]) n.addEventListener('input', test);
+      for (const n of [reads, enabled]) n.addEventListener('change', test);
+      test();
+      const row = el('div', 'gm-acts');
+      const save = el('button', 'chip', t('rules.ed.save'));
+      save.addEventListener('click', () => (item ? call('PUT', `/prohibitions/${encodeURIComponent(item.id)}`, { item: draft() }, err) : call('POST', '/prohibitions', { item: draft() }, err)));
+      const cancel = el('button', 'chip', t('rules.ed.back'));
+      cancel.addEventListener('click', onDone);
+      row.append(save, cancel);
+      form.appendChild(row);
+      host.appendChild(form);
+      text.focus();
+    };
+    const addRow = el('div', 'gm-acts');
+    const addBtn = el('button', 'chip', t('rules.gm.add'));
+    const addHost = el('div');
+    addBtn.addEventListener('click', () => editor(null, addHost, () => (addHost.innerHTML = '')));
+    addRow.appendChild(addBtn);
+    list.append(addRow, addHost);
+    const card = (it) => {
+      const c = el('div', `gm-rule${it.builtin ? ' builtin' : ''}${it.enabled === false ? ' off' : ''}`);
+      const head = el('div', 'gm-rule-head');
+      head.appendChild(el('span', `gm-rule-kind ${it.checked ? 'is-stop' : 'is-note'}`, it.checked ? t('rules.gm.stops') : t('rules.gm.note')));
+      if (it.builtin) head.appendChild(el('span', 'gm-rule-lock', t('rules.gm.builtin')));
+      if (it.enabled === false) head.appendChild(el('span', 'gm-rule-off', t('rules.gm.off')));
+      if (it.reads) head.appendChild(el('span', 'gm-rule-reads', t('rules.gm.reads')));
+      c.appendChild(head);
+      c.appendChild(el('p', 'gm-rule-text', it.builtin ? t(`rules.builtin.${it.id.replace('builtin:', '')}`) : it.text));
+      const shapes = el('div', 'gm-rule-shapes');
+      for (const s of it.commands || []) shapes.appendChild(el('code', 'cmd', `$ ${s}`));
+      for (const s of it.paths || []) shapes.appendChild(el('code', 'path', s));
+      if (shapes.children.length) c.appendChild(shapes);
+      if (it.examples && it.examples.length) {
+        const ex = el('div', 'gm-rule-ex');
+        it.examples.forEach((x, i) => ex.appendChild(el('span', it.examplesOk && it.examplesOk[i] ? 'ok' : 'no', `${it.examplesOk && it.examplesOk[i] ? '✓' : '✗'} ${x}`)));
+        c.appendChild(ex);
+      }
+      const meta = [];
+      if (it.source && it.source.file) meta.push(t('rules.hz.source', { source: `${it.source.file}${it.source.line ? `:${it.source.line}` : ''}` }));
+      if (it.by === 'ai') meta.push(t('rules.gm.byAi'));
+      if (it.id && !it.builtin) meta.push(it.id);
+      if (meta.length) c.appendChild(el('small', 'gm-rule-meta', meta.join(' · ')));
+      if (!it.builtin) {
+        const host = el('div');
+        const row = el('div', 'gm-acts');
+        const err = el('p', 'gm-rules-err');
+        err.hidden = true;
+        const toggle = el('button', 'chip', it.enabled === false ? t('rules.gm.enable') : t('rules.ed.disable'));
+        toggle.addEventListener('click', () => call('PUT', `/prohibitions/${encodeURIComponent(it.id)}`, { item: { enabled: it.enabled === false } }, err));
+        const edit = el('button', 'chip', t('rules.gm.edit'));
+        edit.addEventListener('click', () => {
+          row.hidden = true;
+          editor(it, host, () => {
+            host.innerHTML = '';
+            row.hidden = false;
+          });
+        });
+        const del = el('button', 'chip', t('rules.ed.remove'));
+        del.addEventListener('click', () => confirm(t('rules.ed.removeConfirm', { text: it.text })) && call('DELETE', `/prohibitions/${encodeURIComponent(it.id)}`, null, err));
+        row.append(toggle, edit, del);
+        c.append(row, err, host);
+      } else c.appendChild(el('small', 'gm-rule-meta', t('rules.gm.builtinNote')));
+      return c;
+    };
+    if (!r.items.length) list.appendChild(el('div', 'gm-empty', t('rules.gm.noItems')));
+    for (const it of r.items) list.appendChild(card(it));
+    for (const it of r.builtins) list.appendChild(card(it));
+    sec.appendChild(list);
+
+    // what the AI reads
+    sec.appendChild(el('h4', 'gm-rules-h', t('rules.gm.ai')));
+    sec.appendChild(this.pre(r.aiText, t('rules.gm.aiCaption')));
+
+    // what can be stopped, per harness (this session's row marked)
+    sec.appendChild(el('h4', 'gm-rules-h', t('rules.gm.cover')));
+    sec.appendChild(el('small', 'gm-rules-sub', t('rules.gm.coverHelp')));
+    const here = r.harness.id === 'claude-code' ? 'claude-code' : r.harness.id === 'codex' ? 'codex' : r.harness.id === 'grok' || r.harness.id === 'gemini' ? 'acp' : 'own';
+    const table = el('div', 'gm-cover');
+    for (const k of COVERAGE) {
+      const row = el('div', `gm-cover-row${k === here ? ' here' : ''}`);
+      row.appendChild(el('b', '', `${k === here ? '▶ ' : ''}${t(`rules.cover.${k}.name`)}`));
+      row.appendChild(el('span', 'yes', t(`rules.cover.${k}.yes`)));
+      row.appendChild(el('span', 'no', t(`rules.cover.${k}.no`)));
+      table.appendChild(row);
+    }
+    sec.appendChild(table);
     return sec;
   }
 

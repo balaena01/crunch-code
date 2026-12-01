@@ -35,6 +35,7 @@ import { SwarmBoard } from './swarm.js';
 import { lightbox } from './media.js';
 import { Studio } from './studio.js';
 import { castFor } from './faces.js';
+import { Hazard } from './hazard.js';
 
 // no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
 startIconizer(document.body);
@@ -957,6 +958,7 @@ function handle(ev) {
     case 'approval.resolved':
       if (encounter.active && encounter.active.id === ev.id) closeEncounter(ev.decision, false);
       encounter.queue = encounter.queue.filter((q) => q.id !== ev.id);
+      hazard.resolved(ev); // a prohibition's warning (web/js/hazard.js)
       if (arena.pm) arena.orchEvent(ev);
       break;
     case 'approval.auto':
@@ -1442,6 +1444,7 @@ function finishTurn(end = {}) {
   demoBot.on = false;
   if (encounter.active) closeEncounter('deny', false);
   encounter.queue = [];
+  hazard.closeAll();
   if (party.pendingGate || party.mode === 'replanning') party.close();
   setBusy(false);
   mobile.turnEnded({ auto: !!settings.autoArena });
@@ -3274,6 +3277,8 @@ function renderScope(ev) {
   encScope.hidden = !encScope.textContent;
 }
 const encounter = { active: null, queue: [], armedAt: 0, holdStart: 0, holding: false };
+// a prohibition's warning is not a BOSS: its own full-screen alarm (web/js/hazard.js), shown before any BOSS
+const hazard = new Hazard({ sfx, quest, toast, calm: () => settings.fx === 2 || matchMedia('(prefers-reduced-motion: reduce)').matches, sessionId: () => (turn && turn.sessionId) || focusId });
 
 function renderPreview(text) {
   const pre = $('enc-preview');
@@ -3287,6 +3292,7 @@ function renderPreview(text) {
 }
 
 function openEncounter(ev) {
+  if (ev.prohibited) return hazard.open(ev);
   if (encounter.active) {
     encounter.queue.push(ev);
     $('enc-queue').textContent = `+${encounter.queue.length} more waiting`;
@@ -3333,6 +3339,7 @@ function hideEncounter() {
   encounter.holding = false;
   $('encounter').hidden = true;
   arena.encounterDismiss();
+  hazard.hide();
 }
 
 // hide the dialog; `local` = the user decided here (vs. resolved by the stream / turn end)
@@ -3409,7 +3416,7 @@ $('enc-deny').addEventListener('click', () => decide('deny'));
 window.addEventListener(
   'keydown',
   (e) => {
-    if (!encounter.active || e.isComposing || e.keyCode === 229) return;
+    if (!encounter.active || hazard.isOpen || e.isComposing || e.keyCode === 229) return; // the warning has its own keys
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -3863,7 +3870,7 @@ const DEV_CMD_BOSS = {
   chain: { command: 'git status && npm test 2>&1 | tail -5', heads: ['git status', 'npm test', 'tail -5'] },
   subst: { command: 'git log $(git merge-base HEAD main)..HEAD', headsWhy: 'subst', noAlways: true },
   code: { command: 'node -e "console.log(process.version)"', headsWhy: 'code', noAlways: true },
-  wrap: { command: 'timeout 580 node scripts/server-test.js', heads: ['timeout 580 node scripts/'] },
+  wrap: { command: 'timeout 580 node scripts/server-test.js', heads: ['timeout node scripts/'] },
   high: { command: 'rm -rf build', heads: ['rm -rf'], risk: 'high', noAlways: true },
   // the shapes that pushed the buttons out of a phone's arena: many heads, a long command
   many: { command: 'cat scripts/check.js | head -40 && node scripts/i18n-check.js 2>&1 | tail -15 && git diff --stat && npm run sweep', heads: ['cat scripts/', 'head -40', 'node scripts/', 'tail -15', 'git diff', 'npm run sweep'] },
@@ -3876,6 +3883,16 @@ if (DEV_CMD_BOSS[params.get('boss')]) {
   const gh = params.get('boss') !== 'relic';
   const equip = gh ? { id: 'github', name: 'GitHub', icon: '🐙', color: '#7ee787' } : { id: 'calc', name: 'Calculator', icon: '🧮', color: '#ffb347' };
   setTimeout(() => openEncounter({ id: 'dev-boss', tool: `use_equipment:${equip.id}/${gh ? 'list_issues' : 'add'}`, target: `${equip.id}/${gh ? 'list_issues' : 'add'}`, risk: 'medium', preview: gh ? '{"owner":"balaena01","repo":"crunch-code"}' : '{"a":1,"b":2}', equip, noAlways: false }), 1500);
+}
+// dev: ?hazard=cmd / file / long shows a prohibition's warning (nothing waits on the server; the buttons answer nobody)
+if (params.has('hazard')) {
+  const kind = params.get('hazard') || 'cmd';
+  const item = { id: 'p-dev001', text: 'Do not use git add -A. Name the files one by one.', enabled: true, commands: ['git add -A'], paths: [], source: { file: 'AGENTS.md', line: 31 } };
+  const long = `cd web && ${'node scripts/check.js && '.repeat(30)}git add -A && git commit -m "wip"`;
+  const ev = kind === 'file'
+    ? { id: 'dev-hazard', tool: 'write_file', target: 'AGENTS.md', prohibited: { builtin: true, kind: 'write', hits: [{ id: 'builtin:instructions', builtin: true, kind: 'path', pattern: 'AGENTS.md', path: 'AGENTS.md' }], items: [], diff: '… 12 lines\n  ## Writing\n- - Short sentences.\n+ - Short sentences, no metaphors.\n  - Code and comments in English.', why: 'I will add one writing rule to AGENTS.md.' } }
+    : { id: 'dev-hazard', tool: 'run_command', target: kind === 'long' ? long : 'cd web && git add -A && git commit -m "wip"', prohibited: { builtin: false, kind: 'command', hits: [{ id: item.id, text: item.text, builtin: false, kind: 'command', pattern: 'git add -A', unit: { text: 'git add -A', via: kind === 'long' ? 'bash -c' : '' } }], items: [item], why: 'I will stage everything and commit.' } };
+  setTimeout(() => openEncounter(ev), 1500);
 }
 // dev: ?switcher opens SESSION SELECT, ?options=agent opens OPTIONS on a section
 if (params.has('switcher')) setTimeout(() => switcher.open(), 1500);

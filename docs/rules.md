@@ -1,0 +1,235 @@
+# ルールと禁則事項
+
+作業フォルダのリポジトリの `.crunch/` に置く、作業のやり方（ルール）と、やってはいけないこと（禁則事項）。リポジトリでないフォルダでは、作業フォルダの `.crunch/` に置く。
+
+- 画面: 📜 GRIMOIRE の RULES のページで、見る・足す・直す・消す・有効と無効を切り替える。
+- AI へ: 全部のハーネス（自前のループ、Claude Code、Codex、Gemini CLI、Grok、偽の AI）に、同じ文で前もって渡す。CLAUDE.md・AGENTS.md の中身は写さない（ハーネスが自分で読むため）。
+- 仕組み: `server/prohibitions.js`（読み書き）、`server/prohibit-match.js`（当てはめ）、`server/approvals.js`（止める場所）、`web/js/hazard.js`（警告の場面）。
+
+## ルール: `.crunch/rules.md`
+
+Markdown。中身をそのまま AI に渡す。当てはめはしない。
+
+```markdown
+# ルール
+
+- 画面の確認は 3943 番か 3944 番で、一時的なデータフォルダを使う。
+- 一時ファイルは作業場所に置く。
+```
+
+## 禁則事項: `.crunch/prohibitions.json`
+
+```json
+{
+  "version": 1,
+  "sources": [
+    { "file": "AGENTS.md", "sha256": "9f2c…", "size": 3104, "checkedAt": "2026-12-01T12:00:00+09:00" }
+  ],
+  "items": [
+    {
+      "id": "p-1a2b3c",
+      "text": "git add -A を使わない。ファイルを1つずつ指定する",
+      "enabled": true,
+      "commands": [
+        "git add -A",
+        "git add .",
+        "git commit -a"
+      ],
+      "paths": [],
+      "examples": [
+        "$ git add --all"
+      ],
+      "source": { "file": "AGENTS.md", "line": 31, "sha256": "9f2c…" },
+      "by": "user",
+      "updatedAt": "2026-12-01T03:00:00.000Z"
+    }
+  ]
+}
+```
+
+| 欄 | 中身 |
+|---|---|
+| `text` | 禁則事項の文。そのまま AI に渡し、警告の場面に出す（500 文字まで） |
+| `commands` | コマンドの形（下）。1つに1つ |
+| `paths` | 場所の形（下）。1つに1つ |
+| `reads` | `true` なら、読むことも禁止（場所の形のとき）。ふだんは書き込み・編集・削除・名前の変更だけに当たる |
+| `examples` | 当たる操作の例。`$ ` で始まればコマンド、そうでなければ「その場所に書く」操作。GRIMOIRE で、当たるか（✓ / ✗）を出す |
+| `enabled` | `false` なら当てはめず、AI にも渡さない |
+| `source` | 元の場所（ファイル・行・そのときのハッシュ） |
+| `by` | `user`（人が書いた）・`ai`（AI の依頼で入った）。CLAUDE.md・AGENTS.md から候補を出す仕組み（次の作業）が `suggested` を使う |
+| `sources` | 候補を出すときに見た元のファイルの印（sha256）。次の作業で、元のファイルが変わったかを比べるのに使う |
+
+- `commands` も `paths` も空のものは「指示だけ」。AI に渡すが、止めない。画面でも分けて出す。
+- 書くときは、2つの空白で字下げした JSON で、配列は1行に1つ（git の差分が小さくなる）。
+- 手で書いて JSON として読めなくなったときは、最後に読めた一覧で当てはめ続ける。GRIMOIRE と警告の場面に「読めない」と出し、直すまで画面からは書き換えない。
+
+### 組み込みの禁則事項
+
+コードの中に持つ。ファイルには書かない。消すことも、直すことも、無効にすることもできない。
+
+| id | 文 | 当たるもの |
+|---|---|---|
+| `builtin:prohibitions` | 禁則事項のファイルを書き換えない | そのリポジトリの `.crunch/prohibitions.json` |
+| `builtin:instructions` | AGENTS.md・CLAUDE.md を書き換えない | 名前が `AGENTS.md`・`CLAUDE.md` のファイル（どのフォルダでも。大文字・小文字は見ない） |
+
+ファイルのツールでも、場所が書かれたコマンドでも当たる。警告の場面で、変更（ファイルのツールなら前と後、コマンドなら全文）を出す。`.crunch/rules.md` は組み込みにしていない。
+
+## コマンドの形
+
+コマンドと同じように、1行に1つ書く。
+
+- 1語目はプログラム。大文字・小文字、`.exe`、フォルダの部分は見ない（`C:\Program Files\Git\cmd\git.exe` も `git`）。
+- PowerShell の別名は同じプログラムとみなす: `rm`・`del`・`ri`・`rd`・`rmdir`・`erase` = `Remove-Item`、`kill`・`spps` = `Stop-Process`、`cp`・`copy`・`cpi` = `Copy-Item`、`mv`・`move`・`mi` = `Move-Item`、`sc` = `Set-Content`、`ac` = `Add-Content`、`cat`・`type`・`gc` = `Get-Content`、`iex` = `Invoke-Expression`、`start`・`saps` = `Start-Process`、`cd`・`chdir`・`sl` = `Set-Location`、`ls`・`dir`・`gci` = `Get-ChildItem`、`ni` = `New-Item`、`ren`・`rni` = `Rename-Item`、`clc` = `Clear-Content`、`iwr`・`curl`・`wget` = `Invoke-WebRequest`。
+- `-` で始まる語と、`/` に英字が続く短い語（`/F`、`/PID`、Git Bash の `//F`）はオプション。コマンドの中のどこにあってもよい（順番は見ない）。
+  - まとめた短いオプション（`-vA`）は分けて見る。`--x=値` は `--x` として見る。
+  - PowerShell のコマンドでは、大文字・小文字を見ない。省略形（`-Rec` = `-Recurse`、`-f` = `-Force`）も同じとみなす。
+- オプションより前の、ほかの語（サブコマンドなど）は、コマンドの最初の語から順に同じであること。`git add` は `git status` に当たらない。git の `-C <場所>`・`-c <名前=値>` などは飛ばして数える。
+- オプションより後の、ほかの語は、コマンドのどこかにあればよい（`taskkill /F /PID 3939` の `3939`）。
+- `*` は語の中の任意の文字（`*.env`、`--force*`）。
+- 同じ意味のオプション（組み込みの表）:
+
+| コマンド | 同じとみなすもの |
+|---|---|
+| `git add` | `-A` = `--all` = `--no-ignore-removal` |
+| `git push` | `-f` = `--force` = `--force-with-lease` = `--force-if-includes` |
+| `git commit` | `-a` = `--all`、`-n` = `--no-verify` |
+| `git clean`・`git checkout` | `-f` = `--force` |
+| `git switch` | `-f` = `--force` = `--discard-changes` |
+| `rm` | `-r` = `-R` = `--recursive`、`-f` = `--force` |
+
+表にないものは、形を複数書く。GRIMOIRE の編集欄に「同じ意味で当たる形」を出す。
+
+### コマンドの中まで見る
+
+形は、コマンドを分けた1つずつ（単位）に当てる。
+
+- `;`・`&&`・`||`・`|`・`&`・改行で分ける。
+- `$( … )`、`` `…` ``、`( … )`、`{ … }`（グループ、PowerShell のスクリプトブロック）の中も見る。
+- `for`・`while`・`if`・`do`・`then`・`else` などの語は飛ばす。
+- シェルに渡す文字列の中も見る（4段まで）: `bash -c`・`sh -c`・`bash -lc`、`cmd /c`・`/k`、`powershell -Command`・`pwsh -c`、`powershell -EncodedCommand`（Base64 を戻して読む）、`eval`、`Invoke-Expression`・`iex`、`watch`、`runas`、`ssh 相手 …`。
+- 前に置くプログラム（`timeout`、`env`、`sudo`、`nohup`、`npx`、`start`、`xargs`、`find -exec` など）のあとのコマンドも単位にする。
+- 引用符と escape（sh の `\`、cmd の `^`、PowerShell の `` ` ``）を外してから比べる。どのシェルが読むか分からないとき（Gemini CLI・Grok）は、sh と cmd.exe の両方の読み方で見る。
+- 確かに読めない部分は、文字として読んで当てる（形のプログラムと語が全部その文字にあれば当たり）: 変数がプログラムの位置にある（`c="git add -A"; $c`）、書き込みや実行ができるコマンドの引数に変数がある、コードを文字で渡す（`node -e`、`python -c`、`perl -e`、`ruby -e`、`php -r`、`deno eval`、`awk` と `sed` のスクリプト）、ヒアドキュメント、閉じていない引用符。
+
+| 形 `git add -A` に | 結果 |
+|---|---|
+| `git add --all`、`git add -vA`、`git add . -A`、`git -C repo add -A`、`GIT.EXE add -A` | 当たる |
+| `"git" add '-A'`、`g""it add -A`、`git add -\A` | 当たる |
+| `cd sub && git add -A`、`for f in a; do git add -A; done`、`echo $(git add -A)`、`(git add -A)` | 当たる |
+| `bash -lc 'cd x && git add -A'`、`cmd /c "git add -A"`、`powershell -Command "git add -A"`、`powershell -EncodedCommand …` | 当たる |
+| `timeout 30 git add -A`、`sudo git add -A`、`c="git add -A"; $c`、`node -e "…execSync('git add -A')"` | 当たる |
+| `git status`、`git add src/a.js`、`git commit -m "git add -A"`、`echo "git add -A"` | 当たらない |
+
+## 場所の形
+
+- リポジトリの根元からの場所。`/` で書く（`\` も `/` とみなす。Windows では大文字・小文字を見ない）。
+- `*` は1段の中、`**` は何段でも。フォルダの形は、その中のファイルにも当たる（`docs/internal` は `docs/internal/plan.md` にも当たる）。
+- `/` を含まない形（`.env`）は、どのフォルダの同じ名前にも当たる（.gitignore と同じ）。`.envrc` には当たらない。
+- 絶対の場所（`C:/…`、`~/…`）も書ける。
+- RAID の作業役では、相対の形はその worktree の根元から見る。
+
+当てはめる場所:
+
+- ファイルのツール: 自前の `write_file`・`edit_file`、Claude Code の `Write`・`Edit`・`MultiEdit`・`NotebookEdit`、Codex の apply_patch の各ファイル、Gemini CLI・Grok の編集・削除・移動。`reads` なら読むツール（自前の `read_file`・`grep` の場所、Claude Code の `Read`・`Grep` の場所）も。
+- コマンド: 単位の中の、場所に見える語（オプションでない語、`--x=値` の値、`>`・`>>` の先）を、その時点の今のフォルダ（`cd` を追う）で場所にしてから比べる。
+  - 書き込みとみなさない単位: 読むだけのコマンド（`cat`、`type`、`Get-Content`、`grep`、`rg`、`head`、`tail`、`sed`（`-i` なし）、`wc`、`diff`、`ls` など）と、ファイルの中身を変えない git（`status`・`log`・`diff`・`show`・`blame`・`ls-files`・`grep`・`add`・`commit` など）。
+  - `cp`・`copy`・`Copy-Item` は、コピー先だけを書き込みとみなす。`>`・`>>` の先は、どのコマンドでも書き込み。
+
+## 止める場所と順番
+
+全部のハーネスと RAID の作業役の許可の問い合わせは、`server/approvals.js` の `requestApproval` を通る。その一番最初で当てはめる。
+
+1. 読むだけのモードで、操作が書き込みかコマンド → 今までどおり断る（警告は出さない）。AI には、どの禁則事項に当たったかを伝える。
+2. 禁則事項に当たる → 警告の場面。許可のモード（フルアクセス・編集は自動）、ALWAYS、保存した ALWAYS、`CRUNCH_AUTO_APPROVE` は見ない。ALWAYS で答えても「今回だけ」として扱い、一覧に覚えない。
+3. 当たらない → 今までどおり（BOSS、ALWAYS、モード）。
+
+問い合わせが来ない読む操作（自前のループの `read_file`・`grep`、Claude Code のフック）は、禁則事項だけを当てはめる入口（`approve.check`）を通る。
+
+## 警告の場面
+
+- BOSS とは別の画面（`web/js/hazard.js`、`web/hazard.css`）。バイオハザードの印、黄色と黒の縞、赤い画面、警報の音。BOSS より先に出す。
+- 出すもの: 当たった禁則事項の文と元の場所、当たった部分（コマンドの中の場所に下地、どの中か: `bash -c` の中など）、AI が言っている理由、組み込みなら変更（前と後）。
+- 選択肢（どれも2秒の長押し。押している間バーが伸びる。キーボードは Tab で選び、Enter か Space を2秒押す）:
+  - 今回だけ許す
+  - 禁則事項を直す: その場の編集欄。入力中に「この操作にまだ当たるか」を出す。保存すると、待っている操作をもう一度当てはめ、当たらなくなれば通す（BOSS は出さない）。まだ当たれば、新しい当たり方で出し直す。組み込みの禁則事項は直せない。ただし AI の禁則事項の変更（新しい中身が読めるとき）は「中身を直して入れる」: AI の案を直して、自分の中身として保存する（AI の書き込みは行わず、AI にはそのことを伝える）。
+  - やめる: 通さない。AI に、禁則事項で止めたことと、その文を伝える。
+- ALWAYS は出さない。
+- 動きを減らす設定（OS の設定、FX: CALM）では、縞・赤・印の動きを止める。色・音・文字は残る。
+- 待っている間、セッションは NEEDS YOU（タブに ☣）。スマホの通知は BOSS と同じ切り替えで、文だけ変わる。
+
+### AI に止めた理由を返す
+
+| ハーネス | 返し方 |
+|---|---|
+| 自前のループ・偽の AI | ツールの結果の文 |
+| Claude Code | can_use_tool の deny の `message`、フックの `permissionDecisionReason` |
+| Codex、Gemini CLI・Grok | 答えに文の欄がない。次のターンの最初に、止めた操作と禁則事項の文を渡す |
+
+## 止められる操作・止められない操作
+
+止められない場合も、禁則事項は AI への指示として渡す。
+
+| ハーネス | 止められる | 止められない |
+|---|---|---|
+| 自前のループ・偽の AI | 書く・編集・コマンド。`reads` なら読むツール（`read_file`・`grep` の場所） | フォルダ全体を探す `grep` の中の個々のファイル。スクリプトの中身（`node scripts/x.js` が中で何をするか） |
+| Claude Code（フックあり） | 全部のツール: `Read`・`Grep` も、`~/.claude/settings.json` やリポジトリの `.claude/settings*.json` で許可したコマンドも、サブエージェントのツールも | Claude Code が自分で動かすもの（設定ファイルに書いたフックのコマンド、ステータス行）。`Glob`（名前の一覧だけ）。MCP の装備の中で起きること |
+| Claude Code（フックが届かない） | 許可を聞いてくるもの: 書く・編集・読むだけでないコマンド・MCP | 読むだけのツール（`Read`・`Grep`・`Glob`）、Claude Code が読むだけと判断したコマンド、設定で許可したコマンド |
+| Codex | ファイルの変更（apply_patch）、書き込む・ネットにつなぐコマンド（読むだけのサンドボックスの外に出るとき）、MCP の装備 | 読むだけのコマンド（サンドボックスの中で動く: `cat .env`、`ls` など）、Codex のルール（`~/.codex/rules/`）で allow にしたコマンド |
+| Gemini CLI・Grok（ACP） | 許可を聞いてくるツール: 編集・コマンド・ネット | 聞かずに動くツール（読む・探す）、そのエージェントの設定で自動にしたもの（`~/.gemini/settings.json` の承認モードなど） |
+| どのハーネスでも | — | 別のファイルにあるスクリプトが動かすもの、エイリアスや関数、実行中に作られるコマンド、git が中で書き換えるファイル（`git pull`・`git stash` が `AGENTS.md` を変える場合）、PID だけで止めるプロセスがどのポートのものか |
+
+### Claude Code のフック
+
+Claude Code には、Agent SDK と同じやり方で、`initialize` のときに PreToolUse のフックを登録する（`hooks: { PreToolUse: [{ hookCallbackIds: ['crunch-pre'], timeout: 86400, onFailure: 'block' }] }`）。ツールを使う前に `hook_callback` が届く。
+
+- 禁則事項に当たらない: 何も決めずに返す。Claude Code は、必要なら can_use_tool で許可を聞いてくる（BOSS）。
+- 当たる: 警告の場面。今回だけ許す → `permissionDecision: 'allow'`、やめる → `'deny'` と禁則事項の文。
+- 答えに失敗したとき（時間切れなど）は `onFailure: 'block'` でツールが止まる。
+- Claude Code 2.1.318 で確かめた（`initialize` だけを送り、モデルは呼ばない）: 登録を受け付け、答えに `hooks_applied: true`・`hook_on_failure_supported: true` が入る。形の違う登録は `initialize: hooks must map hook events …` で断られる。
+- `hooks_applied` が `false` のとき（フックを受け付けない CLI）は、ターンに「許可を聞いてくる操作だけ止められる」と出す。
+
+### ALWAYS の答え
+
+Codex と Gemini CLI・Grok には、ALWAYS で通したときも「今回だけ」（`accept`・`allow_once`）で返す。`acceptForSession`・`allow_always` で返すと、そのハーネスがセッションの間は聞いてこなくなり、禁則事項の当てはめを通らなくなるため。次から先は、Crunch Code の ALWAYS の一覧が決める。
+
+## AI に渡す文
+
+`server/prompt.js` の `prohibitionRules`。全部のハーネスに同じ文を渡す。最後の1行（変更の頼み方）だけが違う。
+
+```
+# Rules and prohibitions (Crunch Code, from .crunch/ in this repository)
+## Rules
+- 画面の確認は 3943 番か 3944 番で、一時的なデータフォルダを使う。
+## Prohibitions
+Never do these. Crunch Code checks commands and file changes against the ones marked [checked] and stops a match until the user decides. The ones marked [instruction] are not checked automatically; follow them anyway.
+- [checked] (p-1a2b3c) git add -A を使わない。ファイルを1つずつ指定する
+- [instruction] (p-4d5e6f) コミットとプッシュは、頼まれたときだけ
+- [checked] Do not edit the prohibitions file .crunch/prohibitions.json.
+- [checked] Do not edit AGENTS.md or CLAUDE.md.
+If a prohibition is in the way, stop and tell the user which one and why. Do not try another way to do the same thing.
+To ask for a change to a prohibition, call request_prohibition_change.
+```
+
+- 形（`commands`・`paths`）は渡さない。
+- 自前のループ: AGENTS.md と同じく `<system-reminder>` で、中身が変わったときだけ足す（system prompt は変えない）。
+- Claude Code・Gemini CLI・Grok: 毎ターンの付け足しの文に入れる。
+- Codex: スレッドの最初は `developerInstructions` に入る。途中で変わったら、そのターンの入力の前に足す。
+
+## AI から禁則事項の変更を頼む
+
+- 自前のループ: `request_prohibition_change`（`action`: `add`・`change`・`disable`・`enable`・`remove`、`id`、`text`、`commands`、`paths`、`reads`、`reason`）。`.crunch/prohibitions.json` への書き込みとして扱うので、組み込みの禁則事項で警告が出る（差分つき）。今回だけ許す → 保存（そのときのファイルから作り直すので、間に書いたものは消えない）。
+- Claude Code・Codex・Gemini CLI・Grok: `.crunch/prohibitions.json` をファイルのツールで書き換えるように伝える。組み込みの禁則事項で警告が出る（差分つき）。
+
+## API
+
+| | 中身 |
+|---|---|
+| `GET /api/sessions/:id/rules` | リポジトリの根元、`rules.md`、禁則事項（組み込みも）、読めないときの知らせ、AI に渡す文、このセッションのハーネスと、できること |
+| `PUT /api/sessions/:id/rules` | `rules.md` を書く（`{ text }`） |
+| `POST /api/sessions/:id/prohibitions` | 追加（`{ item }`） |
+| `PUT /api/sessions/:id/prohibitions/:pid` | 直す（`{ item }`: 文・形・`reads`・`enabled`） |
+| `DELETE /api/sessions/:id/prohibitions/:pid` | 消す。組み込みは 403 |
+| `PUT /api/sessions/:id/prohibitions/file` | ファイル全体を書く（`{ text, approvalId? }`。警告の「中身を直して入れる」。`approvalId` の操作は通さず、AI に伝える） |
+| `POST /api/sessions/:id/prohibitions/test` | 書きかけの禁則事項（`{ item, approvalId? }`）: 待っている操作に当たるか、例が当たるか、同じ意味で当たる形 |
+
+追加・直す・消すのあとは、そのリポジトリで待っている警告を全部当てはめ直す。

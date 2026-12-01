@@ -339,7 +339,9 @@ AI が画像を作ったり読んだりすると、LOG にその画像の小さ�
   - 読むだけのコマンドは、プログラム名（と読むだけのオプション）が先頭。パターン・行数・ファイルが変わっても同じ先頭になる。対象: `grep`・`rg`・`sed`（`-n` があれば `sed -n`）・`awk`・`head`・`tail`・`cat`・`wc`・`ls`・`find`・`sort`・`uniq`・`cut`・`echo`・`pwd`・`diff`・`jq`・`git status`・`git log`・`git diff`・`git show`・PowerShell の `Get-Content`・`Get-ChildItem`・`Select-String` など。例: `tail -20 a.log` を ALWAYS にすると `tail -6 b.log` も通る
   - 読むだけのコマンドでも、書いたり動かしたりできる形は対象外: `sed -i`、`sed` の `w`（書き出し）・`awk` の `print >`・`git diff --output`・`find -fprint`・`sort -o` は今まで通りの先頭（パターンまで入る）。`sed` の `e`・`awk` の `system(` やパイプ・`rg --pre`・`find -exec` は毎回聞く。`find -delete` は高危険
   - 最初の引数がオプション（`-` で始まる）なら、オプションでない最初の語まで先頭に入れる。例: `curl -s http://127.0.0.1:3943/api/usage` → `curl -s http://127.0.0.1:3943/api/`、`node --check scripts/a.js` → `node --check scripts/`、`ls -la` → `ls -la`。値を取るオプション（`curl` の `-d`・`-H`・`-o` など）は、その値も入れて先を見る（`curl -s -d @file https://example.com/upload` → `curl -s -d @file https://example.com/`）
-  - 後ろのコマンドを動かす前置き（`timeout`・`env`・`nice`・`nohup`・`time`・`exec`・`command`・`sudo`・`doas`・`start`・`call`・`runas`・`watch`・`npx`・`npm exec`・`uv run` など）は、前置きとそのオプション・値に、後ろのコマンドの先頭をつなげる。例: `timeout 580 node scripts/server-test.js` → `timeout 580 node scripts/`
+  - 後ろのコマンドを動かす前置き（`timeout`・`env`・`nice`・`nohup`・`time`・`exec`・`command`・`sudo`・`doas`・`start`・`call`・`runas`・`watch`・`npx`・`npm exec`・`uv run` など）は、前置きとそのオプション・値に、後ろのコマンドの先頭をつなげる。時間・優先度・間隔・バッファの値は先頭に入れない（`timeout` の秒数と `-k`・`-s`、`nice -n`、`ionice -c -n`、`watch -n`、`stdbuf -i -o -e`）。例: `timeout 580 node scripts/server-test.js` も `timeout 300 node scripts/x.js` も → `timeout node scripts/`
+  - sh の `for`・`while`・`if` の中: `do`・`then`・`else`・`while`・`if` などの語は飛ばして、その後のコマンドの先頭を取る。`done`・`fi` だけの部分と `for 名前 in …` の部分は先頭にしない。例: `for d in a b; do ls $d; done` → `ls`
+  - Git Bash の `//PID`・`//T` のような `//` で始まる語はオプション（パスではない）
   - 前に付けた環境変数の指定は、そのまま先頭に入れる。例: `CHECK_LIVE=1 node scripts/x.js` → `CHECK_LIVE=1 node scripts/`（`NODE_OPTIONS=… node scripts/x.js` は別の先頭）
   - git は、サブコマンドの前のオプション（`-C <値>`・`-c <値>`・`--git-dir`・`--work-tree`）とサブコマンドまで入れる。例: `git -C repo status` → `git -C repo status`。`npm run`・`go run`・`deno run` などは、動かすスクリプトまで入れる（`npm run build` → `npm run build`）
   - `bash -lc '…'`・`powershell -Command "…"`・`cmd /c "…"` のように引用符で包んだスクリプトが1つだけなら、中のコマンドで先頭を決める
@@ -350,17 +352,20 @@ AI が画像を作ったり読んだりすると、LOG にその画像の小さ�
     - `$( )`・`` ` ``・`( )` を含む、`{ }` を含む、作業場所の外へ `>` でファイルに書き出す（`2>&1`・`>/dev/null`・`>nul` はよい）、引用符が閉じていない、`\"`・`^"` を含む
     - コードを引数や入力で渡す: node・deno・bun の `-e`・`--eval`・`-p`・`--print`、`deno eval`、python の `-c`、ruby・perl の `-e`、php の `-r`、`eval`、中身を取り出せない `bash -c`・`powershell -Command`、`powershell -EncodedCommand`、パイプや `<` でプログラムを受け取るインタープリター（`| python`、`node < x.js`）、`ssh` で別の PC に渡すコマンド
     - 受け取ったものを使ってコマンドを動かす: `xargs`、`parallel`、`find -exec`
-    - プログラム名が変数（`$X`、`%X%`）
+    - 変数（`$S`、`${X}`、`%X%`）を含む先頭（`mkdir -p $S/`、`icacls $F`）。変数を引数に使うコマンドも同じ（中身を読むだけで、オプションで書いたり動かしたりできない `cat`・`ls`・`grep`・`echo` などは別）。変数の中身は、あとから変えられるため
+    - プロセスを止めるコマンド: `taskkill`、`Stop-Process`（`kill`・`spps`）、`kill`、`pkill`、`killall`、`wmic process … delete`、`kill-port`。PID や名前は、そのときどきで別のプロセスを指すため
+    - cmd.exe の `if`・`for`
     - `run_command`（Windows では cmd.exe が読む）と Grok Build・Gemini CLI では、`' '` の中に `&`・`|`・`;`・`"` があるコマンド（cmd.exe は `'` を引用符として読まないため）
   - ファイルの読み書きなど、コマンド以外のツールはツールごと（`write_file` を ALWAYS にすると、そのセッションのファイル作成は全部通る）
   - 一覧と取り消しは OPTIONS → SAFETY
 - **安全のための設計**:
   - 出現直後の0.45秒は入力を受け付けない（打鍵中の Enter が誤って許可にならないように）
   - 入力欄にフォーカスがあるときの Enter は普通の改行のまま。承認は入力欄の外で押したときだけ効く
-  - `rm -rf`、`git push --force`、`git reset --hard` などの高危険コマンドは、Enter かボタンを0.9秒長押ししないと許可できず、ALWAYS も出さない
+  - `rm -rf`、`git push --force`、`git reset --hard` などの高危険コマンドは、Enter かボタンを0.9秒長押ししないと許可できず、ALWAYS も出さない。権限を変えるコマンド（`chmod`（`+x` も）、`chown`、`chgrp`、`setfacl`、`takeown`、`Set-Acl`、`icacls` の `/grant`・`/deny`・`/setowner`・`/reset`・`/remove`・`/inheritance` など）も高危険
+  - 保存した ALWAYS の一覧は、サーバーを起動したときに今の決まりで読み直す。今の決まりでは ALWAYS にならない先頭（`for d`、`do ls`、`mkdir -p $S/`、`taskkill //` など）は消し、前に置く値は外す（`timeout 300 node x.js` → `timeout node x.js`）
   - 高危険コマンドは、先頭が ALWAYS 済みでも毎回聞く（サーバー側でも止める）。通すのはフルアクセスのときだけ
   - ダウンロードをパイプでプログラムに渡すコマンドは、受け取ったものをプログラムとして動かすときだけ高危険: `curl … | sh`、`| bash`、`| bash -s`、`| node`、`| python -`、`| powershell` など（スクリプトの引数がない、または `-`・`-s` のとき）。`| node -e "…"`、`| python -c "…"`、`| node file.js` は普通の扱い。`iex`・`Invoke-Expression` はいつも高危険
-  - データフォルダ（保存したキーなど）: 自前のループのファイルのツールは読み書きしない。データフォルダの場所や名前（`.crunch*`）を含むコマンドは、フルアクセスでも毎回聞く（読むだけなら断る）。例外は RAID の worktree と、各セッションの作業場所（下）
+  - データフォルダ（保存したキーなど）: 自前のループのファイルのツールは読み書きしない。データフォルダの場所や名前（`.crunch-code`、`.crunch*`。リポジトリの `.crunch/` は別のフォルダ）を含むコマンドは、フルアクセスでも毎回聞く（読むだけなら断る）。例外は RAID の worktree と、各セッションの作業場所（下）
   - ファイルのツールは、作業フォルダの中にあるシンボリックリンクやジャンクションをたどって外に出ない（リンク先の本当の場所で確かめる）。`grep` はリンクの中に入らない
   - AI が実行するコマンドには、API キー・トークン・パスワードらしい環境変数を渡さない（名前に `API_KEY`、`TOKEN`、`SECRET`、`PASSWORD` などを含むもの）。Claude Code・Codex・Grok Build・Gemini CLI には、それぞれ自分のログイン用の変数（`ANTHROPIC_*`・`CLAUDE_*` / `OPENAI_*`・`CODEX_*` / `XAI_*`・`GROK_*` / `GEMINI_*`・`GOOGLE_*`）だけ残す
   - 時間制限もチャージゲージもない。ボスはいつまでも待つ
@@ -374,6 +379,22 @@ AI が画像を作ったり読んだりすると、LOG にその画像の小さ�
   - セッションを消すと、作業場所も中身ごと消す（サーバーが止まっている間に消えたセッションの分は、次の起動時に消す）。ユーザーのリポジトリのファイル（`.gitignore` など）は変えない
   - 作業場所を渡すのは通常のターンだけ。RAID のワーカーには渡さない
 - **モック**: `run_command` と `edit_file` の承認を体験できる。ただし実際のファイルやコマンドには一切触れない。
+
+### ルールと禁則事項（📜 GRIMOIRE → RULES）
+
+作業フォルダのリポジトリの `.crunch/` に、作業のやり方（ルール）と、やってはいけないこと（禁則事項）を置く。全部のハーネスに、同じ文で前もって渡す。詳しくは [docs/rules.md](docs/rules.md)。
+
+- **ルール**（`.crunch/rules.md`）: 中身をそのまま AI に渡す。止めはしない。
+- **禁則事項**（`.crunch/prohibitions.json`）: 1件ごとに、文・コマンドの形（例: `git add -A`）・場所の形（例: `docs/internal/**`）を持つ。形があるものは、当たる操作を止めて警告を出す。形がないものは「指示だけ」（AI に渡すが、止めない）。
+- **組み込みの禁則事項**: `.crunch/prohibitions.json` と `AGENTS.md`・`CLAUDE.md` の書き換え。消せない。
+- **止まる条件**: 許可モードがフルアクセスでも、編集は自動でも止まる。ALWAYS や保存した ALWAYS では通さない。読むだけのモードでは、警告を出さずに断る。
+- **警告の場面**: BOSS とは別の画面（バイオハザードの印、黄色と黒の縞、赤い画面、サイレン）。禁則事項の文、当たった部分、AI の理由、組み込みなら変更（前と後）を出す。選択肢は3つで、どれも2秒の長押しで決まる。
+  - 「今回だけ許す」: この操作だけ通す。
+  - 「禁則事項を直す」: その場で直す・無効にする・消す。直したあと、当たらなくなればそのまま通す（BOSS は出さない）。まだ当たれば、警告を出し直す。
+  - 「やめる」: 通さない。AI には、どの禁則事項で止めたかを伝える。
+- **待っている間**: セッションは NEEDS YOU になり、タブに ☣ が付く。スマホの通知も BOSS と同じ切り替えで出る。
+- **AI からの変更**: 自前のループは `request_prohibition_change` で頼む。Claude Code・Codex などが `.crunch/prohibitions.json` を書き換えようとすると、組み込みの禁則事項で警告が出る（差分つき）。「中身を直して入れる」で、AI の案を直してから自分の中身として保存できる。
+- **止められない操作**: ハーネスによって、Crunch Code に問い合わせが来ない操作がある（Codex の読むだけのコマンドなど）。一覧は [docs/rules.md](docs/rules.md) と GRIMOIRE の RULES のページ。止められない場合も、禁則事項は AI への指示として渡す。
 
 ### オーケストレーター: PARTY / RAID
 

@@ -97,15 +97,29 @@ error {message}
   - 読むだけのコマンド（`readOnlyHead`: grep・rg・sed・awk・head・tail・cat・wc・ls・find・sort・uniq・cut・echo・diff・jq・git status/log/diff/show・PowerShell の Get-Content などの読む cmdlet）は、プログラム名（sed は `-n` も、git はサブコマンドも）。`describeForApproval` は `headsReadOnly` でそれを示す。書いたり動かしたりできる形（sed -i・sed の w・awk の print >・git diff --output・find -fprint・sort -o・uniq IN OUT）はいつもの先頭（読むだけの先頭と同じ文字になるときは、その部分の全文）。sed の e・awk の system( とパイプ・rg --pre は `code` / `runs`。sed のスクリプトは `sedScriptKind`、awk のプログラムは `awkProgramKind` で読む。
   - プログラム名と最初の引数。引数がパスか URL なら最後の `/` か `\` まで（URL はホストまでは残す。`sed`・`awk`・`grep`・`jq` の最初の引数は切らない）。
   - 最初の引数がオプションなら、オプションでない最初の語まで。値を取るオプション（`ARG_VALUES`: curl・wget・node・python・sh・ssh・scp・make・npm・docker・ruby・php・PowerShell）は値も入れて先を見る。
-  - 前の `VAR=値` はそのまま入れる。後ろのコマンドを動かす前置き（`WRAPPERS`: timeout・env・nice・nohup・time・exec・command・sudo・doas・start・call・runas・watch・npx・npm exec・uv run など）は、前置きとそのオプション・値に、後ろのコマンドの先頭をつなげる（`watch` は `-x` がなければ残りを1つのシェルの行として読む）。
+  - 前の `VAR=値` はそのまま入れる。後ろのコマンドを動かす前置き（`WRAPPERS`: timeout・env・nice・nohup・time・exec・command・sudo・doas・start・call・runas・watch・npx・npm exec・uv run など）は、前置きとそのオプション・値に、後ろのコマンドの先頭をつなげる（`watch` は `-x` がなければ残りを1つのシェルの行として読む）。時間・優先度・間隔・バッファの値（`WRAPPERS` の `drop`・`dropPositional`: timeout の秒数と `-k`・`-s`、`nice -n`、`ionice -c -n`、`watch -n`、`stdbuf -i -o -e`）は、オプションごと先頭から外す（`timeout 300 node x.js` → `timeout node x.js`）。
+  - 部分の頭の sh のキーワード（`do`・`then`・`else`・`elif`・`if`・`while`・`until`・`!`）は飛ばす（`stripKeywords`）。`done`・`fi`・`esac` で始まる部分と、`for`・`select` の部分は先頭にしない。cmd.exe の `if`・`for` は `block`。
+  - Git Bash の `//X`（`//PID`・`//T`）はオプション（`isOpt`）。`cmd //c` も `cmd /c` と同じ。
   - git はサブコマンドの前のオプション（`-C`・`-c`・`--git-dir`・`--work-tree` などは値も）とサブコマンド。`npm|pnpm|yarn|bun run`・`go run`・`deno run` はスクリプトまで（`RUNS_SCRIPT`）。
   - `bash -lc '…'`・`powershell -Command "…"`・`cmd /c "…"` のように引用符で包んだスクリプトが1つだけなら、中のスクリプトで決める（`cmd /c` は引用符がなくても残りの語）。
   - `commandHeads(command, { dialect, cwd, writable })`: `cwd` は作業フォルダ、`writable` はセッションの作業場所。作業フォルダか作業場所の中への `cd`・`pushd`・`Set-Location` は先頭に数えず、行の中の今の場所を動かす（Git Bash の `/c/…` は `C:…`）。`>`・`>>`・`2>`・`&>` の書き出し先は、作業場所の中（リンクをたどった本当の場所でも）だけ通す。相対パスは、同じ行で絶対パスの `cd` をしたあとだけ。
-- 先頭を決められない行は `heads` の代わりに `headsWhy` を付ける（`subst`: `$( )`・`` ` ``・`( )`、`block`: `{ }`、`redirect`: 作業場所の外への `>`、`quote`: 閉じない引用符・`\"`・`^"`・cmd.exe での `' '` の中の区切り、`code`: コードを引数や入力で渡す形（node -e、python -c、ruby/perl -e、php -r、deno eval、eval、取り出せない sh -c / powershell -Command、-EncodedCommand、パイプや `<` からプログラムを読むインタープリター、ssh の遠隔コマンド）、`runs`: xargs・parallel・find -exec、`var`: プログラム名が変数、`empty`）。このときは `noAlways`（毎回聞く）。
+- 先頭を決められない行は `heads` の代わりに `headsWhy` を付ける（`subst`: `$( )`・`` ` ``・`( )`、`block`: `{ }`、`redirect`: 作業場所の外への `>`、`quote`: 閉じない引用符・`\"`・`^"`・cmd.exe での `' '` の中の区切り、`code`: コードを引数や入力で渡す形（node -e、python -c、ruby/perl -e、php -r、deno eval、eval、取り出せない sh -c / powershell -Command、-EncodedCommand、パイプや `<` からプログラムを読むインタープリター、ssh の遠隔コマンド）、`runs`: xargs・parallel・find -exec、`var`: 変数を含む先頭（`$`・`%X%`・`!X!`）、外した値の中の変数、または引数に変数があり、オプションで書いたり動かしたりできるコマンド（`SAFE_WITH_VARS` にない: find・sed・awk・rg・git など全部。cat・ls・grep・echo などの読むだけのものは除く）、`kill`: プロセスを止めるコマンド（`stopsProcesses`: taskkill・tskill・Stop-Process・spps・kill・pkill・killall・kill-port・fkill・wmic process … delete / terminate）、`empty`）。このときは `noAlways`（毎回聞く）。
+- 権限を変えるコマンド（chmod・chown・chgrp・setfacl・chattr・cacls・Set-Acl・takeown・icacls の `/grant`・`/deny`・`/setowner`・`/reset`・`/remove`・`/inheritance`・`/setintegritylevel`・`/restore`・`/substitute`）は `DANGER` に入れてある（高危険）。
 - 行の読み方は `dialect` で変える。`cmd`（Windows での自前の `run_command` と ACP のコマンド）は `'` を引用符として扱わない。`posix`（Claude Code・Codex と、Windows 以外の `run_command`・ACP）は `' '` の中をそのままの文字として扱う。
-- `always` はセッションごとに `{ key, tool, head?, ro? }` を持つ（`ro`: 読むだけのコマンドの先頭。表示だけに使い、当たるかどうかは `head` で決める）。セッションの保存ファイルの `always` に書き、起動時に `restoreAlways` で戻す（変わるたびに `onAlwaysChange` で保存）。セッションを消すと消える。コマンドは `key = "run_command:<先頭>"`、ほかは `key = <ツール>`。コマンドは全部の `heads` が `always` にあるときだけ自動で通す。高危険（`risk: "high"`）は覚えず、自動でも通さない。
+- `always` はセッションごとに `{ key, tool, head?, ro? }` を持つ（`ro`: 読むだけのコマンドの先頭。表示だけに使い、当たるかどうかは `head` で決める）。セッションの保存ファイルの `always` に書き、起動時に `restoreAlways` で戻す（変わるたびに `onAlwaysChange` で保存）。戻すときに、コマンドの先頭を今の決まりで読み直す（`reviseSavedHead`: キーワード・変数・`//` で切れた先頭・高危険・プロセスを止める形は消し、前置きの値は外す。変わったら保存し直す）。セッションを消すと消える。コマンドは `key = "run_command:<先頭>"`、ほかは `key = <ツール>`。コマンドは全部の `heads` が `always` にあるときだけ自動で通す。高危険（`risk: "high"`）は覚えず、自動でも通さない。
 - セッションの `always`（`GET /api/sessions/:id` の `session.always`）は `[{ key, tool, head?, ro? }]`。取り消しは `PATCH {revokeAlways: key}`。
-- コマンドを ALWAYS で許可しても、Codex には `accept`、ACP には `allow_once` で答える（ハーネス側の広い記憶を使わず、次も Crunch Code が判定する）。
+- ALWAYS で許可しても、Codex には `accept`、ACP には `allow_once` で答える（コマンドもファイルの変更も。ハーネス側の広い記憶を使わず、次も Crunch Code が判定する。禁則事項の当てはめを通り抜けないため）。
+
+### 禁則事項（`server/prohibitions.js`・`server/prohibit-match.js`）
+
+使い方・形・止められる操作の一覧は [rules.md](rules.md)。仕組みの要点:
+
+- 各ハーネスは、許可の問い合わせの `details` に共通の形の操作 `op` を付ける（`{ kind: 'command', command, dialect, cwd }`、`{ kind: 'write' | 'read', paths, cwd, change? }`）。`describeForApproval` が自前のツールの分を作り、Claude Code・Codex・ACP は自分のツールの分を足す。`op` はサーバーの中だけで使い、イベントには載せない。
+- `requestApproval` は最初に `checkOperation(セッションの作業フォルダ, op)` を見る（`setWorkspaceOf` で sessions.js がスコープ → 作業フォルダを渡す）。当たれば `approval.request` に `prohibited`（当たった禁則事項、項目の中身、変更の差分、AI の理由）を付けて待つ（`noAlways`）。読むだけのモードは書き込み・コマンドを断る。答えは `allow` / `deny`。
+- `approve.check`（`checkProhibited`）: 禁則事項だけを当てはめる入口。自前のループの読むツールと Claude Code の PreToolUse フックが使う。
+- `recheckProhibited(root)`: 禁則事項を書き換えた API が呼ぶ。待っている警告を当てはめ直し、当たらなければ `approval.resolved`（`prohibited: 'fixed'`, `decision: 'allow'`）、当たれば `approval.request`（`again: true`）を出し直す。
+- 止めた理由の文は `onBlocked` で呼び出し元に渡す（自前のループ・Claude Code は AI に返す）。Codex・ACP（`CAPS.reasons: false`）は、sessions.js が次のターンの `notice`（入力の前の `<system-reminder>`）で渡す。Codex（`CAPS.instructionsEachTurn: false`）は、禁則事項が変わったときも `notice` で渡す。
+- ハーネスのできること（`CAPS`）: `preToolHook`（全部のツールを前もって見せる）、`reasons`（止めた理由の文を返せる）、`instructionsEachTurn`（指示を毎ターン差し替えられる）。`HarnessRegistry.caps(id)`。
 
 ### 作業場所（scratch）
 

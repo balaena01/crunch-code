@@ -16,8 +16,9 @@ export const OFF_LIMITS = [DATA_DIR]; // (exported so the tests can add stand-in
 export const SCRATCH_ROOT = path.join(DATA_DIR, 'scratch');
 export const OFF_LIMITS_EXCEPT = [path.join(DATA_DIR, 'worktrees'), SCRATCH_ROOT];
 export const scratchDirOf = (sessionId) => path.join(SCRATCH_ROOT, String(sessionId));
-// the folder's name, also as a glob (.crunch*)
-const DATA_DIR_WORDS = /\.crunch/i;
+// the folder's name, also as a glob (.crunch*). ".crunch" followed by a separator, a space, a quote or the end
+// is a repository's own .crunch/ folder (rules and prohibitions, server/prohibitions.js), not the data folder
+const DATA_DIR_WORDS = /\.crunch(?![\\/\s"'`;&|)<>]|$)/i;
 const norm = (p) => String(p).toLowerCase().replace(/\\/g, '/');
 export function touchesDataDir(text) {
   let low = norm(text || '');
@@ -220,7 +221,9 @@ const DANGER = new RegExp(
     String.raw`\b(iex|invoke-expression)\b`,
     String.raw`\bfind\b[^\n]*\s-delete\b`,
     String.raw`\bxargs\b[^\n]*\brm\b`,
-    String.raw`\bchmod\s+-R\s+777`,
+    // changing who may read or write files: chmod (+x too), chown, ACLs, icacls's switches that change them
+    String.raw`\b(chmod|chown|chgrp|setfacl|chattr|cacls|xcacls|set-acl)\b`,
+    String.raw`\bicacls\b[^\n|&;]*\s\/{1,2}(grant|deny|setowner|reset|remove|inheritance|setintegritylevel|restore|substitute)`,
     String.raw`:\(\)\s*\{[^}]*\};\s*:`, // fork bomb
   ].join('|'),
   'i',
@@ -300,7 +303,12 @@ export function runsDownloadedCode(command) {
 //   - environment settings in front stay in it (CHECK_LIVE=1 node scripts/x.js → "CHECK_LIVE=1 node scripts/")
 //   - a program that runs the command after it (timeout, env, nice, nohup, time, exec, command, sudo, doas, start,
 //     call, runas, watch, npx, npm exec, uv run…) keeps its options and their values, and the command after it gets
-//     its own head (timeout 580 node scripts/x.js → "timeout 580 node scripts/")
+//     its own head. Values that only set a time, a priority, an interval or a buffer are left out of the head with
+//     their option (timeout's seconds and -k -s, nice -n, ionice -c -n, watch -n, stdbuf -i -o -e):
+//     timeout 580 node scripts/x.js → "timeout node scripts/"
+//   - sh's keywords in front of a part (do, then, else, elif, if, while, until, !) are skipped; a part that is only
+//     done / fi / esac, or a "for NAME in …" / "select NAME in …" clause, has no head
+//   - Git Bash's //X (//PID, //T: an option that MSYS does not turn into a path) is an option
 //   - git: its options before the subcommand (-C <dir>, -c <name=value>, --git-dir, --work-tree) and the subcommand
 //     (git -C repo status → "git -C repo status")
 //   - npm / pnpm / yarn / bun run, go run, deno run: the script too (npm run build → "npm run build")
@@ -319,7 +327,12 @@ export function runsDownloadedCode(command) {
 //             -EncodedCommand, an interpreter reading its program from a pipe or a < redirection, a command run
 //             on another machine over ssh
 //   runs      runs commands built from what it receives: xargs, parallel, find -exec
-//   var       the program is a variable ($X, %X%)
+//   var       a head with a variable in it ($S, ${X}, %X%, !X!), a variable in a value left out of the head, or a
+//             variable among the arguments of a program whose options can make it run or write (find, sed, awk,
+//             rg, sort, uniq, git): what the variable holds is decided later
+//   kill      stops processes (taskkill, Stop-Process / kill / spps, pkill, killall, tskill, wmic process … delete,
+//             kill-port): a PID or a name points at another process each time
+//   block     (also) cmd.exe's if / for: the command after the condition can't be taken out for sure
 //   empty     no command
 // dialect: 'cmd' = cmd.exe reads the line (our run_command on Windows): ' is not a quote there, so a separator
 // inside ' ' is not hidden. 'posix' = sh, bash, zsh or PowerShell: ' ' hides everything.
@@ -411,7 +424,8 @@ function splitParts(line, dialect) {
 // one part → its words, quotes kept (they are taken off by unquote)
 const wordsOf = (part) => part.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) || [];
 const unquote = (w) => String(w).replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => (a !== undefined ? a : b));
-const isOpt = (w) => /^-/.test(w);
+// an option: -x, --x, or Git Bash's //X (MSYS turns //PID into /PID for the program instead of reading it as a path)
+const isOpt = (w) => /^-/.test(w) || /^\/\/[A-Za-z?]/.test(w);
 const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const quotedOnce = (w) => typeof w === 'string' && /^(["'])[\s\S]*\1$/.test(w) && unquote(w) === w.slice(1, -1);
 
@@ -474,15 +488,17 @@ const VERSION_OR_HELP = /^(-v|-V|--version|-h|--help|-VV)$/;
 // words before the command (positional), VAR=value words (assigns), Windows /options (win), a quoted title first
 // (title), an option that makes it run code (code), the command as one string for a shell (shell: watch without
 // -x) or for cmd.exe (script: runas)
-const TIMEOUT = { value: /^(-s|--signal|-k|--kill-after)$/, positional: 1 };
+// drop: options (with their value) left out of the head; dropPositional: the positional words are left out too
+// (they only set a time, a priority, an interval or a buffer)
+const TIMEOUT = { value: /^(-s|--signal|-k|--kill-after)$/, positional: 1, drop: /^(-s|--signal|-k|--kill-after)/, dropPositional: true };
 const NPX = { value: /^(-p|--package)$/, code: /^(-c|--call)(=|$)/ };
 const START = { win: true, value: /^(\/d|-filepath|-argumentlist|-workingdirectory|-verb|-windowstyle|-redirectstandard\w*|-credential)$/i };
 const WRAPPERS = {
   timeout: TIMEOUT,
   gtimeout: TIMEOUT,
   env: { value: /^(-u|--unset|-C|--chdir|-P)$/, code: /^(-S|--split-string)(=|$)/, assigns: true },
-  nice: { value: /^(-n|--adjustment)$/ },
-  ionice: { value: /^(-c|--class|-n|--classdata)$/ },
+  nice: { value: /^(-n|--adjustment)$/, drop: /^(-n|--adjustment|-\d+$)/ },
+  ionice: { value: /^(-c|--class|-n|--classdata)$/, drop: /^(-c|--class|-n|--classdata)/ },
   nohup: {},
   setsid: {},
   unbuffer: {},
@@ -490,7 +506,7 @@ const WRAPPERS = {
   command: {},
   time: { value: /^(-o|--output|-f|--format)$/ },
   exec: { value: /^-a$/ },
-  stdbuf: { value: /^-[ioe]$/ },
+  stdbuf: { value: /^-[ioe]$/, drop: /^(-[ioe]|--(input|output|error))/ },
   sudo: { value: /^(-u|--user|-g|--group|-p|--prompt|-C|--close-from|-D|--chdir|-r|--role|-t|--type|-U|--other-user|-T|--command-timeout|-h|--host)$/, assigns: true },
   doas: { value: /^-[uC]$/ },
   start: { ...START, title: true },
@@ -498,7 +514,7 @@ const WRAPPERS = {
   saps: START,
   call: {},
   runas: { win: true, script: true },
-  watch: { value: /^(-n|--interval|-q|--equexit)$/, shell: true },
+  watch: { value: /^(-n|--interval|-q|--equexit)$/, shell: true, drop: /^(-n|--interval)/ },
   npx: NPX,
   pnpx: NPX,
   bunx: { value: /^(-p|--package)$/ },
@@ -571,8 +587,41 @@ function firstPlain(fam, args) {
 // grep -n "x" f, sed -n '1,40p' f, tail -6 → "grep", "sed -n", "tail": one ALWAYS covers other patterns, line numbers
 // and files. Forms that write or run something are left out: they keep the usual head (sed -i, sed's w, awk's
 // print >, git diff --output, find -fprint, sort -o) or ask every time (sed's e, awk's system( and pipes, rg --pre)
-const READ_ONLY = new Set(['grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'cat', 'tac', 'wc', 'ls', 'nl', 'cut', 'echo', 'printf', 'pwd', 'basename', 'dirname', 'realpath', 'which', 'where', 'stat', 'du', 'df', 'diff', 'cmp', 'jq', 'findstr', 'type', 'dir', 'get-content', 'gc', 'get-childitem', 'gci', 'select-string', 'sls', 'get-item', 'gi', 'test-path', 'resolve-path']);
+export const READ_ONLY = new Set(['grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'cat', 'tac', 'wc', 'ls', 'nl', 'cut', 'echo', 'printf', 'pwd', 'basename', 'dirname', 'realpath', 'which', 'where', 'stat', 'du', 'df', 'diff', 'cmp', 'jq', 'findstr', 'type', 'dir', 'get-content', 'gc', 'get-childitem', 'gci', 'select-string', 'sls', 'get-item', 'gi', 'test-path', 'resolve-path']);
 const READ_ONLY_GIT = new Set(['status', 'log', 'diff', 'show']);
+// read-only commands that no option makes run or write anything: the only ones that keep their head with a
+// variable among their arguments (rg --pre, find -exec, sed's e, awk's system( can hide behind a variable)
+const SAFE_WITH_VARS = new Set([...READ_ONLY].filter((n) => n !== 'rg'));
+// commands that stop processes: a PID or a name points at another process each time, so no ALWAYS
+const KILLS = new Set(['taskkill', 'tskill', 'stop-process', 'spps', 'kill', 'pkill', 'killall', 'kill-port', 'fkill']);
+export function stopsProcesses(name, args) {
+  if (KILLS.has(name)) return true;
+  return name === 'wmic' && args.some((a) => /^process$/i.test(a)) && args.some((a) => /^(delete|terminate)$/i.test(a));
+}
+// a variable in a word: $X ${X} $env:X (sh, PowerShell; inside ' ' it is text), %X% !X! (cmd.exe)
+export function hasVar(word, dialect = 'posix') {
+  const w = String(word || '');
+  if (dialect === 'cmd') return /\$|%[^%\s]+%|![^!\s]+!/.test(w);
+  return /\$/.test(w.replace(/'[^']*'/g, '').replace(/\\\$/g, ''));
+}
+// sh's keywords in front of a part: skipped; a part that is only an end keyword, or a for / select clause, has no
+// command in it. → { words } | { skip: true } | { why }
+const SH_LEAD = /^(do|then|else|elif|if|while|until|!)$/;
+const SH_END = /^(done|fi|esac)$/;
+export function stripKeywords(words, dialect) {
+  if (!words.length) return { skip: true };
+  if (dialect === 'cmd') {
+    const w = String(words[0]).toLowerCase();
+    return w === 'if' || w === 'for' ? { why: 'block' } : { words };
+  }
+  let k = 0;
+  while (k < words.length && SH_LEAD.test(words[k])) k++;
+  const rest = words.slice(k);
+  if (!rest.length) return { skip: true };
+  if (SH_END.test(rest[0])) return { skip: true }; // done, done < list.txt (an input redirection stays a word)
+  if (/^(for|select)$/.test(rest[0])) return { skip: true };
+  return { words: rest };
+}
 
 // a sed script → 'read' | 'runs' (the e command, s///e) | 'writes' (w, W, s///w) | 'unknown'
 function sedScriptKind(script) {
@@ -794,6 +843,7 @@ function partHeads(raw, ctx) {
   const name = progName(prog);
   const fam = FAMILY(name);
   if (/[$%]/.test(prog)) return { why: 'var' };
+  if (stopsProcesses(name, args)) return { why: 'kill' };
   if (name === 'xargs' || name === 'parallel') return { why: 'runs' };
   if (name === 'find' && args.some((a) => /^-(exec|execdir|ok|okdir)$/.test(a))) return { why: 'runs' };
   if (/^(eval|iex|invoke-expression)$/.test(name)) return { why: 'code' };
@@ -817,9 +867,17 @@ function partHeads(raw, ctx) {
       if (w.code && w.code.test(a)) return { why: 'code' };
       if (isOpt(a) || (w.win && /^\//.test(a))) {
         if (w.shell && /^(-x|--exec)$/.test(a)) shell = false;
-        pre.push(a);
+        // an option that only sets a time, a priority, an interval or a buffer: left out of the head with its value
+        // (a variable there could still hold more words, so it asks)
+        const drop = !!(w.drop && w.drop.test(a));
+        if (drop && hasVar(a, ctx.dialect)) return { why: 'var' };
+        if (!drop) pre.push(a);
         k++;
-        if (w.value && w.value.test(a) && k < args.length) pre.push(args[k++]);
+        if (w.value && w.value.test(a) && k < args.length) {
+          const v = args[k++];
+          if (drop && hasVar(v, ctx.dialect)) return { why: 'var' };
+          if (!drop) pre.push(v);
+        }
         continue;
       }
       if (w.title && k === 0 && /^"/.test(rawArgs[k])) {
@@ -833,7 +891,8 @@ function partHeads(raw, ctx) {
         continue;
       }
       if (positional > 0) {
-        pre.push(a);
+        if (w.dropPositional && hasVar(a, ctx.dialect)) return { why: 'var' };
+        if (!w.dropPositional) pre.push(a);
         k++;
         positional--;
         continue;
@@ -849,6 +908,10 @@ function partHeads(raw, ctx) {
     const wrap = (hs) => withAssigns(hs.map((h) => `${pre.join(' ')} ${h}`)).heads;
     return { heads: wrap(inner.heads), ...(inner.readOnly ? { readOnly: wrap(inner.readOnly) } : {}) };
   }
+
+  // a variable among the arguments decides later what the command does (git push $X can be a force push): only
+  // read-only commands that no option makes run or write keep their head
+  if (!SAFE_WITH_VARS.has(name) && rawArgs.some((w) => hasVar(w, ctx.dialect))) return { why: 'var' };
 
   // a read-only command: the program (and its read-only options), whatever comes after
   const ro = readOnlyHead(prog, name, args);
@@ -877,8 +940,9 @@ function partHeads(raw, ctx) {
   if (fam === 'sh' || name === 'pwsh' || name === 'powershell' || name === 'cmd') {
     const inner = (text, dialect) => (ctx.depth < 2 ? headsOf(text, dialect, ctx.depth + 1, stdin, ctx.env) : { why: 'code' });
     if (name === 'cmd') {
-      const c = args.findIndex((a) => /^\/[ck]$/i.test(a));
-      if (c >= 0 && args.slice(0, c).every((a) => /^\/[a-z](:\w*)?$/i.test(a))) {
+      // /c, or //c from Git Bash
+      const c = args.findIndex((a) => /^\/\/?[ck]$/i.test(a));
+      if (c >= 0 && args.slice(0, c).every((a) => /^\/\/?[a-z](:\w*)?$/i.test(a))) {
         const rest = rawArgs.slice(c + 1);
         if (!rest.length) return { why: 'empty' };
         const r = inner(rest.length === 1 && quotedOnce(rest[0]) ? rest[0].slice(1, -1) : rest.join(' '), 'cmd');
@@ -1020,7 +1084,11 @@ function headsOf(command, dialect, depth, stdin = false, env = NO_ENV) {
     // output into the session's scratch folder is fine; anywhere else asks every time
     for (const t of part.redirects) if (!writable(t, here)) return { why: 'redirect' };
     if (!part.text) continue;
-    const words = wordsOf(part.text);
+    // for d in a b; do ls $d; done → the parts "for d in a b" and "done" have no head, "do ls $d" is ls
+    const kw = stripKeywords(wordsOf(part.text), dialect);
+    if (kw.why) return kw;
+    if (kw.skip) continue;
+    const words = kw.words;
     // a cd into the workspace or into the scratch folder is not a head
     const to = cdTarget(words);
     if (to != null) {
@@ -1048,6 +1116,8 @@ function headsOf(command, dialect, depth, stdin = false, env = NO_ENV) {
     }
   }
   if (!heads.length) return { why: 'empty' };
+  // a head with a variable in it (mkdir -p $S/, F=$S\x, X=$HOME node x): what it points at is decided later
+  if (heads.some((h) => hasVar(h, dialect))) return { why: 'var' };
   return { heads: [...new Set(heads)], ...(readOnly.length ? { readOnly: [...new Set(readOnly)] } : {}) };
 }
 
@@ -1056,6 +1126,31 @@ export function commandHeads(command, { dialect = process.platform === 'win32' ?
   const ws = cwd ? path.resolve(cwd) : null;
   const env = { workspace: ws, scratch: (dirs || []).filter(Boolean).map((d) => path.resolve(d)), cwd: ws, sure: false };
   return headsOf(String(command || ''), dialect === 'cmd' ? 'cmd' : 'posix', 0, false, env);
+}
+
+// high risk: the DANGER list or a download piped into a program that runs it
+export const isHighRisk = (command) => DANGER.test(String(command || '')) || runsDownloadedCode(command);
+
+// a saved ALWAYS head read again with today's rules (approvals.js restoreAlways) → the head to keep, or null to
+// drop it: sh keywords (for d, do ls, done), variables (mkdir -p $S/, icacls $F), a head cut from Git Bash's //X
+// (taskkill //), high-risk forms (permission changes), commands that stop processes. A program in front with a
+// value left out of the head today (timeout 300 node x.js) gets today's head (timeout node x.js).
+export function reviseSavedHead(head) {
+  const h = String(head || '').trim();
+  if (!h) return null;
+  const words = h.split(/\s+/);
+  if (SH_LEAD.test(words[0]) || SH_END.test(words[0]) || /^(for|select)$/.test(words[0])) return null;
+  if (/\$/.test(h) || /%[^%\s]+%/.test(h)) return null;
+  if (words.includes('//')) return null;
+  if (isHighRisk(h)) return null;
+  const r = commandHeads(h, { dialect: 'posix' });
+  if (r.why === 'kill' || r.why === 'var' || r.why === 'block') return null;
+  let i = 0;
+  while (i < words.length && ASSIGN.test(words[i])) i++;
+  const name = progName(words[i]);
+  const wrapped = WRAPPERS[name] || (words[i + 1] && WRAPPERS[`${name} ${words[i + 1].toLowerCase()}`]);
+  if (wrapped && r.heads && r.heads.length === 1) return r.heads[0];
+  return h;
 }
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.venv', '__pycache__']);
@@ -1259,15 +1354,21 @@ export async function describeForApproval(name, rawArgs, workspace, opts = {}) {
       return true;
     }
   };
+  // op: the operation in the shape server/prohibit-match.js checks against the prohibitions (every harness gives
+  // the same shape): a command with its dialect, or the files a write touches with what it writes
+  const dialect = opts.dialect === 'posix' || opts.dialect === 'cmd' ? opts.dialect : process.platform === 'win32' ? 'cmd' : 'posix';
+  const absOf = (p) => path.resolve(workspace, String(p || ''));
   if (name === 'run_command') {
     const cmd = String(args.command || '');
     const h = commandHeads(cmd, { dialect: opts.dialect, cwd: workspace, writable: roots });
     const always = h.heads ? { heads: h.heads, ...(h.readOnly ? { headsReadOnly: h.readOnly } : {}) } : { headsWhy: h.why };
-    if (touchesDataDir(cmd)) return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})\n⚠ names the app's own data folder (settings, saved keys): always asked`, risk: 'high', sensitive: true, ...always };
-    return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})`, risk: DANGER.test(cmd) || runsDownloadedCode(cmd) ? 'high' : 'medium', ...always };
+    const op = { kind: 'command', command: cmd, dialect, cwd: workspace };
+    if (touchesDataDir(cmd)) return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})\n⚠ names the app's own data folder (settings, saved keys): always asked`, risk: 'high', sensitive: true, op, ...always };
+    return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})`, risk: isHighRisk(cmd) ? 'high' : 'medium', op, ...always };
   }
   if (name === 'write_file') {
-    if (await outside(args.path)) return { target: String(args.path), preview: 'path escapes the workspace (the tool will refuse)', risk: 'high' };
+    const op = { kind: 'write', paths: [absOf(args.path)], cwd: workspace, change: { type: 'write', content: String(args.content ?? '') } };
+    if (await outside(args.path)) return { target: String(args.path), preview: 'path escapes the workspace (the tool will refuse)', risk: 'high', op };
     let existed = false;
     try {
       await fs.stat(await resolveInside(workspace, args.path, roots));
@@ -1282,13 +1383,15 @@ export async function describeForApproval(name, rawArgs, workspace, opts = {}) {
       note: existed ? 'overwrites an existing file' : 'creates a new file',
       preview: `${head}${lines.length > 40 ? `\n… ${lines.length - 40} more lines` : ''}`,
       risk: existed ? 'medium' : 'low',
+      op,
     };
   }
   if (name === 'edit_file') {
-    if (await outside(args.path)) return { target: String(args.path), preview: 'path escapes the workspace (the tool will refuse)', risk: 'high' };
+    const op = { kind: 'write', paths: [absOf(args.path)], cwd: workspace, change: { type: 'edit', old: String(args.old_string ?? ''), new: String(args.new_string ?? '') } };
+    if (await outside(args.path)) return { target: String(args.path), preview: 'path escapes the workspace (the tool will refuse)', risk: 'high', op };
     const minus = String(args.old_string ?? '').split(/\r?\n/).slice(0, 24).map((l) => `- ${l}`);
     const plus = String(args.new_string ?? '').split(/\r?\n/).slice(0, 24).map((l) => `+ ${l}`);
-    return { target: String(args.path), preview: [...minus, ...plus].join('\n'), risk: 'low' };
+    return { target: String(args.path), preview: [...minus, ...plus].join('\n'), risk: 'low', op };
   }
   return { target: '', preview: JSON.stringify(args, null, 2).slice(0, 2000), risk: 'medium' };
 }

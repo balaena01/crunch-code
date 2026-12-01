@@ -44,7 +44,7 @@ export function activityText(s) {
       const n = parseInt(s.pending.target, 10);
       return n > 0 ? t('party.act.gate', { n }) : t('party.act.gate0');
     }
-    const what = s.pending ? t('ses.act.blocked', { tool: s.pending.tool || '', target: short(s.pending.target, 40) }).trim() : s.activity;
+    const what = s.pending ? t(s.pending.prohibited ? 'ses.act.prohibited' : 'ses.act.blocked', { tool: s.pending.tool || '', target: short(s.pending.target, 40) }).trim() : s.activity;
     return `${what}${s.pendingCount > 1 ? ` (+${s.pendingCount - 1})` : ''}`;
   }
   if (!s.turns) return t('ses.act.empty');
@@ -183,6 +183,8 @@ function inlineEdit(span, initial, commit) {
 
 function stateNode(s) {
   const st = STATES[s.state] || STATES.idle;
+  // a prohibition's warning waits: ☣ instead of the BOSS's ☠
+  if (s.state === 'blocked' && s.pending && s.pending.prohibited) return '☣'; // i18n-ok
   return s.state === 'working' ? '<i class="spin"></i>' : st.glyph;
 }
 
