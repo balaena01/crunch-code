@@ -528,6 +528,7 @@ const mobile = new Mobile({
   onLayout: () => {
     arena.resize();
     paintInputHint(); // phone ↔ computer: the input's hint with or without the keys
+    setTimeout(() => composerRest(), 0); // a phone's composer rests; the computer's never (after this file has run)
   },
 });
 // the arena is not drawn while it is on another page; when the pages scroll it into view, the first frame draws it
@@ -2458,7 +2459,10 @@ function paintInputHint() {
   if (root.classList.contains('studio-mode')) return; // studio.js shows its own
   const raid = Number($('btn-send').dataset.raid || 0) > 0;
   const phone = mobile.on;
-  $('input').placeholder = raid ? t(phone ? 'party.input.placeholderTouch' : 'party.input.placeholder') : t(phone ? 'html.input.placeholderTouch' : 'html.input.placeholder');
+  // the composer at rest on a phone has one line: a short hint (composerRest)
+  const rest = phone && document.querySelector('.composer').classList.contains('rest');
+  const kind = rest ? 'Rest' : phone ? 'Touch' : '';
+  $('input').placeholder = t(`${raid ? 'party' : 'html'}.input.placeholder${kind}`);
 }
 
 async function pickOrch(patch) {
@@ -3276,6 +3280,9 @@ const attachments = new Attachments({
       chip.appendChild(x);
       box.appendChild(chip);
     });
+    // a phone's composer: a file wakes it; the last one taken off lets it rest (after the tap: composerRest)
+    if (items.length) setTimeout(() => wakeComposer(), 0);
+    else setTimeout(() => composerRest(), 650);
   },
 });
 $('btn-attach').addEventListener('click', () => $('file-input').click());
@@ -3342,6 +3349,9 @@ const voice = new Voice({
   },
   onState: (state, detail) => {
     $('btn-voice').classList.toggle('live', state === 'on');
+    // a phone's composer wakes while you speak, and rests again when nothing came of it (composerRest)
+    if (state === 'on') wakeComposer();
+    else setTimeout(() => composerRest(), 0);
     if (state === 'on' || state === 'off') sfx.voiceToggle(state === 'on');
     if (state === 'error') toast(detail === 'not-allowed' ? t('main.voice.denied') : t('main.voice.error', { error: detail }), C.red);
   },
@@ -3353,6 +3363,72 @@ if (!voice.supported) {
 $('btn-voice').addEventListener('click', () => {
   sfx.init();
   voice.toggle();
+});
+
+// ── the composer at rest on a phone (style.css .composer.rest) ──────────
+// Until you tap the input, a phone's composer takes one line: the input is one line high, a mic stands where SEND
+// is, and only the model is shown under it, so the LOG gets the room. It wakes when you tap the input, speak, or
+// attach something, and stays awake while there is text, a file, or the voice is on. A tap outside the composer, or
+// the input losing focus with nothing in it, puts it back to rest. A running turn still shows STOP.
+// A tap on a composer button (FILE, the model…) never makes the buttons move under the finger: losing focus that way
+// waits until the tap is over. (composerEl: the composer, declared with the file drop above)
+let composerTouchAt = 0;
+function composerRest() {
+  const rest = mobile.on && document.activeElement !== $('input') && !$('input').value.trim() && !attachments.count && !voice.on;
+  if (composerEl.classList.contains('rest') === rest) return;
+  composerEl.classList.toggle('rest', rest);
+  paintInputHint();
+}
+const wakeComposer = () => {
+  if (!composerEl.classList.contains('rest')) return;
+  composerEl.classList.remove('rest');
+  paintInputHint();
+};
+composerEl.classList.toggle('voiceless', !voice.supported); // no voice input: SEND stays in its place
+// a tap on the input wakes the composer only after the finger is up: waking moves the input up, and the tap's click
+// must not land on the button that comes under the finger (the model, PARTY…). Focus without a finger (a key, a
+// script) wakes it at once
+let inputPressed = false;
+$('input').addEventListener('pointerdown', () => (inputPressed = true));
+$('input').addEventListener('focus', () => {
+  if (!inputPressed) wakeComposer();
+});
+$('input').addEventListener('click', () => {
+  inputPressed = false;
+  setTimeout(wakeComposer, 0);
+});
+document.addEventListener(
+  'pointerup',
+  () => {
+    if (!inputPressed) return;
+    // the finger slid away (no click on the input): wake when the input has the focus anyway
+    setTimeout(() => {
+      if (!inputPressed) return;
+      inputPressed = false;
+      if (document.activeElement === $('input')) wakeComposer();
+    }, 120);
+  },
+  true,
+);
+$('input').addEventListener('input', () => $('input').value && wakeComposer());
+$('input').addEventListener('blur', () => {
+  setTimeout(() => {
+    if (performance.now() - composerTouchAt < 600) return; // a composer button was tapped: stay as it is
+    composerRest();
+  }, 250);
+});
+composerEl.addEventListener('pointerdown', () => (composerTouchAt = performance.now()), true);
+document.addEventListener(
+  'pointerdown',
+  (e) => {
+    if (!mobile.on || composerEl.contains(e.target)) return;
+    setTimeout(() => composerRest(), 0); // after the input has lost its focus
+  },
+  true,
+);
+$('btn-mic').addEventListener('click', () => {
+  sfx.init();
+  voice.toggle(); // the voice turns on: the composer wakes (voice onState)
 });
 
 // ── approval: BOSS ENCOUNTER ──────────────────────────────────────────

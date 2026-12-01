@@ -152,6 +152,7 @@ export default {
     // composer / main
     'party.input.placeholder': 'RAID の目的を書こう（例: ログイン画面にテストを足す）。AI がタスクに分けてパーティで進めます。Ctrl+Enter で出発',
     'party.input.placeholderTouch': 'RAID の目的を書こう（例: ログイン画面にテストを足す）。AI がタスクに分けてパーティで進めます。RAID ▶ で出発',
+    'party.input.placeholderRest': 'タップして RAID の目的を書く',
     'party.toast.on': 'RAID モード: {mode} · 次の送信から',
     'party.toast.off': 'RAID モード OFF · ふつうのチャット',
     'party.toast.notSaved': 'サーバーがまだ RAID モードに対応していません',
@@ -355,6 +356,7 @@ export default {
     'party.toast.gateGone': 'This PARTY SELECT is already decided',
     'party.input.placeholder': 'Write the RAID objective (e.g. "add tests to the login page"). The AI splits it into tasks for a party. Ctrl+Enter to go.',
     'party.input.placeholderTouch': 'Write the RAID objective (e.g. "add tests to the login page"). The AI splits it into tasks for a party. RAID ▶ to go.',
+    'party.input.placeholderRest': 'Tap to write the RAID objective',
     'party.toast.on': 'RAID mode: {mode} · from your next message',
     'party.toast.off': 'RAID mode off · normal chat',
     'party.toast.notSaved': 'The server does not support RAID mode yet',
