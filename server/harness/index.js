@@ -113,11 +113,14 @@ export class HarnessRegistry {
 
   // what a harness can do: for the prohibitions { preToolHook, reasons, instructionsEachTurn } (sessions.js, the
   // GRIMOIRE page), for the backstage model { structured, toolsOff }, for skills { skills: 'claude' | 'roots' |
-  // 'text' } (server/skills/; a harness that says nothing gets them as words: 'text')
+  // 'text' } (server/skills/; a harness that says nothing gets them as words: 'text'), and for instructions sent
+  // while a turn runs { steer }: true = it can add a user message to the running turn, which the model sees from
+  // its next step (runTurn reads them from opts.inbox); false = such an instruction waits for the next turn
   caps(id) {
     const m = this.mod(id);
     const caps = m && m.CAPS ? { ...m.CAPS } : { preToolHook: false, reasons: false, instructionsEachTurn: true };
     if (!caps.skills) caps.skills = 'text';
+    if (typeof caps.steer !== 'boolean') caps.steer = false;
     return caps;
   }
 
