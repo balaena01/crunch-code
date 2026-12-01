@@ -595,4 +595,5 @@ body.calm .gd-card *, body.calm .gd-card { animation-iteration-count: 1 !importa
 .gd-bs-steps li { overflow-wrap: anywhere; }
 .gd-bs-steps li.st-pick { color: var(--ink); }
 .gd-bs-warn { color: #ffb454; }
+.gd-bs-now p.gd-bs-speed { margin-top: 4px; font-size: 11px; color: var(--dim); }
 .gd-bs-data { margin: 6px 0 0; font-size: 11px; color: var(--dim); line-height: 1.5; overflow-wrap: anywhere; }

@@ -711,6 +711,9 @@ function viewEvent(v, ev) {
     case 'approval.auto':
       v.approvalAuto(ev, bossOf(ev).name);
       break;
+    case 'approval.explain':
+      onExplain(ev); // the BOSS's one line (a live turn, one joined late, or one shown again)
+      break;
     case 'notice':
       v.notice(ev.key ? t(ev.key, ev.vars) : ev.message);
       break;
@@ -1094,17 +1097,43 @@ async function runTurn(text, info) {
   mobile.ticker('▶', text ? lastLine(text) || text : t('main.m.sent'));
   quest('▶', `SEND · POWER ${fmt(info.power)} · x${info.mult.toFixed(2)}`, C.pink);
   let r;
+  sendingTo = id; // its "working" update may come before the answer: this page attaches its own turn below
   try {
     r = await api('POST', `/api/sessions/${id}/turn`, { content, display });
   } catch (err) {
+    sendingTo = null;
     if (focusId === id) setBusy(false);
     heat.cancel();
     transcript.addSystem(t('main.sys.sendFailed', { error: escHtml(err.message) }));
     sfx.deny();
     return;
   }
+  sendingTo = null;
   if (focusId !== id) return; // you already hopped elsewhere: it keeps running in the background
+  if (turn && turn.turnId === r.turnId) return; // already joined (it began elsewhere first: never, but safe)
   attachRun(id, { turnId: r.turnId, startedAt: Date.now(), display }, { own: true, info });
+}
+
+// A turn of the session on screen that began somewhere else (the phone, another tab or window): this page joins it
+// as it would when you open the session, as soon as the session's update says it runs. Not while this page sends
+// its own prompt (sendingTo) or opens the session (focusLoading: focusSession attaches a running turn itself).
+let sendingTo = null;
+let focusLoading = null;
+let joiningId = null;
+async function joinElsewhere(id) {
+  if (joiningId === id) return;
+  joiningId = id;
+  const my = focusSeq;
+  try {
+    const d = await api('GET', `/api/sessions/${id}?last=1`);
+    if (my !== focusSeq || focusId !== id || turn || sendingTo === id || focusLoading === id || !d.run) return;
+    transcript.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove()); // a new session's welcome card
+    attachRun(id, d.run);
+  } catch {
+    /* the next update tries again */
+  } finally {
+    if (joiningId === id) joiningId = null;
+  }
 }
 
 // dev: play web/dev/replay.json instead of talking to the server
@@ -1890,9 +1919,11 @@ async function focusSession(id, { force = false } = {}) {
     if (meta) quest('⇄', `${meta.sigil} ${meta.title}`, hueColor(meta));
   }
   let d;
+  focusLoading = id;
   try {
     d = await api('GET', `/api/sessions/${id}?last=${HISTORY_PAGE}`);
   } catch (err) {
+    if (focusLoading === id) focusLoading = null;
     if (my === focusSeq) transcript.addSystem(t('main.sys.openFailed', { error: escHtml(err.message) }));
     return;
   }
@@ -1900,7 +1931,10 @@ async function focusSession(id, { force = false } = {}) {
   hub.upsert(d.session);
   if (d.session.archived) api('PATCH', `/api/sessions/${id}`, { archived: false }).then((m) => hub.upsert(m)).catch(() => {});
   renderHistory(d);
+  focusLoading = null;
   if (d.run) attachRun(id, d.run);
+  // a turn that began while this page was loading the session: its update came before the history (joined now)
+  else if (isRunning(hub.get(id))) joinElsewhere(id);
   else if (d.session.unseen && !document.hidden) collect(d.session);
   if (!encounter.active) focusInput();
 }
@@ -2841,6 +2875,8 @@ function onSessionChange(meta, prev, initial) {
   updateBadge();
   xboss.sync({ quiet: initial }); // before the alert below: a card takes the place of its toast and sound
   if (meta.id === focusId) applySessionIdentity(meta);
+  // the session on screen runs a turn this page does not follow: it began elsewhere (the phone, another tab)
+  if (meta.id === focusId && !REPLAY && !turn && isRunning(meta) && sendingTo !== meta.id && focusLoading !== meta.id) joinElsewhere(meta.id);
   if (initial || !prev || prev.state === meta.state) return;
   if (meta.id === focusId && !document.hidden) return; // you're looking right at it
   if (meta.state === 'blocked') sessionAlert('blocked', meta);
@@ -3333,6 +3369,30 @@ const encWorker = document.createElement('div');
 encWorker.className = 'enc-worker';
 encWorker.hidden = true;
 $('enc-name').after(encWorker);
+// the backstage model's one line on what the command does (server/boss-line.js): "writing…" while it is written, then
+// the line. It comes a moment after the BOSS opens; the BOSS never waits for it
+const encExplain = document.createElement('div');
+encExplain.className = 'enc-explain';
+encExplain.hidden = true;
+encWorker.after(encExplain);
+const explainOf = new Map(); // approval id → its last approval.explain event
+function paintExplain(ev) {
+  encExplain.classList.toggle('pending', !!ev && ev.state === 'pending');
+  if (!ev || ev.state === 'failed') {
+    encExplain.hidden = true;
+    encExplain.textContent = '';
+    return;
+  }
+  encExplain.hidden = false;
+  encExplain.textContent = ev.state === 'pending' ? t('main.enc.explainPending', { model: (ev.model && ev.model.label) || '' }) : `🤖 ${ev.text}`;
+  encExplain.title = ev.state === 'done' ? t('main.enc.explainTitle') : '';
+  requestAnimationFrame(encMore);
+}
+function onExplain(ev) {
+  explainOf.set(ev.id, ev);
+  if (explainOf.size > 200) explainOf.delete(explainOf.keys().next().value);
+  if (encounter.active && encounter.active.id === ev.id) paintExplain(ev);
+}
 // what ALWAYS would allow, just above the buttons: a command by its heads (the program and its first
 // argument, server/tools.js commandHeads), any other tool as a whole — or why ALWAYS is not offered
 const encScope = document.createElement('div');
@@ -3429,6 +3489,7 @@ function openEncounter(ev) {
   const asks = [ev.worker && ev.worker.label ? t('party.enc.worker', { label: ev.worker.label }) : '', ev.equip ? t('main.enc.equip', { name: `${equipGlyph(ev.equip.icon)} ${ev.equip.name || ev.equip.id}` }) : ''].filter(Boolean);
   encWorker.hidden = !asks.length;
   encWorker.textContent = asks.join(' · ');
+  paintExplain(explainOf.get(ev.id) || null);
   renderPreview(ev.preview);
   $('enc-always').hidden = high || !!ev.noAlways; // never offer "always" for destructive commands, nor where the server takes no "always" (a merge)
   renderScope(ev);

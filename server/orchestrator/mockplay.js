@@ -128,6 +128,19 @@ export async function mockStructured({ purpose, input = {}, round = 0, signal, e
       return bad;
     }
     value = { candidates: /\[suggest:none\]/.test(files) ? [] : [...MOCK_SUGGESTIONS, ...(/\[suggest:new\]/.test(files) ? [MOCK_SUGGESTION_NEW] : [])], notes: 'mock' };
+  } else if (purpose === 'boss-line') {
+    // the BOSS's one-line description (server/boss-line.js); in the command: [bossline:slow] a long wait (the BOSS is
+    // answered first), [bossline:bad] broken JSON both rounds
+    const cmd = String(input.command || '');
+    if (/\[bossline:slow\]/.test(cmd)) await sleep(8000, signal);
+    if (/\[bossline:bad\]/.test(cmd)) {
+      const bad = round === 0 ? '{"line": ' : 'no idea';
+      emit({ type: 'text.delta', text: bad });
+      emit({ type: 'turn.end', messages: [{ role: 'assistant', content: bad }] });
+      return bad;
+    }
+    const head = cmd.trim().split(/\s+/)[0] || '?';
+    value = { line: input.lang === 'en' ? `(mock) Runs ${head}; it changes nothing outside the work folder.` : `（モック）${head} を動かします。作業フォルダの外は変えません。` };
   } else if (purpose === 'plan') {
     const d = parseDirectives(`${input.objective || ''} ${input.hint || ''}`);
     if (d.badjson > round) {

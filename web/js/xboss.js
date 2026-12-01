@@ -32,6 +32,24 @@ const el = (tag, cls, text) => {
   return e;
 };
 
+// the backstage model's one line on what a command does (server/boss-line.js, p.explain): put in, or brought up to date
+// in place (it comes a moment after the item)
+function explainInto(body, p) {
+  if (!body) return;
+  let e = body.querySelector('.xb-explain');
+  if (!p.explain) {
+    if (e) e.remove();
+    return;
+  }
+  if (!e) {
+    e = el('p', 'xb-explain');
+    const target = body.querySelector('.xb-target');
+    if (target) target.after(e);
+    else body.appendChild(e);
+  }
+  e.textContent = `🤖 ${p.explain}`;
+}
+
 // what a waiting item lets a card do: 'answer' (allow / deny / open) or the reason it can only be opened
 function limitOf(p) {
   if (p.kind === 'party') return 'party';
@@ -166,7 +184,10 @@ export class CrossBoss {
       if (!keep) this.cur = this.items[0].p.id;
       return this.paintTab();
     }
-    if (keep && !this.card.hidden) return this.paintMore();
+    if (keep && !this.card.hidden) {
+      explainInto(this.card.querySelector('.xb-body'), keep.p); // its one line may have come since
+      return this.paintMore();
+    }
     this.show(keep || this.items[0]);
   }
 
@@ -349,6 +370,7 @@ export class CrossBoss {
       code.title = target;
       body.appendChild(code);
     }
+    explainInto(body, p);
     const why = this.whyOf(p, lim);
     if (why) body.appendChild(el('p', 'xb-why', why));
     if (lim !== 'answer') body.appendChild(el('p', 'xb-only', t(`main.xb.only.${lim}`)));
@@ -456,7 +478,7 @@ export class CrossBoss {
         row.appendChild(this.actions(x, (e) => this.ready(r, e), (decision) => this.answerRow(x, decision)));
         this.rows.set(x.p.id, r);
         this.arm(row, r);
-      }
+      } else explainInto(r.row.querySelector('.xb-body'), x.p); // a row on screen gets its one line in place
       if (this.list.children[i] !== r.row) this.list.insertBefore(r.row, this.list.children[i] || null);
     });
   }

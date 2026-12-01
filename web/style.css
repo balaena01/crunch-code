@@ -792,6 +792,13 @@ html.is-mobile .arena-panel:has(.encounter:not([hidden])) { flex-basis: 58%; }
 .enc-risk { font-family: var(--body); font-size: 10px; padding: 2px 8px; border-radius: 6px; background: var(--enc); color: var(--on); }
 .enc-name { font-family: var(--display); font-size: 16px; color: var(--ink); }
 .enc-note { flex: none; font-family: var(--mono); font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the backstage model's one line on what the command does (main.js paintExplain): wraps, never cut */
+.enc-explain { flex: none; font-family: var(--body); font-size: 12px; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
+.enc-explain[hidden] { display: none; }
+.enc-explain.pending { color: var(--dim); animation: enc-explain 1.2s ease-in-out infinite; }
+@keyframes enc-explain { 50% { opacity: 0.45; } }
+body.calm .enc-explain.pending { animation: none; }
+@media (prefers-reduced-motion: reduce) { .enc-explain.pending { animation: none; } }
 .enc-preview { margin: 0; flex: 1; min-height: 40px; max-height: 130px; overflow: auto; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-family: var(--mono); font-size: 11px; line-height: 1.5; color: var(--ink2); white-space: pre; }
 .enc-preview .add { color: var(--mint); }
 .enc-preview .del { color: var(--red); }

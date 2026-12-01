@@ -196,6 +196,7 @@ export class SessionStore {
     this.notify = null; // (kind, session, extra): a phone notification (server/push.js), set by index.js
     this.equipments = null; // installed equipment (server/equipments/), set by index.js
     this.rulesDeps = null; // { config, settings, harnesses }: prohibition suggestions on a first prompt (rules-suggest.js), set by index.js
+    this.bossLines = null; // the BOSS's one-line description (server/boss-line.js), set by index.js
     this.sessions = new Map();
     this.runs = new Map();
     this.subs = new Set();
@@ -636,6 +637,7 @@ export class SessionStore {
       kind: 'turn',
       gate: null,
       orch: null,
+      uiLang, // the language of the page that sent it (the BOSS's one-line description is written in it)
     };
     const orchestrate = !!this.orchestrator && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
     if (orchestrate) {
@@ -877,9 +879,26 @@ export class SessionStore {
         run.activity = `${warn ? '☣' : '☠'} ${ev.tool} ${short(ev.target, 40)}`.trim(); // the browser words it from meta.pending
         urgent = true;
         if (!ev.again) this.alert(s, 'boss', { tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''), target: short(ev.target, 40), ...(warn ? { prohibited: short((warn.hits[0] && warn.hits[0].text) || '', 80), builtin: warn.hits[0] && warn.hits[0].builtin ? warn.hits[0].id : null } : {}) });
+        // the backstage model's one line on what the command does (server/boss-line.js): after this event, never
+        // inside it, and only into the turn that is still running
+        if (!warn && !ev.again && this.bossLines) {
+          const req = ev;
+          setImmediate(() => {
+            if (this.runs.get(s.id) !== run || !run.pending.has(req.id)) return;
+            this.bossLines.start(req, { emit: (e) => this.runs.get(s.id) === run && this.onEvent(s, run, { t: Date.now(), ...e }), lang: run.uiLang || 'ja' });
+          });
+        }
+        break;
+      }
+      case 'approval.explain': {
+        // the waiting item carries the line, for the card of another session and the BOSS QUEUE
+        const p = run.pending.get(ev.id);
+        if (p && ev.state === 'done') p.explain = short(ev.text, 160);
+        urgent = ev.state === 'done';
         break;
       }
       case 'approval.resolved':
+        if (this.bossLines) this.bossLines.stop(ev.id);
         run.pending.delete(ev.id);
         run.activity = ev.decision === 'deny' ? `↯ DODGE ${ev.tool}` : `⚔ PARRY ${ev.tool}`;
         urgent = true;
