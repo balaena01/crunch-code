@@ -583,7 +583,12 @@ body.calm .gd-card *, body.calm .gd-card { animation-iteration-count: 1 !importa
 .gd-autobench { margin-top: 6px; font-size: 11px; color: var(--dim); line-height: 1.4; }
 .gd-dnewer { display: block; font-size: 11px; color: var(--dim); font-style: normal; }
 /* SETTINGS → the backstage model (web/js/guild.js renderBackstage) */
-.gd-bs { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.gd-bs { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1 1 auto; width: 100%; }
+/* a menu is as wide as its longest model name: here it shrinks to the row instead (a phone is 390px wide) */
+.gd-bsrow .gd-ctl, .gd-bsjob .gd-ctl { min-width: 0; max-width: 100%; }
+.gd-bsjob .gd-ctl { flex: 0 1 auto; }
+.gd-bsrow .gd-select, .gd-bsjob .gd-select { max-width: 100%; }
+.gd-bsrow .gd-select { align-self: flex-start; }
 .gd-bs-now { font-size: 12px; color: var(--ink); line-height: 1.5; }
 .gd-bs-now p { margin: 0; overflow-wrap: anywhere; }
 .gd-bs-steps { margin: 4px 0 0; padding: 0; list-style: none; color: var(--dim); }
