@@ -4,6 +4,9 @@
 //   0 one bit · 1 Yaseki Kujira's 4 colours · 2 16 colours · 3 256 colours · 4 full colour · 5 rainbow · 6 rainbow max
 // The 2D canvas stays in place on top (invisible) and keeps taking the clicks.
 // No WebGL → the 2D canvas is simply shown as it is.
+// Sending the 2D canvas to the GPU (texImage2D) is the expensive part, so it is sent only when the arena drew
+// a new frame. The monitor itself is drawn again only when that happens or its own look changes (the colour
+// stage, the pixel size; the rainbow stages move with time). Otherwise the WebGL canvas keeps its last picture.
 
 const VERT = `attribute vec2 a_pos;
 void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }`;
@@ -107,6 +110,12 @@ export class Screen {
       for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
       this.u = {};
       for (const n of ['u_tex', 'u_res', 'u_pix', 'u_stage', 'u_time', 'u_pal', 'u_palN', 'u_spread']) this.u[n] = gl.getUniformLocation(prog, n);
+      // uniforms keep their values between draws: render() sets each one again only when it changes
+      gl.uniform1i(this.u.u_tex, 0);
+      gl.uniform2f(this.u.u_res, cv.width, cv.height);
+      this.stage = -1;
+      this.pix = 0;
+      this.sent = false;
     } catch (e) {
       console.warn('arena screen pass unavailable:', e.message);
       return;
@@ -118,29 +127,43 @@ export class Screen {
     this.ok = true;
   }
 
-  // stage: the colour stage 0–6; pixel: the size of one screen pixel in CSS px
-  render(stage, t, { dpr = 1, pixel = 2 } = {}) {
-    if (!this.ok) return;
+  // stage: the colour stage 0–6; pixel: the size of one screen pixel in CSS px; fresh: the 2D canvas was drawn
+  // again since the last call. Returns true when the monitor was drawn.
+  render(stage, t, { dpr = 1, pixel = 2, fresh = true } = {}) {
+    if (!this.ok) return false;
     const { gl, src, cv, u } = this;
-    if (!src.width || !src.height) return;
-    if (cv.width !== src.width || cv.height !== src.height) {
+    if (!src.width || !src.height) return false;
+    const pix = Math.max(1, Math.round(pixel * dpr));
+    const resized = cv.width !== src.width || cv.height !== src.height;
+    const moving = stage >= 5; // the rainbow stages shift with u_time
+    if (!fresh && !resized && !moving && stage === this.stage && pix === this.pix) return false;
+    if (resized) {
       cv.width = src.width;
       cv.height = src.height;
       gl.viewport(0, 0, cv.width, cv.height);
+      gl.uniform2f(u.u_res, cv.width, cv.height);
     }
-    gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
-    const pal = PALETTES[stage] || PALETTES[1];
-    const flat = new Float32Array(48);
-    pal.colors.forEach((h, i) => flat.set(hex(h), i * 3));
-    gl.uniform1i(u.u_tex, 0);
-    gl.uniform2f(u.u_res, cv.width, cv.height);
-    gl.uniform1f(u.u_pix, Math.max(1, Math.round(pixel * dpr)));
-    gl.uniform1f(u.u_stage, stage);
+    if (fresh || resized || !this.sent) {
+      gl.bindTexture(gl.TEXTURE_2D, this.tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      this.sent = true;
+    }
+    if (stage !== this.stage) {
+      this.stage = stage;
+      const pal = PALETTES[stage] || PALETTES[1];
+      const flat = new Float32Array(48);
+      pal.colors.forEach((h, i) => flat.set(hex(h), i * 3));
+      gl.uniform1f(u.u_stage, stage);
+      gl.uniform3fv(u.u_pal, flat);
+      gl.uniform1f(u.u_palN, pal.colors.length);
+      gl.uniform1f(u.u_spread, pal.spread);
+    }
+    if (pix !== this.pix) {
+      this.pix = pix;
+      gl.uniform1f(u.u_pix, pix);
+    }
     gl.uniform1f(u.u_time, t);
-    gl.uniform3fv(u.u_pal, flat);
-    gl.uniform1f(u.u_palN, pal.colors.length);
-    gl.uniform1f(u.u_spread, pal.spread);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
+    return true;
   }
 }
