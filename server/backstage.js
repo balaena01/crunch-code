@@ -1,5 +1,5 @@
-// The backstage model: a model for small jobs: the prohibition suggestions (server/rules-suggest.js) and the BOSS's
-// one-line description (server/boss-line.js); later the skill suggestions. GUILD → SETTINGS keeps it in the
+// The backstage model: a model for small jobs: the prohibition suggestions (server/rules-suggest.js), the BOSS's
+// one-line description (server/boss-line.js) and the skill suggestions (server/skills/suggest.js). GUILD → SETTINGS keeps it in the
 // orchestrator config:
 //   backstage: { model: 'auto' | 'off' | '<provider>/<model>', jobs: { <job>: 'same' | 'auto' | 'off' | ref } }
 // 'auto' (the default) picks a fast, cheap model that is ready, in this order (autoOrder):
@@ -23,10 +23,11 @@ import { DATA_DIR } from './settings.js';
 import { nearLimit, limitHolds } from './usage.js';
 import { askJson } from './orchestrator/structured.js';
 
-export const JOBS = ['prohibitions', 'bossLine'];
-export const DEFAULT_BACKSTAGE = { model: 'auto', jobs: { prohibitions: 'same', bossLine: 'same' } };
-// the steps of 'auto' each job may use (null: all of them)
-export const JOB_STEPS = { prohibitions: null, bossLine: ['api'] };
+export const JOBS = ['prohibitions', 'bossLine', 'skills'];
+export const DEFAULT_BACKSTAGE = { model: 'auto', jobs: { prohibitions: 'same', bossLine: 'same', skills: 'same' } };
+// the steps of 'auto' each job may use (null: all of them). The skill suggestions (server/skills/suggest.js) run
+// after a turn, in the background: a CLI that takes seconds to start is fine there
+export const JOB_STEPS = { prohibitions: null, bossLine: ['api'], skills: null };
 export const ROOM = path.join(DATA_DIR, 'backstage', 'room');
 export const TIMEOUT_MS = 90 * 1000;
 const SPEED_FILE = path.join(DATA_DIR, 'backstage', 'speed.json');

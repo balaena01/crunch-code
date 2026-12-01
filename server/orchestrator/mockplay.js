@@ -128,6 +128,35 @@ export async function mockStructured({ purpose, input = {}, round = 0, signal, e
       return bad;
     }
     value = { candidates: /\[suggest:none\]/.test(files) ? [] : [...MOCK_SUGGESTIONS, ...(/\[suggest:new\]/.test(files) ? [MOCK_SUGGESTION_NEW] : [])], notes: 'mock' };
+  } else if (purpose === 'skill-suggest') {
+    // the skill candidates (server/skills/suggest.js): from a turn's record, one candidate for a script written in the
+    // scratch folder and run (named after the script), else for a repeated command. In the record's goal (the
+    // prompt): [skill-suggest:none] none, [skill-suggest:badjson] broken JSON both rounds, [skill-suggest:two] a second
+    // candidate from the same lines (only one is new: the same fingerprint)
+    const text = String(input.text || '');
+    if (/\[skill-suggest:badjson\]/.test(text)) {
+      const bad = round === 0 ? '{"candidates": [ {"name": ' : 'no idea';
+      emit({ type: 'text.delta', text: bad });
+      emit({ type: 'turn.end', messages: [{ role: 'assistant', content: bad }] });
+      return bad;
+    }
+    const en = input.lang === 'en';
+    const out = [];
+    const script = /^script <scratch>\/([^\s]+) \(run by ([c\d, ]+);/m.exec(text);
+    const repeat = /^repeat: "([^"]+)" ×(\d+)/m.exec(text);
+    if (script) {
+      const base = script[1];
+      const w = new RegExp(`^(w\\d+) \\w+  <scratch>/${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'm').exec(text);
+      const name = base.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'scratch-script';
+      out.push({ name, title: en ? `(mock) Run ${base} as a fixed tool` : `（モック）${base} を決まった道具にする`, why: en ? 'A script was written in the scratch folder and run.' : 'スクラッチにスクリプトを書いて動かしていた', steps: en ? ['Write the script once in the skill', 'Run it with the same options'] : ['スクリプトをスキルに1回だけ書く', '同じオプションで動かす'], script: `node ${base}`, evidence: [...(w ? [w[1]] : []), ...script[2].split(',').map((x) => x.trim())], place: 'repo', improves: '' });
+    } else if (repeat) {
+      const line = text.split('\n').find((l) => /^c\d+ /.test(l) && l.includes(`$ ${repeat[1]}`));
+      const id = line ? line.split(' ')[0] : 'c1';
+      const name = repeat[1].toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'repeated-command';
+      out.push({ name, title: en ? `(mock) Run ${repeat[1]} the same way each time` : `（モック）${repeat[1]} を毎回同じ形で動かす`, why: en ? `It ran ${repeat[2]} times in this turn.` : `このターンで ${repeat[2]} 回動かしていた`, steps: en ? ['Run it', 'Read the result'] : ['動かす', '結果を読む'], script: '', evidence: [id], place: 'repo', improves: '' });
+    }
+    if (out.length && /\[skill-suggest:two\]/.test(text)) out.push({ ...out[0], name: `${out[0].name}-again` });
+    value = { candidates: /\[skill-suggest:none\]/.test(text) ? [] : out, notes: 'mock' };
   } else if (purpose === 'boss-line') {
     // the BOSS's one-line description (server/boss-line.js); in the command: [bossline:slow] a long wait (the BOSS is
     // answered first), [bossline:bad] broken JSON both rounds

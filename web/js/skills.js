@@ -73,8 +73,34 @@ function cardFace(h, s, { on = false, onClick = null } = {}) {
 
 export function renderSkillsTab({ h, guild }) {
   const data = guild.cache.skills || { skills: [], harnesses: [], same: {} };
-  const ui = guild.ui.skills || (guild.ui.skills = { view: 'deck', filter: 'all', sel: null, tab: 'md', item: null, file: null, edit: null, probe: {} });
+  // (another page may set only the view: "see in GUILD" on a candidate's card in the LOG)
+  const ui = (guild.ui.skills = { view: 'deck', filter: 'all', sel: null, tab: 'md', item: null, file: null, edit: null, probe: {}, cands: null, ...(guild.ui.skills || {}) });
   const body = guild.body;
+  // the candidates (GET /api/skills/candidates): read once per opening (a new deck object), for the count on the
+  // view switch too
+  if (ui.candsFor !== guild.cache.skills) {
+    ui.candsFor = guild.cache.skills;
+    ui.cands = null;
+  }
+  if (!ui.cands && !ui.candsLoading) {
+    if (guild.demo) ui.cands = skillsCandsDemo();
+    else {
+      ui.candsLoading = true;
+      api('GET', `/api/skills/candidates?session=${encodeURIComponent(sessionId(guild))}`).then(
+        (r) => {
+          ui.candsLoading = false;
+          ui.cands = r;
+          if (guild.isOpen && guild.tab === 'skills') guild.rerender();
+        },
+        (err) => {
+          ui.candsLoading = false;
+          ui.cands = { error: err.message, items: [], declined: [], made: [] };
+          if (guild.isOpen && guild.tab === 'skills') guild.rerender();
+        },
+      );
+    }
+  }
+  const openN = ui.cands && Array.isArray(ui.cands.items) ? ui.cands.items.length : 0;
   const reload = async (keepSel = true) => {
     if (!guild.demo) guild.cache.skills = await api('GET', skillsUrl(guild));
     if (!keepSel || !(guild.cache.skills.skills || []).some((s) => s.key === ui.sel)) ui.sel = null;
@@ -92,6 +118,7 @@ export function renderSkillsTab({ h, guild }) {
       seg(
         [
           ['deck', t('skills.view.deck')],
+          ['cands', openN ? t('skills.view.candsN', { n: openN }) : t('skills.view.cands')],
           ['harness', t('skills.view.harness')],
         ],
         ui.view,
@@ -116,6 +143,10 @@ export function renderSkillsTab({ h, guild }) {
 
   if (ui.view === 'harness') {
     renderHarnesses({ h, guild, data, ui, body });
+    return;
+  }
+  if (ui.view === 'cands') {
+    renderCands({ h, guild, ui, body, fail });
     return;
   }
 
@@ -365,6 +396,116 @@ function filesPane({ h, guild, ui, s }) {
             ? h('p.sk-note', t('skills.file.tooLarge', { size: fmtSize(f.size) }))
             : h('pre.sk-code', f.text);
   return h('div.sk-pane', h('div.sk-files', rows), view);
+}
+
+// demo candidates (open(tab, { demo: true }))
+export function skillsCandsDemo() {
+  const at = new Date(Date.now() - 1800e3).toISOString();
+  const c = (id, name, title, why, steps, evidence, state, seen) => ({ id, name, title, why, steps, evidence, script: '', place: 'repo', improves: '', state, seen, firstAt: at, lastAt: at, from: [], model: 'Inkling 2 Small' });
+  return {
+    find: 'normal',
+    items: [
+      c('k-1', 'shot', t('skills.demo.c1.title'), t('skills.demo.c1.why'), [t('skills.demo.c1.s1'), t('skills.demo.c1.s2'), t('skills.demo.c1.s3')], ['w1 new  <scratch>/shot.mjs (52 lines)  ← in the scratch folder', 'c2 ok 9.8s  $ node <scratch>/shot.mjs --port 3944 --w 390'], 'new', 3),
+      c('k-2', 'release-notes', t('skills.demo.c2.title'), t('skills.demo.c2.why'), [t('skills.demo.c2.s1'), t('skills.demo.c2.s2')], ['c1 ok 0.2s  $ git log --oneline v0.3..HEAD'], 'later', 1),
+    ],
+    declined: [c('k-3', 'npm-test', 'npm test', '', [], [], 'declined', 2)],
+    made: [],
+    last: { at: Date.now() - 600e3, outcome: 'none', ms: 2100, model: { label: 'Inkling 2 Small' } },
+    today: { scans: 4, max: 12 },
+    job: { model: { label: 'Inkling 2 Small', how: 'auto' } },
+  };
+}
+
+// CANDIDATES: what the backstage model found after turns (server/skills/suggest.js), how often it looks
+function renderCands({ h, guild, ui, body, fail }) {
+  const d = ui.cands;
+  if (!d) {
+    body.append(h('p.sk-note', t('skills.file.loading')));
+    return;
+  }
+  if (d.error) body.append(h('p.eq-error', d.error));
+  const reload = () => {
+    ui.cands = null;
+    guild.rerender();
+  };
+  // how often
+  const find = h(
+    'div.seg',
+    ['off', 'low', 'normal'].map((f) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: d.find === f ? 'on' : null,
+          disabled: guild.demo,
+          on: {
+            click: async () => {
+              try {
+                await api('PUT', '/api/skills/settings', { find: f });
+                reload();
+              } catch (err) {
+                fail(err);
+              }
+            },
+          },
+        },
+        t(`skills.cand.find.${f}`),
+      ),
+    ),
+  );
+  const job = d.job || {};
+  const jobLine = job.off ? t('skills.cand.job.off') : job.none ? t('skills.cand.job.none') : job.model ? t('skills.cand.job.model', { model: job.model.label || job.model.ref || '?' }) : '';
+  const last = d.last;
+  const lastLine = last ? t('skills.cand.last', { when: fmtWhen(last.at), what: t(`skills.cand.out.${last.outcome}`, { n: last.n || 0 }), s: last.ms ? (last.ms / 1000).toFixed(1) : '—' }) : t('skills.cand.lastNone');
+  body.append(
+    h(
+      'div.sk-cand-set',
+      h('div.sk-cand-row', h('b', t('skills.cand.find')), find),
+      h('small', t(`skills.cand.findHelp.${d.find || 'normal'}`)),
+      jobLine ? h('small', jobLine) : null,
+      h('small', `${d.today ? t('skills.cand.today', { n: d.today.scans, max: d.today.max }) : ''} · ${lastLine}`),
+    ),
+  );
+  const act = async (id, action) => {
+    try {
+      await api('POST', '/api/skills/candidates/act', { session: sessionId(guild), id, action });
+      reload();
+    } catch (err) {
+      fail(err);
+    }
+  };
+  const row = (c, buttons) =>
+    h(
+      'div.sk-cand-item',
+      { class: c.state },
+      h('div.sk-cand-ihead', h('b', c.title || c.name), h('code', c.name), c.seen > 1 ? h('small', t('skills.cand.seen', { n: c.seen })) : null, c.state === 'later' ? h('small.sk-cand-tag', t('skills.cand.laterDone')) : null),
+      c.why ? h('p', c.why) : null,
+      (c.steps || []).length ? h('ol', c.steps.map((s) => h('li', s))) : null,
+      (c.evidence || []).length ? h('details', h('summary', t('skills.cand.evidence')), h('pre.sk-code', c.evidence.join('\n'))) : null,
+      h('small.sk-note', [c.place === 'personal' ? t('skills.cand.placeHome') : t('skills.cand.placeRepo'), c.improves ? t('skills.cand.improves', { name: c.improves }) : '', c.lastAt ? fmtWhen(new Date(c.lastAt).getTime()) : '', c.model || ''].filter(Boolean).join(' · ')),
+      buttons.length && !guild.demo ? h('div.sk-acts', buttons) : null,
+    );
+  const items = d.items || [];
+  if (!items.length) body.append(h('p.sk-empty', t('skills.cand.empty')));
+  body.append(
+    h(
+      'div.sk-cands',
+      items.map((c) =>
+        row(c, [
+          c.state !== 'later' ? h('button.chip', { type: 'button', on: { click: () => act(c.id, 'later') } }, t('skills.cand.later')) : null,
+          h('button.chip', { type: 'button', on: { click: () => act(c.id, 'decline') } }, t('skills.cand.decline')),
+        ].filter(Boolean)),
+      ),
+    ),
+  );
+  if ((d.declined || []).length)
+    body.append(
+      h(
+        'details.sk-cand-old',
+        h('summary', t('skills.cand.declinedList', { n: d.declined.length })),
+        d.declined.map((c) => row(c, [h('button.chip', { type: 'button', on: { click: () => act(c.id, 'restore') } }, t('skills.cand.restore'))])),
+      ),
+    );
 }
 
 // HOW EACH AI GETS THEM

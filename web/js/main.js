@@ -764,6 +764,10 @@ function viewEvent(v, ev) {
     case 'rules.review.resolved':
       v.rulesGateDone(ev);
       break;
+    // a skill candidate found after the turn (server/skills/suggest.js): kept in the turn's record
+    case 'skill.candidate':
+      v.skillCandidate(ev);
+      break;
     default:
       break;
   }
@@ -2991,6 +2995,12 @@ const hub = new SessionHub({
     }
   },
   onStatus: (online) => bar.setOnline(online),
+  // a skill candidate for a turn that just ended: drawn under it when that turn is the newest one on screen
+  onNote: (ev) => {
+    const m = hub.get(ev.sessionId);
+    if (ev.type !== 'skill.candidate' || ev.sessionId !== focusId || !m || m.state === 'working' || m.state === 'blocked' || !m.lastTurn || m.lastTurn.id !== ev.turnId) return;
+    transcript.addSkillCandidate(ev);
+  },
 });
 const bar = new SessionBar($('sessions'), {
   hub,
@@ -3711,6 +3721,11 @@ $('btn-options').addEventListener('click', () => {
 });
 const grimoire = new Grimoire($('grimoire'), { sfx, onEditGlobal: () => options.open('instructions'), rulesReview });
 transcript.onContext = () => openGrimoire('agents');
+// a skill candidate's card in the LOG: "see in GUILD" opens GUILD → SKILLS → Candidates
+transcript.onSkills = () => {
+  guild.ui.skills = { ...(guild.ui.skills || {}), view: 'cands' };
+  guild.open('skills');
+};
 // the waiting card's stop button: only the prohibition suggestions stop, the turn goes on
 transcript.onRulesStop = () => {
   if (focusId) api('POST', `/api/sessions/${focusId}/rules/scan-stop`, {}).catch((err) => toast(err.message, C.red));

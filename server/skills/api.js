@@ -7,6 +7,9 @@
 //   DELETE /api/skills/item?session=&key=           the folder removed (repo and home only)
 //   POST   /api/skills/move {session, key, to}      repo ↔ home (the folder is moved; its count goes with it)
 //   POST   /api/skills/probe {session, harness}     which skills the harness sees, asked without a model call
+//   GET    /api/skills/candidates?session=          the candidates (suggest.js): open, declined, made, the last read
+//   POST   /api/skills/candidates/act {session, id, action: later | decline | restore}
+//   PUT    /api/skills/settings {find: off | low | normal}   how often a turn is read for candidates
 // The page's own action: no prohibition check (like the GRIMOIRE editors). Nothing here calls a model.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -134,8 +137,8 @@ export async function probe(workspace, harnessId, harnesses) {
   return { harness: harnessId, how: caps.skills, can: true, names: [...new Set(seen.map((x) => x.name.split(':').pop()))] };
 }
 
-// the route; deps: { store (sessions), harnesses, readJson, sendJson }
-export async function skillsRoute(req, res, url, p, m, { store, harnesses, readJson, sendJson }) {
+// the route; deps: { store (sessions), harnesses, scout (suggest.js SkillScout), readJson, sendJson }
+export async function skillsRoute(req, res, url, p, m, { store, harnesses, scout = null, readJson, sendJson }) {
   const q = url.searchParams;
   const sessionOf = (id) => store.get(String(id || ''));
   // a keyed error becomes an HTTP error in the requester's language (index.js writes it)
@@ -160,6 +163,22 @@ export async function skillsRoute(req, res, url, p, m, { store, harnesses, readJ
   if (p === '/api/skills/move' && m === 'POST') {
     const b = await readJson(req, 16 * 1024);
     return sendJson(res, 200, call(() => moveItem(sessionOf(b.session).workspace, b.key, b.to)));
+  }
+  // the candidates (part B, suggest.js): the list, an answer (later / decline / restore), how often to look
+  if (p === '/api/skills/candidates' && m === 'GET') {
+    if (!scout) return sendJson(res, 200, { find: 'off', items: [], declined: [], made: [], last: null });
+    return sendJson(res, 200, scout.list(sessionOf(q.get('session')).workspace));
+  }
+  if (p === '/api/skills/candidates/act' && m === 'POST') {
+    const b = await readJson(req, 16 * 1024);
+    const ws = sessionOf(b.session).workspace;
+    if (!scout) throw new HttpError(404, 'no candidates');
+    return sendJson(res, 200, { candidate: call(() => scout.act(ws, b.id, String(b.action || ''))) });
+  }
+  if (p === '/api/skills/settings' && m === 'PUT') {
+    const b = await readJson(req, 4096);
+    if (!scout) throw new HttpError(404, 'no candidates');
+    return sendJson(res, 200, call(() => scout.setSettings(b)));
   }
   if (p === '/api/skills/probe' && m === 'POST') {
     const b = await readJson(req, 16 * 1024);

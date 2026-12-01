@@ -186,6 +186,24 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     return;
   }
 
+  // "[skill-repeat]" in the prompt: a turn the skill candidates read (server/skills/suggest.js): a list, a read and the
+  // same command twice (each asks first; nothing really runs)
+  if (/\[skill-repeat\]/.test(prompt)) {
+    emit({ type: 'step.start', step: 1 });
+    await prefill(1);
+    await tool('r1', 'list_dir', { path: '.' }, 200, { summary: '2 entries', output: 'README.md\nscripts/' });
+    await tool('r2', 'read_file', { path: 'README.md' }, 200, { summary: '1/1 lines', output: '# demo' });
+    const command = 'npm run shot -- --phone';
+    for (const id of ['r3', 'r4']) {
+      await gatedTool(id, 'run_command', { command }, 300, { summary: L('モック: 実際には動かしていません', 'mock: nothing really ran'), output: '(mock)' }, workspace ? await describeForApproval('run_command', { command }, workspace) : { target: command, risk: 'medium' });
+    }
+    await stream('text.delta', L('同じコマンドを2回動かしました（モック）。', 'Ran the same command twice (mock).'), 80);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 1 });
+    emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+    return;
+  }
+
   // "skill:<name>" in the prompt: open that skill with use_skill (server/skills/; for demos and tests: the SKILL
   // CAST shows the skill's card). The skill's file is really read; nothing runs
   const sk = workspace ? prompt.match(/skill:([a-z0-9][a-z0-9-]{0,39})/i) : null;

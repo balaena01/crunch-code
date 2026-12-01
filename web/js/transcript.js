@@ -6,6 +6,7 @@ import { RANK_COLORS } from './radar.js';
 import { ic, equipGlyph } from './icons.js';
 import { imagesInArgs, imagesInMarkdown, addThumbs } from './media.js';
 import { scanCard } from './rules-review.js';
+import { api } from './api.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 // "C:\a\proj\AGENTS.md" → "proj"
@@ -274,6 +275,59 @@ export class Transcript {
     this.scroll(true);
     return view;
   }
+
+  // a skill candidate that came after the newest turn ended (main.js hub onNote)
+  addSkillCandidate(ev) {
+    if (this.view) this.view.skillCandidate(ev);
+  }
+}
+
+// a skill candidate's card under its turn (server/skills/suggest.js). Nothing happens unless a button is pressed:
+// "not needed" (declined: not shown again), "later", "see in GUILD" (GUILD → SKILLS → Candidates), "details" (the
+// steps and the record's lines it comes from). A candidate seen again is one line.
+function skillCard(tr, ev) {
+  const c = ev.candidate || {};
+  if (ev.again) {
+    const line = document.createElement('div');
+    line.className = 'sk-cand-again';
+    line.textContent = `🃏 ${t('skills.cand.again', { title: c.title || c.name || '', n: c.seen || 2 })}`;
+    return line;
+  }
+  const card = document.createElement('div');
+  card.className = 'sk-cand';
+  const paint = (cand) => {
+    const off = cand.state === 'declined';
+    card.classList.toggle('off', off);
+    card.innerHTML = `
+      <div class="sk-cand-head"><b>🃏 ${t('skills.cand.title')}</b>${cand.seen > 1 ? `<small>${esc(t('skills.cand.seen', { n: cand.seen }))}</small>` : ''}</div>
+      <div class="sk-cand-name">${esc(cand.title || cand.name)}</div>
+      ${cand.why ? `<div class="sk-cand-why">${esc(cand.why)}</div>` : ''}
+      <details class="sk-cand-more"><summary>${t('skills.cand.details')}</summary>
+        ${(cand.steps || []).length ? `<ol>${cand.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
+        ${(cand.evidence || []).length ? `<small>${t('skills.cand.evidence')}</small><pre>${esc(cand.evidence.join('\n'))}</pre>` : ''}
+      </details>
+      <div class="sk-cand-acts">${off ? `<span class="sk-cand-state">${t('skills.cand.declined')}</span><button type="button" class="chip mini" data-act="restore">${t('skills.cand.restore')}</button>` : `<button type="button" class="chip mini" data-act="decline">${t('skills.cand.decline')}</button><button type="button" class="chip mini" data-act="later"${cand.state === 'later' ? ' disabled' : ''}>${t(cand.state === 'later' ? 'skills.cand.laterDone' : 'skills.cand.later')}</button>`}<button type="button" class="chip mini" data-act="guild">${t('skills.cand.guild')}</button></div>`;
+  };
+  paint(c);
+  card.addEventListener('click', async (e) => {
+    const b = e.target.closest('button[data-act]');
+    if (!b) return;
+    const act = b.dataset.act;
+    if (act === 'guild') {
+      if (tr.onSkills) tr.onSkills();
+      return;
+    }
+    b.disabled = true;
+    try {
+      const r = await api('POST', '/api/skills/candidates/act', { session: tr.sid, id: c.id, action: act });
+      Object.assign(c, r.candidate);
+      paint(c);
+    } catch (err) {
+      b.disabled = false;
+      b.title = err.message;
+    }
+  });
+  return card;
 }
 
 class AssistantView {
@@ -819,6 +873,12 @@ class AssistantView {
     div.className = 'err';
     div.textContent = `✗ ${message}`;
     this.push(div, 'err');
+  }
+
+  // a skill candidate (server/skills/suggest.js): at the bottom of the turn, under its numbers
+  skillCandidate(ev) {
+    this.root.appendChild(skillCard(this.tr, ev));
+    this.tr.scroll();
   }
 
   finish(stats) {

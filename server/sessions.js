@@ -198,6 +198,7 @@ export class SessionStore {
     this.equipments = null; // installed equipment (server/equipments/), set by index.js
     this.rulesDeps = null; // { config, settings, harnesses }: prohibition suggestions on a first prompt (rules-suggest.js), set by index.js
     this.bossLines = null; // the BOSS's one-line description (server/boss-line.js), set by index.js
+    this.scout = null; // the skill candidates after a turn (server/skills/suggest.js), set by index.js
     this.sessions = new Map();
     this.runs = new Map();
     this.subs = new Set();
@@ -1016,6 +1017,30 @@ export class SessionStore {
     run.listeners.clear();
     this.broadcast(s);
     if (outcome !== 'aborted') this.alert(s, outcome === 'ok' ? 'done' : 'fail', { summary: short(outcome === 'ok' ? headline(run.answer) : run.error || 'failed', 80) });
+    // skill candidates (server/skills/suggest.js): the turn's short record may be read in the background. The
+    // session itself does nothing and waits for nothing
+    if (this.scout) {
+      try {
+        this.scout.afterTurn({ s, run, rec, outcome });
+      } catch (err) {
+        console.warn(`  ! skill candidates: ${short(err && err.message, 200)}`);
+      }
+    }
+  }
+
+  // something found about a finished turn (a skill candidate): kept in the turn's record (the LOG draws it when the
+  // session is opened again) and told to every page (/api/events: the open LOG draws it under that turn now)
+  noteTurn(sessionId, turnId, ev) {
+    const s = this.sessions.get(sessionId);
+    if (!s || !ev || !ev.type) return false;
+    const rec = s.turns.find((t) => t.id === turnId);
+    if (!rec) return false;
+    if (!Array.isArray(rec.events)) rec.events = [];
+    rec.events.push({ ...ev, t: Date.now() });
+    this.save(s, true);
+    const out = { ...ev, type: ev.type, sessionId, turnId };
+    for (const res of this.subs) writeSSE(res, out);
+    return true;
   }
 
   // a phone notification for something worth coming back for (never blocks the turn)
