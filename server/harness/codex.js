@@ -278,20 +278,40 @@ const DECISION = { allow: 'accept', always: 'accept', deny: 'decline' };
 
 // what Codex can do for the prohibitions (server/prohibitions.js): it asks only for what leaves its read-only
 // sandbox (no hook for reads), a decline carries no words, and developerInstructions are read when the thread
-// starts only (sessions.js sends what changed before the prompt: notice)
-export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: false };
+// starts only (sessions.js sends what changed before the prompt: notice).
+// For the backstage model (server/backstage.js): answers in a JSON schema (outputSchema), tools off (NO_TOOLS)
+export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: false, structured: 'schema', toolsOff: true };
+
+// the backstage model's thread: no shell, no web search, no apps, and every MCP server and plugin of the user's own
+// Codex config turned off (config overrides on thread/start; Codex 0.172 takes them and names any it does not
+// know in a configWarning). apply_patch stays, but it asks (read-only sandbox) and every question is refused.
+export function noToolsConfig(home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')) {
+  const config = { features: { shell_tool: false, apps: false, web_search_request: false }, web_search: 'disabled', mcp_servers: {}, plugins: {} };
+  let text = '';
+  try {
+    text = fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
+  } catch {
+    return config;
+  }
+  // [mcp_servers.name] / [mcp_servers."name"] and [plugins."name"] (not their sub-tables such as .env)
+  for (const m of text.matchAll(/^\s*\[\s*(mcp_servers|plugins)\.("([^"]+)"|([A-Za-z0-9_-]+))\s*\]\s*$/gm)) {
+    const name = m[3] || m[4];
+    if (name) config[m[1]][name] = { enabled: false };
+  }
+  return config;
+}
 
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt,
 //           resume, onSession, jsonSchema }) — resolves when the turn is over
 // scratch: the session's scratch folder (named in appendSystemPrompt; its paths count as inside)
 // notice: words before the prompt (sessions.js harnessNotice), as a <system-reminder>
-export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '' }) {
+export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '', noTools = false }) {
   const b = bin();
   if (!b) throw new Error('Codex (codex) is not installed');
   const last = messages[messages.length - 1];
   const tempFiles = [];
   // the session's equipment as MCP servers Codex runs itself, asking before every use (prompt)
-  const cx = equipKit ? equipKit.codexConfig() : null;
+  const cx = equipKit && !noTools ? equipKit.codexConfig() : null;
   const asEquip = (server, tool) => (cx && cx.ids.includes(server) ? equipKit.resolve(`${server}/${tool}`) : null);
   const s = new AppServer(b, { cwd: workspace, extraArgs: cx ? cx.args : [], env: cx ? cx.env : null });
   let step = 0;
@@ -557,7 +577,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         opened = null; // the old thread is gone: start a new one
       }
     }
-    if (!opened) opened = await s.request('thread/start', { cwd: workspace, ...(model && model !== 'default' ? { model } : {}), ...POLICY, sandbox, threadSource: 'user', ...(appendSystemPrompt ? { developerInstructions: appendSystemPrompt } : {}) });
+    if (!opened) opened = await s.request('thread/start', { cwd: workspace, ...(model && model !== 'default' ? { model } : {}), ...POLICY, sandbox, threadSource: 'user', ...(appendSystemPrompt ? { developerInstructions: appendSystemPrompt } : {}), ...(noTools ? { ephemeral: true, config: noToolsConfig() } : {}) });
     threadId = opened.thread && opened.thread.id;
     if (threadId && onSession) onSession(threadId);
     const input = toInput(last && last.content, tempFiles);

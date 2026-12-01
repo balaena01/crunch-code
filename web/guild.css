@@ -582,3 +582,12 @@ body.calm .gd-card *, body.calm .gd-card { animation-iteration-count: 1 !importa
 .gd-oldof { font: 10px var(--mono); color: var(--dim); margin: -2px 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gd-autobench { margin-top: 6px; font-size: 11px; color: var(--dim); line-height: 1.4; }
 .gd-dnewer { display: block; font-size: 11px; color: var(--dim); font-style: normal; }
+/* SETTINGS → the backstage model (web/js/guild.js renderBackstage) */
+.gd-bs { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.gd-bs-now { font-size: 12px; color: var(--ink); line-height: 1.5; }
+.gd-bs-now p { margin: 0; overflow-wrap: anywhere; }
+.gd-bs-steps { margin: 4px 0 0; padding: 0; list-style: none; color: var(--dim); }
+.gd-bs-steps li { overflow-wrap: anywhere; }
+.gd-bs-steps li.st-pick { color: var(--ink); }
+.gd-bs-warn { color: #ffb454; }
+.gd-bs-data { margin: 6px 0 0; font-size: 11px; color: var(--dim); line-height: 1.5; overflow-wrap: anywhere; }

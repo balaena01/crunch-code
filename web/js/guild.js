@@ -54,7 +54,7 @@ const NEEDS = {
   policy: { req: ['policy'], opt: ['profiles', 'catalog', 'roster'] },
   types: { req: ['catalog'] },
   workflows: { req: ['workflows'], opt: ['catalog', 'profiles'] },
-  settings: { req: ['config'], opt: ['profiles', 'roster'] },
+  settings: { req: ['config'], opt: ['profiles', 'roster', 'backstage'] },
   kernel: { req: ['kernel'] },
 };
 
@@ -95,6 +95,7 @@ const CONFIG_DEFAULTS = {
   workerCommitHooks: false,
   kernelMode: 'shadow',
   kernelLeaseMs: 600000,
+  backstage: { model: 'auto', jobs: { prohibitions: 'same' } },
 };
 
 // ── small helpers ─────────────────────────────────────────────────────
@@ -3032,6 +3033,8 @@ export class Guild {
     const touch = () => this.touch('settings');
     const B = this.body;
 
+    this.renderBackstage(c, touch);
+
     B.append(sec(t('guild.set.raid'), t('guild.set.raidHelp')));
     const auth = h('div.gd-auth', { role: 'radiogroup', 'aria-label': t('guild.set.authority') });
     for (const n of [1, 2, 3]) {
@@ -3237,6 +3240,67 @@ export class Guild {
     const r = await this.put(`${API}/config`, v);
     this.cache.config = r && typeof r === 'object' && 'maxParallel' in r ? r : v;
     delete this.drafts.settings;
+    delete this.cache.backstage; // what each job uses now is read again next time
     this.onChanged('config', this.cache.config);
+  }
+
+  // the backstage model (server/backstage.js): a model for small jobs, 'auto' by default. "Now" says which model
+  // auto picks and why (each step: ✓ picked, ・ usable, ✗ none / not signed in / nearly used up / stopped)
+  renderBackstage(c, touch) {
+    const B = this.body;
+    const bs = this.cache.backstage || null;
+    if (!c.backstage || typeof c.backstage !== 'object' || c.backstage === CONFIG_DEFAULTS.backstage) c.backstage = clone(c.backstage && typeof c.backstage === 'object' ? c.backstage : CONFIG_DEFAULTS.backstage);
+    if (!c.backstage.jobs) c.backstage.jobs = { prohibitions: 'same' };
+    B.append(sec(t('guild.set.backstage'), t('guild.set.backstageHelp')));
+    const choices = (bs && bs.choices) || [];
+    const fixed = ['same', 'auto', 'off'];
+    const opts = (withSame, cur) => {
+      const list = [...(withSame ? [{ value: 'same', label: `↑ ${t('guild.bs.same')}` }] : []), { value: 'auto', label: `✦ ${t('guild.bs.auto')}` }, { value: 'off', label: `✕ ${t('guild.bs.off')}` }];
+      if (choices.length) list.push({ group: t('guild.bs.models'), items: choices.map((m) => ({ value: m.ref, label: `${m.providerLabel} · ${m.label}${m.ready ? '' : ` (${m.reason || t('guild.bs.notReady')})`}` })) });
+      // a saved model that is not listed now stays visible
+      if (cur && !fixed.includes(cur) && !choices.some((m) => m.ref === cur)) list.push({ value: cur, label: `⚠ ${cur}` });
+      return list;
+    };
+    const now = h('div.gd-bs-now');
+    const paint = () => {
+      now.textContent = '';
+      const want = c.backstage.model;
+      if (want === 'off') {
+        now.append(h('p', t('guild.bs.nowOff')));
+        return;
+      }
+      if (want !== 'auto') {
+        const m = choices.find((x) => x.ref === want);
+        now.append(h('p', t('guild.bs.nowChosen', { model: m ? `${m.providerLabel} · ${m.label}` : want })));
+        if (m && !m.ready) now.append(h('p.gd-bs-warn', t('guild.bs.chosenNotReady', { why: m.reason || t('guild.bs.notReady') })));
+        return;
+      }
+      if (!bs || !bs.auto) {
+        now.append(h('p', t('guild.bs.nowUnknown')));
+        return;
+      }
+      const pick = bs.auto.ref ? choices.find((x) => x.ref === bs.auto.ref) : null;
+      now.append(h('p', bs.auto.ref ? t('guild.bs.now', { model: pick ? `${pick.providerLabel} · ${pick.label}` : bs.auto.label || bs.auto.ref }) : t('guild.bs.nowNone')));
+      const steps = h('ul.gd-bs-steps');
+      for (const s of bs.auto.steps || []) {
+        const mark = s.state === 'pick' ? '✓' : s.state === 'spare' ? '·' : '✗';
+        const state = t(`guild.bs.st.${s.state}`, { pct: s.pct || 0 });
+        steps.append(h(`li.st-${s.state}`, `${mark} ${t(`guild.bs.step.${s.id}`)}: ${state}${s.label && s.state !== 'none' ? ` (${s.label})` : ''}`));
+      }
+      now.append(steps);
+    };
+    const modelSel = select(opts(false, c.backstage.model), c.backstage.model, (v) => {
+      c.backstage.model = v;
+      paint();
+      touch();
+    });
+    paint();
+    B.append(row(t('guild.set.bsModel'), t('guild.set.bsModelHelp'), h('div.gd-bs', modelSel, now), 'stack'));
+    const jobSel = select(opts(true, c.backstage.jobs.prohibitions), c.backstage.jobs.prohibitions || 'same', (v) => {
+      c.backstage.jobs.prohibitions = v;
+      touch();
+    });
+    B.append(row(t('guild.set.bsJob.prohibitions'), t('guild.set.bsJobHelp'), jobSel));
+    B.append(h('p.gd-bs-data', t('guild.set.bsData')));
   }
 }

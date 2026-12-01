@@ -5,6 +5,7 @@ import { typeInfo, typeLabel, authOf } from './orch.js';
 import { RANK_COLORS } from './radar.js';
 import { ic, equipGlyph } from './icons.js';
 import { imagesInArgs, imagesInMarkdown, addThumbs } from './media.js';
+import { scanCard } from './rules-review.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 // "C:\a\proj\AGENTS.md" → "proj"
@@ -602,6 +603,67 @@ class AssistantView {
     b.disabled = true;
     b.classList.add(`done-${ev.action}`);
     b.querySelector('em').textContent = { start: t('party.tr.gateStart'), cancel: t('party.tr.gateCancel'), replan: t('party.tr.gateReplan') }[ev.action] || ev.action;
+  }
+
+  // ── the prohibition suggestions on a first prompt (server/rules-suggest.js) ──
+  // the waiting card (seconds, model, characters, the stop button); it folds into one line when the scan ends
+  rulesScan(ev) {
+    // a finished turn shown again folds the card at once (its end event follows)
+    this.scanCard = scanCard({ model: ev.model, files: ev.files, at: ev.at || ev.t || Date.now(), onStop: this.tr.onRulesStop ? () => this.tr.onRulesStop() : null });
+    this.scanModel = (ev.model && ev.model.label) || '';
+    this.push(this.scanCard.el, 'rules');
+  }
+
+  rulesProgress(ev) {
+    if (this.scanCard) this.scanCard.progress(ev.chars || 0);
+  }
+
+  rulesScanEnd(ev) {
+    const s = ((ev.ms || 0) / 1000).toFixed(1);
+    const model = this.scanModel || (ev.model && ev.model.label) || '';
+    const text = {
+      candidates: t('rules.scan.done', { n: ev.n || 0, s, model }),
+      none: t('rules.scan.none', { s }),
+      stopped: t('rules.scan.stopped'),
+      badJson: t('rules.scan.badJson', { model }),
+      timeout: t('rules.scan.timeout'),
+      error: t('rules.scan.error', { error: ev.error || '?' }),
+    }[ev.outcome] || ev.outcome;
+    const bad = !['candidates', 'none', 'stopped'].includes(ev.outcome);
+    if (this.scanCard) {
+      this.scanCard.end(text, bad ? 'bad' : '');
+      this.scanCard = null;
+    } else (bad ? this.notice(text) : this.raidLine('📜', text, 'rules'));
+  }
+
+  rulesSkip(ev) {
+    if (ev.reason === 'busy') this.notice(t('rules.scan.skip.busy', { seq: (ev.other && ev.other.seq) || '?', title: (ev.other && ev.other.title) || '' }));
+    else if (ev.reason === 'unreadable') this.notice(t('rules.scan.skip.unreadable'));
+    else if (ev.reason === 'noModel') this.notice(ev.why === 'notReady' || ev.why === 'held' ? t(`rules.scan.skip.${ev.why}`, { label: ev.label || '?' }) : t('rules.scan.skip.noModel'));
+  }
+
+  // the review: a button that brings it back if it was closed
+  rulesGate(gate = {}) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'party-gate rules-gate';
+    b.dataset.act = 'rules';
+    b.dataset.gate = gate.gateId || '';
+    b.innerHTML = '<i>📜</i><b></b><span></span><em></em>';
+    b.querySelector('b').textContent = t('rules.rv.title');
+    b.querySelector('span').textContent = t('rules.tr.gate', { n: (gate.candidates || []).length });
+    b.querySelector('em').textContent = t('rules.tr.gateOpen');
+    this.gates = this.gates || new Map();
+    this.gates.set(gate.gateId, b);
+    this.push(b, 'gate');
+  }
+
+  rulesGateDone(ev) {
+    const b = this.gates && this.gates.get(ev.gateId);
+    if (!b) return;
+    b.disabled = true;
+    b.classList.add(`done-${ev.action}`);
+    b.querySelector('em').textContent = ev.action === 'save' ? t('rules.tr.doneSave', { a: (ev.added || 0) + (ev.edited || 0), d: ev.declined || 0 }) : ev.action === 'later' ? t('rules.tr.doneLater') : t('rules.tr.doneCancel');
   }
 
   // orch.end: who did what, the merge, kept branches and hero stat changes

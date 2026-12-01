@@ -25,6 +25,7 @@ import crypto from 'node:crypto';
 import { estimateTokens } from './tokens.js';
 import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, PERMISSION_MODES } from './approvals.js';
 import { promptMaterial } from './prohibitions.js';
+import { rulesCheck } from './rules-suggest.js';
 import { prohibitionRules } from './prompt.js';
 import { gitBranch } from './settings.js';
 import { contextUpdate, inspect, replyRules, scratchRules, editRules } from './prompt.js';
@@ -194,6 +195,7 @@ export class SessionStore {
     this.settings = settings;
     this.notify = null; // (kind, session, extra): a phone notification (server/push.js), set by index.js
     this.equipments = null; // installed equipment (server/equipments/), set by index.js
+    this.rulesDeps = null; // { config, settings, harnesses }: prohibition suggestions on a first prompt (rules-suggest.js), set by index.js
     this.sessions = new Map();
     this.runs = new Map();
     this.subs = new Set();
@@ -294,9 +296,14 @@ export class SessionStore {
 
   meta(s) {
     const run = this.runs.get(s.id);
-    // an open party gate is the strongest "needs you": it comes before any approval
+    // an open gate is the strongest "needs you": it comes before any approval. party: PARTY SELECT; rules: the
+    // review of the prohibition suggestions (server/rules-suggest.js)
     const gate = run && run.gate ? run.gate.public : null;
-    const gatePending = gate ? { id: gate.gateId, kind: 'party', tool: 'party', target: `${(gate.tasks || []).length} slots`, risk: 'low', at: run.gate.at || run.startedAt } : null;
+    const gatePending = !gate
+      ? null
+      : run.gate.kind === 'rules'
+        ? { id: gate.gateId, kind: 'rules', tool: 'rules', target: `${(gate.candidates || []).length} candidates`, count: (gate.candidates || []).length, risk: 'low', at: run.gate.at || run.startedAt }
+        : { id: gate.gateId, kind: 'party', tool: 'party', target: `${(gate.tasks || []).length} slots`, risk: 'low', at: run.gate.at || run.startedAt };
     const pending = gatePending || (run && run.pending.size ? [...run.pending.values()][0] : null);
     // everything that waits for an answer, oldest first (the cards of other sessions and the BOSS QUEUE)
     const pendings = run ? [...(gatePending ? [gatePending] : []), ...run.pending.values()].sort((a, b) => (a.at || 0) - (b.at || 0)) : [];
@@ -593,8 +600,17 @@ export class SessionStore {
     // the equipment: our agent loop, the mock, Claude Code and Codex wear it (the ACP CLIs keep their own MCP
     // setup); only our loop reads the listing reminder (the harnesses see the MCP tools themselves)
     const kit = equipWorksFor(model) && this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: s.workspace }) : null;
-    const ctx = model.provider === 'harness' ? { add: [], event: null } : contextUpdate(s.messages, s.workspace, new Date(), kit);
-    s.messages.push(...ctx.add, { role: 'user', content });
+    // the reminders our loop reads (AGENTS.md, the rules and prohibitions, date / branch) and the prompt. The first
+    // prompt of a new session waits for the prohibition suggestions first (server/rules-suggest.js), so the items
+    // the user adds there are in the reminders of this very turn
+    let ctxEvent = null;
+    const addContext = () => {
+      const ctx = model.provider === 'harness' ? { add: [], event: null } : contextUpdate(s.messages, s.workspace, new Date(), kit);
+      s.messages.push(...ctx.add, { role: 'user', content });
+      ctxEvent = ctx.event;
+    };
+    const rulesFirst = s.turns.length === 0 && !!this.rulesDeps;
+    if (!rulesFirst) addContext();
     const run = {
       mark,
       turnId: `${s.id}-${s.turns.length + 1}-${now.toString(36)}`,
@@ -631,7 +647,6 @@ export class SessionStore {
     this.save(s, true);
     this.broadcast(s);
     // the context event (AGENTS.md loaded / date / branch) follows the runner's turn.start
-    let ctxEvent = ctx.event;
     const emit = (ev) => {
       this.onEvent(s, run, { t: Date.now(), ...ev });
       if (ctxEvent && ev.type === 'turn.start') {
@@ -664,6 +679,17 @@ export class SessionStore {
           s.harnessSessions = { ...(s.harnessSessions || {}), [model.harness]: hid };
         };
         const replyLang = resolveReplyLang(this.settings.replyLang, uiLang);
+        if (rulesFirst) {
+          // prohibition suggestions from CLAUDE.md / AGENTS.md: nothing happens when they did not change; a failure
+          // here never stops the turn
+          try {
+            await rulesCheck({ who: { id: s.id, seq: s.seq, title: s.title }, workspace: s.workspace, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), deps: this.rulesDeps });
+          } catch (err) {
+            if (!run.ac.signal.aborted) emit({ type: 'rules.scan.end', outcome: 'error', error: short(err && err.message, 200) });
+          }
+          if (run.ac.signal.aborted) return;
+          addContext();
+        }
         if (orchestrate) {
           // a RAID: the orchestrator plans, runs worker dispatches, and emits turn.end with its report
           await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask', equipFor: (ws, ids) => (this.equipments ? this.equipments.kit(ids && ids.length ? ids : this.equippedOf(s), { workspace: ws }) : null) });
@@ -716,9 +742,10 @@ export class SessionStore {
     return true;
   }
 
-  // ── the party gate (orchestrator) ──────────────────────────────────────
-  // gate = { id, kind:'party', public, validate(body) } → resolves with validate's value, or
-  // { action:'cancel' } when the turn is stopped
+  // ── gates: the party gate (orchestrator), the review of the prohibition suggestions ──
+  // gate = { id, kind: 'party' | 'rules', public, validate(body) } → resolves with validate's value, or
+  // { action:'cancel' } when the turn is stopped. Its events: orch.party.request / .resolved, or
+  // rules.review.request / .resolved
   openGate(s, run, gate) {
     return new Promise((resolve) => {
       const onAbort = () => {
@@ -743,23 +770,24 @@ export class SessionStore {
         return;
       }
       run.ac.signal.addEventListener('abort', onAbort, { once: true });
-      this.onEvent(s, run, { t: Date.now(), type: 'orch.party.request', gate: gate.public });
+      this.onEvent(s, run, { t: Date.now(), type: gate.kind === 'rules' ? 'rules.review.request' : 'orch.party.request', gate: gate.public });
     });
   }
 
-  // POST /api/sessions/:id/orch/party
-  answerGate(id, body = {}) {
+  // POST /api/sessions/:id/orch/party (kind 'party'), POST /api/sessions/:id/rules/review (kind 'rules')
+  answerGate(id, body = {}, kind = 'party') {
     const s = this.get(id);
     const run = this.runs.get(id);
-    if (!run) throw httpError(404, 'err.orch.noRun');
-    if (!run.gate || run.gate.id !== String(body.gateId || '')) throw httpError(409, 'err.gateStale');
+    if (!run) throw httpError(404, kind === 'rules' ? 'err.rules.review.stale' : 'err.orch.noRun');
+    if (!run.gate || run.gate.id !== String(body.gateId || '') || (run.gate.kind || 'party') !== kind) throw httpError(409, kind === 'rules' ? 'err.rules.review.stale' : 'err.gateStale');
     const g = run.gate;
     const value = g.validate ? g.validate(body) : { action: body.action }; // throws 400: the gate stays open
     run.gate = null;
-    this.onEvent(s, run, { t: Date.now(), type: 'orch.party.resolved', gateId: g.id, action: value.action });
+    if (kind === 'rules') this.onEvent(s, run, { t: Date.now(), type: 'rules.review.resolved', gateId: g.id, action: value.action, added: value.added || 0, edited: value.edited || 0, declined: value.declined || 0 });
+    else this.onEvent(s, run, { t: Date.now(), type: 'orch.party.resolved', gateId: g.id, action: value.action });
     g.resolve(value);
     this.broadcast(s);
-    return { ok: true };
+    return { ok: true, ...(kind === 'rules' ? { action: value.action, added: value.added || 0, edited: value.edited || 0, declined: value.declined || 0 } : {}) };
   }
 
   gate(id) {
@@ -877,6 +905,24 @@ export class SessionStore {
       case 'orch.party':
         run.phase = 'raid';
         run.activity = '⚔ RAID START';
+        urgent = true;
+        break;
+      case 'rules.scan.start':
+        run.phase = 'rules';
+        run.activity = '📜 RULES SCAN';
+        urgent = true;
+        break;
+      case 'rules.review.request':
+        run.phase = 'rules';
+        run.activity = '📜 RULES REVIEW';
+        urgent = true;
+        // a phone notification with the BOSS switch, in its own words
+        this.alert(s, 'boss', { rules: ((ev.gate && ev.gate.candidates) || []).length });
+        break;
+      case 'rules.scan.end':
+      case 'rules.review.resolved':
+        run.phase = 'prefill';
+        run.activity = '⛏ PREFILL…';
         urgent = true;
         break;
       case 'orch.review':

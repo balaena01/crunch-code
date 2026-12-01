@@ -210,8 +210,9 @@ const within = (dir, p) => {
 };
 
 // what Claude Code can do for the prohibitions (server/prohibitions.js): its PreToolUse hook shows every tool
-// call before it runs, a deny carries words for the model, and the appended prompt is given every turn
-export const CAPS = { preToolHook: true, reasons: true, instructionsEachTurn: true };
+// call before it runs, a deny carries words for the model, and the appended prompt is given every turn.
+// For the backstage model (server/backstage.js): answers in a JSON schema (--json-schema), every tool off (--tools "")
+export const CAPS = { preToolHook: true, reasons: true, instructionsEachTurn: true, structured: 'schema', toolsOff: true };
 
 // the change a file tool makes, for the prohibitions' operation (details.op.change)
 function changeOf(name, input) {
@@ -358,7 +359,7 @@ export function runTurn(opts) {
   return stopProcess(prev.child, prev.exited).then(() => startTurn(b, opts, true));
 }
 
-function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null }, stoppedPrev) {
+function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false }, stoppedPrev) {
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
   // READ ONLY uses plan mode so Claude plans instead of trying edits that would be refused
@@ -369,11 +370,13 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
   if (resume) args.push('--resume', resume);
   if (appendSystemPrompt) args.push('--append-system-prompt', appendSystemPrompt);
   if (jsonSchema) args.push('--json-schema', JSON.stringify(jsonSchema));
-  if (Array.isArray(disallowedTools) && disallowedTools.length) args.push('--disallowedTools', disallowedTools.join(','));
+  // the backstage model (server/backstage.js): no built-in tool, no MCP server, nothing kept to resume
+  if (noTools) args.push('--tools', '', '--strict-mcp-config', '--no-session-persistence');
+  else if (Array.isArray(disallowedTools) && disallowedTools.length) args.push('--disallowedTools', disallowedTools.join(','));
   if (maxTurns) args.push('--max-turns', String(maxTurns));
   // the session's equipment: Claude Code runs the MCP servers itself and asks before each use (can_use_tool);
   // its tools "mcp__<equipment>__<tool>" are shown and approved as the equipment's own
-  const mcp = equipKit ? equipKit.harnessConfig() : null;
+  const mcp = equipKit && !noTools ? equipKit.harnessConfig() : null;
   if (mcp) args.push('--mcp-config', mcp.file);
   const asEquip = (name) => {
     const m = /^mcp__(.+?)__(.+)$/.exec(String(name || ''));

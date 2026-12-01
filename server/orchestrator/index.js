@@ -22,6 +22,7 @@ import { PLAN_SCHEMA, SPECIFY_SCHEMA, PLANNER_SYSTEM, plannerPrompt, specifyProm
 import { askJson } from './structured.js';
 import { assign, nextCandidate, providerOf, benchMatcher, raidBench, olderVersions, newestVersions } from './policy.js';
 import { nearLimit, limitHolds } from '../usage.js';
+import { canBackstage } from '../backstage.js';
 import { runDag } from './scheduler.js';
 import { newDispatch, workerPrompt, runDispatch, endDispatchStreams, summaryOf } from './worker.js';
 import { detect, dirtyFiles, Worktrees, cleanupRecorded, WORKTREES_DIR } from './worktree.js';
@@ -66,7 +67,7 @@ export class Orchestrator {
     this.settings = settings;
     this.harnesses = harnesses;
     this.runner = runner;
-    this.store = new OrchStore({ resolveModel: (ref) => settings.resolve(ref) });
+    this.store = new OrchStore({ resolveModel: (ref) => settings.resolve(ref), backstageOk: (ref) => canBackstage(settings.resolve(ref), (id) => harnesses.caps(id)) });
     this.stats = new Stats();
     this.raids = new Map(); // sessionId → Raid
   }

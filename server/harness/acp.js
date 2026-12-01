@@ -158,8 +158,9 @@ function toolArgs(u) {
 }
 
 // what an ACP agent can do for the prohibitions (server/prohibitions.js): it asks only for the tools it wants
-// permission for (no hook for reads), an answer carries no words, and our words go with every prompt
-export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: true };
+// permission for (no hook for reads), an answer carries no words, and our words go with every prompt.
+// Not a backstage model (server/backstage.js): no JSON schema for its answer, and its read tools can't be turned off
+export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: true, structured: 'text', toolsOff: false };
 
 // what a permission request is, in BOSS ENCOUNTER terms
 // (a command: which shell the CLI uses is not said, so the line is read the stricter way: cmd.exe on Windows;
