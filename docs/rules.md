@@ -4,7 +4,7 @@
 
 - 画面: 📜 GRIMOIRE の RULES のページで、見る・足す・直す・消す・有効と無効を切り替える。
 - AI へ: 全部のハーネス（自前のループ、Claude Code、Codex、Gemini CLI、Grok、偽の AI）に、同じ文で前もって渡す。CLAUDE.md・AGENTS.md の中身は写さない（ハーネスが自分で読むため）。
-- 仕組み: `server/prohibitions.js`（読み書き）、`server/prohibit-match.js`（当てはめ）、`server/approvals.js`（止める場所）、`web/js/hazard.js`（警告の場面）。
+- 仕組み: `server/prohibitions.js`（読み書き）、`server/prohibit-match.js`（当てはめ）、`server/approvals.js`（止める場所）、`web/js/hazard.js`（警告の場面）、`server/rules-suggest.js`・`web/js/rules-review.js`（CLAUDE.md・AGENTS.md からの候補）、`server/backstage.js`（裏方モデル）。
 
 ## ルール: `.crunch/rules.md`
 
@@ -56,8 +56,9 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 | `examples` | 当たる操作の例。`$ ` で始まればコマンド、そうでなければ「その場所に書く」操作。GRIMOIRE で、当たるか（✓ / ✗）を出す |
 | `enabled` | `false` なら当てはめず、AI にも渡さない |
 | `source` | 元の場所（ファイル・行・そのときのハッシュ） |
-| `by` | `user`（人が書いた）・`ai`（AI の依頼で入った）。CLAUDE.md・AGENTS.md から候補を出す仕組み（次の作業）が `suggested` を使う |
-| `sources` | 候補を出すときに見た元のファイルの印（sha256）。次の作業で、元のファイルが変わったかを比べるのに使う |
+| `by` | `user`（人が書いた）・`ai`（AI の依頼で入った）・`suggested`（CLAUDE.md・AGENTS.md の候補から入った。下の「CLAUDE.md・AGENTS.md からの候補」） |
+| `sources` | 候補を出したときに読んだ元のファイルの印（sha256）。新しいセッションで、元のファイルが変わったかを比べるのに使う |
+| `declined` | 候補のうち「入れない」を選んだもの（`text`・`source`・`at`）。次に元のファイルが変わったとき、同じ候補をもう出さない。1件もなければ欄ごと書かない |
 
 - `commands` も `paths` も空のものは「指示だけ」。AI に渡すが、止めない。画面でも分けて出す。
 - 書くときは、2つの空白で字下げした JSON で、配列は1行に1つ（git の差分が小さくなる）。
@@ -231,5 +232,89 @@ To ask for a change to a prohibition, call request_prohibition_change.
 | `DELETE /api/sessions/:id/prohibitions/:pid` | 消す。組み込みは 403 |
 | `PUT /api/sessions/:id/prohibitions/file` | ファイル全体を書く（`{ text, approvalId? }`。警告の「中身を直して入れる」。`approvalId` の操作は通さず、AI に伝える） |
 | `POST /api/sessions/:id/prohibitions/test` | 書きかけの禁則事項（`{ item, approvalId? }`）: 待っている操作に当たるか、例が当たるか、同じ意味で当たる形 |
+| `POST /api/sessions/:id/rules/review` | 候補の確認の答え（`{ gateId, action: 'save' \| 'later', decisions }`）。最初の指示の答え待ちでも、GRIMOIRE で開いたものでも同じ |
+| `POST /api/sessions/:id/rules/scan-stop` | 待ち時間の表示の「やめる」。候補を出すことだけを止める |
+| `POST /api/sessions/:id/rules/suggest` | GRIMOIRE の「確認」。答えは `{ review }` か `{ outcome }`（`same`・`noModel` など）。リクエストを閉じるとモデルも止まる |
+| `GET /api/sessions/:id/rules/backstage` | 禁則事項の候補に、今どのモデルを使うか |
+| `GET /api/orchestrator/backstage` | 裏方モデルの設定、「自動」の今の選び先と理由、選べるモデル（GUILD → SETTINGS） |
 
 追加・直す・消すのあとは、そのリポジトリで待っている警告を全部当てはめ直す。
+
+## CLAUDE.md・AGENTS.md からの候補
+
+新しいセッションに最初の指示が届いたら、AI に渡す前に、CLAUDE.md・AGENTS.md から禁則事項の候補を出す。仕組みは `server/rules-suggest.js`、画面は `web/js/rules-review.js`。
+
+### 比べるファイル
+
+- リポジトリの根元から作業フォルダまでの、各フォルダの `CLAUDE.md` と `AGENTS.md`（両方。空のファイルは数えない）。
+- 印は sha256。先頭の BOM を外し、CRLF を LF にしてから取る（Windows と Linux で取り出した同じファイルが同じ印になる）。
+- CLAUDE.md の `@ファイル`（読み込み）の先、`CLAUDE.local.md`、`.claude/CLAUDE.md` は見ない。
+
+### 候補を出す・出さない
+
+上から順に見て、最初に当てはまった行のとおりにする。比べるのはファイルを読むだけなので、待たせない。
+
+| 状態 | すること |
+|---|---|
+| 裏方モデルの「禁則事項の候補」が「使わない」 | 何もしない |
+| CLAUDE.md も AGENTS.md もない | 何もしない |
+| `.crunch/prohibitions.json` が読めない | 何もしない。LOG に1行 |
+| 今あるファイルが全部、`sources` に同じ印である（消えたファイルは数えない） | 何もしない |
+| ファイルの組が、データフォルダの記録（「あとで」「やめる」「新しい候補なし」）と同じ | 何もしない |
+| 別のセッションが同じリポジトリで、候補を出している・確認の画面を出している | 何もしない。LOG に1行 |
+| 裏方モデルがない | 候補を出さない。LOG に1行 |
+| それ以外（一覧がない、ファイルが増えた・変わった） | 候補を出す |
+
+### 流れ
+
+1. タブは WORKING。LOG に待ち時間のカード（読ませているファイルと行数、モデル、秒数、受け取った文字数、「やめる」）。
+2. 裏方モデルが、決まった形の JSON で候補を返す（20 件まで）。サーバーが確かめてから出す:
+   - コマンドの形は、当てはめで読めないものを外す。形が1つもなければ「指示だけ」。
+   - モデルが写した元の文をファイルの中で探して、行番号をサーバーが決める。見つからなければ行番号なし。
+   - 当たる例・当たらない例を、本物の当てはめにかける。合わないものに ⚠。
+   - 今の一覧・`declined`・組み込みの禁則事項と同じ文のものは出さない。
+3. 確認の画面。答えるまでセッションは NEEDS YOU（タブに 📜）。別のセッションのカードでは「開く」だけ。スマホの通知は BOSS と同じ切り替え。
+4. 保存してから AI の作業が始まる。入れた禁則事項は、最初のターンから AI に渡る。
+
+候補ごとに選ぶ（最初は全部「入れる」）:
+
+| 選んだもの | 保存されるもの |
+|---|---|
+| 入れる | 候補のまま。`by: "suggested"`、`source`（ファイル・行・そのときの印）。`examples` は当たる例だけ |
+| 直して入れる | 直した中身（編集欄は警告の場面と同じもの）。`by: "suggested"`、`source` は元のまま |
+| 入れない | `declined` に残す |
+
+どれを選んでも、`sources` は今回読んだファイルの印で置き換える。書き込みは1回で、書く直前のファイルを読み直して足す。
+
+### 「全部あとで」と「やめる」
+
+- 「全部あとで」: リポジトリのファイルには何も書かない。データフォルダ（`DATA_DIR/backstage/rules-seen.json`）に、ファイルの組の印と候補を残す。CLAUDE.md・AGENTS.md が変わるまで、新しいセッションでは聞かない。
+  - 理由: 1日に何本も新しいセッションを作るので、毎回聞くと、そのたびに作業が止まり、裏方モデルも呼ぶ。聞くのは元のファイルが変わったときだけにする。「あとで」はその人の都合で、プロジェクトの決まりではないので、git に入るファイルには書かない。
+- 待ち時間の表示の「やめる」も「あとで」と同じに扱う（候補はない）。
+- 新しい候補が0件だったときも記録する（同じファイルの間は聞かない）。
+- 失敗（答えが決まった形でない、90 秒を超えた、エラー、裏方モデルがない）は記録しない。次の新しいセッションでまた試す。
+- GRIMOIRE → RULES に今の状態（未確認の変更あり・変わっていない・あとで など）と「確認」を出す。「確認」は、残した候補があればモデルを呼ばずに確認の画面を開き、なければ裏方モデルを呼ぶ。
+
+## 裏方モデル
+
+小さな仕事に使うモデル。今は禁則事項の候補だけ。仕組みは `server/backstage.js`。設定は GUILD → SETTINGS（`DATA_DIR/orchestrator/config.json` の `backstage`）。
+
+```json
+"backstage": { "model": "auto", "jobs": { "prohibitions": "same" } }
+```
+
+| 欄 | 値 |
+|---|---|
+| `model` | `auto`（自動、最初の設定）・`off`（使わない）・`<provider>/<model>` |
+| `jobs.prohibitions` | `same`（上と同じ）・`auto`・`off`・`<provider>/<model>` |
+
+- 「自動」の順番: 自前のループで動く小さいモデル（id か名前に small・mini・nano・lite・flash・haiku・tiny を1語として含む）→ Claude Code の Haiku → Codex の小さいモデル。USAGE で一番使った枠が 90% 以上のもの、上限で止まっているものは飛ばす。偽の AI は選ばない。どれもなければ、裏方の仕事をしない。
+- 決めたモデルは、上限で止まっている間だけ使わない。
+- Gemini CLI・Grok（ACP）は選べない（決まった形の JSON で答える仕組みがなく、読むツールを切れない）。
+- モデルにはツールを渡さない。作業フォルダは空のフォルダ（`DATA_DIR/backstage/room/`）で、ハーネスがリポジトリの CLAUDE.md・設定を自分で読まない。仕事に要る文はプロンプトに入れる。
+  - 自前のループ: もともとツールを渡さない。`response_format: json_object`。
+  - Claude Code: `--tools ""`（組み込みのツールを全部切る）、`--strict-mcp-config`、`--no-session-persistence`、`--json-schema`。許可の問い合わせは全部断る。
+  - Codex: `thread/start` の `config` で `features.shell_tool`・`features.apps`・`features.web_search_request` を切り、`web_search` を `disabled`、`~/.codex/config.toml` の MCP サーバーとプラグインを全部 `enabled: false`。`ephemeral: true`、読むだけのサンドボックス、`outputSchema`。許可の問い合わせは全部断る。
+- 待つのは 90 秒まで。
+- 候補を出すモデルには、CLAUDE.md・AGENTS.md の中身が渡る。API のモデルなら、そのモデルの会社のサーバーに届く。確認の画面の上と、GUILD → SETTINGS に書いてある。
+- 新しいハーネスは、`CAPS` に `structured: 'schema'` と `backstage: { small: /…/ }` を持てば、「自動」の3段の後ろに入る。

@@ -1,9 +1,11 @@
-// Structured JSON from any model (planner, specify, reviewer):
+// Structured JSON from any model (planner, specify, reviewer, the backstage model):
 //   openai       our chat loop without tools + response_format json_object (retried without it on 400/422)
 //   Claude Code  --json-schema with the write tools disallowed; any approval it still asks for is
 //                answered by mode 'read' (AUTO DODGE), so nothing is written
 //   Codex        outputSchema on turn/start
 //   mock         mockplay.js writes the JSON as text, so the tests go through the real parse path
+// noTools (the backstage model, server/backstage.js): a harness gets no tools at all (Claude Code --tools "",
+// Codex without its shell tool), not only no write tools.
 // Then: extractJson → a small schema check → one repair round → null (the caller falls back).
 
 import { runCompletion } from '../agent.js';
@@ -111,7 +113,7 @@ function repairPrompt(prompt, bad, errors, schema) {
 
 // one model call → the reply text. emit gets every event of the call (it is a transcript, never
 // the session stream); approve answers whatever a harness asks.
-async function complete({ deps, model, effort, purpose, system, prompt, schema, signal, workspace, emit, approve, round, mockInput, replyLang }) {
+async function complete({ deps, model, effort, purpose, system, prompt, schema, signal, workspace, emit, approve, round, mockInput, replyLang, noTools = false }) {
   if (model.provider === 'mock') return mockStructured({ purpose, input: mockInput, round, signal, emit, replyLang });
   if (model.provider === 'harness') {
     let text = '';
@@ -136,6 +138,7 @@ async function complete({ deps, model, effort, purpose, system, prompt, schema, 
       permission: 'ask',
       jsonSchema: schema,
       disallowedTools: WRITE_TOOLS,
+      ...(noTools ? { noTools: true } : {}),
     });
     if (!text && failed) throw new Error(failed);
     return text;

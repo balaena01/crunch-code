@@ -6,6 +6,7 @@
 import { toVar } from './theme.js';
 import { api } from './api.js';
 import { t } from './i18n.js';
+import { scanCard } from './rules-review.js';
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -31,8 +32,9 @@ const lines = (v) => String(v || '').split('\n').map((x) => x.trim()).filter(Boo
 const COVERAGE = ['own', 'claude-code', 'codex', 'acp', 'all'];
 
 export class Grimoire {
-  constructor(root, { onEditGlobal, sfx }) {
-    Object.assign(this, { root, onEditGlobal, sfx });
+  // rulesReview: the review of the prohibition suggestions (web/js/rules-review.js), for the RULES page's "確認"
+  constructor(root, { onEditGlobal, sfx, rulesReview = null }) {
+    Object.assign(this, { root, onEditGlobal, sfx, rulesReview });
     root.innerHTML = `
       <div class="gm-card" role="dialog" aria-label="GRIMOIRE" tabindex="-1">
         <div class="gm-head"><b>📜 GRIMOIRE</b><span class="gm-sub"></span><button class="chip icon gm-close" aria-label="${t('gm.close')}">✕</button></div>
@@ -246,6 +248,48 @@ export class Grimoire {
     return sec;
   }
 
+  // "確認": the review of the suggestions now (no turn waits). The waiting card shows when the answer takes a moment;
+  // its stop button closes the request (the server stops the model)
+  async checkSuggestions(btn, msgEl, redraw) {
+    btn.disabled = true;
+    msgEl.hidden = true;
+    let job = null;
+    try {
+      job = await api('GET', `/api/sessions/${this.sessionId}/rules/backstage`);
+    } catch {
+      job = null;
+    }
+    const ac = new AbortController();
+    let wait = null;
+    const timer = setTimeout(() => {
+      const box = el('div', 'rv-wait');
+      const card = scanCard({ model: job && job.model, files: null, onStop: () => ac.abort() });
+      box.appendChild(card.el);
+      document.body.appendChild(box);
+      wait = { box, card };
+    }, 300);
+    const say = (text) => {
+      msgEl.textContent = text;
+      msgEl.hidden = false;
+    };
+    try {
+      const res = await api('POST', `/api/sessions/${this.sessionId}/rules/suggest`, {}, { signal: ac.signal });
+      if (res.review) {
+        this.rulesReview.open(res.review, { sessionId: this.sessionId, standalone: true, onDone: (r) => redraw(r.view || this.rules) });
+      } else {
+        const m = res.model && res.model.label;
+        say(t(`rules.sg.r.${res.outcome}`, { model: m || '?', error: res.error || '', seq: (res.other && res.other.seq) || '?', title: (res.other && res.other.title) || '' }));
+        if (res.outcome === 'none') redraw(await api('GET', `/api/sessions/${this.sessionId}/rules`));
+      }
+    } catch (err) {
+      say(ac.signal.aborted ? t('rules.sg.r.stopped') : t('rules.ed.failed', { error: err.message }));
+    } finally {
+      clearTimeout(timer);
+      if (wait) wait.box.remove();
+      btn.disabled = false;
+    }
+  }
+
   // ── the rules and prohibitions of the work folder's repository (.crunch/) ──
   // r: GET /api/sessions/:id/rules. Every change goes to the server and the page is drawn again from its answer
   rulesPage(r) {
@@ -270,6 +314,25 @@ export class Grimoire {
       }
     };
     if (r.file.error) sec.appendChild(el('div', 'gm-rules-error', t('rules.gm.unreadable', { error: r.file.error })));
+
+    // the suggestions from CLAUDE.md / AGENTS.md (server/rules-suggest.js): where they stand, and "確認" (open the
+    // review now: a review kept by "later" opens at once, otherwise the backstage model writes it)
+    if (r.suggest) {
+      const st = r.suggest.state;
+      const sg = el('div', `gm-suggest st-${st}`);
+      sg.appendChild(el('b', '', `📜 ${t('rules.sg.title')}`));
+      const at = r.suggest.at ? new Date(r.suggest.at).toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+      sg.appendChild(el('span', 'gm-suggest-state', t(`rules.sg.${st}`, { at, n: r.suggest.count || 0 })));
+      const msgEl = el('p', 'gm-suggest-msg');
+      msgEl.hidden = true;
+      if (st !== 'noFiles' && st !== 'unreadable' && this.rulesReview) {
+        const b = el('button', 'chip', t('rules.sg.check'));
+        b.addEventListener('click', () => this.checkSuggestions(b, msgEl, redraw));
+        sg.appendChild(b);
+      }
+      sg.appendChild(msgEl);
+      sec.appendChild(sg);
+    }
 
     // RULES (rules.md)
     sec.appendChild(el('h4', 'gm-rules-h', t('rules.gm.rules')));
@@ -406,6 +469,7 @@ export class Grimoire {
       const meta = [];
       if (it.source && it.source.file) meta.push(t('rules.hz.source', { source: `${it.source.file}${it.source.line ? `:${it.source.line}` : ''}` }));
       if (it.by === 'ai') meta.push(t('rules.gm.byAi'));
+      if (it.by === 'suggested') meta.push(t('rules.gm.bySuggested'));
       if (it.id && !it.builtin) meta.push(it.id);
       if (meta.length) c.appendChild(el('small', 'gm-rule-meta', meta.join(' · ')));
       if (!it.builtin) {

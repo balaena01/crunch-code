@@ -4,8 +4,9 @@
 
 import { lang } from './i18n.js';
 
-export async function api(method, path, body) {
-  const init = { method, headers: { 'X-Crunch-Lang': lang } };
+// signal: stops the request (a long call the page lets you stop, e.g. the prohibition suggestions)
+export async function api(method, path, body, { signal } = {}) {
+  const init = { method, headers: { 'X-Crunch-Lang': lang }, ...(signal ? { signal } : {}) };
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
     init.body = typeof body === 'string' ? body : JSON.stringify(body); // a string is JSON already (a file read as text)

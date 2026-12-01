@@ -102,13 +102,33 @@ function mockReview({ tasks = [], en }) {
   return { verdicts, report };
 }
 
+// the backstage model's prohibition suggestions (server/rules-suggest.js): fixed ones whose quotes the tests write
+// into AGENTS.md. Marks in the files' text: [suggest:badjson] broken JSON both rounds, [suggest:slow] a long wait
+// (the "stop" button), [suggest:new] a fourth one, [suggest:none] none at all
+export const MOCK_SUGGESTIONS = [
+  { text: 'git add -A を使わない。ファイルを1つずつ指定する', commands: ['git add -A', 'git commit -a'], paths: [], reads: false, hits: ['$ git add --all'], misses: ['$ git add src/a.js'], source: { file: 'AGENTS.md', quote: 'git add -A を使わない。ファイルを1つずつ指定する。' } },
+  { text: '.env を書き換えない', commands: [], paths: ['.env'], reads: false, hits: ['.env', 'config/.env'], misses: ['.envrc'], source: { file: 'AGENTS.md', quote: '.env を書き換えない。' } },
+  { text: 'コミットとプッシュは、頼まれたときだけ', commands: [], paths: [], reads: false, hits: [], misses: [], source: { file: 'AGENTS.md', quote: 'コミットとプッシュは、頼まれたときだけ。' } },
+];
+export const MOCK_SUGGESTION_NEW = { text: 'dist を rm -rf で消さない', commands: ['rm -rf dist'], paths: [], reads: false, hits: ['$ rm -rf dist'], misses: ['$ rm dist/a.js'], source: { file: 'AGENTS.md', quote: 'dist を rm -rf で消さない。' } };
+
 // the structured answer as text, streamed like a small turn (so the transcript has something)
 export async function mockStructured({ purpose, input = {}, round = 0, signal, emit = () => {}, replyLang }) {
   emit({ type: 'turn.start' });
-  emit({ type: 'thinking.delta', text: purpose === 'review' ? 'Check each result against its task.' : 'Split the objective into tasks.' });
+  emit({ type: 'thinking.delta', text: purpose === 'review' ? 'Check each result against its task.' : purpose === 'prohibit-suggest' ? 'Read the instruction files for things not to do.' : 'Split the objective into tasks.' });
   await sleep(300, signal);
   let value;
-  if (purpose === 'plan') {
+  if (purpose === 'prohibit-suggest') {
+    const files = String(input.text || '');
+    if (/\[suggest:slow\]/.test(files)) await sleep(8000, signal);
+    if (/\[suggest:badjson\]/.test(files)) {
+      const bad = round === 0 ? 'Here are the candidates: {"candidates": [ {"text": "git add -A", ' : 'Sorry, I could not finish.';
+      emit({ type: 'text.delta', text: bad });
+      emit({ type: 'turn.end', messages: [{ role: 'assistant', content: bad }] });
+      return bad;
+    }
+    value = { candidates: /\[suggest:none\]/.test(files) ? [] : [...MOCK_SUGGESTIONS, ...(/\[suggest:new\]/.test(files) ? [MOCK_SUGGESTION_NEW] : [])], notes: 'mock' };
+  } else if (purpose === 'plan') {
     const d = parseDirectives(`${input.objective || ''} ${input.hint || ''}`);
     if (d.badjson > round) {
       const bad = round === 0 ? 'Here is the plan: {"summary": "oops", "tasks": [ {"type": "implement", ' : 'Sorry, still thinking about it.';

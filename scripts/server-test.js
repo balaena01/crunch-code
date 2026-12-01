@@ -21,6 +21,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { rulesUnitChecks, rulesServerChecks } from './lib/rules-checks.mjs';
+import { suggestUnitChecks, suggestServerChecks } from './lib/rules-suggest-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -481,6 +482,8 @@ if (!record) {
 }
 // 1a. rules and prohibitions, and the ALWAYS head fixes (scripts/lib/rules-checks.mjs)
 if (!record) await rulesUnitChecks({ check, sleep });
+// 1a'. the prohibition suggestions from CLAUDE.md / AGENTS.md and the backstage model (scripts/lib/rules-suggest-checks.mjs)
+if (!record) await suggestUnitChecks({ check });
 
 {
   const ok = await guardedWriteTurn(false);
@@ -736,6 +739,20 @@ function sse(method, pathname, body, onEvent) {
   return { done, close: () => req.destroy() };
 }
 
+// the prohibition suggestions on a new session's first prompt are off for every section but their own (7g turns
+// them on with the mock as the backstage model): the other sections' work folders have an AGENTS.md
+{
+  const orchDir = path.join(dataDir, 'orchestrator');
+  const cfgFile = path.join(orchDir, 'config.json');
+  fs.mkdirSync(orchDir, { recursive: true });
+  let cfg = {};
+  try {
+    cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+  } catch {
+    cfg = {};
+  }
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, backstage: { model: 'auto', jobs: { prohibitions: 'off' } } }, null, 2));
+}
 await startServer();
 
 if (process.argv.includes('--orch')) {
@@ -1798,6 +1815,8 @@ check(!fs.existsSync(scratchH1) && !fs.existsSync(path.join(dataDir, 'scratch', 
 
 // ── 7f. rules and prohibitions: the warning in every harness (scripts/lib/rules-checks.mjs) ──
 await rulesServerChecks({ check, request, sessionTurn, sleep, said, tmp });
+// ── 7g. the prohibition suggestions from CLAUDE.md / AGENTS.md (scripts/lib/rules-suggest-checks.mjs) ──
+await suggestServerChecks({ check, request, sse, sleep, dataDir, tmp });
 
 // ── 7c. the character studio (GUILD → CHARACTERS): fake Codex draws, fake Grok joins a draw-off ──
 {

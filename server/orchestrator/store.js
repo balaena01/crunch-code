@@ -13,6 +13,7 @@ import path from 'node:path';
 import { DATA_DIR, gitRoot } from '../settings.js';
 import { keyed } from '../i18n.js';
 import { catalogList, cleanCustomTypes, typeDef } from './catalog.js';
+import { DEFAULT_BACKSTAGE, backstageOf, cleanBackstage } from '../backstage.js';
 
 export const ORCH_DIR = path.join(DATA_DIR, 'orchestrator');
 const WF_DIR = path.join(ORCH_DIR, 'workflows');
@@ -63,6 +64,7 @@ export const DEFAULT_CONFIG = {
   workerCommitHooks: false,
   kernelMode: 'shadow', // shadow: the kernel watches; enforced: every move waits for its yes (README, kernel)
   kernelLeaseMs: 600000, // enforced: a worker silent this long is taken back and stopped
+  backstage: DEFAULT_BACKSTAGE, // the model for small jobs (server/backstage.js), GUILD → SETTINGS
 };
 
 export const DEFAULT_PROFILE = { id: 'default', name: 'Default worker', icon: '🗡', modelRef: null, effort: null, permission: 'inherit', rolePrompt: '', goodAt: [], maxSteps: null, timeoutMs: null, tools: true, equipments: [] };
@@ -108,14 +110,17 @@ const nullableInt = (v, min, max, field) => (v == null || v === '' ? null : int(
 
 export class OrchStore {
   // resolveModel(ref) → the settings model or null (profiles may only name known models)
-  constructor({ resolveModel } = {}) {
+  // backstageOk(ref) → may this model be the backstage model (a known model that answers in a JSON schema)
+  constructor({ resolveModel, backstageOk } = {}) {
     this.resolveModel = resolveModel || (() => null);
+    this.backstageOk = backstageOk || ((ref) => !!this.resolveModel(ref));
   }
 
   // ── config ──────────────────────────────────────────────────────────
   get config() {
     const saved = readJson(file('config.json'), {});
-    return { ...DEFAULT_CONFIG, ...(saved && typeof saved === 'object' ? saved : {}), providerLimits: { ...DEFAULT_CONFIG.providerLimits, ...((saved && saved.providerLimits) || {}) } };
+    const s = saved && typeof saved === 'object' ? saved : {};
+    return { ...DEFAULT_CONFIG, ...s, providerLimits: { ...DEFAULT_CONFIG.providerLimits, ...(s.providerLimits || {}) }, backstage: backstageOf(s) };
   }
 
   // a partial update is merged into the current config, then the whole thing is checked
@@ -141,6 +146,7 @@ export class OrchStore {
       workerCommitHooks: bool(next.workerCommitHooks, 'workerCommitHooks'),
       kernelMode: oneOf(next.kernelMode || 'shadow', ['shadow', 'enforced'], 'kernelMode'),
       kernelLeaseMs: int(next.kernelLeaseMs == null ? 600000 : next.kernelLeaseMs, 1000, 24 * 3600 * 1000, 'kernelLeaseMs'),
+      backstage: body.backstage !== undefined ? cleanBackstage(body.backstage, (ref) => this.backstageOk(ref)) : cur.backstage,
     };
     writeJson(file('config.json'), out);
     return out;

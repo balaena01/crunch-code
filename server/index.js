@@ -10,11 +10,13 @@ import { runAgentTurn } from './agent.js';
 import { answerApproval, approvalState, cardRefusal, recheckProhibited, warningOfPending } from './approvals.js';
 import { rootOf, loadProhibitions, readRules, writeRules, addItem, updateItem, removeItem, saveFileText, promptMaterial, BUILTINS, LIMITS as RULE_LIMITS } from './prohibitions.js';
 import { exampleMatches, sameAs, matchOperation } from './prohibit-match.js';
+import { suggestNow, stopScan, reviewOf, answerReview, suggestState, jobNow } from './rules-suggest.js';
+import { pickAuto, backstageOf, canBackstage, destinationOf } from './backstage.js';
 import { SessionStore, HttpError, httpError, sseHead, writeSSE } from './sessions.js';
 import { msg, reqLang } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 import { HarnessRegistry } from './harness/index.js';
-import { usageList, usageItem, usageHistory, noteLimit, startAutoRecord } from './usage.js';
+import { usageList, usageItem, usageHistory, noteLimit, startAutoRecord, nearLimit, limitHolds } from './usage.js';
 import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
 import { envOf } from './env.js';
 import { replyRules, scratchRules, editRules, prohibitionRules, GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
@@ -184,16 +186,20 @@ store.characters = studio;
 // equipment (GUILD → EQUIPMENTS): MCP servers a session can wear, run as their own processes
 const equipments = new Equipments();
 store.equipments = equipments;
+// the prohibition suggestions on a new session's first prompt: the backstage model of GUILD → SETTINGS
+// (server/rules-suggest.js, server/backstage.js)
+store.rulesDeps = { config: () => orchestrator.store.config, settings, harnesses };
 // phone notifications (OPTIONS → ALERTS): a BOSS waiting, a PARTY to form, a turn done or failed
 const push = new Push({ dataDir: DATA_DIR, contact: envOf('PUSH_CONTACT') || undefined, allowLocal: envOf('PUSH_ALLOW_LOCAL') === '1' });
-// a prohibition's warning goes out with the BOSS switch, in its own words (extra.prohibited: the rule's text)
+// a prohibition's warning goes out with the BOSS switch, in its own words (extra.prohibited: the rule's text), and so
+// does the review of the prohibition suggestions (extra.rules: how many)
 store.notify = (kind, s, extra = {}) =>
   push.notify(kind, (lang) => {
-    const words = kind === 'boss' && extra.prohibited != null ? 'prohibited' : kind;
+    const words = kind === 'boss' && extra.rules != null ? 'rules' : kind === 'boss' && extra.prohibited != null ? 'prohibited' : kind;
     const rule = extra.builtin ? msg(lang, `push.rule.${extra.builtin}`) : extra.prohibited || '';
     return {
       title: msg(lang, `push.${words}.title`),
-      body: msg(lang, `push.${words}.body`, { session: `${s.sigil || ''} ${s.title || ''}`.trim(), tool: extra.tool || '', target: extra.target || '', summary: extra.summary || '', rule }).trim(),
+      body: msg(lang, `push.${words}.body`, { session: `${s.sigil || ''} ${s.title || ''}`.trim(), tool: extra.tool || '', target: extra.target || '', summary: extra.summary || '', rule, n: extra.rules == null ? '' : String(extra.rules) }).trim(),
       tag: `${kind === 'done' || kind === 'fail' ? 'end' : kind}-${s.id}`,
       url: `/#${s.id}`,
     };
@@ -297,6 +303,24 @@ function rulesView(s) {
     aiText: prohibitionRules(promptMaterial(s.workspace), { ownLoop: harness.id === 'own' || harness.id === 'mock' }).join('\n'),
     harness,
     limits: RULE_LIMITS,
+    // the suggestions from CLAUDE.md / AGENTS.md (server/rules-suggest.js): new / same / later / stopped / none …
+    suggest: suggestState(s.workspace),
+    declined: view.declined || [],
+  };
+}
+
+// GET /api/orchestrator/backstage: what 'auto' picks now and why, each job's model, and the models that can be
+// picked (GUILD → SETTINGS)
+function backstageView(lang) {
+  const config = orchestrator.store.config;
+  const models = settings.models();
+  const capsOf = (id) => harnesses.caps(id);
+  const auto = pickAuto(models, { near: nearLimit(models), held: limitHolds(models), capsOf, harnessIds: harnesses.snapshot().map((h) => h.id) });
+  return {
+    setting: backstageOf(config),
+    auto,
+    jobs: { prohibitions: jobNow(store.rulesDeps) },
+    choices: models.filter((m) => canBackstage(m, capsOf)).map((m) => ({ ref: m.ref, label: m.label, providerLabel: m.providerLabel, ready: !!m.ready, reason: m.reason ? msg(lang, `reason.${m.reason}`) : '', mock: m.provider === 'mock', dest: destinationOf(settings.resolve(m.ref)) })),
   };
 }
 // an item being written (the editor): does it match the waiting operation (approvalId), its examples, and what
@@ -688,6 +712,7 @@ async function orchRoute(req, res, url, p, m) {
     return sendJson(res, 200, { custom, types: o.store.catalog });
   }
   if (sub === 'config' && m === 'GET') return sendJson(res, 200, o.store.config);
+  if (sub === 'backstage' && m === 'GET') return sendJson(res, 200, backstageView(lang));
   if (sub === 'config' && m === 'PUT') {
     const b = await body();
     return sendJson(res, 200, wrap(() => o.store.setConfig(b)));
@@ -887,6 +912,28 @@ async function route(req, res, url) {
     const root = rootOf(s.workspace);
     const changed = (body) => ({ ...body, recheck: recheckProhibited(root) });
     if (what === 'rules' && !sub && m === 'GET') return sendJson(res, 200, rulesView(s));
+    // the suggestions from CLAUDE.md / AGENTS.md (server/rules-suggest.js): the answer of a review (a first prompt's
+    // gate, or one the GRIMOIRE page opened), the stop button of the waiting card, the GRIMOIRE page's "確認"
+    if (what === 'rules' && sub === 'review' && m === 'POST') {
+      const b = await readJson(req, 512 * 1024);
+      const run = store.runs.get(id);
+      if (run && run.gate && run.gate.kind === 'rules' && run.gate.id === String(b.gateId || '')) return sendJson(res, 200, rulesCall(() => store.answerGate(id, b, 'rules')));
+      const rv = reviewOf(b.gateId);
+      if (!rv || rv.sessionId !== id) throw httpError(409, 'err.rules.review.stale');
+      const r = rulesCall(() => answerReview(rv, b));
+      return sendJson(res, 200, { ok: true, ...r, view: rulesView(s) });
+    }
+    if (what === 'rules' && sub === 'scan-stop' && m === 'POST') return sendJson(res, 200, { stopped: stopScan(id) });
+    if (what === 'rules' && sub === 'suggest' && m === 'POST') {
+      await readJson(req, 4096);
+      // closing the request (the page's stop button) stops the model
+      const ac = new AbortController();
+      res.on('close', () => {
+        if (!res.writableFinished) ac.abort();
+      });
+      return sendJson(res, 200, await suggestNow({ who: { id: s.id, seq: s.seq, title: s.title }, workspace: s.workspace, deps: store.rulesDeps, signal: ac.signal }));
+    }
+    if (what === 'rules' && sub === 'backstage' && m === 'GET') return sendJson(res, 200, jobNow(store.rulesDeps));
     if (what === 'rules' && !sub && m === 'PUT') {
       const b = await readJson(req, RULE_LIMITS.rules + 4096);
       rulesCall(() => writeRules(root, b.text));

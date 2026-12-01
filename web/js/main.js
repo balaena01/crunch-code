@@ -37,6 +37,7 @@ import { Studio } from './studio.js';
 import { castFor } from './faces.js';
 import { Hazard } from './hazard.js';
 import { CrossBoss } from './xboss.js';
+import { RulesReview } from './rules-review.js';
 
 // no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
 startIconizer(document.body);
@@ -741,6 +742,25 @@ function viewEvent(v, ev) {
     case 'orch.end':
       v.raidReport(ev);
       break;
+    // the prohibition suggestions on a first prompt (server/rules-suggest.js)
+    case 'rules.scan.start':
+      v.rulesScan(ev);
+      break;
+    case 'rules.scan.progress':
+      v.rulesProgress(ev);
+      break;
+    case 'rules.scan.end':
+      v.rulesScanEnd(ev);
+      break;
+    case 'rules.scan.skip':
+      v.rulesSkip(ev);
+      break;
+    case 'rules.review.request':
+      v.rulesGate(ev.gate);
+      break;
+    case 'rules.review.resolved':
+      v.rulesGateDone(ev);
+      break;
     default:
       break;
   }
@@ -989,6 +1009,16 @@ function handle(ev) {
       break;
     case 'dev.planner': // a replay carries the planner's transcript (live: tapPlanner)
       if (ev.ev) arena.plannerDelta(ev.ev.text);
+      break;
+    // the prohibition suggestions on a first prompt: the review opens over the page (web/js/rules-review.js)
+    case 'rules.review.request':
+      openRulesReview(ev.gate, T.sessionId);
+      break;
+    case 'rules.review.resolved':
+      rulesReview.resolved(ev.gateId);
+      break;
+    case 'rules.scan.skip':
+      if (ev.reason === 'noModel') quest('📜', t('rules.scan.skip.noModel'), C.dim);
       break;
     default:
       if (ev.type.startsWith('orch.')) {
@@ -1342,6 +1372,12 @@ function backlog(T, back, ev) {
     case 'orch.party.resolved':
       if (back.gate && back.gate.gateId === ev.gateId) back.gate = null;
       break;
+    case 'rules.review.request':
+      back.rulesGate = ev.gate;
+      break;
+    case 'rules.review.resolved':
+      if (back.rulesGate && back.rulesGate.gateId === ev.gateId) back.rulesGate = null;
+      break;
     case 'orch.dispatch.end':
       if (T.orch) T.orch.dispatches[ev.dispatchId] = ev;
       break;
@@ -1399,12 +1435,15 @@ function catchUp(back) {
   }
   if (turn) turn.lastEvAt = performance.now(); // joined just now: the waiting count starts here
   for (const ev of back.appr.values()) openEncounter(ev);
-  // a PARTY SELECT gate still waiting: open it (from the replayed event, else ask the server)
+  // a PARTY SELECT gate or a review of the prohibition suggestions still waiting: open it (from the replayed event,
+  // else ask the server)
   const T = turn;
   if (back.gate) openPartyGate(back.gate, T && T.sessionId);
+  else if (back.rulesGate) openRulesReview(back.rulesGate, T && T.sessionId);
   else if (T && T.sessionId) {
     const s = hub.get(T.sessionId);
     if (s && s.pending && s.pending.kind === 'party') fetchPartyGate(T.sessionId);
+    else if (s && s.pending && s.pending.kind === 'rules') fetchRulesGate(T.sessionId);
   }
 }
 
@@ -1415,6 +1454,7 @@ function detachTurn() {
     streamCtl = null;
   }
   party.close();
+  if (rulesReview.pendingGate) rulesReview.close(); // it opens again when you come back (catchUp)
   workerLog.close();
   if (!turn) return;
   if (turn.link) clearTimeout(turn.link.timer);
@@ -1452,6 +1492,7 @@ function finishTurn(end = {}) {
   encounter.queue = [];
   hazard.closeAll();
   if (party.pendingGate || party.mode === 'replanning') party.close();
+  if (rulesReview.pendingGate) rulesReview.close();
   setBusy(false);
   mobile.turnEnded({ auto: !!settings.autoArena });
   if (T.lineText || end.outcome) mobile.ticker((end.outcome || 'ok') === 'ok' ? '✓' : '✗', T.lineText || t((end.outcome || 'ok') === 'ok' ? 'main.m.cleared' : 'main.m.stopped'), { done: true });
@@ -2336,6 +2377,7 @@ $('transcript').addEventListener('click', (e) => {
   else if (a.dataset.act === 'model') modelMenu.toggle(hub.get(focusId), { anchor: a }); // opens next to the button that was clicked
   else if (a.dataset.act === 'models') options.open('models');
   else if (a.dataset.act === 'party' && !party.reopen()) toast(t('party.toast.gateGone'), C.dim);
+  else if (a.dataset.act === 'rules' && focusId) fetchRulesGate(focusId, true);
 });
 $('transcript').addEventListener('keydown', (e) => {
   const m = e.target.closest && e.target.closest('.wf-m[data-did]');
@@ -2452,9 +2494,27 @@ function openPartyGate(gate, sessionId) {
 async function fetchPartyGate(id) {
   try {
     const d = await api('GET', `/api/sessions/${id}/orch`);
-    if (id === focusId && d && d.gate && !party.pendingGate) openPartyGate(d.gate, id);
+    if (id === focusId && d && d.gate && d.gate.kind !== 'rules' && !party.pendingGate) openPartyGate(d.gate, id);
   } catch {
     /* the gate will come with the stream */
+  }
+}
+
+// the review of the prohibition suggestions (web/js/rules-review.js): the session's gate on its first prompt
+function openRulesReview(gate, sessionId) {
+  if (!gate || REPLAY) return;
+  if ((sessionId || focusId) !== focusId) return; // another session's: its card says "open"
+  rulesReview.open(gate, { sessionId: sessionId || focusId });
+  quest('📜', t('rules.tr.gate', { n: (gate.candidates || []).length }), '#e3c27a');
+}
+// say: the LOG button was pressed (tell when it is already over)
+async function fetchRulesGate(id, say = false) {
+  try {
+    const d = await api('GET', `/api/sessions/${id}/orch`);
+    if (id === focusId && d && d.gate && d.gate.kind === 'rules') openRulesReview(d.gate, id);
+    else if (say) toast(t('rules.tr.gateGone'), C.dim);
+  } catch {
+    if (say) toast(t('rules.tr.gateGone'), C.dim);
   }
 }
 
@@ -2750,7 +2810,9 @@ function sessionAlert(kind, meta) {
     blocked:
       meta.pending && meta.pending.kind === 'party'
         ? t('party.alert.gate', { name: `${meta.sigil} ${meta.title}` })
-        : t('main.alert.blocked', { name: `${meta.sigil} ${meta.title}`, tool: (meta.pending && meta.pending.tool) || '' }),
+        : meta.pending && meta.pending.kind === 'rules'
+          ? t('rules.alert.gate', { name: `${meta.sigil} ${meta.title}` })
+          : t('main.alert.blocked', { name: `${meta.sigil} ${meta.title}`, tool: (meta.pending && meta.pending.tool) || '' }),
     done: t('main.alert.done', { name: `${meta.sigil} ${meta.title}` }),
     error: t('main.alert.error', { name: `${meta.sigil} ${meta.title}` }),
   }[kind];
@@ -3318,6 +3380,8 @@ function renderScope(ev) {
 const encounter = { active: null, queue: [], armedAt: 0, holdStart: 0, holding: false };
 // a prohibition's warning is not a BOSS: its own full-screen alarm (web/js/hazard.js), shown before any BOSS
 const hazard = new Hazard({ sfx, quest, toast, calm: () => settings.fx === 2 || matchMedia('(prefers-reduced-motion: reduce)').matches, sessionId: () => (turn && turn.sessionId) || focusId });
+// the review of the prohibition suggestions from CLAUDE.md / AGENTS.md (web/js/rules-review.js): a first prompt's gate
+const rulesReview = new RulesReview({ sfx, quest, toast });
 
 function renderPreview(text) {
   const pre = $('enc-preview');
@@ -3582,8 +3646,12 @@ $('btn-options').addEventListener('click', () => {
   sfx.init();
   options.open();
 });
-const grimoire = new Grimoire($('grimoire'), { sfx, onEditGlobal: () => options.open('instructions') });
+const grimoire = new Grimoire($('grimoire'), { sfx, onEditGlobal: () => options.open('instructions'), rulesReview });
 transcript.onContext = () => openGrimoire('agents');
+// the waiting card's stop button: only the prohibition suggestions stop, the turn goes on
+transcript.onRulesStop = () => {
+  if (focusId) api('POST', `/api/sessions/${focusId}/rules/scan-stop`, {}).catch((err) => toast(err.message, C.red));
+};
 $('btn-ctx').addEventListener('click', () => {
   sfx.init();
   openGrimoire();
@@ -3743,7 +3811,7 @@ function battleBox(dt) {
 const COMBO_HOLD_AFTER = 2;
 function quietSeconds(now) {
   const T = turn;
-  if (!T || !T.live || !busy || encounter.active || party.pendingGate || T.lastEvAt == null) return 0;
+  if (!T || !T.live || !busy || encounter.active || party.pendingGate || rulesReview.pendingGate || T.lastEvAt == null) return 0;
   if (T.link && T.link.cut) return 0; // the connection is lost: that box shows instead of WAITING
   return Math.max(0, (now - T.lastEvAt) / 1000);
 }
@@ -3772,7 +3840,7 @@ function loop(now) {
   }
   const kujiraOn = settings.kujira !== false;
   if (kujira.root.hidden === kujiraOn) kujira.root.hidden = !kujiraOn;
-  kujira.frame(dt, { tier: tierNow, needYou: !!(encounter.active || party.pendingGate), scene: arena.scene, busy });
+  kujira.frame(dt, { tier: tierNow, needYou: !!(encounter.active || party.pendingGate || rulesReview.pendingGate), scene: arena.scene, busy });
   mobileSyncT -= dt;
   if (mobile.on && mobileSyncT <= 0) {
     mobileSyncT = 0.25;

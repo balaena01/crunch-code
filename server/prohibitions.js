@@ -1,11 +1,12 @@
 // Rules and prohibitions of a repository, kept in its .crunch/ folder (the git root of the work folder, or the
 // work folder outside a repository):
 //   .crunch/rules.md            how to work here, given to every harness as it is (never checked)
-//   .crunch/prohibitions.json   what must not be done: { version: 1, sources: [...], items: [...] }
+//   .crunch/prohibitions.json   what must not be done: { version: 1, sources: [...], items: [...], declined?: [...] }
 // An item: { id, text, enabled, commands: [shape…], paths: [shape…], reads?, examples?, source?, by, updatedAt }
 // (shapes: server/prohibit-match.js). An item without shapes is an instruction only: given to the AI, never
-// checked. sources and source.sha256 hold the files the items came from, for the step that will suggest items
-// from CLAUDE.md / AGENTS.md (written here, not compared yet).
+// checked. sources: the CLAUDE.md / AGENTS.md files the suggestions were made from (sourceHash of each), so a new
+// session asks again only when one changed (server/rules-suggest.js); declined: suggestions the user said no to,
+// never offered again.
 // Two built-in items are always on and can't be changed: the prohibitions file itself, and AGENTS.md / CLAUDE.md.
 // approvals.js asks checkOperation before anything else; the GRIMOIRE page and the warning edit through the
 // functions below (the user's own edits are not the AI's, so they never meet the built-in items).
@@ -30,6 +31,11 @@ export const BUILTINS = [
 
 const err = (status, key, vars) => Object.assign(new Error(key), { status, key, vars });
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+// a source file's mark: sha256 of its text without a leading BOM and with CRLF read as LF, so the same file
+// checked out on Windows and on Linux gives the same mark
+export const sourceText = (buf) => String(Buffer.isBuffer(buf) ? buf.toString('utf8') : buf ?? '').replace(/^﻿/, '').replace(/\r\n/g, '\n');
+export const sourceHash = (buf) => sha(sourceText(buf));
 
 export function rootOf(workspace) {
   const ws = path.resolve(String(workspace || '.'));
@@ -107,7 +113,26 @@ function cleanSources(v) {
   return out.slice(0, 50);
 }
 
-// the whole file → { sources, items } (strict: a bad item is an error)
+// a suggestion the user said no to: { text, source?: { file, line?, sha256? }, at? }
+function cleanDeclined(v) {
+  const out = [];
+  for (const d of Array.isArray(v) ? v : []) {
+    const text = String((d && d.text) ?? '').trim().slice(0, LIMITS.text);
+    if (!text || out.some((x) => x.text === text)) continue;
+    const e = { text };
+    const src = d.source && typeof d.source === 'object' ? d.source : null;
+    if (src && typeof src.file === 'string' && src.file.trim()) {
+      e.source = { file: src.file.trim().slice(0, 200) };
+      if (Number.isInteger(src.line) && src.line > 0) e.source.line = src.line;
+      if (typeof src.sha256 === 'string' && /^[0-9a-f]{8,64}$/i.test(src.sha256)) e.source.sha256 = src.sha256.toLowerCase();
+    }
+    if (typeof d.at === 'string' && d.at.length <= 40) e.at = d.at;
+    out.push(e);
+  }
+  return out.slice(-LIMITS.items);
+}
+
+// the whole file → { sources, items, declined } (strict: a bad item is an error)
 export function cleanFile(raw, { strict = false } = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw err(400, 'err.rules.badFile');
   if (raw.items !== undefined && !Array.isArray(raw.items)) throw err(400, 'err.rules.badFile');
@@ -123,12 +148,13 @@ export function cleanFile(raw, { strict = false } = {}) {
     if (strict) throw err(400, 'err.rules.tooMany', { n: LIMITS.items });
     items.length = LIMITS.items;
   }
-  return { sources: cleanSources(raw.sources), items };
+  return { sources: cleanSources(raw.sources), items, declined: cleanDeclined(raw.declined) };
 }
 
-// the file's text: two spaces, one shape per line, keys in a fixed order (git shows small diffs)
-export function fileText({ sources = [], items = [] }) {
-  return `${JSON.stringify({ version: 1, sources, items }, null, 2)}\n`;
+// the file's text: two spaces, one shape per line, keys in a fixed order (git shows small diffs); declined only
+// when there is one (a file without it stays as it was)
+export function fileText({ sources = [], items = [], declined = [] }) {
+  return `${JSON.stringify({ version: 1, sources, items, ...(declined && declined.length ? { declined } : {}) }, null, 2)}\n`;
 }
 
 // ── reading ─────────────────────────────────────────────────────────────
@@ -146,15 +172,15 @@ export function loadProhibitions(root) {
   const c = cache.get(root);
   if (c && c.stamp === stamp) return c.view;
   let view;
-  if (!st) view = { exists: false, path: file, items: [], sources: [], error: null };
+  if (!st) view = { exists: false, path: file, items: [], sources: [], declined: [], error: null };
   else {
     try {
       if (st.size > LIMITS.file) throw new Error(`larger than ${LIMITS.file} bytes`);
       const data = cleanFile(JSON.parse(fs.readFileSync(file, 'utf8')));
-      view = { exists: true, path: file, items: data.items, sources: data.sources, error: null };
+      view = { exists: true, path: file, items: data.items, sources: data.sources, declined: data.declined, error: null };
     } catch (e) {
       const good = c && c.good;
-      view = { exists: true, path: file, items: good ? good.items : [], sources: good ? good.sources : [], error: String((e && e.message) || e).slice(0, 200) };
+      view = { exists: true, path: file, items: good ? good.items : [], sources: good ? good.sources : [], declined: good ? good.declined : [], error: String((e && e.message) || e).slice(0, 200) };
     }
   }
   cache.set(root, { stamp, view, good: view.error ? c && c.good : view });
@@ -191,8 +217,8 @@ function editable(root) {
   return cur;
 }
 
-export function saveProhibitions(root, { sources, items }) {
-  writeAtomic(fileOf(root), fileText({ sources, items }));
+export function saveProhibitions(root, { sources, items, declined = [] }) {
+  writeAtomic(fileOf(root), fileText({ sources, items, declined }));
   cache.delete(root);
   return loadProhibitions(root);
 }
@@ -203,8 +229,28 @@ export function addItem(root, raw, by = 'user') {
   const cur = editable(root);
   if (cur.items.length >= LIMITS.items) throw err(400, 'err.rules.tooMany', { n: LIMITS.items });
   const item = cleanItem({ ...raw, by: raw && BY.includes(raw.by) ? raw.by : by, updatedAt: now() }, { strict: true, keepId: false });
-  saveProhibitions(root, { sources: cur.sources, items: [...cur.items, item] });
+  saveProhibitions(root, { ...cur, items: [...cur.items, item] });
   return item;
+}
+
+// the suggestions the user answered (server/rules-suggest.js), in one write made from the file as it is now:
+// add: items to add (by 'suggested', each with its source), decline: { text, source } the user said no to,
+// sources: the files the suggestions were made from (they replace the old list)
+export function applySuggestions(root, { add = [], decline = [], sources = null }) {
+  const cur = editable(root);
+  if (cur.items.length + add.length > LIMITS.items) throw err(400, 'err.rules.tooMany', { n: LIMITS.items });
+  const at = now();
+  const items = [...cur.items];
+  const added = [];
+  for (const raw of add) {
+    const item = cleanItem({ ...raw, by: 'suggested', updatedAt: at }, { strict: true, keepId: false });
+    while (items.some((i) => i.id === item.id)) item.id = `p-${crypto.randomBytes(3).toString('hex')}`;
+    items.push(item);
+    added.push(item);
+  }
+  const declined = cleanDeclined([...cur.declined, ...decline.map((d) => ({ ...d, at }))]);
+  saveProhibitions(root, { sources: sources ? cleanSources(sources) : cur.sources, items, declined });
+  return { added, declined: decline.length };
 }
 
 export function updateItem(root, id, patch) {
@@ -216,7 +262,7 @@ export function updateItem(root, id, patch) {
   const item = cleanItem(merged, { strict: true });
   const items = cur.items.slice();
   items[at] = item;
-  saveProhibitions(root, { sources: cur.sources, items });
+  saveProhibitions(root, { ...cur, items });
   return item;
 }
 
@@ -224,7 +270,7 @@ export function removeItem(root, id) {
   if (String(id).startsWith('builtin')) throw err(403, 'err.rules.builtin');
   const cur = editable(root);
   if (!cur.items.some((i) => i.id === id)) throw err(404, 'err.rules.notFound');
-  saveProhibitions(root, { sources: cur.sources, items: cur.items.filter((i) => i.id !== id) });
+  saveProhibitions(root, { ...cur, items: cur.items.filter((i) => i.id !== id) });
   return true;
 }
 
@@ -273,8 +319,8 @@ export function proposeChange(root, change) {
       items[at] = item;
     }
   } else throw err(400, 'err.rules.badAction');
-  const before = cur.exists ? fileText({ sources: cur.sources, items: cur.items }) : '';
-  return { before, after: fileText({ sources: cur.sources, items }), item, action };
+  const before = cur.exists ? fileText(cur) : '';
+  return { before, after: fileText({ ...cur, items }), item, action };
 }
 
 // ── checking an operation ───────────────────────────────────────────────

@@ -44,6 +44,8 @@ export function activityText(s) {
       const n = parseInt(s.pending.target, 10);
       return n > 0 ? t('party.act.gate', { n }) : t('party.act.gate0');
     }
+    // the review of the prohibition suggestions on a first prompt (server/rules-suggest.js)
+    if (s.pending && s.pending.kind === 'rules') return `📜 ${t('main.xb.rules', { n: s.pending.count || parseInt(s.pending.target, 10) || 0 })}`;
     const what = s.pending ? t(s.pending.prohibited ? 'ses.act.prohibited' : 'ses.act.blocked', { tool: s.pending.tool || '', target: short(s.pending.target, 40) }).trim() : s.activity;
     return `${what}${s.pendingCount > 1 ? ` (+${s.pendingCount - 1})` : ''}`;
   }

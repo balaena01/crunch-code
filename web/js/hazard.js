@@ -10,6 +10,7 @@
 
 import { api } from './api.js';
 import { t } from './i18n.js';
+import { prohibitionForm } from './prohibit-form.js';
 
 const HOLD_MS = 2000;
 const el = (tag, cls, text) => {
@@ -18,7 +19,6 @@ const el = (tag, cls, text) => {
   if (text != null) e.textContent = text;
   return e;
 };
-const lines = (v) => String(v || '').split('\n').map((x) => x.trim()).filter(Boolean);
 
 // the biohazard sign: three crescents open to the outside, a broken ring, a hole in the middle (drawn, so it
 // looks the same on every device; an emoji does not)
@@ -372,80 +372,17 @@ export class Hazard {
 
   renderEditor(body, actions, w) {
     const it = this.editing;
-    const form = el('form', 'hz-form');
-    form.addEventListener('submit', (e) => e.preventDefault());
-    const field = (label, node, help) => {
-      const row = el('label', 'hz-field');
-      row.appendChild(el('span', '', label));
-      row.appendChild(node);
-      if (help) row.appendChild(el('small', '', help));
-      form.appendChild(row);
-      return node;
-    };
-    const area = (value, rows) => {
-      const a = el('textarea');
-      a.rows = rows;
-      a.value = value;
-      a.spellcheck = false;
-      return a;
-    };
-    const text = field(t('rules.ed.text'), area(it.text, 2));
-    const commands = field(t('rules.ed.commands'), area((it.commands || []).join('\n'), 3), t('rules.ed.commandsHelp'));
-    const paths = field(t('rules.ed.paths'), area((it.paths || []).join('\n'), 2), t('rules.ed.pathsHelp'));
-    const checks = el('div', 'hz-checks');
-    const box = (label, on) => {
-      const l = el('label', 'hz-check');
-      const c = el('input');
-      c.type = 'checkbox';
-      c.checked = !!on;
-      l.appendChild(c);
-      l.appendChild(el('span', '', label));
-      checks.appendChild(l);
-      return c;
-    };
-    const reads = box(t('rules.ed.reads'), it.reads);
-    const enabled = box(t('rules.ed.enabled'), it.enabled !== false);
-    form.appendChild(checks);
-    const status = el('p', 'hz-test');
-    const same = el('p', 'hz-same');
-    form.appendChild(status);
-    form.appendChild(same);
-    body.appendChild(form);
-    const draft = () => ({ text: text.value.trim(), commands: lines(commands.value), paths: lines(paths.value), reads: reads.checked, enabled: enabled.checked });
-    // does the draft still match the waiting operation? (asked of the server as you type)
-    let timer = null;
-    const test = () => {
-      clearTimeout(timer);
-      timer = setTimeout(async () => {
-        const d = draft();
-        if (!d.enabled) {
-          status.textContent = t('rules.ed.noMatch');
-          status.className = 'hz-test pass';
-          return;
-        }
-        try {
-          const r = await api('POST', `/api/sessions/${this.sid()}/prohibitions/test`, { item: d, approvalId: this.active && this.active.id });
-          status.textContent = t(r.matches ? 'rules.ed.matches' : 'rules.ed.noMatch');
-          status.className = `hz-test ${r.matches ? 'hit' : 'pass'}`;
-          const alts = Object.values(r.sameAs || {}).flat();
-          same.textContent = alts.length ? t('rules.ed.sameAs', { list: alts.slice(0, 6).join(' / ') }) : '';
-        } catch (err) {
-          status.textContent = t('rules.ed.failed', { error: err.message });
-          status.className = 'hz-test hit';
-        }
-      }, 250);
-    };
-    for (const n of [text, commands, paths]) n.addEventListener('input', test);
-    for (const n of [reads, enabled]) n.addEventListener('change', test);
-    test();
+    // the shared editor (web/js/prohibit-form.js): does the draft still match the waiting operation?
+    const form = prohibitionForm({ item: it, sessionId: this.sid(), approvalId: this.active && this.active.id, show: { enabled: true, examples: false } });
+    body.appendChild(form.el);
+    const draft = form.draft;
     const save = async (patch) => {
       try {
         await api('PUT', `/api/sessions/${this.sid()}/prohibitions/${encodeURIComponent(it.id)}`, { item: { ...draft(), ...patch } });
         if (this.quest) this.quest('☣', t('rules.hz.fixedLog', { what: draft().text || it.text }), '#7ee787');
         // the server checks the waiting operation again: approval.resolved (it went through) or the warning again
       } catch (err) {
-        status.textContent = t('rules.ed.failed', { error: err.message });
-        status.className = 'hz-test hit';
+        form.fail(err.message);
       }
     };
     const plainBtn = (cls, label, fn) => {
@@ -461,7 +398,7 @@ export class Hazard {
       try {
         await api('DELETE', `/api/sessions/${this.sid()}/prohibitions/${encodeURIComponent(it.id)}`);
       } catch (err) {
-        status.textContent = t('rules.ed.failed', { error: err.message });
+        form.fail(err.message);
       }
     });
     plainBtn('back', t('rules.ed.back'), () => {
@@ -469,7 +406,7 @@ export class Hazard {
       this.render();
     });
     actions.classList.add('plain');
-    setTimeout(() => text.focus({ preventScroll: true }), 60);
+    setTimeout(() => form.focus(), 60);
   }
 
   // the AI's change to the prohibitions file, edited by you and saved as yours (the AI's own write is not made)
