@@ -95,8 +95,10 @@ const CONFIG_DEFAULTS = {
   workerCommitHooks: false,
   kernelMode: 'shadow',
   kernelLeaseMs: 600000,
-  backstage: { model: 'auto', jobs: { prohibitions: 'same' } },
+  backstage: { model: 'auto', jobs: { prohibitions: 'same', bossLine: 'same' } },
 };
+// the backstage model's jobs (server/backstage.js JOBS), one row each in SETTINGS
+const BACKSTAGE_JOBS = ['prohibitions', 'bossLine'];
 
 // ── small helpers ─────────────────────────────────────────────────────
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
@@ -3250,13 +3252,19 @@ export class Guild {
     const B = this.body;
     const bs = this.cache.backstage || null;
     if (!c.backstage || typeof c.backstage !== 'object' || c.backstage === CONFIG_DEFAULTS.backstage) c.backstage = clone(c.backstage && typeof c.backstage === 'object' ? c.backstage : CONFIG_DEFAULTS.backstage);
-    if (!c.backstage.jobs) c.backstage.jobs = { prohibitions: 'same' };
+    if (!c.backstage.jobs) c.backstage.jobs = clone(CONFIG_DEFAULTS.backstage.jobs);
     B.append(sec(t('guild.set.backstage'), t('guild.set.backstageHelp')));
     const choices = (bs && bs.choices) || [];
     const fixed = ['same', 'auto', 'off'];
+    // a model's average time per call so far (server/backstage.js): "1.9 s"
+    const secs = (ms) => t('guild.bs.ms', { s: (ms / 1000).toFixed(1) });
+    const nameOf = (ref) => {
+      const m = choices.find((x) => x.ref === ref);
+      return m ? `${m.providerLabel} · ${m.label}${m.ms != null ? ` · ${secs(m.ms)}` : ''}` : ref;
+    };
     const opts = (withSame, cur) => {
       const list = [...(withSame ? [{ value: 'same', label: `↑ ${t('guild.bs.same')}` }] : []), { value: 'auto', label: `✦ ${t('guild.bs.auto')}` }, { value: 'off', label: `✕ ${t('guild.bs.off')}` }];
-      if (choices.length) list.push({ group: t('guild.bs.models'), items: choices.map((m) => ({ value: m.ref, label: `${m.providerLabel} · ${m.label}${m.ready ? '' : ` (${m.reason || t('guild.bs.notReady')})`}` })) });
+      if (choices.length) list.push({ group: t('guild.bs.models'), items: choices.map((m) => ({ value: m.ref, label: `${nameOf(m.ref)}${m.ready ? '' : ` (${m.reason || t('guild.bs.notReady')})`}` })) });
       // a saved model that is not listed now stays visible
       if (cur && !fixed.includes(cur) && !choices.some((m) => m.ref === cur)) list.push({ value: cur, label: `⚠ ${cur}` });
       return list;
@@ -3271,7 +3279,7 @@ export class Guild {
       }
       if (want !== 'auto') {
         const m = choices.find((x) => x.ref === want);
-        now.append(h('p', t('guild.bs.nowChosen', { model: m ? `${m.providerLabel} · ${m.label}` : want })));
+        now.append(h('p', t('guild.bs.nowChosen', { model: nameOf(want) })));
         if (m && !m.ready) now.append(h('p.gd-bs-warn', t('guild.bs.chosenNotReady', { why: m.reason || t('guild.bs.notReady') })));
         return;
       }
@@ -3279,29 +3287,50 @@ export class Guild {
         now.append(h('p', t('guild.bs.nowUnknown')));
         return;
       }
-      const pick = bs.auto.ref ? choices.find((x) => x.ref === bs.auto.ref) : null;
-      now.append(h('p', bs.auto.ref ? t('guild.bs.now', { model: pick ? `${pick.providerLabel} · ${pick.label}` : bs.auto.label || bs.auto.ref }) : t('guild.bs.nowNone')));
+      now.append(h('p', bs.auto.ref ? t('guild.bs.now', { model: nameOf(bs.auto.ref) }) : t('guild.bs.nowNone')));
       const steps = h('ul.gd-bs-steps');
       for (const s of bs.auto.steps || []) {
         const mark = s.state === 'pick' ? '✓' : s.state === 'spare' ? '·' : '✗';
         const state = t(`guild.bs.st.${s.state}`, { pct: s.pct || 0 });
-        steps.append(h(`li.st-${s.state}`, `${mark} ${t(`guild.bs.step.${s.id}`)}: ${state}${s.label && s.state !== 'none' ? ` (${s.label})` : ''}`));
+        steps.append(h(`li.st-${s.state}`, `${mark} ${t(`guild.bs.step.${s.id}`)}: ${state}${s.label && s.state !== 'none' ? ` (${s.label}${s.ms != null ? ` · ${secs(s.ms)}` : ''})` : ''}`));
       }
       now.append(steps);
+      now.append(h('p.gd-bs-speed', t('guild.bs.speedHelp')));
+    };
+    // each job: its menu, and the model it uses with what is chosen now ("same" follows the menu above; a job's own
+    // "auto" may use fewer steps: the BOSS line only small API models)
+    const jobPainters = [];
+    const jobLine = (job, node) => {
+      node.textContent = '';
+      const v = c.backstage.jobs[job] || 'same';
+      const eff = v === 'same' ? c.backstage.model : v;
+      if (eff === 'off') return node.append(h('p', t('guild.bs.jobOff')));
+      if (eff !== 'auto') return node.append(h('p', t('guild.bs.nowChosen', { model: nameOf(eff) })));
+      const a = bs && bs.autoJobs && bs.autoJobs[job];
+      if (!a) return node.append(h('p', t('guild.bs.nowUnknown')));
+      node.append(h('p', a.ref ? t('guild.bs.now', { model: nameOf(a.ref) }) : t('guild.bs.jobNone')));
     };
     const modelSel = select(opts(false, c.backstage.model), c.backstage.model, (v) => {
       c.backstage.model = v;
       paint();
+      for (const p of jobPainters) p();
       touch();
     });
     paint();
     // gd-bsrow / gd-bsjob: a model's name can be long; the menus shrink to the screen (web/guild.css)
     B.append(row(t('guild.set.bsModel'), t('guild.set.bsModelHelp'), h('div.gd-bs', modelSel, now), 'stack.gd-bsrow'));
-    const jobSel = select(opts(true, c.backstage.jobs.prohibitions), c.backstage.jobs.prohibitions || 'same', (v) => {
-      c.backstage.jobs.prohibitions = v;
-      touch();
-    });
-    B.append(row(t('guild.set.bsJob.prohibitions'), t('guild.set.bsJobHelp'), jobSel, 'gd-bsjob'));
+    for (const job of BACKSTAGE_JOBS) {
+      const line = h('div.gd-bs-now');
+      const paintJob = () => jobLine(job, line);
+      jobPainters.push(paintJob);
+      const jobSel = select(opts(true, c.backstage.jobs[job]), c.backstage.jobs[job] || 'same', (v) => {
+        c.backstage.jobs[job] = v;
+        paintJob();
+        touch();
+      });
+      paintJob();
+      B.append(row(t(`guild.set.bsJob.${job}`), t(`guild.set.bsJobHelp.${job}`), h('div.gd-bs', jobSel, line), 'gd-bsjob'));
+    }
     B.append(h('p.gd-bs-data', t('guild.set.bsData')));
   }
 }

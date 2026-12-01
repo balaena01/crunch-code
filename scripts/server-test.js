@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { rulesUnitChecks, rulesServerChecks } from './lib/rules-checks.mjs';
 import { suggestUnitChecks, suggestServerChecks } from './lib/rules-suggest-checks.mjs';
+import { backstageUnitChecks, backstageServerChecks } from './lib/backstage-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -484,6 +485,8 @@ if (!record) {
 if (!record) await rulesUnitChecks({ check, sleep });
 // 1a'. the prohibition suggestions from CLAUDE.md / AGENTS.md and the backstage model (scripts/lib/rules-suggest-checks.mjs)
 if (!record) await suggestUnitChecks({ check });
+// 1a''. the backstage model's call times and the BOSS's one-line description (scripts/lib/backstage-checks.mjs)
+if (!record) await backstageUnitChecks({ check, sleep });
 
 {
   const ok = await guardedWriteTurn(false);
@@ -1817,6 +1820,8 @@ check(!fs.existsSync(scratchH1) && !fs.existsSync(path.join(dataDir, 'scratch', 
 await rulesServerChecks({ check, request, sessionTurn, sleep, said, tmp });
 // ── 7g. the prohibition suggestions from CLAUDE.md / AGENTS.md (scripts/lib/rules-suggest-checks.mjs) ──
 await suggestServerChecks({ check, request, sse, sleep, dataDir, tmp });
+// ── 7h. the BOSS's one-line description from the backstage model (scripts/lib/backstage-checks.mjs) ──
+await backstageServerChecks({ check, request, sse, sleep, tmp });
 
 // ── 7c. the character studio (GUILD → CHARACTERS): fake Codex draws, fake Grok joins a draw-off ──
 {

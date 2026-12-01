@@ -11,7 +11,8 @@ import { answerApproval, approvalState, cardRefusal, recheckProhibited, warningO
 import { rootOf, loadProhibitions, readRules, writeRules, addItem, updateItem, removeItem, saveFileText, promptMaterial, BUILTINS, LIMITS as RULE_LIMITS } from './prohibitions.js';
 import { exampleMatches, sameAs, matchOperation } from './prohibit-match.js';
 import { suggestNow, stopScan, reviewOf, answerReview, suggestState, jobNow } from './rules-suggest.js';
-import { pickAuto, backstageOf, canBackstage, destinationOf } from './backstage.js';
+import { pickAuto, backstageOf, canBackstage, destinationOf, jobView, speedOf, JOBS as BACKSTAGE_JOBS } from './backstage.js';
+import { BossLines } from './boss-line.js';
 import { SessionStore, HttpError, httpError, sseHead, writeSSE } from './sessions.js';
 import { msg, reqLang } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
@@ -189,6 +190,8 @@ store.equipments = equipments;
 // the prohibition suggestions on a new session's first prompt: the backstage model of GUILD → SETTINGS
 // (server/rules-suggest.js, server/backstage.js)
 store.rulesDeps = { config: () => orchestrator.store.config, settings, harnesses };
+// the BOSS's one-line description of a command (server/boss-line.js), the same backstage setting
+store.bossLines = new BossLines(store.rulesDeps);
 // phone notifications (OPTIONS → ALERTS): a BOSS waiting, a PARTY to form, a turn done or failed
 const push = new Push({ dataDir: DATA_DIR, contact: envOf('PUSH_CONTACT') || undefined, allowLocal: envOf('PUSH_ALLOW_LOCAL') === '1' });
 // a prohibition's warning goes out with the BOSS switch, in its own words (extra.prohibited: the rule's text), and so
@@ -315,12 +318,17 @@ function backstageView(lang) {
   const config = orchestrator.store.config;
   const models = settings.models();
   const capsOf = (id) => harnesses.caps(id);
-  const auto = pickAuto(models, { near: nearLimit(models), held: limitHolds(models), capsOf, harnessIds: harnesses.snapshot().map((h) => h.id) });
+  const pickOpts = { near: nearLimit(models), held: limitHolds(models), capsOf, harnessIds: harnesses.snapshot().map((h) => h.id) };
+  const auto = pickAuto(models, pickOpts);
   return {
     setting: backstageOf(config),
     auto,
-    jobs: { prohibitions: jobNow(store.rulesDeps) },
-    choices: models.filter((m) => canBackstage(m, capsOf)).map((m) => ({ ref: m.ref, label: m.label, providerLabel: m.providerLabel, ready: !!m.ready, reason: m.reason ? msg(lang, `reason.${m.reason}`) : '', mock: m.provider === 'mock', dest: destinationOf(settings.resolve(m.ref)) })),
+    // what "auto" picks for each job (a job may use fewer steps: the BOSS line only small API models)
+    autoJobs: Object.fromEntries(BACKSTAGE_JOBS.map((j) => [j, pickAuto(models, { ...pickOpts, job: j })])),
+    // each job: the model it uses now (a job's own "auto" steps: the BOSS line uses only small API models)
+    jobs: Object.fromEntries(BACKSTAGE_JOBS.map((j) => [j, jobView(j, store.rulesDeps)])),
+    // ms: the average time of its calls so far (null: not measured yet)
+    choices: models.filter((m) => canBackstage(m, capsOf)).map((m) => ({ ref: m.ref, label: m.label, providerLabel: m.providerLabel, ready: !!m.ready, reason: m.reason ? msg(lang, `reason.${m.reason}`) : '', mock: m.provider === 'mock', dest: destinationOf(settings.resolve(m.ref)), ms: speedOf(m.ref) })),
   };
 }
 // an item being written (the editor): does it match the waiting operation (approvalId), its examples, and what

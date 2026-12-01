@@ -1,11 +1,16 @@
-// The backstage model: a model for small jobs (now the prohibition suggestions; later the skill suggestions and
-// the BOSS's one-line description). GUILD → SETTINGS keeps it in the orchestrator config:
+// The backstage model: a model for small jobs: the prohibition suggestions (server/rules-suggest.js) and the BOSS's
+// one-line description (server/boss-line.js); later the skill suggestions. GUILD → SETTINGS keeps it in the
+// orchestrator config:
 //   backstage: { model: 'auto' | 'off' | '<provider>/<model>', jobs: { <job>: 'same' | 'auto' | 'off' | ref } }
-// 'auto' (the default) picks a fast, cheap model that is ready, in this order (AUTO_ORDER):
+// 'auto' (the default) picks a fast, cheap model that is ready, in this order (autoOrder):
 //   1. a small model of our own loop (an API or a local endpoint, its name says small / mini / lite …)
 //   2. Claude Code's Haiku
 //   3. a small Codex model
 // skipping the models whose plan is nearly used up (USAGE, 90% or more) and the ones held until a window resets.
+// A job may use fewer steps (JOB_STEPS): the BOSS line only step 1, because Claude Code and Codex start a program for
+// every call (seconds) and the line has to come while the BOSS is open.
+// Inside a step, the faster model goes first: every call's time is kept (DATA_DIR/backstage/speed.json, an average
+// that follows the latest calls); a model not measured yet goes before the measured ones, once, so it gets measured.
 // The mock is never picked by itself (a test names it). None at all: the job is not done.
 // A call gets no tools: our loop is called without tools, Claude Code with --tools "" and no MCP, Codex with its
 // shell tool turned off and a read-only sandbox, and every approval a harness still asks for is refused. It runs
@@ -18,10 +23,59 @@ import { DATA_DIR } from './settings.js';
 import { nearLimit, limitHolds } from './usage.js';
 import { askJson } from './orchestrator/structured.js';
 
-export const JOBS = ['prohibitions'];
-export const DEFAULT_BACKSTAGE = { model: 'auto', jobs: { prohibitions: 'same' } };
+export const JOBS = ['prohibitions', 'bossLine'];
+export const DEFAULT_BACKSTAGE = { model: 'auto', jobs: { prohibitions: 'same', bossLine: 'same' } };
+// the steps of 'auto' each job may use (null: all of them)
+export const JOB_STEPS = { prohibitions: null, bossLine: ['api'] };
 export const ROOM = path.join(DATA_DIR, 'backstage', 'room');
 export const TIMEOUT_MS = 90 * 1000;
+const SPEED_FILE = path.join(DATA_DIR, 'backstage', 'speed.json');
+
+// ── how fast each model answered ────────────────────────────────────────
+// ref → { n, ms (an average: 70% the one before, 30% the new call), last, at }
+let speeds = null;
+const loadSpeeds = () => {
+  if (speeds) return speeds;
+  try {
+    const v = JSON.parse(fs.readFileSync(SPEED_FILE, 'utf8'));
+    speeds = v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch {
+    speeds = {};
+  }
+  return speeds;
+};
+export function recordSpeed(ref, ms) {
+  if (!ref || !(ms >= 0)) return;
+  const all = loadSpeeds();
+  const cur = all[ref];
+  const n = cur && cur.n > 0 ? cur.n : 0;
+  all[ref] = { n: n + 1, ms: Math.round(n ? cur.ms * 0.7 + ms * 0.3 : ms), last: Math.round(ms), at: Date.now() };
+  try {
+    fs.mkdirSync(path.dirname(SPEED_FILE), { recursive: true });
+    const tmp = `${SPEED_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(all, null, 2));
+    fs.renameSync(tmp, SPEED_FILE);
+  } catch {
+    /* kept in memory until the next write */
+  }
+}
+// → the average in ms, or null (not measured yet)
+export const speedOf = (ref) => {
+  const s = loadSpeeds()[ref];
+  return s && s.n > 0 ? s.ms : null;
+};
+export const speedTable = () => ({ ...loadSpeeds() });
+// tests: start from nothing
+export const clearSpeeds = () => {
+  speeds = {};
+};
+
+// a step's models, the faster first: the ones not measured yet (in their own order), then the measured ones by speed
+export function bySpeed(models, speed = speedOf) {
+  const fresh = models.filter((m) => speed(m.ref) == null);
+  const known = models.filter((m) => speed(m.ref) != null).sort((a, b) => speed(a.ref) - speed(b.ref));
+  return [...fresh, ...known];
+}
 const REF = /^[a-z0-9][a-z0-9-]{0,31}\/\S{1,200}$/;
 
 // "small" in a model's id or label: a whole word (Inkling 2 Small, gpt-…-codex-mini, flash-lite), never inside
@@ -55,15 +109,18 @@ export function autoOrder(capsOf, harnessIds = []) {
   return order;
 }
 
-// models: settings.models(); near / held: (ref) → usage.js nearLimit / limitHolds results
-// → { ref, label, steps: [{ id, state, ref?, label?, pct?, until? }] } — ref null when none fits.
+// models: settings.models(); near / held: (ref) → usage.js nearLimit / limitHolds results; job: only its steps
+// (JOB_STEPS); speed: (ref) → the average ms or null
+// → { ref, label, steps: [{ id, state, ref?, label?, pct?, until?, ms? }] } — ref null when none fits.
 // A step's state: pick (this one), spare (usable, an earlier step was picked), none (no such model),
 // notReady (not signed in / no key), near (plan nearly used up), held (stopped until a window resets)
-export function pickAuto(models, { near = () => null, held = () => null, capsOf = null, harnessIds = [] } = {}) {
+export function pickAuto(models, { near = () => null, held = () => null, capsOf = null, harnessIds = [], job = null, speed = speedOf } = {}) {
   let pick = null;
   const steps = [];
+  const only = job && JOB_STEPS[job] ? new Set(JOB_STEPS[job]) : null;
   for (const step of autoOrder(capsOf, harnessIds)) {
-    const found = (models || []).filter((m) => step.match(m));
+    if (only && !only.has(step.id)) continue;
+    const found = bySpeed((models || []).filter((m) => step.match(m)), speed);
     if (!found.length) {
       steps.push({ id: step.id, state: 'none' });
       continue;
@@ -89,7 +146,8 @@ export function pickAuto(models, { near = () => null, held = () => null, capsOf 
       break;
     }
     if (usable) {
-      steps.push({ id: step.id, state: pick ? 'spare' : 'pick', ref: usable.ref, label: usable.label });
+      const ms = speed(usable.ref);
+      steps.push({ id: step.id, state: pick ? 'spare' : 'pick', ref: usable.ref, label: usable.label, ...(ms != null ? { ms } : {}) });
       if (!pick) pick = usable;
     } else steps.push({ id: step.id, ...why });
   }
@@ -134,7 +192,7 @@ export function resolveJob(job, { config, settings, capsOf = null, harnessIds = 
   const models = settings.models();
   const held = limitHolds(models);
   if (want === 'auto') {
-    const r = pickAuto(models, { near: nearLimit(models), held, capsOf, harnessIds });
+    const r = pickAuto(models, { near: nearLimit(models), held, capsOf, harnessIds, job });
     if (!r.ref) return { none: true, reason: 'noModel', steps: r.steps, how: 'auto' };
     return { model: settings.resolve(r.ref), ref: r.ref, label: r.label, how: 'auto', steps: r.steps };
   }
@@ -145,6 +203,15 @@ export function resolveJob(job, { config, settings, capsOf = null, harnessIds = 
   const h = held(want);
   if (h) return { none: true, reason: 'held', ref: want, label: model.label, until: h.until, how: 'chosen' };
   return { model, ref: want, label: model.label, how: 'chosen' };
+}
+
+// one job as the screens show it: { off } | { none, why, label? } | { model: { ref, label, how, dest, ms } }
+// deps: { config () → the orchestrator config, settings, harnesses }
+export function jobView(job, { config, settings, harnesses }) {
+  const j = resolveJob(job, { config: config(), settings, capsOf: (id) => harnesses.caps(id), harnessIds: harnesses.snapshot ? harnesses.snapshot().map((h) => h.id) : [] });
+  if (j.off) return { off: true };
+  if (j.none) return { none: true, why: j.reason, ...(j.label ? { label: j.label } : {}) };
+  return { model: { ref: j.ref, label: j.label, how: j.how, dest: destinationOf(j.model), ms: speedOf(j.ref) } };
 }
 
 // where the text goes, for the line on the screen: { kind: 'local' | 'api' | 'harness' | 'mock', host?, company? }
@@ -188,14 +255,23 @@ export async function askBackstage({ model, harnesses, purpose, system, prompt, 
     onChars(chars);
   };
   const t0 = Date.now();
+  // the time of a call that answered (or ran out of time) is kept for the order inside a step; a stopped one is not
+  const keep = (ms) => recordSpeed(model && model.ref, ms);
   try {
     const r = await askJson({ deps: { harnesses }, model, effort: null, purpose, system, prompt, schema, signal: ac.signal, workspace: ROOM, emit, approve: async () => 'deny', mockInput, replyLang: null, noTools: true });
     const ms = Date.now() - t0;
-    if (ac.signal.aborted) return { value: null, errors: [], outcome: timedOut ? 'timeout' : 'stopped', ms };
+    if (ac.signal.aborted) {
+      if (timedOut) keep(timeoutMs);
+      return { value: null, errors: [], outcome: timedOut ? 'timeout' : 'stopped', ms };
+    }
+    keep(ms);
     return r.value ? { value: r.value, errors: [], outcome: 'ok', ms } : { value: null, errors: r.errors || [], outcome: 'badJson', ms };
   } catch (err) {
     const ms = Date.now() - t0;
-    if (ac.signal.aborted) return { value: null, errors: [], outcome: timedOut ? 'timeout' : 'stopped', ms };
+    if (ac.signal.aborted) {
+      if (timedOut) keep(timeoutMs);
+      return { value: null, errors: [], outcome: timedOut ? 'timeout' : 'stopped', ms };
+    }
     return { value: null, errors: [], outcome: 'error', error: String((err && err.message) || err).slice(0, 300), ms };
   } finally {
     clearTimeout(timer);

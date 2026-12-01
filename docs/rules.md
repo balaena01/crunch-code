@@ -297,18 +297,23 @@ To ask for a change to a prohibition, call request_prohibition_change.
 
 ## 裏方モデル
 
-小さな仕事に使うモデル。今は禁則事項の候補だけ。仕組みは `server/backstage.js`。設定は GUILD → SETTINGS（`DATA_DIR/orchestrator/config.json` の `backstage`）。
+小さな仕事に使うモデル。仕事は2つ: 禁則事項の候補（上の章）と、BOSS の1行説明（下の「BOSS の1行説明」）。仕組みは `server/backstage.js`。設定は GUILD → SETTINGS（`DATA_DIR/orchestrator/config.json` の `backstage`）。
 
 ```json
-"backstage": { "model": "auto", "jobs": { "prohibitions": "same" } }
+"backstage": { "model": "auto", "jobs": { "prohibitions": "same", "bossLine": "same" } }
 ```
 
 | 欄 | 値 |
 |---|---|
 | `model` | `auto`（自動、最初の設定）・`off`（使わない）・`<provider>/<model>` |
-| `jobs.prohibitions` | `same`（上と同じ）・`auto`・`off`・`<provider>/<model>` |
+| `jobs.prohibitions`・`jobs.bossLine` | `same`（上と同じ）・`auto`・`off`・`<provider>/<model>` |
 
 - 「自動」の順番: 自前のループで動く小さいモデル（id か名前に small・mini・nano・lite・flash・haiku・tiny を1語として含む）→ Claude Code の Haiku → Codex の小さいモデル。USAGE で一番使った枠が 90% 以上のもの、上限で止まっているものは飛ばす。偽の AI は選ばない。どれもなければ、裏方の仕事をしない。
+- 仕事ごとに使う段: 禁則事項の候補は3段とも。BOSS の1行説明は1段目（API の小さいモデル）だけ。Claude Code・Codex は1回ごとにプログラムを起動するので数秒かかり、BOSS が開いている間に間に合わないため。決めたモデル（`auto` でない）は、どの仕事でもそのまま使う。
+- 同じ段に使えるモデルが2つ以上あるときは、速いものを先に選ぶ。
+  - 呼び出しのたびにかかった時間を `DATA_DIR/backstage/speed.json` に残す（モデルごとの平均。前の平均を 70%、新しい1回を 30% で混ぜるので、最近の速さに寄っていく）。時間切れは待った時間（上限）で数える。途中で止めた呼び出しは数えない。
+  - まだ測っていないモデルは、測るために1回先に使う。そのあとは速い順。
+  - GUILD → SETTINGS の選ぶ欄と「自動」の段の行に、平均の時間を出す。
 - 決めたモデルは、上限で止まっている間だけ使わない。
 - Gemini CLI・Grok（ACP）は選べない（決まった形の JSON で答える仕組みがなく、読むツールを切れない）。
 - モデルにはツールを渡さない。作業フォルダは空のフォルダ（`DATA_DIR/backstage/room/`）で、ハーネスがリポジトリの CLAUDE.md・設定を自分で読まない。仕事に要る文はプロンプトに入れる。
@@ -318,3 +323,16 @@ To ask for a change to a prohibition, call request_prohibition_change.
 - 待つのは 90 秒まで。
 - 候補を出すモデルには、CLAUDE.md・AGENTS.md の中身が渡る。API のモデルなら、そのモデルの会社のサーバーに届く。確認の画面の上と、GUILD → SETTINGS に書いてある。
 - 新しいハーネスは、`CAPS` に `structured: 'schema'` と `backstage: { small: /…/ }` を持てば、「自動」の3段の後ろに入る。
+
+### BOSS の1行説明
+
+コマンドの BOSS が出ると、裏方モデルが「何をするコマンドか、何が変わるか」を1行で書く。仕組みは `server/boss-line.js`。
+
+- BOSS は待たない。BOSS が出たあと、BOSS の画面に「🤖 何をするコマンドかを … が書いています…」と出て、届いたら1行に変わる。届かなかったときは何も出さない。
+- コマンドの BOSS だけ（ファイルの書き込みは、どのファイルかが出ているので書かない）。禁則事項の警告にも書かない。
+- 別のセッションのカードと BOSS QUEUE にも、届いた1行が出る。
+- 同じコマンド（同じ画面の言葉）は、前に書いた1行を使い回す（サーバーが動いている間、新しい 300 件まで）。モデルは呼ばない。
+- BOSS に先に答えたときは、呼び出しを止める。待つのは 20 秒まで。
+- 言葉は、そのターンを送った画面の言葉（日本語か英語）。
+- 送る前に、見て分かる形の鍵・トークンを `[secret]` に置き換える（`sk-…`・`ghp_…`・`Bearer …`・`…KEY=…`・`--password …` など）。形で分からないものは、そのまま送られる。
+- イベント: `approval.explain`（`{ id, state: 'pending', model }` → `{ id, state: 'done', text, ms, cached? }` か `{ id, state: 'failed' }`）。待っている承認の一覧（`meta.pendings`）の `explain` にも入る。
