@@ -241,6 +241,13 @@ const LONG_PULSE = 2.5;
 const CALM_FPS = 20;
 const CALM_STEP = 1 / CALM_FPS - 0.004; // a little under, so 3 frames at 60 Hz count even with timer jitter
 const CLEAR_INTRO = 3.6; // seconds: the RESULT rows slide in, SCORE and Cr count up, the coin sounds play
+// the RESULT's SCORE factors, and how many are shown `age` seconds in (one every 0.3 s from 0.8 s)
+const scoreParts = (S) => {
+  const parts = [fmt(S.power), `× ${S.mult.toFixed(2)}`, `× ${S.battle.toFixed(2)}`, `× ${S.rank}${S.rankMult}`];
+  if (S.streakMult > 1) parts.push(`× STREAK ${S.streakMult.toFixed(1)}`);
+  return parts;
+};
+const factorsShown = (n, age) => Math.max(0, Math.min(n, Math.floor((age - 0.8) / 0.3) + 1));
 
 // TAP RUSH: every tap on the arena pays Cr, in every scene. Taps less than RUSH_WINDOW s apart count up; at each
 // step the Cr of every tap is multiplied and the hit gets heavier (hit-stop, a shake that knocks the screen back
@@ -356,6 +363,13 @@ export class Arena {
       this.resize();
       if (this.t > 0) this.frame(0);
     }).observe(canvas);
+    // on screen or not: while no part of the arena is inside the window (a phone's LOG or MENU page, scrolled
+    // away, hidden), nothing is drawn or sent to the GPU; the updates (timers, sounds, Cr) go on. An open modal
+    // does not count: its backdrop is see-through, so the arena behind it stays visible and keeps being drawn.
+    this.seen = true;
+    if (typeof IntersectionObserver === 'function') {
+      new IntersectionObserver((entries) => this.setSeen(entries[entries.length - 1].isIntersecting)).observe(canvas);
+    }
     canvas.addEventListener('pointerdown', (e) => this.click(e));
     // a long press on a phone is a hold (below), not a text selection or a context menu (style.css also turns
     // selection off on the arena panel)
@@ -414,6 +428,24 @@ export class Arena {
     this.c.width = Math.round(this.w * this.dpr);
     this.c.height = Math.round(this.h * this.dpr);
     this.drawNow = true; // a resize clears the canvas
+  }
+
+  // the arena came on screen or went off it. Coming back, the next frame draws the present picture.
+  setSeen(on) {
+    if (on && !this.seen) {
+      this.drawNow = true;
+      if (this.wf) this.wf.routeX = null; // the RAID's route marker starts where it is now, instead of gliding there
+    }
+    this.seen = on;
+  }
+
+  // main.js calls this while a phone's pages scroll. The IntersectionObserver also reports the arena coming back,
+  // but only after that frame is painted; this check runs before it, so the first frame back is already current.
+  // It only turns drawing on (the observer turns it off).
+  checkSeen() {
+    if (this.seen) return;
+    const r = this.c.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < window.innerWidth && r.top < window.innerHeight) this.setSeen(true);
   }
 
   // ── scene control ───────────────────────────────────────────────────
@@ -7364,6 +7396,20 @@ export class Arena {
     this.request('clear');
   }
 
+  // a coin as each SCORE factor appears. Here in the updates, not in drawClear, so it sounds on time while the
+  // arena is not drawn (a phone on another page).
+  updateClear() {
+    const R = this.res;
+    if (this.scene !== 'clear' || !R || R.factorsDone || !R.score || !R.score.score) return;
+    const n = scoreParts(R.score).length;
+    const shown = factorsShown(n, this.t - R.born);
+    if (shown > (R.factors || 0)) {
+      R.factors = shown;
+      if (this.sfx.coin) this.sfx.coin();
+    }
+    if (shown >= n) R.factorsDone = true;
+  }
+
   drawClear(g) {
     const R = this.res;
     if (!R) return;
@@ -7408,16 +7454,12 @@ export class Arena {
     }
 
     // SCORE = POWER × MULT × BATTLE × RANK × STREAK (heat.js): one factor every 0.3s, then the total counts up
+    // (the coin for each factor is in updateClear)
     const S = R.score;
     let scoreText = '—';
     if (S && S.score) {
-      const parts = [fmt(S.power), `× ${S.mult.toFixed(2)}`, `× ${S.battle.toFixed(2)}`, `× ${S.rank}${S.rankMult}`];
-      if (S.streakMult > 1) parts.push(`× STREAK ${S.streakMult.toFixed(1)}`);
-      const shown = Math.max(0, Math.min(parts.length, Math.floor((age - 0.8) / 0.3) + 1));
-      if (shown > (R.factors || 0)) {
-        R.factors = shown;
-        if (this.sfx.coin) this.sfx.coin();
-      }
+      const parts = scoreParts(S);
+      const shown = factorsShown(parts.length, age);
       scoreText = parts.slice(0, Math.max(1, shown)).join(' ');
       if (shown >= parts.length && age > 2) scoreText += ` = ${fmt(S.score * ease((age - 2) / 0.8))}`;
     }
@@ -7848,8 +7890,16 @@ export class Arena {
     if (this.enc) this.updateEncounter(dt);
     this.updateTools(dt);
     this.updateWait();
+    this.updateClear();
     this.updateParts(simDt);
 
+    // not on screen: nothing is drawn or sent to the GPU
+    if (!this.seen) {
+      this.fadeUnseen(dt);
+      this.sinceDraw = 0;
+      this.syncTapHint(dt);
+      return;
+    }
     // a calm screen is drawn CALM_FPS times a second; on the frames in between the 2D canvas keeps its picture
     // and the screen pass only draws again if its own look changed (the colour stage)
     this.sinceDraw += dt;
@@ -7950,6 +8000,19 @@ export class Arena {
     }
     if (this.screen.ok) this.screen.render(tier, screenT, { dpr: this.dpr, fresh: true });
     this.syncTapHint(dt);
+  }
+
+  // while the arena is not drawn, what the drawing runs down still runs down by the time (the scene wipe, the
+  // shake, the recoil), so coming back shows the present instead of replaying them. The rings, floating numbers
+  // and tap flashes are dropped by their age when they are drawn next.
+  fadeUnseen(dt) {
+    this.wipe = Math.max(0, this.wipe - dt * 3.5);
+    if (this.shake > 0.3) this.shake *= Math.pow(0.002, dt);
+    if (Math.abs(this.recoil.x) + Math.abs(this.recoil.y) > 0.2) {
+      const k = Math.pow(0.0005, dt);
+      this.recoil.x *= k;
+      this.recoil.y *= k;
+    }
   }
 
   // true while something on the arena moves fast: then it is drawn on every animation frame. Calm (false):

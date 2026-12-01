@@ -870,6 +870,68 @@ try {
 } catch (err) {
   failures.push(`tap rush exception: ${err.stack || err}`);
 }
+// off screen (a phone's other page): nothing is drawn, but the sounds and the effects keep their time, and the
+// first frame back on screen is drawn
+const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
+{
+  const step = (sec) => {
+    for (let k = 0; k < sec * 60; k++) stepFrame();
+  };
+  const backdrop = arena.sea.backdrop;
+  const coin = sfx.coin;
+  const waitTick = sfx.waitTick;
+  const waitsTicks = waits.waitTicks; // sfx.waitTick also counts for the waiting summary above: kept as it was
+  arena.sea.backdrop = (...a) => {
+    unseen.draws++;
+    return backdrop.apply(arena.sea, a);
+  };
+  sfx.coin = (...a) => {
+    unseen.coins++;
+    return coin.apply(sfx, a);
+  };
+  sfx.waitTick = (...a) => {
+    unseen.waitTicks++;
+    return waitTick.apply(sfx, a);
+  };
+  try {
+    arena.resetTurn();
+    arena.lockUntil = 0;
+    arena.setScene('idle');
+    step(0.5);
+    arena.setSeen(false);
+    const drawsBefore = unseen.draws;
+    // a RESULT with a SCORE of 4 factors: a coin as each one appears
+    arena.showResult({ time: 5, ttft: 1, tokIn: 100, tokOut: 50, tokThink: 0, cacheRate: null, tools: 1, raid: false, dopa: 10, rank: 'A', score: { power: 10, mult: 1.2, battle: 1.5, rank: 'A', rankMult: 2, streak: 0, streakMult: 1, score: 36 } });
+    step(3);
+    check(arena.scene === 'clear' && unseen.coins === 4, `off screen, the RESULT still plays a coin for each SCORE factor (${arena.scene}, ${unseen.coins} of 4)`);
+    check(arena.wipe === 0, `off screen, the scene wipe still runs out (${arena.wipe.toFixed(2)})`);
+    // the WAITING tick every 2 s
+    arena.setScene('write');
+    arena.textDelta('abc', 1, 1);
+    for (let k = 0; k < 6 * 60; k++) {
+      arena.waiting(4 + k / 60);
+      stepFrame();
+    }
+    check(unseen.waitTicks >= 2, `off screen, WAITING still ticks (${unseen.waitTicks} in 6 s)`);
+    unseen.off = unseen.draws - drawsBefore;
+    check(unseen.off === 0, `off screen, nothing is drawn (${unseen.off} frames drawn)`);
+    arena.waiting(0);
+    arena.setSeen(true);
+    stepFrame();
+    unseen.back = unseen.draws - drawsBefore;
+    check(unseen.back === 1, `back on screen, the next frame is drawn (${unseen.back})`);
+  } catch (err) {
+    failures.push(`off-screen exception: ${err.stack || err}`);
+  }
+  arena.sea.backdrop = backdrop;
+  sfx.coin = coin;
+  sfx.waitTick = waitTick;
+  waits.waitTicks = waitsTicks;
+  arena.setSeen(true);
+  arena.resetTurn();
+  arena.setScene('idle');
+  step(1);
+}
 // the battle clock stops while the AI is quiet: the COMBO does not run out (heat.js)
 {
   const doc = globalThis.document;
@@ -907,6 +969,7 @@ Object.assign(summary, {
   partyStop: party.stop,
   waiting: `wait ticks ${waits.waitTicks} · think pulses ${waits.thinkPulses} · cast ticks ${waits.castPulses} · grand stages ${waits.marks.join('/')} · release LV ${waits.release} · ${waits.heat || 'heat ?'}`,
   tapRush: `amounts ${rush.amounts} · paid in ${rush.scenesPaid.join('/')} · ${rush.cast}`,
+  offScreen: `RESULT coins ${unseen.coins} · wait ticks ${unseen.waitTicks} · frames drawn off screen ${unseen.off} · back on screen ${unseen.back}`,
   maxActiveVoices: maxActive,
 });
 

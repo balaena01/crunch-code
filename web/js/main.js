@@ -522,6 +522,8 @@ function paintSound() {
 }
 // phones: MENU ← LOG → STATUS swipe pages (mobile.js)
 const mobile = new Mobile({ onLayout: () => arena.resize() });
+// the arena is not drawn while it is on another page; when the pages scroll it into view, the first frame draws it
+if ($('m-pager')) $('m-pager').addEventListener('scroll', () => arena.checkSeen(), { passive: true });
 // iPhone: tapping the arena fast must not zoom the page. touch-action: manipulation (style.css) is not enough
 // there: WebKit still zooms on a double tap over an absolutely positioned element, which the arena canvas is. A
 // second touchend within 350 ms is cancelled (the arena already took the tap on pointerdown). Two fingers (pinch)

@@ -7,6 +7,7 @@ npm run secrets # API キー・トークン・秘密鍵・個人のメールア�
 npm run i18n    # 日本語・英語の辞書のチェックだけ
 npm run sim     # シミュレーションの詳細出力（--trace でシーン遷移を1秒ごとに表示）
 npm run record  # 全承認のデモターンを録画して web/dev/replay.json を更新
+node scripts/perf.mjs  # 画面の重さを測る（Chrome / Edge が要る。CI では動かさない。下の「画面の重さ」）
 ```
 
 GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.github/workflows/test.yml`）。`npm run sweep` は偽の AI と使い捨てのデータフォルダで自分のサーバーを立てるので、本物の設定やモデルには触らない。`SWEEP_ONLY=guild,options` で画面を絞れて、`SWEEP_CSS="..."` でわざと崩した CSS を足して、検査が崩れを見つけることを確かめられる。
@@ -63,8 +64,41 @@ GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.git
 - 待っている間（`heat.tick` の `waiting`）は COMBO と BATTLE が下がらず、待ちが終われば COMBO は時間で切れる
 - SKILL CAST の鍛冶（FORGING）で、ハンマーが拍のときに金床に当たり、その間は金床の上にある（下から上へ振らない）
 - ツールの短い説明（`argsLabel`）: Claude Code の Edit はファイル名を出し、`false` を出さない。command・url が優先され、true / false / 数だけの引数は出さない。長いパスは後ろを残す
+- 画面の外の ARENA（スマホの別のページ）: 1フレームも描かない。それでも RESULT の SCORE の数だけコインの音が鳴り、WAITING の音が2秒ごとに鳴り、場面の切り替えの演出（ワイプ）は時間どおりに終わる。画面に戻った次のフレームで描く
 
 サーバーテストでは、偽 Claude Code の思考が `prefill.end → thinking.start → thinking.delta → thinking.end` の順で届くこと、プロンプトに `[hidden-think]` があると中身のない思考（`thinking.start` から約300ms後に `thinking.end`、delta なし）になること、偽 Codex の reasoning が `thinking.start` から始まることを確かめる。ターンのストリームを途中で切って（`thinking.start` のあとで閉じ、0.8秒あける）、最後に受け取った番号の次から `?from=` でつなぎ直すと、抜けも重なりもなく続きが届き、間に出た BOSS にも答えられて、最後に `stream.end`（outcome: ok）が来ることを確かめる。終わったあとにつなぎ直すと `stream.idle` が来て、保存されたターンに結果が入っていることも確かめる。偽 Claude Code は、画面を見るための目印 `[hidden-think:ミリ秒]`・`[slow-tooluse:ミリ秒]`・`[slow-tool:ミリ秒]` で、思考・ツール呼び出し・コマンドの結果を遅らせられる。
+
+## 画面の重さ（`scripts/perf.mjs`）
+
+画面を開いている間の、メインのスレッドの忙しさを測る。ヘッドレスの Chrome / Edge と、スクリプトが自分で立てる使い捨てのサーバーを使う（偽の AI、出力フォルダの中のデータフォルダ、`CRUNCH_USAGE_AUTO=off`）。本物のモデルは呼ばず、本物のデータフォルダにも触らない。ブラウザが要り、数字が PC によって変わるので、CI では動かさない。
+
+```sh
+node scripts/perf.mjs                       # 何も起きていない画面（パソコン、スマホ幅の LOG のページと ARENA のページ）
+node scripts/perf.mjs --only all            # 下の全部の画面
+node scripts/perf.mjs --only turn-phone     # 画面を選ぶ（カンマ区切り）
+node scripts/perf.mjs --base <フォルダ>      # 前の版を先に測り、続けて今の版を測って並べる
+```
+
+- 画面: `idle-desk`、`idle-phone`（LOG のページ → ARENA のページ）、`turn-phone`（長いコマンドの間の LOG のページ → ARENA のページに戻る → ARENA のページ）、`tool-desk`、`think-desk`、`wait-desk`、`result-desk`、`taps-phone`、`boss-desk`。
+- 確かめ用（`all` に入らない）: `react`（静かな画面でタップしたら次のフレームで描くか、色の段階だけが変わったときは GPU に送らずに描くか）、`profile`（何も起きていない画面の CPU プロファイル。時間を使っている関数の上位）、`anims`（動いている CSS のアニメ）。
+- 1つの画面で測るもの: 8秒の間（`--window` ミリ秒）の CDP `Performance.getMetrics` から、1秒あたりの `TaskDuration`（1コアの何%）、`ScriptDuration`、`LayoutCount`、`RecalcStyleCount`。続く2秒で、ARENA を GPU に送った回数（`texImage2D`）、モニターを描いた回数（`drawArrays`）、フレームの数。最後にスクリーンショット。
+- `turn-phone` は、ARENA のページに戻るときの `sameFrame` を出す。ARENA が画面に入った最初のフレームで描いたら `true`。スクリーンショットも2枚撮る。
+- 結果: 出力フォルダ（`--out`。既定は、システムの一時フォルダに新しく作るフォルダ）に `results.jsonl` とスクリーンショットが残る。Crunch Code のセッションから測るときは、`--out` に作業場所を渡す。
+- ポート: 既定は 3943（`--port` で変える）。3939（毎日使っているサーバー）は断る。ポートがすでに応答するときは始めない。
+- 止め方: 起動したサーバーとブラウザは、起動したときに覚えたプロセス ID で、子プロセスごと止める。途中で失敗したとき、Ctrl+C のとき、時間切れ（`PERF_LIMIT` ミリ秒、既定は20分）のときも止める。スクリプト自体が外から強制終了されたときは、プロセスごとに付けた小さな見張りのプロセスが止める。サーバーのデータフォルダとブラウザのプロフィールは出力フォルダの中に作り、最後に消す。消せなかったときは、その場所を表示する。
+- 数字は PC の混み具合で動く。前と後は、`--base` で続けて測って比べる。
+
+### 前の版と比べる
+
+前の版のコピーを一時フォルダに作る（リポジトリは変わらない。Git Bash などで）。
+
+```sh
+mkdir /tmp/crunch-before
+git archive HEAD~1 server web scripts package.json | tar -x -C /tmp/crunch-before
+node scripts/perf.mjs --base /tmp/crunch-before --only idle-phone,turn-phone
+```
+
+最後に、画面ごとに「前 → 後」の表（`task %`、`layout /s`、`upload /s`）が出る。測るのはコピーの `server/` と `web/` で、偽の AI はコピーの `scripts/fixtures/` を使う（なければ今のリポジトリのもの）。
 
 ## 言語
 

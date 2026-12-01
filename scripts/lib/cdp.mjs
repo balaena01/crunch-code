@@ -1,9 +1,14 @@
 // A tiny Chrome DevTools Protocol client (no dependencies) and a headless Chrome / Edge launcher, for the
-// browser checks (scripts/sweep.mjs).
+// browser checks (scripts/sweep.mjs, scripts/perf.mjs).
 //   const b = await launchBrowser();            // null when no Chrome / Edge / Chromium is installed
 //   const page = await b.page({ width: 390, height: 844, mobile: true });
-//   await page.go('http://127.0.0.1:3939/');  const v = await page.eval('document.title');
+//   await page.go('http://127.0.0.1:3943/');  const v = await page.eval('document.title');
+//   await page.send('Performance.getMetrics');  await page.shot('/tmp/a.png');
 //   b.close();
+// b.pid is the browser's process id and b.profile its throwaway profile folder, for a caller that has to stop it
+// itself (a script that fails half way). launchBrowser({ group: true }) starts it as its own process group outside
+// Windows, so process.kill(-b.pid) stops its child processes too; profileRoot puts the profile folder there
+// instead of the system temp folder.
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -112,13 +117,13 @@ export function findBrowser() {
   return candidates.find((c) => fs.existsSync(c)) || null;
 }
 
-export async function launchBrowser() {
+export async function launchBrowser({ group = false, profileRoot = os.tmpdir() } = {}) {
   const bin = findBrowser();
   if (!bin) return null;
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-browser-'));
+  const profile = fs.mkdtempSync(path.join(profileRoot, 'crunch-browser-'));
   const port = 9400 + Math.floor(Math.random() * 400);
   const args = ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, ...(process.env.CI ? ['--no-sandbox'] : []), 'about:blank'];
-  const proc = spawn(bin, args, { stdio: 'ignore' });
+  const proc = spawn(bin, args, { stdio: 'ignore', detached: group && process.platform !== 'win32' });
   for (let i = 0; i < 60; i++) {
     try {
       await getJSON(port, '/json/version');
@@ -137,6 +142,8 @@ export async function launchBrowser() {
   };
   return {
     bin,
+    pid: proc.pid,
+    profile,
     close,
     async page({ width = 1440, height = 960, mobile = false, userAgent = null } = {}) {
       const target = await getJSON(port, '/json/new?about:blank', 'PUT');
@@ -157,6 +164,12 @@ export async function launchBrowser() {
       return {
         errors,
         pending: () => [...inflight.values()],
+        send: (method, params) => c.send(method, params),
+        async shot(file) {
+          const r = await c.send('Page.captureScreenshot', { format: 'png' });
+          if (r.error) throw new Error(r.error.message);
+          fs.writeFileSync(file, Buffer.from(r.result.data, 'base64'));
+        },
         go: (url) => c.send('Page.navigate', { url }),
         async eval(expression) {
           const r = await c.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
