@@ -137,7 +137,8 @@ harnesses.refreshAll().catch(() => {});
 //   its system prompt; our loop reads them from the <system-reminder> in messages)
 //   worker    { taskId, attempt, type, writes, objective, conflicts }: the mock plays a RAID worker
 //   scratch   the session's scratch folder (DATA_DIR/scratch/<id>): our loop's file tools may use it, and
-//             the agent is told to put its temporary files there (a session turn; RAID workers have none)
+//             the agent is told to put its temporary files there (a RAID worker gets its own inside it:
+//             DATA_DIR/scratch/<id>/<run id>-<task id>, orchestrator/index.js workerScratch)
 // notice: words a harness hears before the prompt (sessions.js harnessNotice: actions a prohibition stopped last turn)
 // inbox: the steers you send while the turn runs (sessions.js makeInbox; only for a turn that can read them)
 function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', inbox = null }) {

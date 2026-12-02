@@ -129,7 +129,7 @@ async function runTurn(params, thread, turnId) {
     const value = props.verdicts
       ? { verdicts: ids.map((id) => ({ taskId: id, success: true, score: 0.75, reason: 'fake codex says ok' })), report: 'Fake Codex report | schema=yes' }
       : props.summary
-        ? { summary: 'fake codex plan', tasks: [{ id: 't1', type: 'research', title: 'Codex scout', spec: 'Look around.' }] }
+        ? { summary: 'fake codex plan', ...(props.commitTitle ? { commitTitle: 'Scout with Codex' } : {}), tasks: [{ id: 't1', type: 'research', title: 'Codex scout', ...(props.commitTitle ? { commitTitle: 'Scout the code with Codex' } : {}), spec: 'Look around.' }] }
         : { tasks: [] };
     const json = JSON.stringify(value);
     notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });

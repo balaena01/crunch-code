@@ -18,7 +18,7 @@ import path from 'node:path';
 import { OrchStore } from './store.js';
 import { Stats } from './stats.js';
 import { newRunId, saveRun, loadRun, saveWorker, loadWorker, listRunIds, snapshot, FINAL, DISPATCH_ID, RUNS_DIR } from './runlog.js';
-import { PLAN_SCHEMA, SPECIFY_SCHEMA, PLANNER_SYSTEM, plannerPrompt, specifyPrompt, normalizePlan, fallbackPlan, expandWorkflow, hasCycle, addLevels, addFileDeps } from './planner.js';
+import { PLAN_SCHEMA, SPECIFY_SCHEMA, PLANNER_SYSTEM, plannerPrompt, specifyPrompt, normalizePlan, fallbackPlan, expandWorkflow, hasCycle, addLevels, addFileDeps, commitTitle } from './planner.js';
 import { askJson } from './structured.js';
 import { assign, nextCandidate, providerOf, benchMatcher, raidBench, olderVersions, newestVersions } from './policy.js';
 import { nearLimit, limitHolds } from '../usage.js';
@@ -31,6 +31,7 @@ import { contentText } from '../tokens.js';
 import { msg } from '../i18n.js';
 import { httpError, sseHead, writeSSE } from '../sessions.js';
 import { replyRules } from '../prompt.js';
+import { scratchDirOf } from '../tools.js';
 import { INTEGRATE } from './catalog.js';
 import { Witness } from '../kernel/witness.js';
 import { recordKernelRun } from '../kernel/stats.js';
@@ -419,8 +420,8 @@ class Raid {
     const wf = workflowId ? this.o.store.workflow(workflowId, this.s.workspace) : null;
     if (wf) {
       const tasks = this.normalize(expandWorkflow(wf, this.objective));
-      await this.specify(tasks);
-      return { tasks, source: 'workflow', summary: wf.title, workflowId: wf.id };
+      const ct = await this.specify(tasks);
+      return { tasks, source: 'workflow', summary: wf.title, workflowId: wf.id, commitTitle: ct };
     }
     const readOnly = this.mode() === 'read';
     const workflows = this.o.store.workflows(this.s.workspace);
@@ -431,14 +432,15 @@ class Raid {
       const picked = this.o.store.workflow(r.value.workflowId, this.s.workspace);
       if (picked) return this.plan({ workflowId: picked.id });
     }
-    if (r.value) return { tasks: this.normalize(r.value.tasks), source: r.source, summary: short(r.value.summary || '', 200), workflowId: null };
-    return { tasks: this.normalize(fallbackPlan(this.objective, { readOnly })), source: 'fallback', summary: '', workflowId: null };
+    if (r.value) return { tasks: this.normalize(r.value.tasks), source: r.source, summary: short(r.value.summary || '', 200), workflowId: null, commitTitle: commitTitle(r.value.commitTitle) };
+    return { tasks: this.normalize(fallbackPlan(this.objective, { readOnly })), source: 'fallback', summary: '', workflowId: null, commitTitle: null };
   }
 
-  // empty specs (workflow tasks, the player's own tasks) are written by the planner
+  // empty specs (workflow tasks, the player's own tasks) are written by the planner, with the English commit
+  // titles the tasks lack. → the English commit title for the whole RAID, or null
   async specify(tasks) {
     const missing = tasks.filter((t) => !String(t.spec || '').trim());
-    if (!missing.length) return;
+    if (!missing.length) return null;
     const r = await this.ask('specify', { system: PLANNER_SYSTEM, prompt: specifyPrompt({ objective: this.objective, tasks }), schema: SPECIFY_SCHEMA, mockInput: { objective: this.objective, tasks: missing } });
     this.checkAbort();
     const got = new Map(((r.value && r.value.tasks) || []).map((x) => [String(x.id), x]));
@@ -447,12 +449,16 @@ class Raid {
       t.spec = x && x.spec ? String(x.spec).slice(0, 6000) : `${t.title}: ${short(this.objective, 1500)}`;
       if (x && Array.isArray(x.files) && !t.files.length) t.files = x.files.map(String).slice(0, 30);
       if (x && x.acceptance && !t.acceptance) t.acceptance = String(x.acceptance).slice(0, 1000);
+      const ct = x && !t.commitTitle ? commitTitle(x.commitTitle) : null;
+      if (ct) t.commitTitle = ct;
     }
     addFileDeps(tasks);
+    return commitTitle(r.value && r.value.commitTitle);
   }
 
   setPlan(plan) {
-    this.rec.plan = { source: plan.source, summary: plan.summary || '', workflowId: plan.workflowId || null };
+    // commitTitle: the English title of the merge commit (null: the commit uses the instruction's first line)
+    this.rec.plan = { source: plan.source, summary: plan.summary || '', workflowId: plan.workflowId || null, commitTitle: plan.commitTitle || null };
     this.save();
     this.emit({ type: 'orch.plan', tasks: clone(plan.tasks), source: plan.source, summary: plan.summary || '' });
   }
@@ -540,7 +546,10 @@ class Raid {
         this.setPlan(plan);
         continue;
       }
-      if (answer.needsSpecify) await this.specify(answer.tasks);
+      if (answer.needsSpecify) {
+        const ct = await this.specify(answer.tasks);
+        if (ct && !this.rec.plan.commitTitle) this.rec.plan.commitTitle = ct;
+      }
       this.fillMissingSlots(answer.tasks, answer.slots);
       this.rec.status = 'running';
       return { tasks: answer.tasks, slots: answer.slots };
@@ -639,7 +648,8 @@ class Raid {
   }
 
   // the player's board (authority Ⅱ edits, authority Ⅲ) → tasks t1…; client ids like n1 are fine
-  // an edited planned task (same id) keeps its expected files and acceptance unless they are sent
+  // an edited planned task (same id) keeps its expected files and acceptance unless they are sent, and its English
+  // commit title while its title stays the same
   userTasks(list, planned = []) {
     const catalog = this.o.store.catalog;
     const known = new Map(catalog.map((t) => [t.id, t]));
@@ -654,6 +664,7 @@ class Raid {
       if (!def) throw httpError(400, 'err.orch.typeUnknown', { type: String(raw.type) });
       const count = Math.min(4, Math.max(1, Number(raw.count || 1) | 0));
       const was = (raw.id != null && planned.find((t) => t.id === String(raw.id) && t.type === def.id)) || {};
+      const keepCommit = was.commitTitle && short(raw.title || '', 80) === was.title ? { commitTitle: was.commitTitle } : {};
       const ids = [];
       for (let c = 0; c < count; c++) {
         const id = `t${out.length + 1}`;
@@ -661,6 +672,7 @@ class Raid {
         out.push({
           id,
           type: def.id,
+          ...keepCommit,
           title: short(raw.title || `${def.label || def.id}${count > 1 ? ` ${c + 1}` : ''}`, 80),
           spec: String(raw.spec || '').slice(0, 6000),
           acceptance: String(raw.acceptance != null ? raw.acceptance : was.acceptance || '').slice(0, 1000),
@@ -917,6 +929,19 @@ class Raid {
     return this.tasks.filter((x) => x !== t && x.writes && x.level === t.level && x.files && x.files.length).map((x) => ({ id: x.id, files: x.files }));
   }
 
+  // a worker's scratch folder: DATA_DIR/scratch/<session id>/<run id>-<task id> (the integrator: <run id>-int).
+  // It sits inside the session's own scratch folder, so it is removed with the session, like that one
+  // (sessions.js). Retries of a task share it. Made when the worker starts; null when it cannot be made
+  workerScratch(key) {
+    const dir = path.join(scratchDirOf(this.sessionId), `${this.id}-${key}`);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      return dir;
+    } catch {
+      return null;
+    }
+  }
+
   // one dispatch: workspace → prompt → runner → commit → transcript. `integrate` runs the
   // conflict resolver in the int worktree instead of a fresh one
   async dispatch(t, slot, attempt, integrate = null) {
@@ -964,6 +989,7 @@ class Raid {
       d.endedAt = Date.now();
       d.events.push({ t: Date.now(), type: 'error', message: setupError, seq: 0 });
     } else {
+      d.scratch = this.workerScratch(integrate ? 'int' : t.id);
       const prompt = workerPrompt({ task, def, profile, objective: this.objective, cwd: ws.cwd, branch: ws.branch, isolation: this.iso.isolation, siblings: integrate ? [] : this.siblingsOf(t), earlier: integrate ? [] : this.earlierFor(t), conflicts: integrate ? integrate.conflicts : [] });
       await runDispatch(this, d, { ...prompt, worker: { taskId: t.id, attempt, type: task.type, writes: task.writes, objective: this.objective, conflicts: integrate ? integrate.conflicts : [] } });
     }
@@ -971,7 +997,7 @@ class Raid {
     // committed by the merge step instead
     if (this.wt && d.branch && d.root) {
       const stopped = d.outcome === 'aborted';
-      const c = await this.wt.commit(d.root, `${stopped ? 'WIP (stopped) ' : ''}${t.id}: ${short(t.title, 60)}`, `${t.id} · ${model.label}`);
+      const c = await this.wt.commit(d.root, `${stopped ? 'WIP (stopped) ' : ''}${t.id}: ${t.commitTitle || short(t.title, 60)}`, `${t.id} · ${model.label}`);
       if (c.error) d.events.push({ t: Date.now(), type: 'notice', level: 'warn', message: `commit failed: ${c.error}`, seq: d.events.length });
       d.commits = await this.wt.count(d.base, d.branch);
     }
@@ -1155,7 +1181,8 @@ class Raid {
     const conflicts = [];
     let resolved = false;
     for (const t of winners) {
-      const r = await this.wt.merge(int.path, t.branchFinal, `Crunch Code: merge ${t.id} (${short(t.title, 50)})`, `${t.id} merge`);
+      // the planner's English commit title; without one (an old run, the mock, a failed plan) the task's title
+      const r = await this.wt.merge(int.path, t.branchFinal, `Crunch Code: merge ${t.id} (${t.commitTitle || short(t.title, 50)})`, `${t.id} merge`);
       if (r.ok) {
         this.merged.push(t);
         continue;
@@ -1218,7 +1245,7 @@ class Raid {
       mergeMember('failed', 'denied');
       return;
     }
-    const res = await this.wt.mergeIntoFolder({ ref: int.branch, message: `Crunch Code: ${short(this.title, 60)} (${this.id})`, branch: this.iso.branch });
+    const res = await this.wt.mergeIntoFolder({ ref: int.branch, message: `Crunch Code: ${(this.rec.plan && this.rec.plan.commitTitle) || short(this.title, 60)} (${this.id})`, branch: this.iso.branch });
     // checked before (merger holds the merge, tasks done), landed in git, now recorded: never refused (merge_ok)
     if (res.status === 'merged' && this.witness) await this.kernelStep(() => this.witness.merged(this.merged.map((t) => t.id)));
     this.setMerge({ status: res.status, ...base, ...(res.commit ? { commit: res.commit } : {}), ...(res.note && res.status !== 'merged' ? { note: res.note } : {}) });

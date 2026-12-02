@@ -20,19 +20,32 @@ const TASK_ITEM = {
     dependsOn: { type: 'array', items: { type: 'string' } },
     files: { type: 'array', items: { type: 'string' } },
     acceptance: { type: 'string' },
+    commitTitle: { type: 'string' },
   },
 };
-export const PLAN_SCHEMA = { type: 'object', required: ['tasks'], properties: { summary: { type: 'string' }, workflowId: { type: 'string' }, tasks: { type: 'array', minItems: 1, items: TASK_ITEM } } };
+// commitTitle: the English title for the git commits (the RAID's merge, each task's commit and merge), whatever
+// language the other fields are in
+export const PLAN_SCHEMA = { type: 'object', required: ['tasks'], properties: { summary: { type: 'string' }, commitTitle: { type: 'string' }, workflowId: { type: 'string' }, tasks: { type: 'array', minItems: 1, items: TASK_ITEM } } };
 export const SPECIFY_SCHEMA = {
   type: 'object',
   required: ['tasks'],
-  properties: { tasks: { type: 'array', items: { type: 'object', required: ['id', 'spec'], properties: { id: { type: 'string' }, title: { type: 'string' }, spec: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, acceptance: { type: 'string' } } } } },
+  properties: { commitTitle: { type: 'string' }, tasks: { type: 'array', items: { type: 'object', required: ['id', 'spec'], properties: { id: { type: 'string' }, title: { type: 'string' }, commitTitle: { type: 'string' }, spec: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, acceptance: { type: 'string' } } } } },
 };
 
 const short = (s, n) => {
   const a = Array.from(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
   return a.length > n ? `${a.slice(0, n - 1).join('')}…` : a.join('');
 };
+
+// a commit title from the planner → one line of at most 70 characters, or null: empty, not a string, or not
+// English (Japanese, Chinese or Korean letters in it). "Crunch Code:" in front is taken off (the commit adds it)
+const CJK = /[ᄀ-ᇿ　-鿿가-힯豈-﫿＀-￯]/;
+export function commitTitle(raw) {
+  if (typeof raw !== 'string') return null;
+  const line = (raw.split(/\r?\n/).find((l) => l.trim()) || '').replace(/[\u0000-\u001f\u007f]/g, ' ');
+  const t = short(line.replace(/^\s*crunch code\s*:\s*/i, ''), 70);
+  return t && !CJK.test(t) ? t : null;
+}
 const QUESTION = /[?？]\s*$|^(what|why|how|where|which|who|explain|is|are|does|can)\b|教えて|とは[?？]?$|なぜ|どうやって|調べて|説明して/i;
 export const isQuestion = (s) => QUESTION.test(String(s || '').replace(/\[[^\]]*\]/g, '').trim());
 
@@ -80,6 +93,8 @@ export const PLANNER_SYSTEM = [
   'Split the objective into a few focused tasks that different workers can do. Answer with one JSON object only.',
 ].join('\n');
 
+const COMMIT_TITLE_RULE = '- "commitTitle": the title of the git commit, one line in English of at most 70 characters, saying what changes: one for the whole objective, and one for each task. Write it in English even when the other fields are in another language.';
+
 export function plannerPrompt({ objective, catalog, maxTasks, isolation, workflows = [], workspace, readOnly, hint }) {
   const types = catalog.map((t) => `| ${t.id} | ${t.writes ? 'yes' : 'no'} | ${short(t.role || t.label || '', 110)} |`);
   return [
@@ -102,6 +117,7 @@ export function plannerPrompt({ objective, catalog, maxTasks, isolation, workflo
       : '- Writing tasks run one at a time in the same folder.',
     '- List the files each writing task is expected to touch in "files".',
     '- "dependsOn" lists the ids of tasks that must finish first. Each spec says exactly what to do and how to tell it is done.',
+    COMMIT_TITLE_RULE,
     '- Do not run tools that change anything. Reading files is fine.',
     ...(workflows.length ? ['', '## Saved workflows (set "workflowId" only if one fits much better than a custom plan)', ...workflows.map((w) => `- ${w.id}: ${w.title}${w.description ? ` — ${short(w.description, 100)}` : ''}`)] : []),
     '',
@@ -112,7 +128,7 @@ export function plannerPrompt({ objective, catalog, maxTasks, isolation, workflo
     ...(readmeHead(workspace) ? ['- README (first 40 lines):', '```', readmeHead(workspace), '```'] : []),
     '',
     '## Answer',
-    'One JSON object: {"summary": "one sentence", "tasks": [{"id": "t1", "type": "research", "title": "short title", "spec": "what to do", "dependsOn": [], "files": [], "acceptance": "how to tell it is done"}]}',
+    'One JSON object: {"summary": "one sentence", "commitTitle": "Add the login form", "tasks": [{"id": "t1", "type": "research", "title": "short title", "commitTitle": "Find where the login is handled", "spec": "what to do", "dependsOn": [], "files": [], "acceptance": "how to tell it is done"}]}',
   ].join('\n');
 }
 
@@ -126,7 +142,9 @@ export function specifyPrompt({ objective, tasks }) {
     '## Tasks (fill in "spec" for each; keep ids)',
     ...tasks.map((t) => `- ${t.id} · ${t.type} · ${t.title || '(no title)'}${t.spec ? ` — current spec: ${short(t.spec, 200)}` : ''}${t.dependsOn && t.dependsOn.length ? ` (after ${t.dependsOn.join(', ')})` : ''}`),
     '',
-    'Answer with one JSON object: {"tasks": [{"id": "t1", "title": "short title", "spec": "what to do", "files": [], "acceptance": "how to tell it is done"}]}',
+    COMMIT_TITLE_RULE,
+    '',
+    'Answer with one JSON object: {"commitTitle": "Add the login form", "tasks": [{"id": "t1", "title": "short title", "commitTitle": "Find where the login is handled", "spec": "what to do", "files": [], "acceptance": "how to tell it is done"}]}',
   ].join('\n');
 }
 
@@ -167,6 +185,8 @@ export function normalizePlan(raw, { catalog, maxTasks = 6, readOnly = false } =
       status: 'pending',
     };
     if (t.profile) out.profile = String(t.profile);
+    const ct = commitTitle(t.commitTitle);
+    if (ct) out.commitTitle = ct;
     return out;
   });
   // dependencies: old ids → new ids; unknown and self references are dropped
