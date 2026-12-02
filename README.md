@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/arena-boss.png" alt="LOG に AI の作業、右の ARENA に承認待ちのボス。画面は 256 色まで上がっている" width="960" />
+  <img src="docs/images/arena-boss.png" alt="LOG に AI の作業、右の ARENA に承認待ちのボス。画面はフルカラーまで上がっている" width="960" />
 </p>
 
 ## 機能
@@ -123,7 +123,7 @@ AI の作業中も、入力欄に書いて送れる。「次に回す」は今�
 
 </td>
 <td width="50%" align="center">
-  <a href="docs/guide/start.md#スマホから使うtailscale"><img src="docs/images/phone-log.png" alt="スマホの LOG。色が 16 色に上がった瞬間と、ARENA へのヒント" width="260" /></a>
+  <a href="docs/guide/start.md#スマホから使うtailscale"><img src="docs/images/phone-log.png" alt="スマホの LOG のページ。上のバーに Cr、下に承認待ちの SHELL DRAGON" width="260" /></a>
 </td>
 </tr>
 <tr>
