@@ -226,7 +226,11 @@ function initAnswer(b, { cwd, extraArgs = [] } = {}) {
 
 // ── approvals: Claude Code's permission prompt → our BOSS ENCOUNTER ──────
 // Bash and PowerShell are both commands: ALWAYS covers the command's head (approvals.js), not the tool
-const TOOL_AS = { Bash: 'run_command', PowerShell: 'run_command', Edit: 'edit_file', MultiEdit: 'edit_file', NotebookEdit: 'edit_file', Write: 'write_file' };
+const TOOL_AS = { Bash: 'run_command', PowerShell: 'run_command', Monitor: 'run_command', Edit: 'edit_file', MultiEdit: 'edit_file', NotebookEdit: 'edit_file', Write: 'write_file' };
+// a tool → the kind of call it is for the BOSS, ALWAYS and the prohibitions. A tool this table does not know that
+// carries a command (a new one that runs a shell command, like Monitor) is a command too: otherwise its ALWAYS would
+// cover the whole tool, whatever command it runs, and the prohibitions would never see it
+export const toolAs = (name, input) => TOOL_AS[name] || (input && typeof input.command === 'string' && input.command.trim() ? 'run_command' : name);
 const within = (dir, p) => {
   const rel = path.relative(dir, p);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
@@ -251,7 +255,7 @@ function changeOf(name, input) {
 
 // scratch: the session's scratch folder; a file there is treated like one in the workspace
 async function approvalFor(name, input, workspace, scratch = null) {
-  const as = TOOL_AS[name] || name;
+  const as = toolAs(name, input);
   const file = input.file_path || input.notebook_path || '';
   const abs = file ? path.resolve(workspace, file) : '';
   const inScratch = !!file && !!scratch && within(scratch, abs);
@@ -285,7 +289,7 @@ async function approvalFor(name, input, workspace, scratch = null) {
 // a tool call seen by the PreToolUse hook → { tool, details } to check against the prohibitions, or null for a
 // tool that touches no command and no named file (Glob only lists names, WebFetch, Task, MCP tools)
 async function hookOperation(name, input, workspace, scratch) {
-  if (TOOL_AS[name]) return approvalFor(name, input, workspace, scratch);
+  if (TOOL_AS[name] || toolAs(name, input) === 'run_command') return approvalFor(name, input, workspace, scratch);
   const file = name === 'Read' || name === 'NotebookRead' ? input.file_path || input.notebook_path : name === 'Grep' ? input.path : '';
   if (!file) return null;
   const abs = path.resolve(workspace, String(file));
