@@ -295,15 +295,18 @@ const onLine = async (line) => {
       const ids = [...prompt.matchAll(/^### (t\d+)/gm)].map((m) => m[1]);
       value = { verdicts: ids.map((id) => ({ taskId: id, success: true, score: 0.8, reason: 'fake claude says ok' })), report: `Fake Claude report | denied=${!allowed}` };
     } else if (props.summary) {
+      // English commit titles when the schema asks for them (commitTitle)
+      const ct = (title) => (props.commitTitle ? { commitTitle: title } : {});
       value = {
         summary: `fake claude plan | denied=${!allowed} | disallowed=${disallowed}`,
+        ...ct('Make the fake change'),
         tasks: [
-          { id: 'a', type: 'research', title: 'Scout the code (fake claude)', spec: 'Find the files that matter.' },
-          { id: 'b', type: 'implement', title: 'Build it (fake claude)', spec: 'Make the change.', dependsOn: ['a'], files: ['fake.txt'] },
+          { id: 'a', type: 'research', title: 'Scout the code (fake claude)', ...ct('Scout the code'), spec: 'Find the files that matter.' },
+          { id: 'b', type: 'implement', title: 'Build it (fake claude)', ...ct('Build the fake change'), spec: 'Make the change.', dependsOn: ['a'], files: ['fake.txt'] },
         ],
       };
     } else if (props.tasks) {
-      value = { tasks: [...prompt.matchAll(/^- (t\d+) ·/gm)].map((m) => ({ id: m[1], spec: `fake spec for ${m[1]}` })) };
+      value = { ...(props.commitTitle ? { commitTitle: 'Make the fake change' } : {}), tasks: [...prompt.matchAll(/^- (t\d+) ·/gm)].map((m) => ({ id: m[1], spec: `fake spec for ${m[1]}`, ...(props.commitTitle ? { commitTitle: `Fake work for ${m[1]}` } : {}) })) };
     }
     out({ type: 'result', subtype: 'success', is_error: false, result: 'done', structured_output: value, session_id: session, usage: { input_tokens: 300, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
     return;

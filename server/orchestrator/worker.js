@@ -12,6 +12,7 @@
 //   approval.*           → through approveFor's emit (session stream, with `worker`)
 // Every worker event goes to the dispatch transcript (d.events) and its SSE listeners.
 
+import path from 'node:path';
 import { requestApproval, checkProhibited, narrow } from '../approvals.js';
 import { estimateTokens } from '../tokens.js';
 import { reminder } from '../prompt.js';
@@ -96,6 +97,7 @@ export function newDispatch({ id, task, attempt, slot, profile, model, label, cw
     cwd,
     branch,
     base,
+    scratch: null, // the worker's scratch folder, set when it starts (Raid.workerScratch)
     events: [],
     listeners: new Set(),
     ac: new AbortController(),
@@ -260,6 +262,19 @@ export function approveFor(raid, d) {
   return approve;
 }
 
+// enforced: each write first asks the kernel whether this worker still holds the task and the path. A write into
+// the worker's own scratch folder is not part of the task's files: no other task can hold it, so it is not asked
+function guardOf(raid, d) {
+  if (!raid.witness || d.member === '@merge') return null;
+  const guard = raid.witness.guardFor(d.taskId, d.id);
+  if (!guard || !d.scratch) return guard;
+  return async (abs, run) => (inside(d.scratch, abs) ? { result: await run() } : guard(abs, run));
+}
+const inside = (dir, p) => {
+  const rel = path.relative(path.resolve(dir), path.resolve(p));
+  return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
 // run the dispatch to its end → outcome: completed | failed | timeout | aborted | cancelled
 export async function runDispatch(raid, d, { messages, system, worker }) {
   const onRunAbort = () => d.ac.abort();
@@ -290,8 +305,9 @@ export async function runDispatch(raid, d, { messages, system, worker }) {
       // the profile's own equipment, or the session's; shared servers serve every worker, folder ones run per
       // worktree (pool.js)
       equipKit: raid.equipFor(d.cwd, d.profile && d.profile.equipments),
-      // enforced: each write first asks the kernel whether this worker still holds the task and the path
-      guardWrite: raid.witness && d.member !== '@merge' ? raid.witness.guardFor(d.taskId, d.id) : null,
+      guardWrite: guardOf(raid, d),
+      // the worker's own scratch folder (Raid.workerScratch), given like a session turn's
+      scratch: d.scratch || null,
     });
   } catch (err) {
     if (!d.ac.signal.aborted) d.error = d.error || short((err && err.message) || err, 300);

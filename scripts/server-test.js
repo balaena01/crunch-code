@@ -277,6 +277,18 @@ if (!record) {
       ['$EDITOR a.txt', { why: 'var' }],
     ]);
     check(!bad.length, `a program in front takes in the command after it: ${bad.join(' | ') || 'ok'}`);
+    // 2b. a part with only NAME=value (no program) is not a head; the other parts decide (S=… and B=… filled a
+    // RAID session's ALWAYS list). A name that changes the programs after it (PATH) keeps its head
+    bad = expect([
+      ['S=/x/y; ls $S', 'ls'],
+      ['S=~/.crunch-code/scratch/x; ls $S', 'ls'],
+      ['B=/a/b.exe; dd if="$B" bs=1 count=1', { why: 'var' }],
+      ['S=/x/y', { why: 'empty' }],
+      ['PATH=/tmp/x; npm test', { heads: ['PATH=/tmp/x', 'npm test'] }],
+      ['timeout 5 X=1', 'timeout X=1'],
+    ]);
+    const notRest = [['S=/x/y; ls $S', 'ls $S'], ['B=/a/b.exe; dd if="$B" bs=1 count=1', 'dd if="$B" bs=1 count=1']].filter(([a, b]) => h(a) !== h(b)).map(([a, b]) => `${a} → ${h(a)}, ${b} → ${h(b)}`);
+    check(!bad.length && !notRest.length, `an assignment alone is not a head: the line gets the heads of its other parts: ${[...bad, ...notRest].join(' | ') || 'ok'}`);
     // 3. the first argument is an option: the head goes on to the first word that is not one
     bad = expect([
       ['curl -s http://127.0.0.1:3943/api/usage', 'curl -s http://127.0.0.1:3943/api/'],
@@ -348,6 +360,7 @@ if (!record) {
       ['node --check scripts/a.js', 'node --check scripts/b.js', ['node --check tools/a.js']],
       ['git -C repo status', 'git -C repo status --short', ['git -C repo push origin main', 'git -C other status']],
       ['npm test', 'npm test', ['npm run build']],
+      ['npm run lint', 'S=/x/y; npm run lint', ['PATH=/tmp/x; npm run lint']],
     ];
     const wrong = [];
     let n = 0;
@@ -2157,6 +2170,7 @@ async function orchestratorChecks() {
   const runJson = (runId) => JSON.parse(fs.readFileSync(path.join(dataDir, 'orchestrator', 'runs', runId, 'run.json'), 'utf8'));
   const statsJson = () => JSON.parse(fs.readFileSync(path.join(dataDir, 'stats.json'), 'utf8'));
   const done = [];
+  let workerScratchF = null; // the fake Claude Code worker's scratch folder (checked again after its session is deleted)
 
   // ── toggle + settings API ──
   const S0 = (await request('POST', '/api/sessions', {})).json;
@@ -2295,6 +2309,20 @@ async function orchestratorChecks() {
     check(one(t1, 'orch.party') && one(t1, 'orch.party').auto === true && one(t1, 'orch.party').slots.length === 1 && !one(t1, 'orch.party.request') && !one(t1, 'approval.request') && evOf(t1, 'orch.merge').pop().status === 'merged', `authority Ⅰ in edit mode forms the party by itself and merges without a BOSS`);
     done.push(S1.id);
 
+    // ── the planner's English commit titles: the RAID's merge, each task's merge and commit (a Japanese instruction) ──
+    {
+      const re = makeRepo('raid-english');
+      const SE = await newSession(re.dir, 'edit', 1);
+      const tE = await raid(SE.id, 'ログイン画面を作る [tasks: implement*2] [commit:Add the login form]');
+      await tE.st.done;
+      const runE = runOf(tE);
+      const subjects = re.g('log', '--format=%s').trim().split('\n');
+      const want = [`Crunch Code: Add the login form (${runE})`, 'Crunch Code: merge t1 (Add the login form: implement 1)', 'Crunch Code: merge t2 (Add the login form: implement 2)', 't1: Add the login form: implement 1', 't2: Add the login form: implement 2'];
+      check(evOf(tE, 'orch.merge').pop().status === 'merged' && subjects[0] === want[0] && want.every((s) => subjects.includes(s)) && !subjects.some((s) => /[぀-ヿ一-鿿]/.test(s)) && runJson(runE).plan.commitTitle === 'Add the login form',
+        `the merge commits use the planner's English titles, not the instruction's first line: ${JSON.stringify(subjects)}`);
+      done.push(SE.id);
+    }
+
     // ── authority Ⅰ, ask mode: the worker BOSS shows the worker; the MERGE TITAN is denied ──
     const SA = await newSession(r1.dir, 'ask', 1);
     let pendingWorker = null;
@@ -2431,9 +2459,22 @@ async function orchestratorChecks() {
     const bossF = evOf(tF, 'approval.request').find((e) => e.worker && e.worker.taskId === 't2');
     check(gateF && gateF.plannerSource === 'model' && gateF.tasks.map((t) => `${t.id}:${t.type}`).join() === 't1:research,t2:implement' && gateF.tasks[1].dependsOn.join() === 't1' && /denied=true/.test(gateF.summary) && /disallowed=Write,Edit,MultiEdit,NotebookEdit,Bash/.test(gateF.summary), `fake Claude Code plans through --json-schema with the write tools disallowed: ${JSON.stringify(gateF && { src: gateF.plannerSource, summary: gateF.summary })}`);
     check(dodge && dodge.decision === 'deny' && dodge.tool === 'write_file' && /PLANNER/.test(dodge.worker.label), `a planner's write request is an AUTO DODGE (mode read): ${JSON.stringify(dodge && { tool: dodge.tool, decision: dodge.decision, worker: dodge.worker })}`);
+    check(gateF && gateF.tasks.map((t) => t.commitTitle).join() === 'Scout the code,Build the fake change' && runJson(runOf(tF)).plan.commitTitle === 'Make the fake change', `the planner's English commit titles come through --json-schema too: ${JSON.stringify(gateF && gateF.tasks.map((t) => t.commitTitle))}`);
     check(bossF && bossF.tool === 'run_command' && bossF.target === 'echo hi' && bossF.worker.label === '🔨 t2 · Claude Code · Sonnet' && bossF.worker.modelRef === 'claude-code/sonnet', `a Claude Code worker's BOSS carries the worker label: ${JSON.stringify(bossF && bossF.worker)}`);
     const vF = evOf(tF, 'orch.verdict');
     check(vF.length === 2 && vF.every((v) => v.judgedBy === 'model' && v.reason === 'fake codex says ok') && said(tF).includes('Fake Codex report'), `fake Codex judges through outputSchema: ${JSON.stringify(vF)}`);
+    // the Claude Code worker gets its own scratch folder the way a session turn gets one: --add-dir and the
+    // "# Scratch folder" rules (the fake CLI's answer names both)
+    {
+      const runF = runOf(tF);
+      const dF = (evOf(tF, 'orch.task').find((e) => e.taskId === 't2' && e.status === 'dispatched') || {}).dispatchId;
+      const wF = dF ? (await request('GET', `/api/orchestrator/runs/${runF}/dispatches/${dF}`)).json : null;
+      const textF = wF ? wF.events.filter((e) => e.type === 'text.delta').map((e) => e.text).join('') : '';
+      workerScratchF = path.join(dataDir, 'scratch', SF.id, `${runF}-t2`);
+      const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+      const addDirs = ((/adddirs=([^|]*)/.exec(textF) || [])[1] || '').trim().split(',').filter(Boolean);
+      check(addDirs.some((d) => same(d, workerScratchF)) && /scratch=yes/.test(textF) && fs.existsSync(workerScratchF), `a RAID worker gets its own scratch folder (scratch/<session>/<run>-<task>) by --add-dir and in its rules: ${JSON.stringify({ addDirs, scratch: /scratch=(\w+)/.exec(textF)?.[1] || '?', want: workerScratchF })}`);
+    }
     await putJson('/api/orchestrator/config', { plannerProfile: null, reviewerProfile: null });
     done.push(SF.id);
   }
@@ -2594,6 +2635,7 @@ async function orchestratorChecks() {
     await putJson('/api/orchestrator/config', { kernelMode: 'shadow', kernelLeaseMs: 600000, maxAttempts: 2 });
   }
   for (const id of done) await request('DELETE', `/api/sessions/${id}`);
+  if (workerScratchF) check(!fs.existsSync(workerScratchF) && !fs.existsSync(path.dirname(workerScratchF)), `a RAID worker's scratch folder goes with its session (${workerScratchF})`);
   await kernelWitnessChecks({ hasGit, makeRepo });
   return unit;
 
@@ -2754,7 +2796,7 @@ async function kernelWitnessChecks({ hasGit, makeRepo }) {
 async function orchUnitChecks() {
   const { extractJson, validate } = await import('../server/orchestrator/structured.js');
   const { rankOf } = await import('../server/orchestrator/stats.js');
-  const { normalizePlan, PLAN_SCHEMA } = await import('../server/orchestrator/planner.js');
+  const { normalizePlan, PLAN_SCHEMA, commitTitle } = await import('../server/orchestrator/planner.js');
   const { rankCandidates, assign, nextCandidate, olderVersions, newestVersions, reasonOf } = await import('../server/orchestrator/policy.js');
   const { BUILTIN_TYPES } = await import('../server/orchestrator/catalog.js');
   {
@@ -2875,6 +2917,13 @@ async function orchUnitChecks() {
   check(plan.map((t) => t.id).join() === 't1,t2,t3,t4' && plan.map((t) => t.type).join() === 'implement,implement,review,test', `normalizePlan renumbers, maps unknown types and caps at maxTasks: ${plan.map((t) => `${t.id}:${t.type}`)}`);
   check(byId.t1.dependsOn.length === 0 && byId.t3.dependsOn.sort().join() === 't1,t2' && byId.t4.dependsOn.join() === 't3' && byId.t2.dependsOn.includes('t1') && byId.t4.level > byId.t3.level, `normalizePlan breaks the cycle, drops bad deps and orders same-level writers on the same file: ${JSON.stringify(plan.map((t) => [t.id, t.dependsOn, t.level]))}`);
   check(normalizePlan([{ type: 'implement', title: 'x' }], { catalog, readOnly: true })[0].writes === false, 'in READ mode a writing type becomes read-only');
+  {
+    // the planner's English commit title: one line, at most 70 characters, no Japanese; kept on the task by normalizePlan
+    const ct = [commitTitle('Add the login form\nand more'), commitTitle('Crunch Code: Fix the merge'), commitTitle('ログイン画面を作る'), commitTitle('Add ログイン'), commitTitle(null), commitTitle('   '), commitTitle('x'.repeat(90))];
+    const kept = normalizePlan([{ type: 'implement', title: 'ログイン画面', commitTitle: 'Add the login screen' }, { type: 'review', title: 'レビュー', commitTitle: 'レビュー' }], { catalog });
+    check(ct[0] === 'Add the login form' && ct[1] === 'Fix the merge' && ct[2] === null && ct[3] === null && ct[4] === null && ct[5] === null && Array.from(ct[6]).length === 70 && kept[0].commitTitle === 'Add the login screen' && !('commitTitle' in kept[1]) && PLAN_SCHEMA.properties.commitTitle && PLAN_SCHEMA.properties.tasks.items.properties.commitTitle,
+      `an English commit title is one line of up to 70 characters; one with Japanese is dropped (${JSON.stringify([...ct.slice(0, 6), kept.map((t) => t.commitTitle)])})`);
+  }
   const models = [
     { ref: 'p/a', label: 'A', ready: true, vision: true },
     { ref: 'p/b', label: 'B', ready: true, vision: true },

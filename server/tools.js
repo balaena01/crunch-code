@@ -413,6 +413,8 @@ export function runsDownloadedCode(command) {
 //     ls -la → "ls -la"); an option known to take a value keeps it and the search goes on
 //     (curl -s -d @file https://x/up → "curl -s -d @file https://x/")
 //   - environment settings in front stay in it (CHECK_LIVE=1 node scripts/x.js → "CHECK_LIVE=1 node scripts/")
+//   - a part that is only NAME=value, with no program, has no head (S=/x/y; ls $S → "ls"), except a name that
+//     changes what the programs after it do (PATH=…, CDPATH=…, a name already in the environment: see STEERING_VARS)
 //   - a program that runs the command after it (timeout, env, nice, nohup, time, exec, command, sudo, doas, start,
 //     call, runas, watch, npx, npm exec, uv run…) keeps its options and their values, and the command after it gets
 //     its own head. Values that only set a time, a priority, an interval or a buffer are left out of the head with
@@ -539,6 +541,15 @@ const unquote = (w) => String(w).replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => (a
 // an option: -x, --x, or Git Bash's //X (MSYS turns //PID into /PID for the program instead of reading it as a path)
 const isOpt = (w) => /^-/.test(w) || /^\/\/[A-Za-z?]/.test(w);
 const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// NAME=value alone sets a shell variable. It changes what the programs after it do when the shell reads the name
+// itself (CDPATH, IFS…) or passes it on to them: a name already in the environment, here or (common ones) in the
+// agent's own shell. Such an assignment keeps its head.
+const STEERING_VARS = /^(PATH|PATHEXT|COMSPEC|CDPATH|IFS|HOME|ENV|BASH_ENV|BASH\w*|SHELL\w*|GLOBIGNORE|PROMPT_COMMAND|PS[1-4]|TMPDIR|TEMP|TMP|LD_\w+|DYLD_\w+|NODE_\w+|NPM_CONFIG_\w+|PYTHON\w*|PERL\w*|RUBY\w*|GEM_\w+|BUNDLE_\w+|GIT_\w+|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|EDITOR|VISUAL|PAGER)$/i;
+const inEnv = (name) => (process.platform === 'win32' ? Object.keys(process.env).some((k) => k.toUpperCase() === name.toUpperCase()) : Object.prototype.hasOwnProperty.call(process.env, name));
+const steersLater = (assign) => {
+  const name = assign.slice(0, assign.indexOf('='));
+  return STEERING_VARS.test(name) || inEnv(name);
+};
 const quotedOnce = (w) => typeof w === 'string' && /^(["'])[\s\S]*\1$/.test(w) && unquote(w) === w.slice(1, -1);
 
 // a path or a URL, cut after its last / (a URL keeps at least its host); anything else as it is
@@ -948,7 +959,13 @@ function partHeads(raw, ctx) {
   const withAssigns = (heads) => ({ heads: heads.map((h) => [...assigns, h].join(' ')) });
   // heads from an unwrapped script: the read-only ones stay marked (readOnly: the heads of read-only commands)
   const marked = (r) => ({ ...withAssigns(r.heads), ...(r.readOnly ? { readOnly: withAssigns(r.readOnly).heads } : {}) });
-  if (i >= words.length) return assigns.length ? { heads: [assigns.join(' ')] } : { why: 'empty' };
+  if (i >= words.length) {
+    if (!assigns.length) return { why: 'empty' };
+    // only NAME=value, no program (S=/x/y; ls $S): no head; the other parts of the line decide. Kept as before
+    // after a program that runs the command after it (timeout 5 X=1 runs a program named X=1) and for a name
+    // that changes what the programs after it do (PATH=/tmp/x; npm test)
+    return !ctx.wrapped && !assigns.some(steersLater) ? { heads: [] } : { heads: [assigns.join(' ')] };
+  }
   const prog = unquote(words[i]);
   const rawArgs = words.slice(i + 1);
   const args = rawArgs.map(unquote);
@@ -1015,7 +1032,7 @@ function partHeads(raw, ctx) {
     let inner;
     if (shell) inner = headsOf(args.slice(k).join(' '), 'posix', ctx.depth + 1, stdin, ctx.env); // watch: sh -c "<the rest>"
     else if (w.script) inner = rawArgs.length - k === 1 ? headsOf(args[k], 'cmd', ctx.depth + 1, stdin, ctx.env) : { why: 'code' }; // runas: one string
-    else inner = partHeads(rawArgs.slice(k), { ...ctx, depth: ctx.depth + 1, piped: stdin });
+    else inner = partHeads(rawArgs.slice(k), { ...ctx, depth: ctx.depth + 1, piped: stdin, wrapped: true });
     if (inner.why) return inner;
     const wrap = (hs) => withAssigns(hs.map((h) => `${pre.join(' ')} ${h}`)).heads;
     return { heads: wrap(inner.heads), ...(inner.readOnly ? { readOnly: wrap(inner.readOnly) } : {}) };
@@ -1245,8 +1262,9 @@ export const isHighRisk = (command) => DANGER.test(String(command || '')) || run
 
 // a saved ALWAYS head read again with today's rules (approvals.js restoreAlways) → the head to keep, or null to
 // drop it: sh keywords (for d, do ls, done), variables (mkdir -p $S/, icacls $F), a head cut from Git Bash's //X
-// (taskkill //), high-risk forms (permission changes), commands that stop processes. A program in front with a
-// value left out of the head today (timeout 300 node x.js) gets today's head (timeout node x.js).
+// (taskkill //), high-risk forms (permission changes), commands that stop processes, only NAME=value
+// (S=/c/Users/x/scratch: no head today). A program in front with a value left out of the head today
+// (timeout 300 node x.js) gets today's head (timeout node x.js).
 export function reviseSavedHead(head) {
   const h = String(head || '').trim();
   if (!h) return null;
@@ -1256,7 +1274,7 @@ export function reviseSavedHead(head) {
   if (words.includes('//')) return null;
   if (isHighRisk(h)) return null;
   const r = commandHeads(h, { dialect: 'posix' });
-  if (r.why === 'kill' || r.why === 'var' || r.why === 'block') return null;
+  if (r.why === 'kill' || r.why === 'var' || r.why === 'block' || r.why === 'empty') return null;
   let i = 0;
   while (i < words.length && ASSIGN.test(words[i])) i++;
   const name = progName(words[i]);

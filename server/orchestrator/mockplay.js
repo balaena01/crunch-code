@@ -6,6 +6,8 @@
 //   [hang:t1]                                 t1 hangs after its first approval (timeouts)
 //   [file:t2=app.txt]                         t2 writes app.txt
 //   [badjson]  [badjson*2]                    the planner answers broken JSON once / twice
+//   [commit:Add the login form]               the planner gives English commit titles: this one for the RAID,
+//                                             "<it>: <type> <n>" for each task (without it: none)
 // A mock worker writes files only inside a worktree under DATA_DIR/worktrees. Anywhere else (a
 // user's folder, serial mode) every action returns a canned result and nothing is touched.
 // Every write still asks through approve(), so the permission mode and the BOSS apply.
@@ -46,7 +48,7 @@ const forever = (signal) =>
 
 export function parseDirectives(text) {
   const s = String(text || '');
-  const d = { tasks: null, conflict: /\[conflict\]/i.test(s), fail: {}, hang: new Set(), files: {}, badjson: 0 };
+  const d = { tasks: null, conflict: /\[conflict\]/i.test(s), fail: {}, hang: new Set(), files: {}, badjson: 0, commit: ((/\[commit:([^\]]+)\]/i.exec(s) || [])[1] || '').trim() };
   const tm = s.match(/\[tasks:\s*([^\]]+)\]/i);
   if (tm) {
     d.tasks = [];
@@ -86,8 +88,9 @@ function mockPlan({ objective, readOnly, hint }) {
     t.dependsOn = top == null ? [] : lower.filter((x) => rankOfType(x.type) === top).map((x) => x.id);
     // with [conflict] no files are listed, so the planner cannot add an ordering dependency
     if (writesType(t.type) && !d.conflict) t.files = [d.files[t.id] || `${t.id}.txt`];
+    if (d.commit) t.commitTitle = `${d.commit}: ${t.type} ${counts[t.type]}`;
   }
-  return { summary: `Mock plan: ${types.join(', ')}`, tasks };
+  return { summary: `Mock plan: ${types.join(', ')}`, ...(d.commit ? { commitTitle: d.commit } : {}), tasks };
 }
 
 function mockReview({ tasks = [], en }) {
@@ -207,7 +210,11 @@ export async function mockStructured({ purpose, input = {}, round = 0, signal, e
       notes: `mock answer for "${String(input.query || '').slice(0, 60)}"`,
     };
   } else if (purpose === 'specify') {
-    value = { tasks: (input.tasks || []).map((t) => ({ id: t.id, title: t.title || `${t.type} task`, spec: t.spec || `${t.type}: ${String(input.objective || '').replace(/\[[^\]]*\]/g, '').trim().slice(0, 200)}` })) };
+    const { commit } = parseDirectives(input.objective);
+    value = {
+      ...(commit ? { commitTitle: commit } : {}),
+      tasks: (input.tasks || []).map((t) => ({ id: t.id, title: t.title || `${t.type} task`, spec: t.spec || `${t.type}: ${String(input.objective || '').replace(/\[[^\]]*\]/g, '').trim().slice(0, 200)}`, ...(commit ? { commitTitle: `${commit}: ${t.type}` } : {}) })),
+    };
   } else {
     value = mockReview({ tasks: input.tasks, en: english(input.objective, replyLang) });
   }
