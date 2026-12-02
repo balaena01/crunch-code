@@ -1127,6 +1127,21 @@ check(models0.models.some((x) => x.ref === 'mock/mock-agent' && x.ready) && mode
   }
   check(named.length >= 6 && !bad.length, `every brand icon the manifest / page names is served (${named.length} checked${bad.length ? `; bad: ${bad.join(', ')}` : ''})`);
   check((await typeOf('/favicon.ico')) === '200 image/x-icon', '/favicon.ico (asked for by browsers on their own) is the official icon');
+  // the fonts come from this server (web/fonts), never from another site; their names carry a hash, so they are kept a year
+  const head = (p) => new Promise((resolve) => http.get({ host: '127.0.0.1', port: PORT, path: p }, (res) => (res.resume(), resolve(`${res.statusCode} ${String(res.headers['content-type']).split(';')[0]} ${res.headers['cache-control']}`))).on('error', () => resolve('error')));
+  const outside = [...page.matchAll(/<(?:link|script|img)\b[^>]*(?:href|src)="((?:https?:)?\/\/[^"]+)"/g)].map((m) => m[1]);
+  check(!outside.length, `the page loads nothing from another site${outside.length ? ` (got ${outside.join(', ')})` : ''}`);
+  const fontCss = (page.match(/href="(\/fonts\/fonts\.[0-9a-f]{8}\.css)"/) || [])[1];
+  const year = (got, type) => got === `200 ${type} public, max-age=31536000, immutable`;
+  check(!!fontCss && year(await head(fontCss), 'text/css'), `the page's font CSS is served as text/css, kept a year (${fontCss ? await head(fontCss) : 'no /fonts/fonts.<hash>.css link'})`);
+  const fontFiles = fontCss ? [...(await request('GET', fontCss)).body.matchAll(/url\(([^)]+)\)/g)].map((m) => `/fonts/${m[1]}`) : [];
+  const badFonts = [];
+  for (const p of fontFiles) {
+    const got = await head(p);
+    if (!year(got, 'font/woff2')) badFonts.push(`${p} → ${got}`);
+  }
+  check(fontFiles.length > 100 && !badFonts.length, `every font file the CSS names is served as font/woff2, kept a year (${fontFiles.length} checked${badFonts.length ? `; bad: ${badFonts.slice(0, 3).join(', ')}` : ''})`);
+  check((await head('/style.css')).endsWith(' no-cache'), 'the other files are still asked again each time (no-cache)');
 }
 const addProv = await request('PUT', '/api/settings/providers/ollama', { baseURL: 'http://127.0.0.1:9/v1', models: [{ id: 'llama3:8b', label: 'Llama 3 8B', efforts: ['off', 'high'] }, { id: 'llava', vision: true }] });
 check(addProv.status === 200 && addProv.json.models.some((x) => x.ref === 'ollama/llama3:8b' && x.ready && x.efforts), `adding a local provider with models (got ${addProv.status} ${addProv.body.slice(0, 120)})`);

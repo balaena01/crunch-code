@@ -799,9 +799,11 @@ function serveStatic(req, res, pathname) {
       sendJson(res, 404, { error: 'not found' });
       return;
     }
+    // web/fonts: every file name carries its content's hash (scripts/fetch-fonts.mjs), so a browser keeps it for a year
+    const named = /^\/fonts\/.+\.[0-9a-f]{8}\.(woff2|css)$/.test(rel);
     res.writeHead(200, {
       'Content-Type': MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream',
-      'Cache-Control': 'no-cache',
+      'Cache-Control': named ? 'public, max-age=31536000, immutable' : 'no-cache',
     });
     fs.createReadStream(abs).pipe(res);
   });
