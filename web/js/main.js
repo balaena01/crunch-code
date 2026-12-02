@@ -1464,6 +1464,7 @@ function attachRun(id, run, { own = false, info = null } = {}) {
   const userEl = own ? null : transcript.addUser(d.text || '(attachments)', d.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(d.attachments), { queued: fromQueue });
   arena.resetTurn();
   const T = newTurn({ view: transcript.startAssistant((run.model && run.model.label) || (sm && sm.modelLabel) || model), info: info || d.info, startWall: run.startedAt, turnId: run.turnId, sessionId: id, live: own });
+  T.view.turnId = run.turnId;
   T.userEl = userEl;
   T.fromQueue = fromQueue;
   turn = T;
@@ -1495,7 +1496,9 @@ function attachRun(id, run, { own = false, info = null } = {}) {
     const again = L.cut; // a reconnect: what happened meanwhile is played without sounds or banners
     if (again) setCatchingUp(true);
     let end = null;
-    readSSE(`/api/sessions/${id}/stream?from=${T.lastSeq + 1}`, {
+    // before the live edge the events only go into the LOG (backlog): lean, as for a session's stored turns. After
+    // it (handle) they go whole
+    readSSE(`/api/sessions/${id}/stream?from=${T.lastSeq + 1}${T.live ? '' : '&lean=1'}`, {
       signal: sub.signal,
       onChunk: () => (L.chunkAt = performance.now()),
       onEvent: (ev) => {
@@ -1983,6 +1986,7 @@ function drawTurns(turns) {
     const disp = rec.display || {};
     transcript.addUser(disp.text || '(attachments)', disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments), { queued: rec.origin === 'queue' });
     const v = transcript.startAssistant(rec.model ? `${rec.model.label}${rec.effort ? ` · ◎${rec.effort}` : ''}` : model);
+    v.turnId = rec.id; // a tool output left out (lean) is asked for with it
     for (const ev of rec.events) viewEvent(v, ev);
     if (rec.outcome === 'interrupted') v.error(t('main.err.interrupted'));
     else if (rec.outcome === 'aborted') v.error('aborted');
@@ -2027,7 +2031,7 @@ async function loadOlder() {
   if (row) row.textContent = t('main.history.loading');
   let more = false;
   try {
-    const d = await api('GET', `/api/sessions/${id}/turns?before=${from}&limit=${HISTORY_PAGE}`);
+    const d = await api('GET', `/api/sessions/${id}/turns?before=${from}&limit=${HISTORY_PAGE}&lean=1`);
     if (!logPage || logPage.id !== id || focusId !== id) return;
     transcript.prepend(() => drawTurns(d.turns));
     logPage.from = d.from;
@@ -2215,7 +2219,8 @@ async function focusSession(id, { force = false } = {}) {
   let d;
   focusLoading = id;
   try {
-    d = await api('GET', `/api/sessions/${id}?last=${HISTORY_PAGE}`);
+    // lean: without what the LOG shows only when a row is opened (a tool's output comes then: transcript.js)
+    d = await api('GET', `/api/sessions/${id}?last=${HISTORY_PAGE}&lean=1`);
   } catch (err) {
     if (focusLoading === id) focusLoading = null;
     if (my === focusSeq) transcript.addSystem(t('main.sys.openFailed', { error: escHtml(err.message) }));

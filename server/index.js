@@ -3,6 +3,7 @@ import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { exec } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runMockTurn } from './mock.js';
@@ -13,7 +14,7 @@ import { exampleMatches, sameAs, matchOperation } from './prohibit-match.js';
 import { suggestNow, stopScan, reviewOf, answerReview, suggestState, jobNow } from './rules-suggest.js';
 import { pickAuto, backstageOf, canBackstage, destinationOf, jobView, speedOf, JOBS as BACKSTAGE_JOBS } from './backstage.js';
 import { BossLines } from './boss-line.js';
-import { SessionStore, HttpError, httpError, sseHead, writeSSE } from './sessions.js';
+import { SessionStore, HttpError, httpError, sseHead, writeSSE, acceptsGzip } from './sessions.js';
 import { msg, reqLang } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 import { HarnessRegistry } from './harness/index.js';
@@ -291,9 +292,28 @@ async function readJson(req, limit) {
   }
 }
 
+// An answer of GZIP_MIN characters or more goes gzip-compressed when the request accepts it (Accept-Encoding): a long
+// session's turns are megabytes of JSON, compressed about a quarter, and a phone over Tailscale waits for every byte.
+// The compression runs off the main thread (zlib.gzip); smaller answers are sent as they are.
+const GZIP_MIN = 32 * 1024;
 function sendJson(res, status, body) {
-  res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' });
-  res.end(JSON.stringify(body));
+  const text = JSON.stringify(body);
+  const head = { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' };
+  if (text.length < GZIP_MIN || !acceptsGzip(res.req)) {
+    res.writeHead(status, head);
+    res.end(text);
+    return;
+  }
+  zlib.gzip(text, { level: 4 }, (err, buf) => {
+    if (res.headersSent || res.destroyed) return;
+    if (err) {
+      res.writeHead(status, head);
+      res.end(text);
+      return;
+    }
+    res.writeHead(status, { ...head, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+    res.end(buf);
+  });
 }
 
 // ── rules and prohibitions (the GRIMOIRE page, the warning) ──
@@ -1010,18 +1030,22 @@ async function route(req, res, url) {
     if (what === 'queue' && qid && !send && m === 'DELETE') return sendJson(res, 200, store.unqueue(id, qid));
     if (what === 'queue' && qid && send && m === 'POST') return sendJson(res, 202, store.sendQueued(id, qid, { uiLang: reqLang(req) }));
   }
-  const sm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})(?:\/(turn|turns|stream|abort|context))?$/);
+  // lean=1 (the session, its older turns, the running turn's replay): without what the LOG shows only when a row is
+  // opened (sessions.js leanEvents); a left-out output: GET …/output?turn=<turn id>&tool=<tool call id> → {output}
+  const sm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})(?:\/(turn|turns|stream|abort|context|output))?$/);
   if (sm) {
     const [, id, sub] = sm;
-    if (!sub && m === 'GET') return sendJson(res, 200, store.detail(id, { last: Number(url.searchParams.get('last')) || 0 }));
-    if (sub === 'turns' && m === 'GET') return sendJson(res, 200, store.turns(id, { before: Number(url.searchParams.get('before')) || 0, limit: Number(url.searchParams.get('limit')) || 8 }));
+    const lean = url.searchParams.get('lean') === '1';
+    if (!sub && m === 'GET') return sendJson(res, 200, store.detail(id, { last: Number(url.searchParams.get('last')) || 0, lean }));
+    if (sub === 'turns' && m === 'GET') return sendJson(res, 200, store.turns(id, { before: Number(url.searchParams.get('before')) || 0, limit: Number(url.searchParams.get('limit')) || 8, lean }));
+    if (sub === 'output' && m === 'GET') return sendJson(res, 200, store.output(id, url.searchParams.get('turn') || '', url.searchParams.get('tool') || ''));
     if (!sub && m === 'PATCH') return sendJson(res, 200, store.patch(id, await readJson(req, 64 * 1024)));
     if (!sub && m === 'DELETE') {
       store.remove(id);
       return sendJson(res, 200, { ok: true });
     }
     if (sub === 'turn' && m === 'POST') return sendJson(res, 202, store.startTurn(id, await readJson(req), { uiLang: reqLang(req) }));
-    if (sub === 'stream' && m === 'GET') return store.stream(id, Number(url.searchParams.get('from')) || 0, res);
+    if (sub === 'stream' && m === 'GET') return store.stream(id, Number(url.searchParams.get('from')) || 0, res, { gzip: acceptsGzip(req), lean });
     if (sub === 'context' && m === 'GET') return sendJson(res, 200, store.context(id, { uiLang: reqLang(req) }));
     if (sub === 'abort' && m === 'POST') return sendJson(res, 200, { aborted: store.abort(id) });
   }

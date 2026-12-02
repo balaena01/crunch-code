@@ -1223,12 +1223,14 @@ export function iconize(root) {
   while (walk.nextNode()) if (EMOJI_TEST.test(walk.currentNode.nodeValue)) hits.push(walk.currentNode);
   hits.forEach(swapText);
 }
-// watch the whole page: anything written later (labels, menus, quest log, modals) gets icons too
+// watch the whole page: anything written later (labels, menus, quest log, modals) gets icons too. A node that is no
+// longer on the page when this runs is skipped (a long turn's LOG adds thousands of blocks and folds most of them away
+// at once); if it is put back later (a folded block shown again), it is seen as added then
 export function startIconizer(root = document.body) {
   iconize(root);
   new MutationObserver((muts) => {
     for (const m of muts) {
-      if (m.type === 'childList') m.addedNodes.forEach(iconize);
+      if (m.type === 'childList') m.addedNodes.forEach((n) => n.isConnected && iconize(n));
       else if (m.type === 'characterData') swapText(m.target);
       else if (m.type === 'attributes') swapAttrs(m.target);
     }

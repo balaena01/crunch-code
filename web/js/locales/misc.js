@@ -55,6 +55,9 @@ export default {
     'tr.thinkHiddenFor': '{s}秒 · 中身は届かなかった',
     // transcript.js: pictures a tool returned that are over the size limit for the LOG
     'tr.imageOver': '画像{n}枚は {mb}MB より大きいので、LOG には出していません',
+    // transcript.js: a tool's output that is read when its row is opened (a long session opens without it)
+    'tr.outputLoading': '出力を読み込み中…',
+    'tr.outputFailed': '出力を読み込めませんでした（{error}）。行を閉じて開くと、もう一度読みます',
     // arena.js
     'arena.lastStand': 'LAST STAND · エージェントの完了待ち',
     'arena.stuckCutin': '別の道を試して',
@@ -130,6 +133,8 @@ export default {
     'tr.thinkHidden': 'text not sent',
     'tr.thinkHiddenFor': '{s}s · text not sent',
     'tr.imageOver': (v) => `${v.n === 1 ? '1 image is' : `${v.n} images are`} larger than ${v.mb} MB, so not shown in the LOG`,
+    'tr.outputLoading': 'Loading the output…',
+    'tr.outputFailed': 'Could not load the output ({error}). Close and open the row to try again',
     'arena.lastStand': 'LAST STAND · waiting for the agent to finish',
     'arena.stuckCutin': 'TRY ANOTHER WAY',
     'arena.wait.quiet': 'Nothing from the AI for {s}s',

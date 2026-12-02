@@ -46,10 +46,15 @@ GET  /api/events                     全セッションの状態（SSE: sessions
 GET  /api/sessions                   一覧        POST /api/sessions {title?, workspace?, modelRef?, effort?}  新規
 GET  /api/sessions/:id[?last=N]      詳細（保存済みターン + 実行中のターン）。last で最新 N ターンだけ（turnsFrom / turnsTotal 付き）
 GET  /api/sessions/:id/turns?before=K&limit=N   K 番目より前の N ターン（上へスクロールしたとき）
+     どちらも lean=1 で、LOG が行を開くまで見せないものを省く（server/sessions.js leanEvents）: 200 文字より長い道具の出力（output は空、outputCut に長さ）、
+     決まった許可の preview / diff / change、結果の来た道具の引数のうち、ラベルにも画像のパスにもならない長い文字列（300 文字で切る）
+GET  /api/sessions/:id/output?turn=T&tool=X     lean=1 で省いた道具の出力 → {output}（画面は行を開いたときに読む）
 PATCH /api/sessions/:id              {title, archived, seen, modelRef, effort, workspace（空のときだけ）, turnStats, revokeAlways（always の key）}
 DELETE /api/sessions/:id
 POST /api/sessions/:id/turn          {content, display} → 202（裏で実行開始）
-GET  /api/sessions/:id/stream?from=N 実行中のターンのイベント（N番目から再生 → stream.live → … → stream.end）。各イベントの seq が N にあたる。画面は切れたら最後の seq + 1 からつなぎ直す（web/js/main.js attachRun）。ターンが終わったあとは stream.idle だけ
+GET  /api/sessions/:id/stream?from=N 実行中のターンのイベント（N番目から再生 → stream.live → … → stream.end）。各イベントの seq が N にあたる。画面は切れたら最後の seq + 1 からつなぎ直す（web/js/main.js attachRun）。ターンが終わったあとは stream.idle だけ。
+     lean=1 で、再生する分を lean の形で送る（あとから来るライブのイベントはそのまま）。stream.live までの分は 1 回の書き込みでまとめて送る
+     （大きい JSON の返事と、このストリームは、Accept-Encoding に gzip があれば gzip で圧縮する）
 POST /api/sessions/:id/abort
 POST /api/sessions/:id/queue {content, display}   作業中の指示を預ける（A）→ {mode:'queued', item}。ターンが動いていなければ 202 {mode:'started', turnId}
 PATCH /api/sessions/:id/queue/:qid {text}         預けた指示の文を直す（添付は残る）→ {item}

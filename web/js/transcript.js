@@ -105,6 +105,7 @@ export class Transcript {
     this.follow = true;
     this.autoTop = -1; // the scrollTop we set ourselves: its scroll event is not yours
     this.lastTop = 0;
+    this.scrollQueued = false; // a scroll() is waiting for the running code to finish
     if (el && el.addEventListener) {
       el.addEventListener('scroll', () => this.onScroll(), { passive: true });
       // ▼ NEWEST: shown when something new came while you read further up
@@ -177,14 +178,21 @@ export class Transcript {
   // something was added. While old turns are drawn (quiet) nothing is measured: reading the scroll position
   // after every block made the browser lay the page out again each time (slow on long sessions); the caller
   // scrolls once at the end. force: go to the newest line and follow it again (you sent a prompt, a session
-  // opened)
+  // opened). The scroll itself waits until the code that is running now is done (a microtask): the events that
+  // came in one piece of a stream (thousands when you join a long turn) are drawn with one layout, not one each.
+  // A microtask still runs before the next frame is drawn
   scroll(force) {
     if (this.quiet) return;
     if (force) this.follow = true;
-    if (this.follow) {
-      this.setTop(this.root.scrollHeight);
-      this.hideNew();
-    } else this.showNew();
+    if (this.scrollQueued) return;
+    this.scrollQueued = true;
+    queueMicrotask(() => {
+      this.scrollQueued = false;
+      if (this.follow) {
+        this.setTop(this.root.scrollHeight);
+        this.hideNew();
+      } else this.showNew();
+    });
   }
 
   // put older content in above `anchor` without moving what you are reading
@@ -385,6 +393,7 @@ class AssistantView {
     this.pending = false;
     this.pics = new Set(); // pictures already shown in this reply
     this.dids = {}; // orchestrator: taskId → { did, attempt } (makes workflow members clickable)
+    this.thinks = new Set(); // thinking blocks not closed yet (thinkingEnd)
     this.folded = []; // older blocks kept off the page, oldest first (TURN_SHOW)
     this.shown = 0; // blocks on the page
     this.foldRow = null;
@@ -477,6 +486,7 @@ class AssistantView {
       d.innerHTML = '<summary><span class="think-dot"></span>THINKING <span class="n"></span></summary><div class="think-body"></div>';
       d.tokens = 0;
       d.startedAt = at;
+      this.thinks.add(d);
       this.push(d, 'think');
     }
     return this.last.el;
@@ -495,8 +505,11 @@ class AssistantView {
     this.tr.scroll();
   }
 
+  // every thinking block still open, on the page or folded (this.thinks: not a search of the folded blocks, which
+  // are thousands in a long turn)
   thinkingEnd(at = null) {
-    const open = [...this.blocks.querySelectorAll('details.think:not(.done)'), ...this.folded.filter((n) => n.matches && n.matches('details.think:not(.done)'))];
+    const open = [...this.thinks];
+    this.thinks.clear();
     open.forEach((d) => {
       // no text came: how long it thought, and that the text was not sent
       if (!d.tokens) {
@@ -553,7 +566,8 @@ class AssistantView {
     d.classList.remove('casting');
     d.classList.add(ev.ok ? 'ok' : 'fail');
     d.querySelector('.tstat').textContent = `${ev.ok ? '✓' : '✗'} ${ev.summary || ''}`;
-    d.querySelector('.tout').textContent = ev.output || '';
+    if (ev.outputCut && this.turnId && this.tr.sid) this.lazyOutput(d, ev.id);
+    else d.querySelector('.tout').textContent = ev.output || '';
     // an image file this tool wrote, read or generated: shown under the card (re-fetched, it may be new). Pictures
     // the tool returned (for a Read, the server's copy of what the agent saw) take the place of the files named in
     // its arguments, so a picture read from inside the folder is not shown twice
@@ -570,6 +584,30 @@ class AssistantView {
       (row || d).after(note);
     }
     this.tr.scroll();
+  }
+
+  // a tool's output left out of a long session's first load (lean, server/sessions.js leanEvents): asked for the first
+  // time its row is opened; a failure says so in the row, and the next opening tries again
+  lazyOutput(d, toolId) {
+    const out = d.querySelector('.tout');
+    const sid = this.tr.sid;
+    const turnId = this.turnId;
+    let state = 'none'; // none → loading → done
+    const load = () => {
+      if (!d.open || state !== 'none') return;
+      state = 'loading';
+      out.textContent = t('tr.outputLoading');
+      api('GET', `/api/sessions/${encodeURIComponent(sid)}/output?turn=${encodeURIComponent(turnId)}&tool=${encodeURIComponent(toolId)}`)
+        .then((r) => {
+          state = 'done';
+          out.textContent = (r && r.output) || '';
+        })
+        .catch((err) => {
+          state = 'none';
+          out.textContent = t('tr.outputFailed', { error: err.message });
+        });
+    };
+    d.addEventListener('toggle', load);
   }
 
   workflow(wf) {

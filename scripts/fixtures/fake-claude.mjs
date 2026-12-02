@@ -13,7 +13,10 @@
 //     the answer reports which flags it got (resume id, appended prompt) so tests can check them
 //     markers in the prompt slow it down, to look at the waiting screens: [hidden-think:ms] (a thinking
 //     block with no text), [slow-tooluse:ms] (a pause before the tool call), [slow-tool:ms] (a long command),
-//     [many-tools:n] (n more Read calls: a long turn)
+//     [many-tools:n] (n more Read calls: a long turn), [long-turn:n] (n steps shaped like a real long turn: a
+//     thinking block, a line of text every fifth step, an Edit / Bash / Read / Grep with about 1 KB of input and of
+//     output; Edit and Bash ask permission), [hold-tool:ms] (at the end, a Bash that runs that long: the turn is
+//     still at work, to join it from another page)
 //     [read-image] in the prompt: a Read of a picture outside the work folder, its tool_result carrying the picture
 //     (scripts/fixtures/sample.jpg, base64), as Claude Code does; [read-image-big]: a picture over the LOG's 5 MB
 //     limit
@@ -165,6 +168,13 @@ const speak = (text) => {
 // can_use_tool unless the hook decided. → { how: ran | denied | cancelled, hook: none | answered | cancelled }
 async function useTool(id, name, input) {
   out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] }, parent_tool_use_id: null, session_id: session });
+  const { how, hook } = await permission(id, name, input);
+  const content = how === 'ran' ? 'done' : how === 'cancelled' ? CLI_CANCEL_TEXT : 'denied';
+  out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: how !== 'ran' }] }, parent_tool_use_id: null, session_id: session });
+  return { how, hook };
+}
+// the questions before a tool runs (the hook, then can_use_tool) → { how, hook }
+async function permission(id, name, input) {
   let hook = 'none';
   let how = '';
   if (hookIds.length) {
@@ -183,8 +193,6 @@ async function useTool(id, name, input) {
     const r = await ask(`perm-${id}`, { subtype: 'can_use_tool', tool_name: name, input, tool_use_id: id });
     how = r === CANCELLED ? 'cancelled' : r.behavior === 'allow' ? 'ran' : 'denied';
   }
-  const content = how === 'ran' ? 'done' : how === 'cancelled' ? CLI_CANCEL_TEXT : 'denied';
-  out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: how !== 'ran' }] }, parent_tool_use_id: null, session_id: session });
   return { how, hook };
 }
 
@@ -517,6 +525,61 @@ const onLine = async (line) => {
       const id = `toolu_r${i}`;
       out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: `src/file${i}.js` } }] }, parent_tool_use_id: null, session_id: session });
       out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: `line 1 of file${i}\nline 2` }] }, parent_tool_use_id: null, session_id: session });
+    }
+    // "[long-turn:250]": 250 steps shaped like a real long turn (sizes taken from stored turns): a thinking block with
+    // no text, a line of text every fifth step, then one tool call in the order Edit, Bash, Read, Edit, Grep, Bash,
+    // Read, Edit, with about 1 KB of input and of output; Edit and Bash ask permission first. One step every 20 ms
+    // ("[long-turn:250:2]": every 2 ms). The text is words picked by a fixed sequence, so it compresses about as
+    // much as real tool input and output do (gzip: about a quarter)
+    const long = /\[long-turn:(\d+)(?::(\d+))?\]/.exec(prompt);
+    const KINDS = ['Edit', 'Bash', 'Read', 'Edit', 'Grep', 'Bash', 'Read', 'Edit'];
+    const WORDS = 'const let value input options result parser token line file part check run test map set list item index count total next prev node child parent text name path folder size width height state event stream turn step tool call error warn info debug return await async function class this new if else for while break continue switch case default try catch finally throw import export from of in typeof true false null undefined length push pop slice split join trim replace match test exec keys values entries'.split(' ');
+    let seed = 12345;
+    const word = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      const w = WORDS[(seed >>> 8) % WORDS.length];
+      return (seed >>> 4) % 7 === 0 ? `${w}${((seed >>> 6) % 46656).toString(36)}` : w;
+    };
+    const filler = (i, n) => {
+      let s = `// part ${i}\n`;
+      while (s.length < n) s += `${word()}${(seed >>> 3) % 11 === 0 ? '\n' : (seed >>> 5) % 5 === 0 ? '(' : ' '}`;
+      return s.slice(0, n);
+    };
+    for (let i = 0; long && i < Math.min(2000, Number(long[1])); i++) {
+      if (interrupted) return;
+      await sleep(long[2] != null ? Number(long[2]) : 20);
+      ev({ type: 'message_start', message: { usage: { input_tokens: 10 } } });
+      ev({ type: 'content_block_start', index: 0, content_block: { type: 'thinking' } });
+      ev({ type: 'content_block_stop', index: 0 });
+      if (i % 5 === 0) {
+        ev({ type: 'content_block_start', index: 1, content_block: { type: 'text' } });
+        ev({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: `Step ${i + 1}: ${'the next change goes into the parser and its tests. '.repeat(3)}\n` } });
+        ev({ type: 'content_block_stop', index: 1 });
+      }
+      const name = KINDS[i % KINDS.length];
+      const id = `toolu_l${i}`;
+      const input =
+        name === 'Edit'
+          ? { file_path: `src/part${i % 40}.js`, old_string: filler(i, 400), new_string: filler(i + 1, 500) }
+          : name === 'Bash'
+            ? { command: `node scripts/check.js && node scripts/run-part.js --part ${i}`, description: `check part ${i}` }
+            : name === 'Read'
+              ? { file_path: `src/part${i % 40}.js` }
+              : { pattern: `compute\\(.*part${i}`, path: 'src' };
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] }, parent_tool_use_id: null, session_id: session });
+      const how = name === 'Edit' || name === 'Bash' ? (await permission(id, name, input)).how : 'ran';
+      if (interrupted) return;
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: how === 'ran' ? filler(i, 900) : 'denied', is_error: how !== 'ran' }] }, parent_tool_use_id: null, session_id: session });
+    }
+    // "[hold-tool:600000]": then a Bash that runs 600 s before its result (the turn is still at work)
+    const hold = /\[hold-tool:(\d+)\]/.exec(prompt);
+    if (hold) {
+      const input = { command: 'npm test -- --watch=false', description: 'run the whole test suite' };
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_hold', name: 'Bash', input }] }, parent_tool_use_id: null, session_id: session });
+      const { how } = await permission('toolu_hold', 'Bash', input);
+      if (how === 'ran') await sleep(Math.min(3600000, Number(hold[1])));
+      if (interrupted) return;
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_hold', content: how === 'ran' ? 'all tests passed' : 'denied', is_error: how !== 'ran' }] }, parent_tool_use_id: null, session_id: session });
     }
     // --mcp-config: read the servers it was given and use the first one's "add" tool (asking first), the way
     // Claude Code calls an MCP tool: mcp__<server>__<tool>

@@ -31,6 +31,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { estimateTokens, contentText } from './tokens.js';
 import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, setFenceOf, PERMISSION_MODES } from './approvals.js';
 import { promptMaterial } from './prohibitions.js';
@@ -146,17 +147,33 @@ function sanitizeDisplay(d = {}) {
   };
 }
 
-export function sseHead(res) {
+// does the request take a gzip-compressed answer (its Accept-Encoding header)
+export const acceptsGzip = (req) => !!req && !!req.headers && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+
+// gzip: the body is gzip-compressed (gzipBody)
+export function sseHead(res, { gzip = false } = {}) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no',
+    ...(gzip ? { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' } : {}),
   });
   if (typeof res.flushHeaders === 'function') res.flushHeaders();
 }
+const sseLine = (ev) => `data: ${JSON.stringify(ev)}\n\n`;
 export function writeSSE(res, ev) {
-  if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+  if (!res.writableEnded && !res.destroyed) res.write(sseLine(ev));
+}
+// A stream's body, gzip-compressed (after sseHead with gzip): writeSSE, keepAlive and end() are given this in place
+// of res. Every write is sent at once (Z_SYNC_FLUSH), so an event still arrives as soon as it is written. When the
+// connection closes, this closes too ('close' as with res).
+function gzipBody(res) {
+  const z = zlib.createGzip({ level: 4, flush: zlib.constants.Z_SYNC_FLUSH });
+  z.on('error', () => res.destroy());
+  res.on('close', () => z.destroy());
+  z.pipe(res);
+  return z;
 }
 function keepAlive(res) {
   const hb = setInterval(() => {
@@ -164,6 +181,68 @@ function keepAlive(res) {
   }, 15000);
   res.on('close', () => clearInterval(hb));
 }
+
+// ── lean events: opening a long session ──────────────────────────────────
+// A long turn is mostly tool input and output that the LOG does not show until a row is opened (one turn of 250 tool
+// calls: about 800 KB). A page that asks for lean events (?lean=1: opening a session, an older page of it, joining a
+// running turn) gets the finished work without them:
+//   - a tool result's output over LEAN_OUTPUT characters: output '' and outputCut (its length). The page asks for it
+//     (GET /api/sessions/:id/output) when the row is opened
+//   - the preview, diff and change of an approval already decided (the LOG shows the tool and its target)
+//   - in the arguments of a tool that has its result, the string values over LEAN_ARG characters that can be neither
+//     the row's label (web/js/theme.js argsLabel) nor a picture's path (web/js/media.js looksLikeImage: one line,
+//     under 1024 characters): cut to LEAN_ARG characters and "…"
+// What is still open (a tool without its result, an approval waiting) is sent whole: the ARENA and the BOSS use it.
+const LEAN_OUTPUT = 200;
+const LEAN_ARG = 300;
+const labelText = (v) => typeof v === 'string' && !!v.trim() && !/^(true|false)$/i.test(v.trim());
+function leanArgs(args) {
+  if (typeof args !== 'string' || args.length <= LEAN_ARG) return args;
+  let obj;
+  try {
+    obj = JSON.parse(args);
+  } catch {
+    return args;
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return args;
+  const label = LABEL_KEYS.find((k) => labelText(obj[k])) || Object.keys(obj).find((k) => labelText(obj[k]));
+  let cut = false;
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === label || typeof v !== 'string' || v.length <= LEAN_ARG || !(/[\n\r\0]/.test(v) || v.length >= 1024)) continue;
+    obj[k] = `${v.slice(0, LEAN_ARG)}…`;
+    cut = true;
+  }
+  return cut ? JSON.stringify(obj) : args;
+}
+export function leanEvents(events) {
+  const done = new Set(); // "t:<id>" a tool call with its result, "a:<id>" an approval decided
+  for (const e of events) {
+    if (e.type === 'tool.result') done.add(`t:${e.id}`);
+    else if (e.type === 'approval.resolved') done.add(`a:${e.id}`);
+  }
+  return events.map((e) => {
+    switch (e.type) {
+      case 'tool.result':
+        return typeof e.output === 'string' && e.output.length > LEAN_OUTPUT ? { ...e, output: '', outputCut: e.output.length } : e;
+      case 'tool.call': {
+        if (!done.has(`t:${e.id}`)) return e;
+        const args = leanArgs(e.args);
+        return args === e.args ? e : { ...e, args };
+      }
+      case 'approval.request':
+      case 'approval.auto':
+      case 'approval.resolved': {
+        if (e.type === 'approval.request' && !done.has(`a:${e.id}`)) return e;
+        if (e.preview == null && e.diff == null && e.change == null) return e;
+        const { preview, diff, change, ...rest } = e; // eslint-disable-line no-unused-vars
+        return rest;
+      }
+      default:
+        return e;
+    }
+  });
+}
+const leanTurn = (t) => ({ ...t, events: leanEvents(Array.isArray(t.events) ? t.events : []) });
 
 // ── prompts sent while a turn runs (A: queue, B: steer) ──────────────────
 const QUEUE_MAX = 3;
@@ -453,14 +532,16 @@ export class SessionStore {
   }
 
   // last: only the newest N turns (opening a long session); turnsFrom = the index of the first one sent, so the
-  // browser can ask for the ones before it (turns()) as you scroll up. Without last, every turn.
-  detail(id, { last = 0 } = {}) {
+  // browser can ask for the ones before it (turns()) as you scroll up. Without last, every turn. lean: the turns'
+  // events without what the LOG shows only when a row is opened (leanEvents)
+  detail(id, { last = 0, lean = false } = {}) {
     const s = this.get(id);
     const run = this.runs.get(id);
     const from = last > 0 ? Math.max(0, s.turns.length - last) : 0;
+    const turns = from ? s.turns.slice(from) : s.turns;
     return {
       session: this.meta(s),
-      turns: from ? s.turns.slice(from) : s.turns,
+      turns: lean ? turns.map(leanTurn) : turns,
       turnsFrom: from,
       turnsTotal: s.turns.length,
       run: run ? { turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, effort: run.effort, kind: run.kind || 'turn', origin: run.origin || null } : null,
@@ -468,11 +549,23 @@ export class SessionStore {
   }
 
   // older turns: the `limit` turns just before index `before` (turns are only ever appended, so indexes stay put)
-  turns(id, { before = 0, limit = 8 } = {}) {
+  turns(id, { before = 0, limit = 8, lean = false } = {}) {
     const s = this.get(id);
     const end = Math.max(0, Math.min(s.turns.length, before | 0));
     const from = Math.max(0, end - Math.max(1, Math.min(50, limit | 0)));
-    return { turns: s.turns.slice(from, end), from };
+    const turns = s.turns.slice(from, end);
+    return { turns: lean ? turns.map(leanTurn) : turns, from };
+  }
+
+  // one tool result's output, left out of lean events (the page asks when its row is opened): from a stored turn, or
+  // from the running one
+  output(id, turnId, toolId) {
+    const s = this.get(id);
+    const run = this.runs.get(id);
+    const rec = run && run.turnId === turnId ? run : s.turns.find((t) => t.id === turnId);
+    const ev = rec && Array.isArray(rec.events) ? rec.events.find((e) => e.type === 'tool.result' && e.id === toolId) : null;
+    if (!ev) throw new HttpError(404, 'no such tool result');
+    return { output: typeof ev.output === 'string' ? ev.output : '' };
   }
 
   // the equipment ids a session wears that are still installed
@@ -1309,21 +1402,29 @@ export class SessionStore {
   }
 
   // ── streams ────────────────────────────────────────────────────────────
-  // replay the running turn from `from`, then mark the live edge and keep streaming
-  stream(id, from, res) {
+  // replay the running turn from `from`, then mark the live edge and keep streaming. gzip: the page takes a
+  // compressed answer (a long turn's events are hundreds of KB; compressed, about a quarter). lean: the replayed
+  // events as leanEvents gives them (the page draws them into the LOG only; the live ones after are whole)
+  stream(id, from, res, { gzip = false, lean = false } = {}) {
     this.get(id);
     const run = this.runs.get(id);
-    sseHead(res);
     if (!run) {
+      sseHead(res);
       writeSSE(res, { type: 'stream.idle' });
       res.end();
       return;
     }
-    for (let i = Math.max(0, from | 0); i < run.events.length; i++) writeSSE(res, run.events[i]);
-    writeSSE(res, { type: 'stream.live', turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, origin: run.origin || null });
-    run.listeners.add(res);
-    keepAlive(res);
-    res.on('close', () => run.listeners.delete(res));
+    sseHead(res, { gzip });
+    const out = gzip ? gzipBody(res) : res;
+    // the events so far and the live edge in one write (thousands of events in a long turn: one piece, not one each)
+    const lines = [];
+    const events = lean ? leanEvents(run.events) : run.events;
+    for (let i = Math.max(0, from | 0); i < events.length; i++) lines.push(sseLine(events[i]));
+    lines.push(sseLine({ type: 'stream.live', turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, origin: run.origin || null }));
+    out.write(lines.join(''));
+    run.listeners.add(out);
+    keepAlive(out);
+    out.on('close', () => run.listeners.delete(out));
   }
 
   feed(res) {
