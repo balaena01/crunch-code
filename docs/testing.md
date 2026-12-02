@@ -9,6 +9,7 @@ npm run sim     # シミュレーションの詳細出力（--trace でシーン
 npm run record  # 全承認のデモターンを録画して web/dev/replay.json を更新
 node scripts/perf.mjs  # 画面の重さを測る（Chrome / Edge が要る。CI では動かさない。下の「画面の重さ」）
 npm run shot -- --phone --desk --query guild=skills   # 画面のスクリーンショット（下の「スクリーンショット」）
+node scripts/readme-shots.mjs  # README と docs/guide の画像を撮り直す（Chrome / Edge が要る。CI では動かさない。下の「README の画像」）
 ```
 
 ## スクリーンショット
@@ -28,6 +29,25 @@ npm run shot -- --attach --port 3943 --size 1280x800 --click "#btn-guild" --wait
 - 共通バトルと SHOP を見る開発用の表示（どれもサーバーには何も送らない）: `--query battle=123456789`（HUD にとても大きなバトルを出す。大きな数が箱に収まるか）、`--query bonus=demo`（BOSS DEFEAT BONUS の数え上げだけを流す。`bonus=dodge` で DODGE BONUS）、`--query econ=max --click "#btn-shop"`（SHOP の全部の売り物を最大の LV で出す）、`--query records`（RECORDS を開く。`records=stats`・`records=dex` でそのページ）。スマホの HUD は STATUS のページにあるので `--click "#m-open-side"` を足す。
 - 立てたサーバーとブラウザは、起動したときに覚えたプロセス ID だけで止める（普通の終わり、失敗、Ctrl+C、3分の時間切れ。スクリプトが外から止められたときも、横の見張りのプロセスが止める）。サーバーとブラウザの立て方は `scripts/lib/testserver.mjs`（`scripts/perf.mjs` と共通）。
 - 終わりのコード: 0 撮れた、2 オプションの間違い、3 ポートを断った・使われている、4 ブラウザがない、1 そのほか。
+
+## README の画像
+
+`node scripts/readme-shots.mjs` は、README と `docs/guide/` が使う画像（`docs/images/` の PNG）を撮り直す。**画面を変えたら、このコマンドで README の画像を撮り直す。** CI では動かさない。
+
+```sh
+node scripts/readme-shots.mjs                    # 全部の画像
+node scripts/readme-shots.mjs hero phone         # 名前で選ぶ（名前と画像の一覧は --help）
+node scripts/readme-shots.mjs --out <作業場所>     # 別のフォルダに書く（今の画像と比べてから入れ替えるとき）
+```
+
+- テスト用のサーバーを、ポート 3948 で立てる（`--port` で変えられる。3939 は断る）。データフォルダ・試しのプロジェクト・ホームフォルダは、OS の一時フォルダに作る。偽の CLI の環境変数 4 つ（`CRUNCH_CLAUDE_BIN`・`CRUNCH_CODEX_BIN`・`CRUNCH_GROK_BIN`・`CRUNCH_GEMINI_BIN`）は、スクリプトの中で必ず指定する。本物のモデルは呼ばない。
+- 画像ごとに、前の画像のセッションを止めて消してから撮る。どの画像も同じ状態から始まる。
+- 頭の画像（`hero`）とスマホの画像（`phone`）は、Cr を 2,578 にしてから撮る。Cr は、ページがタップの Cr を送るのと同じ `/api/progress/ops` で入れる。色の段・BOSS・警告・録画の再生は、開発用の表示（`?battle=`・`?boss=`・`?hazard=`・`?replay` など。[development.md](development.md)）を使う。
+- ユーザー名の入ったパス（一時フォルダ・ホームフォルダ）が出る場所（空のセッションの LOG、GUILD → SKILLS の一番下の行）は、画像ごとの切り出しで外す。書く前に、写る範囲の文字にそのパスがないかを調べる。ダイアログの下に隠れている文字は数えない。パスが写るときは、その画像を書かずに失敗にする。
+- 400 KB を超えた画像は、行の終わりに `(over 400 KB)` と出す。
+- 立てたサーバーとブラウザは、起動したときに覚えたプロセス ID だけで止め、一時フォルダを消す（失敗・Ctrl+C・10 分の時間切れのときも）。
+- 画面が変わっていない画像は撮り直さない（git に同じような画像が増えるため）。撮り直したら画像を開いて中身を確かめ、README と `docs/guide/` の alt の文が合っているかも見る。
+- 終わりのコード: 0 書けた、1 書けない画像があった（画像ごとに理由を出す）、2 オプションの間違い、3 ポートを断った・使われている、4 ブラウザがない。
 
 GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.github/workflows/test.yml`）。`npm run sweep` は偽の AI と使い捨てのデータフォルダで自分のサーバーを立てるので、本物の設定やモデルには触らない。`SWEEP_ONLY=guild,options` で画面を絞れて、`SWEEP_CSS="..."` でわざと崩した CSS を足して、検査が崩れを見つけることを確かめられる。`SWEEP_LANG=en`（または `ja`）で画面の言語を決められる。決めないときはブラウザの言語になる（CI は英語、日本語の Windows は日本語）。英語の単語は途中で折り返せないので、狭い所で先に押しつぶされる。画面を直したときは、英語でも通すこと。字の幅に余裕があるかは、`SWEEP_CSS='body * { letter-spacing: 0.1em !important; }'` で字の間を広げて確かめられる。
 

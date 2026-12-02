@@ -126,7 +126,7 @@ html:not(.is-mobile) .gd-tab:hover { transform: none; }
 .gd-input.big { font-size: 15px; font-weight: 700; }
 .gd-input.emoji { width: 62px; padding: 3px; text-align: center; font-size: 20px; }
 .gd-input.mid { width: 190px; }
-.gd-input.wide { width: 300px; }
+.gd-input.wide { width: 300px; max-width: 100%; }
 .gd-color { width: 64px; height: 36px; padding: 2px; border: 2px solid var(--line); border-radius: 9px; background: var(--bg2); cursor: pointer; }
 .gd-card .seg button { font: 700 12px var(--body); letter-spacing: 0; padding: 7px 12px; white-space: nowrap; }
 .gd-card .seg button.on { background: var(--tc); color: var(--on); }
@@ -482,6 +482,8 @@ body.calm .gd-card *, body.calm .gd-card { animation-iteration-count: 1 !importa
   .gd-tab { min-width: 64px; }
   .gd-tab-text small { display: none; }
   .gd-row { flex-wrap: wrap; }
+  /* a wrapped row's control stays inside the row (a wide input's max-width: 100% needs a width to measure against) */
+  .gd-row .gd-ctl { min-width: 0; max-width: 100%; }
 }
 /* ── GUILD → EQUIPMENTS (equipments.js) ── */
 .eq-list { display: flex; flex-direction: column; gap: 10px; }

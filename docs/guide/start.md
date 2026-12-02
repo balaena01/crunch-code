@@ -11,7 +11,7 @@ npm run tailnet      # スマホ・タブレットからも開く（Tailscale。
 
 ## スマホから使う（Tailscale）
 
-<img src="../images/phone-log.png" alt="スマホの LOG。色が 16 色に上がった瞬間と、ARENA へのヒント" width="260">
+<img src="../images/phone-log.png" alt="スマホの LOG のページ。上のバーに Cr、下に承認待ちの SHELL DRAGON" width="260">
 
 `npm run tailnet` で、Tailscale につながっている自分の端末から開けるようになる。インターネットには出さない（`tailscale funnel` は使わない）。
 
