@@ -131,7 +131,7 @@ error {message}
 - **状態**: `idle`（どのターンも動いていない）・`live`（どれかが動いている）・`after`（全部止まった。`HOLD` 3.2 秒保ち、そのあと `COOL` 2.2 秒ごとに色の段を1つ下げる。1段ずつ必ず下がるように、倍率はその段の中の位置を保って下げる `oneStageDown`）。`after` の間にターンが始まれば、そこから続く。
 - **レーン**: 動いているターン1つにつき1つ（`sessions.js` の `startTurn`・`startStudioTurn` → `laneStart`、`finish` → `laneEnd`）。`{power, mult}` は `display.info` から。`origin: 'queue'` のターンは、同じセッションの前のターンの `power`・`mult` を引き継ぐ（`resumed`）。入力の段（`display.info.stage`、0–6）は、`queue` でないターンだけ `start` を上げる。
 - **当たり**: `onEvent` の最後に `battle.event(sid, ev)`。重み（`HIT`）: tool.call 0.06、tool.result（ok）0.1、PARRY 0.4、DODGE 0.12、approval.auto 0.12、RAID のメンバー撃破 0.4、orch.dispatch.end（done / ok）0.25、orch.verdict（success）0.3、文章 400 トークンごとに 0.04（思考は半分）、ARENA の宝箱 0.2。どのセッションも同じ。1つの当たりの増え方 = 重み × min(1.5, 1 + コンボ / 40)。上限はない。
-- **数えるターン**: `SessionStore` が動かす全部のターン（ふつう・スキル作り・キャラの STUDIO・RAID）。RAID は、セッションのターンに届くイベント（メンバー・作業役の終わり・判定・作業役の承認）を数える。Swarm（`server/swarm/`）は数えない。
+- **数えるターン**: `SessionStore` が動かす全部のターン（ふつう・スキル作り・キャラの STUDIO・RAID・Swarm）。RAID は、セッションのターンに届くイベント（メンバー・作業役の終わり・判定・作業役の承認）を数える。Swarm は、タスクの完了（`swarm.status` done: 0.4）・共有ブランチへのマージ（`swarm.merge`: 0.25）・成果物（`swarm.publish`: 0.1）と、AI の承認を数える。GUILD → KERNEL の台本のデモ（`server/swarm/index.js`）は数えない。
 - **時計**（`battleRuns()` の値で `tick`）: 作業中のターンが1つでもあり、どのターンからも 2 秒以上イベントがなければ止まる。全部のターンがあなた待ち（承認・ゲート）なら進む。進んでいて 10 秒当たりがなければ、倍率が 1 秒に 3.5% ずつ下がる。コンボは 6 秒で切れる。
 - **BOSS DEFEAT BONUS**: 全部のターンがあなた待ちになった瞬間に `held = {battle, combo, start, pending}`。`pending` のどれかの答え（`approval.resolved`・`orch.party.resolved`・`rules.review.resolved`）で、倍率・コンボ・`start` を `held` まで戻し、そのあと答えの当たりを足す。下がっていたときだけ `restore: {from, to, waited, sid, decision}` を次の `battle` イベントに入れる。`pending` が全部、答えなしに消えたら（STOP・失敗）`held` を捨てる。STOP で閉じた承認（拒否として閉じる）は答えに数えない。
 - **色の段**: `start` + 倍率の段。倍率の段は ×2・×4・×8 で1つずつ、そこから ×3 ごと（`threshold(k)`）。上限はない。画面は 6 まで、6 を超えた分は `over`。
@@ -192,7 +192,7 @@ error {message}
 - 伝え方: 自前のループは system prompt の Environment、ハーネスは追加の指示文の先頭（`prompt.js` の `scratchRules`）。ハーネスには `editRules`（ファイルは編集のツールで書き換え、`node -e`・`sed -i`・`cat >>` などのコマンドで書き換えない）も足す。Claude Code には `--add-dir <scratch>` も渡す。
 - RAID のワーカー: `Raid.workerScratch` が `DATA_DIR/scratch/<セッション id>/<run id>-<task id>/`（統合役は `<run id>-int`）を作り、`runDispatch` が runner の `scratch` に渡す（ふつうのターンと同じ伝え方）。セッションの作業場所の中なので、セッションを消すと一緒に消える。強制（enforced）のカーネルは、ワーカー自身の作業場所への書き込みを確かめない（`worker.js` の `guardOf`。ほかのタスクが持つことはないため）。
 - ワーカーのログの 📂: 作業役の記録（`run.json` の `dispatches[].scratch`）にフォルダの名前を残し、`Orchestrator.scratchOf(セッション, run, dispatch)` がそのセッションの run の分だけを返す。`GET /api/sessions/:id/orch/scratch?run=&dispatch=` は一覧（新しい順、200 件まで、深さ 4 まで、リンクはたどらない）、`…/orch/scratch/file?…&path=` は画像ならそのまま（`media.js`）、それ以外は最初の 256 KB を `redactText`（`skills/digest.js`）を通したテキスト、NUL を含むファイルは `{ binary: true }`（`server/scratch-files.js`）。フォルダの外を指すパスは 403。
-- Swarm の AI: `LiveSwarm.scratchFor` が `DATA_DIR/scratch/<始めたセッション>/<swarm id>-<A〜E>/` を作って runner に渡す（セッションがないときは渡さない）。`guardFor` は、ここへの書き込みをカーネルに確かめずに通す。
+- Swarm の AI: `Swarm.scratchFor`（`server/swarm/run.js`）が `DATA_DIR/scratch/<セッション id>/<swarm id>-<A〜E>/` を作って runner に渡す。`guardFor` は、ここへの書き込みをカーネルに確かめずに通す。作業ログの 📂 は `GET /api/sessions/:id/swarm/scratch?run=&agent=`（下の「Swarm」）。
 
 ## 作業中の指示（A: 預け、B: steer）
 
@@ -225,7 +225,7 @@ error {message}
 - ランナーは `take()` で取り出し、AI に渡したら `{ type: 'steer.read', ids }` を出す。
 - `finish()` の最初に `take()` で残りを取り出し、`s.queue` の先頭に入れる（`QUEUE_MAX` を超えても入れる）。`{ type: 'steer.queued', ids }` を出す。そのあとは A と同じ（STOP なら送らない）。
 - inbox はメモリの中だけにある。サーバーがターンの途中で止まると、まだ読まれていない steer は残らない。
-- `meta(s).canSteer` = `s.kind !== 'character'` かつ、ターンが動いていれば `!!run.inbox` か窓口が開いている（`deskOpen`: RAID のターンで、オーケストレーターにその RAID がある）、動いていなければ `steerable(model)`（自前のループとモックは true、ハーネスは `caps(id).steer`）。`meta(s).steerKind` は RAID のターンなら `'desk'`、ほかは `'steer'`。画面はこれで「今伝える」か「聞く」を出す。`run.inbox` は最初の `broadcast` の前に作る。
+- `meta(s).canSteer` = `s.kind !== 'character'` かつ、ターンが動いていれば `!!run.inbox` か窓口が開いている（`deskOpen`: RAID のターンで、オーケストレーターにその RAID がある）か盤面が開いている（`boardOpen`: Swarm のターンで、その Swarm が終わりに入っていない）、動いていなければ `steerable(model)`（自前のループとモックは true、ハーネスは `caps(id).steer`）。`meta(s).steerKind` は RAID のターンなら `'desk'`、Swarm のターンなら `'board'`、ほかは `'steer'`。画面はこれで「今伝える」か「聞く」か「盤面に書く」を出す。Swarm のターンの `steer()` は `SwarmHost.post` に回す（`{ mode: 'board', n, ns }`）。`run.inbox` は最初の `broadcast` の前に作る。
 
 ### 窓口（RAID の最中の質問）と、セッションの AI が書く計画
 
@@ -375,3 +375,55 @@ GET  /api/orchestrator/roster?session=                    GET/DELETE /api/orches
 ```
 
 イベント: `orch.start | plan | party | party.request | party.resolved | task | dispatch.end | review | verdict | merge | kernel | end`。RAID の見た目は `workflow.*` をそのまま使う。`approval.*` と `usage` には `worker` が付く。ワーカーのイベントは、セッションの流れには混ぜない。
+
+## Swarm（`server/swarm/`）
+
+計画役なしで、AI が盤面でタスクを出し・取り・終える。セッションの1ターン（`run.kind = 'swarm'`）として動く。全部の操作は強制のゲート（`server/kernel/gate.js`）を通る。使い方は [guide/party.md](guide/party.md#swarm)、カーネルの保証は [kernel.md](kernel.md)。
+
+| ファイル | 中身 |
+|---|---|
+| `host.js` | `SwarmHost`: `run(opts)`（1ターン。`orchestrator.run` と同じ引数）、`swarmOf`、`post`（ユーザーの書き込み）、`streamAgent`・`agentLog`（作業ログ）、`scratchOf`、`recover()` |
+| `run.js` | `Swarm`: カーネル、盤面、ツールの処理（`handlers`）、知らせ、起こす判断（`decide`）、期限の延長（`keep`）、終わり（`end`）、報告 |
+| `agent.js` | `SwarmAgent`: 状態（new・working・idle・stalled・error）、知らせと受け口（inbox）、作業ログ、許可の包み（セッションのスコープとモード、`worker` の札。コマンドは断る） |
+| `files.js` | `GitPlace`: AI ごとの worktree と共有ブランチ、`sync`・`undo`・`commitTask`（押さえたパスだけ: index を空にしてから add）、終わりのマージ、`recoverSwarms` |
+| `prompts.js` | AI への規則（ja / en）、ツールの定義、知らせの文 |
+| `mockagents.js` | モックの AI（目標の印で場面を選ぶ: `[mail]`・`[wake]`・`[reclaim]`・`[you]`・`[chatter]`・`[slow]`・`[limit]`・`[empty]`、なしは基本の話） |
+| `index.js`・`events.js` | GUILD → KERNEL の台本のデモと、記録の保存（`kernel.jsonl`・`run.json`・`agents/<A>.json`） |
+
+- **始まり**: `startTurn` の `mode: 'swarm'`、またはセッションの `orch: { enabled: true, kind: 'swarm', swarm: { agents, models } }`（`cleanOrch`）。始めないとき（目標なし・読むだけ・ハーネスのモデル・準備のないモデル・git のブランチにないフォルダ・カーネルなし）は `error` を出してターンを終える。
+- **知らせ**: `msg`（宛ての書き込み）・`ready`（待っていたものがそろった）・`lost`（期限切れで取り戻された）は、作業中の AI の受け口（`makeInbox` と同じ形）に入る。自前のループは次のステップの始めに読む。届いていないものは、次の swarm_* の結果の後ろにも付ける。`remind`（タスクを持ったままターンを終えた）・`task`（空いている仕事）は起こすときだけ。1つの知らせは1回だけ届く。
+- **起こす**（`decide`）: 手が空いた AI に知らせがある／空きタスク（作業中で何も持たない AI の数を引いた分だけ、1タスクに1人、起こした時刻が古い順、断った AI は除く）／走れるタスクを持つ AI が作業していないまま期限が過ぎた（空きタスクとして扱う）。AI どうしの書き込みだけで起こすのは、終わっていないタスクがある間、続けて3回まで（カーネルが受け付けた操作の数が変わるとやり直し）。だれも作業せず、起こす理由も、まだ期限が残る走れるタスクもなければ終わる。
+- **期限**（`keep`、期限の4分の1ごと）: 待っているタスク、BOSS を待つ持ち主、作業中でイベントが来ている持ち主のタスクを `renew` する。AI のターンのイベントも、そのたびに延ばす（`touch`）。
+- **設定**: オーケストレーターの設定 `swarm: { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180 }`（GUILD → SETTINGS）。`timeLimitMin` 0 は上限なし。テストだけ: `CRUNCH_TEST_HOOKS=1` と `CRUNCH_TEST_SWARM_LIMIT_MS` で、目標に `[limit]` があるときの上限をミリ秒で決める。
+
+API:
+
+```
+POST /api/sessions/:id/turn {content, display, mode?: 'swarm'}       Swarm のターン（セッションの orch.kind が swarm なら mode は要らない）
+POST /api/sessions/:id/steer {content, display}                       Swarm の最中は盤面に書く → {mode:'board', n, ns}。@B は B 宛て。
+                                                                      400 err.swarm.noAgent（いない AI）・err.swarm.textOnly（画像・ファイル）・err.swarm.empty
+GET  /api/sessions/:id/swarm                                          {swarm}: 動いている Swarm（id・目標・AI・新しい書き込み）か null
+GET  /api/sessions/:id/swarm/agents/:A/stream?run=&from=N             AI の作業ログ（SSE: 再生 → stream.live → ライブ。終わった Swarm は保存したものと stream.end）
+GET  /api/sessions/:id/swarm/agents/:A?run=                           AI の作業ログ {agent, label, model, state, turns, events}
+GET  /api/sessions/:id/swarm/scratch?run=&agent=                      AI の作業場所の一覧（そのセッションの Swarm だけ）
+GET  /api/sessions/:id/swarm/scratch/file?run=&agent=&path=           その1ファイル
+POST /api/swarm/runs {lang?, speed?}                                  GUILD → KERNEL の台本のデモ（GET …/:id/stream、GET …/:id）
+```
+
+セッションの流れに入るイベント（AI のツールや文字は入れない。AI ごとの作業ログに入る）:
+
+```
+swarm.start {id, goal, branch, place:{kind:'git', branch}, agents:[{id, role, model:{ref,label}}], kernel:{version, theorems}, lease, timeLimitMin}
+swarm.agent {agent, state: working|idle|stalled|error, why?, turn}      why: start | wake:msg | wake:ready | wake:lost | wake:task | wake:remind
+swarm.msg {n, from: A–E|you, to: A–E|all|you, re?, task?, text}
+swarm.read {agent, ns, how: interrupt|result|wake|board}
+swarm.post {agent, task, title, deps}                                  swarm.publish {agent, task, artifact}
+swarm.status {task, status: claimed|running|blocked|done|failed|todo, agent, summary?, waitsFor?, why?: released|expired}
+swarm.merge {agent, task, files}   swarm.mergefail {agent, task, why}   swarm.expired {task, from, by}
+swarm.refused {agent, move, task, error}
+swarm.end {id, status: done|left|empty|limit|stopped|kernel-down|failed, merge, counts:{moves, covers, refused}, tasks:{done, failed, left}}
+swarm.move / swarm.lock / swarm.flow                                   アリーナだけ（ターンの記録には残さない: compact）
+approval.*                                                             worker: {swarm, agent, label} が付く
+```
+
+作業ログだけのイベント: `swarm.turn {n, why}`（ターンの始め）、`swarm.note {how, text}`（AI に渡した知らせ）。ターンの記録は `kind: 'swarm'`、`swarm: {id, goal, status, merge, tasks, agents}`。途中の記録（`partial`）にも `kind` を入れるので、再起動のあとも中断した Swarm として見える。

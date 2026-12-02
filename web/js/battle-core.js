@@ -248,6 +248,14 @@ export function eventWeight(ev) {
       return ev.outcome === 'done' || ev.outcome === 'ok' ? HIT.orchDone : 0;
     case 'orch.verdict':
       return ev.success ? HIT.win : 0;
+    // a Swarm (server/swarm/run.js): a task done counts like a RAID member's, its files into the shared branch like
+    // a worker's end, an artifact like a tool that worked
+    case 'swarm.status':
+      return ev.status === 'done' ? HIT.raidDone : 0;
+    case 'swarm.merge':
+      return HIT.orchDone;
+    case 'swarm.publish':
+      return HIT.toolOk;
     default:
       return 0;
   }

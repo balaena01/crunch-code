@@ -1,0 +1,131 @@
+// The Swarm host: a Swarm runs as one session turn (sessions.js startTurn, run.kind 'swarm'), like a RAID with the
+// orchestrator. It keeps the running Swarm of each session, the AGENT LOG streams, and the agents' scratch folders.
+//   run(opts)                    one Swarm = one turn (the same opts as orchestrator.run)
+//   swarmOf(sessionId)           the session's running Swarm, or null
+//   post(s, body)                the user writes on the board (sessions.js steer while a Swarm runs)
+//   streamAgent(...)             GET /api/sessions/:id/swarm/agents/:agent/stream — one agent's transcript (SSE)
+//   agentLog(runId, agent)       GET /api/swarm/runs/:id/agents/:agent — the stored one
+//   scratchOf(...)               an agent's scratch folder, for the AGENT LOG's file list
+//   recover()                    after a restart: the worktrees of a Swarm that was cut off are removed
+import path from 'node:path';
+import { Swarm } from './run.js';
+import { loadAgentLog, loadSwarmRecord } from './events.js';
+import { recoverSwarms } from './files.js';
+import { sseHead, writeSSE, httpError } from '../sessions.js';
+import { scratchDirOf } from '../tools.js';
+
+const AGENT = /^[A-E]$/;
+const RUN = /^s[0-9a-f]{6}$/;
+
+function keepAlive(res) {
+  const timer = setInterval(() => res.write(': keep-alive\n\n'), 15000);
+  res.on('close', () => clearInterval(timer));
+}
+
+export class SwarmHost {
+  // settings: the model registry; runner: server/index.js runTurn; config(): the orchestrator config (GUILD → SETTINGS)
+  constructor({ settings, runner, config }) {
+    this.settings = settings;
+    this.runner = runner;
+    this.config = typeof config === 'function' ? config : () => ({});
+    this.bySession = new Map();
+    this.recent = new Map(); // swarm id → Swarm, the last few (their AGENT LOGs are read from memory while they last)
+  }
+
+  async run(opts) {
+    const sw = new Swarm(this, opts);
+    this.bySession.set(opts.s.id, sw);
+    this.recent.set(sw.id, sw);
+    for (const old of [...this.recent.keys()].slice(0, Math.max(0, this.recent.size - 6))) this.recent.delete(old);
+    try {
+      await sw.play();
+    } finally {
+      if (this.bySession.get(opts.s.id) === sw) this.bySession.delete(opts.s.id);
+      // the AGENT LOGs' live readers: the Swarm is over
+      for (const a of sw.agents.values()) {
+        for (const res of a.log.listeners) {
+          writeSSE(res, { type: 'stream.end', outcome: sw.summary ? sw.summary.status : 'done' });
+          res.end();
+        }
+        a.log.listeners.clear();
+      }
+    }
+  }
+
+  swarmOf(sessionId) {
+    return this.bySession.get(sessionId) || null;
+  }
+
+  // POST /api/sessions/:id/steer while a Swarm runs → { mode: 'board', n }
+  post(s, body) {
+    const sw = this.swarmOf(s.id);
+    if (!sw || sw.ending) throw httpError(409, 'err.swarm.notRunning');
+    const r = sw.userPost(body);
+    if (r.error === 'noAgent') throw httpError(400, 'err.swarm.noAgent', { name: r.name, list: r.list || [...sw.agents.keys()].join(', ') });
+    if (r.error === 'textOnly') throw httpError(400, 'err.swarm.textOnly');
+    if (r.error) throw httpError(400, 'err.swarm.empty');
+    return { mode: 'board', n: r.n, ns: r.ns };
+  }
+
+  // a Swarm of this session: the running one, or one in memory, or its record on disk (another session's: null)
+  find(sessionId, runId) {
+    const live = this.swarmOf(sessionId);
+    if (live && (!runId || live.id === runId)) return { sw: live };
+    const mem = runId ? this.recent.get(runId) : null;
+    if (mem && mem.sessionId === sessionId) return { sw: mem };
+    if (!runId || !RUN.test(runId)) return null;
+    const rec = loadSwarmRecord(runId);
+    return rec && rec.sessionId === sessionId ? { rec } : null;
+  }
+
+  // one agent's transcript: the live one (replay from `from`, stream.live, then live events) or the stored one
+  streamAgent(sessionId, runId, agentId, from, res) {
+    sseHead(res);
+    const hit = AGENT.test(String(agentId)) ? this.find(sessionId, runId) : null;
+    const a = hit && hit.sw ? hit.sw.agents.get(agentId) : null;
+    if (!a) {
+      const stored = hit ? loadAgentLog(runId || '', agentId) : null;
+      if (!stored) {
+        writeSSE(res, { type: 'stream.idle' });
+        res.end();
+        return;
+      }
+      for (const ev of (stored.events || []).slice(Math.max(0, from | 0))) writeSSE(res, ev);
+      writeSSE(res, { type: 'stream.end', outcome: stored.state || 'done', agent: agentId });
+      res.end();
+      return;
+    }
+    const start = Math.max(0, (from | 0) - a.log.dropped);
+    for (let i = start; i < a.log.events.length; i++) writeSSE(res, a.log.events[i]);
+    if (hit.sw.over) {
+      writeSSE(res, { type: 'stream.end', outcome: a.state, agent: a.id });
+      res.end();
+      return;
+    }
+    writeSSE(res, { type: 'stream.live', agent: a.id, label: a.label, runId: hit.sw.id, state: a.state });
+    a.log.listeners.add(res);
+    keepAlive(res);
+    res.on('close', () => a.log.listeners.delete(res));
+  }
+
+  // GET /api/swarm/runs/:id/agents/:agent (only for the session the Swarm ran in) → { agent, label, events, state }
+  agentLog(sessionId, runId, agentId) {
+    if (!AGENT.test(String(agentId))) return null;
+    const hit = this.find(sessionId, runId);
+    if (!hit) return null;
+    const a = hit.sw ? hit.sw.agents.get(agentId) : null;
+    if (a) return { agent: a.id, label: a.label, model: a.view().model, state: a.state, turns: a.turnN, events: a.log.events };
+    return loadAgentLog(runId, agentId);
+  }
+
+  // an agent's scratch folder: DATA_DIR/scratch/<session>/<swarm id>-<agent>, only for a Swarm of this session
+  scratchOf(sessionId, runId, agentId) {
+    if (!AGENT.test(String(agentId)) || !RUN.test(String(runId))) return null;
+    if (!this.find(sessionId, runId)) return null;
+    return path.join(scratchDirOf(sessionId), `${runId}-${agentId}`);
+  }
+
+  async recover() {
+    return recoverSwarms();
+  }
+}

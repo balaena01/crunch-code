@@ -8,7 +8,7 @@ import { api } from './api.js';
 import { t } from './i18n.js';
 import { showPopover, hidePopover, closeOnOutside } from './popover.js';
 import { permSegment, permOf } from './permission.js';
-import { orchSegment, orchLevel, authHelp } from './orch.js';
+import { orchSegment, orchLevel, orchPatch, authHelp } from './orch.js';
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -195,7 +195,7 @@ export class NewSessionDialog {
       this.modelBox.animate([{ transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'none' }], { duration: 180 });
       return;
     }
-    this.finish({ workspace: this.sel.workspace, modelRef: this.sel.modelRef, effort: m.efforts ? this.sel.effort : null, permission: this.sel.permission, orch: this.sel.orch ? { enabled: true, authority: this.sel.orch } : { enabled: false }, title: this.root.querySelector('.ns-name').value.trim() });
+    this.finish({ workspace: this.sel.workspace, modelRef: this.sel.modelRef, effort: m.efforts ? this.sel.effort : null, permission: this.sel.permission, orch: orchPatch(this.sel.orch), title: this.root.querySelector('.ns-name').value.trim() });
   }
 
   // how much the agent may do without asking

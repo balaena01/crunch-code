@@ -1,0 +1,366 @@
+// The mock model in a Swarm: there is no language model to decide, so a small fixed policy plays each agent's turn.
+// It goes through the same paths as a model: the Swarm's tool handlers, the approvals, the kernel's write check, the
+// inbox it reads between its steps (interrupting notes), the notes a new turn starts with. Its tool calls, text and
+// what it read go into the agent's own transcript (the AGENT LOG) like a model's.
+//
+// The goal's marker picks the story (tests and the demo):
+//   (none)     A posts an outline and notes (notes wait for the outline's artifact); B writes the outline; C claims the
+//              outline too late (refused), starts the notes too early (refused), and is woken when the outline is out
+//   [mail]     A works on a long task; B writes to everyone, then to A: only the message to A reaches A mid-turn
+//   [wake]     B and C are idle; A posts new work: one of them is woken, declines, and the other one is woken
+//   [reclaim]  B takes a task and goes quiet (reminded once, then stalled); its lease runs out; another agent is woken
+//              for it, the kernel takes it back, and B hears it lost the task
+//   [you]      B works and waits for a message from the user (the composer's WRITE ON BOARD), then answers the user
+//   [chatter]  A and B only write to each other: the wakes stop, and the Swarm ends with its work left
+//   [slow]     A works for a long time (STOP, the AGENT LOG while it runs, a restart); [limit]: the same, with a limit
+//   [empty]    nobody posts anything
+import fs from 'node:fs';
+import path from 'node:path';
+
+const STEP = () => (Number(process.env.CRUNCH_MOCK_SPEED) ? 20 : 120);
+const STORIES = ['mail', 'wake', 'reclaim', 'you', 'chatter', 'slow', 'limit', 'empty'];
+
+function storyOf(goal) {
+  const m = String(goal || '').match(/\[([a-z]+)\]/);
+  return m && STORIES.includes(m[1]) ? (m[1] === 'limit' ? 'slow' : m[1]) : 'basic';
+}
+
+function context(swarm, agent, signal) {
+  const H = swarm.handlers(agent);
+  let seq = 0;
+  const ctx = {
+    me: agent.id,
+    said: '',
+    emit: (ev) => swarm.agentEvent(agent, { t: Date.now(), ...ev }),
+    async step(n = 1) {
+      for (let i = 0; i < n; i++) {
+        if (signal.aborted) throw Object.assign(new Error('stopped'), { code: 'stopped' });
+        await new Promise((r) => setTimeout(r, STEP()));
+      }
+      if (signal.aborted) throw Object.assign(new Error('stopped'), { code: 'stopped' });
+    },
+    async call(name, args = {}) {
+      if (signal.aborted) throw Object.assign(new Error('stopped'), { code: 'stopped' });
+      const id = `m${agent.id}${agent.turnN}-${++seq}`;
+      ctx.emit({ type: 'tool.call', id, name, args: JSON.stringify(args) });
+      const r = await H[name](args);
+      ctx.emit({ type: 'tool.result', id, ok: r.ok !== false, summary: r.summary || '', output: r.output || '' });
+      // the notes added after a result, as a model would read them there
+      const at = String(r.output || '').indexOf('[Swarm] Not delivered yet:');
+      if (at >= 0) ctx.seen += `\n${String(r.output).slice(at)}`;
+      return r;
+    },
+    seen: '',
+    // a file write the way our loop makes one: the approval (the session's mode), then the kernel's check and the
+    // write as one step. scratch: the agent's scratch folder instead of its working folder
+    async write(rel, content, { scratch = false } = {}) {
+      const root = scratch ? swarm.scratchFor(agent.id) : swarm.place.rootOf(agent.id);
+      const abs = path.resolve(root, rel);
+      const id = `m${agent.id}${agent.turnN}-${++seq}`;
+      ctx.emit({ type: 'tool.call', id, name: 'write_file', args: JSON.stringify({ path: rel }) });
+      const decision = await agent.approve()({ id, tool: 'write_file', signal, details: { target: rel, preview: String(content).slice(0, 400), risk: 'low', op: { kind: 'write', paths: [abs], cwd: root } } });
+      let res;
+      if (decision === 'deny') res = { ok: false, summary: 'denied by user' };
+      else {
+        const g = await swarm.guardFor(agent)(abs, async () => {
+          fs.mkdirSync(path.dirname(abs), { recursive: true });
+          fs.writeFileSync(abs, content);
+        });
+        res = g.refused ? { ok: false, summary: 'kernel refused', output: g.refused } : { ok: true, summary: 'written' };
+      }
+      ctx.emit({ type: 'tool.result', id, ok: res.ok, summary: res.summary, output: res.output || '' });
+      return res;
+    },
+    // the start of a step of our loop: the notes that interrupt this turn
+    takeNotes() {
+      const got = agent.inbox.take();
+      if (!got.length) return '';
+      ctx.emit({ type: 'steer.read', ids: got.map((x) => x.id) });
+      return got.map((x) => x.text).join('\n');
+    },
+    say(text) {
+      ctx.said = text;
+    },
+  };
+  return ctx;
+}
+
+const notesText = (notes) => (notes || []).map((n) => n.text).join('\n');
+
+const PLAYS = {
+  async basic(c, sw, n, why, notes) {
+    const goal = sw.goal;
+    if (c.me === 'A' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_say', { text: sw.lang === 'en' ? 'I will post what is needed' : '必要な仕事を出す' });
+      await c.write('plan.md', `# plan\n${goal}\n`, { scratch: true });
+      await c.call('swarm_post', { title: 'outline' });
+      await c.call('swarm_post', { title: 'notes', deps: [{ task: 1, kind: 'artifact', name: 'outline' }] });
+      await c.call('swarm_done');
+      return c.say('posted the outline and the notes');
+    }
+    if (c.me === 'B' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_claim', { task: 1 });
+      await c.call('swarm_start', { task: 1 });
+      await c.write('swarm-out/outline.md', '# Outline\n'); // refused: not acquired yet
+      await c.call('swarm_acquire', { task: 1, paths: ['swarm-out/outline.md'] });
+      await c.write('swarm-out/outline.md', `# Outline\n\n${goal}\n`);
+      await c.step(8); // C tries to start the notes meanwhile (refused: the outline is not out yet)
+      await c.call('swarm_publish', { task: 1, name: 'outline', summary: 'the outline' });
+      await c.call('swarm_say', { text: 'the outline is out', to: 'C', task: 1 });
+      await c.call('swarm_finish', { task: 1, ok: true, summary: 'outline written' });
+      await c.call('swarm_done');
+      return c.say('outline written');
+    }
+    if (c.me === 'C' && n === 1) {
+      await c.step(3);
+      await c.call('swarm_board');
+      await c.call('swarm_post', { title: 'Outline!' }); // the same work again: not posted
+      await c.call('swarm_claim', { task: 1 }); // refused: B holds it
+      await c.call('swarm_claim', { task: 2 });
+      await c.call('swarm_start', { task: 2 }); // refused: the outline is not there yet
+      return c.say('waiting for the outline');
+    }
+    if (c.me === 'C') {
+      c.takeNotes();
+      await c.call('swarm_board');
+      const r = await c.call('swarm_start', { task: 2 });
+      if (!r.ok) return c.say('still waiting');
+      c.takeNotes();
+      await c.call('swarm_acquire', { task: 2, paths: ['swarm-out/notes.md'] });
+      c.takeNotes();
+      await c.write('swarm-out/notes.md', '# Notes\n');
+      await c.call('swarm_finish', { task: 2, ok: true, summary: 'notes written' });
+      await c.step(3);
+      c.takeNotes();
+      // every task is finished by now: a message to A wakes nobody
+      await c.call('swarm_say', { text: 'thanks, all done', to: 'A' });
+      await c.call('swarm_done');
+      return c.say('notes written');
+    }
+    await c.call('swarm_board');
+    await c.call('swarm_done');
+    return c.say(`nothing for me (${why}${notes && notes.length ? `: ${notesText(notes).slice(0, 80)}` : ''})`);
+  },
+
+  async mail(c, sw, n) {
+    if (c.me === 'A' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_post', { title: 'long work' });
+      await c.call('swarm_claim', { task: 1 });
+      await c.call('swarm_start', { task: 1 });
+      // working without a swarm_* call: only the inbox (an interrupt) can bring the message now
+      sw.mockNotes = { ...(sw.mockNotes || {}), looping: true };
+      let got = '';
+      for (let i = 0; i < 300 && !got; i++) {
+        await c.step(1);
+        const text = c.takeNotes();
+        if (/please write/.test(text)) got = text;
+      }
+      sw.mockNotes.mail = got;
+      await c.call('swarm_acquire', { task: 1, paths: ['swarm-out/mail.md'] });
+      await c.write('swarm-out/mail.md', `got: ${got ? 'yes' : 'no'}\n`);
+      await c.call('swarm_finish', { task: 1, ok: true, summary: 'wrote mail.md' });
+      await c.call('swarm_done');
+      return c.say('done');
+    }
+    if (c.me === 'B' && n === 1) {
+      await c.call('swarm_board');
+      for (let i = 0; i < 300 && !(sw.mockNotes && sw.mockNotes.looping); i++) await c.step(1);
+      await c.step(2);
+      await c.call('swarm_say', { text: 'hello everyone' });
+      await c.call('swarm_say', { text: 'please write mail.md', to: 'A', task: 1 });
+      await c.call('swarm_done');
+      return c.say('told A');
+    }
+    await c.call('swarm_board');
+    await c.call('swarm_done');
+    return c.say('nothing for me');
+  },
+
+  async wake(c, sw, n, why) {
+    if (c.me === 'A' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_post', { title: 'first' });
+      await c.call('swarm_claim', { task: 1 });
+      await c.call('swarm_start', { task: 1 });
+      // the others read the board, find nothing and end their turns
+      for (let i = 0; i < 300; i++) {
+        await c.step(1);
+        const others = [...sw.agents.values()].filter((a) => a.id !== 'A');
+        if (others.every((a) => a.state === 'idle' && a.turnN >= 1)) break;
+      }
+      await c.call('swarm_post', { title: 'follow-up' });
+      for (let i = 0; i < 500 && !(sw.tasks.get(2) || {}).final; i++) await c.step(1);
+      await c.call('swarm_finish', { task: 1, ok: true, summary: 'first done' });
+      await c.call('swarm_done');
+      return c.say('done');
+    }
+    if (why === 'wake:task') {
+      sw.mockNotes = sw.mockNotes || {};
+      if (!sw.mockNotes.declined) {
+        sw.mockNotes.declined = c.me;
+        await c.call('swarm_board');
+        await c.call('swarm_done');
+        return c.say('not for me');
+      }
+      sw.mockNotes.took = c.me;
+      await c.call('swarm_claim', { task: 2 });
+      await c.call('swarm_start', { task: 2 });
+      await c.call('swarm_finish', { task: 2, ok: true, summary: 'follow-up done' });
+      await c.call('swarm_done');
+      return c.say('done');
+    }
+    await c.call('swarm_board');
+    await c.call('swarm_done');
+    return c.say('nothing for me');
+  },
+
+  async reclaim(c, sw, n, why) {
+    const goal = sw.goal;
+    sw.mockNotes = sw.mockNotes || {};
+    if (c.me === 'A' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_post', { title: 'stale work' });
+      await c.call('swarm_done');
+      return c.say('posted');
+    }
+    if (c.me === 'B' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_claim', { task: 1 });
+      await c.call('swarm_start', { task: 1 });
+      await c.call('swarm_acquire', { task: 1, paths: ['swarm-out/stale.md'] });
+      await c.write('swarm-out/stale.md', 'from B\n');
+      return c.say('I will go quiet now'); // ends its turn holding a running task
+    }
+    if (c.me === 'B' && why === 'wake:remind') return c.say('...'); // reminded, does nothing: stalled
+    if (c.me === 'B' && why === 'wake:lost') {
+      sw.mockNotes.late = (await c.call('swarm_finish', { task: 1, ok: true })).output; // refused: B is not the owner
+      await c.call('swarm_done');
+      return c.say('lost it');
+    }
+    if (c.me === 'C' && n === 1) {
+      await c.step(3);
+      await c.call('swarm_board');
+      sw.mockNotes.early = (await c.call('swarm_claim', { task: 1 })).summary; // refused: the lease has time left
+      await c.call('swarm_done');
+      return c.say('held by B for now');
+    }
+    if (why === 'wake:task') {
+      const r = await c.call('swarm_claim', { task: 1 }); // the kernel takes it back first, then this agent holds it
+      if (!r.ok) return c.say('could not take it');
+      sw.mockNotes.by = c.me;
+      await c.call('swarm_start', { task: 1 });
+      await c.call('swarm_acquire', { task: 1, paths: ['swarm-out/stale.md'] });
+      await c.write('swarm-out/stale.md', `from ${c.me}: ${goal}\n`);
+      await c.call('swarm_finish', { task: 1, ok: true, summary: 'done after the take-back' });
+      await c.call('swarm_done');
+      return c.say('done');
+    }
+    await c.call('swarm_board');
+    await c.call('swarm_done');
+    return c.say('nothing for me');
+  },
+
+  async you(c, sw, n) {
+    if (c.me === 'A' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_post', { title: 'answer the user' });
+      await c.call('swarm_done');
+      return c.say('posted');
+    }
+    if (c.me === 'B' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_claim', { task: 1 });
+      await c.call('swarm_start', { task: 1 });
+      await c.call('swarm_acquire', { task: 1, paths: ['swarm-out/you.md'] });
+      // the user's message comes as an interrupt, or after the result of an operation that was under way
+      let got = /The user → you/.test(c.seen) ? c.seen : '';
+      for (let i = 0; i < 1500 && !got; i++) {
+        await c.step(1);
+        const text = c.takeNotes();
+        if (/The user → you/.test(text)) got = text;
+      }
+      sw.mockNotes = { ...(sw.mockNotes || {}), you: got };
+      await c.call('swarm_say', { text: got ? 'got it' : 'nothing came', to: 'you', task: 1 });
+      await c.write('swarm-out/you.md', `${got ? 'from the user' : 'nothing'}\n`);
+      await c.call('swarm_finish', { task: 1, ok: true, summary: 'answered the user' });
+      await c.call('swarm_done');
+      return c.say('done');
+    }
+    await c.call('swarm_board');
+    await c.call('swarm_done');
+    return c.say('nothing for me');
+  },
+
+  async chatter(c, sw, n, why, notes) {
+    const from = (who) => [...(notes || [])].some((x) => x.kind === 'msg' && x.from === who) || /#\d+ [A-E] → you/.test(c.takeNotes());
+    if (c.me === 'A' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_post', { title: 'base' });
+      await c.call('swarm_post', { title: 'top', deps: [{ task: 1, kind: 'hard' }] });
+      await c.call('swarm_claim', { task: 2 }); // waits for task 1, which nobody takes
+      await c.call('swarm_say', { text: 'ping', to: 'B', task: 2 });
+      return c.say('waiting');
+    }
+    if (c.me === 'A') {
+      if (from('B')) await c.call('swarm_say', { text: 'ping', to: 'B' });
+      return c.say('waiting');
+    }
+    if (c.me === 'B') {
+      const out = String((await c.call('swarm_board')).output || '');
+      let board = {};
+      try {
+        board = JSON.parse(out.slice(0, out.lastIndexOf('}') + 1));
+      } catch {
+        board = {};
+      }
+      if (from('A') || (board.messages || []).some((m) => m.to === 'B')) await c.call('swarm_say', { text: 'pong', to: 'A' });
+      return c.say('not taking work');
+    }
+    await c.call('swarm_board');
+    await c.call('swarm_done');
+    return c.say('nothing for me');
+  },
+
+  async slow(c, sw, n) {
+    if (c.me === 'A' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_post', { title: 'slow work' });
+      await c.call('swarm_claim', { task: 1 });
+      await c.call('swarm_start', { task: 1 });
+      await c.write('slow.log', 'working\n', { scratch: true });
+      for (let i = 0; i < 6000; i++) {
+        await c.step(1);
+        c.takeNotes();
+      }
+      await c.call('swarm_finish', { task: 1, ok: true, summary: 'slow work done' });
+      return c.say('done');
+    }
+    await c.call('swarm_board');
+    await c.call('swarm_done');
+    return c.say('nothing for me');
+  },
+
+  async empty(c) {
+    await c.call('swarm_board');
+    await c.call('swarm_done');
+    return c.say('nothing to do');
+  },
+};
+
+export async function runMockSwarmTurn(swarm, agent, { why, notes, signal }) {
+  const c = context(swarm, agent, signal);
+  c.emit({ type: 'turn.start' });
+  c.emit({ type: 'step.start', step: 1 });
+  try {
+    await PLAYS[storyOf(swarm.goal)](c, swarm, agent.turnN, why, notes);
+  } catch (err) {
+    if (!(err && err.code === 'stopped')) throw err;
+    return;
+  }
+  c.emit({ type: 'text.delta', text: c.said || 'ok' });
+  c.emit({ type: 'step.end', step: 1 });
+  c.emit({ type: 'turn.end', messages: [] });
+}

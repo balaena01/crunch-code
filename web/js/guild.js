@@ -99,6 +99,7 @@ const CONFIG_DEFAULTS = {
   kernelMode: 'shadow',
   kernelLeaseMs: 600000,
   backstage: { model: 'auto', jobs: { prohibitions: 'same', bossLine: 'same', skills: 'same' } },
+  swarm: { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180 },
 };
 // the backstage model's jobs (server/backstage.js JOBS), one row each in SETTINGS
 const BACKSTAGE_JOBS = ['prohibitions', 'bossLine', 'skills'];
@@ -3230,6 +3231,26 @@ export class Guild {
         ),
       ),
     );
+
+    // the Swarm (⚔ PARTY → SWARM, server/swarm/): nothing stops it by time unless a limit is set here
+    if (!c.swarm || typeof c.swarm !== 'object') c.swarm = clone(CONFIG_DEFAULTS.swarm);
+    const sw = c.swarm;
+    B.append(sec(t('guild.set.swarm'), t('guild.set.swarmHelp')));
+    const swNum = (label, help, k, opts) =>
+      B.append(
+        row(
+          label,
+          help,
+          this.stepper(k === 'timeLimitMin' ? sw[k] || null : sw[k] || CONFIG_DEFAULTS.swarm[k], { ...opts, fid: `set.swarm.${k}` }, (n) => {
+            sw[k] = k === 'timeLimitMin' ? n || 0 : n;
+            touch();
+          }),
+        ),
+      );
+    swNum(t('guild.set.swarmAgents'), t('guild.set.swarmAgentsHelp'), 'agents', { min: 2, max: 5 });
+    swNum(t('guild.set.swarmLimit'), t('guild.set.swarmLimitHelp'), 'timeLimitMin', { min: 1, max: 1440, allowEmpty: true, start: 30, placeholder: t('guild.none'), suffix: t('guild.min') });
+    swNum(t('guild.set.swarmSteps'), t('guild.set.swarmStepsHelp'), 'stepsPerTurn', { min: 4, max: 200 });
+    swNum(t('guild.set.swarmLease'), t('guild.set.swarmLeaseHelp'), 'leaseSec', { min: 30, max: 3600, suffix: t('guild.sec') });
 
     B.append(sec(t('guild.set.show'), null));
     B.append(

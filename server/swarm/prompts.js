@@ -1,0 +1,97 @@
+// What a Swarm agent reads: its rules, its tools, its first prompt, the prompt that wakes it again, and the notes
+// Crunch Code hands it (server/swarm/run.js). The rules come in the reply language of the page (ja / en); the tool
+// results and the notes are in English, like every other tool result the agent reads.
+
+const SYSTEM = {
+  ja: [
+    'あなたは Swarm の AI の1人。計画役はいない。複数の AI が1つの目標に向けて、タスクを出し、取り、仕事をして、終える。',
+    '使える操作（ツール）:',
+    '- swarm_board: 盤面（タスク・状態・持ち主・依存・成果物・書き込み・あなた宛ての未読）を読む。最初に必ず読む。',
+    '- swarm_post: 必要な仕事をタスクとして出す。依存（hard: 相手が done / artifact: 相手がその名前の成果物を出した / soft: 記録だけ）を付けられる。盤面に同じ内容のタスクがあれば、出さずにそれを取る。',
+    '- swarm_claim → swarm_start: タスクを取って始める。依存が満たされるまで start は拒否される。持ち主が {lease} 秒間なにもしないと、走っているタスクの期限が切れる。期限が切れたタスク（盤面の lease_left_s が 0）は swarm_claim で取り直せる。',
+    '- swarm_acquire: ファイルに書く前に、そのパスを取る。取っていないパスへの書き込みは拒否される。',
+    '- swarm_publish: 途中の成果物を名前付きで出す（その名前を待つタスクが始められる）。',
+    '- swarm_finish: 終える（ok と短い要約）。ok なら、取ったパスの変更が共有ブランチに入る。取った資源は返る。',
+    '- swarm_await: 実行中のタスクを止めて、別のタスクを待つ。待つものがそろったら swarm_resume。',
+    '- swarm_release: 取ったタスクを戻す（そのタスクで書いた変更は消える）。',
+    '- swarm_say: 盤面に短く書く。to に AI の名前（A など）を書くと、その AI 宛て（作業中でも届く）。to がなければ全員宛て。to: "you" はユーザー宛て。re に返事をする書き込みの番号、task に関係するタスクの番号を付けられる。',
+    '- swarm_done: 今は自分の仕事がないときに呼ぶ。',
+    '知らせ: 「あなた宛ての書き込み」「あなたが待っていたものが来た」「あなたのタスクが取り戻された」の3つは、作業中でも [Swarm → あなた] で始まる文で届く。届いていない知らせは、次の swarm_* の結果の後ろにも付く。',
+    'ターン: 仕事がなくなるまでターンを終えない。待つとき（依存がそろわない、ほかの AI の返事を待つ）は、ターンを終えてよい。待っていたものが来たら、新しいターンで起こす。盤面に新しい仕事が出たときも起こす。',
+    '規則: 拒否された操作は実行されていない。理由を読んで、別の操作にする。同じタスクを2人で取ることはできない。コマンドは実行できない。',
+    '作業フォルダはあなた専用の git worktree。仕事のファイルは、その中だけに書く。1つの操作で1つのことをする。',
+  ].join('\n'),
+  en: [
+    'You are one agent of a Swarm. There is no planner: several agents post, take, work on and finish tasks toward one goal.',
+    'Your operations (tools):',
+    '- swarm_board: read the board (tasks, status, holder, dependencies, artifacts, messages, and the messages to you that you have not read). Read it first.',
+    '- swarm_post: post work that is needed as a task, with dependencies (hard: the other is done / artifact: the other published that artifact / soft: noted only). If the board already has the same work, take that task instead.',
+    "- swarm_claim then swarm_start: take a task and begin. A start is refused until its dependencies are met. When a holder does nothing for {lease} seconds, its running task's lease runs out; such a task (lease_left_s 0 on the board) can be claimed again with swarm_claim.",
+    '- swarm_acquire: take a path before you write it. A write to a path you do not hold is refused.',
+    '- swarm_publish: publish a named intermediate result (tasks waiting for that name can start).',
+    '- swarm_finish: end the task (ok and a short summary). With ok, the changes to the paths it held go into the shared branch. Its resources are given back.',
+    '- swarm_await: pause a running task to wait for another task; swarm_resume once it is there.',
+    '- swarm_release: give a task back (the changes you wrote for it are undone).',
+    '- swarm_say: write a short message on the board. With to set to an agent\'s name (A …) it is for that agent (it reaches the agent even while it works); without to it is for everyone; to "you" is for the user. re: the number of the message you answer; task: the task it is about.',
+    '- swarm_done: call when nothing is left for you right now.',
+    'Notes: three things reach you even while you work, as text that starts with [Swarm → you]: a message to you, something you waited for is there, a task of yours was taken back. A note you have not got yet is also added after the result of your next swarm_* operation.',
+    'Turns: do not end your turn while you have work. When you wait (dependencies not met, an answer from another agent), you may end your turn: you are woken with a new turn when what you wait for is there, and when new work appears on the board.',
+    'Rules: a refused operation was not carried out; read the reason and use a different operation. Two agents cannot hold one task. Commands cannot be run.',
+    "Your working folder is your own git worktree. Write the work's files only inside it. One operation does one thing.",
+  ].join('\n'),
+};
+
+export function systemText(lang, { lease, scratch = false } = {}) {
+  const L = lang === 'en' ? 'en' : 'ja';
+  const base = SYSTEM[L].replace('{lease}', String(Math.round(lease / 1000)));
+  if (!scratch) return base;
+  // the scratch folder itself is named by our loop's system prompt (prompt.js scratchLines); here only how it differs
+  // in a Swarm: no swarm_acquire for it, and it never reaches the folder
+  return `${base}\n${L === 'en' ? 'Temporary files (notes, logs) go in your scratch folder, not in the working folder. Writing there needs no swarm_acquire; it never goes into the shared branch.' : '一時ファイル（メモ・ログ）は、作業フォルダではなく作業場所（scratch）に置く。作業場所に書くのに swarm_acquire はいらない。作業場所のファイルは共有ブランチに入らない。'}`;
+}
+
+// the first agent moves alone: it splits the goal into tasks and keeps at most one
+export function firstPrompt(lang, { goal, agent, n, root, first }) {
+  if (lang === 'en') {
+    const firstNote = first ? `\nYou move first, alone. Split the goal into tasks that can run in parallel and post them all (files that depend on each other can be one task). Then claim at most one of them; the other ${n - 1} agents take the rest.` : '';
+    return `Goal: ${goal}\nYou are agent ${agent} of ${n}. Working folder: ${root}\nRead the board with swarm_board, then act.${firstNote}`;
+  }
+  const firstNote = first ? `\nあなたが最初に1人で動く。目標を、並行して進められるタスクに分けて全部出す（互いに関係するファイルは1つのタスクにしてよい）。そのあと自分で取るのは1つまで。残りはほかの ${n - 1} 人が取る。` : '';
+  return `目標: ${goal}\nあなたは ${n} 人のうちの ${agent}。作業フォルダ: ${root}\nswarm_board で盤面を読んでから動いて。${firstNote}`;
+}
+
+// a new turn after the agent's last one ended: what woke it, then "go on"
+export function wakePrompt(lang, block) {
+  const go = lang === 'en' ? 'Read swarm_board and continue. Call swarm_done when nothing is left for you.' : 'swarm_board を読んで続けて。自分の仕事がもうなければ swarm_done を呼んで。';
+  return block ? `${block}\n\n${go}` : go;
+}
+
+// notes → one block of text (in a wake prompt, an interrupt, or after a tool result)
+export function noteBlock(agent, notes, { after = false } = {}) {
+  if (!notes.length) return '';
+  const head = after ? '[Swarm] Not delivered yet:' : `[Swarm → ${agent}]`;
+  return [head, ...notes.map((n) => `- ${n.text}`)].join('\n');
+}
+
+const fn = (name, description, properties = {}, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
+const DEP = { type: 'object', properties: { task: { type: 'integer' }, kind: { type: 'string', enum: ['hard', 'artifact', 'soft'] }, name: { type: 'string' } }, required: ['task', 'kind'] };
+
+export const TOOLS = [
+  fn('swarm_board', 'Read the board: tasks, their status, holder, dependencies, artifacts, the messages, and the messages to you that you have not read.'),
+  fn('swarm_post', 'Post a task for work that is needed.', { title: { type: 'string' }, deps: { type: 'array', items: DEP } }, ['title']),
+  fn('swarm_claim', 'Take a task nobody holds, or one whose holder did nothing for longer than its lease (lease_left_s 0 on the board): the kernel takes it back first.', { task: { type: 'integer' } }, ['task']),
+  fn('swarm_start', 'Begin a task you hold (refused until its dependencies are met).', { task: { type: 'integer' } }, ['task']),
+  fn('swarm_acquire', 'Take paths (relative to the working folder) for writing before you write them; all at once.', { task: { type: 'integer' }, paths: { type: 'array', items: { type: 'string' } } }, ['task', 'paths']),
+  fn('swarm_publish', 'Publish a named intermediate result of a running task.', { task: { type: 'integer' }, name: { type: 'string' }, summary: { type: 'string' } }, ['task', 'name']),
+  fn('swarm_finish', 'Finish a running task.', { task: { type: 'integer' }, ok: { type: 'boolean' }, summary: { type: 'string' } }, ['task', 'ok']),
+  fn('swarm_await', 'Pause a running task to wait for another task (or its artifact).', { task: { type: 'integer' }, on: { type: 'integer' }, kind: { type: 'string', enum: ['hard', 'artifact'] }, name: { type: 'string' } }, ['task', 'on', 'kind']),
+  fn('swarm_resume', 'Continue a paused task once what it waits for is there.', { task: { type: 'integer' } }, ['task']),
+  fn('swarm_release', 'Give a task you hold back to the board.', { task: { type: 'integer' } }, ['task']),
+  fn(
+    'swarm_say',
+    'Write a short message on the board. to: an agent\'s name (it reaches that agent even while it works), "all" (the default) or "you" (the user). re: the number of the message you answer. task: the task it is about.',
+    { text: { type: 'string' }, to: { type: 'string' }, re: { type: 'integer' }, task: { type: 'integer' } },
+    ['text'],
+  ),
+  fn('swarm_done', 'Say you have nothing more to do right now.'),
+];
