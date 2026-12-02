@@ -10,6 +10,7 @@
 
 import { api } from './api.js';
 import { t } from './i18n.js';
+import { skillGlyph } from './icons.js';
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -126,7 +127,7 @@ export class SkillSmithUI {
     if (!ev || (focusId !== ev.sessionId && focusId !== ev.parent)) return;
     const plus = ev.mode === 'fix' && ev.plus > 0;
     if (this.celebrate) this.celebrate(3, plus ? `+${ev.plus} UPGRADE!` : 'NEW CARD!', { kind: 'level', color: '#ffe14f', sub: plus ? t('skills.smith.plusCard', { name: ev.name, plus: ev.plus }) : t('skills.smith.newCard', { name: ev.name }) });
-    if (this.quest) this.quest((ev.look && ev.look.icon) || '🃏', plus ? t('skills.smith.plusCard', { name: ev.name, plus: ev.plus }) : t('skills.smith.newCard', { name: ev.name }), '#ffe14f');
+    if (this.quest) this.quest(skillGlyph(ev.look && ev.look.icon), plus ? t('skills.smith.plusCard', { name: ev.name, plus: ev.plus }) : t('skills.smith.newCard', { name: ev.name }), '#ffe14f');
   }
 
   // ── answers ──
@@ -220,7 +221,7 @@ export class SkillSmithUI {
     const look = (d.skill && d.skill.look) || { icon: '🃏', color: '#ffe14f' };
     const top = el('div', 'sm-top');
     top.style.setProperty('--sk', look.color || '#ffe14f');
-    top.appendChild(el('i', 'sm-icon', look.icon || '🃏'));
+    top.appendChild(el('i', 'sm-icon', skillGlyph(look.icon)));
     const who = el('div', 'sm-who');
     who.appendChild(el('b', 'sm-name', d.name));
     if (d.skill && d.skill.description) who.appendChild(el('p', 'sm-desc', d.skill.description));

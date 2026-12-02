@@ -231,7 +231,7 @@ try {
     }
     return res;
   })()`;
-  const READY = { newsession: '#newsession:not([hidden]) .ns-ws-row', switcher: '#switcher:not([hidden]) .sw-row', studio: '#studio .st-block', party: '.ps-card .hero', folderbrowser: '.fb-list > *', workerlog: '#worker-log:not([hidden])', shop: '#shop:not([hidden])', grimoire: '#grimoire:not([hidden])', modelmenu: '#model-menu:not([hidden])', permmenu: '#perm-menu:not([hidden])', equipmenu: '#equip-menu:not([hidden])' };
+  const READY = { newsession: '#newsession:not([hidden]) .ns-ws-row', switcher: '#switcher:not([hidden]) .sw-row', studio: '#studio .st-block', party: '.ps-card .hero', folderbrowser: '.fb-list > *', workerlog: '#worker-log:not([hidden])', shop: '#shop:not([hidden])', records: '#records:not([hidden])', 'records=dex': '#records:not([hidden]) #rec-dex > *', grimoire: '#grimoire:not([hidden])', modelmenu: '#model-menu:not([hidden])', permmenu: '#perm-menu:not([hidden])', equipmenu: '#equip-menu:not([hidden])' };
   const ready = (label) => READY[label] || (label.startsWith('GUILD') ? '#guild:not([hidden]) .gd-body > :not(.gd-loading)' : label.startsWith('OPTIONS') ? '.opt-body > *' : label.startsWith('BOSS') ? '#encounter:not([hidden]) .enc-actions' : label.startsWith('warning') ? '.hz-card' : null);
   const screens = [
     ['LOG (a finished turn)', `#${chat.id}`],
@@ -239,10 +239,10 @@ try {
     ['studio', `#${made.session.id}`],
     ...['heroes', 'characters', 'equipments', 'skills', 'profiles', 'policy', 'types', 'workflows', 'settings', 'kernel'].map((t) => [`GUILD ${t}`, `?guild=${t}`]),
     ...['language', 'sound', 'visual', 'alerts', 'models', 'instructions', 'folders', 'safety', 'input', 'keys', 'data'].map((s) => [`OPTIONS ${s}`, `?options=${s}`]),
-    ...['newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'equipmenu', 'orchmenu', 'party=demo', 'workerlog=demo', 'shop', 'grimoire'].map((q) => [q.replace('=demo', ''), `?${q}`]),
+    ...['newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'equipmenu', 'orchmenu', 'party=demo', 'workerlog=demo', 'shop', 'records', 'records=dex', 'grimoire'].map((q) => [q.replace('=demo', ''), `?${q}`]),
   ];
   // on the foldables: one of each kind of screen, and the BOSS (many heads, high risk) and a long warning over the arena
-  const FOLD_LABELS = new Set(['LOG (a finished turn)', 'LOG (new session)', 'studio', 'GUILD heroes', 'GUILD equipments', 'GUILD workflows', 'GUILD settings', 'OPTIONS alerts', 'OPTIONS models', 'OPTIONS safety', 'OPTIONS data', 'newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'equipmenu', 'orchmenu', 'party', 'workerlog', 'shop', 'grimoire']);
+  const FOLD_LABELS = new Set(['LOG (a finished turn)', 'LOG (new session)', 'studio', 'GUILD heroes', 'GUILD equipments', 'GUILD workflows', 'GUILD settings', 'OPTIONS alerts', 'OPTIONS models', 'OPTIONS safety', 'OPTIONS data', 'newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'equipmenu', 'orchmenu', 'party', 'workerlog', 'shop', 'records', 'grimoire']);
   const foldScreens = [...screens.filter(([label]) => FOLD_LABELS.has(label)), ['BOSS (many heads)', `?boss=many#${chat.id}`], ['BOSS (high risk)', `?boss=high#${chat.id}`], ['warning (long)', `?hazard=long#${chat.id}`]];
   let bad = 0;
   let n = 0;

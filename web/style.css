@@ -34,21 +34,28 @@
   --mono: "M PLUS 1 Code", "BIZ UDGothic", var(--sym), Consolas, monospace;
   color-scheme: dark;
 }
-:root[data-tier="1"] {
+/* A finished turn in the LOG keeps the colour stage it ended at (data-pal 1 … 6, transcript.js palette()): while
+   the screen is at a lower stage, the turn's text and result take that stage's colours. 5 and 6 take full colour
+   and a rainbow line on the left that does not move. */
+:root[data-tier="1"],
+:root[data-tier="0"] .msg.ai[data-pal="1"] {
   --panel2: #0a111c; --line: #1e3a8a; --ink: #f4f8ff; --ink2: #c3d5ea; --dim: #6584ad;
   --acc: #00e5ff; --pink: #00e5ff; --cyan: #00e5ff; --mint: #00e5ff; --grape: #00e5ff; --gold: #00e5ff;
   --lemon: #f4f8ff; --orange: #f4f8ff; --red: #f4f8ff;
 }
-:root[data-tier="2"] {
+:root[data-tier="2"],
+:root:is([data-tier="0"], [data-tier="1"]) .msg.ai[data-pal="2"] {
   --line: #0000aa; --ink: #ffffff; --ink2: #aaaaaa; --dim: #8a8a8a;
   --acc: #55ff55; --pink: #ff55ff; --lemon: #ffff55; --mint: #55ff55; --cyan: #55ffff; --grape: #8888ff; --orange: #ffaa55; --red: #ff5555; --gold: #ffff55;
 }
-:root[data-tier="3"] {
+:root[data-tier="3"],
+:root:is([data-tier="0"], [data-tier="1"], [data-tier="2"]) .msg.ai[data-pal="3"] {
   --line: #3a3a87; --ink: #eeeeee; --ink2: #bcbcbc; --dim: #8a8a8a;
   --acc: #ff5f87; --pink: #ff5faf; --lemon: #ffd75f; --mint: #87ffaf; --cyan: #5fd7ff; --grape: #af87ff; --orange: #ffaf5f; --red: #ff5f5f; --gold: #ffd75f;
   --glow: .35;
 }
-:root[data-tier="4"] {
+:root[data-tier="4"],
+:root:is([data-tier="0"], [data-tier="1"], [data-tier="2"], [data-tier="3"]) .msg.ai:is([data-pal="4"], [data-pal="5"], [data-pal="6"]) {
   --panel2: #11131a; --line: #2a4a66; --ink: #f6f8ff; --ink2: #cdd6e4; --dim: #8592a8;
   --acc: #ffd23f; --pink: #ff4fa3; --lemon: #ffe14f; --mint: #4fffb0; --cyan: #4fd8ff; --grape: #a37bff; --orange: #ff8a3d; --red: #ff4f5e; --gold: #ffd23f;
   --glow: .8;
@@ -60,6 +67,7 @@
   --glow: 1;
 }
 :root[data-tier="6"] { --glow: 1.5; --panel: rgba(12, 13, 15, 0.84); }
+.msg.ai:is([data-pal="5"], [data-pal="6"]) { border-image: repeating-linear-gradient(180deg, #ff4fa3 0 18px, #ffd23f 18px 36px, #4fffb0 36px 54px, #4fd8ff 54px 72px, #a37bff 72px 90px) 1; }
 
 * { box-sizing: border-box; }
 /* square corners everywhere: it is a screen, not a sticker sheet */
@@ -684,6 +692,16 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .md pre { background: var(--bg2); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; overflow-x: auto; position: relative; }
 .md pre[data-lang]:not([data-lang=""])::before { content: attr(data-lang); position: absolute; top: 4px; right: 8px; font-family: var(--mono); font-size: 9px; color: var(--dim); }
 .md pre code { background: none; border: 0; padding: 0; color: var(--ink2); font-size: 12px; line-height: 1.6; }
+/* Few colours (screen stage 0 or 1, in a turn that did not keep stage 2 or higher): headings, code, the rank and
+   failures are told apart by shape. h3 is a filled block, h4–h6 are underlined, inline code sits in a grey box,
+   a code block has a thick line on the left, the rank is a filled block, a failed tool has a dashed line */
+:root:is([data-tier="0"], [data-tier="1"]) .msg:not([data-pal="2"], [data-pal="3"], [data-pal="4"], [data-pal="5"], [data-pal="6"]) .md h3 { display: table; padding: 0 6px; background: var(--ink); color: var(--on); }
+:root:is([data-tier="0"], [data-tier="1"]) .msg:not([data-pal="2"], [data-pal="3"], [data-pal="4"], [data-pal="5"], [data-pal="6"]) .md :is(h4, h5, h6) { display: table; padding-bottom: 1px; border-bottom: 1px solid var(--ink2); }
+:root:is([data-tier="0"], [data-tier="1"]) .msg:not([data-pal="2"], [data-pal="3"], [data-pal="4"], [data-pal="5"], [data-pal="6"]) .md :not(pre) > code { background: #1d1e21; border-color: var(--dim); }
+:root:is([data-tier="0"], [data-tier="1"]) .msg:not([data-pal="2"], [data-pal="3"], [data-pal="4"], [data-pal="5"], [data-pal="6"]) .md pre { background: #121315; border-left: 3px solid var(--ink2); }
+:root:is([data-tier="0"], [data-tier="1"]) .msg:not([data-pal="2"], [data-pal="3"], [data-pal="4"], [data-pal="5"], [data-pal="6"]) .msg-foot .rank { background: var(--ink); color: var(--on); }
+:root:is([data-tier="0"], [data-tier="1"]) .msg:not([data-pal="2"], [data-pal="3"], [data-pal="4"], [data-pal="5"], [data-pal="6"]) .msg-foot .gain { font-weight: 700; }
+:root:is([data-tier="0"], [data-tier="1"]) .msg:not([data-pal="2"], [data-pal="3"], [data-pal="4"], [data-pal="5"], [data-pal="6"]) .tool.fail { border-left-style: dashed; border-left-color: var(--ink); }
 
 kbd {
   font-family: var(--mono);
@@ -1105,6 +1123,13 @@ html.is-mobile .ug-sum { grid-column: 2 / -1; grid-row: 2; }
 .goal-bar { height: 4px; background: rgba(255, 255, 255, 0.08); border-radius: 3px; overflow: hidden; margin: 5px 0 4px; }
 .goal-bar i { display: block; height: 100%; background: var(--lemon); transform-origin: left; }
 .goal-meta { color: var(--dim); overflow-wrap: anywhere; }
+/* RECORDS: GOALS / STATS / TOOL DEX, one page at a time; the card keeps its height when the page changes */
+#records .modal-card { min-height: min(480px, calc(100vh - 32px)); }
+.rec-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.rec-tab.on { background: var(--ink); color: var(--on); border-color: var(--ink); }
+.rec-tab span { margin-left: 6px; color: var(--lemon); }
+.rec-tab.on span { color: var(--on); }
+.rec-page[hidden] { display: none; }
 
 /* ── heat tiers: the whole UI takes the tier colour; rainbow tiers cycle hue ── */
 .arena-panel, .hud-dopa { transition: border-color 0.25s, box-shadow 0.25s; }

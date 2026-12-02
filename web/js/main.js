@@ -23,7 +23,7 @@ import { PartySelect, PARTY_DEMO, rankUp } from './party.js';
 import { showPopover, hidePopover, closeOnOutside, openPopover } from './popover.js';
 import { OrchMenu, WorkerLog, orchChip, orchLevel, authOf, typeInfo, typeLabel } from './orch.js';
 import { RANK_COLORS } from './radar.js';
-import { startIconizer, plain, equipGlyph, isKrakenEquip } from './icons.js';
+import { startIconizer, plain, equipGlyph, skillGlyph, isKrakenEquip } from './icons.js';
 import { Kujira } from './kujira.js';
 import { Mobile } from './mobile.js';
 import { startMarquee } from './marquee.js';
@@ -167,11 +167,8 @@ econ.on('sync', () => {
   }
   if (!document.hidden) goalsAway();
   refreshShopBadge();
-  if (!$('shop').hidden) {
-    renderShop();
-    renderShopStats();
-    renderGoals();
-  }
+  if (!$('shop').hidden) renderShop();
+  if (!$('records').hidden) renderRecords();
 });
 // a page shown again: the GOALS reached meanwhile get their QUEST line now
 document.addEventListener('visibilitychange', () => !document.hidden && econ.ready && goalsAway());
@@ -782,7 +779,7 @@ function onGoal(g) {
   celebrate(level, `GOAL · ${goalName(g.id)}`, { sub: `${goalValue(g.id, g.threshold)} · STEP ${g.step}${g.reward ? ` · +${fmtBig(g.reward)} ◆` : ''}`, color: C.lemon, kind: 'rank' });
   if (g.step >= 5) cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'GOAL' });
   if (g.reward > 0) setTimeout(() => flyCoins(Math.min(14, 3 + Math.floor(Math.log2(g.reward + 1))), arenaCenter(), C.lemon), 500);
-  if (!$('shop').hidden) renderGoals();
+  if (!$('records').hidden) renderRecords();
 }
 // steps the server reached while this page was not there to hear it: one QUEST line each
 function goalsAway() {
@@ -817,11 +814,11 @@ function goalNudge(v) {
   }
 }
 
-// the GOALS under the SHOP's STATS: each goal's stars (its first steps), STEP past them, a bar to the next step,
-// and the best of every battle
+// RECORDS → GOALS: each goal's stars (its first steps), STEP past them, a bar to the next step, and the best of every
+// battle
 let goalsKey = '';
 function renderGoals() {
-  const el = $('shop-goals');
+  const el = $('rec-goals');
   if (!el) return;
   const steps = econ.goals;
   const rec = econ.records;
@@ -1238,7 +1235,7 @@ function handle(ev) {
       if (card.isNew) quest('★', `NEW CARD: ${ev.name} (${r.label})`, C.lemon);
       else if (card.levelUp) quest('★', `${ev.name} CARD LV ${card.level}`, C.mint);
       // a skill's use (server/skills/): once per turn, and its level when it went up
-      if (ev.skill && ev.skill.name && !ev.skill.again) quest((ev.skill.look && ev.skill.look.icon) || '🃏', t(ev.skill.levelUp ? 'skills.log.levelUp' : 'skills.log.use', { name: ev.skill.name, lv: ev.skill.level }), ev.skill.levelUp ? C.mint : C.lemon);
+      if (ev.skill && ev.skill.name && !ev.skill.again) quest(skillGlyph(ev.skill.look && ev.skill.look.icon), t(ev.skill.levelUp ? 'skills.log.levelUp' : 'skills.log.use', { name: ev.skill.name, lv: ev.skill.level }), ev.skill.levelUp ? C.mint : C.lemon);
       // the first use since a skill session installed it or changed it (server/skills/usage.js fresh)
       if (ev.skill && ev.skill.fresh && !ev.skill.again) quest('🃏', t(ev.skill.fresh === 'fixed' ? 'skills.log.freshFixed' : 'skills.log.freshMade', { name: ev.skill.name }), C.mint);
       break;
@@ -2106,6 +2103,8 @@ function finishTurn(end = {}) {
   // the shared battle at the turn's end comes from the server with stream.end (end.battle: the multiplier, the
   // turn's POWER and MULT; a queued turn's added multiplier). REPLAY's comes from this page's own battle
   const battleAtEnd = end.battle || (REPLAY ? heat.localEnd(outcome) : null);
+  // the turn keeps the colour it ended at (without the server's battle: the screen's own stage now)
+  T.view.palette(battleAtEnd && battleAtEnd.color != null ? battleAtEnd.color : Number(root.dataset.tier || 0));
   const base = { time, ttft, tokIn: promptSum, tokOut: T.tokOut, tokThink: T.tokThink, cacheRate: promptKnown ? cacheSum / promptKnown : null, tools: T.tools, raid: T.raid, failed: T.failed, aborted: T.aborted };
   const guess = localResult(T, battleAtEnd);
   turn = null;
@@ -2259,6 +2258,7 @@ function drawTurns(turns) {
     for (const ev of rec.events) viewEvent(v, ev);
     if (rec.outcome === 'interrupted') v.error(t('main.err.interrupted'));
     else if (rec.outcome === 'aborted') v.error('aborted');
+    v.palette(rec.battle ? rec.battle.color : 0); // the colour stage kept with the stored turn (older turns: the lowest colour stage)
     v.finish(turnStats(rec));
   }
 }
@@ -3774,9 +3774,9 @@ async function buyUpgrade(u, r) {
   refreshShopBadge();
 }
 
-// STATS under the SHOP (written again only when a number changed)
+// RECORDS → STATS (written again only when a number changed)
 let statsKey = '';
-function renderShopStats() {
+function renderStats() {
   const s = econ.stats;
   const rows = [
     ['KEYS', fmt(s.keys)],
@@ -3800,14 +3800,18 @@ function renderShopStats() {
     .join('');
   if (rows === statsKey) return;
   statsKey = rows;
-  $('shop-stats').innerHTML = rows;
+  $('rec-stats').innerHTML = rows;
 }
 
-// tool dex: each tool is a card that levels up with use; the bar shows the way to the next star
+// RECORDS → TOOL DEX: each tool is a card that levels up with use; the bar shows the way to the next star
+// (written again only when a card changed)
+let dexKey = '';
 function renderDex() {
-  const dex = $('shop-dex');
+  const dex = $('rec-dex');
+  const key = JSON.stringify(econ.cards);
+  if (key === dexKey && dex.childElementCount) return;
+  dexKey = key;
   const names = Object.keys(econ.cards).sort((a, b) => rarityOf(b).tier - rarityOf(a).tier || econ.cards[b].uses - econ.cards[a].uses);
-  $('dex-count').textContent = `${names.length} CARDS`;
   if (!names.length) {
     dex.innerHTML = `<div class="dex-empty">${t('main.dex.empty')}</div>`;
     return;
@@ -3844,9 +3848,32 @@ function openShop(open) {
   m.hidden = !open;
   if (open) {
     renderShop(true);
-    renderDex();
-    renderShopStats();
-    renderGoals();
+    sfx.tick();
+  } else focusInput();
+}
+
+// RECORDS (the button next to the SHOP): GOALS, STATS and TOOL DEX, one page at a time. Only the page in sight is
+// written; the tab of TOOL DEX shows how many cards there are
+const REC_PAGES = ['goals', 'stats', 'dex'];
+let recPage = 'goals';
+function renderRecords() {
+  for (const b of document.querySelectorAll('#records .rec-tab')) {
+    const on = b.dataset.page === recPage;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+  }
+  for (const p of document.querySelectorAll('#records .rec-page')) p.hidden = p.dataset.page !== recPage;
+  $('dex-count').textContent = fmt(Object.keys(econ.cards).length);
+  if (recPage === 'goals') renderGoals();
+  else if (recPage === 'stats') renderStats();
+  else renderDex();
+}
+
+function openRecords(open, page = '') {
+  $('records').hidden = !open;
+  if (open) {
+    if (REC_PAGES.includes(page)) recPage = page;
+    renderRecords();
     sfx.tick();
   } else focusInput();
 }
@@ -4463,6 +4490,19 @@ $('shop-close').addEventListener('click', () => openShop(false));
 $('shop').addEventListener('pointerdown', (e) => {
   if (e.target === $('shop')) openShop(false);
 });
+$('btn-records').addEventListener('click', () => openRecords(true));
+$('records-close').addEventListener('click', () => openRecords(false));
+$('records').addEventListener('pointerdown', (e) => {
+  if (e.target === $('records')) openRecords(false);
+});
+for (const b of document.querySelectorAll('#records .rec-tab')) {
+  b.addEventListener('click', () => {
+    if (recPage === b.dataset.page) return;
+    recPage = b.dataset.page;
+    sfx.tick();
+    renderRecords();
+  });
+}
 $('btn-demo').addEventListener('click', runDemo);
 $('btn-sound').addEventListener('click', () => {
   sfx.init();
@@ -4558,6 +4598,7 @@ window.addEventListener('keydown', (e) => {
   else if (options.isOpen) options.close();
   else if (switcher.isOpen) switcher.close();
   else if (!$('shop').hidden) openShop(false);
+  else if (!$('records').hidden) openRecords(false);
   else if (busy) stopTurn();
 });
 // session + menu shortcuts (Alt+letters use the physical key so IME / layouts don't matter)
@@ -4808,6 +4849,8 @@ async function runRaidDemo() {
 }
 if (RAID_DEMO && !params.has('demo')) setTimeout(runRaidDemo, 700);
 if (params.has('shop')) setTimeout(() => openShop(true), 300);
+// dev: ?records opens RECORDS (?records=stats / ?records=dex: that page)
+if (params.has('records')) setTimeout(() => openRecords(true, params.get('records') || ''), 300);
 // dev: ?stuck plays the STUCK ×3 moment (buzz, STUCK pop, the mascot's cut-in)
 if (params.has('stuck')) setTimeout(() => stuckFx('read_file', 3), 2500);
 // the Swarm (round 1: mock agents, every move through the enforced kernel; server/swarm/index.js): its

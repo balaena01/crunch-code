@@ -1105,6 +1105,100 @@ const ICONS = {
     '......####......',
     '................',
   ],
+  // a skill's card (GUILD → SKILLS, the SKILL CAST): a playing card with a diamond
+  card: [
+    '................',
+    '...##########...',
+    '...#........#...',
+    '...#.+......#...',
+    '...#........#...',
+    '...#...##...#...',
+    '...#..####..#...',
+    '...#.######.#...',
+    '...#..####..#...',
+    '...#...##...#...',
+    '...#........#...',
+    '...#......+.#...',
+    '...#........#...',
+    '...##########...',
+    '................',
+    '................',
+  ],
+  // GOALS and RECORDS
+  trophy: [
+    '................',
+    '...##########...',
+    '.###++++++++###.',
+    '.#.#++++++++#.#.',
+    '.#.#++++++++#.#.',
+    '..##++++++++##..',
+    '....#++++++#....',
+    '.....#++++#.....',
+    '......####......',
+    '.......##.......',
+    '.......##.......',
+    '.....######.....',
+    '....########....',
+    '....########....',
+    '................',
+    '................',
+  ],
+  // the SHOP's Tap Power: a hand pointing up
+  tap: [
+    '................',
+    '......##........',
+    '.....#++#.......',
+    '.....#++#.......',
+    '.....#++#.......',
+    '.....#++###.....',
+    '.....#++#++##...',
+    '..##.#++#++#+#..',
+    '.#++##+++++++#..',
+    '.#+++#+++++++#..',
+    '..#++++++++++#..',
+    '...#+++++++++#..',
+    '....#+++++++#...',
+    '.....#++++++#...',
+    '.....########...',
+    '................',
+  ],
+  // a line of talk (the phone's one-line ticker)
+  talk: [
+    '................',
+    '................',
+    '..############..',
+    '.#............#.',
+    '.#............#.',
+    '.#..##.##.##..#.',
+    '.#............#.',
+    '.#............#.',
+    '..######..####..',
+    '.......#.#......',
+    '.......##.......',
+    '.......#........',
+    '................',
+    '................',
+    '................',
+    '................',
+  ],
+  camera: [
+    '................',
+    '................',
+    '................',
+    '.....####.......',
+    '.##############.',
+    '.#............#.',
+    '.#....####..#.#.',
+    '.#...#++++#...#.',
+    '.#...#++++#...#.',
+    '.#...#++++#...#.',
+    '.#....####....#.',
+    '.#............#.',
+    '.##############.',
+    '................',
+    '................',
+    '................',
+  ],
 };
 
 // Emoji the UI still carries in its data, labels and saved sessions → the icon that is drawn instead.
@@ -1120,7 +1214,8 @@ const EMOJI = {
   '🥈': 'medal', '🥉': 'medal', '🗺': 'flow', '🧭': 'flow', '⚖': 'scales', '🔨': 'hammer', '🔧': 'hammer', '📐': 'ruler',
   '🎨': 'brush', '🧹': 'broom', '🐛': 'bug', '🧪': 'flask', '🌐': 'globe', '🔔': 'bell', '✨': 'spark', '🪄': 'spark',
   '👻': 'spark', '🦊': 'star', '🦉': 'eye', '⌨': 'keyboard', '🗄': 'box', '🎵': 'note', '🚀': 'rocket',
-  '⭐': 'star', '✅': 'check',
+  '⭐': 'star', '✅': 'check', '🃏': 'card', '🏆': 'trophy', '📸': 'camera', '📷': 'camera', '👆': 'tap', '💬': 'talk',
+  '📂': 'folder', '📦': 'box', '⏳': 'timer', '📝': 'pencil', '🛎': 'bell',
 };
 // plain text marks that stay text in running text, but become icons in an icon slot (iconOf / ic)
 const MARKS = { '★': 'star', '✓': 'check', '✔': 'check', '✗': 'cross', '✖': 'cross' };
@@ -1150,6 +1245,19 @@ export const hasIcon = (name) => Object.prototype.hasOwnProperty.call(ICONS, nam
 // an equipment's icon as something we draw: its emoji when it maps to one of our icons, else the backpack
 // (a share file may carry any emoji, and a phone would show it as a colour emoji)
 export const equipGlyph = (icon) => (icon && iconOf(icon) ? icon : '🎒');
+// a skill's icon (SKILL.md metadata crunch-icon, any emoji the skill's maker chose) the same way: its emoji when it
+// maps to one of our icons, else the card
+export const skillGlyph = (icon) => (icon && iconOf(icon) ? icon : '🃏');
+// the emoji a skill may name as its icon, with what each one suits: the AI that makes or changes a skill is given
+// this list (server/skills/smith.js). Each one is drawn as one of our icons (scripts/simulate.js checks it)
+export const SKILL_ICONS = [
+  ['🃏', 'any skill'], ['📸', 'screenshots'], ['🧪', 'tests'], ['🐛', 'bugs'], ['🔍', 'search'], ['📜', 'docs, notes'], ['📄', 'files'],
+  ['📁', 'folders'], ['🔨', 'build, fix'], ['🧹', 'clean up'], ['🚀', 'release, deploy'], ['⏱', 'speed, timing'], ['🌐', 'web'],
+  ['🔒', 'security'], ['🔑', 'keys, sign-in'], ['🗄', 'data, storage'], ['💾', 'save, backup'], ['🌿', 'git branches'], ['⛙', 'merge'],
+  ['🐙', 'GitHub'], ['📐', 'layout, sizes'], ['🎨', 'design, art'], ['🖼', 'images'], ['🎵', 'sound'], ['🔔', 'alerts'], ['📅', 'dates'],
+  ['🧮', 'numbers'], ['⌨', 'typing, input'], ['🤖', 'AI, models'], ['⚙', 'settings'], ['🗺', 'workflows'], ['⚖', 'rules, review'],
+  ['👁', 'watching'], ['🛡', 'safety'], ['⚡', 'quick tasks'], ['🔥', 'urgent'], ['✨', 'polish'], ['💬', 'talk, messages'],
+];
 // the GitHub equipment (id github, or the octopus icon) meets its own boss, the REPO KRAKEN, instead of the RELIC WARDEN
 export const isKrakenEquip = (equip) => !!equip && (equip.id === 'github' || equip.icon === '🐙');
 
