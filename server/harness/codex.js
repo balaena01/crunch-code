@@ -3,6 +3,7 @@
 //   → {method:'initialize', id, params:{clientInfo}}   ← {id, result}   → {method:'initialized'}
 //   → thread/start {cwd, model, approvalPolicy:'on-request', sandbox:'read-only', …}  (or thread/resume)
 //   → turn/start {threadId, input:[…]}
+//   → turn/steer {threadId, expectedTurnId, input:[…]}  ← {turnId}   (an instruction sent while the turn runs)
 //   ← item/started · item/agentMessage/delta · item/reasoning/*Delta · item/completed · turn/completed
 //   ← item/commandExecution/requestApproval · item/fileChange/requestApproval   (server → client)
 //   → {id, result:{decision:'accept'|'acceptForSession'|'decline'}}
@@ -304,7 +305,13 @@ const DECISION = { allow: 'accept', always: 'accept', deny: 'decline' };
 // For the backstage model (server/backstage.js): answers in a JSON schema (outputSchema), tools off (NO_TOOLS).
 // Skills (server/skills/): it reads .agents/skills itself and takes a folder of links to the others with
 // skills/extraRoots/set ('roots')
-export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: false, structured: 'schema', toolsOff: true, skills: 'roots' };
+// Instructions sent while a turn runs (steer): turn/steer adds user input to the running turn. Checked on Codex 0.172
+// without a model call (`codex app-server generate-json-schema`: ClientRequest lists turn/steer; TurnSteerParams
+// { threadId, expectedTurnId (must be the running turn), input: UserInput[] } → { turnId }; the errors it names are
+// activeTurnNotSteerable (a review or compact turn), activeTurnOutputSchemaMismatch and emptyInput). Codex keeps the
+// input for the running turn and hands it to the model with its next request. A turn with an output schema (the
+// orchestrator's planner / reviewer) is never steered
+export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: false, structured: 'schema', toolsOff: true, skills: 'roots', steer: true };
 
 // the backstage model's thread: no shell, no web search, no apps, and every MCP server and plugin of the user's own
 // Codex config turned off (config overrides on thread/start; Codex 0.172 takes them and names any it does not
@@ -329,7 +336,9 @@ export function noToolsConfig(home = process.env.CODEX_HOME || path.join(os.home
 //           resume, onSession, jsonSchema }) — resolves when the turn is over
 // scratch: the session's scratch folder (named in appendSystemPrompt; its paths count as inside)
 // notice: words before the prompt (sessions.js harnessNotice), as a <system-reminder>
-export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '', noTools = false, skills = true }) {
+// inbox: the instructions sent while the turn runs (sessions.js), or null: each goes to the running turn with
+// turn/steer (see CAPS); one Codex refuses goes back to the inbox with the rest (sessions.js makes them the next turn)
+export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '', noTools = false, skills = true, inbox = null }) {
   const b = bin();
   if (!b) throw new Error('Codex (codex) is not installed');
   const last = messages[messages.length - 1];
@@ -356,6 +365,30 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   let done = null;
   const items = new Map(); // item id → item (fileChange diffs for their approval card)
   const turnOver = new Promise((resolve) => (done = resolve));
+
+  // instructions during the turn → turn/steer, one at a time, once the turn has its id
+  const steerInbox = inbox && !jsonSchema && !noTools ? inbox : null;
+  let steerOff = false; // the turn is over, or Codex refused one: what comes now waits for the next turn
+  let steering = Promise.resolve();
+  const writeSteer = () => {
+    if (!steerInbox || steerOff || !threadId || !turnId || !steerInbox.size) return;
+    steering = steering.then(async () => {
+      if (steerOff || !steerInbox.size) return;
+      const got = steerInbox.take();
+      for (let i = 0; i < got.length; i++) {
+        try {
+          await s.request('turn/steer', { threadId, expectedTurnId: turnId, input: toInput(got[i].content, tempFiles) }, 15000);
+          emit({ type: 'steer.read', ids: [got[i].id] });
+        } catch {
+          // the turn has ended, or it takes no steer: this one and the rest go back to the inbox
+          steerOff = true;
+          for (const it of got.slice(i)) steerInbox.push(it);
+          return;
+        }
+      }
+    });
+  };
+  const offPush = steerInbox ? steerInbox.onPush(writeSteer) : () => {};
 
   const startStep = (label, tokens) => {
     step++;
@@ -505,6 +538,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         break;
       case 'turn/completed': {
         const turn = p.turn || {};
+        steerOff = true;
         if (turn.status === 'failed') failed = failed || String((turn.error && turn.error.message) || 'Codex turn failed');
         if (turn.status === 'interrupted' && !(signal && signal.aborted)) failed = failed || 'Codex stopped the turn';
         done(turn.status || 'completed');
@@ -625,6 +659,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       ...(jsonSchema ? { outputSchema: jsonSchema } : {}),
     });
     turnId = started.turn && started.turn.id;
+    writeSteer(); // instructions that came before the turn had its id
     const status = await Promise.race([turnOver, s.exited.then((code) => (failed = failed || `Codex stopped (exit ${code}) ${s.stderr.trim().split('\n').slice(-2).join(' ')}`.trim()), 'failed')]);
     endPrefill();
     closeThinking();
@@ -635,7 +670,11 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     else emit({ type: 'turn.end', messages: [{ role: 'assistant', content: finalText || headline(finalText) }] });
   } finally {
     if (signal) signal.removeEventListener('abort', onAbort);
+    steerOff = true;
+    offPush();
     s.close();
+    // a steer still on its way: its answer (or the process's end) puts it back in the inbox before the turn ends
+    await steering;
     for (const f of tempFiles) fs.rmSync(f, { force: true });
   }
 }
