@@ -284,6 +284,13 @@ export default {
     'opt.data.usageAuto': 'USAGE を30分ごとに記録',
     'opt.data.usageAutoHelp': 'ON: ページを閉じていても、サーバーが30分ごとに使用量を読んで残します。OFF: ページを開いている間だけ記録します',
     'opt.data.usageAutoNote': 'Claude Code は <code>claude -p /usage</code> を30分に1回動かします（モデルは動きません）。Codex には app-server で30分に1回聞きます。API の提供元（Ollama Cloud・DeepSeek・OpenRouter）には、残高の API を30分に1回呼びます。記録は直近7日のグラフと、使い切る時刻の予測に使います。',
+    'opt.data.diag': '診断情報',
+    'opt.data.diagHelp': '不具合を伝えるための文を作ります。アプリはどこにも送りません。読んでから、自分でコピーして貼ってください。',
+    'opt.data.diagBtn': '作って見る',
+    'opt.data.diagNote': '入っていないもの: API キー・トークン、メールアドレス、アカウント名、プランの名前、モデルの Base URL。ホームフォルダは ~、ユーザー名は <user> に置き換えています。',
+    'opt.data.diagCopy': 'コピー',
+    'opt.data.diagCopied': 'コピーしました。issue などに貼ってください。',
+    'opt.data.diagCopyFail': 'コピーできませんでした。上の文を選んでコピーしてください。',
   },
   en: {
     // header
@@ -569,5 +576,12 @@ export default {
     'opt.data.usageAuto': 'Record USAGE every 30 minutes',
     'opt.data.usageAutoHelp': 'ON: the server reads usage every 30 minutes and keeps it, even with no page open. OFF: recorded only while a page is open',
     'opt.data.usageAutoNote': 'Claude Code runs <code>claude -p /usage</code> once every 30 minutes (no model runs). Codex is asked through its app-server once every 30 minutes. API providers (Ollama Cloud, DeepSeek, OpenRouter) get one call to their balance API every 30 minutes. The record feeds the 7-day graph and the forecast of when a window is used up.',
+    'opt.data.diag': 'Diagnostics',
+    'opt.data.diagHelp': 'Makes a text for reporting a problem. The app sends it nowhere: read it, then copy and paste it yourself.',
+    'opt.data.diagBtn': 'Make and show',
+    'opt.data.diagNote': 'Not in it: API keys and tokens, e-mail addresses, account names, plan names, the base URLs of models. The home folder is written as ~ and the user name as <user>.',
+    'opt.data.diagCopy': 'Copy',
+    'opt.data.diagCopied': 'Copied. Paste it into the issue.',
+    'opt.data.diagCopyFail': 'Could not copy. Select the text above and copy it.',
   },
 };

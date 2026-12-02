@@ -1314,6 +1314,14 @@ export class SessionStore {
         console.warn(`  ! progress: ${short(err && err.message, 200)}`);
       }
     }
+    // a turn's error also goes to the diagnostics' recent errors (server/index.js sets onError; memory only)
+    if (ev.type === 'error' && this.onError) {
+      try {
+        this.onError(s, ev);
+      } catch {
+        /* the turn goes on */
+      }
+    }
     ev.seq = run.events.length;
     run.events.push(ev);
     for (const res of run.listeners) writeSSE(res, ev);

@@ -403,6 +403,12 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .opt-path { font: 11px var(--mono); color: var(--cyan); max-width: 440px; overflow-wrap: anywhere; text-align: right; }
 .opt-note { font-size: 11px; color: var(--dim); background: rgba(255, 255, 255, 0.02); border-left: 3px solid var(--line); padding: 8px 10px; margin: 12px 0; border-radius: 4px; line-height: 1.65; }
 .opt-note code { font-size: 10px; overflow-wrap: anywhere; }
+/* OPTIONS → DATA: the diagnostics text, shown whole before it can be copied (lines wrap: no sideways scroll) */
+.opt-diag { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 14px; min-width: 0; }
+.opt-diag-note { font-size: 11px; color: var(--dim); line-height: 1.6; }
+.opt-diag-text { width: 100%; max-width: 100%; box-sizing: border-box; resize: vertical; background: var(--bg2); color: var(--ink); border: 2px solid var(--line); border-radius: 9px; padding: 8px 10px; font: 11px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden; }
+.opt-diag-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.opt-diag-said { font-size: 11px; color: var(--mint); }
 .opt-sub { font-family: var(--body); font-size: 11px; letter-spacing: 0.1em; color: var(--dim); margin: 18px 0 8px; }
 .opt-keys { display: flex; flex-direction: column; gap: 5px; }
 .opt-key { display: flex; gap: 14px; align-items: center; font-size: 12px; }

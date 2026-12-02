@@ -54,6 +54,7 @@ POST /api/progress/ops {device, ops:[{n, kind:'earn', amount, source, turnId?, a
 POST /api/progress/buy {device, n, id, from}   SHOP で買う（from = 押したときの LV）→ 200 {ok, level, cost} / 409 {error: changed | cr | max}
 POST /api/progress/result {device, turnId}     見ていたターンの結果（1回だけ。2回目からは同じもの）→ {result, progress}
 POST /api/progress/import {device, save}       前のブラウザの記録（A: これまでの合計が大きい方を使う）→ {used, already, level, dopa, progress}
+GET  /api/diagnostics                診断情報の文（OPTIONS → DATA。キー・メールアドレス・アカウント・Base URL は入れず、ホームは ~、ユーザー名は <user>。最近のエラーはメモリの中だけに 20 件。`server/diagnostics.js`）→ {text}。どこにも送らない
 GET  /api/battle                     共通バトルの今の値 → {battle}
 POST /api/battle/input {taps, crits, loot}   ARENA のタップと宝箱（taps 0–40、crits ≤ taps、loot 0–5）。どれかのターンが動いている間だけ数える → {ok, counted}
 GET  /api/sessions                   一覧        POST /api/sessions {title?, workspace?, modelRef?, effort?}  新規

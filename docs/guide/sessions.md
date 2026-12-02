@@ -143,7 +143,7 @@
 | SAFETY | このセッションで「常に許可」したもの（コマンドは先頭ごと、ほかはツールごと）の一覧と取り消し、承認が必要なツールと危険コマンドのルール、自動承認の状態 |
 | INPUT | 音声認識の言語 |
 | KEYS | ショートカット一覧 |
-| DATA | セッションの保存先、今のセッションを Markdown で書き出す、USAGE を30分ごとに記録する（ON / OFF。`CRUNCH_USAGE_AUTO` で固定できる） |
+| DATA | セッションの保存先、今のセッションを Markdown で書き出す、USAGE を30分ごとに記録する（ON / OFF。`CRUNCH_USAGE_AUTO` で固定できる）、診断情報（不具合を伝える文を作って見せ、自分でコピーする。アプリは送らない。[privacy.md](privacy.md#診断情報)） |
 
 **iPhone で音が出ないとき（OPTIONS → SOUND）**: 「音の状態」は、アプリの中の音（Web Audio の AudioContext）の状態を1秒ごとに出す。
 

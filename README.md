@@ -205,6 +205,8 @@ npm run tailnet      # スマホ・タブレットからも開く（Tailscale。
 
 環境変数とスマホの設定は [docs/guide/start.md](docs/guide/start.md)。
 
+Crunch Code 自身は何も集めない。通信する先は [docs/guide/privacy.md](docs/guide/privacy.md)。
+
 ## ドキュメント
 
 - [docs/guide/README.md](docs/guide/README.md): 使い方の説明書（目次）

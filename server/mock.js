@@ -67,6 +67,10 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
   const att = splitAttachments(last);
   const fileNames = [...fullText.matchAll(/<attachment name="([^"]+)"/g)].map((m) => m[1]);
   const imageNames = Array.isArray(last && last.content) ? last.content.filter((x) => x && x.type === 'image_url').map((x) => x._name || 'image') : [];
+  // "[mock-error:<text>]" in the prompt: the turn fails at once with that text as its error (tests: the diagnostics'
+  // recent errors and what they hide)
+  const failWith = /\[mock-error:([^\]\n]{1,300})\]/.exec(prompt);
+  if (failWith) throw new Error(failWith[1]);
   const topic = prompt.replace(/\s+/g, ' ').slice(0, 36) + (prompt.length > 36 ? '…' : '');
   // answer in the prompt's language (a prompt with no Japanese gets the English script)
   // a fixed reply language wins (the mock only knows ja / en: anything else gets English)
