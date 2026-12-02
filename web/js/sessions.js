@@ -62,12 +62,14 @@ export class SessionHub {
   // onNote(ev): something found about a finished turn (a skill candidate: { type: 'skill.candidate', sessionId,
   // turnId, candidate, again? }, server/sessions.js noteTurn), or a queued prompt that could not be sent
   // ({ type: 'queue.error', sessionId, message })
-  constructor({ onChange, onRemove, onStatus, onNote }) {
+  // onBattle(view): the shared battle of every session (server/battle.js), on connecting and as it changes
+  constructor({ onChange, onRemove, onStatus, onNote, onBattle }) {
     this.map = new Map();
     this.onChange = onChange || (() => {});
     this.onRemove = onRemove || (() => {});
     this.onStatus = onStatus || (() => {});
     this.onNote = onNote || (() => {});
+    this.onBattle = onBattle || (() => {});
     this.online = false;
     this.attempt = 0;
     this.ready = new Promise((r) => (this.resolveReady = r));
@@ -125,6 +127,8 @@ export class SessionHub {
     } else if (ev.type === 'session.removed') {
       this.map.delete(ev.id);
       this.onRemove(ev.id);
+    } else if (ev.type === 'battle' && ev.battle) {
+      this.onBattle(ev.battle);
     } else if (ev.type === 'skill.candidate' || ev.type === 'queue.error' || ev.type === 'skill.candidate.state' || ev.type === 'skill.installed') {
       // queue.error: a queued prompt could not be sent as the next turn ({ sessionId, message }); a candidate's
       // state changed ({ candidate }); a skill was installed from a skill session ({ sessionId, parent, name, … })
@@ -364,6 +368,15 @@ export class SessionBar {
       [{ transform: 'translateY(0)' }, { transform: 'translateY(-7px) rotate(-2deg)' }, { transform: 'translateY(0) rotate(2deg)' }, { transform: 'translateY(-3px)' }, { transform: 'none' }],
       { duration: 520, easing: 'ease-out' },
     );
+  }
+
+  // the session's work just counted in the shared battle: its tab lights up for a moment (style.css .stab-hit)
+  hit(id) {
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    tab.classList.remove('stab-hit');
+    void tab.offsetWidth;
+    tab.classList.add('stab-hit');
   }
 
   rect(id) {

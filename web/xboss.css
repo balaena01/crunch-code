@@ -26,6 +26,8 @@
 .xb-head { display: flex; align-items: center; gap: 10px; flex: none; min-width: 0; }
 .xb-other { font: 21px/1.1 var(--display); letter-spacing: 0.04em; color: var(--c); white-space: nowrap; }
 .xb-more { margin-left: auto; font: 12px var(--mono); color: var(--ink2); white-space: nowrap; }
+.xb-bonus { font: 700 11px var(--mono); color: var(--lemon); opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.xb-bonus[hidden] { display: none; }
 .xb-fold { flex: none; width: 34px; height: 30px; margin-left: auto; border: 1px solid var(--line); border-radius: 7px; background: none; color: var(--ink2); font: 18px/1 var(--display); }
 .xb-more:not(:empty) + .xb-fold { margin-left: 0; }
 .xb-fold:hover { color: var(--ink); border-color: var(--ink); }

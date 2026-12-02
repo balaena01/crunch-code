@@ -130,8 +130,10 @@ export function estimateTokens(text = '') {
 export const fmt = (n) => Math.floor(n).toLocaleString('en-US');
 
 export function fmtBig(n) {
-  n = Math.floor(n);
+  n = Math.floor(Number(n) || 0);
+  if (!Number.isFinite(n)) return '∞';
   if (n < 100000) return n.toLocaleString('en-US');
+  if (n >= 1e21) return n.toExponential(2).replace('e+', 'e'); // past Qi: 1.23e21 (no ever-longer "1234Qi")
   const units = ['K', 'M', 'B', 'T', 'Qa', 'Qi'];
   let u = -1;
   let v = n;
@@ -140,6 +142,14 @@ export function fmtBig(n) {
     u++;
   }
   return `${v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0)}${units[u]}`;
+}
+
+// a multiplier without its ×: 12.34 below 100, 1,234 below 100,000, then fmtBig (123K, 1.23M). At most 7 characters
+export function fmtMult(x) {
+  x = Number(x) || 1;
+  if (x < 100) return x.toFixed(2);
+  if (x < 100000) return Math.floor(x).toLocaleString('en-US');
+  return fmtBig(x);
 }
 
 // The short description of a tool call (its card, the quest log, the LOG row): the argument that says what

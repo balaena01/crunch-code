@@ -1,41 +1,41 @@
-// The turn's score in three stages that multiply, and the screen's colour stage that follows it.
-//   1 INPUT   what you typed: POWER × MULT (composer.js). SEND carries it into the battle, it is not lost.
-//   2 BATTLE  what happens in the arena while the AI works grows a BATTLE multiplier: tool hits, PARRY on a
-//             BOSS, a RAID member cleared, the reply being written, your taps on the arena. Hits close
-//             together build a battle combo that makes each one count more; a quiet spell lets it sag.
-//             Time spent waiting for the AI (no event for a few seconds) does not count: the clock stops.
-//   3 RESULT  SCORE = POWER × MULT × BATTLE × RANK (S ×3, A ×2, B ×1.5, C ×1) × STREAK (clears in a row:
-//             ×1, ×1.1, ×1.2 … up to ×3; economy.js keeps the count)
-// The colour stage (style.css :root[data-tier], 0 black and white … 6 rainbow max) is never thrown away on SEND:
-// the battle starts at the stage your typing reached and climbs one stage each time BATTLE doubles. The
-// result holds the peak for a moment, then the screen cools a stage at a time; typing warms it again.
-// A long STREAK sets a floor the screen never cools below (5 in a row: 4 COLOR, 10: 16 COLOR, 20: 256 COLOR).
-// A prompt sent while the AI works (queued for the next turn, or told to this turn) never touches the battle: the
-// queued turn goes on from where the last battle stopped (resume), not from the typing's POWER and MULT. Its
-// SCORE counts only the BATTLE it gained in its own turn (the last turn's SCORE already paid for the rest), so a
-// row of queued turns does not pay the same POWER × MULT × BATTLE again and again.
+// The screen's colour stage and the battle numbers the HUD shows. The battle itself is shared by every session and
+// kept by the server (server/battle.js, arithmetic in battle-core.js): this page only shows it. Switching sessions
+// changes nothing here; the PC and the phone show the same numbers.
+//   1 INPUT   what you typed: POWER × MULT (composer.js). SEND carries it to the server with the colour stage the
+//             typing reached (display.info.stage): the battle starts at that stage or keeps a higher one.
+//   2 BATTLE  every session's work grows one multiplier (×1.00 on the HUD): tool hits, PARRY on a BOSS, a RAID member
+//             cleared, the reply being written, your taps on the arena. Hits close together build the combo (the
+//             big BATTLE number). While some AI works quietly the clock stops; while every running session waits for
+//             you it runs, and the multiplier sags. Answering brings it back (BOSS DEFEAT BONUS).
+//   3 RESULT  a turn's SCORE = POWER × MULT × the multiplier at its end × RANK (S ×3, A ×2, B ×1.5, C ×1) × STREAK.
+//             A queued turn counts only the multiplier it added (battle-core.js scoreOf).
+// The colour stage (style.css :root[data-tier], 0 black and white … 6 rainbow max) on the screen is the highest of:
+// the typing's own stage while you type, the battle's stage, the STREAK floor (5 in a row: 4 COLOR, 10: 16 COLOR,
+// 20: 256 COLOR), and an S rank's one stage more for a moment. Past RAINBOW MAX the battle's stage goes on: the
+// label says "RAINBOW MAX +2". When every session has stopped the battle holds, then cools a stage at a time.
 import { t } from './i18n.js';
+import * as core from './battle-core.js';
 
-export const RANK_MULT = { S: 3, A: 2, B: 1.5, C: 1 };
-const MAX_STAGE = 6;
-const COMBO_WINDOW = 6; // seconds between hits that still count as one battle combo
-const QUIET = 10; // seconds without a hit before BATTLE starts to sag (never below 1, never below the start stage)
-const HOLD = 3.2; // seconds the result keeps its peak colour
-const COOL = 2.2; // seconds per stage while cooling
+export const RANK_MULT = core.RANK_MULT;
+const MAX_STAGE = core.MAX_COLOR;
 
 export class Heat {
-  // onStageUp(stage, from): the battle (or the result) raised the screen a stage
+  // onStageUp(stage, from, by): the battle raised its colour stage (stage may be past 6: "+N"). by: the session whose
+  // hit did it ('you': a tap), from the server's battle event
   constructor({ root, stageLabel = null, onStageUp = () => {} } = {}) {
     this.root = root;
     this.stageLabel = stageLabel;
     this.onStageUp = onStageUp;
     this.typed = 0; // the composer's own stage while you type
-    this.run = null; // the turn in progress (after SEND)
-    this.last = null; // the run that ended last (finish / cancel): a queued turn goes on from it (resume)
-    this.glow = null; // after the result: { stage, at }
+    this.floor = 0; // the STREAK floor (setFloor)
+    this.view = null; // the shared battle (server/battle.js view)
+    this.flash = null; // an S rank: { stage, until }
+    this.anim = null; // the BOSS DEFEAT BONUS count-up: { r, t0, dur, steps }
+    this.local = null; // REPLAY: a battle kept on this page only
     this.now = 0;
     this.shown = -1;
-    this.floor = 0; // the STREAK floor (setFloor)
+    this.shownLabel = '';
+    this.total = 0; // the battle's own stage last seen (no top)
   }
 
   // the lowest stage the screen keeps while the streak lasts
@@ -50,160 +50,156 @@ export class Heat {
     this.apply();
   }
 
-  // SEND: the input's score and the stage it reached go into the battle
-  start({ power = 0, mult = 1, stage = 0 } = {}) {
-    this.run = { power: Math.max(1, Math.round(power)), mult: Math.max(1, mult), start: Math.max(stage, this.glowStage(), this.floor), battle: 1, combo: 0, lastHit: -99, writeAcc: 0 };
-    this.glow = null;
-    this.apply();
+  // the server's battle event (or REPLAY's own battle)
+  setBattle(v, by = null) {
+    const first = !this.view;
+    this.view = v || null;
+    if (first) this.total = this.numbers().stage; // a page that just opened: where the battle is now is no climb
+    this.apply(by);
   }
 
-  // a turn started from a queued prompt: the battle goes on from the run that ended last (its POWER, MULT, BATTLE,
-  // battle combo and colour stage), not from what is typed now. With no run to go on from (the page was opened
-  // after it ended), it starts from `fallback` as SEND would, or keeps the run it has (fallback null).
-  resume(fallback = null) {
-    const L = this.last;
-    if (!L) {
-      if (!this.run && fallback) this.start(fallback);
-      return;
-    }
-    // a battle combo still alive when the last turn ended goes on (its clock starts again now).
-    // resumed + gained: the SCORE of this turn counts only the BATTLE added from here (finish)
-    const alive = L.endedCombo > 0;
-    this.run = { ...L, start: Math.max(L.start, this.floor), combo: alive ? L.endedCombo : 0, lastHit: alive ? this.now : -99, writeAcc: 0, taps: 0, waited: 0, resumed: true, gained: 0 };
-    delete this.run.endedCombo;
-    this.glow = null;
-    this.shown = -1; // the stage it goes on at is not a climb: no COLOR UP for it (apply)
-    this.apply();
+  // the HUD shows the battle: a turn runs somewhere, or the battle still holds / cools after the last one
+  get on() {
+    return !!this.view && this.view.state !== 'idle';
   }
 
-  // something went well in the arena; weight ≈ how much (a tool call 0.06 … a PARRY or a RAID member 0.4).
-  // Tuned so a plain turn earns about one stage, an eventful one (a RAID, BOSSes) two or three, and the top
-  // (rainbow) takes good typing as well as a big battle.
-  hit(weight) {
-    const R = this.run;
-    if (!R || !(weight > 0)) return;
-    R.combo = this.now - R.lastHit <= COMBO_WINDOW ? R.combo + 1 : 1;
-    R.lastHit = this.now;
-    this.gain(R, weight * Math.min(1.5, 1 + R.combo / 40));
-    this.apply();
+  get live() {
+    return !!this.view && this.view.state === 'live';
   }
 
-  // BATTLE grows; a resumed run also counts what it gained in this turn (its SCORE)
-  gain(R, add) {
-    R.battle += add;
-    R.gained = (R.gained || 0) + add;
-  }
-
-  // your taps on the arena: each one counts a little less than the one before in this turn, and taps keep a
-  // battle combo alive without building it (so tapping helps, but cannot carry the screen to the top alone)
-  tap(crit = false) {
-    const R = this.run;
-    if (!R) return;
-    R.taps = (R.taps || 0) + 1;
-    if (this.now - R.lastHit <= COMBO_WINDOW) R.lastHit = this.now;
-    this.gain(R, (crit ? 0.07 : 0.02) / (1 + R.taps / 40));
-    this.apply();
-  }
-
-  // the reply being written counts too, a little at a time (tokens)
-  write(tokens, thinking = false) {
-    const R = this.run;
-    if (!R) return;
-    R.writeAcc += tokens * (thinking ? 0.5 : 1);
-    while (R.writeAcc >= 400) {
-      R.writeAcc -= 400;
-      this.hit(0.04);
-    }
-  }
-
-  // the turn went away without a result (send failed, you switched sessions): cool down from here
-  cancel() {
-    if (!this.run) return;
-    this.glow = { stage: this.runStage(), at: this.now - HOLD };
-    this.last = { ...this.run, endedCombo: this.combo };
-    this.run = null;
-    this.apply();
-  }
-
-  // the stage the battle has reached (never below where the typing left it)
-  runStage() {
-    const R = this.run;
-    if (!R) return 0;
-    return Math.min(MAX_STAGE, R.start + Math.floor(Math.log2(Math.max(1, R.battle))));
-  }
-
-  glowStage() {
-    const G = this.glow;
-    if (!G) return 0;
-    const age = this.now - G.at;
-    if (age < HOLD) return G.stage;
-    return Math.max(0, G.stage - Math.floor((age - HOLD) / COOL) - 1);
+  // the numbers on the HUD now (during a BOSS DEFEAT BONUS: the count-up)
+  numbers() {
+    if (this.anim) return core.restoreAt(this.anim.r, this.animP());
+    const v = this.view;
+    return v ? { mult: v.mult, combo: v.combo, stage: v.stage, color: v.color, over: v.over, power: v.power } : { mult: 1, combo: 0, stage: 0, color: 0, over: 0, power: 0 };
   }
 
   get battle() {
-    return this.run ? this.run.battle : 1;
+    return this.numbers().mult;
   }
 
   get combo() {
-    return this.run && this.now - this.run.lastHit <= COMBO_WINDOW ? this.run.combo : 0;
+    return this.numbers().combo;
   }
 
-  // the turn ended: the score, multiplied out, and the peak colour held for a moment. A resumed run (a queued
-  // turn) scores only the BATTLE it gained in this turn (resumed: true; shown as "+0.84"): the BATTLE it started
-  // with was in the last turn's SCORE already
-  finish({ rank = 'C', ok = true, streak = 0, streakMult = 1 } = {}) {
-    const R = this.run;
-    if (!R) return null;
-    this.last = { ...R, endedCombo: this.combo };
-    this.run = null;
-    const rankMult = ok ? RANK_MULT[rank] || 1 : 1;
-    const resumed = !!R.resumed;
-    const battle = Math.round((resumed ? R.gained || 0 : R.battle) * 100) / 100;
-    const mult = Math.round(R.mult * 100) / 100;
-    const sm = ok ? Math.max(1, streakMult) : 1;
-    const score = ok ? Math.round(R.power * mult * battle * rankMult * sm) : 0;
-    const peak = Math.min(MAX_STAGE, R.start + Math.floor(Math.log2(Math.max(1, R.battle))) + (ok && rank === 'S' ? 1 : 0));
-    this.glow = { stage: ok ? peak : Math.min(peak, 1), at: this.now };
+  get power() {
+    return this.numbers().power;
+  }
+
+  // what answering the waiting BOSS brings back (the server keeps it while every session waits for you), once the
+  // multiplier or the colour stage has dropped below it; else null
+  get held() {
+    const v = this.view;
+    if (!v || !v.held) return null;
+    const lost = v.held.mult > v.mult * 1.01 || v.held.stage > v.stage;
+    return lost ? v.held : null;
+  }
+
+  // the turn's result on this page: an S rank lifts the screen one stage for a moment
+  result({ rank = 'C', ok = true } = {}) {
+    if (ok && rank === 'S') this.flash = { stage: Math.min(MAX_STAGE, core.colorOf(this.numbers().stage) + 1), until: this.now + core.HOLD };
     this.apply();
-    return { power: R.power, mult, battle, resumed, rank, rankMult, streak: ok ? streak : 0, streakMult: sm, score };
   }
 
-  // call every frame: quiet spells let BATTLE sag, the afterglow cools.
-  // waiting = the AI is quiet (no event for a few seconds: a long think, a long command). While it waits,
-  // the battle clock stops: the COMBO does not run out and BATTLE does not sag (main.js decides when).
-  tick(dt, { waiting = false } = {}) {
+  // BOSS DEFEAT BONUS on this page: the HUD counts from r.from up to r.to after `delay` seconds. → its duration
+  playRestore(r, delay = 0) {
+    const dur = core.restoreDuration(r);
+    this.anim = { r, t0: this.now + delay, dur };
+    this.apply();
+    return dur;
+  }
+
+  animP() {
+    const A = this.anim;
+    return A ? Math.max(0, Math.min(1, (this.now - A.t0) / A.dur)) : 1;
+  }
+
+  // ── REPLAY (web/dev/replay.json): no server turn, so a battle on this page ──
+  localStart({ power = 0, mult = 1, stage = 0 } = {}) {
+    if (!this.local) this.local = core.createBattle();
+    core.laneStart(this.local, 'replay', { power, mult, stage });
+    this.syncLocal();
+  }
+
+  localEvent(ev) {
+    const L = this.local;
+    if (!L) return;
+    if (ev.type === 'text.delta' || ev.type === 'thinking.delta') core.write(L, Math.ceil(String(ev.text || '').length / 4), ev.type === 'thinking.delta', 'replay');
+    else core.hit(L, core.eventWeight(ev), 'replay');
+    this.syncLocal();
+  }
+
+  localTap(crit) {
+    if (!this.local) return;
+    core.tap(this.local, crit);
+    this.syncLocal();
+  }
+
+  localEnd(outcome = 'ok') {
+    if (!this.local) return null;
+    const out = core.laneEnd(this.local, 'replay', outcome);
+    this.syncLocal();
+    return out;
+  }
+
+  syncLocal() {
+    const L = this.local;
+    const by = L.up ? L.up.by : null;
+    L.up = null;
+    this.setBattle(core.view(L), by);
+  }
+
+  // call every frame: the S rank's moment, the count-up, REPLAY's clock
+  tick(dt, { quiet = 0 } = {}) {
     this.now += dt;
-    const R = this.run;
-    if (R && waiting) {
-      R.lastHit += dt;
-      R.waited = (R.waited || 0) + dt;
+    if (this.flash && this.now >= this.flash.until) this.flash = null;
+    if (this.anim && this.now - this.anim.t0 >= this.anim.dur) this.anim = null;
+    if (this.local) {
+      const L = this.local;
+      if (core.tick(L, dt, L.state === 'live' ? [{ sid: 'replay', blocked: false, quiet, pending: [] }] : [])) this.syncLocal();
     }
-    if (R && R.battle > 1 && this.now - R.lastHit > QUIET) R.battle = Math.max(1, R.battle * (1 - 0.035 * dt));
-    if (this.glow && this.glowStage() === 0 && this.now - this.glow.at > HOLD) this.glow = null;
     this.apply();
   }
 
   // 0..1 for the CSS --heat glow, so the battle warms the screen the way typing does
   heat() {
-    const s = Math.max(this.runStage(), this.glowStage(), this.floor);
+    const s = Math.max(this.numbers().color, this.flash ? this.flash.stage : 0, this.floor);
     return s / MAX_STAGE;
   }
 
-  stage() {
-    return Math.max(this.typed, this.runStage(), this.glowStage(), this.floor);
+  stage(n = this.numbers()) {
+    return Math.max(this.typed, n.color, this.flash ? this.flash.stage : 0, this.floor);
   }
 
-  apply() {
-    const s = this.stage();
-    if (s === this.shown) return;
-    const from = this.shown;
-    this.shown = s;
-    const root = this.root;
-    root.dataset.tier = String(s);
-    root.style.setProperty('--tier-color', s > 0 ? 'var(--acc)' : 'var(--line)');
-    document.body.classList.toggle('tier-rainbow', s >= 5);
-    if (this.stageLabel) this.stageLabel.textContent = t(`main.stage.${s}`);
-    // only the battle's own climbs are announced (typing has its own tier-up banners)
-    if (from >= 0 && s > from && s > this.typed && (this.run || this.glow)) this.onStageUp(s, from);
+  // the battle's stage past RAINBOW MAX ("+2"), when that is what the screen shows
+  over(n = this.numbers()) {
+    return this.stage(n) >= MAX_STAGE ? n.over : 0;
+  }
+
+  // called on every change and every frame: it touches the page only when the stage or its "+N" changed
+  apply(by = null) {
+    const n = this.numbers();
+    const s = this.stage(n);
+    const over = this.over(n);
+    const total = n.stage;
+    const climbed = total > this.total;
+    const from = this.total;
+    this.total = total;
+    const before = this.shown;
+    if (s !== before) {
+      this.shown = s;
+      const root = this.root;
+      root.dataset.tier = String(s);
+      root.style.setProperty('--tier-color', s > 0 ? 'var(--acc)' : 'var(--line)');
+      document.body.classList.toggle('tier-rainbow', s >= 5);
+    }
+    const key = `${s}+${over}`;
+    if (key !== this.shownLabel) {
+      this.shownLabel = key;
+      if (this.stageLabel) this.stageLabel.textContent = t(`main.stage.${s}`) + (over ? ` +${over}` : '');
+    }
+    // only the battle's own climbs are announced (typing has its own tier-up banners), never the count-up of a BOSS
+    // DEFEAT BONUS (those stages were reached before), and only when the screen shows it (a higher stage or "+N")
+    if (climbed && before >= 0 && this.live && !this.anim && (s > before || over > 0) && total > this.typed) this.onStageUp(total, from, by);
   }
 }

@@ -40,6 +40,7 @@ import { designEquipment, testEquipment, installEquipment, shareForged, unpackFo
 import { skillsRoute } from './skills/api.js';
 import { SkillScout } from './skills/suggest.js';
 import { SkillSmith } from './skills/smith.js';
+import { Battle } from './battle.js';
 import { sweepLinks } from './skills/links.js';
 import { migrateHome } from './skills/index.js';
 import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
@@ -207,6 +208,10 @@ store.scout = scout;
 // the skill sessions: a candidate made into a skill, a skill changed, "install?" (server/skills/smith.js)
 const smith = new SkillSmith({ store, scout, settings });
 store.smith = smith;
+// the shared battle of every session: one multiplier, combo, POWER and colour stage for the PC and the phone alike
+// (server/battle.js; its arithmetic is web/js/battle-core.js). Saved in DATA_DIR/battle.json
+const battle = new Battle({ file: path.join(DATA_DIR, 'battle.json'), tell: (ev) => store.tell(ev), runs: () => store.battleRuns() });
+store.battle = battle;
 // the skills' folders of links a stopped server left behind (server/skills/links.js), the person's own skills
 // still in their old place (DATA_DIR/skills/home/.claude/skills → DATA_DIR/skills), skill sessions archived long ago
 sweepLinks();
@@ -912,6 +917,17 @@ async function route(req, res, url) {
   }
   if (p === '/api/turn' && m === 'POST') return handleTurn(req, res);
   if (p === '/api/events' && m === 'GET') return store.feed(res);
+  // the shared battle (server/battle.js): its view, and the taps and loot of a page's arena
+  if (p === '/api/battle' && m === 'GET') return sendJson(res, 200, { battle: battle.snapshot() });
+  if (p === '/api/battle/input' && m === 'POST') {
+    const body = await readJson(req, 4 * 1024);
+    const n = (v, max) => (Number.isInteger(v) && v >= 0 && v <= max ? v : null);
+    const taps = n(body.taps ?? 0, 40);
+    const crits = n(body.crits ?? 0, 40);
+    const loot = n(body.loot ?? 0, 5);
+    if (taps == null || crits == null || loot == null || crits > taps) return sendJson(res, 400, { error: 'taps 0–40, crits ≤ taps, loot 0–5 (whole numbers)' });
+    return sendJson(res, 200, battle.input({ taps, crits, loot }));
+  }
   if (p === '/api/sessions' && m === 'GET') return sendJson(res, 200, { sessions: store.list() });
   if (p === '/api/sessions' && m === 'POST') {
     const body = await readJson(req, 64 * 1024);
@@ -1109,6 +1125,7 @@ server.on('error', (err) => {
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     store.flushAll();
+    battle.write();
     equipments.pool.stopAll(); // the MCP servers end with us
     process.exit(0);
   });

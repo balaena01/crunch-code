@@ -205,6 +205,11 @@ export class CrossBoss {
     this.card.textContent = '';
     const head = el('div', 'xb-head');
     head.appendChild(el('b', 'xb-other', t('main.xb.other')));
+    // BOSS DEFEAT BONUS: what an answer brings back (the shared battle's held multiplier; setBonus)
+    this.bonusEl = el('span', 'xb-bonus');
+    this.bonusEl.hidden = !this.bonusText;
+    this.bonusEl.textContent = this.bonusText || '';
+    head.appendChild(this.bonusEl);
     this.moreEl = el('span', 'xb-more');
     head.appendChild(this.moreEl);
     const fold = el('button', 'xb-fold', '›');
@@ -229,6 +234,15 @@ export class CrossBoss {
       this.card.animate([{ transform: from, opacity: 0.4 }, { transform: 'none', opacity: 1 }], { duration: 280, easing: 'cubic-bezier(.2, 1, .3, 1)' });
     }
     this.armFold();
+  }
+
+  // "BONUS ×48.0": what answering brings back while every running session waits for you (main.js); '' hides it
+  setBonus(text = '') {
+    if (text === (this.bonusText || '')) return;
+    this.bonusText = text;
+    if (!this.bonusEl) return;
+    this.bonusEl.textContent = text;
+    this.bonusEl.hidden = !text;
   }
 
   hideCard() {
