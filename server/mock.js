@@ -53,7 +53,11 @@ const JA_TEXT = /[\u3040-\u30ff\u4e00-\u9fff]/;
 
 // equipKit: the session's equipment: the mock looks a tool up and "uses" it (asking first), never for real
 // workspace: the session's folder ("禁則" / "prohibit" in the prompt: the mock tries what the prohibitions stop)
-export async function runMockTurn({ messages, emit, signal, approve = requestApproval, replyLang, equipKit = null, workspace = null }) {
+// inbox: the user's instructions sent while the turn runs (sessions.js), or null. The mock reads them where its
+// script starts a new step (steps 2 and 3, and one more step after the answer while some wait), says them in its
+// answer, and returns them in the turn's messages as user messages (as our own loop does). "steer-wait" in the
+// prompt: it waits up to 5 s for one, then answers "steered: <its text>" (for tests and the screen)
+export async function runMockTurn({ messages, emit, signal, approve = requestApproval, replyLang, equipKit = null, workspace = null, inbox = null }) {
   // the first turn of every conversation shows off the workflow raid
   const firstTurn = messages.filter((x) => x.role === 'user' && !x._kind).length <= 1;
   const last = [...messages].reverse().find((m) => m.role === 'user');
@@ -81,6 +85,31 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
   let thinkingAll = '';
   let textAll = '';
   let resultTokens = 0;
+
+  // the instructions read during the turn: their texts (for the answer) and the turn's messages around them
+  const steered = [];
+  const turnMessages = [];
+  let segStart = 0; // where the assistant text after the last read instruction starts in textAll
+  const readInbox = () => {
+    const got = inbox ? inbox.take() : [];
+    if (!got.length) return got;
+    const before = textAll.slice(segStart).trim();
+    if (before) turnMessages.push({ role: 'assistant', content: before });
+    segStart = textAll.length;
+    for (const it of got) {
+      turnMessages.push({ role: 'user', content: it.content });
+      steered.push(String(it.text || contentText(it.content)).replace(/\s+/g, ' ').trim());
+    }
+    emit({ type: 'steer.read', ids: got.map((it) => it.id) });
+    return got;
+  };
+  // the turn's messages: one assistant message, or the parts around the instructions read
+  const endMessages = () => {
+    if (!turnMessages.length) return [{ role: 'assistant', content: textAll }];
+    const rest = textAll.slice(segStart).trim();
+    return rest ? [...turnMessages, { role: 'assistant', content: rest }] : turnMessages;
+  };
+  const quote = (t) => (t.length > 60 ? `${t.slice(0, 59)}…` : t);
 
   const stream = async (type, text, cps) => {
     const chars = Array.from(text);
@@ -222,6 +251,26 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     return;
   }
 
+  // "steer-wait" in the prompt: a turn that waits up to 5 s (real time, whatever CRUNCH_MOCK_SPEED says) for an
+  // instruction sent during it, reads it at the start of step 2 and answers "steered: <its text>" (or "none")
+  if (/steer-wait/.test(prompt)) {
+    emit({ type: 'step.start', step: 1 });
+    await prefill(1);
+    await stream('text.delta', L('作業を続けます。途中の指示を待っています。\n\n', 'Working. Waiting for an instruction sent during the turn.\n\n'), 80);
+    const until = Date.now() + 5000;
+    while (inbox && !inbox.size && Date.now() < until) await sleep(100 * SPEED, signal);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 1 });
+    emit({ type: 'step.start', step: 2 });
+    await prefill(2);
+    readInbox();
+    await stream('text.delta', `steered: ${steered.length ? steered.join(' / ') : 'none'}`, 80);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 2 });
+    emit({ type: 'turn.end', messages: endMessages() });
+    return;
+  }
+
   // ── step 1: think, then scout the workspace ──────────────────────────
   emit({ type: 'step.start', step: 1 });
   await prefill(1);
@@ -281,6 +330,7 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
   // ── step 2: optional workflow raid + search ──────────────────────────
   emit({ type: 'step.start', step: 2 });
   await prefill(2);
+  readInbox();
   await stream('thinking.delta', L('\n構成は把握した。次は関連箇所を洗い出す。範囲が広いので手分けしたい。', '\nI know the layout now. Next, find the related code. It is a wide search, so split it up.'), 110);
   emit({ type: 'thinking.end' });
 
@@ -355,6 +405,7 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
   // ── step 3: answer ───────────────────────────────────────────────────
   emit({ type: 'step.start', step: 3 });
   await prefill(3);
+  readInbox();
   await stream('thinking.delta', L('\n材料は揃った。要点を3つに絞って、次の一手が分かる形で返す。', '\nI have what I need. Cut it to 3 points and make the next step clear.'), 120);
   emit({ type: 'thinking.end' });
   const answerJa = [
@@ -368,6 +419,7 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     edited ? '- **修正**: `server/agent.js` の TODO を承認付きで書き換え（モックなので実ファイルは変更していません）' : '- **修正**: 編集は拒否されたので行っていません',
     ...(fileNames.length ? [`- **添付**: ${fileNames.map((n) => `\`${n}\``).join('、')} を読みました（${att.attach} tok 相当）`] : []),
     ...(imageNames.length ? [`- **画像**: ${imageNames.join('、')} を受け取りました`] : []),
+    ...(steered.length ? [`- **途中の指示**: ${steered.map((t) => `「${quote(t)}」`).join('、')} を受け取りました（モック: 指示に合わせた作業はしていません）`] : []),
     '',
     '### 改善ポイント',
     '',
@@ -396,6 +448,7 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     edited ? '- **Fix**: rewrote the TODO in `server/agent.js` after approval (mock: no real file changed)' : '- **Fix**: the edit was denied, so nothing changed',
     ...(fileNames.length ? [`- **Attachments**: read ${fileNames.map((n) => `\`${n}\``).join(', ')} (about ${att.attach} tok)`] : []),
     ...(imageNames.length ? [`- **Images**: received ${imageNames.join(', ')}`] : []),
+    ...(steered.length ? [`- **Instructions during the turn**: received ${steered.map((t) => `"${quote(t)}"`).join(', ')} (mock: no work was done for them)`] : []),
     '',
     '### What to improve',
     '',
@@ -422,5 +475,16 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     cacheHit: SYSTEM + TOOLS + history,
   });
   emit({ type: 'step.end', step: 3 });
-  emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+  // instructions that came while the answer was written: one more step reads them (up to step 6)
+  for (let step = 4; inbox && inbox.size > 0 && step <= 6 && !signal.aborted; step++) {
+    emit({ type: 'step.start', step });
+    await prefill(step);
+    const before = estimateTokens(textAll);
+    const n = readInbox().length;
+    const said = steered.slice(steered.length - n);
+    await stream('text.delta', L(`\n\n途中の指示を読みました: ${said.map((t) => `「${quote(t)}」`).join('、')}（モック: 指示に合わせた作業はしていません）`, `\n\nI read the instruction sent during the turn: ${said.map((t) => `"${quote(t)}"`).join(', ')} (mock: no work was done for it)`), 85);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok + resultTokens, completion: estimateTokens(textAll) - before, cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step });
+  }
+  emit({ type: 'turn.end', messages: endMessages() });
 }

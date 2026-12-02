@@ -18,11 +18,18 @@
 // Orchestrator mode (PARTY / RAID): with s.orch.enabled a prompt becomes a RAID, still one turn
 // (server/orchestrator). Its party gate (PARTY SELECT) is a pending state like an approval: the
 // session shows as blocked until the browser answers POST /orch/party.
+//
+// Prompts sent while a turn runs:
+//   A. the queue (s.queue, saved with the session, QUEUE_MAX items): when a turn ends with ok or error, the first
+//      item is sent as the next turn (run.origin 'queue'). After STOP, and when the server starts, nothing is sent.
+//   B. steer (run.inbox): words for the running turn, read by the runner before its next model call. Only a turn
+//      that can read them gets an inbox (our loop, the mock, a harness whose CAPS say steer: true; never a RAID).
+//      Elsewhere a steer is queued as A. Items not read when the turn ends move to the front of the queue.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { estimateTokens } from './tokens.js';
+import { estimateTokens, contentText } from './tokens.js';
 import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, PERMISSION_MODES } from './approvals.js';
 import { promptMaterial } from './prohibitions.js';
 import { rulesCheck } from './rules-suggest.js';
@@ -156,6 +163,58 @@ function keepAlive(res) {
   res.on('close', () => clearInterval(hb));
 }
 
+// ── prompts sent while a turn runs (A: queue, B: steer) ──────────────────
+const QUEUE_MAX = 3;
+const queueId = () => `q${crypto.randomBytes(3).toString('hex')}`;
+// a text file attached in the composer is inlined after the typed text (web/js/attachments.js buildContent)
+const ATTACH_BLOCK = /<attachment[\s\S]*?<\/attachment>/g;
+const typedText = (content) => contentText(content).replace(ATTACH_BLOCK, '').trim();
+const attachCount = (q) => {
+  const shown = q.display && Array.isArray(q.display.attachments) ? q.display.attachments.length : 0;
+  if (shown) return shown;
+  const files = (contentText(q.content).match(ATTACH_BLOCK) || []).length;
+  return files + (Array.isArray(q.content) ? q.content.filter((p) => p && p.type !== 'text').length : 0);
+};
+// the same prompt with new typed text: the text files and images stay
+function withText(content, text) {
+  const body = (old) => [text, ...(String(old || '').match(ATTACH_BLOCK) || [])].join('\n\n');
+  if (!Array.isArray(content)) return body(content);
+  return [{ type: 'text', text: body(contentText(content)) }, ...content.filter((p) => p && p.type !== 'text')];
+}
+// what meta(s).queue shows of an item
+const queueView = (q) => ({ id: q.id, text: String(q.text || '').slice(0, 4000), attachments: attachCount(q), createdAt: q.createdAt });
+
+// run.inbox: steers for the running turn. sessions.js pushes; the runner takes them right before it shows the
+// model something new (and emits steer.read with their ids); onPush is for a runner that writes them at once
+function makeInbox() {
+  let items = [];
+  const subs = new Set();
+  return {
+    push(item) {
+      items.push(item);
+      for (const fn of subs) {
+        try {
+          fn(item);
+        } catch (err) {
+          console.warn(`  ! steer: ${short(err && err.message, 200)}`);
+        }
+      }
+    },
+    take() {
+      const out = items;
+      items = [];
+      return out;
+    },
+    get size() {
+      return items.length;
+    },
+    onPush(fn) {
+      subs.add(fn);
+      return () => subs.delete(fn);
+    },
+  };
+}
+
 const ORCH_OFF = { enabled: false, authority: null, workflowId: null };
 const orchOf = (s) => ({ ...ORCH_OFF, ...(s.orch && typeof s.orch === 'object' ? s.orch : {}) });
 
@@ -277,6 +336,8 @@ export class SessionStore {
         }
         s.running = null;
         s.partial = null;
+        // the queue comes back as it was; nothing in it is sent until a turn ends (or you press send)
+        s.queue = Array.isArray(s.queue) ? s.queue.filter((q) => q && q.id && q.content != null) : [];
         if (!s.modelRef) s.modelRef = this.settings.defaultModel; // sessions from before models were per session
         // summaries saved in Japanese before the UI had two languages
         if (!s.summaryKey && s.lastSummary === '■ 中断しました') s.summaryKey = 'aborted';
@@ -353,9 +414,21 @@ export class SessionStore {
       equipWorks: equipWorksFor(model),
       equipWeight: this.equipWeight(s),
       runKind: run ? run.kind || 'turn' : null,
+      running: run ? { turnId: run.turnId, startedAt: run.startedAt, origin: run.origin || null } : null,
       kind: s.kind || 'chat',
       character: s.character || null,
+      // A: the prompts waiting for the next turns; B: can a (non-RAID) turn with this model read words mid-turn
+      queue: (Array.isArray(s.queue) ? s.queue : []).map(queueView),
+      canSteer: s.kind !== 'character' && this.steerable(model),
     };
+  }
+
+  // can a turn with this model read a steer: our loop and the mock can; a harness only when its CAPS say steer: true
+  steerable(model) {
+    if (!model) return false;
+    if (model.provider !== 'harness') return true;
+    const caps = this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
+    return !!(caps && caps.steer);
   }
 
   list() {
@@ -373,7 +446,7 @@ export class SessionStore {
       turns: from ? s.turns.slice(from) : s.turns,
       turnsFrom: from,
       turnsTotal: s.turns.length,
-      run: run ? { turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, effort: run.effort, kind: run.kind || 'turn' } : null,
+      run: run ? { turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, effort: run.effort, kind: run.kind || 'turn', origin: run.origin || null } : null,
     };
   }
 
@@ -572,7 +645,8 @@ export class SessionStore {
   // ── turns ──────────────────────────────────────────────────────────────
   // uiLang: the requester's UI language, for the default AI reply language
   // mode: 'orchestrate' | 'normal'; by default the session's orchestrator setting decides
-  startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja' } = {}) {
+  // origin: 'queue' for a prompt sent while a turn was running (A / B): the browser goes on with the battle it has
+  startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja', origin = null } = {}) {
     const s = this.get(id);
     if (this.runs.has(id)) throw httpError(409, 'err.turnRunning');
     if (s.kind === 'character') return this.startStudioTurn(s, { content, display, character }, { uiLang });
@@ -640,6 +714,8 @@ export class SessionStore {
       gate: null,
       orch: null,
       uiLang, // the language of the page that sent it (the BOSS's one-line description is written in it)
+      origin: origin === 'queue' ? 'queue' : null,
+      inbox: null, // B: steers for this turn, when it can read them (set below)
     };
     const orchestrate = !!this.orchestrator && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
     if (orchestrate) {
@@ -677,6 +753,8 @@ export class SessionStore {
     approve.check = (opts) => checkProhibited({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts) });
     const caps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
     run.reasonsLater = !!(caps && !caps.reasons);
+    // B: a RAID has no inbox (its workers are their own turns); a steer for it is queued
+    if (!orchestrate && (model.provider !== 'harness' || !!(caps && caps.steer))) run.inbox = makeInbox();
     const notice = model.provider === 'harness' ? this.harnessNotice(s, model, caps) : '';
     (async () => {
       try {
@@ -702,7 +780,7 @@ export class SessionStore {
           // a RAID: the orchestrator plans, runs worker dispatches, and emits turn.end with its report
           await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask', equipFor: (ws, ids) => (this.equipments ? this.equipments.kit(ids && ids.length ? ids : this.equippedOf(s), { workspace: ws }) : null) });
         } else {
-          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: kit, scratch: this.scratchOf(s), notice });
+          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: kit, scratch: this.scratchOf(s), notice, inbox: run.inbox });
         }
       } catch (err) {
         if (!run.ac.signal.aborted) emit({ type: 'error', message: err && err.key ? msg(uiLang, err.key, err.vars || {}) : String((err && err.message) || err) });
@@ -748,6 +826,99 @@ export class SessionStore {
     if (!run) return false;
     run.ac.abort();
     return true;
+  }
+
+  // ── A: the queue, B: steer ─────────────────────────────────────────────
+  // a prompt kept for later: content as sent, display for the LOG, text = what was typed (without the text files)
+  queueItem({ content, display } = {}, uiLang = 'ja') {
+    if (content == null || (typeof content !== 'string' && !Array.isArray(content))) throw new HttpError(400, 'content must be a string or an array of parts');
+    const disp = sanitizeDisplay(display);
+    const text = disp.text || typedText(content);
+    return { id: queueId(), content, display: { ...disp, text }, text, uiLang: uiLang === 'en' ? 'en' : 'ja', createdAt: Date.now() };
+  }
+
+  // POST /api/sessions/:id/queue: kept while a turn runs; sent now when none runs (it may have just ended)
+  enqueue(id, body = {}, { uiLang = 'ja' } = {}) {
+    const s = this.get(id);
+    if (s.kind === 'character') throw httpError(409, 'err.queueCharacter');
+    if (!this.runs.has(id)) return { mode: 'started', ...this.startTurn(id, { content: body.content, display: body.display }, { uiLang, origin: 'queue' }) };
+    if (!Array.isArray(s.queue)) s.queue = [];
+    if (s.queue.length >= QUEUE_MAX) throw httpError(409, 'err.queueFull', { n: QUEUE_MAX });
+    const item = this.queueItem(body, uiLang);
+    s.queue.push(item);
+    this.save(s, true);
+    this.broadcast(s);
+    return { mode: 'queued', item: queueView(item) };
+  }
+
+  // PATCH /api/sessions/:id/queue/:qid {text}: only the typed text changes (text files and images stay)
+  editQueued(id, qid, { text } = {}) {
+    const s = this.get(id);
+    const q = (s.queue || []).find((x) => x.id === qid);
+    if (!q) throw httpError(404, 'err.queueGone');
+    const t = typeof text === 'string' ? text.slice(0, 20000) : '';
+    if (!t.trim() && !attachCount(q)) throw httpError(400, 'err.queueEmpty');
+    q.content = withText(q.content, t);
+    q.display = { ...(q.display || {}), text: t };
+    q.text = t;
+    this.save(s, true);
+    this.broadcast(s);
+    return { item: queueView(q) };
+  }
+
+  // DELETE /api/sessions/:id/queue/:qid
+  unqueue(id, qid) {
+    const s = this.get(id);
+    const before = (s.queue || []).length;
+    s.queue = (s.queue || []).filter((x) => x.id !== qid);
+    if (s.queue.length === before) throw httpError(404, 'err.queueGone');
+    this.save(s, true);
+    this.broadcast(s);
+    return { ok: true };
+  }
+
+  // POST /api/sessions/:id/queue/:qid/send: one item now, while no turn runs (after STOP, after a restart)
+  sendQueued(id, qid, { uiLang } = {}) {
+    const s = this.get(id);
+    if (this.runs.has(id)) throw httpError(409, 'err.turnRunning');
+    const i = (s.queue || []).findIndex((x) => x.id === qid);
+    if (i < 0) throw httpError(404, 'err.queueGone');
+    const [q] = s.queue.splice(i, 1);
+    try {
+      return this.startTurn(id, { content: q.content, display: q.display }, { uiLang: uiLang || q.uiLang, origin: 'queue' });
+    } catch (err) {
+      s.queue.splice(i, 0, q);
+      throw err;
+    }
+  }
+
+  // the first queued prompt as the next turn (finish(): the turn ended with ok or error). A failure (no key, the
+  // folder gone) puts it back at the front and tells every page (queue.error)
+  sendNext(s) {
+    if (this.sessions.get(s.id) !== s || this.runs.has(s.id) || !Array.isArray(s.queue) || !s.queue.length) return;
+    const q = s.queue.shift();
+    try {
+      this.startTurn(s.id, { content: q.content, display: q.display }, { uiLang: q.uiLang, origin: 'queue' });
+    } catch (err) {
+      s.queue.unshift(q);
+      this.save(s, true);
+      this.broadcast(s);
+      const message = err && err.key ? msg(q.uiLang, err.key, err.vars || {}) : String((err && err.message) || err);
+      for (const res of this.subs) writeSSE(res, { type: 'queue.error', sessionId: s.id, message });
+    }
+  }
+
+  // POST /api/sessions/:id/steer: words for the running turn when it can read them; otherwise queued (A), or sent
+  // now when no turn runs
+  steer(id, body = {}, { uiLang = 'ja' } = {}) {
+    const s = this.get(id);
+    if (s.kind === 'character') throw httpError(409, 'err.queueCharacter');
+    const run = this.runs.get(id);
+    if (!run || !run.inbox) return this.enqueue(id, body, { uiLang });
+    const item = this.queueItem(body, uiLang);
+    run.inbox.push({ id: item.id, content: item.content, text: item.text, display: item.display, uiLang: item.uiLang, createdAt: item.createdAt });
+    this.onEvent(s, run, { t: Date.now(), type: 'steer', id: item.id, text: item.text.slice(0, 4000) });
+    return { mode: 'steer', id: item.id };
   }
 
   // ── gates: the party gate (orchestrator), the review of the prohibition suggestions ──
@@ -989,6 +1160,13 @@ export class SessionStore {
   }
 
   finish(s, run) {
+    // B: steers the runner never read go to the front of the queue (all of them, even past QUEUE_MAX)
+    const unread = run.inbox ? run.inbox.take() : [];
+    if (unread.length) {
+      const back = unread.map((x) => ({ id: x.id, content: x.content, display: x.display || { text: x.text, info: { power: 0, mult: 1, lines: 0 }, attachments: [] }, text: x.text, uiLang: x.uiLang || 'ja', createdAt: x.createdAt || Date.now() }));
+      s.queue = [...back, ...(Array.isArray(s.queue) ? s.queue : [])];
+      this.onEvent(s, run, { t: Date.now(), type: 'steer.queued', ids: back.map((x) => x.id) });
+    }
     const aborted = run.ac.signal.aborted;
     const outcome = aborted ? 'aborted' : run.error || !run.newMessages ? 'error' : 'ok';
     // a harness whose answers carried no words hears next turn which actions a prohibition stopped
@@ -999,6 +1177,7 @@ export class SessionStore {
     const stats = { ms: endedAt - run.startedAt, tokOut: run.tokOut, tokThink: run.tokThink, tools: run.tools, raid: run.raid };
     const rec = { id: run.turnId, startedAt: run.startedAt, endedAt, display: run.display, model: run.model, effort: run.effort, events: compact(run.events), outcome, stats, clientStats: null };
     if (run.kind === 'orch') Object.assign(rec, { kind: 'orch', orch: run.orch || null });
+    if (run.origin) rec.origin = run.origin;
     s.turns.push(rec);
     s.branch = gitBranch(s.workspace);
     s.lastOutcome = outcome === 'ok' ? 'ok' : outcome === 'aborted' ? 'aborted' : 'error';
@@ -1026,6 +1205,8 @@ export class SessionStore {
         console.warn(`  ! skill candidates: ${short(err && err.message, 200)}`);
       }
     }
+    // A: the next queued prompt, once everyone has heard this turn end. STOP keeps the queue as it is
+    if ((outcome === 'ok' || outcome === 'error') && Array.isArray(s.queue) && s.queue.length) setImmediate(() => this.sendNext(s));
   }
 
   // something found about a finished turn (a skill candidate): kept in the turn's record (the LOG draws it when the
@@ -1065,7 +1246,7 @@ export class SessionStore {
       return;
     }
     for (let i = Math.max(0, from | 0); i < run.events.length; i++) writeSSE(res, run.events[i]);
-    writeSSE(res, { type: 'stream.live', turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model });
+    writeSSE(res, { type: 'stream.live', turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, origin: run.origin || null });
     run.listeners.add(res);
     keepAlive(res);
     res.on('close', () => run.listeners.delete(res));
@@ -1107,7 +1288,7 @@ export class SessionStore {
     const data = {
       ...s,
       running: run ? { turnId: run.turnId, startedAt: run.startedAt } : null,
-      partial: run ? { id: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, events: compact(run.events), stats: { ms: Date.now() - run.startedAt, tokOut: run.tokOut, tokThink: run.tokThink, tools: run.tools, raid: run.raid } } : null,
+      partial: run ? { id: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, ...(run.origin ? { origin: run.origin } : {}), events: compact(run.events), stats: { ms: Date.now() - run.startedAt, tokOut: run.tokOut, tokThink: run.tokThink, tools: run.tools, raid: run.raid } } : null,
     };
     const file = path.join(this.dir, `${s.id}.json`);
     const tmp = `${file}.tmp`;

@@ -237,7 +237,8 @@ export class Transcript {
     return div;
   }
 
-  addUser(text, info, attachments = []) {
+  // queued: the turn began from a prompt queued while the AI worked (its typing scored nothing: the tag says so)
+  addUser(text, info, attachments = [], { queued = false } = {}) {
     const div = document.createElement('div');
     div.className = 'msg user';
     div.innerHTML = `
@@ -245,6 +246,7 @@ export class Transcript {
         <span class="score">+${fmt(info.power)} ◆ · x${info.mult.toFixed(2)} · ${info.lines} lines</span></div>
       <div class="msg-body"></div>`;
     div.querySelector('.msg-body').textContent = text;
+    if (queued) this.markQueued(div);
     if (attachments.length) {
       const row = document.createElement('div');
       row.className = 'msg-attach';
@@ -266,6 +268,16 @@ export class Transcript {
     }
     this.el.appendChild(div);
     this.scroll(true);
+    return div;
+  }
+
+  // a YOU line whose turn began from the queue: the tag takes the place of the typing score
+  markQueued(div) {
+    const score = div && div.querySelector('.msg-head .score');
+    if (!score) return;
+    div.classList.add('queued');
+    score.classList.add('queued');
+    score.textContent = `⏭ ${t('main.queue.fromQueue')}`;
   }
 
   startAssistant(model) {
@@ -839,6 +851,49 @@ class AssistantView {
     div.className = 'notice';
     div.textContent = `⚠ ${message}`;
     this.push(div, 'notice');
+  }
+
+  // ── prompts told to the running turn (TELL NOW) ──
+  // one line each; "read" and "moved to the next turn" are added to the line when they come
+  steer(ev) {
+    const div = document.createElement('div');
+    div.className = 'steer-line';
+    div.innerHTML = '<i>↪</i><span class="st-text"></span><em class="st-state"></em>';
+    div.querySelector('.st-text').textContent = t('main.steer.told', { text: String(ev.text || '').replace(/\s+/g, ' ').trim() });
+    div.querySelector('.st-text').title = ev.text || '';
+    if (!this.steers) this.steers = new Map();
+    if (ev.id != null) this.steers.set(String(ev.id), div);
+    this.push(div, 'steer');
+  }
+
+  steerMark(ids, cls, text) {
+    const list = Array.isArray(ids) ? ids : [];
+    let marked = 0;
+    for (const id of list) {
+      const div = this.steers && this.steers.get(String(id));
+      if (!div) continue;
+      div.classList.add(cls);
+      div.querySelector('.st-state').textContent = text;
+      marked++;
+    }
+    // its line was not drawn (an older page of the LOG): one line of its own
+    if (!marked) {
+      const div = document.createElement('div');
+      div.className = `steer-line ${cls}`;
+      div.innerHTML = '<i>↪</i><em class="st-state"></em>';
+      div.querySelector('.st-state').textContent = text;
+      this.push(div, 'steer');
+      return;
+    }
+    this.tr.scroll();
+  }
+
+  steerRead(ids) {
+    this.steerMark(ids, 'read', t('main.steer.read'));
+  }
+
+  steerQueued(ids) {
+    this.steerMark(ids, 'moved', t('main.steer.moved'));
   }
 
   // what the harness slipped in before the prompt: AGENTS.md files and/or the date + branch.
