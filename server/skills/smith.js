@@ -35,6 +35,7 @@ import { redactText } from './digest.js';
 import { scratchDirOf, executeTool, touchesDataDir } from '../tools.js';
 import { checkOperation } from '../prohibitions.js';
 import { msg } from '../i18n.js';
+import { SKILL_ICONS, iconOf } from '../../web/js/icons.js';
 
 export const LIMITS = { bytes: 200 * 1024, files: 30, tests: 5, command: 500, expect: 200, output: 4000, request: 2000, testMs: 120000 };
 export const KEEP_DAYS = 7;
@@ -159,6 +160,9 @@ export async function checkDraft(draft, name, { scratch = '' } = {}) {
   const notes = [];
   if (t.missing || (!t.error && !t.tests.length)) notes.push('skills.smith.note.noTests');
   if (t.more) notes.push('skills.smith.note.moreTests');
+  // an icon the screen has no drawing for is shown as the plain card (web/js/icons.js skillGlyph): told, not a problem
+  const icon = skill ? String(((parseFrontmatter(text).data || {}).metadata || {})['crunch-icon'] || '').trim() : '';
+  if (icon && !iconOf(icon)) notes.push('skills.smith.note.icon');
   const checks = [
     { id: 'header', ok: !header.length, items: header },
     { id: 'syntax', ok: !syntax.length, items: syntax, n: files.filter((f) => SCRIPT_EXT.test(f.path)).length },
@@ -175,6 +179,7 @@ function skillRules(name) {
   return [
     '## What a skill looks like',
     `- SKILL.md starts with a YAML header between --- lines: name: ${name} (the folder name), description: one or two sentences, what it does and when to use it (up to 1024 characters). Optional: metadata: with crunch-icon: "<one emoji>" for its card.`,
+    `- crunch-icon: pick one emoji from this list only (the card draws each as its own pixel icon; any other emoji is shown as a plain card): ${SKILL_ICONS.map(([e, what]) => `${e} ${what}`).join(' · ')}.`,
     '- Then the procedure: short numbered steps, the exact commands, what to check, what not to do.',
     '- Scripts go in scripts/ and run with node (.mjs is best). Write a script only when the steps repeat code. Keep it small and give it --help.',
     '- In SKILL.md, name the skill\'s own files relative to its folder (scripts/x.mjs), and the repository\'s files relative to the repository. Never write the draft folder\'s path in the skill: the skill is moved when it is installed.',

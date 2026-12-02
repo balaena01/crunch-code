@@ -3,7 +3,7 @@ import { rarityOf, argsLabel, fmt } from './theme.js';
 import { t } from './i18n.js';
 import { typeInfo, typeLabel, authOf } from './orch.js';
 import { RANK_COLORS } from './radar.js';
-import { ic, equipGlyph } from './icons.js';
+import { ic, equipGlyph, skillGlyph } from './icons.js';
 import { imagesInArgs, imagesInMarkdown, addThumbs } from './media.js';
 import { scanCard } from './rules-review.js';
 import { makerLine, makerNowLine } from './skill-smith.js';
@@ -563,7 +563,7 @@ class AssistantView {
     // a skill's use (server/skills/): its card on the row (icon, name, LV); a level reached says so
     const sk = ev.skill && ev.skill.name ? ev.skill : null;
     const skTitle = sk ? t(sk.levelUp ? 'skills.log.levelUp' : 'skills.log.use', { name: sk.name, lv: sk.level }) : '';
-    const skill = sk ? `<span class="tskill${sk.levelUp ? ' up' : ''}" title="${esc(skTitle)}">${esc((sk.look && sk.look.icon) || '🃏')} ${esc(sk.name)} ★${esc(sk.level)}</span>` : '';
+    const skill = sk ? `<span class="tskill${sk.levelUp ? ' up' : ''}" title="${esc(skTitle)}">${esc(skillGlyph(sk.look && sk.look.icon))} ${esc(sk.name)} ★${esc(sk.level)}</span>` : '';
     d.innerHTML = `<summary><span class="ico">${r.icon}</span>${eq}${skill}<span class="tname">${esc(tname)}</span><span class="targ">${esc(argsLabel(ev.args))}</span><span class="tstat"><i class="spin"></i></span></summary><pre class="tout"></pre>`;
     d.args = ev.args;
     this.tools.set(ev.id, d);
@@ -1052,6 +1052,13 @@ class AssistantView {
   skillCandidate(ev) {
     this.root.appendChild(skillCard(this.tr, ev));
     this.tr.scroll();
+  }
+
+  // the colour stage the turn ended at (the shared battle's, 0 … 6) stays on its text and result after the screen
+  // goes back to black and white (style.css .msg.ai[data-pal]). At least stage 1 (4 colours): a turn that ended
+  // in black and white still reads
+  palette(stage) {
+    this.root.dataset.pal = String(Math.max(1, Math.min(6, Math.floor(Number(stage) || 0))));
   }
 
   finish(stats) {

@@ -11,6 +11,7 @@ import { t } from './i18n.js';
 import { toVar } from './theme.js';
 import { fmtWhen } from './usage.js';
 import { makerLine } from './skill-smith.js';
+import { skillGlyph } from './icons.js';
 
 // the rarity of a card from its LV (the same steps as the tool cards: web/js/economy.js CARD_LEVELS)
 const RARITY = ['#8f84b8', '#8f84b8', '#7cf27c', '#7cf27c', '#4fd8ff', '#b18cff', '#ffb347', '#ff4fa3'];
@@ -70,7 +71,7 @@ function cardFace(h, s, { on = false, onClick = null } = {}) {
   return h(
     'button.sk-card',
     { type: 'button', class: [on ? 'on' : '', outside(s) ? 'outside' : '', s.problems && s.problems.length ? 'warn' : ''].filter(Boolean).join(' ') || null, style: { '--sk': toVar((s.look && s.look.color) || '#ffe14f'), '--rk': toVar(rarityColor(c.level)) }, title: `${s.name}\n${s.description || ''}`, on: onClick ? { click: onClick } : {} },
-    h('span.sk-top', h('i.sk-icon', (s.look && s.look.icon) || '🃏'), h('b.sk-lv', stars(c.level))),
+    h('span.sk-top', h('i.sk-icon', skillGlyph(s.look && s.look.icon)), h('b.sk-lv', stars(c.level))),
     h('b.sk-name', s.name),
     h('small.sk-place', placeLabel(s)),
     h('span.sk-nums', h('span', t('skills.uses', { n: c.uses })), c.plus ? h('span.sk-plus', `+${c.plus}`) : null),
@@ -354,7 +355,7 @@ function renderDetail({ h, guild, data, ui, s, reload, fail }) {
     h(
       'div.sk-dhead',
       h('button.chip.icon.sk-back', { type: 'button', 'aria-label': t('skills.close'), title: t('skills.close'), on: { click: close } }, '←'),
-      h('i.sk-icon.big', (s.look && s.look.icon) || '🃏'),
+      h('i.sk-icon.big', skillGlyph(s.look && s.look.icon)),
       h('div.sk-dtitle', h('b', s.name), h('small', `${placeLabel(s)}${s.rel ? ` · ${s.rel}` : ''}`)),
     ),
     s.description ? h('p.sk-desc', s.description) : null,

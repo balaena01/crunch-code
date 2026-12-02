@@ -4,7 +4,7 @@ import { actKind, createAct } from './theater.js';
 import { t } from './i18n.js';
 import { typeInfo, typeLabel, BUILTIN_TYPES } from './orch.js';
 import { RANK_COLORS } from './radar.js';
-import { drawIcon, iconOf, plain, equipGlyph, isKrakenEquip } from './icons.js';
+import { drawIcon, iconOf, plain, equipGlyph, skillGlyph, isKrakenEquip } from './icons.js';
 import { DeepSea } from './deepsea.js';
 import { Screen } from './screen.js';
 import { Sprite } from './sprites.js';
@@ -30,7 +30,7 @@ function glyph(g, s, x, y) {
 export function skillRarity(sk) {
   const lv = (sk && sk.level) || 0;
   const tier = lv >= 6 ? 5 : lv >= 5 ? 4 : lv >= 4 ? 3 : lv >= 2 ? 2 : 1;
-  return { tier, label: 'SKILL', color: (sk && sk.look && sk.look.color) || C.lemon, icon: (sk && sk.look && sk.look.icon) || '🃏' }; // i18n-ok
+  return { tier, label: 'SKILL', color: (sk && sk.look && sk.look.color) || C.lemon, icon: skillGlyph(sk && sk.look && sk.look.icon) }; // i18n-ok
 }
 
 // The ARENA: one canvas, one scene per agent phase.

@@ -405,6 +405,10 @@ async function skillsSmithChecks({ check }) {
   fs.writeFileSync(draft.tests, JSON.stringify([{ command: 'node scripts/hello.mjs', expect: 'hello' }]));
   const good = await smith.checkDraft(draft, 'hello-tool', { scratch: base });
   check(!good.problems.length && good.checks.every((c) => c.ok) && good.tests.length === 1 && good.skill.look.icon === '👋', `a good draft passes every check (${good.problems.map((p) => p.key)})`);
+  // an icon the screen has no drawing for (👋) is a note, not a problem; one from the list (🧪) is not mentioned
+  write('SKILL.md', '---\nname: hello-tool\ndescription: Say hello with scripts/hello.mjs.\nmetadata:\n  crunch-icon: "🧪"\n---\n\n1. Run `node scripts/hello.mjs`.\n');
+  const listed = await smith.checkDraft(draft, 'hello-tool', { scratch: base });
+  check(good.notes.includes('skills.smith.note.icon') && !listed.notes.includes('skills.smith.note.icon') && !listed.problems.length, `crunch-icon: one not in the icon list is noted (${good.notes}), one in it is not (${listed.notes})`);
   const tooMany = JSON.stringify(Array.from({ length: 7 }, () => ({ command: 'node -v', expect: 'v' })));
   fs.writeFileSync(draft.tests, tooMany);
   const more = smith.readTests(draft.tests);
@@ -413,7 +417,7 @@ async function skillsSmithChecks({ check }) {
   // the words of the first turn
   const p1 = smith.firstPrompt({ mode: 'make', name: 'hello-tool', cand: { title: 'Say hello', why: 'it repeats', steps: ['run it'], evidence: ['c1 ok 0.1s  $ node hello.mjs'], seen: 2 }, draft, workspace: base, skills: [{ name: 'other', description: 'Another skill.', place: 'repo' }] });
   const p2 = smith.firstPrompt({ mode: 'fix', name: 'hello-tool', skill: { description: 'Say hello.' }, request: 'add --name', draft, workspace: base });
-  check(p1.includes(`Draft folder: ${draft.dir}`) && p1.includes('$ node hello.mjs') && /- other: Another skill/.test(p1) && /Never write the draft folder's path/.test(p1) && p2.startsWith('# Change a skill') && p2.includes('add --name'), 'the first turn: the candidate, the draft folder, the skills there are, the rules; a change: what the user asks for');
+  check(p1.includes(`Draft folder: ${draft.dir}`) && p1.includes('$ node hello.mjs') && /- other: Another skill/.test(p1) && /Never write the draft folder's path/.test(p1) && p2.startsWith('# Change a skill') && p2.includes('add --name') && [p1, p2].every((p) => /crunch-icon: pick one emoji from this list only/.test(p) && p.includes('📸 screenshots')), 'the first turn: the candidate, the draft folder, the skills there are, the rules (with the icon list); a change: what the user asks for');
   // the fence: a skill session writes files only in its folders; commands are not fenced
   appr.setFenceOf((scope) => (scope === 'smith-s' ? { dirs: [base], why: 'skill' } : null));
   const evs = [];

@@ -41,6 +41,7 @@
       <div class="hud-spacer"></div>
       <button class="chip" id="btn-demo" title="Demo: types a message and sends it for you" data-i18n-title="html.demo.title">▶ DEMO</button>
       <button class="chip shop-btn" id="btn-shop">SHOP</button>
+      <button class="chip records-btn" id="btn-records" title="GOALS, STATS and TOOL DEX" data-i18n-title="html.records.title">🏆 RECORDS</button>
       <button class="chip guild-btn" id="btn-guild">⚔ GUILD</button>
       <button class="chip usage-btn" id="btn-usage" title="Usage and limits of each agent" data-i18n-title="html.usage.title">◔ USAGE</button>
       <button class="chip icon" id="btn-sound" aria-label="Sound on/off" title="Mute on/off" data-i18n-aria-label="html.sound.aria" data-i18n-title="html.sound.title">🔊</button>
@@ -161,12 +162,21 @@
     <div class="modal-card">
       <div class="modal-head"><b>◆ Cr SHOP</b><button class="chip icon" id="shop-close" aria-label="Close" data-i18n-aria-label="html.close.aria">✕</button></div>
       <div id="shop-list" class="shop-list"></div>
-      <div class="modal-sub">TOOL DEX <span id="dex-count"></span></div>
-      <div id="shop-dex" class="dex"></div>
-      <div class="modal-sub">STATS</div>
-      <div id="shop-stats" class="shop-stats"></div>
-      <div class="modal-sub">GOALS</div>
-      <div id="shop-goals" class="goals"></div>
+    </div>
+  </div>
+
+  <!-- RECORDS: what you have done (GOALS, STATS, TOOL DEX), one page at a time. The SHOP only sells -->
+  <div class="modal" id="records" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><b>🏆 RECORDS</b><button class="chip icon" id="records-close" aria-label="Close" data-i18n-aria-label="html.close.aria">✕</button></div>
+      <div class="rec-tabs" role="tablist">
+        <button class="chip rec-tab" type="button" role="tab" data-page="goals">GOALS</button>
+        <button class="chip rec-tab" type="button" role="tab" data-page="stats">STATS</button>
+        <button class="chip rec-tab" type="button" role="tab" data-page="dex">TOOL DEX <span id="dex-count"></span></button>
+      </div>
+      <div class="rec-page" data-page="goals"><div id="rec-goals" class="goals"></div></div>
+      <div class="rec-page" data-page="stats"><div id="rec-stats" class="shop-stats"></div></div>
+      <div class="rec-page" data-page="dex"><div id="rec-dex" class="dex"></div></div>
     </div>
   </div>
 

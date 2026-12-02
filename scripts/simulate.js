@@ -1243,6 +1243,16 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   const bad = cases.filter(([x, want]) => fmtMult(x) !== want);
   check(!bad.length && cases.every(([x]) => fmtMult(x).length <= 7) && fmtBig(1e21) === '1.00e21' && fmtBig(Infinity) === '∞', `fmtMult / fmtBig: ${bad.map(([x, w]) => `${x} → ${fmtMult(x)} (want ${w})`).join(', ') || 'ok'} · 1e21 → ${fmtBig(1e21)}`);
 }
+// a skill's icon is always one of ours (icons.js): an emoji we draw stays, any other emoji becomes the card
+{
+  const { skillGlyph, iconOf, SKILL_ICONS } = await import('../web/js/icons.js');
+  const cases = [['📸', 'camera'], ['⏱️', 'timer'], ['🧪', 'flask'], ['🧬', 'card'], ['', 'card'], [undefined, 'card']];
+  const bad = cases.filter(([e, want]) => iconOf(skillGlyph(e)) !== want);
+  check(!bad.length && iconOf('🏆') === 'trophy' && iconOf('🃏') === 'card', `skillGlyph: ${bad.map(([e, w]) => `${e} → ${iconOf(skillGlyph(e))} (want ${w})`).join(', ') || 'ok'}`);
+  // the list the skill maker picks from (server/skills/smith.js): each one is drawn as one of our icons
+  const undrawn = SKILL_ICONS.filter(([e]) => !iconOf(e)).map(([e]) => e);
+  check(SKILL_ICONS.length >= 20 && !undrawn.length, `SKILL_ICONS: every emoji has an icon (${undrawn.join(' ') || 'ok'})`);
+}
 check(maxActive < 700, `audio voice budget exceeded in party mode: ${maxActive} active sources`);
 check(fx.rockets.length === 0 && fx.stars.length === 0 && fx.bolts.length === 0 && fx.queue.length === 0, 'fx styles left objects behind after the party RAID');
 

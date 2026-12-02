@@ -25,7 +25,7 @@ npm run shot -- --attach --port 3943 --size 1280x800 --click "#btn-guild" --wait
 - 大きさ: `--phone`（390×844、DPR 2）、`--desk`（1440×900、最初の値）、`--size 1280x800`。並べると1つにつき1枚。
 - 開く画面: `--query`（`?` の後ろ。`guild=<タブ>`、`options=sound`、`grimoire` など）、`--hash`、`--prompt`（新しいセッションに指示を送り、ターンが終わるか BOSS が出るまで最大60秒待つ）、`--click <css>`（何回でも、順に）。
 - `--wait <ミリ秒か CSS>`（最初 1500）、`--lang ja|en`（最初 ja）、`--name`（ファイル名の頭）、`--out`（最初は OS の一時フォルダの新しいフォルダ）。
-- 共通バトルと SHOP を見る開発用の表示（どれもサーバーには何も送らない）: `--query battle=123456789`（HUD にとても大きなバトルを出す。大きな数が箱に収まるか）、`--query bonus=demo`（BOSS DEFEAT BONUS の数え上げだけを流す。`bonus=dodge` で DODGE BONUS）、`--query econ=max --click "#btn-shop"`（SHOP の全部の売り物を最大の LV で出す）。スマホの HUD は STATUS のページにあるので `--click "#m-open-side"` を足す。
+- 共通バトルと SHOP を見る開発用の表示（どれもサーバーには何も送らない）: `--query battle=123456789`（HUD にとても大きなバトルを出す。大きな数が箱に収まるか）、`--query bonus=demo`（BOSS DEFEAT BONUS の数え上げだけを流す。`bonus=dodge` で DODGE BONUS）、`--query econ=max --click "#btn-shop"`（SHOP の全部の売り物を最大の LV で出す）、`--query records`（RECORDS を開く。`records=stats`・`records=dex` でそのページ）。スマホの HUD は STATUS のページにあるので `--click "#m-open-side"` を足す。
 - 立てたサーバーとブラウザは、起動したときに覚えたプロセス ID だけで止める（普通の終わり、失敗、Ctrl+C、3分の時間切れ。スクリプトが外から止められたときも、横の見張りのプロセスが止める）。サーバーとブラウザの立て方は `scripts/lib/testserver.mjs`（`scripts/perf.mjs` と共通）。
 - 終わりのコード: 0 撮れた、2 オプションの間違い、3 ポートを断った・使われている、4 ブラウザがない、1 そのほか。
 
