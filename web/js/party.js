@@ -523,6 +523,13 @@ export class PartySelect {
       s.title = g.summary;
       box.appendChild(s);
     }
+    // what the session's own agent wrote for the workers, who never see the conversation (folded)
+    if (g.brief && this.mode !== 'formation') {
+      const d = el('details', 'ps-brief');
+      d.appendChild(el('summary', '', `📜 ${t('party.info.brief')}`));
+      d.appendChild(el('div', 'ps-brief-text', g.brief));
+      box.appendChild(d);
+    }
     box.hidden = !box.children.length;
   }
 

@@ -1069,6 +1069,13 @@ function viewEvent(v, ev) {
     case 'steer.queued':
       v.steerQueued(ev.ids);
       break;
+    // the desk: a question to the session's own agent while a RAID works, and its answer (server/sessions.js askDesk)
+    case 'desk.ask':
+    case 'desk.delta':
+    case 'desk.tool':
+    case 'desk.end':
+      v.desk(ev);
+      break;
     // a turn from the queue failed without a word: the queue stopped sending by itself (server: s.queueHold)
     case 'queue.held':
       v.notice(t('main.queue.heldLog', { n: ev.n || 0 }));
@@ -1433,8 +1440,9 @@ async function joinElsewhere(id) {
 //    queue is part of the session's meta (meta.queue), so a reload or another device shows the same list.
 // B: TELL NOW (Ctrl+Shift+Enter) adds the prompt to the running turn, for the AI's next step (POST /steer). Only an
 //    turn that can take a message in its middle does this (meta.canSteer: our own loop, Claude Code, Codex, the
-//    mock; never a RAID turn). Without it the TELL NOW button is not shown, and the key still sends: the server
-//    queues it as A and says so.
+//    mock). Without it the TELL NOW button is not shown, and the key still sends: the server queues it as A and
+//    says so. During a RAID the same button is ASK (meta.steerKind 'desk'): the question goes to the session's own
+//    agent, which answers while the party works (the desk: server/sessions.js askDesk).
 // Neither touches the battle: no drill, no POWER carried, the HUD stays the battle's. A turn started from the
 // queue goes on from the POWER and MULT of the session's last turn, in the shared battle as it is (server/battle.js
 // lane), not from the typing; its SCORE counts only the multiplier it added.
@@ -1465,6 +1473,9 @@ async function sendWhileBusy(text, { steer = false } = {}) {
   if (r.mode === 'steer') {
     // the LOG line comes with the turn's own `steer` event
     quest('↪', t('main.steer.quest'), C.cyan);
+  } else if (r.mode === 'desk') {
+    // a RAID works: the session's own agent answers (the LOG block comes with the turn's desk.* events)
+    quest('🛎', t('main.desk.quest'), C.cyan);
   } else if (r.mode === 'queued') {
     localQueue(id, (q) => (q.some((x) => x.id === r.item.id) ? q : [...q, r.item]));
     if (focusId === id) renderQueue(hub.get(id), r.item);
@@ -3020,6 +3031,13 @@ function paintSendBtn() {
   const steer = $('btn-steer');
   const show = busy && !REPLAY && !!s && !!s.canSteer;
   if (steer.hidden === show) steer.hidden = !show;
+  // during a RAID the button is ASK: the question goes to the session's own agent (the desk)
+  const kind = s && s.steerKind === 'desk' ? 'desk' : 'steer';
+  if (steer.dataset.kind !== kind) {
+    steer.dataset.kind = kind;
+    steer.querySelector('span').textContent = t(kind === 'desk' ? 'main.desk.btn' : 'html.steer.label');
+    steer.title = t(kind === 'desk' ? 'main.desk.btnTitle' : 'html.steer.title');
+  }
 }
 
 // the input's hint: a computer gets the keys, a phone (html.is-mobile) only what is done by tapping. Painted on
@@ -3034,7 +3052,7 @@ function paintInputHint() {
   const kind = rest ? 'Rest' : phone ? 'Touch' : '';
   if (busy) {
     const s = hub.get(focusId);
-    $('input').placeholder = t(`main.input.busy${kind}${!rest && s && s.canSteer ? 'Steer' : ''}`);
+    $('input').placeholder = t(`main.input.busy${kind}${!rest && s && s.canSteer ? (s.steerKind === 'desk' ? 'Desk' : 'Steer') : ''}`);
     return;
   }
   $('input').placeholder = t(`${raid ? 'party' : 'html'}.input.placeholder${kind}`);

@@ -2763,10 +2763,11 @@ async function orchestratorChecks() {
     check(one(tD, 'orch.start').run.dirty === 1 && mD.status === 'blocked-dirty' && mD.files.includes('app.txt') && fs.readFileSync(path.join(rd.dir, 'app.txt'), 'utf8') === 'my unsaved work\n' && !rd.g('stash', 'list').trim() && one(tD, 'orch.end').summary.branchesKept.length === 1, `a RAID that touched an uncommitted file does not merge, and nothing is stashed: ${JSON.stringify(mD)}`);
     done.push(SD.id);
 
-    // ── fake Claude Code plans (structured), a Claude worker asks a BOSS, fake Codex reviews ──
-    await putJson('/api/orchestrator/config', { plannerProfile: 'claude-planner', reviewerProfile: 'codex-judge' });
+    // ── fake Claude Code plans (structured): it is the session's own model, the session's agent writes the plan;
+    // a Claude worker asks a BOSS, fake Codex reviews ──
+    await putJson('/api/orchestrator/config', { reviewerProfile: 'codex-judge' });
     const rf = makeRepo('raid-fake');
-    const SF = await newSession(rf.dir, 'ask', 2);
+    const SF = (await request('POST', '/api/sessions', { workspace: rf.dir, permission: 'ask', modelRef: 'claude-code/sonnet', orch: { enabled: true, authority: 2 } })).json;
     let gateF = null;
     const tF = await raid(SF.id, 'Plan with Claude', {
       gate: async (gate) => {
@@ -2778,7 +2779,7 @@ async function orchestratorChecks() {
     const dodge = evOf(tF, 'approval.auto').find((e) => e.worker && e.worker.taskId === 'plan');
     const bossF = evOf(tF, 'approval.request').find((e) => e.worker && e.worker.taskId === 't2');
     check(gateF && gateF.plannerSource === 'model' && gateF.tasks.map((t) => `${t.id}:${t.type}`).join() === 't1:research,t2:implement' && gateF.tasks[1].dependsOn.join() === 't1' && /denied=true/.test(gateF.summary) && /disallowed=Write,Edit,MultiEdit,NotebookEdit,Bash/.test(gateF.summary), `fake Claude Code plans through --json-schema with the write tools disallowed: ${JSON.stringify(gateF && { src: gateF.plannerSource, summary: gateF.summary })}`);
-    check(dodge && dodge.decision === 'deny' && dodge.tool === 'write_file' && /PLANNER/.test(dodge.worker.label), `a planner's write request is an AUTO DODGE (mode read): ${JSON.stringify(dodge && { tool: dodge.tool, decision: dodge.decision, worker: dodge.worker })}`);
+    check(dodge && dodge.decision === 'deny' && dodge.tool === 'write_file' && /📋 PLAN · Claude Code/.test(dodge.worker.label), `a planner's write request is an AUTO DODGE (mode read): ${JSON.stringify(dodge && { tool: dodge.tool, decision: dodge.decision, worker: dodge.worker })}`);
     check(gateF && gateF.tasks.map((t) => t.commitTitle).join() === 'Scout the code,Build the fake change' && runJson(runOf(tF)).plan.commitTitle === 'Make the fake change', `the planner's English commit titles come through --json-schema too: ${JSON.stringify(gateF && gateF.tasks.map((t) => t.commitTitle))}`);
     check(bossF && bossF.tool === 'run_command' && bossF.target === 'echo hi' && bossF.worker.label === '🔨 t2 · Claude Code · Sonnet' && bossF.worker.modelRef === 'claude-code/sonnet', `a Claude Code worker's BOSS carries the worker label: ${JSON.stringify(bossF && bossF.worker)}`);
     const vF = evOf(tF, 'orch.verdict');
@@ -2972,6 +2973,56 @@ async function orchestratorChecks() {
       `enforced: a worker silent past its lease is taken back (expire) and stopped (${dL && dL.outcome})`);
     done.push(SL.id);
     await putJson('/api/orchestrator/config', { kernelMode: 'shadow', kernelLeaseMs: 600000, maxAttempts: 2 });
+  }
+  // ── the session's own agent plans the RAID (it talked with the user; the workers never see that conversation),
+  // answers at the desk while the party works, and hears the RAID's result in its next turn ──
+  {
+    const wsD = makeRepoOrPlain('desk-repo');
+    // Claude Code: a normal turn first (its conversation id), then a RAID whose plan continues that conversation
+    const SD = (await request('POST', '/api/sessions', { workspace: wsD, permission: 'edit', modelRef: 'claude-code/default' })).json;
+    const d1 = await sessionTurn(SD.id, 'look at web.mjs, list what to fix', () => 'allow');
+    await d1.st.done;
+    await request('PATCH', `/api/sessions/${SD.id}`, { orch: { enabled: true, authority: 1 } });
+    const d2 = await raid(SD.id, 'じゃあ直すところ全部なおそう');
+    await d2.st.done;
+    const planD = one(d2, 'orch.plan');
+    const recD = runJson(runOf(d2));
+    check(planD && /resumed=fake-session-1/.test(planD.summary) && /unseen=true/.test(planD.summary) && planD.brief === 'fake claude brief: fix web.mjs:574 first' && recD.plan.brief === planD.brief && !/disallowed=none/.test(planD.summary),
+      `the plan is written by the session's own agent, continuing its conversation (--resume), told the workers do not see it; its brief is kept (${planD && planD.summary} · ${planD && planD.brief})`);
+    // the next normal turn hears the RAID's result once (Claude Code: a <system-reminder> before the prompt)
+    await request('PATCH', `/api/sessions/${SD.id}`, { orch: { enabled: false } });
+    const d3 = await sessionTurn(SD.id, 'how did it go?', () => 'allow');
+    await d3.st.done;
+    const d4 = await sessionTurn(SD.id, 'and now?', () => 'allow');
+    await d4.st.done;
+    check(/a party of other agents ran a RAID/.test(said(d3)) && /fake claude brief/.test(said(d3)) && !/a party of other agents ran a RAID/.test(said(d4)),
+      `after the RAID the next turn hears its result (once): the harness's own conversation never saw it (${said(d3).slice(0, 160)})`);
+    done.push(SD.id);
+
+    // the mock (our own loop): the plan gets the earlier conversation (its brief starts from the last answer); the
+    // desk answers while a worker hangs, with the status in front; the party goes on; STOP ends both
+    const SM = (await request('POST', '/api/sessions', { workspace: wsD, permission: 'edit', modelRef: 'mock/mock-agent' })).json;
+    const m1 = await sessionTurn(SM.id, 'skill:none-such', () => 'allow');
+    await m1.st.done;
+    await request('PATCH', `/api/sessions/${SM.id}`, { orch: { enabled: true, authority: 1 } });
+    const m2 = await raid(SM.id, 'Fix them [tasks: implement*2] [hang:t1]');
+    const working = await until(() => statusOfTask(m2, 't1') === 'dispatched', 20000);
+    const metaM = (await request('GET', `/api/sessions/${SM.id}`)).json.session;
+    const ask = await request('POST', `/api/sessions/${SM.id}/steer`, { content: '今どういう状態？', display: { text: '今どういう状態？' } });
+    const answered = await until(() => m2.evs.some((e) => e.type === 'desk.end'), 20000);
+    const endM = one(m2, 'desk.end');
+    const planM = one(m2, 'orch.plan');
+    check(working && metaM.canSteer === true && metaM.steerKind === 'desk' && ask.status === 200 && ask.json.mode === 'desk' && answered && endM.outcome === 'ok' && /モックの窓口/.test(endM.text) && /t1: dispatched/.test(endM.text) && one(m2, 'desk.ask').text === '今どういう状態？' && m2.evs.some((e) => e.type === 'desk.delta') && !m2.evs.some((e) => e.type === 'orch.end'),
+      `the desk: during a RAID "ASK" goes to the session's own agent with the status in front; it answers and the party goes on (${ask.json && ask.json.mode} · ${endM && endM.outcome} · ${endM && String(endM.text).slice(0, 120)})`);
+    check(planM && /From the conversation: スキル/.test(planM.brief || ''), `our own loop's plan gets the earlier conversation: its brief starts from the last answer (${planM && planM.brief})`);
+    await request('POST', `/api/sessions/${SM.id}/abort`, {});
+    await m2.st.done;
+    const recM = (await request('GET', `/api/sessions/${SM.id}`)).json;
+    const lastM = recM.turns[recM.turns.length - 1];
+    const deskEvs = (lastM.events || []).filter((e) => /^desk\./.test(e.type));
+    check(deskEvs.filter((e) => e.type === 'desk.delta').length === 1 && deskEvs.some((e) => e.type === 'desk.ask') && deskEvs.some((e) => e.type === 'desk.end'),
+      `the desk's question and answer are kept in the RAID turn's record (the answer's pieces joined: ${deskEvs.map((e) => e.type).join(', ')})`);
+    done.push(SM.id);
   }
   for (const id of done) await request('DELETE', `/api/sessions/${id}`);
   if (workerScratchF) check(!fs.existsSync(workerScratchF) && !fs.existsSync(path.dirname(workerScratchF)), `a RAID worker's scratch folder goes with its session (${workerScratchF})`);

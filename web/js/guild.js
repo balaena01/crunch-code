@@ -3158,7 +3158,9 @@ export class Guild {
         touch();
       });
     };
-    B.append(row(t('guild.set.planner'), t('guild.set.plannerHelp'), profSelect('plannerProfile')));
+    // (the plan is written by the session's own AI, in its conversation with you: no planner to pick here)
+    // (the long words go on the label side, which wraps; the control side is short: it never grows past a phone)
+    B.append(row(t('guild.set.planner'), `${t('guild.set.plannerHelp')} · ${t('guild.set.plannerSession')}`, h('span.gd-fhelp', t('guild.set.plannerWho'))));
     B.append(row(t('guild.set.reviewer'), t('guild.set.reviewerHelp'), profSelect('reviewerProfile')));
 
     B.append(sec(t('guild.set.merge'), t('guild.set.mergeHelp')));

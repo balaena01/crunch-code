@@ -125,6 +125,14 @@ function compact(events) {
   for (const ev of events) {
     const last = out[out.length - 1];
     const delta = ev.type === 'thinking.delta' || ev.type === 'text.delta';
+    // (a desk answer's pieces: one event per answer, between the RAID's other events)
+    if (ev.type === 'desk.delta') {
+      let open = null;
+      for (let i = out.length - 1; i >= 0 && !open; i--) if (out[i].type === 'desk.delta' && out[i].id === ev.id) open = out[i];
+      if (open) open.text += ev.text || '';
+      else out.push({ ...ev });
+      continue;
+    }
     if (delta && last && last.type === ev.type) last.text += ev.text;
     else out.push(delta ? { ...ev } : ev);
   }
@@ -519,7 +527,10 @@ export class SessionStore {
       // the queue stopped sending by itself: a turn from it failed without a word (finish). Cleared by the next
       // turn sent another way
       queueHold: s.queueHold ? { at: s.queueHold.at, error: s.queueHold.error || '' } : null,
-      canSteer: s.kind !== 'character' && (run ? !!run.inbox : this.steerable(model)),
+      canSteer: s.kind !== 'character' && (run ? !!run.inbox || this.deskOpen(s, run) : this.steerable(model)),
+      // what TELL NOW does: steer (words for the running turn) or desk (a question to the session's agent while a
+      // RAID works: askDesk)
+      steerKind: run && run.kind === 'orch' ? 'desk' : 'steer',
     };
   }
 
@@ -602,6 +613,11 @@ export class SessionStore {
   // conversation starts (Codex), the rules and prohibitions when they changed since
   harnessNotice(s, model, caps) {
     const parts = [];
+    // the last RAID's result: the harness's own conversation never saw it (orchestrator Raid.leaveNote); heard once
+    if (s.raidNote && s.raidNote.text) {
+      parts.push(s.raidNote.text);
+      s.raidNote = null;
+    }
     if (Array.isArray(s.blockedNotes) && s.blockedNotes.length) {
       parts.push(['Last turn, Crunch Code stopped these actions because they match prohibitions:', ...s.blockedNotes.map((r) => `- ${r}`)].join('\n'));
       s.blockedNotes = [];
@@ -897,7 +913,8 @@ export class SessionStore {
     approve.check = (opts) => checkProhibited({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts) });
     const caps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
     run.reasonsLater = !!(caps && !caps.reasons);
-    const notice = model.provider === 'harness' ? this.harnessNotice(s, model, caps) : '';
+    // (a RAID's own agent hears the last RAID's result in its plan instead: Raid.takeNote)
+    const notice = model.provider === 'harness' && !orchestrate ? this.harnessNotice(s, model, caps) : '';
     (async () => {
       try {
         // a harness keeps its own conversation; we keep its id per harness to resume it next turn
@@ -1083,6 +1100,8 @@ export class SessionStore {
     const s = this.get(id);
     if (s.kind === 'character') throw httpError(409, 'err.queueCharacter');
     const run = this.runs.get(id);
+    // a RAID: the question goes to the session's own agent (the desk), the party works on
+    if (run && this.deskOpen(s, run)) return this.askDesk(s, run, body, uiLang);
     if (!run || !run.inbox) return this.enqueue(id, body, { uiLang });
     const item = this.queueItem(body, uiLang);
     // the steer event first: a runner that writes at once (Claude Code) emits steer.read inside push, and the
@@ -1090,6 +1109,118 @@ export class SessionStore {
     this.onEvent(s, run, { t: Date.now(), type: 'steer', id: item.id, text: item.text.slice(0, 4000) });
     run.inbox.push({ id: item.id, content: item.content, text: item.text, display: item.display, uiLang: item.uiLang, createdAt: item.createdAt });
     return { mode: 'steer', id: item.id };
+  }
+
+  // ── the desk: while a RAID works, the session's own agent answers questions about it ──
+  // The party does the work; the agent the user talked with is still there to talk to. A question goes to the
+  // session's model in its own conversation (a harness: resume; our loop: its messages), with the RAID's status in
+  // front (Raid.deskStatus: tasks, models, attempts, times, files, each worker's last steps, what waits; no model).
+  // Read only: every write and command is refused (AUTO DODGE). One turn at a time, after the plan (Raid.useSession).
+  // Its events go to the RAID turn's stream, so the LOG draws them under the RAID and keeps them:
+  //   desk.ask { id, text } · desk.delta { id, text } · desk.tool { id, name, args } / { id, summary, ok }
+  //   desk.end { id, text, outcome: ok | error | aborted | ended, error? }
+  // A question still waiting when the RAID ends becomes the next (normal) turn.
+  deskOpen(s, run) {
+    return !!(run && run.kind === 'orch' && this.orchestrator && typeof this.orchestrator.raidOf === 'function' && this.orchestrator.raidOf(s.id));
+  }
+
+  askDesk(s, run, body, uiLang) {
+    const raid = this.orchestrator.raidOf(s.id);
+    const item = this.queueItem(body, uiLang);
+    run.deskSeq = (run.deskSeq || 0) + 1;
+    const id = `k${run.deskSeq}`;
+    this.onEvent(s, run, { t: Date.now(), type: 'desk.ask', id, text: item.text.slice(0, 4000) });
+    raid
+      .useSession(() => this.deskTurn(s, run, raid, id, item, uiLang))
+      .catch((err) => {
+        if (this.runs.get(s.id) === run) this.onEvent(s, run, { t: Date.now(), type: 'desk.end', id, text: '', outcome: 'error', error: short(err && err.message, 300) });
+      });
+    return { mode: 'desk', id };
+  }
+
+  async deskTurn(s, run, raid, id, item, uiLang) {
+    // the RAID ended while the question waited: it becomes the next turn (which hears the RAID's result)
+    if (this.runs.get(s.id) !== run) return this.deskLeftover(s, item);
+    if (run.ac.signal.aborted) return;
+    const model = raid.model;
+    const status = raid.deskStatus([...run.pending.values()]);
+    const text = `<system-reminder>\n${status}\n</system-reminder>\n\n${item.text}`;
+    const harness = model.provider === 'harness';
+    const messages = harness ? [{ role: 'user', content: text }] : [...s.messages, { role: 'user', content: text }];
+    const ac = new AbortController();
+    const onStop = () => ac.abort();
+    run.ac.signal.addEventListener('abort', onStop, { once: true });
+    run.deskAc = ac;
+    run.deskOpenId = id;
+    let answer = '';
+    let failed = '';
+    let newMessages = null;
+    const live = () => this.runs.get(s.id) === run;
+    const emit = (ev) => {
+      if (ev.type === 'turn.end') newMessages = Array.isArray(ev.messages) ? ev.messages : [];
+      else if (ev.type === 'error') failed = String(ev.message || '');
+      if (!live()) return;
+      if (ev.type === 'text.delta') {
+        answer += ev.text || '';
+        this.onEvent(s, run, { t: Date.now(), type: 'desk.delta', id, text: ev.text || '' });
+      } else if (ev.type === 'tool.call') this.onEvent(s, run, { t: Date.now(), type: 'desk.tool', id, name: ev.name, args: short(ev.args || '', 200) });
+      else if (ev.type === 'tool.result') this.onEvent(s, run, { t: Date.now(), type: 'desk.tool', id, summary: short(ev.summary || '', 160), ok: ev.ok !== false });
+      // a read that matches a prohibition waits for the user like any other (approval.request / .resolved)
+      else if (/^approval\./.test(ev.type)) this.onEvent(s, run, { t: Date.now(), ...ev });
+    };
+    const approve = (opts) => requestApproval({ ...opts, scope: s.id, mode: 'read', autoReason: 'desk:read' });
+    approve.check = (opts) => checkProhibited({ ...opts, scope: s.id, mode: 'read' });
+    try {
+      await this.runner({
+        messages,
+        emit,
+        signal: ac.signal,
+        approve,
+        workspace: s.workspace,
+        model,
+        effort: raid.effort,
+        replyLang: resolveReplyLang(this.settings.replyLang, uiLang),
+        harnessSession: harness ? (s.harnessSessions || {})[model.harness] || null : null,
+        onHarnessSession: (hid) => {
+          if (harness && hid) s.harnessSessions = { ...(s.harnessSessions || {}), [model.harness]: hid };
+        },
+        permission: 'ask', // our approvals answer READ; a harness in plan mode would plan instead of answering
+        equipKit: null,
+        scratch: this.scratchOf(s),
+        notice: '',
+        inbox: null,
+      });
+    } catch (err) {
+      failed = failed || String((err && err.message) || err);
+    } finally {
+      run.ac.signal.removeEventListener('abort', onStop);
+      if (run.deskAc === ac) {
+        run.deskAc = null;
+        run.deskOpenId = null;
+      }
+    }
+    const ended = ac.signal.aborted && !run.ac.signal.aborted; // the RAID ended under it (finish)
+    // our own loop remembers the exchange in its messages (a STOP drops them with the RAID's prompt)
+    if (!harness && newMessages && !ac.signal.aborted) s.messages.push({ role: 'user', content: text }, ...newMessages);
+    if (live()) this.onEvent(s, run, { t: Date.now(), type: 'desk.end', id, text: answer.slice(0, 20000), outcome: run.ac.signal.aborted ? 'aborted' : failed && !answer.trim() ? 'error' : 'ok', ...(failed ? { error: short(failed, 300) } : {}) });
+    if (ended && !answer.trim()) this.deskLeftover(s, item);
+    this.save(s);
+  }
+
+  // a desk question the RAID did not answer: the next turn (a normal one, never another RAID)
+  deskLeftover(s, item) {
+    if (this.sessions.get(s.id) !== s) return;
+    try {
+      if (!this.runs.has(s.id)) this.startTurn(s.id, { content: item.content, display: item.display, mode: 'normal' }, { uiLang: item.uiLang, origin: 'queue' });
+      else {
+        if (!Array.isArray(s.queue)) s.queue = [];
+        if (s.queue.length < QUEUE_MAX) s.queue.unshift(item);
+        this.save(s, true);
+        this.broadcast(s);
+      }
+    } catch (err) {
+      console.warn(`  ! desk question: ${short(err && err.message, 200)}`);
+    }
   }
 
   // ── gates: the party gate (orchestrator), the review of the prohibition suggestions ──
@@ -1360,6 +1491,12 @@ export class SessionStore {
       const back = unread.map((x) => ({ id: x.id, content: x.content, display: x.display || { text: x.text, info: { power: 0, mult: 1, lines: 0 }, attachments: [] }, text: x.text, uiLang: x.uiLang || 'ja', createdAt: x.createdAt || Date.now() }));
       s.queue = [...back, ...(Array.isArray(s.queue) ? s.queue : [])];
       this.onEvent(s, run, { t: Date.now(), type: 'steer.queued', ids: back.map((x) => x.id) });
+    }
+    // the desk: a question being answered when the RAID ends is cut (deskTurn makes it the next turn when it has
+    // no answer yet)
+    if (run.deskAc && !run.deskAc.signal.aborted) {
+      this.onEvent(s, run, { t: Date.now(), type: 'desk.end', id: run.deskOpenId, text: '', outcome: 'ended' });
+      run.deskAc.abort();
     }
     const aborted = run.ac.signal.aborted;
     const outcome = aborted ? 'aborted' : run.error || !run.newMessages ? 'error' : 'ok';

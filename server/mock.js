@@ -182,6 +182,23 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
   // reads them (they say "prohibitions" too)
   const smithDir = (/^- Draft folder: (.+?) — /m.exec(prompt) || /Fix them in (.+?) \(and /.exec(prompt) || /\(Change the draft in (.+?) and /.exec(prompt) || [])[1];
 
+  // the desk (sessions.js askDesk): a question about a running RAID, its status in front. The mock counts the tasks by
+  // state from that status and says which ones it saw; nothing runs
+  if (/# RAID status \(Crunch Code/.test(prompt)) {
+    emit({ type: 'step.start', step: 1 });
+    await prefill(1);
+    const rows = [...prompt.matchAll(/^- (t\d+) · \S+ · (.+?) — (\w+)/gm)].map((m) => ({ id: m[1], title: m[2], state: m[3] }));
+    const by = {};
+    for (const r of rows) by[r.state] = (by[r.state] || 0) + 1;
+    const counts = Object.entries(by).map(([k, n]) => `${k} ${n}`).join(', ') || L('タスクはまだありません', 'no tasks yet');
+    const question = prompt.split('</system-reminder>').pop().trim().slice(0, 80);
+    await stream('text.delta', L(`（モックの窓口）「${question}」について: RAID のタスクは ${rows.length} 件（${counts}）。${rows.map((r) => `${r.id}: ${r.state}`).join('、')}`, `(mock desk) About "${question}": the RAID has ${rows.length} tasks (${counts}). ${rows.map((r) => `${r.id}: ${r.state}`).join(', ')}`), 120);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 1 });
+    emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+    return;
+  }
+
   // "禁則" / "prohibit" in the prompt: try what the prohibitions stop (the warning, for demos and tests): a
   // command that stages everything, then an edit of AGENTS.md (a built-in prohibition). Nothing really runs
   if (workspace && !smithDir && /禁則|prohibit/i.test(prompt)) {

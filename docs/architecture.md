@@ -220,7 +220,14 @@ error {message}
 - ランナーは `take()` で取り出し、AI に渡したら `{ type: 'steer.read', ids }` を出す。
 - `finish()` の最初に `take()` で残りを取り出し、`s.queue` の先頭に入れる（`QUEUE_MAX` を超えても入れる）。`{ type: 'steer.queued', ids }` を出す。そのあとは A と同じ（STOP なら送らない）。
 - inbox はメモリの中だけにある。サーバーがターンの途中で止まると、まだ読まれていない steer は残らない。
-- `meta(s).canSteer` = `s.kind !== 'character'` かつ、ターンが動いていれば `!!run.inbox`、動いていなければ `steerable(model)`（自前のループとモックは true、ハーネスは `caps(id).steer`）。RAID のターンは inbox がないので false。画面はこれで「今伝える」を出すかを決める。`run.inbox` は最初の `broadcast` の前に作る。
+- `meta(s).canSteer` = `s.kind !== 'character'` かつ、ターンが動いていれば `!!run.inbox` か窓口が開いている（`deskOpen`: RAID のターンで、オーケストレーターにその RAID がある）、動いていなければ `steerable(model)`（自前のループとモックは true、ハーネスは `caps(id).steer`）。`meta(s).steerKind` は RAID のターンなら `'desk'`、ほかは `'steer'`。画面はこれで「今伝える」か「聞く」を出す。`run.inbox` は最初の `broadcast` の前に作る。
+
+### 窓口（RAID の最中の質問）と、セッションの AI が書く計画
+
+- **計画**: `Raid.plan()` と `specify()` は `askSession()` を使う。セッションのモデルが、同じ会話の続きで書く（ハーネスは `resume` に `s.harnessSessions`、新しい id は `onSession` で戻す。自前のループは `textHistory(s.messages の run.mark まで)` を前に置く。モックは `mockInput.context` に前の答え）。承認は `mode: 'read'`。指示の頭に「ワーカーとレビュー役はこの会話を見ない」（`planner.js` の `FROM_SESSION`）。答えの `brief`（4,000 文字まで）は `rec.plan.brief`、`orch.plan`、PARTY SELECT の `gate.brief` に出し、`Raid.goal()`（元の指示 + brief）をワーカーの `workerPrompt` とレビュー役の `reviewPrompt` の目的にする。GUILD の計画役のプロファイルは使わない（`plannerProfile` は読むだけで使わない）。
+- **窓口**: `steer()` は、窓口が開いていれば `askDesk()` に回す（`mode: 'desk'`）。`desk.ask` を出し、`Raid.useSession()` の順番待ち（計画と窓口は同じ会話を使うので1つずつ）のあと `deskTurn()`: `Raid.deskStatus(run.pending)` を `<system-reminder>` で質問の前に付け、セッションのモデルで1ターン（`runner`、承認は `mode: 'read'`、`permission: 'ask'`、ハーネスは `resume`）。イベントは RAID のターンに `desk.delta`・`desk.tool`・`desk.end` として流す（`approval.*` はそのまま）。自前のループは質問と答えを `s.messages` に足す。`compact()` は同じ id の `desk.delta` を1つにまとめる。
+- RAID が終わったとき（`finish()`）答えている途中なら `desk.end { outcome: 'ended' }` を出して止める。答えがまだなかった質問と、順番待ちの質問は `deskLeftover()` で次の普通のターン（`mode: 'normal'`）にする。
+- **RAID の結果**: `Raid.leaveNote()`（`finishTurn` と STOP）が、ハーネスのセッションなら `s.raidNote` に結果を置く。次の普通のターンは `harnessNotice()` で、次の RAID の計画は `takeNote()` で、1回だけ渡す。Claude Code も `notice` を `<system-reminder>` の text ブロックとしてプロンプトの前に受け取る。
 
 ランナーごとの受け取り:
 
