@@ -478,6 +478,24 @@ export class OptionsMenu {
       }
     });
     this.row(t('opt.models.maxSteps'), s.locks.maxSteps ? t('opt.models.lockedEnv', { name: s.locks.maxSteps }) : t('opt.models.maxStepsHelp'), steps);
+    // how long an agent's background work may go on after its answer (server/harness/claude.js): none by default
+    const bgSel = el('select', 'opt-select');
+    for (const m of s.bgLimits || [0, 60, 180, 600]) {
+      const o = el('option', '', m ? t('opt.models.bgLimitHours', { n: m / 60 }) : t('opt.models.bgLimitNone'));
+      o.value = String(m);
+      bgSel.appendChild(o);
+    }
+    bgSel.value = String(s.bgLimitMin || 0);
+    bgSel.disabled = !!(s.locks && s.locks.bgLimitMin);
+    bgSel.addEventListener('change', async () => {
+      try {
+        await api('PUT', '/api/settings', { bgLimitMin: Number(bgSel.value) });
+        this.tick();
+      } catch (err) {
+        this.flash(err.message);
+      }
+    });
+    this.row(t('opt.models.bgLimit'), s.locks && s.locks.bgLimitMin ? t('opt.models.lockedEnv', { name: s.locks.bgLimitMin }) : t('opt.models.bgLimitHelp'), bgSel);
     this.body.appendChild(el('div', 'opt-sub', t('opt.hx.title')));
     this.note(t('opt.hx.about'));
     const hx = el('div', 'hx-list');

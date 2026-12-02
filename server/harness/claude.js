@@ -334,12 +334,26 @@ const headline = (s) => {
 // when a result came, the state is idle (or the CLI reports none) and no background task runs
 // (background_tasks_changed, task_started / task_updated / task_notification).
 const STATE_ENV = { CLAUDE_CODE_SDK_READS_SESSION_STATE: '1' };
-// Claude Code's own limit for background work after the last turn in -p mode (CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS,
-// default 10 minutes, 0 = none): past it the background work is stopped and the turn ends
+// The limit for background work after the last turn (CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: Claude Code's own, 10
+// minutes when not given; 0 = none): past it the background work is stopped and the turn ends. Crunch Code gives
+// Claude Code its own setting (OPTIONS → MODELS, settings.bgLimitMin: none by default), so a long job (training a
+// model, a long test run) is never stopped by itself: the tab says it works in the background (bg.work), the user
+// stops it with STOP. The variable in the server's own environment still wins (the tests shorten it).
+let configuredLimitMs = () => 0;
+export function setBgLimit(fn) {
+  configuredLimitMs = typeof fn === 'function' ? fn : () => 0;
+}
 export function bgCeilingMs(env = process.env) {
   const raw = env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS;
   const v = raw == null || raw === '' ? NaN : Number(raw);
-  return Number.isFinite(v) && v >= 0 ? v : 600000;
+  if (Number.isFinite(v) && v >= 0) return v;
+  let ms = 0;
+  try {
+    ms = Number(configuredLimitMs()) || 0;
+  } catch {
+    ms = 0;
+  }
+  return ms > 0 ? ms : 0;
 }
 // a result, nothing in the background, the state not idle: stdin is closed after this long without any news
 // (Claude Code reports idle at the end of each turn; a turn it starts by itself shows within seconds)
@@ -442,7 +456,8 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
   const hookCheck = approve && typeof approve.check === 'function' ? approve.check : null;
 
   const turn = new Promise((resolve, reject) => {
-    const child = spawnBin(b, args, { cwd: workspace, env: { ...safeEnv(b.keep), ...STATE_ENV } });
+    // (Claude Code gets the same limit for its background work as Crunch Code waits for: 0 = none)
+    const child = spawnBin(b, args, { cwd: workspace, env: { ...safeEnv(b.keep), ...STATE_ENV, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(bgCeilingMs()) } });
     const exited = new Promise((r) => child.once('exit', r));
     child.stdin.on('error', () => {}); // a process gone before a write: its exit says what happened
     if (mcp) {
@@ -495,6 +510,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     let lastNotice = ''; // the last task notification since the result (what Claude Code goes on with)
     let settleTimer = null;
     let ceilingTimer = null;
+    let bgSaid = ''; // the background work last told to the page (bg.work)
     // instructions during a turn (see above); not for a structured answer or the backstage model
     const steerInbox = inbox && !jsonSchema && !noTools ? inbox : null;
     let promptSent = false;
@@ -541,6 +557,11 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
       clearTimeout(settleTimer);
       if (!afterResult) return;
       afterResult = false;
+      // the model works again: not "in the background" any more
+      if (bgSaid) {
+        bgSaid = '';
+        emit({ type: 'bg.work', n: 0, list: '' });
+      }
       if (steerTurnWait) {
         // the turn that answers an instruction written after the result (its step is already shown)
       } else if (waitSaid || lastNotice) {
@@ -559,9 +580,18 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     };
     // fresh: called for a result or an idle report; otherwise the background list changed after the result, and the
     // turn a finished task starts may still come
+    // what runs in the background after the answer, for the tab and the STOP button (sessions.js: run.phase 'bg');
+    // said when it changes, and once more (n 0) when it is over (bgSaid: what was said last)
+    const sayBg = () => {
+      const key = afterResult && bg.size ? `${bg.size}|${bgList()}` : '';
+      if (key === bgSaid) return;
+      bgSaid = key;
+      emit({ type: 'bg.work', n: afterResult ? bg.size : 0, list: afterResult && bg.size ? bgList() : '' });
+    };
     const maybeClose = (fresh) => {
       if (inputClosed || !afterResult) return;
       clearTimeout(settleTimer);
+      sayBg();
       if (bg.size) {
         if (!waitSaid) {
           waitSaid = true;

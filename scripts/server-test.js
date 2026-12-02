@@ -1942,6 +1942,17 @@ check(!storedH.messages.some((m) => m._kind) && storedH.harnessSessions['claude-
   const goNotice = tb.evs.find((e) => e.key === 'srv.notice.bgContinue');
   check(waitAt > 0 && goAt > waitAt && callAt > goAt && goNotice.vars.what.includes('node sweep.mjs') && tb.evs.find((e) => e.key === 'srv.notice.bgWait').vars.list === 'node sweep.mjs',
     `the LOG says Claude Code waits for its background work, then that it goes on because of the task's notice (${keysOf(tb).join(', ')})`);
+  // the tab says it works in the background (bg.work → phase 'bg'), and not any more when the model goes on; nothing
+  // stops it by time: Claude Code itself is told "no limit" (0) unless OPTIONS sets one
+  const bgOn = tb.evs.find((e) => e.type === 'bg.work' && e.n > 0);
+  const bgOff = tb.evs.find((e) => e.type === 'bg.work' && e.n === 0 && e.seq > (bgOn ? bgOn.seq : 0));
+  check(bgOn && bgOn.list === 'node sweep.mjs' && bgOff && bgOff.seq < callAt && said(th1).includes('bgceil=0'),
+    `background work after the answer is told to the page (bg.work: ${bgOn && bgOn.list}), cleared when the model goes on; Claude Code gets no time limit (${(/bgceil=\w+/.exec(said(th1)) || ['?'])[0]})`);
+  const lim1 = await request('PUT', '/api/settings', { bgLimitMin: 60 });
+  const limBad = await request('PUT', '/api/settings', { bgLimitMin: 5 }, { 'X-Crunch-Lang': 'en' });
+  const lim0 = await request('PUT', '/api/settings', { bgLimitMin: 0 });
+  check(lim1.status === 200 && lim1.json.bgLimitMin === 60 && limBad.status === 400 && /none, 1 hour/.test(limBad.json.error) && lim0.json.bgLimitMin === 0 && lim0.json.bgLimits.join() === '0,60,180,600',
+    `OPTIONS → MODELS: the background work limit is none by default and takes 1 / 3 / 10 hours (${limBad.json && limBad.json.error})`);
   await sleep(300);
   const storedBG = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${BG.id}.json`), 'utf8'));
   const answerBG = storedBG.messages[storedBG.messages.length - 1];

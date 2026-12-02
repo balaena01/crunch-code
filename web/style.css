@@ -980,6 +980,8 @@ html.is-mobile .enc-btn .enc-short { display: inline; }
 .send:active, .stop:active { filter: brightness(0.8); }
 .stop { display: none; background: transparent; color: var(--red); border: 2px solid var(--red); }
 body.busy .stop { display: flex; }
+/* only background work runs (main.js paintSendBtn: meta.phase 'bg'): the longer words fit the same button */
+.stop.bg { font-size: 12px; line-height: 1.2; text-align: center; white-space: normal; overflow-wrap: anywhere; }
 /* while the AI works (main.js paintSendBtn): SEND becomes QUEUE (the prompt waits for the next turn), TELL NOW stands
    under it where the agent can take a message in the middle of a turn, and STOP stays. Three buttons share the
    column, so the letters are smaller */
