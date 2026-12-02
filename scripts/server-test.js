@@ -24,6 +24,7 @@ import { rulesUnitChecks, rulesServerChecks } from './lib/rules-checks.mjs';
 import { suggestUnitChecks, suggestServerChecks } from './lib/rules-suggest-checks.mjs';
 import { backstageUnitChecks, backstageServerChecks } from './lib/backstage-checks.mjs';
 import { skillsUnitChecks, skillsServerChecks } from './lib/skills-checks.mjs';
+import { inflightUnitChecks, inflightServerChecks, inflightCharacterChecks, inflightRestartPrepare, inflightRestartChecks, inflightStats } from './lib/inflight-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -493,6 +494,8 @@ if (!record) await suggestUnitChecks({ check });
 if (!record) await backstageUnitChecks({ check, sleep });
 // 1a'''. the skills: places, how each harness gets them, uses and levels (scripts/lib/skills-checks.mjs)
 if (!record) await skillsUnitChecks({ check });
+// 1a''''. prompts sent while a turn runs: CAPS.steer, our own loop's inbox, the typing box and the battle in node (scripts/lib/inflight-checks.mjs)
+if (!record) await inflightUnitChecks({ check, tmp });
 
 {
   const ok = await guardedWriteTurn(false);
@@ -1830,6 +1833,8 @@ await suggestServerChecks({ check, request, sse, sleep, dataDir, tmp });
 await backstageServerChecks({ check, request, sse, sleep, tmp });
 // ── 7i. the skills from every harness, and GUILD → SKILLS (scripts/lib/skills-checks.mjs) ──
 await skillsServerChecks({ check, request, sse, sessionTurn, said, sleep, tmp, dataDir });
+// ── 7j. prompts sent while a turn runs: the queue (A) and telling the running turn (B) (scripts/lib/inflight-checks.mjs) ──
+await inflightServerChecks({ check, request, sse, sleep, tmp, dataDir });
 
 // ── 7c. the character studio (GUILD → CHARACTERS): fake Codex draws, fake Grok joins a draw-off ──
 {
@@ -1860,6 +1865,7 @@ await skillsServerChecks({ check, request, sse, sessionTurn, said, sleep, tmp, d
   check(errTurn && errTurn.events.some((e) => e.type === 'error' && /参照画像/.test(e.message)), `drawing without reference images stops with a clear message`);
   const composer = await request('POST', `/api/sessions/${CS.id}/turn`, { content: 'hi', display: { text: 'hi' } });
   check(composer.status === 400, `typing into a character session is refused (the studio buttons run it) (got ${composer.status})`);
+  await inflightCharacterChecks({ check, request, sessionId: CS.id }); // it keeps no queued prompt and takes no instruction either
   check((await request('POST', '/api/characters/test-chara/refs', { name: 'x.jpg', dataUrl: 'data:image/jpeg;base64,/9j/4AAQ' })).status === 400, 'reference images must be PNG');
   const { encodePNG, blank } = await import('../server/characters/png.js');
   const refImg = blank(64, 64);
@@ -2042,6 +2048,8 @@ check(arch.status === 409, `a running session cannot be closed (got ${arch.statu
 // wait until B is blocked on an approval, then kill the server mid-turn
 for (let i = 0; i < 80 && !closeRunning.evs.some((e) => e.type === 'approval.request'); i++) await sleep(100);
 check(statesOf(B.id).includes('blocked'), 'B should be blocked on an approval before the restart');
+// a third session with prompts queued behind a turn that waits at its BOSS: its queue must survive the restart
+const inflightMark = await inflightRestartPrepare({ check, request, sleep, tmp, dataDir });
 await sleep(1700); // let the debounced save land
 feedStream.close();
 closeRunning.st.close();
@@ -2050,6 +2058,8 @@ check(fs.readdirSync(path.join(dataDir, 'sessions')).filter((f) => f.endsWith('.
 await startServer();
 const after = (await request('GET', `/api/sessions/${B.id}`)).json;
 check(after && after.session.state === 'error' && after.session.summaryKey === 'interrupted' && after.turns[after.turns.length - 1].outcome === 'interrupted', `a turn cut off by a restart comes back as interrupted (got ${after && after.session.state})`);
+// the queue of that third session is still there and nothing in it was sent (the check removes the session)
+await inflightRestartChecks(inflightMark, { check, request, sleep, dataDir });
 const list = (await request('GET', '/api/sessions')).json.sessions;
 check(list.length === 2 && list[0].id === A.id && list[0].title === 'ログイン修正' && list[0].turns === 2, `sessions persist across restarts: ${JSON.stringify(list.map((x) => [x.title, x.turns, x.state]))}`);
 {
@@ -2072,6 +2082,7 @@ fs.rmSync(tmp, { recursive: true, force: true });
 fs.rmSync(dataDir, { recursive: true, force: true });
 console.log(`  events: ${events.length}, approvals: ${requests.map((e) => `${e.tool}(${e.risk})`).join(', ')} → ${resolved.map((e) => e.decision).join(', ')}`);
 console.log(`  sessions: A ${[...new Set(seA)].join('→')}, B interrupted → ${after && after.session.state}`);
+console.log(`  prompts sent while a turn runs: ${inflightStats.checks} checks, ${inflightStats.failed} failed (scripts/lib/inflight-checks.mjs)`);
 if (failures.length) {
   console.error(`\n✗ ${failures.length} server check(s) failed:\n- ${failures.join('\n- ')}`);
   process.exit(1);
