@@ -32,7 +32,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { estimateTokens, contentText } from './tokens.js';
-import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, setFenceOf, PERMISSION_MODES } from './approvals.js';
+import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, PERMISSION_MODES } from './approvals.js';
 import { promptMaterial } from './prohibitions.js';
 import { rulesCheck } from './rules-suggest.js';
 import { turnSkills } from './skills/turn.js';
@@ -260,7 +260,6 @@ export class SessionStore {
     this.rulesDeps = null; // { config, settings, harnesses }: prohibition suggestions on a first prompt (rules-suggest.js), set by index.js
     this.bossLines = null; // the BOSS's one-line description (server/boss-line.js), set by index.js
     this.scout = null; // the skill candidates after a turn (server/skills/suggest.js), set by index.js
-    this.smith = null; // the skill sessions: the draft check after a turn, the review (server/skills/smith.js), set by index.js
     this.sessions = new Map();
     this.runs = new Map();
     this.subs = new Set();
@@ -282,11 +281,6 @@ export class SessionStore {
     setWorkspaceOf((scope) => {
       const s = this.sessions.get(scope);
       return s ? s.workspace : null;
-    });
-    // a skill session writes files only in its scratch folder, where its draft is (server/skills/smith.js)
-    setFenceOf((scope) => {
-      const s = this.sessions.get(scope);
-      return s && s.kind === 'skill' ? { dirs: [scratchDirOf(s.id)], why: 'skill' } : null;
     });
     onAlwaysChange((scope) => {
       const s = this.sessions.get(scope);
@@ -376,12 +370,10 @@ export class SessionStore {
       : run.gate.kind === 'rules'
         ? { id: gate.gateId, kind: 'rules', tool: 'rules', target: `${(gate.candidates || []).length} candidates`, count: (gate.candidates || []).length, risk: 'low', at: run.gate.at || run.startedAt }
         : { id: gate.gateId, kind: 'party', tool: 'party', target: `${(gate.tasks || []).length} slots`, risk: 'low', at: run.gate.at || run.startedAt };
-    // a skill session's "install?" (server/skills/smith.js): it waits for the user like a gate, with no turn running
-    const review = !run && s.kind === 'skill' && s.skill && s.skill.state === 'review' && s.skill.review ? { id: s.skill.review.id, kind: 'skill', tool: 'skill', target: s.skill.name, count: s.skill.review.problems || 0, risk: 'low', at: s.skill.review.at } : null;
-    const pending = gatePending || (run && run.pending.size ? [...run.pending.values()][0] : null) || review;
+    const pending = gatePending || (run && run.pending.size ? [...run.pending.values()][0] : null);
     // everything that waits for an answer, oldest first (the cards of other sessions and the BOSS QUEUE)
-    const pendings = run ? [...(gatePending ? [gatePending] : []), ...run.pending.values()].sort((a, b) => (a.at || 0) - (b.at || 0)) : review ? [review] : [];
-    const state = run ? (pending ? 'blocked' : 'working') : review ? 'blocked' : s.unseen ? (s.lastOutcome === 'error' ? 'error' : 'done') : 'idle';
+    const pendings = run ? [...(gatePending ? [gatePending] : []), ...run.pending.values()].sort((a, b) => (a.at || 0) - (b.at || 0)) : [];
+    const state = run ? (pending ? 'blocked' : 'working') : s.unseen ? (s.lastOutcome === 'error' ? 'error' : 'done') : 'idle';
     const last = s.turns[s.turns.length - 1];
     const model = this.settings.resolve(s.modelRef);
     return {
@@ -415,7 +407,7 @@ export class SessionStore {
       phase: run ? run.phase : null,
       pending,
       pendings,
-      pendingCount: run ? run.pending.size + (gate ? 1 : 0) : review ? 1 : 0,
+      pendingCount: run ? run.pending.size + (gate ? 1 : 0) : 0,
       startedAt: run ? run.startedAt : null,
       lastTurn: last ? { id: last.id, outcome: last.outcome, stats: last.stats || null, endedAt: last.endedAt } : null,
       always: approvalState(s.id).always,
@@ -427,9 +419,6 @@ export class SessionStore {
       running: run ? { turnId: run.turnId, startedAt: run.startedAt, origin: run.origin || null } : null,
       kind: s.kind || 'chat',
       character: s.character || null,
-      // a skill session: the session it was started from, and its skill (server/skills/smith.js view)
-      parent: s.parent || null,
-      skill: s.kind === 'skill' && this.smith ? this.smith.view(s) : null,
       // A: the prompts waiting for the next turns; B: can words reach the AI mid-turn. While a turn runs, that
       // turn decides (a RAID turn has no inbox); otherwise the model does
       queue: (Array.isArray(s.queue) ? s.queue : []).map(queueView),
@@ -705,8 +694,7 @@ export class SessionStore {
       s.messages.push(...ctx.add, { role: 'user', content });
       ctxEvent = ctx.event;
     };
-    // (a skill session starts from words the server wrote: no prohibition suggestions there)
-    const rulesFirst = s.turns.length === 0 && !!this.rulesDeps && s.kind !== 'skill';
+    const rulesFirst = s.turns.length === 0 && !!this.rulesDeps;
     if (!rulesFirst) addContext();
     const run = {
       mark,
