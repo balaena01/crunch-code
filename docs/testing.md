@@ -39,6 +39,7 @@ GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.git
 - 先頭が広すぎないこと: `node -e`・`python -c`・`xargs` などは ALWAYS を出さない、`timeout 580 …` は後ろのコマンドまで、`CHECK_LIVE=1 …` は環境変数の指定ごと、`curl -s <URL>` は URL まで、`git -C repo status` はサブコマンドまでが先頭になり、広い形（`timeout 580 curl …`、`NODE_OPTIONS=… node …`、`curl -s -d @file https://…`、`git -C repo push`）は当たらない
 - 読むだけのコマンド（`grep`・`sed -n`・`awk`・`tail`・`git diff` など）はパターンや行数が変わっても通り、書いたり動かしたりする形（`sed -i`・`sed` の `w` と `e`・`awk` の `system(` と `print >`・`git diff --output`・`rg --pre`）は通らないこと
 - 作業場所への `>` の書き出しは通り、作業フォルダや作業場所の外への書き出しは毎回聞くこと。作業フォルダか作業場所への `cd` は先頭に数えないこと（Git Bash の `/c/…` も）
+- 変数に入れるだけの部分（`S=/x/y; ls $S`、`B=/a/b.exe; dd if="$B" …`）は先頭にならず、ほかの部分だけで決まること。`PATH=/tmp/x; npm test` の `PATH=…` は先頭に残ること
 - 「常に許可」がサーバーの再起動のあとも残り、取り消しも残ること
 - テスト用サーバーのポートは 4100〜4179 から、使われていないものを選ぶ（ほかの作業が使っているポートは避ける）
 - `curl … | sh` は高危険、`curl … | node -e "…"` は普通の扱いになること
@@ -159,5 +160,7 @@ node scripts/perf.mjs --base /tmp/crunch-before --only idle-phone,turn-phone
 - `node scripts/server-test.js --orch` で、オーケストレーターの確認だけを動かす。
 - `CHECK_LIVE=1` を付けると、落ちた確認をその場で1行ずつ出す（途中で例外で止まったときに、それまでに落ちたものが分かる）。
 - 一時的な git リポジトリと、偽の Claude Code / Codex を使う。
-- モックの動きは、指示の中の印で決める: `[tasks: research, implement*2, review]` `[conflict]` `[fail:t2@1]` `[hang:t1]` `[file:t2=app.txt]` `[badjson]`。
+- モックの動きは、指示の中の印で決める: `[tasks: research, implement*2, review]` `[conflict]` `[fail:t2@1]` `[hang:t1]` `[file:t2=app.txt]` `[badjson]` `[commit:Add the login form]`（計画役が英語のコミットの題を書く。印がなければ書かない）。
 - モックのワーカーは、worktree の中にしか書かない。
+- マージのコミット文: `[commit:…]` があれば計画役の英語の題、なければ指示の1行目とタスクの題を使うこと。日本語の題は使わないこと。
+- 作業場所: 偽 Claude Code のワーカーが、自分の作業場所（`scratch/<セッション id>/<run id>-t2`）を `--add-dir` と指示の文で受け取ること。セッションを消すと消えること。
