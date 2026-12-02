@@ -314,6 +314,32 @@ function renderDetail({ h, guild, data, ui, s, reload, fail }) {
       ),
     );
   }
+  // "ask an AI to change it": the words, then a 🃏 session (server/skills/smith.js) that changes a copy and asks
+  // "install?" when it is done
+  let fixBox = null;
+  if (s.editable && !guild.demo) {
+    acts.unshift(h('button.chip', { type: 'button', class: ui.fixing ? 'on' : null, title: t('skills.fix.help'), on: { click: () => ((ui.fixing = !ui.fixing), guild.rerender()) } }, `🃏 ${t('skills.fix.ai')}`));
+    if (ui.fixing) {
+      const ta = h('textarea.gd-textarea.sk-fix-text', { rows: 3, placeholder: t('skills.fix.placeholder'), value: ui.fixText || '' });
+      ta.addEventListener('input', () => (ui.fixText = ta.value));
+      const go = h('button.chip.go', { type: 'button' }, t('skills.fix.start'));
+      go.addEventListener('click', async () => {
+        if (!String(ui.fixText || '').trim()) return ta.focus();
+        go.disabled = true;
+        try {
+          const r = await api('POST', '/api/skills/fix', { session: sessionId(guild), key: s.key, text: ui.fixText });
+          ui.fixing = false;
+          ui.fixText = '';
+          guild.close();
+          guild.openSession(r.session);
+        } catch (err) {
+          go.disabled = false;
+          fail(err);
+        }
+      });
+      fixBox = h('div.sk-fix', h('small.sk-note', t('skills.fix.help')), ta, h('div.sk-acts', go));
+    }
+  }
   return h(
     'div.sk-detail',
     { style: { '--sk': toVar((s.look && s.look.color) || '#ffe14f'), '--rk': toVar(rarityColor(c.level)) } },
@@ -330,6 +356,7 @@ function renderDetail({ h, guild, data, ui, s, reload, fail }) {
     tabs,
     pane,
     acts.length ? h('div.sk-acts', acts) : !s.editable ? h('small.sk-note', t('skills.readOnly')) : null,
+    fixBox,
   );
 }
 
@@ -414,7 +441,7 @@ export function skillsCandsDemo() {
     find: 'normal',
     items: [
       c('k-1', 'shot', t('skills.demo.c1.title'), t('skills.demo.c1.why'), [t('skills.demo.c1.s1'), t('skills.demo.c1.s2'), t('skills.demo.c1.s3')], ['w1 new  <scratch>/shot.mjs (52 lines)  ← in the scratch folder', 'c2 ok 9.8s  $ node <scratch>/shot.mjs --port 3944 --w 390'], 'new', 3),
-      c('k-2', 'release-notes', t('skills.demo.c2.title'), t('skills.demo.c2.why'), [t('skills.demo.c2.s1'), t('skills.demo.c2.s2')], ['c1 ok 0.2s  $ git log --oneline v0.3..HEAD'], 'later', 1),
+      c('k-2', 'release-notes', t('skills.demo.c2.title'), t('skills.demo.c2.why'), [t('skills.demo.c2.s1'), t('skills.demo.c2.s2')], ['c1 ok 0.2s  $ git log --oneline v0.3..HEAD'], 'making', 1),
     ],
     declined: [c('k-3', 'npm-test', 'npm test', '', [], [], 'declined', 2)],
     made: [],
@@ -474,19 +501,29 @@ function renderCands({ h, guild, ui, body, fail }) {
       h('small', `${d.today ? t('skills.cand.today', { n: d.today.scans, max: d.today.max }) : ''} · ${lastLine}`),
     ),
   );
+  // make: a 🃏 session starts (server/skills/smith.js) and opens, so its work is in sight
   const act = async (id, action) => {
     try {
-      await api('POST', '/api/skills/candidates/act', { session: sessionId(guild), id, action });
+      const r = await api('POST', '/api/skills/candidates/act', { session: sessionId(guild), id, action });
+      if (action === 'make' && r.session) {
+        guild.close();
+        guild.openSession(r.session);
+        return;
+      }
       reload();
     } catch (err) {
       fail(err);
     }
   };
+  const open = (id) => {
+    guild.close();
+    guild.openSession(id);
+  };
   const row = (c, buttons) =>
     h(
       'div.sk-cand-item',
       { class: c.state },
-      h('div.sk-cand-ihead', h('b', c.title || c.name), h('code', c.name), c.seen > 1 ? h('small', t('skills.cand.seen', { n: c.seen })) : null, c.state === 'later' ? h('small.sk-cand-tag', t('skills.cand.laterDone')) : null),
+      h('div.sk-cand-ihead', h('b', c.title || c.name), h('code', c.name), c.seen > 1 ? h('small', t('skills.cand.seen', { n: c.seen })) : null, c.state === 'making' ? h('small.sk-cand-tag', `🃏 ${t('skills.cand.making')}`) : null),
       c.why ? h('p', c.why) : null,
       (c.steps || []).length ? h('ol', c.steps.map((s) => h('li', s))) : null,
       (c.evidence || []).length ? h('details', h('summary', t('skills.cand.evidence')), h('pre.sk-code', c.evidence.join('\n'))) : null,
@@ -499,10 +536,15 @@ function renderCands({ h, guild, ui, body, fail }) {
     h(
       'div.sk-cands',
       items.map((c) =>
-        row(c, [
-          c.state !== 'later' ? h('button.chip', { type: 'button', on: { click: () => act(c.id, 'later') } }, t('skills.cand.later')) : null,
-          h('button.chip', { type: 'button', on: { click: () => act(c.id, 'decline') } }, t('skills.cand.decline')),
-        ].filter(Boolean)),
+        row(
+          c,
+          c.state === 'making'
+            ? [c.session ? h('button.chip.go', { type: 'button', on: { click: () => open(c.session) } }, t('skills.cand.open')) : null].filter(Boolean)
+            : [
+                h('button.chip.go', { type: 'button', title: t('skills.cand.makeHelp'), on: { click: () => act(c.id, 'make') } }, t('skills.cand.make')),
+                h('button.chip', { type: 'button', on: { click: () => act(c.id, 'decline') } }, t('skills.cand.decline')),
+              ],
+        ),
       ),
     ),
   );
@@ -512,6 +554,14 @@ function renderCands({ h, guild, ui, body, fail }) {
         'details.sk-cand-old',
         h('summary', t('skills.cand.declinedList', { n: d.declined.length })),
         d.declined.map((c) => row(c, [h('button.chip', { type: 'button', on: { click: () => act(c.id, 'restore') } }, t('skills.cand.restore'))])),
+      ),
+    );
+  if ((d.made || []).length)
+    body.append(
+      h(
+        'details.sk-cand-old',
+        h('summary', t('skills.cand.madeList', { n: d.made.length })),
+        d.made.map((c) => row(c, [])),
       ),
     );
 }

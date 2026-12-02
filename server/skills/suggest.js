@@ -3,10 +3,11 @@
 // written in the scratch folder and run, a run of commands seen in an earlier turn…), has the backstage model read it
 // in the background (backstage.js, job 'skills'). A candidate is shown as a small card under that turn in the LOG and
 // in GUILD → SKILLS → Candidates. Nothing happens unless the user presses something.
-//   - kept per repository in DATA_DIR/skills/candidates.json (never in the repository); states: new, later,
-//     declined, made (C: the skill was made from it)
+//   - kept per repository in DATA_DIR/skills/candidates.json (never in the repository); states: new, later (from
+//     before C; shown like new), making (a skill session works on it: smith.js), declined, made (the skill was made
+//     from it)
 //   - the same candidate is never shown twice: the same name, or the same fingerprint (the heads of its evidence
-//     commands and the imports of its scripts). An open one (new / later) seen again is counted (seen) and named in
+//     commands and the imports of its scripts). An open one (new / later / making) seen again is counted (seen) and named in
 //     one line; a declined or made one is only counted
 //   - at most LIMITS.perDay reads a day per repository, one per session every LIMITS.perSessionMs, one at a time
 //     (LIMITS.waiting wait; more drop the oldest), at most LIMITS.perTurn candidates a turn
@@ -28,7 +29,9 @@ export const CANDIDATES_FILE = path.join(SKILLS_DIR, 'candidates.json');
 export const SETTINGS_FILE = path.join(SKILLS_DIR, 'settings.json');
 export const FINDS = ['off', 'low', 'normal'];
 export const LIMITS = { perDay: 12, perSessionMs: 20 * 60 * 1000, waiting: 3, perTurn: 2, title: 60, why: 200, steps: 6, step: 120, script: 200, keep: 200 };
-const STATES = ['new', 'later', 'declined', 'made'];
+// later: from before C (shown like new); making: a skill session works on it (smith.js; session = its id)
+const STATES = ['new', 'later', 'making', 'declined', 'made'];
+const OPEN = new Set(['new', 'later', 'making']);
 
 const keyed = (status, key, vars = {}) => Object.assign(new Error(key), { status, key, vars });
 const flat = (s, n) => {
@@ -141,7 +144,7 @@ export function cleanSuggestions(raw, { digest, skills = [], items = [] }) {
     const fp = digest.fpOf(evidence);
     const same = items.find((it) => it.name === name || (fp && it.fp === fp));
     if (same) {
-      if (same.state === 'new' || same.state === 'later') {
+      if (OPEN.has(same.state)) {
         if (!again.some((a) => a.item.id === same.id)) again.push({ item: same });
       } else {
         dropped.declined++;
@@ -166,7 +169,7 @@ export function cleanSuggestions(raw, { digest, skills = [], items = [] }) {
 }
 
 // what the screens get of a candidate
-export const publicCandidate = (it) => ({ id: it.id, name: it.name, title: it.title, why: it.why, steps: it.steps, script: it.script, evidence: it.evidence, place: it.place, improves: it.improves, state: it.state, seen: it.seen, firstAt: it.firstAt, lastAt: it.lastAt, from: (it.from || []).slice(-5), model: it.model || null });
+export const publicCandidate = (it) => ({ id: it.id, name: it.name, title: it.title, why: it.why, steps: it.steps, script: it.script, evidence: it.evidence, place: it.place, improves: it.improves, state: it.state, seen: it.seen, firstAt: it.firstAt, lastAt: it.lastAt, from: (it.from || []).slice(-5), model: it.model || null, session: it.session || null, skill: it.skill || null });
 
 // ── the scout ───────────────────────────────────────────────────────────
 // deps: { config () → the orchestrator config, settings (the model registry), harnesses, store (the sessions:
@@ -312,7 +315,7 @@ export class SkillScout {
     } catch {
       skills = [];
     }
-    const open = repo0.items.filter((it) => it.state === 'new' || it.state === 'later');
+    const open = repo0.items.filter((it) => OPEN.has(it.state));
     const declined = repo0.items.filter((it) => it.state === 'declined' || it.state === 'made');
     const r = await askBackstage({
       model: job.model,
@@ -364,14 +367,14 @@ export class SkillScout {
   }
 
   // ── the screens ──
-  // → { find, items (new and later, newest first), declined, last, job }
+  // → { find, items (new, later and making, newest first), declined, made, last, job }
   list(workspace) {
     const all = this.read();
     const repo = all.repos[rootKey(rootOf(workspace))] || { items: [], last: null, scans: 0, day: today() };
     const pub = (xs) => xs.map(publicCandidate).reverse();
     return {
       ...this.settings(),
-      items: pub(repo.items.filter((it) => it.state === 'new' || it.state === 'later')),
+      items: pub(repo.items.filter((it) => OPEN.has(it.state))),
       declined: pub(repo.items.filter((it) => it.state === 'declined')),
       made: pub(repo.items.filter((it) => it.state === 'made')),
       last: repo.last || null,
@@ -380,18 +383,51 @@ export class SkillScout {
     };
   }
 
-  // action: later | decline | restore (back to new) → the candidate
+  // action: decline | restore (back to new) | later (from before C: kept like new) → the candidate. "make" is the
+  // skill smith's (smith.js make), and a candidate a skill session works on is answered there
   act(workspace, id, action) {
     const to = { later: 'later', decline: 'declined', restore: 'new' }[action];
     if (!to) throw keyed(400, 'err.skills.candidateAction');
+    const it = this.item(workspace, id);
+    if (!STATES.includes(it.state) || it.state === 'made') throw keyed(409, 'err.skills.candidateMade');
+    if (it.state === 'making') throw keyed(409, 'err.skills.candidateMaking');
+    return this.setState(workspace, id, to);
+  }
+
+  // one candidate of the work folder's repository (throws 404)
+  item(workspace, id) {
     const all = this.read();
     const repo = all.repos[rootKey(rootOf(workspace))];
     const it = repo && repo.items.find((x) => x.id === String(id || ''));
     if (!it) throw keyed(404, 'err.skills.noCandidate');
-    if (!STATES.includes(it.state) || it.state === 'made') throw keyed(409, 'err.skills.candidateMade');
-    it.state = to;
+    return it;
+  }
+
+  // a new state (extra: session / skill; null removes) → the public candidate. The cards kept on its turns change
+  // with it, and every page hears it (sessions.js renoteCandidate)
+  setState(workspace, id, state, extra = {}) {
+    if (!STATES.includes(state)) throw keyed(400, 'err.skills.candidateAction');
+    const all = this.read();
+    const repo = all.repos[rootKey(rootOf(workspace))];
+    const it = repo && repo.items.find((x) => x.id === String(id || ''));
+    if (!it) throw keyed(404, 'err.skills.noCandidate');
+    it.state = state;
+    for (const k of ['session', 'skill']) {
+      if (!(k in extra)) continue;
+      if (extra[k] == null) delete it[k];
+      else it[k] = String(extra[k]);
+    }
     it.lastAt = new Date().toISOString();
     this.write(all);
-    return publicCandidate(it);
+    const pub = publicCandidate(it);
+    const store = this.deps && this.deps.store;
+    if (store && typeof store.renoteCandidate === 'function') {
+      try {
+        store.renoteCandidate(pub, it.from || []);
+      } catch {
+        /* the cards catch up when the session is opened again */
+      }
+    }
+    return pub;
   }
 }

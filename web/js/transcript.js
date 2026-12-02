@@ -292,13 +292,20 @@ export class Transcript {
   addSkillCandidate(ev) {
     if (this.view) this.view.skillCandidate(ev);
   }
+
+  // a candidate's state changed (skill.candidate.state: being made, made, not needed): its cards on screen follow
+  updateSkillCandidate(cand) {
+    if (!cand || !cand.id) return;
+    for (const card of this.root.querySelectorAll('.sk-cand[data-cand]')) if (card.dataset.cand === cand.id && card._paint) card._paint(cand);
+  }
 }
 
 // a skill candidate's card under its turn (server/skills/suggest.js). Nothing happens unless a button is pressed:
-// "not needed" (declined: not shown again), "later", "see in GUILD" (GUILD → SKILLS → Candidates), "details" (the
-// steps and the record's lines it comes from). A candidate seen again is one line.
+// "make skill" (a 🃏 session makes it: server/skills/smith.js; the card then says "being made", with "open"), "not
+// needed" (declined: not shown again), "details" (GUILD → SKILLS → Candidates), "details ▸" (the steps and the
+// record's lines it comes from). A candidate seen again is one line. The card follows the candidate's state.
 function skillCard(tr, ev) {
-  const c = ev.candidate || {};
+  const c = { ...(ev.candidate || {}) };
   if (ev.again) {
     const line = document.createElement('div');
     line.className = 'sk-cand-again';
@@ -307,9 +314,17 @@ function skillCard(tr, ev) {
   }
   const card = document.createElement('div');
   card.className = 'sk-cand';
+  if (c.id) card.dataset.cand = c.id;
+  const btn = (act, label, extra = '') => `<button type="button" class="chip mini" data-act="${act}"${extra}>${label}</button>`;
   const paint = (cand) => {
-    const off = cand.state === 'declined';
-    card.classList.toggle('off', off);
+    const st = cand.state;
+    card.classList.toggle('off', st === 'declined');
+    card.classList.toggle('made', st === 'made');
+    let acts = '';
+    if (st === 'declined') acts = `<span class="sk-cand-state">${t('skills.cand.declined')}</span>${btn('restore', t('skills.cand.restore'))}`;
+    else if (st === 'made') acts = `<span class="sk-cand-state">✓ ${esc(t('skills.cand.made', { name: cand.name || '' }))}</span>`;
+    else if (st === 'making') acts = `<span class="sk-cand-state">🃏 ${t('skills.cand.making')}</span>${cand.session ? btn('open', t('skills.cand.open')) : ''}`;
+    else acts = `${btn('make', t('skills.cand.make'), ` title="${esc(t('skills.cand.makeHelp'))}"`)}${btn('decline', t('skills.cand.decline'))}`;
     card.innerHTML = `
       <div class="sk-cand-head"><b>🃏 ${t('skills.cand.title')}</b>${cand.seen > 1 ? `<small>${esc(t('skills.cand.seen', { n: cand.seen }))}</small>` : ''}</div>
       <div class="sk-cand-name">${esc(cand.title || cand.name)}</div>
@@ -318,7 +333,12 @@ function skillCard(tr, ev) {
         ${(cand.steps || []).length ? `<ol>${cand.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
         ${(cand.evidence || []).length ? `<small>${t('skills.cand.evidence')}</small><pre>${esc(cand.evidence.join('\n'))}</pre>` : ''}
       </details>
-      <div class="sk-cand-acts">${off ? `<span class="sk-cand-state">${t('skills.cand.declined')}</span><button type="button" class="chip mini" data-act="restore">${t('skills.cand.restore')}</button>` : `<button type="button" class="chip mini" data-act="decline">${t('skills.cand.decline')}</button><button type="button" class="chip mini" data-act="later"${cand.state === 'later' ? ' disabled' : ''}>${t(cand.state === 'later' ? 'skills.cand.laterDone' : 'skills.cand.later')}</button>`}<button type="button" class="chip mini" data-act="guild">${t('skills.cand.guild')}</button></div>`;
+      <div class="sk-cand-acts">${acts}${btn('guild', t('skills.cand.guild'))}</div>
+      <div class="sk-cand-err" hidden></div>`;
+  };
+  card._paint = (cand) => {
+    Object.assign(c, cand);
+    paint(c);
   };
   paint(c);
   card.addEventListener('click', async (e) => {
@@ -329,14 +349,23 @@ function skillCard(tr, ev) {
       if (tr.onSkills) tr.onSkills();
       return;
     }
+    if (act === 'open') {
+      if (tr.onOpenSession && c.session) tr.onOpenSession(c.session);
+      return;
+    }
     b.disabled = true;
     try {
       const r = await api('POST', '/api/skills/candidates/act', { session: tr.sid, id: c.id, action: act });
-      Object.assign(c, r.candidate);
-      paint(c);
+      card._paint(r.candidate || {});
+      // make: the new 🃏 session opens, so its work is in sight
+      if (act === 'make' && r.session && tr.onOpenSession) tr.onOpenSession(r.session);
     } catch (err) {
       b.disabled = false;
-      b.title = err.message;
+      const box = card.querySelector('.sk-cand-err');
+      if (box) {
+        box.hidden = false;
+        box.textContent = t('skills.cand.failed', { error: err.message });
+      }
     }
   });
   return card;

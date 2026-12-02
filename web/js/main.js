@@ -38,6 +38,7 @@ import { castFor } from './faces.js';
 import { Hazard } from './hazard.js';
 import { CrossBoss } from './xboss.js';
 import { RulesReview } from './rules-review.js';
+import { SkillSmithUI } from './skill-smith.js';
 
 // no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
 startIconizer(document.body);
@@ -3169,7 +3170,9 @@ function sessionAlert(kind, meta) {
         ? t('party.alert.gate', { name: `${meta.sigil} ${meta.title}` })
         : meta.pending && meta.pending.kind === 'rules'
           ? t('rules.alert.gate', { name: `${meta.sigil} ${meta.title}` })
-          : t('main.alert.blocked', { name: `${meta.sigil} ${meta.title}`, tool: (meta.pending && meta.pending.tool) || '' }),
+          : meta.pending && meta.pending.kind === 'skill'
+            ? t('skills.smith.alert', { name: `${meta.sigil} ${meta.title}` })
+            : t('main.alert.blocked', { name: `${meta.sigil} ${meta.title}`, tool: (meta.pending && meta.pending.tool) || '' }),
     done: t('main.alert.done', { name: `${meta.sigil} ${meta.title}` }),
     error: t('main.alert.error', { name: `${meta.sigil} ${meta.title}` }),
   }[kind];
@@ -3198,6 +3201,7 @@ function onSessionChange(meta, prev, initial) {
   updateBadge();
   xboss.sync({ quiet: initial }); // before the alert below: a card takes the place of its toast and sound
   if (meta.id === focusId) applySessionIdentity(meta);
+  if (meta.id === focusId) smithUI.sync(meta); // a skill session waiting on "install it?"
   // the session on screen runs a turn this page does not follow: it began elsewhere (the phone, another tab)
   if (meta.id === focusId && !REPLAY && !turn && isRunning(meta) && sendingTo !== meta.id && focusLoading !== meta.id) joinElsewhere(meta.id);
   if (initial || !prev || prev.state === meta.state) return;
@@ -3325,6 +3329,9 @@ const hub = new SessionHub({
       } else toast(`${m ? `${m.sigil} ${m.title} · ` : ''}${msg}`, C.red);
       return;
     }
+    // a candidate's state changed (being made, made, not needed): its cards on screen follow; a skill was installed
+    if (ev.type === 'skill.candidate.state') return transcript.updateSkillCandidate(ev.candidate);
+    if (ev.type === 'skill.installed') return smithUI.installed(ev, focusId);
     if (ev.type !== 'skill.candidate' || ev.sessionId !== focusId || !m || m.state === 'working' || m.state === 'blocked' || !m.lastTurn || m.lastTurn.id !== ev.turnId) return;
     transcript.addSkillCandidate(ev);
   },
@@ -3855,6 +3862,8 @@ const encounter = { active: null, queue: [], armedAt: 0, holdStart: 0, holding: 
 const hazard = new Hazard({ sfx, quest, toast, calm: () => settings.fx === 2 || matchMedia('(prefers-reduced-motion: reduce)').matches, sessionId: () => (turn && turn.sessionId) || focusId });
 // the review of the prohibition suggestions from CLAUDE.md / AGENTS.md (web/js/rules-review.js): a first prompt's gate
 const rulesReview = new RulesReview({ sfx, quest, toast });
+// a skill session's "install it?" (web/js/skill-smith.js, server/skills/smith.js)
+const smithUI = new SkillSmithUI({ openSession: (id) => focusSession(id), celebrate, quest, toast, sfx, off: REPLAY });
 
 function renderPreview(text) {
   const pre = $('enc-preview');
@@ -4145,6 +4154,8 @@ transcript.onSkills = () => {
   guild.ui.skills = { ...(guild.ui.skills || {}), view: 'cands' };
   guild.open('skills');
 };
+// a candidate's card: "make skill" opens the new 🃏 session, "open" goes to the one that makes it
+transcript.onOpenSession = (id) => focusSession(id);
 // the waiting card's stop button: only the prohibition suggestions stop, the turn goes on
 transcript.onRulesStop = () => {
   if (focusId) api('POST', `/api/sessions/${focusId}/rules/scan-stop`, {}).catch((err) => toast(err.message, C.red));

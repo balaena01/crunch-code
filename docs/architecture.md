@@ -242,7 +242,7 @@ PATCH /api/sessions/:id {equipments:[ids]}    セッションの装備（次の�
 
 ## スキル
 
-`server/skills/`: `index.js`（場所: リポジトリの `.crunch-code/skills/`、データフォルダの `skills/`、Claude Code の `.claude/skills/` と Codex の `.agents/skills/`（読むだけ）、CLI の個人スキル。1つの名前につき1つを渡す（`givenSkills`）。SKILL.md の頭の読み取り、前の置き場所からの引き継ぎ（`migrateHome`）、ACP の指示の文、自前のループの一覧と `use_skill`）、`links.js`（ターンごとのリンクのフォルダ `skill-links/<id>/.claude/skills/<名前>`: Claude Code には `--add-dir`、Codex には `skills/extraRoots/set`。プロセスが終わったらリンクを外してから空のフォルダを消す。起動時に残りを消す）、`usage.js`（ツールの呼び出しから「使った」を見分ける、回数と LV、`skills/usage.json`）、`turn.js`（1ターンに1回数え、`tool.call` にカードを付ける）、`api.js`（GUILD → SKILLS）。画面は `web/js/skills.js`。ハーネスの `CAPS.skills` は `'claude'`・`'roots'`・`'text'`（言わないハーネスは `'text'`）。詳しくは [skills.md](skills.md)。
+`server/skills/`: `index.js`（場所: リポジトリの `.crunch-code/skills/`、データフォルダの `skills/`、Claude Code の `.claude/skills/` と Codex の `.agents/skills/`（読むだけ）、CLI の個人スキル。1つの名前につき1つを渡す（`givenSkills`）。SKILL.md の頭の読み取り、前の置き場所からの引き継ぎ（`migrateHome`）、ACP の指示の文、自前のループの一覧と `use_skill`）、`links.js`（ターンごとのリンクのフォルダ `skill-links/<id>/.claude/skills/<名前>`: Claude Code には `--add-dir`、Codex には `skills/extraRoots/set`。プロセスが終わったらリンクを外してから空のフォルダを消す。起動時に残りを消す）、`usage.js`（ツールの呼び出しから「使った」を見分ける、回数と LV、`skills/usage.json`）、`turn.js`（1ターンに1回数え、`tool.call` にカードを付ける）、`suggest.js`（候補）、`smith.js`（スキルのセッション `kind: 'skill'`: 候補から作る・直す、下書きはそのセッションのスクラッチ、ターンのあとの下書きの検査、「入れますか？」（入れる・直してもらう・試す・やめる）。書き込みの柵は `approvals.js` の `setFenceOf`）、`api.js`（GUILD → SKILLS）。画面は `web/js/skills.js` と `web/js/skill-smith.js`（「入れますか？」）。ハーネスの `CAPS.skills` は `'claude'`・`'roots'`・`'text'`（言わないハーネスは `'text'`）。詳しくは [skills.md](skills.md)。
 
 ```
 GET    /api/skills?session=<id>                 デッキ（スキル、カードの数字、AI ごとの渡し方）

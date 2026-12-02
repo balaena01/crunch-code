@@ -100,6 +100,77 @@ html.is-mobile .sk-cand-acts .chip { flex: 1 1 30%; }
 .sk-cand-tag { color: var(--mint) !important; }
 .sk-cand-old { margin-top: 12px; }
 .sk-cand-old summary { cursor: pointer; color: var(--dim); font-size: 12px; margin-bottom: 6px; }
+.sk-cand.made { border-left-color: var(--mint); }
+.sk-cand.made .sk-cand-state { color: var(--mint); }
+.sk-cand-acts .chip[data-act="make"] { border-color: var(--lemon); color: var(--lemon); font-weight: 700; }
+.sk-cand-err { color: var(--red, #ff8a8a); font-size: 11px; overflow-wrap: anywhere; }
+.sk-fix { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.sk-fix-text { width: 100%; box-sizing: border-box; }
+
+/* a skill session's tab: smaller, right after the session it came from (web/js/sessions.js) */
+.stab.stab-skill { min-width: 0; max-width: 190px; transform: scale(0.92); transform-origin: left center; border-style: dashed; }
+.stab.stab-skill:hover { transform: scale(0.92) translateY(-1px); }
+
+/* "install it?" (web/js/skill-smith.js): the black mono look; colour only on the card, the marks and the go button.
+   Not a warning. On a phone it fills the screen; only the middle scrolls, never sideways */
+.sm { position: fixed; inset: 0; z-index: 47; display: flex; align-items: center; justify-content: center; box-sizing: border-box; padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); background: rgba(0, 0, 0, 0.72); color: var(--ink, #f1f1ea); font-family: var(--body, monospace); }
+.sm[hidden] { display: none; }
+.sm.busy { cursor: progress; }
+.sm-card { width: min(760px, 100%); max-height: 100%; display: flex; flex-direction: column; overflow: hidden; background: var(--bg, #08090a); border: 1px solid var(--line, #34363a); border-top: 3px solid var(--lemon, #ffe14f); box-shadow: 0 0 0 1px #000, 0 10px 40px rgba(0, 0, 0, 0.6); }
+.sm-head { display: flex; align-items: baseline; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.sm-title { font: 700 13px var(--mono); color: var(--lemon); letter-spacing: 0.04em; }
+.sm-q { flex: 1; font-weight: 700; }
+.sm-x { background: none; border: 0; color: var(--dim); font-size: 20px; line-height: 1; cursor: pointer; padding: 0 4px; }
+.sm-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+.sm-top { display: flex; gap: 12px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-left: 4px solid var(--sk, #ffe14f); background: var(--panel); }
+.sm-icon { font-style: normal; font-size: 30px; line-height: 1; }
+.sm-who { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sm-name { font: 700 15px var(--mono); overflow-wrap: anywhere; }
+.sm-desc { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+.sm-from { color: var(--dim); overflow-wrap: anywhere; }
+.sm-problems { padding: 8px 12px; border: 1px solid var(--line); border-left: 3px solid var(--orange, #ffb454); }
+.sm-problems ul { margin: 4px 0 0; padding-left: 4px; list-style: none; }
+.sm-problems li { overflow-wrap: anywhere; }
+.sm-bad { margin: 0; color: var(--orange, #ffb454); font-weight: 700; }
+.sm-place { margin: 0; padding: 8px 12px 10px; border: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sm-place legend { padding: 0 4px; color: var(--dim); font-size: 12px; }
+.sm-radio { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; padding: 4px 6px; border: 1px solid transparent; }
+.sm-radio.on { border-color: var(--lemon); }
+.sm-radio-txt { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.sm-radio-txt code { color: var(--dim); font-size: 11px; overflow-wrap: anywhere; }
+.sm-warn { color: var(--orange, #ffb454); }
+.sm-check { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+.sm-prohibited { padding: 6px 10px; border: 1px dashed var(--orange, #ffb454); }
+.sm-prohibited p { margin: 0 0 4px; color: var(--orange, #ffb454); }
+.sm-prohibited ul { margin: 0 0 6px; padding-left: 18px; }
+.sm-label { display: block; color: var(--dim); font-size: 12px; margin-bottom: 4px; }
+.sm-check-row { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.sm-chk { font: 12px var(--mono); }
+.sm-chk.ok { color: var(--mint, #7ee787); }
+.sm-chk.bad { color: var(--orange, #ffb454); }
+.sm-note { color: var(--dim); font-size: 12px; }
+.sm-tests { display: flex; flex-direction: column; gap: 6px; }
+.sm-test { padding: 6px 10px; border: 1px solid var(--line); border-left: 3px solid var(--line); display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sm-test.ok { border-left-color: var(--mint, #7ee787); }
+.sm-test.bad { border-left-color: var(--orange, #ffb454); }
+.sm-cmd { font: 11px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sm-res { color: var(--dim); }
+.sm-out summary, .sm-file summary { cursor: pointer; color: var(--dim); font-size: 12px; }
+.sm-out pre, .sm-pre { margin: 4px 0 0; padding: 6px 8px; background: var(--bg2, #111214); border: 1px solid var(--line); font: 11px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; }
+.sm-test-btn { align-self: flex-start; }
+.sm-files { display: flex; flex-direction: column; gap: 4px; }
+.sm-ask textarea { width: 100%; box-sizing: border-box; background: var(--bg2, #111214); color: var(--ink); border: 1px solid var(--line); font: 13px var(--body); padding: 6px 8px; }
+.sm-ask, .sm-cancel { padding: 8px 12px; border: 1px solid var(--lemon); display: flex; flex-direction: column; gap: 6px; }
+.sm-cancel p { margin: 0; }
+.sm-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.sm-err { margin: 0; color: var(--red, #ff8a8a); overflow-wrap: anywhere; }
+.sm-foot { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); }
+.sm-install:not(:disabled) { border-color: var(--lemon); color: #08090a; background: var(--lemon); font-weight: 700; }
+.sm-reopen { position: fixed; z-index: 46; right: max(16px, env(safe-area-inset-right)); bottom: calc(96px + env(safe-area-inset-bottom)); padding: 8px 14px; border: 1px solid var(--lemon); background: var(--bg, #08090a); color: var(--lemon); font: 700 12px var(--mono); cursor: pointer; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.6); }
+.sm-reopen[hidden] { display: none; }
+html.is-mobile .sm { padding: 0; }
+html.is-mobile .sm-card { width: 100%; height: 100%; border-left: 0; border-right: 0; }
+html.is-mobile .sm-foot .chip { flex: 1 1 30%; }
 
 /* phone: two cards a row; the contents are a sheet over the deck, with a back button */
 html.is-mobile .sk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
