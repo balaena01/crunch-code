@@ -882,7 +882,8 @@ html.is-mobile .enc-btn .enc-short { display: inline; }
 }
 #input:focus { border-bottom-color: var(--acc); }
 /* the prompt */
-.input-wrap::before { content: ">"; position: absolute; left: 4px; top: 7px; font: 16px/1.4 var(--display); color: var(--acc); pointer-events: none; z-index: 1; }
+/* --ql-push: the queued prompts' list above the input (main.js pushPrompt) */
+.input-wrap::before { content: ">"; position: absolute; left: 4px; top: calc(7px + var(--ql-push, 0px)); font: 16px/1.4 var(--display); color: var(--acc); pointer-events: none; z-index: 1; }
 #input::placeholder { color: var(--dim); }
 
 .input-wrap { display: flex; flex-direction: column; gap: 6px; }
@@ -960,8 +961,44 @@ html.is-mobile .enc-btn .enc-short { display: inline; }
 .send:hover, .stop:hover { filter: brightness(1.15); }
 .send:active, .stop:active { filter: brightness(0.8); }
 .stop { display: none; background: transparent; color: var(--red); border: 2px solid var(--red); }
-body.busy .send { display: none; }
 body.busy .stop { display: flex; }
+/* while the AI works (main.js paintSendBtn): SEND becomes QUEUE (the prompt waits for the next turn), TELL NOW stands
+   under it where the agent can take a message in the middle of a turn, and STOP stays. Three buttons share the
+   column, so the letters are smaller */
+.steer { display: none; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 2px solid var(--cyan); background: transparent; color: var(--cyan); font-family: var(--display); letter-spacing: 0.04em; transition: filter 0.08s; }
+.steer small { font-family: var(--mono); font-size: 9px; letter-spacing: 0; opacity: 0.85; }
+.steer:hover { filter: brightness(1.15); }
+.steer:active { filter: brightness(0.8); }
+body.busy .steer:not([hidden]) { display: flex; }
+.send.queue { background: transparent; color: var(--acc); border: 2px solid var(--acc); }
+body.busy :is(.send, .steer, .stop) { font-size: 16px; gap: 2px; }
+body.busy .stop { font-size: 22px; }
+
+/* prompts queued while the AI works, above the input (main.js renderQueue): small, one line each */
+.queue-list { display: flex; flex-direction: column; gap: 2px; padding: 3px 6px; border: 1px dashed color-mix(in srgb, var(--cyan) 55%, var(--line)); font: 11px/1.5 var(--mono); color: var(--ink); min-width: 0; }
+.queue-list[hidden] { display: none; }
+.ql-head { display: flex; gap: 8px; align-items: baseline; min-width: 0; color: var(--dim); }
+.ql-head b { flex: none; color: var(--cyan); font-weight: 700; }
+.ql-head span, .ql-text, .ql-note { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ql-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.ql-n { flex: none; font-style: normal; color: var(--cyan); }
+.ql-text { flex: 1; }
+.ql-att { flex: none; color: var(--dim); }
+.ql-btn { flex: none; background: transparent; border: 1px solid var(--line); color: var(--dim); font: 10px/1.4 var(--body); padding: 1px 7px; }
+.ql-btn:hover { border-color: var(--cyan); color: var(--ink); }
+.ql-btn.go { border-color: var(--cyan); color: var(--cyan); }
+.ql-row.editing { align-items: stretch; }
+.ql-edit { flex: 1; min-width: 0; resize: none; background: var(--bg2); color: var(--ink); border: 1px solid var(--cyan); font: 12px/1.5 var(--body); padding: 2px 6px; outline: none; }
+.ql-note { color: var(--red); }
+
+/* the LOG: what you told the running turn (TELL NOW), and the YOU line of a turn that began from the queue */
+.steer-line { display: flex; gap: 8px; align-items: baseline; font: 12px/1.5 var(--body); color: var(--ink); border-left: 3px solid var(--cyan); padding: 4px 10px; background: color-mix(in srgb, var(--cyan) 7%, transparent); border-radius: 4px; min-width: 0; }
+.steer-line i { font-style: normal; color: var(--cyan); }
+.steer-line .st-text { min-width: 0; overflow-wrap: anywhere; }
+.steer-line .st-state { flex: none; margin-left: auto; font-style: normal; font-size: 11px; color: var(--dim); }
+.steer-line.read .st-state { color: var(--cyan); }
+.steer-line.moved .st-state { color: var(--orange); }
+.msg.user .score.queued { color: var(--cyan); }
 
 /* ── shop ────────────────────────────────────────────── */
 .modal {
@@ -1152,6 +1189,7 @@ html.is-narrow .input-tools .ctx-btn { margin-left: 0; }
 html.is-narrow .input-tools .tool-btn { max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html.is-narrow .actions { width: 92px; }
 html.is-narrow :is(.send, .stop) { font-size: 24px; }
+html.is-narrow body.busy :is(.send, .steer, .stop) { font-size: 14px; }
 @media (max-width: 900px) {
   html.is-narrow .brand-text { display: none; }
 }
@@ -1372,6 +1410,7 @@ html.is-mobile .input-tools { flex-wrap: nowrap; overflow-x: auto; scrollbar-wid
 html.is-mobile .input-tools > * { flex: none; }
 html.is-mobile .actions { width: auto; height: auto; flex-direction: column; }
 html.is-mobile :is(.send, .stop) { font-size: 16px; padding: 0 12px; }
+html.is-mobile body.busy :is(.send, .steer, .stop) { font-size: 13px; padding: 2px 8px; }
 /* the composer at rest (main.js composerRest): one line high, the mic where SEND is, only the model under it, so the
    LOG gets the room. A running turn still shows STOP; without voice input SEND stays */
 .mic { display: none; }
@@ -1380,6 +1419,10 @@ html.is-mobile .composer.rest .input-tools > :not(#btn-model) { display: none; }
 html.is-mobile .composer.rest:not(.voiceless) .send { display: none; }
 html.is-mobile .composer.rest:not(.voiceless) .mic { display: flex; align-items: center; justify-content: center; flex: 1; min-width: 52px; padding: 0 10px; border: 2px solid var(--acc); background: transparent; color: var(--acc); font-size: 20px; }
 html.is-mobile body.busy .composer.rest .mic { display: none; }
+/* at rest while the AI works: STOP only (TELL NOW comes back when the composer wakes), and the queued prompts as
+   their count on one line */
+html.is-mobile .composer.rest .steer { display: none; }
+html.is-mobile .composer.rest .queue-list :is(.ql-row, .ql-note, .ql-head span) { display: none; }
 html.is-mobile .composer.rest .mic:active { background: var(--acc); color: var(--on); }
 /* STATUS page, top to bottom: くじら + COMBO, QUEST LOG, the ticker, ARENA (at the bottom, where the thumb
    reaches; the page's bottom padding keeps it above the home bar) */

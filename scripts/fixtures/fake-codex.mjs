@@ -13,6 +13,10 @@
 // JSON that fits the schema (verdicts for every "### tN" in the prompt).
 // Skills: skills/extraRoots/set is kept (the answer says roots=…), skills/list lists <cwd>/.agents/skills and the
 // extra folders, and "[skill:<name>]" in the prompt reads that skill's SKILL.md with a shell command.
+// Instructions during a turn: turn/steer {threadId, expectedTurnId, input} is taken while a turn runs and its
+// expectedTurnId is that turn's id (turn/start answers with the real id), else an error as Codex gives it.
+// "steer-wait" in the prompt: the turn waits up to 5 s for a turn/steer, then answers "steered: <its text>"
+// ("steered: none" when none came).
 import readline from 'node:readline';
 import fsMod from 'node:fs';
 import pathMod from 'node:path';
@@ -92,13 +96,33 @@ const ask = (method, params) =>
     out({ id, method, params });
   });
 
-async function runTurn(params, thread) {
+async function runTurn(params, thread, turnId) {
   const threadId = params.threadId;
-  const turnId = `turn_${Date.now()}`;
-  current = { threadId, turnId, interrupted: false };
+  current = { threadId, turnId, interrupted: false, steers: [], onSteer: null };
   const text = (params.input || []).filter((i) => i.type === 'text').map((i) => i.text).join(' ');
   const images = (params.input || []).filter((i) => i.type === 'localImage' || i.type === 'image').length;
   notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+  if (text.includes('steer-wait')) {
+    const turn = current;
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a0', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a0', delta: 'Working on it. ' });
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a0', text: 'Working on it. ' } });
+    if (!turn.steers.length) {
+      await new Promise((resolve) => {
+        turn.onSteer = resolve;
+        setTimeout(resolve, 5000);
+      });
+    }
+    turn.onSteer = null;
+    if (turn.interrupted) return;
+    const answer = `steered: ${turn.steers.length ? turn.steers.join(' / ') : 'none'}`;
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: answer });
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: answer } });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+    return;
+  }
   if (params.outputSchema) {
     const props = params.outputSchema.properties || {};
     const ids = [...text.matchAll(/^### (t\d+)/gm)].map((m) => m[1]);
@@ -259,8 +283,20 @@ rl.on('line', (line) => {
   }
   if (method === 'turn/start') {
     const thread = threads.get(params.threadId) || { instructions: '', resumed: false };
-    out({ id, result: { turn: { id: 'pending', status: 'inProgress', items: [], error: null } } });
-    runTurn(params, thread);
+    const turnId = `turn_${Date.now()}`;
+    out({ id, result: { turn: { id: turnId, status: 'inProgress', items: [], error: null } } });
+    runTurn(params, thread, turnId);
+    return;
+  }
+  // an instruction for the running turn: only that turn, and not empty (the errors as Codex words them)
+  if (method === 'turn/steer') {
+    const input = Array.isArray(params.input) ? params.input : [];
+    if (!current || current.threadId !== params.threadId) return out({ id, error: { code: -32600, message: 'no active turn to steer' } });
+    if (params.expectedTurnId !== current.turnId) return out({ id, error: { code: -32600, message: `expected active turn id \`${params.expectedTurnId}\` but found \`${current.turnId}\`` } });
+    if (!input.length) return out({ id, error: { code: -32600, message: 'input must not be empty', data: { codexErrorInfo: 'emptyInput' } } });
+    current.steers.push(input.filter((i) => i.type === 'text').map((i) => i.text).join(' '));
+    out({ id, result: { turnId: current.turnId } });
+    if (current.onSteer) current.onSteer();
     return;
   }
   if (method === 'turn/interrupt') {

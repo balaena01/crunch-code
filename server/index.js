@@ -139,7 +139,8 @@ harnesses.refreshAll().catch(() => {});
 //   scratch   the session's scratch folder (DATA_DIR/scratch/<id>): our loop's file tools may use it, and
 //             the agent is told to put its temporary files there (a session turn; RAID workers have none)
 // notice: words a harness hears before the prompt (sessions.js harnessNotice: actions a prohibition stopped last turn)
-function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '' }) {
+// inbox: the steers you send while the turn runs (sessions.js makeInbox; only for a turn that can read them)
+function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', inbox = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   if (m.provider === 'harness') {
     // the harness runs its own loop and tools in the folder; we add the scratch folder, the repository's rules
@@ -150,11 +151,11 @@ function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPAC
       if (ev && ev.type === 'limit') noteLimit(ev);
       emit(ev);
     };
-    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch, notice });
+    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch, notice, inbox });
   }
-  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit, workspace });
+  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit, workspace, inbox });
   const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch };
-  return runAgentTurn({ config, messages, emit, signal, approve });
+  return runAgentTurn({ config, messages, emit, signal, approve, inbox });
 }
 
 // sessions used to live under workspaces/<folder>-<hash>/sessions; fold them into one list
@@ -984,6 +985,24 @@ async function route(req, res, url) {
       rulesCall(() => removeItem(root, sub));
       return sendJson(res, 200, changed(rulesView(s)));
     }
+  }
+  // prompts sent while a turn runs (sessions.js): A. the queue, sent as the next turn when this one ends with ok or
+  // error; B. steer, read by the running turn before its next model call (queued as A when it cannot read them)
+  //   POST   /api/sessions/:id/queue {content, display} → {mode:'queued', item} | {mode:'started', turnId} (no turn
+  //          running); 409 err.queueFull (3 waiting), 409 err.queueCharacter (a character session)
+  //   PATCH  /api/sessions/:id/queue/:qid {text} → {item}   the typed text only; 404 err.queueGone (already sent)
+  //   DELETE /api/sessions/:id/queue/:qid → {ok}
+  //   POST   /api/sessions/:id/queue/:qid/send → {turnId}    send it now; 409 err.turnRunning while a turn runs
+  //   POST   /api/sessions/:id/steer {content, display} → {mode:'steer', id} | {mode:'queued', item} | {mode:'started', turnId}
+  const qm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/(queue|steer)(?:\/(q[0-9a-f]{6})(\/send)?)?$/);
+  if (qm) {
+    const [, id, what, qid, send] = qm;
+    const started = (r) => sendJson(res, r.mode === 'started' ? 202 : 200, r);
+    if (what === 'queue' && !qid && m === 'POST') return started(store.enqueue(id, await readJson(req), { uiLang: reqLang(req) }));
+    if (what === 'steer' && !qid && m === 'POST') return started(store.steer(id, await readJson(req), { uiLang: reqLang(req) }));
+    if (what === 'queue' && qid && !send && m === 'PATCH') return sendJson(res, 200, store.editQueued(id, qid, await readJson(req, 256 * 1024)));
+    if (what === 'queue' && qid && !send && m === 'DELETE') return sendJson(res, 200, store.unqueue(id, qid));
+    if (what === 'queue' && qid && send && m === 'POST') return sendJson(res, 202, store.sendQueued(id, qid, { uiLang: reqLang(req) }));
   }
   const sm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})(?:\/(turn|turns|stream|abort|context))?$/);
   if (sm) {
