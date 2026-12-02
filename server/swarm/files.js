@@ -1,0 +1,165 @@
+// The Swarm's files in a git repository on a branch (GitPlace). Each agent works in its own git worktree under
+// DATA_DIR (a branch from the folder's commit); nothing is written into the folder while the Swarm runs.
+//   - A task that finishes ok: the files it held are committed in the agent's worktree (only those paths: the index
+//     is emptied first and the commit names them), that commit is cherry-picked onto the shared branch.
+//   - A task that fails, is released or is taken back: its files go back to the agent's last commit.
+//   - Reading the board, starting a task and taking paths bring the shared branch into the agent's worktree.
+//   - At the end the shared branch is merged into the folder with one --no-ff merge (after the MERGE TITAN), unless
+//     the folder has uncommitted changes in a file the Swarm changed.
+// git runs through execFile (worktree.js), never a shell.
+import fs from 'node:fs';
+import path from 'node:path';
+import { Worktrees, dirtyFiles, cleanupRecorded } from '../orchestrator/worktree.js';
+import { SWARM_RUNS_DIR } from './events.js';
+
+export class GitPlace {
+  // iso: detect() of the folder (isolation 'worktree'); id: the Swarm's id
+  constructor({ iso, id }) {
+    this.iso = iso;
+    this.id = id;
+    this.record = {};
+    this.wts = new Worktrees({ repo: iso.repo, runId: `swarm-${id}`, record: this.record });
+    this.roots = new Map(); // agent → { wt, root, branch }
+    this.int = null;
+  }
+
+  async setup(agents) {
+    const { baseCommit } = this.iso;
+    this.int = await this.wts.addBranch({ name: 'shared', base: baseCommit, who: 'swarm' });
+    for (const a of agents) {
+      const w = await this.wts.addBranch({ name: `agent-${a}`, base: baseCommit, who: a });
+      this.roots.set(a, { wt: w.path, root: path.join(w.path, this.iso.sub), branch: w.branch });
+    }
+  }
+
+  rootOf(agent) {
+    const r = this.roots.get(agent);
+    return r ? r.root : null;
+  }
+
+  gitPath(rel) {
+    return this.iso.sub ? path.posix.join(this.iso.sub.replace(/\\/g, '/'), rel) : rel;
+  }
+
+  // the shared branch (finished tasks) into the agent's worktree → '' or a note for the agent
+  async sync(agent) {
+    const r = this.roots.get(agent);
+    if (!r) return '';
+    const m = await this.wts.merge(r.wt, this.int.branch, 'Crunch Code Swarm: bring in finished work', agent);
+    if (m.ok) return '';
+    await this.wts.abortMerge(r.wt);
+    return ` Could not bring in the newest finished work (${m.conflicts.join(', ') || m.error || '?'}); you see an older version.`;
+  }
+
+  // these paths (relative to the folder), back to the agent's last commit
+  async undo(agent, rels) {
+    const r = this.roots.get(agent);
+    if (!r) return;
+    for (const rel of rels) {
+      const f = this.gitPath(rel);
+      const t = await this.wts.g(['cat-file', '-e', `HEAD:${f}`], r.wt);
+      if (!t.code) await this.wts.g(['checkout', 'HEAD', '--', f], r.wt);
+      else fs.rmSync(path.join(r.wt, f), { force: true });
+    }
+  }
+
+  // a task finished ok: commit only the paths it held, then put that commit on the shared branch.
+  // → { ok, note, files } ; ok false: { why } (the commit failed, or a conflict on the shared branch)
+  async commitTask(agent, rels, message) {
+    const r = this.roots.get(agent);
+    if (!r || !rels.length) return { ok: true, note: 'no files changed', files: [] };
+    // a held path the agent never wrote (not on disk, not in its last commit) would make `git add` fail for all
+    const files = [];
+    for (const rel of rels) {
+      const f = this.gitPath(rel);
+      if (fs.existsSync(path.join(r.wt, f)) || !(await this.wts.g(['cat-file', '-e', `HEAD:${f}`], r.wt)).code) files.push(f);
+    }
+    if (!files.length) return { ok: true, note: 'no files changed', files: [] };
+    // the index back to the last commit, then only the held paths staged: nothing else goes into the commit
+    await this.wts.g(['reset', '-q'], r.wt);
+    await this.wts.g(['add', '-A', '--', ...files], r.wt);
+    const q = await this.wts.g(['diff', '--cached', '--quiet'], r.wt);
+    if (q.code === 0) return { ok: true, note: 'no files changed', files: [] };
+    const c = await this.wts.g([...this.wts.ident(agent), 'commit', '-q', '--no-verify', '-m', message], r.wt);
+    if (c.code) return { ok: false, why: `commit failed: ${(c.stderr || c.stdout).trim().slice(0, 200)}` };
+    const sha = (await this.wts.g(['rev-parse', 'HEAD'], r.wt)).stdout.trim();
+    const pick = await this.wts.g([...this.wts.ident(agent), 'cherry-pick', sha], this.int.path);
+    if (pick.code) {
+      const u = await this.wts.g(['diff', '--name-only', '--diff-filter=U'], this.int.path);
+      await this.wts.g(['cherry-pick', '--abort'], this.int.path);
+      return { ok: false, why: `conflict in ${u.stdout.trim().split('\n').filter(Boolean).join(', ') || '?'}` };
+    }
+    return { ok: true, note: `${files.join(', ')} went into the shared branch`, files };
+  }
+
+  // what the MERGE TITAN shows
+  async preview() {
+    const { baseCommit } = this.iso;
+    return { stat: await this.wts.diffStat(baseCommit, this.int.branch), dels: await this.wts.deletions(baseCommit, this.int.branch) };
+  }
+
+  // the shared branch into the folder (when `merge` is true and something changed), worktrees away.
+  // ask(changed) → 'allow' | 'deny' (the MERGE TITAN). keepAgents: agents whose branch stays (a merge of theirs failed)
+  async finish({ merge, ask, message, keepAgents = [] }) {
+    if (!this.int) return { status: 'none' };
+    const { repo, baseCommit, branch } = this.iso;
+    let out = { status: 'none' };
+    const n = await this.wts.count(baseCommit, this.int.branch);
+    if (n > 0 && merge) {
+      const changed = await this.wts.changedFiles(baseCommit, this.int.branch);
+      const dirty = new Set(await dirtyFiles(repo));
+      const overlap = changed.filter((f) => dirty.has(f));
+      if (overlap.length) out = { status: 'blocked-dirty', files: overlap.slice(0, 8) };
+      else if ((await ask(changed)) === 'deny') out = { status: 'denied' };
+      else out = await this.wts.mergeIntoFolder({ ref: this.int.branch, message, branch });
+      if (out.status === 'merged') out.files = changed.slice(0, 20);
+    } else if (n > 0) out = { status: 'kept' };
+    // branches: the shared one stays unless it is in the folder now; an agent's stays when a merge of its failed
+    const keep = new Set();
+    if (n > 0 && out.status !== 'merged') {
+      keep.add(this.int.branch);
+      out.branch = this.int.branch;
+    }
+    for (const a of keepAgents) if (this.roots.get(a)) keep.add(this.roots.get(a).branch);
+    await this.wts.removeAll().catch(() => {});
+    await this.wts.deleteBranches(keep).catch(() => {});
+    return out;
+  }
+
+  // STOP or a failure before the end: worktrees away, branches with commits kept
+  async drop() {
+    if (!this.int) return { status: 'none' };
+    const { baseCommit } = this.iso;
+    const n = await this.wts.count(baseCommit, this.int.branch).catch(() => 0);
+    const keep = new Set(n > 0 ? [this.int.branch] : []);
+    await this.wts.removeAll().catch(() => {});
+    await this.wts.deleteBranches(keep).catch(() => {});
+    return n > 0 ? { status: 'kept', branch: this.int.branch } : { status: 'none' };
+  }
+}
+
+// after a restart: a Swarm that was still running left worktrees; remove them, keep branches with commits
+export async function recoverSwarms() {
+  let ids = [];
+  try {
+    ids = fs.readdirSync(SWARM_RUNS_DIR);
+  } catch {
+    return [];
+  }
+  const done = [];
+  for (const id of ids) {
+    const f = path.join(SWARM_RUNS_DIR, id, 'run.json');
+    let rec = null;
+    try {
+      rec = JSON.parse(fs.readFileSync(f, 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!rec || rec.status !== 'running' || !rec.repo) continue;
+    await cleanupRecorded({ repo: rec.repo, record: rec.record || {}, runId: `swarm-${id}` }).catch(() => {});
+    rec.status = 'interrupted';
+    fs.writeFileSync(f, JSON.stringify(rec, null, 2));
+    done.push(id);
+  }
+  return done;
+}

@@ -56,6 +56,16 @@ export class SwarmBoard {
       case 'swarm.say':
         this.says.push({ agent: ev.agent, text: ev.text, at: now });
         break;
+      // the session-turn Swarm (server/swarm/run.js): a message on its board, said by the agent that wrote it (the
+      // user's words have no agent on the stage); the agent's turn starting and ending
+      case 'swarm.msg':
+        if (ev.from !== 'you') this.says.push({ agent: ev.from, text: `${ev.to !== 'all' ? `→ ${ev.to === 'you' ? 'YOU' : ev.to}: ` : ''}${ev.text}`, at: now });
+        break;
+      case 'swarm.agent': {
+        const a = this.agents.get(ev.agent);
+        if (a && !a.task) a.state = ev.state === 'working' ? 'claimed' : 'idle';
+        break;
+      }
       case 'swarm.move':
         this.moves++;
         this.marks.push({ agent: ev.agent, at: now, ok: true });
@@ -97,6 +107,7 @@ export class SwarmBoard {
 
   // a task finished: the HP bar loses its share, with a hit that lands on the bar
   hitBoss(t) {
+    if (this.quiet) return; // catching up with a Swarm already under way: no effects for what is past
     const a = this.a;
     const { x, y } = this.hpPos();
     a.shake = Math.max(a.shake, 6);
@@ -111,6 +122,7 @@ export class SwarmBoard {
 
   // a merge landed: a bigger hit, with a flash over the whole stage
   mergeHit(t) {
+    if (this.quiet) return;
     const a = this.a;
     const { x, y } = this.hpPos();
     a.shake = Math.max(a.shake, 12);
@@ -128,6 +140,7 @@ export class SwarmBoard {
 
   // the goal is reached: the boss goes down
   bossDown() {
+    if (this.quiet) return;
     const a = this.a;
     const { x, y } = this.hpPos();
     a.shake = Math.max(a.shake, 16);

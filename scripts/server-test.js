@@ -681,7 +681,7 @@ const PORT = await pickPort(4100, 80);
 let server = null;
 // more: env for this start only (the GOALS check turns the goals on: CRUNCH_TEST_GOALS)
 async function startServer(more = {}) {
-  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off' };
+  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_TEST_SWARM_LIMIT_MS: '1500' };
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   server.stderr.on('data', (d) => (err += d));
@@ -3135,112 +3135,292 @@ async function kernelWitnessChecks({ hasGit, makeRepo }) {
   const kinds = (k) => swEvs.filter((e) => e.type === k).length;
   check(kinds('swarm.start') === 1 && kinds('swarm.post') === 7 && kinds('swarm.refused') === 2 && kinds('swarm.flow') === 1 && kinds('swarm.merge') === 2 && kinds('swarm.end') === 1,
     `the Swarm's stream tells the story (${['swarm.post', 'swarm.refused', 'swarm.flow', 'swarm.merge', 'swarm.end'].map((k) => `${k} ${kinds(k)}`).join(', ')})`);
-  // ── the Swarm, round 2 (live): agents choose their operations through tools, each in its own worktree; with
-  // the mock model a fixed policy plays them through the same handlers and write guard; the result goes into
-  // the folder with one merge ──
-  if (hasGit) {
-    const { dir: liveWs, g: lg } = makeRepo('swarm-live');
-    // a run, followed on its stream; answer = the reply to the MERGE TITAN (null: do not answer)
-    const runLive = async ({ goal = 'write the notes', sessionId, answer = 'allow' } = {}) => {
-      const r = await request('POST', '/api/swarm/runs', { mode: 'live', goal, workspace: liveWs, modelRef: 'mock/mock-agent', sessionId, lang: 'en' });
-      r.evs = [];
-      if (r.json && r.json.id) {
-        r.stream = sse('GET', `/api/swarm/runs/${r.json.id}/stream?from=0`, undefined, (ev) => {
-          r.evs.push(ev);
-          if (ev.type === 'approval.request' && answer) request('POST', '/api/approval', { id: ev.id, decision: answer });
-        });
-      }
-      return r;
-    };
-    const waitLive = async (id) => {
-      let r = null;
-      for (let i = 0; i < 400 && id; i++) {
-        r = (await request('GET', `/api/swarm/runs/${id}`)).json;
-        if (r && r.done) break;
-        await sleep(100);
-      }
-      return r && r.summary;
-    };
-    const lv = await runLive();
-    check(lv.status === 201 && lv.json && lv.json.id, `a live Swarm starts (${lv.status} ${lv.body.slice(0, 160)})`);
-    const ls = await waitLive(lv.json && lv.json.id);
-    const outline = path.join(liveWs, 'swarm-out', 'outline.md');
-    const head = lg('log', '-1', '--format=%s').trim();
-    const leftWt = fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${lv.json && lv.json.id}`));
-    const leftBr = lg('branch', '--list', 'crunch-code/*').trim();
-    check(ls && ls.status === 'done' && ls.tasks.join() === 'done,done' && ls.refusals.join() === 'badState,depsNotMet' && ls.covers >= 3 && ls.merge && ls.merge.status === 'merged' && fs.existsSync(outline) && /write the notes/.test(fs.readFileSync(outline, 'utf8')) && fs.existsSync(path.join(liveWs, 'swarm-out', 'notes.md')) && /^Crunch Code Swarm/.test(head) && !leftWt && !leftBr,
-      `the live Swarm: 2 tasks done, the second claim and the early start refused, every write checked with the kernel (covers), the result merged into the folder once, worktrees and branches gone (${JSON.stringify(ls && { status: ls.status, tasks: ls.tasks, refusals: ls.refusals, covers: ls.covers, merge: ls.merge, errors: ls.errors })}, head ${head}, worktree left ${leftWt}, branches ${leftBr || '-'})`);
-    if (lv.stream) await lv.stream.done;
-    const lk = (k) => lv.evs.filter((e) => e.type === k).length;
-    const boss = lv.evs.find((e) => e.type === 'approval.request');
-    check(lk('swarm.post') === 2 && lk('swarm.merge') === 2 && boss && boss.tool === 'merge_worktree' && lk('approval.resolved') === 1,
-      `the same title posted twice became one task, both tasks went into the shared branch, and the merge into the folder waited for the MERGE TITAN (post ${lk('swarm.post')}, merge ${lk('swarm.merge')}, boss ${boss && boss.tool})`);
-    // the starting session in edit mode: the merge goes through by itself
-    const edSes = (await request('POST', '/api/sessions', { workspace: liveWs, permission: 'edit' })).json;
-    const lvE = await runLive({ goal: 'write the notes again', sessionId: edSes && edSes.id, answer: null });
-    const lsE = await waitLive(lvE.json && lvE.json.id);
-    const autoE = lvE.evs.find((e) => e.type === 'approval.auto');
-    check(lsE && lsE.merge && lsE.merge.status === 'merged' && autoE && autoE.decision === 'allow', `a session in edit mode lets the Swarm's merge through by itself (${JSON.stringify(lsE && lsE.merge)}, auto ${autoE && autoE.decision})`);
-    if (edSes) await request('DELETE', `/api/sessions/${edSes.id}`);
-    // the BOSS refused: nothing merged, the result kept on a branch
-    const headD = lg('rev-parse', 'HEAD').trim();
-    const lvD = await runLive({ goal: 'write other notes', answer: 'deny' });
-    const lsD = await waitLive(lvD.json && lvD.json.id);
-    const keptBr = lsD && lsD.merge && lsD.merge.branch;
-    const brThere = keptBr ? lg('branch', '--list', keptBr).trim() : '';
-    check(lsD && lsD.merge && lsD.merge.status === 'denied' && lg('rev-parse', 'HEAD').trim() === headD && brThere,
-      `a refused MERGE TITAN merges nothing and keeps the shared branch (${JSON.stringify(lsD && lsD.merge)}, branch there ${!!brThere})`);
-    if (brThere) lg('branch', '-D', keptBr);
-    // a holder silent past its lease: the kernel takes the task back for another agent ([reclaim]: a 400 ms lease)
-    const lvR = await runLive({ goal: 'take it back [reclaim]' });
-    const lsR = await waitLive(lvR.json && lvR.json.id);
-    if (lvR.stream) await lvR.stream.done;
-    const expired = lvR.evs.filter((e) => e.type === 'swarm.expired');
-    const staleFile = path.join(liveWs, 'swarm-out', 'stale.md');
-    check(lsR && lsR.status === 'done' && lsR.tasks.join() === 'done' && lsR.refusals.join() === 'badState,notOwner' && expired.length === 1 && expired[0].from === 'B' && expired[0].by === 'C'
-      && lsR.mockNotes && /held by B/.test(lsR.mockNotes.early) && /no longer hold task 1/.test(lsR.mockNotes.late) && lsR.merge && lsR.merge.status === 'merged' && fs.existsSync(staleFile) && /^from C/.test(fs.readFileSync(staleFile, 'utf8')),
-      `a task whose holder was silent past its lease: refused while the lease runs, taken back by the kernel after it, the old holder refused, the new holder's work merged (${JSON.stringify(lsR && { status: lsR.status, tasks: lsR.tasks, refusals: lsR.refusals, notes: lsR.mockNotes, merge: lsR.merge && lsR.merge.status })}, expired ${JSON.stringify(expired)})`);
-    const kf = path.join(dataDir, 'swarm', 'runs', lv.json && lv.json.id, 'kernel.jsonl');
-    const krp = fs.existsSync(kf) ? await replayFile(kf) : null;
-    check(krp && krp.moves > 15 && !krp.diffs.length, `the live Swarm's kernel log is on disk and replays with the same answers (${krp ? `${krp.moves} operations, ${krp.diffs.length} different` : 'no file'})`);
-    // STOP right away: nothing merged into the folder, no worktrees left
-    const before = lg('rev-parse', 'HEAD').trim();
-    const lv2 = await runLive();
-    const stop = await request('POST', `/api/swarm/runs/${lv2.json && lv2.json.id}/stop`, {});
-    const ls2 = await waitLive(lv2.json && lv2.json.id);
-    check(stop.status === 200 && ls2 && ls2.status === 'stopped' && lg('rev-parse', 'HEAD').trim() === before && !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${lv2.json && lv2.json.id}`)),
-      `STOP: the live Swarm stops and merges nothing (${stop.status} ${JSON.stringify(ls2 && { status: ls2.status, merge: ls2.merge })})`);
-    // each agent's scratch folder (a model that is not the mock: the runner is called; here a stand-in that records what
-    // it got and tries two writes): scratch/<session>/<swarm id>-<agent>, named in its message; a write there goes
-    // through without swarm_acquire, a write outside the working folder is still refused
-    {
-      const { startLiveSwarm, getLiveRun } = await import('../server/swarm/live.js');
-      const sid = 'abcdefabcdef';
-      const got = [];
-      const runner = async (o) => {
-        const note = o.scratch ? path.join(o.scratch, 'note.md') : null;
-        const inScratch = note ? await o.guardWrite(note, async () => fs.writeFileSync(note, 'a note\n')) : null;
-        const outside = await o.guardWrite(path.join(tmp, 'swarm-elsewhere.txt'), async () => 'written');
-        got.push({ scratch: o.scratch, told: /Temporary files \(notes, logs\) go in your scratch folder/.test(o.messages[0].content), wrote: !!(inScratch && !inScratch.refused && fs.existsSync(note)), outside: outside && outside.refused });
-        await o.extraTools.find((x) => x.def.function.name === 'swarm_done').run({});
-      };
-      const st = await startLiveSwarm({ goal: 'scratch check', workspace: liveWs, model: { provider: 'stand-in', ref: 'stand-in/x', label: 'Stand-in' }, runner, agents: 2, lang: 'en', session: { id: sid, mode: () => 'edit' } });
-      const sw = st.id ? getLiveRun(st.id) : null;
-      for (let i = 0; i < 300 && sw && !sw.summary; i++) await sleep(50);
-      const want = (a) => path.join(dataDir, 'scratch', sid, `${st.id}-${a}`);
-      check(got.length === 2 && got[0].scratch === want('A') && got[1].scratch === want('B') && got.every((g) => g.told && g.wrote && /outside your working folder/.test(g.outside || '')) && sw && sw.summary && sw.summary.status === 'done',
-        `a Swarm agent gets its own scratch folder like a session turn, writes there without swarm_acquire, and nowhere else outside its folder: ${JSON.stringify({ got, status: sw && sw.summary && sw.summary.status, error: st.error })}`);
-      fs.rmSync(path.join(dataDir, 'scratch', sid), { recursive: true, force: true });
-    }
-    // a folder that is not a git repository: refused, with the reason
-    const plainWs = path.join(tmp, 'swarm-plain');
-    fs.mkdirSync(plainWs, { recursive: true });
-    const notRepo = await request('POST', '/api/swarm/runs', { mode: 'live', goal: 'x', workspace: plainWs, modelRef: 'mock/mock-agent', lang: 'en' });
-    check(notRepo.status === 400 && /git/.test(notRepo.body), `the live Swarm refuses a folder that is not a git repository (${notRepo.status} ${notRepo.body.slice(0, 120)})`);
-  }
-  const harnessLive = await request('POST', '/api/swarm/runs', { mode: 'live', goal: 'x', workspace: tmp, modelRef: 'claude-code/default' });
-  check(harnessLive.status === 400 || harnessLive.status === 503, `the live Swarm refuses a harness model (${harnessLive.status})`);
+  if (hasGit) await swarmTurnChecks({ makeRepo, replayFile });
+}
 
+// ── the Swarm as a session turn (⚔ PARTY → SWARM; server/swarm/, docs/internal/swarm-v3.md stage 1a) ──
+// Mock agents in long turns: notes that interrupt a working agent or wake an idle one, free work offered to idle
+// agents, the board in the session's turn (the LOG and its record), each agent's AGENT LOG, the user writing on the
+// board, STOP, the time limit, a restart. Every operation goes through the enforced kernel. No real model.
+async function swarmTurnChecks({ makeRepo, replayFile }) {
+  const { dir: swWs, g: sg } = makeRepo('swarm-turn');
+  const newSes = async (permission = 'edit', orch = {}, workspace = swWs, modelRef = undefined) => (await request('POST', '/api/sessions', { workspace, permission, modelRef, orch: { enabled: true, kind: 'swarm', ...orch } })).json;
+  // one Swarm turn, followed on the session's stream. answer: the reply to every BOSS, or (ev) → the reply (null:
+  // none); onEvent(ev, t)
+  const swarmTurn = async (sid, goal, { answer = 'allow', onEvent = null, wait = true } = {}) => {
+    const t = { evs: [] };
+    t.start = await request('POST', `/api/sessions/${sid}/turn`, { content: goal, display: { text: goal } });
+    t.st = sse('GET', `/api/sessions/${sid}/stream?from=0`, undefined, (ev) => {
+      t.evs.push(ev);
+      const d = ev.type === 'approval.request' ? (typeof answer === 'function' ? answer(ev) : answer) : null;
+      if (d) setTimeout(() => request('POST', '/api/approval', { id: ev.id, decision: d }), 30);
+      if (onEvent) onEvent(ev, t);
+    });
+    if (wait) await t.st.done;
+    return t;
+  };
+  const of = (t, type) => t.evs.filter((e) => e.type === type);
+  const endOf = (t) => of(t, 'swarm.end')[0] || {};
+  const idOf = (t) => (of(t, 'swarm.start')[0] || {}).id || '';
+  const turnsOf = (t, a) => of(t, 'swarm.agent').filter((e) => e.agent === a && e.state === 'working');
+  const agentLog = async (sid, run, a) => (await request('GET', `/api/sessions/${sid}/swarm/agents/${a}?run=${run}`)).json;
+  const lastTurn = async (sid) => {
+    const d = (await request('GET', `/api/sessions/${sid}`)).json;
+    return d && d.turns ? d.turns[d.turns.length - 1] : null;
+  };
+  const done = [];
+
+  // 1. the story: A posts an outline and notes (the notes wait for the outline's artifact); B writes the outline; C
+  // claims it too late and starts the notes too early (both refused), and is woken when the outline is out. "edit"
+  // mode: the writes and the MERGE TITAN go through by themselves
+  {
+    const S = await newSes('edit');
+    done.push(S.id);
+    check(S.orch && S.orch.kind === 'swarm' && S.orch.enabled, `a session takes the PARTY setting SWARM (${JSON.stringify(S.orch)})`);
+    const t = await swarmTurn(S.id, 'write the notes');
+    const end = endOf(t);
+    const id = idOf(t);
+    const refused = of(t, 'swarm.refused').map((e) => `${e.agent}:${e.move}:${e.error}`);
+    const head = sg('log', '-1', '--format=%s').trim();
+    const leftWt = fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`));
+    const leftBr = sg('branch', '--list', 'crunch-code/*').trim();
+    check(end.status === 'done' && end.tasks && end.tasks.done === 2 && end.merge && end.merge.status === 'merged' && end.counts.covers >= 3 && refused.join() === 'C:claim:badState,C:start:depsNotMet'
+      && fs.existsSync(path.join(swWs, 'swarm-out', 'outline.md')) && /write the notes/.test(fs.readFileSync(path.join(swWs, 'swarm-out', 'outline.md'), 'utf8')) && fs.existsSync(path.join(swWs, 'swarm-out', 'notes.md')) && /^Crunch Code Swarm/.test(head) && !leftWt && !leftBr,
+      `a Swarm runs as one session turn: 2 tasks done, the late claim and the early start refused by the kernel, every write checked (covers), the result merged into the folder once, worktrees and branches gone (${JSON.stringify({ end, refused })}, head ${head}, worktree left ${leftWt}, branches ${leftBr || '-'})`);
+    const cWake = turnsOf(t, 'C').map((e) => e.why);
+    const thanks = of(t, 'swarm.msg').find((e) => e.from === 'C' && e.to === 'A');
+    const readA = of(t, 'swarm.read').filter((e) => e.agent === 'A');
+    check(cWake.join() === 'start,wake:ready' && turnsOf(t, 'A').length === 1 && thanks && !readA.length && of(t, 'swarm.post').length === 2,
+      `C is woken when what it waited for is there; a message to A after every task finished wakes nobody (C's turns ${cWake.join()}, A's turns ${turnsOf(t, 'A').length}, thanks ${!!thanks}, read by A ${readA.length})`);
+    const rec = await lastTurn(S.id);
+    const kinds = new Set((rec && rec.events ? rec.events : []).map((e) => e.type));
+    check(rec && rec.kind === 'swarm' && rec.outcome === 'ok' && rec.swarm && rec.swarm.id === id && rec.swarm.status === 'done' && kinds.has('swarm.post') && kinds.has('swarm.msg') && !kinds.has('swarm.move') && !kinds.has('swarm.lock') && /SWARM/.test(t.evs.filter((e) => e.type === 'text.delta').map((e) => e.text).join('')),
+      `the Swarm's turn is kept with its board events (not the arena-only ones) and its report (${JSON.stringify(rec && { kind: rec.kind, outcome: rec.outcome, swarm: rec.swarm && rec.swarm.status })}, ${[...kinds].join(', ')})`);
+    const logC = await agentLog(S.id, id, 'C');
+    const cTurns = ((logC && logC.events) || []).filter((e) => e.type === 'swarm.turn').map((e) => e.why);
+    const cNotes = ((logC && logC.events) || []).filter((e) => e.type === 'swarm.note');
+    check(cTurns.join() === 'start,wake:ready' && cNotes.some((n) => /waited for is there/.test(n.text)) && ((logC && logC.events) || []).some((e) => e.type === 'tool.call' && e.name === 'swarm_finish'),
+      `C's AGENT LOG is kept: its turns, the note that woke it, its tool calls (${cTurns.join()}, notes ${cNotes.length})`);
+    const files = (await request('GET', `/api/sessions/${S.id}/swarm/scratch?run=${id}&agent=A`)).json;
+    const other = await request('GET', `/api/sessions/${S.id}/swarm/scratch?run=sffffff&agent=A`);
+    check(files && (files.files || []).some((f) => f.path === 'plan.md') && other.status === 404, `an agent's scratch folder is listed for its AGENT LOG, and only for this session's Swarm (${JSON.stringify((files && files.files) || []).slice(0, 120)}, other ${other.status})`);
+    const kf = path.join(dataDir, 'swarm', 'runs', id, 'kernel.jsonl');
+    const krp = fs.existsSync(kf) ? await replayFile(kf) : null;
+    check(krp && krp.moves > 15 && !krp.diffs.length, `the Swarm's kernel log is on disk and replays with the same answers (${krp ? `${krp.moves} operations, ${krp.diffs.length} different` : 'no file'})`);
+  }
+
+  // 2. "ask" mode: each write and the MERGE TITAN wait for an answer; a BOSS says which agent asks. A refused TITAN
+  // merges nothing and keeps the shared branch
+  {
+    const S = await newSes('ask');
+    done.push(S.id);
+    const head = sg('rev-parse', 'HEAD').trim();
+    const t = await swarmTurn(S.id, 'write other notes', { answer: (ev) => (ev.tool === 'merge_worktree' ? 'deny' : 'allow') });
+    const asks = of(t, 'approval.request');
+    const writes = asks.filter((e) => e.tool === 'write_file');
+    const end = endOf(t);
+    const br = end.merge && end.merge.branch;
+    check(writes.length >= 2 && writes.every((e) => e.worker && e.worker.swarm && /^.{1,4} [A-E] · /.test(e.worker.label || '')) && asks.some((e) => e.tool === 'merge_worktree') && end.merge && end.merge.status === 'denied' && sg('rev-parse', 'HEAD').trim() === head && br && sg('branch', '--list', br).trim(),
+      `in "ask" mode every write of an agent is a BOSS that names the agent, and a refused MERGE TITAN keeps the result on a branch (${writes.length} writes, ${JSON.stringify(writes[0] && writes[0].worker)}, merge ${JSON.stringify(end.merge)})`);
+    if (br) sg('branch', '-D', br);
+  }
+
+  // 3. a message to a working agent interrupts its turn (the inbox); a message for everyone does not
+  {
+    const S = await newSes('edit');
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'mail it [mail]');
+    const id = idOf(t);
+    const logA = await agentLog(S.id, id, 'A');
+    const notes = ((logA && logA.events) || []).filter((e) => e.type === 'swarm.note');
+    const read = of(t, 'swarm.read').find((e) => e.agent === 'A');
+    check(endOf(t).status === 'done' && notes.length === 1 && notes[0].how === 'interrupt' && /please write mail\.md/.test(notes[0].text) && !/hello everyone/.test(notes[0].text) && read && read.how === 'interrupt' && /got: yes/.test(fs.readFileSync(path.join(swWs, 'swarm-out', 'mail.md'), 'utf8')),
+      `a message to A reaches A in the middle of its turn, and the one for everyone does not (${JSON.stringify(notes.map((n) => ({ how: n.how, text: n.text.slice(0, 80) })))}, read ${JSON.stringify(read)})`);
+  }
+
+  // 4. free work wakes one idle agent; one that ends its turn without taking it is not woken for it again
+  {
+    const S = await newSes('edit');
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'wake them [wake]');
+    const b = turnsOf(t, 'B').map((e) => e.why);
+    const c = turnsOf(t, 'C').map((e) => e.why);
+    check(endOf(t).status === 'done' && b.join() === 'start,wake:task' && c.join() === 'start,wake:task' && turnsOf(t, 'A').length === 1,
+      `new work wakes one idle agent at a time; the one that declined is not woken for it again (B ${b.join()}, C ${c.join()})`);
+  }
+
+  // 5. a holder that ends its turn with a running task is reminded once, then left; its lease runs out ([reclaim]: a
+  // 400 ms lease), another agent is woken for the task, the kernel takes it back, and the old holder hears it
+  {
+    const S = await newSes('edit');
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'take it back [reclaim]');
+    const exp = of(t, 'swarm.expired');
+    const by = exp[0] && exp[0].by;
+    const b = turnsOf(t, 'B').map((e) => e.why);
+    const refused = of(t, 'swarm.refused').map((e) => `${e.agent}:${e.error}`);
+    const stale = path.join(swWs, 'swarm-out', 'stale.md');
+    check(endOf(t).status === 'done' && exp.length === 1 && exp[0].from === 'B' && by && by !== 'B' && b.join() === 'start,wake:remind,wake:lost' && of(t, 'swarm.agent').some((e) => e.agent === 'B' && e.state === 'stalled') && refused.join() === 'C:badState,B:notOwner' && fs.existsSync(stale) && fs.readFileSync(stale, 'utf8').startsWith(`from ${by}`),
+      `a quiet holder: reminded once, then stalled; its lease runs out, ${by || '?'} is woken and takes the task back through the kernel, B hears it lost it and is refused (B's turns ${b.join()}, refused ${refused.join()}, expired ${JSON.stringify(exp)})`);
+  }
+
+  // 6. two agents that only write to each other: the wakes by messages stop, and the Swarm ends by itself
+  {
+    const S = await newSes('edit');
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'talk [chatter]');
+    const wakesA = turnsOf(t, 'A').filter((e) => e.why === 'wake:msg').length;
+    const wakesB = turnsOf(t, 'B').filter((e) => e.why === 'wake:msg').length;
+    const msgs = of(t, 'swarm.msg').length;
+    check(endOf(t).status === 'left' && wakesA <= 3 && wakesB <= 3 && msgs >= 4 && msgs <= 12, `messages alone wake an agent three times in a row at most; the Swarm ends with its work left (A ${wakesA}, B ${wakesB}, messages ${msgs}, ${endOf(t).status})`);
+  }
+
+  // 7. nobody posts anything: the Swarm ends at once, with nothing to merge
+  {
+    const S = await newSes('edit');
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'nothing [empty]');
+    check(endOf(t).status === 'empty' && endOf(t).merge && endOf(t).merge.status === 'none', `a Swarm with no task posted ends by itself (${JSON.stringify(endOf(t))})`);
+  }
+
+  // 8. the user writes on the board while the Swarm works: "@B …" reaches B mid-turn; B answers the user. A wrong
+  // name, a picture: refused. QUEUE still waits for after the Swarm
+  {
+    const S = await newSes('edit');
+    done.push(S.id);
+    const res = {};
+    const t = await swarmTurn(S.id, 'answer me [you]', {
+      onEvent: (ev) => {
+        if (ev.type === 'swarm.status' && ev.status === 'running' && ev.agent === 'B' && !res.sent) {
+          res.sent = true;
+          (async () => {
+            res.bad = await request('POST', `/api/sessions/${S.id}/steer`, { content: '@Z hello', display: { text: '@Z hello' } });
+            res.pic = await request('POST', `/api/sessions/${S.id}/steer`, { content: [{ type: 'text', text: '@B look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }], display: { text: '@B look' } });
+            res.meta = (await request('GET', `/api/sessions/${S.id}`)).json.session;
+            res.q = await request('POST', `/api/sessions/${S.id}/queue`, { content: 'later', display: { text: 'later' } });
+            if (res.q.json && res.q.json.item) await request('DELETE', `/api/sessions/${S.id}/queue/${res.q.json.item.id}`);
+            res.ok = await request('POST', `/api/sessions/${S.id}/steer`, { content: '@B please write hi', display: { text: '@B please write hi' } });
+          })();
+        }
+      },
+    });
+    const you = of(t, 'swarm.msg').find((e) => e.from === 'you');
+    const back = of(t, 'swarm.msg').find((e) => e.to === 'you');
+    const read = of(t, 'swarm.read').find((e) => e.agent === 'B');
+    check(res.ok && res.ok.status === 200 && res.ok.json.mode === 'board' && res.bad && res.bad.status === 400 && res.pic && res.pic.status === 400 && res.meta && res.meta.canSteer && res.meta.steerKind === 'board' && res.q && res.q.json && res.q.json.mode === 'queued'
+      && you && you.to === 'B' && read && back && back.from === 'B' && endOf(t).status === 'done' && /from the user/.test(fs.readFileSync(path.join(swWs, 'swarm-out', 'you.md'), 'utf8')),
+      `the user writes on the board: "@B …" reaches B while it works and B answers the user; an unknown agent and a picture are refused; QUEUE still queues (${JSON.stringify({ ok: res.ok && res.ok.json, bad: res.bad && res.bad.status, pic: res.pic && res.pic.status, kind: res.meta && res.meta.steerKind, q: res.q && res.q.json && res.q.json.mode, you, back, read })})`);
+  }
+
+  // 9. STOP: the agents' turns end, nothing goes into the folder, no worktree is left. While it ran, an agent's AGENT
+  // LOG streamed live
+  {
+    const S = await newSes('edit');
+    done.push(S.id);
+    const head = sg('rev-parse', 'HEAD').trim();
+    let live = null;
+    const t = await swarmTurn(S.id, 'slow work [slow]', {
+      wait: false,
+      onEvent: (ev, tt) => {
+        if (ev.type === 'swarm.status' && ev.status === 'running' && !live) {
+          live = { evs: [] };
+          const run = idOf(tt);
+          live.st = sse('GET', `/api/sessions/${S.id}/swarm/agents/A/stream?run=${run}&from=0`, undefined, (e) => live.evs.push(e));
+          setTimeout(() => {
+            live.st.close();
+            request('POST', `/api/sessions/${S.id}/abort`, {});
+          }, 600);
+        }
+      },
+    });
+    await t.st.done;
+    const end = endOf(t);
+    const id = idOf(t);
+    const streamEnd = of(t, 'stream.end')[0] || {};
+    check(end.status === 'stopped' && streamEnd.outcome === 'aborted' && sg('rev-parse', 'HEAD').trim() === head && !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) && live && live.evs.some((e) => e.type === 'stream.live') && live.evs.some((e) => e.type === 'tool.call'),
+      `STOP ends the Swarm's turn: nothing merged, no worktree left; its AGENT LOG streamed live while it ran (${JSON.stringify({ end: end.status, outcome: streamEnd.outcome, live: live && live.evs.map((e) => e.type).slice(0, 6) })})`);
+  }
+
+  // 10. the time limit (GUILD → SETTINGS; none by default): here a test limit of 1.5 s on [limit]
+  {
+    const cfg = (await request('GET', '/api/orchestrator/config')).json;
+    const bad = await request('PUT', '/api/orchestrator/config', { swarm: { agents: 9 } });
+    check(cfg && cfg.swarm && cfg.swarm.timeLimitMin === 0 && cfg.swarm.agents === 3 && bad.status === 400, `the Swarm has no time limit by default, and its settings are checked (${JSON.stringify(cfg && cfg.swarm)}, agents 9: ${bad.status})`);
+    const S = await newSes('edit');
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'slow work [limit]');
+    check(endOf(t).status === 'limit' && (of(t, 'stream.end')[0] || {}).outcome === 'ok', `a time limit, when one is set, stops the Swarm and ends its turn (${JSON.stringify(endOf(t))})`);
+  }
+
+  // 11. the number of agents and their models, per session (⚔ PARTY menu); what refuses to start
+  {
+    const S = await newSes('edit', { swarm: { agents: 2, models: [null, 'mock/mock-agent'] } });
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'nothing [empty]');
+    const st = of(t, 'swarm.start')[0] || {};
+    check(S.orch.swarm && S.orch.swarm.agents === 2 && (st.agents || []).length === 2, `a session's Swarm runs with the number of agents it set (${JSON.stringify(S.orch.swarm)}, ${(st.agents || []).length} agents)`);
+    const H = await newSes('edit', {}, swWs, 'claude-code/default');
+    done.push(H.id);
+    const th = await swarmTurn(H.id, 'x');
+    const R = await newSes('read');
+    done.push(R.id);
+    const tr = await swarmTurn(R.id, 'x');
+    const plain = path.join(tmp, 'swarm-plain');
+    fs.mkdirSync(plain, { recursive: true });
+    const P = await newSes('edit', {}, plain);
+    done.push(P.id);
+    const tp = await swarmTurn(P.id, 'x');
+    // (these end before the stream is open: their turns' records say how)
+    const recs = await Promise.all([H, R, P].map((x) => lastTurn(x.id)));
+    const err = (rec) => ((rec && rec.events) || []).filter((e) => e.type === 'error').map((e) => e.message).join(' ');
+    check(th && tr && tp && /Claude Code/.test(err(recs[0])) && /READ ONLY|読むだけ/.test(err(recs[1])) && /git/.test(err(recs[2])) && recs.every((rec) => rec && rec.outcome === 'error'),
+      `a Swarm does not start with a Claude Code model (stage 1a), in READ ONLY, or outside a git repository, and says why (${recs.map(err).map((m) => m.slice(0, 60)).join(' | ')})`);
+  }
+
+  // 12. a stand-in model (our loop's runner is called): the Swarm's tools, its rules and the agent's scratch folder in
+  // what it gets, the inbox, the kernel's write check (a write outside the folder refused, one in the scratch folder
+  // not checked)
+  {
+    const { SwarmHost } = await import('../server/swarm/host.js');
+    const got = [];
+    const runner = async (o) => {
+      const note = o.scratch ? path.join(o.scratch, 'note.md') : null;
+      const inScratch = note ? await o.guardWrite(note, async () => fs.writeFileSync(note, 'a note\n')) : null;
+      const outside = await o.guardWrite(path.join(tmp, 'swarm-elsewhere.txt'), async () => 'written');
+      const names = (o.extraTools || []).map((x) => x.def.function.name);
+      got.push({ scratch: o.scratch, told: /Temporary files \(notes, logs\) go in your scratch folder/.test(o.messages[0].content), wrote: !!(inScratch && !inScratch.refused && fs.existsSync(note)), outside: outside && outside.refused, tools: names.includes('swarm_say') && names.includes('swarm_board'), inbox: !!(o.inbox && typeof o.inbox.take === 'function' && typeof o.inbox.onPush === 'function'), steps: o.maxSteps });
+      await o.extraTools.find((x) => x.def.function.name === 'swarm_done').run({});
+      o.emit({ type: 'turn.end', messages: [{ role: 'assistant', content: 'nothing for me' }] });
+    };
+    const standIn = { provider: 'stand-in', ref: 'stand-in/x', label: 'Stand-in', ready: true };
+    const host = new SwarmHost({ settings: { resolve: () => standIn }, runner, config: () => ({}) });
+    const sid = 'abcdefabcdef';
+    const evs = [];
+    await host.run({ s: { id: sid, workspace: swWs, orch: { swarm: { agents: 2 } } }, run: { turnId: 'x', ac: new AbortController() }, content: 'scratch check', display: { text: 'scratch check' }, model: standIn, uiLang: 'en', replyLang: null, emit: (ev) => evs.push(ev), mode: () => 'edit' });
+    const id = (evs.find((e) => e.type === 'swarm.start') || {}).id;
+    const want = (a) => path.join(dataDir, 'scratch', sid, `${id}-${a}`);
+    const end = evs.find((e) => e.type === 'swarm.end') || {};
+    check(got.length === 2 && got[0].scratch === want('A') && got[1].scratch === want('B') && got.every((g) => g.told && g.wrote && g.tools && g.inbox && g.steps === 40 && /outside your working folder/.test(g.outside || '')) && end.status === 'empty',
+      `an agent of our own loop gets the Swarm's tools and rules, its inbox and its own scratch folder; it writes there without swarm_acquire, and nowhere else outside its folder (${JSON.stringify({ got, end: end.status })})`);
+    fs.rmSync(path.join(dataDir, 'scratch', sid), { recursive: true, force: true });
+  }
+
+  // 13. a restart while a Swarm works: its worktrees are removed and the turn is kept as interrupted, still a Swarm's
+  {
+    const S = await newSes('edit');
+    const t = await swarmTurn(S.id, 'slow work [slow]', { wait: false });
+    for (let i = 0; i < 200 && !of(t, 'swarm.status').some((e) => e.status === 'running'); i++) await sleep(50);
+    const id = idOf(t);
+    await stopServer();
+    await startServer();
+    // (the recovery runs right after the start)
+    for (let i = 0; i < 100 && id && fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)); i++) await sleep(100);
+    const rec = await lastTurn(S.id);
+    check(rec && rec.outcome === 'interrupted' && rec.kind === 'swarm' && id && !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)),
+      `after a restart, a Swarm that was cut off leaves no worktree and its turn is kept as an interrupted Swarm (${JSON.stringify(rec && { outcome: rec.outcome, kind: rec.kind })}, worktree ${id && fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`))})`);
+    done.push(S.id);
+  }
+  for (const id of done) await request('DELETE', `/api/sessions/${id}`);
 }
 
 // pure functions: extractJson, ranks, normalizePlan, the policy

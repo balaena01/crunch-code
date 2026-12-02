@@ -1,0 +1,1078 @@
+// The Swarm as one session turn (stage 1a of docs/internal/swarm-v3.md). There is no planner: several agents post,
+// take, work on and finish tasks toward the session's prompt. Each agent is a model in our own loop (or the mock),
+// with the Swarm's operations as tools next to the file tools. Every operation goes through the kernel in enforced
+// mode (server/kernel/gate.js): a refused operation is not carried out and the agent reads why.
+//
+// No rounds. Each agent works in long turns. While a turn runs, three kinds of note reach it by interrupting (the
+// TELL NOW path, agent.inbox): a message to it, something it waited for is there, a task of its was taken back. A
+// note it has not got yet is also added after its next swarm_* result. An agent whose turn ended (idle) is woken
+// with a new turn (its conversation goes on) when a note for it comes, or when free work appears that the agents at
+// work will not take. The Swarm ends when no agent works and nothing would wake one. No time limit unless GUILD →
+// SETTINGS sets one; STOP is the session's STOP.
+//
+// Leases: a claim holds a task for the lease (3 minutes) on the kernel's clock. It is renewed while the holder's
+// turn runs and sends anything (a tool, text, an approval), while the holder waits for a BOSS, and while the task
+// waits for something (a dependency, an await). It runs out only when a holder that is not working holds a task
+// that could run; then another agent may claim it (the kernel takes it back first: expire).
+//
+// Files: server/swarm/files.js (each agent's git worktree, the shared branch, the merge into the folder at the end
+// after the MERGE TITAN). The board's events go into the session's turn (the LOG, its record); each agent's own
+// events go into its AGENT LOG (agent.js), never into the session's stream.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { setMaxListeners } from 'node:events';
+import { Gate, GateRefused } from '../kernel/gate.js';
+import { normPath } from '../kernel/index.js';
+import { SWARM_RUNS_DIR, saveSwarmLog, saveAgentLog } from './events.js';
+import { detect } from '../orchestrator/worktree.js';
+import { requestApproval } from '../approvals.js';
+import { recordKernelRun } from '../kernel/stats.js';
+import { scratchDirOf } from '../tools.js';
+import { msg } from '../i18n.js';
+import { contentText, messageTokens } from '../tokens.js';
+import { resolveReplyLang } from '../languages.js';
+import { GitPlace } from './files.js';
+import { SwarmAgent } from './agent.js';
+import { systemText, firstPrompt, wakePrompt, noteBlock, TOOLS } from './prompts.js';
+import { runMockSwarmTurn } from './mockagents.js';
+
+export const NAMES = ['A', 'B', 'C', 'D', 'E'];
+export const SWARM_DEFAULTS = { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180 };
+const MERGE_WAIT = 10 * 60 * 1000; // how long the MERGE TITAN waits for an answer
+const MERGER = '@merge';
+const MERGER_LEASE = 365 * 24 * 3600 * 1000; // the merger's own task: held for the whole run, however long it is
+const MSG_WAKES = 3; // turns in a row an agent is woken by other agents' messages alone, with no accepted operation
+const CONVO_MAX = 60000; // tokens: a longer conversation of our loop starts again at the next wake
+const STOP_WAIT = 15000; // after STOP or the time limit: how long the agents' turns may take to end
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const short = (s, n) => {
+  const a = Array.from(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
+  return a.length > n ? `${a.slice(0, n - 1).join('')}…` : a.join('');
+};
+// a title compared for "the same work": case, spaces and punctuation do not count
+const sameTitle = (s) => String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+const FINISHED = new Set(['done', 'failed', 'cancelled']);
+
+// are the dependencies of this task met (dump's task; byId: every task of the dump)
+export function depsMet(t, byId) {
+  return (t.deps || []).every((d) => {
+    const on = byId.get(d.on);
+    if (!on) return false;
+    if (d.kind === 'soft') return true;
+    if (d.kind === 'hard') return on.status === 'done';
+    if (d.kind === 'art') return (on.artifacts || []).includes(d.name);
+    if (d.kind === 'merge') return !!on.merged;
+    return false;
+  });
+}
+
+// the Swarm settings of GUILD → SETTINGS (orchestrator config `swarm`), with their defaults
+export function swarmConfig(config) {
+  const c = (config && config.swarm) || {};
+  const int = (v, d, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d);
+  return {
+    agents: int(c.agents, SWARM_DEFAULTS.agents, 2, 5),
+    timeLimitMin: int(c.timeLimitMin, SWARM_DEFAULTS.timeLimitMin, 0, 24 * 60),
+    stepsPerTurn: int(c.stepsPerTurn, SWARM_DEFAULTS.stepsPerTurn, 4, 200),
+    leaseSec: int(c.leaseSec, SWARM_DEFAULTS.leaseSec, 30, 3600),
+  };
+}
+
+export class Swarm {
+  // host: SwarmHost; opts as orchestrator.run's: { s, run, content, display, model, uiLang, replyLang, emit, mode }
+  constructor(host, { s, run, content, display, model, uiLang, replyLang, emit, mode }) {
+    this.host = host;
+    this.id = `s${crypto.randomBytes(3).toString('hex')}`;
+    this.s = s;
+    this.sessionId = s.id;
+    this.turn = run;
+    this.emitS = emit;
+    this.mode = mode;
+    this.model = model;
+    this.uiLang = uiLang === 'en' ? 'en' : 'ja';
+    this.replyLang = replyLang;
+    // the agents' rules and the report follow the reply language (ja / en), like a RAID's report
+    this.lang = replyLang && replyLang.mode === 'fixed' ? (replyLang.lang.id === 'ja' ? 'ja' : 'en') : this.uiLang;
+    this.goal = short(contentText(content).trim() || String((display && display.text) || '').trim(), 4000);
+    this.cfg = swarmConfig(host.config());
+    const set = (s.orch && s.orch.swarm) || {};
+    this.n = Number.isInteger(set.agents) && set.agents >= 2 && set.agents <= 5 ? set.agents : this.cfg.agents;
+    this.modelRefs = Array.isArray(set.models) ? set.models.slice(0, 5) : [];
+    this.agents = new Map(); // id → SwarmAgent
+    this.tasks = new Map(); // kernel id → { title, by, deps, artifacts: {name: summary}, summary, paths: Set, doneBy }
+    this.held = new Map(); // kernel id → { agent, epoch, deadline, renewed }
+    this.waiting = new Set(); // "task:epoch" claimed or awaited with something missing: its holder hears when it is there
+    this.readyNoted = new Set();
+    this.offered = new Map(); // task → Set of agents woken for it that did not take it
+    this.lost = new Map(); // "<agent>:<task>" → the epoch it held before the kernel took the task back
+    this.msgs = []; // { n, from, to, re, task, text, t }
+    this.kernelOps = 0; // accepted kernel operations so far (the message wakes' limit counts from it)
+    this.errors = [];
+    this.mergeFails = [];
+    this.chain = Promise.resolve(); // merges onto the shared branch, one at a time, in the order tasks finished
+    this.merger = null;
+    this.scratch = new Map();
+    this.othersGo = false;
+    this.turns = new Set(); // the agents' turns now running (promises)
+    this.over = false;
+    this.ending = false;
+    this.stopped = false;
+    this.limited = false;
+    this.ac = new AbortController(); // every agent turn listens on this one signal
+    setMaxListeners(200, this.ac.signal);
+    this.stopAc = new AbortController(); // STOP only (the time limit does not take back a merge BOSS)
+    this.ticked = -1;
+    this.t0 = Date.now();
+    this.ended = new Promise((resolve) => (this.endNow = (status) => {
+      if (this.ending) return;
+      this.ending = true;
+      resolve(status);
+    }));
+    this.sched = { running: false, again: false };
+    // STOP (the session's abort): every agent turn is aborted; nothing is merged into the folder
+    this.onSessionAbort = () => this.stop();
+    if (run.ac.signal.aborted) this.stop();
+    else run.ac.signal.addEventListener('abort', this.onSessionAbort, { once: true });
+  }
+
+  emit(ev) {
+    this.emitS(ev);
+  }
+
+  stop() {
+    if (this.over) return false;
+    this.stopped = true;
+    this.ac.abort();
+    this.stopAc.abort();
+    this.schedule();
+    return true;
+  }
+
+  saveRecord(status) {
+    try {
+      fs.mkdirSync(path.join(SWARM_RUNS_DIR, this.id), { recursive: true });
+      fs.writeFileSync(path.join(SWARM_RUNS_DIR, this.id, 'run.json'), JSON.stringify({ id: this.id, status, goal: this.goal, sessionId: this.sessionId, turnId: this.turn.turnId, repo: this.iso ? this.iso.repo : null, record: this.place ? this.place.record : {}, agents: [...this.agents.values()].map((a) => a.view()) }, null, 2));
+    } catch {
+      /* the record is for cleanup after a restart and the stored AGENT LOGs */
+    }
+  }
+
+  saveAgent(agent) {
+    saveAgentLog(this.id, agent.id, { agent: agent.id, label: agent.label, model: agent.view().model, state: agent.state, turns: agent.turnN, events: agent.log.events });
+  }
+
+  // ── the whole run ───────────────────────────────────────────────────
+  async play() {
+    this.emit({ type: 'turn.start' });
+    const why = await this.prepare();
+    if (why) return this.failStart(why);
+    let status = 'failed';
+    try {
+      await this.setup();
+      this.saveRecord('running');
+      const info = this.gate.info;
+      this.emit({ type: 'swarm.start', id: this.id, goal: this.goal, live: true, branch: this.iso.branch, place: { kind: 'git', branch: this.iso.branch }, agents: [...this.agents.values()].map((a) => ({ id: a.id, role: 'free', model: a.view().model })), kernel: { version: info.version, theorems: info.theorems.length }, lease: Math.round(this.lease / 1000), timeLimitMin: this.cfg.timeLimitMin });
+      this.activity();
+      this.startTimers();
+      this.schedule();
+      status = await this.ended;
+    } catch (err) {
+      status = this.stopped ? 'stopped' : err && err.code === 'kernelDown' ? 'kernel-down' : 'failed';
+      if (status === 'failed') this.errors.push({ agent: '-', message: short((err && err.message) || err, 300) });
+    }
+    await this.end(status);
+  }
+
+  // → an i18n key + vars when the Swarm cannot start, else null
+  async prepare() {
+    if (!this.goal) return { key: 'err.swarm.goal' };
+    if (this.mode() === 'read') return { key: 'err.swarm.readOnly' };
+    for (let i = 0; i < this.n; i++) {
+      const ref = this.modelRefs[i] || null;
+      const m = ref ? this.host.settings.resolve(ref) : this.model;
+      const label = (m && m.label) || ref || '?';
+      if (!m || m.provider === 'harness') return { key: 'err.swarm.model', vars: { agent: NAMES[i], model: m && m.provider === 'harness' ? `${m.providerLabel} · ${m.label}` : label } };
+      if (!m.ready) return { key: 'err.swarm.modelNotReady', vars: { agent: NAMES[i], model: label } };
+      this.agents.set(NAMES[i], new SwarmAgent(this, { id: NAMES[i], model: m, index: i }));
+    }
+    this.iso = await detect(this.s.workspace);
+    if (this.iso.isolation !== 'worktree') return { key: `err.swarm.git.${this.iso.isolationReason}` };
+    this.gate = await Gate.open('enforced').catch(() => null);
+    if (!this.gate) return { key: 'err.swarm.kernel' };
+    const mock = [...this.agents.values()].every((a) => a.model.provider === 'mock');
+    // the mock's lease story ([reclaim]) uses a short lease, so a test does not wait 3 minutes
+    this.lease = mock && /\[reclaim\]/.test(this.goal) ? 400 : this.cfg.leaseSec * 1000;
+    this.mockMode = mock;
+    return null;
+  }
+
+  failStart(why) {
+    const message = msg(this.uiLang, why.key, why.vars || {});
+    this.emit({ type: 'error', message });
+    this.over = true;
+    this.finishTurn(message, 'failed', { merge: { status: 'none' } });
+    this.cleanupListeners();
+  }
+
+  async setup() {
+    this.place = new GitPlace({ iso: this.iso, id: this.id });
+    this.saveRecord('running');
+    await this.place.setup([...this.agents.keys()]);
+    // the merger: one kernel task for the whole run, holding merge:<repo>; it records each task's merge
+    const p = await this.gate.move(['post', MERGER, 1], MERGER);
+    const c = await this.gate.move(['claim', MERGER, p.id, MERGER_LEASE], MERGER);
+    await this.gate.move(['start', MERGER, p.id, c.epoch], MERGER);
+    const key = `merge:${normPath(this.iso.repo)}`;
+    await this.gate.move(['acquire', MERGER, p.id, c.epoch, `x:${key}`], MERGER);
+    this.merger = { m: p.id, epoch: c.epoch, key };
+  }
+
+  // the time limit (GUILD → SETTINGS; none by default) and the lease keeper
+  startTimers() {
+    let limit = this.cfg.timeLimitMin * 60000;
+    // tests only: a limit in milliseconds
+    if (process.env.CRUNCH_TEST_HOOKS === '1' && Number(process.env.CRUNCH_TEST_SWARM_LIMIT_MS) > 0 && /\[limit\]/.test(this.goal)) limit = Number(process.env.CRUNCH_TEST_SWARM_LIMIT_MS);
+    if (limit > 0) {
+      this.limitTimer = setTimeout(() => {
+        this.limited = true;
+        this.ac.abort();
+        this.schedule();
+      }, limit);
+      this.limitTimer.unref();
+    }
+    this.keeper = setInterval(() => this.keep().catch(() => {}), Math.max(100, Math.round(this.lease / 4)));
+    this.keeper.unref();
+  }
+
+  cleanupListeners() {
+    clearTimeout(this.limitTimer);
+    clearInterval(this.keeper);
+    this.turn.ac.signal.removeEventListener('abort', this.onSessionAbort);
+  }
+
+  // the tab's line: tasks finished / all, agents at work
+  activity() {
+    const all = [...this.tasks.keys()].length;
+    const done = [...this.tasks.values()].filter((m) => m.final).length;
+    const work = [...this.agents.values()].filter((a) => a.state === 'working').length;
+    this.turn.phase = 'swarm';
+    this.turn.activity = `🐝 SWARM ✓${done}/${all} · ${work}/${this.agents.size}`;
+  }
+
+  agent(id) {
+    return this.agents.get(id) || null;
+  }
+
+  // ── the kernel ──────────────────────────────────────────────────────
+  now() {
+    return Date.now() - this.t0;
+  }
+
+  // the kernel's clock follows the app's (ms since the run began); a lease is measured on it
+  async clock() {
+    const now = this.now();
+    if (now <= this.ticked) return;
+    this.ticked = now;
+    await this.gate.move(['tick', now], 'clock');
+  }
+
+  async renew(task, h) {
+    h.renewed = this.now();
+    try {
+      await this.gate.withTask(task, async () => {
+        await this.clock();
+        await this.gate.move(['renew', h.agent, task, h.epoch, this.lease], h.agent);
+      });
+      h.deadline = this.now() + this.lease;
+    } catch {
+      /* refused: the task is no longer this agent's (taken back); its next operation says so */
+    }
+  }
+
+  // anything from the agent's turn extends the leases of the tasks it holds (at most every quarter lease)
+  touch(agent) {
+    for (const [task, h] of this.held) {
+      if (h.agent !== agent.id || this.now() - (h.renewed || 0) < this.lease / 4) continue;
+      this.renew(task, h).catch(() => {});
+    }
+  }
+
+  // the lease keeper (every quarter lease): renews the tasks that wait, and those whose holder waits for a BOSS or
+  // is at work; a runnable task of a holder that is not working runs out, and then counts as free work
+  async keep() {
+    if (this.over || this.ending || !this.gate || this.gate.broken) return;
+    const tasks = await this.boardTasks();
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    let expired = false;
+    for (const [task, h] of this.held) {
+      const t = byId.get(task);
+      const a = this.agent(h.agent);
+      if (!t || !a) continue;
+      const waits = t.status === 'blocked' || (t.status === 'claimed' && !depsMet(t, byId));
+      const busy = a.pendingApprovals > 0 || (a.state === 'working' && Date.now() - a.lastEventAt < this.lease / 2);
+      if ((waits || busy) && this.now() - (h.renewed || 0) >= this.lease / 4) await this.renew(task, h);
+      else if (!waits && !busy && h.deadline <= this.now() && a.state !== 'working') expired = true;
+    }
+    if (expired) this.schedule();
+  }
+
+  // the holder of `task` was silent past its lease: the kernel takes it back (expire). → true when it did
+  async reclaim(agent, task) {
+    const h = this.held.get(task);
+    if (!h || h.agent === agent.id) return false;
+    const r = await this.gate.withTask(task, async () => {
+      await this.clock();
+      return this.move(agent, ['expire', agent.id, task], task);
+    });
+    if (r.error) return false;
+    this.held.delete(task);
+    this.lost.set(`${h.agent}:${task}`, h.epoch);
+    const meta = this.tasks.get(task);
+    await this.place.undo(h.agent, meta ? [...meta.paths] : []);
+    if (meta) meta.paths.clear();
+    const old = this.agent(h.agent);
+    if (old) old.addNote('lost', `Task ${task}${meta && meta.title ? ` "${meta.title}"` : ''} was taken back by the kernel: you did nothing on it for longer than its lease (${Math.round(this.lease / 1000)} s), and ${agent.id} claimed it. Your changes for it were undone; do not work on it any more.`, { task });
+    this.emit({ type: 'swarm.expired', task, from: h.agent, by: agent.id });
+    this.emit({ type: 'swarm.status', task, status: 'todo', agent: h.agent, why: 'expired' });
+    this.emit({ type: 'swarm.lock', agent: h.agent, task, key: '', on: false });
+    return true;
+  }
+
+  // one operation through the gate; the reason comes back to the agent when it is refused
+  async move(agent, fields, task = null) {
+    try {
+      const res = await this.gate.move(fields, agent.id);
+      this.kernelOps++;
+      this.emit({ type: 'swarm.move', agent: agent.id, move: fields[0], task });
+      return { res };
+    } catch (err) {
+      if (err instanceof GateRefused) {
+        this.emit({ type: 'swarm.refused', agent: agent.id, move: fields[0], task, error: err.error });
+        return { error: err.error };
+      }
+      throw err;
+    }
+  }
+
+  refusedText(error, agent = null, task = null) {
+    if (agent && task != null && this.lost.has(`${agent.id}:${task}`))
+      return { ok: false, summary: `refused: ${error}`, output: `The kernel refused this operation (${error}). You no longer hold task ${task}: you did nothing on it for longer than its lease, so the kernel took it back, and your changes for it were undone. Read swarm_board.` };
+    return { ok: false, summary: `refused: ${error}`, output: `The kernel refused this operation (${error}). It was not carried out. Read swarm_board and use a different operation.` };
+  }
+
+  // the epoch this agent holds the task at (or held it at, before the kernel took it back)
+  epochOf(agent, task) {
+    const h = this.held.get(task);
+    if (h && h.agent === agent.id) return h.epoch;
+    return this.lost.get(`${agent.id}:${task}`) || 0;
+  }
+
+  // the board without the merger's own task
+  async boardTasks() {
+    const dump = await this.gate.dump();
+    return dump.tasks.filter((t) => !this.merger || t.id !== this.merger.m);
+  }
+
+  // a task this agent holds waits for something: its holder hears when it is there (a `ready` note)
+  async noteWaiting(task) {
+    const h = this.held.get(task);
+    if (!h) return;
+    const tasks = await this.boardTasks();
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    const t = byId.get(task);
+    const key = `${task}:${h.epoch}`;
+    if (t && !depsMet(t, byId)) this.waiting.add(key);
+  }
+
+  // after a task finished or published: the holders of tasks that waited for it hear that it is there
+  async checkReady() {
+    if (!this.waiting.size) return;
+    const tasks = await this.boardTasks();
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    for (const t of tasks) {
+      const key = `${t.id}:${t.epoch}`;
+      if (!this.waiting.has(key) || !t.owner || !depsMet(t, byId)) continue;
+      this.waiting.delete(key);
+      const a = this.agent(t.owner);
+      const meta = this.tasks.get(t.id) || {};
+      const what = (t.deps || []).filter((d) => d.kind !== 'soft').map((d) => (d.kind === 'art' ? `the artifact ${d.name} of task ${d.on}` : `task ${d.on}`)).join(', ');
+      if (a) a.addNote('ready', `What task ${t.id}${meta.title ? ` "${meta.title}"` : ''} waited for is there (${what || 'its dependencies'}): call ${t.status === 'blocked' ? 'swarm_resume' : 'swarm_start'} for it.`, { task: t.id });
+    }
+    this.schedule();
+  }
+
+  // ── the board: what an agent reads ────────────────────────────────────
+  async board(agent) {
+    const tasks = (await this.boardTasks()).map((t) => {
+      const meta = this.tasks.get(t.id) || {};
+      const h = this.held.get(t.id);
+      return { id: t.id, title: meta.title || '', status: t.status, holder: t.owner, ...(h ? { lease_left_s: Math.max(0, Math.ceil((h.deadline - this.now()) / 1000)) } : {}), deps: t.deps.map((d) => ({ task: d.on, kind: d.kind === 'art' ? 'artifact' : d.kind, ...(d.name ? { name: d.name } : {}) })), paths: meta.paths ? [...meta.paths] : [], artifacts: meta.artifacts || {}, summary: meta.summary || '' };
+    });
+    const unreadNotes = agent.pending((n) => n.kind === 'msg');
+    const unread = new Set(unreadNotes.map((n) => n.n));
+    const forAll = this.msgs.filter((m) => m.to === 'all').slice(-12);
+    const toMe = this.msgs.filter((m) => m.to === agent.id && unread.has(m.n));
+    const shown = [...new Map([...forAll, ...toMe].sort((a, b) => a.n - b.n).map((m) => [m.n, m])).values()].map((m) => ({ n: m.n, from: m.from, to: m.to, ...(m.re ? { re: m.re } : {}), ...(m.task ? { task: m.task } : {}), text: m.text }));
+    if (unread.size) agent.takeNotes('board', (n) => n.kind === 'msg' && unread.has(n.n));
+    return { goal: this.goal, you: agent.id, agents: [...this.agents.keys()], folder: this.place.rootOf(agent.id), tasks, yours: tasks.filter((t) => t.holder === agent.id).map((t) => t.id), messages: shown, unread: [...unread] };
+  }
+
+  // notes delivered (agent.takeNotes): a message read by the agent it was for → swarm.read
+  delivered(agent, notes, how) {
+    const ns = notes.filter((n) => n.kind === 'msg' && n.n).map((n) => n.n);
+    if (ns.length) this.emit({ type: 'swarm.read', agent: agent.id, ns, how });
+  }
+
+  // a message on the board (an agent's swarm_say, or the user's). → { n } or { error }
+  say(from, { text, to = 'all', re = null, task = null }) {
+    const t = String(text || '')
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 600);
+    if (!t) return { error: 'empty' };
+    let dest = String(to == null || to === '' ? 'all' : to).trim();
+    if (/^(all|everyone|\*|全員)$/i.test(dest)) dest = 'all';
+    else if (/^(you|user|ユーザー)$/i.test(dest)) dest = 'you';
+    else dest = dest.toUpperCase();
+    if (dest !== 'all' && dest !== 'you' && !this.agents.has(dest)) return { error: 'noAgent', name: dest };
+    if (dest === from) return { error: 'self' };
+    if (from === 'you' && dest === 'you') return { error: 'self' };
+    const reN = re == null || re === '' ? null : Number(re);
+    if (reN != null && !this.msgs.some((m) => m.n === reN)) return { error: 'noMessage', n: reN };
+    const taskN = task == null || task === '' ? null : Number(task);
+    if (taskN != null && !this.tasks.has(taskN)) return { error: 'noTask', n: taskN };
+    const m = { n: this.msgs.length + 1, from, to: dest, ...(reN ? { re: reN } : {}), ...(taskN ? { task: taskN } : {}), text: t, t: Date.now() };
+    this.msgs.push(m);
+    this.emit({ type: 'swarm.msg', ...m });
+    if (dest !== 'all' && dest !== 'you') {
+      const who = from === 'you' ? 'The user' : from;
+      this.agent(dest).addNote('msg', `#${m.n} ${who} → you${taskN ? ` [task ${taskN}]` : ''}${reN ? ` (re #${reN})` : ''}: ${t}`, { n: m.n, from });
+      this.schedule();
+    }
+    return { n: m.n };
+  }
+
+  // the user writes on the board (the composer's WRITE ON BOARD): "@B …" is for B, "@A @B …" one each, no "@" for all
+  userPost(body = {}) {
+    if (Array.isArray(body.content) && body.content.some((p) => p && p.type === 'image_url')) return { error: 'textOnly' };
+    const raw = String(contentText(body.content != null ? body.content : '') || (body.display && body.display.text) || '').trim();
+    if (/<attachment\b/.test(raw)) return { error: 'textOnly' };
+    let rest = raw;
+    const to = [];
+    for (;;) {
+      const m = rest.match(/^@(\S+)\s*/u);
+      if (!m) break;
+      to.push(m[1]);
+      rest = rest.slice(m[0].length);
+    }
+    if (!rest.trim()) return { error: 'empty' };
+    const dests = to.length ? to : ['all'];
+    for (const d of dests) {
+      const x = /^(all|全員)$/i.test(d) ? 'all' : d.toUpperCase();
+      if (x !== 'all' && !this.agents.has(x)) return { error: 'noAgent', name: d, list: [...this.agents.keys()].join(', ') };
+    }
+    const ns = [];
+    for (const d of dests) {
+      const r = this.say('you', { text: rest, to: d });
+      if (r.n) ns.push(r.n);
+    }
+    return { n: ns[0], ns };
+  }
+
+  // ── the tools: the same for a model and for the mock ──────────────────
+  handlers(agent) {
+    const H = {
+      // reading the board also brings in the shared branch, so the files the agent reads next are current
+      swarm_board: async () => {
+        await this.chain;
+        const note = await this.place.sync(agent.id);
+        return { ok: true, summary: 'board', output: JSON.stringify(await this.board(agent)) + note };
+      },
+      swarm_post: async ({ title, deps = [] }) => {
+        const t0 = String(title || '').slice(0, 120);
+        // the same work posted twice (agents reading the board at the same time): not a kernel rule, ours
+        const same = [...this.tasks.entries()].find(([, m]) => m.title && sameTitle(m.title) === sameTitle(t0));
+        if (same && sameTitle(t0)) return { ok: false, summary: `same as t${same[0]}`, output: `Not posted: task ${same[0]} already has this title. Claim it, or post different work.` };
+        const ds = (Array.isArray(deps) ? deps : []).slice(0, 6).map((d) => (d.kind === 'artifact' ? `art:${Number(d.task)}:${String(d.name || 'result').replace(/[\t:\r\n]/g, ' ')}` : `${d.kind === 'soft' ? 'soft' : 'hard'}:${Number(d.task)}`));
+        const r = await this.move(agent, ['post', agent.id, 3, ...ds]);
+        if (r.error) return this.refusedText(r.error);
+        const t = r.res.id;
+        const parsed = ds.map((x) => {
+          const [kind, on, ...name] = x.split(':');
+          return { on: Number(on), kind, ...(name.length ? { name: name.join(':') } : {}) };
+        });
+        this.tasks.set(t, { title: t0, by: agent.id, deps: parsed, artifacts: {}, summary: '', paths: new Set() });
+        this.emit({ type: 'swarm.post', agent: agent.id, task: t, title: t0, deps: parsed });
+        return { ok: true, summary: `posted t${t}`, output: `Posted task ${t}.` };
+      },
+      swarm_claim: async ({ task }) => {
+        await this.clock();
+        // held by another agent that was silent past its lease: the kernel takes it back before the claim
+        const h0 = this.held.get(task);
+        if (h0 && h0.agent !== agent.id && h0.deadline <= this.now()) await this.reclaim(agent, task);
+        const r = await this.move(agent, ['claim', agent.id, task, this.lease], task);
+        const h = this.held.get(task);
+        if (r.error === 'badState' && h && h.agent !== agent.id) {
+          const left = Math.max(1, Math.ceil((h.deadline - this.now()) / 1000));
+          return { ok: false, summary: `held by ${h.agent}`, output: `The kernel refused the claim: task ${task} is held by agent ${h.agent}. If ${h.agent} does nothing for ${left} more seconds, its lease runs out and you can claim it.` };
+        }
+        if (r.error) return this.refusedText(r.error);
+        this.lost.delete(`${agent.id}:${task}`);
+        this.held.set(task, { agent: agent.id, epoch: r.res.epoch, deadline: this.now() + this.lease, renewed: this.now() });
+        this.emit({ type: 'swarm.status', task, status: 'claimed', agent: agent.id });
+        await this.noteWaiting(task);
+        return { ok: true, summary: `claimed t${task}`, output: `You hold task ${task}.` };
+      },
+      swarm_start: async ({ task }) => {
+        const r = await this.move(agent, ['start', agent.id, task, this.epochOf(agent, task)], task);
+        if (r.error) {
+          if (r.error === 'depsNotMet') await this.noteWaiting(task);
+          return this.refusedText(r.error, agent, task);
+        }
+        this.emit({ type: 'swarm.status', task, status: 'running', agent: agent.id });
+        // an artifact feeding this task: show it flowing from the agent who made it
+        for (const d of (this.tasks.get(task) || {}).deps || []) {
+          const from = this.tasks.get(d.on);
+          if (d.kind === 'art' && from && from.doneBy && from.doneBy !== agent.id) this.emit({ type: 'swarm.flow', from: from.doneBy, to: agent.id, artifact: d.name });
+        }
+        await this.chain;
+        const note = await this.place.sync(agent.id);
+        return { ok: true, summary: `started t${task}`, output: `Task ${task} is running.${note}` };
+      },
+      swarm_acquire: async ({ task, paths = [] }) => {
+        const rels = (Array.isArray(paths) ? paths : []).slice(0, 8).map((p) => this.relOf(agent, p));
+        if (!rels.length) return { ok: false, summary: 'no paths', output: 'Give at least one path.' };
+        if (rels.some((x) => !x)) return { ok: false, summary: 'outside', output: 'Every path must be inside your working folder.' };
+        const r = await this.move(agent, ['acquire', agent.id, task, this.epochOf(agent, task), ...rels.map((x) => `x:${this.keyOf(x)}`)], task);
+        if (r.error) return this.refusedText(r.error, agent, task);
+        if (r.res.granted === false) {
+          this.emit({ type: 'swarm.refused', agent: agent.id, move: 'acquire', task, error: 'busy' });
+          return this.refusedText('busy: another task holds one of these paths; wait or choose other paths');
+        }
+        const meta = this.tasks.get(task);
+        if (meta) for (const x of rels) meta.paths.add(x);
+        this.emit({ type: 'swarm.lock', agent: agent.id, task, key: rels.join(', '), on: true });
+        await this.chain;
+        const note = await this.place.sync(agent.id);
+        return { ok: true, summary: `holds ${rels.join(', ')}`, output: `Task ${task} holds ${rels.join(', ')} for writing.${note}` };
+      },
+      swarm_publish: async ({ task, name, summary = '' }) => {
+        const n = String(name || 'result').replace(/[\t\r\n]/g, ' ').slice(0, 60);
+        const r = await this.move(agent, ['publish', agent.id, task, this.epochOf(agent, task), n], task);
+        if (r.error) return this.refusedText(r.error, agent, task);
+        const meta = this.tasks.get(task);
+        if (meta) {
+          meta.artifacts[n] = String(summary).slice(0, 300);
+          meta.doneBy = agent.id;
+        }
+        this.emit({ type: 'swarm.publish', agent: agent.id, task, artifact: n });
+        await this.checkReady();
+        return { ok: true, summary: `published ${n}`, output: `Published ${n}.` };
+      },
+      swarm_finish: async ({ task, ok = true, summary = '' }) => {
+        const r = await this.move(agent, ['finish', agent.id, task, this.epochOf(agent, task), ok ? 'ok' : 'fail'], task);
+        if (r.error) return this.refusedText(r.error, agent, task);
+        const meta = this.tasks.get(task);
+        const sum = String(summary).slice(0, 300);
+        if (meta) Object.assign(meta, { summary: sum, doneBy: agent.id, final: true });
+        this.held.delete(task);
+        this.emit({ type: 'swarm.status', task, status: ok ? 'done' : 'failed', agent: agent.id, ...(sum ? { summary: sum } : {}) });
+        this.emit({ type: 'swarm.lock', agent: agent.id, task, key: '', on: false });
+        this.activity();
+        if (!ok) {
+          await this.place.undo(agent.id, meta ? [...meta.paths] : []);
+          await this.checkReady();
+          return { ok: true, summary: `t${task} failed`, output: `Task ${task} is failed; its changes were undone.` };
+        }
+        // the merge runs in the order tasks finished; a later sync waits for it
+        const job = this.chain.then(() => this.mergeTask(agent, task));
+        this.chain = job.catch(() => {});
+        const m = await job.catch((err) => ({ ok: false, note: String((err && err.message) || err) }));
+        await this.checkReady();
+        return { ok: true, summary: `finished t${task}`, output: `Task ${task} is done. ${m.ok ? m.note : `It was not merged: ${m.note}.`}` };
+      },
+      swarm_await: async ({ task, on, kind, name }) => {
+        const dep = kind === 'artifact' ? `art:${Number(on)}:${String(name || 'result').replace(/[\t:\r\n]/g, ' ')}` : `hard:${Number(on)}`;
+        const r = await this.move(agent, ['await', agent.id, task, this.epochOf(agent, task), dep], task);
+        if (r.error) return this.refusedText(r.error);
+        this.emit({ type: 'swarm.status', task, status: 'blocked', agent: agent.id, waitsFor: Number(on) });
+        await this.noteWaiting(task);
+        return { ok: true, summary: `t${task} waits for t${on}`, output: `Task ${task} is paused until task ${on} is ready. You may end your turn now: you are woken when it is there. Then call swarm_resume.` };
+      },
+      swarm_resume: async ({ task }) => {
+        const r = await this.move(agent, ['resume', agent.id, task, this.epochOf(agent, task)], task);
+        if (r.error) return this.refusedText(r.error);
+        this.emit({ type: 'swarm.status', task, status: 'running', agent: agent.id });
+        return { ok: true, summary: `resumed t${task}`, output: `Task ${task} is running again.` };
+      },
+      swarm_release: async ({ task }) => {
+        const r = await this.move(agent, ['release', agent.id, task, this.epochOf(agent, task)], task);
+        if (r.error) return this.refusedText(r.error, agent, task);
+        this.held.delete(task);
+        const meta = this.tasks.get(task);
+        await this.place.undo(agent.id, meta ? [...meta.paths] : []);
+        if (meta) meta.paths.clear();
+        this.emit({ type: 'swarm.status', task, status: 'todo', agent: agent.id, why: 'released' });
+        this.emit({ type: 'swarm.lock', agent: agent.id, task, key: '', on: false });
+        return { ok: true, summary: `released t${task}`, output: `Task ${task} is back on the board; your changes for it were undone.` };
+      },
+      swarm_say: async ({ text, to, re, task }) => {
+        // (models often begin with their own name, which the board already shows: "B: …" becomes "…")
+        const t = String(text || '').replace(/\s+/g, ' ').trim().replace(new RegExp(`^(${agent.id}\\s*[:：]\\s*)+`), '');
+        const r = this.say(agent.id, { text: t, to, re, task });
+        if (r.error === 'noAgent') return { ok: false, summary: 'no such agent', output: `There is no agent "${r.name}". Agents: ${[...this.agents.keys()].join(', ')}; or "all", or "you" for the user.` };
+        if (r.error === 'self') return { ok: false, summary: 'to yourself', output: 'That message is addressed to yourself. Write to another agent, "all" or "you".' };
+        if (r.error === 'noMessage') return { ok: false, summary: 'no such message', output: `There is no message #${r.n} to answer.` };
+        if (r.error === 'noTask') return { ok: false, summary: 'no such task', output: `There is no task ${r.n}.` };
+        if (r.error) return { ok: false, summary: 'empty', output: 'Write some text.' };
+        return { ok: true, summary: `said #${r.n}`, output: `Sent as #${r.n}.` };
+      },
+      swarm_done: async () => ({ ok: true, summary: 'done', output: 'Noted. End your turn now; you are woken when there is something for you.' }),
+    };
+    const quiet = new Set(['swarm_board', 'swarm_post', 'swarm_say']);
+    for (const k of Object.keys(H)) {
+      const fn = H[k];
+      H[k] = async (args) => {
+        this.touch(agent);
+        if (this.over) return { ok: false, summary: 'over', output: 'The Swarm has ended. End your turn.' };
+        const res = await fn(args || {});
+        // the first agent moves alone until it did something besides reading, posting and talking
+        if (agent.index === 0 && !quiet.has(k)) this.letOthersGo();
+        this.schedule();
+        // the notes it has not got yet come after the result
+        return res && typeof res.output === 'string' ? { ...res, output: res.output + agent.drain() } : res;
+      };
+    }
+    return H;
+  }
+
+  letOthersGo() {
+    if (this.othersGo) return;
+    this.othersGo = true;
+    this.schedule();
+  }
+
+  // a path the agent names, relative to its working folder (null when it leaves the folder)
+  relOf(agent, p) {
+    const root = this.place.rootOf(agent.id);
+    const r = path.relative(root, path.resolve(root, String(p || '')));
+    if (!r || r.startsWith('..') || path.isAbsolute(r)) return null;
+    return r.replace(/\\/g, '/');
+  }
+
+  // the kernel key of a path: relative to the folder, so it is the same in every agent's worktree
+  keyOf(rel) {
+    const k = path.posix.normalize(rel);
+    return `fs:${process.platform === 'win32' ? k.toLowerCase() : k}`;
+  }
+
+  // a task finished ok: commit the files it held, put that commit on the shared branch, tell the kernel
+  async mergeTask(agent, task) {
+    const meta = this.tasks.get(task) || { paths: new Set(), title: '' };
+    const c = await this.place.commitTask(agent.id, [...meta.paths], `t${task}: ${meta.title || 'task'}`);
+    if (!c.ok) {
+      this.mergeFails.push({ task, agent: agent.id, why: c.why });
+      this.emit({ type: 'swarm.mergefail', agent: agent.id, task, why: c.why });
+      return { ok: false, note: c.why };
+    }
+    await this.gate.move(['merge', MERGER, this.merger.m, this.merger.epoch, this.merger.key, task], MERGER);
+    this.emit({ type: 'swarm.merge', agent: agent.id, task, files: c.files.length });
+    return { ok: true, note: c.note };
+  }
+
+  // a write by this agent: only when one of its tasks holds the path right now (one step with the check). Its own
+  // scratch folder is not part of any task: a write there goes through without the kernel
+  guardFor(agent) {
+    return async (abs, run) => {
+      const sc = this.scratch.get(agent.id);
+      if (sc) {
+        const r = path.relative(sc, path.resolve(abs));
+        if (r && !r.startsWith('..') && !path.isAbsolute(r)) return { result: await run() };
+      }
+      const rel = this.relOf(agent, abs);
+      if (!rel) return { refused: 'the path is outside your working folder' };
+      const key = this.keyOf(rel);
+      this.touch(agent);
+      for (const [task, h] of this.held) {
+        if (h.agent !== agent.id) continue;
+        const ok = await this.gate.withTask(task, () => this.gate.covers(task, h.epoch, key));
+        if (ok) return { result: await this.gate.withTask(task, run) };
+      }
+      return { refused: `none of your tasks holds ${rel} (use swarm_acquire first)` };
+    };
+  }
+
+  // the agent's scratch folder: DATA_DIR/scratch/<session id>/<swarm id>-<agent>, inside the session's own, so it
+  // goes with that session (sessions.js). null when it cannot be made
+  scratchFor(id) {
+    if (this.scratch.has(id)) return this.scratch.get(id);
+    let dir = path.join(scratchDirOf(this.sessionId), `${this.id}-${id}`);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch {
+      dir = null;
+    }
+    this.scratch.set(id, dir);
+    return dir;
+  }
+
+  // ── who works next ────────────────────────────────────────────────────
+  // decide() runs after anything that may change who should work; calls that come while it runs make it run again
+  schedule() {
+    if (this.sched.running) {
+      this.sched.again = true;
+      return;
+    }
+    this.sched.running = true;
+    setImmediate(async () => {
+      try {
+        do {
+          this.sched.again = false;
+          await this.decide();
+        } while (this.sched.again && !this.ending);
+      } catch (err) {
+        if (!this.ending) {
+          this.errors.push({ agent: '-', message: short((err && err.message) || err, 300) });
+          this.endNow(err && err.code === 'kernelDown' ? 'kernel-down' : 'failed');
+        }
+      } finally {
+        this.sched.running = false;
+      }
+    });
+  }
+
+  async decide() {
+    if (this.ending || !this.place || !this.merger) return;
+    const list = [...this.agents.values()];
+    if (this.ac.signal.aborted) {
+      // STOP or the time limit: the turns end (aborted), then the Swarm
+      if (!list.some((a) => a.state === 'working')) this.endNow(this.stopped ? 'stopped' : 'limit');
+      return;
+    }
+    let launched = false;
+    // 1. the agents that have not started: the first one at once, the others once it posted its work
+    for (const a of list) {
+      if (a.state !== 'new' || (a.index > 0 && !this.othersGo)) continue;
+      this.launch(a, 'start');
+      launched = true;
+    }
+    const tasks = await this.boardTasks();
+    if (this.ending) return;
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    const unfinished = tasks.some((t) => !FINISHED.has(t.status));
+    const idle = (a) => a.state === 'idle' || a.state === 'stalled';
+    // 2. an idle agent with a note for it
+    for (const a of list) {
+      if (!idle(a)) continue;
+      const notes = a.pending((n) => n.kind === 'msg' || n.kind === 'ready' || n.kind === 'lost' || n.kind === 'remind');
+      if (!notes.length) continue;
+      const aiOnly = notes.every((n) => n.kind === 'msg' && n.from !== 'you');
+      if (aiOnly) {
+        // other agents' messages alone: only while work is left, and three wakes in a row at most with no
+        // accepted operation in between (two agents could otherwise write to each other for ever)
+        if (!unfinished) continue;
+        if (a.msgWakeOps !== this.kernelOps) {
+          a.msgWakeOps = this.kernelOps;
+          a.msgWakes = 0;
+        }
+        if (a.msgWakes >= MSG_WAKES) continue;
+        a.msgWakes++;
+      } else a.msgWakes = 0;
+      const first = ['lost', 'ready', 'msg', 'remind'].find((k) => notes.some((n) => n.kind === k));
+      this.launch(a, `wake:${first}`);
+      launched = true;
+    }
+    // 3. free work: a task nobody holds, or a runnable one whose holder is not working and let its lease run out.
+    // The agents at work that hold nothing will look for work themselves; idle agents are woken only for what is
+    // left beyond them, one per task, the one woken longest ago first
+    const expiredOf = (t) => {
+      const h = this.held.get(t.id);
+      if (!h || h.deadline > this.now()) return false;
+      const holder = this.agent(h.agent);
+      if (!holder || holder.state === 'working' || holder.pendingApprovals) return false;
+      return t.status === 'running' || (t.status === 'claimed' && depsMet(t, byId));
+    };
+    const free = tasks.filter((t) => (t.status === 'todo' && !this.held.has(t.id)) || expiredOf(t));
+    const holdsAny = (a) => [...this.held.values()].some((h) => h.agent === a.id);
+    const seekers = list.filter((a) => a.state === 'new' || (a.state === 'working' && a.offer == null && !holdsAny(a))).length;
+    const offers = new Set(list.filter((a) => a.state === 'working' && a.offer != null).map((a) => a.offer));
+    let room = free.length - seekers;
+    for (const t of free) {
+      if (room <= 0) break;
+      if (offers.has(t.id)) {
+        room--;
+        continue;
+      }
+      const no = this.offered.get(t.id) || new Set();
+      const h = this.held.get(t.id);
+      const cand = list.filter((a) => idle(a) && !holdsAny(a) && !no.has(a.id) && (!h || h.agent !== a.id)).sort((x, y) => x.lastWokeAt - y.lastWokeAt);
+      if (!cand.length) continue;
+      const a = cand[0];
+      a.offer = t.id;
+      const meta = this.tasks.get(t.id) || {};
+      a.addNote('task', h ? `Task ${t.id}${meta.title ? ` "${meta.title}"` : ''} is held by ${h.agent}, who did nothing on it for longer than its lease: you may take it with swarm_claim.` : `Task ${t.id}${meta.title ? ` "${meta.title}"` : ''} is free: nobody holds it. Take it with swarm_claim if you can do it.`, { task: t.id });
+      this.launch(a, 'wake:task');
+      launched = true;
+      room--;
+    }
+    // 4. nobody works and nothing would wake anyone: the end. A lease still running on a task that could run, held by
+    // an agent that is not working, is something that will wake someone (it runs out, then that task is free work)
+    const runsOut = tasks.some((t) => {
+      const h = this.held.get(t.id);
+      if (!h || h.deadline <= this.now()) return false;
+      const holder = this.agent(h.agent);
+      return !!holder && holder.state !== 'working' && (t.status === 'running' || (t.status === 'claimed' && depsMet(t, byId)));
+    });
+    if (!launched && !runsOut && !list.some((a) => a.state === 'working' || (a.state === 'new' && (a.index === 0 || this.othersGo)))) {
+      const status = !tasks.length ? 'empty' : tasks.every((t) => FINISHED.has(t.status)) ? 'done' : 'left';
+      this.endNow(status);
+    }
+  }
+
+  // start a turn of this agent (not awaited: the scheduler runs on)
+  launch(agent, why) {
+    agent.state = 'working';
+    agent.turnN++;
+    agent.lastWokeAt = Date.now();
+    agent.lastEventAt = Date.now();
+    agent.ops = 0;
+    if (why !== 'wake:task') agent.offer = null;
+    this.emit({ type: 'swarm.agent', agent: agent.id, state: 'working', why, turn: agent.turnN });
+    this.activity();
+    const p = this.agentTurn(agent, why).catch(() => {});
+    this.turns.add(p);
+    p.finally(() => this.turns.delete(p));
+  }
+
+  async agentTurn(agent, why) {
+    agent.record({ type: 'swarm.turn', n: agent.turnN, why });
+    const notes = agent.takeNotes('wake');
+    const block = noteBlock(agent.id, notes);
+    let failed = null;
+    try {
+      if (agent.model.provider === 'mock') await runMockSwarmTurn(this, agent, { why, notes, signal: this.ac.signal });
+      else await this.modelTurn(agent, block);
+      agent.failures = 0;
+    } catch (err) {
+      if (!this.ac.signal.aborted) {
+        failed = short((err && err.message) || err, 300);
+        agent.failures++;
+        agent.lastError = failed;
+        agent.record({ type: 'error', message: failed });
+        this.errors.push({ agent: agent.id, message: failed });
+      }
+    }
+    await this.afterTurn(agent, failed).catch(() => {});
+  }
+
+  // one turn of our own loop: the Swarm's rules and tools, the agent's folder, its inbox, the kernel's write check
+  async modelTurn(agent, block) {
+    const H = this.handlers(agent);
+    const extraTools = TOOLS.map((def) => ({ def, run: (args) => H[def.function.name](args || {}) }));
+    const root = this.place.rootOf(agent.id);
+    const scratch = this.scratchFor(agent.id);
+    const sys = systemText(this.lang, { lease: this.lease, scratch: !!scratch });
+    const fresh = agent.turnN === 1 || !agent.messages || agent.messages.reduce((n, m) => n + messageTokens(m), 0) > CONVO_MAX;
+    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: agent.turnN === 1 && agent.index === 0 });
+    const prompt = agent.turnN === 1 ? (block ? `${start}\n\n${block}` : start) : wakePrompt(this.lang, block);
+    // our loop takes no separate system text: the Swarm's rules go first in the message
+    const messages = fresh ? [{ role: 'user', content: `${sys}\n\n${agent.turnN === 1 ? prompt : `${start}\n\n${prompt}`}` }] : [...agent.messages, { role: 'user', content: prompt }];
+    let ended = null;
+    await this.host.runner({
+      messages,
+      emit: (ev) => {
+        if (ev.type === 'turn.end') {
+          ended = Array.isArray(ev.messages) ? ev.messages : [];
+          agent.record({ type: 'turn.end' });
+          return;
+        }
+        this.agentEvent(agent, ev);
+      },
+      signal: this.ac.signal,
+      approve: agent.approve(),
+      workspace: root,
+      model: agent.model,
+      effort: null,
+      replyLang: resolveReplyLang(this.lang, this.lang),
+      harnessSession: null,
+      onHarnessSession: () => {},
+      permission: this.mode(),
+      maxSteps: this.cfg.stepsPerTurn,
+      system: sys,
+      worker: null,
+      equipKit: null,
+      guardWrite: this.guardFor(agent),
+      extraTools,
+      scratch,
+      inbox: agent.inbox,
+    });
+    agent.messages = ended ? [...messages, ...ended] : messages;
+    if (!ended && !this.ac.signal.aborted) throw new Error('the turn ended without an answer');
+  }
+
+  // an event of an agent's turn: its AGENT LOG; anything keeps its leases
+  agentEvent(agent, ev) {
+    agent.record(ev);
+    agent.lastEventAt = Date.now();
+    if (ev.type === 'tool.call' && ev.name !== 'swarm_board') agent.ops++;
+    this.touch(agent);
+  }
+
+  // a turn ended: the task it was woken for, the work it left holding, its state; then who works next
+  async afterTurn(agent, failed) {
+    if (agent.offer != null) {
+      const h = this.held.get(agent.offer);
+      if (!h || h.agent !== agent.id) {
+        if (!this.offered.has(agent.offer)) this.offered.set(agent.offer, new Set());
+        this.offered.get(agent.offer).add(agent.id);
+      }
+      agent.offer = null;
+    }
+    let state = agent.failures >= 2 ? 'error' : 'idle';
+    if (!this.ac.signal.aborted && this.gate && !this.gate.broken && state === 'idle') {
+      // it holds a task that could run: reminded once (per task and epoch); a reminded turn that did nothing: stalled
+      const tasks = await this.boardTasks().catch(() => []);
+      const byId = new Map(tasks.map((t) => [t.id, t]));
+      const runnable = tasks.filter((t) => t.owner === agent.id && (t.status === 'running' || (t.status === 'claimed' && depsMet(t, byId))));
+      const fresh = runnable.filter((t) => !agent.reminded.has(`${t.id}:${t.epoch}`));
+      for (const t of fresh) {
+        agent.reminded.add(`${t.id}:${t.epoch}`);
+        const meta = this.tasks.get(t.id) || {};
+        agent.addNote('remind', `You ended your turn holding task ${t.id}${meta.title ? ` "${meta.title}"` : ''} (${t.status}). Finish it (swarm_finish) or give it back (swarm_release).`, { task: t.id });
+      }
+      if (runnable.length && !fresh.length && !agent.ops && !failed) state = 'stalled';
+    }
+    if (failed && state === 'idle' && agent.failures === 1) this.emit({ type: 'swarm.agent', agent: agent.id, state: 'error', why: failed, again: true });
+    agent.state = state;
+    if (agent.index === 0) this.letOthersGo();
+    this.emit({ type: 'swarm.agent', agent: agent.id, state, turn: agent.turnN, ...(state === 'error' ? { why: agent.lastError } : {}) });
+    this.activity();
+    this.saveAgent(agent);
+    this.schedule();
+  }
+
+  // ── the end ───────────────────────────────────────────────────────────
+  // the MERGE TITAN before the merge into the folder, in the session's permission mode
+  async askMerge(changed) {
+    const { branch } = this.iso;
+    const p = await this.place.preview();
+    const done = [...this.tasks.entries()].filter(([, m]) => m.doneBy && m.final);
+    const lines = done.map(([id, m]) => `t${id} ${m.title.slice(0, 60)} · ${m.doneBy}`);
+    const wait = new AbortController();
+    const timer = setTimeout(() => wait.abort(), MERGE_WAIT);
+    timer.unref();
+    const onStop = () => wait.abort();
+    this.stopAc.signal.addEventListener('abort', onStop, { once: true });
+    try {
+      return await requestApproval({
+        id: `swarm-merge-${this.id}`,
+        tool: 'merge_worktree',
+        noAlways: true,
+        scope: this.sessionId,
+        mode: this.mode(),
+        signal: wait.signal,
+        emit: (ev) => this.emit(ev),
+        details: {
+          target: `SWARM → ${branch}`,
+          preview: [...lines, '', p.stat].join('\n').slice(0, 4000),
+          risk: p.dels > 0 || changed.length > 25 ? 'high' : 'medium',
+          note: `SWARM ${this.id} · ${changed.length} file${changed.length === 1 ? '' : 's'}`,
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+      this.stopAc.signal.removeEventListener('abort', onStop);
+    }
+  }
+
+  async end(status) {
+    this.ending = true;
+    // STOP or the time limit: the agents' turns end first (aborted), so nothing writes during the merge
+    if (this.turns.size) {
+      this.ac.abort();
+      await Promise.race([Promise.allSettled([...this.turns]), sleep(STOP_WAIT)]);
+    }
+    this.over = true;
+    this.cleanupListeners();
+    await this.chain;
+    if (this.merger) await this.gate.move(['finish', MERGER, this.merger.m, this.merger.epoch, 'ok'], MERGER).catch(() => {});
+    let tasks = [];
+    try {
+      tasks = await this.boardTasks();
+    } catch {
+      /* the kernel is gone */
+    }
+    let merge = { status: 'none' };
+    try {
+      if (this.place) {
+        const keepAgents = this.mergeFails.map((f) => f.agent);
+        if (['done', 'left', 'limit'].includes(status)) merge = await this.place.finish({ merge: true, ask: (changed) => this.askMerge(changed), message: `Crunch Code Swarm: ${short(this.goal, 72)} (${this.id})`, keepAgents });
+        else merge = await this.place.drop();
+      }
+    } catch (err) {
+      merge = { status: 'failed', note: short((err && err.message) || err, 200) };
+    }
+    const log = this.gate ? this.gate.log : [];
+    saveSwarmLog(this.id, log);
+    this.saveRecord(status);
+    for (const a of this.agents.values()) {
+      if (a.state === 'working') a.state = 'idle';
+      this.saveAgent(a);
+    }
+    // GUILD → KERNEL counts what the kernel checked and refused for real agents (the demo is scripted: not counted)
+    const rejects = this.gate ? this.gate.rejects : [];
+    const byError = {};
+    for (const r of rejects) byError[r.error] = (byError[r.error] || 0) + 1;
+    if (this.gate) recordKernelRun({ mode: 'enforced', checked: log.filter((e) => e.res).length, byError }, 'swarm');
+    const counts = { moves: log.filter((e) => e.res && !e.line.startsWith('covers')).length, covers: log.filter((e) => e.line.startsWith('covers')).length, refused: rejects.length };
+    const tally = { done: tasks.filter((t) => t.status === 'done').length, failed: tasks.filter((t) => t.status === 'failed').length, left: tasks.filter((t) => !FINISHED.has(t.status)).length };
+    this.summary = { status, merge, mockNotes: this.mockNotes || null, mergeFails: this.mergeFails, errors: this.errors.slice(0, 10), ...counts, refusals: rejects.map((r) => r.error), tasks: tasks.map((t) => t.status), log };
+    if (this.gate) this.gate.close();
+    this.emit({ type: 'swarm.end', id: this.id, status, merge, counts, tasks: tally });
+    this.activity();
+    if (status === 'stopped') {
+      // the session's turn is aborted: it ends as aborted, with no answer
+      this.turn.swarm = this.turnRecord(status, merge, tally);
+      return;
+    }
+    if (status === 'failed' || status === 'kernel-down') this.emit({ type: 'error', message: msg(this.uiLang, 'swarm.report.crashed', { message: (this.errors[this.errors.length - 1] || {}).message || status }) });
+    this.finishTurn(this.report(status, merge, new Map(tasks.map((t) => [t.id, t.status]))), status, { merge, tally });
+  }
+
+  turnRecord(status, merge, tally) {
+    return { id: this.id, goal: short(this.goal, 300), status, merge, tasks: tally || null, agents: [...this.agents.values()].map((a) => ({ id: a.id, model: a.view().model, turns: a.turnN, state: a.state })) };
+  }
+
+  // statusOf: kernel task id → its status at the end
+  report(status, merge, statusOf = new Map()) {
+    const L = (key, vars) => msg(this.lang, key, vars);
+    const lines = [L('swarm.report.head', { id: this.id, n: this.agents.size, status: L(`swarm.report.status.${status}`) })];
+    const rows = [...this.tasks.entries()];
+    if (rows.length) lines.push('');
+    for (const [id, m] of rows) {
+      const t = statusOf.get(id) || '';
+      lines.push(`- ${t === 'done' ? '✓' : t === 'failed' ? '✗' : '·'} t${id} ${m.title}${m.doneBy ? ` · ${m.doneBy}` : ''}${m.summary ? ` — ${m.summary}` : t && t !== 'done' ? ` (${t})` : ''}`);
+    }
+    const b = merge.branch || '';
+    const ml = { merged: L('swarm.report.merged', { branch: this.iso ? this.iso.branch : '', commit: String(merge.commit || '').slice(0, 7), n: (merge.files || []).length }), none: L('swarm.report.none'), denied: L('swarm.report.denied', { branch: b }), 'blocked-dirty': L('swarm.report.dirty', { list: (merge.files || []).join(', '), branch: b }), kept: L('swarm.report.kept', { branch: b }) }[merge.status] || L('swarm.report.mergeFailed', { note: merge.note || (merge.conflicts || []).join(', ') || merge.status, branch: b });
+    lines.push('', ml);
+    return lines.join('\n');
+  }
+
+  // the turn's answer and its end (the session's own agent keeps the report; a harness session hears it once)
+  finishTurn(text, status, { merge, tally = null }) {
+    if (this.model && this.model.provider === 'harness') {
+      this.s.raidNote = { at: Date.now(), runId: this.id, text: [`While you were away from this conversation, a Swarm of other agents worked on the user's request: "${short(this.goal, 300)}" (Swarm ${this.id}: ${status}).`, 'Its result, as the user saw it:', String(text || '').slice(0, 3000)].join('\n') };
+    }
+    this.turn.swarm = this.turnRecord(status, merge, tally);
+    this.emit({ type: 'text.delta', text });
+    this.emit({ type: 'turn.end', messages: [{ role: 'assistant', content: text }] });
+  }
+
+  // GET /api/sessions/:id/swarm: what the page needs to draw a Swarm it joins
+  snapshot() {
+    return { id: this.id, goal: this.goal, agents: [...this.agents.values()].map((a) => a.view()), msgs: this.msgs.slice(-50), over: this.over };
+  }
+}

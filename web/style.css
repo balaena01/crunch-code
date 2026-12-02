@@ -1584,7 +1584,8 @@ html.is-mobile .m-menu-btns .chip { text-align: left; padding: 10px 12px; font-s
 .dial-text small { font-size: 9px; color: var(--dim); letter-spacing: 0.12em; }
 .dial-text b { font: 16px/1 var(--display); font-weight: normal; }
 .lever-track { position: relative; width: 42px; height: 14px; flex: none; border: 1px solid currentColor; background: repeating-linear-gradient(90deg, transparent 0 9px, var(--line) 9px 10px); }
-.lever-knob { position: absolute; top: 1px; left: 1px; width: 10px; height: 10px; background: currentColor; transition: transform 0.12s steps(3); }
+/* five notches (OFF · Ⅰ · Ⅱ · Ⅲ · SWARM): --lv 0–4 places the knob across the track (orch.js orchChip) */
+.lever-knob { position: absolute; top: 1px; left: calc(1px + var(--lv, 0) * (100% - 12px) / 4); width: 10px; height: 10px; background: currentColor; transition: left 0.12s steps(3); }
 .orch-btn.on .lever-knob { background: var(--acc); }
 .knob.perm-full .knob-ptr { stroke: var(--red); }
 /* the safety cover over FULL ACCESS: a dashed lid until it is lifted */
@@ -1844,7 +1845,7 @@ html.is-mobile .dial-text b { font-size: 12px; }
 html.is-mobile .dial-text small { font-size: 8px; letter-spacing: 0.04em; }
 html.is-mobile .knob-svg { width: 18px; height: 18px; }
 html.is-mobile .lever-track { width: 30px; height: 12px; }
-html.is-mobile .lever-knob { width: 8px; height: 8px; }
+html.is-mobile .lever-knob { width: 8px; height: 8px; left: calc(1px + var(--lv, 0) * (100% - 10px) / 4); }
 /* phone: the folder icon stays beside the path; the button goes under them */
 html.is-mobile .setup-line code { flex: 1 1 120px; min-width: 0; }
 /* OPTIONS → ALERTS → phone notifications */

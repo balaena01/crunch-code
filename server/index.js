@@ -49,9 +49,8 @@ import { migrateHome } from './skills/index.js';
 import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
 import { readKernelStats } from './kernel/stats.js';
 import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
-import { startLiveSwarm, getLiveRun, recoverLiveSwarms } from './swarm/live.js';
+import { SwarmHost } from './swarm/host.js';
 import { recordError, recentErrors, cleanText, diagnosticsText } from './diagnostics.js';
-const getSwarmRun = (id) => getDemoRun(id) || getLiveRun(id);
 
 // the diagnostics' recent errors (OPTIONS → DATA): what the server prints as a warning or an error is also kept,
 // in memory only (server/diagnostics.js)
@@ -76,43 +75,21 @@ for (const level of ['warn', 'error']) {
   };
 }
 
-// the Swarm (round 1: mock agents, every move through the enforced kernel gate; server/swarm/index.js)
-//   POST /api/swarm/runs {lang?, speed?} → {id}; 503 without a kernel (round 1: scripted mock agents)
-//   POST /api/swarm/runs {mode: 'live', goal, workspace, modelRef, agents?, lang?} → {id} (round 2: the agents
-//        are one of our own models choosing their own operations, each in its own worktree; 400 for a harness
-//        model, a missing folder, or a folder that is not a git repository on a branch)
-//   POST /api/swarm/runs/:id/stop             STOP a live Swarm (no merge into the folder)
+// the Swarm's scripted demo (GUILD → KERNEL: mock agents, every move through the enforced kernel gate;
+// server/swarm/index.js). The real Swarm runs as a session turn (⚔ PARTY → 🐝, server/swarm/host.js)
+//   POST /api/swarm/runs {lang?, speed?} → {id}; 503 without a kernel
 //   GET  /api/swarm/runs/:id/stream?from=N   its events (SSE)
 //   GET  /api/swarm/runs/:id                 how it ended
 async function swarmRoute(req, res, p, m, url) {
   if (p === '/api/swarm/runs' && m === 'POST') {
     const body = (await readJson(req).catch(() => null)) || {};
-    if (body.mode === 'live') {
-      const model = settings.resolve(body.modelRef || settings.defaultModel || '');
-      if (!model || !model.ready) throw new HttpError(400, 'No ready model for the Swarm.', 'err.swarm.model');
-      // the session that started it: its permission mode, read when the merge BOSS comes (a deleted one: ask)
-      const sesOf = (id) => {
-        try {
-          return store.get(String(id));
-        } catch {
-          return null;
-        }
-      };
-      const ses = body.sessionId ? sesOf(body.sessionId) : null;
-      const session = ses ? { id: ses.id, mode: () => (sesOf(ses.id) || {}).permission || 'ask' } : null;
-      const lr = await startLiveSwarm({ goal: body.goal, workspace: body.workspace ? path.resolve(String(body.workspace)) : '', model, runner: runTurn, agents: body.agents, lang: body.lang, session });
-      if (lr.error) throw new HttpError(lr.error === 'kernel' ? 503 : 400, `swarm: ${lr.error}`, `err.swarm.${lr.error}`);
-      return sendJson(res, 201, lr);
-    }
     const r = await startSwarm({ lang: body.lang, speed: body.speed });
     if (r.error) throw new HttpError(503, 'swarm: kernel', 'err.swarm.kernel');
     return sendJson(res, 201, r);
   }
-  const mm = p.match(/^\/api\/swarm\/runs\/(s[0-9a-f]{6})(\/stream|\/stop)?$/);
-  const run = mm && getSwarmRun(mm[1]);
+  const mm = p.match(/^\/api\/swarm\/runs\/(s[0-9a-f]{6})(\/stream)?$/);
+  const run = mm && getDemoRun(mm[1]);
   if (!run) return sendJson(res, 404, { error: 'not found' });
-  // STOP (the live Swarm): every agent turn is aborted, nothing is merged into the folder
-  if (mm[2] === '/stop' && m === 'POST') return sendJson(res, 200, { stopped: typeof run.stop === 'function' ? run.stop() : false });
   if (mm[2] && m === 'GET') {
     sseHead(res);
     const off = run.subscribe((ev) => {
@@ -280,6 +257,9 @@ const store = new SessionStore({ dir: SESSIONS_DIR, runner: runTurn, settings })
 // orchestrator mode: a RAID is a session turn whose workers are child dispatches of runTurn
 const orchestrator = new Orchestrator({ settings, harnesses, runner: runTurn });
 store.orchestrator = orchestrator;
+// the Swarm (⚔ PARTY → 🐝): one session turn whose agents organise themselves on a board (server/swarm/host.js)
+const swarms = new SwarmHost({ settings, runner: runTurn, config: () => orchestrator.store.config });
+store.swarm = swarms;
 // character sessions (GUILD → CHARACTERS): the studio runs their turns (server/characters/studio.js)
 const studio = new CharacterStudio({ dataDir: DATA_DIR, harnesses });
 store.characters = studio;
@@ -332,7 +312,7 @@ store.notify = (kind, s, extra = {}) =>
     };
   });
 orchestrator.recover().catch((err) => console.warn(`  ! orchestrator recovery: ${err.message}`));
-recoverLiveSwarms().catch((err) => console.warn(`  ! swarm recovery: ${err.message}`));
+swarms.recover().catch((err) => console.warn(`  ! swarm recovery: ${err.message}`));
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -1086,6 +1066,38 @@ async function route(req, res, url) {
     const dir = orchestrator.scratchOf(s.id, url.searchParams.get('run'), url.searchParams.get('dispatch'));
     if (!dir) return sendJson(res, 404, { error: 'this worker has no scratch folder' });
     if (!scm[2]) return sendJson(res, 200, listFiles(dir));
+    const want = url.searchParams.get('path');
+    if (IMAGE_TYPES[path.extname(String(want || '')).toLowerCase()]) {
+      const hit = resolveImage(want, { base: dir, roots: [dir] });
+      if (hit.status) return sendJson(res, hit.status, { error: hit.error });
+      return sendImage(res, hit);
+    }
+    const r = readTextFile(dir, want);
+    return sendJson(res, r.status || 200, r.status ? { error: r.error } : r);
+  }
+  // ── a session's Swarm (server/swarm/host.js): what runs now, an agent's transcript (the AGENT LOG), its scratch folder
+  //   GET /api/sessions/:id/swarm                                 → { swarm } (the running one, or null)
+  //   GET /api/sessions/:id/swarm/agents/:A/stream?run=&from=N    → the agent's events (SSE: replay, stream.live, live)
+  //   GET /api/sessions/:id/swarm/agents/:A?run=                  → { agent, label, model, state, events }
+  //   GET /api/sessions/:id/swarm/scratch?run=&agent=             → { files, more }
+  //   GET /api/sessions/:id/swarm/scratch/file?run=&agent=&path=  → a picture, or { path, size, text, cut } / { binary }
+  const swm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/swarm(?:\/agents\/([A-E])(\/stream)?|\/scratch(\/file)?)?$/);
+  if (swm && m === 'GET') {
+    const [, id, agentId, stream, file] = swm;
+    const s = store.get(id);
+    const runId = url.searchParams.get('run') || '';
+    if (!agentId && !p.includes('/scratch')) {
+      const sw = swarms.swarmOf(s.id);
+      return sendJson(res, 200, { swarm: sw ? sw.snapshot() : null });
+    }
+    if (agentId && stream) return swarms.streamAgent(s.id, runId, agentId, Number(url.searchParams.get('from')) || 0, res);
+    if (agentId) {
+      const log = swarms.agentLog(s.id, runId, agentId);
+      return log ? sendJson(res, 200, log) : sendJson(res, 404, { error: 'no such agent log' });
+    }
+    const dir = swarms.scratchOf(s.id, runId, url.searchParams.get('agent'));
+    if (!dir) return sendJson(res, 404, { error: 'this agent has no scratch folder' });
+    if (!file) return sendJson(res, 200, listFiles(dir));
     const want = url.searchParams.get('path');
     if (IMAGE_TYPES[path.extname(String(want || '')).toLowerCase()]) {
       const hit = resolveImage(want, { base: dir, roots: [dir] });

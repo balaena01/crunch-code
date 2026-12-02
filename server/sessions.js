@@ -120,10 +120,13 @@ function headline(answer) {
   return short(line, 70);
 }
 
-// merge consecutive deltas so stored transcripts stay small
+// merge consecutive deltas so stored transcripts stay small. A Swarm's arena-only events (every accepted move, a
+// path taken, an artifact flowing) are not kept: the LOG draws nothing from them
+const ARENA_ONLY = new Set(['swarm.move', 'swarm.lock', 'swarm.flow']);
 function compact(events) {
   const out = [];
   for (const ev of events) {
+    if (ARENA_ONLY.has(ev.type)) continue;
     const last = out[out.length - 1];
     const delta = ev.type === 'thinking.delta' || ev.type === 'text.delta';
     // (a desk answer's pieces: one event per answer, between the RAID's other events)
@@ -307,14 +310,32 @@ function makeInbox() {
   };
 }
 
-const ORCH_OFF = { enabled: false, authority: null, workflowId: null };
+// kind: 'raid' (PARTY Ⅰ–Ⅲ) or 'swarm' (🐝: no planner, the agents organise themselves, server/swarm/);
+// swarm: { agents: 2–5, models: [modelRef | null per agent] } (null: the session's model)
+const ORCH_OFF = { enabled: false, authority: null, workflowId: null, kind: 'raid', swarm: null };
 const orchOf = (s) => ({ ...ORCH_OFF, ...(s.orch && typeof s.orch === 'object' ? s.orch : {}) });
 
-// {enabled?, authority?, workflowId?} → a clean orch setting, or a 400
+// {enabled?, authority?, workflowId?, kind?, swarm?} → a clean orch setting, or a 400
 function cleanOrch(cur, body) {
   if (!body || typeof body !== 'object') throw httpError(400, 'err.orch.field', { field: 'orch' });
   const out = { ...cur };
   if (body.enabled !== undefined) out.enabled = !!body.enabled;
+  if (body.kind !== undefined) {
+    if (!['raid', 'swarm'].includes(body.kind)) throw httpError(400, 'err.orch.field', { field: 'kind' });
+    out.kind = body.kind;
+  }
+  if (body.swarm !== undefined) {
+    const sw = body.swarm;
+    if (sw !== null && (typeof sw !== 'object' || Array.isArray(sw))) throw httpError(400, 'err.orch.field', { field: 'swarm' });
+    if (sw === null) out.swarm = null;
+    else {
+      const agents = sw.agents == null ? null : Number(sw.agents);
+      if (agents != null && !(Number.isInteger(agents) && agents >= 2 && agents <= 5)) throw httpError(400, 'err.orch.field', { field: 'swarm.agents' });
+      const models = sw.models == null ? [] : sw.models;
+      if (!Array.isArray(models) || models.length > 5 || models.some((m) => m !== null && (typeof m !== 'string' || !m || m.length > 200))) throw httpError(400, 'err.orch.field', { field: 'swarm.models' });
+      out.swarm = { agents, models: models.map((m) => m || null) };
+    }
+  }
   if (body.authority !== undefined) {
     if (body.authority !== null && ![1, 2, 3].includes(body.authority)) throw httpError(400, 'err.orch.authority');
     out.authority = body.authority;
@@ -353,6 +374,7 @@ export class SessionStore {
     this.smith = null; // the skill sessions: the draft check after a turn, the review (server/skills/smith.js), set by index.js
     this.battle = null; // the shared battle of every session (server/battle.js), set by index.js
     this.progress = null; // Cr, levels, the SHOP, STREAK, the TOOL DEX (server/progress.js), set by index.js
+    this.swarm = null; // the Swarm host (server/swarm/host.js): a Swarm runs as one turn, set by index.js
     this.sessions = new Map();
     this.runs = new Map();
     this.subs = new Set();
@@ -528,10 +550,10 @@ export class SessionStore {
       // the queue stopped sending by itself: a turn from it failed without a word (finish). Cleared by the next
       // turn sent another way
       queueHold: s.queueHold ? { at: s.queueHold.at, error: s.queueHold.error || '' } : null,
-      canSteer: s.kind !== 'character' && (run ? !!run.inbox || this.deskOpen(s, run) : this.steerable(model)),
-      // what TELL NOW does: steer (words for the running turn) or desk (a question to the session's agent while a
-      // RAID works: askDesk)
-      steerKind: run && run.kind === 'orch' ? 'desk' : 'steer',
+      canSteer: s.kind !== 'character' && (run ? !!run.inbox || this.deskOpen(s, run) || this.boardOpen(s, run) : this.steerable(model)),
+      // what TELL NOW does: steer (words for the running turn), desk (a question to the session's agent while a
+      // RAID works: askDesk) or board (a message on a Swarm's board: "@B …" for B, server/swarm/host.js post)
+      steerKind: run && run.kind === 'orch' ? 'desk' : run && run.kind === 'swarm' ? 'board' : 'steer',
     };
   }
 
@@ -882,14 +904,20 @@ export class SessionStore {
       origin: origin === 'queue' ? 'queue' : null,
       inbox: null, // B: steers for this turn, when it can read them (set below, before the first broadcast)
     };
-    const orchestrate = !!this.orchestrator && s.kind !== 'skill' && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
+    // a Swarm (🐝): mode 'swarm', or the session's PARTY setting on SWARM (server/swarm/host.js)
+    const swarmTurn = !!this.swarm && s.kind !== 'skill' && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
+    const orchestrate = !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
     if (orchestrate) {
       run.kind = 'orch';
       run.activity = '⚑ RAID…';
     }
-    // B: a RAID has no inbox (its workers are their own turns); a steer for it is queued. Set before the first
-    // broadcast, which carries canSteer
-    if (!orchestrate && this.steerable(model)) run.inbox = makeInbox();
+    if (swarmTurn) {
+      run.kind = 'swarm';
+      run.activity = '🐝 SWARM…';
+    }
+    // B: a RAID or a Swarm has no inbox (their agents are turns of their own); a steer for a RAID asks the desk, for a
+    // Swarm it is a message on the board. Set before the first broadcast, which carries canSteer
+    if (!orchestrate && !swarmTurn && this.steerable(model)) run.inbox = makeInbox();
     // the skills used in this turn (server/skills/turn.js): each counted once, their card on the tool.call events.
     // A prompt that starts with /<name> is a use for Claude Code, which runs the skill itself
     run.skills = turnSkills({ workspace: s.workspace, harness: model.provider === 'harness' ? model.harness : null, sessionId: s.id });
@@ -925,7 +953,7 @@ export class SessionStore {
     const caps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
     run.reasonsLater = !!(caps && !caps.reasons);
     // (a RAID's own agent hears the last RAID's result in its plan instead: Raid.takeNote)
-    const notice = model.provider === 'harness' && !orchestrate ? this.harnessNotice(s, model, caps) : '';
+    const notice = model.provider === 'harness' && !orchestrate && !swarmTurn ? this.harnessNotice(s, model, caps) : '';
     (async () => {
       try {
         // a harness keeps its own conversation; we keep its id per harness to resume it next turn
@@ -946,7 +974,11 @@ export class SessionStore {
           if (run.ac.signal.aborted) return;
           addContext();
         }
-        if (orchestrate) {
+        if (swarmTurn) {
+          // a Swarm: the agents post, take and finish tasks on a board, every operation through the kernel; it emits
+          // the board's events into this turn and turn.end with its report (server/swarm/run.js)
+          await this.swarm.run({ s, run, content, display: disp, model, uiLang, replyLang, emit, mode: () => s.permission || 'ask' });
+        } else if (orchestrate) {
           // a RAID: the orchestrator plans, runs worker dispatches, and emits turn.end with its report
           await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask', equipFor: (ws, ids) => (this.equipments ? this.equipments.kit(ids && ids.length ? ids : this.equippedOf(s), { workspace: ws }) : null) });
         } else {
@@ -1111,6 +1143,8 @@ export class SessionStore {
     const s = this.get(id);
     if (s.kind === 'character') throw httpError(409, 'err.queueCharacter');
     const run = this.runs.get(id);
+    // a Swarm: the words go on its board ("@B …" for B, no "@" for everyone); the agents work on
+    if (run && this.boardOpen(s, run)) return this.swarm.post(s, body);
     // a RAID: the question goes to the session's own agent (the desk), the party works on
     if (run && this.deskOpen(s, run)) return this.askDesk(s, run, body, uiLang);
     if (!run || !run.inbox) return this.enqueue(id, body, { uiLang });
@@ -1131,6 +1165,12 @@ export class SessionStore {
   //   desk.ask { id, text } · desk.delta { id, text } · desk.tool { id, name, args } / { id, summary, ok }
   //   desk.end { id, text, outcome: ok | error | aborted | ended, error? }
   // A question still waiting when the RAID ends becomes the next (normal) turn.
+  // a Swarm's board takes the user's words while the Swarm runs (server/swarm/host.js post)
+  boardOpen(s, run) {
+    const sw = run && run.kind === 'swarm' && this.swarm ? this.swarm.swarmOf(s.id) : null;
+    return !!(sw && !sw.ending);
+  }
+
   deskOpen(s, run) {
     return !!(run && run.kind === 'orch' && this.orchestrator && typeof this.orchestrator.raidOf === 'function' && this.orchestrator.raidOf(s.id));
   }
@@ -1485,6 +1525,12 @@ export class SessionStore {
       case 'orch.end':
         urgent = true;
         break;
+      // a Swarm (server/swarm/run.js) keeps run.activity itself; these change what the tab shows at once
+      case 'swarm.start':
+      case 'swarm.agent':
+      case 'swarm.end':
+        urgent = true;
+        break;
       default:
         break;
     }
@@ -1556,6 +1602,7 @@ export class SessionStore {
     }
     const rec = { id: run.turnId, startedAt: run.startedAt, endedAt, display: run.display, model: run.model, effort: run.effort, events: compact(run.events), outcome, stats, clientStats: null, ...(battle ? { battle } : {}) };
     if (run.kind === 'orch') Object.assign(rec, { kind: 'orch', orch: run.orch || null });
+    if (run.kind === 'swarm') Object.assign(rec, { kind: 'swarm', swarm: run.swarm || null });
     if (run.origin) rec.origin = run.origin;
     s.turns.push(rec);
     // the counts every turn adds (STATS), and a turn some page watched to its end: its result is due
@@ -1741,7 +1788,7 @@ export class SessionStore {
     const data = {
       ...s,
       running: run ? { turnId: run.turnId, startedAt: run.startedAt } : null,
-      partial: run ? { id: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, ...(run.origin ? { origin: run.origin } : {}), events: compact(run.events), stats: { ms: Date.now() - run.startedAt, tokOut: run.tokOut, tokThink: run.tokThink, tools: run.tools, raid: run.raid } } : null,
+      partial: run ? { id: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, ...(run.origin ? { origin: run.origin } : {}), ...(run.kind === 'swarm' ? { kind: 'swarm' } : {}), events: compact(run.events), stats: { ms: Date.now() - run.startedAt, tokOut: run.tokOut, tokThink: run.tokThink, tools: run.tools, raid: run.raid } } : null,
     };
     const file = path.join(this.dir, `${s.id}.json`);
     const tmp = `${file}.tmp`;

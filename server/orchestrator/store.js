@@ -65,6 +65,9 @@ export const DEFAULT_CONFIG = {
   kernelMode: 'shadow', // shadow: the kernel watches; enforced: every move waits for its yes (docs/guide/party.md, kernel)
   kernelLeaseMs: 600000, // enforced: a worker silent this long is taken back and stopped
   backstage: DEFAULT_BACKSTAGE, // the model for small jobs (server/backstage.js), GUILD → SETTINGS
+  // the Swarm (⚔ PARTY → 🐝, server/swarm/): agents by default, time limit in minutes (0: none), steps of our loop per
+  // agent turn, the lease in seconds (a holder that does nothing this long loses a task that could run)
+  swarm: { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180 },
 };
 
 export const DEFAULT_PROFILE = { id: 'default', name: 'Default worker', icon: '🗡', modelRef: null, effort: null, permission: 'inherit', rolePrompt: '', goodAt: [], maxSteps: null, timeoutMs: null, tools: true, equipments: [] };
@@ -120,7 +123,8 @@ export class OrchStore {
   get config() {
     const saved = readJson(file('config.json'), {});
     const s = saved && typeof saved === 'object' ? saved : {};
-    return { ...DEFAULT_CONFIG, ...s, providerLimits: { ...DEFAULT_CONFIG.providerLimits, ...(s.providerLimits || {}) }, backstage: backstageOf(s) };
+    const swarm = s.swarm && typeof s.swarm === 'object' && !Array.isArray(s.swarm) ? s.swarm : {};
+    return { ...DEFAULT_CONFIG, ...s, providerLimits: { ...DEFAULT_CONFIG.providerLimits, ...(s.providerLimits || {}) }, backstage: backstageOf(s), swarm: { ...DEFAULT_CONFIG.swarm, ...swarm } };
   }
 
   // a partial update is merged into the current config, then the whole thing is checked
@@ -147,9 +151,20 @@ export class OrchStore {
       kernelMode: oneOf(next.kernelMode || 'shadow', ['shadow', 'enforced'], 'kernelMode'),
       kernelLeaseMs: int(next.kernelLeaseMs == null ? 600000 : next.kernelLeaseMs, 1000, 24 * 3600 * 1000, 'kernelLeaseMs'),
       backstage: body.backstage !== undefined ? cleanBackstage(body.backstage, (ref) => this.backstageOk(ref)) : cur.backstage,
+      swarm: this.cleanSwarm(body.swarm !== undefined ? { ...cur.swarm, ...(body.swarm || {}) } : cur.swarm),
     };
     writeJson(file('config.json'), out);
     return out;
+  }
+
+  cleanSwarm(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw keyed('err.orch.field', { field: 'swarm' });
+    return {
+      agents: int(v.agents, 2, 5, 'swarm.agents'),
+      timeLimitMin: int(v.timeLimitMin == null ? 0 : v.timeLimitMin, 0, 24 * 60, 'swarm.timeLimitMin'),
+      stepsPerTurn: int(v.stepsPerTurn, 4, 200, 'swarm.stepsPerTurn'),
+      leaseSec: int(v.leaseSec, 30, 3600, 'swarm.leaseSec'),
+    };
   }
 
   cleanLimits(v) {

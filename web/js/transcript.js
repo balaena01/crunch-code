@@ -2,6 +2,7 @@ import { toVar } from './theme.js';
 import { rarityOf, argsLabel, fmt } from './theme.js';
 import { t } from './i18n.js';
 import { typeInfo, typeLabel, authOf } from './orch.js';
+import { refusalText } from './relics.js';
 import { RANK_COLORS } from './radar.js';
 import { ic, equipGlyph, skillGlyph } from './icons.js';
 import { imagesInArgs, imagesInMarkdown, addThumbs } from './media.js';
@@ -1190,6 +1191,180 @@ class AssistantView {
       state.textContent = ev.outcome === 'ended' ? t('main.desk.ended') : ev.outcome === 'error' ? t('main.desk.failed', { error: ev.error || '?' }) : ev.outcome === 'aborted' ? t('main.desk.stopped') : '';
     }
     this.tr.scroll();
+  }
+
+  // ── the Swarm (server/swarm/run.js): its card, then one line per board event ──
+  // swarm.start: the card (the goal, each agent's name and model, where the files go). Every agent name in the card and
+  // in the lines is a button: it opens that agent's AGENT LOG (main.js, data-swarm-agent)
+  swarm(ev) {
+    if (!this.sw || ev.type === 'swarm.start') this.sw = { id: ev.id || '', titles: new Map(), msgs: new Map(), done: new Map(), chips: new Map(), card: null };
+    const sw = this.sw;
+    const A = (id) => `\u0001${id}\u0001`; // an agent's name in a line: drawn as its button
+    const task = (n) => `t${n}${sw.titles.get(n) ? ` ${sw.titles.get(n)}` : ''}`;
+    switch (ev.type) {
+      case 'swarm.start': {
+        if (this.ghostNow) {
+          sw.card = this.ghost('swarm');
+          return;
+        }
+        const card = document.createElement('div');
+        card.className = 'swarm-card';
+        card.dataset.swarm = sw.id;
+        card.innerHTML = '<div class="sw-head"><i>🐝</i><b>SWARM</b><span class="sw-goal"></span></div><div class="sw-agents"></div><div class="sw-place"></div>';
+        card.querySelector('.sw-goal').textContent = ev.goal || '';
+        const box = card.querySelector('.sw-agents');
+        for (const a of ev.agents || []) {
+          const b = this.swAgentBtn(a.id, 'sw-chip');
+          b.innerHTML = '<b></b><small></small>';
+          b.querySelector('b').textContent = a.id;
+          b.querySelector('small').textContent = (a.model && a.model.label) || '';
+          b.title = t('orch.sw.open', { a: a.id });
+          b.dataset.state = 'new';
+          sw.chips.set(a.id, b);
+          box.append(b);
+        }
+        const place = [ev.branch ? t('orch.sw.branch', { branch: ev.branch }) : '', ev.kernel ? t('orch.sw.kernel', { v: ev.kernel.version || '?' }) : '', ev.lease ? t('orch.sw.lease', { s: ev.lease }) : '', ev.timeLimitMin ? t('orch.sw.limit', { m: ev.timeLimitMin }) : t('orch.sw.noLimit')].filter(Boolean);
+        card.querySelector('.sw-place').textContent = place.join(' · ');
+        sw.card = card;
+        this.push(card, 'swarm');
+        return;
+      }
+      case 'swarm.agent': {
+        const b = sw.chips.get(ev.agent);
+        if (b) b.dataset.state = ev.state === 'error' && ev.again ? 'idle' : ev.state;
+        if (ev.state === 'stalled') this.swLine(t('orch.sw.stalled', { a: A(ev.agent) }), 'k-warn', ev);
+        else if (ev.state === 'error') this.swLine(t('orch.sw.error', { a: A(ev.agent), why: ev.why || '?' }), 'k-bad', ev);
+        return;
+      }
+      case 'swarm.msg': {
+        const who = (x) => (x === 'you' ? 'YOU' : x === 'all' ? t('orch.sw.all') : A(x));
+        const pre = `${ev.re ? `↩ #${ev.re} ` : ''}${ev.task ? `[${task(ev.task)}] ` : ''}`;
+        const line = this.swLine(`#${ev.n} ${who(ev.from)} → ${who(ev.to)}: ${pre}${ev.text}`, `k-msg${ev.from === 'you' ? ' from-you' : ''}${ev.to === 'you' ? ' to-you' : ''}`, ev);
+        if (line && !isGhost(line) && ev.to !== 'all' && ev.to !== 'you') line.classList.add('unread');
+        sw.msgs.set(ev.n, line);
+        return;
+      }
+      case 'swarm.read':
+        for (const n of ev.ns || []) {
+          const line = sw.msgs.get(n);
+          if (!line || isGhost(line)) continue;
+          line.classList.remove('unread');
+          line.classList.add('read');
+          const m = document.createElement('em');
+          m.className = 'sw-read';
+          m.textContent = t('orch.sw.read');
+          line.append(m);
+        }
+        return;
+      case 'swarm.post': {
+        sw.titles.set(ev.task, ev.title || '');
+        const deps = (ev.deps || []).map((d) => (d.kind === 'art' ? t('orch.sw.depArt', { t: `t${d.on}`, name: d.name || '' }) : d.kind === 'soft' ? t('orch.sw.depSoft', { t: `t${d.on}` }) : `t${d.on}`));
+        this.swLine(`+ ${t('orch.sw.post', { a: A(ev.agent), t: task(ev.task) })}${deps.length ? ` ${t('orch.sw.waits', { list: deps.join(', ') })}` : ''}`, 'k-post', ev);
+        return;
+      }
+      case 'swarm.status': {
+        if (ev.status === 'todo' && ev.why === 'expired') return; // the swarm.expired line says it
+        const key = { claimed: 'claim', running: 'start', done: 'done', failed: 'failed', blocked: 'blocked', todo: 'release' }[ev.status];
+        if (!key) return;
+        const line = this.swLine(t(`orch.sw.${key}`, { a: A(ev.agent), t: task(ev.task), on: ev.waitsFor ? `t${ev.waitsFor}` : '' }) + (ev.summary ? `: ${ev.summary}` : ''), `k-${key}`, ev);
+        if (ev.status === 'done') sw.done.set(ev.task, line);
+        return;
+      }
+      case 'swarm.merge': {
+        const line = sw.done.get(ev.task);
+        if (!line || isGhost(line)) return;
+        const m = document.createElement('em');
+        m.className = 'sw-merged';
+        m.textContent = t('orch.sw.merged', { n: ev.files || 0 });
+        line.append(m);
+        return;
+      }
+      case 'swarm.mergefail':
+        this.swLine(t('orch.sw.mergeFail', { a: A(ev.agent), t: task(ev.task), why: ev.why || '?' }), 'k-bad', ev);
+        return;
+      case 'swarm.publish':
+        this.swLine(t('orch.sw.publish', { a: A(ev.agent), t: task(ev.task), name: ev.artifact || '' }), 'k-pub', ev);
+        return;
+      case 'swarm.expired':
+        this.swLine(`⏱ ${t('orch.sw.expired', { t: task(ev.task), from: A(ev.from), by: A(ev.by) })}`, 'k-warn', ev);
+        return;
+      case 'swarm.refused':
+        this.swLine(t('orch.sw.refused', { a: A(ev.agent), op: ev.move || '?', t: ev.task != null ? `t${ev.task}` : '', why: refusalText(ev.error) }), 'k-refused', ev);
+        return;
+      case 'swarm.end': {
+        const c = ev.counts || {};
+        const k = ev.tasks || {};
+        this.swLine(`★ ${t('orch.sw.end', { status: t(`orch.sw.status.${ev.status}`), done: k.done || 0, failed: k.failed || 0, left: k.left || 0, moves: c.moves || 0, refused: c.refused || 0 })}`, `k-end s-${ev.status}`, ev);
+        const m = ev.merge || {};
+        if (m.status && m.status !== 'none') this.swLine(this.swMergeText(m), `k-merge m-${m.status}`, ev);
+        for (const b of sw.chips.values()) if (b.dataset.state === 'working') b.dataset.state = 'idle';
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  swMergeText(m) {
+    if (m.status === 'merged') return t('main.swarm.merge.merged', { sha: String(m.commit || '').slice(0, 7), n: (m.files || []).length });
+    if (m.status === 'blocked-dirty') return t('main.swarm.merge.dirty', { files: (m.files || []).join(', '), branch: m.branch || '?' });
+    if (m.status === 'kept') return t('main.swarm.merge.kept', { branch: m.branch || '?' });
+    if (m.status === 'denied') return t('main.swarm.merge.denied', { branch: m.branch || '?' });
+    return t('main.swarm.merge.failed', { note: m.note || (m.conflicts || []).join(', ') || m.status, branch: m.branch || '?' });
+  }
+
+  swAgentBtn(id, cls) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.dataset.swarmAgent = id;
+    b.dataset.swarm = (this.sw && this.sw.id) || '';
+    return b;
+  }
+
+  // one line: its time, then the text with each agent's name (\u0001A\u0001) as a button
+  swLine(text, cls, ev) {
+    if (this.ghostNow) return this.ghost('swarm');
+    const div = document.createElement('div');
+    div.className = `sw-line ${cls || ''}`;
+    const time = document.createElement('time');
+    time.textContent = ev && ev.t ? new Date(ev.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+    const span = document.createElement('span');
+    span.className = 'sw-text';
+    String(text)
+      .split(/\u0001([A-E])\u0001/)
+      .forEach((part, i) => {
+        if (!part) return;
+        if (i % 2) {
+          const b = this.swAgentBtn(part, 'sw-who');
+          b.textContent = part;
+          b.title = t('orch.sw.open', { a: part });
+          span.append(b);
+        } else span.append(part);
+      });
+    div.append(time, span);
+    this.push(div, 'swarm');
+    return div;
+  }
+
+  // in an AGENT LOG: where a turn of the agent begins, and why it was woken
+  swarmTurn(ev) {
+    if (this.ghostNow) return this.ghost('swarm');
+    const div = document.createElement('div');
+    div.className = 'sw-turn';
+    div.textContent = t('orch.sw.turn', { n: ev.n || 1, why: t(`orch.sw.why.${String(ev.why || 'start').replace(/^wake:/, '')}`) });
+    this.push(div, 'swarm');
+  }
+
+  // in an AGENT LOG: a note Crunch Code handed the agent, and how (an interrupt, after a tool result, in a new turn)
+  swarmNote(ev) {
+    if (this.ghostNow) return this.ghost('swarm');
+    const div = document.createElement('div');
+    div.className = `sw-note how-${ev.how || 'wake'}`;
+    div.innerHTML = '<b></b><pre class="no-ic"></pre>';
+    div.querySelector('b').textContent = t(`orch.sw.how.${ev.how || 'wake'}`);
+    div.querySelector('pre').textContent = String(ev.text || '');
+    this.push(div, 'swarm');
   }
 
   // what the harness slipped in before the prompt: AGENTS.md files and/or the date + branch.

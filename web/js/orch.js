@@ -22,7 +22,11 @@ export const AUTHORITIES = [
   { id: 3, roman: 'Ⅲ', name: 'MANUAL', color: '#ffb347', icon: '✋' },
 ];
 export const authOf = (id) => AUTHORITIES.find((a) => a.id === Number(id)) || AUTHORITIES[1];
-export const authHelp = (id) => (id ? t(`orch.auth.${id}.help`) : t('orch.auth.off.help'));
+// the lever's fifth notch: the Swarm (no planner; the agents organise themselves on a board, server/swarm/)
+export const SWARM = { id: 4, roman: '🐝', name: 'SWARM', color: '#ffd84f', icon: '🐝' };
+// a lever position (1–3: the RAID's authority, 4: the Swarm) → what it shows
+export const levelInfo = (lv) => (Number(lv) === SWARM.id ? SWARM : authOf(lv));
+export const authHelp = (id) => (Number(id) === SWARM.id ? t('orch.swarm.help') : id ? t(`orch.auth.${id}.help`) : t('orch.auth.off.help'));
 
 export const BUILTIN_TYPES = [
   { id: 'research', icon: '🔍', color: '#4fd8ff', writes: false, rank: 0, builtin: true },
@@ -54,34 +58,113 @@ const el = (tag, cls, text) => {
   return e;
 };
 
-// 0 = off, 1..3 = the authority in effect for this session (null → the global default)
+// 0 = off, 1..3 = the RAID's authority in effect for this session (null → the global default), 4 = the Swarm
 export function orchLevel(session, config) {
   const o = session && session.orch;
   if (!o || !o.enabled) return 0;
+  if (o.kind === 'swarm') return SWARM.id;
   return Number(o.authority || (config && config.authority) || 2);
 }
 
+// a lever position → the session's orch setting to save
+export const orchPatch = (lv) => (!lv ? { enabled: false } : Number(lv) === SWARM.id ? { enabled: true, kind: 'swarm' } : { enabled: true, kind: 'raid', authority: Number(lv) });
+
 // the ⚔ PARTY chip under the chat input
-// it is a lever with four notches, OFF · Ⅰ · Ⅱ · Ⅲ; `level` shows a position that is still being turned
+// it is a lever with five notches, OFF · Ⅰ · Ⅱ · Ⅲ · 🐝; `level` shows a position that is still being turned
 export function orchChip(btn, session, config, level = null) {
   const lv = level != null ? level : orchLevel(session, config);
+  const info = levelInfo(lv);
   btn.className = `tool-btn orch-btn lever${lv ? ` on a-${lv}` : ''}`;
   if (!btn.querySelector('.lever-knob')) btn.innerHTML = '<span class="lever-track" aria-hidden="true"><i class="lever-knob"></i></span><span class="dial-text"><small>PARTY</small><b></b></span>';
-  btn.querySelector('.lever-knob').style.transform = `translateX(${lv * 10}px)`;
-  btn.querySelector('.dial-text b').textContent = lv ? authOf(lv).roman : 'OFF';
-  btn.setAttribute('aria-label', `PARTY: ${lv ? `${authOf(lv).roman} ${authOf(lv).name}` : 'OFF'}`);
-  if (lv) btn.style.setProperty('--a', toVar(authOf(lv).color));
+  btn.querySelector('.lever-knob').style.setProperty('--lv', String(lv));
+  btn.querySelector('.dial-text b').textContent = lv ? info.roman : 'OFF';
+  btn.setAttribute('aria-label', `PARTY: ${lv ? (lv === SWARM.id ? info.name : `${info.roman} ${info.name}`) : 'OFF'}`);
+  if (lv) btn.style.setProperty('--a', toVar(info.color));
   else btn.style.removeProperty('--a');
-  btn.title = `${lv ? `${authOf(lv).roman} ${authOf(lv).name} · ${authHelp(lv)}` : authHelp(0)}\n${t('orch.chip.hint')}`;
+  btn.title = `${lv ? `${lv === SWARM.id ? info.name : `${info.roman} ${info.name}`} · ${authHelp(lv)}` : authHelp(0)}\n${t('orch.chip.hint')}`;
   return lv;
 }
 
 // ── the menu behind the chip ────────────────────────────────────────────
 export class OrchMenu {
-  // onPick({enabled, authority}) · onWorkflow(id|null) · loadWorkflows(session) → [{id,title,source}]
-  constructor(root, { anchor, onPick, onWorkflow, loadWorkflows }) {
-    Object.assign(this, { root, anchor, onPick, onWorkflow, loadWorkflows });
+  // onPick(orch patch) · onWorkflow(id|null) · loadWorkflows(session) → [{id,title,source}]
+  // onSwarm({agents, models}) · loadModels() → [{ref, label, providerLabel, ready, harness}] (the Swarm's agents)
+  constructor(root, { anchor, onPick, onWorkflow, loadWorkflows, onSwarm, loadModels }) {
+    Object.assign(this, { root, anchor, onPick, onWorkflow, loadWorkflows, onSwarm, loadModels });
     closeOnOutside(this); // keys, placement and focus: popover.js
+  }
+
+  // under the SWARM row: how many agents, and each one's model (the session's by default). Stage 1a takes models of our
+  // own loop and the mock; Claude Code and Codex come later
+  swarmPanel(session, config) {
+    const box = el('div', 'om-swarm');
+    const cur = (session && session.orch && session.orch.swarm) || {};
+    const def = Number((config && config.swarm && config.swarm.agents) || 3);
+    const n = Number.isInteger(cur.agents) ? cur.agents : def;
+    const models = Array.isArray(cur.models) ? cur.models.slice() : [];
+    const head = el('div', 'om-swarm-n');
+    head.append(el('span', 'om-wf-label', t('orch.swarm.agents')));
+    for (const k of [2, 3, 4, 5]) {
+      const b = el('button', `chip om-swarm-k${k === n ? ' on' : ''}`, String(k));
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(k === n));
+      b.addEventListener('click', () => this.onSwarm && this.onSwarm({ agents: k, models: models.slice(0, k) }));
+      head.append(b);
+    }
+    box.append(head);
+    const rows = el('div', 'om-swarm-models');
+    const names = ['A', 'B', 'C', 'D', 'E'].slice(0, n);
+    const selects = names.map((name, i) => {
+      const row = el('label', 'om-swarm-row');
+      const sel = el('select', 'opt-select om-swarm-sel');
+      const self = el('option', '', t('orch.swarm.sessionModel'));
+      self.value = '';
+      sel.append(self);
+      if (models[i]) {
+        const o = el('option', '', models[i]);
+        o.value = models[i];
+        sel.append(o);
+      }
+      sel.value = models[i] || '';
+      sel.disabled = true;
+      sel.addEventListener('change', () => {
+        const next = names.map((_, j) => models[j] || null);
+        next[i] = sel.value || null;
+        if (this.onSwarm) this.onSwarm({ agents: n, models: next });
+      });
+      row.append(el('span', 'om-swarm-name', name), sel);
+      rows.append(row);
+      return sel;
+    });
+    box.append(rows, el('small', 'om-swarm-note', t('orch.swarm.modelsNote')));
+    Promise.resolve(this.loadModels ? this.loadModels() : [])
+      .then((list) => {
+        if (this.root.hidden) return;
+        const usable = (list || []).filter((m) => !m.harness);
+        selects.forEach((sel, i) => {
+          const keep = models[i] || '';
+          sel.innerHTML = '';
+          const self = el('option', '', t('orch.swarm.sessionModel'));
+          self.value = '';
+          sel.append(self);
+          for (const m of usable) {
+            const o = el('option', '', `${m.providerLabel} · ${m.label}${m.ready ? '' : ` (${t('orch.swarm.notReady')})`}`);
+            o.value = m.ref;
+            sel.append(o);
+          }
+          if (keep && !usable.some((m) => m.ref === keep)) {
+            const o = el('option', '', `⚠ ${keep}`);
+            o.value = keep;
+            sel.append(o);
+          }
+          sel.value = keep;
+          sel.disabled = false;
+        });
+      })
+      .catch(() => {
+        selects.forEach((sel) => (sel.disabled = false));
+      });
+    return box;
   }
 
   get isOpen() {
@@ -96,7 +179,7 @@ export class OrchMenu {
     head.innerHTML = '<b>⚔ PARTY MODE</b><small></small>';
     head.querySelector('small').textContent = t('orch.menu.sub');
     this.root.appendChild(head);
-    const rows = [{ id: 0, icon: '○', label: t('orch.menu.off'), color: '#8f84b8' }, ...AUTHORITIES.map((a) => ({ id: a.id, icon: a.roman, label: `${a.name}`, color: a.color }))];
+    const rows = [{ id: 0, icon: '○', label: t('orch.menu.off'), color: '#8f84b8' }, ...AUTHORITIES.map((a) => ({ id: a.id, icon: a.roman, label: `${a.name}`, color: a.color })), { id: SWARM.id, icon: SWARM.icon, label: SWARM.name, color: SWARM.color }];
     for (const r of rows) {
       const row = el('button', `pm-row orch-row a-${r.id}${r.id === cur ? ' on' : ''}`);
       row.type = 'button';
@@ -108,10 +191,13 @@ export class OrchMenu {
       if (r.id && r.id === def) row.querySelector('b').appendChild(el('em', 'om-def', t('orch.menu.default')));
       row.querySelector('small').textContent = authHelp(r.id);
       row.addEventListener('click', () => {
+        // the Swarm's row stays open on a second press: its settings are under it
+        if (r.id === SWARM.id && cur === SWARM.id) return;
         this.close();
-        if (r.id !== cur) this.onPick(r.id ? { enabled: true, authority: r.id } : { enabled: false });
+        if (r.id !== cur) this.onPick(orchPatch(r.id));
       });
       this.root.appendChild(row);
+      if (r.id === SWARM.id && cur === SWARM.id) this.root.appendChild(this.swarmPanel(session, config));
     }
     // the default workflow for this session's raids
     const wf = el('label', 'om-wf');
@@ -130,6 +216,7 @@ export class OrchMenu {
     sel.value = curWf;
     sel.disabled = true;
     sel.addEventListener('change', () => this.onWorkflow(sel.value || null));
+    wf.hidden = cur === SWARM.id; // a workflow is a RAID's plan; the Swarm has none
     this.root.appendChild(wf);
     Promise.resolve(this.loadWorkflows ? this.loadWorkflows(session) : [])
       .then((list) => {
@@ -164,10 +251,10 @@ export class OrchMenu {
   }
 }
 
-// the four steps as one row of buttons (NEW SESSION); onPick(0..3)
+// the five steps as one row of buttons (NEW SESSION); onPick(0..4)
 export function orchSegment(current, onPick) {
   const w = el('div', 'perm-seg orch-seg');
-  const rows = [{ id: 0, label: 'OFF', color: '#8f84b8' }, ...AUTHORITIES.map((a) => ({ id: a.id, label: `${a.roman} ${a.name}`, color: a.color }))];
+  const rows = [{ id: 0, label: 'OFF', color: '#8f84b8' }, ...AUTHORITIES.map((a) => ({ id: a.id, label: `${a.roman} ${a.name}`, color: a.color })), { id: SWARM.id, label: `${SWARM.icon} ${SWARM.name}`, color: SWARM.color }];
   for (const r of rows) {
     const b = el('button', `a-${r.id}${r.id === current ? ' on' : ''}`, r.label);
     b.type = 'button';
@@ -180,7 +267,8 @@ export function orchSegment(current, onPick) {
 }
 
 // ── worker log drawer ───────────────────────────────────────────────────
-const STATE_GLYPH = { live: '●', connecting: '…', done: '✓', completed: '✓', failed: '✗', timeout: '⏱', aborted: '■', cancelled: '■', pending: '○' };
+// (a Swarm agent's log ends in the agent's last state: idle, stalled, error)
+const STATE_GLYPH = { live: '●', connecting: '…', done: '✓', completed: '✓', failed: '✗', timeout: '⏱', aborted: '■', cancelled: '■', pending: '○', idle: '○', stalled: '■', error: '✗' };
 const fmtK = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(Math.round(n || 0)));
 const fmtSize = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
 const fmtClock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -245,6 +333,8 @@ export class WorkerLog {
     const m = this.info || {};
     const bits = [];
     if (m.dispatchId) bits.push(m.dispatchId);
+    if (m.agent && m.model) bits.push(m.model);
+    if (m.turns) bits.push(t('orch.wl.turns', { n: m.turns }));
     if (m.attempt > 1) bits.push(t('orch.wl.attempt', { n: m.attempt }));
     if (m.tokens) bits.push(`${fmtK((m.tokens.in || 0) + (m.tokens.out || 0))} tok`);
     if (m.ms) bits.push(`${(m.ms / 1000).toFixed(1)}s`);
@@ -256,7 +346,10 @@ export class WorkerLog {
   // ── the scratch folder ──
   filesUrl(file = null) {
     const i = this.info || {};
-    return `/api/sessions/${encodeURIComponent(i.sessionId)}/orch/scratch${file == null ? '' : '/file'}?run=${encodeURIComponent(i.runId)}&dispatch=${encodeURIComponent(i.dispatchId)}${file == null ? '' : `&path=${encodeURIComponent(file)}`}`;
+    const more = file == null ? '' : `&path=${encodeURIComponent(file)}`;
+    // a Swarm agent's (server/swarm/host.js scratchOf)
+    if (i.agent) return `/api/sessions/${encodeURIComponent(i.sessionId)}/swarm/scratch${file == null ? '' : '/file'}?run=${encodeURIComponent(i.runId)}&agent=${encodeURIComponent(i.agent)}${more}`;
+    return `/api/sessions/${encodeURIComponent(i.sessionId)}/orch/scratch${file == null ? '' : '/file'}?run=${encodeURIComponent(i.runId)}&dispatch=${encodeURIComponent(i.dispatchId)}${more}`;
   }
 
   // read the list; a worker without a scratch folder (planner, reviewer, an older RAID) gets no button
@@ -272,7 +365,7 @@ export class WorkerLog {
       }
       return;
     }
-    if (!i.sessionId || !i.runId || !i.dispatchId) return;
+    if (!i.sessionId || !i.runId || !(i.dispatchId || i.agent)) return;
     this.filesAt = Date.now();
     let r;
     try {
@@ -376,6 +469,7 @@ export class WorkerLog {
   feed(ev) {
     if (ev.type === 'tool.result' && this.root.dataset.s === 'live') this.filesLater();
     if (ev.type === 'tool.call') this.tools++;
+    if (ev.type === 'swarm.turn') this.info.turns = ev.n;
     if (ev.type === 'usage' && (ev.prompt || ev.completion)) {
       this.info.tokens = { in: (this.info.tokens && this.info.tokens.in) || 0, out: (this.info.tokens && this.info.tokens.out) || 0 };
       this.info.tokens.in += ev.prompt || 0;
@@ -385,10 +479,13 @@ export class WorkerLog {
   }
 
   // { sessionId, runId, dispatchId, taskId, label, icon, status, attempt, tokens, ms, live, events }
+  // a Swarm agent's AGENT LOG: { sessionId, runId (the Swarm's id), agent ('A'…), label, model, live }
   async open(info) {
     this.close(true);
     const my = ++this.seq;
     this.info = { ...info };
+    this.root.querySelector('.wl-titles b').textContent = info.agent ? 'AGENT LOG' : 'WORKER LOG';
+    this.root.setAttribute('aria-label', info.agent ? 'AGENT LOG' : 'WORKER LOG');
     this.tools = 0;
     this.files = null;
     this.picked = null;
@@ -416,9 +513,10 @@ export class WorkerLog {
       this.meta();
       return;
     }
+    const S = (p) => `/api/sessions/${encodeURIComponent(info.sessionId)}/swarm/agents/${encodeURIComponent(info.agent)}${p}${p ? '&' : '?'}run=${encodeURIComponent(info.runId)}`;
     const stored = async () => {
       this.setState('connecting');
-      const d = await api('GET', `/api/orchestrator/runs/${encodeURIComponent(info.runId)}/dispatches/${encodeURIComponent(info.dispatchId)}`);
+      const d = await api('GET', info.agent ? S('') : `/api/orchestrator/runs/${encodeURIComponent(info.runId)}/dispatches/${encodeURIComponent(info.dispatchId)}`);
       if (my !== this.seq) return;
       for (const ev of d.events || []) this.feed(ev);
       this.setState(info.status === 'running' ? 'done' : info.status || 'done');
@@ -429,7 +527,7 @@ export class WorkerLog {
       const ctl = new AbortController();
       this.ctl = ctl;
       let end = null;
-      await readSSE(`/api/sessions/${encodeURIComponent(info.sessionId)}/orch/dispatches/${encodeURIComponent(info.dispatchId)}/stream?from=0`, {
+      await readSSE(info.agent ? S('/stream?from=0') : `/api/sessions/${encodeURIComponent(info.sessionId)}/orch/dispatches/${encodeURIComponent(info.dispatchId)}/stream?from=0`, {
         signal: ctl.signal,
         onEvent: (ev) => {
           if (my !== this.seq) return;

@@ -16,6 +16,41 @@ export function saveSwarmLog(id, log) {
   }
 }
 
+// one agent's transcript (the AGENT LOG): DATA_DIR/swarm/runs/<id>/agents/<A>.json
+const AGENT_ID = /^[A-E]$/;
+const RUN_ID = /^s[0-9a-f]{6}$/;
+export function saveAgentLog(id, agent, value) {
+  if (!RUN_ID.test(String(id)) || !AGENT_ID.test(String(agent))) return;
+  try {
+    fs.mkdirSync(path.join(SWARM_RUNS_DIR, id, 'agents'), { recursive: true });
+    const f = path.join(SWARM_RUNS_DIR, id, 'agents', `${agent}.json`);
+    const tmp = `${f}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(value));
+    fs.renameSync(tmp, f);
+  } catch {
+    /* the live run still has it in memory */
+  }
+}
+
+export function loadAgentLog(id, agent) {
+  if (!RUN_ID.test(String(id)) || !AGENT_ID.test(String(agent))) return null;
+  try {
+    return JSON.parse(fs.readFileSync(path.join(SWARM_RUNS_DIR, id, 'agents', `${agent}.json`), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// a run's record (run.json: status, goal, repo, the session it ran in)
+export function loadSwarmRecord(id) {
+  if (!RUN_ID.test(String(id))) return null;
+  try {
+    return JSON.parse(fs.readFileSync(path.join(SWARM_RUNS_DIR, id, 'run.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 export class SwarmEvents {
   constructor() {
     this.events = [];

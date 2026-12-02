@@ -21,7 +21,7 @@ import { EquipStore, EquipMenu, paintEquipChip } from './equipments.js';
 import { t, applyStatic } from './i18n.js';
 import { PartySelect, PARTY_DEMO, rankUp } from './party.js';
 import { showPopover, hidePopover, closeOnOutside, openPopover } from './popover.js';
-import { OrchMenu, WorkerLog, orchChip, orchLevel, authOf, typeInfo, typeLabel } from './orch.js';
+import { OrchMenu, WorkerLog, orchChip, orchLevel, orchPatch, levelInfo, SWARM, authOf, typeInfo, typeLabel } from './orch.js';
 import { RANK_COLORS } from './radar.js';
 import { startIconizer, plain, equipGlyph, skillGlyph, isKrakenEquip } from './icons.js';
 import { Kujira } from './kujira.js';
@@ -77,9 +77,10 @@ const party = new PartySelect($('party'), {
 const equipStore = new EquipStore();
 const guild = new Guild($('guild'), {
   equipStore,
-  onSwarm: (opts) => {
+  // GUILD → KERNEL: the Swarm's scripted demo (the real Swarm is ⚔ PARTY → SWARM, a session turn)
+  onSwarm: () => {
     guild.close();
-    startSwarm(opts);
+    startSwarm();
   },
   sfx,
   toast: (msg, color) => toast(msg, color || C.lemon),
@@ -1092,7 +1093,16 @@ function viewEvent(v, ev) {
     case 'queue.held':
       v.notice(t('main.queue.heldLog', { n: ev.n || 0 }));
       break;
+    // an AGENT LOG of a Swarm: where each turn of the agent begins, and the notes it was handed
+    case 'swarm.turn':
+      v.swarmTurn(ev);
+      break;
+    case 'swarm.note':
+      v.swarmNote(ev);
+      break;
     default:
+      // a Swarm's board (server/swarm/run.js): its card and one line per event
+      if (ev.type.startsWith('swarm.')) v.swarm(ev);
       break;
   }
 }
@@ -1335,10 +1345,81 @@ function handle(ev) {
       if (ev.type.startsWith('orch.')) {
         arena.orchEvent(ev); // the party arena: WAR ROOM → RAID FIELD → JUDGEMENT → MERGE TITAN
         orchEvent(T, ev);
-      }
+      } else if (ev.type.startsWith('swarm.')) swarmEvent(T, ev);
       break;
   }
 }
+
+// a live Swarm turn (server/swarm/run.js): its board takes the arena, the moments go to the QUEST LOG
+function swarmEvent(T, ev) {
+  if (ev.type === 'swarm.start') {
+    T.swarm = { id: ev.id, agents: (ev.agents || []).map((a) => a.id) };
+    const board = new SwarmBoard(arena);
+    arena.swarmBoard = board;
+    arena.setScene('swarm');
+    T.swarmBoard = board;
+    mobile.showStatus();
+    quest('🐝', t('main.swarm.goal', { goal: ev.goal, n: (ev.agents || []).length }), C.mint);
+    cutin.show('go', { stage: Number(root.dataset.tier || 0), text: 'SWARM START' });
+  }
+  if (T.swarmBoard) T.swarmBoard.onEvent(ev);
+  switch (ev.type) {
+    case 'swarm.msg':
+      quest('›', `#${ev.n} ${ev.from === 'you' ? 'YOU' : ev.from} → ${ev.to === 'all' ? t('orch.sw.all') : ev.to === 'you' ? 'YOU' : ev.to}: ${ev.text}`, ev.to === 'you' ? C.lemon : C.ink);
+      if (ev.to === 'you') toast(`${ev.from} → YOU: ${ev.text}`, C.lemon);
+      break;
+    case 'swarm.post':
+      quest('+', `${ev.agent} → t${ev.task} ${ev.title}`, C.lemon);
+      break;
+    case 'swarm.status':
+      if (ev.status === 'done') {
+        quest('✓', `${ev.agent} · t${ev.task}${ev.summary ? ` · ${ev.summary}` : ''}`, C.mint);
+        reward(3 * econ.effect('dividend'), 'raid', true);
+      } else if (ev.status === 'failed') quest('✗', `${ev.agent} · t${ev.task}`, C.red);
+      break;
+    case 'swarm.expired':
+      quest('⏱', t('main.swarm.expired', { task: ev.task, from: ev.from, by: ev.by }), C.orange);
+      break;
+    case 'swarm.mergefail':
+      quest('✗', t('main.swarm.mergeFail', { agent: ev.agent, task: ev.task, why: ev.why }), C.red);
+      break;
+    case 'swarm.refused': {
+      const why = refusalText(ev.error);
+      arena.shield(why);
+      sfx.shield();
+      quest('✗', t('main.kernel.refusedBy', { agent: ev.agent, op: ev.move, why }), C.mint);
+      break;
+    }
+    case 'swarm.agent':
+      if (ev.state === 'error') quest('✗', t('main.swarm.error', { agent: ev.agent, message: ev.why || '?' }), C.red);
+      break;
+    case 'swarm.end': {
+      const k = ev.tasks || {};
+      if (ev.status === 'done') {
+        quest('★', t('main.swarm.clear', { moves: (ev.counts || {}).moves || 0, refused: (ev.counts || {}).refused || 0 }), C.mint);
+        cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'SWARM CLEAR' });
+      } else if (ev.status === 'stopped') quest('■', t('main.swarm.stopped', { moves: (ev.counts || {}).moves || 0 }), C.dim);
+      else quest(ev.status === 'left' || ev.status === 'limit' || ev.status === 'empty' ? '◎' : '✗', `SWARM · ${t(`orch.sw.status.${ev.status}`)} · ✓${k.done || 0} ✗${k.failed || 0}`, ev.status === 'failed' || ev.status === 'kernel-down' ? C.red : C.lemon);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// an agent's name in a Swarm's LOG lines and card: its AGENT LOG (live while the Swarm runs, stored after)
+transcript.el.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-swarm-agent]');
+  if (!b || !transcript.el.contains(b)) return;
+  const agent = b.dataset.swarmAgent;
+  const runId = b.dataset.swarm || '';
+  if (!agent || !runId || !focusId) return;
+  const card = b.closest('.msg') && b.closest('.msg').querySelector(`.swarm-card[data-swarm="${runId}"]`);
+  const chip = card ? card.querySelector(`.sw-chip[data-swarm-agent="${agent}"]`) : null;
+  const live = !!(turn && turn.sessionId === focusId && turn.swarm && turn.swarm.id === runId && busy);
+  sfx.init();
+  workerLog.open({ sessionId: focusId, runId, agent, label: `🐝 ${agent}`, model: chip ? (chip.querySelector('small') || {}).textContent || '' : '', icon: '🐝', live, status: chip ? chip.dataset.state : 'idle' });
+});
 
 function newTurn({ view, info, startWall, turnId = null, sessionId = null, live = true }) {
   return {
@@ -1488,6 +1569,9 @@ async function sendWhileBusy(text, { steer = false } = {}) {
   } else if (r.mode === 'desk') {
     // a RAID works: the session's own agent answers (the LOG block comes with the turn's desk.* events)
     quest('🛎', t('main.desk.quest'), C.cyan);
+  } else if (r.mode === 'board') {
+    // a Swarm works: the words are on its board (the LOG line comes with the turn's swarm.msg event)
+    quest('🐝', t('main.board.quest', { n: (r.ns || [r.n]).map((n) => `#${n}`).join(', ') }), C.cyan);
   } else if (r.mode === 'queued') {
     localQueue(id, (q) => (q.some((x) => x.id === r.item.id) ? q : [...q, r.item]));
     if (focusId === id) renderQueue(hub.get(id), r.item);
@@ -2009,10 +2093,25 @@ function backlog(T, back, ev) {
   }
   // a RAID in progress: the party arena is rebuilt from these at the live edge
   if (back.orch && /^(orch|workflow|approval)\./.test(ev.type)) back.orch.push(ev);
+  // a Swarm in progress: its board on the arena, the same way
+  if (ev.type === 'swarm.start') back.swarm = [];
+  if (back.swarm && ev.type.startsWith('swarm.')) back.swarm.push(ev);
   if (ev.type !== 'usage') back.last = ev.type;
 }
 
 function catchUp(back) {
+  // a Swarm in progress: its board takes the arena with what happened so far
+  if (back.swarm && back.swarm.length && turn) {
+    const start = back.swarm[0];
+    turn.swarm = { id: start.id, agents: (start.agents || []).map((a) => a.id) };
+    const board = new SwarmBoard(arena);
+    board.quiet = true;
+    for (const ev of back.swarm) board.onEvent(ev);
+    board.quiet = false;
+    arena.swarmBoard = board;
+    arena.setScene('swarm');
+    turn.swarmBoard = board;
+  }
   // a RAID in progress opens on its party arena stage (WAR ROOM, AWAITING ORDERS, RAID FIELD…)
   const partyOn = !!(back.orch && arena.orchRestore(back.orch));
   if (partyOn && turn && arena.pm && arena.pm.stage === 'plan') tapPlanner(turn);
@@ -2843,7 +2942,8 @@ function turnLever(dir) {
   const s = hub.get(focusId);
   if (!s) return;
   const cur = leverTurn ? leverTurn.level : orchLevel(s, orchConfig);
-  const level = (cur + dir + 4) % 4;
+  // five notches: OFF · Ⅰ · Ⅱ · Ⅲ · SWARM
+  const level = (cur + dir + 5) % 5;
   leverTurn = { id: s.id, level };
   updateOrchChip(s);
   sfx.tick();
@@ -2851,7 +2951,7 @@ function turnLever(dir) {
   turnLever.timer = setTimeout(async () => {
     const turn = leverTurn;
     if (!turn || turn.id !== focusId) return;
-    if (turn.level !== orchLevel(hub.get(turn.id), orchConfig)) await pickOrch(turn.level ? { enabled: true, authority: turn.level } : { enabled: false });
+    if (turn.level !== orchLevel(hub.get(turn.id), orchConfig)) await pickOrch(orchPatch(turn.level));
     if (leverTurn === turn) leverTurn = null;
     const now = hub.get(focusId);
     if (now) updateOrchChip(now);
@@ -3021,7 +3121,7 @@ function updateOrchChip(s) {
   const send = $('btn-send');
   if (send.dataset.raid !== String(lv)) {
     send.dataset.raid = String(lv);
-    if (lv) send.style.setProperty('--a', toVar(authOf(lv).color));
+    if (lv) send.style.setProperty('--a', toVar(levelInfo(lv).color));
   }
   paintSendBtn();
   paintInputHint();
@@ -3037,7 +3137,7 @@ function paintSendBtn() {
   const key = busy ? 'busy' : `idle:${lv}`;
   if (send.dataset.shown !== key) {
     send.dataset.shown = key;
-    send.innerHTML = busy ? `<span></span><small class="kb-only">Ctrl + ⏎</small>` : `${lv ? 'RAID ▶' : 'SEND'}<small class="kb-only">Ctrl + ⏎</small>`;
+    send.innerHTML = busy ? `<span></span><small class="kb-only">Ctrl + ⏎</small>` : `${lv === SWARM.id ? 'SWARM ▶' : lv ? 'RAID ▶' : 'SEND'}<small class="kb-only">Ctrl + ⏎</small>`;
     if (busy) send.querySelector('span').textContent = t('main.queue.btn');
     send.title = busy ? t('main.queue.btnTitle') : '';
     send.classList.toggle('queue', busy);
@@ -3057,12 +3157,13 @@ function paintSendBtn() {
     stop.title = bgOnly ? t('main.bg.stopTitle') : '';
     stop.classList.toggle('bg', bgOnly);
   }
-  // during a RAID the button is ASK: the question goes to the session's own agent (the desk)
-  const kind = s && s.steerKind === 'desk' ? 'desk' : 'steer';
+  // during a RAID the button is ASK: the question goes to the session's own agent (the desk); during a Swarm it is
+  // WRITE ON BOARD: "@B …" for agent B, no "@" for everyone (server/swarm/host.js post)
+  const kind = s && (s.steerKind === 'desk' || s.steerKind === 'board') ? s.steerKind : 'steer';
   if (steer.dataset.kind !== kind) {
     steer.dataset.kind = kind;
-    steer.querySelector('span').textContent = t(kind === 'desk' ? 'main.desk.btn' : 'html.steer.label');
-    steer.title = t(kind === 'desk' ? 'main.desk.btnTitle' : 'html.steer.title');
+    steer.querySelector('span').textContent = t(kind === 'desk' ? 'main.desk.btn' : kind === 'board' ? 'main.board.btn' : 'html.steer.label');
+    steer.title = t(kind === 'desk' ? 'main.desk.btnTitle' : kind === 'board' ? 'main.board.btnTitle' : 'html.steer.title');
   }
 }
 
@@ -3078,10 +3179,11 @@ function paintInputHint() {
   const kind = rest ? 'Rest' : phone ? 'Touch' : '';
   if (busy) {
     const s = hub.get(focusId);
-    $('input').placeholder = t(`main.input.busy${kind}${!rest && s && s.canSteer ? (s.steerKind === 'desk' ? 'Desk' : 'Steer') : ''}`);
+    $('input').placeholder = t(`main.input.busy${kind}${!rest && s && s.canSteer ? (s.steerKind === 'desk' ? 'Desk' : s.steerKind === 'board' ? 'Board' : 'Steer') : ''}`);
     return;
   }
-  $('input').placeholder = t(`${raid ? 'party' : 'html'}.input.placeholder${kind}`);
+  if (Number($('btn-send').dataset.raid || 0) === SWARM.id) $('input').placeholder = t(`party.input.swarm${kind}`);
+  else $('input').placeholder = t(`${raid ? 'party' : 'html'}.input.placeholder${kind}`);
 }
 
 async function pickOrch(patch) {
@@ -3100,16 +3202,21 @@ async function pickOrch(patch) {
       sfx.deny();
       return;
     }
+    if (patch.swarm !== undefined) {
+      sfx.tick();
+      return; // the Swarm's agents or models: the menu shows the new setting
+    }
     const lv = orchLevel(meta, orchConfig);
     const r = $('btn-orch').getBoundingClientRect();
     if (lv) {
-      const a = authOf(lv);
+      const a = levelInfo(lv);
+      const name = lv === SWARM.id ? a.name : `${a.roman} ${a.name}`;
       sfx.equip();
       sfx.cardSlam(2);
       fx.burst(r.left + r.width / 2, r.top, { count: 44, colors: [a.color, C.lemon, '#fff'], speed: 420, life: 0.7 });
       fx.ring(r.left + r.width / 2, r.top + r.height / 2, { color: a.color, radius: 200, width: 6, life: 0.5 });
-      toast(t('party.toast.on', { mode: `${a.roman} ${a.name}` }), a.color);
-      quest('⚔', `PARTY MODE ${a.roman} ${a.name}`, a.color);
+      toast(t(lv === SWARM.id ? 'orch.swarm.toastOn' : 'party.toast.on', { mode: name }), a.color);
+      quest(lv === SWARM.id ? '🐝' : '⚔', `PARTY MODE ${name}`, a.color);
     } else {
       sfx.tick();
       toast(t('party.toast.off'), C.dim);
@@ -3135,6 +3242,12 @@ const orchMenu = new OrchMenu(orchMenuEl, {
   },
   onWorkflow: (wf) => pickOrch({ workflowId: wf }),
   loadWorkflows: (s) => api('GET', `/api/orchestrator/workflows?workspace=${encodeURIComponent((s && s.workspace) || '')}`).then((d) => d.workflows || []),
+  // the Swarm's agents and their models: saved, then the menu is drawn again with them
+  onSwarm: async (sw) => {
+    await pickOrch({ swarm: sw });
+    if (orchMenu.isOpen) orchMenu.open(hub.get(focusId), orchConfig);
+  },
+  loadModels: () => api('GET', '/api/models').then((d) => d.models || []),
 });
 function toggleOrchMenu() {
   sfx.init();
@@ -4880,19 +4993,18 @@ if (params.has('shop')) setTimeout(() => openShop(true), 300);
 if (params.has('records')) setTimeout(() => openRecords(true, params.get('records') || ''), 300);
 // dev: ?stuck plays the STUCK ×3 moment (buzz, STUCK pop, the mascot's cut-in)
 if (params.has('stuck')) setTimeout(() => stuckFx('read_file', 3), 2500);
-// the Swarm (round 1: mock agents, every move through the enforced kernel; server/swarm/index.js): its
-// board takes the arena, its words and the kernel's answers go to the quest log
+// the Swarm's scripted demo (GUILD → KERNEL: mock agents, every move through the enforced kernel;
+// server/swarm/index.js): its board takes the arena, its words and the kernel's answers go to the quest log. The real
+// Swarm is a session turn (⚔ PARTY → SWARM; swarmEvent)
 let swarmRun = null;
-async function startSwarm(opts = {}) {
+async function startSwarm() {
   if (swarmRun) swarmRun.abort();
   const lang = document.documentElement.lang === 'en' ? 'en' : 'ja';
-  const s = hub.get(focusId) || {};
-  const body = opts.live ? { mode: 'live', goal: opts.goal, workspace: s.workspace, modelRef: s.modelRef, sessionId: s.id, lang } : { lang, speed: 1 };
   let id;
   try {
-    ({ id } = await api('POST', '/api/swarm/runs', body));
-  } catch (err) {
-    toast(opts.live && err && err.message ? err.message : t('main.swarm.noKernel'), C.red);
+    ({ id } = await api('POST', '/api/swarm/runs', { lang, speed: 1 }));
+  } catch {
+    toast(t('main.swarm.noKernel'), C.red);
     return;
   }
   const board = new SwarmBoard(arena);
@@ -4903,53 +5015,26 @@ async function startSwarm(opts = {}) {
   const ac = new AbortController();
   swarmRun = ac;
   quest('▶', t('main.swarm.start'), C.mint);
-  // STOP on the arena: the live Swarm is stopped on the server (nothing merged); the demo just stops showing
+  // STOP on the arena: the demo just stops showing
   document.querySelectorAll('.swarm-stop').forEach((b) => b.remove());
   const stopBtn = document.createElement('button');
   stopBtn.type = 'button';
   stopBtn.className = 'swarm-stop';
   stopBtn.textContent = t('main.swarm.stop');
-  stopBtn.title = opts.live ? t('main.swarm.stopHelp') : '';
-  stopBtn.addEventListener('click', async () => {
+  stopBtn.addEventListener('click', () => {
     stopBtn.disabled = true;
     stopBtn.textContent = t('main.swarm.stopping');
-    if (!opts.live) {
-      ac.abort();
-      quest('■', t('main.swarm.failed', { why: 'stopped' }), C.dim);
-      return;
-    }
-    try {
-      await api('POST', `/api/swarm/runs/${id}/stop`, {});
-    } catch {
-      ac.abort();
-    }
+    ac.abort();
+    quest('■', t('main.swarm.failed', { why: 'stopped' }), C.dim);
   });
   (document.querySelector('.arena-wrap') || document.body).append(stopBtn);
-  const mergeLine = (m) => {
-    if (!m || m.status === 'none') return [t('main.swarm.merge.none'), C.dim];
-    if (m.status === 'merged') return [t('main.swarm.merge.merged', { sha: String(m.commit || '').slice(0, 7), n: (m.files || []).length }), C.mint];
-    if (m.status === 'blocked-dirty') return [t('main.swarm.merge.dirty', { files: (m.files || []).join(', '), branch: m.branch || '?' }), C.orange];
-    if (m.status === 'kept') return [t('main.swarm.merge.kept', { branch: m.branch || '?' }), C.lemon];
-    if (m.status === 'denied') return [t('main.swarm.merge.denied', { branch: m.branch || '?' }), C.cyan];
-    return [t('main.swarm.merge.failed', { note: m.note || (m.conflicts || []).join(', ') || m.status, branch: m.branch || '?' }), C.red];
-  };
   try {
     await readSSE(`/api/swarm/runs/${id}/stream?from=0`, {
       signal: ac.signal,
       onEvent: (ev) => {
         board.onEvent(ev);
-        if (ev.type === 'swarm.start' && ev.live) quest('◎', t('main.swarm.goal', { goal: ev.goal, n: ev.agents.length }), C.mint);
-        else if (ev.type === 'swarm.error') quest('✗', t('main.swarm.error', { agent: ev.agent, message: ev.message }), C.red);
-        else if (ev.type === 'swarm.say') quest('›', `${ev.agent}: ${ev.text}`, C.ink);
+        if (ev.type === 'swarm.say') quest('›', `${ev.agent}: ${ev.text}`, C.ink);
         else if (ev.type === 'swarm.post') quest('+', `${ev.agent} → t${ev.task} ${ev.title}`, C.lemon);
-        else if (ev.type === 'swarm.expired') quest('⏱', t('main.swarm.expired', { task: ev.task, from: ev.from, by: ev.by }), C.orange);
-        else if (ev.type === 'swarm.mergefail') quest('✗', t('main.swarm.mergeFail', { agent: ev.agent, task: ev.task, why: ev.why }), C.red);
-        // the MERGE TITAN before the merge into the folder (the starting session's permission mode)
-        else if (ev.type === 'approval.request') openEncounter(ev);
-        else if (ev.type === 'approval.resolved') {
-          if (encounter.active && encounter.active.id === ev.id) closeEncounter(ev.decision, false);
-          else encounter.queue = encounter.queue.filter((q) => q.id !== ev.id);
-        } else if (ev.type === 'approval.auto') quest(ev.decision === 'deny' ? '↯' : '⚔', t('main.swarm.mergeAuto', { decision: ev.decision === 'deny' ? 'DODGE' : 'PARRY', mode: ev.mode || '' }), ev.decision === 'deny' ? C.cyan : C.lemon);
         else if (ev.type === 'swarm.refused') {
           const why = refusalText(ev.error);
           arena.shield(why);
@@ -4958,9 +5043,7 @@ async function startSwarm(opts = {}) {
         } else if (ev.type === 'swarm.end') {
           stopBtn.remove();
           if (ev.status === 'done') quest('★', t('main.swarm.clear', { moves: ev.moves, refused: ev.refused }), C.mint);
-          else if (ev.status === 'stopped') quest('■', t('main.swarm.stopped', { moves: ev.moves }), C.dim);
           else quest('✗', t('main.swarm.failed', { why: ev.status }), C.red);
-          if (ev.merge) quest('⎇', ...mergeLine(ev.merge));
           if (ev.status === 'done') cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'SWARM CLEAR' });
         }
       },
