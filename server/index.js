@@ -25,7 +25,8 @@ import { replyRules, scratchRules, editRules, prohibitionRules, GLOBAL_INSTRUCTI
 import { Orchestrator } from './orchestrator/index.js';
 import { runMockWorker } from './orchestrator/mockplay.js';
 import { WORKTREES_DIR } from './orchestrator/worktree.js';
-import { resolveImage, sendImage, codexImageDir } from './media.js';
+import { resolveImage, sendImage, codexImageDir, IMAGE_TYPES } from './media.js';
+import { listFiles, readTextFile } from './scratch-files.js';
 import { TOOL_IMAGE_DIR } from './tool-images.js';
 import { IMAGE_DIR as GROK_IMAGE_DIR } from './harness/grok.js';
 import { CharacterStudio } from './characters/studio.js';
@@ -935,6 +936,24 @@ async function route(req, res, url) {
       store.get(id);
       return orchestrator.streamDispatch(id, did, Number(url.searchParams.get('from')) || 0, res);
     }
+  }
+  // ── a RAID worker's scratch folder, for the WORKER LOG (server/scratch-files.js) ──
+  //   GET /api/sessions/:id/orch/scratch?run=&dispatch=             → { files, more } (newest first)
+  //   GET /api/sessions/:id/orch/scratch/file?run=&dispatch=&path=  → a picture, or { path, size, text, cut } / { binary }
+  const scm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/orch\/scratch(\/file)?$/);
+  if (scm && m === 'GET') {
+    const s = store.get(scm[1]);
+    const dir = orchestrator.scratchOf(s.id, url.searchParams.get('run'), url.searchParams.get('dispatch'));
+    if (!dir) return sendJson(res, 404, { error: 'this worker has no scratch folder' });
+    if (!scm[2]) return sendJson(res, 200, listFiles(dir));
+    const want = url.searchParams.get('path');
+    if (IMAGE_TYPES[path.extname(String(want || '')).toLowerCase()]) {
+      const hit = resolveImage(want, { base: dir, roots: [dir] });
+      if (hit.status) return sendJson(res, hit.status, { error: hit.error });
+      return sendImage(res, hit);
+    }
+    const r = readTextFile(dir, want);
+    return sendJson(res, r.status || 200, r.status ? { error: r.error } : r);
   }
   // ── characters: the studio (GUILD → CHARACTERS) ──
   if (p.startsWith('/api/characters')) return characterRoute(req, res, url, p, m);

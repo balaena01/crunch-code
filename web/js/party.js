@@ -1996,4 +1996,20 @@ export const PARTY_DEMO = {
       { type: 'tool.call', id: 'c3', name: 'run_command', args: { command: 'npm test -- login' } },
     ];
   },
+  // the worker's scratch folder in the same demo (?workerlog=demo): the list, and the text of each file
+  workerFiles() {
+    const now = Date.now();
+    return {
+      files: [
+        { path: 'test-output.log', size: 1843, mtime: now - 20000, image: false },
+        { path: 'notes/plan.md', size: 412, mtime: now - 95000, image: false },
+        { path: 'shots/login-form-with-a-long-name-for-the-phone-width.png', size: 48211, mtime: now - 140000, image: true },
+      ],
+      more: 0,
+      texts: {
+        'test-output.log': '> npm test -- login\n\n  login\n    ✓ refuses an empty email (4 ms)\n    ✓ refuses a short password (2 ms)\n    ✗ sends the form when both fields are valid\n\n  2 passed, 1 failed\n',
+        'notes/plan.md': '# Plan\n\n1. Read src/login.js\n2. Add validate() before fetch\n3. Show the error under each field\n',
+      },
+    };
+  },
 };
