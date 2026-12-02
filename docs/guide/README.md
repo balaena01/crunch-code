@@ -18,6 +18,7 @@ Crunch Code の説明書。話題ごとにファイルを分けた。入口の�
 - [party.md](party.md): オーケストレーター（PARTY / RAID）、窓口、カーネル、Swarm
 - [extensions.md](extensions.md): 装備（MCP サーバー）、スキル
 - [game.md](game.md): インクリメンタル要素（Cr・SHOP・RECORDS・GOALS・共通バトル）、ARENA の演出、ARENA のタップ、RAID でのプレイヤーの攻撃、大きな当たりの演出
+- [privacy.md](privacy.md): 通信する先（いつ・何を送るか・止め方）、手元に残るもの、消し方、診断情報
 
 ## もっと詳しく
 

@@ -1,10 +1,11 @@
 import http from 'node:http';
 import https from 'node:https';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import { exec } from 'node:child_process';
+import { exec, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runMockTurn } from './mock.js';
 import { runAgentTurn } from './agent.js';
@@ -17,10 +18,10 @@ import { BossLines } from './boss-line.js';
 import { SessionStore, HttpError, httpError, sseHead, writeSSE, acceptsGzip } from './sessions.js';
 import { msg, reqLang } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
-import { HarnessRegistry } from './harness/index.js';
+import { HarnessRegistry, HARNESS_IDS } from './harness/index.js';
 import { setBgLimit } from './harness/claude.js';
 import { usageList, usageItem, usageHistory, noteLimit, startAutoRecord, nearLimit, limitHolds } from './usage.js';
-import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
+import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, PRESETS, listDirs, gitBranch } from './settings.js';
 import { envOf } from './env.js';
 import { replyRules, scratchRules, editRules, prohibitionRules, GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from './prompt.js';
 import { Orchestrator } from './orchestrator/index.js';
@@ -49,7 +50,31 @@ import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js'
 import { readKernelStats } from './kernel/stats.js';
 import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
 import { startLiveSwarm, getLiveRun, recoverLiveSwarms } from './swarm/live.js';
+import { recordError, recentErrors, cleanText, diagnosticsText } from './diagnostics.js';
 const getSwarmRun = (id) => getDemoRun(id) || getLiveRun(id);
+
+// the diagnostics' recent errors (OPTIONS → DATA): what the server prints as a warning or an error is also kept,
+// in memory only (server/diagnostics.js)
+for (const level of ['warn', 'error']) {
+  const print = console[level].bind(console);
+  console[level] = (...args) => {
+    print(...args);
+    try {
+      const one = (a) => {
+        if (a instanceof Error) return a.message;
+        if (typeof a === 'string') return a;
+        try {
+          return JSON.stringify(a);
+        } catch {
+          return String(a);
+        }
+      };
+      recordError({ where: 'server', message: args.map(one).join(' ') });
+    } catch {
+      /* printing goes on */
+    }
+  };
+}
 
 // the Swarm (round 1: mock agents, every move through the enforced kernel gate; server/swarm/index.js)
 //   POST /api/swarm/runs {lang?, speed?} → {id}; 503 without a kernel (round 1: scripted mock agents)
@@ -132,6 +157,65 @@ const WEB_ROOT = path.join(ROOT, 'web');
 const PORT = Number(process.env.PORT || 3939);
 const HOST = process.env.HOST || '127.0.0.1';
 
+// ── diagnostics (OPTIONS → DATA; server/diagnostics.js): GET /api/diagnostics → { text }. Only the facts a person
+// would paste into an issue: no key, token, e-mail, account, plan or base URL; nothing is sent anywhere ──
+const PKG_VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version || '';
+  } catch {
+    return '';
+  }
+})();
+const PRESET_IDS = new Set(PRESETS.map((p) => p.id));
+// a provider id → its kind: the built-in, one-click and harness ones by their id, any other one "custom" (its id is
+// a name the user chose)
+function providerKind(id) {
+  if (id === 'mock' || id === 'deepseek' || id === 'env' || PRESET_IDS.has(id) || HARNESS_IDS.includes(id)) return id;
+  return id ? 'custom' : '?';
+}
+let commitOnce = null;
+function gitCommit() {
+  if (!commitOnce) commitOnce = new Promise((resolve) => execFile('git', ['-C', ROOT, 'rev-parse', '--short', 'HEAD'], { windowsHide: true, timeout: 5000 }, (err, out) => resolve(err ? '' : String(out).trim().slice(0, 40))));
+  return commitOnce;
+}
+const SECRET_ENV = /API[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE[_-]?KEY/i; // as server/tools.js safeEnv
+async function diagnostics() {
+  const providers = settings.providers();
+  const hostOf = (u) => {
+    try {
+      return new URL(u).host;
+    } catch {
+      return '';
+    }
+  };
+  // every value we know that must not show: the providers' keys, the equipments' values, secret-named variables
+  const secrets = [
+    ...providers.map((p) => p.apiKey),
+    ...equipments.list().flatMap((e) => Object.values(equipments.envOf(e.id) || {})),
+    ...Object.entries(process.env).filter(([k]) => SECRET_ENV.test(k)).map(([, v]) => v),
+  ].filter(Boolean);
+  const urls = providers.flatMap((p) => [p.baseURL, hostOf(p.baseURL)]).filter(Boolean);
+  const clean = (t) => cleanText(t, { secrets, urls });
+  const k = await kernelInfo().catch(() => ({}));
+  const all = [...store.sessions.values()];
+  const facts = {
+    version: PKG_VERSION,
+    commit: await gitCommit(),
+    platform: process.platform,
+    release: os.release(),
+    arch: process.arch,
+    node: process.version,
+    harnesses: harnesses.snapshot().map((h) => ({ label: h.label, installed: !!h.installed, loggedIn: !!h.loggedIn, version: h.version || '', error: h.error || '' })),
+    models: providers.map((p) => ({ kind: providerKind(p.id), models: p.models.length, key: p.id === 'mock' ? '' : p.noKey ? 'no key needed' : p.apiKey ? 'key set' : 'no key' })),
+    defaultModel: providerKind(String(settings.defaultModel || '').split('/')[0]),
+    permission: settings.defaultPermission,
+    kernel: { available: !!k.available, source: k.source || '', release: k.release || '', version: k.version || '', mode: k.mode || 'shadow' },
+    sessions: { total: all.length, archived: all.filter((s) => s.archived).length, running: store.runs.size },
+    errors: recentErrors(),
+  };
+  return { text: diagnosticsText(facts, clean) };
+}
+
 const settings = new Settings();
 // Claude Code / Codex: their status and model lists load in the background
 const harnesses = new HarnessRegistry();
@@ -202,6 +286,8 @@ store.characters = studio;
 // equipment (GUILD → EQUIPMENTS): MCP servers a session can wear, run as their own processes
 const equipments = new Equipments();
 store.equipments = equipments;
+// a turn's error, for the diagnostics: the kind of AI it used, never a name the user gave a provider
+store.onError = (s, ev) => recordError({ where: 'turn', harness: providerKind(String(s.modelRef || '').split('/')[0]), message: ev.message });
 // the prohibition suggestions on a new session's first prompt: the backstage model of GUILD → SETTINGS
 // (server/rules-suggest.js, server/backstage.js)
 store.rulesDeps = { config: () => orchestrator.store.config, settings, harnesses };
@@ -931,6 +1017,8 @@ async function route(req, res, url) {
   }
   if (p === '/api/turn' && m === 'POST') return handleTurn(req, res);
   if (p === '/api/events' && m === 'GET') return store.feed(res);
+  // OPTIONS → DATA: the diagnostics text a person reads and copies by hand (nothing is sent anywhere)
+  if (p === '/api/diagnostics' && m === 'GET') return sendJson(res, 200, await diagnostics());
   // the shared battle (server/battle.js): its view, and the taps and loot of a page's arena
   if (p === '/api/battle' && m === 'GET') return sendJson(res, 200, { battle: battle.snapshot() });
   if (p === '/api/battle/input' && m === 'POST') {

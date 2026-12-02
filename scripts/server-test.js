@@ -26,6 +26,7 @@ import { suggestUnitChecks, suggestServerChecks } from './lib/rules-suggest-chec
 import { backstageUnitChecks, backstageServerChecks } from './lib/backstage-checks.mjs';
 import { skillsUnitChecks, skillsServerChecks } from './lib/skills-checks.mjs';
 import { inflightUnitChecks, inflightServerChecks, inflightCharacterChecks, inflightRestartPrepare, inflightRestartChecks, inflightStats } from './lib/inflight-checks.mjs';
+import { diagnosticsUnitChecks, diagnosticsServerChecks } from './lib/diagnostics-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -510,6 +511,8 @@ if (!record) await backstageUnitChecks({ check, sleep });
 if (!record) await skillsUnitChecks({ check });
 // 1a''''. prompts sent while a turn runs: CAPS.steer, our own loop's inbox, the typing box and the battle in node (scripts/lib/inflight-checks.mjs)
 if (!record) await inflightUnitChecks({ check, tmp });
+// 1a'''''. the diagnostics: what is taken out of the text (scripts/lib/diagnostics-checks.mjs)
+if (!record) await diagnosticsUnitChecks({ check });
 
 {
   const ok = await guardedWriteTurn(false);
@@ -2152,6 +2155,8 @@ await backstageServerChecks({ check, request, sse, sleep, tmp });
 await skillsServerChecks({ check, request, sse, sessionTurn, said, sleep, tmp, dataDir });
 // ── 7j. prompts sent while a turn runs: the queue (A) and telling the running turn (B) (scripts/lib/inflight-checks.mjs) ──
 await inflightServerChecks({ check, request, sse, sleep, tmp, dataDir });
+// ── 7k. the diagnostics: a failing turn and a provider holding a key, an e-mail address, the home folder (scripts/lib/diagnostics-checks.mjs) ──
+await diagnosticsServerChecks({ check, request, sleep, tmp });
 
 // ── 7c. the character studio (GUILD → CHARACTERS): fake Codex draws, fake Grok joins a draw-off ──
 {

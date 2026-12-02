@@ -1007,6 +1007,61 @@ export class OptionsMenu {
     this.row(t('opt.data.export'), t('opt.data.exportHelp'), exp);
     this.note(t('opt.data.archiveNote'));
     if (s) this.usageAutoRow(s);
+    this.diagnosticsRow();
+  }
+
+  // the diagnostics (server/diagnostics.js): made when pressed and shown whole; only the second button copies it.
+  // Nothing is sent anywhere: the person pastes it where they want (an issue)
+  diagnosticsRow() {
+    const make = el('button', 'chip', t('opt.data.diagBtn'));
+    this.row(t('opt.data.diag'), t('opt.data.diagHelp'), make);
+    const box = el('div', 'opt-diag');
+    box.hidden = true;
+    this.body.appendChild(box);
+    make.addEventListener('click', async () => {
+      make.disabled = true;
+      try {
+        const r = await api('GET', '/api/diagnostics');
+        if (this.current !== 'data') return;
+        // the browser is the page's to tell: after the server's "- node:" line
+        const lines = String(r.text || '').split('\n');
+        const at = lines.findIndex((l) => l.startsWith('- node:'));
+        lines.splice(at < 0 ? lines.length : at + 1, 0, `- browser: ${navigator.userAgent}`, `- screen language: ${lang}`);
+        const text = lines.join('\n');
+        const area = el('textarea', 'opt-diag-text');
+        area.readOnly = true;
+        area.spellcheck = false;
+        area.value = text;
+        area.rows = Math.min(22, lines.length + 1);
+        area.setAttribute('aria-label', t('opt.data.diag'));
+        const copy = el('button', 'chip', t('opt.data.diagCopy'));
+        const said = el('small', 'opt-diag-said', '');
+        copy.addEventListener('click', async () => {
+          let ok = false;
+          try {
+            await navigator.clipboard.writeText(text);
+            ok = true;
+          } catch {
+            // no clipboard API (a page over plain http): the old way, from the text box
+            try {
+              area.focus();
+              area.select();
+              ok = document.execCommand('copy');
+            } catch {
+              ok = false;
+            }
+          }
+          said.textContent = ok ? t('opt.data.diagCopied') : t('opt.data.diagCopyFail');
+        });
+        const actions = el('div', 'opt-diag-actions');
+        actions.append(copy, said);
+        box.replaceChildren(el('small', 'opt-diag-note', t('opt.data.diagNote')), area, actions);
+        box.hidden = false;
+      } catch (err) {
+        this.flash(err.message);
+      }
+      make.disabled = false;
+    });
   }
 
   // USAGE: whether the server reads every agent's usage every 30 minutes by itself (server/usage.js

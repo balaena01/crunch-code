@@ -1,0 +1,163 @@
+# 通信する先と、手元に残るもの
+
+Crunch Code が外と通信する先、手元（データフォルダ）に残るもの、その止め方と消し方。どれもコードで確かめたこと（2026-12-02）。目次は [README.md](README.md)。
+
+## Crunch Code 自身は何も集めない
+
+- 使い方・エラー・画面の操作を、どこかへ送るコードはない。テレメトリ・分析・エラー報告の送信はない。依存パッケージもない（`package.json` に `dependencies` がない）。
+- 不具合を伝えるときは、OPTIONS → DATA の「診断情報」で、送る文を自分で見てからコピーして貼る。アプリは送らない（[診断情報](#診断情報)）。
+
+## モデルの会社に送ったものは、各社の決まりによる
+
+ここは 2 つに分かれる。
+
+- **Crunch Code が決められること**: Crunch Code 自身が何も集めないこと。どこへ何を送るかは、下の「通信する先」のとおり。
+- **Crunch Code が決められないこと**: モデルに送った中身（指示、ファイルの中身、コマンドの出力、画像）を、モデルの会社がどう保存し、何に使うか。これは各社の規約と、あなたと会社の契約（データを保存しない契約、ZDR など）による。
+- 連携ハーネス（Claude Code・Codex・Grok Build・Gemini CLI）は、それぞれの CLI が、あなたのログインで自分の会社と通信する。CLI 自身が送るもの（その CLI の使用状況の記録など）は、その CLI の設定による。
+
+## 通信する先
+
+| 先 | いつ | 送るもの | 止め方 |
+|---|---|---|---|
+| [モデルの API](#モデルの-api自前のループ) | ターンの各ステップ、PARTY、Swarm、装備を探す・作る、裏方モデル | 指示文・会話・添付・ツールの結果・API キー | そのモデルを選ばない。モックは通信しない |
+| [連携ハーネスの CLI](#連携ハーネスの-cli) | 起動時の確認、ターン、USAGE、ログイン | CLI が自分の会社へ送る | CLI を入れない・ログインしない |
+| [裏方モデル](#裏方モデル) | 禁則事項の候補、BOSS の 1 行説明、スキルの候補 | CLAUDE.md・AGENTS.md の中身、コマンドの文、ターンの短い記録 | GUILD → SETTINGS で「使わない」 |
+| [USAGE の公式 API](#usage-の公式-api) | USAGE を読むとき、30 分ごとの自動記録 | そのプロバイダの API キー | `CRUNCH_USAGE_AUTO=off`（自動記録だけ） |
+| [カーネルの取得](#カーネルの取得github-releases) | 起動時、カーネルがまだないときに 1 回 | ダウンロードの要求 | `CRUNCH_KERNEL_FETCH=off` |
+| [Web Push](#web-pushスマホへの通知) | オンにした端末へ知らせるとき | 暗号化した通知の文 | 「スマホに通知」をオフ |
+| [Tailscale](#tailscale) | `npm run tailnet` で起動したとき | この PC の Tailscale への問い合わせ | `npm start` で起動する |
+| [装備（MCP サーバー）](#装備mcp-サーバー) | AI が装備のツールを使うとき、「確かめる」 | AI の頼んだ内容、入れた値 | 装備しない・消す |
+| [AI が動かすコマンド](#ai-が動かすコマンドとツール) | 許可したコマンド・ツール | そのコマンドによる | 許可モード、禁則事項 |
+| [画面（ブラウザ）](#画面ブラウザが読む外のもの) | ページを開くとき、音声入力 | ブラウザのふつうの要求、音声 | 下を見る |
+
+### モデルの API（自前のループ）
+
+- 先: OPTIONS → MODELS のプロバイダの Base URL。組み込みの DeepSeek は `https://api.deepseek.com`。ワンクリックで足せるのは OpenAI（`https://api.openai.com/v1`）、OpenRouter（`https://openrouter.ai/api/v1`）、Ollama（`http://127.0.0.1:11434/v1`、この PC の中だけ）。ほかに、カスタム API と `CRUNCH_BASE_URL`（`server/settings.js`、`server/agent.js`）。
+- いつ: そのモデルを使うターンの各ステップ。PARTY の計画・ワーカー・窓口・レビュー、Swarm、GUILD → EQUIPMENTS の「名前で探す」「新しく作る」、裏方モデル（下）でも使う。
+- 送るもの: system prompt（作業フォルダのパス、OS、返答の言語、AGENTS.md・CLAUDE.md の中身、日付・git のブランチ）、会話、添付したファイルと画像、ツールの結果（読んだファイルの中身、コマンドの出力）、API キー（`Authorization` ヘッダー）。
+- 「🔍 利用可能なモデルを取得」を押したときは、`<Base URL>/models` に API キーを付けて 1 回聞く（`server/index.js`）。
+- 止め方: そのモデルを選ばない。モック（MOCK AGENT）は外と通信しない。
+
+### 連携ハーネスの CLI
+
+Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini CLI（`gemini`）を、この PC で動かす（`server/harness/`）。CLI はあなたのログインで自分の会社と通信する。
+
+- サーバーの起動時と、モデルの一覧を開いたとき（前の確認から 10 分より古いとき）: 版（`--version`）、ログイン状態（Claude Code は `auth status`、Codex は app-server の `account/read`）、モデルの一覧（Codex は `model/list`、Grok Build は `models`）を読む。
+- ターン、PARTY、キャラ作り、裏方モデル、装備を探す・作る: 指示文と会話を CLI に渡す。Crunch Code が足す指示文（返答のルール、作業場所、禁則事項）も入る。
+- USAGE: Claude Code は `claude -p /usage`、Codex は app-server の `account/rateLimits/read`。サーバーの自動記録では 30 分に 1 回。
+- ログイン・ログアウト: カードのボタンで、CLI のログインのコマンドを新しいターミナルで開く。
+- 止め方: その CLI を入れない、またはログインしない。見つからない CLI は動かさない。`CRUNCH_CLAUDE_BIN`・`CRUNCH_CODEX_BIN`・`CRUNCH_GROK_BIN`・`CRUNCH_GEMINI_BIN` で、別の実行ファイルを指せる。
+
+### 裏方モデル
+
+小さな仕事に使うモデル（GUILD → SETTINGS。`server/backstage.js`）。上の「モデルの API」か「連携ハーネスの CLI」で送る。
+
+- 禁則事項の候補: 新しいセッションの最初の指示のとき、CLAUDE.md・AGENTS.md が前に確かめたときから変わっていたら、その中身を送る。
+- BOSS の 1 行説明: コマンドの BOSS が出たとき、コマンドの文を送る。見て分かる形の鍵やトークンは `[secret]` に置き換えてから送る。
+- スキルの候補: 同じコマンドを繰り返したターンなどのあと、そのターンの短い記録（会話の全文ではない）を送る。1 つのリポジトリで 1 日 12 回まで。
+- 止め方: GUILD → SETTINGS の裏方モデルを「使わない」にする。仕事ごとにも止められる。
+
+### USAGE の公式 API
+
+`server/usage.js`。キーは、エンドポイントがその提供元の公式のホストのときだけ、そのホストに送る。
+
+- Ollama Cloud: `https://ollama.com/api/balance`、`https://ollama.com/api/usage`
+- DeepSeek: `https://api.deepseek.com/user/balance`
+- OpenRouter: `https://openrouter.ai/api/v1/key`
+- いつ: USAGE を開いたとき、USAGE ボタンの数字（ページを開いて 5 秒後と、画面に出ている間は 15 分ごと）、サーバーの自動記録（30 分ごと。起動の 2 分後に 1 回目）。
+- 止め方: 自動記録は OPTIONS → DATA の「USAGE を30分ごとに記録」を OFF にするか、`CRUNCH_USAGE_AUTO=off`。ページを開いている間も読む。上の 3 つへの問い合わせは、そのプロバイダのキーを入れていなければ起きない。
+
+### カーネルの取得（GitHub Releases）
+
+`server/kernel/index.js`。サーバーの起動時に、ダウンロード済みのカーネルがなく、自分でビルドしたカーネルもないとき、`kernel/release.json` に書いた版を 1 回だけ取りにいく。
+
+- まず `gh release download`（GitHub。gh のログインを使う）。だめなら `https://github.com/<リポジトリ>/releases/download/<版>/<ファイル>`。
+- ハッシュ（SHA-256）が `kernel/release.json` と同じときだけ使う。
+- 止め方: `CRUNCH_KERNEL_FETCH=off`。**`CRUNCH_KERNEL=off` だけでは、起動時のダウンロードは止まらない**（使わないだけ）。
+
+### Web Push（スマホへの通知）
+
+`server/push.js`。OPTIONS → ALERTS →「スマホに通知」をオンにした端末にだけ送る。
+
+- 先: その端末のブラウザが決めた配信サーバー。受け付けるのは `push.apple.com`・`fcm.googleapis.com`・`android.googleapis.com`・`push.services.mozilla.com`・`notify.windows.com` だけ。
+- いつ: BOSS（承認待ち）・PARTY の編成待ち・完了・失敗のとき。アプリを開いて見ている端末には送らない。
+- 送るもの: 通知の文（セッションの名前、ツールと対象、禁則事項の文など）。端末の鍵で暗号化してから送る（Web Push の標準: VAPID と aes128gcm）。配信サーバーには、送り主の連絡先（`CRUNCH_PUSH_CONTACT`、既定は `mailto:noreply@example.com`）も渡る。
+- 止め方: 「スマホに通知」をオフにする。端末は一覧から消せる。
+
+### Tailscale
+
+`npm run tailnet` で起動したときだけ（`scripts/tailnet.mjs`、`server/tailnet.js`）。
+
+- この PC の `tailscale` に、`status`・`serve` を頼む。Tailscale 経由の要求が来たら、`tailscale whois` で相手のアカウントを確かめる。
+- Tailscale 自身の通信は、Tailscale の設定による。インターネットには出さない（`tailscale funnel` は使わない）。
+- 止め方: `npm start` で起動する（`127.0.0.1` だけで待つ）。
+
+### 装備（MCP サーバー）
+
+`server/equipments/`。あなたが入れたものだけが動く。
+
+- コマンドで動く装備: この PC で動くプログラム。何と通信するかは、そのプログラムによる。API キーなどの環境変数は渡さず、その装備に入れた値だけを渡す。
+- HTTP の装備: 設定した URL に、AI が頼んだ内容と、入れた値（トークン）を送る。URL は `https://` か、この PC の `http://localhost` だけ。リダイレクトは追わない。
+- 作った装備（GUILD → EQUIPMENTS →「新しく作る」）: 「試す」「入れる」で、AI が書いたコードをこの PC で動かす。コードの中の `request` で Web に要求することがある。
+- いつ: AI が装備のツールを使うとき（BOSS で許可したとき）、「確かめる」「試す」を押したとき。
+- 止め方: 装備しない、または消す。
+
+### AI が動かすコマンドとツール
+
+- AI が動かすコマンド（`run_command`、各ハーネスの Bash など）が通信することがある（例: `npm install`、`curl`）。Web を読むツール（Claude Code の WebFetch・WebSearch など）も同じ。スキルのスクリプトも、AI がコマンドとして動かす。
+- 止め方: 許可モード（読むだけ・毎回聞く）で、動かす前に BOSS で確かめる。禁則事項で止める。Crunch Code 自身は、スキルのために通信しない。
+
+### 画面（ブラウザ）が読む外のもの
+
+- **Google Fonts**: `web/index.html` が、ページを開くたびに `fonts.googleapis.com` からフォントの CSS を、`fonts.gstatic.com` からフォントを読む（ブラウザのキャッシュがあれば読まない）。届くのは、ブラウザのふつうの要求（IP アドレス、ブラウザの種類など）。今は止める設定がない。読めないときは、ほかのフォントで表示する。
+- **音声入力**: 🎙 VOICE を押したときだけ。Chrome・Edge の Web Speech API は、ブラウザの会社のクラウドで音声を文字にする。
+- **Web Push の登録**: 「スマホに通知」をオンにしたとき、ブラウザが配信サーバーに登録する。
+- **LOG の画像**: ネット上の画像は読まない。作業フォルダなど、そのセッションのフォルダの中のファイルだけ。
+- **外へのリンク**: CLI の入れ方の説明などのリンクは、押したときだけ開く。
+
+## 手元に残るもの
+
+データフォルダは `~/.crunch-code`（`CRUNCH_DATA_DIR` で変えられる）。サーバーのログはターミナルに出すだけで、ファイルには書かない。
+
+| 場所 | 中身 |
+|---|---|
+| `config.json` | 設定、プロバイダ、モデル、**API キー**（暗号化しない JSON。Mac・Linux では持ち主だけが読める 0600 で書く） |
+| `sessions/` | セッションごとの会話（送った文・添付・画像、AI の返事、ツールの結果）とターンの記録 |
+| `scratch/<セッション id>/` | セッションごとの作業場所（スクリーンショット・ログなど） |
+| `worktrees/` | RAID の書くタスクの git worktree（RAID が終わると消す） |
+| `orchestrator/` | PARTY の設定・プロファイル・方針・ワークフロー、RAID の記録（`runs/`） |
+| `stats.json` | モデル × タスクの種類ごとの成功の数（HEROES の能力値） |
+| `progress.json`、`battle.json` | Cr・LV・SHOP・STREAK・STATS・TOOL DEX・GOALS、共通バトル |
+| `usage/` | USAGE の履歴（8 日分）と、使い切った枠の記録（`holds.json`） |
+| `push.json` | Web Push の鍵（秘密鍵を含む）と、通知する端末の一覧（0600） |
+| `equipments/` | 装備の設定、入れた値（`env.json`、0600）、ツールが返した画像（`.images/`、新しい 300 枚） |
+| `forge/` | 作った装備のコードと設計 |
+| `tool-images/` | ツールが AI に返した画像の写し（LOG 用。新しい 400 枚・300 MB まで） |
+| `skills/`、`skill-links/` | 自分だけのスキル、ターンごとのスキルへのリンク（ターンが終わると外す） |
+| `backstage/` | 裏方モデルの記録（確かめた CLAUDE.md・AGENTS.md の印など） |
+| `characters/` | 作ったキャラ |
+| `kernel/`、`kernel-stats.json` | ダウンロードしたカーネル、定理ごとの数 |
+| `swarm/` | Swarm の記録（カーネルへの操作） |
+| `AGENTS.md` | 全部のセッションに渡す指示（OPTIONS → AGENTS.md） |
+| `browser-profiles/` | 画面のテスト（`npm run sweep`・`npm run shot` など）が使うブラウザのプロフィール。開発するときだけできる |
+
+ほかの場所に残るもの:
+
+- **ブラウザ**: 音・演出・言語などの好み、端末の id、前の版の記録の控え（localStorage）。
+- **あなたのリポジトリ**: `.crunch-code/`（ルール、禁則事項、スキル、ワークフロー）は、あなたか AI が書いたときだけできる。RAID で失敗したタスクのうちコミットのあるブランチ（`crunch-code/<run>/<task>`）は残す。
+- **各ハーネス**: Claude Code・Codex などは、自分の会話の記録を自分のフォルダ（`~/.claude`・`~/.codex` など）に持つ。Crunch Code は消さない。
+
+### 消し方
+
+- セッション: SESSION SELECT（`Ctrl`+`K`）で消す。作業場所も中身ごと消える。
+- キー: OPTIONS → MODELS で、そのプロバイダを削除する。
+- 通知する端末: OPTIONS → ALERTS の一覧から消す。
+- 装備・スキル: GUILD → EQUIPMENTS・GUILD → SKILLS で消す。
+- 全部: サーバーを止めてから、データフォルダ（`~/.crunch-code`、または `CRUNCH_DATA_DIR`）を消す。ブラウザの記録は、ブラウザの設定でこのサイトのデータを消す。
+
+## 診断情報
+
+OPTIONS → DATA の「診断情報」で、不具合を伝えるための文を作る。押すと、コピーする文をそのまま画面に出す。読んでから「コピー」でクリップボードに入れ、issue などに自分で貼る。アプリはどこにも送らない。
+
+- 入るもの: Crunch Code の版と git のコミット、OS、Node の版、ブラウザ、見つかったハーネスとその版・ログインしているか、設定したモデルの種類、許可モードの最初の値、カーネルの状態、セッションの数、最近のエラー（サーバーのメモリの中だけに持つ、最大 20 件）。
+- 入らないもの: API キー・トークン、メールアドレス、アカウント名・組織・プランの名前、モデルの Base URL。ホームフォルダのパスは `~` に、ユーザー名は `<user>` に置き換える。
