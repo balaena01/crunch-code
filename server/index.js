@@ -37,6 +37,7 @@ import { findEquipment } from './equipments/forge.js';
 import { designEquipment, testEquipment, installEquipment, shareForged, unpackForged, writeForged } from './equipments/smith.js';
 import { skillsRoute } from './skills/api.js';
 import { SkillScout } from './skills/suggest.js';
+import { SkillSmith } from './skills/smith.js';
 import { sweepLinks } from './skills/links.js';
 import { migrateHome } from './skills/index.js';
 import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
@@ -201,10 +202,14 @@ store.bossLines = new BossLines(store.rulesDeps);
 // the skill candidates after a turn (backstage job 'skills', server/skills/suggest.js)
 const scout = new SkillScout({ ...store.rulesDeps, store });
 store.scout = scout;
-// the skills' folders of links a stopped server left behind (server/skills/links.js), and the person's own skills
-// still in their old place (DATA_DIR/skills/home/.claude/skills → DATA_DIR/skills)
+// the skill sessions: a candidate made into a skill, a skill changed, "install?" (server/skills/smith.js)
+const smith = new SkillSmith({ store, scout, settings });
+store.smith = smith;
+// the skills' folders of links a stopped server left behind (server/skills/links.js), the person's own skills
+// still in their old place (DATA_DIR/skills/home/.claude/skills → DATA_DIR/skills), skill sessions archived long ago
 sweepLinks();
 migrateHome();
+smith.sweep();
 // phone notifications (OPTIONS → ALERTS): a BOSS waiting, a PARTY to form, a turn done or failed
 const push = new Push({ dataDir: DATA_DIR, contact: envOf('PUSH_CONTACT') || undefined, allowLocal: envOf('PUSH_ALLOW_LOCAL') === '1' });
 // a prohibition's warning goes out with the BOSS switch, in its own words (extra.prohibited: the rule's text), and so
@@ -915,7 +920,7 @@ async function route(req, res, url) {
   if (p.startsWith('/api/characters')) return characterRoute(req, res, url, p, m);
   if (p === '/api/equipments' || p.startsWith('/api/equipments/')) return equipRoute(req, res, url, p, m);
   // the skills (GUILD → SKILLS, server/skills/api.js)
-  if (p === '/api/skills' || p.startsWith('/api/skills/')) return skillsRoute(req, res, url, p, m, { store, harnesses, scout, readJson, sendJson });
+  if (p === '/api/skills' || p.startsWith('/api/skills/')) return skillsRoute(req, res, url, p, m, { store, harnesses, scout, smith, readJson, sendJson });
   if (p === '/api/kernel' && m === 'GET') return sendJson(res, 200, await kernelInfo());
   if (p === '/api/swarm/runs' || p.startsWith('/api/swarm/runs/')) return swarmRoute(req, res, p, m, url);
   // ── a picture for the LOG: only image files in the session's own folders (server/media.js) ──

@@ -32,7 +32,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { estimateTokens, contentText } from './tokens.js';
-import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, PERMISSION_MODES } from './approvals.js';
+import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, setFenceOf, PERMISSION_MODES } from './approvals.js';
 import { promptMaterial } from './prohibitions.js';
 import { rulesCheck } from './rules-suggest.js';
 import { turnSkills } from './skills/turn.js';
@@ -260,6 +260,7 @@ export class SessionStore {
     this.rulesDeps = null; // { config, settings, harnesses }: prohibition suggestions on a first prompt (rules-suggest.js), set by index.js
     this.bossLines = null; // the BOSS's one-line description (server/boss-line.js), set by index.js
     this.scout = null; // the skill candidates after a turn (server/skills/suggest.js), set by index.js
+    this.smith = null; // the skill sessions: the draft check after a turn, the review (server/skills/smith.js), set by index.js
     this.sessions = new Map();
     this.runs = new Map();
     this.subs = new Set();
@@ -281,6 +282,11 @@ export class SessionStore {
     setWorkspaceOf((scope) => {
       const s = this.sessions.get(scope);
       return s ? s.workspace : null;
+    });
+    // a skill session writes files only in its scratch folder, where its draft is (server/skills/smith.js)
+    setFenceOf((scope) => {
+      const s = this.sessions.get(scope);
+      return s && s.kind === 'skill' ? { dirs: [scratchDirOf(s.id)], why: 'skill' } : null;
     });
     onAlwaysChange((scope) => {
       const s = this.sessions.get(scope);
@@ -370,10 +376,12 @@ export class SessionStore {
       : run.gate.kind === 'rules'
         ? { id: gate.gateId, kind: 'rules', tool: 'rules', target: `${(gate.candidates || []).length} candidates`, count: (gate.candidates || []).length, risk: 'low', at: run.gate.at || run.startedAt }
         : { id: gate.gateId, kind: 'party', tool: 'party', target: `${(gate.tasks || []).length} slots`, risk: 'low', at: run.gate.at || run.startedAt };
-    const pending = gatePending || (run && run.pending.size ? [...run.pending.values()][0] : null);
+    // a skill session's "install?" (server/skills/smith.js): it waits for the user like a gate, with no turn running
+    const review = !run && s.kind === 'skill' && s.skill && s.skill.state === 'review' && s.skill.review ? { id: s.skill.review.id, kind: 'skill', tool: 'skill', target: s.skill.name, count: s.skill.review.problems || 0, risk: 'low', at: s.skill.review.at } : null;
+    const pending = gatePending || (run && run.pending.size ? [...run.pending.values()][0] : null) || review;
     // everything that waits for an answer, oldest first (the cards of other sessions and the BOSS QUEUE)
-    const pendings = run ? [...(gatePending ? [gatePending] : []), ...run.pending.values()].sort((a, b) => (a.at || 0) - (b.at || 0)) : [];
-    const state = run ? (pending ? 'blocked' : 'working') : s.unseen ? (s.lastOutcome === 'error' ? 'error' : 'done') : 'idle';
+    const pendings = run ? [...(gatePending ? [gatePending] : []), ...run.pending.values()].sort((a, b) => (a.at || 0) - (b.at || 0)) : review ? [review] : [];
+    const state = run ? (pending ? 'blocked' : 'working') : review ? 'blocked' : s.unseen ? (s.lastOutcome === 'error' ? 'error' : 'done') : 'idle';
     const last = s.turns[s.turns.length - 1];
     const model = this.settings.resolve(s.modelRef);
     return {
@@ -407,7 +415,7 @@ export class SessionStore {
       phase: run ? run.phase : null,
       pending,
       pendings,
-      pendingCount: run ? run.pending.size + (gate ? 1 : 0) : 0,
+      pendingCount: run ? run.pending.size + (gate ? 1 : 0) : review ? 1 : 0,
       startedAt: run ? run.startedAt : null,
       lastTurn: last ? { id: last.id, outcome: last.outcome, stats: last.stats || null, endedAt: last.endedAt } : null,
       always: approvalState(s.id).always,
@@ -419,6 +427,9 @@ export class SessionStore {
       running: run ? { turnId: run.turnId, startedAt: run.startedAt, origin: run.origin || null } : null,
       kind: s.kind || 'chat',
       character: s.character || null,
+      // a skill session: the session it was started from, and its skill (server/skills/smith.js view)
+      parent: s.parent || null,
+      skill: s.kind === 'skill' && this.smith ? this.smith.view(s) : null,
       // A: the prompts waiting for the next turns; B: can words reach the AI mid-turn. While a turn runs, that
       // turn decides (a RAID turn has no inbox); otherwise the model does
       queue: (Array.isArray(s.queue) ? s.queue : []).map(queueView),
@@ -646,6 +657,14 @@ export class SessionStore {
       /* a file still open (Windows): left for the sweep at the next start */
     }
     for (const res of this.subs) writeSSE(res, { type: 'session.removed', id });
+    // a skill session that was still making its candidate: the candidate is open again (server/skills/smith.js)
+    if (this.smith && s.kind === 'skill') {
+      try {
+        this.smith.removed(s);
+      } catch {
+        /* the candidate stays as it was */
+      }
+    }
   }
 
   // ── turns ──────────────────────────────────────────────────────────────
@@ -694,7 +713,8 @@ export class SessionStore {
       s.messages.push(...ctx.add, { role: 'user', content });
       ctxEvent = ctx.event;
     };
-    const rulesFirst = s.turns.length === 0 && !!this.rulesDeps;
+    // (a skill session starts from words the server wrote: no prohibition suggestions there)
+    const rulesFirst = s.turns.length === 0 && !!this.rulesDeps && s.kind !== 'skill';
     if (!rulesFirst) addContext();
     const run = {
       mark,
@@ -725,7 +745,7 @@ export class SessionStore {
       origin: origin === 'queue' ? 'queue' : null,
       inbox: null, // B: steers for this turn, when it can read them (set below, before the first broadcast)
     };
-    const orchestrate = !!this.orchestrator && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
+    const orchestrate = !!this.orchestrator && s.kind !== 'skill' && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
     if (orchestrate) {
       run.kind = 'orch';
       run.activity = '⚑ RAID…';
@@ -737,6 +757,7 @@ export class SessionStore {
     // A prompt that starts with /<name> is a use for Claude Code, which runs the skill itself
     run.skills = turnSkills({ workspace: s.workspace, harness: model.provider === 'harness' ? model.harness : null, sessionId: s.id });
     run.skills.prompt(content);
+    if (s.kind === 'skill' && this.smith) this.smith.beforeTurn(s); // its "install?" closes until this turn is over
     if (!auto && s.queueHold) s.queueHold = null;
     this.runs.set(id, run);
     s.updatedAt = now;
@@ -1226,6 +1247,14 @@ export class SessionStore {
         console.warn(`  ! skill candidates: ${short(err && err.message, 200)}`);
       }
     }
+    // a skill session (server/skills/smith.js): its draft is checked, then one more turn by itself or "install?"
+    if (this.smith && s.kind === 'skill') {
+      try {
+        this.smith.afterTurn(s, run, outcome);
+      } catch (err) {
+        console.warn(`  ! skill session: ${short(err && err.message, 200)}`);
+      }
+    }
     // A: the next queued prompt, once everyone has heard this turn end. STOP keeps the queue as it is; so does a
     // hold (queueHold)
     if ((outcome === 'ok' || outcome === 'error') && !s.queueHold && Array.isArray(s.queue) && s.queue.length) setImmediate(() => this.sendNext(s));
@@ -1244,6 +1273,29 @@ export class SessionStore {
     const out = { ...ev, type: ev.type, sessionId, turnId };
     for (const res of this.subs) writeSSE(res, out);
     return true;
+  }
+
+  // a skill candidate's state changed (making, made, declined…: server/skills/suggest.js setState): its cards kept on
+  // the turns it came from (from: [{ sessionId, turnId }]) change with it, and every page hears it
+  renoteCandidate(cand, from = []) {
+    for (const f of from) {
+      const s = f && this.sessions.get(f.sessionId);
+      const rec = s && s.turns.find((t) => t.id === f.turnId);
+      if (!rec || !Array.isArray(rec.events)) continue;
+      let hit = false;
+      for (const ev of rec.events) {
+        if (ev.type !== 'skill.candidate' || !ev.candidate || ev.candidate.id !== cand.id) continue;
+        ev.candidate = { ...ev.candidate, ...cand };
+        hit = true;
+      }
+      if (hit) this.save(s, true);
+    }
+    this.tell({ type: 'skill.candidate.state', candidate: cand });
+  }
+
+  // something for every page that belongs to no turn (skill.installed: server/skills/smith.js)
+  tell(ev) {
+    for (const res of this.subs) writeSSE(res, ev);
   }
 
   // a phone notification for something worth coming back for (never blocks the turn)

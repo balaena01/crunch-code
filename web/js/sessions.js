@@ -46,6 +46,8 @@ export function activityText(s) {
     }
     // the review of the prohibition suggestions on a first prompt (server/rules-suggest.js)
     if (s.pending && s.pending.kind === 'rules') return `📜 ${t('main.xb.rules', { n: s.pending.count || parseInt(s.pending.target, 10) || 0 })}`;
+    // a skill session's "install it?" (server/skills/smith.js)
+    if (s.pending && s.pending.kind === 'skill') return t('skills.smith.waiting', { name: s.pending.target || '' });
     const what = s.pending ? t(s.pending.prohibited ? 'ses.act.prohibited' : 'ses.act.blocked', { tool: s.pending.tool || '', target: short(s.pending.target, 40) }).trim() : s.activity;
     return `${what}${s.pendingCount > 1 ? ` (+${s.pendingCount - 1})` : ''}`;
   }
@@ -123,8 +125,9 @@ export class SessionHub {
     } else if (ev.type === 'session.removed') {
       this.map.delete(ev.id);
       this.onRemove(ev.id);
-    } else if (ev.type === 'skill.candidate' || ev.type === 'queue.error') {
-      // queue.error: a queued prompt could not be sent as the next turn ({ sessionId, message })
+    } else if (ev.type === 'skill.candidate' || ev.type === 'queue.error' || ev.type === 'skill.candidate.state' || ev.type === 'skill.installed') {
+      // queue.error: a queued prompt could not be sent as the next turn ({ sessionId, message }); a candidate's
+      // state changed ({ candidate }); a skill was installed from a skill session ({ sessionId, parent, name, … })
       this.onNote(ev);
     }
   }
@@ -139,8 +142,23 @@ export class SessionHub {
     return (id && this.map.get(id)) || null;
   }
 
+  // by number; a skill session (kind 'skill', server/skills/smith.js) right after the session it was started from
   all() {
-    return [...this.map.values()].sort((a, b) => a.seq - b.seq);
+    const list = [...this.map.values()].sort((a, b) => a.seq - b.seq);
+    const kids = new Map();
+    for (const s of list) {
+      if (s.kind !== 'skill' || !s.parent || !this.map.has(s.parent) || s.parent === s.id) continue;
+      if (!kids.has(s.parent)) kids.set(s.parent, []);
+      kids.get(s.parent).push(s);
+    }
+    if (!kids.size) return list;
+    const out = [];
+    const put = (s, depth) => {
+      out.push(s);
+      if (depth < 3) for (const k of kids.get(s.id) || []) put(k, depth + 1);
+    };
+    for (const s of list) if (!(s.kind === 'skill' && s.parent && this.map.has(s.parent) && s.parent !== s.id)) put(s, 0);
+    return out.length === list.length ? out : list;
   }
 
   open() {
@@ -272,6 +290,7 @@ export class SessionBar {
     // FULL ACCESS shows on the tab itself: that session acts without asking
     tab.classList.toggle('perm-full', s.permission === 'full');
     tab.classList.toggle('perm-read', s.permission === 'read');
+    tab.classList.toggle('stab-skill', s.kind === 'skill'); // a skill session: a smaller tab after its parent
     const title = tab.querySelector('.stab-title');
     if (!title.querySelector('input')) title.textContent = s.title;
     tab.querySelector('.stab-act').textContent = this.folderTag(s) + activityText(s);

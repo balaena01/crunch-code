@@ -8,15 +8,21 @@
 //   POST   /api/skills/move {session, key, to}      repo ↔ home (the folder is moved; its count goes with it)
 //   POST   /api/skills/probe {session, harness}     which skills the harness sees, asked without a model call
 //   GET    /api/skills/candidates?session=          the candidates (suggest.js): open, declined, made, the last read
-//   POST   /api/skills/candidates/act {session, id, action: later | decline | restore}
+//   POST   /api/skills/candidates/act {session, id, action: make | decline | restore}
+//                                                   make: a skill session starts (smith.js) → { session, candidate }
+//   POST   /api/skills/fix {session, key, text}     a skill session that changes this skill → { session }
+//   GET    /api/skills/review?session=<skill session>    its "install?": the draft, the checks, where it can go
+//   POST   /api/skills/review {session, action: install | ask | test | cancel, place?, replace?, confirm?, text?,
+//                               candidate?: declined | new}
 //   PUT    /api/skills/settings {find: off | low | normal}   how often a turn is read for candidates
-// The page's own action: no prohibition check (like the GRIMOIRE editors). Nothing here calls a model.
+// The page's own action: no prohibition check (like the GRIMOIRE editors). Nothing here calls a model (make, fix
+// and ask start a turn of the skill session, like sending a prompt).
 import fs from 'node:fs';
 import path from 'node:path';
 import { listSkills, givenSkills, publicSkill, parseFrontmatter, readSkill, HOME_SKILLS, SKILLS_DIR, REPO_DIR, NAME, LIMITS } from './index.js';
 import { usage } from './usage.js';
 import { HttpError } from '../sessions.js';
-import { msg } from '../i18n.js';
+import { msg, reqLang } from '../i18n.js';
 
 const keyed = (status, key, vars = {}) => Object.assign(new Error(key), { status, key, vars });
 const slashes = (p) => String(p).replace(/\\/g, '/');
@@ -139,18 +145,30 @@ export async function probe(workspace, harnessId, harnesses) {
   return { harness: harnessId, how: caps.skills, can: true, names: [...new Set(seen.map((x) => x.name.split(':').pop()))] };
 }
 
-// the route; deps: { store (sessions), harnesses, scout (suggest.js SkillScout), readJson, sendJson }
-export async function skillsRoute(req, res, url, p, m, { store, harnesses, scout = null, readJson, sendJson }) {
+// the route; deps: { store (sessions), harnesses, scout (suggest.js SkillScout), smith (smith.js SkillSmith),
+// readJson, sendJson }
+export async function skillsRoute(req, res, url, p, m, { store, harnesses, scout = null, smith = null, readJson, sendJson }) {
   const q = url.searchParams;
   const sessionOf = (id) => store.get(String(id || ''));
+  const uiLang = reqLang(req);
   // a keyed error becomes an HTTP error in the requester's language (index.js writes it)
+  const asHttp = (err) => {
+    if (err instanceof HttpError) return err;
+    if (err && err.key) return new HttpError(err.status || 400, msg('ja', err.key, err.vars || {}), err.key, err.vars || {});
+    return new HttpError(400, String((err && err.message) || err));
+  };
   const call = (fn) => {
     try {
       return fn();
     } catch (err) {
-      if (err instanceof HttpError) throw err;
-      if (err && err.key) throw new HttpError(err.status || 400, msg('ja', err.key, err.vars || {}), err.key, err.vars || {});
-      throw new HttpError(400, String((err && err.message) || err));
+      throw asHttp(err);
+    }
+  };
+  const callAsync = async (fn) => {
+    try {
+      return await fn();
+    } catch (err) {
+      throw asHttp(err);
     }
   };
   if (p === '/api/skills' && m === 'GET') return sendJson(res, 200, deckOf(sessionOf(q.get('session')).workspace, { harnesses }));
@@ -175,7 +193,26 @@ export async function skillsRoute(req, res, url, p, m, { store, harnesses, scout
     const b = await readJson(req, 16 * 1024);
     const ws = sessionOf(b.session).workspace;
     if (!scout) throw new HttpError(404, 'no candidates');
+    if (String(b.action || '') === 'make') {
+      if (!smith) throw new HttpError(404, 'no skill sessions');
+      return sendJson(res, 200, call(() => smith.make({ fromSession: b.session, candidateId: b.id, uiLang })));
+    }
     return sendJson(res, 200, { candidate: call(() => scout.act(ws, b.id, String(b.action || ''))) });
+  }
+  // the skill sessions (part C, smith.js)
+  if (p === '/api/skills/fix' && m === 'POST') {
+    const b = await readJson(req, 16 * 1024);
+    if (!smith) throw new HttpError(404, 'no skill sessions');
+    return sendJson(res, 200, call(() => smith.fix({ fromSession: b.session, key: b.key, request: b.text, uiLang })));
+  }
+  if (p === '/api/skills/review' && m === 'GET') {
+    if (!smith) throw new HttpError(404, 'no skill sessions');
+    return sendJson(res, 200, await callAsync(() => smith.review(q.get('session'))));
+  }
+  if (p === '/api/skills/review' && m === 'POST') {
+    const b = await readJson(req, 16 * 1024);
+    if (!smith) throw new HttpError(404, 'no skill sessions');
+    return sendJson(res, 200, await callAsync(() => smith.act(b.session, b, { uiLang })));
   }
   if (p === '/api/skills/settings' && m === 'PUT') {
     const b = await readJson(req, 4096);

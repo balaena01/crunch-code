@@ -274,6 +274,7 @@ export async function skillsUnitChecks({ check }) {
   await skillsGuardChecks({ check });
   await skillsCandidateChecks({ check });
   await skillsMoveChecks({ check });
+  await skillsSmithChecks({ check });
 }
 
 // ── the old places: <repo>/.crunch/ → <repo>/.crunch-code/, DATA_DIR/skills/home/.claude/skills → DATA_DIR/skills ──
@@ -369,6 +370,70 @@ async function skillsGuardChecks({ check }) {
   const d5 = await ap.checkProhibited({ id: 'h5', tool: 'run_command', emit, details: { target: 'node', risk: 'medium', op: { kind: 'command', command: `node ${fwd}/scripts/run.mjs`, dialect: 'posix', cwd: os.tmpdir() } }, scope: S, mode: 'full' });
   check(r4 && r4.noAlways && d4 === 'allow' && d5 === null && !ap.approvalState(S).always.length, `the hook's check asks for a move in the home skills (ALWAYS counts once), and says nothing for running a script there (${d4}, ${d5})`);
   ap.forgetScope(S);
+}
+
+// ── the skill smith (part C): the draft's check (no model), the prompts, the fence on a skill session's writes ──
+async function skillsSmithChecks({ check }) {
+  const smith = await import('../../server/skills/smith.js');
+  const appr = await import('../../server/approvals.js');
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-smith-'));
+  const draft = { root: path.join(base, 'draft'), dir: path.join(base, 'draft', 'hello-tool'), tests: path.join(base, 'draft', 'tests.json') };
+  const write = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(draft.dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(draft.dir, rel), text);
+  };
+  // an empty draft: no SKILL.md
+  fs.mkdirSync(draft.dir, { recursive: true });
+  const none = await smith.checkDraft(draft, 'hello-tool', { scratch: base });
+  check(none.problems.length === 1 && none.problems[0].key === 'skills.smith.problem.noSkill' && none.notes.includes('skills.smith.note.noTests'), `an empty draft: "no SKILL.md" (${none.problems.map((p) => p.key)})`);
+  // every problem at once
+  const fakeKey = ['sk', 'live', 'abcdefghijklmnopqrstu'].join('_');
+  write('SKILL.md', `---\nname: hello-other\ndescription: Say hello.\n---\n\n1. Run scripts/hello.mjs and scripts/gone.mjs.\n2. The draft is at ${base.replace(/\\/g, '/')}/draft.\n`);
+  write('scripts/hello.mjs', 'console.log("hello"\n');
+  write('notes.md', `token = "${fakeKey}"\n`);
+  fs.writeFileSync(draft.tests, '{ not json');
+  const bad = await smith.checkDraft(draft, 'hello-tool', { scratch: base });
+  const keys = bad.problems.map((p) => p.key).sort();
+  const want = ['skills.smith.problem.draftPath', 'skills.smith.problem.missingFile', 'skills.smith.problem.nameMismatch', 'skills.smith.problem.secret', 'skills.smith.problem.syntax', 'skills.smith.problem.tests'];
+  check(JSON.stringify(keys) === JSON.stringify(want) && bad.checks.filter((c) => !c.ok).map((c) => c.id).sort().join() === 'header,paths,secrets,syntax,tests' && !JSON.stringify(bad).includes(fakeKey), `a draft with problems: the wrong name, a syntax error, a secret, a missing file, the draft's own path, a bad tests.json (${keys.join(', ')})`);
+  const retry = smith.retryPrompt(bad, draft);
+  check(/must be the folder name, "hello-tool"/.test(retry) && /does not pass node --check/.test(retry) && retry.includes(draft.dir), 'the turn that fixes them is told each problem in words, and where the draft is');
+  // a good draft
+  write('SKILL.md', '---\nname: hello-tool\ndescription: Say hello with scripts/hello.mjs.\nmetadata:\n  crunch-icon: "👋"\n---\n\n1. Run `node scripts/hello.mjs`.\n');
+  write('scripts/hello.mjs', 'console.log("hello");\n');
+  fs.rmSync(path.join(draft.dir, 'notes.md'));
+  fs.writeFileSync(draft.tests, JSON.stringify([{ command: 'node scripts/hello.mjs', expect: 'hello' }]));
+  const good = await smith.checkDraft(draft, 'hello-tool', { scratch: base });
+  check(!good.problems.length && good.checks.every((c) => c.ok) && good.tests.length === 1 && good.skill.look.icon === '👋', `a good draft passes every check (${good.problems.map((p) => p.key)})`);
+  const tooMany = JSON.stringify(Array.from({ length: 7 }, () => ({ command: 'node -v', expect: 'v' })));
+  fs.writeFileSync(draft.tests, tooMany);
+  const more = smith.readTests(draft.tests);
+  fs.writeFileSync(draft.tests, JSON.stringify([{ command: 'node a\nnode b' }]));
+  check(more.tests.length === 5 && more.more === 2 && smith.readTests(draft.tests).error === 'shape', 'tests.json: at most 5 tests; a command on two lines is refused');
+  // the words of the first turn
+  const p1 = smith.firstPrompt({ mode: 'make', name: 'hello-tool', cand: { title: 'Say hello', why: 'it repeats', steps: ['run it'], evidence: ['c1 ok 0.1s  $ node hello.mjs'], seen: 2 }, draft, workspace: base, skills: [{ name: 'other', description: 'Another skill.', place: 'repo' }] });
+  const p2 = smith.firstPrompt({ mode: 'fix', name: 'hello-tool', skill: { description: 'Say hello.' }, request: 'add --name', draft, workspace: base });
+  check(p1.includes(`Draft folder: ${draft.dir}`) && p1.includes('$ node hello.mjs') && /- other: Another skill/.test(p1) && /Never write the draft folder's path/.test(p1) && p2.startsWith('# Change a skill') && p2.includes('add --name'), 'the first turn: the candidate, the draft folder, the skills there are, the rules; a change: what the user asks for');
+  // the fence: a skill session writes files only in its folders; commands are not fenced
+  appr.setFenceOf((scope) => (scope === 'smith-s' ? { dirs: [base], why: 'skill' } : null));
+  const evs = [];
+  const emit = (e) => evs.push(e);
+  let reason = null;
+  const inside = await appr.requestApproval({ id: 'a', tool: 'write_file', emit, details: { op: { kind: 'write', paths: [path.join(draft.dir, 'x.md')] } }, scope: 'smith-s', mode: 'edit' });
+  const outside = await appr.requestApproval({ id: 'b', tool: 'write_file', emit, details: { op: { kind: 'write', paths: [path.join(os.tmpdir(), 'elsewhere.txt')] } }, scope: 'smith-s', mode: 'full', onBlocked: (r) => (reason = r) });
+  const hook = await appr.checkProhibited({ id: 'c', tool: 'write_file', emit, details: { op: { kind: 'write', paths: ['../up.txt'], cwd: base } }, scope: 'smith-s', mode: 'full' });
+  const other = await appr.requestApproval({ id: 'd', tool: 'write_file', emit, details: { op: { kind: 'write', paths: [path.join(os.tmpdir(), 'elsewhere.txt')] } }, scope: 'chat-s', mode: 'edit' });
+  const cmd = appr.fenceRefusal('smith-s', { op: { kind: 'command', command: 'echo hi > out.txt', cwd: base } });
+  appr.setFenceOf(() => null);
+  // a skill session deleted while it made its candidate: the candidate is new again (not when it was installed)
+  const calls = [];
+  const scout = { item: (ws, id) => ({ id, state: 'making', session: 's1' }), setState: (ws, id, state, extra) => calls.push([id, state, extra.session]) };
+  const sm = new smith.SkillSmith({ store: { sessions: new Map(), runs: new Map(), settings: null }, scout });
+  sm.removed({ id: 's1', workspace: base, skill: { candidateId: 'k-1', state: 'review' } });
+  sm.removed({ id: 's2', workspace: base, skill: { candidateId: 'k-2', state: 'installed' } });
+  check(calls.length === 1 && calls[0][0] === 'k-1' && calls[0][1] === 'new' && calls[0][2] === null, `a deleted skill session gives its candidate back (${JSON.stringify(calls)})`);
+  check(inside === 'allow' && outside === 'deny' && hook === 'deny' && other === 'allow' && cmd === null && /may write files only in/.test(reason || '') && evs.some((e) => e.type === 'approval.auto' && e.reason === 'fence:skill' && e.decision === 'deny'), `the fence: a write in the draft passes (EDIT), one outside is refused even in FULL and by the hook check, with words for the AI; other sessions and commands are not fenced (${inside} ${outside} ${hook} ${other})`);
+  fs.rmSync(base, { recursive: true, force: true });
 }
 
 // ── the skill candidates: the turn's record, the signs, the backstage model (the mock), no repeats, the limits ──
@@ -615,6 +680,70 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   const badAct = await request('POST', '/api/skills/candidates/act', { session: S3.id, id: c3.declined[0].id, action: 'make-it' }, { 'X-Crunch-Lang': 'en' });
   const badFind = await request('PUT', '/api/skills/settings', { find: 'always' }, { 'X-Crunch-Lang': 'en' });
   check(back.status === 200 && back.json.candidate.state === 'new' && badAct.status === 400 && /not known/.test(badAct.json.error) && badFind.status === 400, `restore; an unknown answer and an unknown setting are refused in the requester's language (${badAct.json.error})`);
+
+  // ── the skill smith (part C): "make" starts a skill session; the mock writes the draft in its scratch folder ──
+  const told = [];
+  const fs2 = sse('GET', '/api/events', undefined, (ev) => (ev.type === 'skill.installed' || ev.type === 'skill.candidate.state') && told.push(ev));
+  const metaUntil = async (id, until, ms = 20000) => {
+    const end = Date.now() + ms;
+    let d = null;
+    while (Date.now() < end) {
+      d = (await request('GET', `/api/sessions/${id}`)).json;
+      if (d && d.session && until(d.session, d)) return d;
+      await sleep(150);
+    }
+    return d;
+  };
+  const candId = back.json.candidate.id;
+  const make = await request('POST', '/api/skills/candidates/act', { session: S3.id, id: candId, action: 'make' });
+  const M = make.json.session;
+  const dm = await metaUntil(M, (m) => m.skill && m.skill.state === 'review');
+  const draftDir = path.join(dataDir, 'scratch', M, 'draft', 'npm-run');
+  const repoSkill = path.join(ws, '.crunch-code', 'skills', 'npm-run');
+  const d1b = (await request('GET', `/api/sessions/${S1.id}`)).json;
+  const cardNow = d1b.turns[d1b.turns.length - 1].events.find((e) => e.type === 'skill.candidate');
+  check(make.status === 200 && make.json.candidate.state === 'making' && make.json.candidate.session === M && dm.session.kind === 'skill' && dm.session.parent === S3.id && dm.session.permission === 'edit' && dm.session.sigil === '🃏' && dm.session.state === 'blocked' && dm.session.pending.kind === 'skill' && fs.existsSync(path.join(draftDir, 'SKILL.md')) && !fs.existsSync(repoSkill) && cardNow.candidate.state === 'making' && told.some((e) => e.type === 'skill.candidate.state' && e.candidate.state === 'making'), `"make": a skill session (kind skill, its parent, EDIT, 🃏) writes the draft in its scratch folder, nothing in the repository; then it waits on "install?"; the candidate's card on its turn says making (${make.status} ${dm.session.state} ${dm.session.skill && dm.session.skill.state})`);
+  const rv = (await request('GET', `/api/skills/review?session=${M}`)).json;
+  check(rv.name === 'npm-run' && rv.mode === 'make' && rv.checks.every((c) => c.ok) && !rv.problems.length && rv.tests.length === 1 && rv.places.repo.rel === '.crunch-code/skills/npm-run' && !rv.places.repo.exists && rv.text.includes('name: npm-run') && rv.files.some((f) => f.path === 'scripts/hello.mjs' && f.lines >= 2) && rv.candidate && rv.candidate.state === 'making', `GET /api/skills/review: the draft, every check passed, the test, where it would go (${JSON.stringify(rv.checks.map((c) => [c.id, c.ok]))})`);
+  const again2 = await request('POST', '/api/skills/candidates/act', { session: S3.id, id: candId, action: 'decline' }, { 'X-Crunch-Lang': 'en' });
+  const tried = (await request('POST', '/api/skills/review', { session: M, action: 'test' })).json;
+  check(again2.status === 409 && tried.results && tried.results.length === 1 && tried.results[0].ok && tried.results[0].found, `while a session makes it, the candidate is answered there; "test" runs tests.json from the work folder (${again2.status} ${JSON.stringify(tried.results && tried.results.map((r) => [r.ok, r.exit]))})`);
+  const inst = await request('POST', '/api/skills/review', { session: M, action: 'install', place: 'repo' });
+  const after1 = (await request('GET', `/api/sessions/${M}`)).json.session;
+  const deck2 = (await request('GET', `/api/skills?session=${S3.id}`)).json;
+  const made = deck2.skills.find((s) => s.key === skillKey('npm-run'));
+  for (let i = 0; i < 40 && !told.some((e) => e.type === 'skill.installed'); i++) await sleep(50);
+  const inEv = told.find((e) => e.type === 'skill.installed');
+  const candAfter = (await request('GET', `/api/skills/candidates?session=${S3.id}`)).json;
+  check(inst.status === 200 && inst.json.installed.key === skillKey('npm-run') && fs.existsSync(path.join(repoSkill, 'scripts', 'hello.mjs')) && !fs.existsSync(draftDir) && after1.archived && after1.skill.state === 'installed' && after1.state !== 'blocked' && made && made.card.history.some((h) => h.what === 'made' && h.by === 'smith') && inEv && inEv.parent === S3.id && inEv.name === 'npm-run' && candAfter.made.some((c) => c.id === candId && c.skill === skillKey('npm-run')), `"install": the draft goes to the repository's .crunch-code/skills, the session is archived, the deck has it (made by the smith), every page hears skill.installed, the candidate is made (${inst.status} ${JSON.stringify(inst.json)})`);
+  const remake = await request('POST', '/api/skills/candidates/act', { session: S3.id, id: candId, action: 'make' }, { 'X-Crunch-Lang': 'en' });
+  check(remake.status === 409 && /already made/.test(remake.json.error), `a made candidate is not made again (${remake.status})`);
+
+  // a change from the GUILD: the first draft is wrong (one more turn by itself), a write outside is refused
+  const fixR = await request('POST', '/api/skills/fix', { session: S3.id, key: skillKey('npm-run'), text: 'add --name (smith-bad smith-outside)' });
+  const F = (fixR.json && fixR.json.session) || 'none';
+  const df = (await metaUntil(F, (m) => m.skill && m.skill.state === 'review' && m.turns >= 2)) || {};
+  if (!Array.isArray(df.turns)) df.turns = [];
+  const fevs = df.turns.flatMap((t) => t.events || []);
+  const fenced = fevs.find((e) => e.type === 'approval.auto' && e.reason === 'fence:skill');
+  const rvF = (await request('GET', `/api/skills/review?session=${F}`)).json;
+  const noReplace = await request('POST', '/api/skills/review', { session: F, action: 'install', place: 'repo' }, { 'X-Crunch-Lang': 'en' });
+  const withReplace = await request('POST', '/api/skills/review', { session: F, action: 'install', place: 'repo', replace: true });
+  const card2 = (await request('GET', `/api/skills?session=${S3.id}`)).json.skills.find((s) => s.key === skillKey('npm-run'));
+  check(fixR.status === 200 && df.turns.length === 2 && fenced && fenced.decision === 'deny' && !fs.existsSync(path.join(ws, 'smith-outside.txt')) && rvF.mode === 'fix' && !rvF.problems.length && rvF.places.repo.exists && noReplace.status === 409 && /Replace/.test(noReplace.json.error) && withReplace.status === 200 && card2.card.plus === 1 && card2.card.history.some((h) => h.what === 'fixed'), `"change": a wrong first draft gets one more turn by itself; a write in the work folder is refused (the fence); the same name is replaced only with "replace"; +1 (fix ${fixR.status} ${JSON.stringify(fixR.json).slice(0, 160)}, ${df.turns.length} turns, ${noReplace.status} ${noReplace.json && noReplace.json.error}, plus ${card2 && card2.card.plus})`);
+
+  // cancel: the draft goes, nothing is installed
+  const fixC = await request('POST', '/api/skills/fix', { session: S3.id, key: skillKey('npm-run'), text: 'another change' });
+  const C = (fixC.json && fixC.json.session) || 'none';
+  await metaUntil(C, (m) => m.skill && m.skill.state === 'review');
+  const before3 = fs.readFileSync(path.join(repoSkill, 'SKILL.md'), 'utf8');
+  const cancel = await request('POST', '/api/skills/review', { session: C, action: 'cancel' });
+  const afterC = (await request('GET', `/api/sessions/${C}`)).json.session;
+  const lateInstall = await request('POST', '/api/skills/review', { session: C, action: 'install' });
+  check(cancel.status === 200 && afterC && afterC.archived && afterC.skill.state === 'cancelled' && !fs.existsSync(path.join(dataDir, 'scratch', C, 'draft')) && fs.readFileSync(path.join(repoSkill, 'SKILL.md'), 'utf8') === before3 && lateInstall.status === 409, `"cancel": the draft goes, the skill stays as it was, nothing more can be installed (${fixC.status} ${cancel.status} ${lateInstall.status})`);
+  fs2.close();
+  for (const id of [M, F, C]) await request('DELETE', `/api/sessions/${id}`);
+  fs.rmSync(repoSkill, { recursive: true, force: true });
   await request('PUT', '/api/skills/settings', { find: 'off' });
   const before = (await request('GET', `/api/skills/candidates?session=${S3.id}`)).json.last;
   const S4 = await candTurn();

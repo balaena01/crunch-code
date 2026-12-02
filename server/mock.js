@@ -178,9 +178,13 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     return;
   }
 
+  // a skill session's words (server/skills/smith.js) name the draft folder: answered below, before anything else
+  // reads them (they say "prohibitions" too)
+  const smithDir = (/^- Draft folder: (.+?) — /m.exec(prompt) || /Fix them in (.+?) \(and /.exec(prompt) || /\(Change the draft in (.+?) and /.exec(prompt) || [])[1];
+
   // "禁則" / "prohibit" in the prompt: try what the prohibitions stop (the warning, for demos and tests): a
   // command that stages everything, then an edit of AGENTS.md (a built-in prohibition). Nothing really runs
-  if (workspace && /禁則|prohibit/i.test(prompt)) {
+  if (workspace && !smithDir && /禁則|prohibit/i.test(prompt)) {
     emit({ type: 'step.start', step: 1 });
     await prefill(1);
     const why = L('変更をまとめてコミットします。', 'I will stage everything and commit.');
@@ -227,6 +231,56 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
       await gatedTool(id, 'run_command', { command }, 300, { summary: L('モック: 実際には動かしていません', 'mock: nothing really ran'), output: '(mock)' }, workspace ? await describeForApproval('run_command', { command }, workspace) : { target: command, risk: 'medium' });
     }
     await stream('text.delta', L('同じコマンドを2回動かしました（モック）。', 'Ran the same command twice (mock).'), 80);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 1 });
+    emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+    return;
+  }
+
+  // a skill session's words (server/skills/smith.js): the draft is really written, each file through the approval
+  // (the session's fence lets only its scratch folder through). "smith-bad" in the first words: a header whose name
+  // is wrong (the server's check finds it and sends one more turn); "smith-outside": one write in the work folder
+  // first (the fence refuses it). Nothing else runs
+  if (workspace && smithDir) {
+    emit({ type: 'step.start', step: 1 });
+    await prefill(1);
+    const name = path.basename(smithDir);
+    const testsFile = path.join(path.dirname(smithDir), 'tests.json');
+    const first = /^# (Make|Change) a skill/m.test(prompt);
+    const askedBad = /smith-bad/.test(messages.filter((m) => m.role === 'user').map((m) => contentText(m.content)).join('\n'));
+    const bad = first && askedBad;
+    await stream('text.delta', L(`下書きを ${name} に書きます。\n\n`, `Writing the draft for ${name}.\n\n`), 80);
+    let n = 0;
+    const put = async (abs, content) => {
+      const id = `w${++n}`;
+      emit({ type: 'tool.call', id, name: 'write_file', args: JSON.stringify({ path: abs, content }) });
+      let reason = null;
+      const details = await describeForApproval('write_file', { path: abs, content }, workspace, { roots: [path.dirname(smithDir)] });
+      const decision = await approve({ id, tool: 'write_file', emit, signal, details, onBlocked: (r) => (reason = r) });
+      if (decision === 'deny') {
+        emit({ type: 'tool.result', id, ok: false, summary: reason ? 'refused' : 'denied by user', output: reason || 'The user denied this action.' });
+        return false;
+      }
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, content);
+      emit({ type: 'tool.result', id, ok: true, summary: `wrote ${path.basename(abs)}`, output: `wrote ${abs}`, ms: 200 });
+      await sleep(200, signal);
+      return true;
+    };
+    if (/smith-outside/.test(prompt)) await put(path.join(workspace, 'smith-outside.txt'), 'should not be written\n');
+    let before = '';
+    try {
+      before = fs.readFileSync(path.join(smithDir, 'SKILL.md'), 'utf8');
+    } catch {
+      before = '';
+    }
+    const changed = /^# Change a skill/m.test(prompt) || /\(Change the draft in /.test(prompt);
+    const fresh = `---\nname: ${bad ? `${name}-wrong` : name}\ndescription: (mock) ${L('テスト用のスキル', 'A skill for tests')} ${name}. Use it to say hello.\nmetadata:\n  crunch-icon: "🧪"\n---\n\n# ${name}\n\n1. Run \`node scripts/hello.mjs --help\`.\n2. Run \`node scripts/hello.mjs\`.\n`;
+    const skillMd = !bad && before && changed ? `${before.replace(/\s*$/, '')}\n\n(mock) ${L('直しました', 'changed')}.\n` : fresh;
+    await put(path.join(smithDir, 'SKILL.md'), skillMd);
+    await put(path.join(smithDir, 'scripts', 'hello.mjs'), "if (process.argv.includes('--help')) console.log('usage: hello.mjs [--help]');\nelse console.log('hello');\n");
+    await put(testsFile, `${JSON.stringify([{ command: `node "${path.join(smithDir, 'scripts', 'hello.mjs').replace(/\\/g, '/')}" --help`, expect: 'usage' }], null, 1)}\n`);
+    await stream('text.delta', L('下書きを書きました（モック）。scripts/hello.mjs が「hello」と出すスキルです。', 'The draft is written (mock): a skill whose scripts/hello.mjs says "hello".'), 80);
     emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
     emit({ type: 'step.end', step: 1 });
     emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });

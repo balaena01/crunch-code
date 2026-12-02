@@ -36,6 +36,7 @@
 // An ALWAYS answer also lets through the requests of the same session that were already waiting and that the
 // list now covers (passCovered); high-risk ones, the data folder and prohibitions still wait one by one.
 
+import path from 'node:path';
 import { envOf } from './env.js';
 import { reviseSavedHead } from './tools.js';
 import { checkOperation, changeTexts, lineDiff, LIMITS } from './prohibitions.js';
@@ -116,6 +117,42 @@ export function modeDecision(mode, tool) {
 let workspaceOf = () => null;
 export function setWorkspaceOf(fn) {
   workspaceOf = typeof fn === 'function' ? fn : () => null;
+}
+
+// ── fences ──────────────────────────────────────────────────────────────
+// a scope whose file writes may land only in some folders (a skill session: its scratch folder, where its draft
+// is; server/skills/smith.js). fenceOf(scope) → { dirs: [absolute folders], why: 'skill' } or null; sessions.js sets
+// it. A file write anywhere else is refused whatever the mode, an ALWAYS or CRUNCH_AUTO_APPROVE says, and the AI is
+// told where it may write. Commands are not fenced: they ask as the mode says.
+let fenceOf = () => null;
+export function setFenceOf(fn) {
+  fenceOf = typeof fn === 'function' ? fn : () => null;
+}
+const inDir = (dir, p) => {
+  const rel = path.relative(path.resolve(dir), path.resolve(p));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+// → { reason, paths } when a write leaves the fence, else null
+export function fenceRefusal(scope, details) {
+  const op = details && details.op;
+  if (!op || op.kind !== 'write') return null;
+  let fence = null;
+  try {
+    fence = fenceOf(scope);
+  } catch {
+    fence = null;
+  }
+  if (!fence || !Array.isArray(fence.dirs) || !fence.dirs.length) return null;
+  const out = (op.paths || []).map((p) => path.resolve(op.cwd || '.', String(p))).filter((p) => !fence.dirs.some((d) => inDir(d, p)));
+  if (!out.length) return null;
+  const where = fence.dirs.map((d) => `"${d}"`).join(', ');
+  return { paths: out, reason: `Crunch Code refused this write: this session makes a skill, and it may write files only in ${where} (the draft is there). Nothing is written in the repository before the user installs the skill. Write the draft there instead.` };
+}
+function refuseFenced({ id, tool, emit, details, scope, onBlocked, fenced }) {
+  const key = scope ? `${scope}:${id}` : String(id);
+  if (onBlocked) onBlocked(fenced.reason, { tool, target: details.target || fenced.paths[0] });
+  emit({ type: 'approval.auto', id: key, tool, reason: 'fence:skill', decision: 'deny', ...publicOf(details) });
+  return Promise.resolve('deny');
 }
 
 // details without the operation (it can hold a whole file) and the AI's reason: what an event carries
@@ -205,6 +242,8 @@ const lastWarning = new Map();
 // the prohibitions alone → null (nothing matches) | 'allow' | 'deny'
 export function checkProhibited({ id, tool, emit, signal, details = {}, scope = '', mode = 'ask', cap = null, autoReason = null, onBlocked = null }) {
   details = details || {};
+  const fenced = fenceRefusal(scope, details);
+  if (fenced) return refuseFenced({ id, tool, emit, details, scope, onBlocked, fenced });
   const guard = guardOf(scope, details);
   if (!guard || !guard.hits.length) {
     // the home skills: a tool that would not otherwise ask (Claude Code's hook sees a command its settings allow)
@@ -230,6 +269,8 @@ export function checkProhibited({ id, tool, emit, signal, details = {}, scope = 
 // onBlocked(reason): told the words for the AI when a prohibition stopped the request
 export function requestApproval({ id, tool, emit, signal, details = {}, scope = '', mode = 'ask', noAlways = false, cap = null, autoReason = null, onBlocked = null }) {
   details = details || {};
+  const fenced = fenceRefusal(scope, details);
+  if (fenced) return refuseFenced({ id, tool, emit, details, scope, onBlocked, fenced });
   const guard = guardOf(scope, details);
   if (guard && guard.hits.length) return checkProhibited({ id, tool, emit, signal, details, scope, mode, cap, autoReason, onBlocked });
   // a write, a removal or a rename in the home skills (server/skills/guard.js): asked whatever the mode, no ALWAYS
