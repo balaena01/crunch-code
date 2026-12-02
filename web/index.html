@@ -125,7 +125,9 @@
           <div class="mult-row"><span id="mult">x1.00</span><i class="bonus-ghost" id="bonus-ghost" hidden></i></div>
           <div class="chain"><i id="chain-fill"></i></div>
           <div class="power-row"><small>POWER</small><b id="power">0</b><span class="power-lanes" id="power-lanes" hidden></span></div>
-          <div class="stage-row"><small data-i18n="html.stage">SCREEN</small><b id="stage-name">MONO</b></div>
+          <div class="stage-row"><small data-i18n="html.stage">COLOR</small><b id="stage-name">MONO</b></div>
+          <!-- phones (the STATUS page): the Cr also here, as the HUD with it is on the MENU page (main.js hudFrame) -->
+          <div class="cr-row" id="cr-row"><small>Cr</small><b><i class="gem">◆</i><span class="m-cr-val"></span></b></div>
           <div class="streak-row" id="streak-row" hidden><small>STREAK</small><b id="streak-n">0</b><i id="streak-next">×1.0</i></div>
         </div>
       </div>
@@ -149,6 +151,8 @@
           <canvas class="m-face" id="m-face" width="32" height="32" aria-hidden="true"></canvas>
           <div class="m-title"><b id="m-title"></b><small id="m-st"></small></div>
           <span class="m-combo" id="m-combo"></span>
+          <!-- the Cr, also on the LOG page (the HUD with it is on the MENU page; main.js hudFrame) -->
+          <span class="m-cr" id="m-cr"><i class="gem">◆</i><span class="m-cr-val"></span></span>
           <span class="m-dots" id="m-dots" aria-hidden="true"><i></i><i class="on"></i><i></i></span>
           <button class="m-btn" id="m-open-side" aria-label="Open the status page (arena, Kujira, combo, quest log)" data-i18n-aria-label="html.m.openSide">▦</button>
         </div>

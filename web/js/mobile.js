@@ -11,9 +11,12 @@
 // for a moment when something happens.
 // The arena is a page away, so a sent prompt points at it ("ARENA ▶", tap or swipe) and a finished turn
 // seen from the arena points back ("◀ 結果"). With settings.autoArena the pages turn by themselves.
+// The pages go round: a swipe left on STATUS brings the MENU in from the right, a swipe right on the MENU brings
+// STATUS in from the left (settle). The Cr is on the LOG bar and the STATUS page too (main.js hudFrame).
 import { t } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
+const SETTLE_MS = 140; // no scroll for this long: the pages stopped (iOS sends no scrollend)
 
 export class Mobile {
   constructor({ onLayout } = {}) {
@@ -40,10 +43,41 @@ export class Mobile {
     this.tickerEl.hidden = true;
     this.tickerEl.innerHTML = '<i></i><span class="m-ticker-text"></span>';
     this.tickerEl.addEventListener('click', () => this.go(1));
-    this.pager.addEventListener('scroll', () => this.onPage(), { passive: true });
+    // the pages go round: once they stop moving (no scroll for SETTLE_MS, no finger on them), settle() puts them in
+    // the order before · now · after
+    this.settleT = 0;
+    this.touching = false;
+    const later = () => {
+      clearTimeout(this.settleT);
+      this.settleT = setTimeout(() => this.settle(), SETTLE_MS);
+    };
+    this.pager.addEventListener(
+      'scroll',
+      () => {
+        this.onPage();
+        later();
+      },
+      { passive: true },
+    );
+    this.pager.addEventListener('touchstart', () => (this.touching = true), { passive: true });
+    for (const type of ['touchend', 'touchcancel'])
+      this.pager.addEventListener(
+        type,
+        () => {
+          this.touching = false;
+          later();
+        },
+        { passive: true },
+      );
     $('m-open-menu').addEventListener('click', () => this.go(0));
     $('m-open-side').addEventListener('click', () => this.go(2));
     $('m-scrim').addEventListener('click', () => this.go(1));
+    // the MENU came in from the right: STATUS peeks on its left, dimmed; a tap there goes back to it
+    const scrim = $('m-scrim').cloneNode(false);
+    scrim.removeAttribute('id');
+    scrim.setAttribute('aria-label', t('html.m.closeMenu'));
+    scrim.addEventListener('click', () => this.go(2));
+    $('m-side').appendChild(scrim);
     // picking a session in the menu takes you back to its log
     $('m-menu').addEventListener('click', (e) => {
       if (e.target.closest('.stab:not(.stab-new)')) setTimeout(() => this.go(1), 60);
@@ -73,6 +107,11 @@ export class Mobile {
     const root = document.documentElement;
     // back to the computer layout first, then into the new one
     root.classList.remove('is-mobile', 'is-narrow');
+    // the pages in their first order again (settle changes it)
+    for (const p of this.panes) {
+      p.style.order = '';
+      p.classList.remove('snap-end');
+    }
     for (const [el, ph] of this.homes) {
       ph.parentNode.insertBefore(el, ph);
       ph.remove();
@@ -201,13 +240,39 @@ export class Mobile {
 
   go(i, smooth = true) {
     if (!this.on) return;
-    const p = this.panes[i];
-    this.pager.scrollTo({ left: p.offsetLeft - this.pager.offsetLeft, behavior: smooth && !this.reduce ? 'smooth' : 'auto' });
+    this.pager.scrollTo({ left: this.snapX(this.panes[i]), behavior: smooth && !this.reduce ? 'smooth' : 'auto' });
+  }
+
+  // the scroll position at which a page sits snapped (by its left edge, or by its right edge: .snap-end)
+  snapX(p) {
+    const max = this.pager.scrollWidth - this.pager.clientWidth;
+    const left = p.offsetLeft - this.pager.offsetLeft;
+    const x = p.classList.contains('snap-end') ? left + p.offsetWidth - this.pager.clientWidth : left;
+    return Math.max(0, Math.min(max, x));
+  }
+
+  // The pages stopped: put them in the order before · now · after (CSS order: nothing is moved in the page, so the
+  // LOG and the arena are not built again) and set the scroll position so the page in view stays exactly where it is
+  // on the screen. So a page is always on both sides: MENU → LOG → STATUS → MENU. The MENU (86% of the screen) snaps
+  // by the edge it shows now: its left edge when the LOG peeks on its right, its right edge when it came in from the
+  // right (STATUS peeks on its left)
+  settle() {
+    if (!this.on || this.touching || this.cur < 0) return;
+    const cur = this.cur;
+    const want = [(cur + 2) % 3, cur, (cur + 1) % 3];
+    const now = [...this.panes].sort((a, b) => a.offsetLeft - b.offsetLeft).map((p) => this.panes.indexOf(p));
+    const p = this.panes[cur];
+    const screenX = p.offsetLeft - this.pager.offsetLeft - this.pager.scrollLeft; // where it is on the screen
+    if (now.join() === want.join() && Math.abs(this.snapX(p) - this.pager.scrollLeft) < 2) return;
+    want.forEach((i, k) => (this.panes[i].style.order = String(k)));
+    this.panes[0].classList.toggle('snap-end', cur === 0 && screenX > 1);
+    this.pager.scrollLeft = p.offsetLeft - this.pager.offsetLeft - screenX;
+    this.onPage();
   }
 
   onPage() {
     const x = this.pager.scrollLeft;
-    const off = (p) => Math.abs(p.offsetLeft - this.pager.offsetLeft - x);
+    const off = (p) => Math.abs(this.snapX(p) - x);
     let best = 0;
     this.panes.forEach((p, i) => {
       if (off(p) < off(this.panes[best])) best = i;
@@ -215,7 +280,9 @@ export class Mobile {
     if (best === this.cur) return;
     this.cur = best;
     [...$('m-dots').children].forEach((d, i) => d.classList.toggle('on', i === best));
+    // the MENU open: the page that peeks next to it is dimmed (the LOG on its right, or STATUS on its left)
     $('m-main').classList.toggle('dim', best === 0);
+    $('m-side').classList.toggle('dim', best === 0);
     if (best === 2) this.hideFace();
     if (this.hints) {
       if (best === 2) this.hints.arena.hidden = true;

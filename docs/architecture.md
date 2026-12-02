@@ -62,6 +62,10 @@ GET  /api/sessions/:id/turns?before=K&limit=N   K 番目より前の N ターン
      どちらも lean=1 で、LOG が行を開くまで見せないものを省く（server/sessions.js leanEvents）: 200 文字より長い道具の出力（output は空、outputCut に長さ）、
      決まった許可の preview / diff / change、結果の来た道具の引数のうち、ラベルにも画像のパスにもならない長い文字列（300 文字で切る）
 GET  /api/sessions/:id/output?turn=T&tool=X     lean=1 で省いた道具の出力 → {output}（画面は行を開いたときに読む）
+GET  /api/sessions/:id/diff?turn=T&tool=X       ファイルを変えた道具の差分を行にしたもの（server/diffs.js）→ {tool, file, kind, lines, add, del, cut}。
+     kind: edit（置き換えた部分だけ。ファイルの行番号はない）・write（新しい内容を全部「+」で）・patch（Codex など: 許可の preview から）。
+     行の頭: "  " 変わらない行、"- " 消した行、"+ " 足した行、"… " 省いた変わらない行、"── " 次のファイル、"@@" まとまりの見出し。
+     ファイルを変えていない呼び出しは 404。画面の「± 差分」ボタンが DIFF の画面（web/js/diffview.js）を開くときに読む
 PATCH /api/sessions/:id              {title, archived, seen, modelRef, effort, workspace（空のときだけ）, turnStats, revokeAlways（always の key）}
 DELETE /api/sessions/:id
 POST /api/sessions/:id/turn          {content, display} → 202（裏で実行開始）

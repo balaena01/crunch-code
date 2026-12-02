@@ -41,6 +41,7 @@ import { prohibitionRules } from './prompt.js';
 import { gitBranch } from './settings.js';
 import { contextUpdate, inspect, replyRules, scratchRules, editRules } from './prompt.js';
 import { SCRATCH_ROOT, scratchDirOf } from './tools.js';
+import { toolDiff } from './diffs.js';
 import { msg } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 
@@ -581,6 +582,16 @@ export class SessionStore {
     const ev = rec && Array.isArray(rec.events) ? rec.events.find((e) => e.type === 'tool.result' && e.id === toolId) : null;
     if (!ev) throw new HttpError(404, 'no such tool result');
     return { output: typeof ev.output === 'string' ? ev.output : '' };
+  }
+
+  // the file change one tool call made, as lines (server/diffs.js): the page's DIFF panel asks when it opens
+  diff(id, turnId, toolId) {
+    const s = this.get(id);
+    const run = this.runs.get(id);
+    const rec = run && run.turnId === turnId ? run : s.turns.find((t) => t.id === turnId);
+    const got = rec ? toolDiff(rec.events, toolId) : null;
+    if (!got) throw new HttpError(404, 'no file change for this tool call');
+    return got;
   }
 
   // the equipment ids a session wears that are still installed

@@ -376,6 +376,7 @@ export class Arena {
     // away, hidden), nothing is drawn or sent to the GPU; the updates (timers, sounds, Cr) go on. An open modal
     // does not count: its backdrop is see-through, so the arena behind it stays visible and keeps being drawn.
     this.seen = true;
+    this.covered = false; // the DIFF panel is in its place (setCovered)
     if (typeof IntersectionObserver === 'function') {
       new IntersectionObserver((entries) => this.setSeen(entries[entries.length - 1].isIntersecting)).observe(canvas);
     }
@@ -446,6 +447,13 @@ export class Arena {
       if (this.wf) this.wf.routeX = null; // the RAID's route marker starts where it is now, instead of gliding there
     }
     this.seen = on;
+  }
+
+  // the DIFF panel (diffview.js) is in the arena's place: nothing is drawn, as off screen; the updates go on.
+  // Uncovered, the next frame draws the present picture
+  setCovered(on) {
+    if (!on && this.covered) this.drawNow = true;
+    this.covered = !!on;
   }
 
   // main.js calls this while a phone's pages scroll. The IntersectionObserver also reports the arena coming back,
@@ -1285,8 +1293,10 @@ export class Arena {
   }
 
   // stage a full-screen celebration (main.js) at an arena-local point
+  // a banner, bursts over the page and a sound at the arena (main.js celebrate). Not while the DIFF panel covers the
+  // arena: they were drawn over the diff being read (the Cr it pays still comes: loot)
   celebrate(level, title, opts = {}) {
-    if (!this.onCelebrate) return;
+    if (!this.onCelebrate || this.covered) return;
     const r = this.c.getBoundingClientRect();
     this.onCelebrate(level, title, { ...opts, x: opts.x != null ? r.left + opts.x : undefined, y: opts.y != null ? r.top + opts.y : undefined });
   }
@@ -7928,8 +7938,8 @@ export class Arena {
     this.updateClear();
     this.updateParts(simDt);
 
-    // not on screen: nothing is drawn or sent to the GPU
-    if (!this.seen) {
+    // not on screen (or covered by the DIFF panel): nothing is drawn or sent to the GPU
+    if (!this.seen || this.covered) {
       this.fadeUnseen(dt);
       this.sinceDraw = 0;
       this.syncTapHint(dt);
