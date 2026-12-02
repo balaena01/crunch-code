@@ -51,6 +51,11 @@ DELETE /api/sessions/:id
 POST /api/sessions/:id/turn          {content, display} → 202（裏で実行開始）
 GET  /api/sessions/:id/stream?from=N 実行中のターンのイベント（N番目から再生 → stream.live → … → stream.end）。各イベントの seq が N にあたる。画面は切れたら最後の seq + 1 からつなぎ直す（web/js/main.js attachRun）。ターンが終わったあとは stream.idle だけ
 POST /api/sessions/:id/abort
+POST /api/sessions/:id/queue {content, display}   作業中の指示を預ける（A）→ {mode:'queued', item}。ターンが動いていなければ 202 {mode:'started', turnId}
+PATCH /api/sessions/:id/queue/:qid {text}         預けた指示の文を直す（添付は残る）→ {item}
+DELETE /api/sessions/:id/queue/:qid               預けた指示を取り消す → {ok}
+POST /api/sessions/:id/queue/:qid/send            預けた指示を今送る（ターンが動いていないときだけ）→ 202 {turnId}
+POST /api/sessions/:id/steer {content, display}   今のターンに伝える（B）→ {mode:'steer', id}。読めないターンなら {mode:'queued', item}、動いていなければ 202 {mode:'started', turnId}
 GET  /api/sessions/:id/context       GRIMOIRE: system prompt・ツール・AGENTS.md・環境と、次のターンで送り直すかどうか
 GET/PUT /api/instructions            全体用 AGENTS.md（{text}。空にするとファイルを消す。64KB まで）
 POST /api/approval                   {id, decision: allow|always|deny}
@@ -87,9 +92,14 @@ turn.start
     approval.request {id,tool,target,preview,risk,note,heads?,headsWhy?,noAlways?} → POST /api/approval {id,decision}
     approval.resolved {id,decision} / approval.auto {id,tool}
     notice {message}
+  steer {id,text}                                      → 今のターンに伝えた指示（下の「作業中の指示」）
+  steer.read {ids}                                     → ランナーが AI に渡した
 turn.end {messages}      ← 会話履歴に追加するメッセージ
+steer.queued {ids}       ← AI が読む前にターンが終わった指示（次のターンに回した）
 error {message}
 ```
+
+`stream.live` は `origin`（`'queue'` か `null`）を持つ。
 
 ### 「常に許可」の単位（`server/approvals.js`・`server/tools.js` の `commandHeads`）
 
@@ -126,6 +136,66 @@ error {message}
 - `DATA_DIR/scratch/<セッション id>/`。ターンの開始時に作り、セッションを消すと消す。起動時に、セッションのない分を消す（`SessionStore.sweepScratch`）。
 - `server/tools.js`: `OFF_LIMITS_EXCEPT` に `scratch` を入れる（`worktrees` と同じ扱い。`touchesDataDir` はここを名指しするコマンドを止めない。ここから `..` で上がるコマンドは止める）。ファイルのツールは `executeTool(…, { roots: [scratch] })` で、このセッションの作業場所だけを作業フォルダと同じに扱う。
 - 伝え方: 自前のループは system prompt の Environment、ハーネスは追加の指示文の先頭（`prompt.js` の `scratchRules`）。ハーネスには `editRules`（ファイルは編集のツールで書き換え、`node -e`・`sed -i`・`cat >>` などのコマンドで書き換えない）も足す。Claude Code には `--add-dir <scratch>` も渡す。RAID のワーカーには渡さない。
+
+## 作業中の指示（A: 預け、B: steer）
+
+ターンの実行中に送られた指示の扱い。使い方は [README](../README.md#作業中に指示を送る)。サーバーは `server/sessions.js`、API は上の一覧。
+
+### A. 預け（`s.queue`）
+
+- `s.queue` はセッションの保存ファイルに残る。上限は `QUEUE_MAX` = 3。
+- 1件の形: `{ id: 'q' + 16進6桁, content, display, text, uiLang, createdAt }`。`text` は打った文（添付のテキストファイルの `<attachment>` ブロックを除く）。`uiLang` は預けたページの言語（エラーの文と BOSS の1行説明に使う）。
+- `meta(s).queue` は `{ id, text（4000字まで）, attachments（添付の数）, createdAt }` の一覧。画面はこれで一覧を描く。別の端末の変更も、セッションの meta で届く。
+- `enqueue`: ターンが動いていなければ、すぐ `startTurn(…, { origin: 'queue' })`（`mode: 'started'`）。動いていれば末尾に足して保存する。4つ目は 409 `err.queueFull`。キャラのセッション（`s.kind === 'character'`）は 409 `err.queueCharacter`。
+- `editQueued`: 打った文だけを置き換える（`withText`。添付のテキストファイルと画像は残す）。文も添付も空になるなら 400 `err.queueEmpty`。もうない指示は 404 `err.queueGone`。
+- `unqueue`: 消す。もうない指示は 404 `err.queueGone`。
+- `sendQueued`: ターンが動いていないときだけ（動いていれば 409 `err.turnRunning`）。送れなければ元の位置に戻す。
+- **自動の送信**: `finish()` の最後に、結果が `ok` か `error` で `s.queue` があれば、`setImmediate` で `sendNext(s)` を呼ぶ。先頭の1件を `startTurn(…, { origin: 'queue' })` で送る。
+  - 結果が `aborted`（STOP）のときは送らない。
+  - BOSS の間はターンが終わっていない（`finish()` が来ない）ので、送らない。
+  - 起動時（`load`）は `s.queue` を戻すだけで、送らない。
+  - 送れなかったら（作業フォルダがない、キーがない など）、先頭に戻して保存し、全体の流れ（`/api/events`）に `{ type: 'queue.error', sessionId, message }` を送る。
+- **`origin: 'queue'`**: 預けた指示から始まったターンの `run.origin`。載る場所は `meta.running.origin`、`GET /api/sessions/:id` の `run.origin`、`stream.live` の `origin`、ターンの記録の `origin`（実行中の保存では `partial.origin`）。画面はこれを見て、バトルを前のターンの続きから始め（`heat.resume`）、YOU の行に「⏭」を出す。
+
+### B. steer（`run.inbox`）
+
+- `makeInbox()` の形: `push(item)`（`onPush` の関数を呼ぶ）、`take()`（全部を取り出して空にする）、`size`、`onPush(fn)`（外す関数を返す）。item は `{ id, content, text, display, uiLang, createdAt }`。
+- `run.inbox` を作るのは、RAID でないターンで、モデルが自前のループ・モック・`CAPS.steer === true` のハーネスのときだけ。`index.js` の `runTurn` が `inbox` をハーネス・モック・自前のループにそのまま渡す。
+- `steer()`: `run.inbox` があれば `push` して、ターンのイベント `{ type: 'steer', id, text }` を出す（`mode: 'steer'`）。なければ `enqueue` と同じ（ターンが動いていれば預け、動いていなければすぐ送る）。キャラのセッションは 409 `err.queueCharacter`。
+- ランナーは `take()` で取り出し、AI に渡したら `{ type: 'steer.read', ids }` を出す。
+- `finish()` の最初に `take()` で残りを取り出し、`s.queue` の先頭に入れる（`QUEUE_MAX` を超えても入れる）。`{ type: 'steer.queued', ids }` を出す。そのあとは A と同じ（STOP なら送らない）。
+- inbox はメモリの中だけにある。サーバーがターンの途中で止まると、まだ読まれていない steer は残らない。
+- `meta(s).canSteer` = `s.kind !== 'character'` かつ `steerable(model)`（自前のループとモックは true、ハーネスは `caps(id).steer`）。画面はこれで「今伝える」を出すかを決める。RAID かどうかは見ない（RAID のターンへの steer は預けになる）。
+
+ランナーごとの受け取り:
+
+| ランナー | 受け取り方 | モデルに見えるとき |
+|---|---|---|
+| 自前のループ `server/agent.js` | 2ステップ目からの各ステップの始めに `take()`。user メッセージとして会話とターンの messages に足す（セッションの会話に残る） | そのステップ。ツールを呼ばずに答えたステップのあとに指示が待っていれば、もう1ステップ（`maxSteps` の中で） |
+| モック `server/mock.js` | 2・3ステップ目の始めに `take()`。答えのあとに待っていれば、6ステップ目まで1ステップずつ足す。ターンの messages に user メッセージとして返す | そのステップ |
+| Claude Code `server/harness/claude.js` | `onPush` で、すぐ stdin に user の行を書く（`{type:'user', message, parent_tool_use_id:null, session_id}`）。書いたら `steer.read` | 次のステップで、次のツールの結果と一緒に。その前にモデルがターンを終えたら、Claude Code は結果のすぐあとに、その行を新しいターンとして答える（結果がもう1つ来る）。そのため、書いたあとの結果では stdin を閉じるのを少し待つ（`SETTLE_MS` / `SETTLE_NO_STATE_MS`）。答えのターンは新しいステップとして出す |
+| Codex `server/harness/codex.js` | `onPush` で `turn/steer {threadId, expectedTurnId, input}` を1つずつ送る。答えが来たら `steer.read` | Codex が次にモデルへ頼むとき。Codex が断ったら（ターンが終わった、受け取れないターン）、それと残りを inbox に戻す |
+| ACP `server/harness/acp.js`（Grok Build・Gemini CLI） | なし（`CAPS.steer: false`） | 次のターン（A） |
+
+- Claude Code の動きは、claude.exe 2.1.318 の中の JS から読んだ（モデルは呼んでいない）。`-p` のループはターン中も stdin を読み、来た user の行をキューに入れる。次のステップで「The user sent a new message while you were working: …」という文にして、モデルに渡す。
+- Codex の `turn/steer` は、Codex 0.172 の `codex app-server generate-json-schema` で確かめた（`TurnSteerParams { threadId, expectedTurnId, input }` → `{ turnId }`）。
+- ACP の仕様で、動いているターンにクライアントから送れるのは `session/cancel` だけ。だから `steer: false`。
+- 構造化の答え（`jsonSchema`）と裏方モデル（`noTools`）のターンには、Claude Code・Codex とも steer を渡さない。
+
+### ハーネスの CAPS `steer`
+
+- `true`: 動いているターンに user のメッセージを足せる。モデルは次の一手から読む。`runTurn` は `opts.inbox` から読む。
+- `false`: 途中の指示は次のターンに回る。
+- `HarnessRegistry.caps(id)` は、`steer` を言わないハーネスを `false` にする。今は Claude Code・Codex が `true`、ACP が `false`。
+- ハーネスごとの分岐は書かず、`caps.steer` だけで決める（`sessions.js` の `steerable` と `startTurn`）。
+
+### 画面（`web/js/`）
+
+- `composer.js`: 作業中（`isBusy`）は `quiet()`。打った文字は下書きになるだけで、コンボ・音・火花・色の段を変えない。`render()` も HUD を描かない。ターンが始まると `hold()` で入力の数を 0 に戻す。作業中の SEND は `onSendBusy(text, { steer })` に渡す（`steer` は `Ctrl`+`Shift`+`Enter` か「今伝える」）。
+- `main.js`: `sendWhileBusy`（`/queue` か `/steer` に送る）、`renderQueue`（入力欄の上の一覧。直す・取り消す・今送る）、`paintSendBtn`（作業中は SEND を「次に回す」に。`meta.canSteer` のときだけ「今伝える」を出す）、`battleBox`（作業中は下書きがあっても HUD はバトル）。`queue.error` は一覧の下と LOG に出す。
+- `heat.js`: 終わったターンのバトルを `last` に覚える。`origin: 'queue'` のターンは `resume()` で、その続き（POWER・MULT・BATTLE・バトルのコンボ・色の段）から始める。同じ段から続けるだけなので、COLOR UP は出さない。
+- `transcript.js`: `steer`・`steer.read`・`steer.queued` を LOG の1行にする。預けた指示から始まったターンの YOU の行は `markQueued`（「⏭ 預かった指示から始めた」）。
+- スマホで入力欄が休みの形（`main.js` の `composerRest`、`.composer.rest`）のときは、一覧は数の1行だけにし、「今伝える」は隠す。
 
 ## 装備（MCP サーバー）
 
