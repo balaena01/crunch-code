@@ -209,6 +209,18 @@ export class Orchestrator {
     return loadRun(runId);
   }
 
+  // a worker's scratch folder (Raid.workerScratch), for the WORKER LOG: only a run of this session, only the folder
+  // name its dispatch recorded. → the folder, or null (another session's run, an old run without one)
+  scratchOf(sessionId, runId, did) {
+    if (!DISPATCH_ID.test(String(did))) return null;
+    const rec = this.runRecord(String(runId));
+    if (!rec || rec.sessionId !== sessionId) return null;
+    const meta = (rec.dispatches || []).find((x) => x.id === did);
+    const m = meta && /^(r[0-9a-f]{6})-(t\d{1,3}|int)$/.exec(String(meta.scratch || ''));
+    if (!m || m[1] !== rec.id) return null;
+    return path.join(scratchDirOf(sessionId), m[0]);
+  }
+
   dispatchEvents(runId, did) {
     if (!DISPATCH_ID.test(String(did))) return null;
     for (const raid of this.raids.values()) {
@@ -990,6 +1002,7 @@ class Raid {
       d.events.push({ t: Date.now(), type: 'error', message: setupError, seq: 0 });
     } else {
       d.scratch = this.workerScratch(integrate ? 'int' : t.id);
+      if (d.scratch) meta.scratch = path.basename(d.scratch); // the WORKER LOG lists its files (scratchOf)
       const prompt = workerPrompt({ task, def, profile, objective: this.objective, cwd: ws.cwd, branch: ws.branch, isolation: this.iso.isolation, siblings: integrate ? [] : this.siblingsOf(t), earlier: integrate ? [] : this.earlierFor(t), conflicts: integrate ? integrate.conflicts : [] });
       await runDispatch(this, d, { ...prompt, worker: { taskId: t.id, attempt, type: task.type, writes: task.writes, objective: this.objective, conflicts: integrate ? integrate.conflicts : [] } });
     }

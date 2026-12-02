@@ -15,6 +15,9 @@
 //
 // Files: the Swarm runs only in a git repository on a branch. Each agent works in its own git worktree under
 // DATA_DIR (a branch from the folder's commit); nothing is written into the folder while it runs.
+//   - Each agent also gets a scratch folder for its temporary files, like a session turn:
+//     DATA_DIR/scratch/<session id>/<swarm id>-<agent>, inside the starting session's own (removed with the session;
+//     no session, no scratch folder). A write there is not a task's work: it is not checked with the kernel.
 //   - A write happens only when, right then, the kernel says one of the agent's tasks holds that path
 //     (covers), checked and written as one step. Paths are relative to the folder, so two agents cannot hold
 //     the same file at the same time even in different worktrees.
@@ -43,6 +46,7 @@ import { resolveReplyLang } from '../languages.js';
 import { detect, Worktrees, dirtyFiles, cleanupRecorded } from '../orchestrator/worktree.js';
 import { requestApproval } from '../approvals.js';
 import { recordKernelRun } from '../kernel/stats.js';
+import { scratchDirOf } from '../tools.js';
 
 const LEASE = 3 * 60 * 1000;
 const MERGE_WAIT = 10 * 60 * 1000; // how long the MERGE TITAN waits for an answer
@@ -63,7 +67,7 @@ const SYSTEM = {
     '- swarm_await: 実行中のタスクを止めて、別のタスクを待つ。待つものがそろったら swarm_resume。',
     '- swarm_release: 取ったタスクを戻す（そのタスクで書いた変更は消える）。swarm_say: 他の AI に向けて短く書く。swarm_done: もう自分の仕事がないときに呼ぶ。',
     '規則: 拒否された操作は実行されていない。理由を読んで、別の操作にする。同じタスクを2人で取ることはできない。コマンドは実行できない。',
-    '作業フォルダはあなた専用の git worktree。書くファイルはその中だけ。1つの操作で1つのことをする。',
+    '作業フォルダはあなた専用の git worktree。仕事のファイルは、その中だけに書く。1つの操作で1つのことをする。',
   ].join('\n'),
   en: [
     'You are one agent of a Swarm. There is no planner: several agents post, take, work on and finish tasks toward one goal.',
@@ -77,7 +81,7 @@ const SYSTEM = {
     '- swarm_await: pause a running task to wait for another task; swarm_resume once it is there.',
     '- swarm_release: give a task back (the changes you wrote for it are undone). swarm_say: a short message to the others. swarm_done: call when nothing is left for you.',
     'Rules: a refused operation was not carried out; read the reason and use a different operation. Two agents cannot hold one task. Commands cannot be run.',
-    'Your working folder is your own git worktree. Write files only inside it. One operation does one thing.',
+    "Your working folder is your own git worktree. Write the work's files only inside it. One operation does one thing.",
   ].join('\n'),
 };
 
@@ -151,6 +155,7 @@ class LiveSwarm extends SwarmEvents {
     this.tasks = new Map(); // kernel id → { title, by, deps, artifacts: {name: summary}, summary, paths: Set }
     this.held = new Map(); // kernel id → { agent, epoch }
     this.roots = new Map(); // agent → { wt, root, branch }
+    this.scratch = new Map(); // agent → its scratch folder (scratchFor), made at its first turn
     this.messages = [];
     this.quit = new Set(); // agents that said swarm_done
     this.errors = [];
@@ -204,6 +209,23 @@ class LiveSwarm extends SwarmEvents {
     const key = `merge:${normPath(repo)}`;
     await this.gate.move(['acquire', MERGER, p.id, c.epoch, `x:${key}`], MERGER);
     this.merger = { m: p.id, epoch: c.epoch, key };
+  }
+
+  // the agent's scratch folder: DATA_DIR/scratch/<session id>/<swarm id>-<agent>, inside the starting session's own
+  // so it goes with that session (sessions.js). Without a session, or when it cannot be made: null
+  scratchFor(agent) {
+    if (this.scratch.has(agent)) return this.scratch.get(agent);
+    let dir = null;
+    if (this.session && this.session.id) {
+      dir = path.join(scratchDirOf(this.session.id), `${this.id}-${agent}`);
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+      } catch {
+        dir = null;
+      }
+    }
+    this.scratch.set(agent, dir);
+    return dir;
   }
 
   // a path the agent names, relative to its working folder (null when it leaves the folder)
@@ -512,9 +534,15 @@ class LiveSwarm extends SwarmEvents {
     return H;
   }
 
-  // a write by this agent: only when one of its tasks holds the path right now (one step with the check)
+  // a write by this agent: only when one of its tasks holds the path right now (one step with the check). Its own
+  // scratch folder is not part of any task: a write there goes through without the kernel
   guardFor(agent) {
     return async (abs, run) => {
+      const sc = this.scratch.get(agent);
+      if (sc) {
+        const r = path.relative(sc, path.resolve(abs));
+        if (r && !r.startsWith('..') && !path.isAbsolute(r)) return { result: await run() };
+      }
       const rel = this.relOf(agent, abs);
       if (!rel) return { refused: 'the path is outside your working folder' };
       const key = this.keyOf(rel);
@@ -533,6 +561,10 @@ class LiveSwarm extends SwarmEvents {
     const extraTools = TOOLS.map((def) => ({ def, run: (args) => H[def.function.name](args || {}) }));
     const L = this.lang;
     const root = this.roots.get(agent).root;
+    const scratch = this.scratchFor(agent);
+    // the scratch folder itself is named by our loop's system prompt (prompt.js scratchLines); here only how it
+    // differs in a Swarm: no swarm_acquire for it, and it never reaches the folder
+    const scratchNote = scratch ? `\n${L === 'en' ? 'Temporary files (notes, logs) go in your scratch folder, not in the working folder. Writing there needs no swarm_acquire; it never goes into the shared branch.' : '一時ファイル（メモ・ログ）は、作業フォルダではなく作業場所（scratch）に置く。作業場所に書くのに swarm_acquire はいらない。作業場所のファイルは共有ブランチに入らない。'}` : '';
     // the first agent of round 1 moves alone: it splits the goal into tasks and keeps one, so the others have work
     const first = round === 1 && agent === NAMES[0];
     const firstNote = first
@@ -543,7 +575,7 @@ class LiveSwarm extends SwarmEvents {
       : (L === 'en' ? `Round ${round}. The board may have changed. Read swarm_board and continue; call swarm_done when nothing is left for you.` : `ラウンド ${round}。盤面が変わっているかもしれない。swarm_board を読んで続けて。自分の仕事がもうなければ swarm_done を呼んで。`);
     // our loop takes no separate system text: the Swarm's rules go first in the message
     await this.runner({
-      messages: [{ role: 'user', content: `${SYSTEM[L].replace('{lease}', String(Math.round(this.lease / 1000)))}\n\n${prompt}` }],
+      messages: [{ role: 'user', content: `${SYSTEM[L].replace('{lease}', String(Math.round(this.lease / 1000)))}${scratchNote}\n\n${prompt}` }],
       emit: () => {},
       signal: this.ac.signal,
       approve: async ({ tool }) => (tool === 'write_file' || tool === 'edit_file' ? 'allow' : 'deny'),
@@ -560,6 +592,7 @@ class LiveSwarm extends SwarmEvents {
       equipKit: null,
       guardWrite: this.guardFor(agent),
       extraTools,
+      scratch,
     });
   }
 

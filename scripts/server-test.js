@@ -2580,6 +2580,25 @@ async function orchestratorChecks() {
       const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
       const addDirs = ((/adddirs=([^|]*)/.exec(textF) || [])[1] || '').trim().split(',').filter(Boolean);
       check(addDirs.some((d) => same(d, workerScratchF)) && /scratch=yes/.test(textF) && fs.existsSync(workerScratchF), `a RAID worker gets its own scratch folder (scratch/<session>/<run>-<task>) by --add-dir and in its rules: ${JSON.stringify({ addDirs, scratch: /scratch=(\w+)/.exec(textF)?.[1] || '?', want: workerScratchF })}`);
+      // the WORKER LOG's 📂: the list (newest first), a picture, a text with keys and e-mail addresses taken out; nothing
+      // outside the folder, nothing for another session, nothing for a worker without a scratch folder (the planner)
+      fs.mkdirSync(path.join(workerScratchF, 'logs'), { recursive: true });
+      fs.writeFileSync(path.join(workerScratchF, 'logs', 'out.log'), 'ok\ntoken=abcdef1234567890 mail me@example.com\n');
+      fs.writeFileSync(path.join(workerScratchF, 'shot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      fs.writeFileSync(path.join(workerScratchF, 'blob.bin'), Buffer.from([1, 0, 2, 0]));
+      const q = `run=${runF}&dispatch=${dF}`;
+      const list = (await request('GET', `/api/sessions/${SF.id}/orch/scratch?${q}`)).json;
+      const txt = (await request('GET', `/api/sessions/${SF.id}/orch/scratch/file?${q}&path=logs%2Fout.log`)).json;
+      const img = await request('GET', `/api/sessions/${SF.id}/orch/scratch/file?${q}&path=shot.png`);
+      const bin = (await request('GET', `/api/sessions/${SF.id}/orch/scratch/file?${q}&path=blob.bin`)).json;
+      const up = await request('GET', `/api/sessions/${SF.id}/orch/scratch/file?${q}&path=${encodeURIComponent('../../../settings.json')}`);
+      const other = (await request('POST', '/api/sessions', {})).json;
+      const notMine = await request('GET', `/api/sessions/${other.id}/orch/scratch?${q}`);
+      await request('DELETE', `/api/sessions/${other.id}`);
+      const planner = await request('GET', `/api/sessions/${SF.id}/orch/scratch?run=${runF}&dispatch=p1`);
+      const paths = list ? list.files.map((f) => f.path).sort().join() : '';
+      check(paths === 'blob.bin,logs/out.log,shot.png' && list.files.find((f) => f.path === 'shot.png').image === true && txt && /token=\[secret\]/.test(txt.text) && /\[email\]/.test(txt.text) && !/abcdef1234567890|me@example\.com/.test(txt.text) && img.status === 200 && img.json === null && bin && bin.binary === true && !('text' in bin) && up.status !== 200 && notMine.status === 404 && planner.status === 404,
+        `the WORKER LOG lists the worker's scratch files and shows them (secrets taken out), nothing outside it or for others: ${JSON.stringify({ paths, txt: txt && txt.text, img: img.status, bin, up: up.status, notMine: notMine.status, planner: planner.status })}`);
     }
     await putJson('/api/orchestrator/config', { plannerProfile: null, reviewerProfile: null });
     done.push(SF.id);
@@ -2887,6 +2906,28 @@ async function kernelWitnessChecks({ hasGit, makeRepo }) {
     const ls2 = await waitLive(lv2.json && lv2.json.id);
     check(stop.status === 200 && ls2 && ls2.status === 'stopped' && lg('rev-parse', 'HEAD').trim() === before && !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${lv2.json && lv2.json.id}`)),
       `STOP: the live Swarm stops and merges nothing (${stop.status} ${JSON.stringify(ls2 && { status: ls2.status, merge: ls2.merge })})`);
+    // each agent's scratch folder (a model that is not the mock: the runner is called; here a stand-in that records what
+    // it got and tries two writes): scratch/<session>/<swarm id>-<agent>, named in its message; a write there goes
+    // through without swarm_acquire, a write outside the working folder is still refused
+    {
+      const { startLiveSwarm, getLiveRun } = await import('../server/swarm/live.js');
+      const sid = 'abcdefabcdef';
+      const got = [];
+      const runner = async (o) => {
+        const note = o.scratch ? path.join(o.scratch, 'note.md') : null;
+        const inScratch = note ? await o.guardWrite(note, async () => fs.writeFileSync(note, 'a note\n')) : null;
+        const outside = await o.guardWrite(path.join(tmp, 'swarm-elsewhere.txt'), async () => 'written');
+        got.push({ scratch: o.scratch, told: /Temporary files \(notes, logs\) go in your scratch folder/.test(o.messages[0].content), wrote: !!(inScratch && !inScratch.refused && fs.existsSync(note)), outside: outside && outside.refused });
+        await o.extraTools.find((x) => x.def.function.name === 'swarm_done').run({});
+      };
+      const st = await startLiveSwarm({ goal: 'scratch check', workspace: liveWs, model: { provider: 'stand-in', ref: 'stand-in/x', label: 'Stand-in' }, runner, agents: 2, lang: 'en', session: { id: sid, mode: () => 'edit' } });
+      const sw = st.id ? getLiveRun(st.id) : null;
+      for (let i = 0; i < 300 && sw && !sw.summary; i++) await sleep(50);
+      const want = (a) => path.join(dataDir, 'scratch', sid, `${st.id}-${a}`);
+      check(got.length === 2 && got[0].scratch === want('A') && got[1].scratch === want('B') && got.every((g) => g.told && g.wrote && /outside your working folder/.test(g.outside || '')) && sw && sw.summary && sw.summary.status === 'done',
+        `a Swarm agent gets its own scratch folder like a session turn, writes there without swarm_acquire, and nowhere else outside its folder: ${JSON.stringify({ got, status: sw && sw.summary && sw.summary.status, error: st.error })}`);
+      fs.rmSync(path.join(dataDir, 'scratch', sid), { recursive: true, force: true });
+    }
     // a folder that is not a git repository: refused, with the reason
     const plainWs = path.join(tmp, 'swarm-plain');
     fs.mkdirSync(plainWs, { recursive: true });

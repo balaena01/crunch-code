@@ -130,8 +130,27 @@
 .wl-state.s-done, .wl-state.s-completed { color: var(--mint); border-color: color-mix(in srgb, var(--mint) 55%, var(--line)); }
 .wl-state.s-failed, .wl-state.s-timeout { color: var(--red); border-color: color-mix(in srgb, var(--red) 55%, var(--line)); }
 @keyframes wl-live { 50% { box-shadow: 0 0 12px color-mix(in srgb, var(--lemon) 70%, transparent); } }
-.wl-meta { font: 10px var(--mono); color: var(--dim); padding: 5px 14px; border-bottom: 1px dashed var(--line); }
-.wl-meta:empty { display: none; }
+.wl-meta { display: flex; align-items: center; gap: 10px; font: 10px var(--mono); color: var(--dim); padding: 5px 14px; border-bottom: 1px dashed var(--line); }
+.wl-meta[hidden] { display: none; }
+.wl-meta-text { flex: 1; min-width: 0; }
+.wl-files-btn { flex: none; font: 700 11px var(--body); padding: 3px 10px; white-space: nowrap; }
+.wl-files-btn.on { color: var(--on); background: var(--cyan); border-color: var(--cyan); }
+/* the worker's scratch folder: under the meta row, at most about half the drawer; the log keeps the rest */
+.wl-files { flex: none; max-height: 48%; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; padding: 6px 12px 10px; border-bottom: 2px solid var(--line); background: color-mix(in srgb, var(--cyan) 5%, transparent); }
+.wl-files[hidden], .wl-files-view[hidden] { display: none; }
+.wl-files-bar { display: flex; align-items: center; gap: 8px; font: 11px var(--body); color: var(--dim); margin-bottom: 6px; }
+.wl-files-note { flex: 1; min-width: 0; }
+.wl-files-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.wl-file { width: 100%; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; text-align: left; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg2); color: inherit; cursor: pointer; }
+.wl-file:hover, .wl-file:focus-visible { border-color: var(--cyan); }
+.wl-file.on { border-color: var(--cyan); background: color-mix(in srgb, var(--cyan) 14%, var(--bg2)); }
+.wl-file-name { min-width: 0; font: 12px var(--mono); overflow-wrap: anywhere; }
+.wl-file-info { flex: none; font: 10px var(--mono); color: var(--dim); }
+.wl-files-more { font: 11px var(--body); color: var(--dim); padding: 2px 9px; }
+.wl-files-view { margin-top: 8px; border: 1px solid var(--cyan); border-radius: 8px; overflow: hidden; }
+.wl-file-head { font: 700 11px var(--mono); padding: 5px 9px; color: var(--cyan); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.wl-file-text { margin: 0; padding: 8px 9px; max-height: 40vh; overflow: auto; font: 11px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.wl-file-cut { font: 10px var(--body); color: var(--dim); padding: 4px 9px; border-top: 1px dashed var(--line); }
 .wl-body { padding: 12px; }
 .wl-body .msg.ai { border-left-color: var(--lemon); }
 .wl-foot { font: 10px var(--body); color: var(--dim); padding: 6px 14px; border-top: 1px solid var(--line); }

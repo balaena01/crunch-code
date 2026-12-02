@@ -4557,7 +4557,7 @@ if (params.has('orchmenu')) setTimeout(() => toggleOrchMenu(), 1800);
 if (params.has('guild')) setTimeout(() => (params.get('guild') === 'demo' ? guild.open('heroes', { demo: true }) : guild.open(params.get('guild') || 'heroes')), 1500);
 if (params.has('party')) setTimeout(() => partyDemo(params.get('party') || 'demo'), 1500);
 if (params.get('workerlog') === 'demo') {
-  setTimeout(() => workerLog.open({ label: '🔨 t2 · Codex coder', icon: '🔨', taskId: 't2', dispatchId: 'd2', attempt: 1, status: 'live', tokens: { in: 8210, out: 1630 }, ms: 41200, events: PARTY_DEMO.workerEvents() }), 1600);
+  setTimeout(() => workerLog.open({ label: '🔨 t2 · Codex coder', icon: '🔨', taskId: 't2', dispatchId: 'd2', attempt: 1, status: 'live', tokens: { in: 8210, out: 1630 }, ms: 41200, events: PARTY_DEMO.workerEvents(), files: PARTY_DEMO.workerFiles() }), 1600);
 }
 function partyDemo(kind) {
   const ref = PARTY_DEMO.sessionModelRef;

@@ -142,6 +142,8 @@ error {message}
 - `server/tools.js`: `OFF_LIMITS_EXCEPT` に `scratch` を入れる（`worktrees` と同じ扱い。`touchesDataDir` はここを名指しするコマンドを止めない。ここから `..` で上がるコマンドは止める）。ファイルのツールは `executeTool(…, { roots: [scratch] })` で、このセッションの作業場所だけを作業フォルダと同じに扱う。
 - 伝え方: 自前のループは system prompt の Environment、ハーネスは追加の指示文の先頭（`prompt.js` の `scratchRules`）。ハーネスには `editRules`（ファイルは編集のツールで書き換え、`node -e`・`sed -i`・`cat >>` などのコマンドで書き換えない）も足す。Claude Code には `--add-dir <scratch>` も渡す。
 - RAID のワーカー: `Raid.workerScratch` が `DATA_DIR/scratch/<セッション id>/<run id>-<task id>/`（統合役は `<run id>-int`）を作り、`runDispatch` が runner の `scratch` に渡す（ふつうのターンと同じ伝え方）。セッションの作業場所の中なので、セッションを消すと一緒に消える。強制（enforced）のカーネルは、ワーカー自身の作業場所への書き込みを確かめない（`worker.js` の `guardOf`。ほかのタスクが持つことはないため）。
+- ワーカーのログの 📂: 作業役の記録（`run.json` の `dispatches[].scratch`）にフォルダの名前を残し、`Orchestrator.scratchOf(セッション, run, dispatch)` がそのセッションの run の分だけを返す。`GET /api/sessions/:id/orch/scratch?run=&dispatch=` は一覧（新しい順、200 件まで、深さ 4 まで、リンクはたどらない）、`…/orch/scratch/file?…&path=` は画像ならそのまま（`media.js`）、それ以外は最初の 256 KB を `redactText`（`skills/digest.js`）を通したテキスト、NUL を含むファイルは `{ binary: true }`（`server/scratch-files.js`）。フォルダの外を指すパスは 403。
+- Swarm の AI: `LiveSwarm.scratchFor` が `DATA_DIR/scratch/<始めたセッション>/<swarm id>-<A〜E>/` を作って runner に渡す（セッションがないときは渡さない）。`guardFor` は、ここへの書き込みをカーネルに確かめずに通す。
 
 ## 作業中の指示（A: 預け、B: steer）
 

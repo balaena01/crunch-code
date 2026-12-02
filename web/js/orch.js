@@ -5,7 +5,8 @@
 //   orchChip       paints the ⚔ PARTY chip under the chat input
 //   OrchMenu       the menu behind that chip (Alt+O): off / Ⅰ / Ⅱ / Ⅲ + a default workflow
 //   orchSegment    the same choice as one row of buttons (NEW SESSION)
-//   WorkerLog      the drawer that shows one worker's transcript (live SSE, or the stored one)
+//   WorkerLog      the drawer that shows one worker's transcript (live SSE, or the stored one), and the files in
+//                  the worker's scratch folder (📂: pictures open large, text opens under the list)
 // This module renders nothing of the main transcript itself: main.js hands WorkerLog a view
 // factory and its viewEvent(), so a worker's log looks exactly like the agent's own.
 
@@ -13,6 +14,7 @@ import { toVar } from './theme.js';
 import { api, readSSE } from './api.js';
 import { t } from './i18n.js';
 import { showPopover, hidePopover, closeOnOutside } from './popover.js';
+import { lightbox } from './media.js';
 
 export const AUTHORITIES = [
   { id: 1, roman: 'Ⅰ', name: 'AUTO', color: '#4fffb0', icon: '⚡' },
@@ -180,6 +182,9 @@ export function orchSegment(current, onPick) {
 // ── worker log drawer ───────────────────────────────────────────────────
 const STATE_GLYPH = { live: '●', connecting: '…', done: '✓', completed: '✓', failed: '✗', timeout: '⏱', aborted: '■', cancelled: '■', pending: '○' };
 const fmtK = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(Math.round(n || 0)));
+const fmtSize = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
+const fmtClock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const FILES_EVERY = 2000; // a live worker's file list is read again at most this often (after its tool results)
 
 export class WorkerLog {
   // createView(bodyEl, label) → an AssistantView; viewEvent(view, ev) renders one event
@@ -189,7 +194,12 @@ export class WorkerLog {
     root.setAttribute('aria-label', 'WORKER LOG');
     root.innerHTML = `
       <div class="wl-head"><span class="wl-icon"></span><div class="wl-titles"><b>WORKER LOG</b><span class="wl-label"></span></div><span class="wl-state"></span><button class="chip icon wl-close" type="button">✕</button></div>
-      <div class="wl-meta"></div>
+      <div class="wl-meta"><span class="wl-meta-text"></span><button class="chip wl-files-btn" type="button" aria-expanded="false" hidden></button></div>
+      <div class="wl-files" hidden>
+        <div class="wl-files-bar"><span class="wl-files-note"></span><button class="chip icon wl-files-reload" type="button">↻</button></div>
+        <ul class="wl-files-list"></ul>
+        <div class="wl-files-view" hidden></div>
+      </div>
       <div class="wl-body transcript"></div>
       <div class="wl-foot"></div>`;
     this.body = root.querySelector('.wl-body');
@@ -197,6 +207,15 @@ export class WorkerLog {
     root.querySelector('.wl-close').title = t('orch.wl.close');
     root.querySelector('.wl-close').addEventListener('click', () => this.close());
     root.querySelector('.wl-foot').textContent = t('orch.wl.foot');
+    // the worker's scratch folder: the button shows how many files, the panel lists them
+    this.filesBtn = root.querySelector('.wl-files-btn');
+    this.filesBtn.title = t('orch.wl.files.title');
+    this.filesBtn.addEventListener('click', () => this.toggleFiles());
+    this.filesPanel = root.querySelector('.wl-files');
+    const reload = root.querySelector('.wl-files-reload');
+    reload.title = t('orch.wl.files.reload');
+    reload.setAttribute('aria-label', t('orch.wl.files.reload'));
+    reload.addEventListener('click', () => this.loadFiles(this.seq));
     root.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -230,10 +249,132 @@ export class WorkerLog {
     if (m.tokens) bits.push(`${fmtK((m.tokens.in || 0) + (m.tokens.out || 0))} tok`);
     if (m.ms) bits.push(`${(m.ms / 1000).toFixed(1)}s`);
     if (this.tools) bits.push(t('orch.wl.tools', { n: this.tools }));
-    this.root.querySelector('.wl-meta').textContent = bits.join(' · ');
+    this.root.querySelector('.wl-meta-text').textContent = bits.join(' · ');
+    this.root.querySelector('.wl-meta').hidden = !bits.length && this.filesBtn.hidden;
+  }
+
+  // ── the scratch folder ──
+  filesUrl(file = null) {
+    const i = this.info || {};
+    return `/api/sessions/${encodeURIComponent(i.sessionId)}/orch/scratch${file == null ? '' : '/file'}?run=${encodeURIComponent(i.runId)}&dispatch=${encodeURIComponent(i.dispatchId)}${file == null ? '' : `&path=${encodeURIComponent(file)}`}`;
+  }
+
+  // read the list; a worker without a scratch folder (planner, reviewer, an older RAID) gets no button
+  async loadFiles(my) {
+    const i = this.info || {};
+    if (i.events) {
+      // fixture data (?workerlog=demo): its own list, nothing asked of the server
+      if (i.files) {
+        this.files = i.files;
+        this.filesBtn.hidden = false;
+        this.filesBtn.textContent = `📂 ${t('orch.wl.files')} ${i.files.files.length}`;
+        this.meta();
+      }
+      return;
+    }
+    if (!i.sessionId || !i.runId || !i.dispatchId) return;
+    this.filesAt = Date.now();
+    let r;
+    try {
+      r = await api('GET', this.filesUrl());
+    } catch (err) {
+      if (my !== this.seq) return;
+      if (err.status === 404) {
+        this.files = null;
+        this.filesBtn.hidden = true;
+        this.filesPanel.hidden = true;
+        this.meta();
+      }
+      return;
+    }
+    if (my !== this.seq) return;
+    this.files = r;
+    this.filesBtn.hidden = false;
+    this.filesBtn.textContent = `📂 ${t('orch.wl.files')} ${r.files.length + (r.more || 0)}`;
+    this.meta();
+    if (!this.filesPanel.hidden) this.renderFiles();
+  }
+
+  // a live worker writes as it goes: its list is read again after its tool results (at most every FILES_EVERY)
+  filesLater() {
+    if (this.filesTimer || !this.files) return;
+    const wait = Math.max(0, FILES_EVERY - (Date.now() - (this.filesAt || 0)));
+    const my = this.seq;
+    this.filesTimer = setTimeout(() => {
+      this.filesTimer = null;
+      if (my === this.seq) this.loadFiles(my);
+    }, wait);
+  }
+
+  toggleFiles() {
+    const open = this.filesPanel.hidden;
+    this.filesPanel.hidden = !open;
+    this.filesBtn.setAttribute('aria-expanded', String(open));
+    this.filesBtn.classList.toggle('on', open);
+    if (open) {
+      this.renderFiles();
+      this.loadFiles(this.seq);
+    }
+  }
+
+  renderFiles() {
+    const r = this.files || { files: [], more: 0 };
+    this.root.querySelector('.wl-files-note').textContent = r.files.length ? t('orch.wl.files.note') : t('orch.wl.files.empty');
+    const list = this.root.querySelector('.wl-files-list');
+    list.innerHTML = '';
+    for (const f of r.files) {
+      const b = el('button', `wl-file${f.path === this.picked ? ' on' : ''}`);
+      b.type = 'button';
+      b.append(el('span', 'wl-file-name', `${f.image ? '🖼' : '📄'} ${f.path}`), el('span', 'wl-file-info', `${fmtSize(f.size)} · ${fmtClock(f.mtime)}`));
+      b.addEventListener('click', () => this.openFile(f));
+      const li = el('li');
+      li.appendChild(b);
+      list.appendChild(li);
+    }
+    if (r.more) list.appendChild(el('li', 'wl-files-more', t('orch.wl.files.more', { n: r.more })));
+  }
+
+  // a picture opens large (the LOG's own viewer); a text file opens under the list, a second click closes it
+  async openFile(f) {
+    const view = this.root.querySelector('.wl-files-view');
+    if (f.image) {
+      if (!this.info.events) lightbox(this.filesUrl(f.path), f.path); // (the demo has no picture to show)
+      return;
+    }
+    if (this.picked === f.path && !view.hidden) {
+      this.picked = null;
+      view.hidden = true;
+      this.renderFiles();
+      return;
+    }
+    this.picked = f.path;
+    this.renderFiles();
+    const my = this.seq;
+    view.hidden = false;
+    view.innerHTML = '';
+    view.appendChild(el('div', 'wl-file-head', f.path));
+    const body = el('pre', 'wl-file-text', t('orch.wl.state.connecting'));
+    view.appendChild(body);
+    if (this.info.events) {
+      body.textContent = ((this.files && this.files.texts) || {})[f.path] || ''; // the demo's own text
+      return;
+    }
+    try {
+      const d = await api('GET', this.filesUrl(f.path));
+      if (my !== this.seq || this.picked !== f.path) return;
+      if (d.binary) body.textContent = t('orch.wl.files.binary', { size: fmtSize(d.size) });
+      else {
+        body.textContent = d.text || '';
+        if (d.cut) view.appendChild(el('div', 'wl-file-cut', t('orch.wl.files.cut')));
+      }
+    } catch (err) {
+      if (my !== this.seq) return;
+      body.textContent = t('orch.wl.files.failed', { error: err.message });
+    }
   }
 
   feed(ev) {
+    if (ev.type === 'tool.result' && this.root.dataset.s === 'live') this.filesLater();
     if (ev.type === 'tool.call') this.tools++;
     if (ev.type === 'usage' && (ev.prompt || ev.completion)) {
       this.info.tokens = { in: (this.info.tokens && this.info.tokens.in) || 0, out: (this.info.tokens && this.info.tokens.out) || 0 };
@@ -249,6 +390,13 @@ export class WorkerLog {
     const my = ++this.seq;
     this.info = { ...info };
     this.tools = 0;
+    this.files = null;
+    this.picked = null;
+    this.filesBtn.hidden = true;
+    this.filesBtn.classList.remove('on');
+    this.filesBtn.setAttribute('aria-expanded', 'false');
+    this.filesPanel.hidden = true;
+    this.root.querySelector('.wl-files-view').hidden = true;
     this.root.querySelector('.wl-icon').textContent = info.icon || '⚔';
     this.root.querySelector('.wl-label').textContent = info.label || info.taskId || '';
     this.body.innerHTML = '';
@@ -260,6 +408,7 @@ export class WorkerLog {
     this.root.querySelector('.wl-close').focus();
     if (this.sfx) this.sfx.scroll('open');
     this.meta();
+    this.loadFiles(my); // the 📂 button comes when the worker has a scratch folder
     // fixture data (?workerlog=demo)
     if (info.events) {
       for (const ev of info.events) this.feed(ev);
@@ -296,6 +445,7 @@ export class WorkerLog {
       this.ctl = null;
       this.setState((end && end.outcome) || 'done');
       this.meta();
+      if (this.files) this.loadFiles(my); // what the worker left at its end
     };
     try {
       if (info.live && info.sessionId) {
@@ -323,6 +473,8 @@ export class WorkerLog {
 
   close(quiet = false) {
     this.seq++;
+    clearTimeout(this.filesTimer);
+    this.filesTimer = null;
     if (this.ctl) {
       this.ctl.abort();
       this.ctl = null;
