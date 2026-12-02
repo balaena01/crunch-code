@@ -249,9 +249,10 @@ const LONG_PULSE = 2.5;
 const CALM_FPS = 20;
 const CALM_STEP = 1 / CALM_FPS - 0.004; // a little under, so 3 frames at 60 Hz count even with timer jitter
 const CLEAR_INTRO = 3.6; // seconds: the RESULT rows slide in, SCORE and Cr count up, the coin sounds play
-// the RESULT's SCORE factors, and how many are shown `age` seconds in (one every 0.3 s from 0.8 s)
+// the RESULT's SCORE factors, and how many are shown `age` seconds in (one every 0.3 s from 0.8 s). A queued turn
+// (resumed) counts only the BATTLE it gained: "+0.84"
 const scoreParts = (S) => {
-  const parts = [fmt(S.power), `× ${S.mult.toFixed(2)}`, `× ${S.battle.toFixed(2)}`, `× ${S.rank}${S.rankMult}`];
+  const parts = [fmt(S.power), `× ${S.mult.toFixed(2)}`, `× ${S.resumed ? '+' : ''}${S.battle.toFixed(2)}`, `× ${S.rank}${S.rankMult}`];
   if (S.streakMult > 1) parts.push(`× STREAK ${S.streakMult.toFixed(1)}`);
   return parts;
 };

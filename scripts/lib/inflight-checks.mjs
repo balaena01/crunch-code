@@ -4,10 +4,11 @@
 //   inflightUnitChecks       in-process: what each harness can do (CAPS.steer), our own loop reading an instruction
 //                            before its next model call (a fake chat-completions endpoint), and the typing box with
 //                            the battle (web/js/composer.js and heat.js loaded in node with a small stand-in for the
-//                            page): while the AI works, typing changes no combo, multiplier, POWER or colour stage
+//                            page): while the AI works, typing changes no combo, multiplier, POWER or colour stage;
+//                            a queued turn scores only the BATTLE it gained
 //   inflightServerChecks     against the test server: the queue (kept, edited, cancelled, full, sent in order, sent
 //                            after a failed turn, kept after STOP, not sent while a BOSS waits, a prompt that cannot
-//                            be sent), telling the running turn (the mock, Claude Code, Codex, our own loop through a
+//                            be sent, held after a turn from it fails without a word), telling the running turn (the mock, Claude Code, Codex, our own loop through a
 //                            fake endpoint), an agent that cannot take it (Grok over ACP) and a RAID (both queue it),
 //                            an instruction nobody read before the turn ended, and meta.canSteer per model
 //   inflightCharacterChecks  a character session keeps no prompts and takes no instruction
@@ -312,6 +313,34 @@ async function hudUnit(c) {
     stopped.cancel();
     stopped.resume();
     c(stopped.run && stopped.run.power === 40 && stopped.run.mult === 1.5, `battle: a turn that was cancelled (STOP, a failed send) is also what the next one goes on from (${J(stopped.run && stopped.run.power)})`);
+
+    // three queued turns in a row: each SCORE counts only the BATTLE gained in its own turn, so the last turn's
+    // POWER × MULT × BATTLE is not paid again (the Cr of a turn's end comes from its SCORE)
+    const row = new Heat({ root });
+    row.start({ power: 120, mult: 2.5, stage: 1 });
+    for (let i = 0; i < 6; i++) row.hit(0.4);
+    const first = row.finish({ rank: 'A', ok: true });
+    const scores = [];
+    const battles = [];
+    for (const hits of [0, 2, 1]) {
+      row.resume();
+      const b0 = row.run.battle;
+      for (let i = 0; i < hits; i++) row.hit(0.4);
+      const added = row.run.battle - b0;
+      battles.push(row.run.battle);
+      scores.push({ ...row.finish({ rank: 'A', ok: true }), added, carried: b0 });
+    }
+    const [q1, q2, q3] = scores;
+    c(first.score > 0 && !first.resumed && first.battle > 1, `battle: a turn sent by hand scores its whole BATTLE (${J({ battle: first.battle, score: first.score })})`);
+    c(q1.resumed && q1.battle === 0 && q1.score === 0, `battle: a queued turn that gained nothing scores 0, not the last turn's ${first.score} again (${J({ battle: q1.battle, score: q1.score })})`);
+    const expect = (q) => Math.round(120 * 2.5 * (Math.round(q.added * 100) / 100) * 2);
+    c(q2.resumed && q3.resumed && q2.score === expect(q2) && q3.score === expect(q3) && q2.score < Math.round(120 * 2.5 * q2.carried * 2) && q3.score < q2.score, `battle: queued turns score POWER × MULT × only the BATTLE they gained (+${q2.battle}, +${q3.battle}), not the BATTLE they went on from (${q2.carried.toFixed(2)}, ${q3.carried.toFixed(2)}) (scores ${J(scores.map((q) => q.score))})`);
+    c(q1.score + q2.score + q3.score < first.score, `battle: three queued turns together pay less than the turn they went on from, so its POWER is not paid three more times (${q1.score + q2.score + q3.score} < ${first.score})`);
+    c(battles[1] > battles[0] && battles[2] > battles[1], `battle: the HUD's BATTLE still goes on from turn to turn (${J(battles.map((b) => Number(b.toFixed(2))))})`);
+    row.start({ power: 10, mult: 1, stage: 0 });
+    row.hit(0.4);
+    const after = row.finish({ rank: 'C', ok: true });
+    c(!after.resumed && after.battle > 1, `battle: the next turn sent by hand scores its whole BATTLE again (${J({ battle: after.battle, resumed: after.resumed })})`);
   } finally {
     if (saved.document === undefined) delete globalThis.document;
     else globalThis.document = saved.document;
@@ -411,7 +440,8 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
 
   // a fake chat-completions endpoint for models of a provider added here. Model "steer": its first request waits
   // (llm.held) until release(), then asks to read README.md; the second one answers. Model "failonce": its first
-  // request waits, then fails with HTTP 500; every later one answers.
+  // request waits, then fails with HTTP 500; every later one answers. Model "down": every request fails with HTTP 500
+  // at once (a turn that fails without a word).
   const seen = {};
   const llm = await llmServer((reqBody, res) => {
     const m = reqBody.model;
@@ -427,6 +457,9 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
           res.end('{"error":{"message":"boom"}}');
         };
       } else llmText(res, 'RECOVERED');
+    } else if (m === 'down') {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end('{"error":{"message":"down"}}');
     } else llmText(res, 'OK');
   });
   llm.held = null;
@@ -438,7 +471,7 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
   };
   const providers = ['inflightllm', 'nokey'];
   try {
-    const reg = await request('PUT', '/api/settings/providers/inflightllm', { label: 'Inflight', baseURL: `http://127.0.0.1:${llm.port}/v1`, apiKey: 'test-key', models: [{ id: 'steer' }, { id: 'failonce' }] });
+    const reg = await request('PUT', '/api/settings/providers/inflightllm', { label: 'Inflight', baseURL: `http://127.0.0.1:${llm.port}/v1`, apiKey: 'test-key', models: [{ id: 'steer' }, { id: 'failonce' }, { id: 'down' }] });
     c(reg.status === 200, `the fake endpoint is added as a provider (${reg.status} ${String(reg.body).slice(0, 120)})`);
 
     // ── A. the queue while a turn runs ──
@@ -578,6 +611,55 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
       const t1 = d.turns[1] || {};
       c(r.status === 202 && waiting && q.json.mode === 'queued' && t0.outcome === 'error' && (t0.events || []).some((e) => e.type === 'error' && /500/.test(e.message)) && !t0.origin, `our loop, the model answers HTTP 500: the turn ends with outcome "error" (${t0.outcome})`);
       c(done && d.turns.length === 2 && t1.origin === 'queue' && t1.display.text === 'second, after the failure' && t1.outcome === 'ok' && /RECOVERED/.test(answerOf(t1)) && !d.session.queue.length, `a turn that failed still lets the queue go on: the next prompt runs as a turn marked "queue" (${J(d.turns.map((t) => `${t.outcome}/${t.origin || '-'}`))})`);
+    });
+
+    // ── A. a turn from the queue that fails without a word stops the queue sending by itself ──
+    // a turn waits at its BOSS with prompts queued; the model is switched to one that is down (HTTP 500 at once), so
+    // the first queued turn fails with no text and no tool call. The rest stay, until SEND NOW or a turn sent by hand
+    const heldAfterFailure = async (texts) => {
+      const S = await open();
+      const h = await hold(S.id, `${HOLD} hold, then the model is down`);
+      const ids = [];
+      for (const text of texts) ids.push((await queue(S.id, text)).json.item.id);
+      await request('PATCH', `/api/sessions/${S.id}`, { modelRef: 'inflightllm/down' }); // the running turn keeps its model
+      const stop = autoBoss(S.id, h.turnId);
+      const ended = await settled(S.id, 2, 30000);
+      stop();
+      await sleep(1500); // time for the next one to start, if the queue still sent by itself
+      const d = await detail(S.id);
+      await request('PATCH', `/api/sessions/${S.id}`, { modelRef: 'mock/mock-agent' });
+      return { S, h, ids, ended, d };
+    };
+    await part(c, 'queue held: SEND NOW', async () => {
+      const { S, h, ids, ended, d } = await heldAfterFailure([`${QUICK} fails at once`, `${QUICK} held two`, `${QUICK} held three`]);
+      const t1 = d.turns[1] || {};
+      const ev = (t1.events || []).find((e) => e.type === 'queue.held');
+      const qh = d.session.queueHold;
+      c(h.open && ended && d.turns.length === 2 && t1.origin === 'queue' && t1.outcome === 'error' && !d.session.running && d.session.queue.map((q) => q.id).join() === ids.slice(1).join() && qh && typeof qh.at === 'number' && /500/.test(qh.error), `a turn from the queue that fails with no text and no tool call: nothing more is sent by itself, the other 2 prompts stay, and meta.queueHold says why (${J(d.turns.map((t) => `${t.outcome}/${t.origin || '-'}`))}, ${d.session.queue.length} waiting, ${J(qh)})`);
+      c(ev && ev.n === 2 && /500/.test(ev.error), `the failed turn's LOG has queue.held with the number kept and the reason (${J(ev)})`);
+      const file = sessionFile(S.id);
+      c(file.queueHold && qh && file.queueHold.at === qh.at, 'the hold is saved with the session');
+      const snd = await request('POST', `/api/sessions/${S.id}/queue/${ids[1]}/send`, {});
+      const m = await metaOf(S.id);
+      const all = await settled(S.id, 4, 30000);
+      const d2 = await detail(S.id);
+      c(snd.status === 202 && m.queueHold === null && all && d2.turns.length === 4 && d2.turns.slice(2).every((t) => t.origin === 'queue' && t.outcome === 'ok') && d2.turns[3].display.text === `${QUICK} held three` && !d2.session.queue.length && d2.session.queueHold === null, `SEND NOW lets the queue send by itself again: that prompt runs, then the last one follows by itself (${J(d2.turns.map((t) => `${t.outcome}/${t.origin || '-'}`))}, hold ${J(m.queueHold)})`);
+    });
+    await part(c, 'queue held: a turn sent by hand', async () => {
+      const { S, ended, d } = await heldAfterFailure([`${QUICK} fails at once`, `${QUICK} waits`]);
+      const held = d.session.queueHold;
+      const r = await startTurn(S.id, `${QUICK} sent by hand`);
+      const m = await metaOf(S.id);
+      const all = await settled(S.id, 4, 30000);
+      const d2 = await detail(S.id);
+      const [, , byHand, last] = d2.turns;
+      c(ended && held && d.session.queue.length === 1 && r.status === 202 && m.queueHold === null && all && d2.turns.length === 4 && byHand && !byHand.origin && byHand.outcome === 'ok' && last && last.origin === 'queue' && last.display.text === `${QUICK} waits` && last.outcome === 'ok' && !d2.session.queue.length, `a turn sent by hand lets the queue send by itself again: after it, the prompt that waited runs (${J(d2.turns.map((t) => `${t.outcome}/${t.origin || '-'}`))}, hold before ${!!held}, after start ${J(m.queueHold)})`);
+    });
+    await part(c, 'queue held: cancel the last one', async () => {
+      const { S, d } = await heldAfterFailure([`${QUICK} fails at once`, `${QUICK} cancelled`]);
+      const del = await request('DELETE', `/api/sessions/${S.id}/queue/${d.session.queue[0].id}`);
+      const m = await metaOf(S.id);
+      c(d.session.queueHold && del.status === 200 && !m.queue.length && m.queueHold === null, `cancelling the last kept prompt clears the hold (nothing left to hold) (${del.status}, ${J(m.queueHold)})`);
     });
 
     // ── A. a prompt that cannot be sent goes back to the front and every page is told ──

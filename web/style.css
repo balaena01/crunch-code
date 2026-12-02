@@ -990,6 +990,8 @@ body.busy .stop { font-size: 22px; }
 .ql-row.editing { align-items: stretch; }
 .ql-edit { flex: 1; min-width: 0; resize: none; background: var(--bg2); color: var(--ink); border: 1px solid var(--cyan); font: 12px/1.5 var(--body); padding: 2px 6px; outline: none; }
 .ql-note { color: var(--red); }
+/* the queue stopped sending by itself (main.js renderQueue): wrapped, never cut */
+.ql-held { color: var(--orange); white-space: normal; overflow-wrap: anywhere; }
 
 /* the LOG: what you told the running turn (TELL NOW), and the YOU line of a turn that began from the queue */
 /* a narrow LOG (a phone): the state goes under the text instead of squeezing it to one character per line */
