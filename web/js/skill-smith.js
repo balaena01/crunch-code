@@ -24,6 +24,19 @@ const button = (cls, label, fn) => {
   return b;
 };
 
+// the model a skill session will use, from the session it starts in (server/skills/smith.js open: the same model,
+// effort medium when the model has it). '' for a session that has no model of its own (a character's)
+export function makerLine(meta) {
+  if (!meta || !meta.modelLabel || meta.kind === 'character') return '';
+  const effort = Array.isArray(meta.efforts) && meta.efforts.includes('medium') ? 'medium' : meta.effort || '';
+  return t('skills.smith.maker', { model: effort ? `${meta.modelLabel} · ${t('skills.smith.effort', { effort })}` : meta.modelLabel });
+}
+// the model a running skill session uses (its own meta)
+export function makerNowLine(meta) {
+  if (!meta || !meta.modelLabel) return '';
+  return t('skills.smith.makerNow', { model: meta.effort ? `${meta.modelLabel} · ${t('skills.smith.effort', { effort: meta.effort })}` : meta.modelLabel });
+}
+
 export class SkillSmithUI {
   // openSession(id): show that session; celebrate(level, title, opts), quest(glyph, text, color), toast(text, color),
   // sfx: the page's; off: a replay (nothing opens)

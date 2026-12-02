@@ -6,6 +6,7 @@ import { RANK_COLORS } from './radar.js';
 import { ic, equipGlyph } from './icons.js';
 import { imagesInArgs, imagesInMarkdown, addThumbs } from './media.js';
 import { scanCard } from './rules-review.js';
+import { makerLine, makerNowLine } from './skill-smith.js';
 import { api } from './api.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -306,6 +307,11 @@ export class Transcript {
     if (!cand || !cand.id) return;
     for (const card of this.root.querySelectorAll('.sk-cand[data-cand]')) if (card.dataset.cand === cand.id && card._paint) card._paint(cand);
   }
+
+  // the session's model changed: the cards' "made by" line follows
+  repaintSkillCandidates() {
+    for (const card of this.root.querySelectorAll('.sk-cand[data-cand]')) if (card._paint) card._paint({});
+  }
 }
 
 // a skill candidate's card under its turn (server/skills/suggest.js). Nothing happens unless a button is pressed:
@@ -333,6 +339,9 @@ function skillCard(tr, ev) {
     else if (st === 'made') acts = `<span class="sk-cand-state">✓ ${esc(t('skills.cand.made', { name: cand.name || '' }))}</span>`;
     else if (st === 'making') acts = `<span class="sk-cand-state">🃏 ${t('skills.cand.making')}</span>${cand.session ? btn('open', t('skills.cand.open')) : ''}`;
     else acts = `${btn('make', t('skills.cand.make'), ` title="${esc(t('skills.cand.makeHelp'))}"`)}${btn('decline', t('skills.cand.decline'))}`;
+    // which model makes it (whose usage it takes): this session's before, the skill session's while it works
+    const metaOf = (id) => (tr.metaOf && id ? tr.metaOf(id) : null);
+    const maker = st === 'making' ? makerNowLine(metaOf(cand.session)) : st === 'new' || st === 'later' || !st ? makerLine(metaOf(tr.sid)) : '';
     card.innerHTML = `
       <div class="sk-cand-head"><b>🃏 ${t('skills.cand.title')}</b>${cand.seen > 1 ? `<small>${esc(t('skills.cand.seen', { n: cand.seen }))}</small>` : ''}</div>
       <div class="sk-cand-name">${esc(cand.title || cand.name)}</div>
@@ -342,6 +351,7 @@ function skillCard(tr, ev) {
         ${(cand.evidence || []).length ? `<small>${t('skills.cand.evidence')}</small><pre>${esc(cand.evidence.join('\n'))}</pre>` : ''}
       </details>
       <div class="sk-cand-acts">${acts}${btn('guild', t('skills.cand.guild'))}</div>
+      ${maker ? `<div class="sk-cand-maker">🤖 ${esc(maker)}</div>` : ''}
       <div class="sk-cand-err" hidden></div>`;
   };
   card._paint = (cand) => {

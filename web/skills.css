@@ -104,6 +104,7 @@ html.is-mobile .sk-cand-acts .chip { flex: 1 1 30%; }
 .sk-cand.made .sk-cand-state { color: var(--mint); }
 .sk-cand-acts .chip[data-act="make"] { border-color: var(--lemon); color: var(--lemon); font-weight: 700; }
 .sk-cand-err { color: var(--red, #ff8a8a); font-size: 11px; overflow-wrap: anywhere; }
+.sk-cand-maker { color: var(--dim); font-size: 11px; overflow-wrap: anywhere; }
 .sk-fix { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .sk-fix-text { width: 100%; box-sizing: border-box; }
 

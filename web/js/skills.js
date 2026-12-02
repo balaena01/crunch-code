@@ -10,6 +10,7 @@ import { api } from './api.js';
 import { t } from './i18n.js';
 import { toVar } from './theme.js';
 import { fmtWhen } from './usage.js';
+import { makerLine } from './skill-smith.js';
 
 // the rarity of a card from its LV (the same steps as the tool cards: web/js/economy.js CARD_LEVELS)
 const RARITY = ['#8f84b8', '#8f84b8', '#7cf27c', '#7cf27c', '#4fd8ff', '#b18cff', '#ffb347', '#ff4fa3'];
@@ -91,15 +92,18 @@ export function renderSkillsTab({ h, guild }) {
     if (guild.demo) ui.cands = skillsCandsDemo();
     else {
       ui.candsLoading = true;
+      // the answer goes to the state the GUILD has when it comes (each drawing copies it into a new object: one
+      // drawn while this was out would otherwise keep "loading" for good)
+      const now = () => guild.ui.skills || ui;
       api('GET', `/api/skills/candidates?session=${encodeURIComponent(sessionId(guild))}`).then(
         (r) => {
-          ui.candsLoading = false;
-          ui.cands = r;
+          now().candsLoading = false;
+          now().cands = r;
           if (guild.isOpen && guild.tab === 'skills') guild.rerender();
         },
         (err) => {
-          ui.candsLoading = false;
-          ui.cands = { error: err.message, items: [], declined: [], made: [] };
+          now().candsLoading = false;
+          now().cands = { error: err.message, items: [], declined: [], made: [] };
           if (guild.isOpen && guild.tab === 'skills') guild.rerender();
         },
       );
@@ -199,14 +203,17 @@ function renderDetail({ h, guild, data, ui, s, reload, fail }) {
   };
   // SKILL.md (and its history) come with GET /item; asked once per selection
   if (!s.standIn && !ui.item && !guild.demo) {
+    // (the answer goes to the GUILD's state as it is when it comes: see the candidates above)
+    const now = () => guild.ui.skills || ui;
     api('GET', `/api/skills/item?${q({ session: sessionId(guild), key: s.key })}`).then(
       (r) => {
-        if (ui.sel !== s.key) return;
-        ui.item = r;
+        if (now().sel !== s.key) return;
+        now().item = r;
         guild.rerender();
       },
       (err) => {
-        ui.item = { error: err.message };
+        if (now().sel !== s.key) return;
+        now().item = { error: err.message };
         guild.rerender();
       },
     );
@@ -337,7 +344,8 @@ function renderDetail({ h, guild, data, ui, s, reload, fail }) {
           fail(err);
         }
       });
-      fixBox = h('div.sk-fix', h('small.sk-note', t('skills.fix.help')), ta, h('div.sk-acts', go));
+      const maker = makerLine(guild.getSession && guild.getSession());
+      fixBox = h('div.sk-fix', h('small.sk-note', t('skills.fix.help')), maker ? h('small.sk-note', `🤖 ${maker}`) : null, ta, h('div.sk-acts', go));
     }
   }
   return h(
@@ -532,6 +540,9 @@ function renderCands({ h, guild, ui, body, fail }) {
     );
   const items = d.items || [];
   if (!items.length) body.append(h('p.sk-empty', t('skills.cand.empty')));
+  // which model "make skill" uses (whose usage it takes): the session on screen's
+  const maker = items.some((c) => c.state !== 'making') && !guild.demo ? makerLine(guild.getSession && guild.getSession()) : '';
+  if (maker) body.append(h('p.sk-note.sk-cand-maker', `🤖 ${maker}`));
   body.append(
     h(
       'div.sk-cands',

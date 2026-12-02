@@ -152,9 +152,12 @@ export class SkillUsage {
     r.lastAt = new Date().toISOString();
     r.name = skill.name;
     r.place = skill.place;
+    // the first use since a skill session installed it (made) or changed it (fixed): said once (the QUEST LOG)
+    const fresh = r.fresh === 'made' || r.fresh === 'fixed' ? r.fresh : null;
+    delete r.fresh;
     this.save();
     const level = levelOf(r.uses);
-    return { key: skill.key, name: skill.name, place: skill.place, uses: r.uses, level, levelUp: level > before && r.uses > 1, plus: r.plus || 0, next: CARD_LEVELS[level] || null, look: skill.look || null, sessionId };
+    return { key: skill.key, name: skill.name, place: skill.place, uses: r.uses, level, levelUp: level > before && r.uses > 1, plus: r.plus || 0, next: CARD_LEVELS[level] || null, look: skill.look || null, sessionId, ...(fresh ? { fresh } : {}) };
   }
 
   // a line in the skill's history (made, fixed by an AI: plus +1, edited by hand)
@@ -162,6 +165,8 @@ export class SkillUsage {
     const all = this.load().skills;
     const r = (all[skill.key] = all[skill.key] || { uses: 0, plus: 0, history: [] });
     if (plus) r.plus = (r.plus || 0) + 1;
+    // installed or changed by a skill session (smith.js): its next use is told as the first one since (note)
+    if (by === 'smith' && (what === 'made' || what === 'fixed')) r.fresh = what;
     r.name = skill.name;
     r.place = skill.place;
     r.history = [...(r.history || []), { at: new Date().toISOString(), what, ...(by ? { by } : {}), ...(sessionId ? { sessionId } : {}) }].slice(-MAX_HISTORY);
