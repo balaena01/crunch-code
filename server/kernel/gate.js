@@ -59,7 +59,7 @@ export class Gate {
     const fault = testFault();
     const k = fault === 'open' ? null : await Kernel.open();
     if (!k) {
-      if (mode === 'enforced') throw new GateDown('no kernel for this machine (see README, kernel)');
+      if (mode === 'enforced') throw new GateDown('no kernel for this machine (see docs/guide/party.md, kernel)');
       return null;
     }
     const g = new Gate(k, mode, opts);

@@ -62,7 +62,7 @@ export const DEFAULT_CONFIG = {
   formationAnimation: true,
   linkIgnoredDirs: [],
   workerCommitHooks: false,
-  kernelMode: 'shadow', // shadow: the kernel watches; enforced: every move waits for its yes (README, kernel)
+  kernelMode: 'shadow', // shadow: the kernel watches; enforced: every move waits for its yes (docs/guide/party.md, kernel)
   kernelLeaseMs: 600000, // enforced: a worker silent this long is taken back and stopped
   backstage: DEFAULT_BACKSTAGE, // the model for small jobs (server/backstage.js), GUILD → SETTINGS
 };
