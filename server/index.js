@@ -219,6 +219,8 @@ const progress = new Progress({ file: path.join(DATA_DIR, 'progress.json'), tell
 store.progress = progress;
 // a BOSS DEFEAT BONUS pays Boss Bounty's Cr for every colour stage that came back
 battle.onRestore = (r) => progress.bossBounty(Math.max(0, r.to.stage - r.from.stage));
+// the battle's records (top multiplier, longest combo, sessions at once …) reach the GOALS
+battle.onMetrics = (m) => progress.goalsCheck(m);
 // the skills' folders of links a stopped server left behind (server/skills/links.js), the person's own skills
 // still in their old place (DATA_DIR/skills/home/.claude/skills → DATA_DIR/skills), skill sessions archived long ago
 sweepLinks();

@@ -98,6 +98,13 @@ export function createBattle() {
     maxCombo: 0,
     turns: 0,
     sessions: [],
+    // this battle's records for the GOALS (metrics): sessions running at once, RAINBOW MAX held without a break,
+    // stages past RAINBOW MAX, colour stages one BOSS DEFEAT BONUS brought back
+    maxParallel: 0,
+    rainbowSince: null,
+    rainbowBest: 0,
+    overBest: 0,
+    bonusBest: 0,
     hits: {}, // sid → hits since the last time the page was told (the tabs light up)
     up: null, // { by, stage }: who raised the colour stage last
     broke: null, // { sid, combo }: a failed turn broke the combo
@@ -108,7 +115,7 @@ export function createBattle() {
 function begin(B) {
   if (B.state === 'live') return;
   if (B.state === 'idle') {
-    Object.assign(B, { battle: 1, start: 0, combo: 0, lastHit: -1e9, taps: 0, writeAcc: 0, startedAt: B.now, peak: 1, maxCombo: 0, turns: 0, sessions: [], held: null });
+    Object.assign(B, { battle: 1, start: 0, combo: 0, lastHit: -1e9, taps: 0, writeAcc: 0, startedAt: B.now, peak: 1, maxCombo: 0, turns: 0, sessions: [], held: null, maxParallel: 0, rainbowSince: null, rainbowBest: 0, overBest: 0, bonusBest: 0 });
   }
   B.state = 'live';
   B.endedAt = null;
@@ -138,6 +145,8 @@ export function laneStart(B, sid, { turnId = '', power = 0, mult = 1, stage = 0,
   if (!queued) B.start = Math.max(B.start, Math.max(0, Math.min(MAX_COLOR, finite(stage) | 0)));
   B.lanes[sid] = lane;
   if (!B.sessions.includes(sid)) B.sessions.push(sid);
+  B.maxParallel = Math.max(B.maxParallel || 0, Object.keys(B.lanes).length);
+  watchStage(B);
   return lane;
 }
 
@@ -178,6 +187,17 @@ function add(B, amount, by) {
   B.peak = Math.max(B.peak, B.battle);
   const after = stageOf(B);
   if (after > before) B.up = { by, stage: after };
+  watchStage(B);
+}
+
+// RAINBOW MAX held without a break, and the stages past it (the GOALS)
+function watchStage(B) {
+  const s = stageOf(B);
+  B.overBest = Math.max(B.overBest || 0, s - MAX_COLOR);
+  if (s >= MAX_COLOR && B.state !== 'idle') {
+    if (B.rainbowSince == null) B.rainbowSince = B.now;
+    B.rainbowBest = Math.max(B.rainbowBest || 0, B.now - B.rainbowSince);
+  } else B.rainbowSince = null;
 }
 
 // something went well in a session (sid); weight from HIT
@@ -298,6 +318,8 @@ export function tick(B, dt, runs = [], { keep = [] } = {}) {
       changed = true;
     }
   }
+  if (B.state !== 'idle') watchStage(B);
+  else B.rainbowSince = null;
   return changed;
 }
 
@@ -322,7 +344,48 @@ export function answered(B, { id, sid = '', decision = 'allow', weight = 0 } = {
   }
   if (weight > 0) hit(B, weight, sid);
   if (!H || !lost) return null;
-  return { from, to: numbers(B), waited: Math.round(B.now - H.at), sid, decision };
+  const to = numbers(B);
+  B.bonusBest = Math.max(B.bonusBest || 0, to.stage - from.stage);
+  return { from, to, waited: Math.round(B.now - H.at), sid, decision };
+}
+
+// ── GOALS ────────────────────────────────────────────────────────────────
+// Every goal has steps with no end: the table, then one rule for every step after it. What is measured is this
+// battle's record (metrics); the server keeps the best of all battles and the steps reached (server/progress.js).
+export const GOALS = [
+  { id: 'battle', table: [10, 100, 1000, 10000, 100000], after: (v) => v * 10 }, // the battle's top multiplier
+  { id: 'combo', table: [50, 100, 250, 500, 1000], after: (v) => v * 2 }, // its longest combo (the BATTLE number)
+  { id: 'parallel', table: [2, 3, 4, 6, 8], after: (v) => v + 4 }, // sessions running at the same time
+  { id: 'rainbow', table: [30, 120, 600, 1800, 3600], after: (v) => v + 3600 }, // RAINBOW MAX held, seconds
+  { id: 'marathon', table: [600, 1800, 3600, 10800, 28800], after: (v) => v + 28800 }, // one battle, seconds
+  { id: 'turns', table: [5, 10, 25, 50, 100], after: (v) => v * 2 }, // turns that ended in one battle
+  { id: 'over', table: [1, 3, 5, 10], after: (v) => v + 5 }, // stages past RAINBOW MAX
+  { id: 'bonus', table: [1, 2, 3, 4, 6], after: (v) => v + 2 }, // colour stages one BOSS DEFEAT BONUS brought back
+];
+export const goalOf = (id) => GOALS.find((g) => g.id === id) || null;
+
+// what step `step` (1, 2, …) of a goal asks for
+export function goalThreshold(id, step) {
+  const g = goalOf(id);
+  if (!g || step < 1) return 0;
+  if (step <= g.table.length) return g.table[step - 1];
+  let v = g.table[g.table.length - 1];
+  for (let i = g.table.length; i < step && Number.isFinite(v); i++) v = g.after(v);
+  return v;
+}
+
+// how many steps a value reaches
+export function goalStepOf(id, value) {
+  if (!goalOf(id) || !(value > 0)) return 0;
+  let s = 0;
+  while (s < 10000 && value >= goalThreshold(id, s + 1)) s++;
+  return s;
+}
+
+// this battle's records, for the goals
+export function metrics(B) {
+  const running = B.state === 'idle' ? 0 : (B.endedAt != null && B.state === 'after' ? B.endedAt : B.now) - B.startedAt;
+  return { battle: B.peak || 1, combo: B.maxCombo || 0, parallel: B.maxParallel || 0, rainbow: Math.floor(B.rainbowBest || 0), marathon: Math.floor(Math.max(0, running)), turns: B.turns || 0, over: Math.max(0, B.overBest || 0), bonus: B.bonusBest || 0 };
 }
 
 // The page's count-up for a BOSS DEFEAT BONUS: how long it takes, and the numbers at p (0 … 1). The colour stage

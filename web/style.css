@@ -1081,6 +1081,17 @@ html.is-mobile .ug-sum { grid-column: 2 / -1; grid-row: 2; }
 .shop-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; font-family: var(--mono); font-size: 11px; }
 .shop-stats div { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px dashed var(--line); padding: 3px 0; }
 .shop-stats span { color: var(--dim); }
+/* GOALS (main.js renderGoals): each goal's stars, a bar to its next step, the best of every battle */
+.goals { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; font-family: var(--mono); font-size: 11px; }
+.goal-row { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; min-width: 0; }
+.goal-row.got { border-color: color-mix(in srgb, var(--lemon) 45%, var(--line)); }
+.goal-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.goal-name { font-weight: 700; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+.goal-stars { color: var(--lemon); white-space: nowrap; }
+.goal-stars span { color: var(--line); }
+.goal-bar { height: 4px; background: rgba(255, 255, 255, 0.08); border-radius: 3px; overflow: hidden; margin: 5px 0 4px; }
+.goal-bar i { display: block; height: 100%; background: var(--lemon); transform-origin: left; }
+.goal-meta { color: var(--dim); overflow-wrap: anywhere; }
 
 /* ── heat tiers: the whole UI takes the tier colour; rainbow tiers cycle hue ── */
 .arena-panel, .hud-dopa { transition: border-color 0.25s, box-shadow 0.25s; }

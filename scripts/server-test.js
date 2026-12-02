@@ -676,8 +676,9 @@ async function pickPort(from, count) {
 }
 const PORT = await pickPort(4100, 80);
 let server = null;
-async function startServer() {
-  const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off' };
+// more: env for this start only (the GOALS check turns the goals on: CRUNCH_TEST_GOALS)
+async function startServer(more = {}) {
+  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off' };
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   server.stderr.on('data', (d) => (err += d));
@@ -2367,6 +2368,45 @@ check(list.length === 2 && list[0].id === A.id && list[0].title === 'ログイ�
   await startServer();
   const a2 = (await request('GET', `/api/sessions/${A.id}`)).json.session;
   check(a2 && !a2.always.some((e) => e.head === 'npm test'), `an ALWAYS taken back stays taken back after a restart: ${JSON.stringify(a2 && a2.always)}`);
+}
+// ── 4e. the GOALS (server/progress.js goalsCheck): off until here (their rewards would land in the middle of the
+// checks above that count Cr exactly); a server with them on ──
+{
+  await stopServer();
+  // a new battle (the test's own data folder): the long battle of the checks above would come back cooling, with
+  // its records, and reach many steps at once
+  fs.rmSync(path.join(dataDir, 'battle.json'), { force: true });
+  await startServer({ CRUNCH_TEST_GOALS: 'on' });
+  const goals = [];
+  const gfeed = sse('GET', '/api/events', undefined, (ev) => ev.type === 'goal' && goals.push(ev.goal));
+  await sleep(300);
+  const G = (await request('POST', '/api/sessions', {})).json;
+  // steer-wait: a turn that runs about 5 s with no BOSS. The page's loot drops (0.2 each, a hit each) carry the
+  // battle past ×10 and the combo past 50
+  await request('POST', `/api/sessions/${G.id}/turn`, { content: 'steer-wait goals', display: { text: 'goals', info: { power: 5, mult: 1, lines: 0 } } });
+  const g0 = (await request('GET', '/api/progress')).json.progress;
+  for (let i = 0; i < 16; i++) await request('POST', '/api/battle/input', { loot: 5 });
+  for (let i = 0; i < 60 && !(goals.some((g) => g.id === 'battle') && goals.some((g) => g.id === 'combo')); i++) await sleep(50);
+  const g1 = (await request('GET', '/api/progress')).json.progress;
+  const gb = goals.find((g) => g.id === 'battle' && g.step === 1);
+  const gc = goals.find((g) => g.id === 'combo' && g.step === 1);
+  const paid = goals.reduce((a, g) => a + (g.reward || 0), 0);
+  check(gb && gc && gb.threshold === 10 && gb.next === 100 && gb.reward > 0 && g1.goals.battle >= 1 && g1.goals.combo >= 1 && g1.records.battle >= 10 && g1.records.combo >= 50 && g1.dopa === g0.dopa + paid, `GOALS: BATTLE ×10 and COMBO 50 reached once each, told to the page, their rewards paid (+${g1.dopa - g0.dopa} for ${paid}), the records kept (${JSON.stringify({ goals: g1.goals, battle: g1.records.battle, combo: g1.records.combo })})`);
+  // more hits that reach no new step pay nothing more
+  const before = goals.length;
+  for (let i = 0; i < 2; i++) await request('POST', '/api/battle/input', { loot: 1 });
+  await sleep(400);
+  const g2 = (await request('GET', '/api/progress')).json.progress;
+  check(goals.length === before && g2.dopa === g1.dopa, `a step already reached is not paid again (${goals.length - before} more, +${g2.dopa - g1.dopa})`);
+  await request('POST', `/api/sessions/${G.id}/abort`, {});
+  await sleep(300);
+  gfeed.close();
+  await request('DELETE', `/api/sessions/${G.id}`);
+  // they stay after a restart
+  await stopServer();
+  await startServer();
+  const g3 = (await request('GET', '/api/progress')).json.progress;
+  check(g3.goals.battle >= 1 && g3.records.battle >= 10, `GOALS and their records survive a restart (${JSON.stringify(g3.goals)})`);
 }
 await orchestratorChecks();
 await stopServer();

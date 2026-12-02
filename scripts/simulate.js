@@ -1092,6 +1092,30 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
     const endAt = core.restoreAt(rr, 1);
     const dur = core.restoreDuration(rr);
     check(!jumps && endAt.stage === 8 && endAt.mult === 700 && endAt.combo === 50 && dur >= 0.6 && dur <= 2, `BOSS DEFEAT BONUS: the count-up climbs one colour stage at a time and lands on the answer's numbers in ${dur} s`);
+    // GOALS: steps with no end, and what one battle measures for them
+    const th = (id, s) => core.goalThreshold(id, s);
+    check(th('battle', 1) === 10 && th('battle', 5) === 100000 && th('battle', 7) === 1e7 && th('combo', 6) === 2000 && th('parallel', 6) === 12 && th('rainbow', 6) === 7200 && th('marathon', 6) === 57600 && th('turns', 6) === 200 && th('over', 5) === 15 && th('bonus', 6) === 8, 'GOALS: the table, then one rule per goal with no end (×10, ×2, +4, +1 h, +8 h, ×2, +5, +2)');
+    check(core.goalStepOf('battle', 9.99) === 0 && core.goalStepOf('battle', 10) === 1 && core.goalStepOf('battle', 99999) === 4 && core.goalStepOf('battle', 1e6) === 6 && core.goalStepOf('combo', 49) === 0, 'GOALS: the step a value reaches, at the edges');
+    const M = core.createBattle();
+    core.laneStart(M, 'A', { stage: 6 });
+    core.laneStart(M, 'B', {});
+    for (let i = 0; i < 30; i++) core.hit(M, 0.4, 'A');
+    ticks(M, 35, [work('A', 0), work('B', 0)]);
+    const g1 = core.metrics(M);
+    core.laneEnd(M, 'A', 'ok');
+    core.laneEnd(M, 'B', 'ok');
+    ticks(M, 30, []); // it holds, then cools below RAINBOW MAX
+    const g2 = core.metrics(M);
+    ticks(M, 10, []); // below it: the held time stops growing
+    const g3 = core.metrics(M);
+    check(g1.parallel === 2 && g1.rainbow >= 34 && g1.marathon >= 34 && g1.combo >= 30 && g1.over >= 1 && g1.battle === M.peak && g2.turns === 2 && g2.rainbow >= g1.rainbow && g3.rainbow === g2.rainbow, `GOALS: one battle's records (${JSON.stringify(g1)} → turns ${g2.turns}, rainbow ${g2.rainbow}s, still ${g3.rainbow}s once cooled)`);
+    // a BOSS DEFEAT BONUS that brings colour stages back counts them
+    const K = core.createBattle();
+    core.laneStart(K, 'A', {});
+    for (let i = 0; i < 40; i++) core.hit(K, 0.4, 'A');
+    ticks(K, 60, [wait('A', ['a:9'])]);
+    const back2 = core.answered(K, { id: 'a:9', sid: 'A', weight: core.HIT.parry });
+    check(back2 && back2.to.stage - back2.from.stage >= 1 && core.metrics(K).bonus === back2.to.stage - back2.from.stage, `GOALS: the colour stages a BOSS DEFEAT BONUS brought back count (${core.metrics(K).bonus})`);
     waits.heat = `shared battle: combo ${n1.combo} · ×${n1.mult} · 1M hits ×${Math.round(big.battle).toLocaleString('en-US')}`;
   } catch (err) {
     failures.push(`battle exception: ${err.stack || err}`);
@@ -1102,19 +1126,19 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   try {
     const P = await import('../web/js/progress-core.js');
     const { Economy, upgradeLine } = await import('../web/js/economy.js');
-    const { _dicts } = await import('../web/js/i18n.js');
+    // the UI language the page would use here (node 22 has a navigator: CI runs in English; node 16 in Japanese)
+    const { _dicts, t: tr } = await import('../web/js/i18n.js');
     // the SHOP: 11 upgrades, every line says what it is for, MAX keeps its value, no top means no MAX
     check(P.UPGRADES.length === 11 && P.GROUPS.every((g) => P.UPGRADES.some((u) => u.group === g)), `SHOP: 11 upgrades in 4 groups (${P.UPGRADES.map((u) => u.id).join(', ')})`);
     const bad = [];
     for (const u of P.UPGRADES) {
-      const what = _dicts.ja[`eco.what.${u.id}`];
-      if (!what || !_dicts.en[`eco.what.${u.id}`]) bad.push(`${u.id}: no words`);
+      if (!_dicts.ja[`eco.what.${u.id}`] || !_dicts.en[`eco.what.${u.id}`]) bad.push(`${u.id}: no words`);
       const top = Number.isFinite(u.max) ? u.max : 100;
       for (const lvl of [0, Math.floor(top / 2), top]) {
         const line = upgradeLine(u, lvl, { lastScore: 600000, dividend: 3 });
-        const head = u.kind === 'pow' ? 'SCORE 600,000 から入る Cr' : what;
+        const head = u.kind === 'pow' ? tr('eco.what.payout', { score: '600,000' }) : tr(`eco.what.${u.id}`);
         if (!line.startsWith(head)) bad.push(`${u.id} LV ${lvl}: "${line}" does not start with what it is for`);
-        if (lvl === top && Number.isFinite(u.max) && !/（MAX）$/.test(line)) bad.push(`${u.id} MAX: "${line}"`);
+        if (lvl === top && Number.isFinite(u.max) && !/[（(]MAX[）)]$/.test(line)) bad.push(`${u.id} MAX: "${line}"`);
         if (lvl === top && Number.isFinite(u.max) && !/[0-9]/.test(line)) bad.push(`${u.id} MAX without its value: "${line}"`);
         if (!Number.isFinite(u.max) && /MAX/.test(line)) bad.push(`${u.id} has no top but says MAX`);
         if (/NaN|Infinity|undefined/.test(line)) bad.push(`${u.id} LV ${lvl}: "${line}"`);
@@ -1135,6 +1159,12 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
     const l6 = P.lootOf(stats, 6, {});
     check(l0.amount === Math.round((1000 + 40) * 0.6) && l6.amount === Math.round(l0.base * 2.5) && P.lootOf(stats, 6, { loot: 5 }).amount > l6.amount, `loot: 6 tenths (${l0.amount}), ×2.5 at colour stage 6 (${l6.amount}), more with Loot Link`);
     check(P.scoreBonusOf(600000, {}) === Math.round(Math.sqrt(600000) * 2) && P.scoreBonusOf(600000, { payout: 20 }) > P.scoreBonusOf(600000, {}) * 10, 'SCORE → Cr: √SCORE × 2 at first, SCORE^0.7 at Battle Payout LV 20');
+    // a GOAL's reward: a quarter of the level's XP at step 1, doubling every step, times Goal Bounty
+    const r1 = P.goalRewardOf(1, {}, 0);
+    check(r1 === 30 && P.goalRewardOf(3, {}, 0) === 120 && P.goalRewardOf(1, { goal: 10 }, 0) === 60 && P.goalRewardOf(1, {}, 123456) === Math.round(P.xpFor(P.levelOf(123456)) * 0.25), `GOAL rewards: 30 Cr at LV 1 step 1, ×2 per step, ×2 with Goal Bounty LV 10, growing with the level (${P.goalRewardOf(1, {}, 123456)} at LV ${P.levelOf(123456)})`);
+    // an old save brought over keeps the GOALS the server has
+    const kept2 = P.importSave({ ...P.emptyRecord(), goals: { battle: 2 }, records: { battle: 150 } }, null, { dopa: 5, lifetime: 50 });
+    check(kept2.used && kept2.record.goals.battle === 2 && kept2.record.records.battle === 150, 'import A keeps the GOALS and their records');
 
     // bringing old browser saves over (choice A): the larger lifetime is used whole; what the server gained since
     // stays on top; the order does not matter

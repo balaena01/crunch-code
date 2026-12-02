@@ -96,12 +96,19 @@ export function lootOf(stats, stage, levels) {
 }
 // BOSS DEFEAT BONUS with Boss Bounty: Cr for every colour stage that came back
 export const bossBountyOf = (stages, levels) => Math.round(Math.max(0, stages | 0) * effectOf(levels, 'boss') * effectOf(levels, 'dividend'));
+// a goal's step reached: a quarter of what the current level needs for step 1, doubling every step, times Goal Bounty.
+// It grows with the level, so it keeps its weight however big the numbers get
+export function goalRewardOf(step, levels, lifetime) {
+  if (!(step >= 1)) return 0;
+  const v = Math.round(xpFor(levelOf(lifetime)) * 0.25 * 2 ** (step - 1) * effectOf(levels, 'goal'));
+  return Number.isFinite(v) ? v : 0;
+}
 
 // ── the record ───────────────────────────────────────────────────────────
 export const STAT_KEYS = ['keys', 'lines', 'bestCombo', 'bestMult', 'turns', 'tokensIn', 'tokensOut', 'tools', 'crits', 'perfects'];
 export const STAT_BEST = ['bestCombo', 'bestMult'];
 export function emptyRecord() {
-  return { dopa: 0, lifetime: 0, levels: {}, stats: { keys: 0, lines: 0, bestCombo: 0, bestMult: 1, turns: 0, tokensIn: 0, tokensOut: 0, tools: 0, crits: 0, perfects: 0 }, cards: {}, streak: { n: 0, at: 0, best: 0 }, paid: [] };
+  return { dopa: 0, lifetime: 0, levels: {}, stats: { keys: 0, lines: 0, bestCombo: 0, bestMult: 1, turns: 0, tokensIn: 0, tokensOut: 0, tools: 0, crits: 0, perfects: 0 }, cards: {}, streak: { n: 0, at: 0, best: 0 }, paid: [], goals: {}, records: {} };
 }
 
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
@@ -164,5 +171,8 @@ export function importSave(record, base, save) {
   const rs = record.streak || { n: 0, at: 0, best: 0 };
   out.streak = { ...(num(rs.at) >= rec.streak.at ? rs : rec.streak), best: Math.max(num(rs.best), rec.streak.best) };
   out.paid = paid;
+  // the GOALS and their records are the server's own (old saves have none): kept as they are
+  out.goals = { ...(record.goals || {}) };
+  out.records = { ...(record.records || {}) };
   return { used: true, record: out, base: rec };
 }

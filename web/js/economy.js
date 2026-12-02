@@ -131,6 +131,15 @@ export class Economy {
     return this.S.streak;
   }
 
+  // the GOALS: the step reached per goal, and the best of every battle (server/progress.js goalsCheck)
+  get goals() {
+    return this.S.goals || {};
+  }
+
+  get records() {
+    return this.S.records || {};
+  }
+
   xpFor(level) {
     return P.xpFor(level);
   }
@@ -237,7 +246,7 @@ export class Economy {
     const first = !this.ready;
     if (newer) {
       const cards = v.full || v.id !== this.S.id ? { ...(v.cards || {}) } : { ...this.S.cards, ...(v.cards || {}) };
-      this.S = { ...this.S, id: v.id, rev: v.rev, dopa: v.dopa, lifetime: v.lifetime, levels: v.levels || {}, stats: { ...this.S.stats, ...(v.stats || {}) }, streak: v.streak || this.S.streak, acks: v.acks || {}, cards };
+      this.S = { ...this.S, id: v.id, rev: v.rev, dopa: v.dopa, lifetime: v.lifetime, levels: v.levels || {}, stats: { ...this.S.stats, ...(v.stats || {}) }, streak: v.streak || this.S.streak, goals: v.goals || this.S.goals || {}, records: v.records || this.S.records || {}, acks: v.acks || {}, cards };
     } else if (v.cards) this.S.cards = { ...this.S.cards, ...v.cards };
     const ack = (v.acks || {})[this.device];
     if (Number.isInteger(ack)) this.dropTaken(ack);

@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import * as P from '../web/js/progress-core.js';
-import { scoreOf } from '../web/js/battle-core.js';
+import { scoreOf, GOALS, goalStepOf, goalThreshold } from '../web/js/battle-core.js';
 
 const PUBLISH_MS = 200;
 const SAVE_MS = 400; // the server's own changes (cards, results); a page's ops are written before the answer
@@ -29,6 +29,9 @@ const SAVE_MS = 400; // the server's own changes (cards, results); a page's ops 
 // CRUNCH_TEST_HOOKS=1 and CRUNCH_TEST_RESULT_WAIT in ms)
 const RESULT_WAIT_MS = process.env.CRUNCH_TEST_HOOKS === '1' && Number(process.env.CRUNCH_TEST_RESULT_WAIT) > 0 ? Number(process.env.CRUNCH_TEST_RESULT_WAIT) : 15000;
 const OWNER_KEEP_MS = 120000; // a turn's owner is remembered this long after it ended (late batches)
+// tests that count Cr exactly turn the GOALS off (their rewards would land at any moment): CRUNCH_TEST_HOOKS=1 and
+// CRUNCH_TEST_GOALS=off
+const GOALS_OFF = process.env.CRUNCH_TEST_HOOKS === '1' && process.env.CRUNCH_TEST_GOALS === 'off';
 const CLIENT_STATS = new Set(['keys', 'lines', 'crits', 'perfects', 'bestCombo', 'bestMult']);
 const DEVICE = /^[a-z0-9]{8,40}$/i;
 
@@ -70,6 +73,8 @@ export class Progress {
       const R = { ...this.fresh(), ...d };
       R.stats = { ...P.emptyRecord().stats, ...(d.stats || {}) };
       R.imports = { base: null, devices: [], prints: [], ...(d.imports || {}) };
+      R.goals = d.goals && typeof d.goals === 'object' ? d.goals : {};
+      R.records = d.records && typeof d.records === 'object' ? d.records : {};
       return R;
     } catch {
       return this.fresh();
@@ -103,7 +108,57 @@ export class Progress {
     for (const [d, D] of Object.entries(R.devices)) acks[d] = D.n;
     const cards = {};
     for (const name of full ? Object.keys(R.cards) : this.changedCards) if (R.cards[name]) cards[name] = R.cards[name];
-    return { id: R.id, rev: R.rev, dopa: R.dopa, lifetime: R.lifetime, level: P.levelOf(R.lifetime), levels: R.levels, stats: R.stats, streak: R.streak, acks, cards, full };
+    return { id: R.id, rev: R.rev, dopa: R.dopa, lifetime: R.lifetime, level: P.levelOf(R.lifetime), levels: R.levels, stats: R.stats, streak: R.streak, goals: R.goals, records: R.records, acks, cards, full };
+  }
+
+  // ── the GOALS (web/js/battle-core.js GOALS) ─────────────────────────────
+  // m: the running battle's records (server/battle.js, a few times a second). The best of every battle is kept
+  // (records); a step reached for the first time pays its reward once (goalRewardOf, Goal Bounty) and every page
+  // hears it ({ type: 'goal', goal })
+  goalsCheck(m) {
+    if (!m || GOALS_OFF) return [];
+    const R = this.R;
+    let better = false;
+    const reached = [];
+    for (const g of GOALS) {
+      const v = Number(m[g.id]) || 0;
+      if (v > (Number(R.records[g.id]) || 0)) {
+        R.records = { ...R.records, [g.id]: v };
+        better = true;
+      }
+      const prev = Number(R.goals[g.id]) || 0;
+      const step = goalStepOf(g.id, v);
+      if (step <= prev) continue;
+      for (let s = prev + 1; s <= step; s++) {
+        const reward = this.add(P.goalRewardOf(s, R.levels, R.lifetime));
+        reached.push({ id: g.id, step: s, threshold: goalThreshold(g.id, s), next: goalThreshold(g.id, s + 1), reward, at: Date.now() });
+      }
+      R.goals = { ...R.goals, [g.id]: step };
+    }
+    if (reached.length) {
+      this.changed();
+      this.write();
+      for (const goal of reached) this.tell({ type: 'goal', goal });
+      this.publish(true);
+    } else if (better) {
+      // a record a little better (a long battle grows every second): kept with the next save, told now and then
+      this.slowSave();
+      if (Date.now() - (this.recordsTold || 0) > 5000) {
+        this.recordsTold = Date.now();
+        this.changed();
+        this.publish();
+      }
+    }
+    return reached;
+  }
+
+  slowSave() {
+    if (this.slowTimer) return;
+    this.slowTimer = setTimeout(() => {
+      this.slowTimer = null;
+      this.write();
+    }, 10000);
+    if (this.slowTimer.unref) this.slowTimer.unref();
   }
 
   publish(now = false) {
