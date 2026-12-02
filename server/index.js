@@ -18,6 +18,7 @@ import { SessionStore, HttpError, httpError, sseHead, writeSSE, acceptsGzip } fr
 import { msg, reqLang } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 import { HarnessRegistry } from './harness/index.js';
+import { setBgLimit } from './harness/claude.js';
 import { usageList, usageItem, usageHistory, noteLimit, startAutoRecord, nearLimit, limitHolds } from './usage.js';
 import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, listDirs, gitBranch } from './settings.js';
 import { envOf } from './env.js';
@@ -134,6 +135,9 @@ const HOST = process.env.HOST || '127.0.0.1';
 const settings = new Settings();
 // Claude Code / Codex: their status and model lists load in the background
 const harnesses = new HarnessRegistry();
+// how long Claude Code's background work may go on after its answer (OPTIONS → MODELS; none by default): read when
+// each turn starts, so a change needs no restart
+setBgLimit(() => settings.bgLimitMin * 60000);
 settings.harness = harnesses;
 harnesses.refreshAll().catch(() => {});
 
@@ -863,6 +867,7 @@ async function route(req, res, url) {
     wrap(() => {
       if (body.maxSteps !== undefined) settings.setMaxSteps(body.maxSteps);
       if (body.usageAuto !== undefined) settings.setUsageAuto(body.usageAuto === true);
+      if (body.bgLimitMin !== undefined) settings.setBgLimitMin(body.bgLimitMin);
       if (body.replyLang !== undefined) settings.setReplyLang(body.replyLang);
       if (body.defaultPermission !== undefined) settings.setDefaultPermission(body.defaultPermission);
       if (body.defaultModel !== undefined) {

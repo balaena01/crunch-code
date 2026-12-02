@@ -3031,6 +3031,16 @@ function paintSendBtn() {
   const steer = $('btn-steer');
   const show = busy && !REPLAY && !!s && !!s.canSteer;
   if (steer.hidden === show) steer.hidden = !show;
+  // the agent has answered and only its background work runs (meta.phase 'bg': a long test, training a model): STOP
+  // says what it stops. Nothing stops it by time (OPTIONS → MODELS can set a limit)
+  const stop = $('btn-stop');
+  const bgOnly = !!(s && s.phase === 'bg');
+  if (stop.dataset.bg !== String(bgOnly)) {
+    stop.dataset.bg = String(bgOnly);
+    stop.firstChild.textContent = bgOnly ? t('main.bg.stop') : 'STOP';
+    stop.title = bgOnly ? t('main.bg.stopTitle') : '';
+    stop.classList.toggle('bg', bgOnly);
+  }
   // during a RAID the button is ASK: the question goes to the session's own agent (the desk)
   const kind = s && s.steerKind === 'desk' ? 'desk' : 'steer';
   if (steer.dataset.kind !== kind) {

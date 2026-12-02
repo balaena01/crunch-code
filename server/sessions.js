@@ -1411,6 +1411,18 @@ export class SessionStore {
         run.activity = '📋 PLANNING…';
         urgent = true;
         break;
+      // the agent answered, and work it started goes on in the background (a long test, training a model): the turn
+      // stays open as long as it runs (no time limit unless OPTIONS sets one); the tab says so, STOP ends it
+      case 'bg.work':
+        if (ev.n > 0) {
+          run.phase = 'bg';
+          run.activity = `⏳ BACKGROUND ${short(ev.list || '', 80)}`.trim();
+        } else if (run.phase === 'bg') {
+          run.phase = 'write';
+          run.activity = '✎ WORKING';
+        }
+        urgent = true;
+        break;
       case 'orch.plan':
         run.activity = `📋 PLAN ${(ev.tasks || []).length}`;
         break;

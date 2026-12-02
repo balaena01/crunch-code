@@ -21,6 +21,8 @@ export const DATA_DIR = pickDataDir();
 const FILE = path.join(DATA_DIR, 'config.json');
 export const DEFAULT_WORKSPACE = path.resolve(envOf('WORKSPACE') || process.cwd());
 const EFFORTS = ['off', 'low', 'medium', 'high'];
+// the choices for the background work's limit, in minutes (0: none)
+export const BG_LIMITS = [0, 60, 180, 600];
 
 // providers you can add with one click (the model list is yours to fill or fetch)
 export const PRESETS = [
@@ -124,6 +126,7 @@ export class Settings {
     if (out.defaultModel) out.locks.defaultModel = provider === 'mock' ? envKey('PROVIDER') : envKey('BASE_URL');
     if (envOf('MAX_STEPS')) out.locks.maxSteps = envKey('MAX_STEPS');
     if (envOf('USAGE_AUTO')) out.locks.usageAuto = envKey('USAGE_AUTO');
+    if (envOf('BG_LIMIT_MIN')) out.locks.bgLimitMin = envKey('BG_LIMIT_MIN');
     return out;
   }
 
@@ -306,6 +309,23 @@ export class Settings {
     this.save();
   }
 
+  // the time an agent's background work may go on after its last answer, in minutes (server/harness/claude.js):
+  // 0 = no limit, the default. A long job (training a model, a long test run) is never stopped by itself: the tab
+  // says it works in the background, and the user stops it (STOP). CRUNCH_BG_LIMIT_MIN locks it
+  get bgLimitMin() {
+    const e = envOf('BG_LIMIT_MIN');
+    const v = Number(e !== undefined ? e : this.file.bgLimitMin);
+    return Number.isFinite(v) && v > 0 ? Math.min(Math.round(v), 7 * 24 * 60) : 0;
+  }
+
+  setBgLimitMin(v) {
+    if (this.env.locks.bgLimitMin) throw keyed('err.bgLimitLocked');
+    const n = Number(v);
+    if (!BG_LIMITS.includes(n)) throw keyed('err.bgLimit');
+    this.file.bgLimitMin = n;
+    this.save();
+  }
+
   // permission mode for new sessions: read | ask | edit. FULL is never a default: it is picked
   // per session, on purpose
   get defaultPermission() {
@@ -387,6 +407,8 @@ export class Settings {
       defaultEffort: this.defaultEffort,
       maxSteps: this.maxSteps,
       usageAuto: this.usageAuto,
+      bgLimitMin: this.bgLimitMin,
+      bgLimits: BG_LIMITS,
       replyLang: this.replyLang,
       defaultPermission: this.defaultPermission,
       replyLangs: REPLY_LANGS,
