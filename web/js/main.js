@@ -26,6 +26,7 @@ import { RANK_COLORS } from './radar.js';
 import { startIconizer, plain, equipGlyph, skillGlyph, isKrakenEquip } from './icons.js';
 import { Kujira } from './kujira.js';
 import { Mobile } from './mobile.js';
+import { DiffView } from './diffview.js';
 import { startMarquee } from './marquee.js';
 import { Heat } from './heat.js';
 import { scoreOf, restoreAt, MAX_COLOR, GOALS, goalThreshold, gainOf } from './battle-core.js';
@@ -139,10 +140,19 @@ const saveSettings = () => {
 };
 
 // ── HUD ───────────────────────────────────────────────────────────────
-const hud = { shown: econ.dopa, val: $('dopa-val'), box: $('dopa') };
+const hud = { shown: econ.dopa, val: $('dopa-val'), box: $('dopa'), copies: [...document.querySelectorAll('.m-cr-val')] };
+// the Cr counter in view: the HUD's, else on a phone its copy on the LOG bar or the STATUS page (the HUD is on the
+// MENU page there). The coins fly to it, and it bumps on a gain
+const hudBoxes = [hud.box, $('m-cr'), $('cr-row')].filter(Boolean);
+const hudInView = () =>
+  hudBoxes.find((b) => {
+    const r = b.getBoundingClientRect();
+    return r.width > 0 && r.right > 0 && r.left < window.innerWidth && r.bottom > 0 && r.top < window.innerHeight;
+  }) || hud.box;
 const hudTarget = () => {
-  const r = hud.box.getBoundingClientRect();
-  return { x: r.left + 22, y: r.top + r.height / 2 };
+  const box = hudInView();
+  const r = box.getBoundingClientRect();
+  return { x: r.left + Math.min(22, r.width / 2), y: r.top + r.height / 2 };
 };
 const arenaCenter = () => {
   const r = $('arena').getBoundingClientRect();
@@ -178,7 +188,7 @@ econ.on('gain', () => {
   const now = performance.now();
   if (now - lastBump < 90) return;
   lastBump = now;
-  hud.box.animate([{ transform: 'scale(1.08)' }, { transform: 'scale(1)' }], { duration: 160, easing: 'ease-out' });
+  hudInView().animate([{ transform: 'scale(1.08)' }, { transform: 'scale(1)' }], { duration: 160, easing: 'ease-out' });
   refreshShopBadge();
 });
 
@@ -361,6 +371,7 @@ function hudFrame(dt) {
   if (cr !== hudLast.cr) {
     hudLast.cr = cr;
     hud.val.textContent = fmtBig(cr);
+    for (const el of hud.copies) el.textContent = fmtBig(cr); // a phone's copies (index.html .m-cr-val)
   }
   if (econ.level !== hudLast.lv) {
     hudLast.lv = econ.level;
@@ -557,6 +568,10 @@ const mobile = new Mobile({
 });
 // the arena is not drawn while it is on another page; when the pages scroll it into view, the first frame draws it
 if ($('m-pager')) $('m-pager').addEventListener('scroll', () => arena.checkSeen(), { passive: true });
+// a file change's "± 差分" on a tool row (transcript.js): the DIFF panel in the side column's place, on a phone in
+// the STATUS page's place (diffview.js). It closes for a BOSS (openEncounter) and for another session (focusSession)
+const diffView = new DiffView({ mobile, arena });
+transcript.onDiff = (x) => diffView.show({ sid: transcript.sid, ...x });
 // iPhone: tapping the arena fast must not zoom the page. touch-action: manipulation (style.css) is not enough
 // there: WebKit still zooms on a double tap over an absolutely positioned element, which the arena canvas is. A
 // second touchend within 350 ms is cancelled (the arena already took the tap on pointerdown). Two fingers (pinch)
@@ -2255,7 +2270,7 @@ function drawTurns(turns) {
     transcript.addUser(disp.text || '(attachments)', disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments), { queued: rec.origin === 'queue' });
     const v = transcript.startAssistant(rec.model ? `${rec.model.label}${rec.effort ? ` · ◎${rec.effort}` : ''}` : model);
     v.turnId = rec.id; // a tool output left out (lean) is asked for with it
-    for (const ev of rec.events) viewEvent(v, ev);
+    v.drawStored(rec.events, viewEvent); // only the blocks it shows are built (transcript.js)
     if (rec.outcome === 'interrupted') v.error(t('main.err.interrupted'));
     else if (rec.outcome === 'aborted') v.error('aborted');
     v.palette(rec.battle ? rec.battle.color : 0); // the colour stage kept with the stored turn (older turns: the lowest colour stage)
@@ -2460,6 +2475,7 @@ async function focusSession(id, { force = false } = {}) {
   if (!id || (id === focusId && !force)) return;
   const my = ++focusSeq;
   const prevId = focusId;
+  diffView.close({ quiet: true });
   detachTurn();
   focusId = id;
   try {
@@ -4308,6 +4324,7 @@ function paintEncKeys() {
 }
 
 function openEncounter(ev) {
+  diffView.close({ quiet: true }); // the BOSS is in the arena: the DIFF panel makes way
   if (ev.prohibited) return hazard.open(ev);
   if (encounter.active) {
     encounter.queue.push(ev);

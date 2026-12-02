@@ -1,0 +1,108 @@
+// A file change a tool made, as lines for the page's DIFF panel (web/js/diffview.js; GET /api/sessions/:id/diff).
+// Made when the panel opens, from the turn's events as stored (the first load of a session leaves the long text out:
+// sessions.js leanEvents), so the page never computes a diff itself.
+//   - from the tool call's arguments: Claude Code's Edit (old_string → new_string), MultiEdit (each edit), Write and
+//     NotebookEdit (the new text, every line added), our edit_file / write_file, an ACP CLI's edit with the same names
+//   - else from the preview of the approval asked for that call (Codex's apply_patch: a unified diff per file)
+// Lines: "  text" (unchanged), "- text", "+ text", "… N lines" (unchanged lines not shown), "@@ …" (a hunk of a unified
+// diff), "── path" (the next file). An Edit is a replacement inside a file: its lines are the replaced text and a few
+// unchanged lines inside it, not the file's line numbers. A Write's old text is not kept: its new text is all "+".
+import { lineDiff } from './prohibitions.js';
+
+const MAX_LINES = 5000; // more are cut (cut: how many)
+const MAX_CHARS = 400 * 1024;
+
+const str = (v) => (typeof v === 'string' ? v : null);
+// lineDiff's lines, with the removed lines of each changed run before its added ones (as a diff reads)
+const diffLines = (a, b) => {
+  const out = [];
+  let del = [];
+  let add = [];
+  const flush = () => {
+    out.push(...del, ...add);
+    del = [];
+    add = [];
+  };
+  for (const l of lineDiff(a, b).split('\n')) {
+    if (l.startsWith('- ')) del.push(l);
+    else if (l.startsWith('+ ')) add.push(l);
+    else {
+      flush();
+      out.push(l);
+    }
+  }
+  flush();
+  return out;
+};
+const plus = (text) =>
+  String(text)
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => `+ ${l}`);
+// a unified diff (or a preview with "── path" heads) as our lines
+const unified = (text) =>
+  String(text)
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => (/^(── |@@)/.test(l) ? l : /^\+/.test(l) && !/^\+\+\+ /.test(l) ? `+ ${l.slice(1)}` : /^-/.test(l) && !/^--- /.test(l) ? `- ${l.slice(1)}` : /^(\+\+\+|---) /.test(l) ? `── ${l.slice(4)}` : `  ${l.replace(/^ /, '')}`));
+
+// the lines of one tool call's change → { file, kind: 'edit' | 'write' | 'patch', lines } | null (not a file change)
+function fromArgs(name, args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
+  const file = str(args.file_path) || str(args.path) || str(args.notebook_path) || '';
+  const oldOf = (e) => str(e.old_string) ?? str(e.oldText) ?? str(e.old_str) ?? str(e.old);
+  const newOf = (e) => str(e.new_string) ?? str(e.newText) ?? str(e.new_str) ?? str(e.new);
+  if (Array.isArray(args.edits) && args.edits.length) {
+    const lines = [];
+    args.edits.forEach((e, i) => {
+      if (!e || typeof e !== 'object') return;
+      if (i) lines.push('…'); // the next edit (somewhere else in the file)
+      lines.push(...diffLines(oldOf(e) ?? '', newOf(e) ?? ''));
+    });
+    return { file, kind: 'edit', lines };
+  }
+  const o = oldOf(args);
+  const n = newOf(args);
+  if (o != null && n != null) return { file, kind: 'edit', lines: diffLines(o, n) };
+  const whole = str(args.content) ?? str(args.new_source) ?? (o == null ? n : null);
+  if (whole != null && file) return { file, kind: 'write', lines: plus(whole) };
+  return null;
+}
+
+// the events of one turn, the tool call's id → the panel's answer, or null when that call changed no file we can show
+export function toolDiff(events, toolId) {
+  const list = Array.isArray(events) ? events : [];
+  const call = list.find((e) => e.type === 'tool.call' && e.id === toolId);
+  if (!call) return null;
+  let args = null;
+  try {
+    args = typeof call.args === 'string' ? JSON.parse(call.args) : call.args;
+  } catch {
+    args = null;
+  }
+  let got = fromArgs(call.name, args);
+  if (!got) {
+    // Codex's apply_patch (and any tool whose arguments do not carry the text): the approval's preview
+    const ask = list.find((e) => (e.type === 'approval.request' || e.type === 'approval.auto') && e.id === toolId && typeof e.preview === 'string' && e.preview);
+    if (!ask) return null;
+    const files = args && Array.isArray(args.files) ? args.files.join(', ') : '';
+    got = { file: files || String(ask.target || ''), kind: 'patch', lines: unified(ask.preview) };
+  }
+  let lines = got.lines;
+  let cut = 0;
+  if (lines.length > MAX_LINES) {
+    cut = lines.length - MAX_LINES;
+    lines = lines.slice(0, MAX_LINES);
+  }
+  let size = 0;
+  const kept = [];
+  for (const l of lines) {
+    size += l.length + 1;
+    if (size > MAX_CHARS) break;
+    kept.push(l);
+  }
+  cut += lines.length - kept.length;
+  const add = kept.filter((l) => l.startsWith('+ ')).length;
+  const del = kept.filter((l) => l.startsWith('- ')).length;
+  return { tool: call.name, file: got.file, kind: got.kind, lines: kept, add, del, cut };
+}

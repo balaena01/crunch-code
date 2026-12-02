@@ -1103,13 +1103,15 @@ async function route(req, res, url) {
   }
   // lean=1 (the session, its older turns, the running turn's replay): without what the LOG shows only when a row is
   // opened (sessions.js leanEvents); a left-out output: GET …/output?turn=<turn id>&tool=<tool call id> → {output}
-  const sm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})(?:\/(turn|turns|stream|abort|context|output))?$/);
+  // GET …/diff?turn=<turn id>&tool=<tool call id> → the file change that call made, as lines (server/diffs.js)
+  const sm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})(?:\/(turn|turns|stream|abort|context|output|diff))?$/);
   if (sm) {
     const [, id, sub] = sm;
     const lean = url.searchParams.get('lean') === '1';
     if (!sub && m === 'GET') return sendJson(res, 200, store.detail(id, { last: Number(url.searchParams.get('last')) || 0, lean }));
     if (sub === 'turns' && m === 'GET') return sendJson(res, 200, store.turns(id, { before: Number(url.searchParams.get('before')) || 0, limit: Number(url.searchParams.get('limit')) || 8, lean }));
     if (sub === 'output' && m === 'GET') return sendJson(res, 200, store.output(id, url.searchParams.get('turn') || '', url.searchParams.get('tool') || ''));
+    if (sub === 'diff' && m === 'GET') return sendJson(res, 200, store.diff(id, url.searchParams.get('turn') || '', url.searchParams.get('tool') || ''));
     if (!sub && m === 'PATCH') return sendJson(res, 200, store.patch(id, await readJson(req, 64 * 1024)));
     if (!sub && m === 'DELETE') {
       store.remove(id);

@@ -1832,6 +1832,29 @@ check(th1.evs.some((e) => e.type === 'thinking.delta') && th1.evs.some((e) => e.
   const out = await request('GET', `/api/sessions/${L.id}/output?turn=${encodeURIComponent(full.id)}&tool=${encodeURIComponent(res0 ? res0.id : '')}`);
   const none = await request('GET', `/api/sessions/${L.id}/output?turn=${encodeURIComponent(full.id)}&tool=nope`);
   check(out.status === 200 && res0 && out.json.output === res0.output && none.status === 404, `a left-out output comes from /output when its row is opened (${out.status}, ${none.status})`);
+  // the DIFF panel: an Edit of the stored turn as lines (from its whole arguments, though the first load cut them);
+  // a Read changed no file (404)
+  {
+    const edit = full.events.find((e) => e.type === 'tool.call' && e.name === 'Edit');
+    const read = full.events.find((e) => e.type === 'tool.call' && e.name === 'Read');
+    const dg = edit ? await request('GET', `/api/sessions/${L.id}/diff?turn=${encodeURIComponent(full.id)}&tool=${encodeURIComponent(edit.id)}`) : { status: 0 };
+    const dr = read ? await request('GET', `/api/sessions/${L.id}/diff?turn=${encodeURIComponent(full.id)}&tool=${encodeURIComponent(read.id)}`) : { status: 0 };
+    const a = edit ? JSON.parse(edit.args) : {};
+    const lines = (dg.json && dg.json.lines) || [];
+    const removed = lines.filter((l) => l.startsWith('- ')).map((l) => l.slice(2)).join('\n');
+    const added = lines.filter((l) => l.startsWith('+ ')).map((l) => l.slice(2)).join('\n');
+    check(dg.status === 200 && dg.json.kind === 'edit' && dg.json.file === a.file_path && dg.json.add > 0 && dg.json.del > 0 && removed.length > 300 && a.old_string.includes(removed.split('\n')[0]) && a.new_string.includes(added.split('\n').pop()) && dr.status === 404,
+      `/diff: a stored Edit as lines from its whole arguments, a Read has none (${dg.status} ${dg.json && dg.json.kind} +${dg.json && dg.json.add} −${dg.json && dg.json.del} ${lines.length} lines, Read ${dr.status})`);
+    const { toolDiff } = await import('../server/diffs.js');
+    const ev = (name, args, more = []) => [{ type: 'tool.call', id: 't1', name, args: JSON.stringify(args) }, ...more];
+    const w = toolDiff(ev('Write', { file_path: 'a.txt', content: 'one\ntwo' }), 't1');
+    const me = toolDiff(ev('MultiEdit', { file_path: 'b.js', edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'c\nd', new_string: 'c\ne' }] }), 't1');
+    const ours = toolDiff(ev('edit_file', { path: 'c.js', old_string: 'x = 1', new_string: 'x = 2' }), 't1');
+    const patch = toolDiff(ev('apply_patch', { files: ['d.js'] }, [{ type: 'approval.auto', id: 't1', tool: 'edit_file', target: 'd.js', preview: '── d.js\n@@ -1,2 +1,2 @@\n keep\n-old\n+new' }]), 't1');
+    const notFile = toolDiff(ev('Bash', { command: 'ls' }), 't1');
+    check(w && w.kind === 'write' && w.lines.join('|') === '+ one|+ two' && me && me.add === 2 && me.del === 2 && me.lines.includes('…') && ours && ours.lines.join('|') === '- x = 1|+ x = 2' && patch && patch.kind === 'patch' && patch.lines.join('|') === '── d.js|@@ -1,2 +1,2 @@|  keep|- old|+ new' && notFile === null,
+      `diffs.js: Write all added, MultiEdit edit by edit, our edit_file, Codex's patch from its approval's preview, Bash none (${JSON.stringify({ w: w && w.lines, me: me && me.lines, ours: ours && ours.lines, patch: patch && patch.lines, notFile })})`);
+  }
   // a running turn: its replay (the events before stream.live) is lean, its open tool whole; the output of a finished
   // tool comes from the running turn. The events after stream.live are whole by design (the page hands them to the
   // ARENA): so the page joins only once the turn has reached its long tool, and only the replay is looked at. The long

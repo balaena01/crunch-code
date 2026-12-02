@@ -8,7 +8,7 @@ export default {
     'html.usage.title': '各エージェントの使用量と上限（公式のコマンドと API で読みます）',
     'html.records.title': '記録：達成目標（GOALS）・これまでの数（STATS）・使ったツールのカード（TOOL DEX）',
     'html.sessions.aria': 'セッション',
-    'html.stage': '画面',
+    'html.stage': 'COLOR', // the COMBO box's game words stay in English (the colour stage names too: main.stage.*)
     'html.m.menu': 'メニュー',
     'html.m.openMenu': 'メニューを開く（セッション・オプション）',
     'html.m.openSide': 'ステータスを開く（アリーナ・くじら・コンボ・クエストログ）',
@@ -40,7 +40,7 @@ export default {
     'html.usage.title': 'Usage and limits of each agent (read through official commands and APIs)',
     'html.records.title': 'Records: GOALS, your numbers so far (STATS) and the cards of the tools used (TOOL DEX)',
     'html.sessions.aria': 'Sessions',
-    'html.stage': 'SCREEN',
+    'html.stage': 'COLOR',
     'html.m.menu': 'Menu',
     'html.m.openMenu': 'Open the menu (sessions, options)',
     'html.m.openSide': 'Open the status page (arena, Kujira, combo, quest log)',

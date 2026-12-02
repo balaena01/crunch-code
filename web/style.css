@@ -821,6 +821,37 @@ body.calm .enc-explain.pending { animation: none; }
 .enc-preview .add { color: var(--mint); }
 .enc-preview .del { color: var(--red); }
 .enc-preview .cmd { color: var(--lemon); }
+
+/* ── DIFF panel (diffview.js): a tool row's file change, in the side column's place (a phone: the STATUS page's).
+   The parts it covers are hidden (nothing to paint), the ARENA draws nothing meanwhile (arena.setCovered). It slides
+   in with a transform only (no layout per frame); calm / reduced motion: no slide. Long lines wrap (no sideways
+   scroll on a phone). Added and removed lines differ by their left line (solid / dashed) as well as by colour, so
+   they read in black and white too */
+.side.diff-open, .m-side.diff-open { position: relative; }
+.diff-open > :not(.diff-panel, .m-scrim) { visibility: hidden; }
+.diff-panel { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; min-height: 0; padding: 18px 0 0; transform: translateX(28px); opacity: 0; transition: transform 0.18s ease-out, opacity 0.18s ease-out; }
+.diff-panel.in { transform: none; opacity: 1; }
+.diff-panel[hidden] { display: none; }
+/* a phone: the page turn is the motion; the frame starts under the notch so its name on the top edge shows */
+.diff-panel.phone { transform: none; opacity: 1; transition: none; top: calc(max(8px, env(safe-area-inset-top, 0px)) + 12px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+body.calm .diff-panel { transform: none; opacity: 1; transition: none; }
+@media (prefers-reduced-motion: reduce) { .diff-panel { transform: none; opacity: 1; transition: none; } }
+.diff-head { display: flex; align-items: flex-start; gap: 8px; padding: 0 10px 4px 12px; }
+.diff-file { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; color: var(--ink); overflow-wrap: anywhere; padding-top: 4px; }
+.diff-note { padding: 0 12px 6px; font-size: 11px; color: var(--dim); }
+.diff-note:empty { display: none; }
+.diff-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; border-top: 1px dashed var(--line); padding: 6px 0 12px; }
+.diff-page { content-visibility: auto; contain-intrinsic-size: auto 1200px; }
+.diff-lines span { display: block; padding: 0 10px 0 10px; border-left: 2px solid transparent; font-family: var(--mono); font-size: 12px; line-height: 1.5; color: var(--ink2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-lines .add { color: var(--mint); border-left-color: currentColor; }
+.diff-lines .del { color: var(--red); border-left: 2px dashed currentColor; }
+.diff-lines .file { color: var(--lemon); font-weight: 700; padding-top: 6px; }
+.diff-lines .hunk, .diff-lines .gap { color: var(--dim); }
+.diff-more { margin: 8px 12px 0; }
+/* the button on a tool row that changed a file (transcript.js diffButton) */
+.tool summary > .tdiff { flex: none; font: 700 11px/1 var(--body); color: var(--ink); background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; cursor: pointer; }
+.tool summary > .tdiff:hover { border-color: var(--ink2); }
+html.is-mobile .tool summary > .tdiff { padding: 7px 10px; }
 .enc-actions { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 8px; }
 .enc-btn { position: relative; overflow: hidden; border-radius: 9px; border: 2px solid var(--shadow); padding: 6px 8px; font-family: var(--body); font-size: 13px; display: flex; flex-direction: column; align-items: center; gap: 1px; box-shadow: 3px 3px 0 var(--shadow); transition: transform 0.08s, opacity 0.2s; }
 .enc-btn span, .enc-btn small { position: relative; z-index: 1; }
@@ -1462,6 +1493,19 @@ html.is-mobile .m-face.show { width: 32px; opacity: 1; }
 .m-title small { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .m-title small.need { color: var(--red); font-weight: 700; }
 .m-combo { font: 16px/1 var(--display); color: var(--acc); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* the Cr on a phone's LOG bar and in the COMBO box on the STATUS page (index.html; main.js hudFrame): the HUD with it
+   is on the MENU page */
+.m-cr, .cr-row { display: none; }
+html.is-mobile .m-cr { display: inline-flex; align-items: center; gap: 3px; font: 15px/1 var(--display); color: var(--gold); white-space: nowrap; font-variant-numeric: tabular-nums; }
+html.is-mobile .cr-row { display: flex; justify-content: space-between; align-items: baseline; }
+html.is-mobile .cr-row small { font: 10px var(--mono); color: var(--dim); letter-spacing: 0.1em; }
+html.is-mobile .cr-row b { font: 400 16px/1 var(--display); color: var(--gold); font-variant-numeric: tabular-nums; }
+html.is-mobile :is(.m-cr, .cr-row) .gem { font-style: normal; font-size: 11px; color: var(--lemon); margin-right: 3px; }
+/* the pages go round (mobile.js settle): the MENU snaps by its right edge when it came in from the right (STATUS
+   peeks on its left, dimmed: a tap there goes back to STATUS) */
+html.is-mobile .m-pane.snap-end { scroll-snap-align: end; }
+html.is-mobile .m-side > .m-scrim { z-index: 7; }
+html.is-mobile .m-side.dim > .m-scrim { opacity: 1; pointer-events: auto; }
 .m-dots { display: flex; gap: 4px; }
 .m-dots i { width: 6px; height: 6px; border: 1px solid var(--ink2); }
 .m-dots i.on { background: var(--ink); border-color: var(--ink); }

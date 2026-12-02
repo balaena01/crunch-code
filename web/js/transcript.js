@@ -90,9 +90,15 @@ function workerTag(div, worker) {
 }
 
 // A long turn shows its newest TURN_SHOW blocks (tool rows, text, thinking…); the older ones are kept off the
-// page behind "+ show earlier", TURN_PAGE at a time (a click, or scrolling up to it)
+// page behind "＋ 作業過程を表示", TURN_PAGE at a time (a click, or scrolling up to it)
 export const TURN_SHOW = 40;
 const TURN_PAGE = 40;
+// A finished turn drawn at once builds only the blocks it shows (AssistantView.drawStored). The others are
+// placeholders { ghost: true, kind, index } in the folded list until "＋ 作業過程を表示" builds them
+const isGhost = (x) => !!(x && x.ghost);
+// tools that change a file: their rows get "± 差分" (the DIFF panel; server/diffs.js makes the lines). Claude Code's
+// file tools, our agent loop's (and an ACP CLI's edit: edit_file), Codex's patches
+const DIFF_TOOLS = /^(Edit|MultiEdit|Write|NotebookEdit|edit_file|write_file|apply_patch)$/;
 
 export class Transcript {
   constructor(el) {
@@ -404,13 +410,19 @@ class AssistantView {
     this.pics = new Set(); // pictures already shown in this reply
     this.dids = {}; // orchestrator: taskId → { did, attempt } (makes workflow members clickable)
     this.thinks = new Set(); // thinking blocks not closed yet (thinkingEnd)
-    this.folded = []; // older blocks kept off the page, oldest first (TURN_SHOW)
+    this.folded = []; // older blocks kept off the page, oldest first (TURN_SHOW); placeholders first (isGhost)
     this.shown = 0; // blocks on the page
     this.foldRow = null;
     this.foldSeen = null;
+    this.nBlocks = 0; // blocks made so far, built or not: a block's place in its turn (el._bi, a placeholder's index)
+    this.ghostNow = false; // drawStored: a block the next event makes is a placeholder, not built
+    this.keepAll = false; // no folding (a view that builds blocks for another one)
+    this.extras = true; // false: no skill card under the turn (a view that only counts or builds blocks)
+    this.source = null; // drawStored: build(from, to) makes the placeholders' blocks
   }
 
   push(el, kind) {
+    el._bi = this.nBlocks++;
     this.blocks.appendChild(el);
     this.shown++;
     this.last = { el, kind };
@@ -418,10 +430,86 @@ class AssistantView {
     this.tr.scroll();
   }
 
+  // a block counted, not built (ghostNow): a placeholder at the end of the folded list (extra: what later events
+  // need from it). It is older than every block built after it
+  ghost(kind, extra = {}) {
+    const g = { ghost: true, kind, index: this.nBlocks++, ...extra };
+    this.folded.push(g);
+    this.last = { el: g, kind };
+    return g;
+  }
+
+  // A finished turn drawn at once (a session opened, an older page of it): only the blocks it shows are built.
+  // A first pass counts which event makes each block (a view that builds nothing). Then the events before the one
+  // that makes the first shown block make placeholders: their ids are kept, so a later event that changes such a
+  // block changes nothing on the page, as for a folded block. "＋ 作業過程を表示" builds a page of them (build):
+  // the same blocks, in the same order, with the same content as when every block was built at once.
+  // apply(view, ev): draws one event (main.js viewEvent)
+  drawStored(events, apply) {
+    const probe = new AssistantView(this.tr, '');
+    probe.ghostNow = true;
+    probe.extras = false;
+    const made = []; // made[b]: the event that makes block b
+    events.forEach((ev, i) => {
+      const n = probe.nBlocks;
+      apply(probe, ev);
+      for (let b = n; b < probe.nBlocks; b++) made.push(i);
+    });
+    const first = made.length > TURN_SHOW ? made[made.length - TURN_SHOW] : 0;
+    events.forEach((ev, i) => {
+      this.ghostNow = i < first;
+      apply(this, ev);
+    });
+    this.ghostNow = false;
+    if (!first) return;
+    // blocks from … to-1, built by a view off the page that plays the events again and builds only the blocks the
+    // events between them make. → Map block place → [the block, the lines put under it (its pictures)]
+    const build = (from, to) => {
+      const v = new AssistantView(this.tr, '');
+      v.keepAll = true;
+      v.extras = false;
+      v.turnId = this.turnId;
+      const lo = made[from];
+      let hi = to < made.length ? made[to] : events.length;
+      if (to < made.length && to > 0 && made[to] === made[to - 1]) hi++; // one event made both blocks
+      const quiet = this.tr.quiet;
+      this.tr.quiet = true; // as when the turn was drawn: nothing scrolls, its pictures call for nothing
+      try {
+        events.forEach((ev, i) => {
+          v.ghostNow = i < lo || i >= hi;
+          apply(v, ev);
+        });
+        v.ghostNow = false;
+        v.thinkingEnd(); // as finish() closes the thinking blocks left open
+      } finally {
+        this.tr.quiet = quiet;
+      }
+      const got = new Map();
+      let cur = null;
+      for (const n of [...v.blocks.children]) {
+        if (n._bi != null) {
+          cur = n._bi >= from && n._bi < to ? [n] : null;
+          if (cur) got.set(n._bi, cur);
+        } else if (cur) cur.push(n);
+      }
+      return got;
+    };
+    this.source = { build };
+    this.renderFold();
+  }
+
+  // the placeholders among the next page to show are built now: only those
+  buildGhosts() {
+    const want = this.folded.slice(-TURN_PAGE).filter(isGhost);
+    if (!want.length || !this.source) return;
+    const got = this.source.build(want[0].index, want[want.length - 1].index + 1);
+    this.folded = this.folded.flatMap((g) => (isGhost(g) && got.has(g.index) ? got.get(g.index) : [g]));
+  }
+
   // keep only the newest TURN_SHOW blocks on the page. Not while you read this turn further up (nothing is
   // taken away from under you); once you follow the newest line again the extra ones fold away
   trim() {
-    if (this.shown <= TURN_SHOW) return;
+    if (this.keepAll || this.shown <= TURN_SHOW) return;
     if (!this.tr.quiet && !this.tr.follow) return;
     let n = this.foldRow ? this.foldRow.nextElementSibling : this.blocks.firstElementChild;
     while (this.shown > TURN_SHOW && n && n !== this.last.el) {
@@ -437,7 +525,9 @@ class AssistantView {
   // put the newest TURN_PAGE folded blocks back on the page, above the ones shown, keeping your place
   reveal() {
     if (!this.folded.length) return;
-    const page = this.folded.splice(-TURN_PAGE);
+    this.buildGhosts();
+    // a placeholder that could not be built (it never happens: the same events make the same blocks) is left out
+    const page = this.folded.splice(-TURN_PAGE).filter((n) => !isGhost(n));
     const anchor = this.foldRow ? this.foldRow.nextElementSibling : this.blocks.firstElementChild;
     this.tr.keepPlace(anchor, () => {
       const frag = document.createDocumentFragment();
@@ -449,7 +539,7 @@ class AssistantView {
     });
   }
 
-  // "+ show earlier" at the top of the turn while blocks are folded; it opens a page by a click, or when it
+  // "＋ 作業過程を表示" at the top of the turn while blocks are folded; it opens a page by a click, or when it
   // comes into view as you scroll up
   renderFold() {
     if (!this.folded.length) {
@@ -490,6 +580,7 @@ class AssistantView {
 
   thinkBlock(at = null) {
     if (!this.last || this.last.kind !== 'think') {
+      if (this.ghostNow) return this.ghost('think');
       const d = document.createElement('details');
       d.className = 'think';
       d.open = true;
@@ -509,6 +600,7 @@ class AssistantView {
 
   thinking(text) {
     const d = this.thinkBlock();
+    if (isGhost(d)) return;
     d.querySelector('.think-body').textContent += text;
     d.tokens += text.length;
     d.querySelector('.n').textContent = `${fmt(d.tokens)} chars`;
@@ -535,12 +627,17 @@ class AssistantView {
 
   text(text) {
     if (!this.last || this.last.kind !== 'text') {
+      if (this.ghostNow) {
+        this.ghost('text');
+        return;
+      }
       const div = document.createElement('div');
       div.className = 'md';
       div.src = '';
       this.push(div, 'text');
     }
     const el = this.last.el;
+    if (isGhost(el)) return;
     el.src += text;
     if (!this.pending) {
       this.pending = true;
@@ -553,6 +650,10 @@ class AssistantView {
   }
 
   tool(ev) {
+    if (this.ghostNow) {
+      this.tools.set(ev.id, this.ghost('tool', { args: ev.args }));
+      return;
+    }
     const r = rarityOf(ev.name);
     const d = document.createElement('details');
     d.className = 'tool casting';
@@ -566,18 +667,30 @@ class AssistantView {
     const skill = sk ? `<span class="tskill${sk.levelUp ? ' up' : ''}" title="${esc(skTitle)}">${esc(skillGlyph(sk.look && sk.look.icon))} ${esc(sk.name)} ★${esc(sk.level)}</span>` : '';
     d.innerHTML = `<summary><span class="ico">${r.icon}</span>${eq}${skill}<span class="tname">${esc(tname)}</span><span class="targ">${esc(argsLabel(ev.args))}</span><span class="tstat"><i class="spin"></i></span></summary><pre class="tout"></pre>`;
     d.args = ev.args;
+    if (DIFF_TOOLS.test(String(ev.name)) && this.tr.onDiff) this.diffButton(d, ev, tname);
     this.tools.set(ev.id, d);
     this.push(d, 'tool');
+  }
+
+  // a tool that changes a file: "± 差分" on its row opens the DIFF panel (main.js → diffview.js); the rest of the row
+  // opens its output as before
+  diffButton(d, ev, tname) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tdiff';
+    b.textContent = t('tr.diff.button');
+    b.title = t('tr.diff.buttonTitle');
+    b.addEventListener('click', (e) => {
+      e.preventDefault(); // not a press on the row (its output stays as it is)
+      e.stopPropagation();
+      if (this.tr.onDiff && this.turnId) this.tr.onDiff({ turnId: this.turnId, toolId: ev.id, name: tname, label: argsLabel(ev.args) });
+    });
+    d.querySelector('summary').insertBefore(b, d.querySelector('.tstat'));
   }
 
   toolResult(ev) {
     const d = this.tools.get(ev.id);
     if (!d) return;
-    d.classList.remove('casting');
-    d.classList.add(ev.ok ? 'ok' : 'fail');
-    d.querySelector('.tstat').textContent = `${ev.ok ? '✓' : '✗'} ${ev.summary || ''}`;
-    if (ev.outputCut && this.turnId && this.tr.sid) this.lazyOutput(d, ev.id);
-    else d.querySelector('.tout').textContent = ev.output || '';
     // an image file this tool wrote, read or generated: shown under the card (re-fetched, it may be new). Pictures
     // the tool returned (for a Read, the server's copy of what the agent saw) take the place of the files named in
     // its arguments, so a picture read from inside the folder is not shown twice
@@ -585,6 +698,16 @@ class AssistantView {
     const named = imagesInArgs(d.args);
     // a kept copy is named by its content: its caption is the file the tool was given, when they pair up
     const pics = returned.length ? returned.map((src, i) => ({ src, alt: named.length === returned.length ? named[i].split(/[\\/]/).pop() : '' })) : ev.ok ? named : [];
+    // a placeholder: only that its pictures count as shown in this reply (one picture once per reply)
+    if (isGhost(d)) {
+      for (const p of pics) this.pics.add(typeof p === 'string' ? p : p.src);
+      return;
+    }
+    d.classList.remove('casting');
+    d.classList.add(ev.ok ? 'ok' : 'fail');
+    d.querySelector('.tstat').textContent = `${ev.ok ? '✓' : '✗'} ${ev.summary || ''}`;
+    if (ev.outputCut && this.turnId && this.tr.sid) this.lazyOutput(d, ev.id);
+    else d.querySelector('.tout').textContent = ev.output || '';
     const row = pics.length ? addThumbs(d, this.tr.sid, pics, { bust: true, seen: this.pics, announce: !this.tr.quiet }) : null;
     if (ev.imagesOver) {
       const note = document.createElement('div');
@@ -621,6 +744,10 @@ class AssistantView {
   }
 
   workflow(wf) {
+    if (this.ghostNow) {
+      this.wfs.set(wf.id, this.ghost('wf'));
+      return;
+    }
     const card = document.createElement('div');
     card.className = 'wf';
     card.dataset.run = wf.id || '';
@@ -640,7 +767,7 @@ class AssistantView {
   orchTask(ev) {
     if (!ev.dispatchId) return;
     this.dids[ev.taskId] = { did: ev.dispatchId, attempt: ev.attempt || 1 };
-    for (const card of this.wfs.values()) this.linkMember(card, ev.taskId, this.dids[ev.taskId]);
+    for (const card of this.wfs.values()) if (!isGhost(card)) this.linkMember(card, ev.taskId, this.dids[ev.taskId]);
   }
 
   linkMember(card, taskId, d) {
@@ -656,7 +783,7 @@ class AssistantView {
 
   workflowUpdate(ev) {
     const card = this.wfs.get(ev.id);
-    if (!card) return;
+    if (!card || isGhost(card)) return;
     const ph = [...card.querySelectorAll('.wf-phase')].find((p) => p.dataset.p === ev.phaseId);
     if (!ph) return;
     if (!ev.memberId) {
@@ -672,10 +799,15 @@ class AssistantView {
 
   workflowEnd(ev) {
     const card = this.wfs.get(ev.id);
-    if (card) card.dataset.s = ev.status || 'done';
+    if (card && !isGhost(card)) card.dataset.s = ev.status || 'done';
   }
 
   approval(ev, bossName) {
+    if (this.ghostNow) {
+      this.approvals = this.approvals || new Map();
+      this.approvals.set(ev.id, this.ghost('appr'));
+      return;
+    }
     const div = document.createElement('div');
     div.className = 'appr pending';
     div.innerHTML = `<b>☠ ${esc(bossName)}</b><code>${esc(String(ev.tool || '').replace(/^use_equipment:/, ''))}</code><span class="appr-target"></span><span class="appr-state">${t('tr.appr.wait')}</span>`;
@@ -688,6 +820,10 @@ class AssistantView {
 
   // decided by the permission mode or "always": one line, no waiting
   approvalAuto(ev, bossName) {
+    if (this.ghostNow) {
+      this.ghost('appr');
+      return;
+    }
     const div = document.createElement('div');
     const deny = ev.decision === 'deny';
     div.className = `appr auto ${deny ? 'deny' : 'allow'}`;
@@ -705,6 +841,7 @@ class AssistantView {
   // ── orchestrator (RAID) ──
   // a compact line: ⚔ RAID started / 🔮 plan ready
   raidLine(icon, text, cls = '') {
+    if (this.ghostNow) return this.ghost('raid');
     const div = document.createElement('div');
     div.className = `raid-line ${cls}`;
     div.innerHTML = '<i></i><span></span>';
@@ -718,6 +855,7 @@ class AssistantView {
     const a = authOf(run.authority || 2);
     const iso = run.isolation === 'serial' ? `🐢 ${t('party.info.serial')}` : `🌿 ${t('party.info.worktree')}`;
     const div = this.raidLine('⚔', `RAID · ${a.roman} ${a.name} · ${iso}${run.dirty ? ` · ${t('party.tr.dirty', { n: Array.isArray(run.dirty) ? run.dirty.length : run.dirty })}` : ''}`, 'start');
+    if (isGhost(div)) return;
     div.style.setProperty('--a', toVar(a.color));
     if (run.isolationReason) div.title = run.isolationReason;
   }
@@ -725,11 +863,17 @@ class AssistantView {
   orchPlan(ev) {
     const n = (ev.tasks || []).length;
     const div = this.raidLine('🔮', `${t('party.tr.plan', { n })}${ev.summary ? ` — ${ev.summary}` : ''}`, 'plan');
+    if (isGhost(div)) return;
     div.title = (ev.tasks || []).map((x) => `${typeInfo(x.type).icon} ${x.id} ${x.title || ''}`).join('\n');
   }
 
   // the party gate: a button that brings PARTY SELECT back if you closed it
   partyGate(gate = {}) {
+    if (this.ghostNow) {
+      this.gates = this.gates || new Map();
+      this.gates.set(gate.gateId, this.ghost('gate'));
+      return;
+    }
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'party-gate';
@@ -746,7 +890,7 @@ class AssistantView {
 
   partyGateDone(ev) {
     const b = this.gates && this.gates.get(ev.gateId);
-    if (!b) return;
+    if (!b || isGhost(b)) return;
     b.disabled = true;
     b.classList.add(`done-${ev.action}`);
     b.querySelector('em').textContent = { start: t('party.tr.gateStart'), cancel: t('party.tr.gateCancel'), replan: t('party.tr.gateReplan') }[ev.action] || ev.action;
@@ -755,6 +899,11 @@ class AssistantView {
   // ── the prohibition suggestions on a first prompt (server/rules-suggest.js) ──
   // the waiting card (seconds, model, characters, the stop button); it folds into one line when the scan ends
   rulesScan(ev) {
+    this.scanModel = (ev.model && ev.model.label) || '';
+    if (this.ghostNow) {
+      this.scanCard = Object.assign(this.ghost('rules'), { progress() {}, end() {} });
+      return;
+    }
     // a finished turn shown again folds the card at once (its end event follows)
     this.scanCard = scanCard({ model: ev.model, files: ev.files, at: ev.at || ev.t || Date.now(), onStop: this.tr.onRulesStop ? () => this.tr.onRulesStop() : null });
     this.scanModel = (ev.model && ev.model.label) || '';
@@ -791,6 +940,11 @@ class AssistantView {
 
   // the review: a button that brings it back if it was closed
   rulesGate(gate = {}) {
+    if (this.ghostNow) {
+      this.gates = this.gates || new Map();
+      this.gates.set(gate.gateId, this.ghost('gate'));
+      return;
+    }
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'party-gate rules-gate';
@@ -807,7 +961,7 @@ class AssistantView {
 
   rulesGateDone(ev) {
     const b = this.gates && this.gates.get(ev.gateId);
-    if (!b) return;
+    if (!b || isGhost(b)) return;
     b.disabled = true;
     b.classList.add(`done-${ev.action}`);
     b.querySelector('em').textContent = ev.action === 'save' ? t('rules.tr.doneSave', { a: (ev.added || 0) + (ev.edited || 0), d: ev.declined || 0 }) : ev.action === 'later' ? t('rules.tr.doneLater') : t('rules.tr.doneCancel');
@@ -815,6 +969,7 @@ class AssistantView {
 
   // orch.end: who did what, the merge, kept branches and hero stat changes
   raidReport(ev) {
+    if (this.ghostNow) return this.ghost('report');
     const s = ev.summary || {};
     const status = ev.status || 'completed';
     const div = document.createElement('div');
@@ -917,13 +1072,17 @@ class AssistantView {
 
   approvalDone(id, decision) {
     const div = this.approvals && this.approvals.get(id);
-    if (!div) return;
+    if (!div || isGhost(div)) return;
     div.className = `appr ${decision}`;
     div.querySelector('.appr-state').textContent = { allow: t('tr.appr.allow'), always: t('tr.appr.always'), deny: t('tr.appr.deny') }[decision] || decision;
     this.tr.scroll();
   }
 
   notice(message) {
+    if (this.ghostNow) {
+      this.ghost('notice');
+      return;
+    }
     const div = document.createElement('div');
     div.className = 'notice';
     div.textContent = `⚠ ${message}`;
@@ -933,6 +1092,12 @@ class AssistantView {
   // ── prompts told to the running turn (TELL NOW) ──
   // one line each; "read" and "moved to the next turn" are added to the line when they come
   steer(ev) {
+    if (this.ghostNow) {
+      const g = this.ghost('steer');
+      if (!this.steers) this.steers = new Map();
+      if (ev.id != null) this.steers.set(String(ev.id), g);
+      return;
+    }
     const div = document.createElement('div');
     div.className = 'steer-line';
     div.innerHTML = '<i>↪</i><span class="st-text"></span><em class="st-state"></em>';
@@ -949,12 +1114,20 @@ class AssistantView {
     for (const id of list) {
       const div = this.steers && this.steers.get(String(id));
       if (!div) continue;
+      if (isGhost(div)) {
+        marked++; // its line is there, not built yet
+        continue;
+      }
       div.classList.add(cls);
       div.querySelector('.st-state').textContent = text;
       marked++;
     }
     // its line was not drawn (an older page of the LOG): one line of its own
     if (!marked) {
+      if (this.ghostNow) {
+        this.ghost('steer');
+        return;
+      }
       const div = document.createElement('div');
       div.className = `steer-line ${cls}`;
       div.innerHTML = '<i>↪</i><em class="st-state"></em>';
@@ -981,6 +1154,10 @@ class AssistantView {
     const id = String(ev.id || '');
     let box = this.desks.get(id);
     if (!box) {
+      if (this.ghostNow) {
+        this.desks.set(id, this.ghost('desk'));
+        return;
+      }
       box = document.createElement('div');
       box.className = 'desk';
       box.innerHTML = '<div class="desk-q"><i>🛎</i><span class="desk-qt"></span></div><div class="desk-a"><div class="desk-who"></div><div class="desk-steps"></div><div class="md desk-md"></div><em class="desk-state"></em></div>';
@@ -991,6 +1168,7 @@ class AssistantView {
       this.desks.set(id, box);
       this.push(box, 'desk');
     }
+    if (isGhost(box)) return;
     const md = box.querySelector('.desk-md');
     const state = box.querySelector('.desk-state');
     if (ev.type === 'desk.ask') {
@@ -1017,6 +1195,10 @@ class AssistantView {
   // what the harness slipped in before the prompt: AGENTS.md files and/or the date + branch.
   // Click → GRIMOIRE (the full text the model reads).
   context(ev) {
+    if (this.ghostNow) {
+      this.ghost('ctx');
+      return;
+    }
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'ctx-line';
@@ -1042,6 +1224,10 @@ class AssistantView {
   }
 
   error(message) {
+    if (this.ghostNow) {
+      this.ghost('err');
+      return;
+    }
     const div = document.createElement('div');
     div.className = 'err';
     div.textContent = `✗ ${message}`;
@@ -1050,6 +1236,7 @@ class AssistantView {
 
   // a skill candidate (server/skills/suggest.js): at the bottom of the turn, under its numbers
   skillCandidate(ev) {
+    if (!this.extras) return;
     this.root.appendChild(skillCard(this.tr, ev));
     this.tr.scroll();
   }

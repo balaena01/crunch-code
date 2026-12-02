@@ -64,13 +64,25 @@ export default {
     'att.binary': 'バイナリファイルは添付できません（テキストか画像のみ）',
     // transcript.js: the newest-line button, a long turn's folded blocks
     'tr.newest': '▼ 最新へ',
-    'tr.fold.more': '＋ 前の {n} 件のうち {k} 件を表示',
+    // n: the turn's rows still folded (its tools, thinking, approvals and the AI's text on the way), k: shown per press
+    'tr.fold.more': (v) => (v.n > v.k ? `＋ 作業過程を表示（あと ${v.n} 件・${v.k} 件ずつ）` : `＋ 作業過程を表示（あと ${v.n} 件）`),
     // transcript.js: a thinking block that sent no text
     'tr.thinkHidden': '中身は届かなかった',
     'tr.thinkHiddenFor': '{s}秒 · 中身は届かなかった',
     // transcript.js: pictures a tool returned that are over the size limit for the LOG
     'tr.imageOver': '画像{n}枚は {mb}MB より大きいので、LOG には出していません',
     // transcript.js: a tool's output that is read when its row is opened (a long session opens without it)
+    // the DIFF panel (diffview.js) and the button on a tool row that changed a file (transcript.js)
+    'tr.diff.button': '± 差分',
+    'tr.diff.buttonTitle': 'このファイル変更の差分を開く',
+    'tr.diff.close': '差分を閉じる',
+    'tr.diff.loading': '読み込み中…',
+    'tr.diff.none': 'この道具の呼び出しには、表示できるファイルの変更がありません',
+    'tr.diff.failed': '差分を読み込めませんでした（{error}）',
+    'tr.diff.whole': '書き込んだ新しい内容（前の内容は残っていないので、全部を追加として出しています）',
+    'tr.diff.part': '置き換えた部分だけ（ファイル全体の行番号はありません）',
+    'tr.diff.cut': '長いので、最後の {n} 行は省きました',
+    'tr.diff.more': '続きを表示（あと {n} 行・{k} 行ずつ）',
     'tr.outputLoading': '出力を読み込み中…',
     'tr.outputFailed': '出力を読み込めませんでした（{error}）。行を閉じて開くと、もう一度読みます',
     // arena.js
@@ -159,10 +171,20 @@ export default {
     'att.tooBig': 'Too big ({size}KB > {max}KB)',
     'att.binary': 'Can’t attach binary files (text or images only)',
     'tr.newest': '▼ NEWEST',
-    'tr.fold.more': (v) => `+ Show ${v.k} of ${v.n} earlier item${v.n === 1 ? '' : 's'}`,
+    'tr.fold.more': (v) => (v.n > v.k ? `+ Show the work so far (${v.n} more, ${v.k} at a time)` : `+ Show the work so far (${v.n} more)`),
     'tr.thinkHidden': 'text not sent',
     'tr.thinkHiddenFor': '{s}s · text not sent',
     'tr.imageOver': (v) => `${v.n === 1 ? '1 image is' : `${v.n} images are`} larger than ${v.mb} MB, so not shown in the LOG`,
+    'tr.diff.button': '± DIFF',
+    'tr.diff.buttonTitle': 'Open the diff of this file change',
+    'tr.diff.close': 'Close the diff',
+    'tr.diff.loading': 'Loading…',
+    'tr.diff.none': 'This tool call has no file change to show',
+    'tr.diff.failed': 'Could not load the diff ({error})',
+    'tr.diff.whole': 'The new text it wrote (the old text is not kept, so all of it is shown as added)',
+    'tr.diff.part': 'Only the replaced part (no line numbers of the whole file)',
+    'tr.diff.cut': 'Long: the last {n} lines are left out',
+    'tr.diff.more': 'Show more ({n} lines left, {k} at a time)',
     'tr.outputLoading': 'Loading the output…',
     'tr.outputFailed': 'Could not load the output ({error}). Close and open the row to try again',
     'arena.lastStand': 'LAST STAND · waiting for the agent to finish',
