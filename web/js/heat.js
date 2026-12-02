@@ -11,7 +11,9 @@
 // result holds the peak for a moment, then the screen cools a stage at a time; typing warms it again.
 // A long STREAK sets a floor the screen never cools below (5 in a row: 4 COLOR, 10: 16 COLOR, 20: 256 COLOR).
 // A prompt sent while the AI works (queued for the next turn, or told to this turn) never touches the battle: the
-// queued turn goes on from where the last battle stopped (resume), not from the typing's POWER and MULT.
+// queued turn goes on from where the last battle stopped (resume), not from the typing's POWER and MULT. Its
+// SCORE counts only the BATTLE it gained in its own turn (the last turn's SCORE already paid for the rest), so a
+// row of queued turns does not pay the same POWER × MULT × BATTLE again and again.
 import { t } from './i18n.js';
 
 export const RANK_MULT = { S: 3, A: 2, B: 1.5, C: 1 };
@@ -64,9 +66,10 @@ export class Heat {
       if (!this.run && fallback) this.start(fallback);
       return;
     }
-    // a battle combo still alive when the last turn ended goes on (its clock starts again now)
+    // a battle combo still alive when the last turn ended goes on (its clock starts again now).
+    // resumed + gained: the SCORE of this turn counts only the BATTLE added from here (finish)
     const alive = L.endedCombo > 0;
-    this.run = { ...L, start: Math.max(L.start, this.floor), combo: alive ? L.endedCombo : 0, lastHit: alive ? this.now : -99, writeAcc: 0, taps: 0, waited: 0 };
+    this.run = { ...L, start: Math.max(L.start, this.floor), combo: alive ? L.endedCombo : 0, lastHit: alive ? this.now : -99, writeAcc: 0, taps: 0, waited: 0, resumed: true, gained: 0 };
     delete this.run.endedCombo;
     this.glow = null;
     this.shown = -1; // the stage it goes on at is not a climb: no COLOR UP for it (apply)
@@ -81,8 +84,14 @@ export class Heat {
     if (!R || !(weight > 0)) return;
     R.combo = this.now - R.lastHit <= COMBO_WINDOW ? R.combo + 1 : 1;
     R.lastHit = this.now;
-    R.battle += weight * Math.min(1.5, 1 + R.combo / 40);
+    this.gain(R, weight * Math.min(1.5, 1 + R.combo / 40));
     this.apply();
+  }
+
+  // BATTLE grows; a resumed run also counts what it gained in this turn (its SCORE)
+  gain(R, add) {
+    R.battle += add;
+    R.gained = (R.gained || 0) + add;
   }
 
   // your taps on the arena: each one counts a little less than the one before in this turn, and taps keep a
@@ -92,7 +101,7 @@ export class Heat {
     if (!R) return;
     R.taps = (R.taps || 0) + 1;
     if (this.now - R.lastHit <= COMBO_WINDOW) R.lastHit = this.now;
-    R.battle += (crit ? 0.07 : 0.02) / (1 + R.taps / 40);
+    this.gain(R, (crit ? 0.07 : 0.02) / (1 + R.taps / 40));
     this.apply();
   }
 
@@ -139,21 +148,24 @@ export class Heat {
     return this.run && this.now - this.run.lastHit <= COMBO_WINDOW ? this.run.combo : 0;
   }
 
-  // the turn ended: the score, multiplied out, and the peak colour held for a moment
+  // the turn ended: the score, multiplied out, and the peak colour held for a moment. A resumed run (a queued
+  // turn) scores only the BATTLE it gained in this turn (resumed: true; shown as "+0.84"): the BATTLE it started
+  // with was in the last turn's SCORE already
   finish({ rank = 'C', ok = true, streak = 0, streakMult = 1 } = {}) {
     const R = this.run;
     if (!R) return null;
     this.last = { ...R, endedCombo: this.combo };
     this.run = null;
     const rankMult = ok ? RANK_MULT[rank] || 1 : 1;
-    const battle = Math.round(R.battle * 100) / 100;
+    const resumed = !!R.resumed;
+    const battle = Math.round((resumed ? R.gained || 0 : R.battle) * 100) / 100;
     const mult = Math.round(R.mult * 100) / 100;
     const sm = ok ? Math.max(1, streakMult) : 1;
     const score = ok ? Math.round(R.power * mult * battle * rankMult * sm) : 0;
     const peak = Math.min(MAX_STAGE, R.start + Math.floor(Math.log2(Math.max(1, R.battle))) + (ok && rank === 'S' ? 1 : 0));
     this.glow = { stage: ok ? peak : Math.min(peak, 1), at: this.now };
     this.apply();
-    return { power: R.power, mult, battle, rank, rankMult, streak: ok ? streak : 0, streakMult: sm, score };
+    return { power: R.power, mult, battle, resumed, rank, rankMult, streak: ok ? streak : 0, streakMult: sm, score };
   }
 
   // call every frame: quiet spells let BATTLE sag, the afterglow cools.

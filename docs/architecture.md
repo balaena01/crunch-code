@@ -148,14 +148,17 @@ error {message}
 - `meta(s).queue` は `{ id, text（4000字まで）, attachments（添付の数）, createdAt }` の一覧。画面はこれで一覧を描く。別の端末の変更も、セッションの meta で届く。
 - `enqueue`: ターンが動いていなければ、すぐ `startTurn(…, { origin: 'queue' })`（`mode: 'started'`）。動いていれば末尾に足して保存する。4つ目は 409 `err.queueFull`。キャラのセッション（`s.kind === 'character'`）は 409 `err.queueCharacter`。
 - `editQueued`: 打った文だけを置き換える（`withText`。添付のテキストファイルと画像は残す）。文も添付も空になるなら 400 `err.queueEmpty`。もうない指示は 404 `err.queueGone`。
-- `unqueue`: 消す。もうない指示は 404 `err.queueGone`。
+- `unqueue`: 消す。もうない指示は 404 `err.queueGone`。消して `s.queue` が空になったら、`s.queueHold` も消す。
 - `sendQueued`: ターンが動いていないときだけ（動いていれば 409 `err.turnRunning`）。送れなければ元の位置に戻す。
-- **自動の送信**: `finish()` の最後に、結果が `ok` か `error` で `s.queue` があれば、`setImmediate` で `sendNext(s)` を呼ぶ。先頭の1件を `startTurn(…, { origin: 'queue' })` で送る。
-  - 結果が `aborted`（STOP）のときは送らない。
+- **自動の送信**: `finish()` の最後に、結果が `ok` か `error` で `s.queue` があり、`s.queueHold` がなければ、`setImmediate` で `sendNext(s)` を呼ぶ。先頭の1件を `startTurn(…, { origin: 'queue', auto: true })` で送る。
+  - 結果が `aborted`（STOP）のときは送らない。STOP のあとも `s.queue` は残り、次のターン（手で送ったもの）が終わったら送る。
+  - **止める（`s.queueHold`）**: `origin: 'queue'` のターンが `error` で終わり、文字（`run.answer`）も道具の呼び出し（`run.tools`）も RAID（`run.raid`）もなく、`s.queue` が残っているとき。`s.queueHold = { at, turnId, error }` をセッションに保存し、そのターンのイベント `{ type: 'queue.held', error, n }`（n = 残った数）を出す。`sendNext` は `s.queueHold` がある間は送らない。`meta(s).queueHold` は `{ at, error }` か `null`。画面は預かりの一覧に理由の行を出し、LOG に1行出す。
+  - **また始める**: `startTurn` を `auto` なしで呼んだとき（手で送ったターン、「今送る」、ターンが動いていないときの `enqueue`）に `s.queueHold` を消す。そのターンが終わったら、ふつうに `sendNext` が動く。
   - BOSS の間はターンが終わっていない（`finish()` が来ない）ので、送らない。
   - 起動時（`load`）は `s.queue` を戻すだけで、送らない。
   - 送れなかったら（作業フォルダがない、キーがない など）、先頭に戻して保存し、全体の流れ（`/api/events`）に `{ type: 'queue.error', sessionId, message }` を送る。
 - **`origin: 'queue'`**: 預けた指示から始まったターンの `run.origin`。載る場所は `meta.running.origin`、`GET /api/sessions/:id` の `run.origin`、`stream.live` の `origin`、ターンの記録の `origin`（実行中の保存では `partial.origin`）。画面はこれを見て、バトルを前のターンの続きから始め（`heat.resume`）、YOU の行に「⏭」を出す。
+- **SCORE**: `heat.resume` で始めた run は `resumed: true` を持ち、`hit`・`tap` で足した BATTLE を `gained` に数える。`heat.finish` は、その run の SCORE を `POWER × MULT × gained × RANK × STREAK` で出す（ふつうの run は `gained` の代わりに BATTLE 全体）。返り値の `resumed: true` を見て、RESULT・LOG・QUEST LOG は BATTLE を「+0.84」と出す。画面の HUD の BATTLE は、続きの値のまま上がっていく。
 
 ### B. steer（`run.inbox`）
 

@@ -784,6 +784,10 @@ function viewEvent(v, ev) {
     case 'steer.queued':
       v.steerQueued(ev.ids);
       break;
+    // a turn from the queue failed without a word: the queue stopped sending by itself (server: s.queueHold)
+    case 'queue.held':
+      v.notice(t('main.queue.heldLog', { n: ev.n || 0 }));
+      break;
     default:
       break;
   }
@@ -897,6 +901,9 @@ function handle(ev) {
       break;
     case 'steer.queued':
       quest('⏭', t('main.steer.queuedQuest'), C.cyan);
+      break;
+    case 'queue.held':
+      quest('⏸', t('main.queue.heldQuest', { n: ev.n || 0 }), C.orange);
       break;
     case 'prefill.start': {
       const tok = ev.segments.reduce((a, s) => a + s.tokens, 0);
@@ -1251,7 +1258,9 @@ function renderQueue(s = hub.get(focusId), extra = null) {
   if (!box) return;
   const q = queueOf(s, extra);
   if (queueEditId && !q.some((x) => x.id === queueEditId)) queueEditId = null;
-  const key = JSON.stringify([busy, queueNoteText, q.map((x) => [x.id, x.text || '', attachCount(x)])]);
+  // held: a turn from the queue failed without a word, so the server stopped sending by itself (meta.queueHold)
+  const held = s && s.queueHold && q.length ? s.queueHold : null;
+  const key = JSON.stringify([busy, queueNoteText, held && held.at, q.map((x) => [x.id, x.text || '', attachCount(x)])]);
   if (key === queueKey) return;
   queueKey = key;
   if (!q.length && !queueNoteText) {
@@ -1267,7 +1276,7 @@ function renderQueue(s = hub.get(focusId), extra = null) {
   head.className = 'ql-head';
   head.innerHTML = '<b></b><span></span>';
   head.querySelector('b').textContent = `⏭ ${t('main.queue.count', { n: q.length, max: QUEUE_MAX })}`;
-  head.querySelector('span').textContent = t(busy ? 'main.queue.headBusy' : 'main.queue.headIdle');
+  head.querySelector('span').textContent = t(busy ? 'main.queue.headBusy' : held ? 'main.queue.headHeld' : 'main.queue.headIdle');
   const rows = q.map((item, i) => {
     if (editing && item.id === queueEditId) return editing;
     const row = document.createElement('div');
@@ -1286,6 +1295,14 @@ function renderQueue(s = hub.get(focusId), extra = null) {
     return row;
   });
   const nodes = q.length ? [head, ...rows] : [];
+  // why it stopped, in full (wrapped, also on a phone at rest): the most important line of the list then
+  if (held) {
+    const line = document.createElement('div');
+    line.className = 'ql-held';
+    const err = String(held.error || '').replace(/\s+/g, ' ').trim();
+    line.textContent = `⏸ ${t('main.queue.held', { error: err.length > 120 ? `${err.slice(0, 119)}…` : err || '?' })}`;
+    nodes.push(line);
+  }
   if (queueNoteText) {
     const note = document.createElement('div');
     note.className = 'ql-note';
@@ -1864,7 +1881,7 @@ function finishTurn(end = {}) {
   if (scoreBonus) {
     econ.add(scoreBonus, 'score');
     setTimeout(() => flyCoins(Math.min(14, 3 + Math.floor(Math.log2(scoreBonus + 1))), arenaCenter(), C.lemon), 1900);
-    quest('✖', `SCORE ${fmt(score.power)} × ${score.mult.toFixed(2)} × BATTLE ${score.battle.toFixed(2)} × ${score.rank} ${score.rankMult}${score.streakMult > 1 ? ` × STREAK ${score.streakMult.toFixed(1)}` : ''} = ${fmt(score.score)} · +${fmt(scoreBonus)} ◆`, C.lemon);
+    quest('✖', `SCORE ${fmt(score.power)} × ${score.mult.toFixed(2)} × BATTLE ${score.resumed ? '+' : ''}${score.battle.toFixed(2)} ×${score.rank} ${score.rankMult}${score.streakMult > 1 ? ` × STREAK ${score.streakMult.toFixed(1)}` : ''} = ${fmt(score.score)} · +${fmt(scoreBonus)} ◆`, C.lemon);
   }
   if (streak >= 2) {
     quest('🔥', `STREAK ${streak} · SCORE ×${streakMult(streak).toFixed(1)} · NEXT ×${streakMult(streak + 1).toFixed(1)}`, C.orange);

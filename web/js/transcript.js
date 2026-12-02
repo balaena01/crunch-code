@@ -946,7 +946,8 @@ class AssistantView {
     if (stats.tools) bits.push(`${stats.tools} tools`);
     const sc = stats.score && stats.score.score ? stats.score : null;
     const streakBit = sc && sc.streakMult > 1 ? ` × STREAK ${sc.streakMult.toFixed(1)}` : '';
-    const scoreBit = sc ? ` <span class="score" title="POWER × MULT × BATTLE × RANK × STREAK">${esc(`${fmt(sc.power)} × ${sc.mult.toFixed(2)} × ${sc.battle.toFixed(2)} × ${sc.rank}${sc.rankMult}${streakBit} = ${fmt(sc.score)}`)}</span>` : '';
+    // a queued turn (resumed) counts only the BATTLE it gained in its own turn: "+0.84"
+    const scoreBit = sc ? ` <span class="score" title="POWER × MULT × BATTLE × RANK × STREAK">${esc(`${fmt(sc.power)} × ${sc.mult.toFixed(2)} × ${sc.resumed ? '+' : ''}${sc.battle.toFixed(2)} × ${sc.rank}${sc.rankMult}${streakBit} = ${fmt(sc.score)}`)}</span>` : '';
     const gain = (stats.dopa || 0) + (stats.scoreBonus || 0);
     this.foot.innerHTML = `${bits.map(esc).join(' · ')} <b class="rank r-${esc(stats.rank)}">${esc(stats.rank)}</b>${scoreBit}${gain > 0 ? ` <span class="gain">+${fmt(gain)} ◆</span>` : ''}`;
     this.tr.scroll();
