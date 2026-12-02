@@ -1617,13 +1617,45 @@ check(th1.evs.some((e) => e.type === 'thinking.delta') && th1.evs.some((e) => e.
   // opening a long session (?lean=1, sessions.js leanEvents): the turns and the running turn's replay come without
   // what the LOG shows only when a row is opened (a long output, a decided approval's preview, long text in a
   // finished tool's arguments); what is still open comes whole; a left-out output comes from /output; gzip when asked
+  // Every wait here is for a state (a turn over, a tool reached, stream.live), never for a time: the fake CLI runs a
+  // whole short turn in a few ms on one machine and in seconds on another
   const L = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'claude-code/default', permission: 'full' })).json;
   const turnOf = async (text) => (await request('POST', `/api/sessions/${L.id}/turn`, { content: text, display: { text } })).json;
+  const idleL = async () => {
+    const end = Date.now() + 60000;
+    while (Date.now() < end) {
+      if (!(await request('GET', `/api/sessions/${L.id}?last=1`)).json.run) return true;
+      await sleep(50);
+    }
+    return false;
+  };
+  // read L's running turn's stream until stop(ev) (or ms pass) → { events (that one included), stopped }
+  const readUntil = (query, stop, ms = 60000) =>
+    new Promise((resolve) => {
+      const events = [];
+      let over = false;
+      let st = null;
+      const finish = (stopped) => {
+        if (over) return;
+        over = true;
+        clearTimeout(timer);
+        if (st) st.close();
+        resolve({ events, stopped });
+      };
+      const timer = setTimeout(() => finish(false), ms);
+      st = sse('GET', `/api/sessions/${L.id}/stream?${query}`, undefined, (ev) => {
+        if (over) return;
+        events.push(ev);
+        if (stop(ev)) finish(true);
+      });
+      st.done.then(() => finish(false), () => finish(false)); // the server ended the stream first (the turn is over)
+    });
   await turnOf('long [long-turn:20:1]');
-  for (let i = 0; i < 200 && (await request('GET', `/api/sessions/${L.id}?last=1`)).json.run; i++) await sleep(50);
-  const full = (await request('GET', `/api/sessions/${L.id}?last=1`)).json.turns[0];
-  const lean = (await request('GET', `/api/sessions/${L.id}?last=1&lean=1`)).json.turns[0];
+  const firstOver = await idleL();
+  const full = (await request('GET', `/api/sessions/${L.id}?last=1`)).json.turns[0] || { events: [] };
+  const lean = (await request('GET', `/api/sessions/${L.id}?last=1&lean=1`)).json.turns[0] || { events: [] };
   const older = (await request('GET', `/api/sessions/${L.id}/turns?before=1&limit=1&lean=1`)).json.turns[0];
+  check(firstOver && full.id, `lean turns: the long turn ended (${firstOver ? 'over' : 'still running after 60 s'}, ${full.events.length} events)`);
   const res0 = full.events.find((e) => e.type === 'tool.result' && e.output.length > 200);
   const res1 = res0 && lean.events.find((e) => e.type === 'tool.result' && e.id === res0.id);
   const edit0 = full.events.find((e) => e.type === 'tool.call' && e.name === 'Edit');
@@ -1636,45 +1668,54 @@ check(th1.evs.some((e) => e.type === 'thinking.delta') && th1.evs.some((e) => e.
   const out = await request('GET', `/api/sessions/${L.id}/output?turn=${encodeURIComponent(full.id)}&tool=${encodeURIComponent(res0 ? res0.id : '')}`);
   const none = await request('GET', `/api/sessions/${L.id}/output?turn=${encodeURIComponent(full.id)}&tool=nope`);
   check(out.status === 200 && res0 && out.json.output === res0.output && none.status === 404, `a left-out output comes from /output when its row is opened (${out.status}, ${none.status})`);
-  // a running turn: its replay is lean, its open tool whole; the output of a finished tool comes from the running turn
-  await turnOf('again [long-turn:6:1] [hold-tool:8000]');
-  let rep = [];
-  for (let i = 0; i < 100; i++) {
-    rep = [];
-    const st = sse('GET', `/api/sessions/${L.id}/stream?from=0&lean=1`, undefined, (ev) => rep.push(ev));
-    await sleep(150);
-    st.close();
-    if (rep.some((e) => e.type === 'tool.call' && e.id === 'toolu_hold')) break;
-  }
+  // a running turn: its replay (the events before stream.live) is lean, its open tool whole; the output of a finished
+  // tool comes from the running turn. The events after stream.live are whole by design (the page hands them to the
+  // ARENA): so the page joins only once the turn has reached its long tool, and only the replay is looked at. The long
+  // tool runs until the abort below
+  await turnOf('again [long-turn:6:1] [hold-tool:600000]');
+  const reached = await readUntil('from=0', (ev) => ev.type === 'tool.call' && ev.id === 'toolu_hold');
+  const joined = await readUntil('from=0&lean=1', (ev) => ev.type === 'stream.live');
+  const replay = joined.events.filter((e) => e.type !== 'stream.live');
   const run = (await request('GET', `/api/sessions/${L.id}?last=1`)).json.run;
-  const hold = rep.find((e) => e.type === 'tool.call' && e.id === 'toolu_hold');
-  const cut = rep.find((e) => e.type === 'tool.result' && e.outputCut);
+  const hold = replay.find((e) => e.type === 'tool.call' && e.id === 'toolu_hold');
+  const cut = replay.find((e) => e.type === 'tool.result' && e.outputCut);
+  const longLeft = replay.filter((e) => e.type === 'tool.result' && !e.outputCut && (e.output || '').length > 200).length;
   const runOut = cut && run ? await request('GET', `/api/sessions/${L.id}/output?turn=${encodeURIComponent(run.turnId)}&tool=${encodeURIComponent(cut.id)}`) : null;
-  check(hold && JSON.parse(hold.args).command && rep.some((e) => e.type === 'stream.live') && cut && cut.output === '' && runOut && runOut.status === 200 && runOut.json.output.length === cut.outputCut,
-    `a running turn's lean replay: the open tool whole, a finished one's output from the running turn (${hold ? 'hold' : 'no hold'}, ${runOut && runOut.status})`);
+  check(reached.stopped && joined.stopped && hold && JSON.parse(hold.args).command && cut && cut.output === '' && !longLeft && run && runOut && runOut.status === 200 && runOut.json.output.length === cut.outputCut,
+    `a running turn's lean replay: the open tool whole, a finished one's output from the running turn (long tool reached ${reached.stopped}, stream.live ${joined.stopped}, replay ${replay.length} events, open tool ${hold ? 'in it' : 'missing'}, left-out output ${cut ? `${cut.id} ${cut.outputCut} chars` : 'none'}, long outputs not left out ${longLeft}, run ${run ? 'running' : 'none'}, /output ${runOut ? `${runOut.status} ${runOut.json ? runOut.json.output.length : '?'} chars` : 'not asked'})`);
   // gzip: a big answer and the turn's stream, when the request says it takes gzip; not otherwise
   const gz = await rawGet(`/api/sessions/${L.id}?last=6`, { 'Accept-Encoding': 'gzip' });
   const plainGet = await rawGet(`/api/sessions/${L.id}?last=6`);
+  // the turn's stream with gzip, read until stream.live (or 60 s)
   const zipped = await new Promise((resolve) => {
+    let over = false;
+    let timer = null;
+    const finish = (v) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      r.destroy();
+      resolve(v);
+    };
     const r = http.get({ host: '127.0.0.1', port: PORT, path: `/api/sessions/${L.id}/stream?from=0`, headers: { 'Accept-Encoding': 'gzip' } }, (res) => {
-      const z = res.pipe(zlib.createGunzip({ flush: zlib.constants.Z_SYNC_FLUSH }));
+      const enc = res.headers['content-encoding'];
+      const z = enc === 'gzip' ? res.pipe(zlib.createGunzip({ flush: zlib.constants.Z_SYNC_FLUSH })) : res;
       let text = '';
       z.on('data', (c) => {
         text += c;
-        if (text.includes('"type":"stream.live"')) {
-          r.destroy();
-          resolve({ enc: res.headers['content-encoding'], live: true, events: text.split('\n\n').filter((x) => x.startsWith('data:')).length });
-        }
+        if (text.includes('"type":"stream.live"')) finish({ enc, live: true, events: text.split('\n\n').filter((x) => x.startsWith('data:')).length });
+        else if (text.includes('"type":"stream.idle"')) finish({ enc, live: false, events: 0 });
       });
-      z.on('error', () => resolve({ enc: res.headers['content-encoding'], live: false }));
+      z.on('error', () => finish({ enc, live: false, events: 0 }));
     });
     r.on('error', () => {});
-    setTimeout(() => resolve({ live: false }), 5000);
+    timer = setTimeout(() => finish({ live: false, events: 0 }), 60000);
   });
   check(gz.status === 200 && gz.headers['content-encoding'] === 'gzip' && !plainGet.headers['content-encoding'] && gz.bytes < plainGet.bytes / 2 && zipped.enc === 'gzip' && zipped.live && zipped.events > 20,
-    `gzip when asked: the session (${plainGet.bytes} → ${gz.bytes} bytes) and the turn's stream (${zipped.events} events up to stream.live); none when not asked`);
+    `gzip when asked: the session (${plainGet.bytes} → ${gz.bytes} bytes, ${gz.headers['content-encoding'] || 'not compressed'}) and the turn's stream (${zipped.enc || 'not compressed'}, stream.live ${zipped.live}, ${zipped.events} events); none when not asked (${plainGet.headers['content-encoding'] || 'none'})`);
   await request('POST', `/api/sessions/${L.id}/abort`, {});
-  for (let i = 0; i < 100 && (await request('GET', `/api/sessions/${L.id}?last=1`)).json.run; i++) await sleep(50);
+  const lastOver = await idleL();
+  check(lastOver, 'lean checks: the held turn ends when aborted');
   await request('DELETE', `/api/sessions/${L.id}`);
 }
 // a limit notice during the turn (rate_limit_event) becomes one 'limit' event, said once
