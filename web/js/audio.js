@@ -756,32 +756,36 @@ export class Sfx {
   // COLOR UP: the screen unlocks more colours, like an old computer switching graphics mode. A chip
   // arpeggio runs up through the new palette: each stage starts higher, runs longer (4 notes at 4 COLOR …
   // 14 at RAINBOW MAX) and adds a layer (lead, bell, kyuin, crash, sub), so you can hear which stage it is.
-  colorUp(stage = 1) {
+  // soft: a stage another session's work raised (the shared battle): half as loud, without the wind-up, the crash
+  // and the sub. Past RAINBOW MAX (stage > 6) it is RAINBOW MAX's run, keyed a step higher for every "+1"
+  colorUp(stage = 1, { soft = false } = {}) {
     if (!this.live || performance.now() < (this.blockUntil || 0)) return;
+    const over = Math.max(0, stage - 6);
     stage = Math.max(1, Math.min(6, stage));
+    const v = soft ? 0.5 : 1;
     const RUN = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26, 28, 31];
-    const key = [0, 0, 2, 4, 5, 7, 9][stage];
+    const key = [0, 0, 2, 4, 5, 7, 9][stage] + Math.min(12, over * 2);
     const n = 2 + stage * 2;
     const step = 0.05 - stage * 0.003;
-    const lead = stage >= 4 ? 0.22 : 0; // the bigger stages wind up first
-    if (stage >= 4) this.kyuin({ vol: 0.05, high: 0.9 + stage * 0.08 });
-    this.noise({ t: lead, dur: n * step + 0.1, vol: 0.03 + stage * 0.006, type: 'bandpass', f: 700, f2: 4000 + stage * 1200, q: 2, a: n * step, wet: 0.5 });
+    const lead = stage >= 4 && !soft ? 0.22 : 0; // the bigger stages wind up first
+    if (stage >= 4 && !soft) this.kyuin({ vol: 0.05, high: 0.9 + stage * 0.08 });
+    this.noise({ t: lead, dur: n * step + 0.1, vol: (0.03 + stage * 0.006) * v, type: 'bandpass', f: 700, f2: 4000 + stage * 1200, q: 2, a: n * step, wet: 0.5 });
     for (let i = 0; i < n; i++) {
       const at = lead + i * step;
       const semi = key + RUN[i];
-      this.note('chip', { t: at, semi, dur: 0.08, vol: 0.04, pan: (i / n - 0.5) * 1.4 });
-      if (stage >= 3 && i % 2 === 0) this.note('lead', { t: at, semi: semi + 12, dur: 0.1, vol: 0.02 });
+      this.note('chip', { t: at, semi, dur: 0.08, vol: 0.04 * v, pan: (i / n - 0.5) * 1.4 });
+      if (stage >= 3 && i % 2 === 0) this.note('lead', { t: at, semi: semi + 12, dur: 0.1, vol: 0.02 * v });
     }
     const land = lead + n * step;
     // the landing chord: the new stage's own key
-    this.impact({ t: land, power: 0.3 + stage * 0.12 });
-    this.brass({ t: land, notes: [key, key + 4, key + 7, key + 12], base: 12, dur: 0.5 + stage * 0.08, vol: 0.03 + stage * 0.006 });
-    if (stage >= 4) this.bellTower({ t: land, n: 2 + stage, vol: 0.035 });
-    if (stage >= 5) {
+    this.impact({ t: land, power: (0.3 + stage * 0.12) * v });
+    this.brass({ t: land, notes: [key, key + 4, key + 7, key + 12], base: 12, dur: 0.5 + stage * 0.08, vol: (0.03 + stage * 0.006) * v });
+    if (stage >= 4) this.bellTower({ t: land, n: 2 + stage, vol: 0.035 * v });
+    if (stage >= 5 && !soft) {
       this.crash({ t: land, vol: 0.09 });
       this.sub({ t: land, f: 60, f2: 26, dur: 1.1, vol: 0.3 });
     }
-    if (stage >= 6) this.sparkle({ t: land + 0.15, vol: 0.03 });
+    if (stage >= 6) this.sparkle({ t: land + 0.15, vol: 0.03 * v });
   }
 
   // STREAK +1: n quick rising ticks (up to 8), then a bell a step higher for every clear in a row
@@ -1025,12 +1029,22 @@ export class Sfx {
     }
   }
 
-  // tally ticks that speed up and climb (number counting up)
-  tally(n = 8, dur = 0.5, t0 = 0) {
+  // tally ticks that speed up and climb (number counting up). vol: 1 as before, 0.5 for a quiet one
+  tally(n = 8, dur = 0.5, t0 = 0, vol = 1) {
     for (let i = 0; i < n; i++) {
       const k = i / n;
-      this.tone({ t: t0 + dur * (1 - Math.pow(1 - k, 1.6)), f: hz(penta(7 + Math.floor(k * 14)) + 12), type: 'square', dur: 0.04, vol: 0.022, wet: 0.15 });
+      this.tone({ t: t0 + dur * (1 - Math.pow(1 - k, 1.6)), f: hz(penta(7 + Math.floor(k * 14)) + 12), type: 'square', dur: 0.04, vol: 0.022 * vol, wet: 0.15 });
     }
+  }
+
+  // BOSS DEFEAT BONUS: one colour stage regained during the count-up. A short chip run in that stage's key (the
+  // COLOR UP run, cut short), a little higher for every stage. soft: half as loud (another session, another device)
+  regainStep({ t = 0, step = 1, soft = false } = {}) {
+    if (!this.live) return;
+    const v = soft ? 0.5 : 1;
+    const key = [0, 2, 4, 5, 7, 9, 12][Math.min(6, Math.max(0, step - 1))] + Math.max(0, step - 7) * 2;
+    [0, 4, 7].forEach((s, i) => this.note('chip', { t: t + i * 0.035, semi: key + s + 12, dur: 0.07, vol: 0.035 * v, pan: (i - 1) * 0.4 }));
+    this.tone({ t: t + 0.1, f: hz(key + 24), type: 'triangle', dur: 0.18, vol: 0.025 * v, wet: 0.4 });
   }
 
   jackpot() {

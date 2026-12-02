@@ -64,7 +64,7 @@
             <div class="conn-box arena-conn" id="arena-conn" hidden role="status"><b></b><span></span><button type="button" class="chip mini" data-i18n="html.conn.retry" hidden>Reconnect</button></div>
             <div id="encounter" class="encounter" hidden role="alertdialog" aria-labelledby="enc-name" aria-describedby="enc-preview">
               <div class="enc-body" id="enc-body">
-                <div class="enc-head"><span class="enc-title" data-i18n="html.enc.title">⚠ Approval needed</span><span class="enc-risk" id="enc-risk">MEDIUM</span></div>
+                <div class="enc-head"><span class="enc-title" data-i18n="html.enc.title">⚠ Approval needed</span><span class="enc-bonus" id="enc-bonus" hidden></span><span class="enc-risk" id="enc-risk">MEDIUM</span></div>
                 <div class="enc-name" id="enc-name"></div>
                 <div class="enc-note" id="enc-note"></div>
                 <pre class="enc-preview" id="enc-preview"></pre>
@@ -121,9 +121,9 @@
           <span id="combo">0</span>
         </div>
         <div class="combo-side">
-          <div class="mult-row"><span id="mult">x1.00</span></div>
+          <div class="mult-row"><span id="mult">x1.00</span><i class="bonus-ghost" id="bonus-ghost" hidden></i></div>
           <div class="chain"><i id="chain-fill"></i></div>
-          <div class="power-row"><small>POWER</small><b id="power">0</b></div>
+          <div class="power-row"><small>POWER</small><b id="power">0</b><span class="power-lanes" id="power-lanes" hidden></span></div>
           <div class="stage-row"><small data-i18n="html.stage">SCREEN</small><b id="stage-name">MONO</b></div>
           <div class="streak-row" id="streak-row" hidden><small>STREAK</small><b id="streak-n">0</b><i id="streak-next">×1.0</i></div>
         </div>

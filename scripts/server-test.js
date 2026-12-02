@@ -936,6 +936,35 @@ check(detail.session.always.some((e) => e.tool === 'run_command' && e.head === '
 const seA = statesOf(A.id);
 check(seA.includes('working') && seA.includes('blocked') && seA[seA.length - 1] === 'done', `feed states for A: ${[...new Set(seA)].join(' → ')}`);
 
+// ── 4c. the shared battle (server/battle.js): one for every session, on /api/events ──
+{
+  const battles = feed.filter((e) => e.type === 'battle').map((e) => e.battle);
+  const both = battles.find((b) => b.state === 'live' && b.lanes.length === 2 && b.lanes.some((l) => l.sid === A.id) && b.lanes.some((l) => l.sid === B.id));
+  const top = Math.max(...battles.map((b) => b.mult || 1));
+  check(battles.length > 2 && battles[0].state === 'idle' && both && top > 1, `the feed opens with the shared battle (idle), and two sessions' turns run in one battle that grows (${battles.length} events, first ${battles[0] && battles[0].state}, both ${!!both}, top ×${top})`);
+  check(battles.some((b) => b.hitsBy && b.hitsBy[A.id] > 0) && battles.some((b) => b.hitsBy && b.hitsBy[B.id] > 0), 'the battle events say whose work counted (hitsBy), for both sessions');
+  const endA = ta.evs.find((e) => e.type === 'stream.end');
+  const recA = (await request('GET', `/api/sessions/${A.id}?last=1`)).json.turns[0];
+  check(endA && endA.battle && endA.battle.power === 10 && endA.battle.inMult === 1.5 && endA.battle.mult >= 1 && !endA.battle.resumed && recA.battle && recA.battle.mult === endA.battle.mult, `stream.end and the stored turn carry the battle at the turn's end: its POWER, MULT and the multiplier (${JSON.stringify(endA && endA.battle)})`);
+  const liveA = ta.evs.find((e) => e.type === 'stream.live');
+  check(liveA && liveA.lane && liveA.lane.power === 10 && liveA.lane.mult === 1.5, `stream.live carries the turn's lane in the battle (${JSON.stringify(liveA && liveA.lane)})`);
+  const now = (await request('GET', '/api/battle')).json;
+  check(now && now.battle && ['after', 'idle'].includes(now.battle.state) && !now.battle.lanes.length, `GET /api/battle: with no turn running it holds or cools (${now && now.battle && now.battle.state})`);
+  // taps from a page count only while a turn runs; a bad body is refused
+  const idleTap = (await request('POST', '/api/battle/input', { taps: 3 })).json;
+  const C3 = (await request('POST', '/api/sessions', {})).json;
+  const startC = await request('POST', `/api/sessions/${C3.id}/turn`, { content: '[img:README.md]', display: { text: 'battle taps', info: { power: 5, mult: 1, lines: 0, stage: 9 } } });
+  const liveTap = (await request('POST', '/api/battle/input', { taps: 4, crits: 1, loot: 1 })).json;
+  const badTap = await request('POST', '/api/battle/input', { taps: 3, crits: 4 });
+  const tooMany = await request('POST', '/api/battle/input', { taps: 99 });
+  const stC = sse('GET', `/api/sessions/${C3.id}/stream?from=0`, undefined, () => {});
+  await stC.done;
+  const recC = (await request('GET', `/api/sessions/${C3.id}?last=1`)).json.turns[0];
+  check(startC.status === 202 && idleTap && idleTap.counted === 0 && liveTap && liveTap.counted === 5 && badTap.status === 400 && tooMany.status === 400, `POST /api/battle/input: taps count only while a turn runs (${idleTap && idleTap.counted} idle, ${liveTap && liveTap.counted} live), a bad body is 400 (${badTap.status}, ${tooMany.status})`);
+  check(recC && recC.display.info.stage === 6, `the typing's colour stage is kept with the prompt, at most 6 (${recC && JSON.stringify(recC.display.info)})`);
+  await request('DELETE', `/api/sessions/${C3.id}`);
+}
+
 // "always" is per session: A auto-approves run_command, B still asks
 const ta2 = await sessionTurn(A.id, 'もう一度テストを走らせて', () => 'allow');
 await ta2.st.done;
@@ -2177,6 +2206,12 @@ check(fs.readdirSync(path.join(dataDir, 'sessions')).filter((f) => f.endsWith('.
 await startServer();
 const after = (await request('GET', `/api/sessions/${B.id}`)).json;
 check(after && after.session.state === 'error' && after.session.summaryKey === 'interrupted' && after.turns[after.turns.length - 1].outcome === 'interrupted', `a turn cut off by a restart comes back as interrupted (got ${after && after.session.state})`);
+{
+  // the shared battle was on when the server stopped: it is kept (DATA_DIR/battle.json), and with no turn running
+  // after the restart it holds or cools from there
+  const bAfter = (await request('GET', '/api/battle')).json;
+  check(fs.existsSync(path.join(dataDir, 'battle.json')) && bAfter && bAfter.battle && bAfter.battle.state !== 'live' && !bAfter.battle.lanes.length, `the shared battle is saved and, after a restart, no turn is in it (${bAfter && bAfter.battle && bAfter.battle.state})`);
+}
 // the queue of that third session is still there and nothing in it was sent (the check removes the session)
 await inflightRestartChecks(inflightMark, { check, request, sleep, dataDir });
 const list = (await request('GET', '/api/sessions')).json.sessions;

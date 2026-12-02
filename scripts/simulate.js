@@ -932,32 +932,178 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   arena.setScene('idle');
   step(1);
 }
-// the battle clock stops while the AI is quiet: the COMBO does not run out (heat.js)
+// the shared battle (web/js/battle-core.js, kept by server/battle.js): two sessions side by side, with a fake clock
 {
-  const doc = globalThis.document;
-  globalThis.document = { body: { classList: { toggle() {} } }, documentElement: { classList: { contains: () => false } } };
   try {
-    const { Heat } = await import('../web/js/heat.js');
-    const root = { dataset: {}, style: { setProperty() {} } };
-    const h = new Heat({ root });
-    h.start({ power: 100, mult: 1 });
-    h.hit(0.4);
-    h.hit(0.4);
-    const tick = (sec, waiting) => {
-      for (let k = 0; k < sec * 60; k++) h.tick(1 / 60, { waiting });
+    const core = await import('../web/js/battle-core.js');
+    const near = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
+    // runs as the server sees them: working (quiet = seconds since its last event) or waiting for you (pending ids)
+    const work = (sid, quiet = 0) => ({ sid, blocked: false, quiet, pending: [] });
+    const wait = (sid, ids) => ({ sid, blocked: true, quiet: 0, pending: ids });
+    const ticks = (B, sec, runs, step = 0.1) => {
+      for (let k = 0; k < Math.round(sec / step); k++) core.tick(B, step, typeof runs === 'function' ? runs() : runs);
     };
-    tick(1, false);
-    const battle = h.battle;
-    tick(45, true);
-    check(h.combo === 2 && h.battle === battle, `45 s of waiting keeps the COMBO and BATTLE (combo ${h.combo}, battle ${h.battle.toFixed(2)} vs ${battle.toFixed(2)})`);
-    tick(7, false);
-    check(h.combo === 0, `without the wait the COMBO still runs out after its window (combo ${h.combo})`);
-    waits.heat = `combo kept through 45 s of waiting`;
+    // 1. A (POWER 100, MULT 1.5, typing stage 2) and B (POWER 60) run together; hits from both, 1 s apart
+    const B = core.createBattle();
+    core.laneStart(B, 'A', { turnId: 'a1', power: 100, mult: 1.5, stage: 2 });
+    core.laneStart(B, 'B', { turnId: 'b1', power: 60, mult: 1 });
+    const solo = core.createBattle();
+    core.laneStart(solo, 'A', { power: 100, mult: 1.5 });
+    for (let i = 0; i < 20; i++) {
+      core.hit(B, 0.1, i % 2 ? 'B' : 'A');
+      core.hit(solo, 0.1, 'A');
+      core.tick(B, 1, [work('A'), work('B')]);
+      core.tick(solo, 1, [work('A')]);
+    }
+    const n1 = core.numbers(B);
+    check(B.combo === 20 && near(B.battle, solo.battle) && n1.power === Math.round((150 + 60) * B.battle) && B.start === 2, `battle: hits from two sessions build one combo and one multiplier, each worth the same (combo ${B.combo}, ×${B.battle.toFixed(3)} vs one session ×${solo.battle.toFixed(3)}, POWER ${n1.power}, start ${B.start})`);
+    // 2. A ends: the multiplier and the colour stage stay while B runs; POWER is B's only
+    const stage2 = core.stageOf(B);
+    const endA = core.laneEnd(B, 'A', 'ok');
+    check(endA && near(endA.mult, Math.round(B.battle * 100) / 100) && endA.power === 100 && endA.inMult === 1.5 && !endA.resumed && B.state === 'live' && core.stageOf(B) === stage2 && core.numbers(B).power === Math.round(60 * B.battle), `battle: a turn's end gives its SCORE the multiplier as it is; the other session keeps the battle going (${JSON.stringify(endA)})`);
+    // 3. B's AI works quietly for 45 s: the clock stops (no combo lost, no sag)
+    const m3 = B.battle;
+    const c3 = B.combo;
+    ticks(B, 45, [work('B', 30)]);
+    check(B.combo === c3 && near(B.battle, m3), `battle: 45 s while the AI works quietly keep the COMBO and the multiplier (combo ${B.combo}, ×${B.battle.toFixed(3)})`);
+    // 4. B waits for you 12 s: the combo runs out after 6 s, the multiplier sags after 10 s
+    ticks(B, 7, [wait('B', ['b:1'])]);
+    const combo4 = B.combo;
+    const m4 = B.battle;
+    ticks(B, 5, [wait('B', ['b:1'])]);
+    check(combo4 === 0 && near(m4, m3) && B.battle < m4 && B.held && B.held.pending.includes('b:1'), `battle: waiting for you runs the clock: the combo runs out (${combo4}), then the multiplier sags (×${m4.toFixed(3)} → ×${B.battle.toFixed(3)}), and the numbers before the wait are kept`);
+    // BOSS DEFEAT BONUS: the answer brings the multiplier, combo and stage back, then the PARRY's hit
+    const before = core.numbers(B);
+    const r = core.answered(B, { id: 'b:1', sid: 'B', decision: 'allow', weight: core.HIT.parry });
+    check(r && r.from.mult === before.mult && B.combo === c3 + 1 && B.battle > m3 && r.to.mult === core.numbers(B).mult && r.waited >= 11 && !B.held, `BOSS DEFEAT BONUS: the answer brings the numbers back to before the wait, plus the PARRY (×${before.mult} → ×${r && r.to.mult}, combo ${before.combo} → ${B.combo}, waited ${r && r.waited}s)`);
+    // 5. B ends: the battle holds, then cools exactly one stage at a time
+    for (let i = 0; i < 60; i++) core.hit(B, 0.4, 'B');
+    const top = core.stageOf(B);
+    const peakMult = B.battle;
+    core.laneEnd(B, 'B', 'ok');
+    const afterPower = core.numbers(B).power;
+    check(B.state === 'after' && afterPower === Math.round(60 * B.battle), `battle: while it holds after the last turn, POWER still shows that turn's (${afterPower}), not 0`);
+    ticks(B, core.HOLD - 0.1, []);
+    const held5 = core.stageOf(B);
+    ticks(B, 0.2, []);
+    const one = core.stageOf(B);
+    ticks(B, core.COOL, []);
+    const two = core.stageOf(B);
+    check(B.state === 'after' && held5 === top && one === top - 1 && two === top - 2, `battle: after every session stopped it holds ${core.HOLD} s, then cools one stage at a time (${top} → ${held5} → ${one} → ${two}, ×${peakMult.toFixed(2)} → ×${B.battle.toFixed(2)})`);
+    // every cooling step is exactly one stage, from any multiplier
+    let steps = true;
+    for (const m of [1.5, 2, 3.9, 7.99, 8, 10, 23.9, 24, 30, 100, 700, 1e6]) if (core.gainOf(m) >= 1 && core.gainOf(core.oneStageDown(m)) !== core.gainOf(m) - 1) steps = false;
+    check(steps && core.oneStageDown(30) < 24 && core.oneStageDown(30) >= 8, `battle: one stage down is always exactly one stage (×30 → ×${core.oneStageDown(30).toFixed(1)}, ×10 → ×${core.oneStageDown(10).toFixed(1)})`);
+    // 6. C starts while it cools: it goes on from there, not from ×1
+    const m6 = B.battle;
+    core.laneStart(B, 'C', { power: 10, mult: 1, stage: 1 });
+    check(B.state === 'live' && near(B.battle, m6) && B.battle > 1, `battle: a turn that starts while it cools goes on from there (×${B.battle.toFixed(2)})`);
+    // a queued turn goes on from the session's last turn and scores only what it added
+    core.laneEnd(B, 'C', 'ok');
+    const q = core.laneStart(B, 'C', { power: 0, mult: 1, stage: 5, queued: true });
+    const startStage = B.start;
+    const atQ = B.battle;
+    core.hit(B, 0.4, 'C');
+    const endQ = core.laneEnd(B, 'C', 'ok');
+    const sQ = core.scoreOf(endQ, { rank: 'A', ok: true });
+    const sFull = core.scoreOf({ ...endQ, resumed: false }, { rank: 'A', ok: true });
+    check(q.resumed && q.power === 10 && startStage < 5 && endQ.resumed && near(endQ.gained, Math.round((B.battle - atQ) * 100) / 100, 0.011) && sQ.score < sFull.score && sQ.battle === endQ.gained, `battle: a queued turn goes on from the last turn's POWER (${q.power}) without its typing (start ${startStage}), and its SCORE counts only the multiplier it added (+${endQ.gained}: ${sQ.score} instead of ${sFull.score})`);
+    // 7. no top: a million hits just add up
+    const big = core.createBattle();
+    core.laneStart(big, 'X', { power: 1000, mult: 3 });
+    let sum = 1;
+    for (let i = 0; i < 1e6; i++) {
+      core.hit(big, 0.4, 'X');
+      sum += 0.4 * Math.min(1.5, 1 + big.combo / 40);
+    }
+    check(Number.isFinite(big.battle) && near(big.battle, sum, 1e-3 * sum) && big.battle > 500000 && Number.isFinite(core.numbers(big).power), `battle: no top and no slowing: 1,000,000 hits make ×${Math.round(big.battle).toLocaleString('en-US')} (stage +${core.gainOf(big.battle)})`);
+    // 8. the colour stages: ×2 / ×4 / ×8, then every ×3, with no top
+    const g = (m) => core.gainOf(m);
+    const S8 = { ...core.createBattle(), start: 0, battle: 216 };
+    S8.start = 2;
+    check(g(7.99) === 2 && g(8) === 3 && g(23.9) === 3 && g(24) === 4 && g(648) === 7 && core.colorOf(core.stageOf(S8)) === 6 && core.overOf(core.stageOf(S8)) === 2, `battle: colour stages at ×2, ×4, ×8, then every ×3 (×648 → +${g(648)}); past RAINBOW MAX the screen stays at 6 and says +${core.overOf(core.stageOf(S8))}`);
+    // 9. a failed turn breaks the combo only; STOP changes nothing
+    const F = core.createBattle();
+    core.laneStart(F, 'A', { power: 5 });
+    core.laneStart(F, 'B', { power: 5 });
+    for (let i = 0; i < 8; i++) core.hit(F, 0.4, 'A');
+    const mF = F.battle;
+    const sF = core.stageOf(F);
+    const failed = core.laneEnd(F, 'A', 'error');
+    const comboAfterFail = F.combo;
+    core.hit(F, 0.4, 'B');
+    const mStop = F.battle;
+    const cStop = F.combo;
+    core.laneEnd(F, 'B', 'aborted');
+    check(failed.broke === 8 && comboAfterFail === 0 && near(failed.mult, Math.round(mF * 100) / 100) && core.stageOf(F) >= sF && near(F.battle, mStop) && F.combo === cStop, `battle: a failed turn breaks the combo (${failed.broke} → 0) and keeps the multiplier and the colour; STOP changes nothing`);
+    // 10. taps: each a little less than the one before, keeping the combo alive; nothing when no turn runs
+    const T = core.createBattle();
+    core.laneStart(T, 'A', {});
+    const gains = [];
+    for (let i = 0; i < 5; i++) {
+      const b0 = T.battle;
+      core.tap(T, false);
+      gains.push(T.battle - b0);
+    }
+    core.laneEnd(T, 'A', 'ok');
+    const mT = T.battle;
+    core.tap(T, true);
+    check(gains.every((x, i) => i === 0 || x < gains[i - 1]) && T.battle === mT, `battle: each tap counts a little less (${gains.map((x) => x.toFixed(4)).join(', ')}); none when no turn runs`);
+    // 11. BOSS DEFEAT BONUS: only while every running session waits; STOP drops it; a later answer from the same wait still counts
+    const W = core.createBattle();
+    core.laneStart(W, 'A', {});
+    core.laneStart(W, 'B', {});
+    for (let i = 0; i < 10; i++) core.hit(W, 0.4, 'A');
+    ticks(W, 15, [work('A', 30), wait('B', ['b:9'])]);
+    const noBonus = core.answered(W, { id: 'b:9', sid: 'B', weight: core.HIT.parry });
+    ticks(W, 15, [wait('A', ['a:1']), wait('B', ['b:2'])]);
+    const keptHeld = !!W.held;
+    ticks(W, 1, [wait('A', ['a:1'])]); // b:2 went away without an answer (B was stopped), a:1 still waits
+    const stillHeld = !!W.held;
+    ticks(W, 1, [work('A', 0)]); // a:1 went away too (A was stopped): nothing comes back
+    check(noBonus === null && keptHeld && stillHeld && !W.held, `BOSS DEFEAT BONUS: none while another session's AI works (the clock stops); kept while one of the waits is still open, dropped when they all went away unanswered`);
+    // A waits alone (its numbers are kept), then B starts and raises the battle, then B waits too: the kept numbers
+    // become the higher ones, so BONUS never shows less than the battle reached
+    const U = core.createBattle();
+    core.laneStart(U, 'A', {});
+    for (let i = 0; i < 4; i++) core.hit(U, 0.4, 'A');
+    ticks(U, 1, [wait('A', ['a:1'])]);
+    const first = U.held && U.held.battle;
+    core.laneStart(U, 'B', {});
+    for (let i = 0; i < 6; i++) core.hit(U, 0.4, 'B');
+    ticks(U, 1, [wait('A', ['a:1']), work('B', 0)]);
+    const raised = U.battle;
+    ticks(U, 1, [wait('A', ['a:1']), wait('B', ['b:1'])]);
+    check(first > 1 && U.held && near(U.held.battle, raised) && raised > first && U.held.pending.includes('a:1') && U.held.pending.includes('b:1'), `BOSS DEFEAT BONUS: waiting again after another session raised the battle keeps the higher numbers (×${first && first.toFixed(2)} → ×${U.held && U.held.battle.toFixed(2)})`);
+    const D = core.createBattle();
+    core.laneStart(D, 'A', {});
+    for (let i = 0; i < 12; i++) core.hit(D, 0.4, 'A');
+    ticks(D, 20, [wait('A', ['a:7'])]);
+    const dodge = core.answered(D, { id: 'a:7', sid: 'A', decision: 'deny', weight: core.HIT.dodge });
+    check(dodge && dodge.decision === 'deny' && dodge.to.combo === 13 && dodge.to.mult > dodge.from.mult, `BOSS DEFEAT BONUS: a DODGE brings the numbers back too (×${dodge && dodge.from.mult} → ×${dodge && dodge.to.mult})`);
+    // the count-up: one stage at a time, ending on the answer's numbers, 0.6–2 s
+    const rr = { from: { mult: 3, combo: 0, stage: 1, power: 30 }, to: { mult: 700, combo: 50, stage: 8, power: 7000 } };
+    let last = rr.from.stage;
+    let jumps = 0;
+    for (let p = 0; p <= 1.0001; p += 0.002) {
+      const s = core.restoreAt(rr, p).stage;
+      if (s - last > 1) jumps++;
+      last = s;
+    }
+    const endAt = core.restoreAt(rr, 1);
+    const dur = core.restoreDuration(rr);
+    check(!jumps && endAt.stage === 8 && endAt.mult === 700 && endAt.combo === 50 && dur >= 0.6 && dur <= 2, `BOSS DEFEAT BONUS: the count-up climbs one colour stage at a time and lands on the answer's numbers in ${dur} s`);
+    waits.heat = `shared battle: combo ${n1.combo} · ×${n1.mult} · 1M hits ×${Math.round(big.battle).toLocaleString('en-US')}`;
   } catch (err) {
-    failures.push(`heat exception: ${err.stack || err}`);
+    failures.push(`battle exception: ${err.stack || err}`);
   }
-  if (doc === undefined) delete globalThis.document;
-  else globalThis.document = doc;
+}
+// the multiplier and big numbers on the HUD (theme.js)
+{
+  const { fmtMult, fmtBig } = await import('../web/js/theme.js');
+  const cases = [[1, '1.00'], [12.345, '12.35'], [123.4, '123'], [99999, '99,999'], [123456, '123K'], [1.5e9, '1.50B']];
+  const bad = cases.filter(([x, want]) => fmtMult(x) !== want);
+  check(!bad.length && cases.every(([x]) => fmtMult(x).length <= 7) && fmtBig(1e21) === '1.00e21' && fmtBig(Infinity) === '∞', `fmtMult / fmtBig: ${bad.map(([x, w]) => `${x} → ${fmtMult(x)} (want ${w})`).join(', ') || 'ok'} · 1e21 → ${fmtBig(1e21)}`);
 }
 check(maxActive < 700, `audio voice budget exceeded in party mode: ${maxActive} active sources`);
 check(fx.rockets.length === 0 && fx.stars.length === 0 && fx.bolts.length === 0 && fx.queue.length === 0, 'fx styles left objects behind after the party RAID');

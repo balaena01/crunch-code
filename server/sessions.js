@@ -133,9 +133,11 @@ function compact(events) {
 
 function sanitizeDisplay(d = {}) {
   const info = d.info || {};
+  // stage: the colour stage the typing reached (0–6); the shared battle starts from it (server/battle.js)
+  const stage = Math.max(0, Math.min(6, Math.floor(Number(info.stage) || 0)));
   return {
     text: String(d.text || '').slice(0, 20000),
-    info: { power: Number(info.power) || 0, mult: Number(info.mult) || 1, lines: Number(info.lines) || 0 },
+    info: { power: Number(info.power) || 0, mult: Number(info.mult) || 1, lines: Number(info.lines) || 0, ...(stage ? { stage } : {}) },
     attachments: (Array.isArray(d.attachments) ? d.attachments : []).slice(0, 8).map((a) => ({
       kind: a.kind === 'image' ? 'image' : 'file',
       name: short(a.name, 120),
@@ -340,6 +342,7 @@ export class SessionStore {
     this.bossLines = null; // the BOSS's one-line description (server/boss-line.js), set by index.js
     this.scout = null; // the skill candidates after a turn (server/skills/suggest.js), set by index.js
     this.smith = null; // the skill sessions: the draft check after a turn, the review (server/skills/smith.js), set by index.js
+    this.battle = null; // the shared battle of every session (server/battle.js), set by index.js
     this.sessions = new Map();
     this.runs = new Map();
     this.subs = new Set();
@@ -544,7 +547,7 @@ export class SessionStore {
       turns: lean ? turns.map(leanTurn) : turns,
       turnsFrom: from,
       turnsTotal: s.turns.length,
-      run: run ? { turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, effort: run.effort, kind: run.kind || 'turn', origin: run.origin || null } : null,
+      run: run ? { turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, effort: run.effort, kind: run.kind || 'turn', origin: run.origin || null, ...(run.lane ? { lane: run.lane } : {}) } : null,
     };
   }
 
@@ -853,6 +856,7 @@ export class SessionStore {
     if (s.kind === 'skill' && this.smith) this.smith.beforeTurn(s); // its "install?" closes until this turn is over
     if (!auto && s.queueHold) s.queueHold = null;
     this.runs.set(id, run);
+    this.laneStart(s, run);
     s.updatedAt = now;
     this.save(s, true);
     this.broadcast(s);
@@ -928,6 +932,7 @@ export class SessionStore {
     s.messages.push({ role: 'user', content: String(content || character.action) });
     const run = { mark, turnId: `${s.id}-${s.turns.length + 1}-${now.toString(36)}`, startedAt: now, display: disp, events: [], listeners: new Set(), ac: new AbortController(), model: { ref: 'studio', label: 'STUDIO' }, effort: null, pending: new Map(), phase: 'prefill', activity: '🎨 STUDIO…', tokOut: 0, tokThink: 0, tools: 0, raid: null, answer: '', error: null, newMessages: null, lastBroadcast: 0, bcTimer: null, kind: 'character', gate: null, orch: null };
     this.runs.set(s.id, run);
+    this.laneStart(s, run);
     s.updatedAt = now;
     this.save(s, true);
     this.broadcast(s);
@@ -950,6 +955,30 @@ export class SessionStore {
     if (!run) return false;
     run.ac.abort();
     return true;
+  }
+
+  // ── the shared battle (server/battle.js): a lane per running turn ─────────
+  laneStart(s, run) {
+    run.lastEvAt = run.startedAt;
+    if (!this.battle) return;
+    try {
+      run.lane = this.battle.laneStart(s.id, run);
+    } catch (err) {
+      console.warn(`  ! battle: ${short(err && err.message, 200)}`);
+    }
+  }
+
+  // what the battle's clock needs to know about the running turns: is it waiting for you (an approval or a gate),
+  // how long since its last event, and the ids it waits on (BOSS DEFEAT BONUS)
+  battleRuns() {
+    const now = Date.now();
+    const out = [];
+    for (const [sid, run] of this.runs) {
+      const pending = [...run.pending.keys()];
+      if (run.gate) pending.push(run.gate.id);
+      out.push({ sid, blocked: pending.length > 0, quiet: Math.max(0, (now - (run.lastEvAt || run.startedAt)) / 1000), pending });
+    }
+    return out;
   }
 
   // ── A: the queue, B: steer ─────────────────────────────────────────────
@@ -1285,6 +1314,16 @@ export class SessionStore {
         if (this.runs.get(s.id) === run) this.broadcast(s);
       }, 400);
     }
+    // the shared battle: what this event is worth, for every session alike (server/battle.js). The time of the
+    // last event tells its clock whether the AI is at work right now
+    if (ev.type !== 'usage') run.lastEvAt = now;
+    if (this.battle && this.runs.get(s.id) === run) {
+      try {
+        this.battle.event(s.id, ev, { stopped: run.ac.signal.aborted });
+      } catch (err) {
+        console.warn(`  ! battle: ${short(err && err.message, 200)}`);
+      }
+    }
   }
 
   finish(s, run) {
@@ -1310,7 +1349,17 @@ export class SessionStore {
     else s.messages.length = Math.min(s.messages.length, run.mark); // never committed: drop the prompt and its reminders
     const endedAt = Date.now();
     const stats = { ms: endedAt - run.startedAt, tokOut: run.tokOut, tokThink: run.tokThink, tools: run.tools, raid: run.raid };
-    const rec = { id: run.turnId, startedAt: run.startedAt, endedAt, display: run.display, model: run.model, effort: run.effort, events: compact(run.events), outcome, stats, clientStats: null };
+    // the shared battle at this turn's end: what its SCORE needs (the multiplier, its POWER and MULT; a queued turn's
+    // added multiplier), kept with the turn and sent with stream.end
+    let battle = null;
+    if (this.battle) {
+      try {
+        battle = this.battle.laneEnd(s.id, outcome);
+      } catch (err) {
+        console.warn(`  ! battle: ${short(err && err.message, 200)}`);
+      }
+    }
+    const rec = { id: run.turnId, startedAt: run.startedAt, endedAt, display: run.display, model: run.model, effort: run.effort, events: compact(run.events), outcome, stats, clientStats: null, ...(battle ? { battle } : {}) };
     if (run.kind === 'orch') Object.assign(rec, { kind: 'orch', orch: run.orch || null });
     if (run.origin) rec.origin = run.origin;
     s.turns.push(rec);
@@ -1323,7 +1372,7 @@ export class SessionStore {
     clearTimeout(run.bcTimer);
     this.runs.delete(s.id);
     this.save(s, true); // on disk before anyone hears the turn is over
-    const end = { type: 'stream.end', t: endedAt, outcome, turnId: run.turnId };
+    const end = { type: 'stream.end', t: endedAt, outcome, turnId: run.turnId, ...(battle ? { battle } : {}) };
     for (const res of run.listeners) {
       writeSSE(res, end);
       res.end();
@@ -1420,7 +1469,8 @@ export class SessionStore {
     const lines = [];
     const events = lean ? leanEvents(run.events) : run.events;
     for (let i = Math.max(0, from | 0); i < events.length; i++) lines.push(sseLine(events[i]));
-    lines.push(sseLine({ type: 'stream.live', turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, origin: run.origin || null }));
+    // lane: the POWER and MULT this turn has in the shared battle (a queued turn goes on from the last turn's)
+    lines.push(sseLine({ type: 'stream.live', turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, origin: run.origin || null, ...(run.lane ? { lane: run.lane } : {}) }));
     out.write(lines.join(''));
     run.listeners.add(out);
     keepAlive(out);
@@ -1430,6 +1480,7 @@ export class SessionStore {
   feed(res) {
     sseHead(res);
     writeSSE(res, { type: 'sessions', sessions: this.list() });
+    if (this.battle) writeSSE(res, { type: 'battle', battle: this.battle.snapshot() });
     this.subs.add(res);
     keepAlive(res);
     res.on('close', () => this.subs.delete(res));

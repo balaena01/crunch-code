@@ -16,7 +16,7 @@ import { PermissionMenu, permOf } from './permission.js';
 import { replayTurn } from './replay.js';
 import { Attachments, thumbnail } from './attachments.js';
 import { Voice } from './voice.js';
-import { C, TIERS, fmt, fmtBig, estimateTokens, rarityOf, argsLabel, registerCard } from './theme.js';
+import { C, TIERS, fmt, fmtBig, fmtMult, estimateTokens, rarityOf, argsLabel, registerCard } from './theme.js';
 import { EquipStore, EquipMenu, paintEquipChip } from './equipments.js';
 import { t, applyStatic } from './i18n.js';
 import { PartySelect, PARTY_DEMO, rankUp } from './party.js';
@@ -28,6 +28,7 @@ import { Kujira } from './kujira.js';
 import { Mobile } from './mobile.js';
 import { startMarquee } from './marquee.js';
 import { Heat } from './heat.js';
+import { scoreOf, restoreAt, MAX_COLOR } from './battle-core.js';
 import { startPushPresence, onNotificationOpen } from './push.js';
 import { CutIn } from './cutin.js';
 import { refusalText } from './relics.js';
@@ -430,12 +431,12 @@ const arena = new Arena($('arena'), {
   econ,
   // a tap paid (arena.tapStrike): stage = the TAP RUSH step, so a longer rush throws more coins at the counter
   onReward: (amount, x, y, crit, stage = 0) => {
-    heat.tap(crit);
+    battleInput.tap(crit);
     econ.add(amount, 'click');
     flyCoins(Math.min(14, (crit ? 5 : 1) + stage * 2), { x, y });
   },
   onLoot: ({ amount, x, y, count, color }) => {
-    heat.hit(0.2);
+    battleInput.loot();
     const r = $('arena').getBoundingClientRect();
     econ.add(amount, 'loot');
     flyCoins(Math.min(14, count), { x: r.left + x, y: r.top + y }, color);
@@ -565,51 +566,177 @@ onNotificationOpen((url) => {
   if (hash && hash !== location.hash) location.hash = hash;
 });
 
-// the turn's score (input × battle × rank) and the screen's colour stage (heat.js)
+// the turn's score (input × battle × rank) and the screen's colour stage (heat.js). The battle is the server's,
+// shared by every session (server/battle.js): this page shows it and sends its own taps and loot
 const STAGE_TAG = ['', '4 COLOR', '16 COLOR', '256 COLOR', 'FULL COLOR', 'RAINBOW', 'RAINBOW MAX'];
+const stageTag = (stage) => (stage > MAX_COLOR ? `${STAGE_TAG[MAX_COLOR]} +${stage - MAX_COLOR}` : STAGE_TAG[Math.max(0, stage)] || '');
+const calmFx = () => settings.fx === 2 || matchMedia('(prefers-reduced-motion: reduce)').matches;
 const heat = new Heat({
   root: document.documentElement,
   stageLabel: $('stage-name'),
-  onStageUp: (stage) => {
-    if (!heat.run) return; // the result's own peak is part of the result screen
-    colorUp(stage);
-  },
+  onStageUp: (stage, from, by) => colorUp(stage, { by }),
 });
+// a session's name for a line about it ("◇ title")
+const sesName = (id) => {
+  const s = hub.get(id);
+  return s ? `${s.sigil} ${s.title}` : '';
+};
 
 // COLOR UP: the battle unlocked more colours. Its own sound (a chip run that grows with the stage), a band of
 // the new palette sweeping the screen, the banner, the stage name flashing, and くじら from FULL COLOR up.
-const WASH_CELLS = [0, 4, 16, 24, 32, 40, 48];
-function colorUp(stage) {
-  const tag = STAGE_TAG[stage];
-  quest('✦', `COLOR UP · ${tag} · BATTLE ×${heat.battle.toFixed(1)}`, C.lemon);
-  sfx.colorUp(stage);
+// by: the session whose work raised it ('you': a tap on this or another page). Raised by a session you are not
+// looking at, it is quieter: half the sound, no くじら, no shaking, small sparks, and the band names that session.
+function colorUp(stage, { by = null } = {}) {
+  const tag = stageTag(stage);
+  const soft = !!by && by !== 'you' && by !== focusId;
+  const who = soft ? sesName(by) : '';
+  quest('✦', `COLOR UP · ${tag} · BATTLE ×${fmtMult(heat.battle)}${who ? ` · ${who}` : ''}`, C.lemon);
+  if (document.hidden) return;
+  sfx.colorUp(stage, { soft });
   const name = $('stage-name');
   name.classList.remove('stage-pop');
   void name.offsetWidth;
   name.classList.add('stage-pop');
-  if (stage >= 4) setTimeout(() => cutin.show('peak', { stage, text: tag }), 380);
-  // the band carries its own label, so it never waits behind another banner (a NEW CARD, a JACKPOT)
-  const wash = $('colorwash');
-  if (!wash) return;
-  if (settings.fx === 2 || matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    showBanner(tag, { level: 2, color: C.lemon, sub: `BATTLE ×${heat.battle.toFixed(1)}`, kind: 'combo', entrance: 'slam' }); // CALM: sound + label
+  if (stage >= 4 && !soft) setTimeout(() => cutin.show('peak', { stage: Math.min(MAX_COLOR, stage), text: tag }), 380);
+  if (calmFx()) {
+    showBanner(tag, { level: soft ? 1 : 2, color: C.lemon, sub: `BATTLE ×${fmtMult(heat.battle)}${who ? ` · ${who}` : ''}`, kind: 'combo', entrance: 'slam' }); // CALM: sound + label
     return;
   }
-  const level = stage >= 5 ? 3 : 2;
-  fx.celebrate({ x: window.innerWidth / 2, y: window.innerHeight * 0.2, level, color: C.lemon, rainbow: stage >= 5, styles: pickStyles('combo', level, stage) });
-  appShake = Math.max(appShake, [0, 3, 5, 7, 10, 14, 18][stage]);
+  const shown = Math.min(MAX_COLOR, stage);
+  const level = soft ? 1 : shown >= 5 ? 3 : 2;
+  fx.celebrate({ x: window.innerWidth / 2, y: window.innerHeight * 0.2, level, color: C.lemon, rainbow: shown >= 5, styles: pickStyles('combo', level, shown) });
+  if (!soft) appShake = Math.max(appShake, [0, 3, 5, 7, 10, 14, 18][shown]);
+  paintWash(shown, tag, `BATTLE ×${fmtMult(heat.battle)}${who ? ` · ${who}` : ''}`);
+}
+
+// the band of a colour stage's palette sweeping the screen, with its label. It carries its own label, so it never
+// waits behind another banner (a NEW CARD, a JACKPOT)
+const WASH_CELLS = [0, 4, 16, 24, 32, 40, 48];
+function paintWash(stage, tag, sub, { long = false } = {}) {
+  const wash = $('colorwash');
+  if (!wash || stage <= 0) return;
   // the palette as cells: 4 / 16 hard colours, then more and more of the spectrum; RAINBOW keeps moving
   const n = WASH_CELLS[stage] || 4;
   const FIXED = [C.ink, C.cyan, C.pink, C.lemon];
   wash.innerHTML = Array.from({ length: n }, (_, i) => {
     const col = stage <= 1 ? FIXED[i % 4] : `hsl(${Math.round((i / n) * 360)} ${stage <= 2 ? 70 : 90}% ${stage <= 2 ? 55 : 60}%)`;
     return `<i style="background:${col};animation-delay:${Math.round((i / n) * 260)}ms"></i>`;
-  }).join('') + `<b class="cw-label">${escHtml(tag)}<small>BATTLE ×${heat.battle.toFixed(1)}</small></b>`;
+  }).join('') + `<b class="cw-label${long ? ' cw-long' : ''}">${escHtml(tag)}<small>${escHtml(sub)}</small></b>`;
   wash.dataset.stage = String(stage);
   wash.classList.remove('show');
   void wash.offsetWidth;
   wash.classList.add('show');
 }
+
+// The shared battle's event (/api/events → SessionHub.onBattle): the HUD's numbers, the tabs of the sessions whose
+// work counted, a combo a failed turn broke, the end of the battle, and the BOSS DEFEAT BONUS
+function onBattle(v) {
+  if (REPLAY) return;
+  if (v.restore) playBonus(v.restore);
+  heat.setBattle(v, v.upBy || null);
+  if (v.hitsBy && !document.hidden && !calmFx()) for (const id of Object.keys(v.hitsBy)) if (id !== focusId) bar.hit(id);
+  if (v.broke && v.broke.combo >= 2) quest('✗', `${sesName(v.broke.sid) || 'TURN'} · COMBO ${fmt(v.broke.combo)} → 0`, C.red);
+  if (v.ended) {
+    const e = v.ended;
+    const sec = Math.round((e.ms || 0) / 1000);
+    const time = `${Math.floor(sec / 3600)}:${String(Math.floor(sec / 60) % 60).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+    const line = `PEAK ×${fmtMult(e.peak)} · COMBO ${fmt(e.maxCombo)} · ${fmt(e.turns)} TURNS · ${fmt(e.sessions)} SESSIONS · ${time}`;
+    quest('⚑', `BATTLE END · ${line}`, C.cyan);
+    if (!document.hidden) {
+      sfx.sparkle({ vol: 0.025 });
+      // no RESULT on this page right now (the last turn to end was not the one shown here): a small band
+      if (!turn && arena.scene !== 'clear') showBanner('BATTLE END', { level: 1, color: C.cyan, sub: line, kind: 'combo' });
+    }
+  }
+  paintBonusGhost();
+}
+
+// BOSS DEFEAT BONUS: every running session had waited for you, and the numbers sagged meanwhile. The answer brought
+// them back to where they were (the server did it). This page counts the HUD up from the low point to there: the
+// colour climbs a stage at a time with a short run each, the tally ticks climb, then the banner lands. Answered in
+// the session on screen: the full show (the PARRY's own effect plays first). Answered on a card or on another device:
+// the count-up with half the sound, no banner.
+function playBonus(r) {
+  const here = r.sid === focusId;
+  const who = here ? '' : sesName(r.sid);
+  const title = r.decision === 'deny' ? 'DODGE BONUS!' : 'BOSS DEFEAT BONUS!';
+  const sub = `×${fmtMult(r.from.mult)} → ×${fmtMult(r.to.mult)} · COMBO ${fmt(r.from.combo)} → ${fmt(r.to.combo)} · ${t('main.bonus.waited', { n: r.waited || 0 })}`;
+  quest('⚔', `${title.replace('!', '')} · ${who ? `${who} · ` : ''}×${fmtMult(r.from.mult)} → ×${fmtMult(r.to.mult)} · COMBO ${fmt(r.from.combo)} → ${fmt(r.to.combo)} · ${r.waited || 0}s`, C.lemon);
+  if (document.hidden || calmFx()) {
+    if (!document.hidden) sfx.tally(8, 0.4, 0, here ? 1 : 0.5);
+    if (here && !document.hidden) showBanner(title, { level: 2, color: C.lemon, sub, kind: 'combo' });
+    return;
+  }
+  const stages = Math.max(0, r.to.stage - r.from.stage);
+  const delay = here ? 0.3 : 0;
+  const dur = heat.playRestore(r, delay);
+  sfx.tally(10 + stages * 3, dur, delay, here ? 1 : 0.5);
+  // one short run for each stage regained, at the moment the count-up reaches it
+  for (let i = 1; i <= stages; i++) {
+    let p = 0;
+    while (p < 1 && restoreAt(r, p).stage < r.from.stage + i) p += 0.01;
+    sfx.regainStep({ t: delay + p * dur, step: Math.min(MAX_COLOR, r.from.stage + i) + Math.max(0, r.from.stage + i - MAX_COLOR), soft: !here });
+  }
+  if (!here) return;
+  setTimeout(() => {
+    const level = stages >= 4 ? 4 : stages >= 2 ? 3 : 2;
+    if (stages >= 4) cutin.show('peak', { stage: Math.min(MAX_COLOR, r.to.stage), text: title });
+    if (!stages) return celebrate(level, title, { sub, color: C.lemon, kind: 'combo' });
+    // colour stages came back: the band of that stage's palette carries the title (one label on the screen, not a
+    // banner on top of the band), with the celebration's sound and sparks
+    lastCelebration = { at: performance.now(), level };
+    sfx.celebrate(level, 'combo', {});
+    fx.celebrate({ x: window.innerWidth / 2, y: window.innerHeight * 0.32, level, color: C.lemon, rainbow: r.to.stage >= 5, styles: pickStyles('combo', level, Math.min(MAX_COLOR, r.to.stage)) });
+    appShake = Math.max(appShake, [0, 3, 6, 10, 14, 20][level]);
+    paintWash(Math.min(MAX_COLOR, r.to.stage), title, `${stageTag(r.to.stage)} · ×${fmtMult(r.from.mult)} → ×${fmtMult(r.to.mult)} · ${t('main.bonus.waited', { n: r.waited || 0 })}`, { long: true });
+  }, (delay + dur) * 1000);
+}
+
+// "BONUS ×48.0": while every running session waits for you, what an answer brings back (the HUD, the BOSS dialog,
+// the card of another session)
+let bonusShown = '';
+function paintBonusGhost() {
+  const h = heat.held;
+  const text = h ? `BONUS ×${fmtMult(h.mult)}` : '';
+  if (text === bonusShown) return;
+  bonusShown = text;
+  for (const id of ['bonus-ghost', 'enc-bonus']) {
+    const el = $(id);
+    if (!el) continue;
+    el.textContent = text;
+    el.hidden = !text;
+  }
+  xboss.setBonus(text);
+}
+
+// the taps and loot of this page's arena go to the shared battle, a quarter of a second at a time
+const battleInput = {
+  n: { taps: 0, crits: 0, loot: 0 },
+  timer: 0,
+  tap(crit) {
+    if (REPLAY) return heat.localTap(crit);
+    this.n.taps++;
+    if (crit) this.n.crits++;
+    this.later();
+  },
+  loot() {
+    if (REPLAY) return;
+    this.n.loot = Math.min(5, this.n.loot + 1);
+    this.later();
+  },
+  later() {
+    if (this.timer) return;
+    this.timer = setTimeout(() => this.send(), 250);
+  },
+  send() {
+    this.timer = 0;
+    const n = this.n;
+    const body = { taps: Math.min(40, n.taps), crits: Math.min(40, n.crits, n.taps), loot: n.loot };
+    this.n = { taps: 0, crits: 0, loot: 0 };
+    if (!heat.live || (!body.taps && !body.loot)) return; // no turn runs anywhere: taps pay Cr, not the battle
+    api('POST', '/api/battle/input', body).catch(() => {});
+  },
+};
 
 // STREAK: clears in a row (economy.js). Shown under the screen stage while it lasts; it multiplies the SCORE.
 let streakShown = '';
@@ -634,7 +761,9 @@ const STREAK_MARKS = [3, 5, 10, 15, 20];
 const composer = new Composer({
   el: $('input'),
   onStage: (stage) => heat.typing(stage),
-  onLaunch: (info) => heat.start(info),
+  // SEND: the typing's POWER, MULT and colour stage go to the server with the prompt (display.info); the shared
+  // battle starts from them there (server/battle.js). REPLAY keeps its battle on this page
+  onLaunch: (info) => REPLAY && heat.localStart(info),
   sfx,
   fx,
   econ,
@@ -837,40 +966,6 @@ function liveLine(T, ev) {
   }
 }
 
-// what counts in the battle (heat.js): weights ≈ how much each event is worth
-function battleHit(ev) {
-  switch (ev.type) {
-    case 'tool.call':
-      heat.hit(0.06);
-      break;
-    case 'tool.result':
-      if (ev.ok !== false) heat.hit(0.1);
-      break;
-    case 'approval.resolved':
-      heat.hit(ev.decision === 'deny' ? 0.12 : 0.4); // a PARRY is the big one
-      break;
-    case 'approval.auto':
-      heat.hit(0.12);
-      break;
-    case 'workflow.update':
-      if (ev.memberId && ev.status === 'done') heat.hit(0.4);
-      break;
-    case 'orch.dispatch.end':
-      if (ev.outcome === 'done' || ev.outcome === 'ok') heat.hit(0.25);
-      break;
-    case 'orch.verdict':
-      if (ev.success) heat.hit(0.3);
-      break;
-    case 'text.delta':
-      heat.write(estimateTokens(ev.text));
-      break;
-    case 'thinking.delta':
-      heat.write(estimateTokens(ev.text), true);
-      break;
-    default:
-  }
-}
-
 // FIRST TOKEN: the first thing the model sends that can be shown (thinking text, reply text or a tool call),
 // once per step, timed from that step's prefill.start on the server's clock (events carry t; a phone in the
 // background gets them in a burst, so its own clock could say 0.00 s). The end of the prefill does not count:
@@ -892,7 +987,9 @@ function handle(ev) {
   if (ev.type !== 'usage') T.lastEvAt = performance.now(); // the AI is not quiet (see the waiting check in loop)
   viewEvent(T.view, ev);
   liveLine(T, ev);
-  battleHit(ev);
+  // what an event is worth in the battle is counted by the server for every session (server/battle.js); REPLAY
+  // has no server turn and counts it here
+  if (REPLAY) heat.localEvent(ev);
   switch (ev.type) {
     case 'step.start':
       if (ev.step > 1) quest('↻', `STEP ${ev.step}`, C.dim);
@@ -1127,10 +1224,7 @@ async function runTurn(text, info) {
   if (REPLAY) return runReplay(text, info, sent);
 
   const id = focusId || (await ensureSession());
-  if (!id) {
-    heat.cancel();
-    return;
-  }
+  if (!id) return;
   const content = attachments.buildContent(text);
   const display = { text, info, attachments: await displayAttachments(sent) };
   transcript.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove());
@@ -1147,7 +1241,6 @@ async function runTurn(text, info) {
   } catch (err) {
     sendingTo = null;
     if (focusId === id) setBusy(false);
-    heat.cancel();
     transcript.addSystem(t('main.sys.sendFailed', { error: escHtml(err.message) }));
     sfx.deny();
     return;
@@ -1189,7 +1282,8 @@ async function joinElsewhere(id) {
 //    mock; never a RAID turn). Without it the TELL NOW button is not shown, and the key still sends: the server
 //    queues it as A and says so.
 // Neither touches the battle: no drill, no POWER carried, the HUD stays the battle's. A turn started from the
-// queue goes on from where the last battle stopped (heat.resume), not from the typing.
+// queue goes on from the POWER and MULT of the session's last turn, in the shared battle as it is (server/battle.js
+// lane), not from the typing; its SCORE counts only the multiplier it added.
 const QUEUE_MAX = 3;
 let resumeTurnId = null; // a turn this page started from the queue: it goes on from the last battle (attachRun)
 async function sendWhileBusy(text, { steer = false } = {}) {
@@ -1230,12 +1324,11 @@ async function sendWhileBusy(text, { steer = false } = {}) {
   }
 }
 
-// a turn that began from a queued prompt: the battle goes on from the run that ended last (heat.resume), so the
-// arena's drill uses the battle's POWER, not the typing's. typed: the start when there is no run to go on from
-function startFromQueue(T, typed) {
+// a turn that began from a queued prompt: it goes on from the session's last turn in the shared battle (the server's
+// lane: its POWER and MULT), so the arena's drill uses those, not the typing's
+function startFromQueue(T, lane) {
   if (resumeTurnId === T.turnId) resumeTurnId = null;
-  heat.resume(typed);
-  if (heat.run) T.info = { power: heat.run.power, mult: heat.run.mult, lines: 0 };
+  if (lane && lane.resumed) T.info = { power: lane.power, mult: lane.mult, lines: 0 };
   quest('⏭', t('main.queue.startedQuest'), C.cyan);
 }
 
@@ -1471,10 +1564,8 @@ function attachRun(id, run, { own = false, info = null } = {}) {
   T.fromQueue = fromQueue;
   turn = T;
   setBusy(true);
-  const typed = { power: (d.info && d.info.power) || 0, mult: (d.info && d.info.mult) || 1, stage: 0 };
-  // from the queue: the battle goes on from the last one, the typing does not count (heat.js resume)
-  if (fromQueue) startFromQueue(T, typed);
-  else if (!heat.run) heat.start(typed);
+  // the shared battle goes on as it is (the server's); a turn from the queue takes the last turn's POWER and MULT
+  if (fromQueue) startFromQueue(T, run.lane || null);
   if (!own) {
     const s = hub.get(id);
     quest('↻', t('main.quest.join', { name: s ? `${s.sigil} ${s.title}` : id }), C.cyan);
@@ -1510,12 +1601,12 @@ function attachRun(id, run, { own = false, info = null } = {}) {
           T.lastSeq = ev.seq;
         }
         if (ev.type === 'stream.live') {
-          // the server says only now that this turn came from the queue: the battle goes on from the last one
+          // the server says only now that this turn came from the queue: it goes on from the session's last turn
           if (ev.origin === 'queue' && !T.fromQueue) {
             T.fromQueue = true;
             if (T.userEl) transcript.markQueued(T.userEl);
-            startFromQueue(T, null);
-          }
+            startFromQueue(T, ev.lane || null);
+          } else if (T.fromQueue && ev.lane && ev.lane.resumed) T.info = { power: ev.lane.power, mult: ev.lane.mult, lines: 0 };
           linkUp(T);
           if (!T.live) {
             T.live = true;
@@ -1610,16 +1701,18 @@ function linkRetry(fresh = true) {
 async function endedWhileAway(T, id) {
   showLink(null);
   let outcome = 'ok';
+  let battle = null; // the shared battle at its end, kept with the stored turn (its SCORE)
   try {
     const d = await api('GET', `/api/sessions/${id}?last=1`);
     const rec = (d.turns || []).find((r) => r.id === T.turnId);
     outcome = rec ? (rec.outcome === 'ok' ? 'ok' : rec.outcome === 'aborted' ? 'aborted' : 'error') : d.session && d.session.lastOutcome === 'error' ? 'error' : 'ok';
+    battle = (rec && rec.battle) || null;
   } catch {
     /* the outcome stays unknown: shown as cleared, the stored turn below says the rest */
   }
   if (turn !== T) return;
   quest('↻', t('main.link.endedAway'), C.cyan);
-  finishTurn({ outcome });
+  finishTurn({ outcome, battle });
   if (focusId === id) focusSession(id, { force: true }); // the LOG gets the whole stored turn
 }
 
@@ -1792,7 +1885,7 @@ function detachTurn() {
   hideEncounter();
   setBusy(false);
   mobile.hideHints();
-  heat.cancel(); // you left the turn: its colour cools down
+  // the shared battle goes on: the turn still runs on the server and counts there (server/battle.js)
 }
 
 function stopTurn() {
@@ -1847,7 +1940,11 @@ function finishTurn(end = {}) {
   const bestBefore = econ.streak.best || 0;
   const streak = cleared ? econ.streakClear(T.startWall || Date.now()) : 0;
   const lostStreak = T.failed && !T.aborted ? econ.streakBreak() : 0;
-  const score = heat.finish({ rank, ok: cleared, streak, streakMult: streakMult(streak) });
+  // the shared battle at the turn's end comes from the server with stream.end (end.battle: the multiplier, the
+  // turn's POWER and MULT; a queued turn's added multiplier). REPLAY's comes from this page's own battle
+  const battleAtEnd = end.battle || (REPLAY ? heat.localEnd(outcome) : null);
+  const score = scoreOf(battleAtEnd, { rank, ok: cleared, streak, streakMult: streakMult(streak) });
+  heat.result({ rank, ok: cleared });
   const scoreBonus = score && score.score ? Math.round(Math.sqrt(score.score) * 2 * econ.effect('dividend')) : 0;
   const stats = {
     score,
@@ -3313,6 +3410,7 @@ async function exportSession(id) {
 
 const hub = new SessionHub({
   onChange: (meta, prev, initial) => onSessionChange(meta, prev, initial),
+  onBattle: (v) => onBattle(v),
   onRemove: (id) => {
     bar.render();
     switcher.refresh();
@@ -4309,33 +4407,58 @@ function battleBox(dt) {
   battleBoxT = 0.15;
   renderStreak();
   const idle = composer.combo === 0 && composer.power === 0 && !$('input').value;
-  const R = heat.run;
-  // while the AI works the battle keeps the box, even with a draft in the input (composer.js: a quiet draft)
-  if (R && (busy || idle)) {
+  // the shared battle (server/battle.js) has the box while a turn runs anywhere, and while it holds and cools after
+  // the last one; while the AI works on this page it keeps the box even with a draft in the input (composer.js)
+  if (heat.on && (busy || idle)) {
     battleShown = true;
-    $('combo').textContent = fmt(heat.combo);
+    const n = heat.numbers();
+    $('combo').textContent = n.combo >= 100000 ? fmtBig(n.combo) : fmt(n.combo);
     $('tier').textContent = 'BATTLE';
-    $('mult').textContent = `×${heat.battle.toFixed(2)}`;
-    $('power').textContent = fmt(Math.round(R.power * R.mult * heat.battle));
+    $('mult').textContent = `×${fmtMult(n.mult)}`;
+    $('power').textContent = fmtBig(n.power);
     $('combo-box').classList.add('battle');
+    $('combo-box').classList.toggle('cooling', heat.view.state === 'after');
+    paintLanes();
   } else if (battleShown && !busy) {
     battleShown = false;
-    $('combo-box').classList.remove('battle');
+    $('combo-box').classList.remove('battle', 'cooling');
+    paintLanes(true);
     composer.render(); // back to the typing numbers
   }
+  paintBonusGhost();
+}
+
+// next to POWER: the sessions whose turns are in it now (their sigils in their own colour; past four, "+N")
+let lanesShown = '';
+function paintLanes(clear = false) {
+  const el = $('power-lanes');
+  if (!el) return;
+  const lanes = clear || !heat.view ? [] : heat.view.lanes || [];
+  const key = lanes.map((l) => l.sid).join(',');
+  if (key === lanesShown) return;
+  lanesShown = key;
+  el.hidden = !lanes.length;
+  el.textContent = '';
+  for (const l of lanes.slice(0, 4)) {
+    const s = hub.get(l.sid);
+    const i = document.createElement('i');
+    i.textContent = s ? s.sigil : '◆';
+    if (s) i.style.color = hueColor(s);
+    el.appendChild(i);
+  }
+  if (lanes.length > 4) el.appendChild(document.createTextNode(`+${lanes.length - 4}`));
+  el.title = t('main.battle.lanes', { names: lanes.map((l) => sesName(l.sid) || '?').join(' / ') });
 }
 
 // Waiting for the AI: a turn runs, no BOSS or PARTY SELECT waits on you, and no event has come for a while.
-// The arena shows it (WAITING + seconds + a soft tick, after arena.WAIT_AFTER s), and after COMBO_HOLD_AFTER s
-// the battle clock stops, so the COMBO does not run out while the AI thinks or a command runs.
-const COMBO_HOLD_AFTER = 2;
+// The arena shows it (WAITING + seconds + a soft tick, after arena.WAIT_AFTER s). The battle's own clock is the
+// server's: it stops while some session's AI works and nothing has come from any session for 2 s (battle-core.js)
 function quietSeconds(now) {
   const T = turn;
   if (!T || !T.live || !busy || encounter.active || party.pendingGate || rulesReview.pendingGate || T.lastEvAt == null) return 0;
   if (T.link && T.link.cut) return 0; // the connection is lost: that box shows instead of WAITING
   return Math.max(0, (now - T.lastEvAt) / 1000);
 }
-const linkCut = () => !!(turn && turn.link && turn.link.cut);
 
 let rainbowHue = 190;
 let mobileSyncT = 0;
@@ -4345,7 +4468,9 @@ function loop(now) {
   lastT = now;
   const quiet = quietSeconds(now);
   arena.waiting(quiet);
-  heat.tick(dt, { waiting: quiet >= COMBO_HOLD_AFTER || linkCut() }); // a lost connection is waiting too
+  // the battle's clock is the server's (it stops while some AI works quietly); this moves the S rank's moment and a
+  // BOSS DEFEAT BONUS count-up on, and REPLAY's own battle
+  heat.tick(dt, { quiet });
   const warmth = Math.max(composer.tick(dt), heat.heat() * 0.85).toFixed(3);
   if (warmth !== heatShown) {
     heatShown = warmth;
@@ -4355,7 +4480,8 @@ function loop(now) {
   // the rainbow tiers cycle the colour tokens themselves (style.css reads --cyc); low-flash mode slows it right down
   const tierNow = Number(root.dataset.tier || 0);
   if (tierNow >= 5) {
-    rainbowHue = (rainbowHue + dt * (settings.lowFlash ? 12 : tierNow === 6 ? 120 : 45)) % 360;
+    // past RAINBOW MAX ("+N") the colours turn a little faster for every stage more (not in low-flash mode)
+    rainbowHue = (rainbowHue + dt * (settings.lowFlash ? 12 : tierNow === 6 ? Math.min(240, 120 + heat.over() * 15) : 45)) % 360;
     root.style.setProperty('--cyc', rainbowHue.toFixed(0));
   }
   const kujiraOn = settings.kujira !== false;
@@ -4537,6 +4663,17 @@ if (params.has('hazard')) {
     ? { id: 'dev-hazard', tool: 'write_file', target: 'AGENTS.md', prohibited: { builtin: true, kind: 'write', hits: [{ id: 'builtin:instructions', builtin: true, kind: 'path', pattern: 'AGENTS.md', path: 'AGENTS.md' }], items: [], diff: '… 12 lines\n  ## Writing\n- - Short sentences.\n+ - Short sentences, no metaphors.\n  - Code and comments in English.', why: 'I will add one writing rule to AGENTS.md.' } }
     : { id: 'dev-hazard', tool: 'run_command', target: kind === 'long' ? long : 'cd web && git add -A && git commit -m "wip"', prohibited: { builtin: false, kind: 'command', hits: [{ id: item.id, text: item.text, builtin: false, kind: 'command', pattern: 'git add -A', unit: { text: 'git add -A', via: kind === 'long' ? 'bash -c' : '' } }], items: [item], why: 'I will stage everything and commit.' } };
   setTimeout(() => openEncounter(ev), 1500);
+}
+// dev: ?bonus=demo plays a BOSS DEFEAT BONUS on this page only (×12.3 → ×48.0; ?bonus=dodge: DODGE BONUS). The
+// HUD shows a made-up battle for it; nothing is sent to the server
+if (params.has('bonus')) {
+  setTimeout(() => {
+    const from = { mult: 12.3, combo: 0, stage: 4, color: 4, over: 0, power: 3075 };
+    const to = { mult: 48, combo: 58, stage: 5, color: 5, over: 0, power: 12000 };
+    // as onBattle does it: the count-up first, then the battle's new numbers (so the regained stages are no COLOR UP)
+    playBonus({ from, to, waited: 42, sid: focusId, decision: params.get('bonus') === 'dodge' ? 'deny' : 'allow' });
+    heat.setBattle({ state: 'live', ...to, lanes: [], held: null, peak: 48, maxCombo: 58, turns: 1, sessions: 1 });
+  }, 1800);
 }
 // dev: ?switcher opens SESSION SELECT, ?options=agent opens OPTIONS on a section
 if (params.has('switcher')) setTimeout(() => switcher.open(), 1500);

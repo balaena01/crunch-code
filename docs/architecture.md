@@ -6,6 +6,7 @@
 server/
   index.js    HTTPサーバー、静的配信、API のルーティング、リクエストの検査（オリジン / Host）
   sessions.js セッション: サーバー側で並列に実行、状態の導出、保存と復元、SSE の配信
+  battle.js   共通バトル: 全部のセッションで1つの倍率・BATTLE・POWER・色の段。時計、DATA_DIR/battle.json、/api/events の battle（計算は web/js/battle-core.js）
   settings.js プロバイダ・モデル・作業フォルダの登録（既定値 < config.json < 環境変数）、フォルダブラウザ
   prompt.js   AI が読むもの: system prompt、AGENTS.md の読み込み、日付・ブランチの reminder、API 用のメッセージ整形
   agent.js    OpenAI互換のストリーミング・エージェントループ（DeepSeekの reasoning_content / cache hit に対応）。最後の答えの x-ratelimit-* ヘッダーをエンドポイントごとに覚える
@@ -27,6 +28,8 @@ web/
   js/grimoire.js    📜 GRIMOIRE（AI に渡す system prompt・ツール・AGENTS.md・環境の表示）
   js/usage.js       ◔ USAGE（エージェントごとのカードを先に出し、読めたものから埋める。各枠の下に使い切る時刻の予測）
   js/composer.js    コンボエンジン
+  js/battle-core.js 共通バトルの計算だけ（サーバーと画面の両方が使う。DOM も時計も使わない）
+  js/heat.js        画面の色の段と HUD のバトルの数（サーバーの値を出す。BOSS DEFEAT BONUS の数え上げ）
   js/arena.js       フェーズ別のシーン（canvas）
   js/audio.js       ASMRサウンドエンジン（soundState() / testSound() は OPTIONS → SOUND 用）
   js/fx.js          全画面パーティクル、コインの飛行、ポップアップ文字
@@ -42,7 +45,9 @@ web/
 ## API
 
 ```
-GET  /api/events                     全セッションの状態（SSE: sessions → session / session.removed）
+GET  /api/events                     全セッションの状態（SSE: sessions → battle → session / session.removed / battle）
+GET  /api/battle                     共通バトルの今の値 → {battle}
+POST /api/battle/input {taps, crits, loot}   ARENA のタップと宝箱（taps 0–40、crits ≤ taps、loot 0–5）。どれかのターンが動いている間だけ数える → {ok, counted}
 GET  /api/sessions                   一覧        POST /api/sessions {title?, workspace?, modelRef?, effort?}  新規
 GET  /api/sessions/:id[?last=N]      詳細（保存済みターン + 実行中のターン）。last で最新 N ターンだけ（turnsFrom / turnsTotal 付き）
 GET  /api/sessions/:id/turns?before=K&limit=N   K 番目より前の N ターン（上へスクロールしたとき）
@@ -104,7 +109,22 @@ steer.queued {ids}       ← AI が読む前にターンが終わった指示（
 error {message}
 ```
 
-`stream.live` は `origin`（`'queue'` か `null`）を持つ。
+`stream.live` は `origin`（`'queue'` か `null`）と `lane`（共通バトルでのこのターンの `{power, mult, resumed}`）を持つ。`stream.end` と保存したターンは `battle`（ターンの終わりの共通バトル: `{mult, stage, color, over, power, inMult, resumed, gained, broke}`）を持つ。
+
+## 共通バトル（`server/battle.js`・`web/js/battle-core.js`）
+
+全部のセッションで1つのバトル。PC とスマホで同じ数が見え、読み込み直しても消えない。
+
+- **状態**: `idle`（どのターンも動いていない）・`live`（どれかが動いている）・`after`（全部止まった。`HOLD` 3.2 秒保ち、そのあと `COOL` 2.2 秒ごとに色の段を1つ下げる。1段ずつ必ず下がるように、倍率はその段の中の位置を保って下げる `oneStageDown`）。`after` の間にターンが始まれば、そこから続く。
+- **レーン**: 動いているターン1つにつき1つ（`sessions.js` の `startTurn`・`startStudioTurn` → `laneStart`、`finish` → `laneEnd`）。`{power, mult}` は `display.info` から。`origin: 'queue'` のターンは、同じセッションの前のターンの `power`・`mult` を引き継ぐ（`resumed`）。入力の段（`display.info.stage`、0–6）は、`queue` でないターンだけ `start` を上げる。
+- **当たり**: `onEvent` の最後に `battle.event(sid, ev)`。重み（`HIT`）: tool.call 0.06、tool.result（ok）0.1、PARRY 0.4、DODGE 0.12、approval.auto 0.12、RAID のメンバー撃破 0.4、orch.dispatch.end（done / ok）0.25、orch.verdict（success）0.3、文章 400 トークンごとに 0.04（思考は半分）、ARENA の宝箱 0.2。どのセッションも同じ。1つの当たりの増え方 = 重み × min(1.5, 1 + コンボ / 40)。上限はない。
+- **数えるターン**: `SessionStore` が動かす全部のターン（ふつう・スキル作り・キャラの STUDIO・RAID）。RAID は、セッションのターンに届くイベント（メンバー・作業役の終わり・判定・作業役の承認）を数える。Swarm（`server/swarm/`）は数えない。
+- **時計**（`battleRuns()` の値で `tick`）: 作業中のターンが1つでもあり、どのターンからも 2 秒以上イベントがなければ止まる。全部のターンがあなた待ち（承認・ゲート）なら進む。進んでいて 10 秒当たりがなければ、倍率が 1 秒に 3.5% ずつ下がる。コンボは 6 秒で切れる。
+- **BOSS DEFEAT BONUS**: 全部のターンがあなた待ちになった瞬間に `held = {battle, combo, start, pending}`。`pending` のどれかの答え（`approval.resolved`・`orch.party.resolved`・`rules.review.resolved`）で、倍率・コンボ・`start` を `held` まで戻し、そのあと答えの当たりを足す。下がっていたときだけ `restore: {from, to, waited, sid, decision}` を次の `battle` イベントに入れる。`pending` が全部、答えなしに消えたら（STOP・失敗）`held` を捨てる。STOP で閉じた承認（拒否として閉じる）は答えに数えない。
+- **色の段**: `start` + 倍率の段。倍率の段は ×2・×4・×8 で1つずつ、そこから ×3 ごと（`threshold(k)`）。上限はない。画面は 6 まで、6 を超えた分は `over`。
+- **失敗**: `error` で終わったターンはコンボだけ 0 にする（`broke`）。`aborted` は何も変えない。
+- **`battle` イベント**（`/api/events`）: `{state, mult, combo, stage, color, over, power, lanes:[{sid, power}], held, peak, maxCombo, turns, sessions, startedAt, endedAt, seq, hitsBy, upBy, broke?, restore?, ended?}`。当たりがある間は 0.15 秒に1回まで。段・状態・`held`・レーンが変わったとき、コンボが切れたとき、BONUS のときはすぐ。`ended`（BATTLE END）は `after` になって 1 秒後に1回（すぐ次のターンが始まる預かりのときに出さないため）。
+- **保存**: `DATA_DIR/battle.json`。変わってから 2 秒後と、サーバーを止めるとき。起動したときは、動いていたバトルを `after` として読み、止まっていた時間の分だけ冷ます。
 
 ### 「常に許可」の単位（`server/approvals.js`・`server/tools.js` の `commandHeads`）
 
@@ -165,8 +185,8 @@ error {message}
   - BOSS の間はターンが終わっていない（`finish()` が来ない）ので、送らない。
   - 起動時（`load`）は `s.queue` を戻すだけで、送らない。
   - 送れなかったら（作業フォルダがない、キーがない など）、先頭に戻して保存し、全体の流れ（`/api/events`）に `{ type: 'queue.error', sessionId, message }` を送る。
-- **`origin: 'queue'`**: 預けた指示から始まったターンの `run.origin`。載る場所は `meta.running.origin`、`GET /api/sessions/:id` の `run.origin`、`stream.live` の `origin`、ターンの記録の `origin`（実行中の保存では `partial.origin`）。画面はこれを見て、バトルを前のターンの続きから始め（`heat.resume`）、YOU の行に「⏭」を出す。
-- **SCORE**: `heat.resume` で始めた run は `resumed: true` を持ち、`hit`・`tap` で足した BATTLE を `gained` に数える。`heat.finish` は、その run の SCORE を `POWER × MULT × gained × RANK × STREAK` で出す（ふつうの run は `gained` の代わりに BATTLE 全体）。返り値の `resumed: true` を見て、RESULT・LOG・QUEST LOG は BATTLE を「+0.84」と出す。画面の HUD の BATTLE は、続きの値のまま上がっていく。
+- **`origin: 'queue'`**: 預けた指示から始まったターンの `run.origin`。載る場所は `meta.running.origin`、`GET /api/sessions/:id` の `run.origin`、`stream.live` の `origin`、ターンの記録の `origin`（実行中の保存では `partial.origin`）。共通バトル（`server/battle.js`）は、このターンのレーンを同じセッションの前のターンの POWER・MULT から始める（`lane.resumed: true`、入力の段は使わない）。画面は YOU の行に「⏭」を出し、ARENA のドリルにそのレーンの POWER を使う（`stream.live` の `lane`）。
+- **SCORE**: `resumed` のレーンは、始まったときの倍率を `at` に覚える。ターンの終わりの `stream.end.battle.gained` = 終わりの倍率 − `at`（0 より下にはならない）。画面の `scoreOf`（`battle-core.js`）は、その SCORE を `POWER × MULT × gained × RANK × STREAK` で出す（ふつうのターンは `gained` の代わりに、終わりの倍率）。返り値の `resumed: true` を見て、RESULT・LOG・QUEST LOG は BATTLE を「+0.84」と出す。HUD の倍率は共通なので、続きの値のまま上がっていく。
 
 ### B. steer（`run.inbox`）
 
@@ -204,7 +224,7 @@ error {message}
 
 - `composer.js`: 作業中（`isBusy`）は `quiet()`。打った文字は下書きになるだけで、コンボ・音・火花・色の段を変えない。`render()` も HUD を描かない。ターンが始まると `hold()` で入力の数を 0 に戻す。作業中の SEND は `onSendBusy(text, { steer })` に渡す（`steer` は `Ctrl`+`Shift`+`Enter` か「今伝える」）。
 - `main.js`: `sendWhileBusy`（`/queue` か `/steer` に送る）、`renderQueue`（入力欄の上の一覧。直す・取り消す・今送る）、`paintSendBtn`（作業中は SEND を「次に回す」に。`meta.canSteer` のときだけ「今伝える」を出す）、`battleBox`（作業中は下書きがあっても HUD はバトル）。`queue.error` は一覧の下と LOG に出す。
-- `heat.js`: 終わったターンのバトルを `last` に覚える。`origin: 'queue'` のターンは `resume()` で、その続き（POWER・MULT・BATTLE・バトルのコンボ・色の段）から始める。同じ段から続けるだけなので、COLOR UP は出さない。
+- `heat.js`: 共通バトル（サーバーの値）を出すだけ。バトルは全部のセッションで1つなので、預けた指示のターンでも入れ替えでも、数は変わらない。段が上がったときだけ COLOR UP を出す（同じ段から続けるだけなら出さない）。
 - `transcript.js`: `steer`・`steer.read`・`steer.queued` を LOG の1行にする。預けた指示から始まったターンの YOU の行は `markQueued`（「⏭ 預かった指示から始めた」）。
 - スマホで入力欄が休みの形（`main.js` の `composerRest`、`.composer.rest`）のときは、一覧は数の1行だけにし、「今伝える」は隠す。
 

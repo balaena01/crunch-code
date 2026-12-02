@@ -3,9 +3,9 @@
 // scripts/server-test.js:
 //   inflightUnitChecks       in-process: what each harness can do (CAPS.steer), our own loop reading an instruction
 //                            before its next model call (a fake chat-completions endpoint), and the typing box with
-//                            the battle (web/js/composer.js and heat.js loaded in node with a small stand-in for the
-//                            page): while the AI works, typing changes no combo, multiplier, POWER or colour stage;
-//                            a queued turn scores only the BATTLE it gained
+//                            the battle (web/js/composer.js, battle-core.js and heat.js loaded in node with a small
+//                            stand-in for the page): while the AI works, typing changes no combo, multiplier, POWER
+//                            or colour stage; a queued turn goes on from the last turn and scores only what it added
 //   inflightServerChecks     against the test server: the queue (kept, edited, cancelled, full, sent in order, sent
 //                            after a failed turn, kept after STOP, not sent while a BOSS waits, a prompt that cannot
 //                            be sent, held after a turn from it fails without a word), telling the running turn (the mock, Claude Code, Codex, our own loop through a
@@ -285,50 +285,43 @@ async function hudUnit(c) {
     key('Enter', { ctrlKey: true });
     c(calls.send.length === 1 && calls.send[0][0] === 'next prompt' && calls.launch.length === 1 && calls.launch[0].power >= 1, `HUD: SEND with no turn running still launches the turn with its POWER (${J(calls.launch)})`);
 
-    // the battle: a turn started from the queue goes on from the battle that just ended
-    const ups = [];
-    const root = { dataset: {}, style: { setProperty() {} } };
-    const heat = new Heat({ root, onStageUp: (s, from) => ups.push([s, from]) });
-    heat.start({ power: 120, mult: 2.5, stage: 1 });
-    for (let i = 0; i < 12; i++) heat.hit(0.4);
-    const done = heat.finish({ rank: 'A', ok: true, streak: 1, streakMult: 1 });
-    const kept = heat.last;
-    heat.typing(3); // the typing warms the screen while the next prompt waits
-    ups.length = 0;
-    heat.resume({ power: 5, mult: 1.2, stage: 0 });
-    const R = heat.run;
-    c(R && R.power === 120 && R.mult === 2.5 && kept && Math.abs(R.battle - kept.battle) < 1e-9 && R.battle > 1 && R.start === kept.start && done.power === 120, `battle: a turn from the queue goes on from the last battle's POWER, MULT and BATTLE, not from what is typed now (${J(R && { power: R.power, mult: R.mult, battle: R.battle })})`);
-    c(!ups.length && heat.stage() >= kept.start, `battle: going on from the last battle is not a climb, so no COLOR UP is shown for it (${J(ups)})`);
-    const fresh = new Heat({ root });
-    fresh.resume({ power: 5, mult: 1.2, stage: 2 });
-    const kept2 = fresh.run;
-    fresh.resume({ power: 99, mult: 9, stage: 0 });
-    c(kept2 && kept2.power === 5 && fresh.run === kept2, `battle: with no battle to go on from (a page opened after it ended), it starts from what it is given once, then keeps that run (${J(fresh.run && fresh.run.power)})`);
-    const none = new Heat({ root });
-    none.resume();
-    c(none.run === null, 'battle: with nothing to go on from and nothing given, no battle starts');
-    const stopped = new Heat({ root });
-    stopped.start({ power: 40, mult: 1.5, stage: 0 });
-    stopped.hit(0.4);
-    stopped.cancel();
-    stopped.resume();
-    c(stopped.run && stopped.run.power === 40 && stopped.run.mult === 1.5, `battle: a turn that was cancelled (STOP, a failed send) is also what the next one goes on from (${J(stopped.run && stopped.run.power)})`);
+    // the battle is shared by every session and kept by the server (server/battle.js, arithmetic in battle-core.js).
+    // A turn started from the queue goes on from the session's last turn: its POWER and MULT, in the battle as it is
+    const core = await import('../../web/js/battle-core.js');
+    const B = core.createBattle();
+    core.laneStart(B, 'S', { turnId: 's1', power: 120, mult: 2.5, stage: 1 });
+    for (let i = 0; i < 12; i++) core.hit(B, 0.4, 'S');
+    const done = core.laneEnd(B, 'S', 'ok');
+    const kept = B.battle;
+    const stageKept = core.stageOf(B);
+    const lane = core.laneStart(B, 'S', { turnId: 's2', power: 5, mult: 1.2, stage: 3, queued: true });
+    c(lane.resumed && lane.power === 120 && lane.mult === 2.5 && B.battle === kept && kept > 1 && core.stageOf(B) === stageKept && done.power === 120, `battle: a turn from the queue goes on from the last turn's POWER and MULT and the battle as it is, not from what is typed now (${J({ power: lane.power, mult: lane.mult, battle: B.battle, stage: core.stageOf(B) })})`);
+    core.laneEnd(B, 'S', 'ok');
+    const fresh = core.createBattle();
+    const lane2 = core.laneStart(fresh, 'N', { power: 5, mult: 1.2, stage: 2, queued: true });
+    c(!lane2.resumed && lane2.power === 5 && fresh.start === 0, `battle: with no last turn to go on from (after a restart), a queued turn starts from its own POWER, without its typing's stage (${J(lane2)})`);
+    const stopped = core.createBattle();
+    core.laneStart(stopped, 'X', { power: 40, mult: 1.5 });
+    core.hit(stopped, 0.4, 'X');
+    core.laneEnd(stopped, 'X', 'aborted');
+    const lane3 = core.laneStart(stopped, 'X', { queued: true });
+    c(lane3.resumed && lane3.power === 40 && lane3.mult === 1.5, `battle: a turn that was stopped is also what the next queued one goes on from (${J(lane3)})`);
 
-    // three queued turns in a row: each SCORE counts only the BATTLE gained in its own turn, so the last turn's
+    // three queued turns in a row: each SCORE counts only the multiplier added in its own turn, so the last turn's
     // POWER × MULT × BATTLE is not paid again (the Cr of a turn's end comes from its SCORE)
-    const row = new Heat({ root });
-    row.start({ power: 120, mult: 2.5, stage: 1 });
-    for (let i = 0; i < 6; i++) row.hit(0.4);
-    const first = row.finish({ rank: 'A', ok: true });
+    const row = core.createBattle();
+    core.laneStart(row, 'R', { power: 120, mult: 2.5, stage: 1 });
+    for (let i = 0; i < 6; i++) core.hit(row, 0.4, 'R');
+    const first = core.scoreOf(core.laneEnd(row, 'R', 'ok'), { rank: 'A', ok: true });
     const scores = [];
     const battles = [];
     for (const hits of [0, 2, 1]) {
-      row.resume();
-      const b0 = row.run.battle;
-      for (let i = 0; i < hits; i++) row.hit(0.4);
-      const added = row.run.battle - b0;
-      battles.push(row.run.battle);
-      scores.push({ ...row.finish({ rank: 'A', ok: true }), added, carried: b0 });
+      core.laneStart(row, 'R', { queued: true });
+      const b0 = row.battle;
+      for (let i = 0; i < hits; i++) core.hit(row, 0.4, 'R');
+      const added = row.battle - b0;
+      battles.push(row.battle);
+      scores.push({ ...core.scoreOf(core.laneEnd(row, 'R', 'ok'), { rank: 'A', ok: true }), added, carried: b0 });
     }
     const [q1, q2, q3] = scores;
     c(first.score > 0 && !first.resumed && first.battle > 1, `battle: a turn sent by hand scores its whole BATTLE (${J({ battle: first.battle, score: first.score })})`);
@@ -337,10 +330,25 @@ async function hudUnit(c) {
     c(q2.resumed && q3.resumed && q2.score === expect(q2) && q3.score === expect(q3) && q2.score < Math.round(120 * 2.5 * q2.carried * 2) && q3.score < q2.score, `battle: queued turns score POWER × MULT × only the BATTLE they gained (+${q2.battle}, +${q3.battle}), not the BATTLE they went on from (${q2.carried.toFixed(2)}, ${q3.carried.toFixed(2)}) (scores ${J(scores.map((q) => q.score))})`);
     c(q1.score + q2.score + q3.score < first.score, `battle: three queued turns together pay less than the turn they went on from, so its POWER is not paid three more times (${q1.score + q2.score + q3.score} < ${first.score})`);
     c(battles[1] > battles[0] && battles[2] > battles[1], `battle: the HUD's BATTLE still goes on from turn to turn (${J(battles.map((b) => Number(b.toFixed(2))))})`);
-    row.start({ power: 10, mult: 1, stage: 0 });
-    row.hit(0.4);
-    const after = row.finish({ rank: 'C', ok: true });
+    core.laneStart(row, 'R', { power: 10, mult: 1, stage: 0 });
+    core.hit(row, 0.4, 'R');
+    const after = core.scoreOf(core.laneEnd(row, 'R', 'ok'), { rank: 'C', ok: true });
     c(!after.resumed && after.battle > 1, `battle: the next turn sent by hand scores its whole BATTLE again (${J({ battle: after.battle, resumed: after.resumed })})`);
+
+    // the screen (heat.js) shows the server's battle: switching sessions or a turn from the queue changes nothing
+    // there, and going on from where it is is no climb (no COLOR UP)
+    const ups = [];
+    const root = { dataset: {}, style: { setProperty() {} } };
+    const heat = new Heat({ root, onStageUp: (s, from) => ups.push([s, from]) });
+    const v = (stage, mult) => ({ state: 'live', mult, combo: 3, stage, color: Math.min(6, stage), over: Math.max(0, stage - 6), power: 100, lanes: [], held: null });
+    heat.setBattle(v(3, 8));
+    heat.typing(1);
+    heat.setBattle(v(3, 9));
+    c(!ups.length && heat.stage() === 3, `battle on the screen: a page that opens on a running battle, and a new value at the same stage, show no COLOR UP (${J(ups)})`);
+    heat.setBattle(v(4, 24), 'S');
+    c(ups.length === 1 && ups[0][0] === 4, `battle on the screen: a climb of the shared battle is a COLOR UP (${J(ups)})`);
+    heat.setBattle(v(8, 216 * 9), 'S');
+    c(ups.length === 2 && heat.stage() === 6 && heat.over() === 2, `battle on the screen: past RAINBOW MAX the screen stays at 6 and the label says +2 (${J({ stage: heat.stage(), over: heat.over() })})`);
   } finally {
     if (saved.document === undefined) delete globalThis.document;
     else globalThis.document = saved.document;

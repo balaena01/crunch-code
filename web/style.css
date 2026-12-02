@@ -1780,6 +1780,21 @@ html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: 
 .msg .score { color: var(--lemon); font-family: var(--mono); font-size: 11px; }
 /* the combo box while the battle runs (main.js battleBox): it shows the battle's combo and multiplier */
 .combo-box.battle .combo-tier, #combo-box.battle #tier { color: var(--lemon); letter-spacing: 0.12em; }
+/* the shared battle holds, then cools, after every session stopped: the numbers are dimmer meanwhile */
+#combo-box.battle.cooling :is(#combo, #mult, #power) { opacity: 0.6; }
+/* BOSS DEFEAT BONUS: while every running session waits for you, what an answer brings back (main.js paintBonusGhost) */
+.mult-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.bonus-ghost { font: 700 11px var(--mono); font-style: normal; color: var(--lemon); opacity: 0.55; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.enc-bonus { margin-left: auto; margin-right: 8px; font: 700 11px var(--mono); color: var(--lemon); opacity: 0.75; white-space: nowrap; }
+/* next to POWER: the running sessions counted in it (main.js paintLanes) */
+.power-row b { margin-left: auto; }
+.power-lanes { display: inline-flex; gap: 1px; margin-left: 6px; font: 11px var(--mono); color: var(--dim); white-space: nowrap; }
+.power-lanes i { font-style: normal; }
+:is(.bonus-ghost, .enc-bonus, .power-lanes)[hidden] { display: none; }
+/* a session's work just counted in the shared battle: its tab lights up for a moment (SessionBar.hit) */
+.stab.stab-hit { animation: stab-hit 0.22s ease-out; }
+@keyframes stab-hit { 0% { box-shadow: 0 0 0 2px var(--c); } 100% { box-shadow: 0 0 0 0 transparent; } }
+@media (prefers-reduced-motion: reduce) { .stab.stab-hit { animation: none; } }
 /* the logo on a new session's welcome card (3:1, never cropped); grey until the screen earns colour */
 .welcome-logo { display: block; width: min(100%, 420px); aspect-ratio: 3 / 1; height: auto; object-fit: contain; margin: 2px 0 10px; transition: filter 0.4s; }
 /* COLOR UP (main.js colorUp): a band of the new palette sweeps across the screen, cell by cell
@@ -1808,6 +1823,9 @@ html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: 
 .colorwash .cw-label { position: absolute; left: 50%; top: 50%; z-index: 1; transform: translate(-50%, -50%) skewY(3deg); display: flex; align-items: baseline; gap: 0.6em; font: clamp(24px, 4.6vw, 60px)/1 var(--display); font-weight: normal; letter-spacing: 0.06em; color: #fff; -webkit-text-stroke: 0.14em #000; paint-order: stroke fill; white-space: nowrap; }
 .colorwash .cw-label small { font: clamp(11px, 1.4vw, 16px)/1 var(--mono); letter-spacing: 0.08em; -webkit-text-stroke: 0.3em #000; }
 .colorwash.show .cw-label { animation: cw-label 1.6s cubic-bezier(.2, .9, .2, 1) both; }
+/* a long label (BOSS DEFEAT BONUS!): the title over its line, both inside the screen's width */
+.colorwash .cw-label.cw-long { flex-direction: column; align-items: center; gap: 0.25em; font-size: clamp(20px, 3.8vw, 50px); max-width: 94vw; }
+.colorwash .cw-label.cw-long small { white-space: normal; text-align: center; max-width: 94vw; }
 @keyframes cw-label { 0% { opacity: 0; transform: translate(-30%, -50%) skewY(3deg) scale(1.6); } 16% { opacity: 1; transform: translate(-50%, -50%) skewY(3deg) scale(1); } 82% { opacity: 1; } 100% { opacity: 0; transform: translate(-70%, -50%) skewY(3deg); } }
 .streak-row.has-floor i { color: var(--orange); }
 /* the line at the top of a long session's LOG: older turns load as it comes near (or on a click) */
