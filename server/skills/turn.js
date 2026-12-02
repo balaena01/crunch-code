@@ -10,7 +10,7 @@ import { listSkills } from './index.js';
 import { callSkill, promptSkill, usage as sharedUsage } from './usage.js';
 
 // what an event carries (no paths, no file contents)
-const cardOn = (c, again) => ({ key: c.key, name: c.name, place: c.place, level: c.level, plus: c.plus, uses: c.uses, next: c.next, levelUp: again ? false : !!c.levelUp, look: c.look || null, ...(again ? { again: true } : {}) });
+const cardOn = (c, again) => ({ key: c.key, name: c.name, place: c.place, level: c.level, plus: c.plus, uses: c.uses, next: c.next, levelUp: again ? false : !!c.levelUp, look: c.look || null, ...(again ? { again: true } : c.fresh ? { fresh: c.fresh } : {}) });
 
 export function turnSkills({ workspace, harness = null, sessionId = null, usage = sharedUsage } = {}) {
   let list = null;

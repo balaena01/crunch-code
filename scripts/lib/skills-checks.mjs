@@ -425,6 +425,18 @@ async function skillsSmithChecks({ check }) {
   const other = await appr.requestApproval({ id: 'd', tool: 'write_file', emit, details: { op: { kind: 'write', paths: [path.join(os.tmpdir(), 'elsewhere.txt')] } }, scope: 'chat-s', mode: 'edit' });
   const cmd = appr.fenceRefusal('smith-s', { op: { kind: 'command', command: 'echo hi > out.txt', cwd: base } });
   appr.setFenceOf(() => null);
+  // the first use since a skill session installed or changed a skill is marked once (fresh: the QUEST LOG line)
+  const { SkillUsage } = await import('../../server/skills/usage.js');
+  const u = new SkillUsage(path.join(base, 'usage.json'));
+  const sk = { key: 'repo:x:hello-tool', name: 'hello-tool', place: 'repo' };
+  u.mark(sk, 'made', { by: 'smith' });
+  const n1 = u.note(sk);
+  const n2 = u.note(sk);
+  u.mark(sk, 'edited', { by: 'user' });
+  const n3 = u.note(sk);
+  u.mark(sk, 'fixed', { by: 'smith', plus: true });
+  const n4 = u.note(sk);
+  check(n1.fresh === 'made' && !n2.fresh && !n3.fresh && n4.fresh === 'fixed' && n4.plus === 1 && n4.uses === 4, `the first use after a skill session installed (made) or changed (fixed) it is marked once; a change by hand is not (${[n1.fresh, n2.fresh, n3.fresh, n4.fresh]})`);
   // a skill session deleted while it made its candidate: the candidate is new again (not when it was installed)
   const calls = [];
   const scout = { item: (ws, id) => ({ id, state: 'making', session: 's1' }), setState: (ws, id, state, extra) => calls.push([id, state, extra.session]) };
@@ -716,6 +728,15 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   const inEv = told.find((e) => e.type === 'skill.installed');
   const candAfter = (await request('GET', `/api/skills/candidates?session=${S3.id}`)).json;
   check(inst.status === 200 && inst.json.installed.key === skillKey('npm-run') && fs.existsSync(path.join(repoSkill, 'scripts', 'hello.mjs')) && !fs.existsSync(draftDir) && after1.archived && after1.skill.state === 'installed' && after1.state !== 'blocked' && made && made.card.history.some((h) => h.what === 'made' && h.by === 'smith') && inEv && inEv.parent === S3.id && inEv.name === 'npm-run' && candAfter.made.some((c) => c.id === candId && c.skill === skillKey('npm-run')), `"install": the draft goes to the repository's .crunch-code/skills, the session is archived, the deck has it (made by the smith), every page hears skill.installed, the candidate is made (${inst.status} ${JSON.stringify(inst.json)})`);
+  // its first use after install says so once (fresh: made); the next turn's use does not
+  const useT = async () => {
+    const tt = await sessionTurn(S3.id, 'skill:npm-run', () => 'allow');
+    await tt.st.done;
+    return tt.evs.find((e) => e.type === 'tool.call' && e.skill && e.skill.name === 'npm-run');
+  };
+  const use1 = await useT();
+  const use2 = await useT();
+  check(use1 && use1.skill.fresh === 'made' && use1.skill.uses === 1 && use2 && !use2.skill.fresh && use2.skill.uses === 2, `the installed skill's first use is marked once (the QUEST LOG line) (${use1 && JSON.stringify(use1.skill)})`);
   const remake = await request('POST', '/api/skills/candidates/act', { session: S3.id, id: candId, action: 'make' }, { 'X-Crunch-Lang': 'en' });
   check(remake.status === 409 && /already made/.test(remake.json.error), `a made candidate is not made again (${remake.status})`);
 

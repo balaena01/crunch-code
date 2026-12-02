@@ -979,6 +979,8 @@ function handle(ev) {
       else if (card.levelUp) quest('★', `${ev.name} CARD LV ${card.level}`, C.mint);
       // a skill's use (server/skills/): once per turn, and its level when it went up
       if (ev.skill && ev.skill.name && !ev.skill.again) quest((ev.skill.look && ev.skill.look.icon) || '🃏', t(ev.skill.levelUp ? 'skills.log.levelUp' : 'skills.log.use', { name: ev.skill.name, lv: ev.skill.level }), ev.skill.levelUp ? C.mint : C.lemon);
+      // the first use since a skill session installed it or changed it (server/skills/usage.js fresh)
+      if (ev.skill && ev.skill.fresh && !ev.skill.again) quest('🃏', t(ev.skill.fresh === 'fixed' ? 'skills.log.freshFixed' : 'skills.log.freshMade', { name: ev.skill.name }), C.mint);
       break;
     }
     case 'tool.result':
@@ -3207,6 +3209,8 @@ function onSessionChange(meta, prev, initial) {
   xboss.sync({ quiet: initial }); // before the alert below: a card takes the place of its toast and sound
   if (meta.id === focusId) applySessionIdentity(meta);
   if (meta.id === focusId) smithUI.sync(meta); // a skill session waiting on "install it?"
+  // the model changed: the skill candidates' "made by" line follows
+  if (meta.id === focusId && prev && (prev.modelLabel !== meta.modelLabel || prev.effort !== meta.effort)) transcript.repaintSkillCandidates();
   // the session on screen runs a turn this page does not follow: it began elsewhere (the phone, another tab)
   if (meta.id === focusId && !REPLAY && !turn && isRunning(meta) && sendingTo !== meta.id && focusLoading !== meta.id) joinElsewhere(meta.id);
   if (initial || !prev || prev.state === meta.state) return;
@@ -4161,6 +4165,8 @@ transcript.onSkills = () => {
 };
 // a candidate's card: "make skill" opens the new 🃏 session, "open" goes to the one that makes it
 transcript.onOpenSession = (id) => focusSession(id);
+// …and the model that makes it (a session's meta: its model, effort)
+transcript.metaOf = (id) => hub.get(id);
 // the waiting card's stop button: only the prohibition suggestions stop, the turn goes on
 transcript.onRulesStop = () => {
   if (focusId) api('POST', `/api/sessions/${focusId}/rules/scan-stop`, {}).catch((err) => toast(err.message, C.red));
