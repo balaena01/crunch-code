@@ -1,6 +1,6 @@
 # 開発メモ
 
-Crunch Code を直す人向けのメモ。使い方は [README](../README.md)。
+Crunch Code を直す人向けのメモ。使い方は [docs/guide](guide/README.md)。
 
 ## URL パラメータ
 

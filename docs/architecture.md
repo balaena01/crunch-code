@@ -1,6 +1,6 @@
 # しくみ
 
-ファイル構成、API、イベントの形、連携ハーネスと AI への渡し方。使い方は [README](../README.md)。
+ファイル構成、API、イベントの形、連携ハーネスと AI への渡し方。使い方は [docs/guide](guide/README.md)。
 
 ```
 server/
@@ -195,7 +195,7 @@ error {message}
 
 ## 作業中の指示（A: 預け、B: steer）
 
-ターンの実行中に送られた指示の扱い。使い方は [README](../README.md#作業中に指示を送る)。サーバーは `server/sessions.js`、API は上の一覧。
+ターンの実行中に送られた指示の扱い。使い方は [docs/guide/play.md](guide/play.md#作業中に指示を送る)。サーバーは `server/sessions.js`、API は上の一覧。
 
 ### A. 預け（`s.queue`）
 
