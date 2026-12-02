@@ -417,9 +417,10 @@ export class SessionStore {
       running: run ? { turnId: run.turnId, startedAt: run.startedAt, origin: run.origin || null } : null,
       kind: s.kind || 'chat',
       character: s.character || null,
-      // A: the prompts waiting for the next turns; B: can a (non-RAID) turn with this model read words mid-turn
+      // A: the prompts waiting for the next turns; B: can words reach the AI mid-turn. While a turn runs, that
+      // turn decides (a RAID turn has no inbox); otherwise the model does
       queue: (Array.isArray(s.queue) ? s.queue : []).map(queueView),
-      canSteer: s.kind !== 'character' && this.steerable(model),
+      canSteer: s.kind !== 'character' && (run ? !!run.inbox : this.steerable(model)),
     };
   }
 
@@ -715,13 +716,16 @@ export class SessionStore {
       orch: null,
       uiLang, // the language of the page that sent it (the BOSS's one-line description is written in it)
       origin: origin === 'queue' ? 'queue' : null,
-      inbox: null, // B: steers for this turn, when it can read them (set below)
+      inbox: null, // B: steers for this turn, when it can read them (set below, before the first broadcast)
     };
     const orchestrate = !!this.orchestrator && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
     if (orchestrate) {
       run.kind = 'orch';
       run.activity = '⚑ RAID…';
     }
+    // B: a RAID has no inbox (its workers are their own turns); a steer for it is queued. Set before the first
+    // broadcast, which carries canSteer
+    if (!orchestrate && this.steerable(model)) run.inbox = makeInbox();
     // the skills used in this turn (server/skills/turn.js): each counted once, their card on the tool.call events.
     // A prompt that starts with /<name> is a use for Claude Code, which runs the skill itself
     run.skills = turnSkills({ workspace: s.workspace, harness: model.provider === 'harness' ? model.harness : null, sessionId: s.id });
@@ -753,8 +757,6 @@ export class SessionStore {
     approve.check = (opts) => checkProhibited({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts) });
     const caps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
     run.reasonsLater = !!(caps && !caps.reasons);
-    // B: a RAID has no inbox (its workers are their own turns); a steer for it is queued
-    if (!orchestrate && (model.provider !== 'harness' || !!(caps && caps.steer))) run.inbox = makeInbox();
     const notice = model.provider === 'harness' ? this.harnessNotice(s, model, caps) : '';
     (async () => {
       try {
@@ -916,8 +918,10 @@ export class SessionStore {
     const run = this.runs.get(id);
     if (!run || !run.inbox) return this.enqueue(id, body, { uiLang });
     const item = this.queueItem(body, uiLang);
-    run.inbox.push({ id: item.id, content: item.content, text: item.text, display: item.display, uiLang: item.uiLang, createdAt: item.createdAt });
+    // the steer event first: a runner that writes at once (Claude Code) emits steer.read inside push, and the
+    // log line has to exist by then
     this.onEvent(s, run, { t: Date.now(), type: 'steer', id: item.id, text: item.text.slice(0, 4000) });
+    run.inbox.push({ id: item.id, content: item.content, text: item.text, display: item.display, uiLang: item.uiLang, createdAt: item.createdAt });
     return { mode: 'steer', id: item.id };
   }
 

@@ -57,7 +57,9 @@ for (const f of fs.readdirSync(webJs).filter((x) => x.endsWith('.js'))) {
   if (f === 'i18n.js') continue; // its comments show example keys
   const src = fs.readFileSync(path.join(webJs, f), 'utf8');
   for (const m of src.matchAll(/\bt\(\s*(['"`])([a-z]+\.[\w.-]+)\1/g)) used.push([f, m[2]]);
-  src.split('\n').forEach((line, i) => {
+  // (\r\n too: a checkout with core.autocrlf=true, such as a RAID worktree or a merged file, has CRLF line ends,
+  // and "//.*$" would not reach past the \r)
+  src.split(/\r?\n/).forEach((line, i) => {
     if (line.includes('i18n-ok')) return; // decoration glyphs, not text
     const code = line.replace(/\/\/.*$/, '').trim();
     if (!code || code.startsWith('*') || code.startsWith('/*')) return;
@@ -65,7 +67,7 @@ for (const f of fs.readdirSync(webJs).filter((x) => x.endsWith('.js'))) {
   });
 }
 // CSS can print text too (content: "…"); that has to come from the page, e.g. attr(data-x)
-fs.readFileSync(path.join(ROOT, 'web', 'style.css'), 'utf8').split('\n').forEach((line, i) => {
+fs.readFileSync(path.join(ROOT, 'web', 'style.css'), 'utf8').split(/\r?\n/).forEach((line, i) => {
   const m = line.match(/content:\s*([^;}]*)/);
   if (m && JA.test(m[1])) problems.push(`web/style.css:${i + 1} prints Japanese text: ${m[1].trim().slice(0, 60)}`);
 });

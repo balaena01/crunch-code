@@ -992,10 +992,11 @@ body.busy .stop { font-size: 22px; }
 .ql-note { color: var(--red); }
 
 /* the LOG: what you told the running turn (TELL NOW), and the YOU line of a turn that began from the queue */
-.steer-line { display: flex; gap: 8px; align-items: baseline; font: 12px/1.5 var(--body); color: var(--ink); border-left: 3px solid var(--cyan); padding: 4px 10px; background: color-mix(in srgb, var(--cyan) 7%, transparent); border-radius: 4px; min-width: 0; }
+/* a narrow LOG (a phone): the state goes under the text instead of squeezing it to one character per line */
+.steer-line { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; font: 12px/1.5 var(--body); color: var(--ink); border-left: 3px solid var(--cyan); padding: 4px 10px; background: color-mix(in srgb, var(--cyan) 7%, transparent); border-radius: 4px; min-width: 0; }
 .steer-line i { font-style: normal; color: var(--cyan); }
-.steer-line .st-text { min-width: 0; overflow-wrap: anywhere; }
-.steer-line .st-state { flex: none; margin-left: auto; font-style: normal; font-size: 11px; color: var(--dim); }
+.steer-line .st-text { flex: 1 1 14em; min-width: 0; overflow-wrap: anywhere; }
+.steer-line .st-state { flex: 0 1 auto; min-width: 0; margin-left: auto; font-style: normal; font-size: 11px; color: var(--dim); }
 .steer-line.read .st-state { color: var(--cyan); }
 .steer-line.moved .st-state { color: var(--orange); }
 .msg.user .score.queued { color: var(--cyan); }
@@ -1419,8 +1420,9 @@ html.is-mobile .composer.rest .input-tools > :not(#btn-model) { display: none; }
 html.is-mobile .composer.rest:not(.voiceless) .send { display: none; }
 html.is-mobile .composer.rest:not(.voiceless) .mic { display: flex; align-items: center; justify-content: center; flex: 1; min-width: 52px; padding: 0 10px; border: 2px solid var(--acc); background: transparent; color: var(--acc); font-size: 20px; }
 html.is-mobile body.busy .composer.rest .mic { display: none; }
-/* at rest while the AI works: STOP only (TELL NOW comes back when the composer wakes), and the queued prompts as
-   their count on one line */
+/* at rest while the AI works: STOP only (QUEUE and TELL NOW come back when the composer wakes; also without voice
+   input), and the queued prompts as their count on one line */
+html.is-mobile body.busy .composer.rest .send { display: none; }
 html.is-mobile .composer.rest .steer { display: none; }
 html.is-mobile .composer.rest .queue-list :is(.ql-row, .ql-note, .ql-head span) { display: none; }
 html.is-mobile .composer.rest .mic:active { background: var(--acc); color: var(--on); }

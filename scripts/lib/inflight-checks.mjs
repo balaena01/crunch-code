@@ -728,12 +728,12 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
       const told = 'use tabs in the RAID';
       const sr = await steer(S.id, told);
       const q = await queue(S.id, 'a queued prompt for after the RAID');
-      c(r.status === 202 && gate && m.runKind === 'orch' && m.canSteer === true && sr.status === 200 && sr.json.mode === 'queued' && sr.json.item.text === told && q.json.mode === 'queued' && (await metaOf(S.id)).queue.length === 2, `a RAID turn has no inbox: POST /steer answers mode "queued" (as POST /queue does), with canSteer true for its model (${sr.status} ${J(sr.json)}, kind ${m.runKind})`);
+      c(r.status === 202 && gate && m.runKind === 'orch' && m.canSteer === false && sr.status === 200 && sr.json.mode === 'queued' && sr.json.item.text === told && q.json.mode === 'queued' && (await metaOf(S.id)).queue.length === 2, `a RAID turn has no inbox: canSteer is false while it runs, and POST /steer answers mode "queued" (as POST /queue does) (canSteer ${m.canSteer}, ${sr.status} ${J(sr.json)}, kind ${m.runKind})`);
       await abort(S.id);
       const ended = await idle(S.id, 30000);
       await sleep(1000);
       const d = await detail(S.id);
-      c(ended && !f.evs.some((e) => e.type === 'steer' || e.type === 'steer.read') && d.turns.length === 1 && d.turns[0].outcome === 'aborted' && d.session.queue.length === 2 && !d.session.running, `STOP on the RAID keeps both prompts, sends nothing, and the RAID stream has no steer events (${J(d.turns.map((t) => t.outcome))}, ${d.session.queue.length} waiting)`);
+      c(ended && !f.evs.some((e) => e.type === 'steer' || e.type === 'steer.read') && d.turns.length === 1 && d.turns[0].outcome === 'aborted' && d.session.queue.length === 2 && !d.session.running && d.session.canSteer === true, `STOP on the RAID keeps both prompts, sends nothing, the RAID stream has no steer events, and with no turn running canSteer follows the model again (${J(d.turns.map((t) => t.outcome))}, ${d.session.queue.length} waiting, canSteer ${d.session.canSteer})`);
       f.st.close();
     });
 
