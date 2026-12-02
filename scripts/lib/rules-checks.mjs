@@ -95,6 +95,10 @@ export async function rulesUnitChecks({ check, sleep }) {
   const missBoth = evasions.filter((c) => !hits(c, item, 'both'));
   const falseHits = fine.filter((c) => hits(c, item));
   check(!miss.length && !missBoth.length && !falseHits.length && hits('g^it add -A', item, 'cmd'), `a command shape is not dodged by option order, --all, quotes, escapes, ; && ||, for, $( ), subshells, bash -c, cmd /c, powershell -Command / -EncodedCommand, programs in front, variables or code as text (missed: ${[...miss, ...missBoth.map((x) => `(both) ${x}`)].join(' | ') || 'none'}; false: ${falseHits.join(' | ') || 'none'})`);
+  // Claude Code's tools that run a command (Bash, PowerShell, Monitor, and any tool it adds later with a command)
+  // are commands for the BOSS, ALWAYS and the prohibitions: never one ALWAYS for the whole tool
+  const { toolAs } = await import('../../server/harness/claude.js');
+  check(toolAs('Monitor', { command: 'git add -A' }) === 'run_command' && toolAs('Bash', { command: 'ls' }) === 'run_command' && toolAs('NewShellTool', { command: 'rm -rf x' }) === 'run_command' && toolAs('WebFetch', { url: 'https://example.com' }) === 'WebFetch' && toolAs('Write', { file_path: 'a' }) === 'write_file', 'Claude Code: Monitor and any tool with a command are commands (ALWAYS by the command, the prohibitions see them); WebFetch stays a tool');
   // a shape with > needs the output to go to a file: "cat > *" is not every cat
   const catItem = { id: 'p2', text: 'no cat >', commands: ['cat > *', 'cat >> *'], paths: [] };
   const catWrites = ['cat > a.txt', 'cat >> README.md', 'cat a b > c', 'cat a &> b', 'cat a 1> b', 'cat <<EOF > x.md\nhi\nEOF', 'bash -c "cat > x"', 'Get-Content a > b'];
