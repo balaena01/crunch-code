@@ -37,6 +37,7 @@ export class Battle {
     this.restore = null; // the BOSS DEFEAT BONUS told with the next battle event
     this.ended = null; // BATTLE END told with the next battle event
     this.tapBudget = { at: 0, left: TAP_BUDGET };
+    this.onRestore = null; // (restore) → Cr paid for it (index.js: Boss Bounty)
     this.load();
   }
 
@@ -85,7 +86,16 @@ export class Battle {
       this.advance(id);
       const decision = t === 'approval.resolved' ? (ev.decision === 'deny' ? 'deny' : 'allow') : 'allow';
       const r = core.answered(this.B, { id, sid, decision, weight: core.eventWeight(ev) });
-      if (r) this.restore = { ...r, id: ++this.seq };
+      if (r) {
+        // Boss Bounty (server/progress.js): Cr for every colour stage that came back; the page flies the coins
+        let cr = 0;
+        try {
+          cr = this.onRestore ? this.onRestore(r) || 0 : 0;
+        } catch (err) {
+          console.warn(`  ! progress: ${err && err.message}`);
+        }
+        this.restore = { ...r, cr, id: ++this.seq };
+      }
       this.publish(true);
       return;
     }

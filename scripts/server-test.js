@@ -677,7 +677,7 @@ async function pickPort(from, count) {
 const PORT = await pickPort(4100, 80);
 let server = null;
 async function startServer() {
-  const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_KERNEL_FETCH: 'off' };
+  const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off' };
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   server.stderr.on('data', (d) => (err += d));
@@ -963,6 +963,140 @@ check(seA.includes('working') && seA.includes('blocked') && seA[seA.length - 1] 
   check(startC.status === 202 && idleTap && idleTap.counted === 0 && liveTap && liveTap.counted === 5 && badTap.status === 400 && tooMany.status === 400, `POST /api/battle/input: taps count only while a turn runs (${idleTap && idleTap.counted} idle, ${liveTap && liveTap.counted} live), a bad body is 400 (${badTap.status}, ${tooMany.status})`);
   check(recC && recC.display.info.stage === 6, `the typing's colour stage is kept with the prompt, at most 6 (${recC && JSON.stringify(recC.display.info)})`);
   await request('DELETE', `/api/sessions/${C3.id}`);
+}
+
+// ── 4d. Cr, levels, the SHOP on the server (server/progress.js): two devices, one record ──
+const devA = 'testdevaaaa0001';
+const devB = 'testdevbbbb0002';
+const progressNow = async () => (await request('GET', '/api/progress')).json.progress;
+let opsSentA = null; // a batch device A sent: sent again after the restart, it must not count
+{
+  const first = feed.find((e) => e.type === 'progress');
+  check(first && first.progress.full && first.progress.id && first.progress.level >= 1, `the feed opens with the whole progress record (${first && JSON.stringify({ id: first.progress.id, level: first.progress.level })})`);
+  // a second page (another device) on its own feed
+  const feed2 = [];
+  const f2 = sse('GET', '/api/events', undefined, (ev) => feed2.push(ev));
+  await sleep(300);
+  const base = await progressNow();
+  opsSentA = [{ n: 1, kind: 'earn', amount: 100, source: 'click', auto: false }];
+  const r1 = await request('POST', '/api/progress/ops', { device: devA, ops: opsSentA });
+  const seen = async (list, dopa) => {
+    for (let i = 0; i < 40; i++) {
+      const p = [...list].reverse().find((e) => e.type === 'progress');
+      if (p && p.progress.dopa === dopa) return p.progress;
+      await sleep(50);
+    }
+    return null;
+  };
+  const onA = await seen(feed, base.dopa + 100);
+  const onB = await seen(feed2, base.dopa + 100);
+  check(r1.status === 200 && r1.json.ack === 1 && onA && onB && onA.rev === onB.rev && onA.acks[devA] === 1, `two pages: device A's Cr reach both pages with the same record (${JSON.stringify({ ack: r1.json.ack, a: onA && onA.dopa, b: onB && onB.dopa })})`);
+  // two devices adding at once add up
+  await Promise.all([
+    request('POST', '/api/progress/ops', { device: devA, ops: [2, 3, 4].map((n) => ({ n, kind: 'earn', amount: 10, source: 'click' })) }),
+    request('POST', '/api/progress/ops', { device: devB, ops: [1, 2, 3].map((n) => ({ n, kind: 'earn', amount: 5, source: 'combo' })) }),
+  ]);
+  const sum = await progressNow();
+  check(sum.dopa === base.dopa + 145 && sum.lifetime === base.lifetime + 145, `two devices adding at once: the Cr add up (+${sum.dopa - base.dopa}, want +145)`);
+  // the same batch again (its answer was lost): counted once
+  const again = await request('POST', '/api/progress/ops', { device: devB, ops: [1, 2, 3].map((n) => ({ n, kind: 'earn', amount: 5, source: 'combo' })) });
+  check(again.json.ack === 3 && (await progressNow()).dopa === sum.dopa, 'the same batch sent again is counted once');
+  // stats from a page; the ones the server counts itself are refused
+  const st = await request('POST', '/api/progress/ops', { device: devA, ops: [{ n: 5, kind: 'stat', key: 'keys', value: 7, mode: 'add' }] });
+  const stBad = await request('POST', '/api/progress/ops', { device: devA, ops: [{ n: 6, kind: 'stat', key: 'turns', value: 7 }] });
+  check(st.status === 200 && (await progressNow()).stats.keys >= 7 && stBad.status === 400, `stats: keys from a page count, the server's own counts are refused (${stBad.status})`);
+  // bad bodies
+  const bads = await Promise.all([
+    request('POST', '/api/progress/ops', { device: devA, ops: [{ n: 9, kind: 'earn', amount: -5 }] }),
+    request('POST', '/api/progress/ops', { device: devA, ops: [{ n: 9, kind: 'earn', amount: 'NaN' }] }),
+    request('POST', '/api/progress/ops', { device: 'x', ops: [] }),
+    request('POST', '/api/progress/buy', { device: devA, n: 9, id: 'nope', from: 0 }),
+  ]);
+  check(bads.every((r) => r.status === 400), `a negative or broken amount, a bad device id and an unknown upgrade are 400 (${bads.map((r) => r.status).join(', ')})`);
+  // two pages buy the same upgrade at once: one buys it, the other hears it changed; the Cr go once
+  const before = await progressNow();
+  const lvl = before.levels.chain || 0;
+  const [b1, b2] = await Promise.all([request('POST', '/api/progress/buy', { device: devA, n: 10, id: 'chain', from: lvl }), request('POST', '/api/progress/buy', { device: devB, n: 10, id: 'chain', from: lvl })]);
+  const afterBuy = await progressNow();
+  const cost = Math.ceil(40 * 1.55 ** lvl);
+  check([b1.status, b2.status].sort().join() === '200,409' && [b1, b2].some((r) => r.json.error === 'changed') && afterBuy.levels.chain === lvl + 1 && afterBuy.dopa === before.dopa - cost, `two pages buy at once: one 200, one 409 changed; LV ${lvl} → ${afterBuy.levels.chain}, Cr −${before.dopa - afterBuy.dopa} once (${b1.status}, ${b2.status})`);
+  // the same press sent twice: the first answer again, nothing bought twice
+  const winner = b1.status === 200 ? devA : devB;
+  const twice = await request('POST', '/api/progress/buy', { device: winner, n: 10, id: 'chain', from: lvl });
+  check(twice.status === 200 && (await progressNow()).dopa === afterBuy.dopa, `the same press sent again gets the first answer and pays nothing more (${twice.status})`);
+  // not enough Cr
+  const poor = await request('POST', '/api/progress/buy', { device: devA, n: 11, id: 'payout', from: 0 });
+  check(poor.status === 409 && poor.json.error === 'cr', `not enough Cr: 409 cr (${poor.status} ${poor.json && poor.json.error})`);
+  // old browser saves (choice A): the larger lifetime is used whole, the gains since stay on top; once per device and per save
+  const preImport = await progressNow();
+  const bigSave = { dopa: 50000, lifetime: 900000, level: 20, levels: { chain: 12, dividend: 2 }, stats: { keys: 1000 }, cards: { grep: { uses: 9, ok: 9, fail: 0 } }, streak: { n: 0, at: 0, best: 3 }, paid: ['old-turn-1'] };
+  const imp = (await request('POST', '/api/progress/import', { device: 'testdevcccc0003', save: bigSave })).json;
+  const afterImp = await progressNow();
+  check(imp.used && afterImp.dopa === 50000 + preImport.dopa && afterImp.lifetime === 900000 + preImport.lifetime && afterImp.levels.chain === 12 && afterImp.levels.dividend === 2, `import A: the larger save is used whole, with what the server had gained on top (${JSON.stringify({ dopa: afterImp.dopa, levels: afterImp.levels })})`);
+  const maxed = await request('POST', '/api/progress/buy', { device: devA, n: 12, id: 'chain', from: 12 });
+  const dupDevice = (await request('POST', '/api/progress/import', { device: 'testdevcccc0003', save: bigSave })).json;
+  const dupSave = (await request('POST', '/api/progress/import', { device: 'testdevdddd0004', save: bigSave })).json;
+  const small = (await request('POST', '/api/progress/import', { device: 'testdeveeee0005', save: { dopa: 10, lifetime: 1000, levels: { tap: 3 }, paid: ['small-turn'] } })).json;
+  const afterAll = await progressNow();
+  check(maxed.status === 409 && maxed.json.error === 'max' && dupDevice.already && dupSave.already && !small.used && afterAll.dopa === afterImp.dopa && !afterAll.levels.tap, `import A: MAX cannot be bought; the same device or the same save is taken once; a smaller save is not used (${maxed.status} ${maxed.json.error}, ${JSON.stringify({ dupDevice: dupDevice.already, dupSave: dupSave.already, small: small.used })})`);
+  f2.close();
+}
+{
+  // the same turn on two pages: only its owner's coins from the AI's events count; your own taps count from both
+  // (steer-wait: the mock waits up to 5 s with no BOSS, so no BOSS line is cached for the backstage checks later)
+  const O = (await request('POST', '/api/sessions', {})).json;
+  await request('POST', `/api/sessions/${O.id}/turn`, { content: 'steer-wait owner', display: { text: 'owner', info: { power: 5, mult: 1, lines: 0 } } });
+  const evA = [];
+  const evB = [];
+  const sA = sse('GET', `/api/sessions/${O.id}/stream?from=0&device=${devA}`, undefined, (ev) => evA.push(ev));
+  await sleep(200);
+  const sB = sse('GET', `/api/sessions/${O.id}/stream?from=0&device=${devB}`, undefined, (ev) => evB.push(ev));
+  await sleep(300);
+  const turnId = (evA.find((e) => e.type === 'stream.live') || {}).turnId;
+  const liveB = evB.find((e) => e.type === 'stream.live');
+  const p0 = await progressNow();
+  await request('POST', '/api/progress/ops', { device: devB, ops: [{ n: 20, kind: 'earn', amount: 1000, source: 'text', turnId, auto: true }, { n: 21, kind: 'earn', amount: 3, source: 'click', turnId, auto: false }] });
+  await request('POST', '/api/progress/ops', { device: devA, ops: [{ n: 20, kind: 'earn', amount: 7, source: 'text', turnId, auto: true }] });
+  const p1 = await progressNow();
+  check(turnId && liveB && liveB.owner === devA && p1.dopa === p0.dopa + 10, `one turn on two pages: the first page owns it; the other page's AI coins do not count, its taps do (+${p1.dopa - p0.dopa}, want +10; owner ${liveB && liveB.owner})`);
+  sA.close();
+  for (let i = 0; i < 40 && !evB.some((e) => e.type === 'stream.owner'); i++) await sleep(50);
+  const moved = evB.find((e) => e.type === 'stream.owner');
+  await request('POST', '/api/progress/ops', { device: devB, ops: [{ n: 22, kind: 'earn', amount: 20, source: 'text', turnId, auto: true }] });
+  const p2 = await progressNow();
+  check(moved && moved.device === devB && p2.dopa === p1.dopa + 20, `when the owner leaves, the other page takes over and its AI coins count (${moved && moved.device}, +${p2.dopa - p1.dopa})`);
+  await request('POST', `/api/sessions/${O.id}/abort`, {});
+  await sB.done;
+  await request('DELETE', `/api/sessions/${O.id}`);
+}
+{
+  // a watched turn's result is paid once, whatever pages ask; a turn nobody watched pays its loot once when opened
+  const W = (await request('POST', '/api/sessions', {})).json;
+  const tw = await sessionTurn(W.id, '[img:README.md] watched', () => 'allow');
+  await tw.st.done;
+  const end = tw.evs.find((e) => e.type === 'stream.end');
+  const pr0 = await progressNow();
+  const [res1, res2] = await Promise.all([request('POST', '/api/progress/result', { device: devA, turnId: end.turnId }), request('POST', '/api/progress/result', { device: devB, turnId: end.turnId })]);
+  const pr1 = await progressNow();
+  const r = res1.json.result;
+  check(r && r.cleared && r.score && r.score.score > 0 && r.scoreBonus > 0 && JSON.stringify(res2.json.result) === JSON.stringify(r) && pr1.dopa === pr0.dopa + r.scoreBonus && pr1.streak.n >= 1, `a watched turn's result comes once for both pages: rank ${r && r.rank}, SCORE ${r && r.score && r.score.score}, +${r && r.scoreBonus} Cr paid once (+${pr1.dopa - pr0.dopa}), STREAK ${pr1.streak.n}`);
+  const seenW = (await request('PATCH', `/api/sessions/${W.id}`, { seen: true })).json;
+  check(!seenW.loot, 'opening the watched turn afterwards pays no loot');
+  // nobody watches this one
+  const start = await request('POST', `/api/sessions/${W.id}/turn`, { content: '[img:README.md] alone', display: { text: 'alone', info: { power: 5, mult: 1, lines: 0 } } });
+  for (let i = 0; i < 200; i++) {
+    const m = (await request('GET', `/api/sessions/${W.id}`)).json.session;
+    if (m.state === 'done') break;
+    await sleep(100);
+  }
+  const pl0 = await progressNow();
+  const loot1 = (await request('PATCH', `/api/sessions/${W.id}`, { seen: true })).json.loot;
+  const loot2 = (await request('PATCH', `/api/sessions/${W.id}`, { seen: true })).json.loot;
+  const pl1 = await progressNow();
+  check(start.status === 202 && loot1 && loot1.amount > 0 && !loot2 && pl1.dopa === pl0.dopa + loot1.amount, `a turn nobody watched pays its loot once when its session is opened (+${loot1 && loot1.amount}, the second time ${loot2 ? loot2.amount : 'nothing'})`);
+  const late = (await request('POST', '/api/progress/result', { device: devA, turnId: (await request('GET', `/api/sessions/${W.id}?last=1`)).json.turns[0].id })).json;
+  check(late.result === null && (await progressNow()).dopa === pl1.dopa, 'a result asked for after the loot was paid pays nothing more');
+  await request('DELETE', `/api/sessions/${W.id}`);
 }
 
 // "always" is per session: A auto-approves run_command, B still asks
@@ -2211,6 +2345,11 @@ check(after && after.session.state === 'error' && after.session.summaryKey === '
   // after the restart it holds or cools from there
   const bAfter = (await request('GET', '/api/battle')).json;
   check(fs.existsSync(path.join(dataDir, 'battle.json')) && bAfter && bAfter.battle && bAfter.battle.state !== 'live' && !bAfter.battle.lanes.length, `the shared battle is saved and, after a restart, no turn is in it (${bAfter && bAfter.battle && bAfter.battle.state})`);
+  // the progress record is kept, and a batch sent before the restart and sent again is not counted again
+  const pAfter = (await request('GET', '/api/progress')).json.progress;
+  const resend = await request('POST', '/api/progress/ops', { device: devA, ops: opsSentA });
+  const pAgain = (await request('GET', '/api/progress')).json.progress;
+  check(fs.existsSync(path.join(dataDir, 'progress.json')) && pAfter.lifetime >= 900000 && pAfter.levels.chain === 12 && resend.status === 200 && pAgain.dopa === pAfter.dopa, `the progress record survives a restart, and an old batch sent again is not counted (${JSON.stringify({ lifetime: pAfter.lifetime, chain: pAfter.levels.chain, again: pAgain.dopa - pAfter.dopa })})`);
 }
 // the queue of that third session is still there and nothing in it was sent (the check removes the session)
 await inflightRestartChecks(inflightMark, { check, request, sleep, dataDir });

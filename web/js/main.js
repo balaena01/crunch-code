@@ -1,7 +1,7 @@
 import { toVar } from './theme.js';
 import { Sfx } from './audio.js';
 import { FX } from './fx.js';
-import { Economy, UPGRADES, CARD_LEVELS, cardLevel, streakMult, streakFloor } from './economy.js';
+import { Economy, UPGRADES, CARD_LEVELS, cardLevel, streakMult, streakFloor, upgradeLine, showValue } from './economy.js';
 import { Composer } from './composer.js';
 import { Arena } from './arena.js';
 import { Transcript } from './transcript.js';
@@ -29,6 +29,7 @@ import { Mobile } from './mobile.js';
 import { startMarquee } from './marquee.js';
 import { Heat } from './heat.js';
 import { scoreOf, restoreAt, MAX_COLOR } from './battle-core.js';
+import { rankOf, costOf, GROUPS } from './progress-core.js';
 import { startPushPresence, onNotificationOpen } from './push.js';
 import { CutIn } from './cutin.js';
 import { refusalText } from './relics.js';
@@ -107,6 +108,7 @@ const params = new URLSearchParams(location.search);
 const RAID_DEMO = params.get('raid');
 const REPLAY = params.has('replay') || params.has('raid');
 const REPLAY_URL = RAID_DEMO ? '/dev/raid-replay.json' : '/dev/replay.json';
+econ.replay = REPLAY; // a replay's Cr stay on this page (nothing is sent to the server)
 let busy = false;
 let focusId = null; // the session on screen
 let streamCtl = null; // its live stream
@@ -153,6 +155,22 @@ function flyCoins(n, from, color = C.lemon) {
     fx.coin(from.x + (Math.random() - 0.5) * 60, from.y + (Math.random() - 0.5) * 40, to.x, to.y, { color, delay: i * 0.04, onArrive: () => sfx.coin() });
   }
 }
+
+// the server's record (server/progress.js) came: the first one is shown at once (no count-up from 0 on every page
+// load); after that the HUD counts up to it as it does for any gain
+let progressSeen = false;
+econ.on('sync', () => {
+  if (!progressSeen) {
+    progressSeen = true;
+    hud.shown = econ.dopa;
+    importOldSave();
+  }
+  refreshShopBadge();
+  if (!$('shop').hidden) {
+    renderShop();
+    renderShopStats();
+  }
+});
 
 let lastBump = 0;
 econ.on('gain', () => {
@@ -661,7 +679,9 @@ function playBonus(r) {
   const who = here ? '' : sesName(r.sid);
   const title = r.decision === 'deny' ? 'DODGE BONUS!' : 'BOSS DEFEAT BONUS!';
   const sub = `×${fmtMult(r.from.mult)} → ×${fmtMult(r.to.mult)} · COMBO ${fmt(r.from.combo)} → ${fmt(r.to.combo)} · ${t('main.bonus.waited', { n: r.waited || 0 })}`;
-  quest('⚔', `${title.replace('!', '')} · ${who ? `${who} · ` : ''}×${fmtMult(r.from.mult)} → ×${fmtMult(r.to.mult)} · COMBO ${fmt(r.from.combo)} → ${fmt(r.to.combo)} · ${r.waited || 0}s`, C.lemon);
+  quest('⚔', `${title.replace('!', '')} · ${who ? `${who} · ` : ''}×${fmtMult(r.from.mult)} → ×${fmtMult(r.to.mult)} · COMBO ${fmt(r.from.combo)} → ${fmt(r.to.combo)} · ${r.waited || 0}s${r.cr ? ` · +${fmtBig(r.cr)} ◆` : ''}`, C.lemon);
+  // Boss Bounty (SHOP): the server paid Cr for the stages that came back; the coins fly to the counter
+  if (r.cr > 0 && !document.hidden) setTimeout(() => flyCoins(Math.min(14, 3 + Math.floor(Math.log2(r.cr + 1))), here ? arenaCenter() : hudTarget(), C.lemon), 600);
   if (document.hidden || calmFx()) {
     if (!document.hidden) sfx.tally(8, 0.4, 0, here ? 1 : 0.5);
     if (here && !document.hidden) showBanner(title, { level: 2, color: C.lemon, sub, kind: 'combo' });
@@ -1064,7 +1084,8 @@ function handle(ev) {
     }
     case 'tool.call': {
       firstContent(T, ev);
-      const card = econ.cardUse(ev.name);
+      // the server counts every tool call once and says what the card became (server/progress.js); REPLAY counts here
+      const card = ev.card || econ.cardUse(ev.name);
       T.toolNames[ev.id] = ev.name;
       (T.toolArgs || (T.toolArgs = {}))[ev.id] = ev.args;
       arena.request('tool');
@@ -1082,10 +1103,8 @@ function handle(ev) {
     }
     case 'tool.result':
       // loot for tools is paid by the arena when the card releases (charge / chain aware)
-      arena.toolResult(ev);
-      econ.cardResult(T.toolNames[ev.id], ev.ok);
+      arena.toolResult(ev); // the card's ✓ / ✗ and the TOOLS count are the server's (server/progress.js)
       quest(ev.ok ? '✓' : '✗', ev.summary || '', ev.ok ? C.mint : C.red);
-      econ.stat('tools', 1);
       if (!ev.ok && !/denied/.test(ev.summary || '')) {
         // the same call failing the same way again: the model is going round in circles
         const sig = `${T.toolNames[ev.id]}|${(T.toolArgs || {})[ev.id] || ''}`;
@@ -1591,7 +1610,9 @@ function attachRun(id, run, { own = false, info = null } = {}) {
     let end = null;
     // before the live edge the events only go into the LOG (backlog): lean, as for a session's stored turns. After
     // it (handle) they go whole
-    readSSE(`/api/sessions/${id}/stream?from=${T.lastSeq + 1}${T.live ? '' : '&lean=1'}`, {
+    // device: this page's id. The first page on a turn's stream is its owner: only its coins from the AI's events
+    // count (server/progress.js), so the same turn on the PC and the phone is not paid twice (T.owner)
+    readSSE(`/api/sessions/${id}/stream?from=${T.lastSeq + 1}${T.live ? '' : '&lean=1'}${REPLAY ? '' : `&device=${econ.device}`}`, {
       signal: sub.signal,
       onChunk: () => (L.chunkAt = performance.now()),
       onEvent: (ev) => {
@@ -1600,7 +1621,12 @@ function attachRun(id, run, { own = false, info = null } = {}) {
           if (ev.seq <= T.lastSeq) return;
           T.lastSeq = ev.seq;
         }
+        if (ev.type === 'stream.owner') {
+          T.owner = !ev.device || ev.device === econ.device;
+          return;
+        }
         if (ev.type === 'stream.live') {
+          T.owner = !ev.owner || ev.owner === econ.device;
           // the server says only now that this turn came from the queue: it goes on from the session's last turn
           if (ev.origin === 'queue' && !T.fromQueue) {
             T.fromQueue = true;
@@ -1931,47 +1957,51 @@ function finishTurn(end = {}) {
   const cacheKnown = T.usage.filter((u) => u.cacheHit != null);
   const cacheSum = cacheKnown.reduce((a, u) => a + u.cacheHit, 0);
   const promptKnown = cacheKnown.reduce((a, u) => a + (u.prompt || 0), 0);
-  const dopa = econ.lifetime - T.dopaStart;
-  const ratio = dopa / econ.xpFor(econ.level);
-  const rank = ratio >= 0.5 ? 'S' : ratio >= 0.25 ? 'A' : ratio >= 0.1 ? 'B' : 'C';
-  // STREAK: a clear adds one (the turn's SEND time counts, so a long turn never breaks it); a failure ends it;
-  // a turn you stopped yourself leaves it as it was
-  const cleared = !T.failed && !T.aborted;
-  const bestBefore = econ.streak.best || 0;
-  const streak = cleared ? econ.streakClear(T.startWall || Date.now()) : 0;
-  const lostStreak = T.failed && !T.aborted ? econ.streakBreak() : 0;
   // the shared battle at the turn's end comes from the server with stream.end (end.battle: the multiplier, the
   // turn's POWER and MULT; a queued turn's added multiplier). REPLAY's comes from this page's own battle
   const battleAtEnd = end.battle || (REPLAY ? heat.localEnd(outcome) : null);
-  const score = scoreOf(battleAtEnd, { rank, ok: cleared, streak, streakMult: streakMult(streak) });
+  const base = { time, ttft, tokIn: promptSum, tokOut: T.tokOut, tokThink: T.tokThink, cacheRate: promptKnown ? cacheSum / promptKnown : null, tools: T.tools, raid: T.raid, failed: T.failed, aborted: T.aborted };
+  const guess = localResult(T, battleAtEnd);
+  turn = null;
+  // The result (rank, STREAK, SCORE and the Cr it pays) is the server's, once per turn whatever page asks
+  // (server/progress.js): this page sends the Cr it just earned first, then shows what comes back. Without the
+  // server it shows its own guess (the server still pays the turn, a little later)
+  if (REPLAY || !T.turnId) showTurnResult(T, base, guess, { ttft });
+  else econ.result(T.turnId).then((res) => showTurnResult(T, base, res || guess, { ttft }));
+}
+
+// this page's own idea of a turn's result: REPLAY, or the server out of reach. Nothing is paid by it
+function localResult(T, b) {
+  const cleared = !T.failed && !T.aborted;
+  const earned = Math.max(0, Math.round(econ.lifetime - T.dopaStart));
+  const { rank, ratio } = rankOf(earned, econ.level);
+  const streak = cleared ? econ.streakNow(T.startWall || Date.now()) + 1 : 0;
+  const score = scoreOf(b, { rank, ok: cleared, streak, streakMult: streakMult(streak) });
+  return { rank: cleared ? rank : '✗', ratio, earned, cleared, failed: !!T.failed, aborted: !!T.aborted, streak, lostStreak: 0, bestBefore: (econ.streak && econ.streak.best) || 0, score, scoreBonus: 0, guess: true };
+}
+
+// the RESULT screen, the LOG footer, the payout and STREAK lines, from a turn's result
+let lastScore = 0; // the last SCORE (the SHOP's Battle Payout line shows what it would pay)
+function showTurnResult(T, base, res, { ttft = null } = {}) {
+  const cleared = !!res.cleared;
+  const rank = res.rank === '✗' ? 'C' : res.rank;
+  const dopa = res.earned || 0;
+  const ratio = res.ratio || 0;
+  const score = res.score || null;
+  const scoreBonus = res.scoreBonus || 0;
+  const { streak = 0, bestBefore = 0, lostStreak = 0 } = res;
   heat.result({ rank, ok: cleared });
-  const scoreBonus = score && score.score ? Math.round(Math.sqrt(score.score) * 2 * econ.effect('dividend')) : 0;
-  const stats = {
-    score,
-    scoreBonus,
-    time,
-    ttft,
-    tokIn: promptSum,
-    tokOut: T.tokOut,
-    tokThink: T.tokThink,
-    cacheRate: promptKnown ? cacheSum / promptKnown : null,
-    tools: T.tools,
-    raid: T.raid,
-    dopa,
-    rank,
-    failed: T.failed,
-    aborted: T.aborted,
-  };
-  arena.showResult(stats);
+  const stats = { ...base, score, scoreBonus, dopa, rank };
+  if (!turn) arena.showResult(stats); // a new turn may have begun on this page meanwhile: its arena stays
   T.view.finish(stats);
   const loot = arena.wr ? { jackpots: arena.wr.jackpots, cashouts: arena.wr.cashouts } : { jackpots: 0, cashouts: 0 };
   let finale = 0;
-  if (!T.failed && !T.aborted) {
+  if (cleared) {
     if (loot.jackpots >= 3 || ratio >= 0.6 || (rank === 'S' && loot.jackpots >= 1)) finale = 3;
     else if (loot.jackpots >= 2 || loot.cashouts >= 1 || ratio >= 0.3) finale = 2;
     else if (loot.jackpots >= 1 || ratio >= 0.15) finale = 1;
   }
-  if (T.failed || T.aborted) sfx.fail();
+  if (!cleared) sfx.fail();
   else if (finale) {
     quest('★', `CLEAR · RANK ${rank} · ${['', 'BIG WIN', 'MEGA WIN', 'GRAND JACKPOT'][finale]} +${fmt(dopa)} ◆`, C.lemon);
     setTimeout(() => payoutFinale(dopa, finale, rank), 600 + (T.holdFinale || 0)); // let a RAID rank-up banner finish first
@@ -1981,10 +2011,10 @@ function finishTurn(end = {}) {
     if (rank === 'S') celebrate(4, 'S RANK!!', { sub: `+${fmt(dopa)} ◆`, color: C.lemon, kind: 'rank' });
     else if (rank === 'A') celebrate(2, 'A RANK!', { sub: `+${fmt(dopa)} ◆`, color: C.pink, kind: 'rank' });
   }
-  if (scoreBonus) {
-    econ.add(scoreBonus, 'score');
-    setTimeout(() => flyCoins(Math.min(14, 3 + Math.floor(Math.log2(scoreBonus + 1))), arenaCenter(), C.lemon), 1900);
-    quest('✖', `SCORE ${fmt(score.power)} × ${score.mult.toFixed(2)} × BATTLE ${score.resumed ? '+' : ''}${score.battle.toFixed(2)} ×${score.rank} ${score.rankMult}${score.streakMult > 1 ? ` × STREAK ${score.streakMult.toFixed(1)}` : ''} = ${fmt(score.score)} · +${fmt(scoreBonus)} ◆`, C.lemon);
+  if (score && score.score) {
+    lastScore = score.score;
+    if (scoreBonus) setTimeout(() => flyCoins(Math.min(14, 3 + Math.floor(Math.log2(scoreBonus + 1))), arenaCenter(), C.lemon), 1900);
+    quest('✖', `SCORE ${fmt(score.power)} × ${score.mult.toFixed(2)} × BATTLE ${score.resumed ? '+' : ''}${fmtMult(score.battle)} ×${score.rank} ${score.rankMult}${score.streakMult > 1 ? ` × STREAK ${score.streakMult.toFixed(1)}` : ''} = ${fmtBig(score.score)}${scoreBonus ? ` · +${fmtBig(scoreBonus)} ◆` : ''}`, C.lemon);
   }
   if (streak >= 2) {
     quest('🔥', `STREAK ${streak} · SCORE ×${streakMult(streak).toFixed(1)} · NEXT ×${streakMult(streak + 1).toFixed(1)}`, C.orange);
@@ -1997,20 +2027,14 @@ function finishTurn(end = {}) {
     setTimeout(() => sfx.streakBreak(), 700);
   }
   renderStreak();
-  econ.stat('turns', 1);
-  econ.stat('tokensIn', promptSum);
-  econ.stat('tokensOut', T.tokOut + T.tokThink);
-  if (T.turnId) econ.markPaid(T.turnId); // you watched it: no idle loot for this one later
-  econ.save();
   refreshShopBadge();
   if (T.sessionId && !REPLAY) {
-    const body = { turnStats: { turnId: T.turnId, rank: T.failed || T.aborted ? '✗' : rank, dopa: Math.round(dopa), ttft } };
+    const body = { turnStats: { turnId: T.turnId, rank: res.rank, dopa: Math.round(dopa), ttft } };
     if (!document.hidden) body.seen = true;
     api('PATCH', `/api/sessions/${T.sessionId}`, body)
       .then((m) => hub.upsert(m))
       .catch(() => {});
   }
-  turn = null;
 }
 
 // ── sessions ──────────────────────────────────────────────────────────
@@ -2338,27 +2362,25 @@ async function focusSession(id, { force = false } = {}) {
 }
 
 // a finished background turn pays out when you come to look at it (done → seen)
+// The server pays it (server/progress.js collect): 6 tenths of what watching would have paid, and Loot Link's share
+// for every colour stage the shared battle had when the turn ended. Once, whatever page opens it first
 function collect(meta) {
   api('PATCH', `/api/sessions/${meta.id}`, { seen: true })
-    .then((m) => hub.upsert(m))
+    .then((m) => {
+      const loot = m && m.loot;
+      if (m) delete m.loot;
+      hub.upsert(m);
+      if (!loot) return;
+      if (loot.failed) return sfx.fail();
+      if (!(loot.amount > 0)) return;
+      const r = bar.rect(meta.id);
+      flyCoins(14, r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : arenaCenter(), C.cyan);
+      sfx.chestOpen();
+      const bonus = loot.stage > 0 ? ` · STAGE ${loot.stage} +${Math.round((loot.bonus || 0) * 100)}%` : '';
+      celebrate(2, 'LOOT COLLECTED!', { kind: 'money', color: C.cyan, sub: t('main.loot.idleSub', { amount: fmtBig(loot.amount) }) + bonus });
+      quest('🎁', `LOOT · ${meta.sigil} ${meta.title} +${fmtBig(loot.amount)} ◆${bonus}`, C.cyan);
+    })
     .catch(() => {});
-  const lt = meta.lastTurn;
-  if (!lt || econ.isPaid(lt.id)) return;
-  econ.markPaid(lt.id);
-  if (lt.outcome !== 'ok' || !lt.stats) {
-    sfx.fail();
-    return;
-  }
-  const s = lt.stats;
-  const div = econ.effect('dividend');
-  const amount = Math.round((s.tokOut * div + s.tokThink * div * econ.effect('insight') * 0.5 + s.tools * 10 * div + (s.raid ? (s.raid.done * 3 + 20) * div : 0)) * 0.6);
-  if (amount <= 0) return;
-  econ.add(amount, 'idle');
-  const r = bar.rect(meta.id);
-  flyCoins(14, r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : arenaCenter(), C.cyan);
-  sfx.chestOpen();
-  celebrate(2, 'LOOT COLLECTED!', { kind: 'money', color: C.cyan, sub: t('main.loot.idleSub', { amount: fmt(amount) }) });
-  quest('🎁', `LOOT · ${meta.sigil} ${meta.title} +${fmt(amount)} ◆`, C.cyan);
 }
 
 async function createSession() {
@@ -3422,7 +3444,14 @@ const hub = new SessionHub({
       if (next) focusSession(next.id);
     }
   },
-  onStatus: (online) => bar.setOnline(online),
+  onStatus: (online) => {
+    bar.setOnline(online);
+    // the server out of reach: the battle numbers stop where they were (dimmed, OFFLINE); taps still pay Cr here and
+    // are sent when it is back (economy.js); the SHOP cannot buy meanwhile
+    $('combo-box').classList.toggle('offline', !online);
+    if (!$('shop').hidden) renderShop();
+  },
+  onProgress: (v) => econ.apply(v),
   // a skill candidate for a turn that just ended: drawn under it when that turn is the newest one on screen
   onNote: (ev) => {
     const m = hub.get(ev.sessionId);
@@ -3493,40 +3522,109 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ── shop ──────────────────────────────────────────────────────────────
-function renderShop() {
-  const list = $('shop-list');
-  list.innerHTML = '';
-  for (const u of UPGRADES) {
-    const lvl = econ.lvl(u.id);
-    const maxed = lvl >= u.max;
-    const cost = econ.cost(u.id);
-    const row = document.createElement('div');
-    row.className = 'up';
-    row.innerHTML = `
-      <div class="up-ico">${u.icon}</div>
-      <div class="up-main"><div class="up-name">${u.name} <span class="up-lv">LV ${lvl}/${u.max}</span></div><div class="up-desc"></div></div>
-      <button class="up-buy"></button>`;
-    row.querySelector('.up-desc').textContent = maxed ? 'MAX' : u.desc(lvl);
-    const btn = row.querySelector('.up-buy');
-    btn.textContent = maxed ? 'MAX' : `◆ ${fmtBig(cost)}`;
-    btn.disabled = maxed || econ.dopa < cost;
-    btn.addEventListener('click', (e) => {
-      if (!econ.buy(u.id)) {
-        sfx.deny();
-        return;
-      }
-      sfx.purchase();
-      const r = e.currentTarget.getBoundingClientRect();
-      fx.burst(r.left + r.width / 2, r.top + r.height / 2, { count: 40, colors: [C.lemon, C.mint, C.pink], speed: 360, life: 0.7 });
-      fx.text(r.left + r.width / 2, r.top - 8, `${u.name} UP!`, { color: C.mint, size: 18 });
-      renderShop();
-      refreshShopBadge();
-    });
-    list.appendChild(row);
+// Every line says what the upgrade is for first: "now → after buying", or at MAX "now (MAX)" (economy.js
+// upgradeLine). Four groups, each header with its effects together and how many can be bought now; a header opens and
+// closes its group (kept on this device). The order never moves. Buying asks the server (economy.js buy): the button
+// says … until it answers; bought on another device first, or not enough Cr, it says so and shows the SHOP again.
+// dev: ?econ=max shows every upgrade at its top (display only: nothing is bought)
+const SHOP_OPEN_KEY = 'crunch:shop-open';
+const DEV_ECON_MAX = params.get('econ') === 'max';
+let shopOpen = (() => {
+  try {
+    const v = JSON.parse(localStorage.getItem(SHOP_OPEN_KEY) || 'null');
+    return v && typeof v === 'object' ? v : null;
+  } catch {
+    return null;
   }
-  renderDex();
+})();
+let shopBusy = null; // the upgrade being bought now
+let shopKey = '';
+const shopLvl = (u) => (DEV_ECON_MAX ? (Number.isFinite(u.max) ? u.max : 30) : econ.lvl(u.id));
+const shopCan = (u) => !DEV_ECON_MAX && shopLvl(u) < u.max && econ.dopa >= econ.cost(u.id);
+function renderShop(force = false) {
+  const list = $('shop-list');
+  const lineOpts = { lastScore, dividend: econ.effect('dividend') };
+  const key = JSON.stringify([UPGRADES.map((u) => [shopLvl(u), shopCan(u)]), shopBusy, hub.online, shopOpen, lineOpts]);
+  if (!force && key === shopKey) return;
+  shopKey = key;
+  list.innerHTML = '';
+  for (const g of GROUPS) {
+    const ups = UPGRADES.filter((u) => u.group === g);
+    const buyable = ups.filter(shopCan).length;
+    const open = shopOpen && g in shopOpen ? !!shopOpen[g] : buyable > 0 || !shopOpen;
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = `up-group${open ? ' open' : ''}`;
+    head.setAttribute('aria-expanded', String(open));
+    head.title = t('eco.group.title');
+    const sum = ups.map((u) => {
+      const lv = shopLvl(u);
+      if (u.kind === 'pow') return t('eco.sum.payout', { p: u.value(lv).toFixed(2) });
+      return `${t(`eco.what.${u.id}`)} ${showValue(u, u.value(lv), lineOpts)}`;
+    });
+    head.innerHTML = `<span class="ug-arrow">${open ? '▾' : '▸'}</span><b class="ug-name"></b><small class="ug-sum"></small>${buyable ? `<i class="ug-buy" title="${escHtml(t('eco.buyable', { n: buyable }))}">◆ ${buyable}</i>` : ''}`;
+    head.querySelector('.ug-name').textContent = t(`eco.group.${g}`);
+    head.querySelector('.ug-sum').textContent = sum.join(' · ');
+    head.addEventListener('click', () => {
+      shopOpen = { ...(shopOpen || Object.fromEntries(GROUPS.map((x) => [x, UPGRADES.some((u) => u.group === x && shopCan(u))]))), [g]: !open };
+      try {
+        localStorage.setItem(SHOP_OPEN_KEY, JSON.stringify(shopOpen));
+      } catch {
+        /* kept for this page only */
+      }
+      sfx.tick();
+      renderShop(true);
+    });
+    list.appendChild(head);
+    if (!open) continue;
+    for (const u of ups) list.appendChild(shopRow(u, lineOpts));
+  }
+}
+
+function shopRow(u, lineOpts) {
+  const lvl = shopLvl(u);
+  const maxed = lvl >= u.max;
+  const cost = DEV_ECON_MAX ? costOf({ [u.id]: lvl }, u.id) : econ.cost(u.id);
+  const row = document.createElement('div');
+  row.className = `up${shopCan(u) ? ' can' : ''}`;
+  row.innerHTML = `
+      <div class="up-ico">${u.icon}</div>
+      <div class="up-main"><div class="up-name">${u.name} <span class="up-lv">LV ${fmt(lvl)}${Number.isFinite(u.max) ? `/${u.max}` : ''}</span></div><div class="up-desc"></div></div>
+      <button class="up-buy"></button>`;
+  row.querySelector('.up-desc').textContent = upgradeLine(u, lvl, lineOpts);
+  const btn = row.querySelector('.up-buy');
+  btn.textContent = maxed ? 'MAX' : shopBusy === u.id ? '…' : `◆ ${fmtBig(cost)}`;
+  btn.disabled = DEV_ECON_MAX || maxed || !!shopBusy || econ.dopa < cost || !hub.online;
+  if (!hub.online && !maxed) btn.title = t('main.shop.err.offline');
+  btn.addEventListener('click', (e) => buyUpgrade(u, e.currentTarget.getBoundingClientRect()));
+  return row;
+}
+
+async function buyUpgrade(u, r) {
+  if (shopBusy) return;
+  shopBusy = u.id;
+  renderShop(true);
+  const res = await econ.buy(u.id);
+  shopBusy = null;
+  if (!res.ok) {
+    sfx.deny();
+    toast(t(`main.shop.err.${res.error}`), res.error === 'changed' ? C.cyan : C.red);
+    renderShop(true);
+    refreshShopBadge();
+    return;
+  }
+  sfx.purchase();
+  fx.burst(r.left + r.width / 2, r.top + r.height / 2, { count: 40, colors: [C.lemon, C.mint, C.pink], speed: 360, life: 0.7 });
+  fx.text(r.left + r.width / 2, r.top - 8, `${u.name} UP!`, { color: C.mint, size: 18 });
+  renderShop(true);
+  refreshShopBadge();
+}
+
+// STATS under the SHOP (written again only when a number changed)
+let statsKey = '';
+function renderShopStats() {
   const s = econ.stats;
-  $('shop-stats').innerHTML = [
+  const rows = [
     ['KEYS', fmt(s.keys)],
     ['LINES', fmt(s.lines)],
     ['BEST COMBO', fmt(s.bestCombo)],
@@ -3540,6 +3638,9 @@ function renderShop() {
   ]
     .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`)
     .join('');
+  if (rows === statsKey) return;
+  statsKey = rows;
+  $('shop-stats').innerHTML = rows;
 }
 
 // tool dex: each tool is a card that levels up with use; the bar shows the way to the next star
@@ -3574,7 +3675,7 @@ function renderDex() {
 }
 
 function refreshShopBadge() {
-  const affordable = UPGRADES.some((u) => econ.lvl(u.id) < u.max && econ.dopa >= econ.cost(u.id));
+  const affordable = UPGRADES.some((u) => !econ.maxed(u.id) && econ.dopa >= econ.cost(u.id));
   $('btn-shop').classList.toggle('has-deal', affordable);
 }
 
@@ -3582,9 +3683,19 @@ function openShop(open) {
   const m = $('shop');
   m.hidden = !open;
   if (open) {
-    renderShop();
+    renderShop(true);
+    renderDex();
+    renderShopStats();
     sfx.tick();
   } else focusInput();
+}
+
+// this browser's record from before it moved to the server: sent once (choice A: the larger record is used), and
+// kept where it was (economy.js importOld)
+async function importOldSave() {
+  const r = await econ.importOld();
+  if (!r) return;
+  quest('◆', t(r.used ? 'main.progress.imported' : 'main.progress.notUsed', { lv: r.level || 1, cr: fmtBig(r.dopa || 0) }), r.used ? C.lemon : C.dim);
 }
 
 // ── demo / attract mode ───────────────────────────────────────────────
@@ -4350,8 +4461,10 @@ window.addEventListener('keydown', (e) => {
     cycleSession(dir);
   }
 });
+// what this page earned goes to the server (economy.js: kept in localStorage until the server has taken it)
 window.addEventListener('beforeunload', () => econ.save());
-setInterval(() => econ.dirty && econ.save(), 5000);
+econ.context = () => ({ turnId: turn ? turn.turnId : null, owner: turn ? turn.owner !== false : true });
+econ.start((path, body) => api('POST', path, body));
 
 sfx.setVolume(settings.volume);
 sfx.setMuted(settings.muted);

@@ -343,6 +343,7 @@ export class SessionStore {
     this.scout = null; // the skill candidates after a turn (server/skills/suggest.js), set by index.js
     this.smith = null; // the skill sessions: the draft check after a turn, the review (server/skills/smith.js), set by index.js
     this.battle = null; // the shared battle of every session (server/battle.js), set by index.js
+    this.progress = null; // Cr, levels, the SHOP, STREAK, the TOOL DEX (server/progress.js), set by index.js
     this.sessions = new Map();
     this.runs = new Map();
     this.subs = new Set();
@@ -686,7 +687,12 @@ export class SessionStore {
       if (body.archived && this.runs.has(id)) throw httpError(409, 'err.archiveRunning');
       s.archived = body.archived;
     }
-    if (body.seen === true) s.unseen = false;
+    // seen: a turn that ended while nobody watched it pays its loot now, once (server/progress.js collect)
+    let loot = null;
+    if (body.seen === true) {
+      s.unseen = false;
+      if (this.progress && !this.runs.has(id)) loot = this.progress.collect(s);
+    }
     if (typeof body.modelRef === 'string') {
       const m = this.settings.resolve(body.modelRef);
       if (!m) throw httpError(400, 'err.modelUnknown', { ref: body.modelRef });
@@ -732,7 +738,15 @@ export class SessionStore {
     }
     this.save(s);
     this.broadcast(s);
-    return this.meta(s);
+    return loot ? { ...this.meta(s), loot } : this.meta(s);
+  }
+
+  // a stored turn by its id (the session id is its first part): server/progress.js pays a turn's result from it
+  findTurn(turnId) {
+    const s = this.sessions.get(String(turnId || '').split('-')[0]);
+    if (!s) return null;
+    for (let i = s.turns.length - 1; i >= 0; i--) if (s.turns[i].id === turnId) return { s, rec: s.turns[i] };
+    return null;
   }
 
   remove(id) {
@@ -1145,6 +1159,19 @@ export class SessionStore {
         /* a skill that cannot be read: the call goes on without its card */
       }
     }
+    // the TOOL DEX (server/progress.js): every tool call of every session is a card used, counted here once; the
+    // call carries its card (ev.card: new? level up?) so every page shows the same, however many watch it
+    if (this.progress && (ev.type === 'tool.call' || ev.type === 'tool.result')) {
+      try {
+        if (ev.type === 'tool.call') {
+          (run.toolNames || (run.toolNames = {}))[ev.id] = ev.name;
+          const card = this.progress.cardUse(ev.name);
+          if (card) ev.card = card;
+        } else this.progress.cardResult((run.toolNames || {})[ev.id], ev.ok !== false);
+      } catch (err) {
+        console.warn(`  ! progress: ${short(err && err.message, 200)}`);
+      }
+    }
     ev.seq = run.events.length;
     run.events.push(ev);
     for (const res of run.listeners) writeSSE(res, ev);
@@ -1363,6 +1390,15 @@ export class SessionStore {
     if (run.kind === 'orch') Object.assign(rec, { kind: 'orch', orch: run.orch || null });
     if (run.origin) rec.origin = run.origin;
     s.turns.push(rec);
+    // the counts every turn adds (STATS), and a turn some page watched to its end: its result is due
+    // (server/progress.js: the page asks for it, or the server works it out alone a little later)
+    if (this.progress) {
+      try {
+        this.progress.turnEnded(run, rec, { watched: run.listeners.size > 0 });
+      } catch (err) {
+        console.warn(`  ! progress: ${short(err && err.message, 200)}`);
+      }
+    }
     s.branch = gitBranch(s.workspace);
     s.lastOutcome = outcome === 'ok' ? 'ok' : outcome === 'aborted' ? 'aborted' : 'error';
     s.unseen = outcome !== 'aborted'; // you pressed STOP yourself: nothing new to look at
@@ -1453,8 +1489,11 @@ export class SessionStore {
   // ── streams ────────────────────────────────────────────────────────────
   // replay the running turn from `from`, then mark the live edge and keep streaming. gzip: the page takes a
   // compressed answer (a long turn's events are hundreds of KB; compressed, about a quarter). lean: the replayed
-  // events as leanEvents gives them (the page draws them into the LOG only; the live ones after are whole)
-  stream(id, from, res, { gzip = false, lean = false } = {}) {
+  // events as leanEvents gives them (the page draws them into the LOG only; the live ones after are whole).
+  // device: the page's id (web/js/economy.js). The first page still on the stream is the turn's owner: only its
+  // automatic Cr counts (server/progress.js), so a turn watched on two pages is not paid twice. When it leaves, the
+  // next one takes over (stream.owner)
+  stream(id, from, res, { gzip = false, lean = false, device = null } = {}) {
     this.get(id);
     const run = this.runs.get(id);
     if (!run) {
@@ -1465,22 +1504,42 @@ export class SessionStore {
     }
     sseHead(res, { gzip });
     const out = gzip ? gzipBody(res) : res;
+    const dev = typeof device === 'string' && /^[a-z0-9]{8,40}$/i.test(device) ? device : null;
+    const watcher = { device: dev };
+    run.watchers = run.watchers || [];
+    run.watchers.push(watcher);
+    this.pickOwner(run);
     // the events so far and the live edge in one write (thousands of events in a long turn: one piece, not one each)
     const lines = [];
     const events = lean ? leanEvents(run.events) : run.events;
     for (let i = Math.max(0, from | 0); i < events.length; i++) lines.push(sseLine(events[i]));
     // lane: the POWER and MULT this turn has in the shared battle (a queued turn goes on from the last turn's)
-    lines.push(sseLine({ type: 'stream.live', turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, origin: run.origin || null, ...(run.lane ? { lane: run.lane } : {}) }));
+    lines.push(sseLine({ type: 'stream.live', turnId: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, origin: run.origin || null, owner: run.owner || null, ...(run.lane ? { lane: run.lane } : {}) }));
     out.write(lines.join(''));
     run.listeners.add(out);
     keepAlive(out);
-    out.on('close', () => run.listeners.delete(out));
+    out.on('close', () => {
+      run.listeners.delete(out);
+      run.watchers = run.watchers.filter((w) => w !== watcher);
+      if (this.runs.get(id) === run) this.pickOwner(run, true);
+    });
+  }
+
+  // the turn's owner: the first page on its stream that said who it is. tell: say so on the stream when it changed
+  pickOwner(run, tell = false) {
+    const w = (run.watchers || []).find((x) => x.device);
+    const owner = w ? w.device : null;
+    if (owner === (run.owner || null)) return;
+    run.owner = owner;
+    if (this.progress) this.progress.setOwner(run.turnId, owner);
+    if (tell) for (const res of run.listeners) writeSSE(res, { type: 'stream.owner', device: owner });
   }
 
   feed(res) {
     sseHead(res);
     writeSSE(res, { type: 'sessions', sessions: this.list() });
     if (this.battle) writeSSE(res, { type: 'battle', battle: this.battle.snapshot() });
+    if (this.progress) writeSSE(res, { type: 'progress', progress: this.progress.view({ full: true }) });
     this.subs.add(res);
     keepAlive(res);
     res.on('close', () => this.subs.delete(res));

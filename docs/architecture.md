@@ -7,6 +7,7 @@ server/
   index.js    HTTPサーバー、静的配信、API のルーティング、リクエストの検査（オリジン / Host）
   sessions.js セッション: サーバー側で並列に実行、状態の導出、保存と復元、SSE の配信
   battle.js   共通バトル: 全部のセッションで1つの倍率・BATTLE・POWER・色の段。時計、DATA_DIR/battle.json、/api/events の battle（計算は web/js/battle-core.js）
+  progress.js Cr・LV・SHOP・STREAK・STATS・TOOL DEX の記録（DATA_DIR/progress.json）。端末ごとの番号で二重を防ぐ、買う、引き継ぎ、ターンの結果と配当（計算は web/js/progress-core.js）
   settings.js プロバイダ・モデル・作業フォルダの登録（既定値 < config.json < 環境変数）、フォルダブラウザ
   prompt.js   AI が読むもの: system prompt、AGENTS.md の読み込み、日付・ブランチの reminder、API 用のメッセージ整形
   agent.js    OpenAI互換のストリーミング・エージェントループ（DeepSeekの reasoning_content / cache hit に対応）。最後の答えの x-ratelimit-* ヘッダーをエンドポイントごとに覚える
@@ -33,7 +34,8 @@ web/
   js/arena.js       フェーズ別のシーン（canvas）
   js/audio.js       ASMRサウンドエンジン（soundState() / testSound() は OPTIONS → SOUND 用）
   js/fx.js          全画面パーティクル、コインの飛行、ポップアップ文字
-  js/economy.js     Cr / LV / アップグレード / 統計
+  js/economy.js     Cr / LV / SHOP / 統計の写し（サーバーの値 + まだ受け付けられていない操作）、操作の送信、SHOP の行の文
+  js/progress-core.js  Cr・SHOP・LV・STREAK・配当・引き継ぎの計算だけ（サーバーと画面の両方が使う）
   js/transcript.js  ログ表示（安全なMarkdownサブセット、承認の記録、添付の表示）
   js/attachments.js ファイル・画像の添付
   js/media.js       LOG に出る画像（小さな絵・拡大表示）
@@ -45,7 +47,13 @@ web/
 ## API
 
 ```
-GET  /api/events                     全セッションの状態（SSE: sessions → battle → session / session.removed / battle）
+GET  /api/events                     全セッションの状態（SSE: sessions → battle → progress → session / session.removed / battle / progress）
+GET  /api/progress                   Cr・LV・SHOP・STREAK・STATS・TOOL DEX の記録 → {progress}
+POST /api/progress/ops {device, ops:[{n, kind:'earn', amount, source, turnId?, auto} | {n, kind:'stat', key, value, mode}]}
+                                     端末が足した分（n は端末ごとに増える番号。受け付け済みの番号以下は数えない）→ {ack, rev, id, progress}
+POST /api/progress/buy {device, n, id, from}   SHOP で買う（from = 押したときの LV）→ 200 {ok, level, cost} / 409 {error: changed | cr | max}
+POST /api/progress/result {device, turnId}     見ていたターンの結果（1回だけ。2回目からは同じもの）→ {result, progress}
+POST /api/progress/import {device, save}       前のブラウザの記録（A: これまでの合計が大きい方を使う）→ {used, already, level, dopa, progress}
 GET  /api/battle                     共通バトルの今の値 → {battle}
 POST /api/battle/input {taps, crits, loot}   ARENA のタップと宝箱（taps 0–40、crits ≤ taps、loot 0–5）。どれかのターンが動いている間だけ数える → {ok, counted}
 GET  /api/sessions                   一覧        POST /api/sessions {title?, workspace?, modelRef?, effort?}  新規
@@ -109,7 +117,7 @@ steer.queued {ids}       ← AI が読む前にターンが終わった指示（
 error {message}
 ```
 
-`stream.live` は `origin`（`'queue'` か `null`）と `lane`（共通バトルでのこのターンの `{power, mult, resumed}`）を持つ。`stream.end` と保存したターンは `battle`（ターンの終わりの共通バトル: `{mult, stage, color, over, power, inMult, resumed, gained, broke}`）を持つ。
+`stream.live` は `origin`（`'queue'` か `null`）と `lane`（共通バトルでのこのターンの `{power, mult, resumed}`）と `owner`（このターンの Cr を数える端末）を持つ。持ち主が流れを離れると `{type: 'stream.owner', device}` が来る。`tool.call` は `card`（TOOL DEX のカード: `{uses, isNew, levelUp, level, next}`）を持つ。`stream.end` と保存したターンは `battle`（ターンの終わりの共通バトル: `{mult, stage, color, over, power, inMult, resumed, gained, broke}`）を持つ。
 
 ## 共通バトル（`server/battle.js`・`web/js/battle-core.js`）
 
@@ -125,6 +133,21 @@ error {message}
 - **失敗**: `error` で終わったターンはコンボだけ 0 にする（`broke`）。`aborted` は何も変えない。
 - **`battle` イベント**（`/api/events`）: `{state, mult, combo, stage, color, over, power, lanes:[{sid, power}], held, peak, maxCombo, turns, sessions, startedAt, endedAt, seq, hitsBy, upBy, broke?, restore?, ended?}`。当たりがある間は 0.15 秒に1回まで。段・状態・`held`・レーンが変わったとき、コンボが切れたとき、BONUS のときはすぐ。`ended`（BATTLE END）は `after` になって 1 秒後に1回（すぐ次のターンが始まる預かりのときに出さないため）。
 - **保存**: `DATA_DIR/battle.json`。変わってから 2 秒後と、サーバーを止めるとき。起動したときは、動いていたバトルを `after` として読み、止まっていた時間の分だけ冷ます。
+- **Boss Bounty**: BOSS DEFEAT BONUS のとき、`battle.onRestore`（`index.js`）が `progress.bossBounty(戻った段)` を呼び、払った Cr を `restore.cr` に入れる。
+
+## Cr・LV・SHOP の記録（`server/progress.js`・`web/js/progress-core.js`・`web/js/economy.js`）
+
+全部の端末で1つの記録。`DATA_DIR/progress.json` に `{id, rev, dopa, lifetime, levels, stats, cards, streak, paid, devices, imports}`。LV は `lifetime` から決まる（`levelOf`）。
+
+- **端末**: 画面は初めて開いたときに `crunch:device`（16 文字）を作る。PC のブラウザと iPhone のホーム画面のアプリは別の端末。
+- **操作（ops）**: 画面は「いくつ足したか」だけを送る。`n` は端末ごとに 1 ずつ増え、サーバーは端末ごとの最後の `n`（`devices[device].n`）を保存する。それ以下の番号は数えない（送り直し、再起動のあとも二重にならない）。組の中に形の違うものがあれば、組ごと 400（何も足さない）。受け付けたら `progress.json` に書いてから返事をする。
+- **画面の写し**: `economy.js` の `Economy`。サーバーの値（`progress` イベント、ops の返事）+ まだ受け付けられていない自分の操作を出す。操作は localStorage の `crunch:ops` に残し、0.6 秒ごとにまとめて送る（同じ種類は1つにまとめる）。`progress.acks[device]` 以下の操作は捨てる。`stat` は keys・lines・crits・perfects・bestCombo・bestMult だけ（turns・tools・tokens はサーバーがターンの終わりに数える）。
+- **ターンの持ち主**: `/stream?device=` で、最初につないだ端末が持ち主（`run.owner`）。`earn` の `auto: true`（AI の出来事から出る Cr）は、`turnId` の持ち主の端末のものだけ数える。`auto: false`（`click`・`combo`: タップと入力）はどの端末のものも数える。持ち主が離れたら、次の端末に移す（`stream.owner`）。ターンが終わったあと 2 分は持ち主を覚えている（遅れて届く組のため）。
+- **買う**: `from` が今の LV と同じで、MAX でなく、Cr が足りるときだけ。`n` は買う操作だけの番号の列（`devices[device].b`。ops の番号とは別なので、買う返事を待つ間のタップが古い番号と見なされない）で、同じ `n` の買うには最初の返事（`devices[device].buys`、新しい 20 件）を返す。
+- **ターンの結果**: ターンが終わったとき、流れに端末がつないでいれば「見ていたターン」。画面が `POST /api/progress/result` で聞く（先に自分の ops を送る）。ランク = そのターンの `turnId` が付いた `earn` の合計 ÷ `xpFor(LV)`、STREAK（クリアで +1、失敗で 0、STOP は変えない）、SCORE（`stream.end.battle` と `scoreOf`）、SCORE の Cr（`scoreBonusOf`: `SCORE^payout × 2 × dividend`）。結果はターンの記録の `result` と `clientStats` に残り、`paid` に入る。誰も聞かなければ 15 秒後にサーバーが出す（`CRUNCH_TEST_HOOKS=1` のとき `CRUNCH_TEST_RESULT_WAIT` で変えられる）。
+- **配当**: 見ていなかったターンは、`PATCH /api/sessions/:id {seen: true}` のときに `collect` が払う（`lootOf`: 6 割 × (1 + 色の段 × Loot Link)）。返事に `loot: {amount, bonus, stage}`。`paid` に入るので1回だけ。結果が出るのを待っているターンには払わない。
+- **TOOL DEX**: `sessions.js onEvent` が `tool.call` を数え、`ev.card` に入れてから流す。`tool.result` で ✓ / ✗ を数える。どのセッションのツールも数える。
+- **引き継ぎ（A）**: 画面はサーバーの記録が来たあと、localStorage の `adhd-herness:save:v1` があり、`crunch:progress-imported` がこのサーバーの `id` でなければ、1回だけ送る。前の記録は消さず、`adhd-herness:save:v1:backup` に写しも作る。サーバーは `importSave`: `lifetime` が `imports.base`（前に使った記録）より大きければ、その記録 + （今の記録 − base）にする（Cr は差し引き、LV は買い足した分、数は増えた分）。小さければ使わない（払ったターンの一覧だけ合わせる）。同じ端末と、同じ記録の指紋（`fingerprint`）は1回だけ。
 
 ### 「常に許可」の単位（`server/approvals.js`・`server/tools.js` の `commandHeads`）
 

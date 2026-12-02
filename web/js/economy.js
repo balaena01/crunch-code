@@ -1,72 +1,158 @@
-// Incremental layer: Cr (credits — and the crunch you put in) currency, XP/levels, upgrades,
-// lifetime stats. Inside the code the currency is still called "dopa" (its old name).
-// Persisted per browser in localStorage (best effort).
-
+// Cr (credits — and the crunch you put in), XP and levels, the SHOP, STREAK, STATS and the TOOL DEX. Inside the code
+// the currency is still called "dopa" (its old name).
+// The record is the server's (server/progress.js, DATA_DIR/progress.json), so the PC and the phone show the same.
+// This page keeps a copy: the server's record (from /api/events 'progress') plus what this page added and the server
+// has not taken yet (ops). Reading (effect, level, dopa …) is instant from that copy, as before.
+// What this page adds is sent as ops: only how much was added, each with its own number (n), so two pages adding at
+// once simply add up and a batch sent twice is counted once. The ops wait in localStorage ('crunch:ops') until the
+// server has taken them: a reload, a lost connection or a server restart loses nothing.
+// Buying asks the server (it checks the level you saw and the Cr): never two buys from one press, or from two pages.
+// The old record of this browser ('adhd-herness:save:v1') is sent once (importOld) and is never deleted.
 import { t } from './i18n.js';
+import * as P from './progress-core.js';
+import { fmt, fmtBig } from './theme.js';
 
-export const UPGRADES = [
-  { id: 'chain', name: 'Chain Window', icon: '⏱', desc: (l) => t('eco.chain', { a: (2.4 + l * 0.4).toFixed(1), b: (2.4 + (l + 1) * 0.4).toFixed(1) }), base: 40, growth: 1.55, max: 12, effect: (l) => 2.4 + l * 0.4 },
-  { id: 'rate', name: 'Mult Rate', icon: '✖', desc: (l) => t('eco.rate', { a: (0.03 + l * 0.01).toFixed(2), b: (0.03 + (l + 1) * 0.01).toFixed(2) }), base: 70, growth: 1.6, max: 20, effect: (l) => 0.03 + l * 0.01 },
-  { id: 'crit', name: 'Crit Keys', icon: '✷', desc: (l) => t('eco.crit', { a: 2 + l * 2, b: 2 + (l + 1) * 2 }), base: 110, growth: 1.7, max: 14, effect: (l) => 0.02 + l * 0.02 },
-  { id: 'drill', name: 'Drill Power', icon: '⛏', desc: (l) => t('eco.drill', { a: (1 + l * 0.25).toFixed(2), b: (1 + (l + 1) * 0.25).toFixed(2) }), base: 90, growth: 1.6, max: 20, effect: (l) => 1 + l * 0.25 },
-  { id: 'dividend', name: 'Token Dividend', icon: '◆', desc: (l) => t('eco.dividend', { a: 1 + l, b: 2 + l }), base: 150, growth: 1.65, max: 20, effect: (l) => 1 + l },
-  { id: 'insight', name: 'Insight Mine', icon: '◎', desc: (l) => t('eco.insight', { a: Math.pow(1.5, l).toFixed(2), b: Math.pow(1.5, l + 1).toFixed(2) }), base: 220, growth: 1.8, max: 10, effect: (l) => Math.pow(1.5, l) },
-];
+export { UPGRADES, GROUPS, CARD_LEVELS, cardLevel, STREAK_IDLE, streakMult, streakFloor } from './progress-core.js';
 
-const KEY = 'adhd-herness:save:v1'; // old app name kept on purpose: saved progress and settings carry over
+const OLD_KEY = 'adhd-herness:save:v1'; // the record before it moved to the server: read once, never deleted
+const DEVICE_KEY = 'crunch:device';
+const OPS_KEY = 'crunch:ops';
+const IMPORTED_KEY = 'crunch:progress-imported';
+const USER_SOURCES = new Set(['click', 'combo']); // Cr from what you do yourself; the rest comes from the AI's events
+const SERVER_STATS = new Set(['turns', 'tokensIn', 'tokensOut', 'tools']); // the server counts these itself
+const MAX_QUEUE = 500;
 
-// Tool dex: every tool is a card that levels up with use (goal-gradient: the next star is always in sight)
-export const CARD_LEVELS = [1, 3, 8, 20, 50, 120, 300];
-export const cardLevel = (uses) => CARD_LEVELS.filter((n) => uses >= n).length;
-
-// STREAK: how long after the last clear's SEND a new turn may be sent and still continue it
-export const STREAK_IDLE = 30 * 60 * 1000;
-// its multiplier: ×1 for the first clear, +0.1 for each one after, up to ×3 (21 in a row)
-export const streakMult = (n) => Math.round((1 + 0.1 * Math.min(20, Math.max(0, n - 1))) * 10) / 10;
-// and the colour stage the screen keeps while it lasts: 5 in a row → 4 COLOR, 10 → 16 COLOR, 20 → 256 COLOR
-export const streakFloor = (n) => (n >= 20 ? 3 : n >= 10 ? 2 : n >= 5 ? 1 : 0);
+function makeId() {
+  const a = new Uint8Array(10);
+  (globalThis.crypto && globalThis.crypto.getRandomValues ? globalThis.crypto.getRandomValues(a) : a.forEach((_, i) => (a[i] = Math.floor(Math.random() * 256))));
+  return [...a].map((x) => x.toString(36).padStart(2, '0')).join('').slice(0, 16);
+}
 
 export class Economy {
-  constructor() {
+  // storage: localStorage (a stand-in in the tests). replay: a page playing web/dev/replay.json keeps everything here
+  constructor({ storage = null, replay = false } = {}) {
+    this.store = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    this.replay = replay;
     this.listeners = {};
-    this.dopa = 0;
-    this.lifetime = 0;
-    this.level = 1;
-    this.levels = {};
-    this.stats = { keys: 0, lines: 0, bestCombo: 0, bestMult: 1, turns: 0, tokensIn: 0, tokensOut: 0, tools: 0, crits: 0, perfects: 0 };
-    this.cards = {};
-    this.paid = []; // turn ids already rewarded (watched live or collected)
-    this.streak = { n: 0, at: 0, best: 0 }; // consecutive clears (STREAK); at: when the last one was sent
-    this.load();
+    this.S = { ...P.emptyRecord(), id: null, rev: -1, acks: {} };
+    this.ready = false; // the server's record has arrived
+    this.online = false;
+    this.local = {}; // REPLAY: cards used on this page only
+    this.device = this.loadDevice();
+    const q = this.read(OPS_KEY) || {};
+    this.n = Number.isInteger(q.n) ? q.n : 0; // the ops' count
+    this.bn = Number.isInteger(q.bn) ? q.bn : 0; // the purchases' count (its own, see buy)
+    this.queue = Array.isArray(q.ops) ? q.ops.filter((o) => o && Number.isInteger(o.n)) : [];
+    this.sentUpTo = 0; // the ops up to this n are in a request now: not merged into any more
+    this.inflight = null;
+    this.post = null; // (path, body) → Promise of the JSON answer (api.js)
+    // what this page is doing: { turnId, owner } (owner false: another page drives this turn's coins)
+    this.context = () => ({ turnId: null, owner: true });
   }
 
-  // a tool was cast: returns what the reveal should celebrate
-  isPaid(turnId) {
-    return this.paid.includes(turnId);
+  // ── storage ─────────────────────────────────────────────────────────────
+  read(key) {
+    try {
+      const raw = this.store && this.store.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
   }
 
-  markPaid(turnId) {
-    if (!turnId || this.paid.includes(turnId)) return;
-    this.paid.push(turnId);
-    if (this.paid.length > 300) this.paid.splice(0, this.paid.length - 300);
-    this.dirty = true;
+  write(key, value) {
+    try {
+      if (this.store) this.store.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
+    } catch {
+      /* private mode: the ops live in memory only */
+    }
   }
 
-  cardUse(name) {
-    const c = (this.cards[name] = this.cards[name] || { uses: 0, ok: 0, fail: 0 });
-    const before = cardLevel(c.uses);
-    c.uses++;
-    const level = cardLevel(c.uses);
-    this.dirty = true;
-    return { isNew: c.uses === 1, levelUp: c.uses > 1 && level > before, level, uses: c.uses, next: CARD_LEVELS[level] || null };
+  loadDevice() {
+    let id = null;
+    try {
+      id = this.store && this.store.getItem(DEVICE_KEY);
+    } catch {
+      id = null;
+    }
+    if (!id || !/^[a-z0-9]{8,40}$/i.test(id)) {
+      id = makeId();
+      this.write(DEVICE_KEY, id);
+    }
+    return id;
   }
 
-  cardResult(name, ok) {
-    const c = this.cards[name];
-    if (!c) return;
-    if (ok) c.ok++;
-    else c.fail++;
-    this.dirty = true;
+  save() {
+    if (this.replay) return;
+    this.write(OPS_KEY, { n: this.n, bn: this.bn, ops: this.queue });
+  }
+
+  // ── the copy: the server's record + this page's ops not taken yet ───────
+  pendingEarn() {
+    let s = 0;
+    for (const o of this.queue) if (o.kind === 'earn') s += o.amount;
+    return s;
+  }
+
+  get dopa() {
+    return this.S.dopa + this.pendingEarn();
+  }
+
+  get lifetime() {
+    return this.S.lifetime + this.pendingEarn();
+  }
+
+  get level() {
+    return P.levelOf(this.lifetime);
+  }
+
+  get levels() {
+    return this.S.levels;
+  }
+
+  get xpInto() {
+    return P.xpIntoOf(this.lifetime);
+  }
+
+  get stats() {
+    const out = { ...this.S.stats };
+    for (const o of this.queue) {
+      if (o.kind !== 'stat') continue;
+      out[o.key] = o.mode === 'max' || P.STAT_BEST.includes(o.key) ? Math.max(out[o.key] || 0, o.value) : (out[o.key] || 0) + o.value;
+    }
+    return out;
+  }
+
+  get cards() {
+    return this.S.cards;
+  }
+
+  get streak() {
+    return this.S.streak;
+  }
+
+  xpFor(level) {
+    return P.xpFor(level);
+  }
+
+  lvl(id) {
+    return Math.floor(Number(this.S.levels[id]) || 0);
+  }
+
+  effect(id) {
+    return P.effectOf(this.S.levels, id);
+  }
+
+  cost(id) {
+    return P.costOf(this.S.levels, id);
+  }
+
+  maxed(id) {
+    return P.maxedOf(this.S.levels, id);
+  }
+
+  streakNow(at = Date.now()) {
+    return P.streakNow(this.S.streak, at);
   }
 
   on(name, fn) {
@@ -77,116 +163,240 @@ export class Economy {
     (this.listeners[name] || []).forEach((fn) => fn(...args));
   }
 
-  lvl(id) {
-    return this.levels[id] || 0;
-  }
-
-  effect(id) {
-    const u = UPGRADES.find((x) => x.id === id);
-    return u.effect(this.lvl(id));
-  }
-
-  cost(id) {
-    const u = UPGRADES.find((x) => x.id === id);
-    return Math.ceil(u.base * Math.pow(u.growth, this.lvl(id)));
-  }
-
-  xpFor(level) {
-    return Math.floor(120 * Math.pow(1.45, level - 1));
-  }
-
-  // XP = Cr earned since the current level began
-  get xpInto() {
-    let spent = 0;
-    for (let l = 1; l < this.level; l++) spent += this.xpFor(l);
-    return this.lifetime - spent;
-  }
-
-  add(amount, source = '') {
-    if (!(amount > 0)) return;
-    this.dopa += amount;
-    this.lifetime += amount;
+  // ── what this page adds ─────────────────────────────────────────────────
+  // source: where it came from. Cr from what you do yourself (taps, typing) counts from every page; Cr from the AI's
+  // events counts only from the page that drives the turn (context().owner), so two pages watching one turn do not
+  // pay it twice
+  add(amount, source = '', { auto } = {}) {
+    if (!(amount > 0) || !Number.isFinite(amount)) return;
+    const ctx = this.context() || {};
+    const isAuto = auto != null ? !!auto : !USER_SOURCES.has(source);
+    if (isAuto && ctx.owner === false) return;
+    const before = this.level;
+    this.push({ kind: 'earn', amount, source: String(source).slice(0, 20), turnId: ctx.turnId || null, auto: isAuto });
     this.emit('gain', amount, source);
-    while (this.xpInto >= this.xpFor(this.level)) {
-      this.level++;
-      this.emit('levelup', this.level);
-    }
-    this.dirty = true;
-  }
-
-  buy(id) {
-    const u = UPGRADES.find((x) => x.id === id);
-    if (!u || this.lvl(id) >= u.max) return false;
-    const c = this.cost(id);
-    if (this.dopa < c) return false;
-    this.dopa -= c;
-    this.levels[id] = this.lvl(id) + 1;
-    this.emit('buy', id);
-    this.save();
-    return true;
+    this.levelCheck(before);
   }
 
   stat(key, value, mode = 'add') {
-    if (mode === 'max') this.stats[key] = Math.max(this.stats[key] || 0, value);
-    else this.stats[key] = (this.stats[key] || 0) + value;
+    if (SERVER_STATS.has(key) || !(value >= 0)) return;
+    this.push({ kind: 'stat', key, value, mode: mode === 'max' ? 'max' : 'add' });
+  }
+
+  // one more op, folded into the last one of the same kind when that one has not been sent yet (a long reply is
+  // thousands of small earnings: they travel as one)
+  push(op) {
+    const last = this.queue[this.queue.length - 1];
+    const same = last && last.n > this.sentUpTo && last.kind === op.kind && (op.kind === 'earn' ? last.source === op.source && last.turnId === op.turnId && last.auto === op.auto : last.key === op.key && last.mode === op.mode);
+    if (same) {
+      if (op.kind === 'earn') last.amount += op.amount;
+      else last.value = op.mode === 'max' ? Math.max(last.value, op.value) : last.value + op.value;
+    } else {
+      // a very long time offline: fold the oldest ones of a kind together instead of growing without end
+      if (this.queue.length >= MAX_QUEUE) this.fold();
+      this.queue.push({ ...op, n: ++this.n });
+    }
     this.dirty = true;
   }
 
-  // STREAK: clears in a row. A turn sent within STREAK_IDLE of the last clear's SEND continues it; a failed
-  // turn ends it (a turn you stop yourself neither adds nor ends). Its multiplier joins the SCORE (heat.js).
-  streakNow(at = Date.now()) {
-    const S = this.streak;
-    return S.n && at - S.at <= STREAK_IDLE ? S.n : 0;
+  fold() {
+    const keep = [];
+    for (const o of this.queue) {
+      const k = keep.find((x) => x.n > this.sentUpTo && o.n > this.sentUpTo && x.kind === o.kind && (o.kind === 'earn' ? x.source === o.source && x.turnId === o.turnId && x.auto === o.auto : x.key === o.key && x.mode === o.mode));
+      if (!k) keep.push({ ...o });
+      else if (o.kind === 'earn') {
+        k.amount += o.amount;
+        k.n = Math.max(k.n, o.n);
+      } else {
+        k.value = o.mode === 'max' ? Math.max(k.value, o.value) : k.value + o.value;
+        k.n = Math.max(k.n, o.n);
+      }
+    }
+    this.queue = keep.sort((a, b) => a.n - b.n);
   }
 
-  // a clear: the streak it makes (sentAt: when the turn was sent, so a long turn never breaks it)
-  streakClear(sentAt = Date.now()) {
-    const n = this.streakNow(sentAt) + 1;
-    this.streak = { n, at: Math.max(sentAt, this.streak.at || 0), best: Math.max(this.streak.best || 0, n) };
-    this.dirty = true;
-    return n;
+  levelCheck(before) {
+    const now = this.level;
+    if (this.ready && now > before) this.emit('levelup', now);
   }
 
-  // a failed turn: returns the streak that was lost (0 when there was none)
-  streakBreak(at = Date.now()) {
-    const lost = this.streakNow(at);
-    this.streak = { n: 0, at: 0, best: this.streak.best || 0 };
-    this.dirty = true;
-    return lost;
+  // a card shown before the server says what it is (REPLAY, a tool call without ev.card): counted on this page only
+  cardUse(name) {
+    const base = (this.S.cards[name] && this.S.cards[name].uses) || 0;
+    const uses = base + (this.local[name] = (this.local[name] || 0) + 1);
+    const before = P.cardLevel(uses - 1);
+    const level = P.cardLevel(uses);
+    return { isNew: uses === 1, levelUp: uses > 1 && level > before, level, uses, next: P.CARD_LEVELS[level] || null };
   }
 
-  save() {
-    this.dirty = false;
-    try {
-      localStorage.setItem(KEY, JSON.stringify({ dopa: this.dopa, lifetime: this.lifetime, level: this.level, levels: this.levels, stats: this.stats, cards: this.cards, paid: this.paid, streak: this.streak }));
-    } catch {
-      /* storage may be unavailable (private mode) — progress just won't persist */
+  // ── the server's record ─────────────────────────────────────────────────
+  apply(v) {
+    if (!v || typeof v !== 'object') return;
+    const newer = v.id !== this.S.id || v.rev >= this.S.rev;
+    const before = this.level;
+    const first = !this.ready;
+    if (newer) {
+      const cards = v.full || v.id !== this.S.id ? { ...(v.cards || {}) } : { ...this.S.cards, ...(v.cards || {}) };
+      this.S = { ...this.S, id: v.id, rev: v.rev, dopa: v.dopa, lifetime: v.lifetime, levels: v.levels || {}, stats: { ...this.S.stats, ...(v.stats || {}) }, streak: v.streak || this.S.streak, acks: v.acks || {}, cards };
+    } else if (v.cards) this.S.cards = { ...this.S.cards, ...v.cards };
+    const ack = (v.acks || {})[this.device];
+    if (Number.isInteger(ack)) this.dropTaken(ack);
+    this.ready = true;
+    this.local = {};
+    this.emit('sync', v);
+    if (!first) this.levelCheck(before);
+  }
+
+  dropTaken(ack) {
+    const left = this.queue.filter((o) => o.n > ack);
+    if (left.length === this.queue.length) return;
+    this.queue = left;
+    this.save();
+  }
+
+  // ── sending ─────────────────────────────────────────────────────────────
+  // post: api.js. Sends the ops every 0.6 s while there are any, and once more when the page goes away
+  start(post) {
+    if (this.replay) return;
+    this.post = post;
+    setInterval(() => this.flush(), 600);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', () => {
+        this.save();
+        if (!this.queue.length) return;
+        try {
+          fetch('/api/progress/ops', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device: this.device, ops: this.queue.slice(0, 200) }) }).catch(() => {});
+        } catch {
+          /* the next page load sends them */
+        }
+      });
     }
   }
 
-  load() {
+  // send what waits (one request at a time, in order). → resolves when the server has answered (or failed)
+  flush() {
+    if (this.dirty) {
+      this.dirty = false;
+      this.save();
+    }
+    if (this.inflight) return this.inflight;
+    if (!this.post || !this.queue.length) return Promise.resolve(true);
+    const batch = this.queue.slice(0, 200);
+    this.sentUpTo = batch[batch.length - 1].n;
+    this.inflight = this.post('/api/progress/ops', { device: this.device, ops: batch })
+      .then((r) => {
+        this.online = true;
+        if (r && r.progress) this.apply(r.progress);
+        if (r && Number.isInteger(r.ack)) this.dropTaken(r.ack);
+        return true;
+      })
+      .catch((err) => {
+        // a batch the server refuses (400: a broken op) can never be taken: it is dropped, so the rest still goes
+        if (err && err.status === 400) {
+          this.dropTaken(this.sentUpTo);
+          return false;
+        }
+        this.online = false;
+        return false;
+      })
+      .finally(() => {
+        this.inflight = null;
+        this.sentUpTo = 0;
+      });
+    return this.inflight;
+  }
+
+  // a SHOP purchase: the server buys it only at the level this page shows and with the Cr there.
+  // → { ok: true, level } or { ok: false, error: 'changed' | 'cr' | 'max' | 'offline' }
+  async buy(id) {
+    if (!this.post) return { ok: false, error: 'offline' };
+    await this.flush(); // the Cr this page just earned first
+    if (this.queue.length && !this.online) return { ok: false, error: 'offline' };
+    // its own count: taps made while this is on its way keep their own numbers (server/progress.js buy)
+    const n = ++this.bn;
+    this.save();
+    const from = this.lvl(id);
     try {
-      const raw = localStorage.getItem(KEY);
-      if (!raw) return;
-      const s = JSON.parse(raw);
-      this.dopa = Number(s.dopa) || 0;
-      this.lifetime = Number(s.lifetime) || 0;
-      this.level = Number(s.level) || 1;
-      this.levels = s.levels || {};
-      this.stats = { ...this.stats, ...(s.stats || {}) };
-      this.cards = s.cards && typeof s.cards === 'object' ? s.cards : {};
-      this.paid = Array.isArray(s.paid) ? s.paid.slice(-300) : [];
-      if (s.streak && typeof s.streak === 'object') this.streak = { n: Number(s.streak.n) || 0, at: Number(s.streak.at) || 0, best: Number(s.streak.best) || 0 };
-    } catch {
-      /* corrupt or unavailable save — start fresh */
+      const r = await this.post('/api/progress/buy', { device: this.device, n, id, from });
+      if (r && r.progress) this.apply(r.progress);
+      this.emit('buy', id);
+      return { ok: true, level: r.level };
+    } catch (err) {
+      if (err && err.body && err.body.progress) this.apply(err.body.progress);
+      if (err && err.status === 409) return { ok: false, error: (err.body && err.body.error) || 'changed' };
+      return { ok: false, error: 'offline' };
     }
   }
 
-  reset() {
+  // a watched turn's result, from the server (rank, STREAK, SCORE and its Cr). Sends this page's ops first, so the
+  // Cr the turn just earned counts for its rank. null: the server could not be reached
+  async result(turnId) {
+    if (!this.post || !turnId) return null;
+    await this.flush();
     try {
-      localStorage.removeItem(KEY);
+      const r = await this.post('/api/progress/result', { device: this.device, turnId });
+      if (r && r.progress) this.apply(r.progress);
+      return (r && r.result) || null;
     } catch {
-      /* ignore */
+      return null;
     }
   }
+
+  // The record this browser kept before it moved to the server: sent once to this server (choice A: the larger one
+  // is used, server/progress.js import). The old record stays where it is; a copy is kept next to it.
+  // → { used, level, dopa } (the first time on this server), or null
+  async importOld() {
+    if (this.replay || !this.post || !this.S.id) return null;
+    const old = this.read(OLD_KEY);
+    if (!old || typeof old !== 'object') return null;
+    let done = null;
+    try {
+      done = this.store && this.store.getItem(IMPORTED_KEY);
+    } catch {
+      done = null;
+    }
+    if (done === this.S.id) return null;
+    if (!this.read(`${OLD_KEY}:backup`)) this.write(`${OLD_KEY}:backup`, old);
+    try {
+      const r = await this.post('/api/progress/import', { device: this.device, save: old });
+      this.write(IMPORTED_KEY, r.id || this.S.id);
+      if (r.progress) this.apply(r.progress);
+      return r.already ? null : r;
+    } catch {
+      return null;
+    }
+  }
+}
+
+// ── the SHOP's words (the values are progress-core's) ─────────────────────
+// a value as the line writes it, with what it is for
+export function showValue(u, v, { lastScore = 0, dividend = 1 } = {}) {
+  switch (u.kind) {
+    case 'sec':
+      return t('eco.unit.sec', { n: v.toFixed(1) });
+    case 'plus':
+      return `+${v.toFixed(2)}`;
+    case 'pct':
+      return `${Math.round(v * 100)}%`;
+    case 'bonus':
+      return `+${Math.round(v * 100)}%`;
+    case 'cr':
+      return `${fmtBig(v * dividend)} Cr`;
+    case 'pow': {
+      const score = lastScore > 0 ? lastScore : 1000000;
+      return fmtBig(Math.round(score ** v * 2 * dividend));
+    }
+    default:
+      return `×${v < 10 ? v.toFixed(2).replace(/0$/, '') : fmt(v)}`;
+  }
+}
+
+// One SHOP line, always starting with what the upgrade is for: "what now → after buying", or "what now (MAX)".
+// Battle Payout says it with a SCORE (the last turn's, else 1,000,000): "Cr from SCORE 600,000: 1,549 → 1,890"
+export function upgradeLine(u, lvl, { lastScore = 0, dividend = 1 } = {}) {
+  const opts = { lastScore, dividend };
+  const now = showValue(u, u.value(lvl), opts);
+  const what = u.kind === 'pow' ? t('eco.what.payout', { score: fmt(lastScore > 0 ? lastScore : 1000000) }) : t(`eco.what.${u.id}`);
+  if (lvl >= u.max) return t('eco.line.max', { what, a: now });
+  return t('eco.line.next', { what, a: now, b: showValue(u, u.value(lvl + 1), opts) });
 }

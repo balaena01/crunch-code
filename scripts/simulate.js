@@ -238,8 +238,7 @@ try {
           arena.toolCall(ev, econ.cardUse(ev.name));
           break;
         case 'tool.result':
-          arena.toolResult(ev);
-          econ.cardResult(toolNames[ev.id], ev.ok);
+          arena.toolResult(ev); // the card's ✓ / ✗ is counted by the server (server/progress.js)
           break;
         case 'workflow.start':
           arena.workflowStart(ev.workflow);
@@ -1096,6 +1095,115 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
     waits.heat = `shared battle: combo ${n1.combo} · ×${n1.mult} · 1M hits ×${Math.round(big.battle).toLocaleString('en-US')}`;
   } catch (err) {
     failures.push(`battle exception: ${err.stack || err}`);
+  }
+}
+// Cr, levels, the SHOP on the server (web/js/progress-core.js) and the page's copy of it (web/js/economy.js)
+{
+  try {
+    const P = await import('../web/js/progress-core.js');
+    const { Economy, upgradeLine } = await import('../web/js/economy.js');
+    const { _dicts } = await import('../web/js/i18n.js');
+    // the SHOP: 11 upgrades, every line says what it is for, MAX keeps its value, no top means no MAX
+    check(P.UPGRADES.length === 11 && P.GROUPS.every((g) => P.UPGRADES.some((u) => u.group === g)), `SHOP: 11 upgrades in 4 groups (${P.UPGRADES.map((u) => u.id).join(', ')})`);
+    const bad = [];
+    for (const u of P.UPGRADES) {
+      const what = _dicts.ja[`eco.what.${u.id}`];
+      if (!what || !_dicts.en[`eco.what.${u.id}`]) bad.push(`${u.id}: no words`);
+      const top = Number.isFinite(u.max) ? u.max : 100;
+      for (const lvl of [0, Math.floor(top / 2), top]) {
+        const line = upgradeLine(u, lvl, { lastScore: 600000, dividend: 3 });
+        const head = u.kind === 'pow' ? 'SCORE 600,000 から入る Cr' : what;
+        if (!line.startsWith(head)) bad.push(`${u.id} LV ${lvl}: "${line}" does not start with what it is for`);
+        if (lvl === top && Number.isFinite(u.max) && !/（MAX）$/.test(line)) bad.push(`${u.id} MAX: "${line}"`);
+        if (lvl === top && Number.isFinite(u.max) && !/[0-9]/.test(line)) bad.push(`${u.id} MAX without its value: "${line}"`);
+        if (!Number.isFinite(u.max) && /MAX/.test(line)) bad.push(`${u.id} has no top but says MAX`);
+        if (/NaN|Infinity|undefined/.test(line)) bad.push(`${u.id} LV ${lvl}: "${line}"`);
+      }
+    }
+    for (const k of ['eco.line.next', 'eco.line.max']) if (!/\{what\}/.test(_dicts.en[k] || '') || !/\{a\}/.test(_dicts.en[k] || '')) bad.push(`${k} (en)`);
+    check(!bad.length, `SHOP lines: what it is for first, "(MAX)" with the value at the top, no MAX without a top (${bad.slice(0, 4).join(' · ') || upgradeLine(P.upgradeOf('chain'), 12)} · ${upgradeLine(P.upgradeOf('tap'), 4)} · ${upgradeLine(P.upgradeOf('payout'), 3, { lastScore: 600000 })})`);
+    check(P.costOf({ dividend: 40 }, 'dividend') > 1e10 && !P.maxedOf({ dividend: 999 }, 'dividend') && P.maxedOf({ chain: 12 }, 'chain') && P.effectOf({ tap: 20 }, 'tap') === 5, 'SHOP: no top for Token Dividend (the price keeps growing), a top for Chain Window, Tap Power ×5 at LV 20');
+    // levels from all Cr ever earned (the same as the old page did it step by step)
+    let oldLevel = 1;
+    let spent = 0;
+    const life = 123456;
+    while (life - spent >= P.xpFor(oldLevel)) spent += P.xpFor(oldLevel++);
+    check(P.levelOf(life) === oldLevel && P.xpIntoOf(life) === life - spent, `levels: LV ${P.levelOf(life)} from ${life} Cr, as before`);
+    // the loot of a turn nobody watched: 6 tenths, plus Loot Link's share per colour stage
+    const stats = { tokOut: 1000, tokThink: 0, tools: 4, raid: null };
+    const l0 = P.lootOf(stats, 0, {});
+    const l6 = P.lootOf(stats, 6, {});
+    check(l0.amount === Math.round((1000 + 40) * 0.6) && l6.amount === Math.round(l0.base * 2.5) && P.lootOf(stats, 6, { loot: 5 }).amount > l6.amount, `loot: 6 tenths (${l0.amount}), ×2.5 at colour stage 6 (${l6.amount}), more with Loot Link`);
+    check(P.scoreBonusOf(600000, {}) === Math.round(Math.sqrt(600000) * 2) && P.scoreBonusOf(600000, { payout: 20 }) > P.scoreBonusOf(600000, {}) * 10, 'SCORE → Cr: √SCORE × 2 at first, SCORE^0.7 at Battle Payout LV 20');
+
+    // bringing old browser saves over (choice A): the larger lifetime is used whole; what the server gained since
+    // stays on top; the order does not matter
+    const A = { dopa: 1000, lifetime: 5000, level: 7, levels: { dividend: 3 }, stats: { keys: 100, bestCombo: 40 }, cards: { grep: { uses: 5, ok: 5, fail: 0 } }, streak: { n: 2, at: 1000, best: 4 }, paid: ['a-1'] };
+    const Bs = { dopa: 500, lifetime: 2000, levels: { dividend: 5, chain: 2 }, stats: { keys: 900, bestCombo: 90 }, cards: { grep: { uses: 1, ok: 1, fail: 0 } }, streak: { n: 7, at: 5000, best: 7 }, paid: ['b-1'] };
+    const empty = () => ({ ...P.emptyRecord() });
+    const ab1 = P.importSave(empty(), null, A);
+    const ab2 = P.importSave(ab1.record, ab1.base, Bs);
+    const ba1 = P.importSave(empty(), null, Bs);
+    const ba2 = P.importSave(ba1.record, ba1.base, A);
+    const same = (x, y) => x.dopa === y.dopa && x.lifetime === y.lifetime && JSON.stringify(x.levels) === JSON.stringify(y.levels) && x.stats.keys === y.stats.keys;
+    check(ab1.used && !ab2.used && ba2.used && same(ab2.record, ba2.record) && ab2.record.dopa === 1000 && ab2.record.levels.dividend === 3 && !ab2.record.levels.chain && ab2.record.paid.includes('b-1'), `import A: the save with the larger lifetime is used whole, in either order (${JSON.stringify({ dopa: ab2.record.dopa, levels: ab2.record.levels, paid: ab2.record.paid })})`);
+    // B first, then the server earns 300 and buys Chain Window LV 1 (cost 40), then A comes
+    const b1 = P.importSave(empty(), null, Bs);
+    const mid = { ...b1.record, dopa: b1.record.dopa + 300 - 40, lifetime: b1.record.lifetime + 300, levels: { ...b1.record.levels, chain: 3 } };
+    const b2 = P.importSave(mid, b1.base, A);
+    check(b2.used && b2.record.dopa === 1000 + 260 && b2.record.lifetime === 5300 && b2.record.levels.dividend === 3 && b2.record.levels.chain === 1, `import A: what the server gained after the first save (+300 Cr, Chain Window bought) stays on top of the larger save (${JSON.stringify({ dopa: b2.record.dopa, lifetime: b2.record.lifetime, levels: b2.record.levels })})`);
+
+    // the page's copy (economy.js), with a stand-in for localStorage and the server
+    const mem = new Map();
+    const storage = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+    const server = { dopa: 0, lifetime: 0, acks: {}, got: [], fail: false };
+    const view = () => ({ id: 'srv1', rev: server.got.length, dopa: server.dopa, lifetime: server.lifetime, levels: {}, stats: {}, streak: { n: 0, at: 0, best: 0 }, acks: { ...server.acks }, cards: {}, full: true });
+    const post = async (pathName, body) => {
+      if (server.fail) throw new Error('offline');
+      if (pathName === '/api/progress/ops') {
+        const last = server.acks[body.device] || 0;
+        for (const op of body.ops) {
+          if (op.n <= last) continue;
+          server.got.push(op);
+          if (op.kind === 'earn') {
+            server.dopa += op.amount;
+            server.lifetime += op.amount;
+          }
+          server.acks[body.device] = op.n;
+        }
+        return { ack: server.acks[body.device] || 0, progress: view() };
+      }
+      throw new Error('not here');
+    };
+    const E = new Economy({ storage });
+    E.apply(view());
+    E.post = post; // as start() does, without its timer
+    server.fail = true;
+    for (let i = 0; i < 50; i++) E.add(2, 'click');
+    E.add(5, 'text');
+    E.stat('keys', 3);
+    await E.flush();
+    const kept = JSON.parse(mem.get('crunch:ops'));
+    check(E.dopa === 105 && E.queue.length === 3 && kept.ops.length === 3, `offline: Cr shows at once (${E.dopa}), the ops wait folded into ${E.queue.length} and are kept in localStorage`);
+    // a reload while offline: the copy comes back from localStorage, nothing is lost
+    const E2 = new Economy({ storage });
+    E2.apply(view());
+    check(E2.dopa === 105 && E2.device === E.device, `offline: after a reload the waiting Cr are still there (${E2.dopa})`);
+    server.fail = false;
+    E2.post = post;
+    await E2.flush();
+    check(server.dopa === 105 && E2.queue.length === 0 && E2.dopa === 105, `back online: the server took them once (${server.dopa}), the copy shows the server's number`);
+    // the same batch sent again (its answer was lost) is not counted twice
+    await post('/api/progress/ops', { device: E2.device, ops: kept.ops });
+    check(server.dopa === 105, `the same batch sent again is counted once (${server.dopa})`);
+    // another page's turn: its coins from the AI's events do not count here; your own taps do
+    E2.context = () => ({ turnId: 't1', owner: false });
+    E2.add(10, 'text');
+    E2.add(4, 'click');
+    check(E2.dopa === 109, `a turn driven by another page: its AI coins are not added here, your taps are (${E2.dopa})`);
+    waits.progress = `shop ${P.UPGRADES.length} · import A ok · ops ${server.got.length}`;
+  } catch (err) {
+    failures.push(`progress exception: ${err.stack || err}`);
   }
 }
 // the multiplier and big numbers on the HUD (theme.js)

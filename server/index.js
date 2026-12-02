@@ -41,6 +41,7 @@ import { skillsRoute } from './skills/api.js';
 import { SkillScout } from './skills/suggest.js';
 import { SkillSmith } from './skills/smith.js';
 import { Battle } from './battle.js';
+import { Progress, ProgressError } from './progress.js';
 import { sweepLinks } from './skills/links.js';
 import { migrateHome } from './skills/index.js';
 import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
@@ -212,6 +213,12 @@ store.smith = smith;
 // (server/battle.js; its arithmetic is web/js/battle-core.js). Saved in DATA_DIR/battle.json
 const battle = new Battle({ file: path.join(DATA_DIR, 'battle.json'), tell: (ev) => store.tell(ev), runs: () => store.battleRuns() });
 store.battle = battle;
+// Cr, levels, the SHOP, STREAK, STATS and the TOOL DEX: one record for every page (server/progress.js; its
+// arithmetic is web/js/progress-core.js). Saved in DATA_DIR/progress.json
+const progress = new Progress({ file: path.join(DATA_DIR, 'progress.json'), tell: (ev) => store.tell(ev), findTurn: (id) => store.findTurn(id), saveSession: (s) => store.save(s, true) });
+store.progress = progress;
+// a BOSS DEFEAT BONUS pays Boss Bounty's Cr for every colour stage that came back
+battle.onRestore = (r) => progress.bossBounty(Math.max(0, r.to.stage - r.from.stage));
 // the skills' folders of links a stopped server left behind (server/skills/links.js), the person's own skills
 // still in their old place (DATA_DIR/skills/home/.claude/skills → DATA_DIR/skills), skill sessions archived long ago
 sweepLinks();
@@ -928,6 +935,28 @@ async function route(req, res, url) {
     if (taps == null || crits == null || loot == null || crits > taps) return sendJson(res, 400, { error: 'taps 0–40, crits ≤ taps, loot 0–5 (whole numbers)' });
     return sendJson(res, 200, battle.input({ taps, crits, loot }));
   }
+  // Cr, levels, the SHOP (server/progress.js): the record, a page's ops, a purchase, a turn's result, an old save
+  if (p.startsWith('/api/progress')) {
+    try {
+      if (p === '/api/progress' && m === 'GET') return sendJson(res, 200, { progress: progress.view({ full: true }) });
+      if (m !== 'POST') return sendJson(res, 404, { error: 'not found' });
+      const body = await readJson(req, 512 * 1024);
+      if (p === '/api/progress/ops') return sendJson(res, 200, { ...progress.ops(body.device, body.ops), progress: progress.view() });
+      if (p === '/api/progress/buy') {
+        const out = progress.buy(body.device, { n: body.n, id: body.id, from: body.from });
+        return sendJson(res, out.status, { ...out, progress: progress.view() });
+      }
+      if (p === '/api/progress/result') {
+        progress.device(body.device);
+        return sendJson(res, 200, { result: progress.result(String(body.turnId || '')), progress: progress.view() });
+      }
+      if (p === '/api/progress/import') return sendJson(res, 200, { ...progress.import(body.device, body.save), progress: progress.view({ full: true }) });
+      return sendJson(res, 404, { error: 'not found' });
+    } catch (err) {
+      if (err instanceof ProgressError) return sendJson(res, err.status, { error: err.message, progress: progress.view() });
+      throw err;
+    }
+  }
   if (p === '/api/sessions' && m === 'GET') return sendJson(res, 200, { sessions: store.list() });
   if (p === '/api/sessions' && m === 'POST') {
     const body = await readJson(req, 64 * 1024);
@@ -1080,7 +1109,7 @@ async function route(req, res, url) {
       return sendJson(res, 200, { ok: true });
     }
     if (sub === 'turn' && m === 'POST') return sendJson(res, 202, store.startTurn(id, await readJson(req), { uiLang: reqLang(req) }));
-    if (sub === 'stream' && m === 'GET') return store.stream(id, Number(url.searchParams.get('from')) || 0, res, { gzip: acceptsGzip(req), lean });
+    if (sub === 'stream' && m === 'GET') return store.stream(id, Number(url.searchParams.get('from')) || 0, res, { gzip: acceptsGzip(req), lean, device: url.searchParams.get('device') });
     if (sub === 'context' && m === 'GET') return sendJson(res, 200, store.context(id, { uiLang: reqLang(req) }));
     if (sub === 'abort' && m === 'POST') return sendJson(res, 200, { aborted: store.abort(id) });
   }
@@ -1126,6 +1155,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     store.flushAll();
     battle.write();
+    progress.write();
     equipments.pool.stopAll(); // the MCP servers end with us
     process.exit(0);
   });
