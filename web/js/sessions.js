@@ -63,8 +63,9 @@ export class SessionHub {
   // turnId, candidate, again? }, server/sessions.js noteTurn), or a queued prompt that could not be sent
   // ({ type: 'queue.error', sessionId, message })
   // onBattle(view): the shared battle of every session (server/battle.js), on connecting and as it changes.
-  // onProgress(view): Cr, levels, the SHOP, STREAK (server/progress.js), on connecting and as it changes
-  constructor({ onChange, onRemove, onStatus, onNote, onBattle, onProgress }) {
+  // onProgress(view): Cr, levels, the SHOP, STREAK (server/progress.js), on connecting and as it changes.
+  // onGoal(goal): a GOAL step reached ({ id, step, threshold, next, reward })
+  constructor({ onChange, onRemove, onStatus, onNote, onBattle, onProgress, onGoal }) {
     this.map = new Map();
     this.onChange = onChange || (() => {});
     this.onRemove = onRemove || (() => {});
@@ -72,6 +73,7 @@ export class SessionHub {
     this.onNote = onNote || (() => {});
     this.onBattle = onBattle || (() => {});
     this.onProgress = onProgress || (() => {});
+    this.onGoal = onGoal || (() => {});
     this.online = false;
     this.attempt = 0;
     this.ready = new Promise((r) => (this.resolveReady = r));
@@ -133,6 +135,8 @@ export class SessionHub {
       this.onBattle(ev.battle);
     } else if (ev.type === 'progress' && ev.progress) {
       this.onProgress(ev.progress);
+    } else if (ev.type === 'goal' && ev.goal) {
+      this.onGoal(ev.goal);
     } else if (ev.type === 'skill.candidate' || ev.type === 'queue.error' || ev.type === 'skill.candidate.state' || ev.type === 'skill.installed') {
       // queue.error: a queued prompt could not be sent as the next turn ({ sessionId, message }); a candidate's
       // state changed ({ candidate }); a skill was installed from a skill session ({ sessionId, parent, name, … })

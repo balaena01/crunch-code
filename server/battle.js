@@ -38,6 +38,7 @@ export class Battle {
     this.ended = null; // BATTLE END told with the next battle event
     this.tapBudget = { at: 0, left: TAP_BUDGET };
     this.onRestore = null; // (restore) → Cr paid for it (index.js: Boss Bounty)
+    this.onMetrics = null; // (this battle's records) → the GOALS (index.js: server/progress.js goalsCheck)
     this.load();
   }
 
@@ -140,6 +141,7 @@ export class Battle {
     }
     const urgent = was.state !== B.state || was.held !== !!B.held || !!this.ended;
     if (changed || urgent || Math.abs(was.mult - B.battle) >= 0.005) this.publish(urgent);
+    this.goals(); // the time-long goals (RAINBOW MAX held, a long battle) grow with the clock
     if (B.state === 'idle') {
       clearInterval(this.timer);
       this.timer = null;
@@ -173,7 +175,18 @@ export class Battle {
     this.flush();
   }
 
+  // this battle's records go to the GOALS (server/progress.js)
+  goals() {
+    if (!this.onMetrics || this.B.state === 'idle') return;
+    try {
+      this.onMetrics(core.metrics(this.B));
+    } catch (err) {
+      console.warn(`  ! goals: ${err && err.message}`);
+    }
+  }
+
   flush() {
+    this.goals();
     clearTimeout(this.publishTimer);
     this.publishTimer = null;
     this.lastPublish = Date.now();

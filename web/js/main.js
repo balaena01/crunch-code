@@ -28,7 +28,7 @@ import { Kujira } from './kujira.js';
 import { Mobile } from './mobile.js';
 import { startMarquee } from './marquee.js';
 import { Heat } from './heat.js';
-import { scoreOf, restoreAt, MAX_COLOR } from './battle-core.js';
+import { scoreOf, restoreAt, MAX_COLOR, GOALS, goalThreshold, gainOf } from './battle-core.js';
 import { rankOf, costOf, GROUPS } from './progress-core.js';
 import { startPushPresence, onNotificationOpen } from './push.js';
 import { CutIn } from './cutin.js';
@@ -165,12 +165,16 @@ econ.on('sync', () => {
     hud.shown = econ.dopa;
     importOldSave();
   }
+  if (!document.hidden) goalsAway();
   refreshShopBadge();
   if (!$('shop').hidden) {
     renderShop();
     renderShopStats();
+    renderGoals();
   }
 });
+// a page shown again: the GOALS reached meanwhile get their QUEST line now
+document.addEventListener('visibilitychange', () => !document.hidden && econ.ready && goalsAway());
 
 let lastBump = 0;
 econ.on('gain', () => {
@@ -646,11 +650,16 @@ function paintWash(stage, tag, sub, { long = false } = {}) {
   wash.classList.add('show');
 }
 
+// dev: ?battle=<multiplier> (e.g. 123456789) shows a made-up battle that big on the HUD, to see that big numbers fit;
+// the server's battle events are not shown meanwhile
+let devBattle = false;
+
 // The shared battle's event (/api/events → SessionHub.onBattle): the HUD's numbers, the tabs of the sessions whose
 // work counted, a combo a failed turn broke, the end of the battle, and the BOSS DEFEAT BONUS
 function onBattle(v) {
-  if (REPLAY) return;
+  if (REPLAY || devBattle) return;
   if (v.restore) playBonus(v.restore);
+  goalNudge(v);
   heat.setBattle(v, v.upBy || null);
   if (v.hitsBy && !document.hidden && !calmFx()) for (const id of Object.keys(v.hitsBy)) if (id !== focusId) bar.hit(id);
   if (v.broke && v.broke.combo >= 2) quest('✗', `${sesName(v.broke.sid) || 'TURN'} · COMBO ${fmt(v.broke.combo)} → 0`, C.red);
@@ -710,6 +719,132 @@ function playBonus(r) {
     appShake = Math.max(appShake, [0, 3, 6, 10, 14, 20][level]);
     paintWash(Math.min(MAX_COLOR, r.to.stage), title, `${stageTag(r.to.stage)} · ×${fmtMult(r.from.mult)} → ×${fmtMult(r.to.mult)} · ${t('main.bonus.waited', { n: r.waited || 0 })}`, { long: true });
   }, (delay + dur) * 1000);
+}
+
+// ── GOALS (web/js/battle-core.js GOALS; the server judges them and pays the reward: server/progress.js) ──
+// A step reached: a QUEST line, a band (bigger for higher steps; くじら from step 5), the reward's coins. Reached
+// while this page was hidden or closed: only a QUEST line ("while away"), the next time it is shown.
+const GOALS_SEEN_KEY = 'crunch:goals-seen';
+const goalName = (id) => t(`main.goal.name.${id}`);
+function durText(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  if (sec < 60) return t('main.goal.dur.s', { n: sec });
+  if (sec < 3600) return t('main.goal.dur.m', { n: Math.floor(sec / 60) });
+  return t('main.goal.dur.h', { n: Number((sec / 3600).toFixed(sec % 3600 ? 1 : 0)) });
+}
+function goalValue(id, v) {
+  switch (id) {
+    case 'battle':
+      return `×${fmtMult(v)}`;
+    case 'combo':
+      return `${fmtBig(v)} COMBO`;
+    case 'parallel':
+      return t('main.goal.unit.sessions', { n: fmt(v) });
+    case 'rainbow':
+    case 'marathon':
+      return durText(v);
+    case 'turns':
+      return t('main.goal.unit.turns', { n: fmt(v) });
+    case 'over':
+      return `RAINBOW MAX +${fmt(v)}`;
+    case 'bonus':
+      return t('main.goal.unit.stages', { n: fmt(v) });
+    default:
+      return fmtBig(v);
+  }
+}
+function goalsSeen() {
+  try {
+    const v = JSON.parse(localStorage.getItem(GOALS_SEEN_KEY) || 'null');
+    return v && typeof v === 'object' ? v : null;
+  } catch {
+    return null;
+  }
+}
+function markGoalsSeen(map) {
+  try {
+    localStorage.setItem(GOALS_SEEN_KEY, JSON.stringify(map));
+  } catch {
+    /* this page only */
+  }
+}
+function onGoal(g) {
+  const seen = goalsSeen() || {};
+  seen[g.id] = Math.max(Number(seen[g.id]) || 0, g.step);
+  markGoalsSeen(seen);
+  const text = `${goalName(g.id)} ${goalValue(g.id, g.threshold)} · STEP ${g.step}${g.reward ? ` · +${fmtBig(g.reward)} ◆` : ''}`;
+  if (document.hidden) {
+    quest('🏆', `GOAL (${t('main.goal.away')}) · ${text}`, C.lemon);
+    return;
+  }
+  quest('🏆', `GOAL · ${text}`, C.lemon);
+  const level = g.step >= 5 ? 4 : g.step >= 3 ? 3 : 2;
+  celebrate(level, `GOAL · ${goalName(g.id)}`, { sub: `${goalValue(g.id, g.threshold)} · STEP ${g.step}${g.reward ? ` · +${fmtBig(g.reward)} ◆` : ''}`, color: C.lemon, kind: 'rank' });
+  if (g.step >= 5) cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'GOAL' });
+  if (g.reward > 0) setTimeout(() => flyCoins(Math.min(14, 3 + Math.floor(Math.log2(g.reward + 1))), arenaCenter(), C.lemon), 500);
+  if (!$('shop').hidden) renderGoals();
+}
+// steps the server reached while this page was not there to hear it: one QUEST line each
+function goalsAway() {
+  const seen = goalsSeen();
+  const now = econ.goals;
+  if (!seen) {
+    markGoalsSeen({ ...now }); // the first time on this device: what is there already is not news
+    return;
+  }
+  let changed = false;
+  for (const [id, step] of Object.entries(now)) {
+    for (let s = (Number(seen[id]) || 0) + 1; s <= step; s++) {
+      quest('🏆', `GOAL (${t('main.goal.away')}) · ${goalName(id)} ${goalValue(id, goalThreshold(id, s))} · STEP ${s}`, C.lemon);
+      changed = true;
+    }
+    if (step > (Number(seen[id]) || 0)) seen[id] = step;
+  }
+  if (changed) markGoalsSeen(seen);
+}
+// NEXT GOAL: the battle is past 90% of the next step of BATTLE or COMBO: one QUEST line (once per step)
+const goalNudged = new Set();
+function goalNudge(v) {
+  if (!v || v.state !== 'live') return;
+  for (const [id, value] of [['battle', v.mult], ['combo', v.combo]]) {
+    const step = (Number(econ.goals[id]) || 0) + 1;
+    const target = goalThreshold(id, step);
+    const key = `${id}:${step}`;
+    if (!(target > 0) || value < target * 0.9 || value >= target || goalNudged.has(key)) continue;
+    goalNudged.add(key);
+    const left = id === 'battle' ? `×${fmtMult(target - value)}` : fmt(target - value);
+    quest('🏆', t('main.goal.next', { name: goalName(id), target: goalValue(id, target), left }), C.dim);
+  }
+}
+
+// the GOALS under the SHOP's STATS: each goal's stars (its first steps), STEP past them, a bar to the next step,
+// and the best of every battle
+let goalsKey = '';
+function renderGoals() {
+  const el = $('shop-goals');
+  if (!el) return;
+  const steps = econ.goals;
+  const rec = econ.records;
+  const key = JSON.stringify([steps, rec]);
+  if (key === goalsKey && el.childElementCount) return;
+  goalsKey = key;
+  el.textContent = '';
+  for (const g of GOALS) {
+    const step = Number(steps[g.id]) || 0;
+    const best = Number(rec[g.id]) || 0;
+    const prev = step ? goalThreshold(g.id, step) : 0;
+    const next = goalThreshold(g.id, step + 1);
+    // a goal whose steps grow ten times or more (BATTLE) fills its bar on a log scale
+    const logScale = prev > 0 && next / prev >= 5;
+    const frac = Math.max(0, Math.min(1, logScale ? Math.log(Math.max(best, prev) / prev) / Math.log(next / prev) : (best - prev) / Math.max(1e-9, next - prev)));
+    const shown = Math.min(step, g.table.length);
+    const row = document.createElement('div');
+    row.className = `goal-row${step ? ' got' : ''}`;
+    row.innerHTML = `<div class="goal-top"><b class="goal-name"></b><span class="goal-stars">${'★'.repeat(shown)}<span>${'☆'.repeat(g.table.length - shown)}</span>${step > g.table.length ? ` +${step - g.table.length}` : ''}</span></div><div class="goal-bar"><i style="transform:scaleX(${frac.toFixed(3)})"></i></div><small class="goal-meta"></small>`;
+    row.querySelector('.goal-name').textContent = goalName(g.id);
+    row.querySelector('.goal-meta').textContent = `${t('main.goal.best', { v: best ? goalValue(g.id, best) : '—' })} · ${t('main.goal.nextTo', { v: goalValue(g.id, next) })}`;
+    el.appendChild(row);
+  }
 }
 
 // "BONUS ×48.0": while every running session waits for you, what an answer brings back (the HUD, the BOSS dialog,
@@ -3452,6 +3587,7 @@ const hub = new SessionHub({
     if (!$('shop').hidden) renderShop();
   },
   onProgress: (v) => econ.apply(v),
+  onGoal: (g) => onGoal(g),
   // a skill candidate for a turn that just ended: drawn under it when that turn is the newest one on screen
   onNote: (ev) => {
     const m = hub.get(ev.sessionId);
@@ -3635,6 +3771,12 @@ function renderShopStats() {
     ['TOOLS', fmt(s.tools)],
     ['TOKENS', `${fmtBig(s.tokensIn)} in / ${fmtBig(s.tokensOut)} out`],
     ['LIFETIME', `◆ ${fmtBig(econ.lifetime)}`],
+    // the best of every shared battle (server/progress.js records)
+    ['BEST BATTLE', `×${fmtMult(econ.records.battle || 1)}`],
+    ['BEST BATTLE COMBO', fmtBig(econ.records.combo || 0)],
+    ['MOST AT ONCE', fmt(econ.records.parallel || 0)],
+    ['LONGEST RAINBOW', durText(econ.records.rainbow || 0)],
+    ['LONGEST BATTLE', durText(econ.records.marathon || 0)],
   ]
     .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`)
     .join('');
@@ -3686,6 +3828,7 @@ function openShop(open) {
     renderShop(true);
     renderDex();
     renderShopStats();
+    renderGoals();
     sfx.tick();
   } else focusInput();
 }
@@ -4787,6 +4930,16 @@ if (params.has('bonus')) {
     playBonus({ from, to, waited: 42, sid: focusId, decision: params.get('bonus') === 'dodge' ? 'deny' : 'allow' });
     heat.setBattle({ state: 'live', ...to, lanes: [], held: null, peak: 48, maxCombo: 58, turns: 1, sessions: 1 });
   }, 1800);
+}
+if (Number(params.get('battle')) > 0) {
+  const m = Number(params.get('battle'));
+  setTimeout(() => {
+    devBattle = true;
+    const stage = gainOf(m) + 2;
+    const lanes = hub.open().slice(0, 6).map((s) => ({ sid: s.id, power: 1 }));
+    heat.view = null; // shown as a page that just opened: no COLOR UP for it
+    heat.setBattle({ state: 'live', mult: m, combo: Math.round(m * 3) + 7, stage, color: Math.min(MAX_COLOR, stage), over: Math.max(0, stage - MAX_COLOR), power: Math.round(m * 123457), lanes, held: { mult: m * 1.25, stage, combo: 0 }, peak: m, maxCombo: Math.round(m * 3), turns: 12, sessions: lanes.length });
+  }, 1500);
 }
 // dev: ?switcher opens SESSION SELECT, ?options=agent opens OPTIONS on a section
 if (params.has('switcher')) setTimeout(() => switcher.open(), 1500);
