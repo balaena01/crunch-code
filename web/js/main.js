@@ -1175,8 +1175,9 @@ async function joinElsewhere(id) {
 //    or failed; after a BOSS has been answered), the server sends the first one as the next turn by itself. The
 //    queue is part of the session's meta (meta.queue), so a reload or another device shows the same list.
 // B: TELL NOW (Ctrl+Shift+Enter) adds the prompt to the running turn, for the AI's next step (POST /steer). Only an
-//    agent that can take a message in the middle of a turn does this (meta.canSteer: our own loop, Claude Code).
-//    Without it the TELL NOW button is not shown, and the key still sends: the server queues it as A and says so.
+//    turn that can take a message in its middle does this (meta.canSteer: our own loop, Claude Code, Codex, the
+//    mock; never a RAID turn). Without it the TELL NOW button is not shown, and the key still sends: the server
+//    queues it as A and says so.
 // Neither touches the battle: no drill, no POWER carried, the HUD stays the battle's. A turn started from the
 // queue goes on from where the last battle stopped (heat.resume), not from the typing.
 const QUEUE_MAX = 3;
@@ -1238,13 +1239,21 @@ function queueOf(s, extra = null) {
 // the queued prompts above the input: one line each (cut to one line; a phone slides a long one, marquee.js),
 // with FIX (edit in place), CANCEL, and SEND NOW while no turn runs. Drawn from the session's meta, so a change
 // made on another device shows here too. A row being edited stays as it is while its prompt is still queued.
+// Every row is shown, also past QUEUE_MAX (instructions nobody read go back to the front), so each can be cancelled.
+// The meta comes every 0.4 s while a turn runs: the list is drawn again only when what it shows has changed
+// (queueKey), so a tap on FIX / CANCEL lands on the row it was meant for and a phone's slide goes on.
 let queueEditId = null;
 let queueNoteText = '';
+let queueKey = '';
+const attachCount = (item) => Number(item.attachments) || 0;
 function renderQueue(s = hub.get(focusId), extra = null) {
   const box = $('queue-list');
   if (!box) return;
   const q = queueOf(s, extra);
   if (queueEditId && !q.some((x) => x.id === queueEditId)) queueEditId = null;
+  const key = JSON.stringify([busy, queueNoteText, q.map((x) => [x.id, x.text || '', attachCount(x)])]);
+  if (key === queueKey) return;
+  queueKey = key;
   if (!q.length && !queueNoteText) {
     if (!box.hidden) {
       box.hidden = true;
@@ -1259,12 +1268,12 @@ function renderQueue(s = hub.get(focusId), extra = null) {
   head.innerHTML = '<b></b><span></span>';
   head.querySelector('b').textContent = `⏭ ${t('main.queue.count', { n: q.length, max: QUEUE_MAX })}`;
   head.querySelector('span').textContent = t(busy ? 'main.queue.headBusy' : 'main.queue.headIdle');
-  const rows = q.slice(0, QUEUE_MAX).map((item, i) => {
+  const rows = q.map((item, i) => {
     if (editing && item.id === queueEditId) return editing;
     const row = document.createElement('div');
     row.className = 'ql-row';
     row.dataset.id = item.id;
-    const att = Array.isArray(item.attachments) ? item.attachments.length : 0;
+    const att = attachCount(item); // the server sends the number (queueView)
     row.innerHTML = `<i class="ql-n">${i + 1}</i><span class="ql-text"></span>${att ? `<small class="ql-att">📎${att}</small>` : ''}` +
       `<button type="button" class="ql-btn" data-act="edit"></button><button type="button" class="ql-btn" data-act="del"></button>` +
       (busy ? '' : '<button type="button" class="ql-btn go" data-act="send"></button>');
@@ -1340,6 +1349,7 @@ function queueEditEnd() {
   queueEditId = null;
   const box = $('queue-list');
   box.replaceChildren(); // drawn again from the meta, the edited row too
+  queueKey = '';
   renderQueue();
 }
 

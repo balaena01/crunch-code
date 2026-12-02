@@ -161,11 +161,11 @@ error {message}
 
 - `makeInbox()` の形: `push(item)`（`onPush` の関数を呼ぶ）、`take()`（全部を取り出して空にする）、`size`、`onPush(fn)`（外す関数を返す）。item は `{ id, content, text, display, uiLang, createdAt }`。
 - `run.inbox` を作るのは、RAID でないターンで、モデルが自前のループ・モック・`CAPS.steer === true` のハーネスのときだけ。`index.js` の `runTurn` が `inbox` をハーネス・モック・自前のループにそのまま渡す。
-- `steer()`: `run.inbox` があれば `push` して、ターンのイベント `{ type: 'steer', id, text }` を出す（`mode: 'steer'`）。なければ `enqueue` と同じ（ターンが動いていれば預け、動いていなければすぐ送る）。キャラのセッションは 409 `err.queueCharacter`。
+- `steer()`: `run.inbox` があれば、ターンのイベント `{ type: 'steer', id, text }` を出してから `push` する（`mode: 'steer'`）。Claude Code は `push` の中ですぐ `steer.read` を出すので、この順でないと LOG の行に「AI が読んだ」が付かない。なければ `enqueue` と同じ（ターンが動いていれば預け、動いていなければすぐ送る）。キャラのセッションは 409 `err.queueCharacter`。
 - ランナーは `take()` で取り出し、AI に渡したら `{ type: 'steer.read', ids }` を出す。
 - `finish()` の最初に `take()` で残りを取り出し、`s.queue` の先頭に入れる（`QUEUE_MAX` を超えても入れる）。`{ type: 'steer.queued', ids }` を出す。そのあとは A と同じ（STOP なら送らない）。
 - inbox はメモリの中だけにある。サーバーがターンの途中で止まると、まだ読まれていない steer は残らない。
-- `meta(s).canSteer` = `s.kind !== 'character'` かつ `steerable(model)`（自前のループとモックは true、ハーネスは `caps(id).steer`）。画面はこれで「今伝える」を出すかを決める。RAID かどうかは見ない（RAID のターンへの steer は預けになる）。
+- `meta(s).canSteer` = `s.kind !== 'character'` かつ、ターンが動いていれば `!!run.inbox`、動いていなければ `steerable(model)`（自前のループとモックは true、ハーネスは `caps(id).steer`）。RAID のターンは inbox がないので false。画面はこれで「今伝える」を出すかを決める。`run.inbox` は最初の `broadcast` の前に作る。
 
 ランナーごとの受け取り:
 
