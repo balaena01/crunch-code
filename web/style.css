@@ -1046,6 +1046,17 @@ body.busy .stop { font-size: 22px; }
 }
 .up-buy:disabled { background: var(--panel2); color: var(--dim); cursor: not-allowed; box-shadow: none; }
 .up-buy:not(:disabled):active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow); }
+/* the SHOP's groups (main.js renderShop): a header with the group's effects together, opening and closing it */
+.up-group { display: grid; grid-template-columns: 14px auto minmax(0, 1fr) auto; align-items: baseline; gap: 8px; width: 100%; margin-top: 4px; padding: 6px 8px; background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--ink); text-align: left; cursor: pointer; font: inherit; }
+.up-group:first-child { margin-top: 0; }
+.up-group:hover { border-bottom-color: var(--ink2); }
+.ug-arrow { font: 12px var(--mono); color: var(--dim); }
+.ug-name { font: 700 12px var(--mono); letter-spacing: 0.12em; white-space: nowrap; }
+.ug-sum { min-width: 0; font: 11px var(--mono); color: var(--dim); overflow-wrap: anywhere; }
+.ug-buy { font: 700 11px var(--mono); font-style: normal; color: var(--lemon); white-space: nowrap; }
+.up.can { border-color: color-mix(in srgb, var(--lemon) 55%, var(--line)); }
+html.is-mobile .up-group { grid-template-columns: 14px minmax(0, 1fr) auto; }
+html.is-mobile .ug-sum { grid-column: 2 / -1; grid-row: 2; }
 .modal-sub { font-family: var(--body); font-size: 11px; color: var(--dim); letter-spacing: 0.12em; margin: 16px 0 8px; }
 .modal-sub span { color: var(--lemon); margin-left: 8px; }
 .dex { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
@@ -1782,6 +1793,10 @@ html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: 
 .combo-box.battle .combo-tier, #combo-box.battle #tier { color: var(--lemon); letter-spacing: 0.12em; }
 /* the shared battle holds, then cools, after every session stopped: the numbers are dimmer meanwhile */
 #combo-box.battle.cooling :is(#combo, #mult, #power) { opacity: 0.6; }
+/* the server out of reach: the battle numbers stop where they were, dimmed, with OFFLINE over them (main.js onStatus) */
+#combo-box.offline { position: relative; }
+#combo-box.offline :is(#combo, #mult, #power, #tier) { opacity: 0.35; }
+#combo-box.offline::after { content: 'OFFLINE'; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) rotate(-4deg); font: 700 13px var(--mono); letter-spacing: 0.2em; color: var(--red); background: var(--bg); border: 1px solid var(--red); padding: 2px 8px; pointer-events: none; }
 /* BOSS DEFEAT BONUS: while every running session waits for you, what an answer brings back (main.js paintBonusGhost) */
 .mult-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .bonus-ghost { font: 700 11px var(--mono); font-style: normal; color: var(--lemon); opacity: 0.55; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

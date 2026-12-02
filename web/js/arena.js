@@ -7736,9 +7736,10 @@ export class Arena {
     }
   }
 
-  // what a plain tap is worth before the TAP RUSH multiplier (2, so every step shows: 2 → 3 → 4 → 6 → 8 → 12)
+  // what a plain tap is worth before the TAP RUSH multiplier (2, so every step shows: 2 → 3 → 4 → 6 → 8 → 12),
+  // times Token Dividend and the SHOP's Tap Power
   tapBase() {
-    return Math.ceil(2 * this.econ.effect('dividend'));
+    return Math.ceil(2 * this.econ.effect('dividend') * this.econ.effect('tap'));
   }
 
   // a scene with no tap game of its own (IDLE, RESULT, a BOSS waiting, the party's JUDGEMENT …): a plain strike.
