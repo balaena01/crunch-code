@@ -201,6 +201,9 @@
 .ps-chip.warn { color: var(--on); background: var(--orange); border-color: var(--orange); box-shadow: 0 0 12px color-mix(in srgb, var(--orange) 35%, transparent); }
 .ps-chip.why { color: var(--dim); font-weight: 400; }
 .ps-summary { flex: 1 1 220px; min-width: 0; font: 11.5px var(--body); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ps-brief { flex: 1 1 100%; min-width: 0; font: 11.5px/1.5 var(--body); color: var(--dim); }
+.ps-brief summary { cursor: pointer; }
+.ps-brief-text { max-height: 140px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); padding: 4px 0 2px 14px; }
 
 /* main: board | roster */
 .ps-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 356px; }

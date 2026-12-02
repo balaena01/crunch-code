@@ -9,7 +9,8 @@
 //   inflightServerChecks     against the test server: the queue (kept, edited, cancelled, full, sent in order, sent
 //                            after a failed turn, kept after STOP, not sent while a BOSS waits, a prompt that cannot
 //                            be sent, held after a turn from it fails without a word), telling the running turn (the mock, Claude Code, Codex, our own loop through a
-//                            fake endpoint), an agent that cannot take it (Grok over ACP) and a RAID (both queue it),
+//                            fake endpoint), an agent that cannot take it (Grok over ACP: queued) and a RAID (the desk
+//                            answers it: the session's own agent),
 //                            an instruction nobody read before the turn ended, and meta.canSteer per model
 //   inflightCharacterChecks  a character session keeps no prompts and takes no instruction
 //   inflightRestartPrepare / inflightRestartChecks   around a server restart: the queue is still there after it, and
@@ -815,15 +816,18 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
       }, 30000);
       const m = await metaOf(S.id);
       const f = follow(S.id);
-      const told = 'use tabs in the RAID';
+      // a RAID has no inbox: POST /steer goes to the desk (the session's own agent answers; server/sessions.js
+      // askDesk), POST /queue still waits for after the RAID
+      const told = 'how is the RAID going?';
       const sr = await steer(S.id, told);
       const q = await queue(S.id, 'a queued prompt for after the RAID');
-      c(r.status === 202 && gate && m.runKind === 'orch' && m.canSteer === false && sr.status === 200 && sr.json.mode === 'queued' && sr.json.item.text === told && q.json.mode === 'queued' && (await metaOf(S.id)).queue.length === 2, `a RAID turn has no inbox: canSteer is false while it runs, and POST /steer answers mode "queued" (as POST /queue does) (canSteer ${m.canSteer}, ${sr.status} ${J(sr.json)}, kind ${m.runKind})`);
+      const answered = await until(() => f.evs.some((e) => e.type === 'desk.end'), 20000);
+      c(r.status === 202 && gate && m.runKind === 'orch' && m.canSteer === true && m.steerKind === 'desk' && sr.status === 200 && sr.json.mode === 'desk' && q.json.mode === 'queued' && (await metaOf(S.id)).queue.length === 1 && answered && f.evs.some((e) => e.type === 'desk.ask' && e.text === told), `a RAID turn: canSteer is true with steerKind "desk", POST /steer goes to the desk and is answered there, POST /queue still queues (canSteer ${m.canSteer} ${m.steerKind}, ${sr.status} ${J(sr.json)}, kind ${m.runKind})`);
       await abort(S.id);
       const ended = await idle(S.id, 30000);
       await sleep(1000);
       const d = await detail(S.id);
-      c(ended && !f.evs.some((e) => e.type === 'steer' || e.type === 'steer.read') && d.turns.length === 1 && d.turns[0].outcome === 'aborted' && d.session.queue.length === 2 && !d.session.running && d.session.canSteer === true, `STOP on the RAID keeps both prompts, sends nothing, the RAID stream has no steer events, and with no turn running canSteer follows the model again (${J(d.turns.map((t) => t.outcome))}, ${d.session.queue.length} waiting, canSteer ${d.session.canSteer})`);
+      c(ended && !f.evs.some((e) => e.type === 'steer' || e.type === 'steer.read') && d.turns.length === 1 && d.turns[0].outcome === 'aborted' && d.session.queue.length === 1 && !d.session.running && d.session.canSteer === true, `STOP on the RAID keeps the queued prompt, sends nothing, the RAID stream has no steer events, and with no turn running canSteer follows the model again (${J(d.turns.map((t) => t.outcome))}, ${d.session.queue.length} waiting, canSteer ${d.session.canSteer})`);
       f.st.close();
     });
 

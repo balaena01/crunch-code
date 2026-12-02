@@ -113,7 +113,9 @@ function repairPrompt(prompt, bad, errors, schema) {
 
 // one model call → the reply text. emit gets every event of the call (it is a transcript, never
 // the session stream); approve answers whatever a harness asks.
-async function complete({ deps, model, effort, purpose, system, prompt, schema, signal, workspace, emit, approve, round, mockInput, replyLang, noTools = false }) {
+// resume / onSession: a harness continues a conversation it has (the session's own agent planning a RAID) and
+// tells its id afterwards; history: earlier messages of our own loop, put before the prompt (as text)
+async function complete({ deps, model, effort, purpose, system, prompt, schema, signal, workspace, emit, approve, round, mockInput, replyLang, noTools = false, resume = null, onSession = null, history = null }) {
   if (model.provider === 'mock') return mockStructured({ purpose, input: mockInput, round, signal, emit, replyLang });
   if (model.provider === 'harness') {
     let text = '';
@@ -132,8 +134,9 @@ async function complete({ deps, model, effort, purpose, system, prompt, schema, 
       model: model.model,
       effort,
       appendSystemPrompt: system,
-      resume: null,
-      onSession: () => {},
+      // (a function: the newest id, so the repair round continues the conversation the first round left)
+      resume: (typeof resume === 'function' ? resume() : resume) || null,
+      onSession: typeof onSession === 'function' ? onSession : () => {},
       // the CLI stays in its asking mode; every question it asks is answered 'read' (refused)
       permission: 'ask',
       jsonSchema: schema,
@@ -144,10 +147,7 @@ async function complete({ deps, model, effort, purpose, system, prompt, schema, 
     return text;
   }
   const config = { apiKey: model.apiKey, baseURL: model.baseURL, model: model.model, vision: false, effort };
-  const messages = [
-    { role: 'system', content: system },
-    { role: 'user', content: prompt },
-  ];
+  const messages = [{ role: 'system', content: system }, ...(Array.isArray(history) ? history : []), { role: 'user', content: prompt }];
   const onDelta = (kind, t) => emit({ type: kind === 'thinking' ? 'thinking.delta' : 'text.delta', text: t });
   emit({ type: 'turn.start' });
   let r;

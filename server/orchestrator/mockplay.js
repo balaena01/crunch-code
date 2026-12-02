@@ -182,6 +182,9 @@ export async function mockStructured({ purpose, input = {}, round = 0, signal, e
       return bad;
     }
     value = mockPlan(input);
+    // the session's own agent plans (Raid.askSession): its brief starts from the last answer in its conversation
+    const said = String(input.context || '').trim().split(/\r?\n/).find((l) => l.trim());
+    if (said) value.brief = `(mock) From the conversation: ${said.slice(0, 300)}`;
   } else if (purpose === 'equip-forge') {
     // the forge's "make new": a dice server; [broken] in the request gives code that does not parse until a fix
     const broken = /\[broken\]/.test(String(input.want || '')) && !input.fix;

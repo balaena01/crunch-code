@@ -1000,6 +1000,19 @@ body.busy .stop { font-size: 22px; }
 .steer-line .st-text { flex: 1 1 14em; min-width: 0; overflow-wrap: anywhere; }
 .steer-line .st-state { flex: 0 1 auto; min-width: 0; margin-left: auto; font-style: normal; font-size: 11px; color: var(--dim); }
 .steer-line.read .st-state { color: var(--cyan); }
+/* the desk: a question to the session's own agent while a RAID works, and its answer (transcript.js desk) */
+.desk { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; min-width: 0; font: 12px/1.5 var(--body); }
+.desk-q { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-left: 3px solid var(--cyan); background: color-mix(in srgb, var(--cyan) 7%, transparent); border-radius: 4px; min-width: 0; }
+.desk-q i { font-style: normal; }
+.desk-qt { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.desk-a { margin-left: 18px; padding: 4px 10px; border-left: 2px dashed var(--cyan); min-width: 0; }
+.desk-who { color: var(--cyan); font: 700 10px var(--mono); letter-spacing: 0.06em; }
+.desk-steps { color: var(--dim); font: 11px/1.4 var(--mono); }
+.desk-step { overflow-wrap: anywhere; }
+.desk-step.bad { color: var(--orange, #ffb454); }
+.desk-md { overflow-wrap: anywhere; }
+.desk-state { display: block; color: var(--dim); font-size: 11px; font-style: normal; }
+.desk.error .desk-state { color: var(--orange, #ffb454); }
 .steer-line.moved .st-state { color: var(--orange); }
 .msg.user .score.queued { color: var(--cyan); }
 

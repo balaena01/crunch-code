@@ -25,12 +25,25 @@ const TASK_ITEM = {
 };
 // commitTitle: the English title for the git commits (the RAID's merge, each task's commit and merge), whatever
 // language the other fields are in
-export const PLAN_SCHEMA = { type: 'object', required: ['tasks'], properties: { summary: { type: 'string' }, commitTitle: { type: 'string' }, workflowId: { type: 'string' }, tasks: { type: 'array', minItems: 1, items: TASK_ITEM } } };
+// brief: what every worker and the reviewer must know that is not in their own task (the session's agent writes it
+// from its conversation with the user; they never see that conversation)
+export const PLAN_SCHEMA = { type: 'object', required: ['tasks'], properties: { summary: { type: 'string' }, brief: { type: 'string' }, commitTitle: { type: 'string' }, workflowId: { type: 'string' }, tasks: { type: 'array', minItems: 1, items: TASK_ITEM } } };
 export const SPECIFY_SCHEMA = {
   type: 'object',
   required: ['tasks'],
-  properties: { commitTitle: { type: 'string' }, tasks: { type: 'array', items: { type: 'object', required: ['id', 'spec'], properties: { id: { type: 'string' }, title: { type: 'string' }, commitTitle: { type: 'string' }, spec: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, acceptance: { type: 'string' } } } } },
+  properties: { brief: { type: 'string' }, commitTitle: { type: 'string' }, tasks: { type: 'array', items: { type: 'object', required: ['id', 'spec'], properties: { id: { type: 'string' }, title: { type: 'string' }, commitTitle: { type: 'string' }, spec: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, acceptance: { type: 'string' } } } } },
 };
+export const BRIEF_MAX = 4000;
+
+// the words in front of a plan written by the session's own agent, in its conversation with the user (Raid.askSession)
+const FROM_SESSION = [
+  'You are the agent in this conversation with the user. The work the user just asked for will now be done by a party of other agents (workers), in parallel; then a reviewer judges it.',
+  'The workers and the reviewer do NOT see this conversation. They see only the user\'s latest message, your "brief" and their own task. So:',
+  '- Use what you and the user found and decided in this conversation: the files and lines, the problems, the order of priority, what the user ruled out.',
+  `- "brief": what every worker must know that is not in its own task: what the user wants and why, the decisions made in this conversation, constraints, things not to do. At most ${BRIEF_MAX} characters, written for someone who has not read the conversation.`,
+  '- Each task\'s "spec" stands on its own: which files and lines, what is wrong, what to change, and how to check it ("acceptance").',
+  '- You may read files to check details. Do not change anything now: the workers do the changes.',
+];
 
 const short = (s, n) => {
   const a = Array.from(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
@@ -95,11 +108,15 @@ export const PLANNER_SYSTEM = [
 
 const COMMIT_TITLE_RULE = '- "commitTitle": the title of the git commit, one line in English of at most 70 characters, saying what changes: one for the whole objective, and one for each task. Write it in English even when the other fields are in another language.';
 
-export function plannerPrompt({ objective, catalog, maxTasks, isolation, workflows = [], workspace, readOnly, hint }) {
+// fromSession: written by the session's own agent, in its conversation (the conversation is its context); note:
+// what the agent hears first (the last RAID's result it has not heard yet)
+export function plannerPrompt({ objective, catalog, maxTasks, isolation, workflows = [], workspace, readOnly, hint, fromSession = false, note = '' }) {
   const types = catalog.map((t) => `| ${t.id} | ${t.writes ? 'yes' : 'no'} | ${short(t.role || t.label || '', 110)} |`);
   return [
+    ...(note ? [note, ''] : []),
     '# Plan this objective',
     '',
+    ...(fromSession ? [...FROM_SESSION, ''] : []),
     '## Objective',
     objective,
     ...(hint ? ['', '## Player hint for this plan', hint] : []),
@@ -128,16 +145,18 @@ export function plannerPrompt({ objective, catalog, maxTasks, isolation, workflo
     ...(readmeHead(workspace) ? ['- README (first 40 lines):', '```', readmeHead(workspace), '```'] : []),
     '',
     '## Answer',
-    'One JSON object: {"summary": "one sentence", "commitTitle": "Add the login form", "tasks": [{"id": "t1", "type": "research", "title": "short title", "commitTitle": "Find where the login is handled", "spec": "what to do", "dependsOn": [], "files": [], "acceptance": "how to tell it is done"}]}',
+    `One JSON object: {"summary": "one sentence",${fromSession ? ' "brief": "what every worker must know",' : ''} "commitTitle": "Add the login form", "tasks": [{"id": "t1", "type": "research", "title": "short title", "commitTitle": "Find where the login is handled", "spec": "what to do", "dependsOn": [], "files": [], "acceptance": "how to tell it is done"}]}`,
   ].join('\n');
 }
 
-export function specifyPrompt({ objective, tasks }) {
+export function specifyPrompt({ objective, tasks, fromSession = false, brief = '' }) {
   return [
     '# Write the missing task specs',
     '',
+    ...(fromSession ? [...FROM_SESSION, ...(brief ? [] : ['- Also write "brief" (see above).']), ''] : []),
     '## Objective',
     objective,
+    ...(brief ? ['', '## Brief (already written)', brief] : []),
     '',
     '## Tasks (fill in "spec" for each; keep ids)',
     ...tasks.map((t) => `- ${t.id} · ${t.type} · ${t.title || '(no title)'}${t.spec ? ` — current spec: ${short(t.spec, 200)}` : ''}${t.dependsOn && t.dependsOn.length ? ` (after ${t.dependsOn.join(', ')})` : ''}`),

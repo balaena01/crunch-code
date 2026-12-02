@@ -305,8 +305,11 @@ const onLine = async (line) => {
     } else if (props.summary) {
       // English commit titles when the schema asks for them (commitTitle)
       const ct = (title) => (props.commitTitle ? { commitTitle: title } : {});
+      // resumed: the conversation it continued (the session's own agent plans the RAID); unseen: the prompt says the
+      // workers do not see this conversation
       value = {
-        summary: `fake claude plan | denied=${!allowed} | disallowed=${disallowed}`,
+        summary: `fake claude plan | denied=${!allowed} | disallowed=${disallowed} | resumed=${flag('--resume') || 'none'} | unseen=${/do NOT see this conversation/.test(prompt)}`,
+        ...(props.brief ? { brief: 'fake claude brief: fix web.mjs:574 first' } : {}),
         ...ct('Make the fake change'),
         tasks: [
           { id: 'a', type: 'research', title: 'Scout the code (fake claude)', ...ct('Scout the code'), spec: 'Find the files that matter.' },

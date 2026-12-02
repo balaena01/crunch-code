@@ -410,7 +410,7 @@ export function runTurn(opts) {
   return stopProcess(prev.child, prev.exited).then(() => startTurn(b, opts, true));
 }
 
-function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null }, stoppedPrev) {
+function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '' }, stoppedPrev) {
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
   // READ ONLY uses plan mode so Claude plans instead of trying edits that would be refused
@@ -924,7 +924,11 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     startStep('PROMPT', estimateTokens(contentText(last && last.content)));
     // the PreToolUse hook (prohibitions): a long wait for the user's answer; a failed answer blocks the tool
     send({ type: 'control_request', request_id: 'init', request: { subtype: 'initialize', hooks: hookCheck ? HOOKS : null } });
-    send({ type: 'user', message: { role: 'user', content: toClaudeContent(last && last.content) }, parent_tool_use_id: null, session_id: resume || '' });
+    // notice: words before the prompt (sessions.js harnessNotice: the last RAID's result, which this conversation
+    // never saw), as a <system-reminder> block, as Codex and the ACP agents get it
+    const first = toClaudeContent(last && last.content);
+    const content = notice ? [{ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` }, ...(Array.isArray(first) ? first : [{ type: 'text', text: String(first || '') }])] : first;
+    send({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: resume || '' });
     // instructions that came before the process started go in now (Claude Code queues them behind the prompt)
     promptSent = true;
     writeSteer();

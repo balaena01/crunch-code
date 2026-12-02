@@ -18,7 +18,7 @@ import path from 'node:path';
 import { OrchStore } from './store.js';
 import { Stats } from './stats.js';
 import { newRunId, saveRun, loadRun, saveWorker, loadWorker, listRunIds, snapshot, FINAL, DISPATCH_ID, RUNS_DIR } from './runlog.js';
-import { PLAN_SCHEMA, SPECIFY_SCHEMA, PLANNER_SYSTEM, plannerPrompt, specifyPrompt, normalizePlan, fallbackPlan, expandWorkflow, hasCycle, addLevels, addFileDeps, commitTitle } from './planner.js';
+import { PLAN_SCHEMA, SPECIFY_SCHEMA, PLANNER_SYSTEM, BRIEF_MAX, plannerPrompt, specifyPrompt, normalizePlan, fallbackPlan, expandWorkflow, hasCycle, addLevels, addFileDeps, commitTitle } from './planner.js';
 import { askJson } from './structured.js';
 import { assign, nextCandidate, providerOf, benchMatcher, raidBench, olderVersions, newestVersions } from './policy.js';
 import { nearLimit, limitHolds } from '../usage.js';
@@ -44,6 +44,63 @@ const short = (s, n) => {
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const TERMINAL = new Set(['completed', 'failed', 'blocked', 'cancelled']);
 class Abort extends Error {}
+
+// our own loop's conversation (OpenAI-shaped messages: tool calls, tool results, pictures) as plain text messages a
+// model can read with no tools defined: the newest first kept, up to max characters. Used when the session's own
+// agent plans a RAID (the harnesses continue their own conversation instead)
+export function textHistory(messages, max = 60000) {
+  const out = [];
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!m || !m.role) continue;
+    if (m.role === 'tool') {
+      const prev = out[out.length - 1];
+      const line = `[tool result${m.name ? ` of ${m.name}` : ''}] ${String(contentText(m.content) || '').slice(0, 1500)}`;
+      if (prev && prev.role === 'assistant') prev.content += `\n${line}`;
+      else out.push({ role: 'assistant', content: line });
+      continue;
+    }
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    let text = String(contentText(m.content) || '');
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls)) for (const c of m.tool_calls) text += `\n[tool call] ${(c.function && c.function.name) || '?'} ${String((c.function && c.function.arguments) || '').slice(0, 400)}`;
+    if (text.trim()) out.push({ role: m.role, content: text });
+  }
+  let left = max;
+  const kept = [];
+  for (let i = out.length - 1; i >= 0 && left > 0; i--) {
+    const c = out[i].content.length > left ? `…${out[i].content.slice(-left)}` : out[i].content;
+    kept.unshift({ role: out[i].role, content: c });
+    left -= c.length;
+  }
+  return kept;
+}
+
+// a worker's last steps as short lines (the desk's status): tool calls and results, errors, the end of its text
+function lastLines(events, n = 5) {
+  const out = [];
+  let text = '';
+  for (const e of events || []) {
+    if (e.type === 'text.delta') text += e.text || '';
+    else if (e.type === 'tool.call') out.push(`→ ${e.name} ${short(e.args || '', 100)}`);
+    else if (e.type === 'tool.result') out.push(`  ${e.ok === false ? '✗' : '✓'} ${short(e.summary || '', 100)}`);
+    else if (e.type === 'error') out.push(`✗ ${short(e.message || '', 160)}`);
+    else if (e.type === 'turn.start') text = '';
+  }
+  const said = text.trim().split(/\r?\n/).filter((l) => l.trim()).slice(-1)[0];
+  if (said) out.push(`“${short(said, 160)}”`);
+  return out.slice(-n);
+}
+
+// the last answer of the session's agent (the mock planner shows it reached the plan)
+export function lastAnswer(messages) {
+  for (let i = (messages || []).length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m && m.role === 'assistant') {
+      const text = String(contentText(m.content) || '').trim();
+      if (text) return text.slice(0, 2000);
+    }
+  }
+  return '';
+}
 
 export const REVIEW_SCHEMA = {
   type: 'object',
@@ -160,6 +217,11 @@ export class Orchestrator {
     } finally {
       this.raids.delete(opts.s.id);
     }
+  }
+
+  // a session's running RAID (sessions.js askDesk: the desk), or null
+  raidOf(sessionId) {
+    return this.raids.get(sessionId) || null;
   }
 
   // GET /api/sessions/:id/orch
@@ -298,6 +360,8 @@ class Raid {
     this.wt = null;
     this.iso = null;
     this.levelsStarted = new Set();
+    this.sessionChain = Promise.resolve(); // the session's own agent: one turn at a time (useSession)
+    this.brief = ''; // what every worker and the reviewer must know, written by the session's agent (plan)
     this.rec = {
       v: 1,
       id: this.id,
@@ -437,14 +501,15 @@ class Raid {
     }
     const readOnly = this.mode() === 'read';
     const workflows = this.o.store.workflows(this.s.workspace);
-    const prompt = plannerPrompt({ objective: this.objective, catalog: this.o.store.catalog, maxTasks: this.config.maxTasks, isolation: this.iso.isolation, workflows, workspace: this.s.workspace, readOnly, hint });
-    const r = await this.ask('plan', { system: PLANNER_SYSTEM, prompt, schema: PLAN_SCHEMA, mockInput: { objective: this.objective, readOnly, maxTasks: this.config.maxTasks, hint } });
+    // written by the session's own agent, in its conversation with the user (askSession)
+    const prompt = plannerPrompt({ objective: this.objective, catalog: this.o.store.catalog, maxTasks: this.config.maxTasks, isolation: this.iso.isolation, workflows, workspace: this.s.workspace, readOnly, hint, fromSession: true, note: this.takeNote() });
+    const r = await this.askSession('plan', { prompt, schema: PLAN_SCHEMA, mockInput: { objective: this.objective, readOnly, maxTasks: this.config.maxTasks, hint, context: lastAnswer(this.s.messages.slice(0, this.turn.mark)) } });
     this.checkAbort();
     if (r.value && r.value.workflowId && !hint) {
       const picked = this.o.store.workflow(r.value.workflowId, this.s.workspace);
       if (picked) return this.plan({ workflowId: picked.id });
     }
-    if (r.value) return { tasks: this.normalize(r.value.tasks), source: r.source, summary: short(r.value.summary || '', 200), workflowId: null, commitTitle: commitTitle(r.value.commitTitle) };
+    if (r.value) return { tasks: this.normalize(r.value.tasks), source: r.source, summary: short(r.value.summary || '', 200), brief: String(r.value.brief || '').trim().slice(0, BRIEF_MAX), workflowId: null, commitTitle: commitTitle(r.value.commitTitle) };
     return { tasks: this.normalize(fallbackPlan(this.objective, { readOnly })), source: 'fallback', summary: '', workflowId: null, commitTitle: null };
   }
 
@@ -453,8 +518,12 @@ class Raid {
   async specify(tasks) {
     const missing = tasks.filter((t) => !String(t.spec || '').trim());
     if (!missing.length) return null;
-    const r = await this.ask('specify', { system: PLANNER_SYSTEM, prompt: specifyPrompt({ objective: this.objective, tasks }), schema: SPECIFY_SCHEMA, mockInput: { objective: this.objective, tasks: missing } });
+    const r = await this.askSession('specify', { prompt: specifyPrompt({ objective: this.objective, tasks, fromSession: true, brief: this.brief }), schema: SPECIFY_SCHEMA, mockInput: { objective: this.objective, tasks: missing } });
     this.checkAbort();
+    if (!this.brief && r.value && r.value.brief) {
+      this.brief = String(r.value.brief).trim().slice(0, BRIEF_MAX);
+      this.rec.plan.brief = this.brief;
+    }
     const got = new Map(((r.value && r.value.tasks) || []).map((x) => [String(x.id), x]));
     for (const t of missing) {
       const x = got.get(t.id);
@@ -469,21 +538,100 @@ class Raid {
   }
 
   setPlan(plan) {
-    // commitTitle: the English title of the merge commit (null: the commit uses the instruction's first line)
-    this.rec.plan = { source: plan.source, summary: plan.summary || '', workflowId: plan.workflowId || null, commitTitle: plan.commitTitle || null };
+    // commitTitle: the English title of the merge commit (null: the commit uses the instruction's first line);
+    // brief: what the session's agent wrote for everyone who never saw the conversation
+    if (plan.brief) this.brief = plan.brief;
+    this.rec.plan = { source: plan.source, summary: plan.summary || '', brief: this.brief, workflowId: plan.workflowId || null, commitTitle: plan.commitTitle || null };
     this.save();
-    this.emit({ type: 'orch.plan', tasks: clone(plan.tasks), source: plan.source, summary: plan.summary || '' });
+    this.emit({ type: 'orch.plan', tasks: clone(plan.tasks), source: plan.source, summary: plan.summary || '', brief: this.brief });
   }
 
-  // a planner / reviewer call: a small transcript of its own (p1, v1 …), approvals answered READ
-  async ask(purpose, { system, prompt, schema, mockInput }) {
-    const profId = purpose === 'review' ? this.config.reviewerProfile : this.config.plannerProfile;
+  // the session's own agent, in its own conversation with the user (it plans the RAID: the workers and the reviewer
+  // never see that conversation, so it writes what they need into the plan). One at a time with the desk
+  // (useSession): both continue the same conversation
+  askSession(purpose, { prompt, schema, mockInput }) {
+    return this.useSession(() => this.ask(purpose, { system: PLANNER_SYSTEM, prompt, schema, mockInput, session: true }));
+  }
+
+  // the session's conversation is used by one turn at a time: the plan, then each question at the desk
+  // (sessions.js askDesk), in the order they came
+  useSession(fn) {
+    const p = this.sessionChain.then(fn, fn);
+    this.sessionChain = p.then(
+      () => {},
+      () => {},
+    );
+    return p;
+  }
+
+  // the last RAID's result the session's agent (a harness: its own conversation) has not heard yet; heard once
+  takeNote() {
+    const n = this.s.raidNote;
+    if (!n || !this.model || this.model.provider !== 'harness') return '';
+    this.s.raidNote = null;
+    return `<system-reminder>\n${n.text}\n</system-reminder>`;
+  }
+
+  // ── the desk: the RAID as words for the session's agent (sessions.js askDesk), built from what the run keeps (no
+  // model). pendings: the session's waiting approvals (a worker's BOSS carries worker.taskId)
+  deskStatus(pendings = []) {
+    const time = (ms) => (ms >= 60000 ? `${Math.floor(ms / 60000)}m${String(Math.round((ms % 60000) / 1000)).padStart(2, '0')}s` : `${Math.round(ms / 1000)}s`);
+    const lines = [
+      `# RAID status (Crunch Code, ${new Date().toISOString().slice(11, 19)} UTC)`,
+      'A party of other agents is working on the user\'s request right now; the user asks you about it. Answer from this status; read the files below for details. Do not change anything: the party is still working.',
+      `- Run ${this.id}: ${this.rec.status} · authority ${['', 'I AUTO', 'II DRAFT', 'III MANUAL'][this.authority] || this.authority} · ${this.iso ? this.iso.isolation : '?'}${this.rec.branch ? ` on ${this.rec.branch}` : ''}`,
+      `- The user's request: ${short(this.objective, 400)}`,
+    ];
+    if (this.rec.plan && this.rec.plan.summary) lines.push(`- Plan: ${short(this.rec.plan.summary, 300)}`);
+    if (this.brief) lines.push(`- Your brief (start): ${short(this.brief, 600)}`);
+    const waits = [];
+    if (this.rec.status === 'forming') waits.push('the user, on PARTY SELECT (the plan is not started yet)');
+    for (const p of pendings) waits.push(`a BOSS (approval) for ${p.worker && p.worker.taskId ? p.worker.taskId : 'the run'}: ${p.tool || '?'} ${short(p.target || '', 120)}`);
+    if (this.rec.merge && this.rec.merge.status && this.rec.merge.status !== 'none') waits.push(`merge: ${this.rec.merge.status}`);
+    if (waits.length) lines.push(`- Waiting for: ${waits.join('; ')}`);
+    lines.push('', '## Tasks');
+    if (!this.tasks.length) lines.push('(no tasks yet)');
+    for (const t of this.tasks) {
+      const did = (t.attempts || [])[t.attempts.length - 1];
+      const d = did ? this.dispatches.get(did) : null;
+      const model = (t.finalSlot || t.slot || {}).modelRef;
+      const ms = d ? (d.endedAt || Date.now()) - d.startedAt : 0;
+      const verdict = t.verdict ? ` · review: ${t.verdict.success ? 'ok' : 'not ok'}${t.verdict.reason ? ` (${short(t.verdict.reason, 120)})` : ''}` : '';
+      lines.push(`- ${t.id} · ${t.type} · ${short(t.title, 80)} — ${t.status}${verdict}${model ? ` · ${this.modelLabel(model)}` : ''}${(t.attempts || []).length ? ` · attempt ${t.attempts.length}` : ''}${ms ? ` · ${time(ms)}` : ''}${t.files && t.files.length ? ` · files: ${t.files.slice(0, 6).join(', ')}` : ''}`);
+      if (d) {
+        const tail = lastLines(d.events, 5);
+        if (tail.length) lines.push(...tail.map((l) => `    ${l}`));
+        if (d.cwd) lines.push(`    folder: ${d.cwd}${d.scratch ? ` · scratch: ${d.scratch}` : ''}`);
+      }
+    }
+    lines.push('', `Finished workers' transcripts: ${path.join(RUNS_DIR, this.id, 'workers')} (one JSON file per dispatch, written when it ends).`);
+    return lines.join('\n');
+  }
+
+  // what the workers and the reviewer get as the objective: the user's message and the brief from the conversation
+  goal() {
+    return this.brief ? `${this.objective}\n\n## Brief (from the conversation this RAID came from)\n${this.brief}` : this.objective;
+  }
+
+  // a planner / reviewer call: a small transcript of its own (p1, v1 …), approvals answered READ. session: the
+  // session's own agent and model, continuing its conversation (askSession)
+  async ask(purpose, { system, prompt, schema, mockInput, session = false }) {
+    const profId = purpose === 'review' ? this.config.reviewerProfile : null;
     const prof = profId ? this.o.store.profile(profId) : null;
-    let model = this.o.settings.resolve((prof && prof.modelRef) || this.s.modelRef);
+    let model = session ? this.model : this.o.settings.resolve((prof && prof.modelRef) || this.s.modelRef);
     if (!model || !model.ready) model = this.model;
     const effort = prof ? prof.effort : this.effort;
     const id = `${purpose === 'review' ? 'v' : 'p'}${++this.pseq}`;
-    const label = `${purpose === 'review' ? '👁 REVIEWER' : '📋 PLANNER'} · ${this.modelLabel(model.ref)}`;
+    const label = `${purpose === 'review' ? '👁 REVIEWER' : '📋 PLAN'} · ${this.modelLabel(model.ref)}`;
+    // the conversation it continues: a harness by its id (the newest one: a repair round continues the first), our
+    // loop by its earlier messages as text
+    const cont = {};
+    if (session && model.provider === 'harness') {
+      cont.resume = () => (this.s.harnessSessions || {})[model.harness] || null;
+      cont.onSession = (hid) => {
+        if (hid) this.s.harnessSessions = { ...(this.s.harnessSessions || {}), [model.harness]: hid };
+      };
+    } else if (session && model.provider !== 'mock') cont.history = textHistory(this.s.messages.slice(0, this.turn.mark));
     const aux = { id, taskId: purpose, attempt: 1, modelRef: model.ref, label, events: [], listeners: new Set(), outcome: null, startedAt: Date.now(), endedAt: null, closed: false };
     const worker = { taskId: purpose, dispatchId: id, type: purpose, attempt: 1, modelRef: model.ref, label };
     this.dispatches.set(id, aux);
@@ -513,7 +661,7 @@ class Raid {
     approve.check = (o) => checkProhibited(args(o)); // the prohibitions that stop reading a path
 
     try {
-      const r = await askJson({ deps: { harnesses: this.o.harnesses }, model, effort, purpose, system: [system, '', ...replyRules(this.replyLang)].join('\n'), prompt, schema, signal: this.signal, workspace: this.s.workspace, emit: record, approve, mockInput, replyLang: this.replyLang });
+      const r = await askJson({ deps: { harnesses: this.o.harnesses }, model, effort, purpose, system: [system, '', ...replyRules(this.replyLang)].join('\n'), prompt, schema, signal: this.signal, workspace: this.s.workspace, emit: record, approve, mockInput, replyLang: this.replyLang, ...cont });
       aux.outcome = r.value ? 'completed' : 'failed';
       return r;
     } catch (err) {
@@ -600,6 +748,7 @@ class Raid {
       isolationReason: this.iso.isolationReason,
       plannerSource: plan.source,
       summary: plan.summary || '',
+      brief: this.brief || '',
     };
   }
 
@@ -1003,7 +1152,8 @@ class Raid {
     } else {
       d.scratch = this.workerScratch(integrate ? 'int' : t.id);
       if (d.scratch) meta.scratch = path.basename(d.scratch); // the WORKER LOG lists its files (scratchOf)
-      const prompt = workerPrompt({ task, def, profile, objective: this.objective, cwd: ws.cwd, branch: ws.branch, isolation: this.iso.isolation, siblings: integrate ? [] : this.siblingsOf(t), earlier: integrate ? [] : this.earlierFor(t), conflicts: integrate ? integrate.conflicts : [] });
+      // the objective: the user's message and the brief the session's agent wrote (workers never see the conversation)
+      const prompt = workerPrompt({ task, def, profile, objective: this.goal(), cwd: ws.cwd, branch: ws.branch, isolation: this.iso.isolation, siblings: integrate ? [] : this.siblingsOf(t), earlier: integrate ? [] : this.earlierFor(t), conflicts: integrate ? integrate.conflicts : [] });
       await runDispatch(this, d, { ...prompt, worker: { taskId: t.id, attempt, type: task.type, writes: task.writes, objective: this.objective, conflicts: integrate ? integrate.conflicts : [] } });
     }
     // commit what the worker changed (a WIP commit after STOP); the integrator's merge is
@@ -1080,7 +1230,7 @@ class Raid {
       '# Judge the RAID results',
       '',
       '## Objective',
-      this.objective,
+      this.goal(),
       '',
       '## How to judge',
       '- success: true when the task did what its spec asks and the work looks correct. A read-only task succeeds when its findings answer its spec.',
@@ -1309,6 +1459,7 @@ class Raid {
       const merge = { status: this.rec.merge.status, commit: this.rec.merge.commit || null };
       this.emit({ type: 'orch.end', status: 'aborted', tokens: { ...this.tokens }, summary: { tasks, merge, branchesKept: this.rec.branchesKept.slice(), statsDelta: [] } });
       this.turn.orch = { runId: this.id, status: 'aborted', isolation: this.rec.isolation, tasks, merge, tokens: { ...this.tokens }, branchesKept: this.rec.branchesKept.slice() };
+      this.leaveNote(['The user stopped it.', ...tasks.map((t) => `- ${t.id} · ${t.title}: ${t.status}`), ...(this.rec.branchesKept.length ? [`Branches kept: ${this.rec.branchesKept.join(', ')}`] : [])].join('\n'), 'stopped');
     }
   }
 
@@ -1389,7 +1540,21 @@ class Raid {
     this.finishTurn(text, status);
   }
 
+  // the RAID's result for the session's own agent: a harness keeps its own conversation, which never saw the RAID.
+  // Heard once, at the head of its next turn (sessions.js harnessNotice, takeNote when it plans the next RAID)
+  leaveNote(text, status) {
+    if (!this.model || this.model.provider !== 'harness') return; // our own loop has the report in its messages
+    const lines = [
+      `While you were away from this conversation, a party of other agents ran a RAID for the user's request: "${short(this.objective, 300)}" (run ${this.id}: ${status}).`,
+      ...(this.brief ? [`The brief you wrote for them: ${short(this.brief, 600)}`] : []),
+      'Its result, as the user saw it:',
+      String(text || '').slice(0, 3000),
+    ];
+    this.s.raidNote = { at: Date.now(), runId: this.id, text: lines.join('\n') };
+  }
+
   finishTurn(text, status) {
+    this.leaveNote(text, status);
     const tasks = this.summaryTasks();
     const merge = { status: this.rec.merge.status, commit: this.rec.merge.commit || null };
     this.emit({ type: 'text.delta', text });

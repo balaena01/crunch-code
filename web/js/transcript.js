@@ -973,6 +973,47 @@ class AssistantView {
     this.steerMark(ids, 'moved', t('main.steer.moved'));
   }
 
+  // ── the desk: while a RAID works, the session's own agent answers questions about it (server/sessions.js
+  // askDesk) ── one block per question: the question, the answer as it comes (markdown), its read steps as small lines.
+  // desk.ask / desk.delta / desk.tool / desk.end (a saved turn has the answer's pieces joined, and desk.end has it too)
+  desk(ev) {
+    if (!this.desks) this.desks = new Map();
+    const id = String(ev.id || '');
+    let box = this.desks.get(id);
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'desk';
+      box.innerHTML = '<div class="desk-q"><i>🛎</i><span class="desk-qt"></span></div><div class="desk-a"><div class="desk-who"></div><div class="desk-steps"></div><div class="md desk-md"></div><em class="desk-state"></em></div>';
+      box.querySelector('.desk-who').textContent = t('main.desk.who');
+      const md = box.querySelector('.desk-md');
+      md.src = '';
+      md.rendered = -1;
+      this.desks.set(id, box);
+      this.push(box, 'desk');
+    }
+    const md = box.querySelector('.desk-md');
+    const state = box.querySelector('.desk-state');
+    if (ev.type === 'desk.ask') {
+      box.querySelector('.desk-qt').textContent = String(ev.text || '');
+      state.textContent = t('main.desk.waiting');
+    } else if (ev.type === 'desk.delta') {
+      md.src += ev.text || '';
+      state.textContent = '';
+      this.renderMd();
+    } else if (ev.type === 'desk.tool') {
+      const line = document.createElement('div');
+      line.className = `desk-step${ev.ok === false ? ' bad' : ''}`;
+      line.textContent = ev.name ? `→ ${ev.name} ${ev.args || ''}` : `${ev.ok === false ? '✗' : '✓'} ${ev.summary || ''}`;
+      box.querySelector('.desk-steps').appendChild(line);
+    } else if (ev.type === 'desk.end') {
+      if (ev.text && !md.src) md.src = ev.text;
+      this.renderMd();
+      box.classList.add('done', String(ev.outcome || 'ok'));
+      state.textContent = ev.outcome === 'ended' ? t('main.desk.ended') : ev.outcome === 'error' ? t('main.desk.failed', { error: ev.error || '?' }) : ev.outcome === 'aborted' ? t('main.desk.stopped') : '';
+    }
+    this.tr.scroll();
+  }
+
   // what the harness slipped in before the prompt: AGENTS.md files and/or the date + branch.
   // Click → GRIMOIRE (the full text the model reads).
   context(ev) {
