@@ -2,7 +2,7 @@
 // same tools a real model would (server/gm/tools.js through the turn's extra tools), chosen by a mark in the prompt:
 //   [gm-create]        creates a session "child" (edit) and sends it "[img:README.md] look" (a quick turn, no BOSS)
 //   [gm-boss]          creates a session "boss child" and sends it "[skill-repeat] boss" (it waits for a BOSS)
-//                      (title="…" in the prompt names the session instead: for screenshots)
+//                      (title="…" in the prompt names the session instead, task="…" is sent instead: for screenshots)
 //   [gm-full]          creates a session in FULL ACCESS (the user is asked)
 //   [gm-delete:<n>]    deletes session #n (the user is asked)
 //   [gm-set-full:<n>]  sets session #n to FULL ACCESS (the user is asked); then back to ask (no question)
@@ -17,8 +17,9 @@
 //                      of its README.md (read=<path> names another file) and of "../" (refused); with
 //                      gmdir=<its own folder> in the prompt, a session_create there (refused)
 //   [gm-read:<n>]      session_read #n
-//   a notice ("[Crunch Code → GameMaster]")   reads what each line names: session_read for an end, boss_list and
-//                      boss_detail for a wait
+//   [gm-files]         files_changed (folder=<path> names one of the user's folders)
+//   a notice ("[Crunch Code → GameMaster]")   reads what each line names: session_read for an end, boss_list,
+//                      boss_detail and boss_note ("mock reading: …") for a wait
 // Its answer quotes every tool result, so a test can read what came back.
 const sleep = (ms, signal) =>
   new Promise((resolve) => {
@@ -56,13 +57,17 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
       const list = await call('boss_list');
       const items = /"item":"([^"]+)"/.exec(list.output);
       const ses = /"session":\{"n":(\d+)/.exec(list.output);
-      if (items && ses) await call('boss_detail', { id: `#${ses[1]}`, item: items[1] });
+      if (items && ses) {
+        await call('boss_detail', { id: `#${ses[1]}`, item: items[1] });
+        await call('boss_note', { id: `#${ses[1]}`, item: items[1], note: 'mock reading: it runs one command in its own folder.\nNothing outside the folder is written.' });
+      }
     }
   } else if (mark(/\[gm-create\]/) || mark(/\[gm-boss\]/)) {
     const boss = /\[gm-boss\]/.test(prompt);
     const named = (prompt.match(/title="([^"]{1,60})"/) || [])[1];
+    const task = (prompt.match(/task="([^"]{1,200})"/) || [])[1];
     const c = json(await call('session_create', { title: named || (boss ? 'boss child' : 'child'), permission: 'edit' }));
-    if (c.id) await call('session_send', { id: c.id, text: boss ? '[skill-repeat] boss' : '[img:README.md] look' });
+    if (c.id) await call('session_send', { id: c.id, text: task || (boss ? '[skill-repeat] boss' : '[img:README.md] look') });
   } else if (mark(/\[gm-full\]/)) {
     await call('session_create', { title: 'full child', permission: 'full' });
   } else if (mark(/\[gm-delete:(\d+)\]/)) {
@@ -111,6 +116,9 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
     await call('boss_list');
   } else if (mark(/\[gm-read:(\d+)\]/)) {
     await call('session_read', { id: `#${mark(/\[gm-read:(\d+)\]/)[1]}` });
+  } else if (mark(/\[gm-files\]/)) {
+    const folder = (prompt.match(/folder=(\S+)/) || [])[1];
+    await call('files_changed', folder ? { folder } : {});
   }
   await sleep(20, signal);
   if (signal && signal.aborted) return;

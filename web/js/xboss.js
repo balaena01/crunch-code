@@ -67,8 +67,9 @@ export class CrossBoss {
   // session-alert sound setting; bossOf(ev) / toolShown(tool): main.js; phone(): the phone layout; off: replays;
   // cards(): OPTIONS → ALERTS "cards for other sessions" (off: no card, only the usual toast and sound; the BOSS
   // QUEUE stays)
-  constructor({ hub, focused, open, sfx, quest, toast, calm, sound, bossOf, toolShown, phone, cards = () => true, off = false }) {
-    Object.assign(this, { hub, focused, open, sfx, quest, toast, calm, sound, bossOf, toolShown, phone, cards, off });
+  // inChat(s): that session's items are cards in GameMaster's chat on screen (web/js/gm-cards.js): no card here for them
+  constructor({ hub, focused, open, sfx, quest, toast, calm, sound, bossOf, toolShown, phone, cards = () => true, inChat = () => false, off = false }) {
+    Object.assign(this, { hub, focused, open, sfx, quest, toast, calm, sound, bossOf, toolShown, phone, cards, inChat, off });
     this.items = []; // [{ p, s }] waiting in other sessions, oldest first
     this.cur = null; // the id on the card
     this.folded = false;
@@ -161,7 +162,7 @@ export class CrossBoss {
     const focus = this.focused();
     const out = [];
     for (const s of this.hub.all()) {
-      if (other && s.id === focus) continue;
+      if (other && (s.id === focus || this.inChat(s))) continue;
       for (const p of this.pendingsOf(s)) if (p && p.id && !this.sent.has(p.id)) out.push({ p, s });
     }
     return out.sort((a, b) => (a.p.at || 0) - (b.p.at || 0));

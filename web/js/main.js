@@ -48,6 +48,7 @@ import { SkillSmithUI } from './skill-smith.js';
 import { Casino } from './casino.js';
 import { SlashMenu } from './slash.js';
 import { SetupGuide } from './setup.js';
+import { GmCards } from './gm-cards.js';
 
 // no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
 startIconizer(document.body);
@@ -1196,6 +1197,10 @@ function viewEvent(v, ev) {
     // a skill candidate found after the turn (server/skills/suggest.js): kept in the turn's record
     case 'skill.candidate':
       v.skillCandidate(ev);
+      break;
+    // a notice in GameMaster's chat that did not wake it (a skill candidate: server/gm/host.js onChild)
+    case 'gm.notice':
+      v.gmNotice(ev);
       break;
     // a prompt told to the running turn (TELL NOW), then read by the AI, or moved to the next turn when the turn
     // ended before the AI read it
@@ -2811,6 +2816,7 @@ async function focusSession(id, { force = false } = {}) {
   if (d.session.archived) api('PATCH', `/api/sessions/${id}`, { archived: false }).then((m) => hub.upsert(m)).catch(() => {});
   renderHistory(d);
   focusLoading = null;
+  gmCards.sync({ quiet: true }); // GameMaster's chat: the cards of what its sessions wait for, under its LOG
   if (d.run) attachRun(id, d.run);
   // a turn that began while this page was loading the session: its update came before the history (joined now)
   else if (isRunning(hub.get(id))) joinElsewhere(id);
@@ -3831,15 +3837,17 @@ function onSessionChange(meta, prev, initial) {
   paintGmKids(); // GameMaster on screen: the line of how its sessions are doing
   paintGmButton();
   xboss.sync({ quiet: initial }); // before the alert below: a card takes the place of its toast and sound
+  gmCards.sync({ quiet: initial }); // GameMaster's chat on screen: its sessions' waiting items as cards there
   if (meta.id === focusId) applySessionIdentity(meta);
   if (meta.id === focusId) smithUI.sync(meta); // a skill session waiting on "install it?"
+  if (meta.id === focusId) paintGmNote(); // GameMaster's lines on this session's BOSS (boss_note)
   // the model changed: the skill candidates' "made by" line follows
   if (meta.id === focusId && prev && (prev.modelLabel !== meta.modelLabel || prev.effort !== meta.effort)) transcript.repaintSkillCandidates();
   // the session on screen runs a turn this page does not follow: it began elsewhere (the phone, another tab)
   if (meta.id === focusId && !REPLAY && !turn && isRunning(meta) && sendingTo !== meta.id && focusLoading !== meta.id) joinElsewhere(meta.id);
   if (initial || !prev || prev.state === meta.state) return;
   if (meta.id === focusId && !document.hidden) return; // you're looking right at it
-  if (meta.state === 'blocked') sessionAlert('blocked', meta);
+  if (meta.state === 'blocked' && !gmCards.inChat(meta)) sessionAlert('blocked', meta); // (in GameMaster's chat: its card came with a sound)
   else if ((meta.state === 'done' || meta.state === 'error') && isRunning(prev)) sessionAlert(meta.state, meta);
 }
 
@@ -4013,6 +4021,11 @@ const hub = new SessionHub({
     // a candidate's state changed (being made, made, not needed): its cards on screen follow; a skill was installed
     if (ev.type === 'skill.candidate.state') return transcript.updateSkillCandidate(ev.candidate);
     if (ev.type === 'skill.installed') return smithUI.installed(ev, focusId);
+    // a notice line in GameMaster's chat while it does not run (a skill candidate): drawn now when its LOG is on screen
+    if (ev.type === 'gm.notice') {
+      if (ev.sessionId === focusId && !focusLoading) transcript.addGmNotice(ev);
+      return;
+    }
     if (ev.type !== 'skill.candidate' || ev.sessionId !== focusId || !m || m.state === 'working' || m.state === 'blocked' || !m.lastTurn || m.lastTurn.id !== ev.turnId) return;
     transcript.addSkillCandidate(ev);
   },
@@ -4058,10 +4071,28 @@ const switcher = new Switcher($('switcher'), {
 // the sound naps after 10 s of silence (audio.js NAP_AFTER), but not while an AI works in some session: its events
 // make sounds without a tap, and on an iPhone a resume() that is not inside a tap can come late
 sfx.napOk = () => !busy && !hub.open().some((s) => isRunning(s));
-// another session waits for an answer: its card, and the BOSS QUEUE behind the "!" (xboss.js)
+// GameMaster's chat: what the sessions it made or watches wait for, as cards there, answered there (gm-cards.js)
+const gmCards = new GmCards({
+  hub,
+  transcript,
+  focused: () => focusId,
+  ready: () => focusLoading !== focusId,
+  open: (id) => {
+    if (mobile.on) mobile.go(1, false); // its BOSS then opens on the STATUS page and comes back to the LOG
+    focusSession(id);
+  },
+  bossOf: (ev) => bossOf(ev),
+  toolShown: (tool) => toolShown(tool),
+  ruleText: (h) => (h.builtin ? t(`rules.builtin.${String(h.id).replace('builtin:', '')}`) : h.text),
+  sfx,
+  toast: (text) => toast(text, C.red),
+});
+// another session waits for an answer: its card, and the BOSS QUEUE behind the "!" (xboss.js). An item already on a
+// card in GameMaster's chat on screen gets no card of its own here (the BOSS QUEUE still lists it)
 const xboss = new CrossBoss({
   hub,
   focused: () => focusId,
+  inChat: (s) => gmCards.inChat(s),
   open: (id) => {
     if (mobile.on) mobile.go(1, false); // its BOSS then opens on the STATUS page and comes back to the LOG
     focusSession(id);
@@ -4693,6 +4724,22 @@ function onExplain(ev) {
   if (explainOf.size > 200) explainOf.delete(explainOf.keys().next().value);
   if (encounter.active && encounter.active.id === ev.id) paintExplain(ev);
 }
+// GameMaster's lines on this BOSS (its tool boss_note; the item's gmNote in meta.pendings): under the one line above
+const encGmNote = document.createElement('div');
+encGmNote.className = 'enc-gmnote';
+encGmNote.hidden = true;
+encExplain.after(encGmNote);
+function paintGmNote() {
+  const ev = encounter.active;
+  const s = ev ? hub.get(focusId) : null;
+  const p = s && Array.isArray(s.pendings) ? s.pendings.find((x) => x.id === ev.id) : null;
+  const note = (p && p.gmNote) || '';
+  if (encGmNote.dataset.note === note && encGmNote.hidden === !note) return;
+  encGmNote.dataset.note = note;
+  encGmNote.hidden = !note;
+  encGmNote.textContent = note ? `${t('gmaster.card.note')}: ${note.replace(/\n/g, ' / ')}` : '';
+  if (note) requestAnimationFrame(encMore);
+}
 // what ALWAYS would allow, just above the buttons: a command by its heads (the program and its first
 // argument, server/tools.js commandHeads), any other tool as a whole — or why ALWAYS is not offered
 const encScope = document.createElement('div');
@@ -4793,6 +4840,7 @@ function openEncounter(ev) {
   encWorker.hidden = !asks.length;
   encWorker.textContent = asks.join(' · ');
   paintExplain(explainOf.get(ev.id) || null);
+  paintGmNote();
   renderPreview(ev.preview);
   $('enc-always').hidden = high || !!ev.noAlways; // never offer "always" for destructive commands, nor where the server takes no "always" (a merge)
   renderScope(ev);

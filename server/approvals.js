@@ -460,6 +460,18 @@ export function cardRefusal(id, decision) {
   return null;
 }
 
+// An answer from a waiting item's card in GameMaster's chat (web/js/gm-cards.js; POST /api/approval with from: 'gm').
+// That card shows what the item's own screen shows (the whole command, the prohibition's words) and asks for the same
+// holds (a high-risk BOSS 0.9 s, a warning 2 s), so it may answer those too: allow or deny, never ALWAYS (its scope is
+// read on the BOSS itself). Only for a session GameMaster made or watches (watched(scope)). → null, or { status, error }
+export function gmCardRefusal(id, decision, watched) {
+  const p = pending.get(id);
+  if (!p) return { status: 404, error: 'no pending approval with that id' };
+  if (decision !== 'allow' && decision !== 'deny') return { status: 400, error: "GameMaster's chat answers allow or deny only" };
+  if (!watched(p.scope)) return { status: 403, error: 'not a session GameMaster made or watches' };
+  return null;
+}
+
 // a waiting warning (for the edit-and-save of the AI's proposal): { scope, tool } or null
 export function warningOfPending(id) {
   const p = pending.get(id);

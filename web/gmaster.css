@@ -115,3 +115,67 @@
 .newsession[data-mode="gm"] .ns-card { width: min(560px, 100%); }
 /* on the phone's MENU page the tab is a full-width row above the other tabs */
 html.is-mobile .m-menu .gmaster-tab { width: auto; margin: 0; }
+
+/* ── the cards of what its sessions wait for, in its chat (web/js/gm-cards.js). Class names start with "gmc-". The
+   kind by its edge (BOSS: the session's colour; high risk and warnings: red; a choice card: dashed), the state by a
+   word in the head; a settled card stays as a dim line of the chat ── */
+.gmc { --hue: 320; --c: hsl(var(--hue) 90% 66%); min-width: 0; margin: 10px 0; padding: 10px 12px; border: 2px solid var(--c); border-left-width: 5px; background: var(--panel2); font: 12px/1.5 var(--body); color: var(--ink); }
+.gmc-high, .gmc-warn { --c: var(--red); }
+.gmc-ask, .gmc-gate { border-style: dashed; }
+.gmc[data-state="done"], .gmc[data-state="gone"] { border-color: var(--line); opacity: 0.7; }
+.gmc-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.gmc-kind { min-width: 0; font: 400 14px/1.3 var(--display); color: var(--c); overflow-wrap: anywhere; }
+.gmc-risk { font: 11px var(--mono); color: var(--dim); }
+.gmc-risk.high { color: var(--red); font-weight: 700; }
+.gmc-state { margin-left: auto; font: 11px var(--mono); color: var(--lemon); }
+.gmc[data-state="done"] .gmc-state { color: var(--ink2); }
+.gmc[data-state="gone"] .gmc-state { color: var(--dim); }
+.gmc-ses { display: flex; align-items: baseline; gap: 6px; max-width: 100%; margin: 4px 0 2px; padding: 0; background: none; border: 0; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.gmc-ses:hover .gmc-title { text-decoration: underline; }
+.gmc-title { min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.gmc-model { flex: none; color: var(--dim); font-size: 11px; }
+.gmc-body { min-width: 0; }
+.gmc-target, .gmc-pre { max-height: 220px; margin: 6px 0 0; padding: 6px 8px; overflow: auto; background: var(--bg2); border: 1px solid var(--line); font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.gmc-target mark { background: var(--red); color: var(--on); }
+.gmc-pre .add { color: var(--mint); }
+.gmc-pre .del { color: var(--red); }
+.gmc-pre .cmd { color: var(--lemon); }
+.gmc-pre .gap { color: var(--dim); }
+.gmc-line, .gmc-only, .gmc-why, .gmc-loading, .gmc-hidden { margin: 6px 0 0; overflow-wrap: anywhere; }
+.gmc-only, .gmc-loading, .gmc-why.none { color: var(--dim); }
+.gmc-why.warn, .gmc-hidden { color: var(--orange); }
+.gmc-h { margin: 8px 0 0; font: 11px var(--mono); letter-spacing: 0.06em; color: var(--dim); }
+.gmc-hit { margin-top: 6px; padding-left: 8px; border-left: 3px solid var(--red); }
+.gmc-hit.builtin { border-left-color: var(--lemon); }
+.gmc-rule { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.gmc-meta { display: block; color: var(--dim); font-size: 11px; overflow-wrap: anywhere; }
+.gmc-paths { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.gmc-paths code { padding: 1px 6px; border: 1px solid var(--line); font: 11px var(--mono); overflow-wrap: anywhere; }
+.gmc-explain { margin: 6px 0 0; overflow-wrap: anywhere; }
+.gmc-explain[hidden], .gmc-note[hidden] { display: none; }
+/* GameMaster's reading (boss_note): its letters on the left */
+.gmc-note { margin-top: 8px; padding: 6px 8px; border-left: 3px solid var(--lemon); background: color-mix(in srgb, var(--lemon) 7%, transparent); }
+.gmc-note p { margin: 0; overflow-wrap: anywhere; }
+.gmc-note-who { display: block; font: 11px var(--mono); color: var(--lemon); }
+.gmc .ask-card { margin: 6px 0 0; }
+.gmc-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.gmc-acts:empty { display: none; }
+.gmc-btn { position: relative; overflow: hidden; min-height: 36px; min-width: 84px; padding: 4px 12px; border: 2px solid var(--line); background: var(--panel); color: var(--ink); font: 14px/1.2 var(--display); cursor: pointer; }
+.gmc-btn span { position: relative; z-index: 1; }
+.gmc-btn.allow { background: var(--lemon); border-color: var(--lemon); color: var(--on); }
+.gmc-btn.deny { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 55%, var(--line)); }
+.gmc-btn.open { color: var(--c); border-color: var(--c); }
+.gmc-btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+/* the first 0.8 s of a usual BOSS: its buttons do nothing and a bar fills them (as the cards of other sessions) */
+.gmc-arm { position: absolute; inset: 0; background: currentColor; opacity: 0; transform-origin: left; transform: scaleX(0); pointer-events: none; }
+.gmc.arming .gmc-btn:not(.open) { opacity: 0.6; cursor: progress; }
+.gmc.arming .gmc-arm { opacity: 0.28; animation: xb-arm 0.8s linear both; }
+/* a hold: the bar fills while it is held (0.9 s high risk, 2 s a warning) */
+.gmc-fill { position: absolute; inset: 0; background: currentColor; opacity: 0.3; transform-origin: left; transform: scaleX(0); pointer-events: none; }
+.gmc-btn.allow .gmc-fill { background: var(--on); }
+.gmc-hint { margin: 6px 0 0; font-size: 11px; color: var(--dim); }
+/* GameMaster's reading on the session's own BOSS (main.js paintGmNote) */
+.enc-gmnote { flex: none; padding: 3px 8px; border-left: 3px solid var(--lemon); font: 12px/1.5 var(--body); color: var(--ink); overflow-wrap: anywhere; }
+.enc-gmnote[hidden] { display: none; }
+html.is-mobile .gmc-btn { min-height: 44px; flex: 1 1 30%; }
+html.is-mobile .gmc-target, html.is-mobile .gmc-pre { max-height: 180px; }

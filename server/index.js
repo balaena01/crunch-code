@@ -9,7 +9,7 @@ import { exec, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runMockTurn } from './mock.js';
 import { runAgentTurn } from './agent.js';
-import { answerApproval, approvalState, cardRefusal, recheckProhibited, warningOfPending } from './approvals.js';
+import { answerApproval, approvalState, cardRefusal, gmCardRefusal, recheckProhibited, warningOfPending } from './approvals.js';
 import { rootOf, loadProhibitions, readRules, writeRules, addItem, updateItem, removeItem, saveFileText, promptMaterial, BUILTINS, LIMITS as RULE_LIMITS, DIR as PROHIBITIONS_DIR } from './prohibitions.js';
 import { exampleMatches, sameAs, matchOperation } from './prohibit-match.js';
 import { suggestNow, stopScan, reviewOf, answerReview, suggestState, jobNow } from './rules-suggest.js';
@@ -1044,6 +1044,12 @@ async function route(req, res, url) {
       const no = cardRefusal(String(id), String(decision));
       if (no) return sendJson(res, no.status, { error: no.error });
     }
+    // from: 'gm' = a waiting item's card in GameMaster's chat (a session it made or watches): allow / deny, high risk
+    // and warnings included (that card holds as their own screens do)
+    if (from === 'gm') {
+      const no = gmCardRefusal(String(id), String(decision), (scope) => gm.watching(scope));
+      if (no) return sendJson(res, no.status, { error: no.error });
+    }
     const ok = answerApproval(String(id), String(decision));
     return sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'no pending approval with that id' });
   }
@@ -1338,6 +1344,13 @@ async function route(req, res, url) {
   //        → {ok, how}; 400 err.question.* (the card still waits), 404 err.question.gone (answered, or no such card)
   const am = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/question$/);
   if (am && m === 'POST') return sendJson(res, 200, store.answerQuestion(am[1], await readJson(req, 64 * 1024)));
+  // one waiting item in full, for its card in GameMaster's chat (web/js/gm-cards.js; sessions.js pendingDetail)
+  //   GET /api/sessions/:id/pending/:item → { session, pending, request }; 404 when it no longer waits
+  const pdm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/pending\/([\w.:%-]{1,200})$/);
+  if (pdm && m === 'GET') {
+    const d = store.pendingDetail(pdm[1], decodeURIComponent(pdm[2]));
+    return d ? sendJson(res, 200, d) : sendJson(res, 404, { error: 'it no longer waits' });
+  }
   // lean=1 (the session, its older turns, the running turn's replay): without what the LOG shows only when a row is
   // opened (sessions.js leanEvents); a left-out output: GET …/output?turn=<turn id>&tool=<tool call id> → {output}
   // GET …/diff?turn=<turn id>&tool=<tool call id> → the file change that call made, as lines (server/diffs.js)

@@ -8,7 +8,9 @@
 // secrets (the providers' keys, the equipment's values) taken out.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
 import { approvalState, revokeAlways } from '../approvals.js';
+import { gitRoot, gitBranch } from '../settings.js';
 import { resolveInside, GM_ROOT } from '../tools.js';
 import { TASK_FOOTER } from './prompts.js';
 import { STUDIO_DEFS, studioHandlers } from './studio.js';
@@ -36,6 +38,8 @@ export const DEFS = [
   { name: 'session_watch', level: 'normal', description: 'Watch a session you did not make (on: true, the default) or stop watching it: you get a notice when it ends a turn, waits for the user, or fails.', properties: { id, on: { type: 'boolean' } }, required: ['id'] },
   { name: 'boss_list', level: 'read', description: 'Everything the sessions wait for: approvals (BOSS), prohibition warnings, gates such as PARTY SELECT, choice cards. Never answer them: explain them to the user.', properties: {} },
   { name: 'boss_detail', level: 'read', description: 'One waiting item in full: the whole command, the preview of what it writes, why it asks, the prohibition it hit; for a choice card, its questions.', properties: { id, item: { type: 'string', description: 'The waiting item\'s id (from boss_list).' } }, required: ['id', 'item'] },
+  { name: 'boss_note', level: 'normal', description: "Add your reading of one waiting item to its card in the user's chat with you, and to the BOSS in its own session: 1 to 3 short lines (what it writes or runs, where, the risk; for a prohibition warning, whether it looks like a false alarm). The user answers on the card. A new note replaces the last one. It never answers the item.", properties: { id, item: { type: 'string', description: "The waiting item's id (from boss_list)." }, note: { type: 'string', description: 'Up to 3 lines, 300 characters.' } }, required: ['id', 'item', 'note'] },
+  { name: 'files_changed', level: 'read', description: "The files not committed yet in a git folder, each with the sessions whose file tools changed it (newest first) and whether each still works. Use it to split commits by job and before you give a task (another session may be on the same file). A file changed by a command, by hand or by an older session that was deleted has no session. Without folder: every one of the user's folders that is a git repository.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." } } },
   { name: 'always_list', level: 'read', description: "A session's ALWAYS list: what it may do without asking.", properties: { id }, required: ['id'] },
   { name: 'always_revoke', level: 'normal', description: "Take one entry out of a session's ALWAYS list (key from always_list). There is no tool to add one.", properties: { id, key: str }, required: ['id', 'key'] },
   { name: 'usage_read', level: 'read', description: "How much of each AI's plan is used (percent per window and when it resets), as the USAGE screen shows it. Use it to pick a model that is not near its limit.", properties: {} },
@@ -108,6 +112,48 @@ function turnSummary(rec, running = false) {
     minutes: rec.startedAt ? Math.round(((rec.endedAt || Date.now()) - rec.startedAt) / 6000) / 10 : null,
   };
 }
+
+// ── files_changed: the files git has not committed, and the sessions whose file tools changed them ──
+// git status of a repository → [{ file (relative, "/"), status ("M", "A", "D", "R", "??") }]; git is run directly,
+// never through a shell
+function gitChanges(root) {
+  return new Promise((resolve, reject) => {
+    execFile('git', ['-C', root, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], { windowsHide: true, timeout: 15000, maxBuffer: 16 * 1024 * 1024 }, (err, out) => {
+      if (err) return reject(err);
+      const parts = String(out).split('\0');
+      const list = [];
+      for (let i = 0; i < parts.length; i++) {
+        const e = parts[i];
+        if (e.length < 4) continue;
+        const xy = e.slice(0, 2);
+        list.push({ file: e.slice(3), status: xy === '??' ? '??' : xy.replace(/ /g, '').slice(0, 1) || '?' });
+        if (/[RC]/.test(xy)) i++; // a rename or a copy: the old name follows
+      }
+      resolve(list);
+    });
+  });
+}
+// the files a turn's events changed with a file tool (Claude Code's Write / Edit / MultiEdit / NotebookEdit, our
+// write_file / edit_file, an ACP CLI's edits, Codex's apply_patch files), absolute, with when
+const PATCH_TOOLS = new Set(['apply_patch', 'patch']);
+function filesOfEvents(events, workspace, at) {
+  const out = [];
+  for (const e of Array.isArray(events) ? events : []) {
+    if (e.type !== 'tool.call' || !(FILE_TOOLS.has(e.name) || PATCH_TOOLS.has(e.name))) continue;
+    let a = null;
+    try {
+      a = typeof e.args === 'string' ? JSON.parse(e.args) : e.args || {};
+    } catch {
+      // the args were cut short: the path is at their start
+      const m = /"(?:file_path|path|notebook_path)"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(String(e.args || ''));
+      a = m ? { file_path: JSON.parse(`"${m[1]}"`) } : {};
+    }
+    const list = [a.file_path || a.path || a.notebook_path, ...(Array.isArray(a.files) ? a.files : [])].filter((p) => typeof p === 'string' && p);
+    for (const p of list) out.push({ abs: path.resolve(workspace || '.', p), at: e.t || at || 0 });
+  }
+  return out;
+}
+const keyOf = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
 
 // the user's folders (OPTIONS → FOLDERS, and the default one first), never GameMaster's own: a session works in one
 // of them, GameMaster reads and writes them (its turn gets them as more folders: host.js turnSetup), folder_read reads
@@ -340,6 +386,71 @@ export function handlers(deps) {
               folder: f.s.workspace,
             };
       return ok(data(detail, f.s.seq), `#${f.s.seq} item`);
+    },
+
+    // its lines on a waiting item: on the item's card in its chat and on the BOSS in that session (sessions.js notePending)
+    boss_note: async (a = {}) => {
+      const f = find(a.id);
+      if (f.err) return fail(f.err);
+      const lines = String(a.note || '')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (!lines.length) return fail('note is empty.');
+      const note = short(lines.slice(0, 3).join('\n'), 300);
+      const d = await ask('normal', 'boss_note', { target: `#${f.s.seq} · ${short(note.replace(/\n/g, ' / '), 120)}` });
+      if (d === 'deny') return fail('The user refused.', 'refused');
+      if (!store.notePending(f.s.id, a.item, note)) return fail(`Nothing with id "${short(a.item, 60)}" waits in #${f.s.seq}. Read boss_list.`, 'not waiting');
+      return ok({ n: f.s.seq, item: String(a.item), note, cut: lines.length > 3 || lines.slice(0, 3).join('\n').length > 300 }, `#${f.s.seq} noted`);
+    },
+
+    // the files git has not committed, each with the sessions whose file tools changed it and whether they still work
+    files_changed: async (a = {}) => {
+      let dirs;
+      if (a.folder) {
+        const fo = folderOf(a.folder);
+        if (fo.err) return fail(fo.err);
+        dirs = [fo.dir];
+      } else dirs = userFolders(settings);
+      const roots = [...new Map(dirs.map((d) => gitRoot(d)).filter(Boolean).map((r) => [keyOf(r), r])).values()];
+      if (!roots.length) return fail(a.folder ? `${short(a.folder, 120)} is not in a git repository.` : "None of the user's folders is a git repository.");
+      // every session's file changes (its turns, and the running one), by file
+      const by = new Map(); // file key → Map(session id → when)
+      for (const s of store.sessions.values()) {
+        const run = store.runs.get(s.id);
+        const turns = [...s.turns.map((t) => ({ events: t.events, at: t.endedAt || t.startedAt })), ...(run ? [{ events: run.events, at: Date.now() }] : [])];
+        for (const tr of turns) {
+          for (const x of filesOfEvents(tr.events, s.workspace, tr.at)) {
+            const k = keyOf(x.abs);
+            if (!by.has(k)) by.set(k, new Map());
+            const m = by.get(k);
+            m.set(s.id, Math.max(m.get(s.id) || 0, x.at));
+          }
+        }
+      }
+      const out = [];
+      for (const root of roots) {
+        let list;
+        try {
+          list = await gitChanges(root);
+        } catch (err) {
+          out.push({ folder: root, error: short(err && err.message, 200) });
+          continue;
+        }
+        const files = list.slice(0, 400).map((c) => {
+          const who = by.get(keyOf(path.join(root, c.file))) || new Map();
+          const sessions = [...who.entries()]
+            .sort((x, y) => y[1] - x[1])
+            .map(([sid, at]) => {
+              const s = store.sessions.get(sid);
+              return { n: s.seq, id: s.id, title: s.title, ...(s.id === gm.id ? { you: true } : {}), working: store.runs.has(s.id), state: store.meta(s).state, ...(at ? { lastChange: new Date(at).toISOString().slice(0, 16).replace('T', ' ') } : {}) };
+            });
+          return { file: c.file, status: c.status, sessions };
+        });
+        out.push({ folder: root, branch: gitBranch(root), files, ...(list.length > 400 ? { more: list.length - 400 } : {}) });
+      }
+      const n = out.reduce((k, r) => k + (r.files ? r.files.length : 0), 0);
+      return ok(data({ folders: out, note: 'sessions: changed it with a file tool (newest first). working: its turn runs now. A file with no session was changed by a command, by hand, or by a deleted session.' }), `${n} files`);
     },
 
     always_list: async (a = {}) => {

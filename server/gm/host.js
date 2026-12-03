@@ -152,9 +152,19 @@ export class GmHost {
   }
 
   // GET /api/gm
+  // notices: every notice not told yet; badge: the ones its tab counts — not those already in its chat (a waiting
+  // item's card, a skill candidate's line: web/js/gm-cards.js, onChild below)
   view() {
     const s = this.session;
-    return { exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, held: this.held };
+    return { exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, badge: this.queue.filter((q) => q.kind !== 'boss' && q.kind !== 'skill').length, held: this.held };
+  }
+
+  // a waiting item a notice tells of still waits (answered elsewhere before GameMaster read it: it is not told)
+  stillWaits(q) {
+    const kid = this.store.sessions.get(q.id);
+    if (!kid) return false;
+    const list = this.store.meta(kid).pendings || [];
+    return q.item ? list.some((p) => p.id === q.item) : list.length > 0;
   }
 
   // GameMaster's work folder: one fixed place (GM_ROOT, DATA_DIR/gamemaster), made when it is needed. It is not one of
@@ -341,6 +351,7 @@ export class GmHost {
     this.wakes = 0;
     this.fails = 0;
     this.held = null;
+    this.queue = this.queue.filter((q) => q.kind !== 'boss' || this.stillWaits(q)); // (answered meanwhile: not told)
     if (!this.queue.length) return content;
     const text = noticeText(this.queue.splice(0));
     if (typeof content === 'string') return `${text}\n\n${content}`;
@@ -360,15 +371,31 @@ export class GmHost {
     const item = { kind, id: s.id, seq: s.seq, title: short(s.title, 40), ...info };
     if (kind === 'end' && info.ms != null) item.minutes = Math.round(info.ms / 6000) / 10;
     // the same waiting item is told once
-    if (kind === 'boss' && this.queue.some((q) => q.kind === 'boss' && q.id === s.id && q.what === item.what)) return;
+    // (the same item: by its id when both have one — a second BOSS with the same words is another item)
+    if (kind === 'boss' && this.queue.some((q) => q.kind === 'boss' && q.id === s.id && (q.item && item.item ? q.item === item.item : q.what === item.what))) return;
     this.queue.push(item);
-    if (kind === 'skill') return; // told with the next notice that wakes it
+    // a skill candidate: one line in its chat now (the user sees it at once); the model hears it with the next notice
+    // that wakes it, and it never wakes it by itself
+    if (kind === 'skill') {
+      try {
+        this.store.gmLine(gm, { type: 'gm.notice', notices: noticeView([item]) });
+      } catch (err) {
+        console.warn(`  ! GameMaster: could not show a notice: ${short(err && err.message, 160)}`);
+      }
+      const s2 = this.session;
+      if (s2) this.store.broadcast(s2); // (its tab's count)
+      return;
+    }
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.deliver(), BATCH_MS);
   }
 
   deliver() {
     const gm = this.session;
+    // a waiting item answered before GameMaster read its notice (in its session, on its card in the chat): not told
+    const before = this.queue.length;
+    this.queue = this.queue.filter((q) => q.kind !== 'boss' || this.stillWaits(q));
+    if (gm && this.queue.length !== before) this.store.broadcast(gm);
     if (!gm || !this.queue.some((q) => q.kind !== 'skill')) return;
     const run = this.store.runs.get(gm.id);
     if (run) {
