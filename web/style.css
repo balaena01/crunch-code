@@ -1548,9 +1548,10 @@ html.is-mobile .m-pager { display: block; position: relative; height: 100%; over
 html.is-mobile, html.is-mobile body { overscroll-behavior-x: none; }
 /* in the pages a sideways swipe is never the browser's (it is mobile.js's: the pages turn), up and down and pinch
    are. A touch only follows the touch-action of the boxes up to the first one that scrolls (the LOG, the quest log),
-   so every box says it. What scrolls sideways itself (a code block, a tool's output, a table, a field) keeps it */
+   so every box says it. What scrolls sideways itself (a code block, a tool's output, a table, a field) keeps it:
+   the box that scrolls and everything in it (a touch on a table's cell asks the cell, the row and the table too) */
 html.is-mobile .m-pager, html.is-mobile .m-pager * { touch-action: pan-y pinch-zoom; }
-html.is-mobile .m-pager :is(pre, pre *, .tout, table, textarea, input) { touch-action: manipulation; }
+html.is-mobile .m-pager :is(pre, pre *, .tout, .md-table, .md-table *, table, table *, textarea, input) { touch-action: manipulation; }
 .m-pane { position: absolute; top: 0; bottom: 0; left: 0; width: 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; padding: max(8px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); }
 .m-menu { width: 86%; overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel); padding-top: 14px; }
 html.is-mobile .m-top { display: flex; align-items: center; gap: 8px; min-height: 40px; }
