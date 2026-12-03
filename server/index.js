@@ -1304,16 +1304,20 @@ async function route(req, res, url) {
   //   PATCH  /api/sessions/:id/queue/:qid {text} → {item}   the typed text only; 404 err.queueGone (already sent)
   //   DELETE /api/sessions/:id/queue/:qid → {ok}
   //   POST   /api/sessions/:id/queue/:qid/send → {turnId}    send it now; 409 err.turnRunning while a turn runs
+  //   POST   /api/sessions/:id/queue/:qid/steer → {mode:'steer'|'desk'|'board'|'question', …, from: qid}   tell it
+  //          to the running turn now (as POST /steer); it stays queued with 409 err.queueSteerNoTurn (no turn),
+  //          err.queueSteerCannot (the turn takes no words mid-turn), err.queueSteerFiles (attachments, text-only way)
   //   POST   /api/sessions/:id/steer {content, display} → {mode:'steer', id} | {mode:'queued', item} | {mode:'started', turnId}
-  const qm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/(queue|steer)(?:\/(q[0-9a-f]{6})(\/send)?)?$/);
+  const qm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/(queue|steer)(?:\/(q[0-9a-f]{6})(\/send|\/steer)?)?$/);
   if (qm) {
-    const [, id, what, qid, send] = qm;
+    const [, id, what, qid, sub] = qm;
     const started = (r) => sendJson(res, r.mode === 'started' ? 202 : 200, r);
     if (what === 'queue' && !qid && m === 'POST') return started(store.enqueue(id, await readJson(req), { uiLang: reqLang(req) }));
     if (what === 'steer' && !qid && m === 'POST') return started(store.steer(id, await readJson(req), { uiLang: reqLang(req) }));
-    if (what === 'queue' && qid && !send && m === 'PATCH') return sendJson(res, 200, store.editQueued(id, qid, await readJson(req, 256 * 1024)));
-    if (what === 'queue' && qid && !send && m === 'DELETE') return sendJson(res, 200, store.unqueue(id, qid));
-    if (what === 'queue' && qid && send && m === 'POST') return sendJson(res, 202, store.sendQueued(id, qid, { uiLang: reqLang(req) }));
+    if (what === 'queue' && qid && !sub && m === 'PATCH') return sendJson(res, 200, store.editQueued(id, qid, await readJson(req, 256 * 1024)));
+    if (what === 'queue' && qid && !sub && m === 'DELETE') return sendJson(res, 200, store.unqueue(id, qid));
+    if (what === 'queue' && qid && sub === '/send' && m === 'POST') return sendJson(res, 202, store.sendQueued(id, qid, { uiLang: reqLang(req) }));
+    if (what === 'queue' && qid && sub === '/steer' && m === 'POST') return sendJson(res, 200, store.steerQueued(id, qid, { uiLang: reqLang(req) }));
   }
   // an AI's choice card (server/questions.js): the answer from the LOG
   //   POST /api/sessions/:id/question {id, answers?: {<question id>: {picked?, text?}}, notes?, chat?, skip?: true}

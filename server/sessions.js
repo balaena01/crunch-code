@@ -1260,6 +1260,36 @@ export class SessionStore {
     }
   }
 
+  // POST /api/sessions/:id/queue/:qid/steer: one queued prompt goes to the running turn now, the same way as TELL
+  // NOW (steer: the inbox, a RAID's desk, a Swarm's board, a waiting choice card). It leaves the queue only when that
+  // way takes all of it. It stays where it is (409, the reason in the page's language) when no turn runs, when the
+  // turn takes no words mid-turn (meta.canSteer false: an ACP agent), or when it has attachments and the way reads
+  // text only. A told prompt the AI has not read when the turn ends goes back to the front (finish), as TELL NOW's do
+  steerQueued(id, qid, { uiLang } = {}) {
+    const s = this.get(id);
+    if (s.kind === 'character') throw httpError(409, 'err.queueCharacter');
+    const i = (s.queue || []).findIndex((x) => x.id === qid);
+    if (i < 0) throw httpError(404, 'err.queueGone');
+    const q = s.queue[i];
+    const run = this.runs.get(id);
+    if (!run) throw httpError(409, 'err.queueSteerNoTurn');
+    const route = this.steerRoute(s, run, String(q.text || '').trim());
+    if (!route) throw httpError(409, 'err.queueSteerCannot');
+    if (route !== 'steer' && attachCount(q)) throw httpError(409, 'err.queueSteerFiles', { n: attachCount(q) });
+    s.queue.splice(i, 1);
+    let r;
+    try {
+      r = this.steer(id, { content: q.content, display: q.display }, { uiLang: uiLang || q.uiLang });
+    } catch (err) {
+      s.queue.splice(Math.min(i, s.queue.length), 0, q);
+      throw err;
+    }
+    if (!s.queue.length) s.queueHold = null;
+    this.save(s, true);
+    this.broadcast(s);
+    return { ...r, from: qid };
+  }
+
   // the first queued prompt as the next turn (finish(): the turn ended with ok or error). A failure (no key, the
   // folder gone) puts it back at the front and tells every page (queue.error). Nothing while the queue is held
   // (s.queueHold: a turn from the queue failed without a word)
@@ -1277,24 +1307,33 @@ export class SessionStore {
     }
   }
 
+  // where words sent to a running turn go (steer), in this order:
+  //   'question' a choice card waits and there is text: the text answers it ("the user replied in the chat")
+  //   'board'    a Swarm: the words go on its board ("@B …" for B, no "@" for everyone); the agents work on
+  //   'desk'     a RAID: the question goes to the session's own agent (the desk), the party works on
+  //   'steer'    the turn's inbox: the runner reads the words and the attachments before its next step
+  //   null       no turn, or a turn that takes no words mid-turn (the words are queued)
+  // Only 'steer' carries attachments: the card and the desk read the text, a Swarm's board refuses files
+  steerRoute(s, run, text) {
+    if (!run) return null;
+    if (text && pendingQuestions(s.id).length) return 'question';
+    if (this.boardOpen(s, run)) return 'board';
+    if (this.deskOpen(s, run)) return 'desk';
+    return run.inbox ? 'steer' : null;
+  }
+
   // POST /api/sessions/:id/steer: words for the running turn when it can read them; otherwise queued (A), or sent
   // now when no turn runs
   steer(id, body = {}, { uiLang = 'ja' } = {}) {
     const s = this.get(id);
     if (s.kind === 'character') throw httpError(409, 'err.queueCharacter');
     const run = this.runs.get(id);
-    // a choice card waits: the words answer it ("the user replied in the chat instead of picking")
-    const card = run ? pendingQuestions(s.id)[0] : null;
-    if (card) {
-      const text = this.queueItem(body, uiLang).text.trim();
-      if (text) return { mode: 'question', ...this.answerQuestion(id, { id: card.id, chat: text }) };
-    }
-    // a Swarm: the words go on its board ("@B …" for B, no "@" for everyone); the agents work on
-    if (run && this.boardOpen(s, run)) return this.swarm.post(s, body);
-    // a RAID: the question goes to the session's own agent (the desk), the party works on
-    if (run && this.deskOpen(s, run)) return this.askDesk(s, run, body, uiLang);
-    if (!run || !run.inbox) return this.enqueue(id, body, { uiLang });
     const item = this.queueItem(body, uiLang);
+    const route = this.steerRoute(s, run, item.text.trim());
+    if (route === 'question') return { mode: 'question', ...this.answerQuestion(id, { id: pendingQuestions(s.id)[0].id, chat: item.text.trim() }) };
+    if (route === 'board') return this.swarm.post(s, body);
+    if (route === 'desk') return this.askDesk(s, run, body, uiLang);
+    if (route !== 'steer') return this.enqueue(id, body, { uiLang });
     // the steer event first: a runner that writes at once (Claude Code) emits steer.read inside push, and the
     // log line has to exist by then
     this.onEvent(s, run, { t: Date.now(), type: 'steer', id: item.id, text: item.text.slice(0, 4000) });

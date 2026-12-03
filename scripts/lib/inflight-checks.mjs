@@ -11,7 +11,9 @@
 //                            be sent, held after a turn from it fails without a word), telling the running turn (the mock, Claude Code, Codex, our own loop through a
 //                            fake endpoint), an agent that cannot take it (Grok over ACP: queued) and a RAID (the desk
 //                            answers it: the session's own agent),
-//                            an instruction nobody read before the turn ended, and meta.canSteer per model
+//                            an instruction nobody read before the turn ended, a queued prompt told to the running
+//                            turn after all (POST /queue/:qid/steer; kept when the turn cannot take it), and
+//                            meta.canSteer per model
 //   inflightCharacterChecks  a character session keeps no prompts and takes no instruction
 //   inflightRestartPrepare / inflightRestartChecks   around a server restart: the queue is still there after it, and
 //                            nothing in it is sent by itself
@@ -823,11 +825,22 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
       const q = await queue(S.id, 'a queued prompt for after the RAID');
       const answered = await until(() => f.evs.some((e) => e.type === 'desk.end'), 20000);
       c(r.status === 202 && gate && m.runKind === 'orch' && m.canSteer === true && m.steerKind === 'desk' && sr.status === 200 && sr.json.mode === 'desk' && q.json.mode === 'queued' && (await metaOf(S.id)).queue.length === 1 && answered && f.evs.some((e) => e.type === 'desk.ask' && e.text === told), `a RAID turn: canSteer is true with steerKind "desk", POST /steer goes to the desk and is answered there, POST /queue still queues (canSteer ${m.canSteer} ${m.steerKind}, ${sr.status} ${J(sr.json)}, kind ${m.runKind})`);
+      // a queued row told now during a RAID goes the same way (the desk); one with attachments stays queued (the desk
+      // reads text only)
+      const asked = 'which files did the party touch?';
+      const qd = await queue(S.id, asked);
+      const qf = await request('POST', `/api/sessions/${S.id}/queue`, FILES);
+      const sd = await request('POST', `/api/sessions/${S.id}/queue/${qd.json.item.id}/steer`, {});
+      const sf = await request('POST', `/api/sessions/${S.id}/queue/${qf.json.item.id}/steer`, {});
+      const sfEn = await request('POST', `/api/sessions/${S.id}/queue/${qf.json.item.id}/steer`, {}, EN);
+      const mq = await metaOf(S.id);
+      const deskAsked = await until(() => f.evs.some((e) => e.type === 'desk.ask' && e.text === asked), 10000);
+      c(sd.status === 200 && sd.json.mode === 'desk' && deskAsked && sf.status === 409 && /添付（2 件）は渡せません/.test(sf.json.error) && sfEn.status === 409 && /not the 2 attachment/.test(sfEn.json.error) && mq.queue.length === 2 && mq.queue[1].id === qf.json.item.id, `during a RAID, TELL NOW on a queued row asks the desk; a row with attachments stays queued with 409 err.queueSteerFiles (${sd.status} ${J(sd.json)}, ${sf.status} ${sf.json && sf.json.error})`);
       await abort(S.id);
       const ended = await idle(S.id, 30000);
       await sleep(1000);
       const d = await detail(S.id);
-      c(ended && !f.evs.some((e) => e.type === 'steer' || e.type === 'steer.read') && d.turns.length === 1 && d.turns[0].outcome === 'aborted' && d.session.queue.length === 1 && !d.session.running && d.session.canSteer === true, `STOP on the RAID keeps the queued prompt, sends nothing, the RAID stream has no steer events, and with no turn running canSteer follows the model again (${J(d.turns.map((t) => t.outcome))}, ${d.session.queue.length} waiting, canSteer ${d.session.canSteer})`);
+      c(ended && !f.evs.some((e) => e.type === 'steer' || e.type === 'steer.read') && d.turns.length === 1 && d.turns[0].outcome === 'aborted' && d.session.queue.length === 2 && !d.session.running && d.session.canSteer === true, `STOP on the RAID keeps the queued prompts, sends nothing, the RAID stream has no steer events, and with no turn running canSteer follows the model again (${J(d.turns.map((t) => t.outcome))}, ${d.session.queue.length} waiting, canSteer ${d.session.canSteer})`);
       f.st.close();
     });
 
@@ -851,6 +864,53 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
       const ok = await settled(S.id, 5);
       const tr = await turnsOf(S.id);
       c(ok && tr.length === 5 && J(tr.slice(1).map((t) => t.display.text)) === J([told, ...waiting]) && tr.slice(1).every((t) => t.origin === 'queue' && t.outcome === 'ok'), `it moved to the front of the queue, even past the limit of 3 (4 prompts then), and was sent first as the next turn (${J(tr.map((t) => t.display && t.display.text))})`);
+    });
+
+    // ── A → B. a queued prompt told to the running turn after all (POST /queue/:qid/steer) ──
+    await part(c, 'queue: tell now', async () => {
+      const S = await open();
+      // the mock's normal script (not HOLD's, which never reads): told while its BOSS waits, read at the next step
+      const h = await hold(S.id, 'hold, then queued prompts are told now');
+      const TEXT = 'rename the variable, queued first';
+      const qa = await queue(S.id, TEXT);
+      const qf = await request('POST', `/api/sessions/${S.id}/queue`, FILES);
+      const qb = await queue(S.id, `${QUICK} stays queued`);
+      const [ida, idf, idb] = [qa, qf, qb].map((r) => r.json.item.id);
+      const f = follow(S.id);
+      const sa = await request('POST', `/api/sessions/${S.id}/queue/${ida}/steer`, {});
+      const sf = await request('POST', `/api/sessions/${S.id}/queue/${idf}/steer`, {});
+      const again = await request('POST', `/api/sessions/${S.id}/queue/${ida}/steer`, {});
+      const m = await metaOf(S.id);
+      c(h.open && sa.status === 200 && sa.json.mode === 'steer' && QID.test(sa.json.id) && sa.json.from === ida && sf.status === 200 && sf.json.mode === 'steer' && sf.json.from === idf && m.queue.length === 1 && m.queue[0].id === idb && again.status === 404, `TELL NOW on a queued row: it leaves the queue and goes to the running turn as a steer (mode "steer"), with or without attachments; the other prompt stays; the same row again is 404 (${sa.status} ${J(sa.json)}, ${sf.status}, again ${again.status}, ${m.queue.length} waiting)`);
+      const stop = autoBoss(S.id, h.turnId);
+      await f.st.done;
+      stop();
+      const told = f.evs.filter((e) => e.type === 'steer');
+      const read = f.evs.find((e) => e.type === 'steer.read');
+      c(told.length === 2 && told[0].text === TEXT && told[1].text === 'with files' && read && read.ids.includes(sa.json.id) && read.ids.includes(sf.json.id) && !f.evs.some((e) => e.type === 'steer.queued'), `the turn's LOG has both as "told" lines, and the AI read both (${J(f.evs.filter((e) => /^steer/.test(e.type)))})`);
+      const msgs = sessionFile(S.id).messages || [];
+      const withFiles = msgs.find((x) => x.role === 'user' && Array.isArray(x.content) && x.content.some((p) => p.type === 'text' && p.text.startsWith('with files')));
+      c(msgs.some((x) => x.role === 'user' && x.content === TEXT) && withFiles && withFiles.content.some((p) => p.type === 'text' && p.text.includes('<attachment name="notes.md"')) && withFiles.content.some((p) => p.type === 'image_url'), `the AI got the prompts whole: the text one, and the one with its text file and picture (${J(withFiles && withFiles.content.map((p) => p.type))})`);
+      const ok = await settled(S.id, 2, 30000);
+      const tr = await turnsOf(S.id);
+      c(ok && tr.length === 2 && tr[1].origin === 'queue' && tr[1].display.text === `${QUICK} stays queued` && !(await metaOf(S.id)).queue.length, `the prompt left in the queue is still sent as the next turn (${J(tr.map((t) => `${t.outcome}/${t.origin || '-'}`))})`);
+    });
+    await part(c, 'queue: tell now, not taken', async () => {
+      // an ACP agent takes no words mid-turn: the row stays queued, and the answer says why (in the page's language)
+      const S = await open({ modelRef: 'grok/grok-fake-mini' });
+      const r = await startTurn(S.id, 'look around');
+      const waiting = await until(async () => ((await metaOf(S.id)).pendings || []).length > 0, 15000);
+      const q = await queue(S.id, 'told to Grok from the queue');
+      const qid = q.json.item.id;
+      const no = await request('POST', `/api/sessions/${S.id}/queue/${qid}/steer`, {});
+      const noEn = await request('POST', `/api/sessions/${S.id}/queue/${qid}/steer`, {}, EN);
+      const m = await metaOf(S.id);
+      c(r.status === 202 && waiting && m.canSteer === false && no.status === 409 && /受け取れない/.test(no.json.error) && noEn.status === 409 && /cannot take/.test(noEn.json.error) && m.queue.length === 1 && m.queue[0].id === qid, `TELL NOW on a queued row while Grok Build works: 409 err.queueSteerCannot, in both languages, and the prompt stays queued (${no.status} ${no.json && no.json.error} / ${noEn.json && noEn.json.error})`);
+      await abort(S.id);
+      await idle(S.id, 20000);
+      const none = await request('POST', `/api/sessions/${S.id}/queue/${qid}/steer`, {});
+      const m2 = await metaOf(S.id);
+      c(none.status === 409 && /ターンが終わっていた/.test(none.json.error) && m2.queue.length === 1 && m2.queue[0].id === qid, `TELL NOW on a queued row with no turn running: 409 err.queueSteerNoTurn, and the prompt stays queued (${none.status} ${none.json && none.json.error})`);
     });
 
     // ── meta.canSteer follows the model ──
