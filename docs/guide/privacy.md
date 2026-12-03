@@ -148,7 +148,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 
 ほかの場所に残るもの:
 
-- **ブラウザ**: 音・演出・言語などの好み、端末の id、前の版の記録の控え（localStorage）。
+- **ブラウザ**: 音・演出・言語などの好み、端末の id、前の版の記録の控え、入力欄の下書きの文字（セッションごと、新しい30セッション分）（localStorage）。
 - **あなたのリポジトリ**: `.crunch-code/`（ルール、禁則事項、スキル、ワークフロー）は、あなたか AI が書いたときだけできる。RAID で失敗したタスクのうちコミットのあるブランチ（`crunch-code/<run>/<task>`）は残す。
 - **各ハーネス**: Claude Code・Codex などは、自分の会話の記録を自分のフォルダ（`~/.claude`・`~/.codex` など）に持つ。Crunch Code は消さない。
 

@@ -8081,7 +8081,7 @@ export class Arena {
     const color = R.aborted || R.failed ? C.red : C.lemon;
     const slam = 1 + (1 - ease(age / 0.3)) * 1.6;
     g.save();
-    g.translate(W * 0.4, 46);
+    g.translate(W * 0.4, 46 + (this.idleTop ? 10 : 0)); // idleTop: the mode buttons are over the top left (casino.js)
     g.scale(slam, slam);
     g.textAlign = 'center';
     g.textBaseline = 'middle';

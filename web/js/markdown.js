@@ -54,18 +54,50 @@ function tableHtml(head, aligns, rows) {
   return `<div class="md-table"><table><thead>${row(head, 'th')}</thead>${rows.length ? `<tbody>${rows.map((r) => row(r, 'td')).join('')}</tbody>` : ''}</table></div>`;
 }
 
+// ── lists ──
+// A list item: "- a", "* a", "3. a" after any indent (a tab counts 4). Lists nest by the indent: a deeper item opens
+// a list inside the item above it. A numbered list starts at the number written first ("3." → <ol start="3">), so
+// the numbers stay right when something else came between its items. Inside a list, a blank line does not end it
+// when an item comes next, and a line indented under an item continues that item's text.
+const LIST_ITEM = /^(\s*)(?:([-*])|(\d+)\.)\s+(.*)$/;
+const indentOf = (s) => s.replace(/\t/g, '    ').length;
+const listHtml = (L) => `<${L.tag}${L.tag === 'ol' && L.start !== 1 ? ` start="${L.start}"` : ''}>${L.items.map((it) => `<li>${it.lines.map(inline).join('<br>')}${it.kids.join('')}</li>`).join('')}</${L.tag}>`;
+
 export function renderMarkdown(src) {
   const out = [];
   let para = [];
-  let list = null;
+  // the open lists, outermost first: { tag, indent, start, items: [{ lines, kids }] }
+  const stack = [];
   let code = null;
   const flushPara = () => {
     if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`);
     para = [];
   };
+  // close the innermost list: into the item it hangs from, or into the page
+  const closeList = () => {
+    const L = stack.pop();
+    const html = listHtml(L);
+    if (stack.length) {
+      const parent = stack[stack.length - 1];
+      parent.items[parent.items.length - 1].kids.push(html);
+    } else out.push(html);
+  };
   const flushList = () => {
-    if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`);
-    list = null;
+    while (stack.length) closeList();
+  };
+  const addItem = (indent, tag, num, text) => {
+    while (stack.length && indent < stack[stack.length - 1].indent) closeList();
+    let top = stack[stack.length - 1];
+    if (top && indent === top.indent && top.tag !== tag) {
+      closeList();
+      top = stack[stack.length - 1];
+    }
+    if (!top || indent > top.indent || top.tag !== tag) {
+      // a list inside the last item needs an item to hang from; without one it starts at this level
+      if (top && !top.items.length) closeList();
+      stack.push({ tag, indent, start: num == null ? 1 : Number(num), items: [] });
+    }
+    stack[stack.length - 1].items.push({ lines: [text], kids: [] });
   };
   const lines = String(src == null ? '' : src).split('\n');
   for (let i = 0; i < lines.length; i++) {
@@ -103,20 +135,21 @@ export function renderMarkdown(src) {
       i = j - 1;
       continue;
     }
-    const li = line.match(/^\s*(?:([-*])|(\d+)\.)\s+(.*)/);
+    const li = line.match(LIST_ITEM);
     if (li) {
       flushPara();
-      const tag = li[1] ? 'ul' : 'ol';
-      if (!list || list.tag !== tag) {
-        flushList();
-        list = { tag, items: [] };
-      }
-      list.items.push(li[3]);
+      addItem(indentOf(li[1]), li[2] ? 'ul' : 'ol', li[3], li[4]);
       continue;
     }
     if (!line.trim()) {
+      // inside a list a blank line does not end it: it ends when a line that is neither an item nor indented comes
       flushPara();
-      flushList();
+      continue;
+    }
+    // a line indented under the open list's item: more of that item's text
+    if (stack.length && indentOf(line.match(/^\s*/)[0]) > stack[stack.length - 1].indent) {
+      const items = stack[stack.length - 1].items;
+      items[items.length - 1].lines.push(line.trim());
       continue;
     }
     flushList();

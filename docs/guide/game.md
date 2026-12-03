@@ -147,9 +147,9 @@ ARENA の下の行に、いまの場面でタップすると何が起きるか�
 
 ## AI が止まっているときの ARENA: TAP・DOUBLE UP・HOLD'EM
 
-どの AI も作業していないとき（IDLE の場面）、ARENA の左上に `TAP` `DOUBLE UP` `HOLD'EM` の3つのボタンが出る。
+どの AI も作業していないとき（IDLE の場面と、ターンが終わったあとの RESULT）、ARENA の左上に `TAP` `DOUBLE UP` `HOLD'EM` の3つのボタンが出る。
 
-- `TAP`: いつもの ARENA。タップすると Cr が入る。
+- `TAP`: いつもの ARENA。タップすると Cr が入る。RESULT で押すと、RESULT を閉じていつもの ARENA に戻る（RESULT の上をタップしても Cr が入るだけで、RESULT は閉じない）。
 - `DOUBLE UP` と `HOLD'EM`: Cr を賭けるゲーム。ARENA の上にゲームの画面が出る。
 - 入力欄に文字を打ち始めると `TAP` に戻る。AI が作業を始めたときも `TAP` に戻り、ボタンは消える。
 - 途中のゲームはサーバーに残る。もう一度ボタンを押すと続きから遊べる。パソコンとスマホで同じゲームが続く。途中のゲームがあるボタンには点が付く。
