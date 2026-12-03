@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
+import { GM_ROOT } from '../tools.js';
 import { requestApproval } from '../approvals.js';
 import { pendingQuestions } from '../questions.js';
 import { Tokens, serveMcp, rpcError } from '../mcp-serve.js';
@@ -27,6 +28,11 @@ const BATCH_MS = Number(process.env.CRUNCH_TEST_GM_BATCH_MS) > 0 ? Number(proces
 const short = (v, n) => {
   const s = String(v == null ? '' : v);
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
+};
+const samePath = (a, b) => {
+  const x = path.resolve(String(a || ''));
+  const y = path.resolve(String(b || ''));
+  return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
 };
 
 // an approval of one of GameMaster's own tools (through the kit below): "use_equipment:<tool>"
@@ -110,6 +116,7 @@ export class GmHost {
   constructor({ store, settings, mcpUrl, usage = () => [], secrets = () => [], isNear = () => false }) {
     Object.assign(this, { store, settings, mcpUrl, usage, secrets, isNear });
     this.data = this.load();
+    this.moveToFolder();
     this.tokens = new Tokens();
     this.queue = []; // notices not yet told
     this.timer = null;
@@ -150,11 +157,38 @@ export class GmHost {
     return { exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, held: this.held };
   }
 
-  // POST /api/gm/start: the one GameMaster session (409 when there is one). permission: edit (default) or full
-  start({ workspace, modelRef, effort, permission = 'edit' } = {}) {
+  // GameMaster's work folder: one fixed place (GM_ROOT, DATA_DIR/gamemaster), made when it is needed. It is not one of
+  // the user's folders: its notes go there; the projects' files are changed by the sessions it runs
+  ensureFolder() {
+    try {
+      fs.mkdirSync(GM_ROOT, { recursive: true });
+    } catch (err) {
+      console.warn(`  ! GameMaster: could not make its folder: ${short(err && err.message, 160)}`);
+    }
+    return GM_ROOT;
+  }
+
+  // a GameMaster started before the folder was fixed (in a folder the user picked) moves to it when the server
+  // starts. Its LOG and our loop's conversation stay; Claude Code and Codex keep a conversation by its folder, so
+  // theirs starts again
+  moveToFolder() {
+    const s = this.session;
+    if (!s) return;
+    const dir = this.ensureFolder();
+    if (samePath(s.workspace, dir)) return;
+    s.workspace = dir;
+    s.wsOk = true;
+    s.branch = null;
+    s.harnessSessions = {};
+    this.store.save(s, true);
+  }
+
+  // POST /api/gm/start: the one GameMaster session (409 when there is one), in its fixed folder (a folder in the
+  // request is not used). permission: edit (default) or full. Its model is not remembered as the user's default
+  start({ modelRef, effort, permission = 'edit' } = {}) {
     if (this.session) throw Object.assign(new Error('GameMaster is there already'), { status: 409, key: 'err.gm.exists' });
     if (!['edit', 'full'].includes(permission)) throw Object.assign(new Error('edit or full'), { status: 400, key: 'err.gm.permission' });
-    const s = this.store.create({ workspace, modelRef, effort, permission, kind: 'gm', title: NAME });
+    const s = this.store.create({ workspace: this.ensureFolder(), modelRef, effort, permission, kind: 'gm', title: NAME, quiet: true });
     this.data.sessionId = s.id;
     this.data.shown = true;
     this.save();
@@ -273,6 +307,7 @@ export class GmHost {
 
   // a turn the user started (not a wake): the wake count starts again, and the held notices go in front of the prompt
   userTurn(content) {
+    this.ensureFolder();
     this.wakes = 0;
     this.fails = 0;
     this.held = null;
@@ -326,6 +361,7 @@ export class GmHost {
     if (this.testNear || this.isNear(gm.modelRef)) return this.hold('usage');
     const items = this.queue.splice(0);
     const text = noticeText(items);
+    this.ensureFolder();
     try {
       this.store.startTurn(gm.id, { content: text, display: { text, from: 'notice', notices: noticeView(items), info: { power: 0, mult: 1, lines: 0 } } }, { origin: 'notice', auto: true });
       this.wakes++;

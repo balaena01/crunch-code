@@ -101,7 +101,7 @@ export class NewSessionDialog {
       <div class="ns-card" role="dialog" aria-label="NEW SESSION">
         <div class="ns-head"><b class="ns-title">◆ NEW SESSION</b><span class="ns-sub">${t('ns.sub')}</span><button class="chip icon ns-close" aria-label="${t('ns.close')}">✕</button></div>
         <div class="ns-body">
-          <section class="ns-col"><div class="ns-label">${t('ns.label.folder')}</div><div class="ns-ws"></div></section>
+          <section class="ns-col ns-col-ws"><div class="ns-label">${t('ns.label.folder')}</div><div class="ns-ws"></div></section>
           <section class="ns-col"><div class="ns-label">${t('ns.label.model')}</div><div class="ns-models"></div><div class="ns-effort" hidden></div></section>
         </div>
         <div class="ns-perm"></div>
@@ -129,7 +129,7 @@ export class NewSessionDialog {
         e.preventDefault();
         e.stopPropagation();
         this.start();
-      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !this.browser && !e.target.matches('input')) {
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !this.browser && !e.target.matches('input') && this.mode !== 'gm') {
         e.preventDefault();
         const list = this.ws.list.filter((w) => w.exists);
         const i = list.findIndex((w) => w.path === this.sel.workspace);
@@ -147,7 +147,8 @@ export class NewSessionDialog {
   }
 
   // mode 'new' creates a session; 'setup' re-points the current (empty) session; 'gm' starts GameMaster (web/js/gm.js:
-  // its folder and model only; no title, no PARTY, and it starts with EDIT)
+  // its model only: its folder is fixed (the folder column is hidden, gmaster.css); no title, no PARTY, it starts
+  // with EDIT)
   async open({ mode = 'new', session = null, error = '' } = {}) {
     if (this.resolve) this.finish(null);
     this.mode = mode;

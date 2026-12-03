@@ -1178,7 +1178,8 @@ async function route(req, res, url) {
   if (p === '/api/swarm/mcp') return mcpRoute(req, res, swarms.tokens);
   // GameMaster (server/gm/host.js)
   //   GET   /api/gm                                     → { gm, session } (session: its meta, or null)
-  //   POST  /api/gm/start {workspace, modelRef, effort, permission: edit|full} → 201 { gm, session }; 409 when there is one
+  //   POST  /api/gm/start {modelRef, effort, permission: edit|full} → 201 { gm, session }; 409 when there is one. Its
+  //         folder is fixed (DATA_DIR/gamemaster): a workspace in the body is not used
   //   POST  /api/gm/reset {modelRef?, effort?}          → { gm, session }: a new conversation, the LOG stays; 409 while it runs
   //   PATCH /api/gm {shown?, wake?: {on?, max?}}        → { gm, session }
   //   POST  /api/gm/mcp                                 its tools over MCP, for its own turn's token (server/mcp-serve.js)
@@ -1201,7 +1202,7 @@ async function route(req, res, url) {
     }
     if (p === '/api/gm/start' && m === 'POST') {
       const body = await readJson(req, 64 * 1024);
-      wrap(() => keyed(() => gm.start({ workspace: body.workspace, modelRef: body.modelRef, effort: body.effort, permission: body.permission || 'edit' })));
+      wrap(() => keyed(() => gm.start({ modelRef: body.modelRef, effort: body.effort, permission: body.permission || 'edit' })));
       return out(201);
     }
     if (p === '/api/gm/reset' && m === 'POST') {

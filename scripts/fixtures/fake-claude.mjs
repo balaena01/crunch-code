@@ -70,7 +70,8 @@
 //     [gm-child]" to it; with steer-wait also in the prompt it waits up to 5 s for a line on stdin (a notice). The
 //     answer says whether its rules came (--append-system-prompt), how each call went and the line it got. A notice
 //     prompt ("[Crunch Code → GameMaster]"): session_read of the first #n in it; the answer says whether the result
-//     was wrapped as data
+//     was wrapped as data. [gm-write] (with [gm-claude]): a Write of notes.md in its own folder (the cwd) and, with
+//     outside=<path>, a Write there; the answer says how each went and the words of a refusal
 //   end_session → ends the process (Claude Code stops its background work and exits)
 //   claude -p … --json-schema <schema> --disallowedTools <list>   (the orchestrator's planner / reviewer)
 //     one user message               → asks to Write once (must come back denied: READ), then a
@@ -408,6 +409,22 @@ async function gmTurn(prompt, { st, result }) {
     st('idle');
   };
   const rules = /GameMaster/.test(appended) ? 'yes' : 'no';
+  // its own folder: a note there passes, a write in a project is refused (approvals.js fence)
+  if (prompt.includes('[gm-write]')) {
+    const note = path.join(process.cwd(), 'notes.md');
+    const inside = await swarmTool('Write', { file_path: note, content: 'notes\n' }, () => {
+      fs.writeFileSync(note, 'notes\n');
+      return { text: 'wrote notes.md', isError: false };
+    });
+    const target = (prompt.match(/outside=(\S+)/) || [])[1];
+    const outside = target
+      ? await swarmTool('Write', { file_path: target, content: 'changed by GameMaster\n' }, () => {
+          fs.writeFileSync(target, 'changed by GameMaster\n');
+          return { text: 'wrote it', isError: false };
+        })
+      : { how: 'skipped', why: '' };
+    return end(`gm-claude write | cwd=${path.basename(process.cwd())} | inside=${inside.how} | outside=${outside.how} | why=${String(outside.why || '').replace(/\s+/g, ' ').slice(0, 200)}`);
+  }
   // a notice that woke it: read the session the notice names
   const notice = /\[Crunch Code → GameMaster\]/.test(prompt) ? prompt.match(/#(\d+)/) : null;
   if (notice) {

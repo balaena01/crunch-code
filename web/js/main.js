@@ -3235,8 +3235,10 @@ async function loadOrchConfig() {
 // the ⚔ PARTY chip + the SEND button follow the session's orchestrator mode
 function updateOrchChip(s) {
   if (leverTurn && leverTurn.id !== s.id) leverTurn = null;
-  // GameMaster has no PARTY lever: its turns are never a RAID or a Swarm (it starts those in other sessions)
+  // GameMaster has no PARTY lever: its turns are never a RAID or a Swarm (it starts those in other sessions); and no
+  // folder button: its folder is fixed (server/gm/host.js)
   $('btn-orch').style.display = s.kind === 'gm' ? 'none' : '';
+  $('btn-ws').style.display = s.kind === 'gm' ? 'none' : '';
   const lv = orchChip($('btn-orch'), s, orchConfig, leverTurn ? leverTurn.level : null);
   $('btn-orch').title = `${$('btn-orch').title.split('\n')[0]}\n${t('main.party.leverHint')}`;
   const send = $('btn-send');
