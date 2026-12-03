@@ -718,6 +718,13 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .md th, .md td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; vertical-align: top; overflow-wrap: anywhere; min-width: 5.5em; }
 .md th { font-weight: 700; color: var(--lemon); background: var(--bg2); white-space: nowrap; }
 .md tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.03); }
+/* maths (markdown.js: MathML from Temml, its fonts in web/vendor/temml/Temml-Local.css), in the text's colour. A
+   display formula wider than the LOG scrolls sideways inside its own box, the LOG does not. Before Temml has
+   loaded, a formula shows as written */
+.md-math math { font-size: 1.12em; }
+.md-math.display { display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden; margin: 0.45em 0; padding: 0.2em 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.md-eq > .md-math.display { margin: 0.6em 0; }
+.md-math.wait { color: var(--ink2); }
 /* Few colours (screen stage 0 or 1, in a turn that did not keep stage 2 or higher): headings, code, the rank and
    failures are told apart by shape. h3 is a filled block, h4–h6 are underlined, inline code sits in a grey box,
    a code block has a thick line on the left, the rank is a filled block, a failed tool has a dashed line */
@@ -1552,6 +1559,7 @@ html.is-mobile, html.is-mobile body { overscroll-behavior-x: none; }
    the box that scrolls and everything in it (a touch on a table's cell asks the cell, the row and the table too) */
 html.is-mobile .m-pager, html.is-mobile .m-pager * { touch-action: pan-y pinch-zoom; }
 html.is-mobile .m-pager :is(pre, pre *, .tout, .md-table, .md-table *, table, table *, textarea, input) { touch-action: manipulation; }
+html.is-mobile .m-pager :is(.md-math.display, .md-math.display *) { touch-action: manipulation; }
 .m-pane { position: absolute; top: 0; bottom: 0; left: 0; width: 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; padding: max(8px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); }
 .m-menu { width: 86%; overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel); padding-top: 14px; }
 html.is-mobile .m-top { display: flex; align-items: center; gap: 8px; min-height: 40px; }

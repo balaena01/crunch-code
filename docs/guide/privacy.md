@@ -118,6 +118,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 - **音声入力**: 🎙 VOICE を押したときだけ。Chrome・Edge の Web Speech API は、ブラウザの会社のクラウドで音声を文字にする。
 - **Web Push の登録**: 「スマホに通知」をオンにしたとき、ブラウザが配信サーバーに登録する。
 - **LOG の画像**: ネット上の画像は読まない。作業フォルダなど、そのセッションのフォルダの中のファイルだけ。
+- **LOG の数式**: 数式を描く Temml（`web/vendor/temml/`）とその CSS・フォントも、Crunch Code のサーバーから読む。数式の中の、画像やリンクを作る命令（`\includegraphics`・`\href` など）は使えないので、数式から外へは要求しない（2026-12-04）。
 - **外へのリンク**: CLI の入れ方の説明などのリンクは、押したときだけ開く。
 
 ## 手元に残るもの
