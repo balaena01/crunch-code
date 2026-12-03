@@ -566,6 +566,18 @@ async function skillsSmithChecks({ check }) {
   sm.removed({ id: 's1', workspace: base, skill: { candidateId: 'k-1', state: 'review' } });
   sm.removed({ id: 's2', workspace: base, skill: { candidateId: 'k-2', state: 'installed' } });
   check(calls.length === 1 && calls[0][0] === 'k-1' && calls[0][1] === 'new' && calls[0][2] === null, `a deleted skill session gives its candidate back (${JSON.stringify(calls)})`);
+  // the sweep at start: an installed skill session goes whatever its age; a draft stays; a cancelled one after
+  // KEEP_DAYS; one with a turn running stays
+  {
+    const now = Date.now();
+    const old = now - (smith.KEEP_DAYS + 1) * 86400000;
+    const gone = [];
+    const sk = (id, state, archived, at) => [id, { id, kind: 'skill', archived, updatedAt: at, skill: { state } }];
+    const sessions = new Map([sk('inst', 'installed', true, now), sk('draft', 'review', false, old), sk('work', 'working', false, old), sk('canc-new', 'cancelled', true, now), sk('canc-old', 'cancelled', true, old), sk('inst-run', 'installed', true, now), ['chat', { id: 'chat', kind: 'chat', archived: true, updatedAt: old }]]);
+    const store = { sessions, runs: new Map([['inst-run', {}]]), settings: null, remove: (id) => (gone.push(id), sessions.delete(id)) };
+    const n = new smith.SkillSmith({ store, scout: null }).sweep(now);
+    check(n === 2 && gone.sort().join() === 'canc-old,inst', `the sweep at start: an installed skill session goes at once, a cancelled one after ${smith.KEEP_DAYS} days; drafts, a running one and other sessions stay (${gone.join(', ')})`);
+  }
   check(inside === 'allow' && outside === 'deny' && hook === 'deny' && other === 'allow' && cmd === null && /may write files only in/.test(reason || '') && evs.some((e) => e.type === 'approval.auto' && e.reason === 'fence:skill' && e.decision === 'deny'), `the fence: a write in the draft passes (EDIT), one outside is refused even in FULL and by the hook check, with words for the AI; other sessions and commands are not fenced (${inside} ${outside} ${hook} ${other})`);
   fs.rmSync(base, { recursive: true, force: true });
 }
@@ -829,7 +841,7 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
 
   // ── the skill smith (part C): "make" starts a skill session; the mock writes the draft in its scratch folder ──
   const told = [];
-  const fs2 = sse('GET', '/api/events', undefined, (ev) => (ev.type === 'skill.installed' || ev.type === 'skill.candidate.state') && told.push(ev));
+  const fs2 = sse('GET', '/api/events', undefined, (ev) => (ev.type === 'skill.installed' || ev.type === 'skill.candidate.state' || ev.type === 'session.removed') && told.push(ev));
   const metaUntil = async (id, until, ms = 20000) => {
     const end = Date.now() + ms;
     let d = null;
@@ -855,13 +867,16 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   const tried = (await request('POST', '/api/skills/review', { session: M, action: 'test' })).json;
   check(again2.status === 409 && tried.results && tried.results.length === 1 && tried.results[0].ok && tried.results[0].found, `while a session makes it, the candidate is answered there; "test" runs tests.json from the work folder (${again2.status} ${JSON.stringify(tried.results && tried.results.map((r) => [r.ok, r.exit]))})`);
   const inst = await request('POST', '/api/skills/review', { session: M, action: 'install', place: 'repo' });
-  const after1 = (await request('GET', `/api/sessions/${M}`)).json.session;
+  const after1 = await request('GET', `/api/sessions/${M}`);
   const deck2 = (await request('GET', `/api/skills?session=${S3.id}`)).json;
   const made = deck2.skills.find((s) => s.key === skillKey('npm-run'));
-  for (let i = 0; i < 40 && !told.some((e) => e.type === 'skill.installed'); i++) await sleep(50);
+  for (let i = 0; i < 40 && !told.some((e) => e.type === 'session.removed' && e.id === M); i++) await sleep(50);
   const inEv = told.find((e) => e.type === 'skill.installed');
+  const inAt = told.indexOf(inEv);
+  const rmAt = told.findIndex((e) => e.type === 'session.removed' && e.id === M);
+  const listed1 = (await request('GET', '/api/sessions')).json;
   const candAfter = (await request('GET', `/api/skills/candidates?session=${S3.id}`)).json;
-  check(inst.status === 200 && inst.json.installed.key === skillKey('npm-run') && fs.existsSync(path.join(repoSkill, 'scripts', 'hello.mjs')) && !fs.existsSync(draftDir) && after1.archived && after1.skill.state === 'installed' && after1.state !== 'blocked' && made && made.card.history.some((h) => h.what === 'made' && h.by === 'smith') && inEv && inEv.parent === S3.id && inEv.name === 'npm-run' && candAfter.made.some((c) => c.id === candId && c.skill === skillKey('npm-run')), `"install": the draft goes to the repository's .crunch-code/skills, the session is archived, the deck has it (made by the smith), every page hears skill.installed, the candidate is made (${inst.status} ${JSON.stringify(inst.json)})`);
+  check(inst.status === 200 && inst.json.installed.key === skillKey('npm-run') && inst.json.removed === true && fs.existsSync(path.join(repoSkill, 'scripts', 'hello.mjs')) && !fs.existsSync(draftDir) && after1.status === 404 && !fs.existsSync(path.join(dataDir, 'sessions', `${M}.json`)) && !fs.existsSync(path.join(dataDir, 'scratch', M)) && !JSON.stringify(listed1).includes(M) && made && made.card.history.some((h) => h.what === 'made' && h.by === 'smith') && inEv && inEv.parent === S3.id && inEv.name === 'npm-run' && inEv.removed === true && rmAt > inAt && candAfter.made.some((c) => c.id === candId && c.skill === skillKey('npm-run')), `"install": the draft goes to the repository's .crunch-code/skills, the deck has it (made by the smith), every page hears skill.installed (removed), then the skill session is deleted with its scratch folder; the candidate stays made (${inst.status} ${JSON.stringify(inst.json)} · GET ${after1.status} · events ${inAt} ${rmAt})`);
   // its first use after install says so once (fresh: made); the next turn's use does not
   const useT = async () => {
     const tt = await sessionTurn(S3.id, 'skill:npm-run', () => 'allow');
@@ -883,9 +898,14 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   const fenced = fevs.find((e) => e.type === 'approval.auto' && e.reason === 'fence:skill');
   const rvF = (await request('GET', `/api/skills/review?session=${F}`)).json;
   const noReplace = await request('POST', '/api/skills/review', { session: F, action: 'install', place: 'repo' }, { 'X-Crunch-Lang': 'en' });
+  // a failed install deletes nothing: the session still waits on "install?" with its draft
+  const keptF = await request('GET', `/api/sessions/${F}`);
+  const keptFSession = (keptF.json && keptF.json.session) || {};
+  check(noReplace.status === 409 && keptF.status === 200 && keptFSession.skill && keptFSession.skill.state === 'review' && !keptFSession.archived && fs.existsSync(path.join(dataDir, 'scratch', F, 'draft', 'npm-run', 'SKILL.md')) && !told.some((e) => e.type === 'session.removed' && e.id === F), `a failed install (a skill of that name there, no "replace"): the session and its draft stay (${noReplace.status} · GET ${keptF.status} ${keptFSession.skill && keptFSession.skill.state})`);
   const withReplace = await request('POST', '/api/skills/review', { session: F, action: 'install', place: 'repo', replace: true });
+  const goneF = await request('GET', `/api/sessions/${F}`);
   const card2 = (await request('GET', `/api/skills?session=${S3.id}`)).json.skills.find((s) => s.key === skillKey('npm-run'));
-  check(fixR.status === 200 && df.turns.length === 2 && fenced && fenced.decision === 'deny' && !fs.existsSync(path.join(ws, 'smith-outside.txt')) && rvF.mode === 'fix' && !rvF.problems.length && rvF.places.repo.exists && noReplace.status === 409 && /Replace/.test(noReplace.json.error) && withReplace.status === 200 && card2.card.plus === 1 && card2.card.history.some((h) => h.what === 'fixed'), `"change": a wrong first draft gets one more turn by itself; a write in the work folder is refused (the fence); the same name is replaced only with "replace"; +1 (fix ${fixR.status} ${JSON.stringify(fixR.json).slice(0, 160)}, ${df.turns.length} turns, ${noReplace.status} ${noReplace.json && noReplace.json.error}, plus ${card2 && card2.card.plus})`);
+  check(fixR.status === 200 && df.turns.length === 2 && fenced && fenced.decision === 'deny' && !fs.existsSync(path.join(ws, 'smith-outside.txt')) && rvF.mode === 'fix' && !rvF.problems.length && rvF.places.repo.exists && noReplace.status === 409 && /Replace/.test(noReplace.json.error) && withReplace.status === 200 && withReplace.json.removed === true && goneF.status === 404 && !fs.existsSync(path.join(dataDir, 'scratch', F)) && card2.card.plus === 1 && card2.card.history.some((h) => h.what === 'fixed'), `"change": a wrong first draft gets one more turn by itself; a write in the work folder is refused (the fence); the same name is replaced only with "replace"; +1; the change's session is deleted after install (fix ${fixR.status} ${JSON.stringify(fixR.json).slice(0, 160)}, ${df.turns.length} turns, ${noReplace.status} ${noReplace.json && noReplace.json.error}, GET ${goneF.status}, plus ${card2 && card2.card.plus})`);
 
   // cancel: the draft goes, nothing is installed
   const fixC = await request('POST', '/api/skills/fix', { session: S3.id, key: skillKey('npm-run'), text: 'another change' });
@@ -897,7 +917,8 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   const lateInstall = await request('POST', '/api/skills/review', { session: C, action: 'install' });
   check(cancel.status === 200 && afterC && afterC.archived && afterC.skill.state === 'cancelled' && !fs.existsSync(path.join(dataDir, 'scratch', C, 'draft')) && fs.readFileSync(path.join(repoSkill, 'SKILL.md'), 'utf8') === before3 && lateInstall.status === 409, `"cancel": the draft goes, the skill stays as it was, nothing more can be installed (${fixC.status} ${cancel.status} ${lateInstall.status})`);
   fs2.close();
-  for (const id of [M, F, C]) await request('DELETE', `/api/sessions/${id}`);
+  // M and F were deleted by their install; the cancelled one stays (archived) until the sweep's KEEP_DAYS
+  await request('DELETE', `/api/sessions/${C}`);
   fs.rmSync(repoSkill, { recursive: true, force: true });
   await request('PUT', '/api/skills/settings', { find: 'off' });
   const before = (await request('GET', `/api/skills/candidates?session=${S3.id}`)).json.last;
