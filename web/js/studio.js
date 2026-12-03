@@ -10,6 +10,7 @@
 // and STOP (Esc) stops it. The server side is server/characters/studio.js.
 import { api } from './api.js';
 import { t } from './i18n.js';
+import { ic } from './icons.js';
 import { lightbox } from './media.js';
 
 const CUTIN_KINDS = ['go', 'win', 'peak', 'oops'];
@@ -78,6 +79,17 @@ export class Studio {
     this.second = '';
     this.loading = null;
     this.placeholder = input ? input.placeholder : '';
+    // which blocks are open, as the person left them ("<character>:<1–5 | en>" → open). render() makes the studio
+    // again (a checkbox, a saved setting, every update of the session): without this, a block opened by hand closed.
+    // The first time, and when the current step moves on, the current step's block opens as before
+    this.opened = new Map();
+    this.openedFor = new Map(); // character → the step its blocks were opened for
+    // the input box is not used here (sync): a line on it says so, with the lock
+    this.lockNote = null;
+    if (input && input.parentNode) {
+      this.lockNote = h('div.st-locked', { hidden: true, role: 'note' }, h('span.st-lock', { innerHTML: ic('lock') }), h('span', t('studio.locked')));
+      input.parentNode.insertBefore(this.lockNote, input);
+    }
   }
 
   get active() {
@@ -92,11 +104,15 @@ export class Studio {
       if (was) this.leave();
       return;
     }
+    // the input box is locked (read only: composer.js then counts no keys, pastes nothing, sends nothing); main.js
+    // turns away files and the voice while html.studio-mode is on, and style.css dims the box and its buttons
     document.documentElement.classList.add('studio-mode');
     if (this.input) {
       this.input.readOnly = true;
       this.input.placeholder = t('studio.composer');
+      this.input.setAttribute('aria-disabled', 'true');
     }
+    if (this.lockNote) this.lockNote.hidden = false;
     this.host.hidden = false;
     const changed = !was || was.id !== this.meta.id;
     const finished = was && was.id === this.meta.id && was.state === 'working' && this.meta.state !== 'working';
@@ -110,7 +126,9 @@ export class Studio {
     if (this.input) {
       this.input.readOnly = false;
       this.input.placeholder = this.placeholder;
+      this.input.removeAttribute('aria-disabled');
     }
+    if (this.lockNote) this.lockNote.hidden = true;
     this.host.hidden = true;
     this.host.replaceChildren();
     this.detail = null;
@@ -196,6 +214,11 @@ export class Studio {
     }
     const top = this.host.scrollTop;
     const step = this.step(d);
+    // the first time, or the current step moved on: the open blocks are forgotten, so the current step opens
+    if (this.openedFor.get(d.id) !== step) {
+      for (const k of [...this.opened.keys()]) if (k.startsWith(`${d.id}:`)) this.opened.delete(k);
+      this.openedFor.set(d.id, step);
+    }
     const busy = this.busy();
     const ready = this.backends.filter((b) => b.ready);
     const steps = [1, 2, 3, 4, 5].map((n) => h('span.st-step', { class: n === step ? 'on' : n < step ? 'done' : '' }, `${n} ${t(`studio.step.${n}`)}`));
@@ -213,8 +236,14 @@ export class Studio {
     this.host.scrollTop = top;
   }
 
+  // a <details> that stays as the person left it (this.opened); open: how it is when they have not touched it
+  fold(key, open) {
+    const k = `${this.detail.id}:${key}`;
+    return { open: (this.opened.has(k) ? this.opened.get(k) : !!open) || undefined, on: { toggle: (e) => this.opened.set(k, e.target.open) } };
+  }
+
   block(n, title, open, ...kids) {
-    const det = h('details.st-block', { open: open || undefined, dataset: { n } }, h('summary', h('i', String(n)), title), ...kids);
+    const det = h('details.st-block', { ...this.fold(n, open), dataset: { n } }, h('summary', h('i', String(n)), title), ...kids);
     return det;
   }
 
@@ -261,7 +290,7 @@ export class Studio {
     const field = (k, rows = 2) => h('label.st-field', h('span', t(`studio.f.${k}`)), h('textarea.st-text.mono', { rows, value: k === 'details' ? (s.details || []).join('\n') : s[k] || '', disabled: busy, on: { change: (e) => this.patch({ [k]: k === 'details' ? e.target.value.split('\n') : e.target.value }) } }));
     const english = h(
       'details.st-sub',
-      { open: drafted && !d.drawn ? true : undefined },
+      this.fold('en', drafted && !d.drawn),
       h('summary', t('studio.english', { n: (s.details || []).length, parts: (s.compare || []).length })),
       h('p.st-dim', t('studio.english.help')),
       field('look', 4),

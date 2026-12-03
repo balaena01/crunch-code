@@ -256,15 +256,36 @@ export class SessionBar {
     this.list = el.querySelector('.stabs');
     this.attn = el.querySelector('.attn');
     this.gmTab = el.querySelector('.gmaster-tab');
-    this.gmTab.addEventListener('click', () => this.onGm());
+    // a long press (a finger) opens its menu, and the click that follows the press is no pick: it neither opens
+    // GameMaster nor, on a phone, turns to the LOG page (mobile.js listens for the click on the MENU)
+    let press = 0;
+    let touch = false;
+    let held = false;
+    this.gmTab.addEventListener('click', (e) => {
+      if (held) {
+        held = false;
+        e.stopPropagation();
+        return;
+      }
+      this.onGm();
+    });
     this.gmTab.addEventListener('contextmenu', (e) => {
       e.preventDefault();
+      clearTimeout(press);
+      if (touch) {
+        if (held) return; // the long press opened it already (some phones send both)
+        held = true;
+      }
       this.onGmMenu(this.gmTab);
     });
-    let press = 0;
     this.gmTab.addEventListener('pointerdown', (e) => {
-      if (e.pointerType === 'mouse') return;
-      press = setTimeout(() => this.onGmMenu(this.gmTab), 500);
+      held = false;
+      touch = e.pointerType !== 'mouse';
+      if (!touch) return;
+      press = setTimeout(() => {
+        held = true;
+        this.onGmMenu(this.gmTab);
+      }, 500);
     });
     for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) this.gmTab.addEventListener(ev, () => clearTimeout(press));
     this.tabs = new Map();
@@ -467,7 +488,7 @@ export class Switcher {
     Object.assign(this, { el, hub, focused, onSelect, onRename, onArchive, onDelete, onNew, hasDraft, onGm });
     el.innerHTML = `
       <div class="sw-card" role="dialog" aria-label="SESSION SELECT">
-        <div class="sw-head"><b>SESSION SELECT</b><input class="sw-q" placeholder="${t('ses.sw.search')}" spellcheck="false"><button class="chip sw-new">＋ NEW</button></div>
+        <div class="sw-head"><b>SESSION SELECT</b><input class="sw-q" placeholder="${t('ses.sw.search')}" spellcheck="false"><button class="chip sw-new">＋ NEW</button><button class="chip icon sw-close" type="button" title="${t('ses.sw.close')} (Esc)" aria-label="${t('ses.sw.close')}">✕</button></div>
         <div class="sw-list"></div>
         <div class="sw-foot"><span><kbd>↑</kbd><kbd>↓</kbd> ${t('ses.sw.select')}</span><span><kbd>Enter</kbd> ${t('ses.sw.open')}</span><span><kbd>F2</kbd> ${t('ses.sw.rename')}</span><span><kbd>Esc</kbd> ${t('ses.sw.close')}</span></div>
       </div>`;
@@ -475,15 +496,22 @@ export class Switcher {
     this.listEl = el.querySelector('.sw-list');
     this.sel = 0;
     this.rows = [];
+    this.layout = null; // which rows there are, in what order (render: the same layout only rewrites the rows' words)
+    this.armed = new Map(); // session id → when its "delete?" ends (it outlives the list being made again)
+    this.refreshing = 0;
+    // the search: the list made again from its top, the first row picked
     this.q.addEventListener('input', () => {
       this.sel = 0;
       this.render();
+      this.listEl.scrollTop = 0;
     });
     this.q.addEventListener('keydown', (e) => this.key(e));
     el.querySelector('.sw-new').addEventListener('click', () => {
       this.close();
       this.onNew();
     });
+    // a phone has no Esc: the ✕ closes it (as Esc and a tap outside the card do)
+    el.querySelector('.sw-close').addEventListener('click', () => this.close());
     el.addEventListener('pointerdown', (e) => {
       if (e.target === el) this.close();
     });
@@ -497,11 +525,13 @@ export class Switcher {
     this.el.hidden = false;
     this.q.value = '';
     const att = this.hub.attention()[0];
+    this.layout = null; // made fresh, from the top
     this.render();
+    this.listEl.scrollTop = 0;
     // start on what needs you first, else on the current session
     const target = att ? att.id : this.focused();
     this.sel = Math.max(0, this.rows.findIndex((r) => r.id === target));
-    this.highlight();
+    this.highlight(true);
     this.q.focus();
   }
 
@@ -509,97 +539,171 @@ export class Switcher {
     this.el.hidden = true;
   }
 
-  render() {
+  // The list: GameMaster's row on top, then the groups. A session at work changes many times a second (what it does
+  // now, its numbers): while the same rows stand in the same order (this.layout), only their words are written
+  // again, so nothing moves and the list keeps its scroll. A new order (a session moved group, one came or went, the
+  // search changed) makes the list again, at the same scroll. scroll: bring the picked row into view; a refresh
+  // never does
+  render({ scroll = false } = {}) {
     const q = this.q.value.trim().toLowerCase();
     const match = (s) => !q || `${s.title} ${s.preview} ${s.activity} ${s.folder} ${s.modelLabel}`.toLowerCase().includes(q);
     const all = this.hub.all();
     const openIds = all.filter((s) => !s.archived && s.kind !== 'gm').map((s) => s.id);
+    const g = this.hub.gm();
+    const withGm = !q || 'gamemaster'.includes(q) || (g && match(g));
+    const groups = GROUPS.map((gr) => [gr, all.filter((s) => gr.test(s) && match(s))]).filter(([, items]) => items.length);
+    const layout = JSON.stringify([withGm, g ? g.id : null, groups.map(([gr, items]) => [gr.key, items.map((s) => `${s.id}:${s.archived ? 1 : 0}`)])]);
+    if (layout === this.layout && this.rows.length) {
+      for (const r of this.rows) {
+        if (r.gm) this.fillGm(r, g);
+        else this.fillRow(r, this.hub.get(r.id) || r.s, openIds);
+      }
+      this.highlight(scroll);
+      return;
+    }
+    this.layout = layout;
+    const top = this.listEl.scrollTop;
     this.listEl.innerHTML = '';
     this.rows = [];
     // GameMaster: one row on top, outside the groups (no archive, no delete)
-    const g = this.hub.gm();
-    if (!q || 'gamemaster'.includes(q) || (g && match(g))) {
+    if (withGm) {
       const row = document.createElement('div');
-      row.className = `sw-row sw-gmaster${g && g.id === this.focused() ? ' current' : ''}`;
-      row.dataset.state = g ? g.state : 'idle';
-      row.innerHTML = `<span class="sw-key">0</span><span class="stab-sigil gmaster-sigil">${ic('gm')}</span><span class="sw-body"><span class="sw-title"></span><span class="sw-act"></span></span><span class="sw-meta"></span><span class="stab-state">${g ? stateNode(g) : ''}</span>`;
+      row.className = 'sw-row sw-gmaster';
+      row.innerHTML = `<span class="sw-key">0</span><span class="stab-sigil gmaster-sigil">${ic('gm')}</span><span class="sw-body"><span class="sw-title"></span><span class="sw-act"></span></span><span class="sw-meta"></span><span class="stab-state"></span>`;
       row.querySelector('.sw-title').textContent = t('gmaster.sw.row');
       row.querySelector('.sw-title').dataset.current = t('ses.sw.current');
-      row.querySelector('.sw-act').textContent = !g ? t('gmaster.sw.none') : g.gm && g.gm.shown === false ? t('gmaster.sw.hidden') : activityText(g);
-      if (g) row.querySelector('.sw-meta').textContent = `🤖 ${g.modelLabel} · ${t('ses.sw.turns', { n: g.turns })} · ${ago(g.updatedAt)}`;
       row.addEventListener('click', () => {
         this.close();
         this.onGm();
       });
+      const r = { id: g ? g.id : null, el: row, s: g, gm: true };
+      this.fillGm(r, g);
       this.listEl.appendChild(row);
-      this.rows.push({ id: g ? g.id : null, el: row, s: g, gm: true });
+      this.rows.push(r);
     }
-    for (const g of GROUPS) {
-      const items = all.filter((s) => g.test(s) && match(s));
-      if (!items.length) continue;
+    for (const [gr, items] of groups) {
       const h = document.createElement('div');
-      h.className = `sw-group g-${g.key}`;
-      h.textContent = `${g.title} · ${items.length}`;
+      h.className = `sw-group g-${gr.key}`;
+      h.textContent = `${gr.title} · ${items.length}`;
       this.listEl.appendChild(h);
       for (const s of items) {
         const row = document.createElement('div');
-        row.className = `sw-row${s.id === this.focused() ? ' current' : ''}${this.hasDraft(s.id) ? ' has-draft' : ''}`;
-        row.dataset.state = s.state;
-        row.style.setProperty('--hue', s.hue);
-        const idx = openIds.indexOf(s.id);
-        row.innerHTML = `<span class="sw-key">${idx >= 0 && idx < 9 ? idx + 1 : ''}</span><span class="stab-sigil"></span><i class="stab-draft" title="${t('ses.tab.draft')}">${ic('✎')}</i><span class="sw-body"><span class="sw-title"></span><span class="sw-act"></span></span><span class="sw-meta"></span><span class="stab-state">${stateNode(s)}</span><span class="sw-actions"><button class="sw-btn ren" title="${t('ses.sw.renameBtn')}">✎</button>${s.archived ? `<button class="sw-btn arc" title="${t('ses.sw.unarchive')}">↶</button><button class="sw-btn del" title="${t('ses.sw.delete')}">🗑</button>` : `<button class="sw-btn arc" title="${t('ses.sw.archive')}">🗄</button>`}</span>`;
-        row.querySelector('.stab-sigil').textContent = s.sigil || '◆';
-        row.querySelector('.sw-title').textContent = s.title;
+        row.className = 'sw-row';
+        const id = s.id;
+        const armed = (this.armed.get(id) || 0) > Date.now();
+        row.innerHTML = `<span class="sw-key"></span><span class="stab-sigil"></span><i class="stab-draft" title="${t('ses.tab.draft')}">${ic('✎')}</i><span class="sw-body"><span class="sw-title"></span><span class="sw-act"></span></span><span class="sw-meta"></span><span class="stab-state"></span><span class="sw-actions"><button class="sw-btn ren" title="${t('ses.sw.renameBtn')}">✎</button>${s.archived ? `<button class="sw-btn arc" title="${t('ses.sw.unarchive')}">↶</button><button class="sw-btn del${armed ? ' armed' : ''}" title="${t('ses.sw.delete')}">${armed ? t('ses.sw.confirmDelete') : '🗑'}</button>` : `<button class="sw-btn arc" title="${t('ses.sw.archive')}">🗄</button>`}</span>`;
         row.querySelector('.sw-title').dataset.current = t('ses.sw.current');
-        row.querySelector('.sw-act').textContent = activityText(s);
-        row.querySelector('.sw-meta').textContent = `📁 ${s.folder} · 🤖 ${s.modelLabel} · ${t('ses.sw.turns', { n: s.turns })} · ${ago(s.updatedAt)}`;
-        row.querySelector('.sw-meta').title = s.workspace || '';
+        // (what the buttons act on is read when they are pressed: the row is rewritten in place)
+        const now = () => this.hub.get(id) || s;
         row.addEventListener('click', (e) => {
           const btn = e.target.closest('.sw-btn');
           if (!btn) {
             this.close();
-            this.onSelect(s.id);
+            this.onSelect(id);
             return;
           }
-          if (btn.classList.contains('ren')) inlineEdit(row.querySelector('.sw-title'), s.title, (v) => this.onRename(s.id, v));
-          else if (btn.classList.contains('arc')) this.onArchive(s.id, !s.archived);
+          if (btn.classList.contains('ren')) inlineEdit(row.querySelector('.sw-title'), now().title, (v) => this.onRename(id, v));
+          else if (btn.classList.contains('arc')) this.onArchive(id, !now().archived);
           else if (btn.classList.contains('del')) {
-            if (btn.classList.contains('armed')) this.onDelete(s.id);
-            else {
-              btn.classList.add('armed');
-              btn.textContent = t('ses.sw.confirmDelete');
-              setTimeout(() => {
-                btn.classList.remove('armed');
-                btn.textContent = '🗑';
-              }, 3000);
-            }
+            if ((this.armed.get(id) || 0) > Date.now()) this.onDelete(id);
+            else this.arm(id, btn);
           }
         });
+        const r = { id, el: row, s };
+        this.fillRow(r, s, openIds);
         this.listEl.appendChild(row);
-        this.rows.push({ id: s.id, el: row, s });
+        this.rows.push(r);
       }
     }
     if (!this.rows.length) this.listEl.innerHTML = `<div class="sw-empty">${t('ses.sw.empty')}</div>`;
+    this.listEl.scrollTop = top;
     this.sel = Math.min(this.sel, Math.max(0, this.rows.length - 1));
-    this.highlight();
+    this.highlight(scroll);
   }
 
-  refresh() {
-    if (!this.isOpen) return;
-    const keep = this.rows[this.sel] && this.rows[this.sel].id;
-    if (this.listEl.querySelector('input')) return; // don't clobber an inline rename
-    this.render();
-    const i = this.rows.findIndex((r) => r.id === keep);
-    if (i >= 0) {
-      this.sel = i;
-      this.highlight();
+  // a session's row, written with what the session is now (only what changed is touched)
+  fillRow(r, s, openIds) {
+    const row = r.el;
+    r.s = s;
+    row.classList.toggle('current', s.id === this.focused());
+    row.classList.toggle('has-draft', !!this.hasDraft(s.id));
+    row.dataset.state = s.state;
+    const node = stateNode(s);
+    if (r.node !== node) {
+      r.node = node;
+      row.querySelector('.stab-state').innerHTML = node; // (only when it changed: the spinner keeps turning)
     }
+    row.style.setProperty('--hue', s.hue);
+    const idx = openIds.indexOf(s.id);
+    const text = (sel, v) => {
+      const e = row.querySelector(sel);
+      if (e.textContent !== v) e.textContent = v;
+    };
+    text('.sw-key', idx >= 0 && idx < 9 ? String(idx + 1) : '');
+    text('.stab-sigil', s.sigil || '◆');
+    if (!row.querySelector('.sw-title input')) text('.sw-title', s.title); // (not over a rename being typed)
+    text('.sw-act', activityText(s));
+    text('.sw-meta', `📁 ${s.folder} · 🤖 ${s.modelLabel} · ${t('ses.sw.turns', { n: s.turns })} · ${ago(s.updatedAt)}`);
+    row.querySelector('.sw-meta').title = s.workspace || '';
   }
 
-  highlight() {
+  // GameMaster's row (g: its session, or null before it exists)
+  fillGm(r, g) {
+    const row = r.el;
+    r.s = g;
+    row.classList.toggle('current', !!g && g.id === this.focused());
+    row.dataset.state = g ? g.state : 'idle';
+    const node = g ? stateNode(g) : '';
+    if (r.node !== node) {
+      r.node = node;
+      row.querySelector('.stab-state').innerHTML = node;
+    }
+    const act = !g ? t('gmaster.sw.none') : g.gm && g.gm.shown === false ? t('gmaster.sw.hidden') : activityText(g);
+    const meta = g ? `🤖 ${g.modelLabel} · ${t('ses.sw.turns', { n: g.turns })} · ${ago(g.updatedAt)}` : '';
+    if (row.querySelector('.sw-act').textContent !== act) row.querySelector('.sw-act').textContent = act;
+    if (row.querySelector('.sw-meta').textContent !== meta) row.querySelector('.sw-meta').textContent = meta;
+  }
+
+  // the trash of an archived session: one press asks "delete?" for 3 s, a second press deletes. The 3 s are kept by
+  // session (this.armed), so the list made again in between keeps the question
+  arm(id, btn) {
+    const end = Date.now() + 3000;
+    this.armed.set(id, end);
+    btn.classList.add('armed');
+    btn.textContent = t('ses.sw.confirmDelete');
+    setTimeout(() => {
+      if (this.armed.get(id) !== end) return; // armed again meanwhile: that press has its own 3 s
+      this.armed.delete(id);
+      const r = this.rows.find((x) => x.id === id);
+      const b = r && r.el.querySelector('.sw-btn.del');
+      if (b) {
+        b.classList.remove('armed');
+        b.textContent = '🗑';
+      }
+    }, 3000);
+  }
+
+  // a session changed (main.js): the open list follows, once per frame, without moving its scroll or the pick's view
+  refresh() {
+    if (!this.isOpen || this.refreshing) return;
+    this.refreshing = requestAnimationFrame(() => {
+      this.refreshing = 0;
+      if (!this.isOpen || this.listEl.querySelector('input')) return; // don't clobber an inline rename
+      const keep = this.rows[this.sel] && this.rows[this.sel].id;
+      this.render();
+      const i = this.rows.findIndex((r) => r.id === keep);
+      if (i >= 0 && i !== this.sel) {
+        this.sel = i;
+        this.highlight(false);
+      }
+    });
+  }
+
+  // the picked row is marked; scroll: brought into view (open, ↑↓)
+  highlight(scroll = true) {
     this.rows.forEach((r, i) => r.el.classList.toggle('sel', i === this.sel));
     const r = this.rows[this.sel];
-    if (r) r.el.scrollIntoView({ block: 'nearest' });
+    if (r && scroll) r.el.scrollIntoView({ block: 'nearest' });
   }
 
   key(e) {

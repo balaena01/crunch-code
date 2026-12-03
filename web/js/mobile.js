@@ -91,9 +91,10 @@ export class Mobile {
     scrim.setAttribute('aria-label', t('html.m.closeMenu'));
     scrim.addEventListener('click', () => this.go(2));
     $('m-side').appendChild(scrim);
-    // picking a session in the menu takes you back to its log
+    // picking a session in the menu takes you back to its log; GameMaster's own tab too, once it exists (before, it
+    // opens its start screen and stays, as "+" does; a long press opens its menu: sessions.js stops that click)
     $('m-menu').addEventListener('click', (e) => {
-      if (e.target.closest('.stab:not(.stab-new)')) setTimeout(() => this.go(1), 60);
+      if (e.target.closest('.stab:not(.stab-new), .gmaster-tab:not(.none)')) setTimeout(() => this.go(1), 60);
     });
     this.mq.addEventListener('change', () => this.layout());
     this.mqNarrow.addEventListener('change', () => this.layout());
@@ -469,9 +470,10 @@ export class Mobile {
   // the bar on the LOG page, read from the session tabs the menu already shows
   sync({ combo = 0 } = {}) {
     if (!this.on) return;
-    const active = document.querySelector('#sessions .stab.active');
-    const title = active ? (active.querySelector('.stab-title') || {}).textContent || '' : '';
-    const act = active ? (active.querySelector('.stab-act') || {}).textContent || '' : '';
+    // (GameMaster's own tab is not a .stab: sessions.js renderGm)
+    const active = document.querySelector('#sessions .stab.active') || document.querySelector('#sessions .gmaster-tab.active');
+    const title = active ? (active.querySelector('.stab-title, .gmaster-body b') || {}).textContent || '' : '';
+    const act = active ? (active.querySelector('.stab-act, .gmaster-act') || {}).textContent || '' : '';
     const need = !!(active && active.dataset.state === 'blocked');
     const t = $('m-title');
     if (t.textContent !== title) t.textContent = title;
