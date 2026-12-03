@@ -42,6 +42,12 @@ const FINALE = {
 };
 
 
+// The sound naps: after NAP_AFTER seconds with no new sound the context is suspended, so the audio thread (and on a
+// phone the audio hardware) rests. The next sound wakes it: it is scheduled on the stopped clock and plays from its
+// start once resume() is done (nothing is cut; the wait is resume()'s). It does not nap while a held sound plays (the
+// thinking pad, the GRAND CAST background, the music) or while napOk() says no (main.js: an AI works somewhere).
+const NAP_AFTER = 10;
+
 export class Sfx {
   constructor() {
     this.ctx = null;
@@ -49,6 +55,35 @@ export class Sfx {
     this.muted = false;
     this.last = new Map();
     this.hum = null;
+    this.nap = 'awake'; // 'awake' | 'asleep' (suspended by napCheck) | 'waking' (resume() asked for)
+    this.lastSoundAt = 0;
+    this.napOk = () => true;
+    this.napTimer = 0;
+  }
+
+  // every 2 s: suspend the context when nothing has sounded for NAP_AFTER seconds (see NAP_AFTER)
+  napCheck() {
+    const ctx = this.ctx;
+    if (ctx && this.nap === 'asleep' && ctx.state === 'running') this.nap = 'awake'; // resumed by a tap (init) or the sound test
+    if (!ctx || this.nap !== 'awake' || ctx.state !== 'running' || typeof ctx.suspend !== 'function') return;
+    if (this.hum || this.drone || this.music) return;
+    if (performance.now() - this.lastSoundAt < NAP_AFTER * 1000 || !this.napOk()) return;
+    this.nap = 'asleep';
+    this.clockMark = null; // the clock stops on purpose: not a stuck clock (clockStuck)
+    ctx.suspend().catch(() => (this.nap = 'awake'));
+  }
+
+  // a sound is being made while the context naps: resume it (the sound waits on the stopped clock)
+  wake() {
+    const ctx = this.ctx;
+    this.nap = 'waking';
+    ctx
+      .resume()
+      .then(() => {
+        this.nap = 'awake';
+        this.clockMark = { wall: performance.now(), audio: ctx.currentTime };
+      })
+      .catch(() => (this.nap = 'awake'));
   }
 
   // Called on every tap / key. iPhone (Safari / home-screen app) needs three things:
@@ -59,6 +94,7 @@ export class Sfx {
   //     closed and built again
   // A one-sample silent sound is played in the gesture too, the usual way to open iOS audio.
   init() {
+    this.lastSoundAt = performance.now(); // a tap or a key: something may sound now, no nap right after it
     if (this.ctx) {
       const st = this.ctx.state;
       if (st === 'closed') {
@@ -66,7 +102,8 @@ export class Sfx {
         return;
       }
       if (st !== 'running') {
-        this.ctx.resume().catch(() => {});
+        if (this.nap === 'asleep') this.wake();
+        else this.ctx.resume().catch(() => {});
         this.unlockTick();
       } else if (this.clockStuck()) this.rebuild();
       else this.clockMark = { wall: performance.now(), audio: this.ctx.currentTime };
@@ -75,6 +112,8 @@ export class Sfx {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     const ctx = (this.ctx = new AC());
+    this.nap = 'awake';
+    if (!this.napTimer && typeof document !== 'undefined') this.napTimer = setInterval(() => this.napCheck(), 2000);
     // Signal chain built for weight:
     //   bus ─┬─ dry ────────────────────────────────┐
     //        └─ mids (bandpass) → tanh saturation ──┴→ master → low shelf (body) → presence
@@ -175,7 +214,9 @@ export class Sfx {
   // OPTIONS → SOUND: what the sound is doing now, read without starting anything.
   // state: 'none' (no tap yet) | 'running' | 'suspended' | 'interrupted' (iOS) | 'closed'
   soundState() {
-    return { state: this.ctx ? this.ctx.state : 'none', muted: !!this.muted, volume: this.volume };
+    // a nap (NAP_AFTER) is this page's own pause, not the browser's: the next sound plays, so it reads as running
+    const state = this.ctx ? (this.nap !== 'awake' ? 'running' : this.ctx.state) : 'none';
+    return { state, muted: !!this.muted, volume: this.volume };
   }
 
   // OPTIONS → SOUND "Play a test sound": opens the sound inside the tap (init), waits up to 0.8 s for the
@@ -194,8 +235,9 @@ export class Sfx {
 
   // Only schedule while the context is actually running; otherwise sounds
   // queued during an autoplay block would all fire at once on resume.
+  // A context that naps (NAP_AFTER) counts as running: a sound made then wakes it (_route) and plays from its start.
   get live() {
-    return !!this.ctx && !this.muted && this.ctx.state === 'running';
+    return !!this.ctx && !this.muted && (this.ctx.state === 'running' || this.nap !== 'awake');
   }
 
   setVolume(v) {
@@ -267,6 +309,9 @@ export class Sfx {
 
   _route(node, wet, pan) {
     const ctx = this.ctx;
+    // every sound passes here: it counts as sound now (NAP_AFTER), and wakes a napping context
+    this.lastSoundAt = performance.now();
+    if (this.nap === 'asleep') this.wake();
     let out = node;
     if (pan && ctx.createStereoPanner) {
       const p = ctx.createStereoPanner();

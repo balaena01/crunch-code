@@ -308,6 +308,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .stab[data-state="done"] .stab-state { animation: loot-bob 1.1s ease-in-out infinite; }
 .stab[data-state="done"] .stab-act { color: var(--cyan); }
 @keyframes loot-bob { 50% { transform: translateY(-3px) scale(1.15); } }
+/* a phone page off screen (mobile.js .m-off): these endless animations wait, so no frame is made for them; they go
+   on from where they were when the page shows again (a one-time flash, .stab-hit, is not held back) */
+.m-off :is(.stab-bar, .stab-state, .spin, .stab[data-state="blocked"]:not(.stab-hit), .attn.hot) { animation-play-state: paused; }
 .stab[data-state="error"] { --st: var(--orange); border-color: color-mix(in srgb, var(--orange) 75%, var(--line)); }
 .stab[data-state="error"] .stab-act { color: var(--orange); }
 .stab[data-state="idle"] .stab-state { opacity: 0.55; }
@@ -766,6 +769,9 @@ code { font-family: var(--mono); }
 .arena-wrap > canvas { position: absolute; inset: 0; }
 .arena-screen { width: 100%; height: 100%; display: block; pointer-events: none; }
 #arena.screen-src { opacity: 0; }
+/* a phone draws the arena at one pixel per CSS px (arena.js resize): enlarged as sharp blocks, not blurred */
+html.is-mobile :is(.arena-screen, #arena) { image-rendering: pixelated; }
+@media (pointer: coarse) { :is(.arena-screen, #arena) { image-rendering: pixelated; } }
 /* under the arena: what a tap (click) does in the scene on screen (arena.js syncTapHint). A fixed height of
    two lines, so a longer hint never resizes the arena */
 .arena-tap { display: flex; flex-wrap: wrap; align-content: center; align-items: baseline; gap: 2px 14px; height: 42px; overflow: hidden; padding: 4px 2px 0; box-sizing: border-box; font: 12px/1.4 var(--body); color: var(--ink); }
@@ -795,6 +801,8 @@ html:not(.is-mobile) .touch-only { display: none; }
 .quest li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; padding: 3px 4px; border-radius: 5px; animation: q-in 0.3s ease-out; }
 .quest li:last-child { background: rgba(255, 255, 255, 0.04); }
 @keyframes q-in { from { opacity: 0; transform: translateX(-8px); } }
+/* a line that came while the QUEST LOG was off screen (a phone's other page; main.js quest): no slide in, no one saw it */
+.quest li.quiet { animation: none; }
 .qi { text-align: center; }
 .qt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink2); }
 .qtime { color: var(--dim); font-size: 10px; }
@@ -1197,6 +1205,11 @@ html.is-mobile .ug-sum { grid-column: 2 / -1; grid-row: 2; }
 :root:not([data-tier="0"]) .hud-dopa { box-shadow: 4px 4px 0 var(--shadow), 0 0 28px color-mix(in srgb, var(--tier-color) 45%, transparent); }
 /* rainbow tiers: the colour tokens themselves cycle (--cyc in main.js); nothing is hue-rotated */
 @keyframes rainbow-hue { to { filter: hue-rotate(360deg); } }
+/* while they cycle, these have no colour transition: each --cyc step started all of them again (64 at once), and
+   the page's style was worked out on every frame with nothing else happening */
+body.tier-rainbow :is(.chip, .hud-dopa, .stab-new, .tool-btn, .combo-box, .composer, #input, .arena-panel) { transition: none; }
+/* a session tab keeps only its lift on hover (its border colour is --line, which cycles) */
+body.tier-rainbow .stab { transition: transform 0.12s; }
 .combo-box { box-shadow: 0 0 calc(var(--heat) * 34px) color-mix(in srgb, var(--tier) 55%, transparent); }
 
 /* ── celebration banner (BIG WIN style) ──────────────── */
@@ -1617,6 +1630,10 @@ html.is-mobile :is(.combo-main, .combo-side) { min-width: 0; }
 html.is-mobile #combo { font-size: 32px; }
 html.is-mobile #mult { font-size: 16px; }
 html.is-mobile .quest-panel { flex: 1; min-height: 0; margin-top: 10px; }
+/* the QUEST LOG on a phone: the newest lines that fit, at the bottom of the box; older ones are cut off at its top.
+   It does not scroll (main.js keeps the newest QUEST_PHONE lines on the page) */
+html.is-mobile .quest { overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+html.is-mobile .quest > li { flex: none; }
 /* MENU page */
 html.is-mobile .m-menu :is(.hud-dopa, .hud-level) { width: auto; min-width: 0; }
 html.is-mobile .m-menu .hud-level { display: block; }
@@ -1865,6 +1882,8 @@ html.is-mobile .ps-col { flex: none; max-width: none; }
 html.is-mobile .ps-arrow { width: auto; transform: rotate(90deg); line-height: 1; }
 /* a label sliding to show its end (marquee.js) shows its real end, not "…" */
 .marq { text-overflow: clip !important; }
+/* the box its content is in while it slides (<marq-in>): moved by transform (the compositor, no layout on each frame) */
+.marq-in { display: inline-block; will-change: transform; }
 /* STOP on the arena while a Swarm runs (main.js startSwarm) */
 .swarm-stop { position: absolute; bottom: 8px; right: 8px; z-index: 5; font: 700 12px var(--mono); letter-spacing: 0.06em; color: var(--ink); background: color-mix(in srgb, var(--bg) 82%, transparent); border: 2px solid var(--red); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 .swarm-stop:hover { background: color-mix(in srgb, var(--red) 22%, var(--bg)); }

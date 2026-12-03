@@ -35,6 +35,20 @@ export class Mobile {
     this.popT = 0;
     this.reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!this.pager) return;
+    // a page off screen gets .m-off: its endless animations (the session list's scan light, the spinners) wait
+    // until it shows again (style.css). The scan light moves a background, which the browser works out on the main
+    // thread on every frame, seen or not: while an AI worked, that alone had the phone make 60 frames a second
+    // (the screen taken 1 px narrower on each side: a page resting next to the screen touches its edge, and touching
+    // counts as intersecting)
+    if (typeof IntersectionObserver === 'function') {
+      const seen = new IntersectionObserver(
+        (list) => {
+          for (const e of list) e.target.classList.toggle('m-off', !e.isIntersecting);
+        },
+        { rootMargin: '0px -1px 0px -1px' },
+      );
+      for (const p of this.panes) if (p) seen.observe(p);
+    }
     this.hints = {
       arena: this.makeHint('to-arena', $('m-main'), () => this.go(2)),
       result: this.makeHint('to-result', $('m-side'), () => this.go(1)),
@@ -226,10 +240,8 @@ export class Mobile {
     }
     el.querySelector('i').textContent = icon;
     const span = el.querySelector('.m-ticker-text');
-    if (span.textContent !== text) {
-      span.textContent = text;
-      span.scrollLeft = 0;
-    }
+    // (no scrollLeft reset: a long line slides by transform (marquee.js), and setting scrollLeft laid the page out)
+    if (span.textContent !== text) span.textContent = text;
     el.classList.toggle('done', done);
     el.hidden = false;
   }

@@ -411,11 +411,43 @@ function hudFrame(dt) {
 const questEl = $('quest');
 const QUEST_SHOW = 120;
 const QUEST_KEEP = 2000;
+// A phone shows only the newest lines that fit: the list sits at the bottom of its box and does not scroll
+// (style.css), and only the newest QUEST_PHONE lines are on the page (more than any phone's box holds). Nothing
+// there reads the list's height or moves its scroll
+const QUEST_PHONE = 40;
+const questPhone = () => document.documentElement.classList.contains('is-mobile');
 const questLines = []; // every kept <li>, oldest first
 let questFrom = 0; // index in questLines of the first line on the page
 let questFollow = true;
 let questAuto = -1; // the scrollTop we set ourselves
 let questLast = 0;
+// following: the QUEST LOG goes to its newest line once a frame (going there after every line laid the page out each
+// time), and only while it is on screen (a phone's STATUS page); off screen it goes there when it shows again
+let questScrollQueued = false;
+let questOnScreen = true;
+let questScrollLater = false;
+if (typeof IntersectionObserver === 'function') {
+  new IntersectionObserver((list) => {
+    questOnScreen = list[list.length - 1].isIntersecting;
+    if (questOnScreen && questScrollLater) {
+      questScrollLater = false;
+      questToBottom();
+    }
+  }).observe(questEl);
+}
+function questToBottom() {
+  if (questPhone()) return;
+  if (!questOnScreen) {
+    questScrollLater = true;
+    return;
+  }
+  if (questScrollQueued) return;
+  questScrollQueued = true;
+  requestAnimationFrame(() => {
+    questScrollQueued = false;
+    if (questFollow) questSetTop(questEl.scrollHeight);
+  });
+}
 function questSetTop(v) {
   questEl.scrollTop = v;
   questAuto = questEl.scrollTop;
@@ -433,6 +465,9 @@ function questOlder() {
   if (anchor) questSetTop(questEl.scrollTop + anchor.getBoundingClientRect().top - y0);
 }
 questEl.addEventListener('scroll', () => {
+  // our own move to the newest line comes this frame (questToBottom): a line taken off the top has moved the scroll
+  // meanwhile (the browser keeps what was on screen in place), which is not you scrolling up
+  if (questScrollQueued) return;
   const top = questEl.scrollTop;
   if (questAuto >= 0 && Math.abs(top - questAuto) <= 1) {
     questLast = top;
@@ -452,6 +487,8 @@ function quest(icon, text, color = C.ink) {
   li.querySelector('.qi').textContent = icon;
   li.querySelector('.qi').style.color = toVar(color);
   li.querySelector('.qt').textContent = text;
+  // off screen: no slide in (its animation would have the browser make frames for a line no one sees)
+  if (!questOnScreen) li.classList.add('quiet');
   questLines.push(li);
   questEl.appendChild(li);
   if (questLines.length > QUEST_KEEP) {
@@ -459,12 +496,14 @@ function quest(icon, text, color = C.ink) {
     drop.forEach((n) => n.remove());
     questFrom = Math.max(0, questFrom - drop.length);
   }
-  if (questFollow) {
-    // following: only the newest QUEST_SHOW stay on the page (the rest are kept for scrolling up)
-    const extra = questLines.length - questFrom - QUEST_SHOW;
+  const phone = questPhone();
+  if (questFollow || phone) {
+    // following: only the newest QUEST_SHOW stay on the page (the rest are kept for scrolling up); a phone: the
+    // newest QUEST_PHONE
+    const extra = questLines.length - questFrom - (phone ? QUEST_PHONE : QUEST_SHOW);
     for (let i = 0; i < extra; i++) questLines[questFrom + i].remove();
     if (extra > 0) questFrom += extra;
-    questSetTop(questEl.scrollHeight);
+    questToBottom();
   }
   return li;
 }
@@ -620,6 +659,7 @@ const mobile = new Mobile({
   onLayout: () => {
     arena.resize();
     paintInputHint(); // phone ↔ computer: the input's hint with or without the keys
+    questToBottom(); // a computer's QUEST LOG scrolls again: to its newest line (a phone's does not scroll)
     setTimeout(() => {
       composerRest(); // a phone's composer rests; the computer's never (after this file has run)
       pushPrompt(); // the queued prompts' list may have another height now
@@ -3969,6 +4009,9 @@ const switcher = new Switcher($('switcher'), {
   hasDraft: (id) => drafts.has(id),
   onGm: () => gmUi.open(),
 });
+// the sound naps after 10 s of silence (audio.js NAP_AFTER), but not while an AI works in some session: its events
+// make sounds without a tap, and on an iPhone a resume() that is not inside a tap can come late
+sfx.napOk = () => !busy && !hub.open().some((s) => isRunning(s));
 // another session waits for an answer: its card, and the BOSS QUEUE behind the "!" (xboss.js)
 const xboss = new CrossBoss({
   hub,
@@ -5121,10 +5164,15 @@ function battleBox(dt) {
   if (heat.on && (busy || idle)) {
     battleShown = true;
     const n = heat.numbers();
-    $('combo').textContent = n.combo >= 100000 ? fmtBig(n.combo) : fmt(n.combo);
-    $('tier').textContent = 'BATTLE';
-    $('mult').textContent = `×${fmtMult(n.mult)}`;
-    $('power').textContent = fmtBig(n.power);
+    // written only when they changed: each write is a change to the page (style, layout, the icon swap's observer)
+    const put = (id, s) => {
+      const el = $(id);
+      if (el.textContent !== s) el.textContent = s;
+    };
+    put('combo', n.combo >= 100000 ? fmtBig(n.combo) : fmt(n.combo));
+    put('tier', 'BATTLE');
+    put('mult', `×${fmtMult(n.mult)}`);
+    put('power', fmtBig(n.power));
     $('combo-box').classList.add('battle');
     $('combo-box').classList.toggle('cooling', heat.view.state === 'after');
     paintLanes();
@@ -5170,11 +5218,45 @@ function quietSeconds(now) {
 }
 
 let rainbowHue = 190;
+let cycT = 0; // seconds until --cyc is written again (CYC_STEP)
+// the rainbow's --cyc is written 10 times a second, not on every frame: each write has the whole page's style worked
+// out again (and on a phone, at every frame, that kept the CPU busy with nothing else happening)
+const CYC_STEP = 0.1;
 let mobileSyncT = 0;
 let heatShown = ''; // the --heat value last written (written again only when it changes)
+// A phone (the phone layout, or a finger as the pointer) draws 30 frames a second, not the screen's 60: the loop's
+// work (the arena, the effects overlay, the face, the HUD) runs on every other frame with the time of both, so
+// everything moves as fast as before and only the number of pictures halves (a phone's battery and heat)
+const PHONE_STEP = 1 / 30 - 0.004; // a little under, so every second frame at 60 Hz counts even with timer jitter
+const fingerPointer = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+// The frames in between are not asked for: asking for a frame, even one where the loop does nothing, has the browser
+// prepare and hand over a whole frame (on a phone's LOG page at rest that was most of the main thread's work). A
+// timer asks for the next frame PHONE_ASK before the next step is due, so the frame that comes is that step's (at
+// 60 Hz: asked about 23 ms after a step, after the frame in between has begun, even when that one begins late).
+const PHONE_ASK = 0.006;
+let stepAcc = 0;
+function nextFrame(now) {
+  if (mobile.on || fingerPointer) {
+    const wait = now + (PHONE_STEP - stepAcc - PHONE_ASK) * 1000 - performance.now();
+    if (wait > 1) {
+      setTimeout(() => requestAnimationFrame(loop), wait);
+      return;
+    }
+  }
+  requestAnimationFrame(loop);
+}
 function loop(now) {
-  const dt = Math.min(0.05, (now - lastT) / 1000);
+  const elapsed = Math.max(0, (now - lastT) / 1000);
   lastT = now;
+  if (mobile.on || fingerPointer) {
+    stepAcc += elapsed;
+    if (stepAcc < PHONE_STEP) {
+      nextFrame(now);
+      return;
+    }
+  } else stepAcc = elapsed;
+  const dt = Math.min(0.05, stepAcc);
+  stepAcc = 0;
   const quiet = quietSeconds(now);
   arena.waiting(quiet);
   // the battle's clock is the server's (it stops while some AI works quietly); this moves the S rank's moment and a
@@ -5191,7 +5273,11 @@ function loop(now) {
   if (tierNow >= 5) {
     // past RAINBOW MAX ("+N") the colours turn a little faster for every stage more (not in low-flash mode)
     rainbowHue = (rainbowHue + dt * (settings.lowFlash ? 12 : tierNow === 6 ? Math.min(240, 120 + heat.over() * 15) : 45)) % 360;
-    root.style.setProperty('--cyc', rainbowHue.toFixed(0));
+    cycT -= dt;
+    if (cycT <= 0) {
+      cycT = CYC_STEP;
+      root.style.setProperty('--cyc', rainbowHue.toFixed(0));
+    }
   }
   const kujiraOn = settings.kujira !== false;
   if (kujira.root.hidden === kujiraOn) kujira.root.hidden = !kujiraOn;
@@ -5220,7 +5306,7 @@ function loop(now) {
     appEl.style.transform = '';
     appShake = 0;
   }
-  requestAnimationFrame(loop);
+  nextFrame(now);
 }
 requestAnimationFrame(loop);
 
