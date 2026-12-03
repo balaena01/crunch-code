@@ -24,6 +24,7 @@ import skillsNs from './locales/skills.js';
 import casinoNs from './locales/casino.js';
 import questionNs from './locales/question.js';
 import gmasterNs from './locales/gmaster.js';
+import setupNs from './locales/setup.js';
 
 export const LANGS = [
   { id: 'ja', label: '日本語' },

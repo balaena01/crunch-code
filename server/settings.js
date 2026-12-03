@@ -85,14 +85,47 @@ function cleanModel(m) {
   return { id, label: short(m.label, 60) || id, vision: !!m.vision, efforts: efforts && efforts.some((e) => e !== 'off') ? efforts : null, ...(context >= 1000 && context <= 1e7 ? { context } : {}) };
 }
 
+// a data folder that holds sessions already (sessions/, or the older workspaces/): someone uses this one
+function hasSessions() {
+  return ['sessions', 'workspaces'].some((d) => {
+    try {
+      return fs.readdirSync(path.join(DATA_DIR, d)).length > 0;
+    } catch {
+      return false;
+    }
+  });
+}
+
+export const SETUP_STATES = ['done', 'later'];
+
 export class Settings {
   constructor() {
+    const existed = fs.existsSync(FILE);
     this.file = readFile();
     this.migrateLegacy();
     if (!this.file.providers || typeof this.file.providers !== 'object') this.file.providers = {};
     if (!Array.isArray(this.file.workspaces)) this.file.workspaces = [];
     if (!this.file.workspaces.includes(DEFAULT_WORKSPACE)) this.file.workspaces.unshift(DEFAULT_WORKSPACE);
     this.env = this.readEnv();
+    // the first-run setup (web/js/setup.js): offered once, to a new data folder (no config.json, no session). Kept as
+    // "pending" until it is done or put off, so a save in between (a folder added) does not lose it. A data folder
+    // someone already uses never gets it by itself (OPTIONS opens it). The mock provider (CRUNCH_PROVIDER=mock: the
+    // test servers and demos) is left alone
+    if (!existed && !hasSessions() && envOf('PROVIDER') !== 'mock' && !this.file.setup) this.file.setup = { state: 'pending' };
+  }
+
+  // whether the page opens the first-run setup by itself. CRUNCH_SETUP=on always (development), off never
+  get setupPending() {
+    const e = envOf('SETUP');
+    if (e !== undefined) return /^(on|1|true|yes)$/i.test(e.trim());
+    return !!(this.file.setup && this.file.setup.state === 'pending');
+  }
+
+  // done: the last step was finished; later: put off ("Later"). Either way it does not open by itself again
+  setSetup(state) {
+    if (!SETUP_STATES.includes(state)) throw keyed('err.setupState');
+    this.file.setup = { state, at: new Date().toISOString() };
+    this.save();
   }
 
   // the previous single-model OPTIONS wrote provider/model/baseURL/apiKey/vision at the top level
@@ -423,6 +456,8 @@ export class Settings {
       defaultWorkspace: DEFAULT_WORKSPACE,
       dataDir: DATA_DIR,
       autoApprove: envOf('AUTO_APPROVE') === '1',
+      // the first-run setup (web/js/setup.js): opens by itself while pending
+      setup: { pending: this.setupPending, state: (this.file.setup && this.file.setup.state) || null },
     };
   }
 }

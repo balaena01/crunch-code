@@ -30,12 +30,13 @@ export class OptionsMenu {
     Object.assign(this, { root, prefs, sfx, onPref, getSession, onRevoke, onExport, onTestAlert, onRequestOS, onModelsChanged: onModelsChanged || (() => {}), onInstructionsChanged: onInstructionsChanged || (() => {}), tick: tick || (() => {}) });
     root.innerHTML = `
       <div class="opt-card" role="dialog" aria-label="OPTIONS">
-        <div class="opt-head"><b>◆ OPTIONS</b><span class="opt-hint">${t('opt.hint')}</span><button class="chip icon opt-close" aria-label="${t('opt.close')}">✕</button></div>
+        <div class="opt-head"><b>◆ OPTIONS</b><span class="opt-hint">${t('opt.hint')}</span><button class="chip opt-setup" title="${t('setup.openTitle')}">${t('setup.open')}</button><button class="chip icon opt-close" aria-label="${t('opt.close')}">✕</button></div>
         <div class="opt-main"><nav class="opt-nav"></nav><div class="opt-body"></div></div>
       </div>`;
     this.nav = root.querySelector('.opt-nav');
     this.body = root.querySelector('.opt-body');
     root.querySelector('.opt-close').addEventListener('click', () => this.close());
+    root.querySelector('.opt-setup').addEventListener('click', () => this.onSetup());
     root.addEventListener('pointerdown', (e) => {
       if (e.target === root) this.close();
     });

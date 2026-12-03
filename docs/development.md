@@ -11,6 +11,13 @@ Crunch Code を直す人向けのメモ。使い方は [docs/guide](guide/README
 - `/?raid=demo`: RAID の流れを最初から最後まで再生する（`&seek=14&hold` で途中の場面を止めて見られる）
 - `?celebrate=1..5`: 指定した段階の当たり演出。`?tier=0..6`: 画面の色の段。`?finale=1..3`: 払い出しクライマックス
 - `?replay&seek=12`: 録画したターンの12秒地点まで一気に早送りする（特定の演出だけ繰り返し確認したいとき用）
+- `?setup`: 初回セットアップ（`web/js/setup.js`）を開いた状態で起動する。`?setup=2`・`?setup=3` で 2・3 番目のステップから。サーバーの「済んだ」の記録は変えない（「あとで」「はじめる」を押したときだけ変わる）
+
+## 初回セットアップを自動で出す条件
+
+- サーバーが起動したときに、データフォルダに `config.json` もセッション（`sessions/`・古い `workspaces/`）もなければ、設定に `setup: { state: "pending" }` を持つ（`server/settings.js`）。ページは起動時に `/api/config` の `setup` を見て開く。
+- 「はじめる」で `done`、「あとで」で `later` になり（`PUT /api/settings` の `setup`）、もう自動では開かない。
+- `CRUNCH_PROVIDER=mock`（テスト用のサーバー・デモ）では pending にしない。`CRUNCH_SETUP=on` でいつも開き、`off` で開かない。空のデータフォルダで画面を確かめるときは `CRUNCH_SETUP=on`（`scripts/lib/testserver.mjs` の `startServer` の `env`）か `?setup`。
 
 ## 作業中の指示を試す（本物のモデルなし）
 
