@@ -376,10 +376,13 @@ function makeUnit(ws, redirects, src, env) {
 }
 
 // the variables a command gives a value to (the home skills' guard, commandWrites): S=…, a for loop's name,
-// export / declare / local / set, PowerShell's $S = … → { names, src } (src: the words that give it)
+// export / declare / local / set, PowerShell's $S = … → { names, vals, src } (src: the words that give it; vals: each
+// name's value as { text, alt } with a command's output shown as $( ), or null when it is not one word)
 const DECLARES = new Set(['export', 'declare', 'local', 'typeset', 'readonly', 'set']);
 const PS_ASSIGN = /^\$[A-Za-z_][A-Za-z0-9_]*$/;
 const assignName = (w) => w.split('=')[0];
+const subShown = (t) => String(t).split(NUL).join('$( )');
+const assignValue = (w) => ({ text: subShown(w.text.slice(w.text.indexOf('=') + 1)), alt: subShown(w.alt.slice(w.alt.indexOf('=') + 1)) });
 
 // one simple command → its unit (and the units inside it); returns the folder the next command runs in
 function emitCommand(words, redirects, src, dialect, env, out) {
@@ -391,7 +394,7 @@ function emitCommand(words, redirects, src, dialect, env, out) {
   }
   const first = ws[0].alt.toLowerCase();
   if (!ws[0].quoted && (SH_END.test(first) || first === 'for' || first === 'select' || first === 'case')) {
-    if ((first === 'for' || first === 'select') && ws[1]) out.assigns.push({ names: [ws[1].alt], src });
+    if ((first === 'for' || first === 'select') && ws[1]) out.assigns.push({ names: [ws[1].alt], vals: [null], src });
     if (redirects.length) out.units.push({ progs: new Set(), prog: '', args: [], redirects, src, cwd: env.cwd, via: env.via });
     return env.cwd;
   }
@@ -404,20 +407,20 @@ function emitCommand(words, redirects, src, dialect, env, out) {
   let k = 0;
   while (k < ws.length - 1 && ASSIGN.test(ws[k].alt)) k++;
   if (ASSIGN.test(ws[k].alt) && k === ws.length - 1) {
-    out.assigns.push({ names: ws.map((w) => assignName(w.alt)), src });
+    out.assigns.push({ names: ws.map((w) => assignName(w.alt)), vals: ws.map(assignValue), src });
     return env.cwd; // only assignments
   }
-  if (k) out.assigns.push({ names: ws.slice(0, k).map((w) => assignName(w.alt)), src });
+  if (k) out.assigns.push({ names: ws.slice(0, k).map((w) => assignName(w.alt)), vals: ws.slice(0, k).map(assignValue), src });
   ws = ws.slice(k);
   const unit = makeUnit(ws, redirects, src, env);
   if (DECLARES.has(unit.prog)) {
-    const names = unit.args.filter((w) => ASSIGN.test(w.alt)).map((w) => assignName(w.alt));
-    if (names.length) out.assigns.push({ names, src });
+    const given = unit.args.filter((w) => ASSIGN.test(w.alt));
+    if (given.length) out.assigns.push({ names: given.map((w) => assignName(w.alt)), vals: given.map(assignValue), src });
   }
   // PowerShell's $S = …: a value given, not a program run (its right side's commands are units of their own)
   if (PS_ASSIGN.test(ws[0].alt) && ws[1] && ws[1].alt === '=') {
     unit.assign = true;
-    out.assigns.push({ names: [ws[0].alt.slice(1)], src });
+    out.assigns.push({ names: [ws[0].alt.slice(1)], vals: [null], src });
   }
   pushUnit(out, unit);
   // a variable as the program, or among the words of a program that may write or run: what it holds is decided
@@ -505,7 +508,7 @@ function descend(unit, ws, dialect, env, out) {
 }
 
 // → { units, opaque: [{ text, via, line? (the whole line: a variable among a program's words), code? (node -e …),
-// heredoc? }], assigns: [{ names, src }] }
+// heredoc? }], assigns: [{ names, vals, src }] }
 export function parseCommand(command, dialect = 'both', cwd = null) {
   const out = { units: [], opaque: [], assigns: [] };
   const line = String(command || '');
@@ -519,7 +522,7 @@ export function parseCommand(command, dialect = 'both', cwd = null) {
 const slashes = (s) => String(s).replace(/\\+/g, '/');
 
 // a path written in a command → its absolute path, or null (a variable, or relative with no known folder)
-function placeWord(word, cwd) {
+export function placeWord(word, cwd) {
   let s = String(word || '').replace(new RegExp(NUL, 'g'), '');
   if (!s || hasVarText(s) || s === '-') return null;
   // Git Bash writes C:\Users\… as /c/Users/…: only Windows reads it that way (elsewhere /c is a real folder)
@@ -657,7 +660,10 @@ function pathWords(unit) {
 //   fed       [prog]           a program that may write, fed by xargs / parallel (its paths come from the pipe)
 //   codes     [{ text, cwd }]  code given as text (node -e, python -c …)
 //   others    [text]           the rest that can't be read (a heredoc, an open quote, too deep, cmd's if / for)
-//   assigns   [{ names, src }] the variables the command gives a value to }
+//   assigns   [{ names, vals, src }] the variables the command gives a value to
+//   words     [{ text, alt, abs, script, src }] the path words written plainly (no variable, no command's output),
+//                              read or written, with where they are (abs: from the word as written and without its
+//                              escapes) and whether it is the script a program runs }
 const RUNNERS = /^(node|nodejs|deno|bun|python[\d.]*|py|pythonw|ruby|perl|php|bash|sh|zsh|dash|ksh|fish|pwsh|powershell|tsx|ts-node)$/;
 const VAR_ONLY = /^"?(\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[^%\s]+%)"?$/;
 // a unit a program in front starts at each of its words (timeout 300 node …): one that starts at a number (300, 5s)
@@ -670,11 +676,13 @@ export function commandWrites(command, dialect = 'both', cwd = null) {
   const varWords = [];
   const varProgs = [];
   const fed = [];
+  const words = [];
   const led = new Set(); // a program in front whose real program was taken already: its later units are that one's words
   for (const u of parsed.units) {
     if (u.assign) continue;
-    if (u.prog && (CD.has(u.prog) || WRAPPERS.has(u.prog) || (u.args[0] && WRAPPERS2.has(`${u.prog} ${u.args[0].alt.toLowerCase()}`)))) continue;
-    let real = !u.prog || !NOT_A_PROGRAM.test(u.prog);
+    // cd and a program in front change no file themselves; their redirects do (timeout 60 node a.mjs > out.txt)
+    const front = !!(u.prog && (CD.has(u.prog) || WRAPPERS.has(u.prog) || (u.args[0] && WRAPPERS2.has(`${u.prog} ${u.args[0].alt.toLowerCase()}`))));
+    let real = !front && (!u.prog || !NOT_A_PROGRAM.test(u.prog));
     const last = (u.via || [])[u.via.length - 1];
     if (real && last && (WRAPPERS.has(last) || WRAPPERS2.has(last) || last === 'find -exec')) {
       const key = `${u.src}\n${u.via.join('\n')}`;
@@ -685,23 +693,29 @@ export function commandWrites(command, dialect = 'both', cwd = null) {
     if (real && u.prog && (u.via || []).some((v) => v === 'xargs' || v === 'parallel') && !onlyReads(u)) fed.push(u.prog);
     const redirects = (u.redirects || []).length;
     let script = !!(u.prog && RUNNERS.test(u.prog));
+    // code given as text (node -e, bash -c, pwsh -Command): its first word is that code, not a script's path
+    const coded = script && (codeTexts(u.prog, u.args).length > 0 || u.args.some((w) => (SH.test(u.prog) && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w.alt)) || PWSH_COMMAND.test(w.alt) || PWSH_ENCODED.test(w.alt)));
     pathWords(u).forEach((pw, k) => {
-      if (!pw.write) return;
-      if (script && k >= redirects) {
-        script = false; // the script it runs
-        return;
-      }
-      const abs = placeWord(pw.word.text, u.cwd);
+      const redirect = k < redirects;
+      // a unit that runs nothing (timeout's "300 node …", the words after node "$S"): its words are the real
+      // program's, read in that program's unit. A program in front: only its redirects
+      if (front ? !redirect : !real) return;
+      const ran = script && !redirect && pw.write; // the script it runs
+      if (ran) script = false;
+      const text = pw.word.text;
       // a command's output as the word ("$(ls -d …)"): decided when it runs, like a variable (sub)
-      const sub = pw.word.text.includes(NUL);
-      if (abs) paths.push(abs);
-      else if (real && (sub || hasVarText(pw.word.text))) varWords.push({ text: pw.word.text.split(NUL).join('$( )'), cwd: u.cwd, sub });
+      const sub = text.includes(NUL);
+      const abs = sub || hasVarText(text) ? [] : [...new Set([placeWord(text, u.cwd), placeWord(pw.word.alt, u.cwd)].filter(Boolean))];
+      if (abs.length) words.push({ text, alt: pw.word.alt, abs, script: ran && !coded, src: u.src });
+      if (!pw.write || ran) return;
+      if (abs.length) paths.push(...abs);
+      else if (sub || hasVarText(text)) varWords.push({ text: subShown(text), cwd: u.cwd, sub });
       else if (pw.word.alt && !hasVarText(pw.word.alt)) rels.push(pw.word.alt);
     });
   }
   const codes = parsed.opaque.filter((o) => o.code).map((o) => ({ text: o.text, cwd: o.cwd || null }));
   const others = parsed.opaque.filter((o) => !o.code && !o.line).map((o) => o.text);
-  return { paths, rels, opaque: parsed.opaque.map((o) => o.text), varWords, varProgs, fed, codes, others, assigns: parsed.assigns };
+  return { paths, rels, opaque: parsed.opaque.map((o) => o.text), varWords, varProgs, fed, codes, others, assigns: parsed.assigns, words };
 }
 
 // ── command shapes ──────────────────────────────────────────────────────

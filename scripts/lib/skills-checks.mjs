@@ -427,7 +427,39 @@ async function skillsGuardChecks({ check }) {
   const wronglyHit = notWrites.filter(as).map((c) => c.slice(0, 70));
   const missed = writes.filter((c) => !as(c)).map((c) => c.slice(0, 70));
   check(!wronglyHit.length && !missed.length, `the home skills through a variable, a loop, xargs, a command's output and code: reading and running are not writes, writing is (wrongly asked: ${wronglyHit.join(' | ') || 'none'}; missed: ${missed.join(' | ') || 'none'})`);
-  const viaLink = path.join(sk.LINKS_ROOT, 'abc-1', '.claude', 'skills', 'my-home', 'SKILL.md');
+  // a folder with the data folder's name somewhere else (a repository's own .crunch-code/skills): running its script
+  // or naming it in full does not make a value decided when the command runs ("$T", "$(mktemp -d)") a write; a
+  // relative path, cd, Git Bash's /c/… or a program in front that reaches the home folder still is (five commands
+  // stopped sessions on 2026-12-03)
+  const dataName = path.basename(path.dirname(sk.SKILLS_DIR));
+  const repoNext = path.join(path.dirname(path.dirname(sk.SKILLS_DIR)), 'some-repo'); // a repository next to the data folder
+  const G = (process.platform === 'win32' ? path.dirname(sk.SKILLS_DIR).replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, l) => `/${l.toLowerCase()}`) : path.dirname(sk.SKILLS_DIR)); // as Git Bash writes it
+  const repoScript = `${dataName}/skills/test-server-scenario/scripts/scenario.mjs`;
+  const repoReads = [
+    `S=${G}/scratch/c79; timeout 240 node ${repoScript} --root $S/head-copy --check $S/rotate-check.mjs 2>&1 | grep "passed\\|failed"; timeout 240 node ${repoScript} --check $S/rotate-check.mjs 2>&1 | tail -12`,
+    `S=${G}/skill-links/a-b-c/.claude/skills/screen-check/scripts/studio-shot.mjs; ls "$S"; timeout 400 node "$S" --out ${G}/scratch/s1/shots --char x -- --phone; echo "exit=$?"`,
+    `R=$(node -e "console.log(require('fs').realpathSync('${L}/a-b-c/.claude/skills/screen-check/scripts/studio-shot.mjs'))"); timeout 400 node "$R" --out "${G}/scratch/s1" 2>&1 | tail -8`,
+    `timeout 240 node ${repoScript} --check $SCRATCH/rotate-check.mjs 2>&1 | tail -12`,
+    `node scripts/check.js 2>&1 | grep -v "^ok " | head -3; node ${repoScript} --out "$(mktemp -d)"`,
+    `node ${repoNext.replace(/\\/g, '/')}/${repoScript} --out "$OUT"`,
+    `timeout 60 node ${fwd}/scripts/run.mjs --phone`,
+  ];
+  const repoWrites = [
+    `rm -rf ../${dataName}/skills/x`,
+    `cd .. && rm -rf ${dataName}/skills/x`,
+    `S=${dataName}/skills/x; cd ..; rm -rf "$S"`,
+    `cd "$X" && rm -rf ${dataName}/skills/x`,
+    `S=${G}/skills/x; rm -rf "$S"`,
+    `S=${G}/skill-links/a/.claude/skills/x/scripts/a.mjs; timeout 60 node "$S" --out "$(dirname "$S")/out"`,
+    `S=${dataName}/skills/x; Join-Path $HOME $S | Remove-Item -Recurse`,
+    `timeout 60 node a.mjs > ${fwd}/out.txt`,
+    `node -e "console.log(require('path').join(require('os').homedir(), '${dataName}/skills/x'))" > /tmp/p; rm -rf "$(cat /tmp/p)"`,
+  ];
+  const fromRepo = (c) => !!skillsHomeWrite({ kind: 'command', command: c, dialect: 'both', cwd: repoNext });
+  const repoHit = repoReads.filter(fromRepo).map((c) => c.slice(0, 70));
+  const repoMissed = repoWrites.filter((c) => !fromRepo(c)).map((c) => c.slice(0, 70));
+  check(!repoHit.length && !repoMissed.length, `a repository's own skills folder: running its script with a value decided at run time is not a write; a path that reaches the home folder is (wrongly asked: ${repoHit.join(' | ') || 'none'}; missed: ${repoMissed.join(' | ') || 'none'})`);
+  const viaLink =path.join(sk.LINKS_ROOT, 'abc-1', '.claude', 'skills', 'my-home', 'SKILL.md');
   const repoSkill = path.join(os.tmpdir(), 'some-repo', '.crunch-code', 'skills', 'x', 'SKILL.md');
   check(!!skillsHomeWrite({ kind: 'write', paths: [path.join(d, 'SKILL.md')] }) && !!skillsHomeWrite({ kind: 'write', paths: [viaLink] }) && !!skillsHomeWrite({ kind: 'command', command: `rm -rf ${path.join(sk.SKILLS_DIR, 'my-home').replace(/\\/g, '/')}`, dialect: 'posix', cwd: os.tmpdir() }) && !skillsHomeWrite({ kind: 'write', paths: [repoSkill] }) && !skillsHomeWrite({ kind: 'command', command: 'rm -rf .crunch-code/skills/x', dialect: 'posix', cwd: path.join(os.tmpdir(), 'some-repo') }) && !skillsHomeWrite({ kind: 'write', paths: [path.join(os.tmpdir(), 'x.txt')] }) && !skillsHomeWrite({ kind: 'read', paths: [path.join(d, 'SKILL.md')] }), 'a file write in the home skills (or through a folder of links) is one; a repository\'s .crunch-code/skills, elsewhere, or a read, is not');
 
