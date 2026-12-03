@@ -1,22 +1,174 @@
 [
   {
+    "date": "2026-12-02",
+    "tag": null,
+    "items": [
+      {
+        "type": "skill",
+        "ja": "スキル: 手順の説明（SKILL.md）とスクリプトを入れたフォルダを、どの AI にも渡す。AI が使うたびに、カードの LV が上がる",
+        "en": "Skills: folders with a SKILL.md and scripts, handed to every agent; a card levels up as the AI uses it"
+      },
+      {
+        "type": "skill",
+        "ja": "同じ手順をくり返したターンのあと、スキルの候補を知らせる。「スキルにする」で、AI が別の小さなセッションで書いて試す。入れると決めるまで、リポジトリにも自分のスキルにも書かない",
+        "en": "After a turn that repeats steps, a skill candidate shows; MAKE SKILL has the AI write and try it in a small session of its own, and nothing is written to the repository or your skills until you install it"
+      },
+      {
+        "type": "skill",
+        "ja": "スキル・ルール・禁則事項の置き場所を、リポジトリの .crunch-code/ にまとめた。自分のスキルへの書き込みは、どのモードでも毎回ボスで聞く",
+        "en": "Skills, rules and prohibitions live in one place in the repository, .crunch-code/; writing to your own skills asks with a boss every time, in every mode"
+      },
+      {
+        "type": "ui",
+        "ja": "AI の作業中も、入力欄に書ける。「次に回す」は今のターンのあとに送り（3つまで預かる）、「今伝える」は今のターンの AI に足す",
+        "en": "Write while the AI works: QUEUE sends it after this turn (up to three wait), TELL NOW adds it to the turn in progress"
+      },
+      {
+        "type": "raid",
+        "ja": "PARTY の計画は、セッションの AI が、それまでの会話をふまえて書く。RAID の最中は、ASK でセッションの AI に質問できる",
+        "en": "The session's own AI writes the PARTY plan with your conversation in mind; during a RAID, ASK puts a question to it"
+      },
+      {
+        "type": "raid",
+        "ja": "RAID のワーカーごとに、一時ファイル用のフォルダを渡す。中のファイルは、ワーカーのログで見られる",
+        "en": "Each RAID worker gets a folder for temporary files, and its files show in the worker's log"
+      },
+      {
+        "type": "game",
+        "ja": "バトルを1つにした。全部のセッションの出来事が、1つの倍率・COMBO・色の段階に入る。PC とスマホで同じ数が見える",
+        "en": "One battle for every session: all of them feed one multiplier, combo and colour stage, and the PC and the phone show the same numbers"
+      },
+      {
+        "type": "game",
+        "ja": "Cr・LV・STREAK・SHOP をサーバーに残す。PC とスマホで、記録は1つ",
+        "en": "Cr, level, STREAK and the SHOP are kept on the server: the PC and the phone share one record"
+      },
+      {
+        "type": "game",
+        "ja": "GOALS: 8つの目標に、終わりのない段階がある。段階ごとに Cr が1回入る。RECORDS で GOALS・STATS・TOOL DEX を見る",
+        "en": "GOALS: eight goals with steps that never end, each step paying Cr once; RECORDS shows GOALS, STATS and the TOOL DEX"
+      },
+      {
+        "type": "game",
+        "ja": "ボスに答えると、待っていた間に冷めた分が、BOSS DEFEAT BONUS（拒否なら DODGE BONUS）として戻る",
+        "en": "Answer a boss and what cooled while it waited comes back as the BOSS DEFEAT BONUS (DODGE BONUS when you refuse)"
+      },
+      {
+        "type": "ui",
+        "ja": "ファイルを変えたツールの行に「± DIFF」が付く。変わった行を、横の列に出す",
+        "en": "± DIFF on a tool row that changed a file: the changed lines, in the side column"
+      },
+      {
+        "type": "ui",
+        "ja": "終わったターンの文字は、終わったときの色の段階のまま残る",
+        "en": "A finished turn's text keeps the colour stage it ended at"
+      },
+      {
+        "type": "fix",
+        "ja": "Claude Code の裏の作業は、OPTIONS で上限を決めない限り、時間では止めない。そのあいだ、タブに BACKGROUND と出る",
+        "en": "Claude Code’s background work is never stopped by time unless you set a limit in OPTIONS; meanwhile the tab says BACKGROUND"
+      },
+      {
+        "type": "phone",
+        "ja": "スマホの入力欄は、触るまで1行。その分、LOG が広い。MENU → LOG → STATUS のページは、どちら向きにも1周する",
+        "en": "On a phone, the input stays one line until you tap it, so the LOG gets the room; the MENU → LOG → STATUS pages loop both ways"
+      },
+      {
+        "type": "speed",
+        "ja": "長く動いているターンに途中から入るのが速くなった（遅い回線のスマホで 5.7 秒 → 2.0 秒）",
+        "en": "Joining a long running turn is faster: 5.7 s → 2.0 s on a phone with a slow link"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-01",
+    "tag": null,
+    "items": [
+      {
+        "type": "boss",
+        "ja": "別のセッションのボスが、カードになって今の画面に出る。セッションを移らずに答えられる。待っている承認は BOSS QUEUE に全部並ぶ",
+        "en": "A boss in another session slides in as a card, so you answer it without switching; the BOSS QUEUE lists every waiting approval"
+      },
+      {
+        "type": "boss",
+        "ja": "禁則事項: .crunch/prohibitions.json に書いた操作は、フルアクセスでも止まり、黄色と黒の警告が出る",
+        "en": "Prohibitions: an action listed in .crunch/prohibitions.json stops even in full access, with a yellow-and-black warning"
+      },
+      {
+        "type": "ui",
+        "ja": "どの場面でも ARENA を叩くと Cr が入る。続けて叩くと TAP RUSH で倍率が上がり、最大は GOD HAND の ×6",
+        "en": "A tap on the ARENA pays Cr in every scene; TAP RUSH raises the multiplier up to GOD HAND ×6"
+      },
+      {
+        "type": "ui",
+        "ja": "SKILL CAST の針は、当て続けると CAST CHAIN で倍率が上がる。長いツールは GRAND CAST になり、時間がたつごとに魔法陣が1段階ずつ大きくなる",
+        "en": "The SKILL CAST needle builds a CAST CHAIN; a long tool call becomes a GRAND CAST whose magic circle gets a stage bigger as time passes"
+      },
+      {
+        "type": "ui",
+        "ja": "AI からなにも届かない間も、何秒待っているかを ARENA に出す（WAITING・THINKING）",
+        "en": "While nothing comes from the AI, the ARENA shows for how many seconds (WAITING, THINKING)"
+      },
+      {
+        "type": "boss",
+        "ja": "ALWAYS で通るのは、先頭が同じコマンドだけ。セッションと一緒に保存し、再起動しても残る",
+        "en": "ALWAYS allows only commands with the same head, and is saved with the session across restarts"
+      },
+      {
+        "type": "phone",
+        "ja": "スマホでアプリを裏に回しても、戻れば続きからつながる。TURN FAILED にならない",
+        "en": "Put the app in the background on your phone and it reconnects where it left off, without TURN FAILED"
+      },
+      {
+        "type": "speed",
+        "ja": "何もしていない画面の CPU 使用率を下げた（デスクトップで 35% → 14%）。見えていない ARENA は描かない",
+        "en": "The idle screen uses less CPU (35 % → 14 % on a desktop), and an arena that is off screen is not drawn"
+      },
+      {
+        "type": "boss",
+        "ja": "コマンドのボスに、そのコマンドが何をするかの1行が出る。書くのは裏方の小さいモデル（GUILD → SETTINGS で選ぶ）で、ボスはその1行を待たない",
+        "en": "A command's boss gets one line on what the command does, written by a small backstage model (chosen in GUILD → SETTINGS); the boss never waits for it"
+      },
+      {
+        "type": "boss",
+        "ja": "新しいセッションの最初の指示で、CLAUDE.md と AGENTS.md から禁則事項の候補を作る。1つずつ、入れる・直して入れる・入れないを選ぶ",
+        "en": "At a new session's first prompt, prohibition candidates come from CLAUDE.md and AGENTS.md; for each one, you add it, fix and add it, or leave it out"
+      },
+      {
+        "type": "boss",
+        "ja": "ALWAYS で答えると、同じセッションで待っていた、先頭が同じコマンドも一緒に通る",
+        "en": "An ALWAYS answer also lets through the same session's waiting commands with the same head"
+      },
+      {
+        "type": "fix",
+        "ja": "Claude Code が裏で作業を続けている間も、質問に答えられる（「The user doesn’t want…」で止まらない）",
+        "en": "While Claude Code’s background work runs, its questions still get answered (no more “The user doesn’t want…”)"
+      },
+      {
+        "type": "ui",
+        "ja": "別の端末で始めたターンにも、開いているページがそのまま合流する",
+        "en": "A page with a session open joins a turn started on another device, without reopening"
+      }
+    ]
+  },
+  {
     "date": "2026-11-30",
     "tag": "kernel-v0.3.0",
     "items": [
       {
         "type": "swarm",
-        "ja": "Swarm モード（第1回・試作）: AI たちが自分で仕事を引き受けたり頼んだりしながら、アリーナで動く。全部の動きはカーネルを通る",
-        "en": "Swarm mode, round 1 (preview): agents take on and hand off work by themselves on the arena, every move through the kernel"
+        "ja": "Swarm モード（第1回・試作）: AI たちが自分で仕事を引き受けたり頼んだりしながら、アリーナで動く。全部の操作はカーネルを通る",
+        "en": "Swarm mode, round 1 (preview): agents take on and hand off work by themselves on the arena, every operation through the kernel"
       },
       {
         "type": "kernel",
-        "ja": "カーネル v0.3: Lean で証明したルールが 29 個に。資源やマージの待ちも含めて輪にならないこと、いつでも仕事が進むこと、関係ない作業は同時に進められることを証明した",
-        "en": "Kernel v0.3: 29 proved rules, including no circular waits across resources and merges, real progress, and independent work running at once"
+        "ja": "カーネル v0.3: Lean で証明した定理が 29 個に。資源やマージの待ちも含めて「だれがだれを待つか」をたどっても同じタスクに戻らないこと、終わっていない仕事があれば状態を進める操作が通ること、互いを待たない操作はどちらの順でも同じ状態になることを証明した",
+        "en": "Kernel v0.3: 29 proved theorems. Following who waits for whom (resources and merges included) never leads back to the same task; while work is unfinished, an operation that moves a task goes through; operations on tasks that do not wait for each other end in the same state in either order"
       },
       {
         "type": "kernel",
-        "ja": "RAID の強制モード: 全部の動きでカーネルの「はい」を待つ。カーネルがなければ動かない",
-        "en": "Enforced mode for RAID: every move waits for the kernel’s yes; without a kernel, it does not run"
+        "ja": "RAID の強制モード: 操作ごとにカーネルの許可を待つ。カーネルがなければ動かない",
+        "en": "Enforced mode for RAID: every operation waits for the kernel to accept it; without a kernel, it does not run"
       },
       {
         "type": "kernel",
@@ -25,18 +177,53 @@
       },
       {
         "type": "boss",
-        "ja": "GUILD → KERNEL にレリックが並び、カーネルが手を断るとアリーナに盾が出る",
-        "en": "Relics in GUILD → KERNEL, and a shield on the arena when the kernel refuses a move"
+        "ja": "GUILD → KERNEL にレリックが並び、カーネルが操作を断るとアリーナに盾が出る",
+        "en": "Relics in GUILD → KERNEL, and a shield on the arena when the kernel refuses an operation"
       },
       {
         "type": "equip",
-        "ja": "Codex でも装備が使える。MCP の道具を使う前に必ず聞く",
+        "ja": "Codex でも装備が使える。MCP のツールを使う前に必ず聞く",
         "en": "Codex can wear equipment too, and always asks before an MCP tool"
       },
       {
         "type": "boss",
         "ja": "STUCK: 同じ失敗が続くと知らせる。3回目はくじらがカットインする",
         "en": "STUCK: a warning when the same call keeps failing; Kujira cuts in on the third"
+      },
+      {
+        "type": "equip",
+        "ja": "装備を AI に探させる・作らせる: 名前から公式の MCP サーバーを探す。させたいことを書くと、新しいサーバーを書く。試して、コードを読んでから入れる",
+        "en": "The equipment forge: the AI finds the official MCP server by name, or writes a new one from what you want it to do; you test it and read its code before installing"
+      },
+      {
+        "type": "equip",
+        "ja": "URL でつなぐ MCP サーバー（Streamable HTTP）も装備にできる。トークンは書き込み専用の値に移す",
+        "en": "MCP servers over HTTP (Streamable HTTP) as equipment; a token moves to a write-only value"
+      },
+      {
+        "type": "boss",
+        "ja": "GitHub の装備には、専用のボス REPO KRAKEN が出る",
+        "en": "The GitHub equipment gets its own boss: REPO KRAKEN"
+      },
+      {
+        "type": "ui",
+        "ja": "USAGE: 各エージェントの使用量と上限を1つの画面に出す。枠がいつ 100% になるかの予測と、7日分のグラフつき",
+        "en": "USAGE: every agent’s usage and limits on one screen, with when each window reaches 100 % and a 7-day graph"
+      },
+      {
+        "type": "equip",
+        "ja": "装備のツールが返した画像を、LOG に出す",
+        "en": "Pictures returned by equipment tools show in the LOG"
+      },
+      {
+        "type": "swarm",
+        "ja": "Swarm（開発中）: AI ごとに自分の git worktree で書き、最後に1回だけフォルダにマージする",
+        "en": "Swarm (in development): each AI writes in its own git worktree, merged into the folder once at the end"
+      },
+      {
+        "type": "phone",
+        "ja": "iPhone で止まった音が、次に画面に触れると戻る",
+        "en": "On iPhone, sound that stopped comes back at the next touch"
       }
     ]
   },
@@ -46,7 +233,7 @@
     "items": [
       {
         "type": "equip",
-        "ja": "装備: GitHub などの MCP サーバーを AI の道具にできる。1ターンあたりの重さ（トークン）つき",
+        "ja": "装備: GitHub などの MCP サーバーを AI のツールにできる。1ターンあたりの重さ（トークン）つき",
         "en": "Equipment: MCP servers such as GitHub become tools for the AI, each with its weight in tokens per turn"
       },
       {
