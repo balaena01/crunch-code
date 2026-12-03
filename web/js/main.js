@@ -1202,6 +1202,10 @@ function viewEvent(v, ev) {
     case 'gm.notice':
       v.gmNotice(ev);
       break;
+    // GameMaster's conversation started anew: its earlier one went in front of the prompt (server/gm/host.js carryFor)
+    case 'gm.carry':
+      v.gmCarry(ev);
+      break;
     // a prompt told to the running turn (TELL NOW), then read by the AI, or moved to the next turn when the turn
     // ended before the AI read it
     case 'steer':

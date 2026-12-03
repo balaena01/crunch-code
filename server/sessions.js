@@ -1058,9 +1058,27 @@ export class SessionStore {
       try {
         // a harness keeps its own conversation; we keep its id per harness to resume it next turn
         const harnessSession = model.provider === 'harness' ? (s.harnessSessions || {})[model.harness] || null : null;
-        const onHarnessSession = (hid) => {
+        // GameMaster on a harness whose conversation starts anew without the user asking (its folder moved, another
+        // AI took over: no conversation of this harness; or the old one could not be resumed: the harness says fresh
+        // before it reads the prompt): its earlier conversation from the LOG goes in front of this prompt
+        // (server/gm/host.js carryFor) — only in what the harness reads, never in the session's own messages
+        // (the copy the runner gets is made right before it runs: the prompt may be added late, after the rules check)
+        let runMessages = null;
+        const gmHarness = isGm && model.provider === 'harness';
+        let carried = false;
+        const carry = (why) => {
+          if (!gmHarness || carried || !runMessages || !runMessages.length) return;
+          const c = this.gm.carryFor(s, why);
+          if (!c) return;
+          carried = true;
+          const last = runMessages[runMessages.length - 1];
+          last.content = typeof last.content === 'string' ? `${c.text}\n\n${last.content}` : Array.isArray(last.content) ? [{ type: 'text', text: c.text }, ...last.content] : last.content;
+          emit({ type: 'gm.carry', count: c.count, total: c.total, why });
+        };
+        const onHarnessSession = (hid, info) => {
           if (model.provider !== 'harness' || !hid) return;
           s.harnessSessions = { ...(s.harnessSessions || {}), [model.harness]: hid };
+          if (info && info.fresh && harnessSession) carry('lost');
         };
         const replyLang = resolveReplyLang(this.settings.replyLang, uiLang);
         if (rulesFirst) {
@@ -1091,7 +1109,18 @@ export class SessionStore {
           // ask: the AI's choice cards wait for the user in this turn (a RAID, a Swarm and the desk get none)
           // GameMaster: its tools (MCP for a harness, direct for our loop and the mock), its rules, its approvals
           const gmSet = isGm ? this.gm.turnSetup(s, run, { model, kit, approve, uiLang }) : null;
-          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), notice, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}) });
+          runMessages = s.messages.slice();
+          if (gmHarness && runMessages.length) {
+            runMessages[runMessages.length - 1] = { ...runMessages[runMessages.length - 1] }; // (its prompt: its own copy)
+            if (!harnessSession) carry('new');
+          }
+          await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), notice, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}) });
+          // Claude Code could not find the conversation it was asked to resume (it stops with an error before it
+          // reads the prompt): GameMaster forgets that id, so its next turn starts anew with its earlier conversation
+          if (gmHarness && harnessSession && run.error && /no conversation found|session .*not found/i.test(run.error) && (s.harnessSessions || {})[model.harness] === harnessSession) {
+            const { [model.harness]: gone, ...rest } = s.harnessSessions; // eslint-disable-line no-unused-vars
+            s.harnessSessions = rest;
+          }
         }
       } catch (err) {
         if (!run.ac.signal.aborted) emit({ type: 'error', message: err && err.key ? msg(uiLang, err.key, err.vars || {}) : String((err && err.message) || err) });

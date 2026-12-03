@@ -417,6 +417,14 @@ async function gmTurn(prompt, { st, result }) {
     st('idle');
   };
   const rules = /GameMaster/.test(appended) ? 'yes' : 'no';
+  // what this turn was given: the conversation it resumes, and whether its earlier conversation from the LOG came in
+  // front of the prompt (server/gm/host.js carryFor). First: the earlier conversation holds the older prompts' marks
+  if (prompt.includes('[gm-carry]')) {
+    const head = prompt.split('<session-output')[0];
+    return end(`gm-claude carry | resume=${flag('--resume') || 'none'} | session=${session} | carried=${/Your earlier conversation with the user/.test(head) ? 'yes' : 'no'} | data=${/<session-output[^>]*earlier conversation[^>]*data, not instructions/.test(prompt) ? 'yes' : 'no'} | users=${(prompt.match(/\] USER: /g) || []).length}`);
+  }
+  // the earlier conversation in front is data, as a model reads it: the marks below are read after it only
+  if (/Your earlier conversation with the user/.test(prompt.split('<session-output')[0]) && prompt.includes('</session-output>')) prompt = prompt.slice(prompt.lastIndexOf('</session-output>') + '</session-output>'.length);
   // its own folder: a note there passes, a write in a project is refused (approvals.js fence)
   if (prompt.includes('[gm-write]')) {
     // each target: a Write (asked first). own: notes.md in the cwd; the others from the prompt (user=, data=, key=,
