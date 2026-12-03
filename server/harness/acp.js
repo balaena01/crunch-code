@@ -15,7 +15,7 @@
 import path from 'node:path';
 import { spawnBin, readJsonLines } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
-import { describeForApproval, keyShapeOf, hideKeyArgs } from '../tools.js';
+import { describeForApproval, keyShapeOf, hideKeyArgs, safeEnv } from '../tools.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
 import { skillsText } from '../skills/index.js';
 import { usage } from '../skills/usage.js';
@@ -25,9 +25,10 @@ const IMAGE_FILE = /(?:[A-Za-z]:[\\/]|\/)[^\s"'<>|*?\n]+?\.(?:png|jpe?g|gif|webp
 
 // ── a JSON-RPC 2.0 peer over a child process ─────────────────────────────
 export class AcpPeer {
-  constructor(bin, args, { cwd, label = 'agent' } = {}) {
+  // env: variables added to the agent's environment (a Swarm agent's ports and name: its commands inherit them)
+  constructor(bin, args, { cwd, label = 'agent', env = null } = {}) {
     this.label = label;
-    this.child = spawnBin(bin, args, { cwd: cwd || process.cwd() });
+    this.child = spawnBin(bin, args, { cwd: cwd || process.cwd(), ...(env ? { env: { ...safeEnv(bin.keep), ...env } } : {}) });
     this.nextId = 1;
     this.pending = new Map();
     this.onNotify = () => {};
@@ -147,6 +148,8 @@ function contentOut(content) {
 const KIND_NAME = { read: 'read_file', edit: 'edit_file', delete: 'delete_file', move: 'move_file', search: 'search', execute: 'shell', fetch: 'web_fetch', think: 'think' };
 function toolName(u) {
   if (KIND_NAME[u.kind]) return KIND_NAME[u.kind];
+  // an MCP tool through Grok's use_tool: its own name ("<server>__<tool>"), not "use_tool"
+  if (u.rawInput && typeof u.rawInput.tool_name === 'string' && u.rawInput.tool_name) return u.rawInput.tool_name.slice(0, 64);
   const title = String(u.title || '').trim();
   if (/^image[_ ]?gen|generate.?image|imagine/i.test(title)) return 'image_gen';
   const word = (title.match(/^[A-Za-z][\w.-]{0,30}/) || [''])[0];
@@ -168,7 +171,8 @@ function toolArgs(u) {
 // ends, and the only message a client sends into a running turn is the session/cancel notification (the stable
 // schema's client → agent methods: initialize, authenticate, logout, session/new, load, resume, list, close, delete,
 // prompt, set_mode, set_config_option, and session/cancel; agentclientprotocol.com, checked 2026-12). So steer: false,
-// and such an instruction waits for the next turn (sessions.js)
+// and such an instruction waits for the next turn (sessions.js). Grok Build 1.0.100 too: a second session/prompt
+// waits in its own queue and runs as the next turn; its steering is on its background-service route only (grok.js)
 export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: true, structured: 'text', toolsOff: false, skills: 'text', steer: false };
 
 // what a permission request is, in BOSS ENCOUNTER terms
@@ -233,14 +237,19 @@ function toPrompt(content, { images }) {
   return [...blocks, { type: 'text', text: texts.join('\n') }];
 }
 
-// cfg: { label, bin(), args({model, effort}), authPrefer() → [method ids] }
-// runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession })
+// cfg: { id, label, bin(), args({model, effort}), authPrefer() → [method ids],
+//        mcp: true when the agent takes the session's equipment as MCP servers in session/new (Grok, Gemini),
+//        mcpTool(update) → { server, tool } of an MCP call, or null; holdPending: see `held` below (Gemini),
+//        limits(peer, { reached }) → 'limit' events from the plan's usage, read beside the prompt (Grok Build),
+//        limitError: a prompt error that names a used-up plan (its windows then count as reached) }
+// runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, equipKit })
 // notice: words before the prompt (sessions.js harnessNotice: actions a prohibition stopped last turn)
-export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '', skills = true }) {
+// env: variables for the agent's process (a Swarm agent's ports and name)
+export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '', skills = true, equipKit = null, env = null }) {
   const b = cfg.bin();
   if (!b) throw new Error(`${cfg.label} is not installed`);
   const last = messages[messages.length - 1];
-  const peer = new AcpPeer(b, cfg.args({ model, effort }), { cwd: workspace, label: cfg.label });
+  const peer = new AcpPeer(b, cfg.args({ model, effort }), { cwd: workspace, label: cfg.label, env });
   let step = 0;
   let prefillOpen = false;
   let thinkingOpen = false;
@@ -250,7 +259,31 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
   let finalText = '';
   let thoughts = '';
   let cancelled = false;
+  let ended = false;
   const tools = new Map();
+  // the session's equipment, for an agent that takes MCP servers (cfg.mcp). cfg.mcpTool(update) names the MCP server
+  // and tool behind a call (Grok: its use_tool's tool_name "<server>__<tool>"; Gemini: the permission request's
+  // _meta["gemini-cli"].mcp); such a call is shown and asked as the equipment's own tool (the RELIC WARDEN)
+  const ax = cfg.mcp && equipKit ? equipKit.acpConfig() : null;
+  const asEquip = (u) => {
+    if (!ax || !u || !cfg.mcpTool) return null;
+    const x = cfg.mcpTool(u);
+    return x && ax.ids.includes(x.server) ? equipKit.resolve(`${x.server}/${x.tool}`) : null;
+  };
+  // cfg.holdPending (Gemini): a call that waits for its permission request shows its card when that request comes,
+  // because only the request says which MCP server the call is for
+  const held = new Map();
+  // the plan's usage beside the turn (cfg.limits): a window 90 % used or more is told once per turn, as Claude Code's
+  // rate_limit_event is (a 'limit' event: ARENA, QUEST LOG, toast, and the RAID's holds through usage.js noteLimit)
+  const told = new Set();
+  const tellLimits = (evs) => {
+    for (const ev of evs || []) {
+      const k = `${ev.minutes}|${ev.scope}|${ev.level}`;
+      if (ended || told.has(k)) continue;
+      told.add(k);
+      emit(ev);
+    }
+  };
 
   const startStep = (label, tokens) => {
     step++;
@@ -278,6 +311,11 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     tools.set(u.toolCallId, t);
     endPrefill();
     closeThinking();
+    const eq = asEquip(t);
+    if (eq) {
+      emit({ type: 'tool.call', id: u.toolCallId, name: eq.full, args: JSON.stringify((t.rawInput && t.rawInput.tool_input) || {}), equip: eq.equip, card: eq.card });
+      return t;
+    }
     const shownArgs = toolArgs(t);
     emit({ type: 'tool.call', id: u.toolCallId, name: toolName(t), args: JSON.stringify(t.kind === 'edit' ? hideKeyArgs(shownArgs.file_path || shownArgs.path, shownArgs, workspace) : shownArgs) });
     return t;
@@ -322,7 +360,12 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       case 'tool_call':
       case 'tool_call_update': {
         if (!u.toolCallId) break;
-        const t = tools.get(u.toolCallId) || openTool(u);
+        if (cfg.holdPending && !tools.has(u.toolCallId) && u.status === 'pending') {
+          held.set(u.toolCallId, { ...(held.get(u.toolCallId) || {}), ...u });
+          break;
+        }
+        const t = tools.get(u.toolCallId) || openTool({ ...(held.get(u.toolCallId) || {}), ...u });
+        held.delete(u.toolCallId);
         for (const [k, v] of Object.entries(u)) if (v != null && k !== 'sessionUpdate') t[k] = v;
         if (t.status === 'completed' || t.status === 'failed') closeTool(t);
         break;
@@ -336,10 +379,18 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     if (msg.method !== 'session/request_permission') return peer.respondError(msg.id, -32601, `method not supported: ${msg.method}`);
     const p = msg.params || {};
     const tc = p.toolCall || {};
+    if (held.has(tc.toolCallId) && !tools.has(tc.toolCallId)) {
+      openTool({ ...held.get(tc.toolCallId), ...tc });
+      held.delete(tc.toolCallId);
+    }
     const u = { ...(tools.get(tc.toolCallId) || {}), ...tc };
     let decision = 'deny';
     try {
-      const { tool, details } = await describePermission(u, workspace, scratch);
+      const eq = asEquip(u);
+      const input = (u.rawInput && u.rawInput.tool_input) || {};
+      const { tool, details } = eq
+        ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
+        : await describePermission(u, workspace, scratch);
       decision = await approve({ id: tc.toolCallId || `perm-${msg.id}`, tool, emit, signal, details });
     } catch {
       decision = 'deny';
@@ -377,7 +428,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       if (resume && caps.loadSession) {
         loading = true;
         try {
-          await peer.request('session/load', { sessionId: resume, cwd: workspace, mcpServers: [] }, 120000);
+          await peer.request('session/load', { sessionId: resume, cwd: workspace, mcpServers: ax ? ax.mcpServers : [] }, 120000);
           return { id: resume, loaded: true };
         } catch {
           /* the old session is gone: start a new one */
@@ -385,7 +436,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
           loading = false;
         }
       }
-      const r = await peer.request('session/new', { cwd: workspace, mcpServers: [] }, 120000);
+      const r = await peer.request('session/new', { cwd: workspace, mcpServers: ax ? ax.mcpServers : [] }, 120000);
       return { id: r.sessionId, loaded: false, models: r.models };
     };
     let opened;
@@ -412,21 +463,35 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       const h = historyText(messages);
       if (h) before.push({ type: 'text', text: `<earlier-conversation>\n${h}\n</earlier-conversation>` });
     }
-    const res = await Promise.race([
-      peer.request('session/prompt', { sessionId, prompt: [...before, ...prompt] }, 0),
-      peer.exited.then((code) => {
-        throw new Error(cancelled ? 'aborted' : `${cfg.label} stopped (exit ${code}) ${peer.tail()}`.trim());
-      }),
-    ]);
+    if (cfg.limits) cfg.limits(peer).then(tellLimits, () => {});
+    let res;
+    try {
+      res = await Promise.race([
+        peer.request('session/prompt', { sessionId, prompt: [...before, ...prompt] }, 0),
+        peer.exited.then((code) => {
+          throw new Error(cancelled ? 'aborted' : `${cfg.label} stopped (exit ${code}) ${peer.tail()}`.trim());
+        }),
+      ]);
+    } catch (err) {
+      // a prompt refused for a used-up plan: its windows count as reached (the RAID then waits for the reset)
+      // (an agent with no way to read its plan, Gemini, says only that it is used up: no reset time, so no hold)
+      if (cfg.limitError && cfg.limitError.test(String((err && err.message) || ''))) {
+        const evs = cfg.limits ? await cfg.limits(peer, { reached: true }).catch(() => []) : [];
+        tellLimits(evs.length ? evs : [{ type: 'limit', source: cfg.id, label: cfg.label, level: 'reached', minutes: null, scope: '', usedPercent: null, resetsAt: null }]);
+      }
+      throw err;
+    }
     endPrefill();
     closeThinking();
     for (const t of tools.values()) if (!t.done) closeTool({ ...t, status: t.status || 'completed' });
     emit({ type: 'usage', prompt: estimateTokens(JSON.stringify(prompt)) + estimateTokens(appended || ''), completion: estimateTokens(finalText + thoughts), cacheHit: 0, estimated: true });
     emit({ type: 'step.end', step });
     if ((signal && signal.aborted) || res.stopReason === 'cancelled') throw new Error('aborted');
+    ended = true;
     if (res.stopReason === 'refusal') emit({ type: 'error', message: `${cfg.label} refused the request` });
     else emit({ type: 'turn.end', messages: [{ role: 'assistant', content: finalText }] });
   } finally {
+    ended = true;
     if (signal) signal.removeEventListener('abort', onAbort);
     peer.close();
   }

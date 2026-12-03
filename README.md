@@ -172,7 +172,7 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 
 ## ほかにも
 
-- **[USAGE](docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす)**: Claude Code・Codex・Ollama Cloud・DeepSeek・OpenRouter の使用量と上限を、1 つの画面に出す。直近 7 日のグラフと、使い切る時刻の予測も出す。
+- **[USAGE](docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす)**: Claude Code・Codex・Grok Build・Ollama Cloud・DeepSeek・OpenRouter の使用量と上限を、1 つの画面に出す。直近 7 日のグラフと、使い切る時刻の予測も出す。
 - **[セッション](docs/guide/sessions.md#セッション)**: セッションはサーバーで動く。ブラウザを閉じても作業を続け、承認待ち・エラー・完了をタブの印と音で知らせる。
 - **[別のセッションのカード](docs/guide/approvals.md#承認-boss-encounter)**: 見ていないセッションの承認に、そのセッションへ移らずに答えられる。
 - **[AI が読むもの](docs/guide/sessions.md#ai-が読むもの-system-promptagentsmd環境)**: AI に渡す system prompt・AGENTS.md・環境・ツールを、📜 GRIMOIRE でいつでも見られる。

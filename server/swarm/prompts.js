@@ -56,8 +56,9 @@ export function systemText(lang, { lease, scratch = false } = {}) {
   return `${base}\n${L === 'en' ? 'Temporary files (notes, logs) go in your scratch folder, not in the working folder. Writing there needs no swarm_acquire; it never goes into the shared branch.' : '一時ファイル（メモ・ログ）は、作業フォルダではなく作業場所（scratch）に置く。作業場所に書くのに swarm_acquire はいらない。作業場所のファイルは共有ブランチに入らない。'}`;
 }
 
-// Claude Code / Codex agents (stage 2): the same rules, with the board's tools on the MCP server "crunch" and the
-// harness's own commands; appended to the harness's system prompt (Codex: when its thread starts)
+// Claude Code / Codex / Grok Build agents (stage 2): the same rules, with the board's tools on the MCP server
+// "crunch" and the harness's own commands; appended to the harness's system prompt (Codex: when its thread starts;
+// Grok: before each prompt, as a <system-reminder>)
 const COMMON = 15; // the lines of SYSTEM both share (up to the rules on refusals)
 const HARNESS = {
   ja: {
@@ -67,6 +68,9 @@ const HARNESS = {
     strays: 'コマンドで変わったファイルのうち、あなたのタスクが押さえていないものは共有ブランチに入らない。そういうファイルがあると、次の swarm_* の結果の後ろで伝える。要るなら swarm_acquire で押さえる。要らないなら swarm_revert で元に戻す。',
     claude: '長く動くもの（サーバーなど）は Bash の run_in_background で動かす。サーバーのポートは環境変数 PORT（最初の指示に書いた番号）を使う。答えを返したあとも裏の作業は動き続ける。Swarm が終わると止まる。',
     codex: '長く動くもの（サーバーなど）は、ターンが終わると止まる。ターンをまたいで動かし続けることはできない。サーバーのポートは環境変数 PORT（最初の指示に書いた番号）を使う。断られた書き込み・コマンドの理由は、[Swarm → あなた] で始まる文で届く。',
+    grokTools: '使える操作（MCP サーバー crunch のツール）: search_tool で「swarm」を探し、use_tool で呼ぶ。tool_name は crunch__swarm_board のように「crunch__」を付ける。',
+    grokNotes: '知らせ: あなたが作業している間は、知らせは届かない。届いていない知らせ（あなた宛ての書き込み・待っていたものが来た・タスクが取り戻された・断られた理由）は、次の swarm_* の結果の後ろに付く。ターンを終えていれば、次のターンの始めに届く。だから作業の区切りごとに swarm_board を読む。',
+    grok: '長く動くもの（サーバーなど）は、ターンが終わると止まる。ターンをまたいで動かし続けることはできない。サーバーのポートは環境変数 PORT（最初の指示に書いた番号）を使う。断られた書き込み・コマンドの理由は、次の swarm_* の結果の後ろに付く。',
   },
   en: {
     tools: 'Your operations: the tools of the MCP server crunch (Claude Code shows them with names like mcp__crunch__swarm_board):',
@@ -75,6 +79,9 @@ const HARNESS = {
     strays: 'A file a command changed that none of your tasks holds never goes into the shared branch. You hear of such files after the result of your next swarm_* operation: take one with swarm_acquire if a task needs it, or put it back with swarm_revert.',
     claude: 'Something that runs for long (a server): Bash with run_in_background. A server uses the environment variable PORT (the number in your first message). Background work keeps running after your answer; it stops when the Swarm ends.',
     codex: 'Something that runs for long (a server) stops when your turn ends: nothing keeps running from one turn to the next. A server uses the environment variable PORT (the number in your first message). Why a write or a command of yours was declined reaches you as text that starts with [Swarm → you].',
+    grokTools: 'Your operations: the tools of the MCP server crunch. Find them with search_tool ("swarm") and call them with use_tool; their tool_name starts with "crunch__", like crunch__swarm_board.',
+    grokNotes: 'Notes: nothing reaches you while you work. A note you have not got (a message to you, something you waited for is there, a task of yours was taken back, why something was declined) is added after the result of your next swarm_* operation, or starts your next turn if you ended yours. So read swarm_board at each step of your work.',
+    grok: 'Something that runs for long (a server) stops when your turn ends: nothing keeps running from one turn to the next. A server uses the environment variable PORT (the number in your first message). Why a write or a command of yours was declined is added after the result of your next swarm_* operation.',
   },
 };
 
@@ -82,10 +89,12 @@ export function harnessRules(lang, { kind, lease }) {
   const L = lang === 'en' ? 'en' : 'ja';
   const H = HARNESS[L];
   const lines = SYSTEM[L].replace('{lease}', String(Math.round(lease / 1000))).split('\n').slice(0, COMMON);
-  lines[1] = H.tools;
-  const shell = kind === 'codex' ? 'shell' : 'Bash / PowerShell';
-  const write = kind === 'codex' ? 'apply_patch' : 'Write · Edit';
-  return [...lines, H.write.replace('{write}', write), H.command.replace('{shell}', shell), H.strays, kind === 'codex' ? H.codex : H.claude, SYSTEM[L].split('\n').slice(-1)[0]].join('\n');
+  lines[1] = kind === 'grok' ? H.grokTools : H.tools;
+  // (Grok: the "notes" line; no steer over ACP)
+  if (kind === 'grok') lines[12] = H.grokNotes;
+  const shell = kind === 'codex' || kind === 'grok' ? 'shell' : 'Bash / PowerShell';
+  const write = kind === 'codex' ? 'apply_patch' : kind === 'grok' ? 'edit' : 'Write · Edit';
+  return [...lines, H.write.replace('{write}', write), H.command.replace('{shell}', shell), H.strays, H[kind] || H.claude, SYSTEM[L].split('\n').slice(-1)[0]].join('\n');
 }
 
 // the first agent moves alone: it splits the goal into tasks and keeps at most one. ports: the agent's own range

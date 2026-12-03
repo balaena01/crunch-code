@@ -63,6 +63,23 @@ export async function listModels() {
   ];
 }
 
+// What Gemini CLI adds to plain ACP (read in the 0.72.0 package: acpSessionManager.ts, acpSession.ts, mcp-tool.ts;
+// not with a real turn, Gemini CLI is not on this PC):
+//   - mcp: session/new and session/load take MCP servers (stdio, http, sse), merged over the user's own settings.
+//     An MCP tool asks first ("Confirm MCP Tool Execution") unless its server is trusted, and only that permission
+//     request names the server and the tool: _meta["gemini-cli"].mcp = { server_name, tool_name } (the model sees
+//     the tool as "mcp_<server>_<tool>"). So the card of a pending call waits for that request (holdPending).
+//   - no plan usage: no ACP extension method, no CLI subcommand (its TUI's /stats reads Google's internal quota API,
+//     which we do not call). A prompt refused for a used-up quota (LIMIT_ERROR: Gemini's own words) is told as a
+//     reached limit, without a reset time. "Model capacity exhausted" is Google's side being busy, not the quota.
+//   - adding words to a running turn: a second session/prompt ends the running one (pendingPrompt.abort()), so
+//     CAPS.steer stays false
+export const mcpTool = (u) => {
+  const g = u && u._meta && u._meta['gemini-cli'] && u._meta['gemini-cli'].mcp;
+  return g && g.server_name && g.tool_name ? { server: String(g.server_name), tool: String(g.tool_name) } : null;
+};
+export const LIMIT_ERROR = /exhausted your daily quota|quota will reset|QUOTA_EXHAUSTED|spending cap|INSUFFICIENT_G1_CREDITS/i;
+
 export function runTurn(opts) {
-  return runAcpTurn({ label: LABEL, bin, args, authPrefer }, opts);
+  return runAcpTurn({ id: ID, label: LABEL, bin, args, authPrefer, mcp: true, mcpTool, holdPending: true, limitError: LIMIT_ERROR }, opts);
 }

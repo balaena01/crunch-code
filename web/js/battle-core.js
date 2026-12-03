@@ -369,6 +369,9 @@ export const GOALS = [
   { id: 'turns', table: [5, 10, 25, 50, 100], after: (v) => v * 2 }, // turns that ended in one battle
   { id: 'over', table: [1, 3, 5, 10], after: (v) => v + 5 }, // stages past RAINBOW MAX
   { id: 'bonus', table: [1, 2, 3, 4, 6], after: (v) => v + 2 }, // colour stages one BOSS DEFEAT BONUS brought back
+  // DOUBLE UP (the idle ARENA's game, server/casino.js): wins in a row. Not a battle record: the game sends it
+  // (server/progress.js casinoRecord)
+  { id: 'doubleUp', table: [5, 7, 10, 15], after: (v) => v + 5 },
 ];
 export const goalOf = (id) => GOALS.find((g) => g.id === id) || null;
 

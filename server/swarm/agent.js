@@ -11,9 +11,11 @@
 // One more interrupt, for Codex only: why (why Crunch Code declined its change or command; a Codex decline carries no
 // words, so they go in with turn/steer).
 //
-// Kinds of agent (kind): loop (our own loop), mock, claude (Claude Code), codex (Codex). Claude Code and Codex reach
-// the board over MCP (swarm/mcp.js) and write with their own tools: a write is checked against the kernel before it
-// is allowed (covers), and a command meets the Swarm's fence, in the approval below (stage 2, swarm-v3.md D-2).
+// Kinds of agent (kind): loop (our own loop), mock, claude (Claude Code), codex (Codex), grok (Grok Build, ACP).
+// The harnesses reach the board over MCP (swarm/mcp.js) and write with their own tools: a write is checked against
+// the kernel before it is allowed (covers), and a command meets the Swarm's fence, in the approval below (stage 2,
+// swarm-v3.md D-2). Grok takes nothing while its turn runs (no steer over ACP): its notes wait for its next swarm_*
+// result or its next turn.
 import { requestApproval, checkProhibited } from '../approvals.js';
 import { writeSSE } from '../sessions.js';
 import { noteBlock } from './prompts.js';
@@ -28,7 +30,7 @@ export class SwarmAgent {
     this.id = id;
     this.index = index;
     this.model = model;
-    this.kind = model.provider === 'mock' ? 'mock' : model.provider === 'harness' ? (model.harness === 'codex' ? 'codex' : 'claude') : 'loop';
+    this.kind = model.provider === 'mock' ? 'mock' : model.provider === 'harness' ? { codex: 'codex', grok: 'grok' }[model.harness] || 'claude' : 'loop';
     this.label = `🐝 ${id} · ${modelName(model)}`;
     this.worker = { swarm: swarm.id, agent: id, label: this.label };
     // new (not started yet) · working · idle · stalled (ended turns doing nothing) · error (two failed turns)
@@ -103,7 +105,7 @@ export class SwarmAgent {
   }
 
   get harness() {
-    return this.kind === 'claude' || this.kind === 'codex';
+    return this.kind === 'claude' || this.kind === 'codex' || this.kind === 'grok';
   }
 
   // one event in the agent's own transcript (its live readers get it at once)
@@ -187,8 +189,9 @@ export class SwarmAgent {
       else if (this.harness) f = await sw.writeRefusal(this, o.details || {});
       if (!f) return null;
       if (typeof o.onBlocked === 'function') o.onBlocked(f.text);
-      // a Codex decline carries no words: they go into its running turn (TELL NOW, turn/steer)
-      if (this.kind === 'codex') this.addNote('why', `Crunch Code declined your ${o.tool === 'run_command' ? 'command' : 'change'} ${String((o.details && o.details.target) || '').slice(0, 160)}: ${f.text}`);
+      // a Codex or Grok decline carries no words: they go into Codex's running turn (TELL NOW, turn/steer); Grok
+      // takes nothing mid-turn, so it reads them after its next swarm_* result
+      if (this.kind === 'codex' || this.kind === 'grok') this.addNote('why', `Crunch Code declined your ${o.tool === 'run_command' ? 'command' : 'change'} ${String((o.details && o.details.target) || '').slice(0, 160)}: ${f.text}`);
       const e = args(o);
       const ev = { type: 'approval.auto', id: `${sw.sessionId}:${e.id}`, tool: o.tool, reason: `swarm:${f.why}`, mode: e.mode, decision: 'deny', target: (o.details && o.details.target) || '' };
       // a write before swarm_acquire is the agent's own business (its AGENT LOG); a fence is the LOG's too

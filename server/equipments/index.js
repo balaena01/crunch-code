@@ -558,6 +558,35 @@ class Kit {
     return ids.length ? { args, env, ids } : null;
   }
 
+  // ACP agents that take MCP servers in session/new and session/load (Grok Build; checked with a real grok 1.0.100
+  // turn: it starts them itself, and asks session/request_permission before each use of their tools, which it calls
+  // "<server>__<tool>" through its use_tool). The ACP shapes: stdio { name, command, args, env: [{ name, value }] },
+  // http { type: 'http', name, url, headers: [{ name, value }] }. The values go in the request itself (no file).
+  // An equipment whose program is missing or whose values are not set is left out.
+  acpConfig() {
+    const mcpServers = [];
+    for (const id of this.ids) {
+      const { manifest } = this.mgr.get(id);
+      const env = this.mgr.envOf(id);
+      if (manifest.mcp.env.some((n) => !env[n])) continue;
+      const pairs = (o) => Object.entries(o || {}).map(([name, value]) => ({ name, value: String(value) }));
+      if (manifest.mcp.transport === 'http') {
+        mcpServers.push({ type: 'http', name: id, url: manifest.mcp.url, headers: pairs(fillHeaders(manifest.mcp.headers, env)) });
+        continue;
+      }
+      let bin;
+      try {
+        bin = resolveCommand(manifest.mcp.command);
+      } catch {
+        continue;
+      }
+      const root = manifest.mcp.scope === 'folder' ? path.resolve(this.workspace || '.') : null;
+      const args = manifest.mcp.args.map((a) => (root ? a.split('${workspace}').join(root) : a));
+      mcpServers.push({ name: id, command: bin.command, args: [...bin.prefix, ...args], env: pairs(env) });
+    }
+    return mcpServers.length ? { mcpServers, ids: mcpServers.map((s) => s.name) } : null;
+  }
+
   // a tool named by itself: "github/get_me", or "get_me" when exactly one equipped equipment has it → its full
   // name, or null
   findTool(name) {

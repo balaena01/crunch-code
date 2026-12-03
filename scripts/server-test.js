@@ -1066,6 +1066,117 @@ let opsSentA = null; // a batch device A sent: sent again after the restart, it 
   f2.close();
 }
 {
+  // the idle ARENA's Cr games (server/casino.js): the server deals, takes the bet and pays; only the balance moves
+  // (the level's lifetime does not), and a move sent twice is taken once
+  const casino = (body) => request('POST', '/api/casino', body);
+  const card = (c) => /^[2-9TJQKA][SHDC]$/.test(c);
+  const c0 = await progressNow();
+  const g0 = await request('GET', '/api/casino');
+  // DOUBLE UP: the first press bets 1,000 Cr and turns both cards at once
+  const d1 = await casino({ game: 'double', action: 'double' });
+  let D = d1.json.casino.double;
+  const c1 = await progressNow();
+  check(g0.status === 200 && d1.status === 200 && ['won', 'draw', 'lost'].includes(D.phase) && card(D.dealer) && card(D.card) && D.pot === (D.phase === 'won' ? 2000 : D.phase === 'draw' ? 1000 : 0) && c1.dopa === c0.dopa - 1000 && c1.lifetime === c0.lifetime,
+    `DOUBLE UP: the first press takes 1,000 Cr from the balance (not from the lifetime) and turns both cards (${d1.status}, ${D.phase}, pot ${D.pot}, Cr ${c1.dopa - c0.dopa})`);
+  let most = D.phase === 'won' ? D.round : 0;
+  // the same press from two pages at once (while the pot is still open): taken once
+  let twice = 'skipped (lost at once)';
+  if (!D.done) {
+    const [a, b] = await Promise.all([casino({ game: 'double', action: 'double', step: D.step }), casino({ game: 'double', action: 'double', step: D.step })]);
+    twice = [a.status, b.status].sort().join();
+    D = (a.status === 200 ? a : b).json.casino.double;
+    if (D.phase === 'won') most = Math.max(most, D.round);
+    check(twice === '200,409', `DOUBLE UP: the same press from two pages is taken once (${twice})`);
+  }
+  if (!D.done) {
+    const c2 = await progressNow();
+    const col = await casino({ game: 'double', action: 'collect', step: D.step });
+    const c3 = await progressNow();
+    check(col.status === 200 && c3.dopa === c2.dopa + D.pot && c3.lifetime === c0.lifetime, `DOUBLE UP: COLLECT pays the pot (${D.pot}) to the balance only (Cr +${c3.dopa - c2.dopa}, lifetime ${c3.lifetime - c0.lifetime})`);
+  }
+  const recs = (await progressNow()).records || {};
+  check((Number(recs.doubleUp) || 0) >= most, `RECORDS: DOUBLE UP keeps the most wins in a row (${recs.doubleUp || 0}, this game ${most})`);
+  // HOLD'EM: a BUY-IN of 5,000: blinds 50/100; check or call to the end of a hand, then LEAVE: the stack comes back
+  const h0 = await progressNow();
+  let H = (await casino({ game: 'holdem', action: 'start', buyIn: 5000 })).json.casino.holdem;
+  const sat = await progressNow();
+  let chipsOk = H.stacks.you + H.stacks.cpu + H.pot === 10000 && H.blinds.join() === '50,100' && H.you.length === 2 && H.cpu === null;
+  for (let i = 0; i < 12 && H.phase === 'act'; i++) {
+    H = (await casino({ game: 'holdem', action: 'call', step: H.step })).json.casino.holdem;
+    if (H.phase === 'act') chipsOk = chipsOk && H.stacks.you + H.stacks.cpu + H.pot === 10000 && H.cpu === null;
+  }
+  const shown = !H.result || !H.result.showdown || (H.cpu && H.cpu.length === 2);
+  let left = H;
+  if (H.phase === 'between') left = (await casino({ game: 'holdem', action: 'leave', step: H.step })).json.casino.holdem;
+  const h1 = await progressNow();
+  check(sat.dopa === h0.dopa - 5000 && chipsOk && shown && left.done && h1.dopa === h0.dopa - 5000 + left.paid && h1.lifetime === h0.lifetime,
+    `HOLD'EM: BUY-IN 5,000 Cr, blinds 50/100; the chips add up; the dealer's cards show only at a showdown; LEAVE pays the stack (paid ${left.paid}, Cr ${h1.dopa - h0.dopa}, ${left.why})`);
+  const bads = await Promise.all([
+    casino({ game: 'slots', action: 'start' }),
+    casino({ game: 'double', action: 'collect', step: 99 }),
+    casino({ game: 'holdem', action: 'start', buyIn: 50 }),
+    casino({ game: 'holdem', action: 'start', buyIn: 1500.5 }),
+    casino({ game: 'holdem', action: 'start', buyIn: '1000' }),
+  ]);
+  check(bads.map((r) => r.status).join() === '400,409,400,400,400', `an unknown game, a BUY-IN under 100 or not a whole number is 400; COLLECT with no pot is 409 (${bads.map((r) => r.status).join(', ')})`);
+}
+{
+  // the poker hands, and many random tables: the chips always add up, every table ends, the Cr move by bets and payouts
+  const { score, handName, cardOf, Casino: CasinoT } = await import('../server/casino.js');
+  const hand = (s) => handName(score(s.split(' ').map(cardOf)));
+  const names = [['AS KS QS JS TS 2D 3C', 'ROYAL FLUSH'], ['AS 2S 3S 4S 5S 9D 9C', 'STRAIGHT FLUSH'], ['9S 9H 9D 9C 2S 3D 4C', 'FOUR OF A KIND'], ['9S 9H 9D 2C 2S 2D 4C', 'FULL HOUSE'], ['AS 9S 7S 4S 2S 3D 4C', 'FLUSH'], ['AS 2D 3C 4H 5S 9D KC', 'STRAIGHT'], ['9S 9H 9D 2C 5S 3D KC', 'THREE OF A KIND'], ['9S 9H 2D 2C 5S 5D KC', 'TWO PAIR'], ['9S 9H 2D 3C 5S 7D KC', 'ONE PAIR'], ['9S JH 2D 3C 5S 7D KC', 'HIGH CARD']];
+  const wrong = names.filter(([s, want]) => hand(s) !== want);
+  const lt = (a, b) => score(a.split(' ').map(cardOf)) < score(b.split(' ').map(cardOf));
+  check(!wrong.length && lt('AS 2D 3C 4H 5S 9D KC', '2S 3D 4C 5H 6S 9D KC') && lt('9S 9H 2D 2C 5S 5D KC', '9S 9H 2D 2C 5S 5D AC') && lt('KS KH 4D 4C 2S 3D 7C', 'AS AH 2D 2C 5S 3D 7C'),
+    `poker hands: names and order (A-2-3-4-5 below 2-6, kickers) ${wrong.map(([s]) => s).join(' | ')}`);
+  let seed = 12345; // xorshift32: the same cards on every run
+  const rand = (n) => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return Math.floor(((seed >>> 0) / 4294967296) * n);
+  };
+  const P = { R: { dopa: 1e9 }, stake(a) { this.R.dopa -= a; return true; }, payout(a) { this.R.dopa += a; return a; }, casinoRecord() { return []; }, write() {}, publish() {} };
+  const cz = new CasinoT(P, { rand });
+  const acts = ['fold', 'call', 'call', 'raise', 'allin'];
+  let bad = 0;
+  for (let tbl = 0; tbl < 25; tbl++) {
+    const before = P.R.dopa;
+    const buyIn = [100, 1000, 12345, 100000][tbl % 4];
+    let v = cz.act({ game: 'holdem', action: 'start', buyIn }).holdem;
+    for (let i = 0; i < 3000 && !v.done; i++) {
+      if (v.phase === 'act' && v.stacks.you + v.stacks.cpu + v.pot !== buyIn * 2) bad++;
+      v = cz.act({ game: 'holdem', action: v.phase === 'between' ? (i > 400 ? 'leave' : 'next') : acts[rand(acts.length)], step: v.step }).holdem;
+    }
+    if (!v.done || P.R.dopa - before !== v.paid - buyIn) bad++;
+  }
+  check(!bad, `HOLD'EM: 25 random tables (BUY-IN 100 to 100,000) end with the chips adding up and the Cr matching (${bad} wrong)`);
+  // DOUBLE UP over many games: a win and a loss are equally likely (on average the Cr stay about where they were)
+  let spent = 0;
+  let back = 0;
+  for (let g = 0; g < 4000; g++) {
+    const v = cz.act({ game: 'double', action: 'double' }).double;
+    spent += 1000;
+    if (!v.done) back += cz.act({ game: 'double', action: 'collect', step: v.step }).double.paid;
+  }
+  check(Math.abs(back / spent - 1) < 0.08, `DOUBLE UP: one flip then COLLECT pays back about what was bet (${(back / spent).toFixed(3)})`);
+  // with the real record: a bet larger than the balance makes a debt; the records and the GOAL "DOUBLE UP"
+  const { Progress: ProgressT } = await import('../server/progress.js');
+  const PR = new ProgressT({});
+  PR.R.dopa = 500;
+  const cr = new CasinoT(PR, { rand });
+  const debtTable = cr.act({ game: 'holdem', action: 'start', buyIn: 100000 }).holdem;
+  const debt = PR.R.dopa;
+  const life = PR.R.lifetime;
+  const reached = PR.casinoRecord('doubleUp', 5);
+  const reward = PR.R.dopa - debt;
+  PR.casinoRecord('doubleUp', 3);
+  PR.casinoRecord('tableClears', 1, { count: true });
+  PR.casinoRecord('tableClears', 1, { count: true });
+  check(debtTable && debt === -99500 && reached.length === 1 && reached[0].id === 'doubleUp' && reached[0].step === 1 && reward > 0 && PR.R.goals.doubleUp === 1 && PR.R.records.doubleUp === 5 && PR.R.records.tableClears === 2 && PR.R.lifetime === life + reward,
+    `debt: BUY-IN 100,000 with 500 Cr leaves ${debt} Cr; 5 wins in a row reach the GOAL "DOUBLE UP" step 1 (+${reward} Cr); RECORDS keep the best (${PR.R.records.doubleUp}) and count TABLE CLEAR (${PR.R.records.tableClears})`);
+}
+{
   // the same turn on two pages: only its owner's coins from the AI's events count; your own taps count from both
   // (steer-wait: the mock waits up to 5 s with no BOSS, so no BOSS line is cached for the backstage checks later)
   const O = (await request('POST', '/api/sessions', {})).json;
@@ -1167,6 +1278,16 @@ const addProv = await request('PUT', '/api/settings/providers/ollama', { baseURL
 check(addProv.status === 200 && addProv.json.models.some((x) => x.ref === 'ollama/llama3:8b' && x.ready && x.efforts), `adding a local provider with models (got ${addProv.status} ${addProv.body.slice(0, 120)})`);
 const noKey = await request('PUT', '/api/settings/providers/gateway', { label: 'Gateway', baseURL: 'https://gateway.invalid/v1', apiKey: 'sk-test-1234567890', models: [{ id: 'gw-1' }] });
 check(noKey.status === 200 && !JSON.stringify(noKey.json).includes('sk-test-1234567890') && noKey.json.providers.find((x) => x.id === 'gateway').keyHint === '••••7890', 'API keys are write-only (only a hint comes back)');
+{
+  // OPTIONS → MODELS says how USAGE reads each provider: by the host of its base URL, not by its name (a provider
+  // named "ollama" on this computer is local; a custom one on ollama.com is Ollama Cloud's API)
+  const cloud = await request('PUT', '/api/settings/providers/my-cloud', { label: 'My Cloud', baseURL: 'https://ollama.com/v1', apiKey: 'test-cloud-key-123456', models: [{ id: 'gpt-oss:120b' }] });
+  const way = (id) => (cloud.json.providers.find((x) => x.id === id) || {}).usageWay;
+  const { usageWayOf } = await import('../server/usage-way.js');
+  check(cloud.status === 200 && way('mock') === 'mock' && way('ollama') === 'local' && way('gateway') === 'headers' && way('my-cloud') === 'ollama' && usageWayOf({ baseURL: 'https://openrouter.ai/api/v1' }) === 'needKey' && usageWayOf({ baseURL: 'https://api.deepseek.com', hasKey: true }) === 'deepseek',
+    `each provider says how USAGE reads it, by its host (${['mock', 'ollama', 'gateway', 'my-cloud'].map((id) => `${id}=${way(id)}`).join(' ')})`);
+  await request('DELETE', '/api/settings/providers/my-cloud');
+}
 const badProv = await request('PUT', '/api/settings/providers/Bad_ID', { baseURL: 'https://x.invalid', models: [{ id: 'm' }] });
 check(badProv.status === 404 || badProv.status === 400, `an invalid provider id is refused (got ${badProv.status})`);
 const disc = await request('POST', '/api/settings/providers/ollama/discover', {});
@@ -1744,8 +1865,34 @@ check(!JSON.stringify(hx).includes('someone@example.com') && !JSON.stringify(hx)
   const ux = await request('GET', '/api/usage/item?key=h%3Acodex');
   check(ux.status === 200 && ux.json.state === 'ok' && ux.json.bars.map((b) => `${b.minutes}:${b.usedPercent}`).join() === '300:5,10080:32' && ux.json.bars[0].resetsAt === 1900000000000 && ux.json.lines.some((l) => l.key === 'credits' && l.value === 1234.57) && ux.json.lines.some((l) => l.key === 'resetCredits' && l.n === 2 && l.until === 1900100000000),
     `Codex's rate limits become windows, credits and the reset count (${ux.body.slice(0, 300)})`);
-  const both = uc.body + ux.body;
-  check(!/someone@example.com|Example Org|acct-0000-secret|RateLimitResetCredit_secret/.test(both), 'USAGE never passes on an e-mail address, organization, account id or credit id');
+  // Grok Build: its ACP extension method _x.ai/billing (the fake answers in the shape grok 1.0.98 sends)
+  const ug = await request('GET', '/api/usage/item?key=h%3Agrok');
+  const gb = (ug.json && ug.json.bars) || [];
+  check(ug.status === 200 && ug.json.state === 'ok' && ug.json.plan === 'SuperGrok Lite' && gb.length === 1 && gb[0].minutes === 10080 && gb[0].usedPercent === 37.5 && gb[0].resetsAt === Date.parse('2030-03-17T17:46:40Z') && ug.json.lines.some((l) => l.key === 'payg' && l.used === 12.5 && l.cap === 50) && ug.json.lines.some((l) => l.key === 'purchasedUsd' && l.value === 3) && /_x\.ai\/billing/.test(ug.json.source || ''),
+    `Grok Build's _x.ai/billing becomes its weekly window, pay-as-you-go and credits (${ug.body.slice(0, 300)})`);
+  {
+    const { shapeGrokBilling } = await import('../server/harness/grok.js');
+    const zero = shapeGrokBilling({ config: { currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', end: '2026-12-09T09:51:15.109+00:00' }, prepaidBalance: { val: 0 } }, subscription_tier: 'SuperGrok Lite' });
+    const month = shapeGrokBilling({ config: { currentPeriod: { type: 'USAGE_PERIOD_TYPE_MONTHLY', end: '2026-12-31T00:00:00Z' }, creditUsagePercent: 100 } });
+    const none = shapeGrokBilling({});
+    check(zero.bars.length === 1 && zero.bars[0].usedPercent === 0 && zero.bars[0].resetsAt === Date.parse('2026-12-09T09:51:15.109Z') && !zero.lines.length && month.bars[0].label === 'month' && month.bars[0].minutes === null && month.lines.some((l) => l.key === 'reached' && l.value === 'monthly') && !none.bars.length && none.plan === '',
+      `Grok's answer: no creditUsagePercent is 0 % used, a monthly window, 100 % is reached, no period no window (${JSON.stringify({ zero, month, none })})`);
+    // the notices during a turn: 90 % is a warning, 100 % reached; a prompt refused for a used-up plan makes every
+    // window reached (so the RAID waits for its reset), and still one event when Grok sent no window
+    const { limitEventsOf } = await import('../server/harness/grok.js');
+    const w = (p) => ({ bars: [{ minutes: 10080, scope: '', usedPercent: p, resetsAt: 1900000000000 }] });
+    const ev90 = limitEventsOf(w(91.5));
+    const ev100 = limitEventsOf(w(100));
+    const evLow = limitEventsOf(w(37.5));
+    const evRefused = limitEventsOf(w(40), { reached: true });
+    const evBare = limitEventsOf({}, { reached: true });
+    check(ev90.length === 1 && ev90[0].level === 'warning' && ev90[0].source === 'grok' && ev90[0].label === 'Grok Build' && ev90[0].minutes === 10080 && ev90[0].resetsAt === 1900000000000 && ev100[0].level === 'reached' && !evLow.length && evRefused[0].level === 'reached' && evBare.length === 1 && evBare[0].level === 'reached',
+      `Grok's limit notices: warning at 90 %, reached at 100 % or when the plan refused the prompt (${JSON.stringify({ ev90, ev100, evLow, evRefused, evBare })})`);
+  }
+  const ugm = await request('GET', '/api/usage/item?key=h%3Agemini');
+  check(ugm.status === 200 && ugm.json.state === 'none', `Gemini CLI has no official way to read its usage yet (${ugm.body.slice(0, 160)})`);
+  const both = uc.body + ux.body + ug.body;
+  check(!/someone@example.com|Example Org|acct-0000-secret|RateLimitResetCredit_secret|grok-user-secret/.test(both), 'USAGE never passes on an e-mail address, organization, account id, user id or credit id');
   check((await request('GET', '/api/usage/item?key=h%3Anope')).status === 404, 'an unknown USAGE item is 404');
   // each read is kept as a point of the 7-day history (one per 10 minutes at most)
   await request('GET', '/api/usage/item?key=h%3Aclaude-code&force=1');
@@ -2143,8 +2290,38 @@ check(!fs.existsSync(scratchH1) && !fs.existsSync(path.join(dataDir, 'scratch', 
   const xres = xcall && tx.evs.find((e) => e.type === 'tool.result' && e.id === xcall.id);
   check(/mcp=fakeq:prompt=true:allowed=true:env=FAKE_TOKEN=set/.test(xsaid), `Codex gets the equipment with prompt mode and its values (${(xsaid.match(/mcp=[^|]*/) || [''])[0]})`);
   check(xcall && xcall.equip && tx.evs.some((e) => e.type === 'approval.request' && e.tool === 'use_equipment:fakeq/add') && xres && xres.ok && xres.output === '5', `Codex's MCP call asks as the equipment's tool and its result reads as text (${xres && xres.output})`);
+  // and through Grok Build (ACP): the servers go in session/new's mcpServers with their values; Grok's use_tool call
+  // "<id>__<tool>" shows and asks as the equipment's tool (the shape a real grok 1.0.100 sends)
+  const GQ = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'grok/grok-fake-1' })).json;
+  const gqWorn = (await request('PATCH', `/api/sessions/${GQ.id}`, { equipments: ['fakeq'], permission: 'ask' })).json;
+  check(gqWorn.equipWorks === true, `equipment works with Grok Build too (${gqWorn.equipWorks})`);
+  const tq = await sessionTurn(GQ.id, '[equip:fakeq__add] 装備を使って', () => 'allow');
+  await tq.st.done;
+  const qsaid = tq.evs.filter((e) => e.type === 'text.delta').map((e) => e.text).join('');
+  const qcall = tq.evs.find((e) => e.type === 'tool.call' && e.name === 'fakeq/add');
+  const qres = qcall && tq.evs.find((e) => e.type === 'tool.result' && e.id === qcall.id);
+  check(/mcp=fakeq:node:FAKE_TOKEN=set/.test(qsaid) && /picked=allow-once/.test(qsaid), `Grok Build gets the equipment as an MCP server with its values, and "allow" is its allow-once (${(qsaid.match(/picked=[^|]*\| mcp=[^|]*/) || [qsaid.slice(0, 120)])[0]})`);
+  check(qcall && qcall.equip && qcall.equip.id === 'fakeq' && JSON.parse(qcall.args).a === 2 && tq.evs.some((e) => e.type === 'approval.request' && e.tool === 'use_equipment:fakeq/add' && e.equip) && qres && qres.ok && qres.output === '5', `Grok's use_tool call shows and asks as the equipment's tool (${qcall && qcall.name})`);
+  check(!tq.evs.some((e) => e.type === 'limit'), "a Grok turn reads the plan's usage beside the prompt: 37.5 % is no notice");
+  const GM = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'gemini/flash' })).json;
+  const gmWorn = (await request('PATCH', `/api/sessions/${GM.id}`, { equipments: ['fakeq'], permission: 'ask' })).json;
+  check(gmWorn.equipWorks === true, `equipment works with Gemini CLI too (${gmWorn.equipWorks})`);
+  // Gemini names the server only in its permission request: the card waits for it, then shows as the equipment's
+  const tm = await sessionTurn(GM.id, '[equip:fakeq__add] 装備を使って', () => 'allow');
+  await tm.st.done;
+  const msaid = tm.evs.filter((e) => e.type === 'text.delta').map((e) => e.text).join('');
+  const mcall = tm.evs.find((e) => e.type === 'tool.call' && e.name === 'fakeq/add');
+  const mres = mcall && tm.evs.find((e) => e.type === 'tool.result' && e.id === mcall.id);
+  check(/mcp=fakeq:node:FAKE_TOKEN=set/.test(msaid) && /picked=proceed_once/.test(msaid), `Gemini CLI gets the equipment as an MCP server with its values, and "allow" is its proceed_once (${(msaid.match(/picked=[^|]*\| mcp=[^|]*/) || [msaid.slice(0, 120)])[0]})`);
+  check(mcall && mcall.equip && mcall.equip.id === 'fakeq' && tm.evs.filter((e) => e.type === 'tool.call').length === 1 && tm.evs.some((e) => e.type === 'approval.request' && e.tool === 'use_equipment:fakeq/add' && e.equip) && mres && mres.ok, `Gemini's MCP call shows once, as the equipment's tool, and asks as it (${tm.evs.filter((e) => e.type === 'tool.call').map((e) => e.name).join(', ')})`);
+  {
+    const { LIMIT_ERROR: G_LIMIT } = await import('../server/harness/gemini.js');
+    check(G_LIMIT.test('You have exhausted your daily quota on this model.') && G_LIMIT.test('Quota exceeded: QUOTA_EXHAUSTED') && !G_LIMIT.test('You have exhausted your capacity on this model (MODEL_CAPACITY_EXHAUSTED)') && !G_LIMIT.test('429 Too Many Requests'), "Gemini's used-up quota words count as a reached limit; Google being busy does not");
+  }
   await request('DELETE', `/api/sessions/${CE.id}`);
   await request('DELETE', `/api/sessions/${CX.id}`);
+  await request('DELETE', `/api/sessions/${GQ.id}`);
+  await request('DELETE', `/api/sessions/${GM.id}`);
   await request('DELETE', '/api/equipments/fakeq');
 }
 
@@ -3396,8 +3573,8 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     const t = await swarmTurn(S.id, 'nothing [empty]');
     const st = of(t, 'swarm.start')[0] || {};
     check(S.orch.swarm && S.orch.swarm.agents === 2 && (st.agents || []).length === 2, `a session's Swarm runs with the number of agents it set (${JSON.stringify(S.orch.swarm)}, ${(st.agents || []).length} agents)`);
-    // (an ACP harness is not a Swarm agent yet; Claude Code and Codex are: stage 2, below)
-    const H = await newSes('edit', {}, swWs, 'grok/grok-fake-1');
+    // (Gemini CLI is not a Swarm agent yet; Claude Code, Codex and Grok Build are: stage 2, below)
+    const H = await newSes('edit', {}, swWs, 'gemini/flash');
     done.push(H.id);
     const th = await swarmTurn(H.id, 'x');
     const R = await newSes('read');
@@ -3411,8 +3588,8 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     // (these end before the stream is open: their turns' records say how)
     const recs = await Promise.all([H, R, P].map((x) => lastTurn(x.id)));
     const err = (rec) => ((rec && rec.events) || []).filter((e) => e.type === 'error').map((e) => e.message).join(' ');
-    check(th && tr && tp && /Grok/.test(err(recs[0])) && /Gemini CLI/.test(err(recs[0])) && /READ ONLY|読むだけ/.test(err(recs[1])) && /git/.test(err(recs[2])) && recs.every((rec) => rec && rec.outcome === 'error'),
-      `a Swarm does not start with an ACP harness's model (Grok Build), in READ ONLY, or outside a git repository, and says why (${recs.map(err).map((m) => m.slice(0, 60)).join(' | ')})`);
+    check(th && tr && tp && /Gemini/.test(err(recs[0])) && /READ ONLY|読むだけ/.test(err(recs[1])) && /git/.test(err(recs[2])) && recs.every((rec) => rec && rec.outcome === 'error'),
+      `a Swarm does not start with a Gemini CLI model, in READ ONLY, or outside a git repository, and says why (${recs.map(err).map((m) => m.slice(0, 60)).join(' | ')})`);
   }
 
   // 12. a stand-in model (our loop's runner is called): the Swarm's tools, its rules and the agent's scratch folder in
@@ -3609,6 +3786,37 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
       `a model whose window is used up rests from the start (never woken), and a Swarm whose agents all rest does not start (${JSON.stringify({ atStart: !!atStart, end: endOf(th).status, bTurns: turnsOf(th, 'B').length, e3: e3.slice(0, 80) })})`);
     // the hold ends by itself (a few seconds): later checks see no hold
     if (held && held.until) await sleep(Math.max(0, held.until - Date.now() + 200));
+  }
+
+  // 19. Grok Build (ACP) as an agent, with the mock, in FULL: the board through Grok's use_tool (asked first, no BOSS),
+  // the token only in session/new; an edit before swarm_acquire is rejected, and Grok reads why after its next
+  // swarm_* result (nothing reaches it mid-turn); A's message too; its shell gets its ports and name; reminded, it
+  // goes on in its own session (session/load). The token shows nowhere
+  {
+    fs.rmSync(dump, { recursive: true, force: true });
+    const outFrom = serverOut.length;
+    const S = await newSes('full', { swarm: { agents: 2, models: ['mock/mock-agent', 'grok/grok-fake-1'] } });
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'grok and the mock [swarm-grok]');
+    const id = idOf(t);
+    const end = endOf(t);
+    const st = of(t, 'swarm.start')[0] || {};
+    const portB = ((st.agents || [])[1] || {}).ports || {};
+    const [logA, logB] = await Promise.all(['A', 'B'].map((a) => agentLog(S.id, id, a)));
+    const bText = textOfLog(logB);
+    const field = (k) => (bText.match(new RegExp(`${k}=([^|]*)`)) || [])[1] || '';
+    check(end.status === 'done' && end.tasks && end.tasks.done === 2 && end.merge && end.merge.status === 'merged' && ['grok.txt', 'mock.txt'].every((f) => fs.existsSync(path.join(swWs, f))) && (st.agents || []).map((a) => a.kind).join() === 'mock,grok' && !of(t, 'approval.request').length,
+      `Grok Build and the mock work in one Swarm: two tasks done and merged, no BOSS for the board's tools in FULL (${JSON.stringify({ end: end.status, tasks: end.tasks, merge: end.merge && end.merge.status, kinds: (st.agents || []).map((a) => a.kind) })})`);
+    check(/swarm-grok \|/.test(bText) && field('edit1').trim() === 'rejected' && field('why').trim() === 'after-next-result' && field('edit2').trim() === 'allowed' && new RegExp(`PORT=${portB.from} AGENT=B`).test(field('env')) && /hello=yes/.test(bText) && /swarm-grok-wake \| resumed=yes/.test(bText) && turnsOf(t, 'B').map((e) => e.why).join() === 'start,wake:remind',
+      `Grok Build as an agent: an edit before swarm_acquire rejected and its reason read after the next swarm_* result; the edit after it allowed; its shell gets its ports and name; A's message reached it; reminded, it goes on in its loaded session (${bText.slice(0, 400)})`);
+    const tokens = [...new Set((fs.existsSync(path.join(dump, 'tokens.txt')) ? fs.readFileSync(path.join(dump, 'tokens.txt'), 'utf8') : '').split('\n').filter(Boolean))];
+    const rec = await lastTurn(S.id);
+    const runJson = fs.existsSync(path.join(dataDir, 'swarm', 'runs', id, 'run.json')) ? fs.readFileSync(path.join(dataDir, 'swarm', 'runs', id, 'run.json'), 'utf8') : '';
+    const places = { stream: JSON.stringify(t.evs), record: JSON.stringify(rec), logs: JSON.stringify([logA, logB]), runJson, server: serverOut.slice(outFrom) };
+    const leaks = Object.entries(places).filter(([, text]) => tokens.some((tk) => text.includes(tk))).map(([k]) => k);
+    const covers = ((logB && logB.events) || []).filter((e) => e.type === 'approval.auto' && e.reason === 'swarm:covers').length;
+    check(tokens.length === 1 && !leaks.length && covers === 1 && of(t, 'swarm.cmd').some((e) => e.agent === 'B' && e.command === 'echo $PORT'),
+      `Grok's token shows nowhere; its refused edit is in its own AGENT LOG; its command has its line on the board (${tokens.length} tokens, found in: ${leaks.join(', ') || 'nowhere'}, covers ${covers})`);
   }
 
   // 13. the server killed while a Swarm works (no chance to stop anything): at its next start, the background commands

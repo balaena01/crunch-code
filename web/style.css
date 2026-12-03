@@ -552,6 +552,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .pv-key:empty { display: none; }
 .pv-actions { display: flex; gap: 6px; align-items: center; }
 .pv-models { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+/* OPTIONS → MODELS: how USAGE reads this provider or harness (one line under the card) */
+.pv-usage { margin-top: 8px; font-size: 11px; line-height: 1.55; color: var(--dim); overflow-wrap: anywhere; }
+.hx .pv-usage { padding: 0 10px 4px; margin-top: 4px; }
 .pv-model { display: inline-flex; align-items: baseline; gap: 6px; border: 1px solid var(--line); border-radius: 7px; padding: 3px 8px; font-size: 12px; }
 .pv-model small { font: 9px var(--mono); color: var(--dim); }
 .pv-form { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
@@ -698,6 +701,14 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .md pre { background: var(--bg2); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; overflow-x: auto; position: relative; }
 .md pre[data-lang]:not([data-lang=""])::before { content: attr(data-lang); position: absolute; top: 4px; right: 8px; font-family: var(--mono); font-size: 9px; color: var(--dim); }
 .md pre code { background: none; border: 0; padding: 0; color: var(--ink2); font-size: 12px; line-height: 1.6; }
+/* tables (markdown.js): every column is at least 4 letters wide (5.5em with its padding) and a long word, path or
+   code wraps inside its cell; a table with more columns than the LOG has room for scrolls sideways inside its own
+   box, the LOG does not. A head cell stays on one line */
+.md-table { max-width: 100%; overflow-x: auto; margin: 0.5em 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.md table { border-collapse: collapse; font-size: 13px; line-height: 1.55; }
+.md th, .md td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; vertical-align: top; overflow-wrap: anywhere; min-width: 5.5em; }
+.md th { font-weight: 700; color: var(--lemon); background: var(--bg2); white-space: nowrap; }
+.md tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.03); }
 /* Few colours (screen stage 0 or 1, in a turn that did not keep stage 2 or higher): headings, code, the rank and
    failures are told apart by shape. h3 is a filled block, h4–h6 are underlined, inline code sits in a grey box,
    a code block has a thick line on the left, the rank is a filled block, a failed tool has a dashed line */
@@ -833,7 +844,7 @@ body.calm .enc-explain.pending { animation: none; }
    in with a transform only (no layout per frame); calm / reduced motion: no slide. Long lines wrap (no sideways
    scroll on a phone). Added and removed lines differ by their left line (solid / dashed) as well as by colour, so
    they read in black and white too */
-.side.diff-open, .m-side.diff-open { position: relative; }
+.side.diff-open { position: relative; } /* a phone's STATUS page is positioned already (.m-pane) */
 .diff-open > :not(.diff-panel, .m-scrim) { visibility: hidden; }
 .diff-panel { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; min-height: 0; padding: 18px 0 0; transform: translateX(28px); opacity: 0; transition: transform 0.18s ease-out, opacity 0.18s ease-out; }
 .diff-panel.in { transform: none; opacity: 1; }
@@ -1484,10 +1495,17 @@ html.is-narrow body.busy :is(.send, .steer, .stop) { font-size: 14px; }
 html.is-mobile, html.is-mobile body { height: 100%; overflow: hidden; }
 html.is-mobile #app { display: block; height: 100%; min-height: 0; padding: 0; }
 html.is-mobile #app > :is(.hud, .grid) { display: none; }
-html.is-mobile .m-pager { display: flex; height: 100%; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none; }
-html.is-mobile .m-pager::-webkit-scrollbar { display: none; }
-.m-pane { flex: 0 0 100%; scroll-snap-align: start; scroll-snap-stop: always; display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; position: relative; padding: max(8px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); }
-.m-menu { flex-basis: 86%; overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel); padding-top: 14px; }
+/* the pages are moved with transforms by mobile.js (turning the pages), not scrolled: the pager never scrolls (clip:
+   not even to a focused field), and a sideways swipe never reaches the browser's back gesture */
+html.is-mobile .m-pager { display: block; position: relative; height: 100%; overflow: hidden; overflow: clip; overscroll-behavior: none; }
+html.is-mobile, html.is-mobile body { overscroll-behavior-x: none; }
+/* in the pages a sideways swipe is never the browser's (it is mobile.js's: the pages turn), up and down and pinch
+   are. A touch only follows the touch-action of the boxes up to the first one that scrolls (the LOG, the quest log),
+   so every box says it. What scrolls sideways itself (a code block, a tool's output, a table, a field) keeps it */
+html.is-mobile .m-pager, html.is-mobile .m-pager * { touch-action: pan-y pinch-zoom; }
+html.is-mobile .m-pager :is(pre, pre *, .tout, table, textarea, input) { touch-action: manipulation; }
+.m-pane { position: absolute; top: 0; bottom: 0; left: 0; width: 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; padding: max(8px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); }
+.m-menu { width: 86%; overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel); padding-top: 14px; }
 html.is-mobile .m-top { display: flex; align-items: center; gap: 8px; min-height: 40px; }
 .m-btn { position: relative; width: 42px; height: 38px; flex: none; border: 1px solid var(--line); background: none; color: var(--ink); font: 16px/1 var(--display); }
 .m-btn:active { background: var(--ink); color: var(--on); }
@@ -1507,16 +1525,16 @@ html.is-mobile .cr-row { display: flex; justify-content: space-between; align-it
 html.is-mobile .cr-row small { font: 10px var(--mono); color: var(--dim); letter-spacing: 0.1em; }
 html.is-mobile .cr-row b { font: 400 16px/1 var(--display); color: var(--gold); font-variant-numeric: tabular-nums; }
 html.is-mobile :is(.m-cr, .cr-row) .gem { font-style: normal; font-size: 11px; color: var(--lemon); margin-right: 3px; }
-/* the pages go round (mobile.js settle): the MENU snaps by its right edge when it came in from the right (STATUS
-   peeks on its left, dimmed: a tap there goes back to STATUS) */
-html.is-mobile .m-pane.snap-end { scroll-snap-align: end; }
+/* the pages go round (mobile.js): the MENU that came in from the right rests by its right edge; STATUS peeks on its
+   left, dimmed, and a tap there goes back to STATUS */
 html.is-mobile .m-side > .m-scrim { z-index: 7; }
-html.is-mobile .m-side.dim > .m-scrim { opacity: 1; pointer-events: auto; }
+html.is-mobile .m-side.dim > .m-scrim { pointer-events: auto; }
 .m-dots { display: flex; gap: 4px; }
 .m-dots i { width: 6px; height: 6px; border: 1px solid var(--ink2); }
 .m-dots i.on { background: var(--ink); border-color: var(--ink); }
-html.is-mobile .m-scrim { display: block; position: absolute; inset: 0; z-index: 6; border: 0; background: rgba(0, 0, 0, 0.6); opacity: 0; pointer-events: none; transition: opacity 0.2s; }
-html.is-mobile .m-main.dim .m-scrim { opacity: 1; pointer-events: auto; }
+/* as dark as the MENU's share of the screen (mobile.js shade: --menu 0 … 1, set as the pages scroll) */
+html.is-mobile .m-scrim { display: block; position: absolute; inset: 0; z-index: 6; border: 0; background: rgba(0, 0, 0, 0.6); opacity: var(--menu, 0); pointer-events: none; }
+html.is-mobile .m-main.dim .m-scrim { pointer-events: auto; }
 /* LOG page */
 html.is-mobile .log-panel { flex: 1; min-height: 0; margin-top: 8px; }
 html.is-mobile .composer { position: static; grid-template-columns: minmax(0, 1fr) auto; grid-auto-flow: row; gap: 8px; padding: 8px; }
@@ -1540,6 +1558,13 @@ html.is-mobile body.busy .composer.rest .send { display: none; }
 html.is-mobile .composer.rest .steer { display: none; }
 html.is-mobile .composer.rest .queue-list :is(.ql-row, .ql-note, .ql-head span) { display: none; }
 html.is-mobile .composer.rest .mic:active { background: var(--acc); color: var(--on); }
+/* awake while the AI works: QUEUE, TELL NOW and STOP side by side in one row under the input, and the input (with the
+   queued prompts) gets the full width. Stacked at the input's side, the three buttons were taller than the input and
+   left an empty band under it */
+html.is-mobile body.busy .composer:not(.rest) > .input-wrap { grid-column: 1 / -1; }
+html.is-mobile body.busy .composer:not(.rest) > .actions { grid-column: 1 / -1; grid-row: 2; flex-direction: row; }
+html.is-mobile body.busy .composer:not(.rest) > .input-tools { grid-row: 3; }
+html.is-mobile body.busy .composer:not(.rest) > .actions > :is(.send, .steer, .stop) { flex: 1 1 0; min-width: 0; min-height: 44px; font-size: 15px; }
 /* STATUS page, top to bottom: くじら + COMBO, QUEST LOG, the ticker, ARENA (at the bottom, where the thumb
    reaches; the page's bottom padding keeps it above the home bar) */
 html.is-mobile .arena-panel { flex: 0 0 40%; margin-top: 10px; }

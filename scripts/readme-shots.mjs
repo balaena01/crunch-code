@@ -33,7 +33,7 @@ const say = (...a) => console.error(...a);
 // in the page: type a prompt and press SEND (the ?replay recording then plays as the turn)
 const SEND = `(() => { const i = document.getElementById('input'); i.value = 'テストを流して、結果をまとめて'; i.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('btn-send').click(); return true; })()`;
 // in the page (a phone): show the LOG page (a page with a BOSS opens on the ARENA page)
-const PHONE_LOG = `new Promise((r) => setTimeout(r, 1500)).then(() => { const p = document.getElementById('m-pager'); const m = document.getElementById('m-main'); if (!p || !m) return false; p.scrollTo({ left: m.offsetLeft - p.offsetLeft, behavior: 'auto' }); const t = document.getElementById('transcript'); if (t) t.scrollTop = 0; return true; })`;
+const PHONE_LOG = `new Promise((r) => setTimeout(r, 1500)).then(() => { const p = document.getElementById('m-pager'); const m = document.getElementById('m-main'); if (!p || !m || !p.goPage) return false; p.goPage(1); const t = document.getElementById('transcript'); if (t) t.scrollTop = 0; return true; })`;
 // in the page: OPTIONS → MODELS scrolled so the four harness cards are at the top
 const HARNESS_TOP = `new Promise((r) => setTimeout(r, 2000)).then(() => { const el = [...document.querySelectorAll('*')].find((e) => e.children.length === 0 && /^連携ハーネス/.test(e.textContent.trim())); if (el) el.scrollIntoView({ block: 'start' }); return !!el; })`;
 

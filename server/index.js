@@ -44,6 +44,7 @@ import { SkillScout } from './skills/suggest.js';
 import { SkillSmith } from './skills/smith.js';
 import { Battle } from './battle.js';
 import { Progress, ProgressError } from './progress.js';
+import { Casino, CasinoError } from './casino.js';
 import { sweepLinks } from './skills/links.js';
 import { migrateHome } from './skills/index.js';
 import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
@@ -292,6 +293,8 @@ store.battle = battle;
 // arithmetic is web/js/progress-core.js). Saved in DATA_DIR/progress.json
 const progress = new Progress({ file: path.join(DATA_DIR, 'progress.json'), tell: (ev) => store.tell(ev), findTurn: (id) => store.findTurn(id), saveSession: (s) => store.save(s, true) });
 store.progress = progress;
+// the idle ARENA's Cr games, DOUBLE UP and HOLD'EM (server/casino.js): the tables are kept in progress.json
+const casino = new Casino(progress);
 // a BOSS DEFEAT BONUS pays Boss Bounty's Cr for every colour stage that came back
 battle.onRestore = (r) => progress.bossBounty(Math.max(0, r.to.stage - r.from.stage));
 // the battle's records (top multiplier, longest combo, sessions at once …) reach the GOALS
@@ -1048,6 +1051,18 @@ async function route(req, res, url) {
       return sendJson(res, 404, { error: 'not found' });
     } catch (err) {
       if (err instanceof ProgressError) return sendJson(res, err.status, { error: err.message, progress: progress.view() });
+      throw err;
+    }
+  }
+  // the idle ARENA's Cr games (server/casino.js): the tables, and a move { game, action, step, pick }
+  if (p === '/api/casino') {
+    if (m === 'GET') return sendJson(res, 200, { casino: casino.view(), progress: progress.view() });
+    if (m !== 'POST') return sendJson(res, 404, { error: 'not found' });
+    const body = await readJson(req, 4 * 1024);
+    try {
+      return sendJson(res, 200, { casino: casino.act(body), progress: progress.view() });
+    } catch (err) {
+      if (err instanceof CasinoError) return sendJson(res, err.status, { error: err.message, casino: casino.view(), progress: progress.view() });
       throw err;
     }
   }

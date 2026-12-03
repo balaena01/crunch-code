@@ -44,7 +44,8 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 
 - サーバーの起動時と、モデルの一覧を開いたとき（前の確認から 10 分より古いとき）: 版（`--version`）、ログイン状態（Claude Code は `auth status`、Codex は app-server の `account/read`）、モデルの一覧（Codex は `model/list`、Grok Build は `models`）を読む。
 - ターン、PARTY、キャラ作り、裏方モデル、装備を探す・作る: 指示文と会話を CLI に渡す。Crunch Code が足す指示文（返答のルール、作業場所、禁則事項）も入る。
-- USAGE: Claude Code は `claude -p /usage`、Codex は app-server の `account/rateLimits/read`。サーバーの自動記録では 30 分に 1 回。
+- USAGE: Claude Code は `claude -p /usage`、Codex は app-server の `account/rateLimits/read`、Grok Build は `grok agent stdio` の `_x.ai/billing`（Grok が grok.com からプランの使用量を読む。プロンプトは送らない）。サーバーの自動記録では 30 分に 1 回。Grok Build は、ターンの始めにも 1 回読む（上限が近いことを知らせるため）。
+- 装備: Grok Build と Gemini CLI には、そのセッションの装備を MCP サーバーとして渡す（入れた値も、その要求の中で渡す）。サーバーはその CLI が起動する。
 - ログイン・ログアウト: カードのボタンで、CLI のログインのコマンドを新しいターミナルで開く。
 - 止め方: その CLI を入れない、またはログインしない。見つからない CLI は動かさない。`CRUNCH_CLAUDE_BIN`・`CRUNCH_CODEX_BIN`・`CRUNCH_GROK_BIN`・`CRUNCH_GEMINI_BIN` で、別の実行ファイルを指せる。
 

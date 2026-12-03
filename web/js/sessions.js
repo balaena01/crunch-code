@@ -469,7 +469,7 @@ export class Switcher {
         row.dataset.state = s.state;
         row.style.setProperty('--hue', s.hue);
         const idx = openIds.indexOf(s.id);
-        row.innerHTML = `<span class="sw-key">${idx >= 0 && idx < 9 ? idx + 1 : ''}</span><span class="stab-sigil"></span><span class="sw-body"><span class="sw-title"></span><span class="sw-act"></span></span><span class="sw-meta"></span><span class="stab-state">${stateNode(s)}</span><span class="sw-actions"><button class="sw-btn ren" title="${t('ses.sw.renameBtn')}">✎</button>${s.archived ? `<button class="sw-btn arc" title="${t('ses.sw.unarchive')}">↩</button><button class="sw-btn del" title="${t('ses.sw.delete')}">🗑</button>` : `<button class="sw-btn arc" title="${t('ses.sw.archive')}">🗄</button>`}</span>`;
+        row.innerHTML = `<span class="sw-key">${idx >= 0 && idx < 9 ? idx + 1 : ''}</span><span class="stab-sigil"></span><span class="sw-body"><span class="sw-title"></span><span class="sw-act"></span></span><span class="sw-meta"></span><span class="stab-state">${stateNode(s)}</span><span class="sw-actions"><button class="sw-btn ren" title="${t('ses.sw.renameBtn')}">✎</button>${s.archived ? `<button class="sw-btn arc" title="${t('ses.sw.unarchive')}">↶</button><button class="sw-btn del" title="${t('ses.sw.delete')}">🗑</button>` : `<button class="sw-btn arc" title="${t('ses.sw.archive')}">🗄</button>`}</span>`;
         row.querySelector('.stab-sigil').textContent = s.sigil || '◆';
         row.querySelector('.sw-title').textContent = s.title;
         row.querySelector('.sw-title').dataset.current = t('ses.sw.current');

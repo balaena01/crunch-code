@@ -27,6 +27,8 @@
 //   [swarm-bg]    the mock (B) posts work and holds it, waits until A (Claude Code, its background work still
 //                 running) is idle, writes to A, and waits for A's answer (A is woken on its running process)
 //   [swarm-limit] the mock (B) waits for A's task to come back on the board (A's window is used up), then does it
+//   [swarm-grok]  the mock (A, first) posts "grok file" and "mock file", takes "mock file", writes to B (Grok Build:
+//                 the note waits for B's next swarm_* result), writes mock.txt and finishes it
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -35,8 +37,8 @@ const STORIES = ['mail', 'wake', 'reclaim', 'you', 'chatter', 'slow', 'limit', '
 const WIN = process.platform === 'win32';
 
 function storyOf(goal) {
-  const h = String(goal || '').match(/\[swarm-(mix|bg|limit)\]/);
-  if (h) return { mix: 'mix', bg: 'bgwake', limit: 'held' }[h[1]];
+  const h = String(goal || '').match(/\[swarm-(mix|bg|limit|grok)\]/);
+  if (h) return { mix: 'mix', bg: 'bgwake', limit: 'held', grok: 'grokmix' }[h[1]];
   const m = String(goal || '').match(/\[([a-z]+)\]/);
   return m && STORIES.includes(m[1]) ? (m[1] === 'limit' ? 'slow' : m[1]) : 'basic';
 }
@@ -517,6 +519,23 @@ Object.assign(PLAYS, {
     }
     sw.mockNotes.heard = heard;
     await c.call('swarm_finish', { task: id, ok: true, summary: heard ? 'A answered' : 'no answer from A' });
+    await c.call('swarm_done');
+    return c.say('done');
+  },
+
+  async grokmix(c, sw, n) {
+    if (c.me !== 'A' || n !== 1) return nothing(c);
+    await c.call('swarm_board');
+    await c.call('swarm_post', { title: 'grok file' });
+    await c.call('swarm_post', { title: 'mock file' });
+    const id = idOf(sw, 'mock file');
+    await c.call('swarm_claim', { task: id });
+    await c.step(2);
+    await c.call('swarm_say', { to: 'B', text: 'hello B, A is here' });
+    await c.call('swarm_start', { task: id });
+    await c.call('swarm_acquire', { task: id, paths: ['mock.txt'] });
+    await c.write('mock.txt', 'from the mock\n');
+    await c.call('swarm_finish', { task: id, ok: true, summary: 'mock file written' });
     await c.call('swarm_done');
     return c.say('done');
   },

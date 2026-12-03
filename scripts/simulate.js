@@ -777,10 +777,11 @@ try {
   failures.push(`waiting exception: ${err.stack || err}`);
 }
 // TAP RUSH: every scene pays a tap; taps less than 1 s apart climb steps that multiply the Cr and are each a
-// celebrate() of their level. CAST CHAIN: needle hits in a row multiply; a miss halves the chain and still pays.
-const rush = { amounts: [], scenesPaid: [], cast: '' };
+// celebrate() of their level. CAST CHAIN: a PERFECT is a step, a GOOD half a step, each step ×1.2; a miss takes 5
+// steps away and still pays. DEEP DIVE: taps spin the network. PREFILL: the drill goes on into HOT walls.
+const rush = { amounts: [], scenesPaid: [], cast: '', spin: '', hot: '' };
 try {
-  const { RUSH, CAST, castStage } = await import('../web/js/arena.js');
+  const { RUSH, CAST_STAGE, castMult, castStage, THINK_SPIN } = await import('../web/js/arena.js');
   const paid = [];
   const onReward = arena.onReward;
   arena.onReward = (amount, x, y, crit, stage) => paid.push({ amount, crit, stage });
@@ -831,6 +832,32 @@ try {
   tap();
   check(arena.impacts.length === 0 && arena.shake === shake0 && paid[paid.length - 1].amount > 0, 'with reduced motion a tap still pays, without impact flash or shake');
   arena.reduceMotion = false;
+  // DEEP DIVE: taps spin the node network faster, up to THINK_SPIN.max; it slows down when the taps stop
+  arena.resetTurn();
+  arena.lockUntil = 0;
+  arena.ensureThink().spin = 0;
+  arena.setScene('think');
+  step(0.5);
+  for (let i = 0; i < 12; i++) {
+    tap(30, 30);
+    step(0.1);
+  }
+  const spun = arena.th.spin;
+  step(3);
+  rush.spin = `${spun.toFixed(2)} → ${arena.th.spin.toFixed(2)} rad/s`;
+  check(spun > 3 && spun <= THINK_SPIN.max && arena.th.spin < spun * 0.15, `12 taps spin the thinking network up, 3 s without taps slow it down (${rush.spin})`);
+  // PREFILL: past the planned walls the drill does not stop at a wall; HOT walls come, each thicker than the last
+  arena.resetTurn();
+  arena.lockUntil = 0;
+  arena.startPrefill([{ label: 'PROMPT', tokens: 300, cached: false }], 100);
+  step(8);
+  const P = arena.pf;
+  const hotHp = P.hot.map((w) => Math.round(w.maxHp));
+  rush.hot = `HOT ${P.heat}, crunched ${Math.round(P.crunched)}/${P.total}, hp ${hotHp.join('/')}`;
+  check(P.walls.every((w) => w.broken) && Math.abs(P.crunched - P.total) < 1 && P.heat >= 4 && hotHp.length === 3 && hotHp[1] > hotHp[0] && arena.tapHint().tap === 'arena.tap.prefill', `the drill breaks the planned wall, then HOT walls that get thicker (${rush.hot})`);
+  arena.prefillEnd();
+  step(1.5);
+  check(!arena.prefillWall() && P.allBroken && arena.tapHint().tap === 'arena.tap.prefillDone', `the prefill's end breaks the HOT walls that are left (${P.hot.length} left)`);
   // CAST CHAIN on the SKILL CAST ring
   arena.resetTurn();
   arena.lockUntil = 0;
@@ -838,29 +865,46 @@ try {
   arena.request('tool');
   step(1.5);
   const card = arena.tl.cur;
-  const hitNow = (perfect = true) => {
+  const K = arena.tl.cast;
+  // perfect: the zone's core; good: between the core and the zone's edge; miss: the other side of the ring
+  const hitNow = (grade) => {
     card.lockUntil = 0;
-    card.needle = perfect ? card.zone.a : (card.zone.a + Math.PI) % (Math.PI * 2);
+    const off = grade === 'perfect' ? 0 : grade === 'good' ? (card.zone.core / 2 + card.zone.w / 2) / 2 : Math.PI;
+    card.needle = (card.zone.a + off) % (Math.PI * 2);
     const before = paid.length;
     tap(20, 20);
     return paid.slice(before)[0];
   };
   const castCelebBefore = celebrations.length;
   const hits = [];
-  for (let i = 0; i < 6; i++) {
-    hits.push(hitNow(true));
+  hits.push(hitNow('good'));
+  const afterGood = K.steps;
+  hits.push(hitNow('good'));
+  const afterTwo = K.steps;
+  for (let i = 0; i < 9; i++) {
+    hits.push(hitNow('perfect'));
     step(0.05);
   }
-  const chainAt6 = arena.tl.cast.chain;
-  const graze = hitNow(false);
-  const castSteps = celebrations.slice(castCelebBefore).filter((x) => /CAST CHAIN/.test(x));
-  rush.cast = `chain ${chainAt6} → miss → ${arena.tl.cast.chain}, hits ${hits.map((h) => h && h.amount).join('/')}, graze ${graze && graze.amount}`;
-  check(card && chainAt6 === 6 && arena.tl.cast.stage === castStage(3) && arena.tl.cast.chain === 3 && graze && graze.amount > 0, `six hits make a chain of 6, a miss halves it and still pays (${rush.cast})`);
-  check(hits[5] && hits[0] && hits[5].amount >= hits[0].amount * CAST[2].mult, `hits pay more as the chain grows (${hits.map((h) => h && h.amount).join('/')})`);
-  check(castSteps.map((x) => x.split(':')[0]).join() === '1,2', `CAST CHAIN steps are celebrate() levels 1 and 2 (${castSteps.join(' | ')})`);
+  const stepsUp = K.steps;
+  const graze = hitNow('miss');
+  const afterGraze = K.steps;
+  const castCelebs = celebrations.slice(castCelebBefore).filter((x) => /CAST CHAIN/.test(x));
+  rush.cast = `GOOD → ${afterGood}, GOOD → ${afterTwo}, 9 PERFECT → ${stepsUp} steps (×${castMult(stepsUp).toFixed(2)}), miss → ${afterGraze}, hits ${hits.map((h) => h && h.amount).join('/')}, graze ${graze && graze.amount}`;
+  check(card && afterGood === 0 && afterTwo === 1 && stepsUp === 10 && afterGraze === 5 && K.stage === castStage(5) && graze && graze.amount > 0, `two GOODs or one PERFECT make a step, a miss takes 5 steps and still pays (${rush.cast})`);
+  check(hits[10] && hits[0] && hits[10].amount >= hits[0].amount * castMult(9), `hits pay more with every step (${hits.map((h) => h && h.amount).join('/')})`);
+  check(castCelebs.map((x) => x.split(':')[0]).join() === '1,2' && castMult(CAST_STAGE * 2) > 6, `every ${CAST_STAGE} steps is a celebrate() of its level, 1 and 2 (${castCelebs.join(' | ')})`);
+  hitNow('miss');
+  hitNow('good');
+  hitNow('miss');
+  check(K.steps === 0 && K.half === 1, `a miss does not go below 0 steps; a GOOD's half step stays (${K.steps} steps, ${K.half} half steps)`);
   check(card && card.omega <= 4.2 && card.zone.w >= 0.6, `the needle stays at an easy pace and the zone stays wide enough (ω ${card && card.omega.toFixed(2)}, zone ${card && card.zone.w.toFixed(2)})`);
   arena.toolResult({ id: 'cast1', ok: true, summary: 'exit 0', output: 'done' });
-  step(3);
+  let fired = 0;
+  for (let k = 0; k < 4 * 60; k++) {
+    stepFrame();
+    fired = Math.max(fired, arena.spells.length);
+  }
+  check(fired > 0 && arena.spells.length === 0, `the card fires its spell when the tool is done, and the spell ends (up to ${fired} parts at once, then ${arena.spells.length})`);
   econ.effect = crit;
   arena.onReward = onReward;
   arena.resetTurn();
@@ -868,6 +912,22 @@ try {
   step(1);
 } catch (err) {
   failures.push(`tap rush exception: ${err.stack || err}`);
+}
+// OPTIONS → VISUAL (look.js): a stage turned off looks as the next stage below it that is on; MONO is always on;
+// past RAINBOW MAX counts as RAINBOW MAX; the older rainbowMax: false is RAINBOW MAX turned off
+{
+  const { lookStage, setLook, stagesOff } = await import('../web/js/look.js');
+  setLook({ colorOff: [5, 6] });
+  const capped = [0, 3, 4, 5, 6, 9].map(lookStage).join();
+  setLook({ colorOff: [1, 2, 3] });
+  const gaps = [0, 1, 3, 4].map(lookStage).join();
+  setLook({ colorFix: 6, colorOff: [6] });
+  const fixedOff = lookStage(2);
+  setLook({ rainbowMax: false });
+  const legacy = [5, 6, 8].map(lookStage).join();
+  setLook({});
+  const none = lookStage(9);
+  check(capped === '0,3,4,4,4,4' && gaps === '0,0,0,4' && fixedOff === 5 && legacy === '5,5,5' && none === 9 && stagesOff({ colorOff: ['6', 0, 7, 6, 2] }).join() === '2,6', `COLOR stages off: FULL COLOR at most ${capped} · 1-3 off ${gaps} · fixed RAINBOW MAX off → ${fixedOff} · old switch ${legacy} · none off ${none}`);
 }
 // off screen (a phone's other page): nothing is drawn, but the sounds and the effects keep their time, and the
 // first frame back on screen is drawn
@@ -1253,6 +1313,18 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   const undrawn = SKILL_ICONS.filter(([e]) => !iconOf(e)).map(([e]) => e);
   check(SKILL_ICONS.length >= 20 && !undrawn.length, `SKILL_ICONS: every emoji has an icon (${undrawn.join(' ') || 'ok'})`);
 }
+// the LOG's Markdown tables (markdown.js)
+{
+  const { renderMarkdown: md } = await import('../web/js/markdown.js');
+  const full = md('Result:\n\n| Name | Count | Note |\n|:--|--:|:-:|\n| `a \\| b` | 12 | <script>x</script> |\n| two<br>lines | 3 |\n\nAfter.');
+  check(/<table>/.test(full) && (full.match(/<th[ >]/g) || []).length === 3 && full.includes('<td style="text-align:right">12</td>') && full.includes('<th style="text-align:center">Note</th>'), `a table: 3 head cells, right and centre alignment (${full.slice(0, 160)})`);
+  check(full.includes('<code>a | b</code>') && full.includes('&lt;script&gt;') && !full.includes('<script>') && full.includes('two<br>lines') && /<td[^>]*><\/td><\/tr><\/tbody>/.test(full) && /<\/table><\/div><p>After\.<\/p>$/.test(full), 'table cells: an escaped pipe, HTML escaped except <br>, a short row padded, the table ends at the blank line');
+  // while the text streams in, a half-written row of dashes is not a table yet; a plain --- under text never is
+  const half = md('| a | b | c |\n|---|---');
+  const rule = md('text\n---\nmore');
+  const noPipe = md('a | b\nnot dashes');
+  check(!/<table>/.test(half) && !/<table>/.test(rule) && !/<table>/.test(noPipe) && /<table>/.test(md('a | b\n--- | ---\n1 | 2')), 'no table until the row of dashes has every cell; "---" alone is not one; the outer pipes are optional');
+}
 check(maxActive < 700, `audio voice budget exceeded in party mode: ${maxActive} active sources`);
 check(fx.rockets.length === 0 && fx.stars.length === 0 && fx.bolts.length === 0 && fx.queue.length === 0, 'fx styles left objects behind after the party RAID');
 
@@ -1262,7 +1334,7 @@ Object.assign(summary, {
   partyBenched: party.benched,
   partyStop: party.stop,
   waiting: `wait ticks ${waits.waitTicks} · think pulses ${waits.thinkPulses} · cast ticks ${waits.castPulses} · grand stages ${waits.marks.join('/')} · release LV ${waits.release} · ${waits.heat || 'heat ?'}`,
-  tapRush: `amounts ${rush.amounts} · paid in ${rush.scenesPaid.join('/')} · ${rush.cast}`,
+  tapRush: `amounts ${rush.amounts} · paid in ${rush.scenesPaid.join('/')} · ${rush.cast} · spin ${rush.spin} · ${rush.hot}`,
   offScreen: `RESULT coins ${unseen.coins} · wait ticks ${unseen.waitTicks} · frames drawn off screen ${unseen.off} · back on screen ${unseen.back}`,
   maxActiveVoices: maxActive,
 });

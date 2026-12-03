@@ -8,8 +8,8 @@
 // the Swarm and the agent; a call can only act as that agent. Only a hash of it is kept here, compared in constant
 // time against every one (a missing, wrong or ended one: 401). The token itself lives in the agent's kit (below):
 // Claude Code reads it from its --mcp-config file in DATA_DIR/run/ (a key folder: server/keyfiles.js), Codex from
-// the variable CRUNCH_SWARM_TOKEN of its app-server. It never goes into the page, a log, an event, run.json or an
-// AGENT LOG.
+// the variable CRUNCH_SWARM_TOKEN of its app-server, Grok Build from session/new. It never goes into the page, a log,
+// an event, run.json or an AGENT LOG.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -87,6 +87,12 @@ export function swarmKit({ url, token, env = {} }) {
         env: { [TOKEN_ENV]: token },
         ids: [SERVER],
       };
+    },
+    // Grok Build (ACP): the server goes in session/new / session/load (an HTTP server with its header), so the token
+    // is only in that request on Grok's stdin: no file, no variable. Grok calls it through its use_tool with
+    // tool_name "crunch__<tool>" and asks session/request_permission first
+    acpConfig() {
+      return { mcpServers: [{ type: 'http', name: SERVER, url, headers: [{ name: 'Authorization', value: `Bearer ${token}` }] }], ids: [SERVER] };
     },
     // "crunch/<tool>" → shown as the tool's own name; approved as use_equipment:<tool> (SwarmAgent.approve lets it go)
     resolve(full) {

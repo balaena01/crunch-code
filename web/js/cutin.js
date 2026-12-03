@@ -3,6 +3,7 @@
 // games cut in a portrait. The art comes from web/assets/characters/<id>/ (scripts/character.mjs makes it)
 // and is drawn in the screen's colour stage, like everything else. No art yet → nothing is shown.
 import { shadeImage } from './stage.js';
+import { lookStage } from './look.js';
 
 export class CutIn {
   constructor(root, { sfx = null, character = 'kujira', reduceMotion = false } = {}) {
@@ -39,8 +40,9 @@ export class CutIn {
       .catch(() => {});
   }
 
-  // kind: go · win · peak · oops; stage: the screen's colour stage (data-tier); text: a few words on the band
+  // kind: go · win · peak · oops; stage: a colour stage (drawn as it looks: look.js); text: a few words on the band
   show(kind, { stage = 0, text = '' } = {}) {
+    stage = lookStage(stage);
     const img = this.images[kind];
     if (!img || !this.root) return false;
     const now = performance.now();

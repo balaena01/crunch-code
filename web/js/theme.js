@@ -131,7 +131,8 @@ export const fmt = (n) => Math.floor(n).toLocaleString('en-US');
 
 export function fmtBig(n) {
   n = Math.floor(Number(n) || 0);
-  if (!Number.isFinite(n)) return '∞';
+  if (!Number.isFinite(n)) return n < 0 ? '-∞' : '∞';
+  if (n < 0) return `-${fmtBig(-n)}`; // a debt (the idle ARENA's games): the same short form with a minus
   if (n < 100000) return n.toLocaleString('en-US');
   if (n >= 1e21) return n.toExponential(2).replace('e+', 'e'); // past Qi: 1.23e21 (no ever-longer "1234Qi")
   const units = ['K', 'M', 'B', 'T', 'Qa', 'Qi'];
