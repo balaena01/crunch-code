@@ -47,6 +47,7 @@ import { RulesReview } from './rules-review.js';
 import { SkillSmithUI } from './skill-smith.js';
 import { Casino } from './casino.js';
 import { SlashMenu } from './slash.js';
+import { SetupGuide } from './setup.js';
 
 // no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
 startIconizer(document.body);
@@ -5032,6 +5033,27 @@ const options = new OptionsMenu($('options'), {
       .catch(() => {});
   },
   tick: () => sfx.tick(),
+  onSetup: () => {
+    options.close();
+    setup.open();
+  },
+});
+// SETUP: the first-run setup (web/js/setup.js). It opens by itself on a new data folder (boot), from OPTIONS' SETUP
+// chip, and with ?setup. A default model picked there also goes to the first session while it is still empty
+const setup = new SetupGuide($('setup'), {
+  prefs: settings,
+  onPref: (key) => applyPref(key),
+  onDefaultModel: async (ref) => {
+    const cur = hub.get(focusId);
+    if (!cur || cur.kind || cur.turns || isRunning(cur) || cur.modelRef === ref) return;
+    try {
+      hub.upsert(await api('PATCH', `/api/sessions/${cur.id}`, { modelRef: ref }));
+    } catch {
+      /* the next new session uses it */
+    }
+  },
+  onPreview: () => celebrate(3, 'COMBO!', { sub: 'SETUP' }),
+  toast: (text) => toast(text, C.cyan),
 });
 $('btn-guild').addEventListener('click', () => {
   sfx.init();
@@ -5164,8 +5186,10 @@ applyLook();
 refreshShopBadge();
 
 async function boot() {
+  let setupNow = false;
   try {
     const cfg = await api('GET', '/api/config');
+    setupNow = !!cfg.setup; // the first-run setup is pending (server/settings.js setupPending)
     model = REPLAY ? 'replay' : cfg.model;
     serverVision = cfg.vision !== false;
     // a computer gets the keys; a phone (html.is-mobile, style.css) gets only what is done by tapping
@@ -5195,6 +5219,9 @@ async function boot() {
   const pick = fromHash || (last && open.find((s) => s.id === last)) || [...open].sort((a, b) => b.updatedAt - a.updatedAt)[0];
   if (pick) await focusSession(pick.id);
   else await ensureSession();
+  // the first-run setup: pending, asked for (?setup), or the page reloaded by its language switch (on that step)
+  const again = SetupGuide.reopenStep();
+  if (setupNow || params.has('setup') || again != null) setup.open({ step: again != null ? again : Number(params.get('setup')) - 1 || 0 });
 }
 boot();
 

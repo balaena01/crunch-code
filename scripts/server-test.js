@@ -1791,6 +1791,40 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
   check(aside && fs.readFileSync(path.join(dir, aside), 'utf8').includes('kept-key-text') && files.includes('config.json') && !files.some((f) => f.endsWith('.tmp')) && /could not be read/.test(note), `a broken config.json is kept aside with its keys, and the start says so: ${files.join(' ')} · ${note.slice(0, 80)}`);
   fs.rmSync(dir, { recursive: true, force: true });
 }
+{
+  // the first-run setup (web/js/setup.js; server/settings.js setupPending): offered to a new data folder only, kept
+  // through a save, ended by done / later; never for one in use, the mock provider, or CRUNCH_SETUP=off
+  const url = new URL(`file:///${path.join(ROOT, 'server', 'settings.js').replace(/\\/g, '/')}`).href;
+  const J = (v) => JSON.stringify(v);
+  const dirs = [];
+  const fresh = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-setup-'));
+    dirs.push(d);
+    return d;
+  };
+  const at = (dir, env = {}, code = '') => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(url)}); const s = new m.Settings(); ${code} console.log(JSON.stringify({ pending: s.setupPending, state: s.public().setup.state }));`], { env: { ...process.env, CRUNCH_PROVIDER: '', CRUNCH_SETUP: '', CRUNCH_DATA_DIR: dir, ...env }, encoding: 'utf8' }).trim().split('\n').pop());
+  const a = fresh();
+  const first = at(a, {}, `s.addWorkspace(${JSON.stringify(a)});`);
+  const kept = at(a);
+  const later = at(a, {}, "s.setSetup('later');");
+  const after = at(a);
+  check(first.pending && kept.pending && kept.state === 'pending' && later.state === 'later' && !after.pending && after.state === 'later', `a new data folder gets the setup; a save in between keeps it; "later" ends it (${J([first, kept, later, after])})`);
+  const used = fresh();
+  fs.mkdirSync(path.join(used, 'sessions'));
+  fs.writeFileSync(path.join(used, 'sessions', 'x.json'), '{}');
+  const hasCfg = fresh();
+  fs.writeFileSync(path.join(hasCfg, 'config.json'), '{}');
+  const mock = at(fresh(), { CRUNCH_PROVIDER: 'mock' });
+  const on = at(hasCfg, { CRUNCH_SETUP: 'on' });
+  const off = at(fresh(), { CRUNCH_SETUP: 'off' });
+  check(!at(used).pending && !at(hasCfg).pending && !mock.pending && on.pending && !off.pending, `not for a folder with sessions or a config.json, nor with the mock provider; CRUNCH_SETUP=on / off decide (${J({ used: at(used), hasCfg: at(hasCfg), mock, on, off })})`);
+  for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+  // the API: /api/config says it (the test server: the mock provider, so not pending); PUT /api/settings ends it
+  const cfg0 = (await request('GET', '/api/config')).json;
+  const bad = await request('PUT', '/api/settings', { setup: 'never' }, { 'X-Crunch-Lang': 'en' });
+  const done = await request('PUT', '/api/settings', { setup: 'done' });
+  check(cfg0.setup === false && bad.status === 400 && /first-run setup/.test(bad.json.error) && done.status === 200 && done.json.setup.state === 'done' && done.json.setup.pending === false, `GET /api/config carries setup; PUT /api/settings takes done / later only (${cfg0.setup} ${bad.status} ${J(done.json && done.json.setup)})`);
+}
 fs.mkdirSync(path.join(tmp, 'proj-b'), { recursive: true });
 const browse = (await request('GET', `/api/fs?path=${encodeURIComponent(tmp)}`)).json;
 check(browse && browse.dirs.some((d) => d.name === 'proj-b'), 'the folder browser lists sub-folders');

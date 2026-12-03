@@ -57,6 +57,7 @@ OPTIONS → ALERTS →「スマホに通知」で、BOSS（承認待ち）・PAR
 | `CRUNCH_MCP_MAX` / `CRUNCH_MCP_IDLE` | 4 / 10（分） | 装備（MCP サーバー）を同時に動かす数の上限と、使わないものを止めるまでの時間 |
 | `CRUNCH_GREP_TIMEOUT` | 10（秒） | AI の grep 検索の時間の上限。重い正規表現はここで打ち切られ、サーバーは止まらない |
 | `CRUNCH_USAGE_AUTO` | なし（ON） | `off` で、サーバーが30分ごとに USAGE を読んで記録するのを止める（ページを開いている間だけ記録する）。ほかの値なら ON。どちらでも OPTIONS → DATA のスイッチは固定になる |
+| `CRUNCH_SETUP` | なし | `on` で、初回セットアップ（SETUP）をいつも自動で開く。`off` で、自動では開かない（OPTIONS の SETUP からは開ける） |
 | `CRUNCH_CLAUDE_BIN` / `CRUNCH_CODEX_BIN` / `CRUNCH_GROK_BIN` / `CRUNCH_GEMINI_BIN` | PATH から探す | Claude Code / Codex / Grok Build / Gemini CLI の実行ファイル。`.js` / `.mjs` を指すと node で動かす（テストの偽 CLI 用） |
 
 モデルとプロバイダは画面の **⚙ OPTIONS → MODELS** で設定する（`~/.crunch-code/config.json` に保存）。環境変数で指定した値はそちらが優先され、画面では変更できない（ロック表示）。

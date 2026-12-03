@@ -858,7 +858,8 @@ function serveStatic(req, res, pathname) {
 
 const publicConfig = () => {
   const m = settings.resolve(settings.defaultModel);
-  return { model: m.label, modelRef: m.ref, provider: m.provider, workspace: path.basename(DEFAULT_WORKSPACE), vision: m.vision, approvals: approvalState() };
+  // setup: the page opens the first-run setup by itself (web/js/setup.js; server/settings.js setupPending)
+  return { model: m.label, modelRef: m.ref, provider: m.provider, workspace: path.basename(DEFAULT_WORKSPACE), vision: m.vision, approvals: approvalState(), setup: settings.setupPending };
 };
 
 function workspaceList() {
@@ -985,6 +986,8 @@ async function route(req, res, url) {
       if (body.bgLimitMin !== undefined) settings.setBgLimitMin(body.bgLimitMin);
       if (body.replyLang !== undefined) settings.setReplyLang(body.replyLang);
       if (body.defaultPermission !== undefined) settings.setDefaultPermission(body.defaultPermission);
+      // the first-run setup: 'done' (its last step) or 'later' (put off); it no longer opens by itself
+      if (body.setup !== undefined) settings.setSetup(body.setup);
       if (body.defaultModel !== undefined) {
         if (!settings.resolve(body.defaultModel)) throw httpError(400, 'err.modelUnknownDefault');
         settings.setDefaultModel(body.defaultModel, body.defaultEffort);

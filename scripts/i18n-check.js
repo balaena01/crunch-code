@@ -29,6 +29,7 @@ const PREFIX = {
   'casino.js': ['casino.'],
   'question.js': ['ask.'],
   'gmaster.js': ['gmaster.'],
+  'setup.js': ['setup.'],
 };
 const JA = /[぀-ヿ一-鿿]/;
 const problems = [];
