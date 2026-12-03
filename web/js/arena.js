@@ -291,6 +291,11 @@ const LONG_PULSE = 2.5;
 const CALM_FPS = 20;
 const CALM_STEP = 1 / CALM_FPS - 0.004; // a little under, so 3 frames at 60 Hz count even with timer jitter
 const CLEAR_INTRO = 3.6; // seconds: the RESULT rows slide in, SCORE and Cr count up, the coin sounds play
+// the idle arena's Cr games (drawCasino): how long the dealer's move lasts, and the colour of DOUBLE UP's wins in a row
+// (TAP RUSH's colours: none, blue, green, red, gold, then the rainbow from 9 wins)
+const CASINO_POSE = 2.4;
+const CASINO_COLORS = ['#c8d0dc', '#4fa8ff', '#4fffb0', '#ff3b5c', '#ffd23f'];
+const casinoColor = (heat, t) => (heat >= 9 ? `hsl(${Math.round((t * 160) % 360)}, 100%, 64%)` : CASINO_COLORS[heat ? Math.ceil(heat / 2) : 0]);
 // the RESULT's SCORE factors, and how many are shown `age` seconds in (one every 0.3 s from 0.8 s). A queued turn
 // (resumed) counts only the BATTLE it gained: "+0.84"
 const scoreParts = (S) => {
@@ -731,6 +736,193 @@ export class Arena {
       g.fillStyle = C.lemon;
       g.fillText('TYPE TO CHARGE', cx, 30 + (this.idleTop || 0)); // idleTop: below the mode buttons (casino.js)
       g.globalAlpha = 1;
+    }
+  }
+
+  // ── idle: the Cr games (casino.js) ──────────────────────────────────
+  // casino.js lays the cards and the buttons out in the page; the arena draws what is behind them, in place of the
+  // crystal: a casino table round the cards (table), bulbs round its rim that chase each other, light beams from the
+  // top, and the dealer — the mascot's arena sprite — standing in the place casino.js keeps for it (stand). DOUBLE UP's
+  // wins in a row (heat 0–10) make the bulbs faster, the beams more and brighter, and from 5 wins a sunburst turns
+  // behind the dealer. The colours are TAP RUSH's (blue → green → red → gold → rainbow). Rects are in the arena's
+  // pixels. null: the usual IDLE scene
+  setCasino(c) {
+    if (!c) {
+      this.cz = null;
+      return;
+    }
+    this.cz = { pose: 'idle', poseAt: this.t, heat: 0, ...(this.cz || {}), ...c };
+    this.drawNow = true;
+  }
+
+  // the dealer moves (a sprite row: attack, cast, hit, down, win …); it stands idle again after CASINO_POSE seconds,
+  // except 'down' (TABLE CLEAR), which stays until the next move
+  casinoPose(pose) {
+    if (!this.cz) return;
+    this.cz.pose = pose;
+    this.cz.poseAt = this.t;
+  }
+
+  // the dealer's sprite once it has loaded (null: casino.js shows the mascot's face instead)
+  dealerSprite() {
+    return this.spriteFor(this.cast.mascot);
+  }
+
+  // coins and sparks at a point of the page (casino.js: your winning card, the pot), more for a bigger win
+  casinoBurst(clientX, clientY, level = 1) {
+    const r = this.c.getBoundingClientRect();
+    const x = clientX - r.left;
+    const y = clientY - r.top;
+    const col = this.cz ? casinoColor(this.cz.heat, this.t) : C.lemon;
+    this.spawn(x, y, 8 + level * 6, { kind: 'coin', colors: [C.lemon, '#fff'], speed: 200 + level * 40, g: 520, life: 1.1, size: 3 });
+    this.spawn(x, y, 10 + level * 6, { colors: [col, '#fff'], speed: 240 + level * 50, g: 120, life: 0.6, size: 2.5 });
+    this.shake = Math.max(this.shake, 2 + level * 1.5);
+  }
+
+  drawCasino(g) {
+    const { w: W, h: H, t } = this;
+    const Z = this.cz;
+    const heat = Math.max(0, Math.min(10, Z.heat || 0));
+    const col = casinoColor(heat, t);
+    const T = Z.table || { x: W * 0.1, y: H * 0.35, w: W * 0.8, h: H * 0.3 };
+    const cx = T.x + T.w / 2;
+    const cy = T.y + T.h / 2;
+    const rx = Math.max(T.w / 2 + 44, W * 0.36);
+    const ry = Math.max(T.h / 2 + 22, H * 0.14);
+
+    // the room is dim, so the table and the cards stand out from the sea
+    g.save();
+    g.globalAlpha = 0.45;
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, W, H);
+    g.restore();
+
+    // a sunburst from 5 wins in a row, turning behind everything
+    if (heat >= 5) {
+      g.save();
+      g.globalAlpha = 0.05 + (heat - 4) * 0.018;
+      g.fillStyle = col;
+      const n = 14;
+      const turn = t * (0.25 + heat * 0.04);
+      const R = Math.hypot(W, H);
+      for (let i = 0; i < n; i++) {
+        const a = turn + (i / n) * TAU;
+        g.beginPath();
+        g.moveTo(cx, cy);
+        g.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R);
+        g.lineTo(cx + Math.cos(a + TAU / n / 2) * R, cy + Math.sin(a + TAU / n / 2) * R);
+        g.closePath();
+        g.fill();
+      }
+      g.restore();
+    }
+
+    // light beams from the top: two, one more for every two wins, sweeping faster with the wins
+    const band = heat ? Math.ceil(heat / 2) : 0;
+    const beams = 2 + band;
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < beams; i++) {
+      const bx = W * ((i + 0.5) / beams);
+      const tx = cx + Math.sin(t * (0.45 + heat * 0.09) + i * 1.9) * rx * 0.7;
+      const ty = cy + ry * 0.4;
+      const spread = 34 + heat * 5;
+      const grad = g.createLinearGradient(bx, 0, tx, ty);
+      grad.addColorStop(0, col);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      g.globalAlpha = 0.1 + heat * 0.012;
+      g.fillStyle = grad;
+      g.beginPath();
+      g.moveTo(bx - 5, 0);
+      g.lineTo(bx + 5, 0);
+      g.lineTo(tx + spread, ty);
+      g.lineTo(tx - spread, ty);
+      g.closePath();
+      g.fill();
+    }
+    g.restore();
+
+    // the felt: a dark oval with a fine dot pattern and a light from above, a double rim
+    g.save();
+    g.beginPath();
+    g.ellipse(cx, cy, rx, ry, 0, 0, TAU);
+    g.fillStyle = '#04130d';
+    g.fill();
+    g.clip();
+    if (!this.feltPat) {
+      const p = document.createElement('canvas');
+      p.width = p.height = 6;
+      const pg = p.getContext('2d');
+      pg.fillStyle = 'rgba(255,255,255,0.07)';
+      pg.fillRect(0, 0, 1, 1);
+      pg.fillRect(3, 3, 1, 1);
+      this.feltPat = g.createPattern(p, 'repeat');
+    }
+    g.fillStyle = this.feltPat;
+    g.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
+    const spot = g.createRadialGradient(cx, cy - ry * 0.3, 0, cx, cy, rx);
+    spot.addColorStop(0, 'rgba(120,255,190,0.10)');
+    spot.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = spot;
+    g.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
+    g.restore();
+    g.save();
+    g.strokeStyle = col;
+    g.globalAlpha = 0.85;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.ellipse(cx, cy, rx, ry, 0, 0, TAU);
+    g.stroke();
+    g.globalAlpha = 0.3;
+    g.lineWidth = 1;
+    g.beginPath();
+    g.ellipse(cx, cy, rx - 7, ry - 6, 0, 0, TAU);
+    g.stroke();
+    g.restore();
+
+    // bulbs round the rim: every third one lit, the lit ones chase round; faster with the wins
+    const bulbs = Math.max(16, Math.round((rx + ry) / 12));
+    const step = Math.floor(t * (3 + heat * 1.4));
+    g.save();
+    for (let i = 0; i < bulbs; i++) {
+      const a = (i / bulbs) * TAU;
+      const x = Math.round(cx + Math.cos(a) * rx);
+      const y = Math.round(cy + Math.sin(a) * ry);
+      const on = (i + step) % 3 === 0;
+      if (on) {
+        g.globalAlpha = 0.28;
+        g.fillStyle = col;
+        g.fillRect(x - 4, y - 4, 8, 8);
+      }
+      g.globalAlpha = on ? 1 : 0.55;
+      g.fillStyle = on ? col : '#2b2e33';
+      g.fillRect(x - 2, y - 2, 4, 4);
+    }
+    g.restore();
+
+    // the dealer in its place, on a small pool of light
+    const S = Z.stand && this.dealerSprite();
+    if (S) {
+      const st = Z.stand;
+      const height = Math.min(st.h, st.w * 2.4) * 0.95;
+      const x = st.x + st.w / 2;
+      const feet = st.y + st.h;
+      g.save();
+      g.globalAlpha = 0.35;
+      g.fillStyle = '#000';
+      g.beginPath();
+      g.ellipse(x, feet, height * 0.32, height * 0.07, 0, 0, TAU);
+      g.fill();
+      g.restore();
+      let since = t - Z.poseAt;
+      if (Z.pose !== 'idle' && Z.pose !== 'down' && since > CASINO_POSE) Z.pose = 'idle';
+      const base = Z.waiting && S.has('wait') ? 'wait' : 'idle';
+      const pose = Z.pose === 'idle' ? base : Z.pose;
+      if (pose === base) since = t;
+      if (!S.has(pose) || !S.draw(g, pose, since, x, feet, height)) {
+        Z.pose = 'idle';
+        S.draw(g, base, t, x, feet, height);
+      }
     }
   }
 
@@ -4763,7 +4955,8 @@ export class Arena {
       T.n = (ev.tasks || []).length || T.n;
       return;
     }
-    if (st === 'merged') {
+    // written: a SAVE POINT's files went back into the folder (a folder that is not a git repository)
+    if (st === 'merged' || st === 'written') {
       this.pmTitanShatter(ev);
       return;
     }
@@ -4773,7 +4966,7 @@ export class Arena {
     if (st === 'blocked-dirty') T.wall = this.t;
     if (this.pmQuiet) return;
     const tp = this.pmTitanPos();
-    const key = { denied: 'party.arena.denied', conflict: 'party.arena.conflict', 'blocked-dirty': 'party.arena.dirty' }[st] || 'party.arena.mergeFailed';
+    const key = { denied: 'party.arena.denied', conflict: 'party.arena.conflict', 'blocked-dirty': 'party.arena.dirty', kept: 'party.arena.kept' }[st] || 'party.arena.mergeFailed';
     this.pop(tp.x, tp.y - tp.R - 10, t(key), st === 'denied' ? C.cyan : C.orange, 13);
     this.sfx.titanRoar();
     this.shake = Math.max(this.shake, 9);
@@ -7379,7 +7572,7 @@ export class Arena {
       g.fillText(ok ? '✓' : '✗', x, H * 0.36 + 52);
     });
     const m = F.merge || {};
-    const mergeText = m.status === 'merged' ? `⛙ MERGED${m.commit ? ` · ${String(m.commit).slice(0, 7)}` : ''}` : m.status === 'denied' ? t('party.arena.denied') : m.status === 'conflict' ? t('party.arena.conflict') : m.status === 'blocked-dirty' ? t('party.arena.dirty') : m.status === 'failed' ? t('party.arena.mergeFailed') : P.noMerge || m.status === 'none' ? t('party.arena.noMerge') : '';
+    const mergeText = m.status === 'merged' ? `⛙ MERGED${m.commit ? ` · ${String(m.commit).slice(0, 7)}` : ''}` : m.status === 'written' ? `⛙ WRITTEN BACK · ${m.n || 0} FILES` : m.status === 'kept' ? t('party.arena.kept') : m.status === 'denied' ? t('party.arena.denied') : m.status === 'conflict' ? t('party.arena.conflict') : m.status === 'blocked-dirty' ? t('party.arena.dirty') : m.status === 'failed' ? t('party.arena.mergeFailed') : P.noMerge || m.status === 'none' ? t('party.arena.noMerge') : '';
     g.font = `10px ${FONT_MONO}`;
     g.fillStyle = C.ink;
     const tok = F.tokens ? (Number(F.tokens.in) || 0) + (Number(F.tokens.out) || 0) : 0;
@@ -8390,7 +8583,7 @@ export class Arena {
 
     const g = this.g;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    this.sea.backdrop(g, this.w, this.h, this.t, { intensity: this.scene === 'idle' ? 1 : 0.55, dt: ddt });
+    this.sea.backdrop(g, this.w, this.h, this.t, { intensity: this.scene === 'idle' && !this.cz ? 1 : 0.55, dt: ddt }); // a Cr game's table: a calmer sea
 
     g.save();
     if (this.shake > 0.3) {
@@ -8407,7 +8600,8 @@ export class Arena {
     g.textBaseline = 'alphabetic';
     switch (this.scene) {
       case 'idle':
-        this.drawIdle(g);
+        if (this.cz) this.drawCasino(g);
+        else this.drawIdle(g);
         break;
       case 'prefill':
         this.drawPrefill(g);
@@ -8498,7 +8692,7 @@ export class Arena {
     if (this.parts.length || this.rings.length || this.pops.length || this.impacts.length || this.spells.length) return true;
     if (this.idle.kick > 0.02) return true; // typing: the crystal answers each key
     if (this.rush.n >= 3 && this.t - this.rush.at <= RUSH_WINDOW) return true; // the TAP RUSH bar runs down
-    if (this.scene === 'idle') return false;
+    if (this.scene === 'idle') return !!this.cz; // a Cr game's table: its bulbs and beams move all the time
     if (this.scene === 'clear') return !this.res || this.t - this.res.born < CLEAR_INTRO;
     return !this.waitShown();
   }

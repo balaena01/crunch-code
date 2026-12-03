@@ -36,6 +36,7 @@ import { startPushPresence, onNotificationOpen } from './push.js';
 import { CutIn } from './cutin.js';
 import { refusalText } from './relics.js';
 import { SwarmBoard } from './swarm.js';
+import { onLogClick as onSavePointClick } from './savepoint.js';
 import { lightbox } from './media.js';
 import { Studio } from './studio.js';
 import { castFor } from './faces.js';
@@ -507,6 +508,11 @@ casino = new Casino({
   tier: () => Number(root.dataset.tier || 0),
   cutin: (kind, text) => cutin && cutin.show(kind, { stage: Number(root.dataset.tier || 0), text }),
   say: (text) => kujiraSay(text),
+  // the table behind the cards and the dealer's sprite are drawn by the arena (arena.js drawCasino)
+  scene: (state) => arena.setCasino(state),
+  pose: (name) => arena.casinoPose(name),
+  burst: (x, y, level) => arena.casinoBurst(x, y, level),
+  hasSprite: () => !!arena.dealerSprite(),
 });
 // a few words in a bubble over くじら next to the input (the dealer of the idle arena's games). Nothing when she is
 // not on screen (a phone on another page)
@@ -1156,6 +1162,8 @@ function viewEvent(v, ev) {
     default:
       // a Swarm's board (server/swarm/run.js): its card and one line per event
       if (ev.type.startsWith('swarm.')) v.swarm(ev);
+      // the SAVE POINT of a Swarm or a RAID (server/swarm/savepoint.js): its check, what it recorded, what went back
+      else if (ev.type.startsWith('savepoint.')) v.savepoint(ev);
       break;
   }
 }
@@ -1399,6 +1407,11 @@ function handle(ev) {
         arena.orchEvent(ev); // the party arena: WAR ROOM → RAID FIELD → JUDGEMENT → MERGE TITAN
         orchEvent(T, ev);
       } else if (ev.type.startsWith('swarm.')) swarmEvent(T, ev);
+      // the SAVE POINT check waits for the user (a folder with more to record than the limits; a Swarm or a RAID)
+      else if (ev.type === 'savepoint.gate') {
+        quest('💾', t('main.sp.gate', { files: (ev.files || 0).toLocaleString() }), C.lemon);
+        toast(t('main.sp.gate', { files: (ev.files || 0).toLocaleString() }), C.lemon);
+      }
       break;
   }
 }
@@ -1459,6 +1472,11 @@ function swarmEvent(T, ev) {
       break;
   }
 }
+
+// a SAVE POINT in the LOG (a Swarm's or a RAID's): the SAVE POINT check's buttons, "Undo the write-back" (savepoint.js)
+transcript.el.addEventListener('click', (e) => {
+  if (focusId && onSavePointClick(e, { sessionId: focusId })) sfx.init();
+});
 
 // an agent's name in a Swarm's LOG lines and card: its AGENT LOG (live while the Swarm runs, stored after)
 transcript.el.addEventListener('click', (e) => {
@@ -3403,7 +3421,7 @@ function orchEvent(T, ev) {
       T.orch = { run: ev.run || {}, dispatches: {} };
       T.raid = true;
       const a = authOf((ev.run && ev.run.authority) || 2);
-      quest('⚔', `RAID · ${a.roman} ${a.name} · ${ev.run && ev.run.isolation === 'serial' ? 'SERIAL' : 'WORKTREE'}`, a.color);
+      quest('⚔', `RAID · ${a.roman} ${a.name} · ${{ serial: 'SERIAL', savepoint: 'SAVE POINT' }[ev.run && ev.run.isolation] || 'WORKTREE'}`, a.color);
       cutin.show('go', { stage: Number(root.dataset.tier || 0), text: 'RAID START' });
       if (!arena.pm) sfx.encounterStart('low'); // the party arena opens the WAR ROOM with its own sound
       tapPlanner(T);
@@ -3473,15 +3491,18 @@ function orchEvent(T, ev) {
     case 'orch.merge': {
       const st = ev.status;
       if (st === 'pending') quest('⛙', 'MERGE TITAN', '#4fd8ff');
-      else if (st === 'merged') {
-        quest('⛙', `MERGED${ev.commit ? ` · ${String(ev.commit).slice(0, 7)}` : ''}`, C.mint);
+      else if (st === 'merged' || st === 'written') {
+        // written: a SAVE POINT's files went back into the folder (a folder that is not a git repository)
+        const sub = st === 'written' ? `${ev.n || 0} FILES` : ev.commit ? String(ev.commit).slice(0, 7) : '';
+        quest('⛙', `${st === 'written' ? 'WRITTEN BACK' : 'MERGED'}${sub ? ` · ${sub}` : ''}`, C.mint);
         if (!arena.pm) {
           // party mode: the MERGE TITAN shatters (sound, celebration and loot come from the arena)
           sfx.chestOpen();
-          celebrate(3, 'MERGED!', { kind: 'raid', color: '#4fd8ff', sub: ev.commit ? String(ev.commit).slice(0, 7) : '' });
+          celebrate(3, 'MERGED!', { kind: 'raid', color: '#4fd8ff', sub });
           reward(15 * econ.effect('dividend'), 'raid', true);
         }
-      } else if (st === 'conflict') quest('⚠', `MERGE CONFLICT · ${(ev.conflicts || []).map((c) => c.taskId).join(', ')}`, C.orange);
+      } else if (st === 'kept') quest('💾', 'SAVE POINT · KEPT', C.orange);
+      else if (st === 'conflict') quest('⚠', `MERGE CONFLICT · ${(ev.conflicts || []).map((c) => c.taskId).join(', ')}`, C.orange);
       else if (st === 'denied') quest('↯', 'MERGE DENIED', C.cyan);
       else if (st === 'blocked-dirty') quest('⚠', t('party.quest.dirty'), C.orange);
       else if (st === 'failed') quest('✗', 'MERGE FAILED', C.red);

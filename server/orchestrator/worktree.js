@@ -22,22 +22,23 @@ const MIN_GIT = [2, 20];
 const queues = new Map(); // repo → promise chain
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function run(args, cwd) {
+function run(args, cwd, env = null) {
   return new Promise((resolve) => {
     execFile(
       'git',
       ['-c', 'core.quotepath=off', '-c', 'core.longpaths=true', ...args],
-      { cwd, windowsHide: true, maxBuffer: 64 * 1024 * 1024, env: { ...safeEnv(), GIT_TERMINAL_PROMPT: '0', GIT_MERGE_AUTOEDIT: 'no', GIT_OPTIONAL_LOCKS: '0' } },
+      { cwd, windowsHide: true, maxBuffer: 64 * 1024 * 1024, env: { ...safeEnv(), GIT_TERMINAL_PROMPT: '0', GIT_MERGE_AUTOEDIT: 'no', GIT_OPTIONAL_LOCKS: '0', ...(env || {}) } },
       (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 127) : 0, stdout: String(stdout || ''), stderr: String(stderr || '') + (err && !stderr && typeof err.code !== 'number' ? err.message : '') }),
     );
   });
 }
 
-// → { code, stdout, stderr }, never rejects; `lock` (the repo root) serialises calls per repo
-export function git(args, { cwd, lock } = {}) {
-  if (!lock) return run(args, cwd);
+// → { code, stdout, stderr }, never rejects; `lock` (the repo root) serialises calls per repo; env: variables to add
+// (the Swarm's SAVE POINT: GIT_INDEX_FILE, server/swarm/savepoint.js)
+export function git(args, { cwd, lock, env = null } = {}) {
+  if (!lock) return run(args, cwd, env);
   const prev = queues.get(lock) || Promise.resolve();
-  const job = prev.then(() => run(args, cwd));
+  const job = prev.then(() => run(args, cwd, env));
   queues.set(
     lock,
     job.catch(() => {}),
@@ -93,7 +94,9 @@ export const hasConflictMarkers = (text) => CONFLICT_MARK.test(String(text || ''
 // one run's worktrees and branches in one repository
 export class Worktrees {
   // record: { worktrees:[path], branches:[{name, taskId, base}], junctions:[path] } (kept in run.json)
-  constructor({ repo, runId, record, linkIgnoredDirs = [], hooks = false }) {
+  // linkFrom: where the linked folders are (the repository by default; a Swarm's SAVE POINT: the user's folder, its
+  // repository being a bare git folder in DATA_DIR)
+  constructor({ repo, runId, record, linkIgnoredDirs = [], hooks = false, linkFrom = null }) {
     this.repo = repo;
     this.runId = runId;
     this.root = path.join(WORKTREES_DIR, runId);
@@ -103,6 +106,7 @@ export class Worktrees {
     this.rec.junctions = this.rec.junctions || [];
     this.links = linkIgnoredDirs;
     this.hooks = hooks;
+    this.linkFrom = linkFrom;
   }
 
   g(args, cwd = this.repo) {
@@ -162,7 +166,7 @@ export class Worktrees {
   // ignored folders such as node_modules are linked from the repository (junctions on Windows)
   async link(wt) {
     for (const name of this.links) {
-      const src = path.join(this.repo, name);
+      const src = path.join(this.linkFrom || this.repo, name);
       const dst = path.join(wt, name);
       try {
         if (!fs.statSync(src).isDirectory() || fs.existsSync(dst)) continue;

@@ -129,7 +129,7 @@ export function plannerPrompt({ objective, catalog, maxTasks, isolation, workflo
     '## Rules',
     `- At most ${maxTasks} tasks. Fewer is better: one task per real piece of work.`,
     readOnly ? '- READ ONLY mode: use only types that do not write files.' : '- End with a review task when files change.',
-    isolation === 'worktree'
+    isolation === 'worktree' || isolation === 'savepoint'
       ? '- Writing tasks run in parallel, each in its own git worktree, and are merged at the end. Parallel writers must touch different files; if two tasks need the same file, make one depend on the other.'
       : '- Writing tasks run one at a time in the same folder.',
     '- List the files each writing task is expected to touch in "files".',

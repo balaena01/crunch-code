@@ -8,7 +8,7 @@ server/
   sessions.js セッション: サーバー側で並列に実行、状態の導出、保存と復元、SSE の配信
   battle.js   共通バトル: 全部のセッションで1つの倍率・BATTLE・POWER・色の段。時計、DATA_DIR/battle.json、/api/events の battle（計算は web/js/battle-core.js）
   progress.js Cr・LV・SHOP・STREAK・STATS・TOOL DEX の記録（DATA_DIR/progress.json）。端末ごとの番号で二重を防ぐ、買う、引き継ぎ、ターンの結果と配当（計算は web/js/progress-core.js）
-  casino.js   AI が止まっているときの ARENA の Cr のゲーム（DOUBLE UP・HOLD'EM）。カードを配り、賭けと払い戻しは progress.js の stake / payout（残高だけ。lifetime は動かさない。残高はマイナスになってよい）。連勝と TABLE CLEAR は progress.js の casinoRecord で records へ（DOUBLE UP は GOALS にもある）。卓は progress.json の casino。画面は web/js/casino.js
+  casino.js   AI が止まっているときの ARENA の Cr のゲーム（DOUBLE UP・HOLD'EM）。カードを配り、賭けと払い戻しは progress.js の stake / payout（残高だけ。lifetime は動かさない。残高はマイナスになってよい）。連勝と TABLE CLEAR は progress.js の casinoRecord で records へ（DOUBLE UP は GOALS にもある）。卓は progress.json の casino。画面は web/js/casino.js（カードとボタン）と web/js/arena.js drawCasino（後ろの台・電球・ライト・ディーラーの絵。casino.js が台とディーラーの位置を setCasino で渡す）
   settings.js プロバイダ・モデル・作業フォルダの登録（既定値 < config.json < 環境変数）、フォルダブラウザ
   prompt.js   AI が読むもの: system prompt、AGENTS.md の読み込み、日付・ブランチの reminder、API 用のメッセージ整形
   agent.js    OpenAI互換のストリーミング・エージェントループ（DeepSeekの reasoning_content / cache hit に対応）。最後の答えの x-ratelimit-* ヘッダーをエンドポイントごとに覚える
@@ -57,7 +57,7 @@ POST /api/progress/buy {device, n, id, from}   SHOP で買う（from = 押した
 POST /api/progress/result {device, turnId}     見ていたターンの結果（1回だけ。2回目からは同じもの）→ {result, progress}
 POST /api/progress/import {device, save}       前のブラウザの記録（A: これまでの合計が大きい方を使う）→ {used, already, level, dopa, progress}
 GET  /api/casino                     DOUBLE UP と HOLD'EM の卓（まだ見えないカードは入れない）→ {casino, progress}
-POST /api/casino {game, action, step, buyIn}   1手（double: double / collect。卓がないときの double が 1,000 Cr を賭けて始める。holdem: start {buyIn: 100〜1e12 の整数} / fold / call / raise / allin / next / leave）。step が今の卓と違うと 409 changed → {casino, progress} / 400 / 409 {error: busy | changed | over}
+POST /api/casino {game, action, step, bet, buyIn}   1手（double: double / collect。卓がないときの double が bet（100〜1e12 の整数、なければ 1,000）を賭けて始める。holdem: start {buyIn: 100〜1e12 の整数} / fold / call / raise / allin / next / leave）。step が今の卓と違うと 409 changed → {casino, progress} / 400 / 409 {error: busy | changed | over}
 GET  /api/diagnostics                診断情報の文（OPTIONS → DATA。キー・メールアドレス・アカウント・Base URL は入れず、ホームは ~、ユーザー名は <user>。最近のエラーはメモリの中だけに 20 件。`server/diagnostics.js`）→ {text}。どこにも送らない
 GET  /api/battle                     共通バトルの今の値 → {battle}
 POST /api/battle/input {taps, crits, loot}   ARENA のタップと宝箱（taps 0–40、crits ≤ taps、loot 0–5）。どれかのターンが動いている間だけ数える → {ok, counted}
@@ -384,6 +384,8 @@ GET  /api/orchestrator/roster?session=                    GET/DELETE /api/orches
 
 イベント: `orch.start | plan | party | party.request | party.resolved | task | dispatch.end | review | verdict | merge | kernel | end`。RAID の見た目は `workflow.*` をそのまま使う。`approval.*` と `usage` には `worker` が付く。ワーカーのイベントは、セッションの流れには混ぜない。
 
+git でないフォルダ（`detect` が `notRepo`、読むだけモードでなく、`folderRefusal` に当たらない）: `orch.start` の `isolation` は `savepoint`。PARTY SELECT のあと、書くタスクがあれば `setupSavePoint` が Swarm と同じ `prepareSavePoint`・`recordSavePoint`（`server/swarm/savepoint.js`）で記録し、その bare の git を `Worktrees` の `repo` にする（`linkFrom` は元のフォルダ）。書くタスクがなければ記録せず `serial` に戻す。確認でやめたら `endCancelled`。MERGE は `int` までは同じで、そのあと `writeBackInt`（`writeBackPlan` → MERGE TITAN → `writeBack`）。`orch.merge` の `status` は `written | kept | denied | none | conflict`（`n`・`files`・`deleted`・`skipped`）。片付け（`cleanupSp`、STOP と失敗は `dropSp`）で `closeSp` が `meta.json` を閉じて `savepoint.end` を出す。ブランチは SAVE POINT の中に残し、`branchesKept` には入れない。git のエラーで記録できなければ `notice` を出して `serial` で動く。
+
 ## Swarm（`server/swarm/`）
 
 計画役なしで、AI が盤面でタスクを出し・取り・終える。セッションの1ターン（`run.kind = 'swarm'`）として動く。全部の操作は強制のゲート（`server/kernel/gate.js`）を通る。使い方は [guide/party.md](guide/party.md#swarm)、カーネルの保証は [kernel.md](kernel.md)。
@@ -396,11 +398,13 @@ GET  /api/orchestrator/roster?session=                    GET/DELETE /api/orches
 | `mcp.js` | Swarm の MCP サーバー（`POST /api/swarm/mcp`、Streamable HTTP の JSON だけ）、AI ごとの合言葉（`SwarmTokens`: ハッシュだけを持ち、時間が一定の比べ方）、ハーネスに渡す装備の形（`swarmKit`: Claude Code は `--mcp-config` のファイル / Codex は `-c mcp_servers.crunch.*` と `shell_environment_policy.set` / Grok Build は `acpConfig`: `session/new` の HTTP の MCP サーバー）、作業ログから合言葉を消す `scrubToken` |
 | `commands.js` | `fenceOf`（書く git・自分のフォルダの外を名指しするコマンドを断る。`parseCommand` で部分ごとの git のサブコマンドと場所を読む）、`allocPorts`（10 個ずつ、使われている範囲は飛ばす）、`Backgrounds`（`run_command` の `background: true`: `bg-<n>.log`、`stop_background`、3 つまで、終わりに全部止める。プロセス ID と印を `bg.json` に記録）、`recoverBackgrounds`（再起動のとき、印が合うものだけを止める）、`processMark`・`killPid` |
 | `files.js` | `GitPlace`: AI ごとの worktree と共有ブランチ、`sync`・`undo`・`commitTask`（押さえたパスだけ: index を空にしてから add）、`changed`（コミットしていない変更）・`incoming`（共有ブランチが持ってくる変更）・`revert`（最後のコミットに戻す）、終わりのマージ、`recoverSwarms`（先に裏の作業を止め、そのあと worktree を消す） |
+| `savepoint.js` | git でないフォルダの SAVE POINT（`DATA_DIR/savepoints/<run id>/`: bare の `git/` と `meta.json`。Swarm の `s…` と RAID の `r…`）。`folderRefusal`（ドライブの一番上・ホーム・データフォルダ）、`initSavePoint`（`core.autocrlf=false`・`core.longpaths`・`core.hooksPath` は空のフォルダ）、`scanFolder`（`ls-files --others --exclude-standard` で記録する分と大きさ・中にあるリポジトリ・大きいファイル）、`gateFolders`（SAVE POINT の確認の一覧）、`snapshotBase`（`GIT_INDEX_FILE` を分けて `add -A` → `write-tree` → `commit-tree`、ブランチ `crunch-code/base`）。Swarm と RAID が同じに使う口: `prepareSavePoint`（作って数え、上限を超えたら `waitGate` で確認を待つ。答えは `answerGate`）、`recordSavePoint`（基準と `meta.json`、`savepoint.made` のイベント）、`dropSavePoint`、`writeBackPlan`・`writeBack`・`titanDetails`、`closeSavePoint`、`savepointEnd`（`savepoint.end` のイベント）、`isLive`（動いている run のもの）。`SavePointPlace`（Swarm 用。`GitPlace` と同じ口。`notRecorded`（`check-ignore`）・`titanDetails`・`finish`・`drop`・`close`）、`restoreSavePoint`、`listSavePoints`・`removeSavePoint`・`pruneSavePoints`・`recoverSavePoints` |
 | `prompts.js` | AI への規則（ja / en。Claude Code・Codex 用は `harnessRules`）、ツールの定義、知らせの文 |
 | `mockagents.js` | モックの AI（目標の印で場面を選ぶ: `[mail]`・`[wake]`・`[reclaim]`・`[you]`・`[chatter]`・`[slow]`・`[limit]`・`[empty]`・`[cmd]`・`[agentsmd]`・`[bgkeep]`、Claude Code・Codex・Grok Build と組む `[swarm-mix]`・`[swarm-bg]`・`[swarm-limit]`・`[swarm-grok]`、なしは基本の話） |
 | `index.js`・`events.js` | GUILD → KERNEL の台本のデモと、記録の保存（`kernel.jsonl`・`run.json`・`agents/<A>.json`） |
 
-- **始まり**: `startTurn` の `mode: 'swarm'`、またはセッションの `orch: { enabled: true, kind: 'swarm', swarm: { agents, models } }`（`cleanOrch`）。始めないとき（目標なし・読むだけ・Gemini CLI のモデル・準備のないモデル・全員が使用量の上限・git のブランチにないフォルダ・カーネルなし）は `error` を出してターンを終える。最初に動くのは、使用量の上限で休んでいない最初の AI（`leader`）。
+- **始まり**: `startTurn` の `mode: 'swarm'`、またはセッションの `orch: { enabled: true, kind: 'swarm', swarm: { agents, models } }`（`cleanOrch`）。始めないとき（目標なし・読むだけ・Gemini CLI のモデル・準備のないモデル・全員が使用量の上限・git がない・git のリポジトリだがブランチにない・SAVE POINT を作れないフォルダ・カーネルなし）は `error` を出してターンを終える。
+- **SAVE POINT**（`detect` が `notRepo`）: `prepareSavePoint` が git のフォルダを作り、記録する分を数える。GUILD → SETTINGS の上限（`savepointFiles`・`savepointMB`）を超えたら `savepoint.gate` を出して待つ（`answerGate`、STOP でやめる）。やめたら `savepoint.gate.done` と答えの文で終わる（`turn.swarm.status: 'cancelled'`）。`setupSavePoint` が `recordSavePoint` で基準を記録して `meta.json` を書き、`SavePointPlace` を作る。`savepoint.made` は `swarm.start` の直後、`savepoint.end` は `swarm.end` の直後に出す。`fenceCommand`・`writeRefusal` は、元のフォルダと SAVE POINT のフォルダも柵に入れる（`place.forbidden`）。`swarm_acquire` は記録しないパスを断る（`place.notRecorded`）。終わりの MERGE TITAN は `place.titanDetails` の一覧。古いものは `host.pruneSavePoints`（起動時・6 時間ごと・作るとき）。最初に動くのは、使用量の上限で休んでいない最初の AI（`leader`）。
 - **Claude Code・Codex・Grok Build の AI**（`harnessTurn`）: Grok Build は `acp.js` の `runAcpTurn`（`env` を足す口は `AcpPeer`）。受け口がないので、知らせ（`why` も）は次の swarm_* の結果に付くか、次のターンで渡す。`runTurn` に、規則（`harnessRules`。index.js が作業場所・禁則事項・返事の決まりを足す）、`equipKit` に `swarmKit`（MCP サーバー `crunch` と、その AI の合言葉）、作業フォルダ、作業場所、受け口、`env`（ポートと名前）、`harnessSession`（前のターンの続き）を渡す。Swarm のツールは `use_equipment:<ツール>` として承認に来て、BOSS なしで通す。書き込み（Claude Code の Write・Edit は PreToolUse の hook と can_use_tool、Codex はファイルの変更の承認）は先に `writeRefusal`（`covers`、ほかのフォルダは柵）。Codex に断った理由は、知らせ `why`（割り込み）で turn/steer に送る。コマンドの結果のあと、`swarm.cmd` と押さえていないファイルの知らせ（`info`: 次の swarm_* の結果に付く）。
 - **Claude Code の裏の作業**: 答えのあと `bg.work`（n > 0）が来たら、そのターンは終わったと数え、プロセスは `agent.live` に残す（`procs`）。起こすときは受け口に `wake` を入れて、プロセスの入力に書かせる。Claude Code が自分で続けたら（裏の作業の知らせ）、作業中に戻す（`why: 'bg'`）。Swarm の終わりに止める。
 - **使用量**: 始めるとき `limitHolds`（枠を使い切ったモデルは `held`）と `nearLimit`（90% 以上は、空きタスクで起こす順の最後）。ハーネスの `limit`（reached）は `onLimit` で覚え、ターンのあとで `held` にして、持っていたタスクを戻す（`releaseAll`、`swarm.status` why: held）。枠が戻る時刻に起こせる状態に戻す。テストだけ: 目標の `[near:B]` で B を 95% と見なす。
@@ -423,6 +427,11 @@ GET  /api/sessions/:id/swarm/agents/:A?run=                           AI の作�
 GET  /api/sessions/:id/swarm/scratch?run=&agent=                      AI の作業場所の一覧（そのセッションの Swarm だけ）
 GET  /api/sessions/:id/swarm/scratch/file?run=&agent=&path=           その1ファイル
 POST /api/swarm/runs {lang?, speed?}                                  GUILD → KERNEL の台本のデモ（GET …/:id/stream、GET …/:id）
+POST /api/sessions/:id/savepoint/gate {gateId, action: start|cancel, exclude} SAVE POINT の確認の答え（Swarm と RAID。409: もう終わった確認）
+GET  /api/savepoints?folder=                                          {savepoints}: SAVE POINT の一覧（最後の操作が新しい順。kind: swarm|raid）
+GET  /api/savepoints/:id?plan=1                                       {savepoint}（plan: 戻すと戻るファイル・戻らないファイル）
+POST /api/savepoints/:id/restore                                      {restored, skipped}（409: 書き戻していない・もう戻した・Swarm か RAID が動いている）
+DELETE /api/savepoints/:id                                            {ok}（409: Swarm か RAID が動いている）
 POST /api/swarm/mcp  (Authorization: Bearer <合言葉>)                  Claude Code・Codex・Grok Build の AI の MCP（initialize・tools/list・tools/call・ping。
                                                                       通知は 202）。合言葉なし・違う・終わった Swarm → 401、GET → 405
 ```
@@ -430,7 +439,7 @@ POST /api/swarm/mcp  (Authorization: Bearer <合言葉>)                  Claude
 セッションの流れに入るイベント（AI のツールや文字は入れない。AI ごとの作業ログに入る）:
 
 ```
-swarm.start {id, goal, branch, place:{kind:'git', branch}, agents:[{id, role, model:{ref,label}, kind, ports:{from,to}}], kernel:{version, theorems}, lease, timeLimitMin}
+swarm.start {id, goal, branch, place:{kind:'git', branch} | {kind:'savepoint', id, folder, days}, agents:[{id, role, model:{ref,label}, kind, ports:{from,to}}], kernel:{version, theorems}, lease, timeLimitMin}
 swarm.agent {agent, state: working|idle|stalled|error|held, why?, turn, until?}   why: start | wake:msg | wake:ready | wake:lost | wake:task | wake:remind | bg | unheld
 swarm.usage {agent, level: near|held, pct, minutes?, until?}           使用量の上限が近い / 使い切って休み
 swarm.msg {n, from: A–E|you, to: A–E|all|you, re?, task?, text}
@@ -444,6 +453,11 @@ swarm.fence {agent, command, why: git|fence}                            Swarm �
 swarm.stray {agent, files, more, action: told|undone|reverted, why?: sync|lost}
 swarm.bg {agent, n, state: started|exited|stopped, command, log?, code?, why?: agent|end|stop|restart}
 swarm.end {id, status: done|left|empty|limit|stopped|kernel-down|failed, merge, counts:{moves, covers, refused}, tasks:{done, failed, left}}
+                                                                      SAVE POINT: merge {status: written|kept|denied|none|failed, savepoint, n, files, deleted, skipped}
+savepoint.gate {gateId, folder, files, bytes, big, limits:{files, bytes}, folders:[{path, files, bytes, parent?}], checked}   SAVE POINT の確認（始める前。Swarm と RAID）
+savepoint.gate.done {gateId, action: start|cancel, exclude}
+savepoint.made {id, kind: swarm|raid, folder, files, bytes, big, bigN, nested, excluded, linked, days}   SAVE POINT に記録した（swarm.start の直後 / RAID は PARTY SELECT のあと）
+savepoint.end {id, kind, status: written|kept|denied|none|failed, n, files, deleted, skipped, note?}   書き戻したもの（swarm.end の直後 / RAID は MERGE と片付けのあと）
 swarm.move / swarm.lock / swarm.flow                                   アリーナだけ（ターンの記録には残さない: compact）
 approval.*                                                             worker: {swarm, agent, label} が付く
 ```

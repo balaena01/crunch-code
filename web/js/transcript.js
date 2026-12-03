@@ -11,6 +11,7 @@ import { makerLine, makerNowLine } from './skill-smith.js';
 import { api } from './api.js';
 import { renderMarkdown } from './markdown.js';
 import { look, lookStage } from './look.js';
+import { sizeText } from './savepoint.js';
 
 // a LOG turn's colours (data-pal) for the stage it ended at, as it looks (look.js). At least stage 1 (4 colours), so a
 // turn that ended in black and white still reads; a stage fixed in OPTIONS → VISUAL is shown as it is (MONO too)
@@ -801,7 +802,8 @@ class AssistantView {
 
   orchStart(run = {}) {
     const a = authOf(run.authority || 2);
-    const iso = run.isolation === 'serial' ? `🐢 ${t('party.info.serial')}` : `🌿 ${t('party.info.worktree')}`;
+    // a SAVE POINT: the short name here (the next line says what it is), the long one in PARTY SELECT
+    const iso = run.isolation === 'serial' ? `🐢 ${t('party.info.serial')}` : run.isolation === 'savepoint' ? '💾 SAVE POINT' : `🌿 ${t('party.info.worktree')}`;
     const div = this.raidLine('⚔', `RAID · ${a.roman} ${a.name} · ${iso}${run.dirty ? ` · ${t('party.tr.dirty', { n: Array.isArray(run.dirty) ? run.dirty.length : run.dirty })}` : ''}`, 'start');
     if (isGhost(div)) return;
     div.style.setProperty('--a', toVar(a.color));
@@ -965,9 +967,10 @@ class AssistantView {
       mg.className = `rr-merge m-${m.status}`;
       const commit = m.commit ? String(m.commit).slice(0, 7) : '';
       mg.innerHTML = '<b></b><span></span>';
-      mg.querySelector('b').textContent = { merged: `⛙ MERGED${commit ? ` · ${commit}` : ''}`, conflict: '⚠ CONFLICT', denied: '↯ MERGE DENIED', 'blocked-dirty': '⚠ MERGE BLOCKED', failed: '✗ MERGE FAILED', none: '· NO MERGE', pending: '⛙ …' }[m.status] || `⛙ ${m.status}`;
+      mg.querySelector('b').textContent = { merged: `⛙ MERGED${commit ? ` · ${commit}` : ''}`, written: `💾 WRITTEN BACK${m.n ? ` · ${m.n}` : ''}`, kept: '💾 KEPT', conflict: '⚠ CONFLICT', denied: '↯ MERGE DENIED', 'blocked-dirty': '⚠ MERGE BLOCKED', failed: '✗ MERGE FAILED', none: '· NO MERGE', pending: '⛙ …' }[m.status] || `⛙ ${m.status}`;
       const left = (m.conflicts || []).map((c) => `${c.taskId}${c.files && c.files.length ? ` (${c.files.slice(0, 3).join(', ')})` : ''}`).join(' · ');
-      const key = `party.rr.merge.${m.status}`;
+      // a SAVE POINT (a folder that is not a git repository): written back, no branches in the folder
+      const key = m.savepoint ? `party.rr.sp.${m.status}` : `party.rr.merge.${m.status}`;
       const sub = t(key, { tasks: left || '—' });
       mg.querySelector('span').textContent = sub === key ? '' : sub;
       div.appendChild(mg);
@@ -1172,6 +1175,14 @@ class AssistantView {
         }
         const place = [ev.branch ? t('orch.sw.branch', { branch: ev.branch }) : '', ev.kernel ? t('orch.sw.kernel', { v: ev.kernel.version || '?' }) : '', ev.lease ? t('orch.sw.lease', { s: ev.lease }) : '', ev.timeLimitMin ? t('orch.sw.limit', { m: ev.timeLimitMin }) : t('orch.sw.noLimit')].filter(Boolean);
         card.querySelector('.sw-place').textContent = place.join(' · ');
+        // a SAVE POINT (a folder that is not a git repository): what it is, in so many words (E-6)
+        if (ev.place && ev.place.kind === 'savepoint') {
+          const sp = document.createElement('div');
+          sp.className = 'sw-sp';
+          sp.innerHTML = '<b>💾 SAVE POINT</b><span></span>';
+          sp.querySelector('span').textContent = t('orch.sw.spAbout', { days: ev.place.days || 7 });
+          card.querySelector('.sw-head').after(sp);
+        }
         sw.card = card;
         this.push(card, 'swarm');
         return;
@@ -1271,10 +1282,39 @@ class AssistantView {
         const k = ev.tasks || {};
         this.swLine(`★ ${t('orch.sw.end', { status: t(`orch.sw.status.${ev.status}`), done: k.done || 0, failed: k.failed || 0, left: k.left || 0, moves: c.moves || 0, refused: c.refused || 0 })}`, `k-end s-${ev.status}`, ev);
         const m = ev.merge || {};
-        if (m.status && m.status !== 'none') this.swLine(this.swMergeText(m), `k-merge m-${m.status}`, ev);
+        // a SAVE POINT: its own line follows (savepoint.end)
+        if (!m.savepoint && m.status && m.status !== 'none') this.swLine(this.swMergeText(m), `k-merge m-${m.status}`, ev);
         for (const b of sw.chips.values()) if (b.dataset.state === 'working') b.dataset.state = 'idle';
         return;
       }
+      default:
+        return;
+    }
+  }
+
+  // ── the SAVE POINT (a Swarm or a RAID in a folder that is not a git repository; server/swarm/savepoint.js) ──
+  // savepoint.gate: the SAVE POINT check; savepoint.made: what it recorded; savepoint.end: what went back
+  savepoint(ev) {
+    switch (ev.type) {
+      case 'savepoint.gate':
+        this.spGate(ev);
+        return;
+      case 'savepoint.gate.done':
+        this.spGateDone(ev);
+        return;
+      case 'savepoint.made': {
+        const parts = [t('orch.sw.spMade', { files: (ev.files || 0).toLocaleString(), size: sizeText(ev.bytes) })];
+        if (ev.bigN) parts.push(t('orch.sw.spBig', { n: ev.bigN, list: (ev.big || []).map((b) => b.path).join(', ') }));
+        if ((ev.excluded || []).length) parts.push(t('orch.sw.spLeft', { list: ev.excluded.join(', ') }));
+        if ((ev.linked || []).length) parts.push(t('orch.sw.spLinked', { list: ev.linked.join(', ') }));
+        // a RAID's: what a SAVE POINT is (a Swarm's card says it)
+        if (ev.kind === 'raid') parts.push(t('orch.sw.spAboutRaid', { days: ev.days || 7 }));
+        this.swLine(`💾 ${parts.join(' · ')}`, 'k-sp', ev);
+        return;
+      }
+      case 'savepoint.end':
+        this.spEnd(ev);
+        return;
       default:
         return;
     }
@@ -1286,6 +1326,120 @@ class AssistantView {
     if (m.status === 'kept') return t('main.swarm.merge.kept', { branch: m.branch || '?' });
     if (m.status === 'denied') return t('main.swarm.merge.denied', { branch: m.branch || '?' });
     return t('main.swarm.merge.failed', { note: m.note || (m.conflicts || []).join(', ') || m.status, branch: m.branch || '?' });
+  }
+
+  // ── the SAVE POINT (stage 3) ──
+  // the SAVE POINT check: more to record than the limits; the folders with the most files, to be left out. Its
+  // buttons are answered by savepoint.js (main.js passes the LOG's clicks)
+  spGate(ev) {
+    this.spGates = this.spGates || new Map();
+    if (this.ghostNow) {
+      this.spGates.set(ev.gateId, this.ghost('swarm'));
+      return;
+    }
+    const card = document.createElement('div');
+    card.className = 'sp-gate';
+    card.dataset.gate = ev.gateId || '';
+    card.innerHTML = '<div class="sp-gate-head"><b></b></div><p class="sp-gate-why"></p><p class="sp-gate-hint"></p><ul class="sp-gate-list"></ul><p class="sp-gate-sum"></p><div class="sp-gate-acts"></div><em class="sp-gate-state"></em>';
+    card.querySelector('.sp-gate-head b').textContent = `💾 ${t('orch.sw.spGateTitle')}`;
+    const lim = ev.limits || {};
+    card.querySelector('.sp-gate-why').textContent = t('orch.sw.spGateWhy', { files: (ev.files || 0).toLocaleString(), size: sizeText(ev.bytes), maxFiles: (lim.files || 0).toLocaleString(), maxSize: sizeText(lim.bytes) });
+    card.querySelector('.sp-gate-hint').textContent = t('orch.sw.spGateHint');
+    const checked = new Set(ev.checked || []);
+    const list = card.querySelector('.sp-gate-list');
+    for (const f of ev.folders || []) {
+      const li = document.createElement('li');
+      if (f.parent) li.className = 'sub';
+      li.innerHTML = '<label><input type="checkbox"><span class="p"></span><small></small></label>';
+      const box = li.querySelector('input');
+      box.value = f.path;
+      box.dataset.files = String(f.files || 0);
+      box.dataset.bytes = String(f.bytes || 0);
+      if (f.parent) box.dataset.parent = f.parent;
+      box.checked = checked.has(f.path) || (!!f.parent && checked.has(f.parent));
+      li.querySelector('.p').textContent = `${f.path}/`;
+      li.querySelector('small').textContent = t('orch.sw.spGateCount', { files: (f.files || 0).toLocaleString(), size: sizeText(f.bytes) });
+      list.append(li);
+    }
+    // what is left to record with the boxes as they are (a folder under a left-out one counts once)
+    const sum = () => {
+      let files = ev.files || 0;
+      let bytes = ev.bytes || 0;
+      const on = new Set([...list.querySelectorAll('input:checked')].map((x) => x.value));
+      for (const x of list.querySelectorAll('input:checked')) {
+        if (x.dataset.parent && on.has(x.dataset.parent)) continue;
+        files -= Number(x.dataset.files) || 0;
+        bytes -= Number(x.dataset.bytes) || 0;
+      }
+      const over = files > (lim.files || Infinity) || bytes > (lim.bytes || Infinity);
+      const p = card.querySelector('.sp-gate-sum');
+      p.textContent = t(over ? 'orch.sw.spGateSumOver' : 'orch.sw.spGateSum', { files: Math.max(0, files).toLocaleString(), size: sizeText(Math.max(0, bytes)) });
+      p.classList.toggle('over', over);
+    };
+    list.addEventListener('change', (e) => {
+      const box = e.target;
+      // a folder checked: its folders below go with it
+      if (box && !box.dataset.parent) for (const k of list.querySelectorAll(`input[data-parent="${CSS.escape(box.value)}"]`)) k.checked = box.checked;
+      sum();
+    });
+    sum();
+    const acts = card.querySelector('.sp-gate-acts');
+    for (const [act, key] of [['gate-start', 'orch.sw.spGateStart'], ['gate-cancel', 'orch.sw.spGateCancel']]) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `chip sp-act ${act}`;
+      b.dataset.spAct = act;
+      b.textContent = t(key);
+      acts.append(b);
+    }
+    this.spGates.set(ev.gateId, card);
+    this.push(card, 'swarm');
+  }
+
+  spGateDone(ev) {
+    const card = this.spGates && this.spGates.get(ev.gateId);
+    if (!card || isGhost(card)) return;
+    card.classList.add('done', `done-${ev.action}`);
+    for (const x of card.querySelectorAll('input, button')) x.disabled = true;
+    card.querySelector('.sp-gate-state').textContent = ev.action === 'start' ? ((ev.exclude || []).length ? t('orch.sw.spGateStarted', { list: ev.exclude.join(', ') }) : t('orch.sw.spGateStartedAll')) : t('orch.sw.spGateCancelled');
+  }
+
+  // the end of a Swarm or a RAID on a SAVE POINT (savepoint.end): what went back into the folder; "Undo the
+  // write-back" while it can be undone
+  spEnd(m) {
+    const ev = m;
+    const id = m.id;
+    const skipped = (m.skipped || []).length;
+    const list = (m.skipped || []).slice(0, 8).join(', ');
+    const text =
+      {
+        written: t('orch.sw.spWritten', { n: m.n || 0 }) + (skipped ? ` · ${t('orch.sw.spSkipped', { n: skipped, list })}` : ''),
+        kept: skipped ? t('orch.sw.spAllChanged', { n: skipped, list }) : t('orch.sw.spKept'),
+        denied: t('orch.sw.spDenied'),
+        none: t('orch.sw.spNone'),
+      }[m.status] || t('orch.sw.spFailed', { note: m.note || m.status || '?' });
+    const line = this.swLine(`💾 ${text}`, `k-sp k-merge sp-${m.status}`, ev);
+    if (m.status !== 'written' || !line || isGhost(line)) return;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip sp-act sp-undo';
+    b.dataset.spAct = 'restore';
+    b.dataset.sp = id;
+    b.textContent = `💾 ${t('orch.sw.spUndo')}`;
+    line.append(b);
+    // its state now (undone already, or gone with its days): the SAVE POINT's record says
+    api('GET', `/api/savepoints/${id}`)
+      .then((r) => {
+        const sp = r && r.savepoint;
+        if (sp && sp.status === 'restored') {
+          b.disabled = true;
+          b.textContent = t('orch.sw.spUndone', { n: sp.restored ? sp.restored.files : 0 });
+        }
+      })
+      .catch(() => {
+        b.disabled = true;
+        b.textContent = t('orch.sw.spGone');
+      });
   }
 
   swAgentBtn(id, cls) {

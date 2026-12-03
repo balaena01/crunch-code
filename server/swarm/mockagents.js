@@ -29,11 +29,16 @@
 //   [swarm-limit] the mock (B) waits for A's task to come back on the board (A's window is used up), then does it
 //   [swarm-grok]  the mock (A, first) posts "grok file" and "mock file", takes "mock file", writes to B (Grok Build:
 //                 the note waits for B's next swarm_* result), writes mock.txt and finishes it
+// In a folder that is not a git repository (a SAVE POINT, stage 3):
+//   [sp]       A takes one task: tries to take big.bin (not recorded: refused), takes README.md, old.txt, new.txt,
+//              user.txt; changes README.md and user.txt, writes new.txt, removes old.txt with a command, runs a command
+//              that names the SAVE POINT's own folder (the fence), looks at node_modules in its worktree (linked from
+//              the folder), and finishes the task with what it saw in the summary
 import fs from 'node:fs';
 import path from 'node:path';
 
 const STEP = () => (Number(process.env.CRUNCH_MOCK_SPEED) ? 20 : 120);
-const STORIES = ['mail', 'wake', 'reclaim', 'you', 'chatter', 'slow', 'limit', 'empty', 'cmd', 'agentsmd', 'bgkeep'];
+const STORIES = ['mail', 'wake', 'reclaim', 'you', 'chatter', 'slow', 'limit', 'empty', 'cmd', 'agentsmd', 'bgkeep', 'sp'];
 const WIN = process.platform === 'win32';
 
 function storyOf(goal) {
@@ -536,6 +541,27 @@ Object.assign(PLAYS, {
     await c.call('swarm_acquire', { task: id, paths: ['mock.txt'] });
     await c.write('mock.txt', 'from the mock\n');
     await c.call('swarm_finish', { task: id, ok: true, summary: 'mock file written' });
+    await c.call('swarm_done');
+    return c.say('done');
+  },
+
+  async sp(c, sw, n) {
+    if (c.me !== 'A' || n !== 1) return nothing(c);
+    await c.call('swarm_board');
+    await c.call('swarm_post', { title: 'sp work' });
+    const id = idOf(sw, 'sp work');
+    await c.call('swarm_claim', { task: id });
+    await c.call('swarm_start', { task: id });
+    const big = await c.call('swarm_acquire', { task: id, paths: ['big.bin'] });
+    await c.call('swarm_acquire', { task: id, paths: ['README.md', 'old.txt', 'new.txt', 'user.txt'] });
+    await c.write('README.md', '# changed by the Swarm\n');
+    await c.write('user.txt', 'the Swarm\n');
+    await c.write('new.txt', 'new\n');
+    await c.cmd('node -e "require(\'fs\').unlinkSync(\'old.txt\')"');
+    const fence = await c.cmd(`node -e "1" "${sw.place && sw.place.sp ? sw.place.sp.gitDir : ''}"`);
+    const linked = fs.existsSync(path.join(sw.place.rootOf('A'), 'node_modules', 'x', 'index.js'));
+    await c.step(10); // (a test changes a file in the folder meanwhile)
+    await c.call('swarm_finish', { task: id, ok: true, summary: `linked=${linked} big=${big.ok ? 'taken' : 'refused'} fence=${fence.ok ? 'ran' : 'refused'}` });
     await c.call('swarm_done');
     return c.say('done');
   },

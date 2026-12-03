@@ -12,6 +12,8 @@ import { Swarm } from './run.js';
 import { loadAgentLog, loadSwarmRecord } from './events.js';
 import { recoverSwarms } from './files.js';
 import { SwarmTokens } from './mcp.js';
+import { listSavePoints, readMeta, publicMeta, restoreSavePoint, removeSavePoint, pruneSavePoints, recoverSavePoints, answerGate, isLive, SAVEPOINT_ID } from './savepoint.js';
+import { swarmConfig } from './run.js';
 import { sseHead, writeSSE, httpError } from '../sessions.js';
 import { scratchDirOf } from '../tools.js';
 
@@ -130,7 +132,71 @@ export class SwarmHost {
     return path.join(scratchDirOf(sessionId), `${runId}-${agentId}`);
   }
 
+  // after a restart: the worktrees of a Swarm cut off go (and its background commands), its SAVE POINT is kept, and
+  // the old SAVE POINTs go
   async recover() {
-    return recoverSwarms();
+    const runs = await recoverSwarms();
+    recoverSavePoints();
+    this.pruneSavePoints();
+    return runs;
+  }
+
+  // ── the SAVE POINT check (a Swarm or a RAID in a folder that is not a git repository) ──
+  // POST /api/sessions/:id/savepoint/gate {gateId, action, exclude} → { ok }
+  gate(s, body) {
+    const r = answerGate(s.id, body || {});
+    if (r.error) throw httpError(409, 'err.swarm.gateGone');
+    return { ok: true };
+  }
+
+  // ── SAVE POINTs (OPTIONS → DATA, the LOG's "Undo the write-back") ──
+  // one whose run (a Swarm or a RAID) is going on: never undone or removed
+  liveSwarm(id) {
+    return isLive(id) || [...this.bySession.values()].some((sw) => sw.id === id && !sw.over);
+  }
+
+  // GET /api/savepoints?folder=
+  savePoints(folder = null) {
+    return listSavePoints({ folder: folder || null }).map(publicMeta);
+  }
+
+  // GET /api/savepoints/:id (?plan=1: which files a restore would put back, and which not) → null when there is none
+  async savePoint(id, { plan = false } = {}) {
+    if (!SAVEPOINT_ID.test(String(id))) return null;
+    const m = readMeta(id);
+    if (!m) return null;
+    const out = publicMeta(m);
+    if (plan && m.status === 'written') out.plan = await restoreSavePoint(id, { dry: true });
+    return out;
+  }
+
+  // POST /api/savepoints/:id/restore → { restored, skipped }
+  async restoreSavePoint(id) {
+    if (!SAVEPOINT_ID.test(String(id)) || !readMeta(id)) throw httpError(404, 'err.sp.missing');
+    if (this.liveSwarm(id)) throw httpError(409, 'err.sp.running');
+    const r = await restoreSavePoint(id);
+    if (r.error === 'notWritten') throw httpError(409, 'err.sp.notWritten');
+    if (r.error === 'noFolder') throw httpError(409, 'err.sp.noFolder');
+    if (r.error) throw httpError(404, 'err.sp.missing');
+    return r;
+  }
+
+  // DELETE /api/savepoints/:id
+  removeSavePoint(id) {
+    if (!SAVEPOINT_ID.test(String(id))) throw httpError(404, 'err.sp.missing');
+    const r = removeSavePoint(id, { live: (x) => this.liveSwarm(x) });
+    if (r.error === 'running') throw httpError(409, 'err.sp.running');
+    if (r.error) throw httpError(404, 'err.sp.missing');
+    return { ok: true };
+  }
+
+  // the old ones away (the days of GUILD → SETTINGS; 5 per folder): at the start, every 6 hours, and when a Swarm
+  // or a RAID makes a new one
+  pruneSavePoints(now = Date.now()) {
+    try {
+      return pruneSavePoints({ now, days: swarmConfig(this.config()).savepointDays, live: (id) => this.liveSwarm(id) });
+    } catch {
+      return [];
+    }
   }
 }

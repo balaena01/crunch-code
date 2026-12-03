@@ -47,18 +47,18 @@ function blindsOf(buyIn) {
   return [sb, sb * 2];
 }
 
-// the BUY-IN chosen last on this device
-const BUYIN_KEY = 'crunch:holdem-buyin';
-function loadBuyIn() {
+// the amount chosen last on this device: HOLD'EM's BUY-IN, DOUBLE UP's bet
+const AMOUNT_KEYS = { holdem: 'crunch:holdem-buyin', double: 'crunch:double-bet' };
+function loadAmount(game) {
   try {
-    return Number(localStorage.getItem(BUYIN_KEY)) || 0;
+    return Number(localStorage.getItem(AMOUNT_KEYS[game])) || 0;
   } catch {
     return 0;
   }
 }
-function saveBuyIn(n) {
+function saveAmount(game, n) {
   try {
-    localStorage.setItem(BUYIN_KEY, String(n));
+    localStorage.setItem(AMOUNT_KEYS[game], String(n));
   } catch {
     /* this page only */
   }
@@ -75,10 +75,18 @@ export class Casino {
   // changed (main.js puts the game's line under the arena). flyCoins / celebrate / toast: main.js
   // onTabs(shown): the mode buttons came or went (the arena moves its top line below them). mascot: the dealer's
   // character id. tier(): the screen's colour stage (the face is drawn in it). cutin(kind, text): cutin.js show
-  // say(text): the dealer's words in the bubble next to くじら by the input (main.js)
-  constructor({ wrap, econ, sfx, isIdle, onMode = () => {}, onTabs = () => {}, flyCoins = () => {}, celebrate = () => {}, toast = () => {}, mascot = 'kujira', tier = () => 0, cutin = () => {}, say = () => {} }) {
+  // say(text): the dealer's words in the bubble next to くじら by the input (main.js).
+  // The arena draws the table behind the cards (arena.js drawCasino): scene(state | null) tells it where the table and
+  // the dealer's place are and how many wins in a row there are; pose(name) moves the dealer's sprite; burst(x, y,
+  // level) throws coins at a point of the page; hasSprite() says whether the mascot has a sprite (else its face shows)
+  constructor({ wrap, econ, sfx, isIdle, onMode = () => {}, onTabs = () => {}, flyCoins = () => {}, celebrate = () => {}, toast = () => {}, mascot = 'kujira', tier = () => 0, cutin = () => {}, say = () => {}, scene = () => {}, pose = () => {}, burst = () => {}, hasSprite = () => false }) {
     this.wrap = wrap;
     this.say = say;
+    this.scene = scene;
+    this.pose = pose;
+    this.burst = burst;
+    this.hasSprite = hasSprite;
+    this.heat = 0;
     this.econ = econ;
     this.sfx = sfx;
     this.isIdle = isIdle;
@@ -129,6 +137,39 @@ export class Casino {
     wrap.append(this.panel, this.tabs);
     this.paintTabs();
     this.sync();
+    // the page changed size: the table and the dealer follow the cards
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.layoutScene()).observe(wrap);
+  }
+
+  // where the arena draws the table (round the cards) and the dealer (its place in the page), in the arena's pixels
+  layoutScene() {
+    if (this.mode === 'tap') return this.scene(null);
+    const W = this.wrap.getBoundingClientRect();
+    const rel = (node) => {
+      const r = node && node.getBoundingClientRect();
+      return r && r.width ? { x: r.left - W.left, y: r.top - W.top, w: r.width, h: r.height } : null;
+    };
+    const q = (sel) => this.body.querySelector(sel);
+    let stand = rel(q('.cz-who.dealer .cz-stand'));
+    const board = rel(q('.cz-board'));
+    // HOLD'EM: the dealer stands from its seat down to the board, left of the cards
+    if (stand && board && this.mode === 'holdem') stand = { ...stand, h: board.y + board.h - stand.y };
+    // the table goes round the cards: DOUBLE UP's two cards, HOLD'EM's board (the lobby: its words)
+    let table = board || rel(q('.cz-lobby'));
+    if (this.mode === 'double') {
+      const cards = [...this.body.querySelectorAll('.cz-dbl .cz-card')].map(rel).filter(Boolean);
+      table = cards.length ? cards.reduce((a, b) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.max(a.x + a.w, b.x + b.w) - Math.min(a.x, b.x), h: Math.max(a.y + a.h, b.y + b.h) - Math.min(a.y, b.y) })) : rel(q('.cz-dbl'));
+    }
+    const H = this.mode === 'holdem' && this.S && this.S.holdem;
+    this.scene({ game: this.mode, stand, table, heat: this.mode === 'double' ? this.heat : 0, waiting: !!(H && H.mine && !H.done) });
+  }
+
+  // the dealer reacts: its face (when the mascot has no sprite) and its sprite's move
+  //   fail: you won this one (hit) · done: it won (win) · peak: ALL IN (cast) · deal: cards go out (attack) · down: TABLE CLEAR
+  react(mood, secs = 2.2) {
+    const pose = { fail: 'hit', done: 'win', peak: 'cast', deal: 'attack', down: 'down' }[mood];
+    if (mood !== 'deal' && mood !== 'down') this.dealer.react(mood, secs);
+    if (pose) this.pose(pose);
   }
 
   // ── the dealer ─────────────────────────────────────────────────────────
@@ -169,6 +210,9 @@ export class Casino {
       const busy = now < this.lockUntil;
       const H = this.mode === 'holdem' && this.S && this.S.holdem;
       this.dealer.frame(dt, { tier: this.tier(), needYou: !busy && !!(H && H.mine && !H.done), scene: busy ? 'think' : 'idle' });
+      // the mascot's sprite has loaded: the arena draws it and the face steps aside
+      const sprite = !!this.hasSprite();
+      if (sprite !== this.panel.classList.contains('has-sprite')) this.panel.classList.toggle('has-sprite', sprite);
       this.raf = requestAnimationFrame(step);
     };
     this.raf = requestAnimationFrame(step);
@@ -179,10 +223,13 @@ export class Casino {
     this.body.querySelectorAll('.cz-dname').forEach((n) => (n.textContent = this.name));
   }
 
-  // the dealer's name with its face (a fresh copy of the name each time; the face is the one element)
-  dealerTag(cls = '') {
-    const tag = el('div', `cz-who${cls ? ` ${cls}` : ''}`);
-    tag.append(this.face, el('span', 'cz-dname', this.name));
+  // the dealer's place (the arena draws its sprite there; the face shows there when it has none) and its name
+  // (a fresh copy of the name each time; the face is the one element)
+  dealerTag() {
+    const tag = el('div', 'cz-who dealer');
+    const stand = el('div', 'cz-stand');
+    stand.appendChild(this.face);
+    tag.append(stand, el('span', 'cz-dname', this.name));
     return tag;
   }
 
@@ -208,10 +255,11 @@ export class Casino {
     this.panel.hidden = mode === 'tap';
     this.panel.dataset.game = mode;
     this.onMode(mode);
-    if (mode === 'tap') return;
+    if (mode === 'tap') return this.scene(null); // the usual IDLE scene again
     this.sfx.tick();
     this.last[mode] = null; // drawn fresh: what is on the table just shows
     this.render();
+    this.pose('idle');
     this.refresh();
     this.faceLoop();
   }
@@ -284,14 +332,9 @@ export class Casino {
   render() {
     if (this.mode === 'double') this.renderDouble();
     else if (this.mode === 'holdem') this.renderHoldem();
-  }
-
-  // under a button that takes a bet: when the Cr are not there, the bet makes a debt (the balance it leaves)
-  debtNote(cost) {
-    const n = el('div', 'cz-note');
-    const left = Math.floor(this.econ.dopa - cost);
-    n.textContent = left < 0 ? t('casino.debt', { n: fmtBig(left) }) : '';
-    return n;
+    this.layoutScene();
+    // again once the cards coming in have landed (they move while they come in)
+    this.later(0.7, () => this.layoutScene());
   }
 
   button(label, onClick, cls = '') {
@@ -316,7 +359,6 @@ export class Casino {
     const body = this.body;
     body.textContent = '';
     body.classList.remove('cz-hit', 'cz-bust');
-    const bet = (S && S.bet) || 1000;
     const live = !!D && !D.done;
     // this page pressed DOUBLE UP and the cards came back: they are turned one by one
     const flip = !!D && this.pressed === 'double:double' && D.dealer && (D.phase === 'won' || D.phase === 'draw' || D.phase === 'lost');
@@ -327,7 +369,8 @@ export class Casino {
     const done = flip ? wait + 0.3 : 0;
 
     const head = el('div', 'cz-head');
-    head.append(el('span', 'cz-meta', live && D.round ? `×${fmtBig(2 ** D.round)} · ${t('casino.double.streak', { n: D.round })}` : `BET ${fmt(bet)} Cr`));
+    // (with no game open, the bet picker below writes BET here)
+    if (live) head.append(el('span', 'cz-meta', D.round ? `×${fmtBig(2 ** D.round)} · ${t('casino.double.streak', { n: D.round })}` : `BET ${fmtBig(D.bet)} Cr`));
     body.appendChild(flip ? late(head, done) : head); // the new count only once your card is turned
 
     // the dealer's card VS yours
@@ -345,43 +388,57 @@ export class Casino {
     stage.append(dealerBox, el('span', 'cz-vs', 'VS'), youBox);
     body.appendChild(stage);
 
-    // the pot, big: what COLLECT pays now
-    const potBox = el('div', 'cz-potbig');
-    potBox.append(el('small', '', live ? 'POT' : 'BET'), el('b', '', `${fmtBig(live ? D.pot : bet)}`), el('small', '', 'Cr'));
-    body.appendChild(flip ? late(potBox, done) : potBox);
+    // the pot, big: what COLLECT pays now (while a game is open)
+    if (live) {
+      const potBox = el('div', 'cz-potbig');
+      potBox.append(el('small', '', 'POT'), el('b', '', fmtBig(D.pot)), el('small', '', 'Cr'));
+      body.appendChild(flip ? late(potBox, done) : potBox);
+    }
 
     // what happened
+    const maxRounds = (D && D.max) || (S && S.maxRounds) || 40;
     const msg = el('div', 'cz-msg');
-    if (!D) {
-      const rules = el('ul', 'cz-rules');
-      for (const k of ['rule1', 'rule2', 'rule3']) rules.appendChild(el('li', '', t(`casino.double.${k}`)));
-      msg.appendChild(rules);
-    } else if (D.phase === 'won') msg.append(el('b', 'win', 'WIN'), document.createTextNode(` ${D.round >= ((S && S.maxRounds) || 40) ? t('casino.double.max', { n: D.round }) : t('casino.double.won', { n: D.round })}`));
+    if (!D) msg.textContent = t('casino.double.rule');
+    else if (D.phase === 'won') msg.append(el('b', 'win', 'WIN'), document.createTextNode(` ${D.round >= maxRounds ? t('casino.double.max', { n: D.round }) : t('casino.double.won', { n: D.round })}`));
     else if (D.phase === 'draw') msg.append(el('b', 'tie', 'DRAW'), document.createTextNode(` ${t('casino.double.tie')}`));
     else if (D.phase === 'lost') msg.append(el('b', 'lose', 'LOSE'), document.createTextNode(` ${t('casino.double.lost', { n: fmtBig(D.lostPot) })}`));
     else if (D.phase === 'collected') msg.append(el('b', 'win', `+${fmtBig(D.paid)} Cr`), document.createTextNode(` ${t('casino.double.collected')}`));
     body.appendChild(flip ? late(msg, done) : msg);
 
-    // the two buttons
+    // the two buttons; with no game open, the bet to start with above them (like HOLD'EM's BUY-IN)
     const acts = el('div', 'cz-acts');
-    const maxed = live && D.round >= ((S && S.maxRounds) || 40);
+    const maxed = live && D.round >= maxRounds;
     const collect = this.button(live ? `COLLECT ${fmtBig(D.pot)} Cr` : 'COLLECT', () => this.send('double', 'collect'), live ? 'main' : 'dim');
     collect.disabled = !live;
-    const up = this.button(live ? `DOUBLE UP → ${fmtBig(D.pot * 2)}` : `DOUBLE UP · ${fmt(bet)} Cr`, () => this.send('double', 'double'), live ? 'hot' : 'main');
+    let pick = null;
+    const up = this.button(live ? `DOUBLE UP → ${fmtBig(D.pot * 2)}` : 'DOUBLE UP', () => (live ? this.send('double', 'double') : pick.ok() && this.send('double', 'double', { bet: pick.value() })), live ? 'hot' : 'main');
     up.disabled = maxed;
     acts.append(collect, up);
-    body.appendChild(flip ? late(acts, done) : acts);
-    if (!live) body.appendChild(this.debtNote(bet));
+    if (live) body.appendChild(flip ? late(acts, done) : acts);
+    else {
+      const note = el('div', 'cz-note');
+      pick = this.amountPicker('double', (v, ok, why) => {
+        head.textContent = '';
+        if (ok) head.appendChild(el('span', 'cz-meta', `BET ${fmtBig(v)} Cr`));
+        up.textContent = ok ? `DOUBLE UP · ${fmtBig(v)} Cr` : 'DOUBLE UP';
+        up.disabled = !ok;
+        note.textContent = why;
+      });
+      pick.paint();
+      body.append(flip ? late(pick.row, done) : pick.row, flip ? late(acts, done) : acts, note);
+    }
 
+    this.yourCardEl = yourCard; // a win's coins come out of it (flipFx)
     if (flip) {
       this.lockUntil = performance.now() + done * 1000;
       this.later(0, () => this.sfx.cardDeal(0));
+      this.later(0, () => this.react('deal')); // the dealer turns the cards
       // the drumroll grows with the wins in a row
       this.later(0.12, () => this.sfx.drumroll({ dur: Math.max(0.25, wait - 0.12), vol: Math.min(0.13, 0.05 + before * 0.01) }));
       this.later(wait, () => this.flipFx(D, before));
     }
     // the pot paid out: coins fly to the counter
-    if (D && D.phase === 'collected' && this.pressed === 'double:collect') this.payFx(D.paid, D.paid / bet);
+    if (D && D.phase === 'collected' && this.pressed === 'double:collect') this.payFx(D.paid, D.paid / (D.bet || 1000));
   }
 
   // the wins in a row as the box's colour and glow (casino.css: --heat 0–10, data-band 1–5)
@@ -389,6 +446,10 @@ export class Casino {
     const h = Math.max(0, Math.min(10, wins || 0));
     this.body.dataset.band = String(h ? Math.ceil(h / 2) : 0);
     this.body.style.setProperty('--heat', String(h));
+    if (h !== this.heat) {
+      this.heat = h;
+      if (this.mode === 'double') this.scene({ heat: h }); // the arena's table: its bulbs, beams and sunburst
+    }
   }
 
   // your card is turned: the show for a win grows with the wins in a row (r); a loss after a long run is a BUST
@@ -406,7 +467,9 @@ export class Casino {
       this.sfx.jangle(8 + Math.min(10, r) * 4, 0.4 + Math.min(10, r) * 0.08, 0.05);
       if (r === 1) this.sfx.lucky();
       hit('cz-hit');
-      this.dealer.react('fail', 2.2); // the dealer lost this one
+      const c = this.yourCardEl && this.yourCardEl.getBoundingClientRect();
+      if (c && c.width) this.burst(c.left + c.width / 2, c.top + c.height / 2, Math.min(5, r));
+      this.react('fail', 2.2); // the dealer lost this one
       if (r >= 2) this.celebrate(Math.min(5, r - 1), `DOUBLE UP ×${fmtBig(2 ** r)}`, { kind: 'money', rainbow: r >= 6, sub: `POT ${fmtBig(D.pot)} Cr` });
       if (r >= 4) this.later(0.25, () => this.cutin('peak', `×${fmtBig(2 ** r)}`));
       if (r >= 5) this.later(0.4, () => this.say(t('casino.say.hot')));
@@ -414,7 +477,7 @@ export class Casino {
     else {
       this.sfx.fail();
       hit('cz-bust');
-      this.dealer.react('done', 2.2);
+      this.react('done', 2.2);
       if (before >= 3) this.later(0.2, () => this.cutin('oops', 'BUST'));
     }
   }
@@ -446,7 +509,8 @@ export class Casino {
     body.appendChild(head);
 
     if (!H || (H.done && !same)) {
-      // the lobby (or a table that ended while this page was away)
+      // the lobby (or a table that ended while this page was away); the dealer is up again after a TABLE CLEAR
+      this.pose('idle');
       const msg = el('div', 'cz-msg');
       if (H && H.done) msg.appendChild(this.overLine(H));
       const rules = el('ul', 'cz-rules');
@@ -476,11 +540,13 @@ export class Casino {
       if (e.act === 'hand') {
         holeAt[0] = at;
         holeAt[1] = at + 0.12;
+        this.later(at, () => this.react('deal')); // the dealer deals
         this.later(at, () => this.sfx.cardDeal(0));
         this.later(at + 0.12, () => this.sfx.cardDeal(1));
         at += 0.4;
         boardSeen = 0;
       } else if (e.act === 'deal') {
+        this.later(at, () => this.react('deal'));
         for (let k = 0; k < e.cards.length; k++) {
           const i = boardSeen + k;
           boardAt[i] = at;
@@ -495,7 +561,7 @@ export class Casino {
         this.later(at, () => this.sayFx(e));
         // the dealer pushes every chip in: its cut-in, and it says so in the bubble next to くじら
         if (e.act === 'allin') {
-          this.later(at, () => this.dealer.react('peak', 1.8));
+          this.later(at, () => this.react('peak', 1.8));
           this.later(at, () => this.say(t('casino.say.allin')));
           this.later(at + 0.1, () => this.cutin('go', 'ALL IN'));
         }
@@ -579,12 +645,16 @@ export class Casino {
         // the chips stay at the table (the Cr counter is paid on LEAVE): a jangle, no coins to the counter.
         // The dealer's face: sorry when you take the pot, pleased when it does
         if (r.winner === 'you') {
-          this.sfx.jangle(10 + Math.min(20, Math.round(r.pot / 100)), 0.5, 0.05);
-          this.dealer.react('fail', 2.4);
+          this.sfx.jangle(10 + Math.min(20, Math.round((r.pot / H.buyIn) * 10)), 0.5, 0.05);
+          this.react('fail', 2.4);
+          // the pot's coins come out at your cards, more for a bigger pot
+          const c = this.body.querySelector('.cz-seat.you .cz-hole');
+          const b = c && c.getBoundingClientRect();
+          if (b && b.width) this.burst(b.left + b.width / 2, b.top + b.height / 2, 1 + Math.min(4, Math.floor((r.pot / H.buyIn) * 2)));
           if (r.showdown && r.pot >= H.buyIn && H.why !== 'cpuOut') this.cutin('oops', 'BIG POT');
         } else if (r.winner === 'cpu') {
           this.sfx.fail();
-          this.dealer.react('done', 2.4);
+          this.react('done', 2.4);
         }
       });
     }
@@ -594,25 +664,29 @@ export class Casino {
         this.later(end + 0.2, () => this.celebrate(3, 'TABLE CLEAR', { kind: 'money', sub: `+${fmtBig(H.paid)} Cr` }));
         this.later(end + 0.3, () => this.cutin('win', 'TABLE CLEAR'));
         this.later(end + 0.4, () => this.say(t('casino.say.clear')));
+        this.later(end + 0.2, () => this.react('down')); // out of chips: the dealer goes down
       }
     } else if (H.phase === 'over' && H.why === 'youOut' && same) {
       this.later(end, () => this.sfx.fail());
       this.later(end + 0.3, () => this.say(t('casino.say.bust')));
+      this.later(end + 0.1, () => this.react('done'));
     }
   }
 
-  // the lobby's BUY-IN: three amounts to pick, or any amount typed in; the blinds follow it. → [the amounts, the
-  // SIT DOWN button, the line under it]. The last amount is kept on this device
-  buyInPicker(head) {
+  // the amount a new game starts with — HOLD'EM's BUY-IN, DOUBLE UP's bet: three amounts to pick, or any amount typed
+  // in (100 to 10^12 Cr). The last one is kept on this device. onPaint(v, ok, why) after every change (why: the line
+  // under the button — the range, or the debt the bet makes). → { row, value() }
+  amountPicker(game, onPaint) {
     const S = this.S || {};
     const presets = S.presets || [1000, 10000, 100000];
     const min = S.minBuyIn || 100;
     const max = S.maxBuyIn || 1e12;
     const valid = (n) => Number.isInteger(n) && n >= min && n <= max;
-    let v = loadBuyIn();
+    const label = game === 'holdem' ? 'BUY-IN' : 'BET';
+    let v = loadAmount(game);
     if (!valid(v)) v = presets[0];
     const row = el('div', 'cz-buyin');
-    row.appendChild(el('span', 'cz-lbl2', 'BUY-IN'));
+    row.appendChild(el('span', 'cz-lbl2', label));
     const chips = presets.map((p) => {
       const b = this.button(fmtBig(p), () => set(p), 'chip');
       row.appendChild(b);
@@ -626,38 +700,47 @@ export class Casino {
     input.max = String(max);
     input.step = '1';
     input.value = String(v);
-    input.setAttribute('aria-label', t('casino.holdem.amount'));
+    input.setAttribute('aria-label', t('casino.amount', { what: label }));
     box.append(input, el('small', '', 'Cr'));
     row.appendChild(box);
-    const acts = el('div', 'cz-acts');
-    const sit = this.button('SIT DOWN', () => valid(v) && this.send('holdem', 'start', { buyIn: v }), 'main');
-    acts.appendChild(sit);
-    const note = el('div', 'cz-note');
     const paint = () => {
       const ok = valid(v);
-      const [sb, bb] = blindsOf(ok ? v : min);
-      head.textContent = '';
-      if (ok) head.appendChild(el('span', 'cz-meta', `BLINDS ${fmtBig(sb)}/${fmtBig(bb)}`));
-      sit.textContent = ok ? `SIT DOWN · ${fmtBig(v)} Cr` : 'SIT DOWN';
-      sit.disabled = !ok;
       for (const [p, b] of chips) b.classList.toggle('on', p === v);
       const left = Math.floor(this.econ.dopa - v);
-      note.textContent = !ok ? t('casino.holdem.range', { min: fmt(min), max: fmtBig(max) }) : left < 0 ? t('casino.debt', { n: fmtBig(left) }) : '';
+      onPaint(v, ok, !ok ? t('casino.range', { what: label, min: fmt(min), max: fmtBig(max) }) : left < 0 ? t('casino.debt', { n: fmtBig(left) }) : '');
     };
     const set = (n) => {
       v = n;
       input.value = String(n);
-      saveBuyIn(n);
+      saveAmount(game, n);
       this.sfx.tick();
       paint();
     };
     input.addEventListener('input', () => {
       v = Math.floor(Number(input.value));
-      if (valid(v)) saveBuyIn(v);
+      if (valid(v)) saveAmount(game, v);
       paint();
     });
-    paint();
-    return [row, acts, note];
+    return { row, value: () => v, ok: () => valid(v), paint };
+  }
+
+  // the lobby's BUY-IN (amountPicker); the blinds follow it. → [the amounts, the SIT DOWN button, the line under it]
+  buyInPicker(head) {
+    const acts = el('div', 'cz-acts');
+    const note = el('div', 'cz-note');
+    let pick = null;
+    const sit = this.button('SIT DOWN', () => pick.ok() && this.send('holdem', 'start', { buyIn: pick.value() }), 'main');
+    acts.appendChild(sit);
+    pick = this.amountPicker('holdem', (v, ok, why) => {
+      const [sb, bb] = blindsOf(v);
+      head.textContent = '';
+      if (ok) head.appendChild(el('span', 'cz-meta', `BLINDS ${fmtBig(sb)}/${fmtBig(bb)}`));
+      sit.textContent = ok ? `SIT DOWN · ${fmtBig(v)} Cr` : 'SIT DOWN';
+      sit.disabled = !ok;
+      note.textContent = why;
+    });
+    pick.paint();
+    return [pick.row, acts, note];
   }
 
   // the CPU's move as a sound

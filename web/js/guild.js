@@ -99,7 +99,7 @@ const CONFIG_DEFAULTS = {
   kernelMode: 'shadow',
   kernelLeaseMs: 600000,
   backstage: { model: 'auto', jobs: { prohibitions: 'same', bossLine: 'same', skills: 'same' } },
-  swarm: { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180 },
+  swarm: { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180, savepointDays: 7, savepointFiles: 20000, savepointMB: 500, savepointBigMB: 5 },
 };
 // the backstage model's jobs (server/backstage.js JOBS), one row each in SETTINGS
 const BACKSTAGE_JOBS = ['prohibitions', 'bossLine', 'skills'];
@@ -3251,6 +3251,12 @@ export class Guild {
     swNum(t('guild.set.swarmLimit'), t('guild.set.swarmLimitHelp'), 'timeLimitMin', { min: 1, max: 1440, allowEmpty: true, start: 30, placeholder: t('guild.none'), suffix: t('guild.min') });
     swNum(t('guild.set.swarmSteps'), t('guild.set.swarmStepsHelp'), 'stepsPerTurn', { min: 4, max: 200 });
     swNum(t('guild.set.swarmLease'), t('guild.set.swarmLeaseHelp'), 'leaseSec', { min: 30, max: 3600, suffix: t('guild.sec') });
+    // the SAVE POINT (a folder that is not a git repository): how long it stays, when the SAVE POINT check comes, and
+    // the size over which a file is not recorded
+    swNum(t('guild.set.spDays'), t('guild.set.spDaysHelp'), 'savepointDays', { min: 1, max: 90, suffix: t('guild.days') });
+    swNum(t('guild.set.spFiles'), t('guild.set.spFilesHelp'), 'savepointFiles', { min: 100, max: 10000000, suffix: t('guild.files') });
+    swNum(t('guild.set.spMB'), t('guild.set.spMBHelp'), 'savepointMB', { min: 10, max: 1000000, suffix: 'MB' });
+    swNum(t('guild.set.spBigMB'), t('guild.set.spBigMBHelp'), 'savepointBigMB', { min: 1, max: 4096, suffix: 'MB' });
 
     B.append(sec(t('guild.set.show'), null));
     B.append(
