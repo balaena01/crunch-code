@@ -72,7 +72,7 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
   const imageNames = Array.isArray(last && last.content) ? last.content.filter((x) => x && x.type === 'image_url').map((x) => x._name || 'image') : [];
   // "[mock-error:<text>]" in the prompt: the turn fails at once with that text as its error (tests: the diagnostics'
   // recent errors and what they hide)
-  if (Array.isArray(extraTools) && extraTools.some((x) => x.def.function.name === 'sessions_list') && /\[gm-[a-z-]+(:\d+)?\]|\[Crunch Code → GameMaster\]/.test(fullText)) return runMockGm({ prompt: fullText, tools: extraTools, emit, signal });
+  if (Array.isArray(extraTools) && extraTools.some((x) => x.def.function.name === 'sessions_list') && /\[gm-[a-z-]+(:[a-z0-9:-]+)?\]|\[Crunch Code → GameMaster\]/.test(fullText)) return runMockGm({ prompt: fullText, tools: extraTools, emit, signal });
   const failWith = /\[mock-error:([^\]\n]{1,300})\]/.exec(prompt);
   if (failWith) throw new Error(failWith[1]);
   const topic = prompt.replace(/\s+/g, ' ').slice(0, 36) + (prompt.length > 36 ? '…' : '');

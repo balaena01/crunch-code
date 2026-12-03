@@ -141,10 +141,9 @@ export function setWorkspaceOf(fn) {
 
 // ── fences ──────────────────────────────────────────────────────────────
 // a scope whose file writes may land only in some folders (a skill session: its scratch folder, where its draft
-// is; server/skills/smith.js. GameMaster: its own folder and its scratch folder; the projects' files are changed by
-// the sessions it runs, server/gm/). fenceOf(scope) → { dirs: [absolute folders], why: 'skill' | 'gm' } or null;
-// sessions.js sets it. A file write anywhere else is refused whatever the mode, an ALWAYS or CRUNCH_AUTO_APPROVE says,
-// and the AI is told where it may write. Commands are not fenced: they ask as the mode says.
+// is; server/skills/smith.js). fenceOf(scope) → { dirs: [absolute folders], why: 'skill' } or null; sessions.js sets
+// it. A file write anywhere else is refused whatever the mode, an ALWAYS or CRUNCH_AUTO_APPROVE says, and the AI is
+// told where it may write. Commands are not fenced: they ask as the mode says.
 let fenceOf = () => null;
 export function setFenceOf(fn) {
   fenceOf = typeof fn === 'function' ? fn : () => null;
@@ -167,7 +166,6 @@ export function fenceRefusal(scope, details) {
   const out = (op.paths || []).map((p) => path.resolve(op.cwd || '.', String(p))).filter((p) => !fence.dirs.some((d) => inDir(d, p)));
   if (!out.length) return null;
   const where = fence.dirs.map((d) => `"${d}"`).join(', ');
-  if (fence.why === 'gm') return { paths: out, why: 'gm', reason: `Crunch Code refused this write: you are GameMaster, and you write files only in ${where} (your notes). A project's files are changed by a session you run: send it the task with session_send.` };
   return { paths: out, why: 'skill', reason: `Crunch Code refused this write: this session makes a skill, and it may write files only in ${where} (the draft is there). Nothing is written in the repository before the user installs the skill. Write the draft there instead.` };
 }
 function refuseFenced({ id, tool, emit, details, scope, onBlocked, fenced }) {
@@ -236,19 +234,28 @@ function builtinHits(op) {
   }
 }
 
+// workspaceOf(scope, op) → the folder whose prohibitions apply, or a list of them (GameMaster works in the user's
+// folders: a file's own folder for a write or a read, each folder for a command). The first folder with a hit gives
+// the warning (its repository's list is the one the warning edits); a file inside a folder is matched from it
 function guardOf(scope, details) {
   const op = details && details.op;
   if (!op) return null;
   const extra = builtinHits(op);
-  const ws = workspaceOf(scope);
+  const got = workspaceOf(scope, op);
+  const list = (Array.isArray(got) ? got : [got]).filter(Boolean);
   let guard = null;
-  if (ws) {
+  for (const ws of list) {
+    let g = null;
     try {
-      guard = checkOperation(ws, op);
+      const mine = op.kind !== 'command' && (op.paths || []).some((p) => inDir(ws, path.resolve(op.cwd || '.', String(p))));
+      g = checkOperation(ws, mine && !inDir(ws, op.cwd || '.') ? { ...op, cwd: ws } : op);
     } catch (err) {
       console.warn(`  ! prohibitions: could not check an operation: ${String((err && err.message) || err).slice(0, 200)}`);
-      guard = null;
+      g = null;
     }
+    if (!g) continue;
+    if (!guard || (g.hits.length && !guard.hits.length)) guard = g;
+    if (guard.hits.length) break;
   }
   if (!extra.length) return guard;
   return { root: guard ? guard.root : null, hits: [...extra, ...(guard ? guard.hits : [])], error: guard ? guard.error : null };

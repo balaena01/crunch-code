@@ -52,6 +52,8 @@ import { msg } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 import { askUser, answerQuestion, pendingQuestions, forgetQuestions } from './questions.js';
 import { gmRules, noticeView } from './gm/prompts.js';
+import { userFolders } from './gm/tools.js';
+import { studioOf } from './gm/studio.js';
 import { reminder } from './prompt.js';
 
 // key + vars (server/i18n.js) let the response be written in the requester's language
@@ -424,16 +426,16 @@ export class SessionStore {
         this.save(s, true);
       }
     }
-    // the prohibitions of a request come from its session's work folder (approvals.js)
-    setWorkspaceOf((scope) => {
+    // the prohibitions of a request come from its session's work folder (approvals.js). GameMaster works in the user's
+    // folders too: theirs apply (server/gm/host.js prohibitionFolders)
+    setWorkspaceOf((scope, op) => {
       const s = this.sessions.get(scope);
+      if (s && s.kind === 'gm' && this.gm) return this.gm.prohibitionFolders(s, op);
       return s ? s.workspace : null;
     });
-    // a skill session writes files only in its scratch folder, where its draft is (server/skills/smith.js);
-    // GameMaster only in its own folder and its scratch folder (a project's files are changed by the sessions it runs)
+    // a skill session writes files only in its scratch folder, where its draft is (server/skills/smith.js)
     setFenceOf((scope) => {
       const s = this.sessions.get(scope);
-      if (s && s.kind === 'gm') return { dirs: [s.workspace, scratchDirOf(s.id)], why: 'gm' };
       return s && s.kind === 'skill' ? { dirs: [scratchDirOf(s.id)], why: 'skill' } : null;
     });
     onAlwaysChange((scope) => {
@@ -940,7 +942,7 @@ export class SessionStore {
     const addContext = () => {
       const ctx = model.provider === 'harness' ? { add: [], event: null } : contextUpdate(s.messages, s.workspace, new Date(), kit);
       // GameMaster on our loop: its rules once per conversation, as a reminder (a harness gets them as system text)
-      const gmRulesMsg = isGm && model.provider !== 'harness' && !s.messages.some((m) => m._kind === 'gm-rules') ? [{ role: 'user', _kind: 'gm-rules', content: reminder(gmRules({ tools: 'direct' })) }] : [];
+      const gmRulesMsg = isGm && model.provider !== 'harness' && !s.messages.some((m) => m._kind === 'gm-rules') ? [{ role: 'user', _kind: 'gm-rules', content: reminder(gmRules({ tools: 'direct', folders: userFolders(this.settings) })) }] : [];
       s.messages.push(...ctx.add, ...gmRulesMsg, { role: 'user', content });
       ctxEvent = ctx.event;
     };
@@ -1063,7 +1065,7 @@ export class SessionStore {
           // ask: the AI's choice cards wait for the user in this turn (a RAID, a Swarm and the desk get none)
           // GameMaster: its tools (MCP for a harness, direct for our loop and the mock), its rules, its approvals
           const gmSet = isGm ? this.gm.turnSetup(s, run, { model, kit, approve, uiLang }) : null;
-          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), notice, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system } : {}) });
+          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), notice, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}) });
         }
       } catch (err) {
         if (!run.ac.signal.aborted) emit({ type: 'error', message: err && err.key ? msg(uiLang, err.key, err.vars || {}) : String((err && err.message) || err) });
@@ -1807,7 +1809,7 @@ export class SessionStore {
       } catch (err) {
         console.warn(`  ! GameMaster: ${short(err && err.message, 200)}`);
       }
-    } else this.childNote(s, 'end', { outcome, ms: endedAt - run.startedAt, files: fileChanges(run.events) });
+    } else this.childNote(s, 'end', { outcome, ms: endedAt - run.startedAt, files: fileChanges(run.events), ...(run.kind === 'character' ? { studio: studioOf(run.events, run.display), error: run.error ? short(run.error, 160) : '' } : {}) });
     // A: the next queued prompt, once everyone has heard this turn end. STOP keeps the queue as it is; so does a
     // hold (queueHold)
     if ((outcome === 'ok' || outcome === 'error') && !s.queueHold && Array.isArray(s.queue) && s.queue.length) setImmediate(() => this.sendNext(s));

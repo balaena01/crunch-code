@@ -220,7 +220,9 @@ harnesses.refreshAll().catch(() => {});
 // ask: the session's choice cards (sessions.js ask, server/questions.js): only a turn someone answers gives it
 // skillCall: { name, path } of a skill the prompt called by name (/<name>, server/skills/command.js): Codex gets it as
 // an input item of its own; the other harnesses get it in the prompt's words already
-function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', inbox = null, swarmTools = null, env = null, ask = null, skillCall = null }) {
+// folders: more folders the AI works in besides its own (GameMaster: the user's folders, server/gm/host.js): Claude
+// Code gets them with --add-dir, our loop's file tools may use them. Each write there is asked as the mode says
+function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   if (m.provider === 'harness') {
     // the harness runs its own loop and tools in the folder; we add the scratch folder, the repository's rules
@@ -231,10 +233,10 @@ function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPAC
       if (ev && ev.type === 'limit') noteLimit(ev);
       emit(ev);
     };
-    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch, notice, inbox, ...(env ? { env } : {}), ...(ask ? { ask } : {}), ...(skillCall ? { skillCall } : {}) });
+    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch, notice, inbox, ...(env ? { env } : {}), ...(ask ? { ask } : {}), ...(skillCall ? { skillCall } : {}), ...(folders && folders.length ? { addDirs: folders } : {}) });
   }
   if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit, workspace, inbox, ask, extraTools });
-  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, ...(swarmTools || {}), ...(ask ? { ask } : {}) };
+  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, ...(folders && folders.length ? { folders } : {}), ...(swarmTools || {}), ...(ask ? { ask } : {}) };
   return runAgentTurn({ config, messages, emit, signal, approve, inbox });
 }
 
@@ -1229,7 +1231,8 @@ async function route(req, res, url) {
   const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/file$/);
   if (fm && (m === 'GET' || m === 'HEAD')) {
     const s = store.get(fm[1]);
-    const hit = resolveImage(url.searchParams.get('path'), { base: s.workspace, roots: [s.workspace, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR, EQUIP_IMAGE_DIR, TOOL_IMAGE_DIR] });
+    // (GameMaster also shows the studio's pictures and the user's folders: server/gm/host.js mediaRoots)
+    const hit = resolveImage(url.searchParams.get('path'), { base: s.workspace, roots: [s.workspace, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR, EQUIP_IMAGE_DIR, TOOL_IMAGE_DIR, ...(s.kind === 'gm' ? gm.mediaRoots(studio.root) : [])] });
     if (hit.status) return sendJson(res, hit.status, { error: hit.error });
     return sendImage(res, hit);
   }

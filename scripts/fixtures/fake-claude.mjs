@@ -70,8 +70,11 @@
 //     [gm-child]" to it; with steer-wait also in the prompt it waits up to 5 s for a line on stdin (a notice). The
 //     answer says whether its rules came (--append-system-prompt), how each call went and the line it got. A notice
 //     prompt ("[Crunch Code → GameMaster]"): session_read of the first #n in it; the answer says whether the result
-//     was wrapped as data. [gm-write] (with [gm-claude]): a Write of notes.md in its own folder (the cwd) and, with
-//     outside=<path>, a Write there; the answer says how each went and the words of a refusal
+//     was wrapped as data. [gm-write] (with [gm-claude]): a Write of notes.md in its own folder (the cwd), then of each
+//     of user=<path>, data=<path>, key=<path>, locked=<path> in the prompt (data= and key= are never really written);
+//     the answer says how many --add-dir it got and how each went, with the first words of a refusal.
+//     [gm-look] id=<character> file=<picture> (with [gm-claude]): character_image over MCP; its tool_result carries
+//     the picture like Claude Code's; the answer says how many image items came and their type
 //   end_session → ends the process (Claude Code stops its background work and exits)
 //   claude -p … --json-schema <schema> --disallowedTools <list>   (the orchestrator's planner / reviewer)
 //     one user message               → asks to Write once (must come back denied: READ), then a
@@ -411,19 +414,31 @@ async function gmTurn(prompt, { st, result }) {
   const rules = /GameMaster/.test(appended) ? 'yes' : 'no';
   // its own folder: a note there passes, a write in a project is refused (approvals.js fence)
   if (prompt.includes('[gm-write]')) {
-    const note = path.join(process.cwd(), 'notes.md');
-    const inside = await swarmTool('Write', { file_path: note, content: 'notes\n' }, () => {
-      fs.writeFileSync(note, 'notes\n');
-      return { text: 'wrote notes.md', isError: false };
-    });
-    const target = (prompt.match(/outside=(\S+)/) || [])[1];
-    const outside = target
-      ? await swarmTool('Write', { file_path: target, content: 'changed by GameMaster\n' }, () => {
-          fs.writeFileSync(target, 'changed by GameMaster\n');
-          return { text: 'wrote it', isError: false };
-        })
-      : { how: 'skipped', why: '' };
-    return end(`gm-claude write | cwd=${path.basename(process.cwd())} | inside=${inside.how} | outside=${outside.how} | why=${String(outside.why || '').replace(/\s+/g, ' ').slice(0, 200)}`);
+    // each target: a Write (asked first). own: notes.md in the cwd; the others from the prompt (user=, data=, key=,
+    // locked=). A file in the data folder is never really written, even when allowed (only "ran" is said)
+    const targets = [['own', path.join(process.cwd(), 'notes.md'), true], ...['user', 'data', 'key', 'locked'].map((k) => [k, (prompt.match(new RegExp(`\\b${k}=(\\S+)`)) || [])[1], k === 'user' || k === 'locked'])].filter(([, p]) => p);
+    const parts = [];
+    for (const [k, p, real] of targets) {
+      const r = await swarmTool('Write', { file_path: p, content: 'changed by GameMaster\n' }, () => {
+        if (real) fs.writeFileSync(p, 'changed by GameMaster\n');
+        return { text: `wrote ${path.basename(p)}`, isError: false };
+      });
+      parts.push(`${k}=${r.how}${r.how === 'ran' ? '' : `(${String(r.why || '').replace(/\s+/g, ' ').slice(0, 80)})`}`);
+    }
+    return end(`gm-claude write | cwd=${path.basename(process.cwd())} | adddirs=${addDirs().length} | ${parts.join(' | ')}`);
+  }
+  // the studio: look at a picture (character_image over MCP); the tool_result carries the picture as Claude Code's does
+  const lookAt = (prompt.match(/\[gm-look\] id=([a-z0-9-]+) file=(\S+)/) || []).slice(1);
+  if (lookAt.length) {
+    await swarmCall('characters_list');
+    const id = `toolu_gml${++sw.n}`;
+    const input = { id: lookAt[0], file: lookAt[1] };
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'mcp__crunch__character_image', input }] }, parent_tool_use_id: null, session_id: session });
+    const p = await askFor(id, 'mcp__crunch__character_image', input);
+    const r = p.how === 'ran' ? await sw.client.call('character_image', input) : { text: p.why, isError: true, images: [] };
+    const blocks = [{ type: 'text', text: r.text }, ...r.images.map((im) => ({ type: 'image', source: { type: 'base64', data: im.data, media_type: im.mimeType } }))];
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: blocks, is_error: r.isError }] }, parent_tool_use_id: null, session_id: session });
+    return end(`gm-claude look | ${p.how} | images=${r.images.length} | mime=${(r.images[0] && r.images[0].mimeType) || '-'} | ${String(r.text).slice(0, 120)}`);
   }
   // a notice that woke it: read the session the notice names
   const notice = /\[Crunch Code → GameMaster\]/.test(prompt) ? prompt.match(/#(\d+)/) : null;

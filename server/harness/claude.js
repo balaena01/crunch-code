@@ -26,7 +26,7 @@
 import path from 'node:path';
 import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
-import { describeForApproval, safeEnv, hideKeyArgs } from '../tools.js';
+import { describeForApproval, safeEnv, hideKeyArgs, inDataFolder } from '../tools.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
 import { linkSkills } from '../skills/links.js';
 import { cleanQuestions, claudeInput } from '../questions.js';
@@ -262,15 +262,27 @@ function changeOf(name, input) {
 }
 
 // scratch: the session's scratch folder; a file there is treated like one in the workspace
-async function approvalFor(name, input, workspace, scratch = null) {
+// extra: the folders besides the workspace that count as the session's own (its scratch folder; GameMaster's
+// --add-dir folders: the user's folders). A file in the app's data folder (outside its exceptions, tools.js
+// inDataFolder) is asked every time, except in FULL (details.sensitive), as a command that names it is
+async function approvalFor(name, input, workspace, extra = null) {
+  const got = await approvalOf(name, input, workspace, extra);
+  const file = input.file_path || input.notebook_path || '';
+  if (file && got.tool !== 'run_command' && inDataFolder(path.resolve(workspace, file))) {
+    got.details = { ...got.details, sensitive: true, risk: 'high', note: `${got.details.note ? `${got.details.note} · ` : ''}the app's own data folder: asked every time, except in FULL` };
+  }
+  return got;
+}
+async function approvalOf(name, input, workspace, extra = null) {
+  const roots = (Array.isArray(extra) ? extra : [extra]).filter(Boolean);
   const as = toolAs(name, input);
   const file = input.file_path || input.notebook_path || '';
   const abs = file ? path.resolve(workspace, file) : '';
-  const inScratch = !!file && !!scratch && within(scratch, abs);
+  const inScratch = !!file && roots.some((r) => within(r, abs));
   const rel = inScratch ? abs : file ? path.relative(workspace, abs) : '';
   const outside = !!file && !inScratch && !within(workspace, abs);
   // Bash (bash) and PowerShell read ' as a quote, like sh
-  const opts = { roots: scratch ? [scratch] : [], dialect: 'posix' };
+  const opts = { roots, dialect: 'posix' };
   // the file tools' operation, also for a file outside the folder and for a notebook
   const op = file && TOOL_AS[name] && TOOL_AS[name] !== 'run_command' ? { kind: 'write', paths: [abs], cwd: workspace, change: changeOf(name, input) } : null;
   try {
@@ -296,8 +308,8 @@ async function approvalFor(name, input, workspace, scratch = null) {
 
 // a tool call seen by the PreToolUse hook → { tool, details } to check against the prohibitions, or null for a
 // tool that touches no command and no named file (Glob only lists names, WebFetch, Task, MCP tools)
-async function hookOperation(name, input, workspace, scratch) {
-  if (TOOL_AS[name] || toolAs(name, input) === 'run_command') return approvalFor(name, input, workspace, scratch);
+async function hookOperation(name, input, workspace, extra) {
+  if (TOOL_AS[name] || toolAs(name, input) === 'run_command') return approvalFor(name, input, workspace, extra);
   const file = name === 'Read' || name === 'NotebookRead' ? input.file_path || input.notebook_path : name === 'Grep' ? input.path : '';
   if (!file) return null;
   const abs = path.resolve(workspace, String(file));
@@ -436,12 +448,18 @@ export function runTurn(opts) {
 // ask: the session's choice cards (sessions.js ask, server/questions.js): AskUserQuestion waits for the user's answer
 // there and goes back as the allow answer's updatedInput. Without it (a RAID worker, a Swarm agent, the desk), the
 // question is refused with words, so the model decides by itself
-function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '', env = null, ask = null }, stoppedPrev) {
+// addDirs: more folders the session works in (GameMaster: the user's folders): --add-dir, so Claude Code reads there
+// without asking; a write there is still asked (default mode) and answered by the permission mode, as in the workspace
+function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '', env = null, ask = null, addDirs = null }, stoppedPrev) {
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
   // READ ONLY uses plan mode so Claude plans instead of trying edits that would be refused
   const args = [...BASE_ARGS, '--include-partial-messages', '--permission-mode', permission === 'read' ? 'plan' : 'default'];
   if (scratch) args.push('--add-dir', scratch);
+  const added = Array.isArray(addDirs) ? addDirs.filter(Boolean) : [];
+  for (const d of added) args.push('--add-dir', d);
+  // the folders a write may land in as the session's own (not "outside the session folder")
+  const extra = [scratch, ...added].filter(Boolean);
   // the skills (server/skills/): Claude Code loads <dir>/.claude/skills of an added folder, so this turn gets a
   // folder of links to the ones it does not read by itself (the repository's .crunch-code/skills, DATA_DIR/skills,
   // .agents/skills; one per name). The links go when the process ends (server/skills/links.js)
@@ -891,7 +909,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
               const eq = asEquip(req.tool_name);
               const { tool, details } = eq
                 ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
-                : await approvalFor(req.tool_name, input, workspace, scratch);
+                : await approvalFor(req.tool_name, input, workspace, extra);
               if (req.decision_reason && !details.note) details.note = String(req.decision_reason).slice(0, 200);
               let decision = 'deny';
               let reason = null; // a prohibition's words for the model
@@ -922,7 +940,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                 let decision = null;
                 let reason = null;
                 try {
-                  const h = asEquip(input.tool_name) ? null : await hookOperation(String(input.tool_name || ''), input.tool_input || {}, workspace, scratch);
+                  const h = asEquip(input.tool_name) ? null : await hookOperation(String(input.tool_name || ''), input.tool_input || {}, workspace, extra);
                   if (h) decision = await hookCheck({ id: `hook-${input.tool_use_id || req.tool_use_id || msg.request_id}`, tool: h.tool, emit, signal: ctl.signal, details: h.details, onBlocked: (r) => (reason = r) });
                 } catch {
                   decision = 'deny';

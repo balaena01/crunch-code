@@ -14,11 +14,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
 import { GM_ROOT } from '../tools.js';
-import { requestApproval } from '../approvals.js';
+import { requestApproval, checkProhibited } from '../approvals.js';
 import { pendingQuestions } from '../questions.js';
 import { Tokens, serveMcp, rpcError } from '../mcp-serve.js';
 import { VERSIONS } from '../swarm/mcp.js';
-import { handlers, NAMES, MCP_TOOLS, FUNCTION_DEFS } from './tools.js';
+import { handlers, userFolders, NAMES, MCP_TOOLS, FUNCTION_DEFS } from './tools.js';
 import { gmRules, noticeText, noticeView, NAME } from './prompts.js';
 
 export const SERVER = 'crunch';
@@ -267,12 +267,37 @@ export class GmHost {
     const wrapped = (opts) => (gmToolOf(opts && opts.tool) ? Promise.resolve('allow') : approve(opts));
     if (approve.check) wrapped.check = (opts) => (gmToolOf(opts && opts.tool) ? Promise.resolve(null) : approve.check(opts));
     if (approve.full) wrapped.full = approve.full;
+    // the user's folders: it reads and writes them like its own folder, each write asked as its permission mode says
+    // (Claude Code: --add-dir; our loop: more folders for its file tools)
+    const folders = userFolders(this.settings);
     if (harness) {
       const token = this.tokens.issue(run, { sid: s.id });
-      return { approve: wrapped, equipKit: gmKit({ url: this.mcpUrl, token, base: kit }), extraTools: null, system: gmRules({ tools: 'mcp' }), rules: null };
+      return { approve: wrapped, equipKit: gmKit({ url: this.mcpUrl, token, base: kit }), extraTools: null, system: gmRules({ tools: 'mcp', folders }), rules: null, folders };
     }
     const extraTools = FUNCTION_DEFS.map((def) => ({ def, run: (args) => H[def.function.name](args || {}) }));
-    return { approve: wrapped, equipKit: kit, extraTools, system: '', rules: gmRules({ tools: 'direct' }) };
+    return { approve: wrapped, equipKit: kit, extraTools, system: '', rules: gmRules({ tools: 'direct', folders }), folders };
+  }
+
+  // the folders whose pictures its LOG may show (GET /api/sessions/:id/file): the studio's characters (character_image)
+  // and the user's folders (it works there too)
+  mediaRoots(charactersRoot) {
+    return [...(charactersRoot ? [charactersRoot] : []), ...userFolders(this.settings)];
+  }
+
+  // the folders whose prohibitions apply to one of its operations (approvals.js guardOf): a file's own user folder
+  // for a write or a read (its own folder when the file is in none of them), every user folder for a command (it runs
+  // from its own folder, and may name any of them)
+  prohibitionFolders(s, op) {
+    const folders = userFolders(this.settings);
+    if (!op || op.kind === 'command') return [s.workspace, ...folders];
+    const inside = (dir, p) => {
+      const rel = path.relative(path.resolve(dir), path.resolve(op.cwd || '.', String(p)));
+      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    };
+    const first = (op.paths || [])[0];
+    // (folders inside folders: the deepest one is the file's own)
+    const hit = first == null ? null : folders.filter((d) => inside(d, first)).sort((a, b) => b.length - a.length)[0];
+    return hit ? [hit] : [s.workspace];
   }
 
   handlersFor(s, run, uiLang = 'ja') {
@@ -294,7 +319,12 @@ export class GmHost {
         noAlways: danger,
       });
     };
-    run.gmHandlers = handlers({ store: this.store, settings: this.settings, gm: s, permit, host: this, usage: this.usage, secrets: this.secrets, uiLang });
+    // a read's prohibitions (folder_read): nothing, or the warning and the user's answer
+    const check = (details) => {
+      let reason = '';
+      return checkProhibited({ id: `gm-r${++this.seq}`, tool: 'read_file', emit, signal: run.ac.signal, details, scope: s.id, mode: s.permission || 'edit', onBlocked: (r) => (reason = r) }).then((decision) => ({ decision, reason }));
+    };
+    run.gmHandlers = handlers({ store: this.store, settings: this.settings, gm: s, permit, check, host: this, usage: this.usage, secrets: this.secrets, uiLang });
     return run.gmHandlers;
   }
 
@@ -414,7 +444,9 @@ export class GmHost {
         } catch (err) {
           r = { ok: false, output: `${name} failed: ${short(err && err.message, 300)}` };
         }
-        return ok({ content: [{ type: 'text', text: String((r && r.output) || '') }], isError: !(r && r.ok) });
+        // a picture (character_image) goes as MCP image content after the words
+        const pics = r && Array.isArray(r.images) ? r.images.filter((p) => p && p.data) : [];
+        return ok({ content: [{ type: 'text', text: String((r && r.output) || '') }, ...pics.map((p) => ({ type: 'image', data: p.data, mimeType: p.mimeType || 'image/png' }))], isError: !(r && r.ok) });
       }
       default:
         return rpcError(msg.id, -32601, `method not found: ${msg.method}`);

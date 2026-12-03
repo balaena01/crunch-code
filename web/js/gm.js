@@ -119,7 +119,9 @@ export function noticeLine(x) {
   let line = '';
   if (x.k === 'end') {
     line = t(x.sub === 'error' ? 'gmaster.n.end.error' : 'gmaster.n.end.ok', v);
-    const more = [x.min ? t('gmaster.n.min', { n: x.min }) : '', x.files ? t('gmaster.n.files', { n: x.files }) : ''].filter(Boolean);
+    // a character session (the studio): the pictures drawn, not drawn, and the count's differences
+    const studio = x.studio ? [x.drawn && x.drawn.length ? t('gmaster.n.drew', { list: x.drawn.join(', ') }) : '', x.failed && x.failed.length ? t('gmaster.n.notDrawn', { list: x.failed.join(', ') }) : '', x.counted ? t('gmaster.n.count', { n: x.diffs || 0 }) : ''] : [];
+    const more = [x.min ? t('gmaster.n.min', { n: x.min }) : '', x.files ? t('gmaster.n.files', { n: x.files }) : '', ...studio].filter(Boolean);
     if (more.length) line += ` (${more.join(' · ')})`;
   } else if (x.k === 'boss') line = t(`gmaster.n.boss.${['warning', 'card', 'party', 'review'].includes(x.sub) ? x.sub : 'approval'}`, v);
   else if (x.k === 'held') line = t('gmaster.n.held', v);
@@ -129,7 +131,7 @@ export function noticeLine(x) {
 export const noticeLines = (items) => (Array.isArray(items) ? items.map(noticeLine).filter(Boolean) : []);
 
 // a GameMaster tool's LOG line: what it did, in a few words ("指示を送った · #3")
-export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read']);
+export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image', 'character_create', 'character_set', 'character_run']);
 export function gmToolLabel(name, args) {
   if (!GM_TOOLS.has(name)) return null;
   let a = {};
@@ -137,6 +139,11 @@ export function gmToolLabel(name, args) {
     a = typeof args === 'string' ? JSON.parse(args) : args || {};
   } catch {
     a = {};
+  }
+  // the studio's tools: the character, and the action or the picture ("動きを始めた · gm-chara · TRIAL")
+  if (name.startsWith('character') && name !== 'characters_list') {
+    const what = [a.id ? String(a.id).slice(0, 32) : a.name ? String(a.name).slice(0, 32) : '', a.action ? String(a.action).toUpperCase() : '', a.file ? String(a.file).slice(0, 40) : ''].filter(Boolean).join(' · ');
+    return `${t(`gmaster.tool.${name}`)}${what ? ` · ${what}` : ''}`;
   }
   // "#3" or "3" as the number; a session id by its first characters (the row's args say the rest)
   const raw = a.id != null ? String(a.id).trim() : '';

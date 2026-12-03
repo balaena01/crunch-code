@@ -48,10 +48,10 @@ export function mcpClient({ url, token }) {
       const list = await rpc('tools/list');
       return { version: r.protocolVersion, notified: note.status, tools: (list.tools || []).map((t) => t.name) };
     },
-    // → { text, isError }
+    // → { text, isError, images: the image items ({ data, mimeType }: GameMaster's character_image) }
     async call(name, args = {}) {
       const r = await rpc('tools/call', { name, arguments: args });
-      return { text: (r.content || []).map((c) => c.text || '').join('\n'), isError: !!r.isError };
+      return { text: (r.content || []).map((c) => c.text || '').join('\n'), isError: !!r.isError, images: (r.content || []).filter((c) => c.type === 'image') };
     },
   };
 }
