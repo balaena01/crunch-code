@@ -953,6 +953,10 @@ html.is-mobile .enc-btn .enc-short { display: inline; }
   transition: border-color 0.15s;
 }
 #input:focus { border-bottom-color: var(--acc); }
+/* a computer: the input fills the height of its row. The くじら box, the COMBO box and, while the AI works, the three
+   buttons QUEUE / TELL NOW / STOP stacked at the side make the row taller than the input; a fixed height left an empty
+   band under it (a phone puts those buttons in a row under the input instead: html.is-mobile body.busy below) */
+html:not(.is-mobile) #input { flex: 1 1 0; height: auto; min-height: 86px; }
 /* the prompt */
 /* --ql-push: the queued prompts' list above the input (main.js pushPrompt) */
 .input-wrap::before { content: ">"; position: absolute; left: 4px; top: calc(7px + var(--ql-push, 0px)); font: 16px/1.4 var(--display); color: var(--acc); pointer-events: none; z-index: 1; }
@@ -1332,7 +1336,7 @@ html.is-narrow body.busy :is(.send, .steer, .stop) { font-size: 14px; }
   html:not(.is-mobile) .hud-dopa #dopa-val { font-size: 24px; }
   html:not(.is-mobile) .sessions { min-height: 44px; }
   html:not(.is-mobile) .sessions .stab { height: 38px; }
-  html:not(.is-mobile) #input { height: 58px; }
+  html:not(.is-mobile) #input { min-height: 58px; }
   html:not(.is-mobile) .kj-face { width: 72px; height: 72px; }
   html:not(.is-mobile) #combo { font-size: 40px; }
 }
