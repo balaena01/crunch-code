@@ -289,7 +289,9 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   const sys = { role: 'system', content: systemPrompt({ workspace: config.workspace, replyLang: config.replyLang, permission: config.permission, scratch: config.scratch || null }) };
   // the session's scratch folder counts as inside for the file tools (server/tools.js); in FULL (approve.full: the
   // session's mode now, read at each call) they reach the app's data folder too, except its key files
-  const toolOpts = { roots: config.scratch ? [config.scratch] : [], full: typeof approve.full === 'function' ? approve.full : false };
+  // the folders the file tools may use besides the workspace: the scratch folder, and the folders the turn was given
+  // (GameMaster: the user's folders, index.js runTurn)
+  const toolOpts = { roots: [...(config.scratch ? [config.scratch] : []), ...(Array.isArray(config.folders) ? config.folders : [])], full: typeof approve.full === 'function' ? approve.full : false };
   const convo = [sys, ...messages];
   // the equipped listing: a session keeps it in its history (prompt.js contextUpdate); a RAID worker's
   // fresh conversation gets it here, just before the task
@@ -466,8 +468,12 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
           res = { ok: false, summary: 'error', output: String((err && err.message) || err) };
         }
         res = nudge(tc, res);
-        emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: String(res.output).slice(0, 4000), ms: Date.now() - started });
-        return { role: 'tool', tool_call_id: tc.id, content: String(res.output) };
+        // pictures (GameMaster's character_image: [{ path, name, mimeType, data }]): the LOG shows the file; the model
+        // gets them after the tool results, as an image message, when it reads images
+        const pics = Array.isArray(res.images) ? res.images.filter((p) => p && p.data) : [];
+        emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: String(res.output).slice(0, 4000), ms: Date.now() - started, ...(pics.length ? { images: pics.map((p) => p.path).filter(Boolean) } : {}) });
+        const note = pics.length && !config.vision ? '\n(The picture is not sent: this model has no image input. The user sees it in the LOG.)' : '';
+        return { role: 'tool', tool_call_id: tc.id, content: String(res.output) + note, ...(pics.length && config.vision ? { _images: pics } : {}) };
       }
       if (!known.has(name)) {
         // say what exists, so the model can correct itself instead of retrying the same call
@@ -603,8 +609,17 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', status: 'done' });
       emit({ type: 'workflow.end', id: wfId, status: 'done' });
     }
-    convo.push(...results);
-    committed.push(...results);
+    // the pictures a tool gave (_images) follow the results as one user message, for this turn only: the session
+    // keeps the tool's words, not the pictures
+    const pics = results.flatMap((m) => (m && Array.isArray(m._images) ? m._images : []));
+    const plain = results.map((m) => {
+      if (!m || !m._images) return m;
+      const { _images, ...rest } = m; // eslint-disable-line no-unused-vars
+      return rest;
+    });
+    convo.push(...plain);
+    if (pics.length) convo.push({ role: 'user', content: [{ type: 'text', text: `The picture(s) your tool returned: ${pics.map((p) => p.name || 'picture').join(', ')}` }, ...pics.map((p) => ({ type: 'image_url', image_url: { url: `data:${p.mimeType || 'image/png'};base64,${p.data}` }, _name: p.name || 'picture' }))] });
+    committed.push(...plain);
     emit({ type: 'step.end', step });
     if (signal.aborted) break;
   }

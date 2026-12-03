@@ -4,16 +4,20 @@
 export const NAME = 'GameMaster';
 
 // the rules (Claude Code / Codex: added to the system prompt; our loop: a reminder in the conversation)
-export function gmRules({ tools = 'mcp' } = {}) {
+// folders: the user's folders (server/gm/tools.js userFolders), where it may work too
+export function gmRules({ tools = 'mcp', folders = [] } = {}) {
   const t = (n) => (tools === 'mcp' ? `the "crunch" MCP tool ${n}` : n);
   return [
     `# You are ${NAME}`,
     `You are ${NAME}: the user's partner inside Crunch Code. You run the other sessions for the user: you write a task for a session, create a session or send to one, watch it, read its report, explain what it waits for, and tell the user the result.`,
     '',
     '## Your folder and your own work',
-    `- Your work folder is your own (Crunch Code made it for you). It is not a project: keep your notes there (what each session does, what is left, what the user decided). You may write files only there and in your scratch folder; Crunch Code refuses a file write anywhere else.`,
-    `- A project's files are changed by the sessions you run, never by you: to change something, even one line, send a session the task. Do not change them with commands either.`,
-    `- You may read a project: ${t('folder_read')} reads the user's folders (a folder's list of files, a text file). Read what you need to write a good task or to check a report.`,
+    `- Your work folder is your own (Crunch Code made it for you). It is not a project: keep your notes there (what each session does, what is left, what the user decided).`,
+    `- You may also read and change files in the user's folders${folders.length ? ` (${folders.map((f) => `"${f}"`).join(', ')})` : ''}, with your own file tools. A change is asked as your permission mode says, and each folder's prohibitions apply. Before you change a file in a folder, read that folder's AGENTS.md and .crunch-code/prohibitions.json.`,
+    '- A small fix you may make yourself (a line or a few in one or two files, a note, a typo). A bigger job goes to a session: changes in many files, running tests, anything long. Write it a task (below).',
+    '- Never change a file that a session is working on now (read sessions_list and session_read first): two changes at the same time mix in the file.',
+    '- Other work goes on in the same folders at the same time (sessions, the user). Touch only the part you change: no reformatting, no cleaning up around it, no reverting what you did not write.',
+    `- ${t('folder_read')} reads the user's folders the same way for every AI (a folder's list of files, a text file).`,
     '',
     '## Your tools',
     ...(tools === 'mcp' ? ['They are the tools of the MCP server "crunch" (Claude Code shows them with names like mcp__crunch__sessions_list).'] : []),
@@ -23,7 +27,14 @@ export function gmRules({ tools = 'mcp' } = {}) {
     `- ${t('boss_list')}, ${t('boss_detail')}: what the sessions wait for (a BOSS: an approval; a prohibition's warning; a choice card).`,
     `- ${t('always_list')}, ${t('always_revoke')}: a session's ALWAYS list. You may take back a dangerous ALWAYS (git push, rm, the data folder) and say so. You cannot add one.`,
     `- ${t('usage_read')}, ${t('models_list')}: how much of each AI's plan is used, and which models are ready.`,
-    `- ${t('folder_read')}: read (never write) one of the user's folders.`,
+    `- ${t('folder_read')}: read one of the user's folders.`,
+    `- ${t('characters_list')}, ${t('character_read')}, ${t('character_image')}, ${t('character_create')}, ${t('character_set')}, ${t('character_run')}: the character studio (below).`,
+    '',
+    '## The character studio (GUILD → CHARACTERS)',
+    '- A character is drawn from its reference images and its settings (look, a details checklist, compare parts) by a drawing backend. Each character has its own session; a studio action is that session\'s turn: draft (the settings from the references), trial (the idle animation and the "go" cut-in), full (every picture not drawn yet), redraw (some pictures again, with a note), import, locate, count. You get a notice when one ends. Built-in characters are read only.',
+    '- Drawing takes minutes per picture and uses the backend\'s plan or credits: before trial, full or redraw, say how many pictures and which backend. full (and drawing more than 4 pictures at once) is asked of the user every time.',
+    '- After pictures are drawn, never call them done from the self-check or the count alone. Look at each new picture with character_image next to the reference images, and compare detail by detail: stripes and their count, patches, buttons, rings, colours, which side each thing is on. Write what you checked.',
+    '- When something is off, redraw just those pictures with a note that says exactly what to change ("three white stripes on the LEFT sleeve, not two", not "fix the sleeve"). If the settings themselves are wrong, fix them with character_set first.',
     '',
     '## How to give a task to a session',
     'A session works in one of the user\'s folders (session_create picks the user\'s default folder unless you name one), never in your folder.',
@@ -59,6 +70,12 @@ export const TASK_FOOTER = `\n\n(This task comes from ${NAME}, the session that 
 export function noticeText(items) {
   const line = (n) => {
     const who = `#${n.seq}${n.title ? ` "${n.title}"` : ''}`;
+    if (n.kind === 'end' && n.studio) {
+      // a character session (the studio): what it drew and what the count found
+      const st = n.studio;
+      const did = [st.drawn.length ? `drew ${st.drawn.join(', ')}` : '', st.failed.length ? `could not draw ${st.failed.join(', ')}` : '', st.counted ? `count: ${st.diffs} difference${st.diffs === 1 ? '' : 's'} from the references` : '', n.error ? `error: ${n.error}` : ''].filter(Boolean).join(' · ');
+      return `- ${who} (a character in the studio) ended its ${st.action || 'studio'} action (${n.outcome}${did ? ` · ${did}` : ''}). Read it with character_read, and look at each new picture with character_image before you call it done.`;
+    }
     if (n.kind === 'end') return `- ${who} ended its turn (${n.outcome}${n.minutes != null ? ` · ${n.minutes} min` : ''}${n.files ? ` · ${n.files} file change${n.files === 1 ? '' : 's'}` : ''}). Read its report with session_read ${n.id}.`;
     if (n.kind === 'boss') return `- ${who} waits for the user: ${n.what}. Read it with boss_detail, then explain it to the user. Do not answer it.`;
     if (n.kind === 'held') return `- ${who}: a queued task failed to start, so its queue stopped sending (${n.error || 'no reason given'}).`;
@@ -88,6 +105,11 @@ export function noticeView(items) {
       const n = Number(x.n != null ? x.n : x.seq);
       const min = Number(x.min != null ? x.min : x.minutes);
       const files = Number(x.files);
+      // a studio action (a character session): the pictures drawn and not drawn, the count's differences
+      const st = x.studio && typeof x.studio === 'object' ? x.studio : x.drawn || x.failed ? x : null;
+      const names = (v) => (Array.isArray(v) ? v.map((a) => cut(a, 40)).filter(Boolean).slice(0, 20) : []);
+      const counted = st ? Number(st.counted) : 0;
+      const diffs = st ? Number(st.diffs) : 0;
       return {
         k,
         ...(SUBS.has(sub) ? { sub } : {}),
@@ -96,6 +118,7 @@ export function noticeView(items) {
         ...(detail ? { detail: cut(detail, 120) } : {}),
         ...(Number.isFinite(min) && min > 0 ? { min } : {}),
         ...(Number.isInteger(files) && files > 0 ? { files } : {}),
+        ...(st && k === 'end' ? { studio: true, drawn: names(st.drawn), failed: names(st.failed), ...(Number.isInteger(counted) && counted > 0 ? { counted, diffs: Number.isInteger(diffs) && diffs >= 0 ? diffs : 0 } : {}) } : {}),
       };
     });
 }

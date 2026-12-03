@@ -43,6 +43,9 @@ const within = (dir, p) => {
 function offLimits(p) {
   return OFF_LIMITS.some((d) => within(d, p)) && !OFF_LIMITS_EXCEPT.some((d) => within(d, p));
 }
+// a file a harness writes (Claude Code's Write / Edit, harness/claude.js): in the data folder outside its exceptions,
+// by its text or where it really lands (a link)? Asked every time then, except in FULL, as a command naming it is
+export const inDataFolder = (p) => offLimits(path.resolve(p)) || offLimits(realPathSync(path.resolve(p)));
 // is p (an absolute path) a key file (or in a key folder) of a data folder? → its shape (server/keyfiles.js) or null
 export const keyShapeOf = (p) => keyShapeIn(OFF_LIMITS, p);
 // a key file, or a folder that holds key files (the data folder itself, equipments/, equipments/<id>/)

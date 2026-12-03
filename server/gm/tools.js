@@ -11,6 +11,7 @@ import path from 'node:path';
 import { approvalState, revokeAlways } from '../approvals.js';
 import { resolveInside, GM_ROOT } from '../tools.js';
 import { TASK_FOOTER } from './prompts.js';
+import { STUDIO_DEFS, studioHandlers } from './studio.js';
 
 const PERMS = ['read', 'ask', 'edit', 'full'];
 const short = (v, n) => {
@@ -40,6 +41,7 @@ export const DEFS = [
   { name: 'usage_read', level: 'read', description: "How much of each AI's plan is used (percent per window and when it resets), as the USAGE screen shows it. Use it to pick a model that is not near its limit.", properties: {} },
   { name: 'models_list', level: 'read', description: 'The models Crunch Code can use: ref, label, ready or not, efforts.', properties: {} },
   { name: 'folder_read', level: 'read', description: "Read, never write, one of the user's folders (OPTIONS → FOLDERS): without path, its list of files and folders; with path (relative to the folder), that folder's list or that text file (the first 64 KB). Use it to read a project's AGENTS.md, CLAUDE.md, .crunch-code/prohibitions.json or a file a session changed. The app's data folder and key files are refused.", properties: { folder: { type: 'string', description: "The folder's path or its name (default: the user's default folder)." }, path: { type: 'string', description: 'A path inside the folder (default: the folder itself).' } } },
+  ...STUDIO_DEFS,
 ];
 export const NAMES = new Set(DEFS.map((d) => d.name));
 export const LEVEL = Object.fromEntries(DEFS.map((d) => [d.name, d.level]));
@@ -107,9 +109,20 @@ function turnSummary(rec, running = false) {
   };
 }
 
+// the user's folders (OPTIONS → FOLDERS, and the default one first), never GameMaster's own: a session works in one
+// of them, GameMaster reads and writes them (its turn gets them as more folders: host.js turnSetup), folder_read reads
+// them
+const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+export const inGmRoot = (p) => {
+  const rel = path.relative(norm(GM_ROOT), norm(p));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+export const userFolders = (settings) => [...new Map([settings.lastWorkspace, ...settings.workspaces].filter(Boolean).map((w) => [norm(w), path.resolve(w)])).values()].filter((w) => !inGmRoot(w));
+
 // ── the handlers ──
 // deps: { store, settings, usage: () => items, secrets: () => [string], gm: the GameMaster session,
-//         permit: (level, name, details) → 'allow' | 'deny', host: GmHost (watch list, children) }
+//         permit: (level, name, details) → 'allow' | 'deny', host: GmHost (watch list, children),
+//         check: (details) → { decision: null | 'allow' | 'deny', reason } (the prohibitions of a read, folder_read) }
 export function handlers(deps) {
   const { store, settings, gm, permit, host } = deps;
   const secrets = () => (typeof deps.secrets === 'function' ? deps.secrets() : []);
@@ -123,7 +136,7 @@ export function handlers(deps) {
     const s = n ? [...store.sessions.values()].find((x) => x.seq === Number(n[1])) : store.sessions.get(r);
     if (!s) return { err: `No session "${short(r, 40)}". Read sessions_list for the ids.` };
     if (s.id === gm.id) return { err: 'That is you (GameMaster). Your tools work on the other sessions.' };
-    if (forWork && s.kind === 'character') return { err: `#${s.seq} is a character session (GUILD → CHARACTERS): its turns are studio actions, not tasks.` };
+    if (forWork && s.kind === 'character') return { err: `#${s.seq} is a character session (GUILD → CHARACTERS): its turns are studio actions, not tasks. Use character_run (character ${s.character || ''}).` };
     if (forWork && s.kind === 'skill') return { err: `#${s.seq} is a skill session: it is run by the skill flow. Read it only.` };
     return { s };
   };
@@ -132,16 +145,9 @@ export function handlers(deps) {
     return { n: m.seq, id: m.id, title: m.title, folder: m.workspace, branch: m.branch || '', model: m.modelLabel, modelRef: m.modelRef, permission: m.permission, state: m.state, now: m.activity || '', lastTurn: m.lastTurn ? { outcome: m.lastTurn.outcome, endedAt: m.lastTurn.endedAt } : null, waiting: m.pendingCount || 0, archived: m.archived, byYou: !!s.gmBy, watched: host.watching(s.id), kind: m.kind };
   };
   const ask = (level, name, details) => permit(level, name, details);
-  // the user's folders (OPTIONS → FOLDERS, and the default one), never GameMaster's own: a session works in one of
-  // them, folder_read reads them. ref: a path or a folder's name; empty: the user's default folder
-  const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-  const inGmRoot = (p) => {
-    const rel = path.relative(norm(GM_ROOT), norm(p));
-    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-  };
-  const userFolders = () => [...new Map([settings.lastWorkspace, ...settings.workspaces].filter(Boolean).map((w) => [norm(w), path.resolve(w)])).values()].filter((w) => !inGmRoot(w));
+  // ref: a path or a folder's name; empty: the user's default folder
   const folderOf = (ref) => {
-    const list = userFolders();
+    const list = userFolders(settings);
     const r = String(ref == null ? '' : ref).trim();
     if (r && inGmRoot(path.resolve(r))) return { err: 'That is your own folder: sessions work in the user\'s folders, not in yours.' };
     const hits = !r ? list.filter((w) => norm(w) === norm(settings.lastWorkspace)) : list.filter((w) => norm(w) === norm(r) || path.basename(w).toLowerCase() === r.toLowerCase());
@@ -368,13 +374,18 @@ export function handlers(deps) {
       } catch (err) {
         return fail(`Not readable: ${short(err && err.message, 200)}`);
       }
+      const shown = path.relative(fo.dir, abs).replace(/\\/g, '/') || '.';
+      // the folder's prohibitions first, as for our loop's read tools: a hit is the warning, and the user decides
+      if (typeof deps.check === 'function') {
+        const c = await deps.check({ target: shown, op: { kind: 'read', paths: [abs], cwd: fo.dir } });
+        if (c && c.decision === 'deny') return fail(c.reason || `Crunch Code stopped this read of ${shown}: it matches a prohibition of the folder. Do not try another way to read it.`, 'stopped');
+      }
       let st;
       try {
         st = fs.statSync(abs);
       } catch {
         return fail(`There is no ${short(rel, 120)} in ${fo.dir}.`, 'not found');
       }
-      const shown = path.relative(fo.dir, abs).replace(/\\/g, '/') || '.';
       if (st.isDirectory()) {
         const all = fs.readdirSync(abs, { withFileTypes: true }).sort((x, y) => Number(y.isDirectory()) - Number(x.isDirectory()) || x.name.localeCompare(y.name));
         const lines = all.slice(0, 300).map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
@@ -395,5 +406,8 @@ export function handlers(deps) {
       const text = buf.toString('utf8') + (st.size > MAX ? `\n… (cut: the file has ${st.size} bytes; the first ${MAX} are shown)` : '');
       return ok(wrapData(text, { file: shown, secrets: secrets() }), `${shown} read`);
     },
+
+    // the character studio (server/gm/studio.js)
+    ...studioHandlers({ store, permit, check: deps.check, host, folders: () => userFolders(settings), ok, fail, data, uiLang: deps.uiLang }),
   };
 }

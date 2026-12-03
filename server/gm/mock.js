@@ -8,8 +8,13 @@
 //   [gm-set-full:<n>]  sets session #n to FULL ACCESS (the user is asked); then back to ask (no question)
 //   [gm-self]          tries its tools on itself (refused)
 //   [gm-list]          sessions_list and boss_list
-//   [gm-folder]        folder_read of the user's default folder, of its README.md (read=<path> names another file)
-//                      and of "../" (refused); with
+//   [gm-chara-make]    the studio: characters_list, character_create (name= romaji= ref=<an image in the user's
+//                      folder>), character_set (its look and details), character_run trial
+//   [gm-chara-look:<id>]   character_read, character_image of cutin-go and of its first reference image
+//   [gm-chara-builtin] character_set and character_run on the built-in くじら (refused)
+//   [gm-chara-run:<id>:<action>]   character_run (assets=a,b note="…")
+//   [gm-folder]        folder_read of the user's default folder (folder=<path> names another of the user's folders),
+//                      of its README.md (read=<path> names another file) and of "../" (refused); with
 //                      gmdir=<its own folder> in the prompt, a session_create there (refused)
 //   [gm-read:<n>]      session_read #n
 //   a notice ("[Crunch Code → GameMaster]")   reads what each line names: session_read for an end, boss_list and
@@ -29,7 +34,8 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
     const id = `gm${++n}`;
     emit({ type: 'tool.call', id, name, args: JSON.stringify(args) });
     const r = byName.has(name) ? await byName.get(name).run(args) : { ok: false, summary: 'unknown', output: `no tool ${name}` };
-    emit({ type: 'tool.result', id, ok: r.ok, summary: r.summary, output: String(r.output).slice(0, 4000), ms: 5 });
+    const pics = Array.isArray(r.images) ? r.images.map((p) => p && p.path).filter(Boolean) : [];
+    emit({ type: 'tool.result', id, ok: r.ok, summary: r.summary, output: String(r.output).slice(0, 4000), ms: 5, ...(pics.length ? { images: pics } : {}) });
     lines.push(`${name}: ${r.ok ? 'ok' : 'refused'} | ${String(r.output)}`);
     return r;
   };
@@ -71,10 +77,33 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
     await call('session_send', { id: me, text: 'hello me' });
     await call('session_archive', { id: me });
     if (Array.isArray(list)) lines.push(`models=${list.length}`);
+  } else if (mark(/\[gm-chara-make\]/)) {
+    const arg = (k) => (prompt.match(new RegExp(`\\b${k}=(\\S+)`)) || [])[1] || '';
+    await call('characters_list');
+    const made = json(await call('character_create', { name: arg('name') || 'GM Chara', romaji: arg('romaji') || 'GM Chara', refs: arg('ref') ? [arg('ref')] : [] }));
+    if (made.id) {
+      await call('character_set', { id: made.id, look: 'A red coat with three white stripes on the left sleeve, two round buttons.', details: ['three white stripes on the left sleeve', 'two round buttons'] });
+      await call('character_run', { id: made.id, action: 'trial' });
+    }
+  } else if (mark(/\[gm-chara-look:([a-z0-9-]+)\]/)) {
+    const id = mark(/\[gm-chara-look:([a-z0-9-]+)\]/)[1];
+    const read = await call('character_read', { id });
+    await call('character_image', { id, file: 'cutin-go' });
+    const refs = (/"refs":\[("[^"]+")/.exec(String(read.output || '')) || [])[1];
+    await call('character_image', { id, file: refs ? JSON.parse(refs) : 'preview.png' });
+  } else if (mark(/\[gm-chara-builtin\]/)) {
+    await call('character_set', { id: 'kujira', look: 'changed' });
+    await call('character_run', { id: 'kujira', action: 'trial' });
+  } else if (mark(/\[gm-chara-run:([a-z0-9-]+):([a-z]+)\]/)) {
+    const [, id, action] = mark(/\[gm-chara-run:([a-z0-9-]+):([a-z]+)\]/);
+    const note = (prompt.match(/note="([^"]{1,200})"/) || [])[1];
+    const assets = (prompt.match(/assets=(\S+)/) || [])[1];
+    await call('character_run', { id, action, ...(assets ? { assets: assets.split(',') } : {}), ...(note ? { note } : {}) });
   } else if (mark(/\[gm-folder\]/)) {
-    await call('folder_read');
-    await call('folder_read', { path: (prompt.match(/read=(\S+)/) || [])[1] || 'README.md' });
-    await call('folder_read', { path: '../' });
+    const folder = (prompt.match(/folder=(\S+)/) || [])[1];
+    await call('folder_read', folder ? { folder } : {});
+    await call('folder_read', { ...(folder ? { folder } : {}), path: (prompt.match(/read=(\S+)/) || [])[1] || 'README.md' });
+    await call('folder_read', { ...(folder ? { folder } : {}), path: '../' });
     const own = (prompt.match(/gmdir=(\S+)/) || [])[1];
     if (own) await call('session_create', { title: 'in my folder', folder: own });
   } else if (mark(/\[gm-list\]/)) {
