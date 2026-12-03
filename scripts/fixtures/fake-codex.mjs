@@ -18,6 +18,8 @@
 // expectedTurnId is that turn's id (turn/start answers with the real id), else an error as Codex gives it.
 // "steer-wait" in the prompt: the turn waits up to 5 s for a turn/steer, then answers "steered: <its text>"
 // ("steered: none" when none came).
+// "[compact]": a compaction before the usual turn (thread/tokenUsage/updated 210 000 of 258 400, a contextCompaction
+// item, thread/compacted).
 // "[ask-user]": request_user_input (item/tool/requestUserInput), only with -c features.default_mode_request_user_input=true
 // and initialize's experimentalApi, as Codex 0.172 does; the answer echoes what came back (a secret one as its length).
 // A Swarm agent (CRUNCH_SWARM_AGENT set, -c mcp_servers.crunch.url=…): the board is the MCP server "crunch", reached
@@ -200,6 +202,15 @@ async function runTurn(params, thread, turnId) {
   const skillIn = (params.input || []).find((i) => i.type === 'skill') || null;
   notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
   if (process.env.CRUNCH_SWARM_AGENT && argOf('mcp_servers.crunch.url')) return swarmTurn(params, thread, turnId, text);
+  // "[compact]": Codex compacts its conversation first, as 0.172's schema says (the token usage before it, the
+  // contextCompaction item, the older thread/compacted), then the usual turn
+  if (text.includes('[compact]')) {
+    notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { last: { totalTokens: 210000, inputTokens: 205000, cachedInputTokens: 0, outputTokens: 5000, reasoningOutputTokens: 0 }, total: { totalTokens: 900000, inputTokens: 880000, cachedInputTokens: 0, outputTokens: 20000, reasoningOutputTokens: 0 }, modelContextWindow: 258400 } });
+    notify('item/started', { threadId, turnId, item: { type: 'contextCompaction', id: 'cmp1' } });
+    await new Promise((r) => setTimeout(r, 200));
+    notify('item/completed', { threadId, turnId, item: { type: 'contextCompaction', id: 'cmp1' } });
+    notify('thread/compacted', { threadId, turnId });
+  }
   if (text.includes('steer-wait')) {
     const turn = current;
     notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a0', text: '' } });

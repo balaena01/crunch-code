@@ -42,6 +42,9 @@
 //     [orphan-notice]    a resumed session's first result has no model turn (num_turns 0, empty), then the answer
 //                        to the prompt comes, with a Bash
 //     [cli-cancel]       a Bash whose result is the CLI's own cancel text, without a question
+//     /compact           (typed) its compaction, trigger manual (52 000 → 6 100 tokens), and a result with no model turn
+//     [compact]          its compaction first (status compacting twice, compact_boundary auto 156 000 → 31 000), then
+//                        the usual turn; [compact-fail]: the compaction fails (status null, compact_result failed)
 //     [ask-user]         AskUserQuestion (one question, two options), the hook first and then can_use_tool as the real
 //                        CLI does; the allow answer's updatedInput is checked like claude.exe 2.1.318 checks it
 //                        (admitCardAnswer) and the tool result is the CLI's words. [ask-user-multi]: a second question
@@ -616,6 +619,30 @@ const onLine = async (line) => {
         done();
       }
       return;
+    }
+    // its compaction, as claude.exe 2.1.318 reports it (status 'compacting' … compact_boundary, then status null with the
+    // result): "/compact" typed (trigger manual, no model turn), "[compact]" in the prompt (trigger auto, before the
+    // usual turn), "[compact-fail]" (the compaction fails; the usual turn goes on)
+    const compacting = (chars) => out({ type: 'system', subtype: 'status', status: 'compacting', ...(chars != null ? { compact_output_chars: chars } : {}), uuid: `st-${Date.now()}`, session_id: session });
+    const compactDone = (trigger, pre, post) => {
+      out({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger, pre_tokens: pre, post_tokens: post, duration_ms: 4200, messages_summarized: 24 }, uuid: `cb-${Date.now()}`, session_id: session });
+      out({ type: 'system', subtype: 'status', status: null, compact_result: 'success', uuid: `st-${Date.now()}`, session_id: session });
+    };
+    if (/^\s*\/compact\b/.test(prompt)) {
+      st('running');
+      compacting();
+      await new Promise((r) => setTimeout(r, 300));
+      compactDone('manual', 52000, 6100);
+      result('', someUsage, 0);
+      st('idle');
+      return;
+    }
+    if (prompt.includes('[compact]') || prompt.includes('[compact-fail]')) {
+      compacting(0);
+      await new Promise((r) => setTimeout(r, 200));
+      compacting(840);
+      if (prompt.includes('[compact-fail]')) out({ type: 'system', subtype: 'status', status: null, compact_result: 'failed', compact_error: 'the summary request failed', uuid: `st-${Date.now()}`, session_id: session });
+      else compactDone('auto', 156000, 31000);
     }
     if (prompt.includes('steer-wait')) {
       st('running');

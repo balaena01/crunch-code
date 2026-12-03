@@ -11,6 +11,10 @@
 // command that writes or uses the network asks first, and each ask becomes a BOSS ENCOUNTER.
 // Each turn is one app-server process; the conversation continues with thread/resume.
 // The orchestrator's planner / reviewer pass jsonSchema: it goes to turn/start as outputSchema.
+// Codex compacts its conversation by itself: item/started and item/completed of an item {type:'contextCompaction', id}
+// (no numbers in it), and the older notification thread/compacted {threadId, turnId} (Codex 0.172's schema, from
+// `codex app-server generate-json-schema`, no model call). The size before is the last thread/tokenUsage/updated
+// (tokenUsage.last.totalTokens, of modelContextWindow). One CRUNCH line in the LOG (server/crunch.js crunchEvent).
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,6 +27,7 @@ import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, safeEnv, keyShapeOf } from '../tools.js';
 import { linkSkills } from '../skills/links.js';
 import { cleanQuestions, codexAnswers } from '../questions.js';
+import { crunchEvent } from '../crunch.js';
 
 export const ID = 'codex';
 export const LABEL = 'Codex';
@@ -379,6 +384,11 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   let turnId = null;
   let finalText = '';
   let usage = null;
+  // its compaction: the context's size from the last token usage, and the CRUNCH line at work (its item id)
+  let ctxUsed = 0;
+  let ctxWindow = 0;
+  let crunchItem = null;
+  let crunchSaid = false; // the line of the last compaction is done (thread/compacted may follow its item)
   const limitsSaid = new Set(); // a limit notice is said once per turn (per level and window)
   let failed = null;
   let done = null;
@@ -453,6 +463,12 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       case 'item/started': {
         const item = p.item || {};
         items.set(item.id, item);
+        if (item.type === 'contextCompaction') {
+          crunchItem = String(item.id || 'cx');
+          crunchSaid = false;
+          emit(crunchEvent({ id: `cx-${crunchItem}`, phase: 'start', by: 'Codex', before: ctxUsed, limit: ctxWindow }));
+          break;
+        }
         // a reasoning item: the model is thinking, even when no summary text follows
         if (item.type === 'reasoning') {
           endPrefill();
@@ -488,7 +504,11 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         const was = items.get(item.id) || {};
         const merged = { ...was, ...item };
         items.set(item.id, merged);
-        if (item.type === 'agentMessage') {
+        if (item.type === 'contextCompaction') {
+          emit(crunchEvent({ id: `cx-${crunchItem || item.id || 'cx'}`, phase: 'done', by: 'Codex', trigger: 'auto', before: ctxUsed, limit: ctxWindow }));
+          crunchItem = null;
+          crunchSaid = true;
+        } else if (item.type === 'agentMessage') {
           finalText = String(merged.text || finalText);
           closeThinking();
         } else if (item.type === 'reasoning') {
@@ -541,8 +561,17 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         }
         break;
       }
-      case 'thread/tokenUsage/updated':
+      case 'thread/tokenUsage/updated': {
         usage = (p.tokenUsage && (p.tokenUsage.last || p.tokenUsage.total)) || usage;
+        const last = (p.tokenUsage && p.tokenUsage.last) || {};
+        ctxUsed = Number(last.totalTokens) || (Number(last.inputTokens) || 0) + (Number(last.outputTokens) || 0) || ctxUsed;
+        ctxWindow = Number(p.tokenUsage && p.tokenUsage.modelContextWindow) || ctxWindow;
+        break;
+      }
+      // the older notice of a compaction: a line of its own only when no contextCompaction item said it
+      case 'thread/compacted':
+        if (!crunchItem && !crunchSaid) emit(crunchEvent({ id: `cx-t${Date.now().toString(36)}`, phase: 'done', by: 'Codex', trigger: 'auto', before: ctxUsed, limit: ctxWindow }));
+        crunchSaid = false;
         break;
       case 'account/rateLimits/updated':
         for (const lim of limitEventsOf(p)) {

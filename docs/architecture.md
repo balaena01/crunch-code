@@ -12,6 +12,7 @@ server/
   settings.js プロバイダ・モデル・作業フォルダの登録（既定値 < config.json < 環境変数）、フォルダブラウザ
   prompt.js   AI が読むもの: system prompt、AGENTS.md の読み込み、日付・ブランチの reminder、API 用のメッセージ整形
   agent.js    OpenAI互換のストリーミング・エージェントループ（DeepSeekの reasoning_content / cache hit に対応）。最後の答えの x-ratelimit-* ヘッダーをエンドポイントごとに覚える
+  crunch.js   CRUNCH: 会話がモデルの上限に近づいたとき、古いターンを要約 1 つにまとめる（自前のループと /compact）。モデルの上限の読み方。ハーネスの圧縮の知らせも同じ形の LOG の 1 行にする（crunchEvent）
   usage.js    ◔ USAGE: 各エージェントの使用量・上限・残高を公式の方法だけで読む（claude -p /usage、Codex の account/rateLimits/read、Ollama Cloud・DeepSeek・OpenRouter の残高 API、ほかは x-ratelimit-* ヘッダー）。GET /api/usage（一覧）と /api/usage/item?key=（1つずつ）。nearLimit() は読んだ値から、RAID の割り当てで最後に回すモデルを決める（policy.js）。noteLimit() は「使い切った」知らせを usage/holds.json に残し、limitHolds() がリセット時刻までそのモデルを RAID のベンチ扱いにする（raidBench）。読んだ値は usage/history/ に残る（GET /api/usage/history。auto に自動記録の ON / OFF と最後に読んだ時刻）。startAutoRecord() はサーバーが30分ごとに全部のエージェントを読む（index.js が起動時に呼ぶ。毎回 settings.usageAuto を見るので、OPTIONS → DATA と CRUNCH_USAGE_AUTO の変更に再起動は要らない。ページが15分以内に読んだものは autoDue() で飛ばす）。forecastBar() は枠ごとの履歴から 100% に届く時刻を出し、/api/usage と /api/usage/item の各バーに forecast として付ける（eta / safe / slow / few）
   mock.js     全演出を一通り出すスクリプト化されたエージェント
   tools.js    list_dir / read_file / grep と、承認が必要な write_file / edit_file / run_command
@@ -108,6 +109,8 @@ POST /api/turn                       会話履歴を丸ごと渡すステート�
 ```
 turn.start
   context {instructions:{status,files}, runtime:{date,tz,branch}, tokens}   ← AGENTS.md / 環境を足したターンだけ
+  context {crunch:{id,phase,by?,trigger?,before?,after?,limit?,turns?,tools?,chars?,ms?,summary?,reason?}}
+                                                       → CRUNCH の 1 行（下の「CRUNCH」。各ステップの前、ハーネスはいつでも）
   step.start {step}
     prefill.start {segments:[{label,tokens,cached}]}   → BREAKTHROUGH
     prefill.end                                        → モデルが答え始めた（PREFILL CLEAR!）
@@ -396,6 +399,38 @@ PUT    /api/skills/settings {find}              候補を探す頻度（off | lo
 - **送るタイミング**: AGENTS.md と ENV は、`<system-reminder>` で包んだ user メッセージとしてプロンプトの直前に履歴へ足す。足すのは初回と、内容が変わったときだけ。
 - **キャッシュ**: 過去の分は書き換えないので、キャッシュ済みの先頭部分はそのまま使われる。AGENTS.md を編集すると、次のターンで「更新」として送り直す。
 - **API への整形**: 送るときは、続けて並んだ user メッセージを1つにまとめる（deepseek-reasoner など、user が2連続するのを断るエンドポイントがあるため）。
+
+## CRUNCH（会話の圧縮。`server/crunch.js`）
+
+使う人向けの説明は [guide/sessions.md](guide/sessions.md) の「会話が長くなったとき: CRUNCH」。
+
+**自前のループ**（`agent.js` が 1 ターンに 1 つ `Cruncher` を作る）
+- 各ステップの要求の前に `beforeRequest(convo)`。見積もり（`tokens.js` の `messageTokens` の合計 + ツールの一覧。前の答えの `usage.prompt_tokens` との比で直す）が上限の 75%（`CRUNCH_AT`）を超えたら、2 段で短くする。
+  1. 古いターン → 要約 1 つ。ターンの区切りは「`_kind` のない user メッセージと、その直前に並ぶ reminder」（`turnStarts`）。ツールの呼び出しと結果は 1 つのターンの中にあるので、切り離さない。今のターンは残す。その前の 2 ターン（`KEEP_TURNS`）は、上限の 50%（`KEEP_SHARE`）に収まる分だけ残す（`planCut`）。まとめる部分にある reminder は、種類ごとに最新の 1 つを残す（`keptReminders`。前の要約 `_kind: 'crunch'` はもう一度要約する）。会話の頭は `[残した reminder…, 要約]` になる。要約は `{role: 'user', _kind: 'crunch'}` の `<system-reminder>`。
+  2. まだ 75% を超えるとき: 送る `convo` の古いツールの結果を、頭の 300 字と `[CRUNCH: …]` の 1 行にする（`shortenTools`。最後の 2 ステップ `KEEP_STEPS` はそのまま）。新しいオブジェクトに置き換えるので、ターンの `committed`（セッションに残る messages）は元のまま。次のターンの 1. がまとめる。
+- エンドポイントが「長すぎる」と断った（HTTP 400 / 413 / 422 と、context・maximum・too long などの言葉。`tooLong`）とき: その見積もりの 9 割をこのモデルの上限として 6 時間覚え（`learnLimit`）、その場で CRUNCH して、同じ要求を 1 回だけ送り直す。
+- 要約のモデル: 裏方のモデル（`backstage.js resolveJob('crunch')`。仕事の欄はないので全体の設定）が、自前のループの、セッションのモデルと同じ Base URL のモデルなら、それ。ちがえばセッションのモデル。`runCompletion`（ツールなし）で、ターンの会話を役割ごとに切り詰めた文（`transcriptOf`: user 6000 字・答え 4000 字・ツールの引数 600 字・結果 1500 字、全体が長いときは真ん中を省く）を送る。モックは要約を決まった形で作る（モデルを呼ばない）。
+- 失敗（要約の要求のエラー、空の答え）: `phase: 'failed'` の 1 行。そのターンでは要約をもう頼まず、2. だけ行う。
+- 何もできない（まとめる古いターンがなく、短くするツールの結果もない）とき: `phase: 'full'` の 1 行を、ターンに 1 回。
+- Swarm の AI（`config.runCommand` があるループ）は 2. だけ。Swarm は会話が 60,000 tok を超えると自分で始め直す（`swarm/run.js CONVO_MAX`）。RAID のワーカーは毎回新しい会話なので、ふつうは 2. だけが起きる。
+
+**セッションへの反映**（`sessions.js`）
+- 1. の `context` イベントは `crunch.replace: {n, messages}` を持つ。`onEvent` が `s.messages` の先頭 `n` 個を `messages` に置き換え、`run.mark` をずらし、`replace` を外してから記録と配信をする。`n` が `run.mark`（このターンのプロンプトの前）を超えるときは置き換えない。RAID の窓口のターンも同じ（`deskTurn` の emit）。
+- LOG はターンの記録（`s.turns`）から描くので、消えない。進み具合（`phase: 'progress'`）は記録に残さない（`compact`）。
+- `/compact`（`skills/command.js compactCommand`。後ろの言葉は「残してほしいこと」として要約の指示に入る）: 自前のループとモックのセッションでは、プロンプトも reminder も会話に足さず、`crunchSession` だけのターンになる。今までのターンを全部まとめる。ハーネスのセッションでは、そのまま渡す。GameMaster とスキルのセッションでは使わない。
+
+**上限**（`contextLimit`）: `CRUNCH_CONTEXT_LIMIT` → モデルの設定の `context`（`settings.js cleanModel`）→ エンドポイントごと: Ollama は `GET /api/ps` の `context_length`（読み込み中のモデルが実際に使う長さ。OpenAI 互換の口では `num_ctx` を送れないため）、なければ `POST /api/show` の `parameters` の `num_ctx`、どちらもなければ「まだ分からない」として、そのステップは確かめない（60 秒覚える）。ollama.com は `/api/show` の `model_info` の `*.context_length`。OpenRouter は `GET <Base URL>/models`（キーは送らない。6 時間覚える）。DeepSeek は 128,000。そのほかは 128,000（`DEFAULT_LIMIT`）。
+
+**ハーネスの圧縮**（どれも本物のモデルを呼ばずに、実行ファイルの中か、出力したスキーマを読んで調べた）
+
+| ハーネス | 届くもの | LOG の 1 行 |
+|---|---|---|
+| Claude Code 2.1.318 | `system/status` `{status:'compacting', compact_output_chars?}`（30 秒ごとにも）、`system/compact_boundary` `{compact_metadata:{trigger, pre_tokens, post_tokens?, duration_ms?}}`、`system/status` `{status:null, compact_result:'success'\|'failed', compact_error?}` | start → progress（字数）→ done（前後のトークン・時間）/ failed。boundary が来ないままプロセスが終わったら、success なら done、ほかは failed |
+| Codex 0.172 | `item/started` / `item/completed` の `{type:'contextCompaction', id}`（数はない）と、古い `thread/compacted {threadId, turnId}` | start / done。前の大きさは直前の `thread/tokenUsage/updated` の `last.totalTokens`（上限は `modelContextWindow`）。後の大きさは出さない |
+| Grok Build 1.0.100 | `_x.ai/session_notification` の `update.sessionUpdate`: `auto_compact_started {tokens_used, context_window}`、`auto_compact_completed {tokens_before, tokens_after, elapsed_ms}`、`auto_compact_failed`、`auto_compact_cancelled` | start / done / failed |
+| Gemini CLI 0.72 | なし（`ChatCompressed` は ACP に流さない） | 出ない |
+
+偽の CLI（`scripts/fixtures/`）: fake-claude は `/compact` と `[compact]`・`[compact-fail]`、fake-codex は `[compact]`、fake-acp は `[compact]`・`[compact-fail]` で、それぞれの知らせを出す。
 
 ## サーバーからの文字の言語
 

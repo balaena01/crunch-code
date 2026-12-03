@@ -88,7 +88,7 @@ metadata:
 | `'tool'` | 渡しているスキルは「use_skill で開いてから従う」。`use_skill` で開けないもの（各 CLI の個人スキル、AI が自分では使わないもの）は、SKILL.md の中身を `<skill>` で添える |
 
 - 残りの言葉がないときは「(Nothing more was asked: do what the skill is for.)」。
-- スキルでない `/<名前>`（Claude Code の `/compact`、打ちまちがい）は、そのまま渡す。
+- スキルでない `/<名前>`（打ちまちがいなど）は、そのまま渡す。`/compact` は、ハーネスのセッションではそのまま渡し、Crunch Code 自身の仕組みで動く AI のセッションでは CRUNCH（会話の圧縮）をその場で行う（`server/skills/command.js`、`server/crunch.js`。[sessions.md](guide/sessions.md)）。
 - 1回の使用として数える（`server/skills/turn.js` の `prompt`。どの AI でも）。
 - スキルのセッション（🃏）と GameMaster のターンは書き換えない。
 

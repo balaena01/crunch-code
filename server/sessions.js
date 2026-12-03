@@ -42,7 +42,8 @@ import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetSc
 import { promptMaterial } from './prohibitions.js';
 import { rulesCheck } from './rules-suggest.js';
 import { turnSkills } from './skills/turn.js';
-import { skillPrompt } from './skills/command.js';
+import { skillPrompt, compactCommand } from './skills/command.js';
+import { crunchSession, crunchDeps } from './crunch.js';
 import { prohibitionRules } from './prompt.js';
 import { gitBranch } from './settings.js';
 import { contextUpdate, inspect, replyRules, scratchRules, editRules } from './prompt.js';
@@ -132,12 +133,14 @@ function headline(answer) {
 }
 
 // merge consecutive deltas so stored transcripts stay small. A Swarm's arena-only events (every accepted move, a
-// path taken, an artifact flowing) are not kept: the LOG draws nothing from them
+// path taken, an artifact flowing) are not kept: the LOG draws nothing from them. Nor a CRUNCH's progress (the
+// characters of its summary so far: its start and end are kept)
 const ARENA_ONLY = new Set(['swarm.move', 'swarm.lock', 'swarm.flow']);
 function compact(events) {
   const out = [];
   for (const ev of events) {
     if (ARENA_ONLY.has(ev.type)) continue;
+    if (ev.type === 'context' && ev.crunch && ev.crunch.phase === 'progress') continue;
     const last = out[out.length - 1];
     const delta = ev.type === 'thinking.delta' || ev.type === 'text.delta';
     // (a desk answer's pieces: one event per answer, between the RAID's other events)
@@ -902,6 +905,12 @@ export class SessionStore {
     // GameMaster (server/gm/host.js): a prompt of the user's starts the wake count again and carries the held notices.
     // Notices are not the user's: a wake, or notices its last turn never read (they came back through the queue)
     const isGm = s.kind === 'gm' && !!this.gm;
+    // /compact in a session (not GameMaster's, not a skill session): for our own loop and the mock, CRUNCH every earlier
+    // turn into one summary at once, with no model answer (server/crunch.js crunchSession). A harness gets it as typed
+    // (Claude Code compacts its own conversation; its CRUNCH line comes from server/harness/claude.js)
+    const compactAsk = s.kind !== 'skill' && !isGm ? compactCommand(content) : null;
+    // the backstage setting, for the model that writes a CRUNCH summary (server/crunch.js)
+    if (this.rulesDeps) crunchDeps(this.rulesDeps);
     if (isGm && origin !== 'notice' && !(display && display.from === 'notice')) content = this.gm.userTurn(content);
     s.wsOk = dirOk(s.workspace);
     if (!s.wsOk) throw httpError(409, 'err.workFolderPickAgain', { path: s.workspace });
@@ -928,7 +937,8 @@ export class SessionStore {
     // Codex also gets it as an input item of its own: run.skillCall). The LOG keeps what was typed (display)
     const typed = content;
     const hCaps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
-    const asked = s.kind === 'skill' || isGm ? { content, call: null } : skillPrompt(content, { workspace: s.workspace, caps: model.provider === 'harness' ? (hCaps && hCaps.skills) || 'text' : 'tool' });
+    const manual = compactAsk && model.provider !== 'harness' ? compactAsk : null;
+    const asked = s.kind === 'skill' || isGm || manual ? { content, call: null } : skillPrompt(content, { workspace: s.workspace, caps: model.provider === 'harness' ? (hCaps && hCaps.skills) || 'text' : 'tool' });
     content = asked.content;
     const mark = s.messages.length;
     // a harness reads its own instruction files (CLAUDE.md / AGENTS.md); ours are for our agent loop
@@ -947,8 +957,9 @@ export class SessionStore {
       ctxEvent = ctx.event;
     };
     // (a skill session starts from words the server wrote: no prohibition suggestions there)
-    const rulesFirst = s.turns.length === 0 && !!this.rulesDeps && s.kind !== 'skill';
-    if (!rulesFirst) addContext();
+    // /compact puts nothing in the conversation: neither its words nor reminders
+    const rulesFirst = !manual && s.turns.length === 0 && !!this.rulesDeps && s.kind !== 'skill';
+    if (!rulesFirst && !manual) addContext();
     const run = {
       mark,
       turnId: `${s.id}-${s.turns.length + 1}-${now.toString(36)}`,
@@ -981,8 +992,9 @@ export class SessionStore {
     };
     // a Swarm (🐝): mode 'swarm', or the session's PARTY setting on SWARM (server/swarm/host.js)
     // (GameMaster's turns are never a RAID or a Swarm: it starts those in other sessions)
-    const swarmTurn = !!this.swarm && s.kind !== 'skill' && !isGm && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
-    const orchestrate = !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && !isGm && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
+    const swarmTurn = !manual && !!this.swarm && s.kind !== 'skill' && !isGm && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
+    const orchestrate = !manual && !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && !isGm && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
+    if (manual) run.activity = '🔨 CRUNCH…';
     if (orchestrate) {
       run.kind = 'orch';
       run.activity = '⚑ RAID…';
@@ -993,7 +1005,7 @@ export class SessionStore {
     }
     // B: a RAID or a Swarm has no inbox (their agents are turns of their own); a steer for a RAID asks the desk, for a
     // Swarm it is a message on the board. Set before the first broadcast, which carries canSteer
-    if (!orchestrate && !swarmTurn && this.steerable(model)) run.inbox = makeInbox();
+    if (!manual && !orchestrate && !swarmTurn && this.steerable(model)) run.inbox = makeInbox();
     // the skills used in this turn (server/skills/turn.js): each counted once, their card on the tool.call events.
     // A prompt that starts with /<name> is a use for Claude Code, which runs the skill itself
     run.skills = turnSkills({ workspace: s.workspace, harness: model.provider === 'harness' ? model.harness : null, sessionId: s.id });
@@ -1054,7 +1066,13 @@ export class SessionStore {
           if (run.ac.signal.aborted) return;
           addContext();
         }
-        if (swarmTurn) {
+        if (manual) {
+          // /compact: the CRUNCH line is the whole turn; its event's replace makes the conversation shorter (onEvent)
+          emit({ type: 'turn.start' });
+          const done = await crunchSession({ c: { baseURL: model.baseURL, apiKey: model.apiKey, model: model.model, mock: model.provider === 'mock' }, messages: s.messages.slice(), emit, signal: run.ac.signal, focus: manual.focus });
+          if (done) run.answer = `CRUNCH ${fmtK(done.before)} → ${fmtK(done.after)} tok`;
+          emit({ type: 'turn.end', messages: [] });
+        } else if (swarmTurn) {
           // a Swarm: the agents post, take and finish tasks on a board, every operation through the kernel; it emits
           // the board's events into this turn and turn.end with its report (server/swarm/run.js)
           await this.swarm.run({ s, run, content, display: disp, model, uiLang, replyLang, emit, mode: () => s.permission || 'ask' });
@@ -1338,6 +1356,15 @@ export class SessionStore {
     const emit = (ev) => {
       if (ev.type === 'turn.end') newMessages = Array.isArray(ev.messages) ? ev.messages : [];
       else if (ev.type === 'error') failed = String(ev.message || '');
+      // a CRUNCH of our own loop shortens the session's conversation (server/crunch.js); never past the RAID's own
+      // prompt (run.mark). The LOG has no line for it under the RAID
+      else if (ev.type === 'context' && ev.crunch && ev.crunch.replace && !harness && live()) {
+        const r = ev.crunch.replace;
+        if (Number.isInteger(r.n) && r.n >= 0 && r.n <= run.mark && Array.isArray(r.messages)) {
+          s.messages.splice(0, r.n, ...r.messages);
+          run.mark += r.messages.length - r.n;
+        }
+      }
       if (!live()) return;
       if (ev.type === 'text.delta') {
         answer += ev.text || '';
@@ -1460,6 +1487,16 @@ export class SessionStore {
     if (ev.type === 'turn.end') {
       run.newMessages = Array.isArray(ev.messages) ? ev.messages : [];
       ev = { type: 'turn.end', t: ev.t }; // the browser doesn't need the raw messages
+    }
+    // CRUNCH of our own loop (server/crunch.js): the first n messages of the conversation become the summary and the
+    // reminders kept. Never past this turn's own start (run.mark): the prompt and its reminders stay
+    if (ev.type === 'context' && ev.crunch && ev.crunch.replace) {
+      const { replace, ...rest } = ev.crunch;
+      if (replace && Number.isInteger(replace.n) && replace.n >= 0 && replace.n <= run.mark && Array.isArray(replace.messages)) {
+        s.messages.splice(0, replace.n, ...replace.messages);
+        run.mark += replace.messages.length - replace.n;
+      }
+      ev = { ...ev, crunch: rest };
     }
     // a tool call that uses a skill carries the skill's card (ev.skill) for the ARENA and the LOG
     if (ev.type === 'tool.call' && run.skills) {
@@ -1615,6 +1652,17 @@ export class SessionStore {
         run.error = short(ev.message, 300);
         urgent = true;
         break;
+      // a CRUNCH (server/crunch.js): the tab says it while the summary is written
+      case 'context': {
+        const c = ev.crunch;
+        if (!c) break;
+        if (c.phase === 'start' || c.phase === 'progress') {
+          run.crunchBefore = c.phase === 'start' ? c.before || 0 : run.crunchBefore;
+          run.activity = `🔨 CRUNCH… ${run.crunchBefore ? `${fmtK(run.crunchBefore)} tok` : ''}`.trim();
+        } else run.activity = c.phase === 'done' ? `🔨 CRUNCH ${c.before && c.after ? `${fmtK(c.before)} → ${fmtK(c.after)} tok` : ''}`.trim() : '🔨 CRUNCH';
+        urgent = c.phase !== 'progress';
+        break;
+      }
       case 'orch.start':
         run.activity = '📋 PLANNING…';
         urgent = true;

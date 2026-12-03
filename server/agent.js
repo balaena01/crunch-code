@@ -9,6 +9,7 @@ import { systemPrompt, splitTurn, apiMessages, reminder, RULE_TOOL_DEFS } from '
 import { listing as skillListing, SKILL_TOOL_DEFS, useSkill } from './skills/index.js';
 import { envOf } from './env.js';
 import { askUserTool } from './questions.js';
+import { Cruncher, tooLong, learnLimit } from './crunch.js';
 
 // How long a model may stay silent (Issue #5): before its first byte, and between two pieces of the stream
 // once it is talking. Keep-alive lines count as talking. CRUNCH_FIRST_BYTE_TIMEOUT / CRUNCH_STREAM_IDLE_TIMEOUT
@@ -313,6 +314,22 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   if (equipMsg && equipCached) priorTokens -= equipTokens;
   else if (equipMsg && fresh.includes(equipMsg)) ctxTokens -= equipTokens;
   const lastSplit = splitAttachments(messages[messages.length - 1]);
+  // CRUNCH (server/crunch.js): before each request, a conversation near the model's context limit gets shorter.
+  // shift: how many messages the head of convo grew by (a summary replaced old turns); cold: the next request's
+  // prefix is new to the provider's cache. A Swarm agent (its run_command comes from server/swarm/run.js) only gets its
+  // older tool results shortened: the Swarm starts its conversation again by itself
+  const cruncher = new Cruncher({ c: { baseURL: config.baseURL, apiKey: config.apiKey, model: config.model, contextLimit: config.contextLimit }, emit, signal, prompt: messages[messages.length - 1], fixed: toolTokens, summaries: typeof config.runCommand !== 'function' });
+  let shift = 0;
+  let cold = false;
+  const crunched = (cr) => {
+    if (!cr) return;
+    shift += cr.shift;
+    cold = true;
+    // the history is everything before the prompt now (the summary, the reminders, the turns kept)
+    const at = convo.indexOf(messages[messages.length - 1]);
+    priorTokens = convo.slice(1, Math.max(1, at)).filter((m) => m !== equipMsg).reduce((s, m) => s + messageTokens(m), 0);
+    ctxTokens = 0;
+  };
 
   emit({ type: 'turn.start' });
   if (!config.vision && lastSplit.images) {
@@ -339,59 +356,77 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     if (last) {
       convo.push({ role: 'user', content: reminder(`Step limit reached (${config.maxSteps} steps). Tools are no longer available: do not call any tool. Write your final answer now from what you found so far, in the reply format you were given, and say what is left undone.`) });
     }
+    // CRUNCH: what this request sends is near the model's context limit
+    crunched(await cruncher.beforeRequest(convo));
     emit({ type: 'step.start', step });
-    const freshTokens = convo.slice(1 + messages.length - 1).reduce((s, m) => s + messageTokens(m), 0);
-    const warm = step > 1 || prior.length > 0;
+    const freshTokens = convo.slice(1 + messages.length - 1 + shift).reduce((s, m) => s + messageTokens(m), 0);
+    const warm = (step > 1 || prior.length > 0) && !cold;
     // Prefix caching means the stable head (system, tools, earlier history) is usually a cache hit.
     emit({
       type: 'prefill.start',
       segments: [
         { label: 'SYSTEM', tokens: sysTokens, cached: warm },
         ...(last ? [] : [{ label: 'TOOLS', tokens: toolTokens, cached: warm }]),
-        ...(equipTokens ? [{ label: 'EQUIP', tokens: equipTokens, cached: equipCached || step > 1 }] : []),
-        { label: 'HISTORY', tokens: priorTokens, cached: true },
-        ...(ctxTokens ? [{ label: 'CONTEXT', tokens: ctxTokens, cached: step > 1 }] : []),
+        ...(equipTokens ? [{ label: 'EQUIP', tokens: equipTokens, cached: (equipCached || step > 1) && !cold }] : []),
+        { label: 'HISTORY', tokens: priorTokens, cached: !cold },
+        ...(ctxTokens ? [{ label: 'CONTEXT', tokens: ctxTokens, cached: step > 1 && !cold }] : []),
         ...(step === 1 && lastSplit.attach ? [{ label: 'ATTACH', tokens: lastSplit.attach, cached: false }] : []),
         { label: step === 1 ? 'PROMPT' : 'RESULTS', tokens: step === 1 ? lastSplit.prompt : freshTokens, cached: false },
       ],
     });
+    cold = false;
 
-    const body = {
-      model: config.model,
-      messages: apiMessages(convo, config.vision).messages,
-      ...(last ? {} : { tools: defs }),
-      stream: true,
-      stream_options: { include_usage: true },
-    };
-    // a model that declares reasoning levels gets the session's chosen effort ("off" sends nothing)
-    if (config.effort && config.effort !== 'off') body.reasoning_effort = config.effort;
     let prefillDone = false;
     let thinkingOpen = false;
-    const r = await streamCompletion({
-      config,
-      body,
-      signal,
-      onFirst: () => {
-        prefillDone = true;
-        emit({ type: 'prefill.end' });
-      },
-      onDelta: (kind, text) => {
-        if (kind === 'thinking') {
-          thinkingOpen = true;
-          emit({ type: 'thinking.delta', text });
-          return;
-        }
-        if (thinkingOpen) {
-          thinkingOpen = false;
-          emit({ type: 'thinking.end' });
-        }
-        emit({ type: 'text.delta', text });
-      },
-    });
+    let r;
+    // an endpoint that refuses the request as too long: CRUNCH at once (with a lower limit for this model), and the
+    // same request once more
+    for (let attempt = 0; ; attempt++) {
+      const body = {
+        model: config.model,
+        messages: apiMessages(convo, config.vision).messages,
+        ...(last ? {} : { tools: defs }),
+        stream: true,
+        stream_options: { include_usage: true },
+      };
+      // a model that declares reasoning levels gets the session's chosen effort ("off" sends nothing)
+      if (config.effort && config.effort !== 'off') body.reasoning_effort = config.effort;
+      try {
+        r = await streamCompletion({
+          config,
+          body,
+          signal,
+          onFirst: () => {
+            prefillDone = true;
+            emit({ type: 'prefill.end' });
+          },
+          onDelta: (kind, text) => {
+            if (kind === 'thinking') {
+              thinkingOpen = true;
+              emit({ type: 'thinking.delta', text });
+              return;
+            }
+            if (thinkingOpen) {
+              thinkingOpen = false;
+              emit({ type: 'thinking.end' });
+            }
+            emit({ type: 'text.delta', text });
+          },
+        });
+        break;
+      } catch (err) {
+        if (attempt > 0 || prefillDone || signal.aborted || !tooLong(err)) throw err;
+        learnLimit(config, Math.round(cruncher.raw(convo) * cruncher.ratio * 0.9));
+        const cr = await cruncher.beforeRequest(convo, { force: true });
+        if (!cr) throw err;
+        crunched(cr);
+      }
+    }
     if (!prefillDone) emit({ type: 'prefill.end' });
     if (thinkingOpen) emit({ type: 'thinking.end' });
 
     if (r.usage) {
+      cruncher.noteUsage(r.usage.prompt_tokens);
       emit({
         type: 'usage',
         prompt: r.usage.prompt_tokens || 0,

@@ -7,7 +7,8 @@
 //   'roots'   Codex: the skill as an input item of its own ({ type: 'skill', name, path }, codex.js) and the words
 //   'text'    the ACP agents (Gemini CLI, Grok): the words, with the path of its SKILL.md to read
 //   'tool'    our own loop and the mock: use_skill opens a skill it is given; another one comes inline (SKILL.md's text)
-// A /<name> that is no skill (Claude Code's own /compact, a typo) goes as typed.
+// A /<name> that is no skill (Claude Code's own /compact, a typo) goes as typed. /compact in a session of our own loop
+// (or the mock) is no prompt at all: the session CRUNCHes its conversation (compactCommand, server/sessions.js).
 import fs from 'node:fs';
 import { listSkills, givenSkills, LIMITS } from './index.js';
 
@@ -29,6 +30,13 @@ function withText(content, text) {
   }
   if (!done) out.unshift({ type: 'text', text });
   return out;
+}
+
+// "/compact" or "/compact <what to keep>" (text only: no picture beside it) → { focus }, else null
+export function compactCommand(content) {
+  if (typeof content !== 'string' && !(Array.isArray(content) && content.every((p) => p && p.type === 'text'))) return null;
+  const m = /^\s*\/compact(?:[ \t]+|\r?\n|$)([\s\S]*)$/.exec(textOf(content));
+  return m ? { focus: m[1].trim() } : null;
 }
 
 // the skills a person can call by name: one per name, in the list's order (repo, home, claude, agents, then the CLIs'
