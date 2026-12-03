@@ -19,7 +19,13 @@
 .cz-tab.live:not(.on)::after { content: ""; display: inline-block; width: 5px; height: 5px; margin-left: 5px; vertical-align: 1px; background: var(--lemon); animation: cz-blink 1s steps(2) infinite; }
 @keyframes cz-blink { 50% { opacity: 0; } }
 
-.cz-panel { position: absolute; inset: 0; z-index: 2; background: #050607; container-type: size; overflow: hidden; }
+/* see-through: the arena draws the table, its bulbs and beams, and the dealer behind the cards (arena.js drawCasino).
+   A little shade at the top and the bottom keeps the words and the buttons easy to read */
+.cz-panel { position: absolute; inset: 0; z-index: 2; background: linear-gradient(to bottom, rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0) 22%, rgba(0, 0, 0, 0) 58%, rgba(0, 0, 0, 0.62)); container-type: size; overflow: hidden; }
+.cz-msg, .cz-rules, .cz-head, .cz-note, .cz-chips, .cz-pot, .cz-potbig, .cz-dname, .cz-yname, .cz-vs, .cz-lbl2 { text-shadow: 0 1px 2px #000, 0 0 6px #000; }
+/* the lines of words sit on a dark strip over the table */
+.cz-msg:not(:empty), .cz-note:not(:empty) { align-self: flex-start; max-width: 100%; box-sizing: border-box; padding: 2px 8px; background: rgba(0, 0, 0, 0.62); border-radius: 4px; }
+.cz-lobby .cz-msg { align-self: auto; }
 .cz-panel[hidden] { display: none; }
 .cz-body { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 6px; padding: 42px 10px 8px; box-sizing: border-box; font: 12px/1.45 var(--body); color: var(--ink); }
 /* the game's numbers, on the tabs' line at the right */
@@ -99,14 +105,19 @@ button.cz-card.back:hover, button.cz-card.back:focus-visible { transform: transl
 /* the dealer: the mascot's face (kujira.js, drawn in the colour stage) over its name; YOU in the same width */
 .cz-who { position: relative; flex: none; width: max(54px, calc(var(--face, 32px) + 12px)); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
 .cz-face canvas { display: block; width: var(--face, 32px); height: var(--face, 32px); image-rendering: pixelated; }
+/* the dealer's place: the arena draws the mascot's sprite in it (feet on its bottom line); the face shows only when
+   the mascot has no sprite (.has-sprite: casino.js) */
+.cz-who.dealer { width: max(54px, var(--stand-w, 0px)); }
+.cz-stand { display: flex; align-items: flex-end; justify-content: center; width: 100%; height: var(--stand-h, var(--face, 32px)); }
+.cz-panel.has-sprite .cz-stand .cz-face { visibility: hidden; }
 .cz-dname, .cz-yname { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 9px/1.2 var(--display); letter-spacing: 0.04em; color: var(--dim); }
 .cz-yname { font-size: 10px; }
 .cz-lobby { display: flex; align-items: flex-start; gap: 10px; }
-.cz-lobby { --face: clamp(44px, 22cqh, 80px); }
+.cz-lobby { --face: clamp(44px, 22cqh, 80px); --stand-h: clamp(64px, 34cqh, 130px); --stand-w: clamp(54px, 16cqw, 100px); }
 .cz-lobby .cz-msg { flex: 1; min-width: 0; }
 
 /* DOUBLE UP: the dealer's card, VS, four cards */
-.cz-panel[data-game="double"] { --ch: clamp(40px, min(34cqh, 15cqw), 104px); --face: clamp(36px, min(20cqh, 12cqw), 72px); }
+.cz-panel[data-game="double"] { --ch: clamp(40px, min(30cqh, 15cqw), 100px); --face: clamp(36px, min(20cqh, 12cqw), 72px); --stand-h: calc(var(--ch) * 1.3); --stand-w: calc(var(--ch) * 0.8); }
 .cz-dbl { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; gap: 10px; }
 .cz-dealer { display: flex; align-items: center; gap: 6px; }
 .cz-vs { font: 12px var(--display); color: var(--dim); }
@@ -153,6 +164,12 @@ button.cz-card.back:hover, button.cz-card.back:focus-visible { transform: transl
 
 /* HOLD'EM: the CPU's seat, the board, your seat */
 .cz-panel[data-game="holdem"] { --ch: clamp(30px, min(17cqh, 11cqw), 64px); --face: clamp(28px, min(13cqh, 10cqw), 50px); }
+/* at the table the dealer stands in the left column, from its seat down to the board (casino.js layoutScene): the
+   board keeps clear of that column */
+.cz-panel[data-game="holdem"] .cz-seat .cz-who { width: 58px; }
+.cz-panel[data-game="holdem"] .cz-seat .cz-stand { height: var(--ch); }
+.cz-panel[data-game="holdem"] .cz-board { padding-left: 66px; }
+.cz-panel[data-game="holdem"].has-sprite .cz-seat .cz-dname { visibility: hidden; } /* the sprite stands over it */
 .cz-panel[data-game="holdem"] .cz-body { gap: 5px; }
 .cz-seat { position: relative; display: flex; align-items: center; gap: 8px; min-height: var(--ch); }
 .cz-dealer-btn { position: absolute; top: -3px; right: 0; display: grid; place-items: center; width: 14px; height: 14px; font: 9px/1 var(--display); font-style: normal; color: var(--on); background: var(--ink); border-radius: 50%; }

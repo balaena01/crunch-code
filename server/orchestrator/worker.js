@@ -52,12 +52,15 @@ export const summaryOf = (text, n = 4000) => short(String(text || '').replace(/^
 // ── the prompt ──────────────────────────────────────────────────────────
 // → { messages, system }: messages for our loop / the mock (a <system-reminder> + the task),
 // system for a harness (its own --append-system-prompt / developerInstructions)
-export function workerPrompt({ task, def, profile, objective, cwd, branch, isolation, siblings = [], earlier = [], conflicts = [] }) {
+// savepoint: the user's folder is not a git repository and the worker's folder is a worktree of its SAVE POINT
+// ({ folder, linked, big, left }: server/swarm/savepoint.js recordSavePoint)
+export function workerPrompt({ task, def, profile, objective, cwd, branch, isolation, siblings = [], earlier = [], conflicts = [], savepoint = null }) {
   const role = [def && def.role, profile && profile.rolePrompt].filter(Boolean).join('\n');
   const rules = [
     `You are one worker in a Crunch Code RAID: several coding agents work on one objective at the same time. Your part is task ${task.id} (${task.type}).`,
     ...(role ? [`Your role: ${role}`] : []),
     `- Folder: ${cwd}${branch ? ` (a git worktree on branch ${branch}, used only by this task)` : isolation === 'serial' && task.writes ? " (the user's folder; other workers take turns in it)" : ''}`,
+    ...(savepoint ? savePointRules(savepoint) : []),
     task.writes
       ? '- Do not run git commit, checkout, reset, push, rebase or merge. The harness commits your changes when you finish.'
       : "- This task is read-only: do not change any file. write_file / edit_file are refused. You may run commands to look around (list files, search, run tests); they follow the user's approval mode. Never run a command that changes files.",
@@ -78,6 +81,17 @@ export function workerPrompt({ task, def, profile, objective, cwd, branch, isola
     ...(earlier.length ? ['', '## Results from earlier tasks', ...earlier.map((e) => `### ${e.id} · ${e.type} — ${e.status}\n${e.summary || '(no summary)'}`)] : []),
   ].join('\n');
   return { messages: [{ role: 'user', _kind: 'orch', content: reminder(rules) }, { role: 'user', content: body }], system: rules };
+}
+
+// a worktree of a SAVE POINT (docs/internal/swarm-v3.md E-7): where the user's files are, what is linked, what is not
+// recorded
+function savePointRules({ folder, linked = [], big = [], left = [] }) {
+  const paths = [...big, ...left];
+  return [
+    `- The user's folder (${folder}) is not a git repository. Crunch Code recorded it in a SAVE POINT (a git folder in its data folder), and your folder is a worktree of that record. When the RAID ends, Crunch Code writes the changed files back into the user's folder. Change files only in your folder.`,
+    ...(linked.length ? [`- ${linked.join(', ')} ${linked.length === 1 ? 'is' : 'are'} linked to the user's folder: do not run commands that install dependencies again (npm install, pip install…); they would change the user's folder.`] : []),
+    ...(paths.length ? [`- Not recorded, so not in your folder (read them there; do not change them): ${paths.slice(0, 20).join(', ')}${paths.length > 20 ? ` and ${paths.length - 20} more` : ''}.`] : []),
+  ];
 }
 
 // ── the dispatch ────────────────────────────────────────────────────────

@@ -515,6 +515,7 @@ export class PartySelect {
       return c;
     };
     if (g.isolation === 'serial') chip('serial', `🐢 ${t('party.info.serial')}`, g.isolationReason || '');
+    else if (g.isolation === 'savepoint') chip('wt sp', `💾 ${t('party.info.savepoint')}`, t('party.info.savepointTitle'));
     else if (g.isolation) chip('wt', `🌿 ${t('party.info.worktree')}`, t('party.info.worktreeTitle'));
     if (g.plannerSource) chip(`src src-${g.plannerSource}`, `🔮 ${t(`party.info.src.${g.plannerSource}`) === `party.info.src.${g.plannerSource}` ? g.plannerSource : t(`party.info.src.${g.plannerSource}`)}`);
     for (const w of g.warnings || []) chip('warn', `⚠ ${w}`);

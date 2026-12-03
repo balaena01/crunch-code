@@ -164,7 +164,15 @@ export function processMark(pid) {
     try {
       const stat = fs.readFileSync(`/proc/${id}/stat`, 'utf8');
       const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      return Promise.resolve(fields[19] ? `start:${fields[19]}` : null); // field 22: the start time, in clock ticks
+      // field 22: the start time, in clock ticks since the boot; with the boot's id, so that after a reboot the same
+      // process id with the same tick count is not taken for it
+      let boot = '';
+      try {
+        boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      } catch {
+        boot = '';
+      }
+      return Promise.resolve(fields[19] ? `start:${boot}:${fields[19]}` : null);
     } catch {
       return Promise.resolve(null);
     }

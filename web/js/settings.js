@@ -9,6 +9,7 @@ import { FolderBrowser } from './newsession.js';
 import { t, LANGS, lang, langPref, setLang } from './i18n.js';
 import { PERMS } from './permission.js';
 import { pushState, enablePush, disablePush } from './push.js';
+import { savePointList } from './savepoint.js';
 
 export const KEYMAP = [
   [t('opt.keys.group.input'), [['Enter', t('opt.keys.enter')], ['Ctrl+Enter', t('opt.keys.ctrlEnter')], ['Esc', t('opt.keys.esc')], ['Alt+V', t('opt.keys.altV')]]],
@@ -1040,6 +1041,15 @@ export class OptionsMenu {
     this.note(t('opt.data.archiveNote'));
     if (s) this.usageAutoRow(s);
     this.diagnosticsRow();
+    this.savePointsRow();
+  }
+
+  // the Swarm's SAVE POINTs (a folder that is not a git repository): each with [Undo] and [Remove] (savepoint.js)
+  savePointsRow() {
+    this.row(t('opt.data.sp'), t('opt.data.spHelp'), null);
+    const box = el('div', 'sp-list');
+    this.body.appendChild(box);
+    savePointList(box);
   }
 
   // the diagnostics (server/diagnostics.js): made when pressed and shown whole; only the second button copies it.

@@ -1106,6 +1106,13 @@ let opsSentA = null; // a batch device A sent: sent again after the restart, it 
   }
   const recs = (await progressNow()).records || {};
   check((Number(recs.doubleUp) || 0) >= most, `RECORDS: DOUBLE UP keeps the most wins in a row (${recs.doubleUp || 0}, this game ${most})`);
+  // a bet of your own (like the BUY-IN): 2,500 Cr taken; a pot that large still doubles 40 times at most
+  const b0 = await progressNow();
+  let B = (await casino({ game: 'double', action: 'double', bet: 2500 })).json.casino.double;
+  const b1 = await progressNow();
+  check(B.bet === 2500 && B.pot === (B.phase === 'won' ? 5000 : B.phase === 'draw' ? 2500 : 0) && B.max === 40 && b1.dopa === b0.dopa - 2500,
+    `DOUBLE UP: a bet of 2,500 Cr is taken and doubled (${B.phase}, pot ${B.pot}, max ${B.max}, Cr ${b1.dopa - b0.dopa})`);
+  if (!B.done) B = (await casino({ game: 'double', action: 'collect', step: B.step })).json.casino.double;
   // HOLD'EM: a BUY-IN of 5,000: blinds 50/100; check or call to the end of a hand, then LEAVE: the stack comes back
   const h0 = await progressNow();
   let H = (await casino({ game: 'holdem', action: 'start', buyIn: 5000 })).json.casino.holdem;
@@ -1127,8 +1134,10 @@ let opsSentA = null; // a batch device A sent: sent again after the restart, it 
     casino({ game: 'holdem', action: 'start', buyIn: 50 }),
     casino({ game: 'holdem', action: 'start', buyIn: 1500.5 }),
     casino({ game: 'holdem', action: 'start', buyIn: '1000' }),
+    casino({ game: 'double', action: 'double', bet: 50 }),
+    casino({ game: 'double', action: 'double', bet: 2e12 }),
   ]);
-  check(bads.map((r) => r.status).join() === '400,409,400,400,400', `an unknown game, a BUY-IN under 100 or not a whole number is 400; COLLECT with no pot is 409 (${bads.map((r) => r.status).join(', ')})`);
+  check(bads.map((r) => r.status).join() === '400,409,400,400,400,400,400', `an unknown game, a BUY-IN or a bet under 100, over 10^12 or not a whole number is 400; COLLECT with no pot is 409 (${bads.map((r) => r.status).join(', ')})`);
 }
 {
   // the poker hands, and many random tables: the chips always add up, every table ends, the Cr move by bets and payouts
@@ -3118,17 +3127,54 @@ async function orchestratorChecks() {
     done.push(SF.id);
   }
 
-  // ── serial mode: a plain folder, writers one at a time, no merge ──
+  // ── a plain folder (not a git repository): the RAID records it in a SAVE POINT (E-7) and its writers work in
+  // parallel worktrees of that record; at the end the files they changed are written back, only those the user did not
+  // change while it ran; "undo" puts them back. Without git: the writers take turns in the folder ──
   const plain = path.join(tmp, 'plain-raid');
-  fs.mkdirSync(plain, { recursive: true });
+  fs.mkdirSync(path.join(plain, 'node_modules', 'x'), { recursive: true });
+  fs.writeFileSync(path.join(plain, 'notes.txt'), 'notes\n');
+  fs.writeFileSync(path.join(plain, 'user.txt'), 'user\n');
+  fs.writeFileSync(path.join(plain, 'node_modules', 'x', 'index.js'), 'x');
+  const readPlain = (rel) => (fs.existsSync(path.join(plain, rel)) ? fs.readFileSync(path.join(plain, rel), 'utf8') : null);
   const SP = await newSession(plain, 'edit', 1);
-  const tP = await raid(SP.id, 'Plain folder [tasks: research, implement*2, review]');
+  // the user changes user.txt while the RAID runs (t3 changes it too: it stays the user's)
+  const tP = await raid(SP.id, 'Plain folder [tasks: research, implement*2, review] [file:t2=notes.txt] [file:t3=user.txt]', { onEvent: (ev) => ev.type === 'savepoint.made' && fs.writeFileSync(path.join(plain, 'user.txt'), 'the user changed it\n') });
   await tP.st.done;
   const order = tP.evs.filter((e) => (e.type === 'orch.task' && e.status === 'dispatched') || e.type === 'orch.dispatch.end').map((e) => `${e.type === 'orch.task' ? '+' : '-'}${e.taskId}`);
   const i2 = order.indexOf('+t2');
   const i3 = order.indexOf('+t3');
   const firstEnd = order.indexOf(`-${i2 < i3 ? 't2' : 't3'}`);
-  check(one(tP, 'orch.start').run.isolation === 'serial' && one(tP, 'orch.start').run.isolationReason === (hasGit ? 'notRepo' : 'noGit') && firstEnd < Math.max(i2, i3) && evOf(tP, 'orch.merge').pop().status === 'none' && fs.readdirSync(plain).length === 0, `serial mode runs writers one at a time and the mock writes nothing outside a worktree: ${order.join(' ')}`);
+  const runP = runOf(tP);
+  if (!hasGit) {
+    check(one(tP, 'orch.start').run.isolation === 'serial' && one(tP, 'orch.start').run.isolationReason === 'noGit' && firstEnd < Math.max(i2, i3) && evOf(tP, 'orch.merge').pop().status === 'none' && readPlain('notes.txt') === 'notes\n', `without git the writers run one at a time and the mock writes nothing outside a worktree: ${order.join(' ')}`);
+  } else {
+    const made = one(tP, 'savepoint.made') || {};
+    // "edit" mode: the MERGE TITAN passes by itself (approval.auto), with the same card
+    const titanP = [...evOf(tP, 'approval.request'), ...evOf(tP, 'approval.auto')].find((e) => e.tool === 'merge_worktree') || {};
+    const mergeP = evOf(tP, 'orch.merge').pop() || {};
+    const spEndP = one(tP, 'savepoint.end') || {};
+    const endP = one(tP, 'orch.end') || {};
+    check(one(tP, 'orch.start').run.isolation === 'savepoint' && made.kind === 'raid' && made.id === runP && (made.linked || []).join() === 'node_modules' && firstEnd > Math.max(i2, i3) && !fs.existsSync(path.join(plain, '.git')),
+      `a RAID in a plain folder records it in a SAVE POINT (no .git in the folder, node_modules linked) and its writers run in parallel: ${JSON.stringify({ iso: one(tP, 'orch.start').run.isolation, made: { kind: made.kind, id: made.id, linked: made.linked }, order })}`);
+    check(/^RAID → SAVE POINT → plain-raid/.test(titanP.target || '') && /notes\.txt/.test(titanP.preview || '') && mergeP.status === 'written' && mergeP.n === 1 && (mergeP.files || []).join() === 'notes.txt' && (mergeP.skipped || []).join() === 'user.txt'
+      && readPlain('notes.txt') === 't2 was here (implement)\n' && readPlain('user.txt') === 'the user changed it\n' && readPlain('node_modules/x/index.js') === 'x' && !fs.existsSync(wtDir(runP))
+      && spEndP.id === runP && spEndP.kind === 'raid' && spEndP.status === 'written' && endP.summary && endP.summary.merge.status === 'written' && endP.summary.merge.savepoint === runP && !endP.summary.branchesKept.length && /SAVE POINT/.test(said(tP)),
+      `the RAID's write-back: the MERGE TITAN lists the files; only the file the user did not change goes into the folder; the worktrees are gone and no branch is reported (${JSON.stringify({ target: titanP.target || null, preview: (titanP.preview || '').slice(-120), merge: mergeP, end: spEndP, notes: readPlain('notes.txt'), user: readPlain('user.txt'), wt: fs.existsSync(wtDir(runP)), kept: endP.summary && endP.summary.branchesKept })})`);
+    const metaP = ((await request('GET', `/api/savepoints/${runP}`)).json || {}).savepoint || {};
+    const undoP = (await request('POST', `/api/savepoints/${runP}/restore`, {})).json || {};
+    check(metaP.kind === 'raid' && metaP.status === 'written' && (undoP.restored || []).join() === 'notes.txt' && readPlain('notes.txt') === 'notes\n' && readPlain('user.txt') === 'the user changed it\n',
+      `a RAID's SAVE POINT is listed and its write-back can be undone (${JSON.stringify({ kind: metaP.kind, status: metaP.status, undo: undoP })})`);
+    // the SAVE POINT check (over the limits) stops a RAID too: nothing recorded, the folder untouched
+    await putJson('/api/orchestrator/config', { swarm: { savepointFiles: 1 } });
+    const SC = await newSession(plain, 'edit', 1);
+    const tC = await raid(SC.id, 'Plain folder again [tasks: implement]', { onEvent: (ev) => ev.type === 'savepoint.gate' && request('POST', `/api/sessions/${SC.id}/savepoint/gate`, { gateId: ev.gateId, action: 'cancel' }) });
+    await tC.st.done;
+    const runC = runOf(tC);
+    check(one(tC, 'savepoint.gate') && one(tC, 'savepoint.gate.done').action === 'cancel' && (one(tC, 'orch.end') || {}).status === 'cancelled' && /SAVE POINT/.test(said(tC)) && !fs.existsSync(path.join(dataDir, 'savepoints', runC)) && !evOf(tC, 'orch.dispatch.end').length && readPlain('notes.txt') === 'notes\n',
+      `stopping at the SAVE POINT check ends the RAID with nothing recorded and nothing run (${JSON.stringify({ end: (one(tC, 'orch.end') || {}).status, said: said(tC).slice(0, 80) })})`);
+    await putJson('/api/orchestrator/config', { swarm: { savepointFiles: 20000 } });
+    done.push(SC.id);
+  }
   done.push(SP.id);
 
   // ── the planner: one repair round, then a fallback plan ──
@@ -3626,7 +3672,8 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     const R = await newSes('read');
     done.push(R.id);
     const tr = await swarmTurn(R.id, 'x');
-    const plain = path.join(tmp, 'swarm-plain');
+    // (a folder that is not a git repository gets a SAVE POINT, stage 3; not one inside the app's data folder)
+    const plain = path.join(dataDir, 'swarm-plain');
     fs.mkdirSync(plain, { recursive: true });
     const P = await newSes('edit', {}, plain);
     done.push(P.id);
@@ -3634,8 +3681,8 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     // (these end before the stream is open: their turns' records say how)
     const recs = await Promise.all([H, R, P].map((x) => lastTurn(x.id)));
     const err = (rec) => ((rec && rec.events) || []).filter((e) => e.type === 'error').map((e) => e.message).join(' ');
-    check(th && tr && tp && /Gemini/.test(err(recs[0])) && /READ ONLY|読むだけ/.test(err(recs[1])) && /git/.test(err(recs[2])) && recs.every((rec) => rec && rec.outcome === 'error'),
-      `a Swarm does not start with a Gemini CLI model, in READ ONLY, or outside a git repository, and says why (${recs.map(err).map((m) => m.slice(0, 60)).join(' | ')})`);
+    check(th && tr && tp && /Gemini/.test(err(recs[0])) && /READ ONLY|読むだけ/.test(err(recs[1])) && /データフォルダ|data folder/.test(err(recs[2])) && recs.every((rec) => rec && rec.outcome === 'error') && !fs.existsSync(path.join(plain, '.git')),
+      `a Swarm does not start with a Gemini CLI model, in READ ONLY, or in the app's data folder (no SAVE POINT there), and says why (${recs.map(err).map((m) => m.slice(0, 60)).join(' | ')})`);
   }
 
   // 12. a stand-in model (our loop's runner is called): the Swarm's tools, its rules and the agent's scratch folder in
@@ -3704,7 +3751,9 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
       && (end.merge.files || []).join() === 'cmd.md',
       `a file no task holds: reported after the command, kept out of the shared branch even when staged, put back by swarm_revert and before a finished task's version comes in (${strays.join(' | ')}, merged ${JSON.stringify(end.merge.files)})`);
     const bgOuts = outsOf(/"background":true/);
-    check(bg.join() === '1:started,2:started,3:started,1:stopped:agent,2:stopped:end,3:stopped:end' && bgOuts.length === 4 && /background as #1/.test(bgOuts[0]) && /at most 3/.test(bgOuts[3]) && fs.existsSync(path.join(dataDir, 'scratch', S.id, `${id}-B`, 'bg-2.log')),
+    // (the ones stopped at the end stop side by side: their lines come in the order their processes end)
+    const bgEnd = bg.filter((x) => x.endsWith(':stopped:end')).sort();
+    check(bg.filter((x) => !x.endsWith(':stopped:end')).join() === '1:started,2:started,3:started,1:stopped:agent' && bgEnd.join() === '2:stopped:end,3:stopped:end' && bgOuts.length === 4 && /background as #1/.test(bgOuts[0]) && /at most 3/.test(bgOuts[3]) && fs.existsSync(path.join(dataDir, 'scratch', S.id, `${id}-B`, 'bg-2.log')),
       `background commands: three at most, the fourth refused, one stopped by stop_background, the rest stopped when the Swarm ends; the output goes to bg-<n>.log in the agent's scratch folder (${bg.join(' ')})`);
   }
 
@@ -3865,6 +3914,128 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
       `Grok's token shows nowhere; its refused edit is in its own AGENT LOG; its command has its line on the board (${tokens.length} tokens, found in: ${leaks.join(', ') || 'nowhere'}, covers ${covers})`);
   }
 
+  // ── stage 3: the SAVE POINT (a folder that is not a git repository) ──
+  const spGit = (id, ...args) => execFileSync('git', ['--git-dir', path.join(dataDir, 'savepoints', id, 'git'), ...args], { encoding: 'utf8' });
+  const spFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-sp-'));
+  const spFile = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(spFolder, rel)), { recursive: true });
+    fs.writeFileSync(path.join(spFolder, rel), text);
+  };
+  const spRead = (rel) => (fs.existsSync(path.join(spFolder, rel)) ? fs.readFileSync(path.join(spFolder, rel), 'utf8') : null);
+  // 20. a Swarm in a folder that is not a git repository, in "ask" mode: the folder is recorded in the data folder (no
+  // .git in it); big files, dependency and build folders, .gitignore entries and a repository inside are not recorded;
+  // node_modules is linked into the worktrees; a not-recorded path cannot be taken; a command naming the SAVE POINT's
+  // folder is fenced. At the end only the files the user did not change while it ran are written back (the MERGE TITAN
+  // lists them; a removal makes it high risk); "undo" puts back only the files not changed after the write-back
+  {
+    spFile('README.md', '# notes\n');
+    spFile('old.txt', 'old\n');
+    spFile('user.txt', 'user\n');
+    spFile('.gitignore', 'secret.log\n');
+    spFile('secret.log', 'secret\n');
+    spFile('node_modules/x/index.js', 'x');
+    spFile('build/out.txt', 'out');
+    fs.writeFileSync(path.join(spFolder, 'big.bin'), Buffer.alloc(6 * 1024 * 1024, 1));
+    execFileSync('git', ['init', '-q', path.join(spFolder, 'nested')]);
+    spFile('nested/inner.txt', 'inner');
+    const S = await newSes('ask', {}, spFolder);
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'tidy the notes [sp]', { onEvent: (ev) => ev.type === 'swarm.start' && spFile('user.txt', 'the user changed it\n') });
+    const id = idOf(t);
+    const st = of(t, 'swarm.start')[0] || {};
+    const sp = of(t, 'savepoint.made')[0] || {};
+    const end = endOf(t);
+    // the LOG's line of the write-back (the same event a RAID gives): right after swarm.end
+    const spEndEv = of(t, 'savepoint.end')[0] || {};
+    const spEndAfter = t.evs.findIndex((e) => e.type === 'savepoint.end') > t.evs.findIndex((e) => e.type === 'swarm.end');
+    const base = id ? spGit(id, 'ls-tree', '-r', '--name-only', 'crunch-code/base').trim().split('\n') : [];
+    const done1 = of(t, 'swarm.status').find((e) => e.status === 'done') || {};
+    const titan = of(t, 'approval.request').find((e) => e.tool === 'merge_worktree') || {};
+    check(st.place && st.place.kind === 'savepoint' && !fs.existsSync(path.join(spFolder, '.git')) && base.sort().join() === '.gitignore,README.md,old.txt,user.txt' && sp.bigN === 1 && (sp.linked || []).join() === 'node_modules' && (sp.nested || []).join() === 'nested' && done1.summary === 'linked=true big=refused fence=refused' && of(t, 'swarm.fence').length === 1 && !of(t, 'swarm.stray').length,
+      `a SAVE POINT records the folder outside it (no .git there) without big files, node_modules, build, .gitignore entries or a repository inside; node_modules is linked into the worktrees; a not-recorded path cannot be taken; the SAVE POINT's folder is fenced (${JSON.stringify({ place: st.place && st.place.kind, base, big: sp.bigN, linked: sp.linked, nested: sp.nested, summary: done1.summary })})`);
+    check(end.status === 'done' && end.merge && end.merge.status === 'written' && (end.merge.files || []).sort().join() === 'README.md,new.txt' && (end.merge.deleted || []).join() === 'old.txt' && (end.merge.skipped || []).join() === 'user.txt' && titan.risk === 'high' && /old\.txt/.test(titan.preview || '') && /user\.txt/.test(titan.preview || '')
+      && spEndAfter && spEndEv.id === id && spEndEv.kind === 'swarm' && spEndEv.status === 'written' && spEndEv.n === 3 && sp.kind === 'swarm'
+      && spRead('README.md') === '# changed by the Swarm\n' && spRead('new.txt') === 'new\n' && spRead('old.txt') === null && spRead('user.txt') === 'the user changed it\n' && spRead('node_modules/x/index.js') === 'x' && !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)),
+      `the write-back: the files the user did not change go into the folder (a removal: high risk in the MERGE TITAN); a file the user changed while the Swarm ran stays the user's; node_modules is untouched and the worktrees are gone (${JSON.stringify({ end: end.status, merge: end.merge, risk: titan.risk })})`);
+    spFile('new.txt', 'changed after the write-back\n');
+    const plan = ((await request('GET', `/api/savepoints/${id}?plan=1`)).json || {}).savepoint || {};
+    const undo = (await request('POST', `/api/savepoints/${id}/restore`, {})).json || {};
+    const after = ((await request('GET', `/api/savepoints/${id}`)).json || {}).savepoint || {};
+    const again = await request('POST', `/api/savepoints/${id}/restore`, {});
+    const list = ((await request('GET', `/api/savepoints?folder=${encodeURIComponent(spFolder)}`)).json || {}).savepoints || [];
+    check(plan.status === 'written' && plan.plan && plan.plan.restore.sort().join() === 'README.md,old.txt' && plan.plan.skipped.join() === 'new.txt' && (undo.restored || []).sort().join() === 'README.md,old.txt' && (undo.skipped || []).join() === 'new.txt'
+      && spRead('README.md') === '# notes\n' && spRead('old.txt') === 'old\n' && spRead('new.txt') === 'changed after the write-back\n' && spRead('user.txt') === 'the user changed it\n' && after.status === 'restored' && again.status === 409 && list.some((x) => x.id === id && x.status === 'restored'),
+      `undo: the files written back go back to how they were; one changed after the write-back is left and listed; an undo is done once (${JSON.stringify({ plan: plan.plan, undo, status: after.status, again: again.status })})`);
+    // the MERGE TITAN denied: nothing written, the result kept on the SAVE POINT's shared branch
+    const D = await newSes('ask', {}, spFolder);
+    done.push(D.id);
+    const before = spRead('README.md');
+    const td = await swarmTurn(D.id, 'tidy again [sp]', { answer: (ev) => (ev.tool === 'merge_worktree' ? 'deny' : 'allow') });
+    const idD = idOf(td);
+    const md = ((await request('GET', `/api/savepoints/${idD}`)).json || {}).savepoint || {};
+    const branches = idD ? spGit(idD, 'branch', '--list') : '';
+    const del = await request('DELETE', `/api/savepoints/${idD}`);
+    const gone = await request('GET', `/api/savepoints/${idD}`);
+    check(endOf(td).merge && endOf(td).merge.status === 'denied' && spRead('README.md') === before && md.status === 'kept' && /crunch-code\/swarm-.*\/shared/.test(branches) && del.status === 200 && gone.status === 404 && !fs.existsSync(path.join(dataDir, 'savepoints', idD)),
+      `a denied write-back writes nothing and keeps the result on the SAVE POINT's shared branch; a SAVE POINT can be removed (${JSON.stringify({ merge: endOf(td).merge, status: md.status, del: del.status, gone: gone.status })})`);
+  }
+
+  // 21. the SAVE POINT check (decision 7): over the limits, the turn waits at the check with the folders with the most
+  // files first; folders left out are not recorded and are remembered for the next Swarm in that folder (checked); still
+  // over after that: the check again; stopping there ends the turn and leaves nothing
+  {
+    const gateFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-spg-'));
+    for (const [dir, n] of [['photos/2024', 9], ['photos/2025', 6], ['docs', 3], ['src', 2]]) {
+      fs.mkdirSync(path.join(gateFolder, dir), { recursive: true });
+      for (let i = 0; i < n; i++) fs.writeFileSync(path.join(gateFolder, dir, `f${i}.txt`), `${dir} ${i}\n`);
+    }
+    await request('PUT', '/api/orchestrator/config', { swarm: { savepointFiles: 10 } });
+    const G1 = await newSes('edit', {}, gateFolder);
+    done.push(G1.id);
+    const answer = (sid, ev, body) => request('POST', `/api/sessions/${sid}/savepoint/gate`, { gateId: ev.gateId, ...body });
+    const t1 = await swarmTurn(G1.id, 'nothing [empty]', { onEvent: (ev) => ev.type === 'savepoint.gate' && answer(G1.id, ev, { action: 'start', exclude: ['photos', '../outside'] }) });
+    const g1 = of(t1, 'savepoint.gate')[0] || {};
+    const d1 = of(t1, 'savepoint.gate.done')[0] || {};
+    const id1 = idOf(t1);
+    const m1 = id1 ? ((await request('GET', `/api/savepoints/${id1}`)).json || {}).savepoint || {} : {};
+    const base1 = id1 ? spGit(id1, 'ls-tree', '-r', '--name-only', 'crunch-code/base').trim().split('\n') : [];
+    const stale = await request('POST', `/api/sessions/${G1.id}/savepoint/gate`, { gateId: g1.gateId, action: 'start' });
+    check(g1.files === 20 && (g1.folders || [])[0] && g1.folders[0].path === 'photos' && g1.folders[0].files === 15 && g1.folders.some((f) => f.path === 'photos/2024' && f.parent === 'photos') && !(g1.checked || []).length && d1.action === 'start' && (d1.exclude || []).join() === 'photos' && endOf(t1).status === 'empty'
+      && (m1.excludedByUser || []).join() === 'photos' && base1.length === 5 && base1.every((f) => !f.startsWith('photos/')) && stale.status === 409,
+      `the SAVE POINT check: the folders with the most files first; the folders left out are not recorded (a path outside the folder is ignored), and the turn goes on; a late answer is refused (${JSON.stringify({ files: g1.files, first: g1.folders && g1.folders[0], done: d1, base: base1.length, excluded: m1.excludedByUser, stale: stale.status })})`);
+    const G2 = await newSes('edit', {}, gateFolder);
+    done.push(G2.id);
+    let n = 0;
+    const t2 = await swarmTurn(G2.id, 'nothing [empty]', { onEvent: (ev) => ev.type === 'savepoint.gate' && answer(G2.id, ev, ++n === 1 ? { action: 'start', exclude: ['docs'] } : { action: 'cancel' }) });
+    const gates = of(t2, 'savepoint.gate');
+    const r2 = await lastTurn(G2.id);
+    const said = of(t2, 'text.delta').map((e) => e.text).join('');
+    check(gates.length === 2 && (gates[0].checked || []).join() === 'photos' && (gates[1].checked || []).join() === 'docs' && !of(t2, 'swarm.start').length && /SAVE POINT/.test(said) && r2 && r2.swarm && r2.swarm.status === 'cancelled' && !fs.existsSync(path.join(gateFolder, '.git'))
+      && !((await request('GET', `/api/savepoints?folder=${encodeURIComponent(gateFolder)}`)).json.savepoints || []).some((x) => x.id !== id1),
+      `the next Swarm in that folder starts with the folders left out before checked; still over after leaving some out: the check again; stopping ends the turn with nothing recorded (${JSON.stringify({ gates: gates.map((g) => g.checked), status: r2 && r2.swarm && r2.swarm.status })})`);
+    await request('PUT', '/api/orchestrator/config', { swarm: { savepointFiles: 20000 } });
+    fs.rmSync(gateFolder, { recursive: true, force: true });
+  }
+
+  // 22. how long a SAVE POINT stays (decision 6): its last action more than the days ago (a test clock: 8 days later)
+  // removes it, one whose Swarm runs stays, 5 per folder at most (the oldest last action first)
+  {
+    const { pruneSavePoints, writeMeta, listSavePoints } = await import('../server/swarm/savepoint.js');
+    const dir = path.join(tmp, 'sp-prune');
+    const now = Date.now();
+    const day = 86400000;
+    const mk = (id, folder, last, status = 'written') => writeMeta({ id, folder, status, createdAt: last, lastActionAt: last }, dir);
+    mk('s000001', '/f/a', now - 8 * day);
+    mk('s000002', '/f/a', now - 8 * day, 'running');
+    for (let i = 3; i <= 9; i++) mk(`s00000${i}`, '/f/b', now - i * 3600000);
+    const gone = pruneSavePoints({ dir, now, days: 7, live: (id) => id === 's000002' }).sort();
+    const left = listSavePoints({ dir }).map((m) => m.id).sort();
+    check(gone.join() === 's000001,s000008,s000009' && left.join() === 's000002,s000003,s000004,s000005,s000006,s000007',
+      `old SAVE POINTs go: more than 7 days after their last action, and beyond 5 in one folder (the oldest first); one whose Swarm runs stays (gone ${gone.join()}, left ${left.join()})`);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  fs.rmSync(spFolder, { recursive: true, force: true });
+
   // 13. the server killed while a Swarm works (no chance to stop anything): at its next start, the background commands
   // its record lists are stopped (only a process id whose start time still matches), then its worktrees are removed;
   // the turn is kept as an interrupted Swarm, with a line for each command stopped. A record whose process id now
@@ -3883,7 +4054,10 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     }
     const one = jobs.find((j) => j.n === 1);
     const two = jobs.find((j) => j.n === 2);
-    // a process of the test's own, whose id the record of job 2 now names (its start time is not the one recorded)
+    // a process of the test's own, whose id the record of job 2 now names (its start time is not the one recorded). It
+    // starts more than a second after job 2: Linux counts start times in 10 ms steps and macOS's ps in seconds, so one
+    // started at once could have job 2's mark (in real use an id comes back only after the ids wrap around)
+    await sleep(1100);
     const decoy = spawn(process.execPath, ['-e', 'setInterval(function(){},1000)'], { stdio: 'ignore' });
     const twoPid = two ? two.pid : null;
     if (two) {
@@ -3918,7 +4092,7 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
       await sleep(100);
     }
     check(rec && rec.outcome === 'interrupted' && rec.kind === 'swarm' && id && !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) && one && one.mark && leftAfterKill && !alive(one.pid) && alive(decoy.pid) && !fs.existsSync(bgFile) && bgLines.length === 1 && bgLines[0].n === 1,
-      `after the server was killed, its next start stops the Swarm's background command whose process id and start time match the record (and says so in the turn), leaves alone a process whose id the record names with another start time, removes the worktrees, and keeps the turn as an interrupted Swarm (${JSON.stringify({ rec: rec && { outcome: rec.outcome, kind: rec.kind }, one: one && { pid: one.pid, mark: !!one.mark }, leftAfterKill, oneAlive: one && alive(one.pid), decoyAlive: alive(decoy.pid), bgFile: fs.existsSync(bgFile), bgLines: bgLines.length, worktree: id && fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) })})`);
+      `after the server was killed, its next start stops the Swarm's background command whose process id and start time match the record (and says so in the turn), leaves alone a process whose id the record names with another start time, removes the worktrees, and keeps the turn as an interrupted Swarm (${JSON.stringify({ rec: rec && { outcome: rec.outcome, kind: rec.kind }, one: one && { pid: one.pid, mark: !!one.mark }, leftAfterKill, oneAlive: one && alive(one.pid), decoyAlive: alive(decoy.pid), bgFile: fs.existsSync(bgFile), bgLines: bgLines.length, worktree: id && fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) })}; ${JSON.stringify({ decoy: decoy.pid, twoPid, decoyExit: decoy.exitCode, decoySignal: decoy.signalCode, lines: bgLines.map((e) => e.n), server: serverOut.split('\n').filter((l) => /background #/.test(l)).slice(-4) })})`);
     decoy.kill(); // the test's own process, by its own handle
     // job 2 ends by itself (8 s; the record no longer named it, so nothing stopped it): the test waits for its id to go
     if (twoPid) for (let i = 0; i < 150 && alive(twoPid); i++) await sleep(100);

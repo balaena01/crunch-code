@@ -127,7 +127,8 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 | `config.json` | 設定、プロバイダ、モデル、**API キー**（暗号化しない JSON。Mac・Linux では持ち主だけが読める 0600 で書く） |
 | `sessions/` | セッションごとの会話（送った文・添付・画像、AI の返事、ツールの結果）とターンの記録 |
 | `scratch/<セッション id>/` | セッションごとの作業場所（スクリーンショット・ログなど） |
-| `worktrees/` | RAID の書くタスクの git worktree（RAID が終わると消す） |
+| `worktrees/` | RAID の書くタスクと Swarm の AI の git worktree（終わると消す） |
+| `savepoints/<id>/` | Swarm と RAID の SAVE POINT。git でないフォルダで Swarm か RAID を動かしたとき、始めたときのフォルダの中身（下の「SAVE POINT」）、AI の作業の結果、書き戻したファイルの一覧（`meta.json`） |
 | `orchestrator/` | PARTY の設定・プロファイル・方針・ワークフロー、RAID の記録（`runs/`） |
 | `stats.json` | モデル × タスクの種類ごとの成功の数（HEROES の能力値） |
 | `progress.json`、`battle.json` | Cr・LV・SHOP・STREAK・STATS・TOOL DEX・GOALS、共通バトル |
@@ -151,12 +152,21 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 - **あなたのリポジトリ**: `.crunch-code/`（ルール、禁則事項、スキル、ワークフロー）は、あなたか AI が書いたときだけできる。RAID で失敗したタスクのうちコミットのあるブランチ（`crunch-code/<run>/<task>`）は残す。
 - **各ハーネス**: Claude Code・Codex などは、自分の会話の記録を自分のフォルダ（`~/.claude`・`~/.codex` など）に持つ。Crunch Code は消さない。
 
+### SAVE POINT（git でないフォルダの Swarm と RAID）
+
+- **記録するもの**: Swarm を始めたとき（RAID は PARTY SELECT のあと、書くタスクがあるとき）のフォルダのファイルの中身（データフォルダの中の git に）。フォルダの中には何も作らない（`.git` も作らない）。
+- **記録しないもの**: `node_modules`・`.venv`・`dist`・`build` などの依存とビルドの出力、`.gitignore` に書いたもの、5 MB を超えるファイル、中にある別の git リポジトリ、「SAVE POINT の確認」で除いたフォルダ。
+- **ほかに残るもの**: AI が作った結果（SAVE POINT の中のブランチ）、フォルダに書き戻したファイルの一覧と、その前後の中身の印（`meta.json`）。
+- **残す期間**: 最後の操作（Swarm か RAID の終わり・書き戻し・戻す）から 7 日（GUILD → SETTINGS の SWARM で 1〜90 日）。フォルダごとに 5 つまで（最後の操作が古いものから消す）。サーバーを起動したときと、6 時間ごとに消す。動いている Swarm や RAID のものは消さない。
+- どこにも送らない。
+
 ### 消し方
 
 - セッション: SESSION SELECT（`Ctrl`+`K`）で消す。作業場所も中身ごと消える。
 - キー: OPTIONS → MODELS で、そのプロバイダを削除する。
 - 通知する端末: OPTIONS → ALERTS の一覧から消す。
 - 装備・スキル: GUILD → EQUIPMENTS・GUILD → SKILLS で消す。
+- SAVE POINT: OPTIONS → DATA の一覧の［消す］。消すと、書き戻す前の状態には戻せなくなる（フォルダのファイルは変わらない）。
 - 全部: サーバーを止めてから、データフォルダ（`~/.crunch-code`、または `CRUNCH_DATA_DIR`）を消す。ブラウザの記録は、ブラウザの設定でこのサイトのデータを消す。
 
 ## 診断情報

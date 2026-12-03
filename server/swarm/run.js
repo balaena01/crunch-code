@@ -38,10 +38,13 @@ import { systemText, firstPrompt, wakePrompt, noteBlock, harnessRules, TOOLS, CO
 import { runMockSwarmTurn } from './mockagents.js';
 import { fenceOf, allocPorts, Backgrounds } from './commands.js';
 import { swarmKit, scrubToken } from './mcp.js';
+import { folderRefusal, savepointLimits, prepareSavePoint, recordSavePoint, dropSavePoint, savepointEnd, SavePointPlace, LINK_DIRS, SP_DEFAULTS } from './savepoint.js';
 import { nearLimit, limitHolds } from '../usage.js';
 
 export const NAMES = ['A', 'B', 'C', 'D', 'E'];
-export const SWARM_DEFAULTS = { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180 };
+// savepoint*: the SAVE POINT (a folder that is not a git repository): days kept after its last action, the check's
+// limits (files, MB) and the size over which a file is not recorded (MB)
+export const SWARM_DEFAULTS = { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180, savepointDays: SP_DEFAULTS.days, savepointFiles: SP_DEFAULTS.files, savepointMB: SP_DEFAULTS.mb, savepointBigMB: SP_DEFAULTS.bigMB };
 const MERGE_WAIT = 10 * 60 * 1000; // how long the MERGE TITAN waits for an answer
 const MERGER = '@merge';
 const MERGER_LEASE = 365 * 24 * 3600 * 1000; // the merger's own task: held for the whole run, however long it is
@@ -90,6 +93,10 @@ export function swarmConfig(config) {
     timeLimitMin: int(c.timeLimitMin, SWARM_DEFAULTS.timeLimitMin, 0, 24 * 60),
     stepsPerTurn: int(c.stepsPerTurn, SWARM_DEFAULTS.stepsPerTurn, 4, 200),
     leaseSec: int(c.leaseSec, SWARM_DEFAULTS.leaseSec, 30, 3600),
+    savepointDays: int(c.savepointDays, SWARM_DEFAULTS.savepointDays, 1, 90),
+    savepointFiles: int(c.savepointFiles, SWARM_DEFAULTS.savepointFiles, 1, 10000000),
+    savepointMB: int(c.savepointMB, SWARM_DEFAULTS.savepointMB, 1, 1000000),
+    savepointBigMB: int(c.savepointBigMB, SWARM_DEFAULTS.savepointBigMB, 1, 4096),
   };
 }
 
@@ -187,13 +194,14 @@ export class Swarm {
   async play() {
     this.emit({ type: 'turn.start' });
     const why = await this.prepare();
-    if (why) return this.failStart(why);
+    if (why) return why.cancelled ? this.cancelStart() : this.failStart(why);
     let status = 'failed';
     try {
       await this.setup();
       this.saveRecord('running');
       const info = this.gate.info;
-      this.emit({ type: 'swarm.start', id: this.id, goal: this.goal, live: true, branch: this.iso.branch, place: { kind: 'git', branch: this.iso.branch }, agents: [...this.agents.values()].map((a) => ({ id: a.id, role: 'free', model: a.view().model, kind: a.kind, ...(a.ports ? { ports: a.ports } : {}) })), kernel: { version: info.version, theorems: info.theorems.length }, lease: Math.round(this.lease / 1000), timeLimitMin: this.cfg.timeLimitMin });
+      this.emit({ type: 'swarm.start', id: this.id, goal: this.goal, live: true, branch: this.iso.branch, place: this.spMode ? { kind: 'savepoint', id: this.id, folder: this.sp.folder, days: savepointLimits(this.cfg).days } : { kind: 'git', branch: this.iso.branch }, agents: [...this.agents.values()].map((a) => ({ id: a.id, role: 'free', model: a.view().model, kind: a.kind, ...(a.ports ? { ports: a.ports } : {}) })), kernel: { version: info.version, theorems: info.theorems.length }, lease: Math.round(this.lease / 1000), timeLimitMin: this.cfg.timeLimitMin });
+      if (this.spEvent) this.emit(this.spEvent);
       // usage (D-4): once each, in the LOG
       for (const a of this.agents.values()) {
         if (a.state === 'held') this.sayHeld(a);
@@ -240,14 +248,74 @@ export class Swarm {
     if (!first) return { key: 'err.swarm.allHeld' };
     this.leader = first.id;
     this.iso = await detect(this.s.workspace);
-    if (this.iso.isolation !== 'worktree') return { key: `err.swarm.git.${this.iso.isolationReason}` };
+    if (this.iso.isolation !== 'worktree') {
+      // not in a git repository: the Swarm works on a SAVE POINT of the folder (E). git itself is still needed
+      if (this.iso.isolationReason !== 'notRepo') return { key: `err.swarm.git.${this.iso.isolationReason}` };
+      const no = folderRefusal(this.s.workspace);
+      if (no) return { key: `err.swarm.sp.${no}` };
+      this.spMode = true;
+    }
     this.gate = await Gate.open('enforced').catch(() => null);
     if (!this.gate) return { key: 'err.swarm.kernel' };
     const mock = [...this.agents.values()].every((a) => a.model.provider === 'mock');
     // the mock's lease story ([reclaim]) uses a short lease, so a test does not wait 3 minutes
     this.lease = mock && /\[reclaim\]/.test(this.goal) ? 400 : this.cfg.leaseSec * 1000;
     this.mockMode = mock;
-    return null;
+    return this.spMode ? this.prepareSavePoint() : null;
+  }
+
+  // ── the SAVE POINT (a folder that is not a git repository: swarm-v3.md E) ──
+  // the folders linked into each worktree (GUILD → SETTINGS, as the RAID)
+  spLinks() {
+    const cfgLinks = this.host.config().linkIgnoredDirs;
+    return Array.isArray(cfgLinks) && cfgLinks.length ? cfgLinks : LINK_DIRS;
+  }
+
+  // its git folder, and what it would record; over the limits of GUILD → SETTINGS, the SAVE POINT check: the turn
+  // waits while the user leaves folders out (or stops) (savepoint.js prepareSavePoint). → an i18n key + vars,
+  // { cancelled }, or null
+  async prepareSavePoint() {
+    try {
+      const emit = (ev) => {
+        if (ev.type === 'savepoint.gate') this.turn.activity = '💾 SAVE POINT';
+        this.emit(ev);
+      };
+      const r = await prepareSavePoint({ id: this.id, folder: this.s.workspace, sessionId: this.sessionId, limits: savepointLimits(this.cfg), links: this.spLinks(), emit, signal: this.turn.ac.signal });
+      if (r.cancelled) return { cancelled: true };
+      this.spPrep = r;
+      this.sp = r.sp;
+      return null;
+    } catch (err) {
+      return { key: 'err.swarm.sp.failed', vars: { message: short((err && err.message) || err, 200) } };
+    }
+  }
+
+  // nothing recorded yet (the start failed): its git folder goes
+  dropSavePoint() {
+    dropSavePoint(this.sp);
+    this.sp = null;
+  }
+
+  // the user stopped at the SAVE POINT check (or pressed STOP there): the turn ends without a Swarm
+  cancelStart() {
+    this.over = true;
+    this.cleanupListeners();
+    if (this.stopped) {
+      this.turn.swarm = this.turnRecord('stopped', { status: 'none' }, null);
+      return;
+    }
+    this.finishTurn(msg(this.uiLang, 'err.swarm.sp.cancelled'), 'cancelled', { merge: { status: 'none' } });
+  }
+
+  // the base snapshot, its record and the place the agents work in (after the check)
+  async setupSavePoint() {
+    // (savepoint.made: said right after the SWARM card, play)
+    this.spEvent = await recordSavePoint(this.spPrep, { kind: 'swarm', sessionId: this.sessionId, links: this.spLinks(), days: savepointLimits(this.cfg).days });
+    // 5 per folder at most (the oldest last action first; this one is running)
+    this.host.pruneSavePoints();
+    this.iso = { isolation: 'savepoint', repo: this.sp.gitDir, gitDir: this.sp.gitDir, baseCommit: this.sp.base, sub: '', branch: '' };
+    this.place = new SavePointPlace({ sp: this.sp, id: this.id, links: this.sp.linked });
+    this.spNote = this.sp.note;
   }
 
   failStart(why) {
@@ -259,7 +327,8 @@ export class Swarm {
   }
 
   async setup() {
-    this.place = new GitPlace({ iso: this.iso, id: this.id });
+    if (this.spMode) await this.setupSavePoint();
+    else this.place = new GitPlace({ iso: this.iso, id: this.id });
     this.saveRecord('running');
     await this.place.setup([...this.agents.keys()]);
     // each agent's own ports: 10 free ones, from 4300 upward (a range with a port in use is skipped)
@@ -630,6 +699,10 @@ export class Swarm {
         if (!rels.length) return { ok: false, summary: 'no paths', output: 'Give at least one path.' };
         if (rels.some((x) => !x)) return { ok: false, summary: 'outside', output: 'Every path must be inside your working folder.' };
         if (rels.some((x) => GIT_PART.test(x))) return { ok: false, summary: '.git', output: "A path in .git is git's own: the app runs git. Take the work's files only." };
+        // a SAVE POINT records no big file, no folder the user left out, no dependency or build folder, nothing its
+        // .gitignore names: such a path cannot be written in the Swarm (read it in the folder)
+        const notRec = this.place.notRecorded ? await this.place.notRecorded(agent.id, rels) : [];
+        if (notRec.length) return { ok: false, summary: 'not recorded', output: `Not part of the SAVE POINT (a big file, a folder the user left out, a dependency or build folder, or a .gitignore entry): ${notRec.join(', ')}. You may read it in the folder (${notRec.map((x) => path.join(this.place.folder, x)).join(', ')}); it cannot be written in this Swarm.` };
         const r = await this.move(agent, ['acquire', agent.id, task, this.epochOf(agent, task), ...rels.map((x) => `x:${this.keyOf(x)}`)], task);
         if (r.error) return this.refusedText(r.error, agent, task);
         if (r.res.granted === false) {
@@ -879,6 +952,8 @@ export class Swarm {
     if (this.place.int) others.push(this.place.int.path);
     if (this.iso.repo) others.push(this.iso.repo);
     if (this.iso.gitDir) others.push(this.iso.gitDir);
+    // a SAVE POINT: the user's folder and the SAVE POINT's own folder (its git folder) too
+    others.push(...(this.place.forbidden || []));
     const f = fenceOf(command, { cwd: op.cwd || r.root, dialect: op.dialect, own: r.wt, others, gitFiles: [path.join(r.wt, '.git')] });
     if (f) this.emit({ type: 'swarm.fence', agent: agent.id, command: short(command, 160), why: f.why });
     return f;
@@ -1120,7 +1195,7 @@ export class Swarm {
     const scratch = this.scratchFor(agent.id);
     const sys = systemText(this.lang, { lease: this.lease, scratch: !!scratch });
     const fresh = agent.turnN === 1 || !agent.messages || agent.messages.reduce((n, m) => n + messageTokens(m), 0) > CONVO_MAX;
-    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: agent.turnN === 1 && this.leader === agent.id, ports: agent.ports });
+    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: agent.turnN === 1 && this.leader === agent.id, ports: agent.ports, sp: this.spNote || null });
     const prompt = agent.turnN === 1 ? (block ? `${start}\n\n${block}` : start) : wakePrompt(this.lang, block);
     // our loop takes no separate system text: the Swarm's rules go first in the message
     const messages = fresh ? [{ role: 'user', content: `${sys}\n\n${agent.turnN === 1 ? prompt : `${start}\n\n${prompt}`}` }] : [...agent.messages, { role: 'user', content: prompt }];
@@ -1175,7 +1250,7 @@ export class Swarm {
   // (agent.live). When it goes on by itself (a background task reported back), the agent is at work again ('bg').
   async harnessTurn(agent, block, why) {
     const root = this.place.rootOf(agent.id);
-    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: agent.turnN === 1 && this.leader === agent.id, ports: agent.ports });
+    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: agent.turnN === 1 && this.leader === agent.id, ports: agent.ports, sp: this.spNote || null });
     const prompt = agent.harnessSession ? wakePrompt(this.lang, block) : block ? `${start}\n\n${block}` : start;
     if (agent.live) {
       const live = agent.live;
@@ -1276,6 +1351,7 @@ export class Swarm {
     if (this.place.int) others.push(this.place.int.path);
     if (this.iso.repo) others.push(this.iso.repo);
     if (this.iso.gitDir) others.push(this.iso.gitDir);
+    others.push(...(this.place.forbidden || []));
     for (const p of op.paths) {
       const abs = path.resolve(String(p));
       if (sc && inside(sc, abs)) continue;
@@ -1381,12 +1457,20 @@ export class Swarm {
   }
 
   // ── the end ───────────────────────────────────────────────────────────
-  // the MERGE TITAN before the merge into the folder, in the session's permission mode
+  // the MERGE TITAN before the merge into the folder, in the session's permission mode. A SAVE POINT: `changed` is
+  // its write-back plan, and the card lists what is written, what is not (changed while the Swarm ran), what goes
   async askMerge(changed) {
     const { branch } = this.iso;
-    const p = await this.place.preview();
     const done = [...this.tasks.entries()].filter(([, m]) => m.doneBy && m.final);
     const lines = done.map(([id, m]) => `t${id} ${m.title.slice(0, 60)} · ${m.doneBy}`);
+    let details;
+    if (this.place.titanDetails) {
+      const d = this.place.titanDetails(changed, (key, vars) => msg(this.uiLang, key, vars));
+      details = { target: d.target, preview: [...lines, '', ...d.lines].join('\n').slice(0, 4000), risk: d.risk, note: `SWARM ${this.id} · ${d.note}` };
+    } else {
+      const p = await this.place.preview();
+      details = { target: `SWARM → ${branch}`, preview: [...lines, '', p.stat].join('\n').slice(0, 4000), risk: p.dels > 0 || changed.length > 25 ? 'high' : 'medium', note: `SWARM ${this.id} · ${changed.length} file${changed.length === 1 ? '' : 's'}` };
+    }
     const wait = new AbortController();
     const timer = setTimeout(() => wait.abort(), MERGE_WAIT);
     timer.unref();
@@ -1401,12 +1485,7 @@ export class Swarm {
         mode: this.mode(),
         signal: wait.signal,
         emit: (ev) => this.emit(ev),
-        details: {
-          target: `SWARM → ${branch}`,
-          preview: [...lines, '', p.stat].join('\n').slice(0, 4000),
-          risk: p.dels > 0 || changed.length > 25 ? 'high' : 'medium',
-          note: `SWARM ${this.id} · ${changed.length} file${changed.length === 1 ? '' : 's'}`,
-        },
+        details,
       });
     } finally {
       clearTimeout(timer);
@@ -1445,7 +1524,17 @@ export class Swarm {
       }
     } catch (err) {
       merge = { status: 'failed', note: short((err && err.message) || err, 200) };
+      // a SAVE POINT stays as it is (kept): its record says so
+      if (this.place && this.place.close) {
+        try {
+          merge = { ...this.place.close({ status: 'kept' }), status: 'failed', note: merge.note };
+        } catch {
+          /* the record stays as it was */
+        }
+      }
     }
+    // a SAVE POINT whose snapshot was never made (the start failed): nothing to keep
+    if (this.sp && !this.place) this.dropSavePoint();
     const log = this.gate ? this.gate.log : [];
     saveSwarmLog(this.id, log);
     this.saveRecord(status);
@@ -1463,6 +1552,8 @@ export class Swarm {
     this.summary = { status, merge, mockNotes: this.mockNotes || null, mergeFails: this.mergeFails, errors: this.errors.slice(0, 10), ...counts, refusals: rejects.map((r) => r.error), tasks: tasks.map((t) => t.status), log };
     if (this.gate) this.gate.close();
     this.emit({ type: 'swarm.end', id: this.id, status, merge, counts, tasks: tally });
+    // the SAVE POINT's line in the LOG (what went back, "Undo the write-back"): the same for a RAID
+    if (merge.savepoint) this.emit(savepointEnd(merge, 'swarm'));
     this.activity();
     if (status === 'stopped') {
       // the session's turn is aborted: it ends as aborted, with no answer
@@ -1488,6 +1579,18 @@ export class Swarm {
       lines.push(`- ${t === 'done' ? '✓' : t === 'failed' ? '✗' : '·'} t${id} ${m.title}${m.doneBy ? ` · ${m.doneBy}` : ''}${m.summary ? ` — ${m.summary}` : t && t !== 'done' ? ` (${t})` : ''}`);
     }
     const b = merge.branch || '';
+    // a SAVE POINT: written back into the folder, or kept in the SAVE POINT (nothing written)
+    if (merge.savepoint) {
+      const skipped = (merge.skipped || []).length;
+      const sl = {
+        written: L('swarm.report.spWritten', { n: merge.n || 0, days: this.cfg.savepointDays }) + (skipped ? ` ${L('swarm.report.spSkipped', { n: skipped, list: merge.skipped.slice(0, 8).join(', ') })}` : ''),
+        none: L('swarm.report.none'),
+        denied: L('swarm.report.spDenied'),
+        kept: skipped ? L('swarm.report.spAllChanged', { n: skipped, list: merge.skipped.slice(0, 8).join(', ') }) : L('swarm.report.spKept'),
+      }[merge.status] || L('swarm.report.spFailed', { note: merge.note || merge.status });
+      lines.push('', sl);
+      return lines.join('\n');
+    }
     const ml = { merged: L('swarm.report.merged', { branch: this.iso ? this.iso.branch : '', commit: String(merge.commit || '').slice(0, 7), n: (merge.files || []).length }), none: L('swarm.report.none'), denied: L('swarm.report.denied', { branch: b }), 'blocked-dirty': L('swarm.report.dirty', { list: (merge.files || []).join(', '), branch: b }), kept: L('swarm.report.kept', { branch: b }) }[merge.status] || L('swarm.report.mergeFailed', { note: merge.note || (merge.conflicts || []).join(', ') || merge.status, branch: b });
     lines.push('', ml);
     return lines.join('\n');

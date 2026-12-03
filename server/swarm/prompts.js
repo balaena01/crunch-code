@@ -97,16 +97,34 @@ export function harnessRules(lang, { kind, lease }) {
   return [...lines, H.write.replace('{write}', write), H.command.replace('{shell}', shell), H.strays, H[kind] || H.claude, SYSTEM[L].split('\n').slice(-1)[0]].join('\n');
 }
 
-// the first agent moves alone: it splits the goal into tasks and keeps at most one. ports: the agent's own range
-export function firstPrompt(lang, { goal, agent, n, root, first, ports = null }) {
+// the first agent moves alone: it splits the goal into tasks and keeps at most one. ports: the agent's own range.
+// sp: a SAVE POINT (a folder that is not a git repository): { linked: [folder names], big: [paths], left: [paths] }
+export function firstPrompt(lang, { goal, agent, n, root, first, ports = null, sp = null }) {
+  const spText = sp ? savePointNote(lang, sp) : '';
   if (lang === 'en') {
     const firstNote = first ? `\nYou move first, alone. Split the goal into tasks that can run in parallel and post them all (files that depend on each other can be one task). Then claim at most one of them; the other ${n - 1} agents take the rest.` : '';
     const portNote = ports ? `\nPorts: a server you start uses PORT (${ports.from}). ${ports.from}–${ports.to} are yours (CRUNCH_SWARM_PORTS); use no other port.` : '';
-    return `Goal: ${goal}\nYou are agent ${agent} of ${n}. Working folder: ${root}${portNote}\nRead the board with swarm_board, then act.${firstNote}`;
+    return `Goal: ${goal}\nYou are agent ${agent} of ${n}. Working folder: ${root}${portNote}${spText}\nRead the board with swarm_board, then act.${firstNote}`;
   }
   const firstNote = first ? `\nあなたが最初に1人で動く。目標を、並行して進められるタスクに分けて全部出す（互いに関係するファイルは1つのタスクにしてよい）。そのあと自分で取るのは1つまで。残りはほかの ${n - 1} 人が取る。` : '';
   const portNote = ports ? `\nポート: サーバーを立てるときは PORT（${ports.from}）を使う。${ports.from}〜${ports.to} はあなた専用（CRUNCH_SWARM_PORTS）。ほかの番号は使わない。` : '';
-  return `目標: ${goal}\nあなたは ${n} 人のうちの ${agent}。作業フォルダ: ${root}${portNote}\nswarm_board で盤面を読んでから動いて。${firstNote}`;
+  return `目標: ${goal}\nあなたは ${n} 人のうちの ${agent}。作業フォルダ: ${root}${portNote}${spText}\nswarm_board で盤面を読んでから動いて。${firstNote}`;
+}
+
+// what an agent needs to know of a SAVE POINT (swarm-v3.md E-2, E-3)
+function savePointNote(lang, { linked = [], big = [], left = [] }) {
+  const out = [];
+  const paths = [...big, ...left];
+  if (lang === 'en') {
+    out.push('This folder is not a git repository. Crunch Code recorded it in a SAVE POINT (a git folder in its data folder); your working folder is a worktree of it. At the end, Crunch Code writes the files the Swarm changed back into the folder.');
+    if (linked.length) out.push(`${linked.join(', ')} ${linked.length === 1 ? 'is' : 'are'} linked to the user's folder: do not run commands that install dependencies again (npm install, pip install…): they would change the user's folder.`);
+    if (paths.length) out.push(`Not recorded (read them there; they cannot be written in this Swarm): ${paths.slice(0, 20).join(', ')}${paths.length > 20 ? ` and ${paths.length - 20} more` : ''}.`);
+  } else {
+    out.push('このフォルダは git ではない。Crunch Code がフォルダを SAVE POINT（データフォルダの中の git）に記録した。あなたの作業フォルダはその worktree。終わったら、Crunch Code が Swarm の変えたファイルを元のフォルダに書き戻す。');
+    if (linked.length) out.push(`${linked.join('・')} は元のフォルダにつながっている。依存を入れ直すコマンド（npm install・pip install など）は使わない（元のフォルダが変わる）。`);
+    if (paths.length) out.push(`記録していないもの（そこを読むのはよい。この Swarm では書けない）: ${paths.slice(0, 20).join(', ')}${paths.length > 20 ? ` ほか ${paths.length - 20} 個` : ''}`);
+  }
+  return `\n${out.join('\n')}`;
 }
 
 // our own loop's run_command for a Swarm agent: the usual one, with background (a server)

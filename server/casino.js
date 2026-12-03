@@ -8,7 +8,8 @@
 // Every game has an id and a step that counts its moves. A move names the step it was made on, so a move sent twice,
 // or from two pages at once, is taken once (the other gets 409 changed with the game as it is now).
 //
-//   DOUBLE UP  Two buttons. DOUBLE UP: the first one bets 1,000 Cr; each one turns the dealer's card and yours.
+//   DOUBLE UP  Two buttons. DOUBLE UP: the first one bets the amount chosen (like HOLD'EM's BUY-IN, 100 to 10^12
+//              Cr); each one turns the dealer's card and yours.
 //              Yours higher: the pot doubles. The same rank: it stays. Lower: it is lost. COLLECT pays the pot.
 //              A win and a loss are equally likely, so on average it neither gains nor loses. The most wins in a
 //              row is a record (RECORDS, the GOAL "DOUBLE UP").
@@ -18,8 +19,10 @@
 //              RECORDS); you out of chips ends the table.
 import crypto from 'node:crypto';
 
-export const DOUBLE_BET = 1000;
-export const MAX_ROUNDS = 40; // 1,000 × 2^40 is still a whole number a double holds exactly
+export const DOUBLE_BET = 1000; // DOUBLE UP's bet when the page names none (it picks one like HOLD'EM's BUY-IN)
+export const MAX_ROUNDS = 40;
+// the most wins in a row a pot can take: bet × 2^wins stays a whole number a double holds exactly (40 for 1,000)
+export const maxRoundsOf = (bet) => Math.max(1, Math.min(MAX_ROUNDS, Math.floor(Math.log2(Number.MAX_SAFE_INTEGER / bet))));
 export const BUY_IN_PRESETS = [1000, 10000, 100000];
 export const MIN_BUY_IN = 100;
 export const MAX_BUY_IN = 1e12;
@@ -349,11 +352,16 @@ export class Casino {
     const live = cur && !cur.done;
     // a new DOUBLE UP only from a press made on no open game (no step): a press that names a step was made on a game,
     // and if that game has ended since (the same press from another page lost it), it is refused, not a new bet
-    if (game === 'double' && action === 'double' && !live && body.step == null) T.double = this.startDouble();
+    // the amount a new game starts with (DOUBLE UP's bet, HOLD'EM's BUY-IN): a whole number in the same range
+    const amount = (v, name) => {
+      const n = v ?? BUY_IN_PRESETS[0];
+      if (!Number.isInteger(n) || n < MIN_BUY_IN || n > MAX_BUY_IN) throw new CasinoError(400, `${name}: a whole number from ${MIN_BUY_IN} to ${MAX_BUY_IN}`);
+      return n;
+    };
+    if (game === 'double' && action === 'double' && !live && body.step == null) T.double = this.startDouble(amount(body.bet, 'bet'));
     else if (game === 'holdem' && action === 'start') {
       if (live) throw new CasinoError(409, 'busy');
-      const buyIn = body.buyIn ?? BUY_IN_PRESETS[0];
-      if (!Number.isInteger(buyIn) || buyIn < MIN_BUY_IN || buyIn > MAX_BUY_IN) throw new CasinoError(400, `buyIn: a whole number from ${MIN_BUY_IN} to ${MAX_BUY_IN}`);
+      const buyIn = amount(body.buyIn, 'buyIn');
       this.progress.stake(buyIn);
       T.holdem = this.startHoldem(buyIn);
     } else {
@@ -370,9 +378,9 @@ export class Casino {
 
   // ── DOUBLE UP ──
   // the first DOUBLE UP: the bet is taken and the first cards are turned at once
-  startDouble() {
-    this.progress.stake(DOUBLE_BET);
-    const D = { id: newId(), step: 1, bet: DOUBLE_BET, pot: DOUBLE_BET, round: 0, phase: 'ready', dealer: -1, card: -1, done: false };
+  startDouble(bet = DOUBLE_BET) {
+    this.progress.stake(bet);
+    const D = { id: newId(), step: 1, bet, pot: bet, round: 0, max: maxRoundsOf(bet), phase: 'ready', dealer: -1, card: -1, done: false };
     this.flip(D);
     return D;
   }
@@ -396,7 +404,7 @@ export class Casino {
   moveDouble(D, action) {
     const open = D.phase === 'won' || D.phase === 'draw';
     if (action === 'double') {
-      if (!open || D.round >= MAX_ROUNDS) throw new CasinoError(409, 'changed');
+      if (!open || D.round >= (D.max || MAX_ROUNDS)) throw new CasinoError(409, 'changed');
       this.flip(D);
     } else if (action === 'collect') {
       if (!open) throw new CasinoError(409, 'changed');
@@ -447,6 +455,7 @@ function viewDouble(D) {
     pot: D.pot,
     lostPot: D.lostPot || 0,
     round: D.round,
+    max: D.max || MAX_ROUNDS,
     dealer: D.dealer >= 0 ? cardName(D.dealer) : null,
     card: D.card >= 0 ? cardName(D.card) : null,
     paid: D.paid || 0,

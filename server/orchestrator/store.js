@@ -66,8 +66,10 @@ export const DEFAULT_CONFIG = {
   kernelLeaseMs: 600000, // enforced: a worker silent this long is taken back and stopped
   backstage: DEFAULT_BACKSTAGE, // the model for small jobs (server/backstage.js), GUILD → SETTINGS
   // the Swarm (⚔ PARTY → 🐝, server/swarm/): agents by default, time limit in minutes (0: none), steps of our loop per
-  // agent turn, the lease in seconds (a holder that does nothing this long loses a task that could run)
-  swarm: { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180 },
+  // agent turn, the lease in seconds (a holder that does nothing this long loses a task that could run); the SAVE
+  // POINT of a folder that is not a git repository: days kept after its last action, the SAVE POINT check's limits
+  // (files, MB), the size in MB over which a file is not recorded
+  swarm: { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180, savepointDays: 7, savepointFiles: 20000, savepointMB: 500, savepointBigMB: 5 },
 };
 
 export const DEFAULT_PROFILE = { id: 'default', name: 'Default worker', icon: '🗡', modelRef: null, effort: null, permission: 'inherit', rolePrompt: '', goodAt: [], maxSteps: null, timeoutMs: null, tools: true, equipments: [] };
@@ -164,6 +166,10 @@ export class OrchStore {
       timeLimitMin: int(v.timeLimitMin == null ? 0 : v.timeLimitMin, 0, 24 * 60, 'swarm.timeLimitMin'),
       stepsPerTurn: int(v.stepsPerTurn, 4, 200, 'swarm.stepsPerTurn'),
       leaseSec: int(v.leaseSec, 30, 3600, 'swarm.leaseSec'),
+      savepointDays: int(v.savepointDays == null ? 7 : v.savepointDays, 1, 90, 'swarm.savepointDays'),
+      savepointFiles: int(v.savepointFiles == null ? 20000 : v.savepointFiles, 1, 10000000, 'swarm.savepointFiles'),
+      savepointMB: int(v.savepointMB == null ? 500 : v.savepointMB, 1, 1000000, 'swarm.savepointMB'),
+      savepointBigMB: int(v.savepointBigMB == null ? 5 : v.savepointBigMB, 1, 4096, 'swarm.savepointBigMB'),
     };
   }
 

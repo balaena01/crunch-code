@@ -333,6 +333,9 @@ swarms
     }
   })
   .catch((err) => console.warn(`  ! swarm recovery: ${err.message}`));
+// the Swarm's SAVE POINTs (a folder that is not a git repository): the old ones go every 6 hours too (and at the start,
+// in recover above)
+setInterval(() => swarms.pruneSavePoints(), 6 * 3600 * 1000).unref();
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -1115,6 +1118,10 @@ async function route(req, res, url) {
   //   GET /api/sessions/:id/swarm/agents/:A?run=                  → { agent, label, model, state, events }
   //   GET /api/sessions/:id/swarm/scratch?run=&agent=             → { files, more }
   //   GET /api/sessions/:id/swarm/scratch/file?run=&agent=&path=  → a picture, or { path, size, text, cut } / { binary }
+  //   POST /api/sessions/:id/savepoint/gate {gateId, action: start|cancel, exclude} → the SAVE POINT check's answer
+  //                                         (a Swarm's or a RAID's)
+  const swg = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/savepoint\/gate$/);
+  if (swg && m === 'POST') return sendJson(res, 200, swarms.gate(store.get(swg[1]), await readJson(req)));
   const swm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/swarm(?:\/agents\/([A-E])(\/stream)?|\/scratch(\/file)?)?$/);
   if (swm && m === 'GET') {
     const [, id, agentId, stream, file] = swm;
@@ -1149,6 +1156,19 @@ async function route(req, res, url) {
   if (p === '/api/kernel' && m === 'GET') return sendJson(res, 200, await kernelInfo());
   // a Swarm agent's MCP calls (Claude Code, Codex): its own token says which Swarm and agent (server/swarm/mcp.js)
   if (p === '/api/swarm/mcp') return mcpRoute(req, res, swarms.tokens);
+  // ── the SAVE POINTs of Swarms and RAIDs (a folder that is not a git repository: server/swarm/savepoint.js) ──
+  //   GET    /api/savepoints?folder=        → { savepoints }
+  //   GET    /api/savepoints/:id?plan=1     → { savepoint } (plan: what a restore would put back, and what not)
+  //   POST   /api/savepoints/:id/restore    → { restored, skipped }
+  //   DELETE /api/savepoints/:id            → { ok }
+  if (p === '/api/savepoints' && m === 'GET') return sendJson(res, 200, { savepoints: swarms.savePoints(url.searchParams.get('folder') || null) });
+  const spm = p.match(/^\/api\/savepoints\/([sr][0-9a-f]{6})(\/restore)?$/);
+  if (spm && !spm[2] && m === 'GET') {
+    const sp = await swarms.savePoint(spm[1], { plan: url.searchParams.get('plan') === '1' });
+    return sp ? sendJson(res, 200, { savepoint: sp }) : sendJson(res, 404, { error: msg(reqLang(req), 'err.sp.missing') });
+  }
+  if (spm && spm[2] && m === 'POST') return sendJson(res, 200, await swarms.restoreSavePoint(spm[1]));
+  if (spm && !spm[2] && m === 'DELETE') return sendJson(res, 200, swarms.removeSavePoint(spm[1]));
   if (p === '/api/swarm/runs' || p.startsWith('/api/swarm/runs/')) return swarmRoute(req, res, p, m, url);
   // ── a picture for the LOG: only image files in the session's own folders (server/media.js) ──
   const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/file$/);

@@ -7,6 +7,9 @@
 //   6. review    the reviewer judges each task → verdicts → ability stats
 //   7. merge     successful branches → private `int` worktree (+ conflict integrator) → dirty check
 //                → one merge_worktree BOSS → one --no-ff merge into the folder
+//                (a folder that is not a git repository: the SAVE POINT, docs/internal/swarm-v3.md E-7. The folder
+//                is recorded after the party is formed, the worktrees come from that record, and at the end the files
+//                `int` changed are written back, only those the user did not change meanwhile)
 //   8. cleanup   worktrees removed; merged branches deleted; failed branches with commits kept
 //   9. report    the reviewer's report as text, orch.end, turn.end
 // STOP aborts everything: the gate cancels, waiting BOSSes are denied, worktrees get a WIP commit
@@ -36,6 +39,7 @@ import { INTEGRATE } from './catalog.js';
 import { Witness } from '../kernel/witness.js';
 import { recordKernelRun } from '../kernel/stats.js';
 import { normPath } from '../kernel/index.js';
+import { folderRefusal, savepointLimits, prepareSavePoint, recordSavePoint, dropSavePoint, writeBackPlan, writeBack, titanDetails, closeSavePoint, savepointEnd, pruneSavePoints, isLive, LINK_DIRS } from '../swarm/savepoint.js';
 
 const short = (s, n) => {
   const a = Array.from(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
@@ -359,6 +363,10 @@ class Raid {
     this.tokens = { in: 0, out: 0 };
     this.wt = null;
     this.iso = null;
+    this.sp = null; // the SAVE POINT (a folder that is not a git repository; setupSavePoint)
+    this.spWanted = false;
+    this.spOut = null; // its write-back: { status, n, files, deleted, skipped, note? }
+    this.spWritten = [];
     this.levelsStarted = new Set();
     this.sessionChain = Promise.resolve(); // the session's own agent: one turn at a time (useSession)
     this.brief = ''; // what every worker and the reviewer must know, written by the session's agent (plan)
@@ -448,6 +456,7 @@ class Raid {
       await this.start();
       const form = await this.formParty();
       if (!form) return await this.endCancelled();
+      if (this.spWanted && !(await this.setupSavePoint(form))) return await this.endCancelled('err.swarm.sp.cancelled');
       await this.execute(form);
       this.checkAbort();
       await this.review();
@@ -470,11 +479,71 @@ class Raid {
   // ── 1. start ────────────────────────────────────────────────────────
   async start() {
     const iso = await detect(this.s.workspace);
+    // a folder that is not a git repository: the writers work in parallel on a SAVE POINT of it (E-7), made once the
+    // party is formed and a task writes (setupSavePoint). Not in READ mode, nor in a folder a SAVE POINT refuses (the
+    // top of a drive, the home folder, the data folder): there the writers take turns in the folder
+    if (iso.isolation === 'serial' && iso.isolationReason === 'notRepo' && this.mode() !== 'read' && !folderRefusal(this.s.workspace)) {
+      iso.isolation = 'savepoint';
+      this.spWanted = true;
+    }
     this.iso = iso;
     Object.assign(this.rec, { repo: iso.repo, isolation: iso.isolation, isolationReason: iso.isolationReason, branch: iso.branch || '', baseCommit: iso.baseCommit, dirty: (iso.dirty || []).length, sub: iso.sub || '' });
     if (iso.isolation === 'worktree') this.wt = new Worktrees({ repo: iso.repo, runId: this.id, record: this.rec.git, linkIgnoredDirs: this.config.linkIgnoredDirs, hooks: this.config.workerCommitHooks });
     this.save();
     this.emit({ type: 'orch.start', run: { id: this.id, objective: this.title, authority: this.authority, isolation: iso.isolation, isolationReason: iso.isolationReason, branch: iso.branch || '', dirty: (iso.dirty || []).length } });
+  }
+
+  // E-7: the SAVE POINT, once the party is formed: the folder recorded in DATA_DIR/savepoints/<run id> (over the limits
+  // of GUILD → SETTINGS, the SAVE POINT check comes first), and the worktrees made from that record, as in a repository.
+  // No task writes: no SAVE POINT. git fails: the writers take turns in the folder, as before E-7.
+  // → false when the user stopped at the SAVE POINT check
+  async setupSavePoint({ tasks }) {
+    this.spWanted = false;
+    const toSerial = () => {
+      this.iso.isolation = 'serial';
+      this.rec.isolation = 'serial';
+      this.save();
+    };
+    if (!tasks.some((t) => t.writes)) {
+      toSerial();
+      return true;
+    }
+    const limits = savepointLimits(this.config.swarm || {});
+    const links = Array.isArray(this.config.linkIgnoredDirs) && this.config.linkIgnoredDirs.length ? this.config.linkIgnoredDirs : LINK_DIRS;
+    let prep = null;
+    try {
+      prep = await prepareSavePoint({ id: this.id, folder: this.s.workspace, sessionId: this.sessionId, limits, links, emit: (ev) => this.emit(ev), signal: this.signal });
+      if (prep.cancelled) {
+        this.checkAbort();
+        return false;
+      }
+      const made = await recordSavePoint(prep, { kind: 'raid', sessionId: this.sessionId, links, days: limits.days });
+      this.sp = prep.sp;
+      this.emit(made);
+    } catch (err) {
+      if (prep && prep.sp) dropSavePoint(prep.sp);
+      this.checkAbort();
+      toSerial();
+      this.emit({ type: 'notice', message: msg(this.lang, 'orch.warn.spFailed', { message: short((err && err.message) || err, 200) }) });
+      return true;
+    }
+    const sp = this.sp;
+    this.wt = new Worktrees({ repo: sp.gitDir, runId: this.id, record: this.rec.git, linkIgnoredDirs: sp.linked, linkFrom: sp.folder });
+    Object.assign(this.iso, { repo: sp.gitDir, baseCommit: sp.base, branch: '' });
+    Object.assign(this.rec, { repo: sp.gitDir, baseCommit: sp.base, savepoint: sp.id });
+    this.save();
+    // 5 per folder at most (the oldest last action first; this one is running)
+    try {
+      pruneSavePoints({ days: limits.days, live: isLive });
+    } catch {
+      /* the next prune */
+    }
+    return true;
+  }
+
+  // what a worker in a worktree of the SAVE POINT must know (worker.js workerPrompt)
+  spNote(ws) {
+    return this.sp && ws.root ? { folder: this.sp.folder, ...this.sp.note } : null;
   }
 
   warnings(plan) {
@@ -1153,7 +1222,7 @@ class Raid {
       d.scratch = this.workerScratch(integrate ? 'int' : t.id);
       if (d.scratch) meta.scratch = path.basename(d.scratch); // the WORKER LOG lists its files (scratchOf)
       // the objective: the user's message and the brief the session's agent wrote (workers never see the conversation)
-      const prompt = workerPrompt({ task, def, profile, objective: this.goal(), cwd: ws.cwd, branch: ws.branch, isolation: this.iso.isolation, siblings: integrate ? [] : this.siblingsOf(t), earlier: integrate ? [] : this.earlierFor(t), conflicts: integrate ? integrate.conflicts : [] });
+      const prompt = workerPrompt({ task, def, profile, objective: this.goal(), cwd: ws.cwd, branch: ws.branch, isolation: this.iso.isolation, siblings: integrate ? [] : this.siblingsOf(t), earlier: integrate ? [] : this.earlierFor(t), conflicts: integrate ? integrate.conflicts : [], savepoint: this.spNote(ws) });
       await runDispatch(this, d, { ...prompt, worker: { taskId: t.id, attempt, type: task.type, writes: task.writes, objective: this.objective, conflicts: integrate ? integrate.conflicts : [] } });
     }
     // commit what the worker changed (a WIP commit after STOP); the integrator's merge is
@@ -1374,6 +1443,7 @@ class Raid {
       mergeMember('failed', 'conflict');
       return;
     }
+    if (this.sp) return this.writeBackInt(int, base, { conflicts, resolved }, mergeMember);
     // no auto-stash: when the RAID changed a file that is uncommitted in the folder, stop here
     const changed = await this.wt.changedFiles(this.iso.baseCommit, int.branch);
     const dirtyNow = await dirtyFiles(this.iso.repo);
@@ -1415,10 +1485,80 @@ class Raid {
     mergeMember(res.status === 'merged' ? 'done' : 'failed', res.status === 'merged' ? res.commit.slice(0, 7) : res.status);
   }
 
+  // E-7, a SAVE POINT: nothing is merged with git. The files `int` changed are written back into the folder, only those
+  // the user did not change while the RAID ran (savepoint.js writeBack); the MERGE TITAN lists which, and which not
+  async writeBackInt(int, base, { conflicts, resolved }, mergeMember) {
+    const plan = await writeBackPlan(this.sp, int.branch);
+    if (!plan.write.length) {
+      this.spOut = plan.keep.length ? { status: 'kept', skipped: plan.keep.slice(0, 50) } : { status: 'none' };
+      this.setMerge({ status: this.spOut.status, ...base, ...(plan.keep.length ? { skipped: this.spOut.skipped } : {}) });
+      mergeMember(plan.keep.length ? 'failed' : 'done', plan.keep.length ? 'kept' : 'nothing to write');
+      return;
+    }
+    this.setMerge({ status: 'pending', ...base });
+    const d = titanDetails(this.sp, plan, (key, vars) => msg(this.lang, key, vars), 'RAID');
+    const lines = this.merged.map((t) => `${this.typeDef(t.type).icon} ${t.id} ${short(t.title, 50)} · ${this.modelLabel((t.finalSlot || t.slot).modelRef)} · ✓ ${t.verdict.score}`);
+    const decision = await requestApproval({
+      id: `merge-${this.id}`,
+      tool: 'merge_worktree',
+      noAlways: true,
+      scope: this.sessionId,
+      mode: this.mode(),
+      signal: this.signal,
+      emit: (ev) => this.emit(ev),
+      details: {
+        target: d.target,
+        preview: [...lines, ...(conflicts.length ? conflicts.map((c) => `${c.resolved ? '⛙ resolved' : '✗ left out'}: ${c.taskId} (${c.files.join(', ')})`) : []), '', ...d.lines].join('\n').slice(0, 4000),
+        risk: resolved ? 'high' : d.risk,
+        note: `RAID ${this.id} · ${d.note}`,
+      },
+    });
+    this.checkAbort();
+    if (decision === 'deny') {
+      this.spOut = { status: 'denied', skipped: plan.keep.slice(0, 50) };
+      this.setMerge({ status: 'denied', ...base });
+      mergeMember('failed', 'denied');
+      return;
+    }
+    // the check again, right before the write: the folder may have changed while the MERGE TITAN waited
+    const w = await writeBack(this.sp, int.branch);
+    this.spOut = w.out;
+    this.spWritten = w.written;
+    const ok = w.out.status === 'written';
+    if (ok && this.witness) await this.kernelStep(() => this.witness.merged(this.merged.map((t) => t.id)));
+    this.setMerge({ status: w.out.status, ...base, n: w.out.n, files: w.out.files, deleted: w.out.deleted, skipped: w.out.skipped });
+    mergeMember(ok ? 'done' : 'failed', ok ? `written ${w.out.n}` : 'kept');
+  }
+
+  // the SAVE POINT at the RAID's end (cleanup, STOP, a failure): its record says what was written back; `int` stays
+  // in it whenever it has commits (the RAID's result). The LOG gets its line, with "Undo the write-back"
+  async closeSp(out) {
+    const sp = this.sp;
+    if (!sp) return;
+    this.sp = null;
+    let shared = null;
+    try {
+      const int = this.rec.git.branches.find((b) => b.task === 'int');
+      if (int && this.wt && (await this.wt.count(sp.base, int.name)) > 0) shared = int.name;
+    } catch {
+      /* the record says kept */
+    }
+    let m;
+    try {
+      m = closeSavePoint(sp, out, { written: out.status === 'written' ? this.spWritten : [], shared });
+    } catch {
+      return;
+    }
+    this.rec.merge.savepoint = sp.id;
+    this.save();
+    this.emit(savepointEnd(m, 'raid'));
+  }
+
   // ── 8. cleanup ──────────────────────────────────────────────────────
   // worktrees go; a branch goes when its work is safe elsewhere (merged into int, or int merged
   // into the folder) or it has no commits; keepBranches decides the rest
   async cleanup() {
+    if (this.sp) return this.cleanupSp();
     if (!this.wt) return;
     await this.wt.removeAll();
     const kb = this.config.keepBranches;
@@ -1440,12 +1580,40 @@ class Raid {
     this.save();
   }
 
+  // a SAVE POINT's worktrees go. Its branches stay in it while they hold work the folder did not get: int (the RAID's
+  // result) and the task branches not merged into int. They are in the data folder, not in a repository of the user,
+  // so the report does not list them (branchesKept stays empty)
+  async cleanupSp() {
+    await this.wt.removeAll();
+    const intoInt = new Set((this.merged || []).map((t) => t.branchFinal));
+    const keep = new Set();
+    for (const b of this.rec.git.branches) if ((b.task === 'int' || !intoInt.has(b.name)) && (await this.wt.count(b.base, b.name)) > 0) keep.add(b.name);
+    await this.wt.deleteBranches(keep);
+    this.rec.branchesKept = [];
+    await this.closeSp(this.spOut || { status: keep.size ? 'kept' : 'none' });
+  }
+
+  // STOP or a failure with a SAVE POINT: nothing more is written; what was written stays recorded (undo still works)
+  async dropSp() {
+    const keep = new Set();
+    try {
+      await this.wt.removeAll();
+      for (const b of this.rec.git.branches) if ((await this.wt.count(b.base, b.name)) > 0) keep.add(b.name);
+      await this.wt.deleteBranches(keep);
+    } catch {
+      /* the worktrees: recover() at the next start */
+    }
+    this.rec.branchesKept = [];
+    await this.closeSp(this.spOut && this.spOut.status === 'written' ? this.spOut : { status: keep.size ? 'kept' : 'none' });
+  }
+
   // STOP: WIP commits were made by each dispatch; remove worktrees, keep branches with commits
   async stopCleanup() {
     this.rec.status = 'aborted';
     this.rec.endedAt = Date.now();
     try {
-      if (this.wt) {
+      if (this.sp) await this.dropSp();
+      else if (this.wt) {
         await this.wt.removeAll();
         const keep = new Set();
         for (const b of this.rec.git.branches) if ((await this.wt.count(b.base, b.name)) > 0) keep.add(b.name);
@@ -1456,7 +1624,7 @@ class Raid {
       this.save();
       // the RAID card gets its final state; there is no report and no turn.end after a STOP
       const tasks = this.summaryTasks();
-      const merge = { status: this.rec.merge.status, commit: this.rec.merge.commit || null };
+      const merge = this.mergeSummary();
       this.emit({ type: 'orch.end', status: 'aborted', tokens: { ...this.tokens }, summary: { tasks, merge, branchesKept: this.rec.branchesKept.slice(), statsDelta: [] } });
       this.turn.orch = { runId: this.id, status: 'aborted', isolation: this.rec.isolation, tasks, merge, tokens: { ...this.tokens }, branchesKept: this.rec.branchesKept.slice() };
       this.leaveNote(['The user stopped it.', ...tasks.map((t) => `- ${t.id} · ${t.title}: ${t.status}`), ...(this.rec.branchesKept.length ? [`Branches kept: ${this.rec.branchesKept.join(', ')}`] : [])].join('\n'), 'stopped');
@@ -1475,7 +1643,8 @@ class Raid {
     this.rec.status = 'failed';
     this.rec.error = message;
     try {
-      if (this.wt) {
+      if (this.sp) await this.dropSp();
+      else if (this.wt) {
         await this.wt.removeAll();
         const keep = new Set();
         for (const b of this.rec.git.branches) if ((await this.wt.count(b.base, b.name)) > 0) keep.add(b.name);
@@ -1493,16 +1662,39 @@ class Raid {
   }
 
   // ── 9. report ───────────────────────────────────────────────────────
-  async endCancelled() {
+  // key: why (the party gate's cancel by default; err.swarm.sp.cancelled: the SAVE POINT check)
+  async endCancelled(key = 'orch.report.cancelled') {
     this.rec.status = 'cancelled';
     this.rec.endedAt = Date.now();
     this.save();
-    this.finishTurn(msg(this.rlang, 'orch.report.cancelled'), 'cancelled');
+    this.finishTurn(msg(this.rlang, key), 'cancelled');
+  }
+
+  // a SAVE POINT's line of the report: the same words as a Swarm's (swarm.report.sp*)
+  spLine(m, L) {
+    const skipped = (m.skipped || []).length;
+    const list = (m.skipped || []).slice(0, 8).join(', ');
+    const left = m.conflicts && !m.resolved ? ` ${L('orch.report.leftOut', { list: m.conflicts.map((c) => c.taskId).join(', ') })}` : '';
+    switch (m.status) {
+      case 'written':
+        return `${L('swarm.report.spWritten', { n: m.n || 0, days: savepointLimits(this.config.swarm || {}).days })}${skipped ? ` ${L('swarm.report.spSkipped', { n: skipped, list })}` : ''}${left}`;
+      case 'kept':
+        return skipped ? L('swarm.report.spAllChanged', { n: skipped, list }) : L('swarm.report.spKept');
+      case 'denied':
+        return L('swarm.report.spDenied');
+      case 'conflict':
+        return `${L('orch.report.conflict')} ${L('swarm.report.spKept')}`;
+      case 'failed':
+        return L('swarm.report.spFailed', { note: m.note || m.status });
+      default:
+        return '';
+    }
   }
 
   mergeLine() {
     const m = this.rec.merge;
     const L = (key, vars) => msg(this.rlang, key, vars);
+    if (this.rec.savepoint) return this.spLine(m, L);
     const kept = this.rec.branchesKept.length ? ` ${L('orch.report.kept', { list: this.rec.branchesKept.join(', ') })}` : '';
     switch (m.status) {
       case 'merged':
@@ -1553,10 +1745,16 @@ class Raid {
     this.s.raidNote = { at: Date.now(), runId: this.id, text: lines.join('\n') };
   }
 
+  // the merge as orch.end and the turn record say it (a SAVE POINT: its id and how many files went back)
+  mergeSummary() {
+    const m = this.rec.merge;
+    return { status: m.status, commit: m.commit || null, ...(m.savepoint ? { savepoint: m.savepoint, n: m.n || 0 } : {}) };
+  }
+
   finishTurn(text, status) {
     this.leaveNote(text, status);
     const tasks = this.summaryTasks();
-    const merge = { status: this.rec.merge.status, commit: this.rec.merge.commit || null };
+    const merge = this.mergeSummary();
     this.emit({ type: 'text.delta', text });
     this.emit({ type: 'orch.end', status, tokens: { ...this.tokens }, summary: { tasks, merge, branchesKept: this.rec.branchesKept.slice(), statsDelta: this.rec.statsDelta.slice() } });
     this.turn.orch = { runId: this.id, status, isolation: this.rec.isolation, tasks, merge, tokens: { ...this.tokens }, branchesKept: this.rec.branchesKept.slice() };
