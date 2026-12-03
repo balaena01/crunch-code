@@ -102,7 +102,21 @@ GET  /api/fs?path=                   フォルダブラウザ（サブフォル�
 GET  /api/harnesses                  連携ハーネス（Claude Code / Codex）の状態とモデル一覧
 POST /api/harnesses/:id/refresh|login|logout   再チェック / ログイン用のターミナルを開く {method} / ログアウト
 POST /api/turn                       会話履歴を丸ごと渡すステートレス版（スクリプト・録画用）
+GET  /api/server                     このサーバー → {bootId, pid, startedAt, port, running: [{id, seq, title}], restart}（bootId は起動のたびに変わる）
+POST /api/server/restart {when}      再起動を頼む。when: idle（作業中のターンが全部終わったら。既定）| now。もう動いている再起動があれば 409 err.restart.busy、when が違えば 400
+DELETE /api/server/restart           待っている（か、失敗した）再起動を取り消す → {cancelled, …GET と同じ}
+POST /api/server/handover {token}    新しいサーバーから古いサーバーへ（起動のときにもらった token だけ）。古いほうは保存して書くのをやめ、ターンを止め、答えたあとでポートを空ける
 ```
+
+### サーバーの再起動（`server/restart.js`）
+
+- 古いサーバーが、新しいサーバーを切り離して起動する。同じ node・同じ引数（`--open` は除く）・同じ作業フォルダ・同じ環境変数。環境変数 `CRUNCH_HANDOVER` に、古いサーバーのポートと token を入れる（新しいサーバーは読んだらすぐ消す。そこから起動するものには渡らない）。Windows では窓を出さない。出力はデータフォルダの `logs/server-restart.log`。
+- 新しいサーバー（`server/index.js`）は、import を全部読み終えてから `takeOver()` で古いサーバーに `POST /api/server/handover` を送る。データフォルダを読むのはそのあと。読み込めないファイル（構文エラーなど）があると、ここまで来ずに終わる。
+- 古いサーバーは、セッション・共通バトル・Cr の記録を保存し、セッションを書くのをやめ（`store.freeze()`）、動いているターンを止める（ディスクには途中のターンが残っているので、新しいサーバーでは「中断」になる。ふつうの再起動と同じ）。ターンは新しく始めない（503 err.restart.busy）。答えを返してから、ポートを閉じる。
+- 新しいサーバーは、ポートが空くまで 250 ミリ秒ごとに listen し直す。古いサーバーは、ポートで `GET /api/server` を聞き、bootId が変わったら終わる（終了コード 0。`npm start` にもエラーは出ない）。親とのチャンネルがあれば（`scripts/tailnet.mjs`）、先に `{type: 'restarted', pid}` を送る。`scripts/tailnet.mjs` はそれを受けたら `tailscale serve` を止めずに終わる。
+- 新しいサーバーが答える前に終わったとき・決まった時間（起動から 90 秒・ポートを空けてから 60 秒）に答えないときは、古いサーバーが新しいほうを止め、ポートを取り直し、保存を再開し、失敗をページに知らせる（`server.restart` イベントの `restart.phase: 'failed'`、理由とログの最後）。サーバーがどちらもない状態にはならない。
+- ページは `server.restart` イベント（`/api/events`）で、待っている・起動している・再起動中・失敗を出す。再起動中は `GET /api/server` を聞き、bootId が変わったら読み直す（`web/js/restart.js`）。
+- テスト（`CRUNCH_TEST_HOOKS=1`）: `POST /api/server/restart` の `test: 'before' | 'after'` で、新しいサーバーを引き継ぎの前か後で失敗させる（`scripts/lib/restart-checks.mjs`）。
 
 ## イベントプロトコル（ターンの SSE）
 

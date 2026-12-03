@@ -132,8 +132,9 @@ export function gmKit({ url, token, base = null }) {
 export class GmHost {
   // store: SessionStore; settings; mcpUrl: POST /api/gm/mcp; usage(): USAGE items; secrets(): known secret values;
   // isNear(modelRef): its plan is near its limit (90%) or used up
-  constructor({ store, settings, mcpUrl, usage = () => [], secrets = () => [], isNear = () => false }) {
-    Object.assign(this, { store, settings, mcpUrl, usage, secrets, isNear });
+  // restart(o): this server's restart (server/restart.js Restarter.request), for its tool server_restart
+  constructor({ store, settings, mcpUrl, usage = () => [], secrets = () => [], isNear = () => false, restart = null }) {
+    Object.assign(this, { store, settings, mcpUrl, usage, secrets, isNear, restart });
     this.data = this.load();
     this.moveToFolder();
     this.tokens = new Tokens();
@@ -356,7 +357,7 @@ export class GmHost {
       let reason = '';
       return checkProhibited({ id: `gm-r${++this.seq}`, tool: 'read_file', emit, signal: run.ac.signal, details, scope: s.id, mode: s.permission || 'edit', onBlocked: (r) => (reason = r) }).then((decision) => ({ decision, reason }));
     };
-    run.gmHandlers = handlers({ store: this.store, settings: this.settings, gm: s, permit, check, host: this, usage: this.usage, secrets: this.secrets, uiLang });
+    run.gmHandlers = handlers({ store: this.store, settings: this.settings, gm: s, permit, check, host: this, usage: this.usage, secrets: this.secrets, restart: this.restart, uiLang });
     return run.gmHandlers;
   }
 

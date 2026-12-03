@@ -31,6 +31,7 @@ import { diagnosticsUnitChecks, diagnosticsServerChecks } from './lib/diagnostic
 import { keyFileUnitChecks, keysServerChecks } from './lib/keys-checks.mjs';
 import { questionUnitChecks, questionServerChecks, questionRestartPrepare, questionRestartChecks, questionStats } from './lib/question-checks.mjs';
 import { gmUnitChecks, gmServerChecks, gmRestartChecks, gmStats } from './lib/gm-checks.mjs';
+import { restartChecks, restartStats } from './lib/restart-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -2770,6 +2771,8 @@ await inflightRestartChecks(inflightMark, { check, request, sleep, dataDir });
 await questionRestartChecks(questionMark, { check, request });
 // GameMaster is still there (it cannot be deleted: the list below leaves it out)
 await gmRestartChecks(gmId, { check, request });
+// the server's own restart, on a test server of its own (scripts/lib/restart-checks.mjs: a restart replaces its process)
+await restartChecks({ check, root: ROOT });
 const list = (await request('GET', '/api/sessions')).json.sessions.filter((x) => x.kind !== 'gm');
 check(list.length === 2 && list[0].id === A.id && list[0].title === 'ログイン修正' && list[0].turns === 2, `sessions persist across restarts: ${JSON.stringify(list.map((x) => [x.title, x.turns, x.state]))}`);
 {
@@ -2834,6 +2837,7 @@ console.log(`  sessions: A ${[...new Set(seA)].join('→')}, B interrupted → $
 console.log(`  prompts sent while a turn runs: ${inflightStats.checks} checks, ${inflightStats.failed} failed (scripts/lib/inflight-checks.mjs)`);
 console.log(`  choice cards: ${questionStats.checks} checks, ${questionStats.failed} failed (scripts/lib/question-checks.mjs)`);
 console.log(`  GameMaster: ${gmStats.checks} checks, ${gmStats.failed} failed (scripts/lib/gm-checks.mjs)`);
+console.log(`  restart: ${restartStats.checks} checks, ${restartStats.failed} failed (scripts/lib/restart-checks.mjs)`);
 if (failures.length) {
   console.error(`\n✗ ${failures.length} server check(s) failed:\n- ${failures.join('\n- ')}`);
   process.exit(1);

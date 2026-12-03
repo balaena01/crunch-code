@@ -49,6 +49,7 @@ import { Casino } from './casino.js';
 import { SlashMenu } from './slash.js';
 import { SetupGuide } from './setup.js';
 import { GmCards } from './gm-cards.js';
+import { RestartUi } from './restart.js';
 
 // no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
 startIconizer(document.body);
@@ -4025,6 +4026,8 @@ const hub = new SessionHub({
     // a candidate's state changed (being made, made, not needed): its cards on screen follow; a skill was installed
     if (ev.type === 'skill.candidate.state') return transcript.updateSkillCandidate(ev.candidate);
     if (ev.type === 'skill.installed') return smithUI.installed(ev, focusId);
+    // this server's restart: waiting, starting, restarting, failed (web/js/restart.js)
+    if (ev.type === 'server.restart') return restartUi.state(ev.restart);
     // a notice line in GameMaster's chat while it does not run (a skill candidate): drawn now when its LOG is on screen
     if (ev.type === 'gm.notice') {
       if (ev.sessionId === focusId && !focusLoading) transcript.addGmNotice(ev);
@@ -5089,7 +5092,13 @@ const options = new OptionsMenu($('options'), {
     options.close();
     setup.open();
   },
+  onRestart: () => {
+    options.close();
+    restartUi.open();
+  },
 });
+// this server's own restart (web/js/restart.js; server/restart.js): its confirming screen, its bar, "restarting"
+const restartUi = new RestartUi({ toast: (text) => toast(text, C.red) });
 // SETUP: the first-run setup (web/js/setup.js). It opens by itself on a new data folder (boot), from OPTIONS' SETUP
 // chip, and with ?setup. A default model picked there also goes to the first session while it is still empty
 const setup = new SetupGuide($('setup'), {
@@ -5257,6 +5266,7 @@ async function boot() {
     transcript.addSystem(readyHtml);
     return;
   }
+  restartUi.init(); // this server's boot id (a restart reloads the page when it changes), and a restart that waits
   hub.start();
   loadOrchConfig();
   await hub.ready;

@@ -30,6 +30,7 @@ const PREFIX = {
   'question.js': ['ask.'],
   'gmaster.js': ['gmaster.'],
   'setup.js': ['setup.'],
+  'restart.js': ['restart.'],
 };
 const JA = /[぀-ヿ一-鿿]/;
 const problems = [];

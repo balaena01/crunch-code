@@ -18,6 +18,7 @@
 //                      gmdir=<its own folder> in the prompt, a session_create there (refused)
 //   [gm-read:<n>]      session_read #n
 //   [gm-files]         files_changed (folder=<path> names one of the user's folders)
+//   [gm-restart]       server_restart (when: idle; the user is asked first)
 //   a notice ("[Crunch Code → GameMaster]")   reads what each line names: session_read for an end, boss_list,
 //                      boss_detail and boss_note ("mock reading: …") for a wait
 // Its answer quotes every tool result, so a test can read what came back.
@@ -116,6 +117,8 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
     await call('boss_list');
   } else if (mark(/\[gm-read:(\d+)\]/)) {
     await call('session_read', { id: `#${mark(/\[gm-read:(\d+)\]/)[1]}` });
+  } else if (mark(/\[gm-restart\]/)) {
+    await call('server_restart', { when: 'idle' });
   } else if (mark(/\[gm-files\]/)) {
     const folder = (prompt.match(/folder=(\S+)/) || [])[1];
     await call('files_changed', folder ? { folder } : {});

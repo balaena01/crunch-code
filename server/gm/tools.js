@@ -39,6 +39,7 @@ export const DEFS = [
   { name: 'boss_list', level: 'read', description: 'Everything the sessions wait for: approvals (BOSS), prohibition warnings, gates such as PARTY SELECT, choice cards. Never answer them: explain them to the user.', properties: {} },
   { name: 'boss_detail', level: 'read', description: 'One waiting item in full: the whole command, the preview of what it writes, why it asks, the prohibition it hit; for a choice card, its questions.', properties: { id, item: { type: 'string', description: 'The waiting item\'s id (from boss_list).' } }, required: ['id', 'item'] },
   { name: 'boss_note', level: 'normal', description: "Add your reading of one waiting item to its card in the user's chat with you, and to the BOSS in its own session: 1 to 3 short lines (what it writes or runs, where, the risk; for a prohibition warning, whether it looks like a false alarm). The user answers on the card. A new note replaces the last one. It never answers the item.", properties: { id, item: { type: 'string', description: "The waiting item's id (from boss_list)." }, note: { type: 'string', description: 'Up to 3 lines, 300 characters.' } }, required: ['id', 'item', 'note'] },
+  { name: 'server_restart', level: 'danger', description: "Restart Crunch Code's own server (port 3939) so that it runs the code now on disk. Use it only when the user asked for a restart. The user is asked first, every time. It happens after your turn ends. when: idle (the default: after every running turn has ended) or now (the other running turns stop and come back as interrupted). If the new code cannot start, the old server goes on and says why. Never stop or restart the server any other way.", properties: { when: { type: 'string', enum: ['idle', 'now'] } } },
   { name: 'files_changed', level: 'read', description: "The files not committed yet in a git folder, each with the sessions whose file tools changed it (newest first) and whether each still works. Use it to split commits by job and before you give a task (another session may be on the same file). A file changed by a command, by hand or by an older session that was deleted has no session. Without folder: every one of the user's folders that is a git repository.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." } } },
   { name: 'always_list', level: 'read', description: "A session's ALWAYS list: what it may do without asking.", properties: { id }, required: ['id'] },
   { name: 'always_revoke', level: 'normal', description: "Take one entry out of a session's ALWAYS list (key from always_list). There is no tool to add one.", properties: { id, key: str }, required: ['id', 'key'] },
@@ -403,6 +404,24 @@ export function handlers(deps) {
       if (d === 'deny') return fail('The user refused.', 'refused');
       if (!store.notePending(f.s.id, a.item, note)) return fail(`Nothing with id "${short(a.item, 60)}" waits in #${f.s.seq}. Read boss_list.`, 'not waiting');
       return ok({ n: f.s.seq, item: String(a.item), note, cut: lines.length > 3 || lines.slice(0, 3).join('\n').length > 300 }, `#${f.s.seq} noted`);
+    },
+
+    // this server's restart, after its own turn (danger: asked every time, never ALWAYS, never auto-approved)
+    server_restart: async (a = {}) => {
+      if (typeof deps.restart !== 'function') return fail('This server cannot restart itself.', 'unavailable');
+      const when = a.when === 'now' ? 'now' : 'idle';
+      const others = [...store.runs.keys()].filter((sid) => sid !== gm.id).map((sid) => store.sessions.get(sid)).filter(Boolean);
+      const d = await ask('danger', 'server_restart', {
+        target: when === 'now' ? 'restart Crunch Code now (after this turn)' : 'restart Crunch Code after every running turn has ended',
+        note: `${others.length ? `running now: ${others.map((x) => `#${x.seq} ${x.title}`).join(', ')}. ` : 'no other session runs now. '}${when === 'now' && others.length ? 'Their turns stop and come back as interrupted. ' : ''}The new code on disk starts; if it cannot, this server goes on.`,
+      });
+      if (d === 'deny') return fail('The user refused the restart.', 'refused');
+      try {
+        const v = deps.restart({ when, by: 'gm', after: gm.id });
+        return ok({ restart: when, after: 'your turn', waitingFor: v.running.filter((x) => x.id !== gm.id).map((x) => `#${x.seq}`) }, 'restart set');
+      } catch (err) {
+        return fail(`No restart: ${short(err && err.message, 200)}`);
+      }
     },
 
     // the files git has not committed, each with the sessions whose file tools changed it and whether they still work

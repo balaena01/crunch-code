@@ -907,6 +907,7 @@ export class SessionStore {
   // nothing runs) lets the queue send by itself again (s.queueHold)
   startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja', origin = null, auto = false } = {}) {
     const s = this.get(id);
+    if (this.frozen) throw httpError(503, 'err.restart.busy'); // (the server hands over to its restart)
     if (this.runs.has(id)) throw httpError(409, 'err.turnRunning');
     if (s.kind === 'character') return this.startStudioTurn(s, { content, display, character }, { uiLang });
     if (content == null || (typeof content !== 'string' && !Array.isArray(content))) throw new HttpError(400, 'content must be a string or an array of parts');
@@ -2110,6 +2111,7 @@ export class SessionStore {
   }
 
   write(s) {
+    if (this.frozen) return; // (a restart hands over: freeze)
     const run = this.runs.get(s.id);
     const data = {
       ...s,
@@ -2136,5 +2138,15 @@ export class SessionStore {
       this.write(s);
     }
     this.timers.clear();
+  }
+
+  // a restart hands over (server/restart.js): from now on this process writes no session (what is on disk is what
+  // the new server loads: a running turn as its partial turn) and starts no turn. thaw: the restart failed
+  freeze() {
+    this.frozen = true;
+  }
+
+  thaw() {
+    this.frozen = false;
   }
 }

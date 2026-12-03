@@ -106,10 +106,10 @@ export async function gmUnitChecks({ check }) {
   });
 
   await part(c, 'tools and levels', async () => {
-    const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image'];
-    c(T.NAMES.size === 24 && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `24 tools; the reads ask nothing, delete is dangerous, the studio's changes ask as the mode says (${J(T.LEVEL)})`);
-    c(T.MCP_TOOLS.length === 24 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
-    c(![...T.NAMES].some((n) => /git|restart|answer|approve|always_add/.test(n)), `no tool answers a BOSS, adds an ALWAYS, runs git or restarts the server (${[...T.NAMES].join(' ')})`);
+    const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'files_changed', 'characters_list', 'character_read', 'character_image'];
+    c(T.NAMES.size === 27 && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.server_restart === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && T.LEVEL.boss_note === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `27 tools; the reads ask nothing, delete and the server's restart are dangerous, a note on a card and the studio's changes ask as the mode says (${J(T.LEVEL)})`);
+    c(T.MCP_TOOLS.length === 27 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
+    c(![...T.NAMES].some((n) => /git|answer|approve|always_add/.test(n)) && [...T.NAMES].filter((n) => /restart|stop_server|kill/.test(n)).join() === 'server_restart', `no tool answers a BOSS, adds an ALWAYS or runs git; the server restarts only through server_restart (${[...T.NAMES].join(' ')})`);
   });
 
   await part(c, 'text from other sessions is data', async () => {
@@ -532,6 +532,16 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const gone = (await request('GET', `/api/sessions/${extra.id}`)).status;
     const ev3 = t3 && t3.events.find((e) => e.type === 'approval.request');
     c(ev3 && ev3.tool === 'gm:session_delete' && ev3.risk === 'high' && /cannot come back/.test(J(ev3)) && gone === 404, `deleting asks even in FULL (with what is lost), and allowed it deletes (${gone})`);
+    // the server's restart: asked even in FULL, never ALWAYS, a card of another session cannot answer it; refused,
+    // nothing waits to restart
+    await turn(gmId, 'restart it [gm-restart]');
+    const req4 = await until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question'), 15000);
+    const card4 = req4 ? await request('POST', '/api/approval', { id: req4.id, decision: 'allow', from: 'card' }) : null;
+    if (req4) await request('POST', '/api/approval', { id: req4.id, decision: 'deny' });
+    const [t4] = (await gmTurnsAfter(n0 + 3)) || [];
+    const ev4 = t4 && t4.events.find((e) => e.type === 'approval.request');
+    const srv = (await request('GET', '/api/server')).json;
+    c(ev4 && ev4.tool === 'gm:server_restart' && ev4.risk === 'high' && ev4.noAlways === true && card4 && card4.status === 403 && /server_restart: refused/.test(said(t4)) && srv && srv.restart === null, `the server's restart asks even in FULL, never with ALWAYS, not from a card; refused, nothing waits (${J(srv && srv.restart)})`);
     await request('PATCH', `/api/sessions/${gmId}`, { permission: 'edit' });
   });
 
