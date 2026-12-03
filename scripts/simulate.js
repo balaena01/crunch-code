@@ -1323,6 +1323,13 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   const half = md('| a | b | c |\n|---|---');
   const rule = md('text\n---\nmore');
   const noPipe = md('a | b\nnot dashes');
+  // lists: a sub-item between two numbered items keeps one numbered list; numbers start where the text says
+  const nested = md('1. one\n   - sub a\n   - sub b\n2. two\n3. three');
+  const flat = md('1. one\n- sub\n2. two');
+  const loose = md('1. one\n\n2. two\n\n   more of two\n\nAfter.');
+  check(nested === '<ol><li>one<ul><li>sub a</li><li>sub b</li></ul></li><li>two</li><li>three</li></ol>', `a sub-list inside item 1, then items 2 and 3 in the same list (${nested})`);
+  check(flat === '<ol><li>one</li></ol><ul><li>sub</li></ul><ol start="2"><li>two</li></ol>', `an unindented bullet between numbers: the next list starts at 2 (${flat})`);
+  check(loose === '<ol><li>one</li><li>two<br>more of two</li></ol><p>After.</p>', `blank lines between items keep one list; an indented line goes on the item (${loose})`);
   check(!/<table>/.test(half) && !/<table>/.test(rule) && !/<table>/.test(noPipe) && /<table>/.test(md('a | b\n--- | ---\n1 | 2')), 'no table until the row of dashes has every cell; "---" alone is not one; the outer pipes are optional');
 }
 check(maxActive < 700, `audio voice budget exceeded in party mode: ${maxActive} active sources`);

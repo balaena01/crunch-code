@@ -71,15 +71,16 @@ const late = (node, at) => {
 };
 
 export class Casino {
-  // wrap: the arena's box (.arena-wrap). isIdle(): no AI works and the arena shows IDLE. onMode(mode): the mode
-  // changed (main.js puts the game's line under the arena). flyCoins / celebrate / toast: main.js
+  // wrap: the arena's box (.arena-wrap). isIdle(): no AI works and the arena shows IDLE or a turn's RESULT. onPick(mode):
+  // a mode button was pressed (also the one already on: from RESULT, TAP goes back to the IDLE arena). onMode(mode): the
+  // mode changed (main.js puts the game's line under the arena). flyCoins / celebrate / toast: main.js
   // onTabs(shown): the mode buttons came or went (the arena moves its top line below them). mascot: the dealer's
   // character id. tier(): the screen's colour stage (the face is drawn in it). cutin(kind, text): cutin.js show
   // say(text): the dealer's words in the bubble next to くじら by the input (main.js).
   // The arena draws the table behind the cards (arena.js drawCasino): scene(state | null) tells it where the table and
   // the dealer's place are and how many wins in a row there are; pose(name) moves the dealer's sprite; burst(x, y,
   // level) throws coins at a point of the page; hasSprite() says whether the mascot has a sprite (else its face shows)
-  constructor({ wrap, econ, sfx, isIdle, onMode = () => {}, onTabs = () => {}, flyCoins = () => {}, celebrate = () => {}, toast = () => {}, mascot = 'kujira', tier = () => 0, cutin = () => {}, say = () => {}, scene = () => {}, pose = () => {}, burst = () => {}, hasSprite = () => false }) {
+  constructor({ wrap, econ, sfx, isIdle, onPick = () => {}, onMode = () => {}, onTabs = () => {}, flyCoins = () => {}, celebrate = () => {}, toast = () => {}, mascot = 'kujira', tier = () => 0, cutin = () => {}, say = () => {}, scene = () => {}, pose = () => {}, burst = () => {}, hasSprite = () => false }) {
     this.wrap = wrap;
     this.say = say;
     this.scene = scene;
@@ -90,6 +91,7 @@ export class Casino {
     this.econ = econ;
     this.sfx = sfx;
     this.isIdle = isIdle;
+    this.onPick = onPick;
     this.onMode = onMode;
     this.onTabs = onTabs;
     this.tier = tier;
@@ -125,6 +127,7 @@ export class Casino {
       b.title = t(`casino.tab.${id}`);
       b.addEventListener('click', () => {
         this.sfx.init();
+        this.onPick(id);
         this.setMode(id);
       });
       this.tabBtns[id] = b;

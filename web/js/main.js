@@ -497,7 +497,9 @@ casino = new Casino({
   wrap: $('arena').closest('.arena-wrap'),
   econ,
   sfx,
-  isIdle: () => !REPLAY && !busy && arena.scene === 'idle',
+  // the mode buttons show on the RESULT of a turn too: any of them leaves the RESULT for the IDLE arena (TAP) or a game
+  isIdle: () => !REPLAY && !busy && (arena.scene === 'idle' || arena.scene === 'clear'),
+  onPick: () => arena.scene === 'clear' && arena.setScene('idle'),
   onMode: (mode) => (arena.hintOver = mode === 'tap' ? null : { tap: `casino.hint.${mode}`, hold: null }),
   onTabs: (shown) => (arena.idleTop = shown ? 30 : 0),
   flyCoins: (n, from) => flyCoins(n, from),
@@ -998,8 +1000,15 @@ const composer = new Composer({
   isBusy: () => busy,
   hasAttachments: () => attachments.count > 0,
   canSend: () => checkSendable(),
-  onSend: (text, info) => runTurn(text, info),
-  onSendBusy: (text, o) => sendWhileBusy(text, o),
+  // the box is empty now: the session has no draft any more (a failed send puts the text back in the box)
+  onSend: (text, info) => {
+    dropDraft(focusId);
+    return runTurn(text, info);
+  },
+  onSendBusy: (text, o) => {
+    dropDraft(focusId);
+    return sendWhileBusy(text, o);
+  },
   onKick: (intensity, crit, key) => {
     arena.kick(intensity, crit, key);
     kujira.typing();
@@ -2647,6 +2656,9 @@ async function focusSession(id, { force = false } = {}) {
   if (!id || (id === focusId && !force)) return;
   const my = ++focusSeq;
   const prevId = focusId;
+  // the input's draft stays with the session it was typed for; this session's own draft comes into the box
+  stashDraft(prevId);
+  restoreDraft(id);
   diffView.close({ quiet: true });
   detachTurn();
   focusId = id;
@@ -4244,6 +4256,54 @@ $('file-input').addEventListener('change', (e) => {
   attachments.addFiles(e.target.files);
   e.target.value = '';
 });
+// the input's draft per session: what is typed (and the files attached) stays with its session, and a switch puts
+// the other session's own draft in the box (focusSession). The text also stays over a reload (localStorage, the 30
+// newest sessions); the files only on this page. Sending empties the session's draft.
+const DRAFTS_KEY = 'crunch:drafts';
+const drafts = new Map(); // session id → { text, items }
+try {
+  for (const [id, text] of Object.entries(JSON.parse(localStorage.getItem(DRAFTS_KEY) || '{}'))) if (typeof text === 'string' && text.trim()) drafts.set(id, { text, items: [] });
+} catch {
+  /* none kept */
+}
+function keepDrafts() {
+  while (drafts.size > 30) drafts.delete(drafts.keys().next().value);
+  const keep = {};
+  for (const [id, d] of drafts) if (d.text.trim()) keep[id] = d.text.slice(0, 20000);
+  try {
+    localStorage.setItem(DRAFTS_KEY, JSON.stringify(keep));
+  } catch {
+    /* full or private mode: kept on this page only */
+  }
+}
+// the box as it is now becomes session id's draft (an empty box: no draft)
+function stashDraft(id) {
+  if (!id) return;
+  const text = $('input').value;
+  drafts.delete(id); // a changed draft moves to the newest place
+  if (text.trim() || attachments.count) drafts.set(id, { text, items: attachments.items.slice() });
+  keepDrafts();
+}
+// session id's draft goes into the box (no draft: the box empties)
+function restoreDraft(id) {
+  const d = drafts.get(id);
+  $('input').value = d ? d.text : '';
+  const items = d ? d.items.slice() : [];
+  if (items.length || attachments.count) {
+    attachments.items = items;
+    attachments.onChange(items);
+  }
+}
+function dropDraft(id) {
+  if (!id || !drafts.delete(id)) return;
+  keepDrafts();
+}
+let draftTimer = 0;
+$('input').addEventListener('input', () => {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => stashDraft(focusId), 400);
+});
+window.addEventListener('pagehide', () => stashDraft(focusId));
 const composerEl = document.querySelector('.composer');
 let dragDepth = 0;
 composerEl.addEventListener('dragenter', (e) => {
