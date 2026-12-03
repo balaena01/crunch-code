@@ -1883,7 +1883,7 @@ html.is-mobile .sw-actions { grid-area: actions; opacity: 1; justify-self: end; 
 .sw-close { flex: none; }
 html.is-mobile .sw-head { flex-wrap: wrap; row-gap: 8px; }
 html.is-mobile .sw-q { order: 5; flex: 1 0 100%; }
-html.is-mobile .sw-new { margin-left: auto; min-height: 44px; }
+html.is-mobile .sw-new { margin-left: auto; min-height: 44px; padding: 0 14px; flex: none; white-space: nowrap; }
 html.is-mobile .sw-close { width: 44px; height: 44px; padding: 0; font-size: 18px; }
 html.is-mobile .sw-foot { display: none; }
 /* GUILD: the seven tabs as two rows of four */
