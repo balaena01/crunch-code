@@ -9,77 +9,19 @@ import { imagesInArgs, imagesInMarkdown, addThumbs } from './media.js';
 import { scanCard } from './rules-review.js';
 import { makerLine, makerNowLine } from './skill-smith.js';
 import { api } from './api.js';
+import { renderMarkdown } from './markdown.js';
+import { look, lookStage } from './look.js';
+
+// a LOG turn's colours (data-pal) for the stage it ended at, as it looks (look.js). At least stage 1 (4 colours), so a
+// turn that ended in black and white still reads; a stage fixed in OPTIONS → VISUAL is shown as it is (MONO too)
+const palOf = (stage) => {
+  const v = lookStage(Math.min(6, Math.floor(Number(stage) || 0)));
+  return String(look.fixed != null ? v : Math.max(1, v));
+};
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 // "C:\a\proj\AGENTS.md" → "proj"
 const folderOf = (p) => String(p || '').split(/[\\/]/).slice(-2, -1)[0] || '';
-const inline = (s) =>
-  esc(s)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\s*\)/g, (_, alt, src) => `<span class="md-imgref">${ic('image')}${alt || src.split(/[\\/]/).pop()}</span>`)
-    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
-
-// Small, safe Markdown subset: fences, headings, lists, paragraphs, inline code/bold/italic.
-export function renderMarkdown(src) {
-  const out = [];
-  let para = [];
-  let list = null;
-  let code = null;
-  const flushPara = () => {
-    if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`);
-    para = [];
-  };
-  const flushList = () => {
-    if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`);
-    list = null;
-  };
-  for (const line of src.split('\n')) {
-    if (code) {
-      if (/^```/.test(line)) {
-        out.push(`<pre data-lang="${esc(code.lang)}"><code>${esc(code.lines.join('\n'))}</code></pre>`);
-        code = null;
-      } else code.lines.push(line);
-      continue;
-    }
-    const fence = line.match(/^```(\w*)/);
-    if (fence) {
-      flushPara();
-      flushList();
-      code = { lang: fence[1] || '', lines: [] };
-      continue;
-    }
-    const h = line.match(/^(#{1,4})\s+(.*)/);
-    if (h) {
-      flushPara();
-      flushList();
-      out.push(`<h${h[1].length + 2}>${inline(h[2])}</h${h[1].length + 2}>`);
-      continue;
-    }
-    const li = line.match(/^\s*(?:([-*])|(\d+)\.)\s+(.*)/);
-    if (li) {
-      flushPara();
-      const tag = li[1] ? 'ul' : 'ol';
-      if (!list || list.tag !== tag) {
-        flushList();
-        list = { tag, items: [] };
-      }
-      list.items.push(li[3]);
-      continue;
-    }
-    if (!line.trim()) {
-      flushPara();
-      flushList();
-      continue;
-    }
-    flushList();
-    para.push(line);
-  }
-  flushPara();
-  flushList();
-  if (code) out.push(`<pre data-lang="${esc(code.lang)}" class="open"><code>${esc(code.lines.join('\n'))}</code></pre>`);
-  return out.join('');
-}
 
 // "🔨 t2 · Sonnet" on approvals a worker asked for (orchestrator mode)
 function workerTag(div, worker) {
@@ -313,6 +255,11 @@ export class Transcript {
   updateSkillCandidate(cand) {
     if (!cand || !cand.id) return;
     for (const card of this.root.querySelectorAll('.sk-cand[data-cand]')) if (card.dataset.cand === cand.id && card._paint) card._paint(cand);
+  }
+
+  // OPTIONS → VISUAL changed how the colour stages look (look.js): the finished turns' colours again
+  relook() {
+    for (const m of this.root.querySelectorAll('.msg.ai[data-pal-stage]')) m.dataset.pal = palOf(m.dataset.palStage);
   }
 
   // the session's model changed: the cards' "made by" line follows
@@ -1101,7 +1048,7 @@ class AssistantView {
     }
     const div = document.createElement('div');
     div.className = 'steer-line';
-    div.innerHTML = '<i>↪</i><span class="st-text"></span><em class="st-state"></em>';
+    div.innerHTML = `<i>${ic('↪')}</i><span class="st-text"></span><em class="st-state"></em>`;
     div.querySelector('.st-text').textContent = t('main.steer.told', { text: String(ev.text || '').replace(/\s+/g, ' ').trim() });
     div.querySelector('.st-text').title = ev.text || '';
     if (!this.steers) this.steers = new Map();
@@ -1131,7 +1078,7 @@ class AssistantView {
       }
       const div = document.createElement('div');
       div.className = `steer-line ${cls}`;
-      div.innerHTML = '<i>↪</i><em class="st-state"></em>';
+      div.innerHTML = `<i>${ic('↪')}</i><em class="st-state"></em>`;
       div.querySelector('.st-state').textContent = text;
       this.push(div, 'steer');
       return;
@@ -1448,7 +1395,8 @@ class AssistantView {
   // goes back to black and white (style.css .msg.ai[data-pal]). At least stage 1 (4 colours): a turn that ended
   // in black and white still reads
   palette(stage) {
-    this.root.dataset.pal = String(Math.max(1, Math.min(6, Math.floor(Number(stage) || 0))));
+    this.root.dataset.palStage = String(stage); // the stage itself: Transcript.relook paints it again
+    this.root.dataset.pal = palOf(stage);
   }
 
   finish(stats) {

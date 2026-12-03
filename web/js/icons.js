@@ -205,6 +205,101 @@ const ICONS = {
     '................',
     '................',
   ],
+  // ⏭ the next turn (a queued prompt)
+  next: [
+    '................',
+    '................',
+    '................',
+    '.#....#.....##..',
+    '.##...##....##..',
+    '.###..###...##..',
+    '.####.####..##..',
+    '.##########.##..',
+    '.##########.##..',
+    '.####.####..##..',
+    '.###..###...##..',
+    '.##...##....##..',
+    '.#....#.....##..',
+    '................',
+    '................',
+    '................',
+  ],
+  // ◀ back (the play icon turned around)
+  back: [
+    '................',
+    '................',
+    '...........#....',
+    '.........###....',
+    '.......#####....',
+    '.....#######....',
+    '...#########....',
+    '..##########....',
+    '..##########....',
+    '...#########....',
+    '.....#######....',
+    '.......#####....',
+    '.........###....',
+    '...........#....',
+    '................',
+    '................',
+  ],
+  // ☣ a hazard (a dangerous command, a prohibition): a trefoil
+  hazard: [
+    '................',
+    '................',
+    '...##......##...',
+    '..###......###..',
+    '..####....####..',
+    '.#####....#####.',
+    '.####..##..####.',
+    '.####.####.####.',
+    '......####......',
+    '.......##.......',
+    '................',
+    '......####......',
+    '.....######.....',
+    '.....######.....',
+    '.....######.....',
+    '................',
+  ],
+  // ✂ cut (a text shortened at a limit): scissors
+  cut: [
+    '................',
+    '................',
+    '.####...........',
+    '##..##.......###',
+    '##..##.....###..',
+    '.####.##.###....',
+    '.......####.....',
+    '........##......',
+    '.......####.....',
+    '.####.##.###....',
+    '##..##.....###..',
+    '##..##.......###',
+    '.####...........',
+    '................',
+    '................',
+    '................',
+  ],
+  // ⏸ held (sending stopped)
+  pause: [
+    '................',
+    '................',
+    '................',
+    '...###....###...',
+    '...###....###...',
+    '...###....###...',
+    '...###....###...',
+    '...###....###...',
+    '...###....###...',
+    '...###....###...',
+    '...###....###...',
+    '...###....###...',
+    '...###....###...',
+    '................',
+    '................',
+    '................',
+  ],
   sound: [
     '................',
     '................',
@@ -1225,7 +1320,7 @@ const ICONS = {
 const EMOJI = {
   '🎒': 'bag', '🐙': 'octo', '🧮': 'abacus', '🔥': 'fire',
   '📁': 'folder', '📄': 'file', '📋': 'file', '📜': 'scroll', '🤖': 'chip', '🐋': 'chip', '🦙': 'chip', '🛡': 'shield', '👁': 'eye',
-  '✎': 'pencil', '✋': 'pencil', '⚡': 'bolt', '⚔': 'sword', '🗡': 'sword', '🏹': 'sword', '⚙': 'gear', '▶': 'play',
+  '✎': 'pencil', '✋': 'pencil', '⚡': 'bolt', '⚔': 'sword', '🗡': 'sword', '🏹': 'sword', '⚙': 'gear', '▶': 'play', '◀': 'back', '⏭': 'next', '⏸': 'pause', '☣': 'hazard', '✂': 'cut', '↪': 'talk',
   '🔊': 'sound', '🔇': 'mute', '🎙': 'mic', '📎': 'clip', '🔒': 'lock', '🔑': 'key', '🗝': 'key', '🗑': 'trash', '💾': 'disk',
   '🔍': 'search', '🖼': 'image', '📅': 'calendar', '🏠': 'home', '⬆': 'up', '⬇': 'down', '🪑': 'chair', '🎁': 'chest',
   '☠': 'skull', '🐉': 'skull', '⚠': 'warn', '❔': 'warn', '🏚': 'warn', '⛔': 'cross', '⚑': 'flag', '⛙': 'merge', '⛓': 'chain',
@@ -1307,6 +1402,20 @@ const EMOJI_RE = new RegExp(`(${Object.keys(EMOJI).join('|')})\\uFE0F?`, 'gu');
 const EMOJI_TEST = new RegExp(`(${Object.keys(EMOJI).join('|')})`, 'u');
 // text with the emoji (and the space after each) taken out: for titles, tooltips, notifications, canvas labels
 export const plain = (s) => String(s == null ? '' : s).replace(new RegExp(`${EMOJI_RE.source} ?`, 'gu'), '').replace(/^\s+/, '');
+// a text cut into its plain parts and the emoji we have an icon for: 'NEXT ▶ x' → ['NEXT ', { icon: 'play' }, ' x'].
+// For a canvas (arena.js glyphText), which the page's icon swap does not reach
+export function iconParts(s) {
+  const str = String(s == null ? '' : s);
+  const out = [];
+  let last = 0;
+  for (const m of str.matchAll(EMOJI_RE)) {
+    if (m.index > last) out.push(str.slice(last, m.index));
+    out.push({ icon: EMOJI[m[1]] });
+    last = m.index + m[0].length;
+  }
+  if (last < str.length) out.push(str.slice(last));
+  return out;
+}
 
 // where text is content (the AI's replies, your messages, code, command previews), emoji are left alone
 const KEEP = '.md, .msg-body, .think-body, .tout, pre, code, textarea, input, script, style, svg, [contenteditable], .no-ic, .enc-preview, .gm-pre';

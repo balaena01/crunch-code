@@ -111,9 +111,9 @@ export default {
     'arena.tap.partyPlan': '光る文字を叩いて Cr。続けて叩くと倍率が上がる',
     'arena.tap.partyField': 'レーンのモンスターを叩く',
     'arena.tap.boss': '叩いて Cr。許可・拒否はボタンで',
-    // TAP RUSH (taps less than 1 s apart) and CAST CHAIN (needle hits in a row): the line on the arena
+    // TAP RUSH (taps less than 1 s apart) and CAST CHAIN (×1.2 per step: a PERFECT is a step, a GOOD half)
     'arena.rush.hits': '{n} 連打',
-    'arena.cast.chain': '{n} 連続',
+    'arena.cast.steps': '×1.2 を {n} 回',
   },
   en: {
     'tr.appr.autoParry': '⚡ AUTO-PARRY · allowed by the permission mode',
@@ -214,6 +214,6 @@ export default {
     'arena.tap.partyField': "hit a lane's monster",
     'arena.tap.boss': 'hit for Cr · answer with the buttons',
     'arena.rush.hits': '{n} HITS',
-    'arena.cast.chain': '{n} IN A ROW',
+    'arena.cast.steps': '×1.2, {n} times',
   },
 };

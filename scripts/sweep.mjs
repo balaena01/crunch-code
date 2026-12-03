@@ -159,14 +159,17 @@ try {
     for (const n of document.body.getElementsByTagName('*')) {
       const r = n.getBoundingClientRect();
       if (!r.width || !r.height || r.bottom < 0 || r.top > H || n.closest('canvas,svg,pre,.lightbox,#cutin,#banner,.gd-loading,[aria-hidden="true"]')) continue;
-      if (pager && pager.contains(n) && (r.right < pr.left - 1 || r.left > pr.right + 1)) continue; // another page of the pager
+      // another page of the pager (web/js/mobile.js places them right next to the screen, edge to edge)
+      if (pager && pager.contains(n) && (r.right <= pr.left + 1 || r.left >= pr.right - 1)) continue;
       if (r.right > W + 1 || r.left < -1) {
         const p = n.parentElement && n.parentElement.getBoundingClientRect();
         let inside = false;
         for (let a = n.parentElement; a && a !== document.body; a = a.parentElement) if (a.scrollWidth > a.clientWidth + 1 && /(auto|scroll)/.test(getComputedStyle(a).overflowX)) { inside = true; break; }
         let unseen = false; // fully transparent or hidden: not something anyone sees right now
         for (let a = n; a && a !== document.body; a = a.parentElement) { const st = getComputedStyle(a); if (st.opacity === '0' || st.visibility === 'hidden') { unseen = true; break; } }
-        if (!inside && !unseen && !(p && (p.right > W + 1 || p.left < -1))) res.out.push(where(n) + ' ' + Math.round(r.left) + '..' + Math.round(r.right));
+        // a page of the pager that peeks in next to the MENU is cut by the pager (overflow: clip), as meant
+        const peek = n.classList.contains('m-pane');
+        if (!inside && !unseen && !peek && !(p && (p.right > W + 1 || p.left < -1))) res.out.push(where(n) + ' ' + Math.round(r.left) + '..' + Math.round(r.right));
       }
       if (n.scrollWidth > n.clientWidth + 2 && n !== pager && !/^(PRE|TEXTAREA|INPUT|SELECT)$/.test(n.tagName)) {
         const s = getComputedStyle(n);
@@ -281,7 +284,8 @@ try {
       if (label.startsWith('studio')) await page.eval(`document.querySelectorAll('#studio .st-block').forEach((d) => (d.open = true))`).catch(() => {});
       for (const pane of phone && label.startsWith('LOG (a finished') ? [1, 0, 2] : [null]) {
         if (pane != null) {
-          await page.eval(`(() => { const p = document.getElementById('m-pager'); p.scrollTo({ left: p.clientWidth * ${pane}, behavior: 'instant' }); })()`);
+          // the page, at once (web/js/mobile.js moves the pages with transforms: the pager does not scroll)
+          await page.eval(`document.getElementById('m-pager').goPage(${pane})`);
           await sleep(400);
         }
         const where = `${size}${pane == null ? label : `${label} · ${['MENU', 'LOG', 'STATUS'][pane]}`}`;

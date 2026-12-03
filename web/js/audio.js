@@ -906,48 +906,101 @@ export class Sfx {
     this.tone({ f: hz(penta(s) + 12), dur: 0.55, vol: 0.032, wet: 0.75, pan: Math.random() * 1.6 - 0.8 });
   }
 
-  humStart() {
-    if (!this.live || this.hum) return;
+  // a soft pad of sine voices, quiet. Used under the thinking scene (hum*) and the GRAND CAST (castDrone); those
+  // can last minutes, so it stays light.
+  //   voices: [semitones from C4, wave, level, fade] — fade (Hz, optional): the voice fades in and out on its own
+  //           slow cycle (1 / fade s), so the chord keeps changing a little instead of droning
+  //   rate / depth: one LFO that moves the whole pad's level (the breathing); depth 0 for none
+  //   air: the level of a quiet band of noise (like wind) whose pitch drifts slowly; 0 for none
+  _pad(voices, { vol = 0.016, cutoff = 1100, rate = 0.22, depth = 0.3, wet = 0.55, air = 0 } = {}) {
     const ctx = this.ctx;
     const t0 = ctx.currentTime;
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.exponentialRampToValueAtTime(0.05, t0 + 1.2);
+    g.gain.exponentialRampToValueAtTime(vol, t0 + 1.4);
+    const amp = ctx.createGain(); // the breathing: an LFO moves this gain around 1
+    amp.gain.value = 1;
     const flt = ctx.createBiquadFilter();
     flt.type = 'lowpass';
-    flt.frequency.value = 260;
-    flt.Q.value = 5;
-    const oscs = [55, 55.35, 110.2].map((f, i) => {
+    flt.frequency.value = cutoff;
+    flt.Q.value = 0.7;
+    const sources = [];
+    const lfoTo = (param, hzRate, size) => {
+      const l = ctx.createOscillator();
+      l.frequency.value = hzRate;
+      const lg = ctx.createGain();
+      lg.gain.value = size;
+      l.connect(lg).connect(param);
+      l.start(t0);
+      sources.push(l);
+      return l;
+    };
+    const oscs = voices.map(([semi, type, level, fade]) => {
       const o = ctx.createOscillator();
-      o.type = i === 2 ? 'sine' : 'sawtooth';
-      o.frequency.value = f;
-      o.connect(flt);
+      o.type = type;
+      o.frequency.value = hz(semi);
+      const vg = ctx.createGain();
+      vg.gain.value = level;
+      if (fade) {
+        vg.gain.value = level * 0.55;
+        lfoTo(vg.gain, fade, level * 0.45);
+      }
+      o.connect(vg).connect(flt);
       o.start(t0);
-      return o;
+      sources.push(o);
+      return { o, semi };
     });
-    const lfo = ctx.createOscillator();
-    lfo.frequency.value = 0.18;
-    const lfoGain = ctx.createGain();
-    lfoGain.gain.value = 120;
-    lfo.connect(lfoGain).connect(flt.frequency);
-    lfo.start(t0);
-    flt.connect(g);
-    this._route(g, 0.4, 0);
-    this.hum = { g, flt, oscs, lfo };
+    const lfo = lfoTo(amp.gain, rate, depth);
+    if (air > 0 && this.noiseBuf) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      src.loop = true;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 900;
+      bp.Q.value = 0.6;
+      lfoTo(bp.frequency, 0.035, 350);
+      const ag = ctx.createGain();
+      ag.gain.value = air;
+      src.connect(bp).connect(ag).connect(amp);
+      src.start(t0);
+      sources.push(src);
+    }
+    flt.connect(amp).connect(g);
+    this._route(g, wet, 0);
+    return { g, flt, lfo, oscs, stopAll: (t) => sources.forEach((s) => s.stop(t)) };
   }
 
-  humLevel(x) {
+  humStart() {
+    if (!this.live || this.hum) return;
+    // C3 for a little body, C4 and a slowly beating copy, G4; the base level is low
+    this.hum = this._pad(
+      [
+        [-12, 'triangle', 0.25],
+        [0, 'sine', 0.5],
+        [0.07, 'sine', 0.35],
+        [7, 'sine', 0.3],
+      ],
+      { vol: 0.028, cutoff: 900, rate: 0.2, depth: 0.3 },
+    );
+  }
+
+  // x: how busy the thinking is (0 … 1); spin: how fast the taps turn the network (0 … 1): the pad opens a
+  // little and breathes faster, but stays quiet
+  humLevel(x, spin = 0) {
     if (!this.hum) return;
-    this.hum.flt.frequency.setTargetAtTime(240 + x * 900, this.ctx.currentTime, 0.3);
+    const t0 = this.ctx.currentTime;
+    this.hum.flt.frequency.setTargetAtTime(800 + Math.min(1, x) * 700 + spin * 900, t0, 0.3);
+    this.hum.lfo.frequency.setTargetAtTime(0.2 + spin * 2.2, t0, 0.3);
   }
 
   humStop() {
     if (!this.hum) return;
-    const { g, oscs, lfo } = this.hum;
+    const { g, stopAll } = this.hum;
     const t0 = this.ctx.currentTime;
     g.gain.cancelScheduledValues(t0);
     g.gain.setTargetAtTime(0.0001, t0, 0.25);
-    [...oscs, lfo].forEach((o) => o.stop(t0 + 1.5));
+    stopAll(t0 + 1.5);
     this.hum = null;
   }
 
@@ -1659,17 +1712,14 @@ export class Sfx {
     }
   }
 
-  // a GRAND CAST stage: the spell's next level lands with an impact and a sub an octave lower than the last
-  // stage's, a chord whose key rises a step per stage, and from stage 4 a peal of bells (celebrate() adds its
-  // own fanfare of that level on top)
+  // a GRAND CAST stage: the spell's next level lands with an impact and a sub, a soft chord in C (the key of the
+  // background, castDrone; it does not climb with the stage) that gets one more note per stage, and from stage 4
+  // a peal of bells (celebrate() adds its own fanfare of that level on top)
   grandStage(stage = 1) {
     if (!this.live) return;
-    const p = Math.min(1.3, 0.45 + stage * 0.11);
-    this.impact({ power: p });
-    this.sub({ f: 64 - Math.min(24, stage * 3), f2: 28, dur: 0.6 + stage * 0.08, vol: Math.min(0.5, 0.25 + stage * 0.04) });
-    const key = Math.min(12, stage * 2);
-    [0, 4, 7, 12].forEach((s, i) => this.tone({ t: 0.04 + i * 0.03, f: hz(key + s), type: 'triangle', dur: 1.1, vol: 0.04, wet: 0.6 }));
-    this.tone({ t: 0.04, f: hz(key - 12), type: 'sawtooth', dur: 0.9, vol: 0.03, wet: 0.3 }); // one octave below the chord
+    this.impact({ power: Math.min(1, 0.4 + stage * 0.08) });
+    this.sub({ f: 60, f2: 30, dur: 0.6 + Math.min(6, stage) * 0.06, vol: Math.min(0.4, 0.22 + stage * 0.03) });
+    [0, 4, 7, 12, 14, 16, 19].slice(0, Math.min(7, 2 + stage)).forEach((s, i) => this.tone({ t: 0.04 + i * 0.03, f: hz(s), dur: 1.2, vol: 0.032, wet: 0.7 }));
     if (stage >= 4) this.bellTower({ t: 0.1, n: Math.min(8, stage), vol: 0.04 });
     if (stage >= 6) this.crash({ t: 0.05, vol: 0.1 });
   }
@@ -1686,8 +1736,10 @@ export class Sfx {
     this.tally(Math.min(16, 6 + stage), 0.5 + stage * 0.06, 0.2);
   }
 
-  // the GRAND CAST drone: a low, slowly beating chord under a growing spell. level = its stage (0 stops it); each
-  // stage opens the filter and adds weight, so the wait sounds bigger the longer it runs
+  // the GRAND CAST background: a quiet ambient chord under a growing spell (_pad). level = its stage (0 stops it).
+  // A long tool can run for minutes, so it never changes with the stage (no pitch, no level, no swell): an open
+  // C chord (C3 G3 D4 E4 G4) whose voices fade in and out on their own slow cycles (10 to 33 s), dark, with a
+  // band of soft noise like wind and a long reverb
   castDrone(level = 0) {
     if (!this.live || this.muted) level = 0;
     const D = this.drone;
@@ -1696,37 +1748,34 @@ export class Sfx {
       const t0 = this.ctx.currentTime;
       D.g.gain.cancelScheduledValues(t0);
       D.g.gain.setTargetAtTime(0.0001, t0, 0.3);
-      D.oscs.forEach((o) => o.stop(t0 + 1.5));
+      D.stopAll(t0 + 1.5);
       this.drone = null;
       return;
     }
     if (!D) {
-      const ctx = this.ctx;
-      const t0 = ctx.currentTime;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t0);
-      const flt = ctx.createBiquadFilter();
-      flt.type = 'lowpass';
-      flt.Q.value = 3;
-      flt.frequency.value = 200;
-      const oscs = [[55, 'sawtooth'], [55.4, 'sawtooth'], [82.4, 'triangle'], [110.2, 'sine']].map(([f, type]) => {
-        const o = ctx.createOscillator();
-        o.type = type;
-        o.frequency.value = f;
-        o.connect(flt);
-        o.start(t0);
-        return o;
-      });
-      flt.connect(g);
-      this._route(g, 0.45, 0);
-      this.drone = { g, flt, oscs, level: 0 };
+      this.drone = this._pad(
+        [
+          [-12, 'sine', 0.3, 0.03],
+          [-5, 'sine', 0.24, 0.047],
+          [2, 'sine', 0.16, 0.061],
+          [4, 'sine', 0.14, 0.079],
+          [7, 'sine', 0.1, 0.097],
+        ],
+        { vol: 0.016, cutoff: 750, rate: 0.05, depth: 0.15, wet: 0.8, air: 0.5 },
+      );
     }
-    const d = this.drone;
-    if (d.level === level) return;
-    d.level = level;
-    const t0 = this.ctx.currentTime;
-    d.g.gain.setTargetAtTime(Math.min(0.07, 0.022 + level * 0.006), t0, 0.4);
-    d.flt.frequency.setTargetAtTime(Math.min(2400, 220 + level * 220), t0, 0.5);
+    this.drone.level = level;
+  }
+
+  // a finished card fires its spell (arena castSpell): a rising whoosh and a climbing arpeggio, longer and
+  // fuller with the GRAND CAST stage it reached (p); from p 3 a low swell under it. The landing is spellRelease.
+  spellFire(p = 0) {
+    if (!this.live) return;
+    const q = Math.min(8, p);
+    this.noise({ dur: 0.3 + q * 0.05, vol: 0.07 + q * 0.01, type: 'bandpass', f: 400, f2: 4000 + q * 400, q: 1.5, wet: 0.4 });
+    const notes = 3 + Math.min(5, q);
+    for (let i = 0; i < notes; i++) this.tone({ t: i * 0.045, f: hz(penta(7 + i * 2) + 12), dur: 0.35 + q * 0.04, vol: 0.035, wet: 0.6, pan: (i % 2 ? 0.3 : -0.3) });
+    if (q >= 3) this.sub({ f: 70, f2: 35, dur: 0.35 + q * 0.05, vol: 0.1 + q * 0.015 });
   }
 
   // success: whoosh + rarity chord + coins sized by the output

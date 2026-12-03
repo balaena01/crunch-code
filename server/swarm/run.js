@@ -59,8 +59,8 @@ const FINISHED = new Set(['done', 'failed', 'cancelled']);
 // a path (relative to the repository) under one of these (a held file, or a held folder)
 const covered = (f, held) => [...held].some((h) => f === h || f.startsWith(`${h}/`));
 const GIT_PART = /(^|\/)\.git(\/|$)/i;
-// the harnesses a Swarm agent can be (stage 2); the ACP ones (Gemini CLI, Grok Build) not yet
-const SWARM_HARNESSES = new Set(['claude-code', 'codex']);
+// the harnesses a Swarm agent can be (stage 2): Claude Code, Codex, and Grok Build (ACP); Gemini CLI not yet
+const SWARM_HARNESSES = new Set(['claude-code', 'codex', 'grok']);
 // a harness's tools that run a command (their results are checked for files changed outside the agent's tasks)
 const COMMAND_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor', 'shell']);
 const inside = (dir, p) => {
@@ -1164,11 +1164,12 @@ export class Swarm {
     if (!ended && !this.ac.signal.aborted) throw new Error('the turn ended without an answer');
   }
 
-  // ── Claude Code and Codex as agents (stage 2, swarm-v3.md D) ─────────
+  // ── Claude Code, Codex and Grok Build as agents (stage 2, swarm-v3.md D) ─────────
   // One turn: the Swarm's rules on top of the harness's own prompt (index.js runTurn appends them with the scratch
   // folder, the prohibitions and the reply rules), the board as the MCP server "crunch" (swarm/mcp.js, with the
   // agent's own token), its working folder and scratch folder, its ports in the environment, its inbox (Claude Code:
-  // a user line on stdin; Codex: turn/steer). The harness's own session goes on from turn to turn (resume).
+  // a user line on stdin; Codex: turn/steer; Grok: none, its notes come after its next swarm_* result). The
+  // harness's own session goes on from turn to turn (resume; Grok: session/load).
   // Claude Code may still run background work after its answer (Bash run_in_background: a server): the process
   // stays, the agent counts as idle (or the Swarm would never end), and a wake goes in on that process's stdin
   // (agent.live). When it goes on by itself (a background task reported back), the agent is at work again ('bg').

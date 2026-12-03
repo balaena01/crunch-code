@@ -37,7 +37,8 @@ AI が使える外部のツール（装備: MCP サーバー）と、手順の�
 - **演出**: 装備すると 🎒 のチップが弾んで「EQUIP!」。AI がツールを探すときは、ARENA でかばんを探る演目（見つかったツールが飛び出して並ぶ）。
 - **Claude Code**: 装備が効く。Claude Code 自身が MCP サーバーを起動し（`--mcp-config`）、ツールを使う前に聞いてくるので、同じ BOSS（RELIC WARDEN）になる。値（トークン）入りの設定はデータフォルダの一時ファイルに書き、ターンが終わると消す。同時起動数の上限は、Claude Code が自分で起動する分には効かない。
 - **Codex**: 装備が効く。`-c mcp_servers.…` で渡し（`~/.codex/config.toml` は書き換えない）、ツールを使う前に必ず聞くモード（`default_tools_approval_mode="prompt"`）にするので、同じ BOSS になる。このモードにしないと Codex は聞かずに MCP のツールを動かす（本物の Codex 0.172 で確かめた）。値は Codex の環境変数で渡す。
-- **Grok・Gemini**: 自分の MCP 設定を使うので、ここの装備は効かない。
+- **Grok Build**: 装備が効く。ACP の `session/new` の `mcpServers` で渡し、Grok 自身が MCP サーバーを起動する。ツールは Grok の `use_tool` から `<装備>__<ツール>` の名前で呼ばれ、使う前に Grok が聞いてくるので、同じ BOSS（RELIC WARDEN）になる（本物の Grok 1.0.100 で確かめた）。値は、その要求の中で渡す（ファイルには書かない）。Grok に自分で入れた MCP サーバーも、これまでどおり動く。同時起動数の上限は、Grok が自分で起動する分には効かない。
+- **Gemini CLI**: 装備が効く。Grok Build と同じく ACP の `session/new` の `mcpServers` で渡し、Gemini 自身が MCP サーバーを起動する（Gemini に自分で入れた MCP サーバーとまとめて動く）。信頼済みにしていないサーバーのツールは、使う前に Gemini が聞いてくるので、同じ BOSS（RELIC WARDEN）になる。どのサーバーのツールかは、その問い合わせにだけ書いてあるので、ツールのカードは問い合わせが来たときに出る。Gemini CLI 0.72.0 のパッケージのコードで確かめた（この PC に Gemini CLI はないので、本物のターンではまだ確かめていない）。
 - 例: GitHub の公式 MCP サーバー（github-mcp-server）を `--read-only` で入れると、AI が Issue・PR・コード・Actions を読めるようになる。
 - **注意**: 装備を入れることは、あなたの PC でそのプログラムを動かすこと（HTTP の装備なら、AI の頼んだ内容とその値をその URL に送ること）。信用できるものだけ入れる。
 - **画像**: 自前のループで装備のツールが画像を返すと、LOG のツールのカードの下に出る（PNG・JPEG・GIF・WebP。1回に4枚まで、1枚8MBまで。SVG は出さない）。画像はデータフォルダの `equipments/.images` に保存し、新しい300枚を残す。AI には「画像はユーザーに LOG で見せた」という1行だけを渡す。Claude Code・Codex に装備させたときは、そのハーネスの出す結果のまま。

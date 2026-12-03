@@ -1,6 +1,7 @@
 // USAGE: how much of each agent's plan or balance is used, read only from official sources:
 //   - Claude Code: its own command "claude -p /usage" (no model turn)
 //   - Codex: the app-server's account/rateLimits/read (no model turn)
+//   - Grok Build: its ACP extension method _x.ai/billing (what /usage in its TUI shows; no prompt, no model turn)
 //   - Ollama Cloud: GET https://ollama.com/api/balance and /api/usage
 //   - DeepSeek: GET https://api.deepseek.com/user/balance
 //   - OpenRouter: GET https://openrouter.ai/api/v1/key
@@ -14,7 +15,9 @@ import path from 'node:path';
 import https from 'node:https';
 import * as claude from './harness/claude.js';
 import * as codex from './harness/codex.js';
+import * as grok from './harness/grok.js';
 import { lastRateHeaders } from './agent.js';
+import { usageWayOf } from './usage-way.js';
 import { DATA_DIR } from './settings.js';
 
 const TTL = 60 * 1000; // a result is kept this long
@@ -47,15 +50,7 @@ const writeJsonFile = (p, v) => {
   }
 };
 
-const isLocal = (u) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(u || '');
-const hostOf = (u) => {
-  try {
-    return new URL(u).host.toLowerCase();
-  } catch {
-    return '';
-  }
-};
-const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+const num =(v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 const round2 = (v) => (v == null ? null : Math.round(v * 100) / 100);
 const pctUsed = (used, limit) => (limit > 0 ? Math.max(0, Math.min(999, (used / limit) * 100)) : null);
 
@@ -182,21 +177,26 @@ async function harnessItem(h) {
     const r = await codex.usage({ cwd: DATA_DIR });
     return { ...base, ...r, plan: r.plan || base.plan };
   }
+  if (h.id === 'grok') {
+    const r = await grok.usage();
+    return { ...base, ...r, plan: r.plan || base.plan };
+  }
   return { ...base, state: 'none' };
 }
 
 async function providerItem(p) {
   const base = { id: p.id, label: p.label, kind: 'api', plan: '' };
-  if (isLocal(p.baseURL)) return { ...base, state: 'local' };
-  const host = hostOf(p.baseURL);
+  // the way is decided by the host of the base URL (server/usage-way.js; OPTIONS → MODELS shows the same)
+  const way = usageWayOf({ kind: p.kind, baseURL: p.baseURL, hasKey: !!p.apiKey });
+  if (way === 'local') return { ...base, state: 'local' };
   const key = p.apiKey;
   try {
-    if (host === 'ollama.com' && key) {
+    if (way === 'ollama') {
       const [bal, use] = await Promise.all([getJson('https://ollama.com/api/balance', key), getJson('https://ollama.com/api/usage?range=7d', key).catch(() => null)]);
       return { ...base, state: 'ok', source: 'GET https://ollama.com/api/balance', ...shapeOllama(bal, use) };
     }
-    if (host === 'api.deepseek.com' && key) return { ...base, state: 'ok', source: 'GET https://api.deepseek.com/user/balance', ...shapeDeepseek(await getJson('https://api.deepseek.com/user/balance', key)) };
-    if (host === 'openrouter.ai' && key) return { ...base, state: 'ok', source: 'GET https://openrouter.ai/api/v1/key', ...shapeOpenRouter(await getJson('https://openrouter.ai/api/v1/key', key)) };
+    if (way === 'deepseek') return { ...base, state: 'ok', source: 'GET https://api.deepseek.com/user/balance', ...shapeDeepseek(await getJson('https://api.deepseek.com/user/balance', key)) };
+    if (way === 'openrouter') return { ...base, state: 'ok', source: 'GET https://openrouter.ai/api/v1/key', ...shapeOpenRouter(await getJson('https://openrouter.ai/api/v1/key', key)) };
   } catch (err) {
     return { ...base, state: 'error', error: String(err.message || err).slice(0, 300) };
   }

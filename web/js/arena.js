@@ -4,7 +4,7 @@ import { actKind, createAct } from './theater.js';
 import { t } from './i18n.js';
 import { typeInfo, typeLabel, BUILTIN_TYPES } from './orch.js';
 import { RANK_COLORS } from './radar.js';
-import { drawIcon, iconOf, plain, equipGlyph, skillGlyph, isKrakenEquip } from './icons.js';
+import { drawIcon, iconOf, iconParts, plain, equipGlyph, skillGlyph, isKrakenEquip } from './icons.js';
 import { DeepSea } from './deepsea.js';
 import { Screen } from './screen.js';
 import { Sprite } from './sprites.js';
@@ -23,6 +23,34 @@ function glyph(g, s, x, y) {
   const left = a === 'center' ? x - size / 2 : a === 'right' || a === 'end' ? x - size : x;
   const top = b === 'middle' ? y - size / 2 : b === 'top' || b === 'hanging' ? y : y - size * 0.85;
   drawIcon(g, s, Math.round(left), Math.round(top), size);
+}
+
+// a line of text on the canvas, with our pixel icons for the emoji in it: the page's icon swap (icons.js iconize)
+// does not reach a canvas, so fillText would draw them as the font's colour emoji. Placed like fillText by
+// textAlign / textBaseline; an icon is as big as the font (in 16 px steps from 16 px up) with a quarter of that after
+// it. Returns the width drawn.
+function glyphText(g, s, x, y) {
+  const parts = iconParts(s);
+  if (parts.every((p) => typeof p === 'string')) {
+    g.fillText(String(s), x, y);
+    return g.measureText(String(s)).width;
+  }
+  const px = Number((/([0-9.]+)px/.exec(g.font) || [])[1]) || 16;
+  const size = px >= 16 ? Math.round(px / 16) * 16 : Math.round(px);
+  const widths = parts.map((p) => (typeof p === 'string' ? g.measureText(p).width : size * 1.25));
+  const total = widths.reduce((a, b) => a + b, 0);
+  const a = g.textAlign;
+  const b = g.textBaseline;
+  let cx = a === 'center' ? x - total / 2 : a === 'right' || a === 'end' ? x - total : x;
+  const top = b === 'middle' ? y - size / 2 : b === 'top' || b === 'hanging' ? y : y - size * 0.85;
+  g.textAlign = 'left';
+  parts.forEach((p, i) => {
+    if (typeof p === 'string') g.fillText(p, cx, y);
+    else drawIcon(g, p.icon, Math.round(cx), Math.round(top), size);
+    cx += widths[i];
+  });
+  g.textAlign = a;
+  return total;
 }
 
 // a skill's card on the SKILL CAST (server/skills/: the tool.call carries ev.skill): its rarity from its LV (the
@@ -49,6 +77,19 @@ export function skillRarity(sk) {
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ease = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+// a lightning path from (x0, y0) to (x1, y1): n segments, each point pushed sideways by up to amp px
+const jagged = (x0, y0, x1, y1, n, amp) => {
+  const L = Math.hypot(x1 - x0, y1 - y0) || 1;
+  const nx = -(y1 - y0) / L;
+  const ny = (x1 - x0) / L;
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const f = i / n;
+    const off = i && i < n ? (Math.random() - 0.5) * 2 * amp : 0;
+    pts.push([x0 + (x1 - x0) * f + nx * off, y0 + (y1 - y0) * f + ny * off]);
+  }
+  return pts;
+};
 const back = (t) => {
   t = clamp(t, 0, 1);
   const c1 = 1.70158;
@@ -85,7 +126,8 @@ const WEIGHTS = {
   ultra: { stop: 0.1, shake: 16, knock: 520, flash: 1, flinch: 1, sparks: 50, dizzy: 0.7, flashAll: 0.45 },
 };
 const WEAPON_CYCLE = ['hammer', 'sword', 'lightning', 'missiles', 'fireball'];
-const WEAPON_ICON = { hammer: '⚒', sword: '⚔', lightning: 'ϟ', missiles: '➶', fireball: '✹' };
+// drawn with glyph()/glyphText(): 🔨 and ⚔ are our pixel icons, the others plain text symbols
+const WEAPON_ICON = { hammer: '🔨', sword: '⚔', lightning: 'ϟ', missiles: '➶', fireball: '✹' };
 const SPECIALS = [
   { at: 10, name: 'rain' },
   { at: 25, name: 'storm' },
@@ -143,7 +185,7 @@ function fitText(g, text, max) {
 // A hero's colour says who runs it (provider); a monster's colour and shape say what kind of
 // task it is (catalog type). One lane = one task, so every row reads as "who vs. what".
 const PROVIDERS = {
-  'claude-code': { color: '#ff9a5c', glyph: '✳' },
+  'claude-code': { color: '#ff9a5c', glyph: '✻' }, // not ✳: that one is drawn as a colour emoji on a phone
   codex: { color: '#4fffb0', glyph: '◎' },
   grok: { color: '#f4f4f0', glyph: '✕' },
   gemini: { color: '#7aa8ff', glyph: '✦' },
@@ -282,17 +324,22 @@ export const rushStage = (n) => stepOf(RUSH, n);
 const STEP_COLORS = [C.ink, C.cyan, C.mint, C.red, '#ffd23f'];
 const stepColor = (s, t) => (s >= 5 ? `hsl(${Math.round((t * 240) % 360)},100%,66%)` : STEP_COLORS[Math.max(0, s)]);
 
-// CAST CHAIN: needle hits in a row on the SKILL CAST ring. Each step raises the Cr of the hits and of the card's
-// release; a miss halves the chain instead of ending it (it should not break the mood).
-export const CAST = [
-  { at: 0, mult: 1 },
-  { at: 3, mult: 1.5 },
-  { at: 6, mult: 2 },
-  { at: 10, mult: 3 },
-  { at: 15, mult: 4 },
-  { at: 25, mult: 6 },
-];
-export const castStage = (n) => stepOf(CAST, n);
+// CAST CHAIN: timing on the SKILL CAST ring pays more than mashing it. A PERFECT is one step, a GOOD half a step
+// (the chain counts half steps); every whole step multiplies the Cr of the hits and of the card's release by
+// CAST_STEP, so the multiplier is CAST_STEP ^ steps, with no top. A miss (GRAZE) takes CAST_GRAZE steps away (not
+// below 0). Every CAST_STAGE steps is a stage: its colour and a celebrate() of its level (5 at most).
+export const CAST_STEP = 1.2;
+export const CAST_GRAZE = 5;
+export const CAST_STAGE = 5;
+export const castSteps = (half) => Math.floor(Math.max(0, half) / 2);
+export const castMult = (steps) => Math.pow(CAST_STEP, Math.max(0, steps));
+export const castStage = (steps) => Math.floor(Math.max(0, steps) / CAST_STAGE);
+// 1.20, 14.9, 383, 12,345, 1.23M
+export const fmtMult = (m) => (m < 10 ? m.toFixed(2) : m < 100 ? m.toFixed(1) : m < 1000 ? String(Math.round(m)) : fmtBig(m));
+
+// DEEP DIVE (thinking): each tap adds `add` rad/s, plus `grow` of the speed it already has, to the turn of the node
+// network, up to `max` (1 with reduced motion). When the taps stop, the extra speed halves every `half` s.
+export const THINK_SPIN = { add: 0.45, grow: 0.06, max: 9, half: 0.8 };
 
 // GRAND CAST: a tool that keeps running grows a spell, one stage at each of these seconds (then every 90 s):
 // circles that multiply and turn, pillars of light, a circle the size of the arena, lightning, a rune sky. Each
@@ -338,6 +385,7 @@ export class Arena {
     this.parts = [];
     this.pops = [];
     this.rings = [];
+    this.spells = []; // the magic a SKILL CAST card fires when its tool is done (castSpell)
     this.shake = 0;
     this.density = 1;
     this.armory = new Armory();
@@ -414,8 +462,9 @@ export class Arena {
     this.pf = null;
     this.th = null;
     this.wr = null;
-    // cast: the CAST CHAIN of needle hits, kept for the whole turn (across cards)
-    this.tl = { queue: [], cur: null, inv: [], chain: 0, multi: 0, lastResultAt: -9, lastCallAt: -9, cast: { chain: 0, best: 0, stage: 0 } };
+    // cast: the CAST CHAIN of needle hits, kept for the whole turn (across cards): half steps, whole steps, the
+    // stage, the best steps, and hits in a row (for the sound's pitch)
+    this.tl = { queue: [], cur: null, inv: [], chain: 0, multi: 0, lastResultAt: -9, lastCallAt: -9, cast: { half: 0, steps: 0, stage: 0, best: 0, row: 0 } };
     if (this.sfx && this.sfx.castDrone) this.sfx.castDrone(0);
     this.wf = null;
     this.res = null;
@@ -680,7 +729,7 @@ export class Arena {
       g.globalAlpha = Math.sin(this.t * 3) > -0.4 ? 1 : 0;
       g.font = `16px ${FONT_DISPLAY}`;
       g.fillStyle = C.lemon;
-      g.fillText('TYPE TO CHARGE', cx, 30);
+      g.fillText('TYPE TO CHARGE', cx, 30 + (this.idleTop || 0)); // idleTop: below the mode buttons (casino.js)
       g.globalAlpha = 1;
     }
   }
@@ -717,6 +766,8 @@ export class Arena {
       drillX: -60,
       born: this.t,
       allBroken: false,
+      hot: [], // the HOT walls after the planned ones (spawnHot)
+      heat: 0, // how many HOT walls came so far
     };
     if (this.theaterBusy()) this.request('prefill');
     else {
@@ -732,7 +783,7 @@ export class Arena {
     P.cascadeT = 0.05;
     P.firstAt = this.t;
     if (this.scene === 'prefill') this.sfx.firstToken();
-    const left = P.walls.filter((w) => !w.broken).length;
+    const left = P.walls.filter((w) => !w.broken).length + P.hot.length;
     this.lockUntil = this.t + 0.35 + left * 0.08;
     // the prefill is over: the model has started its answer. The first token we can show may come much later
     // (a thinking block without text), so this is not called FIRST TOKEN (main.js logs that when it arrives)
@@ -755,28 +806,71 @@ export class Arena {
     });
   }
 
+  // the wall the drill is on: the first planned wall still standing, then the HOT walls
+  prefillWall() {
+    const P = this.pf;
+    if (!P) return null;
+    return P.walls.find((w) => !w.broken) || P.hot[0] || null;
+  }
+
+  // the planned walls are all broken and the prefill still runs: HOT walls come from the right, one after
+  // another, each thicker and hotter than the last, so the drill never stops at a wall that does not break.
+  // The n-th takes the drill 0.45 × 1.2^n s (2.4 s at most) without taps; it is wider (96 px at most) and its
+  // colour goes from red to orange to yellow to white.
+  spawnHot() {
+    const P = this.pf;
+    const n = P.heat++;
+    const secs = Math.min(2.4, 0.45 * Math.pow(1.2, n));
+    const hp = P.dps * P.speedMul * secs;
+    const last = P.hot[P.hot.length - 1];
+    P.hot.push({
+      hot: true,
+      n,
+      label: `HOT ${n + 1}`,
+      tokens: 0,
+      cached: false,
+      maxHp: hp,
+      hp,
+      color: `hsl(${Math.min(55, n * 5)},95%,${Math.min(90, 45 + n * 3.5)}%)`,
+      broken: false,
+      flash: 0,
+      cracks: makeCracks(),
+      x: Math.max(this.w + 12, last ? last.x + last.w + 10 : 0),
+      w: Math.min(96, 24 + n * 6),
+    });
+  }
+
   damageWall(w, dmg) {
     const P = this.pf;
-    const alive = P.walls.filter((x) => !x.broken);
-    const isLast = alive[alive.length - 1] === w;
-    const floor = isLast && !P.done ? w.maxHp * 0.07 : 0;
     const before = w.hp;
-    w.hp = Math.max(floor, w.hp - dmg);
-    P.crunched += before - w.hp;
+    w.hp = Math.max(0, w.hp - dmg);
+    if (!w.hot) P.crunched += before - w.hp;
     if (w.hp <= 0) this.breakWall(w);
   }
 
   breakWall(w) {
     if (w.broken) return;
     const P = this.pf;
-    P.crunched += w.hp;
+    if (!w.hot) P.crunched += w.hp;
     w.hp = 0;
     w.broken = true;
+    if (w.hot) P.hot.splice(P.hot.indexOf(w), 1);
     const top = this.h * 0.2;
     const bottom = this.h - 18;
     const cx = w.x + w.w / 2;
     const cy = (top + bottom) / 2;
     if (this.scene !== 'prefill') return; // hidden behind another scene: break silently
+    if (w.hot) {
+      // a HOT wall bursts into embers; the drill goes on into the next one
+      const q = Math.min(10, w.n);
+      this.spawn(cx, cy, 30 + q * 3, { kind: 'debris', colors: [w.color, '#ff3b5c', '#2b1d4a', '#fff3c4'], speed: 360 + q * 20, size: 4, g: 900, life: 1.4, angle: 0, spread: Math.PI * 1.4, w: w.w, h: bottom - top });
+      this.spawn(cx, cy, 16 + q * 2, { colors: ['#fff3c4', '#ffd23f', '#ff8a3d'], speed: 260, g: -60, life: 0.9, size: 2, angle: -Math.PI / 2, spread: 2.2, w: w.w, h: bottom - top });
+      this.sfx.wallBreak(false);
+      this.shake = Math.max(this.shake, 6 + q * 0.6);
+      this.ring(cx, cy, 60 + q * 8, w.color, 0.35, 4);
+      this.pop(cx, top - 10, w.label, w.color, 15 + Math.min(8, q));
+      return;
+    }
     this.spawn(cx, cy, w.cached ? 40 : 34, {
       kind: w.cached ? 'spark' : 'debris',
       colors: w.cached ? [C.cyan, '#fff', '#bdf3ff'] : [w.color, '#2b1d4a', C.ink],
@@ -797,14 +891,28 @@ export class Arena {
   updatePrefill(dt) {
     const P = this.pf;
     P.walls.forEach((w) => (w.flash = Math.max(0, w.flash - dt * 4)));
-    const cur = P.walls.find((w) => !w.broken);
+    P.hot.forEach((w) => (w.flash = Math.max(0, w.flash - dt * 4)));
+    const planned = P.walls.some((w) => !w.broken);
+    // past the planned walls and the prefill goes on: three HOT walls are always on the way
+    if (!P.done && !planned) while (P.hot.length < 3) this.spawnHot();
+    if (P.hot.length) {
+      // the drill moves back to 42 % of the width (the view follows it) and the HOT walls line up at its tip,
+      // sliding in from the right
+      if (!planned) P.drillX += (this.w * 0.42 - P.drillX) * Math.min(1, dt * 1.5);
+      let tx = P.drillX + 4;
+      for (const w of P.hot) {
+        w.x += (tx - w.x) * Math.min(1, dt * 9);
+        tx = w.x + w.w + 10;
+      }
+    }
+    const cur = this.prefillWall();
     if (!cur) {
       P.allBroken = true;
       P.drillX += dt * 900;
       return;
     }
     const target = cur.x - 4;
-    P.drillX += (target - P.drillX) * Math.min(1, dt * 10);
+    if (!cur.hot) P.drillX += (target - P.drillX) * Math.min(1, dt * 10);
     if (P.done) {
       P.cascadeT -= dt;
       if (P.cascadeT <= 0) {
@@ -820,11 +928,10 @@ export class Arena {
     if (this.scene === 'prefill') {
       if (!cur.cached) this.sfx.grind();
       else this.sfx.wallHit(true);
-    }
-    if (this.scene === 'prefill') {
-      this.spawn(cur.x, this.h * 0.2 + (this.h - 38 - this.h * 0.2) / 2 + (Math.random() - 0.5) * 16, 2, {
-        colors: [C.lemon, C.orange, '#fff'],
-        speed: 260,
+      const heat = cur.hot ? Math.min(6, 1 + cur.n * 0.5) : 0;
+      this.spawn(cur.x, this.h * 0.2 + (this.h - 38 - this.h * 0.2) / 2 + (Math.random() - 0.5) * 16, 2 + Math.round(heat), {
+        colors: cur.hot ? ['#fff3c4', '#ffd23f', cur.color] : [C.lemon, C.orange, '#fff'],
+        speed: 260 + heat * 30,
         angle: Math.PI,
         spread: 1.6,
         g: 500,
@@ -837,10 +944,10 @@ export class Arena {
   clickPrefill(x, y, crit) {
     const P = this.pf;
     if (!P) return 0;
-    const cur = P.walls.find((w) => !w.broken);
+    const cur = this.prefillWall();
     const drill = this.econ.effect('drill');
     if (cur) {
-      this.damageWall(cur, (cur.maxHp * 0.08 + 30) * drill * (crit ? 4 : 1));
+      this.damageWall(cur, (cur.maxHp * (cur.hot ? 0.12 : 0.08) + 30) * drill * (crit ? 4 : 1));
       cur.flash = 1;
       this.sfx.wallHit(cur.cached, true);
       this.shake = Math.max(this.shake, crit ? 9 : 4);
@@ -861,11 +968,60 @@ export class Arena {
     g.fillStyle = 'rgba(255,255,255,0.05)';
     g.fillRect(0, bottom, this.w, 1);
 
-    for (const w of P.walls) {
+    // HOT walls: lines rush past from right to left (the drill goes forward), and a glow at the tip grows with
+    // the heat
+    if (P.hot.length && !this.reduceMotion) {
+      const heat = Math.min(1, 0.3 + P.heat * 0.07);
+      g.save();
+      g.globalCompositeOperation = 'lighter';
+      const glow = g.createRadialGradient(P.drillX, top + hgt / 2, 0, P.drillX, top + hgt / 2, hgt * (0.5 + heat * 0.4));
+      glow.addColorStop(0, `rgba(255,140,60,${0.35 * heat})`);
+      glow.addColorStop(1, 'rgba(255,60,40,0)');
+      g.fillStyle = glow;
+      g.fillRect(0, top - 20, this.w, hgt + 40);
+      g.strokeStyle = `rgba(255,190,120,${0.18 + 0.2 * heat})`;
+      g.lineWidth = 1.5;
+      for (let i = 0; i < 12; i++) {
+        const len = 30 + ((i * 37) % 50);
+        const x = this.w + 40 - ((this.t * (700 + i * 40) + i * 173) % (this.w + 120));
+        const y = top + ((i * 61) % 100) / 100 * hgt;
+        g.beginPath();
+        g.moveTo(x, y);
+        g.lineTo(x + len, y);
+        g.stroke();
+      }
+      g.restore();
+    }
+
+    for (const w of P.hot.length ? P.walls.concat(P.hot) : P.walls) {
       if (w.broken) continue;
       const dmg = 1 - w.hp / w.maxHp;
       g.save();
-      if (w.cached) {
+      if (w.hot) {
+        // a HOT wall: glowing bricks, darker at the back
+        const grad = g.createLinearGradient(w.x, 0, w.x + w.w, 0);
+        grad.addColorStop(0, '#fff3c4');
+        grad.addColorStop(0.15, w.color);
+        grad.addColorStop(1, '#4a0f1c');
+        g.shadowColor = w.color;
+        g.shadowBlur = 10 + Math.min(14, w.n * 1.5);
+        g.fillStyle = grad;
+        g.fillRect(w.x, top, w.w, hgt);
+        g.shadowBlur = 0;
+        g.strokeStyle = 'rgba(40,0,10,0.45)';
+        g.lineWidth = 1;
+        for (let y = top + 14, row = 0; y < bottom; y += 14, row++) {
+          g.beginPath();
+          g.moveTo(w.x, y);
+          g.lineTo(w.x + w.w, y);
+          g.stroke();
+          const off = row % 2 ? w.w * 0.5 : w.w * 0.25;
+          g.beginPath();
+          g.moveTo(w.x + off, y - 14);
+          g.lineTo(w.x + off, y);
+          g.stroke();
+        }
+      } else if (w.cached) {
         g.fillStyle = 'rgba(79,216,255,0.13)';
         g.fillRect(w.x, top, w.w, hgt);
         g.strokeStyle = 'rgba(79,216,255,0.85)';
@@ -897,7 +1053,8 @@ export class Arena {
         }
       }
       const n = Math.ceil(dmg * w.cracks.length);
-      g.strokeStyle = w.cached ? 'rgba(255,255,255,0.8)' : '#0b0717';
+      // a HOT wall's cracks glow; on the white-hot ones they are dark, to be seen
+      g.strokeStyle = w.hot ? (w.n >= 8 ? '#8a2a10' : '#fff3c4') : w.cached ? 'rgba(255,255,255,0.8)' : '#0b0717';
       g.lineWidth = 1.6;
       for (let i = 0; i < n; i++) {
         const pts = w.cracks[i];
@@ -917,7 +1074,7 @@ export class Arena {
       g.fillStyle = C.dim;
       g.font = `9px ${FONT_MONO}`;
       g.textAlign = 'center';
-      g.fillText(fmt(w.tokens), w.x + w.w / 2, top - 13);
+      if (!w.hot) g.fillText(fmt(w.tokens), w.x + w.w / 2, top - 13);
       g.translate(w.x + w.w / 2, top + hgt / 2);
       g.rotate(-Math.PI / 2);
       g.font = `${Math.round(clamp(w.w * 0.42, 9, 14))}px ${FONT_DISPLAY}`;
@@ -967,7 +1124,7 @@ export class Arena {
     g.fillText('BREAKTHROUGH', 12, 24);
     g.font = `10px ${FONT_MONO}`;
     g.fillStyle = C.dim;
-    g.fillText(`CRUNCH ${fmt(P.crunched)} / ${fmt(P.total)} tok · DRILL x${P.speedMul.toFixed(2)}`, 12, 40);
+    g.fillText(`CRUNCH ${fmt(P.crunched)} / ${fmt(P.total)} tok · DRILL x${P.speedMul.toFixed(2)}${P.heat ? ` · HOT ${P.heat}` : ''}`, 12, 40);
     if (P.cachedTok) g.fillText(`GLASS ✧ = likely prefix-cache hit (${fmt(P.cachedTok)} tok)`, 12, 53);
     // what a tap does is said under the arena (syncTapHint)
   }
@@ -975,7 +1132,8 @@ export class Arena {
   // ── thinking: deep dive ─────────────────────────────────────────────
   ensureThink() {
     // open / startedAt / blockTok: the thinking block in progress (main.js: thinkStart / thinkEnd) and its tokens
-    if (!this.th) this.th = { nodes: [], tokens: 0, text: '', rot: 0, energy: 0, acc: 0, buf: '', seen: new Map(), pending: [], words: [], nextWord: 0, insights: 0, milestone: 0, open: false, startedAt: 0, blockTok: 0, pulseN: 0, coreHit: 0 };
+    // spin: the extra turn speed (rad/s) that taps add (THINK_SPIN)
+    if (!this.th) this.th = { nodes: [], tokens: 0, text: '', rot: 0, energy: 0, acc: 0, buf: '', seen: new Map(), pending: [], words: [], nextWord: 0, insights: 0, milestone: 0, open: false, startedAt: 0, blockTok: 0, pulseN: 0, coreHit: 0, spin: 0 };
     return this.th;
   }
 
@@ -1064,7 +1222,8 @@ export class Arena {
 
   updateThink(dt) {
     const T = this.th;
-    T.rot += dt * (0.22 + T.energy * 0.9);
+    T.rot += dt * (0.22 + T.energy * 0.9 + T.spin);
+    T.spin *= Math.pow(0.5, dt / THINK_SPIN.half);
     T.energy *= Math.pow(0.55, dt);
     T.coreHit = Math.max(0, T.coreHit - dt * 3);
     // thinking without text: the core keeps breathing, and every 2.5 s a pulse (a soft ping and a ring)
@@ -1078,7 +1237,7 @@ export class Arena {
         if (!this.reduceMotion) this.ring(this.w / 2, this.h * 0.5, Math.min(this.w, this.h) * 0.36, C.grape, 1.1, 2);
       }
     }
-    if (this.scene === 'think') this.sfx.humLevel(T.energy);
+    if (this.scene === 'think') this.sfx.humLevel(T.energy, T.spin / THINK_SPIN.max);
     // release harvested words one at a time; they spiral into the core and get absorbed
     if (T.pending.length && this.t >= T.nextWord && T.words.length < 9) {
       T.nextWord = this.t + 0.22;
@@ -1097,9 +1256,11 @@ export class Arena {
     }
   }
 
-  // a star near the finger pops (worth 2); anywhere else the tap goes to the core in the middle, which flares
+  // a star near the finger pops (worth 2); anywhere else the tap goes to the core in the middle, which flares.
+  // Every tap also spins the network faster (THINK_SPIN); when the taps stop it slows down again.
   clickThink(x, y) {
     const T = this.ensureThink();
+    T.spin = Math.min(this.reduceMotion ? 1 : THINK_SPIN.max, T.spin + THINK_SPIN.add + T.spin * THINK_SPIN.grow);
     let best = -1;
     let bd = 34 * 34;
     T.nodes.forEach((n, i) => {
@@ -1167,6 +1328,24 @@ export class Arena {
     }
     g.save();
     g.globalCompositeOperation = 'lighter';
+    // spun fast by taps: each star leaves a streak back along its turn
+    if (T.spin > 1.2 && !this.reduceMotion && T.nodes.length) {
+      const lag = Math.min(0.7, T.spin * 0.06);
+      const cosB = Math.cos(T.rot - lag);
+      const sinB = Math.sin(T.rot - lag);
+      g.strokeStyle = `rgba(200,180,255,${Math.min(0.5, (T.spin - 1.2) * 0.08)})`;
+      g.lineWidth = 1.5;
+      g.beginPath();
+      for (const n of T.nodes) {
+        const x1 = n.x * cosB - n.z * sinB;
+        const z1 = n.x * sinB + n.z * cosB;
+        const y1 = n.y * cosT - z1 * sinT;
+        const p = 2.4 / (2.4 + n.y * sinT + z1 * cosT);
+        g.moveTo(n.sx, n.sy);
+        g.lineTo(cx + x1 * R * p, cy + y1 * R * p);
+      }
+      g.stroke();
+    }
     g.lineWidth = 1;
     for (let i = 1; i < T.nodes.length; i++) {
       const a = T.nodes[i];
@@ -1205,7 +1384,7 @@ export class Arena {
 
     g.fillStyle = '#fff';
     g.beginPath();
-    g.arc(cx, cy, 4 + T.energy * 7 + T.coreHit * 5, 0, TAU);
+    g.arc(cx, cy, 4 + T.energy * 7 + T.coreHit * 5 + T.spin * 0.6, 0, TAU);
     g.fill();
 
     // a thinking block that sends no text: how long it has been thinking (the seconds only)
@@ -1703,7 +1882,7 @@ export class Arena {
     if (c.multi >= 2) this.pop(this.w * 0.62, 52, `MULTICAST ×${c.multi}`, C.pink, 20);
   }
 
-  // the stamp landed: pay out, celebrate
+  // the stamp landed: the card fires its spell (castSpell), which pays out where it lands
   completeCard(c, ok) {
     const T = this.tl;
     T.lastResultAt = this.t;
@@ -1713,18 +1892,15 @@ export class Arena {
       const bytes = res.output.length;
       const el = Math.max(0, res.at - (c.workStart || res.at));
       const over = el > 3 ? 1 + Math.min(2, (el - 3) * 0.2) : 1;
-      const castMult = CAST[T.cast.stage].mult; // the CAST CHAIN raises every card's release too
-      const mult = (1 + 0.5 * c.charge) * (1 + 0.15 * (c.chain - 1)) * over * castMult;
+      const castM = castMult(T.cast.steps); // the CAST CHAIN raises every card's release too
+      const mult = (1 + 0.5 * c.charge) * (1 + 0.15 * (c.chain - 1)) * over * castM;
       const size = Math.min(1, Math.log2(1 + bytes / 64) / 8);
       const amount = Math.ceil((3 + Math.log2(1 + bytes / 64)) * this.econ.effect('dividend') * mult);
-      this.sfx.spellRelease(c.r.tier, size);
-      this.spawn(b.cx, b.cy, 40, { colors: [c.r.color, '#fff', C.lemon], speed: 340, g: 0, life: 0.6 });
-      this.ring(b.cx, b.cy, Math.min(b.w, b.h) * 0.6, c.r.color, 0.45, 6);
       this.ring(c.px, c.py, 70, c.r.color, 0.35, 4);
-      const tags = [c.charge >= 0.5 ? `CHARGE ×${(1 + 0.5 * c.charge).toFixed(1)}` : '', over > 1 ? `OVERCHANNEL ×${over.toFixed(1)}` : '', c.chain >= 2 ? `CHAIN ×${(1 + 0.15 * (c.chain - 1)).toFixed(2)}` : '', castMult > 1 ? `CAST ×${castMult}` : ''].filter(Boolean).join('  ');
+      const tags = [c.charge >= 0.5 ? `CHARGE ×${(1 + 0.5 * c.charge).toFixed(1)}` : '', over > 1 ? `OVERCHANNEL ×${over.toFixed(1)}` : '', c.chain >= 2 ? `CHAIN ×${(1 + 0.15 * (c.chain - 1)).toFixed(2)}` : '', castM > 1 ? `CAST ×${fmtMult(castM)}` : ''].filter(Boolean).join('  ');
       if (tags) this.pop(b.cx, b.y + b.h - 6, tags, C.lemon, 11);
-      this.loot(amount, b.cx, b.cy, Math.min(12, 3 + Math.round(Math.log2(1 + amount))));
-      if (c.grand) this.grandRelease(c);
+      const grand = c.grand || 0;
+      this.castSpell(c, { amount, size, tier: c.r.tier, color: c.r.color, grand, bonus: grand ? grandBonus(grand, this.econ.effect('dividend')) : 0 });
     } else {
       this.sfx.fizzle();
       this.shake = Math.max(this.shake, 7);
@@ -1856,23 +2032,253 @@ export class Arena {
     }
   }
 
-  // the result of a grown spell: it is released, and pays out by the stage it reached (grandBonus)
-  grandRelease(c) {
-    const s = c.grand;
-    const bonus = grandBonus(s, this.econ.effect('dividend'));
-    const col = stepColor(Math.min(5, Math.ceil(s * 0.66)), this.t);
+  // the spell a finished card fires. Orbs fly from the caster and land on the stage (spellLand pays there). The
+  // longer the tool ran (p = the GRAND CAST stage it reached), the bigger the spell:
+  //   p 0  one orb, a rune circle where it lands      p 1+  one more orb per stage (5 at most), a bigger circle
+  //   p 2+ a pillar of light on the spot              p 4+  meteors (one more per stage)
+  //   p 6+ lightning and a circle the size of the arena   p 8+  a rain of stars
+  // o: { amount, size, tier, color, grand, bonus }. With reduced motion it lands at once, without the pictures.
+  castSpell(c, o) {
     const b = this.stageBox();
-    this.sfx.grandRelease(s);
-    this.celebrate(Math.min(5, 1 + Math.ceil(s / 2)), 'SPELL RELEASE!', { sub: `GRAND CAST LV ${s} · +${fmt(bonus)} ◆`, color: col, rainbow: s >= 6, x: b.cx, y: b.cy, kind: 'money' });
-    this.pop(b.cx, b.cy - 20, `+${fmt(bonus)}`, C.lemon, 26 + Math.min(6, s) * 4);
-    if (!this.reduceMotion) {
-      this.flashAll = Math.max(this.flashAll, 0.25 + Math.min(6, s) * 0.04);
-      this.shake = Math.max(this.shake, 8 + Math.min(6, s) * 2);
-      this.hitstopReq(0.08 + Math.min(6, s) * 0.01);
-      for (let i = 0; i < Math.min(4, 1 + Math.floor(s / 2)); i++) this.ring(b.cx, b.cy, Math.max(this.w, this.h) * (0.4 + i * 0.25), i % 2 ? '#fff' : col, 0.6 + i * 0.15, 6 - i);
-      this.spawn(b.cx, b.cy, 30 + Math.min(6, s) * 12, { colors: ['#ffd23f', '#fff3a8', '#e09f1c'], kind: 'coin', speed: 420 + s * 30, g: 700, life: 1.6 });
+    const p = o.grand;
+    const col = p ? stepColor(Math.min(5, Math.ceil(p * 0.66)), this.t) : o.color;
+    this.sfx.spellFire(p);
+    if (this.reduceMotion) {
+      this.spellLand({ x: b.cx, y: b.cy, col, o });
+      return;
     }
-    this.loot(bonus, b.cx, b.cy, Math.min(20, 6 + s * 2), C.lemon);
+    const orbs = 1 + Math.min(4, p);
+    const travel = 0.3 + Math.min(6, p) * 0.05;
+    for (let i = 0; i < orbs; i++) {
+      const side = i % 2 ? 1 : -1;
+      const lift = 50 + 34 * Math.ceil(i / 2);
+      const x1 = b.cx + (i ? (Math.random() - 0.5) * b.w * 0.5 : 0);
+      const y1 = b.cy + (i ? (Math.random() - 0.5) * b.h * 0.4 : 0);
+      this.spells.push({ type: 'orb', born: this.t + i * 0.07, dur: travel, x0: c.px + 20, y0: c.py, x1, y1, cx: (c.px + x1) / 2, cy: Math.min(c.py, y1) + side * lift - (i ? 0 : lift), col: i ? (i % 2 ? '#ffffff' : col) : col, size: 5 + Math.min(6, p) * 1.2, o: i ? null : o });
+    }
+  }
+
+  // the main orb landed: the payout, the burst, and the parts of the spell its stage has (castSpell)
+  spellLand(S) {
+    const o = S.o;
+    const p = o.grand;
+    const { x, y, col } = S;
+    const b = this.stageBox();
+    const W = this.w;
+    const H = this.h;
+    this.sfx.spellRelease(o.tier, o.size);
+    this.loot(o.amount, x, y, Math.min(12, 3 + Math.round(Math.log2(1 + o.amount))));
+    if (!this.reduceMotion) {
+      const q = Math.min(6, p);
+      this.spawn(x, y, 40 + q * 10, { colors: [o.color, '#fff', C.lemon], speed: 340 + q * 40, g: 0, life: 0.6 + q * 0.05 });
+      this.ring(x, y, Math.min(b.w, b.h) * 0.6, o.color, 0.45, 6);
+      this.shake = Math.max(this.shake, 4 + q * 1.5);
+      this.spells.push({ type: 'circle', born: this.t, dur: 0.9 + Math.min(8, p) * 0.22, x, y, r: Math.min(b.w, b.h) * (0.3 + q * 0.06), col });
+      if (p >= 2) this.spells.push({ type: 'pillar', born: this.t, dur: 0.7 + Math.min(8, p) * 0.12, x, y, w: 24 + Math.min(8, p) * 9, col });
+      if (p >= 4) {
+        for (let i = 0; i < Math.min(8, p - 2); i++) {
+          const x1 = x + (Math.random() - 0.5) * b.w * 0.8;
+          const y1 = y + (Math.random() - 0.3) * b.h * 0.5;
+          this.spells.push({ type: 'meteor', born: this.t + 0.12 + i * 0.15, dur: 0.42, x0: x1 + W * 0.35 + Math.random() * 60, y0: -40, x1, y1, col, size: 7 + Math.random() * 5 });
+        }
+      }
+      if (p >= 6) {
+        this.spells.push({ type: 'sigil', born: this.t, dur: 2.4, x: W / 2, y: H / 2, r: Math.max(W, H) * 0.55, col });
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * TAU + Math.random() * 0.5;
+          this.spells.push({ type: 'bolt', born: this.t + 0.05 + i * 0.07, dur: 0.38, pts: jagged(x, y, x + Math.cos(a) * Math.max(W, H), y + Math.sin(a) * Math.max(W, H), 12, 34), col });
+        }
+      }
+      if (p >= 8) this.spells.push({ type: 'rain', born: this.t + 0.3, dur: 2.6, col, acc: 0 });
+    }
+    if (p) this.grandRelease(p, o.bonus, x, y, col);
+  }
+
+  // the result of a grown spell (GRAND CAST stage s): the words, the sound, and the bonus by the stage (grandBonus)
+  grandRelease(s, bonus, x, y, col) {
+    this.sfx.grandRelease(s);
+    this.celebrate(Math.min(5, 1 + Math.ceil(s / 2)), 'SPELL RELEASE!', { sub: `GRAND CAST LV ${s} · +${fmt(bonus)} ◆`, color: col, rainbow: s >= 6, x, y, kind: 'money' });
+    this.pop(x, y - 20, `+${fmt(bonus)}`, C.lemon, 26 + Math.min(6, s) * 4);
+    if (!this.reduceMotion) {
+      this.flashAll = Math.max(this.flashAll, 0.25 + Math.min(6, s) * 0.05);
+      this.shake = Math.max(this.shake, 8 + Math.min(6, s) * 2);
+      this.hitstopReq(0.08 + Math.min(6, s) * 0.015);
+      for (let i = 0; i < Math.min(4, 1 + Math.floor(s / 2)); i++) this.ring(x, y, Math.max(this.w, this.h) * (0.4 + i * 0.25), i % 2 ? '#fff' : col, 0.6 + i * 0.15, 6 - i);
+      this.spawn(x, y, 30 + Math.min(6, s) * 12, { colors: ['#ffd23f', '#fff3a8', '#e09f1c'], kind: 'coin', speed: 420 + s * 30, g: 700, life: 1.6 });
+    }
+    this.loot(bonus, x, y, Math.min(20, 6 + s * 2), C.lemon);
+  }
+
+  updateSpells(dt) {
+    const S = this.spells;
+    for (let i = S.length - 1; i >= 0; i--) {
+      const s = S[i];
+      const k = (this.t - s.born) / s.dur;
+      if (k < 0) continue;
+      if (s.type === 'orb') {
+        if (k < 1) {
+          const e = k * k;
+          const u = 1 - e;
+          const px = u * u * s.x0 + 2 * u * e * s.cx + e * e * s.x1;
+          const py = u * u * s.y0 + 2 * u * e * s.cy + e * e * s.y1;
+          if (Math.random() < 0.7) this.spawn(px, py, 1, { colors: [s.col, '#fff'], speed: 50, g: 0, life: 0.35, size: 1.6 });
+          continue;
+        }
+        S.splice(i, 1);
+        if (s.o) this.spellLand({ x: s.x1, y: s.y1, col: s.col, o: s.o });
+        else {
+          this.spawn(s.x1, s.y1, 14, { colors: [s.col, '#fff'], speed: 220, g: 0, life: 0.45 });
+          this.ring(s.x1, s.y1, 50, s.col, 0.3, 3);
+        }
+        continue;
+      }
+      if (s.type === 'meteor' && k >= 1) {
+        S.splice(i, 1);
+        this.sfx.impact({ power: 0.45 });
+        this.spawn(s.x1, s.y1, 26, { kind: 'debris', colors: ['#ff8a3d', '#ff3b5c', '#fff3a8', '#2b1d4a'], speed: 380, g: 900, life: 1.1, size: 3.5 });
+        this.spawn(s.x1, s.y1, 18, { colors: ['#fff', '#ffd23f', s.col], speed: 300, g: 0, life: 0.5 });
+        this.ring(s.x1, s.y1, 90, '#ff8a3d', 0.4, 5);
+        this.shake = Math.max(this.shake, 9);
+        this.flashAll = Math.max(this.flashAll, 0.12);
+        continue;
+      }
+      if (s.type === 'rain' && k < 1) {
+        s.acc += dt * 45;
+        while (s.acc >= 1) {
+          s.acc -= 1;
+          this.spawn(Math.random() * this.w * 1.2, -10, 1, { colors: [s.col, '#fff', C.lemon], speed: 520, angle: Math.PI / 2 + 0.35, spread: 0.15, g: 120, life: 1.5, size: 2.2 });
+        }
+      }
+      if (k >= 1) S.splice(i, 1);
+    }
+  }
+
+  drawSpells(g) {
+    const t = this.t;
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    g.lineCap = 'round';
+    for (const s of this.spells) {
+      const k = (t - s.born) / s.dur;
+      if (k < 0 || k > 1) continue;
+      if (s.type === 'orb') {
+        // the orb and its trail along the curve (it speeds up as it goes)
+        for (let j = 5; j >= 0; j--) {
+          const e = Math.max(0, k - j * 0.035) ** 2;
+          const u = 1 - e;
+          const px = u * u * s.x0 + 2 * u * e * s.cx + e * e * s.x1;
+          const py = u * u * s.y0 + 2 * u * e * s.cy + e * e * s.y1;
+          g.globalAlpha = j ? 0.45 * (1 - j / 6) : 1;
+          g.fillStyle = j ? s.col : '#fff';
+          g.beginPath();
+          g.arc(px, py, s.size * (j ? 1 - j * 0.12 : 0.75), 0, TAU);
+          g.fill();
+          if (!j) {
+            g.globalAlpha = 0.35;
+            g.fillStyle = s.col;
+            g.beginPath();
+            g.arc(px, py, s.size * 2.4, 0, TAU);
+            g.fill();
+          }
+        }
+      } else if (s.type === 'circle' || s.type === 'sigil') {
+        // a rune circle on the spot it hit (sigil: the size of the arena, slower and fainter)
+        const big = s.type === 'sigil';
+        const grow = ease(Math.min(1, k * (big ? 2 : 3.5)));
+        const r = s.r * (0.3 + 0.7 * grow);
+        g.globalAlpha = (big ? 0.4 : 0.85) * (k > 0.6 ? (1 - k) / 0.4 : 1);
+        g.strokeStyle = s.col;
+        g.save();
+        g.translate(s.x, s.y);
+        g.rotate(t * (big ? -0.4 : 1.4));
+        g.lineWidth = big ? 3 : 2.5;
+        g.beginPath();
+        g.arc(0, 0, r, 0, TAU);
+        g.stroke();
+        g.lineWidth = 1.5;
+        g.beginPath();
+        g.arc(0, 0, r * 0.8, 0, TAU);
+        g.stroke();
+        for (let tri = 0; tri < 2; tri++) {
+          g.beginPath();
+          for (let i = 0; i <= 3; i++) {
+            const a = (i / 3) * TAU + (tri * Math.PI) / 3;
+            if (i) g.lineTo(Math.cos(a) * r * 0.8, Math.sin(a) * r * 0.8);
+            else g.moveTo(Math.cos(a) * r * 0.8, Math.sin(a) * r * 0.8);
+          }
+          g.stroke();
+        }
+        g.fillStyle = s.col;
+        g.font = `${Math.round(clamp(r * 0.12, 9, 22))}px ${FONT_DISPLAY}`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        const n = big ? 24 : 12;
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * TAU;
+          g.fillText(RUNE_GLYPHS[i % RUNE_GLYPHS.length], Math.cos(a) * r * 0.9, Math.sin(a) * r * 0.9);
+        }
+        g.restore();
+      } else if (s.type === 'pillar') {
+        // a pillar of light from the top of the arena down onto the spot
+        const a = Math.sin(Math.PI * k);
+        const w = s.w * (0.5 + 0.5 * a);
+        const gr = g.createLinearGradient(s.x - w / 2, 0, s.x + w / 2, 0);
+        gr.addColorStop(0, 'rgba(255,255,255,0)');
+        gr.addColorStop(0.3, s.col);
+        gr.addColorStop(0.5, '#ffffff');
+        gr.addColorStop(0.7, s.col);
+        gr.addColorStop(1, 'rgba(255,255,255,0)');
+        g.globalAlpha = 0.75 * a;
+        g.fillStyle = gr;
+        g.fillRect(s.x - w / 2, 0, w, s.y + 12);
+        g.globalAlpha = 0.6 * a;
+        g.fillStyle = '#fff';
+        g.beginPath();
+        g.ellipse(s.x, s.y + 8, w * 0.9, w * 0.22, 0, 0, TAU);
+        g.fill();
+      } else if (s.type === 'meteor') {
+        // a burning rock that falls fast onto the stage, its tail behind it
+        const e = k ** 1.5;
+        const px = s.x0 + (s.x1 - s.x0) * e;
+        const py = s.y0 + (s.y1 - s.y0) * e;
+        const dx = s.x1 - s.x0;
+        const dy = s.y1 - s.y0;
+        const L = Math.hypot(dx, dy) || 1;
+        const tail = 70 + 50 * k;
+        const tx = px - (dx / L) * tail;
+        const ty = py - (dy / L) * tail;
+        const gr = g.createLinearGradient(tx, ty, px, py);
+        gr.addColorStop(0, 'rgba(255,90,40,0)');
+        gr.addColorStop(1, 'rgba(255,170,60,0.9)');
+        g.globalAlpha = 1;
+        g.strokeStyle = gr;
+        g.lineWidth = s.size * 1.4;
+        g.beginPath();
+        g.moveTo(tx, ty);
+        g.lineTo(px, py);
+        g.stroke();
+        g.fillStyle = '#fff3c4';
+        g.beginPath();
+        g.arc(px, py, s.size * 0.8, 0, TAU);
+        g.fill();
+        g.globalAlpha = 0.4;
+        g.fillStyle = '#ff8a3d';
+        g.beginPath();
+        g.arc(px, py, s.size * 2, 0, TAU);
+        g.fill();
+      } else if (s.type === 'bolt') {
+        // lightning from the spot to the edge of the arena, flickering
+        g.globalAlpha = (1 - k) * (0.55 + 0.45 * Math.random());
+        for (const [lw, c] of [[5, s.col], [1.6, '#fff']]) {
+          g.strokeStyle = c;
+          g.lineWidth = lw;
+          g.beginPath();
+          s.pts.forEach(([px, py], i) => (i ? g.lineTo(px, py) : g.moveTo(px, py)));
+          g.stroke();
+        }
+      }
+    }
+    g.restore();
   }
 
   // the GRAND CAST itself, by stage, growing between stages too (k = stage + how far to the next):
@@ -2021,10 +2427,11 @@ export class Arena {
   }
 
   // the needle game on the caster's ring. A hit (GOOD in the zone, PERFECT in its core) adds to the CAST CHAIN:
-  // each step multiplies the hits' Cr and the card's release, and the hit gets heavier (hit-stop, flash, rings,
-  // a bigger label, a sound that climbs and fills out). The needle speeds up a little and stops at an easy
-  // pace; the zone narrows a little. A miss halves the chain and still pays a small GRAZE. A tap while the ring
-  // is locked (just after a hit or miss), or with no card on the ring, is a plain strike.
+  // a GOOD half a step, a PERFECT a whole step, and each whole step multiplies the hits' Cr and the card's
+  // release by CAST_STEP. The hit gets heavier with the stage (hit-stop, flash, rings, a bigger label, a sound
+  // that climbs and fills out). The needle speeds up a little and stops at an easy pace; the zone narrows a
+  // little. A miss (GRAZE) takes CAST_GRAZE steps away and still pays a little. A tap while the ring is locked
+  // (just after a hit or miss), or with no card on the ring, is a plain strike.
   clickTool(x, y) {
     const c = this.focusCast();
     if (!c || this.t < c.lockUntil) return { base: this.tapBase() };
@@ -2036,11 +2443,17 @@ export class Arena {
     const div = this.econ.effect('dividend');
     if (d <= c.zone.w / 2) {
       const perfect = d <= c.zone.core / 2;
-      K.chain++;
-      K.best = Math.max(K.best, K.chain);
-      const s = castStage(K.chain);
-      const up = s > K.stage;
-      K.stage = s;
+      K.half += perfect ? 2 : 1;
+      K.row++;
+      const steps = castSteps(K.half);
+      const stepUp = steps > K.steps;
+      K.steps = steps;
+      K.best = Math.max(K.best, steps);
+      const m = castMult(steps);
+      const stage = castStage(steps);
+      const up = stage > K.stage;
+      K.stage = stage;
+      const s = Math.min(5, stage); // the size of the effects and the sound stop growing at stage 5
       c.streak = perfect ? c.streak + 1 : 0;
       c.charge = Math.min(6, c.charge + (perfect ? 1 : 0.5));
       // next zone lands a little ahead of the needle (in its direction of travel) so attempts come quickly
@@ -2053,7 +2466,7 @@ export class Arena {
       c.hitAt = this.t;
       c.hitPerfect = perfect;
       const col = perfect ? C.lemon : stepColor(s, this.t);
-      this.sfx.castHit(perfect ? 'perfect' : 'good', K.chain, s);
+      this.sfx.castHit(perfect ? 'perfect' : 'good', K.row, s);
       if (!this.reduceMotion) {
         this.hitstopReq(perfect ? 0.09 : 0.05);
         this.flashAll = Math.max(this.flashAll, perfect ? 0.22 : 0.1);
@@ -2064,18 +2477,22 @@ export class Arena {
         if (perfect) this.ring(nx, ny, 120 + s * 20, '#fff', 0.45, 2);
       }
       this.pop(nx, ny - 40, perfect ? 'PERFECT!' : 'GOOD', col, (perfect ? 20 : 16) + s * 3);
-      if (K.chain >= 2) this.pop(c.px, Math.max(24, c.py - R - 22), `${t('arena.cast.chain', { n: K.chain })} ×${CAST[s].mult}`, stepColor(s, this.t), 14 + s * 2);
+      if (stepUp) this.pop(c.px, Math.max(24, c.py - R - 22), `CAST ×${fmtMult(m)}`, stepColor(s, this.t), 14 + s * 2);
       if (perfect) this.econ.stat('perfects', 1);
-      if (up) this.celebrate(s, `CAST CHAIN ×${CAST[s].mult}!`, { sub: t('arena.cast.chain', { n: K.chain }), color: stepColor(s, this.t), rainbow: s >= 5, x: c.px, y: c.py, kind: s % 2 ? 'card' : 'special' });
-      return { base: (perfect ? 3 + c.charge : 2) * div, mult: CAST[s].mult, at: { x: nx, y: ny }, fx: 'light' };
+      if (up) this.celebrate(s, `CAST CHAIN ×${fmtMult(m)}!`, { sub: t('arena.cast.steps', { n: steps }), color: stepColor(s, this.t), rainbow: s >= 5, x: c.px, y: c.py, kind: s % 2 ? 'card' : 'special' });
+      return { base: (perfect ? 3 + c.charge : 2) * div, mult: m, at: { x: nx, y: ny }, fx: 'light' };
     }
-    // a miss: the chain is halved (not lost), a small GRAZE still pays, and the ring locks only briefly
-    K.chain = Math.floor(K.chain / 2);
-    K.stage = castStage(K.chain);
+    // a miss: CAST_GRAZE steps are taken away (not below 0), a small GRAZE still pays, the ring locks briefly
+    const lost = K.steps - castSteps(K.half - CAST_GRAZE * 2);
+    K.half = Math.max(K.half % 2, K.half - CAST_GRAZE * 2);
+    K.steps = castSteps(K.half);
+    K.stage = castStage(K.steps);
+    K.row = 0;
     c.streak = 0;
     c.lockUntil = this.t + 0.25;
-    this.sfx.castHit('miss', K.chain, K.stage);
+    this.sfx.castHit('miss', 0, Math.min(5, K.stage));
     this.pop(nx, ny - 40, 'GRAZE', C.dim, 14);
+    if (lost > 0) this.pop(c.px, Math.max(24, c.py - R - 22), `CAST ×${fmtMult(castMult(K.steps))}`, C.dim, 14);
     return { base: Math.ceil(div), at: { x: nx, y: ny }, fx: 'light' };
   }
 
@@ -2345,6 +2762,7 @@ export class Arena {
     g.textBaseline = 'alphabetic';
     const tags = [c.phase === 'work' ? (el < 10 ? `${el.toFixed(1)}s` : fmtSecs(el)) : 'RESOLVING'];
     if (c.grand) tags.push(`LV ${c.grand}`);
+    if (this.tl.cast.steps > 0) tags.push(`CAST ×${fmtMult(castMult(this.tl.cast.steps))}`);
     if (c.charge > 0) tags.push(`${'◆'.repeat(Math.floor(c.charge))}${c.charge % 1 ? '◇' : ''}`);
     // the running time grows with the wait, so it can be read from across the room (or on a phone)
     const big = c.phase === 'work' && el >= 3;
@@ -2399,13 +2817,21 @@ export class Arena {
     g.shadowBlur = 10 + 10 * near;
     arc(R, c.zone.a - c.zone.core / 2, c.zone.a + c.zone.core / 2);
     g.shadowBlur = 0;
-    // the CAST CHAIN meter around the outside
-    const next = CAST[s + 1];
-    const frac = next ? (K.chain - CAST[s].at) / (next.at - CAST[s].at) : 1;
-    if (K.chain > 0) {
-      g.strokeStyle = col;
-      g.lineWidth = 4;
-      arc(R + lw / 2 + 5, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(frac, 0, 1));
+    // the CAST CHAIN meter around the outside: one slot per step of the stage (CAST_STAGE); a GOOD fills half a
+    // slot, a PERFECT a whole one
+    const inStage = (K.steps % CAST_STAGE) + (K.half % 2) * 0.5;
+    const gap = 0.12;
+    const span = TAU / CAST_STAGE - gap;
+    g.lineWidth = 4;
+    for (let i = 0; i < CAST_STAGE; i++) {
+      const a0 = -Math.PI / 2 + (i / CAST_STAGE) * TAU + gap / 2;
+      g.strokeStyle = 'rgba(255,255,255,0.14)';
+      arc(R + lw / 2 + 5, a0, a0 + span);
+      const f = clamp(inStage - i, 0, 1);
+      if (f > 0) {
+        g.strokeStyle = col;
+        arc(R + lw / 2 + 5, a0, a0 + span * f);
+      }
     }
     // the needle: trail, a dark-outlined bar, a round head
     const dir = Math.sign(c.omega) || 1;
@@ -3299,7 +3725,7 @@ export class Arena {
       g.textAlign = 'center';
       g.font = `12px ${FONT_DISPLAY}`;
       g.fillStyle = C.dim;
-      g.fillText(`NEXT ▶ ${ph.title}`, bp.x, bp.y + 40);
+      glyphText(g, `NEXT ▶ ${ph.title}`, bp.x, bp.y + 40);
     }
 
     this.armory.draw(g);
@@ -3353,7 +3779,7 @@ export class Arena {
         g.font = `11px ${FONT_DISPLAY}`;
         g.textAlign = 'center';
         g.textBaseline = 'middle';
-        g.fillText(WEAPON_ICON[m.weapon] || '•', 0, 1);
+        glyphText(g, WEAPON_ICON[m.weapon] || '•', 0, 1);
       } else if (m.status === 'done' || m.status === 'failed') {
         const sc = back((this.t - m.at) / 0.35);
         g.scale(sc, sc);
@@ -5461,13 +5887,12 @@ export class Arena {
     g.font = `13px ${FONT_DISPLAY}`;
     const title = E ? (E.titan ? '⚠ MERGE TITAN' : '⚠ BOSS ENCOUNTER') : { judge: 'JUDGEMENT', merge: 'MERGE TITAN' }[P.stage] || 'RAID FIELD';
     g.fillStyle = E ? C.red : STAGE_INFO[P.stage] ? STAGE_INFO[P.stage].color : C.pink;
-    g.fillText(title, 12, 22);
-    const tx = 12 + g.measureText(title).width + 10;
+    const tx = 12 + glyphText(g, title, 12, 22) + 10;
     const fighting = lanes.filter((L) => this.pmLive(L)).length;
     const done = lanes.filter((L) => L.status === 'completed').length;
     g.font = `10px ${E ? FONT_DISPLAY : FONT_MONO}`;
     g.fillStyle = E ? E.color : C.dim;
-    g.fillText(E ? (E.titan ? `⛙ ${(P.titan && P.titan.n) || ''}` : E.name || '') : `${fighting ? `⚔ ${fighting}  ` : ''}✓ ${done}/${lanes.length}`, tx, 21);
+    glyphText(g, E ? (E.titan ? `⛙ ${(P.titan && P.titan.n) || ''}` : E.name || '') : `${fighting ? `⚔ ${fighting}  ` : ''}✓ ${done}/${lanes.length}`, tx, 21);
     // phase brackets
     let i0 = 0;
     const levels = [...new Set(lanes.map((L) => L.level))];
@@ -5647,7 +6072,7 @@ export class Arena {
           g.font = `${Math.round(clamp(R, 9, 14))}px ${FONT_DISPLAY}`;
           g.fillStyle = boss.color;
           g.globalAlpha = 0.6 + 0.4 * Math.sin(now * 6);
-          g.fillText('⚠', mx + R + 8, mid - R * 0.5);
+          glyphText(g, '⚠', mx + R + 8, mid - R * 0.5);
           g.globalAlpha = 1;
         }
       }
@@ -5798,7 +6223,7 @@ export class Arena {
         g.font = `9px ${FONT_MONO}`;
         g.fillStyle = C.dim;
         const deps = L.deps.length ? L.deps.join(', ') : '…';
-        g.fillText(fitText(g, `⛓ ${t('party.arena.waitsFor', { list: deps })}`, (x1 - x0) * 0.5), (hx + mx) / 2, mid + 3);
+        glyphText(g, fitText(g, `⛓ ${t('party.arena.waitsFor', { list: deps })}`, (x1 - x0) * 0.5), (hx + mx) / 2, mid + 3);
       }
     }
     if (L.status === 'blocked') {
@@ -5819,7 +6244,7 @@ export class Arena {
         g.textAlign = 'center';
         g.font = `9px ${FONT_MONO}`;
         g.fillStyle = C.red;
-        g.fillText(`⛓ ${t('party.arena.blocked')}`, (hx + mx) / 2, mid + 3);
+        glyphText(g, `⛓ ${t('party.arena.blocked')}`, (hx + mx) / 2, mid + 3);
       }
     }
     // dependencies done: the fog lifts in one bright sweep
@@ -5881,10 +6306,10 @@ export class Arena {
         g.fillText('✗', ex, mid);
       } else if (L.status === 'blocked' || L.status === 'cancelled') {
         g.fillStyle = C.dim;
-        g.fillText(L.status === 'blocked' ? '⛓' : '■', ex, mid);
+        glyphText(g, L.status === 'blocked' ? '⛓' : '■', ex, mid);
       } else {
         g.fillStyle = C.dim;
-        g.fillText(L.locked ? '⛓' : '…', ex, mid);
+        glyphText(g, L.locked ? '⛓' : '…', ex, mid);
       }
       g.textBaseline = 'alphabetic';
     }
@@ -6038,7 +6463,7 @@ export class Arena {
     g.font = `7px ${FONT_DISPLAY}`;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.fillText(Hh.glyph || '◆', 0, -14.5);
+    glyphText(g, Hh.glyph || '◆', 0, -14.5);
     g.restore();
     // shield arm
     g.fillStyle = col;
@@ -6882,7 +7307,7 @@ export class Arena {
       g.lineWidth = 4;
       g.lineJoin = 'round';
       g.strokeStyle = '#0b0717';
-      const txt = `${L.rank.from} → ${L.rank.to} ⬆`;
+      const txt = `${L.rank.from} → ${L.rank.to} ▲`; // ▲, not ⬆: drawn as text, ⬆ would be a colour emoji
       g.strokeText(txt, 0, 0);
       g.fillStyle = RANK_COLORS[L.rank.to] || C.lemon;
       g.fillText(txt, 0, 0);
@@ -7171,7 +7596,7 @@ export class Arena {
     g.textAlign = 'left';
     g.font = `13px ${FONT_DISPLAY}`;
     g.fillStyle = C.red;
-    g.fillText('⚠ BOSS ENCOUNTER', 12, 22);
+    glyphText(g, '⚠ BOSS ENCOUNTER', 12, 22);
     g.textAlign = 'right';
     g.font = `11px ${FONT_DISPLAY}`;
     g.fillStyle = E.color;
@@ -7640,9 +8065,11 @@ export class Arena {
   // nothing more). Matches click() / clickXxx below and the rapid repeat in frame().
   tapHint() {
     const strike = { tap: 'arena.tap.strike', hold: null }; // every scene pays: a plain strike where nothing else is
+    // a Cr game covers the idle arena (casino.js): its own line
+    if (this.hintOver && this.scene === 'idle') return this.hintOver;
     switch (this.scene) {
       case 'prefill':
-        return { tap: this.pf && this.pf.walls.some((w) => !w.broken) ? 'arena.tap.prefill' : 'arena.tap.prefillDone', hold: 'arena.tap.rapid' };
+        return { tap: this.prefillWall() ? 'arena.tap.prefill' : 'arena.tap.prefillDone', hold: 'arena.tap.rapid' };
       case 'think':
         return { tap: this.th && this.th.nodes.length ? 'arena.tap.think' : 'arena.tap.thinkCore', hold: null };
       case 'write':
@@ -7934,6 +8361,7 @@ export class Arena {
     if (this.pm) this.pmUpdate(simDt, dt);
     if (this.enc) this.updateEncounter(dt);
     this.updateTools(dt);
+    if (this.spells.length) this.updateSpells(simDt);
     this.updateWait();
     this.updateClear();
     this.updateParts(simDt);
@@ -8012,6 +8440,7 @@ export class Arena {
         break;
     }
     if (this.waitShown()) this.drawWait(g);
+    if (this.spells.length) this.drawSpells(g);
     this.drawParts(g);
     this.drawImpacts(g);
     this.drawRush(g);
@@ -8066,7 +8495,7 @@ export class Arena {
     if (tier >= 5) return true; // the rainbow stages cycle their colours
     if (this.wipe > 0 || this.flashAll > 0 || this.hitstop > 0 || this.shake > 0.3 || this.hold || this.shieldFx) return true;
     if (Math.abs(this.recoil.x) + Math.abs(this.recoil.y) > 0.2) return true;
-    if (this.parts.length || this.rings.length || this.pops.length || this.impacts.length) return true;
+    if (this.parts.length || this.rings.length || this.pops.length || this.impacts.length || this.spells.length) return true;
     if (this.idle.kick > 0.02) return true; // typing: the crystal answers each key
     if (this.rush.n >= 3 && this.t - this.rush.at <= RUSH_WINDOW) return true; // the TAP RUSH bar runs down
     if (this.scene === 'idle') return false;

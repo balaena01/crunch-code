@@ -11,6 +11,7 @@ import path from 'node:path';
 import { keyed } from './i18n.js';
 import { REPLY_LANGS, isReplyLang } from './languages.js';
 import { envOf, envKey } from './env.js';
+import { usageWayOf } from './usage-way.js';
 
 // where everything is kept: CRUNCH_DATA_DIR, or ~/.crunch-code
 function pickDataDir() {
@@ -400,6 +401,8 @@ export class Settings {
         locked: p.locked,
         customModels: p.customModels,
         models: p.models,
+        // how USAGE reads it (server/usage-way.js): shown on the card in OPTIONS → MODELS
+        usageWay: usageWayOf({ kind: p.kind, baseURL: p.baseURL, hasKey: !!p.apiKey }),
       })),
       presets: PRESETS,
       models: this.models(),

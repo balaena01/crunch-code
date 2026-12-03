@@ -1,4 +1,4 @@
-// Phones: three pages side by side, swiped with the browser's own scroll snapping.
+// Phones: three pages side by side, turned by a swipe (below: "turning the pages"; moved with transforms, not scrolled).
 //   MENU (swipe right) ← LOG + input, where you start → STATUS (swipe left): くじら + COMBO, quest log, and the
 //   arena at the bottom, where the thumb reaches (side by side when the phone is held sideways, style.css)
 // The desktop elements are moved into the pages and back again, so nothing is built twice.
@@ -12,11 +12,14 @@
 // The arena is a page away, so a sent prompt points at it ("ARENA ▶", tap or swipe) and a finished turn
 // seen from the arena points back ("◀ 結果"). With settings.autoArena the pages turn by themselves.
 // The pages go round: a swipe left on STATUS brings the MENU in from the right, a swipe right on the MENU brings
-// STATUS in from the left (settle). The Cr is on the LOG bar and the STATUS page too (main.js hudFrame).
+// STATUS in from the left. The Cr is on the LOG bar and the STATUS page too (main.js hudFrame).
 import { t } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
-const SETTLE_MS = 140; // no scroll for this long: the pages stopped (iOS sends no scrollend)
+const TURN_MS = 280; // a page turn from one page to the next (a shorter way takes less)
+const FLICK = 0.15; // px per ms: a swipe this fast turns the page however short it was (from FLICK_MIN px on)
+const FLICK_MIN = 16;
+const DRAG = 8; // px the finger moves before the swipe counts (sideways: the pages; up or down: the page's scroll)
 
 export class Mobile {
   constructor({ onLayout } = {}) {
@@ -43,32 +46,28 @@ export class Mobile {
     this.tickerEl.hidden = true;
     this.tickerEl.innerHTML = '<i></i><span class="m-ticker-text"></span>';
     this.tickerEl.addEventListener('click', () => this.go(1));
-    // the pages go round: once they stop moving (no scroll for SETTLE_MS, no finger on them), settle() puts them in
-    // the order before · now · after
-    this.settleT = 0;
-    this.touching = false;
-    const later = () => {
-      clearTimeout(this.settleT);
-      this.settleT = setTimeout(() => this.settle(), SETTLE_MS);
-    };
-    this.pager.addEventListener(
-      'scroll',
-      () => {
-        this.onPage();
-        later();
-      },
-      { passive: true },
-    );
-    this.pager.addEventListener('touchstart', () => (this.touching = true), { passive: true });
-    for (const type of ['touchend', 'touchcancel'])
-      this.pager.addEventListener(
-        type,
-        () => {
-          this.touching = false;
-          later();
-        },
-        { passive: true },
-      );
+    // turning the pages (see below): the finger, and a trackpad's sideways swipe on a narrow computer window
+    this.x = 0;
+    this.W = 0;
+    this.w = [0, 0, 0];
+    this.menuEnd = false;
+    this.anim = 0;
+    this.drag = null;
+    this.pager.addEventListener('touchstart', (e) => this.touchStart(e), { passive: true });
+    // not passive: a sideways swipe takes the touch (preventDefault), so the page under it does not scroll too
+    this.pager.addEventListener('touchmove', (e) => this.touchMove(e), { passive: false });
+    this.pager.addEventListener('touchend', (e) => this.touchEnd(e), { passive: true });
+    this.pager.addEventListener('touchcancel', (e) => this.touchEnd(e, true), { passive: true });
+    this.pager.addEventListener('wheel', (e) => this.wheel(e), { passive: true });
+    window.addEventListener('resize', () => {
+      if (!this.on || this.drag) return;
+      this.stop();
+      this.measure();
+      this.x = this.restX(this.cur);
+      this.place();
+    });
+    // for the scripts that look at each page (scripts/sweep.mjs, readme-shots.mjs): this page, at once
+    this.pager.goPage = (i) => this.go(i, false);
     $('m-open-menu').addEventListener('click', () => this.go(0));
     $('m-open-side').addEventListener('click', () => this.go(2));
     $('m-scrim').addEventListener('click', () => this.go(1));
@@ -107,11 +106,9 @@ export class Mobile {
     const root = document.documentElement;
     // back to the computer layout first, then into the new one
     root.classList.remove('is-mobile', 'is-narrow');
-    // the pages in their first order again (settle changes it)
-    for (const p of this.panes) {
-      p.style.order = '';
-      p.classList.remove('snap-end');
-    }
+    // the pages where CSS puts them (turning moves them with transforms)
+    this.stop();
+    for (const p of this.panes) p.style.transform = '';
     for (const [el, ph] of this.homes) {
       ph.parentNode.insertBefore(el, ph);
       ph.remove();
@@ -140,7 +137,6 @@ export class Mobile {
       this.cur = -1;
       requestAnimationFrame(() => {
         this.go(this.want, false);
-        this.onPage();
         if (this.onLayout) this.onLayout();
       });
     } else {
@@ -238,49 +234,215 @@ export class Mobile {
     el.hidden = false;
   }
 
+  // ── turning the pages ──
+  // The three pages are boxes moved with transforms, not a strip the browser scrolls and snaps (its snapping fought
+  // the pages going round: a short quick swipe across the MENU could spring back). The page in view (cur) has its
+  // left edge at this.x on the screen; the page before it sits right on its left, the page after it right on its
+  // right: MENU → LOG → STATUS → MENU … A finger moves them; when it lifts, its speed and its way pick the page:
+  // faster than FLICK turns the page however short the swipe, else a quarter of the screen does. That page becomes
+  // the page in view at once and slides to its place (TURN_MS at most, less for a shorter way), so a next swipe,
+  // however soon, finds a page on both sides and goes on from where the pages are (nothing jumps). Up and down
+  // swipes stay the browser's (the LOG's scroll); a sideways swipe on something that scrolls sideways (a code block)
+  // scrolls it while it can. Every move tells main.js (a 'scroll' event on the pager: arena.checkSeen)
   go(i, smooth = true) {
     if (!this.on) return;
-    this.pager.scrollTo({ left: this.snapX(this.panes[i]), behavior: smooth && !this.reduce ? 'smooth' : 'auto' });
+    if (this.cur < 0) {
+      this.measure();
+      this.setCur(i);
+      this.x = this.restX(i);
+      this.place();
+      return;
+    }
+    this.turn(i, smooth);
   }
 
-  // the scroll position at which a page sits snapped (by its left edge, or by its right edge: .snap-end)
-  snapX(p) {
-    const max = this.pager.scrollWidth - this.pager.clientWidth;
-    const left = p.offsetLeft - this.pager.offsetLeft;
-    const x = p.classList.contains('snap-end') ? left + p.offsetWidth - this.pager.clientWidth : left;
-    return Math.max(0, Math.min(max, x));
+  next(i) {
+    return (i + 1) % 3;
   }
 
-  // The pages stopped: put them in the order before · now · after (CSS order: nothing is moved in the page, so the
-  // LOG and the arena are not built again) and set the scroll position so the page in view stays exactly where it is
-  // on the screen. So a page is always on both sides: MENU → LOG → STATUS → MENU. The MENU (86% of the screen) snaps
-  // by the edge it shows now: its left edge when the LOG peeks on its right, its right edge when it came in from the
-  // right (STATUS peeks on its left)
-  settle() {
-    if (!this.on || this.touching || this.cur < 0) return;
-    const cur = this.cur;
-    const want = [(cur + 2) % 3, cur, (cur + 1) % 3];
-    const now = [...this.panes].sort((a, b) => a.offsetLeft - b.offsetLeft).map((p) => this.panes.indexOf(p));
-    const p = this.panes[cur];
-    const screenX = p.offsetLeft - this.pager.offsetLeft - this.pager.scrollLeft; // where it is on the screen
-    if (now.join() === want.join() && Math.abs(this.snapX(p) - this.pager.scrollLeft) < 2) return;
-    want.forEach((i, k) => (this.panes[i].style.order = String(k)));
-    this.panes[0].classList.toggle('snap-end', cur === 0 && screenX > 1);
-    this.pager.scrollLeft = p.offsetLeft - this.pager.offsetLeft - screenX;
-    this.onPage();
+  prev(i) {
+    return (i + 2) % 3;
   }
 
-  onPage() {
-    const x = this.pager.scrollLeft;
-    const off = (p) => Math.abs(this.snapX(p) - x);
-    let best = 0;
-    this.panes.forEach((p, i) => {
-      if (off(p) < off(this.panes[best])) best = i;
-    });
-    if (best === this.cur) return;
+  measure() {
+    this.W = this.pager.clientWidth || window.innerWidth;
+    this.w = this.panes.map((p) => p.offsetWidth || this.W);
+  }
+
+  // where page i rests in view: its left edge at 0. The MENU (86% of the screen): at 0 when it came in from the left
+  // (the LOG peeks on its right), with its right edge at the screen's when it came in from the right (STATUS peeks)
+  restX(i) {
+    return i === 0 && this.menuEnd ? this.W - this.w[0] : 0;
+  }
+
+  // the pages where this.x says. recenter (a drag): the page over the middle of the screen becomes the page in view,
+  // so a long drag goes on through the pages
+  place({ recenter = false } = {}) {
+    for (let k = 0; recenter && k < 3; k++) {
+      const c = this.cur;
+      if (this.x + this.w[c] < this.W / 2) {
+        this.x += this.w[c];
+        this.setCur(this.next(c), 'next');
+      } else if (this.x > this.W / 2) {
+        this.x -= this.w[this.prev(c)];
+        this.setCur(this.prev(c), 'prev');
+      } else break;
+    }
+    const c = this.cur;
+    const left = [0, 0, 0];
+    left[c] = this.x;
+    left[this.next(c)] = this.x + this.w[c];
+    left[this.prev(c)] = this.x - this.w[this.prev(c)];
+    for (let i = 0; i < 3; i++) {
+      // at rest at 0: no transform (a transform would make the page the box that position: fixed menus in it use)
+      const tf = Math.abs(left[i]) < 0.5 ? '' : `translate3d(${Math.round(left[i] * 10) / 10}px, 0, 0)`;
+      if (this.panes[i].style.transform !== tf) this.panes[i].style.transform = tf;
+    }
+    this.shade(left[0]);
+    this.pager.dispatchEvent(new Event('scroll'));
+  }
+
+  // to page `to` (in a ring of three every page is next to the page in view) from where the pages are now
+  turn(to, smooth = true) {
+    this.stop();
+    if (!this.W) this.measure();
+    const c = this.cur;
+    if (to !== c) {
+      if (to === this.next(c)) {
+        this.x += this.w[c];
+        this.setCur(to, 'next');
+      } else {
+        this.x -= this.w[to];
+        this.setCur(to, 'prev');
+      }
+    }
+    const goal = this.restX(to);
+    if (!smooth || this.reduce || Math.abs(goal - this.x) < 0.5) {
+      this.x = goal;
+      this.place();
+      return;
+    }
+    const from = this.x;
+    const ms = Math.max(120, Math.min(TURN_MS, (Math.abs(goal - from) / this.W) * TURN_MS * 1.2));
+    const t0 = performance.now();
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / ms);
+      this.x = from + (goal - from) * (1 - Math.pow(1 - k, 3));
+      this.place();
+      this.anim = k < 1 ? requestAnimationFrame(step) : 0;
+    };
+    this.anim = requestAnimationFrame(step);
+  }
+
+  stop() {
+    if (this.anim) cancelAnimationFrame(this.anim);
+    this.anim = 0;
+  }
+
+  touchStart(e) {
+    this.drag = null;
+    if (!this.on || e.touches.length !== 1) return;
+    const p = e.touches[0];
+    // pts: where the finger was, and when (from the touch on: a short quick swipe may bring only one or two moves,
+    // a busy page gets them merged)
+    // (one clock for all of them: performance.now; an event's timeStamp may come from another one)
+    this.drag = { x0: p.clientX, y0: p.clientY, lastX: p.clientX, mode: null, start: this.cur, pts: [[p.clientX, performance.now()]], target: e.target };
+  }
+
+  touchMove(e) {
+    const d = this.drag;
+    if (!d || e.touches.length !== 1) return;
+    const p = e.touches[0];
+    if (!d.mode) {
+      const dx = p.clientX - d.x0;
+      const dy = p.clientY - d.y0;
+      if (Math.abs(dx) < DRAG && Math.abs(dy) < DRAG) return;
+      d.mode = Math.abs(dx) > Math.abs(dy) && !this.innerTakes(d.target, dx) ? 'side' : 'other';
+      if (d.mode !== 'side') return;
+      // the pages may still be sliding from the last swipe: they stop where they are, and follow the finger from there
+      this.stop();
+      this.measure();
+      d.start = this.cur;
+      d.lastX = p.clientX;
+    }
+    if (d.mode !== 'side') return;
+    if (e.cancelable) e.preventDefault();
+    const dx = p.clientX - d.lastX;
+    d.lastX = p.clientX;
+    d.pts.push([p.clientX, performance.now()]);
+    if (d.pts.length > 12) d.pts.shift();
+    this.x += dx;
+    this.place({ recenter: true });
+  }
+
+  touchEnd(e, cancelled = false) {
+    const d = this.drag;
+    this.drag = null;
+    if (!d || d.mode !== 'side') return;
+    const last = d.pts[d.pts.length - 1];
+    const total = last[0] - d.x0; // the whole way the finger went (< 0: to the left, the page after comes in)
+    // its speed (px per ms) over its last 100 ms, or over the whole swipe when that is all there is
+    let first = d.pts.find((q) => last[1] - q[1] <= 100);
+    if (!first || last[1] - first[1] < 8) first = d.pts[0];
+    const v = last[1] > first[1] ? (last[0] - first[0]) / (last[1] - first[1]) : 0;
+    let way = 0; // -1: the page after (swiped left), 1: the page before
+    if (!cancelled) {
+      if (Math.abs(v) > FLICK && Math.abs(total) >= FLICK_MIN && Math.sign(v) === Math.sign(total)) way = v < 0 ? -1 : 1;
+      else if (Math.abs(total) > this.W / 4) way = total < 0 ? -1 : 1;
+    }
+    // from the page the swipe began on; a drag over more than a page ends on the page over the middle
+    let to = way < 0 ? this.next(d.start) : way > 0 ? this.prev(d.start) : d.start;
+    if (Math.abs(total) > this.W * 0.9) to = way < 0 && this.x < this.restX(this.cur) ? this.next(this.cur) : way > 0 && this.x > this.restX(this.cur) ? this.prev(this.cur) : this.cur;
+    this.turn(to);
+  }
+
+  // does something under the finger scroll sideways that way (a code block, a long command)? It takes the swipe
+  innerTakes(el, dx) {
+    for (let n = el; n && n !== this.pager; n = n.parentElement) {
+      if (n.nodeType !== 1 || n.scrollWidth <= n.clientWidth + 1) continue;
+      const ox = getComputedStyle(n).overflowX;
+      if (ox !== 'auto' && ox !== 'scroll') continue;
+      if (dx < 0 && n.scrollLeft < n.scrollWidth - n.clientWidth - 1) return true;
+      if (dx > 0 && n.scrollLeft > 0) return true;
+    }
+    return false;
+  }
+
+  // a trackpad's sideways swipe (a narrow computer window in the phone layout): one page per swipe
+  wheel(e) {
+    if (!this.on || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+    const now = performance.now();
+    if (now - (this.wheelAt || 0) > 300) this.wheelSum = 0;
+    this.wheelAt = now;
+    if (now < (this.wheelHold || 0)) return;
+    this.wheelSum = (this.wheelSum || 0) + e.deltaX;
+    if (Math.abs(this.wheelSum) < 40) return;
+    this.turn(this.wheelSum > 0 ? this.next(this.cur) : this.prev(this.cur));
+    this.wheelSum = 0;
+    this.wheelHold = now + 450;
+  }
+
+  // the shade over the page that peeks next to the MENU: as dark as the MENU's share of the screen (full while the
+  // MENU is open, none once it has left), so a page that comes in from behind the MENU is never dark
+  shade(menuLeft) {
+    const w = this.w[0] || 1;
+    const seen = Math.max(0, Math.min(menuLeft + w, this.W) - Math.max(menuLeft, 0));
+    const f = Math.min(1, seen / w);
+    const v = f < 0.01 ? '0' : f.toFixed(2);
+    if (v === this.shadeV) return;
+    this.shadeV = v;
+    for (const p of [this.panes[1], this.panes[2]]) p.style.setProperty('--menu', v);
+  }
+
+  // the page in view is page i now (how: 'next' / 'prev', the way it came in: the MENU from the right rests by its
+  // right edge)
+  setCur(i, how = null) {
+    if (i === 0 && how) this.menuEnd = how === 'next';
+    if (i === this.cur) return;
+    const best = i;
     this.cur = best;
     [...$('m-dots').children].forEach((d, i) => d.classList.toggle('on', i === best));
-    // the MENU open: the page that peeks next to it is dimmed (the LOG on its right, or STATUS on its left)
+    // the MENU open: the page that peeks next to it takes a tap (back to it); how dark it is: shade()
     $('m-main').classList.toggle('dim', best === 0);
     $('m-side').classList.toggle('dim', best === 0);
     if (best === 2) this.hideFace();

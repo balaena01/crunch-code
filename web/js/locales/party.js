@@ -23,7 +23,7 @@ export default {
     'orch.swarm.agents': 'AI の人数',
     'orch.swarm.sessionModel': 'セッションのモデル',
     'orch.swarm.notReady': '準備ができていない',
-    'orch.swarm.modelsNote': 'AI ごとにモデルを選べる。自前のループのモデル・Claude Code・Codex を混ぜてよい（Gemini CLI・Grok Build はまだ）',
+    'orch.swarm.modelsNote': 'AI ごとにモデルを選べる。自前のループのモデル・Claude Code・Codex・Grok Build を混ぜてよい（Gemini CLI はまだ）',
     'orch.swarm.toastOn': '{mode} に切り替えた。次の指示が Swarm の目標になる',
     // a Swarm in the LOG (transcript.js): its card and one line per board event
     'orch.sw.open': '{a} の作業ログを開く',
@@ -326,7 +326,7 @@ export default {
     'orch.swarm.agents': 'Agents',
     'orch.swarm.sessionModel': 'The session’s model',
     'orch.swarm.notReady': 'not ready',
-    'orch.swarm.modelsNote': 'Pick a model for each agent. Models in our own loop, Claude Code and Codex can be mixed (Gemini CLI and Grok Build not yet)',
+    'orch.swarm.modelsNote': 'Pick a model for each agent. Models in our own loop, Claude Code, Codex and Grok Build can be mixed (Gemini CLI not yet)',
     'orch.swarm.toastOn': 'Switched to {mode}: your next message is the Swarm’s goal',
     'orch.sw.open': 'Open {a}’s AGENT LOG',
     'orch.sw.branch': 'branch {branch}',

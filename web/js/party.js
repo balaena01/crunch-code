@@ -23,7 +23,7 @@ const el = (tag, cls, text) => {
   return e;
 };
 const cssq = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, '\\$&'));
-const PROVIDER_ICON = { 'claude-code': '✳', codex: '◎', grok: '✕', gemini: '✦', mock: '🤖', openai: '◇', deepseek: '🐋', ollama: '🦙' };
+const PROVIDER_ICON = { 'claude-code': '✻', codex: '◎', grok: '✕', gemini: '✦', mock: '🤖', openai: '◇', deepseek: '🐋', ollama: '🦙' };
 const PALETTE = ['#4fd8ff', '#ff4fa3', '#ffe14f', '#4fffb0', '#a37bff', '#ff8a3d', '#7af0ff', '#ff6b6b'];
 const colorOf = (s) => {
   let h = 7;

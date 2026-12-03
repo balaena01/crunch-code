@@ -77,6 +77,8 @@ function lineText(l) {
       return t('usage.line.reached', { value: l.value });
     case 'purchasedUsd':
       return t('usage.line.purchasedUsd', { value: fmtNum(l.value) });
+    case 'payg':
+      return t('usage.line.payg', { used: fmtNum(l.used), cap: fmtNum(l.cap) });
     case 'used7d':
       return [t('usage.line.used7d', { requests: fmtNum(l.requests) }), l.usd != null ? t('usage.line.used7dUsd', { usd: l.usd }) : '', l.input != null || l.output != null ? t('usage.line.used7dTok', { input: fmtTok(l.input), output: fmtTok(l.output) }) : ''].filter(Boolean).join(' · ');
     case 'balance':

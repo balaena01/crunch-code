@@ -272,6 +272,34 @@ export class OptionsMenu {
     this.row(t('opt.visual.fx'), t('opt.visual.fxHelp'), this.segmented('fx', [{ value: 0, label: 'FULL' }, { value: 1, label: 'LITE' }, { value: 2, label: 'CALM' }]));
     this.row(t('opt.visual.shake'), t('opt.visual.shakeHelp'), this.toggle('shake'));
     this.row(t('opt.visual.lowFlash'), t('opt.visual.lowFlashHelp'), this.toggle('lowFlash'));
+    // how the colour stages look (web/js/look.js): one stage fixed (AUTO: the battle's), and which stages the screen
+    // shows. Only the look: the battle's stage, the COMBO box's words and the score stay
+    const color = el('select', 'opt-select');
+    for (const [v, label] of [['auto', t('opt.visual.colorAuto')], ...[0, 1, 2, 3, 4, 5, 6].map((i) => [String(i), t(`main.stage.${i}`)])]) {
+      const o = el('option', '', label);
+      o.value = v;
+      color.appendChild(o);
+    }
+    color.value = this.prefs.colorFix == null ? 'auto' : String(this.prefs.colorFix);
+    color.addEventListener('change', () => this.set('colorFix', color.value === 'auto' ? 'auto' : Number(color.value)));
+    this.row(t('opt.visual.color'), t('opt.visual.colorHelp'), color);
+    // one check per stage from 4 COLORS to RAINBOW MAX (MONO is always shown); unchecked = colorOff
+    const stages = el('div', 'opt-inline opt-stages');
+    const off = new Set(this.prefs.colorOff || []);
+    for (let i = 1; i <= 6; i++) {
+      const lab = el('label', 'opt-check');
+      const cb = el('input');
+      cb.type = 'checkbox';
+      cb.checked = !off.has(i);
+      cb.dataset.stage = String(i);
+      cb.addEventListener('change', () => {
+        const now = [...stages.querySelectorAll('input')].filter((x) => !x.checked).map((x) => Number(x.dataset.stage));
+        this.set('colorOff', now);
+      });
+      lab.append(cb, el('span', '', t(`main.stage.${i}`)));
+      stages.appendChild(lab);
+    }
+    this.row(t('opt.visual.stages'), t('opt.visual.stagesHelp'), stages);
     this.row(t('opt.visual.kujira'), t('opt.visual.kujiraHelp'), this.toggle('kujira'));
     this.row(t('opt.visual.autoArena'), t('opt.visual.autoArenaHelp'), this.toggle('autoArena'));
   }
@@ -611,6 +639,8 @@ export class OptionsMenu {
       card.appendChild(el('div', 'hx-msg', t('opt.hx.noModels')));
     }
     if (h.error) card.appendChild(el('div', 'hx-msg bad', h.error));
+    // how USAGE reads this harness (server/usage.js harnessItem)
+    if (h.installed) card.appendChild(el('div', 'pv-usage', t(`opt.hx.usage.${h.id}`)));
     return card;
   }
 
@@ -672,6 +702,8 @@ export class OptionsMenu {
       }
       if (!p.models.length) chips.appendChild(el('span', 'opt-dim', t('opt.pv.noModels')));
       card.appendChild(chips);
+      // how USAGE reads this provider (server/usage-way.js: by the host of its base URL, not by its name)
+      if (p.usageWay) card.appendChild(el('div', 'pv-usage', t(`opt.pv.usage.${p.usageWay}`)));
       return card;
     }
     // ── edit form ──

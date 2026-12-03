@@ -355,9 +355,9 @@ const dirOk = (d) => {
   }
 };
 
-// where equipment works: our agent loop, the mock, Claude Code (--mcp-config) and Codex (-c mcp_servers…, asking
-// first); the ACP CLIs (Grok, Gemini) keep their own MCP setup
-const equipWorksFor = (model) => !model || model.provider !== 'harness' || model.harness === 'claude-code' || model.harness === 'codex';
+// where equipment works: our agent loop, the mock, Claude Code (--mcp-config), Codex (-c mcp_servers…, asking
+// first), Grok Build and Gemini CLI (MCP servers in their ACP session/new; they ask first)
+const equipWorksFor = (model) => !model || model.provider !== 'harness' || ['claude-code', 'codex', 'grok', 'gemini'].includes(model.harness);
 
 export class SessionStore {
   // runner({ messages, emit, signal, approve, workspace, model, effort }) runs one turn
@@ -860,8 +860,8 @@ export class SessionStore {
     s.unseen = false;
     const mark = s.messages.length;
     // a harness reads its own instruction files (CLAUDE.md / AGENTS.md); ours are for our agent loop
-    // the equipment: our agent loop, the mock, Claude Code and Codex wear it (the ACP CLIs keep their own MCP
-    // setup); only our loop reads the listing reminder (the harnesses see the MCP tools themselves)
+    // the equipment: our agent loop, the mock and every harness wear it (equipWorksFor); only our loop reads the
+    // listing reminder (the harnesses see the MCP tools themselves)
     const kit = equipWorksFor(model) && this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: s.workspace }) : null;
     // the reminders our loop reads (AGENTS.md, the rules and prohibitions, date / branch) and the prompt. The first
     // prompt of a new session waits for the prohibition suggestions first (server/rules-suggest.js), so the items

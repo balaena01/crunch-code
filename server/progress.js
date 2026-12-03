@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import * as P from '../web/js/progress-core.js';
-import { scoreOf, GOALS, goalStepOf, goalThreshold } from '../web/js/battle-core.js';
+import { scoreOf, GOALS, goalOf, goalStepOf, goalThreshold } from '../web/js/battle-core.js';
 
 const PUBLISH_MS = 200;
 const SAVE_MS = 400; // the server's own changes (cards, results); a page's ops are written before the answer
@@ -190,6 +190,40 @@ export class Progress {
     if (!Number.isFinite(dopa) || !Number.isFinite(life)) return 0; // never a broken value (no game limit)
     this.R.dopa = dopa;
     this.R.lifetime = life;
+    this.changed();
+    return amount;
+  }
+
+  // the idle ARENA's games (server/casino.js): Cr taken for a bet, and Cr paid back. Only the balance moves; the
+  // level (lifetime) counts what was earned, not what was won. A bet is taken whatever the balance is: it may go
+  // below 0 (a debt). stake → false only for an amount that is not a number above 0
+  stake(amount) {
+    if (!(amount > 0) || !Number.isFinite(amount)) return false;
+    const dopa = this.R.dopa - amount;
+    if (!Number.isFinite(dopa)) return false;
+    this.R.dopa = dopa;
+    this.changed();
+    return true;
+  }
+
+  // a record of the games (RECORDS): the best is kept (count: the number goes up by value). A record that is also a
+  // GOAL (web/js/battle-core.js GOALS) pays its new steps (goalsCheck)
+  casinoRecord(id, value, { count = false } = {}) {
+    const R = this.R;
+    const old = Number(R.records[id]) || 0;
+    const v = count ? old + value : Math.max(old, value);
+    if (v !== old) {
+      R.records = { ...R.records, [id]: v };
+      this.changed();
+    }
+    return goalOf(id) ? this.goalsCheck({ [id]: v }) : [];
+  }
+
+  payout(amount) {
+    if (!(amount > 0) || !Number.isFinite(amount)) return 0;
+    const dopa = this.R.dopa + amount;
+    if (!Number.isFinite(dopa)) return 0;
+    this.R.dopa = dopa;
     this.changed();
     return amount;
   }

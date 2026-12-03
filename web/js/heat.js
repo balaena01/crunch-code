@@ -13,8 +13,11 @@
 // the typing's own stage while you type, the battle's stage, the STREAK floor (5 in a row: 4 COLOR, 10: 16 COLOR,
 // 20: 256 COLOR), and an S rank's one stage more for a moment. Past RAINBOW MAX the battle's stage goes on: the
 // label says "RAINBOW MAX +2". When every session has stopped the battle holds, then cools a stage at a time.
+// What the screen shows of the stage can be fixed or kept from RAINBOW MAX (OPTIONS → VISUAL, look.js): data-tier
+// follows that, the COMBO box's label and everything else the stage itself.
 import { t } from './i18n.js';
 import * as core from './battle-core.js';
+import { lookStage } from './look.js';
 
 export const RANK_MULT = core.RANK_MULT;
 const MAX_STAGE = core.MAX_COLOR;
@@ -34,6 +37,7 @@ export class Heat {
     this.local = null; // REPLAY: a battle kept on this page only
     this.now = 0;
     this.shown = -1;
+    this.shownLook = -1; // the stage the screen shows (data-tier: look.js)
     this.shownLabel = '';
     this.total = 0; // the battle's own stage last seen (no top)
   }
@@ -176,6 +180,12 @@ export class Heat {
     return this.stage(n) >= MAX_STAGE ? n.over : 0;
   }
 
+  // OPTIONS → VISUAL changed how the stage looks: the screen again, now
+  relook() {
+    this.shownLook = -1;
+    this.apply();
+  }
+
   // called on every change and every frame: it touches the page only when the stage or its "+N" changed
   apply(by = null) {
     const n = this.numbers();
@@ -186,12 +196,15 @@ export class Heat {
     const from = this.total;
     this.total = total;
     const before = this.shown;
-    if (s !== before) {
-      this.shown = s;
+    this.shown = s;
+    // the screen: how this stage looks (look.js), written only when that changed
+    const v = lookStage(s);
+    if (v !== this.shownLook) {
+      this.shownLook = v;
       const root = this.root;
-      root.dataset.tier = String(s);
-      root.style.setProperty('--tier-color', s > 0 ? 'var(--acc)' : 'var(--line)');
-      document.body.classList.toggle('tier-rainbow', s >= 5);
+      root.dataset.tier = String(v);
+      root.style.setProperty('--tier-color', v > 0 ? 'var(--acc)' : 'var(--line)');
+      document.body.classList.toggle('tier-rainbow', v >= 5);
     }
     const key = `${s}+${over}`;
     if (key !== this.shownLabel) {

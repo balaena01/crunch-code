@@ -1,0 +1,487 @@
+// The idle ARENA's Cr games (web/js/casino.js): DOUBLE UP and HOLD'EM. The page shows them only while no AI works.
+// The server deals: the cards are drawn here (node:crypto), a card nobody may see yet never leaves the server, and
+// the Cr are taken and paid through server/progress.js (stake, payout). What is won or lost moves the balance only:
+// the level (lifetime) counts Cr earned, not Cr won. A bet is taken whatever the balance is: the Cr may go below 0
+// (a debt; the SHOP still needs the Cr there).
+//
+// One table per game for the whole record (the PC and the phone see the same one), kept in progress.json (casino).
+// Every game has an id and a step that counts its moves. A move names the step it was made on, so a move sent twice,
+// or from two pages at once, is taken once (the other gets 409 changed with the game as it is now).
+//
+//   DOUBLE UP  Two buttons. DOUBLE UP: the first one bets 1,000 Cr; each one turns the dealer's card and yours.
+//              Yours higher: the pot doubles. The same rank: it stays. Lower: it is lost. COLLECT pays the pot.
+//              A win and a loss are equally likely, so on average it neither gains nor loses. The most wins in a
+//              row is a record (RECORDS, the GOAL "DOUBLE UP").
+//   HOLD'EM    No-limit Texas Hold'em, you against the dealer at one table. The BUY-IN you choose is your stack; the
+//              dealer sits with the same. Blinds 1/100 and 1/50 of it, the button moves every hand. LEAVE (between
+//              hands) pays your stack back; the dealer out of chips pays it at once (TABLE CLEAR, counted in
+//              RECORDS); you out of chips ends the table.
+import crypto from 'node:crypto';
+
+export const DOUBLE_BET = 1000;
+export const MAX_ROUNDS = 40; // 1,000 × 2^40 is still a whole number a double holds exactly
+export const BUY_IN_PRESETS = [1000, 10000, 100000];
+export const MIN_BUY_IN = 100;
+export const MAX_BUY_IN = 1e12;
+const TRIALS = 300; // the CPU's guess of its chance to win: this many random run-outs
+const RANKS = '23456789TJQKA';
+const SUITS = 'SHDC';
+const OTHER = { you: 'cpu', cpu: 'you' };
+
+export class CasinoError extends Error {
+  constructor(status, error) {
+    super(error);
+    this.status = status;
+  }
+}
+
+// ── cards ────────────────────────────────────────────────────────────────
+// a card is 0–51: rank 2–14 (ace high), suit 0–3. The page gets names: 'AS', 'TD' (rank, suit)
+const rankOf = (c) => (c % 13) + 2;
+const suitOf = (c) => Math.floor(c / 13);
+export const cardName = (c) => RANKS[c % 13] + SUITS[suitOf(c)];
+export const cardOf = (name) => {
+  const r = RANKS.indexOf(String(name)[0]);
+  const s = SUITS.indexOf(String(name)[1]);
+  return r < 0 || s < 0 || String(name).length !== 2 ? -1 : s * 13 + r;
+};
+
+// rand(n): a whole number from 0 to n-1
+export const cryptoRand = (n) => crypto.randomInt(n);
+
+export function shuffled(rand) {
+  const d = Array.from({ length: 52 }, (_, i) => i);
+  for (let i = d.length - 1; i > 0; i--) {
+    const j = rand(i + 1);
+    [d[i], d[j]] = [d[j], d[i]];
+  }
+  return d;
+}
+
+// ── poker hands ──────────────────────────────────────────────────────────
+export const CATEGORY = ['HIGH CARD', 'ONE PAIR', 'TWO PAIR', 'THREE OF A KIND', 'STRAIGHT', 'FLUSH', 'FULL HOUSE', 'FOUR OF A KIND', 'STRAIGHT FLUSH'];
+
+function straightHigh(mask) {
+  if (mask & (1 << 14)) mask |= 1 << 1; // the ace also counts as 1 (A-2-3-4-5)
+  for (let h = 14; h >= 5; h--) {
+    const need = 0b11111 << (h - 4);
+    if ((mask & need) === need) return h;
+  }
+  return 0;
+}
+
+const pack = (cat, ks) => {
+  let v = cat;
+  for (let i = 0; i < 5; i++) v = v * 15 + (ks[i] || 0);
+  return v;
+};
+
+// the best five of 5–7 cards as one number: a larger number is the better hand, the same number a tie
+export function score(cards) {
+  const cnt = new Array(15).fill(0);
+  const suitMask = [0, 0, 0, 0];
+  const suitN = [0, 0, 0, 0];
+  let mask = 0;
+  for (const c of cards) {
+    const r = rankOf(c);
+    const s = suitOf(c);
+    cnt[r]++;
+    suitMask[s] |= 1 << r;
+    suitN[s]++;
+    mask |= 1 << r;
+  }
+  let flush = -1;
+  for (let s = 0; s < 4; s++) if (suitN[s] >= 5) flush = s;
+  if (flush >= 0) {
+    const sf = straightHigh(suitMask[flush]);
+    if (sf) return pack(8, [sf]);
+  }
+  const quads = [];
+  const trips = [];
+  const pairs = [];
+  const ranks = [];
+  for (let r = 14; r >= 2; r--) {
+    if (!cnt[r]) continue;
+    ranks.push(r);
+    if (cnt[r] === 4) quads.push(r);
+    else if (cnt[r] === 3) trips.push(r);
+    else if (cnt[r] === 2) pairs.push(r);
+  }
+  const others = (...used) => ranks.filter((r) => !used.includes(r));
+  if (quads.length) return pack(7, [quads[0], others(quads[0])[0]]);
+  if (trips.length && (trips.length > 1 || pairs.length)) return pack(6, [trips[0], Math.max(trips[1] || 0, pairs[0] || 0)]);
+  if (flush >= 0) {
+    const top = [];
+    for (let r = 14; r >= 2 && top.length < 5; r--) if (suitMask[flush] & (1 << r)) top.push(r);
+    return pack(5, top);
+  }
+  const st = straightHigh(mask);
+  if (st) return pack(4, [st]);
+  if (trips.length) return pack(3, [trips[0], ...others(trips[0]).slice(0, 2)]);
+  if (pairs.length >= 2) return pack(2, [pairs[0], pairs[1], others(pairs[0], pairs[1])[0]]);
+  if (pairs.length) return pack(1, [pairs[0], ...others(pairs[0]).slice(0, 3)]);
+  return pack(0, ranks.slice(0, 5));
+}
+
+export function handName(v) {
+  const cat = Math.floor(v / 15 ** 5);
+  if (cat === 8 && Math.floor(v / 15 ** 4) % 15 === 14) return 'ROYAL FLUSH';
+  return CATEGORY[cat];
+}
+
+// the chance (0–1) that hole + board beats one unknown hand, from random run-outs (a tie counts half)
+export function equity(hole, board, rand, trials = TRIALS) {
+  const known = new Set([...hole, ...board]);
+  const a = [];
+  for (let c = 0; c < 52; c++) if (!known.has(c)) a.push(c);
+  const k = 2 + (5 - board.length);
+  let win = 0;
+  for (let t = 0; t < trials; t++) {
+    for (let i = 0; i < k; i++) {
+      const j = i + rand(a.length - i);
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    const full = board.concat(a.slice(2, k));
+    const me = score(hole.concat(full));
+    const op = score([a[0], a[1], ...full]);
+    win += me > op ? 1 : me === op ? 0.5 : 0;
+  }
+  return win / trials;
+}
+
+// ── HOLD'EM: the betting ─────────────────────────────────────────────────
+// the blinds of a table: 1/100 and 1/50 of the BUY-IN (1,000 → 10/20)
+export const blindsOf = (buyIn) => {
+  const sb = Math.max(1, Math.round(buyIn / 100));
+  return [sb, sb * 2];
+};
+const roundUp = (n, unit) => Math.ceil(n / unit) * unit;
+
+// p still has to act on this street
+const needs = (H, p) => H.stacks[p] > 0 && (!H.acted[p] || H.bets[p] < H.bets[OTHER[p]]);
+
+function put(H, p, amount) {
+  const a = Math.max(0, Math.min(amount, H.stacks[p]));
+  H.stacks[p] -= a;
+  H.bets[p] += a;
+  H.put[p] += a;
+  return a;
+}
+
+// what RAISE makes p's bet on this street: a raise the size of the pot after calling (at least the last raise),
+// never more than the other player can still match
+export function raiseTo(H, p) {
+  const o = OTHER[p];
+  const toCall = H.bets[o] - H.bets[p];
+  const size = Math.max(H.lastRaise, H.blinds[1], H.put.you + H.put.cpu + toCall);
+  return Math.min(roundUp(H.bets[o] + size, H.blinds[0]), H.bets[o] + H.stacks[o]);
+}
+
+// p's move: fold | call (a check when there is nothing to call) | raise | allin
+function move(H, p, act) {
+  const o = OTHER[p];
+  const toCall = H.bets[o] - H.bets[p];
+  const canRaise = H.stacks[p] > toCall && H.stacks[o] > 0;
+  if ((act === 'raise' || act === 'allin') && !canRaise) act = 'call';
+  if (act === 'raise' && raiseTo(H, p) - H.bets[p] >= H.stacks[p]) act = 'allin';
+  if (act === 'fold' && toCall <= 0) act = 'call'; // nothing to call: folding gives nothing away, so it checks
+  if (act === 'fold') {
+    H.folded = p;
+    H.events.push({ who: p, act: 'fold' });
+    return;
+  }
+  if (act === 'call') {
+    const a = put(H, p, toCall);
+    H.acted[p] = true;
+    H.events.push({ who: p, act: toCall > 0 ? 'call' : 'check', amount: a, allin: H.stacks[p] === 0 });
+    return;
+  }
+  const target = act === 'allin' ? H.bets[p] + H.stacks[p] : raiseTo(H, p);
+  put(H, p, target - H.bets[p]);
+  const by = H.bets[p] - H.bets[o];
+  if (by >= H.lastRaise) H.lastRaise = by;
+  H.acted[p] = true;
+  if (by > 0) H.acted[o] = false;
+  H.events.push({ who: p, act: H.stacks[p] === 0 ? 'allin' : H.bets[o] > 0 ? 'raise' : 'bet', to: H.bets[p] });
+}
+
+// the CPU: how likely its cards win against one unknown hand, the price of a call, and a little chance
+function cpuMove(H, rand) {
+  const toCall = H.bets.you - H.bets.cpu;
+  const e = equity(H.holes.cpu, H.board, rand);
+  const odds = toCall > 0 ? toCall / (H.put.you + H.put.cpu + toCall) : 0;
+  const r = rand(1000) / 1000;
+  const canRaise = H.stacks.cpu > toCall && H.stacks.you > 0;
+  let act;
+  if (toCall <= 0) act = canRaise && ((e > 0.72 && r < 0.8) || (e > 0.55 && r < 0.4) || r < 0.07) ? 'raise' : 'call';
+  else if (e > 0.8) act = canRaise && r < 0.5 ? 'raise' : 'call';
+  else if (e > odds + 0.08) act = canRaise && e > 0.62 && r < 0.25 ? 'raise' : 'call';
+  else if (e > odds - 0.03 && r < 0.4) act = 'call';
+  else if (canRaise && r > 0.96) act = 'raise';
+  else act = 'fold';
+  if (act === 'raise' && (raiseTo(H, 'cpu') - H.bets.cpu >= H.stacks.cpu * 0.6 || (e > 0.85 && r < 0.15))) act = 'allin';
+  move(H, 'cpu', act);
+}
+
+function deal(H, n) {
+  const cards = H.deck.splice(0, n);
+  H.board.push(...cards);
+  return cards;
+}
+
+function newHand(H, rand) {
+  H.hand++;
+  H.button = H.hand === 1 ? (rand(2) ? 'you' : 'cpu') : OTHER[H.button];
+  H.deck = shuffled(rand);
+  const [a, b, c, d] = H.deck.splice(0, 4);
+  H.holes = { you: [a, c], cpu: [b, d] };
+  H.board = [];
+  H.street = 'preflop';
+  H.bets = { you: 0, cpu: 0 };
+  H.put = { you: 0, cpu: 0 };
+  H.acted = { you: false, cpu: false };
+  H.folded = null;
+  H.result = null;
+  const sb = H.button;
+  put(H, sb, H.blinds[0]);
+  put(H, OTHER[sb], H.blinds[1]);
+  H.lastRaise = H.blinds[1];
+  H.toAct = sb; // heads-up: the button posts the small blind and acts first before the flop
+  H.events.push({ act: 'hand', hand: H.hand, button: H.button });
+}
+
+const STREETS = { preflop: ['flop', 3], flop: ['turn', 1], turn: ['river', 1] };
+
+// the street is over: what one player bet beyond what the other could match goes back to them
+function endStreet(H) {
+  const diff = H.bets.you - H.bets.cpu;
+  if (diff) {
+    const p = diff > 0 ? 'you' : 'cpu';
+    H.stacks[p] += Math.abs(diff);
+    H.put[p] -= Math.abs(diff);
+  }
+  H.bets = { you: 0, cpu: 0 };
+}
+
+function finish(H, winner, { showdown = false, you = null, cpu = null } = {}) {
+  const pot = H.put.you + H.put.cpu;
+  if (winner === 'split') {
+    H.stacks.you += Math.floor(pot / 2);
+    H.stacks.cpu += pot - Math.floor(pot / 2);
+  } else H.stacks[winner] += pot;
+  const back = winner === 'you' ? pot : winner === 'split' ? Math.floor(pot / 2) : 0;
+  H.result = { winner, pot, net: back - H.put.you, showdown, you, cpu, folded: H.folded };
+  if (winner === 'you') H.won++;
+  H.street = 'done';
+  H.toAct = null;
+  H.events.push({ act: 'result', winner });
+  if (H.stacks.cpu === 0) Object.assign(H, { phase: 'over', why: 'cpuOut' });
+  else if (H.stacks.you === 0) Object.assign(H, { phase: 'over', why: 'youOut' });
+  else H.phase = 'between';
+}
+
+// runs the CPU and the dealer until it is your move or the hand is over
+function advance(H, rand) {
+  for (let guard = 0; guard < 60; guard++) {
+    if (H.folded) return finish(H, OTHER[H.folded]);
+    if (!needs(H, 'you') && !needs(H, 'cpu')) {
+      endStreet(H);
+      if (H.street === 'river') {
+        const sy = score([...H.holes.you, ...H.board]);
+        const sc = score([...H.holes.cpu, ...H.board]);
+        return finish(H, sy > sc ? 'you' : sc > sy ? 'cpu' : 'split', { showdown: true, you: handName(sy), cpu: handName(sc) });
+      }
+      const [street, n] = STREETS[H.street];
+      H.street = street;
+      H.events.push({ act: 'deal', street, cards: deal(H, n).map(cardName) });
+      // both still with chips: a new round of bets, the big blind first; else the cards are dealt to the river
+      const open = H.stacks.you > 0 && H.stacks.cpu > 0;
+      H.acted = { you: !open, cpu: !open };
+      H.lastRaise = H.blinds[1];
+      H.toAct = OTHER[H.button];
+      continue;
+    }
+    const p = needs(H, H.toAct) ? H.toAct : OTHER[H.toAct];
+    if (p === 'you') {
+      H.toAct = 'you';
+      H.phase = 'act';
+      return;
+    }
+    cpuMove(H, rand);
+    H.toAct = 'you';
+  }
+  throw new Error('hold’em: the hand did not settle');
+}
+
+// ── the tables ───────────────────────────────────────────────────────────
+const newId = () => crypto.randomBytes(6).toString('hex');
+
+export class Casino {
+  // progress: server/progress.js (R.casino keeps the tables; stake and payout move the Cr). rand: tests deal fixed cards
+  constructor(progress, { rand = cryptoRand } = {}) {
+    this.progress = progress;
+    this.rand = rand;
+  }
+
+  get tables() {
+    const R = this.progress.R;
+    if (!R.casino || typeof R.casino !== 'object') R.casino = { double: null, holdem: null };
+    return R.casino;
+  }
+
+  view() {
+    const T = this.tables;
+    return { double: viewDouble(T.double), holdem: viewHoldem(T.holdem), bet: DOUBLE_BET, presets: BUY_IN_PRESETS, minBuyIn: MIN_BUY_IN, maxBuyIn: MAX_BUY_IN, maxRounds: MAX_ROUNDS };
+  }
+
+  // a move: { game: 'double' | 'holdem', action, step, buyIn }. → the tables as they are now. The Cr may go below 0
+  // (a debt): a bet is taken whatever the balance is
+  act(body = {}) {
+    const game = body.game;
+    if (game !== 'double' && game !== 'holdem') throw new CasinoError(400, 'game: double or holdem');
+    const action = String(body.action || '');
+    const T = this.tables;
+    const cur = T[game];
+    const live = cur && !cur.done;
+    // a new DOUBLE UP only from a press made on no open game (no step): a press that names a step was made on a game,
+    // and if that game has ended since (the same press from another page lost it), it is refused, not a new bet
+    if (game === 'double' && action === 'double' && !live && body.step == null) T.double = this.startDouble();
+    else if (game === 'holdem' && action === 'start') {
+      if (live) throw new CasinoError(409, 'busy');
+      const buyIn = body.buyIn ?? BUY_IN_PRESETS[0];
+      if (!Number.isInteger(buyIn) || buyIn < MIN_BUY_IN || buyIn > MAX_BUY_IN) throw new CasinoError(400, `buyIn: a whole number from ${MIN_BUY_IN} to ${MAX_BUY_IN}`);
+      this.progress.stake(buyIn);
+      T.holdem = this.startHoldem(buyIn);
+    } else {
+      if (!live) throw new CasinoError(409, 'over');
+      if (body.step !== cur.step) throw new CasinoError(409, 'changed');
+      if (game === 'double') this.moveDouble(cur, action);
+      else this.moveHoldem(cur, action);
+      cur.step++;
+    }
+    this.progress.write(); // on disk before the page hears it
+    this.progress.publish(true);
+    return this.view();
+  }
+
+  // ── DOUBLE UP ──
+  // the first DOUBLE UP: the bet is taken and the first cards are turned at once
+  startDouble() {
+    this.progress.stake(DOUBLE_BET);
+    const D = { id: newId(), step: 1, bet: DOUBLE_BET, pot: DOUBLE_BET, round: 0, phase: 'ready', dealer: -1, card: -1, done: false };
+    this.flip(D);
+    return D;
+  }
+
+  // the dealer's card and yours: yours higher → the pot doubles; the same rank → it stays; lower → it is lost
+  flip(D) {
+    const deck = shuffled(this.rand);
+    D.dealer = deck[0];
+    D.card = deck[1];
+    const a = rankOf(D.card);
+    const b = rankOf(D.dealer);
+    if (a > b) {
+      D.pot *= 2;
+      D.round++;
+      D.phase = 'won';
+      this.progress.casinoRecord('doubleUp', D.round); // RECORDS: the most wins in a row (the GOAL "DOUBLE UP")
+    } else if (a === b) D.phase = 'draw';
+    else Object.assign(D, { phase: 'lost', lostPot: D.pot, pot: 0, done: true });
+  }
+
+  moveDouble(D, action) {
+    const open = D.phase === 'won' || D.phase === 'draw';
+    if (action === 'double') {
+      if (!open || D.round >= MAX_ROUNDS) throw new CasinoError(409, 'changed');
+      this.flip(D);
+    } else if (action === 'collect') {
+      if (!open) throw new CasinoError(409, 'changed');
+      D.paid = this.progress.payout(D.pot);
+      Object.assign(D, { phase: 'collected', done: true });
+    } else throw new CasinoError(400, 'double up: double or collect');
+  }
+
+  // ── HOLD'EM ──
+  startHoldem(buyIn) {
+    const H = { id: newId(), step: 1, buyIn, blinds: blindsOf(buyIn), hand: 0, button: 'cpu', stacks: { you: buyIn, cpu: buyIn }, events: [], phase: 'act', done: false, won: 0 };
+    newHand(H, this.rand);
+    advance(H, this.rand);
+    return H;
+  }
+
+  moveHoldem(H, action) {
+    H.events = [];
+    if (action === 'leave' || action === 'next') {
+      if (H.phase !== 'between') throw new CasinoError(409, 'changed');
+      if (action === 'leave') Object.assign(H, { phase: 'over', why: 'left' });
+      else {
+        newHand(H, this.rand);
+        advance(H, this.rand);
+      }
+    } else if (['fold', 'call', 'raise', 'allin'].includes(action)) {
+      if (H.phase !== 'act' || H.toAct !== 'you') throw new CasinoError(409, 'changed');
+      move(H, 'you', action);
+      H.toAct = 'cpu';
+      advance(H, this.rand);
+    } else throw new CasinoError(400, "hold'em: fold, call, raise, allin, next or leave");
+    if (H.phase === 'over') {
+      H.done = true;
+      if (H.stacks.you > 0) H.paid = this.progress.payout(H.stacks.you);
+      if (H.why === 'cpuOut') this.progress.casinoRecord('tableClears', 1, { count: true }); // RECORDS: TABLE CLEAR
+    }
+  }
+}
+
+// ── what a page sees (no card it may not see yet) ────────────────────────
+function viewDouble(D) {
+  if (!D) return null;
+  return {
+    id: D.id,
+    step: D.step,
+    phase: D.phase,
+    bet: D.bet,
+    pot: D.pot,
+    lostPot: D.lostPot || 0,
+    round: D.round,
+    dealer: D.dealer >= 0 ? cardName(D.dealer) : null,
+    card: D.card >= 0 ? cardName(D.card) : null,
+    paid: D.paid || 0,
+    done: D.done,
+  };
+}
+
+function viewHoldem(H) {
+  if (!H) return null;
+  const mine = H.phase === 'act' && H.toAct === 'you';
+  const toCall = mine ? H.bets.cpu - H.bets.you : 0;
+  const canRaise = mine && H.stacks.you > toCall && H.stacks.cpu > 0;
+  const rt = canRaise ? raiseTo(H, 'you') : 0;
+  const shown = H.result && H.result.showdown;
+  return {
+    id: H.id,
+    step: H.step,
+    phase: H.phase,
+    why: H.why || null,
+    hand: H.hand,
+    won: H.won,
+    button: H.button,
+    street: H.street,
+    stacks: { ...H.stacks },
+    bets: { ...H.bets },
+    pot: H.put.you + H.put.cpu,
+    board: H.board.map(cardName),
+    you: H.holes.you.map(cardName),
+    cpu: shown ? H.holes.cpu.map(cardName) : null,
+    toCall: Math.min(toCall, H.stacks.you),
+    // RAISE: the bet it makes; 0 when only ALL IN is left (the raise would take every chip) or no raise is possible
+    raiseTo: canRaise && rt - H.bets.you < H.stacks.you ? rt : 0,
+    allinTo: canRaise ? H.bets.you + H.stacks.you : 0,
+    mine,
+    result: H.result,
+    events: H.events,
+    buyIn: H.buyIn,
+    blinds: H.blinds,
+    paid: H.paid || 0,
+    done: H.done,
+  };
+}

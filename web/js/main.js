@@ -29,6 +29,7 @@ import { Mobile } from './mobile.js';
 import { DiffView } from './diffview.js';
 import { startMarquee } from './marquee.js';
 import { Heat } from './heat.js';
+import { setLook, lookStage, stagesOff } from './look.js';
 import { scoreOf, restoreAt, MAX_COLOR, GOALS, goalThreshold, gainOf } from './battle-core.js';
 import { rankOf, costOf, GROUPS } from './progress-core.js';
 import { startPushPresence, onNotificationOpen } from './push.js';
@@ -42,6 +43,7 @@ import { Hazard } from './hazard.js';
 import { CrossBoss } from './xboss.js';
 import { RulesReview } from './rules-review.js';
 import { SkillSmithUI } from './skill-smith.js';
+import { Casino } from './casino.js';
 
 // no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
 startIconizer(document.body);
@@ -126,12 +128,18 @@ const FX_LEVELS = [
   { label: 'FX: LITE', density: 0.35 },
   { label: 'FX: CALM', density: 0 },
 ];
-let settings = { volume: 0.7, muted: false, fx: 0, music: true, typingSound: true, shake: true, lowFlash: false, kujira: true, mascot: 'kujira', cast: {}, autoArena: false, alertToast: true, alertSound: true, crossCard: true, alertOS: false, titleBadge: true, voiceLang: 'auto' };
+// colorFix: OPTIONS → VISUAL's COLOR ('auto' or a stage 0 … 6), colorOff: the stages the screen does not show (1 … 6,
+// look.js; set below, so that an older saved rainbowMax: false still counts)
+let settings = { volume: 0.7, muted: false, fx: 0, music: true, typingSound: true, shake: true, lowFlash: false, kujira: true, mascot: 'kujira', cast: {}, autoArena: false, alertToast: true, alertSound: true, crossCard: true, alertOS: false, titleBadge: true, voiceLang: 'auto', colorFix: 'auto' };
 try {
   settings = { ...settings, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') };
 } catch {
   /* defaults */
 }
+// the older RAINBOW MAX switch (rainbowMax: false) becomes RAINBOW MAX turned off
+settings.colorOff = stagesOff(settings);
+delete settings.rainbowMax;
+setLook(settings); // before anything shows a colour stage
 const saveSettings = () => {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -370,6 +378,8 @@ function hudFrame(dt) {
   else hud.shown = target;
   const cr = Math.floor(hud.shown);
   if (cr !== hudLast.cr) {
+    // below 0 (a debt from the idle ARENA's games, casino.js): the number with its minus, and DEBT next to it
+    if ((cr < 0) !== (hudLast.cr < 0)) document.body.classList.toggle('in-debt', cr < 0);
     hudLast.cr = cr;
     hud.val.textContent = fmtBig(cr);
     for (const el of hud.copies) el.textContent = fmtBig(cr); // a phone's copies (index.html .m-cr-val)
@@ -455,6 +465,7 @@ function quest(icon, text, color = C.ink) {
 
 // ── arena / composer ──────────────────────────────────────────────────
 const phaseEl = $('phase');
+let casino = null; // the idle arena's TAP / DOUBLE UP / HOLD'EM (made right after the arena)
 const arena = new Arena($('arena'), {
   onCelebrate: (level, title, opts) => celebrate(level, title, opts),
   onPartyClick: () => party.reopen(),
@@ -476,8 +487,43 @@ const arena = new Arena($('arena'), {
     phaseEl.textContent = info.label;
     phaseEl.style.setProperty('--c', toVar(info.color));
     phaseEl.animate([{ transform: 'scale(1.25)' }, { transform: 'scale(1)' }], { duration: 220, easing: 'cubic-bezier(.2,1.6,.4,1)' });
+    if (casino) casino.sync();
   },
 });
+// while no AI works, the arena has three modes: TAP (as above), DOUBLE UP and HOLD'EM (casino.js, server/casino.js).
+// Typing in the input, or a turn starting, puts it back to TAP
+casino = new Casino({
+  wrap: $('arena').closest('.arena-wrap'),
+  econ,
+  sfx,
+  isIdle: () => !REPLAY && !busy && arena.scene === 'idle',
+  onMode: (mode) => (arena.hintOver = mode === 'tap' ? null : { tap: `casino.hint.${mode}`, hold: null }),
+  onTabs: (shown) => (arena.idleTop = shown ? 30 : 0),
+  flyCoins: (n, from) => flyCoins(n, from),
+  celebrate: (level, title, opts) => celebrate(level, title, opts),
+  toast: (m) => toast(m, C.orange),
+  // the dealer is the mascot (GUILD → CHARACTERS): its face at the table, its cut-ins at the big moments
+  mascot: settings.mascot || 'kujira',
+  tier: () => Number(root.dataset.tier || 0),
+  cutin: (kind, text) => cutin && cutin.show(kind, { stage: Number(root.dataset.tier || 0), text }),
+  say: (text) => kujiraSay(text),
+});
+// a few words in a bubble over くじら next to the input (the dealer of the idle arena's games). Nothing when she is
+// not on screen (a phone on another page)
+function kujiraSay(text, ms = 2200) {
+  const host = $('kujira');
+  if (!host || host.hidden || !host.offsetParent || !text) return;
+  const old = host.querySelector('.kj-bubble');
+  if (old) old.remove();
+  const b = document.createElement('div');
+  b.className = 'kj-bubble say';
+  b.setAttribute('role', 'status');
+  b.textContent = text;
+  host.appendChild(b);
+  kujira.react('peak', ms / 1000);
+  setTimeout(() => b.classList.add('out'), ms);
+  setTimeout(() => b.remove(), ms + 400);
+}
 
 // the character studio at the top of a character session's LOG (studio.js)
 const studio = new Studio($('studio'), {
@@ -638,8 +684,9 @@ function colorUp(stage, { by = null } = {}) {
     return;
   }
   const shown = Math.min(MAX_COLOR, stage);
+  const looks = lookStage(shown); // the colours of the bursts (OPTIONS → VISUAL: look.js); the words stay the stage's
   const level = soft ? 1 : shown >= 5 ? 3 : 2;
-  fx.celebrate({ x: window.innerWidth / 2, y: window.innerHeight * 0.2, level, color: C.lemon, rainbow: shown >= 5, styles: pickStyles('combo', level, shown) });
+  fx.celebrate({ x: window.innerWidth / 2, y: window.innerHeight * 0.2, level, color: C.lemon, rainbow: looks >= 5, styles: pickStyles('combo', level, looks) });
   if (!soft) appShake = Math.max(appShake, [0, 3, 5, 7, 10, 14, 18][shown]);
   paintWash(shown, tag, `BATTLE ×${fmtMult(heat.battle)}${who ? ` · ${who}` : ''}`);
 }
@@ -650,11 +697,13 @@ const WASH_CELLS = [0, 4, 16, 24, 32, 40, 48];
 function paintWash(stage, tag, sub, { long = false } = {}) {
   const wash = $('colorwash');
   if (!wash || stage <= 0) return;
+  // the band in the colours the stage looks (OPTIONS → VISUAL: look.js; MONO fixed: white cells), its words the stage's
+  stage = lookStage(stage);
   // the palette as cells: 4 / 16 hard colours, then more and more of the spectrum; RAINBOW keeps moving
   const n = WASH_CELLS[stage] || 4;
-  const FIXED = [C.ink, C.cyan, C.pink, C.lemon];
+  const FIXED = stage <= 0 ? [C.ink] : [C.ink, C.cyan, C.pink, C.lemon];
   wash.innerHTML = Array.from({ length: n }, (_, i) => {
-    const col = stage <= 1 ? FIXED[i % 4] : `hsl(${Math.round((i / n) * 360)} ${stage <= 2 ? 70 : 90}% ${stage <= 2 ? 55 : 60}%)`;
+    const col = stage <= 1 ? FIXED[i % FIXED.length] : `hsl(${Math.round((i / n) * 360)} ${stage <= 2 ? 70 : 90}% ${stage <= 2 ? 55 : 60}%)`;
     return `<i style="background:${col};animation-delay:${Math.round((i / n) * 260)}ms"></i>`;
   }).join('') + `<b class="cw-label${long ? ' cw-long' : ''}">${escHtml(tag)}<small>${escHtml(sub)}</small></b>`;
   wash.dataset.stage = String(stage);
@@ -728,7 +777,8 @@ function playBonus(r) {
     // banner on top of the band), with the celebration's sound and sparks
     lastCelebration = { at: performance.now(), level };
     sfx.celebrate(level, 'combo', {});
-    fx.celebrate({ x: window.innerWidth / 2, y: window.innerHeight * 0.32, level, color: C.lemon, rainbow: r.to.stage >= 5, styles: pickStyles('combo', level, Math.min(MAX_COLOR, r.to.stage)) });
+    const looks = lookStage(Math.min(MAX_COLOR, r.to.stage)); // as the stage looks (look.js)
+    fx.celebrate({ x: window.innerWidth / 2, y: window.innerHeight * 0.32, level, color: C.lemon, rainbow: looks >= 5, styles: pickStyles('combo', level, looks) });
     appShake = Math.max(appShake, [0, 3, 6, 10, 14, 20][level]);
     paintWash(Math.min(MAX_COLOR, r.to.stage), title, `${stageTag(r.to.stage)} · ×${fmtMult(r.from.mult)} → ×${fmtMult(r.to.mult)} · ${t('main.bonus.waited', { n: r.waited || 0 })}`, { long: true });
   }, (delay + dur) * 1000);
@@ -762,6 +812,8 @@ function goalValue(id, v) {
       return `RAINBOW MAX +${fmt(v)}`;
     case 'bonus':
       return t('main.goal.unit.stages', { n: fmt(v) });
+    case 'doubleUp':
+      return t('main.goal.unit.wins', { n: fmt(v) });
     default:
       return fmtBig(v);
   }
@@ -948,7 +1000,8 @@ const composer = new Composer({
   },
   onLine: (combo) => arena.lineAttack(combo),
   onTierUp: ({ level, label, sub, color, rainbow, x, y, kind }) => {
-    celebrate(level, label, { sub, color, rainbow, x, y: y - 40, kind, tier: level });
+    // the bursts in the colours the stage looks (OPTIONS → VISUAL: look.js), the words the stage's
+    celebrate(level, label, { sub, color, rainbow: rainbow && lookStage(level) >= 5, x, y: y - 40, kind, tier: lookStage(level) });
     if (level >= 5) cutin.show('peak', { stage: level });
   },
 });
@@ -1460,6 +1513,7 @@ function setBusy(on) {
   document.body.classList.toggle('busy', on);
   // the battle has the HUD while the AI works; the typing numbers start again from 0 after the turn (composer.js)
   if (on && !was) composer.hold();
+  if (casino) casino.sync();
   paintSendBtn();
   paintInputHint();
   renderQueue();
@@ -2437,6 +2491,7 @@ function setMascot(id) {
   cutin.load(id);
   kujira.loadPortrait(id);
   arena.loadHero(id);
+  casino.setMascot(id);
 }
 
 // the characters (for their faces in PARTY SELECT): a summary list, loaded at start and after changes
@@ -3934,6 +3989,9 @@ function renderStats() {
     ['MOST AT ONCE', fmt(econ.records.parallel || 0)],
     ['LONGEST RAINBOW', durText(econ.records.rainbow || 0)],
     ['LONGEST BATTLE', durText(econ.records.marathon || 0)],
+    // the idle ARENA's games (server/casino.js)
+    ['BEST DOUBLE UP', econ.records.doubleUp ? `×${fmtBig(2 ** econ.records.doubleUp)} · ${t('main.goal.unit.wins', { n: fmt(econ.records.doubleUp) })}` : '—'],
+    ['TABLE CLEAR', fmt(econ.records.tableClears || 0)],
   ]
     .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`)
     .join('');
@@ -4288,6 +4346,7 @@ document.addEventListener(
   true,
 );
 $('input').addEventListener('input', () => $('input').value && wakeComposer());
+$('input').addEventListener('input', () => $('input').value && casino.toTap()); // typing: the usual arena again
 $('input').addEventListener('blur', () => {
   setTimeout(() => {
     if (performance.now() - composerTouchAt < 600) return; // a composer button was tapped: stay as it is
@@ -4667,6 +4726,13 @@ function applyPref(key) {
   else if (key === 'titleBadge') updateBadge();
   else if (key === 'voiceLang') voice.lang = settings.voiceLang;
   else if (key === 'crossCard') xboss.sync({ quiet: true });
+  else if (key === 'colorFix' || key === 'colorOff') applyLook();
+}
+// how the colour stages look (look.js): the screen and the LOG's finished turns follow at once
+function applyLook() {
+  setLook(settings);
+  heat.relook();
+  transcript.relook();
 }
 const options = new OptionsMenu($('options'), {
   prefs: settings,
@@ -4815,6 +4881,7 @@ voice.lang = settings.voiceLang;
 paintSound();
 applyFx();
 applyMusic();
+applyLook();
 refreshShopBadge();
 
 async function boot() {
