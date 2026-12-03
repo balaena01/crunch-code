@@ -22,6 +22,7 @@ import { keepToolImages, pictureFromFile, imageFields } from '../tool-images.js'
 import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, safeEnv, keyShapeOf } from '../tools.js';
 import { linkSkills } from '../skills/links.js';
+import { cleanQuestions, codexAnswers } from '../questions.js';
 
 export const ID = 'codex';
 export const LABEL = 'Codex';
@@ -34,7 +35,10 @@ const POLICY = { approvalPolicy: 'on-request', approvalsReviewer: 'user' };
 // ── a small JSON-RPC peer over a child process ───────────────────────────
 class AppServer {
   // extraArgs: -c overrides (the session's equipment); env: variables to add (the equipment's values)
-  constructor(b, { cwd, extraArgs = [], env = null } = {}) {
+  // experimental: initialize with capabilities.experimentalApi (Codex sends its EXPERIMENTAL requests, such as
+  // item/tool/requestUserInput, only then)
+  constructor(b, { cwd, extraArgs = [], env = null, experimental = false } = {}) {
+    this.experimental = experimental;
     this.child = spawnBin(b, ['app-server', ...extraArgs], { cwd: cwd || process.cwd(), ...(env ? { env: { ...safeEnv(b.keep), ...env } } : {}) });
     this.nextId = 1;
     this.pending = new Map();
@@ -95,7 +99,7 @@ class AppServer {
   }
 
   async handshake() {
-    await this.request('initialize', { clientInfo: CLIENT_INFO }, 30000);
+    await this.request('initialize', { clientInfo: CLIENT_INFO, ...(this.experimental ? { capabilities: { experimentalApi: true } } : {}) }, 30000);
     this.notify('initialized');
   }
 
@@ -311,7 +315,15 @@ const DECISION = { allow: 'accept', always: 'accept', deny: 'decline' };
 // activeTurnNotSteerable (a review or compact turn), activeTurnOutputSchemaMismatch and emptyInput). Codex keeps the
 // input for the running turn and hands it to the model with its next request. A turn with an output schema (the
 // orchestrator's planner / reviewer) is never steered
-export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: false, structured: 'schema', toolsOff: true, skills: 'roots', steer: true };
+// Choice cards (server/questions.js): its request_user_input tool comes as the server request
+// item/tool/requestUserInput, answered { answers: { <question id>: { answers: [...] } } }. Codex 0.172 offers the tool
+// in Default mode (the one we use) only with the feature default_mode_request_user_input (under development, off by
+// default; -c features.default_mode_request_user_input=true turns it on), and sends the request only to a client
+// that initialized with capabilities.experimentalApi. Both checked on Codex 0.172 without a model call (codex
+// features list; experimentalFeature/list after initialize). A turn nobody can answer (a RAID worker, a Swarm agent,
+// the backstage model) gets neither, so the tool is not offered
+export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: false, structured: 'schema', toolsOff: true, skills: 'roots', steer: true, ask: 'request' };
+export const ASK_FEATURE = 'features.default_mode_request_user_input=true';
 
 // the backstage model's thread: no shell, no web search, no apps, and every MCP server and plugin of the user's own
 // Codex config turned off (config overrides on thread/start; Codex 0.172 takes them and names any it does not
@@ -340,7 +352,8 @@ export function noToolsConfig(home = process.env.CODEX_HOME || path.join(os.home
 // turn/steer (see CAPS); one Codex refuses goes back to the inbox with the rest (sessions.js makes them the next turn)
 // env: variables added to the app-server's environment (a Swarm agent's ports and name; Codex's
 // shell_environment_policy decides which of them its commands get: docs/kernel.md)
-export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '', noTools = false, skills = true, inbox = null, env = null }) {
+// ask: the session's choice cards (sessions.js ask); see CAPS
+export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '', noTools = false, skills = true, inbox = null, env = null, ask = null }) {
   const b = bin();
   if (!b) throw new Error('Codex (codex) is not installed');
   const last = messages[messages.length - 1];
@@ -348,7 +361,9 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   // the session's equipment as MCP servers Codex runs itself, asking before every use (prompt)
   const cx = equipKit && !noTools ? equipKit.codexConfig() : null;
   const asEquip = (server, tool) => (cx && cx.ids.includes(server) ? equipKit.resolve(`${server}/${tool}`) : null);
-  const s = new AppServer(b, { cwd: workspace, extraArgs: cx ? cx.args : [], env: cx || env ? { ...(env || {}), ...(cx ? cx.env : {}) } : null });
+  // its request_user_input, only where someone answers (CAPS)
+  const asks = !!ask && !noTools && !jsonSchema;
+  const s = new AppServer(b, { cwd: workspace, extraArgs: [...(cx ? cx.args : []), ...(asks ? ['-c', ASK_FEATURE] : [])], env: cx || env ? { ...(env || {}), ...(cx ? cx.env : {}) } : null, experimental: asks });
   const links = !noTools && skills !== false ? linkSkills(workspace, { native: 'agents', tag: scratch ? path.basename(scratch) : '' }) : null;
   if (links) {
     s.exited.then(() => links.dispose());
@@ -605,6 +620,19 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     // anything else gets the safe "no" (an unanswered request would hang the turn)
     if (msg.method === 'execCommandApproval' || msg.method === 'applyPatchApproval') return s.respond(msg.id, { decision: 'abort' });
     if (msg.method === 'item/permissions/requestApproval') return s.respond(msg.id, { permissions: {}, scope: 'turn', strictAutoReview: true });
+    // the model asks the user with choices (request_user_input): a card (server/questions.js). Without anyone to
+    // answer, or with nothing to show, an empty answer
+    if (msg.method === 'item/tool/requestUserInput') {
+      const q = asks ? cleanQuestions(p, 'codex') : null;
+      if (!q) return s.respond(msg.id, { answers: {} });
+      let answer = { how: 'aborted' };
+      try {
+        answer = await ask({ id: p.itemId || `ask-${msg.id}`, source: 'codex', title: '', questions: q.questions, signal });
+      } catch {
+        answer = { how: 'aborted' };
+      }
+      return s.respond(msg.id, codexAnswers(q.questions, answer));
+    }
     if (msg.method === 'mcpServer/elicitation/request') {
       // Codex asking before an MCP tool runs: a BOSS like any other (the equipment's RELIC WARDEN); other
       // elicitations (forms) are declined

@@ -60,6 +60,8 @@ const sfx = new Sfx();
 const fx = new FX($('fx'));
 const econ = new Economy();
 const transcript = new Transcript($('transcript'));
+// an answer from a choice card in the LOG (web/js/question.js) → the session it belongs to (server/questions.js)
+transcript.onQuestion = (sid, body) => api('POST', `/api/sessions/${sid}/question`, body);
 // orchestrator mode: PARTY SELECT, the worker log drawer, and the global orchestrator config
 let orchConfig = { authority: 2, formationAnimation: true };
 let charList = []; // GET /api/characters → characters (faces in PARTY SELECT)
@@ -1082,6 +1084,13 @@ function viewEvent(v, ev) {
     case 'approval.auto':
       v.approvalAuto(ev, bossOf(ev).name);
       break;
+    // an AI's choice card (server/questions.js): answered in the LOG
+    case 'question.request':
+      v.question(ev);
+      break;
+    case 'question.resolved':
+      v.questionDone(ev);
+      break;
     case 'approval.explain':
       onExplain(ev); // the BOSS's one line (a live turn, one joined late, or one shown again)
       break;
@@ -1212,6 +1221,9 @@ function liveLine(T, ev) {
       break;
     case 'approval.request':
       mobile.ticker('⚔', `BOSS · ${toolAndTarget(ev)}`.trim());
+      break;
+    case 'question.request':
+      mobile.ticker('❓', ((ev.questions || [])[0] || {}).question || '');
       break;
     case 'workflow.start':
       mobile.ticker('⚑', `RAID · ${(ev.workflow && ev.workflow.title) || ''}`.trim());
@@ -1381,6 +1393,15 @@ function handle(ev) {
     case 'approval.auto':
       if (arena.pm) arena.orchEvent(ev);
       autoEncounter(ev);
+      break;
+    // a choice card waits in the LOG: the QUEST LOG says so, the input box answers it (paintInputHint)
+    case 'question.request':
+      quest('❓', ((ev.questions || [])[0] || {}).question || '', C.cyan);
+      sfx.tick();
+      paintInputHint();
+      break;
+    case 'question.resolved':
+      paintInputHint();
       break;
     case 'notice':
       quest('⚠', ev.key ? t(ev.key, ev.vars) : ev.message, C.lemon);
@@ -1622,6 +1643,8 @@ async function joinElsewhere(id) {
 // lane), not from the typing; its SCORE counts only the multiplier it added.
 const QUEUE_MAX = 3;
 let resumeTurnId = null; // a turn this page started from the queue: it goes on from the last battle (attachRun)
+// an AI's choice card waits in this session (server/questions.js): words sent now answer it, whichever button
+const questionWaiting = (s) => !!s && s.state === 'blocked' && Array.isArray(s.pendings) && s.pendings.some((p) => p.kind === 'question');
 async function sendWhileBusy(text, { steer = false } = {}) {
   const id = focusId;
   if (!id || REPLAY) return;
@@ -1630,7 +1653,8 @@ async function sendWhileBusy(text, { steer = false } = {}) {
   const display = { text, info: { power: 0, mult: 1, lines: 0 }, attachments: await displayAttachments(sent) };
   let r;
   try {
-    r = await api('POST', `/api/sessions/${id}/${steer ? 'steer' : 'queue'}`, { content, display });
+    // (the server's steer answers a waiting card with these words; the queue would only keep them for later)
+    r = await api('POST', `/api/sessions/${id}/${steer || questionWaiting(hub.get(id)) ? 'steer' : 'queue'}`, { content, display });
   } catch (err) {
     // nothing is lost: the draft goes back into the box
     const el = $('input');
@@ -1647,6 +1671,9 @@ async function sendWhileBusy(text, { steer = false } = {}) {
   if (r.mode === 'steer') {
     // the LOG line comes with the turn's own `steer` event
     quest('↪', t('main.steer.quest'), C.cyan);
+  } else if (r.mode === 'question') {
+    // the words answered the choice card (its LOG lines come with question.resolved)
+    quest('❓', t('ask.done.chat'), C.cyan);
   } else if (r.mode === 'desk') {
     // a RAID works: the session's own agent answers (the LOG block comes with the turn's desk.* events)
     quest('🛎', t('main.desk.quest'), C.cyan);
@@ -3264,6 +3291,11 @@ function paintInputHint() {
   const kind = rest ? 'Rest' : phone ? 'Touch' : '';
   if (busy) {
     const s = hub.get(focusId);
+    // a choice card waits: what is sent now answers it
+    if (questionWaiting(s)) {
+      $('input').placeholder = t(phone ? 'ask.input.hintTouch' : 'ask.input.hint');
+      return;
+    }
     $('input').placeholder = t(`main.input.busy${kind}${!rest && s && s.canSteer ? (s.steerKind === 'desk' ? 'Desk' : s.steerKind === 'board' ? 'Board' : 'Steer') : ''}`);
     return;
   }

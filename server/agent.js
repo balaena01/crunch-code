@@ -8,6 +8,7 @@ import { requestApproval } from './approvals.js';
 import { systemPrompt, splitTurn, apiMessages, reminder, RULE_TOOL_DEFS } from './prompt.js';
 import { listing as skillListing, SKILL_TOOL_DEFS, useSkill } from './skills/index.js';
 import { envOf } from './env.js';
+import { askUserTool } from './questions.js';
 
 // How long a model may stay silent (Issue #5): before its first byte, and between two pieces of the stream
 // once it is talking. Keep-alive lines count as talking. CRUNCH_FIRST_BYTE_TIMEOUT / CRUNCH_STREAM_IDLE_TIMEOUT
@@ -244,10 +245,12 @@ function shownArgs(name, rawArgs, workspace) {
 // the session keeps them); the model sees them in that step. A step that answers without a tool call while
 // instructions wait is followed by one more step, inside the step limit. Instructions still unread when the turn
 // ends are left to sessions.js (they become the next turn).
+// config.ask: the session's choice cards (sessions.js ask, server/questions.js): the tool ask_user waits for the
+// user's answer there. Only a turn someone answers gets it (not a RAID worker, a Swarm agent or the desk)
 export async function runAgentTurn({ config, messages, emit, signal, approve = requestApproval, inbox = null }) {
   const isDeepSeek = /deepseek/i.test(config.baseURL);
   const kit = config.equipKit || null;
-  const extra = new Map((config.extraTools || []).map((x) => [x.def.function.name, x]));
+  const extra = new Map([...(config.extraTools || []), ...(typeof config.ask === 'function' ? [askUserTool(config.ask)] : [])].map((x) => [x.def.function.name, x]));
   // the skills (server/skills/): use_skill opens one, when the work folder has any
   const skillDefs = config.workspace && config.skills !== false && skillListing(config.workspace) ? SKILL_TOOL_DEFS : [];
   const baseDefs = config.commandDef ? TOOL_DEFS.map((d) => (d.function.name === 'run_command' ? config.commandDef : d)) : TOOL_DEFS;
@@ -458,7 +461,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
         const started = Date.now();
         let res;
         try {
-          res = await extra.get(name).run(JSON.parse(args || '{}'));
+          res = await extra.get(name).run(JSON.parse(args || '{}'), { id: tc.id, signal });
         } catch (err) {
           res = { ok: false, summary: 'error', output: String((err && err.message) || err) };
         }

@@ -27,6 +27,11 @@
 //   B. steer (run.inbox): words for the running turn, read by the runner before its next model call. Only a turn
 //      that can read them gets an inbox (our loop, the mock, a harness whose CAPS say steer: true; never a RAID).
 //      Elsewhere a steer is queued as A. Items not read when the turn ends move to the front of the queue.
+//
+// Choice cards (server/questions.js): an AI's own "ask the user" tool (Claude Code's AskUserQuestion, Codex's
+// request_user_input, our loop's ask_user) waits as a card in the LOG. A plain turn gets ask() for that (a RAID, a
+// Swarm and the desk do not: nobody answers there). A waiting card makes the session blocked like a BOSS; words sent
+// from the input box while a card waits answer it (how: 'chat').
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,6 +49,7 @@ import { SCRATCH_ROOT, scratchDirOf } from './tools.js';
 import { toolDiff } from './diffs.js';
 import { msg } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
+import { askUser, answerQuestion, pendingQuestions, forgetQuestions } from './questions.js';
 
 // key + vars (server/i18n.js) let the response be written in the requester's language
 export class HttpError extends Error {
@@ -310,6 +316,20 @@ function makeInbox() {
   };
 }
 
+// one signal that aborts when any of these does (Node 16 has no AbortSignal.any)
+function anySignal(signals) {
+  const ac = new AbortController();
+  for (const sg of signals) {
+    if (!sg) continue;
+    if (sg.aborted) {
+      ac.abort();
+      break;
+    }
+    sg.addEventListener('abort', () => ac.abort(), { once: true });
+  }
+  return ac.signal;
+}
+
 // kind: 'raid' (PARTY Ⅰ–Ⅲ) or 'swarm' (🐝: no planner, the agents organise themselves, server/swarm/);
 // swarm: { agents: 2–5, models: [modelRef | null per agent] } (null: the session's model)
 const ORCH_OFF = { enabled: false, authority: null, workflowId: null, kind: 'raid', swarm: null };
@@ -448,7 +468,12 @@ export class SessionStore {
         const s = JSON.parse(fs.readFileSync(path.join(this.dir, f), 'utf8'));
         if (!s || !s.id || !Array.isArray(s.messages) || !Array.isArray(s.turns)) continue;
         if (s.running) {
-          // the server stopped mid-turn: the transcript comes back, the turn doesn't
+          // the server stopped mid-turn: the transcript comes back, the turn doesn't. A choice card that still waited
+          // ends there as aborted (else the LOG would draw it as one to answer)
+          if (s.partial && Array.isArray(s.partial.events)) {
+            const done = new Set(s.partial.events.filter((e) => e && e.type === 'question.resolved').map((e) => e.id));
+            for (const e of s.partial.events.filter((x) => x && x.type === 'question.request' && !done.has(x.id))) s.partial.events.push({ type: 'question.resolved', id: e.id, how: 'aborted', t: s.updatedAt });
+          }
           if (s.partial) s.turns.push({ ...s.partial, endedAt: s.updatedAt, outcome: 'interrupted', stats: s.partial.stats || null });
           while (s.messages.length && s.messages[s.messages.length - 1].role === 'user') s.messages.pop(); // the prompt + its reminders
           s.unseen = true;
@@ -492,9 +517,11 @@ export class SessionStore {
         : { id: gate.gateId, kind: 'party', tool: 'party', target: `${(gate.tasks || []).length} slots`, risk: 'low', at: run.gate.at || run.startedAt };
     // a skill session's "install?" (server/skills/smith.js): it waits for the user like a gate, with no turn running
     const review = !run && s.kind === 'skill' && s.skill && s.skill.state === 'review' && s.skill.review ? { id: s.skill.review.id, kind: 'skill', tool: 'skill', target: s.skill.name, count: s.skill.review.problems || 0, risk: 'low', at: s.skill.review.at } : null;
-    const pending = gatePending || (run && run.pending.size ? [...run.pending.values()][0] : null) || review;
+    // the AI's choice cards (server/questions.js): answered in the LOG, never from a card of another session
+    const questions = run ? pendingQuestions(s.id).map((q) => ({ id: q.id, kind: 'question', tool: 'question', target: short(q.target, 60), targetLong: short(q.target, 240), risk: 'low', at: q.at })) : [];
+    const pending = gatePending || (run && run.pending.size ? [...run.pending.values()][0] : null) || questions[0] || review;
     // everything that waits for an answer, oldest first (the cards of other sessions and the BOSS QUEUE)
-    const pendings = run ? [...(gatePending ? [gatePending] : []), ...run.pending.values()].sort((a, b) => (a.at || 0) - (b.at || 0)) : review ? [review] : [];
+    const pendings = run ? [...(gatePending ? [gatePending] : []), ...run.pending.values(), ...questions].sort((a, b) => (a.at || 0) - (b.at || 0)) : review ? [review] : [];
     const state = run ? (pending ? 'blocked' : 'working') : review ? 'blocked' : s.unseen ? (s.lastOutcome === 'error' ? 'error' : 'done') : 'idle';
     const last = s.turns[s.turns.length - 1];
     const model = this.settings.resolve(s.modelRef);
@@ -529,7 +556,7 @@ export class SessionStore {
       phase: run ? run.phase : null,
       pending,
       pendings,
-      pendingCount: run ? run.pending.size + (gate ? 1 : 0) : review ? 1 : 0,
+      pendingCount: run ? run.pending.size + (gate ? 1 : 0) + questions.length : review ? 1 : 0,
       startedAt: run ? run.startedAt : null,
       lastTurn: last ? { id: last.id, outcome: last.outcome, stats: last.stats || null, endedAt: last.endedAt } : null,
       always: approvalState(s.id).always,
@@ -805,6 +832,7 @@ export class SessionStore {
     clearTimeout(this.timers.get(id));
     this.timers.delete(id);
     forgetScope(id);
+    forgetQuestions(id);
     try {
       fs.unlinkSync(path.join(this.dir, `${s.id}.json`));
     } catch {
@@ -985,7 +1013,8 @@ export class SessionStore {
           // a RAID: the orchestrator plans, runs worker dispatches, and emits turn.end with its report
           await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask', equipFor: (ws, ids) => (this.equipments ? this.equipments.kit(ids && ids.length ? ids : this.equippedOf(s), { workspace: ws }) : null) });
         } else {
-          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: kit, scratch: this.scratchOf(s), notice, inbox: run.inbox });
+          // ask: the AI's choice cards wait for the user in this turn (a RAID, a Swarm and the desk get none)
+          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: kit, scratch: this.scratchOf(s), notice, inbox: run.inbox, ask: (q) => this.ask(s, run, q) });
         }
       } catch (err) {
         if (!run.ac.signal.aborted) emit({ type: 'error', message: err && err.key ? msg(uiLang, err.key, err.vars || {}) : String((err && err.message) || err) });
@@ -1034,6 +1063,26 @@ export class SessionStore {
     return true;
   }
 
+  // ── choice cards (server/questions.js) ────────────────────────────────
+  // q = { id, source, model?, title, questions (cleanQuestions' shape), signal? } → the answer. A card of a turn
+  // that is over, or of a stopped one, ends at once as aborted
+  ask(s, run, q) {
+    if (this.runs.get(s.id) !== run || run.ac.signal.aborted) return Promise.resolve({ how: 'aborted' });
+    const signal = q.signal && q.signal !== run.ac.signal ? anySignal([run.ac.signal, q.signal]) : run.ac.signal;
+    const emit = (ev) => {
+      if (this.runs.get(s.id) === run) this.onEvent(s, run, { t: Date.now(), ...ev });
+    };
+    return askUser({ scope: s.id, id: String(q.id || `ask-${Date.now().toString(36)}`), source: q.source || 'agent', model: q.model || (run.model ? run.model.label : null), title: q.title || '', questions: q.questions, emit, signal });
+  }
+
+  // POST /api/sessions/:id/question { id, answers?, notes?, chat?, skip? } → { ok, how }
+  answerQuestion(id, body = {}) {
+    this.get(id);
+    const r = answerQuestion(id, String(body.id || ''), body);
+    if (!r.ok) throw httpError(r.status, r.error, r.vars || {});
+    return r;
+  }
+
   // ── the shared battle (server/battle.js): a lane per running turn ─────────
   laneStart(s, run) {
     run.lastEvAt = run.startedAt;
@@ -1051,7 +1100,7 @@ export class SessionStore {
     const now = Date.now();
     const out = [];
     for (const [sid, run] of this.runs) {
-      const pending = [...run.pending.keys()];
+      const pending = [...run.pending.keys(), ...pendingQuestions(sid).map((q) => q.id)];
       if (run.gate) pending.push(run.gate.id);
       out.push({ sid, blocked: pending.length > 0, quiet: Math.max(0, (now - (run.lastEvAt || run.startedAt)) / 1000), pending });
     }
@@ -1146,6 +1195,12 @@ export class SessionStore {
     const s = this.get(id);
     if (s.kind === 'character') throw httpError(409, 'err.queueCharacter');
     const run = this.runs.get(id);
+    // a choice card waits: the words answer it ("the user replied in the chat instead of picking")
+    const card = run ? pendingQuestions(s.id)[0] : null;
+    if (card) {
+      const text = this.queueItem(body, uiLang).text.trim();
+      if (text) return { mode: 'question', ...this.answerQuestion(id, { id: card.id, chat: text }) };
+    }
     // a Swarm: the words go on its board ("@B …" for B, no "@" for everyone); the agents work on
     if (run && this.boardOpen(s, run)) return this.swarm.post(s, body);
     // a RAID: the question goes to the session's own agent (the desk), the party works on
@@ -1465,6 +1520,22 @@ export class SessionStore {
         run.activity = ev.decision === 'deny' ? `↯ DODGE ${ev.tool}` : `⚔ PARRY ${ev.tool}`;
         urgent = true;
         break;
+      // a choice card (server/questions.js): the session waits for you like a BOSS; a phone notification goes out
+      // with the BOSS switch
+      case 'question.request': {
+        const first = ev.questions && ev.questions[0] ? ev.questions[0].question : '';
+        run.phaseBefore = run.phase;
+        run.phase = 'question';
+        run.activity = `? ${short(first, 60)}`.trim();
+        urgent = true;
+        this.alert(s, 'boss', { tool: '?', target: short(first, 40), question: short(first, 80) });
+        break;
+      }
+      case 'question.resolved':
+        if (run.phase === 'question') run.phase = run.phaseBefore || 'tool';
+        run.activity = '✎ WORKING';
+        urgent = true;
+        break;
       case 'error':
         run.error = short(ev.message, 300);
         urgent = true;
@@ -1565,6 +1636,8 @@ export class SessionStore {
   }
 
   finish(s, run) {
+    // a choice card still waiting (its AI went away without taking an answer) ends as aborted, in this turn
+    forgetQuestions(s.id);
     // B: steers the runner never read go to the front of the queue (all of them, even past QUEUE_MAX)
     const unread = run.inbox ? run.inbox.take() : [];
     if (unread.length) {

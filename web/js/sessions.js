@@ -48,6 +48,8 @@ export function activityText(s) {
     if (s.pending && s.pending.kind === 'rules') return `📜 ${t('main.xb.rules', { n: s.pending.count || parseInt(s.pending.target, 10) || 0 })}`;
     // a skill session's "install it?" (server/skills/smith.js)
     if (s.pending && s.pending.kind === 'skill') return t('skills.smith.waiting', { name: s.pending.target || '' });
+    // an AI's choice card (web/js/question.js): its question
+    if (s.pending && s.pending.kind === 'question') return `${t('ask.xboss', { q: short(s.pending.target, 40) })}${s.pendingCount > 1 ? ` (+${s.pendingCount - 1})` : ''}`;
     const what = s.pending ? t(s.pending.prohibited ? 'ses.act.prohibited' : 'ses.act.blocked', { tool: s.pending.tool || '', target: short(s.pending.target, 40) }).trim() : s.activity;
     return `${what}${s.pendingCount > 1 ? ` (+${s.pendingCount - 1})` : ''}`;
   }
@@ -224,6 +226,8 @@ function stateNode(s) {
   const st = STATES[s.state] || STATES.idle;
   // a prohibition's warning waits: ☣ instead of the BOSS's ☠
   if (s.state === 'blocked' && s.pending && s.pending.prohibited) return '☣'; // i18n-ok
+  // an AI's choice card waits (web/js/question.js): the question icon instead of the BOSS's ☠
+  if (s.state === 'blocked' && s.pending && s.pending.kind === 'question') return '❓'; // i18n-ok
   return s.state === 'working' ? '<i class="spin"></i>' : st.glyph;
 }
 

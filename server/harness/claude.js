@@ -29,6 +29,13 @@ import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, safeEnv, hideKeyArgs } from '../tools.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
 import { linkSkills } from '../skills/links.js';
+import { cleanQuestions, claudeInput } from '../questions.js';
+
+// the model's own "ask the user with choices" tool (checked in claude.exe 2.1.318: its permission check always
+// answers "ask", so it comes as can_use_tool; the answer is the allow's updatedInput with answers keyed by the
+// question's text). Where nobody can answer (a RAID worker, a Swarm agent, the desk) it is refused with these words
+const ASK_TOOL = 'AskUserQuestion';
+const NO_ASK = 'No one can answer questions in this turn. Decide yourself, and say in your reply which option you chose and why.';
 
 export const ID = 'claude-code';
 export const LABEL = 'Claude Code';
@@ -243,7 +250,8 @@ const within = (dir, p) => {
 // --add-dir ('claude')
 // Instructions sent while a turn runs (steer): a user line written to stdin during the turn (see "instructions during
 // a turn" below)
-export const CAPS = { preToolHook: true, reasons: true, instructionsEachTurn: true, structured: 'schema', toolsOff: true, skills: 'claude', steer: true };
+// ask: its own AskUserQuestion becomes a choice card (server/questions.js)
+export const CAPS = { preToolHook: true, reasons: true, instructionsEachTurn: true, structured: 'schema', toolsOff: true, skills: 'claude', steer: true, ask: 'tool' };
 
 // the change a file tool makes, for the prohibitions' operation (details.op.change)
 function changeOf(name, input) {
@@ -425,7 +433,10 @@ export function runTurn(opts) {
 }
 
 // env: variables added to the process's environment (a Swarm agent's ports and name: its Bash commands inherit them)
-function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '', env = null }, stoppedPrev) {
+// ask: the session's choice cards (sessions.js ask, server/questions.js): AskUserQuestion waits for the user's answer
+// there and goes back as the allow answer's updatedInput. Without it (a RAID worker, a Swarm agent, the desk), the
+// question is refused with words, so the model decides by itself
+function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '', env = null, ask = null }, stoppedPrev) {
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
   // READ ONLY uses plan mode so Claude plans instead of trying edits that would be refused
@@ -498,6 +509,15 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     const denied = new Set(); // tool_use ids we answered "deny" (hook or permission)
     const limitsSaid = new Set(); // a limit notice is said once per turn (per level and window)
     const asking = new Map(); // can_use_tool request id → AbortController (closes the encounter if withdrawn)
+    // AskUserQuestion → the answer to can_use_tool (without its toolUseID)
+    const answerAsk = async (input, id, sig) => {
+      if (!ask) return { behavior: 'deny', message: NO_ASK };
+      const q = cleanQuestions(input, 'claude');
+      if (!q) return { behavior: 'deny', message: 'Crunch Code could not show these questions: none has a question text. Ask in your reply instead.' };
+      const answer = await ask({ id, source: 'claude', title: q.title, questions: q.questions, signal: sig });
+      const updatedInput = claudeInput(input, q.questions, answer);
+      return updatedInput ? { behavior: 'allow', updatedInput } : { behavior: 'deny', message: 'The questions were cancelled: the turn was stopped.' };
+    };
     const blocks = new Map(); // stream content-block index → kind
     // after a result (see above)
     let state = null; // session_state_changed: 'running' | 'idle' | 'requires_action'; null: the CLI reports none
@@ -858,6 +878,16 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
               asking.set(msg.request_id, ctl);
               const onTurnAbort = () => ctl.abort();
               if (signal) signal.addEventListener('abort', onTurnAbort, { once: true });
+              // the model asks the user with choices: a card, not a BOSS (server/questions.js)
+              if (req.tool_name === ASK_TOOL) {
+                const response = await answerAsk(input, req.tool_use_id || msg.request_id, ctl.signal);
+                if (signal) signal.removeEventListener('abort', onTurnAbort);
+                asking.delete(msg.request_id);
+                if (ctl.withdrawn) break;
+                if (response.behavior === 'deny' && req.tool_use_id) denied.add(req.tool_use_id);
+                send({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { ...response, toolUseID: req.tool_use_id } } });
+                break;
+              }
               const eq = asEquip(req.tool_name);
               const { tool, details } = eq
                 ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }

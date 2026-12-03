@@ -55,6 +55,7 @@ function limitOf(p) {
   if (p.kind === 'party') return 'party';
   if (p.kind === 'rules') return 'rules'; // the review of the prohibition suggestions (web/js/rules-review.js)
   if (p.kind === 'skill') return 'skill'; // a skill session's "install it?" (web/js/skill-smith.js)
+  if (p.kind === 'question') return 'question'; // an AI's choice card (web/js/question.js): answered in its LOG
   if (p.prohibited) return 'warn';
   if (p.risk === 'high') return 'high';
   return 'answer';
@@ -371,17 +372,20 @@ export class CrossBoss {
       kind.appendChild(el('span', 'xb-name', `📜 ${t('main.xb.rules', { n: p.count || parseInt(p.target, 10) || 0 })}`));
     } else if (lim === 'skill') {
       kind.appendChild(el('span', 'xb-name', t('skills.smith.waiting', { name: p.target || '' })));
+    } else if (lim === 'question') {
+      kind.appendChild(el('span', 'xb-name', t('ask.xboss', { q: p.targetLong || p.target || '' })));
     } else if (lim === 'warn') {
       kind.appendChild(el('span', 'xb-name', `☣ ${t('main.xb.warn')} · ${this.toolShown(p.call || p.tool)}`));
     } else {
       const boss = this.bossOf({ tool: p.call || p.tool, equip: p.equip });
       kind.appendChild(el('span', 'xb-name', `☠ ${boss.name} · ${this.toolShown(p.call || p.tool)}`));
     }
-    if (lim !== 'party' && lim !== 'rules' && lim !== 'skill') kind.appendChild(el('span', `xb-risk${p.risk === 'high' ? ' high' : ''}`, `RISK ${String(p.risk || 'medium').toUpperCase()}`));
+    const noTarget = lim === 'party' || lim === 'rules' || lim === 'skill' || lim === 'question';
+    if (!noTarget) kind.appendChild(el('span', `xb-risk${p.risk === 'high' ? ' high' : ''}`, `RISK ${String(p.risk || 'medium').toUpperCase()}`));
     body.appendChild(kind);
     const asks = [p.worker && p.worker.label ? t('party.enc.worker', { label: p.worker.label }) : '', p.equip ? t('main.enc.equip', { name: `${equipGlyph(p.equip.icon)} ${p.equip.name || p.equip.id}` }) : ''].filter(Boolean);
     if (asks.length) body.appendChild(el('div', 'xb-sub', asks.join(' · ')));
-    const target = lim === 'party' || lim === 'rules' || lim === 'skill' ? '' : p.targetLong || p.target || '';
+    const target = noTarget ? '' : p.targetLong || p.target || '';
     if (target) {
       const code = el('code', 'xb-target', target);
       code.title = target;
@@ -390,7 +394,7 @@ export class CrossBoss {
     explainInto(body, p);
     const why = this.whyOf(p, lim);
     if (why) body.appendChild(el('p', 'xb-why', why));
-    if (lim !== 'answer') body.appendChild(el('p', 'xb-only', lim === 'skill' ? t('skills.smith.xbOnly') : t(`main.xb.only.${lim}`)));
+    if (lim !== 'answer') body.appendChild(el('p', 'xb-only', lim === 'skill' ? t('skills.smith.xbOnly') : lim === 'question' ? t('ask.xbOnly') : t(`main.xb.only.${lim}`)));
   }
 
   // why it asks: the prohibition's words, or why ALWAYS is not offered for this command (the BOSS's own sentence)
