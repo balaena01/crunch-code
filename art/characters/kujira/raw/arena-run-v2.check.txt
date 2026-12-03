@@ -1,4 +1,4 @@
-Saved [art/characters/kujira/raw/arena-run-v2.png](/C:/Users/Kujira/adhd_herness/art/characters/kujira/raw/arena-run-v2.png)  
+Saved [art/characters/kujira/raw/arena-run-v2.png](art/characters/kujira/raw/arena-run-v2.png)  
 1536 × 1024 pixels · 3 generations · selected generation 1.
 
 Technical limitations: exceeds 24 colours; softened pixel edges.

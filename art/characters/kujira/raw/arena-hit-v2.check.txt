@@ -1,4 +1,4 @@
-Saved: [art/characters/kujira/raw/arena-hit-v2.png](/C:/Users/Kujira/adhd_herness/art/characters/kujira/raw/arena-hit-v2.png)  
+Saved: [art/characters/kujira/raw/arena-hit-v2.png](art/characters/kujira/raw/arena-hit-v2.png)  
 Size: 1536 × 1024 pixels. Generations: 3; selected generation 3.
 
 1. OK
