@@ -326,6 +326,10 @@ export class Casino {
   get tables() {
     const R = this.progress.R;
     if (!R.casino || typeof R.casino !== 'object') R.casino = { double: null, holdem: null };
+    // a HOLD'EM table saved before the BUY-IN could be chosen has no blinds: they follow from its BUY-IN (1,000 → the
+    // 10/20 it was played with)
+    const H = R.casino.holdem;
+    if (H && typeof H === 'object' && !Array.isArray(H.blinds)) H.blinds = blindsOf(Number(H.buyIn) || BUY_IN_PRESETS[0]);
     return R.casino;
   }
 
