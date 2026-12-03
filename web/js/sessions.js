@@ -142,7 +142,8 @@ export class SessionHub {
       this.onGoal(ev.goal);
     } else if (ev.type === 'skill.candidate' || ev.type === 'queue.error' || ev.type === 'skill.candidate.state' || ev.type === 'skill.installed') {
       // queue.error: a queued prompt could not be sent as the next turn ({ sessionId, message }); a candidate's
-      // state changed ({ candidate }); a skill was installed from a skill session ({ sessionId, parent, name, … })
+      // state changed ({ candidate }); a skill was installed from a skill session ({ sessionId, parent, name, … });
+      // gm.notice: a line in GameMaster's chat while it does not run ({ sessionId, notices }: server/gm/host.js)
       this.onNote(ev);
     }
   }
@@ -383,9 +384,11 @@ export class SessionBar {
     }
     tab.querySelector('.gmaster-act').textContent = g ? activityText(g) : t('gmaster.tab.start');
     const info = g && g.gm ? g.gm : null;
+    // the notices not told to it yet, less the ones already in its chat (a waiting item's card, a skill line)
+    const count = info ? (info.badge != null ? info.badge : info.notices) : 0;
     const badge = tab.querySelector('.gmaster-badge');
-    badge.hidden = !(info && info.notices);
-    badge.textContent = info && info.notices ? t('gmaster.tab.notices', { n: info.notices }) : '';
+    badge.hidden = !count;
+    badge.textContent = count ? t('gmaster.tab.notices', { n: count }) : '';
     // (no folder: GameMaster's is fixed, server/gm/host.js)
     tab.title = g ? `${t('gmaster.tab.title')}${info && info.held ? `\n${t(`gmaster.tab.held.${info.held}`, { n: info.wake ? info.wake.max : 10 })}` : ''}\n🤖 ${g.modelLabel}` : t('gmaster.tab.startTitle');
   }

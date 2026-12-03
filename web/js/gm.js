@@ -149,6 +149,6 @@ export function gmToolLabel(name, args) {
   const raw = a.id != null ? String(a.id).trim() : '';
   const target = /^#?\d+$/.test(raw) ? `#${raw.replace('#', '')}` : raw.slice(0, 6);
   // folder_read: the file it read ("読んだ · README.md")
-  const what = name === 'folder_read' ? String(a.path || a.folder || '').slice(0, 60) : '';
+  const what = name === 'folder_read' ? String(a.path || a.folder || '').slice(0, 60) : name === 'files_changed' ? String(a.folder || '').slice(0, 60) : '';
   return `${t(`gmaster.tool.${name}`)}${target ? ` · ${target}` : a.title ? ` · ${a.title}` : what ? ` · ${what}` : ''}`;
 }

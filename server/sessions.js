@@ -407,6 +407,7 @@ export class SessionStore {
     this.rulesDeps = null; // { config, settings, harnesses }: prohibition suggestions on a first prompt (rules-suggest.js), set by index.js
     this.bossLines = null; // the BOSS's one-line description (server/boss-line.js), set by index.js
     this.scout = null; // the skill candidates after a turn (server/skills/suggest.js), set by index.js
+    this.gmNotes = new Map(); // a waiting item's id → GameMaster's lines about it (its tool boss_note), until it is answered
     this.smith = null; // the skill sessions: the draft check after a turn, the review (server/skills/smith.js), set by index.js
     this.battle = null; // the shared battle of every session (server/battle.js), set by index.js
     this.progress = null; // Cr, levels, the SHOP, STREAK, the TOOL DEX (server/progress.js), set by index.js
@@ -545,7 +546,9 @@ export class SessionStore {
     const questions = run ? pendingQuestions(s.id).map((q) => ({ id: q.id, kind: 'question', tool: 'question', target: short(q.target, 60), targetLong: short(q.target, 240), risk: 'low', at: q.at })) : [];
     const pending = gatePending || (run && run.pending.size ? [...run.pending.values()][0] : null) || questions[0] || review;
     // everything that waits for an answer, oldest first (the cards of other sessions and the BOSS QUEUE)
-    const pendings = run ? [...(gatePending ? [gatePending] : []), ...run.pending.values(), ...questions].sort((a, b) => (a.at || 0) - (b.at || 0)) : review ? [review] : [];
+    // (GameMaster's lines about an item, boss_note: on the item, for its card in GameMaster's chat and the BOSS itself)
+    const noted = (p) => (p && this.gmNotes.has(p.id) ? { ...p, gmNote: this.gmNotes.get(p.id) } : p);
+    const pendings = (run ? [...(gatePending ? [gatePending] : []), ...run.pending.values(), ...questions].sort((a, b) => (a.at || 0) - (b.at || 0)) : review ? [review] : []).map(noted);
     const state = run ? (pending ? 'blocked' : 'working') : review ? 'blocked' : s.unseen ? (s.lastOutcome === 'error' ? 'error' : 'done') : 'idle';
     const last = s.turns[s.turns.length - 1];
     const model = this.settings.resolve(s.modelRef);
@@ -1158,6 +1161,43 @@ export class SessionStore {
     run.inbox.push({ id, content: text, text, display: { text, from: 'notice', notices, info: { power: 0, mult: 1, lines: 0 }, attachments: [] }, uiLang: run.uiLang || 'ja', createdAt: Date.now() });
   }
 
+  // a line in GameMaster's LOG that is no turn of its own (a skill candidate's notice: server/gm/host.js onChild): into
+  // its running turn; else kept on its last turn and told to every page, as a skill candidate is (noteTurn); with no
+  // turn yet, told to the pages only
+  gmLine(s, ev) {
+    const run = this.runs.get(s.id);
+    if (run) return this.onEvent(s, run, { t: Date.now(), ...ev });
+    const last = s.turns[s.turns.length - 1];
+    if (last && this.noteTurn(s.id, last.id, ev)) return;
+    this.tell({ ...ev, t: Date.now(), sessionId: s.id });
+  }
+
+  // one waiting item of a session in full, for its card in GameMaster's chat (GET /api/sessions/:id/pending/:item):
+  // its entry in meta.pendings, and the request as its own BOSS got it (approval.request: the whole target, the
+  // preview, the prohibition's hits — a key file's content is never in it; question.request: the questions). Gates
+  // (PARTY SELECT, the review of the prohibition suggestions) and a skill's "install?" have no request: their entry only
+  pendingDetail(id, item) {
+    const s = this.get(id);
+    const key = String(item || '');
+    const pending = (this.meta(s).pendings || []).find((p) => p.id === key) || null;
+    if (!pending) return null;
+    const run = this.runs.get(s.id);
+    const ev = run ? [...run.events].reverse().find((e) => (e.type === 'approval.request' || e.type === 'question.request') && e.id === key) || null : null;
+    return { session: { id: s.id, seq: s.seq, title: s.title }, pending, request: ev };
+  }
+
+  // GameMaster's lines about a waiting item (its tool boss_note): kept on the item until it is answered, shown on its
+  // card in GameMaster's chat and on the BOSS in its own session. → false when nothing with that id waits there
+  notePending(id, item, text) {
+    const s = this.get(id);
+    const key = String(item || '');
+    if (!(this.meta(s).pendings || []).some((p) => p.id === key)) return false;
+    this.gmNotes.set(key, String(text).slice(0, 400));
+    if (this.gmNotes.size > 200) this.gmNotes.delete(this.gmNotes.keys().next().value); // (items a stopped turn left)
+    this.broadcast(s);
+    return true;
+  }
+
   // what happened in a session, for GameMaster (it keeps the ones it made or watches)
   childNote(s, kind, info) {
     if (!this.gm) return;
@@ -1649,7 +1689,7 @@ export class SessionStore {
         if (!ev.again) this.alert(s, 'boss', { tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''), target: short(ev.target, 40), ...(warn ? { prohibited: short((warn.hits[0] && warn.hits[0].text) || '', 80), builtin: warn.hits[0] && warn.hits[0].builtin ? warn.hits[0].id : null } : {}) });
         if (!ev.again) {
           const detail = `${String(ev.tool || '').replace(/^(use_equipment|mcp):/, '')} ${short(ev.target, 60)}`.trim();
-          this.childNote(s, 'boss', { what: `${warn ? 'a prohibition warning' : 'a BOSS (approval)'} for ${detail}`, wk: warn ? 'warning' : 'approval', detail });
+          this.childNote(s, 'boss', { what: `${warn ? 'a prohibition warning' : 'a BOSS (approval)'} for ${detail}`, wk: warn ? 'warning' : 'approval', detail, item: ev.id });
         }
         // the backstage model's one line on what the command does (server/boss-line.js): after this event, never
         // inside it, and only into the turn that is still running
@@ -1672,6 +1712,7 @@ export class SessionStore {
       case 'approval.resolved':
         if (this.bossLines) this.bossLines.stop(ev.id);
         run.pending.delete(ev.id);
+        this.gmNotes.delete(ev.id);
         run.activity = ev.decision === 'deny' ? `↯ DODGE ${ev.tool}` : `⚔ PARRY ${ev.tool}`;
         urgent = true;
         break;
@@ -1684,10 +1725,11 @@ export class SessionStore {
         run.activity = `? ${short(first, 60)}`.trim();
         urgent = true;
         this.alert(s, 'boss', { tool: '?', target: short(first, 40), question: short(first, 80) });
-        this.childNote(s, 'boss', { what: `a choice card: "${short(first, 80)}"`, wk: 'card', detail: short(first, 80) });
+        this.childNote(s, 'boss', { what: `a choice card: "${short(first, 80)}"`, wk: 'card', detail: short(first, 80), item: ev.id });
         break;
       }
       case 'question.resolved':
+        this.gmNotes.delete(ev.id);
         if (run.phase === 'question') run.phase = run.phaseBefore || 'tool';
         run.activity = '✎ WORKING';
         urgent = true;

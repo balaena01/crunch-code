@@ -302,6 +302,20 @@ export class Transcript {
     if (this.view) this.view.skillCandidate(ev);
   }
 
+  // a notice line in GameMaster's chat while it does not run (main.js hub onNote): under its newest turn, or at the
+  // end of the LOG when it has none
+  addGmNotice(ev) {
+    if (this.view && this.view.root.isConnected) this.view.gmNotice(ev);
+    else {
+      const div = document.createElement('div');
+      div.className = 'steer-line from-notice gm-notice';
+      div.innerHTML = `<i>${ic('gm')}</i><span class="st-text"></span>`;
+      div.querySelector('.st-text').textContent = t('gmaster.steer.notice', { text: noticeLines(ev.notices).join(' / ') });
+      this.el.appendChild(div);
+    }
+    this.scroll();
+  }
+
   // a candidate's state changed (skill.candidate.state: being made, made, not needed): its cards on screen follow
   updateSkillCandidate(cand) {
     if (!cand || !cand.id) return;
@@ -1158,6 +1172,22 @@ class AssistantView {
     div.className = 'notice';
     div.textContent = `⚠ ${message}`;
     this.push(div, 'notice');
+  }
+
+  // a notice shown in GameMaster's chat without waking it (a skill candidate: server/gm/host.js onChild): one line,
+  // worded in the page's language
+  gmNotice(ev) {
+    if (this.ghostNow) {
+      this.ghost('steer');
+      return;
+    }
+    const div = document.createElement('div');
+    div.className = 'steer-line from-notice gm-notice';
+    div.innerHTML = `<i>${ic('gm')}</i><span class="st-text"></span>`;
+    const said = noticeLines(ev.notices).join(' / ');
+    div.querySelector('.st-text').textContent = t('gmaster.steer.notice', { text: said });
+    div.querySelector('.st-text').title = said;
+    this.push(div, 'steer');
   }
 
   // ── prompts told to the running turn (TELL NOW) ──
