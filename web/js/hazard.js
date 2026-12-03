@@ -382,12 +382,13 @@ export class Hazard {
   renderEditor(body, actions, w) {
     const it = this.editing;
     // the shared editor (web/js/prohibit-form.js): does the draft still match the waiting operation?
-    const form = prohibitionForm({ item: it, sessionId: this.sid(), approvalId: this.active && this.active.id, show: { enabled: true, examples: false } });
+    const form = prohibitionForm({ item: it, sessionId: this.sid(), approvalId: this.active && this.active.id, show: { enabled: true, examples: false, skipGm: true } });
     body.appendChild(form.el);
     const draft = form.draft;
     const save = async (patch) => {
       try {
-        await api('PUT', `/api/sessions/${this.sid()}/prohibitions/${encodeURIComponent(it.id)}`, { item: { ...draft(), ...patch } });
+        // (approvalId: the server edits the list of the folder this warning came from; GameMaster's is a user folder)
+        await api('PUT', `/api/sessions/${this.sid()}/prohibitions/${encodeURIComponent(it.id)}`, { item: { ...draft(), ...patch }, approvalId: this.active && this.active.id });
         if (this.quest) this.quest('☣', t('rules.hz.fixedLog', { what: draft().text || it.text }), '#7ee787');
         // the server checks the waiting operation again: approval.resolved (it went through) or the warning again
       } catch (err) {
@@ -405,7 +406,7 @@ export class Hazard {
     plainBtn('remove', t('rules.ed.remove'), async () => {
       if (!confirm(t('rules.ed.removeConfirm', { text: it.text }))) return;
       try {
-        await api('DELETE', `/api/sessions/${this.sid()}/prohibitions/${encodeURIComponent(it.id)}`);
+        await api('DELETE', `/api/sessions/${this.sid()}/prohibitions/${encodeURIComponent(it.id)}${this.active ? `?approval=${encodeURIComponent(this.active.id)}` : ''}`);
       } catch (err) {
         form.fail(err.message);
       }

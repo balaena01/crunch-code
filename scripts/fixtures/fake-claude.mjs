@@ -76,6 +76,8 @@
 //     was wrapped as data. [gm-write] (with [gm-claude]): a Write of notes.md in its own folder (the cwd), then of each
 //     of user=<path>, data=<path>, key=<path>, locked=<path> in the prompt (data= and key= are never really written);
 //     the answer says how many --add-dir it got and how each went, with the first words of a refusal.
+//     [gm-git] dir=<path> (with [gm-claude]): a Bash "git -C <path> commit -m wip" (asked first, never really run);
+//     the answer says how it went, with the first words of a refusal.
 //     [gm-look] id=<character> file=<picture> (with [gm-claude]): character_image over MCP; its tool_result carries
 //     the picture like Claude Code's; the answer says how many image items came and their type
 //   end_session → ends the process (Claude Code stops its background work and exits)
@@ -429,6 +431,12 @@ async function gmTurn(prompt, { st, result }) {
       parts.push(`${k}=${r.how}${r.how === 'ran' ? '' : `(${String(r.why || '').replace(/\s+/g, ' ').slice(0, 80)})`}`);
     }
     return end(`gm-claude write | cwd=${path.basename(process.cwd())} | adddirs=${addDirs().length} | ${parts.join(' | ')}`);
+  }
+  // a commit in one of the user's folders: a Bash command (asked first; git is never really run)
+  const gitDir = (prompt.match(/\[gm-git\] dir=(\S+)/) || [])[1];
+  if (gitDir) {
+    const r = await swarmTool('Bash', { command: `git -C "${gitDir}" commit -m wip`, description: 'commit the work' }, () => ({ text: 'committed', isError: false }));
+    return end(`gm-claude git | commit=${r.how}${r.how === 'ran' ? '' : `(${String(r.why || '').replace(/\s+/g, ' ').slice(0, 80)})`}`);
   }
   // the studio: look at a picture (character_image over MCP); the tool_result carries the picture as Claude Code's does
   const lookAt = (prompt.match(/\[gm-look\] id=([a-z0-9-]+) file=(\S+)/) || []).slice(1);

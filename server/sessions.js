@@ -38,7 +38,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { estimateTokens, contentText } from './tokens.js';
-import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, setFenceOf, PERMISSION_MODES } from './approvals.js';
+import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, setGameMasterOf, setFenceOf, PERMISSION_MODES } from './approvals.js';
 import { promptMaterial } from './prohibitions.js';
 import { rulesCheck } from './rules-suggest.js';
 import { turnSkills } from './skills/turn.js';
@@ -435,6 +435,11 @@ export class SessionStore {
       const s = this.sessions.get(scope);
       if (s && s.kind === 'gm' && this.gm) return this.gm.prohibitionFolders(s, op);
       return s ? s.workspace : null;
+    });
+    // GameMaster: the items the user marked "not for GameMaster" (skipGameMaster) are not checked for it
+    setGameMasterOf((scope) => {
+      const s = this.sessions.get(scope);
+      return !!s && s.kind === 'gm';
     });
     // a skill session writes files only in its scratch folder, where its draft is (server/skills/smith.js)
     setFenceOf((scope) => {

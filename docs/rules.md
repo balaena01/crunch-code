@@ -55,6 +55,7 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 | `commands` | コマンドの形（下）。1つに1つ |
 | `paths` | 場所の形（下）。1つに1つ |
 | `reads` | `true` なら、読むことも禁止（場所の形のとき）。ふだんは書き込み・編集・削除・名前の変更だけに当たる |
+| `skipGameMaster` | `true` なら、GameMaster のコマンドとファイル操作には当てない（警告を出さない）。ほかのセッションには当てる。画面の「GameMaster には当てない」。`false` のときは欄ごと書かない。組み込みの禁則事項には付けられない |
 | `examples` | 当たる操作の例。`$ ` で始まればコマンド、そうでなければ「その場所に書く」操作。GRIMOIRE で、当たるか（✓ / ✗）を出す |
 | `enabled` | `false` なら当てはめず、AI にも渡さない |
 | `source` | 元の場所（ファイル・行・そのときのハッシュ） |
@@ -232,6 +233,8 @@ To ask for a change to a prohibition, call request_prohibition_change.
 ```
 
 - 形（`commands`・`paths`）は渡さない。
+- `skipGameMaster` の禁則事項は、行の終わりに `[not for GameMaster: it binds every other session]` を付けて渡す（どのセッションにも同じ文）。
+- GameMaster は、ユーザーのフォルダの禁則事項を `.crunch-code/prohibitions.json` から自分で読む。GameMaster の規則の文に「`"skipGameMaster": true` の禁則事項は GameMaster には当たらない。ほかのセッションには当たるので、指示に書く」と入れている（`server/gm/prompts.js`）。
 - 自前のループ: AGENTS.md と同じく `<system-reminder>` で、中身が変わったときだけ足す（system prompt は変えない）。
 - Claude Code・Gemini CLI・Grok: 毎ターンの付け足しの文に入れる。
 - Codex: スレッドの最初は `developerInstructions` に入る。途中で変わったら、そのターンの入力の前に足す。
@@ -247,11 +250,13 @@ To ask for a change to a prohibition, call request_prohibition_change.
 |---|---|
 | `GET /api/sessions/:id/rules` | リポジトリの根元、`rules.md`、禁則事項（組み込みも）、読めないときの知らせ、AI に渡す文、このセッションのハーネスと、できること |
 | `PUT /api/sessions/:id/rules` | `rules.md` を書く（`{ text }`） |
-| `POST /api/sessions/:id/prohibitions` | 追加（`{ item }`） |
-| `PUT /api/sessions/:id/prohibitions/:pid` | 直す（`{ item }`: 文・形・`reads`・`enabled`） |
-| `DELETE /api/sessions/:id/prohibitions/:pid` | 消す。組み込みは 403 |
+| `POST /api/sessions/:id/prohibitions` | 追加（`{ item }`: 文・形・`reads`・`skipGameMaster`・`enabled`・`examples`） |
+| `PUT /api/sessions/:id/prohibitions/:pid` | 直す（`{ item, approvalId? }`: 文・形・`reads`・`skipGameMaster`・`enabled`）。組み込みは 403 |
+| `DELETE /api/sessions/:id/prohibitions/:pid` | 消す（`?approval=` は `approvalId` と同じ）。組み込みは 403 |
 | `PUT /api/sessions/:id/prohibitions/file` | ファイル全体を書く（`{ text, approvalId? }`。警告の「中身を直して入れる」。`approvalId` の操作は通さず、AI に伝える） |
-| `POST /api/sessions/:id/prohibitions/test` | 書きかけの禁則事項（`{ item, approvalId? }`）: 待っている操作に当たるか、例が当たるか、同じ意味で当たる形 |
+| `POST /api/sessions/:id/prohibitions/test` | 書きかけの禁則事項（`{ item, approvalId? }`）: 待っている操作に当たるか、例が当たるか、同じ意味で当たる形。GameMaster の警告で `skipGameMaster: true` なら「当たらない」 |
+
+- `approvalId`（警告の場面から直すとき）: その警告が出たリポジトリの一覧を書き換える。GameMaster の警告では、GameMaster の作業フォルダではなく、操作したユーザーのフォルダの一覧になる。
 | `POST /api/sessions/:id/rules/review` | 候補の確認の答え（`{ gateId, action: 'save' \| 'later', decisions }`）。最初の指示の答え待ちでも、GRIMOIRE で開いたものでも同じ |
 | `POST /api/sessions/:id/rules/scan-stop` | 待ち時間の表示の「やめる」。候補を出すことだけを止める |
 | `POST /api/sessions/:id/rules/suggest` | GRIMOIRE の「確認」。答えは `{ review }` か `{ outcome }`（`same`・`noModel` など）。リクエストを閉じるとモデルも止まる |

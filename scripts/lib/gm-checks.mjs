@@ -53,6 +53,40 @@ export async function gmUnitChecks({ check }) {
   const A = await import('../../server/approvals.js');
   const M = await import('../../server/mcp-serve.js');
 
+  await part(c, 'a prohibition not for GameMaster (skipGameMaster)', async () => {
+    const PR = await import('../../server/prohibitions.js');
+    const PM = await import('../../server/prompt.js');
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-skip-'));
+    try {
+      const it = PR.addItem(repo, { text: 'commit only when asked', commands: ['git commit', 'git push'], skipGameMaster: true });
+      const plain = PR.addItem(repo, { text: 'no force push', commands: ['git push -f'], skipGameMaster: false });
+      const file = fs.readFileSync(PR.fileOf(repo), 'utf8');
+      c(it.skipGameMaster === true && !('skipGameMaster' in plain) && (file.match(/"skipGameMaster"/g) || []).length === 1, `the field is written only when true (false: no key at all) (${J(it)} ${J(plain)})`);
+      const op = { kind: 'command', command: `git -C "${repo}" commit -m wip`, cwd: repo };
+      const forGm = PR.checkOperation(repo, op, { gm: true });
+      const forOthers = PR.checkOperation(repo, op);
+      const force = PR.checkOperation(repo, { kind: 'command', command: 'git push -f origin main', cwd: repo }, { gm: true });
+      c(forGm.hits.length === 0 && forOthers.hits.some((h) => h.id === it.id) && force.hits.some((h) => h.id === plain.id) && !force.hits.some((h) => h.id === it.id), `GameMaster's commit is not checked against it, another session's is; an item without the mark still stops GameMaster (${J(forGm.hits.map((h) => h.id))} ${J(forOthers.hits.map((h) => h.id))} ${J(force.hits.map((h) => h.id))})`);
+      const ai = PM.prohibitionText(repo);
+      c(ai.includes(`(${it.id}) commit only when asked [not for GameMaster: it binds every other session]`) && !/no force push \[not for GameMaster/.test(ai), 'the words for the AI say which item is not for GameMaster');
+      const kept = PR.updateItem(repo, it.id, { enabled: true });
+      const off = PR.updateItem(repo, it.id, { skipGameMaster: false });
+      c(kept.skipGameMaster === true && !('skipGameMaster' in off) && PR.checkOperation(repo, op, { gm: true }).hits.some((h) => h.id === it.id), `a change of another field keeps the mark; unmarked again, the key goes and GameMaster is checked again (${J(off)})`);
+      const refused = (() => {
+        try {
+          PR.updateItem(repo, 'builtin:prohibitions', { skipGameMaster: true });
+          return 'saved';
+        } catch (e) {
+          return `${e.status}:${e.key}`;
+        }
+      })();
+      const smuggled = PR.saveFileText(repo, JSON.stringify({ version: 1, items: [{ id: 'builtin:keys', text: 'x', commands: ['git status'], skipGameMaster: true }] }));
+      c(refused === '403:err.rules.builtin' && !smuggled.items.some((i) => String(i.id).startsWith('builtin')) && PR.BUILTINS.every((b) => !b.skipGameMaster), `a built-in item cannot get it (${refused}; a file that names one gets a new id)`);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   await part(c, 'tools and levels', async () => {
     const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image'];
     c(T.NAMES.size === 24 && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `24 tools; the reads ask nothing, delete is dangerous, the studio's changes ask as the mode says (${J(T.LEVEL)})`);
@@ -80,6 +114,7 @@ export async function gmUnitChecks({ check }) {
     const rf = P.gmRules({ tools: 'direct', folders: ['/work/app'] });
     c(/keep your notes there/.test(r) && /A small fix you may make yourself/.test(r) && /A bigger job goes to a session/.test(r) && /Never change a file that a session is working on now/.test(r) && /Touch only the part you change/.test(r) && /each folder's prohibitions apply/.test(r) && rf.includes('"/work/app"') && /never in your folder/.test(r), "the rules: its notes in its folder; small fixes itself in the user's folders (named), a bigger job to a session; never a file a session works on; only its own part; each folder's prohibitions");
     c(P.TASK_FOOTER.includes('GameMaster') && /files you changed/.test(P.TASK_FOOTER), 'a task it sends asks for the files changed, the tests and what is left');
+    c(/"skipGameMaster": true does not apply to you/.test(r) && /still applies to every other session/.test(r), 'the rules: an item marked skipGameMaster does not apply to it, and still applies to the sessions it gives tasks to');
     const v = P.noticeView([
       { kind: 'end', id: 'abc123', seq: 3, title: 'fix login', outcome: 'ok', minutes: 1.5, files: 2 },
       { kind: 'boss', seq: 4, title: 'x'.repeat(200), wk: 'card', detail: 'Which way?' },
@@ -544,6 +579,82 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const rt = said(r);
     const warned = r && r.events.find((e) => e.type === 'approval.request' && e.prohibited);
     c(warned && /secret\.txt/.test(J(warned.prohibited.hits)) && /folder_read: refused \| Crunch Code stopped/.test(rt) && !/top secret/.test(rt), `folder_read checks the folder's prohibitions first: the warning, and refused it is not read ${rt.slice(0, 200)}`);
+    await request('DELETE', `/api/workspaces?path=${encodeURIComponent(proj)}`);
+    fs.rmSync(proj, { recursive: true, force: true });
+  });
+
+  await part(c, 'a prohibition not for GameMaster', async () => {
+    // a user folder with "commit only when asked", marked not for GameMaster through the API; GameMaster (fake Claude
+    // Code, FULL: only prohibitions stop it) commits there, a normal session in FULL tries the same
+    const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-skip-'));
+    await request('POST', '/api/workspaces', { path: proj });
+    const N = (await request('POST', '/api/sessions', { workspace: proj, modelRef: 'claude-code/default', permission: 'full', title: 'skip-gm normal' })).json;
+    made.push(N.id);
+    const add = await request('POST', `/api/sessions/${N.id}/prohibitions`, { item: { text: 'コミットとプッシュは、頼まれたときだけ', commands: ['git commit', 'git push'], skipGameMaster: true } });
+    const item = add.json && add.json.item;
+    const listed = add.json && (add.json.items || []).find((i) => i.id === (item && item.id));
+    c(add.status === 200 && item && item.skipGameMaster === true && listed && listed.skipGameMaster === true && /"skipGameMaster": true/.test(fs.readFileSync(path.join(proj, '.crunch-code', 'prohibitions.json'), 'utf8')) && /\[not for GameMaster/.test(add.json.aiText), `POST takes skipGameMaster: written to the file, shown in the list and in the words for the AI (${J(item)})`);
+    const builtin = await request('PUT', `/api/sessions/${N.id}/prohibitions/builtin:prohibitions`, { item: { skipGameMaster: true } });
+    c(builtin.status === 403, `a built-in item cannot be marked (${builtin.status} ${builtin.json && builtin.json.error})`);
+    // the test stands in for the user: every question of the turn is answered "no"
+    const refusing = (id) => {
+      let stop = false;
+      const done = (async () => {
+        while (!stop) {
+          const m = await meta(id);
+          for (const p of (m.pendings || []).filter((x) => x.kind !== 'question')) await request('POST', '/api/approval', { id: p.id, decision: 'deny' });
+          await sleep(150);
+        }
+      })();
+      return async () => {
+        stop = true;
+        await done;
+      };
+    };
+    const hitIds = (t) => ((t && t.events) || []).filter((e) => e.type === 'approval.request' && e.prohibited).flatMap((e) => e.prohibited.hits.map((h) => h.id));
+    await request('PATCH', `/api/sessions/${gmId}`, { modelRef: 'claude-code/default' });
+    await request('PATCH', `/api/sessions/${gmId}`, { permission: 'full' });
+    const gmCommit = async () => {
+      await quiet();
+      const n = (await record(gmId)).turns.length;
+      await turn(gmId, `commit [gm-claude] [gm-git] dir=${proj}`);
+      const stop = refusing(gmId);
+      const [w] = (await gmTurnsAfter(n, 30000)) || [];
+      await stop();
+      return { text: said(w), hits: hitIds(w) };
+    };
+    const g1 = await gmCommit();
+    c(/commit=ran/.test(g1.text) && !g1.hits.includes(item.id), `GameMaster's git commit in that folder goes through: the item is not checked for it (${g1.text.slice(0, 160)} ${J(g1.hits)})`);
+    // a normal session in the same folder: the same item stops its commit (the warning, answered "no")
+    const nBefore = (await record(N.id)).turns.length;
+    await turn(N.id, 'go [prohibit]');
+    const stopN = refusing(N.id);
+    const nTurns = await until(async () => {
+      const r = await record(N.id);
+      return r.turns.length > nBefore && r.session.state !== 'working' && r.session.state !== 'blocked' ? r.turns : null;
+    }, 30000);
+    await stopN();
+    const nt = nTurns ? nTurns[nBefore] : null;
+    c(hitIds(nt).includes(item.id) && /Bash:[^|]*:stopped/.test(said(nt)), `a normal session's git commit is stopped by it (${J(hitIds(nt))} ${said(nt).slice(0, 160)})`);
+    // unmarked again (PUT): no key in the file, and GameMaster's commit is the warning (answered "no")
+    const off = await request('PUT', `/api/sessions/${N.id}/prohibitions/${item.id}`, { item: { skipGameMaster: false } });
+    const offFile = fs.readFileSync(path.join(proj, '.crunch-code', 'prohibitions.json'), 'utf8');
+    const g2 = await gmCommit();
+    c(off.status === 200 && !('skipGameMaster' in off.json.item) && !/skipGameMaster/.test(offFile) && /commit=denied/.test(g2.text) && g2.hits.includes(item.id), `PUT takes skipGameMaster: false (the key goes); then GameMaster's commit is stopped by the item (${g2.text.slice(0, 160)} ${J(g2.hits)})`);
+    // the warning's own edit: GameMaster's commit waits on the warning; the item is marked from the warning (PUT with
+    // its approvalId: the list of the folder the warning came from, not GameMaster's own folder) and it goes through
+    await quiet();
+    const n3 = (await record(gmId)).turns.length;
+    await turn(gmId, `commit [gm-claude] [gm-git] dir=${proj}`);
+    const waiting = await until(async () => ((await meta(gmId)).pendings || []).find((p) => p.prohibited || p.kind === 'warning'), 20000);
+    const aid = waiting && waiting.id;
+    const tested = aid ? (await request('POST', `/api/sessions/${gmId}/prohibitions/test`, { item: { ...item, skipGameMaster: true }, approvalId: aid })).json : null;
+    const testedOff = aid ? (await request('POST', `/api/sessions/${gmId}/prohibitions/test`, { item: { ...item, skipGameMaster: false }, approvalId: aid })).json : null;
+    const fixed = aid ? await request('PUT', `/api/sessions/${gmId}/prohibitions/${item.id}`, { item: { ...item, skipGameMaster: true }, approvalId: aid }) : null;
+    const [w3] = (await gmTurnsAfter(n3, 30000)) || [];
+    c(aid && tested && tested.matches === false && testedOff && testedOff.matches === true && fixed && fixed.status === 200 && fixed.json.recheck && fixed.json.recheck.passed >= 1 && /commit=ran/.test(said(w3)) && /"skipGameMaster": true/.test(fs.readFileSync(path.join(proj, '.crunch-code', 'prohibitions.json'), 'utf8')), `from GameMaster's warning: the draft marked "not for GameMaster" no longer matches; saved, it goes to that folder's list and the commit goes through (${J({ aid: !!aid, tested: tested && tested.matches, testedOff: testedOff && testedOff.matches, status: fixed && fixed.status, recheck: fixed && fixed.json && fixed.json.recheck })} ${said(w3).slice(0, 120)})`);
+    await request('PATCH', `/api/sessions/${gmId}`, { permission: 'edit' });
+    await request('PATCH', `/api/sessions/${gmId}`, { modelRef: 'mock/mock-agent' });
     await request('DELETE', `/api/workspaces?path=${encodeURIComponent(proj)}`);
     fs.rmSync(proj, { recursive: true, force: true });
   });

@@ -393,16 +393,18 @@ export class Grimoire {
       const paths = field(t('rules.ed.paths'), area(item ? (item.paths || []).join('\n') : '', 2), t('rules.ed.pathsHelp'));
       const examples = field(t('rules.ed.examples'), area(item ? (item.examples || []).join('\n') : '', 2), t('rules.ed.examplesHelp'));
       const checks = el('div', 'gm-rules-checks');
-      const box = (label, on) => {
+      const box = (label, on, title) => {
         const l = el('label');
         const c = el('input');
         c.type = 'checkbox';
         c.checked = !!on;
         l.append(c, el('span', '', label));
+        if (title) l.title = title;
         checks.appendChild(l);
         return c;
       };
       const reads = box(t('rules.ed.reads'), item && item.reads);
+      const skipGm = box(t('rules.ed.skipGm'), item && item.skipGameMaster, t('rules.ed.skipGmHelp'));
       const enabled = box(t('rules.ed.enabled'), !item || item.enabled !== false);
       form.appendChild(checks);
       const note = el('p', 'gm-rules-note');
@@ -410,7 +412,7 @@ export class Grimoire {
       const err = el('p', 'gm-rules-err');
       err.hidden = true;
       form.appendChild(err);
-      const draft = () => ({ text: text.value.trim(), commands: lines(commands.value), paths: lines(paths.value), examples: lines(examples.value), reads: reads.checked, enabled: enabled.checked });
+      const draft = () => ({ text: text.value.trim(), commands: lines(commands.value), paths: lines(paths.value), examples: lines(examples.value), reads: reads.checked, skipGameMaster: skipGm.checked, enabled: enabled.checked });
       let timer = null;
       const test = () => {
         clearTimeout(timer);
@@ -430,7 +432,7 @@ export class Grimoire {
         }, 250);
       };
       for (const n of [text, commands, paths, examples]) n.addEventListener('input', test);
-      for (const n of [reads, enabled]) n.addEventListener('change', test);
+      for (const n of [reads, skipGm, enabled]) n.addEventListener('change', test);
       test();
       const row = el('div', 'gm-acts');
       const save = el('button', 'chip', t('rules.ed.save'));
@@ -455,6 +457,7 @@ export class Grimoire {
       if (it.builtin) head.appendChild(el('span', 'gm-rule-lock', t('rules.gm.builtin')));
       if (it.enabled === false) head.appendChild(el('span', 'gm-rule-off', t('rules.gm.off')));
       if (it.reads) head.appendChild(el('span', 'gm-rule-reads', t('rules.gm.reads')));
+      if (it.skipGameMaster) head.appendChild(el('span', 'gm-rule-skipgm', t('rules.gm.skipGm')));
       c.appendChild(head);
       c.appendChild(el('p', 'gm-rule-text', it.builtin ? t(`rules.builtin.${it.id.replace('builtin:', '')}`) : it.text));
       const shapes = el('div', 'gm-rule-shapes');

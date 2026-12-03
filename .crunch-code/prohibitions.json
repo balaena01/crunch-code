@@ -83,6 +83,7 @@
         "git push *"
       ],
       "paths": [],
+      "skipGameMaster": true,
       "examples": [
         "$ git commit -m \"fix\"",
         "$ git push origin main"
@@ -93,7 +94,7 @@
         "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
       },
       "by": "suggested",
-      "updatedAt": "2026-12-01T13:20:16.549Z"
+      "updatedAt": "2026-12-03T23:13:49.903Z"
     },
     {
       "id": "p-c8dd36",
