@@ -706,9 +706,12 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         opened = null; // the old thread is gone: start a new one
       }
     }
+    const resumed = !!opened;
     if (!opened) opened = await s.request('thread/start', { cwd: workspace, ...(model && model !== 'default' ? { model } : {}), ...POLICY, sandbox, threadSource: 'user', ...(appendSystemPrompt ? { developerInstructions: appendSystemPrompt } : {}), ...(noTools ? { ephemeral: true, config: noToolsConfig() } : {}) });
     threadId = opened.thread && opened.thread.id;
-    if (threadId && onSession) onSession(threadId);
+    // fresh: the thread asked for could not be resumed, this one is new (the prompt below is read after this call:
+    // GameMaster's turn may still put its earlier conversation in front of it, sessions.js)
+    if (threadId && onSession) onSession(threadId, { fresh: !!resume && !resumed });
     const input = toInput(last && last.content, tempFiles);
     if (skillCall && skillCall.name && skillCall.path) input.unshift({ type: 'skill', name: String(skillCall.name), path: String(skillCall.path) });
     if (notice) input.unshift({ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` });

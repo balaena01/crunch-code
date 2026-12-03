@@ -1174,6 +1174,23 @@ class AssistantView {
     this.push(div, 'notice');
   }
 
+  // GameMaster's conversation started anew and its earlier one from the LOG went in front of the prompt
+  // (server/gm/host.js carryFor): one line, how many messages and why
+  gmCarry(ev) {
+    if (this.ghostNow) {
+      this.ghost('steer');
+      return;
+    }
+    const div = document.createElement('div');
+    div.className = 'steer-line from-notice gm-carry';
+    div.innerHTML = `<i>${ic('gm')}</i><span class="st-text"></span>`;
+    const n = Number(ev.count) || 0;
+    const total = Number(ev.total) || n;
+    const text = t(ev.why === 'lost' ? 'gmaster.carry.lost' : 'gmaster.carry.new', { n });
+    div.querySelector('.st-text').textContent = total > n ? `${text} · ${t('gmaster.carry.part', { n, total })}` : text;
+    this.push(div, 'steer');
+  }
+
   // a notice shown in GameMaster's chat without waking it (a skill candidate: server/gm/host.js onChild): one line,
   // worded in the page's language
   gmNotice(ev) {

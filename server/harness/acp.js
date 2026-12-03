@@ -486,7 +486,8 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       opened = await open();
     }
     sessionId = opened.id;
-    if (sessionId && onSession) onSession(sessionId);
+    // fresh: the session asked for could not be loaded, this one is new (the prompt is read after this call)
+    if (sessionId && onSession) onSession(sessionId, { fresh: !!resume && !opened.loaded });
     if (model && model !== 'default' && model !== 'auto' && opened.models && Array.isArray(opened.models.availableModels) && opened.models.availableModels.some((m) => m.modelId === model)) {
       await peer.request('session/set_model', { sessionId, modelId: model }, 30000).catch(() => {});
     }
