@@ -186,6 +186,40 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     return;
   }
 
+  // "[math]" in the prompt: an answer with formulas in every form the LOG draws (web/js/markdown.js), and "$" that
+  // must stay text (a shell variable, a price, code), streamed like any answer (for tests and the screen)
+  if (/\[math\]/.test(prompt)) {
+    emit({ type: 'step.start', step: 1 });
+    await prefill(1);
+    const body = [
+      L('## 数式（モック）', '## Maths (mock)'),
+      '',
+      L('円の面積は $S = \\pi r^2$、二次方程式の解は \\(x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\\) です。', 'The area of a circle is $S = \\pi r^2$, and the roots are \\(x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\\).'),
+      '',
+      '$$',
+      '\\int_0^1 x^2\\,dx = \\frac{1}{3}',
+      '$$',
+      '',
+      '\\[',
+      '\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}, \\qquad \\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}^{-1} = \\frac{1}{ad-bc}\\begin{pmatrix} d & -b \\\\ -c & a \\end{pmatrix}',
+      '\\]',
+      '',
+      L('1. 平均: $$\\bar{x} = \\frac{1}{n}\\sum_{i=1}^{n} x_i$$', '1. Mean: $$\\bar{x} = \\frac{1}{n}\\sum_{i=1}^{n} x_i$$'),
+      L('2. 分散は $\\sigma^2$ で、長い式は横に動かせます:', '2. The variance is $\\sigma^2$; a long formula scrolls sideways:'),
+      '   $$',
+      '   f(x) = a_0 + a_1 x + a_2 x^2 + a_3 x^3 + a_4 x^4 + a_5 x^5 + a_6 x^6 + a_7 x^7 + a_8 x^8 + a_9 x^9 + a_{10} x^{10}',
+      '   $$',
+      '',
+      L('数式にならないもの: `$S` と $S、$5 と $10、$HOME/$USER、`echo $x$`。読めない式 $\\frac{1}{$ はそのまま。', 'Not maths: `$S` and $S, $5 and $10, $HOME/$USER, `echo $x$`. A formula it cannot read, $\\frac{1}{$, stays as written.'),
+      '',
+    ].join('\n');
+    await stream('text.delta', body, 90);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 1 });
+    emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+    return;
+  }
+
   // a skill session's words (server/skills/smith.js) name the draft folder: answered below, before anything else
   // reads them (they say "prohibitions" too)
   const smithDir = (/^- Draft folder: (.+?) — /m.exec(prompt) || /Fix them in (.+?) \(and /.exec(prompt) || /\(Change the draft in (.+?) and /.exec(prompt) || [])[1];

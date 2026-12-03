@@ -1340,6 +1340,46 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   check(boxes.length === 3 && /<li class="md-task"><i class="md-box" aria-hidden="true"><\/i>to do<\/li>/.test(tasks) && (tasks.match(/class="md-task done"/g) || []).length === 2 && tasks.includes('<li>plain</li>') && tasks.includes('<li>[x]</li>'), `task items: 1 open box, 2 checked, a plain item, "[x]" alone stays text (${tasks.replace(/<svg[^]*?<\/svg>/g, '<svg/>')})`);
   check(!/<table>/.test(half) && !/<table>/.test(rule) && !/<table>/.test(noPipe) && /<table>/.test(md('a | b\n--- | ---\n1 | 2')), 'no table until the row of dashes has every cell; "---" alone is not one; the outer pipes are optional');
 }
+// the LOG's maths (markdown.js): what is a formula and what stays text, with Temml from web/vendor (a classic
+// script, run here in a vm context as the page runs it)
+{
+  const { renderMarkdown: md, useMathEngine } = await import('../web/js/markdown.js');
+  // before Temml has loaded: the formula waits, as written
+  const wait = md('a $x^2$ b');
+  check(wait === '<p>a <span class="md-math wait" data-src="$x^2$" data-tex="x^2">$x^2$</span> b</p>', `maths before Temml: shown as written (${wait})`);
+  const vm = await import('node:vm');
+  const box = {};
+  vm.createContext(box);
+  vm.runInContext(`${fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web', 'vendor', 'temml', 'temml.min.js'), 'utf8')};this.temml = temml;`, box);
+  useMathEngine(box.temml);
+  const maths = (h) => (h.match(/class="md-math( display)?"/g) || []).length;
+  // a shell variable, a price, "$" inside code, an escaped "\$", a space just inside, a letter after: text
+  const text = ['set $S and $T', 'costs $5 and $10', 'from $5-$10 or $5/$10', '$HOME/$USER and ${HOME}/${USER}', 'US$5 or US$6', '`$x$` and `a $b$ c`', '```sh\necho $x$\n$$\ny\n$$\n```', '\\$5 and \\$6', '$ x $', '$n$th', 'kill $$ now'];
+  const wrong = text.filter((s) => maths(md(s)) || md(s).includes('<math'));
+  check(!wrong.length, `maths: "$" in prose and code stays text (${wrong.map((s) => JSON.stringify(s)).join(', ') || 'ok'})`);
+  check(md('`$x$` and `a $b$ c`') === '<p><code>$x$</code> and <code>a $b$ c</code></p>' && md('set $S and $T') === '<p>set $S and $T</p>', 'maths: the text of "$S" and a code span is unchanged');
+  // the four delimiters, inside a line
+  const four = md('$\\pi r^2$, \\(a+b\\), $$E=mc^2$$ and \\[c\\]');
+  check(maths(four) === 4 && (four.match(/class="md-math display"/g) || []).length === 2 && (four.match(/<math/g) || []).length === 4 && four.includes('data-src="$\\pi r^2$"'), `maths: $…$, \\(…\\), $$…$$, \\[…\\] (${four.replace(/<math[^]*?<\/math>/g, '<math/>')})`);
+  // escaped: "<" inside a formula never becomes a tag; "*" inside a formula is not italic
+  const lt = md('x $a<b$ y **bold $x*y$** *it*');
+  check(maths(lt) === 2 && !lt.includes('<b$') && lt.includes('data-src="$a&lt;b$"') && /<b>bold <span class="md-math"/.test(lt) && lt.includes('<i>it</i>') && !/<i>y/.test(lt), 'maths: "<" in a formula is escaped, "*" in one is not italic, bold around one works');
+  // display formulas over lines of their own: between paragraphs, under a list item (in its place), in a table
+  const block = md('before\n$$\n\\int_0^1 x\\,dx\n$$\nafter');
+  check(/^<p>before<\/p><div class="md-eq"><span class="md-math display" data-src="\$\$\n\\int_0\^1 x\\,dx\n\$\$"><math[^]*<\/math><\/span><\/div><p>after<\/p>$/.test(block), `maths: a display formula over lines of its own (${block.replace(/<math[^]*?<\/math>/g, '<math/>')})`);
+  const item = md('1. eq:\n   $$\n   a=b\n   $$\n   where a\n2. next').replace(/<math[^]*?<\/math>/g, '<math/>');
+  check(item === '<ol><li>eq:<div class="md-eq"><span class="md-math display" data-src="$$\na=b\n$$"><math/></span></div>where a</li><li>next</li></ol>', `maths: a display formula under a list item stays in it, before the item's next line (${item})`);
+  check(maths(md('| a | $x^2$ |\n|---|---|\n| 1 | $y$ |')) === 2 && maths(md('# $x$ head')) === 1 && maths(md('値は$x$です')) === 1, 'maths: in table cells, in a heading, between Japanese words');
+  // while the text streams in (no closing line yet), after a blank line, and a formula Temml cannot read: as written
+  const open = md('x\n$$\n\\frac{a}{');
+  const blank = md('$$\na\n\nb\n$$');
+  const bad = md('$\\frac{$ bad');
+  check(open === '<p>x<br>$$<br>\\frac{a}{</p>' && blank === '<p>$$<br>a</p><p>b<br>$$</p>' && bad === '<p>$\\frac{$ bad</p>', `maths: an open formula, one across a blank line and one Temml cannot read show as written (${open} · ${blank} · ${bad})`);
+  // nothing that fetches or links: \includegraphics and \href stay text
+  const fetchy = md('$\\includegraphics{http://example.com/a.png}$ $\\href{javascript:x}{y}$');
+  check(!fetchy.includes('<math') && !/<img|href=/.test(fetchy), `maths: \\includegraphics and \\href stay text (${fetchy})`);
+  useMathEngine(null);
+}
 check(maxActive < 700, `audio voice budget exceeded in party mode: ${maxActive} active sources`);
 check(fx.rockets.length === 0 && fx.stars.length === 0 && fx.bolts.length === 0 && fx.queue.length === 0, 'fx styles left objects behind after the party RAID');
 

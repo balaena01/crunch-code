@@ -42,7 +42,8 @@ web/
   js/economy.js     Cr / LV / SHOP / 統計の写し（サーバーの値 + まだ受け付けられていない操作）、操作の送信、SHOP の行の文
   js/progress-core.js  Cr・SHOP・LV・STREAK・配当・引き継ぎの計算だけ（サーバーと画面の両方が使う）
   js/transcript.js  ログ表示（承認の記録、添付の表示）
-  js/markdown.js    LOG の Markdown（全部エスケープしてから、コードブロック・見出し・リスト・表・太字などだけを HTML に戻す。リンクと HTML は出さない）
+  js/markdown.js    LOG の Markdown（全部エスケープしてから、コードブロック・見出し・リスト・表・太字・数式などだけを HTML に戻す。リンクと HTML は出さない）。数式は Temml で MathML にする（数式のあるメッセージが来たときに初めて読み込む）
+  vendor/temml/     Temml 0.14.0（LaTeX → MathML、MIT。LICENSE 付き）。取り直しは `node scripts/fetch-temml.mjs`（npm の配布物を落とし、sha512 を確かめてから書く。版とハッシュはスクリプトの先頭）
   js/attachments.js ファイル・画像の添付
   js/media.js       LOG に出る画像（小さな絵・拡大表示）
   js/voice.js       音声入力（Web Speech API ＋ マイクの音量）
