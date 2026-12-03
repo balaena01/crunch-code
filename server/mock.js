@@ -7,6 +7,7 @@ import { splitTurn } from './prompt.js';
 import { useSkill } from './skills/index.js';
 import { envOf } from './env.js';
 import { askUserTool } from './questions.js';
+import { runMockGm } from './gm/mock.js';
 
 // A scripted agent that exercises every visual surface: prefill, thinking,
 // tool calls, a multi-phase workflow, approvals (BOSS ENCOUNTER), attachments and a
@@ -58,7 +59,8 @@ const JA_TEXT = /[\u3040-\u30ff\u4e00-\u9fff]/;
 // script starts a new step (steps 2 and 3, and one more step after the answer while some wait), says them in its
 // answer, and returns them in the turn's messages as user messages (as our own loop does). "steer-wait" in the
 // prompt: it waits up to 5 s for one, then answers "steered: <its text>" (for tests and the screen)
-export async function runMockTurn({ messages, emit, signal, approve = requestApproval, replyLang, equipKit = null, workspace = null, inbox = null, ask = null }) {
+// extraTools: a GameMaster turn's tools (server/gm/): its marks ("[gm-…]", a notice) play the mock GameMaster
+export async function runMockTurn({ messages, emit, signal, approve = requestApproval, replyLang, equipKit = null, workspace = null, inbox = null, ask = null, extraTools = null }) {
   // the first turn of every conversation shows off the workflow raid
   const firstTurn = messages.filter((x) => x.role === 'user' && !x._kind).length <= 1;
   const last = [...messages].reverse().find((m) => m.role === 'user');
@@ -70,6 +72,7 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
   const imageNames = Array.isArray(last && last.content) ? last.content.filter((x) => x && x.type === 'image_url').map((x) => x._name || 'image') : [];
   // "[mock-error:<text>]" in the prompt: the turn fails at once with that text as its error (tests: the diagnostics'
   // recent errors and what they hide)
+  if (Array.isArray(extraTools) && extraTools.some((x) => x.def.function.name === 'sessions_list') && /\[gm-[a-z-]+(:\d+)?\]|\[Crunch Code → GameMaster\]/.test(fullText)) return runMockGm({ prompt: fullText, tools: extraTools, emit, signal });
   const failWith = /\[mock-error:([^\]\n]{1,300})\]/.exec(prompt);
   if (failWith) throw new Error(failWith[1]);
   const topic = prompt.replace(/\s+/g, ' ').slice(0, 36) + (prompt.length > 36 ? '…' : '');

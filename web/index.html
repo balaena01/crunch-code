@@ -26,6 +26,7 @@
   <link rel="stylesheet" href="/rules-review.css">
   <link rel="stylesheet" href="/skills.css">
   <link rel="stylesheet" href="/question.css">
+  <link rel="stylesheet" href="/gmaster.css">
 </head>
 <body>
   <div id="app">
@@ -149,6 +150,8 @@
           <button class="m-btn" id="m-open-menu" aria-label="Open the menu (sessions, options)" data-i18n-aria-label="html.m.openMenu">☰</button>
           <!-- another session waits for an answer: opens the BOSS QUEUE (xboss.js) -->
           <button class="m-btn m-bq" id="m-bq" type="button" hidden>!</button>
+          <!-- GameMaster (gm.js): opens its session; shown while it needs you and another session is on screen -->
+          <button class="m-btn m-gm" id="m-gm" type="button" hidden aria-label="Open GameMaster" data-i18n-aria-label="gmaster.m.open"></button>
           <canvas class="m-face" id="m-face" width="32" height="32" aria-hidden="true"></canvas>
           <div class="m-title"><b id="m-title"></b><small id="m-st"></small></div>
           <span class="m-combo" id="m-combo"></span>

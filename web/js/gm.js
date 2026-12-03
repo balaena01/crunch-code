@@ -1,0 +1,144 @@
+// GameMaster on the page (server/gm/; docs/internal/manager-v1.md A): its own tab at the left end of the tab strip
+// (web/js/sessions.js SessionBar renderGm), Alt+0, its row on top of SESSION SELECT, its menu, and the button on a
+// phone's top bar.
+//   open()          GameMaster's session; the first time, the NEW SESSION screen in its own mode (folder and model;
+//                   it starts with EDIT), then POST /api/gm/start. A hidden one is shown again (PATCH /api/gm)
+//   menu(anchor)    open · start over (a new conversation, the LOG stays) · wake on notices ON / OFF · hide
+import { api } from './api.js';
+import { t } from './i18n.js';
+import { ic } from './icons.js';
+import { showPopover, hidePopover, closeOnOutside } from './popover.js';
+
+export class GmUi {
+  // deps: { hub, newDialog, focusSession, toast, colors: { red, mint }, tick }
+  constructor(deps) {
+    Object.assign(this, deps);
+    this.root = document.createElement('div');
+    this.root.className = 'model-menu perm-menu gmaster-menu';
+    this.root.hidden = true;
+    this.root.setAttribute('role', 'menu');
+    this.root.setAttribute('aria-label', 'GameMaster');
+    document.body.appendChild(this.root);
+    closeOnOutside(this);
+  }
+
+  get isOpen() {
+    return !this.root.hidden;
+  }
+
+  async open() {
+    const g = this.hub.gm();
+    try {
+      if (g) {
+        if (g.gm && g.gm.shown === false) this.upsert(await api('PATCH', '/api/gm', { shown: true }));
+        await this.focusSession(g.id);
+        return;
+      }
+      const res = await this.newDialog.open({ mode: 'gm' });
+      if (!res) return;
+      const r = await api('POST', '/api/gm/start', { workspace: res.workspace, modelRef: res.modelRef, effort: res.effort, permission: 'edit' });
+      this.upsert(r);
+      if (r.session) await this.focusSession(r.session.id);
+    } catch (err) {
+      this.toast(err.message, this.colors.red);
+    }
+  }
+
+  upsert(r) {
+    if (r && r.session) this.hub.upsert(r.session);
+  }
+
+  close(refocus = false) {
+    hidePopover(this, refocus);
+  }
+
+  menu(anchor) {
+    if (this.isOpen) return this.close();
+    const g = this.hub.gm();
+    this.root.innerHTML = '';
+    const head = document.createElement('div');
+    head.className = 'mm-head';
+    head.innerHTML = `<b>${ic('gm')} GameMaster</b><small></small>`;
+    head.querySelector('small').textContent = g ? `${g.folder || g.workspace || ''} · ${g.modelLabel || ''}` : t('gmaster.tab.startTitle');
+    if (g) head.querySelector('small').title = g.workspace || '';
+    this.root.appendChild(head);
+    const item = (label, fn, { danger = false } = {}) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `pm-row gmaster-mi${danger ? ' danger' : ''}`;
+      b.innerHTML = '<span class="mm-check"></span><i class="pm-icon"></i><span class="pm-text"><b></b></span>';
+      b.querySelector('b').textContent = label;
+      b.addEventListener('click', async () => {
+        this.close();
+        try {
+          await fn();
+        } catch (err) {
+          this.toast(err.message, this.colors.red);
+        }
+      });
+      this.root.appendChild(b);
+      return b;
+    };
+    item(t('gmaster.menu.open'), () => this.open());
+    if (g) {
+      const wakeOn = !g.gm || g.gm.wake.on !== false;
+      item(t(wakeOn ? 'gmaster.menu.wakeOn' : 'gmaster.menu.wakeOff'), async () => this.upsert(await api('PATCH', '/api/gm', { wake: { on: !wakeOn } })));
+      item(t('gmaster.menu.reset'), async () => {
+        this.upsert(await api('POST', '/api/gm/reset', {}));
+        this.toast(t('gmaster.menu.resetDone'), this.colors.mint);
+      }, { danger: true });
+      item(t('gmaster.menu.hide'), async () => this.upsert(await api('PATCH', '/api/gm', { shown: false })));
+    }
+    if (this.tick) this.tick();
+    showPopover(this, anchor);
+  }
+}
+
+// how GameMaster's children are doing, for the line above its input: "子 3: 作業中 1 · 待ち 1 · 完了 1"
+export function kidsLine(hub) {
+  const kids = hub.all().filter((s) => s.kind !== 'gm' && !s.archived && (s.gmBy || s.gmWatched));
+  if (!kids.length) return '';
+  const n = (st) => kids.filter((s) => s.state === st).length;
+  const parts = [
+    ['working', n('working')],
+    ['waiting', n('blocked')],
+    ['done', n('done')],
+    ['error', n('error')],
+    ['idle', n('idle')],
+  ]
+    .filter(([, v]) => v > 0)
+    .map(([k, v]) => t(`gmaster.kids.${k}`, { n: v }));
+  return t('gmaster.kids', { n: kids.length, parts: parts.join(' · ') });
+}
+
+// one notice in the LOG, in the page's language (the items: server/gm/prompts.js noticeView)
+//   "#4「スクリーンショット」が BOSS を待っている: run_command npm run shot"
+export function noticeLine(x) {
+  const v = { n: x.n || '?', title: x.title || '', detail: x.detail || '' };
+  let line = '';
+  if (x.k === 'end') {
+    line = t(x.sub === 'error' ? 'gmaster.n.end.error' : 'gmaster.n.end.ok', v);
+    const more = [x.min ? t('gmaster.n.min', { n: x.min }) : '', x.files ? t('gmaster.n.files', { n: x.files }) : ''].filter(Boolean);
+    if (more.length) line += ` (${more.join(' · ')})`;
+  } else if (x.k === 'boss') line = t(`gmaster.n.boss.${['warning', 'card', 'party', 'review'].includes(x.sub) ? x.sub : 'approval'}`, v);
+  else if (x.k === 'held') line = t('gmaster.n.held', v);
+  else if (x.k === 'skill') line = t('gmaster.n.skill', v);
+  return line;
+}
+export const noticeLines = (items) => (Array.isArray(items) ? items.map(noticeLine).filter(Boolean) : []);
+
+// a GameMaster tool's LOG line: what it did, in a few words ("指示を送った · #3")
+export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'always_list', 'always_revoke', 'usage_read', 'models_list']);
+export function gmToolLabel(name, args) {
+  if (!GM_TOOLS.has(name)) return null;
+  let a = {};
+  try {
+    a = typeof args === 'string' ? JSON.parse(args) : args || {};
+  } catch {
+    a = {};
+  }
+  // "#3" or "3" as the number; a session id by its first characters (the row's args say the rest)
+  const raw = a.id != null ? String(a.id).trim() : '';
+  const target = /^#?\d+$/.test(raw) ? `#${raw.replace('#', '')}` : raw.slice(0, 6);
+  return `${t(`gmaster.tool.${name}`)}${target ? ` · ${target}` : a.title ? ` · ${a.title}` : ''}`;
+}

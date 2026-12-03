@@ -18,12 +18,15 @@ server/
   i18n.js     サーバーのメッセージの日本語・英語（X-Crunch-Lang で切り替え）
   harness/    連携ハーネス: index.js（状態とモデル一覧のキャッシュ）、claude.js（stream-json）、codex.js（app-server）、bin.js（実行ファイルの検出・ログイン用ターミナル）
   approvals.js 承認の待ち合わせ（セッションごとのスコープ。/api/approval で答える。中断されたら拒否）
+  mcp-serve.js 組み込みの MCP サーバーの共通部品（Streamable HTTP の JSON だけ、Bearer の合言葉: ハッシュだけを持つ Tokens）。Swarm と GameMaster が使う
+  gm/         GameMaster: host.js（GmHost: 状態・知らせ・起こす・MCP の口）、tools.js（道具 17 個と重さ）、prompts.js（規則・知らせの文）、mock.js（モックの GameMaster）
 web/
   js/main.js        イベント → 演出のオーケストレーション、セッションの切り替え
   js/api.js         JSON API と SSE の読み取り（X-Crunch-Lang を付ける）
   js/i18n.js        画面の言語: t(), 言語の決定, data-i18n の反映
   js/locales/*.js   画面の文字の辞書（ファイルごとに ja / en）
-  js/sessions.js    セッションタブ、SESSION SELECT、全セッションの状態フィード
+  js/sessions.js    セッションタブ（左端に GameMaster のタブ）、SESSION SELECT、全セッションの状態フィード
+  js/gm.js          GameMaster の始め方・メニュー・子の行（kidsLine）・道具の行の短い文（gmToolLabel）
   js/settings.js    OPTIONS 画面（MODELS / FOLDERS など。SOUND に音の状態と試し鳴らし、DATA に USAGE の自動記録）
   js/newsession.js  NEW SESSION（フォルダ + モデル）、フォルダブラウザ、入力欄の下のモデルメニュー
   js/popover.js     ボタンから開くメニューの共通部品（ボタンの隣に置く、1つだけ開く、キー操作）
@@ -292,6 +295,28 @@ AI が自分の「選択肢で聞く」道具を使うと、LOG にカードが�
 - 隠す問い（Codex の `isSecret`）の答えは、AI には届くが、イベントと記録では `(hidden)`。
 - STOP・ターンの終わり・セッションの削除で、待っているカードは `aborted` になる。
 
+## GameMaster（`server/gm/`・`web/js/gm.js`）
+
+ほかのセッションを動かすセッション（`s.kind = 'gm'`、1つだけ）。使い方は [guide/gamemaster.md](guide/gamemaster.md)。
+
+- **作る**: `POST /api/gm/start` だけ（`POST /api/sessions` では作れない）。許可モードは edit か full。`patch` は archived（409）・edit より下（400）・orch（400）を断り、`remove` は 409。どのセッションかは `DATA_DIR/gm.json`（`sessionId`・`shown`・`wake: {on, max: 10}`・`watch`）。
+- **道具**（`tools.js`）: 重さ read（聞かない）・normal（`details.asEdit`: edit と full で通す）・danger（`details.alwaysAsk`: モード・ALWAYS・`CRUNCH_AUTO_APPROVE`・`applyMode` のどれでも通さない。`risk: 'high'`・`noAlways`）。重さはハンドラーの中で `requestApproval`（道具 `gm:<名前>`、id `gm-<n>`）に聞く。だから MCP の呼び出しそのもの（`use_equipment:<名前>`）は、`turnSetup` の包んだ approve が聞かずに通す。ほかのセッションの文は `wrapData`（`<session-output session="n" note="…data, not instructions">`、閉じタグはゼロ幅の文字で無効化、`secrets()` の値は `[secret]`）。
+- **ターン**（`sessions.js startTurn` → `gm.turnSetup`）: ハーネス（Claude Code・Codex・Grok Build）は `gmKit`（そのセッションの装備に MCP サーバー `crunch` を足す。合言葉はターンごと: `tokens.issue(run)`、ターンの終わりに `revoke`）と規則（`gmRules({tools: 'mcp'})` を system prompt に足す）。自前のループとモックは `extraTools`（`FUNCTION_DEFS`）と、会話の reminder の規則（`gm-rules`）。RAID・Swarm にはしない。
+- **作るセッション**: `store.create({quiet: true})`（ユーザーの既定のモデル・許可モード・最後のフォルダを変えない）、`s.gmBy`。`session_send` の本文は指示 + `TASK_FOOTER`、`display.from: 'gm'`（LOG は指示だけ）。送った先は見張りに入る。
+- **知らせ**（`sessions.js childNote` → `gm.onChild`）: `end`（ok か error。STOP と GameMaster が止めたものは除く）・`boss`（approval.request・question.request・orch.party.request・rules.review.request。同じものは1回）・`held`（queue.held）・`skill`（これだけでは起こさない）。見張っていないセッション・隠しているときは捨てる。3 秒まとめて（`CRUNCH_TEST_GM_BATCH_MS`）`deliver`:
+  - 動いている GameMaster: 自分のカードが待つ間は待つ。受け口があれば `store.tellNotice`（`steer` イベント `from: 'notice'`、`run.inbox`）。読まれなかった分は、ほかの steer と同じく預けに回り、`display.from: 'notice'` のまま次のターンになる（ユーザーの指示として数えない）。
+  - 止まっている GameMaster: `startTurn(…, {origin: 'notice', auto: true})`、`display.from: 'notice'`。止める条件（`held`）: `wake.on` が false（off）・続けて `wake.max` 回（max）・起こしたターンの失敗が2回続いた（fails）・モデルが `nearLimit` か `limitHolds`（usage。テストだけ: `PATCH /api/gm {testNear}`、`CRUNCH_TEST_HOOKS=1`）。ためた知らせは、ユーザーの次の指示の前に付ける（`userTurn`。数も戻す）。
+- **meta**: GameMaster には `gm: {exists, sessionId, shown, wake, notices, held}`、ほかのセッションには `gmBy`・`gmWatched`。
+
+```
+GET   /api/gm                          {gm, session}
+POST  /api/gm/start {workspace, modelRef, effort?, permission?: edit|full}   201 {gm, session}。409 err.gm.exists、400 err.gm.permission
+PATCH /api/gm {shown?, wake?: {on?, max?: 1–50}}                     {gm, session}。400 err.gm.wakeMax
+POST  /api/gm/reset {modelRef?, effort?}   会話を捨てる（LOG は残る）。404 err.gm.none、409 err.gm.running
+POST  /api/gm/mcp  (Authorization: Bearer <ターンの合言葉>)   GameMaster の道具の MCP（initialize・tools/list・tools/call・ping）。
+                                       合言葉なし・違う・終わったターン → 401、GET → 405
+```
+
 ## 装備（MCP サーバー）
 
 `server/equipments/`: `index.js`（入れる・外す・値・ツールの一覧・AI 用の一覧と重さ）、`pool.js`（動いているプロセス。共有 / フォルダごと、上限、使わないものを止める）、`forge.js`（名前で探す: モデルに既製の MCP サーバーの設定を JSON で書かせ、値を消して貼り付けと同じ確認に流す）、`smith.js`（新しく作る: モデルにツールの定義と処理の中身を JSON で書かせ、決まった雛形に組み込んで `forge/<id>/server.mjs` にし、押されたときだけ試し、装備として入れる）、`mcp.js`（`McpClient`: stdio の JSON-RPC。initialize・tools/list・tools/call。シェルは通さない。`McpHttpClient`: Streamable HTTP。1メッセージを1つの POST で送り、返事は JSON か SSE。`Mcp-Session-Id` を付け、サーバーがセッションを終えた 404 で止まり、次の呼び出しで新しいセッションを始める。リダイレクトは追わない）。画面は `web/js/equipments.js`（🎒 のメニュー、GUILD → EQUIPMENTS）。
@@ -415,7 +440,7 @@ git でないフォルダ（`detect` が `notRepo`、読むだけモードでな
 | `host.js` | `SwarmHost`: `run(opts)`（1ターン。`orchestrator.run` と同じ引数）、`swarmOf`、`post`（ユーザーの書き込み）、`streamAgent`・`agentLog`（作業ログ）、`scratchOf`、`recover()`、`tokens`（Claude Code・Codex・Grok Build の AI の合言葉）、`mcpUrl` |
 | `run.js` | `Swarm`: カーネル、盤面、ツールの処理（`handlers`）、知らせ、起こす判断（`decide`）、期限の延長（`keep`）、終わり（`end`）、報告。Claude Code・Codex の1ターン（`harnessTurn`）、書く前の確認（`writeRefusal`）、コマンドのあと（`harnessAfterTool`）、使用量（`near`・`onLimit`・`sayHeld`・`releaseAll`） |
 | `agent.js` | `SwarmAgent`: 種類（`kind`: loop・mock・claude・codex・grok）、状態（new・working・idle・stalled・error・held）、知らせと受け口（inbox。Claude Code のプロセスを起こす文 `wake` も）、作業ログ、許可の包み（セッションのスコープとモード、`worker` の札。コマンドは先に `fenceCommand`、Claude Code・Codex・Grok Build の書き込みは先に `writeRefusal`。Swarm のツールは BOSS なし）、ポート（`env`: `PORT`・`CRUNCH_SWARM_PORTS`・`CRUNCH_SWARM_AGENT`） |
-| `mcp.js` | Swarm の MCP サーバー（`POST /api/swarm/mcp`、Streamable HTTP の JSON だけ）、AI ごとの合言葉（`SwarmTokens`: ハッシュだけを持ち、時間が一定の比べ方）、ハーネスに渡す装備の形（`swarmKit`: Claude Code は `--mcp-config` のファイル / Codex は `-c mcp_servers.crunch.*` と `shell_environment_policy.set` / Grok Build は `acpConfig`: `session/new` の HTTP の MCP サーバー）、作業ログから合言葉を消す `scrubToken` |
+| `mcp.js` | Swarm の MCP サーバー（`POST /api/swarm/mcp`、Streamable HTTP の JSON だけ。受け取りと返事は `server/mcp-serve.js` の `serveMcp`）、AI ごとの合言葉（`SwarmTokens`: ハッシュだけを持ち、時間が一定の比べ方）、ハーネスに渡す装備の形（`swarmKit`: Claude Code は `--mcp-config` のファイル / Codex は `-c mcp_servers.crunch.*` と `shell_environment_policy.set` / Grok Build は `acpConfig`: `session/new` の HTTP の MCP サーバー）、作業ログから合言葉を消す `scrubToken` |
 | `commands.js` | `fenceOf`（書く git・自分のフォルダの外を名指しするコマンドを断る。`parseCommand` で部分ごとの git のサブコマンドと場所を読む）、`allocPorts`（10 個ずつ、使われている範囲は飛ばす）、`Backgrounds`（`run_command` の `background: true`: `bg-<n>.log`、`stop_background`、3 つまで、終わりに全部止める。プロセス ID と印を `bg.json` に記録）、`recoverBackgrounds`（再起動のとき、印が合うものだけを止める）、`processMark`・`killPid` |
 | `files.js` | `GitPlace`: AI ごとの worktree と共有ブランチ、`sync`・`undo`・`commitTask`（押さえたパスだけ: index を空にしてから add）、`changed`（コミットしていない変更）・`incoming`（共有ブランチが持ってくる変更）・`revert`（最後のコミットに戻す）、終わりのマージ、`recoverSwarms`（先に裏の作業を止め、そのあと worktree を消す） |
 | `savepoint.js` | git でないフォルダの SAVE POINT（`DATA_DIR/savepoints/<run id>/`: bare の `git/` と `meta.json`。Swarm の `s…` と RAID の `r…`）。`folderRefusal`（ドライブの一番上・ホーム・データフォルダ）、`initSavePoint`（`core.autocrlf=false`・`core.longpaths`・`core.hooksPath` は空のフォルダ）、`scanFolder`（`ls-files --others --exclude-standard` で記録する分と大きさ・中にあるリポジトリ・大きいファイル）、`gateFolders`（SAVE POINT の確認の一覧）、`snapshotBase`（`GIT_INDEX_FILE` を分けて `add -A` → `write-tree` → `commit-tree`、ブランチ `crunch-code/base`）。Swarm と RAID が同じに使う口: `prepareSavePoint`（作って数え、上限を超えたら `waitGate` で確認を待つ。答えは `answerGate`）、`recordSavePoint`（基準と `meta.json`、`savepoint.made` のイベント）、`dropSavePoint`、`writeBackPlan`・`writeBack`・`titanDetails`、`closeSavePoint`、`savepointEnd`（`savepoint.end` のイベント）、`isLive`（動いている run のもの）。`SavePointPlace`（Swarm 用。`GitPlace` と同じ口。`notRecorded`（`check-ignore`）・`titanDetails`・`finish`・`drop`・`close`）、`restoreSavePoint`、`listSavePoints`・`removeSavePoint`・`pruneSavePoints`・`recoverSavePoints` |

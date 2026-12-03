@@ -146,14 +146,19 @@ export class NewSessionDialog {
     return !this.root.hidden;
   }
 
-  // mode 'new' creates a session; 'setup' re-points the current (empty) session
+  // mode 'new' creates a session; 'setup' re-points the current (empty) session; 'gm' starts GameMaster (web/js/gm.js:
+  // its folder and model only; no title, no PARTY, and it starts with EDIT)
   async open({ mode = 'new', session = null, error = '' } = {}) {
     if (this.resolve) this.finish(null);
     this.mode = mode;
-    this.root.querySelector('.ns-title').textContent = mode === 'setup' ? '◆ SESSION SETUP' : '◆ NEW SESSION';
+    this.root.dataset.mode = mode;
+    this.root.querySelector('.ns-title').textContent = mode === 'setup' ? '◆ SESSION SETUP' : mode === 'gm' ? t('gmaster.ns.title') : '◆ NEW SESSION';
+    this.root.querySelector('.ns-sub').textContent = mode === 'gm' ? t('gmaster.ns.sub') : t('ns.sub');
     this.root.querySelector('.ns-start').textContent = mode === 'setup' ? 'APPLY ▶' : 'START ▶';
     this.root.querySelector('.ns-name').value = '';
-    this.root.querySelector('.ns-name').hidden = mode === 'setup';
+    this.root.querySelector('.ns-name').hidden = mode === 'setup' || mode === 'gm';
+    this.permBox.hidden = mode === 'gm';
+    this.orchBox.hidden = mode === 'gm';
     this.root.hidden = false;
     this.closeBrowser();
     this.wsBox.innerHTML = `<div class="ns-loading">${t('ns.loading')}</div>`;

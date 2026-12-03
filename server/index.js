@@ -52,6 +52,7 @@ import { readKernelStats } from './kernel/stats.js';
 import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
 import { SwarmHost } from './swarm/host.js';
 import { mcpRoute } from './swarm/mcp.js';
+import { GmHost } from './gm/host.js';
 import { recordError, recentErrors, cleanText, diagnosticsText } from './diagnostics.js';
 
 // the diagnostics' recent errors (OPTIONS → DATA): what the server prints as a warning or an error is also kept,
@@ -230,7 +231,7 @@ function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPAC
     };
     return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch, notice, inbox, ...(env ? { env } : {}), ...(ask ? { ask } : {}) });
   }
-  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit, workspace, inbox, ask });
+  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit, workspace, inbox, ask, extraTools });
   const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, ...(swarmTools || {}), ...(ask ? { ask } : {}) };
   return runAgentTurn({ config, messages, emit, signal, approve, inbox });
 }
@@ -267,6 +268,21 @@ store.orchestrator = orchestrator;
 // (its Claude Code / Codex agents reach the board over MCP at mcpUrl: server/swarm/mcp.js)
 const swarms = new SwarmHost({ settings, runner: runTurn, config: () => orchestrator.store.config, mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/swarm/mcp` });
 store.swarm = swarms;
+// GameMaster (server/gm/): one session that runs the others; its Claude Code / Codex / Grok turns reach its tools over
+// MCP at mcpUrl. secrets(): what it never passes on from another session (the providers' keys, the equipment's values)
+const gm = new GmHost({
+  store,
+  settings,
+  mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/gm/mcp`,
+  usage: () => usageList({ settings, harnesses }).items.map((x) => ({ label: x.label, kind: x.kind, bars: x.value && Array.isArray(x.value.bars) ? x.value.bars.map((b) => ({ label: b.label, usedPercent: b.usedPercent, resetsAt: b.resetsAt || null, scope: b.scope || '' })) : null, read: !!x.value })),
+  // (called while a GameMaster turn runs, long after `equipments` below is made)
+  secrets: () => [...settings.providers().map((p) => p.apiKey), ...equipments.list().flatMap((e) => Object.values(equipments.envOf(e.id) || {}))].filter(Boolean),
+  isNear: (ref) => {
+    const models = settings.models();
+    return !!nearLimit(models)(ref) || !!limitHolds(models)(ref);
+  },
+});
+store.gm = gm;
 // character sessions (GUILD → CHARACTERS): the studio runs their turns (server/characters/studio.js)
 const studio = new CharacterStudio({ dataDir: DATA_DIR, harnesses });
 store.characters = studio;
@@ -1158,6 +1174,40 @@ async function route(req, res, url) {
   if (p === '/api/kernel' && m === 'GET') return sendJson(res, 200, await kernelInfo());
   // a Swarm agent's MCP calls (Claude Code, Codex): its own token says which Swarm and agent (server/swarm/mcp.js)
   if (p === '/api/swarm/mcp') return mcpRoute(req, res, swarms.tokens);
+  // GameMaster (server/gm/host.js)
+  //   GET   /api/gm                                     → { gm, session } (session: its meta, or null)
+  //   POST  /api/gm/start {workspace, modelRef, effort, permission: edit|full} → 201 { gm, session }; 409 when there is one
+  //   POST  /api/gm/reset {modelRef?, effort?}          → { gm, session }: a new conversation, the LOG stays; 409 while it runs
+  //   PATCH /api/gm {shown?, wake?: {on?, max?}}        → { gm, session }
+  //   POST  /api/gm/mcp                                 its tools over MCP, for its own turn's token (server/mcp-serve.js)
+  if (p === '/api/gm/mcp') return gm.route(req, res);
+  if (p === '/api/gm' || p === '/api/gm/start' || p === '/api/gm/reset') {
+    const out = (status) => sendJson(res, status, { gm: gm.view(), session: gm.session ? store.meta(gm.session) : null });
+    const keyed = (fn) => {
+      try {
+        return fn();
+      } catch (err) {
+        if (err && err.status && err.key) throw httpError(err.status, err.key);
+        throw err;
+      }
+    };
+    if (p === '/api/gm' && m === 'GET') return out(200);
+    if (p === '/api/gm' && m === 'PATCH') {
+      const body = await readJson(req, 16 * 1024);
+      keyed(() => gm.setState(body));
+      return out(200);
+    }
+    if (p === '/api/gm/start' && m === 'POST') {
+      const body = await readJson(req, 64 * 1024);
+      wrap(() => keyed(() => gm.start({ workspace: body.workspace, modelRef: body.modelRef, effort: body.effort, permission: body.permission || 'edit' })));
+      return out(201);
+    }
+    if (p === '/api/gm/reset' && m === 'POST') {
+      const body = await readJson(req, 16 * 1024);
+      keyed(() => gm.reset({ modelRef: body.modelRef, effort: body.effort }));
+      return out(200);
+    }
+  }
   // ── the SAVE POINTs of Swarms and RAIDs (a folder that is not a git repository: server/swarm/savepoint.js) ──
   //   GET    /api/savepoints?folder=        → { savepoints }
   //   GET    /api/savepoints/:id?plan=1     → { savepoint } (plan: what a restore would put back, and what not)

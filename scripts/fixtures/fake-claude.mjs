@@ -65,6 +65,12 @@
 //     any later prompt (a wake: --resume, or a line on the same process's stdin): reads the board, finishes the
 //                   running tasks it holds, answers a message to it, swarm_done. Its answer says the session it
 //                   resumed, its process id and how many prompts this process has had
+//     GameMaster ([gm-claude] in the prompt; its tools are the MCP server "crunch" of --mcp-config, each call asked
+//     first through the hook and can_use_tool): sessions_list, session_create "gm child", session_send "Say hello.
+//     [gm-child]" to it; with steer-wait also in the prompt it waits up to 5 s for a line on stdin (a notice). The
+//     answer says whether its rules came (--append-system-prompt), how each call went and the line it got. A notice
+//     prompt ("[Crunch Code → GameMaster]"): session_read of the first #n in it; the answer says whether the result
+//     was wrapped as data
 //   end_session → ends the process (Claude Code stops its background work and exits)
 //   claude -p … --json-schema <schema> --disallowedTools <list>   (the orchestrator's planner / reviewer)
 //     one user message               → asks to Write once (must come back denied: READ), then a
@@ -393,6 +399,35 @@ async function swarmTurn(prompt, { st, result }) {
   return end(`swarm-wake | resume=${flag('--resume') || 'none'} | pid=${process.pid} | inproc=${userTurns} | finished=${mine.map((x) => x.id).join(',') || 'none'}`);
 }
 
+// ── GameMaster ([gm-claude], see the top): its tools are the MCP server "crunch" of --mcp-config ──
+async function gmTurn(prompt, { st, result }) {
+  st('running');
+  const end = (answer) => {
+    speak(answer);
+    result(answer);
+    st('idle');
+  };
+  const rules = /GameMaster/.test(appended) ? 'yes' : 'no';
+  // a notice that woke it: read the session the notice names
+  const notice = /\[Crunch Code → GameMaster\]/.test(prompt) ? prompt.match(/#(\d+)/) : null;
+  if (notice) {
+    const r = await swarmCall('session_read', { id: notice[1] });
+    return end(`gm-claude notice | read=${r.how} | wrapped=${/<session-output /.test(r.text) ? 'yes' : 'no'}`);
+  }
+  const list = await swarmCall('sessions_list');
+  const made = await swarmCall('session_create', { title: 'gm child' });
+  let n = '';
+  try {
+    n = String(JSON.parse(made.text).n || '');
+  } catch {
+    n = '';
+  }
+  const sent = n ? await swarmCall('session_send', { id: `#${n}`, text: 'Say hello. [gm-child]' }) : { how: 'skipped', text: '' };
+  // a line on stdin while it works (a notice that went into the running turn): taken with the next tool result
+  const note = prompt.includes('steer-wait') ? await nextLine(5000) : null;
+  end(`gm-claude | rules=${rules} | list=${list.how} | create=${made.how} n=${n || 'none'} | send=${sent.how} | note=${note ? note.replace(/\s+/g, ' ').slice(0, 120) : 'none'}`);
+}
+
 const rl = readline.createInterface({ input: process.stdin });
 // a user line: steer-wait's instruction, queued behind a running turn, or a turn now (the queue's next one after it)
 rl.on('line', async (line) => {
@@ -537,6 +572,16 @@ const onLine = async (line) => {
         stay = (await swarmTurn(prompt, { st, result })) === 'stay';
       } finally {
         if (!stay) done();
+      }
+      return;
+    }
+    // GameMaster (its tools are the MCP server "crunch")
+    if ((prompt.includes('[gm-claude]') || /\[Crunch Code → GameMaster\]/.test(prompt)) && flag('--mcp-config')) {
+      busy++;
+      try {
+        await gmTurn(prompt, { st, result });
+      } finally {
+        done();
       }
       return;
     }

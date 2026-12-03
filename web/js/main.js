@@ -9,6 +9,7 @@ import { api, readSSE } from './api.js';
 import { SessionHub, SessionBar, Switcher, STATES, isRunning } from './sessions.js';
 import { OptionsMenu } from './settings.js';
 import { NewSessionDialog, ModelMenu } from './newsession.js';
+import { GmUi, kidsLine } from './gm.js';
 import { Grimoire } from './grimoire.js';
 import { Guild } from './guild.js';
 import { UsagePanel, windowName as usageWindow, fmtWhen as usageWhen } from './usage.js';
@@ -23,7 +24,7 @@ import { PartySelect, PARTY_DEMO, rankUp } from './party.js';
 import { showPopover, hidePopover, closeOnOutside, openPopover } from './popover.js';
 import { OrchMenu, WorkerLog, orchChip, orchLevel, orchPatch, levelInfo, SWARM, authOf, typeInfo, typeLabel } from './orch.js';
 import { RANK_COLORS } from './radar.js';
-import { startIconizer, plain, equipGlyph, skillGlyph, isKrakenEquip } from './icons.js';
+import { startIconizer, plain, equipGlyph, skillGlyph, isKrakenEquip, ic } from './icons.js';
 import { Kujira } from './kujira.js';
 import { Mobile } from './mobile.js';
 import { DiffView } from './diffview.js';
@@ -1792,10 +1793,11 @@ function queueNote(text) {
   renderQueue();
 }
 
-// the input's ">" stays beside the input when the list stands above it
+// the input's ">" stays beside the input when the list (and GameMaster's line of its sessions) stands above it
 function pushPrompt() {
   const box = $('queue-list');
-  const h = box && !box.hidden ? box.offsetHeight + 6 : 0;
+  const kids = $('gmaster-kids');
+  const h = (box && !box.hidden ? box.offsetHeight + 6 : 0) + (kids && !kids.hidden ? kids.offsetHeight + 6 : 0);
   box.parentElement.style.setProperty('--ql-push', `${h}px`);
 }
 
@@ -1926,7 +1928,7 @@ function attachRun(id, run, { own = false, info = null } = {}) {
   const sm = hub.get(id);
   // a turn the server started from the queue (run / meta.running origin, or this page's own SEND NOW)
   const fromQueue = run.origin === 'queue' || (!!sm && !!sm.running && sm.running.turnId === run.turnId && sm.running.origin === 'queue') || (!!resumeTurnId && resumeTurnId === run.turnId);
-  const userEl = own ? null : transcript.addUser(d.text || '(attachments)', d.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(d.attachments), { queued: fromQueue });
+  const userEl = own ? null : transcript.addUser(d.text || '(attachments)', d.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(d.attachments), { queued: fromQueue, from: d.from || null, notices: d.notices || null });
   arena.resetTurn();
   const T = newTurn({ view: transcript.startAssistant((run.model && run.model.label) || (sm && sm.modelLabel) || model), info: info || d.info, startWall: run.startedAt, turnId: run.turnId, sessionId: id, live: own });
   T.view.turnId = run.turnId;
@@ -2475,7 +2477,7 @@ function renderHistory(d) {
 function drawTurns(turns) {
   for (const rec of turns) {
     const disp = rec.display || {};
-    transcript.addUser(disp.text || '(attachments)', disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments), { queued: rec.origin === 'queue' });
+    transcript.addUser(disp.text || '(attachments)', disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments), { queued: rec.origin === 'queue', from: disp.from || null, notices: disp.notices || null });
     const v = transcript.startAssistant(rec.model ? `${rec.model.label}${rec.effort ? ` · ◎${rec.effort}` : ''}` : model);
     v.turnId = rec.id; // a tool output left out (lean) is asked for with it
     v.drawStored(rec.events, viewEvent); // only the blocks it shows are built (transcript.js)
@@ -2586,6 +2588,8 @@ function applySessionIdentity(s) {
   root.style.setProperty('--s-hue', s.hue);
   updateComposerMeta(s);
   updateBadge();
+  paintGmKids();
+  paintGmButton();
 }
 
 // ── GRIMOIRE: what the model reads besides the conversation ─────────────
@@ -3035,7 +3039,8 @@ function turnKnob(dir) {
   const s = hub.get(focusId);
   if (!s) return;
   const cur = knobTurn ? knobTurn.mode : s.permission || 'ask';
-  const steps = ['read', 'ask', 'edit'];
+  // (GameMaster works with EDIT or FULL only: the knob stays on EDIT; FULL is behind the menu's safety cover)
+  const steps = s.kind === 'gm' ? ['edit'] : ['read', 'ask', 'edit'];
   const i = steps.indexOf(cur);
   const mode = steps[i < 0 ? (dir > 0 ? 0 : 2) : (i + dir + steps.length) % steps.length];
   knobTurn = { id: s.id, mode };
@@ -3229,6 +3234,8 @@ async function loadOrchConfig() {
 // the ⚔ PARTY chip + the SEND button follow the session's orchestrator mode
 function updateOrchChip(s) {
   if (leverTurn && leverTurn.id !== s.id) leverTurn = null;
+  // GameMaster has no PARTY lever: its turns are never a RAID or a Swarm (it starts those in other sessions)
+  $('btn-orch').style.display = s.kind === 'gm' ? 'none' : '';
   const lv = orchChip($('btn-orch'), s, orchConfig, leverTurn ? leverTurn.level : null);
   $('btn-orch').title = `${$('btn-orch').title.split('\n')[0]}\n${t('main.party.leverHint')}`;
   const send = $('btn-send');
@@ -3300,7 +3307,9 @@ function paintInputHint() {
     $('input').placeholder = t(`main.input.busy${kind}${!rest && s && s.canSteer ? (s.steerKind === 'desk' ? 'Desk' : s.steerKind === 'board' ? 'Board' : 'Steer') : ''}`);
     return;
   }
-  if (Number($('btn-send').dataset.raid || 0) === SWARM.id) $('input').placeholder = t(`party.input.swarm${kind}`);
+  const fs0 = hub.get(focusId);
+  if (fs0 && fs0.kind === 'gm') $('input').placeholder = t(phone ? 'gmaster.input.hintTouch' : 'gmaster.input.hint');
+  else if (Number($('btn-send').dataset.raid || 0) === SWARM.id) $('input').placeholder = t(`party.input.swarm${kind}`);
   else $('input').placeholder = t(`${raid ? 'party' : 'html'}.input.placeholder${kind}`);
 }
 
@@ -3738,6 +3747,8 @@ function onSessionChange(meta, prev, initial) {
   bar.render();
   switcher.refresh();
   updateBadge();
+  paintGmKids(); // GameMaster on screen: the line of how its sessions are doing
+  paintGmButton();
   xboss.sync({ quiet: initial }); // before the alert below: a card takes the place of its toast and sound
   if (meta.id === focusId) applySessionIdentity(meta);
   if (meta.id === focusId) smithUI.sync(meta); // a skill session waiting on "install it?"
@@ -3749,6 +3760,45 @@ function onSessionChange(meta, prev, initial) {
   if (meta.id === focusId && !document.hidden) return; // you're looking right at it
   if (meta.state === 'blocked') sessionAlert('blocked', meta);
   else if ((meta.state === 'done' || meta.state === 'error') && isRunning(prev)) sessionAlert(meta.state, meta);
+}
+
+// GameMaster on screen: one line above its input, how the sessions it made or watches are doing ("子 3: 作業中 1 ·
+// 待ち 1"); pressing it opens SESSION SELECT. Elsewhere the line is not there
+function paintGmKids() {
+  const s = hub.get(focusId);
+  let el = $('gmaster-kids');
+  const text = s && s.kind === 'gm' ? kidsLine(hub) : '';
+  if (!text) {
+    if (el && !el.hidden) {
+      el.hidden = true;
+      pushPrompt();
+    }
+    return;
+  }
+  if (!el) {
+    el = document.createElement('button');
+    el.type = 'button';
+    el.id = 'gmaster-kids';
+    el.className = 'gmaster-kids';
+    el.addEventListener('click', () => switcher.open());
+    const q = $('queue-list');
+    if (q && q.parentNode) q.parentNode.insertBefore(el, q);
+    else return;
+  }
+  el.hidden = false;
+  el.innerHTML = `${ic('gm')}<span></span>`;
+  el.querySelector('span').textContent = text;
+  pushPrompt();
+}
+// the phone's top bar: the GameMaster button, only while GameMaster needs you (it waits, it is done, it failed) and
+// another session is on screen. Always there, it left no room for the session's title; the MENU page has its tab
+function paintGmButton() {
+  const b = $('m-gm');
+  if (!b) return;
+  const g = hub.gm();
+  const needs = !!g && g.id !== focusId && ['blocked', 'done', 'error'].includes(g.state) && !(g.gm && g.gm.shown === false);
+  b.hidden = !needs;
+  b.dataset.state = g ? g.state : 'none';
 }
 
 // browser tab title + favicon carry the counts while you're elsewhere. The tab shows the official icon
@@ -3886,6 +3936,12 @@ const hub = new SessionHub({
     transcript.addSkillCandidate(ev);
   },
 });
+// GameMaster (web/js/gm.js): its tab at the left end, Alt+0, its row in SESSION SELECT, its menu, the phone's button
+const gmUi = new GmUi({ hub, newDialog, focusSession: (id) => focusSession(id), toast, colors: C, tick: () => sfx.tick() });
+if ($('m-gm')) {
+  $('m-gm').innerHTML = ic('gm');
+  $('m-gm').addEventListener('click', () => gmUi.open());
+}
 const bar = new SessionBar($('sessions'), {
   hub,
   focused: () => focusId,
@@ -3896,6 +3952,8 @@ const bar = new SessionBar($('sessions'), {
   onSwitcher: () => switcher.open(),
   onJump: () => jumpAttention(),
   hasDraft: (id) => drafts.has(id),
+  onGm: () => gmUi.open(),
+  onGmMenu: (anchor) => gmUi.menu(anchor),
 });
 const switcher = new Switcher($('switcher'), {
   hub,
@@ -3906,6 +3964,7 @@ const switcher = new Switcher($('switcher'), {
   onDelete: (id) => deleteSession(id),
   onNew: () => newSession(),
   hasDraft: (id) => drafts.has(id),
+  onGm: () => gmUi.open(),
 });
 // another session waits for an answer: its card, and the BOSS QUEUE behind the "!" (xboss.js)
 const xboss = new CrossBoss({
@@ -4949,7 +5008,11 @@ window.addEventListener('keydown', (e) => {
   if (!e.altKey || mod) return;
   const code = e.code;
   const dir = e.key === '[' ? -1 : e.key === ']' ? 1 : code === 'BracketLeft' ? -1 : code === 'BracketRight' ? 1 : 0;
-  if (/^Digit[1-9]$/.test(code)) {
+  if (code === 'Digit0') {
+    // GameMaster: its own place, outside the numbered tabs (web/js/gm.js)
+    e.preventDefault();
+    gmUi.open();
+  } else if (/^Digit[1-9]$/.test(code)) {
     e.preventDefault();
     const s = hub.open()[Number(code.slice(5)) - 1];
     if (s) focusSession(s.id);

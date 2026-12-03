@@ -9,6 +9,7 @@ import { imagesInArgs, imagesInMarkdown, addThumbs } from './media.js';
 import { scanCard } from './rules-review.js';
 import { makerLine, makerNowLine } from './skill-smith.js';
 import { questionCard, questionDone } from './question.js';
+import { gmToolLabel, noticeLines } from './gm.js';
 import { api } from './api.js';
 import { renderMarkdown } from './markdown.js';
 import { look, lookStage } from './look.js';
@@ -199,7 +200,10 @@ export class Transcript {
   }
 
   // queued: the turn began from a prompt queued while the AI worked (its typing scored nothing: the tag says so)
-  addUser(text, info, attachments = [], { queued = false } = {}) {
+  // from: not typed by the user — 'gm' (a task GameMaster sent), 'notice' (GameMaster woken by its notices; notices:
+  // the items, worded here in the page's language instead of the text written for the model)
+  addUser(text, info, attachments = [], { queued = false, from = null, notices = null } = {}) {
+    if (from === 'notice' && noticeLines(notices).length) text = noticeLines(notices).join('\n');
     const div = document.createElement('div');
     div.className = 'msg user';
     div.innerHTML = `
@@ -208,6 +212,13 @@ export class Transcript {
       <div class="msg-body"></div>`;
     div.querySelector('.msg-body').textContent = text;
     if (queued) this.markQueued(div);
+    if (from === 'gm' || from === 'notice') {
+      div.classList.add(`from-${from}`);
+      const who = div.querySelector('.msg-head .who');
+      who.innerHTML = `${ic('gm')}<span></span>`;
+      who.querySelector('span').textContent = t(`gmaster.from.${from}`);
+      div.querySelector('.msg-head .score').textContent = '';
+    }
     if (attachments.length) {
       const row = document.createElement('div');
       row.className = 'msg-attach';
@@ -617,6 +628,13 @@ class AssistantView {
     const skTitle = sk ? t(sk.levelUp ? 'skills.log.levelUp' : 'skills.log.use', { name: sk.name, lv: sk.level }) : '';
     const skill = sk ? `<span class="tskill${sk.levelUp ? ' up' : ''}" title="${esc(skTitle)}">${esc(skillGlyph(sk.look && sk.look.icon))} ${esc(sk.name)} ★${esc(sk.level)}</span>` : '';
     d.innerHTML = `<summary><span class="ico">${r.icon}</span>${eq}${skill}<span class="tname">${esc(tname)}</span><span class="targ">${esc(argsLabel(ev.args))}</span><span class="tstat"><i class="spin"></i></span></summary><pre class="tout"></pre>`;
+    // one of GameMaster's tools (server/gm/tools.js): its mark and what it did, in a few words, instead of the args
+    const gmLabel = gmToolLabel(tname, ev.args);
+    if (gmLabel) {
+      d.classList.add('gmaster-tool');
+      d.querySelector('.ico').innerHTML = ic('gm');
+      d.querySelector('.targ').textContent = gmLabel;
+    }
     d.args = ev.args;
     if (DIFF_TOOLS.test(String(ev.name)) && this.tr.onDiff) this.diffButton(d, ev, tname);
     this.tools.set(ev.id, d);
@@ -1073,10 +1091,12 @@ class AssistantView {
       return;
     }
     const div = document.createElement('div');
-    div.className = 'steer-line';
-    div.innerHTML = `<i>${ic('↪')}</i><span class="st-text"></span><em class="st-state"></em>`;
-    div.querySelector('.st-text').textContent = t('main.steer.told', { text: String(ev.text || '').replace(/\s+/g, ' ').trim() });
-    div.querySelector('.st-text').title = ev.text || '';
+    div.className = `steer-line${ev.from === 'notice' ? ' from-notice' : ''}`;
+    div.innerHTML = `<i>${ic(ev.from === 'notice' ? 'gm' : '↪')}</i><span class="st-text"></span><em class="st-state"></em>`;
+    // (a notice told to GameMaster's running turn: server/gm/host.js deliver; its items worded in the page's language)
+    const said = ev.from === 'notice' && noticeLines(ev.notices).length ? noticeLines(ev.notices).join(' / ') : String(ev.text || '').replace(/\s+/g, ' ').trim();
+    div.querySelector('.st-text').textContent = t(ev.from === 'notice' ? 'gmaster.steer.notice' : 'main.steer.told', { text: said });
+    div.querySelector('.st-text').title = ev.from === 'notice' ? said : ev.text || '';
     if (!this.steers) this.steers = new Map();
     if (ev.id != null) this.steers.set(String(ev.id), div);
     this.push(div, 'steer');

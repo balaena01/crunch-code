@@ -28,6 +28,7 @@ const PREFIX = {
   'skills.js': ['skills.', 'guild.tab.skills'],
   'casino.js': ['casino.'],
   'question.js': ['ask.'],
+  'gmaster.js': ['gmaster.'],
 };
 const JA = /[぀-ヿ一-鿿]/;
 const problems = [];

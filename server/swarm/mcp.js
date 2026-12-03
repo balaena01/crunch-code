@@ -15,9 +15,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
 import { TOOLS } from './prompts.js';
+import { serveMcp, rpcError } from '../mcp-serve.js';
 
-const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-const BODY_MAX = 1024 * 1024;
+export const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const SERVER = 'crunch';
 export const TOKEN_ENV = 'CRUNCH_SWARM_TOKEN';
 // stop_background is our own loop's (run_command background: true); Claude Code has its own background work
@@ -119,36 +119,6 @@ export function isSwarmTool(tool) {
   return !!m && NAMES.has(m[1]);
 }
 
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let size = 0;
-    const chunks = [];
-    req.on('data', (c) => {
-      size += c.length;
-      if (size > BODY_MAX) {
-        reject(Object.assign(new Error('too large'), { status: 413 }));
-        req.destroy();
-        return;
-      }
-      chunks.push(c);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
-  });
-}
-
-const send = (res, status, body, head = {}) => {
-  if (body == null) {
-    res.writeHead(status, { 'Cache-Control': 'no-store', ...head });
-    res.end();
-    return;
-  }
-  const text = JSON.stringify(body);
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...head });
-  res.end(text);
-};
-const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: id == null ? null : id, error: { code, message } });
-
 // one JSON-RPC message → its answer, or null (a notification, or a response from the client)
 async function answer(msg, hit) {
   if (!msg || typeof msg !== 'object' || typeof msg.method !== 'string') return null;
@@ -186,30 +156,14 @@ async function answer(msg, hit) {
   }
 }
 
-// POST /api/swarm/mcp (index.js has checked the Host, the Origin and the JSON body type)
-export async function mcpRoute(req, res, tokens) {
-  if (req.method !== 'POST') {
-    req.resume();
-    return send(res, 405, { error: 'method' }, { Allow: 'POST' });
-  }
-  const m = /^Bearer\s+([0-9a-f]{64})\s*$/i.exec(String(req.headers.authorization || ''));
-  const hit = m ? tokens.find(m[1].toLowerCase()) : null;
-  if (!hit || hit.sw.over) {
-    req.resume();
-    return send(res, 401, rpcError(null, -32001, 'unauthorized'));
-  }
-  let body;
-  try {
-    body = JSON.parse((await readBody(req)) || 'null');
-  } catch (err) {
-    return send(res, err && err.status === 413 ? 413 : 400, rpcError(null, -32700, 'parse error'));
-  }
-  const batch = Array.isArray(body);
-  const out = [];
-  for (const msg of batch ? body : [body]) {
-    const a = await answer(msg, hit);
-    if (a) out.push(a);
-  }
-  if (!out.length) return send(res, 202, null);
-  return send(res, 200, batch ? out : out[0]);
+// POST /api/swarm/mcp (index.js has checked the Host, the Origin and the JSON body type; server/mcp-serve.js reads
+// it). A token of a Swarm that is over opens nothing (401)
+export function mcpRoute(req, res, tokens) {
+  return serveMcp(req, res, {
+    find: (token) => {
+      const hit = token ? tokens.find(token) : null;
+      return hit && !hit.sw.over ? hit : null;
+    },
+    answer,
+  });
 }
