@@ -41,7 +41,7 @@
     <div class="hud" aria-live="off">
       <div class="hud-l"><span class="hud-k">COMBO</span><b id="hud-combo">0</b></div>
       <div class="hud-m"><span class="hud-x">×<b id="hud-mult">1.00</b></span><div class="heat"><i id="hud-heat"></i></div></div>
-      <div class="hud-r"><span class="hud-k" data-i18n="hud.screen">SCREEN</span><b id="hud-stage">MONO</b></div>
+      <div class="hud-r"><span class="hud-k">COLOR</span><b id="hud-stage">MONO</b></div>
     </div>
     <div class="tools">
       <button class="tbtn" id="sound" type="button" aria-pressed="false"><i class="px" data-icon="bell"></i><span data-i18n="sound.off">SOUND OFF</span></button>
@@ -56,6 +56,17 @@
     <section class="hero wrap" id="top">
       <div class="hero-copy">
         <img class="logo" src="/assets/img/crunch-logo.webp" width="1086" height="362" alt="Crunch Code">
+        <div class="badges">
+          <p class="badges-row">
+            <img src="/assets/img/badges/license.svg" width="78" height="20" alt="License: MIT" data-i18n-attr="alt:badge.license">
+            <img src="/assets/img/badges/node.svg" width="105" height="20" alt="Node 16.17 or newer" data-i18n-attr="alt:badge.node">
+            <img src="/assets/img/badges/dependencies.svg" width="102" height="20" alt="No dependencies" data-i18n-attr="alt:badge.deps">
+            <img src="/assets/img/badges/telemetry.svg" width="100" height="20" alt="No telemetry" data-i18n-attr="alt:badge.telemetry">
+            <img src="/assets/img/badges/agents.svg" width="314" height="20" alt="Agents: Claude Code, Codex, Grok Build, Gemini CLI" data-i18n-attr="alt:badge.agents">
+            <img src="/assets/img/badges/runs-on.svg" width="122" height="20" alt="Runs in the browser on a PC or a phone" data-i18n-attr="alt:badge.runs">
+          </p>
+          <p class="badges-row"><a class="badge-big" href="https://narusenia.github.io/ai-slop-badge/" target="_blank" rel="noopener"><img src="/assets/img/badges/ai-slop-deluxe.svg" width="356" height="52" alt="Certified AI Slop Pro Max"></a></p>
+        </div>
         <p class="kicker" data-i18n="hero.kicker">AI coding harness · Windows / macOS / Linux · zero dependencies</p>
         <h1><span data-i18n="hero.h1a">Code like</span> <em data-i18n="hero.h1b">a combo.</em></h1>
         <p class="lede" data-i18n="hero.lede">Crunch Code turns working with AI coding agents into a game. Every keystroke charges a combo, every risky command is a boss fight, every parallel run is a raid. The screen starts black and white, and earns its colour.</p>
@@ -67,11 +78,13 @@
 
       <div class="panel play" data-title="ARENA">
         <span class="ptitle">ARENA</span>
-        <span class="pnote" data-i18n="play.note">TYPE TO CHARGE</span>
+        <span class="pnote" data-i18n="play.note">TYPE OR TAP TO CHARGE</span>
         <div class="stage" id="stage">
           <div class="dither"></div>
           <canvas id="kujira" width="88" height="88" aria-label="Yaseki Kujira"></canvas>
           <div class="pops" id="pops"></div>
+          <div class="rush" id="rush" hidden><b class="rush-n"></b><span class="rush-m"></span><span class="rush-bar"><i></i></span><small class="rush-next"></small></div>
+          <span class="tap-hint" data-i18n="play.tap">TAP THE ARENA TOO</span>
         </div>
         <label class="prompt">
           <span class="caret">&gt;</span>
@@ -82,7 +95,7 @@
           <div class="b-mult">×<b id="mult">1.00</b><div class="heat"><i id="heat"></i></div></div>
           <dl class="b-stats">
             <dt>POWER</dt><dd id="power">0</dd>
-            <dt data-i18n="hud.screen">SCREEN</dt><dd id="stagename">MONO</dd>
+            <dt>COLOR</dt><dd id="stagename">MONO</dd>
           </dl>
         </div>
         <ol class="ladder" id="ladder" aria-label="Colour stages">
@@ -114,9 +127,13 @@
         <ul class="ticks">
           <li data-i18n="boss.t1">Ask, edit, full access or read-only: you choose what needs a boss</li>
           <li data-i18n="boss.t2">Phone push when a boss shows up</li>
+          <li data-i18n="boss.t3">A boss in another session slides in as a card, so you answer it without switching sessions</li>
+          <li data-i18n="boss.t4">ALWAYS allows only commands with the same head: git status, not every git command</li>
+          <li data-i18n="boss.t6">A command's boss gets one line on what the command does, written by a small backstage model; the boss never waits for it</li>
+          <li data-i18n="boss.t5">Prohibitions: an action listed in .crunch-code/prohibitions.json stops even in full access, behind a yellow-and-black warning</li>
         </ul>
-        <p class="jump"><a href="#replay" class="rp-jump" data-ep="dodge" data-i18n="boss.real">Watch a real run where a command was refused ↓</a></p>
       </div>
+      <div class="stack">
       <div class="panel boss" data-title="BOSS ENCOUNTER">
         <span class="ptitle">⚠ BOSS ENCOUNTER</span>
         <span class="pnote" id="boss-name">SHELL DRAGON</span>
@@ -125,12 +142,19 @@
           <div class="appr-h"><span class="warn"><i class="px" data-icon="skull"></i><span data-i18n="boss.need">APPROVAL NEEDED</span></span><span class="risk" id="boss-risk">RISK MEDIUM</span></div>
           <p class="appr-t" id="boss-title">SHELL DRAGON · run_command</p>
           <pre class="appr-c" id="boss-cmd">$ npm test</pre>
+          <p class="appr-x" id="boss-line" aria-live="polite"><i class="px" data-icon="chip"></i><span></span></p>
           <div class="appr-b">
             <button type="button" class="ab parry" data-d="allow"><b>PARRY</b><small data-i18n="boss.allow">allow · Enter</small></button>
             <button type="button" class="ab" data-d="always"><b>ALWAYS</b><small data-i18n="boss.always">always allow</small></button>
             <button type="button" class="ab dodge" data-d="deny"><b>DODGE</b><small data-i18n="boss.deny">refuse · Esc</small></button>
           </div>
         </div>
+      </div>
+      <figure class="panel shot hz" data-title="PROHIBITED">
+        <span class="ptitle">PROHIBITED</span>
+        <img src="/assets/img/prohibited.webp" width="768" height="418" loading="lazy" alt="The prohibition warning: the part that matched (git add -A), the AI's reason, and three buttons you hold for two seconds">
+        <figcaption data-i18n="boss.hz">At a new session's first prompt, Crunch Code reads CLAUDE.md and AGENTS.md and offers prohibitions from them. You choose which ones to add.</figcaption>
+      </figure>
       </div>
     </section>
 
@@ -139,49 +163,30 @@
       <div class="feat-copy">
         <p class="sec-k"><span>02</span> PARTY / RAID</p>
         <h2 data-i18n="raid.h">One instruction. A whole party.</h2>
-        <p data-i18n="raid.p1">Turn on PARTY and your instruction is split into tasks. Claude Code, Codex and your own models take them, each in its own git worktree, all at once. A reviewer judges the results and the ones that passed are merged.</p>
+        <p data-i18n="raid.p1">Turn on PARTY and the session's own AI writes the plan, with what you have already talked about in mind, and splits your instruction into tasks. Claude Code, Codex and your own models take them, each in its own git worktree, all at once. A reviewer judges the results and the ones that passed are merged.</p>
+        <p data-i18n="raid.p2">While the party works, ASK puts a question to the session's AI. It answers with the RAID's status in front of it, and the party keeps working.</p>
         <ul class="modes">
           <li><b>Ⅰ AUTO</b><span data-i18n="raid.m1">plans, picks the party, starts</span></li>
           <li><b>Ⅱ DRAFT</b><span data-i18n="raid.m2">plans; you drag heroes into the slots</span></li>
           <li><b>Ⅲ MANUAL</b><span data-i18n="raid.m3">you choose every task and hero</span></li>
         </ul>
-        <p class="ranks"><span data-i18n="raid.ranks">Every model earns ranks per task type:</span> <b class="r s">S</b><b class="r a">A</b><b class="r b">B</b><b class="r c">C</b><b class="r d">D</b><b class="r q">?</b></p>
+        <p class="ranks"><span data-i18n="raid.ranks">Every model earns ranks per task type:</span> <span class="rk"><b class="r s">S</b><b class="r a">A</b><b class="r b">B</b><b class="r c">C</b><b class="r d">D</b><b class="r q">?</b></span> <small class="rk-note" data-i18n="raid.q">? = no tasks of that type yet</small></p>
       </div>
       <figure class="panel shot" data-title="PARTY SELECT">
         <span class="ptitle">PARTY SELECT</span>
-        <img src="/assets/img/party-select.webp" width="1440" height="960" loading="lazy" alt="PARTY SELECT: tasks in columns, heroes dragged into slots">
+        <img src="/assets/img/party-select.webp" width="1248" height="560" loading="lazy" alt="PARTY SELECT: the plan written by the session's AI, tasks in columns, heroes dragged into slots">
       </figure>
-      <div class="panel replay" id="replay">
-        <span class="ptitle">RAID REPLAY</span>
-        <span class="pnote" data-i18n="rp.note">A REAL RUN · CODEX + CLAUDE CODE · KERNEL ENFORCED</span>
-        <div class="rp-tabs" role="tablist">
-          <button type="button" role="tab" class="rp-tab" data-ep="clear" aria-selected="true" data-i18n="rp.ep1">EPISODE 1 · ALL PASS</button>
-          <button type="button" role="tab" class="rp-tab" data-ep="dodge" aria-selected="false" data-i18n="rp.ep2">EPISODE 2 · REFUSED AT THE BOSS</button>
-        </div>
-        <p class="rp-ep"></p>
-        <p class="rp-obj-row"><span class="caret">&gt;</span><span class="rp-obj"></span></p>
-        <div class="rp-body">
-          <div class="rp-lanes"></div>
-          <div class="rp-log" aria-live="off"></div>
-        </div>
-        <div class="rp-foot">
-          <button type="button" class="tbtn rp-play">▶ PLAY</button>
-          <div class="rp-bar"><i></i></div>
-          <span class="rp-clock">00:00</span>
-          <span class="rp-kern"></span>
-        </div>
-        <div class="pops"></div>
-        <p class="rp-cap" data-i18n="rp.cap">A recording of a real RAID: Codex and Claude Code in one party, each in its own git worktree, played back faster.</p>
-      </div>
     </section>
 
     <!-- ── 03 equipment ───────────────────────────────────────────── -->
     <section class="feat wrap" id="equip" data-floor="3">
       <div class="feat-copy">
-        <p class="sec-k"><span>03</span> EQUIPMENT</p>
-        <h2 data-i18n="equip.h">Equip your agents.</h2>
-        <p data-i18n="equip.p1">Extensions are equipment: MCP servers your agents can use, like GitHub. Every piece shows its weight, the tokens it costs per turn, so you see what you carry. Its tools only load when they are used.</p>
-        <p data-i18n="equip.p2">Equipment runs outside the app and every use is a boss: RELIC WARDEN.</p>
+        <p class="sec-k"><span>03</span> EQUIPMENT · SKILLS</p>
+        <h2 data-i18n="equip.h">Equipment and skills for every agent.</h2>
+        <p data-i18n="equip.p1">Extensions are equipment: MCP servers your agents can use as tools, like GitHub. Every piece shows its weight, the tokens it costs per turn, so you see what you carry. A tool's description is loaded only when it is used.</p>
+        <p data-i18n="equip.p2">Equipment runs outside the app, and every use is a boss: REPO KRAKEN for GitHub, RELIC WARDEN for the rest.</p>
+        <p data-i18n="equip.p3">Nothing fits? Ask the AI. It finds the official MCP server by name, or writes a new one from what you want it to do. You test it and read its code before it goes in.</p>
+        <p data-i18n="equip.p4">Skills are folders with a SKILL.md and scripts, handed to every agent. A skill's card levels up as the AI uses it. When a turn repeats the same steps, Crunch Code suggests a skill. The AI writes and tries it in a small session of its own, and nothing is written to your repository or your skills until you install it.</p>
       </div>
       <div class="cards">
         <article class="ecard" data-rar="3">
@@ -191,8 +196,18 @@
         </article>
         <article class="ecard" data-rar="2">
           <header><i class="px big" data-icon="chest"></i><div><b>Your MCP</b><small>stdio · local</small></div><span class="wt">48<small>tok</small></span></header>
-          <ul><li data-i18n="equip.any">any MCP server config</li><li data-i18n="equip.share">share as .crunch-equipment.json</li></ul>
+          <ul><li data-i18n="equip.any">any MCP server config</li><li data-i18n="equip.http">MCP over HTTP (a URL) too</li><li data-i18n="equip.share">share as .crunch-equipment.json</li></ul>
           <footer><span class="rar">★★</span><span data-i18n="equip.party">works in PARTY too</span></footer>
+        </article>
+        <article class="ecard" data-rar="4">
+          <header><i class="px big" data-icon="hammer"></i><div><b>FORGE</b><small>AI · find / make</small></div><span class="wt">NEW</span></header>
+          <ul><li data-i18n="equip.f1">find the official server by name</li><li data-i18n="equip.f2">design and write a new server</li><li data-i18n="equip.f3">test it, then install</li></ul>
+          <footer><span class="rar">★★★★</span><span data-i18n="equip.fcode">the whole code is shown</span></footer>
+        </article>
+        <article class="ecard" data-rar="4">
+          <header><i class="px big" data-icon="card"></i><div><b>SKILLS</b><small>SKILL.md</small></div><span class="wt">★3</span></header>
+          <ul><li data-i18n="equip.s1">handed to every agent</li><li data-i18n="equip.s2">LV up as the AI uses it</li><li data-i18n="equip.s3">suggested from repeated steps</li></ul>
+          <footer><span class="rar">★★★★</span><span data-i18n="equip.sins">you decide to install</span></footer>
         </article>
       </div>
     </section>
@@ -202,12 +217,12 @@
       <div class="feat-copy">
         <p class="sec-k"><span>04</span> VERIFIED KERNEL</p>
         <h2 data-i18n="kernel.h">Rules proved, not promised.</h2>
-        <p data-i18n="kernel.p1">Under the raid sits a small kernel written and proved in Lean 4. It is a referee, not a manager: it never decides who does what, it only refuses moves that break a rule.</p>
+        <p data-i18n="kernel.p1">Under the raid sits a small kernel written and proved in Lean 4. It never decides who does what. It takes each operation on a task (claim, start, finish, take a file …) one at a time, and refuses the ones that break a rule.</p>
         <ul class="props">
-          <li><b>SAFETY</b><span data-i18n="kernel.s">no two writers in one place, no stale results</span></li>
-          <li><b>DEADLOCK FREE</b><span data-i18n="kernel.d">nobody ever waits in a circle</span></li>
-          <li><b>PROGRESS</b><span data-i18n="kernel.p">some task can always really move</span></li>
-          <li><b>CONCURRENCY</b><span data-i18n="kernel.c">independent work runs at once, in any order</span></li>
+          <li><b>SAFETY</b><span data-i18n="kernel.s">no file is held by two tasks at once; a result from a task that was taken back is refused</span></li>
+          <li><b>DEADLOCK FREE</b><span data-i18n="kernel.d">following who waits for whom never leads from a task back to the same task</span></li>
+          <li><b>PROGRESS</b><span data-i18n="kernel.p">while work is unfinished, an operation that moves a task's status goes through at once, unless its attempts are used up or what it waits for can no longer come</span></li>
+          <li><b>CONCURRENCY</b><span data-i18n="kernel.c">operations on two tasks that don't wait for each other go through in either order and end in the same state</span></li>
         </ul>
       </div>
       <div class="panel term" data-title="lake build">
@@ -229,7 +244,8 @@
       <div class="feat-copy">
         <p class="sec-k"><span>05</span> POCKET</p>
         <h2 data-i18n="phone.h">Your raid, in your pocket.</h2>
-        <p data-i18n="phone.p1">Open it from your phone over your own Tailscale, get a push when a boss appears, and answer it from the couch. Voice input works too.</p>
+        <p data-i18n="phone.p1">Open it from your phone over your own Tailscale, get a push when a boss appears, and answer it from the couch. Put the app in the background and it reconnects where it left off when you come back. Voice input works too.</p>
+        <p data-i18n="phone.p3">The battle, Cr, your level and the SHOP are kept on the server, so the phone and the PC show the same numbers.</p>
         <p data-i18n="phone.p2">The server stays on localhost. Nothing goes to the internet except the AI you chose.</p>
       </div>
       <figure class="phone"><img src="/assets/img/phone-log.webp" width="390" height="844" loading="lazy" alt="Crunch Code on a phone"></figure>
@@ -240,14 +256,22 @@
       <p class="sec-k"><span>06</span> CRUNCH</p>
       <h2 data-i18n="more.h">And everything that makes it crunchy.</h2>
       <div class="grid">
-        <article><i class="px big" data-icon="fire"></i><h3>COMBO · STREAK</h3><p data-i18n="more.combo">Typing charges the combo. Turns that keep succeeding build a streak and a multiplier.</p></article>
+        <article><i class="px big" data-icon="fire"></i><h3>ONE BATTLE</h3><p data-i18n="more.combo">Tool successes, approvals, AI replies and arena taps raise the battle's multiplier. There is one battle for every session, and the PC and the phone show the same numbers.</p></article>
         <article><i class="px big" data-icon="spark"></i><h3>COLOR UP</h3><p data-i18n="more.color">Seven stages, from black and white to rainbow. Colour is earned, never given.</p></article>
-        <article><i class="px big" data-icon="star"></i><h3>Cr · SHOP</h3><p data-i18n="more.shop">Tokens become Cr. Spend them on upgrades: incremental game rules, real work.</p></article>
+        <article><i class="px big" data-icon="star"></i><h3>Cr · SHOP</h3><p data-i18n="more.shop">AI output, tool successes and taps become Cr. Spend them on upgrades in the SHOP: incremental game rules, real work.</p></article>
         <article><i class="px big" data-icon="crown"></i><h3 data-i18n="more.kujiraH">Yaseki Kujira</h3><p data-i18n="more.kujira">The mascot cuts in at the big moments. Or bring your own character.</p></article>
         <article><i class="px big" data-icon="scroll"></i><h3>GRIMOIRE</h3><p data-i18n="more.grim">See exactly what the AI reads: system prompt, AGENTS.md, the environment.</p></article>
         <article><i class="px big" data-icon="flow"></i><h3>SESSIONS</h3><p data-i18n="more.sess">Many sessions side by side, each with its folder, model and state in plain sight.</p></article>
-        <article><i class="px big" data-icon="mic"></i><h3 data-i18n="more.voiceH">Voice · files</h3><p data-i18n="more.voice">Speak instead of typing, drop files and images straight in.</p></article>
+        <article><i class="px big" data-icon="mic"></i><h3 data-i18n="more.voiceH">Voice input</h3><p data-i18n="more.voice">Talk instead of typing, with VOICE or Alt+V. Files and images go in by dropping or pasting them into the input.</p></article>
         <article><i class="px big" data-icon="globe"></i><h3>日本語 / English</h3><p data-i18n="more.lang">The whole app in both languages, the AI replies in yours.</p></article>
+        <article><i class="px big" data-icon="bolt"></i><h3>TAP RUSH</h3><p data-i18n="more.tap">A tap on the arena pays Cr in every scene. Keep tapping and the multiplier climbs from RUSH ×1.5 to GOD HAND ×6. Try it in the arena up top.</p></article>
+        <article><i class="px big" data-icon="orb"></i><h3>GRAND CAST</h3><p data-i18n="more.grand">A long tool call builds a magic circle that gets a stage bigger at 4, 10, 20 … 200 s, and pays out by stage when the tool is done.</p></article>
+        <article><i class="px big" data-icon="timer"></i><h3>USAGE</h3><p data-i18n="more.usage">Every agent's usage and limits on one screen, with when each window will reach 100 % at the current pace.</p></article>
+        <article><i class="px big" data-icon="chip"></i><h3>LIGHT</h3><p data-i18n="more.light">Game screen, light load: an idle screen takes 14 % of one CPU core on a desktop, and an arena that is off screen is not drawn.</p></article>
+        <article><i class="px big" data-icon="queue"></i><h3>QUEUE · TELL NOW</h3><p data-i18n="more.queue">Write while the AI works. QUEUE sends it after this turn, up to three waiting. TELL NOW adds it to the turn in progress.</p></article>
+        <article><i class="px big" data-icon="file"></i><h3>± DIFF</h3><p data-i18n="more.diff">A tool row that changed a file gets ± DIFF. Press it and the changed lines show in the side column; on a phone, on the STATUS page.</p></article>
+        <article><i class="px big" data-icon="trophy"></i><h3>GOALS</h3><p data-i18n="more.goals">Eight goals with steps that never end: the battle's multiplier, its combo, sessions at once and more. Each step pays Cr once, and RECORDS keeps your bests.</p></article>
+        <article><i class="px big" data-icon="medal"></i><h3>BOSS BONUS</h3><p data-i18n="more.bonus">The battle cools while a boss waits. Answer it and what cooled comes back in steps: BOSS DEFEAT BONUS, or DODGE BONUS when you refuse.</p></article>
       </div>
     </section>
 
@@ -259,7 +283,8 @@
       <details><summary data-i18n="faq.q2">What do I need?</summary><p data-i18n="faq.a2">Node.js 16.17 or newer and a browser. There is no npm install: zero dependencies.</p></details>
       <details><summary data-i18n="faq.q3">Which agents and models work?</summary><p data-i18n="faq.a3">Claude Code, Codex, Gemini CLI and Grok Build through their own logins, and any OpenAI-compatible API (Ollama, OpenRouter and others).</p></details>
       <details><summary data-i18n="faq.q4">Does my code leave my machine?</summary><p data-i18n="faq.a4">Only to the AI you choose. The server listens on localhost; phone access goes through your own Tailscale. API keys are write-only.</p></details>
-      <details><summary data-i18n="faq.q5">Do I need Lean for the kernel?</summary><p data-i18n="faq.a5">No. Prebuilt kernels come from GitHub Releases and are checked by hash before they run. Without a kernel, everything except the upcoming Swarm mode still works.</p></details>
+      <details><summary data-i18n="faq.q5">Do I need Lean for the kernel?</summary><p data-i18n="faq.a5">No. Prebuilt kernels come from GitHub Releases and are checked by hash before they run. Without a kernel, everything except Swarm mode (in development) still works.</p></details>
+      <details><summary data-i18n="faq.q7">Can I forbid some actions outright?</summary><p data-i18n="faq.a7">Yes. List them in .crunch-code/prohibitions.json in your repository, as a command form (git add -A) or a path form (docs/internal/**). A matching action stops even in full access, and a warning screen asks you what to do. If your repository has a CLAUDE.md or AGENTS.md, the first prompt of a new session offers prohibitions taken from them.</p></details>
       <details><summary data-i18n="faq.q6">Is it loud?</summary><p data-i18n="faq.a6">Crunchy, and only if you want: sound is a switch, like on this page.</p></details>
     </section>
 
