@@ -387,6 +387,46 @@ async function skillsGuardChecks({ check }) {
   ];
   const wrong = cases.filter(([c, dl, want]) => !!skillsHomeWrite({ kind: 'command', command: c, dialect: dl, cwd: os.tmpdir() }) !== want).map(([c]) => c.slice(0, 60));
   check(!wrong.length, `the home skills: writing, removing, moving and code that names the folder are writes; reading, running a script and cd are not (wrong: ${wrong.join(' | ') || 'none'})`);
+  // a variable that holds the folder, code that only reads it, a program in front: reading, listing and running a
+  // script are still not writes (two of these stopped sessions on 2026-12-04); a write through a variable, a command's
+  // output, xargs, a loop or code that writes still is
+  const L = sk.LINKS_ROOT.replace(/\\/g, '/');
+  const notWrites = [
+    `timeout 300 node scripts/simulate.js 2>&1 | tail -1; node scripts/i18n-check.js 2>&1 | tail -1; S=$(ls -d ${L}/50373ce7c241-*/.claude/skills/ui-emoji-audit/scripts/emoji-audit.mjs 2>/dev/null | head -1); for m in web locales; do node "$S" $m 2>&1 | grep "TOTAL"; done`,
+    `git status --short web/js/screen.js; git log --oneline -1; S=$(node -e "console.log(require('fs').realpathSync('${L}/7205157d3731-mx7e85hj-af4a3f/.claude/skills/perf-before-after/scripts'))"); echo $S; node "$S/make-before.mjs" --out /tmp/scratch/before 2>&1 | tail -3`,
+    `ls ${fwd}`,
+    `realpath ${L}/abc/.claude/skills/my-home`,
+    `S=${fwd}; node "$S/scripts/run.mjs"`,
+    `S=$(ls -d ${fwd}/scripts/run.mjs); timeout 60 node "$S" web`,
+    `S=$(ls -d ${fwd}); grep -r foo "$S"`,
+    `for f in ${fwd}/*.md; do head -3 "$f"; done`,
+    `node -e "console.log(require('fs').readFileSync('${fwd}/SKILL.md','utf8'))"`,
+    `python -c "print(open('${fwd}/SKILL.md').read())"`,
+    `$S = Resolve-Path ${fwd}; node "$S/scripts/run.mjs"`,
+    `cp ${fwd}/SKILL.md /tmp/copy.md`,
+  ];
+  const writes = [
+    `S=${fwd}; rm -rf "$S"`,
+    `S=${fwd}; echo hi > "$S/SKILL.md"`,
+    `S=$(realpath ${L}/a/.claude/skills/my-home); cp new.md "$S/SKILL.md"`,
+    `S=${fwd}; node "$S/scripts/run.mjs" --out "$S/out"`,
+    `ls ${fwd} | while read f; do rm -rf "$f"; done`,
+    `ls -d ${fwd}/* | xargs rm -rf`,
+    `rm -rf "$(ls -d ${fwd})"`,
+    `for f in ${fwd}/*; do rm -rf "$f"; done`,
+    `S=${fwd} node -e "require('fs').rmSync(process.env.S,{recursive:true})"`,
+    `c="rm -rf ${fwd}"; $c`,
+    `cd ${fwd} && node -e "require('fs').writeFileSync('a','1')"`,
+    `python -c "import shutil; shutil.rmtree('${fwd}')"`,
+    `python -c "open('${fwd}/SKILL.md','w').write('x')"`,
+    `node -e "require('child_process').execSync('rm -rf ${fwd}')"`,
+    `$S = '${fwd}'; Remove-Item -Recurse $S`,
+    `sed -i 's/a/b/' ${fwd}/SKILL.md`,
+  ];
+  const as = (c) => !!skillsHomeWrite({ kind: 'command', command: c, dialect: 'both', cwd: os.tmpdir() });
+  const wronglyHit = notWrites.filter(as).map((c) => c.slice(0, 70));
+  const missed = writes.filter((c) => !as(c)).map((c) => c.slice(0, 70));
+  check(!wronglyHit.length && !missed.length, `the home skills through a variable, a loop, xargs, a command's output and code: reading and running are not writes, writing is (wrongly asked: ${wronglyHit.join(' | ') || 'none'}; missed: ${missed.join(' | ') || 'none'})`);
   const viaLink = path.join(sk.LINKS_ROOT, 'abc-1', '.claude', 'skills', 'my-home', 'SKILL.md');
   const repoSkill = path.join(os.tmpdir(), 'some-repo', '.crunch-code', 'skills', 'x', 'SKILL.md');
   check(!!skillsHomeWrite({ kind: 'write', paths: [path.join(d, 'SKILL.md')] }) && !!skillsHomeWrite({ kind: 'write', paths: [viaLink] }) && !!skillsHomeWrite({ kind: 'command', command: `rm -rf ${path.join(sk.SKILLS_DIR, 'my-home').replace(/\\/g, '/')}`, dialect: 'posix', cwd: os.tmpdir() }) && !skillsHomeWrite({ kind: 'write', paths: [repoSkill] }) && !skillsHomeWrite({ kind: 'command', command: 'rm -rf .crunch-code/skills/x', dialect: 'posix', cwd: path.join(os.tmpdir(), 'some-repo') }) && !skillsHomeWrite({ kind: 'write', paths: [path.join(os.tmpdir(), 'x.txt')] }) && !skillsHomeWrite({ kind: 'read', paths: [path.join(d, 'SKILL.md')] }), 'a file write in the home skills (or through a folder of links) is one; a repository\'s .crunch-code/skills, elsewhere, or a read, is not');

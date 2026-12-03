@@ -5,8 +5,17 @@
 // warning), with every harness. The same goes for the turns' folders of links (DATA_DIR/skill-links, links.js): a
 // write through a link lands in the skill it points to.
 //   a file write (our loop's file tools, Claude Code's Write / Edit, Codex's file change, an ACP edit): its paths
-//   a command: the paths it writes (prohibit-match.js commandWrites: running a script there is not a write), and
-//              any text that can't be read (node -e, a heredoc, a variable) that names the folder
+//   a command whose text names the folder (prohibit-match.js commandWrites; reading it, listing it and running a
+//   script there are not writes):
+//     - a path it writes that is in the folder
+//     - a word it writes that holds a variable given the folder in this command (S=…skills…; rm -rf "$S"), or one
+//       this command does not give a value (read, the environment) or a command's output ("$(…)"): asked
+//     - a command held in a variable ($c), or a program xargs feeds: asked
+//     - code given as text (node -e, python -c …) that writes or runs something (writeFileSync, rmSync, os.system,
+//       child_process …) and names the folder, a variable given it, or runs inside it: asked. Code that only reads
+//       (realpathSync, readFileSync, console.log) is not
+//     - the rest that can't be read (a heredoc, an open quote …) that names the folder: asked
+//   The variable the script itself is run from (S=$(ls -d …skills…/x.mjs); node "$S") is not a write.
 // Installing a skill there from the skill smith's "install?" and the GUILD's own edits are the server's own
 // actions: they never come here.
 import path from 'node:path';
@@ -48,6 +57,36 @@ export function skillsHomeWrite(op) {
   }
   const hit = w.paths.filter(insideHome);
   if (op.cwd && insideHome(op.cwd)) for (const r of w.rels) hit.push(path.resolve(op.cwd, r));
-  if (!hit.length && w.opaque.some(namesHome)) hit.push(SKILLS_DIR);
-  return hit.length ? { paths: hit } : null;
+  if (hit.length) return { paths: hit };
+  return unplaced(w) ? { paths: [SKILLS_DIR] } : null;
+}
+
+// the variables a text uses: $S, ${S}, %S%
+const varsIn = (text) => [...String(text || '').matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%/g)].map((m) => m[1] || m[2]);
+// code that writes a file or runs something (node, deno, bun, python, ruby, perl, php …). Printing is not a write
+const WRITE_CALL = /\b(write\w*|append\w*|createWriteStream|copy\w*|cp(Sync)?|rename\w*|move\w*|unlink\w*|rm\w*|mkdir\w*|makedirs|mkdtemp\w*|symlink\w*|link(Sync)?|truncate\w*|chmod\w*|chown\w*|lchown\w*|utimes\w*|lutimes\w*|remove\w*|touch|dump\w*|save\w*|delete\w*|del)\s*\(/i;
+const OPEN_WRITE = /\bopen(Sync)?\s*\([^)]*['"`][wax+>]/i;
+const RUNS = /child_process|subprocess|\bos\.(system|popen|exec\w*|spawn\w*)\b|\bexecSync\s*\(|\bexecFile(Sync)?\s*\(|\bspawn(Sync)?\s*\(|\bsystem\s*\(/;
+export const codeWrites = (code) => {
+  const c = String(code || '').replace(/\b(process\.)?(stdout|stderr)\.write\s*\(/g, '');
+  return WRITE_CALL.test(c) || OPEN_WRITE.test(c) || RUNS.test(c);
+};
+
+// what a command writes that its text alone does not place (commandWrites): does it reach the folder?
+function unplaced(w) {
+  const given = new Set();
+  const home = new Set();
+  for (const a of w.assigns || []) {
+    for (const n of a.names) {
+      given.add(n);
+      if (namesHome(a.src)) home.add(n);
+    }
+  }
+  // a word that names the folder, or uses a variable given it here — or one this command does not give a value
+  const holdsHome = (text) => namesHome(text) || varsIn(text).some((n) => home.has(n) || !given.has(n));
+  if ((w.varWords || []).some((x) => x.sub || holdsHome(x.text) || (x.cwd && insideHome(x.cwd)))) return true;
+  if ((w.varProgs || []).length || (w.fed || []).length) return true;
+  const usesHome = (text) => [...home].some((n) => new RegExp(`\\b${n}\\b`).test(text));
+  if ((w.codes || []).some((c) => codeWrites(c.text) && (namesHome(c.text) || usesHome(c.text) || varsIn(c.text).some((n) => !given.has(n)) || (c.cwd && insideHome(c.cwd))))) return true;
+  return (w.others || []).some((t) => namesHome(t) || usesHome(t));
 }
