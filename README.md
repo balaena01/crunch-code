@@ -1,4 +1,16 @@
 <p align="center"><img src="web/assets/branding/logo/crunch-logo.png" alt="Crunch Code" width="600"></p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0093A8?style=flat-square&amp;labelColor=101015" alt="ライセンス: MIT" /></a>
+  <a href="docs/guide/start.md"><img src="https://img.shields.io/badge/node-16.17%2B-0093A8?style=flat-square&amp;labelColor=101015&amp;logo=nodedotjs&amp;logoColor=white" alt="Node 16.17 以上" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/dependencies-0-0093A8?style=flat-square&amp;labelColor=101015" alt="依存パッケージなし" /></a>
+  <a href="docs/guide/privacy.md"><img src="https://img.shields.io/badge/telemetry-none-0093A8?style=flat-square&amp;labelColor=101015" alt="利用状況の送信なし" /></a>
+  <img src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Grok%20Build%20%C2%B7%20Gemini%20CLI-0093A8?style=flat-square&amp;labelColor=101015" alt="動かせるエージェント: Claude Code、Codex、Grok Build、Gemini CLI" />
+  <a href="docs/guide/start.md"><img src="https://img.shields.io/badge/runs%20on-PC%20%C2%B7%20phone-0093A8?style=flat-square&amp;labelColor=101015" alt="PC とスマホのブラウザで使える" /></a>
+  <br>
+  <a href="https://narusenia.github.io/ai-slop-badge/"><img src="https://narusenia.github.io/ai-slop-badge/badges/ai-slop-deluxe.svg" alt="Certified AI Slop Pro Max" /></a>
+</p>
+
 <p align="center"><b>CODE · COMBO · CRUNCH</b> — AI開発を、遊びに変える。</p>
 
 <p align="center">
