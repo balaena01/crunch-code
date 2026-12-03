@@ -87,6 +87,7 @@ POST /api/sessions/:id/queue {content, display}   作業中の指示を預ける
 PATCH /api/sessions/:id/queue/:qid {text}         預けた指示の文を直す（添付は残る）→ {item}
 DELETE /api/sessions/:id/queue/:qid               預けた指示を取り消す → {ok}
 POST /api/sessions/:id/queue/:qid/send            預けた指示を今送る（ターンが動いていないときだけ）→ 202 {turnId}
+POST /api/sessions/:id/queue/:qid/steer           預けた指示を今のターンに伝える（steer と同じ道）→ {mode:'steer'|'desk'|'board'|'question', …, from}。渡せなければ預かりに残して 409 err.queueSteerNoTurn / err.queueSteerCannot / err.queueSteerFiles
 POST /api/sessions/:id/steer {content, display}   今のターンに伝える（B）→ {mode:'steer', id}。読めないターンなら {mode:'queued', item}、動いていなければ 202 {mode:'started', turnId}。選択肢のカードが待っていれば、その答えにする → {mode:'question', ok, how:'chat'}
 POST /api/sessions/:id/question {id, answers?, notes?, chat?, skip?}   選択肢のカードに答える → {ok, how}。400 err.question.*（カードは待ったまま）、404 err.question.gone
 GET  /api/sessions/:id/context       GRIMOIRE: system prompt・ツール・AGENTS.md・環境と、次のターンで送り直すかどうか
@@ -225,6 +226,7 @@ error {message}
 - `editQueued`: 打った文だけを置き換える（`withText`。添付のテキストファイルと画像は残す）。文も添付も空になるなら 400 `err.queueEmpty`。もうない指示は 404 `err.queueGone`。
 - `unqueue`: 消す。もうない指示は 404 `err.queueGone`。消して `s.queue` が空になったら、`s.queueHold` も消す。
 - `sendQueued`: ターンが動いていないときだけ（動いていれば 409 `err.turnRunning`）。送れなければ元の位置に戻す。
+- `steerQueued`: 預けた1件を、今のターンに `steer()` と同じ道で渡す（画面の預かりの行の「今伝える」）。道は `steerRoute(s, run, text)` で決める（`steer()` も同じものを使う）: 選択肢のカードが待っていて文がある → `'question'`、Swarm → `'board'`、RAID → `'desk'`、`run.inbox` → `'steer'`、どれでもない → `null`。添付を運べるのは `'steer'` だけ（カードと窓口は文だけを読み、Swarm の盤面は添付を断る）。次のときは預かりから外さずに 409 を返す: ターンが動いていない（`err.queueSteerNoTurn`）、道が `null`（`err.queueSteerCannot`）、添付があって道が `'steer'` でない（`err.queueSteerFiles`、`{n}` = 添付の数）。渡せたら預かりから外し（空になれば `s.queueHold` も消す）、`steer()` の答えに `from: qid` を付けて返す。`'steer'` で渡したものは新しい id の steer になり、読まれる前にターンが終わったら、ふつうの steer と同じく預かりの先頭に戻る。
 - **自動の送信**: `finish()` の最後に、結果が `ok` か `error` で `s.queue` があり、`s.queueHold` がなければ、`setImmediate` で `sendNext(s)` を呼ぶ。先頭の1件を `startTurn(…, { origin: 'queue', auto: true })` で送る。
   - 結果が `aborted`（STOP）のときは送らない。STOP のあとも `s.queue` は残り、次のターン（手で送ったもの）が終わったら送る。
   - **止める（`s.queueHold`）**: `origin: 'queue'` のターンが `error` で終わり、文字（`run.answer`）も道具の呼び出し（`run.tools`）も RAID（`run.raid`）もなく、`s.queue` が残っているとき。`s.queueHold = { at, turnId, error }` をセッションに保存し、そのターンのイベント `{ type: 'queue.held', error, n }`（n = 残った数）を出す。`sendNext` は `s.queueHold` がある間は送らない。`meta(s).queueHold` は `{ at, error }` か `null`。画面は預かりの一覧に理由の行を出し、LOG に1行出す。
@@ -239,7 +241,7 @@ error {message}
 
 - `makeInbox()` の形: `push(item)`（`onPush` の関数を呼ぶ）、`take()`（全部を取り出して空にする）、`size`、`onPush(fn)`（外す関数を返す）。item は `{ id, content, text, display, uiLang, createdAt }`。
 - `run.inbox` を作るのは、RAID でないターンで、モデルが自前のループ・モック・`CAPS.steer === true` のハーネスのときだけ。`index.js` の `runTurn` が `inbox` をハーネス・モック・自前のループにそのまま渡す。
-- `steer()`: `run.inbox` があれば、ターンのイベント `{ type: 'steer', id, text }` を出してから `push` する（`mode: 'steer'`）。Claude Code は `push` の中ですぐ `steer.read` を出すので、この順でないと LOG の行に「AI が読んだ」が付かない。なければ `enqueue` と同じ（ターンが動いていれば預け、動いていなければすぐ送る）。キャラのセッションは 409 `err.queueCharacter`。
+- `steer()`: 道は `steerRoute()`（上の `steerQueued`）。`run.inbox` があれば、ターンのイベント `{ type: 'steer', id, text }` を出してから `push` する（`mode: 'steer'`）。Claude Code は `push` の中ですぐ `steer.read` を出すので、この順でないと LOG の行に「AI が読んだ」が付かない。なければ `enqueue` と同じ（ターンが動いていれば預け、動いていなければすぐ送る）。キャラのセッションは 409 `err.queueCharacter`。
 - ランナーは `take()` で取り出し、AI に渡したら `{ type: 'steer.read', ids }` を出す。
 - `finish()` の最初に `take()` で残りを取り出し、`s.queue` の先頭に入れる（`QUEUE_MAX` を超えても入れる）。`{ type: 'steer.queued', ids }` を出す。そのあとは A と同じ（STOP なら送らない）。
 - inbox はメモリの中だけにある。サーバーがターンの途中で止まると、まだ読まれていない steer は残らない。

@@ -1716,6 +1716,24 @@ async function sendWhileBusy(text, { steer = false } = {}) {
   sfx.scroll('equip');
   // the list above the input, the LOG and the QUEST LOG say what happened; a toast only when it is not what the
   // button said (told → queued, queued → started at once)
+  if (toldQuest(r)) {
+    // told to the running turn (its LOG line comes with the turn's own events)
+  } else if (r.mode === 'queued') {
+    localQueue(id, (q) => (q.some((x) => x.id === r.item.id) ? q : [...q, r.item]));
+    if (focusId === id) renderQueue(hub.get(id), r.item);
+    const n = queueOf(hub.get(id), r.item).length;
+    quest('⏭', t('main.queue.quest', { n, max: QUEUE_MAX }), C.cyan);
+    if (steer) toast(t('main.steer.queuedInstead', { n, max: QUEUE_MAX }), C.cyan);
+  } else if (r.mode === 'started') {
+    // the turn had already ended: the prompt started the next one (this page joins it when the session says it runs)
+    resumeTurnId = r.turnId;
+    toast(t('main.queue.startedNow'), C.cyan);
+  }
+}
+
+// words that reached the running turn (POST /steer, or a queued row's TELL NOW): the QUEST LOG line for the way they
+// went. false: they did not (queued, started)
+function toldQuest(r) {
   if (r.mode === 'steer') {
     // the LOG line comes with the turn's own `steer` event
     quest('↪', t('main.steer.quest'), C.cyan);
@@ -1728,17 +1746,8 @@ async function sendWhileBusy(text, { steer = false } = {}) {
   } else if (r.mode === 'board') {
     // a Swarm works: the words are on its board (the LOG line comes with the turn's swarm.msg event)
     quest('🐝', t('main.board.quest', { n: (r.ns || [r.n]).map((n) => `#${n}`).join(', ') }), C.cyan);
-  } else if (r.mode === 'queued') {
-    localQueue(id, (q) => (q.some((x) => x.id === r.item.id) ? q : [...q, r.item]));
-    if (focusId === id) renderQueue(hub.get(id), r.item);
-    const n = queueOf(hub.get(id), r.item).length;
-    quest('⏭', t('main.queue.quest', { n, max: QUEUE_MAX }), C.cyan);
-    if (steer) toast(t('main.steer.queuedInstead', { n, max: QUEUE_MAX }), C.cyan);
-  } else if (r.mode === 'started') {
-    // the turn had already ended: the prompt started the next one (this page joins it when the session says it runs)
-    resumeTurnId = r.turnId;
-    toast(t('main.queue.startedNow'), C.cyan);
-  }
+  } else return false;
+  return true;
 }
 
 // a turn that began from a queued prompt: it goes on from the session's last turn in the shared battle (the server's
@@ -1757,7 +1766,8 @@ function queueOf(s, extra = null) {
 }
 
 // the queued prompts above the input: one line each (cut to one line; a phone slides a long one, marquee.js),
-// with FIX (edit in place), CANCEL, and SEND NOW while no turn runs. Drawn from the session's meta, so a change
+// with FIX (edit in place), CANCEL, and SEND NOW while no turn runs, or TELL NOW while the running turn can take it
+// (the row leaves the queue and goes to that turn, POST /queue/:qid/steer). Drawn from the session's meta, so a change
 // made on another device shows here too. A row being edited stays as it is while its prompt is still queued.
 // Every row is shown, also past QUEUE_MAX (instructions nobody read go back to the front), so each can be cancelled.
 // The meta comes every 0.4 s while a turn runs: the list is drawn again only when what it shows has changed
@@ -1773,7 +1783,10 @@ function renderQueue(s = hub.get(focusId), extra = null) {
   if (queueEditId && !q.some((x) => x.id === queueEditId)) queueEditId = null;
   // held: a turn from the queue failed without a word, so the server stopped sending by itself (meta.queueHold)
   const held = s && s.queueHold && q.length ? s.queueHold : null;
-  const key = JSON.stringify([busy, queueNoteText, held && held.at, q.map((x) => [x.id, x.text || '', attachCount(x)])]);
+  // while the running turn takes words mid-turn (meta.canSteer), each row can be told to it now, by the same way as
+  // the TELL NOW button: TELL NOW, ASK during a RAID (the desk), TO BOARD during a Swarm (queueAct 'steer')
+  const tell = busy && !REPLAY && s && s.canSteer ? (s.steerKind === 'desk' || s.steerKind === 'board' ? s.steerKind : 'steer') : '';
+  const key = JSON.stringify([busy, tell, queueNoteText, held && held.at, q.map((x) => [x.id, x.text || '', attachCount(x)])]);
   if (key === queueKey) return;
   queueKey = key;
   if (!q.length && !queueNoteText) {
@@ -1798,13 +1811,18 @@ function renderQueue(s = hub.get(focusId), extra = null) {
     const att = attachCount(item); // the server sends the number (queueView)
     row.innerHTML = `<i class="ql-n">${i + 1}</i><span class="ql-text"></span>${att ? `<small class="ql-att">📎${att}</small>` : ''}` +
       `<button type="button" class="ql-btn" data-act="edit"></button><button type="button" class="ql-btn" data-act="del"></button>` +
-      (busy ? '' : '<button type="button" class="ql-btn go" data-act="send"></button>');
+      (!busy ? '<button type="button" class="ql-btn go" data-act="send"></button>' : tell ? '<button type="button" class="ql-btn go" data-act="steer"></button>' : '');
     row.querySelector('.ql-text').textContent = String(item.text || '').replace(/\s+/g, ' ').trim() || t('main.queue.attachOnly');
     row.querySelector('.ql-text').title = item.text || '';
     row.querySelector('[data-act="edit"]').textContent = t('main.queue.edit');
     row.querySelector('[data-act="del"]').textContent = t('main.queue.cancel');
     const go = row.querySelector('[data-act="send"]');
     if (go) go.textContent = t('main.queue.sendNow');
+    const now = row.querySelector('[data-act="steer"]');
+    if (now) {
+      now.textContent = t(tell === 'desk' ? 'main.desk.btn' : tell === 'board' ? 'main.queue.toBoard' : 'html.steer.label');
+      now.title = t('main.queue.steerTitle');
+    }
     return row;
   });
   const nodes = q.length ? [head, ...rows] : [];
@@ -1923,8 +1941,22 @@ async function queueAct(row, act) {
       const r = await api('POST', `/api/sessions/${id}/queue/${encodeURIComponent(qid)}/send`, {});
       if (r && r.turnId) resumeTurnId = r.turnId;
       sfx.scroll('equip');
+    } else if (act === 'steer') {
+      // the row's buttons wait for the answer (a second tap would find the prompt gone)
+      for (const b of row.querySelectorAll('.ql-btn')) b.disabled = true;
+      const r = await api('POST', `/api/sessions/${id}/queue/${encodeURIComponent(qid)}/steer`, {});
+      localQueue(id, (q) => q.filter((x) => x.id !== qid));
+      if (focusId === id) renderQueue();
+      sfx.scroll('equip');
+      toldQuest(r);
     }
   } catch (err) {
+    // it stays queued (no turn, a turn that takes no words mid-turn, attachments the way cannot carry): the reason
+    // under the list, the row drawn again with its buttons
+    if (act === 'steer') {
+      sfx.deny();
+      queueKey = '';
+    }
     queueNote(err.message);
   }
 }
@@ -4914,7 +4946,7 @@ $('btn-steer').addEventListener('click', () => {
   sfx.init();
   composer.send({ steer: true });
 });
-// the queued prompts above the input (renderQueue): FIX / CANCEL / SEND NOW, and SAVE / KEEP while fixing one
+// the queued prompts above the input (renderQueue): FIX / CANCEL / SEND NOW or TELL NOW, and SAVE / KEEP while fixing one
 $('queue-list').addEventListener('click', (e) => {
   const b = e.target.closest('.ql-btn');
   const row = b && b.closest('.ql-row');
