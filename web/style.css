@@ -1818,9 +1818,17 @@ html.is-mobile .opt-body { padding: 12px 14px 20px; min-width: 0; }
 /* segmented switches may wrap onto two lines */
 html.is-mobile .seg { flex: 0 1 auto; flex-wrap: wrap; max-width: 100%; }
 html.is-mobile .seg button { flex: 1 1 auto; }
-/* session list: the title shrinks, the extra line scrolls, and the buttons are always shown (no hover on a phone) */
-html.is-mobile .sw-meta { flex: 0 1 auto; min-width: 0; max-width: 34%; overflow: hidden; text-overflow: ellipsis; }
-html.is-mobile .sw-actions { opacity: 1; flex: none; }
+/* session list (SESSION SELECT): two lines per session, so the name gets the whole width. Line 1: the name, and what
+   it does now under it; line 2: folder · model · turns, and the buttons (always shown: no hover on a phone). A name or a
+   line that still does not fit slides (web/js/marquee.js: any text-overflow: ellipsis) */
+html.is-mobile .sw-row { display: grid; grid-template-columns: 14px 28px minmax(0, 1fr) auto; grid-template-areas: "key sigil body state" "key sigil meta actions"; column-gap: 10px; row-gap: 3px; align-items: center; }
+html.is-mobile .sw-row > .sw-key { grid-area: key; }
+html.is-mobile .sw-row > .stab-sigil { grid-area: sigil; align-self: start; }
+html.is-mobile .sw-row > .stab-draft { grid-area: sigil; align-self: start; justify-self: end; margin: 18px -4px 0 0; transform: none; }
+html.is-mobile .sw-row > .sw-body { grid-area: body; }
+html.is-mobile .sw-row > .stab-state { grid-area: state; }
+html.is-mobile .sw-meta { grid-area: meta; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+html.is-mobile .sw-actions { grid-area: actions; opacity: 1; justify-self: end; }
 /* GUILD: the seven tabs as two rows of four */
 html.is-mobile .gd-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 8px; overflow: visible; }
 html.is-mobile .gd-tab { min-width: 0; flex-direction: column; justify-content: center; gap: 2px; margin: 0; padding: 6px 2px; border-bottom: 2px solid var(--line); border-radius: 10px; text-align: center; }

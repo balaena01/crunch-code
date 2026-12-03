@@ -141,9 +141,10 @@ export function setWorkspaceOf(fn) {
 
 // ── fences ──────────────────────────────────────────────────────────────
 // a scope whose file writes may land only in some folders (a skill session: its scratch folder, where its draft
-// is; server/skills/smith.js). fenceOf(scope) → { dirs: [absolute folders], why: 'skill' } or null; sessions.js sets
-// it. A file write anywhere else is refused whatever the mode, an ALWAYS or CRUNCH_AUTO_APPROVE says, and the AI is
-// told where it may write. Commands are not fenced: they ask as the mode says.
+// is; server/skills/smith.js. GameMaster: its own folder and its scratch folder; the projects' files are changed by
+// the sessions it runs, server/gm/). fenceOf(scope) → { dirs: [absolute folders], why: 'skill' | 'gm' } or null;
+// sessions.js sets it. A file write anywhere else is refused whatever the mode, an ALWAYS or CRUNCH_AUTO_APPROVE says,
+// and the AI is told where it may write. Commands are not fenced: they ask as the mode says.
 let fenceOf = () => null;
 export function setFenceOf(fn) {
   fenceOf = typeof fn === 'function' ? fn : () => null;
@@ -166,12 +167,13 @@ export function fenceRefusal(scope, details) {
   const out = (op.paths || []).map((p) => path.resolve(op.cwd || '.', String(p))).filter((p) => !fence.dirs.some((d) => inDir(d, p)));
   if (!out.length) return null;
   const where = fence.dirs.map((d) => `"${d}"`).join(', ');
-  return { paths: out, reason: `Crunch Code refused this write: this session makes a skill, and it may write files only in ${where} (the draft is there). Nothing is written in the repository before the user installs the skill. Write the draft there instead.` };
+  if (fence.why === 'gm') return { paths: out, why: 'gm', reason: `Crunch Code refused this write: you are GameMaster, and you write files only in ${where} (your notes). A project's files are changed by a session you run: send it the task with session_send.` };
+  return { paths: out, why: 'skill', reason: `Crunch Code refused this write: this session makes a skill, and it may write files only in ${where} (the draft is there). Nothing is written in the repository before the user installs the skill. Write the draft there instead.` };
 }
 function refuseFenced({ id, tool, emit, details, scope, onBlocked, fenced }) {
   const key = scope ? `${scope}:${id}` : String(id);
   if (onBlocked) onBlocked(fenced.reason, { tool, target: details.target || fenced.paths[0] });
-  emit({ type: 'approval.auto', id: key, tool, reason: 'fence:skill', decision: 'deny', ...publicOf(details) });
+  emit({ type: 'approval.auto', id: key, tool, reason: `fence:${fenced.why || 'skill'}`, decision: 'deny', ...publicOf(details) });
   return Promise.resolve('deny');
 }
 

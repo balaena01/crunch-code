@@ -1,8 +1,9 @@
 // GameMaster on the page (server/gm/; docs/internal/manager-v1.md A): its own tab at the left end of the tab strip
 // (web/js/sessions.js SessionBar renderGm), Alt+0, its row on top of SESSION SELECT, its menu, and the button on a
 // phone's top bar.
-//   open()          GameMaster's session; the first time, the NEW SESSION screen in its own mode (folder and model;
-//                   it starts with EDIT), then POST /api/gm/start. A hidden one is shown again (PATCH /api/gm)
+//   open()          GameMaster's session; the first time, the NEW SESSION screen in its own mode (the model only: its
+//                   folder is fixed; it starts with EDIT), then POST /api/gm/start. A hidden one is shown again (PATCH
+//                   /api/gm)
 //   menu(anchor)    open · start over (a new conversation, the LOG stays) · wake on notices ON / OFF · hide
 import { api } from './api.js';
 import { t } from './i18n.js';
@@ -36,7 +37,8 @@ export class GmUi {
       }
       const res = await this.newDialog.open({ mode: 'gm' });
       if (!res) return;
-      const r = await api('POST', '/api/gm/start', { workspace: res.workspace, modelRef: res.modelRef, effort: res.effort, permission: 'edit' });
+      // (its folder is fixed: the server makes it, server/gm/host.js)
+      const r = await api('POST', '/api/gm/start', { modelRef: res.modelRef, effort: res.effort, permission: 'edit' });
       this.upsert(r);
       if (r.session) await this.focusSession(r.session.id);
     } catch (err) {
@@ -59,8 +61,7 @@ export class GmUi {
     const head = document.createElement('div');
     head.className = 'mm-head';
     head.innerHTML = `<b>${ic('gm')} GameMaster</b><small></small>`;
-    head.querySelector('small').textContent = g ? `${g.folder || g.workspace || ''} · ${g.modelLabel || ''}` : t('gmaster.tab.startTitle');
-    if (g) head.querySelector('small').title = g.workspace || '';
+    head.querySelector('small').textContent = g ? g.modelLabel || '' : t('gmaster.tab.startTitle');
     this.root.appendChild(head);
     const item = (label, fn, { danger = false } = {}) => {
       const b = document.createElement('button');
@@ -128,7 +129,7 @@ export function noticeLine(x) {
 export const noticeLines = (items) => (Array.isArray(items) ? items.map(noticeLine).filter(Boolean) : []);
 
 // a GameMaster tool's LOG line: what it did, in a few words ("指示を送った · #3")
-export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'always_list', 'always_revoke', 'usage_read', 'models_list']);
+export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read']);
 export function gmToolLabel(name, args) {
   if (!GM_TOOLS.has(name)) return null;
   let a = {};
@@ -140,5 +141,7 @@ export function gmToolLabel(name, args) {
   // "#3" or "3" as the number; a session id by its first characters (the row's args say the rest)
   const raw = a.id != null ? String(a.id).trim() : '';
   const target = /^#?\d+$/.test(raw) ? `#${raw.replace('#', '')}` : raw.slice(0, 6);
-  return `${t(`gmaster.tool.${name}`)}${target ? ` · ${target}` : a.title ? ` · ${a.title}` : ''}`;
+  // folder_read: the file it read ("読んだ · README.md")
+  const what = name === 'folder_read' ? String(a.path || a.folder || '').slice(0, 60) : '';
+  return `${t(`gmaster.tool.${name}`)}${target ? ` · ${target}` : a.title ? ` · ${a.title}` : what ? ` · ${what}` : ''}`;
 }

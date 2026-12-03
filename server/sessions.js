@@ -429,9 +429,11 @@ export class SessionStore {
       const s = this.sessions.get(scope);
       return s ? s.workspace : null;
     });
-    // a skill session writes files only in its scratch folder, where its draft is (server/skills/smith.js)
+    // a skill session writes files only in its scratch folder, where its draft is (server/skills/smith.js);
+    // GameMaster only in its own folder and its scratch folder (a project's files are changed by the sessions it runs)
     setFenceOf((scope) => {
       const s = this.sessions.get(scope);
+      if (s && s.kind === 'gm') return { dirs: [s.workspace, scratchDirOf(s.id)], why: 'gm' };
       return s && s.kind === 'skill' ? { dirs: [scratchDirOf(s.id)], why: 'skill' } : null;
     });
     onAlwaysChange((scope) => {
@@ -773,11 +775,12 @@ export class SessionStore {
   patch(id, body = {}) {
     const s = this.get(id);
     const quiet = body.quiet === true;
-    // GameMaster (server/gm/host.js): never archived, its permission is edit or full, no PARTY
+    // GameMaster (server/gm/host.js): never archived, its permission is edit or full, no PARTY, its folder is fixed
     if (s.kind === 'gm') {
       if (body.archived === true) throw httpError(409, 'err.gm.archive');
       if (typeof body.permission === 'string' && !['edit', 'full'].includes(body.permission)) throw httpError(400, 'err.gm.permission');
       if (body.orch !== undefined) throw httpError(400, 'err.gm.party');
+      if (body.workspace !== undefined) throw httpError(400, 'err.gm.folder');
     }
     if (typeof body.title === 'string') {
       const t = short(body.title, 40);

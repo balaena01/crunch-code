@@ -8,6 +8,9 @@
 //   [gm-set-full:<n>]  sets session #n to FULL ACCESS (the user is asked); then back to ask (no question)
 //   [gm-self]          tries its tools on itself (refused)
 //   [gm-list]          sessions_list and boss_list
+//   [gm-folder]        folder_read of the user's default folder, of its README.md (read=<path> names another file)
+//                      and of "../" (refused); with
+//                      gmdir=<its own folder> in the prompt, a session_create there (refused)
 //   [gm-read:<n>]      session_read #n
 //   a notice ("[Crunch Code → GameMaster]")   reads what each line names: session_read for an end, boss_list and
 //                      boss_detail for a wait
@@ -68,6 +71,12 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
     await call('session_send', { id: me, text: 'hello me' });
     await call('session_archive', { id: me });
     if (Array.isArray(list)) lines.push(`models=${list.length}`);
+  } else if (mark(/\[gm-folder\]/)) {
+    await call('folder_read');
+    await call('folder_read', { path: (prompt.match(/read=(\S+)/) || [])[1] || 'README.md' });
+    await call('folder_read', { path: '../' });
+    const own = (prompt.match(/gmdir=(\S+)/) || [])[1];
+    if (own) await call('session_create', { title: 'in my folder', folder: own });
   } else if (mark(/\[gm-list\]/)) {
     await call('sessions_list');
     await call('boss_list');

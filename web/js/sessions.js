@@ -365,7 +365,8 @@ export class SessionBar {
     const badge = tab.querySelector('.gmaster-badge');
     badge.hidden = !(info && info.notices);
     badge.textContent = info && info.notices ? t('gmaster.tab.notices', { n: info.notices }) : '';
-    tab.title = g ? `${t('gmaster.tab.title')}${info && info.held ? `\n${t(`gmaster.tab.held.${info.held}`, { n: info.wake ? info.wake.max : 10 })}` : ''}\n📁 ${g.workspace || ''}\n🤖 ${g.modelLabel}` : t('gmaster.tab.startTitle');
+    // (no folder: GameMaster's is fixed, server/gm/host.js)
+    tab.title = g ? `${t('gmaster.tab.title')}${info && info.held ? `\n${t(`gmaster.tab.held.${info.held}`, { n: info.wake ? info.wake.max : 10 })}` : ''}\n🤖 ${g.modelLabel}` : t('gmaster.tab.startTitle');
   }
 
   render() {
@@ -525,7 +526,7 @@ export class Switcher {
       row.querySelector('.sw-title').textContent = t('gmaster.sw.row');
       row.querySelector('.sw-title').dataset.current = t('ses.sw.current');
       row.querySelector('.sw-act').textContent = !g ? t('gmaster.sw.none') : g.gm && g.gm.shown === false ? t('gmaster.sw.hidden') : activityText(g);
-      if (g) row.querySelector('.sw-meta').textContent = `📁 ${g.folder} · 🤖 ${g.modelLabel} · ${t('ses.sw.turns', { n: g.turns })} · ${ago(g.updatedAt)}`;
+      if (g) row.querySelector('.sw-meta').textContent = `🤖 ${g.modelLabel} · ${t('ses.sw.turns', { n: g.turns })} · ${ago(g.updatedAt)}`;
       row.addEventListener('click', () => {
         this.close();
         this.onGm();

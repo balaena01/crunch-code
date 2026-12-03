@@ -19,7 +19,7 @@ server/
   harness/    連携ハーネス: index.js（状態とモデル一覧のキャッシュ）、claude.js（stream-json）、codex.js（app-server）、bin.js（実行ファイルの検出・ログイン用ターミナル）
   approvals.js 承認の待ち合わせ（セッションごとのスコープ。/api/approval で答える。中断されたら拒否）
   mcp-serve.js 組み込みの MCP サーバーの共通部品（Streamable HTTP の JSON だけ、Bearer の合言葉: ハッシュだけを持つ Tokens）。Swarm と GameMaster が使う
-  gm/         GameMaster: host.js（GmHost: 状態・知らせ・起こす・MCP の口）、tools.js（道具 17 個と重さ）、prompts.js（規則・知らせの文）、mock.js（モックの GameMaster）
+  gm/         GameMaster: host.js（GmHost: 状態・知らせ・起こす・MCP の口）、tools.js（道具 18 個と重さ）、prompts.js（規則・知らせの文）、mock.js（モックの GameMaster）
 web/
   js/main.js        イベント → 演出のオーケストレーション、セッションの切り替え
   js/api.js         JSON API と SSE の読み取り（X-Crunch-Lang を付ける）
@@ -299,7 +299,8 @@ AI が自分の「選択肢で聞く」道具を使うと、LOG にカードが�
 
 ほかのセッションを動かすセッション（`s.kind = 'gm'`、1つだけ）。使い方は [guide/gamemaster.md](guide/gamemaster.md)。
 
-- **作る**: `POST /api/gm/start` だけ（`POST /api/sessions` では作れない）。許可モードは edit か full。`patch` は archived（409）・edit より下（400）・orch（400）を断り、`remove` は 409。どのセッションかは `DATA_DIR/gm.json`（`sessionId`・`shown`・`wake: {on, max: 10}`・`watch`）。
+- **作る**: `POST /api/gm/start` だけ（`POST /api/sessions` では作れない）。許可モードは edit か full。`patch` は archived（409）・edit より下（400）・orch（400）・workspace（400 `err.gm.folder`）を断り、`remove` は 409。どのセッションかは `DATA_DIR/gm.json`（`sessionId`・`shown`・`wake: {on, max: 10}`・`watch`）。
+- **フォルダ**: `GM_ROOT`（`DATA_DIR/gamemaster`、`server/tools.js`。`OFF_LIMITS_EXCEPT` に入れて、データフォルダとして止めない）。`start` が作り（リクエストのフォルダは使わない。`quiet` で、ユーザーの既定のフォルダ・モデル・許可を変えない）、ターンの前にも作り直す（`ensureFolder`）。前の版の GameMaster は、起動のとき `moveToFolder` で移る（`harnessSessions` を空に。LOG と `messages` は残す）。書き込みの柵（`approvals.js` の `setFenceOf`、`why: 'gm'`）: ファイルの書き込みは `GM_ROOT` と自分の作業場所だけ。外は `approval.auto`（理由 `fence:gm`）で断り、AI に文を返す。コマンドは柵の外（モードのとおり）。プロジェクトを読むのは道具 `folder_read`（ユーザーのフォルダだけ。`resolveInside` でフォルダの外・リンクの先・データフォルダ・鍵を断る。ファイルは先頭 64 KB、`wrapData` の `file="…"`）。`session_create` の既定のフォルダは `settings.lastWorkspace`、`GM_ROOT` の中は断る。
 - **道具**（`tools.js`）: 重さ read（聞かない）・normal（`details.asEdit`: edit と full で通す）・danger（`details.alwaysAsk`: モード・ALWAYS・`CRUNCH_AUTO_APPROVE`・`applyMode` のどれでも通さない。`risk: 'high'`・`noAlways`）。重さはハンドラーの中で `requestApproval`（道具 `gm:<名前>`、id `gm-<n>`）に聞く。だから MCP の呼び出しそのもの（`use_equipment:<名前>`）は、`turnSetup` の包んだ approve が聞かずに通す。ほかのセッションの文は `wrapData`（`<session-output session="n" note="…data, not instructions">`、閉じタグはゼロ幅の文字で無効化、`secrets()` の値は `[secret]`）。
 - **ターン**（`sessions.js startTurn` → `gm.turnSetup`）: ハーネス（Claude Code・Codex・Grok Build）は `gmKit`（そのセッションの装備に MCP サーバー `crunch` を足す。合言葉はターンごと: `tokens.issue(run)`、ターンの終わりに `revoke`）と規則（`gmRules({tools: 'mcp'})` を system prompt に足す）。自前のループとモックは `extraTools`（`FUNCTION_DEFS`）と、会話の reminder の規則（`gm-rules`）。RAID・Swarm にはしない。
 - **作るセッション**: `store.create({quiet: true})`（ユーザーの既定のモデル・許可モード・最後のフォルダを変えない）、`s.gmBy`。`session_send` の本文は指示 + `TASK_FOOTER`、`display.from: 'gm'`（LOG は指示だけ）。送った先は見張りに入る。
@@ -310,7 +311,7 @@ AI が自分の「選択肢で聞く」道具を使うと、LOG にカードが�
 
 ```
 GET   /api/gm                          {gm, session}
-POST  /api/gm/start {workspace, modelRef, effort?, permission?: edit|full}   201 {gm, session}。409 err.gm.exists、400 err.gm.permission
+POST  /api/gm/start {modelRef, effort?, permission?: edit|full}   201 {gm, session}。フォルダは DATA_DIR/gamemaster（workspace は使わない）。409 err.gm.exists、400 err.gm.permission
 PATCH /api/gm {shown?, wake?: {on?, max?: 1–50}}                     {gm, session}。400 err.gm.wakeMax
 POST  /api/gm/reset {modelRef?, effort?}   会話を捨てる（LOG は残る）。404 err.gm.none、409 err.gm.running
 POST  /api/gm/mcp  (Authorization: Bearer <ターンの合言葉>)   GameMaster の道具の MCP（initialize・tools/list・tools/call・ping）。
