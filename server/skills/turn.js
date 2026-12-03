@@ -34,7 +34,8 @@ export function turnSkills({ workspace, harness = null, sessionId = null, usage 
   };
   return {
     prompt(content) {
-      if (harness !== 'claude-code' || !workspace) return null;
+      // every AI runs a skill called by name: Claude Code itself, the others from the words command.js writes
+      if (!workspace) return null;
       const s = promptSkill(content, skills());
       return s ? count(s, 'prompt').card : null;
     },

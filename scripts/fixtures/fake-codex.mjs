@@ -196,6 +196,8 @@ async function runTurn(params, thread, turnId) {
   current = { threadId, turnId, interrupted: false, steers: [], onSteer: null };
   const text = (params.input || []).filter((i) => i.type === 'text').map((i) => i.text).join(' ');
   const images = (params.input || []).filter((i) => i.type === 'localImage' || i.type === 'image').length;
+  // a skill called by name: Codex's own skill input ({ type: 'skill', name, path }); the answer names it (skill=)
+  const skillIn = (params.input || []).find((i) => i.type === 'skill') || null;
   notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
   if (process.env.CRUNCH_SWARM_AGENT && argOf('mcp_servers.crunch.url')) return swarmTurn(params, thread, turnId, text);
   if (text.includes('steer-wait')) {
@@ -360,7 +362,7 @@ async function runTurn(params, thread, turnId) {
     notify('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: sid, command, status: 'completed', aggregatedOutput: '---\nname: x\n---\n', exitCode: 0, durationMs: 3 } });
   }
   const listed = extraRoots.flatMap((r) => skillsIn(r, 'user').map((s) => s.name)).sort();
-  const answer = `Codex done: ${text} | roots=${extraRoots.length ? extraRoots.join(',') : 'none'} | listed=${listed.join(',') || 'none'} | mcp=${mcpNote} | decision=${r && r.decision} | resumed=${thread.resumed ? 'yes' : 'no'} | thread=${threadId} | rules=${(thread.instructions || '').includes('ADHD readers') ? 'yes' : 'no'} | scratch=${(thread.instructions || '').includes('# Scratch folder') ? 'yes' : 'no'} | edit=${(thread.instructions || '').includes('# Changing files') ? 'yes' : 'no'} | model=${params.model || thread.model || 'default'} | effort=${params.effort || 'none'} | images=${images} | sandbox=${params.sandboxPolicy && params.sandboxPolicy.type}`;
+  const answer = `Codex done: ${text} | roots=${extraRoots.length ? extraRoots.join(',') : 'none'} | listed=${listed.join(',') || 'none'} | mcp=${mcpNote} | decision=${r && r.decision} | resumed=${thread.resumed ? 'yes' : 'no'} | thread=${threadId} | rules=${(thread.instructions || '').includes('ADHD readers') ? 'yes' : 'no'} | scratch=${(thread.instructions || '').includes('# Scratch folder') ? 'yes' : 'no'} | edit=${(thread.instructions || '').includes('# Changing files') ? 'yes' : 'no'} | model=${params.model || thread.model || 'default'} | effort=${params.effort || 'none'} | images=${images} | sandbox=${params.sandboxPolicy && params.sandboxPolicy.type} | skill=${skillIn ? `${skillIn.name}@${String(skillIn.path).replace(/\\/g, '/').split('/').slice(-2).join('/')}` : 'none'}`;
   notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
   for (const part of answer.match(/.{1,24}/g)) notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: part });
   notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: answer } });

@@ -42,6 +42,7 @@ import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetSc
 import { promptMaterial } from './prohibitions.js';
 import { rulesCheck } from './rules-suggest.js';
 import { turnSkills } from './skills/turn.js';
+import { skillPrompt } from './skills/command.js';
 import { prohibitionRules } from './prompt.js';
 import { gitBranch } from './settings.js';
 import { contextUpdate, inspect, replyRules, scratchRules, editRules } from './prompt.js';
@@ -918,6 +919,12 @@ export class SessionStore {
     }
     s.archived = false;
     s.unseen = false;
+    // a skill called by name (/<name>, the input's slash menu): the words this AI gets for it (server/skills/command.js;
+    // Codex also gets it as an input item of its own: run.skillCall). The LOG keeps what was typed (display)
+    const typed = content;
+    const hCaps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
+    const asked = s.kind === 'skill' || isGm ? { content, call: null } : skillPrompt(content, { workspace: s.workspace, caps: model.provider === 'harness' ? (hCaps && hCaps.skills) || 'text' : 'tool' });
+    content = asked.content;
     const mark = s.messages.length;
     // a harness reads its own instruction files (CLAUDE.md / AGENTS.md); ours are for our agent loop
     // the equipment: our agent loop, the mock and every harness wear it (equipWorksFor); only our loop reads the
@@ -985,7 +992,8 @@ export class SessionStore {
     // the skills used in this turn (server/skills/turn.js): each counted once, their card on the tool.call events.
     // A prompt that starts with /<name> is a use for Claude Code, which runs the skill itself
     run.skills = turnSkills({ workspace: s.workspace, harness: model.provider === 'harness' ? model.harness : null, sessionId: s.id });
-    run.skills.prompt(content);
+    run.skills.prompt(typed); // a /<name> counts as that skill's use, whatever the AI
+    run.skillCall = asked.call;
     if (s.kind === 'skill' && this.smith) this.smith.beforeTurn(s); // its "install?" closes until this turn is over
     if (!auto && s.queueHold) s.queueHold = null;
     this.runs.set(id, run);
@@ -1052,7 +1060,7 @@ export class SessionStore {
           // ask: the AI's choice cards wait for the user in this turn (a RAID, a Swarm and the desk get none)
           // GameMaster: its tools (MCP for a harness, direct for our loop and the mock), its rules, its approvals
           const gmSet = isGm ? this.gm.turnSetup(s, run, { model, kit, approve, uiLang }) : null;
-          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), notice, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system } : {}) });
+          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), notice, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system } : {}) });
         }
       } catch (err) {
         if (!run.ac.signal.aborted) emit({ type: 'error', message: err && err.key ? msg(uiLang, err.key, err.vars || {}) : String((err && err.message) || err) });

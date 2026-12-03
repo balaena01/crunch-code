@@ -507,7 +507,7 @@ function renderCands({ h, guild, ui, body, fail }) {
       h('div.sk-cand-row', h('b', t('skills.cand.find')), find),
       h('small', t(`skills.cand.findHelp.${d.find || 'normal'}`)),
       jobLine ? h('small', jobLine) : null,
-      h('small', `${d.today ? t('skills.cand.today', { n: d.today.scans, max: d.today.max }) : ''} · ${lastLine}`),
+      h('small', `${d.today ? t('skills.cand.today', { n: d.today.scans }) : ''} · ${lastLine}`), // no cap a day: only the count
     ),
   );
   // make: a 🃏 session starts (server/skills/smith.js) and opens, so its work is in sight

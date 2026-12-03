@@ -180,3 +180,21 @@ html.is-mobile .sk-detail { position: fixed; inset: 0; z-index: 30; margin: 0; b
 html.is-mobile .sk-back { display: inline-grid; }
 html.is-mobile .sk-acts .chip { flex: 1 1 40%; }
 @media (prefers-reduced-motion: reduce) { .sk-card, .sk-card:hover { transition: none; transform: none; } }
+
+/* the input's slash menu (web/js/slash.js): "/" at the start of the input lists the skills to call by name, above the
+   input */
+.slash-menu { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 25; width: min(560px, 100%); max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--acc); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6); font: 12px/1.4 var(--body); color: var(--ink); scrollbar-width: thin; }
+.slash-menu[hidden] { display: none; }
+.slash-menu .sl-head { position: sticky; top: 0; padding: 5px 10px; font: 10px var(--display); letter-spacing: 0.08em; color: var(--dim); background: var(--panel); border-bottom: 1px solid var(--line); }
+.slash-menu .sl-row { display: grid; grid-template-columns: 20px auto minmax(0, 1fr) auto; align-items: baseline; gap: 8px; padding: 6px 10px; cursor: pointer; }
+.slash-menu .sl-row.on, .slash-menu .sl-row:hover { background: color-mix(in srgb, var(--acc) 18%, transparent); }
+.slash-menu .sl-row.on { box-shadow: inset 2px 0 0 var(--acc); }
+.slash-menu .sl-icon { font-style: normal; text-align: center; }
+.slash-menu .sl-row b { font: 13px var(--mono); color: var(--acc); white-space: nowrap; }
+.slash-menu .sl-desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink2); }
+.slash-menu .sl-row small { font-size: 10px; color: var(--dim); white-space: nowrap; }
+.slash-menu .sl-none { padding: 10px; color: var(--dim); }
+.slash-menu .sl-hint { position: sticky; bottom: 0; padding: 4px 10px; font-size: 10px; color: var(--dim); background: var(--panel); border-top: 1px solid var(--line); }
+/* a phone: the place goes, the description gets the room */
+html.is-mobile .slash-menu .sl-row { grid-template-columns: 20px auto minmax(0, 1fr); padding: 9px 10px; }
+html.is-mobile .slash-menu .sl-row small { display: none; }
