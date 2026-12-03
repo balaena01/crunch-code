@@ -696,6 +696,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .md h3 { font-size: 16px; } .md h4 { font-size: 14px; }
 .md ul, .md ol { margin: 0.3em 0; padding-left: 1.4em; }
 .md li > :is(ul, ol) { margin: 0.15em 0; }
+/* a task item "- [ ]" / "- [x]" (markdown.js): a square box where the bullet was, our pixel check in it when done */
+.md li.md-task { list-style: none; }
+.md-box { display: inline-grid; place-items: center; box-sizing: border-box; width: 0.95em; height: 0.95em; margin: 0 0.45em 0 -1.25em; vertical-align: -0.12em; border: 1px solid var(--ink2); }
+.md-task.done > .md-box { border-color: var(--mint); color: var(--mint); }
+.md-box .ic { width: 0.8em; height: 0.8em; }
 .md li::marker { color: var(--pink); }
 .md b { color: var(--ink); }
 .md code { font-family: var(--mono); font-size: 0.92em; border: 1px solid var(--line); color: var(--cyan); padding: 0 4px; }
@@ -1486,6 +1491,12 @@ html.is-narrow body.busy :is(.send, .steer, .stop) { font-size: 14px; }
 .stab.perm-full .stab-sigil::after { content: "⚡"; position: absolute; right: -6px; top: -6px; font-size: 11px; filter: drop-shadow(0 0 4px var(--red)); }
 .stab .stab-sigil { position: relative; }
 .stab.perm-read .stab-sigil { opacity: 0.85; }
+/* the session has a draft in the input (main.js drafts): a pencil over the lower right corner of its sigil. It comes
+   after the sigil; the negative margins put it on the sigil's corner and keep the title where it was */
+.stab-draft { display: none; flex: none; align-self: flex-end; box-sizing: border-box; width: 14px; height: 14px; margin: 0 -2px 0 -20px; padding: 1px; position: relative; z-index: 1; background: var(--bg); border: 1px solid var(--lemon); color: var(--lemon); line-height: 0; pointer-events: none; }
+.sw-row .stab-draft { margin: 0 -2px 0 -22px; align-self: center; transform: translateY(8px); }
+:is(.stab, .sw-row).has-draft .stab-draft { display: block; }
+.stab-draft .ic { display: block; width: 10px; height: 10px; }
 
 .appr.auto { opacity: 0.85; border-style: dashed; }
 .appr.auto.allow .appr-state { color: var(--lemon); }

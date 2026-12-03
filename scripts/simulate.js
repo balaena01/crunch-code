@@ -1330,6 +1330,10 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   check(nested === '<ol><li>one<ul><li>sub a</li><li>sub b</li></ul></li><li>two</li><li>three</li></ol>', `a sub-list inside item 1, then items 2 and 3 in the same list (${nested})`);
   check(flat === '<ol><li>one</li></ol><ul><li>sub</li></ul><ol start="2"><li>two</li></ol>', `an unindented bullet between numbers: the next list starts at 2 (${flat})`);
   check(loose === '<ol><li>one</li><li>two<br>more of two</li></ol><p>After.</p>', `blank lines between items keep one list; an indented line goes on the item (${loose})`);
+  // task items: a box instead of the bullet, a pixel check (an svg, no emoji) when done; "[x]" alone is plain text
+  const tasks = md('- [ ] to do\n- [x] done\n- [X] done too\n- plain\n- [x]');
+  const boxes = tasks.match(/<li class="md-task( done)?"><i class="md-box" aria-hidden="true">(<svg[^]*?<\/svg>)?<\/i>/g) || [];
+  check(boxes.length === 3 && /<li class="md-task"><i class="md-box" aria-hidden="true"><\/i>to do<\/li>/.test(tasks) && (tasks.match(/class="md-task done"/g) || []).length === 2 && tasks.includes('<li>plain</li>') && tasks.includes('<li>[x]</li>'), `task items: 1 open box, 2 checked, a plain item, "[x]" alone stays text (${tasks.replace(/<svg[^]*?<\/svg>/g, '<svg/>')})`);
   check(!/<table>/.test(half) && !/<table>/.test(rule) && !/<table>/.test(noPipe) && /<table>/.test(md('a | b\n--- | ---\n1 | 2')), 'no table until the row of dashes has every cell; "---" alone is not one; the outer pipes are optional');
 }
 check(maxActive < 700, `audio voice budget exceeded in party mode: ${maxActive} active sources`);

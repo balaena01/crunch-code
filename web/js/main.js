@@ -118,6 +118,7 @@ const REPLAY_URL = RAID_DEMO ? '/dev/raid-replay.json' : '/dev/replay.json';
 econ.replay = REPLAY; // a replay's Cr stay on this page (nothing is sent to the server)
 let busy = false;
 let focusId = null; // the session on screen
+const drafts = new Map(); // session id → its draft in the input: { text, items } (see stashDraft)
 let streamCtl = null; // its live stream
 let abortCtl = null;
 let model = 'mock-agent';
@@ -3894,6 +3895,7 @@ const bar = new SessionBar($('sessions'), {
   onRename: (id, title) => renameSession(id, title),
   onSwitcher: () => switcher.open(),
   onJump: () => jumpAttention(),
+  hasDraft: (id) => drafts.has(id),
 });
 const switcher = new Switcher($('switcher'), {
   hub,
@@ -3903,6 +3905,7 @@ const switcher = new Switcher($('switcher'), {
   onArchive: (id, archived) => archiveSession(id, archived),
   onDelete: (id) => deleteSession(id),
   onNew: () => newSession(),
+  hasDraft: (id) => drafts.has(id),
 });
 // another session waits for an answer: its card, and the BOSS QUEUE behind the "!" (xboss.js)
 const xboss = new CrossBoss({
@@ -4292,7 +4295,6 @@ $('file-input').addEventListener('change', (e) => {
 // the other session's own draft in the box (focusSession). The text also stays over a reload (localStorage, the 30
 // newest sessions); the files only on this page. Sending empties the session's draft.
 const DRAFTS_KEY = 'crunch:drafts';
-const drafts = new Map(); // session id → { text, items }
 try {
   for (const [id, text] of Object.entries(JSON.parse(localStorage.getItem(DRAFTS_KEY) || '{}'))) if (typeof text === 'string' && text.trim()) drafts.set(id, { text, items: [] });
 } catch {
@@ -4311,10 +4313,12 @@ function keepDrafts() {
 // the box as it is now becomes session id's draft (an empty box: no draft)
 function stashDraft(id) {
   if (!id) return;
+  const had = drafts.has(id);
   const text = $('input').value;
   drafts.delete(id); // a changed draft moves to the newest place
   if (text.trim() || attachments.count) drafts.set(id, { text, items: attachments.items.slice() });
   keepDrafts();
+  if (had !== drafts.has(id)) bar.render(); // the pencil on the session's tab comes or goes
 }
 // session id's draft goes into the box (no draft: the box empties)
 function restoreDraft(id) {
@@ -4329,6 +4333,7 @@ function restoreDraft(id) {
 function dropDraft(id) {
   if (!id || !drafts.delete(id)) return;
   keepDrafts();
+  bar.render();
 }
 let draftTimer = 0;
 $('input').addEventListener('input', () => {
