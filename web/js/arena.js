@@ -286,10 +286,11 @@ export const WAIT_AFTER = 3;
 const WAIT_BEAT = 2;
 const LONG_PULSE = 2.5;
 // IDLE, RESULT (after its entrance) and the WAITING box move slowly: there the arena is drawn, and sent to the
-// screen pass, CALM_FPS times a second. Every other scene, and any effect, tap or keystroke, is drawn on every
-// animation frame (everyFrame). The updates (timers, sounds, scene changes) run on every frame either way.
-const CALM_FPS = 20;
-const CALM_STEP = 1 / CALM_FPS - 0.004; // a little under, so 3 frames at 60 Hz count even with timer jitter
+// screen pass, CALM_FPS times a second (each drawn frame is copied whole to the GPU: fewer of them, less battery).
+// Every other scene, and any effect, tap or keystroke, is drawn on every animation frame (everyFrame). The updates
+// (timers, sounds, scene changes) run on every frame either way.
+const CALM_FPS = 10;
+const CALM_STEP = 1 / CALM_FPS - 0.004; // a little under, so 6 frames at 60 Hz count even with timer jitter
 const CLEAR_INTRO = 3.6; // seconds: the RESULT rows slide in, SCORE and Cr count up, the coin sounds play
 // the idle arena's Cr games (drawCasino): how long the dealer's move lasts, and the colour of DOUBLE UP's wins in a row
 // (TAP RUSH's colours: none, blue, green, red, gold, then the rainbow from 9 wins)
@@ -486,7 +487,11 @@ export class Arena {
 
   resize() {
     const r = this.c.getBoundingClientRect();
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    // a phone (also held sideways, in the wide layout: a finger is its pointer) draws one canvas pixel per CSS px: every
+    // drawn frame is copied whole to the monitor pass (screen.js), and at DPR 2 that was 4 times the pixels (728×569,
+    // 1.66 MB a copy on a 390 px phone); the pass shows 2 px cells
+    const finger = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    this.dpr = this.touch || finger ? 1 : Math.min(2, window.devicePixelRatio || 1);
     this.w = Math.max(10, r.width);
     this.h = Math.max(10, r.height);
     this.c.width = Math.round(this.w * this.dpr);
@@ -8309,10 +8314,10 @@ export class Arena {
     };
     item(t(touch ? 'arena.tap.tapLabel' : 'arena.tap.clickLabel'), t(h.tap));
     if (h.hold) item(t('arena.tap.holdLabel'), t(h.hold));
-    // a short highlight when it changes (style.css; none with reduced motion)
+    // a short highlight when it changes (style.css; none with reduced motion): taken off now and put back on the next
+    // frame, which starts it again (reading offsetWidth to restart it laid the page out at every scene change)
     el.classList.remove('changed');
-    void el.offsetWidth;
-    el.classList.add('changed');
+    requestAnimationFrame(() => el.classList.add('changed'));
   }
 
   // ── input ───────────────────────────────────────────────────────────
@@ -8571,7 +8576,7 @@ export class Arena {
     this.sinceDraw += dt;
     const tier = typeof document !== 'undefined' ? Number(document.documentElement.dataset.tier || 0) : 0;
     const screenT = this.t * (this.lowFlash ? 0.25 : 1);
-    if (!this.drawNow && this.sinceDraw < CALM_STEP && !this.everyFrame(tier)) {
+    if (!this.drawNow && this.sinceDraw < CALM_STEP && !this.everyFrame()) {
       if (this.screen.ok) this.screen.render(tier, screenT, { dpr: this.dpr, fresh: false });
       this.syncTapHint(dt);
       return;
@@ -8685,8 +8690,9 @@ export class Arena {
 
   // true while something on the arena moves fast: then it is drawn on every animation frame. Calm (false):
   // IDLE, RESULT after its entrance, and any scene while it shows the WAITING box, with no effect running.
-  everyFrame(tier) {
-    if (tier >= 5) return true; // the rainbow stages cycle their colours
+  // The rainbow colour stages alone do not make every frame drawn: the monitor pass (screen.js) turns their colours on
+  // every frame by itself, without the 2D canvas being drawn or copied again
+  everyFrame() {
     if (this.wipe > 0 || this.flashAll > 0 || this.hitstop > 0 || this.shake > 0.3 || this.hold || this.shieldFx) return true;
     if (Math.abs(this.recoil.x) + Math.abs(this.recoil.y) > 0.2) return true;
     if (this.parts.length || this.rings.length || this.pops.length || this.impacts.length || this.spells.length) return true;

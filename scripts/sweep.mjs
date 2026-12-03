@@ -167,8 +167,9 @@ try {
         for (let a = n.parentElement; a && a !== document.body; a = a.parentElement) if (a.scrollWidth > a.clientWidth + 1 && /(auto|scroll)/.test(getComputedStyle(a).overflowX)) { inside = true; break; }
         let unseen = false; // fully transparent or hidden: not something anyone sees right now
         for (let a = n; a && a !== document.body; a = a.parentElement) { const st = getComputedStyle(a); if (st.opacity === '0' || st.visibility === 'hidden') { unseen = true; break; } }
-        // a page of the pager that peeks in next to the MENU is cut by the pager (overflow: clip), as meant
-        const peek = n.classList.contains('m-pane');
+        // a page of the pager that peeks in next to the MENU is cut by the pager (overflow: clip), as meant; so is the
+        // inner box of a label that slides to show its end (web/js/marquee.js: its label cuts it)
+        const peek = n.classList.contains('m-pane') || n.classList.contains('marq-in');
         if (!inside && !unseen && !peek && !(p && (p.right > W + 1 || p.left < -1))) res.out.push(where(n) + ' ' + Math.round(r.left) + '..' + Math.round(r.right));
       }
       if (n.scrollWidth > n.clientWidth + 2 && n !== pager && !/^(PRE|TEXTAREA|INPUT|SELECT)$/.test(n.tagName)) {

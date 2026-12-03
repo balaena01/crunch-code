@@ -39,12 +39,39 @@ function workerTag(div, worker) {
 // page behind "＋ 作業過程を表示", TURN_PAGE at a time (a click, or scrolling up to it)
 export const TURN_SHOW = 40;
 const TURN_PAGE = 40;
+// a streamed answer's text is drawn at most every TEXT_STEP ms (AssistantView.text): 10 times a second
+const TEXT_STEP = 100;
 // A finished turn drawn at once builds only the blocks it shows (AssistantView.drawStored). The others are
 // placeholders { ghost: true, kind, index } in the folded list until "＋ 作業過程を表示" builds them
 const isGhost = (x) => !!(x && x.ghost);
 // tools that change a file: their rows get "± 差分" (the DIFF panel; server/diffs.js makes the lines). Claude Code's
 // file tools, our agent loop's (and an ACP CLI's edit: edit_file), Codex's patches
 const DIFF_TOOLS = /^(Edit|MultiEdit|Write|NotebookEdit|edit_file|write_file|apply_patch)$/;
+
+// Whether a LOG is on screen (Transcript.onScreen): one observer for every LOG. A WORKER LOG makes a new Transcript
+// on the same element each time it opens; the element then belongs to the newest one (one observation per element,
+// not one more each time)
+const onScreenOwner = new WeakMap(); // element → its Transcript
+let onScreenIO = null;
+function watchOnScreen(tr, el) {
+  if (!el || typeof IntersectionObserver !== 'function') return;
+  if (!onScreenIO) {
+    onScreenIO = new IntersectionObserver((list) => {
+      for (const e of list) {
+        const owner = onScreenOwner.get(e.target);
+        if (!owner) continue;
+        owner.onScreen = e.isIntersecting;
+        if (owner.onScreen && owner.scrollLater) {
+          owner.scrollLater = false;
+          owner.scroll();
+        }
+      }
+    });
+  }
+  onScreenOwner.set(el, tr);
+  onScreenIO.unobserve(el); // observed again: the new owner gets the element's state in the next callback
+  onScreenIO.observe(el);
+}
 
 export class Transcript {
   constructor(el) {
@@ -60,6 +87,11 @@ export class Transcript {
     this.autoTop = -1; // the scrollTop we set ourselves: its scroll event is not yours
     this.lastTop = 0;
     this.scrollQueued = false; // a scroll() is waiting for the running code to finish
+    // the LOG on screen (a phone's LOG page; a computer's always): scroll() measures the page only then. Off screen
+    // (the ARENA or MENU page) the follow waits, and runs once when the LOG comes back (scrollLater)
+    this.onScreen = true;
+    this.scrollLater = false;
+    watchOnScreen(this, el);
     if (el && el.addEventListener) {
       el.addEventListener('scroll', () => this.onScroll(), { passive: true });
       // ▼ NEWEST: shown when something new came while you read further up
@@ -138,6 +170,11 @@ export class Transcript {
   scroll(force) {
     if (this.quiet) return;
     if (force) this.follow = true;
+    // off screen: reading the height would lay out the whole LOG for nothing; done when it shows again
+    if (!this.onScreen) {
+      this.scrollLater = true;
+      return;
+    }
     if (this.scrollQueued) return;
     this.scrollQueued = true;
     queueMicrotask(() => {
@@ -637,13 +674,19 @@ class AssistantView {
     const el = this.last.el;
     if (isGhost(el)) return;
     el.src += text;
+    // the text drawn at most TEXT_STEP apart (on the next frame after that): each draw builds the whole answer's
+    // Markdown again and lays the LOG out, and a model sends 20–60 pieces a second
     if (!this.pending) {
       this.pending = true;
-      requestAnimationFrame(() => {
-        this.pending = false;
-        this.renderMd();
-        this.tr.scroll();
-      });
+      const wait = Math.max(0, TEXT_STEP - (performance.now() - (this.textAt || 0)));
+      setTimeout(() => {
+        requestAnimationFrame(() => {
+          this.pending = false;
+          this.textAt = performance.now();
+          this.renderMd();
+          this.tr.scroll();
+        });
+      }, wait);
     }
   }
 
