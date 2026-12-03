@@ -1,0 +1,16 @@
+Saved [raw/arena-attack.png](art/characters/elena/raw/arena-attack.png) — 1536 × 1024 pixels; 3 generations.
+
+1. OK
+2. OK
+3. WRONG: Far iris remains predominantly cyan.
+4. WRONG: Shirt patchwork is simplified.
+5. WRONG: Three front tabs instead of two.
+6. OK
+7. OK
+8. WRONG: Mechanical sleeve gear and strap pattern is oversimplified.
+9. OK
+10. WRONG: Five visible leg wraps instead of six.
+11. OK
+12. WRONG: Boot lacing is incomplete.
+
+Also unresolved: faint background alpha, excess colors, soft edges, mostly frontal torso, weak wind-up, and a disconnected strike lash.

@@ -1,0 +1,16 @@
+Saved [raw/arena-idle.png](/art/characters/elena/raw/arena-idle.png) — **1536 × 1024**, **3 generations**. Kept generation 1.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. OK
+7. OK
+8. WRONG: Gear pattern oversimplified; organic sleeve’s fabric backing unclear.
+9. OK
+10. WRONG: Four visible left-leg wraps instead of six.
+11. OK
+12. WRONG: Two shaft buckle straps per boot instead of three.
+
+Other remaining issues: hair clips differ; sprites are too frontal and tall, with position drift. Colors exceed 24, edges are softened, and faint alpha residue remains in unused cells.

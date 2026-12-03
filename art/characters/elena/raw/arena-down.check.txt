@@ -1,0 +1,16 @@
+Saved [raw/arena-down.png](art/characters/elena/raw/arena-down.png) — **1536 × 1024 px**. **3 generations**, selected generation 1.
+
+1. OK
+2. WRONG: Crown tuft curves opposite the reference.
+3. OK
+4. OK
+5. OK
+6. OK
+7. WRONG: Sleeve suspension strips are missing.
+8. OK
+9. OK
+10. WRONG: Five visible left-leg wraps instead of six.
+11. OK
+12. WRONG: Two boot shaft straps instead of three.
+
+Other failures: faint alpha residue in empty cells, more than 24 colors, and softened pixel edges.

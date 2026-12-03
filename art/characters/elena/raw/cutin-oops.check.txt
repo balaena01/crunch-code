@@ -1,0 +1,24 @@
+Saved [raw/cutin-oops.png](/art/characters/elena/raw/cutin-oops.png) — **1254 × 1254**, **3 generations**. Kept generation 3.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. OK
+7. WRONG: Right-arm connectors remain crossbands; four separate suspension strips aren’t preserved.
+8. WRONG: Sleeve ornament layouts are simplified; organic sleeve fabric backing is indistinct.
+9. SKIP: not in the frame
+10. SKIP: not in the frame
+11. SKIP: not in the frame
+12. SKIP: not in the frame
+
+Additional mismatch: exceeds 32 colors and lacks a fully consistent pixel grid. Real transparency is present, with partially transparent edge pixels.
+
+```text
+BOX Face, hair and neck hardware: 350 10 610 780
+BOX Marbled iris and heavy eyelid: 435 395 275 110
+BOX Patchwork shirt and chest strap: 300 645 705 585
+BOX Right steampunk sleeve: 65 420 350 620
+BOX Left organic sleeve: 775 950 300 285
+```

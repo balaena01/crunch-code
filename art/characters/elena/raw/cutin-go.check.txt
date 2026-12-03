@@ -1,0 +1,24 @@
+Saved [raw/cutin-go.png](art/characters/elena/raw/cutin-go.png) — **1254 × 1254 px**, **3 generations**; selected generation 3.
+
+1. OK
+2. OK
+3. OK
+4. WRONG: patch layout differs from the reference.
+5. OK
+6. OK
+7. WRONG: fourth left-sleeve connector is not clearly depicted.
+8. WRONG: gear arrangement and organic rib shapes are simplified.
+9. SKIP: not in the frame.
+10. SKIP: not in the frame.
+11. SKIP: not in the frame.
+12. SKIP: not in the frame.
+
+Additional mismatches: oversized ear ornament; tight framing; uneven pixel grid, antialiasing, and more than 32 colors. Real alpha is present, but faint residual background pixels remain. Leftward facing and pointing pose match.
+
+```text
+BOX Face, hair and neck hardware: 370 5 690 780
+BOX Marbled iris and heavy eyelid: 500 400 330 85
+BOX Patchwork shirt and chest strap: 340 635 755 605
+BOX Right steampunk sleeve: 65 650 500 550
+BOX Left organic sleeve: 845 825 345 425
+```

@@ -1,0 +1,16 @@
+Saved [raw/arena-hit.png](/art/characters/elena/raw/arena-hit.png) — **1536 × 1024**, **3 generations**. Selected generation 3.
+
+Sheet issues remain: bottom-row spill, stray alpha pixels, antialiasing, and more than 24 colors.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. WRONG: Only one front fastening tab.
+6. OK
+7. OK
+8. WRONG: Organic sleeve is too angular and lacks long tendrils.
+9. OK
+10. OK
+11. OK
+12. WRONG: Only two left-boot buckles are visible; silver toe panels are too dark.

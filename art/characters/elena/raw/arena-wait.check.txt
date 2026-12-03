@@ -1,0 +1,16 @@
+Saved [raw/arena-wait.png](art/characters/elena/raw/arena-wait.png) — **1536 × 1024 px**, **3 generations**; selected generation 3.
+
+1. OK
+2. OK
+3. WRONG: Iris colors are banded rather than marbled.
+4. OK
+5. OK
+6. OK
+7. WRONG: Organic sleeve lacks clear connectors and exposed arm gap.
+8. OK
+9. WRONG: Only one hip ring is visible.
+10. WRONG: Five visible left-leg belts instead of six.
+11. WRONG: Belt angles are too uniform; an extra left-knee tear appears.
+12. WRONG: Two right-boot shaft straps and none on the left.
+
+Other remaining defects: mostly frontal facing, antialiasing, more than 24 colors, and a visible opacity stripe in the unused lower-middle cell.

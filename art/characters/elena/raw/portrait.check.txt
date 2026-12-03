@@ -1,0 +1,16 @@
+Saved [raw/portrait.png](/art/characters/elena/raw/portrait.png) — **1254 × 1254 px**, **3 generations**. Selected generation 3.
+
+1. OK
+2. WRONG: Hair layers are shorter; small hair clip is rotated.
+3. WRONG: Irises lean yellow-green; cyan forms dots rather than marbling.
+4. OK
+5. SKIP: not in the frame
+6. OK
+7. SKIP: not in the frame
+8. SKIP: not in the frame
+9. SKIP: not in the frame
+10. SKIP: not in the frame
+11. SKIP: not in the frame
+12. SKIP: not in the frame
+
+Also unresolved: uniform pixel grid, 32-color limit, clean alpha edges, and exact cell alignment.
