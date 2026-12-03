@@ -115,12 +115,15 @@ export class HarnessRegistry {
   // GRIMOIRE page), for the backstage model { structured, toolsOff }, for skills { skills: 'claude' | 'roots' |
   // 'text' } (server/skills/; a harness that says nothing gets them as words: 'text'), and for instructions sent
   // while a turn runs { steer }: true = it can add a user message to the running turn, which the model sees from
-  // its next step (runTurn reads them from opts.inbox); false = such an instruction waits for the next turn
+  // its next step (runTurn reads them from opts.inbox); false = such an instruction waits for the next turn.
+  // { ask }: how its own "ask the user with choices" tool becomes a choice card (server/questions.js): 'tool' (Claude
+  // Code's AskUserQuestion through can_use_tool), 'request' (Codex's item/tool/requestUserInput), false (none)
   caps(id) {
     const m = this.mod(id);
     const caps = m && m.CAPS ? { ...m.CAPS } : { preToolHook: false, reasons: false, instructionsEachTurn: true };
     if (!caps.skills) caps.skills = 'text';
     if (typeof caps.steer !== 'boolean') caps.steer = false;
+    if (!caps.ask) caps.ask = false;
     return caps;
   }
 

@@ -6,6 +6,7 @@ import { describeForApproval } from './tools.js';
 import { splitTurn } from './prompt.js';
 import { useSkill } from './skills/index.js';
 import { envOf } from './env.js';
+import { askUserTool } from './questions.js';
 
 // A scripted agent that exercises every visual surface: prefill, thinking,
 // tool calls, a multi-phase workflow, approvals (BOSS ENCOUNTER), attachments and a
@@ -57,7 +58,7 @@ const JA_TEXT = /[\u3040-\u30ff\u4e00-\u9fff]/;
 // script starts a new step (steps 2 and 3, and one more step after the answer while some wait), says them in its
 // answer, and returns them in the turn's messages as user messages (as our own loop does). "steer-wait" in the
 // prompt: it waits up to 5 s for one, then answers "steered: <its text>" (for tests and the screen)
-export async function runMockTurn({ messages, emit, signal, approve = requestApproval, replyLang, equipKit = null, workspace = null, inbox = null }) {
+export async function runMockTurn({ messages, emit, signal, approve = requestApproval, replyLang, equipKit = null, workspace = null, inbox = null, ask = null }) {
   // the first turn of every conversation shows off the workflow raid
   const firstTurn = messages.filter((x) => x.role === 'user' && !x._kind).length <= 1;
   const last = [...messages].reverse().find((m) => m.role === 'user');
@@ -320,6 +321,37 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     await sleep(500 * rand(0.7, 1.3), signal);
     emit({ type: 'tool.result', id: 's1', ok: r.ok, summary: r.summary, output: String(r.output).slice(0, 4000), ms: 500 });
     await stream('text.delta', r.ok ? L('スキルの手順を読みました（モック: 手順は実行していません）。', 'I read the skill (mock: its steps were not run).') : L('そのスキルはありませんでした。', 'There is no such skill.'), 80);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 1 });
+    emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+    return;
+  }
+
+  // "[ask]" in the prompt: a choice card (server/questions.js) through ask_user, waiting for the answer;
+  // "[ask-multi]": two questions, one that takes several options and one with only a box to write in. The answer
+  // says what came back ("answered: <ask_user's result>"). Without anyone to answer (no ask): "answered: nobody"
+  if (/\[ask(-multi)?\]/.test(prompt)) {
+    const multi = /\[ask-multi\]/.test(prompt);
+    const args = {
+      title: multi ? L('始める前に', 'Before I start') : '',
+      questions: [
+        { question: L('どちらの方法にしますか？', 'Which way should I take?'), header: L('方法', 'Way'), options: [{ label: L('A: 小さく直す（おすすめ）', 'A: a small fix (Recommended)'), description: L('1ファイルだけ変える', 'Changes one file') }, { label: L('B: 作り直す', 'B: rebuild it'), description: L('関数を書き直す', 'Rewrites the function') }] },
+        ...(multi
+          ? [
+              { question: L('どのテストを流しますか？', 'Which tests should I run?'), header: L('テスト', 'Tests'), multiSelect: true, options: [{ label: 'check.js' }, { label: 'i18n-check.js' }, { label: 'server-test.js' }] },
+              { question: L('ブランチの名前は？', 'What should the branch be called?'), header: L('名前', 'Name'), options: [] },
+            ]
+          : []),
+      ],
+    };
+    emit({ type: 'step.start', step: 1 });
+    await prefill(1);
+    await stream('text.delta', L('進め方を聞きます。\n\n', 'Let me ask how to go on.\n\n'), 60);
+    emit({ type: 'tool.call', id: 'ask1', name: 'ask_user', args: JSON.stringify(args) });
+    const res = ask ? await askUserTool(ask).run(args, { id: 'ask1', signal }) : { ok: false, summary: 'nobody', output: 'nobody' };
+    emit({ type: 'tool.result', id: 'ask1', ok: res.ok, summary: res.summary, output: String(res.output).slice(0, 4000), ms: 10 });
+    if (signal && signal.aborted) return;
+    await stream('text.delta', `answered: ${res.output}`, 60);
     emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
     emit({ type: 'step.end', step: 1 });
     emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });

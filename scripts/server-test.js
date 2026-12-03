@@ -28,6 +28,7 @@ import { skillsUnitChecks, skillsServerChecks } from './lib/skills-checks.mjs';
 import { inflightUnitChecks, inflightServerChecks, inflightCharacterChecks, inflightRestartPrepare, inflightRestartChecks, inflightStats } from './lib/inflight-checks.mjs';
 import { diagnosticsUnitChecks, diagnosticsServerChecks } from './lib/diagnostics-checks.mjs';
 import { keyFileUnitChecks, keysServerChecks } from './lib/keys-checks.mjs';
+import { questionUnitChecks, questionServerChecks, questionRestartPrepare, questionRestartChecks, questionStats } from './lib/question-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -526,6 +527,8 @@ if (!record) await backstageUnitChecks({ check, sleep });
 if (!record) await skillsUnitChecks({ check });
 // 1a''''. prompts sent while a turn runs: CAPS.steer, our own loop's inbox, the typing box and the battle in node (scripts/lib/inflight-checks.mjs)
 if (!record) await inflightUnitChecks({ check, tmp });
+// 1a''''''. the choice cards: their shapes, the waiting cards, each harness with its fake (scripts/lib/question-checks.mjs)
+if (!record) await questionUnitChecks({ check, tmp });
 // 1a'''''. the diagnostics: what is taken out of the text (scripts/lib/diagnostics-checks.mjs)
 if (!record) await diagnosticsUnitChecks({ check });
 
@@ -2426,6 +2429,8 @@ await inflightServerChecks({ check, request, sse, sleep, tmp, dataDir });
 await diagnosticsServerChecks({ check, request, sleep, tmp });
 // ── 7l. FULL stops only on prohibitions: the key files from fake Claude Code and Codex (scripts/lib/keys-checks.mjs) ──
 await keysServerChecks({ check, request, sessionTurn, said, sleep, tmp });
+// ── 7m. the choice cards: a card from the mock, Claude Code and Codex, answered from the LOG or the input box (scripts/lib/question-checks.mjs) ──
+await questionServerChecks({ check, request, sse, sleep, tmp });
 
 // ── 7c. the character studio (GUILD → CHARACTERS): fake Codex draws, fake Grok joins a draw-off ──
 {
@@ -2641,6 +2646,8 @@ for (let i = 0; i < 80 && !closeRunning.evs.some((e) => e.type === 'approval.req
 check(statesOf(B.id).includes('blocked'), 'B should be blocked on an approval before the restart');
 // a third session with prompts queued behind a turn that waits at its BOSS: its queue must survive the restart
 const inflightMark = await inflightRestartPrepare({ check, request, sleep, tmp, dataDir });
+// a fourth session whose choice card waits when the server stops (scripts/lib/question-checks.mjs)
+const questionMark = await questionRestartPrepare({ request, sleep, tmp });
 await sleep(1700); // let the debounced save land
 feedStream.close();
 closeRunning.st.close();
@@ -2662,6 +2669,8 @@ check(after && after.session.state === 'error' && after.session.summaryKey === '
 }
 // the queue of that third session is still there and nothing in it was sent (the check removes the session)
 await inflightRestartChecks(inflightMark, { check, request, sleep, dataDir });
+// the choice card cut off by the restart is closed as aborted (the check removes the session)
+await questionRestartChecks(questionMark, { check, request });
 const list = (await request('GET', '/api/sessions')).json.sessions;
 check(list.length === 2 && list[0].id === A.id && list[0].title === 'ログイン修正' && list[0].turns === 2, `sessions persist across restarts: ${JSON.stringify(list.map((x) => [x.title, x.turns, x.state]))}`);
 {
@@ -2724,6 +2733,7 @@ fs.rmSync(dataDir, { recursive: true, force: true });
 console.log(`  events: ${events.length}, approvals: ${requests.map((e) => `${e.tool}(${e.risk})`).join(', ')} → ${resolved.map((e) => e.decision).join(', ')}`);
 console.log(`  sessions: A ${[...new Set(seA)].join('→')}, B interrupted → ${after && after.session.state}`);
 console.log(`  prompts sent while a turn runs: ${inflightStats.checks} checks, ${inflightStats.failed} failed (scripts/lib/inflight-checks.mjs)`);
+console.log(`  choice cards: ${questionStats.checks} checks, ${questionStats.failed} failed (scripts/lib/question-checks.mjs)`);
 if (failures.length) {
   console.error(`\n✗ ${failures.length} server check(s) failed:\n- ${failures.join('\n- ')}`);
   process.exit(1);

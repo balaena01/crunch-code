@@ -8,6 +8,7 @@ import { ic, equipGlyph, skillGlyph } from './icons.js';
 import { imagesInArgs, imagesInMarkdown, addThumbs } from './media.js';
 import { scanCard } from './rules-review.js';
 import { makerLine, makerNowLine } from './skill-smith.js';
+import { questionCard, questionDone } from './question.js';
 import { api } from './api.js';
 import { renderMarkdown } from './markdown.js';
 import { look, lookStage } from './look.js';
@@ -49,6 +50,7 @@ export class Transcript {
     this.el = el;
     this.root = el; // el is swapped while older turns are built off-page (prepend); root never is
     this.sid = null; // the session shown here: pictures in the log are fetched from its folders
+    this.onQuestion = null; // (sessionId, body) → Promise: an answer from a choice card (main.js posts it)
     this.quiet = false; // true while old turns are drawn: their pictures don't call for attention
     // Following the newest line is decided by what you did, not measured after a line was added (a tall block
     // used to look like "you scrolled away"): scrolling up yourself stops it, scrolling back down to the
@@ -1019,6 +1021,27 @@ class AssistantView {
     }
     this.push(div, 'report');
     return div;
+  }
+
+  // an AI's choice card (web/js/question.js): answered here in the LOG. The answer is posted through the page
+  // (Transcript.onQuestion, set by main.js), to the session the card's id names ("<session id>:<id>")
+  question(ev) {
+    this.questions = this.questions || new Map();
+    if (this.ghostNow) {
+      this.questions.set(ev.id, this.ghost('ask'));
+      return;
+    }
+    const sid = String(ev.id || '').split(':')[0];
+    const card = questionCard(ev, { onSend: (body) => (this.tr.onQuestion ? this.tr.onQuestion(sid, body) : Promise.reject(new Error('offline'))) });
+    this.questions.set(ev.id, card);
+    this.push(card, 'ask');
+  }
+
+  questionDone(ev) {
+    const card = this.questions && this.questions.get(ev.id);
+    if (!card || isGhost(card)) return;
+    questionDone(card, ev);
+    this.tr.scroll();
   }
 
   approvalDone(id, decision) {

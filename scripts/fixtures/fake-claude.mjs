@@ -42,6 +42,10 @@
 //     [orphan-notice]    a resumed session's first result has no model turn (num_turns 0, empty), then the answer
 //                        to the prompt comes, with a Bash
 //     [cli-cancel]       a Bash whose result is the CLI's own cancel text, without a question
+//     [ask-user]         AskUserQuestion (one question, two options), the hook first and then can_use_tool as the real
+//                        CLI does; the allow answer's updatedInput is checked like claude.exe 2.1.318 checks it
+//                        (admitCardAnswer) and the tool result is the CLI's words. [ask-user-multi]: a second question
+//                        that takes several options. The answer says how it went, the result text and the updatedInput
 //     Instructions during a turn (server/harness/claude.js, "instructions during a turn"):
 //     steer-wait         (in the prompt) it waits up to 5 s for another user line on stdin, takes it with the next tool
 //                        result (a Read), as Claude Code does, and answers "steered: <its text>" ("steered: none"
@@ -191,6 +195,66 @@ async function useTool(id, name, input) {
   out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: how !== 'ran' }] }, parent_tool_use_id: null, session_id: session });
   return { how, hook };
 }
+// ── AskUserQuestion ([ask-user], [ask-user-multi]) ──
+// The real CLI (claude.exe 2.1.318) checks the allow answer's updatedInput before it takes it (admitCardAnswer):
+// the fields it showed (title, questions, metadata) must come back unchanged, only answers / annotations / response /
+// followUp may be added, afkTimeoutMs is the host's own field, answers are keyed by a question's text (a string, or a
+// list for a multiSelect question). → '' when admitted, else the rule it broke
+function admitCardAnswer(input, updated) {
+  if (!updated || typeof updated !== 'object' || Array.isArray(updated)) return 'not_an_object';
+  const shown = {};
+  for (const k of ['title', 'questions', 'metadata']) if (Object.hasOwn(input, k)) shown[k] = input[k];
+  const added = new Set(['answers', 'annotations', 'response', 'followUp']);
+  for (const k of Object.keys(updated)) {
+    if (k === 'afkTimeoutMs') return 'host_field';
+    if (added.has(k)) {
+      if (Object.hasOwn(shown, k)) return 'changed_shown_field';
+      continue;
+    }
+    if (!Object.hasOwn(shown, k)) return 'unknown_field';
+    if (JSON.stringify(updated[k]) !== JSON.stringify(shown[k])) return 'changed_shown_field';
+  }
+  const byText = new Map((input.questions || []).map((q) => [q.question, q]));
+  for (const [k, v] of Object.entries(updated.answers || {})) {
+    const q = byText.get(k);
+    if (!q) return 'answers';
+    if (typeof v === 'string') {
+      if (v.length > 32768) return 'answers';
+      continue;
+    }
+    if (!q.multiSelect || !Array.isArray(v) || v.length > q.options.length + 1 || v.some((x) => typeof x !== 'string')) return 'answers';
+  }
+  for (const [k, v] of Object.entries(updated.annotations || {})) {
+    if (!byText.has(k) || !v || typeof v !== 'object' || Object.keys(v).some((x) => !['preview', 'notes', 'unanswered'].includes(x))) return 'annotations';
+  }
+  if (updated.response !== undefined && typeof updated.response !== 'string') return 'response';
+  return '';
+}
+// the tool result the model reads (the CLI's words)
+function askResult(input, updated) {
+  const answers = updated.answers || {};
+  const notes = updated.annotations || {};
+  const parts = (input.questions || [])
+    .map((q) => {
+      const a = answers[q.question];
+      const n = notes[q.question] && notes[q.question].notes;
+      if (!a && !n) return null;
+      const shown = Array.isArray(a) ? a.join(', ') : a;
+      return [a ? `"${q.question}"="${shown}"` : `"${q.question}"=(no option selected)`, ...(n ? [`notes: ${n}`] : [])].join(' ');
+    })
+    .filter(Boolean)
+    .join(', ');
+  if (typeof updated.response === 'string' && updated.response.trim()) return `The user responded: ${updated.response}`;
+  if (!parts) return 'The user did not answer the questions.';
+  const allLabels = (input.questions || []).every((q) => {
+    const a = answers[q.question];
+    if (a == null) return true;
+    const labels = new Set(q.options.map((o) => o.label));
+    return Array.isArray(a) ? a.every((x) => labels.has(x)) : labels.has(a);
+  });
+  return allLabels ? `Your questions have been answered: ${parts}. You can now continue with these answers in mind.` : `The user answered: ${parts}. Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.`;
+}
+
 // the questions before a tool runs (the hook, then can_use_tool) → { how, hook }
 async function permission(id, name, input) {
   let hook = 'none';
@@ -551,6 +615,42 @@ const onLine = async (line) => {
       out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_c1', content: CLI_CANCEL_TEXT, is_error: true }] }, parent_tool_use_id: null, session_id: session });
       speak('cli-cancel | the tool was cancelled');
       result('cli-cancel | the tool was cancelled');
+      st('idle');
+      return;
+    }
+    if (prompt.includes('[ask-user')) {
+      st('running');
+      speak('Let me ask first. ');
+      const input = {
+        questions: [
+          { question: 'Which way?', header: 'Way', multiSelect: false, options: [{ label: 'A (Recommended)', description: 'a small fix' }, { label: 'B', description: 'a rebuild' }] },
+          ...(prompt.includes('[ask-user-multi]') ? [{ question: 'Which tests?', header: 'Tests', multiSelect: true, options: [{ label: 'check', description: 'syntax' }, { label: 'i18n', description: 'words' }, { label: 'server', description: 'the server' }] }] : []),
+        ],
+      };
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_ask', name: 'AskUserQuestion', input }] }, parent_tool_use_id: null, session_id: session });
+      // the hook sees every tool first (Crunch Code decides nothing for this one), then the permission check, which
+      // always answers "ask" for AskUserQuestion: can_use_tool
+      let hook = 'none';
+      if (hookIds.length) {
+        const h = await ask('hook-toolu_ask', { subtype: 'hook_callback', callback_id: hookIds[0], input: { hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion', tool_input: input, tool_use_id: 'toolu_ask' }, tool_use_id: 'toolu_ask' });
+        hook = h === CANCELLED ? 'cancelled' : h && h.hookSpecificOutput && h.hookSpecificOutput.permissionDecision ? h.hookSpecificOutput.permissionDecision : 'none';
+      }
+      const r = await ask('perm-toolu_ask', { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input, tool_use_id: 'toolu_ask' });
+      let how = 'denied';
+      let content = '';
+      let refused = '';
+      if (r === CANCELLED) {
+        how = 'cancelled';
+        content = CLI_CANCEL_TEXT;
+      } else if (r.behavior === 'allow') {
+        refused = admitCardAnswer(input, r.updatedInput);
+        how = refused ? 'refused' : 'answered';
+        content = refused ? `The answer was refused (${refused})` : askResult(input, r.updatedInput);
+      } else content = r.message || 'denied';
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_ask', content, is_error: how !== 'answered' }] }, parent_tool_use_id: null, session_id: session });
+      const answer = `ask-user | how=${how} | hook=${hook} | result=${content} | updated=${JSON.stringify(r && r !== CANCELLED ? r.updatedInput || null : null)} | ${tail()}`;
+      speak(answer);
+      result(answer);
       st('idle');
       return;
     }

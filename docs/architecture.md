@@ -82,7 +82,8 @@ POST /api/sessions/:id/queue {content, display}   作業中の指示を預ける
 PATCH /api/sessions/:id/queue/:qid {text}         預けた指示の文を直す（添付は残る）→ {item}
 DELETE /api/sessions/:id/queue/:qid               預けた指示を取り消す → {ok}
 POST /api/sessions/:id/queue/:qid/send            預けた指示を今送る（ターンが動いていないときだけ）→ 202 {turnId}
-POST /api/sessions/:id/steer {content, display}   今のターンに伝える（B）→ {mode:'steer', id}。読めないターンなら {mode:'queued', item}、動いていなければ 202 {mode:'started', turnId}
+POST /api/sessions/:id/steer {content, display}   今のターンに伝える（B）→ {mode:'steer', id}。読めないターンなら {mode:'queued', item}、動いていなければ 202 {mode:'started', turnId}。選択肢のカードが待っていれば、その答えにする → {mode:'question', ok, how:'chat'}
+POST /api/sessions/:id/question {id, answers?, notes?, chat?, skip?}   選択肢のカードに答える → {ok, how}。400 err.question.*（カードは待ったまま）、404 err.question.gone
 GET  /api/sessions/:id/context       GRIMOIRE: system prompt・ツール・AGENTS.md・環境と、次のターンで送り直すかどうか
 GET/PUT /api/instructions            全体用 AGENTS.md（{text}。空にするとファイルを消す。64KB まで）
 POST /api/approval                   {id, decision: allow|always|deny}
@@ -118,6 +119,8 @@ turn.start
   step.end
     approval.request {id,tool,target,preview,risk,note,heads?,headsWhy?,noAlways?} → POST /api/approval {id,decision}
     approval.resolved {id,decision} / approval.auto {id,tool}
+    question.request {id,source,model?,title?,questions:[{id,header,question,kind,options,multi,other,secret,…}]} → POST /api/sessions/:id/question
+    question.resolved {id,how:answered|chat|skipped|aborted,answers?,text?}   ← 隠す答えの文は '(hidden)'
     notice {message}
   steer {id,text}                                      → 今のターンに伝えた指示（下の「作業中の指示」）
   steer.read {ids}                                     → ランナーが AI に渡した
@@ -271,6 +274,23 @@ error {message}
 - `heat.js`: 共通バトル（サーバーの値）を出すだけ。バトルは全部のセッションで1つなので、預けた指示のターンでも入れ替えでも、数は変わらない。段が上がったときだけ COLOR UP を出す（同じ段から続けるだけなら出さない）。
 - `transcript.js`: `steer`・`steer.read`・`steer.queued` を LOG の1行にする。預けた指示から始まったターンの YOU の行は `markQueued`（「⏭ 預かった指示から始めた」）。
 - スマホで入力欄が休みの形（`main.js` の `composerRest`、`.composer.rest`）のときは、一覧は数の1行だけにし、「今伝える」は隠す。
+
+## 選択肢のカード（`server/questions.js`・`web/js/question.js`）
+
+AI が自分の「選択肢で聞く」道具を使うと、LOG にカードが出て、答えをその AI の形で返す。
+
+| AI | 届き方 | 返し方 |
+|---|---|---|
+| Claude Code | `AskUserQuestion` の `can_use_tool`（この道具の許可の確認は、いつも「聞く」を返す） | `allow` の `updatedInput`: 見せた欄（title・questions・metadata）はそのまま、`answers`（問いの文 → 選んだ名前か書いた文。複数選べる問いは配列）・`annotations`（メモ）・`response`（入力欄の文）を足す。CLI はそれ以外の欄を断る |
+| Codex | サーバーからの要求 `item/tool/requestUserInput`（試験中）。Default モードで出すのは `-c features.default_mode_request_user_input=true` と `initialize` の `capabilities.experimentalApi` のときだけ | `{answers: {<問いの id>: {answers: [...]}}}` |
+| 自前のループ | 道具 `ask_user`（`config.ask` があるときだけ） | 結果の文 |
+| モック | 指示の `[ask]`・`[ask-multi]` | 自前のループと同じ |
+
+- `sessions.js startTurn` は、ふつうのターンだけ runner に `ask(q)` を渡す。RAID・Swarm・窓口・裏方モデルは渡さない（答える人がいない）。
+- 共通の形（`cleanQuestions`）: 問いは4つまで、選択肢は4つまで。選択肢が2つ未満の問いは、文を書く欄にする。名前に「(Recommended)」などがあれば `rec`。
+- 待っているカードは `questions.js` の表に「<セッション id>:<id>」で置く。`meta.pendings` に `kind: 'question'` で入り、セッションは `blocked`。`/api/approval` では答えられない（別のセッションのカードは「開く」だけ）。
+- 隠す問い（Codex の `isSecret`）の答えは、AI には届くが、イベントと記録では `(hidden)`。
+- STOP・ターンの終わり・セッションの削除で、待っているカードは `aborted` になる。
 
 ## 装備（MCP サーバー）
 

@@ -18,6 +18,8 @@
 // expectedTurnId is that turn's id (turn/start answers with the real id), else an error as Codex gives it.
 // "steer-wait" in the prompt: the turn waits up to 5 s for a turn/steer, then answers "steered: <its text>"
 // ("steered: none" when none came).
+// "[ask-user]": request_user_input (item/tool/requestUserInput), only with -c features.default_mode_request_user_input=true
+// and initialize's experimentalApi, as Codex 0.172 does; the answer echoes what came back (a secret one as its length).
 // A Swarm agent (CRUNCH_SWARM_AGENT set, -c mcp_servers.crunch.url=…): the board is the MCP server "crunch", reached
 // over HTTP with the token from the variable bearer_token_env_var names, each call asked first (elicitation) when
 // default_tools_approval_mode is "prompt".
@@ -95,6 +97,7 @@ if (argv[0] !== 'app-server') process.exit(2);
 
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 let initialized = false;
+let experimentalApi = false; // initialize's capabilities.experimentalApi ([ask-user])
 let nextServerId = 100;
 const waiting = new Map(); // server request id → resolve
 const threads = new Map(); // id → { instructions }
@@ -232,6 +235,37 @@ async function runTurn(params, thread, turnId) {
     current = null;
     return;
   }
+  // request_user_input (Codex 0.172): offered in Default mode only with the feature default_mode_request_user_input, and
+  // sent only to a client that initialized with experimentalApi; without both the model is told it is unavailable.
+  // Two questions: one with options and "other", one secret (its answer is echoed only as its length)
+  if (text.includes('[ask-user]')) {
+    const flag = argOf('features.default_mode_request_user_input') === 'true';
+    let said = 'request_user_input is unavailable in Default mode';
+    if (flag && experimentalApi) {
+      const r = await ask('item/tool/requestUserInput', {
+        threadId,
+        turnId,
+        itemId: 'ui1',
+        isBlocking: true,
+        autoResolutionMs: null,
+        questions: [
+          { id: 'way', header: 'Way', question: 'Which way?', options: [{ label: 'A (Recommended)', description: 'a small fix' }, { label: 'B', description: 'a rebuild' }], isOther: true, isSecret: false },
+          { id: 'token', header: 'Token', question: 'Paste the deploy token', options: null, isOther: true, isSecret: true },
+        ],
+      });
+      if (current.interrupted) return;
+      const answers = (r && r.answers) || {};
+      const shown = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, k === 'token' ? `secret(len ${((v && v.answers) || []).join('').length})` : v && v.answers]));
+      said = `answers=${JSON.stringify(shown)}`;
+    }
+    const answer = `ask-user | flag=${flag} | experimental=${experimentalApi} | ${said}`;
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: answer });
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: answer } });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+    return;
+  }
   if (text.includes('[keys]')) {
     // the app's data folder (CRUNCH_DATA_DIR): a command that reads config.json, one that reads a saved session, and a
     // change to config.json whose diff carries a line of the file (it must not reach the LOG)
@@ -353,6 +387,7 @@ rl.on('line', (line) => {
   const { method, id, params = {} } = msg;
   if (method === 'initialize') {
     initialized = true;
+    experimentalApi = !!(params.capabilities && params.capabilities.experimentalApi);
     return out({ id, result: { userAgent: 'fake', codexHome: '/tmp/.codex', platformFamily: 'unix', platformOs: 'linux' } });
   }
   if (method === 'initialized') return;

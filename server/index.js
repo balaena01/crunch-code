@@ -216,7 +216,8 @@ harnesses.refreshAll().catch(() => {});
 // swarmTools: a Swarm agent's run_command (with background), and what is added after a command's result (our loop
 // only: server/swarm/run.js modelTurn)
 // env: variables for a harness's process (a Swarm agent's ports and name: server/swarm/run.js harnessTurn)
-function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', inbox = null, swarmTools = null, env = null }) {
+// ask: the session's choice cards (sessions.js ask, server/questions.js): only a turn someone answers gives it
+function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', inbox = null, swarmTools = null, env = null, ask = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   if (m.provider === 'harness') {
     // the harness runs its own loop and tools in the folder; we add the scratch folder, the repository's rules
@@ -227,10 +228,10 @@ function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPAC
       if (ev && ev.type === 'limit') noteLimit(ev);
       emit(ev);
     };
-    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch, notice, inbox, ...(env ? { env } : {}) });
+    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch, notice, inbox, ...(env ? { env } : {}), ...(ask ? { ask } : {}) });
   }
-  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit, workspace, inbox });
-  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, ...(swarmTools || {}) };
+  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit, workspace, inbox, ask });
+  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, ...(swarmTools || {}), ...(ask ? { ask } : {}) };
   return runAgentTurn({ config, messages, emit, signal, approve, inbox });
 }
 
@@ -307,14 +308,15 @@ smith.sweep();
 // phone notifications (OPTIONS → ALERTS): a BOSS waiting, a PARTY to form, a turn done or failed
 const push = new Push({ dataDir: DATA_DIR, contact: envOf('PUSH_CONTACT') || undefined, allowLocal: envOf('PUSH_ALLOW_LOCAL') === '1' });
 // a prohibition's warning goes out with the BOSS switch, in its own words (extra.prohibited: the rule's text), and so
-// does the review of the prohibition suggestions (extra.rules: how many)
+// do the review of the prohibition suggestions (extra.rules: how many) and an AI's choice card (extra.question: the
+// first question, server/questions.js)
 store.notify = (kind, s, extra = {}) =>
   push.notify(kind, (lang) => {
-    const words = kind === 'boss' && extra.rules != null ? 'rules' : kind === 'boss' && extra.prohibited != null ? 'prohibited' : kind;
+    const words = kind === 'boss' && extra.rules != null ? 'rules' : kind === 'boss' && extra.prohibited != null ? 'prohibited' : kind === 'boss' && extra.question != null ? 'question' : kind;
     const rule = extra.builtin ? msg(lang, `push.rule.${extra.builtin}`) : extra.prohibited || '';
     return {
       title: msg(lang, `push.${words}.title`),
-      body: msg(lang, `push.${words}.body`, { session: `${s.sigil || ''} ${s.title || ''}`.trim(), tool: extra.tool || '', target: extra.target || '', summary: extra.summary || '', rule, n: extra.rules == null ? '' : String(extra.rules) }).trim(),
+      body: msg(lang, `push.${words}.body`, { session: `${s.sigil || ''} ${s.title || ''}`.trim(), tool: extra.tool || '', target: extra.target || '', summary: extra.summary || '', rule, n: extra.rules == null ? '' : String(extra.rules), question: extra.question || '' }).trim(),
       tag: `${kind === 'done' || kind === 'fail' ? 'end' : kind}-${s.id}`,
       url: `/#${s.id}`,
     };
@@ -1257,6 +1259,11 @@ async function route(req, res, url) {
     if (what === 'queue' && qid && !send && m === 'DELETE') return sendJson(res, 200, store.unqueue(id, qid));
     if (what === 'queue' && qid && send && m === 'POST') return sendJson(res, 202, store.sendQueued(id, qid, { uiLang: reqLang(req) }));
   }
+  // an AI's choice card (server/questions.js): the answer from the LOG
+  //   POST /api/sessions/:id/question {id, answers?: {<question id>: {picked?, text?}}, notes?, chat?, skip?: true}
+  //        → {ok, how}; 400 err.question.* (the card still waits), 404 err.question.gone (answered, or no such card)
+  const am = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/question$/);
+  if (am && m === 'POST') return sendJson(res, 200, store.answerQuestion(am[1], await readJson(req, 64 * 1024)));
   // lean=1 (the session, its older turns, the running turn's replay): without what the LOG shows only when a row is
   // opened (sessions.js leanEvents); a left-out output: GET …/output?turn=<turn id>&tool=<tool call id> → {output}
   // GET …/diff?turn=<turn id>&tool=<tool call id> → the file change that call made, as lines (server/diffs.js)
