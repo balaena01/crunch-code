@@ -74,12 +74,21 @@ export class Mobile {
     this.pager.addEventListener('touchcancel', (e) => this.touchEnd(e, true), { passive: true });
     this.pager.addEventListener('wheel', (e) => this.wheel(e), { passive: true });
     window.addEventListener('resize', () => {
+      this.keepTopSoon();
       if (!this.on || this.drag) return;
       this.stop();
       this.measure();
       this.x = this.restX(this.cur);
       this.place();
     });
+    // the document back at its top (keepTop): after the phone is turned, after the keyboard has gone, and whenever
+    // Safari has moved it. iOS gives a turned screen its final size late, so it is looked at again a moment after
+    window.addEventListener('orientationchange', () => this.keepTopSoon());
+    if (window.screen && screen.orientation && screen.orientation.addEventListener) screen.orientation.addEventListener('change', () => this.keepTopSoon());
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', () => this.keepTopSoon());
+    window.addEventListener('scroll', () => this.keepTopSoon(), { passive: true });
+    // (only after a moment: during focusout the next field, if any, has no focus yet)
+    document.addEventListener('focusout', () => this.keepTopSoon(false));
     // for the scripts that look at each page (scripts/sweep.mjs, readme-shots.mjs): this page, at once
     this.pager.goPage = (i) => this.go(i, false);
     $('m-open-menu').addEventListener('click', () => this.go(0));
@@ -103,6 +112,34 @@ export class Mobile {
 
   get on() {
     return document.documentElement.classList.contains('is-mobile');
+  }
+
+  // On a phone the document itself never scrolls (html and body: overflow hidden; the pages and their lists do).
+  // iPhone Safari can still leave it scrolled: turned to landscape and back, the screen stays moved up by some px,
+  // and overflow hidden gives no way to scroll it back by hand. So it is put back at the top: now, and again after
+  // the sizes have settled. Not while a text field is focused (Safari scrolls the document to keep the field above
+  // the keyboard; the focusout after typing puts it back) and not while the page is pinch-zoomed
+  keepTop() {
+    if (!this.on) return;
+    const a = document.activeElement;
+    if (a && (a.isContentEditable || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || (a.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test(a.type)))) return;
+    if (window.visualViewport && window.visualViewport.scale > 1.01) return;
+    const root = document.scrollingElement || document.documentElement;
+    if (window.scrollY || root.scrollTop || document.body.scrollTop || window.scrollX) window.scrollTo(0, 0);
+    if (document.body.scrollTop) document.body.scrollTop = 0;
+    // the pager is overflow: clip; a Safari without clip (before 16) takes the overflow: hidden under it, which a
+    // script can scroll
+    if (this.pager.scrollTop) this.pager.scrollTop = 0;
+  }
+
+  keepTopSoon(now = true) {
+    if (!this.on) return;
+    if (now) this.keepTop();
+    clearTimeout(this.topT);
+    this.topT = setTimeout(() => {
+      this.keepTop();
+      this.topT = setTimeout(() => this.keepTop(), 500);
+    }, 150);
   }
 
   park(el, target, before = null) {
