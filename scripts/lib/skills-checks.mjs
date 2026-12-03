@@ -137,10 +137,11 @@ export async function skillsUnitChecks({ check }) {
   turnSkills({ workspace: work, harness: 'claude-code', usage: counts }).toolCall(e4);
   check(counts.usesOf(rk('shot')) === 4 && us.levelOf(3) === 2 && us.levelOf(8) === 3 && e4.skill.level === 2 && !e4.skill.levelUp && counts.cardOf(rk('shot')).next === 8, `the level steps (${us.CARD_LEVELS.join(', ')}): 4 uses → LV 2, next at 8 (${JSON.stringify(counts.cardOf(rk('shot')))})`);
   const tp = turnSkills({ workspace: work, harness: 'claude-code', usage: counts });
-  check(tp.prompt('/shot now') && counts.usesOf(rk('shot')) === 5 && !turnSkills({ workspace: work, harness: 'codex', usage: counts }).prompt('/shot now'), 'a /shot prompt counts for Claude Code (which runs it itself), not for another harness');
+  // every AI runs a skill called by name (Claude Code itself, the others from server/skills/command.js's words)
+  check(tp.prompt('/shot now') && counts.usesOf(rk('shot')) === 5 && turnSkills({ workspace: work, harness: 'codex', usage: counts }).prompt('/shot now') && counts.usesOf(rk('shot')) === 6 && !turnSkills({ workspace: work, harness: 'codex', usage: counts }).prompt('shot now'), 'a /shot prompt counts as a use whatever the AI (Claude Code, Codex …); words without the "/" do not');
   counts.mark(shot, 'fixed', { by: 'smith', plus: true });
   counts.mark(shot, 'edited', { by: 'user' });
-  check(counts.cardOf(rk('shot')).plus === 1 && counts.cardOf(rk('shot')).history.map((x) => x.what).join() === 'fixed,edited' && JSON.parse(fs.readFileSync(ufile, 'utf8')).skills[rk('shot')].uses === 5, 'an AI fix is +1, a hand edit only a line in the history; the counts are on disk');
+  check(counts.cardOf(rk('shot')).plus === 1 && counts.cardOf(rk('shot')).history.map((x) => x.what).join() === 'fixed,edited' && JSON.parse(fs.readFileSync(ufile, 'utf8')).skills[rk('shot')].uses === 6, 'an AI fix is +1, a hand edit only a line in the history; the counts are on disk');
 
   // the GUILD's edits (in the real usage file: the API module uses it)
   const bad = (() => {
@@ -275,6 +276,49 @@ export async function skillsUnitChecks({ check }) {
   await skillsCandidateChecks({ check });
   await skillsMoveChecks({ check });
   await skillsSmithChecks({ check });
+  await skillsSlashChecks({ check });
+}
+
+// ── /<name>: a skill called by name, written for each AI (server/skills/command.js) ──
+async function skillsSlashChecks({ check }) {
+  const cmd = await import('../../server/skills/command.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-slash-'));
+  const mk = (name, extra = {}) => {
+    const d = path.join(dir, name);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name} test\n---\n\n# ${name}\n\nStep one of ${name}.\n`);
+    return { key: `${extra.place || 'repo'}:x:${name}`, name, place: 'repo', where: null, dir: d, file: path.join(d, 'SKILL.md'), userInvocable: true, modelInvocation: true, problems: [], ...extra };
+  };
+  const list = {
+    skills: [
+      mk('shot'),
+      mk('only-me', { place: 'home', key: 'home:only-me', modelInvocation: false }), // the AI may not start it itself: not given
+      mk('hidden', { userInvocable: false }),
+      mk('cc-own', { place: 'claude', key: 'claude:x:cc-own' }),
+      mk('shot', { place: 'agents', key: 'agents:x:shot' }), // the same name later: the first one wins
+    ],
+  };
+  const p = (content, caps) => cmd.skillPrompt(content, { workspace: dir, caps, list });
+  const textOf = (c) => (typeof c === 'string' ? c : c.filter((x) => x.type === 'text').map((x) => x.text).join('\n'));
+  const parsed = cmd.slashSkill('/shot take the phone screen', list);
+  check(parsed && parsed.skill.key === 'repo:x:shot' && parsed.rest === 'take the phone screen' && cmd.slashSkill('/shot', list).rest === '' && !cmd.slashSkill('/hidden go', list) && !cmd.slashSkill('please /shot', list) && !cmd.slashSkill('/compact', list) && cmd.callableSkills(list).map((s) => s.name).join() === 'shot,only-me,cc-own',
+    `/<name>: the first skill of the name, the words after it; not a skill with user-invocable: false, nor "/" later in the text, nor a name that is no skill (${cmd.callableSkills(list).map((s) => s.name).join()})`);
+  const claudeSeen = p('/cc-own check it', 'claude');
+  const claudeGiven = p('/shot', 'claude');
+  const claudeNot = p('/only-me now', 'claude');
+  check(claudeSeen.content === '/cc-own check it' && claudeGiven.content === '/shot' && textOf(claudeNot.content).includes('Use the skill "only-me"') && textOf(claudeNot.content).includes('only-me/SKILL.md') && textOf(claudeNot.content).endsWith('now'),
+    'Claude Code: a skill it sees goes as typed (/<name>, it runs it itself); one it is not given gets the words with the path of its SKILL.md');
+  const codex = p([{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }, { type: 'text', text: '/shot the login page' }], 'roots');
+  check(codex.call && codex.call.name === 'shot' && codex.call.path.endsWith(path.join('shot', 'SKILL.md')) && codex.content[0].type === 'image_url' && textOf(codex.content).includes('Use the skill "shot"') && textOf(codex.content).endsWith('the login page'),
+    "Codex: the skill as its own input item (name and SKILL.md's path), the words, and the picture beside them");
+  const acp = p('/shot', 'text');
+  check(textOf(acp.content).includes('shot/SKILL.md') && textOf(acp.content).includes('Nothing more was asked') && !acp.call, 'Gemini CLI / Grok: the words with the path of its SKILL.md (and what to do when nothing more was asked)');
+  const loopGiven = p('/shot go', 'tool');
+  const loopNot = p('/only-me go', 'tool');
+  check(textOf(loopGiven.content).includes('use_skill') && !textOf(loopGiven.content).includes('<skill') && textOf(loopNot.content).includes('<skill name="only-me">') && textOf(loopNot.content).includes('Step one of only-me.'),
+    'our own loop: use_skill for a skill it is given; SKILL.md inline for one use_skill does not open');
+  check(p('just words', 'roots').content === 'just words' && !p('just words', 'roots').call && p('/compact', 'claude').content === '/compact', 'a prompt with no skill named goes as it is (Claude Code\'s own /compact too)');
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 // ── the old places: <repo>/.crunch/ → <repo>/.crunch-code/, DATA_DIR/skills/home/.claude/skills → DATA_DIR/skills ──
@@ -546,10 +590,11 @@ async function skillsCandidateChecks({ check }) {
   scout.setSettings({ find: 'low' });
   check(scout.afterTurn(turn('eeeeeeeeeeee', { run: { events: eventsOf('eeeeeeeeeeee').filter((e) => !/Write/.test(JSON.stringify(e))) } })) === 'quiet', '"low": a turn whose signs are only from itself is not read');
   scout.setSettings({ find: 'normal' });
+  // no cap a day: after many reads today, a session is still stopped only by its own 20 minutes (recent), not by the day
   const all = scout.read();
-  for (const r of Object.values(all.repos)) r.scans = sg.LIMITS.perDay;
+  for (const r of Object.values(all.repos)) r.scans = 500;
   scout.write(all);
-  check(scout.afterTurn(turn('ffffffffffff')) === 'day' && scout.list(work).last.outcome === 'day', `at most ${sg.LIMITS.perDay} reads a day per repository`);
+  check(scout.afterTurn(turn(sid)) === 'recent' && scout.list(work).today.scans === 500 && !('max' in scout.list(work).today) && !('perDay' in sg.LIMITS), 'no cap a day: 500 reads today do not stop the next one (only the same session within 20 minutes waits)');
   scout.setSettings({ find: 'off' });
   check(scout.afterTurn(turn('gggggggggggg')) === 'off', '"off": nothing is read');
   const off = new sg.SkillScout({ ...deps, config: () => ({ backstage: { model: 'auto', jobs: { skills: 'off' } } }) }, { file: path.join(work, 'c2.json'), settingsFile: path.join(work, 's2.json') });
@@ -629,6 +674,17 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   const item = await request('GET', `/api/skills/item?session=${cc.S.id}&key=${encodeURIComponent(skillKey('demo-skill'))}`);
   const file = await request('GET', `/api/skills/file?session=${cc.S.id}&key=${encodeURIComponent(skillKey('demo-skill'))}&path=scripts/run.mjs`);
   check(item.status === 200 && item.json.text.includes('A demo skill') && file.json.text === 'console.log("demo")\n', 'GET /api/skills/item and /file: SKILL.md and a script');
+
+  // /<name> (the input's slash menu; server/skills/command.js): Codex gets the skill as its own input item and the words
+  // that name it; the turn keeps what was typed; it counts as a use
+  const sl = await turn('codex/fake-codex', '/demo-skill check the login page');
+  const slSaid = said(sl.t);
+  const slMeta = (await request('GET', `/api/sessions/${sl.S.id}`)).json;
+  const slTurns = (slMeta.session || slMeta).turns || [];
+  const slDeck = (await request('GET', `/api/skills?session=${sl.S.id}`)).json;
+  const slDemo = (slDeck.skills || []).find((s) => s.key === skillKey('demo-skill'));
+  check(slSaid.includes('skill=demo-skill@demo-skill/SKILL.md') && slSaid.includes('Use the skill "demo-skill"') && slSaid.includes('check the login page') && (!slTurns.length || /^\/demo-skill check the login page/.test((slTurns[slTurns.length - 1].display || {}).text || '')) && slDemo && slDemo.card.uses === 5,
+    `/<name> with Codex: the skill input item (skill=…), the words naming it, the typed text kept, one more use (${slSaid.slice(0, 160)} · uses ${slDemo && slDemo.card.uses})`);
   const badPut = await request('PUT', '/api/skills/item', { session: cc.S.id, key: skillKey('demo-skill'), text: '---\nname: wrong\ndescription: x\n---\n' }, { 'X-Crunch-Lang': 'en' });
   const okPut = await request('PUT', '/api/skills/item', { session: cc.S.id, key: skillKey('demo-skill'), text: skillMd('demo-skill', 'Changed by hand.') });
   check(badPut.status === 400 && /folder name/.test(badPut.json.error) && okPut.status === 200 && okPut.json.text.includes('Changed by hand.'), `PUT /api/skills/item: a wrong name is refused in the requester's language, a good one is written (${badPut.json.error})`);
@@ -781,7 +837,7 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   await request('PUT', '/api/orchestrator/config', { backstage: { model: 'auto', jobs: { prohibitions: 'same', bossLine: 'same', skills: 'off' } } });
   for (const S of [S1, S2, S3, S4]) await request('DELETE', `/api/sessions/${S.id}`);
 
-  for (const x of [cc, cx, gk, mk]) await request('DELETE', `/api/sessions/${x.S.id}`);
+  for (const x of [cc, cx, gk, mk, sl]) await request('DELETE', `/api/sessions/${x.S.id}`);
   // the home skills would go to every later turn: taken away
   fs.rmSync(path.join(home, 'my-home'), { recursive: true, force: true });
   await sleep(10);

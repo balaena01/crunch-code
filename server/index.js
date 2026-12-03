@@ -218,7 +218,9 @@ harnesses.refreshAll().catch(() => {});
 // only: server/swarm/run.js modelTurn)
 // env: variables for a harness's process (a Swarm agent's ports and name: server/swarm/run.js harnessTurn)
 // ask: the session's choice cards (sessions.js ask, server/questions.js): only a turn someone answers gives it
-function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', inbox = null, swarmTools = null, env = null, ask = null }) {
+// skillCall: { name, path } of a skill the prompt called by name (/<name>, server/skills/command.js): Codex gets it as
+// an input item of its own; the other harnesses get it in the prompt's words already
+function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', inbox = null, swarmTools = null, env = null, ask = null, skillCall = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   if (m.provider === 'harness') {
     // the harness runs its own loop and tools in the folder; we add the scratch folder, the repository's rules
@@ -229,7 +231,7 @@ function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPAC
       if (ev && ev.type === 'limit') noteLimit(ev);
       emit(ev);
     };
-    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch, notice, inbox, ...(env ? { env } : {}), ...(ask ? { ask } : {}) });
+    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch, notice, inbox, ...(env ? { env } : {}), ...(ask ? { ask } : {}), ...(skillCall ? { skillCall } : {}) });
   }
   if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit, workspace, inbox, ask, extraTools });
   const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, ...(swarmTools || {}), ...(ask ? { ask } : {}) };

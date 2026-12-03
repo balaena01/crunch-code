@@ -9,8 +9,9 @@
 //   - the same candidate is never shown twice: the same name, or the same fingerprint (the heads of its evidence
 //     commands and the imports of its scripts). An open one (new / later / making) seen again is counted (seen) and named in
 //     one line; a declined or made one is only counted
-//   - at most LIMITS.perDay reads a day per repository, one per session every LIMITS.perSessionMs, one at a time
-//     (LIMITS.waiting wait; more drop the oldest), at most LIMITS.perTurn candidates a turn
+//   - no cap a day (the backstage model reads in the background anyway; a busy day ran out of 12 at once): one per
+//     session every LIMITS.perSessionMs, one at a time (LIMITS.waiting wait; more drop the oldest), at most
+//     LIMITS.perTurn candidates a turn. The reads of the day are counted for GUILD → SKILLS (scans)
 //   - how often: GUILD → SKILLS (DATA_DIR/skills/settings.json { find: 'off' | 'low' | 'normal' }; the default is
 //     'normal', CRUNCH_SKILLS_FIND gives another default: the tests start with 'off')
 // No real model in the tests: the mock answers purpose 'skill-suggest' (orchestrator/mockplay.js).
@@ -28,7 +29,7 @@ import { rootOf } from '../prohibitions.js';
 export const CANDIDATES_FILE = path.join(SKILLS_DIR, 'candidates.json');
 export const SETTINGS_FILE = path.join(SKILLS_DIR, 'settings.json');
 export const FINDS = ['off', 'low', 'normal'];
-export const LIMITS = { perDay: 12, perSessionMs: 20 * 60 * 1000, waiting: 3, perTurn: 2, title: 60, why: 200, steps: 6, step: 120, script: 200, keep: 200 };
+export const LIMITS = { perSessionMs: 20 * 60 * 1000, waiting: 3, perTurn: 2, title: 60, why: 200, steps: 6, step: 120, script: 200, keep: 200 };
 // later: from before C (shown like new); making: a skill session works on it (smith.js; session = its id)
 const STATES = ['new', 'later', 'making', 'declined', 'made'];
 const OPEN = new Set(['new', 'later', 'making']);
@@ -242,7 +243,7 @@ export class SkillScout {
   }
 
   // ── after a turn (sessions.js finish): synchronous, quick; a read goes in the queue ──
-  // → why it stops, or 'queued': off | outcome | kind | few | quiet | noModel | day | recent | queued
+  // → why it stops, or 'queued': off | outcome | kind | few | quiet | noModel | recent | queued
   afterTurn({ s, run, rec, outcome }) {
     if (outcome !== 'ok') return 'outcome';
     if ((run && run.kind && run.kind !== 'turn') || (s.kind && s.kind !== 'chat')) return 'kind';
@@ -260,11 +261,6 @@ export class SkillScout {
       repo.last = { at: Date.now(), outcome: job.off ? 'off' : 'noModel', sessionId: s.id, turnId: rec && rec.id };
       this.write(all);
       return 'noModel';
-    }
-    if (repo.scans + this.queue.filter((q) => q.rk === rootKey(root)).length >= LIMITS.perDay) {
-      repo.last = { at: Date.now(), outcome: 'day', sessionId: s.id, turnId: rec && rec.id };
-      this.write(all);
-      return 'day';
     }
     const before = this.lastBySession.get(s.id);
     if (before && Date.now() - before < LIMITS.perSessionMs) return 'recent';
@@ -378,7 +374,7 @@ export class SkillScout {
       declined: pub(repo.items.filter((it) => it.state === 'declined')),
       made: pub(repo.items.filter((it) => it.state === 'made')),
       last: repo.last || null,
-      today: { scans: repo.day === today() ? repo.scans || 0 : 0, max: LIMITS.perDay },
+      today: { scans: repo.day === today() ? repo.scans || 0 : 0 },
       job: jobView('skills', this.deps),
     };
   }

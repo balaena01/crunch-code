@@ -46,6 +46,7 @@ import { CrossBoss } from './xboss.js';
 import { RulesReview } from './rules-review.js';
 import { SkillSmithUI } from './skill-smith.js';
 import { Casino } from './casino.js';
+import { SlashMenu } from './slash.js';
 
 // no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
 startIconizer(document.body);
@@ -4524,6 +4525,8 @@ document.addEventListener(
 );
 $('input').addEventListener('input', () => $('input').value && wakeComposer());
 $('input').addEventListener('input', () => $('input').value && casino.toTap()); // typing: the usual arena again
+// "/" at the start of the input: the skills this session can call by name (slash.js; server/skills/command.js)
+new SlashMenu({ input: $('input'), host: $('input').closest('.input-wrap'), session: () => focusId, touch: () => mobile.on });
 $('input').addEventListener('blur', () => {
   setTimeout(() => {
     if (performance.now() - composerTouchAt < 600) return; // a composer button was tapped: stay as it is
