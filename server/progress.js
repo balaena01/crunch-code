@@ -75,6 +75,9 @@ export class Progress {
       R.imports = { base: null, devices: [], prints: [], ...(d.imports || {}) };
       R.goals = d.goals && typeof d.goals === 'object' ? d.goals : {};
       R.records = d.records && typeof d.records === 'object' ? d.records : {};
+      // the most Cr ever held (records.peakCr: the idle ARENA's games bet up to it). A record from before it was kept
+      // starts at the balance it has now
+      if (!(Number(R.records.peakCr) >= 0)) R.records = { ...R.records, peakCr: Math.max(0, Number(R.dopa) || 0) };
       return R;
     } catch {
       return this.fresh();
@@ -108,7 +111,18 @@ export class Progress {
     for (const [d, D] of Object.entries(R.devices)) acks[d] = D.n;
     const cards = {};
     for (const name of full ? Object.keys(R.cards) : this.changedCards) if (R.cards[name]) cards[name] = R.cards[name];
-    return { id: R.id, rev: R.rev, dopa: R.dopa, lifetime: R.lifetime, level: P.levelOf(R.lifetime), levels: R.levels, stats: R.stats, streak: R.streak, goals: R.goals, records: R.records, acks, cards, full };
+    // debtClear: the last debt a finished turn cleared ({ at, debt, kept }: the page shows it once)
+    return { id: R.id, rev: R.rev, dopa: R.dopa, lifetime: R.lifetime, level: P.levelOf(R.lifetime), levels: R.levels, stats: R.stats, streak: R.streak, goals: R.goals, records: R.records, debtClear: R.debtClear || null, acks, cards, full };
+  }
+
+  // the most Cr ever held: kept as the balance grows (add, payout)
+  notePeak() {
+    const R = this.R;
+    if (R.dopa > (Number(R.records.peakCr) || 0)) R.records = { ...R.records, peakCr: R.dopa };
+  }
+
+  peak() {
+    return Number(this.R.records.peakCr) || 0;
   }
 
   // ── the GOALS (web/js/battle-core.js GOALS) ─────────────────────────────
@@ -190,13 +204,15 @@ export class Progress {
     if (!Number.isFinite(dopa) || !Number.isFinite(life)) return 0; // never a broken value (no game limit)
     this.R.dopa = dopa;
     this.R.lifetime = life;
+    this.notePeak();
     this.changed();
     return amount;
   }
 
   // the idle ARENA's games (server/casino.js): Cr taken for a bet, and Cr paid back. Only the balance moves; the
-  // level (lifetime) counts what was earned, not what was won. A bet is taken whatever the balance is: it may go
-  // below 0 (a debt). stake → false only for an amount that is not a number above 0
+  // level (lifetime) counts what was earned, not what was won. A bet larger than the balance takes it below 0 (a
+  // debt; casino.js lets no new game start then, and clearDebt clears it). stake → false only for an amount that is
+  // not a number above 0
   stake(amount) {
     if (!(amount > 0) || !Number.isFinite(amount)) return false;
     const dopa = this.R.dopa - amount;
@@ -224,6 +240,7 @@ export class Progress {
     const dopa = this.R.dopa + amount;
     if (!Number.isFinite(dopa)) return 0;
     this.R.dopa = dopa;
+    this.notePeak();
     this.changed();
     return amount;
   }
@@ -326,6 +343,7 @@ export class Progress {
     if (I.devices.includes(device) || I.prints.includes(print)) return { used: false, already: true, id: this.R.id };
     const r = P.importSave(this.R, I.base, save);
     Object.assign(this.R, r.record);
+    this.notePeak();
     I.base = r.base;
     I.devices.push(device);
     I.prints.push(print);
@@ -350,6 +368,7 @@ export class Progress {
     S.tokensIn = (S.tokensIn || 0) + run.events.reduce((a, e) => a + (e.type === 'usage' ? Number(e.prompt) || 0 : 0), 0);
     S.tools = (S.tools || 0) + (run.tools || 0);
     this.changed();
+    this.clearDebt(rec);
     this.save();
     this.publish();
     const owner = this.owners.get(rec.id);
@@ -359,6 +378,24 @@ export class Progress {
       if (timer.unref) timer.unref();
       this.waiting.set(rec.id, timer);
     }
+  }
+
+  // A debt (the balance below 0, from the idle ARENA's games, server/casino.js) is cleared when a turn of any session
+  // ends done (outcome ok): the balance becomes what this turn has earned so far (the debt is gone, the turn's reward
+  // stays), and what it still pays (its result's SCORE Cr, the coins a page sends late, its loot) comes on top.
+  // R.debtClear tells the pages once ({ at, debt, kept }); written to disk at once
+  clearDebt(rec) {
+    const R = this.R;
+    if (!rec || rec.outcome !== 'ok' || !(R.dopa < 0)) return null;
+    const debt = -R.dopa;
+    const kept = Math.max(0, Math.round(this.earned.get(rec.id) || 0));
+    R.dopa = kept;
+    R.debtClear = { at: Date.now(), debt, kept, turnId: rec.id };
+    this.notePeak();
+    this.changed();
+    this.write();
+    this.publish(true);
+    return R.debtClear;
   }
 
   // a watched turn's result, once: rank, STREAK, SCORE (the shared battle at its end) and the Cr of the SCORE

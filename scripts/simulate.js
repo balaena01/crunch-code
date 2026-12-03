@@ -1301,7 +1301,11 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   const { fmtMult, fmtBig } = await import('../web/js/theme.js');
   const cases = [[1, '1.00'], [12.345, '12.35'], [123.4, '123'], [99999, '99,999'], [123456, '123K'], [1.5e9, '1.50B']];
   const bad = cases.filter(([x, want]) => fmtMult(x) !== want);
-  check(!bad.length && cases.every(([x]) => fmtMult(x).length <= 7) && fmtBig(1e21) === '1.00e21' && fmtBig(Infinity) === '∞', `fmtMult / fmtBig: ${bad.map(([x, w]) => `${x} → ${fmtMult(x)} (want ${w})`).join(', ') || 'ok'} · 1e21 → ${fmtBig(1e21)}`);
+  check(!bad.length && cases.every(([x]) => fmtMult(x).length <= 7) && fmtBig(Infinity) === '∞', `fmtMult: ${bad.map(([x, w]) => `${x} → ${fmtMult(x)} (want ${w})`).join(', ') || 'ok'}`);
+  // the names past Qi (Sx … Vg), a value that rounds up taking the next name, the exponent past Vg, a debt
+  const big = [[2.74e23, '274Sx'], [1e21, '1.00Sx'], [9.999e20, '1.00Sx'], [999999, '1.00M'], [9996000, '10.0M'], [99960000, '100M'], [1e33, '1.00Dc'], [5.5e45, '5.50Qad'], [1e63, '1.00Vg'], [9.99e65, '999Vg'], [9.9999e65, '1.00e66'], [1e66, '1.00e66'], [-2.74e23, '-274Sx']];
+  const badBig = big.filter(([x, want]) => fmtBig(x) !== want);
+  check(!badBig.length && big.every(([x]) => fmtBig(x).length <= 7), `fmtBig: ${badBig.map(([x, w]) => `${x} → ${fmtBig(x)} (want ${w})`).join(', ') || 'ok'}`);
 }
 // a skill's icon is always one of ours (icons.js): an emoji we draw stays, any other emoji becomes the card
 {

@@ -1144,9 +1144,12 @@ let opsSentA = null; // a batch device A sent: sent again after the restart, it 
     casino({ game: 'holdem', action: 'start', buyIn: 1500.5 }),
     casino({ game: 'holdem', action: 'start', buyIn: '1000' }),
     casino({ game: 'double', action: 'double', bet: 50 }),
-    casino({ game: 'double', action: 'double', bet: 2e12 }),
+    casino({ game: 'double', action: 'double', bet: 1e300 }),
   ]);
-  check(bads.map((r) => r.status).join() === '400,409,400,400,400,400,400', `an unknown game, a BUY-IN or a bet under 100, over 10^12 or not a whole number is 400; COLLECT with no pot is 409 (${bads.map((r) => r.status).join(', ')})`);
+  check(bads.map((r) => r.status).join() === '400,409,400,400,400,400,400', `an unknown game, a BUY-IN or a bet under 100, over the largest bet the arithmetic takes (about 8e295) or not a whole number is 400; COLLECT with no pot is 409 (${bads.map((r) => r.status).join(', ')})`);
+  const peakNow = Number((await progressNow()).records.peakCr) || 0;
+  const tooMuch = await casino({ game: 'double', action: 'double', bet: Math.floor(peakNow) + 100 });
+  check(peakNow > 0 && tooMuch.status === 409 && tooMuch.json.error === 'peak', `a bet above the most Cr ever held (${peakNow}) is 409 peak (${tooMuch.status} ${tooMuch.json && tooMuch.json.error})`);
 }
 {
   // the poker hands, and many random tables: the chips always add up, every table ends, the Cr move by bets and payouts
@@ -1179,6 +1182,26 @@ let opsSentA = null; // a batch device A sent: sent again after the restart, it 
     if (!v.done || P.R.dopa - before !== v.paid - buyIn) bad++;
   }
   check(!bad, `HOLD'EM: 25 random tables (BUY-IN 100 to 100,000) end with the chips adding up and the Cr matching (${bad} wrong)`);
+  // a balance of Qa / Qi (past 2^53): HOLD'EM plays it in chips worth buyIn / 2^40 Cr each; DOUBLE UP doubles exactly
+  let bigBad = 0;
+  for (let tbl = 0; tbl < 6; tbl++) {
+    const buyIn = [1.22e17, 1e18, 3e21][tbl % 3];
+    const near = (a, b) => Math.abs(a - b) <= buyIn * 1e-9; // Cr this large move in steps of 16 and more
+    P.R.dopa = buyIn * 10;
+    const before = P.R.dopa;
+    let v = cz.act({ game: 'holdem', action: 'start', buyIn }).holdem;
+    for (let i = 0; i < 3000 && !v.done; i++) {
+      if (v.phase === 'act' && !near(v.stacks.you + v.stacks.cpu + v.pot, buyIn * 2)) bigBad++;
+      v = cz.act({ game: 'holdem', action: v.phase === 'between' ? (i > 400 ? 'leave' : 'next') : acts[rand(acts.length)], step: v.step }).holdem;
+    }
+    if (!v.done || !near(P.R.dopa - before, v.paid - buyIn)) bigBad++;
+  }
+  P.R.dopa = 1e20;
+  const H17 = cz.tables.holdem;
+  let big = cz.act({ game: 'double', action: 'double', bet: 1e18 }).double;
+  const bigOk = big.max === 40 && (big.phase !== 'won' || big.pot === 2e18) && big.bet === 1e18;
+  if (!big.done) big = cz.act({ game: 'double', action: 'collect', step: big.step }).double;
+  check(!bigBad && bigOk && H17 && H17.unit > 1, `Qa and Qi: HOLD'EM tables of 122Qa, 1Qi and 3e21 Cr add up and pay back (${bigBad} wrong, a chip = ${H17 && H17.unit} Cr); DOUBLE UP with 1e18 Cr doubles exactly, 40 wins at most (${big.phase}, pot ${big.pot})`);
   // DOUBLE UP over many games: a win and a loss are equally likely (on average the Cr stay about where they were)
   let spent = 0;
   let back = 0;
@@ -1228,9 +1251,20 @@ let opsSentA = null; // a batch device A sent: sent again after the restart, it 
   const { Progress: ProgressT } = await import('../server/progress.js');
   const PR = new ProgressT({});
   PR.R.dopa = 500;
+  PR.R.records = { peakCr: 200000 }; // the most Cr ever held: bets go up to it
   const cr = new CasinoT(PR, { rand });
+  const refused = (body) => {
+    try {
+      cr.act(body);
+      return 'taken';
+    } catch (e) {
+      return `${e.status} ${e.message}`;
+    }
+  };
+  const overPeak = refused({ game: 'double', action: 'double', bet: 200001 });
   const debtTable = cr.act({ game: 'holdem', action: 'start', buyIn: 100000 }).holdem;
   const debt = PR.R.dopa;
+  const inDebt = refused({ game: 'double', action: 'double', bet: 100 });
   const life = PR.R.lifetime;
   const reached = PR.casinoRecord('doubleUp', 5);
   const reward = PR.R.dopa - debt;
@@ -1239,6 +1273,25 @@ let opsSentA = null; // a batch device A sent: sent again after the restart, it 
   PR.casinoRecord('tableClears', 1, { count: true });
   check(debtTable && debt === -99500 && reached.length === 1 && reached[0].id === 'doubleUp' && reached[0].step === 1 && reward > 0 && PR.R.goals.doubleUp === 1 && PR.R.records.doubleUp === 5 && PR.R.records.tableClears === 2 && PR.R.lifetime === life + reward,
     `debt: BUY-IN 100,000 with 500 Cr leaves ${debt} Cr; 5 wins in a row reach the GOAL "DOUBLE UP" step 1 (+${reward} Cr); RECORDS keep the best (${PR.R.records.doubleUp}) and count TABLE CLEAR (${PR.R.records.tableClears})`);
+  check(overPeak === '409 peak' && inDebt === '409 debt', `a bet above the most Cr ever held is refused (${overPeak}); while in debt no game starts (${inDebt})`);
+  // a turn that ends done clears the debt: the balance becomes what that turn earned (its reward stays); a turn that
+  // did not end done does not
+  PR.R.dopa = -5000;
+  PR.earned.set('turn-a', 1200);
+  PR.turnEnded({ events: [], tokOut: 0, tools: 0 }, { id: 'turn-x', outcome: 'error' });
+  const afterFail = PR.R.dopa;
+  PR.turnEnded({ events: [], tokOut: 0, tools: 0 }, { id: 'turn-a', outcome: 'ok' });
+  const cleared = PR.view().debtClear || {};
+  PR.R.dopa = 300;
+  PR.turnEnded({ events: [], tokOut: 0, tools: 0 }, { id: 'turn-b', outcome: 'ok' });
+  check(afterFail === -5000 && cleared.debt === 5000 && cleared.kept === 1200 && PR.R.dopa === 300 && PR.view().debtClear.at === cleared.at,
+    `a finished turn clears a debt of 5,000 Cr and keeps its 1,200 Cr reward; a failed turn does not; with no debt nothing changes (${afterFail} → ${JSON.stringify(cleared)})`);
+  // the most Cr ever held grows with the balance (add, payout), never with a bet
+  const P2 = new ProgressT({});
+  P2.add(1000);
+  P2.stake(400);
+  P2.payout(2000);
+  check(P2.peak() === 2600 && P2.view().records.peakCr === 2600, `the most Cr ever held follows the balance up, not down (${P2.peak()})`);
 }
 {
   // the same turn on two pages: only its owner's coins from the AI's events count; your own taps count from both
