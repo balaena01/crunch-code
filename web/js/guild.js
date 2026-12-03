@@ -914,7 +914,9 @@ export class Guild {
     );
     const mascot = this.getMascot();
     const grid = h('div.gd-chars');
-    for (const c of data.characters || []) {
+    // the mascot first; the others keep the server's order (built-in ones, then your own)
+    const list = [...(data.characters || [])].sort((a, b) => (b.id === mascot) - (a.id === mascot));
+    for (const c of list) {
       const face = this.charFace(c);
       const open = async () => {
         try {
