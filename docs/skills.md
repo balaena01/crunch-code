@@ -25,6 +25,10 @@ Claude Code の `~/.claude` と `<リポジトリ>/.claude` と同じ考え方�
 - 自分だけのスキルのフォルダは、データフォルダの中でも、AI が読んでスクリプトを動かしてよい場所として扱う（作業場所と同じ）。データフォルダのほかの場所（設定、キー）は、許可と承認の決まりのとおり（[guide/approvals.md](guide/approvals.md) の「データフォルダ」。鍵のファイルは組み込みの禁則事項）。
 - データフォルダかどうかは、コマンドの文字（`.crunch-code` という言葉）ではなく、実際の場所で決める。コマンドの中のパスを絶対パスにして（`~`・`$HOME`・`%USERPROFILE%` はホーム、相対パスは作業フォルダと `cd` の先から）、本当にデータフォルダの中かを見る。リポジトリの `.crunch-code/`（`cat .crunch-code/rules.md` など）は、普通のリポジトリのファイルとして聞かない。`cat ~/.crunch-code/config.json`、知らない変数の後ろのデータフォルダの名前（`$D/.crunch-code/…`）、`~/.crunch*` のようなワイルドカードは当てる。このサーバーが別のデータフォルダを使っているとき（テスト用サーバー）も、本人の `~/.crunch-code` は同じく守る。仕組みは `server/tools.js` の `touchesDataDir`。
 - ただし、自分だけのスキルは全部のリポジトリで使われるので、そこへの **書き込み・削除・名前の変更** は、組み込みの禁則事項 `builtin:skills`。許可のモード（編集は自動、フルアクセスも）に関係なく、警告の画面で止める。ALWAYS は出さない（押しても今回だけ）。警告には、ほかの組み込みと同じく変更（前と後）を出す。ファイルのツール（Write・Edit、Codex のファイルの変更、ACP の編集）でも、コマンド（`rm`・`mv`・`cp`・`>`・`node -e` の中でフォルダを名指しするものなど）でも同じ。読むこと（`cat`）と、スクリプトを動かすこと（`node <スキル>/scripts/x.mjs`）は止めない。仕組みは `server/skills/guard.js`（コマンドが書くパスは `server/prohibit-match.js` の `commandWrites`）と `server/approvals.js` の `builtinHits`。
+  - 変数を通すとき: スキルの場所を変数に入れて、読む・一覧する・スクリプトを動かす（`S=$(ls -d …/skills/x/scripts/a.mjs); node "$S"`、`S=$(realpath …); node "$S/x.mjs"`）は止めない。書くほうの言葉が、この中でフォルダを入れた変数（`S=…skills…; rm -rf "$S"`、`> "$S/SKILL.md"`）か、このコマンドが値を入れていない変数（`while read f; do rm -rf "$f"`、環境変数）か、コマンドの出力（`rm -rf "$(ls -d …)"`）なら止める。変数に入ったコマンド（`$c`）と、`xargs` が渡す書くプログラム（`… | xargs rm -rf`）も止める。`for f in …; do` の `f` と、PowerShell の `$S = …`、cmd の `set S=…` も、値を入れた変数として見る。
+  - 文で渡すコード（`node -e`、`python -c` など）: 書く・消す・動かす関数（`writeFileSync`、`rmSync`、`shutil.rmtree`、書き込みの `open(…, 'w')`、`child_process`、`os.system` など）があって、フォルダかそれを入れた変数を名指しするか、フォルダの中で動くときだけ止める。読むだけのコード（`realpathSync`、`readFileSync`、`console.log`）は止めない。
+  - 前に付くプログラム（`timeout 60 node "$S"`）: その後ろの最初のプログラムだけを動かすものとして見る（`"$S"` は node のスクリプト）。
+  - ヒアドキュメント、閉じていない引用符などの読めない文がフォルダを名指しするときは、今までどおり止める。
 - 読むだけモードでは、警告を出さずに断る。GUILD の「直す・移す・消す」と、スキルのセッションの「入れますか？」で「入れる」を押したときは、Crunch Code 自身の操作なので止めない。
 
 ## SKILL.md
