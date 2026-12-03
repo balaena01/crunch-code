@@ -86,6 +86,10 @@
 .sw-line.k-end { border-left-color: #ffd84f; font-weight: 700; }
 .sw-line.k-end.s-failed, .sw-line.k-end.s-kernel-down { border-left-color: var(--red); }
 .sw-line.k-merge { border-left-color: var(--cyan); color: var(--dim); }
+.sw-line.k-cmd { color: var(--dim); font-family: var(--mono); font-size: 11px; }
+.sw-line.k-cmd.bad { color: var(--orange); }
+.sw-line.k-stray { border-left-color: var(--grape); color: var(--dim); }
+.sw-line.k-bg { border-left-color: var(--cyan); color: var(--dim); }
 .sw-read, .sw-merged { flex: none; font-style: normal; font-size: 11px; color: var(--cyan); margin-left: 6px; }
 .sw-merged { color: var(--mint); }
 .sw-line.unread .sw-text::after { content: '●'; margin-left: 6px; font-size: 9px; color: var(--lemon); }

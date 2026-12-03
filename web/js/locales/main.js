@@ -94,6 +94,7 @@ export default {
     'main.battle.lanes': 'POWER に入っている、動いているセッション: {names}',
     'main.streak.title': '連続クリア {n} 回。次のクリアの SCORE は ×{next}。失敗するか、30 分あけると 0 に戻る（自分で止めたターンは数えない）',
     'main.auto.taskRead': '調べるだけのタスク',
+    'main.auto.swarmFence': 'Swarm で断る操作',
     'main.auto.roleRead': '計画・レビュー役',
     'main.perm.chipHint': 'クリック / Alt+P で許可モードを変える（すぐ効く）',
     // quest log
@@ -391,6 +392,7 @@ export default {
     'main.battle.lanes': 'Running sessions counted in POWER: {names}',
     'main.streak.title': '{n} clears in a row. The next clear scores ×{next}. A failed turn, or 30 minutes away, resets it (a turn you stop yourself does not count)',
     'main.auto.taskRead': 'read-only task',
+    'main.auto.swarmFence': 'refused in a Swarm',
     'main.auto.roleRead': 'planner / reviewer',
     'main.perm.chipHint': 'Click or Alt+P to change permissions (takes effect now)',
     // quest log

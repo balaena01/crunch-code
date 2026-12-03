@@ -833,7 +833,7 @@ class AssistantView {
     div.querySelector('code').textContent = String(ev.tool || '').replace(/^use_equipment:/, '');
     div.querySelector('.appr-target').textContent = ev.target || '';
     // say WHY it was decided: the session mode, "always", a read-only task, or the planner/reviewer role
-    const why = ev.reason === 'task:read' ? 'tr.appr.autoDodgeTask' : ev.reason === 'role:read' ? 'tr.appr.autoDodgeRole' : deny ? 'tr.appr.autoDodge' : ev.reason === 'always' ? 'tr.appr.autoTrusted' : 'tr.appr.autoParry';
+    const why = ev.reason === 'task:read' ? 'tr.appr.autoDodgeTask' : ev.reason === 'role:read' ? 'tr.appr.autoDodgeRole' : ev.reason === 'swarm:git' ? 'tr.appr.autoDodgeSwarmGit' : ev.reason === 'swarm:fence' ? 'tr.appr.autoDodgeSwarmFence' : deny ? 'tr.appr.autoDodge' : ev.reason === 'always' ? 'tr.appr.autoTrusted' : 'tr.appr.autoParry';
     div.querySelector('.appr-state').textContent = t(why);
     workerTag(div, ev.worker);
     this.push(div, 'appr');
@@ -1291,6 +1291,25 @@ class AssistantView {
       case 'swarm.refused':
         this.swLine(t('orch.sw.refused', { a: A(ev.agent), op: ev.move || '?', t: ev.task != null ? `t${ev.task}` : '', why: refusalText(ev.error) }), 'k-refused', ev);
         return;
+      // commands (stage 1b): one that ran, one the Swarm's fence refused, files changed outside the agent's tasks,
+      // background work
+      case 'swarm.cmd':
+        this.swLine(t('orch.sw.cmd', { a: A(ev.agent), cmd: ev.command || '', result: ev.summary || (ev.ok ? 'ok' : '✗') }), `k-cmd${ev.ok ? '' : ' bad'}`, ev);
+        return;
+      case 'swarm.fence':
+        this.swLine(t('orch.sw.fence', { a: A(ev.agent), cmd: ev.command || '', why: t(ev.why === 'git' ? 'orch.sw.fenceGit' : 'orch.sw.fencePlace') }), 'k-refused', ev);
+        return;
+      case 'swarm.stray': {
+        const files = `${(ev.files || []).join(', ')}${ev.more ? ` +${ev.more}` : ''}`;
+        const key = ev.action === 'told' ? 'orch.sw.strayTold' : ev.action === 'undone' ? 'orch.sw.strayUndone' : ev.why === 'lost' ? 'orch.sw.strayLost' : 'orch.sw.straySync';
+        this.swLine(t(key, { a: A(ev.agent), files }), ev.action === 'told' ? 'k-warn' : 'k-stray', ev);
+        return;
+      }
+      case 'swarm.bg': {
+        const key = ev.state === 'started' ? 'orch.sw.bgStart' : ev.state === 'exited' ? 'orch.sw.bgExit' : ev.why === 'agent' ? 'orch.sw.bgStop' : 'orch.sw.bgEnd';
+        this.swLine(t(key, { a: A(ev.agent), n: ev.n, cmd: ev.command || '', log: ev.log || `bg-${ev.n}.log`, code: ev.code == null ? '?' : ev.code }), 'k-bg', ev);
+        return;
+      }
       case 'swarm.end': {
         const c = ev.counts || {};
         const k = ev.tasks || {};

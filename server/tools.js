@@ -1521,14 +1521,15 @@ async function editFile(workspace, args, signal, ctx = {}) {
   return { output: `edited ${args.path}: -${minus} +${plus} lines`, summary: `+${plus} -${minus} lines` };
 }
 
-function runCommand(workspace, args, signal) {
+// ctx.env: more variables for the command (a Swarm agent's PORT and CRUNCH_SWARM_PORTS)
+function runCommand(workspace, args, signal, ctx = {}) {
   const command = String(args.command || '').trim();
   if (!command) throw new Error('empty command');
   const timeout = Math.max(1000, Math.min(300000, Number(args.timeout_ms) || 60000));
   // UTF-8 console on Windows so Japanese output doesn't turn into mojibake
   const line = process.platform === 'win32' ? `chcp 65001>nul & ${command}` : command;
   return new Promise((resolve) => {
-    const child = spawn(line, { cwd: workspace, shell: true, windowsHide: true, env: safeEnv(), detached: process.platform !== 'win32' }); // its own process group, so the whole group can be stopped
+    const child = spawn(line, { cwd: workspace, shell: true, windowsHide: true, env: { ...safeEnv(), ...(ctx.env || {}) }, detached: process.platform !== 'win32' }); // its own process group, so the whole group can be stopped
     let out = '';
     let killed = '';
     const onData = (d) => {
@@ -1627,6 +1628,7 @@ const IMPL = { list_dir: listDir, read_file: readFile, grep, write_file: writeFi
 // opts.roots: folders besides the workspace that the file tools may use (the session's scratch folder)
 // opts.full: true (or a function saying so now) when the session is in FULL: the file tools reach the data folder
 // opts.keys: the approval or the prohibitions' check ran for this call: a key file may be used after its warning
+// opts.env: more variables for run_command (a Swarm agent's ports)
 export async function executeTool(name, rawArgs, workspace, signal, opts = {}) {
   const impl = IMPL[name];
   if (!impl) return { ok: false, output: `unknown tool: ${name}`, summary: 'unknown tool' };
@@ -1638,7 +1640,7 @@ export async function executeTool(name, rawArgs, workspace, signal, opts = {}) {
   }
   try {
     const full = typeof opts.full === 'function' ? !!opts.full() : !!opts.full;
-    const r = await impl(workspace, args, signal, { roots: opts.roots || [], access: { full, keys: !!opts.keys } });
+    const r = await impl(workspace, args, signal, { roots: opts.roots || [], access: { full, keys: !!opts.keys }, ...(opts.env ? { env: opts.env } : {}) });
     return { ok: true, ...r };
   } catch (err) {
     return { ok: false, output: `error: ${err.message}`, summary: err.message.slice(0, 80) };

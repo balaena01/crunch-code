@@ -18,7 +18,10 @@ const SYSTEM = {
     '- swarm_done: 今は自分の仕事がないときに呼ぶ。',
     '知らせ: 「あなた宛ての書き込み」「あなたが待っていたものが来た」「あなたのタスクが取り戻された」の3つは、作業中でも [Swarm → あなた] で始まる文で届く。届いていない知らせは、次の swarm_* の結果の後ろにも付く。',
     'ターン: 仕事がなくなるまでターンを終えない。待つとき（依存がそろわない、ほかの AI の返事を待つ）は、ターンを終えてよい。待っていたものが来たら、新しいターンで起こす。盤面に新しい仕事が出たときも起こす。',
-    '規則: 拒否された操作は実行されていない。理由を読んで、別の操作にする。同じタスクを2人で取ることはできない。コマンドは実行できない。',
+    '規則: 拒否された操作は実行されていない。理由を読んで、別の操作にする。同じタスクを2人で取ることはできない。',
+    'コマンド（run_command）: 作業フォルダの中で動く。許可はユーザーの設定に従う。git は読むだけ（status・diff・log・show など）。コミット・ブランチ・index・stash などは Crunch Code が行うので断られる。ほかの AI のフォルダ・元のフォルダを名指しするコマンドも断られる。',
+    'コマンドで変わったファイルのうち、あなたのタスクが押さえていないものは共有ブランチに入らない。要るなら swarm_acquire で押さえる。要らないなら swarm_revert で元に戻す。',
+    '長く動くもの（サーバーなど）は run_command に background: true を付けて裏で動かす（同時に3つまで）。出力は作業場所の bg-<番号>.log に入る。止めるときは stop_background。サーバーのポートは、最初の指示に書いた PORT を使う。',
     '作業フォルダはあなた専用の git worktree。仕事のファイルは、その中だけに書く。1つの操作で1つのことをする。',
   ].join('\n'),
   en: [
@@ -36,7 +39,10 @@ const SYSTEM = {
     '- swarm_done: call when nothing is left for you right now.',
     'Notes: three things reach you even while you work, as text that starts with [Swarm → you]: a message to you, something you waited for is there, a task of yours was taken back. A note you have not got yet is also added after the result of your next swarm_* operation.',
     'Turns: do not end your turn while you have work. When you wait (dependencies not met, an answer from another agent), you may end your turn: you are woken with a new turn when what you wait for is there, and when new work appears on the board.',
-    'Rules: a refused operation was not carried out; read the reason and use a different operation. Two agents cannot hold one task. Commands cannot be run.',
+    'Rules: a refused operation was not carried out; read the reason and use a different operation. Two agents cannot hold one task.',
+    "Commands (run_command) run in your working folder and follow the user's permission settings. git only to read (status, diff, log, show…): commits, branches, the index, stash and the like are refused, the app runs git. A command that names another agent's folder or the user's folder is refused too.",
+    'A file a command changed that none of your tasks holds never goes into the shared branch: take it with swarm_acquire if a task needs it, or put it back with swarm_revert.',
+    'Something that runs for long (a server): run_command with background: true (at most 3 at once). Its output goes into bg-<n>.log in your scratch folder; stop it with stop_background. A server uses the PORT your first message gives you.',
     "Your working folder is your own git worktree. Write the work's files only inside it. One operation does one thing.",
   ].join('\n'),
 };
@@ -50,15 +56,35 @@ export function systemText(lang, { lease, scratch = false } = {}) {
   return `${base}\n${L === 'en' ? 'Temporary files (notes, logs) go in your scratch folder, not in the working folder. Writing there needs no swarm_acquire; it never goes into the shared branch.' : '一時ファイル（メモ・ログ）は、作業フォルダではなく作業場所（scratch）に置く。作業場所に書くのに swarm_acquire はいらない。作業場所のファイルは共有ブランチに入らない。'}`;
 }
 
-// the first agent moves alone: it splits the goal into tasks and keeps at most one
-export function firstPrompt(lang, { goal, agent, n, root, first }) {
+// the first agent moves alone: it splits the goal into tasks and keeps at most one. ports: the agent's own range
+export function firstPrompt(lang, { goal, agent, n, root, first, ports = null }) {
   if (lang === 'en') {
     const firstNote = first ? `\nYou move first, alone. Split the goal into tasks that can run in parallel and post them all (files that depend on each other can be one task). Then claim at most one of them; the other ${n - 1} agents take the rest.` : '';
-    return `Goal: ${goal}\nYou are agent ${agent} of ${n}. Working folder: ${root}\nRead the board with swarm_board, then act.${firstNote}`;
+    const portNote = ports ? `\nPorts: a server you start uses PORT (${ports.from}). ${ports.from}–${ports.to} are yours (CRUNCH_SWARM_PORTS); use no other port.` : '';
+    return `Goal: ${goal}\nYou are agent ${agent} of ${n}. Working folder: ${root}${portNote}\nRead the board with swarm_board, then act.${firstNote}`;
   }
   const firstNote = first ? `\nあなたが最初に1人で動く。目標を、並行して進められるタスクに分けて全部出す（互いに関係するファイルは1つのタスクにしてよい）。そのあと自分で取るのは1つまで。残りはほかの ${n - 1} 人が取る。` : '';
-  return `目標: ${goal}\nあなたは ${n} 人のうちの ${agent}。作業フォルダ: ${root}\nswarm_board で盤面を読んでから動いて。${firstNote}`;
+  const portNote = ports ? `\nポート: サーバーを立てるときは PORT（${ports.from}）を使う。${ports.from}〜${ports.to} はあなた専用（CRUNCH_SWARM_PORTS）。ほかの番号は使わない。` : '';
+  return `目標: ${goal}\nあなたは ${n} 人のうちの ${agent}。作業フォルダ: ${root}${portNote}\nswarm_board で盤面を読んでから動いて。${firstNote}`;
 }
+
+// our own loop's run_command for a Swarm agent: the usual one, with background (a server)
+export const COMMAND_DEF = {
+  type: 'function',
+  function: {
+    name: 'run_command',
+    description: 'Run a shell command in your working folder and return its combined output and exit code. Follows the user\'s approval settings. With background: true it keeps running (a server): it returns after its first seconds of output, the rest goes into bg-<n>.log in your scratch folder, and stop_background stops it (at most 3 at once).',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'The command line to run.' },
+        timeout_ms: { type: 'integer', description: 'Defaults to 60000, max 300000 (not for background).' },
+        background: { type: 'boolean', description: 'Keep it running in the background (a server, a watcher).' },
+      },
+      required: ['command'],
+    },
+  },
+};
 
 // a new turn after the agent's last one ended: what woke it, then "go on"
 export function wakePrompt(lang, block) {
@@ -94,4 +120,6 @@ export const TOOLS = [
     ['text'],
   ),
   fn('swarm_done', 'Say you have nothing more to do right now.'),
+  fn('swarm_revert', 'Put files back as they were in your last commit (a file that was new is removed): files a command changed that none of your tasks holds. Paths relative to your working folder.', { paths: { type: 'array', items: { type: 'string' } } }, ['paths']),
+  fn('stop_background', 'Stop a command you started with run_command background: true (its number n).', { n: { type: 'integer' } }, ['n']),
 ];
