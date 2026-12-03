@@ -164,8 +164,13 @@ const hudInView = () =>
     const r = b.getBoundingClientRect();
     return r.width > 0 && r.right > 0 && r.left < window.innerWidth && r.bottom > 0 && r.top < window.innerHeight;
   }) || hud.box;
+// where the coins land: the ◆ of that counter (on a computer it is at the HUD's left end; the phone's STATUS row has
+// "Cr" on its left and ◆ with the number on its right), else the counter's left end
 const hudTarget = () => {
   const box = hudInView();
+  const gem = box.querySelector('.gem');
+  const g = gem ? gem.getBoundingClientRect() : null;
+  if (g && g.width > 0 && g.height > 0) return { x: g.left + g.width / 2, y: g.top + g.height / 2 };
   const r = box.getBoundingClientRect();
   return { x: r.left + Math.min(22, r.width / 2), y: r.top + r.height / 2 };
 };
