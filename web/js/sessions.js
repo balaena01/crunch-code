@@ -176,8 +176,15 @@ export class SessionHub {
     return out.length === list.length ? out : list;
   }
 
+  // the numbered tabs: GameMaster (kind 'gm') has its own place at the left end, outside them
   open() {
-    return this.all().filter((s) => !s.archived);
+    return this.all().filter((s) => !s.archived && s.kind !== 'gm');
+  }
+
+  // GameMaster's session (server/gm/), or null
+  gm() {
+    for (const s of this.map.values()) if (s.kind === 'gm') return s;
+    return null;
   }
 
   attention() {
@@ -235,9 +242,11 @@ function stateNode(s) {
 // ── the tab strip ───────────────────────────────────────────────────────
 export class SessionBar {
   // hasDraft(id): the session has a draft in the input (main.js drafts): a pencil on the corner of its sigil
-  constructor(el, { hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump, hasDraft = () => false }) {
-    Object.assign(this, { el, hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump, hasDraft });
+  // onGm(): GameMaster's tab was pressed (open it, or start it); onGmMenu(anchor): its menu (right-click / long press)
+  constructor(el, { hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump, hasDraft = () => false, onGm = () => {}, onGmMenu = () => {} }) {
+    Object.assign(this, { el, hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump, hasDraft, onGm, onGmMenu });
     el.innerHTML = `
+      <button class="gmaster-tab" type="button" title="${t('gmaster.tab.title')}"><span class="gmaster-ic">${ic('gm')}</span><span class="gmaster-body"><b>GameMaster</b><small class="gmaster-act"></small></span><span class="stab-state gmaster-state"></span><em class="gmaster-badge" hidden></em><i class="stab-bar"></i></button>
       <div class="stabs" role="tablist" aria-label="${t('ses.bar.aria')}"></div>
       <button class="stab-new" title="${t('ses.bar.new')}" aria-label="${t('ses.bar.newAria')}">＋</button>
       <div class="sbar-spacer"></div>
@@ -246,6 +255,18 @@ export class SessionBar {
       <button class="sbar-all" title="${t('ses.bar.all')}">☰ SESSIONS<small></small></button>`;
     this.list = el.querySelector('.stabs');
     this.attn = el.querySelector('.attn');
+    this.gmTab = el.querySelector('.gmaster-tab');
+    this.gmTab.addEventListener('click', () => this.onGm());
+    this.gmTab.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      this.onGmMenu(this.gmTab);
+    });
+    let press = 0;
+    this.gmTab.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse') return;
+      press = setTimeout(() => this.onGmMenu(this.gmTab), 500);
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) this.gmTab.addEventListener(ev, () => clearTimeout(press));
     this.tabs = new Map();
     this.lastFocus = null;
     el.querySelector('.stab-new').addEventListener('click', () => this.onNew());
@@ -269,7 +290,7 @@ export class SessionBar {
     tab.className = 'stab';
     tab.dataset.id = s.id;
     tab.setAttribute('role', 'tab');
-    tab.innerHTML = `<span class="stab-key"></span><span class="stab-sigil"></span><i class="stab-draft" aria-hidden="true">${ic('✎')}</i><span class="stab-body"><span class="stab-title"></span><span class="stab-act"></span></span><span class="stab-state"></span><button class="stab-x" title="${t('ses.tab.close')}" aria-label="${t('ses.tab.closeAria')}">×</button><i class="stab-bar"></i>`;
+    tab.innerHTML = `<span class="stab-key"></span><span class="stab-sigil"></span><i class="stab-draft" aria-hidden="true">${ic('✎')}</i><i class="stab-gmaster" aria-hidden="true">${ic('gm')}</i><span class="stab-body"><span class="stab-title"></span><span class="stab-act"></span></span><span class="stab-state"></span><button class="stab-x" title="${t('ses.tab.close')}" aria-label="${t('ses.tab.closeAria')}">×</button><i class="stab-bar"></i>`;
     tab.addEventListener('click', (e) => {
       if (e.target.closest('.stab-x')) this.onClose(s.id);
       else this.onSelect(s.id);
@@ -309,12 +330,13 @@ export class SessionBar {
     tab.classList.toggle('perm-full', s.permission === 'full');
     tab.classList.toggle('perm-read', s.permission === 'read');
     tab.classList.toggle('stab-skill', s.kind === 'skill'); // a skill session: a smaller tab after its parent
+    tab.classList.toggle('by-gmaster',!!(s.gmBy || s.gmWatched)); // GameMaster made it or watches it: its mark on the corner
     const title = tab.querySelector('.stab-title');
     if (!title.querySelector('input')) title.textContent = s.title;
     tab.querySelector('.stab-act').textContent = this.folderTag(s) + activityText(s);
     const draft = !!this.hasDraft(s.id);
     tab.classList.toggle('has-draft', draft);
-    tab.title = `${s.title}\n${st.label}\n📁 ${s.workspace || t('ses.tab.noFolder')}${s.branch ? `  ⎇ ${s.branch}` : ''}\n🤖 ${s.modelLabel}${s.permission === 'full' ? `\n⚡ ${t('common.perm.fullTab')}` : ''}${s.preview ? `\n${t('ses.tab.preview', { text: s.preview })}` : ''}${draft ? `\n${t('ses.tab.draft')}` : ''}\n${t('ses.tab.turns', { n: s.turns })}`;
+    tab.title = `${s.title}\n${st.label}\n📁 ${s.workspace || t('ses.tab.noFolder')}${s.branch ? `  ⎇ ${s.branch}` : ''}\n🤖 ${s.modelLabel}${s.permission === 'full' ? `\n⚡ ${t('common.perm.fullTab')}` : ''}${s.preview ? `\n${t('ses.tab.preview', { text: s.preview })}` : ''}${draft ? `\n${t('ses.tab.draft')}` : ''}${s.gmBy ? `\n${t('gmaster.child')}` : s.gmWatched ? `\n${t('gmaster.watched')}` : ''}\n${t('ses.tab.turns', { n: s.turns })}`;
   }
 
   // the folder only earns tab space when sessions span more than one folder
@@ -322,9 +344,34 @@ export class SessionBar {
     return this.multiFolder ? `📁${s.folder} · ` : '';
   }
 
+  // GameMaster's own tab at the left end: its state like any tab, the notices it holds, or "START" before it exists
+  renderGm(fid) {
+    const g = this.hub.gm();
+    const tab = this.gmTab;
+    const hidden = !!(g && g.gm && g.gm.shown === false);
+    tab.hidden = hidden;
+    if (hidden) return;
+    tab.classList.toggle('active', !!g && g.id === fid);
+    tab.classList.toggle('none', !g);
+    tab.classList.toggle('perm-full', !!g && g.permission === 'full');
+    const state = g ? g.state : 'idle';
+    if (tab.dataset.state !== state || tab.dataset.kind !== (g && g.pending ? g.pending.kind || '' : '')) {
+      tab.dataset.state = state;
+      tab.dataset.kind = g && g.pending ? g.pending.kind || '' : '';
+      tab.querySelector('.gmaster-state').innerHTML = g ? stateNode(g) : '';
+    }
+    tab.querySelector('.gmaster-act').textContent = g ? activityText(g) : t('gmaster.tab.start');
+    const info = g && g.gm ? g.gm : null;
+    const badge = tab.querySelector('.gmaster-badge');
+    badge.hidden = !(info && info.notices);
+    badge.textContent = info && info.notices ? t('gmaster.tab.notices', { n: info.notices }) : '';
+    tab.title = g ? `${t('gmaster.tab.title')}${info && info.held ? `\n${t(`gmaster.tab.held.${info.held}`, { n: info.wake ? info.wake.max : 10 })}` : ''}\n📁 ${g.workspace || ''}\n🤖 ${g.modelLabel}` : t('gmaster.tab.startTitle');
+  }
+
   render() {
     const open = this.hub.open();
     const fid = this.focused();
+    this.renderGm(fid);
     this.multiFolder = new Set(open.map((s) => s.workspace)).size > 1;
     const ids = open.map((s) => s.id);
     for (const [id, tab] of this.tabs) {
@@ -375,6 +422,8 @@ export class SessionBar {
       const s = this.hub.get(id);
       if (s) tab.querySelector('.stab-act').textContent = this.folderTag(s) + activityText(s);
     }
+    const g = this.hub.gm();
+    if (g && !this.gmTab.hidden) this.gmTab.querySelector('.gmaster-act').textContent = activityText(g);
   }
 
   ping(id) {
@@ -402,17 +451,19 @@ export class SessionBar {
 }
 
 // ── SESSION SELECT: every session grouped by what it needs from you ─────
+// (GameMaster is not in the groups: it has its own row on top)
 const GROUPS = [
   { key: 'blocked', title: t('ses.group.blocked'), test: (s) => !s.archived && s.state === 'blocked' },
   { key: 'loot', title: t('ses.group.loot'), test: (s) => !s.archived && (s.state === 'done' || s.state === 'error') },
   { key: 'working', title: t('ses.group.working'), test: (s) => !s.archived && s.state === 'working' },
   { key: 'idle', title: t('ses.group.idle'), test: (s) => !s.archived && s.state === 'idle' },
   { key: 'archived', title: t('ses.group.archived'), test: (s) => s.archived },
-];
+].map((g) => ({ ...g, test: (s) => s.kind !== 'gm' && g.test(s) }));
 
 export class Switcher {
-  constructor(el, { hub, focused, onSelect, onRename, onArchive, onDelete, onNew, hasDraft = () => false }) {
-    Object.assign(this, { el, hub, focused, onSelect, onRename, onArchive, onDelete, onNew, hasDraft });
+  // onGm(): GameMaster's row (open it; start it; show it again when hidden)
+  constructor(el, { hub, focused, onSelect, onRename, onArchive, onDelete, onNew, hasDraft = () => false, onGm = () => {} }) {
+    Object.assign(this, { el, hub, focused, onSelect, onRename, onArchive, onDelete, onNew, hasDraft, onGm });
     el.innerHTML = `
       <div class="sw-card" role="dialog" aria-label="SESSION SELECT">
         <div class="sw-head"><b>SESSION SELECT</b><input class="sw-q" placeholder="${t('ses.sw.search')}" spellcheck="false"><button class="chip sw-new">＋ NEW</button></div>
@@ -461,9 +512,27 @@ export class Switcher {
     const q = this.q.value.trim().toLowerCase();
     const match = (s) => !q || `${s.title} ${s.preview} ${s.activity} ${s.folder} ${s.modelLabel}`.toLowerCase().includes(q);
     const all = this.hub.all();
-    const openIds = all.filter((s) => !s.archived).map((s) => s.id);
+    const openIds = all.filter((s) => !s.archived && s.kind !== 'gm').map((s) => s.id);
     this.listEl.innerHTML = '';
     this.rows = [];
+    // GameMaster: one row on top, outside the groups (no archive, no delete)
+    const g = this.hub.gm();
+    if (!q || 'gamemaster'.includes(q) || (g && match(g))) {
+      const row = document.createElement('div');
+      row.className = `sw-row sw-gmaster${g && g.id === this.focused() ? ' current' : ''}`;
+      row.dataset.state = g ? g.state : 'idle';
+      row.innerHTML = `<span class="sw-key">0</span><span class="stab-sigil gmaster-sigil">${ic('gm')}</span><span class="sw-body"><span class="sw-title"></span><span class="sw-act"></span></span><span class="sw-meta"></span><span class="stab-state">${g ? stateNode(g) : ''}</span>`;
+      row.querySelector('.sw-title').textContent = t('gmaster.sw.row');
+      row.querySelector('.sw-title').dataset.current = t('ses.sw.current');
+      row.querySelector('.sw-act').textContent = !g ? t('gmaster.sw.none') : g.gm && g.gm.shown === false ? t('gmaster.sw.hidden') : activityText(g);
+      if (g) row.querySelector('.sw-meta').textContent = `📁 ${g.folder} · 🤖 ${g.modelLabel} · ${t('ses.sw.turns', { n: g.turns })} · ${ago(g.updatedAt)}`;
+      row.addEventListener('click', () => {
+        this.close();
+        this.onGm();
+      });
+      this.listEl.appendChild(row);
+      this.rows.push({ id: g ? g.id : null, el: row, s: g, gm: true });
+    }
     for (const g of GROUPS) {
       const items = all.filter((s) => g.test(s) && match(s));
       if (!items.length) continue;
@@ -544,7 +613,8 @@ export class Switcher {
       const r = this.rows[this.sel];
       if (r) {
         this.close();
-        this.onSelect(r.id);
+        if (r.gm) this.onGm();
+        else this.onSelect(r.id);
       }
     } else if (e.key === 'Escape') {
       e.preventDefault();
@@ -553,7 +623,7 @@ export class Switcher {
     } else if (e.key === 'F2') {
       e.preventDefault();
       const r = this.rows[this.sel];
-      if (r) inlineEdit(r.el.querySelector('.sw-title'), r.s.title, (v) => this.onRename(r.id, v));
+      if (r && !r.gm) inlineEdit(r.el.querySelector('.sw-title'), r.s.title, (v) => this.onRename(r.id, v));
     }
   }
 }

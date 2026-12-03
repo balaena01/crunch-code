@@ -121,9 +121,14 @@ export function modeDecision(mode, tool) {
   return null;
 }
 // the same for a request: one that names the app's data folder (details.sensitive) is decided by READ (refused) and
-// FULL (let through) only; ASK and EDIT ask
+// FULL (let through) only; ASK and EDIT ask.
+// GameMaster's tools (server/gm/tools.js): details.asEdit = an everyday one, decided like a file edit (EDIT and FULL
+// let it through); details.alwaysAsk = a dangerous one (a child set to FULL, a session deleted): never decided by a
+// mode, an ALWAYS or CRUNCH_AUTO_APPROVE, always asked (and a card of another session only opens it)
 function decideByMode(mode, tool, details) {
+  if (details && details.alwaysAsk) return null;
   if (details && details.sensitive && mode !== 'read' && mode !== 'full') return null;
+  if (details && details.asEdit && mode === 'edit') return 'allow';
   return modeDecision(mode, tool);
 }
 
@@ -342,7 +347,7 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   if (fenced) return refuseFenced({ id, tool, emit, details, scope, onBlocked, fenced });
   const guard = guardOf(scope, details);
   if (guard && guard.hits.length) return checkProhibited({ id, tool, emit, signal, details, scope, mode, cap, autoReason, onBlocked });
-  if (details.risk === 'high') noAlways = true;
+  if (details.risk === 'high' || details.alwaysAsk) noAlways = true;
   const entries = entriesFor(tool, details);
   if (!entries) noAlways = true; // a command whose heads are unknown: asked every time
   const key = scope ? `${scope}:${id}` : String(id);
@@ -355,7 +360,7 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   }
   const trusted = always.get(scope);
   const covered = !noAlways && !!trusted && entries.every((e) => trusted.has(e.key));
-  if ((autoApprove && details.risk !== 'high' && !details.sensitive) || covered) {
+  if ((autoApprove && details.risk !== 'high' && !details.sensitive && !details.alwaysAsk) || covered) {
     const decision = noAlways ? 'allow' : 'always';
     emit({ type: 'approval.auto', id: key, tool, reason: autoApprove ? 'CRUNCH_AUTO_APPROVE' : 'always', decision, ...pub });
     return Promise.resolve(decision);
@@ -363,7 +368,7 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   // waiting.entries: what would let it through by "always" later (null: it never rides on "always")
   let waiting = null;
   return new Promise((resolve) => {
-    waiting = { resolve, tool, scope, cap, risk: details.risk || 'medium', sensitive: !!details.sensitive, entries: noAlways ? null : entries, passedBy: null };
+    waiting = { resolve, tool, scope, cap, risk: details.alwaysAsk ? 'high' : details.risk || 'medium', sensitive: !!details.sensitive, alwaysAsk: !!details.alwaysAsk, asEdit: !!details.asEdit, entries: noAlways ? null : entries, passedBy: null };
     pending.set(key, waiting);
     emit({ type: 'approval.request', id: key, tool, ...(noAlways ? { noAlways: true } : {}), ...pub });
     const onAbort = () => {
@@ -479,7 +484,8 @@ export function applyMode(scope, mode) {
       n++;
       continue;
     }
-    const d = decideByMode(narrow(mode, p.cap), p.tool, { sensitive: p.sensitive });
+    // (GameMaster's dangerous requests, alwaysAsk, stay: a mode never answers them)
+    const d = decideByMode(narrow(mode, p.cap), p.tool, { sensitive: p.sensitive, alwaysAsk: p.alwaysAsk, asEdit: p.asEdit });
     if (!d) continue;
     pending.delete(key);
     p.resolve(d);

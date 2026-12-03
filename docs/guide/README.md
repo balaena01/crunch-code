@@ -14,6 +14,7 @@ Crunch Code の説明書。話題ごとにファイルを分けた。入口の�
 - [start.md](start.md): 起動、スマホから使う（Tailscale）、スマホに通知（Web Push）、環境変数の一覧
 - [play.md](play.md): 遊び方（打鍵・送信・キー）、作業中に指示を送る（次に回す・今伝える・聞く）
 - [sessions.md](sessions.md): 新しいセッション、OPTIONS → MODELS、連携ハーネス（USAGE も）、AI が読むもの、セッション、OPTIONS、画面の言語、入力、キャラ作り、LOG に出る画像
+- [gamemaster.md](gamemaster.md): GameMaster（ほかのセッションを作る・送る・見張るセッション）、知らせ、できないこと
 - [approvals.md](approvals.md): 許可モード、承認（BOSS ENCOUNTER・ALWAYS の範囲・別のセッションのカード・作業場所）、ルールと禁則事項
 - [party.md](party.md): オーケストレーター（PARTY / RAID）、窓口、カーネル、Swarm
 - [extensions.md](extensions.md): 装備（MCP サーバー）、スキル

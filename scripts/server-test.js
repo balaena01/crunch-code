@@ -29,6 +29,7 @@ import { inflightUnitChecks, inflightServerChecks, inflightCharacterChecks, infl
 import { diagnosticsUnitChecks, diagnosticsServerChecks } from './lib/diagnostics-checks.mjs';
 import { keyFileUnitChecks, keysServerChecks } from './lib/keys-checks.mjs';
 import { questionUnitChecks, questionServerChecks, questionRestartPrepare, questionRestartChecks, questionStats } from './lib/question-checks.mjs';
+import { gmUnitChecks, gmServerChecks, gmRestartChecks, gmStats } from './lib/gm-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -529,6 +530,8 @@ if (!record) await skillsUnitChecks({ check });
 if (!record) await inflightUnitChecks({ check, tmp });
 // 1a''''''. the choice cards: their shapes, the waiting cards, each harness with its fake (scripts/lib/question-checks.mjs)
 if (!record) await questionUnitChecks({ check, tmp });
+// 1a'''''''. GameMaster: its tools and levels, text from other sessions as data, the kits (scripts/lib/gm-checks.mjs)
+if (!record) await gmUnitChecks({ check });
 // 1a'''''. the diagnostics: what is taken out of the text (scripts/lib/diagnostics-checks.mjs)
 if (!record) await diagnosticsUnitChecks({ check });
 
@@ -701,7 +704,7 @@ let serverOut = ''; // everything the test servers printed (a Swarm agent's toke
 // more: env for this start only (the GOALS check turns the goals on: CRUNCH_TEST_GOALS)
 // FAKE_SWARM_DUMP: where the fake CLIs keep the Swarm tokens they were given (the test looks for them elsewhere)
 async function startServer(more = {}) {
-  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', FAKE_SWARM_DUMP: path.join(tmp, 'swarm-dump'), ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_TEST_SWARM_LIMIT_MS: '1500', CRUNCH_TEST_BG_WAIT_MS: '300' };
+  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', FAKE_SWARM_DUMP: path.join(tmp, 'swarm-dump'), ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_TEST_SWARM_LIMIT_MS: '1500', CRUNCH_TEST_BG_WAIT_MS: '300', CRUNCH_TEST_GM_BATCH_MS: '300' };
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   server.stderr.on('data', (d) => (err += d));
@@ -2431,6 +2434,8 @@ await diagnosticsServerChecks({ check, request, sleep, tmp });
 await keysServerChecks({ check, request, sessionTurn, said, sleep, tmp });
 // ── 7m. the choice cards: a card from the mock, Claude Code and Codex, answered from the LOG or the input box (scripts/lib/question-checks.mjs) ──
 await questionServerChecks({ check, request, sse, sleep, tmp });
+// ── 7n. GameMaster: the session that runs the other sessions (scripts/lib/gm-checks.mjs) ──
+const gmId = await gmServerChecks({ check, request, sleep, tmp, dataDir });
 
 // ── 7c. the character studio (GUILD → CHARACTERS): fake Codex draws, fake Grok joins a draw-off ──
 {
@@ -2671,7 +2676,9 @@ check(after && after.session.state === 'error' && after.session.summaryKey === '
 await inflightRestartChecks(inflightMark, { check, request, sleep, dataDir });
 // the choice card cut off by the restart is closed as aborted (the check removes the session)
 await questionRestartChecks(questionMark, { check, request });
-const list = (await request('GET', '/api/sessions')).json.sessions;
+// GameMaster is still there (it cannot be deleted: the list below leaves it out)
+await gmRestartChecks(gmId, { check, request });
+const list = (await request('GET', '/api/sessions')).json.sessions.filter((x) => x.kind !== 'gm');
 check(list.length === 2 && list[0].id === A.id && list[0].title === 'ログイン修正' && list[0].turns === 2, `sessions persist across restarts: ${JSON.stringify(list.map((x) => [x.title, x.turns, x.state]))}`);
 {
   // ALWAYS is kept with the session: it is still there after the restart, and taking one back is kept too
@@ -2734,6 +2741,7 @@ console.log(`  events: ${events.length}, approvals: ${requests.map((e) => `${e.t
 console.log(`  sessions: A ${[...new Set(seA)].join('→')}, B interrupted → ${after && after.session.state}`);
 console.log(`  prompts sent while a turn runs: ${inflightStats.checks} checks, ${inflightStats.failed} failed (scripts/lib/inflight-checks.mjs)`);
 console.log(`  choice cards: ${questionStats.checks} checks, ${questionStats.failed} failed (scripts/lib/question-checks.mjs)`);
+console.log(`  GameMaster: ${gmStats.checks} checks, ${gmStats.failed} failed (scripts/lib/gm-checks.mjs)`);
 if (failures.length) {
   console.error(`\n✗ ${failures.length} server check(s) failed:\n- ${failures.join('\n- ')}`);
   process.exit(1);

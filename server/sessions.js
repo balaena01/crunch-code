@@ -50,6 +50,8 @@ import { toolDiff } from './diffs.js';
 import { msg } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 import { askUser, answerQuestion, pendingQuestions, forgetQuestions } from './questions.js';
+import { gmRules, noticeView } from './gm/prompts.js';
+import { reminder } from './prompt.js';
 
 // key + vars (server/i18n.js) let the response be written in the requester's language
 export class HttpError extends Error {
@@ -155,6 +157,10 @@ function sanitizeDisplay(d = {}) {
   const stage = Math.max(0, Math.min(6, Math.floor(Number(info.stage) || 0)));
   return {
     text: String(d.text || '').slice(0, 20000),
+    // from: who sent it when it was not the user typing: 'gm' (GameMaster's task), 'notice' (GameMaster woken)
+    ...(d.from === 'gm' || d.from === 'notice' ? { from: d.from } : {}),
+    // GameMaster's notices as data (server/gm/prompts.js noticeView): the page words them in its language
+    ...(d.from === 'notice' && Array.isArray(d.notices) ? { notices: noticeView(d.notices) } : {}),
     info: { power: Number(info.power) || 0, mult: Number(info.mult) || 1, lines: Number(info.lines) || 0, ...(stage ? { stage } : {}) },
     attachments: (Array.isArray(d.attachments) ? d.attachments : []).slice(0, 8).map((a) => ({
       kind: a.kind === 'image' ? 'image' : 'file',
@@ -316,6 +322,10 @@ function makeInbox() {
   };
 }
 
+// how many tool calls of a turn changed a file (GameMaster's notice says it)
+const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'write_file', 'edit_file', 'apply_patch']);
+const fileChanges = (events) => (Array.isArray(events) ? events.filter((e) => e.type === 'tool.call' && FILE_TOOLS.has(e.name)).length : 0);
+
 // one signal that aborts when any of these does (Node 16 has no AbortSignal.any)
 function anySignal(signals) {
   const ac = new AbortController();
@@ -395,6 +405,7 @@ export class SessionStore {
     this.battle = null; // the shared battle of every session (server/battle.js), set by index.js
     this.progress = null; // Cr, levels, the SHOP, STREAK, the TOOL DEX (server/progress.js), set by index.js
     this.swarm = null; // the Swarm host (server/swarm/host.js): a Swarm runs as one turn, set by index.js
+    this.gm = null; // GameMaster (server/gm/host.js): its turns' tools, and the notices of the sessions it watches, set by index.js
     this.sessions = new Map();
     this.runs = new Map();
     this.subs = new Set();
@@ -567,6 +578,11 @@ export class SessionStore {
       runKind: run ? run.kind || 'turn' : null,
       running: run ? { turnId: run.turnId, startedAt: run.startedAt, origin: run.origin || null } : null,
       kind: s.kind || 'chat',
+      // GameMaster (server/gm/host.js): on its own session, its state (shown, wake, held notices); on the others,
+      // whether it made them (gmBy) or watches them
+      ...(s.kind === 'gm' && this.gm ? { gm: this.gm.view() } : {}),
+      ...(s.gmBy ? { gmBy: { at: s.gmBy.at } } : {}),
+      ...(this.gm && s.kind !== 'gm' && this.gm.watching(s.id) ? { gmWatched: true } : {}),
       character: s.character || null,
       // a skill session: the session it was started from, and its skill (server/skills/smith.js view)
       parent: s.parent || null,
@@ -704,13 +720,15 @@ export class SessionStore {
     return s;
   }
 
-  create({ title, workspace, modelRef, effort, permission, orch, register = true } = {}) {
-    const orchSet = orch ? cleanOrch(ORCH_OFF, orch) : { ...ORCH_OFF };
-    const ws = workspace ? (register ? this.settings.addWorkspace(workspace, { last: true }) : workspace) : this.settings.lastWorkspace;
+  // kind 'gm': GameMaster (server/gm/host.js start; never from POST /api/sessions). quiet: the user's defaults (the
+  // last folder, model and permission) stay as they are (a session GameMaster makes)
+  create({ title, workspace, modelRef, effort, permission, orch, register = true, kind = null, quiet = false } = {}) {
+    const orchSet = orch && kind !== 'gm' ? cleanOrch(ORCH_OFF, orch) : { ...ORCH_OFF };
+    const ws = workspace ? (register && !quiet ? this.settings.addWorkspace(workspace, { last: true }) : path.resolve(workspace)) : this.settings.lastWorkspace;
     if (!dirOk(ws)) throw httpError(400, 'err.folderNotFound', { path: ws });
     const picked = modelRef && this.settings.resolve(modelRef) ? modelRef : null;
-    if (picked) this.settings.setDefaultModel(picked, effort);
-    if (PERMISSION_MODES.includes(permission)) this.settings.setDefaultPermission(permission); // FULL is not remembered
+    if (picked && !quiet) this.settings.setDefaultModel(picked, effort);
+    if (PERMISSION_MODES.includes(permission) && !quiet) this.settings.setDefaultPermission(permission); // FULL is not remembered
     const ref = picked || this.settings.defaultModel;
     this.seq++;
     const now = Date.now();
@@ -743,14 +761,23 @@ export class SessionStore {
       running: null,
       partial: null,
     };
+    if (kind === 'gm') s.kind = 'gm';
     this.sessions.set(s.id, s);
     this.save(s, true);
     this.broadcast(s);
     return s;
   }
 
+  // quiet: the user's default model and permission stay (a change GameMaster makes, server/gm/tools.js)
   patch(id, body = {}) {
     const s = this.get(id);
+    const quiet = body.quiet === true;
+    // GameMaster (server/gm/host.js): never archived, its permission is edit or full, no PARTY
+    if (s.kind === 'gm') {
+      if (body.archived === true) throw httpError(409, 'err.gm.archive');
+      if (typeof body.permission === 'string' && !['edit', 'full'].includes(body.permission)) throw httpError(400, 'err.gm.permission');
+      if (body.orch !== undefined) throw httpError(400, 'err.gm.party');
+    }
     if (typeof body.title === 'string') {
       const t = short(body.title, 40);
       if (t) {
@@ -774,11 +801,11 @@ export class SessionStore {
       if (!m) throw httpError(400, 'err.modelUnknown', { ref: body.modelRef });
       s.modelRef = body.modelRef;
       s.effort = m.efforts && m.efforts.includes(body.effort) ? body.effort : null;
-      this.settings.setDefaultModel(s.modelRef, s.effort);
+      if (!quiet) this.settings.setDefaultModel(s.modelRef, s.effort);
     } else if (body.effort !== undefined) {
       const m = this.settings.resolve(s.modelRef);
       s.effort = m && m.efforts && m.efforts.includes(body.effort) ? body.effort : null;
-      this.settings.setDefaultModel(s.modelRef, s.effort);
+      if (!quiet) this.settings.setDefaultModel(s.modelRef, s.effort);
     }
     if (typeof body.workspace === 'string') {
       // a session's folder is fixed once it has worked there; it can be set while empty or re-pointed if the folder vanished
@@ -809,7 +836,7 @@ export class SessionStore {
     if (typeof body.permission === 'string') {
       if (!PERMISSION_MODES.includes(body.permission)) throw httpError(400, 'err.permission');
       s.permission = body.permission;
-      this.settings.setDefaultPermission(body.permission); // FULL is not remembered
+      if (!quiet) this.settings.setDefaultPermission(body.permission); // FULL is not remembered
       applyMode(id, body.permission); // a waiting boss that the new mode decides is answered now
     }
     this.save(s);
@@ -827,6 +854,7 @@ export class SessionStore {
 
   remove(id) {
     const s = this.get(id);
+    if (s.kind === 'gm') throw httpError(409, 'err.gm.delete');
     if (this.runs.has(id)) throw httpError(409, 'err.deleteRunning');
     this.sessions.delete(id);
     clearTimeout(this.timers.get(id));
@@ -865,6 +893,10 @@ export class SessionStore {
     if (this.runs.has(id)) throw httpError(409, 'err.turnRunning');
     if (s.kind === 'character') return this.startStudioTurn(s, { content, display, character }, { uiLang });
     if (content == null || (typeof content !== 'string' && !Array.isArray(content))) throw new HttpError(400, 'content must be a string or an array of parts');
+    // GameMaster (server/gm/host.js): a prompt of the user's starts the wake count again and carries the held notices.
+    // Notices are not the user's: a wake, or notices its last turn never read (they came back through the queue)
+    const isGm = s.kind === 'gm' && !!this.gm;
+    if (isGm && origin !== 'notice' && !(display && display.from === 'notice')) content = this.gm.userTurn(content);
     s.wsOk = dirOk(s.workspace);
     if (!s.wsOk) throw httpError(409, 'err.workFolderPickAgain', { path: s.workspace });
     let model = this.settings.resolve(s.modelRef);
@@ -897,7 +929,9 @@ export class SessionStore {
     let ctxEvent = null;
     const addContext = () => {
       const ctx = model.provider === 'harness' ? { add: [], event: null } : contextUpdate(s.messages, s.workspace, new Date(), kit);
-      s.messages.push(...ctx.add, { role: 'user', content });
+      // GameMaster on our loop: its rules once per conversation, as a reminder (a harness gets them as system text)
+      const gmRulesMsg = isGm && model.provider !== 'harness' && !s.messages.some((m) => m._kind === 'gm-rules') ? [{ role: 'user', _kind: 'gm-rules', content: reminder(gmRules({ tools: 'direct' })) }] : [];
+      s.messages.push(...ctx.add, ...gmRulesMsg, { role: 'user', content });
       ctxEvent = ctx.event;
     };
     // (a skill session starts from words the server wrote: no prohibition suggestions there)
@@ -929,12 +963,14 @@ export class SessionStore {
       gate: null,
       orch: null,
       uiLang, // the language of the page that sent it (the BOSS's one-line description is written in it)
-      origin: origin === 'queue' ? 'queue' : null,
+      // 'notice': GameMaster woken by the notices of the sessions it watches (server/gm/host.js)
+      origin: origin === 'queue' || origin === 'notice' ? origin : null,
       inbox: null, // B: steers for this turn, when it can read them (set below, before the first broadcast)
     };
     // a Swarm (🐝): mode 'swarm', or the session's PARTY setting on SWARM (server/swarm/host.js)
-    const swarmTurn = !!this.swarm && s.kind !== 'skill' && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
-    const orchestrate = !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
+    // (GameMaster's turns are never a RAID or a Swarm: it starts those in other sessions)
+    const swarmTurn = !!this.swarm && s.kind !== 'skill' && !isGm && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
+    const orchestrate = !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && !isGm && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
     if (orchestrate) {
       run.kind = 'orch';
       run.activity = '⚑ RAID…';
@@ -1014,7 +1050,9 @@ export class SessionStore {
           await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask', equipFor: (ws, ids) => (this.equipments ? this.equipments.kit(ids && ids.length ? ids : this.equippedOf(s), { workspace: ws }) : null) });
         } else {
           // ask: the AI's choice cards wait for the user in this turn (a RAID, a Swarm and the desk get none)
-          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: kit, scratch: this.scratchOf(s), notice, inbox: run.inbox, ask: (q) => this.ask(s, run, q) });
+          // GameMaster: its tools (MCP for a harness, direct for our loop and the mock), its rules, its approvals
+          const gmSet = isGm ? this.gm.turnSetup(s, run, { model, kit, approve, uiLang }) : null;
+          await this.runner({ messages: s.messages.slice(), emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), notice, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system } : {}) });
         }
       } catch (err) {
         if (!run.ac.signal.aborted) emit({ type: 'error', message: err && err.key ? msg(uiLang, err.key, err.vars || {}) : String((err && err.message) || err) });
@@ -1073,6 +1111,25 @@ export class SessionStore {
       if (this.runs.get(s.id) === run) this.onEvent(s, run, { t: Date.now(), ...ev });
     };
     return askUser({ scope: s.id, id: String(q.id || `ask-${Date.now().toString(36)}`), source: q.source || 'agent', model: q.model || (run.model ? run.model.label : null), title: q.title || '', questions: q.questions, emit, signal });
+  }
+
+  // GameMaster's notices told to its running turn (server/gm/host.js deliver): a LOG line (a steer marked as a notice)
+  // and the words in its inbox, read at its next step
+  // notices: the same items as data (server/gm/prompts.js noticeView), worded by the page in its own language
+  tellNotice(s, run, text, notices = []) {
+    const id = queueId();
+    this.onEvent(s, run, { t: Date.now(), type: 'steer', id, text: text.slice(0, 4000), from: 'notice', notices });
+    run.inbox.push({ id, content: text, text, display: { text, from: 'notice', notices, info: { power: 0, mult: 1, lines: 0 }, attachments: [] }, uiLang: run.uiLang || 'ja', createdAt: Date.now() });
+  }
+
+  // what happened in a session, for GameMaster (it keeps the ones it made or watches)
+  childNote(s, kind, info) {
+    if (!this.gm) return;
+    try {
+      this.gm.onChild(s, kind, info);
+    } catch (err) {
+      console.warn(`  ! GameMaster notice: ${short(err && err.message, 200)}`);
+    }
   }
 
   // POST /api/sessions/:id/question { id, answers?, notes?, chat?, skip? } → { ok, how }
@@ -1496,6 +1553,10 @@ export class SessionStore {
         run.activity = `${warn ? '☣' : '☠'} ${ev.tool} ${short(ev.target, 40)}`.trim(); // the browser words it from meta.pending
         urgent = true;
         if (!ev.again) this.alert(s, 'boss', { tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''), target: short(ev.target, 40), ...(warn ? { prohibited: short((warn.hits[0] && warn.hits[0].text) || '', 80), builtin: warn.hits[0] && warn.hits[0].builtin ? warn.hits[0].id : null } : {}) });
+        if (!ev.again) {
+          const detail = `${String(ev.tool || '').replace(/^(use_equipment|mcp):/, '')} ${short(ev.target, 60)}`.trim();
+          this.childNote(s, 'boss', { what: `${warn ? 'a prohibition warning' : 'a BOSS (approval)'} for ${detail}`, wk: warn ? 'warning' : 'approval', detail });
+        }
         // the backstage model's one line on what the command does (server/boss-line.js): after this event, never
         // inside it, and only into the turn that is still running
         if (!warn && !ev.again && this.bossLines) {
@@ -1529,6 +1590,7 @@ export class SessionStore {
         run.activity = `? ${short(first, 60)}`.trim();
         urgent = true;
         this.alert(s, 'boss', { tool: '?', target: short(first, 40), question: short(first, 80) });
+        this.childNote(s, 'boss', { what: `a choice card: "${short(first, 80)}"`, wk: 'card', detail: short(first, 80) });
         break;
       }
       case 'question.resolved':
@@ -1564,6 +1626,7 @@ export class SessionStore {
         run.activity = '⚑ PARTY SELECT';
         urgent = true;
         this.alert(s, 'party', {});
+        this.childNote(s, 'boss', { what: 'PARTY SELECT (a RAID waits for the user to form its party)', wk: 'party' });
         break;
       case 'orch.party.resolved':
       case 'orch.party':
@@ -1582,6 +1645,7 @@ export class SessionStore {
         urgent = true;
         // a phone notification with the BOSS switch, in its own words
         this.alert(s, 'boss', { rules: ((ev.gate && ev.gate.candidates) || []).length });
+        this.childNote(s, 'boss', { what: 'the review of the prohibition suggestions', wk: 'review' });
         break;
       case 'rules.scan.end':
       case 'rules.review.resolved':
@@ -1659,6 +1723,7 @@ export class SessionStore {
     if (outcome === 'error' && run.origin === 'queue' && !run.answer.trim() && !run.tools && !run.raid && Array.isArray(s.queue) && s.queue.length) {
       s.queueHold = { at: Date.now(), turnId: run.turnId, error: short(run.error || '', 200) };
       this.onEvent(s, run, { t: Date.now(), type: 'queue.held', error: s.queueHold.error, n: s.queue.length });
+      this.childNote(s, 'held', { error: s.queueHold.error });
     }
     // a harness whose answers carried no words hears next turn which actions a prohibition stopped
     if (run.reasonsLater && Array.isArray(run.blocked) && run.blocked.length) s.blockedNotes = run.blocked.slice(-5);
@@ -1724,6 +1789,14 @@ export class SessionStore {
         console.warn(`  ! skill session: ${short(err && err.message, 200)}`);
       }
     }
+    // GameMaster: its own turn ended (its token closes; held notices may wake it now), or a session it watches did
+    if (s.kind === 'gm' && this.gm) {
+      try {
+        this.gm.turnEnded(s, run, outcome);
+      } catch (err) {
+        console.warn(`  ! GameMaster: ${short(err && err.message, 200)}`);
+      }
+    } else this.childNote(s, 'end', { outcome, ms: endedAt - run.startedAt, files: fileChanges(run.events) });
     // A: the next queued prompt, once everyone has heard this turn end. STOP keeps the queue as it is; so does a
     // hold (queueHold)
     if ((outcome === 'ok' || outcome === 'error') && !s.queueHold && Array.isArray(s.queue) && s.queue.length) setImmediate(() => this.sendNext(s));
@@ -1741,6 +1814,7 @@ export class SessionStore {
     this.save(s, true);
     const out = { ...ev, type: ev.type, sessionId, turnId };
     for (const res of this.subs) writeSSE(res, out);
+    if (ev.type === 'skill.candidate' && !ev.again) this.childNote(s, 'skill', { name: short((ev.candidate && (ev.candidate.title || ev.candidate.name)) || '', 60) });
     return true;
   }
 
