@@ -1,0 +1,6 @@
+PARTS: Face, hair and neck hardware | Marbled iris and heavy eyelid | Patchwork shirt and chest strap | Right steampunk sleeve | Left organic sleeve
+COUNT 1: hanging rings per choker | reference 1 (checklist) | new 1 | SAME
+COUNT 2: colours per iris | reference 3 (checklist) | new 3 | SAME
+COUNT 3: tabs in front fastening assembly | reference 2 (checklist) | new 2 | SAME
+COUNT 4: connector strips per sleeve | reference 4 (checklist) | new 4 | SAME
+COUNT 5: connector strips per sleeve | reference 4 (checklist) | new 5 | DIFF

@@ -1,0 +1,93 @@
+{
+  "id": "elena",
+  "name": "エレナ",
+  "romaji": "Elena",
+  "description": "中性キャラ、等身はVRCアバターでよくある等身、アニメキャラ等身\n髪の毛は白にインナーカラーオレンジ、髪形はセミロング\n肌色は白、瞳の色はオレンジと黄緑、青のマーブル\nジト目。体つきは細目。服装は白と黒のパッチワークの半そでシャツ。ただし、半そで部分から、細い布4枚で結合されたブカブカの長袖あり。ここは右手はSteampunkな袖、左手は宇宙生物的な袖。ズボンは黒のぶかぶかじーぱん。白のベルトが大きく目立つ。左足だけ腰と同じベルトが7個、裾まで不規則についている。靴はでかめの黒ブーツ。全体的に白黒ベースな服装。",
+  "about": "",
+  "refs": [
+    "ref/d7c322fc-9110-4077-a98c-abc6a488.png"
+  ],
+  "look": "Elena is a slender, pale-skinned, androgynous anime character with standard avatar proportions, a delicate face, a small mouth and heavy-lidded eyes. Both irises contain marbled orange, yellow-green and cyan-blue. Shaggy, layered white hair has long face-framing bangs, a curved crown tuft and vivid orange underlayers exposed around the ears and nape; the longest locks approach the shoulders. Dark metallic hair clips, ear piercings and dangling chain ornaments decorate the sides. The outfit consists of an oversized black-and-white patchwork collared shirt, a black neck strap with silver hardware and a hanging ring, and a dark diagonal buckled chest strap. Narrow black connectors suspend oversized detached sleeves beneath the short sleeves: the right is black with antique-brass gears, straps, chains and charms; the left has pale white-lilac organic structures, blue cavities and hanging tendrils over pale fabric. Loose, distressed black jeans carry a broad white waist belt, metal hip rings, chains and small dangling ornaments, with additional irregular white belts exclusively down the left leg. Oversized black lace-up boots have buckled shafts, silver hardware, reinforced panels and thick segmented platform soles.",
+  "details": [
+    "Keep the face androgynous and the body slim, with ordinary anime avatar proportions; the oversized sleeves, trousers and boots provide most of the silhouette's bulk.",
+    "Hair is white on the outside and orange underneath, especially behind the ears and across the nape. Preserve the uneven neck-to-shoulder layers, long crossing bangs and curved crown tuft.",
+    "Both eyes contain orange, yellow-green and cyan-blue within each iris; this is marbling, not a different solid colour for each eye. The upper eyelids remain low and nearly horizontal.",
+    "The shirt uses large, irregular black-and-white patches rather than a regular checkerboard. The wearer's right collar point is black, the left collar point is white, and the left chest has a black flap pocket.",
+    "Shirt fasteners: two distinct horizontal fastening tabs are visible on the front; two short tabs are stacked together near the back hem. Tiny placket buttons and seam rivets cannot be counted reliably.",
+    "Neck hardware: the frontal full-body view shows one small circular fitting above one larger hanging ring; the portrait depicts a rectangular choker buckle above the larger ring. The dark chest strap descends from the right shoulder toward the left hip.",
+    "Each detached sleeve is specified to use four narrow connector strips. Three strips are visible in the isolated connector detail; exposed upper-arm gaps must remain between the short sleeves and oversized lower sleeves.",
+    "The right sleeve is black with brass-coloured open gears, brown-black straps and dangling chains. The left sleeve is pale lilac-white with branching organic ribs, rounded openings, blue interiors and long narrow drips; preserve this anatomical left/right assignment.",
+    "The waist has one broad white belt with one rectangular buckle. The frontal waist detail shows two large hanging hip rings, one on each side, with chains and small charms below.",
+    "Left-leg belt counts visible in the drawings: front full-body six wraps, grouped as two high on the thigh, one above the knee and three farther down; side three clear wraps; rear three clear white wraps plus one possible darkened upper wrap. The isolated leg detail shows four. Loose belt tails are not additional wraps.",
+    "Only the left trouser leg carries the repeated white belts, with irregular spacing and angles, punched holes and rectangular metal buckles. The right leg has the prominent torn knee opening and remains free of these white wraps.",
+    "Each boot has three narrow black shaft buckle straps, clearest in the side and rear views; the front shaft tops are partly covered by trouser cuffs. Preserve front lacing, oversized rounded toes, silver panels and deeply divided platform soles."
+  ],
+  "compare": [
+    {
+      "label": "Face, hair and neck hardware",
+      "ref": "ref/d7c322fc-9110-4077-a98c-abc6a488.png",
+      "box": [
+        0,
+        0,
+        346,
+        605
+      ]
+    },
+    {
+      "label": "Marbled iris and heavy eyelid",
+      "ref": "ref/d7c322fc-9110-4077-a98c-abc6a488.png",
+      "box": [
+        0,
+        607,
+        346,
+        182
+      ]
+    },
+    {
+      "label": "Patchwork shirt and chest strap",
+      "ref": "ref/d7c322fc-9110-4077-a98c-abc6a488.png",
+      "box": [
+        399,
+        150,
+        242,
+        253
+      ]
+    },
+    {
+      "label": "Right steampunk sleeve",
+      "ref": "ref/d7c322fc-9110-4077-a98c-abc6a488.png",
+      "box": [
+        1079,
+        219,
+        167,
+        446
+      ]
+    },
+    {
+      "label": "Left organic sleeve",
+      "ref": "ref/d7c322fc-9110-4077-a98c-abc6a488.png",
+      "box": [
+        1249,
+        219,
+        173,
+        446
+      ]
+    },
+    {
+      "label": "Front left-leg belts and boot",
+      "ref": "ref/d7c322fc-9110-4077-a98c-abc6a488.png",
+      "box": [
+        515,
+        448,
+        217,
+        561
+      ]
+    }
+  ],
+  "personality": "Reserved and quietly defiant, Elena keeps a sleepy, unimpressed gaze even during action. Use relaxed shoulders, slight head tilts and restrained mouth movements.",
+  "attack": "Elena thrusts the left organic sleeve forward, sending a short cyan-lilac tendril lash toward the target while its hanging strands trail behind.",
+  "skill": "1 Elena lowers into a loose stance and raises the right gear-covered sleeve, 2 amber sparks gather around the brass gears as the left sleeve's blue cavities brighten, 3 Elena sweeps the left arm outward and releases a curling cyan-lilac energy wave, 4 the wave breaks into blue motes and orange sparks as both oversized sleeves settle and the half-lidded expression returns.",
+  "notes": "All left/right directions refer to Elena's own body. Preserve the asymmetry when drawing different facings: mechanical sleeve on the right, organic sleeve and repeated leg belts on the left. The owner's intended construction is seven left-leg belts and four connector strips per sleeve; the visible reference counts are recorded separately above. At pixel scale, retain the orange hair underlayer, heavy eyelids, arm gaps, contrasting sleeve silhouettes and white belt rhythm. Keep the organic sleeve's fabric backing and the exposed pale fingertips. Personality and combat effects are proposed animation directions rather than confirmed reference features. Starting palette sampled from the reference: outline #201E1C, charcoal #3E3B3C, hair/white cloth #E3D9D9, skin #DFD1CF, orange #D68447, brass #96724D, lavender #B3ADBF, cyan #86AAA9, muted yellow-green #BDB389, silver #9C9596. Use #201E1C for outlines, never pure black.",
+  "backend": "codex",
+  "doubts": []
+}

@@ -1,0 +1,24 @@
+Saved [raw/cutin-peak.png](art/characters/elena/raw/cutin-peak.png) — **1254 × 1254 pixels**. **3 generations**, kept #3.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. OK
+7. OK
+8. OK
+9. SKIP: not in the frame
+10. SKIP: not in the frame
+11. SKIP: not in the frame
+12. SKIP: not in the frame
+
+Requested wide-eye/upright-tuft overrides applied. Remaining technical faults: inconsistent pixel grid, antialiasing, over 32 colors, and faint alpha residue outside the silhouette.
+
+```text
+BOX Face, hair and neck hardware: 340 16 695 795
+BOX Marbled iris and heavy eyelid: 480 350 315 165
+BOX Patchwork shirt and chest strap: 220 642 897 575
+BOX Right steampunk sleeve: 16 466 386 628
+BOX Left organic sleeve: 865 1046 313 198
+```

@@ -1,0 +1,16 @@
+Saved [raw/arena-win.png](art/characters/elena/raw/arena-win.png) — 1536 × 1024 px. Made 3 generations; kept #3.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. WRONG: Chest-strap buckle is indistinct.
+7. WRONG: Too few clearly visible sleeve connectors.
+8. WRONG: Organic fabric backing and mechanical straps are unresolved.
+9. WRONG: Hip chains and charms are missing.
+10. WRONG: Standing frame has three white wraps instead of six.
+11. OK
+12. WRONG: Each boot shows two shaft straps instead of three.
+
+Faint background alpha, antialiasing, and more than 24 colors also remain.

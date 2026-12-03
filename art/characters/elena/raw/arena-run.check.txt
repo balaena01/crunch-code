@@ -1,0 +1,16 @@
+Saved [raw/arena-run.png](/art/characters/elena/raw/arena-run.png) — 1536 × 1024 pixels. Made 3 generations; selected #3.
+
+1. OK
+2. OK
+3. OK
+4. WRONG: White left collar and black chest pocket missing.
+5. WRONG: Two front fastening tabs missing.
+6. OK
+7. WRONG: Too few sleeve connector strips.
+8. WRONG: Sleeve assignments appear swapped between rows.
+9. OK
+10. WRONG: Leg-belt counts vary incorrectly.
+11. WRONG: Frame 2 includes a tear on the belted leg.
+12. WRONG: Boots show two buckle straps instead of three.
+
+Additional failures: softened pixel edges, more than 24 colors, and faint residual background alpha.

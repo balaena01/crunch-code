@@ -1,0 +1,16 @@
+Saved [raw/arena-cast.png](art/characters/elena/raw/arena-cast.png) — **1536 × 1024**, **3 generations**; selected generation 3.
+
+1. OK
+2. OK
+3. OK
+4. OK
+5. OK
+6. OK
+7. OK
+8. WRONG: Pale fabric backing beneath the organic sleeve is missing.
+9. WRONG: Hip chains and charms became an extra small ring.
+10. WRONG: Four visible left-leg wraps instead of six.
+11. WRONG: Belt holes are missing; spacing is too regular.
+12. WRONG: Three black shaft straps per boot are not preserved.
+
+Other remaining defects: soft edges, more than 24 colors, and faint nonzero alpha in unused cells.

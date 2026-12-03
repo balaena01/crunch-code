@@ -1,0 +1,24 @@
+Saved [raw/cutin-win.png](art/characters/elena/raw/cutin-win.png) — 1254 × 1254 pixels. Made 3 generations; selected #3.
+
+1. OK
+2. OK
+3. WRONG: Yellow-green iris marbling is too faint.
+4. WRONG: Shirt patch placement differs from the reference.
+5. OK
+6. OK
+7. WRONG: Right sleeve has three connectors; left has four.
+8. OK
+9. SKIP: not in the frame
+10. SKIP: not in the frame
+11. SKIP: not in the frame
+12. SKIP: not in the frame
+
+Real transparency verified. Pixel rules remain incorrect: 98,129 colors, antialiasing, and inconsistent pixel sizing.
+
+```text
+BOX Face, hair and neck hardware: 210 35 860 880
+BOX Marbled iris and heavy eyelid: 385 435 365 130
+BOX Patchwork shirt and chest strap: 250 775 840 465
+BOX Right steampunk sleeve: 50 760 400 485
+BOX Left organic sleeve: 850 940 345 314
+```

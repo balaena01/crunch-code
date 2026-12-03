@@ -1,0 +1,6 @@
+PARTS: Face, hair and neck hardware | Marbled iris and heavy eyelid | Patchwork shirt and chest strap | Right steampunk sleeve | Left organic sleeve
+COUNT 1: hanging rings per neck assembly | reference 1 (checklist) | new 1 | SAME
+COUNT 2: nothing to count | reference - | new - | SAME
+COUNT 3: front fastening tabs | reference 2 (checklist) | new 2 | SAME
+COUNT 4: connector strips per right sleeve | reference 4 (checklist) | new 3 | DIFF
+COUNT 5: connector strips per left sleeve | reference 4 (checklist) | new 4 | SAME
