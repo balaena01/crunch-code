@@ -1,13 +1,23 @@
-# npm test on every push and pull request: syntax, secrets, i18n, the effect simulation, the server tests
-# (fake Claude Code / Codex / Grok / Gemini, no real model and no API key). No dependencies to install.
+# npm test on every push and pull request: syntax, secrets, i18n, the effect simulation, the kernel's tests, the
+# server tests, then the RAID and Swarm tests (server-test.js --orch) and every screen at phone size. Fake Claude
+# Code / Codex / Grok / Gemini, no real model and no API key. No dependencies to install.
+# The kernel's build and its checks on Linux, Windows and macOS are in kernel.yml (only when a kernel file changes).
 name: test
 on:
   push:
+    # not on tags: a tag names a commit that was tested when it was pushed
+    branches: ['**']
   pull_request:
+permissions:
+  contents: read
+# a newer push to the same branch stops the older run
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -15,67 +25,16 @@ jobs:
           node-version: 22
       # the RAID tests commit in throwaway repositories
       - run: git config --global user.name ci && git config --global user.email ci@example.invalid
+      # the kernel pinned in kernel/release.json, from the repository's own release (gh with this run's token),
+      # put where a build would be: only when the pin is for this source and its SHA-256 matches. Otherwise a
+      # warning, and the kernel's tests and the Swarm checks are skipped (kernel.yml builds a changed kernel and runs
+      # them with it)
+      - run: node scripts/kernel-release.mjs place
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: npm test
+      # the RAID and Swarm tests (with the kernel above: the RAIDs watched by it, the Swarm through it)
+      - run: node scripts/server-test.js --orch
       # every screen at phone size in headless Chrome: nothing sticking out, scrolling sideways, cut off or
       # squeezed into vertical text (scripts/sweep.mjs, same fake AIs)
       - run: npm run sweep
-
-  # The Lean kernel (kernel/): building it checks every proof (Kernel/Audit.lean fails the build on a
-  # `sorry`). The release pinned in kernel/release.json must be byte-identical to this build when it is for this source
-  # (scripts/kernel-release.mjs verify). Then the kernel's own tests, and on Linux the RAID tests with the
-  # kernel watching every move. Releases come from kernel-release.yml.
-  kernel:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      # elan (Lean's installer), pinned and checksum-checked; it then fetches the version in kernel/lean-toolchain.
-      # The download is tried up to 5 times: GitHub's release downloads sometimes fail for a moment
-      - name: Install elan (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          curl -sSfL --retry 4 --retry-all-errors --retry-delay 5 -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
-          echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  elan.tar.gz" | sha256sum -c -
-          tar -xzf elan.tar.gz
-          ./elan-init -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Install elan (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          curl -sSfL --retry 4 --retry-all-errors --retry-delay 5 -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-aarch64-apple-darwin.tar.gz
-          echo "27af24edeace839730e8c9119783f12d5f694327d4771605021ca09db1ab0a87  elan.tar.gz" | shasum -a 256 -c -
-          tar -xzf elan.tar.gz
-          ./elan-init -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Install elan (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          curl.exe -sSfL --retry 4 --retry-all-errors --retry-delay 5 -o elan.zip https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-pc-windows-msvc.zip
-          if ((Get-FileHash elan.zip -Algorithm SHA256).Hash -ne '63F50605424284927799702347E2BDBD99D017B9D80AE083C65EE2189C4CAF75') { throw 'elan checksum mismatch' }
-          Expand-Archive elan.zip -DestinationPath elan
-          .\elan\elan-init.exe -y --default-toolchain none
-          echo "$env:USERPROFILE\.elan\bin" >> $env:GITHUB_PATH
-      - run: lake build
-        working-directory: kernel
-      - run: node scripts/kernel-release.mjs verify
-      - run: node scripts/kernel-test.mjs
-      - if: runner.os == 'Linux'
-        run: git config --global user.name ci && git config --global user.email ci@example.invalid && node scripts/server-test.js --orch
-      - id: plat
-        run: node -e "console.log('name=crunch-kernel-' + process.platform + '-' + process.arch)" >> "$GITHUB_OUTPUT"
-        shell: bash
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.plat.outputs.name }}
-          path: |
-            kernel/.lake/build/bin/crunch-kernel
-            kernel/.lake/build/bin/crunch-kernel.exe
-          if-no-files-found: error
