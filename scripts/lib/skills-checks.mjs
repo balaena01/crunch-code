@@ -319,7 +319,7 @@ async function skillsMoveChecks({ check }) {
   fs.rmSync(path.join(sk.SKILLS_DIR, 'kept'), { recursive: true, force: true });
 }
 
-// ── the home skills: reading and running pass, writing / removing / renaming always asks ──
+// ── the home skills: reading and running pass, writing / removing / renaming is the built-in prohibition ──
 async function skillsGuardChecks({ check }) {
   const sk = await import('../../server/skills/index.js');
   const { skillsHomeWrite } = await import('../../server/skills/guard.js');
@@ -347,7 +347,8 @@ async function skillsGuardChecks({ check }) {
   const repoSkill = path.join(os.tmpdir(), 'some-repo', '.crunch-code', 'skills', 'x', 'SKILL.md');
   check(!!skillsHomeWrite({ kind: 'write', paths: [path.join(d, 'SKILL.md')] }) && !!skillsHomeWrite({ kind: 'write', paths: [viaLink] }) && !!skillsHomeWrite({ kind: 'command', command: `rm -rf ${path.join(sk.SKILLS_DIR, 'my-home').replace(/\\/g, '/')}`, dialect: 'posix', cwd: os.tmpdir() }) && !skillsHomeWrite({ kind: 'write', paths: [repoSkill] }) && !skillsHomeWrite({ kind: 'command', command: 'rm -rf .crunch-code/skills/x', dialect: 'posix', cwd: path.join(os.tmpdir(), 'some-repo') }) && !skillsHomeWrite({ kind: 'write', paths: [path.join(os.tmpdir(), 'x.txt')] }) && !skillsHomeWrite({ kind: 'read', paths: [path.join(d, 'SKILL.md')] }), 'a file write in the home skills (or through a folder of links) is one; a repository\'s .crunch-code/skills, elsewhere, or a read, is not');
 
-  // the approval: asked in EDIT and in FULL, never ALWAYS (an ALWAYS answer counts once and records nothing)
+  // the approval: the built-in prohibition builtin:skills (the warning) in EDIT and in FULL, never ALWAYS (an ALWAYS
+  // answer counts once and records nothing)
   const S = 'unit-skills-home';
   const evs = [];
   const emit = (e) => evs.push(e);
@@ -361,14 +362,15 @@ async function skillsGuardChecks({ check }) {
   ap.answerApproval(`${S}:h2`, 'deny');
   const d2 = await p2;
   const auto = await ap.requestApproval({ id: 'h3', tool: 'write_file', emit, details: { target: 'a.txt', risk: 'low', op: { kind: 'write', paths: [path.join(os.tmpdir(), 'a.txt')], cwd: os.tmpdir() } }, scope: S, mode: 'edit' });
-  check(r1 && r1.noAlways && r1.risk === 'high' && Array.isArray(r1.skillsHome) && /your own skills/.test(r1.note) && d1 === 'allow' && r2 && r2.noAlways && d2 === 'deny' && auto === 'allow' && !ap.approvalState(S).always.length, `a write in the home skills asks in EDIT, a removal asks in FULL, no ALWAYS (answered ALWAYS → this once); a write elsewhere still goes through in EDIT (${JSON.stringify({ r1: r1 && { noAlways: r1.noAlways, risk: r1.risk }, d1, d2, auto })})`);
-  // the hook's check (Claude Code: a command its own settings allow): asks too; running a script there does not
+  const isSkillsWarning = (r) => !!(r && r.noAlways && r.prohibited && r.prohibited.hits[0].id === 'builtin:skills');
+  check(isSkillsWarning(r1) && d1 === 'allow' && isSkillsWarning(r2) && d2 === 'deny' && auto === 'allow' && !ap.approvalState(S).always.length, `a write in the home skills is the warning in EDIT, a removal in FULL, no ALWAYS (answered ALWAYS → this once); a write elsewhere still goes through in EDIT (${JSON.stringify({ r1: r1 && r1.prohibited && r1.prohibited.hits.map((h) => h.id), d1, d2, auto })})`);
+  // the hook's check (Claude Code: a command its own settings allow): the warning too; running a script there is not
   const p4 = ap.checkProhibited({ id: 'h4', tool: 'run_command', emit, details: { target: 'mv', risk: 'medium', op: { kind: 'command', command: `mv ${fwd} ${fwd}2`, dialect: 'posix', cwd: os.tmpdir() } }, scope: S, mode: 'full' });
   const r4 = evs.find((e) => e.type === 'approval.request' && e.id === `${S}:h4`);
   ap.answerApproval(`${S}:h4`, 'always');
   const d4 = await p4;
   const d5 = await ap.checkProhibited({ id: 'h5', tool: 'run_command', emit, details: { target: 'node', risk: 'medium', op: { kind: 'command', command: `node ${fwd}/scripts/run.mjs`, dialect: 'posix', cwd: os.tmpdir() } }, scope: S, mode: 'full' });
-  check(r4 && r4.noAlways && d4 === 'allow' && d5 === null && !ap.approvalState(S).always.length, `the hook's check asks for a move in the home skills (ALWAYS counts once), and says nothing for running a script there (${d4}, ${d5})`);
+  check(isSkillsWarning(r4) && d4 === 'allow' && d5 === null && !ap.approvalState(S).always.length, `the hook's check shows the warning for a move in the home skills (ALWAYS counts once), and says nothing for running a script there (${d4}, ${d5})`);
   ap.forgetScope(S);
 }
 
@@ -640,8 +642,8 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   const gone = await request('GET', `/api/skills/item?session=${cc.S.id}&key=${encodeURIComponent(skillKey('demo-skill'))}`);
   check(gone.status === 404, `a skill that is gone: 404 (${gone.status})`);
 
-  // the home skills from Claude Code in FULL mode: writing a SKILL.md there and removing a skill there ask (no
-  // ALWAYS), running its script does not (the PreToolUse hook sees each one first)
+  // the home skills from Claude Code in FULL mode: writing a SKILL.md there and removing a skill there are the warning
+  // of the built-in prohibition (no ALWAYS), running its script is not (the PreToolUse hook sees each one first)
   makeSkill(home, 'my-home', 'A home skill for the tests.');
   {
     const H = (await request('POST', '/api/sessions', { workspace: ws, modelRef: 'claude-code/default', permission: 'full' })).json;
@@ -649,7 +651,7 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
     await t.st.done;
     const asks = t.evs.filter((e) => e.type === 'approval.request');
     const ans = said(t);
-    check(asks.length === 2 && asks.every((e) => e.noAlways && e.risk === 'high' && Array.isArray(e.skillsHome)) && asks[0].tool === 'write_file' && asks[1].tool === 'run_command' && /Write:allow:ran \| Bash:none:ran \| Bash:deny:stopped/.test(ans), `the home skills in FULL mode: the write and the removal ask (no ALWAYS), the script runs without asking (${asks.map((e) => e.tool).join(', ')} · ${ans.slice(0, 160)})`);
+    check(asks.length === 2 && asks.every((e) => e.noAlways && e.prohibited && e.prohibited.hits[0].id === 'builtin:skills') && asks[0].tool === 'write_file' && asks[1].tool === 'run_command' && /Write:allow:ran \| Bash:none:ran \| Bash:deny:stopped/.test(ans), `the home skills in FULL mode: the write and the removal are the warning (no ALWAYS), the script runs without asking (${asks.map((e) => e.tool).join(', ')} · ${ans.slice(0, 160)})`);
     await request('DELETE', `/api/sessions/${H.id}`);
   }
 

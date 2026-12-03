@@ -2,7 +2,7 @@
 //   read  👁 READ ONLY    writes and commands are refused by themselves (AUTO DODGE)
 //   ask   🛡 ASK          every write and command waits for you (BOSS ENCOUNTER), the default
 //   edit  ✎ AUTO EDIT    file edits go through by themselves; commands still ask
-//   full  ⚡ FULL ACCESS  everything goes through by itself (AUTO PARRY)
+//   full  ⚡ FULL ACCESS  everything goes through by itself (AUTO PARRY), except what a prohibition stops (the warning)
 // The chip under the chat input opens PermissionMenu; NEW SESSION shows permSegment.
 
 import { t } from './i18n.js';

@@ -74,8 +74,15 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 |---|---|---|
 | `builtin:prohibitions` | 禁則事項のファイルを書き換えない | そのリポジトリの `.crunch-code/prohibitions.json`（移す前の `.crunch/prohibitions.json` も） |
 | `builtin:instructions` | AGENTS.md・CLAUDE.md を書き換えない | 名前が `AGENTS.md`・`CLAUDE.md` のファイル（どのフォルダでも。大文字・小文字は見ない） |
+| `builtin:keys` | アプリの鍵のファイルを、読まない・書かない・写さない・消さない | データフォルダ（`~/.crunch-code`。テスト用のサーバーでは、そのサーバーのデータフォルダと `~/.crunch-code` の両方）の `config.json`（モデルの API キー）・`push.json`（Web Push の秘密鍵）・`equipments/*/env.json`（装備のトークン）・`run/`（Claude Code のターンに渡す装備の設定。トークンを含む）・`browser-profiles/`（画面のテストのブラウザのログイン）。読むことにも当たる |
+| `builtin:skills` | ホームのスキルを書き換えない・消さない・名前を変えない | データフォルダの `skills/`・`skill-links/`（`server/skills/guard.js`）。読むこととスクリプトを動かすことには当たらない |
 
 ファイルのツールでも、場所が書かれたコマンドでも当たる。警告の場面で、変更（ファイルのツールなら前と後、コマンドなら全文）を出す。`.crunch-code/rules.md` は組み込みにしていない。
+
+`builtin:keys` と `builtin:skills` は、リポジトリの場所の形ではないので、`server/approvals.js`（`builtinHits`）が自分で当てはめる。作業フォルダがどこでも当たる。
+- `builtin:keys`（`server/keyfiles.js`、コマンドは `server/tools.js` の `touchesKeys`）: ファイルの読み書き（リンクの先の本当の場所でも見る）、鍵のファイルを名指しするコマンド（`cat`・`type`・`Get-Content`・`cp`・`node -e` の中・`*.json` のようなワイルドカード・`cd` の先から）、鍵のファイルを持つフォルダ（データフォルダ・`equipments/`・`equipments/<id>/`）を名指しするコマンド（`grep -r`・`cp -r`・`rm -rf` など。`cd` の先は除く）。名前を並べるだけのコマンド（`ls`・`dir`・`Get-ChildItem`・`tree`・`du`・`stat`）だけの行は当てない。自前のループの `grep` は鍵のファイルを読まないので、データフォルダを探しても当てない。
+- `builtin:keys` の警告・BOSS・記録・LOG・通知には、そのファイルの中身を出さない: 差分・中身を直して入れる案・preview（書き込む中身、Claude Code の入力の JSON）を送らない（`prohibited.hidden`）。ツールの呼び出しの LOG でも、書き込む中身を「(not shown: a key file)」にする（自前のループ・Claude Code・Gemini CLI・Grok）。Codex と Gemini CLI・Grok の変更の結果に出る差分も、鍵のファイルでは出さない。
+- 「今回だけ許す」で読ませた結果（コマンドの出力など）は、ほかのツールの結果と同じく LOG に出る。
 
 ## コマンドの形
 
@@ -144,14 +151,16 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 
 1. 読むだけのモードで、操作が書き込みかコマンド → 今までどおり断る（警告は出さない）。AI には、どの禁則事項に当たったかを伝える。
 2. 禁則事項に当たる → 警告の場面。許可のモード（フルアクセス・編集は自動）、ALWAYS、保存した ALWAYS、`CRUNCH_AUTO_APPROVE` は見ない。ALWAYS で答えても「今回だけ」として扱い、一覧に覚えない。
-3. 当たらない → 今までどおり（BOSS、ALWAYS、モード）。
+3. 当たらない → 今までどおり（BOSS、ALWAYS、モード）。フルアクセスで止まるのは、2 と、スキル作りのセッションの書き込みの柵（`fenceRefusal`）だけ。
+
+（スキル作りの柵は、1 より前に見る。決めたフォルダの外への書き込みは、モードに関係なく断る。）
 
 問い合わせが来ない読む操作（自前のループの `read_file`・`grep`、Claude Code のフック）は、禁則事項だけを当てはめる入口（`approve.check`）を通る。
 
 ## 警告の場面
 
 - BOSS とは別の画面（`web/js/hazard.js`、`web/hazard.css`）。バイオハザードの印、黄色と黒の縞、赤い画面、警報の音。BOSS より先に出す。
-- 出すもの: 当たった禁則事項の文と元の場所、当たった部分（コマンドの中の場所に下地、どの中か: `bash -c` の中など）、AI が言っている理由、組み込みなら変更（前と後）。
+- 出すもの: 当たった禁則事項の文と元の場所、当たった部分（コマンドの中の場所に下地、どの中か: `bash -c` の中など）、AI が言っている理由、組み込みなら変更（前と後）。`builtin:keys` では変更を出さず、「中身と変更はここに出しません」とだけ出す。
 - 選択肢（どれも2秒の長押し。押している間バーが伸びる。キーボードは Tab で選び、Enter か Space を2秒押す）:
   - 今回だけ許す
   - 禁則事項を直す: その場の編集欄。入力中に「この操作にまだ当たるか」を出す。保存すると、待っている操作をもう一度当てはめ、当たらなくなれば通す（BOSS は出さない）。まだ当たれば、新しい当たり方で出し直す。組み込みの禁則事項は直せない。ただし AI の禁則事項の変更（新しい中身が読めるとき）は「中身を直して入れる」: AI の案を直して、自分の中身として保存する（AI の書き込みは行わず、AI にはそのことを伝える）。
@@ -180,6 +189,15 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 | Codex | ファイルの変更（apply_patch）、書き込む・ネットにつなぐコマンド（読むだけのサンドボックスの外に出るとき）、MCP の装備 | 読むだけのコマンド（サンドボックスの中で動く: `cat .env`、`ls` など）、Codex のルール（`~/.codex/rules/`）で allow にしたコマンド |
 | Gemini CLI・Grok（ACP） | 許可を聞いてくるツール: 編集・コマンド・ネット | 聞かずに動くツール（読む・探す）、そのエージェントの設定で自動にしたもの（`~/.gemini/settings.json` の承認モードなど） |
 | どのハーネスでも | — | 別のファイルにあるスクリプトが動かすもの、エイリアスや関数、実行中に作られるコマンド、git が中で書き換えるファイル（`git pull`・`git stash` が `AGENTS.md` を変える場合）、PID だけで止めるプロセスがどのポートのものか |
+
+鍵のファイル（`builtin:keys`）は、ハーネスごとに次のとおり。
+
+| ハーネス | 止められる | 止められない |
+|---|---|---|
+| 自前のループ | `read_file`・`write_file`・`edit_file`・`run_command`（`grep` は鍵のファイルを読まない。`list_dir` は名前だけ） | — |
+| Claude Code（フックあり） | `Read`・`Grep`（鍵のファイルか、それを持つフォルダを指すとき）・`Bash`・`PowerShell`・`Write`・`Edit` | `Glob`（名前だけ）。データフォルダより上のフォルダ（ホームなど）を `Grep` で探すとき |
+| Codex | 書き込む・ネットにつなぐコマンド、apply_patch | 読むだけのコマンド（`cat ~/.crunch-code/config.json` など）。読み取り専用のサンドボックスの中で、聞かずに動く |
+| Gemini CLI・Grok（ACP） | 許可を聞いてくるコマンドと編集 | 聞かずに動く読むツール |
 
 ### Claude Code のフック
 

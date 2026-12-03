@@ -56,7 +56,7 @@ const PERMISSION_LINES = {
   ask: "- write_file, edit_file and run_command need the user's approval every time. Say in one short sentence why before calling them. If the user denies an action, do not retry it; ask the user or choose another approach.",
   edit: "- Permission mode: AUTO EDIT. write_file and edit_file run without asking. run_command still needs the user's approval: say in one short sentence why before calling it. If the user denies an action, do not retry it.",
   inspect: "- Permission: READ-ONLY TASK. write_file and edit_file are refused. run_command is for looking around only (listing, searching, running tests) and follows the user's approval mode. Never run a command that changes files.",
-  full: '- Permission mode: FULL ACCESS. write_file, edit_file and run_command run without asking. Before anything destructive or hard to undo (deleting files, git reset, force pushes), say what you will do in one sentence first.',
+  full: '- Permission mode: FULL ACCESS. write_file, edit_file and run_command run without asking; only a prohibition (listed below) stops them. Before anything destructive or hard to undo (deleting files, git reset, force pushes), say what you will do in one sentence first.',
 };
 
 // scratch: the session's scratch folder (DATA_DIR/scratch/<session id>), or null

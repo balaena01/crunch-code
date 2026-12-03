@@ -4,8 +4,11 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { keyShapeIn } from './keyfiles.js';
 
-const { pattern, root, workspace, max, skipDirs, offLimits, except } = workerData;
+// offLimits / except: the data folder and its exceptions (empty in FULL); keyRoots: the data folders whose key files
+// (server/keyfiles.js) are never read here, in any mode
+const { pattern, root, workspace, max, skipDirs, offLimits, except, keyRoots = [] } = workerData;
 const SKIP = new Set(skipDirs);
 const MAX_LINE = 4000; // longer lines (minified files, data) are cut before matching
 const re = new RegExp(pattern, 'i');
@@ -30,6 +33,7 @@ async function walk(dir) {
     const abs = path.join(dir, e.name);
     if (e.isSymbolicLink()) continue;
     if (offLimits.some((d) => inside(abs, d)) && !except.some((d) => inside(abs, d))) continue; // the app's own data folder (settings, keys), not its worktrees
+    if (keyShapeIn(keyRoots, abs)) continue; // its key files and key folders
     if (e.isDirectory()) {
       if (!SKIP.has(e.name)) await walk(abs);
       continue;

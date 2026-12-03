@@ -9,15 +9,20 @@
 // checked. sources: the CLAUDE.md / AGENTS.md files the suggestions were made from (sourceHash of each), so a new
 // session asks again only when one changed (server/rules-suggest.js); declined: suggestions the user said no to,
 // never offered again.
-// Two built-in items are always on and can't be changed: the prohibitions file itself, and AGENTS.md / CLAUDE.md.
+// Four built-in items are always on and can't be changed: the prohibitions file itself, AGENTS.md / CLAUDE.md, the
+// app's key files (builtin:keys) and the person's own skills (builtin:skills). The last two are not path shapes of a
+// repository: approvals.js matches them itself (server/keyfiles.js, server/skills/guard.js), in every work folder,
+// and their `shown` is what the GRIMOIRE page lists.
 // approvals.js asks checkOperation before anything else; the GRIMOIRE page and the warning edit through the
 // functions below (the user's own edits are not the AI's, so they never meet the built-in items).
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { gitRoot } from './settings.js';
+import { gitRoot, DATA_DIR } from './settings.js';
 import { matchOperation, shapeProblem } from './prohibit-match.js';
+import { KEY_FILES } from './keyfiles.js';
 
 export const DIR = '.crunch-code';
 export const LEGACY_DIR = '.crunch';
@@ -28,9 +33,13 @@ const BY = ['user', 'ai', 'suggested'];
 
 // the built-in items: their words for the AI are these; the page and the warning show their own (by id). The old
 // place (.crunch/) is covered too, for a repository whose files have not been moved yet
+const home = os.homedir();
+const DATA_SHOWN = (DATA_DIR === home || DATA_DIR.startsWith(`${home}${path.sep}`) ? `~${DATA_DIR.slice(home.length)}` : DATA_DIR).replace(/\\/g, '/');
 export const BUILTINS = [
   { id: 'builtin:prohibitions', builtin: true, enabled: true, text: 'Do not edit the prohibitions file .crunch-code/prohibitions.json.', commands: [], paths: ['.crunch-code/prohibitions.json', '.crunch/prohibitions.json'], reads: false },
   { id: 'builtin:instructions', builtin: true, enabled: true, text: 'Do not edit AGENTS.md or CLAUDE.md.', commands: [], paths: ['AGENTS.md', 'CLAUDE.md'], reads: false },
+  { id: 'builtin:keys', builtin: true, enabled: true, text: `Do not read, write, copy or delete Crunch Code's key files in ${DATA_SHOWN}: ${KEY_FILES.join(', ')} (API keys, the notification key, equipment tokens, browser logins).`, commands: [], paths: [], reads: true, shown: KEY_FILES.map((k) => `${DATA_SHOWN}/${k}`) },
+  { id: 'builtin:skills', builtin: true, enabled: true, text: `Do not write, delete or rename anything in the user's own skills folder ${DATA_SHOWN}/skills (reading the skills and running their scripts is fine).`, commands: [], paths: [], reads: false, shown: [`${DATA_SHOWN}/skills/`, `${DATA_SHOWN}/skill-links/`] },
 ];
 
 const err = (status, key, vars) => Object.assign(new Error(key), { status, key, vars });

@@ -6,7 +6,10 @@ export default {
     // the built-in prohibitions (server/prohibitions.js BUILTINS), by id
     'rules.builtin.prohibitions': '禁則事項のファイル（.crunch-code/prohibitions.json）を書き換えない',
     'rules.builtin.instructions': 'AGENTS.md・CLAUDE.md を書き換えない',
+    'rules.builtin.keys': 'アプリの鍵のファイル（API キー・通知の鍵・装備のトークン・ブラウザのログイン）を、読まない・書かない・写さない・消さない',
+    'rules.builtin.skills': 'ホームのスキル（データフォルダの skills）を書き換えない・消さない・名前を変えない。読むこととスクリプトを動かすことはできる',
     // the warning
+    'rules.hz.hidden': '鍵のファイルなので、中身と変更はここに出しません。',
     'rules.hz.title': 'PROHIBITED',
     'rules.hz.sub': '禁則事項に当たりました',
     'rules.hz.builtin': '🔒 組み込み',
@@ -176,7 +179,7 @@ export default {
     'rules.gm.enable': '有効にする',
     'rules.gm.edit': '✎ 直す',
     'rules.gm.builtinNote': '組み込みの禁則事項は、直すことも消すこともできません。',
-    'rules.gm.noItems': 'まだ禁則事項がありません（組み込みの2つだけ）',
+    'rules.gm.noItems': 'まだ禁則事項がありません（下の組み込みのものだけ）',
     'rules.gm.ai': 'AI に渡す文',
     'rules.gm.aiCaption': '全部のハーネスに同じ文を渡します（最後の1行だけ、変更の頼み方が違います）',
     'rules.gm.cover': '止められる操作・止められない操作',
@@ -200,6 +203,9 @@ export default {
   en: {
     'rules.builtin.prohibitions': 'Do not edit the prohibitions file (.crunch-code/prohibitions.json)',
     'rules.builtin.instructions': 'Do not edit AGENTS.md or CLAUDE.md',
+    'rules.builtin.keys': "Do not read, write, copy or delete the app's key files (API keys, the notification key, equipment tokens, browser logins)",
+    'rules.builtin.skills': 'Do not change, delete or rename your own skills (skills in the data folder). Reading them and running their scripts is fine',
+    'rules.hz.hidden': 'This is a key file: its contents and the change are not shown here.',
     'rules.hz.title': 'PROHIBITED',
     'rules.hz.sub': 'A prohibition was hit',
     'rules.hz.builtin': '🔒 built-in',
@@ -364,7 +370,7 @@ export default {
     'rules.gm.enable': 'Turn on',
     'rules.gm.edit': '✎ Fix',
     'rules.gm.builtinNote': 'A built-in prohibition cannot be changed or removed.',
-    'rules.gm.noItems': 'No prohibitions yet (only the two built-in ones)',
+    'rules.gm.noItems': 'No prohibitions yet (only the built-in ones below)',
     'rules.gm.ai': 'What the AI reads',
     'rules.gm.aiCaption': 'Every harness gets these words (only the last line, how to ask for a change, differs)',
     'rules.gm.cover': 'What can be stopped, and what cannot',

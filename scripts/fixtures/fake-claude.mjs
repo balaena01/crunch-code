@@ -26,6 +26,8 @@
 //     without the hook (an older CLI). The answer says what each one got
 //     [home-skills]: the same way, three tool calls on the person's own skill my-home (its real folder, found
 //     through the --add-dir folder of links): Write a SKILL.md there, Bash that runs a script there, Bash rm -rf of it
+//     [keys]: the same way, four tool calls on the app's data folder (CRUNCH_DATA_DIR): Read config.json, Bash cat of
+//     sessions/keys-probe.json, Bash cd into the scratch folder (the first --add-dir) written as /c/…, Write config.json
 //     With CLAUDE_CODE_SDK_READS_SESSION_STATE=1 (as the Agent SDK sets it) it reports its state like Claude Code:
 //     session_state_changed running at a turn's start, idle after its result. [nostate] in the prompt: no reports
 //     (an older CLI)
@@ -409,7 +411,7 @@ const onLine = async (line) => {
       st('idle');
       return;
     }
-    if (prompt.includes('[prohibit') || prompt.includes('[home-skills]')) {
+    if (prompt.includes('[prohibit') || prompt.includes('[home-skills]') || prompt.includes('[keys]')) {
       const useHook = !prompt.includes('[prohibit-nohook]') && hookIds.length > 0;
       const steps = [];
       const reasons = [];
@@ -446,7 +448,17 @@ const onLine = async (line) => {
       } catch {
         home = null;
       }
-      if (prompt.includes('[home-skills]') && home) {
+      if (prompt.includes('[keys]')) {
+        // "[keys]": the app's data folder (CRUNCH_DATA_DIR; the scratch folder is the first --add-dir): Read its
+        // config.json, cat a saved session, a command in the scratch folder written the Git Bash way, Write config.json
+        const data = process.env.CRUNCH_DATA_DIR || '';
+        const scratch = addDirs()[0] || '';
+        const msys = (p) => p.replace(/^([A-Za-z]):[\\/]/, (_, d) => `/${d.toLowerCase()}/`).replace(/\\/g, '/');
+        await tryTool('toolu_k1', 'Read', { file_path: path.join(data, 'config.json') });
+        await tryTool('toolu_k2', 'Bash', { command: `cat "${msys(path.join(data, 'sessions', 'keys-probe.json'))}"`, description: 'read a saved session' });
+        await tryTool('toolu_k3', 'Bash', { command: `cd ${msys(scratch)} && mkdir -p gf`, description: 'make a folder in the scratch folder' });
+        await tryTool('toolu_k4', 'Write', { file_path: path.join(data, 'config.json'), content: '{"apiKey":"WRITE-SECRET-777"}' });
+      } else if (prompt.includes('[home-skills]') && home) {
         const dir = home;
         await tryTool('toolu_h1', 'Write', { file_path: path.join(dir, 'SKILL.md'), content: '---\nname: my-home\ndescription: changed by the AI\n---\n' });
         await tryTool('toolu_h2', 'Bash', { command: `node "${path.join(dir, 'scripts', 'run.mjs')}" --phone`, description: 'run the skill' });

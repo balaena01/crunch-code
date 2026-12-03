@@ -425,7 +425,7 @@ function rulesView(s) {
     file: { path: view.path, exists: view.exists, error: view.error, sources: view.sources },
     rules: { path: rules.path, exists: rules.exists, text: rules.text },
     items,
-    builtins: BUILTINS.map((b) => ({ id: b.id, builtin: true, enabled: true, checked: true, commands: [], paths: b.paths })),
+    builtins: BUILTINS.map((b) => ({ id: b.id, builtin: true, enabled: true, checked: true, commands: [], paths: b.shown || b.paths, ...(b.reads ? { reads: true } : {}) })),
     aiText: prohibitionRules(promptMaterial(s.workspace), { ownLoop: harness.id === 'own' || harness.id === 'mock' }).join('\n'),
     harness,
     limits: RULE_LIMITS,

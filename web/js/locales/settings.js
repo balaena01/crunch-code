@@ -35,7 +35,7 @@ export default {
     'opt.keys.altG': '⚔ GUILD: 能力値とプロファイル・ポリシー・ワークフローの編集',
     'opt.safety.defaultPerm': '新しいセッションの許可モード',
     'opt.safety.defaultPermHelp': 'NEW SESSION で最初に選ばれているモード。フルアクセスはここでは選べず、セッションごとに選びます',
-    'opt.safety.permNote': '許可モードは入力欄の下の 🛡 チップ（Alt+P）でセッションごとに変えられます。フルアクセスでは BOSS ENCOUNTER が確認なしで自動で進み（AUTO PARRY）、高危険コマンドも止まりません。',
+    'opt.safety.permNote': '許可モードは入力欄の下の 🛡 チップ（Alt+P）でセッションごとに変えられます。フルアクセスで止まるのは、禁則事項に当たるとき（警告の画面）だけです。BOSS ENCOUNTER は確認なしで自動で進み（AUTO PARRY）、高危険コマンドとデータフォルダを名指しするコマンドも止まりません。アプリの鍵のファイルは組み込みの禁則事項なので、どのモードでも止まります。',
     'opt.keys.arenaKey': 'ARENA をクリック',
     'opt.keys.arena': 'AI の作業中に稼ぐ',
 
@@ -327,7 +327,7 @@ export default {
     'opt.keys.altG': '⚔ GUILD: hero stats, profiles, policy and workflows',
     'opt.safety.defaultPerm': 'Permissions for new sessions',
     'opt.safety.defaultPermHelp': 'The mode NEW SESSION starts with. Full access is not offered here; pick it per session',
-    'opt.safety.permNote': 'Change the permissions of a session with the 🛡 chip under the input (Alt+P). In full access, BOSS ENCOUNTERs go ahead without asking (AUTO PARRY), and high-risk commands are not stopped.',
+    'opt.safety.permNote': "Change the permissions of a session with the 🛡 chip under the input (Alt+P). In full access, only a prohibition stops the AI (the warning screen). BOSS ENCOUNTERs go ahead without asking (AUTO PARRY), and high-risk commands and commands that name the data folder are not stopped. The app's key files are a built-in prohibition, so they stop the AI in every mode.",
     'opt.keys.arenaKey': 'Click ARENA',
     'opt.keys.arena': 'Earn while the AI works',
 

@@ -20,7 +20,7 @@ import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin
 import { resultText } from '../equipments/mcp.js';
 import { keepToolImages, pictureFromFile, imageFields } from '../tool-images.js';
 import { estimateTokens, contentText } from '../tokens.js';
-import { describeForApproval, safeEnv } from '../tools.js';
+import { describeForApproval, safeEnv, keyShapeOf } from '../tools.js';
 import { linkSkills } from '../skills/links.js';
 
 export const ID = 'codex';
@@ -490,7 +490,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
           } else if (merged.type === 'fileChange') {
             const n = (merged.changes || []).length;
             summary = merged.status === 'declined' ? 'denied by user' : `${n} file${n === 1 ? '' : 's'} ${merged.status === 'completed' ? 'changed' : merged.status}`;
-            output = (merged.changes || []).map((c) => c.diff || c.path).join('\n');
+            // a change to one of the app's key files is shown without its diff (its lines are the file's)
+            output = (merged.changes || []).map((c) => (c && c.path && keyShapeOf(path.resolve(workspace, String(c.path))) ? `${c.path}: (not shown: a key file)` : c.diff || c.path)).join('\n');
           } else if (merged.type === 'imageGeneration') {
             output = String(merged.revisedPrompt || '');
             summary = merged.savedPath ? path.basename(String(merged.savedPath)) : merged.status || 'done';

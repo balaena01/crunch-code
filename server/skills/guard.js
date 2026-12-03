@@ -1,8 +1,9 @@
 // The home skills (DATA_DIR/skills, server/skills/index.js) are used in every repository: a script written there by
 // one session runs in all the others. So, while reading them and running their scripts goes through like the work
-// folder (tools.js OFF_LIMITS_EXCEPT), writing, deleting or renaming anything there always asks the user
-// (approvals.js: whatever the permission mode, and never with ALWAYS), with every harness. The same goes for the
-// turns' folders of links (DATA_DIR/skill-links, links.js): a write through a link lands in the skill it points to.
+// folder (tools.js OFF_LIMITS_EXCEPT), writing, deleting or renaming anything there is the built-in prohibition
+// builtin:skills (approvals.js builtinHits: the warning, whatever the permission mode; READ refuses it without the
+// warning), with every harness. The same goes for the turns' folders of links (DATA_DIR/skill-links, links.js): a
+// write through a link lands in the skill it points to.
 //   a file write (our loop's file tools, Claude Code's Write / Edit, Codex's file change, an ACP edit): its paths
 //   a command: the paths it writes (prohibit-match.js commandWrites: running a script there is not a write), and
 //              any text that can't be read (node -e, a heredoc, a variable) that names the folder
@@ -49,10 +50,4 @@ export function skillsHomeWrite(op) {
   if (op.cwd && insideHome(op.cwd)) for (const r of w.rels) hit.push(path.resolve(op.cwd, r));
   if (!hit.length && w.opaque.some(namesHome)) hit.push(SKILLS_DIR);
   return hit.length ? { paths: hit } : null;
-}
-
-// the approval's details marked: asked whatever the mode (sensitive), never ALWAYS (risk high), and said on the BOSS
-export function markSkillsHome(details, hit) {
-  const note = 'writes to your own skills (used in every repository): always asked';
-  return { ...details, risk: 'high', sensitive: true, skillsHome: hit.paths.slice(0, 5), note: details.note ? `${details.note} · ${note}` : note };
 }

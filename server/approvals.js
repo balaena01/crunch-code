@@ -13,12 +13,19 @@
 // (recheckProhibited: an operation that no longer matches goes through, one that still does is shown again).
 // check (checkProhibited) runs the prohibitions alone: our own loop's read tools and Claude Code's PreToolUse
 // hook ask it before a tool that would not otherwise ask.
+// Two built-in prohibitions are matched here, in every work folder (builtinHits):
+//   builtin:keys    the app's key files (server/keyfiles.js; tools.js touchesKeys for a command): read, written,
+//                   copied or deleted. Nothing of the file is shown: no diff, no proposal, no preview (hidden)
+//   builtin:skills  a write, a removal or a rename in the person's own skills (server/skills/guard.js); its diff is
+//                   shown like the other built-in items'
 //
 // Permission modes (per session), read when a request arrives:
 //   read  everything that writes or runs is refused automatically (AUTO DODGE)
 //   ask   every request waits for the user (BOSS ENCOUNTER) — the default
 //   edit  file edits go through automatically; commands still ask
-//   full  everything goes through automatically (AUTO PARRY)
+//   full  everything goes through automatically (AUTO PARRY): only a prohibition (the warning) and a fence stop it
+// A command that names the app's data folder outside its key files (details.sensitive, tools.js touchesDataDir):
+// READ refuses it, ASK and EDIT ask every time (never ALWAYS, never CRUNCH_AUTO_APPROVE), FULL lets it through.
 //
 // The orchestrator's merge (merge_worktree, the MERGE TITAN) follows the same modes: read refuses
 // it, ask shows the BOSS, edit and full let it through. It never offers "always" (noAlways).
@@ -38,9 +45,11 @@
 
 import path from 'node:path';
 import { envOf } from './env.js';
-import { reviseSavedHead } from './tools.js';
-import { checkOperation, changeTexts, lineDiff, LIMITS } from './prohibitions.js';
-import { skillsHomeWrite, markSkillsHome } from './skills/guard.js';
+import { reviseSavedHead, keyShapeOf, touchesKeys, realPathSync, OFF_LIMITS } from './tools.js';
+import { checkOperation, changeTexts, lineDiff, LIMITS, BUILTINS } from './prohibitions.js';
+import { parseCommand } from './prohibit-match.js';
+import { holdsKeysIn } from './keyfiles.js';
+import { skillsHomeWrite } from './skills/guard.js';
 
 export const PERMISSION_MODES = ['read', 'ask', 'edit', 'full'];
 const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'merge_worktree']);
@@ -111,6 +120,12 @@ export function modeDecision(mode, tool) {
   if (mode === 'edit' && EDIT_TOOLS.has(tool)) return 'allow';
   return null;
 }
+// the same for a request: one that names the app's data folder (details.sensitive) is decided by READ (refused) and
+// FULL (let through) only; ASK and EDIT ask
+function decideByMode(mode, tool, details) {
+  if (details && details.sensitive && mode !== 'read' && mode !== 'full') return null;
+  return modeDecision(mode, tool);
+}
 
 // ── prohibitions ────────────────────────────────────────────────────────
 // the session's work folder for a scope (sessions.js sets it): its repository keeps the prohibitions
@@ -155,23 +170,81 @@ function refuseFenced({ id, tool, emit, details, scope, onBlocked, fenced }) {
   return Promise.resolve('deny');
 }
 
-// details without the operation (it can hold a whole file) and the AI's reason: what an event carries
-const publicOf = (details) => {
+// details without the operation (it can hold a whole file) and the AI's reason: what an event carries. hidden (a key
+// file, builtin:keys): without the preview too (a write's new text, Claude Code's input as JSON)
+const publicOf = (details, hidden = false) => {
   const { op, why, ...rest } = details || {}; // eslint-disable-line no-unused-vars
+  if (hidden) delete rest.preview;
   return rest;
 };
+const hidesFile = (hits) => (hits || []).some((h) => h.id === 'builtin:keys');
+
+// ── the built-in prohibitions matched here (not path shapes of a repository) ──
+const builtinText = (id) => (BUILTINS.find((b) => b.id === id) || { text: id }).text;
+// programs that only list names or sizes, never a file's text (ls ~/.crunch-code)
+const LISTS = new Set(['ls', 'dir', 'get-childitem', 'gci', 'tree', 'du', 'stat', 'cd', 'chdir', 'pushd', 'popd', 'set-location', 'sl', 'pwd']);
+function onlyLists(command, dialect, cwd) {
+  try {
+    const p = parseCommand(command, dialect || 'both', cwd || null);
+    return !p.opaque.length && p.units.length > 0 && p.units.every((u) => LISTS.has(u.prog));
+  } catch {
+    return false;
+  }
+}
+// the key files (server/keyfiles.js): a file read or written, or a command that names one → a hit, or null.
+// A read of a folder that holds them (a search: Claude Code's Grep) counts, except our own grep (op.skipsKeys:
+// it never reads them). A command whose every part only lists names (ls, dir, Get-ChildItem, tree, du, stat, cd)
+// reads no file: it is not one
+function keyHit(op) {
+  const hit = (p, extra = {}) => ({ id: 'builtin:keys', text: builtinText('builtin:keys'), builtin: true, kind: 'path', ...extra, pattern: extra.pattern || p });
+  if (op.kind === 'write' || op.kind === 'read') {
+    for (const raw of op.paths || []) {
+      const abs = path.resolve(op.cwd || '.', String(raw));
+      for (const p of [abs, realPathSync(abs)]) {
+        const shape = keyShapeOf(p);
+        if (shape) return hit(shape, { path: abs });
+        if ((op.kind === 'write' || !op.skipsKeys) && holdsKeysIn(OFF_LIMITS, p)) return hit(abs, { path: abs });
+      }
+    }
+    return null;
+  }
+  if (op.kind !== 'command' || !op.command) return null;
+  const t = touchesKeys(op.command, op.cwd || null);
+  if (!t || onlyLists(op.command, op.dialect, op.cwd)) return null;
+  return hit(t.word, { unit: { text: t.word, via: '' } });
+}
+// the person's own skills (server/skills/guard.js) → a hit, or null
+function skillsHit(op) {
+  const home = skillsHomeWrite(op);
+  if (!home) return null;
+  const first = home.paths[0];
+  return { id: 'builtin:skills', text: builtinText('builtin:skills'), builtin: true, kind: 'path', pattern: first, path: first };
+}
+function builtinHits(op) {
+  try {
+    return [keyHit(op), skillsHit(op)].filter(Boolean);
+  } catch (err) {
+    console.warn(`  ! prohibitions: could not check the built-in items: ${String((err && err.message) || err).slice(0, 200)}`);
+    return [];
+  }
+}
 
 function guardOf(scope, details) {
   const op = details && details.op;
   if (!op) return null;
+  const extra = builtinHits(op);
   const ws = workspaceOf(scope);
-  if (!ws) return null;
-  try {
-    return checkOperation(ws, op);
-  } catch (err) {
-    console.warn(`  ! prohibitions: could not check an operation: ${String((err && err.message) || err).slice(0, 200)}`);
-    return null;
+  let guard = null;
+  if (ws) {
+    try {
+      guard = checkOperation(ws, op);
+    } catch (err) {
+      console.warn(`  ! prohibitions: could not check an operation: ${String((err && err.message) || err).slice(0, 200)}`);
+      guard = null;
+    }
   }
+  if (!extra.length) return guard;
+  return { root: guard ? guard.root : null, hits: [...extra, ...(guard ? guard.hits : [])], error: guard ? guard.error : null };
 }
 
 // what the AI is told when a prohibition stopped its action
@@ -180,13 +253,14 @@ export function blockedReason(hits) {
   return `Crunch Code stopped this action: it matches the prohibition ${list} (.crunch-code/prohibitions.json). Do not try another way to do the same thing. Tell the user what you wanted to do and why.`;
 }
 
-// what the warning shows (approval.request's prohibited)
+// what the warning shows (approval.request's prohibited). A key file (builtin:keys): hidden, without its diff
 function warningOf(guard, details, scope) {
   const op = details.op || {};
   const builtin = guard.hits.some((h) => h.builtin);
+  const hidden = hidesFile(guard.hits);
   let diff = null;
   let proposal = null;
-  if (builtin && op.kind === 'write') {
+  if (builtin && !hidden && op.kind === 'write') {
     const t = changeTexts(op);
     if (t && t.after != null) diff = lineDiff(t.before, t.after);
     else if (t && t.edits) diff = t.edits.map((e) => [...String(e.old ?? '').split('\n').map((l) => `- ${l}`), ...String(e.new ?? '').split('\n').map((l) => `+ ${l}`)].join('\n')).join('\n…\n');
@@ -205,6 +279,7 @@ function warningOf(guard, details, scope) {
     hits: guard.hits.map(({ item, ...h }) => h), // eslint-disable-line no-unused-vars
     items: guard.hits.filter((h) => !h.builtin && h.item).map((h) => h.item),
     builtin,
+    ...(hidden ? { hidden: true } : {}),
     kind: op.kind || null,
     diff: diff ? diff.slice(0, 16000) : null,
     proposal,
@@ -219,7 +294,7 @@ function waitWarning({ key, id, tool, emit, signal, details, guard, scope, cap, 
   return new Promise((resolve) => {
     const entry = { resolve, tool, scope, cap, warning: true, details, emit, hits: guard.hits, root: guard.root, how: null, reason: null };
     pending.set(key, entry);
-    emit({ type: 'approval.request', id: key, tool, noAlways: true, ...publicOf(details), prohibited: warningOf(guard, details, scope) });
+    emit({ type: 'approval.request', id: key, tool, noAlways: true, ...publicOf(details, hidesFile(guard.hits)), prohibited: warningOf(guard, details, scope) });
     const onAbort = () => {
       if (pending.delete(key)) resolve('deny');
     };
@@ -245,18 +320,12 @@ export function checkProhibited({ id, tool, emit, signal, details = {}, scope = 
   const fenced = fenceRefusal(scope, details);
   if (fenced) return refuseFenced({ id, tool, emit, details, scope, onBlocked, fenced });
   const guard = guardOf(scope, details);
-  if (!guard || !guard.hits.length) {
-    // the home skills: a tool that would not otherwise ask (Claude Code's hook sees a command its settings allow)
-    // still asks, on the usual BOSS (server/skills/guard.js); 'always' counts as this once
-    const home = details.sensitive ? null : skillsHomeWrite(details.op);
-    if (!home) return Promise.resolve(null);
-    return requestApproval({ id, tool, emit, signal, details: markSkillsHome(details, home), scope, mode, noAlways: true, cap, autoReason, onBlocked }).then((d) => (d === 'deny' ? 'deny' : 'allow'));
-  }
+  if (!guard || !guard.hits.length) return Promise.resolve(null);
   const key = scope ? `${scope}:${id}` : String(id);
   const eff = narrow(mode, cap);
   if (eff === 'read' && details.op.kind !== 'read') {
     if (onBlocked) onBlocked(blockedReason(guard.hits), { tool, target: details.target || '' });
-    emit({ type: 'approval.auto', id: key, tool, reason: autoReason || `mode:${eff}`, mode: eff, decision: 'deny', ...publicOf(details), prohibited: { hits: guard.hits.map(({ item, ...h }) => h) } }); // eslint-disable-line no-unused-vars
+    emit({ type: 'approval.auto', id: key, tool, reason: autoReason || `mode:${eff}`, mode: eff, decision: 'deny', ...publicOf(details, hidesFile(guard.hits)), prohibited: { hits: guard.hits.map(({ item, ...h }) => h) } }); // eslint-disable-line no-unused-vars
     return Promise.resolve('deny');
   }
   return waitWarning({ key, id, tool, emit, signal, details, guard, scope, cap, onBlocked });
@@ -273,17 +342,13 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   if (fenced) return refuseFenced({ id, tool, emit, details, scope, onBlocked, fenced });
   const guard = guardOf(scope, details);
   if (guard && guard.hits.length) return checkProhibited({ id, tool, emit, signal, details, scope, mode, cap, autoReason, onBlocked });
-  // a write, a removal or a rename in the home skills (server/skills/guard.js): asked whatever the mode, no ALWAYS
-  const home = details.sensitive ? null : skillsHomeWrite(details.op);
-  if (home) details = markSkillsHome(details, home);
   if (details.risk === 'high') noAlways = true;
   const entries = entriesFor(tool, details);
   if (!entries) noAlways = true; // a command whose heads are unknown: asked every time
   const key = scope ? `${scope}:${id}` : String(id);
   const eff = narrow(mode, cap);
   const pub = publicOf(details);
-  // details.sensitive: it touches the app's own data folder (saved keys): READ refuses, every other mode asks
-  const byMode = details && details.sensitive ? (eff === 'read' ? 'deny' : null) : modeDecision(eff, tool);
+  const byMode = decideByMode(eff, tool, details);
   if (byMode) {
     emit({ type: 'approval.auto', id: key, tool, reason: autoReason || `mode:${eff}`, mode: eff, decision: byMode, ...pub });
     return Promise.resolve(byMode);
@@ -298,7 +363,7 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   // waiting.entries: what would let it through by "always" later (null: it never rides on "always")
   let waiting = null;
   return new Promise((resolve) => {
-    waiting = { resolve, tool, scope, cap, risk: details.risk || 'medium', entries: noAlways ? null : entries, passedBy: null };
+    waiting = { resolve, tool, scope, cap, risk: details.risk || 'medium', sensitive: !!details.sensitive, entries: noAlways ? null : entries, passedBy: null };
     pending.set(key, waiting);
     emit({ type: 'approval.request', id: key, tool, ...(noAlways ? { noAlways: true } : {}), ...pub });
     const onAbort = () => {
@@ -414,7 +479,7 @@ export function applyMode(scope, mode) {
       n++;
       continue;
     }
-    const d = modeDecision(narrow(mode, p.cap), p.tool);
+    const d = decideByMode(narrow(mode, p.cap), p.tool, { sensitive: p.sensitive });
     if (!d) continue;
     pending.delete(key);
     p.resolve(d);
