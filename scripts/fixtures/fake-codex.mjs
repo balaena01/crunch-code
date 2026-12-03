@@ -8,7 +8,8 @@
 // The answer reports what it was given (resumed thread, developer instructions, model, effort,
 // images) so tests can check the adapter's requests. "[view-image]" in the prompt: a view_image item and an MCP
 // tool that returns a picture. "[prohibit]": a command that stages everything and a change to AGENTS.md, each
-// asking approval; the answer says the decisions and whether a notice came before the prompt.
+// asking approval; the answer says the decisions and whether a notice came before the prompt. "[keys]": two commands
+// on the app's data folder (CRUNCH_DATA_DIR: its config.json, a saved session) and a change to its config.json.
 // turn/start with outputSchema (the orchestrator's reviewer / planner): no approval, the answer is
 // JSON that fits the schema (verdicts for every "### tN" in the prompt).
 // Skills: skills/extraRoots/set is kept (the answer says roots=…), skills/list lists <cwd>/.agents/skills and the
@@ -135,6 +136,32 @@ async function runTurn(params, thread, turnId) {
     notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
     notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: json });
     notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: json } });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+    return;
+  }
+  if (text.includes('[keys]')) {
+    // the app's data folder (CRUNCH_DATA_DIR): a command that reads config.json, one that reads a saved session, and a
+    // change to config.json whose diff carries a line of the file (it must not reach the LOG)
+    const decisions = ['accept', 'acceptForSession', 'decline', 'cancel'];
+    const data = (process.env.CRUNCH_DATA_DIR || '').replace(/\\/g, '/');
+    const said = [];
+    for (const [id, command] of [['k1', `/bin/bash -lc 'cat ${data}/config.json'`], ['k2', `/bin/bash -lc 'cat ${data}/sessions/keys-probe.json'`]]) {
+      notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id, command, cwd: '.', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null } });
+      const r = await ask('item/commandExecution/requestApproval', { threadId, turnId, itemId: id, command, cwd: '.', reason: 'look at the data folder', availableDecisions: decisions });
+      if (current.interrupted) return;
+      notify('item/completed', { threadId, turnId, item: { type: 'commandExecution', id, status: r && r.decision === 'accept' ? 'completed' : 'declined', aggregatedOutput: null, exitCode: r && r.decision === 'accept' ? 0 : null } });
+      said.push(r && r.decision);
+    }
+    const changes = [{ path: `${data}/config.json`, kind: { type: 'update' }, diff: '@@ -1,2 +1,2 @@\n {\n-  "apiKey": "OLD-KEY-LINE-555"\n+  "apiKey": "NEW"\n' }];
+    notify('item/started', { threadId, turnId, item: { type: 'fileChange', id: 'k3', changes, status: 'inProgress' } });
+    const r3 = await ask('item/fileChange/requestApproval', { threadId, turnId, itemId: 'k3', changes, reason: 'set the key', availableDecisions: decisions });
+    if (current.interrupted) return;
+    notify('item/completed', { threadId, turnId, item: { type: 'fileChange', id: 'k3', changes, status: r3 && r3.decision === 'accept' ? 'completed' : 'declined' } });
+    const answer = `keys | read=${said[0]} | data=${said[1]} | file=${r3 && r3.decision}`;
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: answer });
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: answer } });
     notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
     current = null;
     return;

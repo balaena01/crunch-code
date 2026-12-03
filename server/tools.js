@@ -5,17 +5,23 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import { DATA_DIR } from './settings.js';
+import { keyShapeIn, holdsKeysIn, globReachesKeysIn, KEY_NAMES } from './keyfiles.js';
 
-// The app's own data folder (settings with saved API keys, sessions, push keys) is never the AI's to read
-// or write (Issue #6), even when the work folder contains it (a work folder set to the home folder).
-// A command that names it is high risk and always asks, whatever the permission mode (approvals.js).
+// The app's own data folder (settings with saved API keys, sessions, push keys) is not the AI's to read or write
+// (Issue #6), even when the work folder contains it (a work folder set to the home folder), except in FULL:
+//   - its key files (server/keyfiles.js: config.json, push.json, equipments/*/env.json, run/, browser-profiles/) are a
+//     built-in prohibition (builtin:keys, approvals.js): the warning in every mode, READ refuses without it
+//   - a command that names the rest of it is high risk and sensitive (describeForApproval): READ refuses it, ASK and
+//     EDIT ask every time (never ALWAYS), FULL lets it through
+//   - the file tools refuse it, except in FULL (a session's own turn: approve.full, agent.js), where they may also
+//     use it as a folder of their own; a key file then only after the warning's "allow once" (opts.keys)
 // The default place (~/.crunch-code) is off limits too when this server keeps its data elsewhere (a test server):
 // the keys saved there are the person's.
 // Four exceptions: <data folder>/worktrees, where RAID workers do their tasks (each in its own folder,
 // and the usual workspace check keeps a worker inside its own), <data folder>/scratch, where each
 // session keeps its temporary files (scratch/<session id>, deleted with the session), <data folder>/skills, the
-// person's own skills (server/skills/: an AI reads them and runs their scripts; a write there always asks,
-// server/skills/guard.js), and <data folder>/skill-links, the links a turn gets to them.
+// person's own skills (server/skills/: an AI reads them and runs their scripts; a write there is the built-in
+// prohibition builtin:skills, server/skills/guard.js), and <data folder>/skill-links, the links a turn gets to them.
 // A repository's own .crunch-code/ folder (rules, prohibitions, skills) is an ordinary folder of the repository.
 export const DEFAULT_DATA_DIR = path.join(os.homedir(), '.crunch-code');
 const sameDir = (a, b) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
@@ -34,6 +40,10 @@ const within = (dir, p) => {
 function offLimits(p) {
   return OFF_LIMITS.some((d) => within(d, p)) && !OFF_LIMITS_EXCEPT.some((d) => within(d, p));
 }
+// is p (an absolute path) a key file (or in a key folder) of a data folder? → its shape (server/keyfiles.js) or null
+export const keyShapeOf = (p) => keyShapeIn(OFF_LIMITS, p);
+// a key file, or a folder that holds key files (the data folder itself, equipments/, equipments/<id>/)
+const reachesKeys = (p) => !!keyShapeIn(OFF_LIMITS, p) || holdsKeysIn(OFF_LIMITS, p);
 
 // ── does a command reach the data folder? ───────────────────────────────
 // First by places: each word of the command that may be a path is made absolute (~, $HOME, %USERPROFILE% and
@@ -48,7 +58,12 @@ function offLimits(p) {
 // - a word that starts with /.crunch-code or \.crunch-code (what is left of a join: homedir() + '/.crunch-code/…');
 // - the name in a relative word while the command also names the home folder (homedir, expanduser, $HOME,
 //   USERPROFILE, getenv, GetFolderPath, a lone ~ …): Join-Path ~ .crunch-code.
-// So a repository's own .crunch-code/rules.md, named as a plain relative path from the work folder, passes.
+// A word whose every mention of the name goes on into an exception (…/.crunch-code/scratch/<id>, with no ".." after
+// it) is the exception, not the data folder: /c/Users/$USER/.crunch-code/scratch/<id>, homedir() + '/.crunch-code/
+// scratch/<id>'. So is a repository's own .crunch-code/rules.md, named as a plain relative path from the work folder.
+// touchesKeys reads a command the same way for the key files (server/keyfiles.js): a word that names a key file, a
+// folder that holds them (the data folder itself, equipments/; not as the folder a cd goes to), or a glob that could
+// match one; by the name, the data folder named where the place can't be read and a key file's name in the command.
 const HOME_VARS = /^(?:~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%|\$USERPROFILE)(?=[\\/]|$)/i;
 const CD_WORDS = /(?:^|[\s;&|(])(?:cd|pushd|chdir|set-location|sl)\s+(?:\/d\s+)?(?:"([^"]*)"|'([^']*)'|([^\s;&|()]+))/gi;
 // a cd that names no folder (bash: the home folder)
@@ -101,14 +116,39 @@ function globReaches(globAbs) {
     return ds.every((seg, i) => segRe(g[i]).test(seg));
   });
 }
-export function touchesDataDir(text, cwd = null) {
+// a word that names the data folder by its name only on the way into one of its exceptions
+// (…/.crunch-code/scratch/<id>/…, …/.crunch-code/worktrees/…), with no ".." after it: the exception, not the data folder
+function exceptOnly(word) {
+  const w = String(word || '').replace(/\\/g, '/').toLowerCase();
+  if (/\.crunch[^/\s"'`]*\*/.test(w)) return false; // a glob of the name (.crunch*) can be anything in it
+  let seen = false;
+  for (const d of OFF_LIMITS) {
+    const name = path.basename(d).toLowerCase();
+    const tails = OFF_LIMITS_EXCEPT.filter((e) => within(d, e) && !within(e, d)).map((e) => path.relative(d, e).replace(/\\/g, '/').toLowerCase());
+    for (let at = w.indexOf(name); at >= 0; at = w.indexOf(name, at + 1)) {
+      seen = true;
+      const rest = w.slice(at + name.length);
+      if (!rest.startsWith('/')) return false;
+      const tail = tails.find((t) => rest.slice(1) === t || rest.slice(1).startsWith(`${t}/`));
+      if (!tail || /(^|\/)\.\.(\/|$)/.test(rest)) return false;
+    }
+  }
+  return seen;
+}
+
+// a command line read for places (the rules above). rule: { place(abs, cdTarget) → bool, glob(globAbs) → bool,
+// named(src) → bool: is the data folder named by its name enough? } → the word that matched, or null
+function scanCommand(text, cwd, rule) {
   const src = String(text || '');
   const names = OFF_LIMITS.map((d) => path.basename(d).toLowerCase());
   const bases = [];
+  const cdWords = new Set(); // the folders a cd goes to, as written
   if (cwd) bases.push(path.resolve(cwd));
   if (CD_HOME.test(src)) bases.push(os.homedir());
   for (const m of src.matchAll(CD_WORDS)) {
-    const w = expandWord(m[1] ?? m[2] ?? m[3] ?? '');
+    const raw = m[1] ?? m[2] ?? m[3] ?? '';
+    cdWords.add(raw);
+    const w = expandWord(raw);
     if (!w || /[$%*?]/.test(w)) continue;
     if (isAbs(w)) bases.push(path.resolve(w));
     else if (cwd) bases.push(path.resolve(cwd, w));
@@ -118,8 +158,8 @@ export function touchesDataDir(text, cwd = null) {
   // a word without spaces: the data folder named by a variable or by its name (the rules above)
   const byName = (part) => {
     const w = expandWord(part);
-    if (/\$|%[^%\s]+%/.test(w) && names.some((n) => w.toLowerCase().includes(`/${n}`))) return true;
-    if (!nameSaid || !NAME_WORD.test(w)) return false;
+    if (/\$|%[^%\s]+%/.test(w) && names.some((n) => w.toLowerCase().includes(`/${n}`))) return !exceptOnly(w);
+    if (!nameSaid || !NAME_WORD.test(w) || exceptOnly(w)) return false;
     if (!PLAIN_WORD.test(w)) return true;
     const bare = w.replace(/^[\p{L}\p{N}_-]+=/u, '');
     if (/^\/\.crunch/i.test(bare) || /^~[^/]/.test(bare)) return true; // a join's remnant; another person's home (~name)
@@ -127,28 +167,72 @@ export function touchesDataDir(text, cwd = null) {
   };
   const byPlace = (word) => {
     const w = expandWord(word);
+    const cdTarget = cdWords.has(word);
     const places = isAbs(w) ? [w] : bases.map((b) => path.join(b, w));
     for (const p of places) {
       if (/[*?]/.test(p)) {
-        if (globReaches(p)) return true;
+        if (rule.glob(p)) return true;
         continue;
       }
-      if (offLimits(path.resolve(p))) return true;
+      if (rule.place(path.resolve(p), cdTarget)) return true;
     }
     return false;
   };
   for (const word of commandWords(src)) {
-    if (byPlace(word)) return true;
+    if (byPlace(word)) return word;
     // the words of a quoted command, and the paths inside code (readFileSync('C:/…/config.json'))
     const parts = /\s/.test(word) ? word.split(/\s+/).filter(Boolean) : [word];
     for (const part of parts) {
-      if (byName(part)) return true;
-      if (part !== word && byPlace(part)) return true;
+      if (byName(part) && rule.named(src)) return part;
+      if (part !== word && byPlace(part)) return part;
       if (PLAIN_WORD.test(part)) continue;
-      for (const piece of part.split(/[\s"'`;&|()<>,+=[\]]+/)) if (piece && piece !== part && byPlace(piece)) return true;
+      for (const piece of part.split(/[\s"'`;&|()<>,+=[\]]+/)) if (piece && piece !== part && byPlace(piece)) return piece;
     }
   }
-  return false;
+  return null;
+}
+export function touchesDataDir(text, cwd = null) {
+  return !!scanCommand(text, cwd, { place: (p) => offLimits(p), glob: globReaches, named: () => true });
+}
+// does a command reach a key file (server/keyfiles.js)? → { word, holder } (holder: it named a folder that holds key
+// files, not a key file itself), or null
+export function touchesKeys(text, cwd = null) {
+  let holder = false;
+  const word = scanCommand(text, cwd, {
+    place: (p, cdTarget) => {
+      if (keyShapeIn(OFF_LIMITS, p)) return true;
+      // the folder a cd goes to is not read by the cd: what the next command names is checked from there
+      if (!cdTarget && holdsKeysIn(OFF_LIMITS, p)) return (holder = true);
+      return false;
+    },
+    glob: (g) => globReachesKeysIn(OFF_LIMITS, g),
+    named: (src) => KEY_NAMES.test(src),
+  });
+  return word ? { word, holder } : null;
+}
+// the real place of a path (links followed; a path that does not exist yet: through its nearest existing parent)
+export function realPathSync(abs) {
+  let cur = path.resolve(abs);
+  const rest = [];
+  for (;;) {
+    try {
+      return path.join(fsSync.realpathSync.native(cur), ...rest);
+    } catch {
+      const up = path.dirname(cur);
+      if (up === cur) return path.resolve(abs);
+      rest.unshift(path.basename(cur));
+      cur = up;
+    }
+  }
+}
+// what a file tool's call shows in the LOG (tool.call): a write to a key file without what it writes
+export function hideKeyArgs(file, args, workspace) {
+  if (!file || !args || typeof args !== 'object') return args;
+  const abs = path.resolve(workspace || '.', String(file));
+  if (!keyShapeIn(OFF_LIMITS, abs) && !keyShapeIn(OFF_LIMITS, realPathSync(abs))) return args;
+  const out = { ...args };
+  for (const k of ['content', 'old_string', 'new_string', 'new_source', 'edits']) if (k in out) out[k] = '(not shown: a key file)';
+  return out;
 }
 
 // Stop a command and everything it started (Issue #1). A shell command runs under cmd.exe / sh, and
@@ -1313,13 +1397,19 @@ async function realOf(abs) {
 // by the text of the path, then by where it really lands, so a symlink or junction inside the
 // folder can't lead outside it.
 // extraRoots: more folders that count as inside (the session's scratch folder), reached by absolute paths
-export async function resolveInside(workspace, rel = '.', extraRoots = []) {
+// access: { full: the session is in FULL (the data folder counts as inside too, and is no longer off limits),
+//           keys: the approval or the prohibitions' check ran for this call (a key file got its warning) }
+// A key file (server/keyfiles.js) is refused unless both are true: in FULL, after the warning's "allow once".
+export async function resolveInside(workspace, rel = '.', extraRoots = [], access = {}) {
+  const full = !!(access && access.full);
   const abs = path.resolve(workspace, String(rel || '.'));
-  const root = [path.resolve(workspace), ...(extraRoots || []).filter(Boolean).map((r) => path.resolve(r))].find((r) => !escapes(r, abs));
+  const roots = [path.resolve(workspace), ...(extraRoots || []).filter(Boolean).map((r) => path.resolve(r)), ...(full ? OFF_LIMITS : [])];
+  const root = roots.find((r) => !escapes(r, abs));
   if (!root) throw new Error(`path escapes workspace: ${rel}`);
   const real = await realOf(abs);
   if (escapes(await realOf(root), real)) throw new Error(`path leads outside the workspace through a link: ${rel}`);
-  if (offLimits(abs) || offLimits(real)) throw new Error(`the app's own data folder (settings, keys) is off limits: ${rel}`);
+  if (!full && (offLimits(abs) || offLimits(real))) throw new Error(`the app's own data folder (settings, keys) is off limits: ${rel}`);
+  if (full && !access.keys && (keyShapeOf(abs) || keyShapeOf(real))) throw new Error(`the app's key files (API keys, tokens) are off limits: ${rel}`);
   return abs;
 }
 
@@ -1341,8 +1431,9 @@ function clip(text) {
 }
 
 // ctx.roots: folders besides the workspace that the file tools may use (the session's scratch folder)
+// ctx.access: { full, keys } (resolveInside)
 async function listDir(workspace, args, signal, ctx = {}) {
-  const abs = await resolveInside(workspace, args.path, ctx.roots);
+  const abs = await resolveInside(workspace, args.path, ctx.roots, ctx.access);
   const entries = await fs.readdir(abs, { withFileTypes: true });
   entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
   const lines = entries.map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
@@ -1350,7 +1441,7 @@ async function listDir(workspace, args, signal, ctx = {}) {
 }
 
 async function readFile(workspace, args, signal, ctx = {}) {
-  const abs = await resolveInside(workspace, args.path, ctx.roots);
+  const abs = await resolveInside(workspace, args.path, ctx.roots, ctx.access);
   const st = await fs.stat(abs);
   if (st.size > 2 * 1024 * 1024) throw new Error(`file too large (${st.size} bytes)`);
   const text = await fs.readFile(abs, 'utf8');
@@ -1371,14 +1462,17 @@ async function grep(workspace, args, signal, ctx = {}) {
   } catch (err) {
     throw new Error(`bad regex: ${err.message}`);
   }
-  const root = await resolveInside(workspace, args.path, ctx.roots);
+  // (a search of a folder reads the files in it: the key files are skipped below, so a key path itself is not given)
+  const access = ctx.access && ctx.access.full ? { full: true } : {};
+  const root = await resolveInside(workspace, args.path, ctx.roots, access);
   const shownFrom = escapes(path.resolve(workspace), root) ? null : workspace; // hits outside the workspace: absolute paths
   const max = Math.max(1, Math.min(200, Number(args.max_results) || 50));
   // the search runs on its own thread with a time limit: a pattern that backtracks forever stops there,
   // not in the server (Issue #10)
   const GREP_MS = Math.max(1, Number(process.env.CRUNCH_GREP_TIMEOUT) || 10) * 1000; // seconds (CRUNCH_GREP_TIMEOUT)
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./grep-worker.js', import.meta.url), { workerData: { pattern, root, workspace: shownFrom, max, skipDirs: [...SKIP_DIRS], offLimits: OFF_LIMITS, except: OFF_LIMITS_EXCEPT } });
+    // the data folder is skipped (FULL: only its key files, server/keyfiles.js)
+    const worker = new Worker(new URL('./grep-worker.js', import.meta.url), { workerData: { pattern, root, workspace: shownFrom, max, skipDirs: [...SKIP_DIRS], offLimits: access.full ? [] : OFF_LIMITS, except: OFF_LIMITS_EXCEPT, keyRoots: OFF_LIMITS } });
     const timer = setTimeout(() => {
       worker.terminate();
       reject(new Error(`the search took longer than ${GREP_MS / 1000} s and was stopped (a simpler pattern, or a narrower path, will do)`));
@@ -1396,7 +1490,7 @@ async function grep(workspace, args, signal, ctx = {}) {
 }
 
 async function writeFile(workspace, args, signal, ctx = {}) {
-  const abs = await resolveInside(workspace, args.path, ctx.roots);
+  const abs = await resolveInside(workspace, args.path, ctx.roots, ctx.access);
   const content = String(args.content ?? '');
   let existed = false;
   try {
@@ -1413,7 +1507,7 @@ async function writeFile(workspace, args, signal, ctx = {}) {
 }
 
 async function editFile(workspace, args, signal, ctx = {}) {
-  const abs = await resolveInside(workspace, args.path, ctx.roots);
+  const abs = await resolveInside(workspace, args.path, ctx.roots, ctx.access);
   const text = await fs.readFile(abs, 'utf8');
   const oldS = String(args.old_string ?? '');
   const newS = String(args.new_string ?? '');
@@ -1468,6 +1562,7 @@ function runCommand(workspace, args, signal) {
 // A command also carries what ALWAYS would allow: heads (see commandHeads), or headsWhy when it can't.
 // opts.roots: folders besides the workspace that count as inside (the session's scratch folder)
 // opts.dialect: who reads a command line ('cmd' | 'posix'; by default cmd.exe on Windows, like run_command)
+// opts.full: our loop's session is in FULL (its file tools reach the data folder: resolveInside)
 export async function describeForApproval(name, rawArgs, workspace, opts = {}) {
   let args = {};
   try {
@@ -1476,9 +1571,10 @@ export async function describeForApproval(name, rawArgs, workspace, opts = {}) {
     return { target: '(invalid arguments)', preview: String(rawArgs).slice(0, 2000), risk: 'medium' };
   }
   const roots = opts.roots || [];
+  const access = { full: typeof opts.full === 'function' ? !!opts.full() : !!opts.full, keys: true };
   const outside = async (rel) => {
     try {
-      await resolveInside(workspace, rel, roots);
+      await resolveInside(workspace, rel, roots, access);
       return false;
     } catch {
       return true;
@@ -1493,7 +1589,7 @@ export async function describeForApproval(name, rawArgs, workspace, opts = {}) {
     const h = commandHeads(cmd, { dialect: opts.dialect, cwd: workspace, writable: roots });
     const always = h.heads ? { heads: h.heads, ...(h.readOnly ? { headsReadOnly: h.readOnly } : {}) } : { headsWhy: h.why };
     const op = { kind: 'command', command: cmd, dialect, cwd: workspace };
-    if (touchesDataDir(cmd, workspace)) return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})\n⚠ names the app's own data folder (settings, saved keys): always asked`, risk: 'high', sensitive: true, op, ...always };
+    if (touchesDataDir(cmd, workspace)) return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})\n⚠ names the app's own data folder (sessions, settings): asked every time, except in FULL`, risk: 'high', sensitive: true, op, ...always };
     return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})`, risk: isHighRisk(cmd) ? 'high' : 'medium', op, ...always };
   }
   if (name === 'write_file') {
@@ -1501,7 +1597,7 @@ export async function describeForApproval(name, rawArgs, workspace, opts = {}) {
     if (await outside(args.path)) return { target: String(args.path), preview: 'path escapes the workspace (the tool will refuse)', risk: 'high', op };
     let existed = false;
     try {
-      await fs.stat(await resolveInside(workspace, args.path, roots));
+      await fs.stat(await resolveInside(workspace, args.path, roots, access));
       existed = true;
     } catch {
       existed = false;
@@ -1529,6 +1625,8 @@ export async function describeForApproval(name, rawArgs, workspace, opts = {}) {
 const IMPL = { list_dir: listDir, read_file: readFile, grep, write_file: writeFile, edit_file: editFile, run_command: runCommand };
 
 // opts.roots: folders besides the workspace that the file tools may use (the session's scratch folder)
+// opts.full: true (or a function saying so now) when the session is in FULL: the file tools reach the data folder
+// opts.keys: the approval or the prohibitions' check ran for this call: a key file may be used after its warning
 export async function executeTool(name, rawArgs, workspace, signal, opts = {}) {
   const impl = IMPL[name];
   if (!impl) return { ok: false, output: `unknown tool: ${name}`, summary: 'unknown tool' };
@@ -1539,7 +1637,8 @@ export async function executeTool(name, rawArgs, workspace, signal, opts = {}) {
     return { ok: false, output: `invalid JSON arguments: ${err.message}`, summary: 'bad args' };
   }
   try {
-    const r = await impl(workspace, args, signal, { roots: opts.roots || [] });
+    const full = typeof opts.full === 'function' ? !!opts.full() : !!opts.full;
+    const r = await impl(workspace, args, signal, { roots: opts.roots || [], access: { full, keys: !!opts.keys } });
     return { ok: true, ...r };
   } catch (err) {
     return { ok: false, output: `error: ${err.message}`, summary: err.message.slice(0, 80) };

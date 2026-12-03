@@ -950,6 +950,9 @@ export class SessionStore {
     };
     const approve = (opts) => requestApproval({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts) });
     approve.check = (opts) => checkProhibited({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts) });
+    // our loop's file tools reach the app's data folder (except its key files) while the session is in FULL
+    // (server/tools.js resolveInside); a RAID worker's or a Swarm agent's stay in their own folders
+    approve.full = () => s.permission === 'full';
     const caps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
     run.reasonsLater = !!(caps && !caps.reasons);
     // (a RAID's own agent hears the last RAID's result in its plan instead: Raid.takeNote)

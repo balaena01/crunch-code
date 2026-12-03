@@ -180,6 +180,10 @@ error {message}
 
 - 各ハーネスは、許可の問い合わせの `details` に共通の形の操作 `op` を付ける（`{ kind: 'command', command, dialect, cwd }`、`{ kind: 'write' | 'read', paths, cwd, change? }`）。`describeForApproval` が自前のツールの分を作り、Claude Code・Codex・ACP は自分のツールの分を足す。`op` はサーバーの中だけで使い、イベントには載せない。
 - `requestApproval` は最初に `checkOperation(セッションの作業フォルダ, op)` を見る（`setWorkspaceOf` で sessions.js がスコープ → 作業フォルダを渡す）。当たれば `approval.request` に `prohibited`（当たった禁則事項、項目の中身、変更の差分、AI の理由）を付けて待つ（`noAlways`）。読むだけのモードは書き込み・コマンドを断る。答えは `allow` / `deny`。
+- 組み込みの `builtin:keys`・`builtin:skills` は、作業フォルダに関係なく `approvals.js` の `builtinHits` が当てる（鍵のファイル: `server/keyfiles.js` の `keyShapeIn`・`holdsKeysIn`、コマンドは `tools.js` の `touchesKeys`。スキル: `skills/guard.js` の `skillsHomeWrite`）。`builtin:keys` の警告は `prohibited.hidden: true` で、差分・案・`preview` を送らない（`publicOf(details, hidden)`）。読むだけのモードで断るときの `approval.auto` も同じ。
+- 許可モードで決めるのは `decideByMode`: データフォルダを名指しするコマンド（`details.sensitive`）は、読むだけなら断り、フルアクセスなら通し、ほかは毎回聞く（`applyMode` で切り替えたときも同じ）。フルアクセスで止まるのは、禁則事項の警告とスキル作りの柵（`fenceRefusal`）だけ。
+- 自前のループのファイルのツール: セッションの `approve.full()`（`sessions.js`）が真のとき、`resolveInside` はデータフォルダも作業フォルダと同じに扱い、鍵のファイルだけ断る。許可か `approve.check` を通った呼び出し（`executeTool(…, { keys: true })`）では、警告の「今回だけ許す」のあとなので鍵のファイルも通す。`grep` はどのモードでも鍵のファイルを読まない（`grep-worker.js` の `keyRoots`）。RAID の作業役と Swarm の AI には `approve.full` を渡さない（自分のフォルダから出ない）。
+- Codex の `item/permissions/requestApproval`（そのターンのサンドボックスを広げる求め）は、どのモードでも空で答える。認めると、そのあとのコマンドが問い合わせなしにサンドボックスの中で動き、禁則事項で見られなくなるため。
 - `approve.check`（`checkProhibited`）: 禁則事項だけを当てはめる入口。自前のループの読むツールと Claude Code の PreToolUse フックが使う。
 - `recheckProhibited(root)`: 禁則事項を書き換えた API が呼ぶ。待っている警告を当てはめ直し、当たらなければ `approval.resolved`（`prohibited: 'fixed'`, `decision: 'allow'`）、当たれば `approval.request`（`again: true`）を出し直す。
 - 止めた理由の文は `onBlocked` で呼び出し元に渡す（自前のループ・Claude Code は AI に返す）。Codex・ACP（`CAPS.reasons: false`）は、sessions.js が次のターンの `notice`（入力の前の `<system-reminder>`）で渡す。Codex（`CAPS.instructionsEachTurn: false`）は、禁則事項が変わったときも `notice` で渡す。
@@ -188,7 +192,7 @@ error {message}
 ### 作業場所（scratch）
 
 - `DATA_DIR/scratch/<セッション id>/`。ターンの開始時に作り、セッションを消すと消す。起動時に、セッションのない分を消す（`SessionStore.sweepScratch`）。
-- `server/tools.js`: `OFF_LIMITS_EXCEPT` に `scratch` を入れる（`worktrees` と同じ扱い。`touchesDataDir` はここを名指しするコマンドを止めない。ここから `..` で上がるコマンドは止める）。ファイルのツールは `executeTool(…, { roots: [scratch] })` で、このセッションの作業場所だけを作業フォルダと同じに扱う。
+- `server/tools.js`: `OFF_LIMITS_EXCEPT` に `scratch` を入れる（`worktrees` と同じ扱い。`touchesDataDir` はここを名指しするコマンドを止めない。変数やコードのあとにデータフォルダの名前を書いた形（`/c/Users/$USER/.crunch-code/scratch/<id>`、`homedir() + '/.crunch-code/scratch/…'`）も、名前のすぐあとが例外の場所なら止めない（`exceptOnly`）。ここから `..` で上がるコマンドは止める）。ファイルのツールは `executeTool(…, { roots: [scratch] })` で、このセッションの作業場所だけを作業フォルダと同じに扱う。
 - 伝え方: 自前のループは system prompt の Environment、ハーネスは追加の指示文の先頭（`prompt.js` の `scratchRules`）。ハーネスには `editRules`（ファイルは編集のツールで書き換え、`node -e`・`sed -i`・`cat >>` などのコマンドで書き換えない）も足す。Claude Code には `--add-dir <scratch>` も渡す。
 - RAID のワーカー: `Raid.workerScratch` が `DATA_DIR/scratch/<セッション id>/<run id>-<task id>/`（統合役は `<run id>-int`）を作り、`runDispatch` が runner の `scratch` に渡す（ふつうのターンと同じ伝え方）。セッションの作業場所の中なので、セッションを消すと一緒に消える。強制（enforced）のカーネルは、ワーカー自身の作業場所への書き込みを確かめない（`worker.js` の `guardOf`。ほかのタスクが持つことはないため）。
 - ワーカーのログの 📂: 作業役の記録（`run.json` の `dispatches[].scratch`）にフォルダの名前を残し、`Orchestrator.scratchOf(セッション, run, dispatch)` がそのセッションの run の分だけを返す。`GET /api/sessions/:id/orch/scratch?run=&dispatch=` は一覧（新しい順、200 件まで、深さ 4 まで、リンクはたどらない）、`…/orch/scratch/file?…&path=` は画像ならそのまま（`media.js`）、それ以外は最初の 256 KB を `redactText`（`skills/digest.js`）を通したテキスト、NUL を含むファイルは `{ binary: true }`（`server/scratch-files.js`）。フォルダの外を指すパスは 403。
@@ -322,7 +326,7 @@ PUT    /api/skills/settings {find}              候補を探す頻度（off | lo
 
 候補（`digest.js`・`suggest.js`）: `sessions.js` の `finish` のあとに `SkillScout.afterTurn` が短い記録を作り、しるしがあれば裏方モデルの仕事 `skills` に読ませる（1つずつ、裏で）。見つかった候補は `noteTurn` でターンの記録の `events` に `{ type: 'skill.candidate', candidate, again? }` として足し、全体の流れ（`/api/events`）にも `{ type: 'skill.candidate', sessionId, turnId, candidate, again? }` を送る。
 
-自分だけのスキルへの書き込み（`guard.js`）: `approvals.js` の `requestApproval` と `checkProhibited`（Claude Code の PreToolUse のフック）で、操作（`op`）が `<データフォルダ>/skills` か `<データフォルダ>/skill-links` に書く・消す・移すものなら、`sensitive`・`risk: 'high'`・`skillsHome` を付けて、どのモードでも BOSS で聞く（ALWAYS なし）。
+自分だけのスキルへの書き込み（`guard.js`）: 組み込みの禁則事項 `builtin:skills`。`approvals.js` の `builtinHits` が、`requestApproval` と `checkProhibited`（Claude Code の PreToolUse のフック）で、操作（`op`）が `<データフォルダ>/skills` か `<データフォルダ>/skill-links` に書く・消す・移すものなら当たりにする。どのモードでも警告の画面（ALWAYS なし。読むだけのモードは警告なしで断る）。差分はほかの組み込みと同じく出す。
 
 イベント: スキルを使った `tool.call` は `skill`（key・名前・場所・LV・+N・回数・`levelUp`・見た目。同じターンの2回目からは `again: true`）を持つ。`context` に `skills: {status}`（自前のループ）。
 

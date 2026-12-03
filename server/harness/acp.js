@@ -15,7 +15,7 @@
 import path from 'node:path';
 import { spawnBin, readJsonLines } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
-import { describeForApproval } from '../tools.js';
+import { describeForApproval, keyShapeOf, hideKeyArgs } from '../tools.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
 import { skillsText } from '../skills/index.js';
 import { usage } from '../skills/usage.js';
@@ -137,7 +137,8 @@ function contentOut(content) {
       if (t) out.push(t);
       else if (c.content && c.content.type === 'resource_link' && c.content.uri) out.push(String(c.content.uri));
     } else if (c.type === 'diff') {
-      out.push(`── ${c.path || ''}\n${String(c.newText || '').slice(0, 1500)}`);
+      // one of the app's key files: the path only (its text is the file's)
+      out.push(c.path && keyShapeOf(path.resolve(String(c.path))) ? `── ${c.path}\n(not shown: a key file)` : `── ${c.path || ''}\n${String(c.newText || '').slice(0, 1500)}`);
     }
   }
   return out.join('\n');
@@ -277,7 +278,8 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     tools.set(u.toolCallId, t);
     endPrefill();
     closeThinking();
-    emit({ type: 'tool.call', id: u.toolCallId, name: toolName(t), args: JSON.stringify(toolArgs(t)) });
+    const shownArgs = toolArgs(t);
+    emit({ type: 'tool.call', id: u.toolCallId, name: toolName(t), args: JSON.stringify(t.kind === 'edit' ? hideKeyArgs(shownArgs.file_path || shownArgs.path, shownArgs, workspace) : shownArgs) });
     return t;
   };
   const closeTool = (t) => {

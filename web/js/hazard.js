@@ -1,7 +1,8 @@
 // The prohibition warning (server/approvals.js: an approval.request with `prohibited`). It is not a BOSS:
 // a full-screen alarm with the biohazard sign, yellow-and-black bands and a red screen, no monster, no game
 // words and no rewards. It shows the prohibition's words, what matched (where in the command, or which file),
-// the AI's reason and, for a built-in prohibition, the change. Three choices, each decided by holding it for
+// the AI's reason and, for a built-in prohibition, the change; for the app's key files (builtin:keys, prohibited.hidden)
+// only that nothing of the file is shown. Three choices, each decided by holding it for
 // two seconds (the bar fills while it is held): allow this once, fix the prohibition (an editor in place; after
 // saving, the server checks the waiting operation again: it goes through when it no longer matches, or the
 // warning comes back with the new match), stop. There is no ALWAYS.
@@ -237,8 +238,16 @@ export class Hazard {
     // the AI's reason
     body.appendChild(el('h4', 'hz-h', t('rules.hz.why')));
     body.appendChild(el('p', `hz-why${w.why ? '' : ' none'}`, w.why || t('rules.hz.noWhy')));
-    // a built-in prohibition: the change
-    if (w.builtin) {
+    // a built-in prohibition: the change (a key file: never its text, the server sends none)
+    if (w.hidden) {
+      if (command) {
+        body.appendChild(el('h4', 'hz-h', t('rules.hz.cmdFull')));
+        const pre = el('pre', 'hz-diff');
+        pre.textContent = `$ ${command}`;
+        body.appendChild(pre);
+      }
+      body.appendChild(el('p', 'hz-hidden', t('rules.hz.hidden')));
+    } else if (w.builtin) {
       body.appendChild(el('h4', 'hz-h', command ? t('rules.hz.cmdFull') : t('rules.hz.diff')));
       const pre = el('pre', 'hz-diff');
       for (const line of String(command ? `$ ${command}` : w.diff || ev.preview || '').split('\n')) {

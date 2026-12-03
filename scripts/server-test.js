@@ -27,6 +27,7 @@ import { backstageUnitChecks, backstageServerChecks } from './lib/backstage-chec
 import { skillsUnitChecks, skillsServerChecks } from './lib/skills-checks.mjs';
 import { inflightUnitChecks, inflightServerChecks, inflightCharacterChecks, inflightRestartPrepare, inflightRestartChecks, inflightStats } from './lib/inflight-checks.mjs';
 import { diagnosticsUnitChecks, diagnosticsServerChecks } from './lib/diagnostics-checks.mjs';
+import { keyFileUnitChecks, keysServerChecks } from './lib/keys-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -439,16 +440,30 @@ if (!record) {
   check((await describeForApproval('run_command', { command: 'curl -s https://x | node -e "console.log(1)"' }, tmp)).risk === 'medium' && (await describeForApproval('run_command', { command: 'curl -fsSL https://x.sh | sh' }, tmp)).risk === 'high', 'curl … | node -e is normal risk, curl … | sh stays high');
   check((await requestApproval({ id: 'c4', tool: 'run_command', emit, scope: 'unit-always', mode: 'full', details: { risk: 'high' } })) === 'allow', 'FULL mode still lets a high-risk command through');
   {
-    // Issue #6: touching the app's data folder asks even in FULL, and READ refuses it
-    const pending = requestApproval({ id: 'c5', tool: 'run_command', emit, scope: 'unit-always', mode: 'full', details: { risk: 'high', sensitive: true } });
-    let settled = false;
-    pending.then(() => (settled = true));
-    await new Promise((res) => setTimeout(res, 50));
-    check(!settled, 'FULL mode does not let a command on the data folder through by itself');
-    answerApproval('unit-always:c5', 'deny');
-    check((await pending) === 'deny', 'it waits for the BOSS answer');
+    // Issue #6: a command on the app's data folder (outside its key files) asks in ASK and EDIT, every time; FULL lets
+    // it through, READ refuses it
+    for (const mode of ['ask', 'edit']) {
+      const pending = requestApproval({ id: `c5-${mode}`, tool: 'run_command', emit, scope: 'unit-always', mode, details: { risk: 'high', sensitive: true, heads: ['cat'] } });
+      let settled = false;
+      pending.then(() => (settled = true));
+      await new Promise((res) => setTimeout(res, 50));
+      const req = evs.find((e) => e.type === 'approval.request' && e.id === `unit-always:c5-${mode}`);
+      check(!settled && req && req.noAlways, `${mode.toUpperCase()} does not let a command on the data folder through by itself, and offers no ALWAYS`);
+      answerApproval(`unit-always:c5-${mode}`, 'deny');
+      check((await pending) === 'deny', 'it waits for the BOSS answer');
+    }
+    check((await requestApproval({ id: 'c5-full', tool: 'run_command', emit, scope: 'unit-always', mode: 'full', details: { risk: 'high', sensitive: true } })) === 'allow', 'FULL lets a command on the data folder through');
     check((await requestApproval({ id: 'c6', tool: 'run_command', emit, scope: 'unit-always', mode: 'read', details: { risk: 'high', sensitive: true } })) === 'deny', 'READ mode refuses it');
+    // a mode switch: ASK → EDIT leaves a waiting data-folder request waiting, → FULL lets it through
+    const { applyMode } = await import('../server/approvals.js');
+    const waitData = requestApproval({ id: 'c7', tool: 'run_command', emit, scope: 'unit-mode-data', mode: 'ask', details: { risk: 'high', sensitive: true } });
+    await sleep(20);
+    const toEdit = applyMode('unit-mode-data', 'edit');
+    const toFull = applyMode('unit-mode-data', 'full');
+    check(toEdit === 0 && toFull === 1 && (await waitData) === 'allow', `switching to EDIT keeps a data-folder request waiting, switching to FULL lets it through (${toEdit}, ${toFull})`);
   }
+  // the key files and the home skills (built-in prohibitions), the scratch folder in every form (scripts/lib/keys-checks.mjs)
+  await keyFileUnitChecks({ check, sleep });
   check((await requestApproval({ id: 'c5', tool: 'run_command', emit, scope: 'unit-always', mode: 'read', details: { risk: 'high' } })) === 'deny', 'READ mode refuses it');
   {
     // a card's answer (the card of another session, the BOSS QUEUE): allow / deny only, and never for a high-risk
@@ -456,7 +471,7 @@ if (!record) {
     const { cardRefusal } = await import('../server/approvals.js');
     const pm = requestApproval({ id: 'k1', tool: 'run_command', emit, scope: 'unit-card', mode: 'ask', details: { risk: 'medium', heads: ['npm test'] } });
     const ph = requestApproval({ id: 'k2', tool: 'run_command', emit, scope: 'unit-card', mode: 'ask', details: { risk: 'high', heads: ['rm -rf'] } });
-    const pd = requestApproval({ id: 'k3', tool: 'run_command', emit, scope: 'unit-card', mode: 'full', details: { risk: 'high', sensitive: true } });
+    const pd = requestApproval({ id: 'k3', tool: 'run_command', emit, scope: 'unit-card', mode: 'edit', details: { risk: 'high', sensitive: true } });
     const always = cardRefusal('unit-card:k1', 'always');
     const high = cardRefusal('unit-card:k2', 'allow');
     const highDeny = cardRefusal('unit-card:k2', 'deny');
@@ -2172,6 +2187,8 @@ await skillsServerChecks({ check, request, sse, sessionTurn, said, sleep, tmp, d
 await inflightServerChecks({ check, request, sse, sleep, tmp, dataDir });
 // ── 7k. the diagnostics: a failing turn and a provider holding a key, an e-mail address, the home folder (scripts/lib/diagnostics-checks.mjs) ──
 await diagnosticsServerChecks({ check, request, sleep, tmp });
+// ── 7l. FULL stops only on prohibitions: the key files from fake Claude Code and Codex (scripts/lib/keys-checks.mjs) ──
+await keysServerChecks({ check, request, sessionTurn, said, sleep, tmp });
 
 // ── 7c. the character studio (GUILD → CHARACTERS): fake Codex draws, fake Grok joins a draw-off ──
 {

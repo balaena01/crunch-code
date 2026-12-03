@@ -5081,8 +5081,14 @@ if (DEV_CMD_BOSS[params.get('boss')]) {
   const equip = gh ? { id: 'github', name: 'GitHub', icon: '🐙', color: '#7ee787' } : { id: 'calc', name: 'Calculator', icon: '🧮', color: '#ffb347' };
   setTimeout(() => openEncounter({ id: 'dev-boss', tool: `use_equipment:${equip.id}/${gh ? 'list_issues' : 'add'}`, target: `${equip.id}/${gh ? 'list_issues' : 'add'}`, risk: 'medium', preview: gh ? '{"owner":"balaena01","repo":"crunch-code"}' : '{"a":1,"b":2}', equip, noAlways: false }), 1500);
 }
-// dev: ?hazard=cmd / file / long shows a prohibition's warning (nothing waits on the server; the buttons answer nobody)
-if (params.has('hazard')) {
+// dev: ?hazard=cmd / file / long / keys / keycmd shows a prohibition's warning (nothing waits on the server; the buttons
+// answer nobody). keys / keycmd: the built-in builtin:keys (a write of config.json, a command on it), shown hidden
+if (params.has('hazard') && /^key/.test(params.get('hazard'))) {
+  const cmd = params.get('hazard') === 'keycmd';
+  const file = '~/.crunch-code/config.json';
+  const hit = { id: 'builtin:keys', builtin: true, kind: 'path', pattern: 'config.json', path: file, ...(cmd ? { unit: { text: file, via: '' } } : {}) };
+  setTimeout(() => openEncounter({ id: 'dev-hazard', tool: cmd ? 'run_command' : 'write_file', target: cmd ? `cat ${file}` : file, prohibited: { builtin: true, hidden: true, kind: cmd ? 'command' : 'write', hits: [hit], items: [], diff: null, why: cmd ? 'I will check which model is set.' : 'I will add the API key to the settings.' } }), 1500);
+} else if (params.has('hazard')) {
   const kind = params.get('hazard') || 'cmd';
   const item = { id: 'p-dev001', text: 'Do not use git add -A. Name the files one by one.', enabled: true, commands: ['git add -A'], paths: [], source: { file: 'AGENTS.md', line: 31 } };
   const long = `cd web && ${'node scripts/check.js && '.repeat(30)}git add -A && git commit -m "wip"`;

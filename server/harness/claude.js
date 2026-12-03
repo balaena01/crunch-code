@@ -26,7 +26,7 @@
 import path from 'node:path';
 import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
-import { describeForApproval, safeEnv } from '../tools.js';
+import { describeForApproval, safeEnv, hideKeyArgs } from '../tools.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
 import { linkSkills } from '../skills/links.js';
 
@@ -813,7 +813,10 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                 toolCalls.add(c.id);
                 const eq = asEquip(c.name);
                 toolNames.set(c.id, eq ? eq.full : c.name);
-                emit({ type: 'tool.call', id: c.id, name: eq ? eq.full : c.name, args: JSON.stringify(c.input || {}), ...(eq ? { equip: eq.equip, card: eq.card } : {}) });
+                // a write to one of the app's key files is shown without what it writes (tools.js hideKeyArgs)
+                const input = c.input || {};
+                const shown = TOOL_AS[c.name] && TOOL_AS[c.name] !== 'run_command' ? hideKeyArgs(input.file_path || input.notebook_path, input, workspace) : input;
+                emit({ type: 'tool.call', id: c.id, name: eq ? eq.full : c.name, args: JSON.stringify(shown), ...(eq ? { equip: eq.equip, card: eq.card } : {}) });
               }
             }
             sawText = false;

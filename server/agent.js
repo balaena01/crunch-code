@@ -1,7 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
-import { TOOL_DEFS, EQUIP_TOOL_DEFS, executeTool, needsApproval, describeForApproval } from './tools.js';
+import { TOOL_DEFS, EQUIP_TOOL_DEFS, executeTool, needsApproval, describeForApproval, hideKeyArgs } from './tools.js';
 import { rootOf, fileOf, proposeChange, saveFileText, lineDiff } from './prohibitions.js';
 import { messageTokens, splitAttachments, estimateTokens } from './tokens.js';
 import { requestApproval } from './approvals.js';
@@ -206,7 +206,8 @@ function ruleError(err) {
   };
   return words[err && err.key] || String((err && err.message) || err).slice(0, 200);
 }
-// a read tool's operation, for the prohibitions that stop reading a path: { target, op } or null
+// a read tool's operation, for the prohibitions that stop reading a path: { target, op } or null. Our grep never reads
+// the app's key files (tools.js), so a search of a folder that holds them is not one (skipsKeys)
 function readOpOf(name, rawArgs, workspace) {
   if (name !== 'read_file' && name !== 'grep') return null;
   let a = {};
@@ -217,7 +218,18 @@ function readOpOf(name, rawArgs, workspace) {
   }
   const rel = name === 'read_file' ? a.path : a.path || '.';
   if (typeof rel !== 'string' || !rel) return null;
-  return { target: rel, op: { kind: 'read', paths: [path.resolve(workspace, rel)], cwd: workspace } };
+  return { target: rel, op: { kind: 'read', paths: [path.resolve(workspace, rel)], cwd: workspace, ...(name === 'grep' ? { skipsKeys: true } : {}) } };
+}
+// what a tool call shows in the LOG: a write to a key file without what it writes (tools.js hideKeyArgs)
+function shownArgs(name, rawArgs, workspace) {
+  if (name !== 'write_file' && name !== 'edit_file') return rawArgs;
+  try {
+    const a = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : rawArgs || {};
+    const shown = hideKeyArgs(a && a.path, a, workspace);
+    return shown === a ? rawArgs : JSON.stringify(shown);
+  } catch {
+    return rawArgs;
+  }
 }
 
 // config.equipKit: the equipment the session wears (server/equipments/), or null
@@ -268,8 +280,9 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     return { ...res, output: `${res.output}\n\n(This exact call has now failed ${n} times. Do not repeat it: change the tool, its name or its arguments, or ask the user.)` };
   };
   const sys = { role: 'system', content: systemPrompt({ workspace: config.workspace, replyLang: config.replyLang, permission: config.permission, scratch: config.scratch || null }) };
-  // the session's scratch folder counts as inside for the file tools (server/tools.js)
-  const toolOpts = { roots: config.scratch ? [config.scratch] : [] };
+  // the session's scratch folder counts as inside for the file tools (server/tools.js); in FULL (approve.full: the
+  // session's mode now, read at each call) they reach the app's data folder too, except its key files
+  const toolOpts = { roots: config.scratch ? [config.scratch] : [], full: typeof approve.full === 'function' ? approve.full : false };
   const convo = [sys, ...messages];
   // the equipped listing: a session keeps it in its history (prompt.js contextUpdate); a RAID worker's
   // fresh conversation gets it here, just before the task
@@ -423,7 +436,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       const args = tc.function.arguments;
       if (name === 'equipment_tools' || name === 'use_equipment') return runEquip(tc);
       if (name === 'request_prohibition_change') return runRuleChange(tc);
-      emit({ type: 'tool.call', id: tc.id, name, args });
+      emit({ type: 'tool.call', id: tc.id, name, args: shownArgs(name, args, config.workspace) });
       if (name === 'use_skill' && skillDefs.length) {
         // reads the skill's own files only (the home skills are outside the work folder)
         let a = null;
@@ -460,19 +473,20 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       const started = Date.now();
       let res;
       if (needsApproval(name)) {
-        const details = await describeForApproval(name, args, config.workspace, toolOpts);
+        const details = await describeForApproval(name, args, config.workspace, { roots: toolOpts.roots, full: toolOpts.full });
         if (why) details.why = why;
         let reason = null; // a prohibition's words
         const decision = await approve({ id: tc.id, tool: name, emit, signal, details, onBlocked: (x) => (reason = x) });
+        // (allowed: a key file got its warning first, approvals.js builtin:keys — keys: the tool may use it)
         res = decision === 'deny'
           ? { ok: false, output: reason || 'The user denied this action. Do not retry it; ask the user or choose another approach.', summary: reason ? 'stopped by a prohibition' : 'denied by user' }
-          : await guarded(name, args, () => executeTool(name, args, config.workspace, signal, toolOpts));
+          : await guarded(name, args, () => executeTool(name, args, config.workspace, signal, { ...toolOpts, keys: true }));
       } else {
         // a read: prohibitions that stop reading a path ask first
         const op = check ? readOpOf(name, args, config.workspace) : null;
         let reason = null;
         const decision = op ? await check({ id: tc.id, tool: name, emit, signal, details: { target: op.target, preview: op.target, risk: 'low', op: op.op, ...(why ? { why } : {}) }, onBlocked: (x) => (reason = x) }) : null;
-        res = decision === 'deny' ? { ok: false, output: reason || 'Stopped by a prohibition.', summary: 'stopped by a prohibition' } : await executeTool(name, args, config.workspace, signal, toolOpts);
+        res = decision === 'deny' ? { ok: false, output: reason || 'Stopped by a prohibition.', summary: 'stopped by a prohibition' } : await executeTool(name, args, config.workspace, signal, { ...toolOpts, keys: !!op });
       }
       res = nudge(tc, res);
       emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: res.output.slice(0, 4000), ms: Date.now() - started });
