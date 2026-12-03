@@ -4,7 +4,8 @@
 //   SkillSmithUI.sync(meta)   the session on screen: its review opens when it waits (once per review; "close" leaves
 //                             a button to open it again), and closes when the session works again or is left
 //   .open(sessionId)          open it now
-//   .installed(ev, focusId)   skill.installed from the server: NEW CARD when the page shows that session or its parent
+//   .installed(ev, focusId)   skill.installed from the server: NEW CARD when the page shows that session or its parent,
+//                             and a QUEST LOG line that the skill session was deleted (ev.removed)
 // Not a warning: no bands, no red screen. Styles: web/skills.css (sm-*). On a phone it fills the screen; only the
 // middle scrolls, never sideways.
 
@@ -128,6 +129,10 @@ export class SkillSmithUI {
     const plus = ev.mode === 'fix' && ev.plus > 0;
     if (this.celebrate) this.celebrate(3, plus ? `+${ev.plus} UPGRADE!` : 'NEW CARD!', { kind: 'level', color: '#ffe14f', sub: plus ? t('skills.smith.plusCard', { name: ev.name, plus: ev.plus }) : t('skills.smith.newCard', { name: ev.name }) });
     if (this.quest) this.quest(skillGlyph(ev.look && ev.look.icon), plus ? t('skills.smith.plusCard', { name: ev.name, plus: ev.plus }) : t('skills.smith.newCard', { name: ev.name }), '#ffe14f');
+    // the skill session is deleted right after (server/skills/smith.js install): a page on it goes to its parent now,
+    // before session.removed would send it to the first session in the list
+    if (ev.removed && this.quest) this.quest('×', t('skills.smith.removed', { name: ev.name }), '#8b949e');
+    if (ev.removed && !this.off && focusId === ev.sessionId && ev.parent && this.openSession) this.openSession(ev.parent);
   }
 
   // ── answers ──

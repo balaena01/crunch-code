@@ -15,12 +15,13 @@
 //     the review opens: the session waits for the user (meta: state blocked, pending kind 'skill')
 //   - install: the draft is copied to <repository>/.crunch-code/skills/<name> or DATA_DIR/skills/<name>. A skill of
 //     the same name there is replaced only with replace; a repository path that matches a prohibition only with
-//     confirm. The candidate becomes made; a change of a skill counts +1 (usage.js plus). The session is archived
-//     and every page hears skill.installed (the ARENA's NEW CARD)
+//     confirm. The candidate becomes made; a change of a skill counts +1 (usage.js plus). Every page hears
+//     skill.installed (the ARENA's NEW CARD, removed: true), then the session is deleted with its scratch folder.
+//     A failed install (a problem, a skill there, a turn running, a copy error) deletes nothing
 //   - ask: the user's words as the session's next turn. test: tests.json's commands, run from the work folder
 //     only when the user presses the button (a command that matches a prohibition or names the data folder is
 //     not run). cancel: the draft goes, the candidate is declined or back to new, the session is archived
-//   - archived skill sessions are removed after KEEP_DAYS (sweep, at start)
+//   - at start (sweep): installed skill sessions still there are removed; cancelled ones after KEEP_DAYS
 // Server actions on the user's press: no prohibition warning screen (a hit on install is shown and confirmed on
 // the review itself), no model call here.
 import fs from 'node:fs';
@@ -569,9 +570,22 @@ export class SkillSmith {
     this.store.broadcast(s);
     fs.rmSync(draft.root, { recursive: true, force: true });
     const card = usage.cardOf(installed.key);
-    const ev = { type: 'skill.installed', sessionId: s.id, parent: s.parent || null, key: installed.key, name, place: to, mode: fixed ? 'fix' : 'make', look: installed.look, plus: card.plus, level: card.level };
+    // nothing is left to do in the session: it is deleted now (with its scratch folder). The skill, its usage line
+    // ("made by smith") and the candidate's made state stay. Told first, so the page on it still celebrates
+    const ev = { type: 'skill.installed', sessionId: s.id, parent: s.parent || null, key: installed.key, name, place: to, mode: fixed ? 'fix' : 'make', look: installed.look, plus: card.plus, level: card.level, removed: true };
     if (typeof this.store.tell === 'function') this.store.tell(ev);
-    return { installed: { key: installed.key, name, place: to, plus: card.plus }, candidate: cand };
+    const removed = this.drop(s);
+    return { installed: { key: installed.key, name, place: to, plus: card.plus }, candidate: cand, removed };
+  }
+
+  // an installed skill session goes; false when it cannot now (the sweep at the next start tries again)
+  drop(s) {
+    try {
+      this.store.remove(s.id);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   cancel(s, candidateState) {
@@ -608,12 +622,14 @@ export class SkillSmith {
     return { mode: k.mode, name: k.name, title: k.title, state: STATES.includes(k.state) ? k.state : 'working', candidateId: k.candidateId || null, key: k.key || null, reviewId: k.review ? k.review.id : null, problems: k.review ? k.review.problems || 0 : 0, installed: k.installed || null };
   }
 
-  // archived skill sessions older than KEEP_DAYS go (with their scratch folder: sessions.js remove)
+  // installed skill sessions go at once (one left by an older version, or one install could not delete); other
+  // archived skill sessions (cancelled) after KEEP_DAYS. With their scratch folder: sessions.js remove
   sweep(now = Date.now()) {
     let n = 0;
     for (const s of [...this.store.sessions.values()]) {
       if (s.kind !== 'skill' || !s.archived || this.store.runs.has(s.id)) continue;
-      if (now - (s.updatedAt || s.createdAt || 0) < KEEP_DAYS * 86400000) continue;
+      const done = s.skill && s.skill.state === 'installed';
+      if (!done && now - (s.updatedAt || s.createdAt || 0) < KEEP_DAYS * 86400000) continue;
       try {
         this.store.remove(s.id);
         n++;
