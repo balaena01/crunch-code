@@ -28,14 +28,15 @@ import { SWARM_RUNS_DIR, saveSwarmLog, saveAgentLog } from './events.js';
 import { detect } from '../orchestrator/worktree.js';
 import { requestApproval } from '../approvals.js';
 import { recordKernelRun } from '../kernel/stats.js';
-import { scratchDirOf } from '../tools.js';
+import { scratchDirOf, describeForApproval, executeTool } from '../tools.js';
 import { msg } from '../i18n.js';
 import { contentText, messageTokens } from '../tokens.js';
 import { resolveReplyLang } from '../languages.js';
 import { GitPlace } from './files.js';
 import { SwarmAgent } from './agent.js';
-import { systemText, firstPrompt, wakePrompt, noteBlock, TOOLS } from './prompts.js';
+import { systemText, firstPrompt, wakePrompt, noteBlock, TOOLS, COMMAND_DEF } from './prompts.js';
 import { runMockSwarmTurn } from './mockagents.js';
+import { fenceOf, allocPorts, Backgrounds } from './commands.js';
 
 export const NAMES = ['A', 'B', 'C', 'D', 'E'];
 export const SWARM_DEFAULTS = { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180 };
@@ -53,6 +54,9 @@ const short = (s, n) => {
 // a title compared for "the same work": case, spaces and punctuation do not count
 const sameTitle = (s) => String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 const FINISHED = new Set(['done', 'failed', 'cancelled']);
+// a path (relative to the repository) under one of these (a held file, or a held folder)
+const covered = (f, held) => [...held].some((h) => f === h || f.startsWith(`${h}/`));
+const GIT_PART = /(^|\/)\.git(\/|$)/i;
 
 // are the dependencies of this task met (dump's task; byId: every task of the dump)
 export function depsMet(t, byId) {
@@ -130,6 +134,9 @@ export class Swarm {
       resolve(status);
     }));
     this.sched = { running: false, again: false };
+    // our own loop's background commands (a server): bg-<n>.log, stop_background, all stopped at the end
+    this.bg = new Backgrounds({ onEvent: (e) => this.emit({ type: 'swarm.bg', ...e }) });
+    this.cmdSeq = 0;
     // STOP (the session's abort): every agent turn is aborted; nothing is merged into the folder
     this.onSessionAbort = () => this.stop();
     if (run.ac.signal.aborted) this.stop();
@@ -145,6 +152,7 @@ export class Swarm {
     this.stopped = true;
     this.ac.abort();
     this.stopAc.abort();
+    this.bg.stopAll('stop').catch(() => {});
     this.schedule();
     return true;
   }
@@ -172,7 +180,7 @@ export class Swarm {
       await this.setup();
       this.saveRecord('running');
       const info = this.gate.info;
-      this.emit({ type: 'swarm.start', id: this.id, goal: this.goal, live: true, branch: this.iso.branch, place: { kind: 'git', branch: this.iso.branch }, agents: [...this.agents.values()].map((a) => ({ id: a.id, role: 'free', model: a.view().model })), kernel: { version: info.version, theorems: info.theorems.length }, lease: Math.round(this.lease / 1000), timeLimitMin: this.cfg.timeLimitMin });
+      this.emit({ type: 'swarm.start', id: this.id, goal: this.goal, live: true, branch: this.iso.branch, place: { kind: 'git', branch: this.iso.branch }, agents: [...this.agents.values()].map((a) => ({ id: a.id, role: 'free', model: a.view().model, ...(a.ports ? { ports: a.ports } : {}) })), kernel: { version: info.version, theorems: info.theorems.length }, lease: Math.round(this.lease / 1000), timeLimitMin: this.cfg.timeLimitMin });
       this.activity();
       this.startTimers();
       this.schedule();
@@ -219,6 +227,9 @@ export class Swarm {
     this.place = new GitPlace({ iso: this.iso, id: this.id });
     this.saveRecord('running');
     await this.place.setup([...this.agents.keys()]);
+    // each agent's own ports: 10 free ones, from 4300 upward (a range with a port in use is skipped)
+    const ports = await allocPorts(this.agents.size);
+    [...this.agents.values()].forEach((a, i) => (a.ports = ports[i] || null));
     // the merger: one kernel task for the whole run, holding merge:<repo>; it records each task's merge
     const p = await this.gate.move(['post', MERGER, 1], MERGER);
     const c = await this.gate.move(['claim', MERGER, p.id, MERGER_LEASE], MERGER);
@@ -330,8 +341,10 @@ export class Swarm {
     this.lost.set(`${h.agent}:${task}`, h.epoch);
     const meta = this.tasks.get(task);
     await this.place.undo(h.agent, meta ? [...meta.paths] : []);
-    if (meta) meta.paths.clear();
     const old = this.agent(h.agent);
+    // a late write of the old holder to these paths is put back if it ever holds them again (swarm_acquire)
+    if (old && meta) for (const p of meta.paths) old.lostPaths.add(p);
+    if (meta) meta.paths.clear();
     if (old) old.addNote('lost', `Task ${task}${meta && meta.title ? ` "${meta.title}"` : ''} was taken back by the kernel: you did nothing on it for longer than its lease (${Math.round(this.lease / 1000)} s), and ${agent.id} claimed it. Your changes for it were undone; do not work on it any more.`, { task });
     this.emit({ type: 'swarm.expired', task, from: h.agent, by: agent.id });
     this.emit({ type: 'swarm.status', task, status: 'todo', agent: h.agent, why: 'expired' });
@@ -486,8 +499,7 @@ export class Swarm {
     const H = {
       // reading the board also brings in the shared branch, so the files the agent reads next are current
       swarm_board: async () => {
-        await this.chain;
-        const note = await this.place.sync(agent.id);
+        const note = await this.syncAgent(agent);
         return { ok: true, summary: 'board', output: JSON.stringify(await this.board(agent)) + note };
       },
       swarm_post: async ({ title, deps = [] }) => {
@@ -537,14 +549,14 @@ export class Swarm {
           const from = this.tasks.get(d.on);
           if (d.kind === 'art' && from && from.doneBy && from.doneBy !== agent.id) this.emit({ type: 'swarm.flow', from: from.doneBy, to: agent.id, artifact: d.name });
         }
-        await this.chain;
-        const note = await this.place.sync(agent.id);
+        const note = await this.syncAgent(agent);
         return { ok: true, summary: `started t${task}`, output: `Task ${task} is running.${note}` };
       },
       swarm_acquire: async ({ task, paths = [] }) => {
         const rels = (Array.isArray(paths) ? paths : []).slice(0, 8).map((p) => this.relOf(agent, p));
         if (!rels.length) return { ok: false, summary: 'no paths', output: 'Give at least one path.' };
         if (rels.some((x) => !x)) return { ok: false, summary: 'outside', output: 'Every path must be inside your working folder.' };
+        if (rels.some((x) => GIT_PART.test(x))) return { ok: false, summary: '.git', output: "A path in .git is git's own: the app runs git. Take the work's files only." };
         const r = await this.move(agent, ['acquire', agent.id, task, this.epochOf(agent, task), ...rels.map((x) => `x:${this.keyOf(x)}`)], task);
         if (r.error) return this.refusedText(r.error, agent, task);
         if (r.res.granted === false) {
@@ -554,9 +566,21 @@ export class Swarm {
         const meta = this.tasks.get(task);
         if (meta) for (const x of rels) meta.paths.add(x);
         this.emit({ type: 'swarm.lock', agent: agent.id, task, key: rels.join(', '), on: true });
-        await this.chain;
-        const note = await this.place.sync(agent.id);
-        return { ok: true, summary: `holds ${rels.join(', ')}`, output: `Task ${task} holds ${rels.join(', ')} for writing.${note}` };
+        // a path of a task the kernel took back from this agent, changed again after that (a late write): back to its
+        // last commit before it counts as this task's work
+        const late = rels.filter((x) => agent.lostPaths.has(x));
+        let lateNote = '';
+        if (late.length) {
+          for (const x of late) agent.lostPaths.delete(x);
+          const dirty = new Set(await this.place.changed(agent.id));
+          const back = await this.place.revert(agent.id, late.map((x) => this.place.gitPath(x)).filter((g) => dirty.has(g)));
+          if (back.length) {
+            this.emit({ type: 'swarm.stray', agent: agent.id, files: back.map((g) => this.place.relOfGit(g)), action: 'reverted', why: 'lost' });
+            lateNote = ` ${back.map((g) => this.place.relOfGit(g)).join(', ')} had changes written after the kernel took an earlier task of yours back; they were put back to your last commit first.`;
+          }
+        }
+        const note = await this.syncAgent(agent);
+        return { ok: true, summary: `holds ${rels.join(', ')}`, output: `Task ${task} holds ${rels.join(', ')} for writing.${lateNote}${note}` };
       },
       swarm_publish: async ({ task, name, summary = '' }) => {
         const n = String(name || 'result').replace(/[\t\r\n]/g, ' ').slice(0, 60);
@@ -630,6 +654,24 @@ export class Swarm {
         return { ok: true, summary: `said #${r.n}`, output: `Sent as #${r.n}.` };
       },
       swarm_done: async () => ({ ok: true, summary: 'done', output: 'Noted. End your turn now; you are woken when there is something for you.' }),
+      // files a command changed that none of the agent's tasks holds: back to its last commit (a new one removed)
+      swarm_revert: async ({ paths = [] }) => {
+        const rels = (Array.isArray(paths) ? paths : [paths]).slice(0, 50).map((p) => this.relOf(agent, p));
+        if (!rels.length) return { ok: false, summary: 'no paths', output: 'Give at least one path.' };
+        if (rels.some((x) => !x)) return { ok: false, summary: 'outside', output: 'Every path must be inside your working folder.' };
+        if (rels.some((x) => GIT_PART.test(x))) return { ok: false, summary: '.git', output: "A path in .git is git's own." };
+        const held = this.heldGitPaths(agent);
+        const gps = rels.map((x) => this.place.gitPath(x));
+        const mine = gps.filter((g) => covered(g, held));
+        if (mine.length) return { ok: false, summary: 'held', output: `A task of yours holds ${mine.map((g) => this.place.relOfGit(g)).join(', ')}: to undo your work on it, write the file again (or give the task back with swarm_release).` };
+        const done = await this.place.revert(agent.id, gps);
+        for (const g of done) agent.strays.delete(g);
+        const shown = done.map((g) => this.place.relOfGit(g));
+        if (shown.length) this.emit({ type: 'swarm.stray', agent: agent.id, files: shown.slice(0, 8), more: Math.max(0, shown.length - 8), action: 'undone' });
+        return { ok: true, summary: `put back ${shown.length}`, output: shown.length ? `Put back as in your last commit: ${shown.join(', ')}.` : 'Nothing to put back.' };
+      },
+      // a background command of this agent (run_command background: true)
+      stop_background: async ({ n }) => this.bg.stop(agent.id, Number(n)),
     };
     const quiet = new Set(['swarm_board', 'swarm_post', 'swarm_say']);
     for (const k of Object.keys(H)) {
@@ -702,6 +744,125 @@ export class Swarm {
       }
       return { refused: `none of your tasks holds ${rel} (use swarm_acquire first)` };
     };
+  }
+
+  // ── commands (stage 1b) ───────────────────────────────────────────────
+  // the paths (relative to the repository) the agent's tasks hold now
+  heldGitPaths(agent) {
+    const out = new Set();
+    for (const [task, h] of this.held) {
+      if (h.agent !== agent.id) continue;
+      for (const p of (this.tasks.get(task) || { paths: [] }).paths) out.add(this.place.gitPath(p));
+    }
+    return out;
+  }
+
+  // the shared branch into the agent's worktree. A change the agent left in a file it does not hold, that this would
+  // overwrite, is put back to its last commit first (and the agent hears it) → '' or a note for the agent
+  async syncAgent(agent) {
+    await this.chain;
+    let note = '';
+    const dirty = await this.place.changed(agent.id);
+    if (dirty.length) {
+      const held = this.heldGitPaths(agent);
+      const coming = new Set(await this.place.incoming(agent.id));
+      const hit = dirty.filter((f) => coming.has(f) && !covered(f, held));
+      if (hit.length) {
+        const back = await this.place.revert(agent.id, hit);
+        for (const g of back) agent.strays.delete(g);
+        const shown = back.map((g) => this.place.relOfGit(g));
+        if (shown.length) {
+          this.emit({ type: 'swarm.stray', agent: agent.id, files: shown.slice(0, 8), more: Math.max(0, shown.length - 8), action: 'reverted', why: 'sync' });
+          note = ` Your changes to ${shown.join(', ')} (no task of yours holds them) were put back to your last commit: a finished task changed them, and its version comes in now.`;
+        }
+      }
+    }
+    return note + (await this.place.sync(agent.id));
+  }
+
+  // after a command: files it changed that none of the agent's tasks holds, not told yet → the words added after the
+  // command's result ('' when there are none)
+  async checkStrays(agent) {
+    const held = this.heldGitPaths(agent);
+    const strays = (await this.place.changed(agent.id)).filter((f) => !covered(f, held) && !GIT_PART.test(f));
+    const now = new Set(strays);
+    for (const f of [...agent.strays]) if (!now.has(f)) agent.strays.delete(f); // put back or committed since
+    const fresh = strays.filter((f) => !agent.strays.has(f));
+    for (const f of fresh) agent.strays.add(f);
+    if (!fresh.length) return '';
+    const shown = fresh.map((g) => this.place.relOfGit(g) || g);
+    this.emit({ type: 'swarm.stray', agent: agent.id, files: shown.slice(0, 8), more: Math.max(0, shown.length - 8), action: 'told' });
+    return `\n\n[Swarm] Files this command changed that none of your tasks holds: ${shown.slice(0, 20).join(', ')}${shown.length > 20 ? ` and ${shown.length - 20} more` : ''}. They never go into the shared branch. If a task of yours needs one, take it with swarm_acquire; if not, put it back with swarm_revert.`;
+  }
+
+  // the Swarm's fence for a command (swarm/commands.js): git that writes, a folder that is not the agent's own named.
+  // → null, or { why: 'git' | 'fence', text } (said on the board as swarm.fence)
+  fenceCommand(agent, details) {
+    const op = details.op || {};
+    const command = op.command || details.target || '';
+    const r = this.place && this.place.roots.get(agent.id);
+    if (!r) return null;
+    const others = [...this.place.roots].filter(([id]) => id !== agent.id).map(([, x]) => x.wt);
+    if (this.place.int) others.push(this.place.int.path);
+    if (this.iso.repo) others.push(this.iso.repo);
+    if (this.iso.gitDir) others.push(this.iso.gitDir);
+    const f = fenceOf(command, { cwd: op.cwd || r.root, dialect: op.dialect, own: r.wt, others, gitFiles: [path.join(r.wt, '.git')] });
+    if (f) this.emit({ type: 'swarm.fence', agent: agent.id, command: short(command, 160), why: f.why });
+    return f;
+  }
+
+  // run_command of a Swarm agent (after its approval): in its folder, with its ports; background: true keeps it running
+  async commandRun(agent, rawArgs, signal) {
+    let args = {};
+    try {
+      args = typeof rawArgs === 'string' ? (rawArgs.trim() ? JSON.parse(rawArgs) : {}) : rawArgs || {};
+    } catch (err) {
+      return { ok: false, output: `invalid JSON arguments: ${err.message}`, summary: 'bad args' };
+    }
+    const root = this.place.rootOf(agent.id);
+    if (args.background) {
+      if (this.over || this.ending) return { ok: false, summary: 'over', output: 'The Swarm is ending: nothing new starts in the background.' };
+      return this.bg.start(agent.id, { command: String(args.command || ''), cwd: root, env: agent.env, dir: this.scratchFor(agent.id) });
+    }
+    return executeTool('run_command', args, root, signal, { env: agent.env });
+  }
+
+  // after a command ran: its line on the board, and what it changed outside the agent's tasks
+  async afterCommand(agent, rawArgs, res) {
+    let args = {};
+    try {
+      args = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : rawArgs || {};
+    } catch {
+      args = {};
+    }
+    if (!args.background) this.emit({ type: 'swarm.cmd', agent: agent.id, command: short(args.command || '', 160), ok: !!(res && res.ok), summary: short((res && res.summary) || '', 60) });
+    try {
+      return await this.checkStrays(agent);
+    } catch {
+      return '';
+    }
+  }
+
+  // a command the way our own loop makes one (the mock uses it): its call in the AGENT LOG, the approval (the fence,
+  // the session's mode, the prohibitions), the command, the check after it
+  async agentCommand(agent, args, signal) {
+    const id = `c${agent.id}${++this.cmdSeq}`;
+    const root = this.place.rootOf(agent.id);
+    const scratch = this.scratchFor(agent.id);
+    const emit = (ev) => this.agentEvent(agent, { t: Date.now(), ...ev });
+    emit({ type: 'tool.call', id, name: 'run_command', args: JSON.stringify(args) });
+    const details = await describeForApproval('run_command', args, root, { roots: scratch ? [scratch] : [] });
+    let reason = null;
+    const decision = await agent.approve()({ id, tool: 'run_command', emit, signal, details, onBlocked: (x) => (reason = x) });
+    let res;
+    if (decision === 'deny') res = { ok: false, output: reason || 'The user denied this action. Do not retry it; ask the user or choose another approach.', summary: reason ? 'refused' : 'denied by user' };
+    else {
+      res = await this.commandRun(agent, args, signal);
+      const more = await this.afterCommand(agent, args, res);
+      if (more) res = { ...res, output: `${res.output}${more}` };
+    }
+    emit({ type: 'tool.result', id, ok: res.ok, summary: res.summary, output: String(res.output).slice(0, 4000) });
+    return res;
   }
 
   // the agent's scratch folder: DATA_DIR/scratch/<session id>/<swarm id>-<agent>, inside the session's own, so it
@@ -875,7 +1036,7 @@ export class Swarm {
     const scratch = this.scratchFor(agent.id);
     const sys = systemText(this.lang, { lease: this.lease, scratch: !!scratch });
     const fresh = agent.turnN === 1 || !agent.messages || agent.messages.reduce((n, m) => n + messageTokens(m), 0) > CONVO_MAX;
-    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: agent.turnN === 1 && agent.index === 0 });
+    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: agent.turnN === 1 && agent.index === 0, ports: agent.ports });
     const prompt = agent.turnN === 1 ? (block ? `${start}\n\n${block}` : start) : wakePrompt(this.lang, block);
     // our loop takes no separate system text: the Swarm's rules go first in the message
     const messages = fresh ? [{ role: 'user', content: `${sys}\n\n${agent.turnN === 1 ? prompt : `${start}\n\n${prompt}`}` }] : [...agent.messages, { role: 'user', content: prompt }];
@@ -907,6 +1068,13 @@ export class Swarm {
       extraTools,
       scratch,
       inbox: agent.inbox,
+      // run_command with background, in the agent's folder with its ports; after it, the files it changed outside
+      // the agent's tasks (server/agent.js commandDef, runCommand, afterTool)
+      swarmTools: {
+        commandDef: COMMAND_DEF,
+        runCommand: (args, signal) => this.commandRun(agent, args, signal),
+        afterTool: (name, args, res) => (name === 'run_command' ? this.afterCommand(agent, args, res) : ''),
+      },
     });
     agent.messages = ended ? [...messages, ...ended] : messages;
     if (!ended && !this.ac.signal.aborted) throw new Error('the turn ended without an answer');
@@ -996,6 +1164,8 @@ export class Swarm {
     }
     this.over = true;
     this.cleanupListeners();
+    // background commands (servers) stop before the merge: nothing writes while the result goes into the folder
+    await this.bg.stopAll(this.stopped ? 'stop' : 'end').catch(() => {});
     await this.chain;
     if (this.merger) await this.gate.move(['finish', MERGER, this.merger.m, this.merger.epoch, 'ok'], MERGER).catch(() => {});
     let tasks = [];

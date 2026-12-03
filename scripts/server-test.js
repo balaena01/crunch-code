@@ -696,7 +696,7 @@ const PORT = await pickPort(4100, 80);
 let server = null;
 // more: env for this start only (the GOALS check turns the goals on: CRUNCH_TEST_GOALS)
 async function startServer(more = {}) {
-  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_TEST_SWARM_LIMIT_MS: '1500' };
+  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_TEST_SWARM_LIMIT_MS: '1500', CRUNCH_TEST_BG_WAIT_MS: '300' };
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   server.stderr.on('data', (d) => (err += d));
@@ -3420,7 +3420,8 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
       const inScratch = note ? await o.guardWrite(note, async () => fs.writeFileSync(note, 'a note\n')) : null;
       const outside = await o.guardWrite(path.join(tmp, 'swarm-elsewhere.txt'), async () => 'written');
       const names = (o.extraTools || []).map((x) => x.def.function.name);
-      got.push({ scratch: o.scratch, told: /Temporary files \(notes, logs\) go in your scratch folder/.test(o.messages[0].content), wrote: !!(inScratch && !inScratch.refused && fs.existsSync(note)), outside: outside && outside.refused, tools: names.includes('swarm_say') && names.includes('swarm_board'), inbox: !!(o.inbox && typeof o.inbox.take === 'function' && typeof o.inbox.onPush === 'function'), steps: o.maxSteps });
+      const st = o.swarmTools || {};
+      got.push({ scratch: o.scratch, told: /Temporary files \(notes, logs\) go in your scratch folder/.test(o.messages[0].content), wrote: !!(inScratch && !inScratch.refused && fs.existsSync(note)), outside: outside && outside.refused, tools: names.includes('swarm_say') && names.includes('swarm_board') && names.includes('swarm_revert') && names.includes('stop_background'), inbox: !!(o.inbox && typeof o.inbox.take === 'function' && typeof o.inbox.onPush === 'function'), steps: o.maxSteps, cmd: !!(st.commandDef && st.commandDef.function.parameters.properties.background && typeof st.runCommand === 'function' && typeof st.afterTool === 'function'), ports: /PORT \(\d+\)/.test(o.messages[0].content) });
       await o.extraTools.find((x) => x.def.function.name === 'swarm_done').run({});
       o.emit({ type: 'turn.end', messages: [{ role: 'assistant', content: 'nothing for me' }] });
     };
@@ -3432,9 +3433,63 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     const id = (evs.find((e) => e.type === 'swarm.start') || {}).id;
     const want = (a) => path.join(dataDir, 'scratch', sid, `${id}-${a}`);
     const end = evs.find((e) => e.type === 'swarm.end') || {};
-    check(got.length === 2 && got[0].scratch === want('A') && got[1].scratch === want('B') && got.every((g) => g.told && g.wrote && g.tools && g.inbox && g.steps === 40 && /outside your working folder/.test(g.outside || '')) && end.status === 'empty',
-      `an agent of our own loop gets the Swarm's tools and rules, its inbox and its own scratch folder; it writes there without swarm_acquire, and nowhere else outside its folder (${JSON.stringify({ got, end: end.status })})`);
+    check(got.length === 2 && got[0].scratch === want('A') && got[1].scratch === want('B') && got.every((g) => g.told && g.wrote && g.tools && g.inbox && g.steps === 40 && g.cmd && g.ports && /outside your working folder/.test(g.outside || '')) && end.status === 'empty',
+      `an agent of our own loop gets the Swarm's tools and rules (run_command with background, its ports), its inbox and its own scratch folder; it writes there without swarm_acquire, and nowhere else outside its folder (${JSON.stringify({ got, end: end.status })})`);
     fs.rmSync(path.join(dataDir, 'scratch', sid), { recursive: true, force: true });
+  }
+
+  // 14. commands (stage 1b), in "edit" mode: each command is a BOSS that names the agent; git that writes and another
+  // agent's folder are refused by the fence before any BOSS; each agent has its own ports (a range with a port in use is
+  // skipped: the test holds 4300); a file no task holds is reported, never committed even when staged by hand, and
+  // put back by swarm_revert or when the shared branch brings a finished task's version; background commands: 3 at
+  // most, one stopped by the agent, the others at the end
+  {
+    const blocker = net.createServer();
+    const held4300 = await new Promise((resolve) => {
+      blocker.once('error', () => resolve(false));
+      blocker.listen(4300, '127.0.0.1', () => resolve(true));
+    });
+    const S = await newSes('edit');
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'run things [cmd]', { answer: 'allow' });
+    if (held4300) blocker.close();
+    const id = idOf(t);
+    const end = endOf(t);
+    const ports = ((of(t, 'swarm.start')[0] || {}).agents || []).map((a) => a.ports || {});
+    const portsOk = ports.length === 3 && ports.every((p) => p.to - p.from === 9 && !(p.from <= 4300 && 4300 <= p.to)) && new Set(ports.map((p) => p.from)).size === 3;
+    const asks = of(t, 'approval.request').filter((e) => e.tool === 'run_command');
+    const fences = of(t, 'swarm.fence').map((e) => `${e.agent}:${e.why}`);
+    const autoFence = of(t, 'approval.auto').filter((e) => /^swarm:/.test(e.reason || '')).map((e) => e.reason);
+    const strays = of(t, 'swarm.stray').map((e) => `${e.agent}:${e.action}:${(e.files || []).join('+')}`);
+    const bg = of(t, 'swarm.bg').map((e) => `${e.n}:${e.state}${e.why ? `:${e.why}` : ''}`);
+    const logB = await agentLog(S.id, id, 'B');
+    const calls = new Map(((logB && logB.events) || []).filter((e) => e.type === 'tool.call').map((e) => [e.id, e]));
+    const outsOf = (re) => ((logB && logB.events) || []).filter((e) => e.type === 'tool.result' && calls.get(e.id) && re.test(String(calls.get(e.id).args))).map((e) => String(e.output));
+    const outOf = (re) => outsOf(re)[0] || '';
+    const bPort = ports[1] && ports[1].from;
+    check(end.status === 'done' && end.merge && end.merge.status === 'merged' && held4300 && portsOk && asks.length >= 5 && asks.every((e) => e.worker && e.worker.agent && e.worker.swarm === id)
+      && fences.join() === 'B:git,B:fence' && autoFence.join() === 'swarm:git,swarm:fence' && /exit 0/.test(outOf(/git status/)) && new RegExp(`${bPort} ${bPort}-${bPort + 9}`).test(outOf(/PORT/))
+      && /^port: \d+/.test(fs.readFileSync(path.join(swWs, 'cmd.md'), 'utf8')) && !fs.existsSync(path.join(swWs, 'stray.txt')) && !fs.existsSync(path.join(swWs, 'stray2.txt')),
+      `commands in a Swarm: a BOSS per command naming the agent; "git commit" and another agent's folder refused before any BOSS; read-only git runs; each agent has its own 10 ports, a range in use skipped (${JSON.stringify({ end: end.status, ports, asks: asks.length, fences, autoFence, port: outOf(/PORT/).slice(0, 40) })})`);
+    check(strays.includes('B:told:stray.txt') && strays.includes('B:told:stray2.txt') && strays.includes('B:undone:stray2.txt') && strays.includes('C:told:cmd.md') && strays.includes('C:reverted:cmd.md') && /none of your tasks holds: stray\.txt/.test(outOf(/stray\.txt/))
+      && (end.merge.files || []).join() === 'cmd.md',
+      `a file no task holds: reported after the command, kept out of the shared branch even when staged, put back by swarm_revert and before a finished task's version comes in (${strays.join(' | ')}, merged ${JSON.stringify(end.merge.files)})`);
+    const bgOuts = outsOf(/"background":true/);
+    check(bg.join() === '1:started,2:started,3:started,1:stopped:agent,2:stopped:end,3:stopped:end' && bgOuts.length === 4 && /background as #1/.test(bgOuts[0]) && /at most 3/.test(bgOuts[3]) && fs.existsSync(path.join(dataDir, 'scratch', S.id, `${id}-B`, 'bg-2.log')),
+      `background commands: three at most, the fourth refused, one stopped by stop_background, the rest stopped when the Swarm ends; the output goes to bg-<n>.log in the agent's scratch folder (${bg.join(' ')})`);
+  }
+
+  // 15. a write to AGENTS.md by an agent meets its built-in prohibition (the warning), even in FULL; in FULL the rest
+  // goes through by itself
+  {
+    const S = await newSes('full');
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'rules [agentsmd]', { answer: (ev) => (ev.prohibited ? 'deny' : 'allow') });
+    const warn = of(t, 'approval.request').find((e) => e.prohibited && e.target === 'AGENTS.md');
+    const echo = of(t, 'approval.auto').find((e) => e.tool === 'run_command' && e.target === 'echo ok');
+    const end = endOf(t);
+    check(warn && warn.worker && warn.worker.agent === 'B' && echo && echo.decision === 'allow' && echo.mode === 'full' && end.status === 'done' && !fs.existsSync(path.join(swWs, 'AGENTS.md')) && fs.existsSync(path.join(swWs, 'notes2.md')),
+      `an agent's write to AGENTS.md shows the prohibition's warning even in FULL (refused here, nothing written); its command goes through by itself in FULL (${JSON.stringify({ warn: !!warn, by: warn && warn.worker && warn.worker.agent, echo: echo && echo.decision, end: end.status, merged: end.merge && end.merge.files })})`);
   }
 
   // 13. a restart while a Swarm works: its worktrees are removed and the turn is kept as interrupted, still a Swarm's

@@ -236,6 +236,9 @@ function shownArgs(name, rawArgs, workspace) {
 // config.extraTools: more tools for this turn, [{ def: { type: 'function', function: {name, description,
 // parameters} }, run: async (args) => ({ ok, summary, output }) }] (the Swarm's coordination moves). They
 // touch no files, so they run without an approval.
+// A Swarm agent (server/swarm/run.js) also gives: config.commandDef (its run_command, with background),
+// config.runCommand(args, signal) (runs it after the approval, instead of the usual one), and
+// config.afterTool(name, args, res) → words added after a tool's result (the files a command changed outside its tasks)
 // inbox: the user's instructions sent while this turn runs (sessions.js), or null. At the start of every step
 // after the first, the unread ones go into the conversation as user messages (and into the turn's messages, so
 // the session keeps them); the model sees them in that step. A step that answers without a tool call while
@@ -247,7 +250,8 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   const extra = new Map((config.extraTools || []).map((x) => [x.def.function.name, x]));
   // the skills (server/skills/): use_skill opens one, when the work folder has any
   const skillDefs = config.workspace && config.skills !== false && skillListing(config.workspace) ? SKILL_TOOL_DEFS : [];
-  const defs = [...TOOL_DEFS, ...RULE_TOOL_DEFS, ...(kit ? EQUIP_TOOL_DEFS : []), ...skillDefs, ...[...extra.values()].map((x) => x.def)];
+  const baseDefs = config.commandDef ? TOOL_DEFS.map((d) => (d.function.name === 'run_command' ? config.commandDef : d)) : TOOL_DEFS;
+  const defs = [...baseDefs, ...RULE_TOOL_DEFS, ...(kit ? EQUIP_TOOL_DEFS : []), ...skillDefs, ...[...extra.values()].map((x) => x.def)];
   const known = new Set(defs.map((d) => d.function.name));
   // the prohibitions alone (approvals.js checkProhibited), when the session gives it: read tools ask it first
   const check = typeof approve.check === 'function' ? approve.check : null;
@@ -480,7 +484,15 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
         // (allowed: a key file got its warning first, approvals.js builtin:keys — keys: the tool may use it)
         res = decision === 'deny'
           ? { ok: false, output: reason || 'The user denied this action. Do not retry it; ask the user or choose another approach.', summary: reason ? 'stopped by a prohibition' : 'denied by user' }
-          : await guarded(name, args, () => executeTool(name, args, config.workspace, signal, { ...toolOpts, keys: true }));
+          : await guarded(name, args, () => (name === 'run_command' && config.runCommand ? config.runCommand(args, signal) : executeTool(name, args, config.workspace, signal, { ...toolOpts, keys: true })));
+        if (decision !== 'deny' && config.afterTool) {
+          try {
+            const more = await config.afterTool(name, args, res);
+            if (more) res = { ...res, output: `${res.output}${more}` };
+          } catch {
+            /* nothing added */
+          }
+        }
       } else {
         // a read: prohibitions that stop reading a path ask first
         const op = check ? readOpOf(name, args, config.workspace) : null;

@@ -41,6 +41,9 @@ export class SwarmAgent {
     this.msgWakes = 0; // turns in a row woken by messages from other agents alone
     this.msgWakeOps = -1; // the Swarm's count of accepted kernel operations when that run of wakes began
     this.lastError = '';
+    this.ports = null; // { from, to }: its own range (PORT, CRUNCH_SWARM_PORTS)
+    this.strays = new Set(); // paths (relative to the repository) it changed outside its tasks and was told about
+    this.lostPaths = new Set(); // paths of tasks the kernel took back from it (put back if it holds them again)
     const self = this;
     // the inbox a runner reads (sessions.js makeInbox's shape): its items are the interrupt notes
     this.inbox = {
@@ -114,7 +117,9 @@ export class SwarmAgent {
   }
 
   // ── approvals: the session's scope and permission mode, read when each request arrives; the BOSS says which
-  // agent asks (worker). Commands are refused here (stage 1a): the AI hears why ──
+  // agent asks (worker). A command meets the Swarm's fence first (swarm/commands.js fenceOf: git that writes, another
+  // folder named): refused whatever the mode, and the AI hears why. Then the session's approval as for any turn
+  // (the mode, the BOSS, ALWAYS, the prohibitions) ──
   approve() {
     const sw = this.swarm;
     const args = (o) => ({
@@ -135,11 +140,13 @@ export class SwarmAgent {
     });
     const approve = (o) => {
       if (o.tool === 'run_command') {
-        const why = 'Commands cannot be run in this Swarm. Use the file tools and the swarm_* operations.';
-        if (typeof o.onBlocked === 'function') o.onBlocked(why);
-        const e = args(o);
-        e.emit({ type: 'approval.auto', id: `${sw.sessionId}:${e.id}`, tool: o.tool, reason: 'swarm:noCommand', mode: e.mode, decision: 'deny', target: (o.details && o.details.target) || '' });
-        return Promise.resolve('deny');
+        const f = sw.fenceCommand(this, o.details || {});
+        if (f) {
+          if (typeof o.onBlocked === 'function') o.onBlocked(f.text);
+          const e = args(o);
+          e.emit({ type: 'approval.auto', id: `${sw.sessionId}:${e.id}`, tool: o.tool, reason: `swarm:${f.why}`, mode: e.mode, decision: 'deny', target: (o.details && o.details.target) || '' });
+          return Promise.resolve('deny');
+        }
       }
       return requestApproval(args(o));
     };
@@ -147,7 +154,12 @@ export class SwarmAgent {
     return approve;
   }
 
+  // the variables its commands get: its own ports, its name
+  get env() {
+    return this.ports ? { PORT: String(this.ports.from), CRUNCH_SWARM_PORTS: `${this.ports.from}-${this.ports.to}`, CRUNCH_SWARM_AGENT: this.id } : { CRUNCH_SWARM_AGENT: this.id };
+  }
+
   view() {
-    return { id: this.id, model: { ref: this.model.ref, label: this.model.label || this.model.ref }, state: this.state, turn: this.turnN };
+    return { id: this.id, model: { ref: this.model.ref, label: this.model.label || this.model.ref }, state: this.state, turn: this.turnN, ...(this.ports ? { ports: this.ports } : {}) };
   }
 }

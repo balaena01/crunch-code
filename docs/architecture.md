@@ -388,8 +388,9 @@ GET  /api/orchestrator/roster?session=                    GET/DELETE /api/orches
 |---|---|
 | `host.js` | `SwarmHost`: `run(opts)`（1ターン。`orchestrator.run` と同じ引数）、`swarmOf`、`post`（ユーザーの書き込み）、`streamAgent`・`agentLog`（作業ログ）、`scratchOf`、`recover()` |
 | `run.js` | `Swarm`: カーネル、盤面、ツールの処理（`handlers`）、知らせ、起こす判断（`decide`）、期限の延長（`keep`）、終わり（`end`）、報告 |
-| `agent.js` | `SwarmAgent`: 状態（new・working・idle・stalled・error）、知らせと受け口（inbox）、作業ログ、許可の包み（セッションのスコープとモード、`worker` の札。コマンドは断る） |
-| `files.js` | `GitPlace`: AI ごとの worktree と共有ブランチ、`sync`・`undo`・`commitTask`（押さえたパスだけ: index を空にしてから add）、終わりのマージ、`recoverSwarms` |
+| `agent.js` | `SwarmAgent`: 状態（new・working・idle・stalled・error）、知らせと受け口（inbox）、作業ログ、許可の包み（セッションのスコープとモード、`worker` の札。コマンドは先に `fenceCommand`）、ポート（`env`: `PORT`・`CRUNCH_SWARM_PORTS`・`CRUNCH_SWARM_AGENT`） |
+| `commands.js` | `fenceOf`（書く git・自分のフォルダの外を名指しするコマンドを断る。`parseCommand` で部分ごとの git のサブコマンドと場所を読む）、`allocPorts`（10 個ずつ、使われている範囲は飛ばす）、`Backgrounds`（`run_command` の `background: true`: `bg-<n>.log`、`stop_background`、3 つまで、終わりに全部止める） |
+| `files.js` | `GitPlace`: AI ごとの worktree と共有ブランチ、`sync`・`undo`・`commitTask`（押さえたパスだけ: index を空にしてから add）、`changed`（コミットしていない変更）・`incoming`（共有ブランチが持ってくる変更）・`revert`（最後のコミットに戻す）、終わりのマージ、`recoverSwarms` |
 | `prompts.js` | AI への規則（ja / en）、ツールの定義、知らせの文 |
 | `mockagents.js` | モックの AI（目標の印で場面を選ぶ: `[mail]`・`[wake]`・`[reclaim]`・`[you]`・`[chatter]`・`[slow]`・`[limit]`・`[empty]`、なしは基本の話） |
 | `index.js`・`events.js` | GUILD → KERNEL の台本のデモと、記録の保存（`kernel.jsonl`・`run.json`・`agents/<A>.json`） |
@@ -398,7 +399,9 @@ GET  /api/orchestrator/roster?session=                    GET/DELETE /api/orches
 - **知らせ**: `msg`（宛ての書き込み）・`ready`（待っていたものがそろった）・`lost`（期限切れで取り戻された）は、作業中の AI の受け口（`makeInbox` と同じ形）に入る。自前のループは次のステップの始めに読む。届いていないものは、次の swarm_* の結果の後ろにも付ける。`remind`（タスクを持ったままターンを終えた）・`task`（空いている仕事）は起こすときだけ。1つの知らせは1回だけ届く。
 - **起こす**（`decide`）: 手が空いた AI に知らせがある／空きタスク（作業中で何も持たない AI の数を引いた分だけ、1タスクに1人、起こした時刻が古い順、断った AI は除く）／走れるタスクを持つ AI が作業していないまま期限が過ぎた（空きタスクとして扱う）。AI どうしの書き込みだけで起こすのは、終わっていないタスクがある間、続けて3回まで（カーネルが受け付けた操作の数が変わるとやり直し）。だれも作業せず、起こす理由も、まだ期限が残る走れるタスクもなければ終わる。
 - **期限**（`keep`、期限の4分の1ごと）: 待っているタスク、BOSS を待つ持ち主、作業中でイベントが来ている持ち主のタスクを `renew` する。AI のターンのイベントも、そのたびに延ばす（`touch`）。
-- **設定**: オーケストレーターの設定 `swarm: { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180 }`（GUILD → SETTINGS）。`timeLimitMin` 0 は上限なし。テストだけ: `CRUNCH_TEST_HOOKS=1` と `CRUNCH_TEST_SWARM_LIMIT_MS` で、目標に `[limit]` があるときの上限をミリ秒で決める。
+- **コマンド**（自前のループとモック）: `agent.approve` が先に `Swarm.fenceCommand`（`commands.js fenceOf`）を通す。当たれば、モードに関係なく `approval.auto`（理由 `swarm:git` か `swarm:fence`）で断り、AI に理由の文を返し、`swarm.fence` を出す。当たらなければ `requestApproval`（モード・BOSS・ALWAYS・禁則事項）。自前のループには `runTurn` の `swarmTools` で、`background` 付きの `run_command`（`commandDef`）・その実行（`runCommand`: AI の作業場所で、ポートの変数を足す）・結果のあとに足す文（`afterTool`）を渡す（`server/agent.js`）。モックは同じ道を `Swarm.agentCommand` で通る。
+- **コマンドのあと**（`afterCommand`）: `swarm.cmd` を出し、`checkStrays` で作業場所の変更（`git status`）のうち押さえていないパスを探す。まだ伝えていないものは `swarm.stray`（told）と、コマンドの結果の後ろの文で伝える。`swarm_revert` で戻したら `swarm.stray`（undone）。共有ブランチを取り込む前（`syncAgent`）に、取り込みで上書きされる押さえていない変更を戻す（reverted、why: sync）。期限切れで取り戻されたタスクのパスをまた押さえるときは、残っていた変更を戻す（reverted、why: lost）。
+- **設定**: オーケストレーターの設定 `swarm: { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180 }`（GUILD → SETTINGS）。`timeLimitMin` 0 は上限なし。テストだけ: `CRUNCH_TEST_HOOKS=1` と `CRUNCH_TEST_SWARM_LIMIT_MS` で、目標に `[limit]` があるときの上限をミリ秒で決める。`CRUNCH_TEST_BG_WAIT_MS` で、裏の作業の最初の出力を待つ時間（ふつうは 5 秒）を決める。
 
 API:
 
@@ -417,7 +420,7 @@ POST /api/swarm/runs {lang?, speed?}                                  GUILD → 
 セッションの流れに入るイベント（AI のツールや文字は入れない。AI ごとの作業ログに入る）:
 
 ```
-swarm.start {id, goal, branch, place:{kind:'git', branch}, agents:[{id, role, model:{ref,label}}], kernel:{version, theorems}, lease, timeLimitMin}
+swarm.start {id, goal, branch, place:{kind:'git', branch}, agents:[{id, role, model:{ref,label}, ports:{from,to}}], kernel:{version, theorems}, lease, timeLimitMin}
 swarm.agent {agent, state: working|idle|stalled|error, why?, turn}      why: start | wake:msg | wake:ready | wake:lost | wake:task | wake:remind
 swarm.msg {n, from: A–E|you, to: A–E|all|you, re?, task?, text}
 swarm.read {agent, ns, how: interrupt|result|wake|board}
@@ -425,6 +428,10 @@ swarm.post {agent, task, title, deps}                                  swarm.pub
 swarm.status {task, status: claimed|running|blocked|done|failed|todo, agent, summary?, waitsFor?, why?: released|expired}
 swarm.merge {agent, task, files}   swarm.mergefail {agent, task, why}   swarm.expired {task, from, by}
 swarm.refused {agent, move, task, error}
+swarm.cmd {agent, command, ok, summary}                                 AI のコマンドが終わった
+swarm.fence {agent, command, why: git|fence}                            Swarm で断ったコマンド
+swarm.stray {agent, files, more, action: told|undone|reverted, why?: sync|lost}
+swarm.bg {agent, n, state: started|exited|stopped, command, log?, code?, why?: agent|end|stop}
 swarm.end {id, status: done|left|empty|limit|stopped|kernel-down|failed, merge, counts:{moves, covers, refused}, tasks:{done, failed, left}}
 swarm.move / swarm.lock / swarm.flow                                   アリーナだけ（ターンの記録には残さない: compact）
 approval.*                                                             worker: {swarm, agent, label} が付く

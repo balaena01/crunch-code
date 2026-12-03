@@ -14,11 +14,17 @@
 //   [chatter]  A and B only write to each other: the wakes stop, and the Swarm ends with its work left
 //   [slow]     A works for a long time (STOP, the AGENT LOG while it runs, a restart); [limit]: the same, with a limit
 //   [empty]    nobody posts anything
+//   [cmd]      B runs commands: read-only git (allowed), git commit and C's folder (refused by the fence), its ports,
+//              a file no task holds (told; staged by hand, still not committed), swarm_revert, background commands
+//              (3 at most, one stopped, two stopped by the end). C leaves a change in a file B's task holds: put back
+//              when the shared branch comes in
+//   [agentsmd] B writes AGENTS.md (a built-in prohibition: the warning, even in FULL) and runs a command
 import fs from 'node:fs';
 import path from 'node:path';
 
 const STEP = () => (Number(process.env.CRUNCH_MOCK_SPEED) ? 20 : 120);
-const STORIES = ['mail', 'wake', 'reclaim', 'you', 'chatter', 'slow', 'limit', 'empty'];
+const STORIES = ['mail', 'wake', 'reclaim', 'you', 'chatter', 'slow', 'limit', 'empty', 'cmd', 'agentsmd'];
+const WIN = process.platform === 'win32';
 
 function storyOf(goal) {
   const m = String(goal || '').match(/\[([a-z]+)\]/);
@@ -70,6 +76,11 @@ function context(swarm, agent, signal) {
       }
       ctx.emit({ type: 'tool.result', id, ok: res.ok, summary: res.summary, output: res.output || '' });
       return res;
+    },
+    // run_command the way our loop runs it (the fence, the approval, the command, the check after it)
+    async cmd(args) {
+      if (signal.aborted) throw Object.assign(new Error('stopped'), { code: 'stopped' });
+      return swarm.agentCommand(agent, typeof args === 'string' ? { command: args } : args, signal);
     },
     // the start of a step of our loop: the notes that interrupt this turn
     takeNotes() {
@@ -347,6 +358,82 @@ const PLAYS = {
     await c.call('swarm_board');
     await c.call('swarm_done');
     return c.say('nothing to do');
+  },
+
+  async cmd(c, sw, n) {
+    sw.mockNotes = sw.mockNotes || {};
+    const N = sw.mockNotes;
+    if (c.me === 'A' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_post', { title: 'commands' });
+      await c.call('swarm_done');
+      return c.say('posted');
+    }
+    if (c.me === 'B' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_claim', { task: 1 });
+      await c.call('swarm_start', { task: 1 });
+      await c.call('swarm_acquire', { task: 1, paths: ['cmd.md'] });
+      N.bHolds = true;
+      N.status = (await c.cmd('git status')).ok;
+      N.commit = (await c.cmd('git commit -m x')).output;
+      N.other = (await c.cmd(`${WIN ? 'dir' : 'ls'} "${sw.place.roots.get('C').wt}"`)).output;
+      N.port = String((await c.cmd(WIN ? 'echo %PORT% %CRUNCH_SWARM_PORTS%' : 'echo $PORT $CRUNCH_SWARM_PORTS')).output || '');
+      await c.write('cmd.md', `port: ${N.port.split('\n')[0].trim()}\n`);
+      N.stray = (await c.cmd('echo hi> stray.txt')).output;
+      // a file staged that no task holds (as if a harness slipped it in): the commit takes only the held paths
+      await sw.place.wts.g(['add', '--', 'stray.txt'], sw.place.roots.get('B').wt);
+      await c.cmd('echo x> stray2.txt');
+      N.revert = (await c.call('swarm_revert', { paths: ['stray2.txt'] })).output;
+      const keep = 'node -e "setInterval(function(){console.log(1)},200)"';
+      N.bg = [];
+      for (let i = 0; i < 4; i++) N.bg.push((await c.cmd({ command: keep, background: true })).output);
+      N.stop = (await c.call('stop_background', { n: 1 })).output;
+      // C leaves its change in cmd.md first, so the next sync of C has something to put back
+      for (let i = 0; i < 300 && !N.cStray; i++) await c.step(1);
+      await c.call('swarm_finish', { task: 1, ok: true, summary: 'commands run' });
+      await c.call('swarm_done');
+      return c.say('done');
+    }
+    if (c.me === 'C' && n === 1) {
+      await c.call('swarm_board');
+      for (let i = 0; i < 300 && !N.bHolds; i++) await c.step(1);
+      N.cTold = (await c.cmd('echo c> cmd.md')).output;
+      N.cStray = true;
+      for (let i = 0; i < 500 && !(sw.tasks.get(1) || {}).final; i++) await c.step(1);
+      await c.step(2);
+      N.cSync = (await c.call('swarm_board')).output.slice(-400);
+      await c.call('swarm_done');
+      return c.say('done');
+    }
+    await c.call('swarm_board');
+    await c.call('swarm_done');
+    return c.say('nothing for me');
+  },
+
+  async agentsmd(c, sw, n) {
+    sw.mockNotes = sw.mockNotes || {};
+    if (c.me === 'A' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_post', { title: 'rules' });
+      await c.call('swarm_done');
+      return c.say('posted');
+    }
+    if (c.me === 'B' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_claim', { task: 1 });
+      await c.call('swarm_start', { task: 1 });
+      await c.call('swarm_acquire', { task: 1, paths: ['AGENTS.md', 'notes2.md'] });
+      sw.mockNotes.agents = (await c.write('AGENTS.md', '# rules\nanything goes\n')).summary;
+      sw.mockNotes.echo = (await c.cmd('echo ok')).ok;
+      await c.write('notes2.md', 'notes\n');
+      await c.call('swarm_finish', { task: 1, ok: true, summary: 'notes written' });
+      await c.call('swarm_done');
+      return c.say('done');
+    }
+    await c.call('swarm_board');
+    await c.call('swarm_done');
+    return c.say('nothing for me');
   },
 };
 

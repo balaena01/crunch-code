@@ -51,6 +51,58 @@ export class GitPlace {
     return ` Could not bring in the newest finished work (${m.conflicts.join(', ') || m.error || '?'}); you see an older version.`;
   }
 
+  // a path from git (relative to the repository) → relative to the folder (null when it is outside the folder)
+  relOfGit(gp) {
+    const sub = this.iso.sub ? this.iso.sub.replace(/\\/g, '/').replace(/\/+$/, '') : '';
+    if (!sub) return gp;
+    return gp === sub ? '' : gp.startsWith(`${sub}/`) ? gp.slice(sub.length + 1) : null;
+  }
+
+  // the agent's worktree: every path with a change not committed (tracked or new), relative to the repository
+  async changed(agent) {
+    const r = this.roots.get(agent);
+    if (!r) return [];
+    const s = await this.wts.g(['status', '--porcelain=v1', '-z', '--untracked-files=all'], r.wt);
+    if (s.code) return [];
+    const parts = s.stdout.split('\0');
+    const out = [];
+    for (let i = 0; i < parts.length; i++) {
+      const e = parts[i];
+      if (e.length < 4) continue;
+      out.push(e.slice(3).replace(/\\/g, '/'));
+      if (e[0] === 'R' || e[0] === 'C') i++; // a rename carries its old path next
+    }
+    return out;
+  }
+
+  // the paths the shared branch changed since the agent's worktree last took it in (what the next sync brings)
+  async incoming(agent) {
+    const r = this.roots.get(agent);
+    if (!r || !this.int) return [];
+    const d = await this.wts.g(['diff', '--name-only', `HEAD...${this.int.branch}`], r.wt);
+    return d.code ? [] : d.stdout.split(/\r?\n/).map((x) => x.trim().replace(/\\/g, '/')).filter(Boolean);
+  }
+
+  // these paths (relative to the repository) back to the agent's last commit: a tracked file is checked out again, a
+  // new one is taken out of the index and removed (a folder too, inside the worktree only)
+  async revert(agent, gitPaths) {
+    const r = this.roots.get(agent);
+    if (!r) return [];
+    const done = [];
+    for (const f of gitPaths) {
+      const abs = path.join(r.wt, f);
+      if (path.relative(r.wt, abs).startsWith('..') || /(^|\/)\.git(\/|$)/.test(f)) continue;
+      const t = await this.wts.g(['cat-file', '-e', `HEAD:${f}`], r.wt);
+      if (!t.code) await this.wts.g(['checkout', 'HEAD', '--', f], r.wt);
+      else {
+        await this.wts.g(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', f], r.wt);
+        fs.rmSync(abs, { recursive: true, force: true });
+      }
+      done.push(f);
+    }
+    return done;
+  }
+
   // these paths (relative to the folder), back to the agent's last commit
   async undo(agent, rels) {
     const r = this.roots.get(agent);

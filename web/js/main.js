@@ -2757,7 +2757,7 @@ function autoEncounter(ev) {
   const boss = bossOf(ev);
   const deny = ev.decision === 'deny';
   const label = deny ? 'AUTO-DODGE' : ev.reason === 'always' ? 'TRUSTED PARRY' : 'AUTO-PARRY';
-  const why = ev.reason === 'task:read' ? ` (${t('main.auto.taskRead')})` : ev.reason === 'role:read' ? ` (${t('main.auto.roleRead')})` : '';
+  const why = ev.reason === 'task:read' ? ` (${t('main.auto.taskRead')})` : ev.reason === 'role:read' ? ` (${t('main.auto.roleRead')})` : /^swarm:/.test(ev.reason || '') ? ` (${t('main.auto.swarmFence')})` : '';
   quest(deny ? '↯' : '⚡', `${label}${why} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${boss.name} · ${toolAndTarget(ev)}`.trim(), deny ? C.cyan : C.lemon);
   if (encounter.active) return; // a real decision is on screen: don't cover it
   arena.encounterStart({ tool: ev.tool, name: boss.name, color: ev.risk === 'high' ? '#ff3b5c' : boss.color, risk: ev.risk, target: ev.target, auto: true, worker: ev.worker || null, id: ev.id, equip: ev.equip || null });
