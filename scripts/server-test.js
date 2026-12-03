@@ -1160,6 +1160,42 @@ let opsSentA = null; // a batch device A sent: sent again after the restart, it 
     if (!v.done) back += cz.act({ game: 'double', action: 'collect', step: v.step }).double.paid;
   }
   check(Math.abs(back / spent - 1) < 0.08, `DOUBLE UP: one flip then COLLECT pays back about what was bet (${(back / spent).toFixed(3)})`);
+  // the same DOUBLE UP press twice on one open game, where the first one loses: the second is refused (no new bet)
+  let lostOnce = 0;
+  let extra = 0;
+  for (let g = 0; g < 200; g++) {
+    const v = cz.act({ game: 'double', action: 'double' }).double;
+    if (v.done) continue;
+    const before = P.R.dopa;
+    const a = cz.act({ game: 'double', action: 'double', step: v.step }).double;
+    if (a.phase !== 'lost') {
+      cz.act({ game: 'double', action: 'collect', step: a.step });
+      continue;
+    }
+    lostOnce++;
+    try {
+      cz.act({ game: 'double', action: 'double', step: v.step });
+      extra++;
+    } catch (err) {
+      if (err.status !== 409) extra++;
+    }
+    if (P.R.dopa !== before) extra++;
+  }
+  check(lostOnce > 0 && !extra, `DOUBLE UP: a second press on a game the first press lost is refused, not a new bet (${lostOnce} lost, ${extra} wrong)`);
+  // a HOLD'EM table saved before the BUY-IN could be chosen (no blinds): it shows and plays on with 10/20
+  const PO = { R: { dopa: 0 }, stake(a) { this.R.dopa -= a; return true; }, payout(a) { this.R.dopa += a; return a; }, casinoRecord() { return []; }, write() {}, publish() {} };
+  new CasinoT(PO, { rand }).act({ game: 'holdem', action: 'start', buyIn: 1000 });
+  delete PO.R.casino.holdem.blinds;
+  let oldShown = 'none';
+  try {
+    const co = new CasinoT(PO, { rand });
+    const ov = co.view().holdem;
+    oldShown = JSON.stringify(ov.blinds);
+    if (ov.phase === 'act') co.act({ game: 'holdem', action: 'call', step: ov.step });
+  } catch (err) {
+    oldShown = `error: ${err.message}`;
+  }
+  check(oldShown === '[10,20]', `HOLD'EM: a table saved without blinds shows and plays with the blinds of its BUY-IN (${oldShown})`);
   // with the real record: a bet larger than the balance makes a debt; the records and the GOAL "DOUBLE UP"
   const { Progress: ProgressT } = await import('../server/progress.js');
   const PR = new ProgressT({});
