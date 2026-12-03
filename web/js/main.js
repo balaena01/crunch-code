@@ -3998,16 +3998,24 @@ const bar = new SessionBar($('sessions'), {
   onGm: () => gmUi.open(),
   onGmMenu: (anchor) => gmUi.menu(anchor),
 });
+// (on a phone a pick turns to the LOG page, as a pick in the MENU does: mobile.js. GameMaster's row too, once it
+// exists; before, it opens its start screen and stays, as "+ NEW" does)
 const switcher = new Switcher($('switcher'), {
   hub,
   focused: () => focusId,
-  onSelect: (id) => focusSession(id),
+  onSelect: (id) => {
+    if (mobile.on) mobile.go(1);
+    focusSession(id);
+  },
   onRename: (id, title) => renameSession(id, title),
   onArchive: (id, archived) => archiveSession(id, archived),
   onDelete: (id) => deleteSession(id),
   onNew: () => newSession(),
   hasDraft: (id) => drafts.has(id),
-  onGm: () => gmUi.open(),
+  onGm: () => {
+    if (mobile.on && hub.gm()) mobile.go(1);
+    gmUi.open();
+  },
 });
 // the sound naps after 10 s of silence (audio.js NAP_AFTER), but not while an AI works in some session: its events
 // make sounds without a tap, and on an iPhone a resume() that is not inside a tap can come late
@@ -4392,9 +4400,11 @@ const attachments = new Attachments({
     else setTimeout(() => composerRest(), 650);
   },
 });
-$('btn-attach').addEventListener('click', () => $('file-input').click());
+// the character studio (studio.js) does not use the input box: no files, no drop, no voice while html.studio-mode is on
+const studioLocked = () => root.classList.contains('studio-mode');
+$('btn-attach').addEventListener('click', () => !studioLocked() && $('file-input').click());
 $('file-input').addEventListener('change', (e) => {
-  attachments.addFiles(e.target.files);
+  if (!studioLocked()) attachments.addFiles(e.target.files);
   e.target.value = '';
 });
 // the input's draft per session: what is typed (and the files attached) stays with its session, and a switch puts
@@ -4450,13 +4460,15 @@ window.addEventListener('pagehide', () => stashDraft(focusId));
 const composerEl = document.querySelector('.composer');
 let dragDepth = 0;
 composerEl.addEventListener('dragenter', (e) => {
-  if (!e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+  if (!e.dataTransfer || ![...e.dataTransfer.types].includes('Files') || studioLocked()) return;
   e.preventDefault();
   dragDepth++;
   composerEl.classList.add('dragging');
 });
 composerEl.addEventListener('dragover', (e) => {
-  if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault();
+  if (!e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+  e.preventDefault();
+  if (studioLocked()) e.dataTransfer.dropEffect = 'none'; // the studio: no drop here (and the browser opens nothing)
 });
 composerEl.addEventListener('dragleave', () => {
   dragDepth = Math.max(0, dragDepth - 1);
@@ -4467,7 +4479,7 @@ composerEl.addEventListener('drop', (e) => {
   composerEl.classList.remove('dragging');
   if (!e.dataTransfer || !e.dataTransfer.files.length) return;
   e.preventDefault();
-  attachments.addFiles(e.dataTransfer.files);
+  if (!studioLocked()) attachments.addFiles(e.dataTransfer.files);
 });
 // pasted files / screenshots attach instead of triggering the text PASTE BOMB
 document.querySelector('.input-wrap').addEventListener(
@@ -4477,7 +4489,7 @@ document.querySelector('.input-wrap').addEventListener(
     if (!files || !files.length) return;
     e.preventDefault();
     e.stopPropagation();
-    attachments.addFiles(files);
+    if (!studioLocked()) attachments.addFiles(files);
   },
   true,
 );
@@ -4519,7 +4531,7 @@ if (!voice.supported) {
 }
 $('btn-voice').addEventListener('click', () => {
   sfx.init();
-  voice.toggle();
+  if (!studioLocked() || voice.on) voice.toggle(); // the studio: the voice can be turned off, not on
 });
 
 // ── the composer at rest on a phone (style.css .composer.rest) ──────────
@@ -4590,7 +4602,7 @@ document.addEventListener(
 );
 $('btn-mic').addEventListener('click', () => {
   sfx.init();
-  voice.toggle(); // the voice turns on: the composer wakes (voice onState)
+  if (!studioLocked() || voice.on) voice.toggle(); // the voice turns on: the composer wakes (voice onState)
 });
 
 // ── approval: BOSS ENCOUNTER ──────────────────────────────────────────
@@ -4874,7 +4886,7 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('keydown', (e) => {
   if (e.altKey && (e.key === 'v' || e.key === 'V')) {
     e.preventDefault();
-    if (voice.supported) {
+    if (voice.supported && (!studioLocked() || voice.on)) {
       sfx.init();
       voice.toggle();
     }

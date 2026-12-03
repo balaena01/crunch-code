@@ -1784,7 +1784,20 @@ html.is-mobile .ci-text { font-size: 32px; }
 .st-wrong { color: var(--lemon); line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .st-note { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--ink); border: 1px solid var(--line); font: inherit; font-size: 11px; padding: 3px 5px; }
 .st-card.busy .st-block button:not(.keep) { opacity: 0.55; }
-html.studio-mode #input { cursor: default; }
+/* the studio does not use the input box (studio.js makes it read only; composer.js counts no keys and sends nothing;
+   main.js takes no files and no voice): the box is dimmed and hatched, a line with the lock says so above it, and
+   SEND, TELL NOW, FILE, VOICE and the mic are dimmed and cannot be pressed. STOP stays (it stops a studio action) */
+html.studio-mode #input { cursor: not-allowed; caret-color: transparent; color: var(--dim); border-bottom-style: dashed; background: repeating-linear-gradient(135deg, transparent 0 7px, color-mix(in srgb, var(--line) 40%, transparent) 7px 8px); }
+html.studio-mode #input:focus { border-bottom-color: var(--line); }
+html.studio-mode .input-wrap::before { visibility: hidden; } /* the input's ">" */
+html.studio-mode :is(#btn-send, #btn-steer, #btn-attach, #btn-voice, #btn-mic) { opacity: 0.3; filter: grayscale(1); pointer-events: none; }
+/* a phone: the one-line box would show half of its words under the lock line, so the lock line takes its place */
+html.is-mobile.studio-mode #input { display: none; }
+.st-locked { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 8px; border: 1px dashed var(--line); color: var(--ink); font-size: 12px; line-height: 1.4; }
+.st-locked[hidden] { display: none; }
+.st-locked > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.st-lock { flex: none; line-height: 0; color: var(--lemon); }
+.st-lock .ic { width: 16px; height: 16px; }
 html.is-mobile .studio { max-height: 70%; }
 
 /* GUILD → CHARACTERS */
@@ -1864,6 +1877,14 @@ html.is-mobile .sw-row > .sw-body { grid-area: body; }
 html.is-mobile .sw-row > .stab-state { grid-area: state; }
 html.is-mobile .sw-meta { grid-area: meta; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 html.is-mobile .sw-actions { grid-area: actions; opacity: 1; justify-self: end; }
+/* its ✕ closes it (a phone has no Esc). On a phone: 44 px, the head on two lines (the title, + NEW and ✕; then the
+   search across), and no line of keys (↑↓ Enter F2 Esc: nothing to press on a phone) */
+.sw-close { flex: none; }
+html.is-mobile .sw-head { flex-wrap: wrap; row-gap: 8px; }
+html.is-mobile .sw-q { order: 5; flex: 1 0 100%; }
+html.is-mobile .sw-new { margin-left: auto; min-height: 44px; }
+html.is-mobile .sw-close { width: 44px; height: 44px; padding: 0; font-size: 18px; }
+html.is-mobile .sw-foot { display: none; }
 /* GUILD: the seven tabs as two rows of four */
 html.is-mobile .gd-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 8px; overflow: visible; }
 html.is-mobile .gd-tab { min-width: 0; flex-direction: column; justify-content: center; gap: 2px; margin: 0; padding: 6px 2px; border-bottom: 2px solid var(--line); border-radius: 10px; text-align: center; }

@@ -97,8 +97,17 @@ export class Composer {
     }
   }
 
+  // the box is read only (the character studio, studio.js): no typing counts, nothing is pasted or sent
+  locked() {
+    return !!this.el.readOnly;
+  }
+
   onKeyDown(e) {
     this.sfx.init();
+    if (this.locked()) {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) e.preventDefault(); // Ctrl+Enter sends nothing
+      return; // no COMBO, no sparks, no key sound
+    }
     const ime = e.isComposing || e.keyCode === 229;
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !ime) {
       e.preventDefault();
@@ -214,6 +223,10 @@ export class Composer {
   }
 
   onPaste(e) {
+    if (this.locked()) {
+      e.preventDefault();
+      return;
+    }
     const text = (e.clipboardData && e.clipboardData.getData('text')) || '';
     if (!text || this.quiet()) return;
     const bonus = Math.min(120, Math.round(Math.sqrt(text.length) * 2));
@@ -233,6 +246,7 @@ export class Composer {
 
   // steer: tell the running turn now (B) instead of queueing for the next one (A); only while the AI works
   send({ steer = false } = {}) {
+    if (this.locked()) return;
     const text = this.el.value.trim();
     const hasAtt = this.hasAttachments && this.hasAttachments();
     if (!text && !hasAtt) {
@@ -265,7 +279,7 @@ export class Composer {
   // a spoken phrase arrives as one line: its characters feed the combo, then it is confirmed
   voiceLine(text) {
     const t = String(text || '').trim();
-    if (!t) return;
+    if (!t || this.locked()) return;
     const el = this.el;
     const pre = el.value && !el.value.endsWith('\n') ? '\n' : '';
     el.value += pre + t;
