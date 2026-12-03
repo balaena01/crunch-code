@@ -1,15 +1,16 @@
 // The idle ARENA's Cr games (web/js/casino.js): DOUBLE UP and HOLD'EM. The page shows them only while no AI works.
 // The server deals: the cards are drawn here (node:crypto), a card nobody may see yet never leaves the server, and
 // the Cr are taken and paid through server/progress.js (stake, payout). What is won or lost moves the balance only:
-// the level (lifetime) counts Cr earned, not Cr won. A bet is taken whatever the balance is: the Cr may go below 0
-// (a debt; the SHOP still needs the Cr there).
+// the level (lifetime) counts Cr earned, not Cr won. A bet may be larger than the balance: the Cr go below 0 (a debt;
+// the SHOP still needs the Cr there). While they are below 0 no new game starts (409 debt); a turn of any session that
+// ends done clears the debt (progress.js clearDebt). A bet is never more than the most Cr ever held (409 peak).
 //
 // One table per game for the whole record (the PC and the phone see the same one), kept in progress.json (casino).
 // Every game has an id and a step that counts its moves. A move names the step it was made on, so a move sent twice,
 // or from two pages at once, is taken once (the other gets 409 changed with the game as it is now).
 //
-//   DOUBLE UP  Two buttons. DOUBLE UP: the first one bets the amount chosen (like HOLD'EM's BUY-IN, 100 to 10^12
-//              Cr); each one turns the dealer's card and yours.
+//   DOUBLE UP  Two buttons. DOUBLE UP: the first one bets the amount chosen (like HOLD'EM's BUY-IN, 100 Cr up to
+//              MAX_BUY_IN and the most Cr ever held); each one turns the dealer's card and yours.
 //              Yours higher: the pot doubles. The same rank: it stays. Lower: it is lost. COLLECT pays the pot.
 //              A win and a loss are equally likely, so on average it neither gains nor loses. The most wins in a
 //              row is a record (RECORDS, the GOAL "DOUBLE UP").
@@ -21,11 +22,20 @@ import crypto from 'node:crypto';
 
 export const DOUBLE_BET = 1000; // DOUBLE UP's bet when the page names none (it picks one like HOLD'EM's BUY-IN)
 export const MAX_ROUNDS = 40;
-// the most wins in a row a pot can take: bet × 2^wins stays a whole number a double holds exactly (40 for 1,000)
-export const maxRoundsOf = (bet) => Math.max(1, Math.min(MAX_ROUNDS, Math.floor(Math.log2(Number.MAX_SAFE_INTEGER / bet))));
+// Numbers: the Cr are doubles (finite up to about 1.8e308; whole numbers exact up to 2^53, about 9,007T; past that,
+// 15–16 digits, so a balance of 122Qa moves in steps of 16 Cr). Doubling is exact at any size, so DOUBLE UP's pot
+// (bet × 2^wins) is exact for any bet; HOLD'EM plays a large BUY-IN in chips (CHIPS_MAX at most, whole numbers) worth
+// buyIn / chips Cr each.
+// the most wins in a row a pot can take: 40, fewer only when bet × 2^wins would pass the largest finite double
+export const maxRoundsOf = (bet) => Math.max(1, Math.min(MAX_ROUNDS, Math.floor(Math.log2(Number.MAX_VALUE / bet)) - 1));
 export const BUY_IN_PRESETS = [1000, 10000, 100000];
 export const MIN_BUY_IN = 100;
-export const MAX_BUY_IN = 1e12;
+// the largest bet the arithmetic takes: DOUBLE UP's pot after MAX_ROUNDS wins stays finite (about 8e295 Cr). In play
+// the most Cr ever held (mayStake) limits it long before
+export const MAX_BUY_IN = Number.MAX_VALUE / 2 ** (MAX_ROUNDS + 1);
+// HOLD'EM's chips: a BUY-IN up to this is played in Cr themselves; a larger one in this many chips (sums of chips stay
+// far below 2^53, so the table's arithmetic is exact)
+export const CHIPS_MAX = 2 ** 40;
 const TRIALS = 300; // the CPU's guess of its chance to win: this many random run-outs
 const RANKS = '23456789TJQKA';
 const SUITS = 'SHDC';
@@ -358,10 +368,10 @@ export class Casino {
       if (!Number.isInteger(n) || n < MIN_BUY_IN || n > MAX_BUY_IN) throw new CasinoError(400, `${name}: a whole number from ${MIN_BUY_IN} to ${MAX_BUY_IN}`);
       return n;
     };
-    if (game === 'double' && action === 'double' && !live && body.step == null) T.double = this.startDouble(amount(body.bet, 'bet'));
+    if (game === 'double' && action === 'double' && !live && body.step == null) T.double = this.startDouble(this.mayStake(amount(body.bet, 'bet')));
     else if (game === 'holdem' && action === 'start') {
       if (live) throw new CasinoError(409, 'busy');
-      const buyIn = amount(body.buyIn, 'buyIn');
+      const buyIn = this.mayStake(amount(body.buyIn, 'buyIn'));
       this.progress.stake(buyIn);
       T.holdem = this.startHoldem(buyIn);
     } else {
@@ -374,6 +384,15 @@ export class Casino {
     this.progress.write(); // on disk before the page hears it
     this.progress.publish(true);
     return this.view();
+  }
+
+  // a new game's bet: refused while the balance is below 0 (409 debt: a turn that ends done clears it, progress.js
+  // clearDebt) and above the most Cr ever held (409 peak, progress.js records.peakCr). → the amount
+  mayStake(n) {
+    if (this.progress.R.dopa < 0) throw new CasinoError(409, 'debt');
+    const peak = typeof this.progress.peak === 'function' ? this.progress.peak() : Infinity;
+    if (n > peak) throw new CasinoError(409, 'peak');
+    return n;
   }
 
   // ── DOUBLE UP ──
@@ -414,8 +433,11 @@ export class Casino {
   }
 
   // ── HOLD'EM ──
+  // the table counts chips: as many as the BUY-IN's Cr, or CHIPS_MAX for a larger one (unit: the Cr one chip is worth)
   startHoldem(buyIn) {
-    const H = { id: newId(), step: 1, buyIn, blinds: blindsOf(buyIn), hand: 0, button: 'cpu', stacks: { you: buyIn, cpu: buyIn }, events: [], phase: 'act', done: false, won: 0 };
+    const chips = buyIn <= CHIPS_MAX ? buyIn : CHIPS_MAX;
+    const unit = buyIn / chips;
+    const H = { id: newId(), step: 1, buyIn, unit, blinds: blindsOf(chips), hand: 0, button: 'cpu', stacks: { you: chips, cpu: chips }, events: [], phase: 'act', done: false, won: 0 };
     newHand(H, this.rand);
     advance(H, this.rand);
     return H;
@@ -438,7 +460,7 @@ export class Casino {
     } else throw new CasinoError(400, "hold'em: fold, call, raise, allin, next or leave");
     if (H.phase === 'over') {
       H.done = true;
-      if (H.stacks.you > 0) H.paid = this.progress.payout(H.stacks.you);
+      if (H.stacks.you > 0) H.paid = this.progress.payout(H.stacks.you * (H.unit || 1)); // chips → Cr
       if (H.why === 'cpuOut') this.progress.casinoRecord('tableClears', 1, { count: true }); // RECORDS: TABLE CLEAR
     }
   }
@@ -470,6 +492,10 @@ function viewHoldem(H) {
   const canRaise = mine && H.stacks.you > toCall && H.stacks.cpu > 0;
   const rt = canRaise ? raiseTo(H, 'you') : 0;
   const shown = H.result && H.result.showdown;
+  // the page sees Cr: a large BUY-IN's chips times what one is worth (unit; 1 for most tables)
+  const u = H.unit || 1;
+  const cr = (n) => (u === 1 ? n : n * u);
+  const r = H.result;
   return {
     id: H.id,
     step: H.step,
@@ -479,21 +505,21 @@ function viewHoldem(H) {
     won: H.won,
     button: H.button,
     street: H.street,
-    stacks: { ...H.stacks },
-    bets: { ...H.bets },
-    pot: H.put.you + H.put.cpu,
+    stacks: { you: cr(H.stacks.you), cpu: cr(H.stacks.cpu) },
+    bets: { you: cr(H.bets.you), cpu: cr(H.bets.cpu) },
+    pot: cr(H.put.you + H.put.cpu),
     board: H.board.map(cardName),
     you: H.holes.you.map(cardName),
     cpu: shown ? H.holes.cpu.map(cardName) : null,
-    toCall: Math.min(toCall, H.stacks.you),
+    toCall: cr(Math.min(toCall, H.stacks.you)),
     // RAISE: the bet it makes; 0 when only ALL IN is left (the raise would take every chip) or no raise is possible
-    raiseTo: canRaise && rt - H.bets.you < H.stacks.you ? rt : 0,
-    allinTo: canRaise ? H.bets.you + H.stacks.you : 0,
+    raiseTo: canRaise && rt - H.bets.you < H.stacks.you ? cr(rt) : 0,
+    allinTo: canRaise ? cr(H.bets.you + H.stacks.you) : 0,
     mine,
-    result: H.result,
-    events: H.events,
+    result: r && u !== 1 ? { ...r, pot: cr(r.pot), net: cr(r.net) } : r,
+    events: u === 1 ? H.events : (H.events || []).map((e) => ({ ...e, ...(e.amount != null ? { amount: cr(e.amount) } : {}), ...(e.to != null ? { to: cr(e.to) } : {}) })),
     buyIn: H.buyIn,
-    blinds: H.blinds,
+    blinds: [cr(H.blinds[0]), cr(H.blinds[1])],
     paid: H.paid || 0,
     done: H.done,
   };

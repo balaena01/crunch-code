@@ -61,7 +61,7 @@ POST /api/progress/buy {device, n, id, from}   SHOP で買う（from = 押した
 POST /api/progress/result {device, turnId}     見ていたターンの結果（1回だけ。2回目からは同じもの）→ {result, progress}
 POST /api/progress/import {device, save}       前のブラウザの記録（A: これまでの合計が大きい方を使う）→ {used, already, level, dopa, progress}
 GET  /api/casino                     DOUBLE UP と HOLD'EM の卓（まだ見えないカードは入れない）→ {casino, progress}
-POST /api/casino {game, action, step, bet, buyIn}   1手（double: double / collect。卓がないときの double が bet（100〜1e12 の整数、なければ 1,000）を賭けて始める。holdem: start {buyIn: 100〜1e12 の整数} / fold / call / raise / allin / next / leave）。step が今の卓と違うと 409 changed → {casino, progress} / 400 / 409 {error: busy | changed | over}
+POST /api/casino {game, action, step, bet, buyIn}   1手（double: double / collect。卓がないときの double が bet（100〜MAX_BUY_IN = Number.MAX_VALUE / 2^41（約 8e295。40 連勝の POT が有限のまま）の整数、なければ 1,000）を賭けて始める。holdem: start {buyIn: 同じ範囲の整数。2^40 より大きい BUY-IN は 2^40 枚のチップで遊び、unit = buyIn / 2^40 を掛けて Cr で見せる} / fold / call / raise / allin / next / leave）。新しいゲームは、残高がマイナスのあいだは 409 debt、最高残高（progress の records.peakCr）より多い額は 409 peak。step が今の卓と違うと 409 changed → {casino, progress} / 400 / 409 {error: busy | changed | over | debt | peak}。借金は、どれかのターンが ok で終わると完済（progress.js clearDebt: 残高 = そのターンでそれまでに入った Cr、progress の debtClear {at, debt, kept} でページに知らせる）
 GET  /api/diagnostics                診断情報の文（OPTIONS → DATA。キー・メールアドレス・アカウント・Base URL は入れず、ホームは ~、ユーザー名は <user>。最近のエラーはメモリの中だけに 20 件。`server/diagnostics.js`）→ {text}。どこにも送らない
 GET  /api/battle                     共通バトルの今の値 → {battle}
 POST /api/battle/input {taps, crits, loot}   ARENA のタップと宝箱（taps 0–40、crits ≤ taps、loot 0–5）。どれかのターンが動いている間だけ数える → {ok, counted}

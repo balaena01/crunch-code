@@ -48,7 +48,7 @@ function blindsOf(buyIn) {
 }
 
 // the amount chosen last on this device: HOLD'EM's BUY-IN, DOUBLE UP's bet
-const AMOUNT_KEYS = { holdem: 'crunch:holdem-buyin', double: 'crunch:double-bet' };
+const AMOUNT_KEYS = { holdem: 'crunch:holdem-buyin', double: 'crunch:double-bet', debtSeen: 'crunch:debt-clear-seen' };
 function loadAmount(game) {
   try {
     return Number(localStorage.getItem(AMOUNT_KEYS[game])) || 0;
@@ -88,6 +88,26 @@ export class Casino {
     this.burst = burst;
     this.hasSprite = hasSprite;
     this.heat = 0;
+    this.pickPaint = null;
+    // the record changed: the open picker says it again (the debt, the most held), and a debt a finished turn
+    // cleared is shown once (progress.js clearDebt: debtClear { at, debt, kept })
+    this.debtSeen = Number(loadAmount('debtSeen')) || Date.now();
+    econ.on('sync', (v) => {
+      if (this.pickPaint && this.mode !== 'tap') this.pickPaint();
+      const d = v && v.debtClear;
+      if (d && d.at > this.debtSeen) {
+        this.debtSeen = d.at;
+        saveAmount('debtSeen', d.at);
+        // it comes with the turn's own RESULT: the line at once (a toast always shows), the banner once RESULT's has gone
+        const sub = t('casino.cleared', { debt: fmtBig(d.debt), kept: fmtBig(d.kept) });
+        this.toast(`DEBT CLEARED · ${sub}`);
+        setTimeout(() => {
+          this.sfx.cashOut(2);
+          this.celebrate(3, 'DEBT CLEARED', { kind: 'money', sub });
+          this.say(t('casino.say.cleared'));
+        }, 3200);
+      }
+    });
     this.econ = econ;
     this.sfx = sfx;
     this.isIdle = isIdle;
@@ -322,7 +342,9 @@ export class Casino {
       const body = err && err.body;
       if (body && body.casino) this.take(body);
       const code = body && body.error;
-      if (code === 'changed' || code === 'busy' || code === 'over') this.toast(t('casino.err.changed'));
+      if (code === 'debt') this.toast(t('casino.err.debt'));
+      else if (code === 'peak') this.toast(t('casino.err.peak'));
+      else if (code === 'changed' || code === 'busy' || code === 'over') this.toast(t('casino.err.changed'));
       else if (err && err.status === 400) this.toast(t('casino.err.amount'));
       else this.toast(t('casino.err.offline'));
     } finally {
@@ -676,18 +698,26 @@ export class Casino {
     }
   }
 
-  // the amount a new game starts with — HOLD'EM's BUY-IN, DOUBLE UP's bet: three amounts to pick, or any amount typed
-  // in (100 to 10^12 Cr). The last one is kept on this device. onPaint(v, ok, why) after every change (why: the line
-  // under the button — the range, or the debt the bet makes). → { row, value() }
+  // the amount a new game starts with — HOLD'EM's BUY-IN, DOUBLE UP's bet: three amounts and MAX to pick, or any
+  // amount typed in: 100 Cr up to the most Cr ever held (records.peakCr; server/casino.js mayStake checks the same).
+  // While the balance is below 0 no game starts (a turn that ends done clears the debt). The last amount is kept on
+  // this device. onPaint(v, ok, why) after every change (why: the line under the button — the debt, the range, the
+  // most held, or the debt this bet makes). → { row, value(), ok(), paint() }
   amountPicker(game, onPaint) {
     const S = this.S || {};
     const presets = S.presets || [1000, 10000, 100000];
     const min = S.minBuyIn || 100;
-    const max = S.maxBuyIn || 1e12;
-    const valid = (n) => Number.isInteger(n) && n >= min && n <= max;
+    const max = S.maxBuyIn || Number.MAX_SAFE_INTEGER;
+    // the most Cr ever held (a server from before it was kept: no such limit)
+    const peak = () => {
+      const p = this.econ.records && this.econ.records.peakCr;
+      return p == null ? max : Math.min(max, Math.floor(Number(p) || 0));
+    };
+    const inRange = (n) => Number.isInteger(n) && n >= min && n <= max;
+    const valid = (n) => inRange(n) && n <= peak() && !(this.econ.dopa < 0);
     const label = game === 'holdem' ? 'BUY-IN' : 'BET';
     let v = loadAmount(game);
-    if (!valid(v)) v = presets[0];
+    if (!inRange(v)) v = presets[0];
     const row = el('div', 'cz-buyin');
     row.appendChild(el('span', 'cz-lbl2', label));
     const chips = presets.map((p) => {
@@ -695,6 +725,9 @@ export class Casino {
       row.appendChild(b);
       return [p, b];
     });
+    // MAX: the most Cr ever held
+    const maxChip = this.button('MAX', () => set(peak()), 'chip');
+    row.appendChild(maxChip);
     const box = el('label', 'cz-amount');
     const input = el('input');
     input.type = 'number';
@@ -707,11 +740,24 @@ export class Casino {
     box.append(input, el('small', '', 'Cr'));
     row.appendChild(box);
     const paint = () => {
-      const ok = valid(v);
-      for (const [p, b] of chips) b.classList.toggle('on', p === v);
-      const left = Math.floor(this.econ.dopa - v);
-      onPaint(v, ok, !ok ? t('casino.range', { what: label, min: fmt(min), max: fmtBig(max) }) : left < 0 ? t('casino.debt', { n: fmtBig(left) }) : '');
+      const top = peak();
+      const dopa = this.econ.dopa;
+      for (const [p, b] of chips) {
+        b.classList.toggle('on', p === v);
+        b.disabled = p > top;
+      }
+      maxChip.classList.toggle('on', v === top && !chips.some(([p]) => p === v));
+      maxChip.disabled = top < min;
+      maxChip.title = t('casino.peak', { n: fmtBig(top) });
+      const left = Math.floor(dopa - v);
+      let why = '';
+      if (dopa < 0) why = t('casino.inDebt', { n: fmtBig(-dopa) });
+      else if (!inRange(v)) why = t('casino.range', { what: label, min: fmt(min), max: fmtBig(max) });
+      else if (v > top) why = t('casino.overPeak', { what: label, n: fmtBig(top) });
+      else if (left < 0) why = t('casino.debt', { n: fmtBig(left) });
+      onPaint(v, valid(v), why);
     };
+    this.pickPaint = paint; // the balance changed (a sync): the open picker says it again
     const set = (n) => {
       v = n;
       input.value = String(n);
@@ -721,7 +767,7 @@ export class Casino {
     };
     input.addEventListener('input', () => {
       v = Math.floor(Number(input.value));
-      if (valid(v)) saveAmount(game, v);
+      if (inRange(v)) saveAmount(game, v);
       paint();
     });
     return { row, value: () => v, ok: () => valid(v), paint };

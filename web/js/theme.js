@@ -134,15 +134,31 @@ export function fmtBig(n) {
   if (!Number.isFinite(n)) return n < 0 ? '-∞' : '∞';
   if (n < 0) return `-${fmtBig(-n)}`; // a debt (the idle ARENA's games): the same short form with a minus
   if (n < 100000) return n.toLocaleString('en-US');
-  if (n >= 1e21) return n.toExponential(2).replace('e+', 'e'); // past Qi: 1.23e21 (no ever-longer "1234Qi")
-  const units = ['K', 'M', 'B', 'T', 'Qa', 'Qi'];
+  // the names incremental games use, a step of 1,000 each: … Qi (10^18), Sx (10^21), Sp, Oc, No, Dc (10^33), Ud, Dd,
+  // Td, Qad, Qid, Sxd, Spd, Ocd, Nod, Vg (10^63). Past Vg: 1.23e66 (no ever-longer "1234Vg")
+  if (n >= 1e66) return n.toExponential(2).replace('e+', 'e');
+  const units = ['K', 'M', 'B', 'T', 'Qa', 'Qi', 'Sx', 'Sp', 'Oc', 'No', 'Dc', 'Ud', 'Dd', 'Td', 'Qad', 'Qid', 'Sxd', 'Spd', 'Ocd', 'Nod', 'Vg'];
   let u = -1;
   let v = n;
   while (v >= 1000 && u < units.length - 1) {
     v /= 1000;
     u++;
   }
-  return `${v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0)}${units[u]}`;
+  // three figures; a value that rounds up to the next power of ten takes one decimal less (9.996 → 10.0, not 10.00),
+  // and one that rounds to 1000 is the next name (999.9…Qi → 1.00Sx, not 1000Qi; 1e33 after its divisions → 1.00Dc)
+  const three = (x) => {
+    const d = x < 10 ? 2 : x < 100 ? 1 : 0;
+    const s = x.toFixed(d);
+    return d && Number(s) >= (d === 2 ? 10 : 100) ? x.toFixed(d - 1) : s;
+  };
+  let s = three(v);
+  if (Number(s) >= 1000) {
+    if (u === units.length - 1) return n.toExponential(2).replace('e+', 'e'); // no name past Vg
+    v /= 1000;
+    u++;
+    s = three(v);
+  }
+  return `${s}${units[u]}`;
 }
 
 // a multiplier without its ×: 12.34 below 100, 1,234 below 100,000, then fmtBig (123K, 1.23M). At most 7 characters

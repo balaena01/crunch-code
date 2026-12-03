@@ -4122,6 +4122,7 @@ function renderStats() {
     // the idle ARENA's games (server/casino.js)
     ['BEST DOUBLE UP', econ.records.doubleUp ? `×${fmtBig(2 ** econ.records.doubleUp)} · ${t('main.goal.unit.wins', { n: fmt(econ.records.doubleUp) })}` : '—'],
     ['TABLE CLEAR', fmt(econ.records.tableClears || 0)],
+    ['MOST Cr HELD', `◆ ${fmtBig(econ.records.peakCr || 0)}`], // the idle ARENA's games bet up to it (server/progress.js)
   ]
     .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`)
     .join('');
