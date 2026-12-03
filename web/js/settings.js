@@ -26,8 +26,10 @@ const el = (tag, cls, text) => {
 };
 
 export class OptionsMenu {
-  constructor(root, { prefs, sfx, onPref, getSession, onRevoke, onExport, onTestAlert, onRequestOS, onModelsChanged, onInstructionsChanged, tick }) {
-    Object.assign(this, { root, prefs, sfx, onPref, getSession, onRevoke, onExport, onTestAlert, onRequestOS, onModelsChanged: onModelsChanged || (() => {}), onInstructionsChanged: onInstructionsChanged || (() => {}), tick: tick || (() => {}) });
+  // onSetup(): the SETUP chip in the head opens the first-run setup again (web/js/setup.js); onRestart(): DATA's
+  // "restart the server" (web/js/restart.js)
+  constructor(root, { prefs, sfx, onPref, getSession, onRevoke, onExport, onTestAlert, onRequestOS, onModelsChanged, onInstructionsChanged, tick, onSetup, onRestart }) {
+    Object.assign(this, { root, prefs, sfx, onPref, getSession, onRevoke, onExport, onTestAlert, onRequestOS, onModelsChanged: onModelsChanged || (() => {}), onInstructionsChanged: onInstructionsChanged || (() => {}), tick: tick || (() => {}), onSetup: onSetup || (() => {}), onRestart: onRestart || (() => {}) });
     root.innerHTML = `
       <div class="opt-card" role="dialog" aria-label="OPTIONS">
         <div class="opt-head"><b>◆ OPTIONS</b><span class="opt-hint">${t('opt.hint')}</span><button class="chip opt-setup" title="${t('setup.openTitle')}">${t('setup.open')}</button><button class="chip icon opt-close" aria-label="${t('opt.close')}">✕</button></div>
@@ -1035,6 +1037,10 @@ export class OptionsMenu {
       s = null;
     }
     if (this.current !== 'data') return;
+    // the server's own restart (web/js/restart.js: its confirming screen)
+    const rs = el('button', 'chip', t('restart.optBtn'));
+    rs.addEventListener('click', () => this.onRestart());
+    this.row(t('restart.optLabel'), t('restart.optHelp'), rs);
     if (s) this.row(t('opt.data.dir'), t('opt.data.dirHelp'), el('code', 'opt-path', s.sessionsDir));
     const exp = el('button', 'chip', t('opt.data.exportBtn'));
     exp.addEventListener('click', () => this.onExport());

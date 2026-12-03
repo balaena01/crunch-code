@@ -74,8 +74,13 @@ else {
 }
 env.CRUNCH_ALLOWED_HOSTS = [...new Set(allowed)].join(',');
 
-const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], { cwd: ROOT, env, stdio: 'inherit' });
+// (a channel to the server: it says when it restarted itself, server/restart.js)
+const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], { cwd: ROOT, env, stdio: ['inherit', 'inherit', 'inherit', 'ipc'] });
 let stopping = false;
+let restartedTo = null;
+server.on('message', (m) => {
+  if (m && m.type === 'restarted') restartedTo = m.pid;
+});
 const stop = (code = 0) => {
   if (stopping) return;
   stopping = true;
@@ -90,7 +95,17 @@ const stop = (code = 0) => {
   if (server.exitCode === null) server.kill();
   process.exit(code);
 };
-server.on('exit', (code) => stop(code || 0));
+// the server restarted itself (server/restart.js): the new server runs on its own, on the same port. tailscale serve
+// stays as it is, and this script ends without stopping anything
+server.on('exit', (code) => {
+  if (restartedTo) {
+    stopping = true;
+    say(`  ⟳ サーバーが自分で再起動しました（新しいサーバー: pid ${restartedTo}）。このウィンドウとは別に動いています。tailscale serve はそのまま。`);
+    say('    新しいサーバーの出力は、データフォルダの logs/server-restart.log にあります。');
+    process.exit(0);
+  }
+  stop(code || 0);
+});
 process.on('SIGINT', () => stop(0));
 process.on('SIGTERM', () => stop(0));
 

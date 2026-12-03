@@ -53,6 +53,7 @@ import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
 import { SwarmHost } from './swarm/host.js';
 import { mcpRoute } from './swarm/mcp.js';
 import { GmHost } from './gm/host.js';
+import { takeOver, listenAgain, Restarter } from './restart.js';
 import { recordError, recentErrors, cleanText, diagnosticsText } from './diagnostics.js';
 
 // the diagnostics' recent errors (OPTIONS → DATA): what the server prints as a warning or an error is also kept,
@@ -196,6 +197,11 @@ async function diagnostics() {
   return { text: diagnosticsText(facts, clean) };
 }
 
+// a restart (server/restart.js): this process was started by the server it replaces. Every module above has loaded
+// (a file that cannot load ends it before this line, and the old server goes on); now the old one saves and frees the
+// port, and only then is anything read from the data folder
+await takeOver();
+
 const settings = new Settings();
 // Claude Code / Codex: their status and model lists load in the background
 const harnesses = new HarnessRegistry();
@@ -285,6 +291,8 @@ const gm = new GmHost({
     const models = settings.models();
     return !!nearLimit(models)(ref) || !!limitHolds(models)(ref);
   },
+  // its tool server_restart (the user is asked first, every time): this server's restart, after its own turn
+  restart: (o) => restarter.request(o),
 });
 store.gm = gm;
 // character sessions (GUILD → CHARACTERS): the studio runs their turns (server/characters/studio.js)
@@ -949,6 +957,27 @@ async function route(req, res, url) {
   const p = url.pathname;
   const m = req.method;
   if (p === '/api/config' && m === 'GET') return sendJson(res, 200, publicConfig());
+  // ── this server: its boot id, its running turns, its restart (server/restart.js) ──
+  //   GET    /api/server                   { bootId, pid, startedAt, port, running: [{ id, seq, title }], restart }
+  //   POST   /api/server/restart {when}    idle (after every running turn) | now; 409 while one runs
+  //   DELETE /api/server/restart           a waiting (or failed) one is taken back → { cancelled, …view }
+  //   POST   /api/server/handover {token}  from the new server only (the token it was given)
+  if (p === '/api/server' && m === 'GET') return sendJson(res, 200, restarter.view());
+  if (p === '/api/server/restart' && m === 'POST') {
+    const b = await readJson(req, 4096);
+    try {
+      return sendJson(res, 200, restarter.request({ when: b.when || 'idle', by: 'user', test: b.test }));
+    } catch (err) {
+      throw new HttpError(err.status || 400, err.message, err.key || null);
+    }
+  }
+  if (p === '/api/server/restart' && m === 'DELETE') return sendJson(res, 200, { cancelled: restarter.cancel(), ...restarter.view() });
+  if (p === '/api/server/handover' && m === 'POST') {
+    const b = await readJson(req, 4096);
+    if (!restarter.handover(b)) return sendJson(res, 403, { error: 'not the restart this server started' });
+    res.on('finish', () => restarter.release()); // (the answer first, then the port)
+    return sendJson(res, 200, { ok: true });
+  }
   // ── models / settings ──
   // ── external harnesses (Claude Code, Codex) ──
   if (p === '/api/harnesses' && m === 'GET') {
@@ -1401,7 +1430,24 @@ const server = http.createServer(async (req, res) => {
   });
 });
 
+// this server's own restart (OPTIONS → DATA, GameMaster's server_restart; server/restart.js)
+const restarter = new Restarter({
+  server,
+  port: PORT,
+  host: HOST,
+  store,
+  saveAll: () => {
+    battle.write();
+    progress.write();
+    equipments.pool.stopAll(); // the MCP servers end with this process (the new one starts its own)
+  },
+  tell: (ev) => store.tell(ev),
+});
+
 server.on('error', (err) => {
+  // a restart: the old server may hold the port a moment longer (this is the new one), or this one takes its port
+  // back after the new one failed
+  if (err.code === 'EADDRINUSE' && (listenAgain(server, PORT, HOST) || restarter.retryListen())) return;
   if (err.code === 'EADDRINUSE') {
     console.error(`\n  ✗ port ${PORT} is already in use — is Crunch Code already running? Try PORT=${PORT + 1} npm start\n`);
     process.exit(1);

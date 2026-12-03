@@ -74,6 +74,7 @@ export default {
     'gmaster.tool.character_run': '工房の動きを始めた',
     'gmaster.tool.boss_note': 'カードに見立てを書いた',
     'gmaster.tool.files_changed': 'ファイルごとの変更を読んだ',
+    'gmaster.tool.server_restart': 'サーバーの再起動を頼んだ',
     // the cards of what its sessions wait for, in its chat (web/js/gm-cards.js)
     'gmaster.card.ask': '選択肢のカード',
     'gmaster.card.party': '⚑ PARTY SELECT',
@@ -177,6 +178,7 @@ export default {
     'gmaster.tool.character_run': 'started a studio action',
     'gmaster.tool.boss_note': 'wrote its reading on a card',
     'gmaster.tool.files_changed': 'read the changes by file',
+    'gmaster.tool.server_restart': 'asked for a server restart',
     'gmaster.card.ask': 'Choice card',
     'gmaster.card.party': '⚑ PARTY SELECT',
     'gmaster.card.rules': '📜 Review of the prohibition candidates',

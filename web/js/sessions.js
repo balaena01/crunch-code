@@ -140,7 +140,8 @@ export class SessionHub {
       this.onProgress(ev.progress);
     } else if (ev.type === 'goal' && ev.goal) {
       this.onGoal(ev.goal);
-    } else if (ev.type === 'skill.candidate' || ev.type === 'queue.error' || ev.type === 'skill.candidate.state' || ev.type === 'skill.installed') {
+    } else if (ev.type === 'skill.candidate' || ev.type === 'queue.error' || ev.type === 'skill.candidate.state' || ev.type === 'skill.installed' || ev.type === 'gm.notice' || ev.type === 'server.restart') {
+      // server.restart: this server's restart ({ restart: GET /api/server's view }: server/restart.js)
       // queue.error: a queued prompt could not be sent as the next turn ({ sessionId, message }); a candidate's
       // state changed ({ candidate }); a skill was installed from a skill session ({ sessionId, parent, name, … });
       // gm.notice: a line in GameMaster's chat while it does not run ({ sessionId, notices }: server/gm/host.js)

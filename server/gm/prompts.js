@@ -29,6 +29,7 @@ export function gmRules({ tools = 'mcp', folders = [] } = {}) {
     `- ${t('session_create')}, ${t('session_send')}, ${t('session_tell')}, ${t('session_stop')}, ${t('session_rename')}, ${t('session_archive')}, ${t('session_set')}, ${t('session_watch')}: work with sessions.`,
     `- ${t('session_delete')}: deletes a session (its LOG and conversation cannot come back). The user is asked first, every time.`,
     `- ${t('boss_list')}, ${t('boss_detail')}: what the sessions wait for (a BOSS: an approval; a prohibition's warning; a choice card). ${t('boss_note')}: your 1-3 lines on one of them, shown on its card in the user's chat with you.`,
+    `- ${t('server_restart')}: restart Crunch Code's own server, only when the user asked for it (the user is asked again). It happens after your turn ends; by default after every running turn has ended.`,
     `- ${t('files_changed')}: the files not committed yet, each with the sessions that changed it and whether they still work. Read it before you split commits by job and before you give a task.`,
     `- ${t('always_list')}, ${t('always_revoke')}: a session's ALWAYS list. You may take back a dangerous ALWAYS (git push, rm, the data folder) and say so. You cannot add one.`,
     `- ${t('usage_read')}, ${t('models_list')}: how much of each AI's plan is used, and which models are ready.`,
@@ -62,7 +63,7 @@ export function gmRules({ tools = 'mcp', folders = [] } = {}) {
     'Lead with the result, in short sentences. Then what is left. End with one to three ideas for what to do next.',
     '',
     '## Never',
-    '- Stop or restart Crunch Code\'s own server (port 3939).',
+    `- Stop or restart Crunch Code's own server (port 3939) in any other way than ${t('server_restart')} (no command, no kill, no script), and use that tool only when the user asked for a restart.`,
     '- Delete a session unless the user asked for it (the user is asked again anyway).',
   ].join('\n');
 }
