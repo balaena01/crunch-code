@@ -1,7 +1,8 @@
 // Settings: model providers, models, registered workspaces, defaults:
 //   - a provider = endpoint + write-only API key + its model list (DeepSeek is built in)
 //   - a model is referenced as "<provider>/<model id>" (the model id may itself contain "/")
-//   - each model declares image input and optional reasoning-effort levels
+//   - each model declares image input and optional reasoning-effort levels (and, optionally, its context limit:
+//     context, in tokens; server/crunch.js reads it before it asks the endpoint)
 //   - workspaces are registered project folders; a session works in exactly one
 // Stored in ~/.crunch-code/config.json. Environment variables win and show up as locked.
 
@@ -79,7 +80,9 @@ function cleanModel(m) {
   const id = short(m && m.id, 200);
   if (!id || /\s/.test(id)) return null;
   const efforts = Array.isArray(m.efforts) ? m.efforts.filter((e) => EFFORTS.includes(e)) : null;
-  return { id, label: short(m.label, 60) || id, vision: !!m.vision, efforts: efforts && efforts.some((e) => e !== 'off') ? efforts : null };
+  // context: the model's context limit in tokens, when the person knows it better than the lookup (server/crunch.js)
+  const context = Math.floor(Number(m.context));
+  return { id, label: short(m.label, 60) || id, vision: !!m.vision, efforts: efforts && efforts.some((e) => e !== 'off') ? efforts : null, ...(context >= 1000 && context <= 1e7 ? { context } : {}) };
 }
 
 export class Settings {

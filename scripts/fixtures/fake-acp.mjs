@@ -10,6 +10,8 @@
 // A prompt: a thought, a shell tool that asks permission, an answer that reports what the agent was
 // given (allowed, resumed, model, rules, history, images). "[image]" in the prompt also "generates" a
 // picture: it writes fake-art.png in the work folder and reports the path, like image_gen does.
+// "[compact]": a compaction before the prompt's work, told with _x.ai/session_notification (auto_compact_started,
+// auto_compact_completed 180 000 → 22 000); "[compact-fail]": auto_compact_failed.
 // "[skill:<name>]": a read of that skill's SKILL.md at the path the "# Skills (Crunch Code)" words gave; the
 // answer says how many skills those words listed (skills=n).
 // A Swarm agent (CRUNCH_SWARM_AGENT set, the MCP server "crunch" given in session/new / session/load): each board
@@ -141,6 +143,15 @@ async function prompt(params, loaded) {
   const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
   const images = blocks.filter((b) => b.type === 'image').length;
   if (process.env.CRUNCH_SWARM_AGENT && mcpGiven.some((x) => x.name === 'crunch')) return swarmPrompt(sid, text, loaded);
+  // "[compact]": Grok Build compacts its conversation first, told with its extension notification (grok.exe 1.0.100's
+  // names: auto_compact_started / auto_compact_completed); "[compact-fail]": auto_compact_failed. Then the usual prompt
+  if (text.includes('[compact]') || text.includes('[compact-fail]')) {
+    const note = (u) => notify('_x.ai/session_notification', { sessionId: sid, update: u });
+    note({ sessionUpdate: 'auto_compact_started', tokens_used: 180000, context_window: 256000, percentage: 70 });
+    await new Promise((r) => setTimeout(r, 200));
+    if (text.includes('[compact-fail]')) note({ sessionUpdate: 'auto_compact_failed', error: 'summary too long' });
+    else note({ sessionUpdate: 'auto_compact_completed', tokens_before: 180000, tokens_after: 22000, elapsed_ms: 3100, summary_preview: 'fake summary', compaction_recorded: true });
+  }
   // "[prohibit]": a shell command that stages everything, asking permission; the answer says what came back
   if (text.includes('[prohibit]')) {
     const raw = { command: 'bash -c "git add -A"' };

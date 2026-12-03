@@ -36,6 +36,8 @@ Crunch Code が外と通信する先、手元（データフォルダ）に残�
 - いつ: そのモデルを使うターンの各ステップ。PARTY の計画・ワーカー・窓口・レビュー、Swarm、GUILD → EQUIPMENTS の「名前で探す」「新しく作る」、裏方モデル（下）でも使う。
 - 送るもの: system prompt（作業フォルダのパス、OS、返答の言語、AGENTS.md・CLAUDE.md の中身、日付・git のブランチ）、会話、添付したファイルと画像、ツールの結果（読んだファイルの中身、コマンドの出力）、API キー（`Authorization` ヘッダー）。
 - 「🔍 利用可能なモデルを取得」を押したときは、`<Base URL>/models` に API キーを付けて 1 回聞く（`server/index.js`）。
+- 会話が長くなったとき（CRUNCH、[sessions.md](sessions.md#会話が長くなったとき-crunch)）: 古いターンの要約を頼む要求を、同じ Base URL に送る。送るもの: まとめる古いターンの文（ツールの結果などは切り詰める）。裏方のモデルが同じ Base URL のモデルなら、そのモデルに頼む。ちがう先には送らない（`server/crunch.js`）。
+- モデルの上限を知るため、ターンの各ステップの前に聞く。覚えている間は聞かない（`server/crunch.js`。モデルの設定に `context` があるとき、`CRUNCH_CONTEXT_LIMIT` があるときは聞かない）: Ollama には `/api/ps` と `/api/show`（キーは送らない。60 秒覚える）、ollama.com には `/api/show`（キーを付ける）、OpenRouter には `<Base URL>/models`（キーは送らない。6 時間覚える）。送るのはモデルの名前だけ。
 - 止め方: そのモデルを選ばない。モック（MOCK AGENT）は外と通信しない。
 
 ### 連携ハーネスの CLI

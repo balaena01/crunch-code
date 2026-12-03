@@ -1367,6 +1367,24 @@ html.is-narrow body.busy :is(.send, .steer, .stop) { font-size: 14px; }
 .ctx-file small { font: 9px var(--body); color: var(--dim); }
 .ctx-file.global { border-color: color-mix(in srgb, var(--grape) 55%, var(--line)); }
 .ctx-env { font: 10px var(--mono); color: var(--dim); }
+/* CRUNCH: a long conversation made shorter (transcript.js paintCrunch). While it works (.run) the line's stripes move
+   in a turn that is live; a line with a summary opens it */
+.crunch-line { width: 100%; border: 1px dashed color-mix(in srgb, var(--cyan) 45%, var(--line)); border-left: 3px solid var(--cyan); border-radius: 6px; background: linear-gradient(90deg, color-mix(in srgb, var(--cyan) 8%, transparent), transparent 70%); }
+.crunch-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; width: 100%; min-width: 0; text-align: left; font: 11px var(--body); color: var(--dim); background: none; border: 0; padding: 5px 9px; cursor: default; }
+.crunch-line.has-sum .crunch-head { cursor: pointer; }
+.crunch-head > i { display: inline-flex; color: var(--cyan); }
+.crunch-head b { color: var(--cyan); font-weight: 700; letter-spacing: 0.06em; }
+.crunch-head span { min-width: 0; overflow-wrap: anywhere; }
+.crunch-head em { margin-left: auto; font: 9px var(--body); letter-spacing: 0.06em; font-style: normal; color: color-mix(in srgb, var(--cyan) 70%, var(--dim)); }
+.crunch-line.has-sum .crunch-head:hover em { color: var(--cyan); text-decoration: underline dotted; text-underline-offset: 3px; }
+.crunch-line.warn { border-color: color-mix(in srgb, var(--orange) 50%, var(--line)); border-left-color: var(--orange); background: linear-gradient(90deg, color-mix(in srgb, var(--orange) 8%, transparent), transparent 70%); }
+.crunch-line.warn .crunch-head b, .crunch-line.warn .crunch-head > i { color: var(--orange); }
+.msg.ai.live .crunch-line.run { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--cyan) 12%, transparent) 0 6px, transparent 6px 12px); background-size: 34px 34px; animation: crunch-belt 0.9s linear infinite; }
+.msg.ai.live .crunch-line.run .crunch-head > i { animation: crunch-hit 0.45s steps(2) infinite; }
+@keyframes crunch-belt { to { background-position: 34px 0; } }
+@keyframes crunch-hit { 50% { transform: translateY(2px) rotate(-12deg); } }
+@media (prefers-reduced-motion: reduce) { .msg.ai.live .crunch-line.run, .msg.ai.live .crunch-line.run .crunch-head > i { animation: none; } }
+.crunch-sum { margin: 0 9px 7px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 var(--mono); color: var(--ink); background: var(--bg2); border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; }
 
 .gm-card { width: min(980px, 100%); height: min(720px, calc(100vh - 32px)); display: flex; flex-direction: column; background: radial-gradient(120% 60% at 50% -10%, color-mix(in srgb, var(--gold) 8%, transparent), transparent 60%), linear-gradient(180deg, var(--panel2), var(--panel)); border: 2px solid var(--gold); border-radius: 16px; box-shadow: 8px 8px 0 var(--shadow), 0 0 60px color-mix(in srgb, var(--gold) 14%, transparent); overflow: hidden; outline: none; animation: gm-open 0.32s cubic-bezier(.2, 1.3, .4, 1); transform-origin: 50% 0; }
 @keyframes gm-open { from { opacity: 0; transform: perspective(900px) rotateX(-14deg) translateY(-10px); } to { opacity: 1; transform: none; } }

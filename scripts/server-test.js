@@ -24,6 +24,7 @@ import zlib from 'node:zlib';
 import { rulesUnitChecks, rulesServerChecks } from './lib/rules-checks.mjs';
 import { suggestUnitChecks, suggestServerChecks } from './lib/rules-suggest-checks.mjs';
 import { backstageUnitChecks, backstageServerChecks } from './lib/backstage-checks.mjs';
+import { crunchUnitChecks, crunchServerChecks } from './lib/crunch-checks.mjs';
 import { skillsUnitChecks, skillsServerChecks } from './lib/skills-checks.mjs';
 import { inflightUnitChecks, inflightServerChecks, inflightCharacterChecks, inflightRestartPrepare, inflightRestartChecks, inflightStats } from './lib/inflight-checks.mjs';
 import { diagnosticsUnitChecks, diagnosticsServerChecks } from './lib/diagnostics-checks.mjs';
@@ -524,6 +525,8 @@ if (!record) await rulesUnitChecks({ check, sleep });
 if (!record) await suggestUnitChecks({ check });
 // 1a''. the backstage model's call times and the BOSS's one-line description (scripts/lib/backstage-checks.mjs)
 if (!record) await backstageUnitChecks({ check, sleep });
+// CRUNCH: our own loop makes a long conversation shorter (scripts/lib/crunch-checks.mjs)
+if (!record) await crunchUnitChecks({ check, tmp });
 // 1a'''. the skills: places, how each harness gets them, uses and levels (scripts/lib/skills-checks.mjs)
 if (!record) await skillsUnitChecks({ check });
 // 1a''''. prompts sent while a turn runs: CAPS.steer, our own loop's inbox, the typing box and the battle in node (scripts/lib/inflight-checks.mjs)
@@ -2424,6 +2427,8 @@ await rulesServerChecks({ check, request, sessionTurn, sleep, said, tmp });
 await suggestServerChecks({ check, request, sse, sleep, dataDir, tmp });
 // ── 7h. the BOSS's one-line description from the backstage model (scripts/lib/backstage-checks.mjs) ──
 await backstageServerChecks({ check, request, sse, sleep, tmp });
+// ── 7h2. CRUNCH in a session, /compact, and the harnesses' own compaction (scripts/lib/crunch-checks.mjs) ──
+await crunchServerChecks({ check, request, sessionTurn, sleep, tmp, dataDir });
 // ── 7i. the skills from every harness, and GUILD → SKILLS (scripts/lib/skills-checks.mjs) ──
 await skillsServerChecks({ check, request, sse, sessionTurn, said, sleep, tmp, dataDir });
 // ── 7j. prompts sent while a turn runs: the queue (A) and telling the running turn (B) (scripts/lib/inflight-checks.mjs) ──

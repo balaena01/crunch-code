@@ -357,6 +357,42 @@ function skillCard(tr, ev) {
   return card;
 }
 
+// a CRUNCH line (AssistantView.crunch): el._c holds what its events said so far. Only the numbers that are known show
+const tokK = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+function paintCrunch(el) {
+  const c = el._c;
+  const running = c.phase === 'start' || c.phase === 'progress';
+  const warn = c.phase === 'failed' || c.phase === 'full';
+  const parts = [];
+  if (c.by) parts.push(esc(c.by));
+  if (c.trigger === 'manual') parts.push('/compact');
+  else if (c.by && c.phase === 'done') parts.push(t('tr.crunch.auto'));
+  if (running) {
+    parts.push(c.before ? t('tr.crunch.running', { before: tokK(c.before) }) : t('tr.crunch.runningNoNum'));
+    if (c.chars) parts.push(t('tr.crunch.chars', { n: c.chars.toLocaleString() }));
+  } else if (c.phase === 'done') {
+    if (c.before && c.after) parts.push(`${tokK(c.before)} → ${tokK(c.after)} tok`);
+    else if (c.before) parts.push(t('tr.crunch.from', { before: tokK(c.before) }));
+    if (c.turns) parts.push(t('tr.crunch.turns', { n: c.turns }));
+    if (c.tools) parts.push(t('tr.crunch.tools', { n: c.tools }));
+  } else if (c.phase === 'failed') parts.push(t(c.by ? 'tr.crunch.failedHarness' : 'tr.crunch.failed', { reason: esc(c.reason || '?') }));
+  else if (c.phase === 'full') parts.push(t('tr.crunch.full', { before: tokK(c.before || 0), limit: tokK(c.limit || 0) }));
+  else if (c.phase === 'none') parts.push(t('tr.crunch.none'));
+  el.className = `crunch-line${running ? ' run' : ''}${warn ? ' warn' : ''}${c.summary ? ' has-sum' : ''}`;
+  el.title = t('tr.crunch.title');
+  const open = !!el.querySelector('.crunch-sum:not([hidden])');
+  el.innerHTML = `<button type="button" class="crunch-head"><i>${ic('hammer')}</i><b>CRUNCH${running ? '…' : ''}</b>${parts.length ? `<span>${parts.join(' · ')}</span>` : ''}${c.summary ? `<em>${t(open ? 'tr.crunch.hide' : 'tr.crunch.show')}</em>` : ''}</button>${c.summary ? `<pre class="crunch-sum"${open ? '' : ' hidden'}></pre>` : ''}`;
+  const pre = el.querySelector('.crunch-sum');
+  if (pre) pre.textContent = c.summary;
+  el.querySelector('.crunch-head').addEventListener('click', () => {
+    const p = el.querySelector('.crunch-sum');
+    if (!p) return;
+    p.hidden = !p.hidden;
+    const em = el.querySelector('.crunch-head em');
+    if (em) em.textContent = t(p.hidden ? 'tr.crunch.show' : 'tr.crunch.hide');
+  });
+}
+
 class AssistantView {
   constructor(tr, model) {
     this.tr = tr;
@@ -1542,6 +1578,7 @@ class AssistantView {
   // what the harness slipped in before the prompt: AGENTS.md files and/or the date + branch.
   // Click → GRIMOIRE (the full text the model reads).
   context(ev) {
+    if (ev.crunch) return this.crunch(ev.crunch);
     if (this.ghostNow) {
       this.ghost('ctx');
       return;
@@ -1568,6 +1605,31 @@ class AssistantView {
     b.title = t('tr.ctx.title');
     b.addEventListener('click', () => this.tr.onContext && this.tr.onContext());
     this.push(b, 'ctx');
+  }
+
+  // CRUNCH (server/crunch.js): a long conversation made shorter, by our own loop or by a harness (Claude Code, Codex,
+  // Grok Build). One line per CRUNCH id: 'start' makes it, 'progress' / 'done' / 'failed' change it (a line already
+  // there; a placeholder stays one). A line with a summary opens it on a click
+  crunch(c) {
+    if (!this.crunches) this.crunches = new Map();
+    const id = String(c.id || '');
+    let el = id ? this.crunches.get(id) : null;
+    if (!el) {
+      if (this.ghostNow) {
+        const g = this.ghost('crunch');
+        if (id) this.crunches.set(id, g);
+        return;
+      }
+      el = document.createElement('div');
+      el.className = 'crunch-line';
+      el._c = {};
+      this.push(el, 'crunch');
+      if (id) this.crunches.set(id, el);
+    }
+    if (isGhost(el)) return;
+    el._c = { ...el._c, ...c };
+    paintCrunch(el);
+    this.tr.scroll();
   }
 
   error(message) {

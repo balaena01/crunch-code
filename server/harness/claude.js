@@ -15,6 +15,13 @@
 //   ← {type:'result', subtype, result, session_id, usage, is_error}
 //   ← {type:'system', subtype:'session_state_changed', state}    (idle / running / requires_action)
 //   ← {type:'system', subtype:'background_tasks_changed', tasks} (task_started / task_updated / task_notification)
+//   ← {type:'system', subtype:'status', status:'compacting'|null, compact_result?:'success'|'failed', compact_error?,
+//      compact_output_chars?}                                    (Claude Code compacts its conversation: every 30 s while
+//                                                                 it works, then once with the result)
+//   ← {type:'system', subtype:'compact_boundary', compact_metadata:{trigger:'auto'|'manual', pre_tokens, post_tokens?,
+//      duration_ms?, messages_summarized?}}                       (the compaction is done)
+//   Both read in claude.exe 2.1.318 (its SDK message schemas), without a model call. They become one CRUNCH line in
+//   the LOG (server/crunch.js crunchEvent): a typed /compact goes to Claude Code as it is (trigger 'manual')
 // Each turn is one process; the conversation continues with --resume <session id>. The process may outlive its
 // first result (background work reports back and Claude Code goes on): see "after a result" below.
 // The orchestrator adds: jsonSchema (--json-schema: the answer arrives as structured_output),
@@ -30,6 +37,7 @@ import { describeForApproval, safeEnv, hideKeyArgs, inDataFolder } from '../tool
 import { keepToolImages, imageFields } from '../tool-images.js';
 import { linkSkills } from '../skills/links.js';
 import { cleanQuestions, claudeInput } from '../questions.js';
+import { crunchEvent } from '../crunch.js';
 
 // the model's own "ask the user with choices" tool (checked in claude.exe 2.1.318: its permission check always
 // answers "ask", so it comes as can_use_tool; the answer is the allow's updatedInput with answers keyed by the
@@ -526,6 +534,23 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     const toolNames = new Map(); // tool_use id → the name shown
     const denied = new Set(); // tool_use ids we answered "deny" (hook or permission)
     const limitsSaid = new Set(); // a limit notice is said once per turn (per level and window)
+    // Claude Code's compaction (status 'compacting' … compact_boundary): one CRUNCH line. crunchId: the one at work
+    let crunchN = 0;
+    let crunchId = null;
+    let crunchChars = -1;
+    let crunchOk = false; // its status said success, and no compact_boundary came yet
+    const crunchStart = (chars) => {
+      if (!crunchId) {
+        crunchId = `cc${++crunchN}`;
+        crunchChars = -1;
+        crunchOk = false;
+        emit(crunchEvent({ id: crunchId, phase: 'start', by: 'Claude Code' }));
+      }
+      if (Number(chars) > 0 && chars !== crunchChars) {
+        crunchChars = chars;
+        emit(crunchEvent({ id: crunchId, phase: 'progress', chars }));
+      }
+    };
     const asking = new Map(); // can_use_tool request id → AbortController (closes the encounter if withdrawn)
     // AskUserQuestion → the answer to can_use_tool (without its toolUseID)
     const answerAsk = async (input, id, sig) => {
@@ -737,6 +762,8 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
       endPrefill();
       closeThinking();
       if (signal && signal.aborted) return reject(new Error('aborted'));
+      // a compaction whose compact_boundary never came: its line ends anyway
+      if (crunchId) emit(crunchEvent({ id: crunchId, ...(crunchOk ? { phase: 'done' } : { phase: 'failed', reason: 'ended' }), by: 'Claude Code' }));
       if (failed) emit({ type: 'error', message: failed });
       else if (!resultSeen) emit({ type: 'error', message: `Claude Code stopped (exit ${code}) ${stderr.trim().split('\n').slice(-3).join(' ')}`.trim() });
       emit({ type: 'step.end', step });
@@ -781,6 +808,19 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
               if (!msg.status || TASK_DONE.has(msg.status)) bg.delete(String(msg.task_id));
               if (afterResult) lastNotice = headline(msg.summary || taskNames.get(String(msg.task_id)) || '');
               maybeClose(false);
+            } else if (msg.subtype === 'status') {
+              // a compaction at work (again every 30 s), then its result: a failure is said here, a success by
+              // compact_boundary (it carries the numbers)
+              if (msg.status === 'compacting') crunchStart(msg.compact_output_chars);
+              else if (msg.compact_result === 'success' && crunchId) crunchOk = true;
+              else if (msg.compact_result === 'failed') {
+                emit(crunchEvent({ id: crunchId || `cc${++crunchN}`, phase: 'failed', by: 'Claude Code', reason: msg.compact_error || 'failed' }));
+                crunchId = null;
+              }
+            } else if (msg.subtype === 'compact_boundary') {
+              const m = msg.compact_metadata || {};
+              emit(crunchEvent({ id: crunchId || `cc${++crunchN}`, phase: 'done', by: 'Claude Code', trigger: m.trigger, before: m.pre_tokens, after: m.post_tokens, ms: m.duration_ms }));
+              crunchId = null;
             }
             break;
           case 'control_response': {

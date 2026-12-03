@@ -9,6 +9,12 @@
 //   ← session/request_permission {toolCall, options:[{optionId, kind:'allow_once'|…}]}  (agent → us)
 //   → {outcome:{outcome:'selected', optionId}} | {outcome:{outcome:'cancelled'}}
 //   → session/cancel (notification) on STOP
+//   ← _x.ai/session_notification {sessionId, update:{sessionUpdate:'auto_compact_started' {tokens_used, context_window,
+//      percentage} | 'auto_compact_completed' {tokens_before, tokens_after, elapsed_ms} | 'auto_compact_failed' |
+//      'auto_compact_cancelled'}}   (Grok Build compacts its conversation; read in grok.exe 1.0.100 without a model
+//      call: its docs call the method "Session-specific updates (diff review, retry state, auto-compact)"). One CRUNCH
+//      line in the LOG (server/crunch.js crunchEvent). Gemini CLI 0.72 sends nothing over ACP when it compresses its
+//      chat (its ChatCompressed event stays inside)
 // We offer no file system and no terminal of our own: the agent works with its own tools, and every
 // tool that needs permission asks through request_permission, which becomes a BOSS ENCOUNTER (the
 // session's permission mode applies). Auto-approve flags (--yolo, --always-approve) are never used.
@@ -19,6 +25,7 @@ import { describeForApproval, keyShapeOf, hideKeyArgs, safeEnv } from '../tools.
 import { keepToolImages, imageFields } from '../tool-images.js';
 import { skillsText } from '../skills/index.js';
 import { usage } from '../skills/usage.js';
+import { crunchEvent } from '../crunch.js';
 
 const CLIENT_INFO = { name: 'crunch-code', title: 'Crunch Code', version: '0.1.0' };
 const IMAGE_FILE = /(?:[A-Za-z]:[\\/]|\/)[^\s"'<>|*?\n]+?\.(?:png|jpe?g|gif|webp|bmp|avif)\b/gi;
@@ -335,7 +342,38 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     needStep = true;
   };
 
+  // the agent's own compaction (Grok Build's extension notification, see the top): one CRUNCH line
+  let crunchN = 0;
+  let crunchId = null;
+  const onCompact = (u) => {
+    const n = (a, b) => (u[a] != null ? u[a] : u[b]);
+    switch (u.sessionUpdate) {
+      case 'auto_compact_started':
+        crunchId = `ax${++crunchN}`;
+        emit(crunchEvent({ id: crunchId, phase: 'start', by: cfg.label, before: n('tokens_used', 'tokensUsed'), limit: n('context_window', 'contextWindow') }));
+        break;
+      case 'auto_compact_completed':
+        emit(crunchEvent({ id: crunchId || `ax${++crunchN}`, phase: 'done', by: cfg.label, trigger: 'auto', before: n('tokens_before', 'tokensBefore'), after: n('tokens_after', 'tokensAfter'), ms: n('elapsed_ms', 'elapsedMs') }));
+        crunchId = null;
+        break;
+      case 'auto_compact_failed':
+      case 'auto_compact_cancelled': {
+        const why = n('error', 'message') || n('reason', 'detail');
+        emit(crunchEvent({ id: crunchId || `ax${++crunchN}`, phase: 'failed', by: cfg.label, reason: u.sessionUpdate === 'auto_compact_cancelled' ? 'cancelled' : typeof why === 'string' ? why : (why && why.message) || 'failed' }));
+        crunchId = null;
+        break;
+      }
+      default:
+        break;
+    }
+  };
   peer.onNotify = (msg) => {
+    if (/^_?x\.ai\/session_notification$/.test(msg.method || '') && !loading) {
+      const p = msg.params || {};
+      const u = p.update && typeof p.update === 'object' ? p.update : p;
+      if (u && typeof u.sessionUpdate === 'string') onCompact(u);
+      return;
+    }
     if (msg.method !== 'session/update' || loading) return; // a loaded session replays its history first
     const u = (msg.params && msg.params.update) || {};
     switch (u.sessionUpdate) {
