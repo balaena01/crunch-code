@@ -717,6 +717,16 @@ async function startServer(more = {}) {
     });
     server.on('exit', (code) => reject(new Error(`server exited ${code} ${err}`)));
   });
+  // a new server checks the fake harnesses again (version, sign-in, models); a turn sent before that ends is refused
+  // ("still checking"). On a slow, busy machine (CI) that check runs beside the USAGE reads the test server starts
+  // after 1 s, so wait for it (up to 2 minutes; a step of the check may take up to its 20 s timeout)
+  for (let i = 0; i < 480; i++) {
+    const r = await request('GET', '/api/harnesses').catch(() => null);
+    if (!r || r.status !== 200) break; // a server this test starts closed to the request: nothing to wait for
+    const hs = r.json && r.json.harnesses;
+    if (!Array.isArray(hs) || hs.every((h) => h.checkedAt && !h.checking)) break;
+    await sleep(250);
+  }
 }
 async function stopServer() {
   if (!server) return;
