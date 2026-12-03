@@ -1,5 +1,5 @@
 // The LOG's Markdown (transcript.js): a small, safe subset. Everything is escaped first; only these come back as
-// HTML: code blocks (```), headings (# … ####), lists (- * 1.), tables (GFM: a row of cells, then a row of dashes),
+// HTML: code blocks (```), headings (# … ####), lists (- * 1., nested, task boxes - [ ] / - [x]), tables (GFM: a row of cells, then a row of dashes),
 // paragraphs, and inline code, bold, italic and a picture's name. No links, no raw HTML (a <br> in a table cell is
 // the one exception: tables cannot hold a line break otherwise).
 // It is called again and again while the text streams in: a table shows once its row of dashes is complete.
@@ -60,8 +60,15 @@ function tableHtml(head, aligns, rows) {
 // the numbers stay right when something else came between its items. Inside a list, a blank line does not end it
 // when an item comes next, and a line indented under an item continues that item's text.
 const LIST_ITEM = /^(\s*)(?:([-*])|(\d+)\.)\s+(.*)$/;
+// a task item (GFM): "- [ ] to do", "- [x] done" — a box instead of the bullet, our pixel check in it when done
+const TASK = /^\[([ xX])\]\s+/;
 const indentOf = (s) => s.replace(/\t/g, '    ').length;
-const listHtml = (L) => `<${L.tag}${L.tag === 'ol' && L.start !== 1 ? ` start="${L.start}"` : ''}>${L.items.map((it) => `<li>${it.lines.map(inline).join('<br>')}${it.kids.join('')}</li>`).join('')}</${L.tag}>`;
+const itemHtml = (it) => {
+  const box = it.task == null ? '' : `<i class="md-box" aria-hidden="true">${it.task ? ic('check') : ''}</i>`;
+  const cls = it.task == null ? '' : ` class="md-task${it.task ? ' done' : ''}"`;
+  return `<li${cls}>${box}${it.lines.map(inline).join('<br>')}${it.kids.join('')}</li>`;
+};
+const listHtml = (L) => `<${L.tag}${L.tag === 'ol' && L.start !== 1 ? ` start="${L.start}"` : ''}>${L.items.map(itemHtml).join('')}</${L.tag}>`;
 
 export function renderMarkdown(src) {
   const out = [];
@@ -97,7 +104,8 @@ export function renderMarkdown(src) {
       if (top && !top.items.length) closeList();
       stack.push({ tag, indent, start: num == null ? 1 : Number(num), items: [] });
     }
-    stack[stack.length - 1].items.push({ lines: [text], kids: [] });
+    const task = text.match(TASK);
+    stack[stack.length - 1].items.push({ lines: [task ? text.slice(task[0].length) : text], kids: [], task: task ? task[1] !== ' ' : null });
   };
   const lines = String(src == null ? '' : src).split('\n');
   for (let i = 0; i < lines.length; i++) {

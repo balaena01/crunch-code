@@ -29,6 +29,7 @@ export default {
     'ses.tab.closeAria': '閉じる',
     'ses.tab.noFolder': '(フォルダ未設定)',
     'ses.tab.preview': '「{text}」',
+    'ses.tab.draft': '入力欄に下書きがある（送っていない文字かファイル）',
     'ses.tab.turns': '{n} ターン · ダブルクリックで名前を変更',
     // SESSION SELECT groups
     'ses.group.blocked': '☠ NEEDS YOU · 承認待ち',
@@ -74,6 +75,7 @@ export default {
     'ses.tab.closeAria': 'Close',
     'ses.tab.noFolder': '(no folder set)',
     'ses.tab.preview': '“{text}”',
+    'ses.tab.draft': 'A draft waits in the input (text or files not sent yet)',
     'ses.tab.turns': (v) => `${v.n} ${plural(v.n, 'turn', 'turns')} · double-click to rename`,
     'ses.group.blocked': '☠ NEEDS YOU · waiting for approval',
     'ses.group.loot': '🎁 LOOT · done or error, not seen yet',

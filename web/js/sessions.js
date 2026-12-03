@@ -7,6 +7,7 @@
 
 import { readSSE } from './api.js';
 import { t } from './i18n.js';
+import { ic } from './icons.js';
 
 export const STATES = {
   blocked: { label: t('ses.state.blocked'), tag: 'NEEDS YOU', glyph: '☠', color: '#ff4f5e', rank: 0 },
@@ -233,8 +234,9 @@ function stateNode(s) {
 
 // ── the tab strip ───────────────────────────────────────────────────────
 export class SessionBar {
-  constructor(el, { hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump }) {
-    Object.assign(this, { el, hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump });
+  // hasDraft(id): the session has a draft in the input (main.js drafts): a pencil on the corner of its sigil
+  constructor(el, { hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump, hasDraft = () => false }) {
+    Object.assign(this, { el, hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump, hasDraft });
     el.innerHTML = `
       <div class="stabs" role="tablist" aria-label="${t('ses.bar.aria')}"></div>
       <button class="stab-new" title="${t('ses.bar.new')}" aria-label="${t('ses.bar.newAria')}">＋</button>
@@ -267,7 +269,7 @@ export class SessionBar {
     tab.className = 'stab';
     tab.dataset.id = s.id;
     tab.setAttribute('role', 'tab');
-    tab.innerHTML = `<span class="stab-key"></span><span class="stab-sigil"></span><span class="stab-body"><span class="stab-title"></span><span class="stab-act"></span></span><span class="stab-state"></span><button class="stab-x" title="${t('ses.tab.close')}" aria-label="${t('ses.tab.closeAria')}">×</button><i class="stab-bar"></i>`;
+    tab.innerHTML = `<span class="stab-key"></span><span class="stab-sigil"></span><i class="stab-draft" aria-hidden="true">${ic('✎')}</i><span class="stab-body"><span class="stab-title"></span><span class="stab-act"></span></span><span class="stab-state"></span><button class="stab-x" title="${t('ses.tab.close')}" aria-label="${t('ses.tab.closeAria')}">×</button><i class="stab-bar"></i>`;
     tab.addEventListener('click', (e) => {
       if (e.target.closest('.stab-x')) this.onClose(s.id);
       else this.onSelect(s.id);
@@ -310,7 +312,9 @@ export class SessionBar {
     const title = tab.querySelector('.stab-title');
     if (!title.querySelector('input')) title.textContent = s.title;
     tab.querySelector('.stab-act').textContent = this.folderTag(s) + activityText(s);
-    tab.title = `${s.title}\n${st.label}\n📁 ${s.workspace || t('ses.tab.noFolder')}${s.branch ? `  ⎇ ${s.branch}` : ''}\n🤖 ${s.modelLabel}${s.permission === 'full' ? `\n⚡ ${t('common.perm.fullTab')}` : ''}${s.preview ? `\n${t('ses.tab.preview', { text: s.preview })}` : ''}\n${t('ses.tab.turns', { n: s.turns })}`;
+    const draft = !!this.hasDraft(s.id);
+    tab.classList.toggle('has-draft', draft);
+    tab.title = `${s.title}\n${st.label}\n📁 ${s.workspace || t('ses.tab.noFolder')}${s.branch ? `  ⎇ ${s.branch}` : ''}\n🤖 ${s.modelLabel}${s.permission === 'full' ? `\n⚡ ${t('common.perm.fullTab')}` : ''}${s.preview ? `\n${t('ses.tab.preview', { text: s.preview })}` : ''}${draft ? `\n${t('ses.tab.draft')}` : ''}\n${t('ses.tab.turns', { n: s.turns })}`;
   }
 
   // the folder only earns tab space when sessions span more than one folder
@@ -407,8 +411,8 @@ const GROUPS = [
 ];
 
 export class Switcher {
-  constructor(el, { hub, focused, onSelect, onRename, onArchive, onDelete, onNew }) {
-    Object.assign(this, { el, hub, focused, onSelect, onRename, onArchive, onDelete, onNew });
+  constructor(el, { hub, focused, onSelect, onRename, onArchive, onDelete, onNew, hasDraft = () => false }) {
+    Object.assign(this, { el, hub, focused, onSelect, onRename, onArchive, onDelete, onNew, hasDraft });
     el.innerHTML = `
       <div class="sw-card" role="dialog" aria-label="SESSION SELECT">
         <div class="sw-head"><b>SESSION SELECT</b><input class="sw-q" placeholder="${t('ses.sw.search')}" spellcheck="false"><button class="chip sw-new">＋ NEW</button></div>
@@ -469,11 +473,11 @@ export class Switcher {
       this.listEl.appendChild(h);
       for (const s of items) {
         const row = document.createElement('div');
-        row.className = `sw-row${s.id === this.focused() ? ' current' : ''}`;
+        row.className = `sw-row${s.id === this.focused() ? ' current' : ''}${this.hasDraft(s.id) ? ' has-draft' : ''}`;
         row.dataset.state = s.state;
         row.style.setProperty('--hue', s.hue);
         const idx = openIds.indexOf(s.id);
-        row.innerHTML = `<span class="sw-key">${idx >= 0 && idx < 9 ? idx + 1 : ''}</span><span class="stab-sigil"></span><span class="sw-body"><span class="sw-title"></span><span class="sw-act"></span></span><span class="sw-meta"></span><span class="stab-state">${stateNode(s)}</span><span class="sw-actions"><button class="sw-btn ren" title="${t('ses.sw.renameBtn')}">✎</button>${s.archived ? `<button class="sw-btn arc" title="${t('ses.sw.unarchive')}">↶</button><button class="sw-btn del" title="${t('ses.sw.delete')}">🗑</button>` : `<button class="sw-btn arc" title="${t('ses.sw.archive')}">🗄</button>`}</span>`;
+        row.innerHTML = `<span class="sw-key">${idx >= 0 && idx < 9 ? idx + 1 : ''}</span><span class="stab-sigil"></span><i class="stab-draft" title="${t('ses.tab.draft')}">${ic('✎')}</i><span class="sw-body"><span class="sw-title"></span><span class="sw-act"></span></span><span class="sw-meta"></span><span class="stab-state">${stateNode(s)}</span><span class="sw-actions"><button class="sw-btn ren" title="${t('ses.sw.renameBtn')}">✎</button>${s.archived ? `<button class="sw-btn arc" title="${t('ses.sw.unarchive')}">↶</button><button class="sw-btn del" title="${t('ses.sw.delete')}">🗑</button>` : `<button class="sw-btn arc" title="${t('ses.sw.archive')}">🗄</button>`}</span>`;
         row.querySelector('.stab-sigil').textContent = s.sigil || '◆';
         row.querySelector('.sw-title').textContent = s.title;
         row.querySelector('.sw-title').dataset.current = t('ses.sw.current');
