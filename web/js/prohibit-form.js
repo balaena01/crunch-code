@@ -15,8 +15,8 @@ const el = (tag, cls, text) => {
 export const lines = (v) => String(v || '').split('\n').map((x) => x.trim()).filter(Boolean);
 
 // item: the prohibition to start from; sessionId: whose rules API; approvalId: the waiting operation to test against
-// (the warning); show: { enabled, examples }. → { el, draft(), focus(), fail(message) }
-export function prohibitionForm({ item, sessionId, approvalId = null, show = { enabled: true, examples: false } }) {
+// (the warning); show: { enabled, examples, skipGm ("not for GameMaster") }. → { el, draft(), focus(), fail(message) }
+export function prohibitionForm({ item, sessionId, approvalId = null, show = { enabled: true, examples: false, skipGm: false } }) {
   const it = item || {};
   const form = el('form', 'hz-form');
   form.addEventListener('submit', (e) => e.preventDefault());
@@ -40,17 +40,19 @@ export function prohibitionForm({ item, sessionId, approvalId = null, show = { e
   const paths = field(t('rules.ed.paths'), area((it.paths || []).join('\n'), 2), t('rules.ed.pathsHelp'));
   const examples = show.examples ? field(t('rules.ed.examples'), area((it.examples || []).join('\n'), 2), t('rules.ed.examplesHelp')) : null;
   const checks = el('div', 'hz-checks');
-  const box = (label, on) => {
+  const box = (label, on, title) => {
     const l = el('label', 'hz-check');
     const c = el('input');
     c.type = 'checkbox';
     c.checked = !!on;
     l.appendChild(c);
     l.appendChild(el('span', '', label));
+    if (title) l.title = title;
     checks.appendChild(l);
     return c;
   };
   const reads = box(t('rules.ed.reads'), it.reads);
+  const skipGm = show.skipGm ? box(t('rules.ed.skipGm'), it.skipGameMaster, t('rules.ed.skipGmHelp')) : null;
   const enabled = show.enabled ? box(t('rules.ed.enabled'), it.enabled !== false) : null;
   form.appendChild(checks);
   const status = el('p', 'hz-test');
@@ -65,6 +67,7 @@ export function prohibitionForm({ item, sessionId, approvalId = null, show = { e
     commands: lines(commands.value),
     paths: lines(paths.value),
     reads: reads.checked,
+    ...(skipGm ? { skipGameMaster: skipGm.checked } : {}),
     ...(enabled ? { enabled: enabled.checked } : {}),
     ...(examples ? { examples: lines(examples.value) } : {}),
   });
@@ -108,7 +111,7 @@ export function prohibitionForm({ item, sessionId, approvalId = null, show = { e
     }, 250);
   };
   for (const n of [text, commands, paths, examples].filter(Boolean)) n.addEventListener('input', test);
-  for (const n of [reads, enabled].filter(Boolean)) n.addEventListener('change', test);
+  for (const n of [reads, skipGm, enabled].filter(Boolean)) n.addEventListener('change', test);
   test();
   return { el: form, draft, fail, focus: () => text.focus({ preventScroll: true }) };
 }

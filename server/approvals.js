@@ -138,6 +138,11 @@ let workspaceOf = () => null;
 export function setWorkspaceOf(fn) {
   workspaceOf = typeof fn === 'function' ? fn : () => null;
 }
+// whether a scope is GameMaster's (sessions.js sets it): an item marked skipGameMaster is not checked for it
+let isGameMaster = () => false;
+export function setGameMasterOf(fn) {
+  isGameMaster = typeof fn === 'function' ? fn : () => false;
+}
 
 // ── fences ──────────────────────────────────────────────────────────────
 // a scope whose file writes may land only in some folders (a skill session: its scratch folder, where its draft
@@ -243,12 +248,18 @@ function guardOf(scope, details) {
   const extra = builtinHits(op);
   const got = workspaceOf(scope, op);
   const list = (Array.isArray(got) ? got : [got]).filter(Boolean);
+  let gm = false;
+  try {
+    gm = !!isGameMaster(scope);
+  } catch {
+    gm = false;
+  }
   let guard = null;
   for (const ws of list) {
     let g = null;
     try {
       const mine = op.kind !== 'command' && (op.paths || []).some((p) => inDir(ws, path.resolve(op.cwd || '.', String(p))));
-      g = checkOperation(ws, mine && !inDir(ws, op.cwd || '.') ? { ...op, cwd: ws } : op);
+      g = checkOperation(ws, mine && !inDir(ws, op.cwd || '.') ? { ...op, cwd: ws } : op, { gm });
     } catch (err) {
       console.warn(`  ! prohibitions: could not check an operation: ${String((err && err.message) || err).slice(0, 200)}`);
       g = null;

@@ -4,9 +4,10 @@
 //   .crunch-code/prohibitions.json   what must not be done: { version: 1, sources: [...], items: [...], declined?: [...] }
 // The folder used to be .crunch/: a repository that has .crunch/ files and no .crunch-code/ one gets them moved
 // over, unchanged, the first time they are read here (migrateLegacy).
-// An item: { id, text, enabled, commands: [shape…], paths: [shape…], reads?, examples?, source?, by, updatedAt }
-// (shapes: server/prohibit-match.js). An item without shapes is an instruction only: given to the AI, never
-// checked. sources: the CLAUDE.md / AGENTS.md files the suggestions were made from (sourceHash of each), so a new
+// An item: { id, text, enabled, commands: [shape…], paths: [shape…], reads?, skipGameMaster?, examples?, source?, by,
+// updatedAt } (shapes: server/prohibit-match.js). An item without shapes is an instruction only: given to the AI, never
+// checked. skipGameMaster: true → not checked for GameMaster (server/gm/), still checked for every other session (the
+// user's choice on the GRIMOIRE page or in the warning; a built-in item never has it). sources: the CLAUDE.md / AGENTS.md files the suggestions were made from (sourceHash of each), so a new
 // session asks again only when one changed (server/rules-suggest.js); declined: suggestions the user said no to,
 // never offered again.
 // Four built-in items are always on and can't be changed: the prohibitions file itself, AGENTS.md / CLAUDE.md, the
@@ -146,6 +147,7 @@ export function cleanItem(raw, { strict = false, keepId = true } = {}) {
   const idOk = keepId && typeof r.id === 'string' && /^[\w.-]{1,40}$/.test(r.id) && !r.id.startsWith('builtin');
   const item = { id: idOk ? r.id : `p-${crypto.randomBytes(3).toString('hex')}`, text, enabled: r.enabled !== false, commands, paths };
   if (r.reads === true) item.reads = true;
+  if (r.skipGameMaster === true) item.skipGameMaster = true; // (false: no key at all, so the file's diff stays small)
   if (examples.length) item.examples = examples;
   const src = r.source && typeof r.source === 'object' ? r.source : null;
   if (src && typeof src.file === 'string' && src.file.trim()) {
@@ -384,12 +386,13 @@ export function proposeChange(root, change) {
 
 // ── checking an operation ───────────────────────────────────────────────
 // → { root, hits, error } (hits: prohibit-match.js); relative shapes are read from the repository the operation
-// runs in (a RAID worker's worktree), the list comes from the session's work folder
-export function checkOperation(workspace, op) {
+// runs in (a RAID worker's worktree), the list comes from the session's work folder. gm: the operation is
+// GameMaster's (an item marked skipGameMaster is left out)
+export function checkOperation(workspace, op, { gm = false } = {}) {
   if (!op || !workspace) return null;
   const root = rootOf(workspace);
   const view = loadProhibitions(root);
-  const items = [...BUILTINS, ...view.items.filter((i) => i.enabled)];
+  const items = [...BUILTINS, ...view.items.filter((i) => i.enabled && !(gm && i.skipGameMaster))];
   // each hit of one of the file's items carries the whole item (the warning edits it in place)
   const hits = matchOperation(op, items, { root: rootOf(op.cwd || workspace) }).map((h) => (h.builtin ? h : { ...h, item: view.items.find((i) => i.id === h.id) || null }));
   return { root, hits, error: view.error };
@@ -472,6 +475,6 @@ export function promptMaterial(workspace) {
   const root = rootOf(workspace);
   const view = loadProhibitions(root);
   const rules = readRules(root).text.trim();
-  const items = [...view.items.filter((i) => i.enabled).map((i) => ({ id: i.id, text: i.text, checked: i.commands.length + i.paths.length > 0 })), ...BUILTINS.map((b) => ({ text: b.text, checked: true, builtin: true }))];
+  const items = [...view.items.filter((i) => i.enabled).map((i) => ({ id: i.id, text: i.text, checked: i.commands.length + i.paths.length > 0, ...(i.skipGameMaster ? { skipGameMaster: true } : {}) })), ...BUILTINS.map((b) => ({ text: b.text, checked: true, builtin: true }))];
   return { root, rules, items, error: view.error, key: sha(JSON.stringify({ rules, items })).slice(0, 16) };
 }

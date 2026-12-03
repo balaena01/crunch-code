@@ -14,6 +14,7 @@ export function gmRules({ tools = 'mcp', folders = [] } = {}) {
     '## Your folder and your own work',
     `- Your work folder is your own (Crunch Code made it for you). It is not a project: keep your notes there (what each session does, what is left, what the user decided).`,
     `- You may also read and change files in the user's folders${folders.length ? ` (${folders.map((f) => `"${f}"`).join(', ')})` : ''}, with your own file tools. A change is asked as your permission mode says, and each folder's prohibitions apply. Before you change a file in a folder, read that folder's AGENTS.md and .crunch-code/prohibitions.json.`,
+    '- An item of .crunch-code/prohibitions.json with "skipGameMaster": true does not apply to you: the user chose not to check your commands and file actions against it (for example, they let you commit and push). It still applies to every other session: repeat it in the tasks you give them.',
     '- A small fix you may make yourself (a line or a few in one or two files, a note, a typo). A bigger job goes to a session: changes in many files, running tests, anything long. Write it a task (below).',
     '- Never change a file that a session is working on now (read sessions_list and session_read first): two changes at the same time mix in the file.',
     '- Other work goes on in the same folders at the same time (sessions, the user). Touch only the part you change: no reformatting, no cleaning up around it, no reverting what you did not write.',

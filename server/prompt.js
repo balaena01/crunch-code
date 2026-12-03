@@ -154,7 +154,8 @@ export function prohibitionRules(material, { ownLoop = false } = {}) {
     '## Prohibitions',
     'Never do these. Crunch Code checks commands and file changes against the ones marked [checked] and stops a match until the user decides. The ones marked [instruction] are not checked automatically; follow them anyway.',
   );
-  for (const it of m.items || []) lines.push(`- [${it.checked ? 'checked' : 'instruction'}] ${it.id ? `(${it.id}) ` : ''}${String(it.text).replace(/\s*\n\s*/g, ' ')}`);
+  // (an item the user marked "not for GameMaster" says so: GameMaster is not checked against it and need not follow it)
+  for (const it of m.items || []) lines.push(`- [${it.checked ? 'checked' : 'instruction'}] ${it.id ? `(${it.id}) ` : ''}${String(it.text).replace(/\s*\n\s*/g, ' ')}${it.skipGameMaster ? ' [not for GameMaster: it binds every other session]' : ''}`);
   if (m.error) lines.push(`(The prohibitions file could not be read: ${m.error}. The list above is the last one that could be read.)`);
   lines.push('If a prohibition is in the way, stop and tell the user which one and why. Do not try another way to do the same thing.');
   lines.push(ownLoop ? 'To ask for a change to a prohibition, call request_prohibition_change.' : 'To ask for a change to a prohibition, edit .crunch-code/prohibitions.json with your file editing tool; the user sees the diff and decides.');

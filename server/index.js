@@ -506,7 +506,9 @@ function testProhibition(s, body) {
   const raw = body && body.item && typeof body.item === 'object' ? body.item : {};
   const item = { id: 'draft', text: String(raw.text || ''), commands: (Array.isArray(raw.commands) ? raw.commands : []).map(String).filter((x) => x.trim()).slice(0, RULE_LIMITS.shapes), paths: (Array.isArray(raw.paths) ? raw.paths : []).map(String).filter((x) => x.trim()).slice(0, RULE_LIMITS.shapes), reads: raw.reads === true };
   const w = body && body.approvalId ? warningOfPending(String(body.approvalId)) : null;
-  const hits = w && w.scope === s.id && w.op ? matchOperation(w.op, [item], { root: rootOf(w.op.cwd || s.workspace) }) : [];
+  // (GameMaster's warning, and the draft says "not for GameMaster": it no longer stops this operation)
+  const skipped = raw.skipGameMaster === true && s.kind === 'gm';
+  const hits = w && w.scope === s.id && w.op && !skipped ? matchOperation(w.op, [item], { root: rootOf(w.op.cwd || s.workspace) }) : [];
   const examples = (Array.isArray(raw.examples) ? raw.examples : []).slice(0, RULE_LIMITS.examples).map((ex) => exampleMatches(item, String(ex), { root }));
   return { matches: hits.length > 0, hit: hits[0] || null, examples, sameAs: Object.fromEntries(item.commands.map((c) => [c, sameAs(c)])) };
 }
@@ -1242,8 +1244,14 @@ async function route(req, res, url) {
   if (rm) {
     const [, id, what, sub] = rm;
     const s = store.get(id);
+    // an edit made in a waiting warning (approvalId) goes to the list of the repository that warning came from: for
+    // GameMaster, the user's folder it worked in (server/gm/host.js prohibitionFolders), not its own folder
+    const warned = (aid) => {
+      const w = aid ? warningOfPending(String(aid)) : null;
+      return w && w.scope === s.id && w.root ? w.root : null;
+    };
     const root = rootOf(s.workspace);
-    const changed = (body) => ({ ...body, recheck: recheckProhibited(root) });
+    const changed = (body, r = root) => ({ ...body, recheck: recheckProhibited(r) });
     if (what === 'rules' && !sub && m === 'GET') return sendJson(res, 200, rulesView(s));
     // the suggestions from CLAUDE.md / AGENTS.md (server/rules-suggest.js): the answer of a review (a first prompt's
     // gate, or one the GRIMOIRE page opened), the stop button of the waiting card, the GRIMOIRE page's "確認"
@@ -1282,19 +1290,22 @@ async function route(req, res, url) {
       // the whole file the user wrote (the warning's edit of the AI's proposal): saved, and the AI's own change is
       // not made (it hears that the user saved their version) — answered before the others are checked again
       const b = await readJson(req, RULE_LIMITS.file + 4096);
-      rulesCall(() => saveFileText(root, b.text));
+      const at = warned(b.approvalId) || root;
+      rulesCall(() => saveFileText(at, b.text));
       const w = b.approvalId ? warningOfPending(String(b.approvalId)) : null;
       if (w && w.scope === s.id) answerApproval(String(b.approvalId), 'deny', { how: 'userApplied', reason: 'The user saved their own version of .crunch-code/prohibitions.json instead of your change. Read the file again before you continue.' });
-      return sendJson(res, 200, changed(rulesView(s)));
+      return sendJson(res, 200, changed(rulesView(s), at));
     }
     if (what === 'prohibitions' && sub && m === 'PUT') {
       const b = await readJson(req, 64 * 1024);
-      const item = rulesCall(() => updateItem(root, sub, b.item || {}));
-      return sendJson(res, 200, changed({ item, ...rulesView(s) }));
+      const at = warned(b.approvalId) || root;
+      const item = rulesCall(() => updateItem(at, sub, b.item || {}));
+      return sendJson(res, 200, changed({ item, ...rulesView(s) }, at));
     }
     if (what === 'prohibitions' && sub && m === 'DELETE') {
-      rulesCall(() => removeItem(root, sub));
-      return sendJson(res, 200, changed(rulesView(s)));
+      const at = warned(url.searchParams.get('approval')) || root;
+      rulesCall(() => removeItem(at, sub));
+      return sendJson(res, 200, changed(rulesView(s), at));
     }
   }
   // prompts sent while a turn runs (sessions.js): A. the queue, sent as the next turn when this one ends with ok or
