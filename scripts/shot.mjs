@@ -202,8 +202,23 @@ async function waitFor(page, wait) {
   say(`shot: --wait ${wait}: not found within 15 s (taken anyway)`);
 }
 
-// run only as a script (scripts/server-test.js imports parseArgs)
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// run only as a script (scripts/server-test.js imports parseArgs), also when started through a link to the
+// repository (a junction, a symbolic link): import.meta.url is the real path, process.argv[1] the path as given.
+// Both are compared as real paths; on Windows letter case does not count
+function startedAsScript() {
+  if (!process.argv[1]) return false;
+  const real = (p) => {
+    try {
+      return fs.realpathSync.native(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const a = real(process.argv[1]);
+  const b = real(fileURLToPath(import.meta.url));
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+if (startedAsScript()) {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(sig, () => {
       say(`\n${sig}: stopping what this script started`);

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HELP = `node scenario.mjs [options] [-- <more scripts/shot.mjs options>]
 
@@ -190,4 +190,20 @@ async function main() {
   process.exitCode = fails ? 1 : 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+// run only as a script, also when started through a link (the skills' folder of links, DATA_DIR/skill-links, is
+// junctions on Windows): import.meta.url is the real path, process.argv[1] the path as given. Both are compared as
+// real paths; on Windows letter case does not count
+function startedAsScript() {
+  if (!process.argv[1]) return false;
+  const real = (p) => {
+    try {
+      return fs.realpathSync.native(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const a = real(process.argv[1]);
+  const b = real(fileURLToPath(import.meta.url));
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+if (startedAsScript()) await main();
