@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { parseCommand } from '../prohibit-match.js';
 import { safeEnv, killTree } from '../tools.js';
 
@@ -153,12 +153,128 @@ export const BG_MAX = 3;
 // how long a background start waits for its first output (tests: shorter)
 const firstWait = () => (process.env.CRUNCH_TEST_HOOKS === '1' && Number(process.env.CRUNCH_TEST_BG_WAIT_MS) > 0 ? Number(process.env.CRUNCH_TEST_BG_WAIT_MS) : 5000);
 
+// ── a process by its id (never by its name or command line) ──
+// a mark that tells this process apart from a later one that gets the same id: its start time, looked up by the id
+// (Windows: Get-Process -Id; Linux: /proc/<id>/stat; elsewhere: ps -p <id>). → a string, or null (no such process,
+// or the start time could not be read)
+export function processMark(pid) {
+  const id = Number(pid);
+  if (!Number.isInteger(id) || id <= 0) return Promise.resolve(null);
+  if (process.platform === 'linux') {
+    try {
+      const stat = fs.readFileSync(`/proc/${id}/stat`, 'utf8');
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      return Promise.resolve(fields[19] ? `start:${fields[19]}` : null); // field 22: the start time, in clock ticks
+    } catch {
+      return Promise.resolve(null);
+    }
+  }
+  const [cmd, args] = WIN
+    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$p = Get-Process -Id ${id} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToUniversalTime().ToString('o') }`]]
+    : ['ps', ['-o', 'lstart=', '-p', String(id)]];
+  return new Promise((resolve) => {
+    execFile(cmd, args, { windowsHide: true, timeout: 15000 }, (err, out) => {
+      const s = String(out || '').trim();
+      resolve(err || !s ? null : `start:${s}`);
+    });
+  });
+}
+
+// is a process with this id there (signal 0 only asks)
+export function pidAlive(pid) {
+  try {
+    process.kill(Number(pid), 0);
+    return true;
+  } catch (err) {
+    return !!(err && err.code === 'EPERM');
+  }
+}
+
+// stop a process and the ones it started, by its id (Windows: taskkill /T; elsewhere: its process group, which a
+// background command leads), then wait up to 5 s until it is gone → true when it is gone
+export async function killPid(pid) {
+  const id = Number(pid);
+  if (WIN) await new Promise((r) => execFile('taskkill', ['/PID', String(id), '/T', '/F'], { windowsHide: true }, () => r()));
+  else {
+    try {
+      process.kill(-id, 'SIGTERM');
+    } catch {
+      try {
+        process.kill(id, 'SIGTERM');
+      } catch {
+        /* gone */
+      }
+    }
+  }
+  for (let i = 0; i < 25 && pidAlive(id); i++) await new Promise((r) => setTimeout(r, 200));
+  if (!WIN && pidAlive(id)) {
+    try {
+      process.kill(-id, 'SIGKILL');
+    } catch {
+      /* gone */
+    }
+  }
+  return !pidAlive(id);
+}
+
+// ── the record of background commands (a Swarm's bg.json): kept while they run, so a server that stopped part-way
+// stops them at its next start (recoverBackgrounds) ──
+const readJson = (f) => {
+  try {
+    return JSON.parse(fs.readFileSync(f, 'utf8'));
+  } catch {
+    return null;
+  }
+};
+function writeJson(f, v) {
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const tmp = `${f}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(v, null, 2));
+  fs.renameSync(tmp, f);
+}
+
+// at a server's start: each background command a record still lists is stopped when its process id is there with
+// the same mark (its start time); one whose id is gone, or carries another mark (the id is some other process now), is
+// only taken off the record. The file is removed. → [{ agent, n, pid, stopped }]
+export async function recoverBackgrounds(file) {
+  const rec = readJson(file);
+  const jobs = rec && Array.isArray(rec.jobs) ? rec.jobs : [];
+  const out = [];
+  for (const j of jobs) {
+    if (!j || !Number.isInteger(j.pid) || j.pid <= 0) continue;
+    let stopped = false;
+    if (j.mark && pidAlive(j.pid) && (await processMark(j.pid)) === j.mark) stopped = await killPid(j.pid);
+    out.push({ agent: String(j.agent || '?'), n: Number(j.n) || 0, pid: j.pid, stopped, command: String(j.command || '').slice(0, 160) });
+  }
+  try {
+    fs.rmSync(file, { force: true });
+  } catch {
+    /* left: read again next time, the same way */
+  }
+  return out;
+}
+
 export class Backgrounds {
   // onEvent({ agent, n, state: started | exited | stopped, command, code?, why? })
-  constructor({ onEvent = () => {} } = {}) {
+  // file: where the running ones are recorded (process id and its mark), or null
+  constructor({ onEvent = () => {}, file = null } = {}) {
     this.onEvent = onEvent;
+    this.file = file;
     this.byAgent = new Map(); // agent → Map n → { n, child, command, log, closed }
     this.seq = new Map(); // agent → the last number
+    this.recorded = []; // { agent, n, pid, mark, command, at }
+  }
+
+  // the record on disk follows the running ones (written at once, so a server that stops part-way has it)
+  record(change) {
+    if (!this.file) return;
+    change();
+    try {
+      if (this.recorded.length) writeJson(this.file, { v: 1, jobs: this.recorded });
+      else fs.rmSync(this.file, { force: true });
+    } catch {
+      /* not written: the processes are still stopped at the Swarm's end and at STOP */
+    }
   }
 
   list(agent) {
@@ -179,7 +295,10 @@ export class Backgrounds {
     const line = WIN ? `chcp 65001>nul & ${command}` : command;
     let child;
     try {
-      child = spawn(line, { cwd, shell: true, windowsHide: true, env: { ...safeEnv(), ...(env || {}) }, detached: !WIN });
+      // detached everywhere: on Windows, a child that is not detached is stopped with this server while the commands
+      // it started go on (and keep its worktree open); detached, the shell outlives a stop of the server with all it
+      // started, so the next start stops the whole tree by the shell's id (recoverBackgrounds, killPid /T)
+      child = spawn(line, { cwd, shell: true, windowsHide: true, env: { ...safeEnv(), ...(env || {}) }, detached: true });
     } catch (err) {
       file.end();
       return { ok: false, summary: 'could not start', output: `error: ${err.message}` };
@@ -201,11 +320,17 @@ export class Backgrounds {
     });
     b.closed.then((code) => {
       file.end(`\n[exit ${code}]\n`);
+      this.record(() => (this.recorded = this.recorded.filter((j) => !(j.agent === agent && j.n === n))));
       if (mine.get(n) === b) {
         mine.delete(n);
         if (!b.stopping) this.onEvent({ agent, n, state: 'exited', command: b.command, code });
       }
     });
+    // its process id and that process's start time go on the record before anything else waits on it
+    if (this.file && child.pid) {
+      const mark = await processMark(child.pid);
+      if (mine.get(n) === b) this.record(() => this.recorded.push({ agent, n, pid: child.pid, mark, command: b.command, at: Date.now() }));
+    }
     this.onEvent({ agent, n, state: 'started', command: b.command, log: path.basename(log) });
     const wait = firstWait();
     const code = await Promise.race([b.closed, new Promise((r) => setTimeout(() => r(undefined), wait))]);
@@ -223,6 +348,7 @@ export class Backgrounds {
     killTree(b.child);
     await Promise.race([b.closed, new Promise((r) => setTimeout(r, 4000))]);
     mine.delete(b.n);
+    this.record(() => (this.recorded = this.recorded.filter((j) => !(j.agent === agent && j.n === b.n))));
     this.onEvent({ agent, n: b.n, state: 'stopped', command: b.command, why });
     return { ok: true, summary: `stopped #${b.n}`, output: `Background command #${b.n} is stopped. Its log stays in ${b.log}.` };
   }

@@ -424,7 +424,8 @@ export function runTurn(opts) {
   return stopProcess(prev.child, prev.exited).then(() => startTurn(b, opts, true));
 }
 
-function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '' }, stoppedPrev) {
+// env: variables added to the process's environment (a Swarm agent's ports and name: its Bash commands inherit them)
+function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '', env = null }, stoppedPrev) {
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
   // READ ONLY uses plan mode so Claude plans instead of trying edits that would be refused
@@ -457,7 +458,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
 
   const turn = new Promise((resolve, reject) => {
     // (Claude Code gets the same limit for its background work as Crunch Code waits for: 0 = none)
-    const child = spawnBin(b, args, { cwd: workspace, env: { ...safeEnv(b.keep), ...STATE_ENV, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(bgCeilingMs()) } });
+    const child = spawnBin(b, args, { cwd: workspace, env: { ...safeEnv(b.keep), ...(env || {}), ...STATE_ENV, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(bgCeilingMs()) } });
     const exited = new Promise((r) => child.once('exit', r));
     child.stdin.on('error', () => {}); // a process gone before a write: its exit says what happened
     if (mcp) {

@@ -94,8 +94,8 @@ export class OrchMenu {
     closeOnOutside(this); // keys, placement and focus: popover.js
   }
 
-  // under the SWARM row: how many agents, and each one's model (the session's by default). Stage 1a takes models of our
-  // own loop and the mock; Claude Code and Codex come later
+  // under the SWARM row: how many agents, and each one's model (the session's by default): models of our own loop, the
+  // mock, Claude Code and Codex, mixed as you like (the ACP harnesses, Gemini CLI and Grok Build, not yet)
   swarmPanel(session, config) {
     const box = el('div', 'om-swarm');
     const cur = (session && session.orch && session.orch.swarm) || {};
@@ -140,7 +140,7 @@ export class OrchMenu {
     Promise.resolve(this.loadModels ? this.loadModels() : [])
       .then((list) => {
         if (this.root.hidden) return;
-        const usable = (list || []).filter((m) => !m.harness);
+        const usable = (list || []).filter((m) => !m.harness || m.provider === 'claude-code' || m.provider === 'codex');
         selects.forEach((sel, i) => {
           const keep = models[i] || '';
           sel.innerHTML = '';

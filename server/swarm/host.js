@@ -11,6 +11,7 @@ import path from 'node:path';
 import { Swarm } from './run.js';
 import { loadAgentLog, loadSwarmRecord } from './events.js';
 import { recoverSwarms } from './files.js';
+import { SwarmTokens } from './mcp.js';
 import { sseHead, writeSSE, httpError } from '../sessions.js';
 import { scratchDirOf } from '../tools.js';
 
@@ -24,10 +25,13 @@ function keepAlive(res) {
 
 export class SwarmHost {
   // settings: the model registry; runner: server/index.js runTurn; config(): the orchestrator config (GUILD → SETTINGS)
-  constructor({ settings, runner, config }) {
+  // mcpUrl: where Claude Code / Codex agents reach the board (POST /api/swarm/mcp, server/swarm/mcp.js)
+  constructor({ settings, runner, config, mcpUrl = '' }) {
     this.settings = settings;
     this.runner = runner;
     this.config = typeof config === 'function' ? config : () => ({});
+    this.mcpUrl = mcpUrl;
+    this.tokens = new SwarmTokens(); // each Claude Code / Codex agent's own token
     this.bySession = new Map();
     this.recent = new Map(); // swarm id → Swarm, the last few (their AGENT LOGs are read from memory while they last)
   }
@@ -40,6 +44,7 @@ export class SwarmHost {
     try {
       await sw.play();
     } finally {
+      this.tokens.revoke(sw);
       if (this.bySession.get(opts.s.id) === sw) this.bySession.delete(opts.s.id);
       // the AGENT LOGs' live readers: the Swarm is over
       for (const a of sw.agents.values()) {

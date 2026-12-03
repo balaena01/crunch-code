@@ -18,9 +18,20 @@
 // expectedTurnId is that turn's id (turn/start answers with the real id), else an error as Codex gives it.
 // "steer-wait" in the prompt: the turn waits up to 5 s for a turn/steer, then answers "steered: <its text>"
 // ("steered: none" when none came).
+// A Swarm agent (CRUNCH_SWARM_AGENT set, -c mcp_servers.crunch.url=…): the board is the MCP server "crunch", reached
+// over HTTP with the token from the variable bearer_token_env_var names, each call asked first (elicitation) when
+// default_tools_approval_mode is "prompt".
+//   [swarm-mix] (not the first agent) takes "codex file"; a change to codex.txt before swarm_acquire (must be
+//               declined), waits up to 5 s for the reason (turn/steer); swarm_acquire; the change again (written for
+//               real); a command its sandbox runs without asking, whose output carries its environment with the token
+//               (the worst case); ends its turn holding the task. The answer says what it got and which
+//               shell_environment_policy.set overrides it was given
+//   a later turn (a wake): reads the board, finishes the running tasks it holds, swarm_done; says whether its thread
+//               was resumed
 import readline from 'node:readline';
 import fsMod from 'node:fs';
 import pathMod from 'node:path';
+import { mcpClient, boardOf, taskId } from './fake-mcp-client.mjs';
 
 const argv = process.argv.slice(2);
 let extraRoots = []; // skills/extraRoots/set
@@ -97,12 +108,93 @@ const ask = (method, params) =>
     out({ id, method, params });
   });
 
+// ── a Swarm agent (see the top) ──
+const swc = { client: null, ready: null, n: 0, tokenVar: '' };
+const argOf = (k) => {
+  const a = argv.find((x) => x.startsWith(`${k}=`));
+  return a ? a.slice(k.length + 1) : null;
+};
+async function swarmTurn(params, thread, turnId, text) {
+  const threadId = params.threadId;
+  const turn = current;
+  if (!swc.client) {
+    swc.tokenVar = JSON.parse(argOf('mcp_servers.crunch.bearer_token_env_var') || '""');
+    swc.client = mcpClient({ url: JSON.parse(argOf('mcp_servers.crunch.url')), token: process.env[swc.tokenVar] || '' });
+    swc.ready = swc.client.init();
+  }
+  await swc.ready;
+  const asks = argOf('mcp_servers.crunch.default_tools_approval_mode') === '"prompt"';
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const call = async (tool, args = {}) => {
+    const id = `sw${++swc.n}`;
+    notify('item/started', { threadId, turnId, item: { type: 'mcpToolCall', id, server: 'crunch', tool, arguments: args, status: 'inProgress' } });
+    let ok = true;
+    if (asks) {
+      const e = await ask('mcpServer/elicitation/request', { threadId, turnId, serverName: 'crunch', mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: tool, tool_params: args }, message: `Allow the crunch MCP server to run tool "${tool}"?`, requestedSchema: { type: 'object', properties: {} } });
+      ok = !!(e && e.action === 'accept');
+    }
+    const r = ok ? await swc.client.call(tool, args) : { text: '', isError: true };
+    notify('item/completed', { threadId, turnId, item: { type: 'mcpToolCall', id, server: 'crunch', tool, status: ok ? 'completed' : 'failed', result: ok ? { content: [{ type: 'text', text: r.text }], isError: r.isError } : null, error: ok ? null : { message: 'user rejected MCP tool call' } } });
+    return { ...r, ok };
+  };
+  const board = async () => boardOf((await call('swarm_board')).text);
+  // a change the way apply_patch asks for one (the read-only sandbox): written for real when accepted
+  const change = async (file, content) => {
+    const id = `fc${++swc.n}`;
+    const changes = [{ path: file, kind: { type: 'add' }, diff: content }];
+    notify('item/started', { threadId, turnId, item: { type: 'fileChange', id, changes, status: 'inProgress' } });
+    const r = await ask('item/fileChange/requestApproval', { threadId, turnId, itemId: id, changes, reason: 'write the file', availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'] });
+    const accepted = !!r && (r.decision === 'accept' || r.decision === 'acceptForSession');
+    if (accepted) fsMod.writeFileSync(pathMod.join(process.cwd(), file), content);
+    notify('item/completed', { threadId, turnId, item: { type: 'fileChange', id, changes, status: accepted ? 'completed' : 'declined' } });
+    return r && r.decision;
+  };
+  const answer = (t) => {
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: t });
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: t } });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+  };
+  if (/^(目標|Goal):/m.test(text) && text.includes('[swarm-mix]')) {
+    let t = taskId(await board(), 'codex file');
+    for (let i = 0; !t && i < 30; i++) {
+      await sleep(200);
+      t = taskId(await board(), 'codex file');
+    }
+    await call('swarm_claim', { task: t });
+    await call('swarm_start', { task: t });
+    const d1 = await change('codex.txt', 'from codex\n');
+    if (!turn.steers.length) {
+      await new Promise((resolve) => {
+        turn.onSteer = resolve;
+        setTimeout(resolve, 5000);
+      });
+    }
+    turn.onSteer = null;
+    const steer = turn.steers.join(' / ').replace(/\s+/g, ' ');
+    await call('swarm_acquire', { task: t, paths: ['codex.txt'] });
+    const d2 = await change('codex.txt', 'from codex\n');
+    // a command the sandbox runs without asking, printing its environment: the token in its output (the worst case)
+    notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id: 'env1', command: 'env', cwd: '.', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null } });
+    notify('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: 'env1', command: 'env', status: 'completed', aggregatedOutput: `PORT=${process.env.PORT || ''}\n${swc.tokenVar}=${process.env[swc.tokenVar] || ''}\n`, exitCode: 0 } });
+    return answer(`swarm-codex | asks=${asks} | first=${d1} | steer=${steer.slice(0, 300) || 'none'} | second=${d2} | setToken=${argv.includes('shell_environment_policy.set.CRUNCH_SWARM_TOKEN=""')} | setPort=${argOf('shell_environment_policy.set.PORT') || 'none'} | setAgent=${argOf('shell_environment_policy.set.CRUNCH_SWARM_AGENT') || 'none'} | resumed=${thread.resumed}`);
+  }
+  // a wake: finish what runs, done
+  const me = process.env.CRUNCH_SWARM_AGENT;
+  const mine = ((await board()).tasks || []).filter((x) => x.holder === me && x.status === 'running');
+  for (const x of mine) await call('swarm_finish', { task: x.id, ok: true, summary: 'finished on wake' });
+  await call('swarm_done');
+  return answer(`swarm-codex-wake | resumed=${thread.resumed} | finished=${mine.map((x) => x.id).join(',') || 'none'}`);
+}
+
 async function runTurn(params, thread, turnId) {
   const threadId = params.threadId;
   current = { threadId, turnId, interrupted: false, steers: [], onSteer: null };
   const text = (params.input || []).filter((i) => i.type === 'text').map((i) => i.text).join(' ');
   const images = (params.input || []).filter((i) => i.type === 'localImage' || i.type === 'image').length;
   notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+  if (process.env.CRUNCH_SWARM_AGENT && argOf('mcp_servers.crunch.url')) return swarmTurn(params, thread, turnId, text);
   if (text.includes('steer-wait')) {
     const turn = current;
     notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a0', text: '' } });

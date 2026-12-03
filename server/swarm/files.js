@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Worktrees, dirtyFiles, cleanupRecorded } from '../orchestrator/worktree.js';
 import { SWARM_RUNS_DIR } from './events.js';
+import { recoverBackgrounds } from './commands.js';
 
 export class GitPlace {
   // iso: detect() of the folder (isolation 'worktree'); id: the Swarm's id
@@ -190,7 +191,10 @@ export class GitPlace {
   }
 }
 
-// after a restart: a Swarm that was still running left worktrees; remove them, keep branches with commits
+// after a restart: a Swarm that was still running left background commands and worktrees. The background commands
+// its record lists are stopped first (only a process id whose start time still matches the record:
+// commands.js recoverBackgrounds), then the worktrees are removed (Windows cannot remove a folder a running process
+// holds files in); branches with commits are kept. → [{ id, sessionId, turnId, background: [{ agent, n, pid, stopped }] }]
 export async function recoverSwarms() {
   let ids = [];
   try {
@@ -201,17 +205,22 @@ export async function recoverSwarms() {
   const done = [];
   for (const id of ids) {
     const f = path.join(SWARM_RUNS_DIR, id, 'run.json');
+    const bgFile = path.join(SWARM_RUNS_DIR, id, 'bg.json');
+    const background = fs.existsSync(bgFile) ? await recoverBackgrounds(bgFile).catch(() => []) : [];
     let rec = null;
     try {
       rec = JSON.parse(fs.readFileSync(f, 'utf8'));
     } catch {
+      rec = null;
+    }
+    if (!rec || rec.status !== 'running' || !rec.repo) {
+      if (background.length) done.push({ id, sessionId: rec && rec.sessionId, turnId: rec && rec.turnId, background });
       continue;
     }
-    if (!rec || rec.status !== 'running' || !rec.repo) continue;
     await cleanupRecorded({ repo: rec.repo, record: rec.record || {}, runId: `swarm-${id}` }).catch(() => {});
     rec.status = 'interrupted';
     fs.writeFileSync(f, JSON.stringify(rec, null, 2));
-    done.push(id);
+    done.push({ id, sessionId: rec.sessionId, turnId: rec.turnId, background });
   }
   return done;
 }

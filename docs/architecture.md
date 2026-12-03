@@ -386,16 +386,20 @@ GET  /api/orchestrator/roster?session=                    GET/DELETE /api/orches
 
 | ファイル | 中身 |
 |---|---|
-| `host.js` | `SwarmHost`: `run(opts)`（1ターン。`orchestrator.run` と同じ引数）、`swarmOf`、`post`（ユーザーの書き込み）、`streamAgent`・`agentLog`（作業ログ）、`scratchOf`、`recover()` |
-| `run.js` | `Swarm`: カーネル、盤面、ツールの処理（`handlers`）、知らせ、起こす判断（`decide`）、期限の延長（`keep`）、終わり（`end`）、報告 |
-| `agent.js` | `SwarmAgent`: 状態（new・working・idle・stalled・error）、知らせと受け口（inbox）、作業ログ、許可の包み（セッションのスコープとモード、`worker` の札。コマンドは先に `fenceCommand`）、ポート（`env`: `PORT`・`CRUNCH_SWARM_PORTS`・`CRUNCH_SWARM_AGENT`） |
-| `commands.js` | `fenceOf`（書く git・自分のフォルダの外を名指しするコマンドを断る。`parseCommand` で部分ごとの git のサブコマンドと場所を読む）、`allocPorts`（10 個ずつ、使われている範囲は飛ばす）、`Backgrounds`（`run_command` の `background: true`: `bg-<n>.log`、`stop_background`、3 つまで、終わりに全部止める） |
-| `files.js` | `GitPlace`: AI ごとの worktree と共有ブランチ、`sync`・`undo`・`commitTask`（押さえたパスだけ: index を空にしてから add）、`changed`（コミットしていない変更）・`incoming`（共有ブランチが持ってくる変更）・`revert`（最後のコミットに戻す）、終わりのマージ、`recoverSwarms` |
-| `prompts.js` | AI への規則（ja / en）、ツールの定義、知らせの文 |
-| `mockagents.js` | モックの AI（目標の印で場面を選ぶ: `[mail]`・`[wake]`・`[reclaim]`・`[you]`・`[chatter]`・`[slow]`・`[limit]`・`[empty]`、なしは基本の話） |
+| `host.js` | `SwarmHost`: `run(opts)`（1ターン。`orchestrator.run` と同じ引数）、`swarmOf`、`post`（ユーザーの書き込み）、`streamAgent`・`agentLog`（作業ログ）、`scratchOf`、`recover()`、`tokens`（Claude Code・Codex の AI の合言葉）、`mcpUrl` |
+| `run.js` | `Swarm`: カーネル、盤面、ツールの処理（`handlers`）、知らせ、起こす判断（`decide`）、期限の延長（`keep`）、終わり（`end`）、報告。Claude Code・Codex の1ターン（`harnessTurn`）、書く前の確認（`writeRefusal`）、コマンドのあと（`harnessAfterTool`）、使用量（`near`・`onLimit`・`sayHeld`・`releaseAll`） |
+| `agent.js` | `SwarmAgent`: 種類（`kind`: loop・mock・claude・codex）、状態（new・working・idle・stalled・error・held）、知らせと受け口（inbox。Claude Code のプロセスを起こす文 `wake` も）、作業ログ、許可の包み（セッションのスコープとモード、`worker` の札。コマンドは先に `fenceCommand`、Claude Code・Codex の書き込みは先に `writeRefusal`。Swarm のツールは BOSS なし）、ポート（`env`: `PORT`・`CRUNCH_SWARM_PORTS`・`CRUNCH_SWARM_AGENT`） |
+| `mcp.js` | Swarm の MCP サーバー（`POST /api/swarm/mcp`、Streamable HTTP の JSON だけ）、AI ごとの合言葉（`SwarmTokens`: ハッシュだけを持ち、時間が一定の比べ方）、Claude Code・Codex に渡す装備の形（`swarmKit`: `--mcp-config` のファイル / `-c mcp_servers.crunch.*` と `shell_environment_policy.set`）、作業ログから合言葉を消す `scrubToken` |
+| `commands.js` | `fenceOf`（書く git・自分のフォルダの外を名指しするコマンドを断る。`parseCommand` で部分ごとの git のサブコマンドと場所を読む）、`allocPorts`（10 個ずつ、使われている範囲は飛ばす）、`Backgrounds`（`run_command` の `background: true`: `bg-<n>.log`、`stop_background`、3 つまで、終わりに全部止める。プロセス ID と印を `bg.json` に記録）、`recoverBackgrounds`（再起動のとき、印が合うものだけを止める）、`processMark`・`killPid` |
+| `files.js` | `GitPlace`: AI ごとの worktree と共有ブランチ、`sync`・`undo`・`commitTask`（押さえたパスだけ: index を空にしてから add）、`changed`（コミットしていない変更）・`incoming`（共有ブランチが持ってくる変更）・`revert`（最後のコミットに戻す）、終わりのマージ、`recoverSwarms`（先に裏の作業を止め、そのあと worktree を消す） |
+| `prompts.js` | AI への規則（ja / en。Claude Code・Codex 用は `harnessRules`）、ツールの定義、知らせの文 |
+| `mockagents.js` | モックの AI（目標の印で場面を選ぶ: `[mail]`・`[wake]`・`[reclaim]`・`[you]`・`[chatter]`・`[slow]`・`[limit]`・`[empty]`・`[cmd]`・`[agentsmd]`・`[bgkeep]`、Claude Code・Codex と組む `[swarm-mix]`・`[swarm-bg]`・`[swarm-limit]`、なしは基本の話） |
 | `index.js`・`events.js` | GUILD → KERNEL の台本のデモと、記録の保存（`kernel.jsonl`・`run.json`・`agents/<A>.json`） |
 
-- **始まり**: `startTurn` の `mode: 'swarm'`、またはセッションの `orch: { enabled: true, kind: 'swarm', swarm: { agents, models } }`（`cleanOrch`）。始めないとき（目標なし・読むだけ・ハーネスのモデル・準備のないモデル・git のブランチにないフォルダ・カーネルなし）は `error` を出してターンを終える。
+- **始まり**: `startTurn` の `mode: 'swarm'`、またはセッションの `orch: { enabled: true, kind: 'swarm', swarm: { agents, models } }`（`cleanOrch`）。始めないとき（目標なし・読むだけ・ACP のハーネスのモデル・準備のないモデル・全員が使用量の上限・git のブランチにないフォルダ・カーネルなし）は `error` を出してターンを終える。最初に動くのは、使用量の上限で休んでいない最初の AI（`leader`）。
+- **Claude Code・Codex の AI**（`harnessTurn`）: `runTurn` に、規則（`harnessRules`。index.js が作業場所・禁則事項・返事の決まりを足す）、`equipKit` に `swarmKit`（MCP サーバー `crunch` と、その AI の合言葉）、作業フォルダ、作業場所、受け口、`env`（ポートと名前）、`harnessSession`（前のターンの続き）を渡す。Swarm のツールは `use_equipment:<ツール>` として承認に来て、BOSS なしで通す。書き込み（Claude Code の Write・Edit は PreToolUse の hook と can_use_tool、Codex はファイルの変更の承認）は先に `writeRefusal`（`covers`、ほかのフォルダは柵）。Codex に断った理由は、知らせ `why`（割り込み）で turn/steer に送る。コマンドの結果のあと、`swarm.cmd` と押さえていないファイルの知らせ（`info`: 次の swarm_* の結果に付く）。
+- **Claude Code の裏の作業**: 答えのあと `bg.work`（n > 0）が来たら、そのターンは終わったと数え、プロセスは `agent.live` に残す（`procs`）。起こすときは受け口に `wake` を入れて、プロセスの入力に書かせる。Claude Code が自分で続けたら（裏の作業の知らせ）、作業中に戻す（`why: 'bg'`）。Swarm の終わりに止める。
+- **使用量**: 始めるとき `limitHolds`（枠を使い切ったモデルは `held`）と `nearLimit`（90% 以上は、空きタスクで起こす順の最後）。ハーネスの `limit`（reached）は `onLimit` で覚え、ターンのあとで `held` にして、持っていたタスクを戻す（`releaseAll`、`swarm.status` why: held）。枠が戻る時刻に起こせる状態に戻す。テストだけ: 目標の `[near:B]` で B を 95% と見なす。
 - **知らせ**: `msg`（宛ての書き込み）・`ready`（待っていたものがそろった）・`lost`（期限切れで取り戻された）は、作業中の AI の受け口（`makeInbox` と同じ形）に入る。自前のループは次のステップの始めに読む。届いていないものは、次の swarm_* の結果の後ろにも付ける。`remind`（タスクを持ったままターンを終えた）・`task`（空いている仕事）は起こすときだけ。1つの知らせは1回だけ届く。
 - **起こす**（`decide`）: 手が空いた AI に知らせがある／空きタスク（作業中で何も持たない AI の数を引いた分だけ、1タスクに1人、起こした時刻が古い順、断った AI は除く）／走れるタスクを持つ AI が作業していないまま期限が過ぎた（空きタスクとして扱う）。AI どうしの書き込みだけで起こすのは、終わっていないタスクがある間、続けて3回まで（カーネルが受け付けた操作の数が変わるとやり直し）。だれも作業せず、起こす理由も、まだ期限が残る走れるタスクもなければ終わる。
 - **期限**（`keep`、期限の4分の1ごと）: 待っているタスク、BOSS を待つ持ち主、作業中でイベントが来ている持ち主のタスクを `renew` する。AI のターンのイベントも、そのたびに延ばす（`touch`）。
@@ -415,23 +419,26 @@ GET  /api/sessions/:id/swarm/agents/:A?run=                           AI の作�
 GET  /api/sessions/:id/swarm/scratch?run=&agent=                      AI の作業場所の一覧（そのセッションの Swarm だけ）
 GET  /api/sessions/:id/swarm/scratch/file?run=&agent=&path=           その1ファイル
 POST /api/swarm/runs {lang?, speed?}                                  GUILD → KERNEL の台本のデモ（GET …/:id/stream、GET …/:id）
+POST /api/swarm/mcp  (Authorization: Bearer <合言葉>)                  Claude Code・Codex の AI の MCP（initialize・tools/list・tools/call・ping。
+                                                                      通知は 202）。合言葉なし・違う・終わった Swarm → 401、GET → 405
 ```
 
 セッションの流れに入るイベント（AI のツールや文字は入れない。AI ごとの作業ログに入る）:
 
 ```
-swarm.start {id, goal, branch, place:{kind:'git', branch}, agents:[{id, role, model:{ref,label}, ports:{from,to}}], kernel:{version, theorems}, lease, timeLimitMin}
-swarm.agent {agent, state: working|idle|stalled|error, why?, turn}      why: start | wake:msg | wake:ready | wake:lost | wake:task | wake:remind
+swarm.start {id, goal, branch, place:{kind:'git', branch}, agents:[{id, role, model:{ref,label}, kind, ports:{from,to}}], kernel:{version, theorems}, lease, timeLimitMin}
+swarm.agent {agent, state: working|idle|stalled|error|held, why?, turn, until?}   why: start | wake:msg | wake:ready | wake:lost | wake:task | wake:remind | bg | unheld
+swarm.usage {agent, level: near|held, pct, minutes?, until?}           使用量の上限が近い / 使い切って休み
 swarm.msg {n, from: A–E|you, to: A–E|all|you, re?, task?, text}
 swarm.read {agent, ns, how: interrupt|result|wake|board}
 swarm.post {agent, task, title, deps}                                  swarm.publish {agent, task, artifact}
-swarm.status {task, status: claimed|running|blocked|done|failed|todo, agent, summary?, waitsFor?, why?: released|expired}
+swarm.status {task, status: claimed|running|blocked|done|failed|todo, agent, summary?, waitsFor?, why?: released|expired|held}
 swarm.merge {agent, task, files}   swarm.mergefail {agent, task, why}   swarm.expired {task, from, by}
 swarm.refused {agent, move, task, error}
 swarm.cmd {agent, command, ok, summary}                                 AI のコマンドが終わった
-swarm.fence {agent, command, why: git|fence}                            Swarm で断ったコマンド
+swarm.fence {agent, command, why: git|fence}                            Swarm で断ったコマンド（Claude Code・Codex のほかのフォルダへの書き込みは command: "write <パス>"）
 swarm.stray {agent, files, more, action: told|undone|reverted, why?: sync|lost}
-swarm.bg {agent, n, state: started|exited|stopped, command, log?, code?, why?: agent|end|stop}
+swarm.bg {agent, n, state: started|exited|stopped, command, log?, code?, why?: agent|end|stop|restart}
 swarm.end {id, status: done|left|empty|limit|stopped|kernel-down|failed, merge, counts:{moves, covers, refused}, tasks:{done, failed, left}}
 swarm.move / swarm.lock / swarm.flow                                   アリーナだけ（ターンの記録には残さない: compact）
 approval.*                                                             worker: {swarm, agent, label} が付く

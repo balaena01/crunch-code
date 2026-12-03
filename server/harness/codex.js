@@ -338,7 +338,9 @@ export function noToolsConfig(home = process.env.CODEX_HOME || path.join(os.home
 // notice: words before the prompt (sessions.js harnessNotice), as a <system-reminder>
 // inbox: the instructions sent while the turn runs (sessions.js), or null: each goes to the running turn with
 // turn/steer (see CAPS); one Codex refuses goes back to the inbox with the rest (sessions.js makes them the next turn)
-export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '', noTools = false, skills = true, inbox = null }) {
+// env: variables added to the app-server's environment (a Swarm agent's ports and name; Codex's
+// shell_environment_policy decides which of them its commands get: docs/kernel.md)
+export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '', noTools = false, skills = true, inbox = null, env = null }) {
   const b = bin();
   if (!b) throw new Error('Codex (codex) is not installed');
   const last = messages[messages.length - 1];
@@ -346,7 +348,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   // the session's equipment as MCP servers Codex runs itself, asking before every use (prompt)
   const cx = equipKit && !noTools ? equipKit.codexConfig() : null;
   const asEquip = (server, tool) => (cx && cx.ids.includes(server) ? equipKit.resolve(`${server}/${tool}`) : null);
-  const s = new AppServer(b, { cwd: workspace, extraArgs: cx ? cx.args : [], env: cx ? cx.env : null });
+  const s = new AppServer(b, { cwd: workspace, extraArgs: cx ? cx.args : [], env: cx || env ? { ...(env || {}), ...(cx ? cx.env : {}) } : null });
   const links = !noTools && skills !== false ? linkSkills(workspace, { native: 'agents', tag: scratch ? path.basename(scratch) : '' }) : null;
   if (links) {
     s.exited.then(() => links.dispose());
