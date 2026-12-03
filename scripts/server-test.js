@@ -694,12 +694,17 @@ async function pickPort(from, count) {
 }
 const PORT = await pickPort(4100, 80);
 let server = null;
+let serverOut = ''; // everything the test servers printed (a Swarm agent's token must never be in it)
 // more: env for this start only (the GOALS check turns the goals on: CRUNCH_TEST_GOALS)
+// FAKE_SWARM_DUMP: where the fake CLIs keep the Swarm tokens they were given (the test looks for them elsewhere)
 async function startServer(more = {}) {
-  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_TEST_SWARM_LIMIT_MS: '1500', CRUNCH_TEST_BG_WAIT_MS: '300' };
+  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', FAKE_SWARM_DUMP: path.join(tmp, 'swarm-dump'), ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_TEST_SWARM_LIMIT_MS: '1500', CRUNCH_TEST_BG_WAIT_MS: '300' };
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   server.stderr.on('data', (d) => (err += d));
+  const keep = (d) => (serverOut = (serverOut + d).slice(-8 * 1024 * 1024));
+  server.stdout.on('data', keep);
+  server.stderr.on('data', keep);
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`server did not start ${err}`)), 15000);
     let out = ''; // the ready line can arrive split across chunks
@@ -3391,7 +3396,8 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     const t = await swarmTurn(S.id, 'nothing [empty]');
     const st = of(t, 'swarm.start')[0] || {};
     check(S.orch.swarm && S.orch.swarm.agents === 2 && (st.agents || []).length === 2, `a session's Swarm runs with the number of agents it set (${JSON.stringify(S.orch.swarm)}, ${(st.agents || []).length} agents)`);
-    const H = await newSes('edit', {}, swWs, 'claude-code/default');
+    // (an ACP harness is not a Swarm agent yet; Claude Code and Codex are: stage 2, below)
+    const H = await newSes('edit', {}, swWs, 'grok/grok-fake-1');
     done.push(H.id);
     const th = await swarmTurn(H.id, 'x');
     const R = await newSes('read');
@@ -3405,8 +3411,8 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     // (these end before the stream is open: their turns' records say how)
     const recs = await Promise.all([H, R, P].map((x) => lastTurn(x.id)));
     const err = (rec) => ((rec && rec.events) || []).filter((e) => e.type === 'error').map((e) => e.message).join(' ');
-    check(th && tr && tp && /Claude Code/.test(err(recs[0])) && /READ ONLY|読むだけ/.test(err(recs[1])) && /git/.test(err(recs[2])) && recs.every((rec) => rec && rec.outcome === 'error'),
-      `a Swarm does not start with a Claude Code model (stage 1a), in READ ONLY, or outside a git repository, and says why (${recs.map(err).map((m) => m.slice(0, 60)).join(' | ')})`);
+    check(th && tr && tp && /Grok/.test(err(recs[0])) && /Gemini CLI/.test(err(recs[0])) && /READ ONLY|読むだけ/.test(err(recs[1])) && /git/.test(err(recs[2])) && recs.every((rec) => rec && rec.outcome === 'error'),
+      `a Swarm does not start with an ACP harness's model (Grok Build), in READ ONLY, or outside a git repository, and says why (${recs.map(err).map((m) => m.slice(0, 60)).join(' | ')})`);
   }
 
   // 12. a stand-in model (our loop's runner is called): the Swarm's tools, its rules and the agent's scratch folder in
@@ -3492,19 +3498,176 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
       `an agent's write to AGENTS.md shows the prohibition's warning even in FULL (refused here, nothing written); its command goes through by itself in FULL (${JSON.stringify({ warn: !!warn, by: warn && warn.worker && warn.worker.agent, echo: echo && echo.decision, end: end.status, merged: end.merge && end.merge.files })})`);
   }
 
-  // 13. a restart while a Swarm works: its worktrees are removed and the turn is kept as interrupted, still a Swarm's
+  // ── stage 2: Claude Code and Codex as agents (the fake CLIs), through the Swarm's MCP server ──
+  const textOfLog = (log) => ((log && log.events) || []).filter((e) => e.type === 'text.delta').map((e) => e.text).join('');
+  const pidAlive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (e) {
+      return e.code === 'EPERM';
+    }
+  };
+  const dump = path.join(tmp, 'swarm-dump');
+  // 16. one Swarm of Claude Code (A), Codex (B) and the mock (C), in FULL. A and B reach the board over MCP with their
+  // own tokens (no BOSS for the board's tools); a write before swarm_acquire is refused with words (Claude Code: the
+  // PreToolUse hook; Codex: the change declined, the reason sent into its turn with turn/steer); C's message reaches A
+  // while A works (a line on its stdin); A and B end their turns holding their tasks, are reminded, and go on in their
+  // own sessions (resume). Their commands get the agent's ports; Codex's commands get the token set empty. The tokens
+  // never show in the stream, the turn's record, the AGENT LOGs, run.json or the server's output; a token stops
+  // opening the board when the Swarm ends
+  {
+    fs.rmSync(dump, { recursive: true, force: true });
+    const outFrom = serverOut.length;
+    const S = await newSes('full', { swarm: { agents: 3, models: ['claude-code/default', 'codex/fake-codex', 'mock/mock-agent'] } });
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'mixed agents [swarm-mix]');
+    const id = idOf(t);
+    const end = endOf(t);
+    const st = of(t, 'swarm.start')[0] || {};
+    const ports = (st.agents || []).map((a) => (a.ports || {}).from);
+    const [logA, logB, logC] = await Promise.all(['A', 'B', 'C'].map((a) => agentLog(S.id, id, a)));
+    const aText = textOfLog(logA);
+    const bText = textOfLog(logB);
+    const field = (text, k) => (text.match(new RegExp(`${k}=([^|]*)`)) || [])[1] || '';
+    check(end.status === 'done' && end.tasks && end.tasks.done === 3 && end.merge && end.merge.status === 'merged' && ['claude.txt', 'codex.txt', 'mock.txt'].every((f) => fs.existsSync(path.join(swWs, f))) && (st.agents || []).map((a) => a.kind).join() === 'claude,codex,mock' && !of(t, 'approval.request').length,
+      `Claude Code, Codex and the mock work in one Swarm: three tasks done and merged, no BOSS for the board's tools in FULL (${JSON.stringify({ end: end.status, tasks: end.tasks, merge: end.merge && end.merge.status, kinds: (st.agents || []).map((a) => a.kind), asks: of(t, 'approval.request').length })})`);
+    check(/swarm-mix/.test(aText) && field(aText, 'tools').trim() === '13' && field(aText, 'write1').trim() === 'denied' && /swarm_acquire/.test(field(aText, 'why1')) && field(aText, 'write2').trim() === 'ran' && field(aText, 'bash').trim() === 'ran' && new RegExp(`PORT=${ports[0]} PORTS=${ports[0]}-${ports[0] + 9} AGENT=A`).test(aText) && /hello A, C is here/.test(field(aText, 'note')),
+      `Claude Code as an agent: the board's 13 tools over MCP; a Write before swarm_acquire is denied by the hook with the reason, allowed after it; its Bash gets its ports and name; C's message reached it mid-turn on stdin (${aText.slice(0, 420)})`);
+    check(/swarm-wake \| resume=fake-session-A/.test(aText) && /swarm-codex-wake \| resumed=true/.test(bText) && turnsOf(t, 'A').map((e) => e.why).join() === 'start,wake:remind' && turnsOf(t, 'B').map((e) => e.why).join() === 'start,wake:remind',
+      `an agent that ended its turn holding a task is reminded, and Claude Code / Codex go on in their own session / thread (A ${turnsOf(t, 'A').map((e) => e.why)}, B ${turnsOf(t, 'B').map((e) => e.why)})`);
+    check(/swarm-codex/.test(bText) && field(bText, 'asks').trim() === 'true' && field(bText, 'first').trim() === 'decline' && /swarm_acquire/.test(field(bText, 'steer')) && field(bText, 'second').trim() === 'accept' && field(bText, 'setToken').trim() === 'true' && field(bText, 'setPort').trim() === `"${ports[1]}"` && field(bText, 'setAgent').trim() === '"B"',
+      `Codex as an agent: each board tool asked first and accepted without a BOSS; a change before swarm_acquire declined, its reason sent with turn/steer; its commands get PORT and its name, and the token set empty (${bText.slice(0, 420)})`);
+    const covers = (log) => ((log && log.events) || []).filter((e) => e.type === 'approval.auto' && e.reason === 'swarm:covers').length;
+    const cmds = of(t, 'swarm.cmd').map((e) => `${e.agent}:${e.command}`);
+    check(covers(logA) === 1 && covers(logB) === 1 && !of(t, 'approval.auto').some((e) => e.reason === 'swarm:covers') && cmds.includes('A:echo $PORT') && cmds.includes('B:env'),
+      `a write before swarm_acquire is noted in the agent's own AGENT LOG (not the session's LOG); the harnesses' commands get their line on the board (covers A ${covers(logA)}, B ${covers(logB)}, cmds ${cmds.join(' | ')})`);
+    const tokens = [...new Set((fs.existsSync(path.join(dump, 'tokens.txt')) ? fs.readFileSync(path.join(dump, 'tokens.txt'), 'utf8') : '').split('\n').filter(Boolean))];
+    const rec = await lastTurn(S.id);
+    const runJson = fs.existsSync(path.join(dataDir, 'swarm', 'runs', id, 'run.json')) ? fs.readFileSync(path.join(dataDir, 'swarm', 'runs', id, 'run.json'), 'utf8') : '';
+    const stored = ['A', 'B', 'C'].map((a) => path.join(dataDir, 'swarm', 'runs', id, 'agents', `${a}.json`)).filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+    const places = { stream: JSON.stringify(t.evs), record: JSON.stringify(rec), logs: JSON.stringify([logA, logB, logC]), runJson, stored, server: serverOut.slice(outFrom) };
+    const leaks = Object.entries(places).filter(([, text]) => tokens.some((tk) => text.includes(tk))).map(([k]) => k);
+    check(tokens.length === 2 && tokens.every((tk) => /^[0-9a-f]{64}$/.test(tk)) && !leaks.length && /\[token hidden\]/.test(JSON.stringify(logB)) && runJson && stored,
+      `each harness agent has its own token, and it never shows in the stream, the turn's record, the AGENT LOGs (a command that printed it: hidden), run.json or the server's output (${tokens.length} tokens, found in: ${leaks.join(', ') || 'nowhere'})`);
+    const mcp = (headers, body = { jsonrpc: '2.0', id: 1, method: 'tools/list' }) => request('POST', '/api/swarm/mcp', body, headers);
+    const ended = await mcp({ Authorization: `Bearer ${tokens[0]}` });
+    const none = await mcp({});
+    const wrong = await mcp({ Authorization: `Bearer ${'0'.repeat(64)}` });
+    const get = await request('GET', '/api/swarm/mcp');
+    check(ended.status === 401 && none.status === 401 && wrong.status === 401 && get.status === 405, `the Swarm's MCP server: a token whose Swarm ended, none, or a wrong one → 401; GET → 405 (${ended.status} ${none.status} ${wrong.status} ${get.status})`);
+  }
+
+  // 17. Claude Code's background work (Bash run_in_background) after its answer: its process stays, the agent counts as
+  // idle; a message wakes it on that same process (a line on its stdin), and the Swarm's end stops the process
+  {
+    const S = await newSes('full', { swarm: { agents: 2, models: ['claude-code/default', 'mock/mock-agent'] } });
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'a server [swarm-bg]');
+    const id = idOf(t);
+    const end = endOf(t);
+    const logA = await agentLog(S.id, id, 'A');
+    const aText = textOfLog(logA);
+    const pid = Number((aText.match(/swarm-bg \| pid=(\d+)/) || [])[1]);
+    const wakePid = Number((aText.match(/swarm-wake \| resume=none \| pid=(\d+) \| inproc=2/) || [])[1]);
+    const bgOn = ((logA && logA.events) || []).some((e) => e.type === 'bg.work' && e.n > 0);
+    const bDone = of(t, 'swarm.status').find((e) => e.agent === 'B' && e.status === 'done');
+    for (let i = 0; i < 50 && pid && pidAlive(pid); i++) await sleep(100);
+    check(end.status === 'done' && pid && wakePid === pid && bgOn && turnsOf(t, 'A').map((e) => e.why).join() === 'start,wake:msg' && bDone && bDone.summary === 'A answered' && !pidAlive(pid),
+      `Claude Code with background work: idle after its answer while its process runs, woken by a message on that same process (same pid, its second prompt), and stopped when the Swarm ends (${JSON.stringify({ end: end.status, pid, wakePid, bgOn, turns: turnsOf(t, 'A').map((e) => e.why), b: bDone && bDone.summary, alive: pid ? pidAlive(pid) : null })})`);
+  }
+
+  // 18. usage: an agent near its limit is woken last ([near:B] says B is at 95 %); a harness that says its window is
+  // used up rests, and its task goes back to the board for another agent; at the start, a model whose window is used
+  // up rests from the beginning, and a Swarm whose agents all rest does not start
   {
     const S = await newSes('edit');
-    const t = await swarmTurn(S.id, 'slow work [slow]', { wait: false });
-    for (let i = 0; i < 200 && !of(t, 'swarm.status').some((e) => e.status === 'running'); i++) await sleep(50);
+    done.push(S.id);
+    const t = await swarmTurn(S.id, 'new work [wake] [near:B]');
+    const wakes = of(t, 'swarm.agent').filter((e) => e.why === 'wake:task').map((e) => e.agent);
+    const near = of(t, 'swarm.usage').filter((e) => e.level === 'near').map((e) => `${e.agent}:${e.pct}`);
+    check(endOf(t).status === 'done' && wakes[0] === 'C' && near.join() === 'B:95', `an agent near its usage limit is woken for free work after the others (${JSON.stringify({ wakes, near, end: endOf(t).status })})`);
+    const L = await newSes('full', { swarm: { agents: 2, models: ['claude-code/sonnet', 'mock/mock-agent'] } });
+    done.push(L.id);
+    const tl = await swarmTurn(L.id, 'use it up [swarm-limit]');
+    const held = of(tl, 'swarm.usage').find((e) => e.agent === 'A' && e.level === 'held');
+    const back = of(tl, 'swarm.status').find((e) => e.agent === 'A' && e.status === 'todo' && e.why === 'held');
+    const bDid = of(tl, 'swarm.status').find((e) => e.agent === 'B' && e.status === 'done');
+    check(held && held.until > Date.now() - 10000 && held.minutes === 10080 && held.pct === 100 && back && bDid && endOf(tl).status === 'done' && fs.existsSync(path.join(swWs, 'work.txt')) && of(tl, 'swarm.agent').some((e) => e.agent === 'A' && e.state === 'held'),
+      `a harness's used-up window: the agent rests until it resets, its task goes back on the board and another agent does it (${JSON.stringify({ held, back: !!back, b: !!bDid, end: endOf(tl).status })})`);
+    // (the hold covers Sonnet for a few seconds more)
+    const H2 = await newSes('edit', { swarm: { agents: 2, models: ['mock/mock-agent', 'claude-code/sonnet'] } });
+    done.push(H2.id);
+    const th = await swarmTurn(H2.id, 'nothing [empty]');
+    const atStart = of(th, 'swarm.usage').find((e) => e.agent === 'B' && e.level === 'held');
+    const H3 = await newSes('edit', { swarm: { agents: 2, models: ['claude-code/sonnet', 'claude-code/sonnet'] } });
+    done.push(H3.id);
+    await swarmTurn(H3.id, 'x');
+    const r3 = await lastTurn(H3.id);
+    const e3 = ((r3 && r3.events) || []).filter((e) => e.type === 'error').map((e) => e.message).join(' ');
+    check(atStart && endOf(th).status === 'empty' && !turnsOf(th, 'B').length && r3 && r3.outcome === 'error' && /使用量|usage/.test(e3),
+      `a model whose window is used up rests from the start (never woken), and a Swarm whose agents all rest does not start (${JSON.stringify({ atStart: !!atStart, end: endOf(th).status, bTurns: turnsOf(th, 'B').length, e3: e3.slice(0, 80) })})`);
+    // the hold ends by itself (a few seconds): later checks see no hold
+    if (held && held.until) await sleep(Math.max(0, held.until - Date.now() + 200));
+  }
+
+  // 13. the server killed while a Swarm works (no chance to stop anything): at its next start, the background commands
+  // its record lists are stopped (only a process id whose start time still matches), then its worktrees are removed;
+  // the turn is kept as an interrupted Swarm, with a line for each command stopped. A record whose process id now
+  // names another process (here one the test started) leaves that process alone
+  {
+    const S = await newSes('full');
+    const t = await swarmTurn(S.id, 'keep it running [bgkeep]', { wait: false });
+    for (let i = 0; i < 400 && of(t, 'swarm.bg').filter((e) => e.state === 'started').length < 2; i++) await sleep(50);
     const id = idOf(t);
-    await stopServer();
+    const bgFile = path.join(dataDir, 'swarm', 'runs', id, 'bg.json');
+    let jobs = [];
+    try {
+      jobs = JSON.parse(fs.readFileSync(bgFile, 'utf8')).jobs || [];
+    } catch {
+      jobs = [];
+    }
+    const one = jobs.find((j) => j.n === 1);
+    const two = jobs.find((j) => j.n === 2);
+    // a process of the test's own, whose id the record of job 2 now names (its start time is not the one recorded)
+    const decoy = spawn(process.execPath, ['-e', 'setInterval(function(){},1000)'], { stdio: 'ignore' });
+    const twoPid = two ? two.pid : null;
+    if (two) {
+      two.pid = decoy.pid;
+      fs.writeFileSync(bgFile, JSON.stringify({ v: 1, jobs }, null, 2));
+    }
+    const alive = (pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (err) {
+        return !!(err && err.code === 'EPERM');
+      }
+    };
+    // killed hard: nothing of the server's own stops runs
+    const s = server;
+    server = null;
+    const gone = new Promise((r) => s.on('exit', r));
+    s.kill('SIGKILL');
+    await gone;
+    const leftAfterKill = !!(one && alive(one.pid));
     await startServer();
     // (the recovery runs right after the start)
-    for (let i = 0; i < 100 && id && fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)); i++) await sleep(100);
-    const rec = await lastTurn(S.id);
-    check(rec && rec.outcome === 'interrupted' && rec.kind === 'swarm' && id && !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)),
-      `after a restart, a Swarm that was cut off leaves no worktree and its turn is kept as an interrupted Swarm (${JSON.stringify(rec && { outcome: rec.outcome, kind: rec.kind })}, worktree ${id && fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`))})`);
+    for (let i = 0; i < 200 && id && (fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) || (one && alive(one.pid))); i++) await sleep(100);
+    // (the turn's line comes when the whole recovery is over)
+    let rec = null;
+    let bgLines = [];
+    for (let i = 0; i < 50; i++) {
+      rec = await lastTurn(S.id);
+      bgLines = ((rec && rec.events) || []).filter((e) => e.type === 'swarm.bg' && e.why === 'restart');
+      if (bgLines.length) break;
+      await sleep(100);
+    }
+    check(rec && rec.outcome === 'interrupted' && rec.kind === 'swarm' && id && !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) && one && one.mark && leftAfterKill && !alive(one.pid) && alive(decoy.pid) && !fs.existsSync(bgFile) && bgLines.length === 1 && bgLines[0].n === 1,
+      `after the server was killed, its next start stops the Swarm's background command whose process id and start time match the record (and says so in the turn), leaves alone a process whose id the record names with another start time, removes the worktrees, and keeps the turn as an interrupted Swarm (${JSON.stringify({ rec: rec && { outcome: rec.outcome, kind: rec.kind }, one: one && { pid: one.pid, mark: !!one.mark }, leftAfterKill, oneAlive: one && alive(one.pid), decoyAlive: alive(decoy.pid), bgFile: fs.existsSync(bgFile), bgLines: bgLines.length, worktree: id && fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) })})`);
+    decoy.kill(); // the test's own process, by its own handle
+    // job 2 ends by itself (8 s; the record no longer named it, so nothing stopped it): the test waits for its id to go
+    if (twoPid) for (let i = 0; i < 150 && alive(twoPid); i++) await sleep(100);
     done.push(S.id);
   }
   for (const id of done) await request('DELETE', `/api/sessions/${id}`);

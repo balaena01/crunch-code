@@ -48,6 +48,19 @@
 //                        when none came)
 //     another user line that comes while a turn runs (and no steer-wait waits for it) is queued, and answered as a
 //     turn of its own after that turn's result, as Claude Code does when the model ended its turn before reading it
+//     A Swarm agent (CRUNCH_SWARM_AGENT set; the board is the MCP server "crunch" of --mcp-config, reached over HTTP
+//     with its token, each call asked first through the hook and can_use_tool as Claude Code does):
+//     [swarm-mix]   (the first agent) posts "claude file", "codex file", "mock file"; takes the first; a Write of
+//                   claude.txt before swarm_acquire (the hook must deny it, with words); swarm_acquire; the Write again
+//                   (written for real); Bash "echo $PORT" (answers with its PORT, CRUNCH_SWARM_PORTS,
+//                   CRUNCH_SWARM_AGENT); waits up to 8 s for a line on stdin (a note); ends its turn holding the task
+//     [swarm-bg]    (the first agent) posts "serve", takes it, a Bash with run_in_background that never ends, writes
+//                   srv.txt, finishes the task, answers; the process stays (background work)
+//     [swarm-limit] (the first agent) posts "work", takes it, and its plan says the 5-hour window is used up (a
+//                   rate_limit_event "rejected", reset in 8 s, scoped to Sonnet)
+//     any later prompt (a wake: --resume, or a line on the same process's stdin): reads the board, finishes the
+//                   running tasks it holds, answers a message to it, swarm_done. Its answer says the session it
+//                   resumed, its process id and how many prompts this process has had
 //   end_session → ends the process (Claude Code stops its background work and exits)
 //   claude -p … --json-schema <schema> --disallowedTools <list>   (the orchestrator's planner / reviewer)
 //     one user message               → asks to Write once (must come back denied: READ), then a
@@ -56,6 +69,7 @@
 import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
+import { mcpClient, boardOf, taskId } from './fake-mcp-client.mjs';
 
 const argv = process.argv.slice(2);
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
@@ -118,7 +132,9 @@ if (argv[0] === '-p' && argv[1] === '/usage') {
   process.exit(0);
 }
 
-const session = flag('--resume') || 'fake-session-1';
+// (a Swarm agent's own session id, so two Claude Code agents of one Swarm do not share one)
+const session = flag('--resume') || (process.env.CRUNCH_SWARM_AGENT ? `fake-session-${process.env.CRUNCH_SWARM_AGENT}` : 'fake-session-1');
+let userTurns = 0; // prompts this process has had (a Swarm wake on the same process's stdin is the second)
 const appended = flag('--append-system-prompt') || '';
 const model = flag('--model') || 'default';
 const schemaArg = flag('--json-schema');
@@ -196,6 +212,121 @@ async function permission(id, name, input) {
     how = r === CANCELLED ? 'cancelled' : r.behavior === 'allow' ? 'ran' : 'denied';
   }
   return { how, hook };
+}
+
+// ── a Swarm agent ([swarm-…], see the top) ──
+const sw = { client: null, ready: null, init: null, n: 0 };
+// the hook, then can_use_tool, keeping the words of a deny → { how: ran | denied | cancelled, why }
+async function askFor(id, name, input) {
+  if (hookIds.length) {
+    const r = await ask(`hook-${id}`, { subtype: 'hook_callback', callback_id: hookIds[0], input: { hook_event_name: 'PreToolUse', tool_name: name, tool_input: input, tool_use_id: id }, tool_use_id: id });
+    if (r === CANCELLED) return { how: 'cancelled', why: '' };
+    const o = r && r.hookSpecificOutput;
+    if (o && o.permissionDecision === 'deny') return { how: 'denied', why: String(o.permissionDecisionReason || '') };
+    if (o && o.permissionDecision === 'allow') return { how: 'ran', why: '' };
+  }
+  const r = await ask(`perm-${id}`, { subtype: 'can_use_tool', tool_name: name, input, tool_use_id: id });
+  if (r === CANCELLED) return { how: 'cancelled', why: '' };
+  return r.behavior === 'allow' ? { how: 'ran', why: '' } : { how: 'denied', why: String(r.message || '') };
+}
+// a tool call (asked first); run() → its output when allowed
+async function swarmTool(name, input, run) {
+  const id = `toolu_sw${++sw.n}`;
+  out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] }, parent_tool_use_id: null, session_id: session });
+  const p = await askFor(id, name, input);
+  let text = p.why || 'denied';
+  let isError = p.how !== 'ran';
+  if (p.how === 'ran') ({ text, isError } = await run());
+  out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: text, is_error: isError }] }, parent_tool_use_id: null, session_id: session });
+  return { ...p, text, isError };
+}
+// one of the board's tools: mcp__crunch__<name>, over HTTP with the token of --mcp-config
+async function swarmCall(name, args = {}) {
+  if (!sw.client) {
+    const cfg = JSON.parse(fs.readFileSync(flag('--mcp-config'), 'utf8')).mcpServers.crunch;
+    sw.client = mcpClient({ url: cfg.url, token: String((cfg.headers || {}).Authorization || '').replace(/^Bearer /, '') });
+    sw.ready = sw.client.init();
+  }
+  sw.init = await sw.ready;
+  return swarmTool(`mcp__crunch__${name}`, args, () => sw.client.call(name, args));
+}
+// the next user line on stdin (a note written while the turn runs), or null after ms
+const nextLine = (ms) => {
+  const q = lineQueue.shift();
+  if (q) return Promise.resolve(textOf(JSON.parse(q)));
+  return new Promise((resolve) => {
+    steerWaiter = resolve;
+    setTimeout(() => {
+      if (steerWaiter !== resolve) return;
+      steerWaiter = null;
+      resolve(null);
+    }, ms);
+  });
+};
+// → 'stay' when the process stays for its background work
+async function swarmTurn(prompt, { st, result }) {
+  st('running');
+  const me = process.env.CRUNCH_SWARM_AGENT;
+  const root = process.cwd();
+  const marker = /^(目標|Goal):/m.test(prompt) ? (prompt.match(/\[swarm-(mix|bg|limit)\]/) || [])[1] : null;
+  const board = async () => boardOf((await swarmCall('swarm_board')).text);
+  const write = (file, content) => swarmTool('Write', { file_path: path.join(root, file), content }, () => {
+    fs.writeFileSync(path.join(root, file), content);
+    return { text: `wrote ${file}`, isError: false };
+  });
+  const end = (answer) => {
+    speak(answer);
+    result(answer);
+    st('idle');
+  };
+  if (marker === 'mix') {
+    await swarmCall('swarm_board');
+    for (const title of ['claude file', 'codex file', 'mock file']) await swarmCall('swarm_post', { title });
+    const t = taskId(await board(), 'claude file');
+    await swarmCall('swarm_claim', { task: t });
+    await swarmCall('swarm_start', { task: t });
+    const w1 = await write('claude.txt', 'from claude\n');
+    await swarmCall('swarm_acquire', { task: t, paths: ['claude.txt'] });
+    const w2 = await write('claude.txt', 'from claude\n');
+    const b = await swarmTool('Bash', { command: 'echo $PORT' }, () => ({ text: `PORT=${process.env.PORT || ''} PORTS=${process.env.CRUNCH_SWARM_PORTS || ''} AGENT=${me || ''}`, isError: false }));
+    const note = await nextLine(8000);
+    return end(`swarm-mix | tools=${(sw.init.tools || []).length} | write1=${w1.how} | why1=${w1.why.replace(/\s+/g, ' ')} | write2=${w2.how} | bash=${b.how} | env=${b.text} | note=${note ? note.replace(/\s+/g, ' ').slice(0, 300) : 'none'}`);
+  }
+  if (marker === 'bg') {
+    await swarmCall('swarm_board');
+    await swarmCall('swarm_post', { title: 'serve' });
+    const t = taskId(await board(), 'serve');
+    await swarmCall('swarm_claim', { task: t });
+    await swarmCall('swarm_start', { task: t });
+    const r = await swarmTool('Bash', { command: 'node server.js', run_in_background: true, description: 'a server' }, () => ({ text: 'Command running in background with ID: bg1', isError: false }));
+    if (r.how === 'ran') {
+      out({ type: 'system', subtype: 'task_started', task_id: 'bg1', tool_use_id: `toolu_sw${sw.n}`, description: 'node server.js', task_type: 'local_bash', is_backgrounded: true, session_id: session });
+      out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'bg1', task_type: 'local_bash', description: 'node server.js' }], session_id: session });
+    }
+    await swarmCall('swarm_acquire', { task: t, paths: ['srv.txt'] });
+    await write('srv.txt', 'served\n');
+    await swarmCall('swarm_finish', { task: t, ok: true, summary: 'the server runs' });
+    await swarmCall('swarm_done');
+    end(`swarm-bg | pid=${process.pid} | inproc=${userTurns} | bg=${r.how}`);
+    return 'stay';
+  }
+  if (marker === 'limit') {
+    await swarmCall('swarm_board');
+    await swarmCall('swarm_post', { title: 'work' });
+    const t = taskId(await board(), 'work');
+    await swarmCall('swarm_claim', { task: t });
+    await swarmCall('swarm_start', { task: t });
+    out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day_sonnet', utilization: 1, resetsAt: Math.floor(Date.now() / 1000) + 8 }, session_id: session });
+    return end('swarm-limit | the window is used up');
+  }
+  // a wake: finish what runs, answer a message to me, done
+  const b = await board();
+  const mine = (b.tasks || []).filter((x) => x.holder === me && x.status === 'running');
+  for (const x of mine) await swarmCall('swarm_finish', { task: x.id, ok: true, summary: 'finished on wake' });
+  const m = prompt.match(/#(\d+) ([A-E]) → you/);
+  if (m) await swarmCall('swarm_say', { to: m[2], re: Number(m[1]), text: `here (pid ${process.pid})` });
+  await swarmCall('swarm_done');
+  return end(`swarm-wake | resume=${flag('--resume') || 'none'} | pid=${process.pid} | inproc=${userTurns} | finished=${mine.map((x) => x.id).join(',') || 'none'}`);
 }
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -333,6 +464,18 @@ const onLine = async (line) => {
     const st = (state) => withState && out({ type: 'system', subtype: 'session_state_changed', state, sdk_host_only: true, session_id: session });
     const result = (text, usage = someUsage, turns = 2) => out({ type: 'result', subtype: 'success', is_error: false, result: text, num_turns: turns, session_id: session, usage });
     const tail = () => `state=${withState ? 'yes' : 'no'} | input=${inputClosed ? 'closed' : 'open'}`;
+    userTurns++;
+    // a Swarm agent (its board is the MCP server "crunch")
+    if (process.env.CRUNCH_SWARM_AGENT && flag('--mcp-config')) {
+      busy++;
+      let stay = false;
+      try {
+        stay = (await swarmTurn(prompt, { st, result })) === 'stay';
+      } finally {
+        if (!stay) done();
+      }
+      return;
+    }
     if (prompt.includes('steer-wait')) {
       st('running');
       speak('Working on it. ');

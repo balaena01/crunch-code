@@ -8,11 +8,18 @@
 // Two more are never interrupts: remind (it ended a turn holding a task that can run) and info (a word about its own
 // action). Every note is delivered once, by the first of: the runner takes it from the inbox (our loop at the start
 // of its next step), it is added after the result of the agent's next swarm_* operation, or a new turn starts with it.
+// One more interrupt, for Codex only: why (why Crunch Code declined its change or command; a Codex decline carries no
+// words, so they go in with turn/steer).
+//
+// Kinds of agent (kind): loop (our own loop), mock, claude (Claude Code), codex (Codex). Claude Code and Codex reach
+// the board over MCP (swarm/mcp.js) and write with their own tools: a write is checked against the kernel before it
+// is allowed (covers), and a command meets the Swarm's fence, in the approval below (stage 2, swarm-v3.md D-2).
 import { requestApproval, checkProhibited } from '../approvals.js';
 import { writeSSE } from '../sessions.js';
 import { noteBlock } from './prompts.js';
+import { isSwarmTool } from './mcp.js';
 
-const INTERRUPT = new Set(['msg', 'ready', 'lost']);
+const INTERRUPT = new Set(['msg', 'ready', 'lost', 'why']);
 const LOG_MAX = 20000; // events kept per agent (a very long Swarm drops its oldest ones)
 
 export class SwarmAgent {
@@ -21,7 +28,8 @@ export class SwarmAgent {
     this.id = id;
     this.index = index;
     this.model = model;
-    this.label = `🐝 ${id} · ${model.label || model.ref}`;
+    this.kind = model.provider === 'mock' ? 'mock' : model.provider === 'harness' ? (model.harness === 'codex' ? 'codex' : 'claude') : 'loop';
+    this.label = `🐝 ${id} · ${modelName(model)}`;
     this.worker = { swarm: swarm.id, agent: id, label: this.label };
     // new (not started yet) · working · idle · stalled (ended turns doing nothing) · error (two failed turns)
     this.state = 'new';
@@ -44,26 +52,58 @@ export class SwarmAgent {
     this.ports = null; // { from, to }: its own range (PORT, CRUNCH_SWARM_PORTS)
     this.strays = new Set(); // paths (relative to the repository) it changed outside its tasks and was told about
     this.lostPaths = new Set(); // paths of tasks the kernel took back from it (put back if it holds them again)
+    // Claude Code / Codex: the harness's own session (each turn resumes it); a Claude Code process that still runs
+    // after its answer because of its background work (live: run.js harnessTurn), and the prompt that wakes it there
+    this.harnessSession = null;
+    this.live = null;
+    this.wake = null;
+    // a used-up usage window (D-4): not started or woken before this time (Infinity: not again in this Swarm)
+    this.heldUntil = 0;
+    this.calls = new Map(); // tool call id → its name (a harness's command results are checked after them)
     const self = this;
-    // the inbox a runner reads (sessions.js makeInbox's shape): its items are the interrupt notes
+    const item = (text, extra = {}) => ({ id: `sw${self.id}${++self.noteSeq}`, content: text, text, display: { text, info: { power: 0, mult: 1, lines: 0 }, attachments: [] }, uiLang: 'en', createdAt: Date.now(), ...extra });
+    // the inbox a runner reads (sessions.js makeInbox's shape): its items are the interrupt notes, and the prompt
+    // that wakes a Claude Code process that still runs
     this.inbox = {
-      push() {
-        /* a runner that gives an item back (Codex, stage 2): the notes stay undelivered anyway */
+      // an item the runner could not deliver (Codex refused a steer): its notes count as not delivered again
+      push(it) {
+        if (it && it.wake) self.wake = it;
+        else if (it && Array.isArray(it.noteIds)) for (const n of self.notes) if (it.noteIds.includes(n.id)) n.delivered = false;
       },
       take() {
+        const out = [];
+        if (self.wake) {
+          out.push(self.wake);
+          self.wake = null;
+        }
         const got = self.takeNotes('interrupt', (n) => INTERRUPT.has(n.kind));
-        if (!got.length) return [];
-        const text = noteBlock(self.id, got);
-        return [{ id: `sw${got[0].id}`, content: text, text, display: { text, info: { power: 0, mult: 1, lines: 0 }, attachments: [] }, uiLang: 'en', createdAt: Date.now() }];
+        if (got.length) out.push(item(noteBlock(self.id, got), { noteIds: got.map((n) => n.id) }));
+        return out;
       },
       get size() {
-        return self.notes.some((n) => !n.delivered && INTERRUPT.has(n.kind)) ? 1 : 0;
+        return self.wake || self.notes.some((n) => !n.delivered && INTERRUPT.has(n.kind)) ? 1 : 0;
       },
       onPush(fn) {
         self.subs.add(fn);
         return () => self.subs.delete(fn);
       },
     };
+    this.wakeItem = (text) => item(text, { wake: true });
+  }
+
+  // the runner that writes at once (Claude Code's stdin, Codex's turn/steer) is told there is something now
+  poke() {
+    for (const fn of this.subs) {
+      try {
+        fn();
+      } catch {
+        /* it stays in the inbox */
+      }
+    }
+  }
+
+  get harness() {
+    return this.kind === 'claude' || this.kind === 'codex';
   }
 
   // one event in the agent's own transcript (its live readers get it at once)
@@ -138,19 +178,31 @@ export class SwarmAgent {
         if (e.type === 'approval.resolved' || e.type === 'approval.request') sw.touch(this);
       },
     });
-    const approve = (o) => {
-      if (o.tool === 'run_command') {
-        const f = sw.fenceCommand(this, o.details || {});
-        if (f) {
-          if (typeof o.onBlocked === 'function') o.onBlocked(f.text);
-          const e = args(o);
-          e.emit({ type: 'approval.auto', id: `${sw.sessionId}:${e.id}`, tool: o.tool, reason: `swarm:${f.why}`, mode: e.mode, decision: 'deny', target: (o.details && o.details.target) || '' });
-          return Promise.resolve('deny');
-        }
-      }
-      return requestApproval(args(o));
+    // the Swarm's own refusals, whatever the mode: a command that meets the fence; for Claude Code and Codex also a
+    // write a task of this agent does not hold, or one into another agent's or the user's folder (run.js
+    // writeRefusal). → 'deny' (the AI hears why), or null
+    const refuse = async (o) => {
+      let f = null;
+      if (o.tool === 'run_command') f = sw.fenceCommand(this, o.details || {});
+      else if (this.harness) f = await sw.writeRefusal(this, o.details || {});
+      if (!f) return null;
+      if (typeof o.onBlocked === 'function') o.onBlocked(f.text);
+      // a Codex decline carries no words: they go into its running turn (TELL NOW, turn/steer)
+      if (this.kind === 'codex') this.addNote('why', `Crunch Code declined your ${o.tool === 'run_command' ? 'command' : 'change'} ${String((o.details && o.details.target) || '').slice(0, 160)}: ${f.text}`);
+      const e = args(o);
+      const ev = { type: 'approval.auto', id: `${sw.sessionId}:${e.id}`, tool: o.tool, reason: `swarm:${f.why}`, mode: e.mode, decision: 'deny', target: (o.details && o.details.target) || '' };
+      // a write before swarm_acquire is the agent's own business (its AGENT LOG); a fence is the LOG's too
+      if (f.why === 'covers') this.record({ ...ev, worker: this.worker });
+      else e.emit(ev);
+      return 'deny';
     };
-    approve.check = (o) => checkProhibited(args(o));
+    const approve = async (o) => {
+      // the Swarm's own tools over MCP (Claude Code's can_use_tool, Codex's elicitation): no BOSS
+      if (isSwarmTool(o.tool)) return 'allow';
+      return (await refuse(o)) || requestApproval(args(o));
+    };
+    // Claude Code's PreToolUse hook: every tool call, also one its own settings allow without asking
+    approve.check = async (o) => (await refuse(o)) || checkProhibited(args(o));
     return approve;
   }
 
@@ -160,6 +212,12 @@ export class SwarmAgent {
   }
 
   view() {
-    return { id: this.id, model: { ref: this.model.ref, label: this.model.label || this.model.ref }, state: this.state, turn: this.turnN, ...(this.ports ? { ports: this.ports } : {}) };
+    return { id: this.id, model: { ref: this.model.ref, label: modelName(this.model) }, kind: this.kind, state: this.state, turn: this.turnN, ...(this.ports ? { ports: this.ports } : {}), ...(this.heldUntil > Date.now() && Number.isFinite(this.heldUntil) ? { heldUntil: this.heldUntil } : {}) };
   }
+}
+
+// the name on the agent's tag: a harness's model with the harness ("Claude Code · Opus 5.5")
+export function modelName(m) {
+  const label = m.label || m.ref;
+  return m.provider === 'harness' && m.providerLabel && !String(label).startsWith(m.providerLabel) ? `${m.providerLabel} · ${label}` : label;
 }

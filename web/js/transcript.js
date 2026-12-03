@@ -833,7 +833,7 @@ class AssistantView {
     div.querySelector('code').textContent = String(ev.tool || '').replace(/^use_equipment:/, '');
     div.querySelector('.appr-target').textContent = ev.target || '';
     // say WHY it was decided: the session mode, "always", a read-only task, or the planner/reviewer role
-    const why = ev.reason === 'task:read' ? 'tr.appr.autoDodgeTask' : ev.reason === 'role:read' ? 'tr.appr.autoDodgeRole' : ev.reason === 'swarm:git' ? 'tr.appr.autoDodgeSwarmGit' : ev.reason === 'swarm:fence' ? 'tr.appr.autoDodgeSwarmFence' : deny ? 'tr.appr.autoDodge' : ev.reason === 'always' ? 'tr.appr.autoTrusted' : 'tr.appr.autoParry';
+    const why = ev.reason === 'task:read' ? 'tr.appr.autoDodgeTask' : ev.reason === 'role:read' ? 'tr.appr.autoDodgeRole' : ev.reason === 'swarm:git' ? 'tr.appr.autoDodgeSwarmGit' : ev.reason === 'swarm:fence' ? 'tr.appr.autoDodgeSwarmFence' : ev.reason === 'swarm:covers' ? 'tr.appr.autoDodgeSwarmCovers' : deny ? 'tr.appr.autoDodge' : ev.reason === 'always' ? 'tr.appr.autoTrusted' : 'tr.appr.autoParry';
     div.querySelector('.appr-state').textContent = t(why);
     workerTag(div, ev.worker);
     this.push(div, 'appr');
@@ -1234,11 +1234,20 @@ class AssistantView {
         if (b) b.dataset.state = ev.state === 'error' && ev.again ? 'idle' : ev.state;
         if (ev.state === 'stalled') this.swLine(t('orch.sw.stalled', { a: A(ev.agent) }), 'k-warn', ev);
         else if (ev.state === 'error') this.swLine(t('orch.sw.error', { a: A(ev.agent), why: ev.why || '?' }), 'k-bad', ev);
+        else if (ev.why === 'unheld') this.swLine(t('orch.sw.unheld', { a: A(ev.agent) }), 'k-usage', ev);
+        return;
+      }
+      // usage (stage 2): an agent near its limit is woken last; one whose window is used up rests until it resets
+      case 'swarm.usage': {
+        const win = ev.minutes ? t(ev.minutes >= 10080 ? 'orch.sw.win7d' : ev.minutes >= 300 ? 'orch.sw.win5h' : 'orch.sw.winMin', { m: ev.minutes }) : '';
+        const until = ev.until ? new Date(ev.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+        const key = ev.level === 'near' ? 'orch.sw.usageNear' : until ? 'orch.sw.usageHeld' : 'orch.sw.usageHeldNoTime';
+        this.swLine(t(key, { a: A(ev.agent), pct: ev.pct == null ? '?' : ev.pct, win: win ? `${win} ` : '', until }), 'k-usage', ev);
         return;
       }
       case 'swarm.msg': {
         const who = (x) => (x === 'you' ? 'YOU' : x === 'all' ? t('orch.sw.all') : A(x));
-        const pre = `${ev.re ? `↩ #${ev.re} ` : ''}${ev.task ? `[${task(ev.task)}] ` : ''}`;
+        const pre = `${ev.re ? `↳ #${ev.re} ` : ''}${ev.task ? `[${task(ev.task)}] ` : ''}`;
         const line = this.swLine(`#${ev.n} ${who(ev.from)} → ${who(ev.to)}: ${pre}${ev.text}`, `k-msg${ev.from === 'you' ? ' from-you' : ''}${ev.to === 'you' ? ' to-you' : ''}`, ev);
         if (line && !isGhost(line) && ev.to !== 'all' && ev.to !== 'you') line.classList.add('unread');
         sw.msgs.set(ev.n, line);
@@ -1264,7 +1273,7 @@ class AssistantView {
       }
       case 'swarm.status': {
         if (ev.status === 'todo' && ev.why === 'expired') return; // the swarm.expired line says it
-        const key = { claimed: 'claim', running: 'start', done: 'done', failed: 'failed', blocked: 'blocked', todo: 'release' }[ev.status];
+        const key = ev.status === 'todo' && ev.why === 'held' ? 'releaseHeld' : { claimed: 'claim', running: 'start', done: 'done', failed: 'failed', blocked: 'blocked', todo: 'release' }[ev.status];
         if (!key) return;
         const line = this.swLine(t(`orch.sw.${key}`, { a: A(ev.agent), t: task(ev.task), on: ev.waitsFor ? `t${ev.waitsFor}` : '' }) + (ev.summary ? `: ${ev.summary}` : ''), `k-${key}`, ev);
         if (ev.status === 'done') sw.done.set(ev.task, line);
@@ -1306,7 +1315,7 @@ class AssistantView {
         return;
       }
       case 'swarm.bg': {
-        const key = ev.state === 'started' ? 'orch.sw.bgStart' : ev.state === 'exited' ? 'orch.sw.bgExit' : ev.why === 'agent' ? 'orch.sw.bgStop' : 'orch.sw.bgEnd';
+        const key = ev.state === 'started' ? 'orch.sw.bgStart' : ev.state === 'exited' ? 'orch.sw.bgExit' : ev.why === 'agent' ? 'orch.sw.bgStop' : ev.why === 'restart' ? 'orch.sw.bgRestart' : 'orch.sw.bgEnd';
         this.swLine(t(key, { a: A(ev.agent), n: ev.n, cmd: ev.command || '', log: ev.log || `bg-${ev.n}.log`, code: ev.code == null ? '?' : ev.code }), 'k-bg', ev);
         return;
       }

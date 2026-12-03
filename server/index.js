@@ -50,6 +50,7 @@ import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js'
 import { readKernelStats } from './kernel/stats.js';
 import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
 import { SwarmHost } from './swarm/host.js';
+import { mcpRoute } from './swarm/mcp.js';
 import { recordError, recentErrors, cleanText, diagnosticsText } from './diagnostics.js';
 
 // the diagnostics' recent errors (OPTIONS → DATA): what the server prints as a warning or an error is also kept,
@@ -213,7 +214,8 @@ harnesses.refreshAll().catch(() => {});
 // inbox: the steers you send while the turn runs (sessions.js makeInbox; only for a turn that can read them)
 // swarmTools: a Swarm agent's run_command (with background), and what is added after a command's result (our loop
 // only: server/swarm/run.js modelTurn)
-function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', inbox = null, swarmTools = null }) {
+// env: variables for a harness's process (a Swarm agent's ports and name: server/swarm/run.js harnessTurn)
+function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', inbox = null, swarmTools = null, env = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   if (m.provider === 'harness') {
     // the harness runs its own loop and tools in the folder; we add the scratch folder, the repository's rules
@@ -224,7 +226,7 @@ function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPAC
       if (ev && ev.type === 'limit') noteLimit(ev);
       emit(ev);
     };
-    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch, notice, inbox });
+    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch, notice, inbox, ...(env ? { env } : {}) });
   }
   if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit, workspace, inbox });
   const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, ...(swarmTools || {}) };
@@ -260,7 +262,8 @@ const store = new SessionStore({ dir: SESSIONS_DIR, runner: runTurn, settings })
 const orchestrator = new Orchestrator({ settings, harnesses, runner: runTurn });
 store.orchestrator = orchestrator;
 // the Swarm (⚔ PARTY → 🐝): one session turn whose agents organise themselves on a board (server/swarm/host.js)
-const swarms = new SwarmHost({ settings, runner: runTurn, config: () => orchestrator.store.config });
+// (its Claude Code / Codex agents reach the board over MCP at mcpUrl: server/swarm/mcp.js)
+const swarms = new SwarmHost({ settings, runner: runTurn, config: () => orchestrator.store.config, mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/swarm/mcp` });
 store.swarm = swarms;
 // character sessions (GUILD → CHARACTERS): the studio runs their turns (server/characters/studio.js)
 const studio = new CharacterStudio({ dataDir: DATA_DIR, harnesses });
@@ -314,7 +317,19 @@ store.notify = (kind, s, extra = {}) =>
     };
   });
 orchestrator.recover().catch((err) => console.warn(`  ! orchestrator recovery: ${err.message}`));
-swarms.recover().catch((err) => console.warn(`  ! swarm recovery: ${err.message}`));
+// a Swarm cut off by a stop of this server: its background commands (only those whose process id still has the start
+// time the record kept) and its worktrees go; each command stopped gets a line here and in that Swarm's turn
+swarms
+  .recover()
+  .then((runs) => {
+    for (const r of runs || []) {
+      for (const b of r.background || []) {
+        console.log(`  ${b.stopped ? '✓ stopped' : '· not running any more'}: Swarm ${r.id}, agent ${b.agent}'s background #${b.n} (pid ${b.pid})`);
+        if (b.stopped && r.sessionId && r.turnId) store.noteTurn(r.sessionId, r.turnId, { type: 'swarm.bg', agent: b.agent, n: b.n, state: 'stopped', why: 'restart', command: b.command });
+      }
+    }
+  })
+  .catch((err) => console.warn(`  ! swarm recovery: ${err.message}`));
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -1117,6 +1132,8 @@ async function route(req, res, url) {
   // the skills (GUILD → SKILLS, server/skills/api.js)
   if (p === '/api/skills' || p.startsWith('/api/skills/')) return skillsRoute(req, res, url, p, m, { store, harnesses, scout, smith, readJson, sendJson });
   if (p === '/api/kernel' && m === 'GET') return sendJson(res, 200, await kernelInfo());
+  // a Swarm agent's MCP calls (Claude Code, Codex): its own token says which Swarm and agent (server/swarm/mcp.js)
+  if (p === '/api/swarm/mcp') return mcpRoute(req, res, swarms.tokens);
   if (p === '/api/swarm/runs' || p.startsWith('/api/swarm/runs/')) return swarmRoute(req, res, p, m, url);
   // ── a picture for the LOG: only image files in the session's own folders (server/media.js) ──
   const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/file$/);

@@ -34,9 +34,11 @@ import { contentText, messageTokens } from '../tokens.js';
 import { resolveReplyLang } from '../languages.js';
 import { GitPlace } from './files.js';
 import { SwarmAgent } from './agent.js';
-import { systemText, firstPrompt, wakePrompt, noteBlock, TOOLS, COMMAND_DEF } from './prompts.js';
+import { systemText, firstPrompt, wakePrompt, noteBlock, harnessRules, TOOLS, COMMAND_DEF } from './prompts.js';
 import { runMockSwarmTurn } from './mockagents.js';
 import { fenceOf, allocPorts, Backgrounds } from './commands.js';
+import { swarmKit, scrubToken } from './mcp.js';
+import { nearLimit, limitHolds } from '../usage.js';
 
 export const NAMES = ['A', 'B', 'C', 'D', 'E'];
 export const SWARM_DEFAULTS = { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180 };
@@ -57,6 +59,14 @@ const FINISHED = new Set(['done', 'failed', 'cancelled']);
 // a path (relative to the repository) under one of these (a held file, or a held folder)
 const covered = (f, held) => [...held].some((h) => f === h || f.startsWith(`${h}/`));
 const GIT_PART = /(^|\/)\.git(\/|$)/i;
+// the harnesses a Swarm agent can be (stage 2); the ACP ones (Gemini CLI, Grok Build) not yet
+const SWARM_HARNESSES = new Set(['claude-code', 'codex']);
+// a harness's tools that run a command (their results are checked for files changed outside the agent's tasks)
+const COMMAND_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor', 'shell']);
+const inside = (dir, p) => {
+  const r = path.relative(dir, p);
+  return r === '' || (!r.startsWith('..') && !path.isAbsolute(r));
+};
 
 // are the dependencies of this task met (dump's task; byId: every task of the dump)
 export function depsMet(t, byId) {
@@ -135,8 +145,11 @@ export class Swarm {
     }));
     this.sched = { running: false, again: false };
     // our own loop's background commands (a server): bg-<n>.log, stop_background, all stopped at the end
-    this.bg = new Backgrounds({ onEvent: (e) => this.emit({ type: 'swarm.bg', ...e }) });
+    this.bg = new Backgrounds({ onEvent: (e) => this.emit({ type: 'swarm.bg', ...e }), file: path.join(SWARM_RUNS_DIR, this.id, 'bg.json') });
     this.cmdSeq = 0;
+    this.procs = new Set(); // Claude Code processes that still run after their answer (background work; agent.live)
+    this.leader = null; // the agent that moves first, alone (the first one whose usage is not used up)
+    this.near = () => null; // agent → its usage near the limit ({ pct }) or null (D-4)
     // STOP (the session's abort): every agent turn is aborted; nothing is merged into the folder
     this.onSessionAbort = () => this.stop();
     if (run.ac.signal.aborted) this.stop();
@@ -180,7 +193,12 @@ export class Swarm {
       await this.setup();
       this.saveRecord('running');
       const info = this.gate.info;
-      this.emit({ type: 'swarm.start', id: this.id, goal: this.goal, live: true, branch: this.iso.branch, place: { kind: 'git', branch: this.iso.branch }, agents: [...this.agents.values()].map((a) => ({ id: a.id, role: 'free', model: a.view().model, ...(a.ports ? { ports: a.ports } : {}) })), kernel: { version: info.version, theorems: info.theorems.length }, lease: Math.round(this.lease / 1000), timeLimitMin: this.cfg.timeLimitMin });
+      this.emit({ type: 'swarm.start', id: this.id, goal: this.goal, live: true, branch: this.iso.branch, place: { kind: 'git', branch: this.iso.branch }, agents: [...this.agents.values()].map((a) => ({ id: a.id, role: 'free', model: a.view().model, kind: a.kind, ...(a.ports ? { ports: a.ports } : {}) })), kernel: { version: info.version, theorems: info.theorems.length }, lease: Math.round(this.lease / 1000), timeLimitMin: this.cfg.timeLimitMin });
+      // usage (D-4): once each, in the LOG
+      for (const a of this.agents.values()) {
+        if (a.state === 'held') this.sayHeld(a);
+        else if (this.near(a)) this.emit({ type: 'swarm.usage', agent: a.id, level: 'near', pct: this.near(a).pct, minutes: this.near(a).minutes || null });
+      }
       this.activity();
       this.startTimers();
       this.schedule();
@@ -196,14 +214,31 @@ export class Swarm {
   async prepare() {
     if (!this.goal) return { key: 'err.swarm.goal' };
     if (this.mode() === 'read') return { key: 'err.swarm.readOnly' };
+    // usage (D-4): a model whose window is used up rests until it resets; one near its limit is woken last
+    const models = typeof this.host.settings.models === 'function' ? this.host.settings.models() : [];
+    const held = limitHolds(models);
+    const near = nearLimit(models);
+    // tests only: "[near:B]" in the goal says agent B's usage is at 95 %
+    const testNear = process.env.CRUNCH_TEST_HOOKS === '1' ? new Set([...this.goal.matchAll(/\[near:([A-E])\]/g)].map((x) => x[1])) : new Set();
+    this.near = (a) => (testNear.has(a.id) ? { pct: 95, minutes: 300 } : near(a.model.ref));
     for (let i = 0; i < this.n; i++) {
       const ref = this.modelRefs[i] || null;
       const m = ref ? this.host.settings.resolve(ref) : this.model;
       const label = (m && m.label) || ref || '?';
-      if (!m || m.provider === 'harness') return { key: 'err.swarm.model', vars: { agent: NAMES[i], model: m && m.provider === 'harness' ? `${m.providerLabel} · ${m.label}` : label } };
+      if (!m || (m.provider === 'harness' && !SWARM_HARNESSES.has(m.harness))) return { key: 'err.swarm.model', vars: { agent: NAMES[i], model: m && m.provider === 'harness' ? `${m.providerLabel} · ${m.label}` : label } };
       if (!m.ready) return { key: 'err.swarm.modelNotReady', vars: { agent: NAMES[i], model: label } };
-      this.agents.set(NAMES[i], new SwarmAgent(this, { id: NAMES[i], model: m, index: i }));
+      const a = new SwarmAgent(this, { id: NAMES[i], model: m, index: i });
+      const h = held(m.ref);
+      if (h && h.until > Date.now()) {
+        a.heldUntil = h.until;
+        a.heldInfo = { minutes: h.minutes || null, pct: 100, label: h.label || '' };
+        a.state = 'held';
+      }
+      this.agents.set(NAMES[i], a);
     }
+    const first = [...this.agents.values()].find((a) => a.state !== 'held');
+    if (!first) return { key: 'err.swarm.allHeld' };
+    this.leader = first.id;
     this.iso = await detect(this.s.workspace);
     if (this.iso.isolation !== 'worktree') return { key: `err.swarm.git.${this.iso.isolationReason}` };
     this.gate = await Gate.open('enforced').catch(() => null);
@@ -260,6 +295,44 @@ export class Swarm {
     clearTimeout(this.limitTimer);
     clearInterval(this.keeper);
     this.turn.ac.signal.removeEventListener('abort', this.onSessionAbort);
+  }
+
+  // ── usage (D-4) ──────────────────────────────────────────────────────
+  // an agent whose usage window is used up rests: its line in the LOG, and a look again when the window resets
+  sayHeld(a) {
+    const until = Number.isFinite(a.heldUntil) ? a.heldUntil : null;
+    const info = a.heldInfo || {};
+    this.emit({ type: 'swarm.usage', agent: a.id, level: 'held', until, minutes: info.minutes || null, pct: info.pct == null ? 100 : info.pct });
+    this.emit({ type: 'swarm.agent', agent: a.id, state: 'held', turn: a.turnN, ...(until ? { until } : {}) });
+    if (until) {
+      const t = setTimeout(() => this.schedule(), Math.max(50, until - Date.now() + 50));
+      t.unref();
+    }
+  }
+
+  // a harness says a window is used up (a 'limit' event, level 'reached'): the agent rests once its turn ends
+  onLimit(agent, ev) {
+    if (!ev || ev.level !== 'reached') return;
+    const until = ev.resetsAt > Date.now() ? ev.resetsAt : Infinity;
+    if (agent.heldUntil >= until) return;
+    agent.heldUntil = until;
+    agent.heldInfo = { minutes: ev.minutes || null, pct: ev.usedPercent == null ? 100 : ev.usedPercent, label: ev.label || '' };
+  }
+
+  // the tasks an agent holds go back to the board (the app does it for an agent that rests): its changes for them
+  // are undone, and another agent can take them
+  async releaseAll(agent, why) {
+    for (const [task, h] of [...this.held]) {
+      if (h.agent !== agent.id) continue;
+      const r = await this.move(agent, ['release', agent.id, task, h.epoch], task).catch(() => ({ error: 'gone' }));
+      if (r.error) continue;
+      this.held.delete(task);
+      const meta = this.tasks.get(task);
+      await this.place.undo(agent.id, meta ? [...meta.paths] : []).catch(() => {});
+      if (meta) meta.paths.clear();
+      this.emit({ type: 'swarm.status', task, status: 'todo', agent: agent.id, why });
+      this.emit({ type: 'swarm.lock', agent: agent.id, task, key: '', on: false });
+    }
   }
 
   // the tab's line: tasks finished / all, agents at work
@@ -681,7 +754,7 @@ export class Swarm {
         if (this.over) return { ok: false, summary: 'over', output: 'The Swarm has ended. End your turn.' };
         const res = await fn(args || {});
         // the first agent moves alone until it did something besides reading, posting and talking
-        if (agent.index === 0 && !quiet.has(k)) this.letOthersGo();
+        if (this.leader === agent.id && !quiet.has(k)) this.letOthersGo();
         this.schedule();
         // the notes it has not got yet come after the result
         return res && typeof res.output === 'string' ? { ...res, output: res.output + agent.drain() } : res;
@@ -913,9 +986,16 @@ export class Swarm {
       return;
     }
     let launched = false;
+    // 0. an agent that rested for its usage, whose window has reset: back to work (D-4)
+    for (const a of list) {
+      if (a.state !== 'held' || a.heldUntil > Date.now()) continue;
+      a.heldUntil = 0;
+      a.state = a.turnN ? 'idle' : 'new';
+      this.emit({ type: 'swarm.agent', agent: a.id, state: a.state, turn: a.turnN, why: 'unheld' });
+    }
     // 1. the agents that have not started: the first one at once, the others once it posted its work
     for (const a of list) {
-      if (a.state !== 'new' || (a.index > 0 && !this.othersGo)) continue;
+      if (a.state !== 'new' || (a.id !== this.leader && !this.othersGo)) continue;
       this.launch(a, 'start');
       launched = true;
     }
@@ -968,7 +1048,9 @@ export class Swarm {
       }
       const no = this.offered.get(t.id) || new Set();
       const h = this.held.get(t.id);
-      const cand = list.filter((a) => idle(a) && !holdsAny(a) && !no.has(a.id) && (!h || h.agent !== a.id)).sort((x, y) => x.lastWokeAt - y.lastWokeAt);
+      // an agent near its usage limit comes last (D-4): it is woken only when no other agent can be
+      const nearN = (a) => (this.near(a) ? 1 : 0);
+      const cand = list.filter((a) => idle(a) && !holdsAny(a) && !no.has(a.id) && (!h || h.agent !== a.id)).sort((x, y) => nearN(x) - nearN(y) || x.lastWokeAt - y.lastWokeAt);
       if (!cand.length) continue;
       const a = cand[0];
       a.offer = t.id;
@@ -986,7 +1068,7 @@ export class Swarm {
       const holder = this.agent(h.agent);
       return !!holder && holder.state !== 'working' && (t.status === 'running' || (t.status === 'claimed' && depsMet(t, byId)));
     });
-    if (!launched && !runsOut && !list.some((a) => a.state === 'working' || (a.state === 'new' && (a.index === 0 || this.othersGo)))) {
+    if (!launched && !runsOut && !list.some((a) => a.state === 'working' || (a.state === 'new' && (a.id === this.leader || this.othersGo)))) {
       const status = !tasks.length ? 'empty' : tasks.every((t) => FINISHED.has(t.status)) ? 'done' : 'left';
       this.endNow(status);
     }
@@ -1009,11 +1091,13 @@ export class Swarm {
 
   async agentTurn(agent, why) {
     agent.record({ type: 'swarm.turn', n: agent.turnN, why });
-    const notes = agent.takeNotes('wake');
+    // (Claude Code that goes on by itself after a background task: its notes come as interrupts while it works)
+    const notes = why === 'bg' ? [] : agent.takeNotes('wake');
     const block = noteBlock(agent.id, notes);
     let failed = null;
     try {
       if (agent.model.provider === 'mock') await runMockSwarmTurn(this, agent, { why, notes, signal: this.ac.signal });
+      else if (agent.harness) await this.harnessTurn(agent, block, why);
       else await this.modelTurn(agent, block);
       agent.failures = 0;
     } catch (err) {
@@ -1036,7 +1120,7 @@ export class Swarm {
     const scratch = this.scratchFor(agent.id);
     const sys = systemText(this.lang, { lease: this.lease, scratch: !!scratch });
     const fresh = agent.turnN === 1 || !agent.messages || agent.messages.reduce((n, m) => n + messageTokens(m), 0) > CONVO_MAX;
-    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: agent.turnN === 1 && agent.index === 0, ports: agent.ports });
+    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: agent.turnN === 1 && this.leader === agent.id, ports: agent.ports });
     const prompt = agent.turnN === 1 ? (block ? `${start}\n\n${block}` : start) : wakePrompt(this.lang, block);
     // our loop takes no separate system text: the Swarm's rules go first in the message
     const messages = fresh ? [{ role: 'user', content: `${sys}\n\n${agent.turnN === 1 ? prompt : `${start}\n\n${prompt}`}` }] : [...agent.messages, { role: 'user', content: prompt }];
@@ -1080,8 +1164,170 @@ export class Swarm {
     if (!ended && !this.ac.signal.aborted) throw new Error('the turn ended without an answer');
   }
 
+  // ── Claude Code and Codex as agents (stage 2, swarm-v3.md D) ─────────
+  // One turn: the Swarm's rules on top of the harness's own prompt (index.js runTurn appends them with the scratch
+  // folder, the prohibitions and the reply rules), the board as the MCP server "crunch" (swarm/mcp.js, with the
+  // agent's own token), its working folder and scratch folder, its ports in the environment, its inbox (Claude Code:
+  // a user line on stdin; Codex: turn/steer). The harness's own session goes on from turn to turn (resume).
+  // Claude Code may still run background work after its answer (Bash run_in_background: a server): the process
+  // stays, the agent counts as idle (or the Swarm would never end), and a wake goes in on that process's stdin
+  // (agent.live). When it goes on by itself (a background task reported back), the agent is at work again ('bg').
+  async harnessTurn(agent, block, why) {
+    const root = this.place.rootOf(agent.id);
+    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: agent.turnN === 1 && this.leader === agent.id, ports: agent.ports });
+    const prompt = agent.harnessSession ? wakePrompt(this.lang, block) : block ? `${start}\n\n${block}` : start;
+    if (agent.live) {
+      const live = agent.live;
+      const ended = live.next();
+      if (why !== 'bg') {
+        agent.wake = agent.wakeItem(prompt);
+        agent.poke();
+      }
+      const how = await ended;
+      // the process ended before it took the wake: a new one starts with it below
+      if (how !== 'exit' || !agent.wake) return this.liveEnded(live);
+      agent.wake = null;
+    }
+    const live = {
+      waiter: null,
+      error: null,
+      next() {
+        this.error = null;
+        return new Promise((r) => (this.waiter = r));
+      },
+      signal(how) {
+        const w = this.waiter;
+        this.waiter = null;
+        if (w) w(how);
+      },
+    };
+    const first = live.next();
+    const token = this.host.tokens.issue(this, agent);
+    const running = this.host.runner({
+      messages: [{ role: 'user', content: prompt }],
+      emit: (ev) => {
+        if (ev.type === 'bg.work' && ev.n > 0) live.signal('bg');
+        else if (ev.type === 'error') live.error = String(ev.message || 'error');
+        else if (ev.type === 'limit') this.onLimit(agent, ev);
+        // Claude Code goes on by itself after its answer (a background task reported back): at work again
+        if (agent.live === live && agent.state !== 'working' && !this.ending && !this.ac.signal.aborted && ['step.start', 'thinking.start', 'text.delta', 'tool.call'].includes(ev.type)) this.launch(agent, 'bg');
+        if (ev.type === 'turn.end') {
+          agent.record({ type: 'turn.end' });
+          return;
+        }
+        this.agentEvent(agent, ev);
+      },
+      signal: this.ac.signal,
+      approve: agent.approve(),
+      workspace: root,
+      model: agent.model,
+      effort: null,
+      replyLang: resolveReplyLang(this.lang, this.lang),
+      harnessSession: agent.harnessSession,
+      onHarnessSession: (id) => (agent.harnessSession = id),
+      permission: this.mode(),
+      maxSteps: null,
+      system: harnessRules(this.lang, { kind: agent.kind, lease: this.lease }),
+      worker: null,
+      equipKit: swarmKit({ url: this.host.mcpUrl, token, env: agent.env }),
+      scratch: this.scratchFor(agent.id),
+      inbox: agent.inbox,
+      env: agent.env,
+    });
+    const done = Promise.resolve(running).then(
+      () => live.signal('exit'),
+      (err) => {
+        if (!this.ac.signal.aborted) live.error = live.error || String((err && err.message) || err);
+        live.signal('exit');
+      },
+    );
+    const how = await first;
+    if (how === 'bg') {
+      // the answer came, the background work runs on: the process stays until it ends or the Swarm does
+      agent.live = live;
+      this.procs.add(done);
+      done.finally(() => {
+        this.procs.delete(done);
+        if (agent.live === live) agent.live = null;
+        this.schedule();
+      });
+    }
+    return this.liveEnded(live);
+  }
+
+  // a harness turn has ended: an error it reported fails it (two in a row: the agent is out)
+  liveEnded(live) {
+    if (live.error && !this.ac.signal.aborted) throw new Error(live.error);
+  }
+
+  // a write of a Claude Code / Codex agent with its own tools (Write, Edit, apply_patch), before it is allowed
+  // (SwarmAgent.approve, D-2): in its working folder only where one of its tasks holds the path (covers); its
+  // scratch folder freely; another agent's folder, the shared branch's folder, the user's folder and .git never.
+  // Somewhere else, the session's approval decides as usual. The check and the write are not one step (the harness
+  // writes after the answer): what reaches the shared branch is still only what a task held when it finished (B-4).
+  // → null, or { why: 'covers' | 'fence', text }
+  async writeRefusal(agent, details) {
+    const op = details && details.op;
+    if (!op || op.kind !== 'write' || !Array.isArray(op.paths) || !this.place) return null;
+    const r = this.place.roots.get(agent.id);
+    const sc = this.scratch.get(agent.id);
+    const others = [...this.place.roots].filter(([id]) => id !== agent.id).map(([, x]) => x.wt);
+    if (this.place.int) others.push(this.place.int.path);
+    if (this.iso.repo) others.push(this.iso.repo);
+    if (this.iso.gitDir) others.push(this.iso.gitDir);
+    for (const p of op.paths) {
+      const abs = path.resolve(String(p));
+      if (sc && inside(sc, abs)) continue;
+      const rel = this.relOf(agent, abs);
+      if (!rel) {
+        if ((r && inside(r.wt, abs)) || others.some((d) => inside(d, abs))) {
+          this.emit({ type: 'swarm.fence', agent: agent.id, command: short(`write ${abs}`, 160), why: 'fence' });
+          return { why: 'fence', text: `you write only inside your own working folder (${r ? r.root : 'yours'}) and your scratch folder; ${abs} is not in them` };
+        }
+        continue;
+      }
+      if (GIT_PART.test(rel)) return { why: 'fence', text: "a path in .git is git's own: the app runs git" };
+      const key = this.keyOf(rel);
+      let ok = false;
+      for (const [task, h] of this.held) {
+        if (h.agent !== agent.id) continue;
+        if (await this.gate.withTask(task, () => this.gate.covers(task, h.epoch, key))) {
+          ok = true;
+          break;
+        }
+      }
+      if (!ok) return { why: 'covers', text: `none of your tasks holds ${rel}; call swarm_acquire first (the task's number and this path), then write it again` };
+    }
+    this.touch(agent);
+    return null;
+  }
+
+  // after a harness's command (Bash, PowerShell, Codex's shell): its line on the board, and the files it changed
+  // outside the agent's tasks (told after its next swarm_* result: the harness made the result, not us)
+  async harnessAfterTool(agent, ev) {
+    const call = agent.calls.get(ev.id);
+    agent.calls.delete(ev.id);
+    if (!call || !COMMAND_TOOLS.has(call.name)) return;
+    if (!ev.ok && /denied|declined/i.test(String(ev.summary || ''))) return;
+    let command = '';
+    try {
+      command = String(JSON.parse(call.args || '{}').command || '');
+    } catch {
+      command = '';
+    }
+    this.emit({ type: 'swarm.cmd', agent: agent.id, command: short(command, 160), ok: !!ev.ok, summary: short(ev.summary || '', 60) });
+    const more = await this.checkStrays(agent).catch(() => '');
+    if (more) agent.addNote('info', more.replace(/^\s*\[Swarm\]\s*/, '').trim());
+  }
+
   // an event of an agent's turn: its AGENT LOG; anything keeps its leases
   agentEvent(agent, ev) {
+    if (agent.harness) {
+      // (a command that printed its environment: the token never reaches the AGENT LOG)
+      ev = scrubToken(agent, ev);
+      if (ev.type === 'tool.call') agent.calls.set(ev.id, { name: ev.name, args: ev.args });
+      else if (ev.type === 'tool.result') this.harnessAfterTool(agent, ev).catch(() => {});
+    }
     agent.record(ev);
     agent.lastEventAt = Date.now();
     if (ev.type === 'tool.call' && ev.name !== 'swarm_board') agent.ops++;
@@ -1097,6 +1343,18 @@ export class Swarm {
         this.offered.get(agent.offer).add(agent.id);
       }
       agent.offer = null;
+    }
+    // its usage window is used up (a harness said so during the turn): it rests, and the tasks it held go back to
+    // the board for the others (D-4)
+    if (agent.heldUntil > Date.now() && !this.ac.signal.aborted && this.gate && !this.gate.broken) {
+      agent.state = 'held';
+      this.sayHeld(agent);
+      await this.releaseAll(agent, 'held').catch(() => {});
+      if (this.leader === agent.id) this.letOthersGo();
+      this.activity();
+      this.saveAgent(agent);
+      this.schedule();
+      return;
     }
     let state = agent.failures >= 2 ? 'error' : 'idle';
     if (!this.ac.signal.aborted && this.gate && !this.gate.broken && state === 'idle') {
@@ -1114,7 +1372,7 @@ export class Swarm {
     }
     if (failed && state === 'idle' && agent.failures === 1) this.emit({ type: 'swarm.agent', agent: agent.id, state: 'error', why: failed, again: true });
     agent.state = state;
-    if (agent.index === 0) this.letOthersGo();
+    if (this.leader === agent.id) this.letOthersGo();
     this.emit({ type: 'swarm.agent', agent: agent.id, state, turn: agent.turnN, ...(state === 'error' ? { why: agent.lastError } : {}) });
     this.activity();
     this.saveAgent(agent);
@@ -1157,12 +1415,15 @@ export class Swarm {
 
   async end(status) {
     this.ending = true;
-    // STOP or the time limit: the agents' turns end first (aborted), so nothing writes during the merge
-    if (this.turns.size) {
+    // STOP or the time limit: the agents' turns end first (aborted), so nothing writes during the merge. A Claude
+    // Code process that still runs for its background work ends the same way (its background work with it)
+    if (this.turns.size || this.procs.size) {
       this.ac.abort();
-      await Promise.race([Promise.allSettled([...this.turns]), sleep(STOP_WAIT)]);
+      await Promise.race([Promise.allSettled([...this.turns, ...this.procs]), sleep(STOP_WAIT)]);
     }
     this.over = true;
+    // the MCP tokens stop working (a late call of a harness gets 401)
+    this.host.tokens.revoke(this);
     this.cleanupListeners();
     // background commands (servers) stop before the merge: nothing writes while the result goes into the folder
     await this.bg.stopAll(this.stopped ? 'stop' : 'end').catch(() => {});

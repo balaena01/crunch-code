@@ -19,14 +19,24 @@
 //              (3 at most, one stopped, two stopped by the end). C leaves a change in a file B's task holds: put back
 //              when the shared branch comes in
 //   [agentsmd] B writes AGENTS.md (a built-in prohibition: the warning, even in FULL) and runs a command
+//   [bgkeep]   A starts two background commands (one runs until stopped, one ends after 8 s), then works on: a server
+//              stopped part-way must stop the first one at its next start
+// With Claude Code / Codex agents (stage 2; their side is in scripts/fixtures/fake-claude.mjs and fake-codex.mjs):
+//   [swarm-mix]   the mock (C) writes to A at once (a note reaching Claude Code while it works), then takes
+//                 "mock file", writes mock.txt and finishes it
+//   [swarm-bg]    the mock (B) posts work and holds it, waits until A (Claude Code, its background work still
+//                 running) is idle, writes to A, and waits for A's answer (A is woken on its running process)
+//   [swarm-limit] the mock (B) waits for A's task to come back on the board (A's window is used up), then does it
 import fs from 'node:fs';
 import path from 'node:path';
 
 const STEP = () => (Number(process.env.CRUNCH_MOCK_SPEED) ? 20 : 120);
-const STORIES = ['mail', 'wake', 'reclaim', 'you', 'chatter', 'slow', 'limit', 'empty', 'cmd', 'agentsmd'];
+const STORIES = ['mail', 'wake', 'reclaim', 'you', 'chatter', 'slow', 'limit', 'empty', 'cmd', 'agentsmd', 'bgkeep'];
 const WIN = process.platform === 'win32';
 
 function storyOf(goal) {
+  const h = String(goal || '').match(/\[swarm-(mix|bg|limit)\]/);
+  if (h) return { mix: 'mix', bg: 'bgwake', limit: 'held' }[h[1]];
   const m = String(goal || '').match(/\[([a-z]+)\]/);
   return m && STORIES.includes(m[1]) ? (m[1] === 'limit' ? 'slow' : m[1]) : 'basic';
 }
@@ -411,6 +421,23 @@ const PLAYS = {
     return c.say('nothing for me');
   },
 
+  async bgkeep(c, sw, n) {
+    if (c.me === 'A' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_post', { title: 'keep running' });
+      await c.call('swarm_claim', { task: 1 });
+      await c.call('swarm_start', { task: 1 });
+      await c.cmd({ command: 'node -e "setInterval(function(){},1000)"', background: true });
+      // (outside the run's folder: a test points its record at another process, and it must not hold the worktree)
+      await c.cmd({ command: 'cd .. && cd .. && node -e "setTimeout(function(){},8000)"', background: true });
+      for (let i = 0; i < 6000; i++) await c.step(1);
+      return c.say('done');
+    }
+    await c.call('swarm_board');
+    await c.call('swarm_done');
+    return c.say('nothing for me');
+  },
+
   async agentsmd(c, sw, n) {
     sw.mockNotes = sw.mockNotes || {};
     if (c.me === 'A' && n === 1) {
@@ -436,6 +463,78 @@ const PLAYS = {
     return c.say('nothing for me');
   },
 };
+
+// the id of the task with this title, or null
+const idOf = (sw, title) => {
+  const hit = [...sw.tasks.entries()].find(([, m]) => m.title === title);
+  return hit ? hit[0] : null;
+};
+const nothing = async (c) => {
+  await c.call('swarm_board');
+  await c.call('swarm_done');
+  return c.say('nothing for me');
+};
+// one task, start to finish: its one file written
+async function doTask(c, id, file, summary) {
+  await c.call('swarm_claim', { task: id });
+  await c.call('swarm_start', { task: id });
+  await c.call('swarm_acquire', { task: id, paths: [file] });
+  await c.write(file, `${summary}\n`);
+  await c.call('swarm_finish', { task: id, ok: true, summary });
+}
+
+Object.assign(PLAYS, {
+  async mix(c, sw, n) {
+    if (n !== 1) return nothing(c);
+    await c.call('swarm_say', { to: 'A', text: 'hello A, C is here' });
+    await c.call('swarm_board');
+    let id = idOf(sw, 'mock file');
+    for (let i = 0; i < 100 && !id; i++) {
+      await c.step(1);
+      id = idOf(sw, 'mock file');
+    }
+    if (id) await doTask(c, id, 'mock.txt', 'from the mock');
+    await c.call('swarm_done');
+    return c.say('done');
+  },
+
+  async bgwake(c, sw, n) {
+    if (n !== 1) return nothing(c);
+    sw.mockNotes = sw.mockNotes || {};
+    await c.call('swarm_board');
+    await c.call('swarm_post', { title: 'wait for A' });
+    const id = idOf(sw, 'wait for A');
+    await c.call('swarm_claim', { task: id });
+    await c.call('swarm_start', { task: id });
+    // A answered, and its process still runs for its background work: A counts as idle
+    for (let i = 0; i < 400 && !(sw.agent('A').state === 'idle' && sw.agent('A').live); i++) await c.step(1);
+    sw.mockNotes.aLive = !!sw.agent('A').live;
+    await c.call('swarm_say', { to: 'A', text: 'are you there?' });
+    let heard = '';
+    for (let i = 0; i < 400 && !heard; i++) {
+      await c.step(1);
+      heard = c.takeNotes();
+    }
+    sw.mockNotes.heard = heard;
+    await c.call('swarm_finish', { task: id, ok: true, summary: heard ? 'A answered' : 'no answer from A' });
+    await c.call('swarm_done');
+    return c.say('done');
+  },
+
+  async held(c, sw, n) {
+    if (n !== 1) return nothing(c);
+    await c.call('swarm_board');
+    // A's task comes back on the board when A rests (its usage window is used up)
+    let id = null;
+    for (let i = 0; i < 400 && !id; i++) {
+      await c.step(1);
+      id = [...sw.tasks.keys()].find((k) => !sw.held.has(k) && !(sw.tasks.get(k) || {}).final) || null;
+    }
+    if (id) await doTask(c, id, 'work.txt', 'done for A');
+    await c.call('swarm_done');
+    return c.say('done');
+  },
+});
 
 export async function runMockSwarmTurn(swarm, agent, { why, notes, signal }) {
   const c = context(swarm, agent, signal);
