@@ -122,7 +122,7 @@
     {
       "id": "p-566d19",
       "text": "ファイルの書き換えを node -e・sed -i・cat >> などのコマンドで行わない（編集ツールを使う）。",
-      "enabled": true,
+      "enabled": false,
       "commands": [
         "sed -i *",
         "cat > *",
@@ -142,7 +142,7 @@
         "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296"
       },
       "by": "suggested",
-      "updatedAt": "2026-12-01T13:20:16.549Z"
+      "updatedAt": "2026-12-02T23:02:33.314Z"
     },
     {
       "id": "p-f64c34",
