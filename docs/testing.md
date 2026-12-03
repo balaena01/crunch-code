@@ -49,7 +49,22 @@ node scripts/readme-shots.mjs --out <作業場所>     # 別のフォルダに�
 - 画面が変わっていない画像は撮り直さない（git に同じような画像が増えるため）。撮り直したら画像を開いて中身を確かめ、README と `docs/guide/` の alt の文が合っているかも見る。
 - 終わりのコード: 0 書けた、1 書けない画像があった（画像ごとに理由を出す）、2 オプションの間違い、3 ポートを断った・使われている、4 ブラウザがない。
 
-GitHub では push のたびに `npm test` と `npm run sweep` が走る（`.github/workflows/test.yml`）。`npm run sweep` は偽の AI と使い捨てのデータフォルダで自分のサーバーを立てるので、本物の設定やモデルには触らない。`SWEEP_ONLY=guild,options` で画面を絞れて、`SWEEP_CSS="..."` でわざと崩した CSS を足して、検査が崩れを見つけることを確かめられる。`SWEEP_LANG=en`（または `ja`）で画面の言語を決められる。決めないときはブラウザの言語になる（CI は英語、日本語の Windows は日本語）。英語の単語は途中で折り返せないので、狭い所で先に押しつぶされる。画面を直したときは、英語でも通すこと。字の幅に余裕があるかは、`SWEEP_CSS='body * { letter-spacing: 0.1em !important; }'` で字の間を広げて確かめられる。
+GitHub の CI は2つのワークフローに分かれている。
+
+- `.github/workflows/test.yml`: ブランチへの push と pull request のたびに、Linux で次の順に動く。タグの push では動かない。
+  1. `node scripts/kernel-release.mjs place`: `kernel/release.json` で pin したカーネル（Linux 用）を、リポジトリのリリースから `gh` で取ってくる（その run のトークン `GH_TOKEN` を使う）。pin がこのソースのもので、SHA-256 が合うときだけ、ビルドと同じ場所（`kernel/.lake/build/bin/`）に置く。合わないときは警告を出して、カーネルなしで進む。
+  2. `npm test`（カーネルがあれば `kernel-test.mjs` も動く）。
+  3. `node scripts/server-test.js --orch`（RAID と Swarm。カーネルがないと、カーネルの確認と Swarm の確認は飛ばす）。
+  4. `npm run sweep`。
+- `.github/workflows/kernel.yml`: カーネルに関わるファイルが変わった push と pull request のときだけ、Linux・Windows・Mac で動く。Actions の画面から手で動かすこともできる（`workflow_dispatch`）。
+  - 関わるファイル: `kernel/**`（Lean のソース・`lean-toolchain`・`lakefile.lean`・`lake-manifest.json`・`release.json`）、`.gitattributes`（カーネルのファイルの改行）、`server/kernel/**`（指紋 `sourceHash`・カーネルの起動と形式・RAID と Swarm のゲート）、`scripts/kernel-*.mjs`、`kernel.yml` 自身。
+  - 中身: `lake build`、`kernel-release.mjs verify`、`kernel-test.mjs`。Linux では、ビルドしたものが pin したカーネルと違うとき（カーネルのソースが変わったとき）と、手で動かしたときだけ `server-test.js --orch` も流す。pin がこのソースのものなら、`verify` でビルドと pin が同じバイトだと分かっていて、`test.yml` が同じカーネルで流しているため。
+- どちらも、同じブランチに新しい push が来たら古い run を止める（`concurrency`）。
+- 1回の push の分数の目安（非公開のリポジトリの数え方: Linux 1倍・Windows 2倍・Mac 10倍、ジョブごとに分を切り上げ。2026-12-03 の実行の時間から）:
+  - カーネルが変わらないとき: 約 15 分（`test.yml` だけ）。
+  - 変わったとき: 約 41〜44 分（`test.yml` の約 15 分に、`kernel.yml` の Mac 約 20 分・Windows 約 4〜6 分・Linux 約 2〜3 分）。
+
+`npm run sweep` は偽の AI と使い捨てのデータフォルダで自分のサーバーを立てるので、本物の設定やモデルには触らない。`SWEEP_ONLY=guild,options` で画面を絞れて、`SWEEP_CSS="..."` でわざと崩した CSS を足して、検査が崩れを見つけることを確かめられる。`SWEEP_LANG=en`（または `ja`）で画面の言語を決められる。決めないときはブラウザの言語になる（CI は英語、日本語の Windows は日本語）。英語の単語は途中で折り返せないので、狭い所で先に押しつぶされる。画面を直したときは、英語でも通すこと。字の幅に余裕があるかは、`SWEEP_CSS='body * { letter-spacing: 0.1em !important; }'` で字の間を広げて確かめられる。
 
 `scripts/server-test.js` は、一時ワークスペースで書き込み・置換・コマンド実行・ワークスペース外の拒否・危険コマンドの判定を確かめる。続けてモックサーバーに添付ファイルと画像付きのターンを送り、承認に「許可、拒否」と答えて両方の流れを検証する。さらに次の項目を確かめる。
 
@@ -183,11 +198,12 @@ node scripts/perf.mjs --base /tmp/crunch-before --only idle-phone,turn-phone
 - `server-test.js` のオーケストレーターの確認の最後で、カーネルがあれば、全部の RAID の記録を見て「断られた操作が0・最後の状態が RAID と同じ」を確かめる。スケジューラーの依存チェックをわざと外すと、カーネルが `depsNotMet` で断り、このテストが落ちることを確かめた。
 - enforced モード（`server-test.js`）: 通常（ワーカーはカーネルの「はい」で始まり、書き込みは `covers` で確かめ、マージは記録される）・カーネルなし（ワーカーを1つも始めずに止まる）・途中で落ちる（止まり、マージしない）・黙ったワーカー（期限切れで取り戻して止める）。カーネルの故障は `CRUNCH_TEST_HOOKS=1` のときだけ効く `DATA_DIR/test-kernel-fault` で起こす。
 - Replay: 記録した全 run（`runs/<run>/kernel.jsonl`）を新しいカーネルに流し直し、答えが全部同じかを確かめる（`scripts/kernel-replay.mjs`）。
-- CI の kernel ジョブ（Linux・Windows・Mac）は、自分でビルドしたものが `kernel/release.json` で pin したリリースのファイルと1バイトも違わないかを `scripts/kernel-release.mjs verify` で確かめる。
+- CI の kernel ジョブ（`.github/workflows/kernel.yml`。Linux・Windows・Mac。カーネルに関わるファイルが変わったときだけ）は、自分でビルドしたものが `kernel/release.json` で pin したリリースのファイルと1バイトも違わないかを `scripts/kernel-release.mjs verify` で確かめる。
+- `test.yml` は、pin したカーネルを `scripts/kernel-release.mjs place` で置いてから、`npm test` と `server-test.js --orch` を流す。手元で Lean なしにカーネルを使うときも同じコマンドが使える（すでにビルドがあれば何もしない）。
 
 ## オーケストレーター
 
-- `node scripts/server-test.js --orch` で、オーケストレーターの確認だけを動かす。
+- `node scripts/server-test.js --orch` で、オーケストレーターの確認だけを動かす（`npm test` には入っていない。CI では `test.yml` が `npm test` のあとに流す）。
 - `CHECK_LIVE=1` を付けると、落ちた確認をその場で1行ずつ出す（途中で例外で止まったときに、それまでに落ちたものが分かる）。
 - 一時的な git リポジトリと、偽の Claude Code / Codex を使う。
 - モックの動きは、指示の中の印で決める: `[tasks: research, implement*2, review]` `[conflict]` `[fail:t2@1]` `[hang:t1]` `[file:t2=app.txt]` `[badjson]` `[commit:Add the login form]`（計画役が英語のコミットの題を書く。印がなければ書かない）。

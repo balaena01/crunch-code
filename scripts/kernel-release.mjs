@@ -10,6 +10,12 @@
 //                                                 the release line to site/changelog.json
 //   node scripts/kernel-release.mjs verify        CI: this machine's build must be byte-identical to the
 //                                                 pinned file (when the pin is for this source)
+//   node scripts/kernel-release.mjs place         CI (test.yml): the pinned kernel for this machine, put where
+//                                                 a build would be (kernel/.lake/build/bin), so the tests run
+//                                                 with the kernel without Lean. Only when the pin is for this
+//                                                 source and the SHA-256 matches; otherwise a warning, exit 0
+//                                                 (the tests then run without a kernel; kernel.yml builds and
+//                                                 tests a changed kernel)
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,7 +69,23 @@ if (cmd === 'status') {
     }
     console.log(`ok   ${r.tag} ${r.files[PLATFORM].name} is byte-identical to the build from this source (${h.slice(0, 12)})`);
   }
+} else if (cmd === 'place') {
+  const built = path.join(ROOT, 'kernel', '.lake', 'build', 'bin', EXE);
+  if (fs.existsSync(built)) {
+    console.log(`ok   a kernel is there already: ${path.relative(ROOT, built)}`);
+  } else {
+    // fetchKernel: only the pin for this source, only with the pinned SHA-256 (server/kernel/index.js)
+    const r = await fetchKernel({ log: (m) => console.log(m) });
+    if (!r.path) {
+      console.log(`::warning::the tests run without a kernel: ${r.why}`);
+    } else {
+      fs.mkdirSync(path.dirname(built), { recursive: true });
+      fs.copyFileSync(r.path, built);
+      fs.chmodSync(built, 0o755);
+      console.log(`ok   the pinned kernel is at ${path.relative(ROOT, built)}`);
+    }
+  }
 } else {
-  console.error('usage: kernel-release.mjs status | fetch | pin <tag> | verify');
+  console.error('usage: kernel-release.mjs status | fetch | pin <tag> | verify | place');
   process.exit(2);
 }
