@@ -4391,20 +4391,36 @@ const SHOP_STOPS = ['cr', 'max', 'offline', 'changed', 'leave'];
 const SHOP_PENTA = [0, 2, 4, 7, 9];
 const SHOP_KEYS = new Set([' ', 'Enter']);
 
+// How far (CSS px) the pointer may go outside the held button's box before the hold stops. The held button moves 2 px
+// (.up-buy.holding), so a press at its edge is never "outside" because of that.
+const SHOP_LEAVE_PX = 12;
 function bindShopHold(btn, u) {
   btn.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || btn.disabled) return;
     e.preventDefault(); // no text selection, no focus jump
-    // a touch is held by the button until released: let go of that, so leaving the button can end the hold
+    // The button keeps the pointer until it is released (mouse and touch alike), and leaving is measured from the
+    // pointer's own moves (pointermove below). The browser's boundary events were not enough: the held button moves
+    // 2 px, so a press at its top-left edge was "outside" at once, and a page shown at an emulated pixel ratio sent a
+    // pointerleave at a wrong place after a screenshot (the trailer's 4K recording)
     try {
-      btn.releasePointerCapture(e.pointerId);
+      btn.setPointerCapture(e.pointerId);
     } catch {
-      /* not captured */
+      /* no capture: pointerleave below stops it */
     }
     shopHoldStart(u, btn);
   });
+  btn.addEventListener('pointermove', (e) => {
+    if (!shopHold || shopHold.btn !== btn || !shopHold.down) return;
+    const r = btn.getBoundingClientRect();
+    const out = Math.max(r.left - e.clientX, e.clientX - r.right, r.top - e.clientY, e.clientY - r.bottom);
+    if (out > SHOP_LEAVE_PX) shopHoldRelease('leave');
+  });
   btn.addEventListener('pointerup', () => shopHoldRelease('release'));
-  btn.addEventListener('pointerleave', () => shopHoldRelease('leave'));
+  // only when the pointer is not captured (a captured one gets its pointerleave after the release)
+  btn.addEventListener('pointerleave', (e) => {
+    if (!btn.hasPointerCapture(e.pointerId)) shopHoldRelease('leave');
+  });
+  btn.addEventListener('lostpointercapture', () => shopHoldRelease('leave'));
   btn.addEventListener('pointercancel', () => shopHoldRelease('leave'));
   btn.addEventListener('contextmenu', (e) => e.preventDefault()); // a long press opens no menu
   btn.addEventListener('keydown', (e) => {
