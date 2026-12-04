@@ -1,6 +1,6 @@
 ---
 name: skill-guard-probe
-description: ホームのスキルを守る判定（server/skills/guard.js の skillsHomeWrite）に、読むだけのコマンドの表と書くコマンドの表を通し、誤検知（読むだけなのに止める）と見逃し（書くのに通す）を件数で出す。判定や prohibit-match.js の commandWrites を直す前と後に使う。検査のスクリプトを毎回自分で書かずに scripts/guard-probe.mjs を使う。
+description: ホームのスキルを守る判定（server/skills/guard.js の skillsHomeWrite）に、読むだけのコマンドの表と書くコマンドの表を通し、誤検知（読むだけなのに止める）と見逃し（書くのに通す）を件数で出す。セッションに実際に出た禁則の警告を集め、最後のコミットと作業ツリーで判定し直して「前 → 後」で比べることもできる。判定や prohibit-match.js の commandWrites を直す前と後、「読むだけなのに警告が出た」と言われたときに使う。検査のスクリプトを毎回自分で書かずに scripts/guard-probe.mjs（表）と scripts/replay-warnings.mjs（実際の警告）を使う。
 metadata:
   crunch-icon: "🛡"
 ---
@@ -52,7 +52,56 @@ metadata:
 
 4. 外れが 0 になったら、表に足したケースのうち大事なものを、リポジトリのサーバーのテスト（スキルの検査をしているファイル `skills-checks.mjs`）に移すか、移すかどうかをユーザーに聞く。最後に run-tests スキルの手順で、サーバーのテストを流して確かめる。
 
+## 実際の警告で確かめる
+
+ユーザーが「読むだけなのに警告が出た」と言ったときや、判定を直したあとに使う。表のケースだけでは、実際に止まったコマンドの形（PowerShell、長い `&&` のつながり、heredoc など）を全部は再現できない。`scripts/replay-warnings.mjs` は、セッションのログ（データフォルダの `sessions/*.json` だけ）から警告を集め、2つのコピーのリポジトリで判定し直す。判定は子プロセスで、使い捨てのデータフォルダを `CRUNCH_DATA_DIR` にして行う。警告の中のホームフォルダのパス（`C:\Users\…`、`C:/Users/…`、`/c/Users/…`）は、その使い捨てのフォルダに置き換えてから判定する。
+
+作業場所（scratch）を `$S` とする。リポジトリの中に何も作らない。
+
+1. 警告を集める。`--since` でその日から後だけにする。
+
+   ```
+   node scripts/replay-warnings.mjs collect --since 2026-12-04 --out $S/warnings.json
+   ```
+
+   警告ごとに `n`（番号）、`session`、`harness`、`workspace`、`answer`、`op`（判定に渡す形）が入る。`answer` は、ユーザーの答え: `once`（その1回だけ通した）、`stopped`（止めた）、`fixed`、`none`（答えていない）。
+   - 既定ではホームのスキルの禁則（`builtin:skills`）の警告だけ。ほかの禁則も見るときは `--item all`。ただし判定し直すのは `skillsHomeWrite` だけ。
+   - `op.dialect` はハーネスで決まる（Claude Code と Codex は `posix`、ACP のエージェントは `both`、Crunch Code 自身のループは Windows で `cmd`）。違うときは warnings.json の中で直す。
+
+2. 正解を付ける。
+
+   ```
+   node scripts/replay-warnings.mjs cases --warnings $S/warnings.json --out $S/cases.json
+   ```
+
+   `want` の最初の値は `answer` から決めた推測（`once` → `read`、`stopped` → `write`）で、`"guess": true` が付く。1件ずつコマンドを読み、本当にホームのスキルに書くなら `write`、読むだけなら `read` に直して `guess` を消す。見たい件だけにするときは `--pick 2,3,18`。ユーザーが通した警告でも、本当に書くコマンドなら `write` にする。
+
+3. 最後のコミットのコピーを作る（`git archive`）。
+
+   ```
+   node scripts/replay-warnings.mjs head-copy --repo . --out $S/head
+   ```
+
+   `--out` は空のフォルダか、まだ無いフォルダ。リポジトリの中は指定できない。
+
+4. 同じ warnings.json と cases.json で、前（コピー）と後（作業ツリー）を判定し直す。
+
+   ```
+   node scripts/replay-warnings.mjs judge --before $S/head --after . --warnings $S/warnings.json --cases $S/cases.json
+   ```
+
+   出力:
+   - `warnings still stopped`: 今も止まる警告の数（前 -> 後）
+   - `FALSE HITS (cases)`、`MISSES (cases)`: 正解を付けた件の誤検知と見逃し（前 -> 後）
+   - `rows that got worse`: 前は正しく、後で外れた件。`#番号` は warnings.json の `n`
+   - `changed verdicts`: 判定が変わった全部の件（`stop -> pass` など）
+
+   終了コードは、悪くなった件が無く、後の誤検知と見逃しが 0 なら 0。`still guesses` が出ていたら、正解を付け終わっていない。
+   直したい件が `pass` になり、ほかの件が変わっていないことを確かめる。直しても止まる件は、コマンドを `{D}` に書き換えて `--table` 用の表に入れ、上の「手順」の 2〜3 で原因を絞る。
+
 ## しないこと
+
+- warnings.json・cases.json・結果の JSON には本物のパスとユーザー名が入る。作業場所の外（リポジトリ、表のファイル、サーバーのテスト）に、そのまま写さない。表に移すときは `{D}` に書き換える。
 
 - `CRUNCH_DATA_DIR` を付けずに `server/skills/guard.js` を自分で import しない。本物の `~/.crunch-code` を指す。
 - `server/index.js` を import しない。

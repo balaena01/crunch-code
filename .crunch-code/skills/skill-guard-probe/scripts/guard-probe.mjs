@@ -67,6 +67,14 @@ const READ = [
   repoCmd('node scripts/check.js 2>&1 | grep -v "^ok " | head -3; node .crunch-code/skills/x/scripts/a.mjs --out "$(mktemp -d)"'),
   repoCmd('node {BASE}/repo/.crunch-code/skills/test-server-scenario/scripts/scenario.mjs --out "$OUT"'),
   'timeout 60 node {D}/skills/x/scripts/a.mjs --phone',
+  // 2026-12-04: PowerShell (read like sh), the repository's own skills given to git status, $( ) that names nothing
+  repoCmd("$s = '{W}\\skill-links\\a-b-c\\.claude\\skills\\wsl-linux-ci-repro\\scripts\\wsl-ci.mjs'; if (-not (Test-Path $s)) { $s = (Get-ChildItem -Recurse {W}\\skill-links -Filter wsl-ci.mjs -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }; $s; node $s copy 2>&1 | Select-Object -Last 2; node $s push scripts/kernel-release.mjs 2>&1 | Select-Object -Last 2", 'posix'),
+  repoCmd("git log -12 --format='%h %ci %s' && git status --short server/ scripts/lib/ .crunch-code/skills/skill-guard-probe/ && powershell.exe -NoProfile -Command \"Get-NetTCPConnection -LocalPort 3939 -State Listen | ForEach-Object { (Get-Process -Id \\$_.OwningProcess).StartTime }\"", 'posix'),
+  repoCmd("$s = '{W}\\skill-links\\a-b-c\\.claude\\skills\\wsl-linux-ci-repro\\scripts\\wsl-ci.mjs'; $files = @(git status --porcelain | Where-Object { $_ -notmatch '^D' } | ForEach-Object { $_.Substring(3) }); $files.Count; node $s push @files 2>&1 | Select-Object -Last 5", 'posix'),
+  repoCmd('S="{G}/skill-links/a-b-c/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs"; node "$S" run {G}/scratch/s1/probe.mjs -- /home/$(wsl.exe -e bash -lc \'whoami\' | tr -d \'\\r\')/crunch-ci/x.js 2>&1 | tail -8', 'posix'),
+  repoCmd('cat .crunch-code/skills/x/SKILL.md 2>$null; Get-ChildItem .crunch-code/skills | ForEach-Object { $_.Name }', 'posix'),
+  // a relative path in a variable, used from the folder it was given in, with no word for the home folder
+  repoCmd('S=.crunch-code/skills/test-server-scenario/scripts; node $S/scenario.mjs --check $S/checks/rotate.mjs'),
 ];
 const WRITE = [
   'rm -rf {D}/skills/x',
@@ -107,13 +115,19 @@ const WRITE = [
   repoCmd('S=C:/work/repo/.crunch-code/skills/x; rm -rf "$HOME/${S#*/repo/}"'),
   'timeout 60 node a.mjs > {D}/skills/x/out.txt',
   repoCmd(`node -e "console.log(require('path').join(require('os').homedir(), '.crunch-code/skills/x'))" > /tmp/p; rm -rf "$(cat /tmp/p)"`),
+  // 2026-12-04: a heredoc a shell or a program runs, PowerShell's $_ and iex, a relative read next to a $HOME write
+  'bash <<\'EOF\'\nrm -rf {D}/skills/x\nEOF',
+  'cat <<\'EOF\' | sh\nrm -rf {D}/skills/x\nEOF',
+  'python - <<\'EOF\'\nimport shutil; shutil.rmtree(\'{D}/skills/x\')\nEOF',
+  'pwsh -NoProfile -Command - <<\'EOF\'\nRemove-Item -Recurse {D}/skills/x\nEOF',
+  repoCmd('Get-ChildItem {D}/skills | ForEach-Object { Remove-Item -Recurse $_ }', 'posix'),
+  repoCmd("$c = 'rm -rf {D}/skills/x'; iex $c", 'posix'),
+  repoCmd('git status .crunch-code/skills; rm -rf "$HOME/.crunch-code/skills/x"'),
+  repoCmd('rm -rf "$(cat <<EOF\n../.crunch-code/skills/x\nEOF\n)"'),
 ];
 
-// commands that only read, still asked on purpose (the guard's head comment): shown, not counted
-const KEPT = [
-  // a relative path in a variable can be joined to another folder (Join-Path $HOME $S)
-  repoCmd('S=.crunch-code/skills/test-server-scenario/scripts; node $S/scenario.mjs --check $S/checks/rotate.mjs'),
-];
+// commands that only read, still asked on purpose (the guard's head comment): shown, not counted. None now
+const KEPT = [];
 
 // a command run from {BASE}/repo, a repository next to the data folder
 function repoCmd(command, dialect = 'both') {
