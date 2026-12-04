@@ -292,3 +292,21 @@ The user guide is in English; the developer documents after it are in Japanese.
 
 - Bugs and ideas: open one from [Issues](https://github.com/balaena01/crunch-code/issues/new/choose). Japanese or English is fine.
 - Security holes: do not open an issue. Report them privately, as [SECURITY.md](SECURITY.md) says.
+
+## Support Crunch Code
+
+**Fund the dev, not the casino.**
+
+Crunch Code is free, and it stays free. If it helps you, you can support its development on [GitHub Sponsors](https://github.com/sponsors/balaena01).
+
+Cr is play money: real money buys nothing in the game.
+
+| Plan | Per month | What you get |
+|---|---|---|
+| Adventurer | $3 | A sponsor badge on GitHub |
+| Guild Member | $10 | Your name in the app's credits (from the next version) |
+| Guild Master | $25 | Your name on a monster in the ARENA (from the next version) |
+| Legendary Patron | $100 | Your name or logo on the website |
+| Corporate Sponsor | $500 | Your logo on the website and in this README |
+
+A sponsor gets honour and a name, nothing else. The app never checks who is a sponsor: there are no accounts and no telemetry.

@@ -10,12 +10,12 @@
   // ── the trailer's YouTube video ids: the one place to put them (docs/website.md "トレーラー") ──
   // en / ja: the id for each language of the page (the part after "v=" in a YouTube URL). One alone is used for both.
   // Both empty: the trailer section and its button stay hidden. To try the section: ?trailer=<id>
-  const TRAILER = { en: '', ja: '' };
+  const TRAILER = { en: 'MCHPUhM2Cc8', ja: 'LIe-GXS58Eo' };
 
   // ── GitHub Sponsors: the one place for its URL (docs/website.md "支援（GitHub Sponsors）") ──
   // Put the page's URL here once GitHub has approved it (https://github.com/sponsors/<name>).
   // Empty: the SUPPORT section and the footer's "Support" link stay hidden. To try them: ?sponsor=1
-  const SPONSOR_URL = '';
+  const SPONSOR_URL = 'https://github.com/sponsors/balaena01';
 
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];

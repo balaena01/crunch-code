@@ -286,3 +286,21 @@ Crunch Code 自身は何も集めない。通信する先は [docs/guide/privacy
 
 - 不具合と要望: [Issues](https://github.com/balaena01/crunch-code/issues/new/choose) に書く。日本語でも英語でもよい。
 - セキュリティの穴: Issue には書かない。[SECURITY.md](SECURITY.md) のとおり、非公開で報告する。
+
+## 支援
+
+**カジノより、開発者に課金を。**
+
+Crunch Code は無料で、これからも無料。役に立ったら、[GitHub Sponsors](https://github.com/sponsors/balaena01) で開発を応援できる。
+
+ゲームの Cr は遊びのお金で、本物のお金では何も買えない。
+
+| プラン | 月額 | 見返り |
+|---|---|---|
+| Adventurer | $3 | GitHub のスポンサーバッジ |
+| Guild Member | $10 | アプリのクレジットに名前（次の版から） |
+| Guild Master | $25 | ARENA のモンスターに名前（次の版から） |
+| Legendary Patron | $100 | サイトに名前かロゴ |
+| Corporate Sponsor | $500 | サイトとこの README にロゴ |
+
+見返りは、名誉と名前の掲載だけ。アプリは、支援者かどうかを確かめない。アカウントもテレメトリーもない。
