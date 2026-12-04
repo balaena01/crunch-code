@@ -106,30 +106,17 @@ AI がモデルの返事を待つ・考える・書く・ツールを使う、�
 
 GameMaster に頼むと、セッションを作り、指示を送り、見張り、報告を読む。セッションが終わる・失敗する・ユーザーを待つと、GameMaster は自分で起きる。
 
-BOSS に答えるのは、いつもユーザー。GameMaster が動かすセッションの BOSS は、GameMaster のチャットにカードで出る。カードには GameMaster の見立てが 1〜3 行付く。そのセッションへ移らずに、カードで「許可」か「やめる」を選ぶ。
+指示は RAID でも送れる。合うワークフローがあれば、それも使う。既定では、PARTY SELECT でユーザーがチームを確かめてから始まる。登録していないフォルダの仕事なら、そのフォルダを登録する。別の AI に切り替えても、前の会話を引き継ぐ。
 
-セッションの削除とサーバーの再起動は、どのモードでも毎回聞く。
+答えるのは、いつもユーザー。GameMaster が動かすセッションの BOSS・LOOT・スキルの候補は、GameMaster のチャットにカードで出る。BOSS のカードには、GameMaster の見立てが 1〜3 行付く。そのセッションへ移らずに、カードで答える。
 
-[チャットのカード](docs/guide/gamemaster.md#チャットのカード-待っているものにここで答える) · [詳しく →](docs/guide/gamemaster.md)
+フォルダの登録・サーバーの再起動・PARTY の AUTO と SWARM は、どのモードでも毎回聞く。セッションの削除は、まとめて 1 回だけ聞く。その ALL を押すと、そのターンが終わるまで、ほかの削除も聞かずに通す。
+
+[チャットのカード](docs/guide/gamemaster.md#チャットのカード-待っているものにここで答える) · [RAID](docs/guide/gamemaster.md#partyraidswarmで送る) · [詳しく →](docs/guide/gamemaster.md)
 
 </td>
 <td width="50%">
-
-```text
-YOU  ログインのバグを直して
-GM   セッションを作った · #2 login-fix
-GM   指示を送った · #2
-GM   カードに見立てを書いた · #2
-
-SHELL DRAGON · run_command
-#2 login-fix · Claude Code
-$ npm test -- login
-GameMaster の見立て
-  自分のフォルダでテストを動かすだけ
-  フォルダの外には書かない
-[ 許可 ]  [ やめる ]  [ 開く ]
-```
-
+  <a href="docs/guide/gamemaster.md#チャットのカード-待っているものにここで答える"><img src="docs/images/feature-gamemaster.png" alt="GameMaster のチャット（英語の画面）。頼み、作ったセッションと送った指示の行、報告で起きたところ、作ったセッションの SHELL DRAGON のカードと、GameMaster の見立て 2 行、Allow・Deny・Open のボタン" width="100%" /></a>
 </td>
 </tr>
 <tr>
@@ -147,7 +134,7 @@ Gemini CLI は最後に並ぶ。2026 年 6 月から、API キーでしか使え
 
 </td>
 <td width="50%">
-  <a href="docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす"><img src="docs/images/feature-harness.png" alt="OPTIONS → MODELS の連携ハーネス。Claude Code・Codex・Grok Build・Gemini CLI のログイン状態とモデル" width="100%" /></a>
+  <a href="docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす"><img src="docs/images/feature-harness.png" alt="OPTIONS → MODELS の連携ハーネス。Claude Code・Codex・Grok Build のログイン状態・モデル・USAGE の読み方と、その下に Antigravity（試用）" width="100%" /></a>
 </td>
 </tr>
 <tr>
@@ -211,7 +198,7 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 
 ### Cr・SHOP・RECORDS
 
-行の確定、AI の出力、ツールの成功、ARENA のタップで Cr が入る。Cr は SHOP で使う。RECORDS で、GOALS（達成目標）・STATS・TOOL DEX（使ったツールのカード）を見る。
+行の確定、AI の出力、ツールの成功、ARENA のタップで Cr が入る。Cr は SHOP で使う。買うボタンを押し続けると買い続け、長く押すほど速くなる。RECORDS で、GOALS（達成目標）・STATS・TOOL DEX（使ったツールのカード）を見る。
 
 [詳しく →](docs/guide/game.md#インクリメンタル要素)
 

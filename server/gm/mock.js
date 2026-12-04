@@ -2,7 +2,9 @@
 // same tools a real model would (server/gm/tools.js through the turn's extra tools), chosen by a mark in the prompt:
 //   [gm-create]        creates a session "child" (edit) and sends it "[img:README.md] look" (a quick turn, no BOSS)
 //   [gm-boss]          creates a session "boss child" and sends it "[skill-repeat] boss" (it waits for a BOSS)
-//                      (title="…" in the prompt names the session instead, task="…" is sent instead: for screenshots)
+//                      (title="…" in the prompt names the session instead, task="…" is sent instead: for screenshots;
+//                      also for screenshots: say="…" is this turn's answer, note="line|line" is the reading the next
+//                      notice turn writes on the card, and then="…" is that notice turn's answer)
 //   [gm-full]          creates a session in FULL ACCESS (the user is asked)
 //   [gm-delete:<n>]    deletes session #n (the user is asked)
 //   [gm-delete-many:<n>:<m>:…]   deletes them with one session_delete (ids: one question for all)
@@ -38,10 +40,18 @@ const sleep = (ms, signal) =>
     if (signal) signal.addEventListener('abort', () => (clearTimeout(t), resolve()), { once: true });
   });
 
+// a screenshot's words for the next notice turn ([gm-boss] with note= / then=): one at a time, used once
+let staged = null;
+
 export async function runMockGm({ prompt, tools, emit, signal }) {
   const byName = new Map(tools.map((x) => [x.def.function.name, x]));
   let n = 0;
   const lines = [];
+  const notice = /\[Crunch Code → GameMaster\]/.test(prompt);
+  const shot = notice ? staged : null;
+  if (notice) staged = null;
+  // the answer a screenshot asks for, instead of the quoted tool results
+  const said = notice ? (shot && shot.then) || '' : /\[gm-boss\]/.test(prompt) ? (prompt.match(/say="([^"]{1,300})"/) || [])[1] || '' : '';
   const call = async (name, args = {}) => {
     const id = `gm${++n}`;
     emit({ type: 'tool.call', id, name, args: JSON.stringify(args) });
@@ -60,9 +70,9 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
   };
   emit({ type: 'turn.start' });
   emit({ type: 'step.start', step: 1 });
-  emit({ type: 'text.delta', text: 'GameMaster (mock). ' });
+  if (!said) emit({ type: 'text.delta', text: 'GameMaster (mock). ' });
   const mark = (re) => re.exec(prompt);
-  if (/\[Crunch Code → GameMaster\]/.test(prompt)) {
+  if (notice) {
     for (const m of prompt.matchAll(/session_read (\S+?)\./g)) await call('session_read', { id: m[1] });
     if (/waits for the user/.test(prompt)) {
       const list = await call('boss_list');
@@ -70,15 +80,22 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
       const ses = /"session":\{"n":(\d+)/.exec(list.output);
       if (items && ses) {
         await call('boss_detail', { id: `#${ses[1]}`, item: items[1] });
-        await call('boss_note', { id: `#${ses[1]}`, item: items[1], note: 'mock reading: it runs one command in its own folder.\nNothing outside the folder is written.' });
+        const note = shot && shot.note ? shot.note.split('|').join('\n') : 'mock reading: it runs one command in its own folder.\nNothing outside the folder is written.';
+        await call('boss_note', { id: `#${ses[1]}`, item: items[1], note });
       }
     }
   } else if (mark(/\[gm-create\]/) || mark(/\[gm-boss\]/)) {
     const boss = /\[gm-boss\]/.test(prompt);
     const named = (prompt.match(/title="([^"]{1,60})"/) || [])[1];
     const task = (prompt.match(/task="([^"]{1,200})"/) || [])[1];
+    if (boss) {
+      const note = (prompt.match(/note="([^"]{1,400})"/) || [])[1];
+      const then = (prompt.match(/then="([^"]{1,300})"/) || [])[1];
+      if (note || then) staged = { note: note || '', then: then || '' };
+    }
     const c = json(await call('session_create', { title: named || (boss ? 'boss child' : 'child'), permission: 'edit' }));
-    if (c.id) await call('session_send', { id: c.id, text: task || (boss ? '[skill-repeat] boss' : '[img:README.md] look') });
+    // a screenshot's turn (say=) names the session as a model writes it (#n); tests keep its id
+    if (c.id) await call('session_send', { id: said && c.n ? `#${c.n}` : c.id, text: task || (boss ? '[skill-repeat] boss' : '[img:README.md] look') });
   } else if (mark(/\[gm-party\]/)) {
     const arg = (k) => (prompt.match(new RegExp(`\\b${k}=([^\\s"]+)`)) || [])[1] || '';
     const named = (prompt.match(/title="([^"]{1,60})"/) || [])[1];
@@ -170,9 +187,9 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
   }
   await sleep(20, signal);
   if (signal && signal.aborted) return;
-  const answer = `done.\n${lines.join('\n')}`;
+  const answer = said || `done.\n${lines.join('\n')}`;
   emit({ type: 'text.delta', text: answer });
   emit({ type: 'usage', prompt: 100, completion: 20, cacheHit: 0 });
   emit({ type: 'step.end', step: 1 });
-  emit({ type: 'turn.end', messages: [{ role: 'assistant', content: `GameMaster (mock). ${answer}` }] });
+  emit({ type: 'turn.end', messages: [{ role: 'assistant', content: said ? answer : `GameMaster (mock). ${answer}` }] });
 }

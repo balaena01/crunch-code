@@ -108,30 +108,17 @@ Give one instruction. The session's AI writes a plan, and several AIs split the 
 
 Ask GameMaster, and it creates sessions, sends them tasks, watches them and reads their reports. When a session ends, fails or waits for you, GameMaster wakes up by itself.
 
-You always answer the bosses yourself. A boss in a session that GameMaster runs shows up in GameMaster's chat as a card, with GameMaster's reading in one to three lines. Choose Allow or Deny on the card, without going to that session.
+It can send a task as a RAID, with a workflow when one fits. By default the RAID starts after you check the team in PARTY SELECT. For work in a folder you have not registered, it registers the folder. It keeps the earlier conversation, also after you switch it to another AI.
 
-Deleting a session and restarting the server ask you every time, in every mode.
+You always answer yourself. BOSSes, LOOT and skill candidates of the sessions GameMaster runs show up in its chat as cards. A BOSS card carries GameMaster's reading in one to three lines. Answer on the card, without going to that session.
 
-[Chat cards](docs/en/guide/gamemaster.md#chat-cards-answer-what-waits-here) · [More →](docs/en/guide/gamemaster.md)
+Adding a folder, restarting the server, and a PARTY on AUTO or SWARM ask you every time, in every mode. Deleting sessions asks once for all of them. Its ALL button lets the other deletions of that turn through, until the turn ends.
+
+[Chat cards](docs/en/guide/gamemaster.md#chat-cards-answer-what-waits-here) · [RAID](docs/en/guide/gamemaster.md#sending-as-a-party-raid-swarm) · [More →](docs/en/guide/gamemaster.md)
 
 </td>
 <td width="50%">
-
-```text
-YOU  Fix the login bug
-GM   created a session · #2 login-fix
-GM   sent a task · #2
-GM   wrote its reading on the card · #2
-
-SHELL DRAGON · run_command
-#2 login-fix · Claude Code
-$ npm test -- login
-GameMaster's reading
-  Only runs the tests in its own folder
-  Writes nothing outside the folder
-[ Allow ]  [ Deny ]  [ Open ]
-```
-
+  <a href="docs/en/guide/gamemaster.md#chat-cards-answer-what-waits-here"><img src="docs/images/feature-gamemaster.png" alt="GameMaster's chat: the request, the lines for the session it made and the task it sent, its wake-up on the notice, and the SHELL DRAGON card of the session it made, with GameMaster's reading in two lines and the Allow, Deny and Open buttons." width="100%" /></a>
 </td>
 </tr>
 <tr>
@@ -149,7 +136,7 @@ Gemini CLI comes last. Since June 2026 it works only with an API key, not with a
 
 </td>
 <td width="50%">
-  <a href="docs/en/guide/sessions.md#linked-harnesses-run-claude-code--codex--grok-build--gemini-cli-from-outside"><img src="docs/images/feature-harness.png" alt="The linked harnesses in OPTIONS → MODELS: the login state and models of Claude Code, Codex, Grok Build and Gemini CLI." width="100%" /></a>
+  <a href="docs/en/guide/sessions.md#linked-harnesses-run-claude-code--codex--grok-build--gemini-cli-from-outside"><img src="docs/images/feature-harness.png" alt="The linked harnesses in OPTIONS → MODELS: the login state, models and USAGE source of Claude Code, Codex and Grok Build, then Antigravity (trial)." width="100%" /></a>
 </td>
 </tr>
 <tr>
@@ -213,7 +200,7 @@ Add MCP servers as "equipment" for the AI to use. Paste the config JSON, or have
 
 ### Cr, SHOP and RECORDS
 
-Lines you type, AI output, tool successes and ARENA taps earn Cr. Spend Cr in the SHOP. RECORDS shows GOALS, STATS and the TOOL DEX (cards of the tools that have been used).
+Lines you type, AI output, tool successes and ARENA taps earn Cr. Spend Cr in the SHOP: hold a buy button to keep buying, faster the longer you hold. RECORDS shows GOALS, STATS and the TOOL DEX (cards of the tools that have been used).
 
 [More →](docs/en/guide/game.md#incremental-parts)
 
