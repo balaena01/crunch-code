@@ -1,8 +1,14 @@
 [
   {
     "date": "2026-12-04",
-    "tag": null,
+    "tag": "v0.1.0",
     "items": [
+      {
+        "type": "start",
+        "release": "v0.1.0",
+        "ja": "Crunch Code v0.1.0 を公開した",
+        "en": "Crunch Code v0.1.0 is out"
+      },
       {
         "type": "start",
         "ja": "初めて開くと SETUP が出る。入っている AI とログインの状態を出し、既定のモデル・裏方モデル・演出を3つのステップで決める",

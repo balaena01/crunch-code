@@ -3,10 +3,16 @@
   "date": "2026-12-04",
   "notes": {
     "ja": [
-      "最初の公開版"
+      "最初の公開版",
+      "AI の待ち時間を、楽しく気持ちよく: コンボ、ARENA、Cr、SHOP、承認は BOSS 戦",
+      "Claude Code・Codex・Grok Build・Antigravity をブラウザから動かす（OpenCode など 10 個は試用）",
+      "GameMaster（ほかのセッションを動かす）、RAID、初回セットアップ、新しい版の知らせ"
     ],
     "en": [
-      "The first public release"
+      "First public release",
+      "Waiting for your AI, made fun and satisfying: combos, the ARENA, Cr, the SHOP, approvals as BOSS fights",
+      "Runs Claude Code, Codex, Grok Build and Antigravity from the browser (OpenCode and 9 more on trial)",
+      "GameMaster (one session that runs the others), RAID, first-run SETUP, new-version notice"
     ]
   },
   "url": "https://crunchcode.app/changelog"
