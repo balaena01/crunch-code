@@ -1,0 +1,11 @@
+// Cloudflare Workers: the website (crunchcode.app) is the static files in site/ and nothing else.
+// Deployed by Workers Builds on every push to main (`npx wrangler deploy`). See docs/website.md.
+{
+  "name": "crunch-code",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./site",
+    // unknown paths get site/404.html with status 404 (as Pages did)
+    "not_found_handling": "404-page"
+  }
+}

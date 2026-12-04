@@ -167,6 +167,8 @@ a { color: inherit; }
 /* the README's badges (copies in assets/img/badges/: the CSP allows only this site's images) */
 .badges { margin: 0 0 18px; }
 .badges-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+/* a grid or flex child may shrink below its content (the 356 px badge on a 344 px phone) */
+.hero > *, .badges-row > * { min-width: 0; }
 .badges-row:last-child { margin-bottom: 0; }
 .badges img { display: block; max-width: 100%; height: auto; }
 .badge-big { display: block; width: fit-content; max-width: 100%; }
@@ -192,6 +194,51 @@ h1 em { font-style: normal; color: var(--acc); transition: color .4s; text-shado
 .btn:hover { transform: translate(-3px, -3px); box-shadow: 4px 4px 0 var(--acc); }
 .btn:active { transform: translate(0, 0); box-shadow: none; }
 .btn.primary { background: var(--ink); color: var(--on); }
+.ctas .btn[hidden] { display: none; }
+/* the trailer's button: smaller, so the three buttons stay on one line on a PC (the row is 566 px wide at 1280 px and
+   up). From 961 to 1279 px the row is narrower (450–524 px): all three get a little smaller there */
+.ctas { align-items: center; }
+.btn.btn-sm { gap: 6px; font-size: 14px; padding: 9px 12px; }
+.btn.btn-sm .px { width: 12px; height: 12px; }
+@media (min-width: 961px) and (max-width: 1279px) {
+  .ctas { gap: 8px; }
+  .ctas .btn:not(.btn-sm) { gap: 7px; font-size: 14px; padding: 11px 12px; }
+  .ctas .btn:not(.btn-sm) .px { width: 14px; height: 14px; }
+  .ctas .btn.btn-sm { font-size: 13px; padding: 8px 10px; }
+}
+
+/* ── trailer (main.js TRAILER): a 16:9 frame with a poster and ▶; the YouTube iframe takes its place on the press ── */
+.trailer { padding-top: 8px; padding-bottom: 48px; }
+.trailer[hidden] { display: none; }
+.tv { padding: 24px 14px 14px; }
+.tv-frame { position: relative; aspect-ratio: 16 / 9; overflow: hidden; background: #000; border: 1px solid var(--line); }
+.tv-frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.tv-play { position: absolute; inset: 0; display: block; width: 100%; height: 100%; padding: 0; border: 0; background: #000; color: var(--ink); cursor: pointer; }
+.tv-play img { display: block; width: 100%; height: 100%; object-fit: cover; transition: filter .8s, opacity .2s; }
+.tv-play:hover img, .tv-play:focus-visible img { opacity: .8; }
+/* ▶ and "Plays on YouTube" side by side near the bottom, so the poster's logo in the middle stays readable */
+.tv-cta { position: absolute; left: 50%; bottom: 7%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; }
+.tv-btn {
+  display: grid; place-items: center; flex: none;
+  width: 72px; height: 72px;
+  border: 3px solid var(--ink); background: rgba(8, 9, 10, .8); color: var(--acc);
+  box-shadow: 0 0 0 3px var(--bg), 0 0 calc(var(--glow) * 24px) var(--acc);
+  transition: transform .15s, background .2s, color .2s;
+}
+.tv-btn .px { width: 36px; height: 36px; margin-left: 5px; }
+.tv-play:hover .tv-btn, .tv-play:focus-visible .tv-btn { transform: scale(1.08); background: var(--acc); color: var(--on); }
+.tv-yt {
+  padding: 4px 10px; background: rgba(8, 9, 10, .82); border: 1px solid var(--line);
+  font-size: 12px; letter-spacing: .08em; color: var(--ink2); white-space: nowrap;
+}
+:root[data-tier="0"] .tv-play img, :root[data-tier="1"] .tv-play img { filter: grayscale(1) contrast(1.08); }
+@media (max-width: 640px) {
+  .tv { padding: 22px 8px 8px; }
+  .tv-cta { bottom: 6%; gap: 8px; }
+  .tv-btn { width: 44px; height: 44px; border-width: 2px; }
+  .tv-btn .px { width: 22px; height: 22px; margin-left: 3px; }
+  .tv-yt { padding: 3px 7px; font-size: 10px; }
+}
 
 /* the playable arena */
 .play { padding-top: 26px; }
@@ -294,6 +341,11 @@ h1 em { font-style: normal; color: var(--acc); transition: color .4s; text-shado
   transition: border-color .4s;
 }
 .chips li .px { color: var(--acc); }
+/* the agents on trial (ACP): a second, lighter row; each name carries the app's "trial" mark */
+.trial-k { margin: 18px 0 10px; }
+.chips.trial { gap: 8px; }
+.chips.trial li { gap: 6px; padding: 5px 10px; border-style: dashed; font-size: 12px; color: var(--ink2); }
+.chips .tr { padding: 0 5px; border: 1px solid var(--acc); font-weight: 400; font-size: 10px; line-height: 1.5; letter-spacing: .08em; color: var(--acc); }
 
 .strip-note { margin: 12px 0 0; font-size: 12px; color: var(--dim); letter-spacing: .06em; }
 
@@ -355,6 +407,33 @@ h2 { margin: 0 0 18px; font-family: var(--display); font-weight: 400; font-size:
 .ab.parry small { color: var(--on); opacity: .7; }
 .ab.dodge { border-color: var(--cyan); color: var(--cyan); }
 .appr-b[aria-busy="true"] .ab { pointer-events: none; opacity: .5; }
+
+/* gamemaster: its chat, with the card of a waiting BOSS (the app's web/js/gm-cards.js) */
+.gmchat { display: grid; gap: 12px; min-width: 0; }
+.gm-you { display: flex; gap: 10px; align-items: baseline; margin: 0; padding: 10px 12px; border-left: 4px solid var(--pink); background: var(--bg2); font-size: 14px; line-height: 1.6; }
+.gm-kids { display: flex; gap: 10px; align-items: baseline; margin: 0; padding: 6px 10px; border: 1px dashed var(--line); font-size: 12px; color: var(--ink2); }
+.gm-you b, .gm-rows b, .gm-kids b { flex: none; padding: 1px 6px; font-family: var(--display); font-weight: 400; font-size: 11px; line-height: 1.4; letter-spacing: .1em; }
+.gm-you b { background: var(--pink); color: var(--on); }
+.gm-rows { list-style: none; display: grid; gap: 5px; margin: 0; padding: 0 0 0 12px; border-left: 2px solid var(--line); font-size: 12.5px; color: var(--ink2); }
+.gm-rows li { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+.gm-rows b, .gm-kids b { border: 1px solid var(--acc); color: var(--acc); }
+.gmc { border: 2px solid var(--acc); background: var(--bg2); padding: 12px 14px 14px; min-width: 0; transition: opacity .3s, border-color .3s; }
+.gmc-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; letter-spacing: .06em; }
+.gmc-h b { font-family: var(--display); font-weight: 400; font-size: 16px; color: var(--acc); }
+.gmc-st { margin-left: auto; color: var(--ink2); }
+.gmc-ses { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin: 8px 0 10px; font-size: 13px; }
+.gmc-ses span { font-size: 11px; letter-spacing: .08em; color: var(--dim); }
+.gmc .appr-c { margin-bottom: 10px; }
+.gmc-note { display: grid; gap: 2px; margin: 0 0 12px; padding: 8px 12px; border-left: 3px solid var(--lemon); background: var(--panel); font-size: 13px; line-height: 1.6; }
+.gmc-note small { font-size: 11px; letter-spacing: .06em; color: var(--lemon); }
+.gmc-b { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 8px; }
+.gmc-b .ab { padding: 9px 6px; }
+.gmc-b .ab b { font-size: 16px; }
+.gmc[data-state="allow"], .gmc[data-state="deny"] { opacity: .55; }
+.gmc[data-state="allow"] .gmc-st { color: var(--mint); }
+.gmc[data-state="deny"] .gmc-st { color: var(--cyan); }
+.gmc[data-state="open"] { border-color: var(--ink); }
+.gmc:not([data-state="wait"]) .ab { pointer-events: none; }
 
 /* raid */
 .modes { list-style: none; padding: 0; margin: 18px 0; }
@@ -442,6 +521,11 @@ h2 { margin: 0 0 18px; font-family: var(--display); font-weight: 400; font-size:
 .copy { position: absolute; top: 10px; right: 10px; font: 11px/1 var(--mono); letter-spacing: .12em; padding: 7px 10px; color: var(--ink); background: var(--panel); border: 2px solid var(--line); cursor: pointer; }
 .copy:hover { background: var(--ink); color: var(--on); }
 .get-note { margin: 0; color: var(--dim); font-size: 13px; }
+.get-gh { margin: 18px 0 0; }
+a.pnote { text-decoration: none; }
+a.pnote:hover { color: var(--on); background: var(--acc); }
+.badge-link { display: block; }
+.badge-link:hover img, .badge-link:focus-visible img { outline: 2px solid var(--acc); outline-offset: 2px; }
 
 /* footer */
 .foot { padding-top: 28px; padding-bottom: 48px; border-top: 2px solid var(--line); display: grid; gap: 6px; font-size: 12px; color: var(--dim); transition: border-color .4s; }
@@ -494,16 +578,20 @@ body.shake { animation: shake .22s linear; }
 }
 
 /* ── phones and narrow screens ──────────────────────────────────────── */
+/* the header in one row: brand, nav, HUD and tools need 1336 px in English (RAINBOW MAX in the HUD), so the nav shows
+   from 1360 px; brand, HUD and tools need 855 px, so the HUD hides at 880 px and below */
+@media (max-width: 1359px) {
+  .nav { display: none; }
+}
 @media (max-width: 960px) {
   .hero { grid-template-columns: 1fr; gap: 36px; min-height: 0; padding-top: 32px; }
   .feat, .feat.flip { grid-template-columns: 1fr; gap: 36px; padding-top: 64px; padding-bottom: 64px; }
   .feat.flip .feat-copy { order: 0; }
   .grid { grid-template-columns: repeat(2, 1fr); }
-  .nav { display: none; }
 }
-@media (max-width: 780px) {
+@media (max-width: 880px) {
   .hud { display: none; }
-  .tools { margin-left: auto; }
+  .tools, .hud + .tools { margin-left: auto; }
 }
 @media (max-width: 640px) {
   .wrap { padding: 0 16px; }

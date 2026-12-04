@@ -2,6 +2,7 @@
 //
 //   node scripts/site-changelog.mjs release <tag>   add the line for a kernel release, in both languages, on the
 //                                                    tag's date (kernel-release.mjs pin does this by itself)
+//   (a release of Crunch Code itself: scripts/release.mjs adds its line with addAppRelease)
 //   node scripts/site-changelog.mjs commits         the commit subjects since the newest day in the changelog,
 //                                                    to write the other lines from (nothing is changed)
 //
@@ -17,12 +18,37 @@ const FILE = path.join(ROOT, 'site', 'changelog.json');
 const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 const today = () => new Date().toISOString().slice(0, 10);
 
-function readDays() {
+function readDays(file = FILE) {
   try {
-    return JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
     return [];
   }
+}
+
+// one release line on its day (a new day goes in date order): the day's tag is the first release's, and a line
+// with the same "release" field is replaced instead of a second one added
+function putRelease(date, tag, item, file = FILE) {
+  const days = readDays(file);
+  let day = days.find((d) => d.date === date);
+  if (!day) {
+    day = { date, tag: null, items: [] };
+    days.push(day);
+    days.sort((a, b) => (a.date < b.date ? 1 : -1));
+  }
+  if (!day.tag) day.tag = tag;
+  const at = day.items.findIndex((i) => i.release === tag);
+  if (at >= 0) day.items[at] = item;
+  else day.items.unshift(item);
+  fs.writeFileSync(file, `${JSON.stringify(days, null, 2)}\n`);
+}
+
+// a release of Crunch Code itself (scripts/release.mjs): "Crunch Code vX.Y.Z is out" on its date, both languages
+export function addAppRelease(version, { date = today(), file = FILE } = {}) {
+  const tag = `v${version}`;
+  const item = { type: 'start', release: tag, ja: `Crunch Code ${tag} を公開した`, en: `Crunch Code ${tag} is out` };
+  putRelease(date, tag, item, file);
+  return { date, item };
 }
 
 // how many headline theorems the kernel's audit checks
@@ -50,18 +76,7 @@ export function addRelease(tag) {
     ja: n ? `カーネル ${version} を公開した。証明済みの定理は ${n} 個` : `カーネル ${version} を公開した`,
     en: n ? `Kernel ${version} is out, with ${n} proved theorems` : `Kernel ${version} is out`,
   };
-  const days = readDays();
-  let day = days.find((d) => d.date === date);
-  if (!day) {
-    day = { date, tag: null, items: [] };
-    days.push(day);
-    days.sort((a, b) => (a.date < b.date ? 1 : -1));
-  }
-  if (!day.tag) day.tag = tag;
-  const at = day.items.findIndex((i) => i.release === tag);
-  if (at >= 0) day.items[at] = item;
-  else day.items.unshift(item);
-  fs.writeFileSync(FILE, `${JSON.stringify(days, null, 2)}\n`);
+  putRelease(date, tag, item);
   return { date, item };
 }
 
