@@ -58,7 +58,7 @@ node scripts/agent-touchpoints.mjs --agent <id> --label "<画面の名前>"
 ## 6. 文書
 
 1. `docs/guide/privacy.md`: そのエージェントがどこと通信するか。
-2. `docs/guide/sessions.md` と README の「使える AI」に名前を足す。
+2. `docs/guide/sessions.md` と、README の両方（`README.md` の「Supported AI」、`README.ja.md` の「使える AI」）に名前を足す。
 
 ## 7. 手で確かめる（スクリプトでは見られない所）
 

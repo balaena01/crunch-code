@@ -57,7 +57,8 @@ const ITEMS = [
   { what: 'fake CLI answers', file: 'scripts/fixtures', dir: true, re: (id, lb) => new RegExp(`${esc(id)}${lb ? `|${esc(lb)}` : ''}`, 'i') },
   { what: 'privacy: where it talks to', file: 'docs/guide/privacy.md', re: (id, lb) => new RegExp(lb ? esc(lb) : `\\b${esc(id)}\\b`, 'i') },
   { what: 'sessions guide', file: 'docs/guide/sessions.md', re: (id, lb) => new RegExp(lb ? esc(lb) : `\\b${esc(id)}\\b`, 'i') },
-  { what: 'README "使える AI"', file: 'README.md', re: (id, lb) => new RegExp(lb ? esc(lb) : `\\b${esc(id)}\\b`, 'i') },
+  { what: 'README "Supported AI" (English)', file: 'README.md', re: (id, lb) => new RegExp(lb ? esc(lb) : `\\b${esc(id)}\\b`, 'i') },
+  { what: 'README.ja "使える AI" (Japanese)', file: 'README.ja.md', re: (id, lb) => new RegExp(lb ? esc(lb) : `\\b${esc(id)}\\b`, 'i') },
 ];
 
 function read(rel) {

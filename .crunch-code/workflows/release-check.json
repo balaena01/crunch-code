@@ -1,0 +1,44 @@
+{
+  "v": 1,
+  "id": "release-check",
+  "title": "Release check: tests → screens → docs → report",
+  "description": "Run after committing, before pushing. Test tasks run in worktrees of the last commit, so uncommitted changes are not checked. Nothing is changed or committed.",
+  "phases": [
+    {
+      "id": "check",
+      "title": "CHECK",
+      "tasks": [
+        {
+          "key": "tests",
+          "type": "test",
+          "title": "Run the test suites",
+          "spec": "Release check for: {{objective}}\nRun node scripts/check.js, node scripts/i18n-check.js, node scripts/simulate.js, node scripts/server-test.js and node scripts/server-test.js --orch. Do not change or commit any file. When a check fails, run that suite once more to tell a flaky failure from a real one. Report each failure: the command, the name of the check, the file it points at, and the likely cause."
+        },
+        {
+          "key": "screens",
+          "type": "test",
+          "title": "Check every screen at phone size",
+          "spec": "Release check for: {{objective}}\nRun npm run sweep twice: with SWEEP_LANG=en and with SWEEP_LANG=ja. Do not change or commit any file. Report every screen that fails, the size, and why."
+        },
+        {
+          "key": "docs",
+          "type": "research",
+          "title": "Compare the Japanese and English docs",
+          "spec": "Release check for: {{objective}}\nCompare each docs/guide/*.md with docs/en/guide/*.md, and README.ja.md with README.md. List sections, table rows, links or facts that exist in one language only, or that disagree. Read files only."
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "title": "REPORT",
+      "tasks": [
+        {
+          "key": "report",
+          "type": "review",
+          "title": "Release readiness report",
+          "spec": "Release check for: {{objective}}\nRead the reports of the CHECK tasks. Write one release readiness report: blockers (must fix before pushing), warnings (can wait), and anything that looks flaky. Keep it short. Do not change or commit any file."
+        }
+      ]
+    }
+  ]
+}
