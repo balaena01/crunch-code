@@ -6,6 +6,7 @@
 //   1. a small model of our own loop (an API or a local endpoint, its name says small / mini / lite …)
 //   2. Claude Code's Haiku
 //   3. a small Codex model
+// Antigravity is never picked by 'auto' (server/harness/acp-agents.js BACKSTAGE_AUTO); it is used when chosen.
 // skipping the models whose plan is nearly used up (USAGE, 90% or more) and the ones held until a window resets.
 // A job may use fewer steps (JOB_STEPS): the BOSS line only step 1, because Claude Code and Codex start a program for
 // every call (seconds) and the line has to come while the BOSS is open.
@@ -84,17 +85,20 @@ const REF = /^[a-z0-9][a-z0-9-]{0,31}\/\S{1,200}$/;
 export const SMALL = /(^|[^a-z])(small|mini|nano|lite|flash|haiku|tiny)([^a-z]|$)/i;
 const nameOf = (m) => `${m.id || ''} ${m.label || ''}`;
 
-// what a harness can do for a backstage job (its CAPS): structured 'schema' answers in a given JSON schema;
-// a harness without it (the ACP CLIs: Gemini CLI, Grok) is never a backstage model
+// what a harness can do for a backstage job (its CAPS): structured 'schema' answers in a given JSON schema. A harness
+// that answers in text (ACP) may be one when its CAPS say backstage: { chosen: true } (Antigravity: the person picks
+// it; askJson reads the JSON out of its text); the others (Gemini CLI, Grok Build) never are
 export const canBackstage = (m, capsOf) => {
   if (!m) return false;
   if (!m.harness && m.provider !== 'harness') return true;
   const id = m.harness === true ? m.provider : m.harness;
   const caps = capsOf ? capsOf(id) : null;
-  return !!(caps && caps.structured === 'schema');
+  return !!(caps && (caps.structured === 'schema' || (caps.backstage && caps.backstage.chosen)));
 };
 
-// the steps of 'auto'; a new harness whose CAPS say structured: 'schema' and backstage: { small: /…/ } comes after
+// the steps of 'auto'; a new harness whose CAPS say structured: 'schema' and backstage: { small: /…/ } comes after.
+// A text harness (backstage.chosen) only when its CAPS say backstage.auto too (server/harness/acp-agents.js
+// BACKSTAGE_AUTO; false now: Antigravity is used only when chosen)
 export function autoOrder(capsOf, harnessIds = []) {
   const order = [
     { id: 'api', match: (m) => !m.harness && m.provider !== 'mock' && SMALL.test(nameOf(m)) },
@@ -104,7 +108,8 @@ export function autoOrder(capsOf, harnessIds = []) {
   for (const id of harnessIds) {
     if (id === 'claude-code' || id === 'codex') continue;
     const caps = capsOf ? capsOf(id) : null;
-    if (!caps || caps.structured !== 'schema' || !caps.backstage || !(caps.backstage.small instanceof RegExp)) continue;
+    if (!caps || !caps.backstage || !(caps.backstage.small instanceof RegExp)) continue;
+    if (caps.structured !== 'schema' && !caps.backstage.auto) continue;
     order.push({ id, match: (m) => m.harness && m.provider === id && caps.backstage.small.test(nameOf(m)) });
   }
   return order;

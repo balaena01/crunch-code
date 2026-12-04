@@ -1,21 +1,28 @@
-// External harnesses (Claude Code, Codex, Grok Build, Gemini CLI) as model providers.
+// External harnesses (Claude Code, Codex, Grok Build, the trial ACP agents of acp-list.js: Antigravity, OpenCode …,
+// and Gemini CLI) as model providers.
+//   - MODULES is the order of every harness list on screen (OPTIONS, SETUP, the model menus, PARTY SELECT).
+//     Gemini CLI is last: since 2026-06 it no longer accepts a personal Google sign-in (API key only), and
+//     Antigravity is Google's tool for those users.
 //   - status (installed? signed in? plan) and the harness's own model list are cached here and
 //     refreshed in the background, so the model menus never wait on a CLI
 //   - Settings asks providers() for the "claude-code" / "codex" provider entries
 //   - a session whose model is "<harness>/<model id>" runs its turns through that harness
+//   - a trial agent (TRIAL) is listed with what does not work with it yet (MISSING), whether Crunch Code may use
+//     it for its own jobs (HELPER), and whether it may be the backstage model (BACKSTAGE: Antigravity 'chosen')
 import * as claude from './claude.js';
 import * as codex from './codex.js';
 import * as grok from './grok.js';
 import * as gemini from './gemini.js';
+import { ACP_HARNESSES } from './acp-agents.js';
 
-const MODULES = [claude, codex, grok, gemini];
+const MODULES = [claude, codex, grok, ...ACP_HARNESSES, gemini];
 const STALE_MS = 10 * 60 * 1000;
 
 export const HARNESS_IDS = MODULES.map((m) => m.ID);
 
 export class HarnessRegistry {
   constructor() {
-    this.state = new Map(MODULES.map((m) => [m.ID, { id: m.ID, label: m.LABEL, installHint: m.INSTALL_HINT, loginMethods: m.LOGIN_METHODS.map((x) => x.id), checking: false, checkedAt: 0, installed: null, loggedIn: false, version: '', account: null, models: [], error: null }]));
+    this.state = new Map(MODULES.map((m) => [m.ID, { id: m.ID, label: m.LABEL, installHint: m.INSTALL_HINT, loginMethods: m.LOGIN_METHODS.map((x) => x.id), ...(m.TRIAL ? { trial: true, missing: m.MISSING || [], helper: m.HELPER !== false, checked: m.CHECKED || null, backstage: m.BACKSTAGE || null } : {}), checking: false, checkedAt: 0, installed: null, loggedIn: false, version: '', account: null, models: [], error: null }]));
     this.pending = new Map();
   }
 
@@ -80,6 +87,7 @@ export class HarnessRegistry {
       id: s.id,
       label: s.label,
       kind: 'harness',
+      ...(s.trial ? { trial: true } : {}),
       models: s.models,
       ready: !!(s.installed && s.loggedIn),
       reason: s.installed === false ? 'notInstalled' : s.installed && !s.loggedIn ? 'notLoggedIn' : s.installed == null ? 'checking' : '',

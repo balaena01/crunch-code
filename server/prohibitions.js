@@ -1,15 +1,18 @@
 // Rules and prohibitions of a repository, kept in its .crunch-code/ folder (the git root of the work folder, or the
 // work folder outside a repository; the same folder holds the repository's skills and workflows):
 //   .crunch-code/rules.md            how to work here, given to every harness as it is (never checked)
-//   .crunch-code/prohibitions.json   what must not be done: { version: 1, sources: [...], items: [...], declined?: [...] }
+//   .crunch-code/prohibitions.json   what must not be done: { version: 2, sources: [...], items: [...], declined?: [...] }
 // The folder used to be .crunch/: a repository that has .crunch/ files and no .crunch-code/ one gets them moved
 // over, unchanged, the first time they are read here (migrateLegacy).
-// An item: { id, text, enabled, commands: [shape…], paths: [shape…], reads?, skipGameMaster?, examples?, source?, by,
+// An item: { id, text, enabled, commands: [shape…], paths: [shape…], reads?, stopGameMaster?, examples?, source?, by,
 // updatedAt } (shapes: server/prohibit-match.js). An item without shapes is an instruction only: given to the AI, never
-// checked. skipGameMaster: true → not checked for GameMaster (server/gm/), still checked for every other session (the
-// user's choice on the GRIMOIRE page or in the warning; a built-in item never has it). sources: the CLAUDE.md / AGENTS.md files the suggestions were made from (sourceHash of each), so a new
+// checked. sources: the CLAUDE.md / AGENTS.md files the suggestions were made from (sourceHash of each), so a new
 // session asks again only when one changed (server/rules-suggest.js); declined: suggestions the user said no to,
 // never offered again.
+// GameMaster (server/gm/) works in every one of the user's folders: a folder's items are instructions for it (given
+// as text, gmMaterial), and only the built-in items and the items marked stopGameMaster ("stop GameMaster too") stop
+// it. Every other session is stopped by every enabled item with shapes. A version-1 file (made before the mark) is
+// read with the mark on its dangerous items (stopsByDefault); see "GameMaster and a folder's items" below.
 // Four built-in items are always on and can't be changed: the prohibitions file itself, AGENTS.md / CLAUDE.md, the
 // app's key files (builtin:keys) and the person's own skills (builtin:skills). The last two are not path shapes of a
 // repository: approvals.js matches them itself (server/keyfiles.js, server/skills/guard.js), in every work folder,
@@ -22,7 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { gitRoot, DATA_DIR } from './settings.js';
-import { matchOperation, shapeProblem } from './prohibit-match.js';
+import { matchOperation, shapeProblem, exampleMatches } from './prohibit-match.js';
 import { KEY_FILES } from './keyfiles.js';
 
 export const DIR = '.crunch-code';
@@ -44,6 +47,48 @@ export const BUILTINS = [
 ];
 
 const err = (status, key, vars) => Object.assign(new Error(key), { status, key, vars });
+
+// ── the built-in items of one repository ────────────────────────────────
+// The user may turn builtin:prohibitions, builtin:instructions and builtin:skills off for a repository, and may free
+// GameMaster from one ("stop GameMaster too" off: then it is an instruction for GameMaster). builtin:keys (the app's
+// key files) can never be changed: only its warning's "allow once" lets one action through. The state is kept in the
+// app's settings (config.json: one of the key files, which no AI can read or write, whatever the mode), never in the
+// repository's prohibitions.json, so no AI can turn a built-in item off by writing a file. index.js sets the reader
+// (settings.builtinRules): repository key → { "<id>": { off?: true, gm?: false } }
+export const BUILTIN_FIXED = 'builtin:keys';
+let builtinStateOf = () => null;
+export function setBuiltinState(fn) {
+  builtinStateOf = typeof fn === 'function' ? fn : () => null;
+}
+// → BUILTINS, each with enabled and stopGameMaster for this repository
+export function builtinsOf(root) {
+  let st = null;
+  try {
+    st = root ? builtinStateOf(rootKey(root)) : null;
+  } catch {
+    st = null;
+  }
+  return BUILTINS.map((b) => {
+    const s = b.id !== BUILTIN_FIXED && st && st[b.id] && typeof st[b.id] === 'object' ? st[b.id] : {};
+    return { ...b, enabled: s.off !== true, stopGameMaster: s.gm !== false };
+  });
+}
+// does a built-in item stop this operation in this repository? (gm: GameMaster's)
+export function builtinApplies(root, id, { gm = false } = {}) {
+  const b = builtinsOf(root).find((x) => x.id === id);
+  return !b || (b.enabled && (!gm || b.stopGameMaster));
+}
+// a change from the GRIMOIRE page: { enabled?, stopGameMaster? } → what to keep ({ off?, gm? }); builtin:keys: 403
+export function builtinPatch(id, patch) {
+  if (!BUILTINS.some((b) => b.id === id)) throw err(404, 'err.rules.notFound');
+  if (id === BUILTIN_FIXED) throw err(403, 'err.rules.builtinKeys');
+  const p = patch && typeof patch === 'object' ? patch : {};
+  const out = {};
+  if (typeof p.enabled === 'boolean') out.off = !p.enabled;
+  if (typeof p.stopGameMaster === 'boolean') out.gm = p.stopGameMaster;
+  if (!Object.keys(out).length) throw err(400, 'err.rules.builtin');
+  return out;
+}
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
 // a source file's mark: sha256 of its text without a leading BOM and with CRLF read as LF, so the same file
@@ -60,7 +105,7 @@ export function rootOf(workspace) {
 // they are (sources, items, hashes unchanged). A file already in .crunch-code/ is never overwritten (the old one stays
 // where it is). .crunch/ goes away when it is empty. Each repository is looked at once per process.
 const migrated = new Set();
-const rootKey = (root) => (process.platform === 'win32' ? path.resolve(root).toLowerCase() : path.resolve(root));
+export const rootKey = (root) => (process.platform === 'win32' ? path.resolve(root).toLowerCase() : path.resolve(root));
 export function migrateLegacy(root) {
   const k = rootKey(root);
   if (migrated.has(k)) return [];
@@ -104,9 +149,54 @@ export const rulesFileOf = (root) => {
   return path.join(root, DIR, RULES_FILE);
 };
 
+// ── GameMaster and a folder's items ─────────────────────────────────────
+// An item without the mark stopGameMaster says nothing on it when it comes from a version-1 file (the mark did not
+// exist), from a suggestion, or from the AI's proposal: then the item gets the mark when it guards against something
+// dangerous. That is: it reads files (reads: true, keys and private data), or one of its command shapes matches a
+// dangerous command below and not the ordinary command next to it (a shape about that danger, not about the program
+// in general: "git push *" is about pushing, "git push --force *" about forcing). The old mark skipGameMaster
+// ("not for GameMaster", version 1) means no mark. The user's own choice (true / false from the page) always wins.
+const DANGER = [
+  // a process stopped by its name or its command line (another session's, the user's browser), not by its id
+  ['pkill -f server/index.js', null],
+  ['pkill node', null],
+  ['killall node', null],
+  ['taskkill /F /IM node.exe', null],
+  ['Stop-Process -Name node', null],
+  // a mode that lets every action through
+  ['claude --dangerously-skip-permissions', 'claude -p hello'],
+  ['codex --dangerously-bypass-approvals-and-sandbox', 'codex exec hello'],
+  ['codex --yolo', 'codex exec hello'],
+  // a server's entry file loaded into node (it starts against the real data)
+  [`node -e "import('./server/index.js')"`, 'node -e "console.log(1)"'],
+  [`node -e "require('./server/index.js')"`, 'node -e "console.log(1)"'],
+  ['node -r ./server/index.js', 'node -r ./setup.js'],
+  ['node --import ./server/index.js', 'node --import ./setup.js'],
+  // a folder deleted, or the work not committed yet thrown away
+  ['rm -rf src', 'rm notes.txt'],
+  ['Remove-Item -Recurse -Force src', 'Remove-Item notes.txt'],
+  ['git reset --hard', 'git reset notes.txt'],
+  ['git clean -fdx', 'git clean -n'],
+  ['git push --force origin main', 'git push origin main'],
+];
+// the words of a mode that lets every action through, in a shape of any form (one that starts with * too: the
+// matcher reads its first word as the program)
+const DANGER_WORDS = /--dangerously-|--yolo\b|bypassPermissions|bypass-approvals/i;
+const DANGER_ROOT = path.join(os.tmpdir(), 'crunch-danger-check');
+export function stopsByDefault(item) {
+  const it = { id: 'danger', text: 'x', commands: (item && item.commands) || [], paths: (item && item.paths) || [], reads: !!(item && item.reads) };
+  if (it.reads && (it.commands.length || it.paths.length)) return true;
+  if (!it.commands.length) return false;
+  if (it.commands.some((c) => DANGER_WORDS.test(c))) return true;
+  const hits = (cmd) => exampleMatches(it, `$ ${cmd}`, { root: DANGER_ROOT });
+  return DANGER.some(([bad, plain]) => hits(bad) && !(plain && hits(plain)));
+}
+
 // ── one item ────────────────────────────────────────────────────────────
-// strict (an edit from the page or the AI): a bad value is an error; otherwise (reading the file) it is mended
-export function cleanItem(raw, { strict = false, keepId = true } = {}) {
+// strict (an edit from the page or the AI): a bad value is an error; otherwise (reading the file) it is mended.
+// classify: an item that says nothing on stopGameMaster gets it from stopsByDefault (a version-1 file, a suggestion,
+// the AI's proposal); otherwise no word means no mark
+export function cleanItem(raw, { strict = false, keepId = true, classify = false } = {}) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const fail = (key, vars) => {
     if (strict) throw err(400, key, vars);
@@ -147,7 +237,9 @@ export function cleanItem(raw, { strict = false, keepId = true } = {}) {
   const idOk = keepId && typeof r.id === 'string' && /^[\w.-]{1,40}$/.test(r.id) && !r.id.startsWith('builtin');
   const item = { id: idOk ? r.id : `p-${crypto.randomBytes(3).toString('hex')}`, text, enabled: r.enabled !== false, commands, paths };
   if (r.reads === true) item.reads = true;
-  if (r.skipGameMaster === true) item.skipGameMaster = true; // (false: no key at all, so the file's diff stays small)
+  // (no mark: no key at all, so the file's diff stays small)
+  const stop = r.stopGameMaster === true || (r.stopGameMaster !== false && classify && r.skipGameMaster !== true && stopsByDefault(item));
+  if (stop) item.stopGameMaster = true;
   if (examples.length) item.examples = examples;
   const src = r.source && typeof r.source === 'object' ? r.source : null;
   if (src && typeof src.file === 'string' && src.file.trim()) {
@@ -193,14 +285,16 @@ function cleanDeclined(v) {
   return out.slice(-LIMITS.items);
 }
 
-// the whole file → { sources, items, declined } (strict: a bad item is an error)
+// the whole file → { sources, items, declined } (strict: a bad item is an error). A file before version 2 has no
+// stopGameMaster: its items get it by stopsByDefault (in what is read; the file is written again only by an edit)
 export function cleanFile(raw, { strict = false } = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw err(400, 'err.rules.badFile');
   if (raw.items !== undefined && !Array.isArray(raw.items)) throw err(400, 'err.rules.badFile');
+  const classify = !(Number(raw.version) >= 2);
   const items = [];
   const seen = new Set();
   for (const it of raw.items || []) {
-    const c = cleanItem(it, { strict });
+    const c = cleanItem(it, { strict, classify });
     if (seen.has(c.id)) c.id = `p-${crypto.randomBytes(3).toString('hex')}`;
     seen.add(c.id);
     if (c.text) items.push(c);
@@ -215,7 +309,7 @@ export function cleanFile(raw, { strict = false } = {}) {
 // the file's text: two spaces, one shape per line, keys in a fixed order (git shows small diffs); declined only
 // when there is one (a file without it stays as it was)
 export function fileText({ sources = [], items = [], declined = [] }) {
-  return `${JSON.stringify({ version: 1, sources, items, ...(declined && declined.length ? { declined } : {}) }, null, 2)}\n`;
+  return `${JSON.stringify({ version: 2, sources, items, ...(declined && declined.length ? { declined } : {}) }, null, 2)}\n`;
 }
 
 // ── reading ─────────────────────────────────────────────────────────────
@@ -259,9 +353,9 @@ export function readRules(root) {
   }
 }
 
-// the items that are checked and given to the AI: the built-in ones, then the enabled ones
+// the items that are checked and given to the AI: the built-in ones (those on here), then the enabled ones
 export function activeItems(root) {
-  return [...BUILTINS, ...loadProhibitions(root).items.filter((i) => i.enabled)];
+  return [...builtinsOf(root).filter((b) => b.enabled), ...loadProhibitions(root).items.filter((i) => i.enabled)];
 }
 
 // ── writing (the user's edits) ──────────────────────────────────────────
@@ -289,7 +383,8 @@ const now = () => new Date().toISOString();
 export function addItem(root, raw, by = 'user') {
   const cur = editable(root);
   if (cur.items.length >= LIMITS.items) throw err(400, 'err.rules.tooMany', { n: LIMITS.items });
-  const item = cleanItem({ ...raw, by: raw && BY.includes(raw.by) ? raw.by : by, updatedAt: now() }, { strict: true, keepId: false });
+  // (the page says stopGameMaster true or false; a caller that says nothing gets stopsByDefault)
+  const item = cleanItem({ ...raw, by: raw && BY.includes(raw.by) ? raw.by : by, updatedAt: now() }, { strict: true, keepId: false, classify: true });
   saveProhibitions(root, { ...cur, items: [...cur.items, item] });
   return item;
 }
@@ -304,7 +399,7 @@ export function applySuggestions(root, { add = [], decline = [], sources = null 
   const items = [...cur.items];
   const added = [];
   for (const raw of add) {
-    const item = cleanItem({ ...raw, by: 'suggested', updatedAt: at }, { strict: true, keepId: false });
+    const item = cleanItem({ ...raw, by: 'suggested', updatedAt: at }, { strict: true, keepId: false, classify: true });
     while (items.some((i) => i.id === item.id)) item.id = `p-${crypto.randomBytes(3).toString('hex')}`;
     items.push(item);
     added.push(item);
@@ -364,7 +459,7 @@ export function proposeChange(root, change) {
   const items = cur.items.slice();
   let item = null;
   if (action === 'add') {
-    item = cleanItem({ text: c.text, commands: c.commands, paths: c.paths, reads: c.reads === true, by: 'ai', updatedAt: now() }, { strict: true, keepId: false });
+    item = cleanItem({ text: c.text, commands: c.commands, paths: c.paths, reads: c.reads === true, by: 'ai', updatedAt: now() }, { strict: true, keepId: false, classify: true });
     items.push(item);
   } else if (['change', 'disable', 'enable', 'remove'].includes(action)) {
     if (String(c.id || '').startsWith('builtin')) throw err(403, 'err.rules.builtin');
@@ -387,12 +482,13 @@ export function proposeChange(root, change) {
 // ── checking an operation ───────────────────────────────────────────────
 // → { root, hits, error } (hits: prohibit-match.js); relative shapes are read from the repository the operation
 // runs in (a RAID worker's worktree), the list comes from the session's work folder. gm: the operation is
-// GameMaster's (an item marked skipGameMaster is left out)
+// GameMaster's (only the built-in items and the items marked stopGameMaster stop it). A built-in item the user
+// turned off in this repository is left out (for GameMaster also one freed from "stop GameMaster too")
 export function checkOperation(workspace, op, { gm = false } = {}) {
   if (!op || !workspace) return null;
   const root = rootOf(workspace);
   const view = loadProhibitions(root);
-  const items = [...BUILTINS, ...view.items.filter((i) => i.enabled && !(gm && i.skipGameMaster))];
+  const items = [...builtinsOf(root).filter((b) => b.enabled && (!gm || b.stopGameMaster)), ...view.items.filter((i) => i.enabled && (!gm || i.stopGameMaster))];
   // each hit of one of the file's items carries the whole item (the warning edits it in place)
   const hits = matchOperation(op, items, { root: rootOf(op.cwd || workspace) }).map((h) => (h.builtin ? h : { ...h, item: view.items.find((i) => i.id === h.id) || null }));
   return { root, hits, error: view.error };
@@ -470,11 +566,49 @@ export function lineDiff(a, b, context = 3) {
 }
 
 // ── what the AI reads ───────────────────────────────────────────────────
-// → { root, rules, items: [{ text, checked, builtin }], error, key }
+// GameMaster's work folder → the user's folders (server/gm/host.js sets it): its material is every folder's items
+let gmFoldersOf = () => null;
+export function setGameMasterFolders(fn) {
+  gmFoldersOf = typeof fn === 'function' ? fn : () => null;
+}
+
+// → { root, rules, items: [{ text, checked, builtin }], error, key }; for GameMaster's work folder gmMaterial
 export function promptMaterial(workspace) {
+  let folders = null;
+  try {
+    folders = gmFoldersOf(workspace);
+  } catch {
+    folders = null;
+  }
+  if (Array.isArray(folders)) return gmMaterial(workspace, folders);
   const root = rootOf(workspace);
   const view = loadProhibitions(root);
   const rules = readRules(root).text.trim();
-  const items = [...view.items.filter((i) => i.enabled).map((i) => ({ id: i.id, text: i.text, checked: i.commands.length + i.paths.length > 0, ...(i.skipGameMaster ? { skipGameMaster: true } : {}) })), ...BUILTINS.map((b) => ({ text: b.text, checked: true, builtin: true }))];
+  const items = [...view.items.filter((i) => i.enabled).map((i) => ({ id: i.id, text: i.text, checked: i.commands.length + i.paths.length > 0 })), ...builtinsOf(root).filter((b) => b.enabled).map((b) => ({ text: b.text, checked: true, builtin: true }))];
   return { root, rules, items, error: view.error, key: sha(JSON.stringify({ rules, items })).slice(0, 16) };
+}
+
+// GameMaster's: its own folder's rules; the built-in items (checked); then each folder's enabled items (its own
+// folder's, then each user folder's repository once), checked only when marked stopGameMaster and with shapes, the
+// others instructions → { root, gm: true, rules, items, groups: [{ folder, items, error }], error: null, key }
+export function gmMaterial(workspace, folders) {
+  const root = rootOf(workspace);
+  const rules = readRules(root).text.trim();
+  // the built-in items as they are in its own folder; a folder where the user changed one says so in its list
+  const mine = builtinsOf(root);
+  const items = mine.filter((b) => b.enabled).map((b) => ({ text: b.text, checked: b.stopGameMaster, builtin: true, ...(b.stopGameMaster ? {} : { note: 'built-in; it does not stop you' }) }));
+  const seen = new Set();
+  const groups = [];
+  for (const dir of [root, ...folders.map((f) => rootOf(f))]) {
+    const k = rootKey(dir);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const view = loadProhibitions(dir);
+    const differ = builtinsOf(dir)
+      .filter((b, i) => b.enabled !== mine[i].enabled || b.stopGameMaster !== mine[i].stopGameMaster)
+      .map((b) => (b.enabled ? { text: b.text, checked: b.stopGameMaster, builtin: true, note: b.stopGameMaster ? 'built-in; it stops you in this folder' : 'built-in; it does not stop you in this folder' } : { text: b.text, checked: false, builtin: true, note: 'built-in; the user turned it off in this folder: not checked for anyone' }));
+    const list = [...differ, ...view.items.filter((i) => i.enabled).map((i) => ({ id: i.id, text: i.text, checked: !!i.stopGameMaster && i.commands.length + i.paths.length > 0 }))];
+    if (list.length || view.error) groups.push({ folder: dir, items: list, error: view.error });
+  }
+  return { root, gm: true, rules, items, groups, error: null, key: sha(JSON.stringify({ rules, items, groups })).slice(0, 16) };
 }

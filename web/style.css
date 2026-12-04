@@ -278,6 +278,25 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .stab-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .stab-title { font-weight: 700; font-size: 12px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stab-act { font: 10px var(--mono); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* the session's number (#34) before what it does, on the tab and in SESSION SELECT (sessions.js) */
+:is(.stab-line, .sw-line) { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
+:is(.stab-line .stab-act, .sw-line .sw-act) { min-width: 0; }
+:is(.stab-no, .sw-no) { flex: none; font: 700 10px var(--mono); color: var(--ink2); }
+:is(.stab-no, .sw-no):empty { display: none; }
+.stab.active .stab-no { color: var(--on); }
+/* the RAID mark on the sigil's corner, where GameMaster's mark is. A tab with both shows them in turn, 3 s each
+   (sessions.js tick: .mark-swap on the bar); with less motion (the OS's, or CALM) the RAID mark stays */
+.stab-raid { display: none; position: absolute; left: 21px; top: 29px; z-index: 1; height: 10px; box-sizing: border-box; padding: 0 2px; background: var(--bg); border: 1px solid var(--lemon); color: var(--lemon); font: 700 7px/8px var(--mono); font-style: normal; letter-spacing: 0.03em; pointer-events: none; }
+.stab.raiding .stab-raid { display: block; }
+.stab.raiding.by-gmaster .stab-gmaster { display: none; }
+.mark-swap .stab.raiding.by-gmaster .stab-gmaster { display: block; }
+.mark-swap .stab.raiding.by-gmaster .stab-raid { display: none; }
+body.calm .mark-swap .stab.raiding.by-gmaster .stab-gmaster { display: none; }
+body.calm .mark-swap .stab.raiding.by-gmaster .stab-raid { display: block; }
+@media (prefers-reduced-motion: reduce) {
+  .mark-swap .stab.raiding.by-gmaster .stab-gmaster { display: none; }
+  .mark-swap .stab.raiding.by-gmaster .stab-raid { display: block; }
+}
 .stab-state { width: 18px; flex: none; text-align: center; font-size: 13px; color: var(--st); }
 .stab-state .spin { --rar: var(--lemon); }
 .stab-x { position: absolute; right: 2px; top: 0; background: none; border: 0; color: var(--dim); font-size: 13px; line-height: 1; padding: 2px 4px; opacity: 0; transition: opacity 0.12s; }
@@ -359,6 +378,25 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .sw-row[data-state="done"] .stab-state { animation: loot-bob 1.1s ease-in-out infinite; }
 .sw-row[data-state="error"] .stab-state { color: var(--orange); }
 .sw-row[data-state="idle"] .stab-state { color: var(--dim); }
+
+/* ── the crew list: a RAID's workers / a Swarm's agents (web/js/crew.js), opened from the line above the input ── */
+.crew-menu { width: min(460px, calc(100vw - 16px)); }
+.crew-row { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto 50px; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 6px 8px; border-radius: 8px; border: 1px solid transparent; background: none; color: var(--ink); font: 12px var(--body); cursor: pointer; }
+.crew-row:hover:not([disabled]), .crew-row:focus-visible { background: var(--bg2); border-color: var(--line); outline: none; }
+.crew-row[disabled] { opacity: 0.55; cursor: default; }
+.crew-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.crew-main b { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crew-main small { font: 10px var(--mono); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crew-main small:empty { display: none; }
+:is(.crew-st, .crew-time) { font: 10px var(--mono); color: var(--dim); white-space: nowrap; }
+.crew-time { text-align: right; }
+.crew-dot { width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--dim); }
+.crew-row[data-s="running"] .crew-dot { background: var(--lemon); border-color: var(--lemon); }
+.crew-row[data-s="running"] .crew-st { color: var(--lemon); }
+.crew-row[data-s="done"] .crew-dot { background: var(--mint); border-color: var(--mint); }
+.crew-row[data-s="done"] .crew-st { color: var(--mint); }
+.crew-row[data-s="failed"] .crew-dot { background: var(--red); border-color: var(--red); }
+.crew-row[data-s="failed"] .crew-st { color: var(--red); }
 .sw-actions { display: flex; gap: 4px; opacity: 0; transition: opacity 0.1s; }
 .sw-row:hover .sw-actions, .sw-row.sel .sw-actions { opacity: 1; }
 .sw-btn { background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; padding: 2px 7px; font-size: 12px; }
@@ -589,6 +627,20 @@ button { font: inherit; color: inherit; cursor: pointer; }
   gap: 14px;
   min-height: 0;
 }
+/* the splitter between the LOG and the right column (split.js), a computer only: a thin line in the gap, the part
+   that takes the pointer 16 px wide; it lights up under the mouse and while focused. A width set with it
+   (--side-w, kept in this browser) takes the place of the default columns above (and of the narrow layout's) */
+.side { position: relative; }
+.split { position: absolute; top: 0; bottom: 0; left: -15px; z-index: 5; width: 16px; cursor: col-resize; touch-action: none; outline: none; }
+html.is-narrow .split { left: -13px; }
+.split::before { content: ''; position: absolute; top: 18%; bottom: 18%; left: 7px; width: 2px; border-radius: 1px; background: var(--line); opacity: 0.55; transition: opacity 0.15s, background 0.15s, box-shadow 0.15s; }
+.split:hover::before, .split:focus-visible::before, body.split-dragging .split::before { top: 0; bottom: 0; opacity: 1; background: var(--acc); box-shadow: 0 0 8px var(--acc); }
+html.is-mobile .split { display: none; }
+html:not(.is-mobile) .grid.side-sized { grid-template-columns: minmax(0, 1fr) var(--side-w); }
+/* while dragging: the line where the edge will be, and the right column's width beside it */
+.split-ghost { position: fixed; z-index: 46; width: 2px; background: var(--acc); box-shadow: 0 0 10px var(--acc); pointer-events: none; }
+.split-ghost span { position: absolute; top: 8px; left: 6px; padding: 1px 6px; background: var(--panel2); border: 1px solid var(--acc); color: var(--ink); font: 11px var(--mono); white-space: nowrap; }
+body.split-dragging, body.split-dragging * { cursor: col-resize !important; user-select: none !important; }
 
 /* ── transcript ──────────────────────────────────────── */
 .log-panel { display: flex; flex-direction: column; box-shadow: inset 0 3px 0 hsl(var(--s-hue, 320) 85% 62% / 0.6), 5px 5px 0 var(--shadow); }
@@ -710,6 +762,22 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .md pre { background: var(--bg2); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; overflow-x: auto; position: relative; }
 .md pre[data-lang]:not([data-lang=""])::before { content: attr(data-lang); position: absolute; top: 4px; right: 8px; font-family: var(--mono); font-size: 9px; color: var(--dim); }
 .md pre code { background: none; border: 0; padding: 0; color: var(--ink2); font-size: 12px; line-height: 1.6; }
+/* a code block's language and COPY button (markdown.js codeHtml): over the block's top right corner, in a band of its
+   own above the first line (the pre's top padding), so they never cover the code; outside the pre, so they stay put
+   when the code scrolls sideways. With a mouse the button is dim until the pointer is on the block; on a touch
+   screen it is always there, and on a phone big enough for a finger */
+.md-code { position: relative; margin: 1em 0; }
+.md-code > pre { margin: 0; padding-top: 32px; }
+.md .md-code > pre[data-lang]::before { content: none; }
+.md-code-bar { position: absolute; top: 5px; right: 6px; display: flex; align-items: center; gap: 8px; }
+.md-code-lang { font: 9px var(--mono); color: var(--dim); }
+.md-copy { min-height: 22px; padding: 1px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--dim); font: 11px/1.4 var(--body); white-space: nowrap; cursor: pointer; opacity: 0.6; transition: opacity 0.15s, color 0.15s, border-color 0.15s; }
+.md-code:hover .md-copy, .md-copy:focus-visible { opacity: 1; color: var(--ink); border-color: var(--ink2); }
+.md-copy.ok { opacity: 1; color: var(--mint); border-color: var(--mint); }
+.md-copy.fail { opacity: 1; color: var(--red); border-color: var(--red); }
+@media (hover: none) { .md-copy { opacity: 1; color: var(--ink2); } }
+html.is-mobile .md-code > pre { padding-top: 46px; }
+html.is-mobile .md-copy { min-height: 36px; padding: 4px 14px; font-size: 13px; opacity: 1; color: var(--ink2); }
 /* tables (markdown.js): every column is at least 4 letters wide (5.5em with its padding) and a long word, path or
    code wraps inside its cell; a table with more columns than the LOG has room for scrolls sideways inside its own
    box, the LOG does not. A head cell stays on one line */
@@ -725,6 +793,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .md-math.display { display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden; margin: 0.45em 0; padding: 0.2em 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .md-eq > .md-math.display { margin: 0.6em 0; }
 .md-math.wait { color: var(--ink2); }
+/* links (markdown.js: http and https only, opened in a new tab): underlined at every colour stage; a long URL breaks
+   anywhere instead of running out of the LOG */
+.md a.md-link { color: var(--cyan); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; word-break: break-word; }
+.md a.md-link:hover { color: var(--ink); }
+.md a.md-link:focus-visible { outline: 1px solid var(--cyan); outline-offset: 1px; }
 /* Few colours (screen stage 0 or 1, in a turn that did not keep stage 2 or higher): headings, code, the rank and
    failures are told apart by shape. h3 is a filled block, h4–h6 are underlined, inline code sits in a grey box,
    a code block has a thick line on the left, the rank is a filled block, a failed tool has a dashed line */
@@ -856,6 +929,8 @@ html.is-mobile .arena-panel:has(.encounter:not([hidden])) { flex-basis: 58%; }
 body.calm .enc-explain.pending { animation: none; }
 @media (prefers-reduced-motion: reduce) { .enc-explain.pending { animation: none; } }
 .enc-preview { margin: 0; flex: 1; min-height: 40px; max-height: 130px; overflow: auto; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-family: var(--mono); font-size: 11px; line-height: 1.5; color: var(--ink2); white-space: pre; }
+/* a list (GameMaster deleting several sessions): its lines wrap, so a phone shows each whole */
+.enc-preview.wrap { max-height: none; white-space: pre-wrap; overflow-wrap: anywhere; }
 .enc-preview .add { color: var(--mint); }
 .enc-preview .del { color: var(--red); }
 .enc-preview .cmd { color: var(--lemon); }
@@ -908,6 +983,9 @@ html.is-mobile .enc-btn .enc-short { display: inline; }
 .enc-btn.allow { background: var(--lemon); color: var(--on); }
 .enc-btn.always { background: var(--panel2); color: var(--lemon); border-color: color-mix(in srgb, var(--lemon) 50%, var(--line)); }
 .enc-btn.deny { background: var(--panel2); color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 50%, var(--line)); }
+/* ALL ("allow all in this prompt", GameMaster's dangerous tools): held 0.9 s, its bar fills in yellow */
+.enc-btn.turn { background: var(--panel2); color: var(--lemon); border: 2px dashed var(--lemon); touch-action: none; user-select: none; -webkit-user-select: none; }
+.enc-btn.turn .enc-hold { background: color-mix(in srgb, var(--lemon) 45%, transparent); }
 .enc-btn[hidden] { display: none; }
 .enc-btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow); }
 .enc-hold { position: absolute; inset: 0; background: rgba(255, 255, 255, 0.55); transform-origin: left; transform: scaleX(0); }
@@ -925,6 +1003,9 @@ html.is-mobile .enc-btn .enc-short { display: inline; }
 .appr b { font-family: var(--body); font-weight: 400; font-size: 10px; letter-spacing: 0.08em; color: var(--red); }
 .appr .appr-target { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
 .appr .appr-state { margin-left: auto; color: var(--lemon); }
+/* a GameMaster tool's own name, small, after its name in the page's language (transcript.js apprTool, main.js) */
+.appr .appr-raw, .enc-name .enc-raw { font: 10px var(--mono); color: var(--dim); }
+.enc-name .enc-raw { margin-left: 8px; letter-spacing: 0; }
 .appr.allow, .appr.always { border-style: solid; border-color: color-mix(in srgb, var(--lemon) 60%, var(--line)); }
 .appr.allow b, .appr.always b { color: var(--lemon); }
 .appr.deny { border-style: solid; border-color: color-mix(in srgb, var(--cyan) 60%, var(--line)); }
@@ -1152,6 +1233,12 @@ body.busy .stop { font-size: 22px; }
 }
 .up-buy:disabled { background: var(--panel2); color: var(--dim); cursor: not-allowed; box-shadow: none; }
 .up-buy:not(:disabled):active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow); }
+/* held to keep buying (main.js shopHold): no long-press menu, no text selection, no scroll taking the finger away */
+.up-buy { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+.up-buy.holding { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow), 0 0 0 2px var(--mint), 0 0 14px color-mix(in srgb, var(--mint) 60%, transparent); }
+.up.bought { animation: up-bought 0.32s ease-out; }
+@keyframes up-bought { from { border-color: var(--mint); background: color-mix(in srgb, var(--mint) 18%, var(--bg2)); } to { border-color: var(--line); background: var(--bg2); } }
+.ug-buy.ug-max { color: var(--mint); letter-spacing: 0.08em; }
 /* the SHOP's groups (main.js renderShop): a header with the group's effects together, opening and closing it */
 .up-group { display: grid; grid-template-columns: 14px auto minmax(0, 1fr) auto; align-items: baseline; gap: 8px; width: 100%; margin-top: 4px; padding: 6px 8px; background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--ink); text-align: left; cursor: pointer; font: inherit; }
 .up-group:first-child { margin-top: 0; }
@@ -1493,6 +1580,15 @@ html.is-narrow body.busy :is(.send, .steer, .stop) { font-size: 14px; }
 .hx-models-label { font: 10px var(--mono); color: var(--dim); margin-right: 4px; }
 .hx-model { font: 10px var(--mono); color: var(--ink); background: var(--bg2); border: 1px solid var(--line); border-radius: 5px; padding: 1px 7px; }
 .hx-login { border-color: var(--lemon); color: var(--lemon); }
+/* a trial agent (server/harness/acp-list.js): its mark, its note, and the ones not on this PC folded under one line
+   (OPTIONS → MODELS .hx-more, SETUP .su-hx-more); the model menus use .mb-trial */
+.hx-trial, .mb.mb-trial { display: inline-block; font: 9px var(--mono); letter-spacing: 0.06em; color: var(--orange); border: 1px solid color-mix(in srgb, var(--orange) 55%, var(--line)); border-radius: 4px; padding: 0 5px; margin-left: 6px; line-height: 15px; vertical-align: middle; white-space: nowrap; }
+.hx-trial-note { color: color-mix(in srgb, var(--orange) 70%, var(--dim)); }
+.hx-more, .su-hx-more { border: 1px dashed var(--line); border-radius: 8px; padding: 4px 8px; }
+.hx-more > summary, .su-hx-more > summary { cursor: pointer; font-size: 11px; color: var(--dim); padding: 4px 2px; overflow-wrap: anywhere; }
+.hx-more[open] > summary, .su-hx-more[open] > summary { margin-bottom: 6px; }
+.hx-more > .pv.hx + .pv.hx, .su-hx-more > .su-hx-card + .su-hx-card { margin-top: 8px; }
+.su-hx-more { grid-column: 1 / -1; }
 .model-btn.harness { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 45%, var(--line)); }
 
 /* ── permission modes (chip under the input, menu, NEW SESSION, tabs, log) ── */
@@ -1679,6 +1775,19 @@ html.is-mobile .m-menu-btns .chip { text-align: left; padding: 10px 12px; font-s
 .pm-cover { font-style: normal; font-weight: 400; font-size: 10px; color: var(--red); border: 1px dashed var(--red); padding: 0 4px; margin-left: 6px; }
 .perm-seg button.perm-full:not(.on) { outline: 1px dashed var(--red); outline-offset: -3px; }
 .perm-seg button.perm-full.cover-open { outline-style: solid; color: var(--red); }
+/* the lifted cover waits for the second press (permission.js liftCover): the frame pulses, the words are bright, and a
+   red bar along the bottom edge runs out in the seconds left before the cover closes again */
+.pm-row.perm-full, .perm-seg button.perm-full { position: relative; }
+.perm-cover-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--red); transform: scaleX(0); transform-origin: left; pointer-events: none; }
+.cover-open > .perm-cover-bar.run { animation: perm-cover-run linear forwards; }
+@keyframes perm-cover-run { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+:is(.pm-row, .perm-seg button).perm-full.cover-open { animation: perm-cover-pulse 0.9s ease-in-out infinite; }
+@keyframes perm-cover-pulse { 0%, 100% { box-shadow: inset 0 0 0 1px var(--red); } 50% { box-shadow: inset 0 0 0 3px var(--red), 0 0 14px color-mix(in srgb, var(--red) 55%, transparent); } }
+.pm-row.perm-full.cover-open small { color: var(--ink); font-weight: 700; }
+.pm-row.perm-full.cover-open .pm-cover { border-style: solid; background: var(--red); color: var(--on); }
+.ns-perm-help.cover-open { color: var(--red); font-weight: 700; }
+body.calm :is(.pm-row, .perm-seg button).perm-full.cover-open { animation: none; box-shadow: inset 0 0 0 3px var(--red); }
+@media (prefers-reduced-motion: reduce) { :is(.pm-row, .perm-seg button).perm-full.cover-open { animation: none; box-shadow: inset 0 0 0 3px var(--red); } }
 @media (prefers-reduced-motion: reduce) { .knob-ptr, .lever-knob { transition: none; } }
 
 /* the sound button says ON / OFF in words where there is room (the phone menu) */

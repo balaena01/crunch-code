@@ -1,7 +1,7 @@
 import { toVar } from './theme.js';
 import { rarityOf, argsLabel, fmt } from './theme.js';
 import { t } from './i18n.js';
-import { typeInfo, typeLabel, authOf } from './orch.js';
+import { typeInfo, typeLabel, authOf, trialBadge } from './orch.js';
 import { refusalText } from './relics.js';
 import { RANK_COLORS } from './radar.js';
 import { ic, equipGlyph, skillGlyph } from './icons.js';
@@ -10,6 +10,7 @@ import { scanCard } from './rules-review.js';
 import { makerLine, makerNowLine } from './skill-smith.js';
 import { questionCard, questionDone } from './question.js';
 import { gmToolLabel, noticeLines } from './gm.js';
+import { gmToolName } from './gm-tool-names.js';
 import { api } from './api.js';
 import { renderMarkdown } from './markdown.js';
 import { look, lookStage } from './look.js';
@@ -26,6 +27,20 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 // "C:\a\proj\AGENTS.md" → "proj"
 const folderOf = (p) => String(p || '').split(/[\\/]/).slice(-2, -1)[0] || '';
 
+// an approval line's tool: an equipment tool without its prefix; a GameMaster tool by its name in the page's language,
+// its own name small beside it ("Delete sessions gm:session_delete")
+function apprTool(code, tool) {
+  const raw = String(tool || '').replace(/^use_equipment:/, '');
+  const name = gmToolName(tool);
+  code.textContent = name || raw;
+  if (!name) return;
+  code.title = raw;
+  const small = document.createElement('small');
+  small.className = 'appr-raw';
+  small.textContent = raw;
+  code.after(small);
+}
+
 // "🔨 t2 · Sonnet" on approvals a worker asked for (orchestrator mode)
 function workerTag(div, worker) {
   if (!worker || !worker.label) return;
@@ -41,6 +56,37 @@ export const TURN_SHOW = 40;
 const TURN_PAGE = 40;
 // a streamed answer's text is drawn at most every TEXT_STEP ms (AssistantView.text): 10 times a second
 const TEXT_STEP = 100;
+// The views whose text waits to be drawn (AssistantView.text). One frame draws all of them (each builds its Markdown
+// again), then each LOG goes to its newest line once: one layout for all of them, not one per view (a session opened
+// with six turns drew six, each followed by a layout of the whole LOG). flushText() draws them at once: a session
+// opened, older turns put in (their place is kept after their text is drawn)
+const textWaiting = new Set();
+let textQueued = false;
+let textAt = 0;
+function textLater(view) {
+  textWaiting.add(view);
+  if (textQueued) return;
+  textQueued = true;
+  setTimeout(() => {
+    requestAnimationFrame(() => {
+      textQueued = false;
+      flushText();
+    });
+  }, Math.max(0, TEXT_STEP - (performance.now() - textAt)));
+}
+export function flushText() {
+  if (!textWaiting.size) return;
+  textAt = performance.now();
+  const views = [...textWaiting];
+  textWaiting.clear();
+  const logs = new Set();
+  for (const v of views) {
+    v.pending = false;
+    v.renderMd();
+    logs.add(v.tr);
+  }
+  for (const tr of logs) tr.scroll();
+}
 // A finished turn drawn at once builds only the blocks it shows (AssistantView.drawStored). The others are
 // placeholders { ghost: true, kind, index } in the folded list until "＋ 作業過程を表示" builds them
 const isGhost = (x) => !!(x && x.ghost);
@@ -208,6 +254,7 @@ export class Transcript {
     this.quiet = true;
     try {
       build();
+      flushText(); // the new turns' text drawn now, before their height is taken
     } finally {
       this.el = real;
       this.quiet = quiet;
@@ -222,8 +269,7 @@ export class Transcript {
       if (at && at.isConnected && at.getBoundingClientRect) this.setTop(real.scrollTop + at.getBoundingClientRect().top - y0);
     };
     keep();
-    // the new turns' text is drawn on the next frame (TurnView.text): keep the place again right after it,
-    // in the same frame, so nothing jumps
+    // their pictures and formulas may still change their height: keep the place again on the next frame
     requestAnimationFrame(keep);
   }
 
@@ -688,19 +734,11 @@ class AssistantView {
     const el = this.last.el;
     if (isGhost(el)) return;
     el.src += text;
-    // the text drawn at most TEXT_STEP apart (on the next frame after that): each draw builds the whole answer's
-    // Markdown again and lays the LOG out, and a model sends 20–60 pieces a second
+    // the text drawn at most TEXT_STEP apart (on the next frame after that, textLater): each draw builds the whole
+    // answer's Markdown again and lays the LOG out, and a model sends 20–60 pieces a second
     if (!this.pending) {
       this.pending = true;
-      const wait = Math.max(0, TEXT_STEP - (performance.now() - (this.textAt || 0)));
-      setTimeout(() => {
-        requestAnimationFrame(() => {
-          this.pending = false;
-          this.textAt = performance.now();
-          this.renderMd();
-          this.tr.scroll();
-        });
-      }, wait);
+      textLater(this);
     }
   }
 
@@ -805,7 +843,37 @@ class AssistantView {
     d.addEventListener('toggle', load);
   }
 
+  // ── the crew of this turn: a RAID's workers or a Swarm's agents, kept whether their blocks are built or folded ──
+  // crew = { kind: 'raid' | 'swarm', runId, members: Map id → { id, title, label, model, status, did, attempt, at,
+  // ms } }. status: waiting · running · done · failed · blocked · cancelled (a RAID's tasks); a Swarm agent's own
+  // state (new · idle · working · stalled · error · done). main.js draws the line above the input and the list from it
+  // (crewChanged: only for the views on the page, not the ones that count or build blocks)
+  crewTouch() {
+    if (this.extras && this.tr.crewChanged) this.tr.crewChanged(this);
+  }
+
+  crewMember(id) {
+    const c = this.crew;
+    if (!c) return null;
+    if (!c.members.has(id)) c.members.set(id, { id, title: '', label: id, model: '', status: 'waiting', did: '', attempt: 0, at: 0, ms: null });
+    return c.members.get(id);
+  }
+
   workflow(wf) {
+    // a RAID's card (after orch.start): its task members are the crew, each with its model in the label
+    if (this.crew && this.crew.kind === 'raid') {
+      this.crew.runId = wf.id || this.crew.runId;
+      for (const p of wf.phases || []) {
+        for (const m of p.members || []) {
+          if (String(m.id).startsWith('@')) continue; // REVIEW and MERGE are not workers
+          const x = this.crewMember(m.id);
+          x.label = m.label || m.id;
+          const cut = String(x.label).split(' · ');
+          if (cut.length > 1) x.model = cut.slice(1).join(' · ');
+        }
+      }
+      this.crewTouch();
+    }
     if (this.ghostNow) {
       this.wfs.set(wf.id, this.ghost('wf'));
       return;
@@ -827,6 +895,13 @@ class AssistantView {
 
   // orchestrator: a task got a worker (dispatch) → its member row opens the worker log
   orchTask(ev) {
+    const x = this.crew && this.crew.kind === 'raid' ? this.crewMember(ev.taskId) : null;
+    if (x) {
+      if (ev.status === 'dispatched') Object.assign(x, { status: 'running', did: ev.dispatchId || x.did, attempt: ev.attempt || 1, at: ev.t || Date.now(), ms: null });
+      else if (ev.status === 'completed') x.status = 'done';
+      else if (['failed', 'blocked', 'cancelled'].includes(ev.status)) x.status = ev.status;
+      this.crewTouch();
+    }
     if (!ev.dispatchId) return;
     this.dids[ev.taskId] = { did: ev.dispatchId, attempt: ev.attempt || 1 };
     for (const card of this.wfs.values()) if (!isGhost(card)) this.linkMember(card, ev.taskId, this.dids[ev.taskId]);
@@ -843,7 +918,21 @@ class AssistantView {
     m.title = t('party.wl.openTitle');
   }
 
+  // a worker ended (orch.dispatch.end): how long it took, for the crew list
+  orchDispatchEnd(ev) {
+    const x = this.crew && this.crew.kind === 'raid' && this.crew.members.get(ev.taskId);
+    if (!x || (x.did && ev.dispatchId && x.did !== ev.dispatchId)) return;
+    x.ms = Number(ev.ms) || 0;
+    this.crewTouch();
+  }
+
   workflowUpdate(ev) {
+    const x = ev.memberId && this.crew && this.crew.kind === 'raid' && this.crew.runId === ev.id ? this.crew.members.get(ev.memberId) : null;
+    if (x && (ev.status === 'done' || ev.status === 'failed')) {
+      x.status = ev.status;
+      if (x.ms == null && x.at) x.ms = Math.max(0, (ev.t || Date.now()) - x.at);
+      this.crewTouch();
+    }
     const card = this.wfs.get(ev.id);
     if (!card || isGhost(card)) return;
     const ph = [...card.querySelectorAll('.wf-phase')].find((p) => p.dataset.p === ev.phaseId);
@@ -872,7 +961,8 @@ class AssistantView {
     }
     const div = document.createElement('div');
     div.className = 'appr pending';
-    div.innerHTML = `<b>☠ ${esc(bossName)}</b><code>${esc(String(ev.tool || '').replace(/^use_equipment:/, ''))}</code><span class="appr-target"></span><span class="appr-state">${t('tr.appr.wait')}</span>`;
+    div.innerHTML = `<b>☠ ${esc(bossName)}</b><code></code><span class="appr-target"></span><span class="appr-state">${t('tr.appr.wait')}</span>`;
+    apprTool(div.querySelector('code'), ev.tool);
     div.querySelector('.appr-target').textContent = ev.target || '';
     workerTag(div, ev.worker);
     this.approvals = this.approvals || new Map();
@@ -891,10 +981,10 @@ class AssistantView {
     div.className = `appr auto ${deny ? 'deny' : 'allow'}`;
     div.innerHTML = `<b></b><code></code><span class="appr-target"></span><span class="appr-state"></span>`;
     div.querySelector('b').textContent = `${deny ? '↯' : '⚡'} ${bossName}`;
-    div.querySelector('code').textContent = String(ev.tool || '').replace(/^use_equipment:/, '');
+    apprTool(div.querySelector('code'), ev.tool);
     div.querySelector('.appr-target').textContent = ev.target || '';
     // say WHY it was decided: the session mode, "always", a read-only task, or the planner/reviewer role
-    const why = ev.reason === 'task:read' ? 'tr.appr.autoDodgeTask' : ev.reason === 'role:read' ? 'tr.appr.autoDodgeRole' : ev.reason === 'swarm:git' ? 'tr.appr.autoDodgeSwarmGit' : ev.reason === 'swarm:fence' ? 'tr.appr.autoDodgeSwarmFence' : ev.reason === 'swarm:covers' ? 'tr.appr.autoDodgeSwarmCovers' : deny ? 'tr.appr.autoDodge' : ev.reason === 'always' ? 'tr.appr.autoTrusted' : 'tr.appr.autoParry';
+    const why = ev.reason === 'task:read' ? 'tr.appr.autoDodgeTask' : ev.reason === 'role:read' ? 'tr.appr.autoDodgeRole' : ev.reason === 'swarm:git' ? 'tr.appr.autoDodgeSwarmGit' : ev.reason === 'swarm:fence' ? 'tr.appr.autoDodgeSwarmFence' : ev.reason === 'swarm:covers' ? 'tr.appr.autoDodgeSwarmCovers' : ev.reason === 'fence:skill' ? 'tr.appr.autoDodgeSkillFence' : deny ? 'tr.appr.autoDodge' : ev.reason === 'always' ? 'tr.appr.autoTrusted' : ev.reason === 'gm:turn' ? 'tr.appr.autoTurn' : ev.reason === 'mode:edit:read' ? 'tr.appr.autoParryRead' : 'tr.appr.autoParry';
     div.querySelector('.appr-state').textContent = t(why);
     workerTag(div, ev.worker);
     this.push(div, 'appr');
@@ -914,6 +1004,8 @@ class AssistantView {
   }
 
   orchStart(run = {}) {
+    this.crew = { kind: 'raid', runId: '', members: new Map() };
+    this.crewTouch();
     const a = authOf(run.authority || 2);
     // a SAVE POINT: the short name here (the next line says what it is), the long one in PARTY SELECT
     const iso = run.isolation === 'serial' ? `🐢 ${t('party.info.serial')}` : run.isolation === 'savepoint' ? '💾 SAVE POINT' : `🌿 ${t('party.info.worktree')}`;
@@ -924,6 +1016,12 @@ class AssistantView {
   }
 
   orchPlan(ev) {
+    // the plan's tasks are the crew, waiting (a new plan, after REPLAN, takes the old one's place)
+    if (this.crew && this.crew.kind === 'raid') {
+      this.crew.members = new Map();
+      for (const x of ev.tasks || []) Object.assign(this.crewMember(x.id), { title: x.title || '', label: `${typeInfo(x.type).icon} ${x.id}` });
+      this.crewTouch();
+    }
     const n = (ev.tasks || []).length;
     const div = this.raidLine('🔮', `${t('party.tr.plan', { n })}${ev.summary ? ` — ${ev.summary}` : ''}`, 'plan');
     if (isGhost(div)) return;
@@ -1158,8 +1256,9 @@ class AssistantView {
   approvalDone(id, decision) {
     const div = this.approvals && this.approvals.get(id);
     if (!div || isGhost(div)) return;
-    div.className = `appr ${decision}`;
-    div.querySelector('.appr-state').textContent = { allow: t('tr.appr.allow'), always: t('tr.appr.always'), deny: t('tr.appr.deny') }[decision] || decision;
+    // ('turn': allowed, and the same GameMaster tool for the rest of that turn)
+    div.className = `appr ${decision === 'turn' ? 'always turn' : decision}`;
+    div.querySelector('.appr-state').textContent = { allow: t('tr.appr.allow'), always: t('tr.appr.always'), turn: t('tr.appr.turn'), deny: t('tr.appr.deny') }[decision] || decision;
     this.tr.scroll();
   }
 
@@ -1318,6 +1417,15 @@ class AssistantView {
   swarm(ev) {
     if (!this.sw || ev.type === 'swarm.start') this.sw = { id: ev.id || '', titles: new Map(), msgs: new Map(), done: new Map(), chips: new Map(), card: null };
     const sw = this.sw;
+    // the crew (main.js: the line above the input, the list): each agent with its model and state
+    if (ev.type === 'swarm.start') {
+      this.crew = { kind: 'swarm', runId: sw.id, members: new Map() };
+      for (const a of ev.agents || []) Object.assign(this.crewMember(a.id), { label: a.id, model: (a.model && a.model.label) || '', status: 'new' });
+      this.crewTouch();
+    } else if (ev.type === 'swarm.agent' && this.crew && this.crew.kind === 'swarm' && this.crew.members.has(ev.agent)) {
+      this.crew.members.get(ev.agent).status = ev.state === 'error' && ev.again ? 'idle' : ev.state;
+      this.crewTouch();
+    }
     const A = (id) => `\u0001${id}\u0001`; // an agent's name in a line: drawn as its button
     const task = (n) => `t${n}${sw.titles.get(n) ? ` ${sw.titles.get(n)}` : ''}`;
     switch (ev.type) {
@@ -1352,6 +1460,11 @@ class AssistantView {
           sp.querySelector('span').textContent = t('orch.sw.spAbout', { days: ev.place.days || 7 });
           card.querySelector('.sw-head').after(sp);
         }
+        // the Swarm is a preview: said once, right under its head
+        const trial = document.createElement('div');
+        trial.className = 'sw-trial';
+        trial.append(trialBadge(), t('orch.swarm.trialNote'));
+        card.querySelector('.sw-head').after(trial);
         sw.card = card;
         this.push(card, 'swarm');
         return;

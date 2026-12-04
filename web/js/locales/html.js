@@ -2,7 +2,6 @@
 export default {
   ja: {
     'html.perm.title': '許可モード（Alt+P）',
-    'html.demo.title': '自動で打鍵して送信するデモ',
     'html.sound.aria': 'サウンド切替',
     'html.sound.title': 'ミュート切替',
     'html.usage.title': '各エージェントの使用量と上限（公式のコマンドと API で読みます）',
@@ -34,7 +33,6 @@ export default {
   },
   en: {
     'html.perm.title': 'Permissions (Alt+P)',
-    'html.demo.title': 'Demo: types a message and sends it for you',
     'html.sound.aria': 'Sound on/off',
     'html.sound.title': 'Mute on/off',
     'html.usage.title': 'Usage and limits of each agent (read through official commands and APIs)',

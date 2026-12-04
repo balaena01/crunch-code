@@ -455,9 +455,30 @@ async function skillsGuardChecks({ check }) {
     `timeout 60 node a.mjs > ${fwd}/out.txt`,
     `node -e "console.log(require('path').join(require('os').homedir(), '${dataName}/skills/x'))" > /tmp/p; rm -rf "$(cat /tmp/p)"`,
   ];
-  const fromRepo = (c) => !!skillsHomeWrite({ kind: 'command', command: c, dialect: 'both', cwd: repoNext });
-  const repoHit = repoReads.filter(fromRepo).map((c) => c.slice(0, 70));
-  const repoMissed = repoWrites.filter((c) => !fromRepo(c)).map((c) => c.slice(0, 70));
+  // 2026-12-04: PowerShell through Claude Code (read like sh), the repository's own skills given to git status, $( )
+  // that names nothing, a relative path in a variable; and what still writes: a heredoc a shell or a program reads,
+  // $_ given to Remove-Item, iex, a relative read next to a $HOME write, rm of a heredoc's text
+  const W = path.dirname(sk.SKILLS_DIR); // the data folder with \ on Windows
+  const posixReads = [
+    `$s = '${W}\\skill-links\\a-b-c\\.claude\\skills\\wsl-linux-ci-repro\\scripts\\wsl-ci.mjs'; if (-not (Test-Path $s)) { $s = (Get-ChildItem -Recurse ${W}\\skill-links -Filter wsl-ci.mjs -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }; $s; node $s copy 2>&1 | Select-Object -Last 2; node $s push scripts/kernel-release.mjs 2>&1 | Select-Object -Last 2`,
+    `git log -12 --format='%h %ci %s' && git status --short server/ ${dataName}/skills/skill-guard-probe/ && powershell.exe -NoProfile -Command "Get-NetTCPConnection -LocalPort 3939 -State Listen | ForEach-Object { (Get-Process -Id \\$_.OwningProcess).StartTime }"`,
+    `$s = '${W}\\skill-links\\a-b-c\\.claude\\skills\\wsl-linux-ci-repro\\scripts\\wsl-ci.mjs'; $files = @(git status --porcelain | Where-Object { $_ -notmatch '^D' } | ForEach-Object { $_.Substring(3) }); node $s push @files 2>&1 | Select-Object -Last 5`,
+    `S="${G}/skill-links/a-b-c/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs"; node "$S" run ${G}/scratch/s1/probe.mjs -- /home/$(wsl.exe -e bash -lc 'whoami' | tr -d '\\r')/crunch-ci/x.js 2>&1 | tail -8`,
+    `cat ${dataName}/skills/x/SKILL.md 2>$null; Get-ChildItem ${dataName}/skills | ForEach-Object { $_.Name }`,
+    `S=${dataName}/skills/test-server-scenario/scripts; node $S/scenario.mjs --check $S/checks/rotate.mjs`,
+  ];
+  repoWrites.push(
+    `bash <<'EOF'\nrm -rf ${fwd}\nEOF`,
+    `cat <<'EOF' | sh\nrm -rf ${fwd}\nEOF`,
+    `python - <<'EOF'\nimport shutil; shutil.rmtree('${fwd}')\nEOF`,
+    `Get-ChildItem ${path.dirname(fwd)} | ForEach-Object { Remove-Item -Recurse $_ }`,
+    `$c = 'rm -rf ${fwd}'; iex $c`,
+    `git status ${dataName}/skills; rm -rf "$HOME/${dataName}/skills/x"`,
+    `rm -rf "$(cat <<EOF\n../${dataName}/skills/x\nEOF\n)"`,
+  );
+  const fromRepo = (c, dialect = 'both') => !!skillsHomeWrite({ kind: 'command', command: c, dialect, cwd: repoNext });
+  const repoHit = [...repoReads.filter((c) => fromRepo(c)), ...posixReads.filter((c) => fromRepo(c, 'posix'))].map((c) => c.slice(0, 70));
+  const repoMissed = [...repoWrites.filter((c) => !fromRepo(c)), ...repoWrites.filter((c) => !fromRepo(c, 'posix'))].map((c) => c.slice(0, 70));
   check(!repoHit.length && !repoMissed.length, `a repository's own skills folder: running its script with a value decided at run time is not a write; a path that reaches the home folder is (wrongly asked: ${repoHit.join(' | ') || 'none'}; missed: ${repoMissed.join(' | ') || 'none'})`);
   const viaLink =path.join(sk.LINKS_ROOT, 'abc-1', '.claude', 'skills', 'my-home', 'SKILL.md');
   const repoSkill = path.join(os.tmpdir(), 'some-repo', '.crunch-code', 'skills', 'x', 'SKILL.md');
@@ -536,7 +557,8 @@ async function skillsSmithChecks({ check }) {
   const p1 = smith.firstPrompt({ mode: 'make', name: 'hello-tool', cand: { title: 'Say hello', why: 'it repeats', steps: ['run it'], evidence: ['c1 ok 0.1s  $ node hello.mjs'], seen: 2 }, draft, workspace: base, skills: [{ name: 'other', description: 'Another skill.', place: 'repo' }] });
   const p2 = smith.firstPrompt({ mode: 'fix', name: 'hello-tool', skill: { description: 'Say hello.' }, request: 'add --name', draft, workspace: base });
   check(p1.includes(`Draft folder: ${draft.dir}`) && p1.includes('$ node hello.mjs') && /- other: Another skill/.test(p1) && /Never write the draft folder's path/.test(p1) && p2.startsWith('# Change a skill') && p2.includes('add --name') && [p1, p2].every((p) => /crunch-icon: pick one emoji from this list only/.test(p) && p.includes('📸 screenshots')), 'the first turn: the candidate, the draft folder, the skills there are, the rules (with the icon list); a change: what the user asks for');
-  // the fence: a skill session writes files only in its folders; commands are not fenced
+  // the fence: a skill session writes files only in its folders; a command that writes inside them passes (the commands
+  // that write outside: scripts/lib/perm-checks.mjs)
   appr.setFenceOf((scope) => (scope === 'smith-s' ? { dirs: [base], why: 'skill' } : null));
   const evs = [];
   const emit = (e) => evs.push(e);
@@ -841,7 +863,15 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
 
   // ── the skill smith (part C): "make" starts a skill session; the mock writes the draft in its scratch folder ──
   const told = [];
-  const fs2 = sse('GET', '/api/events', undefined, (ev) => (ev.type === 'skill.installed' || ev.type === 'skill.candidate.state' || ev.type === 'session.removed') && told.push(ev));
+  // "make" is sent only once the feed is open (its first event, the session list, has come): the server tells
+  // "making" to the pages listening at that moment, and on a busy PC a feed opened just before could join after it
+  let feedOpen = null;
+  const feedReady = new Promise((resolve) => (feedOpen = resolve));
+  const fs2 = sse('GET', '/api/events', undefined, (ev) => {
+    if (ev.type === 'sessions') feedOpen();
+    if (ev.type === 'skill.installed' || ev.type === 'skill.candidate.state' || ev.type === 'session.removed') told.push(ev);
+  });
+  await Promise.race([feedReady, sleep(15000)]);
   const metaUntil = async (id, until, ms = 20000) => {
     const end = Date.now() + ms;
     let d = null;
@@ -855,12 +885,31 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   const candId = back.json.candidate.id;
   const make = await request('POST', '/api/skills/candidates/act', { session: S3.id, id: candId, action: 'make' });
   const M = make.json.session;
-  const dm = await metaUntil(M, (m) => m.skill && m.skill.state === 'review');
+  // (a busy PC may take longer than 20 s to write the draft)
+  const dm = await metaUntil(M, (m) => m.skill && m.skill.state === 'review', 60000);
   const draftDir = path.join(dataDir, 'scratch', M, 'draft', 'npm-run');
   const repoSkill = path.join(ws, '.crunch-code', 'skills', 'npm-run');
   const d1b = (await request('GET', `/api/sessions/${S1.id}`)).json;
   const cardNow = d1b.turns[d1b.turns.length - 1].events.find((e) => e.type === 'skill.candidate');
-  check(make.status === 200 && make.json.candidate.state === 'making' && make.json.candidate.session === M && dm.session.kind === 'skill' && dm.session.parent === S3.id && dm.session.permission === 'edit' && dm.session.sigil === '🃏' && dm.session.state === 'blocked' && dm.session.pending.kind === 'skill' && fs.existsSync(path.join(draftDir, 'SKILL.md')) && !fs.existsSync(repoSkill) && cardNow.candidate.state === 'making' && told.some((e) => e.type === 'skill.candidate.state' && e.candidate.state === 'making'), `"make": a skill session (kind skill, its parent, EDIT, 🃏) writes the draft in its scratch folder, nothing in the repository; then it waits on "install?"; the candidate's card on its turn says making (${make.status} ${dm.session.state} ${dm.session.skill && dm.session.skill.state})`);
+  // each condition by name: a failure says which ones were not met
+  const ms = (dm && dm.session) || {};
+  const makeConds = {
+    status: make.status === 200,
+    making: !!(make.json && make.json.candidate && make.json.candidate.state === 'making'),
+    session: !!(make.json && make.json.candidate && make.json.candidate.session === M),
+    kind: ms.kind === 'skill',
+    parent: ms.parent === S3.id,
+    full: ms.permission === 'full',
+    sigil: ms.sigil === '🃏',
+    blocked: ms.state === 'blocked',
+    pending: !!(ms.pending && ms.pending.kind === 'skill'),
+    draft: fs.existsSync(path.join(draftDir, 'SKILL.md')),
+    notInRepo: !fs.existsSync(repoSkill),
+    card: !!(cardNow && cardNow.candidate && cardNow.candidate.state === 'making'),
+    told: told.some((e) => e.type === 'skill.candidate.state' && e.candidate.state === 'making'),
+  };
+  const makeOff = Object.keys(makeConds).filter((k) => !makeConds[k]);
+  check(!makeOff.length, `"make": a skill session (kind skill, its parent, FULL, 🃏) writes the draft in its scratch folder, nothing in the repository; then it waits on "install?"; the candidate's card on its turn says making (${make.status} ${ms.state} ${ms.skill && ms.skill.state}${makeOff.length ? `; not met: ${makeOff.join(', ')}` : ''})`);
   const rv = (await request('GET', `/api/skills/review?session=${M}`)).json;
   check(rv.name === 'npm-run' && rv.mode === 'make' && rv.checks.every((c) => c.ok) && !rv.problems.length && rv.tests.length === 1 && rv.places.repo.rel === '.crunch-code/skills/npm-run' && !rv.places.repo.exists && rv.text.includes('name: npm-run') && rv.files.some((f) => f.path === 'scripts/hello.mjs' && f.lines >= 2) && rv.candidate && rv.candidate.state === 'making', `GET /api/skills/review: the draft, every check passed, the test, where it would go (${JSON.stringify(rv.checks.map((c) => [c.id, c.ok]))})`);
   const again2 = await request('POST', '/api/skills/candidates/act', { session: S3.id, id: candId, action: 'decline' }, { 'X-Crunch-Lang': 'en' });
@@ -905,6 +954,12 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   const withReplace = await request('POST', '/api/skills/review', { session: F, action: 'install', place: 'repo', replace: true });
   const goneF = await request('GET', `/api/sessions/${F}`);
   const card2 = (await request('GET', `/api/skills?session=${S3.id}`)).json.skills.find((s) => s.key === skillKey('npm-run'));
+  // the session starts in FULL: the mock's command that writes into the work folder is refused by the fence (no BOSS),
+  // its command that runs the draft's script goes through by the mode
+  const cmdFenced = fevs.find((e) => e.type === 'approval.auto' && e.id === `${F}:c-out`);
+  const cmdRan = fevs.find((e) => e.type === 'approval.auto' && e.id === `${F}:c-run`);
+  const cmdBoss = fevs.filter((e) => e.type === 'approval.request');
+  check(cmdFenced && cmdFenced.reason === 'fence:skill' && cmdFenced.decision === 'deny' && cmdRan && cmdRan.reason === 'mode:full' && cmdRan.decision === 'allow' && !cmdBoss.length, `a skill session in FULL: a command that writes into the work folder is refused by the fence, running the draft's script goes ahead, no BOSS (${JSON.stringify({ out: cmdFenced && [cmdFenced.reason, cmdFenced.decision], run: cmdRan && [cmdRan.reason, cmdRan.decision], boss: cmdBoss.map((e) => e.tool) })})`);
   check(fixR.status === 200 && df.turns.length === 2 && fenced && fenced.decision === 'deny' && !fs.existsSync(path.join(ws, 'smith-outside.txt')) && rvF.mode === 'fix' && !rvF.problems.length && rvF.places.repo.exists && noReplace.status === 409 && /Replace/.test(noReplace.json.error) && withReplace.status === 200 && withReplace.json.removed === true && goneF.status === 404 && !fs.existsSync(path.join(dataDir, 'scratch', F)) && card2.card.plus === 1 && card2.card.history.some((h) => h.what === 'fixed'), `"change": a wrong first draft gets one more turn by itself; a write in the work folder is refused (the fence); the same name is replaced only with "replace"; +1; the change's session is deleted after install (fix ${fixR.status} ${JSON.stringify(fixR.json).slice(0, 160)}, ${df.turns.length} turns, ${noReplace.status} ${noReplace.json && noReplace.json.error}, GET ${goneF.status}, plus ${card2 && card2.card.plus})`);
 
   // cancel: the draft goes, nothing is installed

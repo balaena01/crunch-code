@@ -9,8 +9,8 @@ import { exec, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runMockTurn } from './mock.js';
 import { runAgentTurn } from './agent.js';
-import { answerApproval, approvalState, cardRefusal, gmCardRefusal, recheckProhibited, warningOfPending } from './approvals.js';
-import { rootOf, loadProhibitions, readRules, writeRules, addItem, updateItem, removeItem, saveFileText, promptMaterial, BUILTINS, LIMITS as RULE_LIMITS, DIR as PROHIBITIONS_DIR } from './prohibitions.js';
+import { answerApproval, approvalState, cardRefusal, gmCardRefusal, turnRefusal, recheckProhibited, warningOfPending } from './approvals.js';
+import { rootOf, loadProhibitions, readRules, writeRules, addItem, updateItem, removeItem, saveFileText, promptMaterial, LIMITS as RULE_LIMITS, DIR as PROHIBITIONS_DIR, setBuiltinState, builtinsOf, builtinPatch, rootKey, BUILTIN_FIXED } from './prohibitions.js';
 import { exampleMatches, sameAs, matchOperation } from './prohibit-match.js';
 import { suggestNow, stopScan, reviewOf, answerReview, suggestState, jobNow } from './rules-suggest.js';
 import { pickAuto, backstageOf, canBackstage, destinationOf, jobView, speedOf, JOBS as BACKSTAGE_JOBS } from './backstage.js';
@@ -53,7 +53,9 @@ import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
 import { SwarmHost } from './swarm/host.js';
 import { mcpRoute } from './swarm/mcp.js';
 import { GmHost } from './gm/host.js';
+import { userFolders } from './gm/tools.js';
 import { takeOver, listenAgain, Restarter } from './restart.js';
+import { UpdateCheck } from './update.js';
 import { recordError, recentErrors, cleanText, diagnosticsText } from './diagnostics.js';
 
 // the diagnostics' recent errors (OPTIONS → DATA): what the server prints as a warning or an error is also kept,
@@ -203,6 +205,8 @@ async function diagnostics() {
 await takeOver();
 
 const settings = new Settings();
+// the built-in prohibitions each repository's user changed: kept in config.json (server/prohibitions.js builtinsOf)
+setBuiltinState((key) => settings.builtinRules(key));
 // Claude Code / Codex: their status and model lists load in the background
 const harnesses = new HarnessRegistry();
 // how long Claude Code's background work may go on after its answer (OPTIONS → MODELS; none by default): read when
@@ -463,10 +467,21 @@ const rulesCall = (fn) => {
     throw err instanceof HttpError ? err : new HttpError(err.status || 400, err.message, err.key || null, err.vars || null);
   }
 };
+// the folder whose rules a request reads and edits: the session's work folder. GameMaster works in every one of the
+// user's folders: its GRIMOIRE → RULES picks one of them (?folder=; none: the first one), or its own folder
+function rulesFolder(s, folder) {
+  if (s.kind !== 'gm') return s.workspace;
+  if (!folder) return userFolders(settings)[0] || s.workspace;
+  const key = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const hit = [s.workspace, ...userFolders(settings)].find((d) => key(d) === key(String(folder)));
+  if (!hit) throw new HttpError(400, 'not one of the user folders', 'err.rules.folder', { path: String(folder).slice(0, 200) });
+  return hit;
+}
 // what the page shows: the files, the items with their examples checked, the built-in items, the words the AI
-// reads, and what this session's harness can do for them
-function rulesView(s) {
-  const root = rootOf(s.workspace);
+// reads, and what this session's harness can do for them. ws: the folder (rulesFolder). GameMaster's also lists the
+// folders it can pick, each with its number of items
+function rulesView(s, ws = s.workspace) {
+  const root = rootOf(ws);
   const view = loadProhibitions(root);
   const rules = readRules(root);
   const model = settings.resolve(s.modelRef);
@@ -478,13 +493,15 @@ function rulesView(s) {
     file: { path: view.path, exists: view.exists, error: view.error, sources: view.sources },
     rules: { path: rules.path, exists: rules.exists, text: rules.text },
     items,
-    builtins: BUILTINS.map((b) => ({ id: b.id, builtin: true, enabled: true, checked: true, commands: [], paths: b.shown || b.paths, ...(b.reads ? { reads: true } : {}) })),
+    // (each with this repository's state: enabled, stopGameMaster; fixed: builtin:keys, which cannot be changed)
+    builtins: builtinsOf(root).map((b) => ({ id: b.id, builtin: true, enabled: b.enabled, stopGameMaster: b.stopGameMaster, ...(b.id === BUILTIN_FIXED ? { fixed: true } : {}), checked: true, commands: [], paths: b.shown || b.paths, ...(b.reads ? { reads: true } : {}) })),
     aiText: prohibitionRules(promptMaterial(s.workspace), { ownLoop: harness.id === 'own' || harness.id === 'mock' }).join('\n'),
     harness,
     limits: RULE_LIMITS,
     // the suggestions from CLAUDE.md / AGENTS.md (server/rules-suggest.js): new / same / later / stopped / none …
-    suggest: suggestState(s.workspace),
+    suggest: suggestState(ws),
     declined: view.declined || [],
+    ...(s.kind === 'gm' ? { folder: ws, folders: [...userFolders(settings), s.workspace].map((d) => ({ path: d, own: d === s.workspace, items: loadProhibitions(rootOf(d)).items.length, stops: loadProhibitions(rootOf(d)).items.filter((i) => i.enabled && i.stopGameMaster).length })) } : {}),
   };
 }
 
@@ -509,13 +526,13 @@ function backstageView(lang) {
 }
 // an item being written (the editor): does it match the waiting operation (approvalId), its examples, and what
 // else its command shapes match → { matches, hit, examples: [bool], sameAs: { shape: [...] } }
-function testProhibition(s, body) {
-  const root = rootOf(s.workspace);
+function testProhibition(s, body, ws = s.workspace) {
+  const root = rootOf(ws);
   const raw = body && body.item && typeof body.item === 'object' ? body.item : {};
   const item = { id: 'draft', text: String(raw.text || ''), commands: (Array.isArray(raw.commands) ? raw.commands : []).map(String).filter((x) => x.trim()).slice(0, RULE_LIMITS.shapes), paths: (Array.isArray(raw.paths) ? raw.paths : []).map(String).filter((x) => x.trim()).slice(0, RULE_LIMITS.shapes), reads: raw.reads === true };
   const w = body && body.approvalId ? warningOfPending(String(body.approvalId)) : null;
-  // (GameMaster's warning, and the draft says "not for GameMaster": it no longer stops this operation)
-  const skipped = raw.skipGameMaster === true && s.kind === 'gm';
+  // (GameMaster's warning, and the draft is not marked "stop GameMaster too": it no longer stops this operation)
+  const skipped = raw.stopGameMaster !== true && s.kind === 'gm';
   const hits = w && w.scope === s.id && w.op && !skipped ? matchOperation(w.op, [item], { root: rootOf(w.op.cwd || s.workspace) }) : [];
   const examples = (Array.isArray(raw.examples) ? raw.examples : []).slice(0, RULE_LIMITS.examples).map((ex) => exampleMatches(item, String(ex), { root }));
   return { matches: hits.length > 0, hit: hits[0] || null, examples, sameAs: Object.fromEntries(item.commands.map((c) => [c, sameAs(c)])) };
@@ -920,13 +937,20 @@ async function orchRoute(req, res, url, p, m) {
     const ws = url.searchParams.get('workspace');
     return sendJson(res, 200, { workflows: o.store.workflows(ws ? path.resolve(ws) : null) });
   }
+  // POST workflows/preview {workflow, objective} → { tasks, total, maxTasks }: what a RAID makes of it (GUILD → WORKFLOWS)
+  if (sub === 'workflows/preview' && m === 'POST') {
+    const b = await body();
+    return sendJson(res, 200, wrap(() => o.store.previewWorkflow(b && b.workflow, b && b.objective)));
+  }
+  // PUT / DELETE workflows/:id; a "project:<id>" one is the file in the repository of ?workspace= (the session's folder)
   const wm = sub.match(/^workflows\/([^/]{1,60})$/);
+  const wfWs = url.searchParams.get('workspace');
   if (wm && m === 'PUT') {
     const b = await body();
-    return sendJson(res, 200, wrap(() => o.store.setWorkflow(decodeURIComponent(wm[1]), b)));
+    return sendJson(res, 200, wrap(() => o.store.setWorkflow(decodeURIComponent(wm[1]), b, { workspace: wfWs ? path.resolve(wfWs) : null })));
   }
   if (wm && m === 'DELETE') {
-    const gone = wrap(() => o.store.removeWorkflow(decodeURIComponent(wm[1])));
+    const gone = wrap(() => o.store.removeWorkflow(decodeURIComponent(wm[1]), { workspace: wfWs ? path.resolve(wfWs) : null }));
     return sendJson(res, gone ? 200 : 404, gone ? { ok: true } : { error: msg(lang, 'err.orch.workflowUnknown', { id: wm[1] }) });
   }
   if (sub === 'roster' && m === 'GET') {
@@ -957,6 +981,16 @@ async function route(req, res, url) {
   const p = url.pathname;
   const m = req.method;
   if (p === '/api/config' && m === 'GET') return sendJson(res, 200, publicConfig());
+  // ── a new version of Crunch Code (server/update.js) ──
+  //   GET  /api/update                    { on, locked, current, latest, newer, skipped, show, checkedAt, failed, root }
+  //   PUT  /api/update {on?, skip?}       OPTIONS → DATA's switch; the bar's "don't tell me about this version"
+  //   POST /api/update/check              read latest.json now (nothing while off)
+  if (p === '/api/update' && m === 'GET') return sendJson(res, 200, updates.view());
+  if (p === '/api/update' && m === 'PUT') {
+    const b = await readJson(req, 4096);
+    return sendJson(res, 200, wrap(() => updates.set({ on: b.on === undefined ? undefined : b.on === true, skip: b.skip })));
+  }
+  if (p === '/api/update/check' && m === 'POST') return sendJson(res, 200, await updates.check());
   // ── this server: its boot id, its running turns, its restart (server/restart.js) ──
   //   GET    /api/server                   { bootId, pid, startedAt, port, running: [{ id, seq, title }], restart }
   //   POST   /api/server/restart {when}    idle (after every running turn) | now; 409 while one runs
@@ -1077,6 +1111,11 @@ async function route(req, res, url) {
     // and warnings included (that card holds as their own screens do)
     if (from === 'gm') {
       const no = gmCardRefusal(String(id), String(decision), (scope) => gm.watching(scope));
+      if (no) return sendJson(res, no.status, { error: no.error });
+    }
+    // 'turn' = "allow all in this prompt": only on a GameMaster's dangerous request, on its own BOSS screen
+    if (String(decision) === 'turn') {
+      const no = turnRefusal(String(id));
       if (no) return sendJson(res, no.status, { error: no.error });
     }
     const ok = answerApproval(String(id), String(decision));
@@ -1278,9 +1317,16 @@ async function route(req, res, url) {
   }
   // the repository's rules and prohibitions (.crunch-code/, server/prohibitions.js): the GRIMOIRE page and the warning.
   // Every change is checked against the waiting warnings at once (approvals.js recheckProhibited)
-  const rm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/(rules|prohibitions)(?:\/([\w.:-]{1,40}))?$/);
+  // (an id the page sent through encodeURIComponent: a built-in one's ":" comes as %3A)
+  const rm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/(rules|prohibitions)(?:\/([\w.:%-]{1,60}))?$/);
   if (rm) {
-    const [, id, what, sub] = rm;
+    const [, id, what, rawSub] = rm;
+    let sub = rawSub;
+    try {
+      sub = rawSub ? decodeURIComponent(rawSub) : rawSub;
+    } catch {
+      throw httpError(404, 'err.rules.notFound');
+    }
     const s = store.get(id);
     // an edit made in a waiting warning (approvalId) goes to the list of the repository that warning came from: for
     // GameMaster, the user's folder it worked in (server/gm/host.js prohibitionFolders), not its own folder
@@ -1288,9 +1334,11 @@ async function route(req, res, url) {
       const w = aid ? warningOfPending(String(aid)) : null;
       return w && w.scope === s.id && w.root ? w.root : null;
     };
-    const root = rootOf(s.workspace);
+    // (GameMaster: the user's folder its GRIMOIRE picked, ?folder=)
+    const ws = rulesFolder(s, url.searchParams.get('folder'));
+    const root = rootOf(ws);
     const changed = (body, r = root) => ({ ...body, recheck: recheckProhibited(r) });
-    if (what === 'rules' && !sub && m === 'GET') return sendJson(res, 200, rulesView(s));
+    if (what === 'rules' && !sub && m === 'GET') return sendJson(res, 200, rulesView(s, ws));
     // the suggestions from CLAUDE.md / AGENTS.md (server/rules-suggest.js): the answer of a review (a first prompt's
     // gate, or one the GRIMOIRE page opened), the stop button of the waiting card, the GRIMOIRE page's "確認"
     if (what === 'rules' && sub === 'review' && m === 'POST') {
@@ -1300,7 +1348,7 @@ async function route(req, res, url) {
       const rv = reviewOf(b.gateId);
       if (!rv || rv.sessionId !== id) throw httpError(409, 'err.rules.review.stale');
       const r = rulesCall(() => answerReview(rv, b));
-      return sendJson(res, 200, { ok: true, ...r, view: rulesView(s) });
+      return sendJson(res, 200, { ok: true, ...r, view: rulesView(s, rv.root || ws) });
     }
     if (what === 'rules' && sub === 'scan-stop' && m === 'POST') return sendJson(res, 200, { stopped: stopScan(id) });
     if (what === 'rules' && sub === 'suggest' && m === 'POST') {
@@ -1310,20 +1358,20 @@ async function route(req, res, url) {
       res.on('close', () => {
         if (!res.writableFinished) ac.abort();
       });
-      return sendJson(res, 200, await suggestNow({ who: { id: s.id, seq: s.seq, title: s.title }, workspace: s.workspace, deps: store.rulesDeps, signal: ac.signal }));
+      return sendJson(res, 200, await suggestNow({ who: { id: s.id, seq: s.seq, title: s.title }, workspace: ws, deps: store.rulesDeps, signal: ac.signal }));
     }
     if (what === 'rules' && sub === 'backstage' && m === 'GET') return sendJson(res, 200, jobNow(store.rulesDeps));
     if (what === 'rules' && !sub && m === 'PUT') {
       const b = await readJson(req, RULE_LIMITS.rules + 4096);
       rulesCall(() => writeRules(root, b.text));
-      return sendJson(res, 200, rulesView(s));
+      return sendJson(res, 200, rulesView(s, ws));
     }
     if (what === 'prohibitions' && !sub && m === 'POST') {
       const b = await readJson(req, 64 * 1024);
       const item = rulesCall(() => addItem(root, b.item || {}));
-      return sendJson(res, 200, changed({ item, ...rulesView(s) }));
+      return sendJson(res, 200, changed({ item, ...rulesView(s, ws) }));
     }
-    if (what === 'prohibitions' && sub === 'test' && m === 'POST') return sendJson(res, 200, testProhibition(s, await readJson(req, 64 * 1024)));
+    if (what === 'prohibitions' && sub === 'test' && m === 'POST') return sendJson(res, 200, testProhibition(s, await readJson(req, 64 * 1024), ws));
     if (what === 'prohibitions' && sub === 'file' && m === 'PUT') {
       // the whole file the user wrote (the warning's edit of the AI's proposal): saved, and the AI's own change is
       // not made (it hears that the user saved their version) — answered before the others are checked again
@@ -1332,18 +1380,26 @@ async function route(req, res, url) {
       rulesCall(() => saveFileText(at, b.text));
       const w = b.approvalId ? warningOfPending(String(b.approvalId)) : null;
       if (w && w.scope === s.id) answerApproval(String(b.approvalId), 'deny', { how: 'userApplied', reason: 'The user saved their own version of .crunch-code/prohibitions.json instead of your change. Read the file again before you continue.' });
-      return sendJson(res, 200, changed(rulesView(s), at));
+      return sendJson(res, 200, changed(rulesView(s, ws), at));
     }
     if (what === 'prohibitions' && sub && m === 'PUT') {
       const b = await readJson(req, 64 * 1024);
       const at = warned(b.approvalId) || root;
+      // a built-in item: only "on" and "stop GameMaster too", kept in config.json for this repository (builtin:keys:
+      // 403); the waiting warnings are checked again at once, as after any change
+      if (String(sub).startsWith('builtin')) {
+        const patch = rulesCall(() => builtinPatch(sub, b.item || {}));
+        settings.setBuiltinRule(rootKey(at), sub, patch);
+        const now = builtinsOf(at).find((x) => x.id === sub);
+        return sendJson(res, 200, changed({ item: { id: now.id, builtin: true, enabled: now.enabled, stopGameMaster: now.stopGameMaster }, ...rulesView(s, ws) }, at));
+      }
       const item = rulesCall(() => updateItem(at, sub, b.item || {}));
-      return sendJson(res, 200, changed({ item, ...rulesView(s) }, at));
+      return sendJson(res, 200, changed({ item, ...rulesView(s, ws) }, at));
     }
     if (what === 'prohibitions' && sub && m === 'DELETE') {
       const at = warned(url.searchParams.get('approval')) || root;
       rulesCall(() => removeItem(at, sub));
-      return sendJson(res, 200, changed(rulesView(s), at));
+      return sendJson(res, 200, changed(rulesView(s, ws), at));
     }
   }
   // prompts sent while a turn runs (sessions.js): A. the queue, sent as the next turn when this one ends with ok or
@@ -1443,6 +1499,8 @@ const restarter = new Restarter({
   },
   tell: (ev) => store.tell(ev),
 });
+// a new version of Crunch Code: latest.json, read by this server once a day (server/update.js)
+const updates = new UpdateCheck({ file: path.join(DATA_DIR, 'update.json'), version: PKG_VERSION, root: ROOT, tell: (ev) => store.tell(ev) });
 
 server.on('error', (err) => {
   // a restart: the old server may hold the port a moment longer (this is the new one), or this one takes its port
@@ -1472,6 +1530,8 @@ server.listen(PORT, HOST, () => {
   // move the first round earlier (CRUNCH_TEST_HOOKS=1 + CRUNCH_TEST_USAGE_FIRST in ms).
   const testFirst = process.env.CRUNCH_TEST_HOOKS === '1' ? Number(process.env.CRUNCH_TEST_USAGE_FIRST) || 0 : 0;
   startAutoRecord({ settings, harnesses }, { isOn: () => settings.usageAuto, ...(testFirst > 0 ? { first: testFirst } : {}) });
+  // a new version: latest.json a minute from now, then every 24 hours (server/update.js; OPTIONS → DATA to stop)
+  updates.start();
   // the kernel: when there is none yet, fetch the prebuilt one pinned in kernel/release.json (hash-checked)
   if (!kernelPath() && process.env.CRUNCH_KERNEL_FETCH !== 'off' && readRelease()) {
     fetchKernel({ log: (msg) => console.log(`  ▶ ${msg}`) })
@@ -1490,6 +1550,7 @@ server.listen(PORT, HOST, () => {
   console.log(`  ▶ sessions : ${store.sessions.size} saved · ${SESSIONS_DIR}`);
   console.log(`  ▶ AGENTS.md: ${GLOBAL_INSTRUCTIONS}${fs.existsSync(GLOBAL_INSTRUCTIONS) ? '' : ' (none yet — OPTIONS → AGENTS.md)'} + each workspace's AGENTS.md / CLAUDE.md`);
   console.log(`  ▶ USAGE    : ${settings.usageAuto ? 'the server reads it every 30 min (OPTIONS → DATA to stop)' : 'recorded only while a page is open'}${settings.env.locks.usageAuto ? ` (${settings.env.locks.usageAuto})` : ''}`);
+  console.log(`  ▶ version  : ${PKG_VERSION || '?'} · ${updates.allowed ? `new versions: ${updates.url} once a day (OPTIONS → DATA to stop)` : 'new versions are not checked'}${updates.locked ? ` (${updates.locked})` : ''}`);
   console.log('');
   if (process.argv.includes('--open')) {
     const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;

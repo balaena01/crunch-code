@@ -8,39 +8,58 @@
 // secrets (the providers' keys, the equipment's values) taken out.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
 import { approvalState, revokeAlways } from '../approvals.js';
+import { changedFiles, lastCommitTimes, hunksOf, editsOfEvents, ownersOf, makePlan, prunePlans, keyOf } from './commits.js';
 import { gitRoot, gitBranch } from '../settings.js';
 import { resolveInside, GM_ROOT } from '../tools.js';
 import { TASK_FOOTER } from './prompts.js';
+import { msg } from '../i18n.js';
 import { STUDIO_DEFS, studioHandlers } from './studio.js';
 
 const PERMS = ['read', 'ask', 'edit', 'full'];
+const DELETE_MAX = 50; // sessions one session_delete takes (one question lists them all)
 const short = (v, n) => {
   const s = String(v == null ? '' : v);
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 };
 const str = { type: 'string' };
 const id = { type: 'string', description: 'The session id (from sessions_list), or its number written as "#3".' };
+// a PARTY (docs/guide/party.md): the session's PARTY lever, set as the PARTY menu sets it. draft = PARTY Ⅱ, auto = Ⅰ,
+// manual = Ⅲ, swarm = 🐝 SWARM (a trial version), off = a normal turn
+const PARTY_MODES = {
+  draft: { kind: 'raid', authority: 2, label: 'PARTY DRAFT' },
+  auto: { kind: 'raid', authority: 1, label: 'PARTY AUTO' },
+  manual: { kind: 'raid', authority: 3, label: 'PARTY MANUAL' },
+  swarm: { kind: 'swarm', label: 'SWARM (trial version)' },
+};
+const party = {
+  type: 'object',
+  description:
+    "Run it as a PARTY: several AIs share the work in one turn of that session. mode: draft (the one to pick: the session's AI plans the tasks, then PARTY SELECT waits for the user to check the team before it starts), auto (the plan and the team start at once, with no check: several models run at the same time and use their plans; the user is asked first, every time), manual (PARTY SELECT starts empty: the user picks the tasks and the models), swarm (a trial version: the AIs share the work with no plan; the user is asked first, every time), off (a normal turn again). workflow: an id from workflows_list (draft or auto): the workflow's saved phases and tasks are the plan, instead of the AI's. It sets the session's PARTY lever, as the user does in the PARTY menu: its later turns are PARTY turns too, until mode off.",
+  properties: { mode: { type: 'string', enum: ['draft', 'auto', 'manual', 'swarm', 'off'] }, workflow: { type: 'string', description: 'A workflow id from workflows_list for the session\'s folder (draft or auto only).' } },
+  required: ['mode'],
+};
 
 // ── the definitions (MCP tools/list; our loop gets them as function tools) ──
 export const DEFS = [
   { name: 'sessions_list', level: 'read', description: 'Every session: number, id, title, folder, model, permission, state (working, blocked = waits for the user, done, error, idle), what it does now, its last turn, whether you made or watch it. Filters are optional.', properties: { state: { type: 'string', enum: ['working', 'blocked', 'done', 'error', 'idle'] }, folder: str, archived: { type: 'boolean', description: 'Include archived sessions (default false).' } } },
   { name: 'session_read', level: 'read', description: "A session's latest turns (1-5, default 1): the prompt, the last answer, the files it changed, how many commands it ran, its approvals, its choice cards, errors. A running turn: what it did so far.", properties: { id, turns: { type: 'integer', minimum: 1, maximum: 5 } }, required: ['id'] },
-  { name: 'session_create', level: 'normal', description: "Create a session. folder: one of the user's folders (OPTIONS → FOLDERS; default: the user's default folder; never your own folder). permission: read, ask, edit (default edit), or full (the user is asked first). It does not start a turn: send it a task with session_send.", properties: { title: str, folder: str, model: { type: 'string', description: 'A model ref from models_list (default: yours).' }, effort: str, permission: { type: 'string', enum: PERMS } } },
-  { name: 'session_send', level: 'normal', description: 'Send a task to a session: it starts a turn now, or waits in its queue when a turn runs. You watch it from now on.', properties: { id, text: { type: 'string', description: 'The task, complete (see your rules on what a task says).' } }, required: ['id', 'text'] },
+  { name: 'session_create', level: 'normal', description: "Create a session. folder: one of the user's folders (OPTIONS → FOLDERS; default: the user's default folder; never your own folder). permission: read, ask, edit (default edit), or full (the user is asked first). It does not start a turn: send it a task with session_send. party: its PARTY lever from the start (see session_send); it starts nothing.", properties: { title: str, folder: str, model: { type: 'string', description: 'A model ref from models_list (default: yours).' }, effort: str, permission: { type: 'string', enum: PERMS }, party } },
+  { name: 'session_send', level: 'normal', description: "Send a task to a session: it starts a turn now, or waits in its queue when a turn runs (a task with party starts only when no turn runs). You watch it from now on. Without party, the turn is what the session's PARTY lever says (sessions_list shows it: none is a normal turn).", properties: { id, text: { type: 'string', description: 'The task, complete (see your rules on what a task says).' }, party }, required: ['id', 'text'] },
+  { name: 'workflows_list', level: 'read', description: "The saved workflows a PARTY can follow in one of the user's folders: fixed phases of tasks, with {{objective}} replaced by your task. Each: id (for session_send's party.workflow), title, description, where it is kept (global: for every folder, in the user's data folder; project: in that folder's repository, .crunch-code/workflows/*.json, read only), its phases with the type and title of each task. A project workflow works only for a session in that folder's repository. Without folder: the user's default folder.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." } } },
   { name: 'session_tell', level: 'normal', description: "Add words to a session's running turn (it reads them at its next step).", properties: { id, text: str }, required: ['id', 'text'] },
   { name: 'session_stop', level: 'normal', description: "Stop a session's running turn.", properties: { id }, required: ['id'] },
   { name: 'session_rename', level: 'normal', description: "Change a session's title.", properties: { id, title: str }, required: ['id', 'title'] },
   { name: 'session_archive', level: 'normal', description: 'Archive a session (archived: true, the default) or bring it back (false). A running session cannot be archived.', properties: { id, archived: { type: 'boolean' } }, required: ['id'] },
-  { name: 'session_delete', level: 'danger', description: 'Delete a session for good: its LOG, conversation and scratch folder. The user is asked first, every time. A running session cannot be deleted.', properties: { id }, required: ['id'] },
+  { name: 'session_delete', level: 'danger', description: 'Delete sessions for good: their LOG, conversation and scratch folder. id: one session; ids: several at once, and the user is asked once for all of them (the question lists each). The user is asked first, every time. A running session (or a skill session still making its skill) is not deleted: it comes back in refused with the reason, and the others are deleted.', properties: { id, ids: { type: 'array', items: { type: 'string' }, description: 'Several sessions (ids, or numbers written as "#3"), up to 50.' } } },
   { name: 'session_set', level: 'normal', description: "Change a session's model, effort or permission (read, ask, edit, full). Setting full asks the user first; lowering never asks.", properties: { id, model: str, effort: str, permission: { type: 'string', enum: PERMS } }, required: ['id'] },
   { name: 'session_watch', level: 'normal', description: 'Watch a session you did not make (on: true, the default) or stop watching it: you get a notice when it ends a turn, waits for the user, or fails.', properties: { id, on: { type: 'boolean' } }, required: ['id'] },
   { name: 'boss_list', level: 'read', description: 'Everything the sessions wait for: approvals (BOSS), prohibition warnings, gates such as PARTY SELECT, choice cards. Never answer them: explain them to the user.', properties: {} },
   { name: 'boss_detail', level: 'read', description: 'One waiting item in full: the whole command, the preview of what it writes, why it asks, the prohibition it hit; for a choice card, its questions.', properties: { id, item: { type: 'string', description: 'The waiting item\'s id (from boss_list).' } }, required: ['id', 'item'] },
   { name: 'boss_note', level: 'normal', description: "Add your reading of one waiting item to its card in the user's chat with you, and to the BOSS in its own session: 1 to 3 short lines (what it writes or runs, where, the risk; for a prohibition warning, whether it looks like a false alarm). The user answers on the card. A new note replaces the last one. It never answers the item.", properties: { id, item: { type: 'string', description: "The waiting item's id (from boss_list)." }, note: { type: 'string', description: 'Up to 3 lines, 300 characters.' } }, required: ['id', 'item', 'note'] },
   { name: 'server_restart', level: 'danger', description: "Restart Crunch Code's own server (port 3939) so that it runs the code now on disk. Use it only when the user asked for a restart. The user is asked first, every time. It happens after your turn ends. when: idle (the default: after every running turn has ended) or now (the other running turns stop and come back as interrupted). If the new code cannot start, the old server goes on and says why. Never stop or restart the server any other way.", properties: { when: { type: 'string', enum: ['idle', 'now'] } } },
-  { name: 'files_changed', level: 'read', description: "The files not committed yet in a git folder, each with the sessions whose file tools changed it (newest first) and whether each still works. Use it to split commits by job and before you give a task (another session may be on the same file). A file changed by a command, by hand or by an older session that was deleted has no session. Without folder: every one of the user's folders that is a git repository.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." } } },
+  { name: 'files_changed', level: 'read', description: "The files not committed yet in a git folder, one line each: its status, its path, and the sessions whose file tools changed it after the file's last commit (newest first; * = its turn runs now; - = none: by hand, a command, or a deleted session). hunks: true adds each file's change blocks (numbered from 0, as commit_plan takes them) with the session each block is from (? = not known). Use it before you give a task (another session may be on the same file) and to split commits by job. Without folder: every one of the user's folders that is a git repository.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." }, hunks: { type: 'boolean', description: 'Also each change block and its session (default false).' } } },
+  { name: 'commit_plan', level: 'read', description: "Split the changes not committed in one of the user's git folders into commits, one per job. Read files_changed with hunks: true first. commits, in order: each { message: the subject line, a blank line, the body; take: { \"path/of/file\": \"all\", or block numbers like [\"0\", \"2\", \"3:1-4\"] (3:1-4 = added lines 1 to 4 of block 3, for a block that only adds lines) } }. A block no commit takes stays uncommitted. It checks the plan and writes the patches in your folder; nothing in the user's folder changes. Then show the plan to the user as a choice card, and when they pick it, run its command (run) once with your command tool.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." }, commits: { type: 'array', items: { type: 'object', properties: { message: { type: 'string' }, take: { type: 'object', description: 'file path (from the repository root) → "all" or a list of block numbers', additionalProperties: true } }, required: ['message', 'take'] } } }, required: ['folder', 'commits'] },
   { name: 'always_list', level: 'read', description: "A session's ALWAYS list: what it may do without asking.", properties: { id }, required: ['id'] },
   { name: 'always_revoke', level: 'normal', description: "Take one entry out of a session's ALWAYS list (key from always_list). There is no tool to add one.", properties: { id, key: str }, required: ['id', 'key'] },
   { name: 'usage_read', level: 'read', description: "How much of each AI's plan is used (percent per window and when it resets), as the USAGE screen shows it. Use it to pick a model that is not near its limit.", properties: {} },
@@ -115,47 +134,9 @@ function turnSummary(rec, running = false) {
   };
 }
 
-// ── files_changed: the files git has not committed, and the sessions whose file tools changed them ──
-// git status of a repository → [{ file (relative, "/"), status ("M", "A", "D", "R", "??") }]; git is run directly,
-// never through a shell
-function gitChanges(root) {
-  return new Promise((resolve, reject) => {
-    execFile('git', ['-C', root, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], { windowsHide: true, timeout: 15000, maxBuffer: 16 * 1024 * 1024 }, (err, out) => {
-      if (err) return reject(err);
-      const parts = String(out).split('\0');
-      const list = [];
-      for (let i = 0; i < parts.length; i++) {
-        const e = parts[i];
-        if (e.length < 4) continue;
-        const xy = e.slice(0, 2);
-        list.push({ file: e.slice(3), status: xy === '??' ? '??' : xy.replace(/ /g, '').slice(0, 1) || '?' });
-        if (/[RC]/.test(xy)) i++; // a rename or a copy: the old name follows
-      }
-      resolve(list);
-    });
-  });
-}
-// the files a turn's events changed with a file tool (Claude Code's Write / Edit / MultiEdit / NotebookEdit, our
-// write_file / edit_file, an ACP CLI's edits, Codex's apply_patch files), absolute, with when
-const PATCH_TOOLS = new Set(['apply_patch', 'patch']);
-function filesOfEvents(events, workspace, at) {
-  const out = [];
-  for (const e of Array.isArray(events) ? events : []) {
-    if (e.type !== 'tool.call' || !(FILE_TOOLS.has(e.name) || PATCH_TOOLS.has(e.name))) continue;
-    let a = null;
-    try {
-      a = typeof e.args === 'string' ? JSON.parse(e.args) : e.args || {};
-    } catch {
-      // the args were cut short: the path is at their start
-      const m = /"(?:file_path|path|notebook_path)"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(String(e.args || ''));
-      a = m ? { file_path: JSON.parse(`"${m[1]}"`) } : {};
-    }
-    const list = [a.file_path || a.path || a.notebook_path, ...(Array.isArray(a.files) ? a.files : [])].filter((p) => typeof p === 'string' && p);
-    for (const p of list) out.push({ abs: path.resolve(workspace || '.', p), at: e.t || at || 0 });
-  }
-  return out;
-}
-const keyOf = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+// ── files_changed and commit_plan: git and the change blocks are in server/gm/commits.js ──
+// the plans commit_plan writes: GameMaster's folder, the newest 10 kept
+const PLANS_DIR = path.join(GM_ROOT, 'commit-plans');
 
 // the user's folders (OPTIONS → FOLDERS, and the default one first), never GameMaster's own: a session works in one
 // of them, GameMaster reads and writes them (its turn gets them as more folders: host.js turnSetup), folder_read reads
@@ -173,6 +154,9 @@ export const userFolders = (settings) => [...new Map([settings.lastWorkspace, ..
 //         check: (details) → { decision: null | 'allow' | 'deny', reason } (the prohibitions of a read, folder_read) }
 export function handlers(deps) {
   const { store, settings, gm, permit, host } = deps;
+  // the words of a question to the user (its BOSS: target, note, list), in the language of the page that started this
+  // turn (server/i18n.js gmAsk.*). What goes back to the model stays English
+  const say = (key, vars = {}) => msg(deps.uiLang === 'en' ? 'en' : 'ja', key, vars);
   const secrets = () => (typeof deps.secrets === 'function' ? deps.secrets() : []);
   const ok = (value, summary = 'done') => ({ ok: true, summary, output: typeof value === 'string' ? value : JSON.stringify(value) });
   const fail = (output, summary = 'refused') => ({ ok: false, summary, output });
@@ -190,7 +174,7 @@ export function handlers(deps) {
   };
   const brief = (s) => {
     const m = store.meta(s);
-    return { n: m.seq, id: m.id, title: m.title, folder: m.workspace, branch: m.branch || '', model: m.modelLabel, modelRef: m.modelRef, permission: m.permission, state: m.state, now: m.activity || '', lastTurn: m.lastTurn ? { outcome: m.lastTurn.outcome, endedAt: m.lastTurn.endedAt } : null, waiting: m.pendingCount || 0, archived: m.archived, byYou: !!s.gmBy, watched: host.watching(s.id), kind: m.kind };
+    return { n: m.seq, id: m.id, title: m.title, folder: m.workspace, branch: m.branch || '', model: m.modelLabel, modelRef: m.modelRef, permission: m.permission, state: m.state, now: m.activity || '', lastTurn: m.lastTurn ? { outcome: m.lastTurn.outcome, endedAt: m.lastTurn.endedAt } : null, waiting: m.pendingCount || 0, archived: m.archived, byYou: !!s.gmBy, watched: host.watching(s.id), kind: m.kind, party: leverOf(s) };
   };
   const ask = (level, name, details) => permit(level, name, details);
   // ref: a path or a folder's name; empty: the user's default folder
@@ -202,6 +186,60 @@ export function handlers(deps) {
     if (hits.length === 1) return { dir: hits[0] };
     if (hits.length > 1) return { err: `More than one folder is called "${short(r, 60)}": give its path (${hits.join(', ')}).` };
     return { err: `Only one of the user's folders (OPTIONS → FOLDERS): ${list.join(', ') || '(none registered)'}.` };
+  };
+
+  // ── PARTY ──
+  const orch = () => store.orchestrator || null;
+  // a session's PARTY lever: null (a normal turn) or { mode, workflow? } (a level not set is the PARTY setting's own)
+  const leverOf = (s) => {
+    const o = s.orch && typeof s.orch === 'object' ? s.orch : {};
+    if (!o.enabled) return null;
+    if (o.kind === 'swarm') return { mode: 'swarm' };
+    const cfg = orch() && orch().store ? orch().store.config : null;
+    const a = [1, 2, 3].includes(o.authority) ? o.authority : cfg && [1, 2, 3].includes(cfg.authority) ? cfg.authority : 2;
+    return { mode: a === 1 ? 'auto' : a === 3 ? 'manual' : 'draft', ...(o.workflowId ? { workflow: o.workflowId } : {}) };
+  };
+  const workflowsIn = (workspace) => (orch() && orch().store && typeof orch().store.workflows === 'function' ? orch().store.workflows(workspace) : []);
+  // a workflow, short: its phases with the type and title of each task
+  const wfBrief = (w) => {
+    const phases = (w.phases || []).map((p) => ({ title: p.title || p.id || '', tasks: (p.tasks || []).map((x) => `${x.type || '?'}: ${short(x.title || x.key || '', 80)}`) }));
+    return { id: w.id, title: w.title || w.id, description: short(w.description || '', 300), source: w.source, phases: phases.length, tasks: phases.reduce((k, p) => k + p.tasks.length, 0), steps: phases };
+  };
+  // party → { none } | { err } | { mode, def, wf, orch: the session's new PARTY setting }; workspace: where it runs
+  const partyOf = (p, workspace) => {
+    if (p == null) return { none: true };
+    if (typeof p !== 'object' || Array.isArray(p)) return { err: 'party is an object: { mode, workflow? }.' };
+    const mode = String(p.mode || '').trim().toLowerCase();
+    if (mode === 'off') return { mode, orch: { enabled: false } };
+    const def = PARTY_MODES[mode];
+    if (!def) return { err: 'party.mode is draft (the one to pick), auto, manual, swarm or off.' };
+    if (def.kind === 'raid' && !orch()) return { err: 'PARTY is not available here.' };
+    if (def.kind === 'swarm' && !store.swarm) return { err: 'SWARM is not available here.' };
+    const want = p.workflow == null ? '' : String(p.workflow).trim();
+    let wf = null;
+    if (want) {
+      if (mode === 'manual') return { err: 'MANUAL starts with no tasks: the user picks them (and may pick a workflow) in PARTY SELECT. For a workflow, use draft (or auto).' };
+      if (mode === 'swarm') return { err: 'A SWARM has no plan, so it takes no workflow: use draft (or auto) for a workflow.' };
+      const list = workflowsIn(workspace);
+      wf = list.find((w) => w.id === want) || list.find((w) => w.id === `project:${want}`) || null;
+      if (!wf) return { err: `No workflow "${short(want, 60)}" for the folder ${workspace}. Its workflows: ${list.map((w) => w.id).join(', ') || '(none)'} (workflows_list).` };
+    }
+    return { mode, def, wf, orch: def.kind === 'swarm' ? { enabled: true, kind: 'swarm' } : { enabled: true, kind: 'raid', authority: def.authority, workflowId: wf ? wf.id : null } };
+  };
+  // what a turn of this PARTY does, for the result and the user's question
+  // forUser: in the user's language (a question's target); else English (for the model)
+  const partyLine = (lever, workspace, forUser = false) => {
+    if (!lever) return '';
+    const w = lever.workflow ? workflowsIn(workspace).find((x) => x.id === lever.workflow) : null;
+    const label = forUser && lever.mode === 'swarm' ? `SWARM (${say('gmAsk.trial')})` : PARTY_MODES[lever.mode].label;
+    const tasks = w ? (forUser ? say('gmAsk.tasks', { n: wfBrief(w).tasks }) : `${wfBrief(w).tasks} tasks`) : '';
+    return `${label}${lever.workflow ? ` · workflow ${lever.workflow}${tasks ? ` (${tasks})` : ''}` : ''}`;
+  };
+  const PARTY_NOTE = {
+    draft: 'PARTY SELECT waits for the user to check the team; the RAID starts after that. You never answer it (you get a notice when it waits): tell the user it waits for them.',
+    auto: 'The plan and the team start at once, with no check.',
+    manual: 'PARTY SELECT waits for the user, who picks the tasks and the models. You never answer it: tell the user it waits for them.',
+    swarm: 'SWARM is a trial version: how it works, its screens and its settings may change. Say so to the user.',
   };
 
   return {
@@ -235,12 +273,18 @@ export function handlers(deps) {
       }
       const modelRef = a.model ? String(a.model) : gm.modelRef;
       if (!settings.resolve(modelRef)) return fail(`No model "${short(modelRef, 80)}". Read models_list.`);
+      // (its PARTY lever from the start: it starts nothing, so it is asked as creating is; an AUTO or SWARM turn is
+      // asked when a task is sent)
+      const pt = partyOf(a.party, folder);
+      if (pt.err) return fail(pt.err);
+      const lever = pt.none || pt.mode === 'off' ? null : { mode: pt.mode, ...(pt.wf ? { workflow: pt.wf.id } : {}) };
       const level = permission === 'full' ? 'danger' : 'normal';
-      const d = await ask(level, 'session_create', { target: `${a.title || 'NEW SESSION'} · ${folder} · ${modelRef} · ${permission}`, note: permission === 'full' ? 'a new session in FULL ACCESS: it runs commands and writes files without asking' : '' });
+      const d = await ask(level, 'session_create', { target: `${a.title || 'NEW SESSION'} · ${folder} · ${modelRef} · ${permission}${lever ? ` · ${partyLine(lever, folder, true)}` : ''}`, note: permission === 'full' ? say('gmAsk.createFull') : '' });
       if (d === 'deny') return fail('The user refused to create this session.', 'refused');
       const s = store.create({ title: a.title ? String(a.title) : undefined, workspace: folder, modelRef, effort: a.effort ? String(a.effort) : undefined, permission, quiet: true });
       host.adopt(s);
-      return ok({ id: s.id, n: s.seq, title: s.title, folder: s.workspace, model: modelRef, permission: s.permission }, `#${s.seq} created`);
+      if (lever) store.patch(s.id, { orch: pt.orch });
+      return ok({ id: s.id, n: s.seq, title: s.title, folder: s.workspace, model: modelRef, permission: s.permission, party: lever, ...(lever ? { partyNote: `Its PARTY lever is ${partyLine(lever, folder)}: every turn sent to it is a PARTY turn until party { mode: "off" }.${pt.mode === 'swarm' ? ` ${PARTY_NOTE.swarm}` : ''}` } : {}) }, `#${s.seq} created`);
     },
 
     session_send: async (a = {}) => {
@@ -249,12 +293,40 @@ export function handlers(deps) {
       const text = String(a.text || '').trim();
       if (!text) return fail('text is empty.');
       const s = f.s;
-      const d = await ask('normal', 'session_send', { target: `#${s.seq} ${s.title}`, preview: short(text, 2000) });
+      const pt = partyOf(a.party, s.workspace);
+      if (pt.err) return fail(pt.err);
+      const busy = () => `#${s.seq} runs a turn now. A task with party starts only when no turn runs: send it after that turn ends (you get a notice), or stop that turn first.`;
+      if (!pt.none && store.runs.has(s.id)) return fail(busy());
+      // what this turn is: the party given, or else the session's lever. AUTO and SWARM start several models at once
+      // with no check in PARTY SELECT, using the user's plans: asked every time, also in EDIT and FULL
+      const lever = pt.none ? leverOf(s) : pt.mode === 'off' ? null : { mode: pt.mode, ...(pt.wf ? { workflow: pt.wf.id } : {}) };
+      const big = !!lever && (lever.mode === 'auto' || lever.mode === 'swarm');
+      const line = partyLine(lever, s.workspace);
+      const lineUser = partyLine(lever, s.workspace, true);
+      const d = await ask(big ? 'danger' : 'normal', 'session_send', {
+        target: `#${s.seq} ${s.title}${lineUser ? ` · ${lineUser}` : ''}`,
+        preview: short(text, 2000),
+        ...(big ? { note: say(lever.mode === 'swarm' ? 'gmAsk.swarm' : 'gmAsk.partyAuto') } : {}),
+      });
       if (d === 'deny') return fail('The user refused to send this.', 'refused');
+      if (!pt.none && store.runs.has(s.id)) return fail(busy());
       host.watch(s.id, true);
-      const body = { content: `${text}${TASK_FOOTER}`, display: { text, from: 'gm', info: { power: 0, mult: 1, lines: 0 } } };
+      // the lever, as the PARTY menu sets it; then the turn reads it. A RAID's or SWARM's objective is the task as
+      // written (the footer asks for a report the RAID writes itself)
+      if (!pt.none) store.patch(s.id, { orch: pt.orch });
+      const body = { content: lever ? text : `${text}${TASK_FOOTER}`, display: { text, from: 'gm', info: { power: 0, mult: 1, lines: 0 } } };
       const r = store.runs.has(s.id) ? store.enqueue(s.id, body, { uiLang: deps.uiLang || 'ja' }) : { mode: 'started', ...store.startTurn(s.id, body, { uiLang: deps.uiLang || 'ja' }) };
-      return ok({ n: s.seq, mode: r.mode, ...(r.turnId ? { turnId: r.turnId } : {}) }, r.mode === 'queued' ? `#${s.seq} queued` : `#${s.seq} started`);
+      const notes = lever
+        ? [
+            // (the id only: a project workflow's title is a file of the user's folder, data)
+            pt.wf ? `Its tasks come from the workflow ${pt.wf.id} (${wfBrief(pt.wf).phases} phases, ${wfBrief(pt.wf).tasks} tasks), not from the AI's plan.` : '',
+            PARTY_NOTE[lever.mode],
+            `The session's PARTY lever is ${line}: its later turns are PARTY turns too, until party { mode: "off" }.`,
+          ].filter(Boolean)
+        : pt.mode === 'off'
+          ? ['A normal turn: the session\'s PARTY lever is off now.']
+          : [];
+      return ok({ n: s.seq, mode: r.mode, ...(r.turnId ? { turnId: r.turnId } : {}), party: lever, ...(notes.length ? { notes } : {}) }, `#${s.seq} ${r.mode === 'queued' ? 'queued' : 'started'}${lever ? ` (${PARTY_MODES[lever.mode].label})` : ''}`);
     },
 
     session_tell: async (a = {}) => {
@@ -295,28 +367,73 @@ export function handlers(deps) {
       if (f.err) return fail(f.err);
       const archived = a.archived !== false;
       if (archived && store.runs.has(f.s.id)) return fail(`#${f.s.seq} is running: it cannot be archived now.`);
-      const d = await ask('normal', 'session_archive', { target: `#${f.s.seq} ${f.s.title}${archived ? '' : ' (back from the archive)'}` });
+      const d = await ask('normal', 'session_archive', { target: `#${f.s.seq} ${f.s.title}${archived ? '' : say('gmAsk.unarchive')}` });
       if (d === 'deny') return fail('The user refused.', 'refused');
       const m = store.patch(f.s.id, { archived });
       return ok({ n: m.seq, archived: m.archived }, `#${m.seq} ${archived ? 'archived' : 'back'}`);
     },
 
     session_delete: async (a = {}) => {
-      const f = find(a.id);
-      if (f.err) return fail(f.err);
-      const s = f.s;
-      if (store.runs.has(s.id)) return fail(`#${s.seq} is running: it cannot be deleted now.`);
-      if (s.kind === 'skill' && s.skill && s.skill.state !== 'installed') return fail(`#${s.seq} is a skill session still making its skill: leave it to the skill flow.`);
-      const last = s.turns[s.turns.length - 1];
-      const d = await ask('danger', 'session_delete', {
-        target: `#${s.seq} ${s.title}`,
-        note: `${s.turns.length} turns · last ${last && last.endedAt ? new Date(last.endedAt).toISOString().slice(0, 16).replace('T', ' ') : '—'} · ${s.workspace}${s.archived ? ' · archived' : ''}. Its LOG and conversation cannot come back.`,
-      });
-      if (d === 'deny') return fail('The user refused to delete it.', 'refused');
-      if (store.runs.has(s.id)) return fail(`#${s.seq} started a turn meanwhile: not deleted.`);
-      store.remove(s.id);
-      host.forget(s.id);
-      return ok({ n: s.seq, deleted: true }, `#${s.seq} deleted`);
+      const many = Array.isArray(a.ids);
+      const refs = many ? a.ids : a.id != null && a.id !== '' ? [a.id] : [];
+      if (!refs.length) return fail('Give id (one session) or ids (several).');
+      if (refs.length > DELETE_MAX) return fail(`At most ${DELETE_MAX} sessions at once.`);
+      // why one cannot be deleted now ('' = it can)
+      const notNow = (s) => (store.runs.has(s.id) ? `#${s.seq} is running: it cannot be deleted now.` : s.kind === 'skill' && s.skill && s.skill.state !== 'installed' ? `#${s.seq} is a skill session still making its skill: leave it to the skill flow.` : '');
+      const picked = [];
+      const refused = [];
+      for (const ref of refs) {
+        const f = find(ref);
+        if (f.err) {
+          refused.push({ id: short(ref, 40), why: f.err });
+          continue;
+        }
+        if (picked.includes(f.s)) continue;
+        const why = notNow(f.s);
+        if (why) refused.push({ n: f.s.seq, why });
+        else picked.push(f.s);
+      }
+      if (!many && refused.length) return fail(refused[0].why);
+      if (!picked.length) return fail(JSON.stringify({ deleted: [], refused }), 'nothing to delete');
+      const when = (s) => {
+        const last = s.turns[s.turns.length - 1];
+        return last && last.endedAt ? new Date(last.endedAt).toISOString().slice(0, 16).replace('T', ' ') : '—';
+      };
+      // one line per session: what the question lists (its own screen, the card of another session, the BOSS QUEUE).
+      // The folder by its name, so that a line stays short enough to read on a phone
+      const kindOf = (s) => {
+        const k = say(`gmAsk.kind.${['skill', 'character'].includes(s.kind) ? s.kind : 'chat'}`);
+        return s.archived ? say('gmAsk.archived', { kind: k }) : k;
+      };
+      const lineOf = (s) => say('gmAsk.line', { n: s.seq, title: short(s.title, 40), kind: kindOf(s), turns: String(s.turns.length), last: when(s), folder: path.basename(String(s.workspace || '')) || s.workspace });
+      const one = !many && picked.length === 1 ? picked[0] : null;
+      const lines = picked.map(lineOf);
+      const d = await ask(
+        'danger',
+        'session_delete',
+        one
+          ? { target: `#${one.seq} ${one.title}`, note: say('gmAsk.deleteOne', { turns: String(one.turns.length), last: when(one), folder: `${one.workspace}${one.archived ? say('gmAsk.archivedTag') : ''}` }) }
+          : {
+              target: short(say('gmAsk.deleteMany', { n: picked.length, list: picked.map((s) => `#${s.seq}`).join(' ') }), 120),
+              note: say('gmAsk.deleteManyNote'),
+              preview: [...lines, ...(refused.length ? ['', say('gmAsk.notDeleted', { list: refused.map((r) => (r.n ? `#${r.n}` : r.id)).join(' ') })] : [])].join('\n'),
+              list: lines,
+            },
+      );
+      if (d === 'deny') return fail(one ? 'The user refused to delete it.' : JSON.stringify({ deleted: [], refused, why: 'The user refused to delete them.' }), 'refused');
+      const deleted = [];
+      for (const s of picked) {
+        // (a turn started while the user read the question: kept)
+        if (store.runs.has(s.id)) {
+          refused.push({ n: s.seq, why: `#${s.seq} started a turn meanwhile: not deleted.` });
+          continue;
+        }
+        store.remove(s.id);
+        host.forget(s.id);
+        deleted.push(s.seq);
+      }
+      if (one) return deleted.length ? ok({ n: one.seq, deleted: true }, `#${one.seq} deleted`) : fail(refused[refused.length - 1].why);
+      return ok({ deleted, refused }, `${deleted.length} deleted${refused.length ? `, ${refused.length} not` : ''}`);
     },
 
     session_set: async (a = {}) => {
@@ -337,7 +454,7 @@ export function handlers(deps) {
       const up = body.permission && PERMS.indexOf(body.permission) > PERMS.indexOf(s.permission || 'ask');
       const level = body.permission === 'full' && s.permission !== 'full' ? 'danger' : up || body.modelRef || body.effort ? 'normal' : null;
       if (level) {
-        const d = await ask(level, 'session_set', { target: `#${s.seq} ${s.title} · ${JSON.stringify(body)}`, note: body.permission === 'full' ? 'FULL ACCESS: the session runs commands and writes files without asking' : '' });
+        const d = await ask(level, 'session_set', { target: `#${s.seq} ${s.title} · ${JSON.stringify(body)}`, note: body.permission === 'full' ? say('gmAsk.setFull') : '' });
         if (d === 'deny') return fail('The user refused this change.', 'refused');
       }
       const m = store.patch(s.id, { ...body, quiet: true });
@@ -412,8 +529,8 @@ export function handlers(deps) {
       const when = a.when === 'now' ? 'now' : 'idle';
       const others = [...store.runs.keys()].filter((sid) => sid !== gm.id).map((sid) => store.sessions.get(sid)).filter(Boolean);
       const d = await ask('danger', 'server_restart', {
-        target: when === 'now' ? 'restart Crunch Code now (after this turn)' : 'restart Crunch Code after every running turn has ended',
-        note: `${others.length ? `running now: ${others.map((x) => `#${x.seq} ${x.title}`).join(', ')}. ` : 'no other session runs now. '}${when === 'now' && others.length ? 'Their turns stop and come back as interrupted. ' : ''}The new code on disk starts; if it cannot, this server goes on.`,
+        target: say(when === 'now' ? 'gmAsk.restartNow' : 'gmAsk.restartIdle'),
+        note: [others.length ? say('gmAsk.restartRunning', { list: others.map((x) => `#${x.seq} ${x.title}`).join(', ') }) : say('gmAsk.restartNone'), when === 'now' && others.length ? say('gmAsk.restartStop') : '', say('gmAsk.restartTail')].filter(Boolean).join(deps.uiLang === 'en' ? ' ' : ''),
       });
       if (d === 'deny') return fail('The user refused the restart.', 'refused');
       try {
@@ -434,43 +551,103 @@ export function handlers(deps) {
       } else dirs = userFolders(settings);
       const roots = [...new Map(dirs.map((d) => gitRoot(d)).filter(Boolean).map((r) => [keyOf(r), r])).values()];
       if (!roots.length) return fail(a.folder ? `${short(a.folder, 120)} is not in a git repository.` : "None of the user's folders is a git repository.");
-      // every session's file changes (its turns, and the running one), by file
-      const by = new Map(); // file key → Map(session id → when)
+      // every session's file edits (its turns, and the running one), by file: what it wrote, and when
+      const edits = new Map(); // file key → [{ who, at, added, removed }]
       for (const s of store.sessions.values()) {
         const run = store.runs.get(s.id);
         const turns = [...s.turns.map((t) => ({ events: t.events, at: t.endedAt || t.startedAt })), ...(run ? [{ events: run.events, at: Date.now() }] : [])];
         for (const tr of turns) {
-          for (const x of filesOfEvents(tr.events, s.workspace, tr.at)) {
+          for (const x of editsOfEvents(tr.events, s.workspace, tr.at)) {
             const k = keyOf(x.abs);
-            if (!by.has(k)) by.set(k, new Map());
-            const m = by.get(k);
-            m.set(s.id, Math.max(m.get(s.id) || 0, x.at));
+            if (!edits.has(k)) edits.set(k, []);
+            edits.get(k).push({ who: s.id, at: x.at, added: x.added, removed: x.removed });
           }
         }
       }
+      // "#12" for a session ("*": its turn runs now); each one named once, in sessions below
+      const named = new Map();
+      const tag = (sid) => {
+        const s = store.sessions.get(sid);
+        if (!s) return '?';
+        if (!named.has(sid)) named.set(sid, `${short(s.title, 60)} · ${store.meta(s).state}${store.runs.has(sid) ? ' · working now' : ''}${s.id === gm.id ? ' · you' : ''}`);
+        return `#${s.seq}${store.runs.has(sid) ? '*' : ''}`;
+      };
+      const MAX_FILES = 300;
+      const MAX_BLOCKS = 60;
       const out = [];
       for (const root of roots) {
         let list;
         try {
-          list = await gitChanges(root);
+          list = await changedFiles(root);
         } catch (err) {
           out.push({ folder: root, error: short(err && err.message, 200) });
           continue;
         }
-        const files = list.slice(0, 400).map((c) => {
-          const who = by.get(keyOf(path.join(root, c.file))) || new Map();
-          const sessions = [...who.entries()]
-            .sort((x, y) => y[1] - x[1])
-            .map(([sid, at]) => {
-              const s = store.sessions.get(sid);
-              return { n: s.seq, id: s.id, title: s.title, ...(s.id === gm.id ? { you: true } : {}), working: store.runs.has(s.id), state: store.meta(s).state, ...(at ? { lastChange: new Date(at).toISOString().slice(0, 16).replace('T', ' ') } : {}) };
-            });
-          return { file: c.file, status: c.status, sessions };
-        });
-        out.push({ folder: root, branch: gitBranch(root), files, ...(list.length > 400 ? { more: list.length - 400 } : {}) });
+        const shown = list.slice(0, MAX_FILES);
+        // a file's sessions are those that changed it after its last commit (older changes are in a commit)
+        const since = await lastCommitTimes(root, shown.filter((c) => c.status !== '??').map((c) => c.file));
+        const lines = [];
+        for (const c of shown) {
+          // (a commit's time is in whole seconds: a change in that second counts as committed)
+          const after = since.get(c.file) || 0;
+          const mine = (edits.get(keyOf(path.join(root, c.file))) || []).filter((e) => e.at >= after + 1000);
+          const who = [...new Map(mine.slice().sort((x, y) => y.at - x.at).map((e) => [e.who, true])).keys()];
+          let line = `${c.status} ${c.file} · ${who.length ? who.map(tag).join(' ') : '-'}`;
+          if (a.hunks === true && (c.status === 'M' || c.status === 'T')) {
+            let hs = null;
+            try {
+              hs = await hunksOf(root, c.file);
+            } catch {
+              hs = [];
+            }
+            if (hs === null) line += ' · binary (take it whole)';
+            else if (hs.length > MAX_BLOCKS) line += ` · ${hs.length} blocks (too many to list: take it whole)`;
+            else if (hs.length) {
+              const groups = new Map(); // tag → [block numbers]
+              hs.forEach((h, n) => {
+                const owner = ownersOf(h, mine)[0];
+                const t = owner ? tag(owner) : '?';
+                if (!groups.has(t)) groups.set(t, []);
+                groups.get(t).push(n);
+              });
+              line += ` · ${hs.length} blocks: ${[...groups.entries()].map(([t, ns]) => `${t} ${ns.join(',')}`).join(' · ')}`;
+            }
+          }
+          lines.push(line);
+        }
+        const staged = list.filter((c) => c.staged).length;
+        out.push({ folder: root, branch: gitBranch(root), files: lines, ...(list.length > MAX_FILES ? { more: list.length - MAX_FILES } : {}), ...(staged ? { staged } : {}) });
       }
       const n = out.reduce((k, r) => k + (r.files ? r.files.length : 0), 0);
-      return ok(data({ folders: out, note: 'sessions: changed it with a file tool (newest first). working: its turn runs now. A file with no session was changed by a command, by hand, or by a deleted session.' }), `${n} files`);
+      const sessions = Object.fromEntries([...named.entries()].map(([sid, v]) => [`#${store.sessions.get(sid).seq}`, v]));
+      return ok(data({ folders: out, sessions, note: 'Each file: status, path, the sessions whose file tools changed it after its last commit (newest first; * = its turn runs now; - = none: by hand, a command, or a deleted session). blocks: git diff -U0 HEAD numbered from 0 (commit_plan takes these numbers), by session (? = not known). staged: files already in the index.' }), `${n} files`);
+    },
+
+    // a split of one folder's changes into commits: the patches, checked, and the one command that makes them
+    commit_plan: async (a = {}) => {
+      const fo = folderOf(a.folder);
+      if (fo.err) return fail(fo.err);
+      const root = gitRoot(fo.dir);
+      if (!root) return fail(`${short(a.folder, 120)} is not in a git repository.`);
+      try {
+        const p = await makePlan(root, a.commits, PLANS_DIR);
+        prunePlans(PLANS_DIR, 10);
+        return ok(
+          {
+            plan: p.id,
+            folder: root,
+            head: p.head,
+            commits: p.commits,
+            left: p.left,
+            ...(p.staged.length ? { staged: p.staged, warning: 'Files are already in the index: the command stops at its first step. Ask the user before anything else.' } : {}),
+            run: p.run,
+            next: 'Show the user each commit (subject, files) and what is left, in a choice card. When the user picks this plan, run "run" once with your command tool, then read git log to check. If HEAD or the files changed meanwhile, the command stops: plan again.',
+          },
+          `${p.commits.length} commits planned`,
+        );
+      } catch (err) {
+        return fail(err && err.planError ? err.message : `No plan: ${short(err && err.message, 300)}`, 'no plan');
+      }
     },
 
     always_list: async (a = {}) => {
@@ -492,6 +669,16 @@ export function handlers(deps) {
     usage_read: async () => ok(typeof deps.usage === 'function' ? deps.usage() : [], 'usage'),
 
     models_list: async () => ok(settings.models().map((m) => ({ ref: m.ref, label: m.label, ready: !!m.ready, ...(m.efforts ? { efforts: m.efforts } : {}), ...(m.provider === 'harness' ? { harness: m.providerLabel } : {}) })), 'models'),
+
+    // the global ones and the folder's repository's (read only), as the PARTY menu's workflows list them. A project
+    // workflow is a file in the user's folder: data
+    workflows_list: async (a = {}) => {
+      if (!orch()) return fail('PARTY is not available here.');
+      const fo = folderOf(a.folder);
+      if (fo.err) return fail(fo.err);
+      const list = workflowsIn(fo.dir).map(wfBrief);
+      return ok(data({ folder: fo.dir, workflows: list }), `${list.length} workflows`);
+    },
 
     // reading a project without changing it: GameMaster writes only in its own folder (approvals.js fence), so what it
     // knows of a project's files comes from here or from the sessions it runs

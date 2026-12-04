@@ -13,6 +13,7 @@ import { keyed } from './i18n.js';
 import { REPLY_LANGS, isReplyLang } from './languages.js';
 import { envOf, envKey } from './env.js';
 import { usageWayOf } from './usage-way.js';
+import { ACP_AGENT_IDS } from './harness/acp-list.js';
 
 // where everything is kept: CRUNCH_DATA_DIR, or ~/.crunch-code
 function pickDataDir() {
@@ -128,6 +129,29 @@ export class Settings {
     this.save();
   }
 
+  // the built-in prohibitions a repository's user changed (server/prohibitions.js builtinsOf; GRIMOIRE → RULES):
+  // { "<repository key>": { "<builtin id>": { off?: true, gm?: false } } }, only what differs from the default. Kept
+  // in this file because no AI can read or write it (a key file): none can turn a built-in item off by itself
+  builtinRules(key) {
+    const all = this.file.builtinRules;
+    const one = all && typeof all === 'object' ? all[key] : null;
+    return one && typeof one === 'object' ? one : null;
+  }
+  setBuiltinRule(key, id, patch) {
+    const all = this.file.builtinRules && typeof this.file.builtinRules === 'object' ? { ...this.file.builtinRules } : {};
+    const folder = { ...(all[key] || {}) };
+    const cur = { ...(folder[id] || {}), ...patch };
+    if (cur.off !== true) delete cur.off;
+    if (cur.gm !== false) delete cur.gm;
+    if (Object.keys(cur).length) folder[id] = cur;
+    else delete folder[id];
+    if (Object.keys(folder).length) all[key] = folder;
+    else delete all[key];
+    if (Object.keys(all).length) this.file.builtinRules = all;
+    else delete this.file.builtinRules;
+    this.save();
+  }
+
   // the previous single-model OPTIONS wrote provider/model/baseURL/apiKey/vision at the top level
   migrateLegacy() {
     const f = this.file;
@@ -226,7 +250,7 @@ export class Settings {
     }
     for (const h of this.harnessProviders()) {
       for (const m of h.models) {
-        out.push({ ref: `${h.id}/${m.id}`, provider: h.id, providerLabel: h.label, id: m.id, label: m.label, description: m.description || '', vision: m.vision !== false, efforts: m.efforts || null, ready: h.ready, reason: h.ready ? '' : h.reason, harness: true });
+        out.push({ ref: `${h.id}/${m.id}`, provider: h.id, providerLabel: h.label, id: m.id, label: m.label, description: m.description || '', vision: m.vision !== false, efforts: m.efforts || null, ready: h.ready, reason: h.ready ? '' : h.reason, harness: true, ...(h.trial ? { trial: true } : {}) });
       }
     }
     return out;
@@ -282,7 +306,7 @@ export class Settings {
 
   upsertProvider(id, body = {}) {
     if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id)) throw keyed('err.providerId');
-    if (['mock', 'env', 'claude-code', 'codex', 'grok', 'gemini'].includes(id)) throw keyed('err.idReserved');
+    if (['mock', 'env', 'claude-code', 'codex', 'grok', 'gemini', ...ACP_AGENT_IDS].includes(id)) throw keyed('err.idReserved');
     const cur = this.file.providers[id] || {};
     const next = { ...cur };
     if (body.label !== undefined) next.label = short(body.label, 40);

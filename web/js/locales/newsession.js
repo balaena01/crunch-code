@@ -5,6 +5,8 @@ export default {
     // model badges
     'ns.badge.vision': '画像入力に対応',
     'ns.badge.effort': '思考の強さを選べる',
+    'ns.badge.trial': '試用',
+    'ns.badge.trialHelp': '試用: 本物の CLI ではまだ確かめていません。USAGE・途中の指示・CRUNCH の行・装備は使えないことがあります（OPTIONS → MODELS）',
     // folder browser
     'ns.fb.up': 'ひとつ上へ',
     'ns.fb.path': 'パスを入力して Enter',
@@ -35,6 +37,8 @@ export default {
     'ns.ws.sessions': (v) => (v.n === 1 ? '1 session' : `${v.n} sessions`),
     'ns.badge.vision': 'Can read images',
     'ns.badge.effort': 'You can pick the thinking level',
+    'ns.badge.trial': 'trial',
+    'ns.badge.trialHelp': 'Trial: not tried with the real CLI yet. USAGE, instructions during a turn, the CRUNCH line and equipment may not work (OPTIONS → MODELS)',
     'ns.fb.up': 'Up one level',
     'ns.fb.path': 'Type a path, then press Enter',
     'ns.fb.go': 'Open',

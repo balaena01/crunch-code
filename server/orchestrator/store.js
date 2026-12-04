@@ -4,9 +4,11 @@
 //   policy.json     how a model is picked per task type, and the bench (never picked by itself)
 //   catalog.json    custom task types
 //   state.json      small runtime memory (round-robin pointers)
-//   workflows/*.json  declarative workflows (global, editable)
-// Project workflows (<repo>/.crunch-code/workflows/*.json) are read-only and listed with a
-// "project:" id prefix. Every PUT validates the whole value and throws keyed errors (server/i18n.js).
+//   workflows/*.json  declarative workflows (global: every repository)
+// Project workflows (<repo>/.crunch-code/workflows/*.json, kept in git) are listed with a "project:" id prefix.
+// GUILD → WORKFLOWS writes and removes them too, for the repository of the session's folder (the user's own action
+// on the screen, like installing a skill into the repository). Every PUT validates the whole value and throws keyed
+// errors (server/i18n.js).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,6 +16,7 @@ import { DATA_DIR, gitRoot } from '../settings.js';
 import { keyed } from '../i18n.js';
 import { catalogList, cleanCustomTypes, typeDef } from './catalog.js';
 import { DEFAULT_BACKSTAGE, backstageOf, cleanBackstage } from '../backstage.js';
+import { expandWorkflow, normalizePlan } from './planner.js';
 
 export const ORCH_DIR = path.join(DATA_DIR, 'orchestrator');
 const WF_DIR = path.join(ORCH_DIR, 'workflows');
@@ -350,7 +353,12 @@ export class OrchStore {
     for (const wf of SEED_WORKFLOWS) writeJson(path.join(WF_DIR, `${wf.id}.json`), wf);
   }
 
-  // global (editable) + project (read-only) workflows for a workspace
+  // the folder of a workspace's project workflows: <repo>/.crunch-code/workflows (the workspace itself outside git)
+  projectWorkflowDir(workspace) {
+    return path.join(gitRoot(workspace) || workspace, '.crunch-code', 'workflows');
+  }
+
+  // global + project workflows for a workspace. file: where each one is
   workflows(workspace) {
     this.seedWorkflows();
     const out = [];
@@ -358,22 +366,21 @@ export class OrchStore {
       const wf = readJson(path.join(WF_DIR, f), null);
       if (!wf) continue;
       try {
-        out.push({ ...this.cleanWorkflow(wf, wf.id || f.replace(/\.json$/, '')), source: 'global', readOnly: false });
+        out.push({ ...this.cleanWorkflow(wf, wf.id || f.replace(/\.json$/, '')), source: 'global', readOnly: false, file: path.join(WF_DIR, f) });
       } catch {
         /* a hand-edited file that no longer validates is skipped */
       }
     }
     if (workspace) {
-      const root = gitRoot(workspace) || workspace;
+      const dir = this.projectWorkflowDir(workspace);
       const seen = new Set();
-      const files = safeList(path.join(root, '.crunch-code', 'workflows')).map((f) => path.join(root, '.crunch-code', 'workflows', f));
-      for (const file of files) {
+      for (const file of safeList(dir).map((f) => path.join(dir, f))) {
         const wf = readJson(file, null);
         const id = path.basename(file).replace(/\.json$/, '').toLowerCase();
         if (!wf || !WORKFLOW_ID.test(id) || seen.has(id)) continue;
         seen.add(id);
         try {
-          out.push({ ...this.cleanWorkflow(wf, id), id: `project:${id}`, source: 'project', readOnly: true });
+          out.push({ ...this.cleanWorkflow(wf, id), id: `project:${id}`, source: 'project', readOnly: false, file });
         } catch {
           /* skipped */
         }
@@ -387,23 +394,48 @@ export class OrchStore {
     return this.workflows(workspace).find((w) => w.id === id) || null;
   }
 
-  setWorkflow(id, body) {
-    if (String(id).startsWith('project:')) throw keyed('err.orch.workflowReadOnly');
-    if (!WORKFLOW_ID.test(id)) throw keyed('err.orch.workflowId', { id });
-    const wf = this.cleanWorkflow(body, id);
-    this.seedWorkflows();
-    writeJson(path.join(WF_DIR, `${id}.json`), wf);
-    return { ...wf, source: 'global', readOnly: false };
+  // "project:<id>" → { dir, id } of the session's repository; a project id needs the workspace
+  workflowPlace(id, workspace) {
+    const project = String(id).startsWith('project:');
+    const bare = project ? String(id).slice('project:'.length) : String(id);
+    if (!WORKFLOW_ID.test(bare)) throw keyed('err.orch.workflowId', { id: bare });
+    if (!project) return { dir: WF_DIR, id: bare, project: false };
+    if (!workspace || !fs.existsSync(workspace)) throw keyed('err.orch.workflowReadOnly');
+    return { dir: this.projectWorkflowDir(workspace), id: bare, project: true };
   }
 
-  removeWorkflow(id) {
-    if (String(id).startsWith('project:')) throw keyed('err.orch.workflowReadOnly');
-    if (!WORKFLOW_ID.test(id)) throw keyed('err.orch.workflowId', { id });
+  setWorkflow(id, body, { workspace = null } = {}) {
+    const place = this.workflowPlace(id, workspace);
+    const wf = this.cleanWorkflow(body, place.id);
+    const p = path.join(place.dir, `${place.id}.json`);
+    if (place.project) {
+      // a file in the user's repository: one JSON with a line break at the end, like a hand-written one
+      fs.mkdirSync(place.dir, { recursive: true });
+      fs.writeFileSync(p, `${JSON.stringify(wf, null, 2)}\n`);
+      return { ...wf, id: `project:${place.id}`, source: 'project', readOnly: false, file: p };
+    }
     this.seedWorkflows();
-    const p = path.join(WF_DIR, `${id}.json`);
+    writeJson(p, wf);
+    return { ...wf, source: 'global', readOnly: false, file: p };
+  }
+
+  removeWorkflow(id, { workspace = null } = {}) {
+    const place = this.workflowPlace(id, workspace);
+    if (!place.project) this.seedWorkflows();
+    const p = path.join(place.dir, `${place.id}.json`);
     if (!fs.existsSync(p)) return false;
     fs.rmSync(p, { force: true });
     return true;
+  }
+
+  // what a RAID makes of a workflow for this objective (the same expandWorkflow + normalizePlan as orchestrator
+  // index.js plan()): the tasks t1… with their titles, specs ({{objective}} filled in; empty = the session's AI
+  // writes it), dependencies and levels. Throws the same keyed errors as a PUT
+  previewWorkflow(body, objective, maxTasks = (this.config && this.config.maxTasks) || 6) {
+    const wf = this.cleanWorkflow(body, WORKFLOW_ID.test(String(body && body.id)) ? body.id : 'preview');
+    const raw = expandWorkflow(wf, String(objective == null ? '' : objective).slice(0, 2000));
+    const tasks = normalizePlan(raw, { catalog: this.catalog, maxTasks, readOnly: false });
+    return { tasks: tasks.map((t) => ({ id: t.id, type: t.type, title: t.title, spec: t.spec, dependsOn: t.dependsOn, level: t.level, writes: t.writes, ...(t.profile ? { profile: t.profile } : {}) })), total: raw.length, maxTasks };
   }
 
   // phases → tasks; keys are unique; dependsOn names keys of earlier tasks

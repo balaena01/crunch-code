@@ -247,6 +247,7 @@ const stripWf = (w) => {
   const c = clone(w) || {};
   delete c.source;
   delete c.readOnly;
+  delete c.file;
   return c;
 };
 const isFormable = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && Array.isArray(v.phases) && v.phases.every((ph) => ph && typeof ph === 'object' && Array.isArray(ph.tasks) && ph.tasks.every((tk) => tk && typeof tk === 'object'));
@@ -404,8 +405,9 @@ function demoData() {
 
 // ── the modal ─────────────────────────────────────────────────────────
 export class Guild {
-  constructor(root, { sfx, toast, onChanged, getSession, openSession, getMascot, setMascot, getCast, setCast, equipStore, onSwarm } = {}) {
-    this.onSwarm = onSwarm || null; // GUILD → KERNEL: start the Swarm demo on the arena
+  constructor(root, { sfx, toast, onChanged, getSession, openSession, getMascot, setMascot, getCast, setCast, equipStore, onUseWorkflow } = {}) {
+    // GUILD → WORKFLOWS: "Start a PARTY with this workflow" (main.js turns the session's lever on with it)
+    this.onUseWorkflow = onUseWorkflow || null;
     this.equipStore = equipStore; // the installed equipment (equipments.js), shared with the 🎒 chip
     this.root = root;
     this.sfx = sfx || null;
@@ -428,7 +430,7 @@ export class Guild {
     this.footRefs = null;
     this.newProfiles = new WeakSet();
     this.newTypes = new WeakSet();
-    this.ui = { sort: 'level', sortType: null, detail: null, profIdx: 0, wfSel: null, wfMode: {}, wfJson: {}, newSeq: 0, openOld: new Set() };
+    this.ui = { sort: 'level', sortType: null, detail: null, profIdx: 0, wfSel: null, wfMode: {}, wfJson: {}, newSeq: 0, openOld: new Set(), wfObjective: null, wfPreview: {} };
 
     this.sub = h('span.gd-sub');
     this.demoTag = h('span.gd-demo', { hidden: true }, t('guild.demoTag'));
@@ -2432,21 +2434,35 @@ export class Guild {
     }
     const server = this.serverWorkflows();
     const others = Object.keys(this.drafts).filter((k) => k !== key && k.startsWith('wf:new'));
+    // a new one's full id: "project:<id>" when it goes into this repository
+    const full = (dr) => `${dr.dest === 'project' ? 'project:' : ''}${dr.value && dr.value.id}`;
     return checkWorkflow(d.value, {
       typeIds: new Set(this.types().map((x) => x.id)),
       profileIds: this.savedProfiles().length ? new Set(this.savedProfiles().map((p) => p.id)) : null,
       idProblem: (id) => {
         if (!d.isNew) return id !== d.origId ? t('guild.wf.err.idChanged', { id: d.origId }) : null;
         if (!WORKFLOW_ID.test(String(id || ''))) return t('guild.wf.err.id');
-        if (server.some((w) => w.id === id) || others.some((k) => this.drafts[k].value.id === id)) return t('guild.wf.err.idTaken', { id });
+        if (server.some((w) => w.id === full(d)) || others.some((k) => full(this.drafts[k]) === full(d))) return t('guild.wf.err.idTaken', { id });
         return null;
       },
     });
   }
 
+  // "2 phases · 4 tasks" (a task with count 3 is 3 tasks)
+  wfCounts(wf) {
+    const phases = wf && Array.isArray(wf.phases) ? wf.phases.length : 0;
+    return t('guild.wf.counts', { p: phases, n: allTasks(wf).reduce((s, x) => s + countOf(x), 0) });
+  }
+
+  // where a workflow's file is, in words (the full path is the tooltip)
+  wfWhere(id, source) {
+    const bare = String(id || '').replace(/^project:/, '') || '…';
+    return source === 'project' ? t('guild.wf.whereProject', { file: `.crunch-code/workflows/${bare}.json` }) : t('guild.wf.whereGlobal', { file: `orchestrator/workflows/${bare}.json` });
+  }
+
   renderWorkflows() {
-    const items = this.serverWorkflows().map((w) => ({ key: `wf:${w.id}`, wf: w, ro: !!w.readOnly || w.source === 'project', source: w.source === 'project' ? 'project' : 'global' }));
-    for (const k of Object.keys(this.drafts)) if (k.startsWith('wf:new')) items.push({ key: k, wf: this.drafts[k].value, ro: false, source: 'global', isNew: true });
+    const items = this.serverWorkflows().map((w) => ({ key: `wf:${w.id}`, wf: w, ro: !!w.readOnly, source: w.source === 'project' ? 'project' : 'global', file: w.file || '' }));
+    for (const k of Object.keys(this.drafts)) if (k.startsWith('wf:new')) items.push({ key: k, wf: this.drafts[k].value, ro: false, source: this.drafts[k].dest === 'project' ? 'project' : 'global', isNew: true });
     if (!items.some((x) => x.key === this.ui.wfSel)) this.ui.wfSel = items[0] ? items[0].key : null;
 
     const list = h('div.gd-list', { 'data-keep-scroll': 'wf' });
@@ -2454,7 +2470,7 @@ export class Guild {
     for (const src of ['global', 'project']) {
       const group = items.filter((x) => x.source === src);
       if (!group.length && src === 'project') continue;
-      list.append(h('div.gd-li-group', src === 'project' ? `🔒 ${t('guild.wf.project')}` : t('guild.wf.global')));
+      list.append(h('div.gd-li-group', { title: src === 'project' ? t('guild.wf.projectHelp') : t('guild.wf.globalHelp') }, src === 'project' ? `📁 ${t('guild.wf.project')}` : t('guild.wf.global')));
       if (!group.length) list.append(h('div.gd-dim.gd-li-none', t('guild.wf.noneGlobal')));
       for (const it of group) {
         const shown = this.drafts[it.key] ? this.drafts[it.key].value : it.wf;
@@ -2474,7 +2490,13 @@ export class Guild {
               },
             },
             h('span.gd-li-ico', it.ro ? '🔒' : it.isNew ? '✦' : '🗺'),
-            h('span.gd-li-text', h('b', { 'data-bind': sel ? 'wf-title' : null }, (shown && shown.title) || (shown && shown.id) || t('guild.wf.untitled')), h('small', { 'data-bind': sel ? 'wf-flow' : null }, this.flowIcons(shown))),
+            h(
+              'span.gd-li-text',
+              h('b', { 'data-bind': sel ? 'wf-title' : null }, (shown && shown.title) || (shown && shown.id) || t('guild.wf.untitled')),
+              h('small', { 'data-bind': sel ? 'wf-flow' : null }, this.flowIcons(shown)),
+              h('small.gd-li-meta', { 'data-bind': sel ? 'wf-meta' : null }, this.wfCounts(shown)),
+              shown && shown.description ? h('small.gd-li-desc', { title: shown.description }, shown.description) : null,
+            ),
             this.isDirty(it.key) ? h('span.gd-li-dot', { title: t('guild.unsaved') }, '●') : null,
           ),
         );
@@ -2501,7 +2523,18 @@ export class Guild {
     const idOut = h('code', wf.id || '—');
     const flow = h('div.gd-flow', this.flowStrip(wf));
     const valid = h('div.gd-valid', { role: 'status' });
+    const where = h('div.gd-wf-where', { title: it.file || '' }, this.wfWhere(wf.id, it.source));
+    // "Start a PARTY with this workflow": the saved one, in the session open now (not GameMaster's: it has no lever)
+    const useBtn = it.isNew ? null : h('button.chip.mini.gd-wf-use', { type: 'button', on: { click: () => this.onUseWorkflow && this.onUseWorkflow(it.wf.id) } }, `⚔ ${t('guild.wf.use')}`);
+    const syncUse = () => {
+      if (!useBtn) return;
+      const s = this.getSession() || {};
+      const why = this.demo || !this.onUseWorkflow ? t('guild.wf.useDemo') : !s.id || s.kind === 'gm' ? t('guild.wf.useNoSession') : this.isDirty(key) ? t('guild.wf.useSaveFirst') : '';
+      useBtn.disabled = !!why;
+      useBtn.title = why || t('guild.wf.useHelp');
+    };
     let jsonTa = null;
+    let prev = null;
     const paint = () => {
       const cur = ro ? d.value : this.drafts[key] ? this.drafts[key].value : d.value;
       flow.replaceChildren(...this.flowStrip(cur));
@@ -2511,7 +2544,11 @@ export class Guild {
       if (bound) bound.textContent = title;
       const boundFlow = this.body.querySelector('[data-bind="wf-flow"]');
       if (boundFlow) boundFlow.textContent = this.flowIcons(cur);
+      const boundMeta = this.body.querySelector('[data-bind="wf-meta"]');
+      if (boundMeta) boundMeta.textContent = this.wfCounts(cur);
       idOut.textContent = (cur && cur.id) || '—';
+      where.textContent = this.wfWhere(cur && cur.id, it.isNew ? (d.dest === 'project' ? 'project' : 'global') : it.source);
+      syncUse();
       if (ro) return;
       const { errors, warnings } = this.wfCheck(key);
       valid.className = `gd-valid${errors.length ? ' bad' : warnings.length ? ' warn' : ' ok'}`;
@@ -2521,13 +2558,18 @@ export class Guild {
     const live = () => {
       if (!ro) this.touch(key);
       paint();
+      if (prev) prev.refresh();
     };
 
     const head = h(
       'div.gd-ed-head',
       h('span.gd-ed-ico', ro ? '🔒' : '🗺'),
       h('div.gd-ed-title', titleOut, idOut),
-      ro ? h('span.gd-tag.ro', { title: t('guild.wf.projectHelp') }, `🔒 ${t('guild.wf.readOnly')}`) : h('span.gd-tag', it.isNew ? `✦ ${t('guild.wf.newTag')}` : t('guild.wf.global')),
+      ro
+        ? h('span.gd-tag.ro', { title: t('guild.wf.projectHelp') }, `🔒 ${t('guild.wf.readOnly')}`)
+        : it.isNew
+          ? h('span.gd-tag', `✦ ${t('guild.wf.newTag')}`)
+          : h('span.gd-tag', { title: it.source === 'project' ? t('guild.wf.projectHelp') : t('guild.wf.globalHelp') }, it.source === 'project' ? t('guild.wf.project') : t('guild.wf.global')),
       this.seg(
         [
           { value: 'form', label: `☰ ${t('guild.wf.form')}` },
@@ -2536,6 +2578,7 @@ export class Guild {
         mode,
         (m) => this.setWfMode(key, m, d, ro),
       ),
+      useBtn,
       h('button.chip.mini', { type: 'button', title: t('guild.wf.duplicateHelp'), on: { click: () => this.newWorkflow(d.value) } }, `⧉ ${t('guild.wf.duplicate')}`),
       !ro && !it.isNew ? this.armButton(`🗑 ${t('guild.delete')}`, t('guild.deleteConfirm'), () => this.deleteWorkflow(key, d.origId || wf.id)) : null,
       it.isNew
@@ -2557,7 +2600,7 @@ export class Guild {
           )
         : null,
     );
-    ed.append(head, flow);
+    ed.append(head, where, flow);
     if (ro) ed.append(h('div.opt-note', t('guild.wf.projectNote')));
     else ed.append(valid);
 
@@ -2580,6 +2623,21 @@ export class Guild {
     } else {
       const form = h('div.gd-form');
       if (it.isNew) {
+        // where it is saved: every repository (the data folder) or this repository (its .crunch-code/workflows, in git)
+        const ws = (this.getSession() || {}).workspace;
+        const dest = this.seg(
+          [
+            { value: 'global', label: t('guild.wf.global') },
+            { value: 'project', label: t('guild.wf.project'), disabled: !ws },
+          ],
+          d.dest === 'project' ? 'project' : 'global',
+          (v) => {
+            d.dest = v;
+            live();
+            this.rerender();
+          },
+        );
+        form.append(field(t('guild.wf.dest'), dest, ws ? t('guild.wf.destHelp') : t('guild.wf.destNoWs')));
         form.append(
           field(
             t('guild.wf.id'),
@@ -2656,10 +2714,73 @@ export class Guild {
       }
       ed.append(phases);
     }
+    // what a RAID makes of it for an example instruction (the server's expandWorkflow, before saving too)
+    prev = this.wfPreviewBox(
+      key,
+      () => (ro ? d.value : this.drafts[key] ? this.drafts[key].value : d.value),
+      () => (ro ? { errors: [] } : this.wfCheck(key)),
+    );
+    ed.append(prev);
     paint();
 
     if (ro) this.foot.replaceChildren(h('span.gd-hint', `🔒 ${t('guild.wf.projectFoot')}`), h('span.gd-spacer'), h('button.chip', { type: 'button', on: { click: () => this.newWorkflow(d.value) } }, `⧉ ${t('guild.wf.duplicate')}`));
     else this.saveBar(key, () => this.saveWorkflow(key));
+  }
+
+  // the preview: an example instruction, and the tasks t1… a RAID would make from it (POST workflows/preview, the
+  // same expandWorkflow + normalizePlan as the RAID). getWf: the workflow as edited now; getCheck: its check
+  wfPreviewBox(key, getWf, getCheck) {
+    if (this.ui.wfObjective == null) this.ui.wfObjective = t('guild.wf.previewSample');
+    const out = h('div.gd-wfprev-out', { role: 'status', 'aria-live': 'polite' });
+    let timer = null;
+    let seq = 0;
+    const go = async () => {
+      const my = ++seq;
+      if (getCheck().errors.length) return out.replaceChildren(h('div.gd-dim', t('guild.wf.previewFix')));
+      if (this.demo) return out.replaceChildren(h('div.gd-dim', t('guild.wf.previewDemo')));
+      out.classList.add('busy');
+      try {
+        const r = await api('POST', `${API}/workflows/preview`, { workflow: stripWf(getWf()), objective: this.ui.wfObjective });
+        if (my === seq) out.replaceChildren(...this.previewRows(r));
+      } catch (err) {
+        if (my === seq) out.replaceChildren(h('div.gd-wfprev-err', `✗ ${err.message}`));
+      }
+      if (my === seq) out.classList.remove('busy');
+    };
+    const refresh = () => {
+      clearTimeout(timer);
+      timer = setTimeout(go, 350);
+    };
+    const obj = this.input(
+      this.ui.wfObjective,
+      (val) => {
+        this.ui.wfObjective = val;
+        refresh();
+      },
+      { fid: `${key}.previewObjective`, maxLength: 300 },
+    );
+    const box = h('div.gd-wfprev', h('div.gd-wfprev-head', h('b', `▶ ${t('guild.wf.preview')}`), h('small', t('guild.wf.previewHelp'))), field(t('guild.wf.previewObjective'), obj, null, true), out);
+    box.refresh = refresh;
+    go();
+    return box;
+  }
+
+  // the preview's rows: id, type, title, what it waits for, and its instructions ({{objective}} filled in)
+  previewRows(r) {
+    const tasks = (r && Array.isArray(r.tasks) ? r.tasks : []).filter(Boolean);
+    const rows = tasks.map((tk) => {
+      const tp = this.typeOf(tk.type);
+      const waits = Array.isArray(tk.dependsOn) && tk.dependsOn.length ? t('guild.wf.previewWaits', { list: tk.dependsOn.join(', ') }) : t('guild.wf.previewFirst');
+      return h(
+        'div.gd-wfprev-task',
+        { style: { '--c': tp.color || '#8f84b8' } },
+        h('div.gd-wfprev-line', h('code', tk.id), h('span.gd-task-ico', { title: typeLabel(tp) }, tp.icon || '❔'), h('b', tk.title || tk.id), tk.profile ? h('span.gd-tag', tk.profile) : null, h('small.gd-dim', waits)),
+        tk.spec ? h('div.gd-wfprev-spec', tk.spec) : h('div.gd-wfprev-spec.empty', t('guild.wf.previewEmpty')),
+      );
+    });
+    if (r && r.total > tasks.length) rows.push(h('div.gd-wfprev-cut', `⚠ ${t('guild.wf.previewCut', { n: r.total - tasks.length, max: r.maxTasks })}`));
+    if (!rows.length) rows.push(h('div.gd-dim', '—'));
+    return rows;
   }
 
   newKey(wf, type) {
@@ -2852,17 +2973,49 @@ export class Guild {
           t('guild.wf.removeTask'),
         );
     row2.append(h('div.gd-task-line', h('span.gd-task-ico', { title: typeLabel(tp) }, tp.icon || '❔'), keyIn, typeSel, counts, profSel, h('span.gd-spacer'), tp.writes ? h('span.gd-tag.writes', { title: t('guild.types.writesHelp') }, '🌿') : null, rm));
+    // the task's title in PARTY SELECT and the RAID (empty: "phase · type")
     row2.append(
-      this.textarea(
-        tk.spec,
+      this.input(
+        tk.title,
         (val) => {
-          if (val.trim()) tk.spec = val;
-          else tk.spec = null;
+          if (val.trim()) tk.title = val;
+          else delete tk.title;
           live();
         },
-        { fid: `${fidp}.spec`, rows: 2, placeholder: t('guild.wf.specPh'), disabled: ro, maxLength: 4000 },
+        { fid: `${fidp}.title`, placeholder: t('guild.wf.taskTitlePh'), maxLength: 80, disabled: ro, cls: 'gd-input.gd-task-title' },
       ),
     );
+    const spec = this.textarea(
+      tk.spec,
+      (val) => {
+        if (val.trim()) tk.spec = val;
+        else tk.spec = null;
+        live();
+      },
+      { fid: `${fidp}.spec`, rows: 2, placeholder: t('guild.wf.specPh'), disabled: ro, maxLength: 4000 },
+    );
+    // {{objective}} at the caret: the RAID puts the instruction you send there
+    const objBtn = h(
+      'button.chip.mini.gd-obj',
+      {
+        type: 'button',
+        disabled: ro,
+        title: t('guild.wf.objectiveHelp'),
+        on: {
+          click: () => {
+            const tag = '{{objective}}';
+            const a = spec.selectionStart == null ? spec.value.length : spec.selectionStart;
+            const b = spec.selectionEnd == null ? a : spec.selectionEnd;
+            spec.value = `${spec.value.slice(0, a)}${tag}${spec.value.slice(b)}`;
+            spec.focus();
+            spec.setSelectionRange(a + tag.length, a + tag.length);
+            spec.dispatchEvent(new Event('input'));
+          },
+        },
+      },
+      `+ {{objective}}`,
+    );
+    row2.append(h('div.gd-spec', spec, objBtn));
     // waits for: chips of earlier keys; none picked = the whole previous phase
     const deps = h('div.gd-deps', h('small', t('guild.wf.waitsFor')));
     const cur = Array.isArray(tk.dependsOn) ? tk.dependsOn : null;
@@ -2925,7 +3078,10 @@ export class Guild {
     const n = ++this.ui.newSeq;
     const key = `wf:new${n}`;
     const server = this.serverWorkflows();
-    const taken = (id) => server.some((w) => w.id === id) || Object.keys(this.drafts).some((k) => k.startsWith('wf:') && this.drafts[k].value && this.drafts[k].value.id === id);
+    // a copy of a repository workflow goes into the repository too (the save destination can still be changed)
+    const dest = from && String(from.id || '').startsWith('project:') && (this.getSession() || {}).workspace ? 'project' : 'global';
+    const full = (id) => `${dest === 'project' ? 'project:' : ''}${id}`;
+    const taken = (id) => server.some((w) => w.id === full(id)) || Object.keys(this.drafts).some((k) => k.startsWith('wf:') && this.drafts[k].value && this.drafts[k].value.id === id);
     const base = from ? `${String(from.id || 'workflow').replace(/^project:/, '').slice(0, 34)}-copy` : 'my-workflow';
     let id = base;
     let i = 2;
@@ -2945,7 +3101,7 @@ export class Guild {
             { id: 'build', title: 'BUILD', tasks: [{ key: 'i', type: build, count: 1, spec: null }] },
           ],
         };
-    this.drafts[key] = { value, base: '', isNew: true };
+    this.drafts[key] = { value, base: '', isNew: true, dest };
     this.ui.wfSel = key;
     this.ui.wfMode[key] = 'form';
     this.sound('equip');
@@ -2971,14 +3127,25 @@ export class Guild {
     else this.cache.workflows = { workflows: patch(this.serverWorkflows().slice()) };
   }
 
+  // ?workspace= of a repository workflow ("project:<id>"): the session's folder, whose repository holds the file
+  wfQuery(id) {
+    const ws = (this.getSession() || {}).workspace;
+    return String(id).startsWith('project:') && ws ? `?workspace=${encodeURIComponent(ws)}` : '';
+  }
+
   async saveWorkflow(key) {
     const d = this.drafts[key];
     const body = stripWf(d.value);
     if (body.v == null) body.v = 1;
-    const r = await this.put(`${API}/workflows/${encodeURIComponent(body.id)}`, body);
-    const saved = r && r.workflow ? r.workflow : r && Array.isArray(r.phases) ? r : body;
+    // a new one goes where its save destination says; an existing one stays where it is
+    const project = d.isNew ? d.dest === 'project' : String(d.origId || body.id).startsWith('project:');
+    const bare = String(body.id || '').replace(/^project:/, '');
+    const id = project ? `project:${bare}` : bare;
+    body.id = bare;
+    const r = await this.put(`${API}/workflows/${encodeURIComponent(id)}${this.wfQuery(id)}`, body);
+    const saved = r && r.source ? r : { ...(r && Array.isArray(r.phases) ? r : body), id };
     await this.refreshWorkflows((list) => {
-      const entry = { ...saved, source: 'global', readOnly: false };
+      const entry = { ...saved, source: project ? 'project' : 'global', readOnly: false };
       const i = list.findIndex((w) => w.id === saved.id);
       if (i >= 0) list[i] = entry;
       else list.push(entry);
@@ -2998,7 +3165,7 @@ export class Guild {
 
   async deleteWorkflow(key, id) {
     try {
-      await this.put(`${API}/workflows/${encodeURIComponent(id)}`, undefined, 'DELETE');
+      await this.put(`${API}/workflows/${encodeURIComponent(id)}${this.wfQuery(id)}`, undefined, 'DELETE');
       await this.refreshWorkflows((list) => list.filter((w) => w.id !== id));
       delete this.drafts[key];
       delete this.status[key];

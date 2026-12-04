@@ -40,11 +40,12 @@ function registryPathDirs() {
   return regCache.dirs;
 }
 
-// where the official installers put the CLIs, checked after PATH
-function knownDirs(name) {
+// where the official installers put the CLIs, checked after PATH (extra: more folders a CLI's installer uses, from
+// the ACP agent list: server/harness/acp-list.js)
+function knownDirs(name, extra = []) {
   const home = os.homedir();
   const local = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
-  const dirs = [path.join(home, '.local', 'bin')];
+  const dirs = [...extra, path.join(home, '.local', 'bin')];
   if (IS_WIN) {
     if (name === 'codex') dirs.push(path.join(local, 'Programs', 'OpenAI', 'Codex', 'bin'));
     dirs.push(path.join(local, 'Microsoft', 'WinGet', 'Links'), path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'npm'));
@@ -54,9 +55,9 @@ function knownDirs(name) {
   return dirs;
 }
 
-export function onPath(name) {
+export function onPath(name, extraDirs = []) {
   const seen = new Set();
-  const dirs = [...String(process.env.PATH || process.env.Path || '').split(path.delimiter), ...registryPathDirs(), ...knownDirs(name)].filter((d) => {
+  const dirs = [...String(process.env.PATH || process.env.Path || '').split(path.delimiter), ...registryPathDirs(), ...knownDirs(name, extraDirs)].filter((d) => {
     const key = IS_WIN ? String(d).toLowerCase() : d;
     if (!d || seen.has(key)) return false;
     seen.add(key);
@@ -96,11 +97,14 @@ const OWN_ENV = { claude: /^(ANTHROPIC|CLAUDE)_/i, codex: /^(OPENAI|CODEX)_/i, g
 
 // → { command, prefix: [], path, keep } ready for spawn(command, [...prefix, ...args]), or null
 // envName: the variable without its prefix, e.g. 'CLAUDE_BIN' (CRUNCH_CLAUDE_BIN)
-export function resolveBin(name, envName) {
+// opts (the ACP agent list, server/harness/acp-list.js): names, more command names to look for after `name`; keep,
+// the login variables this CLI keeps (instead of OWN_ENV); dirs, more folders its installer uses
+export function resolveBin(name, envName, opts = {}) {
   const override = envOf(envName);
-  const candidate = override ? path.resolve(override) : onPath(name);
+  let candidate = override ? path.resolve(override) : null;
+  if (!override) for (const n of [name, ...(opts.names || [])]) if (!candidate) candidate = onPath(n, opts.dirs || []);
   if (!candidate || !fs.existsSync(candidate)) return null;
-  const keep = OWN_ENV[name] || null;
+  const keep = opts.keep || OWN_ENV[name] || null;
   if (/\.(m|c)?js$/i.test(candidate)) return { command: process.execPath, prefix: [candidate], path: candidate, keep };
   if (IS_WIN && /\.(cmd|bat)$/i.test(candidate)) {
     const script = unshim(candidate);

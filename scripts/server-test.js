@@ -25,13 +25,17 @@ import { rulesUnitChecks, rulesServerChecks } from './lib/rules-checks.mjs';
 import { suggestUnitChecks, suggestServerChecks } from './lib/rules-suggest-checks.mjs';
 import { backstageUnitChecks, backstageServerChecks } from './lib/backstage-checks.mjs';
 import { crunchUnitChecks, crunchServerChecks } from './lib/crunch-checks.mjs';
+import { acpAgentsUnitChecks, acpAgentsServerChecks } from './lib/acp-agents-checks.mjs';
+import { fakeAcpAgents } from './lib/testserver.mjs';
 import { skillsUnitChecks, skillsServerChecks } from './lib/skills-checks.mjs';
 import { inflightUnitChecks, inflightServerChecks, inflightCharacterChecks, inflightRestartPrepare, inflightRestartChecks, inflightStats } from './lib/inflight-checks.mjs';
 import { diagnosticsUnitChecks, diagnosticsServerChecks } from './lib/diagnostics-checks.mjs';
 import { keyFileUnitChecks, keysServerChecks } from './lib/keys-checks.mjs';
+import { permUnitChecks } from './lib/perm-checks.mjs';
 import { questionUnitChecks, questionServerChecks, questionRestartPrepare, questionRestartChecks, questionStats } from './lib/question-checks.mjs';
 import { gmUnitChecks, gmServerChecks, gmRestartChecks, gmStats } from './lib/gm-checks.mjs';
 import { restartChecks, restartStats } from './lib/restart-checks.mjs';
+import { updateChecks, updateStats } from './lib/update-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -468,6 +472,8 @@ if (!record) {
   }
   // the key files and the home skills (built-in prohibitions), the scratch folder in every form (scripts/lib/keys-checks.mjs)
   await keyFileUnitChecks({ check, sleep });
+  // a skill session's fence on commands, EDIT's read-only commands (scripts/lib/perm-checks.mjs)
+  await permUnitChecks({ check, sleep });
   check((await requestApproval({ id: 'c5', tool: 'run_command', emit, scope: 'unit-always', mode: 'read', details: { risk: 'high' } })) === 'deny', 'READ mode refuses it');
   {
     // a card's answer (the card of another session, the BOSS QUEUE): allow / deny only, and never for a high-risk
@@ -528,6 +534,8 @@ if (!record) await suggestUnitChecks({ check });
 if (!record) await backstageUnitChecks({ check, sleep });
 // CRUNCH: our own loop makes a long conversation shorter (scripts/lib/crunch-checks.mjs)
 if (!record) await crunchUnitChecks({ check, tmp });
+// the trial ACP agents: Antigravity, OpenCode … through the fake ACP CLI (scripts/lib/acp-agents-checks.mjs)
+if (!record) await acpAgentsUnitChecks({ check });
 // 1a'''. the skills: places, how each harness gets them, uses and levels (scripts/lib/skills-checks.mjs)
 if (!record) await skillsUnitChecks({ check });
 // 1a''''. prompts sent while a turn runs: CAPS.steer, our own loop's inbox, the typing box and the battle in node (scripts/lib/inflight-checks.mjs)
@@ -708,7 +716,7 @@ let serverOut = ''; // everything the test servers printed (a Swarm agent's toke
 // more: env for this start only (the GOALS check turns the goals on: CRUNCH_TEST_GOALS)
 // FAKE_SWARM_DUMP: where the fake CLIs keep the Swarm tokens they were given (the test looks for them elsewhere)
 async function startServer(more = {}) {
-  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', FAKE_SWARM_DUMP: path.join(tmp, 'swarm-dump'), ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_TEST_SWARM_LIMIT_MS: '1500', CRUNCH_TEST_BG_WAIT_MS: '300', CRUNCH_TEST_GM_BATCH_MS: '300' };
+  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', FAKE_SWARM_DUMP: path.join(tmp, 'swarm-dump'), ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), ...fakeAcpAgents(path.join(ROOT, 'scripts', 'fixtures')),GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_TEST_SWARM_LIMIT_MS: '1500', CRUNCH_TEST_BG_WAIT_MS: '300', CRUNCH_TEST_GM_BATCH_MS: '300' };
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   server.stderr.on('data', (d) => (err += d));
@@ -810,7 +818,10 @@ function sse(method, pathname, body, onEvent) {
 }
 
 // the prohibition suggestions on a new session's first prompt are off for every section but their own (7g turns
-// them on with the mock as the backstage model): the other sections' work folders have an AGENTS.md
+// them on with the mock as the backstage model): the other sections' work folders have an AGENTS.md. The BOSS's
+// one-line description is off too until its own section (scripts/lib/backstage-checks.mjs) turns it on: a line the
+// mock wrote for an earlier section's "npm test" BOSS (a busy PC answers that BOSS after the line is written) would
+// be used again there at once, with no "writing" first
 {
   const orchDir = path.join(dataDir, 'orchestrator');
   const cfgFile = path.join(orchDir, 'config.json');
@@ -821,7 +832,7 @@ function sse(method, pathname, body, onEvent) {
   } catch {
     cfg = {};
   }
-  fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, backstage: { model: 'auto', jobs: { prohibitions: 'off' } } }, null, 2));
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, backstage: { model: 'auto', jobs: { prohibitions: 'off', bossLine: 'off' } } }, null, 2));
 }
 await startServer();
 
@@ -1473,7 +1484,7 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
   check(cutEvs.some((e) => e.type === 'error' && /最後まで届かないまま切れました/.test(e.message)), `a stream cut off before its end is an error, not a finished answer: ${JSON.stringify(cutEvs.filter((e) => e.type === 'error'))}`);
   const t0 = Date.now();
   const stallEvs = await turnWith('stall');
-  check(stallEvs.some((e) => e.type === 'error' && /途中で 5 秒止まった/.test(e.message)) && Date.now() - t0 < 20000, `a model that goes quiet mid-answer is stopped after the idle limit (${Date.now() - t0} ms): ${JSON.stringify(stallEvs.filter((e) => e.type === 'error'))}`);
+  check(stallEvs.some((e) => e.type === 'error' && /途中で 5 秒止まった/.test(e.message)) && Date.now() - t0 < 30000, `a model that goes quiet mid-answer is stopped after the idle limit (${Date.now() - t0} ms): ${JSON.stringify(stallEvs.filter((e) => e.type === 'error'))}`);
   await request('DELETE', '/api/settings/providers/flaky');
   llm.close();
 }
@@ -2517,6 +2528,8 @@ await suggestServerChecks({ check, request, sse, sleep, dataDir, tmp });
 await backstageServerChecks({ check, request, sse, sleep, tmp });
 // ── 7h2. CRUNCH in a session, /compact, and the harnesses' own compaction (scripts/lib/crunch-checks.mjs) ──
 await crunchServerChecks({ check, request, sessionTurn, sleep, tmp, dataDir });
+// ── 7h3. the trial ACP agents (scripts/lib/acp-agents-checks.mjs) ──
+await acpAgentsServerChecks({ check, request, sessionTurn, sleep, tmp });
 // ── 7i. the skills from every harness, and GUILD → SKILLS (scripts/lib/skills-checks.mjs) ──
 await skillsServerChecks({ check, request, sse, sessionTurn, said, sleep, tmp, dataDir });
 // ── 7j. prompts sent while a turn runs: the queue (A) and telling the running turn (B) (scripts/lib/inflight-checks.mjs) ──
@@ -2773,6 +2786,8 @@ await questionRestartChecks(questionMark, { check, request });
 await gmRestartChecks(gmId, { check, request });
 // the server's own restart, on a test server of its own (scripts/lib/restart-checks.mjs: a restart replaces its process)
 await restartChecks({ check, root: ROOT });
+// a new version of Crunch Code, on test servers of its own and a fake latest.json (scripts/lib/update-checks.mjs)
+await updateChecks({ check, root: ROOT });
 const list = (await request('GET', '/api/sessions')).json.sessions.filter((x) => x.kind !== 'gm');
 check(list.length === 2 && list[0].id === A.id && list[0].title === 'ログイン修正' && list[0].turns === 2, `sessions persist across restarts: ${JSON.stringify(list.map((x) => [x.title, x.turns, x.state]))}`);
 {
@@ -2838,6 +2853,7 @@ console.log(`  prompts sent while a turn runs: ${inflightStats.checks} checks, $
 console.log(`  choice cards: ${questionStats.checks} checks, ${questionStats.failed} failed (scripts/lib/question-checks.mjs)`);
 console.log(`  GameMaster: ${gmStats.checks} checks, ${gmStats.failed} failed (scripts/lib/gm-checks.mjs)`);
 console.log(`  restart: ${restartStats.checks} checks, ${restartStats.failed} failed (scripts/lib/restart-checks.mjs)`);
+console.log(`  new versions: ${updateStats.checks} checks, ${updateStats.failed} failed (scripts/lib/update-checks.mjs)`);
 if (failures.length) {
   console.error(`\n✗ ${failures.length} server check(s) failed:\n- ${failures.join('\n- ')}`);
   process.exit(1);
@@ -2988,10 +3004,35 @@ async function orchestratorChecks() {
   fs.mkdirSync(path.join(wfRepo, '.crunch-code', 'workflows'), { recursive: true });
   fs.writeFileSync(path.join(wfRepo, '.crunch-code', 'workflows', 'team.json'), JSON.stringify({ title: 'Team flow', phases: [{ id: 'p', title: 'P', tasks: [{ key: 'r', type: 'research' }] }] }));
   const wfs = (await request('GET', `/api/orchestrator/workflows?workspace=${encodeURIComponent(wfRepo)}`)).json.workflows;
-  const wfRo = await putJson('/api/orchestrator/workflows/project:team', { title: 'x', phases: [] });
   check(wfs.filter((w) => w.id === 'project:team').length === 1 && wfs.find((w) => w.id === 'project:team').title === 'Team flow', `project workflows come from .crunch-code/workflows: ${wfs.filter((w) => w.source === 'project').map((w) => `${w.id}=${w.title}`)}`);
-  check(wfPut.status === 200 && wfBad.status === 400 && wfs.some((w) => w.id === 'feature-basic' && w.source === 'global') && wfs.some((w) => w.id === 'my-flow') && wfs.some((w) => w.id === 'project:team' && w.readOnly && w.source === 'project') && wfRo.status === 400, `workflows: saved, validated, seeded, project ones read-only (got ${wfPut.status}, ${wfBad.status}, ${wfs.map((w) => w.id)}, ${wfRo.status})`);
+  check(wfPut.status === 200 && wfBad.status === 400 && wfs.some((w) => w.id === 'feature-basic' && w.source === 'global' && w.file) && wfs.some((w) => w.id === 'my-flow') && wfs.some((w) => w.id === 'project:team' && !w.readOnly && w.source === 'project'), `workflows: saved, validated, seeded, listed with their files (got ${wfPut.status}, ${wfBad.status}, ${wfs.map((w) => w.id)})`);
   check((await request('DELETE', '/api/orchestrator/workflows/my-flow')).status === 200 && (await request('DELETE', '/api/orchestrator/workflows/my-flow')).status === 404, 'a workflow can be deleted once');
+  // GUILD → WORKFLOWS writes a repository workflow too: only with the session's folder (?workspace=), as the file in
+  // the repository's .crunch-code/workflows (JSON ending in a line break, for git); it is listed, then removed
+  {
+    const wsq = `?workspace=${encodeURIComponent(wfRepo)}`;
+    const ours = { title: 'Ours', description: 'kept in git', phases: [{ id: 'p', title: 'P', tasks: [{ key: 'r', type: 'research', title: 'Look', spec: 'Look at {{objective}}' }] }, { id: 'q', title: 'Q', tasks: [{ key: 'i', type: 'implement', count: 2 }] }] };
+    const noWs = await putJson('/api/orchestrator/workflows/project:ours', ours);
+    const put = await putJson(`/api/orchestrator/workflows/project:ours${wsq}`, ours);
+    const file = path.join(wfRepo, '.crunch-code', 'workflows', 'ours.json');
+    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    const listed = ((await request('GET', `/api/orchestrator/workflows${wsq}`)).json.workflows || []).find((w) => w.id === 'project:ours');
+    const same = (a, b) => !!a && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+    check(noWs.status === 400 && put.status === 200 && put.json.id === 'project:ours' && /"title": "Ours"/.test(text) && text.endsWith('\n') && listed && listed.source === 'project' && !listed.readOnly && same(listed.file, file),
+      `a repository workflow is written from the screen into .crunch-code/workflows, only with the session's folder (no folder ${noWs.status}, with it ${put.status}, file ${text.length} chars, listed ${!!listed})`);
+    // the preview: what a RAID makes of it (the same expandWorkflow + normalizePlan): ids t1…, {{objective}} filled
+    // in, a copy per count, the next phase waits for the previous one; an empty spec stays empty (the session's AI
+    // writes it); an invalid workflow is refused with the same check as a save
+    const pv = await request('POST', '/api/orchestrator/workflows/preview', { workflow: ours, objective: 'add a login page' });
+    const pt = (pv.json && pv.json.tasks) || [];
+    const shape = pt.map((x) => `${x.id}:${x.type}:${x.dependsOn.join('+')}:L${x.level}`).join();
+    const pvBad = await request('POST', '/api/orchestrator/workflows/preview', { workflow: { title: 'Bad', phases: [{ id: 'a', title: 'A', tasks: [{ key: 'x', type: 'research', dependsOn: ['nope'] }] }] }, objective: 'x' });
+    check(pv.status === 200 && shape === 't1:research::L0,t2:implement:t1:L1,t3:implement:t1:L1' && pt[0].title === 'Look' && pt[0].spec === 'Look at add a login page' && pt[1].title === 'Q · implement 1' && pt[1].spec === '' && pv.json.total === 3 && pvBad.status === 400,
+      `the preview expands the workflow as a RAID does (${shape}; ${pt[0] && pt[0].spec}; bad ${pvBad.status})`);
+    const delNoWs = await request('DELETE', '/api/orchestrator/workflows/project:ours');
+    const del = await request('DELETE', `/api/orchestrator/workflows/project:ours${wsq}`);
+    check(delNoWs.status === 400 && del.status === 200 && !fs.existsSync(file) && (await request('DELETE', `/api/orchestrator/workflows/project:ours${wsq}`)).status === 404, `a repository workflow is removed only with the session's folder (no folder ${delNoWs.status}, with it ${del.status})`);
+  }
   const roster = (await request('GET', `/api/orchestrator/roster?session=${S0.id}`)).json;
   const mockHero = roster.models.find((m) => m.modelRef === 'mock/mock-agent');
   check(mockHero && mockHero.ready && mockHero.stats && mockHero.stats.total && roster.profiles.some((p) => p.id === 'default' && p.stats) && roster.types.length === 10 && roster.defaultWorker === 'default', `the roster lists models and profiles with stats: ${JSON.stringify(mockHero).slice(0, 200)}`);

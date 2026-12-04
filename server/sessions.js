@@ -392,8 +392,9 @@ const dirOk = (d) => {
 };
 
 // where equipment works: our agent loop, the mock, Claude Code (--mcp-config), Codex (-c mcp_servers…, asking
-// first), Grok Build and Gemini CLI (MCP servers in their ACP session/new; they ask first)
-const equipWorksFor = (model) => !model || model.provider !== 'harness' || ['claude-code', 'codex', 'grok', 'gemini'].includes(model.harness);
+// first), Grok Build and Gemini CLI (MCP servers in their ACP session/new; they ask first), and a trial ACP agent
+// whose CAPS say equip (Antigravity: server/harness/acp-list.js works). capsOf: (harness id) → its CAPS
+const equipWorksFor = (model, capsOf = null) => !model || model.provider !== 'harness' || ['claude-code', 'codex', 'grok', 'gemini'].includes(model.harness) || !!(capsOf && (capsOf(model.harness) || {}).equip);
 
 export class SessionStore {
   // runner({ messages, emit, signal, approve, workspace, model, effort }) runs one turn
@@ -437,7 +438,7 @@ export class SessionStore {
       if (s && s.kind === 'gm' && this.gm) return this.gm.prohibitionFolders(s, op);
       return s ? s.workspace : null;
     });
-    // GameMaster: the items the user marked "not for GameMaster" (skipGameMaster) are not checked for it
+    // GameMaster: a folder's items stop it only when the user marked them "stop GameMaster too" (stopGameMaster)
     setGameMasterOf((scope) => {
       const s = this.sessions.get(scope);
       return !!s && s.kind === 'gm';
@@ -530,6 +531,18 @@ export class SessionStore {
     return s;
   }
 
+  // the loot a session's last turn left to collect: only an unseen session with no turn running, and only a loot
+  // worth something (a failed turn pays nothing)
+  lootDueOf(s, run) {
+    if (!s.unseen || run || !this.progress || typeof this.progress.lootPreview !== 'function') return null;
+    try {
+      const p = this.progress.lootPreview(s);
+      return p && p.amount > 0 ? p : null;
+    } catch {
+      return null;
+    }
+  }
+
   meta(s) {
     const run = this.runs.get(s.id);
     // an open gate is the strongest "needs you": it comes before any approval. party: PARTY SELECT; rules: the
@@ -586,10 +599,13 @@ export class SessionStore {
       pendingCount: run ? run.pending.size + (gate ? 1 : 0) + questions.length : review ? 1 : 0,
       startedAt: run ? run.startedAt : null,
       lastTurn: last ? { id: last.id, outcome: last.outcome, stats: last.stats || null, endedAt: last.endedAt } : null,
+      // its last turn ended unwatched and its loot is still to collect (PATCH seen): what that pays now
+      // (server/progress.js lootPreview; GameMaster's chat shows it as a LOOT card, web/js/gm-cards.js)
+      lootDue: this.lootDueOf(s, run),
       always: approvalState(s.id).always,
       orch: orchOf(s),
       equipments: this.equippedOf(s),
-      equipWorks: equipWorksFor(model),
+      equipWorks: equipWorksFor(model, (id) => this.harnessCaps(id)),
       equipWeight: this.equipWeight(s),
       runKind: run ? run.kind || 'turn' : null,
       running: run ? { turnId: run.turnId, startedAt: run.startedAt, origin: run.origin || null } : null,
@@ -622,6 +638,11 @@ export class SessionStore {
     if (model.provider !== 'harness') return true;
     const caps = this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
     return !!(caps && caps.steer);
+  }
+
+  // a harness's CAPS (server/harness/index.js caps), or null
+  harnessCaps(id) {
+    return this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(id) : null;
   }
 
   list() {
@@ -953,7 +974,7 @@ export class SessionStore {
     // a harness reads its own instruction files (CLAUDE.md / AGENTS.md); ours are for our agent loop
     // the equipment: our agent loop, the mock and every harness wear it (equipWorksFor); only our loop reads the
     // listing reminder (the harnesses see the MCP tools themselves)
-    const kit = equipWorksFor(model) && this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: s.workspace }) : null;
+    const kit = equipWorksFor(model, (id) => this.harnessCaps(id)) && this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: s.workspace }) : null;
     // the reminders our loop reads (AGENTS.md, the rules and prohibitions, date / branch) and the prompt. The first
     // prompt of a new session waits for the prohibition suggestions first (server/rules-suggest.js), so the items
     // the user adds there are in the reminders of this very turn
@@ -1711,6 +1732,8 @@ export class SessionStore {
           targetLong: short(ev.target, 240),
           ...(ev.headsWhy ? { headsWhy: short(ev.headsWhy, 24) } : {}),
           ...(ev.noAlways ? { noAlways: true } : {}),
+          // GameMaster's deletion of several sessions: each one, as its question lists them
+          ...(Array.isArray(ev.list) && ev.list.length ? { list: ev.list.slice(0, 50).map((x) => short(x, 200)) } : {}),
           ...(ev.equip ? { equip: { id: short(ev.equip.id, 60), name: short(ev.equip.name, 60), icon: short(ev.equip.icon, 40), color: short(ev.equip.color, 32) } } : {}),
           ...(hit ? { rule: short(hit.text, 160), ...(hit.builtin ? { builtin: short(hit.id, 40) } : {}) } : {}),
         });

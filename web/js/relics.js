@@ -73,17 +73,8 @@ export function renderKernelTab({ h, guild }) {
       ),
     ),
   );
-  if (k.available && guild.onSwarm) {
-    body.append(
-      h(
-        'div.rl-swarm',
-        h('button.chip', { type: 'button', on: { click: () => guild.onSwarm() } }, t('guild.kernel.swarm')),
-        h('small', t('guild.kernel.swarmHelp')),
-      ),
-    );
-    // the real Swarm is a session turn: the PARTY lever under the input, on SWARM
-    body.append(h('div.rl-swarm', h('small', t('guild.kernel.realSwarm'))));
-  }
+  // the Swarm is a session turn: the PARTY lever under the input, on SWARM (its scripted demo is the dev switch ?swarm)
+  if (k.available) body.append(h('div.rl-swarm', h('small', t('guild.kernel.realSwarm'))));
   const ids = (k.theorems && k.theorems.length ? k.theorems : Object.keys(RELIC_ICON)).filter((id) => RELIC_ICON[id]);
   body.append(
     h(

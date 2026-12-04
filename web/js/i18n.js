@@ -26,13 +26,14 @@ import questionNs from './locales/question.js';
 import gmasterNs from './locales/gmaster.js';
 import setupNs from './locales/setup.js';
 import restartNs from './locales/restart.js';
+import updateNs from './locales/update.js';
 
 export const LANGS = [
   { id: 'ja', label: '日本語' },
   { id: 'en', label: 'English' },
 ];
 const PREF_KEY = 'adhd-herness:lang'; // old app name kept on purpose: saved progress and settings carry over
-const NAMESPACES = [settingsNs, mainNs, htmlNs, sessionsNs, newsessionNs, grimoireNs, miscNs, serverNs, partyNs, guildNs, studioNs, usageNs, rulesNs, skillsNs, casinoNs, questionNs, gmasterNs, setupNs, restartNs];
+const NAMESPACES = [settingsNs, mainNs, htmlNs, sessionsNs, newsessionNs, grimoireNs, miscNs, serverNs, partyNs, guildNs, studioNs, usageNs, rulesNs, skillsNs, casinoNs, questionNs, gmasterNs, setupNs, restartNs, updateNs];
 
 const dicts = { ja: {}, en: {} };
 for (const ns of NAMESPACES) for (const id of Object.keys(dicts)) Object.assign(dicts[id], (ns && ns[id]) || {});

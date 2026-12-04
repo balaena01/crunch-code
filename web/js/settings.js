@@ -10,6 +10,7 @@ import { t, LANGS, lang, langPref, setLang } from './i18n.js';
 import { PERMS } from './permission.js';
 import { pushState, enablePush, disablePush } from './push.js';
 import { savePointList } from './savepoint.js';
+import { updateUi } from './update.js';
 
 export const KEYMAP = [
   [t('opt.keys.group.input'), [['Enter', t('opt.keys.enter')], ['Ctrl+Enter', t('opt.keys.ctrlEnter')], ['Esc', t('opt.keys.esc')], ['Alt+V', t('opt.keys.altV')]]],
@@ -24,6 +25,8 @@ const el = (tag, cls, text) => {
   if (text != null) e.textContent = text;
   return e;
 };
+// text for a translation whose words hold markup (the trial agents' install line)
+const htmlText = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 export class OptionsMenu {
   // onSetup(): the SETUP chip in the head opens the first-run setup again (web/js/setup.js); onRestart(): DATA's
@@ -564,8 +567,22 @@ export class OptionsMenu {
       return;
     }
     if (this.current !== 'models' || !box.isConnected) return;
+    const open = !!box.querySelector('.hx-more[open]');
     box.innerHTML = '';
-    for (const h of r.harnesses) box.appendChild(this.harnessCard(box, h));
+    // the trial agents that are not on this PC fold under one line (server/harness/acp-list.js); the rest show.
+    // The folded line stands where its first agent is, so the server's order holds (Gemini CLI stays last).
+    const folded = r.harnesses.filter((h) => h.trial && h.installed === false);
+    let more = null;
+    for (const h of r.harnesses) {
+      if (!folded.includes(h)) box.appendChild(this.harnessCard(box, h));
+      else if (!more) {
+        more = el('details', 'hx-more');
+        more.open = open;
+        more.appendChild(el('summary', '', t('opt.hx.trialMore', { n: folded.length, names: folded.map((x) => x.label).join(' · ') })));
+        for (const x of folded) more.appendChild(this.harnessCard(box, x));
+        box.appendChild(more);
+      }
+    }
     // keep checking while a status is still loading or a login terminal is open
     const busy = r.harnesses.some((h) => h.checking || h.installed == null);
     if (busy || poll > 0) {
@@ -580,6 +597,8 @@ export class OptionsMenu {
     head.innerHTML = '<b></b><code></code><span class="pv-url"></span><span class="pv-key"></span><span class="pv-actions"></span>';
     head.querySelector('b').textContent = h.label;
     head.querySelector('code').textContent = h.id;
+    // a trial agent (server/harness/acp-list.js): the mark after its name
+    if (h.trial) head.querySelector('code').after(Object.assign(el('span', 'hx-trial', t('ns.badge.trial')), { title: t('ns.badge.trialHelp') }));
     head.querySelector('.pv-url').textContent = h.version ? `v${h.version}` : '';
     const state = head.querySelector('.pv-key');
     if (h.installed == null || h.checking) [state.className, state.textContent] = ['pv-key', t('opt.hx.checking')];
@@ -603,7 +622,7 @@ export class OptionsMenu {
     };
     if (h.installed && !h.loggedIn) {
       for (const m of h.loginMethods || []) {
-        act(t(`opt.hx.login.${h.id}.${m}`), async () => {
+        act(h.trial ? t('opt.hx.trialLogin') : t(`opt.hx.login.${h.id}.${m}`), async () => {
           const r = await api('POST', `/api/harnesses/${h.id}/login`, { method: m });
           this.tick();
           card.appendChild(el('div', 'hx-msg', r.opened ? t('opt.hx.loginOpened') : t('opt.hx.loginFailed')));
@@ -627,8 +646,19 @@ export class OptionsMenu {
     card.appendChild(head);
     if (h.installed === false) {
       const n = el('div', 'hx-msg');
-      n.innerHTML = t(`opt.hx.install.${h.id}`);
+      n.innerHTML = h.trial ? t('opt.hx.trialInstall', { label: htmlText(h.label), cmd: htmlText(h.installHint) }) : t(`opt.hx.install.${h.id}`);
       card.appendChild(n);
+    }
+    // Gemini CLI: which sign-in still works (shown whether or not it is installed)
+    if (h.id === 'gemini') card.appendChild(el('div', 'hx-msg hx-trial-note', t('opt.hx.note.gemini')));
+    // a trial agent: what is not checked, what does not work yet, and (Antigravity) what it is not used for
+    if (h.trial) {
+      const names = (h.missing || []).map((k) => t(`opt.hx.missing.${k}`));
+      // (checked: the real CLI's version a turn was tried with, server/harness/acp-list.js)
+      card.appendChild(el('div', 'hx-msg hx-trial-note', h.checked ? t('opt.hx.trialChecked', { version: h.checked, missing: names.join(' · ') || '—' }) : t('opt.hx.trialNote', { missing: names.join(' · ') || '—' })));
+      if (h.helper === false) card.appendChild(el('div', 'hx-msg hx-trial-note', t('opt.hx.noHelper', { label: h.label })));
+      // may be the backstage model: only when chosen (Antigravity), or 'auto' too (server/harness/acp-agents.js BACKSTAGE_AUTO)
+      else if (h.backstage === 'chosen' || h.backstage === 'auto') card.appendChild(el('div', 'hx-msg hx-trial-note', t(h.backstage === 'auto' ? 'opt.hx.backstageAuto' : 'opt.hx.backstageChosen', { label: h.label })));
     }
     if (h.models && h.models.length) {
       const list = el('div', 'hx-models');
@@ -644,7 +674,7 @@ export class OptionsMenu {
     }
     if (h.error) card.appendChild(el('div', 'hx-msg bad', h.error));
     // how USAGE reads this harness (server/usage.js harnessItem)
-    if (h.installed) card.appendChild(el('div', 'pv-usage', t(`opt.hx.usage.${h.id}`)));
+    if (h.installed) card.appendChild(el('div', 'pv-usage', h.trial ? t((h.missing || []).includes('usage') ? 'opt.hx.usage.trialNone' : 'opt.hx.usage.trialRead') : t(`opt.hx.usage.${h.id}`)));
     return card;
   }
 
@@ -1047,6 +1077,7 @@ export class OptionsMenu {
     this.row(t('opt.data.export'), t('opt.data.exportHelp'), exp);
     this.note(t('opt.data.archiveNote'));
     if (s) this.usageAutoRow(s);
+    this.updateRow();
     this.diagnosticsRow();
     this.savePointsRow();
   }
@@ -1137,5 +1168,71 @@ export class OptionsMenu {
     });
     this.row(t('opt.data.usageAuto'), locked ? t('opt.models.lockedEnv', { name: locked }) : t('opt.data.usageAutoHelp'), b);
     this.note(t('opt.data.usageAutoNote'));
+  }
+
+  // a new version of Crunch Code (server/update.js): the daily check's switch, "check now", and what the last check
+  // found under them; "show" opens the bar's screen (web/js/update.js). CRUNCH_UPDATE_CHECK locks the switch
+  updateRow() {
+    const ui = updateUi();
+    const sw = el('button', 'switch');
+    const now = el('button', 'chip', t('update.optNow'));
+    const see = el('button', 'chip', t('update.optSee'));
+    const box = el('div', 'up-opt');
+    box.append(sw, now, see);
+    const row = this.row(t('update.optLabel'), t('update.optHelp'), box);
+    const help = row.querySelector('small');
+    const state = this.note('', 'up-opt-state');
+    const paint = (v) => {
+      sw.setAttribute('aria-pressed', v.on ? 'true' : 'false');
+      sw.innerHTML = `<i></i><span>${v.on ? 'ON' : 'OFF'}</span>`;
+      sw.disabled = !!v.locked;
+      if (v.locked && help) help.textContent = t('opt.models.lockedEnv', { name: v.locked });
+      now.disabled = !v.on;
+      const L = v.latest;
+      see.hidden = !(v.newer && L);
+      const lines = [];
+      if (!v.on) lines.push(t('update.stateOff', { current: v.current }));
+      else if (v.newer) lines.push(t('update.stateNewer', { version: L.version, current: v.current }));
+      else if (v.checkedAt) lines.push(t('update.stateSame', { current: v.current }));
+      else lines.push(t('update.stateNever', { current: v.current }));
+      if (v.newer && v.skipped === L.version) lines.push(t('update.stateSkipped', { version: L.version }));
+      if (v.failed) lines.push(t('update.stateFailed', { why: v.failed.why }));
+      if (v.checkedAt) lines.push(t('update.stateAt', { at: new Date(v.checkedAt).toLocaleString(lang) }));
+      state.textContent = lines.join(' ');
+    };
+    sw.disabled = true;
+    now.disabled = true;
+    see.hidden = true;
+    sw.addEventListener('click', async () => {
+      sw.disabled = true;
+      try {
+        ui.state(await api('PUT', '/api/update', { on: sw.getAttribute('aria-pressed') !== 'true' }));
+        this.tick();
+      } catch (err) {
+        this.flash(err.message);
+        sw.disabled = false;
+      }
+    });
+    now.addEventListener('click', async () => {
+      now.disabled = true;
+      try {
+        ui.state(await api('POST', '/api/update/check', {}));
+      } catch (err) {
+        this.flash(err.message);
+        now.disabled = false;
+      }
+    });
+    see.addEventListener('click', () => {
+      this.close();
+      ui.open();
+    });
+    // while this row is on screen it follows every change (another page, the daily check)
+    const stop = ui.watch((v) => (box.isConnected ? paint(v) : stop()));
+    api('GET', '/api/update')
+      .then((v) => box.isConnected && ui.state(v))
+      .catch(() => {
+        row.remove();
+        state.remove();
+      });
   }
 }

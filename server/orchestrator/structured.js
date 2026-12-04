@@ -166,6 +166,12 @@ async function complete({ deps, model, effort, purpose, system, prompt, schema, 
 // → { value, source:'model'|'repair', errors } — value is null when both rounds failed
 export async function askJson(opts) {
   const { schema, prompt } = opts;
+  // a harness that may not do Crunch Code's own jobs (CAPS.helper false, server/harness/acp-agents.js; no agent says
+  // so now — Antigravity was until 2026-12-04): never asked for JSON here (the backstage model, the forge, a RAID's
+  // planner and reviewer)
+  const m = opts.model || {};
+  const caps = m.provider === 'harness' && opts.deps && opts.deps.harnesses && typeof opts.deps.harnesses.caps === 'function' ? opts.deps.harnesses.caps(m.harness) : null;
+  if (caps && caps.helper === false) throw Object.assign(new Error(`${m.providerLabel || m.harness} is not used for Crunch Code's own jobs`), { key: 'err.helperModel', vars: { model: m.providerLabel || m.harness } });
   const first = await complete({ ...opts, round: 0 });
   let p = parse(first, schema);
   if (p.value) return { value: p.value, source: 'model', errors: [] };

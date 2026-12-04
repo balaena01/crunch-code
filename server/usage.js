@@ -16,6 +16,7 @@ import https from 'node:https';
 import * as claude from './harness/claude.js';
 import * as codex from './harness/codex.js';
 import * as grok from './harness/grok.js';
+import { acpHarnessOf } from './harness/acp-agents.js';
 import { lastRateHeaders } from './agent.js';
 import { usageWayOf } from './usage-way.js';
 import { DATA_DIR } from './settings.js';
@@ -179,6 +180,12 @@ async function harnessItem(h) {
   }
   if (h.id === 'grok') {
     const r = await grok.usage();
+    return { ...base, ...r, plan: r.plan || base.plan };
+  }
+  // a trial ACP agent with a command that prints its quota (Antigravity: `agy usage --json`; acp-agents.js)
+  const ax = acpHarnessOf(h.id);
+  if (ax && typeof ax.usage === 'function') {
+    const r = await ax.usage();
     return { ...base, ...r, plan: r.plan || base.plan };
   }
   return { ...base, state: 'none' };

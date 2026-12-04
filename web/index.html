@@ -29,6 +29,7 @@
   <link rel="stylesheet" href="/gmaster.css">
   <link rel="stylesheet" href="/setup.css">
   <link rel="stylesheet" href="/restart.css">
+  <link rel="stylesheet" href="/update.css">
 </head>
 <body>
   <div id="app">
@@ -43,7 +44,6 @@
         <div class="xpbar"><i id="xp-fill"></i></div>
       </div>
       <div class="hud-spacer"></div>
-      <button class="chip" id="btn-demo" title="Demo: types a message and sends it for you" data-i18n-title="html.demo.title">▶ DEMO</button>
       <button class="chip shop-btn" id="btn-shop">SHOP</button>
       <button class="chip records-btn" id="btn-records" title="GOALS, STATS and TOOL DEX" data-i18n-title="html.records.title">🏆 RECORDS</button>
       <button class="chip guild-btn" id="btn-guild">⚔ GUILD</button>
@@ -77,6 +77,7 @@
               <div class="enc-actions">
                 <button class="enc-btn allow" id="enc-allow"><i class="enc-hold" id="enc-hold"></i><span>⚔ PARRY</span><small id="enc-allow-key"></small></button>
                 <button class="enc-btn always" id="enc-always"><span>ALWAYS</span><small id="enc-always-key"></small></button>
+                <button class="enc-btn turn" id="enc-turn" hidden><i class="enc-hold" id="enc-turn-hold"></i><span>ALL</span><small id="enc-turn-key"></small></button>
                 <button class="enc-btn deny" id="enc-deny"><span>DODGE</span><small id="enc-deny-key"></small></button>
               </div>
               <div class="enc-queue" id="enc-queue"></div>

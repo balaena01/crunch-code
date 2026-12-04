@@ -7,18 +7,21 @@
 // group: where it is listed (input · arena · payout · goals). max: the top level, or Infinity (no top: the price keeps
 // growing). value(l): the effect at level l. kind: how the value is written (economy.js upgradeLine)
 //   sec ("7.2 s") · plus ("+0.05") · pct ("30%") · x ("×3.2") · bonus ("+45%") · pow (SCORE^0.62) · cr ("40 Cr")
+// The price of level l+1 is base × growth^l. The ones with no top grow steeply (1.85–2.0 a level): a SKILL CAST chain
+// pays 1.2^steps, so an hour can bring 10^8 Cr or more, and a gentler growth let one hour buy 30–40 levels at once.
+// Level 1 costs about the same as before; level 20 costs 10–20 times more, level 30 10–80 times more.
 export const UPGRADES = [
   { id: 'chain', name: 'Chain Window', icon: '⏱', group: 'input', kind: 'sec', base: 40, growth: 1.55, max: 12, value: (l) => 2.4 + l * 0.4 },
   { id: 'rate', name: 'Mult Rate', icon: '✖', group: 'input', kind: 'plus', base: 70, growth: 1.6, max: 20, value: (l) => 0.03 + l * 0.01 },
   { id: 'crit', name: 'Crit Keys', icon: '✷', group: 'input', kind: 'pct', base: 110, growth: 1.7, max: 14, value: (l) => 0.02 + l * 0.02 },
-  { id: 'drill', name: 'Drill Power', icon: '⛏', group: 'arena', kind: 'x', base: 90, growth: 1.6, max: Infinity, value: (l) => 1 + l * 0.25 },
-  { id: 'tap', name: 'Tap Power', icon: '👆', group: 'arena', kind: 'x', base: 120, growth: 1.6, max: 20, value: (l) => 1 + l * 0.2 },
-  { id: 'dividend', name: 'Token Dividend', icon: '◆', group: 'payout', kind: 'x', base: 150, growth: 1.65, max: Infinity, value: (l) => 1 + l },
+  { id: 'drill', name: 'Drill Power', icon: '⛏', group: 'arena', kind: 'x', base: 90, growth: 1.85, max: Infinity, value: (l) => 1 + l * 0.25 },
+  { id: 'tap', name: 'Tap Power', icon: '👆', group: 'arena', kind: 'x', base: 120, growth: 1.85, max: Infinity, value: (l) => 1 + l * 0.2 },
+  { id: 'dividend', name: 'Token Dividend', icon: '◆', group: 'payout', kind: 'x', base: 150, growth: 1.9, max: Infinity, value: (l) => 1 + l },
   { id: 'insight', name: 'Insight Mine', icon: '◎', group: 'payout', kind: 'x', base: 220, growth: 1.8, max: 10, value: (l) => 1.5 ** l },
   { id: 'payout', name: 'Battle Payout', icon: '✖', group: 'payout', kind: 'pow', base: 2000, growth: 2.2, max: 20, value: (l) => 0.5 + l * 0.01 },
-  { id: 'loot', name: 'Loot Link', icon: '🎁', group: 'payout', kind: 'bonus', base: 1500, growth: 1.9, max: Infinity, value: (l) => 0.25 + l * 0.05 },
-  { id: 'goal', name: 'Goal Bounty', icon: '🏆', group: 'goals', kind: 'x', base: 800, growth: 1.8, max: 20, value: (l) => 1 + l * 0.1 },
-  { id: 'boss', name: 'Boss Bounty', icon: '⚔', group: 'goals', kind: 'cr', base: 600, growth: 1.75, max: Infinity, value: (l) => 40 * l },
+  { id: 'loot', name: 'Loot Link', icon: '🎁', group: 'payout', kind: 'bonus', base: 1500, growth: 2.0, max: Infinity, value: (l) => 0.25 + l * 0.05 },
+  { id: 'goal', name: 'Goal Bounty', icon: '🏆', group: 'goals', kind: 'x', base: 800, growth: 1.9, max: Infinity, value: (l) => 1 + l * 0.1 },
+  { id: 'boss', name: 'Boss Bounty', icon: '⚔', group: 'goals', kind: 'cr', base: 600, growth: 1.9, max: Infinity, value: (l) => 40 * l },
 ];
 export const GROUPS = ['input', 'arena', 'payout', 'goals'];
 export const upgradeOf = (id) => UPGRADES.find((u) => u.id === id) || null;

@@ -220,6 +220,65 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     return;
   }
 
+  // "[links]" in the prompt: an answer with URLs in every form the LOG makes links of (web/js/markdown.js), and some
+  // that must stay text (code, another scheme), streamed like any answer (for tests and the screen)
+  if (/\[links\]/.test(prompt)) {
+    emit({ type: 'step.start', step: 1 });
+    await prefill(1);
+    const body = [
+      L('## リンク（モック）', '## Links (mock)'),
+      '',
+      L('詳しくは https://example.com/docs/getting-started を見てください。', 'See https://example.com/docs/getting-started for more.'),
+      L('[設定のページ](https://example.com/settings) と <https://example.com/a?b=1&c=2> もあります。', 'There is also [the settings page](https://example.com/settings) and <https://example.com/a?b=1&c=2>.'),
+      L('（https://en.wikipedia.org/wiki/Foo_(bar)）', '(https://en.wikipedia.org/wiki/Foo_(bar))'),
+      L('長い URL: https://example.com/a/very/long/path/that/goes/on/and/on/and/on/index.html?with=query&and=more&more=yes', 'A long URL: https://example.com/a/very/long/path/that/goes/on/and/on/and/on/index.html?with=query&and=more&more=yes'),
+      '',
+      L('リンクにならないもの: `https://example.com/code`、javascript:alert(1)、file:///etc/hosts。', 'Not links: `https://example.com/code`, javascript:alert(1), file:///etc/hosts.'),
+      '',
+    ].join('\n');
+    await stream('text.delta', body, 90);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 1 });
+    emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+    return;
+  }
+
+  // "[code]" in the prompt: an answer with code blocks for the COPY button (web/js/markdown.js): one with a language,
+  // leading spaces and a blank line, one with no language, a long first line, and inline code (no button), streamed
+  // like any answer (for tests and the screen)
+  if (/\[code\]/.test(prompt)) {
+    emit({ type: 'step.start', step: 1 });
+    await prefill(1);
+    const body = [
+      L('## コード（モック）', '## Code (mock)'),
+      '',
+      L('テストは `npm test` で動かします。', 'Run the tests with `npm test`.'),
+      '',
+      '```js',
+      'export function add(a, b) {',
+      '  // two spaces before this line',
+      '  return a + b;',
+      '',
+      '}',
+      '```',
+      '',
+      '```',
+      'git status',
+      'git diff --stat',
+      '```',
+      '',
+      '```sh',
+      'node scripts/check.js && node scripts/i18n-check.js && node scripts/simulate.js && node scripts/server-test.js --orch',
+      '```',
+      '',
+    ].join('\n');
+    await stream('text.delta', body, 90);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 1 });
+    emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+    return;
+  }
+
   // a skill session's words (server/skills/smith.js) name the draft folder: answered below, before anything else
   // reads them (they say "prohibitions" too)
   const smithDir = (/^- Draft folder: (.+?) — /m.exec(prompt) || /Fix them in (.+?) \(and /.exec(prompt) || /\(Change the draft in (.+?) and /.exec(prompt) || [])[1];
@@ -299,7 +358,8 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
   // a skill session's words (server/skills/smith.js): the draft is really written, each file through the approval
   // (the session's fence lets only its scratch folder through). "smith-bad" in the first words: a header whose name
   // is wrong (the server's check finds it and sends one more turn); "smith-outside": one write in the work folder
-  // first (the fence refuses it). Nothing else runs
+  // first (the fence refuses it), then a command that writes there (refused too) and one that runs the draft's script
+  // (FULL: it goes through). Nothing else runs
   if (workspace && smithDir) {
     emit({ type: 'step.start', step: 1 });
     await prefill(1);
@@ -326,7 +386,20 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
       await sleep(200, signal);
       return true;
     };
-    if (/smith-outside/.test(prompt)) await put(path.join(workspace, 'smith-outside.txt'), 'should not be written\n');
+    if (/smith-outside/.test(prompt)) {
+      await put(path.join(workspace, 'smith-outside.txt'), 'should not be written\n');
+      // a command too: one that writes into the work folder (the fence refuses it, server/fence.js) and one that runs
+      // the draft's script (FULL lets it through without a BOSS). Nothing really runs
+      const ask = async (id, command) => {
+        emit({ type: 'tool.call', id, name: 'run_command', args: JSON.stringify({ command }) });
+        let reason = null;
+        const details = await describeForApproval('run_command', { command }, workspace, { dialect: 'posix', roots: [path.dirname(smithDir)] });
+        const decision = await approve({ id, tool: 'run_command', emit, signal, details, onBlocked: (r) => (reason = r) });
+        emit({ type: 'tool.result', id, ok: decision !== 'deny', summary: decision === 'deny' ? (reason ? 'refused' : 'denied by user') : L('モック: 実際には動かしていません', 'mock: nothing really ran'), output: reason || '(mock)', ms: 50 });
+      };
+      await ask('c-out', 'echo should-not > smith-outside-cmd.txt');
+      await ask('c-run', `node "${path.join(smithDir, 'scripts', 'hello.mjs').replace(/\\/g, '/')}" --help`);
+    }
     let before = '';
     try {
       before = fs.readFileSync(path.join(smithDir, 'SKILL.md'), 'utf8');

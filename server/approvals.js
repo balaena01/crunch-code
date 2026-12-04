@@ -22,7 +22,7 @@
 // Permission modes (per session), read when a request arrives:
 //   read  everything that writes or runs is refused automatically (AUTO DODGE)
 //   ask   every request waits for the user (BOSS ENCOUNTER) — the default
-//   edit  file edits go through automatically; commands still ask
+//   edit  file edits and commands that only read (readsOnlyCommand) go through automatically; other commands ask
 //   full  everything goes through automatically (AUTO PARRY): only a prohibition (the warning) and a fence stop it
 // A command that names the app's data folder outside its key files (details.sensitive, tools.js touchesDataDir):
 // READ refuses it, ASK and EDIT ask every time (never ALWAYS, never CRUNCH_AUTO_APPROVE), FULL lets it through.
@@ -45,11 +45,12 @@
 
 import path from 'node:path';
 import { envOf } from './env.js';
-import { reviseSavedHead, keyShapeOf, touchesKeys, realPathSync, OFF_LIMITS } from './tools.js';
-import { checkOperation, changeTexts, lineDiff, LIMITS, BUILTINS } from './prohibitions.js';
-import { parseCommand } from './prohibit-match.js';
+import { reviseSavedHead, keyShapeOf, touchesKeys, realPathSync, OFF_LIMITS, READ_ONLY } from './tools.js';
+import { checkOperation, changeTexts, lineDiff, LIMITS, BUILTINS, rootOf, builtinApplies, builtinsOf } from './prohibitions.js';
+import { parseCommand, progNameOf } from './prohibit-match.js';
 import { holdsKeysIn } from './keyfiles.js';
 import { skillsHomeWrite } from './skills/guard.js';
+import { fenceWrites } from './fence.js';
 
 export const PERMISSION_MODES = ['read', 'ask', 'edit', 'full'];
 const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'merge_worktree']);
@@ -129,7 +130,42 @@ function decideByMode(mode, tool, details) {
   if (details && details.alwaysAsk) return null;
   if (details && details.sensitive && mode !== 'read' && mode !== 'full') return null;
   if (details && details.asEdit && mode === 'edit') return 'allow';
+  // a command that only reads (readsOnlyCommand): EDIT lets it through like a file edit
+  if (details && details.readsOnly && mode === 'edit' && COMMAND_TOOLS.has(tool) && details.risk !== 'high') return 'allow';
   return modeDecision(mode, tool);
+}
+
+// A command that only reads, which EDIT lets through (ASK still asks): every head of it is a read-only command's
+// (tools.js commandHeads / READ_ONLY: grep, rg, cat, head, tail, wc, ls, sed -n, sed without -i / w / e, awk without
+// system( / print > / pipes, git status / log / diff / show, find without -exec / -delete / -fprint, sort without -o,
+// Get-Content, Get-ChildItem, Select-String …). Not when a head has VAR=value or a program in front other than timeout /
+// time / nice / stdbuf (npx grep, PATH=… cat), when a part of the line is not read-only (&& ; | with node, npm …), when
+// it writes its output into a file (> >> 2>; 2>&1 and the null device are fine), when it is high risk or names the
+// app's data folder. Prohibitions and the fence come first (requestApproval).
+const RO_ROOTS = new Set([...READ_ONLY, 'git', 'rg', 'find', 'sort', 'uniq', 'sed', 'gsed', 'awk', 'gawk', 'mawk', 'nawk']);
+const RO_FRONT = new Set(['timeout', 'gtimeout', 'time', 'nice', 'stdbuf']);
+const NULL_TARGET = /^(\/dev\/null|nul|\$null)$/i;
+export function readsOnlyCommand(details) {
+  const op = details && details.op;
+  if (!op || op.kind !== 'command' || details.sensitive || details.risk === 'high') return false;
+  const heads = Array.isArray(details.heads) ? details.heads.filter(Boolean) : [];
+  const ro = new Set(Array.isArray(details.headsReadOnly) ? details.headsReadOnly : []);
+  if (!heads.length || !heads.every((h) => ro.has(h))) return false;
+  for (const h of heads) {
+    const words = String(h).trim().split(/\s+/);
+    if (words.some((w, i) => i === 0 && /=/.test(w))) return false;
+    const first = progNameOf(words[0]);
+    if (RO_ROOTS.has(first)) continue;
+    if (RO_FRONT.has(first) && words[1] && RO_ROOTS.has(progNameOf(words[1]))) continue;
+    return false;
+  }
+  try {
+    const p = parseCommand(String(op.command || ''), op.dialect || 'both', op.cwd || null);
+    if (p.units.some((u) => (u.redirects || []).some((r) => r.mode === 'write' && !NULL_TARGET.test(r.word.alt)))) return false;
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 // ── prohibitions ────────────────────────────────────────────────────────
@@ -138,7 +174,8 @@ let workspaceOf = () => null;
 export function setWorkspaceOf(fn) {
   workspaceOf = typeof fn === 'function' ? fn : () => null;
 }
-// whether a scope is GameMaster's (sessions.js sets it): an item marked skipGameMaster is not checked for it
+// whether a scope is GameMaster's (sessions.js sets it): only the built-in items and the items marked stopGameMaster
+// are checked for it (prohibitions.js checkOperation)
 let isGameMaster = () => false;
 export function setGameMasterOf(fn) {
   isGameMaster = typeof fn === 'function' ? fn : () => false;
@@ -148,7 +185,9 @@ export function setGameMasterOf(fn) {
 // a scope whose file writes may land only in some folders (a skill session: its scratch folder, where its draft
 // is; server/skills/smith.js). fenceOf(scope) → { dirs: [absolute folders], why: 'skill' } or null; sessions.js sets
 // it. A file write anywhere else is refused whatever the mode, an ALWAYS or CRUNCH_AUTO_APPROVE says, and the AI is
-// told where it may write. Commands are not fenced: they ask as the mode says.
+// told where it may write. So is a command that writes outside (server/fence.js: a redirection, cp / mv / rm / mkdir …,
+// git or npm that change the work folder, code given as text that writes; a target that can't be placed). Other
+// commands go as the mode says (a skill session starts in FULL: they go ahead).
 let fenceOf = () => null;
 export function setFenceOf(fn) {
   fenceOf = typeof fn === 'function' ? fn : () => null;
@@ -160,7 +199,7 @@ const inDir = (dir, p) => {
 // → { reason, paths } when a write leaves the fence, else null
 export function fenceRefusal(scope, details) {
   const op = details && details.op;
-  if (!op || op.kind !== 'write') return null;
+  if (!op || (op.kind !== 'write' && op.kind !== 'command')) return null;
   let fence = null;
   try {
     fence = fenceOf(scope);
@@ -168,11 +207,32 @@ export function fenceRefusal(scope, details) {
     fence = null;
   }
   if (!fence || !Array.isArray(fence.dirs) || !fence.dirs.length) return null;
+  const where = fence.dirs.map((d) => `"${d}"`).join(', ');
+  if (op.kind === 'command') {
+    let w;
+    try {
+      w = fenceWrites(op.command, op.dialect || 'both', op.cwd || null, fence.dirs);
+    } catch {
+      w = { paths: [], why: 'unknown' };
+    }
+    if (!w) return null;
+    const what = FENCE_WHY[w.why] || FENCE_WHY.writes;
+    const named = w.paths.length ? ` (${w.paths.slice(0, 3).map((p) => `"${p}"`).join(', ')})` : '';
+    return { paths: w.paths.length ? w.paths : [String(op.command || '').slice(0, 200)], why: 'skill', reason: `Crunch Code refused this command: this session makes a skill, and it may write files only in ${where} (the draft is there). This command ${what}${named}. Nothing is written in the repository before the user installs the skill. Write the draft with your file tools, or run the command so that it writes only there.` };
+  }
   const out = (op.paths || []).map((p) => path.resolve(op.cwd || '.', String(p))).filter((p) => !fence.dirs.some((d) => inDir(d, p)));
   if (!out.length) return null;
-  const where = fence.dirs.map((d) => `"${d}"`).join(', ');
   return { paths: out, why: 'skill', reason: `Crunch Code refused this write: this session makes a skill, and it may write files only in ${where} (the draft is there). Nothing is written in the repository before the user installs the skill. Write the draft there instead.` };
 }
+// what a fenced command does, for the AI (server/fence.js why)
+const FENCE_WHY = {
+  redirect: 'writes its output into a file outside it',
+  writes: 'changes files outside it',
+  git: 'runs git in a way that changes the work folder',
+  packages: 'installs or changes packages in the work folder',
+  code: 'runs code that writes files outside it',
+  unknown: 'writes somewhere that cannot be read from the command (a variable, $( ), xargs, or code without a plain path)',
+};
 function refuseFenced({ id, tool, emit, details, scope, onBlocked, fenced }) {
   const key = scope ? `${scope}:${id}` : String(id);
   if (onBlocked) onBlocked(fenced.reason, { tool, target: details.target || fenced.paths[0] });
@@ -245,7 +305,6 @@ function builtinHits(op) {
 function guardOf(scope, details) {
   const op = details && details.op;
   if (!op) return null;
-  const extra = builtinHits(op);
   const got = workspaceOf(scope, op);
   const list = (Array.isArray(got) ? got : [got]).filter(Boolean);
   let gm = false;
@@ -254,6 +313,10 @@ function guardOf(scope, details) {
   } catch {
     gm = false;
   }
+  // the key files and the home skills: as the first folder's user set them (builtin:skills may be off there, or not
+  // stop GameMaster; builtin:keys always applies)
+  const home = list.length ? rootOf(list[0]) : null;
+  const extra = builtinHits(op).filter((h) => !home || builtinApplies(home, h.id, { gm }));
   let guard = null;
   for (const ws of list) {
     let g = null;
@@ -310,6 +373,8 @@ function warningOf(guard, details, scope) {
     proposal,
     why: details.why ? String(details.why).slice(0, 600) : null,
     error: guard.error || null,
+    // the built-in items the user turned off in this repository (the warning shows them, marked)
+    builtinsOff: guard.root ? builtinsOf(guard.root).filter((b) => !b.enabled).map((b) => b.id) : [],
     scope,
   };
 }
@@ -368,6 +433,8 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   const guard = guardOf(scope, details);
   if (guard && guard.hits.length) return checkProhibited({ id, tool, emit, signal, details, scope, mode, cap, autoReason, onBlocked });
   if (details.risk === 'high' || details.alwaysAsk) noAlways = true;
+  // a command that only reads: EDIT lets it through (readsOnlyCommand); kept with a waiting request for a mode switch
+  if (COMMAND_TOOLS.has(tool) && !details.readsOnly && readsOnlyCommand(details)) details = { ...details, readsOnly: true };
   const entries = entriesFor(tool, details);
   if (!entries) noAlways = true; // a command whose heads are unknown: asked every time
   const key = scope ? `${scope}:${id}` : String(id);
@@ -375,7 +442,7 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   const pub = publicOf(details);
   const byMode = decideByMode(eff, tool, details);
   if (byMode) {
-    emit({ type: 'approval.auto', id: key, tool, reason: autoReason || `mode:${eff}`, mode: eff, decision: byMode, ...pub });
+    emit({ type: 'approval.auto', id: key, tool, reason: autoReason || (byMode === 'allow' && eff === 'edit' && details.readsOnly && COMMAND_TOOLS.has(tool) ? 'mode:edit:read' : `mode:${eff}`), mode: eff, decision: byMode, ...pub });
     return Promise.resolve(byMode);
   }
   const trusted = always.get(scope);
@@ -388,7 +455,9 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   // waiting.entries: what would let it through by "always" later (null: it never rides on "always")
   let waiting = null;
   return new Promise((resolve) => {
-    waiting = { resolve, tool, scope, cap, risk: details.alwaysAsk ? 'high' : details.risk || 'medium', sensitive: !!details.sensitive, alwaysAsk: !!details.alwaysAsk, asEdit: !!details.asEdit, entries: noAlways ? null : entries, passedBy: null };
+    // turnAll: it may be answered 'turn' (GameMaster's dangerous tools, server/gm/host.js permit: the same tool goes
+    // through for the rest of that GameMaster turn). It stays with the caller: nothing is recorded here
+    waiting = { resolve, tool, scope, cap, risk: details.alwaysAsk ? 'high' : details.risk || 'medium', sensitive: !!details.sensitive, alwaysAsk: !!details.alwaysAsk, asEdit: !!details.asEdit, readsOnly: !!details.readsOnly, turnAll: !!details.turnAll, entries: noAlways ? null : entries, passedBy: null };
     pending.set(key, waiting);
     emit({ type: 'approval.request', id: key, tool, ...(noAlways ? { noAlways: true } : {}), ...pub });
     const onAbort = () => {
@@ -442,8 +511,19 @@ export function answerApproval(id, decision, extra = null) {
     p.resolve(d);
     return true;
   }
-  p.resolve(['allow', 'always', 'deny'].includes(decision) ? decision : 'deny');
+  // ('turn' only where it is offered: GameMaster's dangerous tools; anything else unknown denies)
+  p.resolve(['allow', 'always', 'deny'].includes(decision) || (decision === 'turn' && p.turnAll) ? decision : 'deny');
   return true;
+}
+
+// The answer 'turn' ("allow all in this prompt") is taken only on a request that offers it (details.turnAll), and only
+// on its own screen (a card of another session, the BOSS QUEUE and GameMaster's chat answer allow or deny only).
+// → null when it may be taken, else { status, error }
+export function turnRefusal(id) {
+  const p = pending.get(id);
+  if (!p) return { status: 404, error: 'no pending approval with that id' };
+  if (!p.turnAll) return { status: 400, error: '"allow all in this prompt" is not offered for this request' };
+  return null;
 }
 
 // An answer from the card of another session or from the BOSS QUEUE (web/js/xboss.js; POST /api/approval with
@@ -517,7 +597,7 @@ export function applyMode(scope, mode) {
       continue;
     }
     // (GameMaster's dangerous requests, alwaysAsk, stay: a mode never answers them)
-    const d = decideByMode(narrow(mode, p.cap), p.tool, { sensitive: p.sensitive, alwaysAsk: p.alwaysAsk, asEdit: p.asEdit });
+    const d = decideByMode(narrow(mode, p.cap), p.tool, { sensitive: p.sensitive, alwaysAsk: p.alwaysAsk, asEdit: p.asEdit, readsOnly: p.readsOnly, risk: p.risk });
     if (!d) continue;
     pending.delete(key);
     p.resolve(d);

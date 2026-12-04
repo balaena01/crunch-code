@@ -198,6 +198,16 @@
   color: var(--hz-yellow);
   overflow-wrap: anywhere;
 }
+/* built-in prohibitions turned off in this folder: on every warning, plain to see */
+.hz-builtin-off {
+  margin: 10px 0 0;
+  padding: 6px 10px;
+  border: 2px solid var(--hz-yellow);
+  border-radius: 8px;
+  color: var(--hz-yellow);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
 .hz-hint {
   margin: 10px 0 0;
   font-size: 12px;
@@ -434,6 +444,21 @@
 .gm-rule-kind.is-stop { border-color: #ff3b5c !important; color: #ff8191 !important; }
 .gm-rule-kind.is-note { border-color: var(--line); color: var(--dim); }
 .gm-rule-lock { border-color: #ffd400 !important; color: #ffd400 !important; }
+.gm-rule-stopgm { border-color: var(--cyan) !important; color: var(--cyan) !important; }
+/* a built-in prohibition the user turned off in this folder: it must not look like an ordinary "off" */
+.gm-rule.builtin-off { opacity: 1; border-color: #ffd400; border-left-color: #ffd400; background: repeating-linear-gradient(135deg, var(--bg2) 0 10px, rgba(255, 212, 0, 0.08) 10px 20px); }
+.gm-rule-builtinoff { border-color: #ffd400 !important; background: #ffd400; color: #000 !important; font-weight: 700; }
+.gm-rules-builtinoff { margin: 0; padding: 6px 10px; border: 2px solid #ffd400; border-radius: 8px; color: #ffd400; font-size: 12px; font-weight: 700; overflow-wrap: anywhere; }
+.gm-rule-gm { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); cursor: pointer; }
+.gm-rule-gm input:disabled + span { color: var(--dim); }
+/* a button decided by holding it: its bar fills from the left */
+.gm-hold { position: relative; overflow: hidden; }
+.gm-hold span { position: relative; }
+.gm-hold-fill { position: absolute; inset: 0; background: rgba(255, 212, 0, 0.35); transform: scaleX(0); transform-origin: left center; pointer-events: none; }
+/* GameMaster's RULES page: the folder it shows (one of the user's folders) */
+.gm-rules-folder { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 4px 0 2px; font-size: 12px; }
+.gm-rules-folder b { flex: none; color: var(--c); letter-spacing: 0.06em; }
+.gm-rules-folder select { flex: 1; min-width: 0; max-width: 100%; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg2); color: var(--ink); font: 12px var(--mono); text-overflow: ellipsis; }
 .gm-rule-text { margin: 5px 0 4px; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
 .gm-rule-shapes { display: flex; flex-wrap: wrap; gap: 4px; }
 .gm-rule-shapes code { padding: 1px 6px; border-radius: 6px; font: 11px var(--mono); background: var(--bg); border: 1px solid var(--line); overflow-wrap: anywhere; }

@@ -16,8 +16,13 @@ import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { ACP_AGENTS } from '../../server/harness/acp-list.js';
 
 export const DAILY_PORT = 3939;
+
+// every trial ACP agent (server/harness/acp-list.js) starts the fake ACP CLI, so a real one installed on this PC is
+// never used by a test or a screenshot: { CRUNCH_ANTIGRAVITY_BIN: <fake-acp.mjs>, … }
+export const fakeAcpAgents = (fixtures) => Object.fromEntries(ACP_AGENTS.map((a) => [`CRUNCH_${a.binEnv}`, path.join(fixtures, 'fake-acp.mjs')]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function killTree(pid, group) {
@@ -160,6 +165,7 @@ export async function startServer({ root, world, port, keep, fallbackFixtures = 
     CRUNCH_CODEX_BIN: path.join(F, 'fake-codex.mjs'),
     CRUNCH_GROK_BIN: path.join(F, 'fake-acp.mjs'),
     CRUNCH_GEMINI_BIN: path.join(F, 'fake-acp.mjs'),
+    ...fakeAcpAgents(F),
     GEMINI_API_KEY: 'fake-gemini-key',
     FAKE_ACP_SIGNIN: '1',
     ...extra,

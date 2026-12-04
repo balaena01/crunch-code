@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './lib/cdp.mjs';
-import { keeper, request, portAnswers, startServer, DAILY_PORT } from './lib/testserver.mjs';
+import { keeper, request, portAnswers, startServer, DAILY_PORT, fakeAcpAgents } from './lib/testserver.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
@@ -256,6 +256,7 @@ export async function main(argv = process.argv.slice(2)) {
       CRUNCH_CODEX_BIN: path.join(F, 'fake-codex.mjs'),
       CRUNCH_GROK_BIN: path.join(F, 'fake-acp.mjs'),
       CRUNCH_GEMINI_BIN: path.join(F, 'fake-acp.mjs'),
+      ...fakeAcpAgents(F), // and the trial ACP agents (server/harness/acp-list.js)
       CRUNCH_KERNEL_FETCH: 'off',
       HOME: home,
       USERPROFILE: home,

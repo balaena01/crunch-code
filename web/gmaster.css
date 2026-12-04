@@ -174,6 +174,60 @@ html.is-mobile .m-menu .gmaster-tab { width: auto; margin: 0; }
 .gmc-fill { position: absolute; inset: 0; background: currentColor; opacity: 0.3; transform-origin: left; transform: scaleX(0); pointer-events: none; }
 .gmc-btn.allow .gmc-fill { background: var(--on); }
 .gmc-hint { margin: 6px 0 0; font-size: 11px; color: var(--dim); }
+/* LOOT: a turn of its sessions ended unwatched, its Cr waiting to be opened here */
+.gmc-loot { --c: var(--cyan); }
+.gmc-loot .gmc-kind { display: inline-flex; align-items: center; gap: 4px; }
+.gmc-ic { display: inline-flex; width: 16px; height: 16px; }
+.gmc-ic svg { width: 100%; height: 100%; }
+.gmc-loot-amount { margin: 4px 0 0; font: 400 24px/1.1 var(--display); color: var(--cyan); overflow-wrap: anywhere; }
+.gmc-loot-how { margin: 2px 0 0; font-size: 11px; color: var(--dim); overflow-wrap: anywhere; }
+.gmc-loot[data-state="done"] .gmc-loot-amount { color: var(--ink2); }
+.gmc-loot-all { border-style: dashed; }
+.gmc-loot-allbtn { width: 100%; }
+.gmc-loot-allbtn:disabled { opacity: 0.6; cursor: progress; }
+/* a skill candidate of its sessions, and a skill session's "install it?" */
+.gmc-cand, .gmc-review { --c: var(--lemon); }
+.gmc-cand-title { margin: 4px 0 0; overflow-wrap: anywhere; }
+.gmc-cand-name { margin-left: 4px; padding: 0 5px; border: 1px solid var(--line); font: 11px var(--mono); color: var(--ink2); }
+.gmc-cand-steps { margin: 6px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
+.gmc-cand-steps li { margin: 2px 0; }
+.gmc-place { display: grid; gap: 4px; margin-top: 4px; min-width: 0; }
+.gmc-radio, .gmc-check { display: flex; align-items: baseline; gap: 6px; min-width: 0; cursor: pointer; }
+.gmc-radio.on .gmc-radio-txt b { color: var(--lemon); }
+.gmc-radio-txt { min-width: 0; overflow-wrap: anywhere; }
+.gmc-radio-txt code { font: 11px var(--mono); color: var(--dim); }
+.gmc-warnline { color: var(--orange); }
+.gmc-test-bad { display: block; margin-top: 2px; font: 11px var(--mono); color: var(--red); overflow-wrap: anywhere; }
+.gmc-ask-text { display: block; width: 100%; box-sizing: border-box; margin-top: 6px; padding: 6px 8px; border: 1px solid var(--line); background: var(--bg2); color: var(--ink); font: 13px/1.5 var(--body); resize: vertical; }
+.gmc-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+/* one line per card (gm-cards.js fold, layout): an answered card folds to a line; with 3 or more of one kind waiting,
+   all but the oldest are a line. The line hides the rest of the card until it is pressed. Long words end in "…" */
+.gmc-fold { display: none; width: 100%; min-width: 0; box-sizing: border-box; align-items: center; gap: 8px; padding: 3px 8px; background: none; border: 0; color: var(--ink2); font: 12px/1.5 var(--mono); text-align: left; cursor: pointer; }
+.gmc-fold-txt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gmc-fold-state { font-weight: 700; color: var(--ink); }
+.gmc-fold-mark.yes { color: var(--mint); }
+.gmc-fold-mark.no { color: var(--cyan); }
+.gmc-fold-mark.gone { color: var(--dim); }
+.gmc-fold-go { flex: none; color: var(--dim); }
+.gmc-fold:hover .gmc-fold-txt { color: var(--ink); }
+.gmc-fold:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+.gmc:is(.compact, .folded) { margin: 0; padding: 0; border-width: 0 0 0 3px; background: none; opacity: 1; }
+.gmc:is(.compact, .folded) > .gmc-fold { display: flex; }
+.gmc.compact > :not(.gmc-fold), .gmc.folded:not(.open) > :not(.gmc-fold) { display: none; }
+/* waiting: the card's colour on the left, "Waiting:" in yellow, "Expand" framed in the card's colour */
+.gmc.compact .gmc-fold-state { font-weight: 400; color: var(--lemon); }
+.gmc.compact .gmc-fold-go { padding: 0 8px; border: 1px solid var(--c); color: var(--c); }
+/* answered: a dim line; open, the card as it was under it */
+.gmc.folded { border-left-color: var(--line); }
+.gmc.folded[data-state="gone"] .gmc-fold-state { font-weight: 400; color: var(--dim); }
+.gmc.folded.open { padding: 0 12px 10px; border: 1px solid var(--line); border-left-width: 3px; }
+.gmc.folded.open > .gmc-fold { width: calc(100% + 24px); margin: 0 -12px 2px; }
+.gmc.folded.open > :not(.gmc-fold) { opacity: 0.7; }
+/* lines in a row: no gap between them (the LOG, style.css .transcript, puts 12px between its rows) */
+.gmc:is(.compact, .folded) + .gmc:is(.compact, .folded) { margin-top: -11px; }
+/* a line just made a full card: it takes no press for 0.8 s */
+.gmc.waking :is(.gmc-body, .gmc-acts) { pointer-events: none; }
+html.is-mobile .gmc-fold { min-height: 36px; }
 /* GameMaster's reading on the session's own BOSS (main.js paintGmNote) */
 .enc-gmnote { flex: none; padding: 3px 8px; border-left: 3px solid var(--lemon); font: 12px/1.5 var(--body); color: var(--ink); overflow-wrap: anywhere; }
 .enc-gmnote[hidden] { display: none; }

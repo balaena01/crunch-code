@@ -19,6 +19,8 @@ const el = (tag, cls, text) => {
   if (text != null) e.textContent = text;
   return e;
 };
+// text for a translation whose words hold markup (the trial agents' install line)
+const htmlText = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const STEPS = ['hx', 'model', 'fx'];
 // a language switch reloads the page (i18n.js): the step to open again after it
 const REOPEN_KEY = 'crunch:setup-reopen';
@@ -207,8 +209,22 @@ export class SetupGuide {
     row.appendChild(again);
     body.appendChild(row);
     const paint = (hx) => {
+      const open = !!list.querySelector('.su-hx-more[open]');
       list.innerHTML = '';
-      for (const h of hx) list.appendChild(this.harnessCard(h, () => load(30)));
+      // the trial agents that are not on this PC fold under one line (server/harness/acp-list.js); the line
+      // stands where its first agent is, so the server's order holds (Gemini CLI stays last)
+      const folded = hx.filter((h) => h.trial && h.installed === false);
+      let more = null;
+      for (const h of hx) {
+        if (!folded.includes(h)) list.appendChild(this.harnessCard(h, () => load(30)));
+        else if (!more) {
+          more = el('details', 'su-hx-more');
+          more.open = open;
+          more.appendChild(el('summary', '', t('setup.hx.trialMore', { n: folded.length, names: folded.map((x) => x.label).join(' · ') })));
+          for (const x of folded) more.appendChild(this.harnessCard(x, () => load(30)));
+          list.appendChild(more);
+        }
+      }
       const ready = hx.filter((h) => h.installed && h.loggedIn).length;
       const busy = hx.some((h) => h.checking || h.installed == null);
       summary.textContent = busy ? t('setup.hx.checking') : ready ? t('setup.hx.count', { n: ready }) : t('setup.hx.none');
@@ -249,6 +265,7 @@ export class SetupGuide {
     const card = el('div', 'su-hx-card');
     const head = el('div', 'su-hx-head');
     head.appendChild(el('b', '', h.label));
+    if (h.trial) head.appendChild(Object.assign(el('span', 'hx-trial', t('ns.badge.trial')), { title: t('ns.badge.trialHelp') }));
     const state = el('span', 'su-hx-state');
     let cls = 'wait';
     let text = t('setup.hx.checking');
@@ -266,13 +283,13 @@ export class SetupGuide {
       if (plan) card.appendChild(el('div', 'su-hx-line', t('setup.hx.plan', { plan })));
     } else if (h.installed === false) {
       const line = el('div', 'su-hx-line');
-      line.innerHTML = t(`setup.hx.install.${h.id}`);
+      line.innerHTML = h.trial ? t('setup.hx.trialInstall', { cmd: htmlText(h.installHint) }) : t(`setup.hx.install.${h.id}`);
       card.appendChild(line);
     } else if (h.installed && !h.loggedIn && !h.checking) {
       card.appendChild(el('div', 'su-hx-line', t('setup.hx.login')));
       const acts = el('div', 'su-hx-acts');
       for (const m of h.loginMethods || []) {
-        const b = el('button', 'su-btn mini', t(`opt.hx.login.${h.id}.${m}`));
+        const b = el('button', 'su-btn mini', h.trial ? t('opt.hx.trialLogin') : t(`opt.hx.login.${h.id}.${m}`));
         b.type = 'button';
         b.addEventListener('click', async () => {
           b.disabled = true;
@@ -290,6 +307,10 @@ export class SetupGuide {
       }
       card.appendChild(acts);
     }
+    // a trial agent on this PC: one line on what is not checked yet (OPTIONS → MODELS has the details)
+    if (h.trial && h.installed) card.appendChild(el('div', 'su-hx-line', h.checked ? t('setup.hx.trialChecked', { version: h.checked }) : t('setup.hx.trialNote')));
+    // Gemini CLI: which sign-in still works (the same words as OPTIONS → MODELS)
+    if (h.id === 'gemini') card.appendChild(el('div', 'su-hx-line', t('opt.hx.note.gemini')));
     return card;
   }
 

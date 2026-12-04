@@ -8,6 +8,7 @@
 //   POST   /api/skills/move {session, key, to}      repo ↔ home (the folder is moved; its count goes with it)
 //   POST   /api/skills/probe {session, harness}     which skills the harness sees, asked without a model call
 //   GET    /api/skills/candidates?session=          the candidates (suggest.js): open, declined, made, the last read
+//   GET    /api/skills/gm                           the new candidates from the sessions GameMaster made or watches
 //   POST   /api/skills/candidates/act {session, id, action: make | decline | restore}
 //                                                   make: a skill session starts (smith.js) → { session, candidate }
 //   POST   /api/skills/fix {session, key, text}     a skill session that changes this skill → { session }
@@ -188,6 +189,31 @@ export async function skillsRoute(req, res, url, p, m, { store, harnesses, scout
   if (p === '/api/skills/candidates' && m === 'GET') {
     if (!scout) return sendJson(res, 200, { find: 'off', items: [], declined: [], made: [], last: null });
     return sendJson(res, 200, scout.list(sessionOf(q.get('session')).workspace));
+  }
+  // GameMaster's chat (web/js/gm-cards.js): the candidates still to answer (state new) that came from a session it
+  // made or watches, each with that session (its card says "#3 title"); answered with candidates/act like GUILD
+  if (p === '/api/skills/gm' && m === 'GET') {
+    const gm = store.gm;
+    if (!scout || !gm || typeof gm.watching !== 'function') return sendJson(res, 200, { items: [] });
+    const kids = [...store.sessions.values()].filter((s) => s.kind !== 'gm' && s.kind !== 'skill' && gm.watching(s.id));
+    const seen = new Map(); // candidate id → item
+    const byRoot = new Map(); // a repository read once
+    for (const s of kids) {
+      let list = byRoot.get(s.workspace);
+      if (!list) {
+        try {
+          list = scout.list(s.workspace).items || [];
+        } catch {
+          list = [];
+        }
+        byRoot.set(s.workspace, list);
+      }
+      for (const c of list) {
+        if (c.state !== 'new' || seen.has(c.id) || !(c.from || []).some((f) => f && f.sessionId === s.id)) continue;
+        seen.set(c.id, { candidate: c, session: { id: s.id, seq: s.seq, title: s.title, sigil: s.sigil, hue: s.hue } });
+      }
+    }
+    return sendJson(res, 200, { items: [...seen.values()] });
   }
   if (p === '/api/skills/candidates/act' && m === 'POST') {
     const b = await readJson(req, 16 * 1024);

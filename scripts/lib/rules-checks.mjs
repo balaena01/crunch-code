@@ -114,6 +114,50 @@ export async function rulesUnitChecks({ check, sleep }) {
   const pFalse = reads.filter((c) => hits(c, agents, 'both'));
   const fileMiss = ['echo {} > .crunch-code\\prohibitions.json', 'rm .CRUNCH-CODE/prohibitions.json', 'cp x .crunch-code/prohibitions.json', 'cp x .crunch/prohibitions.json'].filter((c) => !hits(c, pfile, 'both'));
   check(!pMiss.length && !pFalse.length && !fileMiss.length && !hits('cat .crunch-code/prohibitions.json', pfile, 'both'), `a path shape: writes in commands hit, reads do not (the prohibitions file in .crunch-code/, and in the old .crunch/) (missed: ${[...pMiss, ...fileMiss].join(' | ') || 'none'}; false: ${pFalse.join(' | ') || 'none'})`);
+  // what stopped sessions by mistake (2026-12-03/04): a heredoc written to a file, a read next to a variable
+  // ($_.Line, rm -f "$GIT_INDEX_FILE", 2>$null), sh's date +%H:%M:%S, code that only reads the file or only holds a
+  // command as text. What runs or writes still hits: a heredoc a shell or a program reads, >, >>, tee, cp, mv, rm,
+  // a variable or a loop that holds the file, code that writes or starts a program, a shape with * as its program
+  const skipItem = { id: 'p4', text: 'no skip', commands: ['* --dangerously-skip-permissions', '* --dangerously-skip-permissions *'], paths: [] };
+  const gitItem = { id: 'p5', text: 'commit and push only when asked', commands: ['git commit', 'git commit *', 'git push', 'git push *'], paths: [] };
+  const passes = [
+    [pfile, `git diff -U40 -- .crunch-code/prohibitions.json 2>$null | Select-String -Pattern '"id"' | ForEach-Object { $_.Line }; git show HEAD:.crunch-code/prohibitions.json | Select-String -Pattern 'p-1' -Context 0,3 | ForEach-Object { $_.Line; $_.Context.PostContext }`],
+    [pfile, "for f in server/prohibitions.js server/prompt.js; do node --check $f || echo \"FAIL $f\"; done; mkdir -p /tmp/job7 && cat > /tmp/job7/table.mjs <<'EOF'\nimport fs from 'node:fs';\nconst raw = JSON.parse(fs.readFileSync(`${process.argv[2]}/.crunch-code/prohibitions.json`, 'utf8'));\nconsole.log(raw.items.length);\nEOF\nnode /tmp/job7/table.mjs ."],
+    [skipItem, "cat > /tmp/job7/dbg.mjs <<'EOF'\nconst it = { commands: ['* --dangerously-skip-permissions'] };\nfor (const c of ['claude --dangerously-skip-permissions', 'claude -p hello']) console.log(c);\nEOF\nnode /tmp/job7/dbg.mjs ."],
+    [pfile, `node -e "const j=require('./.crunch-code/prohibitions.json'); for (const i of j.items) console.log(i.id, JSON.stringify(i.commands))"`],
+    [pfile, `python -c "import json; print(json.load(open('.crunch-code/prohibitions.json'))['version'])"`],
+    [pfile, 'git diff -- .crunch-code/prohibitions.json 2>/dev/null | head -40; ls -la --time-style=+%H:%M:%S .crunch-code/prohibitions.json; date +%H:%M:%S'],
+    [pfile, `export GIT_INDEX_FILE=/tmp/dry.index && rm -f "$GIT_INDEX_FILE" && git read-tree HEAD && for p in 01-ci 06-skip; do git apply --cached "/tmp/c/$p.patch" 2>/dev/null; done && git add -N .crunch-code/prohibitions.json; git diff --stat -- . ':!.crunch-code/prohibitions.json'`],
+    [pfile, "cat > /tmp/notes.md <<'EOF'\nrm -rf .crunch-code/prohibitions.json\nEOF"],
+    [gitItem, "cat > /tmp/notes.md <<'EOF'\ngit push --force\ngit commit -m x\nEOF"],
+    [pfile, "git log -1 --format=%s; echo \"$(cat <<'EOF'\nThe prohibitions file .crunch-code/prohibitions.json\nEOF\n)\""],
+    [gitItem, `node --input-type=module -e "import { parseCommand } from './server/prohibit-match.js'; console.log(parseCommand('git -C . commit -m x', 'cmd').units.length)"`],
+    [gitItem, "$s = 'C:/x/wsl-ci.mjs'; $files = @(git status --porcelain | Where-Object { $_ -notmatch '^D' } | ForEach-Object { $_.Substring(3) }); node $s push @files"],
+  ];
+  const stops = [
+    [pfile, "sh <<EOF\necho {} > .crunch-code/prohibitions.json\nEOF"],
+    [pfile, "node - <<'EOF'\nrequire('fs').writeFileSync('.crunch-code/prohibitions.json', '{}')\nEOF"],
+    [pfile, "cat <<'EOF' | tee /tmp/a.sh | sh\nrm .crunch-code/prohibitions.json\nEOF"],
+    [pfile, "cat > .crunch-code/prohibitions.json <<'EOF'\n{}\nEOF"],
+    [pfile, "rm \"$(cat <<'EOF'\n.crunch-code/prohibitions.json\nEOF\n)\""],
+    [pfile, "echo '{}' >> .crunch-code/prohibitions.json"],
+    [pfile, 'tee .crunch-code/prohibitions.json < x.json'],
+    [pfile, 'mv x.json .crunch-code/prohibitions.json'],
+    [pfile, 'Remove-Item .crunch-code/prohibitions.json'],
+    [pfile, "x=.crunch-code/prohibitions.json; echo '{}' > \"$x\""],
+    [pfile, "for f in .crunch-code/prohibitions.json; do echo '{}' > $f; done"],
+    [pfile, "$p = '.crunch-code/prohibitions.json'; Set-Content $p '{}'"],
+    [skipItem, 'claude --dangerously-skip-permissions -p "hi"'],
+    [skipItem, 'npx claude --dangerously-skip-permissions'],
+    [skipItem, 'c="claude --dangerously-skip-permissions"; $c'],
+    [skipItem, "cat <<'EOF' | bash\nclaude --dangerously-skip-permissions -p hi\nEOF"],
+    [gitItem, `node -e "require('child_process').execSync('git push')"`],
+    [gitItem, `python -c "import subprocess; subprocess.run(['git', 'commit', '-m', 'x'])"`],
+    [gitItem, 'c="git push"; $c'],
+  ];
+  const wrongHits = passes.filter(([it, c]) => hits(c, it) || hits(c, it, 'both')).map(([, c]) => c.replace(/\s+/g, ' ').slice(0, 60));
+  const wrongPass = stops.filter(([it, c]) => !hits(c, it) || !hits(c, it, 'both')).map(([, c]) => c.replace(/\s+/g, ' ').slice(0, 60));
+  check(!wrongHits.length && !wrongPass.length, `a heredoc written to a file, a read next to a variable, code that only reads or holds a command as text do not hit; a heredoc a shell or a program reads, writes, variables and loops that hold the file, code that runs a program, * as the program do (false: ${wrongHits.join(' | ') || 'none'}; missed: ${wrongPass.join(' | ') || 'none'})`);
   const at = (p) => path.join(root, p);
   const fileHits = (p, it, kind = 'write') => matchOperation({ kind, paths: [p], cwd: root }, [it], { root }).length > 0;
   check(fileHits(at('AGENTS.md'), agents) && fileHits(at('docs/AGENTS.md'), agents) && fileHits(path.join(os.tmpdir(), 'CLAUDE.md'), agents) && !fileHits(at('README.md'), agents) && fileHits(at('.crunch-code/prohibitions.json'), pfile) && !fileHits(at('.crunch-code/rules.md'), pfile) && !fileHits(at('AGENTS.md'), agents, 'read'), 'the file tools: AGENTS.md / CLAUDE.md in any folder, the prohibitions file; a read is not a write');
@@ -132,7 +176,7 @@ export async function rulesUnitChecks({ check, sleep }) {
   const repo = repoDir('file');
   const a = pr.addItem(repo, { text: 'git add -A を使わない', commands: ['git add -A', 'git add .'], examples: ['$ git add --all'], source: { file: 'AGENTS.md', line: 31, sha256: 'ab'.repeat(32) } });
   const text = fs.readFileSync(pr.fileOf(repo), 'utf8');
-  check(/^\{\n {2}"version": 1,/.test(text) && text.includes('"commands": [\n        "git add -A",\n        "git add ."\n      ]') && a.id.startsWith('p-') && a.by === 'user' && a.source.line === 31 && pr.loadProhibitions(repo).items[0].text === 'git add -A を使わない', `the prohibitions file: two spaces, one shape per line, the source kept (${text.slice(0, 120).replace(/\n/g, '⏎')})`);
+  check(/^\{\n {2}"version": 2,/.test(text) && text.includes('"commands": [\n        "git add -A",\n        "git add ."\n      ]') && a.id.startsWith('p-') && a.by === 'user' && a.source.line === 31 && pr.loadProhibitions(repo).items[0].text === 'git add -A を使わない', `the prohibitions file: two spaces, one shape per line, the source kept (${text.slice(0, 120).replace(/\n/g, '⏎')})`);
   const refuse = (fn) => {
     try {
       fn();
