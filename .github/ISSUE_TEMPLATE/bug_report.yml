@@ -1,0 +1,114 @@
+name: Bug report / 不具合の報告
+description: Something does not work as it should. / 動きがおかしいとき。
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Japanese or English is fine. / 日本語でも英語でも大丈夫です。
+
+        > **Before you paste anything, remove API keys, tokens, e-mail addresses and paths that contain your user name.**
+        > **貼る前に、API キー・トークン・メールアドレス・ユーザー名の入ったパスを消してください。**
+
+        A security hole goes to a private report, not here: [Report a vulnerability](https://github.com/balaena01/crunch-code/security/advisories/new) ([SECURITY.md](https://github.com/balaena01/crunch-code/blob/main/SECURITY.md)).
+        セキュリティの穴は、ここではなく非公開で報告してください（上のリンク）。
+
+  - type: input
+    id: version
+    attributes:
+      label: Crunch Code version / Crunch Code の版
+      description: |
+        It is in ⚙ OPTIONS → DATA, under "Check for new versions". The Diagnostics text below has it too.
+        ⚙ OPTIONS → DATA の「新しい版を確かめる」の下に出ています。下の診断情報の文にも入っています。
+      placeholder: v0.1.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS of the PC that runs Crunch Code / Crunch Code を動かしている PC の OS
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Device and browser / 使った端末とブラウザ
+      description: |
+        The OS version, the browser, and for a phone or tablet the device too.
+        OS の版とブラウザ。スマホ・タブレットなら端末も。
+      placeholder: Windows 11, Chrome / iPhone 15, Safari
+
+  - type: dropdown
+    id: ai
+    attributes:
+      label: AI you used / 使った AI
+      description: Choose all that apply. / 当てはまるものを全部。
+      multiple: true
+      options:
+        - Claude Code
+        - Codex
+        - Grok Build
+        - Antigravity
+        - Another trial agent (ACP) / ほかの試用のエージェント（ACP）
+        - Gemini CLI
+        - Own loop (DeepSeek, OpenAI, OpenRouter, Ollama, other API) / 自前のループ（DeepSeek・OpenAI・OpenRouter・Ollama・ほかの API）
+        - MOCK AGENT
+        - No AI involved / AI は関係ない
+    validations:
+      required: true
+
+  - type: input
+    id: ai-version
+    attributes:
+      label: AI version / AI の版
+      description: |
+        For example the output of `claude --version`, or the model name. The Diagnostics text has the versions too.
+        例: `claude --version` の出力や、モデルの名前。診断情報の文にも入っています。
+      placeholder: Claude Code 2.x / deepseek-chat
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did (steps) / 何をしたか（手順）
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened / どうなったか
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected / どうなってほしかったか
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, screenshots, Diagnostics (optional) / ログ・画面・診断情報（任意）
+      description: |
+        ⚙ OPTIONS → DATA → Diagnostics → "Make and show" makes a text with the versions. It leaves out keys and your user name, but read it before you paste. You can drop screenshots here.
+        ⚙ OPTIONS → DATA → 診断情報 →「作って見る」で、版の入った文ができます。キーとユーザー名は入りませんが、読んでから貼ってください。画面の画像は、ここに落とせます。
+
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: Secrets / 秘密の文字
+      options:
+        - label: I removed API keys, tokens, e-mail addresses and user names from what I pasted. / 貼ったものから、API キー・トークン・メールアドレス・ユーザー名を消しました。
+          required: true

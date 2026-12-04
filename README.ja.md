@@ -281,3 +281,8 @@ Crunch Code 自身は何も集めない。通信する先は [docs/guide/privacy
 - [docs/architecture.md](docs/architecture.md): ファイル構成、API、イベント、連携ハーネスのしくみ、作業中の指示（預け・inbox）
 - [docs/character-sprites.md](docs/character-sprites.md): キャラの絵の作り方と決まり
 - [docs/brand-guidelines.md](docs/brand-guidelines.md): ロゴ、アイコン、色
+
+## 不具合の報告
+
+- 不具合と要望: [Issues](https://github.com/balaena01/crunch-code/issues/new/choose) に書く。日本語でも英語でもよい。
+- セキュリティの穴: Issue には書かない。[SECURITY.md](SECURITY.md) のとおり、非公開で報告する。

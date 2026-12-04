@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security hole (private report) / セキュリティの穴（非公開で報告）
+    url: https://github.com/balaena01/crunch-code/security/advisories/new
+    about: Do not open a public issue for it. Report it privately here. / 公開の Issue に書かず、ここから非公開で報告してください。

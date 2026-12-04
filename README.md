@@ -287,3 +287,8 @@ The user guide is in English; the developer documents after it are in Japanese.
 - [docs/architecture.md](docs/architecture.md): file layout, API, events, how the linked harnesses work, instructions sent during a turn (queue and inbox)
 - [docs/character-sprites.md](docs/character-sprites.md): how character art is made, and its rules
 - [docs/brand-guidelines.md](docs/brand-guidelines.md): logo, icons, colours
+
+## Reporting problems
+
+- Bugs and ideas: open one from [Issues](https://github.com/balaena01/crunch-code/issues/new/choose). Japanese or English is fine.
+- Security holes: do not open an issue. Report them privately, as [SECURITY.md](SECURITY.md) says.
