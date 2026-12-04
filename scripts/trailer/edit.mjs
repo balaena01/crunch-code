@@ -3,12 +3,12 @@
 // of timeline.mjs, and the music track (a file outside the repository: it is never part of it).
 //
 //   node scripts/trailer/edit.mjs --music <file> --src <record.mjs --out folder> --out <folder outside the repo>
-//        [--lang ja|en] [--music-start 66.79] [--version v2] [--fps 60] [--only trailer,loop,stills]
-//        [--frames 1.2,26.4]
+//        [--lang ja|en] [--music-start 97.671] [--version v3] [--fps 60] [--only trailer,loop,stills]
+//        [--frames 1.2,23.2]
 //
 //   --music        the track (mp3, wav …). Read only
-//   --music-start  the second of the track that t = 0 is (default timeline.mjs MUSIC_START: 1:06.79, 2 beats before
-//                  the bass comes back). The cut is counted in the track's beats from there
+//   --music-start  the second of the track that t = 0 is (default timeline.mjs MUSIC_START: 1:37.671, 2 beats before
+//                  the logo's hit). The cut is counted in the track's beats from there
 //   --src          the folder record.mjs wrote into (the scenes are <src>/<lang>/<scene>.mp4, with <scene>.json: its
 //                  marks, the boxes of the screen and its size). Record them with --scale 2 (3840×2160): the camera
 //                  zooms in up to 2.6 times
@@ -46,7 +46,7 @@ const HERE = path.join(ROOT, 'scripts', 'trailer');
 const WEB = path.join(ROOT, 'web');
 
 export function parseArgs(argv) {
-  const o = { music: '', musicStart: MUSIC_START, src: '', out: '', lang: 'ja', version: 'v2', fps: 60, only: ['trailer', 'loop', 'stills'], frames: null };
+  const o = { music: '', musicStart: MUSIC_START, src: '', out: '', lang: 'ja', version: 'v3', fps: 60, only: ['trailer', 'loop', 'stills'], frames: null };
   const take = (i, n) => {
     if (argv[i + 1] == null || /^--/.test(argv[i + 1])) throw new Error(`${n} needs a value`);
     return argv[i + 1];
