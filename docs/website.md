@@ -1,6 +1,6 @@
 # Webサイト（site/）
 
-Crunch Code の紹介サイト。依存ゼロの静的ファイル（HTML・CSS・JS）だけで、ビルドは要らない。
+Crunch Code の紹介サイト。依存ゼロの静的ファイル（HTML・CSS・JS）だけで、ビルドは要らない。ドメインは `crunchcode.app`。
 
 ## 中身
 
@@ -9,20 +9,51 @@ Crunch Code の紹介サイト。依存ゼロの静的ファイル（HTML・CSS�
 - `site/main.js`: COMBO と色の段階、COLOR UP の帯、くじらのカットインとスプライト（アプリの `arena.png`）、遊べる BOSS ENCOUNTER、合成した音（最初は OFF）、粒子、アプリのピクセルアイコン。
 - 色は「稼ぐ」: アリーナで打つか叩くと COMBO がたまって段階が上がり、各セクションまでスクロールしても上がる（下がらない）。ロゴ・くじら・スクショも、白黒の間は灰色。
 - アリーナを叩くと、アプリと同じ TAP RUSH（1秒以内に続けて叩くと RUSH ×1.5 → BARRAGE ×2 → FEVER ×3 → OVERDRIVE ×4 → GOD HAND ×6）。押し返し・光・数字・音の重ね方もアプリに合わせてある。iPhone のダブルタップ拡大は止めてある。
+- 上のバーは1行に収める: ナビは幅 1360px 以上、COMBO の表示（HUD）は 881px 以上で出す。英語で RAINBOW MAX のとき、ナビ・HUD・ボタンを並べると 1336px、HUD とボタンだけで 855px 要るため。ナビのリンクを足したら、`site/style.css` の幅を測り直す。
 - `site/404.html`・`site/_headers`（セキュリティヘッダーとキャッシュ）・`site/robots.txt`・`site/assets/img/og.png`（SNS 用 1200×630）。
 - 画像はアプリの `web/assets/` と `docs/images/` から。大きいものは WebP にした（ロゴ 1MB → 64KB）。`docs/images/` の PNG からは `ffmpeg -i <png> -c:v libwebp -quality 84 <webp>` で作る（`party-select.webp` = `feature-party.png`、`prohibited.webp` = `feature-rules.png`）。
 - ロゴの下のバッジ: README と同じ7つを `site/assets/img/badges/` に置いた（CSP の `img-src 'self' data:` で、外の画像は読めないため）。README のバッジを変えたら、README の URL（`&amp;` は `&` に直す）を `curl` で作業場所に落とし、`<script>`・`<foreignObject>`・外を指す `href` や `url(http…)`・外のフォントがないことを確かめてから、同じ名前で置き換える。白黒の間は、ロゴと同じく灰色。
 - ボス戦の欄: 遊べる BOSS ENCOUNTER のコマンドのボスには、少しあとに「何をするコマンドか」の1行が出る（アプリの裏方モデルの1行と同じ見せ方）。その下に、禁則事項の警告のスクショ。
+- GameMaster の欄: GameMaster のチャットを HTML で作ったもの（ユーザーの指示、GM の道具の行、待っている BOSS のカード）。カードの「許可」「やめる」「開く」を押すと、アプリと同じ言葉で答えが出て、2秒ほどで戻る。スクショにしないのは、テスト用サーバーで撮ると、一時フォルダのパス（ユーザー名を含む）とモックの文が写るため。文言はアプリ（`web/js/locales/gmaster.js`・`main.js` の `main.xb.*`）に合わせる。
+- スマホの画像（`phone-log.webp`）: `node scripts/readme-shots.mjs phone --out <作業場所> --port <3939 以外>` で撮った PNG（780×1688）を、上の ffmpeg で WebP にしたもの。
+
+## トレーラー（YouTube）
+
+- 場所: トップ（hero）のすぐ下の「TRAILER」の節。16:9 の枠に止まった絵（`site/assets/img/trailer-poster.webp`、トレーラーの静止画 `thumb.png` を 1280×720 の WebP にしたもの、68 KB）と ▶ を出す。トップのボタンの並びにも「▶ トレーラー / ▶ Trailer」が出て、この節へ飛ぶ。
+- ▶ を押すまで、YouTube のものは何も読まない（iframe・画像・スクリプトとも）。押すと、枠が `https://www.youtube-nocookie.com/embed/<ID>?autoplay=1` の iframe に替わり、音付きで再生する。押す前の枠には「YouTube で再生されます / Plays on YouTube」と出る。
+- **YouTube に上げたら、ここに ID を入れる**: `site/main.js` の一番上の `const TRAILER = { en: '', ja: '' };`。ID は YouTube の URL の `v=` のあとの部分（例: `https://www.youtube.com/watch?v=abcDEF12345` なら `abcDEF12345`）。英語と日本語で別の動画なら両方に、1 本なら片方だけに入れる（片方だけのときは、両方の言語でそれを使う）。両方が空のあいだは、節もボタンも出ない。
+- 試すとき: `?trailer=<ID>`（例: `http://127.0.0.1:4173/?trailer=abcDEF12345`）で、仮の ID を入れて節を出せる（TRAILER より先に使う）。
+- 言語を切り替えたとき、その言語に別の動画があれば、再生中でも止まった絵に戻る。
+- CSP（`site/_headers`）: iframe のために `frame-src https://www.youtube-nocookie.com` だけを足した。ほかの許可（画像・スクリプト・通信）は広げていない。止まった絵はサイトの中の画像なので、YouTube の画像は読まない。
+- 動画ファイルはリポジトリに入れない（音楽の権利のため。80 MB で、Cloudflare の 1 ファイル 25 MB も超える）。
 
 ## 更新履歴（/changelog）
 
 - `site/changelog.html` が `site/changelog.json` を読んで並べる。新しい日を先頭に足す:
   `{ "date": "2026-12-01", "tag": "kernel-v0.4.0" か null, "items": [{ "type": "...", "ja": "...", "en": "..." }] }`
-- `type` でアイコンが決まる: `swarm` `kernel` `boss` `equip` `skill` `raid` `game` `phone` `ui` `fix` `speed` `start`。
+- `type` でアイコンが決まる: `swarm` `kernel` `boss` `equip` `skill` `raid` `gm`（GameMaster）`game` `phone` `ui` `fix` `speed` `start`。
 - 一行は短く、動詞で終える（体言止めの見出しにしない）。
 - カーネルのリリースは自動で入る: `node scripts/kernel-release.mjs pin <タグ>` が、タグの日付にリリースの1行（日本語・英語）を足す（`node scripts/site-changelog.mjs release <タグ>` だけでも足せる。同じタグなら置き換えるので二重にならない）。
 - ほかの行の材料: `node scripts/site-changelog.mjs commits` が、更新履歴の一番新しい日からのコミットの件名を日付ごとに出す（ファイルは変えない）。
 - トップで稼いだ色の段階は、このページにも引き継ぐ。
+
+## 新しい版の知らせ（/latest.json）とリリース
+
+- `site/latest.json`（`https://crunchcode.app/latest.json`）: Crunch Code のサーバーが 1 日 1 回読むファイル（`server/update.js`）。この版が、使う人の `package.json` の版より新しいと、その人の画面の上に帯が出る（[guide/start.md](guide/start.md#新しい版が出たとき)）。
+  `{ "version": "0.2.0", "date": "2026-12-05", "notes": { "ja": ["…"], "en": ["…"] }, "url": "https://crunchcode.app/changelog" }`
+- 手で書かず、リリースのスクリプトで書く:
+
+  ```
+  node scripts/release.mjs 0.2.0 --ja "変わったこと 1" --ja "変わったこと 2" --en "What changed 1" --en "What changed 2"
+  ```
+
+  1. `package.json` の版を書く。
+  2. `site/latest.json` を書く（`--ja` と `--en` が 1 行ずつ「変わったこと」になる。`--url` でリリースノートの URL を変えられる。既定は `https://crunchcode.app/changelog`）。
+  3. 更新履歴に「Crunch Code v0.2.0 を公開した」の 1 行を足す（`scripts/site-changelog.mjs` の `addAppRelease`。同じ版なら置き換える）。
+  4. コミットするファイルと、`git tag` と `git push` のコマンドを出す。**スクリプトはコミット・タグ・プッシュをしない。**
+- 版は `1.2.3` か `1.2.3-beta.1`。`package.json` より古い版は断る。同じ版でもう一度動かすと、3 つのファイルを書き直す（文を直すとき）。
+- `--dry-run` で、書く中身を見るだけ（何も書かない）。`--date` で日付を変える（既定はこの PC の今日）。
+- 使う人に届くのは、`main` を Cloudflare Pages が出したあと。そのあと 24 時間以内に、確かめが ON のサーバーが新しい版を知る。
 
 ## 手元で見る
 
@@ -32,14 +63,27 @@ node scripts/site-serve.mjs
 
 http://127.0.0.1:4173 で開く（Cloudflare Pages と同じく、知らないパスは 404.html）。
 
-## Cloudflare Pages に出す
+## Cloudflare に出す（Workers）
 
-- **Git 連携**: Cloudflare のダッシュボード → Workers & Pages → Create → Pages → リポジトリを選ぶ。Framework preset は None、Build command は空、Build output directory は `site`。
-- **CLI**: `npx wrangler pages deploy site --project-name crunch-code`。
-- `_headers` はそのまま効く（CSP は自分のファイルと Google Fonts だけを許す）。
+- 設定はリポジトリの一番上の `wrangler.jsonc`。出すのは `site/` だけ（`assets.directory`）。知らないパスは `site/404.html`（`not_found_handling: "404-page"`）。
+- **Git 連携（Workers Builds）**: Cloudflare のダッシュボード → Workers & Pages → Create application → リポジトリを選ぶ。Project name は `crunch-code`、Build command は空、Deploy command は `npx wrangler deploy`（既定のまま）、Path は `/`。Cloudflare Access での保護は付けない（だれでも見られるサイトのため）。`main` へのプッシュで出し直す。GitHub Actions の分数は使わない。
+- **CLI**: `npx wrangler deploy`（Cloudflare にログインしてから）。
+- ドメイン: Worker の Settings → Domains & Routes → Add → Custom domain で `crunchcode.app`。
+- `_headers` はそのまま効く（CSP は自分のファイルと Google Fonts だけを許す。iframe だけ、トレーラーの `https://www.youtube-nocookie.com` を許す）。
+- 前は Pages で出す手順だった。Pages でも、Build output directory を `site` にすれば同じに出せる。
 
-## 公開前に直すところ
+## ドメイン（crunchcode.app）
 
-- リポジトリを公開したら、GET の `git clone` の URL と「COMING SOON」の表示を見直す。
-- リポジトリを公開したら、ロゴの下のバッジに README と同じリンク（LICENSE、docs/guide/start.md、package.json、docs/guide/privacy.md の GitHub の URL）を付ける。今は 404 になるので、リンクを付けていない（AI Slop のバッジだけ、作者のページにつないである）。
-- ドメインが決まったら、`og:image` を絶対 URL（`https://<ドメイン>/assets/img/og.png`）にする（一部の SNS は相対パスを読まない）。
+- `index.html` と `changelog.html` の `og:image` は絶対 URL（`https://crunchcode.app/assets/img/og.png`）。一部の SNS は相対パスを読まない。
+- 同じ2ページに `og:url` と `<link rel="canonical">`（`https://crunchcode.app/` と `https://crunchcode.app/changelog`）。
+- ドメインを変えたら、2ページのこの3つ（`og:image`・`og:url`・`canonical`）を直す。
+
+## GitHub のリポジトリ（balaena01/crunch-code、2026-12-04 公開）
+
+公開に合わせて直した（前の「公開前に直すところ」は済み）。
+
+- GET: `git clone https://github.com/balaena01/crunch-code` → `cd crunch-code` → `npm start`。パネルの札は「OPEN SOURCE · MIT」で、リポジトリへのリンク。下に「Source on GitHub / GitHub でソースを見る」のボタン。
+- フッター（トップと更新履歴）: 「Changelog · GitHub」。
+- FAQ「無料？」: MIT ライセンスで、GitHub の balaena01/crunch-code にある、と書く。
+- ロゴの下のバッジ: README と同じリンクを、GitHub の URL（`https://github.com/balaena01/crunch-code/blob/main/…`）で付けた。LICENSE、package.json のほか、node と runs on は `start.md`、telemetry は `privacy.md`。この 3 つは画面の言語で変わる（英語は `docs/en/guide/`、日本語は `docs/guide/`。`main.js` の `badge.startHref`・`badge.privacyHref`）。agents のバッジは README と同じくリンクなし。
+- リポジトリの名前か既定のブランチを変えたら、`site/index.html`・`site/changelog.html`・`site/main.js` の `github.com/balaena01/crunch-code` を直す。

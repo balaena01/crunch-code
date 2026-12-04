@@ -1,5 +1,147 @@
 [
   {
+    "date": "2026-12-04",
+    "tag": null,
+    "items": [
+      {
+        "type": "start",
+        "ja": "初めて開くと SETUP が出る。入っている AI とログインの状態を出し、既定のモデル・裏方モデル・演出を3つのステップで決める",
+        "en": "SETUP opens the first time: it shows which agents are installed and logged in, then sets the default model, the backstage model and the effects in three steps"
+      },
+      {
+        "type": "gm",
+        "ja": "GameMaster のチャットに、待っているもの（BOSS・警告・選択肢）がカードで出る。カードには GameMaster の見立てが付き、そのセッションへ移らずに答えられる",
+        "en": "GameMaster's chat shows what waits (a BOSS, a warning, a choice) as cards with GameMaster's reading; you answer them there, without going to the session"
+      },
+      {
+        "type": "gm",
+        "ja": "GameMaster は、まだコミットしていないファイルごとに、変えたセッションを読める。コミットを作業ごとに分けられる",
+        "en": "GameMaster sees which session changed each file not yet committed, so commits can be split by task"
+      },
+      {
+        "type": "gm",
+        "ja": "GameMaster の会話が新しく始まったときは、LOG から前の会話を渡す",
+        "en": "When GameMaster's conversation starts anew, it gets the earlier one from the LOG"
+      },
+      {
+        "type": "start",
+        "ja": "OPTIONS → DATA か GameMaster から、サーバーを再起動できる。新しいコードが起動できないときは、今のサーバーが動き続ける",
+        "en": "Restart the server from OPTIONS → DATA or through GameMaster; if the new code cannot start, the running server keeps going"
+      },
+      {
+        "type": "boss",
+        "ja": "禁則事項ごとに「GameMaster には当てない」を付けられる",
+        "en": "A prohibition can be marked not for GameMaster"
+      },
+      {
+        "type": "ui",
+        "ja": "預けた指示も、あとから「今伝える」で今のターンに渡せる",
+        "en": "TELL NOW works on a queued prompt too: it goes to the running turn"
+      },
+      {
+        "type": "ui",
+        "ja": "返事の LaTeX を、LOG に数式で出す。数式を描くファイルはアプリの中に置き、外から読まない",
+        "en": "LaTeX in a reply shows as maths in the LOG; the files that draw it ship with the app, nothing is loaded from outside"
+      },
+      {
+        "type": "speed",
+        "ja": "自前のモデルで会話が上限に近づくと、古いターンを要約1つにまとめる（CRUNCH）。/compact でもできる。連携ハーネスの圧縮も、LOG に同じ1行で出る",
+        "en": "CRUNCH: with your own models, the old turns of a long conversation become one summary; /compact does it at once, and a harness's own compaction shows as the same LOG line"
+      },
+      {
+        "type": "game",
+        "ja": "Cr のゲーム: 借金の間は賭けられない。賭けられるのは、これまでに持った Cr の最高まで。次にターンが成功して終わると、借金は消える",
+        "en": "Cr games: no bets while in debt, bets up to the most Cr ever held, and the next turn that ends well clears the debt"
+      },
+      {
+        "type": "game",
+        "ja": "大きな Cr を単位で出す（274Sx など）。入った Cr のコインが、Cr の ◆ へ飛ぶ",
+        "en": "Big Cr numbers show with unit names (274Sx); coins fly to the Cr counter's ◆"
+      },
+      {
+        "type": "phone",
+        "ja": "スマホ: AI の作業中と待機中の処理を減らした（絵と音は同じ）。表は指で横にずらせる",
+        "en": "Phone: less work while an AI works and when idle, with the same pictures and sounds; tables scroll sideways under a finger"
+      },
+      {
+        "type": "skill",
+        "ja": "スキルを入れたら、そのスキルを作ったセッションを消す",
+        "en": "A skill's session is deleted once the skill is installed"
+      },
+      {
+        "type": "fix",
+        "ja": "スキルのスクリプトを動かすだけのコマンドで、警告が出なくなった。見逃していた書き込み3つは警告する",
+        "en": "Running a skill's script no longer warns; three writes that were missed now do"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-03",
+    "tag": null,
+    "items": [
+      {
+        "type": "gm",
+        "ja": "GameMaster: ほかのセッションを作り、指示を送り、見張り、報告を読むセッション。タブの左端にいつもいる",
+        "en": "GameMaster: one pinned session that makes the other sessions, sends them tasks, watches them and reads their reports"
+      },
+      {
+        "type": "gm",
+        "ja": "GameMaster は、ふつうのセッションと同じに、ユーザーのフォルダで読み書きする。キャラ工房も動かせる",
+        "en": "GameMaster reads and writes in your folders like any session, and runs the character studio"
+      },
+      {
+        "type": "swarm",
+        "ja": "Swarm（試用版）に、Claude Code・Codex・Grok Build が AI として入る。AI はそれぞれ自分の worktree でコマンドを動かす",
+        "en": "Swarm (a trial version): Claude Code, Codex and Grok Build join as agents, each running commands in its own worktree"
+      },
+      {
+        "type": "raid",
+        "ja": "git でないフォルダでも、Swarm と RAID が動く。始めたときの中身をデータフォルダに記録し、終わったら書き戻す（SAVE POINT）",
+        "en": "Swarm and RAID run in a folder that is not a git repository: its files are recorded in the data folder and written back at the end (SAVE POINT)"
+      },
+      {
+        "type": "boss",
+        "ja": "フルアクセスで止まるのは、禁則事項だけ。アプリの鍵のファイルと、自分のスキルへの書き込みは、組み込みの禁則事項として止まる",
+        "en": "FULL ACCESS stops only on prohibitions; the app's key files and writes to your own skills are built-in prohibitions"
+      },
+      {
+        "type": "ui",
+        "ja": "AI が選択肢で聞いてきたら、LOG にカードで出る。カードか入力欄で答える",
+        "en": "When an AI asks you with choices, the question is a card in the LOG; answer it there or from the input box"
+      },
+      {
+        "type": "skill",
+        "ja": "入力欄に / と打つと、スキルを名前で呼べる（どの AI でも）。スキルの候補を探す回数の上限をなくした",
+        "en": "Type / in the input to call a skill by its name, with any agent; no daily cap on looking for skill candidates"
+      },
+      {
+        "type": "equip",
+        "ja": "Grok Build と Gemini CLI でも、装備（MCP サーバー）が使える。Grok Build の使用量を USAGE に出す",
+        "en": "Grok Build and Gemini CLI get equipment (MCP servers); Grok Build's usage shows in USAGE"
+      },
+      {
+        "type": "game",
+        "ja": "AI が動いていないときの ARENA に、Cr のゲーム（DOUBLE UP・HOLD'EM）を足した。ディーラーはマスコット",
+        "en": "The idle ARENA gets Cr games, DOUBLE UP and HOLD'EM, dealt by the mascot"
+      },
+      {
+        "type": "ui",
+        "ja": "書きかけの指示は、セッションごとに残る。書きかけのあるセッションには鉛筆の印が付く",
+        "en": "Each session keeps its own draft, and a pencil marks the sessions that have one"
+      },
+      {
+        "type": "start",
+        "ja": "組み込みのキャラに、エレナが加わった",
+        "en": "Elena joins Kujira as a character that ships with the app"
+      },
+      {
+        "type": "ui",
+        "ja": "画面のフォントをアプリの中に置いた。画面のファイルを、ほかのサイトから読まない",
+        "en": "The page's fonts ship with the app: no file of the page comes from another site"
+      }
+    ]
+  },
+  {
     "date": "2026-12-02",
     "tag": null,
     "items": [
