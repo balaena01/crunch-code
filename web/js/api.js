@@ -19,12 +19,22 @@ export async function api(method, path, body, { signal } = {}) {
     json = null;
   }
   if (!res.ok) {
+    signedOut(res.status, json);
     const err = new Error((json && json.error) || `HTTP ${res.status}`);
     err.status = res.status;
     err.body = json;
     throw err;
   }
   return json;
+}
+
+// opened from the LAN and no longer signed in (a new token was made on the PC, or the cookie is gone: server/signin.js):
+// the server says 401 with signin: true; the page goes to the sign-in page, once
+let leaving = false;
+function signedOut(status, json) {
+  if (status !== 401 || !json || json.signin !== true || leaving || typeof location === 'undefined') return;
+  leaving = true;
+  location.assign('/signin');
 }
 
 // every open stream, closed when the page goes away: over plain HTTP a browser keeps only ~6 connections
@@ -55,6 +65,15 @@ async function readStream(url, { signal, onEvent, onChunk, method, body }) {
     init.body = JSON.stringify(body);
   }
   const res = await fetch(url, init);
+  if (res.status === 401) {
+    let j = null;
+    try {
+      j = await res.json();
+    } catch {
+      j = null;
+    }
+    signedOut(401, j);
+  }
   if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
   const reader = res.body.getReader();
   const dec = new TextDecoder();

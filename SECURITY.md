@@ -33,8 +33,8 @@ Crunch Code is made by one person.
 Crunch Code lets AI agents run commands and change files on your PC after you allow it. So these matter most:
 
 - **Ways past the guards**: an AI action runs where it should have stopped. The guards are the prohibitions, approvals (BOSS and the permission modes), the skill session's fence, and the Swarm folder limits.
-- **Key leaks**: the keys and tokens Crunch Code keeps (model API keys, the notification key, equipment tokens) leave the data folder. For example, they show on the screen, in a log, in the Diagnostics text, or in what is sent to an AI.
-- **Ways in from outside**: the server listens on `127.0.0.1` and answers only its own page. Tell us if another computer, a phone, or another website open in your browser can use the API.
+- **Key leaks**: the keys and tokens Crunch Code keeps (model API keys, the notification key, equipment tokens, the LAN sign-in token) leave the data folder. For example, they show on the screen, in a log, in the Diagnostics text, or in what is sent to an AI.
+- **Ways in from outside**: the server listens on `127.0.0.1` and answers only its own page. Over Tailscale, only the account that owns the PC gets in. Opened to a LAN (`HOST=0.0.0.0` and `CRUNCH_ALLOWED_HOSTS`), every other computer or phone must sign in with the token first. Tell us if another computer, a phone, or another website open in your browser can use the API without that.
 - **Commands without approval**: text in a file, a web page or an AI reply makes Crunch Code itself run a command that nobody approved.
 
 ## Not in scope
@@ -78,8 +78,8 @@ Crunch Code は、1 人で作っています。
 Crunch Code は、許可を出すと、AI があなたの PC でコマンドを動かし、ファイルを書き換える道具です。なので、次のものを特に知りたいです。
 
 - **守りをすり抜ける方法**: 止まるはずの AI の操作が動く。守りは、禁則事項、承認（BOSS と許可モード）、スキル作りの柵、Swarm のフォルダの制限です。
-- **鍵の漏れ**: Crunch Code が持つキーとトークン（モデルの API キー、通知のキー、装備のトークン）が、データフォルダの外に出る。たとえば、画面、ログ、診断情報の文、AI に送る文に出る。
-- **外からサーバーに届く道**: サーバーは `127.0.0.1` で待ち、自分のページにだけ答えます。ほかの PC、スマホ、ブラウザで開いたほかのサイトから API を使えたら、教えてください。
+- **鍵の漏れ**: Crunch Code が持つキーとトークン（モデルの API キー、通知のキー、装備のトークン、LAN のサインインのトークン）が、データフォルダの外に出る。たとえば、画面、ログ、診断情報の文、AI に送る文に出る。
+- **外からサーバーに届く道**: サーバーは `127.0.0.1` で待ち、自分のページにだけ答えます。Tailscale からは、その PC の持ち主のアカウントだけが入れます。LAN に開いたとき（`HOST=0.0.0.0` と `CRUNCH_ALLOWED_HOSTS`）は、ほかの PC やスマホは、先にトークンでサインインしないと使えません。それなしに、ほかの PC、スマホ、ブラウザで開いたほかのサイトから API を使えたら、教えてください。
 - **承認なしで動くコマンド**: ファイル・Web ページ・AI の返事の文で、だれも承認していないコマンドを Crunch Code 自身が動かす。
 
 ## 対象の外

@@ -35,6 +35,7 @@ import { CharacterStudio } from './characters/studio.js';
 import { MAX_SHARE_BYTES } from './characters/share.js';
 import { Push } from './push.js';
 import { TailnetGate } from './tailnet.js';
+import { SignIn, whereFrom } from './signin.js';
 import { RUN_ID } from './orchestrator/runlog.js';
 import { Equipments, EQUIP_IMAGE_DIR } from './equipments/index.js';
 import { findEquipment } from './equipments/forge.js';
@@ -1464,6 +1465,11 @@ async function route(req, res, url) {
 
 // over Tailscale, only the account that owns this machine gets in (server/tailnet.js)
 const tailnet = new TailnetGate({ users: envOf('TAILNET_USERS') || '' });
+// from anywhere else than this PC and Tailscale (a LAN): the sign-in token, kept as a cookie (server/signin.js)
+const signin = new SignIn({ dataDir: DATA_DIR });
+// the sign-in page's language: the app's own header, else the browser's first language (ja, otherwise en)
+const pageLang = (req) => (req.headers['x-crunch-lang'] ? reqLang(req) : /^\s*ja\b/i.test(String(req.headers['accept-language'] || '')) ? 'ja' : 'en');
+const SIGNIN_PATHS = (p) => p === '/signin' || p === '/api/signout' || p === '/api/signin' || p.startsWith('/api/signin/');
 
 const server = http.createServer(async (req, res) => {
   const blocked = guard(req) || (await tailnet.check(req).catch(() => [503, 'could not check the Tailscale user']));
@@ -1477,7 +1483,17 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   const url = new URL(req.url, `http://${req.headers.host}`);
-  route(req, res, url).catch((err) => {
+  // the LAN sign-in: before it, a LAN request gets only the sign-in page and POST /api/signin
+  const where = whereFrom(req);
+  const sctx = { sendJson, readJson, port: PORT, allowedHosts, host: HOST, lang: pageLang(req) };
+  const lanOut = where === 'lan' && !signin.signedIn(req);
+  if (lanOut && !(url.pathname === '/signin' || (url.pathname === '/api/signin' && req.method === 'POST'))) {
+    signin.refuse(req, res, url, sctx);
+    req.resume();
+    return;
+  }
+  const answer = SIGNIN_PATHS(url.pathname) ? signin.handle(req, res, url, where, sctx) : route(req, res, url);
+  answer.catch((err) => {
     const status = err instanceof HttpError ? err.status : 500;
     if (status === 500) console.error(err);
     // keyed errors are written in the requester's language (X-Crunch-Lang)
@@ -1545,6 +1561,8 @@ server.listen(PORT, HOST, () => {
   console.log('  ◆ CRUNCH CODE — code · combo · crunch');
   if (CONFIG_NOTE) console.log(`  ⚠ settings : ${CONFIG_NOTE}`);
   console.log(`  ▶ ${url}`);
+  // opened past this PC: another computer or phone on the LAN signs in with the token (never printed here)
+  if (!['127.0.0.1', 'localhost', '::1'].includes(String(HOST).toLowerCase())) console.log('  ▶ LAN      : another computer or phone signs in with the token in OPTIONS → DATA → LAN sign-in (open it on this PC)');
   console.log(`  ▶ model    : ${m.label} (${m.ref}) · ${usable} model(s) ready${m.provider === 'mock' ? ' — add a key in OPTIONS → MODELS' : ''}`);
   console.log(`  ▶ workspace: ${DEFAULT_WORKSPACE} (default for new sessions)`);
   console.log(`  ▶ sessions : ${store.sessions.size} saved · ${SESSIONS_DIR}`);
