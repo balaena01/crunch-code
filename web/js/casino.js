@@ -422,7 +422,7 @@ export class Casino {
 
     // what happened
     const maxRounds = (D && D.max) || (S && S.maxRounds) || 40;
-    const msg = el('div', 'cz-msg');
+    const msg = el('div', D ? 'cz-msg' : 'cz-msg cz-rule');
     if (!D) msg.textContent = t('casino.double.rule');
     else if (D.phase === 'won') msg.append(el('b', 'win', 'WIN'), document.createTextNode(` ${D.round >= maxRounds ? t('casino.double.max', { n: D.round }) : t('casino.double.won', { n: D.round })}`));
     else if (D.phase === 'draw') msg.append(el('b', 'tie', 'DRAW'), document.createTextNode(` ${t('casino.double.tie')}`));
@@ -430,27 +430,19 @@ export class Casino {
     else if (D.phase === 'collected') msg.append(el('b', 'win', `+${fmtBig(D.paid)} Cr`), document.createTextNode(` ${t('casino.double.collected')}`));
     body.appendChild(flip ? late(msg, done) : msg);
 
-    // the two buttons; with no game open, the bet to start with above them (like HOLD'EM's BUY-IN)
-    const acts = el('div', 'cz-acts');
-    const maxed = live && D.round >= maxRounds;
-    const collect = this.button(live ? `COLLECT ${fmtBig(D.pot)} Cr` : 'COLLECT', () => this.send('double', 'collect'), live ? 'main' : 'dim');
-    collect.disabled = !live;
-    let pick = null;
-    const up = this.button(live ? `DOUBLE UP → ${fmtBig(D.pot * 2)}` : 'DOUBLE UP', () => (live ? this.send('double', 'double') : pick.ok() && this.send('double', 'double', { bet: pick.value() })), live ? 'hot' : 'main');
-    up.disabled = maxed;
-    acts.append(collect, up);
-    if (live) body.appendChild(flip ? late(acts, done) : acts);
-    else {
-      const note = el('div', 'cz-note');
-      pick = this.amountPicker('double', (v, ok, why) => {
+    if (live) {
+      const acts = el('div', 'cz-acts');
+      const collect = this.button(`COLLECT ${fmtBig(D.pot)} Cr`, () => this.send('double', 'collect'), 'main');
+      const up = this.button(`DOUBLE UP → ${fmtBig(D.pot * 2)}`, () => this.send('double', 'double'), 'hot');
+      up.disabled = D.round >= maxRounds;
+      acts.append(collect, up);
+      body.appendChild(flip ? late(acts, done) : acts);
+    } else {
+      const pick = this.amountPicker('double', 'DOUBLE UP', (bet) => this.send('double', 'double', { bet }), (v, ok) => {
         head.textContent = '';
         if (ok) head.appendChild(el('span', 'cz-meta', `BET ${fmtBig(v)} Cr`));
-        up.textContent = ok ? `DOUBLE UP · ${fmtBig(v)} Cr` : 'DOUBLE UP';
-        up.disabled = !ok;
-        note.textContent = why;
       });
-      pick.paint();
-      body.append(flip ? late(pick.row, done) : pick.row, flip ? late(acts, done) : acts, note);
+      body.appendChild(flip ? late(pick, done) : pick);
     }
 
     this.yourCardEl = yourCard; // a win's coins come out of it (flipFx)
@@ -544,7 +536,12 @@ export class Casino {
       // the dealer waits at the lobby too
       const lobby = el('div', 'cz-lobby');
       lobby.append(this.dealerTag(), msg);
-      body.append(lobby, ...this.buyInPicker(head));
+      const pick = this.amountPicker('holdem', 'SIT DOWN', (buyIn) => this.send('holdem', 'start', { buyIn }), (v, ok) => {
+        const [sb, bb] = blindsOf(v);
+        head.textContent = '';
+        if (ok) head.appendChild(el('span', 'cz-meta', `BLINDS ${fmtBig(sb)}/${fmtBig(bb)}`));
+      });
+      body.append(lobby, pick);
       return;
     }
     head.append(el('span', 'cz-meta', `HAND ${H.hand} · BLINDS ${fmtBig(H.blinds[0])}/${fmtBig(H.blinds[1])}`));
@@ -701,9 +698,8 @@ export class Casino {
   // the amount a new game starts with — HOLD'EM's BUY-IN, DOUBLE UP's bet: three amounts and MAX to pick, or any
   // amount typed in: 100 Cr up to the most Cr ever held (records.peakCr; server/casino.js mayStake checks the same).
   // While the balance is below 0 no game starts (a turn that ends done clears the debt). The last amount is kept on
-  // this device. onPaint(v, ok, why) after every change (why: the line under the button — the debt, the range, the
-  // most held, or the debt this bet makes). → { row, value(), ok(), paint() }
-  amountPicker(game, onPaint) {
+  // this device. The presets sit above the field and start button, with any amount warning below them.
+  amountPicker(game, caption, onStart, onPaint) {
     const S = this.S || {};
     const presets = S.presets || [1000, 10000, 100000];
     const min = S.minBuyIn || 100;
@@ -718,16 +714,16 @@ export class Casino {
     const label = game === 'holdem' ? 'BUY-IN' : 'BET';
     let v = loadAmount(game);
     if (!inRange(v)) v = presets[0];
-    const row = el('div', 'cz-buyin');
-    row.appendChild(el('span', 'cz-lbl2', label));
+    const choices = el('div', 'cz-buyin');
+    choices.appendChild(el('span', 'cz-lbl2', label));
     const chips = presets.map((p) => {
       const b = this.button(fmtBig(p), () => set(p), 'chip');
-      row.appendChild(b);
+      choices.appendChild(b);
       return [p, b];
     });
     // MAX: the most Cr ever held
     const maxChip = this.button('MAX', () => set(peak()), 'chip');
-    row.appendChild(maxChip);
+    choices.appendChild(maxChip);
     const box = el('label', 'cz-amount');
     const input = el('input');
     input.type = 'number';
@@ -738,7 +734,12 @@ export class Casino {
     input.value = String(v);
     input.setAttribute('aria-label', t('casino.amount', { what: label }));
     box.append(input, el('small', '', 'Cr'));
-    row.appendChild(box);
+    const start = this.button(caption, () => valid(v) && onStart(v), 'main');
+    const row = el('div', 'cz-stake-row');
+    row.append(box, start);
+    const note = el('div', 'cz-note');
+    const picker = el('div', 'cz-stake');
+    picker.append(choices, row, note);
     const paint = () => {
       const top = peak();
       const dopa = this.econ.dopa;
@@ -755,7 +756,11 @@ export class Casino {
       else if (!inRange(v)) why = t('casino.range', { what: label, min: fmt(min), max: fmtBig(max) });
       else if (v > top) why = t('casino.overPeak', { what: label, n: fmtBig(top) });
       else if (left < 0) why = t('casino.debt', { n: fmtBig(left) });
-      onPaint(v, valid(v), why);
+      const ok = valid(v);
+      start.textContent = ok ? `${caption} · ${fmtBig(v)} Cr` : caption;
+      start.disabled = !ok;
+      note.textContent = why;
+      onPaint(v, ok);
     };
     this.pickPaint = paint; // the balance changed (a sync): the open picker says it again
     const set = (n) => {
@@ -770,26 +775,8 @@ export class Casino {
       if (inRange(v)) saveAmount(game, v);
       paint();
     });
-    return { row, value: () => v, ok: () => valid(v), paint };
-  }
-
-  // the lobby's BUY-IN (amountPicker); the blinds follow it. → [the amounts, the SIT DOWN button, the line under it]
-  buyInPicker(head) {
-    const acts = el('div', 'cz-acts');
-    const note = el('div', 'cz-note');
-    let pick = null;
-    const sit = this.button('SIT DOWN', () => pick.ok() && this.send('holdem', 'start', { buyIn: pick.value() }), 'main');
-    acts.appendChild(sit);
-    pick = this.amountPicker('holdem', (v, ok, why) => {
-      const [sb, bb] = blindsOf(v);
-      head.textContent = '';
-      if (ok) head.appendChild(el('span', 'cz-meta', `BLINDS ${fmtBig(sb)}/${fmtBig(bb)}`));
-      sit.textContent = ok ? `SIT DOWN · ${fmtBig(v)} Cr` : 'SIT DOWN';
-      sit.disabled = !ok;
-      note.textContent = why;
-    });
-    pick.paint();
-    return [pick.row, acts, note];
+    paint();
+    return picker;
   }
 
   // the CPU's move as a sound
