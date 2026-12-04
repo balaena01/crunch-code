@@ -1,20 +1,27 @@
 // The trailer's cut (edit.mjs): which footage is on screen when, where the camera looks at it, the hits on the beats
 // and the words, all counted in beats of the track.
 //
-// The track: 150 BPM, a beat is 0.4 s, a bar 1.6 s. Beat 0 (HIT) is where the bass comes back after the break at
-// 1:07.59 (measured on the low end: the kick's onset). The trailer starts 2 beats before it, at 1:06.79, where the
-// sound falls in pitch (about 1400 Hz down to 250 Hz over 0.8 s) with the bass still out. Further on: the bass drops
-// out at beat 52 and comes back at the drop on beat 64 (1:33.19); it drops out again at beat 100 and comes back on
-// beat 112 (1:52.39), where the end card lands. A second of the trailer is t = (beat - START) × BEAT.
-export const HIT = 67.59;
-export const BEAT = 0.4;
+// The track (152.8 s): asked for at 150 BPM, it runs a little faster: 64 beats from its last drop (2:00.84) to its
+// final hit (2:26.42) take 25.58 s, a beat of 0.3996 s (150.15 BPM). The trailer uses its last 54 s, from the end of
+// the second drop to the track's own ending (all times measured on the low end, below 150 Hz):
+//   beat 0 (HIT, 1:38.47)  the second drop's last kick, whose pitch falls (about 300 Hz to 120 Hz over 0.5 s); the
+//                          bass is out from beat 1 to about beat 13 (low end -45 to -50 dB, against -20 in a drop)
+//   beat 50 (1:58.45)      the bass drops out (-18 → -46 dB) and builds back up
+//   beat 56 (2:00.84)      the last drop: the bass comes back (-27 → -15 dB), the loudest part of the track
+//   beat 113 (2:23.70)     the bass drops out again (-26 → -42 dB)
+//   beat 120 (2:26.42)     the final hit (-47 → -16 dB): the end card
+//   beat 132.2 (2:31.3)    the last chord ends; the track is silent after it
+// The trailer starts 2 beats before beat 0 (1:37.67), on the second drop's last kicks. A second of the trailer is
+// t = (beat - START) × BEAT.
+export const HIT = 98.47;
+export const BEAT = 0.3996;
 export const START = -2; // the beat at t = 0
-export const MUSIC_START = +(HIT + START * BEAT).toFixed(3); // 66.79
+export const MUSIC_START = +(HIT + START * BEAT).toFixed(3); // 97.671
 export const at = (b) => +((b - START) * BEAT).toFixed(4);
-export const END_BEAT = 124; // the bass dips at beat 124: the picture and the music are gone by then
-export const LENGTH = at(END_BEAT); // 50.4 s
+export const END_BEAT = 132.5; // just after the track's last chord ends
+export const LENGTH = at(END_BEAT); // 53.75 s
 export const FADE = 0.8; // the picture fades to black over the last FADE seconds, the music over MUSIC_FADE
-export const MUSIC_FADE = 3.2;
+export const MUSIC_FADE = 0.3; // (the track ends by itself: this only rounds off its silence)
 
 // ── where the camera looks ──
 // A region is a part of the recorded page in its CSS px ([x, y, w, h]), or the name of a box record.mjs measured
@@ -65,26 +72,26 @@ export const SHOTS = [
   // the RAID inside the ARENA while the colours rise (take-demo: HAMMER RAID 13.5, 16 COLOR 14.5, METEOR STRIKE
   // 17.5, 256 COLOR 18.5)
   { beat: 36, boards: [{ src: 'take-demo', from: ['send', 8.2], cam: [{ look: 'arena', pad: 1.05, ...TILT_L, z: 0 }, { look: 'full', ...TILT_L, z: -300 }], ease: 'inOut' }] },
-  { beat: 40, boards: [{ src: 'take-demo', from: ['send', 11.1], cam: [{ look: 'arena', pad: 1.3, rx: -8, ry: -16, rz: 3, z: -40 }, { look: 'arena', pad: 1.05, rx: -4, ry: -10, rz: 1, z: 40 }], ease: 'inOut' }] },
-  { beat: 44, boards: [{ src: 'take-demo', from: ['send', 13.2], cam: [{ look: 'full', ...TILT_R, z: -120 }, { look: 'full', ...TILT_R, ry: -22, z: -420 }], ease: 'inOut' }] },
-  // ── the break (the bass drops out on beat 52): the BOSS comes and waits; slower and slower into the drop ──
-  { beat: 48, fx: { rgb: 10, shake: 14, red: 0.5 }, boards: [{ src: '04-boss-tension-parry', from: ['boss', -0.1], cam: [{ look: 'full', rx: 4, ry: 20, rz: -4, z: -300 }, { look: 'arena', pad: 1.4, rx: 6, ry: 10, rz: -2, z: -160 }], ease: 'out' }] },
-  { beat: 52, punch: [], boards: [{ src: '04-boss-tension-parry', from: ['boss', 1.5], speed: 0.6, cam: [{ look: 'boss', pad: 1.3, rx: -8, ry: -12, rz: 2, z: -120 }, { look: 'boss', pad: 1.05, rx: -3, ry: -4, rz: 0, z: 0 }], ease: 'inOut' }] },
+  { beat: 39, boards: [{ src: 'take-demo', from: ['send', 11.1], cam: [{ look: 'arena', pad: 1.3, rx: -8, ry: -16, rz: 3, z: -40 }, { look: 'arena', pad: 1.05, rx: -4, ry: -10, rz: 1, z: 40 }], ease: 'inOut' }] },
+  { beat: 42, boards: [{ src: 'take-demo', from: ['send', 13.2], cam: [{ look: 'full', ...TILT_R, z: -120 }, { look: 'full', ...TILT_R, ry: -22, z: -420 }], ease: 'inOut' }] },
+  // ── before the drop (the bass drops out on beat 50): the BOSS comes and waits; slower and slower into it ──
+  { beat: 44, fx: { rgb: 10, shake: 14, red: 0.5 }, boards: [{ src: '04-boss-tension-parry', from: ['boss', -0.1], cam: [{ look: 'full', rx: 4, ry: 20, rz: -4, z: -300 }, { look: 'arena', pad: 1.4, rx: 6, ry: 10, rz: -2, z: -160 }], ease: 'out' }] },
+  { beat: 48, punch: [], boards: [{ src: '04-boss-tension-parry', from: ['boss', 1.5], speed: 0.6, cam: [{ look: 'boss', pad: 1.3, rx: -8, ry: -12, rz: 2, z: -120 }, { look: 'boss', pad: 1.05, rx: -3, ry: -4, rz: 0, z: 0 }], ease: 'inOut' }] },
   // (the PARRY button: the BOSS card's lower left, about [1098, 503, 302, 43])
-  { beat: 58, punch: [], boards: [{ src: '04-boss-tension-parry', from: ['boss', 3.3], speed: [[0, 0.35], [5, 0.12]], cam: [{ look: [1090, 470, 560, 110], pad: 1.0, rx: 10, ry: 8, z: -40 }, { look: 'boss', pad: 1.5, rx: 2, ry: 2, z: -260 }], ease: 'in' }] },
-  // ── the drop, beat 64: PARRY ──
-  { beat: 64, fx: { rgb: 22, shake: 26 }, boards: [{ src: '04-boss-tension-parry', from: ['boss', 4.02], stop: [[0, 6]], cam: [{ look: 'boss', pad: 1.0, rx: 0, ry: 0, z: 80, s: 1.08 }, { look: 'full', rx: 6, ry: 16, rz: -3, z: -260 }], ease: 'out' }] },
-  { beat: 66, boards: [{ src: 'take-demo', from: ['boss', 1.55], cam: [{ look: 'arena', pad: 1.05, ...TILT_R, z: 40 }, { look: 'arena', pad: 1.2, ...TILT_R, ry: -6, z: -40 }] }] },
+  { beat: 52, punch: [], boards: [{ src: '04-boss-tension-parry', from: ['boss', 3.3], speed: [[0, 0.35], [3, 0.12]], cam: [{ look: [1090, 470, 560, 110], pad: 1.0, rx: 10, ry: 8, z: -40 }, { look: 'boss', pad: 1.5, rx: 2, ry: 2, z: -260 }], ease: 'in' }] },
+  // ── the drop, beat 56: PARRY ──
+  { beat: 56, fx: { rgb: 22, shake: 26 }, boards: [{ src: '04-boss-tension-parry', from: ['boss', 4.02], stop: [[0, 6]], cam: [{ look: 'boss', pad: 1.0, rx: 0, ry: 0, z: 80, s: 1.08 }, { look: 'full', rx: 6, ry: 16, rz: -3, z: -260 }], ease: 'out' }] },
+  { beat: 58, boards: [{ src: 'take-demo', from: ['boss', 1.55], cam: [{ look: 'arena', pad: 1.05, ...TILT_R, z: 40 }, { look: 'arena', pad: 1.2, ...TILT_R, ry: -6, z: -40 }] }] },
   // a prohibition: its warning and siren
-  { beat: 68, fx: { rgb: 12, shake: 12, red: 0.35 }, boards: [{ src: '04b-prohibition', from: 1.05, cam: [{ look: 'full', rx: 10, ry: -18, rz: 3, z: -360 }, { look: [600, 300, 1100, 620], pad: 1.0, rx: 4, ry: -8, rz: 1, z: -40 }], ease: 'out' }] },
+  { beat: 62, fx: { rgb: 12, shake: 12, red: 0.35 }, boards: [{ src: '04b-prohibition', from: 1.05, cam: [{ look: 'full', rx: 10, ry: -18, rz: 3, z: -360 }, { look: [600, 300, 1100, 620], pad: 1.0, rx: 4, ry: -8, rz: 1, z: -40 }], ease: 'out' }] },
   // the PARTY: PARTY SELECT, then the RAID
   // (05c: PARTY SELECT is open 0.6–5 s after the party mark, its panel about [272, 88, 1376, 892]; RAID START! at
   // +6.6, PHASE CLEAR at +7.6, the 16 COLOR banner at +16.6)
-  { beat: 72, boards: [{ src: '05c-party-raid-demo', from: ['party', 0.4], cam: [{ look: [272, 88, 1376, 892], pad: 1.02, ...TILT_L, z: -240 }, { look: [300, 160, 960, 540], pad: 1.0, ...TILT_L, ry: 8, z: -60 }], ease: 'out' }] },
-  { beat: 76, boards: [{ src: '05c-party-raid-demo', from: ['party', 6.3], cam: [{ look: 'arena', pad: 1.05, ...TILT_R, z: 20 }, { look: 'full', ...TILT_R, z: -300 }], ease: 'inOut' }] },
+  { beat: 68, boards: [{ src: '05c-party-raid-demo', from: ['party', 0.4], cam: [{ look: [272, 88, 1376, 892], pad: 1.02, ...TILT_L, z: -240 }, { look: [300, 160, 960, 540], pad: 1.0, ...TILT_L, ry: 8, z: -60 }], ease: 'out' }] },
+  { beat: 72, boards: [{ src: '05c-party-raid-demo', from: ['party', 6.3], cam: [{ look: 'arena', pad: 1.05, ...TILT_R, z: 20 }, { look: 'full', ...TILT_R, z: -300 }], ease: 'inOut' }] },
   // many at once: the RAID, GameMaster's chat and a working session side by side (above the words), then four
   {
-    beat: 80,
+    beat: 76,
     boards: [
       { src: '05c-party-raid-demo', from: ['party', 8.4], place: T(-610, -150, 860, 484), enter: 0, cam: [{ look: 'arena', pad: 1.1, rx: 6, ry: 22, rz: -1, z: -120 }, { look: 'arena', pad: 1.2, rx: 4, ry: 14, z: -80 }] },
       { src: '05b-gm-loot', from: 1.2, place: T(0, -190, 860, 484), enter: 1, cam: [{ look: [0, 160, 1060, 596], pad: 1.0, rx: 4, ry: 0, z: -60 }, { look: [0, 200, 1060, 596], pad: 1.0, rx: 2, ry: 0, z: -20 }] },
@@ -92,7 +99,7 @@ export const SHOTS = [
     ],
   },
   {
-    beat: 86,
+    beat: 84,
     boards: [
       { src: '05c-party-raid-demo', from: ['party', 16.2], place: T(-480, -270, 940, 528), cam: [{ look: 'full', rx: 8, ry: 14, z: -140 }, { look: 'full', rx: 6, ry: 10, z: -100 }] },
       { src: 'take-demo', from: ['send', 14.0], place: T(480, -270, 940, 528), cam: [{ look: 'full', rx: 8, ry: -14, z: -140 }, { look: 'full', rx: 6, ry: -10, z: -100 }] },
@@ -105,26 +112,26 @@ export const SHOTS = [
   // the RAID's boss in the ARENA beaten: DEFEATED! (take-demo, about 15.4 s after SEND)
   { beat: 92, boards: [{ src: 'take-demo', from: ['send', 15.1], cam: [{ look: 'arena', pad: 1.3, rx: -10, ry: -20, rz: 4, z: -120 }, { look: 'arena', pad: 1.05, rx: -6, ry: -10, rz: 2, z: 0 }], ease: 'out' }] },
   // the quick words, a bar each half: the phone, no dependencies, free and open source
-  { beat: 94, boards: [{ src: '06a-phone', from: ['send', 4.5], place: 'phone', cam: [{ look: 'full', rx: 6, ry: 22, rz: -4, z: 60, s: 1.1 }, { look: 'full', rx: 4, ry: 12, rz: -2, z: 120, s: 1.1 }] }] },
-  { beat: 96, boards: [{ src: 'take-demo', from: ['end', 0.5], cam: [{ look: 'log', pad: 1.0, rx: 8, ry: -20, rz: 2, z: -100 }, { look: 'log', pad: 1.0, rx: 6, ry: -12, rz: 1, z: -20 }] }] },
-  { beat: 98, boards: [{ src: 'tap-coins', from: 4.9, cam: [{ look: 'full', rx: -6, ry: 18, rz: -3, z: -160 }, { look: 'full', rx: -4, ry: 10, z: -60 }] }] },
-  // ── the second break: the colours rise again, slow, then faster and faster into the end card ──
-  // (07c: one take of typing, 0.5 → 7.2 s of it over the 12 beats: GREAT 1.0, AWESOME 1.5, DOPAMINE 2.5,
-  // HYPERFOCUS 4.0, ∞ FLOW STATE (RAINBOW MAX) 6.5 — just before beat 112)
-  { beat: 100, punch: [0, 2], boards: [{ src: '07c-rainbow-rise', from: 0.5, speed: 1.05, cam: [{ look: 'full', rx: 16, ry: -4, rz: 0, z: -700 }, { look: 'full', rx: 10, ry: -10, rz: 0, z: -380 }], ease: 'out' }] },
-  { beat: 104, punch: [0, 2], boards: [{ src: '07c-rainbow-rise', from: 2.18, speed: 1.5, cam: [{ look: 'arena', pad: 1.2, rx: -6, ry: 14, rz: -2, z: -40 }, { look: 'full', rx: -4, ry: 8, rz: -1, z: -160 }], ease: 'inOut' }] },
-  { beat: 108, boards: [{ src: '07c-rainbow-rise', from: 4.58, speed: [[0, 1.4], [4, 1.9]], cam: [{ look: 'combo', pad: 1.8, rx: 8, ry: -14, rz: 2, z: -60 }, { look: 'full', rx: 4, ry: -4, rz: 0, z: -40 }], ease: 'in' }] },
-  // ── beat 112: the end card over RAINBOW MAX, far back ──
-  { beat: 112, punch: [0], boards: [{ src: '07a-rainbow-hyperfocus', from: 2.2, cam: [{ look: 'full', rx: 24, ry: 0, z: -1500, s: 1.15 }, { look: 'full', rx: 20, ry: 0, z: -1650, s: 1.15 }], dim: 0.6 }] },
+  { beat: 96, boards: [{ src: '06a-phone', from: ['send', 4.5], place: 'phone', cam: [{ look: 'full', rx: 6, ry: 22, rz: -4, z: 60, s: 1.1 }, { look: 'full', rx: 4, ry: 12, rz: -2, z: 120, s: 1.1 }] }] },
+  { beat: 98, boards: [{ src: 'take-demo', from: ['end', 0.5], cam: [{ look: 'log', pad: 1.0, rx: 8, ry: -20, rz: 2, z: -100 }, { look: 'log', pad: 1.0, rx: 6, ry: -12, rz: 1, z: -20 }] }] },
+  { beat: 100, boards: [{ src: 'tap-coins', from: 4.9, cam: [{ look: 'full', rx: -6, ry: 18, rz: -3, z: -160 }, { look: 'full', rx: -4, ry: 10, z: -60 }] }] },
+  // ── the end of the drop and the break after it: the colours rise again, then faster and faster into the end card ──
+  // (07c: one take of typing, 0.5 → 7.4 s of it over the 18 beats: GREAT 1.0, AWESOME 1.5, DOPAMINE 2.5,
+  // HYPERFOCUS 4.0, ∞ FLOW STATE (RAINBOW MAX) 6.5 — about 2 beats before beat 120)
+  { beat: 102, punch: [0, 2, 4], boards: [{ src: '07c-rainbow-rise', from: 0.5, speed: 0.8, cam: [{ look: 'full', rx: 16, ry: -4, rz: 0, z: -700 }, { look: 'full', rx: 10, ry: -10, rz: 0, z: -380 }], ease: 'out' }] },
+  { beat: 108, punch: [0, 2, 4], boards: [{ src: '07c-rainbow-rise', from: 2.42, speed: 1.0, cam: [{ look: 'arena', pad: 1.2, rx: -6, ry: 14, rz: -2, z: -40 }, { look: 'full', rx: -4, ry: 8, rz: -1, z: -160 }], ease: 'inOut' }] },
+  { beat: 114, boards: [{ src: '07c-rainbow-rise', from: 4.82, speed: [[0, 1.0], [6, 1.25]], cam: [{ look: 'combo', pad: 1.8, rx: 8, ry: -14, rz: 2, z: -60 }, { look: 'full', rx: 4, ry: -4, rz: 0, z: -40 }], ease: 'in' }] },
+  // ── beat 120: the end card over RAINBOW MAX, far back ──
+  { beat: 120, punch: [0], boards: [{ src: '07a-rainbow-hyperfocus', from: 1.9, cam: [{ look: 'full', rx: 24, ry: 0, z: -1500, s: 1.15 }, { look: 'full', rx: 20, ry: 0, z: -1650, s: 1.15 }], dim: 0.6 }] },
 ];
 
 // the strong hits: a short white flash (at most 0.8, gone in under 0.2 s; three in the whole trailer), the colour
-// split and a shake. Beat 0 (the logo), beat 64 (the drop: PARRY), beat 112 (the end card)
+// split and a shake. Beat 0 (the logo), beat 56 (the drop: PARRY), beat 120 (the end card)
 export const HITS = [
   { beat: 0, flash: 0.75, len: 0.18, rgb: 26, shake: 30, burst: 1 },
   // (PARRY flashes white in the app itself: this flash is smaller)
-  { beat: 64, flash: 0.4, len: 0.14, rgb: 30, shake: 34, burst: 1 },
-  { beat: 112, flash: 0.7, len: 0.18, rgb: 24, shake: 26, burst: 1 },
+  { beat: 56, flash: 0.4, len: 0.14, rgb: 30, shake: 34, burst: 1 },
+  { beat: 120, flash: 0.7, len: 0.18, rgb: 24, shake: 26, burst: 1 },
 ];
 
 // the words (content.mjs TITLE_WORDS[lang][key]) and when they show, in beats. kind: big (the main lines), punch (a
@@ -134,22 +141,22 @@ export const TITLES = [
   { kind: 'logo', from: 0, to: 4 },
   { key: 'hook', kind: 'big', from: 4, to: 12, lineFrom: [0, 4] },
   { key: 'play', kind: 'big', from: 12, to: 20, lineFrom: [0, 2], colors: [null, '#FFE34D'] },
-  { key: 'boss', kind: 'big', from: 48, to: 63.5, y: 880 },
-  { key: 'stop', kind: 'big', from: 68, to: 72, y: 900 },
-  { key: 'party', kind: 'big', from: 72, to: 80, lineFrom: [0, 2] },
-  { key: 'gm', kind: 'big', from: 80, to: 86, lineFrom: [0, 1], y: 880 },
-  { key: 'phone', kind: 'punch', from: 94, to: 96 },
-  { key: 'zero', kind: 'punch', from: 96, to: 98 },
-  { key: 'free', kind: 'punch', from: 98, to: 100 },
-  { key: 'crunch', kind: 'big', from: 100, to: 111.75, lineFrom: [0, 4], colors: [null, '#FFE34D'] },
-  { kind: 'logo', from: 112, to: END_BEAT, end: true },
-  { key: 'play', kind: 'tag', from: 113, to: END_BEAT, lineFrom: [0, 1], colors: [null, '#FFE34D'] },
-  { key: 'url', kind: 'small', from: 114, to: END_BEAT, row: 1 },
+  { key: 'boss', kind: 'big', from: 44, to: 55.5, y: 880 },
+  { key: 'stop', kind: 'big', from: 62, to: 68, y: 900 },
+  { key: 'party', kind: 'big', from: 68, to: 76, lineFrom: [0, 2] },
+  { key: 'gm', kind: 'big', from: 76, to: 82, lineFrom: [0, 1], y: 880 },
+  { key: 'phone', kind: 'punch', from: 96, to: 98 },
+  { key: 'zero', kind: 'punch', from: 98, to: 100 },
+  { key: 'free', kind: 'punch', from: 100, to: 102 },
+  { key: 'crunch', kind: 'big', from: 102, to: 119.75, lineFrom: [0, 6], colors: [null, '#FFE34D'] },
+  { kind: 'logo', from: 120, to: END_BEAT, end: true },
+  { key: 'play', kind: 'tag', from: 121, to: END_BEAT, lineFrom: [0, 1], colors: [null, '#FFE34D'] },
+  { key: 'url', kind: 'small', from: 122, to: END_BEAT, row: 1 },
 ].map((x) => ({ ...x, from: at(x.from), to: Math.min(LENGTH, at(x.to)), ...(x.lineFrom ? { lineFrom: x.lineFrom.map((b) => b * BEAT) } : {}) }));
 
 // the drops for the words layer (titles.mjs: its flash), and the end card's start (it dims the picture)
 export const DROPS = HITS.map((h) => ({ t: at(h.beat), peak: h.flash, len: h.len }));
-export const END_AT = at(112);
+export const END_AT = at(120);
 
 // the site's loop: 8 bars of the trailer's picture (no words, no music) from beat 12 (DEMO types, SEND, the ARENA,
 // TAP, the SHOP), its last xfade seconds blended into its start

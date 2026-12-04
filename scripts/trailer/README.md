@@ -54,17 +54,19 @@ Windows grew its page file on the system drive by several GB.
    They slam in from twice their size on the beat.
 3. **ffmpeg** lays the words and the music over the camera's picture and fades both out.
 
-The cut, the camera, the hits and the words' times are in `timeline.mjs`, counted in beats of the track (150 BPM, a
-beat is 0.4 s; beat 0 is 1:07.59, where the bass comes back; the trailer starts 2 beats before it, at 1:06.79, where
-the sound falls in pitch). The words are in `content.mjs` (`TITLE_WORDS`, Japanese and English). The music is a file
-outside the repository, given on the command line:
+The cut, the camera, the hits and the words' times are in `timeline.mjs`, counted in beats of the track (about 150
+BPM: a beat is 0.3996 s, measured over 64 beats; beat 0 is 1:38.47, a kick whose pitch falls as the bass drops out;
+the drop is beat 56 and the end card's hit beat 120; the trailer starts 2 beats before beat 0, at 1:37.671, and ends
+with the track's last chord). Another track needs its own beats there: the times of its hits, measured on the low
+end. The words are in `content.mjs` (`TITLE_WORDS`, Japanese and English). The music is a file outside the
+repository, given on the command line:
 
 ```
 node scripts/trailer/edit.mjs --music <track file> --src <record.mjs --out folder> --out <folder outside the repo> --lang ja
-node scripts/trailer/edit.mjs --src <folder> --out <folder> --frames 20.3,26.5
+node scripts/trailer/edit.mjs --src <folder> --out <folder> --frames 20.3,23.2
 ```
 
-Options: `--music-start` (the second of the track the trailer starts at; default 66.79), `--version v2`,
+Options: `--music-start` (the second of the track the trailer starts at; default 97.671), `--version v3`,
 `--only trailer,loop,stills`, `--frames` (only these seconds, as PNGs: the camera, the words and both; for looking at
 a moment without making the whole trailer). It writes `trailer-<lang>-<version>.mp4` (1920×1080, 60 fps, H.264 about
 15 Mbps + AAC), `loop-<lang>-<version>.mp4` / `.webm` (the site's 12.8 s loop: 8 bars of the camera's picture, no
