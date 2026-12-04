@@ -16,6 +16,7 @@
 // also on a failure, Ctrl+C and the time limit), and the temp folder is removed.
 // Exit codes: 0 written, 1 a failure, 2 bad options, 3 the port is refused or in use, 4 no browser.
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,10 +36,15 @@ const SEND = `(() => { const i = document.getElementById('input'); i.value = '�
 // in the page (a phone): show the LOG page (a page with a BOSS opens on the ARENA page)
 const PHONE_LOG = `new Promise((r) => setTimeout(r, 1500)).then(() => { const p = document.getElementById('m-pager'); const m = document.getElementById('m-main'); if (!p || !m || !p.goPage) return false; p.goPage(1); const t = document.getElementById('transcript'); if (t) t.scrollTop = 0; return true; })`;
 // in the page: OPTIONS → MODELS scrolled so the four harness cards are at the top
+// in the page: GameMaster's LOG from its top (the task first), once its cards are drawn
+const GM_TOP = `new Promise((r) => setTimeout(r, 2500)).then(() => { const t = document.getElementById('transcript'); if (t) t.scrollTop = 0; return !!document.querySelector('#transcript .gmc'); })`;
 const HARNESS_TOP = `new Promise((r) => setTimeout(r, 2000)).then(() => { const el = [...document.querySelectorAll('*')].find((e) => e.children.length === 0 && /^連携ハーネス/.test(e.textContent.trim())); if (el) el.scrollIntoView({ block: 'start' }); return !!el; })`;
 
 // name → { file, size [w, h], phone (390 × 844, DPR 2, touch), dpr, cr (the Cr shown), setup, query, clicks, js,
-//          wait (ms), clip: none (the whole page) | { sel: css or [css…] (their union), pad, maxH } | [x, y, w, h] }
+//          wait (ms), lang (the screen's language: 'ja', the default, or 'en'), demoDir (the test project's path in
+//          the page's text is written as DEMO_DIR: the real one is in the temp folder, with the user name),
+//          clip: none (the whole page) | { sel: css or [css…] (their union), pad, maxH, cut: css (end at its bottom) }
+//                | [x, y, w, h] }
 // The ARENA pictures use ?battle= / ?boss= / ?hazard= / ?replay (docs/development.md): made-up states on the page only.
 // cr: the server's Cr is raised to this through the channel a page sends its taps' Cr on (/api/progress/ops)
 export const SHOTS = {
@@ -50,11 +56,13 @@ export const SHOTS = {
   rules: { file: 'feature-rules.png', size: [1280, 800], query: 'hazard=cmd', wait: 3000, clip: { sel: '.hz-card' }, about: "a prohibition's warning" },
   party: { file: 'feature-party.png', size: [1280, 800], query: 'party=demo', wait: 3000, clip: { sel: '#party .ps-card', maxH: 560 }, about: 'PARTY SELECT, its top part' },
   'party-select': { file: 'party-select.png', size: [1440, 960], query: 'party=demo', wait: 3000, about: 'PARTY SELECT, the whole page (docs/guide/party.md)' },
-  harness: { file: 'feature-harness.png', size: [1280, 800], query: 'options=models', js: HARNESS_TOP, wait: 1500, clip: { sel: '#options > *', maxH: 512 }, about: 'OPTIONS → MODELS: the four harness cards' },
+  harness: { file: 'feature-harness.png', size: [1280, 800], query: 'options=models', js: HARNESS_TOP, wait: 1500, clip: { sel: '#options > *', maxH: 600 }, about: 'OPTIONS → MODELS: the first four harness cards (Claude Code, Codex, Grok Build, Antigravity)' },
   queue: { file: 'feature-queue.png', size: [1280, 800], setup: 'queue', wait: 3000, about: 'prompts sent while the AI works (two queued, one told now)' },
   skills: { file: 'feature-skills.png', size: [1280, 800], query: 'guild=skills', wait: 3000, clip: { sel: '#guild > *', maxH: 386 }, about: "GUILD → SKILLS: this repository's skills" },
   equipment: { file: 'feature-equipment.png', size: [1280, 800], setup: 'equip', query: 'guild=equipments', wait: 3000, clip: { sel: '#guild > *', maxH: 425 }, about: 'GUILD → EQUIPMENTS: the GitHub equipment' },
   shop: { file: 'feature-shop.png', size: [1280, 800], query: 'econ=max', clicks: ['#btn-shop'], wait: 2500, clip: { sel: '#shop .modal-card' }, about: 'the Cr SHOP' },
+  // last: GameMaster cannot be removed, so every picture after it would have its tab
+  gamemaster: { file: 'feature-gamemaster.png', size: [1280, 1600], lang: 'en', setup: 'gm', js: GM_TOP, demoDir: true, wait: 5000, clip: { sel: 'section.log-panel', cut: '#transcript .gmc', pad: 12 }, about: "GameMaster's chat: the task, its tool lines and a child's BOSS card with its reading" },
 };
 
 function help() {
@@ -88,7 +96,8 @@ export function parseArgs(argv) {
     else o.names.push(a);
   }
   if (!Number.isInteger(o.port) || o.port < 1024 || o.port > 65535) throw new Error('--port wants a port number (1024–65535)');
-  if (!o.names.length) o.names = Object.keys(SHOTS);
+  // in the table's order (gamemaster last), whatever order they were given in
+  o.names = Object.keys(SHOTS).filter((k) => !o.names.length || o.names.includes(k));
   return o;
 }
 
@@ -127,8 +136,55 @@ function api(port) {
   };
 }
 
+// one JSON request as a page in `lang` sends it (X-Crunch-Lang: the server writes its lines in that language)
+const requestIn = (port, lang, method, p, body) =>
+  new Promise((resolve, reject) => {
+    const data = body ? Buffer.from(JSON.stringify(body)) : null;
+    const headers = { 'X-Crunch-Lang': lang, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}) };
+    const r = http.request({ host: '127.0.0.1', port, path: p, method, headers }, (res) => {
+      let b = '';
+      res.on('data', (c) => (b += c));
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(b));
+        } catch {
+          resolve(b);
+        }
+      });
+    });
+    r.on('error', reject);
+    r.setTimeout(5000, () => r.destroy(new Error('timeout')));
+    r.end(data || undefined);
+  });
+
+// GameMaster's words in its picture (server/gm/mock.js reads them from the marks: title, task, say, note, then)
+const GM_ASK = 'Fix the login bug, and add a test for it';
+const GM_MARKS = [
+  '[gm-boss]',
+  'title="login-fix"',
+  'task="Fix the login bug and add a test for it"',
+  'say="I made a session for it and sent the task. I will read its report when it ends."',
+  'note="Runs only the tests, in its own folder|Writes nothing outside the folder"',
+  'then="It waits for you: it wants to run npm test in its own folder. My reading is on the card."',
+].join(' ');
+
 // setups: build a state, return the session to open (its id) or ''
 const SETUPS = {
+  // GameMaster (the mock) makes a session and sends it a task; the session stops at the SHELL DRAGON (npm test), the
+  // notice wakes GameMaster, and it writes its reading on the card. Ends when that card has the reading and no turn runs.
+  async gm({ a, port }) {
+    const en = (method, p, body) => requestIn(port, 'en', method, p, body);
+    const st = await en('POST', '/api/gm/start', { modelRef: 'mock/mock-agent' });
+    const id = st && st.session && st.session.id;
+    if (!id) throw new Error(`could not start GameMaster: ${JSON.stringify(st).slice(0, 200)}`);
+    await en('POST', `/api/sessions/${id}/turn`, { content: `${GM_ASK} ${GM_MARKS}`, display: { text: GM_ASK } });
+    for (const end = Date.now() + 60000; Date.now() < end; await sleep(400)) {
+      const kid = ((await request(port, 'GET', '/api/sessions')).sessions || []).find((s) => s.gmBy && s.title === 'login-fix');
+      const noted = kid && ((await a.meta(kid.id)).pendings || []).some((p) => p.gmNote);
+      if (noted && !(await a.meta(id)).running) return id;
+    }
+    throw new Error('GameMaster did not write its reading on the card within 60 s');
+  },
   // a turn that stops at the SHELL DRAGON (the mock's run_command npm test), after list_dir, read_file and a workflow
   async work({ a, ws }) {
     const id = await a.session(ws, 'ログイン画面のバグを直して、テストも足して\nエラーの文言はやさしい日本語でお願い');
@@ -163,6 +219,25 @@ const SETUPS = {
   },
 };
 
+// the made-up folder a picture shows instead of the test project's real path (demoDir)
+const DEMO_DIR = '~/projects/crunch-demo';
+// in the page: every text that holds one of the paths gets DEMO_DIR instead (the paths: the test project, both slash
+// styles; any case) → how many texts changed
+const demoDirJs = (paths) => `(() => {
+  const paths = ${JSON.stringify(paths)}.map((p) => p.toLowerCase());
+  let n = 0;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+    let v = t.nodeValue;
+    for (const p of paths) for (let i = v.toLowerCase().indexOf(p); i >= 0; i = v.toLowerCase().indexOf(p, i + ${JSON.stringify(DEMO_DIR)}.length)) v = v.slice(0, i) + ${JSON.stringify(DEMO_DIR)} + v.slice(i + p.length);
+    if (v !== t.nodeValue) {
+      t.nodeValue = v;
+      n++;
+    }
+  }
+  return n;
+})()`;
+
 // in the page: the clip's rectangle (CSS pixels) from its spec
 const clipJs = (spec) => `(() => {
   const spec = ${JSON.stringify(spec)};
@@ -173,6 +248,11 @@ const clipJs = (spec) => `(() => {
   let x = Math.min(...rs.map((r) => r.left)) - pad, y = Math.min(...rs.map((r) => r.top)) - pad;
   let w = Math.max(...rs.map((r) => r.right)) + pad - x, h = Math.max(...rs.map((r) => r.bottom)) + pad - y;
   x = Math.max(0, x); y = Math.max(0, y);
+  if (spec.cut) {
+    const end = document.querySelector(spec.cut);
+    if (!end) return null;
+    h = Math.min(h, end.getBoundingClientRect().bottom + 14 - y);
+  }
   w = Math.min(w, innerWidth - x); h = Math.min(spec.maxH || h, h, innerHeight - y);
   return [x, y, w, h].map((v) => Math.round(v));
 })()`;
@@ -284,7 +364,7 @@ export async function main(argv = process.argv.slice(2)) {
           if (s.dpr) await page.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: s.dpr, mobile: false });
           await page.go(`${base}/api/config`);
           await sleep(300);
-          await page.eval(`localStorage.setItem(${JSON.stringify(LANG_KEY)}, 'ja'); true`);
+          await page.eval(`localStorage.setItem(${JSON.stringify(LANG_KEY)}, ${JSON.stringify(s.lang || 'ja')}); true`);
           await page.go(`${base}/${s.query ? `?${s.query}` : ''}${hash ? `#${hash}` : ''}`);
           for (let i = 0; i < 50; i++) {
             if (await page.eval(`document.readyState === 'complete' && !!document.getElementById('input')`).catch(() => false)) break;
@@ -296,6 +376,8 @@ export async function main(argv = process.argv.slice(2)) {
           }
           if (s.js) await page.eval(s.js);
           await sleep(s.wait || 1500);
+          // before the clip: a shorter path can make a line shorter
+          if (s.demoDir) await page.eval(demoDirJs([server.ws, server.ws.replace(/\\/g, '/')]));
           let clip = null;
           if (Array.isArray(s.clip)) clip = s.clip;
           else if (s.clip) {
