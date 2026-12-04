@@ -76,7 +76,7 @@ Run the **Claude Code**, **Codex**, **Grok Build** and **Gemini CLI** installed 
     - The values used: those since the current window started (reset time − the window's length), after the value last went down (a reset), within a recent span (2 hours for a 5-hour window, 9.6 hours for a 1-day window, 24 hours for a 1-week window and for a window with no length). The rate is the least-squares slope of those values.
     - With too few values (fewer than 3 points, or less than a quarter of that span), there is no forecast: "No forecast: not enough values yet (needs 3 points over 6 h)". It is not shown for request counts of free models or for `x-ratelimit-*` windows.
   - **RAID**: a model whose window is at 90% or more (for Claude Code's "1-week window (Fable)", only the Fable models) comes last in automatic assignment. It is used only when there is no other candidate. PARTY SELECT's suggestion shows "near its limit 92%". Only the last value read is used (within 45 minutes: the server's automatic record runs every 30 minutes and skips agents the page read in the last 15 minutes).
-- **Image generation**: Codex and Grok Build have built-in image generation (`image_gen`) (Grok needs a sign-in plus SuperGrok or X Premium+). Gemini CLI has it not built in, but through the nanobanana extension (needs a Gemini API key). The images made show in the LOG.
+- **Image generation**: Codex and Grok Build have built-in image generation (`image_gen`) (Grok needs a sign-in plus SuperGrok or X Premium+). Antigravity (trial) also has a built-in `generate_image`. Gemini CLI has it not built in, but through the nanobanana extension (needs a Gemini API key). The images made show in the LOG.
 
 ### Trial AIs (run over ACP)
 
@@ -262,9 +262,14 @@ To save battery, when no sound plays for 10 seconds, the app pauses its sound sy
 
 ## Making characters (GUILD → CHARACTERS)
 
-You can pick the character (mascot) that shows in cut-ins, as the face next to the input box, and as heroes in the arena. 夜汐くじら (Kujira) and エレナ (Elena) are there from the start. You can add your own characters too, drawn by an AI (Codex, Grok Build, Gemini CLI).
+You can pick the character (mascot) that shows in cut-ins, as the face next to the input box, and as heroes in the arena. 夜汐くじら (Kujira) and エレナ (Elena) are there from the start. You can add your own characters too, drawn by an AI (Codex, Grok Build, Antigravity, Gemini CLI).
 
 - "New character" makes a session just for making a character. In the studio above the LOG you go SETTINGS → TRIAL → FULL → REVIEW → DONE. The pictures drawn flow in the LOG, and in the arena it goes on as a RAID where one picture is one member.
+- You pick the drawing AI in the studio's "Drawing AI". The order is Codex → Grok Build → Antigravity → Gemini CLI. An AI that is not installed or not signed in cannot be picked (the reason shows next to it).
+  - Antigravity (trial): it draws with its own image generation (`generate_image`). Antigravity hands the job to a drawing helper (a subagent) and saves a JPEG in `~/.gemini/antigravity-cli/brain/<conversation id>/`. Crunch Code turns it into a PNG in the character's folder. The reference images go both attached and as file paths (given to `generate_image`; 3 at most). It is used only when you pick it. Checked with the real agy 1.5.24 (2026-12-04).
+  - Gemini CLI: needs the nanobanana extension and a Gemini API key.
+- The pictures' background: Codex draws on a transparent background. The AIs whose pictures have no transparency (Grok Build, Antigravity, Gemini CLI) are asked for one background colour the character does not use (magenta or green), and to keep the character away from the picture's edges. When the picture is imported, that background is taken out, and so is a checkerboard (grey and white squares) an AI paints when it means "transparent". A character touching the picture's edge is not cut from there.
+  - A picture whose background did not come out shows "background left" on the review board. A picture where almost nothing was left after the background was taken out shows "almost nothing left after the background was taken out". Both turn yellow and are also said at the end of the turn. Draw them again with "redraw".
 - Draw-off: when two AIs can draw, each draws one trial picture side by side, and the one you like draws the full set.
 - The AI is allowed only to draw and to read (it writes only inside that character's folder).
 - Who fights as which character: RAID heroes can be drawn as different characters per company or per model (for example Claude Code as Kujira, Codex as your own character).

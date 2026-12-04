@@ -15,4 +15,4 @@ Pixel art rules:
 - Limited palette: at most 32 colors, with clear light and shadow steps (cel-style shading).
 - A 1-pixel dark outline around the character (very dark navy, never pure black).
 - Strong lightness contrast between hair, skin and clothes, so the character still reads when turned black and white.
-- Background: completely transparent (real alpha). Do not draw any background colour, gradient, vignette, glow, halo or light panel; the pixels around the character stay fully transparent. No floor, no scenery, no frame, no text, no effects, no speed lines.
+- {{BACKGROUND}}

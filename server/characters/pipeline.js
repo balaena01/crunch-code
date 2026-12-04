@@ -62,9 +62,30 @@ export function loadSheet(dir) {
   return { dir, sheet: readJSON(f) };
 }
 
-export function promptFor(asset, sheet, note) {
+// the background each template asks for ({{BACKGROUND}}). 'transparent': real alpha (Codex returns a PNG with it).
+// 'flat': one flat colour the character does not use, for a backend whose picture has no transparency (Grok Build,
+// Antigravity: JPEG; Gemini CLI's nanobanana): asked for "transparent", such an AI may paint a grey-and-white
+// checkerboard, a gradient or a floor instead, and a character touching the edge is cut there (maskOf)
+const KEY_COLOUR = 'one flat, solid colour that the character does not use: pure magenta #FF00FF (pure green #00FF00 instead if the character has any magenta, pink or purple). Every background pixel is exactly that one colour';
+const NO_FAKE = 'Never draw a checkerboard (grey-and-white squares that stand for transparency), a gradient, vignette, glow, halo, shadow, floor or texture';
+const BACKGROUNDS = {
+  transparent: {
+    cutin: 'Background: completely transparent (real alpha). Do not draw any background colour, gradient, vignette, glow, halo or light panel; the pixels around the character stay fully transparent. No floor, no scenery, no frame, no text, no effects, no speed lines.',
+    arena: 'Background: completely transparent (real alpha) in every cell. Do not draw any background colour, gradient, vignette, glow, halo, aura, light panel or shadow behind or around the character; the pixels between the character and the cell edges stay fully transparent. No floor, no scenery, no text, no grid lines, no frame numbers.',
+    portrait: 'Background: completely transparent (real alpha) in every cell. Do not draw any background colour, gradient, vignette, glow, halo or light panel; the pixels around the head stay fully transparent. No text.',
+  },
+  flat: {
+    cutin: `Background: ${KEY_COLOUR}. ${NO_FAKE}. Keep the whole character inside the picture with background showing on every side: nothing touches the picture's edges. No scenery, no frame, no text, no effects, no speed lines.`,
+    arena: `Background: ${KEY_COLOUR}, the same in every cell. ${NO_FAKE}. Keep each frame's character inside its cell with background showing on every side: nothing touches a cell edge or the picture's edges. No scenery, no text, no grid lines, no frame numbers.`,
+    portrait: `Background: ${KEY_COLOUR}, the same in every cell. ${NO_FAKE}. Keep each head inside its cell with background showing on every side: nothing touches a cell edge or the picture's edges. No text.`,
+  },
+};
+
+// background: 'transparent' (the default) or 'flat' (BACKGROUNDS)
+export function promptFor(asset, sheet, note, { background = 'transparent' } = {}) {
   const DETAILS = (sheet.details || []).map((d, i) => `${i + 1}. ${d}`).join('\n') || '(none: follow the reference images)';
-  const vars = { NAME: sheet.romaji ? `${sheet.romaji} (${sheet.name})` : sheet.name, LOOK: sheet.look, PERSONALITY: sheet.personality, NOTES: sheet.notes, ATTACK: sheet.attack, SKILL: sheet.skill, DETAILS };
+  const bg = BACKGROUNDS[background] || BACKGROUNDS.transparent;
+  const vars = { NAME: sheet.romaji ? `${sheet.romaji} (${sheet.name})` : sheet.name, LOOK: sheet.look, PERSONALITY: sheet.personality, NOTES: sheet.notes, ATTACK: sheet.attack, SKILL: sheet.skill, DETAILS, BACKGROUND: asset === 'portrait' ? bg.portrait : asset.startsWith('cutin-') ? bg.cutin : bg.arena };
   let body;
   if (asset === 'portrait') {
     const FACES_TEXT = FACES.map(([k, d], i) => `${i + 1}. ${(sheet.faces && sheet.faces[k]) || d}`).join('\n');
@@ -101,21 +122,23 @@ export function latestRaw(dir, asset) {
 
 
 // the instructions around an asset's prompt: draw, check against the checklist and the references,
-// redraw up to 3 times, save. save: how the picture is kept (copy it to a path, or name it on a FINAL line)
-export function jobPrompt({ asset, sheet, note = '', save, extra = [] }) {
+// redraw up to 3 times, save. save: how the picture is kept (copy it to a path, or name it on a FINAL line).
+// background: 'transparent' or 'flat' (the backend's: server/characters/backends.js)
+export function jobPrompt({ asset, sheet, note = '', save, extra = [], background = 'transparent' }) {
+  const flat = background === 'flat';
   return [
     'You are making a game asset for Crunch Code. Use your built-in image generation tool to generate the image described by the prompt below.',
-    'The attached images are reference images of the character (not edit targets): match the character design exactly. Ask for a transparent background.',
+    `The attached images are reference images of the character (not edit targets): match the character design exactly. ${flat ? 'Ask for the flat one-colour background described in the prompt (pure magenta, or pure green), never a checkerboard that stands for transparency, and keep the character away from the edges.' : 'Ask for a transparent background.'}`,
     ...extra,
     '',
-    'CHECK YOUR IMAGE BEFORE YOU SAVE IT. After each generation, open the generated image and look at it closely next to the reference images. Go through the checklist under "Details that must match" item by item: zoom in on every accessory and pattern, count stripes and rings, and compare the colour, direction, shape and position of each part with the reference images themselves (the checklist is the minimum, not the whole list). Also check the pose, the framing, the facing and the transparent background asked for in the prompt.',
+    `CHECK YOUR IMAGE BEFORE YOU SAVE IT. After each generation, open the generated image and look at it closely next to the reference images. Go through the checklist under "Details that must match" item by item: zoom in on every accessory and pattern, count stripes and rings, and compare the colour, direction, shape and position of each part with the reference images themselves (the checklist is the minimum, not the whole list). Also check the pose, the framing, the facing and ${flat ? 'the flat one-colour background asked for in the prompt (no checkerboard, no gradient or floor, nothing touching the edges)' : 'the transparent background asked for in the prompt'}.`,
     'If any item is wrong, generate again and name the exact correction in the new image prompt (for example "the scarf has exactly three cyan stripes in each group"). Make at most 3 generations in total and keep the one that passes the most items.',
     save,
     'Reply with the saved path, the pixel size, how many generations you made, and then one line per checklist item in the form "N. OK", "N. WRONG: what is still off", or "N. SKIP: not in the frame" for an item this framing does not show at all (for example boots in a bust). Never SKIP an item that is visible, even partly: check what is visible.',
     ...(asset.startsWith('cutin-') && (sheet.compare || []).length ? [boxAsk(sheet)] : []),
     '',
     'PROMPT:',
-    promptFor(asset, sheet, note),
+    promptFor(asset, sheet, note, { background }),
   ].join('\n');
 }
 
@@ -135,8 +158,11 @@ export function inputsFor(dir, sheet, asset) {
 export function wrongLines(report) {
   if (!report || !fs.existsSync(report)) return null;
   const own = fs.readFileSync(report, 'utf8').split('\n').map((l) => l.trim()).filter((l) => /WRONG/i.test(l));
-  // plus what the side-by-side count found (countCheck), when it ran
-  return [...own, ...countIssues(report.replace(/\.check\.txt$/, '.count.txt'))];
+  // plus what the side-by-side count found (countCheck), when it ran, and whether the background came out
+  // (noteBackdrop: <raw>.bg.txt)
+  const bg = report.replace(/\.check\.txt$/, '.bg.txt');
+  const backdrop = fs.existsSync(bg) ? fs.readFileSync(bg, 'utf8').split('\n').map((l) => l.trim()).filter((l) => /^BG\. WRONG/.test(l)) : [];
+  return [...backdrop, ...own, ...countIssues(report.replace(/\.check\.txt$/, '.count.txt'))];
 }
 
 // draw assets with a backend, at most `jobs` at a time.
@@ -164,6 +190,8 @@ export async function generate({ dir, sheet, assets, backend, note = '', jobs = 
         error = String((err && err.message) || err);
       }
       const ok = fs.existsSync(file);
+      // whether the background comes out of this picture (shown with the self-check's lines)
+      if (ok) noteBackdrop(file, asset);
       const res = { asset, ok, file, report, wrong: wrongLines(report), secs: Math.round((Date.now() - t0) / 1000), error: ok ? '' : error || 'no image was saved' };
       results.push(res);
       onDone(res);
@@ -325,20 +353,22 @@ export async function locate({ dir, sheet, assets, backend, signal }) {
 const px = (img, x, y) => (y * img.width + x) * 4;
 
 // opaque = the character. Real alpha if the image has it, else the background colour seen from the edges
-// Which pixels belong to the character. Start from the alpha channel when the image has one (else
-// everything), then grow the background in through smooth colour changes, starting from the image border
+// (backdropMask: a picture with no transparency, also a checkerboard, a key colour and a character at the border).
+// Which pixels belong to the character. Start from the alpha channel when the image has one, then grow the
+// background in through smooth colour changes, starting from the image border
 // and, for a sprite sheet, from the lines between its cells (where no character should be). A flat
 // backdrop, a gradient or a soft glow changes little from pixel to pixel; the character's outline is a
 // sharp step, so the growth stops there and colours inside the character survive. This also catches a
 // backdrop drawn on an image that does have transparency around it (the image AI sometimes does that).
-function maskOf(img, { cols = 1, rows = 1 } = {}) {
+export function maskOf(img, { cols = 1, rows = 1 } = {}) {
   const { width: w, height: h, data } = img;
   let clear = 0;
   for (let i = 3; i < data.length; i += 4) if (data[i] < 128) clear++;
   const mask = new Uint8Array(w * h);
   const alpha = clear > w * h * 0.05;
-  if (alpha) for (let i = 0; i < w * h; i++) mask[i] = data[i * 4 + 3] >= 128 ? 1 : 0;
-  else mask.fill(1);
+  // no transparency (a JPEG, an opaque PNG): backdropMask
+  if (!alpha) return backdropMask(img);
+  for (let i = 0; i < w * h; i++) mask[i] = data[i * 4 + 3] >= 128 ? 1 : 0;
   const step = (p, q) => Math.abs(data[p] - data[q]) + Math.abs(data[p + 1] - data[q + 1]) + Math.abs(data[p + 2] - data[q + 2]);
   const stack = [];
   // Seeds, one cell edge at a time. Without alpha the backdrop is everywhere, so the image border is enough.
@@ -377,6 +407,155 @@ function maskOf(img, { cols = 1, rows = 1 } = {}) {
     if (y < h - 1) stack.push(i + w, i);
   }
   return mask;
+}
+
+const STEP_MAX = 26; // the colour step (r + g + b) the growth goes through: a backdrop changes less, an outline more
+
+// A picture with no transparency: which pixels are the backdrop, seen from the picture's border. Grok Build and
+// Antigravity return JPEG, and an image AI asked for "transparent" may paint a checkerboard or a gradient instead.
+//   1. the border's colours, in groups (colours within 40 of each other): the biggest group is the backdrop colour.
+//      A border pixel is a seed when a walk along the border reaches it from that colour through small steps (a
+//      gradient changes little from pixel to pixel), so a character touching the border is no seed. When no group
+//      covers a fifth of the border, every border pixel is a seed (as before)
+//   2. a checkerboard (the two biggest groups alternate 12 times or more along the border): a step between two
+//      colours of that pair does not stop the growth
+//   3. a key colour (the backdrop is pure magenta or pure green, what the flat-background words ask for): every
+//      pixel near it goes, also in holes the growth cannot reach (between an arm and the body), then a one-pixel
+//      fringe tinted towards it next to the backdrop (JPEG blurs the edge)
+//   4. the growth from the seeds through steps of at most STEP_MAX (or inside the checkerboard's pair)
+function backdropMask(img) {
+  const { width: w, height: h, data } = img;
+  const mask = new Uint8Array(w * h).fill(1);
+  const diff = (p, c) => Math.abs(data[p] - c[0]) + Math.abs(data[p + 1] - c[1]) + Math.abs(data[p + 2] - c[2]);
+  const step = (p, q) => Math.abs(data[p] - data[q]) + Math.abs(data[p + 1] - data[q + 1]) + Math.abs(data[p + 2] - data[q + 2]);
+  // the border, once around
+  const ring = [];
+  for (let x = 0; x < w; x++) ring.push(x);
+  for (let y = 1; y < h; y++) ring.push(y * w + w - 1);
+  for (let x = w - 2; x >= 0; x--) ring.push((h - 1) * w + x);
+  for (let y = h - 2; y >= 1; y--) ring.push(y * w);
+  const N = ring.length;
+  // its colours in groups (bins of 16 levels a channel, then bins within 40 of a bigger group's colour join it)
+  const bins = new Map();
+  for (const i of ring) {
+    const p = i * 4;
+    const k = ((data[p] >> 4) << 8) | ((data[p + 1] >> 4) << 4) | (data[p + 2] >> 4);
+    const b = bins.get(k) || { n: 0, r: 0, g: 0, b: 0 };
+    b.n++;
+    b.r += data[p];
+    b.g += data[p + 1];
+    b.b += data[p + 2];
+    bins.set(k, b);
+  }
+  const groups = [];
+  for (const b of [...bins.values()].sort((x, y) => y.n - x.n)) {
+    const c = [b.r / b.n, b.g / b.n, b.b / b.n];
+    const g = groups.find((x) => Math.abs(x.c[0] - c[0]) + Math.abs(x.c[1] - c[1]) + Math.abs(x.c[2] - c[2]) <= 40);
+    if (g) g.n += b.n;
+    else groups.push({ c, n: b.n });
+  }
+  groups.sort((x, y) => y.n - x.n);
+  const [A, B] = groups;
+  const near = (p, c) => diff(p, c) <= 48;
+  // a checkerboard: the two biggest groups alternate along the border
+  let pair = null;
+  if (A && B && A.n + B.n >= N * 0.7 && B.n >= N * 0.15) {
+    let flips = 0;
+    let last = '';
+    for (const i of ring) {
+      const s = near(i * 4, A.c) ? 'a' : near(i * 4, B.c) ? 'b' : '';
+      if (s && last && s !== last) flips++;
+      if (s) last = s;
+    }
+    if (flips >= 12) pair = [A.c, B.c];
+  }
+  // inside the pair: every channel between the two colours, with 24 to spare (JPEG blurs the squares' edges)
+  const inPair = (p) => !!pair && [0, 1, 2].every((k) => data[p + k] >= Math.min(pair[0][k], pair[1][k]) - 24 && data[p + k] <= Math.max(pair[0][k], pair[1][k]) + 24);
+  // seeds: the border pixels reached along the border from the backdrop colour (both ways, around twice)
+  const seed = new Uint8Array(N);
+  if (!A || A.n < N * 0.2) seed.fill(1);
+  else {
+    for (let j = 0; j < N; j++) if (near(ring[j] * 4, A.c) || inPair(ring[j] * 4)) seed[j] = 1;
+    const join = (a, b) => {
+      if (!seed[a] && seed[b] && (step(ring[a] * 4, ring[b] * 4) <= STEP_MAX || (inPair(ring[a] * 4) && inPair(ring[b] * 4)))) seed[a] = 1;
+    };
+    for (let j = 1; j < 2 * N; j++) join(j % N, (j - 1) % N);
+    for (let j = 2 * N - 2; j >= 0; j--) join(j % N, (j + 1) % N);
+  }
+  const stack = [];
+  for (let j = 0; j < N; j++) if (seed[j]) stack.push(ring[j], -1);
+  while (stack.length) {
+    const from = stack.pop();
+    const i = stack.pop();
+    if (!mask[i]) continue;
+    if (from >= 0 && step(i * 4, from * 4) > STEP_MAX && !(inPair(i * 4) && inPair(from * 4))) continue;
+    mask[i] = 0;
+    const x = i % w;
+    const y = (i / w) | 0;
+    if (x > 0) stack.push(i - 1, i);
+    if (x < w - 1) stack.push(i + 1, i);
+    if (y > 0) stack.push(i - w, i);
+    if (y < h - 1) stack.push(i + w, i);
+  }
+  // a key colour: the backdrop's own shade of it (an AI's "magenta" may be 250, 8, 246)
+  const key = A && A.n >= N * 0.4 ? (A.c[0] >= 170 && A.c[2] >= 170 && A.c[1] <= 100 && Math.abs(A.c[0] - A.c[2]) <= 80 ? 'magenta' : A.c[1] >= 170 && A.c[0] <= 110 && A.c[2] <= 110 ? 'green' : null) : null;
+  if (key) {
+    for (let i = 0; i < w * h; i++) if (mask[i] && diff(i * 4, A.c) <= 120) mask[i] = 0;
+    const tinted = key === 'magenta' ? (p) => data[p] - data[p + 1] > 50 && data[p + 2] - data[p + 1] > 50 : (p) => data[p + 1] - data[p] > 50 && data[p + 1] - data[p + 2] > 50;
+    const fringe = [];
+    for (let i = 0; i < w * h; i++) {
+      if (!mask[i] || !tinted(i * 4)) continue;
+      const x = i % w;
+      const y = (i / w) | 0;
+      if ((x > 0 && !mask[i - 1]) || (x < w - 1 && !mask[i + 1]) || (y > 0 && !mask[i - w]) || (y < h - 1 && !mask[i + w])) fringe.push(i);
+    }
+    for (const i of fringe) mask[i] = 0;
+  }
+  return mask;
+}
+
+// ── did the backdrop come out? ──────────────────────────────────────────
+// The picture's outer band (6 % of its shorter side, at least 4 px) should be nearly all backdrop after the mask. A
+// side still more than 35 % covered counts; two such sides, or more than half of the whole band, mean the backdrop
+// is still there (a character touching one edge, like a bust cut at the bottom, is one side). Less than 1.5 % of the
+// picture left means the growth went into the character (a backdrop close to its outline colour).
+// → lines in the form of the self-check's ("BG. WRONG (…): …"); [] when it came out
+export function backdropIssues(img, mask) {
+  const { width: w, height: h } = img;
+  const b = Math.max(4, Math.round(Math.min(w, h) * 0.06));
+  const pct = (f) => `${Math.round(f * 100)}%`;
+  const count = (x0, y0, x1, y1) => {
+    let on = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) on += mask[y * w + x];
+    return { on, n: Math.max(1, (x1 - x0) * (y1 - y0)) };
+  };
+  const parts = { top: count(0, 0, w, b), bottom: count(0, h - b, w, h), left: count(0, b, b, h - b), right: count(w - b, b, w, h - b) };
+  const band = Object.values(parts).reduce((s, p) => ({ on: s.on + p.on, n: s.n + p.n }), { on: 0, n: 0 });
+  const covered = Object.entries(parts).filter(([, p]) => p.on / p.n > 0.35);
+  let all = 0;
+  for (let i = 0; i < w * h; i++) all += mask[i];
+  const out = [];
+  if (covered.length >= 2 || band.on / band.n > 0.5) out.push(`BG. WRONG (background left): the background is still there around the picture (outer band ${pct(band.on / band.n)} covered; ${covered.map(([k, p]) => `${k} ${pct(p.on / p.n)}`).join(', ') || '—'}). Redraw it on one flat colour, or with real transparency.`);
+  if (all < w * h * 0.015) out.push(`BG. WRONG (character lost): almost nothing was left after the background was taken out (${pct(all / (w * h))} of the picture): the background is probably close to the character's outline colour. Redraw it on one flat colour the character does not use.`);
+  return out;
+}
+
+// how an asset's picture is split into cells (a sprite sheet: the arena 3×2, the portrait 3×3)
+export const gridOf = (asset) => (asset === 'portrait' ? { cols: 3, rows: 3 } : String(asset).startsWith('arena-') ? { cols: 3, rows: 2 } : { cols: 1, rows: 1 });
+
+// the backdrop check of one raw picture, kept next to it (<raw>.bg.txt) for wrongLines; when the backdrop came out
+// there is no such file. img / mask: when the caller has them already (importCharacter)
+export function noteBackdrop(file, asset, img = null, mask = null) {
+  const out = file.replace(/\.png$/, '.bg.txt');
+  try {
+    const im = img || decodePNG(fs.readFileSync(file));
+    const lines = backdropIssues(im, mask || maskOf(im, gridOf(asset)));
+    if (lines.length) fs.writeFileSync(out, `${lines.join('\n')}\n`);
+    else fs.rmSync(out, { force: true });
+    return lines;
+  } catch {
+    return [];
+  }
 }
 
 // the size of one art pixel in image pixels: colour edges line up on a grid of that size
@@ -601,6 +780,7 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
     if (!f) continue;
     const img = decodePNG(fs.readFileSync(f));
     const mask = maskOf(img);
+    const bgLeft = noteBackdrop(f, `cutin-${k}`, img, mask).length;
     const g = pixelSize(img, mask);
     let art = downsample(img, mask, g.p, g.phase, 0, 0, img.width, img.height);
     const b = bbox(art);
@@ -610,7 +790,7 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
     fs.writeFileSync(path.join(outDir, `cutin-${k}.png`), encodePNG(art));
     manifest.cutins[k] = `cutin-${k}.png`;
     const parts = compareSheet(dir, sheet, f, img, path.join(dir, 'compare', `cutin-${k}.png`));
-    report.push(`cutin-${k}: ${path.basename(f)} ${img.width}×${img.height} → ${art.width}×${art.height} art px (pixel ${g.p}px, grid fit ${(g.score * 100) | 0}%, ${colors} colours) · ${parts ? `compare: ${parts} parts` : 'compare: no boxes (run locate)'}`);
+    report.push(`cutin-${k}: ${path.basename(f)} ${img.width}×${img.height} → ${art.width}×${art.height} art px (pixel ${g.p}px, grid fit ${(g.score * 100) | 0}%, ${colors} colours) · ${parts ? `compare: ${parts} parts` : 'compare: no boxes (run locate)'}${bgLeft ? ' · BACKGROUND LEFT (redraw)' : ''}`);
     previews.push({ kind: 'cutin', name: k, art });
   }
 
@@ -621,6 +801,7 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
     if (!f) continue;
     const img = decodePNG(fs.readFileSync(f));
     const mask = maskOf(img, { cols: 3, rows: 2 });
+    const bgLeft = noteBackdrop(f, `arena-${a.name}`, img, mask).length;
     const cw = img.width / 3, ch = img.height / 2;
     const heights = [];
     for (let i = 0; i < a.frames; i++) {
@@ -642,7 +823,7 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
       const b = bbox(art);
       got.push(b ? { art: crop(art, b), b } : null);
     }
-    frames.push({ a, got, file: path.basename(f), g, size: `${img.width}×${img.height}` });
+    frames.push({ a, got, file: path.basename(f), g, size: `${img.width}×${img.height}`, bgLeft });
   }
   if (frames.length) {
     reducePalette(frames.flatMap((F) => F.got.filter(Boolean).map((x) => x.art)), 24);
@@ -672,7 +853,7 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
         blit(im, tile, dx, dy);
         blit(tile, sheetImg, i * cell, r * cell);
       });
-      report.push(`arena-${a.name}: ${F.file} ${F.size} → ${F.got.filter(Boolean).length}/${a.frames} frames (1 art pixel = ${F.g.p.toFixed(1)}px)`);
+      report.push(`arena-${a.name}: ${F.file} ${F.size} → ${F.got.filter(Boolean).length}/${a.frames} frames (1 art pixel = ${F.g.p.toFixed(1)}px)${F.bgLeft ? ' · BACKGROUND LEFT (redraw)' : ''}`);
     });
     fs.writeFileSync(path.join(outDir, 'arena.png'), encodePNG(sheetImg));
     const stand = (frames.find((F) => F.a.name === 'idle') || frames[0]).got.filter(Boolean).map((x) => x.art.height).sort((p, q) => p - q);
@@ -689,6 +870,7 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
   if (pf) {
     const img = decodePNG(fs.readFileSync(pf));
     const mask = maskOf(img, { cols: 3, rows: 3 });
+    const bgLeft = noteBackdrop(pf, 'portrait', img, mask).length;
     const cw = img.width / 3, ch = img.height / 3;
     const hs = [];
     const cells = [];
@@ -729,7 +911,7 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
       fs.writeFileSync(path.join(outDir, 'portrait.png'), encodePNG(strip));
       manifest.portrait = { file: 'portrait.png', cell: c, faces: FACES.map(([k]) => k) };
       previews.push({ kind: 'portrait', name: 'portrait', art: strip });
-      report.push(`portrait: ${path.basename(pf)} ${img.width}×${img.height} → ${ok.length}/${FACES.length} faces (1 art pixel = ${p.toFixed(1)}px)`);
+      report.push(`portrait: ${path.basename(pf)} ${img.width}×${img.height} → ${ok.length}/${FACES.length} faces (1 art pixel = ${p.toFixed(1)}px)${bgLeft ? ' · BACKGROUND LEFT (redraw)' : ''}`);
     }
   }
   fs.writeFileSync(path.join(outDir, 'character.json'), `${JSON.stringify(manifest, null, 2)}\n`);

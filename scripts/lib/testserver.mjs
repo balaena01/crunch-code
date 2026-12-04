@@ -15,14 +15,20 @@
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { ACP_AGENTS } from '../../server/harness/acp-list.js';
 
 export const DAILY_PORT = 3939;
 
 // every trial ACP agent (server/harness/acp-list.js) starts the fake ACP CLI, so a real one installed on this PC is
-// never used by a test or a screenshot: { CRUNCH_ANTIGRAVITY_BIN: <fake-acp.mjs>, … }
-export const fakeAcpAgents = (fixtures) => Object.fromEntries(ACP_AGENTS.map((a) => [`CRUNCH_${a.binEnv}`, path.join(fixtures, 'fake-acp.mjs')]));
+// never used by a test or a screenshot: { CRUNCH_ANTIGRAVITY_BIN: <fake-acp.mjs>, … }. The pictures the fake
+// "Antigravity" draws for the character studio go to a folder in the OS temp folder (one per test script), never to
+// the real ~/.gemini/antigravity-cli/brain (server/characters/backends.js reads CRUNCH_ANTIGRAVITY_BRAIN)
+export const fakeAcpAgents = (fixtures) => ({
+  ...Object.fromEntries(ACP_AGENTS.map((a) => [`CRUNCH_${a.binEnv}`, path.join(fixtures, 'fake-acp.mjs')])),
+  CRUNCH_ANTIGRAVITY_BRAIN: path.join(os.tmpdir(), `crunch-fake-agy-brain-${process.pid}`),
+});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function killTree(pid, group) {

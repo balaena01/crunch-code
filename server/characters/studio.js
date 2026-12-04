@@ -225,7 +225,7 @@ export class CharacterStudio {
         if (!fs.existsSync(f)) continue;
         const to = nextRaw(w.dir, asset);
         fs.copyFileSync(f, to);
-        for (const ext of ['.check.txt', '.boxes.txt']) if (fs.existsSync(f.replace(/\.png$/, ext))) fs.copyFileSync(f.replace(/\.png$/, ext), to.replace(/\.png$/, ext));
+        for (const ext of ['.check.txt', '.boxes.txt', '.bg.txt']) if (fs.existsSync(f.replace(/\.png$/, ext))) fs.copyFileSync(f.replace(/\.png$/, ext), to.replace(/\.png$/, ext));
       }
       sheet.backend = backendId;
     });
@@ -363,9 +363,16 @@ export class CharacterStudio {
       emit({ type: 'workflow.end', id: wf.id, status: results.every((r) => r.ok) ? 'done' : 'failed' });
       if (signal && signal.aborted) throw new Error('aborted');
       const ok = results.filter((r) => r.ok);
-      const off = ok.filter((r) => (r.wrong || []).length);
+      // the background check's lines (pipeline.js noteBackdrop: "BG. WRONG …") are told apart from the AI's self-check
+      const isBg = (l) => /^BG\. WRONG/.test(l);
+      const off = ok.filter((r) => (r.wrong || []).some((l) => !isBg(l)));
+      const bgLeft = ok.filter((r) => (r.wrong || []).some(isBg));
+      const sayBg = () => {
+        if (bgLeft.length) say(L(uiLang, ` ${bgLeft.length} 枚は、背景がうまく抜けませんでした（${bgLeft.map((r) => r.asset).join('・')}。確認ボードで黄色）。「描き直す」で、もう一度描かせてください。`, ` In ${bgLeft.length}, the background did not come out (${bgLeft.map((r) => r.asset).join(', ')}; yellow on the review board). Draw them again with "redraw".`));
+      };
       if (drawOff) {
         say(L(uiLang, `描き比べができました（${ok.length}/${results.length} 枚）。工房の確認ボードで並べて見て、気に入った方を選んでください。`, `The draw-off is done (${ok.length}/${results.length}). Compare them on the review board in the studio and pick the one you like.`));
+        sayBg();
       } else {
         if (backends[0].id !== sheet.backend && action !== 'redraw') this.update(s.character, (sh) => (sh.backend = backends[0].id));
         if (ok.length) this.importAll(w, emit, { only: action === 'full' ? null : groupsOf(ok.map((r) => r.asset)) });
@@ -375,6 +382,7 @@ export class CharacterStudio {
         const diffs = counted.reduce((n, c) => n + c.diffs.length, 0);
         if (counted.length) say(diffs ? L(uiLang, ` 数を数え直したら、お手本とちがう所が ${diffs} つありました（確認ボードで黄色）。`, ` The side-by-side count found ${diffs} difference(s) from the references (yellow on the review board).`) : L(uiLang, ' 縞や輪の数は、お手本と同じでした。', ' The stripes and rings count the same as the references.'));
         if (off.length) say(L(uiLang, ` ${off.length} 枚は、描いた AI の自己チェックで「まだ違う」所が残っています（確認ボードに出ます）。`, ` In ${off.length}, the AI's own check still lists something off (shown on the review board).`));
+        sayBg();
         if (results.length > ok.length) say(L(uiLang, ` 描けなかった ${results.length - ok.length} 枚は「描き直す」でもう一度試せます。`, ` Try the ${results.length - ok.length} that failed again with "redraw".`));
       }
     } else if (action === 'count') {

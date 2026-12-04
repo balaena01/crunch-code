@@ -233,7 +233,7 @@ Each name links to its part of the user guide.
 - **[Cards from other sessions](docs/en/guide/approvals.md#approvals-boss-encounter)**: Answer an approval in a session you are not looking at, without going to that session.
 - **[What the AI reads](docs/en/guide/sessions.md#what-the-ai-reads-system-prompt-agentsmd-environment)**: 📜 GRIMOIRE shows the system prompt, AGENTS.md, environment and tools given to the AI, at any time.
 - **[Input: files, images, voice](docs/en/guide/sessions.md#input-files-pictures-voice)**: Drop or paste files and images into the input box. For voice, use 🎙 VOICE or `Alt`+`V`.
-- **[Characters](docs/en/guide/sessions.md#making-characters-guild--characters)**: Have an AI (Codex, Grok Build, Gemini CLI) draw a new character for the cut-ins and the ARENA hero.
+- **[Characters](docs/en/guide/sessions.md#making-characters-guild--characters)**: Have an AI (Codex, Grok Build, Antigravity, Gemini CLI) draw a new character for the cut-ins and the ARENA hero.
 - **[Images in the LOG](docs/en/guide/sessions.md#images-in-the-log)**: Images the AI made or read show small in the LOG. Click one to see it large.
 - **[Kernel](docs/en/guide/party.md#kernel-a-program-with-the-rules-for-tasks-and-resources-proved-in-lean)**: A program with the rules for tasks and resources, written and proved in Lean. It checks every RAID and Swarm operation, one at a time.
 - **[Swarm (preview)](docs/en/guide/party.md#swarm)**: No planner: several AIs post tasks, take them and finish them. The kernel checks every operation. How it works, its screens and its settings may still change.

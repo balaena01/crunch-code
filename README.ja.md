@@ -229,7 +229,7 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 - **[別のセッションのカード](docs/guide/approvals.md#承認-boss-encounter)**: 見ていないセッションの承認に、そのセッションへ移らずに答えられる。
 - **[AI が読むもの](docs/guide/sessions.md#ai-が読むもの-system-promptagentsmd環境)**: AI に渡す system prompt・AGENTS.md・環境・ツールを、📜 GRIMOIRE でいつでも見られる。
 - **[入力: ファイル・画像・音声](docs/guide/sessions.md#入力-ファイル画像音声)**: ファイルと画像は、入力欄にドロップするか貼り付ける。音声は 🎙 VOICE か `Alt`+`V`。
-- **[キャラ作り](docs/guide/sessions.md#キャラ作りguild--characters)**: カットインと ARENA のヒーローに出るキャラを、AI（Codex・Grok Build・Gemini CLI）に描かせて足す。
+- **[キャラ作り](docs/guide/sessions.md#キャラ作りguild--characters)**: カットインと ARENA のヒーローに出るキャラを、AI（Codex・Grok Build・Antigravity・Gemini CLI）に描かせて足す。
 - **[LOG に出る画像](docs/guide/sessions.md#log-に出る画像)**: AI が作った画像と読んだ画像を、LOG に小さく出す。クリックで大きく表示する。
 - **[カーネル](docs/guide/party.md#カーネル-タスクと資源の規則を-lean-で証明したプログラム)**: タスクと資源の規則を Lean で書いて証明したプログラム。RAID と Swarm の操作を 1 つずつ確かめる。
 - **[Swarm（試用版）](docs/guide/party.md#swarm)**: 計画役を置かず、複数の AI がタスクを出す・取る・終える。すべての操作をカーネルが確かめる。動き・画面・設定は、これから変わることがある。

@@ -25,7 +25,7 @@ import { renderKernelTab } from './relics.js';
 
 const API = '/api/orchestrator';
 // harnesses whose CLI can draw pictures (the character studio's drawing AIs)
-const DRAWERS = new Set(['codex', 'grok', 'gemini']);
+const DRAWERS = new Set(['codex', 'grok', 'antigravity', 'gemini']);
 
 // same rules as server/orchestrator/store.js + catalog.js, so problems show before SAVE
 const PROFILE_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;

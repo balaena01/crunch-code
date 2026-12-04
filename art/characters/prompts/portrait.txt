@@ -17,4 +17,4 @@ Pixel art rules:
 - Limited palette: at most 32 colors in total, the same palette in every cell, with clear light and shadow steps.
 - A 1-pixel dark outline (very dark navy, never pure black).
 - Strong lightness contrast between hair, skin and clothes, so the faces still read when turned black and white. The eyes carry the mood: make them read clearly at this small size.
-- Background: completely transparent (real alpha) in every cell. Do not draw any background colour, gradient, vignette, glow, halo or light panel; the pixels around the head stay fully transparent. No text.
+- {{BACKGROUND}}
