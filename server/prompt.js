@@ -54,7 +54,7 @@ function replyLangLines(replyLang) {
 const PERMISSION_LINES = {
   read: '- Permission mode: READ ONLY. write_file, edit_file and run_command are refused automatically. Read, explain and propose changes (show diffs or commands) instead of trying them.',
   ask: "- write_file, edit_file and run_command need the user's approval every time. Say in one short sentence why before calling them. If the user denies an action, do not retry it; ask the user or choose another approach.",
-  edit: "- Permission mode: AUTO EDIT. write_file and edit_file run without asking. run_command still needs the user's approval: say in one short sentence why before calling it. If the user denies an action, do not retry it.",
+  edit: "- Permission mode: AUTO EDIT. write_file and edit_file run without asking, and so does a run_command that only reads (grep, rg, cat, head, tail, ls, wc, git status / diff / log / show, without writing its output into a file). Any other run_command still needs the user's approval: say in one short sentence why before calling it. If the user denies an action, do not retry it.",
   inspect: "- Permission: READ-ONLY TASK. write_file and edit_file are refused. run_command is for looking around only (listing, searching, running tests) and follows the user's approval mode. Never run a command that changes files.",
   full: '- Permission mode: FULL ACCESS. write_file, edit_file and run_command run without asking; only a prohibition (listed below) stops them. Before anything destructive or hard to undo (deleting files, git reset, force pushes), say what you will do in one sentence first.',
 };
@@ -145,23 +145,48 @@ export const RULE_TOOL_DEFS = [
   },
 ];
 
+// an action a prohibition stops: tried only when the user asked for that very action (the warning lets the user
+// decide); never tried unasked, never done another way. The same words for every session and for GameMaster
+const ASKED_ONLY = 'An action that matches a prohibition: try it only when the user has asked you for that action in so many words (for example "fix line 23 of AGENTS.md"). Crunch Code then shows the user a warning, and the user decides. When the user has not asked for it, do not try it: tell the user which prohibition is in the way and why. Never go around a prohibition another way (another command, tool or script that does the same thing).';
+
 // → the lines, or [] when there is nothing to say (never: the built-in items are always there)
 export function prohibitionRules(material, { ownLoop = false } = {}) {
   const m = material || { rules: '', items: [] };
+  if (m.gm) return gmProhibitionRules(m);
   const lines = ['# Rules and prohibitions (Crunch Code, from .crunch-code/ in this repository)'];
   if (m.rules) lines.push('## Rules', m.rules);
   lines.push(
     '## Prohibitions',
-    'Never do these. Crunch Code checks commands and file changes against the ones marked [checked] and stops a match until the user decides. The ones marked [instruction] are not checked automatically; follow them anyway.',
+    'Do not do these unless the user asks you for that very action. Crunch Code checks commands and file changes against the ones marked [checked]: a match waits until the user allows it or not. The ones marked [instruction] are not checked automatically; follow them the same way.',
   );
-  // (an item the user marked "not for GameMaster" says so: GameMaster is not checked against it and need not follow it)
-  for (const it of m.items || []) lines.push(`- [${it.checked ? 'checked' : 'instruction'}] ${it.id ? `(${it.id}) ` : ''}${String(it.text).replace(/\s*\n\s*/g, ' ')}${it.skipGameMaster ? ' [not for GameMaster: it binds every other session]' : ''}`);
+  for (const it of m.items || []) lines.push(`- [${it.checked ? 'checked' : 'instruction'}] ${it.id ? `(${it.id}) ` : ''}${String(it.text).replace(/\s*\n\s*/g, ' ')}`);
   if (m.error) lines.push(`(The prohibitions file could not be read: ${m.error}. The list above is the last one that could be read.)`);
-  lines.push('If a prohibition is in the way, stop and tell the user which one and why. Do not try another way to do the same thing.');
+  lines.push(ASKED_ONLY);
   lines.push(ownLoop ? 'To ask for a change to a prohibition, call request_prohibition_change.' : 'To ask for a change to a prohibition, edit .crunch-code/prohibitions.json with your file editing tool; the user sees the diff and decides.');
   return lines;
 }
 export const prohibitionText = (workspace, opts) => prohibitionRules(promptMaterial(workspace), opts).join('\n');
+
+// GameMaster's (server/prohibitions.js gmMaterial): the built-in items, then each folder's items. Only the [checked]
+// ones stop it (the built-in items, and the items the user marked "stop GameMaster too"); the others are the user's
+// instructions for that folder. Every other session is stopped by all of them
+function gmProhibitionRules(m) {
+  const one = (it) => `- [${it.checked ? 'checked' : 'instruction'}] ${it.id ? `(${it.id}) ` : ''}${String(it.text).replace(/\s*\n\s*/g, ' ')}${it.note ? ` (${it.note})` : ''}`;
+  const lines = ["# Rules and prohibitions (Crunch Code, from .crunch-code/ in your folder and in the user's folders)"];
+  if (m.rules) lines.push('## Rules (your folder)', m.rules);
+  lines.push(
+    '## Prohibitions',
+    "Crunch Code checks your commands and file changes against the ones marked [checked]: a match waits until the user allows it or not. They are the built-in ones (each folder may differ: see its list), and a folder's items the user marked \"stop GameMaster too\". A folder's other items are marked [instruction]: they do not stop you. They are the user's instructions for that folder: follow them (for example \"commit and push only when asked\": commit only when the user asks you). Every other session is stopped by all of a folder's items with shapes: put the ones that matter in the tasks you give.",
+    ...(m.items || []).map(one),
+  );
+  for (const g of m.groups || []) {
+    lines.push(`### Folder "${g.folder}"`, ...g.items.map(one));
+    if (g.error) lines.push(`(Its prohibitions file could not be read: ${g.error}. The list above is the last one that could be read.)`);
+  }
+  lines.push(ASKED_ONLY);
+  lines.push("To change a prohibition, ask the user: they change it in GRIMOIRE → RULES of your session, where each of their folders can be picked. Your file tools cannot change .crunch-code/prohibitions.json.");
+  return lines;
+}
 
 // How the agent deals with people (the user's own text, kept word for word), then how replies are written (ADHD
 // readers + reply language). Also appended to an external harness's own system prompt (Claude Code, Codex, Grok

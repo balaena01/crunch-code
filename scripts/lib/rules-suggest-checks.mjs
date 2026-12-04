@@ -163,7 +163,8 @@ export async function suggestServerChecks({ check, request, sse, sleep, dataDir,
   };
   const seenOf = (repo) => Object.entries(seen()).find(([k]) => k.toLowerCase() === path.resolve(repo).toLowerCase());
 
-  const put = await backstage({ model: 'mock/mock-agent', jobs: { prohibitions: 'same' } });
+  // (the BOSS's one-line description stays off: scripts/server-test.js, where the server's first config is written)
+  const put = await backstage({ model: 'mock/mock-agent', jobs: { prohibitions: 'same', bossLine: 'off' } });
   const acp = await backstage({ model: 'gemini/flash-lite' });
   check(put.status === 200 && put.json.backstage.model === 'mock/mock-agent' && acp.status === 400, `the backstage model is saved in the orchestrator config; an ACP model is refused (${put.status}, ${acp.status})`);
   const view = (await request('GET', '/api/orchestrator/backstage')).json;
@@ -253,7 +254,7 @@ export async function suggestServerChecks({ check, request, sse, sleep, dataDir,
   check(stop.json.stopped === true && end6 && end6.outcome === 'stopped' && types(t6).includes('turn.start') && t6.evs[t6.evs.length - 1].outcome === 'ok' && seenOf(repoSlow) && seenOf(repoSlow)[1].outcome === 'stopped' && !fileOf(repoSlow), `the stop button: the turn goes on, "stopped" is kept like "later" (${types(t6).join(' ')})`);
 
   // 7. no backstage model: the chosen one cannot be used → a notice, the AI goes on
-  await backstage({ model: 'deepseek/deepseek-chat', jobs: { prohibitions: 'same' } });
+  await backstage({ model: 'deepseek/deepseek-chat', jobs: { prohibitions: 'same', bossLine: 'off' } });
   const repoNo = repoDir('nomodel', AGENTS, tmp);
   const S7 = (await request('POST', '/api/sessions', { workspace: repoNo })).json;
   const t7 = await start(S7.id, 'モデルなし');
@@ -264,6 +265,6 @@ export async function suggestServerChecks({ check, request, sse, sleep, dataDir,
   check(nm && nm.outcome === 'noModel', `the page's "確認" says there is no backstage model (${JSON.stringify(nm)})`);
 
   // back to off for the checks after this one
-  await backstage({ model: 'auto', jobs: { prohibitions: 'off' } });
+  await backstage({ model: 'auto', jobs: { prohibitions: 'off', bossLine: 'off' } });
   for (const s of [S1, S2, S3, S4, S5, S6, S7]) await request('DELETE', `/api/sessions/${s.id}`);
 }

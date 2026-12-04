@@ -1,10 +1,11 @@
 // The LOG's Markdown (transcript.js): a small, safe subset. Everything is escaped first; only these come back as
 // HTML: code blocks (```), headings (# … ####), lists (- * 1., nested, task boxes - [ ] / - [x]), tables (GFM: a row of cells, then a row of dashes),
-// paragraphs, maths (LaTeX, below), and inline code, bold, italic and a picture's name. No links, no raw HTML (a <br>
-// in a table cell is the one exception: tables cannot hold a line break otherwise).
+// paragraphs, maths (LaTeX, below), and inline code, bold, italic, http(s) links (below) and a picture's name. No raw
+// HTML (a <br> in a table cell is the one exception: tables cannot hold a line break otherwise).
 // It is called again and again while the text streams in: a table shows once its row of dashes is complete, a
-// formula once its closing delimiter has come.
+// formula once its closing delimiter has come. A code block has a COPY button (below).
 import { ic } from './icons.js';
+import { t } from './i18n.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -111,7 +112,13 @@ function copyMath(e) {
 
 const NOT_BEFORE_OPEN = /[A-Za-z0-9\\]/;
 const NOT_AFTER_CLOSE = /[A-Za-z0-9{$]/;
-const HELD = /[]/;
+// a placeholder (inline, below) is H0 <its number> H1: two characters of Unicode's private use area, taken out of
+// the text first
+const H0 = String.fromCharCode(0xe000);
+const H1 = String.fromCharCode(0xe001);
+const HELD = new RegExp(`[${H0}${H1}]`);
+const HELD_ALL = new RegExp(`[${H0}${H1}]`, 'g');
+const HELD_REF = new RegExp(`${H0}(\\d+)${H1}`, 'g');
 // the formulas in one line of text (code spans already held): each becomes a placeholder from hold()
 function findMath(t, hold) {
   let out = '';
@@ -160,19 +167,60 @@ function findMath(t, hold) {
   return out;
 }
 
-// inline Markdown of one line. Code spans and formulas are held out of the escaping and the bold / italic rules
-// (a formula has "<", "&" and "*" of its own) and put back at the end
+// ── links ──
+// "[text](https://…)", "<https://…>" and a bare http(s) URL become a link that opens in a new tab, with
+// rel="noopener noreferrer". Only http and https: any other scheme (javascript:, data:, file:) stays text. Code is
+// never a link, and a URL inside a formula stays part of the formula. A bare URL ends at a space, a quote, "<",
+// ">", "`", a full-width punctuation mark or bracket, or hiragana (Japanese written right after it); its host name
+// ends at the first character a host name cannot have. A sentence's punctuation at its end (. , ; : ! ? * _ ~ ' ")
+// is not part of it, nor is a ")" or "]" with no opening one in it.
+const LINK_ATTRS = 'class="md-link" target="_blank" rel="noopener noreferrer"';
+const linkHtml = (url, textHtml) => `<a ${LINK_ATTRS} href="${esc(url)}">${textHtml}</a>`;
+const BARE_URL = /https?:\/\/[^\s<>"'`\u{3000}-\u{309f}\u{e000}\u{e001}\u{ff01}-\u{ff0f}\u{ff1a}-\u{ff20}\u{ff3b}-\u{ff40}\u{ff5b}-\u{ff65}]+/giu;
+const MD_LINK = /\[([^\]\n]+)\]\(\s*<?(https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+)>?(?:\s+"[^"\n]*")?\s*\)/gi;
+const ANGLE_LINK = /<(https?:\/\/[^\s<>]+)>/gi;
+const HOST_CHAR = /[^A-Za-z0-9._%\-:@[\]]/;
+// the host name (after any "user@"): letters, digits and . _ % - : [ ]
+const hostOk = (u) => {
+  const m = u.match(/^https?:\/\/(?:[^/?#@]*@)?([^/?#]+)/i);
+  return !!m && !HOST_CHAR.test(m[1]) && /[A-Za-z0-9]/.test(m[1]);
+};
+const count = (s, c) => s.split(c).length - 1;
+// a bare URL as matched → the URL: cut where its host name ends, then the sentence's punctuation off its end
+function cleanUrl(u) {
+  const from = u.indexOf('//') + 2;
+  const rest = u.slice(from);
+  const hostEnd = rest.search(/[/?#]/);
+  const bad = (hostEnd < 0 ? rest : rest.slice(0, hostEnd)).search(HOST_CHAR);
+  if (bad >= 0) u = u.slice(0, from + bad);
+  for (;;) {
+    const last = u[u.length - 1];
+    if (/[.,;:!?*_~'"]/.test(last) || (last === ')' && count(u, '(') < count(u, ')')) || (last === ']' && count(u, '[') < count(u, ']'))) u = u.slice(0, -1);
+    else return u;
+  }
+}
+
+const emphasis = (h) => h.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
+// inline Markdown of one line. Code spans, a picture's name, links and formulas are held out of the escaping and
+// the bold / italic rules (a formula has "<", "&" and "*" of its own, a URL has "_" and "*") and put back at the end
 const inline = (s) => {
   const held = [];
-  const hold = (html) => `${held.push(html) - 1}`;
-  let t = String(s).replace(/[]/g, '');
+  const hold = (html) => `${H0}${held.push(html) - 1}${H1}`;
+  let t = String(s).replace(HELD_ALL, '');
   t = t.replace(/`([^`]+)`/g, (_, code) => hold(`<code>${esc(code)}</code>`));
+  // formulas before links: a URL inside a formula stays part of it
   t = findMath(t, hold);
-  return esc(t)
-    .replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\s*\)/g, (_, alt, src) => `<span class="md-imgref">${ic('image')}${alt || src.split(/[\\/]/).pop()}</span>`)
-    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
-    .replace(/(\d+)/g, (_, k) => held[k]);
+  t = t.replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g, (_, alt, src) => hold(`<span class="md-imgref">${ic('image')}${esc(alt || src.split(/[\\/]/).pop())}</span>`));
+  t = t.replace(MD_LINK, (m, text, url) => (hostOk(url) ? hold(linkHtml(url, emphasis(esc(text)))) : m));
+  t = t.replace(ANGLE_LINK, (m, url) => (hostOk(url) ? hold(linkHtml(url, esc(url))) : m));
+  t = t.replace(BARE_URL, (m) => {
+    const u = cleanUrl(m);
+    return hostOk(u) ? hold(linkHtml(u, esc(u))) + m.slice(u.length) : m;
+  });
+  let html = emphasis(esc(t));
+  // a held piece may hold another (a code span in a link's text)
+  for (let n = 0; n < 3 && HELD.test(html); n++) html = html.replace(HELD_REF, (_, k) => held[k]);
+  return html;
 };
 
 // a display formula over lines of their own, from line i: { html, next } (next: the line after it), or null.
@@ -302,7 +350,7 @@ export function renderMarkdown(src) {
     const line = lines[i];
     if (code) {
       if (/^```/.test(line)) {
-        out.push(`<pre data-lang="${esc(code.lang)}"><code>${esc(code.lines.join('\n'))}</code></pre>`);
+        out.push(codeHtml(code.lang, code.lines, false));
         code = null;
       } else code.lines.push(line);
       continue;
@@ -368,6 +416,96 @@ export function renderMarkdown(src) {
   }
   flushPara();
   flushList();
-  if (code) out.push(`<pre data-lang="${esc(code.lang)}" class="open"><code>${esc(code.lines.join('\n'))}</code></pre>`);
+  if (code) out.push(codeHtml(code.lang, code.lines, true));
   return out.join('');
+}
+
+// ── code blocks: the COPY button ──
+// Every code block gets its language and a COPY button over its top right corner, in a band of its own above the
+// first line (style.css), outside the <pre> so they stay put when the code scrolls sideways. The button copies the
+// code exactly as it came (spaces at the start of lines, blank lines, no change). A block still open while the text
+// streams in (its closing ``` has not come) has the button too: it copies what has come so far, and the block does
+// not move when it closes. The LOG draws a message again on every piece of text, so "copied" is kept here
+// (lastCopy) and drawn again on the new button until it ends. Inline code has no button. One click listener on the
+// page handles every button (listenCopy).
+const COPY_SHOWN = 1600; // ms the button says "copied" (or "could not copy")
+let lastCopy = null; // { text, state: 'ok' | 'fail', until }
+let listening = false;
+
+const copyLabel = (state) => t(state === 'ok' ? 'tr.code.copied' : state === 'fail' ? 'tr.code.copyFail' : 'tr.code.copy');
+function codeHtml(lang, lines, open) {
+  listenCopy();
+  const text = lines.join('\n');
+  const state = lastCopy && lastCopy.text === text && Date.now() < lastCopy.until ? lastCopy.state : '';
+  const bar = `<div class="md-code-bar">${lang ? `<span class="md-code-lang">${esc(lang)}</span>` : ''}<button type="button" class="md-copy${state ? ` ${state}` : ''}" aria-label="${esc(t('tr.code.copyAria'))}">${esc(copyLabel(state))}</button></div>`;
+  return `<div class="md-code${open ? ' open' : ''}"><pre data-lang="${esc(lang)}"${open ? ' class="open"' : ''}><code>${esc(text)}</code></pre>${bar}</div>`;
+}
+
+function listenCopy() {
+  if (listening || typeof document === 'undefined') return;
+  listening = true;
+  document.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('.md-copy') : null;
+    if (btn) copyCode(btn);
+  });
+}
+
+const paintCopy = (btn, state) => {
+  btn.classList.remove('ok', 'fail');
+  if (state) btn.classList.add(state);
+  btn.textContent = copyLabel(state);
+  btn.title = state === 'fail' ? t('tr.code.copySelected') : '';
+};
+
+async function copyCode(btn) {
+  const code = btn.closest('.md-code') && btn.closest('.md-code').querySelector('pre > code');
+  if (!code) return;
+  const text = code.textContent;
+  const ok = await copyText(text);
+  // nothing reached the clipboard: the code is selected instead, for Ctrl+C or the long-press menu
+  if (!ok) {
+    const r = document.createRange();
+    r.selectNodeContents(code);
+    const sel = document.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+  const state = ok ? 'ok' : 'fail';
+  lastCopy = { text, state, until: Date.now() + COPY_SHOWN };
+  if (btn.isConnected) paintCopy(btn, state);
+  setTimeout(() => {
+    if (lastCopy && Date.now() < lastCopy.until) return;
+    document.querySelectorAll('.md-copy.ok, .md-copy.fail').forEach((b) => paintCopy(b, ''));
+  }, COPY_SHOWN + 50);
+}
+
+// the clipboard API where the page may use it (https, or this computer); else (a phone over plain http, e.g. through
+// Tailscale without https) the old way: a hidden text box, selected, and the browser's copy command
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* refused: the old way below */
+  }
+  const box = document.createElement('textarea');
+  box.value = text;
+  box.setAttribute('readonly', ''); // no keyboard on a phone
+  box.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px';
+  document.body.appendChild(box);
+  const before = document.activeElement; // the button: the keyboard stays where it was
+  box.focus({ preventScroll: true });
+  box.select();
+  box.setSelectionRange(0, text.length);
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  box.remove();
+  if (before && before.isConnected && before.focus) before.focus({ preventScroll: true });
+  return ok;
 }

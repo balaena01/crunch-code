@@ -44,6 +44,9 @@
 .xb-sub { font-size: 11px; color: var(--ink2); overflow-wrap: anywhere; }
 .xb-target { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; padding: 3px 7px; background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; font: 12px/1.45 var(--mono); color: var(--lemon); overflow-wrap: anywhere; word-break: break-all; }
 .xb-why { margin: 0; font-size: 11px; line-height: 1.45; color: var(--dim); overflow-wrap: anywhere; }
+/* GameMaster deleting several sessions: one line each (the card's body scrolls when they do not fit) */
+.xb-list { margin: 0; padding: 4px 7px 4px 22px; background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; font: 11px/1.5 var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+.xb-list li { margin: 0; }
 /* the backstage model's one line on what the command does (server/boss-line.js) */
 .xb-explain { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink); overflow-wrap: anywhere; }
 .xb-only { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink); overflow-wrap: anywhere; }

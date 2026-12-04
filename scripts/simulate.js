@@ -1207,6 +1207,25 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
     for (const k of ['eco.line.next', 'eco.line.max']) if (!/\{what\}/.test(_dicts.en[k] || '') || !/\{a\}/.test(_dicts.en[k] || '')) bad.push(`${k} (en)`);
     check(!bad.length, `SHOP lines: what it is for first, "(MAX)" with the value at the top, no MAX without a top (${bad.slice(0, 4).join(' · ') || upgradeLine(P.upgradeOf('chain'), 12)} · ${upgradeLine(P.upgradeOf('tap'), 4)} · ${upgradeLine(P.upgradeOf('payout'), 3, { lastScore: 600000 })})`);
     check(P.costOf({ dividend: 40 }, 'dividend') > 1e10 && !P.maxedOf({ dividend: 999 }, 'dividend') && P.maxedOf({ chain: 12 }, 'chain') && P.effectOf({ tap: 20 }, 'tap') === 5, 'SHOP: no top for Token Dividend (the price keeps growing), a top for Chain Window, Tap Power ×5 at LV 20');
+    // the ones with no top: Goal Bounty too (Insight Mine keeps its top), and a steep price (1.85–2 a level), so a
+    // SKILL CAST hour of 10^8 Cr buys about 20 levels of Tap Power, not 30
+    {
+      const open = ['drill', 'tap', 'dividend', 'loot', 'goal', 'boss'];
+      const steep = open.every((id) => !Number.isFinite(P.upgradeOf(id).max) && P.upgradeOf(id).growth >= 1.85 && P.upgradeOf(id).growth <= 2);
+      let lv = 0;
+      let left = 1e8;
+      while (left >= P.costOf({ tap: lv }, 'tap')) left -= P.costOf({ tap: lv++ }, 'tap');
+      check(steep && !P.maxedOf({ goal: 999 }, 'goal') && P.effectOf({ goal: 40 }, 'goal') === 5 && P.maxedOf({ insight: 10 }, 'insight') && P.costOf({}, 'tap') === 120 && lv >= 18 && lv <= 24, `SHOP prices: no top and 1.85–2× a level for ${open.join(', ')}; Insight Mine keeps its top; LV 1 of Tap Power still 120 Cr; 10^8 Cr buys Tap Power to LV ${lv}`);
+    }
+    // holding a buy button (economy.js holdDelay): 0.42 s after the first purchase, each gap 0.78 times the one before,
+    // never below 0.05 s, reached in about 1.7 s of holding
+    {
+      const { holdDelay, HOLD_MIN } = await import('../web/js/economy.js');
+      const gaps = Array.from({ length: 14 }, (_, i) => holdDelay(i + 1));
+      let reach = 0;
+      for (let i = 0; gaps[i] > HOLD_MIN; i++) reach += gaps[i];
+      check(gaps[0] === 420 && gaps.every((g, i) => !i || g <= gaps[i - 1]) && gaps[13] === 50 && reach > 1500 && reach < 2000, `SHOP hold: the gaps shrink from 420 ms to 50 ms (${gaps.slice(0, 10).join(', ')} … ms; the fastest after ${reach} ms)`);
+    }
     // levels from all Cr ever earned (the same as the old page did it step by step)
     let oldLevel = 1;
     let spent = 0;
@@ -1378,7 +1397,51 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   // nothing that fetches or links: \includegraphics and \href stay text
   const fetchy = md('$\\includegraphics{http://example.com/a.png}$ $\\href{javascript:x}{y}$');
   check(!fetchy.includes('<math') && !/<img|href=/.test(fetchy), `maths: \\includegraphics and \\href stay text (${fetchy})`);
+  // links and formulas side by side: a "$" in a URL is not a formula, a URL in a formula is not a link
+  const both = md('$x$ and https://example.com/$5 and $y$ and $\\text{http://a.example}$');
+  check(maths(both) === 3 && (both.match(/<a /g) || []).length === 1 && both.includes('href="https://example.com/$5"'), `links and maths: one link, three formulas (${both.replace(/<math[^]*?<\/math>/g, '<math/>')})`);
   useMathEngine(null);
+}
+// the LOG's links (markdown.js): http(s) only, a new tab, never in code, the sentence's punctuation left out
+{
+  const { renderMarkdown: md } = await import('../web/js/markdown.js');
+  const A = (url, text = url) => `<a class="md-link" target="_blank" rel="noopener noreferrer" href="${url}">${text}</a>`;
+  const cases = [
+    ['See https://example.com/docs.', `<p>See ${A('https://example.com/docs')}.</p>`],
+    ['https://example.com/a?b=1&c=2, then', `<p>${A('https://example.com/a?b=1&amp;c=2')}, then</p>`],
+    ['詳しくは https://example.com/docs を見て。', `<p>詳しくは ${A('https://example.com/docs')} を見て。</p>`],
+    ['詳しくはhttps://example.comを見て', `<p>詳しくは${A('https://example.com')}を見て</p>`],
+    ['（https://example.com/x）と URL: https://example.com/y。', `<p>（${A('https://example.com/x')}）と URL: ${A('https://example.com/y')}。</p>`],
+    ['(see https://en.wikipedia.org/wiki/Foo_(bar))', `<p>(see ${A('https://en.wikipedia.org/wiki/Foo_(bar)')})</p>`],
+    ['[the docs](https://example.com/docs) and <https://example.com/a>', `<p>${A('https://example.com/docs', 'the docs')} and ${A('https://example.com/a')}</p>`],
+    ['**https://example.com/b** http://localhost:3939/#s', `<p><b>${A('https://example.com/b')}</b> ${A('http://localhost:3939/#s')}</p>`],
+    ['[`code` in text](https://example.com/c)', `<p>${A('https://example.com/c', '<code>code</code> in text')}</p>`],
+    ['| a | b |\n|---|---|\n| 1 | https://example.com/t |', `<div class="md-table"><table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>${A('https://example.com/t')}</td></tr></tbody></table></div>`],
+  ];
+  const wrongLinks = cases.filter(([src, want]) => md(src) !== want);
+  check(!wrongLinks.length, `links: ${wrongLinks.map(([src, want]) => `${JSON.stringify(src)} → ${md(src)} (want ${want})`).join(' · ') || 'ok'}`);
+  // not links: another scheme, code (inline and blocks), a picture's name, a URL with no host
+  const plain = ['[bad](javascript:alert(1)) [f](file:///etc/passwd) [d](data:text/html,x)', 'javascript:alert(1) data:text/html,hi mailto:a@b.c ftp://x.y', '`https://example.com/code`', '```\nhttps://example.com/block\n```', '![pic](https://example.com/a.png)', 'https:// and https://)'];
+  const linked = plain.filter((s) => /<a |href=/.test(md(s)));
+  check(!linked.length, `links: other schemes, code, a picture and an empty host stay text (${linked.map((s) => `${JSON.stringify(s)} → ${md(s)}`).join(' · ') || 'ok'})`);
+}
+// the LOG's code blocks (markdown.js): a COPY button on each block, none on inline code; the code inside unchanged
+{
+  const { renderMarkdown: md } = await import('../web/js/markdown.js');
+  const { t } = await import('../web/js/i18n.js');
+  const btn = `<button type="button" class="md-copy" aria-label="${t('tr.code.copyAria')}">${t('tr.code.copy')}</button>`;
+  const one = md('```js\nconst a = 1;\n  indented <b>\n\n```');
+  check(one === `<div class="md-code"><pre data-lang="js"><code>const a = 1;\n  indented &lt;b&gt;\n</code></pre><div class="md-code-bar"><span class="md-code-lang">js</span>${btn}</div></div>`, `code: a block keeps its leading spaces, blank line and escaping, with its language and one COPY button (${one})`);
+  const noLang = md('```\nplain\n```');
+  check(noLang === `<div class="md-code"><pre data-lang=""><code>plain</code></pre><div class="md-code-bar">${btn}</div></div>`, `code: a block with no language has the button and no language label (${noLang})`);
+  // inline code: no button; two blocks: two buttons; a block still streaming: the button too, on the open block
+  const inline = md('use `npm test` and `x`');
+  const two = md('```\na\n```\ntext\n```py\nb\n```');
+  const open = md('before\n```sh\necho hi');
+  check(!inline.includes('md-copy') && (two.match(/class="md-copy"/g) || []).length === 2 && /<div class="md-code open"><pre data-lang="sh" class="open"><code>echo hi<\/code><\/pre><div class="md-code-bar"><span class="md-code-lang">sh<\/span><button type="button" class="md-copy"/.test(open), `code: none on inline code, one per block, and one on a block still open (${open})`);
+  // a formula inside a code block stays code (the copy of a formula as LaTeX does not reach it)
+  const mathInCode = md('```\n$x^2$ and \\(y\\)\n```');
+  check(!mathInCode.includes('md-math') && mathInCode.includes('<code>$x^2$ and \\(y\\)</code>'), `code: "$…$" inside a block is code, not a formula (${mathInCode})`);
 }
 check(maxActive < 700, `audio voice budget exceeded in party mode: ${maxActive} active sources`);
 check(fx.rockets.length === 0 && fx.stars.length === 0 && fx.bolts.length === 0 && fx.queue.length === 0, 'fx styles left objects behind after the party RAID');

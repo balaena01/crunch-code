@@ -22,6 +22,8 @@ export function modelBadges(m) {
   const b = [];
   if (m.vision) b.push(`<i class="mb" title="${t('ns.badge.vision')}">🖼</i>`);
   if (m.efforts) b.push(`<i class="mb" title="${t('ns.badge.effort')}">◎</i>`);
+  // a trial agent (server/harness/acp-list.js): not tried with its real CLI yet
+  if (m.trial) b.push(`<i class="mb mb-trial" title="${t('ns.badge.trialHelp')}">${t('ns.badge.trial')}</i>`);
   return b.join('');
 }
 
@@ -208,14 +210,25 @@ export class NewSessionDialog {
   renderPerm() {
     this.permBox.innerHTML = '';
     this.permBox.appendChild(el('span', 'ns-perm-label', t('common.perm.label')));
+    const help = el('small', `ns-perm-help perm-${this.sel.permission}`, permOf(this.sel.permission).help);
     this.permBox.appendChild(
-      permSegment(this.sel.permission, (id) => {
-        this.sel.permission = id;
-        this.renderPerm();
-        this.tick();
-      }),
+      permSegment(
+        this.sel.permission,
+        (id) => {
+          this.sel.permission = id;
+          this.renderPerm();
+          this.tick();
+        },
+        // the lifted safety cover over FULL ACCESS: what the next press does, on the line under the buttons
+        {
+          onCover: (open, s) => {
+            help.textContent = open ? t('common.perm.coverOpen', { s }) : permOf(this.sel.permission).help;
+            help.classList.toggle('cover-open', open);
+          },
+        },
+      ),
     );
-    this.permBox.appendChild(el('small', `ns-perm-help perm-${this.sel.permission}`, permOf(this.sel.permission).help));
+    this.permBox.appendChild(help);
   }
 
   // orchestrator mode: off, or who forms the party (Ⅰ AUTO / Ⅱ DRAFT / Ⅲ MANUAL)

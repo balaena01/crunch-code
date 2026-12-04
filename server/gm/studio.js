@@ -17,6 +17,7 @@ import { ASSETS, latestRaw } from '../characters/pipeline.js';
 import { decodeImage } from '../characters/image.js';
 import { encodePNG } from '../characters/png.js';
 import { resolveInside } from '../tools.js';
+import { msg } from '../i18n.js';
 
 export const ACTIONS = ['draft', 'trial', 'full', 'redraw', 'import', 'locate', 'count'];
 const TRIAL = ['arena-idle', 'cutin-go'];
@@ -294,7 +295,9 @@ export function studioHandlers(deps) {
         return sid && store.sessions.get(sid);
       })();
       if (s0 && store.runs.has(s0.id)) return fail(`${r.w.id}'s session #${s0.seq} is working now: wait for its notice.`, 'busy');
-      const what = pictures ? `draws ${pictures} picture(s) with ${labels}: each takes a few minutes and uses that AI's plan or credits` : action === 'import' ? 'makes the app\'s files from the latest pictures (no AI)' : `asks ${labels} to look at the pictures`;
+      // (in the language of the page that started this turn: the user reads it on the BOSS)
+      const lang = deps.uiLang === 'en' ? 'en' : 'ja';
+      const what = pictures ? msg(lang, 'gmAsk.draw', { n: pictures, labels }) : action === 'import' ? msg(lang, 'gmAsk.import') : msg(lang, 'gmAsk.look', { labels });
       const d = await permit(level, 'character_run', { target: `${d0.name} · ${action.toUpperCase()} · ${pictures} picture(s) · ${labels}`, note: what, preview: [action === 'redraw' ? `assets: ${assets.join(', ')}` : '', note ? `note: ${note}` : ''].filter(Boolean).join('\n') });
       if (d === 'deny') return fail('The user refused to run this.', 'refused');
       const s = sessionOf(r.w.id);

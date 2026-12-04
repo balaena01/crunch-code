@@ -175,7 +175,7 @@ export class Mobile {
       this.park($('sessions'), menu);
       const btns = $('m-menu-btns');
       menu.appendChild(btns);
-      for (const id of ['btn-demo', 'btn-shop', 'btn-records', 'btn-guild', 'btn-usage', 'btn-sound', 'btn-options']) this.park($(id), btns);
+      for (const id of ['btn-shop','btn-records', 'btn-guild', 'btn-usage', 'btn-sound', 'btn-options']) this.park($(id), btns);
       this.park(q('.log-panel'), main, $('m-scrim'));
       this.park(q('.composer'), main, $('m-scrim'));
       // the composer's buttons get the whole width under the input and SEND (two rows at most, no sideways scroll)

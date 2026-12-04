@@ -259,6 +259,8 @@ export class Hazard {
     const who = [ev.worker && ev.worker.label ? ev.worker.label : '', ev.note && !w.why ? ev.note : ''].filter(Boolean).join(' · ');
     if (who) body.appendChild(el('small', 'hz-who', t('rules.hz.who', { who })));
     if (w.error) body.appendChild(el('p', 'hz-error', t('rules.hz.error', { error: w.error })));
+    // built-in items the user turned off in this repository (GRIMOIRE → RULES): said plainly, every time
+    if (Array.isArray(w.builtinsOff) && w.builtinsOff.length) body.appendChild(el('p', 'hz-builtin-off', t('rules.hz.builtinsOff', { list: w.builtinsOff.map((id) => t(`rules.builtin.${id.replace('builtin:', '')}`)).join(' / ') })));
     this.hint = el('p', 'hz-hint', t('rules.hz.holdHint'));
     body.appendChild(this.hint);
     // the three choices
@@ -382,7 +384,7 @@ export class Hazard {
   renderEditor(body, actions, w) {
     const it = this.editing;
     // the shared editor (web/js/prohibit-form.js): does the draft still match the waiting operation?
-    const form = prohibitionForm({ item: it, sessionId: this.sid(), approvalId: this.active && this.active.id, show: { enabled: true, examples: false, skipGm: true } });
+    const form = prohibitionForm({ item: it, sessionId: this.sid(), approvalId: this.active && this.active.id, show: { enabled: true, examples: false, gm: true } });
     body.appendChild(form.el);
     const draft = form.draft;
     const save = async (patch) => {

@@ -28,6 +28,10 @@ const PAGES = [
   { id: 'rules', label: 'RULES', color: '#ff3b5c' },
 ];
 const lines = (v) => String(v || '').split('\n').map((x) => x.trim()).filter(Boolean);
+// the folder GameMaster's RULES page showed last (this device)
+const GM_FOLDER_KEY = 'crunch.gm.rulesFolder';
+// how long "turn off" of a built-in prohibition is held
+const HOLD_OFF_MS = 1500;
 // which operations each kind of harness lets us stop (docs/rules.md has the same table)
 const COVERAGE = ['own', 'claude-code', 'codex', 'acp', 'all'];
 
@@ -78,8 +82,19 @@ export class Grimoire {
     if (this.sfx) this.sfx.scroll('open');
     let d;
     let rules = null;
+    // GameMaster works in every one of the user's folders: its RULES page shows the one picked last (none: the
+    // server's first; a folder no longer in the list: the server's first too)
+    this.rulesFolder = session.kind === 'gm' ? localStorage.getItem(GM_FOLDER_KEY) || null : null;
+    const rulesOf = () => api('GET', `/api/sessions/${session.id}/rules${this.folderQuery()}`);
     try {
-      [d, rules] = await Promise.all([api('GET', `/api/sessions/${session.id}/context`), api('GET', `/api/sessions/${session.id}/rules`).catch(() => null)]);
+      [d, rules] = await Promise.all([
+        api('GET', `/api/sessions/${session.id}/context`),
+        rulesOf().catch(() => {
+          if (!this.rulesFolder) return null;
+          this.rulesFolder = null;
+          return rulesOf().catch(() => null);
+        }),
+      ]);
     } catch (err) {
       this.body.innerHTML = '';
       this.body.appendChild(el('div', 'gm-error', t('gm.error', { msg: err.message })));
@@ -88,8 +103,15 @@ export class Grimoire {
     if (this.root.hidden) return;
     this.sessionId = session.id;
     this.rules = rules;
+    // (GameMaster: every later call names the folder shown, even when the server's first one changes meanwhile)
+    if (rules && rules.folder) this.rulesFolder = rules.folder;
     this.render(d);
     if (focus) this.jump(focus, false);
+  }
+
+  // ?folder= of the rules API: the folder GameMaster's RULES page shows ('' for every other session)
+  folderQuery() {
+    return this.rulesFolder ? `?folder=${encodeURIComponent(this.rulesFolder)}` : '';
   }
 
   jump(id, smooth = true) {
@@ -273,13 +295,13 @@ export class Grimoire {
       msgEl.hidden = false;
     };
     try {
-      const res = await api('POST', `/api/sessions/${this.sessionId}/rules/suggest`, {}, { signal: ac.signal });
+      const res = await api('POST', `/api/sessions/${this.sessionId}/rules/suggest${this.folderQuery()}`, {}, { signal: ac.signal });
       if (res.review) {
         this.rulesReview.open(res.review, { sessionId: this.sessionId, standalone: true, onDone: (r) => redraw(r.view || this.rules) });
       } else {
         const m = res.model && res.model.label;
         say(t(`rules.sg.r.${res.outcome}`, { model: m || '?', error: res.error || '', seq: (res.other && res.other.seq) || '?', title: (res.other && res.other.title) || '' }));
-        if (res.outcome === 'none') redraw(await api('GET', `/api/sessions/${this.sessionId}/rules`));
+        if (res.outcome === 'none') redraw(await api('GET', `/api/sessions/${this.sessionId}/rules${this.folderQuery()}`));
       }
     } catch (err) {
       say(ac.signal.aborted ? t('rules.sg.r.stopped') : t('rules.ed.failed', { error: err.message }));
@@ -302,8 +324,8 @@ export class Grimoire {
     };
     const call = async (method, url, body, errEl) => {
       try {
-        const res = await api(method, `/api/sessions/${this.sessionId}${url}`, body);
-        redraw(res.items ? res : await api('GET', `/api/sessions/${this.sessionId}/rules`));
+        const res = await api(method, `/api/sessions/${this.sessionId}${url}${this.folderQuery()}`, body);
+        redraw(res.items ? res : await api('GET', `/api/sessions/${this.sessionId}/rules${this.folderQuery()}`));
         return true;
       } catch (err) {
         if (errEl) {
@@ -313,6 +335,37 @@ export class Grimoire {
         return false;
       }
     };
+    // GameMaster: which of the user's folders this page shows (its items are instructions for GameMaster unless
+    // marked "stop GameMaster too")
+    if (Array.isArray(r.folders) && r.folders.length) {
+      const row = el('label', 'gm-rules-folder');
+      row.appendChild(el('b', '', t('rules.gm.folder')));
+      const pick = el('select');
+      const nameOf = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || p;
+      for (const f of r.folders) {
+        const o = el('option', '', f.own ? t('rules.gm.folderOwn', { name: nameOf(f.path) }) : t('rules.gm.folderItem', { name: nameOf(f.path), n: f.items, s: f.stops }));
+        o.value = f.path;
+        o.title = f.path;
+        o.selected = f.path === r.folder;
+        pick.appendChild(o);
+      }
+      pick.addEventListener('change', async () => {
+        this.rulesFolder = pick.value;
+        try {
+          localStorage.setItem(GM_FOLDER_KEY, pick.value);
+        } catch {
+          /* private mode: this time only */
+        }
+        try {
+          redraw(await api('GET', `/api/sessions/${this.sessionId}/rules${this.folderQuery()}`));
+        } catch (err) {
+          row.appendChild(el('span', 'gm-rules-err', t('rules.ed.failed', { error: err.message })));
+        }
+      });
+      row.appendChild(pick);
+      sec.appendChild(row);
+      sec.appendChild(el('small', 'gm-rules-sub', t('rules.gm.folderHelp')));
+    }
     if (r.file.error) sec.appendChild(el('div', 'gm-rules-error', t('rules.gm.unreadable', { error: r.file.error })));
 
     // the suggestions from CLAUDE.md / AGENTS.md (server/rules-suggest.js): where they stand, and "確認" (open the
@@ -404,7 +457,7 @@ export class Grimoire {
         return c;
       };
       const reads = box(t('rules.ed.reads'), item && item.reads);
-      const skipGm = box(t('rules.ed.skipGm'), item && item.skipGameMaster, t('rules.ed.skipGmHelp'));
+      const stopGm = box(t('rules.ed.stopGm'), item && item.stopGameMaster, t('rules.ed.stopGmHelp'));
       const enabled = box(t('rules.ed.enabled'), !item || item.enabled !== false);
       form.appendChild(checks);
       const note = el('p', 'gm-rules-note');
@@ -412,7 +465,7 @@ export class Grimoire {
       const err = el('p', 'gm-rules-err');
       err.hidden = true;
       form.appendChild(err);
-      const draft = () => ({ text: text.value.trim(), commands: lines(commands.value), paths: lines(paths.value), examples: lines(examples.value), reads: reads.checked, skipGameMaster: skipGm.checked, enabled: enabled.checked });
+      const draft = () => ({ text: text.value.trim(), commands: lines(commands.value), paths: lines(paths.value), examples: lines(examples.value), reads: reads.checked, stopGameMaster: stopGm.checked, enabled: enabled.checked });
       let timer = null;
       const test = () => {
         clearTimeout(timer);
@@ -421,7 +474,7 @@ export class Grimoire {
           const parts = [];
           if (!d.commands.length && !d.paths.length) parts.push(t('rules.ed.instruction'));
           try {
-            const res = await api('POST', `/api/sessions/${this.sessionId}/prohibitions/test`, { item: d });
+            const res = await api('POST', `/api/sessions/${this.sessionId}/prohibitions/test${this.folderQuery()}`, { item: d });
             const alts = Object.values(res.sameAs || {}).flat();
             if (alts.length) parts.push(t('rules.ed.sameAs', { list: alts.slice(0, 6).join(' / ') }));
             if (d.examples.length) parts.push(d.examples.map((ex, i) => `${res.examples[i] ? '✓' : '✗'} ${ex}`).join('   '));
@@ -432,7 +485,7 @@ export class Grimoire {
         }, 250);
       };
       for (const n of [text, commands, paths, examples]) n.addEventListener('input', test);
-      for (const n of [reads, skipGm, enabled]) n.addEventListener('change', test);
+      for (const n of [reads, stopGm, enabled]) n.addEventListener('change', test);
       test();
       const row = el('div', 'gm-acts');
       const save = el('button', 'chip', t('rules.ed.save'));
@@ -451,13 +504,15 @@ export class Grimoire {
     addRow.appendChild(addBtn);
     list.append(addRow, addHost);
     const card = (it) => {
-      const c = el('div', `gm-rule${it.builtin ? ' builtin' : ''}${it.enabled === false ? ' off' : ''}`);
+      const c = el('div', `gm-rule${it.builtin ? ' builtin' : ''}${it.enabled === false ? ' off' : ''}${it.builtin && it.enabled === false ? ' builtin-off' : ''}`);
       const head = el('div', 'gm-rule-head');
       head.appendChild(el('span', `gm-rule-kind ${it.checked ? 'is-stop' : 'is-note'}`, it.checked ? t('rules.gm.stops') : t('rules.gm.note')));
       if (it.builtin) head.appendChild(el('span', 'gm-rule-lock', t('rules.gm.builtin')));
-      if (it.enabled === false) head.appendChild(el('span', 'gm-rule-off', t('rules.gm.off')));
+      // a built-in item the user turned off: a mark that stands out, not the usual "off"
+      if (it.enabled === false) head.appendChild(el('span', it.builtin ? 'gm-rule-builtinoff' : 'gm-rule-off', it.builtin ? t('rules.gm.builtinOff') : t('rules.gm.off')));
       if (it.reads) head.appendChild(el('span', 'gm-rule-reads', t('rules.gm.reads')));
-      if (it.skipGameMaster) head.appendChild(el('span', 'gm-rule-skipgm', t('rules.gm.skipGm')));
+      // (an item that is off stops nobody: no "stop GameMaster too" mark then)
+      if (it.stopGameMaster && it.enabled !== false) head.appendChild(el('span', 'gm-rule-stopgm', t('rules.gm.stopGm')));
       c.appendChild(head);
       c.appendChild(el('p', 'gm-rule-text', it.builtin ? t(`rules.builtin.${it.id.replace('builtin:', '')}`) : it.text));
       const shapes = el('div', 'gm-rule-shapes');
@@ -494,9 +549,79 @@ export class Grimoire {
         del.addEventListener('click', () => confirm(t('rules.ed.removeConfirm', { text: it.text })) && call('DELETE', `/prohibitions/${encodeURIComponent(it.id)}`, null, err));
         row.append(toggle, edit, del);
         c.append(row, err, host);
-      } else c.appendChild(el('small', 'gm-rule-meta', t('rules.gm.builtinNote')));
+      } else if (it.fixed) c.appendChild(el('small', 'gm-rule-meta', t('rules.gm.builtinKeysNote')));
+      else {
+        // a built-in item: on or off in this folder (off is held: it stops nothing then), and "stop GameMaster too"
+        c.appendChild(el('small', 'gm-rule-meta', t('rules.gm.builtinNote')));
+        const row = el('div', 'gm-acts');
+        const err = el('p', 'gm-rules-err');
+        err.hidden = true;
+        const put = (item) => call('PUT', `/prohibitions/${encodeURIComponent(it.id)}`, { item }, err);
+        if (it.enabled === false) {
+          const on = el('button', 'chip', t('rules.gm.enable'));
+          on.addEventListener('click', () => put({ enabled: true }));
+          row.appendChild(on);
+        } else row.appendChild(holdButton(t('rules.gm.builtinDisable'), HOLD_OFF_MS, () => put({ enabled: false })));
+        const gmBox = el('label', 'gm-rule-gm');
+        const box = el('input');
+        box.type = 'checkbox';
+        box.checked = it.stopGameMaster !== false;
+        box.disabled = it.enabled === false;
+        box.addEventListener('change', () => put({ stopGameMaster: box.checked }));
+        gmBox.append(box, el('span', '', t('rules.ed.stopGm')));
+        gmBox.title = t('rules.gm.builtinGmHelp');
+        row.appendChild(gmBox);
+        c.append(row, err);
+      }
       return c;
     };
+    // a button that acts once it has been held for ms (pointer, or Enter / Space held); its bar fills meanwhile
+    const holdButton = (label, ms, done) => {
+      const b = el('button', 'chip gm-hold');
+      b.type = 'button';
+      const fill = el('i', 'gm-hold-fill');
+      b.append(fill, el('span', '', label));
+      b.title = t('rules.gm.holdHint');
+      let raf = 0;
+      const stop = () => {
+        cancelAnimationFrame(raf);
+        raf = 0;
+        fill.style.transform = 'scaleX(0)';
+        b.classList.remove('holding');
+      };
+      const go = () => {
+        if (raf) return;
+        const start = performance.now();
+        b.classList.add('holding');
+        const tick = () => {
+          const k = Math.min(1, (performance.now() - start) / ms);
+          fill.style.transform = `scaleX(${k})`;
+          if (k >= 1) {
+            stop();
+            done();
+            return;
+          }
+          raf = requestAnimationFrame(tick);
+        };
+        raf = requestAnimationFrame(tick);
+      };
+      b.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        go();
+      });
+      for (const n of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(n, stop);
+      b.addEventListener('keydown', (e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
+          e.preventDefault();
+          go();
+        }
+      });
+      b.addEventListener('keyup', stop);
+      return b;
+    };
+    // built-in items turned off here: one line on top of the list, in the warning's colour
+    const off = (r.builtins || []).filter((b) => b.enabled === false);
+    if (off.length) list.appendChild(el('p', 'gm-rules-builtinoff', t('rules.gm.builtinsOffHere', { list: off.map((b) => t(`rules.builtin.${b.id.replace('builtin:', '')}`)).join(' / ') })));
     if (!r.items.length) list.appendChild(el('div', 'gm-empty', t('rules.gm.noItems')));
     for (const it of r.items) list.appendChild(card(it));
     for (const it of r.builtins) list.appendChild(card(it));
@@ -509,7 +634,8 @@ export class Grimoire {
     // what can be stopped, per harness (this session's row marked)
     sec.appendChild(el('h4', 'gm-rules-h', t('rules.gm.cover')));
     sec.appendChild(el('small', 'gm-rules-sub', t('rules.gm.coverHelp')));
-    const here = r.harness.id === 'claude-code' ? 'claude-code' : r.harness.id === 'codex' ? 'codex' : r.harness.id === 'grok' || r.harness.id === 'gemini' ? 'acp' : 'own';
+    // (an ACP agent says so in its CAPS: Grok Build, Gemini CLI and the trial agents of server/harness/acp-list.js)
+    const here = r.harness.id === 'claude-code' ? 'claude-code' : r.harness.id === 'codex' ? 'codex' : r.harness.id === 'grok' || r.harness.id === 'gemini' || (r.harness.caps && r.harness.caps.acp) ? 'acp' : 'own';
     const table = el('div', 'gm-cover');
     for (const k of COVERAGE) {
       const row = el('div', `gm-cover-row${k === here ? ' here' : ''}`);

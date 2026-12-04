@@ -816,11 +816,12 @@ export class PartySelect {
       const r = type ? rateOf(h, type) : overallOf(h);
       return [h.ready ? 1 : 0, type ? (r.rate == null ? -1 : r.rate) + (h.goodAt.includes(type) ? 0.05 : 0) : h.kind === 'profile' ? 1 : 0, r.n, levelOf(h)];
     };
+    // ties keep the server's order (profiles, API models, then the harnesses in their own order)
     return list
-      .map((h) => ({ h, k: key(h) }))
+      .map((h, at) => ({ h, k: key(h), at }))
       .sort((a, b) => {
         for (let i = 0; i < a.k.length; i++) if (a.k[i] !== b.k[i]) return b.k[i] - a.k[i];
-        return a.h.label.localeCompare(b.h.label);
+        return a.at - b.at;
       })
       .map((x) => x.h);
   }

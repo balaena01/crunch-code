@@ -377,6 +377,16 @@ export class Economy {
   }
 }
 
+// ── holding a SHOP button (main.js shopHold) ──────────────────────────────
+// The press buys one at once. Held, the next one comes HOLD_FIRST ms after the first purchase began, and every gap
+// after that is HOLD_SPEEDUP times the one before, down to HOLD_MIN ms (about 1.7 s of holding reaches it). A gap
+// never starts before the server has answered the last purchase, so on a slow link the pace is the link's.
+export const HOLD_FIRST = 420;
+export const HOLD_SPEEDUP = 0.78;
+export const HOLD_MIN = 50;
+// the wait (ms) after the n-th purchase of one hold (n = 1, 2, …), counted from when that purchase was sent
+export const holdDelay = (n) => Math.max(HOLD_MIN, Math.round(HOLD_FIRST * HOLD_SPEEDUP ** Math.max(0, n - 1)));
+
 // ── the SHOP's words (the values are progress-core's) ─────────────────────
 // a value as the line writes it, with what it is for
 export function showValue(u, v, { lastScore = 0, dividend = 1 } = {}) {

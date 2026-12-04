@@ -38,7 +38,7 @@ export default {
     'ses.group.idle': '○ IDLE · 待機中',
     'ses.group.archived': '🗄 ARCHIVED · 閉じたセッション',
     // SESSION SELECT
-    'ses.sw.search': 'タイトル・依頼・フォルダ・モデルで検索…',
+    'ses.sw.search': 'タイトル・依頼・フォルダ・モデル・番号（#34）で検索…',
     'ses.sw.select': '選択',
     'ses.sw.open': '開く',
     'ses.sw.rename': '名前変更',
@@ -82,7 +82,7 @@ export default {
     'ses.group.working': '⚡ WORKING · in progress',
     'ses.group.idle': '○ IDLE · not running',
     'ses.group.archived': '🗄 ARCHIVED · closed sessions',
-    'ses.sw.search': 'Search by title, message, folder or model…',
+    'ses.sw.search': 'Search by title, message, folder, model or number (#34)…',
     'ses.sw.select': 'select',
     'ses.sw.open': 'open',
     'ses.sw.rename': 'rename',

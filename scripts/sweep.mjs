@@ -31,6 +31,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './lib/cdp.mjs';
+import { fakeAcpAgents } from './lib/testserver.mjs';
 import { encodePNG, blank } from '../server/characters/png.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -68,7 +69,7 @@ try {
   // no git: the folder still works, just without a branch line
 }
 const F = path.join(ROOT, 'scripts', 'fixtures');
-const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: ws, CRUNCH_DATA_DIR: dataDir, CRUNCH_MOCK_SPEED: '4', CRUNCH_AUTO_APPROVE: '', CRUNCH_CLAUDE_BIN: path.join(F, 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(F, 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(F, 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(F, 'fake-acp.mjs'), GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1' };
+const env = { ...process.env, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: ws, CRUNCH_DATA_DIR: dataDir, CRUNCH_MOCK_SPEED: '4', CRUNCH_AUTO_APPROVE: '', CRUNCH_CLAUDE_BIN: path.join(F, 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(F, 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(F, 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(F, 'fake-acp.mjs'), ...fakeAcpAgents(F),GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1' };
 const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], { cwd: ROOT, env, stdio: 'ignore' });
 // the browser closes the normal way (Browser.close, lib/cdp.mjs) at the end, on a failure and on Ctrl+C
 let finishing = null;

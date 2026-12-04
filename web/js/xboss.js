@@ -392,6 +392,12 @@ export class CrossBoss {
       code.title = target;
       body.appendChild(code);
     }
+    // GameMaster deleting several sessions: each one (number, title, kind, turns, last turn, folder)
+    if (Array.isArray(p.list) && p.list.length) {
+      const ul = el('ul', 'xb-list');
+      for (const line of p.list) ul.appendChild(el('li', '', line));
+      body.appendChild(ul);
+    }
     explainInto(body, p);
     const why = this.whyOf(p, lim);
     if (why) body.appendChild(el('p', 'xb-why', why));

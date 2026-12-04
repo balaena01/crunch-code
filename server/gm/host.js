@@ -18,7 +18,8 @@ import { requestApproval, checkProhibited } from '../approvals.js';
 import { pendingQuestions } from '../questions.js';
 import { Tokens, serveMcp, rpcError } from '../mcp-serve.js';
 import { VERSIONS } from '../swarm/mcp.js';
-import { handlers, userFolders, wrapData, NAMES, MCP_TOOLS, FUNCTION_DEFS } from './tools.js';
+import { handlers, userFolders, inGmRoot, wrapData, NAMES, MCP_TOOLS, FUNCTION_DEFS } from './tools.js';
+import { setGameMasterFolders } from '../prohibitions.js';
 import { gmRules, noticeText, noticeView, NAME } from './prompts.js';
 import { estimateTokens } from '../tokens.js';
 
@@ -26,6 +27,9 @@ export const SERVER = 'crunch';
 const FILE = () => path.join(DATA_DIR, 'gm.json');
 const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 10 }, watch: [] };
 const BATCH_MS = Number(process.env.CRUNCH_TEST_GM_BATCH_MS) > 0 ? Number(process.env.CRUNCH_TEST_GM_BATCH_MS) : 3000;
+// the dangerous tools whose BOSS offers "allow all in this prompt" (permit): deleting sessions, a session in FULL made
+// or set (not the server's restart, a PARTY on AUTO or SWARM, or the studio's drawing)
+const TURN_ALL = new Set(['session_delete', 'session_create', 'session_set']);
 // GameMaster's earlier conversation given to a conversation that started anew (carryFor): about this many tokens
 const CARRY_TOKENS = 10000;
 const CARRY_ONE = 6000; // characters of one message at most
@@ -135,6 +139,9 @@ export class GmHost {
   // restart(o): this server's restart (server/restart.js Restarter.request), for its tool server_restart
   constructor({ store, settings, mcpUrl, usage = () => [], secrets = () => [], isNear = () => false, restart = null }) {
     Object.assign(this, { store, settings, mcpUrl, usage, secrets, isNear, restart });
+    // what its AI reads of the prohibitions: every user folder's items, as instructions unless marked "stop
+    // GameMaster too" (server/prohibitions.js gmMaterial)
+    setGameMasterFolders((ws) => (ws && inGmRoot(ws) ? userFolders(this.settings) : null));
     this.data = this.load();
     this.moveToFolder();
     this.tokens = new Tokens();
@@ -338,18 +345,32 @@ export class GmHost {
     const emit = (ev) => {
       if (this.store.runs.get(s.id) === run) this.store.onEvent(s, run, { t: Date.now(), ...ev });
     };
+    // "allow all in this prompt" (docs/guide/gamemaster.md): a dangerous request of these tools offers it on its BOSS.
+    // Answered so, the same tool goes through without asking until this turn ends (run.gmTurnAll: never saved, never
+    // in the ALWAYS list), each with its line in the LOG. Another tool, and the next turn, are asked again
     const permit = (level, name, details = {}) => {
       if (level === 'read') return Promise.resolve('allow');
       const danger = level === 'danger';
+      const turnAll = danger && TURN_ALL.has(name);
+      if (turnAll && run.gmTurnAll && run.gmTurnAll.has(name)) {
+        const { preview, list, ...shown } = details; // eslint-disable-line no-unused-vars
+        emit({ type: 'approval.auto', id: `${s.id}:gm-${++this.seq}`, tool: `gm:${name}`, reason: 'gm:turn', decision: 'allow', ...shown, risk: 'high' });
+        return Promise.resolve('allow');
+      }
       return requestApproval({
         id: `gm-${++this.seq}`,
         tool: `gm:${name}`,
         emit,
         signal: run.ac.signal,
-        details: { ...details, ...(danger ? { alwaysAsk: true, risk: 'high' } : { asEdit: true, risk: details.risk || 'low' }) },
+        details: { ...details, ...(danger ? { alwaysAsk: true, risk: 'high', ...(turnAll ? { turnAll: true } : {}) } : { asEdit: true, risk: details.risk || 'low' }) },
         scope: s.id,
         mode: s.permission || 'edit',
         noAlways: danger,
+      }).then((d) => {
+        if (d !== 'turn') return d;
+        if (!run.gmTurnAll) run.gmTurnAll = new Set();
+        run.gmTurnAll.add(name);
+        return 'allow';
       });
     };
     // a read's prohibitions (folder_read): nothing, or the warning and the user's answer
@@ -418,6 +439,8 @@ export class GmHost {
   onChild(s, kind, info = {}) {
     const gm = this.session;
     if (!gm || s.id === gm.id || this.data.shown === false || !this.watching(s.id)) return;
+    // a skill session (its "install it?" is a card in its chat, web/js/gm-cards.js): no notice wakes GameMaster
+    if (s.kind === 'skill') return;
     if (kind === 'end') {
       if (info.outcome === 'aborted' || this.stopped.delete(s.id)) return;
       if (info.outcome !== 'ok' && info.outcome !== 'error') return;
@@ -428,14 +451,9 @@ export class GmHost {
     // (the same item: by its id when both have one — a second BOSS with the same words is another item)
     if (kind === 'boss' && this.queue.some((q) => q.kind === 'boss' && q.id === s.id && (q.item && item.item ? q.item === item.item : q.what === item.what))) return;
     this.queue.push(item);
-    // a skill candidate: one line in its chat now (the user sees it at once); the model hears it with the next notice
-    // that wakes it, and it never wakes it by itself
+    // a skill candidate: a card in its chat (web/js/gm-cards.js, GET /api/skills/gm), answered there; the model hears
+    // it with the next notice that wakes it, and it never wakes it by itself
     if (kind === 'skill') {
-      try {
-        this.store.gmLine(gm, { type: 'gm.notice', notices: noticeView([item]) });
-      } catch (err) {
-        console.warn(`  ! GameMaster: could not show a notice: ${short(err && err.message, 160)}`);
-      }
       const s2 = this.session;
       if (s2) this.store.broadcast(s2); // (its tab's count)
       return;

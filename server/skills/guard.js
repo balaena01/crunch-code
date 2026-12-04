@@ -9,26 +9,34 @@
 //   script there are not writes):
 //     - a path it writes that is in the folder
 //     - a word it writes that holds a variable given the folder in this command (S=…skills…; rm -rf "$S"), or one
-//       this command does not give a value (read, the environment) or a command's output ("$(…)"): asked
+//       this command does not give a value (read, the environment, PowerShell's $_), or a command's output whose
+//       commands name the folder, use such a variable or read a file ("$(dirname "$S")", "$(cat /tmp/list)"): asked
 //     - a relative path it writes after cd to a folder not known here (cd "$X" && rm -rf .crunch-code/skills/x): asked
-//     - a command held in a variable ($c), or a program xargs feeds: asked
+//     - a command held in a variable ($c) whose value is not known here, or one given here that writes there
+//       (c="rm -rf …skills/x"; $c), or a program xargs feeds: asked. In PowerShell ($s = …, Get-…, $_), $s alone prints
+//       its value and $_ -match … is a test: only & $s, . $s and iex $s run it
 //     - code given as text (node -e, python -c …) that writes or runs something (writeFileSync, rmSync, os.system,
 //       child_process …) and names the folder, a variable given it, or runs inside it: asked. Code that only reads
 //       (realpathSync, readFileSync, console.log) is not
-//     - the rest that can't be read (a heredoc, an open quote …) that names the folder: asked
+//     - the rest that can't be read (a heredoc a shell or an unknown program reads, an open quote …) that names the
+//       folder: asked. A heredoc written to a file (cat > x <<EOF) is data (prohibit-match.js heredocOf)
 //   The variable the script itself is run from (S=$(ls -d …skills…/x.mjs); node "$S") is not a write.
 //   A folder with the same name somewhere else (a repository's own .crunch-code/skills) is not the folder: a word
 //   placed there that can't be joined to another folder does not name it (namedLeft). Those are the script a program
-//   runs (timeout 240 node .crunch-code/skills/x/scripts/a.mjs --out "$T") and a path written in full with a folder
-//   before the name (C:/work/repo/.crunch-code/skills/x). Then a value decided when the command runs ("$T",
-//   "$(mktemp -d)") is not asked. A relative path given to anything else (S=.crunch-code/skills/x,
-//   Join-Path $HOME .crunch-code/skills) still names it.
+//   runs (timeout 240 node .crunch-code/skills/x/scripts/a.mjs --out "$T"), a path written in full with a folder
+//   before the name (C:/work/repo/.crunch-code/skills/x), and a relative path from a folder known here
+//   (git status .crunch-code/skills/, S=.crunch-code/skills/x) when the command has no word for the home folder
+//   (~, $HOME, %USERPROFILE%, os.homedir(), the data folder's parent: homeBase) and tells no program another folder
+//   (git -C). Then a value decided when the command runs ("$T", "$(mktemp -d)") is not asked.
+//   Join-Path $HOME .crunch-code/skills still names it.
 // Installing a skill there from the skill smith's "install?" and the GUILD's own edits are the server's own
 // actions: they never come here.
 import path from 'node:path';
 import { DATA_DIR } from '../settings.js';
 import { SKILLS_DIR, LINKS_ROOT } from './index.js';
-import { commandWrites, placeWord } from '../prohibit-match.js';
+import { commandWrites, placeWord, codeWrites } from '../prohibit-match.js';
+
+export { codeWrites };
 
 const WIN = process.platform === 'win32';
 
@@ -62,26 +70,57 @@ const deepAbsolute = (text) => {
   return at < 0 || at + 1 > root[0].length;
 };
 const plain = (t) => t != null && !/[$%~]/.test(t);
+const isAbs = (t) => /^([A-Za-z]:[\\/]|[\\/])/.test(String(t || ''));
+
+// a word for the user's home folder, where the data folder is by default: a relative path joined to it
+// (Join-Path $HOME .crunch-code/skills, "$HOME/$S", os.homedir()) can reach the home skills. Also the data folder's
+// parent written alone (C:/Users/me, /c/Users/me $S), not followed by a folder name
+const HOME_WORDS = /(^|[\s"'=(:;|&,])~(?=[\\/"'\s;|&),]|$)|\$\{?HOME\b|\$env:(HOME|USERPROFILE|HOMEDRIVE|HOMEPATH)\b|%(USERPROFILE|HOMEPATH|HOMEDRIVE|HOME)%|\$\{?USERPROFILE\b|homedir|expanduser|Path\.home|GetFolderPath|getenv\(\s*['"](HOME|USERPROFILE)|environ(\.get\(|\[)\s*['"](HOME|USERPROFILE)|env\.(HOME|USERPROFILE)\b/i;
+function homeBase(text) {
+  const t = String(text || '').replace(/\\/g, '/');
+  if (HOME_WORDS.test(t)) return true;
+  const low = t.toLowerCase();
+  const parent = path.dirname(DATA_DIR).replace(/\\/g, '/').toLowerCase();
+  const forms = [parent, parent.replace(/^([a-z]):/, (_, l) => `/${l}`)];
+  for (const p of forms) {
+    for (let at = low.indexOf(p); at >= 0; at = low.indexOf(p, at + 1)) {
+      if (/^\/?(?=["'\s;|&),$%]|$)/.test(low.slice(at + p.length))) return true;
+    }
+  }
+  return false;
+}
+
 // a word placed outside the home folders that names a folder of the same name, and can't be joined to another folder
-// (see the head of this file): the script a program runs, or a path written in full
-const elsewhere = (wd) => wd.abs.length > 0 && wd.abs.every((a) => !insideHome(a)) && (wd.script || (deepAbsolute(wd.text) && deepAbsolute(wd.alt)));
-// a variable's value (S=C:/work/repo/.crunch-code/skills/x) placed the same way
-const valueElsewhere = (v) => {
-  if (!v || !plain(v.text) || !plain(v.alt) || !deepAbsolute(v.text) || !deepAbsolute(v.alt)) return false;
-  const abs = [placeWord(v.text, null), placeWord(v.alt, null)];
-  return abs.every((a) => a && !insideHome(a));
+// (see the head of this file): the script a program runs, a path written in full, or a relative path from a folder
+// known here (the repository's own .crunch-code/skills given to git status, cat, cp …) when the command has no word
+// for the home folder and does not tell the program another folder (git -C)
+const elsewhere = (wd, ctx) => {
+  if (!wd.abs.length || !wd.abs.every((a) => !insideHome(a))) return false;
+  if (wd.script || (deepAbsolute(wd.text) && deepAbsolute(wd.alt))) return true;
+  return !isAbs(wd.text) && !isAbs(wd.alt) && plain(wd.text) && !wd.dirOpt && !ctx.homeBase;
+};
+// a variable's value (S=C:/work/repo/.crunch-code/skills/x, S=.crunch-code/skills/x) placed the same way: a relative
+// value from every folder the command runs in (S=…; cd ..; rm -rf "$S" is another place)
+const valueElsewhere = (v, ctx) => {
+  if (!v || !plain(v.text) || !plain(v.alt)) return false;
+  if (deepAbsolute(v.text) && deepAbsolute(v.alt)) return [placeWord(v.text, null), placeWord(v.alt, null)].every((a) => a && !insideHome(a));
+  if (isAbs(v.text) || isAbs(v.alt) || ctx.homeBase || !ctx.cwds.length || ctx.cwds.some((c) => !c)) return false;
+  return ctx.cwds.every((c) => [v.text, v.alt].every((t) => {
+    const a = placeWord(t, c);
+    return a && !insideHome(a);
+  }));
 };
 
 // does the command still name the home folders once the words that name a folder of the same name elsewhere are
 // taken out? (each word as many times as the commands it was found in: the same text elsewhere in the line stays)
-function namedLeft(command, w) {
+function namedLeft(command, w, ctx) {
   const found = new Map();
   const add = (text, src) => {
     if (!found.has(text)) found.set(text, new Set());
     found.get(text).add(src);
   };
-  for (const wd of w.words || []) if (namesHome(wd.text) && elsewhere(wd)) add(wd.text, wd.src);
-  for (const a of w.assigns || []) for (const v of a.vals || []) if (v && namesHome(v.text) && valueElsewhere(v)) add(v.text, a.src);
+  for (const wd of w.words || []) if (namesHome(wd.text) && elsewhere(wd, ctx)) add(wd.text, wd.src);
+  for (const a of w.assigns || []) for (const v of a.vals || []) if (v && namesHome(v.text) && valueElsewhere(v, ctx)) add(v.text, a.src);
   let left = String(command || '');
   for (const [text, srcs] of found) {
     for (let k = 0; k < srcs.size; k++) {
@@ -109,45 +148,70 @@ export function skillsHomeWrite(op) {
   }
   const hit = w.paths.filter(insideHome);
   if (op.cwd && insideHome(op.cwd)) for (const r of w.rels) hit.push(path.resolve(op.cwd, r));
-  if (hit.length) return { paths: hit };
-  return unplaced(w, namedLeft(op.command, w)) ? { paths: [SKILLS_DIR] } : null;
+  if (hit.length) return { paths: hit, why: 'path' };
+  const ctx = { homeBase: homeBase(op.command), cwds: w.cwds || [op.cwd || null], ps: PS_LOOK.test(op.command), command: op.command, cwd: op.cwd || null };
+  const why = unplaced(w, namedLeft(op.command, w, ctx), ctx);
+  return why ? { paths: [SKILLS_DIR], why } : null;
 }
 
-// the variables a text uses: $S, ${S}, %S%
-const varsIn = (text) => [...String(text || '').matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%/g)].map((m) => m[1] || m[2]);
-// code that writes a file or runs something (node, deno, bun, python, ruby, perl, php …). Printing is not a write
-const WRITE_CALL = /\b(write\w*|append\w*|createWriteStream|copy\w*|cp(Sync)?|rename\w*|move\w*|unlink\w*|rm\w*|mkdir\w*|makedirs|mkdtemp\w*|symlink\w*|link(Sync)?|truncate\w*|chmod\w*|chown\w*|lchown\w*|utimes\w*|lutimes\w*|remove\w*|touch|dump\w*|save\w*|delete\w*|del)\s*\(/i;
-const OPEN_WRITE = /\bopen(Sync)?\s*\([^)]*['"`][wax+>]/i;
-const RUNS = /child_process|subprocess|\bos\.(system|popen|exec\w*|spawn\w*)\b|\bexecSync\s*\(|\bexecFile(Sync)?\s*\(|\bspawn(Sync)?\s*\(|\bsystem\s*\(/;
-export const codeWrites = (code) => {
-  const c = String(code || '').replace(/\b(process\.)?(stdout|stderr)\.write\s*\(/g, '');
-  return WRITE_CALL.test(c) || OPEN_WRITE.test(c) || RUNS.test(c);
-};
-
+// the variables a text uses: $S, ${S}, %S% (not PowerShell's $null, $true, $false)
+const NOT_VARS = new Set(['null', 'true', 'false']);
+const varsIn = (text) => [...String(text || '').matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%/g)].map((m) => m[1] || m[2]).filter((n) => !NOT_VARS.has(n.toLowerCase()));
+// a PowerShell command (Claude Code's PowerShell tool is read like sh): $s alone prints its value and $_ -match … is a
+// test; a variable runs as a program only after &, . or iex
+const PS_LOOK = /\$[A-Za-z_]\w*\s+=\s|\b(Get|Set|New|Remove|Select|Where|ForEach|Test|Join|Split|Out|Write|Invoke|Copy|Move|Resolve|Measure|Sort|Format|Rename)-[A-Z][A-Za-z]+\b|\$_\b|\$PSItem\b|\$env:|-ErrorAction\b|@\(/;
+const callsVar = (command, n) => new RegExp(`(^|[\\s;|&({])(&|\\.|iex|Invoke-Expression)\\s+["']?\\$\\{?${n}\\b`, 'i').test(command);
 // what a command writes that its text alone does not place (commandWrites): does it reach the folder?
 // named: the command names the home folders (namedLeft). Only then does a value decided when it runs count: a
-// variable this command does not give a value, a command's output ("$(…)"), a path in a folder cd can't tell
-function unplaced(w, named) {
+// variable this command does not give a value, a command's output ("$(…)") whose commands are not known, a path in a
+// folder cd can't tell
+function unplaced(w, named, ctx) {
   const given = new Set();
   const home = new Set();
   const cut = new Set(); // given a value that names a folder of that name: ${S#…} can cut the home folder out of it
+  const values = new Map(); // each variable's values given here (null: not one plain word)
   for (const a of w.assigns || []) {
     a.names.forEach((n, k) => {
       given.add(n);
+      const v = (a.vals || [])[k] || null;
+      values.set(n, [...(values.get(n) || []), v]);
       if (!namesHome(a.src)) return;
       cut.add(n);
-      if (!valueElsewhere((a.vals || [])[k])) home.add(n);
+      if (!valueElsewhere(v, ctx)) home.add(n);
     });
   }
   const unknown = (n) => named && !given.has(n);
   const carved = (text) => [...String(text || '').matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)[#%/]/g)].some((m) => cut.has(m[1]));
   // a word that names the folder, or uses a variable given it here — or one this command does not give a value
   const holdsHome = (text) => namesHome(text) || carved(text) || varsIn(text).some((n) => home.has(n) || unknown(n));
-  if ((w.varWords || []).some((x) => (x.sub && named) || holdsHome(x.text) || (x.cwd && insideHome(x.cwd)))) return true;
-  if ((w.varProgs || []).length || (w.fed || []).length) return true;
+  // a command's output ("$(dirname "$S")/out"): when the command names the home folders, and what runs inside names
+  // them, uses such a variable, or reads a file whose text is not known here ("$(cat /tmp/list)"); not
+  // "$(mktemp -d)", "$(whoami)"
+  const READS_FILE = /(^|[\s|;&(])(cat|head|tail|type|gc|get-content|less|more|tac|sed|awk|jq|sort|uniq|cut|grep|rg|findstr|select-string|xargs)\b|</i;
+  const subHome = (x) => named && (!(x.subs || []).length || x.subs.some((t) => holdsHome(t) || READS_FILE.test(t)));
+  const word = (w.varWords || []).find((x) => (x.sub && subHome(x)) || holdsHome(x.text) || (x.cwd && insideHome(x.cwd)));
+  if (word) return `a word written: ${word.text}`;
+  // a program held in a variable ($c): with values given here, a file's path runs that file (not a write) and a
+  // command line is read like the command; a value not known is asked (when the command names the home folders)
+  const progHome = (vp) => {
+    const n = varsIn(vp.text)[0];
+    if (!n) return false;
+    // run by a program in front (sudo $c, iex $c, bash -c '$c'), not just inside ( ) or { }
+    const ranBy = (vp.via || []).some((v) => !['( )', '{ }', '$( )', '` `'].includes(v));
+    if (ctx.ps && !ranBy && !callsVar(ctx.command, n)) return false;
+    if (!given.has(n)) return named;
+    const vals = values.get(n) || [];
+    if (vals.some((v) => !v || !plain(v.text) || !plain(v.alt))) return true;
+    return vals.some((v) => /\s/.test(v.alt.trim()) && !!skillsHomeWrite({ kind: 'command', command: [v.alt, ...(vp.args || [])].join(' '), dialect: 'posix', cwd: ctx.cwd }));
+  };
+  const prog = (w.varProgs || []).find(progHome);
+  if (prog) return `a program in a variable: ${prog.text}`;
+  if ((w.fed || []).length) return `a program xargs feeds: ${w.fed[0]}`;
   // a relative path written after cd to a folder not known here (cd "$X" && rm -rf .crunch-code/skills/x)
-  if (named && (w.rels || []).length) return true;
+  if (named && (w.rels || []).length) return `a path after cd to a folder not known: ${w.rels[0]}`;
   const usesHome = (text) => [...home].some((n) => new RegExp(`\\b${n}\\b`).test(text));
-  if ((w.codes || []).some((c) => codeWrites(c.text) && (namesHome(c.text) || usesHome(c.text) || carved(c.text) || varsIn(c.text).some(unknown) || (c.cwd && insideHome(c.cwd))))) return true;
-  return (w.others || []).some((t) => namesHome(t) || usesHome(t));
+  const code = (w.codes || []).find((c) => codeWrites(c.text) && (namesHome(c.text) || usesHome(c.text) || carved(c.text) || varsIn(c.text).some(unknown) || (c.cwd && insideHome(c.cwd))));
+  if (code) return `code that writes: ${code.text.slice(0, 80)}`;
+  const other = (w.others || []).find((t) => namesHome(t) || usesHome(t));
+  return other ? `text that can't be read: ${other.slice(0, 80)}` : null;
 }

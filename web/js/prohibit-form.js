@@ -15,8 +15,8 @@ const el = (tag, cls, text) => {
 export const lines = (v) => String(v || '').split('\n').map((x) => x.trim()).filter(Boolean);
 
 // item: the prohibition to start from; sessionId: whose rules API; approvalId: the waiting operation to test against
-// (the warning); show: { enabled, examples, skipGm ("not for GameMaster") }. → { el, draft(), focus(), fail(message) }
-export function prohibitionForm({ item, sessionId, approvalId = null, show = { enabled: true, examples: false, skipGm: false } }) {
+// (the warning); show: { enabled, examples, gm ("stop GameMaster too") }. → { el, draft(), focus(), fail(message) }
+export function prohibitionForm({ item, sessionId, approvalId = null, show = { enabled: true, examples: false, gm: false } }) {
   const it = item || {};
   const form = el('form', 'hz-form');
   form.addEventListener('submit', (e) => e.preventDefault());
@@ -52,7 +52,7 @@ export function prohibitionForm({ item, sessionId, approvalId = null, show = { e
     return c;
   };
   const reads = box(t('rules.ed.reads'), it.reads);
-  const skipGm = show.skipGm ? box(t('rules.ed.skipGm'), it.skipGameMaster, t('rules.ed.skipGmHelp')) : null;
+  const stopGm = show.gm ? box(t('rules.ed.stopGm'), it.stopGameMaster, t('rules.ed.stopGmHelp')) : null;
   const enabled = show.enabled ? box(t('rules.ed.enabled'), it.enabled !== false) : null;
   form.appendChild(checks);
   const status = el('p', 'hz-test');
@@ -67,7 +67,7 @@ export function prohibitionForm({ item, sessionId, approvalId = null, show = { e
     commands: lines(commands.value),
     paths: lines(paths.value),
     reads: reads.checked,
-    ...(skipGm ? { skipGameMaster: skipGm.checked } : {}),
+    ...(stopGm ? { stopGameMaster: stopGm.checked } : {}),
     ...(enabled ? { enabled: enabled.checked } : {}),
     ...(examples ? { examples: lines(examples.value) } : {}),
   });
@@ -111,7 +111,7 @@ export function prohibitionForm({ item, sessionId, approvalId = null, show = { e
     }, 250);
   };
   for (const n of [text, commands, paths, examples].filter(Boolean)) n.addEventListener('input', test);
-  for (const n of [reads, skipGm, enabled].filter(Boolean)) n.addEventListener('change', test);
+  for (const n of [reads, stopGm, enabled].filter(Boolean)) n.addEventListener('change', test);
   test();
   return { el: form, draft, fail, focus: () => text.focus({ preventScroll: true }) };
 }

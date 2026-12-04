@@ -184,7 +184,8 @@ export class Orchestrator {
       label: m.label,
       providerLabel: m.providerLabel,
       harness: !!m.harness,
-      equipWorks: !m.harness || ['claude-code', 'codex', 'grok', 'gemini'].includes(m.provider), // equipment: our loop, the mock, every harness
+      // equipment: our loop, the mock, the harnesses that take MCP servers (a trial ACP agent when its CAPS say equip)
+      equipWorks: !m.harness || ['claude-code', 'codex', 'grok', 'gemini'].includes(m.provider) || !!(this.harnesses && this.harnesses.caps && (this.harnesses.caps(m.provider) || {}).equip),
       ready: !!m.ready,
       reason: m.reason ? msg(lang, `reason.${m.reason}`) : '',
       efforts: m.efforts || null,

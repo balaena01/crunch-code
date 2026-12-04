@@ -1,15 +1,16 @@
 import { toVar } from './theme.js';
 import { Sfx } from './audio.js';
 import { FX } from './fx.js';
-import { Economy, UPGRADES, CARD_LEVELS, cardLevel, streakMult, streakFloor, upgradeLine, showValue } from './economy.js';
+import { Economy, UPGRADES, CARD_LEVELS, cardLevel, streakMult, streakFloor, upgradeLine, showValue, holdDelay } from './economy.js';
 import { Composer } from './composer.js';
 import { Arena } from './arena.js';
-import { Transcript } from './transcript.js';
+import { Transcript, flushText } from './transcript.js';
 import { api, readSSE } from './api.js';
 import { SessionHub, SessionBar, Switcher, STATES, isRunning } from './sessions.js';
 import { OptionsMenu } from './settings.js';
 import { NewSessionDialog, ModelMenu } from './newsession.js';
 import { GmUi, kidsLine } from './gm.js';
+import { CrewMenu, crewLine } from './crew.js';
 import { Grimoire } from './grimoire.js';
 import { Guild } from './guild.js';
 import { UsagePanel, windowName as usageWindow, fmtWhen as usageWhen } from './usage.js';
@@ -49,7 +50,10 @@ import { Casino } from './casino.js';
 import { SlashMenu } from './slash.js';
 import { SetupGuide } from './setup.js';
 import { GmCards } from './gm-cards.js';
+import { GM_BOSS, isGmTool, gmToolName } from './gm-tool-names.js';
 import { RestartUi } from './restart.js';
+import { updateUi } from './update.js';
+import { Splitter } from './split.js';
 
 // no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
 startIconizer(document.body);
@@ -87,10 +91,12 @@ const party = new PartySelect($('party'), {
 const equipStore = new EquipStore();
 const guild = new Guild($('guild'), {
   equipStore,
-  // GUILD → KERNEL: the Swarm's scripted demo (the real Swarm is ⚔ PARTY → SWARM, a session turn)
-  onSwarm: () => {
+  // GUILD → WORKFLOWS → "Start a PARTY with this workflow": the lever on (a RAID) with that workflow picked; the next
+  // instruction starts the RAID
+  onUseWorkflow: async (id) => {
     guild.close();
-    startSwarm();
+    await pickOrch({ enabled: true, kind: 'raid', workflowId: id });
+    $('input').focus();
   },
   sfx,
   toast: (msg, color) => toast(msg, color || C.lemon),
@@ -674,6 +680,8 @@ const mobile = new Mobile({
     }, 0);
   },
 });
+// a computer: the splitter between the LOG and the right column, its width kept in this browser (web/js/split.js)
+new Splitter(document.querySelector('#app > .grid'));
 // the arena is not drawn while it is on another page; when the pages scroll it into view, the first frame draws it
 if ($('m-pager')) $('m-pager').addEventListener('scroll', () => arena.checkSeen(), { passive: true });
 // a file change's "± 差分" on a tool row (transcript.js): the DIFF panel in the side column's place, on a phone in
@@ -1166,6 +1174,10 @@ function viewEvent(v, ev) {
       break;
     case 'orch.task':
       v.orchTask(ev);
+      break;
+    // a worker's time, for the crew list (web/js/crew.js)
+    case 'orch.dispatch.end':
+      if (v.orchDispatchEnd) v.orchDispatchEnd(ev);
       break;
     case 'orch.party.request':
       v.partyGate(ev.gate);
@@ -1868,11 +1880,13 @@ function queueNote(text) {
   renderQueue();
 }
 
-// the input's ">" stays beside the input when the list (and GameMaster's line of its sessions) stands above it
+// the input's ">" stays beside the input when the list (and GameMaster's line of its sessions, or the line of a RAID's
+// crew) stands above it
 function pushPrompt() {
   const box = $('queue-list');
   const kids = $('gmaster-kids');
-  const h = (box && !box.hidden ? box.offsetHeight + 6 : 0) + (kids && !kids.hidden ? kids.offsetHeight + 6 : 0);
+  const crew = $('crew-line');
+  const h = (box && !box.hidden ? box.offsetHeight + 6 : 0) + (kids && !kids.hidden ? kids.offsetHeight + 6 : 0) + (crew && !crew.hidden ? crew.offsetHeight + 6 : 0);
   box.parentElement.style.setProperty('--ql-push', `${h}px`);
 }
 
@@ -2033,7 +2047,8 @@ function attachRun(id, run, { own = false, info = null } = {}) {
   }
   const ctl = new AbortController();
   streamCtl = ctl;
-  const back = { tools: new Map(), wf: null, appr: new Map(), last: null };
+  // events: the turn so far, kept until the live edge and then drawn at once (drawBacklog)
+  const back = { tools: new Map(), wf: null, appr: new Map(), last: null, events: [] };
   // the connection: every event carries its index (seq); after a cut we ask for the events after the last one
   // we got, so nothing is shown twice and nothing is missed
   T.lastSeq = -1;
@@ -2078,6 +2093,7 @@ function attachRun(id, run, { own = false, info = null } = {}) {
           linkUp(T);
           if (!T.live) {
             T.live = true;
+            drawBacklog(T, back);
             catchUp(back);
           }
           return;
@@ -2093,6 +2109,7 @@ function attachRun(id, run, { own = false, info = null } = {}) {
       .then(() => {
         if (turn !== T || sub !== L.sub) return;
         setCatchingUp(false);
+        if (!T.live) drawBacklog(T, back); // the stream stopped before its live edge: what came is drawn
         if (end && end.type === 'stream.end') return finishTurn(end); // the server says how it ended
         if (end && end.type === 'stream.idle') {
           if (T.lastSeq < 0 && !again) {
@@ -2107,6 +2124,7 @@ function attachRun(id, run, { own = false, info = null } = {}) {
       .catch(() => {
         if (ctl.signal.aborted || turn !== T || sub !== L.sub) return;
         setCatchingUp(false);
+        if (!T.live) drawBacklog(T, back);
         linkLost(T);
       });
   };
@@ -2214,8 +2232,11 @@ setInterval(() => {
   if (L && !L.cut && L.sub && performance.now() - L.chunkAt > LINK_STALE) L.sub.abort();
 }, 5000);
 
+// The running turn's events before the live edge (a page joining it): kept in back.events and drawn at once at the
+// edge (drawBacklog). Drawn one by one, a long turn built every block it ever made (thousands of rows), only to fold
+// all but the newest TURN_SHOW away
 function backlog(T, back, ev) {
-  viewEvent(T.view, ev);
+  back.events.push(ev);
   // FIRST TOKEN / TTFT as firstContent() keeps them live: the first shown content after a prefill
   if (ev.type === 'prefill.start') {
     T.prefillWall = ev.t || Date.now();
@@ -2297,6 +2318,19 @@ function backlog(T, back, ev) {
   if (ev.type === 'swarm.start') back.swarm = [];
   if (back.swarm && ev.type.startsWith('swarm.')) back.swarm.push(ev);
   if (ev.type !== 'usage') back.last = ev.type;
+}
+
+// the turn so far, drawn: the first time as a stored turn is (only the blocks the LOG shows are built, the older
+// ones wait behind "＋ 作業過程を表示": AssistantView.drawStored); what comes after a lost connection, before the
+// edge, event by event onto what is there
+function drawBacklog(T, back) {
+  const evs = back.events;
+  if (!evs.length) return;
+  back.events = [];
+  if (!back.drawn) {
+    back.drawn = true;
+    T.view.drawStored(evs, viewEvent);
+  } else for (const ev of evs) viewEvent(T.view, ev);
 }
 
 function catchUp(back) {
@@ -2555,11 +2589,12 @@ function renderHistory(d) {
   }
   transcript.quiet = true; // old turns: their pictures don't make くじら call out, and nothing is measured
   drawTurns(d.turns);
+  flushText(); // the turns' text drawn now: the LOG is laid out once, with it, for the scroll below
   transcript.quiet = false;
   logPage = { id: s.id, from: d.turnsFrom || 0 };
   historyMore();
   transcript.scroll(true);
-  // the turns' text is drawn on the next frame: go to the bottom again after it
+  // pictures and formulas may still change the height: go to the bottom again on the next frame
   requestAnimationFrame(() => transcript.scroll(true));
 }
 
@@ -2578,8 +2613,9 @@ function drawTurns(turns) {
 }
 
 // A long session opens with only its newest turns; the older ones come a page at a time as you scroll up
-// (a line at the top of the LOG loads the next page when it comes near, or on a click).
-const HISTORY_PAGE = 6;
+// (a line at the top of the LOG loads the next page when it comes near, or on a click). 3, not 6: opening a
+// session lays out every row of the turns it draws, and on a phone six long turns took about 1.4 s, three 0.85 s
+const HISTORY_PAGE = 3;
 let logPage = null; // { id, from }: the focused session and the index of the oldest turn drawn
 let moreObserver = null;
 let loadingOlder = false;
@@ -2679,6 +2715,7 @@ function applySessionIdentity(s) {
   updateBadge();
   paintGmKids();
   paintGmButton();
+  paintCrewSoon();
 }
 
 // ── GRIMOIRE: what the model reads besides the conversation ─────────────
@@ -2820,6 +2857,7 @@ async function focusSession(id, { force = false } = {}) {
   hub.upsert(d.session);
   if (d.session.archived) api('PATCH', `/api/sessions/${id}`, { archived: false }).then((m) => hub.upsert(m)).catch(() => {});
   renderHistory(d);
+  paintCrewSoon(); // its newest turn a RAID or a Swarm: the line of its crew
   focusLoading = null;
   gmCards.sync({ quiet: true }); // GameMaster's chat: the cards of what its sessions wait for, under its LOG
   if (d.run) attachRun(id, d.run);
@@ -2841,14 +2879,24 @@ function collect(meta) {
       if (!loot) return;
       if (loot.failed) return sfx.fail();
       if (!(loot.amount > 0)) return;
-      const r = bar.rect(meta.id);
-      flyCoins(14, r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : arenaCenter(), C.cyan);
-      sfx.chestOpen();
-      const bonus = loot.stage > 0 ? ` · STAGE ${loot.stage} +${Math.round((loot.bonus || 0) * 100)}%` : '';
-      celebrate(2, 'LOOT COLLECTED!', { kind: 'money', color: C.cyan, sub: t('main.loot.idleSub', { amount: fmtBig(loot.amount) }) + bonus });
-      quest('🎁', `LOOT · ${meta.sigil} ${meta.title} +${fmtBig(loot.amount)} ◆${bonus}`, C.cyan);
+      lootEffect([{ meta, loot }], bar.rect(meta.id));
     })
     .catch(() => {});
+}
+
+// LOOT COLLECTED on this page: the coins fly from `from` (a rect; none: the ARENA) to the Cr counter, the chest
+// opens, the celebration, a QUEST LOG line per session. list: [{ meta, loot }] — several (GameMaster's "open all",
+// web/js/gm-cards.js): one celebration with the total
+function lootEffect(list, from) {
+  const paid = list.filter((x) => x && x.loot && x.loot.amount > 0);
+  if (!paid.length) return;
+  const total = paid.reduce((k, x) => k + x.loot.amount, 0);
+  const stageOf = (loot) => (loot.stage > 0 ? ` · STAGE ${loot.stage} +${Math.round((loot.bonus || 0) * 100)}%` : '');
+  flyCoins(Math.min(28, 14 * paid.length), from ? { x: from.left + from.width / 2, y: from.top + from.height / 2 } : arenaCenter(), C.cyan);
+  sfx.chestOpen();
+  const sub = paid.length === 1 ? t('main.loot.idleSub', { amount: fmtBig(total) }) + stageOf(paid[0].loot) : t('gmaster.loot.allSub', { amount: fmtBig(total), n: paid.length });
+  celebrate(2, 'LOOT COLLECTED!', { kind: 'money', color: C.cyan, sub });
+  for (const { meta, loot } of paid) quest('🎁', `LOOT · ${meta.sigil} ${meta.title} +${fmtBig(loot.amount)} ◆${stageOf(loot)}`, C.cyan);
 }
 
 async function createSession() {
@@ -2964,7 +3012,7 @@ function autoEncounter(ev) {
   const boss = bossOf(ev);
   const deny = ev.decision === 'deny';
   const label = deny ? 'AUTO-DODGE' : ev.reason === 'always' ? 'TRUSTED PARRY' : 'AUTO-PARRY';
-  const why = ev.reason === 'task:read' ? ` (${t('main.auto.taskRead')})` : ev.reason === 'role:read' ? ` (${t('main.auto.roleRead')})` : /^swarm:/.test(ev.reason || '') ? ` (${t('main.auto.swarmFence')})` : '';
+  const why = ev.reason === 'task:read' ? ` (${t('main.auto.taskRead')})` : ev.reason === 'role:read' ? ` (${t('main.auto.roleRead')})` : /^swarm:/.test(ev.reason || '') ? ` (${t('main.auto.swarmFence')})` : ev.reason === 'gm:turn' ? ` (${t('main.enc.turnQuest')})` : '';
   quest(deny ? '↯' : '⚡', `${label}${why} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${boss.name} · ${toolAndTarget(ev)}`.trim(), deny ? C.cyan : C.lemon);
   if (encounter.active) return; // a real decision is on screen: don't cover it
   arena.encounterStart({ tool: ev.tool, name: boss.name, color: ev.risk === 'high' ? '#ff3b5c' : boss.color, risk: ev.risk, target: ev.target, auto: true, worker: ev.worker || null, id: ev.id, equip: ev.equip || null });
@@ -3411,14 +3459,15 @@ async function pickOrch(patch) {
   try {
     const meta = await api('PATCH', `/api/sessions/${id}`, { orch: patch });
     hub.upsert(meta);
-    if (patch.workflowId !== undefined) {
-      sfx.scroll('equip');
-      toast(patch.workflowId ? t('party.toast.workflow', { id: patch.workflowId }) : t('party.toast.workflowNone'), C.mint);
-      return;
-    }
+    // checked before the workflow toast: GUILD's "Start a PARTY with this workflow" sends both in one patch
     if (patch.enabled && !(meta.orch && meta.orch.enabled)) {
       toast(t('party.toast.notSaved'), C.red);
       sfx.deny();
+      return;
+    }
+    if (patch.workflowId !== undefined) {
+      sfx.scroll('equip');
+      toast(patch.workflowId ? t('party.toast.workflow', { id: patch.workflowId }) : t('party.toast.workflowNone'), C.mint);
       return;
     }
     if (patch.swarm !== undefined) {
@@ -3841,6 +3890,7 @@ function onSessionChange(meta, prev, initial) {
   updateBadge();
   paintGmKids(); // GameMaster on screen: the line of how its sessions are doing
   paintGmButton();
+  if (meta.id === focusId) paintCrewSoon(); // a new turn on screen leaves the RAID's line behind
   xboss.sync({ quiet: initial }); // before the alert below: a card takes the place of its toast and sound
   gmCards.sync({ quiet: initial }); // GameMaster's chat on screen: its sessions' waiting items as cards there
   if (meta.id === focusId) applySessionIdentity(meta);
@@ -3853,7 +3903,8 @@ function onSessionChange(meta, prev, initial) {
   if (initial || !prev || prev.state === meta.state) return;
   if (meta.id === focusId && !document.hidden) return; // you're looking right at it
   if (meta.state === 'blocked' && !gmCards.inChat(meta)) sessionAlert('blocked', meta); // (in GameMaster's chat: its card came with a sound)
-  else if ((meta.state === 'done' || meta.state === 'error') && isRunning(prev)) sessionAlert(meta.state, meta);
+  // (a LOOT card in GameMaster's chat came with its own sound: no second alert for it)
+  else if ((meta.state === 'done' || meta.state === 'error') && isRunning(prev) && !(meta.lootDue && gmCards.inChat(meta))) sessionAlert(meta.state, meta);
 }
 
 // GameMaster on screen: one line above its input, how the sessions it made or watches are doing ("子 3: 作業中 1 ·
@@ -3883,6 +3934,93 @@ function paintGmKids() {
   el.innerHTML = `${ic('gm')}<span></span>`;
   el.querySelector('span').textContent = text;
   pushPrompt();
+}
+
+// The crew of the LOG's newest turn (a RAID's workers, a Swarm's agents: transcript.js AssistantView.crew): one line
+// above the input in the look of GameMaster's line ("RAID 3: 作業中 2 · 完了 1"), which opens the list of them
+// (web/js/crew.js); picking one opens its log. Shown while that turn is the newest on the page: during the RAID, and
+// after it until another turn starts. No new tab
+const crewMenu = new CrewMenu({ onOpen: (m, c) => openCrewMember(m, c) });
+let crewView = null; // the turn's view whose crew the line counts
+let crewQueued = false;
+transcript.crewChanged = (v) => {
+  if (v === transcript.view) paintCrewSoon();
+};
+function paintCrewSoon() {
+  if (crewQueued) return;
+  crewQueued = true;
+  requestAnimationFrame(() => {
+    crewQueued = false;
+    paintCrew();
+  });
+}
+function paintCrew() {
+  const s = hub.get(focusId);
+  const v = transcript.view;
+  const crew = s && s.kind !== 'gm' && v && v.root.isConnected && v.crew ? v.crew : null;
+  const text = crew ? crewLine(crew) : '';
+  let el = $('crew-line');
+  if (!text) {
+    crewView = null;
+    if (crewMenu.isOpen) crewMenu.close();
+    if (el && !el.hidden) {
+      el.hidden = true;
+      pushPrompt();
+    }
+    return;
+  }
+  crewView = v;
+  if (!el) {
+    el = document.createElement('button');
+    el.type = 'button';
+    el.id = 'crew-line';
+    el.className = 'gmaster-kids crew-line';
+    el.setAttribute('aria-haspopup', 'menu');
+    el.addEventListener('click', () => {
+      sfx.init();
+      if (crewView) crewMenu.toggle(crewView, el);
+    });
+    const q = $('queue-list');
+    if (q && q.parentNode) q.parentNode.insertBefore(el, q);
+    else return;
+  }
+  const key = `${crew.kind}|${text}`;
+  const shown = !el.hidden;
+  el.hidden = false;
+  if (el.dataset.key !== key) {
+    el.dataset.key = key;
+    el.innerHTML = `${ic(crew.kind === 'swarm' ? '🐝' : '⚔')}<span></span>`;
+    el.querySelector('span').textContent = text;
+    el.title = t('main.crew.title');
+  }
+  if (!shown) pushPrompt();
+  crewMenu.refresh(v);
+}
+// a crew member picked in the list: its log, as a task in the RAID card (openWorkerFromMember) or an agent's name in a
+// Swarm's card opens it
+function openCrewMember(m, c) {
+  const T = turn;
+  const live = !!(T && T.sessionId === focusId && T.view === crewView && busy);
+  sfx.init();
+  if (c.kind === 'swarm') {
+    workerLog.open({ sessionId: focusId, runId: c.runId, agent: m.id, label: `🐝 ${m.id}`, model: m.model || '', icon: '🐝', live, status: m.status });
+    return;
+  }
+  const first = String(m.label || '').split(' ')[0];
+  const end = T && T.orch && T.orch.dispatches[m.did];
+  workerLog.open({
+    sessionId: focusId,
+    runId: c.runId,
+    dispatchId: m.did,
+    taskId: m.id,
+    label: m.label || m.id,
+    icon: /[\w]/.test(first) ? '⚔' : first,
+    status: m.status,
+    attempt: m.attempt || 1,
+    live: live && m.status === 'running',
+    tokens: end && end.tokens,
+    ms: m.ms != null ? m.ms : end && end.ms,
+  });
 }
 // the phone's top bar: the GameMaster button, only while GameMaster needs you (it waits, it is done, it failed) and
 // another session is on screen. Always there, it left no room for the session's title; the MENU page has its tab
@@ -4023,11 +4161,16 @@ const hub = new SessionHub({
       } else toast(`${m ? `${m.sigil} ${m.title} · ` : ''}${msg}`, C.red);
       return;
     }
+    // GameMaster's chat on screen: a candidate found or changed somewhere may be one of its cards (web/js/gm-cards.js)
+    if (ev.type === 'skill.candidate' || ev.type === 'skill.candidate.state') gmCards.skillEvent();
     // a candidate's state changed (being made, made, not needed): its cards on screen follow; a skill was installed
+    // (from a card in GameMaster's chat: NEW CARD plays here, and the page stays where it is)
     if (ev.type === 'skill.candidate.state') return transcript.updateSkillCandidate(ev.candidate);
-    if (ev.type === 'skill.installed') return smithUI.installed(ev, focusId);
+    if (ev.type === 'skill.installed') return smithUI.installed(ev, gmCards.installedHere(ev.sessionId) ? ev.parent || ev.sessionId : focusId);
     // this server's restart: waiting, starting, restarting, failed (web/js/restart.js)
     if (ev.type === 'server.restart') return restartUi.state(ev.restart);
+    // a new version of Crunch Code, or "don't tell me about this version" from another page (web/js/update.js)
+    if (ev.type === 'update') return updates.state(ev.update);
     // a notice line in GameMaster's chat while it does not run (a skill candidate): drawn now when its LOG is on screen
     if (ev.type === 'gm.notice') {
       if (ev.sessionId === focusId && !focusLoading) transcript.addGmNotice(ev);
@@ -4093,6 +4236,8 @@ const gmCards = new GmCards({
   ruleText: (h) => (h.builtin ? t(`rules.builtin.${String(h.id).replace('builtin:', '')}`) : h.text),
   sfx,
   toast: (text) => toast(text, C.red),
+  // a LOOT card opened in the chat: the same LOOT COLLECTED as opening that session
+  lootFx: (list, from) => lootEffect(list, from),
 });
 // another session waits for an answer: its card, and the BOSS QUEUE behind the "!" (xboss.js). An item already on a
 // card in GameMaster's chat on screen gets no card of its own here (the BOSS QUEUE still lists it)
@@ -4144,9 +4289,23 @@ let shopOpen = (() => {
 })();
 let shopBusy = null; // the upgrade being bought now
 let shopKey = '';
+let shopHold = null; // a held buy button (shopHoldStart): { u, btn, row, n, spent, down, busy, release, timer }
+let shopHoldEndAt = 0;
 const shopLvl = (u) => (DEV_ECON_MAX ? (Number.isFinite(u.max) ? u.max : 30) : econ.lvl(u.id));
 const shopCan = (u) => !DEV_ECON_MAX && shopLvl(u) < u.max && econ.dopa >= econ.cost(u.id);
+// a group whose upgrades are all at MAX starts closed, with ALL MAX on its header. Opened while all at MAX, it is kept
+// open as 'max' (a group opened before it was all at MAX still starts closed once it is)
+function shopGroupOf(g) {
+  const ups = UPGRADES.filter((u) => u.group === g);
+  const allMax = ups.every((u) => shopLvl(u) >= u.max);
+  const buyable = ups.filter(shopCan).length;
+  const kept = shopOpen && g in shopOpen ? shopOpen[g] : undefined;
+  const open = allMax ? kept === 'max' : kept !== undefined ? !!kept : buyable > 0 || !shopOpen;
+  return { ups, allMax, buyable, open };
+}
 function renderShop(force = false) {
+  // a held button keeps its row: only the numbers change (a new row under the finger would end the hold)
+  if (shopHold) return shopHoldPaint();
   const list = $('shop-list');
   const lineOpts = { lastScore, dividend: econ.effect('dividend') };
   const key = JSON.stringify([UPGRADES.map((u) => [shopLvl(u), shopCan(u)]), shopBusy, hub.online, shopOpen, lineOpts]);
@@ -4154,24 +4313,18 @@ function renderShop(force = false) {
   shopKey = key;
   list.innerHTML = '';
   for (const g of GROUPS) {
-    const ups = UPGRADES.filter((u) => u.group === g);
-    const buyable = ups.filter(shopCan).length;
-    const open = shopOpen && g in shopOpen ? !!shopOpen[g] : buyable > 0 || !shopOpen;
+    const G = shopGroupOf(g);
     const head = document.createElement('button');
     head.type = 'button';
-    head.className = `up-group${open ? ' open' : ''}`;
-    head.setAttribute('aria-expanded', String(open));
+    head.className = `up-group${G.open ? ' open' : ''}${G.allMax ? ' all-max' : ''}`;
+    head.dataset.group = g;
+    head.setAttribute('aria-expanded', String(G.open));
     head.title = t('eco.group.title');
-    const sum = ups.map((u) => {
-      const lv = shopLvl(u);
-      if (u.kind === 'pow') return t('eco.sum.payout', { p: u.value(lv).toFixed(2) });
-      return `${t(`eco.what.${u.id}`)} ${showValue(u, u.value(lv), lineOpts)}`;
-    });
-    head.innerHTML = `<span class="ug-arrow">${open ? '▾' : '▸'}</span><b class="ug-name"></b><small class="ug-sum"></small>${buyable ? `<i class="ug-buy" title="${escHtml(t('eco.buyable', { n: buyable }))}">◆ ${buyable}</i>` : ''}`;
+    head.innerHTML = `<span class="ug-arrow">${G.open ? '▾' : '▸'}</span><b class="ug-name"></b><small class="ug-sum"></small><i class="ug-buy"></i>`;
     head.querySelector('.ug-name').textContent = t(`eco.group.${g}`);
-    head.querySelector('.ug-sum').textContent = sum.join(' · ');
+    fillShopHead(head, g, lineOpts);
     head.addEventListener('click', () => {
-      shopOpen = { ...(shopOpen || Object.fromEntries(GROUPS.map((x) => [x, UPGRADES.some((u) => u.group === x && shopCan(u))]))), [g]: !open };
+      shopOpen = { ...(shopOpen || Object.fromEntries(GROUPS.map((x) => [x, UPGRADES.some((u) => u.group === x && shopCan(u))]))), [g]: G.open ? false : G.allMax ? 'max' : true };
       try {
         localStorage.setItem(SHOP_OPEN_KEY, JSON.stringify(shopOpen));
       } catch {
@@ -4181,46 +4334,209 @@ function renderShop(force = false) {
       renderShop(true);
     });
     list.appendChild(head);
-    if (!open) continue;
-    for (const u of ups) list.appendChild(shopRow(u, lineOpts));
+    if (!G.open) continue;
+    for (const u of G.ups) list.appendChild(shopRow(u, lineOpts));
   }
+}
+
+// a group header's numbers: its effects together, and how many can be bought now (or ALL MAX)
+function fillShopHead(head, g, lineOpts) {
+  const G = shopGroupOf(g);
+  const sum = G.ups.map((u) => {
+    const lv = shopLvl(u);
+    if (u.kind === 'pow') return t('eco.sum.payout', { p: u.value(lv).toFixed(2) });
+    return `${t(`eco.what.${u.id}`)} ${showValue(u, u.value(lv), lineOpts)}`;
+  });
+  head.querySelector('.ug-sum').textContent = sum.join(' · ');
+  const tag = head.querySelector('.ug-buy');
+  tag.classList.toggle('ug-max', G.allMax);
+  tag.textContent = G.allMax ? 'ALL MAX' : G.buyable ? `◆ ${G.buyable}` : '';
+  tag.title = G.allMax ? t('eco.group.allMax') : G.buyable ? t('eco.buyable', { n: G.buyable }) : '';
 }
 
 function shopRow(u, lineOpts) {
-  const lvl = shopLvl(u);
-  const maxed = lvl >= u.max;
-  const cost = DEV_ECON_MAX ? costOf({ [u.id]: lvl }, u.id) : econ.cost(u.id);
   const row = document.createElement('div');
-  row.className = `up${shopCan(u) ? ' can' : ''}`;
+  row.className = 'up';
+  row.dataset.id = u.id;
   row.innerHTML = `
       <div class="up-ico">${u.icon}</div>
-      <div class="up-main"><div class="up-name">${u.name} <span class="up-lv">LV ${fmt(lvl)}${Number.isFinite(u.max) ? `/${u.max}` : ''}</span></div><div class="up-desc"></div></div>
-      <button class="up-buy"></button>`;
-  row.querySelector('.up-desc').textContent = upgradeLine(u, lvl, lineOpts);
-  const btn = row.querySelector('.up-buy');
-  btn.textContent = maxed ? 'MAX' : shopBusy === u.id ? '…' : `◆ ${fmtBig(cost)}`;
-  btn.disabled = DEV_ECON_MAX || maxed || !!shopBusy || econ.dopa < cost || !hub.online;
-  if (!hub.online && !maxed) btn.title = t('main.shop.err.offline');
-  btn.addEventListener('click', (e) => buyUpgrade(u, e.currentTarget.getBoundingClientRect()));
+      <div class="up-main"><div class="up-name">${u.name} <span class="up-lv"></span></div><div class="up-desc"></div></div>
+      <button class="up-buy" type="button"></button>`;
+  fillShopRow(row, u, lineOpts);
+  bindShopHold(row.querySelector('.up-buy'), u);
   return row;
 }
 
-async function buyUpgrade(u, r) {
-  if (shopBusy) return;
+// a row's numbers. The held button is never disabled while held (a disabled button gets no "released" event)
+function fillShopRow(row, u, lineOpts) {
+  const lvl = shopLvl(u);
+  const maxed = lvl >= u.max;
+  const cost = DEV_ECON_MAX ? costOf({ [u.id]: lvl }, u.id) : econ.cost(u.id);
+  const held = shopHold && shopHold.u === u;
+  row.classList.toggle('can', shopCan(u));
+  row.querySelector('.up-lv').textContent = `LV ${fmt(lvl)}${Number.isFinite(u.max) ? `/${u.max}` : ''}`;
+  row.querySelector('.up-desc').textContent = upgradeLine(u, lvl, lineOpts);
+  const btn = row.querySelector('.up-buy');
+  btn.textContent = maxed ? 'MAX' : shopBusy === u.id && !held ? '…' : `◆ ${fmtBig(cost)}`;
+  btn.disabled = !held && (DEV_ECON_MAX || maxed || (!!shopBusy && shopBusy !== u.id) || econ.dopa < cost || !hub.online);
+  btn.title = !hub.online && !maxed ? t('main.shop.err.offline') : maxed ? '' : t('main.shop.holdHint');
+}
+
+// ── holding a buy button: one purchase at once, then more and more often while it is held ──
+// The pace is economy.js holdDelay (0.42 s after the first, each gap 0.78 times the one before, down to 0.05 s), and a
+// purchase is never sent before the server answered the last one: the server alone decides each one (economy.js buy).
+// It stops on: release, the pointer leaving the button, not enough Cr, MAX, no connection, or another device buying the
+// same upgrade first (changed). After it stops: "Tap Power +12 LV" once, with the reason when it was not a release.
+const SHOP_STOPS = ['cr', 'max', 'offline', 'changed', 'leave'];
+const SHOP_PENTA = [0, 2, 4, 7, 9];
+const SHOP_KEYS = new Set([' ', 'Enter']);
+
+function bindShopHold(btn, u) {
+  btn.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || btn.disabled) return;
+    e.preventDefault(); // no text selection, no focus jump
+    // a touch is held by the button until released: let go of that, so leaving the button can end the hold
+    try {
+      btn.releasePointerCapture(e.pointerId);
+    } catch {
+      /* not captured */
+    }
+    shopHoldStart(u, btn);
+  });
+  btn.addEventListener('pointerup', () => shopHoldRelease('release'));
+  btn.addEventListener('pointerleave', () => shopHoldRelease('leave'));
+  btn.addEventListener('pointercancel', () => shopHoldRelease('leave'));
+  btn.addEventListener('contextmenu', (e) => e.preventDefault()); // a long press opens no menu
+  btn.addEventListener('keydown', (e) => {
+    if (!SHOP_KEYS.has(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat && !btn.disabled) shopHoldStart(u, btn);
+  });
+  btn.addEventListener('keyup', (e) => {
+    if (!SHOP_KEYS.has(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    shopHoldRelease('release');
+  });
+  btn.addEventListener('blur', () => shopHoldRelease('leave'));
+  // a click with no press before it (an assistive tool): one purchase
+  btn.addEventListener('click', () => {
+    if (shopHold || btn.disabled || performance.now() - shopHoldEndAt < 600) return;
+    shopHoldStart(u, btn);
+    shopHoldRelease('release');
+  });
+}
+
+function shopHoldStart(u, btn) {
+  if (shopHold || DEV_ECON_MAX) return;
+  shopHold = { u, btn, row: btn.closest('.up'), n: 0, spent: 0, down: true, busy: false, release: null, timer: 0 };
+  btn.classList.add('holding');
+  shopHoldStep();
+}
+
+function shopHoldRelease(why) {
+  const H = shopHold;
+  if (!H || !H.down) return;
+  H.down = false;
+  H.release = why;
+  if (!H.busy) shopHoldEnd(why);
+}
+
+async function shopHoldStep() {
+  const H = shopHold;
+  if (!H) return;
+  H.timer = 0;
+  if (!H.down) return shopHoldEnd(H.release || 'release');
+  const u = H.u;
+  const stop = !hub.online ? 'offline' : econ.maxed(u.id) ? 'max' : econ.dopa < econ.cost(u.id) ? 'cr' : null;
+  if (stop) return shopHoldEnd(stop);
+  const cost = econ.cost(u.id);
+  const sent = performance.now();
+  H.busy = true;
   shopBusy = u.id;
-  renderShop(true);
   const res = await econ.buy(u.id);
-  shopBusy = null;
-  if (!res.ok) {
-    sfx.deny();
-    toast(t(`main.shop.err.${res.error}`), res.error === 'changed' ? C.cyan : C.red);
-    renderShop(true);
-    refreshShopBadge();
-    return;
+  H.busy = false;
+  if (shopHold !== H) return;
+  if (!res.ok) return shopHoldEnd(['cr', 'max', 'offline'].includes(res.error) ? res.error : 'changed');
+  H.n++;
+  H.spent += cost;
+  shopBoughtFx(H);
+  shopHoldPaint();
+  refreshShopBadge();
+  if (!H.down) return shopHoldEnd(H.release || 'release');
+  H.timer = setTimeout(shopHoldStep, Math.max(0, holdDelay(H.n) - (performance.now() - sent)));
+}
+
+// one purchase of a hold: a note that climbs a pentatonic step with every purchase, on a Shepard ladder (sfx.shepard,
+// like the typing sound): it seems to rise forever but never gets shrill. A 5th joins at the 10th purchase, a 3rd at
+// the 25th. A burst and the count so far ("+1 LV", "+2 LV" …) at the button. CALM / reduced motion: the note and the
+// row's flash only
+function shopBoughtFx(H) {
+  const step = Math.min(24, H.n - 1); // the size of the burst and the count
+  const k = H.n - 1;
+  const semi = Math.floor(k / 5) * 12 + SHOP_PENTA[k % 5] + 10; // + 10: starts on G, as the first purchase
+  if (H.n === 1) sfx.purchase();
+  else {
+    const harmony = H.n >= 25 ? 2 : H.n >= 10 ? 1 : 0;
+    sfx.shepard({ step: semi, type: 'triangle', dur: 0.09, vol: 0.035, harmony });
+    sfx.shepard({ step: semi, t: 0.03, dur: 0.14, vol: 0.016 });
   }
-  sfx.purchase();
-  fx.burst(r.left + r.width / 2, r.top + r.height / 2, { count: 40, colors: [C.lemon, C.mint, C.pink], speed: 360, life: 0.7 });
-  fx.text(r.left + r.width / 2, r.top - 8, `${u.name} UP!`, { color: C.mint, size: 18 });
+  if (H.row) {
+    H.row.classList.remove('bought');
+    void H.row.offsetWidth;
+    H.row.classList.add('bought');
+  }
+  if (calmFx() || !H.btn.isConnected) return;
+  const r = H.btn.getBoundingClientRect();
+  const x = r.left + r.width / 2;
+  fx.burst(x, r.top + r.height / 2, { count: 12 + Math.min(28, H.n * 2), colors: [C.lemon, C.mint, C.pink], speed: 240 + step * 12, life: 0.55 });
+  fx.text(x, r.top - 6, `+${fmt(H.n)} LV`, { color: C.mint, size: 13 + Math.min(9, step * 0.5) });
+}
+
+// the held row and its group header, written again in place
+function shopHoldPaint() {
+  const H = shopHold;
+  if (!H || !H.row || !H.row.isConnected) return;
+  const lineOpts = { lastScore, dividend: econ.effect('dividend') };
+  fillShopRow(H.row, H.u, lineOpts);
+  const head = $('shop-list').querySelector(`.up-group[data-group="${H.u.group}"]`);
+  if (head) fillShopHead(head, H.u.group, lineOpts);
+}
+
+function shopHoldEnd(why) {
+  const H = shopHold;
+  if (!H) return;
+  clearTimeout(H.timer);
+  shopHold = null;
+  shopBusy = null;
+  shopHoldEndAt = performance.now();
+  H.btn.classList.remove('holding');
+  const name = H.u.name;
+  const stopped = SHOP_STOPS.includes(why) ? why : null; // null: released
+  if (!H.n) {
+    // nothing bought: what stopped it, as before
+    if (stopped && stopped !== 'leave') {
+      sfx.deny();
+      toast(t(`main.shop.err.${stopped}`), stopped === 'changed' ? C.cyan : C.red);
+    }
+  } else {
+    const r = H.btn.isConnected ? H.btn.getBoundingClientRect() : null;
+    if (H.n === 1 && !stopped) {
+      if (r && !calmFx()) fx.text(r.left + r.width / 2, r.top - 8, `${name} UP!`, { color: C.mint, size: 18 });
+    } else {
+      const sum = t('main.shop.held', { name, n: fmt(H.n), cr: fmtBig(H.spent) });
+      if (r && !calmFx()) {
+        fx.burst(r.left + r.width / 2, r.top + r.height / 2, { count: 40 + Math.min(60, H.n * 3), colors: [C.lemon, C.mint, C.pink, '#fff'], speed: 380, life: 0.8 });
+        fx.text(r.left + r.width / 2, r.top - 22, `${name} +${fmt(H.n)} LV`, { color: C.lemon, size: 20 });
+      }
+      if (H.n > 1) {
+        sfx.tone({ f: 1046, type: 'triangle', dur: 0.12, vol: 0.06, wet: 0.3 });
+        sfx.tone({ t: 0.09, f: 1568, type: 'triangle', dur: 0.3, vol: 0.06, wet: 0.45 });
+      }
+      toast(stopped ? `${sum} · ${t(`main.shop.stop.${stopped}`)}` : sum, stopped === 'changed' ? C.cyan : stopped && stopped !== 'leave' ? C.lemon : C.mint);
+    }
+  }
   renderShop(true);
   refreshShopBadge();
 }
@@ -4688,8 +5004,9 @@ const BOSS_OF = {
   run_command: { name: 'SHELL DRAGON', color: '#ff3b5c' },
   merge_worktree: { name: 'MERGE TITAN', color: '#4fd8ff' }, // orchestrator: merge the RAID's branches
 };
-// what a request is called on screen: an equipment tool without its internal prefix ("use_equipment:calc/add" → "calc/add")
-const toolShown = (tool) => String(tool || '').replace(/^(use_equipment|mcp):/, '');
+// what a request is called on screen: an equipment tool without its internal prefix ("use_equipment:calc/add" → "calc/add");
+// a GameMaster tool by its name in the page's language ("gm:session_delete" → "Delete sessions": web/js/gm-tool-names.js)
+const toolShown = (tool) => gmToolName(tool) || String(tool || '').replace(/^(use_equipment|mcp):/, '');
 // the tool and what it acts on, once (an equipment tool's target is its own name)
 const toolAndTarget = (ev) => {
   const shown = toolShown(ev.tool);
@@ -4699,6 +5016,7 @@ const toolAndTarget = (ev) => {
 // equipment's colour
 function bossOf(ev) {
   if (BOSS_OF[ev.tool]) return BOSS_OF[ev.tool];
+  if (isGmTool(ev.tool)) return GM_BOSS;
   if (/^(use_equipment|mcp):/.test(String(ev.tool || ''))) return { name: isKrakenEquip(ev.equip) ? 'REPO KRAKEN' : 'RELIC WARDEN', color: (ev.equip && ev.equip.color) || '#00e5ff' };
   return { name: 'UNKNOWN BEAST', color: C.red };
 }
@@ -4778,7 +5096,10 @@ function renderScope(ev) {
   encScope.textContent = '';
   encScope.classList.toggle('warn', false);
   const high = ev.risk === 'high';
-  if (ev.tool === 'run_command' && high) {
+  // GameMaster's dangerous tools: what ALL (held) lets through, instead of ALWAYS
+  if (ev.turnAll) {
+    encScope.textContent = t('main.enc.scopeTurn', { tool: toolShown(ev.tool) });
+  } else if (ev.tool === 'run_command' && high) {
     encScope.textContent = t('main.enc.scopeHigh');
     encScope.classList.add('warn');
   } else if (ev.tool === 'run_command' && Array.isArray(ev.heads) && ev.heads.length && !ev.noAlways) {
@@ -4822,6 +5143,7 @@ function paintEncKeys() {
   };
   put('enc-allow-key', t(high ? 'main.enc.allowHold' : 'main.enc.allowKey'), t(high ? 'main.enc.allowHoldTouch' : 'main.enc.allowTouch'));
   put('enc-always-key', t('html.enc.alwaysKey'), t('main.enc.alwaysTouch'));
+  put('enc-turn-key', t('main.enc.turnKey'), t('main.enc.turnTouch'));
   put('enc-deny-key', t('html.enc.denyKey'), t('main.enc.denyTouch'));
 }
 
@@ -4840,6 +5162,8 @@ function openEncounter(ev) {
   const el = $('encounter');
   el.style.setProperty('--enc', toVar(high ? '#ff3b5c' : boss.color));
   $('enc-name').textContent = `${boss.name} · ${toolShown(ev.tool)}`;
+  // (a GameMaster tool: its own name too, small, to look it up)
+  if (gmToolName(ev.tool)) $('enc-name').appendChild(Object.assign(document.createElement('small'), { className: 'enc-raw', textContent: ev.tool }));
   $('enc-risk').textContent = `RISK ${String(ev.risk || 'medium').toUpperCase()}`;
   $('enc-note').textContent = [ev.target, ev.note].filter(Boolean).join(' — ');
   // who asks: a RAID worker, and / or the equipment whose tool it is
@@ -4849,7 +5173,11 @@ function openEncounter(ev) {
   paintExplain(explainOf.get(ev.id) || null);
   paintGmNote();
   renderPreview(ev.preview);
+  $('enc-preview').classList.toggle('wrap', Array.isArray(ev.list) && ev.list.length > 0);
   $('enc-always').hidden = high || !!ev.noAlways; // never offer "always" for destructive commands, nor where the server takes no "always" (a merge)
+  // "allow all in this prompt": only GameMaster's dangerous tools offer it (server/gm/host.js permit), held 0.9 s
+  $('enc-turn').hidden = !ev.turnAll;
+  $('enc-turn-hold').style.transform = 'scaleX(0)';
   renderScope(ev);
   $('enc-body').scrollTop = 0; // a long request scrolls inside the card; it opens at its top
   $('enc-allow-key').dataset.high = high ? '1' : '';
@@ -4888,7 +5216,8 @@ function closeEncounter(decision, local) {
   encounter.active = null;
   encounter.holding = false;
   $('encounter').hidden = true;
-  arena.encounterResolve(decision);
+  // ('turn': allowed, and the same GameMaster tool for the rest of its turn)
+  arena.encounterResolve(decision === 'turn' ? 'allow' : decision);
   if (turn) turn.view.approvalDone(ev.id, decision);
   if (local) {
     if (decision === 'deny') {
@@ -4897,10 +5226,11 @@ function closeEncounter(decision, local) {
     } else {
       sfx.parry();
       const alwaysSub = Array.isArray(ev.heads) && ev.heads.length && ev.tool === 'run_command' ? t('main.enc.alwaysSubCmd', { heads: headsText(ev.heads) }) : t('main.enc.alwaysSub', { tool: toolShown(ev.tool) });
-      celebrate(1, decision === 'always' ? 'TRUSTED PARRY!' : 'PARRY!', { kind: 'raid', color: C.lemon, sub: decision === 'always' ? alwaysSub : t('main.enc.allowedSub', { tool: toolShown(ev.tool) }) });
+      const sub = decision === 'always' ? alwaysSub : decision === 'turn' ? t('main.enc.turnSub', { tool: toolShown(ev.tool) }) : t('main.enc.allowedSub', { tool: toolShown(ev.tool) });
+      celebrate(1, decision === 'always' ? 'TRUSTED PARRY!' : 'PARRY!', { kind: 'raid', color: C.lemon, sub });
     }
   }
-  quest(decision === 'deny' ? '↯' : '⚔', `${decision === 'deny' ? 'DODGE' : 'PARRY'} · ${toolShown(ev.tool)}${decision === 'always' ? ' (always)' : ''}`, decision === 'deny' ? C.cyan : C.lemon);
+  quest(decision === 'deny' ? '↯' : '⚔', `${decision === 'deny' ? 'DODGE' : 'PARRY'} · ${toolShown(ev.tool)}${decision === 'always' ? ' (always)' : decision === 'turn' ? ` (${t('main.enc.turnQuest')})` : ''}`, decision === 'deny' ? C.cyan : C.lemon);
   focusInput();
   // the next waiting BOSS (it may have been answered elsewhere in the meantime)
   if (encounter.queue.length) setTimeout(() => encounter.queue.length && !encounter.active && openEncounter(encounter.queue.shift()), 450);
@@ -4916,19 +5246,21 @@ function decide(decision, force = false) {
   closeEncounter(decision, true);
 }
 
-// high-risk actions need Enter (or the button) held down for 0.9 s
-function startHold() {
+// high-risk actions need Enter (or the button) held down for 0.9 s; ALL (kind 'turn') is held the same way, on its
+// own button only
+function startHold(kind = 'allow') {
   if (!encounter.active || encounter.holding || performance.now() < encounter.armedAt) return;
-  encounter.holding = true;
+  encounter.holding = kind;
   encounter.holdStart = performance.now();
+  const bar = $(kind === 'turn' ? 'enc-turn-hold' : 'enc-hold');
   const tick = () => {
-    if (!encounter.holding || !encounter.active) return;
+    if (encounter.holding !== kind || !encounter.active) return;
     const k = Math.min(1, (performance.now() - encounter.holdStart) / 900);
-    $('enc-hold').style.transform = `scaleX(${k})`;
+    bar.style.transform = `scaleX(${k})`;
     if (Math.floor(k * 9) !== Math.floor((k - 0.02) * 9)) sfx.tick();
     if (k >= 1) {
       encounter.holding = false;
-      decide('allow');
+      decide(kind);
       return;
     }
     requestAnimationFrame(tick);
@@ -4939,6 +5271,7 @@ function cancelHold() {
   if (!encounter.holding) return;
   encounter.holding = false;
   $('enc-hold').style.transform = 'scaleX(0)';
+  $('enc-turn-hold').style.transform = 'scaleX(0)';
 }
 
 $('enc-allow').addEventListener('pointerdown', () => {
@@ -4949,6 +5282,12 @@ $('enc-allow').addEventListener('click', () => {
   if (encounter.active && encounter.active.risk !== 'high') decide('allow');
 });
 $('enc-always').addEventListener('click', () => decide('always'));
+$('enc-turn').addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  if (encounter.active && encounter.active.turnAll) startHold('turn');
+});
+['pointerup', 'pointerleave', 'pointercancel'].forEach((n) => $('enc-turn').addEventListener(n, cancelHold));
+$('enc-turn').addEventListener('contextmenu', (e) => e.preventDefault());
 $('enc-deny').addEventListener('click', () => decide('deny'));
 // while a decision is pending the dialog owns Enter / Esc (capture phase, before the composer)
 window.addEventListener(
@@ -5033,7 +5372,6 @@ for (const b of document.querySelectorAll('#records .rec-tab')) {
     renderRecords();
   });
 }
-$('btn-demo').addEventListener('click', runDemo);
 $('btn-sound').addEventListener('click', () => {
   sfx.init();
   settings.muted = !settings.muted;
@@ -5099,6 +5437,8 @@ const options = new OptionsMenu($('options'), {
 });
 // this server's own restart (web/js/restart.js; server/restart.js): its confirming screen, its bar, "restarting"
 const restartUi = new RestartUi({ toast: (text) => toast(text, C.red) });
+// a new version of Crunch Code (web/js/update.js; server/update.js): the bar at the top and its screen
+const updates = updateUi({ onRestart: () => restartUi.open(), toast: (text) => toast(text, C.red) });
 // SETUP: the first-run setup (web/js/setup.js). It opens by itself on a new data folder (boot), from OPTIONS' SETUP
 // chip, and with ?setup. A default model picked there also goes to the first session while it is still empty
 const setup = new SetupGuide($('setup'), {
@@ -5267,6 +5607,7 @@ async function boot() {
     return;
   }
   restartUi.init(); // this server's boot id (a restart reloads the page when it changes), and a restart that waits
+  updates.init(); // a new version the server already knows of
   hub.start();
   loadOrchConfig();
   await hub.ready;
@@ -5449,7 +5790,13 @@ function loop(now) {
 requestAnimationFrame(loop);
 
 focusInput();
-if (params.has('demo')) setTimeout(runDemo, 600);
+// dev: ?demo types DEMO_TEXT and sends it (the bot then plays the arena: demoBot); there is no button for it on the
+// screen. ?demo: 600 ms after the app has started. ?demo=<ms>: when the page has been open <ms> ms (performance.now;
+// at once if the app starts later), so the trailer's scenes can time it on the page's own clock
+if (params.has('demo')) {
+  const at = Number(params.get('demo'));
+  setTimeout(runDemo, at > 0 ? Math.max(0, at - performance.now()) : 600);
+}
 // dev: ?raid=demo plays web/dev/raid-replay.json, a recorded mock RAID (Ⅱ DRAFT: planner → PARTY
 // SELECT → workers with BOSSes and a retry → review → MERGE TITAN) on the party arena.
 // &seek=N&hold freezes N seconds in (screenshots); &mini keeps PARTY SELECT minimised.
@@ -5471,7 +5818,7 @@ if (params.has('shop')) setTimeout(() => openShop(true), 300);
 if (params.has('records')) setTimeout(() => openRecords(true, params.get('records') || ''), 300);
 // dev: ?stuck plays the STUCK ×3 moment (buzz, STUCK pop, the mascot's cut-in)
 if (params.has('stuck')) setTimeout(() => stuckFx('read_file', 3), 2500);
-// the Swarm's scripted demo (GUILD → KERNEL: mock agents, every move through the enforced kernel;
+// the Swarm's scripted demo (dev: ?swarm; mock agents, every move through the enforced kernel;
 // server/swarm/index.js): its board takes the arena, its words and the kernel's answers go to the quest log. The real
 // Swarm is a session turn (⚔ PARTY → SWARM; swarmEvent)
 let swarmRun = null;

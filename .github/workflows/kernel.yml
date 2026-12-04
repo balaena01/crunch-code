@@ -3,6 +3,9 @@
 # pinned in kernel/release.json must be byte-identical to this build when it is for this source
 # (scripts/kernel-release.mjs verify). Then the kernel's own tests on each OS. Releases come from kernel-release.yml.
 #
+# Linux and Windows only. macOS counts ten times in the Actions minutes of a private repository, so its build runs
+# only for a release (kernel-release.yml, on a kernel-v* tag: Linux, Windows and macOS)
+#
 # The paths: everything the build and the checks read.
 #   kernel/**                   the Lean source (lean-toolchain, lakefile.lean, lake-manifest.json, Main.lean,
 #                               Kernel.lean, Kernel/**/*.lean: the fingerprint, server/kernel/index.js sourceHash)
@@ -48,7 +51,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # (macOS: kernel-release.yml only, see above)
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -63,14 +67,6 @@ jobs:
         run: |
           curl -sSfL --retry 4 --retry-all-errors --retry-delay 5 -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
           echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  elan.tar.gz" | sha256sum -c -
-          tar -xzf elan.tar.gz
-          ./elan-init -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Install elan (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          curl -sSfL --retry 4 --retry-all-errors --retry-delay 5 -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-aarch64-apple-darwin.tar.gz
-          echo "27af24edeace839730e8c9119783f12d5f694327d4771605021ca09db1ab0a87  elan.tar.gz" | shasum -a 256 -c -
           tar -xzf elan.tar.gz
           ./elan-init -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"

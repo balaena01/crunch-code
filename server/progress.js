@@ -438,6 +438,16 @@ export class Progress {
     return res;
   }
 
+  // what collect would pay now, nothing paid (the LOOT card in GameMaster's chat, server/sessions.js meta lootDue):
+  // → { turnId, amount, base, bonus, stage } or null (paid already, a watched result due, failed, no stats)
+  lootPreview(s) {
+    const rec = s.turns[s.turns.length - 1];
+    if (!rec || rec.result || rec.outcome !== 'ok' || !rec.stats || this.R.paid.includes(rec.id) || this.waiting.has(rec.id)) return null;
+    const stage = (rec.battle && rec.battle.stage) || 0;
+    const loot = P.lootOf(rec.stats, stage, this.R.levels);
+    return { turnId: rec.id, amount: loot.amount, base: loot.base, bonus: loot.bonus, stage };
+  }
+
   // a session opened after its last turn ended unwatched: that turn's loot, once (none while a watched turn's result
   // is due). → { turnId, amount, bonus, stage, failed } or null
   collect(s) {

@@ -4,11 +4,13 @@
 //   - the session: kind 'skill', parent (the session it was started from), skill { mode: make | fix, name, title,
 //     candidateId?, key? (fix), place, request?, state: working | review | installed | cancelled, retried,
 //     review?, tests? }. Same work folder and model as the parent (effort medium when the model has it),
-//     permission EDIT, no RAID, no prohibition suggestions, no skill candidates (sessions.js)
+//     permission FULL (the one kind of session that starts in it: the fence below and the prohibitions still stop it,
+//     and the user decides on "install it?"), no RAID, no prohibition suggestions, no skill candidates (sessions.js)
 //   - the draft: <scratch>/draft/<name>/ (SKILL.md and its files) and <scratch>/draft/tests.json. The session may
-//     write files only in its scratch folder (approvals.js setFenceOf): a write anywhere else is refused whatever
-//     the mode, and the AI is told where to write. Its commands ask as the mode says. Nothing is written in the
-//     repository before "install"
+//     write files only in its scratch folder (approvals.js setFenceOf): a file write anywhere else is refused whatever
+//     the mode, and so is a command that writes outside it (server/fence.js: a redirection, cp / mv / rm / mkdir …,
+//     git or npm that change the work folder, code given as text that writes); the AI is told where to write. Other
+//     commands go as the mode says. Nothing is written in the repository before "install"
 //   - after each turn the server checks the draft (no model): SKILL.md's header (name = folder, description), the
 //     scripts' syntax (node --check), text that looks like a secret, the size, the files SKILL.md names, the draft's
 //     own path left in SKILL.md, tests.json. Problems after a finished turn: one more turn by itself, once. Then
@@ -218,7 +220,8 @@ export function firstPrompt({ mode, name, cand = null, skill = null, request = '
     `- Draft folder: ${draft.dir} — write SKILL.md and the skill's files here.`,
     `- Tests file: ${draft.tests}`,
     `- Work folder: ${workspace} — read it and run things in it, but do not change it.`,
-    'Writes outside your scratch folder (the draft is in it) are refused. Nothing goes into the repository until the user installs the skill.',
+    'Writes outside your scratch folder (the draft is in it) are refused: file writes, and commands that write elsewhere (> or >> into a file, cp, mv, rm, mkdir, git or npm commands that change the work folder, node -e or python -c code that writes). Write the draft with your file tools. Nothing goes into the repository until the user installs the skill.',
+    'This session starts in full access: commands that only read, and running the draft\'s scripts, go ahead without asking (the user may change the mode).',
   );
   const others = skills.filter((s) => s.name !== name).slice(0, 40);
   if (others.length) {
@@ -307,13 +310,24 @@ export class SkillSmith {
     s.modelRef = model ? ref : s.modelRef;
     const efforts = (model && model.efforts) || [];
     s.effort = efforts.includes('medium') ? 'medium' : efforts.includes(parent.effort) ? parent.effort : null;
-    s.permission = 'edit';
+    // FULL from the start: a skill's tests and scripts ran into a BOSS each time in EDIT. The fence keeps every write
+    // in the scratch folder, the prohibitions still stop it, and nothing reaches the repository before "install it?"
+    s.permission = 'full';
     s.kind = 'skill';
     s.parent = parent.id;
     s.sigil = '🃏';
     s.title = short(`${mode === 'fix' ? '✎' : '+'} ${name}`, 40);
     s.equipments = typeof store.equippedOf === 'function' ? store.equippedOf(parent) : [];
     s.skill = { mode, name, title: short(title, 80), candidateId: cand ? cand.id : null, key: skill ? skill.key : null, place: place === 'home' ? 'home' : 'repo', request: short(request, 300), state: 'working', retried: 0, review: null, tests: null, at: Date.now() };
+    // started from a session GameMaster made or watches: GameMaster watches this one too, so its "install it?" is a
+    // card in GameMaster's chat (web/js/gm-cards.js)
+    if (store.gm && typeof store.gm.watching === 'function' && store.gm.watching(parent.id)) {
+      try {
+        store.gm.watch(s.id, true);
+      } catch {
+        /* its own screen still asks */
+      }
+    }
     const draft = draftOf(s.id, name);
     try {
       fs.rmSync(draft.root, { recursive: true, force: true });

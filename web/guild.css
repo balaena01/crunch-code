@@ -452,6 +452,31 @@ html:not(.is-mobile) .gd-tab:hover { transform: none; }
 .gd-json { width: 100%; min-height: 340px; resize: vertical; padding: 10px 12px; border-radius: 11px; border: 2px solid var(--line); background: var(--bg2); color: var(--ink); font: 12px/1.6 var(--mono); outline: none; tab-size: 2; }
 .gd-json:focus { border-color: var(--tc); }
 .gd-json.bad { border-color: var(--red); box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 12%, transparent); }
+/* the list's counts and description, where the file is, the PARTY button, the task title, {{objective}}, the preview */
+.gd-li-text small.gd-li-meta { font: 700 10px var(--body); color: var(--dim); }
+.gd-li-text small.gd-li-desc { font: 10.5px var(--body); color: var(--dim); opacity: 0.8; }
+.gd-wf-where { font-size: 11px; color: var(--dim); overflow-wrap: anywhere; }
+.gd-wf-use { color: var(--mint); border-color: color-mix(in srgb, var(--mint) 45%, var(--line)); }
+.gd-wf-use:disabled { color: var(--dim); border-color: var(--line); }
+.gd-input.gd-task-title { width: 100%; font-weight: 700; }
+.gd-spec { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.gd-spec .gd-obj { font: 700 10.5px var(--mono); }
+.gd-wfprev { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 13px; border: 1px dashed color-mix(in srgb, var(--tc) 45%, var(--line)); background: rgba(0, 0, 0, 0.35); }
+.gd-wfprev-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.gd-wfprev-head b { font: 700 12px var(--body); color: var(--tc); letter-spacing: 0.04em; }
+.gd-wfprev-head small { font-size: 11px; color: var(--dim); }
+.gd-wfprev-out { display: flex; flex-direction: column; gap: 6px; transition: opacity 0.15s; }
+.gd-wfprev-out.busy { opacity: 0.55; }
+.gd-wfprev-task { --c: var(--dim); display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 6px 10px; border-radius: 10px; border-left: 4px solid var(--c); background: color-mix(in srgb, var(--c) 8%, var(--bg2)); }
+.gd-wfprev-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.gd-wfprev-line code { font: 700 11px var(--mono); color: var(--c); }
+.gd-wfprev-line .gd-task-ico { width: 24px; height: 24px; font-size: 14px; }
+.gd-wfprev-line b { min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+.gd-wfprev-line small { font-size: 10.5px; }
+.gd-wfprev-spec { font: 11px/1.5 var(--mono); color: var(--ink2, var(--ink)); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5em; overflow-y: auto; }
+.gd-wfprev-spec.empty { font-family: var(--body); color: var(--dim); }
+.gd-wfprev-cut { font-size: 11px; color: var(--orange); }
+.gd-wfprev-err { font-size: 12px; color: var(--red); }
 
 /* ── SETTINGS ── */
 .gd-auth { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; width: 100%; }
@@ -484,6 +509,8 @@ body.calm .gd-card *, body.calm .gd-card { animation-iteration-count: 1 !importa
   .gd-row { flex-wrap: wrap; }
   /* a wrapped row's control stays inside the row (a wide input's max-width: 100% needs a width to measure against) */
   .gd-row .gd-ctl { min-width: 0; max-width: 100%; }
+  /* the preview's instruction in full: no small scroll box inside the scrolling GUILD on a phone */
+  .gd-wfprev-spec { max-height: none; overflow-y: visible; }
 }
 /* ── GUILD → EQUIPMENTS (equipments.js) ── */
 .eq-list { display: flex; flex-direction: column; gap: 10px; }

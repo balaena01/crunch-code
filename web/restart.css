@@ -44,6 +44,13 @@ body.calm .rs-bar .rs-ic { animation: none; }
 .rs-over-title { font: 400 22px var(--display); letter-spacing: 0.08em; color: var(--ink); }
 .rs-over-sub { margin: 0; font-size: 13px; color: var(--ink2); }
 
+/* OPTIONS → DATA's row "restart the server", and every OPTIONS row whose control is one button: the button keeps its
+   width. When the row has less room than the label's 200 px and the button (an open foldable, 720–890 px), the
+   button goes to the line under the label, on the right; the label's words wrap. A wide screen keeps one line */
+.opt-row:has(> .opt-label + button.chip:last-child) { flex-wrap: wrap; row-gap: 6px; }
+.opt-row:has(> .opt-label + button.chip:last-child) > .opt-label { flex: 1 1 200px; }
+.opt-row > .opt-label + button.chip:last-child { flex: none; margin-left: auto; }
+
 html.is-mobile .rs-bar { top: calc(6px + env(safe-area-inset-top)); width: calc(100vw - 16px); }
 html.is-mobile .rs-btn, html.is-mobile .rs-acts .chip { min-height: 44px; }
 html.is-mobile .rs-acts { flex-wrap: wrap; }

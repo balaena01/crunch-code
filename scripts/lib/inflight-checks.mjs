@@ -896,8 +896,12 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
       c(ok && tr.length === 2 && tr[1].origin === 'queue' && tr[1].display.text === `${QUICK} stays queued` && !(await metaOf(S.id)).queue.length, `the prompt left in the queue is still sent as the next turn (${J(tr.map((t) => `${t.outcome}/${t.origin || '-'}`))})`);
     });
     await part(c, 'queue: tell now, not taken', async () => {
-      // an ACP agent takes no words mid-turn: the row stays queued, and the answer says why (in the page's language)
-      const S = await open({ modelRef: 'grok/grok-fake-mini' });
+      // an ACP agent takes no words mid-turn: the row stays queued, and the answer says why (in the page's language).
+      // The turn has to wait on a BOSS: ASK (EDIT lets the fake agent's "echo hi" through, a command that only reads);
+      // the user's default permission is put back after
+      const before = (await request('GET', '/api/settings')).json.defaultPermission;
+      const S = await open({ modelRef: 'grok/grok-fake-mini', permission: 'ask' });
+      if (before) await request('PUT', '/api/settings', { defaultPermission: before });
       const r = await startTurn(S.id, 'look around');
       const waiting = await until(async () => ((await metaOf(S.id)).pendings || []).length > 0, 15000);
       const q = await queue(S.id, 'told to Grok from the queue');

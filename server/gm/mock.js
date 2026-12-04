@@ -5,6 +5,9 @@
 //                      (title="…" in the prompt names the session instead, task="…" is sent instead: for screenshots)
 //   [gm-full]          creates a session in FULL ACCESS (the user is asked)
 //   [gm-delete:<n>]    deletes session #n (the user is asked)
+//   [gm-delete-many:<n>:<m>:…]   deletes them with one session_delete (ids: one question for all)
+//   [gm-delete-each:<n>:<m>:…]   deletes them one session_delete at a time (as a model that does not use ids);
+//                      full=<k>: then sets session #k to FULL ACCESS (another dangerous tool)
 //   [gm-set-full:<n>]  sets session #n to FULL ACCESS (the user is asked); then back to ask (no question)
 //   [gm-self]          tries its tools on itself (refused)
 //   [gm-list]          sessions_list and boss_list
@@ -17,8 +20,13 @@
 //                      of its README.md (read=<path> names another file) and of "../" (refused); with
 //                      gmdir=<its own folder> in the prompt, a session_create there (refused)
 //   [gm-read:<n>]      session_read #n
-//   [gm-files]         files_changed (folder=<path> names one of the user's folders)
+//   [gm-files]         files_changed (folder=<path> names one of the user's folders; "hunks" asks for the blocks)
+//   [gm-commit]        commit_plan (folder=<path>, plan=<base64 of the commits as JSON>)
 //   [gm-restart]       server_restart (when: idle; the user is asked first)
+//   [gm-party]         a PARTY: with "list", workflows_list first (folder=<path>); then a session "party child"
+//                      (title="…") and the task "check the release" (task="…") with party { mode=<draft|auto|manual|
+//                      swarm|off>, workflow=<id> }. on=<n>: sent to session #n instead. via=create: the party given to
+//                      session_create, the task sent without one
 //   a notice ("[Crunch Code → GameMaster]")   reads what each line names: session_read for an end, boss_list,
 //                      boss_detail and boss_note ("mock reading: …") for a wait
 // Its answer quotes every tool result, so a test can read what came back.
@@ -69,8 +77,28 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
     const task = (prompt.match(/task="([^"]{1,200})"/) || [])[1];
     const c = json(await call('session_create', { title: named || (boss ? 'boss child' : 'child'), permission: 'edit' }));
     if (c.id) await call('session_send', { id: c.id, text: task || (boss ? '[skill-repeat] boss' : '[img:README.md] look') });
+  } else if (mark(/\[gm-party\]/)) {
+    const arg = (k) => (prompt.match(new RegExp(`\\b${k}=([^\\s"]+)`)) || [])[1] || '';
+    const named = (prompt.match(/title="([^"]{1,60})"/) || [])[1];
+    const task = (prompt.match(/task="([^"]{1,200})"/) || [])[1] || 'check the release';
+    const party = { mode: arg('mode') || 'draft', ...(arg('workflow') ? { workflow: arg('workflow') } : {}) };
+    if (/\blist\b/.test(prompt)) await call('workflows_list', arg('folder') ? { folder: arg('folder') } : {});
+    if (arg('on')) await call('session_send', { id: `#${arg('on')}`, text: task, party });
+    else if (arg('via') === 'create') {
+      const c = json(await call('session_create', { title: named || 'party child', permission: 'edit', party }));
+      if (c.id) await call('session_send', { id: c.id, text: task });
+    } else {
+      const c = json(await call('session_create', { title: named || 'party child', permission: 'edit' }));
+      if (c.id) await call('session_send', { id: c.id, text: task, party });
+    }
   } else if (mark(/\[gm-full\]/)) {
     await call('session_create', { title: 'full child', permission: 'full' });
+  } else if (mark(/\[gm-delete-many:([\d:]+)\]/)) {
+    await call('session_delete', { ids: mark(/\[gm-delete-many:([\d:]+)\]/)[1].split(':').filter(Boolean).map((n) => `#${n}`) });
+  } else if (mark(/\[gm-delete-each:([\d:]+)\]/)) {
+    for (const n of mark(/\[gm-delete-each:([\d:]+)\]/)[1].split(':').filter(Boolean)) await call('session_delete', { id: `#${n}` });
+    const full = (prompt.match(/\bfull=(\d+)/) || [])[1];
+    if (full) await call('session_set', { id: `#${full}`, permission: 'full' });
   } else if (mark(/\[gm-delete:(\d+)\]/)) {
     await call('session_delete', { id: `#${mark(/\[gm-delete:(\d+)\]/)[1]}` });
   } else if (mark(/\[gm-set-full:(\d+)\]/)) {
@@ -121,7 +149,18 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
     await call('server_restart', { when: 'idle' });
   } else if (mark(/\[gm-files\]/)) {
     const folder = (prompt.match(/folder=(\S+)/) || [])[1];
-    await call('files_changed', folder ? { folder } : {});
+    await call('files_changed', { ...(folder ? { folder } : {}), ...(/\bhunks\b/.test(prompt) ? { hunks: true } : {}) });
+  } else if (mark(/\[gm-commit\]/)) {
+    // the plan comes from the prompt (base64 of its JSON commits), as a real model would write it
+    const folder = (prompt.match(/folder=(\S+)/) || [])[1];
+    const plan = (prompt.match(/plan=([A-Za-z0-9+/=_-]+)/) || [])[1];
+    let commits = null;
+    try {
+      commits = JSON.parse(Buffer.from(String(plan || ''), 'base64').toString('utf8'));
+    } catch {
+      commits = null;
+    }
+    await call('commit_plan', { folder, commits });
   }
   await sleep(20, signal);
   if (signal && signal.aborted) return;

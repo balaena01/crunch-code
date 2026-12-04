@@ -74,7 +74,8 @@
 //     answer says whether its rules came (--append-system-prompt), how each call went and the line it got. A notice
 //     prompt ("[Crunch Code → GameMaster]"): session_read of the first #n in it; the answer says whether the result
 //     was wrapped as data. [gm-write] (with [gm-claude]): a Write of notes.md in its own folder (the cwd), then of each
-//     of user=<path>, data=<path>, key=<path>, locked=<path> in the prompt (data= and key= are never really written);
+//     of user=<path>, data=<path>, key=<path>, locked=<path>, free=<path> in the prompt (data= and key= are never
+//     really written);
 //     the answer says how many --add-dir it got and how each went, with the first words of a refusal.
 //     [gm-git] dir=<path> (with [gm-claude]): a Bash "git -C <path> commit -m wip" (asked first, never really run);
 //     the answer says how it went, with the first words of a refusal.
@@ -428,8 +429,8 @@ async function gmTurn(prompt, { st, result }) {
   // its own folder: a note there passes, a write in a project is refused (approvals.js fence)
   if (prompt.includes('[gm-write]')) {
     // each target: a Write (asked first). own: notes.md in the cwd; the others from the prompt (user=, data=, key=,
-    // locked=). A file in the data folder is never really written, even when allowed (only "ran" is said)
-    const targets = [['own', path.join(process.cwd(), 'notes.md'), true], ...['user', 'data', 'key', 'locked'].map((k) => [k, (prompt.match(new RegExp(`\\b${k}=(\\S+)`)) || [])[1], k === 'user' || k === 'locked'])].filter(([, p]) => p);
+    // locked=, free=). A file in the data folder is never really written, even when allowed (only "ran" is said)
+    const targets = [['own', path.join(process.cwd(), 'notes.md'), true], ...['user', 'data', 'key', 'locked', 'free'].map((k) => [k, (prompt.match(new RegExp(`\\b${k}=(\\S+)`)) || [])[1], k === 'user' || k === 'locked' || k === 'free'])].filter(([, p]) => p);
     const parts = [];
     for (const [k, p, real] of targets) {
       const r = await swarmTool('Write', { file_path: p, content: 'changed by GameMaster\n' }, () => {
@@ -466,7 +467,8 @@ async function gmTurn(prompt, { st, result }) {
     return end(`gm-claude notice | read=${r.how} | wrapped=${/<session-output /.test(r.text) ? 'yes' : 'no'}`);
   }
   const list = await swarmCall('sessions_list');
-  const made = await swarmCall('session_create', { title: 'gm child' });
+  // (ASK: the child's "echo hi" waits on a BOSS; EDIT would let a command that only reads through)
+  const made = await swarmCall('session_create', { title: 'gm child', permission: 'ask' });
   let n = '';
   try {
     n = String(JSON.parse(made.text).n || '');

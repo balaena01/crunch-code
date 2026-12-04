@@ -135,6 +135,8 @@ export async function authenticate(peer, authMethods, prefer) {
 }
 
 const blockText = (b) => (b && b.type === 'text' ? String(b.text || '') : '');
+// a /compact typed as the prompt (the same words as server/skills/command.js compactCommand)
+const COMPACT = /^\s*\/compact(?:[ \t]+|\r?\n|$)/;
 
 function contentOut(content) {
   const out = [];
@@ -179,8 +181,26 @@ function toolArgs(u) {
 // schema's client → agent methods: initialize, authenticate, logout, session/new, load, resume, list, close, delete,
 // prompt, set_mode, set_config_option, and session/cancel; agentclientprotocol.com, checked 2026-12). So steer: false,
 // and such an instruction waits for the next turn (sessions.js). Grok Build 1.0.100 too: a second session/prompt
-// waits in its own queue and runs as the next turn; its steering is on its background-service route only (grok.js)
-export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: true, structured: 'text', toolsOff: false, skills: 'text', steer: false };
+// waits in its own queue and runs as the next turn; its steering is on its background-service route only (grok.js).
+// Antigravity 1.5.23 takes a second session/prompt into the running turn: its line in acp-list.js says works 'steer',
+// and acp-agents.js sets steer: true for it (runAcpTurn cfg.steer)
+export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: true, structured: 'text', toolsOff: false, skills: 'text', steer: false, acp: true };
+
+// a session's config options (ACP session/new and session/load answer configOptions: [{ id, category?, currentValue,
+// options: [{ value } | { group, options: [...] }] }]): the option of a category ('model', 'mode') and its values
+function configOption(list, category) {
+  const o = (Array.isArray(list) ? list : []).find((x) => x && (x.category === category || x.id === category));
+  if (!o) return null;
+  const values = [];
+  const walk = (arr) => {
+    for (const v of Array.isArray(arr) ? arr : []) {
+      if (v && Array.isArray(v.options)) walk(v.options);
+      else if (v && v.value != null) values.push(String(v.value));
+    }
+  };
+  walk(o.options);
+  return { id: String(o.id), current: o.currentValue == null ? null : String(o.currentValue), values };
+}
 
 // what a permission request is, in BOSS ENCOUNTER terms
 // (a command: which shell the CLI uses is not said, so the line is read the stricter way: cmd.exe on Windows;
@@ -197,7 +217,14 @@ async function describePermission(u, workspace, scratch = null) {
     return { tool: 'run_command', details };
   }
   if (u.kind === 'edit' || u.kind === 'delete' || u.kind === 'move') {
-    const targets = [...new Set([...paths, ...diffs.map((d) => d.path).filter(Boolean)])];
+    // one file named twice (Antigravity 1.5.23: its location as C:/…/hello.txt, its diff as C:\…\hello.txt) is one target
+    const seen = new Map();
+    for (const p of [...paths, ...diffs.map((d) => d.path).filter(Boolean)]) {
+      const abs = path.resolve(workspace, String(p));
+      const key = process.platform === 'win32' ? abs.toLowerCase() : abs;
+      if (!seen.has(key)) seen.set(key, String(p));
+    }
+    const targets = [...seen.values()];
     const fresh = diffs.length && diffs.every((d) => !d.oldText);
     // the files it touches and, for one file, its whole new text (ACP diffs carry the full text)
     const one = diffs.length === 1 ? diffs[0] : null;
@@ -245,14 +272,21 @@ function toPrompt(content, { images }) {
 }
 
 // cfg: { id, label, bin(), args({model, effort}), authPrefer() → [method ids],
+//        mode: the agent's own permission modes to pin, the first one it offers (the trial agents of acp-list.js:
+//        Antigravity 'default'), through its 'mode' config option or session/set_mode,
 //        mcp: true when the agent takes the session's equipment as MCP servers in session/new (Grok, Gemini),
 //        mcpTool(update) → { server, tool } of an MCP call, or null; holdPending: see `held` below (Gemini),
 //        limits(peer, { reached }) → 'limit' events from the plan's usage, read beside the prompt (Grok Build),
-//        limitError: a prompt error that names a used-up plan (its windows then count as reached) }
+//        limitError: a prompt error that names a used-up plan (its windows then count as reached),
+//        steer: true when the agent takes a second session/prompt during a turn (Antigravity 1.5.23: it answers the
+//        prompt before at once and reads the new words before its next model call; see `steering` below),
+//        compact: true when the agent runs its own /compact command from a prompt (Antigravity 1.5.23) }
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, equipKit })
 // notice: words before the prompt (sessions.js harnessNotice: actions a prohibition stopped last turn)
 // env: variables for the agent's process (a Swarm agent's ports and name)
-export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '', skills = true, equipKit = null, env = null }) {
+// inbox: the instructions sent while the turn runs (sessions.js run.inbox; only when CAPS.steer), or null
+// noTools: a backstage call (server/backstage.js): no skills in the words (its tools are refused when they ask)
+export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '', skills = true, equipKit = null, env = null, inbox = null, noTools = false }) {
   const b = cfg.bin();
   if (!b) throw new Error(`${cfg.label} is not installed`);
   const last = messages[messages.length - 1];
@@ -267,6 +301,8 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
   let thoughts = '';
   let cancelled = false;
   let ended = false;
+  let steerOff = false; // the turn's last answer came: an instruction sent now waits for the next turn
+  let offPush = () => {};
   const tools = new Map();
   // the session's equipment, for an agent that takes MCP servers (cfg.mcp). cfg.mcpTool(update) names the MCP server
   // and tool behind a call (Grok: its use_tool's tool_name "<server>__<tool>"; Gemini: the permission request's
@@ -274,8 +310,14 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
   const ax = cfg.mcp && equipKit ? equipKit.acpConfig() : null;
   const asEquip = (u) => {
     if (!ax || !u || !cfg.mcpTool) return null;
-    const x = cfg.mcpTool(u);
+    const x = cfg.mcpTool(u, ax.ids);
     return x && ax.ids.includes(x.server) ? equipKit.resolve(`${x.server}/${x.tool}`) : null;
+  };
+  // an MCP call's arguments: Grok's rawInput.tool_input, else rawInput without the agent's own words about the call
+  // (Antigravity adds "toolSummary")
+  const equipArgs = (raw) => {
+    if (raw && raw.tool_input && typeof raw.tool_input === 'object') return raw.tool_input;
+    return Object.fromEntries(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter(([k]) => !['toolSummary', 'tool_name', 'toolName'].includes(k)));
   };
   // cfg.holdPending (Gemini): a call that waits for its permission request shows its card when that request comes,
   // because only the request says which MCP server the call is for
@@ -320,7 +362,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     closeThinking();
     const eq = asEquip(t);
     if (eq) {
-      emit({ type: 'tool.call', id: u.toolCallId, name: eq.full, args: JSON.stringify((t.rawInput && t.rawInput.tool_input) || {}), equip: eq.equip, card: eq.card });
+      emit({ type: 'tool.call', id: u.toolCallId, name: eq.full, args: JSON.stringify(equipArgs(t.rawInput)), equip: eq.equip, card: eq.card });
       return t;
     }
     const shownArgs = toolArgs(t);
@@ -345,6 +387,8 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
   // the agent's own compaction (Grok Build's extension notification, see the top): one CRUNCH line
   let crunchN = 0;
   let crunchId = null;
+  let ctxUsed = null;
+  let ctxSize = null;
   const onCompact = (u) => {
     const n = (a, b) => (u[a] != null ? u[a] : u[b]);
     switch (u.sessionUpdate) {
@@ -374,8 +418,14 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       if (u && typeof u.sessionUpdate === 'string') onCompact(u);
       return;
     }
-    if (msg.method !== 'session/update' || loading) return; // a loaded session replays its history first
     const u = (msg.params && msg.params.update) || {};
+    // how full the conversation is: usage_update { used, size } after each model call, and once more when a session
+    // is loaded (Antigravity 1.5.23). Read for a /compact line (below)
+    if (msg.method === 'session/update' && u.sessionUpdate === 'usage_update') {
+      if (Number.isFinite(Number(u.used))) ctxUsed = Number(u.used);
+      if (Number.isFinite(Number(u.size))) ctxSize = Number(u.size);
+    }
+    if (msg.method !== 'session/update' || loading) return; // a loaded session replays its history first
     switch (u.sessionUpdate) {
       case 'agent_message_chunk': {
         const text = blockText(u.content);
@@ -425,7 +475,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     let decision = 'deny';
     try {
       const eq = asEquip(u);
-      const input = (u.rawInput && u.rawInput.tool_input) || {};
+      const input = equipArgs(u.rawInput);
       const { tool, details } = eq
         ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
         : await describePermission(u, workspace, scratch);
@@ -466,8 +516,8 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       if (resume && caps.loadSession) {
         loading = true;
         try {
-          await peer.request('session/load', { sessionId: resume, cwd: workspace, mcpServers: ax ? ax.mcpServers : [] }, 120000);
-          return { id: resume, loaded: true };
+          const l = await peer.request('session/load', { sessionId: resume, cwd: workspace, mcpServers: ax ? ax.mcpServers : [] }, 120000);
+          return { id: resume, loaded: true, models: l && l.models, config: l && l.configOptions, modes: l && l.modes };
         } catch {
           /* the old session is gone: start a new one */
         } finally {
@@ -475,7 +525,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
         }
       }
       const r = await peer.request('session/new', { cwd: workspace, mcpServers: ax ? ax.mcpServers : [] }, 120000);
-      return { id: r.sessionId, loaded: false, models: r.models };
+      return { id: r.sessionId, loaded: false, models: r.models, config: r.configOptions, modes: r.modes };
     };
     let opened;
     try {
@@ -488,29 +538,79 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     sessionId = opened.id;
     // fresh: the session asked for could not be loaded, this one is new (the prompt is read after this call)
     if (sessionId && onSession) onSession(sessionId, { fresh: !!resume && !opened.loaded });
+    // the model: session/set_model when the agent lists it there (Gemini CLI, Grok Build), else its 'model' config
+    // option (session/set_config_option: Antigravity, OpenCode, Kilo Code …). 'default' keeps the agent's own
+    const cfgModel = configOption(opened.config, 'model');
     if (model && model !== 'default' && model !== 'auto' && opened.models && Array.isArray(opened.models.availableModels) && opened.models.availableModels.some((m) => m.modelId === model)) {
       await peer.request('session/set_model', { sessionId, modelId: model }, 30000).catch(() => {});
+    } else if (model && model !== 'default' && cfgModel && cfgModel.values.includes(model) && cfgModel.current !== model) {
+      await peer.request('session/set_config_option', { sessionId, configId: cfgModel.id, value: model }, 30000).catch(() => {});
     }
-    const prompt = toPrompt(last && last.content, { images: !!(caps.promptCapabilities && caps.promptCapabilities.image) });
+    // the agent's own permission mode, pinned (cfg.mode): it then asks before the tools it would run by itself
+    if (Array.isArray(cfg.mode) && cfg.mode.length) {
+      const cfgMode = configOption(opened.config, 'mode');
+      const modes = opened.modes && Array.isArray(opened.modes.availableModes) ? opened.modes.availableModes.map((x) => String(x.id)) : [];
+      const want = cfg.mode.find((x) => (cfgMode && cfgMode.values.includes(x)) || modes.includes(x));
+      if (want && cfgMode && cfgMode.values.includes(want)) {
+        if (cfgMode.current !== want) await peer.request('session/set_config_option', { sessionId, configId: cfgMode.id, value: want }, 30000).catch(() => {});
+      } else if (want && opened.modes.currentModeId !== want) await peer.request('session/set_mode', { sessionId, modeId: want }, 30000).catch(() => {});
+    }
+    const images = !!(caps.promptCapabilities && caps.promptCapabilities.image);
+    const prompt = toPrompt(last && last.content, { images });
+    // /compact (cfg.compact): the agent runs its own command, which it reads only at the start of a prompt, so the
+    // words go alone, as typed (no reminders, no notice). It sends no notice of its own: the CRUNCH line starts when
+    // the prompt goes and is done when it is answered, with the size the conversation had (usage_update at load)
+    const compacting = !!cfg.compact && COMPACT.test(contentText(last && last.content));
     const before = [];
     // the skills, as words with the path of each SKILL.md (ACP has no way to hand them over: CAPS.skills 'text')
-    const skillWords = skills !== false ? skillsText(workspace, { usesOf: (k) => usage.usesOf(k) }) : '';
-    const appended = [appendSystemPrompt, skillWords].filter(Boolean).join('\n\n');
+    const skillWords = skills !== false && !noTools && !compacting ? skillsText(workspace, { usesOf: (k) => usage.usesOf(k) }) : '';
+    const appended = compacting ? '' : [appendSystemPrompt, skillWords].filter(Boolean).join('\n\n');
     if (appended) before.push({ type: 'text', text: `<system-reminder>\n${appended}\n</system-reminder>` });
-    if (notice) before.push({ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` });
-    if (!opened.loaded) {
+    if (notice && !compacting) before.push({ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` });
+    if (!opened.loaded && !compacting) {
       const h = historyText(messages);
       if (h) before.push({ type: 'text', text: `<earlier-conversation>\n${h}\n</earlier-conversation>` });
     }
     if (cfg.limits) cfg.limits(peer).then(tellLimits, () => {});
+    const crunch = compacting ? `ax${++crunchN}` : null;
+    const ctxBefore = ctxUsed;
+    if (crunch) emit(crunchEvent({ id: crunch, phase: 'start', by: cfg.label, before: ctxBefore, limit: ctxSize }));
+    // instructions during the turn (cfg.steer): each goes in as one more session/prompt. The agent answers the prompt
+    // before it at once and goes on (see cfg.steer), so the turn ends with the answer of the newest prompt
+    const steerInbox = cfg.steer && inbox && !noTools && !compacting ? inbox : null;
+    let newest = null;
+    const writeSteer = () => {
+      if (!steerInbox || steerOff || !newest || !steerInbox.size) return;
+      const got = steerInbox.take();
+      const prev = newest;
+      const p = peer.request('session/prompt', { sessionId, prompt: got.flatMap((it) => toPrompt(it.content, { images })) }, 0);
+      // refused (1.5.23 never did): back to the inbox (sessions.js makes them the next turn); the prompt before goes on
+      newest = p.catch((err) => {
+        if (cancelled || steerOff) throw err;
+        steerOff = true;
+        for (const it of got) steerInbox.push(it);
+        return prev;
+      });
+      newest.catch(() => {});
+      emit({ type: 'steer.read', ids: got.map((it) => it.id) });
+    };
     let res;
     try {
-      res = await Promise.race([
-        peer.request('session/prompt', { sessionId, prompt: [...before, ...prompt] }, 0),
-        peer.exited.then((code) => {
-          throw new Error(cancelled ? 'aborted' : `${cfg.label} stopped (exit ${code}) ${peer.tail()}`.trim());
-        }),
-      ]);
+      newest = peer.request('session/prompt', { sessionId, prompt: [...before, ...prompt] }, 0);
+      newest.catch(() => {});
+      if (steerInbox) {
+        offPush = steerInbox.onPush(writeSteer);
+        writeSteer(); // what came while the session opened
+      }
+      const exited = peer.exited.then((code) => {
+        throw new Error(cancelled ? 'aborted' : `${cfg.label} stopped (exit ${code}) ${peer.tail()}`.trim());
+      });
+      exited.catch(() => {});
+      for (;;) {
+        const mine = newest;
+        res = await Promise.race([mine, exited]);
+        if (mine === newest) break; // no newer prompt went in while this one ran
+      }
     } catch (err) {
       // a prompt refused for a used-up plan: its windows count as reached (the RAID then waits for the reset)
       // (an agent with no way to read its plan, Gemini, says only that it is used up: no reset time, so no hold)
@@ -518,19 +618,28 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
         const evs = cfg.limits ? await cfg.limits(peer, { reached: true }).catch(() => []) : [];
         tellLimits(evs.length ? evs : [{ type: 'limit', source: cfg.id, label: cfg.label, level: 'reached', minutes: null, scope: '', usedPercent: null, resetsAt: null }]);
       }
+      if (crunch) emit(crunchEvent({ id: crunch, phase: 'failed', by: cfg.label, reason: cancelled ? 'cancelled' : String((err && err.message) || err) }));
       throw err;
+    } finally {
+      steerOff = true;
     }
     endPrefill();
     closeThinking();
     for (const t of tools.values()) if (!t.done) closeTool({ ...t, status: t.status || 'completed' });
     emit({ type: 'usage', prompt: estimateTokens(JSON.stringify(prompt)) + estimateTokens(appended || ''), completion: estimateTokens(finalText + thoughts), cacheHit: 0, estimated: true });
     emit({ type: 'step.end', step });
-    if ((signal && signal.aborted) || res.stopReason === 'cancelled') throw new Error('aborted');
+    if ((signal && signal.aborted) || res.stopReason === 'cancelled') {
+      if (crunch) emit(crunchEvent({ id: crunch, phase: 'failed', by: cfg.label, reason: 'cancelled' }));
+      throw new Error('aborted');
+    }
     ended = true;
+    if (crunch) emit(crunchEvent({ id: crunch, phase: 'done', by: cfg.label, trigger: 'manual', before: ctxBefore, limit: ctxSize }));
     if (res.stopReason === 'refusal') emit({ type: 'error', message: `${cfg.label} refused the request` });
     else emit({ type: 'turn.end', messages: [{ role: 'assistant', content: finalText }] });
   } finally {
     ended = true;
+    steerOff = true;
+    offPush();
     if (signal) signal.removeEventListener('abort', onAbort);
     peer.close();
   }

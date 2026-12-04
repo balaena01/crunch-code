@@ -22,9 +22,15 @@
 // The command is split leniently into units (one simple command each): at ; && || | & and line breaks, and
 // inside $( ), backticks, ( ), { }, bash -c "…", cmd /c, powershell -Command / -EncodedCommand, eval, iex,
 // watch, ssh; a program in front (timeout, env, sudo, npx, xargs, find -exec…) gives a unit for what it runs.
-// Quotes and escapes (\ ^ `) are taken off before words are compared. What can't be read for sure (a variable
-// as the program or among the words, code given as text to node -e / python -c / awk / sed, a heredoc, an
-// unclosed quote) is read as text: a shape matches it when its program and words are all in that text.
+// Quotes and escapes (\ ^ `) are taken off before words are compared. What can't be read for sure is read as text:
+// a shape matches it when its program and words are all in that text.
+//   - a variable as the program, among the words of a program that may write or run, or after > (not 2>$null):
+//     that command and the commands that give its variables a value (c="git add -A"; $c), not the whole line
+//   - code given as text to node -e / python -c / awk / sed …: a command shape only when the code starts a program
+//     (runsPrograms), a path shape only when it may write (mayWrite); awk and sed always
+//   - a heredoc: by what reads its body (heredocOf). Data (cat > x <<EOF, git commit -F -) is not read; a shell's
+//     body is read as commands, a program's as code; the rest as text and as commands
+//   - an unclosed quote
 // This errs on the side of matching: a prohibition stops more, never less.
 
 import os from 'node:os';
@@ -61,7 +67,8 @@ const PS_GROUPS = [
 const GROUP_OF = new Map();
 for (const g of PS_GROUPS) for (const n of g) GROUP_OF.set(n, g[0]);
 export const PS_ALIASES = PS_GROUPS.map((g) => ({ cmdlet: g[0], aliases: g.slice(1) }));
-const sameProgram = (a, b) => a === b || (GROUP_OF.has(a) && GROUP_OF.get(a) === GROUP_OF.get(b));
+// a shape's program may have * (any program: "* --dangerously-skip-permissions")
+const sameProgram = (a, b) => a === b || (GROUP_OF.has(a) && GROUP_OF.get(a) === GROUP_OF.get(b)) || (/[*?]/.test(a) && !!b && globRe(a).test(b));
 const isCmdletName = (n) => /^[a-z]+-[a-z]+$/.test(n);
 
 // options that mean the same, per program (and subcommand)
@@ -169,30 +176,68 @@ function parse(text, dialect, env, out) {
   let pending = null;
   let pendingFd = null; // 2> file → '2', &> file → '&', > file → null
   let cwd = env.cwd;
-  const word = () => (cur = cur || { text: '', alt: '', quoted: false });
+  // heredocs (<<EOF): a body starts on the line after its command and ends at the line that is its end word. The
+  // bodies are skipped while reading the commands and judged at the end (heredocsOf): what reads the body decides
+  const cmds = []; // each simple command read: { from, to (its units), cwd, here (its heredocs), piped (gets a | ) }
+  let here = []; // the heredocs of the command being read
+  let waiting = []; // the heredocs whose bodies start on the next line
+  let piped = false; // the command being read gets the output of the one before it (|)
+  const word = () => (cur = cur || { text: '', alt: '', quoted: false, subs: [] });
   const add = (t, a = t) => {
     word();
     cur.text += t;
     cur.alt += a;
   };
+  // a part read on its own ($( ), ` `, ( ), { }): the word holds its output, decided when it runs (NUL)
+  const addSub = (inner) => {
+    add(NUL);
+    cur.subs.push(inner);
+  };
   const flush = () => {
     if (!cur) return;
-    if (pending === 'heredoc') pending = null; // the end word of <<EOF
-    else if (pending) {
+    if (pending) {
       redirects.push({ word: cur, mode: pending, fd: pendingFd });
       pending = null;
       pendingFd = null;
     } else words.push(cur);
     cur = null;
   };
-  const finish = (end) => {
+  const finish = (end, pipeNext = false) => {
     flush();
-    if (words.length || redirects.length) cwd = emitCommand(words, redirects, text.slice(Math.max(0, start), end).trim(), dialect, { ...env, cwd }, out);
+    if (words.length || redirects.length || here.length) {
+      const from = out.units.length;
+      const at = cwd;
+      if (words.length || redirects.length) cwd = emitCommand(words, redirects, text.slice(Math.max(0, start), end).trim(), dialect, { ...env, cwd }, out);
+      cmds.push({ from, to: out.units.length, cwd: at, here, piped });
+    }
+    here = [];
+    piped = pipeNext;
     words = [];
     redirects = [];
     start = -1;
     pending = null;
     pendingFd = null;
+  };
+  // the bodies of the heredocs of the line that just ended → where reading goes on
+  const readBodies = (from) => {
+    let at = from;
+    for (const h of waiting) {
+      const lines = [];
+      while (at < n) {
+        let e = text.indexOf('\n', at);
+        if (e < 0) e = n;
+        const line = text.slice(at, e).replace(/\r$/, '');
+        at = e + 1;
+        if ((h.strip ? line.replace(/^\t+/, '') : line) === h.delim) {
+          h.closed = true;
+          break;
+        }
+        lines.push(line);
+      }
+      h.body = lines.join('\n');
+    }
+    waiting = [];
+    return Math.min(at, n);
   };
   const sub = (inner, via, d = dialect) => parse(inner, d, { depth: env.depth + 1, cwd, via: [...env.via, via], line: env.line }, out);
   const unclosed = () => out.opaque.push({ text, via: env.via });
@@ -206,6 +251,10 @@ function parse(text, dialect, env, out) {
     if (start < 0) start = i;
     if (c === '\n' || c === '\r' || c === ';') {
       finish(i);
+      if (c !== ';' && waiting.length) {
+        i = readBodies(c === '\r' && text[i + 1] === '\n' ? i + 2 : i + 1);
+        continue;
+      }
       i++;
       continue;
     }
@@ -222,7 +271,7 @@ function parse(text, dialect, env, out) {
       continue;
     }
     if (c === '|') {
-      finish(i);
+      finish(i, text[i + 1] !== '|'); // | and |& give the next command this one's output; || does not
       i += text[i + 1] === '|' || text[i + 1] === '&' ? 2 : 1;
       continue;
     }
@@ -235,11 +284,31 @@ function parse(text, dialect, env, out) {
       flush();
       i++;
       if (c === '<' && text[i] === '<') {
-        // a heredoc or a here-string: its body is data or code, read as text
-        out.opaque.push({ text, via: env.via, heredoc: true });
         i++;
-        if (text[i] === '<') i++;
-        else pending = 'heredoc';
+        if (text[i] === '<') {
+          // a here-string (<<< word): data or code, read as text
+          out.opaque.push({ text, via: env.via, heredoc: true });
+          i++;
+          continue;
+        }
+        // a heredoc: its end word (<<EOF, <<'EOF', <<"EOF", <<-EOF); the body is read when the line ends
+        const strip = text[i] === '-';
+        if (strip) i++;
+        while (text[i] === ' ' || text[i] === '\t') i++;
+        let delim = '';
+        if (text[i] === "'" || text[i] === '"') {
+          const e = text.indexOf(text[i], i + 1);
+          delim = text.slice(i + 1, e < 0 ? n : e);
+          i = e < 0 ? n : e + 1;
+        } else {
+          const m = /^[^\s;|&<>()]+/.exec(text.slice(i));
+          delim = m ? m[0] : '';
+          i += delim.length;
+          delim = delim.replace(/[\\"']/g, '');
+        }
+        const h = { delim, strip, body: null, closed: false };
+        here.push(h);
+        if (delim) waiting.push(h);
         continue;
       }
       if (text[i] === '>') i++;
@@ -257,7 +326,7 @@ function parse(text, dialect, env, out) {
       const end = closeOf(text, i + 1, '(', ')', dialect);
       if (end >= n) unclosed();
       sub(text.slice(i + 2, end), '$( )');
-      add(NUL);
+      addSub(text.slice(i + 2, end));
       i = end + 1;
       continue;
     }
@@ -268,7 +337,7 @@ function parse(text, dialect, env, out) {
         end = n;
       }
       sub(text.slice(i + 1, end), '` `');
-      add(NUL);
+      addSub(text.slice(i + 1, end));
       i = end + 1;
       continue;
     }
@@ -276,7 +345,7 @@ function parse(text, dialect, env, out) {
       const end = closeOf(text, i, '(', ')', dialect);
       if (end >= n) unclosed();
       sub(text.slice(i + 1, end), '( )');
-      add(NUL);
+      addSub(text.slice(i + 1, end));
       i = end + 1;
       continue;
     }
@@ -297,7 +366,8 @@ function parse(text, dialect, env, out) {
       const end = closeOf(text, i, '{', '}', dialect);
       if (end >= n) unclosed();
       sub(text.slice(i + 1, end), '{ }');
-      add(NUL);
+      addSub(text.slice(i + 1, end));
+      cur.blocks = (cur.blocks || 0) + 1; // a group or a PowerShell script block, not a $( ) output
       i = end + 1;
       continue;
     }
@@ -318,13 +388,13 @@ function parse(text, dialect, env, out) {
         } else if (dialect === 'posix' && ch === '$' && text[i + 1] === '(') {
           const end = closeOf(text, i + 1, '(', ')', dialect);
           sub(text.slice(i + 2, end), '$( )');
-          add(NUL);
+          addSub(text.slice(i + 2, end));
           i = end + 1;
         } else if (dialect === 'posix' && ch === '`') {
           let end = text.indexOf('`', i + 1);
           if (end < 0) end = n;
           sub(text.slice(i + 1, end), '` `');
-          add(NUL);
+          addSub(text.slice(i + 1, end));
           i = end + 1;
         } else {
           add(ch, ch === '`' ? '' : ch);
@@ -363,6 +433,76 @@ function parse(text, dialect, env, out) {
     i++;
   }
   finish(n);
+  // a heredoc's body: data (cat > notes.md <<EOF, git commit -F - <<EOF) is not read as commands or places; a shell's
+  // commands (bash <<EOF, cat <<EOF | sh) are read as commands; code (node - <<EOF, python <<EOF) as code given as
+  // text; the rest (git apply, a script that reads its input, a heredoc inside $( ) or bash -c, no end word) as text,
+  // and its lines as commands too
+  const heredocOf = (h, k) => {
+    const at = cmds[k].cwd;
+    const deeper = (via) => ({ depth: env.depth + 1, cwd: at, via: [...env.via, via], line: env.line });
+    if (!h.closed) {
+      out.opaque.push({ text: h.body || text, via: env.via, heredoc: true });
+      if (h.body) parse(h.body, 'posix', deeper('<<'), out);
+      return;
+    }
+    let reader = null;
+    for (let j = k; j < cmds.length && (j === k || cmds[j].piped); j++) {
+      const kind = stdinKind(consumerOf(out.units.slice(cmds[j].from, cmds[j].to), env.via.length));
+      if (kind.what !== 'data') {
+        reader = kind;
+        break;
+      }
+    }
+    if (!reader && !env.via.length) return;
+    // data inside $( ) or ` `: decided by the command that gets the output (parseCommand, outerHeredocs)
+    if (!reader && ['$( )', '` `'].includes(env.via[env.via.length - 1])) return void out.subHere.push({ h, sub: text, env: deeper('<<') });
+    if (reader && reader.what === 'shell') return parse(h.body, reader.dialect, deeper(`${reader.prog} <<`), out);
+    if (reader && reader.what === 'code') return void out.opaque.push({ text: h.body, via: [...env.via, reader.prog], code: true, cwd: at, prog: reader.prog });
+    out.opaque.push({ text: h.body, via: env.via, heredoc: true });
+    parse(h.body, 'posix', deeper('<<'), out);
+  };
+  for (const h of waiting) h.closed = false; // no line after the command: no body
+  cmds.forEach((cmd, k) => cmd.here.forEach((h) => heredocOf(h, k)));
+}
+
+// what a command's input goes to: the first unit that is a program of its own (not timeout 60 …, sudo, env A=1)
+// and runs at the command's level (not inside $( ) or bash -c)
+function consumerOf(units, base) {
+  for (const u of units) {
+    if (!(u.via || []).slice(base).every((v) => WRAPPERS.has(v) || WRAPPERS2.has(v))) continue;
+    if (!u.prog || NOT_A_PROGRAM.test(u.prog)) continue;
+    if (WRAPPERS.has(u.prog) || (u.args[0] && WRAPPERS2.has(`${u.prog} ${u.args[0].alt.toLowerCase()}`))) continue;
+    return u;
+  }
+  return null;
+}
+// programs that read their input as data (they print it, count it, write it to a file …): a heredoc given to them is
+// not commands
+const STDIN_DATA = new Set(['cat', 'tee', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'sort', 'uniq', 'wc', 'base64', 'jq', 'yq', 'tr', 'cut', 'nl', 'tac', 'column', 'fold', 'fmt', 'xxd', 'od', 'hexdump', 'md5sum', 'sha1sum', 'sha256sum', 'sha512sum', 'less', 'more', 'sed', 'gsed', 'awk', 'gawk', 'mawk', 'nawk', 'diff', 'cmp', 'iconv', 'dos2unix', 'unix2dos', 'gzip', 'gunzip', 'bzip2', 'xz', 'zstd', 'clip', 'pbcopy', 'xclip', 'xsel', 'set-clipboard', 'out-file', 'set-content', 'add-content', 'tee-object', 'write-output', 'echo', 'printf', 'true', ':']);
+const GIT_STDIN_DATA = new Set(['commit', 'tag', 'notes', 'hash-object']);
+// → { what: 'data' } | { what: 'shell', prog, dialect } | { what: 'code', prog } | { what: 'other' }
+function stdinKind(u) {
+  if (!u) return { what: 'data' };
+  const p = u.prog;
+  const plain = u.args.filter((w) => !isOptWord(w.alt));
+  const dash = u.args.some((w) => w.alt === '-');
+  if (SH.test(p) || p === 'cmd') {
+    // bash <<EOF, bash -s, bash -: the shell reads its commands from the input; bash x.sh, bash -c "…": a script
+    // that reads its input
+    const own = !u.args.some((w) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w.alt)) && (!plain.length || dash || u.args.some((w) => w.alt === '-s'));
+    return own ? { what: 'shell', prog: p, dialect: p === 'cmd' ? 'cmd' : 'posix' } : { what: 'other' };
+  }
+  if (p === 'pwsh' || p === 'powershell') {
+    const c = u.args.findIndex((w) => PWSH_COMMAND.test(w.alt));
+    const own = c >= 0 ? !!u.args[c + 1] && u.args[c + 1].alt === '-' : !plain.length && !u.args.some((w) => /^[-/](f|file)$/i.test(w.alt));
+    return own ? { what: 'shell', prog: p, dialect: 'both' } : { what: 'other' };
+  }
+  if (RUNNERS.test(p)) return !codeTexts(p, u.args).length && (!plain.length || dash) ? { what: 'code', prog: p } : { what: 'other' };
+  if (p === 'git') {
+    const sub = u.args.find((w) => !isOptWord(w.alt));
+    return sub && GIT_STDIN_DATA.has(sub.alt.toLowerCase()) ? { what: 'data' } : { what: 'other' };
+  }
+  return STDIN_DATA.has(p) || STDIN_DATA.has(GROUP_OF.get(p) || '') ? { what: 'data' } : { what: 'other' };
 }
 
 function pushUnit(out, unit) {
@@ -383,6 +523,10 @@ const PS_ASSIGN = /^\$[A-Za-z_][A-Za-z0-9_]*$/;
 const assignName = (w) => w.split('=')[0];
 const subShown = (t) => String(t).split(NUL).join('$( )');
 const assignValue = (w) => ({ text: subShown(w.text.slice(w.text.indexOf('=') + 1)), alt: subShown(w.alt.slice(w.alt.indexOf('=') + 1)) });
+const wordValue = (w) => ({ text: subShown(w.text), alt: subShown(w.alt) });
+// a variable in a word: $S, ${S} (sh, PowerShell); %S% only for cmd.exe (in sh, date +%H:%M:%S has none)
+const hasVarIn = (s, dialect) => (dialect === 'cmd' ? hasVarText(s) : /\$/.test(String(s || '')));
+const VAR_NAMES = /\$\{?([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%/g;
 
 // one simple command → its unit (and the units inside it); returns the folder the next command runs in
 function emitCommand(words, redirects, src, dialect, env, out) {
@@ -390,11 +534,18 @@ function emitCommand(words, redirects, src, dialect, env, out) {
   while (ws.length && !ws[0].quoted && SH_LEAD.test(ws[0].alt)) ws = ws.slice(1);
   if (!ws.length) {
     if (redirects.length) out.units.push({ progs: new Set(), prog: '', args: [], redirects, src, cwd: env.cwd, via: env.via });
+    if (redirects.some((r) => r.mode === 'write' && !NULL_DEVICE.test(r.word.alt) && hasVarIn(r.word.text, dialect))) out.opaque.push({ text: src, via: env.via, line: true });
     return env.cwd;
   }
   const first = ws[0].alt.toLowerCase();
   if (!ws[0].quoted && (SH_END.test(first) || first === 'for' || first === 'select' || first === 'case')) {
-    if ((first === 'for' || first === 'select') && ws[1]) out.assigns.push({ names: [ws[1].alt], vals: [null], src });
+    if ((first === 'for' || first === 'select') && ws[1]) {
+      // for f in a b c: f gets each word after "in" (no "in": the script's arguments, not known here)
+      const at = ws.findIndex((w, k) => k >= 2 && w.alt === 'in');
+      const list = at >= 0 ? ws.slice(at + 1) : [];
+      if (list.length) for (const w of list) out.assigns.push({ names: [ws[1].alt], vals: [wordValue(w)], src });
+      else out.assigns.push({ names: [ws[1].alt], vals: [null], src });
+    }
     if (redirects.length) out.units.push({ progs: new Set(), prog: '', args: [], redirects, src, cwd: env.cwd, via: env.via });
     return env.cwd;
   }
@@ -420,12 +571,15 @@ function emitCommand(words, redirects, src, dialect, env, out) {
   // PowerShell's $S = …: a value given, not a program run (its right side's commands are units of their own)
   if (PS_ASSIGN.test(ws[0].alt) && ws[1] && ws[1].alt === '=') {
     unit.assign = true;
-    out.assigns.push({ names: [ws[0].alt.slice(1)], vals: [null], src });
+    out.assigns.push({ names: [ws[0].alt.slice(1)], vals: [ws.length === 3 ? wordValue(ws[2]) : null], src });
   }
   pushUnit(out, unit);
-  // a variable as the program, or among the words of a program that may write or run: what it holds is decided
-  // later, so the whole line is read as text too (c="git add -A"; $c → the words of the line)
-  if (hasVarText(ws[0].text) || (ws.slice(1).some((w) => hasVarText(w.text)) && !onlyReads(unit))) out.opaque.push({ text: env.line, via: env.via, line: true });
+  // a variable as the program, or among the words or the files written (>) of a program that may write or run: what
+  // it holds is decided later, so this command is read as text too, with the commands that give its variables a value
+  // (parseCommand: c="git add -A"; $c → $c and c="git add -A"). Not the whole line: a read elsewhere in it
+  // (git diff -- AGENTS.md; … $_.Line) is not part of what the variable holds
+  const varWord = (w) => hasVarIn(w.text, dialect);
+  if (varWord(ws[0]) || (ws.slice(1).some(varWord) && !onlyReads(unit)) || redirects.some((r) => r.mode === 'write' && !NULL_DEVICE.test(r.word.alt) && varWord(r.word))) out.opaque.push({ text: src, via: env.via, line: true });
   descend(unit, ws, dialect, env, out);
   if (CD.has(unit.prog)) {
     const rest = unit.args.filter((w) => !/^(\/d|-L|-P|--|-Path|-LiteralPath)$/i.test(w.alt));
@@ -504,15 +658,32 @@ function descend(unit, ws, dialect, env, out) {
     if (host >= 0 && host + 1 < args.length) parse(restText(host + 1), 'posix', deeper('ssh'), out);
     return;
   }
-  for (const code of codeTexts(name, args)) out.opaque.push({ text: code, via: [...env.via, name], code: true, cwd: env.cwd });
+  for (const code of codeTexts(name, args)) out.opaque.push({ text: code, via: [...env.via, name], code: true, cwd: env.cwd, prog: name });
 }
 
 // → { units, opaque: [{ text, via, line? (the whole line: a variable among a program's words), code? (node -e …),
 // heredoc? }], assigns: [{ names, vals, src }] }
 export function parseCommand(command, dialect = 'both', cwd = null) {
-  const out = { units: [], opaque: [], assigns: [] };
+  const out = { units: [], opaque: [], assigns: [], subHere: [] };
   const line = String(command || '');
   parse(line, dialect === 'posix' || dialect === 'cmd' ? dialect : 'both', { depth: 0, cwd: cwd ? path.resolve(cwd) : null, via: [], line }, out);
+  // a heredoc given to cat inside $( ): its text is the $( )'s output. Data when every command that gets it only
+  // reads (git commit -m "$(cat <<'EOF' …)", echo "$(…)"); else (rm "$(cat <<EOF …)", bash -c "$(…)") read as text,
+  // and its lines as commands too
+  for (const e of out.subHere) {
+    const holders = out.units.filter((u) => u.args.some((w) => (w.subs || []).includes(e.sub)));
+    if (holders.length && holders.every((u) => onlyReads(u))) continue;
+    out.opaque.push({ text: e.h.body, via: e.env.via, heredoc: true });
+    parse(e.h.body, 'posix', e.env, out);
+  }
+  delete out.subHere;
+  // a command with a variable (line): its text, and the commands that give its variables a value
+  for (const o of out.opaque) {
+    if (!o.line) continue;
+    const names = new Set([...o.text.matchAll(VAR_NAMES)].map((m) => m[1] || m[2]));
+    const given = out.assigns.filter((a) => a.names.some((nm) => names.has(nm))).map((a) => a.src);
+    o.text = [...new Set([o.text, ...given])].join('\n');
+  }
   return out;
 }
 
@@ -655,20 +826,29 @@ function pathWords(unit) {
 // themselves (what they run is its own unit). matchOperation does not use this.
 // → { paths: [absolute…], rels: [words that could not be placed], opaque: [texts that can't be read], and, for what
 // the text alone can't place:
-//   varWords  [{ text, cwd }]  a word written that holds a variable (rm -rf "$S", > "$S/x"; not the script it runs)
-//   varProgs  [text]           a program that is a variable ($c: the command it holds is decided later)
+//   varWords  [{ text, cwd, sub, subs }]  a word written that holds a variable (rm -rf "$S", > "$S/x"; not the
+//                              script it runs) or a command's output (sub; subs: the commands inside $( ))
+//   varProgs  [{ text, args, via }]  a program that is a variable ($c: the command it holds is decided later)
 //   fed       [prog]           a program that may write, fed by xargs / parallel (its paths come from the pipe)
 //   codes     [{ text, cwd }]  code given as text (node -e, python -c …)
 //   others    [text]           the rest that can't be read (a heredoc, an open quote, too deep, cmd's if / for)
 //   assigns   [{ names, vals, src }] the variables the command gives a value to
-//   words     [{ text, alt, abs, script, src }] the path words written plainly (no variable, no command's output),
-//                              read or written, with where they are (abs: from the word as written and without its
-//                              escapes) and whether it is the script a program runs }
+//   words     [{ text, alt, abs, script, dirOpt, src }] the path words written plainly (no variable, no command's
+//                              output), read or written, with where they are (abs: from the word as written and
+//                              without its escapes), whether it is the script a program runs, and whether its program
+//                              is told another folder (git -C, --work-tree …: a relative word is not from cwd)
+//   cwds      [folder | null]  the folders the command's parts run in (null: a cd this reading can't follow)
+// A redirect to the null device (> /dev/null, 2>$null, > NUL) writes nothing. }
+const DIR_OPTION = /^(-C|--git-dir|--work-tree|--cwd|--directory|--prefix|--root|-WorkingDirectory|-wd)(=|$)/i;
 const RUNNERS = /^(node|nodejs|deno|bun|python[\d.]*|py|pythonw|ruby|perl|php|bash|sh|zsh|dash|ksh|fish|pwsh|powershell|tsx|ts-node)$/;
 const VAR_ONLY = /^"?(\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[^%\s]+%)"?$/;
 // a unit a program in front starts at each of its words (timeout 300 node …): one that starts at a number (300, 5s)
-// or at an assignment (env A=1 …) runs nothing
-const NOT_A_PROGRAM = /^[\d.]+[smhd]?$|=/;
+// or at an assignment (env A=1 …) runs nothing; nor does one that starts at an option or an operator (PowerShell's
+// -not (Test-Path $s))
+const NOT_A_PROGRAM = /^[\d.]+[smhd]?$|=|^-/;
+// PowerShell commands that take a script block ({ … }): the block is code (its commands are units of their own), not a
+// path the command writes
+const BLOCK_TAKERS = new Set(['foreach-object', '%', 'where-object', '?', 'sort-object', 'group-object', 'select-object', 'measure-object', 'invoke-command', 'icm', 'start-job', 'start-threadjob', 'measure-command', 'trace-command', 'foreach', 'where']);
 export function commandWrites(command, dialect = 'both', cwd = null) {
   const parsed = parseCommand(String(command || ''), dialect, cwd);
   const paths = [];
@@ -689,33 +869,37 @@ export function commandWrites(command, dialect = 'both', cwd = null) {
       if (led.has(key)) real = false; // timeout 60 node "$S" web: "$S" is node's script, not a program
       else led.add(key);
     }
-    if (real && u.prog && VAR_ONLY.test(u.first || '')) varProgs.push(u.first);
+    if (real && u.prog && VAR_ONLY.test(u.first || '')) varProgs.push({ text: u.first, args: u.args.map((w) => subShown(w.text)), via: u.via || [] });
     if (real && u.prog && (u.via || []).some((v) => v === 'xargs' || v === 'parallel') && !onlyReads(u)) fed.push(u.prog);
     const redirects = (u.redirects || []).length;
     let script = !!(u.prog && RUNNERS.test(u.prog));
     // code given as text (node -e, bash -c, pwsh -Command): its first word is that code, not a script's path
     const coded = script && (codeTexts(u.prog, u.args).length > 0 || u.args.some((w) => (SH.test(u.prog) && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w.alt)) || PWSH_COMMAND.test(w.alt) || PWSH_ENCODED.test(w.alt)));
+    const dirOpt = u.args.some((w) => DIR_OPTION.test(w.alt));
     pathWords(u).forEach((pw, k) => {
       const redirect = k < redirects;
       // a unit that runs nothing (timeout's "300 node …", the words after node "$S"): its words are the real
       // program's, read in that program's unit. A program in front: only its redirects
       if (front ? !redirect : !real) return;
+      if (redirect && NULL_DEVICE.test(pw.word.alt)) return;
+      if (!redirect && BLOCK_TAKERS.has(u.prog) && pw.word.text === NUL && pw.word.blocks === 1) return;
       const ran = script && !redirect && pw.write; // the script it runs
       if (ran) script = false;
       const text = pw.word.text;
       // a command's output as the word ("$(ls -d …)"): decided when it runs, like a variable (sub)
       const sub = text.includes(NUL);
       const abs = sub || hasVarText(text) ? [] : [...new Set([placeWord(text, u.cwd), placeWord(pw.word.alt, u.cwd)].filter(Boolean))];
-      if (abs.length) words.push({ text, alt: pw.word.alt, abs, script: ran && !coded, src: u.src });
+      if (abs.length) words.push({ text, alt: pw.word.alt, abs, script: ran && !coded, dirOpt, src: u.src });
       if (!pw.write || ran) return;
       if (abs.length) paths.push(...abs);
-      else if (sub || hasVarText(text)) varWords.push({ text: subShown(text), cwd: u.cwd, sub });
+      else if (sub || hasVarText(text)) varWords.push({ text: subShown(text), cwd: u.cwd, sub, subs: pw.word.subs || [] });
       else if (pw.word.alt && !hasVarText(pw.word.alt)) rels.push(pw.word.alt);
     });
   }
   const codes = parsed.opaque.filter((o) => o.code).map((o) => ({ text: o.text, cwd: o.cwd || null }));
   const others = parsed.opaque.filter((o) => !o.code && !o.line).map((o) => o.text);
-  return { paths, rels, opaque: parsed.opaque.map((o) => o.text), varWords, varProgs, fed, codes, others, assigns: parsed.assigns, words };
+  const cwds = [...new Set([cwd ? path.resolve(cwd) : null, ...parsed.units.map((u) => u.cwd)])];
+  return { paths, rels, opaque: parsed.opaque.map((o) => o.text), varWords, varProgs, fed, codes, others, assigns: parsed.assigns, words, cwds };
 }
 
 // ── command shapes ──────────────────────────────────────────────────────
@@ -832,6 +1016,24 @@ function opaqueMatches(shape, tokens, text = '') {
 
 const viaText = (via) => (via && via.length ? via.join(' › ') : '');
 
+// code given as text in a programming language (node -e, python -c, perl -e …, node - <<EOF) runs a command only
+// through a call that starts a program (child_process, subprocess, os.system, system(), backticks in perl / ruby /
+// php …). Without one, a command shape written in it is text (a test's input, a message): not matched. awk and sed
+// scripts keep being matched as text
+const LANG_CODE = /^(node|nodejs|bun|deno|python[\d.]*|py|pythonw|perl|ruby|php|lua|rscript|osascript)$/;
+const STARTS_PROGRAM = /child_process|subprocess|\b(exec|execSync|execFile|execFileSync|execa|spawn|spawnSync|fork|system|popen|passthru|shell_exec|proc_open|getoutput|getstatusoutput|check_output|check_call)\s*[("'`]|os\.(system|popen|exec\w*|spawn\w*|execute)|io\.popen|IO\.popen|Open3|\bqx\s*[{(\[/|]|%x\s*[{(\[]|Deno\.(run|Command)|Bun\.(spawn|\$)|\$`|pty\.spawn|Runtime\.getRuntime|ProcessBuilder|do shell script/i;
+const runsPrograms = (o) => !o.code || !LANG_CODE.test(o.prog || '') || STARTS_PROGRAM.test(o.text) || (/^(perl|ruby|php)$/.test(o.prog) && /`/.test(o.text));
+// code that writes a file or runs something (node, deno, bun, python, ruby, perl, php …). Printing is not a write
+const WRITE_CALL = /\b(write\w*|append\w*|createWriteStream|copy\w*|cp(Sync)?|rename\w*|move\w*|unlink\w*|rm\w*|mkdir\w*|makedirs|mkdtemp\w*|symlink\w*|link(Sync)?|truncate\w*|chmod\w*|chown\w*|lchown\w*|utimes\w*|lutimes\w*|remove\w*|replace|touch|dump\w*|save\w*|delete\w*|del)\s*\(/i;
+const OPEN_WRITE = /\bopen(Sync)?\s*\([^)]*['"`][wax+>]/i;
+export const codeWrites = (code) => {
+  const c = String(code || '').replace(/\b(process\.)?(stdout|stderr)\.write\s*\(/g, '');
+  return WRITE_CALL.test(c) || OPEN_WRITE.test(c) || STARTS_PROGRAM.test(c);
+};
+// a path shape found in code given as text in a programming language counts only when the code may write or run
+// something (a read, require(), JSON.parse, console.log of the file is not a write); awk and sed: always
+const mayWrite = (o) => !o.code || !LANG_CODE.test(o.prog || '') || codeWrites(o.text) || (/^(perl|ruby|php)$/.test(o.prog) && /`|>/.test(o.text));
+
 // ── one operation against the list ──────────────────────────────────────
 // items: [{ id, text, builtin?, commands: [], paths: [], reads }] (enabled ones only)
 // → [{ id, text, builtin, kind: 'command' | 'path', pattern, unit?: { text, via }, path?, opaque? }]
@@ -873,7 +1075,7 @@ export function matchOperation(op, items, { root = null } = {}) {
         hit = { ...base(item), kind: 'command', pattern: line, unit: { text: u.src, via: viaText(u.via) } };
         break;
       }
-      const o = opaque.find((x) => opaqueMatches(shape, x.tokens, x.text));
+      const o = opaque.find((x) => runsPrograms(x) && opaqueMatches(shape, x.tokens, x.text));
       if (o) {
         hit = { ...base(item), kind: 'command', pattern: line, unit: { text: o.text.slice(0, 400), via: viaText(o.via) }, opaque: true };
         break;
@@ -898,7 +1100,7 @@ export function matchOperation(op, items, { root = null } = {}) {
           const anchor = anchorOf(pat);
           if (!anchor) continue;
           const whole = !/[*?]/.test(pat);
-          const o = opaque.find((x) => textHasAnchor(x.text, anchor, whole));
+          const o = opaque.find((x) => (item.reads || mayWrite(x)) && textHasAnchor(x.text, anchor, whole));
           if (o) {
             hit = { ...base(item), kind: 'path', pattern: pat, path: anchor, unit: { text: o.text.slice(0, 400), via: viaText(o.via) }, opaque: true };
             break;

@@ -1,0 +1,61 @@
+/* ── a new version of Crunch Code (web/js/update.js): the bar at the top, the screen with what changed and how to
+   update, OPTIONS → DATA's row. Class names start with "up-" ── */
+
+/* the bar, on a computer: a row of the page between the HUD and the session tabs. #app (style.css: four rows) gets a
+   fifth row for it while it shows, so it covers no button of the HUD at any width; the rows under it get shorter */
+.up-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; padding: 3px 4px 3px 10px; border: 1px solid var(--acc); background: var(--panel2); color: var(--ink); font: 12px/1.4 var(--body); }
+.up-bar[hidden] { display: none; }
+#app:has(> .up-bar:not([hidden])) { grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
+/* a short computer screen (a 768-px laptop, an open foldable): while a BOSS waits, the bar steps aside and gives its
+   row back, so the BOSS shows what it asks; it comes back when the BOSS is answered */
+@media (max-height: 760px) {
+  html:not(.is-mobile) #app:has(#encounter:not([hidden])) { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  html:not(.is-mobile) #app:has(#encounter:not([hidden])) > .up-bar { display: none; }
+}
+.up-tag { flex: none; padding: 0 6px; background: var(--acc); color: var(--on); font: 400 12px/18px var(--display); letter-spacing: 0.08em; }
+.up-text { min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.up-btn { flex: none; min-height: 26px; padding: 2px 10px; background: transparent; border: 1px solid var(--line); color: var(--ink2); font: 12px var(--body); cursor: pointer; }
+.up-btn:hover, .up-btn:focus-visible { border-color: var(--ink); color: var(--ink); }
+.up-see { border-color: var(--acc); color: var(--ink); }
+.up-x { flex: none; width: 28px; height: 26px; margin-left: auto; padding: 0; background: transparent; border: 0; color: var(--dim); font: 16px/1 var(--mono); cursor: pointer; }
+.up-x:hover, .up-x:focus-visible { color: var(--ink); }
+
+/* the screen */
+.up-modal { z-index: 37; }
+.up-card { width: min(600px, 100%); border-color: var(--acc); }
+.up-versions { margin: 0 0 6px; font-size: 12px; color: var(--ink2); }
+.up-h { margin: 12px 0 4px; font: 700 12px var(--body); color: var(--ink); }
+.up-notes { margin: 0 0 6px; padding: 6px 10px 6px 26px; border: 1px solid var(--line); background: var(--bg2); font-size: 13px; line-height: 1.6; }
+.up-notes li { overflow-wrap: anywhere; }
+.up-none { margin: 6px 0 0; font-size: 12px; line-height: 1.6; color: var(--ink2); }
+.up-link { display: inline-block; margin: 2px 0 0; color: var(--cyan); font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
+.up-steps { margin: 0; padding-left: 22px; font-size: 13px; line-height: 1.6; }
+.up-steps li + li { margin-top: 8px; }
+.up-code { display: flex; align-items: center; gap: 8px; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--line); background: var(--bg2); }
+.up-code code { flex: 1; min-width: 0; font: 12px/1.5 var(--mono); color: var(--cyan); overflow-wrap: anywhere; }
+.up-copy { flex: none; }
+.up-acts-in { margin-top: 4px; }
+.up-acts { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.up-acts .chip, .up-restart { min-height: 36px; padding: 6px 16px; }
+.up-close { border-color: var(--ink) !important; color: var(--ink) !important; font-weight: 700; }
+.up-card :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+
+/* OPTIONS → DATA: the switch and "check now" side by side, what the last check found under them. When the row has
+   less room than the label's 220 px and the three buttons (an open foldable), the buttons go to the line under the
+   label, on the right; a wide screen keeps one line */
+.opt-row:has(> .up-opt) { flex-wrap: wrap; row-gap: 6px; }
+.opt-row:has(> .up-opt) > .opt-label { flex: 1 1 220px; }
+.up-opt { flex: none; display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.up-opt-state { margin-top: -4px; }
+
+/* a phone (the HUD is hidden, #app is not a grid): over the top of the page; the version on the first line (× at its
+   right end), the two buttons sharing the second; below the restart bar when that one shows too. Under every screen
+   that opens (.modal is 30, OPTIONS 40): a screen covers it, the restart bar (45) stays over it */
+html.is-mobile .up-bar { position: fixed; top: calc(6px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 29; width: calc(100vw - 16px); max-width: calc(100vw - 16px); gap: 6px 10px; padding: 6px 8px 6px 12px; border-width: 2px; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.6); }
+html.is-mobile body:has(> .rs-bar:not([hidden])) .up-bar { top: calc(104px + env(safe-area-inset-top)); }
+html.is-mobile .up-text { box-sizing: border-box; flex: 1 1 calc(100% - 60px); padding-right: 40px; }
+html.is-mobile .up-btn { flex: 1 1 auto; }
+html.is-mobile .up-btn, html.is-mobile .up-acts .chip, html.is-mobile .up-restart, html.is-mobile .up-copy { min-height: 44px; }
+html.is-mobile .up-x { position: absolute; top: 0; right: 0; width: 44px; height: 44px; }
+html.is-mobile .up-opt { flex-wrap: wrap; }
+html.is-mobile .up-acts .chip { flex: 1 1 40%; }

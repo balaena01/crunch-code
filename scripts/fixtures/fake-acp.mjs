@@ -14,6 +14,13 @@
 // auto_compact_completed 180 000 → 22 000); "[compact-fail]": auto_compact_failed.
 // "[skill:<name>]": a read of that skill's SKILL.md at the path the "# Skills (Crunch Code)" words gave; the
 // answer says how many skills those words listed (skills=n).
+// A trial agent (newStyle) also does what Antigravity 1.5.23 did on 2026-12-04:
+//   usage_update { used, size } after session/load (52 000 of 1 048 576) and after a prompt
+//   "/compact" as the prompt: no text, end_turn ("compact-not-alone" when other words came with it)
+//   "[long]": twelve parts 200 ms apart; a session/prompt meanwhile answers the one before at once (end_turn), the
+//     parts go on, then "steer-heard=<its words>", and the newest prompt is answered last
+//   "[equip:<server>__<tool>]": the call titled "Run mcp_<server>_<tool>", rawInput = its arguments + "toolSummary",
+//     asked first with the options allow / deny; the answer names the MCP servers session/new gave
 // A Swarm agent (CRUNCH_SWARM_AGENT set, the MCP server "crunch" given in session/new / session/load): each board
 // tool is a use_tool "crunch__<tool>" asked first with session/request_permission, as grok 1.0.100, then called over
 // HTTP with the header session/new gave.
@@ -38,7 +45,38 @@ if (argv[0] === 'models') {
   process.exit(0);
 }
 if (argv[0] === 'login' || argv[0] === 'logout') process.exit(0);
-const acp = (argv[0] === 'agent' && argv[1] === 'stdio') || argv.includes('--experimental-acp');
+// the trial ACP agents (server/harness/acp-list.js) start it with `acp`, `--acp` (Copilot: `--acp --stdio`) or no
+// argument at all (Mistral Vibe's vibe-acp). They sign in by themselves (FAKE_ACP_NEW_SIGNOUT=1: not signed in),
+// answer session/list, offer the model and their own mode as config options (session/set_config_option), and the
+// answer also says the mode, the model and GOOSE_MODE
+const newStyle = argv[0] === 'acp' || argv.includes('--acp') || argv.length === 0;
+// `agy usage --json`: the quota in the shape agy 1.5.23 prints it (the headless envelope; command.data.groups[].buckets[]
+// with window, remaining_fraction, reset_time). A second group with a 5-hour bucket, and an e-mail address that must
+// never pass on
+if (argv[0] === 'usage') {
+  if (process.env.FAKE_ACP_NEW_SIGNOUT === '1') {
+    console.error('authentication required');
+    process.exit(1);
+  }
+  console.log(JSON.stringify({
+    conversation_id: '',
+    status: 'SUCCESS',
+    response: 'Gemini Models\tWeekly Limit Remaining\t80%\t2030-03-17T17:46:40Z\n',
+    num_turns: 0,
+    usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+    command: {
+      name: 'usage',
+      data: {
+        description: 'Within each group, models share a weekly limit. someone@example.com',
+        groups: [
+          { name: 'Gemini Models', description: 'Models within this group: Gemini 4 Hydrogen', buckets: [{ id: 'gemini-five-hour', name: 'Five Hour Limit Remaining', window: 'five_hour', remaining_fraction: 0.25, reset_time: '2030-03-10T17:46:40Z' }, { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.8, reset_time: '2030-03-17T17:46:40Z' }] },
+        ],
+      },
+    },
+  }));
+  process.exit(0);
+}
+const acp = (argv[0] === 'agent' && argv[1] === 'stdio') || argv.includes('--experimental-acp') || newStyle;
 if (!acp) process.exit(2);
 const mi = argv.indexOf('-m');
 const argModel = mi >= 0 ? argv[mi + 1] : '';
@@ -56,9 +94,14 @@ const ask = (method, params) =>
     out({ id, method, params });
   });
 
-let authed = process.env.FAKE_ACP_SIGNIN !== '1';
+let authed = newStyle ? process.env.FAKE_ACP_NEW_SIGNOUT !== '1' : process.env.FAKE_ACP_SIGNIN !== '1';
 let cwd = process.cwd();
 let model = argModel || 'grok-fake-1';
+let mode = 'auto'; // a trial agent's own permission mode (config option "mode"): Crunch Code pins it
+const configOptions = () => [
+  { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: [{ value: 'grok-fake-1', name: 'Fake 1' }, { group: 'small', name: 'Small', options: [{ value: 'grok-fake-mini', name: 'Fake mini' }] }] },
+  { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: 'default', name: 'Default' }, { value: 'auto', name: 'Auto' }, { value: 'plan', name: 'Plan' }] },
+];
 const sessions = new Set();
 let mcpGiven = []; // the mcpServers of the last session/new or session/load
 let cancelled = false;
@@ -143,6 +186,12 @@ async function prompt(params, loaded) {
   const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
   const images = blocks.filter((b) => b.type === 'image').length;
   if (process.env.CRUNCH_SWARM_AGENT && mcpGiven.some((x) => x.name === 'crunch')) return swarmPrompt(sid, text, loaded);
+  // a trial agent's /compact (Antigravity's own command, see the top)
+  if (newStyle && /^\s*\/compact(\s|$)/.test(text)) {
+    if (blocks.length !== 1 || text.trim() !== '/compact') update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'compact-not-alone' } });
+    update(sid, { sessionUpdate: 'usage_update', used: 54000, size: 1048576 });
+    return { stopReason: 'end_turn' };
+  }
   // "[compact]": Grok Build compacts its conversation first, told with its extension notification (grok.exe 1.0.100's
   // names: auto_compact_started / auto_compact_completed); "[compact-fail]": auto_compact_failed. Then the usual prompt
   if (text.includes('[compact]') || text.includes('[compact-fail]')) {
@@ -168,6 +217,20 @@ async function prompt(params, loaded) {
   // (as Gemini CLI 0.72.0: a pending call titled "<tool>(a: 2, b: 3)", and only the permission request names the
   // server and the tool, in _meta["gemini-cli"].mcp; its option ids are its own)
   const eqm = /\[equip:([a-z0-9-]+)__([\w.-]+)\]/.exec(text);
+  if (eqm && newStyle) {
+    // Antigravity 1.5.23's way (see the top). A "-" in the server's id is written "_" here (not seen with the real
+    // one: its servers were "fake" and "gmfake"); Crunch Code reads both
+    const title = `Run mcp_${eqm[1].replace(/-/g, '_')}_${eqm[2]}`;
+    const raw = { a: 2, b: 3, toolSummary: 'Add two numbers' };
+    update(sid, { sessionUpdate: 'tool_call', toolCallId: 'call_e', title, kind: 'other', status: 'in_progress', rawInput: raw });
+    update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_e', title, kind: 'other', status: 'pending', rawInput: raw });
+    const r = await ask('session/request_permission', { sessionId: sid, toolCall: { toolCallId: 'call_e', title, kind: 'other', rawInput: raw }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }] });
+    const picked = r && r.outcome && r.outcome.outcome === 'selected' ? r.outcome.optionId : 'cancelled';
+    update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_e', title, kind: 'other', status: picked === 'allow' ? 'completed' : 'failed', rawInput: raw, content: [{ type: 'content', content: { type: 'text', text: picked === 'allow' ? '5' : 'rejected' } }] });
+    const mcp = mcpGiven.map((s) => `${s.name}:${path.basename(String(s.command || s.url || '')).replace(/\.exe$/i, '')}`).join(';');
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `equip | picked=${picked} | mcp=${mcp || 'none'}` } });
+    return { stopReason: cancelled ? 'cancelled' : 'end_turn' };
+  }
   if (eqm) {
     const gemini = argv.includes('--experimental-acp');
     const name = `${eqm[1]}__${eqm[2]}`;
@@ -222,9 +285,33 @@ async function prompt(params, loaded) {
   }
   const skillPart = text.includes('# Skills (Crunch Code)') ? text.split('# Skills (Crunch Code)')[1].split('</system-reminder>')[0] : '';
   const skillWords = (skillPart.match(/^- [a-z0-9-]+[: ]/gm) || []).length;
-  const said = [`allowed=${allowed}`, `picked=${picked}`, `resumed=${loaded ? 'yes' : 'no'}`, `model=${model}`, `rules=${/<system-reminder>/.test(text) ? 'yes' : 'no'}`, `history=${/<earlier-conversation>/.test(text) ? 'yes' : 'no'}`, `images=${images}`, `art=${art ? 'yes' : 'no'}`, `skills=${skillWords}`].join(' ');
+  const said = [`allowed=${allowed}`, `picked=${picked}`, `resumed=${loaded ? 'yes' : 'no'}`, `model=${model}`, `rules=${/<system-reminder>/.test(text) ? 'yes' : 'no'}`, `history=${/<earlier-conversation>/.test(text) ? 'yes' : 'no'}`, `images=${images}`, `art=${art ? 'yes' : 'no'}`, `skills=${skillWords}`, ...(newStyle ? [`mode=${mode}`, `goose=${process.env.GOOSE_MODE || 'none'}`, `args=${argv.join('_') || 'none'}`] : [])].join(' ');
   for (const part of [said.slice(0, 40), said.slice(40)]) update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: part } });
   return { stopReason: 'end_turn' };
+}
+
+// "[long]" (a trial agent; see the top): the prompt answered last is the newest one
+let longRun = null;
+async function longPrompt(msg) {
+  const sid = msg.params.sessionId;
+  cancelled = false;
+  let replyTo = msg.id;
+  const heard = [];
+  longRun = {
+    take(id, words) {
+      out({ id: replyTo, result: { stopReason: 'end_turn' } });
+      replyTo = id;
+      heard.push(words.replace(/\s+/g, ' ').trim());
+    },
+  };
+  for (let i = 1; i <= 12 && !cancelled; i++) {
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `part${i} ` } });
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  longRun = null;
+  if (heard.length) update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `steer-heard=${heard.join('|')}` } });
+  update(sid, { sessionUpdate: 'usage_update', used: 53000, size: 1048576 });
+  out({ id: replyTo, result: { stopReason: cancelled ? 'cancelled' : 'end_turn' } });
 }
 
 const loadedSessions = new Set();
@@ -245,7 +332,17 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   const fail = (code, message) => out({ id: msg.id, error: { code, message } });
   switch (msg.method) {
     case 'initialize':
+      if (newStyle) return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { list: {} } }, authMethods: [{ id: 'agent-login', name: 'Sign in in a terminal' }] });
       return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } }, authMethods: [{ id: 'cached_token', name: 'Cached login' }, { id: 'oauth-personal', name: 'Google' }] });
+    case 'session/list':
+      if (!newStyle) return fail(-32601, 'Method not found');
+      if (!authed) return fail(-32000, 'Authentication required');
+      return reply({ sessions: [...sessions].map((sessionId) => ({ sessionId, cwd })) });
+    case 'session/set_config_option':
+      if (!newStyle) return fail(-32601, 'Method not found');
+      if (msg.params.configId === 'model') model = String(msg.params.value);
+      if (msg.params.configId === 'mode') mode = String(msg.params.value);
+      return reply({ configOptions: configOptions() });
     case 'authenticate':
       authed = true;
       return reply({});
@@ -255,6 +352,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
       mcpGiven = Array.isArray(msg.params.mcpServers) ? msg.params.mcpServers : [];
       const id = `fake-acp-${sessions.size + 1}`;
       sessions.add(id);
+      if (newStyle) return reply({ sessionId: id, configOptions: configOptions() });
       return reply({ sessionId: id, models: { availableModels: [{ modelId: 'grok-fake-1', name: 'Fake 1' }, { modelId: 'grok-fake-mini', name: 'Fake mini' }], currentModelId: model } });
     }
     case 'session/load': {
@@ -263,14 +361,19 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
       mcpGiven = Array.isArray(msg.params.mcpServers) ? msg.params.mcpServers : [];
       // replay of the old conversation: the client must not show it again
       update(msg.params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OLD REPLAY' } });
+      if (newStyle) update(msg.params.sessionId, { sessionUpdate: 'usage_update', used: 52000, size: 1048576 });
       loadedSessions.add(msg.params.sessionId);
-      return reply({});
+      return reply(newStyle ? { configOptions: configOptions() } : {});
     }
     case 'session/set_model':
       model = msg.params.modelId;
       return reply({});
-    case 'session/prompt':
+    case 'session/prompt': {
+      const words = (msg.params.prompt || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+      if (newStyle && longRun) return longRun.take(msg.id, words);
+      if (newStyle && words.includes('[long]')) return longPrompt(msg);
       return reply(await prompt(msg.params, loadedSessions.has(msg.params.sessionId)));
+    }
     case 'session/cancel':
       cancelled = true;
       return undefined;
