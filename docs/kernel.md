@@ -87,5 +87,5 @@
 
 - Lean のソース、ツールチェーンの固定（`kernel/lean-toolchain`）、証明、テストはリポジトリに置く。ビルド済みの実行ファイルは置かない。
 - `kernel-v<版>` のタグを push すると、`.github/workflows/kernel-release.yml` が Linux・Windows・Mac でビルド（証明の検査を含む）とテストをして、3つの実行ファイルと `SHA256SUMS`・`SOURCE`（ソースの指紋）を GitHub Release にする。
-- `node scripts/kernel-release.mjs pin <タグ>` が `kernel/release.json`（タグ・指紋・各ファイルのハッシュ）を書く。アプリは最初に必要になったとき（サーバー起動時）にこの機械用の1つをダウンロードし、ハッシュと指紋が合うときだけ使う（`npm run kernel:fetch` でも取れる）。リポジトリが private の間は `gh auth login` が要る。
+- `node scripts/kernel-release.mjs pin <タグ>` が `kernel/release.json`（タグ・指紋・各ファイルのハッシュ）を書く。アプリは最初に必要になったとき（サーバー起動時）にこの機械用の1つをダウンロードし、ハッシュと指紋が合うときだけ使う（`npm run kernel:fetch` でも取れる）。`gh` が使えれば `gh` で、使えなければ HTTPS で取る。リポジトリは公開なので、ログインは要らない。
 - 通常の CI は、自分でビルドしたものと pin したリリースのファイルを1バイトずつ比べる（Windows はリンカーの時刻を入れない設定）。

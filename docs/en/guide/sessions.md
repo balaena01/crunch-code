@@ -1,0 +1,328 @@
+[日本語](../../guide/sessions.md)
+
+# Sessions and AI settings
+
+New sessions, models and providers (OPTIONS → MODELS), the linked harnesses (Claude Code, Codex, Grok Build, Gemini CLI), what the AI reads, moving between sessions and their states, OPTIONS, the screen language, input, making characters, images in the LOG, links in the LOG, code blocks in the LOG, and maths in the LOG. Contents: [README.md](README.md).
+
+## New sessions: pick a working folder and a model
+
+Open **NEW SESSION** with `Alt`+`N` or `＋`, pick a working folder and a model, and press START.
+
+- **Working folder**: pick one of the folders you added. `＋ Add a folder…` opens a folder browser (jumps to drives and home, typing a path, a mark on git repositories). If you pick the top of a drive or your home folder, it warns that this covers too much.
+  - When it is fixed: a session's folder is fixed when its first turn is sent. To work in another folder, use a new session.
+  - Reach: the tools do not read or write outside that folder.
+- **Model**: grouped by provider. 🖼 marks image input, and ◎ marks a model where you can pick the thinking level (off / low / medium / high). A model with no key set cannot be picked.
+- **Quick start**: `Enter` starts with the same folder and model as last time (`Alt`+`N` → `Enter`). If the current session is still empty, no new tab is made; that session's settings change instead.
+- **The chips under the input box**: `📁 folder ⎇ branch` and `🤖 model ▾`. Click the model chip or press `Alt`+`M` to change the model at any time; it is used from the next turn. The model you pick also becomes the default for new sessions.
+- **Chip menus** (⚔ PARTY, 🛡 permission, 🤖 model, 📁 folder): a menu opens right above the chip you pressed, and the chip lights up while it is open. Pick with `↑`/`↓` and `Enter`; `Esc` closes it and goes back to the chip. After you pick, you are back in the input box and can keep typing. Only one menu is open at a time.
+- **The 📁 chip**: before the first message is sent, it opens the folder picker. After that (also while the first turn runs), it shows the path, "New session in another folder" and "📋 Copy path".
+- **Turn record**: each turn records the model that answered, and the log shows it.
+- **When it cannot send**: when the folder is gone, or the model has no key, it stops before sending and opens a screen to pick again (the draft stays).
+- **A draft per session**: the text written in the input box and the files attached stay with that session. Move to another session and the input box shows that session's draft (or nothing). The text stays after a reload (for the newest 30 sessions). Files stay only while the page is open. Sending clears that session's draft. A session with a draft gets a yellow pencil mark at the bottom right of its mark on the tab (MENU on a phone) and in SESSION SELECT.
+
+## OPTIONS → MODELS
+
+- **Provider cards**: providers are shown as cards. DeepSeek (`deepseek-chat` / `deepseek-reasoner`) and the mock are built in.
+- **Adding a provider**: OpenAI / OpenRouter / Ollama (local, no key needed) can be added with one click. In **Custom API (OpenAI-compatible)**, set the Provider ID, the display name, the Base URL, the API key and the models.
+- **Getting the model list**: `🔍 Get available models` calls the endpoint's `GET /models`, and you can pick models to add. If it cannot get the list, you can still type an id by hand.
+- **Settings per model**: the display name, 🖼 image input, ◎ thinking level. The thinking level is sent as `reasoning_effort` (off sends nothing).
+- **API key**: write-only; after saving, only the last four characters come back to the screen.
+- **Defaults**: the default model for new sessions and the max steps are set here too.
+- **How USAGE is read**: under each card, "USAGE: …" says how USAGE reads that provider's (or linked harness's) usage. The provider is decided by the host of its Base URL, not by its name: this PC (`127.0.0.1`, `localhost`) is "no limit"; `ollama.com`, `api.deepseek.com` and `openrouter.ai` use their official API when there is a key; anything else uses the limit information that came with the last answer (`x-ratelimit-*`). A custom provider pointed at `https://ollama.com/v1` is also read with the Ollama Cloud API.
+
+**OPTIONS → FOLDERS**: the list of working folders you added. You can add folders or take them off the list (the folders themselves stay).
+
+## Linked harnesses: run Claude Code / Codex / Grok Build / Gemini CLI from outside
+
+Run the **Claude Code**, **Codex**, **Grok Build** and **Gemini CLI** installed on this PC, and the 11 trial agents (Antigravity and others; see "Trial AIs" below), from a Crunch Code session, as they are. Each harness runs its own tools (reading and writing files, commands); Crunch Code handles the screen, the effects and the approvals.
+
+- **Picking a model**: "Linked harnesses" in OPTIONS → MODELS shows each one's sign-in state and model list. The model menu (under the input box, and in NEW SESSION) has groups such as `Claude Code` / `Codex` with the models that harness can use now. Pick one and that session runs on the harness, and the chip under the input box reads like `🤖 Claude Code · Opus 5.5`.
+- **Order**: every screen lists them as Claude Code → Codex → Grok Build → Antigravity (trial) → the other 10 trial agents → Gemini CLI. OPTIONS → MODELS, SETUP, the model menus and PARTY SELECT (when the records are equal) use the same order.
+  - The trial agents that are not installed on this PC fold into one line, "Other AIs (trial, not on this PC)". That line stands where the folded agents are (Gemini CLI comes after it).
+  - Gemini CLI is last because since June 2026 it no longer works with a personal Google account sign-in. It works with an API key (`GEMINI_API_KEY`). To use a Google sign-in, use Antigravity. The Gemini CLI card (OPTIONS → MODELS and SETUP) says the same.
+- **Approvals**: an action that needs permission (an edit, a command and so on) comes from the harness as a request and becomes a **BOSS ENCOUNTER**. Nothing runs unless you allow it. "Always allow" holds only inside that session. "Always allow" for a command is per head ([Approvals: BOSS ENCOUNTER](approvals.md#approvals-boss-encounter)). The harness itself is not told to remember "Always allow" for commands, so Crunch Code decides on the next command too.
+  - Claude Code: permission mode `default` (it asks for edits and commands). Requests come through `can_use_tool`. `Bash` and `PowerShell` are both treated as commands.
+  - Codex: sandbox `read-only` and approval policy `on-request`. It asks for file changes, and for commands that need to write or use the network. For a wrapped command such as `bash -lc '…'`, the head is taken from the command inside.
+  - Grok Build / Gemini CLI: requests come through ACP's `session/request_permission`. Crunch Code lends them no files or terminal, so the agent works with its own tools, and everything that needs permission becomes a request.
+- **Scratch folder**: each session's scratch folder (`scratch/<session id>/` in the data folder) is given in the added instructions. Claude Code also gets it with `--add-dir`, so it reads files there without asking (writing asks, as in the working folder).
+- **Changing files**: the added instructions say: "Change files with the editing tools (Claude Code's Edit and Write, Codex's apply_patch). Do not change files with commands such as `node -e`, `sed -i` or `cat >>`." The editing tools follow the permission mode (in "Auto edit" they pass without asking), but changing a file with a command asks every time.
+  - Modes that allow everything (`--dangerously-skip-permissions`, `--yolo`, `--always-approve` and so on) are not used.
+- **Continuing the conversation**: each harness keeps its own conversation. Crunch Code remembers the harness's session ID (Claude Code's session_id, Codex's thread id) and resumes it in the next turn (`--resume` / `thread/resume`).
+- **Background work (Claude Code)**: work the AI started (a long test, training a model and so on) can go on in the background after the AI answers.
+  - Time does not stop it (the first setting). Claude Code is also told "no limit". Even work that takes 10 hours keeps the turn open until it ends.
+  - Meanwhile the tab shows "⏳ BACKGROUND <work>", and the STOP button becomes "STOP BACKGROUND". Press it to stop the turn together with that work.
+  - When the work ends and the AI answers again, you are told as at the end of any turn.
+  - To stop it by time, pick 1 / 3 / 10 hours in "Background work limit" in OPTIONS → MODELS (`CRUNCH_BG_LIMIT_MIN` can fix it).
+  - An instruction sent the normal way during background work (QUEUE) waits until the turn ends. To tell the AI something meanwhile, use TELL NOW.
+- **Reply rules**: the writing rules for ADHD readers and the reply language (OPTIONS → LANGUAGE) are added after the harness's system prompt (Claude Code: `--append-system-prompt`; Codex: `developerInstructions`). You can see the added text in 📜 GRIMOIRE. Each harness reads its own instruction files (CLAUDE.md / AGENTS.md), so Crunch Code does not send its AGENTS.md reminder.
+- **Sign-in**: a button on the card opens the harness's own sign-in command in a new terminal (`claude auth login --claudeai` / `--console`, `codex login` / `--device-auth`). When you are signed in, the card updates by itself. You can sign out from the card too. Account details such as e-mail addresses are not shown; only the sign-in method and the plan.
+- **Usage and limits (◔ USAGE in the header)**: one screen shows each agent's usage, limits and balance. It reads them only with official commands and APIs; no model runs.
+  - Claude Code: `claude -p /usage` (the same as the CLI's `/usage`: the 5-hour window, the 1-week window, and when each resets). It is not read from Claude Code older than 2.1.318 (an older version can send `/usage` to the model as a question).
+  - Codex: the app-server's `account/rateLimits/read` (the 5-hour window, the 1-week window, the credit balance, and how many times a window can be reset to 0%).
+  - Grok Build: the extension method `_x.ai/billing` of `grok agent stdio` (the same values as the TUI's `/usage`: the plan's name, the 1-week or 1-month window and when it resets, the amount used and the limit of pay-as-you-go, and the credits you bought that are left). No prompt is sent and no model runs. The `grok usage` command shows the plan's usage only when set to use Grok's backend service (leader), so it is not used.
+  - Gemini CLI: not read. Neither ACP nor the CLI's subcommands have an official way to read usage (checked in the code of the 0.72.0 package). Gemini's TUI `/stats` reads it with a Google internal API, which Crunch Code does not call.
+  - Ollama Cloud: `GET https://ollama.com/api/balance` (the session window and the 1-week window, or the plan's credits) and `/api/usage` (requests in the last 7 days). DeepSeek: `GET https://api.deepseek.com/user/balance`. OpenRouter: `GET https://openrouter.ai/api/v1/key`. The key is sent to an endpoint only when it is the provider's official host.
+  - Other providers: there is no official API, so it shows the limit information that came with the last answer this app got (`x-ratelimit-*` headers), if any. Anything running inside this PC (`localhost`) is "no limit".
+  - E-mail addresses, organizations and account IDs are not shown. Values read are remembered for 60 seconds, and "Read again" asks the same place at most once every 15 seconds.
+  - **The number on the button**: the USAGE button shows the % of the most-used window of all (it changes colour at 70% or more, and gets "!" at 90% or more). It is read again 5 seconds after the page opens, then every 15 minutes while it is on screen. On a phone, the list fits the screen, and scrolls up and down when there are more agents.
+  - **Notices during a turn**: when Claude Code (`rate_limit_event`) or Codex (`account/rateLimits/updated`) says in the middle of a turn that a window is nearly used up or used up, it shows at once in the ARENA, the QUEST LOG, a toast and the LOG (once per turn for the same window). Press the toast to open USAGE.
+    - Grok Build does not tell by itself, so `_x.ai/billing` is read once at the start of each turn, and a window at 90% or more shows the same way ("used up" at 100%). When Grok refuses a prompt for a reason such as "weekly limit reached", that window counts as used up, and a RAID does not pick it automatically until it resets.
+    - Gemini CLI's usage cannot be read, so "used up" shows only when it refuses a prompt because the quota is used up ("exhausted your daily quota" and the like). The reset time is not known, so the RAID's automatic choice does not change.
+  - **After a reset**: 30 seconds after a window's reset time, only that one is read again (while a page is open). Old values of a window past its reset time are not used for RAID decisions either.
+  - **When used up**: a model that was reported "used up" during a turn is not picked automatically for a RAID until that window resets (as if benched; you can still drag it in by hand). Its HEROES card says "Codex used up its 5-hour window: not picked automatically until 22:14". The record is `usage/holds.json`.
+  - **The last 7 days as a graph**: the values read are recorded (at most once every 10 minutes, 8 days; `usage/history/`) and drawn on the USAGE card as one line per window (0–100%, divided by day; the lines are solid, dashed or dotted). Put a finger on it, or hover the mouse, to see the value at that time. The graph's heading says who records (the server every 30 minutes / only while a page is open). Where two values are more than 65 minutes apart, the line breaks.
+  - **The server's automatic record**: even with no page open, the server reads every agent's usage every 30 minutes and keeps it in the history (the first one 2 minutes after start). For Claude Code it runs `claude -p /usage` once every 30 minutes (no model runs). It asks Codex's app-server, Grok Build's `_x.ai/billing`, and the API providers' balance APIs once every 30 minutes. An agent the page read in the last 15 minutes is skipped. To stop it, turn "Record USAGE every 30 minutes" in OPTIONS → DATA to OFF, or start with `CRUNCH_USAGE_AUTO=off`. While it is stopped, it records only while a page is open.
+  - **When it will be used up**: under each window on the USAGE card, from how it has been rising, it says "At this pace: 100% at about 12/3 18:00 (in 2d 9h)". If it is not expected to reach 100% before the reset: "At this pace: not 100% before the reset (about 78% at the reset)". In small text it also shows the values the forecast used ("from 49 points in the last 24 h (+0.52% an hour)").
+    - The values used: those since the current window started (reset time − the window's length), after the value last went down (a reset), within a recent span (2 hours for a 5-hour window, 9.6 hours for a 1-day window, 24 hours for a 1-week window and for a window with no length). The rate is the least-squares slope of those values.
+    - With too few values (fewer than 3 points, or less than a quarter of that span), there is no forecast: "No forecast: not enough values yet (needs 3 points over 6 h)". It is not shown for request counts of free models or for `x-ratelimit-*` windows.
+  - **RAID**: a model whose window is at 90% or more (for Claude Code's "1-week window (Fable)", only the Fable models) comes last in automatic assignment. It is used only when there is no other candidate. PARTY SELECT's suggestion shows "near its limit 92%". Only the last value read is used (within 45 minutes: the server's automatic record runs every 30 minutes and skips agents the page read in the last 15 minutes).
+- **Image generation**: Codex and Grok Build have built-in image generation (`image_gen`) (Grok needs a sign-in plus SuperGrok or X Premium+). Gemini CLI has it not built in, but through the nanobanana extension (needs a Gemini API key). The images made show in the LOG.
+
+### Trial AIs (run over ACP)
+
+Eleven AIs that can be run from outside over ACP (Agent Client Protocol) are added as **trial**. Only Antigravity has been checked with the real CLI (below). The other 10 are not checked yet. "trial" shows next to their names (in OPTIONS → MODELS, SETUP and the model menu).
+
+| AI | Start command | How to install (Windows) |
+|---|---|---|
+| Antigravity | `agy acp --process-per-session` | `irm https://antigravity.google/cli/install.ps1 \| iex` |
+| OpenCode | `opencode acp` | `npm i -g @opencode/cli` |
+| Kilo Code | `kilo acp` | `npm i -g @kilocode/cli` |
+| Mistral Vibe | `vibe-acp` | `uv tool install mistral-vibe` |
+| GitHub Copilot | `copilot --acp --stdio` | `npm i -g @github/copilot` |
+| Command Code | `cmdc acp` | `npm i -g command-code` |
+| Cline | `cline --acp` | `npm i -g cline` |
+| Goose | `goose acp` (with `GOOSE_MODE=approve`) | the steps on goose-docs.ai |
+| Kimi Code | `kimi acp` | `npm i -g @moonshot-ai/kimi-code` |
+| oh-my-pi | `omp acp` | `irm https://omp.sh/install.ps1 \| iex` |
+| Qwen Code | `qwen --acp` | `npm i -g @qwen-code/qwen-code` |
+
+- **Where they show**: an AI that is installed shows as a card, like the other harnesses. AIs that are not installed are gathered in one line, "Other AIs (trial, not on this PC)", in OPTIONS → MODELS and in SETUP; press it to see how to install them. The models of an AI that is not installed do not show in the model menu.
+- **Sign-in**: a button on the card opens that AI's sign-in command in a new terminal (Antigravity: `agy acp --login`). Whether it is signed in is checked by asking `session/list` over ACP (when not signed in, "Authentication required" comes back).
+- **Models**: for Antigravity, OpenCode and Kilo Code, the CLI's model list (`agy models` and so on) shows in the model menu. The others have only "(default)", and the AI picks for itself. The model you pick is passed every turn with ACP's `session/set_model` (when that AI lists `availableModels`) or `session/set_config_option`.
+- **What was checked with the real Antigravity** (agy 1.5.23, 2026-12-04; short prompts, 2 the first time and 5 the second time):
+  - About 5 seconds from start to the first answer, about 6.5 seconds to the first BOSS.
+  - The models were `gemini-4-hydrogen-high` / `xhigh` / `medium` / `low` (an account on the free tier). No Claude or GPT showed. Picking `low` and so on changes Antigravity's thinking level. This choice is not kept in the conversation, so it is picked again every turn.
+  - A write becomes a BOSS. Denied, nothing is written; allowed, it is written.
+  - USAGE can be read with `agy usage --json` (the weekly window; about 4.5 seconds to read).
+  - Equipment (MCP): it used the MCP servers given in `session/new`, both one that runs on this PC (the shape of equipment) and an HTTP one with a header (the shape of GameMaster's tools). A tool call comes named "Run mcp_<server>_<tool>" and asks permission before it runs.
+  - Instructions during a turn: a second prompt sent during a turn is taken. Antigravity goes on with its work and reads the new words before it next asks its model (it finished a long list, then answered the new words).
+  - Compaction: sending `/compact` makes Antigravity shorten its own conversation (at the next call the conversation went from 12830 to 11200 tokens). No notice says it is done.
+- **Permissions**: as with Grok Build, ACP's `session/request_permission` becomes a BOSS ENCOUNTER. For Antigravity, Command Code, Qwen Code and Mistral Vibe, the AI's own permission mode is fixed to `default` (the mode that asks), because Antigravity's `auto` runs some actions without asking. Goose starts with `GOOSE_MODE=approve` (without it, it asks nothing).
+- **What works with Antigravity** (checked with the real one):
+  - Instructions during a turn (TELL NOW): they reach the running turn.
+  - Equipment: the session's equipment is given to it. A call to an equipment's tool shows as that equipment's tool and asks with a BOSS.
+  - The CRUNCH line: sending `/compact` shows one CRUNCH line in the LOG (with the size before; the size after does not show, because Antigravity does not say it). `/compact` is sent as it is, with no other words (Antigravity reads a command only at the start of a prompt).
+- **Not working yet** (shown on the card):
+  - USAGE: only Antigravity is read, with `agy usage --json` (1.5.22 or later). The others are not read.
+  - Instructions during a turn: except for Antigravity, they wait for the next turn (as with Gemini CLI and Grok Build).
+  - The CRUNCH line: except for Antigravity, that AI's compaction does not show in the LOG. Antigravity's own automatic compaction does not show either, because no notice comes.
+  - Equipment: not given to the AIs other than Antigravity. When GameMaster runs on that AI, GameMaster's tools (Crunch Code's MCP server) are given (not checked for each AI other than Antigravity).
+- **Where Antigravity can be used**: normal turns, RAID workers, GameMaster, a RAID's planner and reviewer, and finding and making equipment. As the backstage model it is used only when you choose Antigravity in GUILD → SETTINGS or SETUP. "Auto" never picks it (so it does not quietly use your Antigravity plan for every BOSS and every turn). In every case, the job goes to the Antigravity agent (with its own tools and permission asks). Antigravity's terms of use (section 6) allow calling it as a tool or subagent from another harness, and forbid relaying its model as it is. Crunch Code does not touch its tokens, does not change `agy`, and does not put it in `auto` mode.
+- **Environment variables**: as with the other harnesses, variables that look like API keys are not passed. Each keeps only the ones for its own sign-in (Antigravity: `GEMINI_*`, `GOOGLE_*`, `AGY_*`; Copilot: `COPILOT_*`, `GH_TOKEN`, `GITHUB_TOKEN` and so on; the list is in `server/harness/acp-list.js`).
+- **Using another executable**: `CRUNCH_ANTIGRAVITY_BIN`, `CRUNCH_OPENCODE_BIN` and so on (`binEnv` in the list).
+
+## What the AI reads: system prompt, AGENTS.md, environment
+
+Besides the conversation, four things go to the AI. You can see them at any time in **📜 GRIMOIRE**. Open it with `📜 AGENTS ×N` under the input box, `Alt`+`I`, the 📜 line in the log, or the PREFILL line in the QUEST LOG. The row of blocks at the top has the same colours and order as the prefill wall.
+
+| What | How it is sent |
+|---|---|
+| **SYSTEM** | The persona, the working rules, the working folder, the OS, and the real shell of `run_command`. On Windows it is cmd.exe, so it says to use dir / type / findstr or `powershell -Command` instead of Unix commands. It states that replies must be **written so that people with ADHD do not get tired** (the answer first, short sentences, everyday words, no AI-sounding phrases, no repeated preamble or summary, one recommended option). It writes the reply language as set in OPTIONS → LANGUAGE. It is fixed for the session and comes first in every turn. Nothing that changes, such as the date, is put in it, so the provider's prefix cache keeps working |
+| **TOOLS** | The API's `tools` parameter. 🔒 needs approval |
+| **AGENTS.md** | Reads the global `~/.crunch-code/AGENTS.md` (edited in OPTIONS → AGENTS.md), then the `AGENTS.md` (or `CLAUDE.md` if there is none) of each folder from the repository root down to the working folder. The later one wins. The limit is 64KB each for the global one and the project ones; the rest is cut off, with a note of what was cut |
+| **ENV** | The date, the time zone, the git branch |
+
+- **Effects**: in a turn that reads them, the log shows `📜 Instructions equipped ×3`, a line shows in the QUEST LOG, and a scroll sound plays. A yellow **CONTEXT** block is added to the prefill wall.
+
+## When a conversation gets long: CRUNCH
+
+When the conversation sent to the model comes near the model's limit, its old part is made shorter. This is called **CRUNCH**. It shows as one line in the LOG.
+
+- **When**: for an AI running on Crunch Code's own loop (Ollama, DeepSeek, OpenRouter and so on), when what is sent goes over 75% of the limit. It is checked at the start of a turn and before each step in a turn. When the model refuses because the request is too long, it is done once at that moment, and the same request is sent again.
+- **What it does**: the current turn stays as it is. The 2 turns before it also stay as they are when they fit in half of the limit. Turns older than that become one summary. The newest notices of AGENTS.md, prohibitions, the date, skills and equipment are kept. If it is still too much, old tool results are sent shortened (the results of the last 2 steps stay as they are).
+- **The model that writes the summary**: the backstage model in GUILD → SETTINGS, if it is a model of your own at the same Base URL as the session's model. Otherwise, the session's model itself. The conversation is never sent to a place it was not already sent to.
+- **LOG**: `CRUNCH · 182k → 24k tok · summarized 12 old turns`. Press a line that has a summary to see the summary. While the summary is written, it shows `CRUNCH… · shortening 182k tok · summary 1,234 chars`, and the tab shows `CRUNCH…` too.
+- **What stays**: the lines in the LOG are not removed. Only the conversation sent to the model (`messages` in the session's file) gets shorter. The original conversation that was summarized is kept nowhere.
+- **When it fails**: it shows `CRUNCH · failed (reason). The conversation goes on as it was`, and the turn goes on.
+- **`/compact`**: type `/compact` in the input box to put all the turns so far into one summary at once (the model gives no answer). You can write what to keep after it, like `/compact keep the API rules`. In a Claude Code session, `/compact` goes to Claude Code as it is, and Claude Code compacts by itself.
+
+**How the limit is decided**
+
+| Model | Limit |
+|---|---|
+| Ollama | The length of the model loaded now (`context_length` in `/api/ps`). Ollama drops what goes over its limit without telling. Crunch Code uses the OpenAI-compatible API, so it cannot send `num_ctx`; instead, the length Ollama really uses is the limit. To make it longer, set `OLLAMA_CONTEXT_LENGTH` on the Ollama side |
+| OpenRouter | `context_length` in the model list (`/models`) |
+| DeepSeek | 128,000 |
+| Others | 128,000. When the model refuses because the request is too long, it is lowered to 90% of that length |
+
+- Write `"context": 32000` for a model in `~/.crunch-code/config.json` to use that value. The environment variable `CRUNCH_CONTEXT_LIMIT` applies to every model on Crunch Code's own loop.
+
+**Compaction by a linked harness**: when Claude Code, Codex or Grok Build compacts its conversation by itself, the same CRUNCH line shows (for example `CRUNCH · Claude Code · auto · 156k → 31k tok`). Codex does not say the size after compaction, so only the size before shows. Gemini CLI sends no notice over ACP, so no line shows.
+
+## Sessions
+
+Sessions run on the server. Switch tabs or close the browser, and the sessions in the background keep working (when one waits for approval, it waits until you answer). Each session's conversation is saved in `~/.crunch-code/sessions/`. Each session has its own working folder and model.
+
+**1. What a session is**
+- **Title**: made from the first line of the first request. Double-click or `F2` to change it.
+- **Sigil**: picked from what the request is about (🐛 bug / 🧪 test / 🔍 research / 🎨 UI / 📜 docs / 🔨 build and so on).
+- **Colour**: each session gets a colour by the golden angle, so tabs side by side never share a colour. The colour of the session shown is also on the edge and the heading of the LOG panel. The pitch of the switch sound also comes from the session's colour.
+- **Folder**: when sessions of several folders are open, the tab shows `📁folder name`. The tooltip and SESSION SELECT always show the folder, the branch and the model.
+- **Number**: 1–9 are fixed to the order of the tabs. Tabs are in the order they were opened, and activity does not reorder them (so the habit of `Alt`+number keeps working). 0 is GameMaster (the tab fixed at the left end).
+- **Session number**: shown like "#34" at the start of the tab's second line and on each row of SESSION SELECT. It is a number in the order sessions were made, and changing the title does not change it. When GameMaster writes "#34", you can find the session by this number. Type "34" or "#34" in the search box of SESSION SELECT and that session shows. The small number at the top left of a tab (1–9) is the `Alt`+number order and has no "#".
+- **The GM mark**: a session GameMaster made or watches gets a "GM" mark at the bottom right of its sigil ([gamemaster.md](gamemaster.md#screen)).
+- **The RAID mark**: a session running a RAID gets a "RAID" mark in the same place. When it also has the "GM" mark, the two take turns every 3 seconds. When motion is reduced (the OS setting, or CALM effects), they do not take turns, and only the "RAID" mark shows. The list in MENU on a phone does the same.
+
+**2. Moving between them is easy**
+
+| Key | What it does |
+|---|---|
+| `Alt`+`1–9` | Go to the Nth tab |
+| `Alt`+`0` | Go to GameMaster's tab (starts it if there is none yet; [gamemaster.md](gamemaster.md#starting-it)) |
+| `Alt`+`J` | Go to a session that needs you (☠ waiting for approval → ⚠ error → 🎁 done, oldest first) |
+| `Alt`+`[` / `Alt`+`]` | Previous / next tab |
+| `Alt`+`N` | New session (pick a folder and a model) |
+| `Alt`+`M` | Change the model |
+| `Alt`+`P` | Permission mode (Read only / Ask / Auto edit / Full access) |
+| `Alt`+`I` | 📜 GRIMOIRE (the system prompt, AGENTS.md, environment and tools given to the AI) |
+| `Alt`+`W` / middle click | Close the tab (it goes to the archive; a running one cannot be closed) |
+| `Ctrl`+`K` | **SESSION SELECT**: every session in groups "NEEDS YOU / LOOT / WORKING / IDLE / ARCHIVED", with search (title, request, folder, model, number "#34"). Archived sessions are restored and deleted here too. The top row is GameMaster (a hidden GameMaster comes back from here too) |
+
+**3. What state it is in**: the state is shown on its own channel (symbol, colour, motion), apart from the sigil and the title.
+
+| State | How it shows | What it means |
+|---|---|---|
+| ☠ Waiting for approval | Blinks red, the skull shakes | A BOSS ENCOUNTER is waiting for you (first priority) |
+| ⚠ Error | Orange | It failed while you were not looking |
+| 🎁 Done | Light blue, the chest bounces | It ended while you were not looking. Open it for **LOOT COLLECTED**: you collect the Cr it earned in the background (60% of what you would have got watching it live, plus 25% for each colour stage at the end of the turn; SHOP's Loot Link raises it). Only once, whichever device opens it. For a session GameMaster made or watches, a LOOT card in GameMaster's chat can open it too (it becomes Idle) |
+| Working | A yellow spinner, light runs under the tab | Shows the current phase in one line (⛏ PREFILL / ◎ THINKING / ✎ WRITING / ✦ tool name / ⚑ RAID 3/6) and the time so far |
+| ○ Idle | An open circle | You have seen the result (shows the first line of the last answer) |
+
+- "Done" is **a state that asks for attention**. Once you look, it goes back to "Idle".
+- When a session you are not looking at changes state, you are told with a toast (click to go there), an alert sound for each state, and a shake of the tab. You can also press `☠1 🎁2` at the right of the header to go there.
+- The counts also show in the browser tab's name and icon. While the browser is in the background, it can show desktop notifications too (turn them on in OPTIONS → ALERTS).
+- A long session shows only its newest 3 turns when opened. Scroll up and the earlier log loads 3 turns at a time (the place you were reading does not move).
+- Inside one turn too, only the newest 40 items (tools, text, thinking, approvals and so on) show. Earlier ones are folded into "+ Show the work so far (116 more, 40 at a time)" above the turn. Press it, or scroll up to it, and 40 more show at a time. A running turn works the same (while you read above, what you read is not folded; back at the bottom, it folds).
+- A tool line that changed a file (Edit, Write, MultiEdit, edit_file, a Codex patch and so on) gets "± DIFF". Press it to open the DIFF, which shows the changed lines with "−" (removed lines, a dotted line on the left) and "+" (added lines, a solid line on the left). On a computer it comes in from the side, in the place of the right column (the ARENA and the QUEST LOG); on a phone it moves to the STATUS page and shows there. ✕, Esc or the phone's "back" closes it (on a phone you go back to the page you opened it from). While it is open, the ARENA is not drawn. It closes when a BOSS shows and when you switch to another session. Edit shows only the replaced part, with no line numbers of the file; Write keeps no earlier content, so it shows all the new content as "+". It shows 400 lines at a time.
+- The format of the AI's text: headings, bold and italic, code, tables, lists. Lists nest by indent, and numbers start from the number written (with small items or blank lines between, `2.` stays 2). `- [ ]` and `- [x]` become square boxes, and the `[x]` box gets a check mark.
+- While you are at the bottom, the LOG follows new lines. When you scroll up yourself, it stops following. If new lines come after that, "▼ NEWEST" shows under the LOG (press it to go back to the bottom and follow again). Scrolling back down to the bottom yourself also makes it follow again.
+- **Width of the LOG and the right column** (a computer only): drag the thin line between the LOG and the right column (ARENA, QUEST LOG) to change the right column's width. While you drag, only the line moves; the width changes when you let go (Esc cancels). A double-click brings back the default width. With the keyboard, `Tab` to the line: `←` makes the right column wider and `→` narrower (24 px a press, 96 px with `Shift`), `Enter` brings back the default. The right column is never narrower than 300 px, nor the LOG than 360 px. The right column can take up to 60 % of the row. The width is kept per browser; when the window gets narrower, it shrinks to keep both minimums.
+- The QUEST LOG keeps up to 2000 lines on the page (beyond that, the oldest lines go). It shows the newest 120 lines; scroll up to add 120 older lines at a time. While you scroll up yourself, new lines do not move it to the bottom.
+- **When the connection drops**: putting the app in the background on a phone, hiding the page, or losing the network cuts the turn's stream. The server does not stop the turn, so it is not a TURN FAILED. The ARENA and the LOG show "Connection lost. Reconnecting", and it reconnects from what it already got (at once, when you come back to the screen, when the network comes back, and otherwise after 0.5 / 1 / 2 / 4 / 8 / 15 seconds). A connection that gets nothing for 15 seconds or more (the server sends a signal every 15 seconds) is reconnected too. After 6 failures it shows "The connection is not back" and a "Reconnect" button. What happened while it reconnected goes into the LOG and the ARENA without sounds or banners. TURN FAILED shows only when the server says the turn ended in failure. If the turn had already ended when it reconnects, the result screen shows from the saved result of the turn (clear, failed, interrupted), and the whole LOG is drawn again.
+- When you join a running session in the middle, what happened so far is written into the log quietly. The ARENA takes over a RAID in progress, tools and approvals that wait.
+- If the server stops in the middle, the session comes back as an "interrupted" error (the log so far stays; the turn is not resumed).
+
+## OPTIONS (⚙ / `Ctrl`+`,`)
+
+All settings are in one place, like a game's pause menu. Changes to sound and looks apply at once. MODELS providers apply per card, and AGENTS.md applies with 💾 save.
+
+| Item | What it holds |
+|---|---|
+| LANGUAGE | The screen language: Auto (the browser's language) / 日本語 / English. Changing it reloads the page (running turns go on on the server). **AI reply language**: Same as the UI (the default) / Match what I write / pick one of 20 major languages. It is written into the system prompt |
+| SOUND | Volume, Mute, RAID BGM, Typing sound. **Sound state** (Playing / Interrupted / Stopped / Not started yet) and the "Play a test sound" button (see "When an iPhone plays no sound" below) |
+| VISUAL | Effect strength (FULL / LITE / CALM), Screen shake, Reduce strong flashes (for people sensitive to light), Fix COLOR (AUTO follows the battle's stage; pick MONO to RAINBOW MAX and the screen always has that stage's colours), COLOR stages on screen (checks for 4 COLORS to RAINBOW MAX: when the battle reaches a stage without a check, the screen keeps the colours of the checked stage below it. For example, without RAINBOW and RAINBOW MAX it goes up to FULL COLOR. MONO always shows). Fix COLOR and the stage checks change only the looks: the battle's stage, the words in the COMBO box (RAINBOW MAX +2 and so on) and the score do not change |
+| ALERTS | How you are told about sessions in the background: Toast, Alert sound (with a test), Cards for other sessions (ON / OFF), OS notifications, Count in the tab title |
+| MODELS | Providers and models (above), the default model, Max steps |
+| AGENTS.md | Write the instructions shared by every session (`~/.crunch-code/AGENTS.md`). Up to 64KB. `Ctrl`+`S` saves; saving it empty removes the file |
+| FOLDERS | The working folders you added |
+| SAFETY | What you allowed with "Always allow" in this session (commands per head, other tools per tool), with removal; the tools that need approval and the rules for dangerous commands; the state of automatic approval |
+| INPUT | Voice recognition language |
+| KEYS | The list of shortcuts |
+| DATA | Where sessions are saved; ⬇ Export as Markdown (the current session); Record USAGE every 30 minutes (ON / OFF; `CRUNCH_USAGE_AUTO` can fix it); Diagnostics (makes and shows a text for reporting a problem, which you copy yourself; the app sends nothing; [privacy.md](privacy.md#diagnostics)) |
+
+**When an iPhone plays no sound (OPTIONS → SOUND)**: "Sound state" shows the state of the app's sound (the Web Audio AudioContext) every second.
+
+1. Press "▶ Play". Two short notes play.
+2. When the state is "Playing" and you hear nothing: the app is playing sound. Check the iPhone's settings (silent mode: the switch on the side or Control Center; the volume buttons; the output: Bluetooth earphones and so on). The iPhone's silent mode also silences Web Audio.
+3. When the state is "Interrupted": the iPhone stopped the sound after a call, another app's sound, or putting the app in the background. Tap the screen to bring it back. If it does not come back, close the app and open it again.
+4. When the state is "Stopped" or "Not started yet": the browser plays sound only after you tap the screen. Tap the screen.
+
+To save battery, when no sound plays for 10 seconds, the app pauses its sound system (the AudioContext). The next sound brings it back by itself and plays from its start (the wait to come back is tens of milliseconds on a computer). It pauses only while no AI is working. While it is paused, "Sound state" still says "Playing".
+5. When Mute is ON, or the master volume is 0%, it says so too.
+
+## Screen language (日本語 / English)
+
+- **How it is decided**: at first it follows the browser's language (Japanese if Japanese, English otherwise). Change it at any time in OPTIONS → LANGUAGE.
+- **AI reply language**: pick it in OPTIONS → LANGUAGE; it is written under "# Reply language" in the system prompt. It is saved in the server's `config.json`.
+  - **Same as the UI** (the default): when the screen is Japanese, replies are in Japanese. Pasting only code or logs still gets a reply in that language.
+  - **Match what I write**: replies in the language the user wrote. When the language cannot be told (only code, only a picture and so on), replies in the screen language.
+  - **Pick a language**: pick from 20 languages, such as Japanese, English, Chinese (Simplified, Traditional), Korean, Spanish, French and German. It switches only when another language is asked for in the conversation.
+  - The mock agent has scripts only in Japanese and English, so it answers in Japanese when Japanese is picked, and in English otherwise. With "Match what I write", it answers a prompt with no Japanese in English.
+
+## Input: files, pictures, voice
+
+| Input | How | How it is sent |
+|---|---|---|
+| Files | 📎 FILE, drop on the input box, paste | Text files (up to 400KB each) are put into the prompt as `<attachment name="…">` blocks. Binary files are refused |
+| Pictures | The same (pasting a screenshot works too) | Shrunk to 1600px on the long side and sent as an OpenAI-compatible `image_url`. A model without image input (🖼 OFF in OPTIONS → MODELS) gets a text note instead, and you are told |
+| Voice | 🎙 VOICE or `Alt+V` | Turned into text with the browser's Web Speech API. The words being spoken show in a bubble; each confirmed phrase is committed as one line and added to COMBO. The gem in the ARENA reacts to the microphone's volume |
+
+- Up to 8 attachments. Each gives an ITEM BONUS of +40 POWER when sent. An `ATTACH` wall rises in PREFILL.
+- **Where speech is processed**: the Web Speech API of Chrome / Edge is processed by a cloud service the browser provides.
+
+## Making characters (GUILD → CHARACTERS)
+
+You can pick the character (mascot) that shows in cut-ins, as the face next to the input box, and as heroes in the arena. 夜汐くじら (Kujira) and エレナ (Elena) are there from the start. You can add your own characters too, drawn by an AI (Codex, Grok Build, Gemini CLI).
+
+- "New character" makes a session just for making a character. In the studio above the LOG you go SETTINGS → TRIAL → FULL → REVIEW → DONE. The pictures drawn flow in the LOG, and in the arena it goes on as a RAID where one picture is one member.
+- Draw-off: when two AIs can draw, each draws one trial picture side by side, and the one you like draws the full set.
+- The AI is allowed only to draw and to read (it writes only inside that character's folder).
+- Who fights as which character: RAID heroes can be drawn as different characters per company or per model (for example Claude Code as Kujira, Codex as your own character).
+- Pass it on in one file: "Export" makes the character a `.crunch-character.json`, and others add it with "Import from a file" (two kinds: "To use", and "To use and redraw").
+- How it works, how to make one with commands, and the rules are in [docs/character-sprites.md](../../character-sprites.md) (Japanese).
+
+## Images in the LOG
+
+When the AI makes or reads a picture, a small picture of it shows in the LOG. Click it to show it large. A large picture can be zoomed with a pinch or a double tap on a phone, and with a click or the wheel on a PC (pixel art does not blur when zoomed; drag to move while zoomed). Tap or click outside it, or press ✕ or Esc, to close it.
+
+| When it shows | Example |
+|---|---|
+| A tool wrote or read an image file | `write_file`, Claude Code's `Write` / `Read`, Codex's `apply_patch` on a png and so on |
+| Codex or Grok generated a picture | Image generation (shows as an `image_gen` card). Gemini's nanobanana writes to `nanobanana-output/` in the working folder, so those show too |
+| A reply pointed to a picture | `![description](art/x.png)` or `art/x.png` (a path in backquotes) |
+
+- Formats: png / jpg / gif / webp / bmp / avif. SVG does not show (opened directly, it could run scripts).
+- **Only files inside the session's folders are read**: the working folder, the RAID's worktrees, and the folders where Codex and Grok save generated pictures (`~/.codex/generated_images`, `~/.grok/sessions`). The server's `/api/sessions/<id>/file` checks where links lead before it returns a file. Other places, and pictures on the internet, are not read (so that a picture URL planted in a reply cannot send information out).
+- The same picture shows only once per reply. A picture that cannot be read (gone, outside the folders, not a picture) shows nothing.
+
+## Links in the LOG
+
+URLs in a reply become links you can press. Pressed, they open in a new tab.
+
+- What becomes a link: `https://…` and `http://…` URLs, `[text](https://…)`, `<https://…>`.
+- What does not: anything other than `http` and `https` (`javascript:`, `data:`, `file:` and so on), URLs inside code (`` `…` `` and ``` blocks), and URLs inside maths.
+- Where a URL ends: at a space, at full-width punctuation and brackets (`。`, `、`, `）` and so on), and before hiragana. A `.`, `,` or `)` at the end of a sentence (when the URL has no opening bracket) is not part of the URL.
+- The page opened is not told where you came from (no Referer; `rel="noopener noreferrer"`).
+- A long URL wraps at the width of the LOG.
+
+## Code blocks in the LOG (COPY)
+
+A code block in a reply (the part between ``` lines) has a COPY button at its top right. GameMaster's chat has it too.
+
+- Pressed, it puts the code on the clipboard exactly as it is (spaces at the start of lines and blank lines included). For about 1.6 s the button then says COPIED.
+- When nothing reached the clipboard, it says "Could not copy" and selects the code: copy it with `Ctrl`+`C`, or with the long-press menu on a phone.
+- On a page opened over `http://` (a phone using Tailscale without https, for example), the browser's clipboard API may not be there. Then the button copies with the browser's older copy command.
+- The button sits in a band above the code's first line, so it never covers the code. When the code scrolls sideways, the button stays at the top right.
+- On a computer the button lights up when the mouse is on the block. On a phone it is always there, big enough for a finger.
+- A block still coming in (its closing ``` has not arrived yet) has the button too: it copies what has come so far. Its place is kept from the start, so the block does not move when it closes.
+- Inline code (`` `…` ``) has no button.
+
+## Maths in the LOG
+
+When a reply has LaTeX maths, the LOG shows it as maths (MathML; the browser draws it, in Safari on an iPhone and in Chrome on a PC alike).
+
+| How to write | How it shows |
+|---|---|
+| `$$ … $$`, `\[ … \]` | Large, in the middle of its own line (display maths). It can be written on one line, or split over the lines above and below |
+| `$ … $`, `\( … \)` | Inside the sentence (inline maths) |
+
+- **`$` is judged strictly**: `$` often appears in text that is not maths (a shell variable `$S`, a price `$5`). `$ … $` becomes maths only when:
+  - The character right before the opening `$` is not a letter, a digit or `\`, and the character right after it is not a space.
+  - The closing `$` is the first `$` after the opening one. The character right before it is not a space, and the character right after it is not a letter, a digit, `{` or `$`.
+  - So `$S and $T`, `$5 and $10`, and `$HOME/$USER` show as plain text. `\$` does not start or end maths.
+- Inside code (`` `…` `` and ``` blocks), nothing becomes maths.
+- `$$ … $$` written over several lines shows as plain text until the closing line comes (it does not break while the text is still streaming in). With a blank line or ``` between, it does not become maths.
+- Maths that cannot be read (a mistake, a command that cannot be used) shows as the text written. Commands that make pictures or links (`\includegraphics`, `\href` and so on) cannot be used.
+- **Copy**: select a part that has maths and copy it, and you get the LaTeX as written (`$…$` and so on). Select only inside one formula, and you get that whole formula.
+- **Wide maths**: when display maths is wider than the LOG, only that formula can be moved sideways (with a finger on a phone). The LOG does not move sideways.
+- **Loading**: Temml (MIT licence), which turns maths into MathML, is in this repository's `web/vendor/temml/`. It is loaded the first time a message with maths comes. Nothing is requested from outside sites. A LOG with no maths loads nothing more.

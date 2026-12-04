@@ -46,7 +46,7 @@ node scripts/readme-shots.mjs --out <作業場所>     # 別のフォルダに�
 - ユーザー名の入ったパス（一時フォルダ・ホームフォルダ）が出る場所（空のセッションの LOG、GUILD → SKILLS の一番下の行）は、画像ごとの切り出しで外す。書く前に、写る範囲の文字にそのパスがないかを調べる。ダイアログの下に隠れている文字は数えない。パスが写るときは、その画像を書かずに失敗にする。
 - 400 KB を超えた画像は、行の終わりに `(over 400 KB)` と出す。
 - 立てたサーバーとブラウザは、起動したときに覚えたプロセス ID だけで止め、一時フォルダを消す（失敗・Ctrl+C・10 分の時間切れのときも）。
-- 画面が変わっていない画像は撮り直さない（git に同じような画像が増えるため）。撮り直したら画像を開いて中身を確かめ、README と `docs/guide/` の alt の文が合っているかも見る。
+- 画面が変わっていない画像は撮り直さない（git に同じような画像が増えるため）。撮り直したら画像を開いて中身を確かめ、README（英語の `README.md` と日本語の `README.ja.md` の両方）と `docs/guide/` の alt の文が合っているかも見る。
 - 終わりのコード: 0 書けた、1 書けない画像があった（画像ごとに理由を出す）、2 オプションの間違い、3 ポートを断った・使われている、4 ブラウザがない。
 
 GitHub の CI は2つのワークフローに分かれている。
@@ -56,13 +56,14 @@ GitHub の CI は2つのワークフローに分かれている。
   2. `npm test`（カーネルがあれば `kernel-test.mjs` も動く）。
   3. `node scripts/server-test.js --orch`（RAID と Swarm。カーネルがないと、カーネルの確認と Swarm の確認は飛ばす）。
   4. `npm run sweep`。
-- `.github/workflows/kernel.yml`: カーネルに関わるファイルが変わった push と pull request のときだけ、Linux・Windows・Mac で動く。Actions の画面から手で動かすこともできる（`workflow_dispatch`）。
+- `.github/workflows/kernel.yml`: カーネルに関わるファイルが変わった push と pull request のときだけ、Linux と Windows で動く。Actions の画面から手で動かすこともできる（`workflow_dispatch`）。Mac のビルドは、リリースのとき（`kernel-v*` のタグ、`kernel-release.yml`）だけ動く。Mac は分数が 10 倍で数えられるため。
   - 関わるファイル: `kernel/**`（Lean のソース・`lean-toolchain`・`lakefile.lean`・`lake-manifest.json`・`release.json`）、`.gitattributes`（カーネルのファイルの改行）、`server/kernel/**`（指紋 `sourceHash`・カーネルの起動と形式・RAID と Swarm のゲート）、`scripts/kernel-*.mjs`、`kernel.yml` 自身。
   - 中身: `lake build`、`kernel-release.mjs verify`、`kernel-test.mjs`。Linux では、ビルドしたものが pin したカーネルと違うとき（カーネルのソースが変わったとき）と、手で動かしたときだけ `server-test.js --orch` も流す。pin がこのソースのものなら、`verify` でビルドと pin が同じバイトだと分かっていて、`test.yml` が同じカーネルで流しているため。
 - どちらも、同じブランチに新しい push が来たら古い run を止める（`concurrency`）。
 - 1回の push の分数の目安（非公開のリポジトリの数え方: Linux 1倍・Windows 2倍・Mac 10倍、ジョブごとに分を切り上げ。2026-12-03 の実行の時間から）:
   - カーネルが変わらないとき: 約 15 分（`test.yml` だけ）。
-  - 変わったとき: 約 41〜44 分（`test.yml` の約 15 分に、`kernel.yml` の Mac 約 20 分・Windows 約 4〜6 分・Linux 約 2〜3 分）。
+  - 変わったとき: 約 21〜24 分（`test.yml` の約 15 分に、`kernel.yml` の Windows 約 4〜6 分・Linux 約 2〜3 分）。
+  - カーネルのリリース（`kernel-v*` のタグ）: `kernel-release.yml` が Linux・Windows・Mac でビルドする。Mac だけで約 20 分。
 
 `npm run sweep` は偽の AI と使い捨てのデータフォルダで自分のサーバーを立てるので、本物の設定やモデルには触らない。`SWEEP_ONLY=guild,options` で画面を絞れて、`SWEEP_CSS="..."` でわざと崩した CSS を足して、検査が崩れを見つけることを確かめられる。`SWEEP_LANG=en`（または `ja`）で画面の言語を決められる。決めないときはブラウザの言語になる（CI は英語、日本語の Windows は日本語）。英語の単語は途中で折り返せないので、狭い所で先に押しつぶされる。画面を直したときは、英語でも通すこと。字の幅に余裕があるかは、`SWEEP_CSS='body * { letter-spacing: 0.1em !important; }'` で字の間を広げて確かめられる。
 
@@ -198,7 +199,7 @@ node scripts/perf.mjs --base /tmp/crunch-before --only idle-phone,turn-phone
 - `server-test.js` のオーケストレーターの確認の最後で、カーネルがあれば、全部の RAID の記録を見て「断られた操作が0・最後の状態が RAID と同じ」を確かめる。スケジューラーの依存チェックをわざと外すと、カーネルが `depsNotMet` で断り、このテストが落ちることを確かめた。
 - enforced モード（`server-test.js`）: 通常（ワーカーはカーネルの「はい」で始まり、書き込みは `covers` で確かめ、マージは記録される）・カーネルなし（ワーカーを1つも始めずに止まる）・途中で落ちる（止まり、マージしない）・黙ったワーカー（期限切れで取り戻して止める）。カーネルの故障は `CRUNCH_TEST_HOOKS=1` のときだけ効く `DATA_DIR/test-kernel-fault` で起こす。
 - Replay: 記録した全 run（`runs/<run>/kernel.jsonl`）を新しいカーネルに流し直し、答えが全部同じかを確かめる（`scripts/kernel-replay.mjs`）。
-- CI の kernel ジョブ（`.github/workflows/kernel.yml`。Linux・Windows・Mac。カーネルに関わるファイルが変わったときだけ）は、自分でビルドしたものが `kernel/release.json` で pin したリリースのファイルと1バイトも違わないかを `scripts/kernel-release.mjs verify` で確かめる。
+- CI の kernel ジョブ（`.github/workflows/kernel.yml`。Linux・Windows。カーネルに関わるファイルが変わったときだけ。Mac はリリースの `kernel-release.yml` だけ）は、自分でビルドしたものが `kernel/release.json` で pin したリリースのファイルと1バイトも違わないかを `scripts/kernel-release.mjs verify` で確かめる。
 - `test.yml` は、pin したカーネルを `scripts/kernel-release.mjs place` で置いてから、`npm test` と `server-test.js --orch` を流す。手元で Lean なしにカーネルを使うときも同じコマンドが使える（すでにビルドがあれば何もしない）。
 
 ## オーケストレーター

@@ -1,3 +1,5 @@
+[English](../en/guide/privacy.md)
+
 # 通信する先と、手元に残るもの
 
 Crunch Code が外と通信する先、手元（データフォルダ）に残るもの、その止め方と消し方。どれもコードで確かめたこと（2026-12-02）。目次は [README.md](README.md)。
@@ -24,6 +26,7 @@ Crunch Code が外と通信する先、手元（データフォルダ）に残�
 | [裏方モデル](#裏方モデル) | 禁則事項の候補、BOSS の 1 行説明、スキルの候補 | CLAUDE.md・AGENTS.md の中身、コマンドの文、ターンの短い記録 | GUILD → SETTINGS で「使わない」 |
 | [USAGE の公式 API](#usage-の公式-api) | USAGE を読むとき、30 分ごとの自動記録 | そのプロバイダの API キー | `CRUNCH_USAGE_AUTO=off`（自動記録だけ） |
 | [カーネルの取得](#カーネルの取得github-releases) | 起動時、カーネルがまだないときに 1 回 | ダウンロードの要求 | `CRUNCH_KERNEL_FETCH=off` |
+| [新しい版の確認](#新しい版の確認crunchcodeapp) | 起動の 1 分後と、そのあと 24 時間ごと（サーバーが 1 回） | `latest.json` の要求だけ | OPTIONS → DATA で OFF、`CRUNCH_UPDATE_CHECK=off` |
 | [Web Push](#web-pushスマホへの通知) | オンにした端末へ知らせるとき | 暗号化した通知の文 | 「スマホに通知」をオフ |
 | [Tailscale](#tailscale) | `npm run tailnet` で起動したとき | この PC の Tailscale への問い合わせ | `npm start` で起動する |
 | [装備（MCP サーバー）](#装備mcp-サーバー) | AI が装備のツールを使うとき、「確かめる」 | AI の頼んだ内容、入れた値 | 装備しない・消す |
@@ -50,6 +53,12 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 - 装備: Grok Build と Gemini CLI には、そのセッションの装備を MCP サーバーとして渡す（入れた値も、その要求の中で渡す）。サーバーはその CLI が起動する。
 - ログイン・ログアウト: カードのボタンで、CLI のログインのコマンドを新しいターミナルで開く。
 - 止め方: その CLI を入れない、またはログインしない。見つからない CLI は動かさない。`CRUNCH_CLAUDE_BIN`・`CRUNCH_CODEX_BIN`・`CRUNCH_GROK_BIN`・`CRUNCH_GEMINI_BIN` で、別の実行ファイルを指せる。
+- **試用の AI**（[sessions.md](sessions.md#試用の-aiacp-で動かすもの)）: Antigravity（`agy`、Google）・OpenCode（`opencode`）・Kilo Code（`kilo`）・Mistral Vibe（`vibe-acp`、Mistral）・GitHub Copilot（`copilot`、GitHub）・Command Code（`cmdc`）・Cline（`cline`）・Goose（`goose`）・Kimi Code（`kimi`、Moonshot）・oh-my-pi（`omp`）・Qwen Code（`qwen`）。入っているものだけ動かす。どれもあなたのログインかキーで、その CLI 自身が自分の会社（またはその CLI で選んだモデルの提供元）と通信する。
+  - 起動時と、モデルの一覧を開いたとき（前の確認から 10 分より古いとき）: 版（`--version`）、ACP の `initialize` と `session/list`（ログイン状態。プロンプトは送らない）、モデルの一覧（Antigravity・OpenCode・Kilo Code は `models`）。
+  - ターン: 指示文と会話を、その CLI の ACP に渡す（Crunch Code が足す指示文も入る）。セッションの装備は、Antigravity にだけ渡す（その装備の設定と値。ほかの装備と同じ）。GameMaster をその AI で動かすときは、GameMaster の道具（この PC の Crunch Code の MCP サーバーの URL と、そのターンだけのトークン）を渡す。
+  - USAGE: Antigravity だけ `agy usage --json`（Antigravity が Google からプランの使用量を読む。プロンプトは送らない）。ページを開いたときと、サーバーの自動記録で 30 分に 1 回。
+  - Antigravity は、RAID の計画とレビュー、装備を探す／作るにも使う（そのセッションか、選んだモデルが Antigravity のとき）。裏方モデルには、GUILD → SETTINGS か SETUP で選んだときだけ使う（「自動」では選ばない）。そのときは、裏方の仕事の文（CLAUDE.md・AGENTS.md の中身、BOSS のコマンドなど）が Antigravity に渡る。
+  - 別の実行ファイル: `CRUNCH_ANTIGRAVITY_BIN`・`CRUNCH_OPENCODE_BIN` など（`server/harness/acp-list.js` の `binEnv`）。
 
 ### 裏方モデル
 
@@ -77,6 +86,18 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 - まず `gh release download`（GitHub。gh のログインを使う）。だめなら `https://github.com/<リポジトリ>/releases/download/<版>/<ファイル>`。
 - ハッシュ（SHA-256）が `kernel/release.json` と同じときだけ使う。
 - 止め方: `CRUNCH_KERNEL_FETCH=off`。**`CRUNCH_KERNEL=off` だけでは、起動時のダウンロードは止まらない**（使わないだけ）。
+
+### 新しい版の確認（crunchcode.app）
+
+`server/update.js`。Crunch Code の新しい版が出たかを、サーバーが確かめる。最初から ON。
+
+- 先: `https://crunchcode.app/latest.json`（紹介サイトの 1 ファイル。サイトは Cloudflare Pages が出す）。
+- いつ: サーバーの起動の 1 分後と、そのあと 24 時間ごと。サーバーが 1 回読む。ページや端末の数だけ読むことはない。OPTIONS → DATA の「今すぐ確かめる」を押したときも 1 回読む。
+- 送るもの: そのファイルの GET の要求だけ。User-Agent は `crunch-code`（どの版・どの人でも同じ）。今の版・ID・設定・Cookie は送らない。
+- Cloudflare に残るもの: ふつうの Web サイトと同じく、Cloudflare は要求の IP アドレスと時刻を受け取る（Cloudflare の決まりによる）。Crunch Code の作者は、だれが読んだかを数える仕組みを置いていない。
+- 新しい版があると、画面の上に帯が出る。比べるのは、この PC の `package.json` の版。結果はデータフォルダの `update.json` に残す（読んだ版と「この版は知らせない」）。
+- 読めなかったとき（ネットがない、サイトが答えない）: サーバーのログに 1 行出して、次の回（24 時間後）まで待つ。
+- 止め方: OPTIONS → DATA の「新しい版を確かめる」を OFF。`CRUNCH_UPDATE_CHECK=off` で止めて固定できる。テスト用サーバー（`CRUNCH_PROVIDER=mock`）は読まない（`CRUNCH_UPDATE_URL` で読む先を変えたときだけ読む）。
 
 ### Web Push（スマホへの通知）
 
@@ -136,6 +157,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 | `stats.json` | モデル × タスクの種類ごとの成功の数（HEROES の能力値） |
 | `progress.json`、`battle.json` | Cr・LV・SHOP・STREAK・STATS・TOOL DEX・GOALS、共通バトル |
 | `usage/` | USAGE の履歴（8 日分）と、使い切った枠の記録（`holds.json`） |
+| `update.json` | 新しい版の確認: 最後に読んだ `latest.json` の中身、その時刻、「この版は知らせない」にした版、ON / OFF |
 | `push.json` | Web Push の鍵（秘密鍵を含む）と、通知する端末の一覧（0600） |
 | `equipments/` | 装備の設定、入れた値（`env.json`、0600）、ツールが返した画像（`.images/`、新しい 300 枚） |
 | `run/` | Claude Code のターンに渡す装備の設定（入れた値を含む、0600）。ターンが終わると消す |

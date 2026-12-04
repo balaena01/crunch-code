@@ -4,7 +4,8 @@ Crunch Code を直す人向けのメモ。使い方は [docs/guide](guide/README
 
 ## URL パラメータ
 
-- `?demo`: 自動で打鍵して送信するデモ
+- `?demo`: 自動で打鍵して送信するデモ（DEMO）。送ったあとは、ボットがアリーナで遊ぶ。画面にボタンはなく、この入口だけで動く。`?demo` だけなら、アプリが起動してから 600 ミリ秒後に始める。`?demo=<ミリ秒>` なら、ページが開いてからその時間が経ったときに始める（`performance.now()` で数える。アプリの起動がそれより遅いときは、起動したらすぐ）。トレーラーの台本（`scripts/trailer/scenes.mjs`）は、こちらで始める時刻を決める。`?replay&demo` で録画のターン、`?raid=demo&demo` で RAID の録画を、DEMO の打鍵から始める
+- `?swarm`: Swarm の台本のデモ（モックの AI 5人。カーネルの判定は本物）をアリーナで見る。カーネルがないと始まらない。画面にボタンはない
 - `?replay`: `web/dev/replay.json` に記録したイベント列を元のタイミングで再生する（`?replay=2` で2倍速）。サーバー側のモデルなしで演出を調整できる
 - `?switcher` / `?options=models` / `?newsession` / `?modelmenu` / `?folderbrowser`: それぞれの画面を開いた状態で起動する
 - `#<セッションID>`: そのセッションを開く（表示中のセッションは常に URL に反映される）

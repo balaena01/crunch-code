@@ -1,0 +1,283 @@
+<p align="center"><a href="README.md">English</a> | <b>日本語</b></p>
+
+<p align="center"><img src="web/assets/branding/logo/crunch-logo.png" alt="Crunch Code" width="600"></p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0093A8?style=flat-square&amp;labelColor=101015" alt="ライセンス: MIT" /></a>
+  <a href="docs/guide/start.md"><img src="https://img.shields.io/badge/node-16.17%2B-0093A8?style=flat-square&amp;labelColor=101015&amp;logo=nodedotjs&amp;logoColor=white" alt="Node 16.17 以上" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/dependencies-0-0093A8?style=flat-square&amp;labelColor=101015" alt="依存パッケージなし" /></a>
+  <a href="docs/guide/privacy.md"><img src="https://img.shields.io/badge/telemetry-none-0093A8?style=flat-square&amp;labelColor=101015" alt="利用状況の送信なし" /></a>
+  <img src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Grok%20Build%20%C2%B7%20Antigravity%20%2B10%20trial%20%C2%B7%20Gemini%20CLI-0093A8?style=flat-square&amp;labelColor=101015" alt="動かせるエージェント: Claude Code、Codex、Grok Build、Antigravity とほか 10 個（試用）、Gemini CLI" />
+  <a href="docs/guide/start.md"><img src="https://img.shields.io/badge/runs%20on-PC%20%C2%B7%20phone-0093A8?style=flat-square&amp;labelColor=101015" alt="PC とスマホのブラウザで使える" /></a>
+  <br>
+  <a href="https://narusenia.github.io/ai-slop-badge/"><img src="https://narusenia.github.io/ai-slop-badge/badges/ai-slop-deluxe.svg" alt="Certified AI Slop Pro Max" /></a>
+</p>
+
+<p align="center"><b>CODE · COMBO · CRUNCH</b> — AI開発を、遊びに変える。</p>
+
+<p align="center">
+  Crunch Code は、AI のコーディングエージェントをブラウザの画面から動かすアプリ（ハーネス）。<br>
+  打鍵・AI の作業・承認の場面が、コンボと演出と Cr（クレジット）になる。<br>
+  API のモデルのほかに、この PC の Claude Code・Codex・Grok Build も動かせる。<br>
+  試用の Antigravity など 11 の AI と、Gemini CLI も動かせる。
+</p>
+
+<p align="center">
+  <img src="docs/images/arena-boss.png" alt="LOG に AI の作業、右の ARENA に承認待ちのボス。画面はフルカラーまで上がっている" width="960" />
+</p>
+
+## 機能
+
+<table>
+<tr>
+<td width="50%" valign="middle">
+
+### 打つほど上がる共通バトル
+
+ツールの成功、BOSS の許可、AI の返事、ARENA のタップで、バトルの倍率が上がる。バトルは全部のセッションで 1 つで、PC とスマホで同じ数が見える。倍率が上がると、画面の色が白黒から虹まで 1 段ずつ増える。
+
+[詳しく →](docs/guide/game.md#インクリメンタル要素)
+
+</td>
+<td width="50%">
+  <a href="docs/guide/game.md#インクリメンタル要素"><img src="docs/images/feature-battle.png" alt="LOG と ARENA。共通バトルは BATTLE 655・倍率 ×216 で、画面は虹の段まで上がっている" width="100%" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### ARENA: AI の作業ごとの画面
+
+AI がモデルの返事を待つ・考える・書く・ツールを使う、の段階ごとに、ARENA の画面が変わる。ツールの呼び出しはカードになる。どの場面でも、ARENA をタップすると Cr が入る。
+
+[ARENA のタップ](docs/guide/game.md#arena-のタップクリック) · [詳しく →](docs/guide/game.md#arena-エージェントのフェーズごとの演出)
+
+</td>
+<td width="50%">
+  <a href="docs/guide/game.md#arena-エージェントのフェーズごとの演出"><img src="docs/images/feature-arena.png" alt="ARENA の SKILL CAST。ツール list_dir のカードが NEW CARD として出ている" width="100%" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 承認は BOSS ENCOUNTER
+
+ファイルの書き込みとコマンドは、許可するまで動かない。PARRY（許可）・ALWAYS（このセッションでは常に許可）・DODGE（拒否）から選ぶ。コマンドの ALWAYS は、先頭が同じコマンドだけを許可する。
+
+[許可モード](docs/guide/approvals.md#許可モード) · [詳しく →](docs/guide/approvals.md#承認-boss-encounter)
+
+</td>
+<td width="50%">
+  <a href="docs/guide/approvals.md#承認-boss-encounter"><img src="docs/images/feature-boss.png" alt="SHELL DRAGON の承認。PARRY・ALWAYS・DODGE のボタンと、ALWAYS で許可されるコマンドの先頭" width="100%" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### ルールと禁則事項
+
+リポジトリの `.crunch-code/` に、作業のルールと、やってはいけないこと（禁則事項）を書く。コマンドの形（例: `git add -A`）や場所の形を書いた禁則事項に当たる操作は、フルアクセスのモードでも止まり、警告が出る。
+
+[詳しく →](docs/guide/approvals.md#ルールと禁則事項-grimoire--rules)
+
+</td>
+<td width="50%">
+  <a href="docs/guide/approvals.md#ルールと禁則事項-grimoire--rules"><img src="docs/images/feature-rules.png" alt="禁則事項の警告。当たった部分 git add -A、AI の理由、長押しで決める 3 つのボタン" width="100%" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### PARTY / RAID
+
+指示を 1 つ出すと、セッションの AI が計画を書き、複数の AI が手分けして進める。ファイルを書くタスクはそれぞれ自分の git worktree で動き、最後にフォルダへ 1 回だけマージする。
+
+[RAID の最中に聞く](docs/guide/party.md#窓口-raid-の最中にセッションの-ai-に聞く) · [詳しく →](docs/guide/party.md#オーケストレーター-party--raid)
+
+</td>
+<td width="50%">
+  <a href="docs/guide/party.md#オーケストレーター-party--raid"><img src="docs/images/feature-party.png" alt="PARTY SELECT。フェーズごとのタスクの列に、ヒーロー（モデル）を入れていく" width="100%" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### GameMaster: ほかのセッションを動かす
+
+GameMaster に頼むと、セッションを作り、指示を送り、見張り、報告を読む。セッションが終わる・失敗する・ユーザーを待つと、GameMaster は自分で起きる。
+
+BOSS に答えるのは、いつもユーザー。GameMaster が動かすセッションの BOSS は、GameMaster のチャットにカードで出る。カードには GameMaster の見立てが 1〜3 行付く。そのセッションへ移らずに、カードで「許可」か「やめる」を選ぶ。
+
+セッションの削除とサーバーの再起動は、どのモードでも毎回聞く。
+
+[チャットのカード](docs/guide/gamemaster.md#チャットのカード-待っているものにここで答える) · [詳しく →](docs/guide/gamemaster.md)
+
+</td>
+<td width="50%">
+
+```text
+YOU  ログインのバグを直して
+GM   セッションを作った · #2 login-fix
+GM   指示を送った · #2
+GM   カードに見立てを書いた · #2
+
+SHELL DRAGON · run_command
+#2 login-fix · Claude Code
+$ npm test -- login
+GameMaster の見立て
+  自分のフォルダでテストを動かすだけ
+  フォルダの外には書かない
+[ 許可 ]  [ やめる ]  [ 開く ]
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 連携ハーネス
+
+この PC に入っている Claude Code・Codex・Grok Build を、Crunch Code のセッションから動かす。ツールの実行は各ハーネスが行い、許可の問い合わせは BOSS ENCOUNTER になる。
+
+ACP で話す 11 の AI も、試用として動かせる: Antigravity、OpenCode、Kilo Code、Mistral Vibe、GitHub Copilot、Command Code、Cline、Goose、Kimi Code、oh-my-pi、Qwen Code。名前の横に「試用」の印が出る。本物の CLI で確かめたのは、今は Antigravity だけ。
+
+Gemini CLI は最後に並ぶ。2026 年 6 月から、API キーでしか使えない（個人の Google アカウントのログインでは使えない）。Google のログインで使いたいときは Antigravity を使う。
+
+[試用の AI](docs/guide/sessions.md#試用の-aiacp-で動かすもの) · [詳しく →](docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす)
+
+</td>
+<td width="50%">
+  <a href="docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす"><img src="docs/images/feature-harness.png" alt="OPTIONS → MODELS の連携ハーネス。Claude Code・Codex・Grok Build・Gemini CLI のログイン状態とモデル" width="100%" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 作業中に指示を送る
+
+AI の作業中も、入力欄に書いて送れる。「次に回す」は今のターンのあとに送る（3 つまで預かる）。「今伝える」は、今のターンの AI に足す。預けた指示も、あとから「今伝える」で今のターンに渡せる。
+
+[詳しく →](docs/guide/play.md#作業中に指示を送る)
+
+</td>
+<td width="50%">
+  <a href="docs/guide/play.md#作業中に指示を送る"><img src="docs/images/feature-queue.png" alt="作業中の画面。入力欄の上に預かった指示が 2 つ、LOG に「今のターンに伝えた」の行" width="100%" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### スマホから使う
+
+`npm run tailnet` で、Tailscale につながっている自分の端末から開ける。インターネットには出さない。BOSS（承認待ち）や完了を、スマホに通知できる。
+
+[スマホに通知](docs/guide/start.md#スマホに通知web-push) · [詳しく →](docs/guide/start.md#スマホから使うtailscale)
+
+</td>
+<td width="50%" align="center">
+  <a href="docs/guide/start.md#スマホから使うtailscale"><img src="docs/images/phone-log.png" alt="スマホの LOG のページ。上のバーに Cr、下に承認待ちの SHELL DRAGON" width="260" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### スキル
+
+手順の説明（`SKILL.md`）とスクリプトを入れたフォルダを、AI に渡す。AI に使われた回数で、スキルのカードの LV が上がる。同じ手順をくり返したターンのあとは、スキルにできそうな手順を知らせる。入力欄に `/` と打つと、スキルを名前で呼べる（どの AI でも）。
+
+[詳しく →](docs/guide/extensions.md#スキルguild--skills-やり方のカード)
+
+</td>
+<td width="50%">
+  <a href="docs/guide/extensions.md#スキルguild--skills-やり方のカード"><img src="docs/images/feature-skills.png" alt="GUILD → SKILLS。このリポジトリのスキルがカードで並んでいる" width="100%" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 装備（MCP サーバー）
+
+MCP サーバーを「装備」として入れて、AI に使わせる。設定の JSON を貼るか、AI に探させる・作らせる。装備のツールを使うたびに、BOSS ENCOUNTER で聞く。
+
+[詳しく →](docs/guide/extensions.md#装備guild--equipments-ai-が使える外部のツール)
+
+</td>
+<td width="50%">
+  <a href="docs/guide/extensions.md#装備guild--equipments-ai-が使える外部のツール"><img src="docs/images/feature-equipment.png" alt="GUILD → EQUIPMENTS。GitHub の MCP サーバーを装備として入れたところ" width="100%" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Cr・SHOP・RECORDS
+
+行の確定、AI の出力、ツールの成功、ARENA のタップで Cr が入る。Cr は SHOP で使う。RECORDS で、GOALS（達成目標）・STATS・TOOL DEX（使ったツールのカード）を見る。
+
+[詳しく →](docs/guide/game.md#インクリメンタル要素)
+
+</td>
+<td width="50%">
+  <a href="docs/guide/game.md#インクリメンタル要素"><img src="docs/images/feature-shop.png" alt="Cr SHOP。売り物ごとに、今の値と買ったあとの値が並ぶ" width="100%" /></a>
+</td>
+</tr>
+</table>
+
+## ほかにも
+
+- **[USAGE](docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす)**: Claude Code・Codex・Grok Build・Antigravity（試用）・Ollama Cloud・DeepSeek・OpenRouter の使用量と上限を、1 つの画面に出す。直近 7 日のグラフと、使い切る時刻の予測も出す。
+- **[セッション](docs/guide/sessions.md#セッション)**: セッションはサーバーで動く。ブラウザを閉じても作業を続け、承認待ち・エラー・完了をタブの印と音で知らせる。
+- **[別のセッションのカード](docs/guide/approvals.md#承認-boss-encounter)**: 見ていないセッションの承認に、そのセッションへ移らずに答えられる。
+- **[AI が読むもの](docs/guide/sessions.md#ai-が読むもの-system-promptagentsmd環境)**: AI に渡す system prompt・AGENTS.md・環境・ツールを、📜 GRIMOIRE でいつでも見られる。
+- **[入力: ファイル・画像・音声](docs/guide/sessions.md#入力-ファイル画像音声)**: ファイルと画像は、入力欄にドロップするか貼り付ける。音声は 🎙 VOICE か `Alt`+`V`。
+- **[キャラ作り](docs/guide/sessions.md#キャラ作りguild--characters)**: カットインと ARENA のヒーローに出るキャラを、AI（Codex・Grok Build・Gemini CLI）に描かせて足す。
+- **[LOG に出る画像](docs/guide/sessions.md#log-に出る画像)**: AI が作った画像と読んだ画像を、LOG に小さく出す。クリックで大きく表示する。
+- **[カーネル](docs/guide/party.md#カーネル-タスクと資源の規則を-lean-で証明したプログラム)**: タスクと資源の規則を Lean で書いて証明したプログラム。RAID と Swarm の操作を 1 つずつ確かめる。
+- **[Swarm（試用版）](docs/guide/party.md#swarm)**: 計画役を置かず、複数の AI がタスクを出す・取る・終える。すべての操作をカーネルが確かめる。動き・画面・設定は、これから変わることがある。
+- **[CRUNCH](docs/guide/sessions.md#会話が長くなったとき-crunch)**: 自前のループの AI で、会話がモデルの上限に近づくと、古いターンを要約 1 つにまとめる。ターンはそのまま続く。`/compact` で、すぐにまとめることもできる。連携ハーネスが自分で圧縮したときも、LOG に同じ 1 行が出る。
+- **[LOG の数式](docs/guide/sessions.md#log-の数式)**: 返答の LaTeX（`$$ … $$`・`$ … $`）を、LOG に数式で出す。PC でもスマホでも、ブラウザが描く。`$5` や `$HOME` は文字のまま出る。
+- **[LOG のリンク](docs/guide/sessions.md#log-のリンク)**: AI の返事の中の URL（http・https）を押すと、新しいタブで開く。コードの中の URL はリンクにしない。
+- **[新しい版の知らせ](docs/guide/start.md#新しい版が出たとき)**: サーバーが 1 日 1 回 crunchcode.app/latest.json を読み（送るのはそのファイルの要求だけ）、新しい版が出たら帯で知らせる。OPTIONS → DATA か `CRUNCH_UPDATE_CHECK=off` で止められる。
+- **[画面の言語](docs/guide/sessions.md#画面の言語日本語--english)**: 画面は日本語と English。AI の返答の言語は、主要 20 言語から別に選べる。
+- **[ARENA のタップ](docs/guide/game.md#arena-のタップクリック)**: 1 秒以内に続けて叩くと連打の数が増え、段階ごとに 1 回あたりの Cr が増える。
+- **[Cr のゲーム](docs/guide/game.md#ai-が止まっているときの-arena-tapdouble-upholdem)**: AI が動いていないとき、ARENA で DOUBLE UP と HOLD'EM ができる。ディーラーはマスコット。Cr はマイナス（借金）にもなる。借金の間は賭けられず、次にターンが成功して終わると借金は消える。
+
+## 使える AI
+
+| 種類 | AI | ツールを動かすもの |
+|---|---|---|
+| 自前のループ | DeepSeek（組み込み）。OpenAI・OpenRouter・Ollama（ローカル、キー不要）はワンクリックで足せる。ほかの OpenAI 互換の API も足せる | Crunch Code |
+| 連携ハーネス | Claude Code・Codex・Grok Build（この PC に入っていて、ログインしているもの） | 各ハーネス |
+| 試用の連携ハーネス（ACP） | Antigravity・OpenCode・Kilo Code・Mistral Vibe・GitHub Copilot・Command Code・Cline・Goose・Kimi Code・oh-my-pi・Qwen Code（この PC に入っていて、ログインしているもの）。本物の CLI で確かめたのは Antigravity だけ | 各ハーネス |
+| API キーで動く連携ハーネス | Gemini CLI（この PC に入っていて、`GEMINI_API_KEY` があるもの）。2026 年 6 月から、個人の Google アカウントのログインでは使えない | Gemini CLI |
+| モック | MOCK AGENT（キー不要。決まった返事だけを返す。動作確認用） | なし（ファイルとコマンドには触れない） |
+
+モデルとキーは、画面の ⚙ OPTIONS → MODELS で設定する。どのモデルも使えないときは、モックで動く。詳しくは [OPTIONS → MODELS](docs/guide/sessions.md#options--models) と [連携ハーネス](docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす)。
+
+## 起動
+
+```sh
+git clone https://github.com/balaena01/crunch-code
+cd crunch-code
+npm start            # http://127.0.0.1:3939 をブラウザで開く（依存パッケージなし / Node 16.17+）
+npm run tailnet      # スマホ・タブレットからも開く（Tailscale。URL と QR コードを出す）
+```
+
+要るもの: Node.js 16.17 以上。依存パッケージはない（`npm install` は要らない）。
+
+初めて開くと、SETUP の画面が出る。入っている AI とログインの状態を確かめ、既定のモデル・裏方モデル・画面の演出を 3 つのステップで決める。どのステップも飛ばせる。詳しくは [初回セットアップ](docs/guide/start.md#初回セットアップsetup)。
+
+コードを新しくしたあとは、⚙ OPTIONS → DATA の「サーバーを再起動」か、GameMaster に頼んで、画面からサーバーを起動し直せる。新しいコードが起動できないときは、今のサーバーが動き続ける。詳しくは [サーバーを再起動する](docs/guide/start.md#サーバーを再起動するoptions--data)。
+
+環境変数とスマホの設定は [docs/guide/start.md](docs/guide/start.md)。
+
+Crunch Code 自身は何も集めない。通信する先は [docs/guide/privacy.md](docs/guide/privacy.md)。
+
+## ドキュメント
+
+- [docs/guide/README.md](docs/guide/README.md): 使い方の説明書（目次）
+- [docs/development.md](docs/development.md): 開発用の URL パラメータ、言語の足し方
+- [docs/testing.md](docs/testing.md): テストの動かし方と、確かめていること（画面のスクリーンショット `npm run shot` も）
+- [docs/skills.md](docs/skills.md): スキルの置き場所、AI ごとの渡し方、使われた回数と LV
+- [docs/architecture.md](docs/architecture.md): ファイル構成、API、イベント、連携ハーネスのしくみ、作業中の指示（預け・inbox）
+- [docs/character-sprites.md](docs/character-sprites.md): キャラの絵の作り方と決まり
+- [docs/brand-guidelines.md](docs/brand-guidelines.md): ロゴ、アイコン、色

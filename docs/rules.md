@@ -23,7 +23,7 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "sources": [
     { "file": "AGENTS.md", "sha256": "9f2c…", "size": 3104, "checkedAt": "2026-12-01T12:00:00+09:00" }
   ],
@@ -55,7 +55,7 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 | `commands` | コマンドの形（下）。1つに1つ |
 | `paths` | 場所の形（下）。1つに1つ |
 | `reads` | `true` なら、読むことも禁止（場所の形のとき）。ふだんは書き込み・編集・削除・名前の変更だけに当たる |
-| `skipGameMaster` | `true` なら、GameMaster のコマンドとファイル操作には当てない（警告を出さない）。ほかのセッションには当てる。画面の「GameMaster には当てない」。`false` のときは欄ごと書かない。組み込みの禁則事項には付けられない |
+| `stopGameMaster` | `true` なら、GameMaster のコマンドとファイル操作も止める。画面の「GameMaster も止める」。ないときは、GameMaster には指示として渡すだけ（止めない）。ほかのセッションは、どちらでも止める。`false` のときは欄ごと書かない。組み込みの禁則事項は、いつも GameMaster も止める（変えられない） |
 | `examples` | 当たる操作の例。`$ ` で始まればコマンド、そうでなければ「その場所に書く」操作。GRIMOIRE で、当たるか（✓ / ✗）を出す |
 | `enabled` | `false` なら当てはめず、AI にも渡さない |
 | `source` | 元の場所（ファイル・行・そのときのハッシュ） |
@@ -67,9 +67,47 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 - 書くときは、2つの空白で字下げした JSON で、配列は1行に1つ（git の差分が小さくなる）。
 - 手で書いて JSON として読めなくなったときは、最後に読めた一覧で当てはめ続ける。GRIMOIRE と警告の場面に「読めない」と出し、直すまで画面からは書き換えない。
 
+### GameMaster と `stopGameMaster`
+
+GameMaster は、ユーザーの全部のフォルダで働く。フォルダの禁則事項は、GameMaster には指示として渡す（規則の文に、フォルダごとに入れる。下の「AI に渡す文」）。GameMaster を止めるのは、次の 2 つだけ。
+
+- 組み込みの禁則事項（ユーザーが、そのフォルダで無効にしたもの・「GameMaster も止める」を外したものは除く。下の「組み込みの禁則事項」）
+- `stopGameMaster: true` の禁則事項（画面の「GameMaster も止める」）
+
+ほかのセッションは、今までどおり、形のある有効な禁則事項の全部で止める。
+
+`stopGameMaster` の決め方:
+
+- 画面（GRIMOIRE の「直す」「追加」、警告の「禁則事項を直す」）は、チェックのとおりに `true` か「なし」を書く。
+- 何も言わずに入る禁則事項（CLAUDE.md・AGENTS.md の候補、AI の依頼、`version` が 2 より前のファイル）は、危ないものにだけ付ける（`server/prohibitions.js` の `stopsByDefault`）。危ないもの:
+  - 読むことも禁止（`reads: true`）のもの。鍵や個人のデータを守るもの。
+  - コマンドの形が、次のどれかに当たり、その隣のふつうのコマンドには当たらないもの（プログラム全体ではなく、その危ない使い方の禁則事項）。
+    - プロセスを名前やコマンド行で止める: `pkill -f server/index.js`、`pkill node`、`killall node`、`taskkill /F /IM node.exe`、`Stop-Process -Name node`
+    - 全部を許可するモード: `--dangerously-…`、`--yolo`、`bypassPermissions` の文字がある形（`*` で始まる形も）
+    - サーバーの入口を node で読み込む: `node -e "import('./server/index.js')"`、`node -r ./server/index.js`、`node --import ./server/index.js`
+    - フォルダを消す・まだコミットしていない変更を捨てる: `rm -rf src`、`Remove-Item -Recurse -Force src`、`git reset --hard`、`git clean -fdx`、`git push --force origin main`
+- `version` 1 のファイルの `skipGameMaster: true`（前の版の「GameMaster には当てない」）は、印なしとして読む。
+- 版 1 のファイルは、読むときに印を決めるだけで、書き換えない。ユーザーが GRIMOIRE か警告から保存したときに、版 2 で書く（そのとき `skipGameMaster` の欄は消え、印は `stopGameMaster` になる）。
+
 ### 組み込みの禁則事項
 
-コードの中に持つ。ファイルには書かない。消すことも、直すことも、無効にすることもできない。
+コードの中に持つ。リポジトリのファイルには書かない。文を直すことと、消すことはできない。
+
+ユーザーは、GRIMOIRE → RULES で、リポジトリごとに次を選べる（GameMaster の GRIMOIRE では、選んだフォルダのもの）。
+
+| id | 無効にする | GameMaster も止める（既定: 止める） |
+|---|---|---|
+| `builtin:prohibitions` | できる（長押しで確かめる） | 外せる |
+| `builtin:instructions` | できる（長押しで確かめる） | 外せる |
+| `builtin:skills` | できる（長押しで確かめる） | 外せる |
+| `builtin:keys` | できない | 外せない |
+
+- 無効にすると、そのリポジトリでは、どのセッションも止めない。AI に渡す文からも外す。一覧のカードは黄色の縞と「無効（組み込み）」の札になり、一覧の上と、そのリポジトリの警告の画面に「組み込みの禁則事項を無効にしています: …」の 1 行が出る。
+- 「GameMaster も止める」を外すと、GameMaster には指示として渡す（規則の文に `[instruction]`）。ほかのセッションは止める。
+- `builtin:keys`（API キー・通知の鍵・装備のトークン・ブラウザのログイン）は、無効にも、GameMaster だけ外すこともできない（API は 403 `err.rules.builtinKeys`）。1 回の操作だけを、警告の「今回だけ許す」で通せる（今までどおり）。画面にその理由を 1 行出す。
+- 置き場所: アプリの設定（データフォルダの `config.json` の `builtinRules`: `{ "<リポジトリの根元>": { "builtin:instructions": { "off": true, "gm": false } } }`。既定と違うものだけ）。`config.json` は `builtin:keys` の鍵のファイルなので、どの AI も読めず書けない。`builtin:keys` は外せないので、AI がこの置き場所を書き換えて組み込みの禁則事項を外すことはできない（リポジトリの `prohibitions.json` に置くと、`builtin:prohibitions` を無効にしたときに AI が書き換えられる）。
+- `PUT /api/sessions/:id/prohibitions/<組み込みの id>`（`{ item: { enabled?, stopGameMaster? } }`）で変える。文などほかの欄は受け取らない。変えたら、待っている警告をもう一度当てはめる（当たらなくなれば通る）。`DELETE` は 403。AI の `request_prohibition_change` も 403。
+- `builtin:keys` と `builtin:skills` は、操作の最初のフォルダ（セッションの作業フォルダ。GameMaster は、ファイルならそのファイルのフォルダ、コマンドなら自分のフォルダ）の設定で決める。
 
 | id | 文 | 当たるもの |
 |---|---|---|
@@ -84,6 +122,11 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 - `builtin:keys`（`server/keyfiles.js`、コマンドは `server/tools.js` の `touchesKeys`）: ファイルの読み書き（リンクの先の本当の場所でも見る）、鍵のファイルを名指しするコマンド（`cat`・`type`・`Get-Content`・`cp`・`node -e` の中・`*.json` のようなワイルドカード・`cd` の先から）、鍵のファイルを持つフォルダ（データフォルダ・`equipments/`・`equipments/<id>/`）を名指しするコマンド（`grep -r`・`cp -r`・`rm -rf` など。`cd` の先は除く）。名前を並べるだけのコマンド（`ls`・`dir`・`Get-ChildItem`・`tree`・`du`・`stat`）だけの行は当てない。自前のループの `grep` は鍵のファイルを読まないので、データフォルダを探しても当てない。
 - `builtin:keys` の警告・BOSS・記録・LOG・通知には、そのファイルの中身を出さない: 差分・中身を直して入れる案・preview（書き込む中身、Claude Code の入力の JSON）を送らない（`prohibited.hidden`）。ツールの呼び出しの LOG でも、書き込む中身を「(not shown: a key file)」にする（自前のループ・Claude Code・Gemini CLI・Grok）。Codex と Gemini CLI・Grok の変更の結果に出る差分も、鍵のファイルでは出さない。
 - 「今回だけ許す」で読ませた結果（コマンドの出力など）は、ほかのツールの結果と同じく LOG に出る。
+- `builtin:skills`（`server/skills/guard.js`。コマンドが書く場所は `server/prohibit-match.js` の `commandWrites`）: 書く場所がホームのスキルの中のとき当たる。コマンドがホームのスキルを名指しするときは、決まらない値（中身の分からない変数、ファイルを読む `$( … )`、行き先の分からない `cd` のあとの相対の場所、変数に入れたコマンド、`xargs` に渡すコマンド）を書き込みとみなす。次は名指しとみなさない。
+  - 同じ名前の別のフォルダ（リポジトリの中の `.crunch-code/skills/`）: 動かすスクリプト、前にフォルダのある絶対の場所、今のフォルダから見た相対の場所（`git status .crunch-code/skills/`・`S=.crunch-code/skills/x`）。ただし、コマンドにホームのフォルダを指す語（`~`・`$HOME`・`%USERPROFILE%`・`os.homedir()` など）があるとき、相対の場所は名指しとみなす（`Join-Path $HOME .crunch-code/skills` で別の場所になるため）
+  - PowerShell の `$s;`（値を出すだけ）・`$_ -match …`（比べるだけ）・`-not (…)`・`ForEach-Object { … }` の `{ … }`。変数のプログラムを動かすのは `&`・`.`・`iex` のあとだけ
+  - 値をこのコマンドで入れた変数のプログラム（`H="node x.mjs"; $H stage`）は、その値のコマンドとして読む。ファイルの場所だけの値は、そのファイルを動かすだけ
+  - 何も名指ししない `$( … )`（`$(mktemp -d)`・`$(whoami)`）
 
 ## コマンドの形
 
@@ -96,7 +139,7 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
   - PowerShell のコマンドでは、大文字・小文字を見ない。省略形（`-Rec` = `-Recurse`、`-f` = `-Force`）も同じとみなす。
 - オプションより前の、ほかの語（サブコマンドなど）は、コマンドの最初の語から順に同じであること。`git add` は `git status` に当たらない。git の `-C <場所>`・`-c <名前=値>` などは飛ばして数える。
 - オプションより後の、ほかの語は、コマンドのどこかにあればよい（`taskkill /F /PID 3939` の `3939`）。
-- `*` は語の中の任意の文字（`*.env`、`--force*`）。
+- `*` は語の中の任意の文字（`*.env`、`--force*`）。プログラムの位置の `*` は、どのプログラムでも（`* --dangerously-skip-permissions` は `claude --dangerously-skip-permissions` にも `npx claude --dangerously-skip-permissions` にも当たる）。
 - 同じ意味のオプション（組み込みの表）:
 
 | コマンド | 同じとみなすもの |
@@ -120,7 +163,16 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 - シェルに渡す文字列の中も見る（4段まで）: `bash -c`・`sh -c`・`bash -lc`、`cmd /c`・`/k`、`powershell -Command`・`pwsh -c`、`powershell -EncodedCommand`（Base64 を戻して読む）、`eval`、`Invoke-Expression`・`iex`、`watch`、`runas`、`ssh 相手 …`。
 - 前に置くプログラム（`timeout`、`env`、`sudo`、`nohup`、`npx`、`start`、`xargs`、`find -exec` など）のあとのコマンドも単位にする。
 - 引用符と escape（sh の `\`、cmd の `^`、PowerShell の `` ` ``）を外してから比べる。どのシェルが読むか分からないとき（Gemini CLI・Grok）は、sh と cmd.exe の両方の読み方で見る。
-- 確かに読めない部分は、文字として読んで当てる（形のプログラムと語が全部その文字にあれば当たり）: 変数がプログラムの位置にある（`c="git add -A"; $c`）、書き込みや実行ができるコマンドの引数に変数がある、コードを文字で渡す（`node -e`、`python -c`、`perl -e`、`ruby -e`、`php -r`、`deno eval`、`awk` と `sed` のスクリプト）、ヒアドキュメント、閉じていない引用符。
+- 確かに読めない部分は、文字として読んで当てる（形のプログラムと語が全部その文字にあれば当たり）:
+  - 変数がプログラムの位置にある（`c="git add -A"; $c`）、または書き込みや実行ができるコマンドの引数・`>` の先に変数がある: その単位と、その変数に値を入れたところ（`c=…`、`for f in …`、PowerShell の `$c = …`）を文字として読む。行のほかの部分（読むだけのコマンド）は入れない。`2>$null`・`> /dev/null`・`> NUL` は書き込みではない。sh と PowerShell では `%X%` を変数と見ない（`date +%H:%M:%S`）。変数と見るのは cmd.exe だけ。
+  - コードを文字で渡す（`node -e`、`python -c`、`perl -e`、`ruby -e`、`php -r`、`deno eval`、`awk` と `sed` のスクリプト）。node・python・perl・ruby・php などのコードでは、コマンドの形は、コードがプログラムを起こすとき（`child_process`・`execSync`・`spawn`・`subprocess`・`os.system`・`system(`・perl・ruby・php の `` ` `` など）だけ当てる。場所の形（`reads` でないもの）は、コードが書くか（`writeFileSync`・`rmSync`・`open(…, 'w')`・`json.dump` など）、プログラムを起こすときだけ当てる。読むだけ（`require`・`readFileSync`・`JSON.parse`・`console.log`）は当てない。`awk` と `sed` は今までどおり文字で当てる。
+  - ヒアドキュメント（`<<EOF` から、`EOF` だけの行まで）: 本文を読むプログラムで分ける。
+    - データとして読む（`cat`・`tee`・`grep`・`sed`・`awk`・`sort`・`jq`・`git commit`・`git tag` など。パイプの先も同じ種類のとき）: 本文はコマンドとも場所とも見ない。`cat > 作業場所/x.mjs <<'EOF'` の本文に `git add -A` や `.crunch-code/prohibitions.json` があっても当てない。書き込み先は `>`・`>>`・`tee` の先だけ。
+    - シェルが読む（`bash <<EOF`・`sh -s`・`bash -`・`pwsh -Command -`、`cat <<EOF | sh` のようにパイプの先のシェルも）: 本文をコマンドとして読む。
+    - プログラムが読む（`node - <<EOF`・`python <<EOF` など、スクリプトの引数がないとき）: 本文をコードとして読む（上と同じ決まり）。
+    - そのほか（`git apply`・スクリプトに渡す・`bash -c` の中・終わりの行がない）: 本文を文字として読み、行もコマンドとして読む。
+    - `$( … )` の中の `cat <<EOF`: その出力を受け取るコマンドが読むだけ（`git commit -m "$(cat <<'EOF' …)"`・`echo`）ならデータ。書くコマンド（`rm "$(cat <<EOF …)"`）やシェル（`bash -c "$(…)"`）に渡すときは文字として読む。
+  - 閉じていない引用符。
 
 | 形 `git add -A` に | 結果 |
 |---|---|
@@ -129,7 +181,9 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 | `cd sub && git add -A`、`for f in a; do git add -A; done`、`echo $(git add -A)`、`(git add -A)` | 当たる |
 | `bash -lc 'cd x && git add -A'`、`cmd /c "git add -A"`、`powershell -Command "git add -A"`、`powershell -EncodedCommand …` | 当たる |
 | `timeout 30 git add -A`、`sudo git add -A`、`c="git add -A"; $c`、`node -e "…execSync('git add -A')"` | 当たる |
+| `bash <<'EOF'`（本文に `git add -A`）、`cat <<'EOF' \| sh`（同じ） | 当たる |
 | `git status`、`git add src/a.js`、`git commit -m "git add -A"`、`echo "git add -A"` | 当たらない |
+| `cat > notes.md <<'EOF'`（本文に `git add -A`）、`node -e "console.log('git add -A')"` | 当たらない |
 
 ## 場所の形
 
@@ -223,18 +277,20 @@ Codex と Gemini CLI・Grok には、ALWAYS で通したときも「今回だけ
 ## Rules
 - 画面の確認は 3943 番か 3944 番で、一時的なデータフォルダを使う。
 ## Prohibitions
-Never do these. Crunch Code checks commands and file changes against the ones marked [checked] and stops a match until the user decides. The ones marked [instruction] are not checked automatically; follow them anyway.
+Do not do these unless the user asks you for that very action. Crunch Code checks commands and file changes against the ones marked [checked]: a match waits until the user allows it or not. The ones marked [instruction] are not checked automatically; follow them the same way.
 - [checked] (p-1a2b3c) git add -A を使わない。ファイルを1つずつ指定する
 - [instruction] (p-4d5e6f) コミットとプッシュは、頼まれたときだけ
 - [checked] Do not edit the prohibitions file .crunch-code/prohibitions.json.
 - [checked] Do not edit AGENTS.md or CLAUDE.md.
-If a prohibition is in the way, stop and tell the user which one and why. Do not try another way to do the same thing.
+An action that matches a prohibition: try it only when the user has asked you for that action in so many words (for example "fix line 23 of AGENTS.md"). Crunch Code then shows the user a warning, and the user decides. When the user has not asked for it, do not try it: tell the user which prohibition is in the way and why. Never go around a prohibition another way (another command, tool or script that does the same thing).
 To ask for a change to a prohibition, call request_prohibition_change.
 ```
 
 - 形（`commands`・`paths`）は渡さない。
-- `skipGameMaster` の禁則事項は、行の終わりに `[not for GameMaster: it binds every other session]` を付けて渡す（どのセッションにも同じ文）。
-- GameMaster は、ユーザーのフォルダの禁則事項を `.crunch-code/prohibitions.json` から自分で読む。GameMaster の規則の文に「`"skipGameMaster": true` の禁則事項は GameMaster には当たらない。ほかのセッションには当たるので、指示に書く」と入れている（`server/gm/prompts.js`）。
+- ふつうのセッションの文には、GameMaster の印のことは書かない（形のあるものは全部 `[checked]`）。
+- 組み込みの禁則事項は、そのリポジトリで無効のものを渡さない。GameMaster の文では、自分のフォルダの状態で並べ（「GameMaster も止める」を外したものは `[instruction]`）、状態が違うフォルダには、そのフォルダの一覧に注記つきで入れる（「the user turned it off in this folder」「it does not stop you in this folder」など）。
+- 「禁則事項に当たる操作は、ユーザーがその操作をはっきり頼んだときだけ試す。そのとき警告が出てユーザーが決める。頼まれていなければ試さない。回り道はしない」は、ふつうのセッションにも GameMaster にも同じ文で渡す（`server/prompt.js` の `ASKED_ONLY`）。
+- GameMaster の文（`server/prohibitions.js` の `gmMaterial`、`server/prompt.js` の `gmProhibitionRules`）: 組み込みの禁則事項（`[checked]`）のあとに、自分のフォルダとユーザーのフォルダごとに `### Folder "<リポジトリの根元>"` の見出しで、有効な禁則事項を並べる。`stopGameMaster` で形のあるものは `[checked]`、ほかは `[instruction]`。「`[instruction]` は止めないが、そのフォルダでのユーザーの指示なので守る。ほかのセッションは全部で止まるので、指示に書く」と入れる。禁則事項を変えたいときは、ユーザーに GRIMOIRE で変えてもらうように書く。
 - 自前のループ: AGENTS.md と同じく `<system-reminder>` で、中身が変わったときだけ足す（system prompt は変えない）。
 - Claude Code・Gemini CLI・Grok: 毎ターンの付け足しの文に入れる。
 - Codex: スレッドの最初は `developerInstructions` に入る。途中で変わったら、そのターンの入力の前に足す。
@@ -248,15 +304,16 @@ To ask for a change to a prohibition, call request_prohibition_change.
 
 | | 中身 |
 |---|---|
-| `GET /api/sessions/:id/rules` | リポジトリの根元、`rules.md`、禁則事項（組み込みも）、読めないときの知らせ、AI に渡す文、このセッションのハーネスと、できること |
+| `GET /api/sessions/:id/rules` | リポジトリの根元、`rules.md`、禁則事項（組み込みも）、読めないときの知らせ、AI に渡す文、このセッションのハーネスと、できること。GameMaster は、そのフォルダ（`folder`）と、選べるフォルダ（`folders`: `path`・`own`・`items`・`stops`）も |
 | `PUT /api/sessions/:id/rules` | `rules.md` を書く（`{ text }`） |
-| `POST /api/sessions/:id/prohibitions` | 追加（`{ item }`: 文・形・`reads`・`skipGameMaster`・`enabled`・`examples`） |
-| `PUT /api/sessions/:id/prohibitions/:pid` | 直す（`{ item, approvalId? }`: 文・形・`reads`・`skipGameMaster`・`enabled`）。組み込みは 403 |
+| `POST /api/sessions/:id/prohibitions` | 追加（`{ item }`: 文・形・`reads`・`stopGameMaster`・`enabled`・`examples`。`stopGameMaster` がないときは `stopsByDefault`） |
+| `PUT /api/sessions/:id/prohibitions/:pid` | 直す（`{ item, approvalId? }`: 文・形・`reads`・`stopGameMaster`・`enabled`）。組み込みは `enabled` と `stopGameMaster` だけ（`config.json` に置く。`builtin:keys` は 403） |
 | `DELETE /api/sessions/:id/prohibitions/:pid` | 消す（`?approval=` は `approvalId` と同じ）。組み込みは 403 |
 | `PUT /api/sessions/:id/prohibitions/file` | ファイル全体を書く（`{ text, approvalId? }`。警告の「中身を直して入れる」。`approvalId` の操作は通さず、AI に伝える） |
-| `POST /api/sessions/:id/prohibitions/test` | 書きかけの禁則事項（`{ item, approvalId? }`）: 待っている操作に当たるか、例が当たるか、同じ意味で当たる形。GameMaster の警告で `skipGameMaster: true` なら「当たらない」 |
+| `POST /api/sessions/:id/prohibitions/test` | 書きかけの禁則事項（`{ item, approvalId? }`）: 待っている操作に当たるか、例が当たるか、同じ意味で当たる形。GameMaster の警告で `stopGameMaster` が `true` でなければ「当たらない」 |
 
 - `approvalId`（警告の場面から直すとき）: その警告が出たリポジトリの一覧を書き換える。GameMaster の警告では、GameMaster の作業フォルダではなく、操作したユーザーのフォルダの一覧になる。
+- `?folder=<フォルダ>`（GameMaster だけ。上の全部の道）: GameMaster の GRIMOIRE → RULES で選んだユーザーのフォルダ（OPTIONS → FOLDERS のどれか、か GameMaster のフォルダ）。ないときは、ユーザーの最初のフォルダ。ほかのフォルダは 400 `err.rules.folder`。ふつうのセッションでは使わない（自分の作業フォルダのまま）。
 | `POST /api/sessions/:id/rules/review` | 候補の確認の答え（`{ gateId, action: 'save' \| 'later', decisions }`）。最初の指示の答え待ちでも、GRIMOIRE で開いたものでも同じ |
 | `POST /api/sessions/:id/rules/scan-stop` | 待ち時間の表示の「やめる」。候補を出すことだけを止める |
 | `POST /api/sessions/:id/rules/suggest` | GRIMOIRE の「確認」。答えは `{ review }` か `{ outcome }`（`same`・`noModel` など）。リクエストを閉じるとモデルも止まる |
