@@ -51,6 +51,7 @@ import { SlashMenu } from './slash.js';
 import { SetupGuide } from './setup.js';
 import { GmCards } from './gm-cards.js';
 import { GM_BOSS, isGmTool, gmToolName } from './gm-tool-names.js';
+import { GmTodo } from './gm-todo.js';
 import { RestartUi } from './restart.js';
 import { updateUi } from './update.js';
 import { Splitter } from './split.js';
@@ -2832,6 +2833,7 @@ async function focusSession(id, { force = false } = {}) {
   refreshCtxChip(id);
   bar.render();
   xboss.sync({ quiet: !prevId }); // this session's items leave the cards; the one you left joins them
+  gmTodo.sync(); // the right column: GameMaster's TODO | LOG tabs, or the QUEST LOG alone
   logPage = null;
   if (moreObserver) moreObserver.disconnect();
   transcript.clear();
@@ -2860,6 +2862,7 @@ async function focusSession(id, { force = false } = {}) {
   paintCrewSoon(); // its newest turn a RAID or a Swarm: the line of its crew
   focusLoading = null;
   gmCards.sync({ quiet: true }); // GameMaster's chat: the cards of what its sessions wait for, under its LOG
+  gmTodo.sync(); // its page: the TODO | LOG tabs; another session's: the QUEST LOG alone
   if (d.run) attachRun(id, d.run);
   // a turn that began while this page was loading the session: its update came before the history (joined now)
   else if (isRunning(hub.get(id))) joinElsewhere(id);
@@ -3893,6 +3896,7 @@ function onSessionChange(meta, prev, initial) {
   if (meta.id === focusId) paintCrewSoon(); // a new turn on screen leaves the RAID's line behind
   xboss.sync({ quiet: initial }); // before the alert below: a card takes the place of its toast and sound
   gmCards.sync({ quiet: initial }); // GameMaster's chat on screen: its sessions' waiting items as cards there
+  gmTodo.sync(); // its TODO tab: what waits, what runs, what is put off
   if (meta.id === focusId) applySessionIdentity(meta);
   if (meta.id === focusId) smithUI.sync(meta); // a skill session waiting on "install it?"
   if (meta.id === focusId) paintGmNote(); // GameMaster's lines on this session's BOSS (boss_note)
@@ -4238,6 +4242,22 @@ const gmCards = new GmCards({
   toast: (text) => toast(text, C.red),
   // a LOOT card opened in the chat: the same LOOT COLLECTED as opening that session
   lootFx: (list, from) => lootEffect(list, from),
+  // its skill candidates read again: the TODO lists them
+  onCands: () => gmTodo.sync(),
+});
+// GameMaster's TODO: the right column's TODO | LOG tabs on its page (gm-todo.js)
+const gmTodo = new GmTodo({
+  hub,
+  focused: () => focusId,
+  open: (id) => {
+    if (mobile.on) mobile.go(1, false);
+    focusSession(id);
+  },
+  cards: gmCards,
+  bossOf: (ev) => bossOf(ev),
+  toolShown: (tool) => toolShown(tool),
+  toLog: () => mobile.on && mobile.go(1, false),
+  toast: (text) => toast(text, C.red),
 });
 // another session waits for an answer: its card, and the BOSS QUEUE behind the "!" (xboss.js). An item already on a
 // card in GameMaster's chat on screen gets no card of its own here (the BOSS QUEUE still lists it)

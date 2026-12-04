@@ -1266,6 +1266,13 @@ async function route(req, res, url) {
   //   PATCH /api/gm {shown?, wake?: {on?, max?}}        → { gm, session }
   //   POST  /api/gm/mcp                                 its tools over MCP, for its own turn's token (server/mcp-serve.js)
   if (p === '/api/gm/mcp') return gm.route(req, res);
+  //   GET /api/gm/todo → { todo }; PATCH /api/gm/todo/:id {done} → the user ticks one; DELETE /api/gm/todo/:id → removes
+  //   one (its TODO: server/gm/todo.js; GameMaster writes it with its tools)
+  const gtm = p.match(/^\/api\/gm\/todo(?:\/(t[0-9a-f]{6}))?$/);
+  if (gtm) {
+    const r = gm.todoCall(m, gtm[1] || null, m === 'PATCH' ? await readJson(req, 4 * 1024) : null);
+    return sendJson(res, r.status, r.json);
+  }
   if (p === '/api/gm' || p === '/api/gm/start' || p === '/api/gm/reset') {
     const out = (status) => sendJson(res, status, { gm: gm.view(), session: gm.session ? store.meta(gm.session) : null });
     const keyed = (fn) => {

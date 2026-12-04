@@ -1,0 +1,276 @@
+// GameMaster's TODO (docs/guide/gamemaster.md "TODO"): on its page the right column's QUEST LOG gets two tabs, TODO and
+// LOG (TODO first); every other session keeps the QUEST LOG alone. The TODO has three groups:
+//   waiting for you  read from the sessions (the same source as its tool boss_list): what the sessions it made or
+//                    watches wait for (a BOSS, a prohibition's warning, a choice card, PARTY SELECT, "install?"), their
+//                    LOOT, its skill candidates, its own BOSS or choice card; and the questions it wrote down (ask)
+//   running          its sessions whose turn runs: number, title, what it does, how long
+//   later            what it wrote down for later (server/gm/todo.js); the user ticks or removes them
+// Pressing an item goes to its card in the chat (made full or opened) or to its session. The TODO tab's count is what
+// waits for the user. The items GameMaster writes come with its session (meta.gm.todo).
+import { api } from './api.js';
+import { t } from './i18n.js';
+import { ic } from './icons.js';
+import { fmtBig } from './theme.js';
+
+const pendingsOf = (s) => (Array.isArray(s.pendings) ? s.pendings : s.pending ? [s.pending] : []);
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+};
+const clock = (ms) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${m}:${String(s % 60).padStart(2, '0')}`;
+};
+
+export class GmTodo {
+  // hub: SessionHub; focused(): the session on screen; open(id): go to that session; cards: GmCards (its chat's cards:
+  // reveal, the candidates); bossOf / toolShown: main.js; toLog(): a phone goes to its LOG page; toast(text)
+  constructor(deps) {
+    Object.assign(this, deps);
+    this.panel = document.querySelector('.quest-panel');
+    this.questEl = document.getElementById('quest');
+    this.titleEl = document.getElementById('quest-title');
+    this.tabsEl = document.getElementById('qtabs');
+    this.todoEl = document.getElementById('todo');
+    this.onGm = false;
+    this.tab = 'todo';
+    this.timer = 0;
+    this.queued = 0;
+    for (const b of this.tabsEl.querySelectorAll('.qtab')) b.addEventListener('click', () => this.pick(b.dataset.tab));
+  }
+
+  pick(tab) {
+    this.tab = tab === 'log' ? 'log' : 'todo';
+    this.sync();
+  }
+
+  // the sessions changed, or another session is on screen
+  sync() {
+    const g = this.hub.get(this.focused());
+    const gm = !!g && g.kind === 'gm';
+    // (GameMaster's page opens on TODO)
+    if (gm && !this.onGm) this.tab = 'todo';
+    this.onGm = gm;
+    this.titleEl.hidden = gm;
+    this.tabsEl.hidden = !gm;
+    this.panel.classList.toggle('with-todo', gm);
+    const todo = gm && this.tab === 'todo';
+    this.questEl.hidden = todo;
+    this.todoEl.hidden = !todo;
+    for (const b of this.tabsEl.querySelectorAll('.qtab')) {
+      const on = b.dataset.tab === (todo ? 'todo' : 'log');
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', String(on));
+    }
+    if (!gm) {
+      this.stopClock();
+      return;
+    }
+    // (once a frame: the sessions change many times a second while turns stream)
+    if (this.queued) return;
+    this.queued = requestAnimationFrame(() => {
+      this.queued = 0;
+      const now = this.hub.get(this.focused());
+      if (now && now.kind === 'gm') this.render(now);
+    });
+  }
+
+  kids() {
+    return this.hub.all().filter((s) => s.kind !== 'gm' && (s.gmBy || s.gmWatched) && !s.archived);
+  }
+
+  // ── what waits for the user ──
+  waits(g) {
+    const out = [];
+    const ses = (s) => `#${s.seq} ${s.title}`;
+    for (const s of this.kids()) {
+      for (const p of pendingsOf(s)) {
+        if (!p || !p.id) continue;
+        let what;
+        if (p.kind === 'question') what = t('gmaster.todo.w.ask');
+        else if (p.kind === 'party') what = 'PARTY SELECT';
+        else if (p.kind === 'rules') what = t('gmaster.todo.w.rules');
+        else if (p.kind === 'skill') what = t('gmaster.card.review');
+        else if (p.prohibited) what = `${t('main.xb.warn')} · ${this.toolShown(p.call || p.tool)}`;
+        else what = `${this.bossOf({ tool: p.call || p.tool, equip: p.equip }).name} · ${this.toolShown(p.call || p.tool)}`;
+        const target = ['party', 'rules'].includes(p.kind) ? '' : p.targetLong || p.target || '';
+        out.push({ key: `p:${p.id}`, icon: p.kind === 'question' ? 'question' : p.prohibited ? 'hazard' : 'skull', high: p.risk === 'high' || !!p.prohibited, what, who: ses(s), text: target, go: () => this.goCard('item', p.id, s.id) });
+      }
+      const l = s.lootDue;
+      if (l && l.turnId && l.amount > 0) out.push({ key: `l:${l.turnId}`, icon: 'chest', what: t('gmaster.todo.w.loot', { amount: fmtBig(l.amount) }), who: ses(s), text: '', go: () => this.goCard('loot', l.turnId, s.id) });
+    }
+    // its skill candidates (the chat's cards read them: GET /api/skills/gm)
+    for (const c of this.cards && this.cards.cands ? this.cards.cands.values() : []) {
+      if (c.state !== 'wait') continue;
+      const k = c.x.candidate;
+      out.push({ key: `c:${c.id}`, icon: 'card', what: t('gmaster.card.cand'), who: ses(c.x.session), text: k.name || k.title || '', go: () => this.goCard('cand', c.id, c.x.session.id) });
+    }
+    // its own BOSS or choice card (on its own screen)
+    for (const p of pendingsOf(g)) {
+      if (!p || !p.id) continue;
+      const q = p.kind === 'question';
+      out.push({ key: `g:${p.id}`, icon: q ? 'question' : 'skull', high: !q, what: q ? t('gmaster.todo.w.ownAsk') : `${this.bossOf({ tool: p.call || p.tool }).name} · ${this.toolShown(p.call || p.tool)}`, who: 'GameMaster', text: p.targetLong || p.target || '', go: () => this.goOwn(q) });
+    }
+    return out;
+  }
+
+  // (a turn that waits for the user is under "waiting for you" only)
+  running() {
+    return this.kids()
+      .filter((s) => s.running && s.state !== 'blocked')
+      .sort((a, b) => (a.running.startedAt || 0) - (b.running.startedAt || 0))
+      .map((s) => ({ key: `r:${s.id}`, s, start: s.running.startedAt || s.startedAt || Date.now() }));
+  }
+
+  render(g) {
+    const todo = Array.isArray(g.gm && g.gm.todo) ? g.gm.todo : [];
+    const asks = todo.filter((x) => x.kind === 'ask' && !x.done);
+    const later = todo.filter((x) => x.kind === 'later');
+    const waits = this.waits(g);
+    const run = this.running();
+    // the tab's count: what waits for the user (the auto ones and its questions); else how many are put off
+    const n = waits.length + asks.length;
+    const badge = this.tabsEl.querySelector('.qtab-n');
+    const openLater = later.filter((x) => !x.done).length;
+    badge.hidden = !n && !openLater;
+    badge.textContent = String(n || openLater);
+    badge.classList.toggle('need', n > 0);
+    badge.title = n ? t('gmaster.todo.badge', { n }) : t('gmaster.todo.badgeLater', { n: openLater });
+    if (this.todoEl.hidden) {
+      this.stopClock();
+      return;
+    }
+    const root = this.todoEl;
+    const keepTop = root.scrollTop;
+    root.textContent = '';
+    // 1. waiting for you
+    root.appendChild(this.head(t('gmaster.todo.waits'), n, n > 0));
+    if (!n) root.appendChild(el('p', 'todo-none', t('gmaster.todo.none.waits')));
+    for (const w of waits) root.appendChild(this.row(w));
+    for (const x of asks) root.appendChild(this.memo(x, true));
+    // 2. running
+    root.appendChild(this.head(t('gmaster.todo.running'), run.length));
+    if (!run.length) root.appendChild(el('p', 'todo-none', t('gmaster.todo.none.running')));
+    for (const r of run) {
+      const row = this.row({ key: r.key, icon: 'play', what: `#${r.s.seq} ${r.s.title}`, who: '', text: r.s.activity || '', go: () => this.goSession(r.s.id) });
+      const time = el('span', 'todo-time', clock(Date.now() - r.start));
+      time.dataset.start = String(r.start);
+      row.appendChild(time);
+      root.appendChild(row);
+    }
+    // 3. later (the open ones, then the ticked ones)
+    root.appendChild(this.head(t('gmaster.todo.later'), openLater));
+    if (!later.length) root.appendChild(el('p', 'todo-none', t('gmaster.todo.none.later')));
+    for (const x of later) root.appendChild(this.memo(x, false));
+    // the ticked asks, dim, at the end
+    for (const x of todo.filter((y) => y.kind === 'ask' && y.done)) root.appendChild(this.memo(x, true));
+    root.scrollTop = keepTop;
+    if (run.length) this.startClock();
+    else this.stopClock();
+  }
+
+  head(text, n, need = false) {
+    const h = el('h4', `todo-h${need ? ' need' : ''}`);
+    h.append(el('span', '', text), el('b', 'todo-hn', String(n)));
+    return h;
+  }
+
+  // an item read from the sessions: its mark, what it is, whose, the target; pressing it goes there
+  row({ icon, high, what, who, text, go }) {
+    const b = el('button', `todo-row${high ? ' high' : ''}`);
+    b.type = 'button';
+    const i = el('i', 'todo-ic');
+    i.innerHTML = ic(icon);
+    const body = el('span', 'todo-body');
+    const top = el('span', 'todo-what', what);
+    body.appendChild(top);
+    if (who || text) body.appendChild(el('span', 'todo-sub', [who, text].filter(Boolean).join(' · ')));
+    b.append(i, body);
+    b.addEventListener('click', go);
+    return b;
+  }
+
+  // an item GameMaster wrote (later, ask): tick it, remove it; its session (if any) by pressing its words
+  memo(x, isAsk) {
+    const row = el('div', `todo-memo${x.done ? ' done' : ''}${isAsk ? ' ask' : ''}`);
+    const box = el('input', 'todo-tick');
+    box.type = 'checkbox';
+    box.checked = !!x.done;
+    box.title = t(x.done ? 'gmaster.todo.untick' : 'gmaster.todo.tick');
+    box.setAttribute('aria-label', box.title);
+    box.addEventListener('change', () => this.tick(x, box.checked));
+    const s = x.sessionId ? this.hub.get(x.sessionId) : null;
+    const words = el(s ? 'button' : 'span', 'todo-text');
+    if (s) {
+      words.type = 'button';
+      words.addEventListener('click', () => this.goSession(s.id));
+    }
+    words.append(isAsk ? el('b', 'todo-q', '?') : '', x.text);
+    if (s) words.appendChild(el('small', 'todo-ses', ` #${s.seq} ${s.title}`));
+    const del = el('button', 'todo-del', '×');
+    del.type = 'button';
+    del.title = t('gmaster.todo.remove');
+    del.setAttribute('aria-label', del.title);
+    del.addEventListener('click', () => this.remove(x));
+    row.append(box, words, del);
+    return row;
+  }
+
+  async tick(x, done) {
+    try {
+      await api('PATCH', `/api/gm/todo/${x.id}`, { done });
+    } catch (err) {
+      if (this.toast) this.toast(t('gmaster.todo.failed', { error: err.message }));
+      this.sync();
+    }
+  }
+
+  async remove(x) {
+    try {
+      await api('DELETE', `/api/gm/todo/${x.id}`);
+    } catch (err) {
+      if (this.toast) this.toast(t('gmaster.todo.failed', { error: err.message }));
+    }
+  }
+
+  // to its card in the chat (made full, or opened if folded); a card not in the chat: its session
+  goCard(type, id, sessionId) {
+    if (this.cards && typeof this.cards.reveal === 'function' && this.cards.reveal(type, id)) {
+      if (this.toLog) this.toLog();
+      return;
+    }
+    this.goSession(sessionId);
+  }
+
+  goSession(id) {
+    if (id) this.open(id);
+  }
+
+  // its own BOSS shows on its own screen (a phone: the STATUS page, where this list is); its own choice card is in
+  // its LOG
+  goOwn(question) {
+    if (!question) return;
+    const card = document.querySelector('#transcript .ask-card:not([data-state="answered"])');
+    if (!card) return;
+    if (this.toLog) this.toLog();
+    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  // the running items' clocks, once a second while the TODO shows
+  startClock() {
+    if (this.timer) return;
+    this.timer = setInterval(() => {
+      if (this.todoEl.hidden) return this.stopClock();
+      for (const n of this.todoEl.querySelectorAll('.todo-time')) n.textContent = clock(Date.now() - Number(n.dataset.start));
+    }, 1000);
+  }
+
+  stopClock() {
+    clearInterval(this.timer);
+    this.timer = 0;
+  }
+}

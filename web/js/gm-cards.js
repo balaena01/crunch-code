@@ -211,6 +211,7 @@ export class GmCards {
     this.layout();
     if (fresh) this.transcript.scroll();
     this.paintAll(); // (the LOOT "open all" bar stays the last one)
+    if (this.onCands) this.onCands(); // (its TODO lists them: web/js/gm-todo.js)
   }
 
   // one candidate: its session (pressing it goes there), its name, why it was found, its steps; "make it a skill"
@@ -307,6 +308,7 @@ export class GmCards {
     c.root.dataset.state = shown === 'gone' ? 'gone' : 'done';
     c.stateEl.textContent = t(`gmaster.card.done.${shown}`);
     c.acts.textContent = '';
+    if (this.onCands) this.onCands(); // (answered: it leaves the TODO)
     if (shown === 'making' && c.made) {
       const b = el('button', 'gmc-btn open');
       b.type = 'button';
@@ -517,6 +519,26 @@ export class GmCards {
     f.addEventListener('click', () => this.foldClick(c));
     c.foldEl = f;
     c.root.prepend(f);
+  }
+
+  // show one card from elsewhere (the TODO tab, web/js/gm-todo.js): a waiting line made full (and kept full), a folded
+  // one opened; scrolled to and marked for a moment. type: 'item' | 'loot' | 'cand'. → false when it is not in the chat
+  reveal(type, id) {
+    const c = type === 'loot' ? this.loots.get(id) : type === 'cand' ? this.cands.get(id) : this.cards.get(id);
+    if (!c || !c.root.isConnected) return false;
+    const cls = c.root.classList;
+    if (cls.contains('compact')) {
+      c.pinned = true;
+      this.grow(c);
+    } else if (cls.contains('folded') && !cls.contains('open')) {
+      cls.add('open');
+      this.paintFold(c);
+    }
+    c.root.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    cls.remove('flash');
+    void c.root.offsetWidth; // (the mark starts again)
+    cls.add('flash');
+    return true;
   }
 
   // a line pressed: a waiting one becomes a full card (and stays full); an answered one opens or folds
