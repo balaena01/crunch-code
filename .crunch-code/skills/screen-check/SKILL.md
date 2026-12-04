@@ -1,6 +1,6 @@
 ---
 name: screen-check
-description: Crunch Code の画面を、テスト用のサーバーとヘッドレスの Chrome / Edge でスクリーンショットに撮って確かめる。画面（web/）を変えたあと、見た目・はみ出し・スマホ幅を確かめたいときに使う。スクリーンショットのスクリプトを自分で書かずに `npm run shot` を使う。キャラ工房（GUILD → CHARACTERS と、自作キャラのセッション）は、キャラを先に作る scripts/studio-shot.mjs で撮る。画面の動き（スクロール位置・ボタンの状態・キー操作の結果）を最後のコミットと比べるときは、DOM を前後で読む scripts/dom-compare.mjs を使う。サイト（site/）を変えたあとは、PC・狭い幅・スマホと日本語・英語でトップとチェンジログを撮り、横はみ出しを PROB 行で数える scripts/site-shot.mjs を使う。新しい版の帯（上に出る「新しい版があります」）や HUD・セッションのタブを直したあと、新しい版を出す前は、偽の latest.json で帯を出し、帯に隠れたボタンを PROB 行で数える scripts/update-bar-check.mjs を使う。
+description: Crunch Code のアプリやサイトを変更したあと、撮影用の環境とヘッドレスの Chrome / Edge で、見た目や幅ごとのはみ出しを確かめる。変更前後の画像と DOM の比較、キャラ工房、新版の帯、README の機能画像の確認にも使う。
 metadata:
   crunch-icon: "📸"
   crunch-color: "#4fd8ff"
@@ -8,17 +8,21 @@ metadata:
 
 # 画面確認（screen-check）
 
-画面の見た目を確かめるときは、スクリプトを書かずに `npm run shot` を使う。テスト用のサーバー（偽の AI、一時的なデータフォルダ）を自分で立てて撮り、終わったら止める。本物のモデルは呼ばない。
+画面の見た目を確かめるときは `npm run shot` を使う。撮影用の環境変数は、このスキルの `scripts/isolated-shot.mjs` が設定する。撮影は偽の AI を使うテスト用サーバーで行う。
 
-## 使い方
+## 撮影用の環境で撮る
 
-```sh
-npm run shot -- --phone --desk --query guild=skills --out <作業場所>
+```powershell
+node "<このスキル>/scripts/isolated-shot.mjs" "<作業場所>" -- --phone --size 344x882 --query guild=skills --name after
 ```
 
-- 撮った PNG のパスが1行ずつ出る。そのファイルを読んで確かめる。
-- `--out` には、Crunch Code が伝えた作業場所（スクラッチ）を渡す。リポジトリの中には置かない。省くと OS の一時フォルダに新しいフォルダができる。
-- ポートは最初 3944。**3939 は使わない**（毎日使っている本番。スクリプトも断る）。
+1. リポジトリのフォルダで実行する。`<作業場所>` には Crunch Code が伝えた既存のスクラッチを指定する。`--` の後ろには `npm run shot` と同じ撮影オプションを渡す。
+2. スクリプトは撮影プロセスにだけ `CRUNCH_BROWSER_PROFILES` を `shot-profiles` に、`TEMP`・`TMP`・`TMPDIR` を `shot-temp` に設定する。どちらも作業場所の下に作る。
+3. `CRUNCH_KERNEL_FETCH=off` でカーネルの取得、`CRUNCH_USAGE_AUTO=off` で使用量の自動取得、`CRUNCH_UPDATE_CHECK=off` で新版の確認を止める。`--dry-run` を作業場所の前に付けると、これらの設定と撮影コマンドを表示するだけで終わる。
+4. 出力された PNG のパスを確認する。上の例は `shot-png/after-phone.png` と `shot-png/after-344x882.png` を作る。`--phone` はスマホ設定の 390×844、`--size 344x882` は PC 設定の 344×882 で、別々の画像になる。
+5. 変更前のコピーがある場合は、そのフォルダで同じ画面・言語・幅を指定し、`--name before` で撮る。同じ幅の PNG を並べ、枠から出た要素の有無を「前 → 後」で報告する。要素があれば、画面名・幅・要素名も書く。
+
+既定のポートは 3944。`already answers` が出たら、`--port 3945` のように空いているポートを指定する。本番の 3939 は使わない。
 
 ## よく使うオプション
 
@@ -30,13 +34,13 @@ npm run shot -- --phone --desk --query guild=skills --out <作業場所>
 | `--click "#btn-guild"` | 開いたあとに押す（何回でも、順に） |
 | `--wait 2500` / `--wait .gd-tabs` | 撮る前に待つ（ミリ秒、または CSS で要素が出るまで） |
 | `--lang en` | 画面の言語（最初は ja）。画面を直したら英語でも撮る |
-| `--attach --port 3945` | もう立っているテスト用サーバーを使う（止めない） |
+| `--attach --port 3945` | `npm run shot` を直接使い、起動済みのテスト用サーバーで撮る場合だけ指定する |
 | `--name guild` | ファイル名の頭 |
 
 ## 手順
 
 1. 直した画面が出る `--query` / `--click` / `--prompt` を決める。
-2. `--phone --desk` で撮る。英語の画面も見るなら `--lang en` でもう一度。
+2. `scripts/isolated-shot.mjs` に `--phone --desk` を渡して撮る。英語の画面も見るなら `--lang en` と別の `--name` でもう一度撮る。
 3. PNG を読み、はみ出し・横スクロール・切れた文字・重なりを見る。
 4. 全部の画面を機械的に調べたいときは `npm run sweep`（時間がかかる）。
 
@@ -148,6 +152,47 @@ npm run shot -- --phone --desk --query guild=skills --out <作業場所>
 よく使うオプション: `--sizes 1440x900,phone`、`--langs ja`、`--version 0.2.0`（package.json より新しい版にする。古いと帯が出ず `failed`）、`--targets "<CSS>"`（調べるボタンを変える）、`--port <n>`。
 
 偽の latest.json サーバーを別のプロセスで立てない。立てると、止めるときに PID を控えて `taskkill` で止める手間が増える。このスクリプトは同じプロセスの中で閉じるので、その手間が無い。
+
+## README の機能の画像を撮り直す（欠けと差を確かめる）
+
+README.md・README.ja.md の機能の表（左に `### 見出し`、右に画像）の画像は、リポジトリの scripts フォルダにある readme-shots.mjs が撮る（テスト用サーバー、偽の AI、ユーザー名の入ったパスが写ると書かずに失敗）。表を grep で手で読まず、撮るコマンドも手で組まずに `scripts/readme-images.mjs` を使う。
+
+- `audit`: 両方の README の機能の行ごとに、右の欄が画像か、` ```text ` の文字の見本か、何も無いかを出す。画像のファイルがあるか、readme-shots.mjs に撮る名前があるか、2つの README が同じ行に同じ画像を使っているかも見る。
+- `names`: readme-shots.mjs が撮れる画像の名前とファイル名を出す。
+- `shoot [名前…] --out <フォルダ>`: readme-shots.mjs を `--out` 付きで動かす。`--out` が無いとき、リポジトリの中のフォルダのときは断る（readme-shots.mjs は `--out` が無いと docs/images を直接書き換えるため）。`--dry-run` で、動かすコマンドだけを出す。
+- `compare --old <フォルダ> --new <フォルダ>`: `--new` の PNG ごとに、`--old` の同じ名前のファイルと大きさ（幅x高さ）・KB・変わった画素の割合と、その範囲（box）を出す。
+
+`audit`・`names`・`compare` はファイルを変えない。`shoot` は `--out` のフォルダにだけ書く。
+
+手順（リポジトリのフォルダで実行する）:
+
+1. 欠けを調べる。
+
+   ```sh
+   node <このスキル>/scripts/readme-images.mjs audit
+   ```
+
+   `TODO` は画像の無い行（文字の見本のブロックなど）。`PROB` は、ファイルが無い・撮る名前が無い・英語と日本語で画像が違う、のどれか。最後の行が `done (0 TODO/PROB)` なら終了コード 0。`info` の行（表に無い画像。先頭の絵や docs/guide の絵）は問題ではない。
+2. 撮る名前を確かめる: `node <このスキル>/scripts/readme-images.mjs names`。画像の無い行に足すときは、先に readme-shots.mjs の `SHOTS` に名前を足す（その作業は頼まれた範囲で行う）。
+3. 1 枚だけ作業場所に撮って、中身を確かめる。先に `--dry-run` で、動かすコマンドを見てもよい。
+
+   ```sh
+   node <このスキル>/scripts/readme-images.mjs shoot gamemaster --out <作業場所>/readme-new
+   ```
+
+   ポートの既定は 3948（update-bar-check.mjs と同じ）。`already answers` と出たら `--port 3972` などを足す。3939 は断られる。PNG を読み、写したい所が切れていないか、`(over 400 KB)` が出ていないかを見る。
+4. 問題が無ければ、名前を付けずに `shoot --out <作業場所>/readme-new` で全部を同じフォルダに撮る（数分かかる）。最後に `readme-shots: <名前>: ...` の行が無いことを見る。
+5. 古い画像と比べる。
+
+   ```sh
+   node <このスキル>/scripts/readme-images.mjs compare --old docs/images --new <作業場所>/readme-new
+   ```
+
+   `SAME` は変わっていない（入れなくてよい）。`DIFF` は変わった割合と範囲が出る。`SIZE` は大きさが違う（README の `width` で表示が変わらないか見る）。`NEW` は docs/images に無い画像。`DIFF`・`SIZE`・`NEW` の PNG は、古いものと新しいものを両方読んで見比べる。
+6. 入れる画像だけを docs/images にコピーする（`cp <作業場所>/readme-new/feature-x.png docs/images/`）。`SAME` の画像はコピーしない（git に意味の無い差が出る）。
+7. README.md と README.ja.md の行を直す: 文字の見本のブロックを `<a href="..."><img src="docs/images/..." alt="..." width="100%" /></a>` に替え、`alt` を画像の中身に合わせる。両方の README の同じ行を同じ画像にする。
+8. `audit` をもう一度流し、`done (0 TODO/PROB)` を確かめる。リンクとアンカーは、markdown-anchor-link-check のスキルがあれば、そのスキルの手順で確かめる。
+9. 結果（入れた画像、`DIFF` の割合、直した行）を返事か作業メモに書く。
 
 ## 守ること
 
