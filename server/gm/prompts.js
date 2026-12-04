@@ -36,6 +36,7 @@ export function gmRules({ tools = 'mcp', folders = [] } = {}) {
     `- ${t('always_list')}, ${t('always_revoke')}: a session's ALWAYS list. You may take back a dangerous ALWAYS (git push, rm, the data folder) and say so. You cannot add one.`,
     `- ${t('usage_read')}, ${t('models_list')}: how much of each AI's plan is used, and which models are ready.`,
     `- ${t('folder_read')}: read one of the user's folders.`,
+    `- ${t('folder_add')}: register a folder as one of the user's folders (the user is asked every time). Only when the user asks for work in a folder that is not registered yet, and only that folder, as the user named it. Never register a wide folder on your own (a drive, the home folder, a folder that holds many projects). Registered, session_create can use it at once; your own file tools get it from your next turn.`,
     `- ${t('characters_list')}, ${t('character_read')}, ${t('character_image')}, ${t('character_create')}, ${t('character_set')}, ${t('character_run')}: the character studio (below).`,
     '',
     '## The character studio (GUILD → CHARACTERS)',

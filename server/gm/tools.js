@@ -7,10 +7,11 @@
 // What another session wrote (titles, answers, commands, questions) goes back inside <session-output>, with the known
 // secrets (the providers' keys, the equipment's values) taken out.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { approvalState, revokeAlways } from '../approvals.js';
 import { changedFiles, lastCommitTimes, hunksOf, editsOfEvents, ownersOf, makePlan, prunePlans, keyOf } from './commits.js';
-import { gitRoot, gitBranch } from '../settings.js';
+import { gitRoot, gitBranch, DATA_DIR } from '../settings.js';
 import { resolveInside, GM_ROOT } from '../tools.js';
 import { TASK_FOOTER } from './prompts.js';
 import { msg } from '../i18n.js';
@@ -46,6 +47,7 @@ export const DEFS = [
   { name: 'session_read', level: 'read', description: "A session's latest turns (1-5, default 1): the prompt, the last answer, the files it changed, how many commands it ran, its approvals, its choice cards, errors. A running turn: what it did so far.", properties: { id, turns: { type: 'integer', minimum: 1, maximum: 5 } }, required: ['id'] },
   { name: 'session_create', level: 'normal', description: "Create a session. folder: one of the user's folders (OPTIONS → FOLDERS; default: the user's default folder; never your own folder). permission: read, ask, edit (default edit), or full (the user is asked first). It does not start a turn: send it a task with session_send. party: its PARTY lever from the start (see session_send); it starts nothing.", properties: { title: str, folder: str, model: { type: 'string', description: 'A model ref from models_list (default: yours).' }, effort: str, permission: { type: 'string', enum: PERMS }, party } },
   { name: 'session_send', level: 'normal', description: "Send a task to a session: it starts a turn now, or waits in its queue when a turn runs (a task with party starts only when no turn runs). You watch it from now on. Without party, the turn is what the session's PARTY lever says (sessions_list shows it: none is a normal turn).", properties: { id, text: { type: 'string', description: 'The task, complete (see your rules on what a task says).' }, party }, required: ['id', 'text'] },
+  { name: 'folder_add', level: 'danger', description: "Register a folder as one of the user's folders (OPTIONS → FOLDERS), the same as the user does there: then session_create can make sessions in it and folder_read can read it at once; your own file tools get it from your next turn. Use it only when the user asks for work in a folder that is not registered yet, with the folder the user named. Never register a wide folder on your own (a drive, the home folder, a folder that holds many projects). The user is asked first, every time. Refused: a path that is not there or not a folder, a drive's top, the home folder, the system's folders (Windows, Program Files…), Crunch Code's data folder and what is in it or holds it, your own folder. A folder already registered is not asked again (already: true).", properties: { path: { type: 'string', description: 'The folder\'s full path (as the user gave it).' } }, required: ['path'] },
   { name: 'workflows_list', level: 'read', description: "The saved workflows a PARTY can follow in one of the user's folders: fixed phases of tasks, with {{objective}} replaced by your task. Each: id (for session_send's party.workflow), title, description, where it is kept (global: for every folder, in the user's data folder; project: in that folder's repository, .crunch-code/workflows/*.json, read only), its phases with the type and title of each task. A project workflow works only for a session in that folder's repository. Without folder: the user's default folder.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." } } },
   { name: 'session_tell', level: 'normal', description: "Add words to a session's running turn (it reads them at its next step).", properties: { id, text: str }, required: ['id', 'text'] },
   { name: 'session_stop', level: 'normal', description: "Stop a session's running turn.", properties: { id }, required: ['id'] },
@@ -146,6 +148,54 @@ export const inGmRoot = (p) => {
   const rel = path.relative(norm(GM_ROOT), norm(p));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 };
+// ── folder_add ──
+const within = (dir, p) => {
+  const rel = path.relative(norm(dir), norm(p));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+// the system's folders: nothing in them is a project
+function systemFolders() {
+  if (process.platform === 'win32') {
+    const e = process.env;
+    return [e.SystemRoot || e.windir || 'C:\\Windows', e.ProgramFiles, e['ProgramFiles(x86)'], e.ProgramW6432, e.ProgramData].filter(Boolean);
+  }
+  return ['/bin', '/boot', '/dev', '/etc', '/lib', '/lib64', '/proc', '/sbin', '/sys', '/usr', '/System', '/Library'];
+}
+// why a folder cannot be one of the user's folders ('' = it can): too wide (a drive's top, the home folder, the folder
+// of the users' homes, one that holds the data folder), the system's, the data folder or in it, GameMaster's own
+export function folderRefusal(abs) {
+  const home = os.homedir();
+  if (norm(path.parse(abs).root) === norm(abs)) return "it is a drive's top: too wide. Register the project's own folder.";
+  if (norm(abs) === norm(home)) return "it is the home folder: too wide. Register the project's own folder.";
+  if (norm(abs) === norm(path.dirname(home))) return "it holds every user's home folder: too wide.";
+  const sys = systemFolders().find((d) => within(d, abs));
+  if (sys) return `it is in the system's folder ${sys}.`;
+  if (inGmRoot(abs)) return 'that is your own folder.';
+  if (within(DATA_DIR, abs)) return "it is Crunch Code's data folder, or in it.";
+  if (within(abs, DATA_DIR)) return "it holds Crunch Code's data folder: too wide.";
+  return '';
+}
+// about how many files a folder holds (.git not counted): stops at cap files or after ms
+function countFiles(dir, cap = 20000, ms = 1500) {
+  const t0 = Date.now();
+  const stack = [dir];
+  let n = 0;
+  while (stack.length) {
+    if (n >= cap || Date.now() - t0 > ms) return { n, more: true };
+    const d = stack.pop();
+    let ents;
+    try {
+      ents = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of ents) {
+      if (!e.isDirectory()) n++;
+      else if (e.name !== '.git') stack.push(path.join(d, e.name));
+    }
+  }
+  return { n, more: false };
+}
 export const userFolders = (settings) => [...new Map([settings.lastWorkspace, ...settings.workspaces].filter(Boolean).map((w) => [norm(w), path.resolve(w)])).values()].filter((w) => !inGmRoot(w));
 
 // ── the handlers ──
@@ -669,6 +719,62 @@ export function handlers(deps) {
     usage_read: async () => ok(typeof deps.usage === 'function' ? deps.usage() : [], 'usage'),
 
     models_list: async () => ok(settings.models().map((m) => ({ ref: m.ref, label: m.label, ready: !!m.ready, ...(m.efforts ? { efforts: m.efforts } : {}), ...(m.provider === 'harness' ? { harness: m.providerLabel } : {}) })), 'models'),
+
+    // one more of the user's folders (OPTIONS → FOLDERS), the same way the user adds one (settings.addWorkspace; the
+    // user's default folder stays). Refused before asking: see folderRefusal. Asked every time (danger), with what the
+    // folder is. Used at once by session_create and folder_read (they read the list each time); GameMaster's own file
+    // tools get it from its next turn (host.js turnSetup gives the folders when a turn starts)
+    folder_add: async (a = {}) => {
+      const raw = String(a.path == null ? '' : a.path).trim();
+      if (!raw) return fail("Give the folder's full path.");
+      if (!path.isAbsolute(raw)) return fail(`Give the folder's full path (not "${short(raw, 80)}").`);
+      const abs = path.resolve(raw);
+      let st;
+      try {
+        st = fs.statSync(abs);
+      } catch {
+        return fail(`${abs} is not there.`);
+      }
+      if (!st.isDirectory()) return fail(`${abs} is not a folder.`);
+      let real = abs;
+      try {
+        real = fs.realpathSync.native(abs);
+      } catch {
+        /* checked as given */
+      }
+      const why = folderRefusal(abs) || (norm(real) !== norm(abs) ? folderRefusal(real) : '');
+      if (why) return fail(`${abs}: ${why}`);
+      const known = () => userFolders(settings).some((w) => norm(w) === norm(abs));
+      if (known()) return ok({ path: abs, already: true }, 'already registered');
+      const has = (p) => fs.existsSync(path.join(abs, p));
+      const yes = (v) => say(v ? 'gmAsk.yes' : 'gmAsk.no');
+      const files = countFiles(abs);
+      // (what it does as the first line of the list, not the note: the note shares one line with the path)
+      const d = await ask('danger', 'folder_add', {
+        target: abs,
+        preview: [
+          say('gmAsk.folderAdd'),
+          '',
+          say('gmAsk.folderIsDir'),
+          gitRoot(abs) ? say('gmAsk.folderGit', { branch: gitBranch(abs) || '?' }) : say('gmAsk.folderNoGit'),
+          say('gmAsk.folderAgents', { v: yes(has('AGENTS.md')) }),
+          say('gmAsk.folderCc', { v: yes(has('.crunch-code')) }),
+          say(files.more ? 'gmAsk.folderFilesMany' : 'gmAsk.folderFiles', { n: files.n.toLocaleString('en-US') }),
+        ].join('\n'),
+        // (its lines wrap, as a list's do: main.js openEncounter)
+        wrap: true,
+      });
+      if (d === 'deny') return fail('The user refused to add this folder.', 'refused');
+      // (added by the user meanwhile: nothing more to do)
+      if (known()) return ok({ path: abs, already: true }, 'already registered');
+      let added;
+      try {
+        added = settings.addWorkspace(abs);
+      } catch (err) {
+        return fail(`${abs} could not be added: ${short(err.message, 200)}`);
+      }
+      return ok({ path: added, added: true, now: 'session_create (folder) and folder_read can use it now. Your own file tools (Read, Write, Edit…) get it from your next turn: the folders are given to a turn when it starts.' }, 'folder added');
+    },
 
     // the global ones and the folder's repository's (read only), as the PARTY menu's workflows list them. A project
     // workflow is a file in the user's folder: data

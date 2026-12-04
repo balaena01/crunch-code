@@ -5173,7 +5173,7 @@ function openEncounter(ev) {
   paintExplain(explainOf.get(ev.id) || null);
   paintGmNote();
   renderPreview(ev.preview);
-  $('enc-preview').classList.toggle('wrap', Array.isArray(ev.list) && ev.list.length > 0);
+  $('enc-preview').classList.toggle('wrap', (Array.isArray(ev.list) && ev.list.length > 0) || ev.wrap === true);
   $('enc-always').hidden = high || !!ev.noAlways; // never offer "always" for destructive commands, nor where the server takes no "always" (a merge)
   // "allow all in this prompt": only GameMaster's dangerous tools offer it (server/gm/host.js permit), held 0.9 s
   $('enc-turn').hidden = !ev.turnAll;

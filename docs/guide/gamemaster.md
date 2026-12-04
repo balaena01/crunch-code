@@ -15,13 +15,13 @@ GameMaster は、ほかのセッションを作り、指示を送り、見張り
 
 ## できること
 
-GameMaster の道具は、次の 29 個（キャラ工房の 6 個は、下の「キャラ工房」）。
+GameMaster の道具は、次の 30 個（キャラ工房の 6 個は、下の「キャラ工房」）。
 
 | 種類 | 道具 | 許可 |
 |---|---|---|
 | 読む | `sessions_list`（一覧。各セッションの PARTY のレバーも）、`session_read`（最近のターンの報告）、`boss_list`・`boss_detail`（待っている BOSS・警告・カード）、`always_list`（ALWAYS の一覧）、`usage_read`（USAGE）、`models_list`（モデルの一覧）、`folder_read`（ユーザーのフォルダのファイルの一覧と、テキストのファイル）、`files_changed`（まだコミットしていないファイルと、変えたセッション）、`commit_plan`（コミットの分け方のパッチを作る。ユーザーのフォルダは変えない）、`workflows_list`（PARTY が使えるワークフローの一覧） | 聞かない |
 | 動かす | `session_create`（作る）、`session_send`（指示を送る。PARTY の DRAFT・MANUAL も）、`session_tell`（動いているターンに伝える）、`session_stop`（止める）、`session_rename`（名前を変える）、`session_archive`（閉じる・戻す）、`session_set`（モデル・考える量・許可モード）、`session_watch`（見張る・やめる）、`always_revoke`（ALWAYS を取り消す）、`boss_note`（待っているもののカードに、読んだ結果を 1〜3 行書く） | 「編集は自動」とフルアクセスでは聞かない（ファイルの編集と同じ扱い） |
-| 危ない | `session_delete`（削除。`ids` で複数をまとめて）、`server_restart`（Crunch Code のサーバーを再起動する）、フルアクセスのセッションを作る、セッションをフルアクセスにする、PARTY の AUTO と SWARM で指示を送る、キャラ工房の `full`（と、一度に 5 枚以上描く動き） | どのモードでも毎回聞く。削除・フルアクセスの 2 つは ALL（この指示の間は全部許可）も出る |
+| 危ない | `session_delete`（削除。`ids` で複数をまとめて）、`server_restart`（Crunch Code のサーバーを再起動する）、`folder_add`（ユーザーのフォルダを登録する）、フルアクセスのセッションを作る、セッションをフルアクセスにする、PARTY の AUTO と SWARM で指示を送る、キャラ工房の `full`（と、一度に 5 枚以上描く動き） | どのモードでも毎回聞く。削除・フルアクセスの 2 つは ALL（この指示の間は全部許可）も出る |
 
 - `files_changed`: git のフォルダの、まだコミットしていないファイルを 1 行ずつ返す。1 行は「状態 パス · セッション」（例: `M server/gm/tools.js · #12* #5`）。セッションは、そのファイルの**最後のコミットより後に**、ファイルの道具（`Write`・`Edit`・`write_file` など、Codex の `apply_patch`）で変えたもの（新しい順。`*` は今ターンが動いている。`-` はなし: 手やコマンドで変えた、消したセッションが変えた）。セッションの名前と状態は、最後に 1 回だけまとめて出す。
   - `hunks: true` を付けると、ファイルごとに変更のかたまり（`git diff -U0 HEAD` の hunk。0 から番号）と、それぞれのセッションも出す（例: `· 3 blocks: #12 0,2 · ? 1`。`?` は分からない）。セッションは、そのセッションのファイルの道具が書いた行が、かたまりの行と同じかで決める。60 個より多いファイルは数だけ。
@@ -75,7 +75,7 @@ GameMaster は、ほかのセッションに PARTY のターン（RAID か Swarm
 
 - 危ない道具の BOSS には、ALWAYS が出ない。`CRUNCH_AUTO_APPROVE` でも通らない。別のセッションのカードと BOSS QUEUE では「開く」だけ。削除の BOSS には、ターンの数・最後に動いた時刻・フォルダと、元に戻せないことを 1 行で出す（例: `12 ターン · 最後 2026-12-03 14:05 · C:\work\app。LOG と会話は元に戻せません。`）。
 - **BOSS の名前と言葉**: GameMaster の道具の BOSS は「OVERLORD」。道具は画面の言葉の名前で出し（例: 「OVERLORD · セッションを消す」）、道具の中の名前（`gm:session_delete`）を横に小さく出す。BOSS の画面・GameMaster のチャットのカード・別のセッションのカード・BOSS QUEUE・QUEST LOG・LOG で同じ。
-  - 道具の名前（日本語 / 英語）: セッションを作る / Create a session、指示を送る / Send a task、動いているターンに伝える / Tell a running turn、ターンを止める / Stop a turn、セッションの名前を変える / Rename a session、セッションを閉じる・戻す / Archive or restore a session、セッションを消す / Delete sessions、セッションの設定を変える / Change a session's settings、セッションを見張る / Watch a session、ALWAYS を取り消す / Take back an ALWAYS、カードに見立てを書く / Write a note on a card、サーバーを再起動する / Restart the server、キャラを作る / Create a character、キャラの設定を変える / Change a character's settings、キャラ工房を動かす / Run the character studio。
+  - 道具の名前（日本語 / 英語）: セッションを作る / Create a session、指示を送る / Send a task、動いているターンに伝える / Tell a running turn、ターンを止める / Stop a turn、セッションの名前を変える / Rename a session、セッションを閉じる・戻す / Archive or restore a session、セッションを消す / Delete sessions、セッションの設定を変える / Change a session's settings、セッションを見張る / Watch a session、ALWAYS を取り消す / Take back an ALWAYS、カードに見立てを書く / Write a note on a card、サーバーを再起動する / Restart the server、フォルダを登録する / Add a folder、キャラを作る / Create a character、キャラの設定を変える / Change a character's settings、キャラ工房を動かす / Run the character studio。
   - 説明の行（削除・一覧・「消さない」・フルアクセス・サーバーの再起動・PARTY の AUTO と SWARM・キャラ工房で絵を描く）は、GameMaster のそのターンを始めた画面の言葉で書く。あとで別の言葉の画面で見ても、書いたときの言葉のまま。
 - **まとめて削除**: `session_delete` に `ids`（例: `["#14", "#15", "#16"]`。50 個まで）を渡すと、確かめは 1 回だけ。BOSS には「3 個のセッション: #14 #15 #16」と、消すセッション全部の一覧を 1 行ずつ出す（番号・題・種類・ターン数・最後に動いた時刻・フォルダの名前。例: `#14 古い調べもの · ふつう（アーカイブ済み） · 6 ターン · 最後 2026-12-01 10:12 · app`。スマホでも読めるように、フォルダはパスではなく名前）。別のセッションのカードと BOSS QUEUE にも、同じ一覧が出る。
   - 作業中のセッション（とスキルを作っている途中のスキル作りのセッション）は消さない。一覧の下に「消さない: #3（作業中か、見つからない）」と出し、GameMaster には `refused` に理由を返す。ほかは消す。返事は `{ deleted: [14, 15], refused: [{ n: 3, why }] }`。
@@ -88,7 +88,15 @@ GameMaster は、ほかのセッションに PARTY のターン（RAID か Swarm
   - `CRUNCH_AUTO_APPROVE` と、BOSS の最中のフルアクセスへの切り替えでは、今までどおり通らない。別のセッションのカード・BOSS QUEUE・GameMaster のチャットからは ALL で答えられない（サーバーも断る）。
   - サーバーの再起動、PARTY の AUTO・SWARM、キャラ工房の `full` には ALL は出ない（毎回聞く）。
 - 許可モードを下げる（フルアクセスから「毎回聞く」など）ときは聞かない。
-- 新しいセッションのフォルダは、ユーザーのフォルダ（OPTIONS → FOLDERS）だけ。指定がなければ、ユーザーの既定のフォルダ。GameMaster のフォルダでは作らない。
+- 新しいセッションのフォルダは、ユーザーのフォルダ（OPTIONS → FOLDERS）だけ。指定がなければ、ユーザーの既定のフォルダ。GameMaster のフォルダでは作らない。登録していないフォルダは、`folder_add` で登録してから使う（下）。
+- **`folder_add`（フォルダを登録する）**: OPTIONS → FOLDERS で登録するのと同じに、フォルダをユーザーのフォルダに足す。`{ path }` に、フルパスを渡す。
+  - 毎回聞く（OVERLORD の BOSS。ALWAYS も ALL も出ない）。BOSS に出すもの: フルパス、何をするか、あるか（フォルダか）、git のリポジトリか（ブランチ）、`AGENTS.md` があるか、`.crunch-code/` があるか、だいたいのファイル数（`.git` の中は数えない。20,000 個か 1.5 秒で数えるのをやめ、「より多い」と出す）。
+  - 聞く前に断るもの（理由を GameMaster に返す）: ない、フォルダでない、フルパスでない、ドライブの一番上、ホームのフォルダ、ユーザーのホームが並ぶフォルダ（`C:\Users` など）、システムのフォルダとその中（Windows・Program Files・ProgramData など。Mac・Linux は `/usr`・`/etc` など）、Crunch Code のデータフォルダとその中、データフォルダを中に含むフォルダ、GameMaster 自身のフォルダ。ジャンクションやリンクは、行き先でも同じに確かめる。
+  - すでに登録済みなら聞かずに「登録済み」（`already: true`）を返す。
+  - 登録すると、すぐ OPTIONS → FOLDERS の一覧に出る。ユーザーの既定のフォルダは変えない。
+  - いつ使えるか: `session_create` の `folder` と `folder_read` は、同じターンのうちにすぐ使える（呼ぶたびにフォルダの一覧を読むため）。GameMaster 自身のファイルの道具（Claude Code の Read・Write・Edit、自前のループのファイルの道具）は、次のターンから（フォルダはターンの始めに渡すため。Claude Code は `--add-dir`）。そのフォルダの禁則事項は、登録したときから GameMaster にも当てる（「GameMaster も止める」の付いたもの）。
+  - 規則の文: ユーザーがまだ登録していないフォルダで作業を頼んだときだけ、そのフォルダを登録する。広いフォルダ（ドライブ・ホーム・たくさんのプロジェクトが入ったフォルダ）を自分から登録しない。
+  - 登録を外す道具はない。外すのは OPTIONS → FOLDERS で。
 - GameMaster が作ったセッションと、GameMaster が変えた設定は、ユーザーの既定（既定のモデル・許可モード・最後に使ったフォルダ）を変えない。GameMaster を始めたときのモデルも、既定にならない。
 
 ## GameMaster のフォルダ（自分で作業するとき）
