@@ -1,0 +1,22 @@
+name: Feature request / 要望
+description: An idea that would make Crunch Code better for you. / こうなるとうれしい、という案。
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Japanese or English is fine. Short is fine. / 日本語でも英語でも大丈夫です。短くて大丈夫です。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is in your way? / 何に困っていますか
+    validations:
+      required: true
+
+  - type: textarea
+    id: wish
+    attributes:
+      label: What would make it better? / どうなるとうれしいですか
+    validations:
+      required: true
