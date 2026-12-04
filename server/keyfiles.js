@@ -5,6 +5,7 @@
 //   run/                    the MCP config a Claude Code turn reads (it carries the equipment's values;
 //                           server/equipments/index.js harnessConfig)
 //   browser-profiles/       the browser profiles of the screen tests (logins; scripts/lib/cdp.mjs)
+//   signin.json             the LAN sign-in token (server/signin.js)
 // Only node:path here: the grep worker (server/grep-worker.js) imports it too. The data folders come from the caller
 // (tools.js OFF_LIMITS: this server's data folder, and ~/.crunch-code when the server keeps its data elsewhere).
 // Case never counts on Windows (its file system ignores it).
@@ -13,7 +14,7 @@ import path from 'node:path';
 const WIN = process.platform === 'win32';
 // relative to a data folder, / separated; * = one folder name (not one that starts with a dot); a trailing / = the
 // folder and everything in it
-export const KEY_FILES = ['config.json', 'push.json', 'equipments/*/env.json', 'run/', 'browser-profiles/'];
+export const KEY_FILES = ['config.json', 'push.json', 'equipments/*/env.json', 'run/', 'browser-profiles/', 'signin.json'];
 // folders that hold key files: a search, a copy or a removal of one reaches them
 const HOLDERS = ['', 'equipments', 'equipments/*'];
 
@@ -73,4 +74,4 @@ export function globReachesKeysIn(roots, globAbs) {
 }
 
 // the key files' names, to look for in a command whose places can't be read (code, a variable)
-export const KEY_NAMES = /(?:^|[^\w.-])(?:config\.json|push\.json|env\.json|browser-profiles)(?![\w-])|\.crunch[\w-]*["'`\s,+/\\]+run(?![\w.-])/i;
+export const KEY_NAMES = /(?:^|[^\w.-])(?:config\.json|push\.json|env\.json|browser-profiles|signin\.json)(?![\w-])|\.crunch[\w-]*["'`\s,+/\\]+run(?![\w.-])/i;

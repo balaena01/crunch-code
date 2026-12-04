@@ -1072,6 +1072,7 @@ export class OptionsMenu {
     rs.addEventListener('click', () => this.onRestart());
     this.row(t('restart.optLabel'), t('restart.optHelp'), rs);
     if (s) this.row(t('opt.data.dir'), t('opt.data.dirHelp'), el('code', 'opt-path', s.sessionsDir));
+    this.signinRow();
     const exp = el('button', 'chip', t('opt.data.exportBtn'));
     exp.addEventListener('click', () => this.onExport());
     this.row(t('opt.data.export'), t('opt.data.exportHelp'), exp);
@@ -1080,6 +1081,121 @@ export class OptionsMenu {
     this.updateRow();
     this.diagnosticsRow();
     this.savePointsRow();
+  }
+
+  // the LAN sign-in (server/signin.js): whether the server is open past this PC, the token (hidden until "show"), a new
+  // token (every browser signed in with the old one has to sign in again), and a QR code for a phone (hidden until
+  // "show": its URL carries the token after #). Only on this PC (127.0.0.1); elsewhere the row says so
+  signinRow() {
+    this.row(t('opt.signin.label'), t('opt.signin.help'), null);
+    const box = el('div', 'opt-signin');
+    this.body.appendChild(box);
+    const chip = (text) => {
+      const b = el('button', 'chip', text);
+      b.type = 'button';
+      return b;
+    };
+    (async () => {
+      let st = null;
+      try {
+        st = await api('GET', '/api/signin');
+      } catch {
+        st = null;
+      }
+      if (this.current !== 'data' || !box.isConnected) return;
+      if (!st || !st.local) {
+        box.appendChild(el('p', 'opt-signin-note', t('opt.signin.notHere')));
+        return;
+      }
+      const lan = st.lan || { open: false, host: '', urls: [] };
+      box.appendChild(el('p', `opt-signin-state ${lan.open ? 'open' : 'closed'}`, lan.open ? t('opt.signin.open', { host: lan.host }) : t('opt.signin.closed')));
+      // the token: hidden until "show"
+      let token = '';
+      const HIDDEN = '•'.repeat(24);
+      const code = el('code', 'opt-signin-token', HIDDEN);
+      const show = chip(t('opt.signin.show'));
+      const copy = chip(t('opt.signin.copy'));
+      const rot = chip(t('opt.signin.rotate'));
+      const said = el('small', 'opt-signin-said', '');
+      copy.hidden = true;
+      const tokRow = el('div', 'opt-signin-row');
+      tokRow.append(code, show, copy, rot);
+      box.append(el('b', 'opt-signin-h', t('opt.signin.token')), tokRow, said);
+      const paint = (shown) => {
+        code.textContent = shown ? token : HIDDEN;
+        code.classList.toggle('shown', shown);
+        show.textContent = shown ? t('opt.signin.hide') : t('opt.signin.show');
+        copy.hidden = !shown;
+      };
+      show.addEventListener('click', async () => {
+        if (code.classList.contains('shown')) return paint(false);
+        try {
+          token = (await api('POST', '/api/signin/show', {})).token || '';
+          paint(true);
+        } catch (err) {
+          this.flash(err.message);
+        }
+      });
+      copy.addEventListener('click', async () => {
+        let ok = false;
+        try {
+          await navigator.clipboard.writeText(token);
+          ok = true;
+        } catch {
+          ok = false;
+        }
+        said.textContent = ok ? t('opt.signin.copied') : t('opt.signin.copyFail');
+      });
+      rot.addEventListener('click', async () => {
+        if (!confirm(t('opt.signin.rotateConfirm'))) return;
+        try {
+          token = (await api('POST', '/api/signin/rotate', {})).token || '';
+          paint(code.classList.contains('shown'));
+          said.textContent = t('opt.signin.rotated');
+          if (qrImg && !qrImg.hidden) drawQr();
+        } catch (err) {
+          this.flash(err.message);
+        }
+      });
+      // the QR code: for an address the request guard lets in (CRUNCH_ALLOWED_HOSTS)
+      const allowed = lan.urls.filter((u) => u.allowed);
+      box.appendChild(el('b', 'opt-signin-h', t('opt.signin.qr')));
+      let qrImg = null;
+      let pick = null;
+      const drawQr = () => {
+        qrImg.src = `/api/signin/qr?url=${encodeURIComponent(pick.value)}&n=${Date.now()}`;
+        qrImg.hidden = false;
+        cap.textContent = `${pick.value}/signin`;
+      };
+      const cap = el('small', 'opt-signin-cap', '');
+      if (!allowed.length) {
+        const others = lan.urls.map((u) => u.url.replace(/^http:\/\//, '')).join(', ');
+        box.appendChild(el('p', 'opt-signin-note', t('opt.signin.noUrl', { hosts: others || '—' })));
+      } else {
+        pick = el('select', 'opt-signin-url');
+        for (const u of allowed) pick.appendChild(Object.assign(el('option', '', u.url), { value: u.url }));
+        const qrBtn = chip(t('opt.signin.qrShow'));
+        const qrRow = el('div', 'opt-signin-row');
+        qrRow.append(pick, qrBtn);
+        qrImg = el('img', 'opt-signin-qrimg');
+        qrImg.alt = t('opt.signin.qrAlt');
+        qrImg.hidden = true;
+        qrBtn.addEventListener('click', () => {
+          if (!qrImg.hidden) {
+            qrImg.hidden = true;
+            qrImg.removeAttribute('src');
+            cap.textContent = '';
+            qrBtn.textContent = t('opt.signin.qrShow');
+            return;
+          }
+          drawQr();
+          qrBtn.textContent = t('opt.signin.qrHide');
+        });
+        pick.addEventListener('change', () => !qrImg.hidden && drawQr());
+        box.append(qrRow, qrImg, cap);
+      }
+      box.appendChild(el('small', 'opt-signin-note', t('opt.signin.note')));
+    })();
   }
 
   // the Swarm's SAVE POINTs (a folder that is not a git repository): each with [Undo] and [Remove] (savepoint.js)

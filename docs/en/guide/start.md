@@ -2,7 +2,7 @@
 
 # Starting it, and using it from a phone
 
-How to start it, how to use it from a phone (Tailscale), notifications on the phone (Web Push), and the environment variables. Contents: [README.md](README.md).
+How to start it, how to use it from a phone (Tailscale), how to use it over your LAN (sign-in), notifications on the phone (Web Push), and the environment variables. Contents: [README.md](README.md).
 
 ## Start
 
@@ -67,7 +67,7 @@ The first time you open it (when the data folder has no settings file and no ses
 - When they are off: the server listens only on this machine's Tailscale address (`http://100.x.y.z:3939`). It is not opened to the LAN.
 - Read the QR code it prints with the phone's camera to open it. On an iPhone, Share → "Add to Home Screen" opens it full screen, like an app (the icon is the official C and spiral; `node scripts/app-icons.mjs <character>` changes it to a character's face, and `--brand` puts the official one back). The rules for the logo, icons and colours are in [docs/brand-guidelines.md](../../brand-guidelines.md) (Japanese); the files are in `web/assets/branding/`.
 - `Ctrl`+`C` stops the server together with the `tailscale serve` it added. If a `tailscale serve` for something else is there, it stops without overwriting it.
-- The app itself has no login. Any device in your tailnet can use it, so take care when you share your tailnet with other people.
+- Over Tailscale, only the devices of the Tailscale account that owns this PC get in (other accounts get 403; `CRUNCH_TAILNET_USERS` adds more). No sign-in is needed.
 - On a phone:
   - No screen moves sideways (long lines wrap; code scrolls sideways inside its own box). A label that does not fit (a session name, a state, a model name and so on) slides slowly sideways to show all of it (not when you have set the device to reduce motion). The session name written on the LOG frame does not slide (the same name slides in the line above).
   - The QUEST LOG in STATUS shows the newest lines, as many as fit in its box. Older lines are cut off at the top, and it does not scroll. A line that does not fit does not slide; it ends in "…" (on a computer screen you can scroll to older lines).
@@ -80,6 +80,26 @@ The first time you open it (when the data folder has no settings file and no ses
   - The arena is the page on the right. When you send a prompt, "ARENA ▶" shows at the right edge of the LOG (tap or swipe to move). When the turn ends while you watch the arena, "◀ RESULT" shows at the left edge. Turn on "Phone: go to the arena after sending" in OPTIONS → VISUAL to move to the arena by itself when you send, and back to the LOG when the turn ends.
   - You can write in the input box while the AI works. QUEUE sends it after the current turn. With an AI that can take a message in the middle of a turn, TELL NOW shows too ([Sending instructions while the AI works](play.md#sending-instructions-while-the-ai-works)). While the input box is shrunk to one line (before you tap it), only the number of queued prompts shows and TELL NOW is hidden. Tap the input box and the list and the buttons come back.
   - In a new session, the LOG explains only what you can do with a tap (tap the ARENA; allow or deny a BOSS). No key lines show. The SEND and STOP buttons and the input box hints show no keys either (`Ctrl`+`Enter`, `Esc`). The small text under the BOSS buttons is only "Allow", "Always allow" and "Deny" (no keys; the high-risk PARRY shows "Allow · press and hold").
+
+## Using it over your LAN (sign-in)
+
+You can also open it from other computers and phones on the same LAN (your home or office network), without Tailscale. They sign in with a token.
+
+```sh
+HOST=0.0.0.0 CRUNCH_ALLOWED_HOSTS=192.168.1.10:3939 npm start   # 192.168.1.10 is this PC's LAN address
+```
+
+- `HOST=0.0.0.0` makes the server listen on the LAN too. Put the address the other devices open (this PC's LAN address and the port) in `CRUNCH_ALLOWED_HOSTS`. An address that is not in it gets 421.
+- This PC (`127.0.0.1`) and Tailscale need no sign-in, as before.
+- Anything else gets the sign-in page for every page until it signs in. The API, the event streams and `/api/fs` (the folder lists) answer 401.
+- **The token**: on this PC, open OPTIONS → DATA → "LAN sign-in". It is hidden at first; "Show" shows it. "Copy" copies it; paste it on the other computer's sign-in page.
+- **A phone**: press "Show the QR code" there and scan it with the phone's camera. The QR code's URL is `http://<address>:<port>/signin#<token>`. The part after `#` is never sent to a server, so no log keeps it, and the sign-in page removes it from the address bar at once. Only addresses in `CRUNCH_ALLOWED_HOSTS` can be a QR code.
+- A browser that signed in stays signed in with a cookie (HttpOnly, SameSite=Strict, 400 days). The cookie's value is made from the token; it is not the token itself.
+- **Make a new one**: with a new token, the old token and every browser signed in with it no longer get in (they sign in again).
+- After 5 wrong tokens, that device waits 5 seconds. Each more wrong try doubles the wait (up to 5 minutes). 50 wrong tries from anywhere within 10 minutes make every device wait one minute.
+- The token, a new token and the QR code are only on this PC's screen (a page opened over the LAN or Tailscale does not show them).
+- The token is in `signin.json` in the data folder (0600 on Mac and Linux: only the owner can read it). It is one of the app's key files, so the AI cannot read it (its file tools and commands stop at the built-in prohibition). The server log never shows it.
+- LAN traffic is not encrypted (HTTP). Use it only on a LAN you trust. From outside, use Tailscale.
 
 ## Phone notifications (Web Push)
 
@@ -98,6 +118,7 @@ OPTIONS → ALERTS → "Phone notifications" sends a notification to that device
 | `CRUNCH_VISION` | none | `1` makes the `env` provider's model read images (for other models, use 🖼 in OPTIONS → MODELS) |
 | `CRUNCH_AUTO_APPROVE` | none | `1` skips approvals (not for high-risk commands; not recommended except in a throwaway setup of your own) |
 | `PORT` | `3939` | |
+| `HOST` | `127.0.0.1` | The address the server listens on. `0.0.0.0` also listens on the LAN (other devices sign in with the token: [Using it over your LAN](#using-it-over-your-lan-sign-in)) |
 | `CRUNCH_DATA_DIR` | `~/.crunch-code` | Where sessions and settings files are saved |
 | `CRUNCH_ALLOWED_HOSTS` | none | Hosts allowed when you open it with a Host other than `127.0.0.1` / `localhost` (comma-separated) |
 | `CRUNCH_TAILNET_USERS` | the owner of this PC's Tailscale | The accounts that can come in through Tailscale (comma-separated). Devices of other accounts get 403 |

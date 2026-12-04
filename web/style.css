@@ -450,6 +450,19 @@ body.calm .mark-swap .stab.raiding.by-gmaster .stab-raid { display: block; }
 .opt-diag-text { width: 100%; max-width: 100%; box-sizing: border-box; resize: vertical; background: var(--bg2); color: var(--ink); border: 2px solid var(--line); border-radius: 9px; padding: 8px 10px; font: 11px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden; }
 .opt-diag-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .opt-diag-said { font-size: 11px; color: var(--mint); }
+/* OPTIONS → DATA → LAN sign-in (settings.js signinRow): the state, the token (dots until "show"), the QR code */
+.opt-signin { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 14px; min-width: 0; }
+.opt-signin-state { font-size: 12px; line-height: 1.6; margin: 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.opt-signin-state.open { border-color: var(--red); color: var(--ink); }
+.opt-signin-state.closed { color: var(--dim); }
+.opt-signin-h { font: 700 12px var(--body); margin-top: 6px; }
+.opt-signin-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.opt-signin-token { flex: 1 1 220px; min-width: 0; font: 12px var(--mono); padding: 6px 8px; background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; user-select: all; color: var(--dim); }
+.opt-signin-token.shown { color: var(--ink); }
+.opt-signin-url { max-width: 100%; min-width: 0; font: 12px var(--mono); background: var(--bg2); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; }
+.opt-signin-qrimg { width: 220px; max-width: 100%; height: auto; image-rendering: pixelated; background: #fff; padding: 0; border: 2px solid var(--ink); }
+.opt-signin-cap, .opt-signin-said { font: 11px var(--mono); color: var(--dim); overflow-wrap: anywhere; }
+.opt-signin-note { font-size: 11px; color: var(--dim); line-height: 1.6; margin: 0; }
 .opt-sub { font-family: var(--body); font-size: 11px; letter-spacing: 0.1em; color: var(--dim); margin: 18px 0 8px; }
 .opt-keys { display: flex; flex-direction: column; gap: 5px; }
 .opt-key { display: flex; gap: 14px; align-items: center; font-size: 12px; }

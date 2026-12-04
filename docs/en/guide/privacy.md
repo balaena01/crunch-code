@@ -116,6 +116,7 @@ Only when started with `npm run tailnet` (`scripts/tailnet.mjs`, `server/tailnet
 - It asks this PC's `tailscale` for `status` and `serve`. When a request comes through Tailscale, it checks the other side's account with `tailscale whois`.
 - Tailscale's own traffic depends on Tailscale's settings. Nothing is opened to the internet (`tailscale funnel` is not used).
 - How to stop it: start with `npm start` (it listens on `127.0.0.1` only).
+- When opened to a LAN (`HOST=0.0.0.0`), devices other than this PC and Tailscale can use nothing until they sign in with the token ([Using it over your LAN](start.md#using-it-over-your-lan-sign-in)). Crunch Code sends the token nowhere. The QR code's URL carries it after `#`, so it does not reach the server either.
 
 ### Equipment (MCP servers)
 
@@ -131,7 +132,7 @@ Only when started with `npm run tailnet` (`scripts/tailnet.mjs`, `server/tailnet
 
 - Commands the AI runs (`run_command`, each harness's Bash and so on) can connect to outside places (for example `npm install`, `curl`). So can tools that read the web (Claude Code's WebFetch, WebSearch and so on). A skill's scripts are run by the AI as commands too.
 - How to stop it: with the permission mode (Read only, Ask), check each one in a BOSS before it runs. Stop it with prohibitions. Crunch Code itself does not connect anywhere for skills.
-- The key files in the data folder (`config.json`, `push.json`, `equipments/*/env.json`, `run/`, `browser-profiles/`) are protected by built-in prohibitions. In every mode, before the AI reads, writes, copies or removes them, a warning screen stops it. But Codex, Grok Build and Gemini CLI run read-only actions (including Codex's read-only commands such as `cat`) without asking Crunch Code, so **with these harnesses reading cannot be stopped** (writes, and commands they ask Crunch Code about, are stopped). More in [Permissions and approvals](approvals.md).
+- The key files in the data folder (`config.json`, `push.json`, `equipments/*/env.json`, `run/`, `browser-profiles/`, `signin.json`) are protected by built-in prohibitions. In every mode, before the AI reads, writes, copies or removes them, a warning screen stops it. But Codex, Grok Build and Gemini CLI run read-only actions (including Codex's read-only commands such as `cat`) without asking Crunch Code, so **with these harnesses reading cannot be stopped** (writes, and commands they ask Crunch Code about, are stopped). More in [Permissions and approvals](approvals.md).
 
 ### Outside things the screen (browser) reads
 
@@ -162,6 +163,7 @@ The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's
 | `push.json` | The Web Push keys (including the private key) and the list of devices to notify (0600) |
 | `equipments/` | Equipment settings, the values you entered (`env.json`, 0600), pictures returned by tools (`.images/`, the newest 300) |
 | `run/` | The equipment config given to a Claude Code turn (with the values you entered, 0600). Removed when the turn ends |
+| `signin.json` | The LAN sign-in token (0600). Made the first time a sign-in is needed from the LAN, or when you look at it in OPTIONS → DATA. The AI cannot read it |
 | `forge/` | The code and design of equipment you made |
 | `tool-images/` | Copies of pictures tools returned to the AI (for the LOG; the newest 400, up to 300 MB) |
 | `skills/`, `skill-links/` | Skills only for you; the links to skills made for each turn (removed when the turn ends) |

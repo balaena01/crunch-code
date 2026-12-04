@@ -116,6 +116,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 - この PC の `tailscale` に、`status`・`serve` を頼む。Tailscale 経由の要求が来たら、`tailscale whois` で相手のアカウントを確かめる。
 - Tailscale 自身の通信は、Tailscale の設定による。インターネットには出さない（`tailscale funnel` は使わない）。
 - 止め方: `npm start` で起動する（`127.0.0.1` だけで待つ）。
+- LAN に開いたとき（`HOST=0.0.0.0`）は、この PC と Tailscale 以外の端末は、トークンでサインインしないと何も使えない（[LAN から使う](start.md#lan-から使うサインイン)）。Crunch Code はトークンをどこにも送らない。QR コードの URL ではトークンを `#` のうしろに入れるので、サーバーにも送られない。
 
 ### 装備（MCP サーバー）
 
@@ -131,7 +132,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 
 - AI が動かすコマンド（`run_command`、各ハーネスの Bash など）が通信することがある（例: `npm install`、`curl`）。Web を読むツール（Claude Code の WebFetch・WebSearch など）も同じ。スキルのスクリプトも、AI がコマンドとして動かす。
 - 止め方: 許可モード（読むだけ・毎回聞く）で、動かす前に BOSS で確かめる。禁則事項で止める。Crunch Code 自身は、スキルのために通信しない。
-- データフォルダの鍵のファイル（`config.json`・`push.json`・`equipments/*/env.json`・`run/`・`browser-profiles/`）は、組み込みの禁則事項で守る。どのモードでも、AI が読む・書く・写す・消す前に警告の画面で止める。ただし Codex・Grok Build・Gemini CLI は、読むだけの操作（Codex の `cat` などの読むだけのコマンドも）を Crunch Code に聞かずに動かすので、**このハーネスでは読むのを止められない**（書き込みと、Crunch Code に聞いてくるコマンドは止める）。詳しくは [許可と承認](approvals.md)。
+- データフォルダの鍵のファイル（`config.json`・`push.json`・`equipments/*/env.json`・`run/`・`browser-profiles/`・`signin.json`）は、組み込みの禁則事項で守る。どのモードでも、AI が読む・書く・写す・消す前に警告の画面で止める。ただし Codex・Grok Build・Gemini CLI は、読むだけの操作（Codex の `cat` などの読むだけのコマンドも）を Crunch Code に聞かずに動かすので、**このハーネスでは読むのを止められない**（書き込みと、Crunch Code に聞いてくるコマンドは止める）。詳しくは [許可と承認](approvals.md)。
 
 ### 画面（ブラウザ）が読む外のもの
 
@@ -162,6 +163,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 | `push.json` | Web Push の鍵（秘密鍵を含む）と、通知する端末の一覧（0600） |
 | `equipments/` | 装備の設定、入れた値（`env.json`、0600）、ツールが返した画像（`.images/`、新しい 300 枚） |
 | `run/` | Claude Code のターンに渡す装備の設定（入れた値を含む、0600）。ターンが終わると消す |
+| `signin.json` | LAN のサインインのトークン（0600）。LAN から初めてサインインが要ったとき、または OPTIONS → DATA で見たときに作る。AI は読めない |
 | `forge/` | 作った装備のコードと設計 |
 | `tool-images/` | ツールが AI に返した画像の写し（LOG 用。新しい 400 枚・300 MB まで） |
 | `skills/`、`skill-links/` | 自分だけのスキル、ターンごとのスキルへのリンク（ターンが終わると外す） |

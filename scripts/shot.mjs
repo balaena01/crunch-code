@@ -13,6 +13,7 @@
 //   --phone           390×844, DPR 2, touch (an iPhone)        --desk  1440×900 (the default)
 //   --size <W>x<H>    another size (a desktop page). --phone, --desk and --size can be given together: one
 //                     screenshot per size, in that order
+//   --path <p>        the page's path (default "/"), e.g. "/signin" (with --query preview: the LAN sign-in page)
 //   --query <q>       the page's query string without "?", e.g. "guild=skills", "options=sound", "grimoire"
 //   --hash <h>        the page's hash without "#" (a session id); with --prompt the new session is opened
 //   --prompt <text>   first makes a session and sends this prompt (the mock model), and waits until the turn ends
@@ -64,6 +65,7 @@ export function parseArgs(argv) {
       o.sizes.push({ label: `${m[1]}x${m[2]}`, width: Number(m[1]), height: Number(m[2]), mobile: false });
     } else if (a === '--port') o.port = Number(take(i++, a));
     else if (a === '--query') o.query = take(i++, a).replace(/^\?/, '');
+    else if (a === '--path') o.path = `/${take(i++, a).replace(/^\/+/, '')}`;
     else if (a === '--hash') o.hash = take(i++, a).replace(/^#/, '');
     else if (a === '--prompt') o.prompt = take(i++, a);
     else if (a === '--click') o.clicks.push(take(i++, a));
@@ -142,7 +144,7 @@ async function main() {
       return 4;
     }
     keep.track(browser.pid, `browser (${browser.kind})`, process.platform !== 'win32');
-    const url = `${base}/${o.query ? `?${o.query}` : ''}${hash ? `#${hash}` : ''}`;
+    const url = `${base}${o.path || '/'}${o.query ? `?${o.query}` : ''}${hash ? `#${hash}` : ''}`;
     for (const size of o.sizes) {
       const page = await browser.page({ width: size.width, height: size.height, mobile: size.mobile, userAgent: size.mobile ? IPHONE : null });
       // the language is a browser setting (localStorage): set on the page's origin, then the page is opened again

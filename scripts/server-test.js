@@ -33,6 +33,7 @@ import { inflightUnitChecks, inflightServerChecks, inflightCharacterChecks, infl
 import { diagnosticsUnitChecks, diagnosticsServerChecks } from './lib/diagnostics-checks.mjs';
 import { keyFileUnitChecks, keysServerChecks } from './lib/keys-checks.mjs';
 import { permUnitChecks } from './lib/perm-checks.mjs';
+import { signinUnitChecks, signinServerChecks } from './lib/signin-checks.mjs';
 import { questionUnitChecks, questionServerChecks, questionRestartPrepare, questionRestartChecks, questionStats } from './lib/question-checks.mjs';
 import { gmUnitChecks, gmServerChecks, gmRestartChecks, gmStats } from './lib/gm-checks.mjs';
 import { restartChecks, restartStats } from './lib/restart-checks.mjs';
@@ -475,6 +476,9 @@ if (!record) {
   await keyFileUnitChecks({ check, sleep });
   // a skill session's fence on commands, EDIT's read-only commands (scripts/lib/perm-checks.mjs)
   await permUnitChecks({ check, sleep });
+  // the LAN sign-in: where a request comes from, the token, its cookie, the waits, the token file kept from the AI
+  // (scripts/lib/signin-checks.mjs)
+  await signinUnitChecks({ check });
   check((await requestApproval({ id: 'c5', tool: 'run_command', emit, scope: 'unit-always', mode: 'read', details: { risk: 'high' } })) === 'deny', 'READ mode refuses it');
   {
     // a card's answer (the card of another session, the BOSS QUEUE): allow / deny only, and never for a high-risk
@@ -2541,6 +2545,9 @@ await inflightServerChecks({ check, request, sse, sleep, tmp, dataDir });
 await diagnosticsServerChecks({ check, request, sleep, tmp });
 // ── 7l. FULL stops only on prohibitions: the key files from fake Claude Code and Codex (scripts/lib/keys-checks.mjs) ──
 await keysServerChecks({ check, request, sessionTurn, said, sleep, tmp });
+// ── 7m. the LAN sign-in: its own server opened to the LAN, asked from 127.0.0.1 and from this PC's LAN address
+// (scripts/lib/signin-checks.mjs) ──
+await signinServerChecks({ check });
 // ── 7m. the choice cards: a card from the mock, Claude Code and Codex, answered from the LOG or the input box (scripts/lib/question-checks.mjs) ──
 await questionServerChecks({ check, request, sse, sleep, tmp });
 // ── 7n. GameMaster: the session that runs the other sessions (scripts/lib/gm-checks.mjs) ──
