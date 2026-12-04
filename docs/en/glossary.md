@@ -238,6 +238,10 @@ change it here and in the guide.
 | 選択肢のカード | choice card | screen: "Choice card" |
 | 許可した / やめた / 今回だけ許した / 片づいた | Allowed / Denied / Allowed this once / Settled (answered somewhere else) | an answered chat card |
 | 1 行にたたむ / 待ち: / 広げる | fold to one line / Waiting: / Expand | GameMaster's chat cards: "Expand" makes a waiting line a full card; "Open" goes to the session |
+| TODO ｜ LOG | TODO \| LOG | GameMaster's page: the right column's tabs (LOG = the QUEST LOG) |
+| あなた待ち / 動いている / あとで | Waiting for you / Running / Later | the TODO's three groups |
+| 聞いていること | a question (GameMaster asked you) | a TODO item of kind `ask`, marked `?` |
+| 済みにする / 済みを戻す | Mark done / Mark not done | a TODO item's tick |
 | 今回だけ許す | Allow this once | prohibition warning |
 | GameMaster も止める | Stop GameMaster too | `"stopGameMaster": true` |
 | 組み込みの禁則事項 | built-in prohibition | |

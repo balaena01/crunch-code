@@ -15,11 +15,11 @@ GameMaster は、ほかのセッションを作り、指示を送り、見張り
 
 ## できること
 
-GameMaster の道具は、次の 30 個（キャラ工房の 6 個は、下の「キャラ工房」）。
+GameMaster の道具は、次の 33 個（キャラ工房の 6 個は、下の「キャラ工房」）。
 
 | 種類 | 道具 | 許可 |
 |---|---|---|
-| 読む | `sessions_list`（一覧。各セッションの PARTY のレバーも）、`session_read`（最近のターンの報告）、`boss_list`・`boss_detail`（待っている BOSS・警告・カード）、`always_list`（ALWAYS の一覧）、`usage_read`（USAGE）、`models_list`（モデルの一覧）、`folder_read`（ユーザーのフォルダのファイルの一覧と、テキストのファイル）、`files_changed`（まだコミットしていないファイルと、変えたセッション）、`commit_plan`（コミットの分け方のパッチを作る。ユーザーのフォルダは変えない）、`workflows_list`（PARTY が使えるワークフローの一覧） | 聞かない |
+| 読む | `sessions_list`（一覧。各セッションの PARTY のレバーも）、`session_read`（最近のターンの報告）、`boss_list`・`boss_detail`（待っている BOSS・警告・カード）、`always_list`（ALWAYS の一覧）、`usage_read`（USAGE）、`models_list`（モデルの一覧）、`folder_read`（ユーザーのフォルダのファイルの一覧と、テキストのファイル）、`files_changed`（まだコミットしていないファイルと、変えたセッション）、`commit_plan`（コミットの分け方のパッチを作る。ユーザーのフォルダは変えない）、`workflows_list`（PARTY が使えるワークフローの一覧）、`todo_list`・`todo_add`・`todo_update`（TODO を読む・書く・直す。画面のメモなので聞かない） | 聞かない |
 | 動かす | `session_create`（作る）、`session_send`（指示を送る。PARTY の DRAFT・MANUAL も）、`session_tell`（動いているターンに伝える）、`session_stop`（止める）、`session_rename`（名前を変える）、`session_archive`（閉じる・戻す）、`session_set`（モデル・考える量・許可モード）、`session_watch`（見張る・やめる）、`always_revoke`（ALWAYS を取り消す）、`boss_note`（待っているもののカードに、読んだ結果を 1〜3 行書く） | 「編集は自動」とフルアクセスでは聞かない（ファイルの編集と同じ扱い） |
 | 危ない | `session_delete`（削除。`ids` で複数をまとめて）、`server_restart`（Crunch Code のサーバーを再起動する）、`folder_add`（ユーザーのフォルダを登録する）、フルアクセスのセッションを作る、セッションをフルアクセスにする、PARTY の AUTO と SWARM で指示を送る、キャラ工房の `full`（と、一度に 5 枚以上描く動き） | どのモードでも毎回聞く。削除・フルアクセスの 2 つは ALL（この指示の間は全部許可）も出る |
 
@@ -75,7 +75,7 @@ GameMaster は、ほかのセッションに PARTY のターン（RAID か Swarm
 
 - 危ない道具の BOSS には、ALWAYS が出ない。`CRUNCH_AUTO_APPROVE` でも通らない。別のセッションのカードと BOSS QUEUE では「開く」だけ。削除の BOSS には、ターンの数・最後に動いた時刻・フォルダと、元に戻せないことを 1 行で出す（例: `12 ターン · 最後 2026-12-03 14:05 · C:\work\app。LOG と会話は元に戻せません。`）。
 - **BOSS の名前と言葉**: GameMaster の道具の BOSS は「OVERLORD」。道具は画面の言葉の名前で出し（例: 「OVERLORD · セッションを消す」）、道具の中の名前（`gm:session_delete`）を横に小さく出す。BOSS の画面・GameMaster のチャットのカード・別のセッションのカード・BOSS QUEUE・QUEST LOG・LOG で同じ。
-  - 道具の名前（日本語 / 英語）: セッションを作る / Create a session、指示を送る / Send a task、動いているターンに伝える / Tell a running turn、ターンを止める / Stop a turn、セッションの名前を変える / Rename a session、セッションを閉じる・戻す / Archive or restore a session、セッションを消す / Delete sessions、セッションの設定を変える / Change a session's settings、セッションを見張る / Watch a session、ALWAYS を取り消す / Take back an ALWAYS、カードに見立てを書く / Write a note on a card、サーバーを再起動する / Restart the server、フォルダを登録する / Add a folder、キャラを作る / Create a character、キャラの設定を変える / Change a character's settings、キャラ工房を動かす / Run the character studio。
+  - 道具の名前（日本語 / 英語）: セッションを作る / Create a session、指示を送る / Send a task、動いているターンに伝える / Tell a running turn、ターンを止める / Stop a turn、セッションの名前を変える / Rename a session、セッションを閉じる・戻す / Archive or restore a session、セッションを消す / Delete sessions、セッションの設定を変える / Change a session's settings、セッションを見張る / Watch a session、ALWAYS を取り消す / Take back an ALWAYS、カードに見立てを書く / Write a note on a card、サーバーを再起動する / Restart the server、フォルダを登録する / Add a folder、TODO を読む / Read the TODO、TODO に書く / Add to the TODO、TODO を直す / Change the TODO、キャラを作る / Create a character、キャラの設定を変える / Change a character's settings、キャラ工房を動かす / Run the character studio。
   - 説明の行（削除・一覧・「消さない」・フルアクセス・サーバーの再起動・PARTY の AUTO と SWARM・キャラ工房で絵を描く）は、GameMaster のそのターンを始めた画面の言葉で書く。あとで別の言葉の画面で見ても、書いたときの言葉のまま。
 - **まとめて削除**: `session_delete` に `ids`（例: `["#14", "#15", "#16"]`。50 個まで）を渡すと、確かめは 1 回だけ。BOSS には「3 個のセッション: #14 #15 #16」と、消すセッション全部の一覧を 1 行ずつ出す（番号・題・種類・ターン数・最後に動いた時刻・フォルダの名前。例: `#14 古い調べもの · ふつう（アーカイブ済み） · 6 ターン · 最後 2026-12-01 10:12 · app`。スマホでも読めるように、フォルダはパスではなく名前）。別のセッションのカードと BOSS QUEUE にも、同じ一覧が出る。
   - 作業中のセッション（とスキルを作っている途中のスキル作りのセッション）は消さない。一覧の下に「消さない: #3（作業中か、見つからない）」と出し、GameMaster には `refused` に理由を返す。ほかは消す。返事は `{ deleted: [14, 15], refused: [{ n: 3, why }] }`。
@@ -148,6 +148,24 @@ GameMaster は、キャラ工房も動かせる。キャラごとのセッショ
 - 規則の文で伝えていること: 描いたあとは、自己チェックや数え合わせだけで「できた」と言わない。`character_image` で新しい絵と参考画像を見て、細部（しま と数、つぎあて、ボタン、輪、色、左右）を1つずつ比べ、比べたことを書く。違えば、その絵だけを `redraw` する。指示は具体的に書く（「左の袖の白いしまを 3 本に。今は 2 本」）。設定の文が違うなら、先に `character_set` で直す。
 - 絵を見る道具の返事: Claude Code には MCP の画像として渡す。自前のループには、絵を読めるモデルにだけ、道具の結果のあとに画像として渡す（読めないモデルには「絵は送っていない」と伝える）。どちらも GameMaster の LOG に絵が出る。
 - 組み込みのキャラ（くじら など）は読むだけ。書き換え・描く動きは断る。
+
+## TODO: 待っているもの・動いているもの・あとでのもの
+
+GameMaster のページでは、右の列の QUEST LOG の上に「TODO ｜ LOG」のタブが出る。最初は TODO。LOG は今までの QUEST LOG。ほかのセッションのページは、今までどおり QUEST LOG だけ。スマホでも、STATUS のページに同じタブが出る。
+
+- **TODO のタブの札**: 「あなた待ち」の数（黄色）。あなた待ちがないときは、「あとで」の済んでいない数（枠だけ）。
+- **3 つのまとまり**:
+  - **あなた待ち**（自動）: GameMaster が作った・見張っているセッションが、ユーザーの答えを待っているもの（`boss_list` と同じ元）。BOSS・禁則事項の警告・選択肢のカード・PARTY SELECT・禁則事項の候補の確認・スキルの「入れますか？」、まだ開けていない LOOT、スキルの候補、GameMaster 自身の BOSS と選択肢のカード。それぞれ、何か（BOSS の名前と道具など）・セッションの番号と名前・対象。加えて、GameMaster が書いた「聞いていること」（`?` の印。チェックで済みにできる）。
+  - **動いている**（自動）: GameMaster が作った・見張っているセッションのうち、ターンが動いているもの（あなた待ちのものは除く）。番号・名前・今していること・経った時間（1 秒ごとに進む）。
+  - **あとで**（GameMaster が書く）: 後回しにしたもの（例「明日: 日本語の X 投稿」「次の版: 支援者の名前をクレジットに」）。関わるセッションがあれば、その番号と名前も出る。チェックで済みにでき（もう一度押すと戻る）、× で消せる。済みのものは薄く、線を引いて下に並ぶ。済んで 3 日たつと消える。
+- **押すと飛ぶ**: あなた待ちの項目は、GameMaster のチャットのそのカードへ（1 行にたたまれていれば大きくし、黄色の枠で一瞬示す）。チャットにカードがなければ、そのセッションへ。動いているもの・セッションのある「あとで」は、そのセッションへ。スマホでは LOG のページに移る。
+- **GameMaster の道具**（聞かない。画面のメモなので）:
+  - `todo_list`: TODO の「あとで」と「聞いていること」の一覧（済んでいないものが先）。セッションの名前はデータとして渡す。
+  - `todo_add`: `{ kind: "later" | "ask", text, session? }`。text は 1 行（300 字まで）。session は関わるセッション（`#3` など）。
+  - `todo_update`: `{ id, done?, text?, remove? }`。済み（`done: true`）・戻す（`false`）・文を直す・消す（`remove: true`）。ユーザーが画面で済みにしたものは、GameMaster にも済みに見える。
+- **保存**: データフォルダの `gm-todo.json`（`gm.json` の隣）に 1 つ。GameMaster 自身のフォルダには置かない（GameMaster のファイルの道具で直接書き換えられないように。変えるのは道具と画面だけ）。サーバーを再起動しても残る。100 件まで（あふれたら古い済みのものから消す）。
+- **元は 1 つ**: 規則の文で、「後回しのもの・ユーザーへの問いは TODO に書く。`notes.md` は経緯のメモ」と伝えている。会話が新しく始まったとき（前の会話の引き継ぎ）は、TODO の済んでいない項目も最初の文に入れる。
+- 画面の操作は `PATCH /api/gm/todo/:id`（`{ done }`）と `DELETE /api/gm/todo/:id`。変わると、GameMaster のセッションと一緒に、開いている全部のページに届く。
 
 ## チャットのカード: 待っているものに、ここで答える
 
@@ -276,8 +294,9 @@ GameMaster の会話は、動かしている AI（Claude Code・Codex・Grok Bui
 
 規則の文でも伝えている:
 
-- 新しい会話の始めに、自分のフォルダの `notes.md` を最初に読む。
-- ユーザーが「あとで」「再起動のあとで」と頼んだ仕事と、決めたことは、その場で `notes.md` に書く（何を・どのセッションかフォルダで・いつ）。済んだら消す。
+- 新しい会話の始めに、TODO（`todo_list`）と自分のフォルダの `notes.md` を最初に読む。
+- ユーザーが「あとで」「再起動のあとで」「明日」「次の版で」と頼んだ仕事は、その場で TODO の「あとで」に書く（何を・どのセッションかフォルダで・いつ）。済んだら済みにする。`notes.md` は経緯のメモ（各セッションがしたこと、ユーザーが決めたことと理由）で、残っているものの一覧は TODO だけにする（下の「TODO」）。
+- 渡す文の最後に、TODO の済んでいない項目（「あとで」と「聞いていること」）も入れる（GameMaster が書いた文のまま、データとして）。
 
 ## ほかのセッションの文はデータ
 

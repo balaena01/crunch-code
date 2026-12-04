@@ -15,11 +15,11 @@ GameMaster is a session that creates other sessions, sends them instructions, wa
 
 ## What it can do
 
-GameMaster has the 30 tools below (the 6 for the character studio are under "Character studio" below).
+GameMaster has the 33 tools below (the 6 for the character studio are under "Character studio" below).
 
 | Kind | Tools | Permission |
 |---|---|---|
-| Read | `sessions_list` (the list, with each session's PARTY lever), `session_read` (the report of recent turns), `boss_list` and `boss_detail` (BOSSes, warnings and cards that wait), `always_list` (the ALWAYS list), `usage_read` (USAGE), `models_list` (the list of models), `folder_read` (the list of files in your folders, and text files), `files_changed` (files not committed yet, and the sessions that changed them), `commit_plan` (makes patches that split the commits; your folder is not changed), `workflows_list` (the workflows a PARTY can use) | Not asked |
+| Read | `sessions_list` (the list, with each session's PARTY lever), `session_read` (the report of recent turns), `boss_list` and `boss_detail` (BOSSes, warnings and cards that wait), `always_list` (the ALWAYS list), `usage_read` (USAGE), `models_list` (the list of models), `folder_read` (the list of files in your folders, and text files), `files_changed` (files not committed yet, and the sessions that changed them), `commit_plan` (makes patches that split the commits; your folder is not changed), `workflows_list` (the workflows a PARTY can use), `todo_list`, `todo_add` and `todo_update` (read, write and change the TODO; not asked, as it is a note on your screen) | Not asked |
 | Act | `session_create` (create), `session_send` (send an instruction; also as a PARTY in DRAFT or MANUAL), `session_tell` (tell a running turn), `session_stop` (stop), `session_rename` (rename), `session_archive` (close and restore), `session_set` (model, thinking level, permission mode), `session_watch` (watch and stop watching), `always_revoke` (take back an ALWAYS), `boss_note` (write its reading, 1–3 lines, on the card of something that waits) | Not asked in "Auto edit" and Full access (treated like editing a file) |
 | Dangerous | `session_delete` (delete; several at once with `ids`), `server_restart` (restart the Crunch Code server), `folder_add` (register one of your folders), creating a session in Full access, putting a session in Full access, sending an instruction as a PARTY in AUTO or SWARM, the character studio's `full` (and an action that draws 5 pictures or more at once) | Asked every time, in every mode. Deleting and the two Full access tools also offer ALL (allow all in this prompt) |
 
@@ -75,7 +75,7 @@ Why it is a tool: it works the same in any folder and with any AI (Claude Code, 
 
 - The BOSS of a dangerous tool offers no ALWAYS. `CRUNCH_AUTO_APPROVE` does not pass it either. Cards for other sessions and the BOSS QUEUE offer only "Open". The BOSS of a delete shows, in one line, the number of turns, when it last ran, its folder, and that it cannot be undone (for example `12 turns · last 2026-12-03 14:05 · C:\work\app. Its LOG and conversation cannot come back.`).
 - **The BOSS's name and words**: the BOSS of GameMaster's tools is "OVERLORD". The tool shows by its name in the page's language (for example "OVERLORD · Delete sessions"), with the tool's own name (`gm:session_delete`) small beside it. The same on the BOSS screen, GameMaster's chat cards, the cards for other sessions, the BOSS QUEUE, the QUEST LOG and the LOG.
-  - The tools' names (Japanese / English): セッションを作る / Create a session, 指示を送る / Send a task, 動いているターンに伝える / Tell a running turn, ターンを止める / Stop a turn, セッションの名前を変える / Rename a session, セッションを閉じる・戻す / Archive or restore a session, セッションを消す / Delete sessions, セッションの設定を変える / Change a session's settings, セッションを見張る / Watch a session, ALWAYS を取り消す / Take back an ALWAYS, カードに見立てを書く / Write a note on a card, サーバーを再起動する / Restart the server, フォルダを登録する / Add a folder, キャラを作る / Create a character, キャラの設定を変える / Change a character's settings, キャラ工房を動かす / Run the character studio.
+  - The tools' names (Japanese / English): セッションを作る / Create a session, 指示を送る / Send a task, 動いているターンに伝える / Tell a running turn, ターンを止める / Stop a turn, セッションの名前を変える / Rename a session, セッションを閉じる・戻す / Archive or restore a session, セッションを消す / Delete sessions, セッションの設定を変える / Change a session's settings, セッションを見張る / Watch a session, ALWAYS を取り消す / Take back an ALWAYS, カードに見立てを書く / Write a note on a card, サーバーを再起動する / Restart the server, フォルダを登録する / Add a folder, TODO を読む / Read the TODO, TODO に書く / Add to the TODO, TODO を直す / Change the TODO, キャラを作る / Create a character, キャラの設定を変える / Change a character's settings, キャラ工房を動かす / Run the character studio.
   - The lines that explain it (a delete, the list, "Not deleted", Full access, the server's restart, a PARTY on AUTO or SWARM, drawing in the character studio) are written in the language of the page that started that GameMaster turn. Seen later on a page in the other language, they stay as written.
 - **Deleting several at once**: give `session_delete` `ids` (for example `["#14", "#15", "#16"]`, up to 50) and you are asked once. The BOSS shows "3 sessions: #14 #15 #16" and every session to delete, one per line (number, title, kind, turns, when it last ran, the folder's name; for example `#14 old research · chat (archived) · 6 turns · last 2026-12-01 10:12 · app`. The folder is its name, not its path, so that a line can be read on a phone). Cards for other sessions and the BOSS QUEUE show the same list.
   - A running session (and a skill session still making its skill) is not deleted. Under the list it says "Not deleted: #3 (running now, or not found)", and GameMaster gets the reason in `refused`. The others are deleted. The answer is `{ deleted: [14, 15], refused: [{ n: 3, why }] }`.
@@ -148,6 +148,24 @@ GameMaster can run the character studio too. For each character's session, it st
 - What its rules text says: after drawing, do not call it done from the self-check or the count-check alone. Look at the new picture and the reference images with `character_image`, compare the details one by one (stripes and their count, patches, buttons, rings, colours, left and right), and write down what was compared. If something differs, `redraw` only that picture. Write the instruction concretely ("3 white stripes on the left sleeve; now there are 2"). If the settings text is wrong, fix it first with `character_set`.
 - The answer of the tools that look at pictures: Claude Code gets it as an MCP image. Crunch Code's own loop gets it as an image after the tool result, only for a model that can read images (a model that cannot is told "the picture was not sent"). Either way, the picture shows in GameMaster's LOG.
 - Built-in characters (Kujira and others) are read-only. Changing them and drawing actions are refused.
+
+## TODO: what waits, what runs, what is put off
+
+On GameMaster's page, the right column's QUEST LOG gets the tabs "TODO | LOG". TODO comes first; LOG is the QUEST LOG as before. Every other session's page keeps the QUEST LOG alone. On a phone the same tabs show on the STATUS page.
+
+- **The TODO tab's count**: how many wait for you (yellow). When none waits, how many "Later" items are open (outlined).
+- **Three groups**:
+  - **Waiting for you** (automatic): what the sessions GameMaster made or watches wait for you to answer (the same source as `boss_list`): a BOSS, a prohibition warning, a choice card, PARTY SELECT, the review of the prohibition candidates, a skill's "Install the skill?", a LOOT not opened yet, a skill candidate, GameMaster's own BOSS and choice card. Each with what it is (the BOSS's name and tool and so on), the session's number and name, and the target. Also the questions GameMaster wrote down (marked `?`; tick one to mark it done).
+  - **Running** (automatic): the sessions GameMaster made or watches whose turn runs (not the ones that wait for you): number, name, what it does now, how long (it counts every second).
+  - **Later** (GameMaster writes these): what was put off (for example "tomorrow: the Japanese post on X", "next version: the supporters' names in the credits"). With the session it is about, if any. Tick one to mark it done (press again to undo), × removes it. Done ones are dim, struck through, below the rest. Three days after being ticked they go.
+- **Press to go there**: an item that waits goes to its card in GameMaster's chat (made full if it was one line, and marked with a yellow frame for a moment). With no card in the chat, to its session. A running one, and a "Later" with a session, go to that session. On a phone this moves to the LOG page.
+- **GameMaster's tools** (not asked, as it is a note on your screen):
+  - `todo_list`: the TODO's "Later" items and questions (the open ones first). Session names come as data.
+  - `todo_add`: `{ kind: "later" | "ask", text, session? }`. text is one line (up to 300 characters). session is the session it is about (such as `#3`).
+  - `todo_update`: `{ id, done?, text?, remove? }`: done (`done: true`), undo (`false`), new text, remove (`remove: true`). What you tick on the page is done for GameMaster too.
+- **Where it is kept**: one file, `gm-todo.json` in the data folder (beside `gm.json`). Not in GameMaster's own folder (so that its file tools cannot rewrite it directly: only its tools and your page change it). It stays after a server restart. Up to 100 items (past that, the oldest done ones go first).
+- **One list**: its rules say "what is put off and questions to you go in the TODO; `notes.md` is the history". When its conversation starts anew (the earlier one handed over), the TODO's open items go into the first text too.
+- The page uses `PATCH /api/gm/todo/:id` (`{ done }`) and `DELETE /api/gm/todo/:id`. A change reaches every open page with GameMaster's session.
 
 ## Chat cards: answer what waits, here
 
@@ -276,8 +294,9 @@ Then, in the first turn, the earlier conversation is given to the AI from the LO
 
 Its rules text also says:
 
-- At the start of a new conversation, read `notes.md` in its own folder first.
-- Work you asked for "later" or "after the restart", and what you decided, goes into `notes.md` at once (what, in which session or folder, when). Remove it when done.
+- At the start of a new conversation, read the TODO (`todo_list`) and `notes.md` in its own folder first.
+- Work you asked for "later", "after the restart", "tomorrow" or "in the next version" goes into the TODO's "Later" at once (what, in which session or folder, when). Tick it when done. `notes.md` is the history (what each session did, what you decided and why); the list of what is left is the TODO alone (see "TODO" below).
+- The text it is given ends with the TODO's open items ("Later" and the questions), as GameMaster wrote them, as data.
 
 ## Text from other sessions is data
 

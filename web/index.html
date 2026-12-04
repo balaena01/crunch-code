@@ -88,8 +88,10 @@
         <!-- narrower computers (mobile.js is-narrow): くじら and COMBO are moved in here -->
         <div class="side-row" id="side-row"></div>
         <section class="panel quest-panel">
-          <div class="panel-title"><span>QUEST LOG</span></div>
+          <!-- GameMaster's page: TODO | LOG tabs instead of the title (web/js/gm-todo.js) -->
+          <div class="panel-title"><span id="quest-title">QUEST LOG</span><span class="qtabs" id="qtabs" role="tablist" hidden><button type="button" role="tab" class="qtab" data-tab="todo">TODO<b class="qtab-n" hidden></b></button><button type="button" role="tab" class="qtab" data-tab="log">LOG</button></span></div>
           <ol id="quest" class="quest"></ol>
+          <div id="todo" class="todo" hidden></div>
         </section>
       </aside>
     </main>

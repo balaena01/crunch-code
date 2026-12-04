@@ -131,7 +131,7 @@ export function noticeLine(x) {
 export const noticeLines = (items) => (Array.isArray(items) ? items.map(noticeLine).filter(Boolean) : []);
 
 // a GameMaster tool's LOG line: what it did, in a few words ("指示を送った · #3")
-export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'boss_note', 'files_changed', 'commit_plan', 'workflows_list', 'folder_add', 'server_restart', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image', 'character_create', 'character_set', 'character_run']);
+export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'boss_note', 'files_changed', 'commit_plan', 'workflows_list', 'folder_add', 'todo_list', 'todo_add', 'todo_update', 'server_restart', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image', 'character_create', 'character_set', 'character_run']);
 export function gmToolLabel(name, args) {
   if (!GM_TOOLS.has(name)) return null;
   let a = {};
@@ -153,6 +153,6 @@ export function gmToolLabel(name, args) {
   const plan = name === 'commit_plan' ? [String(a.folder || '').split(/[\\/]/).filter(Boolean).pop() || '', Array.isArray(a.commits) ? String(a.commits.length) : ''].filter(Boolean).join(' · ') : '';
   // folder_add: the folder's name ("フォルダを登録した · my-app"); workflows_list: the folder it listed
   const last = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || '';
-  const what = name === 'folder_read' ? String(a.path || a.folder || '').slice(0, 60) : name === 'files_changed' ? String(a.folder || '').slice(0, 60) : name === 'folder_add' ? last(a.path).slice(0, 60) : name === 'workflows_list' ? last(a.folder).slice(0, 60) : plan;
+  const what = name === 'folder_read' ? String(a.path || a.folder || '').slice(0, 60) : name === 'files_changed' ? String(a.folder || '').slice(0, 60) : name === 'folder_add' ? last(a.path).slice(0, 60) : name === 'workflows_list' ? last(a.folder).slice(0, 60) : name === 'todo_add' ? String(a.text || '').slice(0, 60) : plan;
   return `${t(`gmaster.tool.${name}`)}${target ? ` · ${target}` : a.title ? ` · ${a.title}` : what ? ` · ${what}` : ''}`;
 }

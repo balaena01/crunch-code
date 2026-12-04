@@ -48,6 +48,11 @@ export const DEFS = [
   { name: 'session_create', level: 'normal', description: "Create a session. folder: one of the user's folders (OPTIONS → FOLDERS; default: the user's default folder; never your own folder). permission: read, ask, edit (default edit), or full (the user is asked first). It does not start a turn: send it a task with session_send. party: its PARTY lever from the start (see session_send); it starts nothing.", properties: { title: str, folder: str, model: { type: 'string', description: 'A model ref from models_list (default: yours).' }, effort: str, permission: { type: 'string', enum: PERMS }, party } },
   { name: 'session_send', level: 'normal', description: "Send a task to a session: it starts a turn now, or waits in its queue when a turn runs (a task with party starts only when no turn runs). You watch it from now on. Without party, the turn is what the session's PARTY lever says (sessions_list shows it: none is a normal turn).", properties: { id, text: { type: 'string', description: 'The task, complete (see your rules on what a task says).' }, party }, required: ['id', 'text'] },
   { name: 'folder_add', level: 'danger', description: "Register a folder as one of the user's folders (OPTIONS → FOLDERS), the same as the user does there: then session_create can make sessions in it and folder_read can read it at once; your own file tools get it from your next turn. Use it only when the user asks for work in a folder that is not registered yet, with the folder the user named. Never register a wide folder on your own (a drive, the home folder, a folder that holds many projects). The user is asked first, every time. Refused: a path that is not there or not a folder, a drive's top, the home folder, the system's folders (Windows, Program Files…), Crunch Code's data folder and what is in it or holds it, your own folder. A folder already registered is not asked again (already: true).", properties: { path: { type: 'string', description: 'The folder\'s full path (as the user gave it).' } }, required: ['path'] },
+  // its TODO (server/gm/todo.js): a list on the user's screen beside its chat. Writing it asks nothing (level read: it
+  // changes nothing of the user's)
+  { name: 'todo_list', level: 'read', description: "Your TODO, the one list of what is left, shown to the user beside your chat: later (things put off: \"tomorrow\", \"after the restart\", \"next version\") and ask (questions you asked the user and wait on). Each: id, kind, text, session, done. The open ones first. (What the sessions wait for and what runs are shown there too, read from the sessions: you do not write those.)", properties: {} },
+  { name: 'todo_add', level: 'read', description: 'Add an item to your TODO: kind later (something put off; say what, for which session or folder, and when) or ask (a question you asked the user and wait on). session: the session it is about, if any (the user can press the item to go there).', properties: { kind: { type: 'string', enum: ['later', 'ask'] }, text: { type: 'string', description: 'One line, up to 300 characters.' }, session: { type: 'string', description: 'A session id or "#3" (optional).' } }, required: ['kind', 'text'] },
+  { name: 'todo_update', level: 'read', description: 'Change one TODO item: done true when it is done or answered (the user can tick it too), done false to open it again, new text, or remove true to take it off.', properties: { id: { type: 'string', description: 'The item id from todo_list or todo_add.' }, done: { type: 'boolean' }, text: str, remove: { type: 'boolean' } }, required: ['id'] },
   { name: 'workflows_list', level: 'read', description: "The saved workflows a PARTY can follow in one of the user's folders: fixed phases of tasks, with {{objective}} replaced by your task. Each: id (for session_send's party.workflow), title, description, where it is kept (global: for every folder, in the user's data folder; project: in that folder's repository, .crunch-code/workflows/*.json, read only), its phases with the type and title of each task. A project workflow works only for a session in that folder's repository. Without folder: the user's default folder.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." } } },
   { name: 'session_tell', level: 'normal', description: "Add words to a session's running turn (it reads them at its next step).", properties: { id, text: str }, required: ['id', 'text'] },
   { name: 'session_stop', level: 'normal', description: "Stop a session's running turn.", properties: { id }, required: ['id'] },
@@ -719,6 +724,48 @@ export function handlers(deps) {
     usage_read: async () => ok(typeof deps.usage === 'function' ? deps.usage() : [], 'usage'),
 
     models_list: async () => ok(settings.models().map((m) => ({ ref: m.ref, label: m.label, ready: !!m.ready, ...(m.efforts ? { efforts: m.efforts } : {}), ...(m.provider === 'harness' ? { harness: m.providerLabel } : {}) })), 'models'),
+
+    // its TODO (host.todo, server/gm/todo.js). A session's title comes back as data
+    todo_list: async () => {
+      if (!host.todo) return fail('The TODO is not available here.');
+      const items = host.todo.list().map((x) => {
+        const s = x.sessionId ? store.sessions.get(x.sessionId) : null;
+        return { id: x.id, kind: x.kind, text: x.text, ...(x.sessionId ? { session: s ? `#${s.seq} ${s.title}` : 'deleted' } : {}), done: !!x.done, by: x.by || 'gm' };
+      });
+      return ok(data(items), `${items.filter((x) => !x.done).length} open`);
+    },
+
+    todo_add: async (a = {}) => {
+      if (!host.todo) return fail('The TODO is not available here.');
+      let sessionId = null;
+      if (a.session != null && String(a.session).trim()) {
+        const f = find(a.session);
+        if (f.err) return fail(f.err);
+        sessionId = f.s.id;
+      }
+      try {
+        const x = host.todo.add({ kind: String(a.kind || ''), text: a.text, sessionId });
+        return ok({ id: x.id, kind: x.kind, text: x.text }, `${x.kind} added`);
+      } catch (err) {
+        return fail(err.message);
+      }
+    },
+
+    todo_update: async (a = {}) => {
+      if (!host.todo) return fail('The TODO is not available here.');
+      const id = String(a.id || '').trim();
+      if (!host.todo.get(id)) return fail(`No TODO item "${short(id, 20)}". Read todo_list for the ids.`);
+      if (a.remove === true) {
+        host.todo.remove(id);
+        return ok({ id, removed: true }, 'removed');
+      }
+      try {
+        const x = host.todo.update(id, { ...(a.text != null ? { text: a.text } : {}), ...(a.done != null ? { done: !!a.done } : {}) });
+        return ok({ id: x.id, kind: x.kind, text: x.text, done: x.done }, x.done ? 'done' : 'changed');
+      } catch (err) {
+        return fail(err.message);
+      }
+    },
 
     // one more of the user's folders (OPTIONS → FOLDERS), the same way the user adds one (settings.addWorkspace; the
     // user's default folder stays). Refused before asking: see folderRefusal. Asked every time (danger), with what the

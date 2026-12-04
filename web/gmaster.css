@@ -228,6 +228,55 @@ html.is-mobile .m-menu .gmaster-tab { width: auto; margin: 0; }
 /* a line just made a full card: it takes no press for 0.8 s */
 .gmc.waking :is(.gmc-body, .gmc-acts) { pointer-events: none; }
 html.is-mobile .gmc-fold { min-height: 36px; }
+/* ── its TODO (web/js/gm-todo.js): on its page the QUEST LOG's title becomes the tabs TODO | LOG ── */
+#quest-title[hidden], .qtabs[hidden] { display: none; }
+.qtabs { display: inline-flex; gap: 2px; padding: 0 4px !important; pointer-events: auto; }
+.qtab { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; background: none; border: 0; border-bottom: 2px solid transparent; font: 16px/1.1 var(--display); letter-spacing: 0.1em; color: var(--dim); cursor: pointer; }
+.qtab.on { color: var(--ink); border-bottom-color: var(--ink); }
+.qtab:hover { color: var(--ink); }
+.qtab:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+/* the count: what waits for you, in yellow; else how many are put off, outlined */
+.qtab-n { padding: 0 5px; border: 1px solid var(--line); font: 700 11px/1.4 var(--mono); letter-spacing: 0; color: var(--ink2); }
+.qtab-n.need { background: var(--lemon); border-color: var(--lemon); color: var(--on); }
+.qtab-n[hidden] { display: none; }
+/* (hidden wins over the phone's display: flex of the QUEST LOG, style.css html.is-mobile .quest) */
+.quest[hidden], .todo[hidden] { display: none !important; }
+.todo { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 12px 10px; font: 12px/1.45 var(--body); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.todo-h { display: flex; align-items: baseline; gap: 8px; margin: 10px 0 4px; font: 11px var(--mono); letter-spacing: 0.08em; color: var(--dim); }
+.todo-h:first-child { margin-top: 0; }
+.todo-h.need { color: var(--lemon); }
+.todo-hn { font-weight: 700; color: inherit; }
+.todo-none { margin: 0 0 2px 4px; font-size: 11px; color: var(--dim); }
+/* an item read from the sessions: one row, pressing it goes to its card or session */
+.todo-row { display: flex; align-items: flex-start; gap: 7px; width: 100%; min-width: 0; padding: 4px 6px; margin: 1px 0; background: none; border: 1px solid transparent; border-left: 3px solid var(--line); color: var(--ink); text-align: left; cursor: pointer; }
+.todo-row:hover { border-color: var(--line); border-left-color: var(--ink2); background: var(--panel2); }
+.todo-row.high { border-left-color: var(--red); }
+.todo-ic { flex: none; width: 14px; height: 14px; margin-top: 2px; display: inline-flex; }
+.todo-ic svg { width: 100%; height: 100%; }
+.todo-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.todo-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.todo-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--mono); color: var(--ink2); }
+.todo-time { flex: none; font: 11px var(--mono); color: var(--lemon); }
+/* an item GameMaster wrote (later, ask): tick it, remove it */
+.todo-memo { display: flex; align-items: flex-start; gap: 7px; min-width: 0; padding: 3px 6px; margin: 1px 0; border-left: 3px solid var(--line); }
+.todo-memo.ask { border-left-color: var(--lemon); }
+.todo-tick { flex: none; width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--lemon); cursor: pointer; }
+.todo-text { flex: 1; min-width: 0; padding: 0; background: none; border: 0; color: var(--ink); font: inherit; text-align: left; overflow-wrap: anywhere; }
+button.todo-text { cursor: pointer; }
+button.todo-text:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
+.todo-q { margin-right: 5px; color: var(--lemon); }
+.todo-ses { color: var(--dim); font: 11px var(--mono); }
+.todo-del { flex: none; width: 22px; height: 20px; padding: 0; background: none; border: 1px solid transparent; color: var(--dim); font: 14px/1 var(--mono); cursor: pointer; }
+.todo-del:hover { border-color: var(--line); color: var(--ink); }
+.todo-memo.done .todo-text { color: var(--dim); text-decoration: line-through; }
+/* a card shown from the TODO: marked for a moment */
+.gmc.flash { animation: gmc-flash 1.2s ease-out; }
+@keyframes gmc-flash { 0%, 30% { box-shadow: 0 0 0 3px var(--lemon); } 100% { box-shadow: 0 0 0 0 transparent; } }
+@media (prefers-reduced-motion: reduce) { .gmc.flash { animation: none; outline: 2px solid var(--lemon); } }
+html.is-mobile .todo-row, html.is-mobile .todo-memo { min-height: 36px; }
+html.is-mobile .todo-tick { width: 20px; height: 20px; }
+html.is-mobile .todo-del { width: 32px; height: 32px; }
+
 /* GameMaster's reading on the session's own BOSS (main.js paintGmNote) */
 .enc-gmnote { flex: none; padding: 3px 8px; border-left: 3px solid var(--lemon); font: 12px/1.5 var(--body); color: var(--ink); overflow-wrap: anywhere; }
 .enc-gmnote[hidden] { display: none; }

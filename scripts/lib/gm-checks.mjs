@@ -190,6 +190,39 @@ export async function gmUnitChecks({ check }) {
     const b = carry({ data: {}, secrets: () => [] }, big, 'lost');
     c(b && b.count < b.total && b.total === 80 && /answer 39 /.test(b.text) && !/ask 0 /.test(b.text) && /could not be resumed/.test(b.text) && /older ones are left out/.test(b.text), `newest first up to the budget, oldest first in the text (${b && b.count} of ${b && b.total})`);
     c(carry({ data: { resetAt: 99999 }, secrets: () => [] }, s, 'new') === null, 'nothing since "start over": nothing is given');
+    // its TODO's open items go in too (the ticked ones do not), as data
+    const TD = await import('../../server/gm/todo.js');
+    const tfile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-todo-')), 'gm-todo.json');
+    const todo = new TD.GmTodo(tfile);
+    const a1 = todo.add({ kind: 'later', text: 'tomorrow: the Japanese post' });
+    todo.add({ kind: 'ask', text: 'which model for #3?' });
+    const a3 = todo.add({ kind: 'later', text: 'already done thing' });
+    todo.update(a3.id, { done: true });
+    const w = carry({ data: { resetAt: 2000 }, secrets: () => [], todo }, s, 'new');
+    c(w && new RegExp(`- \\[later\\] ${a1.id}: tomorrow: the Japanese post`).test(w.text) && /- \[ask\] t[0-9a-f]{6}: which model for #3\?/.test(w.text) && !/already done thing/.test(w.text) && /Your TODO: 2 open/.test(w.text) && /your TODO as you wrote it/.test(w.text), `a new conversation gets its TODO's open items too, as data (${J(w && w.text.slice(-260))})`);
+    fs.rmSync(path.dirname(tfile), { recursive: true, force: true });
+  });
+
+  await part(c, 'its TODO: kept in a file, the open ones first, ticked and removed', async () => {
+    const TD = await import('../../server/gm/todo.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-todo-'));
+    const file = path.join(dir, 'gm-todo.json');
+    let told = 0;
+    const a = new TD.GmTodo(file, () => told++);
+    const x1 = a.add({ kind: 'later', text: '  next   version:\n the supporters  ' });
+    const x2 = a.add({ kind: 'ask', text: 'Japanese or English?', sessionId: 'abc' });
+    a.update(x1.id, { done: true });
+    let bad = '';
+    try {
+      a.add({ kind: 'note', text: 'x' });
+    } catch (err) {
+      bad = err.message;
+    }
+    const b = new TD.GmTodo(file); // (as after a restart: read from the file)
+    const v = b.view();
+    c(x1.text === 'next version: the supporters' && v.length === 2 && v[0].id === x2.id && v[0].sessionId === 'abc' && v[1].id === x1.id && v[1].done === true && told === 3 && /kind is later or ask/.test(bad), `kept in its file (read again as after a restart), the open ones first, one line each, two kinds only, each change told (${J(v.map((x) => [x.kind, x.done]))}, ${told})`);
+    c(b.remove(x2.id) && !b.remove(x2.id) && new TD.GmTodo(file).view().length === 1 && b.update('nope', { done: true }) === null, 'removed for good; an unknown id changes nothing');
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   await part(c, 'commit_plan: change blocks, whose they are, a split into commits', async () => {
@@ -292,9 +325,9 @@ export async function gmUnitChecks({ check }) {
   });
 
   await part(c, 'tools and levels', async () => {
-    const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'files_changed', 'commit_plan', 'workflows_list', 'characters_list', 'character_read', 'character_image'];
-    c(T.NAMES.size === 30 && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.server_restart === 'danger' && T.LEVEL.folder_add === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && T.LEVEL.boss_note === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `30 tools; the reads (commit_plan too: it writes in its own folder only) ask nothing, delete, the server's restart and adding a folder are dangerous, a note on a card and the studio's changes ask as the mode says (${J(T.LEVEL)})`);
-    c(T.MCP_TOOLS.length === 30 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
+    const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'files_changed', 'commit_plan', 'workflows_list', 'todo_list', 'todo_add', 'todo_update', 'characters_list', 'character_read', 'character_image'];
+    c(T.NAMES.size === 33 && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.server_restart === 'danger' && T.LEVEL.folder_add === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && T.LEVEL.boss_note === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `33 tools; the reads (commit_plan too: it writes in its own folder only; the TODO's: a list on the user's screen) ask nothing, delete, the server's restart and adding a folder are dangerous, a note on a card and the studio's changes ask as the mode says (${J(T.LEVEL)})`);
+    c(T.MCP_TOOLS.length === 33 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
     const send = T.MCP_TOOLS.find((x) => x.name === 'session_send');
     const pm = send && send.inputSchema.properties.party;
     c(pm && J(pm.properties.mode.enum) === J(['draft', 'auto', 'manual', 'swarm', 'off']) && pm.required.includes('mode') && T.MCP_TOOLS.find((x) => x.name === 'session_create').inputSchema.properties.party, `session_send and session_create take party { mode: draft | auto | manual | swarm | off, workflow } (${J(pm && pm.properties.mode.enum)})`);
@@ -947,6 +980,42 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     }
   });
 
+  await part(c, 'its TODO: written with its tools (no question), sent with its session, ticked and removed on the page', async () => {
+    const view = async () => ((await meta(gmId)).gm || {}).todo || [];
+    await quiet();
+    const n0 = (await record(gmId)).turns.length;
+    await turn(gmId, `note it [gm-todo-add] kind=later text="tomorrow: the Japanese post" session=#${kid ? kid.seq : 1}`);
+    const [t0] = (await gmTurnsAfter(n0, 20000)) || [];
+    await quiet();
+    await turn(gmId, '[gm-todo-add] kind=ask text="which model for the next job?"');
+    await gmTurnsAfter(n0 + 1, 20000);
+    const v1 = await view();
+    const later = v1.find((x) => x.kind === 'later');
+    const ask = v1.find((x) => x.kind === 'ask');
+    c(t0 && !t0.events.some((e) => e.type === 'approval.request' || e.type === 'approval.auto') && later && later.text === 'tomorrow: the Japanese post' && kid && later.sessionId === kid.id && ask && !ask.done, `todo_add asks nothing and the items come with GameMaster's session (meta.gm.todo) (${J(v1.map((x) => [x.kind, x.text]))})`);
+    // the page ticks one; GameMaster reads it ticked; the page removes the other
+    const ticked = later ? await request('PATCH', `/api/gm/todo/${later.id}`, { done: true }) : null;
+    const listed = (await request('GET', '/api/gm/todo')).json;
+    await quiet();
+    const n1 = (await record(gmId)).turns.length;
+    await turn(gmId, 'look [gm-todo-list]');
+    const [t1] = (await gmTurnsAfter(n1, 20000)) || [];
+    c(ticked && ticked.status === 200 && listed.todo.find((x) => x.id === later.id).done === true && new RegExp(`"id":"${later.id}","kind":"later","text":"tomorrow: the Japanese post","session":"#${kid.seq} [^"]*","done":true`).test(said(t1)) && /todo_list: ok \| <session-output/.test(said(t1)), `the user's tick on the page: done for GameMaster too (todo_list, as data) (${said(t1).slice(said(t1).indexOf('todo_list'), said(t1).indexOf('todo_list') + 200)})`);
+    const removed = ask ? await request('DELETE', `/api/gm/todo/${ask.id}`) : null;
+    const gone = (await request('DELETE', `/api/gm/todo/${ask ? ask.id : 't000000'}`)).status;
+    c(removed && removed.status === 200 && gone === 404 && !(await view()).some((x) => ask && x.id === ask.id), 'the user removes one on the page (a second time: 404)');
+    // GameMaster ticks and removes with its tool; one is left for the restart (gmRestartChecks)
+    await quiet();
+    const n2 = (await record(gmId)).turns.length;
+    await turn(gmId, '[gm-todo-add] kind=later text="kept across the restart"');
+    await gmTurnsAfter(n2, 20000);
+    const kept = (await view()).find((x) => x.text === 'kept across the restart');
+    await quiet();
+    await turn(gmId, `[gm-todo-remove:${later.id}]`);
+    await gmTurnsAfter(n2 + 1, 20000);
+    c(kept && !kept.done && !(await view()).some((x) => x.id === later.id) && fs.existsSync(path.join(dataDir, 'gm-todo.json')) && !fs.existsSync(path.join(dataDir, 'gamemaster', 'gm-todo.json')), 'todo_update removes one; the list is kept in the data folder (gm-todo.json), not in its own folder');
+  });
+
   await part(c, 'no RAID, no Swarm', async () => {
     await quiet();
     const n0 = (await record(gmId)).turns.length;
@@ -1520,7 +1589,10 @@ export async function gmRestartChecks(gmId, { check, request }) {
   if (!gmId) return;
   await part(c, 'after a restart', async () => {
     const r = (await request('GET', '/api/gm')).json;
-    c(r.gm.exists && r.gm.sessionId === gmId && r.session && r.session.kind === 'gm' && r.gm.wake.max === 10, `GameMaster is still there after a restart (${J(r.gm)})`);
+    c(r.gm.exists && r.gm.sessionId === gmId && r.session && r.session.kind === 'gm' && r.gm.wake.max === 10, `GameMaster is still there after a restart (${J({ ...r.gm, todo: (r.gm.todo || []).length })})`);
+    // its TODO item written before the restart (gmServerChecks) is still there, open
+    const kept = (r.gm.todo || []).find((x) => x.text === 'kept across the restart');
+    c(kept && !kept.done, `its TODO is still there after a restart (${J((r.gm.todo || []).map((x) => x.text))})`);
   });
   // a usual restart: Codex and Claude Code go on in their conversations, and nothing is put in front
   await part(c, 'its conversations go on after a restart', async () => {
