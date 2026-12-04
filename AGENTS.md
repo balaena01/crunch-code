@@ -20,7 +20,8 @@
 
 - 画面の文字は `web/js/locales/` に、日本語と英語の両方を書く（`node scripts/i18n-check.js` が通ること）。
 - 文は短く、比喩を使わず、条件をそのまま書く。README・docs・画面の文字・コミット文のどれも同じ。
-- コード、コードのコメント、コミット文は英語。README と docs は日本語。
+- コード、コードのコメント、コミット文は英語。README.md は英語、README.ja.md は日本語で、両方を同じ中身に保つ。
+- docs は日本語。docs/guide を変えたら、英語版の docs/en/guide も同じ中身に直す。
 
 ## テスト
 

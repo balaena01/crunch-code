@@ -1,3 +1,5 @@
+[English](../en/guide/play.md)
+
 # 遊び方と作業中の指示
 
 打鍵・送信・キーで何が起きるか（COMBO・倍率・POWER）と、AI の作業中に指示を送るしかた（次に回す・今伝える）。目次は [README.md](README.md)。

@@ -1,0 +1,115 @@
+[日本語](../../guide/start.md)
+
+# Starting it, and using it from a phone
+
+How to start it, how to use it from a phone (Tailscale), notifications on the phone (Web Push), and the environment variables. Contents: [README.md](README.md).
+
+## Start
+
+```sh
+npm start            # open http://127.0.0.1:3939 in the browser (no dependencies / Node 16.17+)
+npm run tailnet      # also open it from phones and tablets (Tailscale; prints the URL and a QR code)
+```
+
+## Restarting the server (OPTIONS → DATA)
+
+After you update the code, you can start the server again from Crunch Code's screen. Press "Restart the server" in OPTIONS → DATA, and a confirmation screen opens.
+
+- It lists the sessions that are working.
+- **Restart when every running session has ended** (the default): until then, a "Restart waiting" banner shows at the top of the screen. "Take back" on the banner cancels it.
+- **Restart now**: the running turns stop, and after the restart they stay as "interrupted" (the same as any restart). Queued prompts, ALWAYS and the GameMaster conversation stay.
+- During the restart, a "Restarting…" screen shows. Once the new server answers, the page reloads by itself.
+- The new server starts on the same port, with the same node, the same arguments, the same folder and the same environment variables (`CRUNCH_ALLOWED_HOSTS`, `CRUNCH_DATA_DIR` and so on). It opens no window, and writes its output to `logs/server-restart.log` in the data folder.
+- **When the new code cannot start** (a syntax error, for example), the server running now goes on. A red banner at the top of the screen shows the reason and the end of the log.
+- You can also ask GameMaster (the tool `server_restart`; it asks you every time; [gamemaster.md](gamemaster.md#what-it-can-do)).
+- It also works for a server started with `npm start` or with `nohup` in Git Bash. After the restart, the new server runs apart from the first terminal (`Ctrl`+`C` in that terminal does not stop it). When the server was started with `npm run tailnet`, the original script ends and leaves `tailscale serve` as it is (it prints the number of the new server).
+- Tailscale keeps the `tailscale serve --bg 3939` setting, so a server restart does not remove it. When the new server starts on the same port, the phone opens it as before.
+- A server from before this feature (an older version) is restarted from outside, as before, the first time only.
+
+## When a new version is out
+
+When a new version of Crunch Code is out, a "New version vX.Y.Z is out" banner shows. On a computer it is one line between the HUD (Cr, LV and the row of buttons) and the session tabs, and it does not hide the buttons (on a short screen it moves out of the way only while a BOSS waits). On a phone it shows at the very top of the screen.
+
+- The server reads `https://crunchcode.app/latest.json` one minute after it starts and every 24 hours after that, and compares it with the version in `package.json` on this PC. It sends only the request for that file ([privacy.md](privacy.md#new-version-check-crunchcodeapp)).
+- "What changed · how to update" on the banner: the list of changes, a link to the release notes, and the steps to update.
+- "Don't tell me about this version" on the banner: no device shows the banner for that version. When the next version is out, the banner shows again.
+- "×" on the banner: closes it on that page only (it shows again when you reload).
+- "Check for new versions" in OPTIONS → DATA: ON / OFF (ON by default), "Check now", and the result of the last check. `CRUNCH_UPDATE_CHECK=off` turns it off and fixes it there.
+
+How to update:
+
+1. Run `git pull` in the Crunch Code folder (the banner's screen has the command with the folder, and a copy button).
+2. Use "Restart the server" in OPTIONS → DATA to switch to a server with the new code ("Restart the server…" on the banner's screen opens it too).
+3. If you did not install it with git, get the new version again and put it in place of the current folder. Sessions, settings and Cr are in the data folder (`~/.crunch-code`), so they stay.
+
+## First-run setup (SETUP)
+
+The first time you open it (when the data folder has no settings file and no session), the SETUP screen opens by itself. In three steps, it sets only what you need to start.
+
+1. **Connect your AI**: shows whether Claude Code, Codex, Grok Build and Gemini CLI are installed and signed in (the same as "Linked harnesses" in OPTIONS → MODELS). One that is not installed gets a one-line way to install it; one that is not signed in gets a sign-in button (it opens a terminal). "Check again" reads them again. When none is ready, an API model works too (enter an API key in OPTIONS → MODELS).
+2. **Models**: the default model for new sessions (ready models only), and the backstage model (Auto, Off, Pick a model). The backstage model is given the text of CLAUDE.md and AGENTS.md and the text of BOSS commands ("Backstage model" in [approvals.md](approvals.md#rules-and-prohibitions--grimoire--rules)). When you pick the default model, the first session, if nothing has been sent in it yet, also gets that model.
+3. **Screen effects**: FULL, LITE or CALM, and "Reduce strong flashes". A choice applies at once, and "Try it" shows one hit effect. These two are saved on that device (browser) only (the same as OPTIONS → VISUAL).
+
+- A choice is saved at once. "Next" skips that step.
+- When you close it with "Later" (`Esc`), it does not open by itself again. "Start" at the end does the same. Whether setup is done is kept in the server's settings file, so the PC and the phone do not both ask.
+- To open it again: **SETUP** at the top of OPTIONS.
+- Under the first step you can switch the screen language (日本語 / English). The page reloads and opens again on the same step.
+- With a data folder already in use (it has a settings file or a session), it does not open by itself.
+- You can go through it with the keyboard only: `Tab` for the next item, `Enter` or `Space` to press or pick, `Esc` for "Later".
+
+## Using it from a phone (Tailscale)
+
+<img src="../../images/phone-log.png" alt="The LOG page on a phone: Cr in the top bar, and a SHELL DRAGON waiting for approval at the bottom." width="260">
+
+`npm run tailnet` lets your own devices on Tailscale open it. Nothing is opened to the internet (`tailscale funnel` is not used).
+
+- When **MagicDNS** and **HTTPS Certificates** are on in the Tailscale admin console: the server stays on `127.0.0.1`, and `tailscale serve` connects `https://<this machine>.<tailnet>.ts.net/` to it. It is HTTPS, so the phone can use the microphone (voice input) too.
+- When they are off: the server listens only on this machine's Tailscale address (`http://100.x.y.z:3939`). It is not opened to the LAN.
+- Read the QR code it prints with the phone's camera to open it. On an iPhone, Share → "Add to Home Screen" opens it full screen, like an app (the icon is the official C and spiral; `node scripts/app-icons.mjs <character>` changes it to a character's face, and `--brand` puts the official one back). The rules for the logo, icons and colours are in [docs/brand-guidelines.md](../../brand-guidelines.md) (Japanese); the files are in `web/assets/branding/`.
+- `Ctrl`+`C` stops the server together with the `tailscale serve` it added. If a `tailscale serve` for something else is there, it stops without overwriting it.
+- The app itself has no login. Any device in your tailnet can use it, so take care when you share your tailnet with other people.
+- On a phone:
+  - No screen moves sideways (long lines wrap; code scrolls sideways inside its own box). A label that does not fit (a session name, a state, a model name and so on) slides slowly sideways to show all of it (not when you have set the device to reduce motion). The session name written on the LOG frame does not slide (the same name slides in the line above).
+  - The QUEST LOG in STATUS shows the newest lines, as many as fit in its box. Older lines are cut off at the top, and it does not scroll. A line that does not fit does not slide; it ends in "…" (on a computer screen you can scroll to older lines).
+  - The input box uses 16px text (so iOS does not zoom the screen at every input). Zooming with a double tap is turned off (tapping fast on the arena, the tap line under it, the connection display, the whale or the COMBO box does not zoom). On an iPhone, parts laid over the screen (the arena picture) can still zoom while ignoring `touch-action`, so the default action of a second tap within 350 milliseconds is turned off too. You can still zoom with a pinch.
+  - Pressing and holding the arena, or the whale and the COMBO box beside it, does not select text or open the copy menu (press and hold is the rush control).
+  - The menu on the left (the session list and buttons such as SHOP and RECORDS) scrolls as one long page. However many sessions there are, the buttons do not overlap.
+  - Sound: on an iPhone, sound comes back when you touch the screen (when your finger leaves it). Sound that stopped after the app went to the background, or after a call or another app's sound, also comes back at the next touch. It is silent while the phone is in silent mode.
+  - The pages are MENU → LOG → STATUS (the whale, COMBO, the QUEST LOG and the arena), and they go round. Swipe left on STATUS and MENU comes in from the right (STATUS shows a little, darkened, on its left; tap it to go back to STATUS). Swipe right on MENU and STATUS comes in from the left.
+  - Cr shows in MENU, in the bar above the LOG, and in the COMBO box in STATUS (under COLOR). Coins fly to the number you can see.
+  - The arena is the page on the right. When you send a prompt, "ARENA ▶" shows at the right edge of the LOG (tap or swipe to move). When the turn ends while you watch the arena, "◀ RESULT" shows at the left edge. Turn on "Phone: go to the arena after sending" in OPTIONS → VISUAL to move to the arena by itself when you send, and back to the LOG when the turn ends.
+  - You can write in the input box while the AI works. QUEUE sends it after the current turn. With an AI that can take a message in the middle of a turn, TELL NOW shows too ([Sending instructions while the AI works](play.md#sending-instructions-while-the-ai-works)). While the input box is shrunk to one line (before you tap it), only the number of queued prompts shows and TELL NOW is hidden. Tap the input box and the list and the buttons come back.
+  - In a new session, the LOG explains only what you can do with a tap (tap the ARENA; allow or deny a BOSS). No key lines show. The SEND and STOP buttons and the input box hints show no keys either (`Ctrl`+`Enter`, `Esc`). The small text under the BOSS buttons is only "Allow", "Always allow" and "Deny" (no keys; the high-risk PARRY shows "Allow · press and hold").
+
+## Phone notifications (Web Push)
+
+OPTIONS → ALERTS → "Phone notifications" sends a notification to that device for a BOSS (waiting for approval), a PARTY waiting to be formed, a finished turn, and a failure. Tap the notification and that session opens.
+
+- On an iPhone or iPad, turn it on from inside the app added to the Home Screen (iOS 16.4 or later; it cannot be turned on from a Safari tab). It needs HTTPS, so open it with `npm run tailnet`.
+- A device where you have the app open and are looking at it gets nothing (while you look, that device tells the server so).
+- Notifications go through push servers such as Apple's and Google's. The content is encrypted with the device's key before it is sent (the Web Push standard: VAPID and aes128gcm). It is sent only to known push servers.
+- The sender's contact (the VAPID sub) is `mailto:noreply@example.com` by default. To change it, set `CRUNCH_PUSH_CONTACT`. The keys and the list of devices are in `push.json` in the data folder.
+
+| Environment variable | Default | What it does |
+|---|---|---|
+| `CRUNCH_BASE_URL` | none | An OpenAI-compatible endpoint. It becomes the locked `env` provider and the default model. Keys and models are usually entered in OPTIONS → MODELS. When no model can be used, the mock agent runs |
+| `CRUNCH_API_KEY` / `CRUNCH_MODEL` | none / `default` | The key and the model name of the `env` provider (used with `CRUNCH_BASE_URL`) |
+| `CRUNCH_WORKSPACE` | the current directory | The folder it starts in. The first working folder offered for a new session |
+| `CRUNCH_VISION` | none | `1` makes the `env` provider's model read images (for other models, use 🖼 in OPTIONS → MODELS) |
+| `CRUNCH_AUTO_APPROVE` | none | `1` skips approvals (not for high-risk commands; not recommended except in a throwaway setup of your own) |
+| `PORT` | `3939` | |
+| `CRUNCH_DATA_DIR` | `~/.crunch-code` | Where sessions and settings files are saved |
+| `CRUNCH_ALLOWED_HOSTS` | none | Hosts allowed when you open it with a Host other than `127.0.0.1` / `localhost` (comma-separated) |
+| `CRUNCH_TAILNET_USERS` | the owner of this PC's Tailscale | The accounts that can come in through Tailscale (comma-separated). Devices of other accounts get 403 |
+| `CRUNCH_FIRST_BYTE_TIMEOUT` / `CRUNCH_STREAM_IDLE_TIMEOUT` | 180 / 90 (seconds) | How long to wait before a turn is stopped: until the model's answer starts, and when the answer stops in the middle (you can make them longer for slow local models) |
+| `CRUNCH_MCP_MAX` / `CRUNCH_MCP_IDLE` | 4 / 10 (minutes) | The most equipment (MCP servers) running at once, and how long before an unused one is stopped |
+| `CRUNCH_GREP_TIMEOUT` | 10 (seconds) | The time limit of the AI's grep search. A heavy regular expression is cut off here, and the server does not stop |
+| `CRUNCH_USAGE_AUTO` | none (ON) | `off` stops the server from reading and recording USAGE every 30 minutes (it records only while a page is open). Any other value is ON. Either way, the switch in OPTIONS → DATA is fixed |
+| `CRUNCH_UPDATE_CHECK` | none (ON) | `off` stops the new version check (reading `latest.json` once a day). Any other value is ON. Either way, the switch in OPTIONS → DATA is fixed |
+| `CRUNCH_UPDATE_URL` | `https://crunchcode.app/latest.json` | The file the new version check reads (for tests, to read a fake file on this PC). A server with `CRUNCH_PROVIDER=mock` reads it only when this is set |
+| `CRUNCH_SETUP` | none | `on` always opens the first-run setup (SETUP) by itself. `off` never opens it by itself (SETUP in OPTIONS still opens it) |
+| `CRUNCH_CLAUDE_BIN` / `CRUNCH_CODEX_BIN` / `CRUNCH_GROK_BIN` / `CRUNCH_GEMINI_BIN` | looked up in PATH | The executables of Claude Code / Codex / Grok Build / Gemini CLI. One that points to a `.js` / `.mjs` file runs with node (for the fake CLIs in tests) |
+
+Set models and providers in **⚙ OPTIONS → MODELS** on the screen (saved in `~/.crunch-code/config.json`). A value set by an environment variable wins and cannot be changed on the screen (it shows as locked).
+
+URL parameters for development (demos, replaying recordings, starting with a screen open) are in [docs/development.md](../../development.md) (Japanese).

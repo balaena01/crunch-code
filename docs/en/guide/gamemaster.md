@@ -1,0 +1,291 @@
+[日本語](../../guide/gamemaster.md)
+
+# GameMaster: the session that runs the other sessions
+
+GameMaster is a session that creates other sessions, sends them instructions, watches them and reads their notices. You only ask GameMaster. You answer the BOSSes yourself. Contents: [README.md](README.md).
+
+## Starting it
+
+- Press "GameMaster" at the left end of the tab row (`Alt`+`0`). On a phone it is the top tab on the MENU page. While you look at another session, a "GM" button also shows in the top bar when GameMaster waits, has ended or has failed.
+- The first time, NEW SESSION opens for GameMaster. You pick only the model. The folder is fixed (see "GameMaster's folder" below).
+- The permission mode starts as "Auto edit". Later, the 🛡 chip under the input box can make it Full access. It cannot be set to Read only or Ask.
+- There is only one GameMaster. It cannot be closed (archived) or deleted.
+- It can be hidden (right-click or press and hold the tab → "Hide"). Press the top row of SESSION SELECT (`Ctrl`+`K`) to bring it back.
+- GameMaster itself has no PARTY (RAID, Swarm) lever. It can send PARTY turns to other sessions (see "Sending as a PARTY (RAID, Swarm)" below). The ARENA effects are the same as in other sessions.
+
+## What it can do
+
+GameMaster has the 29 tools below (the 6 for the character studio are under "Character studio" below).
+
+| Kind | Tools | Permission |
+|---|---|---|
+| Read | `sessions_list` (the list, with each session's PARTY lever), `session_read` (the report of recent turns), `boss_list` and `boss_detail` (BOSSes, warnings and cards that wait), `always_list` (the ALWAYS list), `usage_read` (USAGE), `models_list` (the list of models), `folder_read` (the list of files in your folders, and text files), `files_changed` (files not committed yet, and the sessions that changed them), `commit_plan` (makes patches that split the commits; your folder is not changed), `workflows_list` (the workflows a PARTY can use) | Not asked |
+| Act | `session_create` (create), `session_send` (send an instruction; also as a PARTY in DRAFT or MANUAL), `session_tell` (tell a running turn), `session_stop` (stop), `session_rename` (rename), `session_archive` (close and restore), `session_set` (model, thinking level, permission mode), `session_watch` (watch and stop watching), `always_revoke` (take back an ALWAYS), `boss_note` (write its reading, 1–3 lines, on the card of something that waits) | Not asked in "Auto edit" and Full access (treated like editing a file) |
+| Dangerous | `session_delete` (delete; several at once with `ids`), `server_restart` (restart the Crunch Code server), creating a session in Full access, putting a session in Full access, sending an instruction as a PARTY in AUTO or SWARM, the character studio's `full` (and an action that draws 5 pictures or more at once) | Asked every time, in every mode. Deleting and the two Full access tools also offer ALL (allow all in this prompt) |
+
+- `files_changed`: returns the files not yet committed in a git folder, one per line. A line is "state path · sessions" (for example `M server/gm/tools.js · #12* #5`). The sessions are the ones that changed the file with a file tool (`Write`, `Edit`, `write_file` and so on, Codex's `apply_patch`) **after the file's last commit** (newest first; `*` means its turn is running now; `-` means none: it was changed by hand or by a command, or by a session that was deleted). The sessions' names and states are listed once, at the end.
+  - With `hunks: true`, it also gives each file's hunks (the hunks of `git diff -U0 HEAD`, numbered from 0) and the session of each (for example `· 3 blocks: #12 0,2 · ? 1`; `?` means not known). A hunk's session is decided by whether the lines that session's file tools wrote are the same as the hunk's lines. A file with more than 60 hunks shows only the count.
+  - With no folder given, it covers every git folder among your folders. Use it before you hand out work (is another session touching the same file?), and when you split commits by job. git runs without a shell.
+- `commit_plan`: makes the patches that split one folder's changes into one commit per job (see "Splitting commits by job" below).
+- `workflows_list`, and `party` in `session_send` and `session_create`: see "Sending as a PARTY (RAID, Swarm)" below.
+
+## Sending as a PARTY (RAID, Swarm)
+
+GameMaster can send a PARTY turn (a RAID or a Swarm) to another session. How a PARTY works: [party.md](party.md).
+
+- **How**: add `party: { mode, workflow }` to `session_send`. `mode` is one of these.
+
+| mode | PARTY level | What happens | Permission |
+|---|---|---|---|
+| `draft` (the default to use) | Ⅱ DRAFT | The session's AI writes the plan; it starts after you check the team in PARTY SELECT | As "Act" |
+| `auto` | Ⅰ AUTO | After the plan and the assignment, it starts at once, with no check | Asked every time |
+| `manual` | Ⅲ MANUAL | PARTY SELECT starts empty; you pick the tasks and the models | As "Act" |
+| `swarm` | SWARM (trial version) | Several AIs share the work with no planner | Asked every time |
+| `off` | none | A normal turn (the lever goes off) | As "Act" |
+
+- **Workflows**: with a `workflows_list` id in `workflow`, the workflow's phases and tasks are the plan instead of the AI's (the same as "📜 Workflow" in the PARTY menu). Only with `draft` and `auto`. With `manual` or `swarm` it is refused (with `manual`, you can pick a workflow in PARTY SELECT).
+  - `workflows_list`: the workflows for every folder (`orchestrator/workflows/` in the data folder) and those of that folder's repository (`.crunch-code/workflows/*.json`; their id is `project:NAME`). Each with its id, title, description, where it is kept, the number of phases and tasks, and each task's type and title. With no folder given: your default folder. The files' contents are handed over as "data", like other sessions' text.
+  - A repository's workflow works only for a session in that repository's folder. An unknown workflow is refused, with the ids of the folder's workflows.
+- **You answer PARTY SELECT**: GameMaster does not (it has no tool for it). When it waits, GameMaster gets a report, and a PARTY SELECT card (only "Open") shows in its chat.
+- **Why AUTO and SWARM are asked every time**: both start several models at the same time, with no check by you (PARTY SELECT), and use each one's plan. Even when GameMaster is in "Auto edit" or Full access, they never start without your knowing. The question shows the session, the mode, the workflow (its number of tasks), the instruction, and that it starts at once with no check while several models use their plans. There is no ALWAYS.
+- **The lever stays**: like the PARTY menu, `party` sets that session's PARTY lever. So that session's next turns (also the ones you send) are PARTY turns too. To go back to normal turns, send with `party: { mode: "off" }`. `sessions_list` shows each session's lever (`party`). A `session_send` with no `party` follows the lever (a lever on AUTO or SWARM is asked every time).
+- `session_create` also takes `party`. It only sets the lever when the session is made, and starts nothing (with AUTO or SWARM too, the question comes when an instruction is sent).
+- Sending with `party` to a session whose turn is running is refused (the queue does not keep PARTY settings). Send it after the report that the turn ended.
+- A PARTY turn's instruction does not get the "write a report" text that normal turns get (a RAID writes its own report). A workflow task's `{{objective}}` gets the instruction as sent.
+- **Its rules**: use a RAID when you ask for one (RAID, PARTY, SWARM), or when the job is big and splits into parts that can go side by side. When that is not settled, ask you first. The default is DRAFT. AUTO only when you asked for it. Use `workflow` when a workflow fits. Say that Swarm is a trial version.
+
+## Splitting commits by job
+
+What happens when you ask "commit it job by job" (GameMaster is told this in its rules text).
+
+1. GameMaster reads the files, the hunks and each one's session with `files_changed` (`hunks: true`). A hunk it cannot place, it reads with `git diff`.
+2. It decides one commit per job (in the order the jobs were done). A hunk that mixes two jobs goes into the later commit, and GameMaster says so. The commit messages follow that folder's way of writing (`git log`).
+3. It gives the plan to `commit_plan`. `commits` is `{ message, take }` in order. `message` is the subject, a blank line and the body. `take` is, per file, `"all"` or a list of hunk numbers (`"3"`; part of a hunk that only adds is `"3:1-4"` = the added lines 1–4).
+   - Taking the same hunk twice, a hunk that does not exist, part of a hunk that removes lines and so on are refused, with the reason. A hunk no commit takes stays, not committed.
+   - For a file whose hunks are all taken, it checks that the file after the last commit is the same as the file now (`git hash-object`).
+   - The patches and messages are written to `commit-plans/<id>/` in GameMaster's folder (`01.patch`, `01.msg` …). Only the newest 10 are kept. Your folder is not changed.
+   - The answer: each commit's subject and files (`a.js [0,2]`, `b.md (all)`), what stays, and a one-line command that commits (`run`).
+4. GameMaster shows you the plan with a choice card ("Commit with this split", "Change it", "Not now" and so on).
+5. Only when you pick it does GameMaster run `run` once with its own command tool. `run` first checks that nothing is in the index (`git diff --cached --quiet`), then does `git apply --cached` and `git commit -F` for each commit, in order. It is a command, so it asks as the permission mode says, and prohibitions apply too (the ones marked "Stop GameMaster too"). Pushing happens only when you ask.
+   - If HEAD or a file changed after the plan was made, the command stops in the middle. GameMaster makes the plan again.
+
+Why it is a tool: it works the same in any folder and with any AI (Claude Code, Codex, Grok Build, Gemini CLI, Crunch Code's own loop). The hunk numbers and sessions are the same as in `files_changed`. The commits themselves are made by GameMaster's command, so they go through the permission mode and the prohibitions (there is no way for the server to commit behind the scenes).
+
+- `server_restart`: used only when you ask (its rules text). It asks you every time, with no ALWAYS. `CRUNCH_AUTO_APPROVE` does not pass it either. It restarts after GameMaster's turn ends. `when` is `idle` (the default: after every running turn has ended) or `now` (right after GameMaster's turn; other running turns stop and stay as "interrupted"). While it waits, "Restart waiting (GameMaster asked)" shows at the top of the screen, and you can take it back. When the new code cannot start, the server running now goes on ("Restarting the server" in [start.md](start.md#restarting-the-server-options--data)).
+
+- The BOSS of a dangerous tool offers no ALWAYS. `CRUNCH_AUTO_APPROVE` does not pass it either. Cards for other sessions and the BOSS QUEUE offer only "Open". The BOSS of a delete shows, in one line, the number of turns, when it last ran, its folder, and that it cannot be undone (for example `12 turns · last 2026-12-03 14:05 · C:\work\app. Its LOG and conversation cannot come back.`).
+- **The BOSS's name and words**: the BOSS of GameMaster's tools is "OVERLORD". The tool shows by its name in the page's language (for example "OVERLORD · Delete sessions"), with the tool's own name (`gm:session_delete`) small beside it. The same on the BOSS screen, GameMaster's chat cards, the cards for other sessions, the BOSS QUEUE, the QUEST LOG and the LOG.
+  - The tools' names (Japanese / English): セッションを作る / Create a session, 指示を送る / Send a task, 動いているターンに伝える / Tell a running turn, ターンを止める / Stop a turn, セッションの名前を変える / Rename a session, セッションを閉じる・戻す / Archive or restore a session, セッションを消す / Delete sessions, セッションの設定を変える / Change a session's settings, セッションを見張る / Watch a session, ALWAYS を取り消す / Take back an ALWAYS, カードに見立てを書く / Write a note on a card, サーバーを再起動する / Restart the server, キャラを作る / Create a character, キャラの設定を変える / Change a character's settings, キャラ工房を動かす / Run the character studio.
+  - The lines that explain it (a delete, the list, "Not deleted", Full access, the server's restart, a PARTY on AUTO or SWARM, drawing in the character studio) are written in the language of the page that started that GameMaster turn. Seen later on a page in the other language, they stay as written.
+- **Deleting several at once**: give `session_delete` `ids` (for example `["#14", "#15", "#16"]`, up to 50) and you are asked once. The BOSS shows "3 sessions: #14 #15 #16" and every session to delete, one per line (number, title, kind, turns, when it last ran, the folder's name; for example `#14 old research · chat (archived) · 6 turns · last 2026-12-01 10:12 · app`. The folder is its name, not its path, so that a line can be read on a phone). Cards for other sessions and the BOSS QUEUE show the same list.
+  - A running session (and a skill session still making its skill) is not deleted. Under the list it says "Not deleted: #3 (running now, or not found)", and GameMaster gets the reason in `refused`. The others are deleted. The answer is `{ deleted: [14, 15], refused: [{ n: 3, why }] }`.
+  - A session whose turn started while you read the question is not deleted either (it goes in `refused`).
+  - Its rules: to delete several sessions, give them all to one `session_delete` with `ids` (not one call each).
+- **ALL (allow all in this prompt)**: the BOSS of deleting, creating a session in Full access and putting a session in Full access has an "ALL" button besides PARRY and DODGE. It takes a 0.9-second hold (so that a slip does not press it).
+  - It works until GameMaster's current turn ends, for the same tool only. For example, ALL on a deletion lets the other deletions of that turn through without asking. Putting a session in Full access in the same turn still asks.
+  - It is gone when the turn ends. It is not saved, and it is not in the ALWAYS list (`always_list`). The next turn asks again.
+  - Each one let through leaves one LOG line ("⚡ PARRY · let through: allowed for all of this prompt", with its target such as `#14 old research`). The QUEST LOG shows it too.
+  - `CRUNCH_AUTO_APPROVE` and switching to Full access during the BOSS still do not let them through. Cards for other sessions, the BOSS QUEUE and GameMaster's chat cannot answer ALL (the server refuses it too).
+  - Restarting the server, a PARTY on AUTO or SWARM, and the character studio's `full` offer no ALL (asked every time).
+- Lowering a permission mode (from Full access to "Ask" and so on) is not asked.
+- A new session's folder can only be one of your folders (OPTIONS → FOLDERS). With none given, your default folder. It is never made in GameMaster's folder.
+- Sessions GameMaster made, and settings GameMaster changed, do not change your defaults (the default model, the permission mode, the last folder used). The model GameMaster started with does not become the default either.
+
+## GameMaster's folder (when it works itself)
+
+- GameMaster's working folder is `gamemaster/` in the data folder (`~/.crunch-code/gamemaster/`). It is made when GameMaster starts. It cannot be picked or changed.
+- It is where GameMaster keeps its notes (which session does what, what is left, what you decided). It is not a project.
+- GameMaster also reads and writes in your folders (OPTIONS → FOLDERS and the default folder), like a normal session. It asks as the permission mode says. Where it can write, and how it asks, is in the table below.
+- The rules (GameMaster is told them in its rules text):
+  - A small fix (a few lines in 1–2 files, notes, a typo) it may do itself. Big work (many files, running tests, long work) goes to a session.
+  - It does not change files a session is working on (changing the same file at the same time mixes the changes).
+  - Other work runs side by side in the same folder. It touches only the parts it changed itself.
+  - Before it changes a folder's files, it reads that folder's AGENTS.md.
+  - A folder's prohibitions are in its rules text, per folder. The ones without the mark it follows as instructions. The other sessions are stopped by all of them, so it writes them into its instructions.
+- A folder's prohibitions are given to GameMaster as instructions only; they do not stop it. GameMaster is stopped only by the built-in prohibitions and by prohibitions marked "Stop GameMaster too" (`"stopGameMaster": true`). The other sessions are stopped by all of them, as before. The built-in prohibitions, except the key files, can also be turned off per folder, or set not to stop GameMaster ("Built-in prohibitions" in [approvals.md](approvals.md#rules-and-prohibitions--grimoire--rules)).
+- An action that matches a prohibition is tried only when you clearly asked for that action (for example "fix line 23 of AGENTS.md"). Then the warning shows and you decide. If you did not ask, GameMaster does not try it and tells you which prohibition it matches. It takes no way around it (every AI is told this in the same words in its rules text).
+- For "Stop GameMaster too" prohibitions, those of the folder of the file it touches apply (not those of GameMaster's working folder). Writing and reading a file use the prohibitions of your folder that holds the file (with a folder inside a folder, the deepest one). A command uses the prohibitions of all your folders (the warning is the first folder that matches).
+- Mark or unmark one in GameMaster's GRIMOIRE → RULES (pick the folder at the top), in another session's GRIMOIRE, or with "Fix the prohibition" on a warning ("Rules and prohibitions" in [approvals.md](approvals.md#rules-and-prohibitions--grimoire--rules)). Fixing from a GameMaster warning changes the prohibitions of the folder acted on, not those of GameMaster's working folder.
+- Prohibitions made in an earlier version are read with the mark only on the dangerous ones ("GameMaster and `stopGameMaster`" in [docs/rules.md](../../rules.md) (Japanese)). The earlier version's "not for GameMaster" is the same as no mark.
+- `folder_read` is a tool every AI reads the same way: the list of files in your folders, and text files (the first 64 KB). Before reading, it checks that folder's prohibitions (on a match, the same warning screen as usual). Outside the folder (`../` or where a link leads), the data folder, and the key files are refused. What it reads is given as "data", like text from other sessions.
+
+| Where it writes | Auto edit | Full access |
+|---|---|---|
+| GameMaster's folder (`gamemaster/`) and the scratch folder | Writes without asking | Writes without asking |
+| Your folders | Writes without asking (a warning on a "Stop GameMaster too" prohibition) | Writes without asking (a warning on a "Stop GameMaster too" prohibition) |
+| Other places in the data folder | Claude Code: asks every time (no ALWAYS). Crunch Code's own loop: refused | Writes without asking |
+| The key files in the data folder | A prohibition warning | A prohibition warning |
+| Other folders | Claude Code: writes without asking (the same as a normal session writing outside its folder; no ALWAYS). Crunch Code's own loop: refused | Claude Code: writes without asking. Crunch Code's own loop: refused |
+
+Commands are the same as in a normal session (in "Auto edit" they ask every time; Full access stops only on the built-in prohibitions and on "Stop GameMaster too" prohibitions). git commands (`git commit`, `git push` and so on) too. A Claude Code GameMaster runs them with `Bash`, and a GameMaster on Crunch Code's own loop with `run_command`. A Codex or Grok Build GameMaster gets the same in the next stage.
+- This folder, though inside the data folder, is not stopped as "the data folder" even when another AI names it (the same as `scratch/`).
+- A GameMaster that an earlier version started in a folder you picked moves to this folder when the server starts. The LOG and the conversation of Crunch Code's own loop stay. Claude Code and Codex keep conversations per folder, so theirs starts over.
+
+## Character studio (GUILD → CHARACTERS)
+
+GameMaster can run the character studio too. For each character's session, it starts a studio action as a turn of that session.
+
+| Tool | Weight | What it does |
+|---|---|---|
+| `characters_list` | Read (not asked) | The list of characters (built-in and your own), the pictures drawn and the ones missing, the number of reference images, the character's session. The drawing backends, and whether each can be used |
+| `character_read` | Read (not asked) | One character in full: its settings text (looks, the checklist of details, where to compare, personality and so on), reference images, each picture's state (the drawing AI's self-check, and what the count-check found different from the model sheet), the comparison sheet, the preview |
+| `character_image` | Read (not asked) | Looks at a picture as an image: a drawn picture (by name such as `cutin-go`, the newest), a reference image (`ref/…`), a comparison sheet (`compare/…`), `preview.png`. A picture longer than 1568 px on its long side is given smaller |
+| `character_create` | Act | Creates a character (a name, its romaji, up to 6 reference images, PNG or JPEG, from your folders). Its character session is made too, as a child of GameMaster |
+| `character_set` | Act | Changes the settings text (name, looks, the checklist of details, personality, moves, notes, drawing backend) |
+| `character_run` | Act. `full`, and an action that draws 5 pictures or more at once, are dangerous | Starts a studio action: `draft` (a draft of the settings from the reference images), `trial` (the idle animation and the "go" picture; pick two backends for a draw-off), `full` (every picture not drawn yet), `redraw` (the pictures you pick, again, with instructions), `import`, `locate`, `count` |
+
+- The drawing actions (`trial`, `full`, `redraw`) show, in the BOSS and in the tool's answer, how many pictures will be drawn and which backend is used. One picture takes several minutes and costs that backend's usage or money.
+- `full` asks every time, in every permission mode (it draws every missing picture, the most of all; for example 11). So does a `redraw` of 5 pictures or more at once. `trial` (up to 4 pictures, even in a draw-off), a `redraw` of up to 4 pictures, and actions that draw nothing follow the permission mode.
+- When an action ends or fails, a notice comes, as for any child. It has the names of the pictures drawn, the pictures not drawn, and how many differences the count-check found against the model sheet (the LOG shows `#2 "Mio" ended its turn (drew: arena-idle, cutin-go)`).
+- What its rules text says: after drawing, do not call it done from the self-check or the count-check alone. Look at the new picture and the reference images with `character_image`, compare the details one by one (stripes and their count, patches, buttons, rings, colours, left and right), and write down what was compared. If something differs, `redraw` only that picture. Write the instruction concretely ("3 white stripes on the left sleeve; now there are 2"). If the settings text is wrong, fix it first with `character_set`.
+- The answer of the tools that look at pictures: Claude Code gets it as an MCP image. Crunch Code's own loop gets it as an image after the tool result, only for a model that can read images (a model that cannot is told "the picture was not sent"). Either way, the picture shows in GameMaster's LOG.
+- Built-in characters (Kujira and others) are read-only. Changing them and drawing actions are refused.
+
+## Chat cards: answer what waits, here
+
+When a session GameMaster made or watches waits for a BOSS, a prohibition warning, a choice card, PARTY SELECT and so on, a card shows at the bottom of GameMaster's chat (LOG). You can answer it here, without moving to that session.
+
+- **What shows**: one card per thing that waits. The kind (BOSS, warning, choice, other), the risk, the session's number, name and model (press to go to that session), the target in full, a preview (a diff or a command), the backstage model's one line, and **GameMaster's reading** (the 1–3 lines written with `boss_note`).
+- **How to answer** (with the same guards as the original screen):
+  - A normal BOSS: "Allow", "Deny". For 0.8 seconds after it shows, pressing does nothing (the same as cards for other sessions).
+  - A high-risk BOSS: "Allow" takes a 0.9-second hold. "Deny" is a normal press.
+  - A prohibition warning: "Allow this once", "Stop". Each takes a 2-second hold. The prohibition's text, the part that matched and the AI's reason show as on the warning screen. The contents and changes of key files are not shown.
+  - A choice card: the same card as in that session's LOG. The answer goes to that session.
+  - PARTY SELECT and the review of the prohibition candidates: only "Open" (answer on that session's screen).
+  - "Install the skill?" (a skill session's review): answered on the card (see "Skill cards" below).
+  - ALWAYS and "Fix the prohibition" are not offered. When you need them, "Open" takes you to that session's BOSS or warning screen.
+- **The answer goes from the browser straight** to the server (`from: 'gm'` in `POST /api/approval`; a choice goes to `POST /api/sessions/:id/question`). It does not go through GameMaster's AI. The server accepts it only for sessions GameMaster made or watches. The BOSS of GameMaster's own dangerous tools cannot be answered here.
+- **After answering**: the card folds to one line (see "One-line cards" below). One answered somewhere else (in that session, on another device, in the BOSS QUEUE) becomes a "Settled" line. Answered cards stay for 10 minutes (the last 12) even after the LOG is drawn again.
+- **When many wait**: with 3 or more waiting items of one kind, only the oldest shows as a full card; the others are "Waiting:" lines (see "One-line cards" below).
+- While GameMaster's chat is open, the "card for another session" (bottom right) for the same thing, and the sound and toast of a waiting notice, do not show (a sound plays when the card shows). The BOSS QUEUE shows it as before.
+- GameMaster's reading also shows on the BOSS screen of the original session.
+
+### One-line cards: answered cards, and many waiting ones
+
+So that the LOG does not scroll away when cards keep coming, answered cards and waiting cards beyond the first are one line each. This is the same for every card: BOSS, warning, choice card, checks such as PARTY SELECT, LOOT, skill candidate and "Install the skill?".
+
+- **An answered card**: one line, "mark answer · session · what it was".
+  - Example: `✓ Allowed · #49 ✎ screen-check · run_command node scripts/…`
+  - Example: `✓ Making the skill · #45 wsl-run-script`
+  - Example: `✓ Installed · screen-check (the session is gone)`
+  - Example: `✓ Opened +47 Cr · #34 …`
+  - Example: `— Settled (answered somewhere else) · #42 …`
+  - The mark: `✓` answered here, `✕` a no ("Denied", "Not needed" and so on), `—` answered somewhere else.
+  - Press the line to open the card as it was (the `▸` on the right becomes `▾`). Press it again to fold it.
+- **Many waiting**: with 3 or more waiting items of one kind (BOSS, warning, choice card, check, LOOT, skill candidate, "Install the skill?"), only the oldest shows as a full card. The others are a line each: "Waiting: #45 ✎ … · run_command … [Expand]". A high-risk BOSS counts as the same kind as a usual BOSS.
+  - A line takes no answer (so that a wrong press answers nothing). Press the line to make it a full card; it stays full.
+  - For 0.8 seconds after it becomes full, the card's buttons do nothing (the finger that pressed the line must not land on a button). The holds, the whole target and the warning's details show as on any full card.
+  - When the full card is answered, it folds to a line and the next oldest waiting item becomes the full card. With 2 or fewer waiting, every card is full.
+  - A card you are answering (a hold in progress, a choice or the "what to change" words being typed) is not made a line.
+  - "Expand" makes that card full where it is. "Open" goes to that session, as before.
+- Lines in a row sit with no gap between them. Long words end in "…", so a line stays one line on a phone too.
+- Sounds and toasts are as before (only the card's sound when a card comes). A skill session's end of turn and its "Install the skill?" still do not wake GameMaster.
+
+### LOOT cards: open them here
+
+When a turn of a session GameMaster made or watches ends while nobody is looking (that session is "🎁 Done"), a LOOT card shows at the bottom of GameMaster's chat. You can collect it here, without moving to that session.
+
+- **What the card shows**: the session's number and name (press to go to that session), when the turn ended, **the Cr you get when you open it** (the same sum as collecting by opening that session), what it is made of (earned in the background = 6 tenths of watching it; with colour stages, "STAGE 2: +50% (Loot Link)"), and "Open".
+- **Open**: the server pays it the same way as when you open that session (`seen: true` in `PATCH /api/sessions/:id`). Once only, whatever device or screen asks first. The show (coins fly to the Cr counter, the chest sound, LOOT COLLECTED, a QUEST LOG line) plays on GameMaster's screen. The card becomes the line "✓ Opened +N Cr · #N name".
+- **The session after you open it**: it goes from "🎁 Done" to "Idle" (the same as collecting by opening that session). "🎁" means "Cr not collected yet"; kept after collecting, it would mark a session where opening gives nothing. GameMaster's notice tells you the result.
+- **Open all**: with two or more LOOT cards waiting, "Open all (+N Cr in total · M)" shows under the cards. It opens them one by one and plays one show for the total.
+- **Collected somewhere else** (that session opened, another device): the card becomes the line "— Collected (opened somewhere else)".
+- No card for: a failed turn (no Cr), a turn someone watched live (paid as its result when it ends), a turn stopped with STOP.
+- Like the answers, it goes from the browser to the server. GameMaster's AI has no tool to open loot.
+- When this card shows, only the card's sound plays (no second "done" sound and toast).
+
+### Skill cards: answer candidates and "Install the skill?" here
+
+A skill candidate found in a session GameMaster made or watches, and the "Install the skill?" of a skill session started from it, can be answered on cards in GameMaster's chat. You do not have to go to that session or to GUILD → SKILLS.
+
+- **Skill candidate card**: shows at the bottom of the chat when a candidate is found (instead of the earlier "Notice: …" line).
+  - What shows: which session it comes from (press to go there), the candidate's title and name, why it was found, its steps (up to 4; with more, "N more steps"). A candidate that changes a skill you have says "Changes the skill NAME".
+  - "Make it a skill": the same as "Make it a skill" on a candidate in GUILD → SKILLS (`make` in `POST /api/skills/candidates/act`). A skill session starts, and the card becomes the line "✓ Making the skill · #N name" (opened, it has "Open", which goes to that session).
+  - "Not needed": the candidate is marked not needed (`decline`). "Later": it stays a candidate (`later`; it stays in GUILD → SKILLS; the card closes).
+  - Answered somewhere else (GUILD → SKILLS, the candidate's card in that session's LOG): the card becomes "Settled (answered somewhere else)".
+  - Only candidates not answered yet (state "new") get a card. The list is `GET /api/skills/gm` (candidates from the sessions GameMaster made or watches).
+- **Watching goes with it**: a skill session started from a session GameMaster made or watches is watched by GameMaster too (so its "Install the skill?" card comes to the chat). The end of a skill session's turn and its "Install the skill?" do not wake GameMaster (the card is enough).
+- **"Install the skill?" card**: shows when the skill session has finished its draft.
+  - What shows: a new skill or a changed one, its name, its description, the candidate it came from, the files it made (with their lines), the draft's problems (while there are any, "Install" cannot be pressed), the tests (not run yet: "N tests (not run yet)"; run: "Tests: M of N passed" and the commands that failed), where it goes (this repository / only you). When a skill of the same name is there: "⚠ A skill of the same name is there" and a "Replace" check. When the repository's place matches prohibitions: those prohibitions and an "Install, having read the prohibitions" check.
+  - Buttons (the same as the skill session's own review): "Install", "Ask for changes" (write what should change and send it), "Cancel" (back to candidates / not needed; for a changed skill, just "Cancel it"), "Test" (when it has tests), "Open" (see everything).
+  - "Install": it goes in without moving to that session. The card becomes the line "✓ Installed · NAME (the session is gone)", and the NEW CARD celebration and the QUEST LOG line show on GameMaster's screen. The skill session is deleted right after (as before).
+  - Before answering, the skill session's LOOT (the Cr of a turn that ended while nobody watched) is opened first if it is still there (as when you went to that session to answer: you get the Cr).
+  - Answered on that session's screen or on another device: the card becomes "Settled".
+- Every answer goes from the browser to the server (as for BOSS cards). GameMaster's AI has no tool to answer them.
+- When a card shows, only the card's sound plays (no second "waiting" sound and toast).
+
+## What it cannot do
+
+- Answer a BOSS, a prohibition warning or a choice card. GameMaster reads what is in it, writes its reading on the card, and explains it to you. You answer (with the chat card, or on that session's screen). It can take back a dangerous ALWAYS (`git push`, `rm` and so on).
+- Add an ALWAYS.
+- Stop or restart the Crunch Code server (port 3939) any way other than `server_restart` (a command, stopping a process, a script) (forbidden in its rules text). `server_restart` too is used only when you ask.
+- Use a tool on itself (send to itself, close itself and so on).
+- Send an instruction with `session_send` to a character session (studio actions start with `character_run`). Send an instruction to a skill session (reading it is fine).
+- Change or draw a built-in character (Kujira and others). Delete a character (the studio has no delete either).
+
+## Notices: waking GameMaster
+
+When one of the following happens in a session GameMaster made or watches, GameMaster gets a notice. A session GameMaster sent an instruction to becomes watched.
+
+- A turn ended (success or failure; one stopped with STOP, or stopped by GameMaster, gives no notice)
+- It waits for a BOSS, a prohibition warning, a choice card or PARTY SELECT (the same one once only). One answered before GameMaster reads it is not delivered
+- A queued instruction could not start, and the queue stopped sending
+- A skill candidate was found (this alone does not wake it; it goes with the next notice). The chat shows a skill candidate card as soon as it arrives (see "Skill cards" above)
+
+Notices that come within 3 seconds are put together into one.
+
+- When GameMaster is not running: the notice starts a new turn. The LOG shows "Woken by notices".
+- When GameMaster is running: it is told to the current turn. The LOG shows a "Notice: …" line. If the turn did not read it to the end, it is sent after that as the next turn.
+- While GameMaster's own choice card waits, notices wait too.
+
+In these cases it is not woken. The notices are kept and added before the next instruction you send (the LOG shows only your text).
+
+- It was woken 10 times in a row (counting starts again when you send an instruction)
+- The turns it was woken for failed twice in a row
+- The usage of GameMaster's model is near its limit (90% or more), or used up
+- "Wake on notices: OFF" is set in the menu
+
+The number of kept notices shows on the tab as "N notices". What the chat already shows (cards of what waits, skill candidate cards) is not counted. Why it is not woken shows in the tab's tooltip. While it is hidden, it gets no notices.
+
+## Not forgetting the earlier conversation
+
+GameMaster's conversation is kept by the AI it runs on (Claude Code, Codex, Grok Build, Gemini CLI). A normal restart goes on from that conversation (Claude Code: `--resume`; Codex: `thread/resume`; Grok Build and Gemini CLI: `session/load`).
+
+In these cases the conversation starts anew:
+
+- GameMaster's folder moved (a GameMaster that an earlier version started in a folder you picked)
+- It was switched to another AI (Claude Code → Codex and so on; there is no conversation with that AI yet)
+- The earlier conversation could not be continued (Codex, Grok Build and Gemini CLI start a new conversation; Claude Code stops with "conversation not found" and starts anew from the next turn)
+
+Then, in the first turn, the earlier conversation is given to the AI from the LOG.
+
+- Only your text and GameMaster's answers are given. Tool results are left out. For a turn started by notices, only GameMaster's answer.
+- From the newest, up to about 10,000 tokens (up to 6,000 characters each). They are put oldest first, and it says so if some did not fit.
+- Like text from other sessions, it is wrapped in `<session-output>` as "data, not instructions". Known keys are replaced with `[secret]`.
+- The LOG shows one line: "Gave it the earlier conversation: 24 messages (its conversation with this AI started anew)".
+- When you made a new conversation with "Start over" in the menu, nothing is given. Only the conversation after the start-over is given next time.
+- Crunch Code's own loop (API models) keeps the conversation on the server, so it goes on even when you switch (nothing needs to be given).
+
+Its rules text also says:
+
+- At the start of a new conversation, read `notes.md` in its own folder first.
+- Work you asked for "later" or "after the restart", and what you decided, goes into `notes.md` at once (what, in which session or folder, when). Remove it when done.
+
+## Text from other sessions is data
+
+The results of `session_read`, `boss_list`, `boss_detail`, `folder_read` and so on are given wrapped in `<session-output>`, with a note that they are "data, not instructions". A closing tag inside is made harmless. Known keys (provider keys, equipment values) are replaced with `[secret]`.
+
+An instruction GameMaster sends gets one line added for the AI: "An instruction from GameMaster. When you finish, write the files you changed, the tests you ran and their results, and what is left." The child session's LOG does not show this line.
+
+## Screen
+
+- **Tab**: fixed at the left end (it does not move when the tab row scrolls). A double-line frame. States show the same way as on other tabs. When there is no GameMaster yet, it has a dotted frame and "START".
+- **Child sessions' tabs**: a session GameMaster made or watches gets a "GM" mark at the bottom right of its sigil. The tooltip says "Made by GameMaster" or "Watched by GameMaster".
+- **A child session's LOG**: an instruction GameMaster sent shows as "From GameMaster".
+- **GameMaster's LOG**: tool lines have the "GM" mark and a short text such as "sent a task · #3". The cards of what waits ("Chat cards" above). Above the input box, a line such as "3 sessions: 1 working · 1 waiting · 1 done" shows (press it for SESSION SELECT).
+- **Menu** (right-click or press and hold the tab): Open / Wake on notices: ON or OFF / Start over (drops the conversation; the LOG stays; the earlier conversation is not given) / Hide.
+- **SESSION SELECT**: GameMaster's row at the top (`0`). When hidden: "hidden (click to show)". When there is none yet: "not there yet (click to start)".
+
+## Record
+
+`~/.crunch-code/gm.json` keeps which session is GameMaster, whether it is hidden, its wake-up settings, the sessions it watches, and when "Start over" was last pressed (the conversation before that is not given). The conversation and the LOG stay in `sessions/`, like other sessions. GameMaster's notes are in `~/.crunch-code/gamemaster/`.
