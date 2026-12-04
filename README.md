@@ -290,7 +290,7 @@ Cr is play money: real money buys nothing in the game.
 
 | Plan | Per month | What you get |
 |---|---|---|
-| Adventurer | $3 | A sponsor badge on GitHub |
+| Adventurer | $5 | A sponsor badge on GitHub |
 | Guild Member | $10 | Your name in the app's credits (from the next version) |
 | Guild Master | $25 | Your name on a monster in the ARENA (from the next version) |
 | Legendary Patron | $100 | Your name or logo on the website |
