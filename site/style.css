@@ -527,6 +527,28 @@ a.pnote:hover { color: var(--on); background: var(--acc); }
 .badge-link { display: block; }
 .badge-link:hover img, .badge-link:focus-visible img { outline: 2px solid var(--acc); outline-offset: 2px; }
 
+/* support: GitHub Sponsors (hidden until SPONSOR_URL is set at the top of main.js) */
+.support { display: grid; grid-template-columns: 1fr 1.05fr; gap: 56px; align-items: start; padding-top: 8px; padding-bottom: 96px; }
+.support[hidden] { display: none; }
+/* the Japanese line breaks after "、", not inside 課金 (any break still allowed when a part alone does not fit) */
+:root[lang="ja"] .support h2 { word-break: keep-all; overflow-wrap: anywhere; }
+.sup-copy p { margin: 0 0 14px; color: var(--ink2); max-width: 34em; }
+.sup-copy .sup-play { display: flex; gap: 10px; align-items: baseline; padding: 10px 12px; border: 2px dashed var(--line); color: var(--ink); transition: border-color .4s; }
+.sup-play .px { color: var(--gold); }
+.sup-copy .sup-cta { margin: 24px 0 10px; }
+.sup-copy .sup-pay { font-size: 12px; color: var(--dim); }
+.sup-tiers { margin-top: 44px; padding: 26px 18px 6px; }
+.tiers { list-style: none; margin: 0; padding: 0; }
+.tiers li { display: grid; grid-template-columns: 1fr auto; column-gap: 14px; row-gap: 2px; padding: 12px 0; border-bottom: 1px dashed var(--line); }
+.tiers li:last-child { border-bottom: 0; }
+.t-name { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; min-width: 0; }
+.t-name b { font-family: var(--display); font-weight: 400; font-size: 19px; line-height: 1.3; }
+.t-name .rar { font-size: 11px; }
+.t-price { font-family: var(--display); font-size: 22px; line-height: 1.2; color: var(--gold); white-space: nowrap; text-align: right; }
+.t-price small { margin-left: 4px; font-size: 11px; color: var(--dim); }
+.t-get { grid-column: 1 / -1; font-size: 13px; line-height: 1.6; color: var(--ink2); }
+.t-get small { font-size: 12px; color: var(--dim); }
+
 /* footer */
 .foot { padding-top: 28px; padding-bottom: 48px; border-top: 2px solid var(--line); display: grid; gap: 6px; font-size: 12px; color: var(--dim); transition: border-color .4s; }
 .foot-brand { display: flex; align-items: center; gap: 10px; color: var(--ink); }
@@ -588,6 +610,8 @@ body.shake { animation: shake .22s linear; }
   .feat, .feat.flip { grid-template-columns: 1fr; gap: 36px; padding-top: 64px; padding-bottom: 64px; }
   .feat.flip .feat-copy { order: 0; }
   .grid { grid-template-columns: repeat(2, 1fr); }
+  .support { grid-template-columns: 1fr; gap: 32px; }
+  .sup-tiers { margin-top: 8px; }
 }
 @media (max-width: 880px) {
   .hud { display: none; }
@@ -622,6 +646,9 @@ body.shake { animation: shake .22s linear; }
   .stamp { font-size: 22px; right: 4px; padding: 4px 9px; }
   .modes b { width: 92px; font-size: 14px; }
   .code pre { font-size: 12.5px; padding: 44px 12px 14px; }
+  /* .wrap above sets the top and bottom padding to 0: give GET and SUPPORT their room back before the footer */
+  .getsec { padding-bottom: 56px; }
+  .support { padding-top: 0; padding-bottom: 56px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

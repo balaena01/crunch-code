@@ -27,6 +27,15 @@ Crunch Code の紹介サイト。依存ゼロの静的ファイル（HTML・CSS�
 - CSP（`site/_headers`）: iframe のために `frame-src https://www.youtube-nocookie.com` だけを足した。ほかの許可（画像・スクリプト・通信）は広げていない。止まった絵はサイトの中の画像なので、YouTube の画像は読まない。
 - 動画ファイルはリポジトリに入れない（音楽の権利のため。80 MB で、Cloudflare の 1 ファイル 25 MB も超える）。
 
+## 支援（GitHub Sponsors）
+
+- 場所: トップの一番下、GET の下の「SUPPORT CRUNCH CODE」の節（`#support`）と、フッターの「Support / 支援」のリンク（トップとチェンジログの両方）。
+- 中身: キャッチコピー「Fund the dev, not the casino. / カジノより、開発者に課金を。」、点線の枠の一言「Cr は遊びのお金で、本物のお金では何も買えない」、見返りは名誉と名前だけでアプリは支援者かどうかを確かめない、という文、月額のプランの表（Adventurer $3・Guild Member $10・Guild Master $25・Legendary Patron $100・Corporate Sponsor $500）、GitHub Sponsors へのボタン。
+- **審査が通ったら、ここに URL を入れる**: `site/main.js` の一番上の `const SPONSOR_URL = '';`。形は `https://github.com/sponsors/<名前>`（この形でないと出さない）。空のあいだは、節もフッターのリンクも出ない。
+- 試すとき: `?sponsor=1`（例: `http://127.0.0.1:4173/?sponsor=1`）で、`https://github.com/sponsors/balaena01` を仮の URL にして節とリンクを出せる。チェンジログのページでも、フッターのリンクが出る。
+- GitHub のものは何も読み込まない（GitHub のボタンの iframe・画像・スクリプトとも）。ボタンは、ふつうのリンク。CSP（`site/_headers`）は変えていない。
+- プランの「次の版から」（アプリのクレジット・ARENA のモンスターの名前）は、アプリにその仕組みが入ったら、`site/index.html` と `site/main.js` の `sup.next` を消す。
+
 ## 更新履歴（/changelog）
 
 - `site/changelog.html` が `site/changelog.json` を読んで並べる。新しい日を先頭に足す:
