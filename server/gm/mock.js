@@ -23,6 +23,8 @@
 //   [gm-files]         files_changed (folder=<path> names one of the user's folders; "hunks" asks for the blocks)
 //   [gm-commit]        commit_plan (folder=<path>, plan=<base64 of the commits as JSON>)
 //   [gm-restart]       server_restart (when: idle; the user is asked first)
+//   [gm-folder-add]    folder_add of each path=<path> in the prompt; with "make", then a session_create there
+//                      (title "in the new folder")
 //   [gm-party]         a PARTY: with "list", workflows_list first (folder=<path>); then a session "party child"
 //                      (title="…") and the task "check the release" (task="…") with party { mode=<draft|auto|manual|
 //                      swarm|off>, workflow=<id> }. on=<n>: sent to session #n instead. via=create: the party given to
@@ -91,6 +93,10 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
       const c = json(await call('session_create', { title: named || 'party child', permission: 'edit' }));
       if (c.id) await call('session_send', { id: c.id, text: task, party });
     }
+  } else if (mark(/\[gm-folder-add\]/)) {
+    const paths = [...prompt.matchAll(/\bpath=(\S+)/g)].map((m) => m[1]);
+    for (const p of paths) await call('folder_add', { path: p });
+    if (/\bmake\b/.test(prompt) && paths.length) await call('session_create', { title: 'in the new folder', folder: paths[paths.length - 1], permission: 'edit' });
   } else if (mark(/\[gm-full\]/)) {
     await call('session_create', { title: 'full child', permission: 'full' });
   } else if (mark(/\[gm-delete-many:([\d:]+)\]/)) {

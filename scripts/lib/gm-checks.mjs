@@ -270,10 +270,31 @@ export async function gmUnitChecks({ check }) {
     }
   });
 
+  await part(c, 'folder_add: the folders it refuses', async () => {
+    const S = await import('../../server/settings.js');
+    const TL = await import('../../server/tools.js');
+    const home = os.homedir();
+    const ok = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-folder-'));
+    const sys = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32') : '/usr/bin';
+    const cases = {
+      driveTop: T.folderRefusal(path.parse(ok).root),
+      home: T.folderRefusal(home),
+      homes: T.folderRefusal(path.dirname(home)),
+      system: T.folderRefusal(sys),
+      own: T.folderRefusal(TL.GM_ROOT),
+      data: T.folderRefusal(S.DATA_DIR),
+      inData: T.folderRefusal(path.join(S.DATA_DIR, 'sessions')),
+      holdsData: T.folderRefusal(path.dirname(S.DATA_DIR)) || T.folderRefusal(home),
+      project: T.folderRefusal(ok),
+    };
+    fs.rmSync(ok, { recursive: true, force: true });
+    c(/drive's top/.test(cases.driveTop) && /home folder/.test(cases.home) && /every user's home/.test(cases.homes) && /system's folder/.test(cases.system) && /your own folder/.test(cases.own) && /data folder, or in it/.test(cases.data) && /data folder, or in it/.test(cases.inData) && cases.holdsData && cases.project === '', `refused: a drive's top, the home folder, the folder of the homes, a system folder, its own folder, the data folder and what is in it; a project folder is not (${J(cases)})`);
+  });
+
   await part(c, 'tools and levels', async () => {
     const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'files_changed', 'commit_plan', 'workflows_list', 'characters_list', 'character_read', 'character_image'];
-    c(T.NAMES.size === 29 && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.server_restart === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && T.LEVEL.boss_note === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `29 tools; the reads (commit_plan too: it writes in its own folder only) ask nothing, delete and the server's restart are dangerous, a note on a card and the studio's changes ask as the mode says (${J(T.LEVEL)})`);
-    c(T.MCP_TOOLS.length === 29 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
+    c(T.NAMES.size === 30 && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.server_restart === 'danger' && T.LEVEL.folder_add === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && T.LEVEL.boss_note === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `30 tools; the reads (commit_plan too: it writes in its own folder only) ask nothing, delete, the server's restart and adding a folder are dangerous, a note on a card and the studio's changes ask as the mode says (${J(T.LEVEL)})`);
+    c(T.MCP_TOOLS.length === 30 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
     const send = T.MCP_TOOLS.find((x) => x.name === 'session_send');
     const pm = send && send.inputSchema.properties.party;
     c(pm && J(pm.properties.mode.enum) === J(['draft', 'auto', 'manual', 'swarm', 'off']) && pm.required.includes('mode') && T.MCP_TOOLS.find((x) => x.name === 'session_create').inputSchema.properties.party, `session_send and session_create take party { mode: draft | auto | manual | swarm | off, workflow } (${J(pm && pm.properties.mode.enum)})`);
@@ -877,6 +898,53 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     if (q3) await request('POST', '/api/approval', { id: q3.id, decision: 'deny' });
     const [t2] = (await gmTurnsAfter(n2, 20000)) || [];
     c(q3 && t2 && t2.events.some((e) => e.type === 'approval.request' && e.tool === 'gm:session_delete') && !t2.events.some((e) => e.reason === 'gm:turn') && (await status(z)) === 200, 'the next turn asks again (it was for that turn only)');
+  });
+
+  await part(c, 'folder_add: asked every time, then the folder is one of the user\'s at once; refused and known ones ask nothing', async () => {
+    const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-add-'));
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-add2-'));
+    fs.writeFileSync(path.join(proj, 'AGENTS.md'), '# rules\n');
+    fs.mkdirSync(path.join(proj, '.crunch-code'));
+    fs.writeFileSync(path.join(proj, 'a.txt'), 'a\n');
+    const notes = path.join(proj, 'a.txt');
+    const ws = async () => (await request('GET', '/api/workspaces')).json;
+    const before = await ws();
+    const has = (list, p) => (list.list || []).some((w) => path.resolve(w.path) === path.resolve(p));
+    try {
+      // 1. asked (in EDIT too), with what the folder is; allowed: in OPTIONS → FOLDERS, and session_create uses it at once
+      await quiet();
+      const n0 = (await record(gmId)).turns.length;
+      await turn(gmId, `add it [gm-folder-add] path=${proj} make`);
+      const q = await until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question'), 15000);
+      if (q) await request('POST', '/api/approval', { id: q.id, decision: 'allow' });
+      const [t] = (await gmTurnsAfter(n0, 20000)) || [];
+      const ev = t ? t.events.find((e) => e.type === 'approval.request') : null;
+      const after = await ws();
+      const made2 = (await sessions()).find((s) => s.gmBy && s.title === 'in the new folder');
+      if (made2) made.push(made2.id);
+      c(ev && ev.tool === 'gm:folder_add' && ev.risk === 'high' && ev.noAlways === true && !ev.turnAll && path.resolve(ev.target) === path.resolve(proj) && /あるか: ある/.test(ev.preview) && /git のリポジトリ: いいえ/.test(ev.preview) && /AGENTS\.md: ある/.test(ev.preview) && /\.crunch-code\/（禁則事項など）: ある/.test(ev.preview) && /ファイル: 約 2 個/.test(ev.preview), `asked every time (also in EDIT), no ALWAYS nor ALL, with the path, git, AGENTS.md, .crunch-code/ and about how many files (${J(ev && { target: ev.target, preview: ev.preview })})`);
+      c(has(after, proj) && path.resolve(after.last) === path.resolve(before.last) && /folder_add: ok \| [^\n]*"added":true[^\n]*from your next turn/.test(said(t)) && made2 && path.resolve(made2.workspace) === path.resolve(proj), `allowed: one of the user's folders (OPTIONS → FOLDERS), the default folder kept, and session_create makes a session there in the same turn (${made2 && made2.workspace})`);
+      // 2. already registered: not asked; refused ones: not asked, with the reason
+      await quiet();
+      const n1 = (await record(gmId)).turns.length;
+      await turn(gmId, `again [gm-folder-add] path=${proj} path=${path.join(proj, 'nope')} path=${notes} path=${path.parse(proj).root} path=${os.homedir()} path=${dataDir} path=${path.join(dataDir, 'gamemaster')}`);
+      const [t1] = (await gmTurnsAfter(n1, 20000)) || [];
+      const out = said(t1);
+      const lines = out.split('\n').filter((l) => /^folder_add: /.test(l));
+      c(t1 && !t1.events.some((e) => e.type === 'approval.request') && lines.length === 7 && /^folder_add: ok \| \{[^\n]*"already":true/.test(lines[0]) && /is not there/.test(lines[1]) && /is not a folder/.test(lines[2]) && /drive's top/.test(lines[3]) && /home folder/.test(lines[4]) && /data folder, or in it/.test(lines[5]) && /your own folder/.test(lines[6]), `a known folder: "already", not asked; refused without asking: not there, a file, a drive's top, the home folder, the data folder, its own folder (${lines.map((l) => l.slice(0, 90)).join(' / ')})`);
+      // 3. refused by the user: not added
+      await quiet();
+      const n2 = (await record(gmId)).turns.length;
+      await turn(gmId, `add [gm-folder-add] path=${other}`);
+      const q2 = await until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question'), 15000);
+      if (q2) await request('POST', '/api/approval', { id: q2.id, decision: 'deny' });
+      const [t2] = (await gmTurnsAfter(n2, 20000)) || [];
+      c(q2 && /folder_add: refused \| The user refused/.test(said(t2)) && !has(await ws(), other), 'refused by the user: not added');
+    } finally {
+      await request('DELETE', `/api/workspaces?path=${encodeURIComponent(proj)}`);
+      fs.rmSync(proj, { recursive: true, force: true });
+      fs.rmSync(other, { recursive: true, force: true });
+    }
   });
 
   await part(c, 'no RAID, no Swarm', async () => {
