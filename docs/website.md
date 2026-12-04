@@ -11,6 +11,7 @@ Crunch Code の紹介サイト。依存ゼロの静的ファイル（HTML・CSS�
 - アリーナを叩くと、アプリと同じ TAP RUSH（1秒以内に続けて叩くと RUSH ×1.5 → BARRAGE ×2 → FEVER ×3 → OVERDRIVE ×4 → GOD HAND ×6）。押し返し・光・数字・音の重ね方もアプリに合わせてある。iPhone のダブルタップ拡大は止めてある。
 - 上のバーは1行に収める: ナビは幅 1360px 以上、COMBO の表示（HUD）は 881px 以上で出す。英語で RAINBOW MAX のとき、ナビ・HUD・ボタンを並べると 1336px、HUD とボタンだけで 855px 要るため。ナビのリンクを足したら、`site/style.css` の幅を測り直す。
 - `site/404.html`・`site/_headers`（セキュリティヘッダーとキャッシュ）・`site/robots.txt`・`site/assets/img/og.png`（SNS 用 1200×630）。
+  - `og.png` のエージェントの行（2 行目）は 2026-12-05 に「Claude Code, Codex, Grok Build, Antigravity and more.」に書き直した。宣伝の文には Gemini CLI を出さない（個人の Google アカウントのログインで使えなくなったため。代わりは Antigravity）。元の絵の上で、その行を背景の色 `#08090a` で消し、同じ字（M PLUS 1 Code 21px、色 `#cdd6e4`、左 67px・上 363px）で書いたもの。右のくじらの絵が x=809 から始まるので、行は 68 字（x=781 まで）に収める。
 - 画像はアプリの `web/assets/` と `docs/images/` から。大きいものは WebP にした（ロゴ 1MB → 64KB）。`docs/images/` の PNG からは `ffmpeg -i <png> -c:v libwebp -quality 84 <webp>` で作る（`party-select.webp` = `feature-party.png`、`prohibited.webp` = `feature-rules.png`）。
 - ロゴの下のバッジ: README と同じ7つを `site/assets/img/badges/` に置いた（CSP の `img-src 'self' data:` で、外の画像は読めないため）。README のバッジを変えたら、README の URL（`&amp;` は `&` に直す）を `curl` で作業場所に落とし、`<script>`・`<foreignObject>`・外を指す `href` や `url(http…)`・外のフォントがないことを確かめてから、同じ名前で置き換える。白黒の間は、ロゴと同じく灰色。
 - ボス戦の欄: 遊べる BOSS ENCOUNTER のコマンドのボスには、少しあとに「何をするコマンドか」の1行が出る（アプリの裏方モデルの1行と同じ見せ方）。その下に、禁則事項の警告のスクショ。
