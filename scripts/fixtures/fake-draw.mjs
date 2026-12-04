@@ -31,18 +31,34 @@ function figure(im, x, y, w, h, k) {
   rect(im, bx, by, bw, k * 3, [200, 30, 40]);
 }
 
-export function drawAsset(asset) {
+// backdrop: none (transparent, as Codex saves) or, for an AI whose pictures have no transparency (Grok Build,
+// Antigravity), 'magenta' (the flat colour the words ask for), 'checker' (the grey-and-white squares an AI may paint
+// when asked for "transparent") or 'busy' (a scene that cannot be taken out: the picture must be marked)
+function paint(im, backdrop) {
+  if (!backdrop) return;
+  for (let y = 0; y < im.height; y++) {
+    for (let x = 0; x < im.width; x++) {
+      const c = backdrop === 'magenta' ? [252, 4, 250] : backdrop === 'checker' ? ((((x / 24) | 0) + ((y / 24) | 0)) % 2 ? [204, 204, 204] : [255, 255, 255]) : [((x * 37) ^ (y * 91)) & 255, ((x * 13) ^ (y * 57)) & 255, ((x * 71) ^ (y * 29)) & 255];
+      im.data.set([...c, 255], (y * im.width + x) * 4);
+    }
+  }
+}
+
+export function drawAsset(asset, backdrop = null) {
   if (asset.startsWith('arena-')) {
     const im = blank(1536, 1024);
+    paint(im, backdrop);
     for (let i = 0; i < 6; i++) figure(im, (i % 3) * 512 + 176, ((i / 3) | 0) * 512 + 90, 160 + (i % 2) * 8, 330, 8);
     return encodePNG(im);
   }
   if (asset === 'portrait') {
     const im = blank(1254, 1254);
+    paint(im, backdrop);
     for (let i = 0; i < 9; i++) figure(im, (i % 3) * 418 + 60, ((i / 3) | 0) * 418 + 50, 300, 330, 9);
     return encodePNG(im);
   }
   const im = blank(1254, 1254);
+  paint(im, backdrop);
   figure(im, 300, 150, 650, 1104, 6);
   return encodePNG(im);
 }

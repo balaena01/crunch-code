@@ -26,6 +26,7 @@ import { suggestUnitChecks, suggestServerChecks } from './lib/rules-suggest-chec
 import { backstageUnitChecks, backstageServerChecks } from './lib/backstage-checks.mjs';
 import { crunchUnitChecks, crunchServerChecks } from './lib/crunch-checks.mjs';
 import { acpAgentsUnitChecks, acpAgentsServerChecks } from './lib/acp-agents-checks.mjs';
+import { backdropUnitChecks } from './lib/backdrop-checks.mjs';
 import { fakeAcpAgents } from './lib/testserver.mjs';
 import { skillsUnitChecks, skillsServerChecks } from './lib/skills-checks.mjs';
 import { inflightUnitChecks, inflightServerChecks, inflightCharacterChecks, inflightRestartPrepare, inflightRestartChecks, inflightStats } from './lib/inflight-checks.mjs';
@@ -536,6 +537,8 @@ if (!record) await backstageUnitChecks({ check, sleep });
 if (!record) await crunchUnitChecks({ check, tmp });
 // the trial ACP agents: Antigravity, OpenCode … through the fake ACP CLI (scripts/lib/acp-agents-checks.mjs)
 if (!record) await acpAgentsUnitChecks({ check });
+// the background taken out of drawn character pictures, and the drawing words per backend (scripts/lib/backdrop-checks.mjs)
+if (!record) await backdropUnitChecks({ check });
 // 1a'''. the skills: places, how each harness gets them, uses and levels (scripts/lib/skills-checks.mjs)
 if (!record) await skillsUnitChecks({ check });
 // 1a''''. prompts sent while a turn runs: CAPS.steer, our own loop's inbox, the typing box and the battle in node (scripts/lib/inflight-checks.mjs)
@@ -2638,6 +2641,32 @@ const gmId = await gmServerChecks({ check, request, sleep, tmp, dataDir });
   check((await request('POST', '/api/characters/import', fake)).status === 400, 'a "PNG" that does not decode is refused');
   check((await request('POST', '/api/characters/import', { format: 'something-else' })).status === 400, 'a file of another kind is refused');
   check(!fs.readdirSync(path.join(dataDir, 'characters')).some((d) => d.startsWith('.import-')), 'a refused import leaves nothing behind');
+  // Antigravity draws too, as agy 1.5.24 does (the fake: an image subagent, a JPEG in its session's folder under
+  // CRUNCH_ANTIGRAVITY_BRAIN, a "FINAL:" line); the drawing tools stand Codex, Grok Build, Antigravity, Gemini CLI
+  {
+    const order = list0.backends.map((b) => b.id).join(' ');
+    const ag = list0.backends.find((b) => b.id === 'antigravity');
+    const agyOff = await runAndWait({ action: 'trial', backends: ['codex', 'antigravity'] });
+    const afterAgy = (await request('GET', '/api/characters/test-chara')).json;
+    const goTrial = (afterAgy.raws.find((x) => x.asset === 'cutin-go').trial || {}).antigravity;
+    const agyReport = goTrial ? fs.readFileSync(path.join(dataDir, 'characters', 'test-chara', goTrial.file.replace(/\.png$/, '.check.txt')), 'utf8') : '';
+    check(order === 'codex grok antigravity gemini' && ag && ag.ready && agyOff.turn.outcome === 'ok' && goTrial && goTrial.file.includes('trial/antigravity') && agyOff.turn.events.some((e) => e.type === 'tool.result' && e.ok && Array.isArray(e.images) && e.images[0].includes(path.join('trial', 'antigravity'))) && /refpaths=1/.test(agyReport) && /attached=1/.test(agyReport),
+      `Antigravity draws in a draw-off: its opaque picture becomes a PNG, and it gets the reference image attached and by path (order ${order}; ${JSON.stringify(goTrial)}; ${agyReport.slice(0, 80)})`);
+    // a backend with no transparency is asked for one flat colour (magenta), and that background comes out: no mark
+    check(/backdrop=magenta/.test(agyReport) && !(goTrial && (goTrial.wrong || []).some((l) => /^BG\. WRONG/.test(l))),
+      `Antigravity is asked for the flat magenta background, and it comes out of the picture (${(agyReport.match(/backdrop=\S+/) || [''])[0]}; ${JSON.stringify(goTrial && goTrial.wrong)})`);
+    // a background that cannot be taken out: the picture is marked, on the review board and in the turn's words
+    const busy = await runAndWait({ action: 'redraw', backend: 'antigravity', assets: ['cutin-win'], note: '[busy-bg] the same face' });
+    const winRaw = (await request('GET', '/api/characters/test-chara')).json.raws.find((x) => x.asset === 'cutin-win');
+    const busyText = busy.turn.events.filter((e) => e.type === 'text.delta').map((e) => e.text).join('');
+    check(busy.turn.outcome === 'ok' && (winRaw.wrong || []).some((l) => /^BG\. WRONG \(background left\)/.test(l)) && /背景がうまく抜けませんでした/.test(busyText) && fs.existsSync(path.join(dataDir, 'characters', 'test-chara', winRaw.file.replace(/\.png$/, '.bg.txt'))),
+      `a picture whose background stays is marked "background left" for a redraw (${JSON.stringify(winRaw.wrong)}; ${busyText.slice(0, 120)})`);
+    // with no "FINAL:" line, the picture is found in its session's folder
+    const winBefore = (await request('GET', '/api/characters/test-chara')).json.raws.find((x) => x.asset === 'cutin-win').file;
+    const agyRedraw = await runAndWait({ action: 'redraw', backend: 'antigravity', assets: ['cutin-win'], note: '[no-final] a calmer face' });
+    const winAfter = (await request('GET', '/api/characters/test-chara')).json.raws.find((x) => x.asset === 'cutin-win').file;
+    check(agyRedraw.turn.outcome === 'ok' && winAfter && winAfter !== winBefore, `Antigravity's picture is found in its session's folder when its reply names no file (${winBefore} → ${winAfter})`);
+  }
   await request('DELETE', `/api/sessions/${CS.id}`);
   const again = await request('POST', '/api/characters/test-chara/session', {});
   check(again.status === 200 && again.json.session.id !== CS.id && again.json.session.kind === 'character', 'a deleted character session is made again when the character is opened');

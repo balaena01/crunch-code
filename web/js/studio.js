@@ -369,6 +369,9 @@ export class Studio {
   }
 
   blockReview(d, busy) {
+    // the background check's lines (server/characters/pipeline.js noteBackdrop) in the page's language; the AI's own
+    // self-check lines stay as they came
+    const shown = (l) => (/^BG\. WRONG \(background left\)/.test(l) ? t('studio.check.bgLeft') : /^BG\. WRONG \(character lost\)/.test(l) ? t('studio.check.bgLost') : l);
     const grid = h(
       'div.st-grid',
       ASSETS.map((a) => {
@@ -381,7 +384,7 @@ export class Studio {
           h('b', a),
           r.file ? h('img', { src: this.file(r.file), alt: a, loading: 'lazy', on: { click: () => lightbox(this.file(r.file), a) } }) : h('span.st-dim', t('studio.notyet')),
           r.file ? h('span.st-check', { title: wrong.join('\n') }, r.wrong == null ? '—' : wrong.length ? t('studio.check.off', { n: wrong.length }) : t('studio.check.ok')) : null,
-          wrong.length ? h('small.st-wrong', wrong.slice(0, 2).join(' / ')) : null,
+          wrong.length ? h('small.st-wrong', wrong.slice(0, 2).map(shown).join(' / ')) : null,
           note,
           h('button.chip.mini', { type: 'button', disabled: busy || !r.file, on: { click: () => this.run({ action: 'redraw', assets: [a], note: this.notes[a] || '' }) } }, t('studio.redraw')),
         );

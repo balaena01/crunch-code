@@ -21,6 +21,7 @@
 //     parts go on, then "steer-heard=<its words>", and the newest prompt is answered last
 //   "[equip:<server>__<tool>]": the call titled "Run mcp_<server>_<tool>", rawInput = its arguments + "toolSummary",
 //     asked first with the options allow / deny; the answer names the MCP servers session/new gave
+//   the character studio's "Use your built-in image generation tool": a JPEG from an image subagent (see prompt())
 // A Swarm agent (CRUNCH_SWARM_AGENT set, the MCP server "crunch" given in session/new / session/load): each board
 // tool is a use_tool "crunch__<tool>" asked first with session/request_permission, as grok 1.0.100, then called over
 // HTTP with the header session/new gave.
@@ -186,6 +187,31 @@ async function prompt(params, loaded) {
   const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
   const images = blocks.filter((b) => b.type === 'image').length;
   if (process.env.CRUNCH_SWARM_AGENT && mcpGiven.some((x) => x.name === 'crunch')) return swarmPrompt(sid, text, loaded);
+  // a trial agent asked for a picture (the character studio's words): Antigravity 1.5.24's way. An "Image Generator"
+  // subagent (invoke_subagent, no permission asked) makes an opaque picture in <CRUNCH_ANTIGRAVITY_BRAIN>/<session id>/
+  // (the real one: JPEG; here PNG with no transparency, so the background has to be taken out the same way); the
+  // reply ends with "FINAL: <path>" ("[no-final]" in the words: no such line, the file must be found by its folder).
+  // The answer says how many reference image paths the words listed (refpaths=n) and how many came attached
+  if (newStyle && /Use your built-in image generation tool/.test(text)) {
+    const brain = process.env.CRUNCH_ANTIGRAVITY_BRAIN || path.join(cwd, 'fake-brain');
+    const dir = path.join(brain, sid);
+    fs.mkdirSync(dir, { recursive: true });
+    const raw = { Prompt: 'make the picture', Role: 'Image Generator', TypeName: 'image-generator' };
+    update(sid, { sessionUpdate: 'tool_call', toolCallId: 'call_sub', title: 'Run invoke_subagent', kind: 'other', status: 'in_progress', rawInput: raw });
+    // an opaque picture, as a JPEG drawing AI returns: the backdrop the words asked for (the flat magenta), else the
+    // checkerboard an AI paints for "transparent"; "[busy-bg]": a scene that cannot be taken out
+    const { drawAsset } = await import('./fake-draw.mjs');
+    const asset = /3 columns and 2 rows/.test(text) ? 'arena-idle' : /3 columns and 3 rows/.test(text) ? 'portrait' : 'cutin-go';
+    const backdrop = text.includes('[busy-bg]') ? 'busy' : /pure magenta/.test(text) ? 'magenta' : 'checker';
+    const out = path.join(dir, `character_asset_${Date.now()}.png`);
+    fs.writeFileSync(out, drawAsset(asset, backdrop));
+    update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_sub', title: 'Run invoke_subagent', kind: 'other', status: 'completed', rawInput: raw });
+    const refPart = text.includes('REFERENCE IMAGE FILES') ? text.split('REFERENCE IMAGE FILES')[1] : '';
+    const refPaths = (refPart.match(/^- .+\.(png|jpe?g|webp)$/gim) || []).filter((l) => fs.existsSync(l.slice(2).trim())).length;
+    const said = `drew it | refpaths=${refPaths} | attached=${images} | backdrop=${backdrop}${text.includes('[no-final]') ? '' : `\nFINAL: ${out}`}`;
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: said } });
+    return { stopReason: 'end_turn' };
+  }
   // a trial agent's /compact (Antigravity's own command, see the top)
   if (newStyle && /^\s*\/compact(\s|$)/.test(text)) {
     if (blocks.length !== 1 || text.trim() !== '/compact') update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'compact-not-alone' } });

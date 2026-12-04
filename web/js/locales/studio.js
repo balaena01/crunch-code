@@ -62,6 +62,9 @@ export default {
     'studio.notyet': 'まだ',
     'studio.check.ok': '自己チェック OK',
     'studio.check.off': 'まだ違う所 {n}',
+    // the background check after drawing (server/characters/pipeline.js noteBackdrop)
+    'studio.check.bgLeft': '背景が残った（描き直す）',
+    'studio.check.bgLost': '背景を抜いたら、キャラがほとんど残らなかった（描き直す）',
     'studio.note.ph': '直してほしいことを一言',
     'studio.redraw': '描き直す',
     'studio.mono': '白黒で見る',
@@ -134,6 +137,8 @@ export default {
     'studio.notyet': 'not yet',
     'studio.check.ok': 'self-check OK',
     'studio.check.off': '{n} still off',
+    'studio.check.bgLeft': 'background left (redraw it)',
+    'studio.check.bgLost': 'almost nothing left after the background was taken out (redraw it)',
     'studio.note.ph': 'What to fix, in a few words',
     'studio.redraw': 'Redraw',
     'studio.mono': 'Black and white',

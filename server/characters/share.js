@@ -19,7 +19,8 @@ const MAX_TEXT = 64 * 1024;
 const MAX_FILES = 80;
 const ASSET_FILE = /^assets\/(character\.json|[a-z0-9-]{1,40}\.png)$/;
 const REF_FILE = /^ref\/[a-z0-9-]{1,40}\.png$/;
-const RAW_FILE = /^raw\/((?:cutin|arena)-[a-z]{1,12}|portrait)(?:-v\d{1,3})?\.(png|check\.txt|boxes\.txt|count\.txt)$/;
+// (bg.txt: whether the background came out, pipeline.js noteBackdrop)
+const RAW_FILE = /^raw\/((?:cutin|arena)-[a-z]{1,12}|portrait)(?:-v\d{1,3})?\.(png|check\.txt|boxes\.txt|count\.txt|bg\.txt)$/;
 const B64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 const fileSize = (f) => (fs.existsSync(f) ? fs.statSync(f).size : 0);
@@ -35,7 +36,7 @@ function entries(w, sheet, full) {
     const f = latestRaw(w.dir, a);
     if (!f || !RAW_FILE.test(`raw/${path.basename(f)}`)) continue;
     out.push([`raw/${path.basename(f)}`, f]);
-    for (const ext of ['.check.txt', '.boxes.txt', '.count.txt']) {
+    for (const ext of ['.check.txt', '.boxes.txt', '.count.txt', '.bg.txt']) {
       const x = f.replace(/\.png$/, ext);
       if (fs.existsSync(x)) out.push([`raw/${path.basename(x)}`, x]);
     }

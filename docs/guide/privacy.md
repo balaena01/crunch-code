@@ -58,6 +58,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
   - ターン: 指示文と会話を、その CLI の ACP に渡す（Crunch Code が足す指示文も入る）。セッションの装備は、Antigravity にだけ渡す（その装備の設定と値。ほかの装備と同じ）。GameMaster をその AI で動かすときは、GameMaster の道具（この PC の Crunch Code の MCP サーバーの URL と、そのターンだけのトークン）を渡す。
   - USAGE: Antigravity だけ `agy usage --json`（Antigravity が Google からプランの使用量を読む。プロンプトは送らない）。ページを開いたときと、サーバーの自動記録で 30 分に 1 回。
   - Antigravity は、RAID の計画とレビュー、装備を探す／作るにも使う（そのセッションか、選んだモデルが Antigravity のとき）。裏方モデルには、GUILD → SETTINGS か SETUP で選んだときだけ使う（「自動」では選ばない）。そのときは、裏方の仕事の文（CLAUDE.md・AGENTS.md の中身、BOSS のコマンドなど）が Antigravity に渡る。
+  - キャラ作り（GUILD → CHARACTERS）で「描く AI」に Antigravity を選んだとき: キャラの設定の文と参照画像（添付と、ファイルのパス）を Antigravity に渡す。描いた絵は Antigravity が `~/.gemini/antigravity-cli/brain/` に保存し、Crunch Code はそれを読んでキャラのフォルダに入れる（その会話のフォルダの、ほかのファイルの中身は読まない）。
   - 別の実行ファイル: `CRUNCH_ANTIGRAVITY_BIN`・`CRUNCH_OPENCODE_BIN` など（`server/harness/acp-list.js` の `binEnv`）。
 
 ### 裏方モデル
