@@ -19,7 +19,7 @@
 .cz-tab.live:not(.on)::after { content: ""; display: inline-block; width: 5px; height: 5px; margin-left: 5px; vertical-align: 1px; background: var(--lemon); animation: cz-blink 1s steps(2) infinite; }
 @keyframes cz-blink { 50% { opacity: 0; } }
 
-/* see-through: the arena draws the table, its bulbs and beams, and the dealer behind the cards (arena.js drawCasino).
+/* see-through: the arena draws the table, its bulbs and beams, and the dealer behind the cards (arena-idle.js drawCasino).
    A little shade at the top and the bottom keeps the words and the buttons easy to read */
 .cz-panel { position: absolute; inset: 0; z-index: 2; background: linear-gradient(to bottom, rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0) 22%, rgba(0, 0, 0, 0) 58%, rgba(0, 0, 0, 0.62)); container-type: size; overflow: hidden; }
 .cz-msg, .cz-rules, .cz-head, .cz-note, .cz-chips, .cz-pot, .cz-potbig, .cz-dname, .cz-yname, .cz-vs, .cz-lbl2 { text-shadow: 0 1px 2px #000, 0 0 6px #000; }

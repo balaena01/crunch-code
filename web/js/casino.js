@@ -77,7 +77,7 @@ export class Casino {
   // onTabs(shown): the mode buttons came or went (the arena moves its top line below them). mascot: the dealer's
   // character id. tier(): the screen's colour stage (the face is drawn in it). cutin(kind, text): cutin.js show
   // say(text): the dealer's words in the bubble next to くじら by the input (main.js).
-  // The arena draws the table behind the cards (arena.js drawCasino): scene(state | null) tells it where the table and
+  // The arena draws the table behind the cards (arena-idle.js drawCasino): scene(state | null) tells it where the table and
   // the dealer's place are and how many wins in a row there are; pose(name) moves the dealer's sprite; burst(x, y,
   // level) throws coins at a point of the page; hasSprite() says whether the mascot has a sprite (else its face shows)
   constructor({ wrap, econ, sfx, isIdle, onPick = () => {}, onMode = () => {}, onTabs = () => {}, flyCoins = () => {}, celebrate = () => {}, toast = () => {}, mascot = 'kujira', tier = () => 0, cutin = () => {}, say = () => {}, scene = () => {}, pose = () => {}, burst = () => {}, hasSprite = () => false }) {
