@@ -1,6 +1,7 @@
 // GUILD HALL's constants and small helpers (web/js/guild.js), in a file of their own so that the tabs can be split
 // into files of their own without importing guild.js (Issue #8, stage G1b). Moved as they were, each one exported.
-// guild.js and the tab files (guild-workflows.js) import what they use; guild.js re-exports what it exported before.
+// guild.js and the tab files (guild-workflows.js, guild-heroes.js) import what they use; guild.js re-exports what it
+// exported before.
 import { toVar } from './theme.js';
 import { t, hasKey } from './i18n.js';
 import { rankOf, RANK_COLORS } from './radar.js';
