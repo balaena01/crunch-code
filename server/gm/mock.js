@@ -34,6 +34,8 @@
 //                      (title="…") and the task "check the release" (task="…") with party { mode=<draft|auto|manual|
 //                      swarm|off>, workflow=<id> }. on=<n>: sent to session #n instead. via=create: the party given to
 //                      session_create, the task sent without one
+//   TODO items on the prompt ("[Crunch Code: TODO picked by the user]")   its answer lists each (picked: <id> <kind>
+//                      <words>) and the words typed after them (typed: "…")
 //   a notice ("[Crunch Code → GameMaster]")   reads what each line names: session_read for an end, boss_list,
 //                      boss_detail and boss_note ("mock reading: …") for a wait
 // Its answer quotes every tool result, so a test can read what came back.
@@ -205,6 +207,11 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
       commits = null;
     }
     await call('commit_plan', { folder, commits });
+  }
+  // TODO items the user put on the prompt (server/gm/host.js pickText): each one as it came, for a test to read
+  if (/\[Crunch Code: TODO picked by the user\]/.test(prompt)) {
+    for (const m of prompt.matchAll(/^- (t[0-9a-f]{6}) \[(later|ask)[^\]]*\] (.+)$/gm)) lines.push(`picked: ${m[1]} ${m[2]} ${m[3]}`);
+    lines.push(`typed: ${JSON.stringify(prompt.split('</session-output>').pop().trim())}`);
   }
   await sleep(20, signal);
   if (signal && signal.aborted) return;

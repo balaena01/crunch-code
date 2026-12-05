@@ -1,10 +1,13 @@
 // Composer attachments: text files are inlined as <attachment> blocks, images become
 // OpenAI-style image_url parts (downscaled client-side). `_name` rides along for display and
 // for the server's text fallback; the server strips it before calling the model.
+// GameMaster's TODO items (kind 'todo', web/js/gm-todo.js) are tags of the same row: they add nothing to the
+// content; their ids go with the prompt (todoTags → display.todos) and the server puts their words in front of it.
 
 import { t } from './i18n.js';
 
-const MAX_ITEMS = 8;
+const MAX_ITEMS = 8; // files and images (TODO tags: up to MAX_TODOS more)
+const MAX_TODOS = 20;
 const MAX_TEXT_BYTES = 400 * 1024;
 const MAX_IMAGE_SIDE = 1600;
 
@@ -49,9 +52,30 @@ export class Attachments {
     return this.items.length;
   }
 
+  // the files and images only (the TODO tags aside)
+  get files() {
+    return this.items.filter((i) => i.kind !== 'todo');
+  }
+
+  // a TODO item of GameMaster's ({ id, kind, text }) as a tag. → 'added', 'there' (already on), or 'full'
+  addTodo(x) {
+    if (this.items.some((i) => i.kind === 'todo' && i.id === x.id)) return 'there';
+    if (this.items.filter((i) => i.kind === 'todo').length >= MAX_TODOS) return 'full';
+    const item = { kind: 'todo', id: x.id, todoKind: x.kind === 'ask' ? 'ask' : 'later', name: String(x.text || '') };
+    this.items.push(item);
+    this.onAdded(item);
+    this.onChange(this.items);
+    return 'added';
+  }
+
+  // the TODO tags as the prompt's display.todos (server/sessions.js sanitizeDisplay)
+  todoTags(items = this.items) {
+    return items.filter((i) => i.kind === 'todo').map((i) => ({ id: i.id, kind: i.todoKind, text: i.name }));
+  }
+
   async addFiles(list) {
     for (const file of Array.from(list || [])) {
-      if (this.items.length >= MAX_ITEMS) {
+      if (this.files.length >= MAX_ITEMS) {
         this.notify(t('att.max', { n: MAX_ITEMS }));
         break;
       }

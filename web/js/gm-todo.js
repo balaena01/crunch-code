@@ -6,8 +6,10 @@
 //                    while waking it is held, that line with "Read now" (gm.js heldLine)
 //   running          its sessions whose turn runs: number, title, what it does, how long
 //   later            what it wrote down for later (server/gm/todo.js); the user ticks or removes them
-// Pressing an item goes to its card in the chat (made full or opened) or to its session. The TODO tab's count is what
-// waits for the user. The items GameMaster writes come with its session (meta.gm.todo).
+// Pressing an item of the first two groups goes to its card in the chat (made full or opened) or to its session. Pressing
+// the words of an item GameMaster wrote (later, ask) puts it on its input as a tag, as an attached file is (main.js
+// pickTodo); its session opens with the ↗ beside it. The TODO tab's count is what waits for the user. The items
+// GameMaster writes come with its session (meta.gm.todo).
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { ic } from './icons.js';
@@ -46,7 +48,8 @@ export function waitCount(hub) {
 
 export class GmTodo {
   // hub: SessionHub; focused(): the session on screen; open(id): go to that session; cards: GmCards (its chat's cards:
-  // reveal, the candidates); bossOf / toolShown: main.js; toLog(): a phone goes to its LOG page; toast(text)
+  // reveal, the candidates); bossOf / toolShown: main.js; toLog(): a phone goes to its LOG page; toast(text);
+  // pickTodo({ id, kind, text }): put an item on the input as a tag; picked(): the ids of the items on it now
   constructor(deps) {
     Object.assign(this, deps);
     this.panel = document.querySelector('.quest-panel');
@@ -238,9 +241,12 @@ export class GmTodo {
     return row;
   }
 
-  // an item GameMaster wrote (later, ask): tick it, remove it; its session (if any) by pressing its words
+  // an item GameMaster wrote (later, ask): tick it, remove it. Pressing its words puts it on GameMaster's input as a
+  // tag (main.js pickTodo: the prompt then tells GameMaster which item; an item already on it is marked). Its session,
+  // if any, opens with the ↗ beside it
   memo(x, isAsk) {
-    const row = el('div', `todo-memo${x.done ? ' done' : ''}${isAsk ? ' ask' : ''}`);
+    const on = this.picked ? this.picked().has(x.id) : false;
+    const row = el('div', `todo-memo${x.done ? ' done' : ''}${isAsk ? ' ask' : ''}${on ? ' picked' : ''}`);
     const box = el('input', 'todo-tick');
     box.type = 'checkbox';
     box.checked = !!x.done;
@@ -248,19 +254,28 @@ export class GmTodo {
     box.setAttribute('aria-label', box.title);
     box.addEventListener('change', () => this.tick(x, box.checked));
     const s = x.sessionId ? this.hub.get(x.sessionId) : null;
-    const words = el(s ? 'button' : 'span', 'todo-text');
-    if (s) {
-      words.type = 'button';
-      words.addEventListener('click', () => this.goSession(s.id));
-    }
+    const words = el('button', 'todo-text');
+    words.type = 'button';
+    words.title = t(on ? 'gmaster.todo.tag.there' : 'gmaster.todo.tag.add');
+    words.setAttribute('aria-pressed', String(on));
+    words.addEventListener('click', () => this.pickTodo && this.pickTodo({ id: x.id, kind: x.kind, text: x.text }));
     words.append(isAsk ? el('b', 'todo-q', '?') : '', x.text);
     if (s) words.appendChild(el('small', 'todo-ses', ` #${s.seq} ${s.title}`));
+    const parts = [box, words];
+    if (s) {
+      const go = el('button', 'todo-go', '↗');
+      go.type = 'button';
+      go.title = t('gmaster.todo.openSession', { n: s.seq, title: s.title });
+      go.setAttribute('aria-label', go.title);
+      go.addEventListener('click', () => this.goSession(s.id));
+      parts.push(go);
+    }
     const del = el('button', 'todo-del', '×');
     del.type = 'button';
     del.title = t('gmaster.todo.remove');
     del.setAttribute('aria-label', del.title);
     del.addEventListener('click', () => this.remove(x));
-    row.append(box, words, del);
+    row.append(...parts, del);
     return row;
   }
 

@@ -1645,18 +1645,19 @@ async function runTurn(text, info) {
   fx.burst(ir.left + ir.width / 2, ir.top, { count: 70, colors: [C.pink, C.lemon, C.cyan], speed: 600, life: 0.9, angle: -Math.PI / 2, spread: 1.4, size: 3 });
   fx.ring(ir.left + ir.width / 2, ir.top + ir.height / 2, { color: C.pink, radius: 300, width: 8, life: 0.6 });
   const sent = attachments.items.slice();
-  if (sent.length) {
-    info.power += sent.length * 40;
-    quest('◆', `ITEM BONUS · ${sent.length} attachment(s) +${sent.length * 40} POWER`, C.lemon);
+  const files = sent.filter((a) => a.kind !== 'todo').length; // (GameMaster's TODO tags give no ITEM BONUS)
+  if (files) {
+    info.power += files * 40;
+    quest('◆', `ITEM BONUS · ${files} attachment(s) +${files * 40} POWER`, C.lemon);
   }
   if (REPLAY) return runReplay(text, info, sent);
 
   const id = focusId || (await ensureSession());
   if (!id) return;
   const content = attachments.buildContent(text);
-  const display = { text, info, attachments: await displayAttachments(sent) };
+  const display = { text, info, attachments: await displayAttachments(sent), ...todoTagsOf(sent) };
   transcript.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove());
-  transcript.addUser(text || '(attachments)', info, sent);
+  transcript.addUser(userText(text, sent), info, sent);
   attachments.clear();
   setBusy(true);
   mobile.turnStarted({ auto: !!settings.autoArena }); // a phone points at the arena (or goes there)
@@ -1722,7 +1723,7 @@ async function sendWhileBusy(text, { steer = false } = {}) {
   if (!id || REPLAY) return;
   const sent = attachments.items.slice();
   const content = attachments.buildContent(text);
-  const display = { text, info: { power: 0, mult: 1, lines: 0 }, attachments: await displayAttachments(sent) };
+  const display = { text, info: { power: 0, mult: 1, lines: 0 }, attachments: await displayAttachments(sent), ...todoTagsOf(sent) };
   let r;
   try {
     // (the server's steer answers a waiting card with these words; the queue would only keep them for later)
@@ -2033,7 +2034,7 @@ function attachRun(id, run, { own = false, info = null } = {}) {
   const sm = hub.get(id);
   // a turn the server started from the queue (run / meta.running origin, or this page's own SEND NOW)
   const fromQueue = run.origin === 'queue' || (!!sm && !!sm.running && sm.running.turnId === run.turnId && sm.running.origin === 'queue') || (!!resumeTurnId && resumeTurnId === run.turnId);
-  const userEl = own ? null : transcript.addUser(d.text || '(attachments)', d.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(d.attachments), { queued: fromQueue, from: d.from || null, notices: d.notices || null });
+  const userEl = own ? null : transcript.addUser(d.text || (d.todos && d.todos.length ? '' : '(attachments)'), d.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(d.attachments, d.todos), { queued: fromQueue, from: d.from || null, notices: d.notices || null });
   arena.resetTurn();
   const T = newTurn({ view: transcript.startAssistant((run.model && run.model.label) || (sm && sm.modelLabel) || model), info: info || d.info, startWall: run.startedAt, turnId: run.turnId, sessionId: id, live: own });
   T.view.turnId = run.turnId;
@@ -2539,17 +2540,26 @@ const hueColor = (s) => (s ? `hsl(${s.hue} 90% 66%)` : C.ink);
 const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 let readyHtml = '';
 
-function historyAttachments(list = []) {
-  return (list || []).map((a) => ({ ...a, dataUrl: a.thumb || '' }));
+// a prompt's attachments for its LOG row; todos: GameMaster's TODO items put on it (display.todos), as tags after them
+function historyAttachments(list = [], todos = []) {
+  return [...(list || []).map((a) => ({ ...a, dataUrl: a.thumb || '' })), ...(Array.isArray(todos) ? todos : []).map((x) => ({ kind: 'todo', id: x.id, todoKind: x.kind, name: x.text || '' }))];
 }
 
+// (the files and images: GameMaster's TODO tags go as display.todos, todoTagsOf)
 async function displayAttachments(sent) {
   return Promise.all(
-    sent.map(async (a) =>
-      a.kind === 'image' ? { kind: 'image', name: a.name, w: a.w, h: a.h, thumb: await thumbnail(a.dataUrl, 220).catch(() => '') } : { kind: 'file', name: a.name, lines: a.lines },
-    ),
+    sent
+      .filter((a) => a.kind !== 'todo')
+      .map(async (a) => (a.kind === 'image' ? { kind: 'image', name: a.name, w: a.w, h: a.h, thumb: await thumbnail(a.dataUrl, 220).catch(() => '') } : { kind: 'file', name: a.name, lines: a.lines })),
   );
 }
+// GameMaster's TODO tags of a prompt → { todos } for its display (nothing when there are none)
+function todoTagsOf(sent) {
+  const todos = attachments.todoTags(sent);
+  return todos.length ? { todos } : {};
+}
+// the words of a prompt's LOG row: what was typed; "(attachments)" for files alone; nothing for TODO tags alone
+const userText = (text, list = []) => text || (list.some((a) => a.kind === 'todo') ? '' : '(attachments)');
 
 function turnStats(t) {
   const usage = t.events.filter((e) => e.type === 'usage');
@@ -2603,7 +2613,7 @@ function renderHistory(d) {
 function drawTurns(turns) {
   for (const rec of turns) {
     const disp = rec.display || {};
-    transcript.addUser(disp.text || '(attachments)', disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments), { queued: rec.origin === 'queue', from: disp.from || null, notices: disp.notices || null });
+    transcript.addUser(disp.text || (disp.todos && disp.todos.length ? '' : '(attachments)'), disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments, disp.todos), { queued: rec.origin === 'queue', from: disp.from || null, notices: disp.notices || null });
     const v = transcript.startAssistant(rec.model ? `${rec.model.label}${rec.effort ? ` · ◎${rec.effort}` : ''}` : model);
     v.turnId = rec.id; // a tool output left out (lean) is asked for with it
     v.drawStored(rec.events, viewEvent); // only the blocks it shows are built (transcript.js)
@@ -3961,13 +3971,21 @@ function paintGmHeld() {
     el.id = 'gmaster-held';
     el.className = 'gmaster-held';
     el.setAttribute('role', 'status');
-    el.innerHTML = `${ic('pause')}<span class="gmaster-held-txt"></span><button type="button" class="gmaster-held-now"></button>`;
-    const go = el.querySelector('button');
+    el.innerHTML = `${ic('pause')}<span class="gmaster-held-txt"></span><button type="button" class="gmaster-held-on"></button><button type="button" class="gmaster-held-now"></button>`;
+    const go = el.querySelector('.gmaster-held-now');
     go.addEventListener('click', async () => {
       sfx.init();
       go.disabled = true;
       await gmUi.wakeNow();
       go.disabled = false;
+    });
+    // held for usage: "Turn on" sets "wake even near the usage limit" (the menu's item) from here
+    const on = el.querySelector('.gmaster-held-on');
+    on.addEventListener('click', async () => {
+      sfx.init();
+      on.disabled = true;
+      await gmUi.overUsage(true);
+      on.disabled = false;
     });
     // (above the line of its sessions, which goes right above the queue's list)
     const q = $('gmaster-kids') || $('queue-list');
@@ -3977,9 +3995,13 @@ function paintGmHeld() {
   el.hidden = false;
   el.querySelector('.gmaster-held-txt').textContent = text;
   el.title = text;
-  const go = el.querySelector('button');
+  const go = el.querySelector('.gmaster-held-now');
   go.textContent = t('gmaster.held.now');
   go.title = t('gmaster.held.nowTitle');
+  const on = el.querySelector('.gmaster-held-on');
+  on.hidden = !(s.gm && s.gm.held === 'usage');
+  on.textContent = t('gmaster.held.turnOn');
+  on.title = t('gmaster.held.turnOnTitle');
   pushPrompt();
 }
 
@@ -4157,6 +4179,7 @@ async function exportSession(id) {
     const disp = rec.display || {};
     md += `\n---\n\n## YOU · ${new Date(rec.startedAt).toLocaleString()}\n\n${disp.text || '(attachments)'}\n`;
     if ((disp.attachments || []).length) md += `\n${disp.attachments.map((a) => `- 📎 ${a.name}`).join('\n')}\n`;
+    if ((disp.todos || []).length) md += `\n${disp.todos.map((x) => `- TODO: ${x.text}`).join('\n')}\n`;
     md += '\n## AGENT\n\n';
     for (const ev of rec.events) {
       if (ev.type === 'text.delta') md += ev.text;
@@ -4305,6 +4328,15 @@ const gmTodo = new GmTodo({
   toLog: () => mobile.on && mobile.go(1, false),
   toast: (text) => toast(text, C.red),
   wakeNow: () => gmUi.wakeNow(),
+  // an item's words pressed: it goes on GameMaster's input as a tag (attachments.js addTodo). A phone goes to the
+  // LOG page, where the input is, so the tag shows at once
+  pickTodo: (x) => {
+    const r = attachments.addTodo(x);
+    if (r === 'there') toast(t('gmaster.todo.tag.there'), C.cyan);
+    else if (r === 'full') toast(t('gmaster.todo.tag.full'), C.red);
+    if (mobile.on) mobile.go(1, false);
+  },
+  picked: () => new Set(attachments.todoTags().map((x) => x.id)),
 });
 // another session waits for an answer: its card, and the BOSS QUEUE behind the "!" (xboss.js). An item already on a
 // card in GameMaster's chat on screen gets no card of its own here (the BOSS QUEUE still lists it)
@@ -4838,7 +4870,7 @@ const attachments = new Attachments({
     const r = $('chips').getBoundingClientRect();
     fx.burst(r.left + Math.min(r.width, 40), r.top + 10, { count: 26, colors: [C.lemon, C.cyan, '#fff'], speed: 300, life: 0.6 });
     const n = attachments.count;
-    fx.text(r.left + 40 + n * 70, r.top - 8 - (n % 2) * 18, item.kind === 'image' ? 'PHOTO GET!' : 'ITEM GET!', { color: C.lemon, size: 16 });
+    fx.text(r.left + 40 + n * 70, r.top - 8 - (n % 2) * 18, item.kind === 'image' ? 'PHOTO GET!' : item.kind === 'todo' ? 'QUEST SET!' : 'ITEM GET!', { color: C.lemon, size: 16 });
     if (item.kind === 'image') {
       sfx.shutter();
       const sv = hub.get(focusId);
@@ -4851,6 +4883,25 @@ const attachments = new Attachments({
     items.forEach((it, i) => {
       const chip = document.createElement('span');
       chip.className = 'chip-att';
+      if (it.kind === 'todo') {
+        // GameMaster's TODO item (gm-todo.js): its mark, its words, TODO (or the question's ?), ×
+        chip.classList.add('chip-todo');
+        if (it.todoKind === 'ask') chip.classList.add('ask');
+        // (its words cut shorter than a file's name: two tags fit beside the buttons; the whole text is its tooltip)
+        chip.innerHTML = `${ic(it.todoKind === 'ask' ? 'question' : 'scroll')}<span></span><small></small>`;
+        chip.querySelector('span').textContent = it.name.length > 14 ? `${it.name.slice(0, 13)}…` : it.name;
+        chip.querySelector('small').textContent = t(it.todoKind === 'ask' ? 'gmaster.todo.tag.ask' : 'gmaster.todo.tag.later');
+        chip.title = it.name;
+        const x = document.createElement('button');
+        x.type = 'button';
+        x.textContent = '×';
+        x.title = t('gmaster.todo.tag.remove');
+        x.setAttribute('aria-label', x.title);
+        x.addEventListener('click', () => attachments.remove(i));
+        chip.appendChild(x);
+        box.appendChild(chip);
+        return;
+      }
       if (it.kind === 'image') {
         const img = document.createElement('img');
         img.src = it.dataUrl;
@@ -4870,6 +4921,7 @@ const attachments = new Attachments({
       chip.appendChild(x);
       box.appendChild(chip);
     });
+    gmTodo.sync(); // (the TODO marks the items on the input)
     // a phone's composer: a file wakes it; the last one taken off lets it rest (after the tap: composerRest)
     if (items.length) setTimeout(() => wakeComposer(), 0);
     else setTimeout(() => composerRest(), 650);
