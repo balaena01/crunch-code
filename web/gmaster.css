@@ -289,6 +289,12 @@ button.todo-text:hover { text-decoration: underline dotted; text-underline-offse
 .todo-ses { color: var(--dim); font: 11px var(--mono); }
 .todo-del { flex: none; width: 22px; height: 20px; padding: 0; background: none; border: 1px solid transparent; color: var(--dim); font: 14px/1 var(--mono); cursor: pointer; }
 .todo-del:hover { border-color: var(--line); color: var(--ink); }
+.todo-remove-dialog { width: min(420px, calc(100% - 32px)); color: var(--ink); font: 14px/1.5 var(--body); }
+.todo-remove-dialog::backdrop { background: rgba(0, 0, 0, 0.78); }
+.todo-remove-preview { margin: 0 0 16px; padding: 8px 10px; border-left: 2px solid var(--line); background: var(--bg2); overflow-wrap: anywhere; }
+.todo-remove-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
+.todo-remove-actions .chip { min-width: 72px; min-height: 44px; }
+.todo-remove-actions .danger { border-color: var(--red); color: var(--red); }
 .todo-memo.done .todo-text { color: var(--dim); text-decoration: line-through; }
 /* an item GameMaster wrote: its session's ↗ (pressing the words puts the item on the input); an item on the input now */
 .todo-go { flex: none; width: 22px; height: 20px; padding: 0; background: none; border: 1px solid var(--line); color: var(--ink2); font: 13px/1 var(--mono); cursor: pointer; }
@@ -296,16 +302,12 @@ button.todo-text:hover { text-decoration: underline dotted; text-underline-offse
 .todo-go:focus-visible, button.todo-text:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
 .todo-memo.picked { border-left-color: var(--lemon); background: color-mix(in srgb, var(--lemon) 8%, transparent); }
 .todo-memo.picked .todo-text { color: var(--lemon); }
-/* working (sent as a tag, or GameMaster said so): cyan on the left, "▶ 作業中 · #34" (opens its session), ↺ puts it back.
-   Only a done item is struck through */
+/* Working items have a cyan stripe and a badge that opens their session. */
 .todo-memo.working { border-left-color: var(--cyan); background: color-mix(in srgb, var(--cyan) 7%, transparent); }
 .todo-working { flex: none; align-self: center; padding: 0 6px; border: 1px solid color-mix(in srgb, var(--cyan) 60%, var(--line)); background: none; color: var(--cyan); font: 11px/1.6 var(--mono); white-space: nowrap; }
 button.todo-working { cursor: pointer; }
 button.todo-working:hover { border-color: var(--cyan); color: var(--ink); }
-.todo-unwork { flex: none; width: 22px; height: 20px; padding: 0; background: none; border: 1px solid transparent; color: var(--dim); font: 13px/1 var(--mono); cursor: pointer; }
-.todo-unwork:hover { border-color: var(--line); color: var(--ink); }
-.todo-unwork:focus-visible, button.todo-working:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
-html.is-mobile .todo-unwork { width: 32px; height: 32px; }
+button.todo-working:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
 html.is-mobile button.todo-working { min-height: 32px; }
 html.is-mobile .todo-go { width: 32px; height: 32px; }
 /* its TODO items as tags: on its input, beside the attached files (main.js attachments onChange), and on the user's row

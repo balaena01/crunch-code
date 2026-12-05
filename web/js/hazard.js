@@ -49,7 +49,7 @@ export class Hazard {
     window.addEventListener(
       'keydown',
       (e) => {
-        if (!this.isOpen || e.isComposing) return;
+        if (!this.isOpen || e.isComposing || document.querySelector('dialog[open]')) return;
         const b = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.hz-btn') : null;
         if ((e.key === 'Enter' || e.key === ' ') && b && this.root.contains(b)) {
           e.preventDefault();

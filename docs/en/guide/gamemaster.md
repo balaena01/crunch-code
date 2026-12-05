@@ -252,7 +252,8 @@ On GameMaster's page, the right column's QUEST LOG gets the tabs "TODO | LOG". T
   - **Running** (automatic): the sessions GameMaster made or watches whose turn runs (not the ones that wait for you): number, name, what it does now, how long (it counts every second).
     - A RAID and a Swarm show a line of their progress instead of what they do now (a sword mark for a RAID, a bee for a Swarm). For example "RAID: 3/6 tasks done · 1 failed · waiting for MERGE", "SWARM: 4/7 tasks done · 3 AIs (1 resting) · 32 min left" ("12 min so far" with no time limit). One function counts it and `party_read`. It changes when a task ends, an AI rests or stops (not every second).
     - While the CI after a push is watched: a line "CI: test running · #3" (see "CI after a push" above).
-  - **Later** (GameMaster writes these): what was put off (for example "tomorrow: the Japanese post on X", "next version: the supporters' names in the credits"). With the session it is about, if any. Tick one to mark it done (press again to undo), × removes it. Done ones are dim, struck through, below the rest. Three days after being ticked they go.
+  - **Later** (GameMaster writes these): what was put off (for example "tomorrow: the Japanese post on X", "next version: the supporters' names in the credits"). With the session it is about, if any. Tick one to mark it done (press again to undo). Done ones are dim, struck through, below the rest. Three days after being ticked they go.
+- **Remove an item**. Press × to see the item's text. Check it and choose **Remove**, or choose **Cancel** to keep the item.
 - **Press to go there** (Waiting for you, Running): an item that waits goes to its card in GameMaster's chat (made full if it was one line, and marked with a yellow frame for a moment). With no card in the chat, to its session. A running one goes to that session. On a phone this moves to the LOG page.
 - **Press to put it on the input** (Later, questions): pressing an item's words puts a "TODO tag" on GameMaster's input box. Nothing goes into the text box.
   - The tag shows in the same row as the 📎 file tags: a mark, the item's words (cut with "…" after 14 characters; the whole text is its tooltip), "TODO" ("Question" for a question), and ×. × takes it off.
@@ -263,18 +264,17 @@ On GameMaster's page, the right column's QUEST LOG gets the tabs "TODO | LOG". T
   - Sent while GameMaster runs, it is queued like any prompt (the items go when it starts). Sent with TELL NOW, they go into the running turn.
   - The rules tell it: a "Later" tag means start that work now (in the way the words say, if any). A question's tag: the words answer that question (no words: ask it again). When the work is done, tick it with `todo_update`.
   - **On a phone**: the TODO is on the STATUS page. Pressing an item's words puts the tag on and moves to the LOG page, where the input is (the tag shows at once and can be sent as it is).
-- **Open the session**: a "Later" item or question with a session has a **↗** at the right of its row, which goes to that session (an item with no session has none).
+- **Open the session**. A "Later" item or question with a session has a **↗** on the right when it is outside the working state. Press it to open the session.
 - **Working**: a "Later" item you sent as a tag becomes "working" on the server by itself (with the time it was sent; a question's tag does not).
-  - How it looks: its left line turns cyan, and a "▶ Working" tag shows right of its words. With a session tied to it: "▶ Working · #34", which goes to that session when pressed (as ↗ does). Its tooltip says "Working since 14:05". Only a done item is struck through.
-  - **↺**: puts it back (not started). The tied session stays. GameMaster's `todo_list` shows it too.
+  - Its left line turns cyan. The right side shows only the "▶ Working" tag, with no ×. If a session is linked, press "▶ Working · #34" to open it. The tooltip says "Working since 14:05".
+  - Ask GameMaster to clear the working state. The item keeps its linked session.
   - Ticked, it is struck through as before and no longer working.
   - `todo_update` has `working` (`true` working, `false` back) and `session` (the session doing it, `"#34"`; `""` unties it).
   - The rules tell it: when it hands a tagged item's work to a session, tie that session with `todo_update` (an item it starts itself: `working: true`). When it is done, tick it.
-  - The page's call `PATCH /api/gm/todo/:id` also takes `{ working: false }` (put it back).
 - **GameMaster's tools** (not asked, as it is a note on your screen):
   - `todo_list`: the TODO's "Later" items and questions (the open ones first). Session names come as data.
   - `todo_add`: `{ kind: "later" | "ask", text, session? }`. text is one line (up to 300 characters). session is the session it is about (such as `#3`).
-  - `todo_update`: `{ id, done?, working?, session?, text?, remove? }`: done (`done: true`), undo (`false`), working (`working: true`), back from working (`working: false`), tie the session doing it (`session: "#34"`), new text, remove (`remove: true`). What you tick or put back on the page is so for GameMaster too.
+  - `todo_update`: `{ id, done?, working?, session?, text?, remove? }`: done (`done: true`), undo (`false`), working (`working: true`), back from working (`working: false`), tie the session doing it (`session: "#34"`), new text, remove (`remove: true`). GameMaster sees items you tick on the page as done.
 - **Where it is kept**: one file, `gm-todo.json` in the data folder (beside `gm.json`). Not in GameMaster's own folder (so that its file tools cannot rewrite it directly: only its tools and your page change it). It stays after a server restart. Up to 100 items (past that, the oldest done ones go first).
 - **One list**: its rules say "what is put off and questions to you go in the TODO; `notes.md` is the history". When its conversation starts anew (the earlier one handed over), the TODO's open items go into the first text too.
 - The page uses `PATCH /api/gm/todo/:id` (`{ done }`) and `DELETE /api/gm/todo/:id`. A change reaches every open page with GameMaster's session.

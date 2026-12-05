@@ -35,6 +35,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './lib/cdp.mjs';
 import { fakeAcpAgents } from './lib/testserver.mjs';
@@ -67,6 +68,13 @@ const dataDir = path.join(tmp, 'data');
 const ws = path.join(tmp, 'a-project-folder-with-a-rather-long-name-for-phones');
 fs.mkdirSync(ws, { recursive: true });
 fs.writeFileSync(path.join(ws, 'README.md'), '# demo\n');
+const todoText = 'Check the release notes for the next version';
+const todoItems = [
+  { id: 't00d001', kind: 'later', text: todoText },
+  { id: 't00d002', kind: 'later', text: 'Write the installation guide', working: true },
+];
+fs.mkdirSync(dataDir, { recursive: true });
+fs.writeFileSync(path.join(dataDir, 'gm-todo.json'), JSON.stringify({ items: todoItems }));
 const git = (...a) => execFileSync('git', a, { cwd: ws, stdio: 'ignore' });
 try {
   git('init', '-q', '-b', 'feature/a-branch-name-that-is-long');
@@ -357,8 +365,66 @@ try {
       }
     }
   }
+  async function checkTodo(page) {
+    const gm = await api('POST', '/api/gm/start', { workspace: ws, modelRef: 'mock/mock-agent' });
+    assert.ok(gm?.session?.id, 'GameMaster started with the mock model');
+    const waitFor = async (expression) => {
+      for (let i = 0; i < 60; i++) {
+        if (await page.eval(expression).catch(() => false)) return;
+        await sleep(150);
+      }
+      assert.fail(`TODO check timed out: ${expression}`);
+    };
+    await page.go(`${BASE}/?boss=many#${gm.session.id}`);
+    await waitFor("!!document.getElementById('m-pager')?.goPage && !!document.querySelector('.todo-memo.working')");
+    await page.eval("document.getElementById('m-pager').goPage(2)");
+    const controls = await page.eval(`[...document.querySelectorAll('.todo-memo.working')].map((row) =>
+      [!!row.querySelector('.todo-tick'), !!row.querySelector('.todo-working'),
+        !!row.querySelector('.todo-del, .todo-unwork, .todo-go')])`);
+    assert.deepEqual(controls, [[true, true, false]], 'the working TODO keeps its tick and badge');
+    const items = async () => (await api('GET', '/api/gm/todo')).todo;
+    const startRemove = async () => {
+      await waitFor("!!document.querySelector('#todo .todo-del')");
+      await page.eval("document.querySelector('#todo .todo-del').click()");
+      await waitFor("!!document.querySelector('.todo-remove-dialog[open]')");
+      const preview = await page.eval("document.querySelector('.todo-remove-preview').textContent");
+      assert.equal(preview, todoText, 'the confirmation names the selected TODO item');
+    };
+    await startRemove();
+    assert.equal(await page.eval('document.activeElement.value'), 'cancel', 'Cancel has the initial focus');
+    await page.eval("document.querySelector('.todo-remove-dialog button[value=cancel]').click()");
+    await waitFor("!document.querySelector('.todo-remove-dialog')");
+    assert.ok((await items()).some((x) => x.id === todoItems[0].id), 'Cancel keeps the TODO item');
+    for (const [key, code] of [['Enter', 13], ['Escape', 27]]) {
+      await startRemove();
+      await waitFor("!!document.querySelector('#encounter:not([hidden]):not(.arming)')");
+      assert.equal(await page.eval('document.activeElement.value'), 'cancel', 'the BOSS leaves the Cancel button focused');
+      const stroke = { key, code: key, windowsVirtualKeyCode: code };
+      await page.send('Input.dispatchKeyEvent', { ...stroke, type: 'keyDown', ...(key === 'Enter' ? { text: '\r' } : {}) });
+      await page.send('Input.dispatchKeyEvent', { ...stroke, type: 'keyUp' });
+      await waitFor(`!document.querySelector('.todo-remove-dialog') /* ${key} closes the confirmation */`);
+      assert.equal(await page.eval("document.getElementById('encounter').hidden"), false, `${key} leaves the BOSS pending`);
+      assert.ok((await items()).some((x) => x.id === todoItems[0].id), `${key} leaves the TODO item`);
+    }
+    await startRemove();
+    await api('PATCH', `/api/gm/todo/${todoItems[0].id}`, { working: true });
+    await page.eval("document.querySelector('.todo-remove-dialog button[value=remove]').click()");
+    await waitFor("!document.querySelector('.todo-remove-dialog')");
+    assert.ok((await items()).some((x) => x.id === todoItems[0].id && x.working), 'a TODO that started working during confirmation is kept');
+    await api('PATCH', `/api/gm/todo/${todoItems[0].id}`, { working: false });
+    await startRemove();
+    await page.eval("document.querySelector('.todo-remove-dialog button[value=remove]').click()");
+    await waitFor("!document.querySelector('.todo-remove-dialog') && document.querySelectorAll('#todo .todo-memo').length === 1");
+    assert.deepEqual((await items()).map((x) => x.id), [todoItems[1].id], 'Remove only deletes the confirmed item');
+    console.log('ok   GameMaster TODO · working controls, Cancel, keyboard, stale confirmation, Remove');
+  }
   // a page that is done goes to about:blank (the app stops drawing there); Browser.close at the end closes the tabs
   await sweepAt(page, screens, { phone: true, size: '' });
+  if (!only.length || only.some((w) => 'gamemaster todo'.includes(w))) {
+    const mark = markOf(page);
+    await checkTodo(page);
+    pageErrors(page, mark, 'GameMaster TODO');
+  }
   await page.go('about:blank');
   page.close();
   for (const fold of FOLDS) {
