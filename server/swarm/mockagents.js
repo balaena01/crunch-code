@@ -42,6 +42,9 @@ const STORIES = ['mail', 'wake', 'reclaim', 'you', 'chatter', 'slow', 'limit', '
 const WIN = process.platform === 'win32';
 
 function storyOf(goal) {
+  if (/\[resume-story\]/.test(goal)) return 'restart';
+  if (/\[goal-(met|partial|unchecked)\]/.test(goal)) return 'goalCheck';
+  if (/\[(task|turn)-cap\]/.test(goal)) return 'budget';
   const h = String(goal || '').match(/\[swarm-(mix|bg|limit|grok)\]/);
   if (h) return { mix: 'mix', bg: 'bgwake', limit: 'held', grok: 'grokmix' }[h[1]];
   const m = String(goal || '').match(/\[([a-z]+)\]/);
@@ -116,6 +119,46 @@ function context(swarm, agent, signal) {
 const notesText = (notes) => (notes || []).map((n) => n.text).join('\n');
 
 const PLAYS = {
+  async restart(c, sw, n) {
+    if (c.me !== sw.leader) return nothing(c);
+    if (sw.resume) {
+      await c.call('swarm_board');
+      const pending = idOf(sw, 'Write the remaining output');
+      await doTask(c, pending, 'goal-result.txt', 'complete');
+      return nothing(c);
+    }
+    if (n !== 1) return nothing(c);
+    await c.call('swarm_set_criteria', { criteria: ['The first file exists', 'goal-result.txt exists', 'The second file records completion'] });
+    await c.call('swarm_post', { title: 'Write the first output' });
+    const first = idOf(sw, 'Write the first output');
+    await c.call('swarm_post', { title: 'Write the remaining output', deps: [{ task: first, kind: 'hard' }] });
+    await doTask(c, first, 'first-result.txt', 'finished before restart');
+    const pending = idOf(sw, 'Write the remaining output');
+    await c.call('swarm_claim', { task: pending });
+    await c.call('swarm_start', { task: pending });
+    await c.call('swarm_acquire', { task: pending, paths: ['unfinished.txt'] });
+    await c.write('unfinished.txt', 'discarded on restart');
+    await c.call('swarm_board');
+    await c.step(5000);
+  },
+  async goalCheck(c, sw, n) {
+    if (n !== 1 || c.me !== 'A') return nothing(c);
+    await c.call('swarm_board');
+    const criteria = sw.lang === 'ja'
+      ? ['goal-result.txt がある', 'ファイルに完了の記録がある', '出力を検査した記録がある']
+      : ['goal-result.txt exists', 'The file records completion', 'A check of the output is recorded'];
+    await c.call('swarm_set_criteria', { criteria });
+    await c.call('swarm_post', { title: 'Record the outcome' });
+    await doTask(c, idOf(sw, 'Record the outcome'), 'goal-result.txt', 'complete; output checked');
+    return nothing(c);
+  },
+  async budget(c, sw, n) {
+    if (n !== 1 || c.me !== 'A') return nothing(c);
+    for (let i = 1; i <= (/\[task-cap\]/.test(sw.goal) ? 6 : 1); i++) {
+      await c.call('swarm_post', { title: `Budget task ${i}` });
+    }
+    return nothing(c);
+  },
   async basic(c, sw, n, why, notes) {
     const goal = sw.goal;
     if (c.me === 'A' && n === 1) {

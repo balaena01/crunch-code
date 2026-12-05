@@ -59,15 +59,15 @@ GameMaster can send a PARTY turn (a RAID or a Swarm) to another session. How a P
 - `session_create` also takes `party`. It only sets the lever when the session is made, and starts nothing (with AUTO or SWARM too, the question comes when an instruction is sent).
 - A PARTY turn's instruction does not get the "write a report" text that normal turns get (a RAID writes its own report). A workflow task's `{{objective}}` gets the instruction as sent.
 - **A Swarm's number and AIs** (`party.swarm`): `{ agents: 2–5, models: [A's model, B's model, …] }`. A is the leader (works alone first and makes the tasks). A missing one is the session's model. With no number, GUILD → SETTINGS's number. Only Claude Code, Codex, Grok Build, an API model (the built-in loop) and the mock can be a Swarm's AI; Gemini CLI and the trial ACP agents are refused until the Swarm leaves its trial (before anything is asked, with the reason).
-- **The SWARM departure card**: the check before a Swarm starts (every time; no ALWAYS, no ALL). It has no plan, so it shows what can be checked: who, how long, where.
-  - The goal (the instruction sent), the number of AIs, each AI's model and usage (the % of its fullest window, or "not read yet") and the leader, the time limit (GUILD → SETTINGS; 0 is "none"), the limits on tasks and turns ("none" for now; a later stage adds them), and where (the git branch, or a SAVE POINT of a folder that is not git).
-  - Worded in the language of the page that started that GameMaster turn. Cards for other sessions and the BOSS QUEUE show the list of AIs, the time limit and where.
+- **The SWARM departure card**: asks every time before starting a Swarm. It has no ALWAYS or ALL.
+  - It shows the goal, the AIs and their models, usage, the leader, limits on time, tasks and total turns, and where (a git branch or SAVE POINT).
+  - The card uses the language that started the GameMaster turn. Cards for other sessions and the BOSS QUEUE show the AIs, all three limits and where.
 - **Usage in `models_list`**: each model has `usedMax` (the % of its plan's fullest window; `null` when not read yet), `near` (90 % or more, or a window used up) and `swarm` (whether it can be a Swarm's AI). From the values USAGE already read (nothing is read here).
 - **Its rules (choosing the form)**:
   - The forms: a normal turn (one place, few files, going on in talk), several normal sessions (2–4 jobs that do not depend on each other and touch different files), a RAID in DRAFT (it can be split before it starts; a fixed procedure; review and merge wanted), a Swarm (a clear goal, but how to split it is not known before it starts; the work grows as it goes).
   - When you did not say the form, GameMaster picks a normal turn, several sessions or a RAID in DRAFT itself (in doubt, a normal turn or DRAFT: PARTY SELECT checks a DRAFT, so a wrong pick runs nothing). AUTO and Swarm only when you asked for them, or picked them on its choice card; both are asked again before they start.
   - A Swarm has 3 AIs as a rule; 2 when the goal is in one or two places, or every AI that could be picked is at 70 % or more; 4–5 when there are four or more separate places and every AI picked is under 50 %. The leader gets the strongest model. Never an AI at 90 % or more. Mix two or more companies' AIs when it can. An API model only when you said to use one.
-  - Use `workflow` when a workflow fits. Say that Swarm is a trial version. When a Swarm's tasks all ended, say the goal was not checked.
+  - Use `workflow` when a workflow fits. Say that Swarm is a trial version.
 - **TODO**: while the Swarm's departure card waits, the TODO's "Waiting for you" shows "SWARM departure check" ("PARTY AUTO departure check" for AUTO). A session waiting in PARTY SELECT shows as "PARTY SELECT · a plan of N tasks (pick the team)" (see "TODO" below).
 
 ### Watching a PARTY
@@ -80,7 +80,8 @@ GameMaster watches the RAIDs and Swarms it sent. You still answer them.
 - **Reading the progress** (`party_read`, not asked): returns the running RAID or Swarm. With none running, the result of the last PARTY turn.
   - The progress (`progress`): the number of tasks (all, done, failed, cancelled, working, waiting). A RAID also has its stage (planning, PARTY SELECT, running, reviewing, merging) and what it waits for (PARTY SELECT, the MERGE TITAN). A Swarm has its AIs (working, resting, stalled) and the time left (with no time limit: the time so far).
   - A RAID's tasks: status, worker, attempts, files, what each waits for, the review's result, why it failed.
-  - A Swarm's tasks: status and owner. A Swarm's AIs: state and usage.
+  - A Swarm includes task status and owners, AI state and usage, all three limits, total turns and the goal checklist. After the turn ends, it includes the limit reached and each goal criterion's verdict and evidence when available.
+  - For an interrupted Swarm, it reports whether the run can continue and the reason if it cannot. The session list also shows this in `swarmRecovery`. Select **Continue Swarm** on the interrupted turn's LOG card to continue.
   - The BOSSes and choice cards you answered on the way.
   - It counts the same way as the "Running" line of the TODO (one function counts both).
 - **`session_read`'s summary**: a RAID's or Swarm's turn comes with its result in numbers (tasks done, failed, left and in all, the merge and its files, the BOSSes answered). A running PARTY comes with the same progress as `party_read`.
@@ -92,7 +93,7 @@ GameMaster watches the RAIDs and Swarms it sent. You still answer them.
   4. How many BOSSes you answered on the way
   5. What it used (each AI's usage %, from `usage_read`)
   6. What to do next (one to three things)
-  - For a Swarm it never writes "done" even when every task ended: it writes "every task ended; whether the goal is met was not checked".
+  - For `met`, say every Swarm criterion was met. For `partial`, name those that were unmet or unknown. Cite the evidence and state the merge result separately. For `done`, say all tasks finished and the goal was unchecked. For `limit`, name the limit reached.
   - What is left after it ends (a failed task to redo or not, a merge that did not happen, what the goal still lacks) goes into the TODO's "Later", with the session, when it writes that report.
 
 ## CI after a push (GitHub Actions)

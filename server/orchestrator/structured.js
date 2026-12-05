@@ -115,7 +115,7 @@ function repairPrompt(prompt, bad, errors, schema) {
 // the session stream); approve answers whatever a harness asks.
 // resume / onSession: a harness continues a conversation it has (the session's own agent planning a RAID) and
 // tells its id afterwards; history: earlier messages of our own loop, put before the prompt (as text)
-async function complete({ deps, model, effort, purpose, system, prompt, schema, signal, workspace, emit, approve, round, mockInput, replyLang, noTools = false, resume = null, onSession = null, history = null }) {
+async function complete({ deps, model, effort, purpose, system, prompt, schema, signal, workspace, emit, approve, round, mockInput, replyLang, noTools = false, singleAttempt = false, resume = null, onSession = null, history = null }) {
   if (model.provider === 'mock') return mockStructured({ purpose, input: mockInput, round, signal, emit, replyLang });
   if (model.provider === 'harness') {
     let text = '';
@@ -152,10 +152,10 @@ async function complete({ deps, model, effort, purpose, system, prompt, schema, 
   emit({ type: 'turn.start' });
   let r;
   try {
-    r = await runCompletion({ config, messages, signal, json: true, onDelta });
+    r = await runCompletion({ config, messages, signal, json: !singleAttempt, onDelta });
   } catch (err) {
     // some OpenAI-compatible endpoints refuse response_format: ask again without it
-    if (!/HTTP (400|422)/.test(String(err && err.message))) throw err;
+    if (singleAttempt || !/HTTP (400|422)/.test(String(err && err.message))) throw err;
     r = await runCompletion({ config, messages, signal, json: false, onDelta });
   }
   if (r.usage) emit({ type: 'usage', prompt: r.usage.prompt_tokens || 0, completion: r.usage.completion_tokens || 0, cacheHit: null });
@@ -175,7 +175,7 @@ export async function askJson(opts) {
   const first = await complete({ ...opts, round: 0 });
   let p = parse(first, schema);
   if (p.value) return { value: p.value, source: 'model', errors: [] };
-  if (opts.signal && opts.signal.aborted) return { value: null, source: 'fallback', errors: p.errors };
+  if (opts.singleAttempt || opts.signal?.aborted) return { value: null, source: 'fallback', errors: p.errors };
   const second = await complete({ ...opts, prompt: repairPrompt(prompt, first, p.errors, schema), round: 1 });
   p = parse(second, schema);
   if (p.value) return { value: p.value, source: 'repair', errors: [] };

@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Worktrees, dirtyFiles, cleanupRecorded } from '../orchestrator/worktree.js';
-import { SWARM_RUNS_DIR } from './events.js';
+import { SWARM_RUNS_DIR, writeSwarmRecord } from './events.js';
 import { recoverBackgrounds } from './commands.js';
 
 export class GitPlace {
@@ -24,8 +24,7 @@ export class GitPlace {
     this.int = null;
   }
 
-  async setup(agents) {
-    const { baseCommit } = this.iso;
+  async setup(agents, baseCommit = this.iso.baseCommit) {
     this.int = await this.wts.addBranch({ name: 'shared', base: baseCommit, who: 'swarm' });
     for (const a of agents) {
       const w = await this.wts.addBranch({ name: `agent-${a}`, base: baseCommit, who: a });
@@ -153,6 +152,12 @@ export class GitPlace {
     return { stat: await this.wts.diffStat(baseCommit, this.int.branch), dels: await this.wts.deletions(baseCommit, this.int.branch) };
   }
 
+  async verificationDiff() {
+    const excludes = ['**/.env*', '**/.npmrc', '**/*.pem', '**/*.p12', '**/*key*', '**/*secret*', '**/*token*', '**/*credential*', '**/*password*'];
+    const diff = await this.wts.g(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=2', this.iso.baseCommit, this.int.branch, '--', this.iso.sub || '.', ...excludes.map((p) => `:(exclude,glob,icase)${p}`)], this.int.path);
+    return diff.stdout.slice(0, 24000);
+  }
+
   // the shared branch into the folder (when `merge` is true and something changed), worktrees away.
   // ask(changed) → 'allow' | 'deny' (the MERGE TITAN). keepAgents: agents whose branch stays (a merge of theirs failed)
   async finish({ merge, ask, message, keepAgents = [] }) {
@@ -206,6 +211,7 @@ export async function recoverSwarms() {
   }
   const done = [];
   for (const id of ids) {
+    if (!/^s[0-9a-f]{6}$/.test(id)) continue;
     const f = path.join(SWARM_RUNS_DIR, id, 'run.json');
     const bgFile = path.join(SWARM_RUNS_DIR, id, 'bg.json');
     const background = fs.existsSync(bgFile) ? await recoverBackgrounds(bgFile).catch(() => []) : [];
@@ -215,14 +221,19 @@ export async function recoverSwarms() {
     } catch {
       rec = null;
     }
-    if (!rec || rec.status !== 'running' || !rec.repo) {
-      if (background.length) done.push({ id, sessionId: rec && rec.sessionId, turnId: rec && rec.turnId, background });
+    if (!rec || !['running', 'finishing'].includes(rec.status) || !rec.repo) {
+      if (background.length || rec?.status === 'interrupted') done.push({ id, sessionId: rec?.sessionId, turnId: rec?.turnId, continuedFrom: rec?.continuedFrom, ready: rec?.ready, background });
       continue;
     }
     await cleanupRecorded({ repo: rec.repo, record: rec.record || {}, runId: `swarm-${id}` }).catch(() => {});
+    if (rec.status === 'finishing') rec.finalizing = true;
     rec.status = 'interrupted';
-    fs.writeFileSync(f, JSON.stringify(rec, null, 2));
-    done.push({ id, sessionId: rec.sessionId, turnId: rec.turnId, background });
+    try {
+      writeSwarmRecord(id, rec);
+    } catch {
+      /* Other interrupted runs can still be recovered. */
+    }
+    done.push({ id, sessionId: rec.sessionId, turnId: rec.turnId, continuedFrom: rec.continuedFrom, ready: rec.ready, background });
   }
   return done;
 }

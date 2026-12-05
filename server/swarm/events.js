@@ -8,6 +8,15 @@ import { formatKernelLog } from '../kernel/gate.js';
 // each run's kernel log, for scripts/kernel-replay.mjs: DATA_DIR/swarm/runs/<id>/kernel.jsonl
 export const SWARM_RUNS_DIR = path.join(DATA_DIR, 'swarm', 'runs');
 
+export function writeSwarmRecord(id, record) {
+  const dir = path.join(SWARM_RUNS_DIR, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'run.json');
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(record));
+  fs.renameSync(temp, file);
+}
+
 export function saveSwarmLog(id, version, log) {
   try {
     fs.mkdirSync(path.join(SWARM_RUNS_DIR, id), { recursive: true });

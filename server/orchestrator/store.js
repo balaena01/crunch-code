@@ -17,6 +17,7 @@ import { keyed } from '../i18n.js';
 import { catalogList, cleanCustomTypes, typeDef } from './catalog.js';
 import { DEFAULT_BACKSTAGE, backstageOf, cleanBackstage } from '../backstage.js';
 import { expandWorkflow, normalizePlan } from './planner.js';
+import { SWARM_LIMIT_DEFAULTS } from '../swarm/limits.js';
 
 export const ORCH_DIR = path.join(DATA_DIR, 'orchestrator');
 const WF_DIR = path.join(ORCH_DIR, 'workflows');
@@ -72,7 +73,7 @@ export const DEFAULT_CONFIG = {
   // agent turn, the lease in seconds (a holder that does nothing this long loses a task that could run); the SAVE
   // POINT of a folder that is not a git repository: days kept after its last action, the SAVE POINT check's limits
   // (files, MB), the size in MB over which a file is not recorded
-  swarm: { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180, savepointDays: 7, savepointFiles: 20000, savepointMB: 500, savepointBigMB: 5 },
+  swarm: { agents: 3, ...SWARM_LIMIT_DEFAULTS, stepsPerTurn: 40, leaseSec: 180, savepointDays: 7, savepointFiles: 20000, savepointMB: 500, savepointBigMB: 5 },
 };
 
 export const DEFAULT_PROFILE = { id: 'default', name: 'Default worker', icon: '🗡', modelRef: null, effort: null, permission: 'inherit', rolePrompt: '', goodAt: [], maxSteps: null, timeoutMs: null, tools: true, equipments: [] };
@@ -166,7 +167,9 @@ export class OrchStore {
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw keyed('err.orch.field', { field: 'swarm' });
     return {
       agents: int(v.agents, 2, 5, 'swarm.agents'),
-      timeLimitMin: int(v.timeLimitMin == null ? 0 : v.timeLimitMin, 0, 24 * 60, 'swarm.timeLimitMin'),
+      timeLimitMin: int(v.timeLimitMin ?? SWARM_LIMIT_DEFAULTS.timeLimitMin, 0, 24 * 60, 'swarm.timeLimitMin'),
+      taskLimit: int(v.taskLimit ?? SWARM_LIMIT_DEFAULTS.taskLimit, 1, 1000, 'swarm.taskLimit'),
+      turnLimit: int(v.turnLimit ?? SWARM_LIMIT_DEFAULTS.turnLimit, 0, 5000, 'swarm.turnLimit'),
       stepsPerTurn: int(v.stepsPerTurn, 4, 200, 'swarm.stepsPerTurn'),
       leaseSec: int(v.leaseSec, 30, 3600, 'swarm.leaseSec'),
       savepointDays: int(v.savepointDays == null ? 7 : v.savepointDays, 1, 90, 'swarm.savepointDays'),

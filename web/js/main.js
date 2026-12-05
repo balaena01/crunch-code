@@ -37,7 +37,7 @@ import { rankOf, costOf, GROUPS } from './progress-core.js';
 import { startPushPresence, onNotificationOpen } from './push.js';
 import { CutIn } from './cutin.js';
 import { refusalText } from './relics.js';
-import { SwarmBoard } from './swarm.js';
+import { SwarmBoard, swarmRecoveryCard } from './swarm.js';
 import { onLogClick as onSavePointClick } from './savepoint.js';
 import { lightbox } from './media.js';
 import { Studio } from './studio.js';
@@ -1540,7 +1540,7 @@ function swarmEvent(T, ev) {
       quest('+', `${ev.agent} → t${ev.task} ${ev.title}`, C.lemon);
       break;
     case 'swarm.status':
-      if (ev.status === 'done') {
+      if (ev.status === 'met') {
         quest('✓', `${ev.agent} · t${ev.task}${ev.summary ? ` · ${ev.summary}` : ''}`, C.mint);
         reward(3 * econ.effect('dividend'), 'raid', true);
       } else if (ev.status === 'failed') quest('✗', `${ev.agent} · t${ev.task}`, C.red);
@@ -1567,7 +1567,10 @@ function swarmEvent(T, ev) {
         quest('★', t('main.swarm.clear', { moves: (ev.counts || {}).moves || 0, refused: (ev.counts || {}).refused || 0 }), C.mint);
         cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'SWARM CLEAR' });
       } else if (ev.status === 'stopped') quest('■', t('main.swarm.stopped', { moves: (ev.counts || {}).moves || 0 }), C.dim);
-      else quest(ev.status === 'left' || ev.status === 'limit' || ev.status === 'empty' ? '◎' : '✗', `SWARM · ${t(`orch.sw.status.${ev.status}`)} · ✓${k.done || 0} ✗${k.failed || 0}`, ev.status === 'failed' || ev.status === 'kernel-down' ? C.red : C.lemon);
+      else {
+        const failed = ev.status === 'failed' || ev.status === 'kernel-down';
+        quest(failed ? '✗' : '◎', `SWARM · ${t(`orch.sw.status.${ev.status}`)} · ✓${k.done || 0} ✗${k.failed || 0}`, failed ? C.red : C.lemon);
+      }
       break;
     }
     default:
@@ -2617,7 +2620,10 @@ function drawTurns(turns) {
     const v = transcript.startAssistant(rec.model ? `${rec.model.label}${rec.effort ? ` · ◎${rec.effort}` : ''}` : model);
     v.turnId = rec.id; // a tool output left out (lean) is asked for with it
     v.drawStored(rec.events, viewEvent); // only the blocks it shows are built (transcript.js)
-    if (rec.outcome === 'interrupted') v.error(t('main.err.interrupted'));
+    if (rec.outcome === 'interrupted' && rec.kind === 'swarm') {
+      v.crew = null;
+      v.push(swarmRecoveryCard(transcript.sid, rec.id), 'swarm');
+    } else if (rec.outcome === 'interrupted') v.error(t('main.err.interrupted'));
     else if (rec.outcome === 'aborted') v.error('aborted');
     v.palette(rec.battle ? rec.battle.color : 0); // the colour stage kept with the stored turn (older turns: the lowest colour stage)
     v.finish(turnStats(rec));

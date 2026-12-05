@@ -8,6 +8,46 @@
 // The demo (server/swarm/index.js) and session turns (server/swarm/run.js) emit swarm.* events.
 import { C, FONT_DISPLAY, FONT_MONO } from './theme.js';
 import { drawIcon } from './icons.js';
+import { api } from './api.js';
+import { t } from './i18n.js';
+
+export function swarmRecoveryCard(sessionId, turnId) {
+  const card = document.createElement('div');
+  card.className = 'swarm-card sw-resume';
+  const title = document.createElement('b');
+  title.textContent = t('orch.sw.interrupted');
+  const status = document.createElement('span');
+  status.setAttribute('role', 'status');
+  status.textContent = t('orch.sw.resumeCheck');
+  card.append(title, status);
+  const route = `/api/sessions/${sessionId}/swarm/resume`;
+  api('GET', `${route}?turn=${encodeURIComponent(turnId)}`).then(({ recovery }) => {
+    if (!recovery?.resumable) {
+      status.textContent = recovery?.message || t('orch.sw.resumeUnavailable');
+      return;
+    }
+    status.textContent = '';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'chip';
+    button.textContent = t('orch.sw.continue');
+    card.append(button);
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        await api('POST', route, { turn: turnId });
+        button.remove();
+        status.textContent = t('orch.sw.continued');
+      } catch (err) {
+        status.textContent = err.message;
+        const checked = await api('GET', `${route}?turn=${encodeURIComponent(turnId)}`).catch(() => null);
+        if (checked?.recovery?.resumable) button.disabled = false;
+        else button.remove();
+      }
+    });
+  }).catch(() => { status.textContent = t('orch.sw.resumeUnavailable'); });
+  return card;
+}
 
 const ROLE_ICON = { scout: 'search', db: 'disk', fixer: 'hammer', tester: 'flask', free: 'star' };
 const STATUS_COLOR = { todo: C.dim, claimed: C.lemon, running: C.cyan, blocked: C.orange, done: C.mint, failed: C.red, cancelled: C.dim };
@@ -93,7 +133,7 @@ export class SwarmBoard {
       }
       case 'swarm.end':
         this.ended = { status: ev.status, at: now };
-        if (ev.status === 'done') this.bossDown();
+        if (ev.status === 'met' || (ev.status === 'done' && !('verification' in ev))) this.bossDown();
         break;
       default:
         break;

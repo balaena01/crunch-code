@@ -23,7 +23,8 @@ import crypto from 'node:crypto';
 import { setMaxListeners } from 'node:events';
 import { Gate, GateRefused } from '../kernel/gate.js';
 import { normPath } from '../kernel/index.js';
-import { SWARM_RUNS_DIR, saveSwarmLog, saveAgentLog } from './events.js';
+import { SWARM_RUNS_DIR, saveSwarmLog, saveAgentLog, writeSwarmRecord } from './events.js';
+import { folderStamp, journal } from './resume.js';
 import { detect } from '../orchestrator/worktree.js';
 import { requestApproval } from '../approvals.js';
 import { recordKernelRun } from '../kernel/stats.js';
@@ -37,13 +38,16 @@ import { systemText, firstPrompt, wakePrompt, noteBlock, harnessRules, TOOLS, CO
 import { runMockSwarmTurn } from './mockagents.js';
 import { fenceOf, allocPorts, Backgrounds } from './commands.js';
 import { swarmKit, scrubToken } from './mcp.js';
-import { folderRefusal, savepointLimits, prepareSavePoint, recordSavePoint, dropSavePoint, savepointEnd, SavePointPlace, LINK_DIRS, SP_DEFAULTS } from './savepoint.js';
+import { folderRefusal, savepointLimits, prepareSavePoint, recordSavePoint, reopenSavePoint, dropSavePoint, savepointEnd, SavePointPlace, LINK_DIRS, SP_DEFAULTS } from './savepoint.js';
 import { nearLimit, limitHolds } from '../usage.js';
+import { SWARM_LIMIT_DEFAULTS, swarmLimits } from './limits.js';
+import { verifySwarmGoal } from './verification.js';
+import { cleanText } from '../diagnostics.js';
 
 export const NAMES = ['A', 'B', 'C', 'D', 'E'];
 // savepoint*: the SAVE POINT (a folder that is not a git repository): days kept after its last action, the check's
 // limits (files, MB) and the size over which a file is not recorded (MB)
-export const SWARM_DEFAULTS = { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180, savepointDays: SP_DEFAULTS.days, savepointFiles: SP_DEFAULTS.files, savepointMB: SP_DEFAULTS.mb, savepointBigMB: SP_DEFAULTS.bigMB };
+export const SWARM_DEFAULTS = { agents: 3, ...SWARM_LIMIT_DEFAULTS, stepsPerTurn: 40, leaseSec: 180, savepointDays: SP_DEFAULTS.days, savepointFiles: SP_DEFAULTS.files, savepointMB: SP_DEFAULTS.mb, savepointBigMB: SP_DEFAULTS.bigMB };
 const MERGE_WAIT = 10 * 60 * 1000; // how long the MERGE TITAN waits for an answer
 const MERGER = '@merge';
 const MERGER_LEASE = 365 * 24 * 3600 * 1000; // the merger's own task: held for the whole run, however long it is
@@ -90,6 +94,8 @@ export function swarmConfig(config) {
   return {
     agents: int(c.agents, SWARM_DEFAULTS.agents, 2, 5),
     timeLimitMin: int(c.timeLimitMin, SWARM_DEFAULTS.timeLimitMin, 0, 24 * 60),
+    taskLimit: int(c.taskLimit, SWARM_DEFAULTS.taskLimit, 1, 1000),
+    turnLimit: int(c.turnLimit, SWARM_DEFAULTS.turnLimit, 0, 5000),
     stepsPerTurn: int(c.stepsPerTurn, SWARM_DEFAULTS.stepsPerTurn, 4, 200),
     leaseSec: int(c.leaseSec, SWARM_DEFAULTS.leaseSec, 30, 3600),
     savepointDays: int(c.savepointDays, SWARM_DEFAULTS.savepointDays, 1, 90),
@@ -101,7 +107,7 @@ export function swarmConfig(config) {
 
 export class Swarm {
   // host: SwarmHost; opts as orchestrator.run's: { s, run, content, display, model, uiLang, replyLang, emit, mode }
-  constructor(host, { s, run, content, display, model, uiLang, replyLang, emit, mode }) {
+  constructor(host, { s, run, content, display, model, uiLang, replyLang, emit, mode, resume = null }) {
     this.host = host;
     this.id = `s${crypto.randomBytes(3).toString('hex')}`;
     this.s = s;
@@ -118,6 +124,11 @@ export class Swarm {
     this.cfg = swarmConfig(host.config());
     const set = (s.orch && s.orch.swarm) || {};
     this.n = Number.isInteger(set.agents) && set.agents >= 2 && set.agents <= 5 ? set.agents : this.cfg.agents;
+    this.limits = swarmLimits(this.cfg, this.n);
+    this.turnCount = 0;
+    this.postsPending = 0;
+    this.criteria = [];
+    this.verification = null;
     this.modelRefs = Array.isArray(set.models) ? set.models.slice(0, 5) : [];
     this.agents = new Map(); // id → SwarmAgent
     this.tasks = new Map(); // kernel id → { title, by, deps, artifacts: {name: summary}, summary, paths: Set, doneBy }
@@ -138,12 +149,31 @@ export class Swarm {
     this.over = false;
     this.ending = false;
     this.stopped = false;
-    this.limited = false;
+    this.limitReason = null;
     this.ac = new AbortController(); // every agent turn listens on this one signal
     setMaxListeners(200, this.ac.signal);
     this.stopAc = new AbortController(); // STOP only (the time limit does not take back a merge BOSS)
     this.ticked = -1;
     this.t0 = Date.now();
+    this.resume = resume;
+    this.activeMs = 0;
+    this.clockBase = 0;
+    if (resume) {
+      const r = resume.record;
+      this.goal = r.goal;
+      this.lang = r.lang;
+      this.cfg = r.cfg;
+      this.criteria = r.criteria;
+      this.limits = r.limits;
+      this.modelRefs = r.models;
+      this.n = r.models.length;
+      this.turnCount = r.turns;
+      this.activeMs = r.activeMs;
+      this.tasks = new Map(r.tasks.map(([id, m]) => [id, { ...m, paths: new Set() }]));
+      this.merger = r.merger;
+      this.othersGo = true;
+      this.clockBase = Math.max(resume.dump.now, r.clock) + Math.max(0, Date.now() - r.savedAt);
+    }
     this.ended = new Promise((resolve) => (this.endNow = (status) => {
       if (this.ending) return;
       this.ending = true;
@@ -163,6 +193,7 @@ export class Swarm {
   }
 
   emit(ev) {
+    if (this.journal && ['swarm.criteria', 'swarm.post', 'swarm.status', 'swarm.publish', 'swarm.merge', 'swarm.verifying'].includes(ev.type)) this.checkpoint();
     this.emitS(ev);
   }
 
@@ -178,11 +209,25 @@ export class Swarm {
 
   saveRecord(status) {
     try {
-      fs.mkdirSync(path.join(SWARM_RUNS_DIR, this.id), { recursive: true });
-      fs.writeFileSync(path.join(SWARM_RUNS_DIR, this.id, 'run.json'), JSON.stringify({ id: this.id, status, goal: this.goal, sessionId: this.sessionId, turnId: this.turn.turnId, repo: this.iso ? this.iso.repo : null, record: this.place ? this.place.record : {}, agents: [...this.agents.values()].map((a) => a.view()) }, null, 2));
+      writeSwarmRecord(this.id, {
+        id: this.id, status, goal: this.goal, sessionId: this.sessionId, turnId: this.turn.turnId,
+        repo: this.iso?.repo || null, record: this.place?.record || {}, agents: [...this.agents.values()].map((a) => a.view()),
+        workspace: this.s.workspace, folderStamp: this.folderStamp, sharedSeed: this.sharedSeed, sharedHead: this.sharedHead,
+        savepoint: this.sp?.id || null, ready: this.ready || false, ...(this.resume ? { continuedFrom: this.resume.runId } : {}),
+        version: this.gate?.info.version, journal: this.journal, merger: this.merger, leader: this.leader,
+        models: [...this.agents.values()].map((a) => a.model.ref), lang: this.lang, cfg: this.cfg, criteria: this.criteria,
+        tasks: [...this.tasks].map(([id, { paths, ...meta }]) => [id, meta]), limits: this.limits, turns: this.turnCount,
+        activeMs: this.activeMs + (this.activeSince ? Date.now() - this.activeSince : 0), clock: this.now(),
+        savedAt: Date.now(), limitReason: this.limitReason,
+      });
+      return true;
     } catch {
-      /* the record is for cleanup after a restart and the stored AGENT LOGs */
+      return false;
     }
+  }
+
+  checkpoint() {
+    this.saveRecord(this.finalizing ? 'finishing' : 'running');
   }
 
   saveAgent(agent) {
@@ -196,10 +241,23 @@ export class Swarm {
     if (why) return why.cancelled ? this.cancelStart() : this.failStart(why);
     let status = 'failed';
     try {
+      this.gate.k.child.once('exit', () => {
+        if (this.stopped || this.over) return;
+        this.kernelLost = true;
+        this.ac.abort();
+        this.verifierAc?.abort();
+        this.endNow('kernel-down');
+      });
       await this.setup();
-      this.saveRecord('running');
+      this.ready = true;
+      const ready = this.saveRecord('running');
+      if (this.resume) {
+        if (!ready) throw new Error('could not save continued Swarm');
+        writeSwarmRecord(this.resume.runId, { ...this.resume.record, continuedBy: this.id });
+      }
       const info = this.gate.info;
-      this.emit({ type: 'swarm.start', id: this.id, goal: this.goal, live: true, branch: this.iso.branch, place: this.spMode ? { kind: 'savepoint', id: this.id, folder: this.sp.folder, days: savepointLimits(this.cfg).days } : { kind: 'git', branch: this.iso.branch }, agents: [...this.agents.values()].map((a) => ({ id: a.id, role: 'free', model: a.view().model, kind: a.kind, ...(a.ports ? { ports: a.ports } : {}) })), kernel: { version: info.version, theorems: info.theorems.length }, lease: Math.round(this.lease / 1000), timeLimitMin: this.cfg.timeLimitMin });
+      this.emit({ type: 'swarm.start', id: this.id, goal: this.goal, live: true, branch: this.iso.branch, place: this.spMode ? { kind: 'savepoint', id: this.sp.id, folder: this.sp.folder, days: savepointLimits(this.cfg).days } : { kind: 'git', branch: this.iso.branch }, agents: [...this.agents.values()].map((a) => ({ id: a.id, role: 'free', model: a.view().model, kind: a.kind, ...(a.ports ? { ports: a.ports } : {}) })), kernel: { version: info.version, theorems: info.theorems.length }, lease: Math.round(this.lease / 1000), timeLimitMin: this.limits.timeLimitMin, limits: this.limits, ...(this.resume ? { continuedFrom: this.resume.runId, usedMs: this.activeMs, turns: this.turnCount } : {}) });
+      if (this.resume) this.showRestoredBoard();
       if (this.spEvent) this.emit(this.spEvent);
       // usage (D-4): once each, in the LOG
       for (const a of this.agents.values()) {
@@ -235,6 +293,7 @@ export class Swarm {
       if (!m || (m.provider === 'harness' && !SWARM_HARNESSES.has(m.harness))) return { key: 'err.swarm.model', vars: { agent: NAMES[i], model: m && m.provider === 'harness' ? `${m.providerLabel} · ${m.label}` : label } };
       if (!m.ready) return { key: 'err.swarm.modelNotReady', vars: { agent: NAMES[i], model: label } };
       const a = new SwarmAgent(this, { id: NAMES[i], model: m, index: i });
+      if (this.resume) a.turnN = this.resume.record.agents[i].turn || 0;
       const h = held(m.ref);
       if (h && h.until > Date.now()) {
         a.heldUntil = h.until;
@@ -244,8 +303,17 @@ export class Swarm {
       this.agents.set(NAMES[i], a);
     }
     const first = [...this.agents.values()].find((a) => a.state !== 'held');
-    if (!first) return { key: 'err.swarm.allHeld' };
-    this.leader = first.id;
+    if (!first && !this.resume) return { key: 'err.swarm.allHeld' };
+    this.leader = this.resume ? this.resume.record.leader : first.id;
+    if (this.resume) {
+      this.iso = this.resume.iso;
+      this.sp = this.resume.sp;
+      this.spMode = !!this.sp;
+      this.gate = this.resume.gate;
+      this.mockMode = [...this.agents.values()].every((a) => a.model.provider === 'mock');
+      this.lease = this.cfg.leaseSec * 1000;
+      return null;
+    }
     this.iso = await detect(this.s.workspace);
     if (this.iso.isolation !== 'worktree') {
       // not in a git repository: the Swarm works on a SAVE POINT of the folder (E). git itself is still needed
@@ -258,7 +326,7 @@ export class Swarm {
     if (!this.gate) return { key: 'err.swarm.kernel' };
     const mock = [...this.agents.values()].every((a) => a.model.provider === 'mock');
     // the mock's lease story ([reclaim]) uses a short lease, so a test does not wait 3 minutes
-    this.lease = mock && /\[reclaim\]/.test(this.goal) ? 400 : this.cfg.leaseSec * 1000;
+    this.lease = mock && /\[(reclaim|resume-story)\]/.test(this.goal) ? 400 : this.cfg.leaseSec * 1000;
     this.mockMode = mock;
     return this.spMode ? this.prepareSavePoint() : null;
   }
@@ -318,6 +386,8 @@ export class Swarm {
   }
 
   failStart(why) {
+    this.gate?.close();
+    this.resume?.gate.close();
     const message = msg(this.uiLang, why.key, why.vars || {});
     this.emit({ type: 'error', message });
     this.over = true;
@@ -326,13 +396,30 @@ export class Swarm {
   }
 
   async setup() {
-    if (this.spMode) await this.setupSavePoint();
+    if (this.resume && this.spMode) {
+      this.place = new SavePointPlace({ sp: this.sp, id: this.id, links: this.sp.linked });
+      this.spNote = { linked: this.sp.linked };
+    } else if (this.spMode) await this.setupSavePoint();
     else this.place = new GitPlace({ iso: this.iso, id: this.id });
+    this.sharedSeed = this.resume?.record.sharedHead || this.iso.baseCommit;
+    this.sharedHead = this.sharedSeed;
+    this.folderStamp = this.resume?.record.folderStamp || await folderStamp(this.s.workspace, this.iso, this.sp).catch(() => null);
     this.saveRecord('running');
-    await this.place.setup([...this.agents.keys()]);
+    await this.place.setup([...this.agents.keys()], this.sharedSeed);
     // each agent's own ports: 10 free ones, from 4300 upward (a range with a port in use is skipped)
     const ports = await allocPorts(this.agents.size);
     [...this.agents.values()].forEach((a, i) => (a.ports = ports[i] || null));
+    this.journal = journal(this.id, this.gate, this.resume?.entries);
+    if (this.resume) {
+      await this.clock();
+      for (const t of this.resume.dump.tasks) {
+        if (t.id === this.merger.m || !t.owner || !['claimed', 'running', 'blocked'].includes(t.status)) continue;
+        // The previous processes and their uncommitted work are gone. Return their tasks through the kernel.
+        await this.gate.move(this.ticked > t.lease ? ['expire', t.owner, t.id] : ['release', t.owner, t.id, t.epoch], t.owner);
+      }
+      if (this.sp) reopenSavePoint(this.sp);
+      return;
+    }
     // the merger: one kernel task for the whole run, holding merge:<repo>; it records each task's merge
     const p = await this.gate.move(['post', MERGER, 1], MERGER);
     const c = await this.gate.move(['claim', MERGER, p.id, MERGER_LEASE], MERGER);
@@ -342,24 +429,49 @@ export class Swarm {
     this.merger = { m: p.id, epoch: c.epoch, key };
   }
 
-  // the time limit (GUILD → SETTINGS; none by default) and the lease keeper
+  showRestoredBoard() {
+    if (this.criteria.length) this.emit({ type: 'swarm.criteria', agent: this.leader, criteria: this.criteria, restored: true });
+    for (const t of this.resume.dump.tasks) {
+      if (t.id === this.merger.m) continue;
+      const meta = this.tasks.get(t.id);
+      this.emit({ type: 'swarm.post', agent: meta.by, task: t.id, title: meta.title, deps: meta.deps, restored: true });
+      if (['done', 'failed', 'cancelled'].includes(t.status)) {
+        this.emit({ type: 'swarm.status', agent: meta.doneBy || meta.by, task: t.id, status: t.status, summary: meta.summary, restored: true });
+      }
+    }
+  }
+
+  // The time limit also covers goal verification, before write-back starts.
   startTimers() {
-    let limit = this.cfg.timeLimitMin * 60000;
+    this.activeSince = Date.now();
+    this.checkpoint();
+    this.checkpointTimer = setInterval(() => this.checkpoint(), 1000);
+    this.checkpointTimer.unref();
+    let limit = this.limits.timeLimitMin ? Math.max(1, this.limits.timeLimitMin * 60000 - this.activeMs) : 0;
     // tests only: a limit in milliseconds
     if (process.env.CRUNCH_TEST_HOOKS === '1' && Number(process.env.CRUNCH_TEST_SWARM_LIMIT_MS) > 0 && /\[limit\]/.test(this.goal)) limit = Number(process.env.CRUNCH_TEST_SWARM_LIMIT_MS);
     if (limit > 0) {
-      this.limitTimer = setTimeout(() => {
-        this.limited = true;
-        this.ac.abort();
-        this.schedule();
-      }, limit);
+      this.limitTimer = setTimeout(() => this.reachLimit('time'), limit);
       this.limitTimer.unref();
     }
     this.keeper = setInterval(() => this.keep().catch(() => {}), Math.max(100, Math.round(this.lease / 4)));
     this.keeper.unref();
   }
 
+  reachLimit(reason) {
+    if (this.stopped || this.over || (this.limitReason && this.limitReason !== 'turns')) return;
+    this.limitReason = reason;
+    this.checkpoint();
+    // A worker in its last allowed turn may finish that turn. Hard time/task limits stop ongoing work too.
+    if (reason !== 'turns') {
+      this.ac.abort();
+      this.verifierAc?.abort();
+      this.endNow('limit');
+    } else this.schedule();
+  }
+
   cleanupListeners() {
+    clearInterval(this.checkpointTimer);
     clearTimeout(this.limitTimer);
     clearInterval(this.keeper);
     this.turn.ac.signal.removeEventListener('abort', this.onSessionAbort);
@@ -421,7 +533,7 @@ export class Swarm {
 
   // ── the kernel ──────────────────────────────────────────────────────
   now() {
-    return Date.now() - this.t0;
+    return this.clockBase + Date.now() - this.t0;
   }
 
   // the kernel's clock follows the app's (ms since the run began); a lease is measured on it
@@ -528,8 +640,8 @@ export class Swarm {
   }
 
   // the board without the merger's own task
-  async boardTasks() {
-    const dump = await this.gate.dump();
+  async boardTasks({ record = false } = {}) {
+    const dump = record ? await this.gate.read(['dump']) : await this.gate.dump();
     return dump.tasks.filter((t) => !this.merger || t.id !== this.merger.m);
   }
 
@@ -563,7 +675,7 @@ export class Swarm {
 
   // ── the board: what an agent reads ────────────────────────────────────
   async board(agent) {
-    const tasks = (await this.boardTasks()).map((t) => {
+    const tasks = (await this.boardTasks({ record: !!this.journal })).map((t) => {
       const meta = this.tasks.get(t.id) || {};
       const h = this.held.get(t.id);
       return { id: t.id, title: meta.title || '', status: t.status, holder: t.owner, ...(h ? { lease_left_s: Math.max(0, Math.ceil((h.deadline - this.now()) / 1000)) } : {}), deps: t.deps.map((d) => ({ task: d.on, kind: d.kind === 'art' ? 'artifact' : d.kind, ...(d.name ? { name: d.name } : {}) })), paths: meta.paths ? [...meta.paths] : [], artifacts: meta.artifacts || {}, summary: meta.summary || '' };
@@ -574,7 +686,7 @@ export class Swarm {
     const toMe = this.msgs.filter((m) => m.to === agent.id && unread.has(m.n));
     const shown = [...new Map([...forAll, ...toMe].sort((a, b) => a.n - b.n).map((m) => [m.n, m])).values()].map((m) => ({ n: m.n, from: m.from, to: m.to, ...(m.re ? { re: m.re } : {}), ...(m.task ? { task: m.task } : {}), text: m.text }));
     if (unread.size) agent.takeNotes('board', (n) => n.kind === 'msg' && unread.has(n.n));
-    return { goal: this.goal, you: agent.id, agents: [...this.agents.keys()], folder: this.place.rootOf(agent.id), tasks, yours: tasks.filter((t) => t.holder === agent.id).map((t) => t.id), messages: shown, unread: [...unread] };
+    return { goal: this.goal, criteria: this.criteria, ...(agent.id === this.leader && !this.criteria.length ? { reminder: 'Post 3–7 checks for the goal with swarm_set_criteria.' } : {}), limits: this.limits, turns: this.turnCount, you: agent.id, agents: [...this.agents.keys()], folder: this.place.rootOf(agent.id), tasks, yours: tasks.filter((t) => t.holder === agent.id).map((t) => t.id), messages: shown, unread: [...unread] };
   }
 
   // notes delivered (agent.takeNotes): a message read by the agent it was for → swarm.read
@@ -648,13 +760,31 @@ export class Swarm {
         const note = await this.syncAgent(agent);
         return { ok: true, summary: 'board', output: JSON.stringify(await this.board(agent)) + note };
       },
+      swarm_set_criteria: async ({ criteria }) => {
+        if (agent.id !== this.leader || this.criteria.length) return { ok: false, summary: 'criteria locked', output: 'Only the leader can post the checklist, once.' };
+        const safe = (s) => cleanText(scrubToken(agent, s), { secrets: [agent.model.apiKey] }).trim();
+        const lines = Array.isArray(criteria) ? criteria.map((s) => typeof s === 'string' && !/[\r\n]/.test(s) ? safe(s) : '') : [];
+        if (lines.length < 3 || lines.length > 7 || lines.some((s) => !s || s.length > 240) || new Set(lines).size !== lines.length) {
+          return { ok: false, summary: 'invalid checklist', output: 'Give 3–7 distinct single-line checks, each at most 240 characters.' };
+        }
+        this.criteria = lines;
+        this.emit({ type: 'swarm.criteria', agent: agent.id, criteria: lines });
+        return { ok: true, summary: 'checklist posted', output: 'The goal checklist is on the board.' };
+      },
       swarm_post: async ({ title, deps = [] }) => {
+        if (this.tasks.size + this.postsPending >= this.limits.tasks) return { ok: false, summary: 'task limit', output: 'No more tasks fit in this run.' };
         const t0 = String(title || '').slice(0, 120);
         // the same work posted twice (agents reading the board at the same time): not a kernel rule, ours
         const same = [...this.tasks.entries()].find(([, m]) => m.title && sameTitle(m.title) === sameTitle(t0));
         if (same && sameTitle(t0)) return { ok: false, summary: `same as t${same[0]}`, output: `Not posted: task ${same[0]} already has this title. Claim it, or post different work.` };
         const ds = (Array.isArray(deps) ? deps : []).slice(0, 6).map((d) => (d.kind === 'artifact' ? `art:${Number(d.task)}:${String(d.name || 'result').replace(/[\t:\r\n]/g, ' ')}` : `${d.kind === 'soft' ? 'soft' : 'hard'}:${Number(d.task)}`));
-        const r = await this.move(agent, ['post', agent.id, 3, ...ds]);
+        this.postsPending++;
+        let r;
+        try {
+          r = await this.move(agent, ['post', agent.id, 3, ...ds]);
+        } finally {
+          this.postsPending--;
+        }
         if (r.error) return this.refusedText(r.error);
         const t = r.res.id;
         const parsed = ds.map((x) => {
@@ -663,6 +793,7 @@ export class Swarm {
         });
         this.tasks.set(t, { title: t0, by: agent.id, deps: parsed, artifacts: {}, summary: '', paths: new Set() });
         this.emit({ type: 'swarm.post', agent: agent.id, task: t, title: t0, deps: parsed });
+        if (this.tasks.size >= this.limits.tasks) this.reachLimit('tasks');
         return { ok: true, summary: `posted t${t}`, output: `Posted task ${t}.` };
       },
       swarm_claim: async ({ task }) => {
@@ -835,20 +966,25 @@ export class Swarm {
       // a background command of this agent (run_command background: true)
       stop_background: async ({ n }) => this.bg.stop(agent.id, Number(n)),
     };
-    const quiet = new Set(['swarm_board', 'swarm_post', 'swarm_say']);
+    const quiet = new Set(['swarm_board', 'swarm_post', 'swarm_say', 'swarm_set_criteria']);
     const changesLocks = new Set(['swarm_start', 'swarm_acquire', 'swarm_finish', 'swarm_await', 'swarm_resume', 'swarm_release']);
     for (const k of Object.keys(H)) {
       const fn = H[k];
       H[k] = async (args) => {
-        this.touch(agent);
-        if (this.over) return { ok: false, summary: 'over', output: 'The Swarm has ended. End your turn.' };
         const input = args || {};
-        const res = await (changesLocks.has(k) ? this.gate.withTask(input.task, () => fn(input)) : fn(input));
+        const act = () => {
+          if (this.ending || this.ac.signal.aborted) return { ok: false, summary: 'over', output: 'The Swarm is ending. End your turn.' };
+          this.touch(agent);
+          return fn(input);
+        };
+        const res = await (changesLocks.has(k) ? this.gate.withTask(input.task, act) : act());
         // the first agent moves alone until it did something besides reading, posting and talking
         if (this.leader === agent.id && !quiet.has(k)) this.letOthersGo();
         this.schedule();
         // the notes it has not got yet come after the result
-        return res && typeof res.output === 'string' ? { ...res, output: res.output + agent.drain() } : res;
+        const remind = agent.id === this.leader && !this.criteria.length && k === 'swarm_post'
+          ? '\nPost 3–7 checks for the user’s goal with swarm_set_criteria before continuing.' : '';
+        return res && typeof res.output === 'string' ? { ...res, output: res.output + remind + agent.drain() } : res;
       };
     }
     return H;
@@ -884,6 +1020,8 @@ export class Swarm {
       return { ok: false, note: c.why };
     }
     await this.gate.move(['merge', MERGER, this.merger.m, this.merger.epoch, this.merger.key, task], MERGER);
+    this.sharedHead = await this.place.wts.sha(this.place.int.branch);
+    this.tasks.get(task).integrated = true;
     this.emit({ type: 'swarm.merge', agent: agent.id, task, files: c.files.length });
     return { ok: true, note: c.note };
   }
@@ -894,9 +1032,9 @@ export class Swarm {
     for (const [task, h] of this.held) {
       if (h.agent !== agent.id) continue;
       const written = await this.gate.withTask(task, async () => {
-        if (this.held.get(task) !== h) return null;
+        if (this.ending || this.ac.signal.aborted || this.held.get(task) !== h) return null;
         await this.clock();
-        if (!(await this.gate.covers(task, h.epoch, key))) return null;
+        if (!(await this.gate.covers(task, h.epoch, key)) || this.ending || this.ac.signal.aborted) return null;
         return { result: await run() };
       });
       if (written) return written;
@@ -908,6 +1046,7 @@ export class Swarm {
   // scratch folder is not part of any task: a write there goes through without the kernel
   guardFor(agent) {
     return async (abs, run) => {
+      if (this.ending || this.ac.signal.aborted) return { refused: 'the Swarm is ending' };
       const sc = this.scratch.get(agent.id);
       if (sc) {
         const r = path.relative(sc, path.resolve(abs));
@@ -989,6 +1128,7 @@ export class Swarm {
 
   // run_command of a Swarm agent (after its approval): in its folder, with its ports; background: true keeps it running
   async commandRun(agent, rawArgs, signal) {
+    if (this.ending || signal.aborted) return { ok: false, summary: 'over', output: 'The Swarm is ending. End your turn.' };
     let args = {};
     try {
       args = typeof rawArgs === 'string' ? (rawArgs.trim() ? JSON.parse(rawArgs) : {}) : rawArgs || {};
@@ -997,7 +1137,6 @@ export class Swarm {
     }
     const root = this.place.rootOf(agent.id);
     if (args.background) {
-      if (this.over || this.ending) return { ok: false, summary: 'over', output: 'The Swarm is ending: nothing new starts in the background.' };
       return this.bg.start(agent.id, { command: String(args.command || ''), cwd: root, env: agent.env, dir: this.scratchFor(agent.id) });
     }
     return executeTool('run_command', args, root, signal, { env: agent.env });
@@ -1088,6 +1227,10 @@ export class Swarm {
       if (!list.some((a) => a.state === 'working')) this.endNow(this.stopped ? 'stopped' : 'limit');
       return;
     }
+    if (this.limitReason === 'turns') {
+      if (!list.some((a) => a.state === 'working')) this.endNow('limit');
+      return;
+    }
     let launched = false;
     // 0. an agent that rested for its usage, whose window has reset: back to work (D-4)
     for (const a of list) {
@@ -1099,8 +1242,7 @@ export class Swarm {
     // 1. the agents that have not started: the first one at once, the others once it posted its work
     for (const a of list) {
       if (a.state !== 'new' || (a.id !== this.leader && !this.othersGo)) continue;
-      this.launch(a, 'start');
-      launched = true;
+      launched = this.launch(a, 'start') || launched;
     }
     const tasks = await this.boardTasks();
     if (this.ending) return;
@@ -1125,8 +1267,7 @@ export class Swarm {
         a.msgWakes++;
       } else a.msgWakes = 0;
       const first = ['lost', 'ready', 'msg', 'remind'].find((k) => notes.some((n) => n.kind === k));
-      this.launch(a, `wake:${first}`);
-      launched = true;
+      launched = this.launch(a, `wake:${first}`) || launched;
     }
     // 3. free work: a task nobody holds, or a runnable one whose holder is not working and let its lease run out.
     // The agents at work that hold nothing will look for work themselves; idle agents are woken only for what is
@@ -1159,8 +1300,7 @@ export class Swarm {
       a.offer = t.id;
       const meta = this.tasks.get(t.id) || {};
       a.addNote('task', h ? `Task ${t.id}${meta.title ? ` "${meta.title}"` : ''} is held by ${h.agent}, who did nothing on it for longer than its lease: you may take it with swarm_claim.` : `Task ${t.id}${meta.title ? ` "${meta.title}"` : ''} is free: nobody holds it. Take it with swarm_claim if you can do it.`, { task: t.id });
-      this.launch(a, 'wake:task');
-      launched = true;
+      launched = this.launch(a, 'wake:task') || launched;
       room--;
     }
     // 4. nobody works and nothing would wake anyone: the end. A lease still running on a task that could run, held by
@@ -1179,17 +1319,22 @@ export class Swarm {
 
   // start a turn of this agent (not awaited: the scheduler runs on)
   launch(agent, why) {
+    if (this.ending || this.ac.signal.aborted || this.limitReason) return false;
+    this.turnCount++;
+    if (this.turnCount >= this.limits.turns) this.reachLimit('turns');
     agent.state = 'working';
     agent.turnN++;
+    this.checkpoint();
     agent.lastWokeAt = Date.now();
     agent.lastEventAt = Date.now();
     agent.ops = 0;
     if (why !== 'wake:task') agent.offer = null;
-    this.emit({ type: 'swarm.agent', agent: agent.id, state: 'working', why, turn: agent.turnN });
+    this.emit({ type: 'swarm.agent', agent: agent.id, state: 'working', why, turn: agent.turnN, turns: this.turnCount });
     this.activity();
     const p = this.agentTurn(agent, why).catch(() => {});
     this.turns.add(p);
     p.finally(() => this.turns.delete(p));
+    return true;
   }
 
   async agentTurn(agent, why) {
@@ -1223,7 +1368,7 @@ export class Swarm {
     const scratch = this.scratchFor(agent.id);
     const sys = systemText(this.lang, { lease: this.lease, scratch: !!scratch });
     const fresh = agent.turnN === 1 || !agent.messages || agent.messages.reduce((n, m) => n + messageTokens(m), 0) > CONVO_MAX;
-    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: agent.turnN === 1 && this.leader === agent.id, ports: agent.ports, sp: this.spNote || null });
+    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: !this.resume && agent.turnN === 1 && this.leader === agent.id, resumed: !!this.resume, ports: agent.ports, sp: this.spNote || null });
     const prompt = agent.turnN === 1 ? (block ? `${start}\n\n${block}` : start) : wakePrompt(this.lang, block);
     // our loop takes no separate system text: the Swarm's rules go first in the message
     const messages = fresh ? [{ role: 'user', content: `${sys}\n\n${agent.turnN === 1 ? prompt : `${start}\n\n${prompt}`}` }] : [...agent.messages, { role: 'user', content: prompt }];
@@ -1278,7 +1423,7 @@ export class Swarm {
   // (agent.live). When it goes on by itself (a background task reported back), the agent is at work again ('bg').
   async harnessTurn(agent, block, why) {
     const root = this.place.rootOf(agent.id);
-    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: agent.turnN === 1 && this.leader === agent.id, ports: agent.ports, sp: this.spNote || null });
+    const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: !this.resume && agent.turnN === 1 && this.leader === agent.id, resumed: !!this.resume, ports: agent.ports, sp: this.spNote || null });
     const prompt = agent.harnessSession ? wakePrompt(this.lang, block) : block ? `${start}\n\n${block}` : start;
     if (agent.live) {
       const live = agent.live;
@@ -1520,14 +1665,11 @@ export class Swarm {
       this.ac.abort();
       await Promise.race([Promise.allSettled([...this.turns, ...this.procs]), sleep(STOP_WAIT)]);
     }
-    this.over = true;
     // the MCP tokens stop working (a late call of a harness gets 401)
     this.host.tokens.revoke(this);
-    this.cleanupListeners();
     // background commands (servers) stop before the merge: nothing writes while the result goes into the folder
     await this.bg.stopAll(this.stopped ? 'stop' : 'end').catch(() => {});
     await this.chain;
-    if (this.merger) await this.gate.move(['finish', MERGER, this.merger.m, this.merger.epoch, 'ok'], MERGER).catch(() => {});
     let tasks = [];
     try {
       tasks = await this.boardTasks();
@@ -1545,11 +1687,29 @@ export class Swarm {
       if (status === 'done') status = kernelDown ? 'kernel-down' : 'failed';
     }
     if (status === 'done' && (tasks.some((t) => t.status !== 'done') || this.mergeFails.length)) status = 'left';
+    if (status === 'done' && !this.stopped && !this.limitReason) {
+      this.verification = await this.verifyGoal();
+      if (this.verification.status !== 'unchecked') status = this.verification.status;
+    }
+    if (this.stopped) status = 'stopped';
+    else if (this.kernelLost) status = 'kernel-down';
+    else if (this.limitReason && ['done', 'met', 'partial', 'left', 'empty'].includes(status)) status = 'limit';
+    this.over = true;
+    this.finalizing = true;
+    this.saveRecord('finishing');
+    this.cleanupListeners();
+    if (this.merger) {
+      try {
+        await this.gate.move(['finish', MERGER, this.merger.m, this.merger.epoch, 'ok'], MERGER);
+      } catch (err) {
+        if (err?.code === 'kernelDown' && status !== 'stopped') status = 'kernel-down';
+      }
+    }
     let merge = { status: 'none' };
     try {
       if (this.place) {
         const keepAgents = this.mergeFails.map((f) => f.agent);
-        if (['done', 'left', 'limit'].includes(status)) merge = await this.place.finish({ merge: true, ask: (changed) => this.askMerge(changed), message: `Crunch Code Swarm: ${short(this.goal, 72)} (${this.id})`, keepAgents });
+        if (['done', 'met', 'partial', 'left', 'limit'].includes(status)) merge = await this.place.finish({ merge: true, ask: (changed) => this.askMerge(changed), message: `Crunch Code Swarm: ${short(this.goal, 72)} (${this.id})`, keepAgents });
         else merge = await this.place.drop();
       }
     } catch (err) {
@@ -1577,14 +1737,15 @@ export class Swarm {
     const byError = {};
     for (const r of rejects) byError[r.error] = (byError[r.error] || 0) + 1;
     if (this.gate) recordKernelRun({ mode: 'enforced', checked: log.filter((e) => e.res).length, byError }, 'swarm');
-    const counts = { moves: log.filter((e) => e.res && !/^(covers|held)\t/.test(e.line)).length, covers: log.filter((e) => e.line.startsWith('covers\t')).length, refused: rejects.length };
+    const counts = { moves: log.filter((e) => e.res && !/^(?:covers\t|held\t|dump$)/.test(e.line)).length, covers: log.filter((e) => e.line.startsWith('covers\t')).length, refused: rejects.length };
     const reported = new Map(tasks.map((t) => [t.id, this.tasks.get(t.id)?.failed ? 'failed' : t.status]));
     const done = tasks.filter((t) => t.status === 'done').length;
     const failed = [...reported.values()].filter((status) => status === 'failed').length;
     const tally = { done, failed, left: tasks.length - done - failed };
-    this.summary = { status, merge, mockNotes: this.mockNotes || null, mergeFails: this.mergeFails, errors: this.errors.slice(0, 10), ...counts, refusals: rejects.map((r) => r.error), tasks: tasks.map((t) => t.status), log };
+    const result = { limits: this.limits, turns: this.turnCount, limitReason: status === 'limit' ? this.limitReason : null, verification: this.verification };
+    this.summary = { status, merge, ...result, mockNotes: this.mockNotes || null, mergeFails: this.mergeFails, errors: this.errors.slice(0, 10), ...counts, refusals: rejects.map((r) => r.error), tasks: tasks.map((t) => t.status), log };
     if (this.gate) this.gate.close();
-    this.emit({ type: 'swarm.end', id: this.id, status, merge, counts, tasks: tally });
+    this.emit({ type: 'swarm.end', id: this.id, status, merge, counts, tasks: tally, ...result });
     // the SAVE POINT's line in the LOG (what went back, "Undo the write-back"): the same for a RAID
     if (merge.savepoint) this.emit(savepointEnd(merge, 'swarm'));
     this.activity();
@@ -1597,14 +1758,52 @@ export class Swarm {
     this.finishTurn(this.report(status, merge, reported), status, { merge, tally });
   }
 
+  async verifyGoal() {
+    if (!this.criteria.length) return { status: 'unchecked', reason: 'no-checklist', results: [] };
+    const model = this.agents.get(this.leader)?.model;
+    const workspace = this.scratchFor('verify');
+    if (!workspace) return { status: 'unchecked', reason: 'unavailable', results: [] };
+    const ac = new AbortController();
+    this.verifierAc = ac;
+    const onStop = () => ac.abort();
+    this.stopAc.signal.addEventListener('abort', onStop, { once: true });
+    const timer = setTimeout(onStop, 90000);
+    timer.unref();
+    try {
+      if (this.stopped || this.limitReason) ac.abort();
+      const diff = await this.place.verificationDiff().catch(() => '');
+      if (ac.signal.aborted) return { status: 'unchecked', reason: 'unavailable', results: [] };
+      // Outside any agent worktree, with evidence sent explicitly and all approvals denied.
+      return await verifySwarmGoal({ model, harnesses: this.host.harnesses, criteria: this.criteria, goal: this.goal,
+        diff, workspace, signal: ac.signal,
+        lang: this.lang, replyLang: resolveReplyLang(this.lang, this.lang),
+        onStart: () => {
+          this.turnCount++;
+          if (this.turnCount >= this.limits.turns) this.reachLimit('turns');
+          this.emit({ type: 'swarm.verifying', turns: this.turnCount });
+        },
+        tasks: [...this.tasks.values()].map(({ title, summary }) => ({ title, summary })) });
+    } finally {
+      clearTimeout(timer);
+      this.stopAc.signal.removeEventListener('abort', onStop);
+      this.verifierAc = null;
+    }
+  }
+
   turnRecord(status, merge, tally) {
-    return { id: this.id, goal: short(this.goal, 300), status, merge, tasks: tally || null, agents: [...this.agents.values()].map((a) => ({ id: a.id, model: a.view().model, turns: a.turnN, state: a.state })) };
+    return { id: this.id, goal: short(this.goal, 300), status, merge, tasks: tally || null, limits: this.limits, turns: this.turnCount, limitReason: status === 'limit' ? this.limitReason : null, verification: this.verification, agents: [...this.agents.values()].map((a) => ({ id: a.id, model: a.view().model, turns: a.turnN, state: a.state })) };
   }
 
   // statusOf: kernel task id → its status at the end
   report(status, merge, statusOf = new Map()) {
     const L = (key, vars) => msg(this.lang, key, vars);
     const lines = [L('swarm.report.head', { id: this.id, n: this.agents.size, status: L(`swarm.report.status.${status}`) })];
+    if (status === 'limit' && this.limitReason) lines.push(L(`swarm.report.limit.${this.limitReason}`));
+    if (this.verification?.status === 'unchecked') lines.push(L(`swarm.report.unchecked.${this.verification.reason}`));
+    else if (this.verification?.results.length) {
+      lines.push('', L('swarm.report.verification'));
+      for (const row of this.verification.results) lines.push(`- ${L(`swarm.report.verdict.${row.verdict}`)} · ${row.criterion} — ${row.evidence}`);
+    }
     const rows = [...this.tasks.entries()];
     if (rows.length) lines.push('');
     for (const [id, m] of rows) {

@@ -111,17 +111,17 @@ A mode with no planner: several AIs post tasks, take them, wait and hand over ar
 2. Write the goal and send it. The instruction becomes the Swarm's goal as it is. The Swarm runs as one turn of the session.
 - **The number of AIs and their models**: choose SWARM in the ⚔ PARTY menu, and under it you can choose the number (2–5) and each AI's model. At first, all of them use the session's model. You can choose own-loop models, Claude Code, Codex, Grok Build and the mock, and mix them (for example A Claude Code, B Codex, C Grok Build). In a Claude Code session, starting without choosing makes them all Claude Code.
 - **When it does not start** (the turn ends as failed, and the LOG gives the reason): there is no kernel; the permission mode is Read only; an AI's model is Gemini CLI (it cannot be a Swarm agent yet); a model is not ready; every AI is resting at its usage limit; git is not installed; a git repository that is not on a branch (or is in the middle of a merge); a folder that is not git, at the top of a drive, in the home folder or inside the data folder.
-- **Started by GameMaster**: ask GameMaster, and it starts one with `party: { mode: "swarm", swarm: { agents, models } }` in `session_send` (it picks the number and each AI's model; A leads). Before it starts, you are asked every time on the "SWARM departure card" (the goal, the AIs and their number, usage, the time limit, where). Gemini CLI and the trial ACP agents cannot be picked as AIs until the Swarm leaves its trial. As for a RAID, an instruction to a session whose lever is on must say its form with `party` each time (without it, it is refused). See "Sending as a PARTY (RAID, Swarm)" in [gamemaster.md](gamemaster.md).
+- **Started by GameMaster**: ask GameMaster, and it starts one with `party: { mode: "swarm", swarm: { agents, models } }` in `session_send` (it picks the number and each AI's model; A leads). Before it starts, you are asked every time on the "SWARM departure card" (the goal, the AIs and their number, usage, limits on time, tasks and total turns, and where). Gemini CLI and the trial ACP agents cannot be picked as AIs until the Swarm leaves its trial. As for a RAID, an instruction to a session whose lever is on must say its form with `party` each time (without it, it is refused). See "Sending as a PARTY (RAID, Swarm)" in [gamemaster.md](gamemaster.md).
 - **GameMaster watches it**: GameMaster watches the RAIDs and Swarms it sent. It reads the plan in PARTY SELECT and writes what it sees on the card (you answer it). It reads the progress with `party_read` (tasks, worker or owner, each AI's state and usage). A failed task, a failed merge, a stalled Swarm AI, no AI that can work, and 80% of the time limit wake it. Its tool that stops one RAID task (`party_cancel_task`) asks you every time. The "Running" part of its TODO shows a line of the progress ("RAID: 3/6 tasks done · waiting for MERGE" and so on). See "Watching a PARTY" in [gamemaster.md](gamemaster.md).
 
 ### LOG and AGENT LOG
 
-- The LOG shows a SWARM section: the goal, a badge for each AI (name and model; its colour shows working, IDLE, STALLED or FAILED), the branch, the kernel version, the lease and the time limit.
+- The SWARM card in the LOG shows the goal, a badge for each AI, the branch, kernel version, lease and all three limits.
 - Under it, what happens on the board shows one line at a time:
   - Messages: `A → B: …`, `A → everyone: …`, `YOU → B: …`, `B → YOU: …`. A message to someone gets "✓ read" when they read it.
   - Tasks: posted, taken, started, waiting, finished ✓/✗, put back, artifact published, taken back after the lease expired. A "finished" line shows how many files went into the shared branch.
   - Operations the kernel refused (whose, which operation, why).
-  - The end (all done, some left, no tasks, time limit, STOP), and the result of the merge into your folder.
+  - The final status, the limit reached, each goal criterion with its verdict and evidence, and the merge or write-back result.
 - Click an AI's name (on its badge or in a line) to open its AGENT LOG: its tool calls, the breaks between its turns (why it was woken) and the notices it was given (whether they arrived while it worked, came with an operation's result, or came at the start of a turn). 📂 shows the files in that AI's scratch folder.
 - The board's lines stay in the turn's record. They look the same after a reload and from another device. A device that opens partway also shows the board on the arena.
 
@@ -200,11 +200,22 @@ A mode with no planner: several AIs post tasks, take them, wait and hand over ar
 
 ### The end
 
-- When no AI is working and there is no reason to wake anyone, the Swarm ends. Time does not stop it (it stops at a set time only when "Time limit" in GUILD → SETTINGS is set).
-- When all tasks are done, when tasks are left, or at the time limit, the shared branch is merged into your folder once, with `--no-ff`. MERGE TITAN appears before the merge (following the session's permission mode: Ask: a BOSS to confirm / Auto edit, Full access: it passes). If you refuse it, or there is no answer for 10 minutes, nothing is merged and the result stays on the branch. If your folder has uncommitted changes in a file the Swarm also changed, nothing is merged either, and the result stays on the branch. For a SAVE POINT, the result is written back instead of merged (the next section, "💾 SAVE POINT").
+- In GUILD → SETTINGS, you can change the time (60 minutes by default), tasks posted to the board (30), and total turns (20 per participating AI). Goal verification counts as one turn. Clear the time to remove its limit. Clear the turn limit to restore the per-agent default.
+- Reaching a limit ends the run with `limit`. The time and task limits stop ongoing turns. At the total turn limit, turns that already started can finish. The report, LOG and GameMaster's `party_read` show which limit was reached.
+- The leader is prompted to post 3–7 checkable goal criteria before posting tasks. Work can proceed if the checklist is missing. When every task finishes, a fresh read-only call on the leader's model checks the shared diff and task reports once. Each item gets a verdict (Met, Unmet, or Unknown) and evidence.
+- **Final status**. `met` means every criterion was met. `partial` means at least one was unmet or unknown. `done` means all tasks finished and the goal was unchecked. This includes a missing checklist and a Grok Build leader, which cannot run a read-only review. If verification finishes on the last allowed turn, the LOG shows `limit` and the results. It also identifies unfinished tasks, an empty board, STOP and failures.
+- When all tasks finish, tasks are left, or the run reaches a limit, finished changes from the shared branch are merged once with `--no-ff`. MERGE TITAN follows the session's permission mode. If you refuse, no answer arrives for 10 minutes, or the Swarm touched the same file as uncommitted changes in your folder, the result stays on the branch. A SAVE POINT writes back files (see "💾 SAVE POINT" below).
 - **STOP**: the session's STOP. Each AI's turn is interrupted, and nothing is merged into your folder (what went into the shared branch stays on the branch).
 - The turn's answer is the Swarm's report (each task's result and the merge). In Claude Code and Codex sessions, that report is given once, at the start of the next turn.
 - **Restart**: if the server stops partway, the next start stops the recorded background work, cleans up the worktrees and marks that turn "Interrupted".
+
+### Continuing after the server stops
+
+Select **Continue Swarm** on the interrupted turn's LOG card to continue in the same session. The Swarm uses its original AIs, models, goal and checklist. It keeps finished tasks and changes merged into its shared branch. Crunch Code rebuilds the worktrees and returns the previous workers' unfinished tasks to the board. It discards uncommitted work from those worktrees.
+
+The original limits apply. Turns already used and tasks already posted count toward them. The time budget carries forward through the last saved checkpoint. Time while the server is down does not count. A SAVE POINT can also continue with its original snapshot and shared branch.
+
+The LOG explains why a run cannot continue when the folder or shared branch has changed, records are missing or corrupt, the kernel version or replayed answers differ, an original model is unavailable, or a limit was reached. A run whose final merge or write-back had already begun cannot continue.
 
 ### 💾 SAVE POINT (a folder that is not git)
 

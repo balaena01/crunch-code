@@ -287,7 +287,7 @@ const orchestrator = new Orchestrator({ settings, harnesses, runner: runTurn });
 store.orchestrator = orchestrator;
 // the Swarm (⚔ PARTY → 🐝): one session turn whose agents organise themselves on a board (server/swarm/host.js)
 // (its Claude Code / Codex agents reach the board over MCP at mcpUrl: server/swarm/mcp.js)
-const swarms = new SwarmHost({ settings, runner: runTurn, config: () => orchestrator.store.config, mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/swarm/mcp` });
+const swarms = new SwarmHost({ settings, harnesses, runner: runTurn, config: () => orchestrator.store.config, mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/swarm/mcp` });
 store.swarm = swarms;
 // GameMaster (server/gm/): one session that runs the others; its Claude Code / Codex / Grok turns reach its tools over
 // MCP at mcpUrl. secrets(): what it never passes on from another session (the providers' keys, the equipment's values)
@@ -1238,6 +1238,16 @@ async function route(req, res, url) {
   //                                         (a Swarm's or a RAID's)
   const swg = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/savepoint\/gate$/);
   if (swg && m === 'POST') return sendJson(res, 200, swarms.gate(store.get(swg[1]), await readJson(req)));
+  const swr = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/swarm\/resume$/);
+  if (swr && m === 'GET') {
+    const recovery = await swarms.recoveryOf(store.get(swr[1]), url.searchParams.get('turn'));
+    if (recovery?.reason) recovery.message = msg(reqLang(req), `err.swarm.resume.${recovery.reason}`);
+    return sendJson(res, 200, { recovery });
+  }
+  if (swr && m === 'POST') {
+    const body = await readJson(req);
+    return sendJson(res, 202, await swarms.continueTurn(store, store.get(swr[1]), body?.turn, reqLang(req)));
+  }
   const swm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/swarm(?:\/agents\/([A-E])(\/stream)?|\/scratch(\/file)?)?$/);
   if (swm && m === 'GET') {
     const [, id, agentId, stream, file] = swm;

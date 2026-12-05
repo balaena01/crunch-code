@@ -940,7 +940,7 @@ export class SessionStore {
   // origin: 'queue' for a prompt sent while a turn was running (A / B): the browser goes on with the battle it has
   // auto: sent by the queue itself (sendNext). Any other start (a turn you send, SEND NOW, a prompt queued while
   // nothing runs) lets the queue send by itself again (s.queueHold)
-  startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja', origin = null, auto = false } = {}) {
+  startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja', origin = null, auto = false, swarmResume = null } = {}) {
     const s = this.get(id);
     if (this.frozen) throw httpError(503, 'err.restart.busy'); // (the server hands over to its restart)
     if (this.runs.has(id)) throw httpError(409, 'err.turnRunning');
@@ -952,7 +952,7 @@ export class SessionStore {
     // /compact in a session (not GameMaster's, not a skill session): for our own loop and the mock, CRUNCH every earlier
     // turn into one summary at once, with no model answer (server/crunch.js crunchSession). A harness gets it as typed
     // (Claude Code compacts its own conversation; its CRUNCH line comes from server/harness/claude.js)
-    const compactAsk = s.kind !== 'skill' && !isGm ? compactCommand(content) : null;
+    const compactAsk = !swarmResume && s.kind !== 'skill' && !isGm ? compactCommand(content) : null;
     // the backstage setting, for the model that writes a CRUNCH summary (server/crunch.js)
     if (this.rulesDeps) crunchDeps(this.rulesDeps);
     // (its TODO items the user put on the prompt: their words from the TODO, in front of the prompt and on the LOG's row)
@@ -963,7 +963,7 @@ export class SessionStore {
     }
     s.wsOk = dirOk(s.workspace);
     if (!s.wsOk) throw httpError(409, 'err.workFolderPickAgain', { path: s.workspace });
-    let model = this.settings.resolve(s.modelRef);
+    let model = this.settings.resolve(swarmResume ? swarmResume.record.models[0] : s.modelRef);
     if (!model) {
       s.modelRef = this.settings.defaultModel;
       model = this.settings.resolve(s.modelRef);
@@ -1144,7 +1144,7 @@ export class SessionStore {
         } else if (swarmTurn) {
           // a Swarm: the agents post, take and finish tasks on a board, every operation through the kernel; it emits
           // the board's events into this turn and turn.end with its report (server/swarm/run.js)
-          await this.swarm.run({ s, run, content, display: disp, model, uiLang, replyLang, emit, mode: () => s.permission || 'ask' });
+          await this.swarm.run({ s, run, content, display: disp, model, uiLang, replyLang, emit, resume: swarmResume, mode: () => s.permission || 'ask' });
         } else if (orchestrate) {
           // a RAID: the orchestrator plans, runs worker dispatches, and emits turn.end with its report
           await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask', equipFor: (ws, ids) => (this.equipments ? this.equipments.kit(ids && ids.length ? ids : this.equippedOf(s), { workspace: ws }) : null) });
@@ -1932,7 +1932,7 @@ export class SessionStore {
         break;
     }
     s.updatedAt = ev.t;
-    this.save(s);
+    this.save(s, ev.type === 'swarm.start');
     const now = Date.now();
     if (urgent || now - run.lastBroadcast > 400) {
       clearTimeout(run.bcTimer);

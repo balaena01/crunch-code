@@ -99,7 +99,7 @@ const CONFIG_DEFAULTS = {
   kernelMode: 'shadow',
   kernelLeaseMs: 600000,
   backstage: { model: 'auto', jobs: { prohibitions: 'same', bossLine: 'same', skills: 'same' } },
-  swarm: { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180, savepointDays: 7, savepointFiles: 20000, savepointMB: 500, savepointBigMB: 5 },
+  swarm: { agents: 3, timeLimitMin: 60, taskLimit: 30, turnLimit: 0, stepsPerTurn: 40, leaseSec: 180, savepointDays: 7, savepointFiles: 20000, savepointMB: 500, savepointBigMB: 5 },
 };
 // the backstage model's jobs (server/backstage.js JOBS), one row each in SETTINGS
 const BACKSTAGE_JOBS = ['prohibitions', 'bossLine', 'skills'];
@@ -3410,14 +3410,16 @@ export class Guild {
         row(
           label,
           help,
-          this.stepper(k === 'timeLimitMin' ? sw[k] || null : sw[k] || CONFIG_DEFAULTS.swarm[k], { ...opts, fid: `set.swarm.${k}` }, (n) => {
-            sw[k] = k === 'timeLimitMin' ? n || 0 : n;
+          this.stepper(opts.allowEmpty ? (sw[k] ?? CONFIG_DEFAULTS.swarm[k]) || null : sw[k] ?? CONFIG_DEFAULTS.swarm[k], { ...opts, fid: `set.swarm.${k}` }, (n) => {
+            sw[k] = opts.allowEmpty ? n || 0 : n;
             touch();
           }),
         ),
       );
     swNum(t('guild.set.swarmAgents'), t('guild.set.swarmAgentsHelp'), 'agents', { min: 2, max: 5 });
-    swNum(t('guild.set.swarmLimit'), t('guild.set.swarmLimitHelp'), 'timeLimitMin', { min: 1, max: 1440, allowEmpty: true, start: 30, placeholder: t('guild.none'), suffix: t('guild.min') });
+    swNum(t('guild.set.swarmLimit'), t('guild.set.swarmLimitHelp'), 'timeLimitMin', { min: 1, max: 1440, allowEmpty: true, start: 60, placeholder: t('guild.none'), suffix: t('guild.min') });
+    swNum(t('guild.set.swarmTaskLimit'), t('guild.set.swarmTaskLimitHelp'), 'taskLimit', { min: 1, max: 1000 });
+    swNum(t('guild.set.swarmTurnLimit'), t('guild.set.swarmTurnLimitHelp'), 'turnLimit', { min: 1, max: 5000, allowEmpty: true, start: (sw.agents ?? CONFIG_DEFAULTS.swarm.agents) * 20, placeholder: t('guild.set.swarmTurnAuto') });
     swNum(t('guild.set.swarmSteps'), t('guild.set.swarmStepsHelp'), 'stepsPerTurn', { min: 4, max: 200 });
     swNum(t('guild.set.swarmLease'), t('guild.set.swarmLeaseHelp'), 'leaseSec', { min: 30, max: 3600, suffix: t('guild.sec') });
     // the SAVE POINT (a folder that is not a git repository): how long it stays, when the SAVE POINT check comes, and

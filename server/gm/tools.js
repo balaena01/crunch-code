@@ -17,6 +17,7 @@ import { TASK_FOOTER } from './prompts.js';
 import { msg } from '../i18n.js';
 import { nearLimit, limitHolds } from '../usage.js';
 import { swarmConfig } from '../swarm/run.js';
+import { swarmLimits } from '../swarm/limits.js';
 import { STUDIO_DEFS, studioHandlers } from './studio.js';
 import { partyRead, partyEnd, partyProgress } from './party.js';
 
@@ -401,11 +402,15 @@ export function handlers(deps) {
       const name = m ? `${m.providerLabel ? `${m.providerLabel} · ` : ''}${m.label}` : String(ref);
       return `${say('gmAsk.depart.agent', { name: 'ABCDE'[i], model: name, usage: u.usedMax == null ? say('gmAsk.depart.usageUnknown') : `${u.usedMax}%` })}${i === 0 ? say('gmAsk.depart.leader') : ''}`;
     });
-    const min = swarmCfg().timeLimitMin;
-    const time = say('gmAsk.depart.time', { v: min > 0 ? say('gmAsk.depart.minutes', { n: min }) : say('gmAsk.depart.none') });
+    const { timeLimitMin: min, tasks, turns } = swarmLimits(swarmCfg(), lever.agents);
+    const limits = [
+      say('gmAsk.depart.time', { v: min > 0 ? say('gmAsk.depart.minutes', { n: min }) : say('gmAsk.depart.none') }),
+      say('gmAsk.depart.tasks', { n: tasks }),
+      say('gmAsk.depart.turns', { n: turns }),
+    ];
     const where = gitRoot(s.workspace) ? say('gmAsk.depart.git', { branch: gitBranch(s.workspace) || '?' }) : say('gmAsk.depart.sp');
-    const lines = [say('gmAsk.depart.head'), '', say('gmAsk.depart.goal', { goal: short(String(text).replace(/\s+/g, ' '), 240) }), say('gmAsk.depart.agents', { n: lever.agents }), ...who.map((x) => `  ${x}`), time, say('gmAsk.depart.limits'), where];
-    return { preview: lines.join('\n'), list: [...who, time, where], wrap: true };
+    const lines = [say('gmAsk.depart.head'), '', say('gmAsk.depart.goal', { goal: short(String(text).replace(/\s+/g, ' '), 240) }), say('gmAsk.depart.agents', { n: lever.agents }), ...who.map((x) => `  ${x}`), ...limits, where];
+    return { preview: lines.join('\n'), list: [...who, ...limits, where], wrap: true };
   };
   // what a turn of this PARTY does, for the result and the user's question
   // forUser: in the user's language (a question's target); else English (for the model)
@@ -427,6 +432,12 @@ export function handlers(deps) {
     sessions_list: async (a = {}) => {
       const list = [...store.sessions.values()].filter((s) => s.id !== gm.id && (a.archived || !s.archived)).map(brief).filter((b) => (!a.state || b.state === a.state) && (!a.folder || String(b.folder || '').toLowerCase().includes(String(a.folder).toLowerCase())));
       list.sort((x, y) => x.n - y.n);
+      for (const entry of list) {
+        const session = store.sessions.get(entry.id);
+        if (!session) continue;
+        const recovery = await store.swarm?.recoveryOf?.(session);
+        if (recovery) entry.swarmRecovery = recovery;
+      }
       return ok(data(list), `${list.length} sessions`);
     },
 
@@ -552,6 +563,8 @@ export function handlers(deps) {
       const view = partyRead(store, s, store.runs.get(s.id), modelName);
       if (view) return ok(data({ n: s.seq, ...view }, s.seq), `#${s.seq} ${view.kind === 'raid' ? 'RAID' : 'SWARM'} ${view.progress.done}/${view.progress.total}`);
       const last = [...s.turns].reverse().find((t) => t.kind === 'orch' || t.kind === 'swarm');
+      const recovery = last ? await store.swarm?.recoveryOf?.(s, last.id) : null;
+      if (recovery) return ok(data({ n: s.seq, kind: 'swarm', running: false, last: recovery }, s.seq), `#${s.seq} SWARM interrupted`);
       const end = last ? partyEnd(last) : null;
       if (!end) return fail(`#${s.seq} runs no RAID or SWARM, and has run none.`, 'no PARTY');
       return ok(data({ n: s.seq, running: false, last: { ...end, endedAt: last.endedAt || null } }, s.seq), `#${s.seq} last PARTY`);

@@ -121,7 +121,14 @@ export async function mockStructured({ purpose, input = {}, round = 0, signal, e
   emit({ type: 'thinking.delta', text: purpose === 'review' ? 'Check each result against its task.' : purpose === 'prohibit-suggest' ? 'Read the instruction files for things not to do.' : 'Split the objective into tasks.' });
   await sleep(300, signal);
   let value;
-  if (purpose === 'prohibit-suggest') {
+  if (purpose === 'swarmGoal') {
+    const ja = input.lang === 'ja';
+    const partial = /\[goal-partial\]/.test(input.goal);
+    const evidence = ja
+      ? ['共有ブランチの差分に goal-result.txt がある。', 'goal-result.txt に complete の記録がある。', partial ? '検査結果を独立して確認できる出力がない。' : 'goal-result.txt に output checked の記録がある。']
+      : ['The shared diff adds goal-result.txt.', 'goal-result.txt contains “complete”.', partial ? 'There is no independent check output.' : 'goal-result.txt records “output checked”.'];
+    value = /\[goal-unchecked\]/.test(input.goal) ? {} : { results: input.criteria.map((_, i) => ({ verdict: partial ? ['met', 'unknown', 'unmet'][i] : 'met', evidence: evidence[i] })) };
+  } else if (purpose === 'prohibit-suggest') {
     const files = String(input.text || '');
     if (/\[suggest:slow\]/.test(files)) await sleep(8000, signal);
     if (/\[suggest:badjson\]/.test(files)) {

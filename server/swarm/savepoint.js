@@ -480,6 +480,13 @@ export function recoverSavePoints(dir = SAVEPOINTS_DIR) {
   }
 }
 
+export function reopenSavePoint(sp) {
+  const meta = readMeta(sp.id, path.dirname(sp.dir));
+  if (!meta || meta.status !== 'kept' || !meta.interrupted) throw new Error('SAVE POINT is unavailable');
+  writeMeta({ ...meta, status: 'running', endedAt: null, lastActionAt: Date.now() }, path.dirname(sp.dir));
+  live.add(sp.id);
+}
+
 // ── the files ──────────────────────────────────────────────────────────
 // the folder's file now as a blob id (git's filters for its path, as `add` did), or null when it is not a file there
 async function hashNow(G, folder, rel) {

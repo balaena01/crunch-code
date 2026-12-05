@@ -99,14 +99,14 @@ export function harnessRules(lang, { kind, lease }) {
 
 // the first agent moves alone: it splits the goal into tasks and keeps at most one. ports: the agent's own range.
 // sp: a SAVE POINT (a folder that is not a git repository): { linked: [folder names], big: [paths], left: [paths] }
-export function firstPrompt(lang, { goal, agent, n, root, first, ports = null, sp = null }) {
+export function firstPrompt(lang, { goal, agent, n, root, first, resumed = false, ports = null, sp = null }) {
   const spText = sp ? savePointNote(lang, sp) : '';
   if (lang === 'en') {
-    const firstNote = first ? `\nYou move first, alone. Split the goal into tasks that can run in parallel and post them all (files that depend on each other can be one task). Then claim at most one of them; the other ${n - 1} agents take the rest.` : '';
+    const firstNote = resumed ? '\nThe Swarm was interrupted. Continue from the restored board and shared files. Take remaining tasks and leave finished tasks alone.' : first ? `\nYou move first, alone. Before posting tasks, call swarm_set_criteria with 3–7 distinct, checkable lines that define success for this goal. Then split the goal into parallel tasks and post them (files that depend on each other can be one task). Claim at most one; the other ${n - 1} agents take the rest.` : '';
     const portNote = ports ? `\nPorts: a server you start uses PORT (${ports.from}). ${ports.from}–${ports.to} are yours (CRUNCH_SWARM_PORTS); use no other port.` : '';
     return `Goal: ${goal}\nYou are agent ${agent} of ${n}. Working folder: ${root}${portNote}${spText}\nRead the board with swarm_board, then act.${firstNote}`;
   }
-  const firstNote = first ? `\nあなたが最初に1人で動く。目標を、並行して進められるタスクに分けて全部出す（互いに関係するファイルは1つのタスクにしてよい）。そのあと自分で取るのは1つまで。残りはほかの ${n - 1} 人が取る。` : '';
+  const firstNote = resumed ? '\nSwarm が中断した。復元した盤面と共有ファイルを読み、残りのタスクから続ける。完了したタスクは取り直さない。' : first ? `\nあなたが最初に1人で動く。タスクを出す前に swarm_set_criteria を呼び、目標を満たしたか判定できる重複のない確認項目を3〜7行書く。その後、並行して進められるタスクに分けて出す（互いに関係するファイルは1つのタスクにしてよい）。自分で取るのは1つまで。残りはほかの ${n - 1} 人が取る。` : '';
   const portNote = ports ? `\nポート: サーバーを立てるときは PORT（${ports.from}）を使う。${ports.from}〜${ports.to} はあなた専用（CRUNCH_SWARM_PORTS）。ほかの番号は使わない。` : '';
   return `目標: ${goal}\nあなたは ${n} 人のうちの ${agent}。作業フォルダ: ${root}${portNote}${spText}\nswarm_board で盤面を読んでから動いて。${firstNote}`;
 }
@@ -163,6 +163,7 @@ const DEP = { type: 'object', properties: { task: { type: 'integer' }, kind: { t
 
 export const TOOLS = [
   fn('swarm_board', 'Read the board: tasks, their status, holder, dependencies, artifacts, the messages, and the messages to you that you have not read.'),
+  fn('swarm_set_criteria', 'Leader only, once: record 3–7 distinct, checkable criteria for the goal before posting tasks.', { criteria: { type: 'array', minItems: 3, maxItems: 7, items: { type: 'string', maxLength: 240 } } }, ['criteria']),
   fn('swarm_post', 'Post a task for work that is needed.', { title: { type: 'string' }, deps: { type: 'array', items: DEP } }, ['title']),
   fn('swarm_claim', 'Take a task nobody holds, or one whose holder did nothing for longer than its lease (lease_left_s 0 on the board): the kernel takes it back first.', { task: { type: 'integer' } }, ['task']),
   fn('swarm_start', 'Begin a task you hold (refused until its dependencies are met).', { task: { type: 'integer' } }, ['task']),
