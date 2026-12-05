@@ -23,8 +23,8 @@ Every move goes through `step` (Kernel/Model.lean); a refused move leaves the st
   merge   AGENT ID EPOCH KEY TARGET
   tick    NOW
   covers  ID EPOCH PATH                   → {"ok":true,"covers":true|false}   (read-only: may task ID at
-                                            EPOCH write PATH? It runs and holds PATH or a folder above it
-                                            exclusively. The app asks this right before a write.)
+                                            EPOCH write PATH under a live exclusive lock?)
+  held    ID EPOCH                        → {"ok":true,"held":[…]} (read-only: live resource keys and modes)
   anything refused                        → {"ok":false,"error":"depsNotMet"}
 
   DEP: hard:N · art:N:NAME · merge:N · soft:N        RES: x:KEY (exclusive) · s:KEY (shared)
@@ -33,18 +33,22 @@ import Kernel.Model
 
 namespace Kernel
 
-def version : String := "0.3.0"
+def version : String := "0.4.0"
 
 /-- The headline theorems (Kernel/Proofs/), checked by Kernel/Audit.lean. -/
 def theorems : List String :=
-  ["reachable_inv", "no_dep_cycle", "refuses_only_cycles", "no_wait_cycle", "someone_free", "progress",
-   "dead_stays", "start_ok", "parallel_start", "independent_comm", "acquire_comm", "two_workers_same_file",
-   "start_refusal_needed", "acquire_clash_needed", "stale_refused", "claims_bounded"]
+  ["reachable_inv", "exec_refused", "no_dep_cycle", "refuses_only_cycles", "await_refuses_only_cycles",
+   "no_wait_cycle", "someone_free", "deadlock_free", "progress", "dead_stays", "step_final_frozen",
+   "free_needs", "claim_ok", "start_ok", "finish_ok", "acquire_ok", "parallel_start", "local_comm",
+   "independent_comm", "acquire_comm", "two_workers_same_file", "two_workers_same_relative_file",
+   "start_refusal_needed", "claim_cap_needed", "acquire_clash_needed", "covers_live", "stale_refused",
+   "stale_refused_more", "step_counters", "claims_bounded", "merge_ok"]
 
 inductive Req where
   | hello
   | dump
   | covers (i e : Nat) (path : String)
+  | held (i e : Nat)
   | move (c : Cmd)
 
 def hex4 (n : Nat) : String :=
@@ -90,6 +94,7 @@ def Err.name : Err → String
   | .notMerger => "notMerger"
   | .badRequest => "badRequest"
   | .notExpired => "notExpired"
+  | .expired => "expired"
   | .internal => "internal"
 
 def okName (s : String) : Bool := !s.isEmpty
@@ -152,6 +157,7 @@ def parse (line : String) : Option Req :=
     if okName a && okName k then do pure (.move (.merge a (← i.toNat?) (← e.toNat?) k (← j.toNat?))) else none
   | ["tick", n] => do pure (.move (.tick (← n.toNat?)))
   | ["covers", i, e, p] => if okName p then do pure (.covers (← i.toNat?) (← e.toNat?) p) else none
+  | ["held", i, e] => do pure (.held (← i.toNat?) (← e.toNat?))
   | _ => none
 
 def depJson (d : Dep) : String :=
@@ -183,14 +189,6 @@ def dumpJson (s : State) : String :=
   "{\"ok\":true,\"now\":" ++ toString s.now ++ ",\"tasks\":" ++ jsonList (s.tasks.mapIdx taskJson) ++
   ",\"locks\":" ++ jsonList (s.locks.map lockJson) ++ "}"
 
-/-- May task `i` at epoch `e` write `p`: it is running at that epoch and holds `p`, or a folder above
-it, exclusively. Read-only; the app asks right before each write. -/
-def State.covers (s : State) (i e : Nat) (p : String) : Bool :=
-  match s.tasks[i]? with
-  | some t => t.status == .running && t.epoch == e &&
-      s.locks.any fun l => l.task == i && l.res.mode == .exclusive && (l.res.key == p || under l.res.key p)
-  | none => false
-
 def epochOf (s : State) (i : Nat) : String := toString ((s.tasks[i]?.map Task.epoch).getD 0)
 
 /-- One line in, the next state and one line out. Moves go through `step` and nothing else. -/
@@ -202,6 +200,7 @@ def handle (s : State) (line : String) : State × String :=
       ",\"theorems\":" ++ jsonList (theorems.map jsonStr) ++ "}")
   | some .dump => (s, dumpJson s)
   | some (.covers i e p) => (s, "{\"ok\":true,\"covers\":" ++ jsonBool (s.covers i e p) ++ "}")
+  | some (.held i e) => (s, "{\"ok\":true,\"held\":" ++ jsonList ((s.heldResources i e).map resJson) ++ "}")
   | some (.move c) =>
     match step s c with
     | .ok s' =>

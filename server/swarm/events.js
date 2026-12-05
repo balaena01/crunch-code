@@ -3,14 +3,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from '../settings.js';
+import { formatKernelLog } from '../kernel/gate.js';
 
 // each run's kernel log, for scripts/kernel-replay.mjs: DATA_DIR/swarm/runs/<id>/kernel.jsonl
 export const SWARM_RUNS_DIR = path.join(DATA_DIR, 'swarm', 'runs');
 
-export function saveSwarmLog(id, log) {
+export function saveSwarmLog(id, version, log) {
   try {
     fs.mkdirSync(path.join(SWARM_RUNS_DIR, id), { recursive: true });
-    fs.writeFileSync(path.join(SWARM_RUNS_DIR, id, 'kernel.jsonl'), log.map((e) => JSON.stringify(e)).join('\n') + '\n');
+    fs.writeFileSync(path.join(SWARM_RUNS_DIR, id, 'kernel.jsonl'), formatKernelLog(version, log));
   } catch {
     /* no log on disk: the run still has it in memory */
   }

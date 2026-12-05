@@ -1463,7 +1463,10 @@ class AssistantView {
           sw.chips.set(a.id, b);
           box.append(b);
         }
-        const place = [ev.branch ? t('orch.sw.branch', { branch: ev.branch }) : '', ev.kernel ? t('orch.sw.kernel', { v: ev.kernel.version || '?' }) : '', ev.lease ? t('orch.sw.lease', { s: ev.lease }) : '', ev.timeLimitMin ? t('orch.sw.limit', { m: ev.timeLimitMin }) : t('orch.sw.noLimit')].filter(Boolean);
+        const kernel = ev.kernel;
+        const verified = kernel ? t(Number.isInteger(kernel.theorems) ? 'orch.sw.kernelProofs' : 'orch.sw.kernel',
+          { v: kernel.version || '?', n: kernel.theorems }) : '';
+        const place = [ev.branch ? t('orch.sw.branch', { branch: ev.branch }) : '', verified, ev.lease ? t('orch.sw.lease', { s: ev.lease }) : '', ev.timeLimitMin ? t('orch.sw.limit', { m: ev.timeLimitMin }) : t('orch.sw.noLimit')].filter(Boolean);
         card.querySelector('.sw-place').textContent = place.join(' · ');
         // a SAVE POINT (a folder that is not a git repository): what it is, in so many words (E-6)
         if (ev.place && ev.place.kind === 'savepoint') {

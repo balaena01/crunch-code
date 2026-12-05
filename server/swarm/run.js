@@ -427,19 +427,21 @@ export class Swarm {
   // the kernel's clock follows the app's (ms since the run began); a lease is measured on it
   async clock() {
     const now = this.now();
-    if (now <= this.ticked) return;
+    if (now <= this.ticked) return this.ticked;
     this.ticked = now;
     await this.gate.move(['tick', now], 'clock');
+    return now;
   }
 
   async renew(task, h) {
     h.renewed = this.now();
     try {
       await this.gate.withTask(task, async () => {
-        await this.clock();
+        if (this.held.get(task) !== h) return;
+        const now = await this.clock();
         await this.gate.move(['renew', h.agent, task, h.epoch, this.lease], h.agent);
+        h.deadline = now + this.lease;
       });
-      h.deadline = this.now() + this.lease;
     } catch {
       /* refused: the task is no longer this agent's (taken back); its next operation says so */
     }
@@ -747,13 +749,13 @@ export class Swarm {
       swarm_finish: async ({ task, ok = true, summary = '' }) => {
         const epoch = this.epochOf(agent, task);
         const meta = this.tasks.get(task);
-        // finish releases the locks, so record the paths the kernel still covers before sending it.
-        const paths = [];
+        // The tool wrapper holds the task step through the lock snapshot and finish.
+        let paths = [];
         if (this.held.get(task)?.agent === agent.id) {
-          for (const rel of meta?.paths || []) {
-            await this.clock();
-            if (await this.gate.covers(task, epoch, this.keyOf(rel))) paths.push(rel);
-          }
+          await this.clock();
+          const locks = await this.gate.held(task, epoch);
+          const exclusive = locks.filter((lock) => lock.mode === 'x').map((lock) => lock.key);
+          paths = [...(meta?.paths || [])].filter((rel) => covered(this.keyOf(rel), exclusive));
         }
         const r = await this.move(agent, ['finish', agent.id, task, epoch, ok ? 'ok' : 'fail'], task);
         if (r.error) return this.refusedText(r.error, agent, task);
@@ -1564,7 +1566,7 @@ export class Swarm {
     // a SAVE POINT whose snapshot was never made (the start failed): nothing to keep
     if (this.sp && !this.place) this.dropSavePoint();
     const log = this.gate ? this.gate.log : [];
-    saveSwarmLog(this.id, log);
+    saveSwarmLog(this.id, this.gate?.info.version, log);
     this.saveRecord(status);
     for (const a of this.agents.values()) {
       if (a.state === 'working') a.state = 'idle';
@@ -1575,7 +1577,7 @@ export class Swarm {
     const byError = {};
     for (const r of rejects) byError[r.error] = (byError[r.error] || 0) + 1;
     if (this.gate) recordKernelRun({ mode: 'enforced', checked: log.filter((e) => e.res).length, byError }, 'swarm');
-    const counts = { moves: log.filter((e) => e.res && !e.line.startsWith('covers')).length, covers: log.filter((e) => e.line.startsWith('covers')).length, refused: rejects.length };
+    const counts = { moves: log.filter((e) => e.res && !/^(covers|held)\t/.test(e.line)).length, covers: log.filter((e) => e.line.startsWith('covers\t')).length, refused: rejects.length };
     const reported = new Map(tasks.map((t) => [t.id, this.tasks.get(t.id)?.failed ? 'failed' : t.status]));
     const done = tasks.filter((t) => t.status === 'done').length;
     const failed = [...reported.values()].filter((status) => status === 'failed').length;

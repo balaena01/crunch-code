@@ -267,7 +267,7 @@ node scripts/split-check.mjs --free web/js/main.js       # 宣言も import も�
   - 決まった種で 4000 手のランダムな手（ときどきマージ役が入る）。1手ごとに: 状態の変化が決まった道筋か、断られた手が何も変えていないか、epoch・claim 回数が下がらないか、done が変わらないか、成果物とマージが消えないか。25手ごとに: 不変条件の全部、依存グラフと待ちグラフ（資源の待ちも入れる）に輪がないかを、JS 側でも確かめる（Lean とは別に）。
 - `server-test.js` のオーケストレーターの確認の最後で、カーネルがあれば、全部の RAID の記録を見て「断られた操作が0・最後の状態が RAID と同じ」を確かめる。スケジューラーの依存チェックをわざと外すと、カーネルが `depsNotMet` で断り、このテストが落ちることを確かめた。
 - enforced モード（`server-test.js`）: 通常（ワーカーはカーネルの「はい」で始まり、書き込みは `covers` で確かめ、マージは記録される）・カーネルなし（ワーカーを1つも始めずに止まる）・途中で落ちる（止まり、マージしない）・黙ったワーカー（期限切れで取り戻して止める）。カーネルの故障は `CRUNCH_TEST_HOOKS=1` のときだけ効く `DATA_DIR/test-kernel-fault` で起こす。
-- Replay: 記録した全 run（`runs/<run>/kernel.jsonl`）を新しいカーネルに流し直し、答えが全部同じかを確かめる（`scripts/kernel-replay.mjs`）。
+- Replay（`scripts/kernel-replay.mjs`）: 記録の先頭行でカーネルの版を確認し、同じ版なら答えの一致を確かめる。版が違う記録と版がない旧記録はスキップする。
 - CI の kernel ジョブ（`.github/workflows/kernel.yml`。Linux・Windows。カーネルに関わるファイルが変わったときだけ。Mac はリリースの `kernel-release.yml` だけ）は、自分でビルドしたものが `kernel/release.json` で pin したリリースのファイルと1バイトも違わないかを `scripts/kernel-release.mjs verify` で確かめる。
 - `test.yml` は、pin したカーネルを `scripts/kernel-release.mjs place` で置いてから、`npm test` と `server-test.js --orch` を流す。手元で Lean なしにカーネルを使うときも同じコマンドが使える（すでにビルドがあれば何もしない）。
 

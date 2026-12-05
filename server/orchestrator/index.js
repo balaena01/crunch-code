@@ -37,6 +37,7 @@ import { replyRules } from '../prompt.js';
 import { scratchDirOf } from '../tools.js';
 import { INTEGRATE } from './catalog.js';
 import { Witness } from '../kernel/witness.js';
+import { formatKernelLog } from '../kernel/gate.js';
 import { recordKernelRun } from '../kernel/stats.js';
 import { normPath } from '../kernel/index.js';
 import { folderRefusal, savepointLimits, prepareSavePoint, recordSavePoint, dropSavePoint, writeBackPlan, writeBack, titanDetails, closeSavePoint, savepointEnd, pruneSavePoints, isLive, LINK_DIRS } from '../swarm/savepoint.js';
@@ -1017,7 +1018,7 @@ class Raid {
     const k = await w.finish(this.tasks);
     // every move and answer, for replaying the run into a fresh kernel (scripts/kernel-replay.mjs)
     try {
-      fs.writeFileSync(path.join(RUNS_DIR, this.id, 'kernel.jsonl'), k.log.map((e) => JSON.stringify(e)).join('\n') + '\n');
+      fs.writeFileSync(path.join(RUNS_DIR, this.id, 'kernel.jsonl'), formatKernelLog(k.version, k.log));
     } catch {
       /* the record still says what happened */
     }

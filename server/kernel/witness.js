@@ -11,7 +11,7 @@
 //
 // At the end the kernel's view of every task is compared with RAID's, and the moves are kept so the run
 // can be replayed into a fresh kernel (scripts/kernel-replay.mjs).
-import { Gate, GateRefused } from './gate.js';
+import { Gate, GateDown, GateRefused } from './gate.js';
 import { normPath } from './index.js';
 
 const SYSTEM = 'raid'; // who makes the moves no worker makes
@@ -107,11 +107,14 @@ export class Witness {
           this.status.set(k, 'todo');
         }
         const e = this.epoch.get(k) + 1;
+        const now = this.now();
+        if (this.enforced) await this.gate.move(['tick', now]);
         await this.gate.move(['claim', did, k, this.lease()], taskId);
         this.epoch.set(k, e);
         this.owner.set(k, did);
         this.status.set(k, 'claimed');
-        this.deadline.set(k, this.now() + this.lease());
+        this.deadline.set(k, now + this.lease());
+        this.renewed.delete(k);
         await this.gate.move(['start', did, k, e], taskId);
         this.status.set(k, 'running');
         if (writesIn) {
@@ -136,8 +139,38 @@ export class Witness {
     const last = this.renewed.get(k) || 0;
     if (Date.now() - last < Math.min(30000, this.leaseMs / 4)) return;
     this.renewed.set(k, Date.now());
-    this.deadline.set(k, this.now() + this.leaseMs);
-    this.bg(this.gate.withTask(k, () => this.gate.move(['renew', did, k, this.epoch.get(k), this.leaseMs], taskId)));
+    this.bg(this.gate.withTask(k, async () => {
+      if (this.owner.get(k) !== did || this.status.get(k) !== 'running') return;
+      const now = this.now();
+      await this.gate.move(['tick', now]);
+      try {
+        await this.gate.move(['renew', did, k, this.epoch.get(k), this.leaseMs], taskId);
+      } catch (err) {
+        if (!(err instanceof GateRefused)) throw err;
+        if (!(await this.expireWorker(k, did))) throw new GateDown('the kernel refused both renewal and expiry');
+        return;
+      }
+      this.deadline.set(k, now + this.leaseMs);
+    }));
+  }
+
+  // Called with the task step held, after advancing the clock.
+  async expireWorker(k, did) {
+    const taskId = this.tids.get(k);
+    try {
+      await this.gate.move(['expire', SYSTEM, k], taskId);
+    } catch (err) {
+      if (err instanceof GateRefused && err.error === 'notExpired') return false;
+      if (err instanceof GateRefused) throw new GateDown(`could not expire a running worker: ${err.error}`);
+      throw err;
+    }
+    this.status.set(k, 'todo');
+    this.owner.delete(k);
+    this.deadline.delete(k);
+    this.renewed.delete(k);
+    this.locks.delete(did);
+    if (this.onExpire) this.onExpire(taskId, did);
+    return true;
   }
 
   // the clock (enforced): a lease that ran out takes the task back, and the worker is stopped. Expiring and
@@ -148,16 +181,12 @@ export class Witness {
     for (const [k, when] of this.deadline) {
       if (when >= now || this.status.get(k) !== 'running') continue;
       const did = this.owner.get(k);
-      this.deadline.delete(k);
       this.bg(
         this.gate.withTask(k, async () => {
-          if (this.owner.get(k) !== did) return;
-          await this.gate.move(['tick', this.now()]);
-          await this.gate.move(['expire', SYSTEM, k], this.tids.get(k));
-          this.status.set(k, 'todo');
-          this.owner.delete(k);
-          this.locks.delete(did);
-          if (this.onExpire) this.onExpire(this.tids.get(k), did);
+          const now = this.now();
+          if (this.owner.get(k) !== did || !(this.deadline.get(k) < now)) return;
+          await this.gate.move(['tick', now]);
+          await this.expireWorker(k, did);
         }),
       );
     }
@@ -172,6 +201,7 @@ export class Witness {
     return (abs, run) =>
       this.gate.withTask(k, async () => {
         if (this.owner.get(k) !== did) return { refused: 'this worker no longer holds the task (its lease ran out)' };
+        await this.gate.move(['tick', this.now()]);
         const ok = await this.gate.covers(k, this.epoch.get(k), `fs:${normPath(abs)}`);
         if (!ok) return { refused: `the task does not hold ${abs}` };
         return { result: await run() };

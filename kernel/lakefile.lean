@@ -2,7 +2,7 @@ import Lake
 open Lake DSL
 
 package «crunch-kernel» where
-  version := v!"0.2.0"
+  version := v!"0.4.0"
 
 lean_lib Kernel
 
