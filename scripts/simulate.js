@@ -1479,6 +1479,78 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   const mathInCode = md('```\n$x^2$ and \\(y\\)\n```');
   check(!mathInCode.includes('md-math') && mathInCode.includes('<code>$x^2$ and \\(y\\)</code>'), `code: "$…$" inside a block is code, not a formula (${mathInCode})`);
 }
+// the LOG's quotes (markdown.js): lines starting with ">" are one quote with a COPY button; what COPY puts on the
+// clipboard is ready to paste into an X post (no ">" or Markdown marks at the start of a line, one blank line between
+// paragraphs)
+{
+  const { renderMarkdown: md, quoteCopyText } = await import('../web/js/markdown.js');
+  const { t } = await import('../web/js/i18n.js');
+  const attr = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const qbtn = `<button type="button" class="md-copy" aria-label="${t('tr.quote.copyAria')}">${t('tr.code.copy')}</button>`;
+  const box = (copy, body) => `<div class="md-quote" data-copy="${attr(copy)}"><blockquote>${body}</blockquote><div class="md-code-bar">${qbtn}</div></div>`;
+  const copyOf = (src) => quoteCopyText(src.split('\n'));
+  // one quote: its lines are one paragraph; the ">" and the space after it are gone
+  const one = md('> hello\n> world');
+  check(one === box('hello\nworld', '<p>hello<br>world</p>'), `quote: two lines, one paragraph, one COPY button (${one})`);
+  // paragraphs and a list inside; a line that is only ">" starts a new paragraph
+  const inner = md('> Para one.\n>\n> - a\n> - **b**\n>\n> Para two.');
+  check(inner.includes('<blockquote><p>Para one.</p><ul><li>a</li><li><b>b</b></li></ul><p>Para two.</p></blockquote>'), `quote: paragraphs and a list inside (${inner})`);
+  // ">>": a quote inside the quote, with no button of its own; "> >" is the same
+  const nested = md('> outer\n>> inner\n> back');
+  const spaced = md('> outer\n> > inner\n> back');
+  check(nested.includes('<blockquote><p>outer</p><blockquote><p>inner</p></blockquote><p>back</p></blockquote>') && (nested.match(/class="md-copy"/g) || []).length === 1 && spaced === nested, `quote: ">>" and "> >" nest, one button (${nested})`);
+  // a ">" inside a code block is code, also in a code block inside a quote; ">" inside a line is text
+  const inCode = md('```\n> not a quote\n```');
+  const codeInQuote = md('> ```\n> > still code\n> ```');
+  const mid = md('a > b');
+  check(!inCode.includes('blockquote') && inCode.includes('<code>&gt; not a quote</code>') && (codeInQuote.match(/<blockquote>/g) || []).length === 1 && codeInQuote.includes('<code>&gt; still code</code>') && mid === '<p>a &gt; b</p>', `quote: ">" in code and inside a line is not a quote (${inCode} · ${codeInQuote} · ${mid})`);
+  // where a quote starts and ends: after a paragraph line, a blank line ends it, under a list item it stays in the item
+  const after = md('text\n> q');
+  const twoQuotes = md('> a\n\n> b');
+  const inItem = md('- item\n  > quoted\n- next');
+  check(after.startsWith('<p>text</p><div class="md-quote"') && (twoQuotes.match(/class="md-quote"/g) || []).length === 2 && inItem === `<ul><li>item${box('quoted', '<p>quoted</p>')}</li><li>next</li></ul>`, `quote: after a paragraph, two quotes across a blank line, inside a list item (${after} · ${inItem})`);
+  // a table, a heading and a link inside a quote use the same rules as outside
+  const rich = md('> # Title\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n> see https://example.com/x');
+  check(rich.includes('<h3>Title</h3>') && rich.includes('<table>') && rich.includes('href="https://example.com/x"'), `quote: a heading, a table and a link inside (${rich})`);
+  // escaped: no tag from the text, in the quote or in data-copy; the copy text itself is the text as written
+  const xss = md('> <script>alert(1)</script> & "x" \' onmouseover="y"');
+  check(!/<script|onmouseover="y"/.test(xss) && xss.includes('&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;x&quot;') && copyOf('> <script>x</script> & "y"') === '<script>x</script> & "y"', `quote: <script> and quotes stay escaped (${xss})`);
+  // while the text streams in: every part of the text gives one quote box at the same place, and never throws
+  const stream = '> Line one\n> - item\n>\n> ```js\n> const a = 1;\n> ```\n> Line two';
+  const jumps = [];
+  for (let k = 1; k <= stream.length; k++) {
+    const h = md(stream.slice(0, k));
+    if (!h.startsWith('<div class="md-quote"') || (h.match(/class="md-quote"/g) || []).length !== 1) jumps.push(k);
+  }
+  const openFence = md('> ```js\n> const a');
+  check(!jumps.length && openFence.includes('<div class="md-code open">') && openFence.startsWith('<div class="md-quote"'), `quote: one box from the first ">" while the text streams in (${jumps.join(', ') || 'ok'})`);
+  // COPY: the words ready for an X post (the most important check). No ">" at any depth, no ** ` # marks, "* " is
+  // "- ", a link is "text (url)", a URL keeps its own "*" and "_", a picture is its alt text, blank lines become one,
+  // none at the start or the end, no spaces at a line's end
+  const post = [
+    '>',
+    '> **新しい版 0.1.2** を出しました。  ',
+    '> モデルを *AI ごと* にたたんで選べます。',
+    '>',
+    '>',
+    '> - `MOCK` を一番下に',
+    '> * 検索できる',
+    '> 1. one',
+    '>',
+    '> 詳しくは [サイト](https://crunchcode.app/changelog) と https://example.com/a_b*c*d を見て。',
+    '> ![shot](/tmp/a.png) [https://example.com/same](https://example.com/same)',
+    '>',
+  ].join('\n');
+  const want = ['新しい版 0.1.2 を出しました。', 'モデルを AI ごと にたたんで選べます。', '', '- MOCK を一番下に', '- 検索できる', '1. one', '', '詳しくは サイト (https://crunchcode.app/changelog) と https://example.com/a_b*c*d を見て。', 'shot https://example.com/same'].join('\n');
+  const got = copyOf(post);
+  const lineStarts = got.split('\n').filter((l) => /^\s*(>|\*|#|`|\[)/.test(l));
+  check(got === want && !lineStarts.length && !/\n\n\n/.test(got) && !/^\n|\n$/.test(got) && !/ \n|\s$/.test(got) && md(post).includes(`data-copy="${attr(want)}"`), `quote COPY: ready for an X post (${JSON.stringify(got)})`);
+  // nested quotes and a heading: one blank line around the inner quote; a code block's lines as they are, its ``` left out
+  const copyNested = copyOf('> outer\n>> inner\n> > inner 2\n> back');
+  const copyHead = copyOf('> # Title\n> body\n> ```sh\n>   npm test  \n> ```\n> done');
+  const copyEn = copyOf('> Crunch Code **0.1.2** is out.\n>\n> - Models are grouped by AI\n>\n> https://crunchcode.app');
+  check(copyNested === 'outer\n\ninner\ninner 2\n\nback' && copyHead === 'Title\nbody\n  npm test\ndone' && copyEn === 'Crunch Code 0.1.2 is out.\n\n- Models are grouped by AI\n\nhttps://crunchcode.app', `quote COPY: nested, heading, code, English (${JSON.stringify([copyNested, copyHead, copyEn])})`);
+}
 // the pictures a reply names (media.js imagesInMarkdown): ![](…), `…`, and a path in its text; not in code blocks,
 // never a URL, eight at most; the file name a saved picture gets (saveName)
 {

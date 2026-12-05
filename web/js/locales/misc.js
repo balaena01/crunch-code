@@ -96,6 +96,9 @@ export default {
     'tr.code.copyFail': 'コピーできませんでした',
     'tr.code.copyAria': 'このコードをコピー',
     'tr.code.copySelected': 'コードを選択しました。Ctrl+C か長押しのメニューでコピーできます',
+    // a quote's button in the LOG (markdown.js): the same words as a code block's, and these two
+    'tr.quote.copyAria': 'この引用の文をコピー',
+    'tr.quote.copySelected': '引用を選択しました。Ctrl+C か長押しのメニューでコピーできます',
     // transcript.js: a thinking block that sent no text
     'tr.thinkHidden': '中身は届かなかった',
     'tr.thinkHiddenFor': '{s}秒 · 中身は届かなかった',
@@ -230,6 +233,8 @@ export default {
     'tr.code.copyFail': 'Could not copy',
     'tr.code.copyAria': 'Copy this code',
     'tr.code.copySelected': 'The code is selected: copy it with Ctrl+C or the long-press menu',
+    'tr.quote.copyAria': 'Copy the words of this quote',
+    'tr.quote.copySelected': 'The quote is selected: copy it with Ctrl+C or the long-press menu',
     'tr.thinkHidden': 'text not sent',
     'tr.thinkHiddenFor': '{s}s · text not sent',
     'tr.imageOver': (v) => `${v.n === 1 ? '1 image is' : `${v.n} images are`} larger than ${v.mb} MB, so not shown in the LOG`,

@@ -813,6 +813,16 @@ body.split-dragging, body.split-dragging * { cursor: col-resize !important; user
 @media (hover: none) { .md-copy { opacity: 1; color: var(--ink2); } }
 html.is-mobile .md-code > pre { padding-top: 46px; }
 html.is-mobile .md-copy { min-height: 36px; padding: 4px 14px; font-size: 13px; opacity: 1; color: var(--ink2); }
+/* a quote (markdown.js quoteHtml): a thin line on the left and the text a little dimmer, in the LOG's colours. Its
+   COPY button sits over the top right corner in a band of its own above the first line, as a code block's does; a
+   quote inside a quote has no button and no band. A long word or URL breaks instead of running out of the LOG */
+.md-quote { position: relative; margin: 0.7em 0; }
+.md blockquote { margin: 0.4em 0; padding: 0 0 0 12px; border-left: 2px solid var(--dim); color: var(--ink2); overflow-wrap: break-word; min-width: 0; }
+.md-quote > blockquote { margin: 0; padding-top: 30px; }
+.md blockquote > :first-child { margin-top: 0; }
+.md blockquote > :last-child { margin-bottom: 0; }
+.md-quote:hover > .md-code-bar > .md-copy { opacity: 1; color: var(--ink); border-color: var(--ink2); }
+html.is-mobile .md-quote > blockquote { padding-top: 44px; }
 /* tables (markdown.js): every column is at least 4 letters wide (5.5em with its padding) and a long word, path or
    code wraps inside its cell; a table with more columns than the LOG has room for scrolls sideways inside its own
    box, the LOG does not. A head cell stays on one line */
