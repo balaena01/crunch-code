@@ -234,6 +234,7 @@ All settings are in one place, like a game's pause menu. Changes to sound and lo
 | INPUT | Voice recognition language |
 | KEYS | The list of shortcuts |
 | DATA | Where sessions are saved; ⬇ Export as Markdown (the current session); Record USAGE every 30 minutes (ON / OFF; `CRUNCH_USAGE_AUTO` can fix it); Diagnostics (makes and shows a text for reporting a problem, which you copy yourself; the app sends nothing; [privacy.md](privacy.md#diagnostics)) |
+| CREDITS | Who made it; what it uses (Temml for formulas, the fonts DotGothic16 and M PLUS 1 Code, Lean 4 for the kernel) and their licences; the sponsors (the usernames of people who sponsor in public on GitHub Sponsors at Guild Member, $10 a month, or more). The list ships with the app, and the app does not ask GitHub. With nobody yet it says "None yet.". The GitHub Sponsors link opens in the browser only when pressed. The names of Guild Master ($25 a month) and up also go on monsters in the ARENA's RAIDs |
 
 **When an iPhone plays no sound (OPTIONS → SOUND)**: "Sound state" shows the state of the app's sound (the Web Audio AudioContext) every second.
 

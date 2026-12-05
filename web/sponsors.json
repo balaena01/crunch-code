@@ -1,0 +1,7 @@
+{
+  "about": "GitHub Sponsors shown in Crunch Code, made by scripts/sponsors.mjs from public monthly sponsorships only. credits: $10 a month and up (OPTIONS → CREDITS). arena: $25 a month and up (names on ARENA monsters). exclude: sha256 of the lowercase login of each person who asked not to be listed (their names are not written). The app reads this file from its own server and never asks GitHub.",
+  "updated": null,
+  "credits": [],
+  "arena": [],
+  "exclude": []
+}

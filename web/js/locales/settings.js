@@ -143,6 +143,17 @@ export default {
     'opt.input.voiceLang': '音声認識の言語',
     'opt.input.voiceLangHelp': '🎙 VOICE（Alt+V）で使う言語',
     'opt.input.voiceNote': '音声認識は Web Speech API を使います。Chrome / Edge ではブラウザ提供のクラウドサービスで処理されます。',
+    // OPTIONS → CREDITS
+    'opt.credits.madeBy': '作った人',
+    'opt.credits.uses': '使っているもの',
+    'opt.credits.temml': 'LOG の数式（LaTeX → MathML）',
+    'opt.credits.fontDisplay': '画面の字（ゲームの言葉と数字）',
+    'opt.credits.fontBody': '画面の字（文とコード）',
+    'opt.credits.lean': 'RAID と Swarm のカーネル（証明つきの決まり）',
+    'opt.credits.sponsors': '支援者（GitHub Sponsors）',
+    'opt.credits.sponsorsHelp': 'Guild Member（月 $10）以上で、公開で支援している人の GitHub のユーザー名。一覧はこの版と一緒に配っていて、アプリは GitHub に聞きに行きません。',
+    'opt.credits.none': 'まだいません。',
+    'opt.credits.arenaNote': 'Guild Master（月 $25）以上の人の名前は、ARENA の RAID のモンスターにも付きます。',
 
     // MODELS
     'opt.models.loading': '読み込み中…',
@@ -541,6 +552,17 @@ export default {
     'opt.input.voiceLang': 'Voice recognition language',
     'opt.input.voiceLangHelp': 'Language for 🎙 VOICE (Alt+V)',
     'opt.input.voiceNote': 'Voice recognition uses the Web Speech API. In Chrome / Edge, the browser sends your voice to its own cloud service.',
+    // OPTIONS → CREDITS
+    'opt.credits.madeBy': 'Made by',
+    'opt.credits.uses': 'Uses',
+    'opt.credits.temml': 'Formulas in the LOG (LaTeX → MathML)',
+    'opt.credits.fontDisplay': 'The screen’s letters (game words and numbers)',
+    'opt.credits.fontBody': 'The screen’s letters (text and code)',
+    'opt.credits.lean': 'The kernel of RAID and Swarm (rules with proofs)',
+    'opt.credits.sponsors': 'Sponsors (GitHub Sponsors)',
+    'opt.credits.sponsorsHelp': 'The GitHub usernames of people who sponsor in public at Guild Member ($10 a month) or more. The list ships with this version; the app does not ask GitHub.',
+    'opt.credits.none': 'None yet.',
+    'opt.credits.arenaNote': 'The names of Guild Master ($25 a month) and up also go on monsters in the ARENA’s RAIDs.',
 
     // MODELS
     'opt.models.loading': 'Loading…',
