@@ -50,12 +50,16 @@ const insideHome = (abs) => {
   return ROOTS().some((r) => a === r || a.startsWith(`${r}/`));
 };
 // a quick look before reading the command: its text names the folders (the full path, or ~/.crunch-code/skills,
-// $HOME/.crunch-code/skill-links …: the data folder's name followed by skills / skill-links)
+// $HOME/.crunch-code/skill-links …: the data folder's name followed by skills / skill-links). Compared up to the
+// folder's end (a separator, a quote, a space …): ~/.crunch-code/skills-old or skill-backup is another folder
 const NAME = path.basename(DATA_DIR).toLowerCase();
+const ENDS = '(?=$|[/"\'\\s;|&),*?`$}])';
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const namesHome = (text) => {
   const t = String(text || '').replace(/\\/g, '/');
   const low = WIN ? t.toLowerCase() : t;
-  return ROOTS().some((r) => low.includes(r)) || low.toLowerCase().includes(`${NAME}/skill`);
+  if (ROOTS().some((r) => new RegExp(`${esc(r)}${ENDS}`).test(low))) return true;
+  return new RegExp(`${esc(NAME)}/(skills|skill-links)${ENDS}`).test(low.toLowerCase());
 };
 
 // a path written in full with a folder before the data folder's name (C:/work/repo/.crunch-code/…, Git Bash's
@@ -121,7 +125,8 @@ function namedLeft(command, w, ctx) {
   };
   for (const wd of w.words || []) if (namesHome(wd.text) && elsewhere(wd, ctx)) add(wd.text, wd.src);
   for (const a of w.assigns || []) for (const v of a.vals || []) if (v && namesHome(v.text) && valueElsewhere(v, ctx)) add(v.text, a.src);
-  let left = String(command || '');
+  // the words are read without their quotes ('a','b' in PowerShell's foreach is the one word a,b): so is the command
+  let left = String(command || '').replace(/["']/g, '');
   for (const [text, srcs] of found) {
     for (let k = 0; k < srcs.size; k++) {
       const at = left.indexOf(text);
@@ -201,6 +206,10 @@ function unplaced(w, named, ctx) {
     if (ctx.ps && !ranBy && !callsVar(ctx.command, n)) return false;
     if (!given.has(n)) return named;
     const vals = values.get(n) || [];
+    // one word that is a program's path, even with a variable in it (A="$LOCALAPPDATA/agy/bin/agy.exe"; "$A" --version):
+    // running it is not a write; it can reach the folder only through what it is given (its arguments)
+    const oneWord = (v) => !!v && !/\s/.test(String(v.text || '').trim()) && !/\s/.test(String(v.alt || '').trim()) && !namesHome(v.text) && !namesHome(v.alt) && !carved(v.text) && !varsIn(v.text).some((m) => home.has(m));
+    if (vals.length && vals.every(oneWord)) return (vp.args || []).some((a) => holdsHome(a));
     if (vals.some((v) => !v || !plain(v.text) || !plain(v.alt))) return true;
     return vals.some((v) => /\s/.test(v.alt.trim()) && !!skillsHomeWrite({ kind: 'command', command: [v.alt, ...(vp.args || [])].join(' '), dialect: 'posix', cwd: ctx.cwd }));
   };

@@ -4,6 +4,8 @@
 //   - every t('key') / data-i18n="key" used in web/ exists
 //   - no Japanese text is left in browser code outside the locale files (comments are fine;
 //     a line marked "i18n-ok" holds decoration glyphs, not text)
+//   - no key is written twice in one language (JavaScript keeps the last one and says nothing): the locale files,
+//     server/i18n.js and the server's other ja / en tables, read from their source (keysTwice)
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -36,6 +38,163 @@ const PREFIX = {
 const JA = /[぀-ヿ一-鿿]/;
 const problems = [];
 const all = new Map();
+
+// The keys written twice in one language: each object literal that is the value of a key ja or en, read from the
+// source (an import keeps only the last of two). A small reader of JavaScript: strings, template literals (with
+// ${ }), comments and regular expressions are stepped over; { [ ( and ${ are nested. → [{ lang, key, lines }]
+function keysTwice(src) {
+  const out = [];
+  const stack = []; // { type, owner, keys: Map(key → [lines]) }
+  let line = 1;
+  let prev = ''; // the last token
+  let prev2 = '';
+  let i = 0;
+  const n = src.length;
+  const tok = (t) => {
+    prev2 = prev;
+    prev = t;
+  };
+  const skipSpace = (j) => {
+    for (;;) {
+      while (j < n && /\s/.test(src[j])) j++;
+      if (src[j] === '/' && src[j + 1] === '/') while (j < n && src[j] !== '\n') j++;
+      else if (src[j] === '/' && src[j + 1] === '*') {
+        j += 2;
+        while (j < n && !(src[j] === '*' && src[j + 1] === '/')) j++;
+        j += 2;
+      } else return j;
+    }
+  };
+  const count = (from, to) => {
+    for (let k = from; k < to && k < n; k++) if (src[k] === '\n') line++;
+  };
+  // the end of a string that starts at j (quote q): its text, and the index after it
+  const readString = (j, q) => {
+    let s = '';
+    j++;
+    while (j < n && src[j] !== q) {
+      if (src[j] === '\\') {
+        s += src[j + 1];
+        j += 2;
+      } else s += src[j++];
+    }
+    return [s, j + 1];
+  };
+  // the index after a template literal that starts at j, ${ … } included (strings and templates inside it too)
+  const skipTemplate = (j) => {
+    j++;
+    while (j < n && src[j] !== '`') {
+      if (src[j] === '\\') j += 2;
+      else if (src[j] === '$' && src[j + 1] === '{') {
+        j += 2;
+        let depth = 1;
+        while (j < n && depth) {
+          const c = src[j];
+          if (c === '"' || c === "'") j = readString(j, c)[1];
+          else if (c === '`') j = skipTemplate(j);
+          else {
+            if (c === '{') depth++;
+            else if (c === '}') depth--;
+            j++;
+          }
+        }
+      } else j++;
+    }
+    return j + 1;
+  };
+  const regexCan = () => !prev || /^[(,=:[!&|?{};+\-*%<>~^]$/.test(prev) || /^(return|typeof|case|in|of|delete|void|new|throw)$/.test(prev);
+  const skipRegex = (j) => {
+    j++;
+    let cls = false;
+    while (j < n && src[j] !== '\n') {
+      const c = src[j];
+      if (c === '\\') j += 2;
+      else {
+        if (c === '[') cls = true;
+        else if (c === ']') cls = false;
+        else if (c === '/' && !cls) break;
+        j++;
+      }
+    }
+    j++;
+    while (j < n && /[a-z]/i.test(src[j])) j++;
+    return j;
+  };
+  // a key of the object on top: a word or a string after { or , and before :
+  const maybeKey = (text, at, end) => {
+    const top = stack[stack.length - 1];
+    if (!top || top.type !== '{' || (prev !== '{' && prev !== ',')) return;
+    if (src[skipSpace(end)] !== ':') return;
+    if (top.owner !== 'ja' && top.owner !== 'en') return;
+    if (!top.keys.has(text)) top.keys.set(text, []);
+    top.keys.get(text).push(at);
+  };
+  while (i < n) {
+    const c = src[i];
+    if (/\s/.test(c) || (c === '/' && (src[i + 1] === '/' || src[i + 1] === '*'))) {
+      const j = skipSpace(i);
+      count(i, j);
+      i = j;
+    } else if (c === '"' || c === "'") {
+      const [s, j] = readString(i, c);
+      const at = line;
+      count(i, j);
+      maybeKey(s, at, j);
+      tok(`"${s}`);
+      i = j;
+    } else if (c === '`') {
+      const j = skipTemplate(i);
+      count(i, j);
+      tok('`');
+      i = j;
+    } else if (/[A-Za-z_$]/.test(c)) {
+      let j = i;
+      while (j < n && /[\w$]/.test(src[j])) j++;
+      const w = src.slice(i, j);
+      maybeKey(w, line, j);
+      tok(w);
+      i = j;
+    } else if (c === '/' && regexCan()) {
+      const j = skipRegex(i);
+      count(i, j);
+      tok('/re/');
+      i = j;
+    } else if (c === '{' || c === '[' || c === '(') {
+      // the owner of an object: the key just before its ":" (ja: {, 'en': {)
+      const owner = c === '{' && prev === ':' ? prev2.replace(/^"/, '') : null;
+      stack.push({ type: c, owner, keys: new Map() });
+      tok(c);
+      i++;
+    } else if (c === '}' || c === ']' || c === ')') {
+      const f = stack.pop();
+      if (f && (f.owner === 'ja' || f.owner === 'en')) for (const [key, lines] of f.keys) if (lines.length > 1) out.push({ lang: f.owner, key, lines });
+      tok(c);
+      i++;
+    } else {
+      tok(c);
+      i++;
+    }
+  }
+  return out;
+}
+
+// the files with ja / en tables: the locale files, and the server's files that write "ja: {"
+const tableFiles = () => {
+  const found = fs.readdirSync(LOCALES).filter((x) => x.endsWith('.js')).map((x) => path.join(LOCALES, x));
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith('.js') && /^\s*(ja|en)\s*:\s*\{/m.test(fs.readFileSync(p, 'utf8'))) found.push(p);
+    }
+  };
+  walk(path.join(ROOT, 'server'));
+  return found;
+};
+for (const f of tableFiles()) {
+  const rel = path.relative(ROOT, f).replace(/\\/g, '/');
+  for (const d of keysTwice(fs.readFileSync(f, 'utf8'))) problems.push(`${rel}:${d.lines.join(',')} "${d.key}" is written ${d.lines.length} times in ${d.lang} (JavaScript keeps the last one)`);
+}
 
 for (const f of fs.readdirSync(LOCALES).filter((x) => x.endsWith('.js'))) {
   const mod = (await import(pathToFileURL(path.join(LOCALES, f)).href)).default || {};

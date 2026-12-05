@@ -480,6 +480,28 @@ async function skillsGuardChecks({ check }) {
   const repoHit = [...repoReads.filter((c) => fromRepo(c)), ...posixReads.filter((c) => fromRepo(c, 'posix'))].map((c) => c.slice(0, 70));
   const repoMissed = [...repoWrites.filter((c) => !fromRepo(c)), ...repoWrites.filter((c) => !fromRepo(c, 'posix'))].map((c) => c.slice(0, 70));
   check(!repoHit.length && !repoMissed.length, `a repository's own skills folder: running its script with a value decided at run time is not a write; a path that reaches the home folder is (wrongly asked: ${repoHit.join(' | ') || 'none'}; missed: ${repoMissed.join(' | ') || 'none'})`);
+  // 2026-12-05 (two commands stopped sessions): a skill's script run through skill-links next to a program held in a
+  // variable whose value is one path with a variable in it (A="$LOCALAPPDATA/agy/bin/agy.exe"; "$A" --version), and
+  // PowerShell's foreach over the repository's own skills' scripts ('a','b' is read as the one word a,b), are not
+  // writes; such a program given the home folder, and a write in skills or through skill-links, still are
+  const reads05 = [
+    `S=${L}/abc-1/.claude/skills/binary-string-dig; A="$LOCALAPPDATA/agy/bin/agy.exe"; "$A" --version 2>&1 | head -2; node $S/scripts/dig.mjs hits "$A" generate_image --max 2 2>&1 | head -40`,
+    `agy --version; node ${L}/abc-1/.claude/skills/binary-string-dig/scripts/dig.mjs hits agy.exe generate_image --max 2`,
+    `A="$LOCALAPPDATA/agy/bin/agy.exe"; "$A" --version; node ${L}/abc-1/.claude/skills/binary-string-dig/scripts/dig.mjs hits "$A" x`,
+    `node scripts/check.js 2>&1 | Select-String -Pattern '^(?!ok )' | Select-Object -First 20; foreach ($f in '${dataName}/skills/screen-check/scripts/dom-compare.mjs','${dataName}/skills/lan-signin-check/scripts/lan-signin.mjs') { node --check $f; "checked $f exit $LASTEXITCODE" }`,
+    `cat ${fwd}/SKILL.md; ls ${fwd}`,
+  ];
+  const writes05 = [
+    `A="$LOCALAPPDATA/tools/rm.exe"; "$A" -rf ${fwd}`,
+    `S=${fwd}; A="$LOCALAPPDATA/tools/rm.exe"; "$A" -rf "$S"`,
+    `S=${fwd}; A="$X"; "$A" "$S"`,
+    `rm -rf ${L}/abc-1/.claude/skills/my-home`,
+    `mv ${fwd} ${fwd}-old`,
+    `echo hi > ${fwd}/SKILL.md`,
+  ];
+  const hit05 = reads05.filter((c) => fromRepo(c, 'posix')).map((c) => c.slice(0, 70));
+  const missed05 = writes05.filter((c) => !fromRepo(c, 'posix')).map((c) => c.slice(0, 70));
+  check(!hit05.length && !missed05.length, `a program in a variable that is one path, and PowerShell's foreach over a repository's skill scripts, are not writes; a write in the home skills or through skill-links still is (wrongly asked: ${hit05.join(' | ') || 'none'}; missed: ${missed05.join(' | ') || 'none'})`);
   const viaLink =path.join(sk.LINKS_ROOT, 'abc-1', '.claude', 'skills', 'my-home', 'SKILL.md');
   const repoSkill = path.join(os.tmpdir(), 'some-repo', '.crunch-code', 'skills', 'x', 'SKILL.md');
   check(!!skillsHomeWrite({ kind: 'write', paths: [path.join(d, 'SKILL.md')] }) && !!skillsHomeWrite({ kind: 'write', paths: [viaLink] }) && !!skillsHomeWrite({ kind: 'command', command: `rm -rf ${path.join(sk.SKILLS_DIR, 'my-home').replace(/\\/g, '/')}`, dialect: 'posix', cwd: os.tmpdir() }) && !skillsHomeWrite({ kind: 'write', paths: [repoSkill] }) && !skillsHomeWrite({ kind: 'command', command: 'rm -rf .crunch-code/skills/x', dialect: 'posix', cwd: path.join(os.tmpdir(), 'some-repo') }) && !skillsHomeWrite({ kind: 'write', paths: [path.join(os.tmpdir(), 'x.txt')] }) && !skillsHomeWrite({ kind: 'read', paths: [path.join(d, 'SKILL.md')] }), 'a file write in the home skills (or through a folder of links) is one; a repository\'s .crunch-code/skills, elsewhere, or a read, is not');
