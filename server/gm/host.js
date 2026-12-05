@@ -175,8 +175,9 @@ export class GmHost {
     if (!id) return { status: 404, json: { error: 'no such TODO item' } };
     if (method === 'DELETE') return this.todo.remove(id) ? { status: 200, json: { ok: true, todo: this.todo.view() } } : { status: 404, json: { error: 'no such TODO item' } };
     if (method === 'PATCH') {
-      // (the page ticks or unticks; the words are GameMaster's)
-      const x = this.todo.update(id, { done: !!(body && body.done) });
+      // (the page ticks or unticks, or puts a "working" item back; the words are GameMaster's)
+      const b = body || {};
+      const x = this.todo.update(id, { ...(b.working != null ? { working: !!b.working } : {}), ...(b.done != null || b.working == null ? { done: !!b.done } : {}) });
       return x ? { status: 200, json: { ok: true, item: x, todo: this.todo.view() } } : { status: 404, json: { error: 'no such TODO item' } };
     }
     return { status: 405, json: { error: 'method not allowed' } };
@@ -465,7 +466,13 @@ export class GmHost {
     this.heldPct = null;
     this.queue = this.queue.filter((q) => q.kind !== 'boss' || this.stillWaits(q)); // (answered meanwhile: not told)
     const told = this.queue.length ? noticeText(this.queue.splice(0)) : '';
+    this.markWorking(picks);
     return withHead(content, [told, this.pickText(picks)].filter(Boolean).join('\n\n'));
+  }
+
+  // the "later" items the user sent as tags: "working" from now (its TODO shows it; todo_update ties the session)
+  markWorking(picks = []) {
+    for (const x of picks) if (x.kind === 'later' && !x.done && !x.working) this.todo.update(x.id, { working: true });
   }
 
   // ── the TODO items the user put on a prompt (its TODO's tags in the input: web/js/gm-todo.js, main.js) ──
@@ -503,11 +510,13 @@ export class GmHost {
   // words told to its running turn (TELL NOW) with TODO items on them: the items go in front, as in userTurn
   steerPicks(content, display) {
     const picks = this.picked(display);
+    this.markWorking(picks);
     return { content: withHead(content, this.pickText(picks)), todos: this.pickView(picks) };
   }
 
   // ── notices (sessions.js onChild) ──
-  // kind: end { outcome, ms, files } · boss { what } · held { error } · skill { name }
+  // kind: end { outcome, ms, files, party? } · boss { what } · held { error } · skill { name } · party { pk, detail }
+  // (party: a RAID's or a Swarm's problem, server/gm/party.js trackParty; party on an end: its result in numbers)
   onChild(s, kind, info = {}) {
     const gm = this.session;
     if (!gm || s.id === gm.id || this.data.shown === false || !this.watching(s.id)) return;
@@ -522,6 +531,8 @@ export class GmHost {
     // the same waiting item is told once
     // (the same item: by its id when both have one — a second BOSS with the same words is another item)
     if (kind === 'boss' && this.queue.some((q) => q.kind === 'boss' && q.id === s.id && (q.item && item.item ? q.item === item.item : q.what === item.what))) return;
+    // a PARTY's problem (server/gm/party.js: told once a turn there) is not queued twice either
+    if (kind === 'party' && this.queue.some((q) => q.kind === 'party' && q.id === s.id && q.pk === item.pk && q.detail === item.detail)) return;
     this.queue.push(item);
     // a skill candidate: a card in its chat (web/js/gm-cards.js, GET /api/skills/gm), answered there; the model hears
     // it with the next notice that wakes it, and it never wakes it by itself

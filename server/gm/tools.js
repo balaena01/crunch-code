@@ -18,6 +18,7 @@ import { msg } from '../i18n.js';
 import { nearLimit, limitHolds } from '../usage.js';
 import { swarmConfig } from '../swarm/run.js';
 import { STUDIO_DEFS, studioHandlers } from './studio.js';
+import { partyRead, partyEnd, partyProgress } from './party.js';
 
 const PERMS = ['read', 'ask', 'edit', 'full'];
 // the AIs a Swarm agent can be (server/swarm/run.js SWARM_HARNESSES, which refuses the others when it starts): Claude
@@ -57,7 +58,7 @@ const party = {
 // ── the definitions (MCP tools/list; our loop gets them as function tools) ──
 export const DEFS = [
   { name: 'sessions_list', level: 'read', description: 'Every session: number, id, title, folder, model, permission, state (working, blocked = waits for the user, done, error, idle), what it does now, its last turn, whether you made or watch it. Filters are optional.', properties: { state: { type: 'string', enum: ['working', 'blocked', 'done', 'error', 'idle'] }, folder: str, archived: { type: 'boolean', description: 'Include archived sessions (default false).' } } },
-  { name: 'session_read', level: 'read', description: "A session's latest turns (1-5, default 1): the prompt, the last answer, the files it changed, how many commands it ran, its approvals, its choice cards, errors. A running turn: what it did so far.", properties: { id, turns: { type: 'integer', minimum: 1, maximum: 5 } }, required: ['id'] },
+  { name: 'session_read', level: 'read', description: "A session's latest turns (1-5, default 1; a RAID's or SWARM's turn also says its result in numbers: tasks done, failed, left, the merge and its files, the BOSS answered): the prompt, the last answer, the files it changed, how many commands it ran, its approvals, its choice cards, errors. A running turn: what it did so far.", properties: { id, turns: { type: 'integer', minimum: 1, maximum: 5 } }, required: ['id'] },
   { name: 'session_create', level: 'normal', description: "Create a session. folder: one of the user's folders (OPTIONS → FOLDERS; default: the user's default folder; never your own folder). permission: read, ask, edit (default edit), or full (the user is asked first). It does not start a turn: send it a task with session_send. party: its PARTY lever from the start (see session_send); it starts nothing.", properties: { title: str, folder: str, model: { type: 'string', description: 'A model ref from models_list (default: yours).' }, effort: str, permission: { type: 'string', enum: PERMS }, party } },
   { name: 'session_send', level: 'normal', description: "Send a task to a session: it starts a turn now, or waits in its queue when a turn runs (a task with party starts only when no turn runs). You watch it from now on. Without party it is a normal turn; while the session's PARTY lever is on (sessions_list: party), a task without party is refused: say the form each time. A queued task starts in the form it was sent with. title: a new title for the session, short, for the work you send now (when it is another kind of work than before).", properties: { id, text: { type: 'string', description: 'The task, complete (see your rules on what a task says).' }, title: { type: 'string', description: 'Optional: rename the session to this (short, in the user\'s language) as the task is sent.' }, party }, required: ['id', 'text'] },
   { name: 'folder_add', level: 'danger', description: "Register a folder as one of the user's folders (OPTIONS → FOLDERS), the same as the user does there: then session_create can make sessions in it and folder_read can read it at once; your own file tools get it from your next turn. Use it only when the user asks for work in a folder that is not registered yet, with the folder the user named. Never register a wide folder on your own (a drive, the home folder, a folder that holds many projects). The user is asked first, every time. Refused: a path that is not there or not a folder, a drive's top, the home folder, the system's folders (Windows, Program Files…), Crunch Code's data folder and what is in it or holds it, your own folder. A folder already registered is not asked again (already: true).", properties: { path: { type: 'string', description: 'The folder\'s full path (as the user gave it).' } }, required: ['path'] },
@@ -65,8 +66,11 @@ export const DEFS = [
   // changes nothing of the user's)
   { name: 'todo_list', level: 'read', description: "Your TODO, the one list of what is left, shown to the user beside your chat: later (things put off: \"tomorrow\", \"after the restart\", \"next version\") and ask (questions you asked the user and wait on). Each: id, kind, text, session, done. The open ones first. (What the sessions wait for and what runs are shown there too, read from the sessions: you do not write those.)", properties: {} },
   { name: 'todo_add', level: 'read', description: 'Add an item to your TODO: kind later (something put off; say what, for which session or folder, and when) or ask (a question you asked the user and wait on). session: the session it is about, if any (the user can press the item to go there).', properties: { kind: { type: 'string', enum: ['later', 'ask'] }, text: { type: 'string', description: 'One line, up to 300 characters.' }, session: { type: 'string', description: 'A session id or "#3" (optional).' } }, required: ['kind', 'text'] },
-  { name: 'todo_update', level: 'read', description: 'Change one TODO item: done true when it is done or answered (the user can tick it too), done false to open it again, new text, or remove true to take it off.', properties: { id: { type: 'string', description: 'The item id from todo_list or todo_add.' }, done: { type: 'boolean' }, text: str, remove: { type: 'boolean' } }, required: ['id'] },
+  { name: 'todo_update', level: 'read', description: 'Change one TODO item: done true when it is done or answered (the user can tick it too), done false to open it again; working true when its work has started ("working" on the user\'s screen; an item the user sent you as a tag is marked so already), false to put it back; session: the session doing it ("#34"; the user can open it from the item; "" unties it); new text; or remove true to take it off.', properties: { id: { type: 'string', description: 'The item id from todo_list or todo_add.' }, done: { type: 'boolean' }, working: { type: 'boolean' }, session: { type: 'string', description: 'The session doing it ("#34" or its id); "" unties it.' }, text: str, remove: { type: 'boolean' } }, required: ['id'] },
   { name: 'workflows_list', level: 'read', description: "The saved workflows a PARTY can follow in one of the user's folders: fixed phases of tasks, with {{objective}} replaced by your task. Each: id (for session_send's party.workflow), title, description, where it is kept (global: for every folder, in the user's data folder; project: in that folder's repository, .crunch-code/workflows/*.json, read only), its phases with the type and title of each task. A project workflow works only for a session in that folder's repository. Without folder: the user's default folder.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." } } },
+  // a running PARTY (server/gm/party.js: the same counts as the "running" line of its TODO)
+  { name: 'party_read', level: 'read', description: "A session's running RAID or SWARM in full: progress (tasks done, failed, running, waiting; a RAID's stage and what it waits for: PARTY SELECT, the MERGE TITAN; a SWARM's AIs working, resting, stalled, its time left), each task (a RAID: status, worker, attempts, files, review; a SWARM: status, owner), a SWARM's AIs (state, usage), the BOSS the user answered. With none running: the last PARTY turn's result.", properties: { id }, required: ['id'] },
+  { name: 'party_cancel_task', level: 'danger', description: "Stop one task of a session's running RAID (task: its id from party_read, e.g. t2). Tasks that wait for it stop too. The user is asked every time: use it only when the user asked for it. A SWARM's tasks are its AIs': tell them with session_tell, or stop the turn.", properties: { id, task: str }, required: ['id', 'task'] },
   { name: 'session_tell', level: 'normal', description: "Add words to a session's running turn (it reads them at its next step).", properties: { id, text: str }, required: ['id', 'text'] },
   { name: 'session_stop', level: 'normal', description: "Stop a session's running turn.", properties: { id }, required: ['id'] },
   { name: 'session_rename', level: 'normal', description: "Change a session's title.", properties: { id, title: str }, required: ['id', 'title'] },
@@ -75,7 +79,7 @@ export const DEFS = [
   { name: 'session_set', level: 'normal', description: "Change a session's model, effort or permission (read, ask, edit, full). Setting full asks the user first; lowering never asks.", properties: { id, model: str, effort: str, permission: { type: 'string', enum: PERMS } }, required: ['id'] },
   { name: 'session_watch', level: 'normal', description: 'Watch a session you did not make (on: true, the default) or stop watching it: you get a notice when it ends a turn, waits for the user, or fails.', properties: { id, on: { type: 'boolean' } }, required: ['id'] },
   { name: 'boss_list', level: 'read', description: 'Everything the sessions wait for: approvals (BOSS), prohibition warnings, gates such as PARTY SELECT, choice cards. Never answer them: explain them to the user.', properties: {} },
-  { name: 'boss_detail', level: 'read', description: 'One waiting item in full: the whole command, the preview of what it writes, why it asks, the prohibition it hit; for a choice card, its questions.', properties: { id, item: { type: 'string', description: 'The waiting item\'s id (from boss_list).' } }, required: ['id', 'item'] },
+  { name: 'boss_detail', level: 'read', description: 'One waiting item in full: the whole command, the preview of what it writes, why it asks, the prohibition it hit; for a choice card, its questions; for PARTY SELECT, the plan that waits (each task, what it waits for, the worker proposed). Read only: you never answer it.', properties: { id, item: { type: 'string', description: 'The waiting item\'s id (from boss_list).' } }, required: ['id', 'item'] },
   { name: 'boss_note', level: 'normal', description: "Add your reading of one waiting item to its card in the user's chat with you, and to the BOSS in its own session: 1 to 3 short lines (what it writes or runs, where, the risk; for a prohibition warning, whether it looks like a false alarm). The user answers on the card. A new note replaces the last one. It never answers the item.", properties: { id, item: { type: 'string', description: "The waiting item's id (from boss_list)." }, note: { type: 'string', description: 'Up to 3 lines, 300 characters.' } }, required: ['id', 'item', 'note'] },
   { name: 'server_restart', level: 'danger', description: "Restart Crunch Code's own server (port 3939) so that it runs the code now on disk. Use it only when the user asked for a restart. The user is asked first, every time. It happens after your turn ends. when: idle (the default: after every running turn has ended) or now (the other running turns stop and come back as interrupted). If the new code cannot start, the old server goes on and says why. Never stop or restart the server any other way.", properties: { when: { type: 'string', enum: ['idle', 'now'] } } },
   { name: 'files_changed', level: 'read', description: "The files not committed yet in a git folder, one line each: its status, its path, and the sessions whose file tools changed it after the file's last commit (newest first; * = its turn runs now; - = none: by hand, a command, or a deleted session). hunks: true adds each file's change blocks (numbered from 0, as commit_plan takes them) with the session each block is from (? = not known). Use it before you give a task (another session may be on the same file) and to split commits by job. Without folder: every one of the user's folders that is a git repository.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." }, hunks: { type: 'boolean', description: 'Also each change block and its session (default false).' } } },
@@ -272,6 +276,52 @@ export function handlers(deps) {
       return { usedMax: h ? 100 : t0 ? t0.pct : null, near: !!h || (!!t0 && t0.pct >= 90) };
     };
   };
+  // a model's name as the user sees it (its harness first)
+  const modelName = (ref) => {
+    const m = ref ? settings.resolve(ref) : null;
+    return m ? `${m.providerLabel ? `${m.providerLabel} · ` : ''}${m.label}` : String(ref || '?');
+  };
+  // PARTY SELECT's plan (a RAID's party gate: server/orchestrator/index.js gatePublic) for boss_detail: the tasks, what
+  // each waits for, the worker proposed for each with its plan's usage. Read only
+  const partySelectDetail = (g, s) => {
+    const use = usageFor();
+    const slots = new Map((g.slots || []).map((x) => [x.taskId, x]));
+    return {
+      kind: 'PARTY SELECT',
+      objective: short(g.objective, 400),
+      authority: ['', 'AUTO', 'DRAFT', 'MANUAL'][g.authority] || String(g.authority),
+      planner: g.plannerSource || '',
+      ...(g.summary ? { summary: short(g.summary, 300) } : {}),
+      tasks: (g.tasks || []).map((t) => {
+        const sl = slots.get(t.id);
+        const u = sl && sl.modelRef ? use(sl.modelRef) : null;
+        return {
+          id: t.id,
+          type: t.type,
+          title: short(t.title, 160),
+          waitsFor: Array.isArray(t.dependsOn) ? t.dependsOn.slice() : [],
+          ...(Array.isArray(t.files) && t.files.length ? { files: t.files.slice(0, 12) } : {}),
+          ...(t.spec ? { spec: short(t.spec, 600) } : {}),
+          worker: sl ? (sl.modelRef ? modelName(sl.modelRef) : 'none (every candidate is resting)') : 'not chosen yet (the user picks it in PARTY SELECT)',
+          ...(u && u.usedMax != null ? { workerUsage: `${u.usedMax}%`, ...(u.near ? { near: true } : {}) } : {}),
+          ...(sl && sl.reason ? { why: short(sl.reason, 160) } : {}),
+          // the policy's candidates, best first (GUILD → POLICY), each with its plan's usage
+          ...(g.suggestions && Array.isArray(g.suggestions[t.id]) && g.suggestions[t.id].length
+            ? {
+                proposed: g.suggestions[t.id].slice(0, 3).map((x) => {
+                  const v = x.modelRef ? use(x.modelRef) : null;
+                  return `${modelName(x.modelRef)}${v && v.usedMax != null ? ` (${v.usedMax}%${v.near ? ', near its limit' : ''})` : ''}${x.rank && x.rank !== '?' ? ` · rank ${x.rank}` : ''}`;
+                }),
+              }
+            : {}),
+        };
+      }),
+      ...(Array.isArray(g.warnings) && g.warnings.length ? { warnings: g.warnings.map((w) => short(w, 200)) } : {}),
+      isolation: g.isolation || '',
+      folder: s.workspace,
+      note: 'Read only: the user answers PARTY SELECT. Put what you see on its card with boss_note.',
+    };
+  };
   // a session's PARTY lever: null (a normal turn) or { mode, workflow? }; a Swarm's: { mode, agents, models } (each
   // AI's model, A first; an empty place is the session's model). A level not set is the PARTY setting's own
   const leverOf = (s) => {
@@ -384,8 +434,12 @@ export function handlers(deps) {
       const s = f.s;
       const n = Math.max(1, Math.min(5, Number(a.turns) || 1));
       const run = store.runs.get(s.id);
-      const done = s.turns.slice(-n).map((t) => turnSummary(t));
-      if (run) done.push(turnSummary({ ...run, display: run.display, events: run.events }, true));
+      // (a PARTY turn: its result in numbers; a running one: its progress, as party_read counts it)
+      const done = s.turns.slice(-n).map((t) => ({ ...turnSummary(t), ...(partyEnd(t) ? { party: partyEnd(t) } : {}) }));
+      if (run) {
+        const p = partyProgress(store, s, run);
+        done.push({ ...turnSummary({ ...run, display: run.display, events: run.events }, true), ...(p ? { party: { running: true, ...p } } : {}) });
+      }
       return ok(data({ session: brief(s), turns: done.slice(-n) }, s.seq), `#${s.seq} read`);
     },
 
@@ -469,6 +523,44 @@ export function handlers(deps) {
           ? ['A normal turn: the session\'s PARTY lever is off now.']
           : [];
       return ok({ n: s.seq, ...(rename ? { title: s.title } : {}), mode: r.mode, ...(r.turnId ? { turnId: r.turnId } : {}), party: lever, ...(notes.length ? { notes } : {}) }, `#${s.seq} ${r.mode === 'queued' ? 'queued' : 'started'}${lever ? ` (${PARTY_MODES[lever.mode].label})` : ''}${rename ? `, renamed` : ''}`);
+    },
+
+    // a running RAID or SWARM (server/gm/party.js: the same counts as its TODO's line); none: the last PARTY turn's result
+    party_read: async (a = {}) => {
+      const f = find(a.id);
+      if (f.err) return fail(f.err, 'no such session');
+      const s = f.s;
+      const view = partyRead(store, s, store.runs.get(s.id), modelName);
+      if (view) return ok(data({ n: s.seq, ...view }, s.seq), `#${s.seq} ${view.kind === 'raid' ? 'RAID' : 'SWARM'} ${view.progress.done}/${view.progress.total}`);
+      const last = [...s.turns].reverse().find((t) => t.kind === 'orch' || t.kind === 'swarm');
+      const end = last ? partyEnd(last) : null;
+      if (!end) return fail(`#${s.seq} runs no RAID or SWARM, and has run none.`, 'no PARTY');
+      return ok(data({ n: s.seq, running: false, last: { ...end, endedAt: last.endedAt || null } }, s.seq), `#${s.seq} last PARTY`);
+    },
+
+    // one task of a running RAID (sessions' POST /api/sessions/:id/orch/tasks/:t/cancel does the same). Stopping work
+    // can throw away what a worker did: asked every time (level danger), never ALWAYS
+    party_cancel_task: async (a = {}) => {
+      const f = find(a.id, { forWork: true });
+      if (f.err) return fail(f.err);
+      const s = f.s;
+      const task = String(a.task || '').trim();
+      const run = store.runs.get(s.id);
+      if (run && run.kind === 'swarm') return fail(`#${s.seq} runs a SWARM: its tasks are its AIs'. Tell them with session_tell (it goes on their board), or stop the turn with session_stop.`, 'a SWARM');
+      const raid = run && run.kind === 'orch' && store.orchestrator ? store.orchestrator.raidOf(s.id) : null;
+      if (!raid) return fail(`#${s.seq} runs no RAID now.`, 'no RAID');
+      const t = (raid.tasks || []).find((x) => x.id === task);
+      if (!t) return fail(`#${s.seq}'s RAID has no task "${short(task, 20)}"${raid.tasks && raid.tasks.length ? ` (its tasks: ${raid.tasks.map((x) => x.id).join(', ')})` : ' yet (PARTY SELECT waits: the user forms the party first)'}. Read party_read.`, 'no such task');
+      if (['completed', 'failed', 'blocked', 'cancelled'].includes(t.status)) return fail(`Task ${t.id} is over already (${t.status}).`, 'over');
+      const d = await ask('danger', 'party_cancel_task', { target: `#${s.seq} ${s.title} · ${t.id} ${short(t.title, 60)} (${t.status})`, note: say('gmAsk.cancelTask') });
+      if (d === 'deny') return fail('The user refused to stop this task.', 'refused');
+      let stopped = false;
+      try {
+        stopped = store.orchestrator.cancelTask(s.id, t.id);
+      } catch (err) {
+        return fail(`It could not be stopped: ${short(err && err.message, 200)}`, 'failed');
+      }
+      return ok({ n: s.seq, task: t.id, stopped, note: stopped ? 'It stops now; tasks that wait for it stop too. Its worker\'s changes are not merged.' : 'It was over already.' }, `#${s.seq} ${t.id} ${stopped ? 'stopped' : 'over'}`);
     },
 
     session_tell: async (a = {}) => {
@@ -626,6 +718,9 @@ export function handlers(deps) {
       if (f.err) return fail(f.err);
       const run = store.runs.get(f.s.id);
       const key = String(a.item || '');
+      // PARTY SELECT (a RAID's party gate): the plan that waits for the user, read only
+      const gate = run && run.gate && run.gate.kind === 'party' && run.gate.public && run.gate.public.gateId === key ? run.gate.public : null;
+      if (gate) return ok(data(partySelectDetail(gate, f.s), f.s.seq), `#${f.s.seq} PARTY SELECT`);
       const evs = run ? run.events : [];
       const req = [...evs].reverse().find((e) => (e.type === 'approval.request' || e.type === 'question.request') && e.id === key);
       if (!req) return fail(`Nothing with id "${short(key, 60)}" waits in #${f.s.seq}. Read boss_list.`, 'not waiting');
@@ -821,7 +916,7 @@ export function handlers(deps) {
       if (!host.todo) return fail('The TODO is not available here.');
       const items = host.todo.list().map((x) => {
         const s = x.sessionId ? store.sessions.get(x.sessionId) : null;
-        return { id: x.id, kind: x.kind, text: x.text, ...(x.sessionId ? { session: s ? `#${s.seq} ${s.title}` : 'deleted' } : {}), done: !!x.done, by: x.by || 'gm' };
+        return { id: x.id, kind: x.kind, text: x.text, ...(x.sessionId ? { session: s ? `#${s.seq} ${s.title}` : 'deleted' } : {}), done: !!x.done, ...(x.working ? { working: true } : {}), by: x.by || 'gm' };
       });
       return ok(data(items), `${items.filter((x) => !x.done).length} open`);
     },
@@ -850,9 +945,20 @@ export function handlers(deps) {
         host.todo.remove(id);
         return ok({ id, removed: true }, 'removed');
       }
+      // session: the session doing it ("#34"; "" unties it); working: true "working", false back to open
+      let sessionId;
+      if (a.session !== undefined) {
+        if (a.session == null || !String(a.session).trim()) sessionId = null;
+        else {
+          const f = find(a.session);
+          if (f.err) return fail(f.err);
+          sessionId = f.s.id;
+        }
+      }
       try {
-        const x = host.todo.update(id, { ...(a.text != null ? { text: a.text } : {}), ...(a.done != null ? { done: !!a.done } : {}) });
-        return ok({ id: x.id, kind: x.kind, text: x.text, done: x.done }, x.done ? 'done' : 'changed');
+        const x = host.todo.update(id, { ...(a.text != null ? { text: a.text } : {}), ...(a.done != null ? { done: !!a.done } : {}), ...(a.working != null && a.done !== true ? { working: !!a.working } : {}), ...(sessionId !== undefined ? { sessionId } : {}) });
+        const s = x.sessionId ? store.sessions.get(x.sessionId) : null;
+        return ok({ id: x.id, kind: x.kind, text: x.text, done: x.done, working: !!x.working, ...(s ? { session: `#${s.seq}` } : {}) }, x.done ? 'done' : x.working ? 'working' : 'changed');
       } catch (err) {
         return fail(err.message);
       }

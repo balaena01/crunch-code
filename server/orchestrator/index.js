@@ -1483,7 +1483,8 @@ class Raid {
     const res = await this.wt.mergeIntoFolder({ ref: int.branch, message: `Crunch Code: ${(this.rec.plan && this.rec.plan.commitTitle) || short(this.title, 60)} (${this.id})`, branch: this.iso.branch });
     // checked before (merger holds the merge, tasks done), landed in git, now recorded: never refused (merge_ok)
     if (res.status === 'merged' && this.witness) await this.kernelStep(() => this.witness.merged(this.merged.map((t) => t.id)));
-    this.setMerge({ status: res.status, ...base, ...(res.commit ? { commit: res.commit } : {}), ...(res.note && res.status !== 'merged' ? { note: res.note } : {}) });
+    // (n: the files the merge changed, for GameMaster's report: server/gm/party.js partyEnd)
+    this.setMerge({ status: res.status, ...base, ...(res.commit ? { commit: res.commit } : {}), ...(res.status === 'merged' ? { n: changed.length } : {}), ...(res.note && res.status !== 'merged' ? { note: res.note } : {}) });
     mergeMember(res.status === 'merged' ? 'done' : 'failed', res.status === 'merged' ? res.commit.slice(0, 7) : res.status);
   }
 
@@ -1750,7 +1751,7 @@ class Raid {
   // the merge as orch.end and the turn record say it (a SAVE POINT: its id and how many files went back)
   mergeSummary() {
     const m = this.rec.merge;
-    return { status: m.status, commit: m.commit || null, ...(m.savepoint ? { savepoint: m.savepoint, n: m.n || 0 } : {}) };
+    return { status: m.status, commit: m.commit || null, ...(m.savepoint ? { savepoint: m.savepoint, n: m.n || 0 } : m.n != null ? { n: m.n } : {}) };
   }
 
   finishTurn(text, status) {

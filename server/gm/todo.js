@@ -1,6 +1,8 @@
 // GameMaster's TODO (docs/guide/gamemaster.md "TODO"): what it wrote down for the user, beside its chat. Two kinds:
 //   later  something put off ("tomorrow: the Japanese post", "next version: the supporters in the credits")
 //   ask    a question GameMaster asked the user and waits on
+// An open item may be "working" (workingAt: since when): the user sent it to GameMaster as a tag (host.js userTurn
+// marks it), or GameMaster said so with todo_update; its session (sessionId) is the one doing it. Done clears it.
 // The page shows them with what the sessions wait for and what runs (web/js/gm-todo.js; those two are read from the
 // sessions, not kept here). GameMaster adds, changes, ticks and removes items with its tools (server/gm/tools.js
 // todo_*); the user ticks or removes them on the page (PATCH / DELETE /api/gm/todo/:id). One list: its rules say
@@ -84,7 +86,8 @@ export class GmTodo {
     return { ...item };
   }
 
-  // { text?, done?, sessionId?, kind? } → the item, or null (no such id)
+  // { text?, done?, working?, sessionId?, kind? } → the item, or null (no such id). working: true marks it "working"
+  // (since now, unless it was already), false puts it back; done true clears it
   update(id, body = {}) {
     const x = this.get(id);
     if (!x) return null;
@@ -98,10 +101,22 @@ export class GmTodo {
       x.kind = body.kind;
     }
     if (body.sessionId !== undefined) x.sessionId = body.sessionId || null;
+    if (body.working != null) {
+      if (body.working && !x.working) {
+        x.working = true;
+        x.workingAt = Date.now();
+      } else if (!body.working) {
+        delete x.working;
+        delete x.workingAt;
+      }
+    }
     if (body.done != null) {
       x.done = !!body.done;
-      if (x.done) x.doneAt = Date.now();
-      else delete x.doneAt;
+      if (x.done) {
+        x.doneAt = Date.now();
+        delete x.working;
+        delete x.workingAt;
+      } else delete x.doneAt;
     }
     this.save();
     return { ...x };
@@ -117,6 +132,6 @@ export class GmTodo {
 
   // what the page gets with GameMaster's session (meta.gm.todo)
   view() {
-    return this.list().map((x) => ({ id: x.id, kind: x.kind, text: x.text, sessionId: x.sessionId, done: x.done, at: x.at, ...(x.doneAt ? { doneAt: x.doneAt } : {}) }));
+    return this.list().map((x) => ({ id: x.id, kind: x.kind, text: x.text, sessionId: x.sessionId, done: x.done, at: x.at, ...(x.doneAt ? { doneAt: x.doneAt } : {}), ...(x.working ? { working: true, workingAt: x.workingAt } : {}) }));
   }
 }

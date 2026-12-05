@@ -55,6 +55,7 @@ import { askUser, answerQuestion, pendingQuestions, forgetQuestions } from './qu
 import { gmRules, noticeView } from './gm/prompts.js';
 import { userFolders } from './gm/tools.js';
 import { studioOf } from './gm/studio.js';
+import { trackParty, limitTimer, partyProgress, partyEnd } from './gm/party.js';
 import { reminder } from './prompt.js';
 
 // key + vars (server/i18n.js) let the response be written in the requester's language
@@ -619,6 +620,9 @@ export class SessionStore {
       equipWeight: this.equipWeight(s),
       runKind: run ? run.kind || 'turn' : null,
       running: run ? { turnId: run.turnId, startedAt: run.startedAt, origin: run.origin || null } : null,
+      // a running RAID or Swarm in numbers (server/gm/party.js: the same counts as GameMaster's party_read; its TODO's
+      // "running" line, web/js/gm-todo.js)
+      ...((p) => (p ? { party: p } : {}))(run && (run.kind === 'orch' || run.kind === 'swarm') ? partyProgress(this, s, run) : null),
       kind: s.kind || 'chat',
       // GameMaster (server/gm/host.js): on its own session, its state (shown, wake, held notices); on the others,
       // whether it made them (gmBy) or watches them
@@ -1266,6 +1270,23 @@ export class SessionStore {
     return true;
   }
 
+  // one event of a PARTY turn (onEvent): the board it keeps, and a notice for each problem (each once a turn)
+  partyEvent(s, run, ev) {
+    try {
+      const raidTask = (id) => {
+        const raid = this.orchestrator && typeof this.orchestrator.raidOf === 'function' ? this.orchestrator.raidOf(s.id) : null;
+        return raid ? (raid.tasks || []).find((t) => t.id === id) || null : null;
+      };
+      for (const n of trackParty(run, ev, { raidTask })) this.childNote(s, 'party', n);
+      if (ev.type === 'swarm.start') {
+        clearTimeout(run.partyTimer);
+        run.partyTimer = limitTimer(run, (n) => this.runs.get(s.id) === run && this.childNote(s, 'party', n));
+      }
+    } catch (err) {
+      console.warn(`  ! PARTY progress: ${short(err && err.message, 200)}`);
+    }
+  }
+
   // what happened in a session, for GameMaster (it keeps the ones it made or watches)
   childNote(s, kind, info) {
     if (!this.gm) return;
@@ -1660,6 +1681,9 @@ export class SessionStore {
       }
       ev = { ...ev, crunch: rest };
     }
+    // a PARTY turn (a RAID, a Swarm): its progress for GameMaster (meta.party, party_read) and the problems that wake it
+    // (a failed task or merge, a stalled AI, every AI resting, 80 % of a Swarm's time limit: server/gm/party.js)
+    if (run.kind === 'orch' || run.kind === 'swarm') this.partyEvent(s, run, ev);
     // a tool call that uses a skill carries the skill's card (ev.skill) for the ARENA and the LOG
     if (ev.type === 'tool.call' && run.skills) {
       try {
@@ -1970,7 +1994,9 @@ export class SessionStore {
     }
     const rec = { id: run.turnId, startedAt: run.startedAt, endedAt, display: run.display, model: run.model, effort: run.effort, events: compact(run.events), outcome, stats, clientStats: null, ...(battle ? { battle } : {}) };
     if (run.kind === 'orch') Object.assign(rec, { kind: 'orch', orch: run.orch || null });
-    if (run.kind === 'swarm') Object.assign(rec, { kind: 'swarm', swarm: run.swarm || null });
+    // (a Swarm's files merged task by task, from its events: server/gm/party.js; GameMaster's report counts them)
+    if (run.kind === 'swarm') Object.assign(rec, { kind: 'swarm', swarm: run.swarm ? { ...run.swarm, ...(run.party && run.party.mergedFiles ? { mergedFiles: run.party.mergedFiles } : {}) } : null });
+    clearTimeout(run.partyTimer);
     if (run.origin) rec.origin = run.origin;
     s.turns.push(rec);
     // the counts every turn adds (STATS), and a turn some page watched to its end: its result is due
@@ -2023,7 +2049,7 @@ export class SessionStore {
       } catch (err) {
         console.warn(`  ! GameMaster: ${short(err && err.message, 200)}`);
       }
-    } else this.childNote(s, 'end', { outcome, ms: endedAt - run.startedAt, files: fileChanges(run.events), ...(run.kind === 'character' ? { studio: studioOf(run.events, run.display), error: run.error ? short(run.error, 160) : '' } : {}) });
+    } else this.childNote(s, 'end', { outcome, ms: endedAt - run.startedAt, files: fileChanges(run.events), ...(run.kind === 'character' ? { studio: studioOf(run.events, run.display), error: run.error ? short(run.error, 160) : '' } : {}), ...(partyEnd(rec) ? { party: partyEnd(rec) } : {}) });
     // A: the next queued prompt, once everyone has heard this turn end. STOP keeps the queue as it is; so does a
     // hold (queueHold)
     if ((outcome === 'ok' || outcome === 'error') && !s.queueHold && Array.isArray(s.queue) && s.queue.length) setImmediate(() => this.sendNext(s));
