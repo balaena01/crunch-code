@@ -54,6 +54,8 @@ web/
   js/arena-cards.js ARENA の SKILL CAST（道具のカード・針のゲーム・山札）。theater.js（道具ごとの演出）を使う
   js/arena-spells.js  ARENA の呪文（長い道具の GRAND CAST と、カードが撃つ魔法）
   js/arena-solo.js  ARENA の 1 人の RAID（ワークフローのフェーズごとの BOSS 戦: パーティーとプレイヤーの攻撃、BOSS、手下、RAID の画面）
+  js/arena-party.js ARENA の PARTY の RAID の流れ（WAR ROOM・カードを配る・PARTY SELECT を待つ・行進、レーンとヒーロー、毎フレームの更新、場とテーブルの配置）
+  js/arena-party-fight.js  ARENA の PARTY の RAID の戦い（RAID FIELD の出撃・スキル・撃破・KO、場の承認、JUDGEMENT、MERGE TITAN、最後、プレイヤーの攻撃）
   js/arena-common.js  ARENA の定数と小さな描く関数（glyph・clamp・RUSH など）。arena.js が import し、ほかのファイルが arena.js から読む名前は arena.js が export し直す（Issue #8 で分けた）
   js/mixin.js       mixin(Target, ...Sources): 別のファイルのクラスのメソッドを、元のクラスに足す（大きいクラスを分けるため。同じ名前があれば例外で止める）
   js/audio.js       ASMRサウンドエンジン（soundState() / testSound() は OPTIONS → SOUND 用）
