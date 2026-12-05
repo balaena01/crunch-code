@@ -84,10 +84,13 @@ export class Progress {
     }
   }
 
+  // on disk now, synchronously: the moments a page must not hear before they are saved, and a stop
   write() {
     clearTimeout(this.saveTimer);
     this.saveTimer = null;
     if (!this.file) return;
+    // (a timer's write on its way may land after this one with an older record: it writes the record again then)
+    if (this.writing) this.writeAgain = true;
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const tmp = `${this.file}.tmp`;
@@ -98,9 +101,34 @@ export class Progress {
     }
   }
 
+  // the timers' save (save, slowSave): asynchronous, so that a rename that waits (on Windows, while security software
+  // holds the file) does not stop the server. One at a time; what changed meanwhile is written next
+  writeLater() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    if (!this.file) return;
+    if (this.writing) {
+      this.writeAgain = true;
+      return;
+    }
+    this.writing = true;
+    const tmp = `${this.file}.later.tmp`;
+    const end = (err) => {
+      if (err) console.warn(`  ! could not save the progress: ${err.message}`);
+      this.writing = false;
+      if (this.writeAgain) {
+        this.writeAgain = false;
+        this.writeLater();
+      }
+    };
+    fs.mkdir(path.dirname(this.file), { recursive: true }, () => {
+      fs.writeFile(tmp, JSON.stringify(this.R), (err) => (err ? end(err) : fs.rename(tmp, this.file, end)));
+    });
+  }
+
   save() {
     if (this.saveTimer) return;
-    this.saveTimer = setTimeout(() => this.write(), SAVE_MS);
+    this.saveTimer = setTimeout(() => this.writeLater(), SAVE_MS);
     if (this.saveTimer.unref) this.saveTimer.unref();
   }
 
@@ -170,7 +198,7 @@ export class Progress {
     if (this.slowTimer) return;
     this.slowTimer = setTimeout(() => {
       this.slowTimer = null;
-      this.write();
+      this.writeLater();
     }, 10000);
     if (this.slowTimer.unref) this.slowTimer.unref();
   }
