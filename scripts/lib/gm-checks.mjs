@@ -325,6 +325,81 @@ export async function gmUnitChecks({ check }) {
     c(/CI after a push \(only when the user turned it on in your menu; GitHub Actions only\)/.test(P.gmRules({ tools: 'mcp' })), 'the rules: CI after a push, only when the user turned it on, GitHub only');
   });
 
+  await part(c, "GameMaster's inbox (server/gm/inbox.js): kept in a file, the same event once, 200 at most, 7 days, a broken file", async () => {
+    const IB = await import('../../server/gm/inbox.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-inbox-'));
+    const file = path.join(dir, 'gm-inbox.json');
+    let now = 1800000000000;
+    const clock = () => now;
+    const all = [];
+    const open = (f) => {
+      const x = new IB.GmInbox(f, { now: clock });
+      all.push(x);
+      return x;
+    };
+    try {
+      const a = open(file);
+      const end = { kind: 'end', id: 's1', seq: 3, title: 'fix login', outcome: 'ok', turn: 's1-t1' };
+      const first = a.add(end);
+      const again = a.add({ ...end });
+      const boss1 = a.add({ kind: 'boss', id: 's1', seq: 3, what: 'a BOSS (approval) for run_command', item: 'ap1', turn: 's1-t2' });
+      const boss2 = a.add({ kind: 'boss', id: 's1', seq: 3, what: 'a BOSS (approval) for run_command', item: 'ap2', turn: 's1-t2' });
+      const odd = a.add({ kind: 'nope', id: 's1' });
+      const own = a.add({ kind: 'timer', key: 'timer:tm1:1800000060000', ref: 'tm1', due: 1800000060000 });
+      a.setState({ wakes: 3, fails: 1, held: 'max' });
+      a.flush();
+      const b = open(file);
+      c(first && first.key === 'end:s1:s1-t1' && first.at === now && again === null && boss1 && boss2 && odd === null && own && own.key === 'timer:tm1:1800000060000' && b.size === 4 && b.state.wakes === 3 && b.state.fails === 1 && b.state.held === 'max' && b.items[0].key === 'end:s1:s1-t1', `kept in its file and read back after a restart, with the wake counts; the same end once; a second BOSS with the same words is another item; a kind not kept is refused; a caller's own key is kept (${J(b.items.map((x) => x.key))})`);
+      // told: they leave, their keys stay a day — the same end before and after a restart is told once
+      const told = b.take();
+      const dup = b.add({ ...end });
+      b.flush();
+      const c2 = open(file);
+      const dupAfter = c2.add({ ...end });
+      now += 86400000 + 1000;
+      const dayLater = c2.add({ ...end });
+      // taken but not told after all (the wake failed): back, as not told
+      const t2 = c2.take();
+      c2.putBack(t2);
+      const stillOne = c2.add({ ...end });
+      c(told.length === 4 && b.size === 0 && dup === null && dupAfter === null && dayLater && t2.length === 1 && c2.size === 1 && stillOne === null && !c2.told('end:s1:s1-t1'), `told: gone, and the same end is not taken again (also after a restart) until a day has passed; put back when the wake failed (${J({ told: told.length, after: c2.size })})`);
+      // an answered BOSS leaves without being told, and is not taken again
+      c2.add({ kind: 'boss', id: 's1', item: 'ap9', what: 'w' });
+      const gone = c2.drop((x) => x.kind === 'boss');
+      const back = c2.add({ kind: 'boss', id: 's1', item: 'ap9', what: 'w' });
+      c(gone === 1 && back === null && c2.size === 1, 'an answered BOSS is dropped without being told, and not taken again');
+      // 200 at most: the oldest end and skill go first; a BOSS stays
+      const d = open(path.join(dir, 'many.json'));
+      d.add({ kind: 'boss', id: 's2', item: 'keep-me', what: 'w' });
+      for (let i = 0; i < 205; i++) {
+        now += 1;
+        d.add({ kind: i % 50 === 7 ? 'skill' : 'end', id: 's2', turn: `t${i}`, outcome: 'ok', name: `n${i}` });
+      }
+      const kept = d.size;
+      const boss = d.items.some((x) => x.key === 'boss:s2:keep-me');
+      const oldestGone = !d.items.some((x) => x.key === 'end:s2:t0') && d.items.some((x) => x.key === 'end:s2:t204');
+      // 7 days (D11): older ones go
+      now += 7 * 86400000 + 1;
+      d.prune();
+      c(kept === 200 && boss && oldestGone && d.size === 0, `200 at most: the oldest ends go first, a BOSS stays; past 7 days they go (${J({ kept, boss, oldestGone, after: d.size })})`);
+      // a broken file: empty, kept as gm-inbox.broken.json, a line in the log (caught here, not printed)
+      fs.writeFileSync(file, '{ not json');
+      const warned = [];
+      const warn = console.warn;
+      console.warn = (...a) => warned.push(a.join(' '));
+      let e;
+      try {
+        e = open(file);
+      } finally {
+        console.warn = warn;
+      }
+      c(e.size === 0 && fs.existsSync(path.join(dir, 'gm-inbox.broken.json')) && fs.readFileSync(path.join(dir, 'gm-inbox.broken.json'), 'utf8') === '{ not json' && warned.length === 1 && /inbox could not be read .*kept as gm-inbox\.broken\.json/.test(warned[0]), `a file that cannot be read: the inbox starts empty, the file is kept as gm-inbox.broken.json, with a line in the log (${J(warned)})`);
+    } finally {
+      for (const x of all) clearTimeout(x.timer);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   await part(c, "GameMaster's folder: any other session's write, removal or rename is the built-in warning; GameMaster's own is not", async () => {
     // (this process's data folder is the test's own: CRUNCH_DATA_DIR, never the user's)
     const TL = await import('../../server/tools.js');
@@ -434,7 +509,8 @@ export async function gmUnitChecks({ check }) {
     const todo = new TD.GmTodo(path.join(dir, 'gm-todo.json'));
     const a = todo.add({ kind: 'later', text: 'tomorrow: the Japanese post' });
     const q = todo.add({ kind: 'ask', text: 'Opus or Codex for the next job?' });
-    const host = { todo, queue: [], store: { sessions: new Map() }, secrets: () => [], ensureFolder() {}, stillWaits: () => true };
+    const IB = await import('../../server/gm/inbox.js');
+    const host = { todo, inbox: new IB.GmInbox(path.join(dir, 'gm-inbox.json')), store: { sessions: new Map() }, secrets: () => [], ensureFolder() {}, stillWaits: () => true };
     for (const k of ['picked', 'pickText', 'pickView', 'userTurn', 'steerPicks', 'markWorking']) host[k] = H.GmHost.prototype[k].bind(host);
     const picks = host.picked({ todos: [{ id: a.id, kind: 'later', text: 'forged words from a page' }, q.id, a.id, 't000000', 'nope'] });
     const text = host.pickText(picks);
@@ -458,7 +534,8 @@ export async function gmUnitChecks({ check }) {
     todo.update(a.id, { working: true, sessionId: 'abc' });
     todo.update(a.id, { done: true });
     const doneX = todo.get(a.id);
-    c(ws.working === true && at0 > 0 && !qWorking && kept && viewW.working === true && viewW.workingAt === at0 && back && doneX.done && !doneX.working && doneX.sessionId === 'abc', `a later item sent as a tag is working from then (the ask item is not); marked again it keeps its time; put back it is not; done clears it (${J(viewW)})`);
+    clearTimeout(host.inbox.timer); // (its inbox writes nothing into the folder removed below)
+    c(ws.working === true && at0 > 0 && !qWorking && kept && viewW.working === true && viewW.workingAt === at0 && back && doneX.done && !doneX.working && doneX.sessionId === 'abc', `a later item sentas a tag is working from then (the ask item is not); marked again it keeps its time; put back it is not; done clears it (${J(viewW)})`);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -1805,6 +1882,32 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     await request('PATCH', `/api/sessions/${kid.id}`, { title: 'child' });
   });
 
+  await part(c, 'the inbox: an event through the one way in wakes GameMaster once, and is kept in the data folder', async () => {
+    const file = path.join(dataDir, 'gm-inbox.json');
+    const ev = { kind: 'end', id: 'inbox-probe', seq: 97, title: 'inbox probe A', outcome: 'ok', turn: 'probe-a-1', minutes: 1, files: 1 };
+    await quiet();
+    let n = (await record(gmId)).turns.length;
+    await request('PATCH', '/api/gm', { testNotice: ev });
+    const ts = (await gmTurnsAfter(n, 15000)) || [];
+    const woke = ts.filter((t) => t.display && t.display.from === 'notice' && (t.display.notices || []).some((x) => x.title === 'inbox probe A'));
+    // the same event again: not told again (its key is kept a day), and the file says so
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await request('PATCH', '/api/gm', { testNotice: ev });
+    await sleep(1500);
+    const after = (await record(gmId)).turns.length;
+    const g = await gmView();
+    const saved = await until(async () => {
+      try {
+        const d = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return d.seen && d.seen['end:inbox-probe:probe-a-1'] && !(d.items || []).some((x) => x.key === 'end:inbox-probe:probe-a-1') ? d : null;
+      } catch {
+        return null;
+      }
+    }, 5000);
+    c(woke.length === 1 && /#97 "inbox probe A" ended its turn \(ok · 1 min · 1 file change\)/.test(woke[0].display.text) && after === n && g.notices === 0 && saved && saved.version === 1 && saved.state && Number.isInteger(saved.state.wakes), `one woken turn reads it; the same event again wakes nothing; gm-inbox.json keeps its key as told (${J({ woke: woke.length, again: after - n, notices: g.notices })})`);
+  });
+
   await part(c, 'TODO done: its session gets "(済)" / "(done)" in the user\'s language, only when nothing tied to it is open; unticked, it comes off', async () => {
     const list = async () => (await request('GET', '/api/gm/todo')).json.todo;
     const S = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'mock/mock-agent', title: 'release check' })).json;
@@ -2618,11 +2721,29 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     await quiet();
   });
 
+  // for the restart (gmRestartChecks): a notice that waits (waking off), kept in gm-inbox.json
+  await part(c, 'the inbox before a restart: a waiting notice is in its file', async () => {
+    const ev = { kind: 'end', id: 'inbox-probe', seq: 98, title: 'inbox probe B', outcome: 'ok', turn: 'probe-b-1', minutes: 2, files: 2 };
+    await request('PATCH', '/api/gm', { wake: { on: false }, testNotice: ev });
+    await sleep(800);
+    const g = await gmView();
+    const file = path.join(dataDir, 'gm-inbox.json');
+    const saved = await until(async () => {
+      try {
+        return (JSON.parse(fs.readFileSync(file, 'utf8')).items || []).some((x) => x.key === 'end:inbox-probe:probe-b-1') ? true : null;
+      } catch {
+        return null;
+      }
+    }, 5000);
+    if (g.notices === 1 && g.held === 'off' && saved) restartMark.inbox = ev;
+    c(g.notices === 1 && g.held === 'off' && saved, `waking off: the notice waits, and gm-inbox.json has it (${J({ notices: g.notices, held: g.held, saved })})`);
+  });
+
   for (const id of made) await request('DELETE', `/api/sessions/${id}`);
   return gmId;
 }
-// the conversations GameMaster has before the restart (gmServerChecks → gmRestartChecks)
-const restartMark = { claude: null, codex: null };
+// the conversations GameMaster has before the restart, and a notice that waits (gmServerChecks → gmRestartChecks)
+const restartMark = { claude: null, codex: null, inbox: null };
 
 // ── after a restart ─────────────────────────────────────────────────────
 export async function gmRestartChecks(gmId, { check, request }) {
@@ -2634,6 +2755,33 @@ export async function gmRestartChecks(gmId, { check, request }) {
     // its TODO item written before the restart (gmServerChecks) is still there, open
     const kept = (r.gm.todo || []).find((x) => x.text === 'kept across the restart');
     c(kept && !kept.done, `its TODO is still there after a restart (${J((r.gm.todo || []).map((x) => x.text))})`);
+  });
+  // the notice that waited before the restart (gmServerChecks): back, then told once when waking is on again
+  await part(c, 'the inbox after a restart: what waited is told once', async () => {
+    if (!restartMark.inbox) return c(false, 'no notice waited before the restart');
+    const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+    const record = async () => (await request('GET', `/api/sessions/${gmId}`)).json;
+    const g0 = (await request('GET', '/api/gm')).json.gm;
+    const n = (await record()).turns.length;
+    await request('PATCH', '/api/gm', { wake: { on: true } });
+    // (its turn may meet a BOSS of its AI: denied, as the user would)
+    const notices = (r) => r.turns.slice(n).filter((t) => t.display && t.display.from === 'notice' && (t.display.notices || []).some((x) => x.title === restartMark.inbox.title));
+    let r = null;
+    for (let i = 0; i < 200; i++) {
+      r = await record();
+      for (const p of (r.session.pendings || []).filter((x) => x.kind !== 'question')) await request('POST', '/api/approval', { id: p.id, decision: 'deny' });
+      if (notices(r).length && r.session.state !== 'working') break;
+      await sleep(150);
+    }
+    const first = notices(r);
+    // the same event again: its key came back with the file, so it is not told twice
+    await request('PATCH', '/api/gm', { testNotice: restartMark.inbox });
+    await sleep(1500);
+    const r2 = await record();
+    for (const p of (r2.session.pendings || []).filter((x) => x.kind !== 'question')) await request('POST', '/api/approval', { id: p.id, decision: 'deny' });
+    const g1 = (await request('GET', '/api/gm')).json.gm;
+    c(g0.notices === 1 && g0.held === 'off' && first.length === 1 && /#98 "inbox probe B" ended its turn \(ok · 2 min · 2 file changes\)/.test(first[0].display.text) && notices(r2).length === 1 && g1.notices === 0, `the notice that waited before the restart is back (held: off), then told once; the same event again is not told (${J({ before: g0.notices, held: g0.held, told: first.length, again: notices(r2).length - first.length })})`);
+    for (let i = 0; i < 100 && (await record()).session.state === 'working'; i++) await sleep(200);
   });
   // a usual restart: Codex and Claude Code go on in their conversations, and nothing is put in front
   await part(c, 'its conversations go on after a restart', async () => {

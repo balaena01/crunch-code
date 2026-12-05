@@ -403,6 +403,15 @@ The number of kept notices shows on the tab as "N notices". What the chat alread
 - **Read now**: starts a GameMaster turn with the kept notices now. You pressed it, so it wakes this once even while a reason holds it. The counts do not change, so the next notice is held again for the same reason. While GameMaster runs, the bar does not show (notices go into its running turn).
 - When you send an instruction, the kept notices go in front of it as before, and the bar goes away.
 
+**The inbox (kept across a restart)**: the notices GameMaster has not read yet are kept in `gm-inbox.json` in the data folder.
+
+- A server restart loses none of them. 3 seconds after the restart they are read again, and GameMaster is woken to read them unless something holds it. A BOSS that was answered meanwhile is dropped then.
+- The same notice never comes twice (the same turn's end of the same session, the same BOSS, the same CI watch's end, the same PARTY problem in the same turn). A notice read by GameMaster leaves the inbox; only a mark that tells it is the same notice stays for a day (so it comes once, before and after a restart too).
+- The wake count, the failure count and the reason waking is held are kept in this file too (a restart does not start them again).
+- Kept for 7 days at most, 200 notices at most. Past 200, the oldest turn ends and skill candidates go first (a BOSS is never dropped).
+- A file that cannot be read: the inbox starts empty and the file is kept as `gm-inbox.broken.json` (a line in the server's log).
+- The 3-second batch, the holds and telling a running turn work as before. GameMaster's tools and rules do not change.
+
 ## Not forgetting the earlier conversation
 
 GameMaster's conversation is kept by the AI it runs on (Claude Code, Codex, Grok Build, Gemini CLI). A normal restart goes on from that conversation (Claude Code: `--resume`; Codex: `thread/resume`; Grok Build and Gemini CLI: `session/load`).
@@ -445,4 +454,4 @@ An instruction GameMaster sends gets one line added for the AI: "An instruction 
 
 ## Record
 
-`~/.crunch-code/gm.json` keeps which session is GameMaster, whether it is hidden, its wake-up settings, the sessions it watches, and when "Start over" was last pressed (the conversation before that is not given). The conversation and the LOG stay in `sessions/`, like other sessions. GameMaster's notes are in `~/.crunch-code/gamemaster/`.
+`~/.crunch-code/gm.json` keeps which session is GameMaster, whether it is hidden, its wake-up settings, the sessions it watches, and when "Start over" was last pressed (the conversation before that is not given). The conversation and the LOG stay in `sessions/`, like other sessions. GameMaster's notes are in `~/.crunch-code/gamemaster/`. The notices not read yet and the wake counts are in `~/.crunch-code/gm-inbox.json` ("The inbox" above).
