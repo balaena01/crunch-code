@@ -58,6 +58,7 @@ import { studioOf } from './gm/studio.js';
 import { trackParty, limitTimer, partyProgress, partyEnd } from './gm/party.js';
 import { reminder } from './prompt.js';
 import { noteHarnessSession } from './media.js';
+import { carryConversation } from './carry.js';
 
 // key + vars (server/i18n.js) let the response be written in the requester's language
 export class HttpError extends Error {
@@ -1167,10 +1168,26 @@ export class SessionStore {
             runMessages[runMessages.length - 1] = { ...runMessages[runMessages.length - 1] }; // (its prompt: its own copy)
             if (!harnessSession) carry('new');
           }
-          await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), notice, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}) });
+          const plainHarness = !s.kind && model.provider === 'harness';
+          if (plainHarness && compactAsk) run.handoffDeferred = true;
+          const carryHistory = plainHarness ? (resuming) => {
+            if (run.ac.signal.aborted || run.handoffDeferred) return '';
+            const earlier = carryConversation(s.turns, {
+              harness: model.harness,
+              resuming,
+              modelName: (prev) => {
+                const provider = prev?.ref && (this.settings.resolve(prev.ref)?.providerLabel || prev.ref.split('/')[0]);
+                return [provider, prev?.label].filter(Boolean).join(' / ') || 'AI';
+              },
+            });
+            if (!earlier) return '';
+            emit({ type: 'conversation.carry', count: earlier.count });
+            return earlier.text;
+          } : null;
+          await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}) });
           // Claude Code could not find the conversation it was asked to resume (it stops with an error before it
-          // reads the prompt): GameMaster forgets that id, so its next turn starts anew with its earlier conversation
-          if (gmHarness && harnessSession && run.error && /no conversation found|session .*not found/i.test(run.error) && (s.harnessSessions || {})[model.harness] === harnessSession) {
+          // reads the prompt): forget that id, so the next turn starts with the earlier conversation
+          if ((gmHarness || plainHarness) && harnessSession && run.error && /no conversation found|session .*not found/i.test(run.error) && (s.harnessSessions || {})[model.harness] === harnessSession) {
             const { [model.harness]: gone, ...rest } = s.harnessSessions; // eslint-disable-line no-unused-vars
             s.harnessSessions = rest;
           }
@@ -2016,6 +2033,7 @@ export class SessionStore {
     if (run.kind === 'swarm') Object.assign(rec, { kind: 'swarm', swarm: run.swarm ? { ...run.swarm, ...(run.party && run.party.mergedFiles ? { mergedFiles: run.party.mergedFiles } : {}) } : null });
     clearTimeout(run.partyTimer);
     if (run.origin) rec.origin = run.origin;
+    if (run.handoffDeferred) rec.handoffDeferred = true;
     s.turns.push(rec);
     // the counts every turn adds (STATS), and a turn some page watched to its end: its result is due
     // (server/progress.js: the page asks for it, or the server works it out alone a little later)

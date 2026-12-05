@@ -44,6 +44,7 @@ export default {
     'tr.ctx.equipped': '📜 指示書を装備',
     'tr.ctx.cut': '✂ 上限で一部カット',
     'tr.ctx.title': 'AI に渡した指示書・環境情報を見る（Alt+I）',
+    'tr.ctx.carry': '前の会話を {n} 件渡した',
     // transcript.js — CRUNCH: a long conversation made shorter (server/crunch.js)
     'tr.crunch.title': 'CRUNCH: 会話がモデルの上限に近づいたので、古い部分を短くしました。LOG の行は消えません',
     'tr.crunch.running': '{before} tok を短くしています',
@@ -187,6 +188,7 @@ export default {
     'tr.ctx.equipped': '📜 Instructions equipped',
     'tr.ctx.cut': '✂ Partly cut (over the limit)',
     'tr.ctx.title': 'See the instructions and environment info sent to the AI (Alt+I)',
+    'tr.ctx.carry': ({ n }) => `Earlier conversation passed to this AI (${n} ${n === 1 ? 'turn' : 'turns'})`,
     'tr.crunch.title': "CRUNCH: the conversation was near the model's limit, so its older part was made shorter. The LOG keeps every line",
     'tr.crunch.running': 'shortening {before} tok',
     'tr.crunch.runningNoNum': 'shortening the conversation',

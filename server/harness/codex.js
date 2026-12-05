@@ -360,7 +360,7 @@ export function noToolsConfig(home = process.env.CODEX_HOME || path.join(os.home
 // ask: the session's choice cards (sessions.js ask); see CAPS
 // skillCall: { name, path } — the person called a skill by name (/<name>, server/skills/command.js): it goes first as
 // Codex's own skill input ({ type: 'skill', name, path }: path is its SKILL.md), so Codex loads it as it does for $name
-export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '', noTools = false, skills = true, inbox = null, env = null, ask = null, skillCall = null }) {
+export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '', carryHistory = null, noTools = false, skills = true, inbox = null, env = null, ask = null, skillCall = null }) {
   const b = bin();
   if (!b) throw new Error('Codex (codex) is not installed');
   const last = messages[messages.length - 1];
@@ -714,6 +714,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     if (threadId && onSession) onSession(threadId, { fresh: !!resume && !resumed });
     const input = toInput(last && last.content, tempFiles);
     if (skillCall && skillCall.name && skillCall.path) input.unshift({ type: 'skill', name: String(skillCall.name), path: String(skillCall.path) });
+    const earlier = carryHistory?.(resumed);
+    if (earlier) input.unshift({ type: 'text', text: earlier });
     if (notice) input.unshift({ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` });
     const started = await s.request('turn/start', {
       threadId,

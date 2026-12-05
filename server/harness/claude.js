@@ -458,7 +458,7 @@ export function runTurn(opts) {
 // question is refused with words, so the model decides by itself
 // addDirs: more folders the session works in (GameMaster: the user's folders): --add-dir, so Claude Code reads there
 // without asking; a write there is still asked (default mode) and answered by the permission mode, as in the workspace
-function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '', env = null, ask = null, addDirs = null }, stoppedPrev) {
+function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '', carryHistory = null, env = null, ask = null, addDirs = null }, stoppedPrev) {
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
   // READ ONLY uses plan mode so Claude plans instead of trying edits that would be refused
@@ -1049,7 +1049,12 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     // notice: words before the prompt (sessions.js harnessNotice: the last RAID's result, which this conversation
     // never saw), as a <system-reminder> block, as Codex and the ACP agents get it
     const first = toClaudeContent(last && last.content);
-    const content = notice ? [{ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` }, ...(Array.isArray(first) ? first : [{ type: 'text', text: String(first || '') }])] : first;
+    const earlier = carryHistory?.(!!resume);
+    const before = [
+      ...(notice ? [{ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` }] : []),
+      ...(earlier ? [{ type: 'text', text: earlier }] : []),
+    ];
+    const content = before.length ? [...before, ...(Array.isArray(first) ? first : [{ type: 'text', text: String(first || '') }])] : first;
     send({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: resume || '' });
     // instructions that came before the process started go in now (Claude Code queues them behind the prompt)
     promptSent = true;
