@@ -1865,6 +1865,12 @@ html.is-mobile .ci-text { font-size: 32px; }
 .lightbox.zoomed .lb-stage img { cursor: zoom-out; }
 .lb-close { position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); z-index: 1; min-width: 40px; min-height: 40px; font-size: 16px; }
 .lb-cap { font-size: 12px; color: var(--dim); text-align: center; cursor: pointer; }
+/* SAVE · SHARE (media.js saveButton), left of ✕. A long press on the picture opens the phone's own menu (Save to
+   Photos, Share, Download image): the callout is let through here (the rule above stops it for the page's own
+   pictures and buttons); the viewer's pinch and drag use pointer events, which a long press does not disturb */
+.lb-save { position: absolute; top: max(12px, env(safe-area-inset-top)); right: calc(max(12px, env(safe-area-inset-right)) + 52px); z-index: 1; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 4px 12px; font-size: 13px; white-space: nowrap; }
+.lb-save .ic { width: 14px; height: 14px; }
+.lightbox .lb-stage img { -webkit-touch-callout: default; }
 
 /* くじら holds up a picture that just appeared in the LOG (main.js "crunch:log-image") */
 .kujira { position: relative; }

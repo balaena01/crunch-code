@@ -28,6 +28,7 @@ import { Orchestrator } from './orchestrator/index.js';
 import { runMockWorker } from './orchestrator/mockplay.js';
 import { WORKTREES_DIR } from './orchestrator/worktree.js';
 import { resolveImage, sendImage, codexImageDir, IMAGE_TYPES } from './media.js';
+import { scratchDirOf, OFF_LIMITS } from './tools.js';
 import { listFiles, readTextFile } from './scratch-files.js';
 import { TOOL_IMAGE_DIR } from './tool-images.js';
 import { IMAGE_DIR as GROK_IMAGE_DIR } from './harness/grok.js';
@@ -1329,7 +1330,10 @@ async function route(req, res, url) {
   if (fm && (m === 'GET' || m === 'HEAD')) {
     const s = store.get(fm[1]);
     // (GameMaster also shows the studio's pictures and the user's folders: server/gm/host.js mediaRoots)
-    const hit = resolveImage(url.searchParams.get('path'), { base: s.workspace, roots: [s.workspace, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR, EQUIP_IMAGE_DIR, TOOL_IMAGE_DIR, ...(s.kind === 'gm' ? gm.mediaRoots(studio.root) : [])] });
+    // the session's own scratch folder too (a picture the AI made there and names in its reply); inside the data
+    // folder only through these roots, never a key file (server/media.js guard)
+    const scratch = scratchDirOf(s.id);
+    const hit = resolveImage(url.searchParams.get('path'), { base: s.workspace || scratch, roots: [s.workspace, scratch, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR, EQUIP_IMAGE_DIR, TOOL_IMAGE_DIR, ...(s.kind === 'gm' ? gm.mediaRoots(studio.root) : [])], guard: { dataDirs: OFF_LIMITS } });
     if (hit.status) return sendJson(res, hit.status, { error: hit.error });
     return sendImage(res, hit);
   }

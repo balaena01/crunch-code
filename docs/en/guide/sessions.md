@@ -284,11 +284,14 @@ When the AI makes or reads a picture, a small picture of it shows in the LOG. Cl
 |---|---|
 | A tool wrote or read an image file | `write_file`, Claude Code's `Write` / `Read`, Codex's `apply_patch` on a png and so on |
 | Codex or Grok generated a picture | Image generation (shows as an `image_gen` card). Gemini's nanobanana writes to `nanobanana-output/` in the working folder, so those show too |
-| A reply pointed to a picture | `![description](art/x.png)` or `art/x.png` (a path in backquotes) |
+| A reply pointed to a picture | `![description](art/x.png)`, `art/x.png` (a path in backquotes), or a path written in the text ("Made it: `C:\…\shot.png`", "out/shot.png"). A path in the text is taken only for png / jpg / jpeg / gif / webp, and never from inside a code block or a URL |
 
-- Formats: png / jpg / gif / webp / bmp / avif. SVG does not show (opened directly, it could run scripts).
-- **Only files inside the session's folders are read**: the working folder, the RAID's worktrees, and the folders where Codex and Grok save generated pictures (`~/.codex/generated_images`, `~/.grok/sessions`). The server's `/api/sessions/<id>/file` checks where links lead before it returns a file. Other places, and pictures on the internet, are not read (so that a picture URL planted in a reply cannot send information out).
-- The same picture shows only once per reply. A picture that cannot be read (gone, outside the folders, not a picture) shows nothing.
+- Formats: png / jpg / gif / webp / bmp / avif. SVG does not show (opened directly, it could run scripts). A picture over 25 MB does not show.
+- **Only files inside the session's folders are read**: the working folder, the session's own scratch folder, the RAID's worktrees, the folders where Codex and Grok save generated pictures (`~/.codex/generated_images`, `~/.grok/sessions`), and the copies of pictures a tool handed to the AI (`tool-images` in the data folder). The server's `/api/sessions/<id>/file` checks where symbolic links and junctions lead before it returns a file. Other places, and pictures on the internet, are not read (so that a picture URL planted in a reply cannot send information out).
+- **Inside the data folder (`~/.crunch-code`), only set places**: the session's own scratch, `tool-images`, the equipment pictures and the RAID's worktrees. Even when the working folder holds the data folder (a home folder as the working folder, for example), another session's scratch, a key file's place (`browser-profiles/` and so on) and the rest of the data folder do not show, even if a reply names them.
+- The same picture shows only once per reply, and one reply shows 8 pictures at most. A picture that cannot be read (gone, outside the folders, not a picture, refused) shows nothing.
+- **Save · share** (SAVE · SHARE at the top right of the large picture): a phone opens the share menu ("Save Image" puts it in Photos on an iPhone). Where the share menu is not there (a LAN page without https, for example), the picture opens in a new tab: long-press it there to save it. A computer downloads it.
+- **Long press on a phone**: long-press the large picture to get the browser's usual menu (Save to Photos, Share, Download image and so on). Pinch, double tap and drag work as before.
 
 ## Links in the LOG
 
