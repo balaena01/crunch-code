@@ -15,13 +15,13 @@ GameMaster is a session that creates other sessions, sends them instructions, wa
 
 ## What it can do
 
-GameMaster has the 33 tools below (the 6 for the character studio are under "Character studio" below).
+GameMaster has the 35 tools below (the 6 for the character studio are under "Character studio" below).
 
 | Kind | Tools | Permission |
 |---|---|---|
-| Read | `sessions_list` (the list, with each session's PARTY lever), `session_read` (the report of recent turns), `boss_list` and `boss_detail` (BOSSes, warnings and cards that wait), `always_list` (the ALWAYS list), `usage_read` (USAGE), `models_list` (the list of models), `folder_read` (the list of files in your folders, and text files), `files_changed` (files not committed yet, and the sessions that changed them), `commit_plan` (makes patches that split the commits; your folder is not changed), `workflows_list` (the workflows a PARTY can use), `todo_list`, `todo_add` and `todo_update` (read, write and change the TODO; not asked, as it is a note on your screen) | Not asked |
+| Read | `sessions_list` (the list, with each session's PARTY lever), `session_read` (the report of recent turns), `boss_list` and `boss_detail` (BOSSes, warnings and cards that wait), `always_list` (the ALWAYS list), `usage_read` (USAGE), `models_list` (the list of models), `folder_read` (the list of files in your folders, and text files), `files_changed` (files not committed yet, and the sessions that changed them), `commit_plan` (makes patches that split the commits; your folder is not changed), `workflows_list` (the workflows a PARTY can use), `party_read` (a running RAID's or Swarm's progress), `todo_list`, `todo_add` and `todo_update` (read, write and change the TODO; not asked, as it is a note on your screen) | Not asked |
 | Act | `session_create` (create), `session_send` (send an instruction; also as a PARTY in DRAFT or MANUAL), `session_tell` (tell a running turn), `session_stop` (stop), `session_rename` (rename), `session_archive` (close and restore), `session_set` (model, thinking level, permission mode), `session_watch` (watch and stop watching), `always_revoke` (take back an ALWAYS), `boss_note` (write its reading, 1–3 lines, on the card of something that waits) | Not asked in "Auto edit" and Full access (treated like editing a file) |
-| Dangerous | `session_delete` (delete; several at once with `ids`), `server_restart` (restart the Crunch Code server), `folder_add` (register one of your folders), creating a session in Full access, putting a session in Full access, sending an instruction as a PARTY in AUTO or SWARM, the character studio's `full` (and an action that draws 5 pictures or more at once) | Asked every time, in every mode. Deleting and the two Full access tools also offer ALL (allow all in this prompt) |
+| Dangerous | `session_delete` (delete; several at once with `ids`), `server_restart` (restart the Crunch Code server), `folder_add` (register one of your folders), `party_cancel_task` (stop one RAID task), creating a session in Full access, putting a session in Full access, sending an instruction as a PARTY in AUTO or SWARM, the character studio's `full` (and an action that draws 5 pictures or more at once) | Asked every time, in every mode. Deleting and the two Full access tools also offer ALL (allow all in this prompt) |
 
 - `files_changed`: returns the files not yet committed in a git folder, one per line. A line is "state path · sessions" (for example `M server/gm/tools.js · #12* #5`). The sessions are the ones that changed the file with a file tool (`Write`, `Edit`, `write_file` and so on, Codex's `apply_patch`) **after the file's last commit** (newest first; `*` means its turn is running now; `-` means none: it was changed by hand or by a command, or by a session that was deleted). The sessions' names and states are listed once, at the end.
   - With `hunks: true`, it also gives each file's hunks (the hunks of `git diff -U0 HEAD`, numbered from 0) and the session of each (for example `· 3 blocks: #12 0,2 · ? 1`; `?` means not known). A hunk's session is decided by whether the lines that session's file tools wrote are the same as the hunk's lines. A file with more than 60 hunks shows only the count.
@@ -69,6 +69,31 @@ GameMaster can send a PARTY turn (a RAID or a Swarm) to another session. How a P
   - A Swarm has 3 AIs as a rule; 2 when the goal is in one or two places, or every AI that could be picked is at 70 % or more; 4–5 when there are four or more separate places and every AI picked is under 50 %. The leader gets the strongest model. Never an AI at 90 % or more. Mix two or more companies' AIs when it can. An API model only when you said to use one.
   - Use `workflow` when a workflow fits. Say that Swarm is a trial version. When a Swarm's tasks all ended, say the goal was not checked.
 - **TODO**: while the Swarm's departure card waits, the TODO's "Waiting for you" shows "SWARM departure check" ("PARTY AUTO departure check" for AUTO). A session waiting in PARTY SELECT shows as "PARTY SELECT · a plan of N tasks (pick the team)" (see "TODO" below).
+
+### Watching a PARTY
+
+GameMaster watches the RAIDs and Swarms it sent. You still answer them.
+
+- **Reading the plan in PARTY SELECT** (`boss_detail`): given the id of an item that waits in PARTY SELECT (`item` in `boss_list`), it returns the plan that waits. Read only: there is no tool to answer it.
+  - What it shows: the goal, the PARTY level (DRAFT and so on), who wrote the plan, and for each task its id, type, title, what it waits for (`waitsFor`), files, content (up to 600 characters), the worker chosen (in DRAFT: "the user picks it in PARTY SELECT"), the workers proposed (up to 3 candidates of GUILD → POLICY, each with its plan's usage, and "near its limit" at 90% or more), the warnings, and how the work places are split.
+  - The rules tell it: while PARTY SELECT waits, read the plan and write what you see (a worker at 90% or more of its plan, a task that looks too big) on its card with `boss_note`. Never answer it.
+- **Reading the progress** (`party_read`, not asked): returns the running RAID or Swarm. With none running, the result of the last PARTY turn.
+  - The progress (`progress`): the number of tasks (all, done, failed, cancelled, working, waiting). A RAID also has its stage (planning, PARTY SELECT, running, reviewing, merging) and what it waits for (PARTY SELECT, the MERGE TITAN). A Swarm has its AIs (working, resting, stalled) and the time left (with no time limit: the time so far).
+  - A RAID's tasks: status, worker, attempts, files, what each waits for, the review's result, why it failed.
+  - A Swarm's tasks: status and owner. A Swarm's AIs: state and usage.
+  - The BOSSes and choice cards you answered on the way.
+  - It counts the same way as the "Running" line of the TODO (one function counts both).
+- **`session_read`'s summary**: a RAID's or Swarm's turn comes with its result in numbers (tasks done, failed, left and in all, the merge and its files, the BOSSes answered). A running PARTY comes with the same progress as `party_read`.
+- **Stopping one task** (`party_cancel_task`, dangerous): stops one task of a running RAID (`{ id: "#5", task: "t2" }`). The tasks that wait for it stop too, and the worker's changes are not merged. As it can throw your work away, it is asked every time, in every mode (no ALWAYS, no ALL). The rules say to use it only when you asked for it. A Swarm's tasks belong to its AIs, so it refuses them (`session_tell` writes on the board, `session_stop` stops the whole turn).
+- **The report when it ends** (the rules): when a RAID or a Swarm ends, GameMaster writes to you in this order.
+  1. The result (done, partly done, not done) in one line
+  2. What was done (the tasks' titles and the files changed)
+  3. What was not done (failed or left tasks, and why)
+  4. How many BOSSes you answered on the way
+  5. What it used (each AI's usage %, from `usage_read`)
+  6. What to do next (one to three things)
+  - For a Swarm it never writes "done" even when every task ended: it writes "every task ended; whether the goal is met was not checked".
+  - What is left after it ends (a failed task to redo or not, a merge that did not happen, what the goal still lacks) goes into the TODO's "Later", with the session, when it writes that report.
 
 ## Splitting commits by job
 
@@ -174,6 +199,7 @@ On GameMaster's page, the right column's QUEST LOG gets the tabs "TODO | LOG". T
 - **Three groups**:
   - **Waiting for you** (automatic): what the sessions GameMaster made or watches wait for you to answer (the same source as `boss_list`): a BOSS, a prohibition warning, a choice card, PARTY SELECT, the review of the prohibition candidates, a skill's "Install the skill?", a LOOT not opened yet, a skill candidate, GameMaster's own BOSS and choice card. Each with what it is (the BOSS's name and tool and so on), the session's number and name, and the target. Also the questions GameMaster wrote down (marked `?`; tick one to mark it done). While waking is held and notices wait, "Waking is held (reason: …). Notices waiting: N" with "Read now" comes first (see "Notices: waking GameMaster" below).
   - **Running** (automatic): the sessions GameMaster made or watches whose turn runs (not the ones that wait for you): number, name, what it does now, how long (it counts every second).
+    - A RAID and a Swarm show a line of their progress instead of what they do now (a sword mark for a RAID, a bee for a Swarm). For example "RAID: 3/6 tasks done · 1 failed · waiting for MERGE", "SWARM: 4/7 tasks done · 3 AIs (1 resting) · 32 min left" ("12 min so far" with no time limit). One function counts it and `party_read`. It changes when a task ends, an AI rests or stops (not every second).
   - **Later** (GameMaster writes these): what was put off (for example "tomorrow: the Japanese post on X", "next version: the supporters' names in the credits"). With the session it is about, if any. Tick one to mark it done (press again to undo), × removes it. Done ones are dim, struck through, below the rest. Three days after being ticked they go.
 - **Press to go there** (Waiting for you, Running): an item that waits goes to its card in GameMaster's chat (made full if it was one line, and marked with a yellow frame for a moment). With no card in the chat, to its session. A running one goes to that session. On a phone this moves to the LOG page.
 - **Press to put it on the input** (Later, questions): pressing an item's words puts a "TODO tag" on GameMaster's input box. Nothing goes into the text box.
@@ -186,10 +212,17 @@ On GameMaster's page, the right column's QUEST LOG gets the tabs "TODO | LOG". T
   - The rules tell it: a "Later" tag means start that work now (in the way the words say, if any). A question's tag: the words answer that question (no words: ask it again). When the work is done, tick it with `todo_update`.
   - **On a phone**: the TODO is on the STATUS page. Pressing an item's words puts the tag on and moves to the LOG page, where the input is (the tag shows at once and can be sent as it is).
 - **Open the session**: a "Later" item or question with a session has a **↗** at the right of its row, which goes to that session (an item with no session has none).
+- **Working**: a "Later" item you sent as a tag becomes "working" on the server by itself (with the time it was sent; a question's tag does not).
+  - How it looks: its left line turns cyan, and a "▶ Working" tag shows right of its words. With a session tied to it: "▶ Working · #34", which goes to that session when pressed (as ↗ does). Its tooltip says "Working since 14:05". Only a done item is struck through.
+  - **↺**: puts it back (not started). The tied session stays. GameMaster's `todo_list` shows it too.
+  - Ticked, it is struck through as before and no longer working.
+  - `todo_update` has `working` (`true` working, `false` back) and `session` (the session doing it, `"#34"`; `""` unties it).
+  - The rules tell it: when it hands a tagged item's work to a session, tie that session with `todo_update` (an item it starts itself: `working: true`). When it is done, tick it.
+  - The page's call `PATCH /api/gm/todo/:id` also takes `{ working: false }` (put it back).
 - **GameMaster's tools** (not asked, as it is a note on your screen):
   - `todo_list`: the TODO's "Later" items and questions (the open ones first). Session names come as data.
   - `todo_add`: `{ kind: "later" | "ask", text, session? }`. text is one line (up to 300 characters). session is the session it is about (such as `#3`).
-  - `todo_update`: `{ id, done?, text?, remove? }`: done (`done: true`), undo (`false`), new text, remove (`remove: true`). What you tick on the page is done for GameMaster too.
+  - `todo_update`: `{ id, done?, working?, session?, text?, remove? }`: done (`done: true`), undo (`false`), working (`working: true`), back from working (`working: false`), tie the session doing it (`session: "#34"`), new text, remove (`remove: true`). What you tick or put back on the page is so for GameMaster too.
 - **Where it is kept**: one file, `gm-todo.json` in the data folder (beside `gm.json`). Not in GameMaster's own folder (so that its file tools cannot rewrite it directly: only its tools and your page change it). It stays after a server restart. Up to 100 items (past that, the oldest done ones go first).
 - **One list**: its rules say "what is put off and questions to you go in the TODO; `notes.md` is the history". When its conversation starts anew (the earlier one handed over), the TODO's open items go into the first text too.
 - The page uses `PATCH /api/gm/todo/:id` (`{ done }`) and `DELETE /api/gm/todo/:id`. A change reaches every open page with GameMaster's session.
@@ -284,6 +317,14 @@ When one of the following happens in a session GameMaster made or watches, GameM
 - It waits for a BOSS, a prohibition warning, a choice card or PARTY SELECT (the same one once only). One answered before GameMaster reads it is not delivered
 - A queued instruction could not start, and the queue stopped sending
 - A skill candidate was found (this alone does not wake it; it goes with the next notice). The chat shows a skill candidate card as soon as it arrives (see "Skill cards" above)
+- A RAID's or Swarm's problem (each once in a turn):
+  - A RAID task failed (its retries on other models failed too). A task you or GameMaster stopped gives no notice
+  - A RAID's merge failed (failed, a conflict, it touched files with uncommitted changes in the folder, the kernel stopped it)
+  - A Swarm task failed, a Swarm's merge failed
+  - A Swarm AI is stalled (it holds a task and does nothing on it, even after a reminder)
+  - No Swarm AI can work (each rests with its plan used up, or failed)
+  - A Swarm used 80% of its time limit (only with a time limit; a RAID has none)
+- When a RAID's or Swarm's turn ends, its notice comes with the result in numbers (tasks done, failed and left, the merge and its files, the BOSSes answered). GameMaster reads it and writes the report in the order above ("The report when it ends")
 
 Notices that come within 3 seconds are put together into one.
 

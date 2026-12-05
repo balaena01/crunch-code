@@ -154,9 +154,14 @@ export function noticeLine(x) {
     line = t(x.sub === 'error' ? 'gmaster.n.end.error' : 'gmaster.n.end.ok', v);
     // a character session (the studio): the pictures drawn, not drawn, and the count's differences
     const studio = x.studio ? [x.drawn && x.drawn.length ? t('gmaster.n.drew', { list: x.drawn.join(', ') }) : '', x.failed && x.failed.length ? t('gmaster.n.notDrawn', { list: x.failed.join(', ') }) : '', x.counted ? t('gmaster.n.count', { n: x.diffs || 0 }) : ''] : [];
-    const more = [x.min ? t('gmaster.n.min', { n: x.min }) : '', x.files ? t('gmaster.n.files', { n: x.files }) : '', ...studio].filter(Boolean);
+    // a RAID's or SWARM's turn: its result in numbers ("RAID: 3/4 タスクできた · 失敗 1 · マージ merged")
+    const p = x.pt;
+    const party = p ? [t('gmaster.n.pt', { kind: p.kind === 'swarm' ? 'SWARM' : 'RAID', done: p.done || 0, total: p.total || 0 }), p.failed ? t('gmaster.n.ptFailed', { n: p.failed }) : '', p.merge && p.merge !== 'none' ? t('gmaster.n.ptMerge', { status: p.merge }) : '', p.boss ? t('gmaster.n.ptBoss', { n: p.boss }) : ''] : [];
+    const more = [x.min ? t('gmaster.n.min', { n: x.min }) : '', x.files ? t('gmaster.n.files', { n: x.files }) : '', ...studio, ...party].filter(Boolean);
     if (more.length) line += ` (${more.join(' · ')})`;
   } else if (x.k === 'boss') line = t(`gmaster.n.boss.${['warning', 'card', 'party', 'review'].includes(x.sub) ? x.sub : 'approval'}`, v);
+  // a RAID's or SWARM's problem (server/gm/party.js): a failed task or merge, a stalled AI, no AI can work, 80 % of the time
+  else if (x.k === 'party') line = t(`gmaster.n.party.${['taskFailed', 'mergeFailed', 'stalled', 'allResting', 'limitNear'].includes(x.sub) ? x.sub : 'taskFailed'}`, { ...v, kind: x.pkind === 'swarm' ? 'SWARM' : 'RAID' });
   else if (x.k === 'held') line = t('gmaster.n.held', v);
   else if (x.k === 'skill') line = t('gmaster.n.skill', v);
   return line;
@@ -164,7 +169,7 @@ export function noticeLine(x) {
 export const noticeLines = (items) => (Array.isArray(items) ? items.map(noticeLine).filter(Boolean) : []);
 
 // a GameMaster tool's LOG line: what it did, in a few words ("指示を送った · #3")
-export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'boss_note', 'files_changed', 'commit_plan', 'workflows_list', 'folder_add', 'todo_list', 'todo_add', 'todo_update', 'server_restart', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image', 'character_create', 'character_set', 'character_run']);
+export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'boss_note', 'files_changed', 'commit_plan', 'workflows_list', 'party_read', 'party_cancel_task', 'folder_add', 'todo_list', 'todo_add', 'todo_update', 'server_restart', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image', 'character_create', 'character_set', 'character_run']);
 export function gmToolLabel(name, args) {
   if (!GM_TOOLS.has(name)) return null;
   let a = {};
@@ -180,7 +185,8 @@ export function gmToolLabel(name, args) {
   }
   // "#3" or "3" as the number; a session id by its first characters (the row's args say the rest)
   const raw = a.id != null ? String(a.id).trim() : '';
-  const target = /^#?\d+$/.test(raw) ? `#${raw.replace('#', '')}` : raw.slice(0, 6);
+  // (party_cancel_task: the task too, "RAID のタスクを止めた · #5 t2")
+  const target = `${/^#?\d+$/.test(raw) ? `#${raw.replace('#', '')}` : raw.slice(0, 6)}${name === 'party_cancel_task' && a.task ? ` ${String(a.task).slice(0, 8)}` : ''}`;
   // folder_read: the file it read ("読んだ · README.md")
   // commit_plan: the folder and how many commits ("コミットの分け方を作った · adhd_herness · 3")
   const plan = name === 'commit_plan' ? [String(a.folder || '').split(/[\\/]/).filter(Boolean).pop() || '', Array.isArray(a.commits) ? String(a.commits.length) : ''].filter(Boolean).join(' · ') : '';

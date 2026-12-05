@@ -23,6 +23,13 @@ const el = (tag, cls, text) => {
   if (text != null) e.textContent = text;
   return e;
 };
+// a time of day ("14:05"; another day: "12/04 14:05")
+const clockOf = (at) => {
+  if (!at) return '';
+  const d = new Date(at);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return new Date().toDateString() === d.toDateString() ? hm : `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${hm}`;
+};
 const clock = (ms) => {
   const s = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(s / 3600);
@@ -44,6 +51,22 @@ export function waitCount(hub) {
     if (s.lootDue && s.lootDue.amount > 0) n++;
   }
   return n;
+}
+
+// a running RAID's or SWARM's progress in one line, from its session's meta.party (server/gm/party.js partyProgress:
+// the same counts as GameMaster's party_read). It changes when a task ends or an AI rests, not every second.
+//   "RAID: 3/6 タスク終わり · 失敗 1 · MERGE 待ち" · "SWARM: 4/7 タスク終わり · AI 3 体（1 体休み）· 残り 32 分"
+export function partyLine(p) {
+  if (!p || typeof p !== 'object') return '';
+  const parts = [t(p.kind === 'swarm' ? 'gmaster.todo.party.swarm' : 'gmaster.todo.party.raid', { done: p.done || 0, total: p.total || 0 })];
+  if (p.failed) parts.push(t('gmaster.todo.party.failed', { n: p.failed }));
+  if (p.kind === 'swarm') {
+    parts.push(`${t('gmaster.todo.party.agents', { n: p.agents || 0 })}${p.resting ? t('gmaster.todo.party.resting', { n: p.resting }) : ''}`);
+    if (p.stalled) parts.push(t('gmaster.todo.party.stalled', { n: p.stalled }));
+    parts.push(p.leftMin != null ? t('gmaster.todo.party.left', { n: p.leftMin }) : t('gmaster.todo.party.elapsed', { n: p.elapsedMin || 0 }));
+  } else if (p.waits === 'select' || p.waits === 'merge') parts.push(t(`gmaster.todo.party.wait.${p.waits}`));
+  else if (p.stage === 'planning' || p.stage === 'reviewing') parts.push(t(`gmaster.todo.party.${p.stage}`));
+  return parts.join(' · ');
 }
 
 export class GmTodo {
@@ -184,7 +207,10 @@ export class GmTodo {
     root.appendChild(this.head(t('gmaster.todo.running'), run.length));
     if (!run.length) root.appendChild(el('p', 'todo-none', t('gmaster.todo.none.running')));
     for (const r of run) {
-      const row = this.row({ key: r.key, icon: 'play', what: `#${r.s.seq} ${r.s.title}`, who: '', text: r.s.activity || '', go: () => this.goSession(r.s.id) });
+      // (a RAID or SWARM: its progress in a line instead of what it does now)
+      const party = r.s.party ? partyLine(r.s.party) : '';
+      const row = this.row({ key: r.key, icon: r.s.party ? (r.s.party.kind === 'swarm' ? 'bee' : 'sword') : 'play', what: `#${r.s.seq} ${r.s.title}`, who: '', text: party || r.s.activity || '', go: () => this.goSession(r.s.id) });
+      if (r.s.party) row.dataset.party = r.s.party.kind;
       const time = el('span', 'todo-time', clock(Date.now() - r.start));
       time.dataset.start = String(r.start);
       row.appendChild(time);
@@ -246,7 +272,8 @@ export class GmTodo {
   // if any, opens with the ↗ beside it
   memo(x, isAsk) {
     const on = this.picked ? this.picked().has(x.id) : false;
-    const row = el('div', `todo-memo${x.done ? ' done' : ''}${isAsk ? ' ask' : ''}${on ? ' picked' : ''}`);
+    const working = !!x.working && !x.done;
+    const row = el('div', `todo-memo${x.done ? ' done' : ''}${isAsk ? ' ask' : ''}${on ? ' picked' : ''}${working ? ' working' : ''}`);
     const box = el('input', 'todo-tick');
     box.type = 'checkbox';
     box.checked = !!x.done;
@@ -260,9 +287,23 @@ export class GmTodo {
     words.setAttribute('aria-pressed', String(on));
     words.addEventListener('click', () => this.pickTodo && this.pickTodo({ id: x.id, kind: x.kind, text: x.text }));
     words.append(isAsk ? el('b', 'todo-q', '?') : '', x.text);
-    if (s) words.appendChild(el('small', 'todo-ses', ` #${s.seq} ${s.title}`));
+    if (s && !working) words.appendChild(el('small', 'todo-ses', ` #${s.seq} ${s.title}`));
     const parts = [box, words];
-    if (s) {
+    // working (sent as a tag, or GameMaster said so): "▶ 作業中 · #34", which opens its session like ↗; ↺ puts it back
+    if (working) {
+      const badge = el(s ? 'button' : 'span', 'todo-working', `▶ ${t('gmaster.todo.working')}${s ? ` · #${s.seq}` : ''}`);
+      badge.title = `${t('gmaster.todo.workingSince', { time: clockOf(x.workingAt) })}${s ? `\n${t('gmaster.todo.openSession', { n: s.seq, title: s.title })}` : ''}`;
+      if (s) {
+        badge.type = 'button';
+        badge.addEventListener('click', () => this.goSession(s.id));
+      }
+      const back = el('button', 'todo-unwork', '↺');
+      back.type = 'button';
+      back.title = t('gmaster.todo.unwork');
+      back.setAttribute('aria-label', back.title);
+      back.addEventListener('click', () => this.unwork(x));
+      parts.push(badge, back);
+    } else if (s) {
       const go = el('button', 'todo-go', '↗');
       go.type = 'button';
       go.title = t('gmaster.todo.openSession', { n: s.seq, title: s.title });
@@ -285,6 +326,15 @@ export class GmTodo {
     } catch (err) {
       if (this.toast) this.toast(t('gmaster.todo.failed', { error: err.message }));
       this.sync();
+    }
+  }
+
+  // a "working" item back to not started (the user changed their mind; GameMaster sees it in todo_list)
+  async unwork(x) {
+    try {
+      await api('PATCH', `/api/gm/todo/${x.id}`, { working: false });
+    } catch (err) {
+      if (this.toast) this.toast(t('gmaster.todo.failed', { error: err.message }));
     }
   }
 

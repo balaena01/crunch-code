@@ -27,13 +27,17 @@
 //   [gm-restart]       server_restart (when: idle; the user is asked first)
 //   [gm-send:<n>]      session_send to #n with no party (task="…"; rename="…": its title as well)
 //   [gm-todo-add]      todo_add kind=<later|ask> text="…" (session=<#n>); [gm-todo-list] todo_list;
-//   [gm-todo-done:<id>] todo_update done; [gm-todo-remove:<id>] todo_update remove
+//   [gm-todo-done:<id>] todo_update done; [gm-todo-remove:<id>] todo_update remove;
+//   [gm-todo-tie:<id>:<n>] todo_update working, with session #n
 //   [gm-folder-add]    folder_add of each path=<path> in the prompt; with "make", then a session_create there
 //                      (title "in the new folder")
 //   [gm-party]         a PARTY: with "list", workflows_list first (folder=<path>); then a session "party child"
 //                      (title="…") and the task "check the release" (task="…") with party { mode=<draft|auto|manual|
 //                      swarm|off>, workflow=<id> }. on=<n>: sent to session #n instead. via=create: the party given to
 //                      session_create, the task sent without one
+//   [gm-detail:<n>:<item>]   boss_detail of item <item> of #n (PARTY SELECT: its gate id)
+//   [gm-party-read:<n>]      party_read #n
+//   [gm-cancel:<n>:<task>]   party_cancel_task (the user is asked every time)
 //   TODO items on the prompt ("[Crunch Code: TODO picked by the user]")   its answer lists each (picked: <id> <kind>
 //                      <words>) and the words typed after them (typed: "…")
 //   a notice ("[Crunch Code → GameMaster]")   reads what each line names: session_read for an end, boss_list,
@@ -78,8 +82,10 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
   if (!said) emit({ type: 'text.delta', text: 'GameMaster (mock). ' });
   const mark = (re) => re.exec(prompt);
   // (held notices ride in front of the user's next prompt: its TODO and folder marks still act, as a model would)
-  if (notice && !/\[gm-(todo-|folder-add|send:|party\])/.test(prompt)) {
+  if (notice && !/\[gm-(todo-|folder-add|send:|party\]|party-read:|detail:|cancel:)/.test(prompt)) {
     for (const m of prompt.matchAll(/session_read (\S+?)\./g)) await call('session_read', { id: m[1] });
+    // a PARTY's problem: party_read once a session
+    for (const id of new Set([...prompt.matchAll(/party_read (\S+?);/g)].map((m) => m[1]))) await call('party_read', { id });
     if (/waits for the user/.test(prompt)) {
       const list = await call('boss_list');
       const items = /"item":"([^"]+)"/.exec(list.output);
@@ -118,6 +124,14 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
       const c = json(await call('session_create', { title: named || 'party child', permission: 'edit' }));
       if (c.id) await call('session_send', { id: c.id, text: task, party });
     }
+  } else if (mark(/\[gm-detail:(\d+):([a-z0-9-]+)\]/)) {
+    const m = mark(/\[gm-detail:(\d+):([a-z0-9-]+)\]/);
+    await call('boss_detail', { id: `#${m[1]}`, item: m[2] });
+  } else if (mark(/\[gm-party-read:(\d+)\]/)) {
+    await call('party_read', { id: `#${mark(/\[gm-party-read:(\d+)\]/)[1]}` });
+  } else if (mark(/\[gm-cancel:(\d+):([a-z0-9]+)\]/)) {
+    const m = mark(/\[gm-cancel:(\d+):([a-z0-9]+)\]/);
+    await call('party_cancel_task', { id: `#${m[1]}`, task: m[2] });
   } else if (mark(/\[gm-send:(\d+)\]/)) {
     // a task with no party (task="…")
     const rename = (prompt.match(/rename="([^"]{1,80})"/) || [])[1];
@@ -133,6 +147,9 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
     await call('todo_update', { id: mark(/\[gm-todo-done:(t[0-9a-f]{6})\]/)[1], done: true });
   } else if (mark(/\[gm-todo-remove:(t[0-9a-f]{6})\]/)) {
     await call('todo_update', { id: mark(/\[gm-todo-remove:(t[0-9a-f]{6})\]/)[1], remove: true });
+  } else if (mark(/\[gm-todo-tie:(t[0-9a-f]{6}):(\d+)\]/)) {
+    const m = mark(/\[gm-todo-tie:(t[0-9a-f]{6}):(\d+)\]/);
+    await call('todo_update', { id: m[1], session: `#${m[2]}`, working: true });
   } else if (mark(/\[gm-folder-add\]/)) {
     const paths = [...prompt.matchAll(/\bpath=(\S+)/g)].map((m) => m[1]);
     for (const p of paths) await call('folder_add', { path: p });

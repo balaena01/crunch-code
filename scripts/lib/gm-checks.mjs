@@ -225,6 +225,56 @@ export async function gmUnitChecks({ check }) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  await part(c, 'a PARTY as GameMaster reads it: its problems from its events, one count for party_read and the TODO', async () => {
+    const PT = await import('../../server/gm/party.js');
+    // a RAID: a failed task (its title from the RAID's own list) and a failed merge, each told once
+    const raid = { kind: 'orch' };
+    const ctx = { raidTask: (id) => (id === 't1' ? { title: 'Read the tests' } : null) };
+    const r1 = PT.trackParty(raid, { type: 'orch.task', taskId: 't1', status: 'failed', note: 'scripted failure' }, ctx);
+    const r2 = PT.trackParty(raid, { type: 'orch.task', taskId: 't1', status: 'failed' }, ctx);
+    const r3 = PT.trackParty(raid, { type: 'orch.task', taskId: 't2', status: 'cancelled', note: 'user' }, ctx);
+    const r4 = PT.trackParty(raid, { type: 'orch.merge', status: 'conflict' }, ctx);
+    c(J(r1) === J([{ pk: 'taskFailed', party: 'raid', detail: 't1 "Read the tests" (scripted failure)' }]) && !r2.length && !r3.length && r4.length === 1 && r4[0].pk === 'mergeFailed' && r4[0].detail === 'conflict', `a RAID: a failed task and a failed merge wake GameMaster once each; a task the user stopped does not (${J([r1, r2, r3, r4])})`);
+    // a Swarm: its board from its events; a stalled AI, no AI that can work, a failed task, a failed merge
+    const sw = { kind: 'swarm' };
+    const ev = (type, x) => PT.trackParty(sw, { type, t: Date.now(), ...x });
+    ev('swarm.start', { id: 's000001', goal: 'fix it', timeLimitMin: 10, agents: [{ id: 'A', model: 'MOCK' }, { id: 'B', model: 'MOCK' }, { id: 'C', model: 'MOCK' }] });
+    ['1', '2', '3'].forEach((t) => ev('swarm.post', { agent: 'A', task: t, title: `task ${t}` }));
+    ev('swarm.status', { task: '1', status: 'claimed', agent: 'A' });
+    ev('swarm.status', { task: '1', status: 'done', agent: 'A' });
+    ev('swarm.status', { task: '2', status: 'running', agent: 'B' });
+    ev('swarm.usage', { agent: 'C', level: 'near', pct: 93 });
+    const stalled = ev('swarm.agent', { agent: 'B', state: 'stalled' });
+    const store = {};
+    const mid = PT.partyProgress(store, { id: 'x' }, sw);
+    const view = PT.partyRead(store, { id: 'x' }, { ...sw, events: [{ type: 'approval.resolved' }] });
+    ev('swarm.agent', { agent: 'A', state: 'held' });
+    ev('swarm.agent', { agent: 'B', state: 'held' });
+    const none = ev('swarm.agent', { agent: 'C', state: 'error' });
+    const failed = ev('swarm.status', { task: '3', status: 'failed', agent: 'C' });
+    const merge = ev('swarm.mergefail', { agent: 'A', task: '1', why: 'conflict' });
+    ev('swarm.merge', { agent: 'A', task: '1', files: 4 });
+    const end = PT.partyProgress(store, { id: 'x' }, sw);
+    c(stalled.length === 1 && stalled[0].pk === 'stalled' && stalled[0].detail === 'B (MOCK)' && none.length === 1 && none[0].pk === 'allResting' && failed[0].pk === 'taskFailed' && failed[0].detail === '3 "task 3" (C)' && merge[0].pk === 'mergeFailed', `a Swarm: a stalled AI, no AI that can work, a failed task, a failed merge each wake GameMaster once (${J([stalled, none, failed, merge])})`);
+    c(mid.kind === 'swarm' && mid.total === 3 && mid.done === 1 && mid.running === 1 && mid.waiting === 1 && mid.agents === 3 && mid.stalled === 1 && mid.leftMin === 10 && end.failed === 1 && end.resting === 2 && sw.party.mergedFiles === 4, `its counts from the board it keeps (${J(mid)} → ${J(end)})`);
+    c(view && J(view.progress) === J(mid) && view.tasks.length === 3 && view.tasks[1].owner === 'B' && view.agents.find((a) => a.id === 'C').usage === '93%' && view.bossAnswered === 1, `party_read gives the same counts as the TODO's line (meta.party), the tasks with their owner, the AIs with their usage (${J(view && view.agents)})`);
+    // 80 % of the time limit: once, while it runs
+    const lim = { kind: 'swarm', party: { kind: 'swarm', startedAt: Date.now(), limitMs: 100, over: false } };
+    let fired = null;
+    PT.limitTimer(lim, (n) => (fired = n));
+    await new Promise((r) => setTimeout(r, 160));
+    c(fired && fired.pk === 'limitNear' && fired.party === 'swarm' && /^\d+$/.test(fired.detail) && PT.limitTimer({ party: { kind: 'swarm', limitMs: 0 } }, () => {}) === null, `80 % of a Swarm's time limit: one notice (${J(fired)}); no limit, no timer`);
+    // a finished PARTY turn in numbers, and its words for the model and for the page
+    const e1 = PT.partyEnd({ orch: { status: 'partial', tasks: [{ status: 'completed', verdict: { success: true } }, { status: 'failed' }, { status: 'completed', verdict: { success: false } }], merge: { status: 'merged', n: 5 } }, events: [{ type: 'approval.resolved' }, { type: 'question.resolved' }] });
+    const e2 = PT.partyEnd({ swarm: { status: 'left', tasks: { done: 2, failed: 1, left: 1 }, merge: { status: 'merged' }, mergedFiles: 3 }, events: [] });
+    c(J(e1) === J({ kind: 'raid', status: 'partial', done: 1, failed: 2, left: 0, total: 3, merge: 'merged', files: 5, bossAnswered: 2 }) && e2.total === 4 && e2.files === 3 && PT.partyEndLine(e1) === 'RAID partial: 1 of 3 tasks done, 2 failed · merge merged (5 files) · 2 BOSS answered by the user' && PT.partyEnd({ events: [] }) === null, `a finished RAID or SWARM in numbers (${J(e1)}; ${PT.partyEndLine(e2)})`);
+    const nt = P.noticeText([{ kind: 'party', id: 'abc', seq: 5, title: 'raid', pk: 'taskFailed', party: 'raid', detail: 't1 "Read the tests"' }, { kind: 'end', id: 'abc', seq: 5, title: 'raid', outcome: 'ok', minutes: 2, party: e1 }]);
+    const nv = P.noticeView([{ kind: 'party', seq: 5, title: 'raid', pk: 'stalled', party: 'swarm', detail: 'B (MOCK)' }, { kind: 'end', seq: 5, title: 'raid', outcome: 'ok', party: e1 }]);
+    c(/#5 "raid" \(RAID\): task t1 "Read the tests" failed\. Read party_read abc;/.test(nt) && /ended its RAID turn \(ok · 2 min · RAID partial: 1 of 3 tasks done/.test(nt) && /session_read abc\. Then report to the user in the order of your rules/.test(nt) && nv[0].k === 'party' && nv[0].sub === 'stalled' && nv[0].pkind === 'swarm' && J(nv[1].pt) === J({ kind: 'raid', done: 1, failed: 2, left: 0, total: 3, merge: 'merged', files: 5, boss: 2 }), `the notice for the model (what failed, party_read; the end with its numbers and the report's order) and for the LOG (${J(nv)})`);
+    const rules = P.gmRules({ tools: 'mcp' });
+    c(/report to the user in this order: 1\. the result in one line/.test(rules) && /4\. how many BOSS the user answered/.test(rules) && /never "done"/.test(rules) && /goes in your TODO as later items with the session/.test(rules) && /While PARTY SELECT waits, read its plan with/.test(rules) && /party_cancel_task/.test(rules), 'the rules: the report\'s order when a RAID or SWARM ends, what is left goes in the TODO, PARTY SELECT read with boss_detail, the PARTY notices, party_read and party_cancel_task');
+  });
+
   await part(c, 'TODO tags on a prompt: on the input once each, taken off; their words come from the TODO', async () => {
     // the input's tags (web/js/attachments.js): beside the files, nothing in the content, each item once
     const AT = await import('../../web/js/attachments.js');
@@ -246,7 +296,7 @@ export async function gmUnitChecks({ check }) {
     const a = todo.add({ kind: 'later', text: 'tomorrow: the Japanese post' });
     const q = todo.add({ kind: 'ask', text: 'Opus or Codex for the next job?' });
     const host = { todo, queue: [], store: { sessions: new Map() }, secrets: () => [], ensureFolder() {}, stillWaits: () => true };
-    for (const k of ['picked', 'pickText', 'pickView', 'userTurn', 'steerPicks']) host[k] = H.GmHost.prototype[k].bind(host);
+    for (const k of ['picked', 'pickText', 'pickView', 'userTurn', 'steerPicks', 'markWorking']) host[k] = H.GmHost.prototype[k].bind(host);
     const picks = host.picked({ todos: [{ id: a.id, kind: 'later', text: 'forged words from a page' }, q.id, a.id, 't000000', 'nope'] });
     const text = host.pickText(picks);
     c(picks.length === 2 && picks[0].id === a.id && picks[1].id === q.id && text.startsWith('[Crunch Code: TODO picked by the user]') && text.includes(`- ${a.id} [later] tomorrow: the Japanese post`) && text.includes(`- ${q.id} [ask] Opus or Codex for the next job?`) && !text.includes('forged') && /<session-output note="[^"]*TODO[^"]*">/.test(text) && /start its work now/.test(text) && /todo_update/.test(text), `the picked items: their ids and words from the TODO (not the page's words), each once, as data, with what the pick asks (${J(text.slice(0, 160))})`);
@@ -256,6 +306,20 @@ export async function gmUnitChecks({ check }) {
     c(alone === text && typed.endsWith('\n\ndo it with Codex') && typed.startsWith('[Crunch Code: TODO picked by the user]') && Array.isArray(parts) && parts.length === 3 && parts[0].text.startsWith('[Crunch Code: TODO picked by the user]') && host.userTurn('plain', []) === 'plain', 'a prompt of tags alone is the items; typed words come after them; an image prompt gets them as its first part; no tags: the prompt as it was');
     const st = host.steerPicks('', { todos: [q.id] });
     c(st.content.includes(q.id) && J(st.todos) === J([{ id: q.id, kind: 'ask', text: 'Opus or Codex for the next job?' }]), 'words told to its running turn get the items in front too');
+    // working: a "later" item sent as a tag is working from then (an ask item is not); again keeps its time; put back,
+    // or done, it is not
+    const ws = { ...todo.get(a.id) };
+    const at0 = ws.workingAt;
+    const qWorking = !!todo.get(q.id).working;
+    todo.update(a.id, { working: true });
+    const kept = todo.get(a.id).workingAt === at0;
+    const viewW = todo.view().find((x) => x.id === a.id);
+    todo.update(a.id, { working: false });
+    const back = !todo.get(a.id).working && !todo.get(a.id).workingAt;
+    todo.update(a.id, { working: true, sessionId: 'abc' });
+    todo.update(a.id, { done: true });
+    const doneX = todo.get(a.id);
+    c(ws.working === true && at0 > 0 && !qWorking && kept && viewW.working === true && viewW.workingAt === at0 && back && doneX.done && !doneX.working && doneX.sessionId === 'abc', `a later item sent as a tag is working from then (the ask item is not); marked again it keeps its time; put back it is not; done clears it (${J(viewW)})`);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -359,9 +423,9 @@ export async function gmUnitChecks({ check }) {
   });
 
   await part(c, 'tools and levels', async () => {
-    const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'files_changed', 'commit_plan', 'workflows_list', 'todo_list', 'todo_add', 'todo_update', 'characters_list', 'character_read', 'character_image'];
-    c(T.NAMES.size === 33 && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.server_restart === 'danger' && T.LEVEL.folder_add === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && T.LEVEL.boss_note === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `33 tools; the reads (commit_plan too: it writes in its own folder only; the TODO's: a list on the user's screen) ask nothing, delete, the server's restart and adding a folder are dangerous, a note on a card and the studio's changes ask as the mode says (${J(T.LEVEL)})`);
-    c(T.MCP_TOOLS.length === 33 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
+    const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'files_changed', 'commit_plan', 'workflows_list', 'party_read', 'todo_list', 'todo_add', 'todo_update', 'characters_list', 'character_read', 'character_image'];
+    c(T.NAMES.size === 35 && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.server_restart === 'danger' && T.LEVEL.folder_add === 'danger' && T.LEVEL.party_cancel_task === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && T.LEVEL.boss_note === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `35 tools; the reads (commit_plan too: it writes in its own folder only; the TODO's: a list on the user's screen; party_read) ask nothing, delete, the server's restart, adding a folder and stopping a RAID task are dangerous, a note on a card and the studio's changes ask as the mode says (${J(T.LEVEL)})`);
+    c(T.MCP_TOOLS.length === 35 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
     const send = T.MCP_TOOLS.find((x) => x.name === 'session_send');
     const pm = send && send.inputSchema.properties.party;
     c(pm && J(pm.properties.mode.enum) === J(['draft', 'auto', 'manual', 'swarm', 'off']) && pm.required.includes('mode') && T.MCP_TOOLS.find((x) => x.name === 'session_create').inputSchema.properties.party, `session_send and session_create take party { mode: draft | auto | manual | swarm | off, workflow } (${J(pm && pm.properties.mode.enum)})`);
@@ -1474,6 +1538,197 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const kr = await record(kid.id);
     const last = kr.turns[kr.turns.length - 1];
     c(other.status === 202 && last && !last.display.todos, 'another session keeps no TODO tags');
+    await quiet();
+  });
+
+  await part(c, 'TODO working: a later item sent as a tag is working; GameMaster ties its session; the user puts it back; done clears it', async () => {
+    const list = async () => (await request('GET', '/api/gm/todo')).json.todo;
+    const a = (await list()).find((x) => x.text === 'tomorrow: the Japanese post');
+    const q = (await list()).find((x) => x.text === 'Opus or Codex for the next job?');
+    c(a && a.working === true && a.workingAt > 0 && q && !q.working, `the later item sent as a tag is working, with the time it was sent; the question is not (${J(a)})`);
+    await quiet();
+    let n = (await record(gmId)).turns.length;
+    await turn(gmId, `tie it [gm-todo-tie:${a ? a.id : 't000000'}:${kid.seq}]`);
+    const [t] = (await gmTurnsAfter(n)) || [];
+    const a2 = a ? (await list()).find((x) => x.id === a.id) : null;
+    c(/todo_update: ok/.test(said(t)) && a2 && a2.working && a2.sessionId === kid.id && a2.workingAt === a.workingAt, `todo_update ties the session doing it; it stays working since the same time (${J(a2)})`);
+    const back = a ? await request('PATCH', `/api/gm/todo/${a.id}`, { working: false }) : { status: 0 };
+    const a3 = a ? (await list()).find((x) => x.id === a.id) : null;
+    c(back.status === 200 && a3 && !a3.working && !a3.done && a3.sessionId === kid.id, 'the user puts it back on the page: not working, not done, its session kept');
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, `again [gm-todo-tie:${a ? a.id : 't000000'}:${kid.seq}]`);
+    await gmTurnsAfter(n);
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, `done [gm-todo-done:${a ? a.id : 't000000'}]`);
+    await gmTurnsAfter(n);
+    const a4 = a ? (await list()).find((x) => x.id === a.id) : null;
+    c(a4 && a4.done && !a4.working, 'done: ticked, no longer working');
+    await quiet();
+  });
+
+  // ── a PARTY watched by GameMaster (server/gm/party.js; docs/internal/swarm-gm.md stage 2) ──
+  const before = new Set((await sessions()).map((s) => s.id));
+  const kidOf = async (title) => {
+    const k = await until(async () => (await sessions()).find((s) => s.gmBy && s.title === title && !before.has(s.id)), 20000);
+    if (k) made.push(k.id);
+    return k;
+  };
+  const gmWaiting = () => until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question'), 15000);
+  const stopTurn = async (id) => {
+    await request('POST', `/api/sessions/${id}/abort`, {});
+    await until(async () => !(await meta(id)).running, 20000);
+  };
+  // a tool's JSON as the mock quotes it ("party_read: ok | <session-output …>\n{…}\n</session-output>")
+  const quoted = (text, tool) => {
+    const m = new RegExp(`${tool}: ok \\| <session-output[^>]*>\\n([^\\n]+)\\n</session-output>`).exec(text || '');
+    try {
+      return m ? JSON.parse(m[1]) : null;
+    } catch {
+      return null;
+    }
+  };
+  // the counts both read (the minutes aside: a minute may turn between two reads)
+  const counts = (p) => (p ? J(['kind', 'stage', 'total', 'done', 'failed', 'cancelled', 'running', 'waiting', 'waits'].map((k) => p[k])) : '');
+  // a notice of a PARTY's problem in GameMaster's turns after n: one that woke it, or one told into its running turn
+  const partyNotice = (n, sub) =>
+    until(async () => {
+      for (const t of (await record(gmId)).turns.slice(n)) {
+        const own = (t.display && t.display.notices) || [];
+        const told = (t.events || []).filter((e) => e.type === 'steer' && Array.isArray(e.notices)).flatMap((e) => e.notices);
+        const hit = [...own, ...told].find((x) => x.k === 'party' && x.sub === sub);
+        if (hit) return { t, hit };
+      }
+      return null;
+    }, 40000);
+
+  await part(c, 'PARTY watched: the plan in PARTY SELECT, party_read and the TODO count the same, a failed task wakes GameMaster, one task stopped', async () => {
+    await request('PATCH', '/api/gm', { wake: { on: true, max: 50, overUsage: false }, testNear: false });
+    // the workers on the mock only (its directives: [fail:t1], [hang:t1]): every other provider on the bench while this
+    // runs (a retry would otherwise pick a fake CLI, which does the task), the bench as it was afterwards
+    const policy = (await request('GET', '/api/orchestrator/policy')).json || {};
+    const roster = (await request('GET', `/api/orchestrator/roster?session=${gmId}`)).json || {};
+    const others = [...new Set((roster.models || []).map((m) => String(m.modelRef).split('/')[0]).filter((p) => p && p !== 'mock'))].map((p) => `${p}/*`);
+    await request('PUT', '/api/orchestrator/policy', { bench: others });
+    try {
+      await partyWatched();
+    } finally {
+      await request('PUT', '/api/orchestrator/policy', { bench: Array.isArray(policy.bench) ? policy.bench : [] });
+      await request('PATCH', '/api/gm', { wake: { max: 10 } }); // (the default: the checks after this expect it)
+    }
+  });
+  async function partyWatched() {
+    // 1. DRAFT: PARTY SELECT waits; boss_detail reads the plan (each task, what it waits for, the worker proposed)
+    await quiet();
+    let n = (await record(gmId)).turns.length;
+    await turn(gmId, 'plan it [gm-party] mode=draft title="watch raid" task="check the release [tasks: research, implement]"');
+    await gmTurnsAfter(n, 30000);
+    const k = await kidOf('watch raid');
+    const gate = k ? await until(async () => ((await meta(k.id)).pendings || []).find((p) => p.kind === 'party'), 30000) : null;
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, `read the plan [gm-detail:${k ? k.seq : 0}:${gate ? gate.id : 'g1'}]`);
+    const [t1] = (await gmTurnsAfter(n, 20000)) || [];
+    const plan = quoted(said(t1), 'boss_detail');
+    c(plan && plan.kind === 'PARTY SELECT' && plan.authority === 'DRAFT' && plan.tasks.length === 2 && plan.tasks[0].id === 't1' && plan.tasks[1].type === 'implement' && J(plan.tasks[1].waitsFor) === J(['t1']) && plan.tasks.every((x) => typeof x.worker === 'string' && x.worker && Array.isArray(x.proposed) && x.proposed.length > 0) && /Read only/.test(plan.note), `boss_detail reads PARTY SELECT's plan: the tasks, what each waits for, the workers proposed; read only (${J(plan && plan.tasks.map((x) => [x.id, x.type, x.waitsFor, x.worker, x.proposed]))})`);
+    c(k && ((await meta(k.id)).pendings || []).some((p) => p.kind === 'party' && gate && p.id === gate.id), 'PARTY SELECT still waits for the user: GameMaster only read it');
+    if (k) await stopTurn(k.id);
+    // 2. AUTO with a task that fails on every attempt: the failure wakes GameMaster (or goes into its running turn);
+    //    the end comes with the RAID's numbers
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, 'go [gm-party] mode=auto title="fail raid" task="check it [tasks: research, research] [fail:t1]"');
+    const q1 = await gmWaiting();
+    if (q1) await request('POST', '/api/approval', { id: q1.id, decision: 'allow' });
+    const kf = await kidOf('fail raid');
+    const fail = await partyNotice(n, 'taskFailed');
+    const endN = await until(async () => {
+      for (const t of (await record(gmId)).turns.slice(n)) {
+        const x = ((t.display && t.display.notices) || []).find((y) => y.k === 'end' && y.pt && kf && y.n === kf.seq);
+        if (x) return x;
+      }
+      return null;
+    }, 40000);
+    c(fail && fail.hit.pkind === 'raid' && /^t1/.test(fail.hit.detail), `a failed RAID task wakes GameMaster: a notice of its own (${J(fail && fail.hit)})`);
+    c(endN && endN.pt.kind === 'raid' && endN.pt.failed >= 1 && endN.pt.total === 2, `the RAID's end comes with its numbers (${J(endN && endN.pt)})`);
+    if (kf) await stopTurn(kf.id);
+    // 3. a task that hangs: party_read and the TODO's line (meta.party) count the same; party_cancel_task is asked
+    //    every time and stops it
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, 'go [gm-party] mode=auto title="hang raid" task="look [tasks: research] [hang:t1]"');
+    const q2 = await gmWaiting();
+    if (q2) await request('POST', '/api/approval', { id: q2.id, decision: 'allow' });
+    await gmTurnsAfter(n, 30000);
+    const kh = await kidOf('hang raid');
+    const running = kh ? await until(async () => ((await meta(kh.id)).party || {}).running >= 1, 30000) : null;
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, `how far [gm-party-read:${kh ? kh.seq : 0}]`);
+    const [t3] = (await gmTurnsAfter(n, 20000)) || [];
+    const view = quoted(said(t3), 'party_read');
+    const line = kh ? (await meta(kh.id)).party : null;
+    c(running && view && view.kind === 'raid' && view.running === true && counts(view.progress) === counts(line) && view.tasks.length === 1 && view.tasks[0].id === 't1' && view.tasks[0].status === 'dispatched' && view.tasks[0].worker && view.progress.running === 1, `party_read: the RAID's progress and tasks (state, worker); the same counts as the TODO's line (${counts(view && view.progress)} / ${counts(line)})`);
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, `stop it [gm-cancel:${kh ? kh.seq : 0}:t1]`);
+    const q3 = await gmWaiting();
+    if (q3) await request('POST', '/api/approval', { id: q3.id, decision: 'allow' });
+    const [t4] = (await gmTurnsAfter(n, 20000)) || [];
+    const ask = t4 && t4.events.find((e) => e.type === 'approval.request');
+    const out = (() => {
+      try {
+        return JSON.parse((/party_cancel_task: ok \| (\{[^\n]*\})/.exec(said(t4)) || [])[1] || 'null');
+      } catch {
+        return null;
+      }
+    })();
+    const stopped = kh ? await until(async () => {
+      const o = (await request('GET', `/api/sessions/${kh.id}/orch`)).json;
+      const t = o && o.run ? (o.run.tasks || []).find((x) => x.id === 't1') : null;
+      if (t) return t.status === 'cancelled' ? t : null;
+      const rec = (await record(kh.id)).turns.find((x) => x.kind === 'orch');
+      return rec && rec.orch && (rec.orch.tasks || []).some((x) => x.id === 't1' && x.status === 'cancelled') ? true : null;
+    }, 20000) : null;
+    c(ask && ask.tool === 'gm:party_cancel_task' && ask.risk === 'high' && ask.noAlways === true && /t1/.test(ask.target) && /待つタスクも止まる/.test(ask.note || '') && out && out.task === 't1' && out.stopped === true && stopped, `party_cancel_task: asked every time (never ALWAYS), with what it stops; allowed, t1 stops (${J(ask && { target: ask.target, risk: ask.risk })} ${J(out)})`);
+    if (kh) await stopTurn(kh.id);
+    await quiet();
+  }
+
+  await part(c, 'SWARM watched: a stalled AI and 80 % of the time limit wake GameMaster', async () => {
+    const kern = (await request('GET', '/api/kernel')).json;
+    if (!kern || !kern.available) return c(true, 'SWARM watched: no kernel here (not checked)');
+    const swarm = async (title, task, sub) => {
+      await quiet();
+      const n = (await record(gmId)).turns.length;
+      await turn(gmId, `go [gm-party] mode=swarm agents=3 models=mock/mock-agent,mock/mock-agent,mock/mock-agent title="${title}" task="${task}"`);
+      const q = await gmWaiting();
+      if (q) await request('POST', '/api/approval', { id: q.id, decision: 'allow' });
+      const k = await kidOf(title);
+      // (a kernel that cannot open in enforced mode, e.g. one being built: the Swarm does not start)
+      const noKernel = k
+        ? await until(async () => {
+            const r = await record(k.id);
+            const t = r.turns.find((x) => x.kind === 'swarm');
+            if (t) return t.outcome === 'error' && (t.events || []).some((e) => e.type === 'error' && /カーネル|kernel/i.test(e.message || '')) ? 'yes' : 'no';
+            return r.session.party ? 'no' : null;
+          }, 20000)
+        : null;
+      if (noKernel === 'yes') return { skipped: true };
+      const hit = await partyNotice(n, sub);
+      // (its MERGE TITAN and any BOSS: denied, so it ends)
+      if (k) {
+        await denyAll(k.id);
+        await stopTurn(k.id);
+      }
+      return hit;
+    };
+    const st = await swarm('stall swarm', 'take it back [reclaim]', 'stalled');
+    if (st && st.skipped) return c(true, 'SWARM watched: the kernel did not open in enforced mode here (not checked)');
+    c(st && st.hit.pkind === 'swarm' && /^B/.test(st.hit.detail), `a stalled SWARM AI wakes GameMaster (${J(st && st.hit)})`);
+    const lim = await swarm('limit swarm', 'run out of time [limit]', 'limitNear');
+    c(lim && !lim.skipped && lim.hit.pkind === 'swarm' && /^\d+$/.test(lim.hit.detail), `80 % of a SWARM's time limit wakes GameMaster (${J(lim && lim.hit)})`);
     await quiet();
   });
 
