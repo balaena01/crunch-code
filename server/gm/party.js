@@ -46,7 +46,10 @@ export function trackParty(run, ev, ctx = {}) {
   if (!ev.type.startsWith('swarm.')) return out;
   // ── a Swarm: its board, from its events ──
   if (ev.type === 'swarm.start') {
-    run.party = { kind: 'swarm', id: ev.id || '', goal: short(ev.goal, 300), startedAt: ev.t || Date.now(), limitMs: limitOf(ev), tasks: new Map(), agents: new Map((ev.agents || []).map((a) => [a.id, { id: a.id, model: a.model || '', state: 'new', pct: null, near: false }])), mergedFiles: 0, over: false };
+    run.party = { kind: 'swarm', id: ev.id || '', goal: short(ev.goal, 300), startedAt: (ev.t || Date.now()) - (ev.usedMs || 0), limitMs: limitOf(ev), tasks: new Map(), agents: new Map((ev.agents || []).map((a) => [a.id, { id: a.id, model: a.model || '', state: 'new', pct: null, near: false }])), mergedFiles: 0, over: false };
+    run.party.limits = ev.limits || null;
+    run.party.turns = ev.turns || 0;
+    run.party.criteria = [];
     return out;
   }
   const p = run.party;
@@ -56,6 +59,9 @@ export function trackParty(run, ev, ctx = {}) {
     return p.agents.get(id);
   };
   switch (ev.type) {
+    case 'swarm.criteria':
+      p.criteria = ev.criteria;
+      break;
     case 'swarm.post':
       p.tasks.set(String(ev.task), { id: String(ev.task), title: short(ev.title, 120), status: 'todo', owner: null, by: ev.agent || null });
       break;
@@ -73,12 +79,16 @@ export function trackParty(run, ev, ctx = {}) {
     case 'swarm.agent': {
       const a = agent(ev.agent);
       a.state = ev.state;
+      if (ev.state === 'working') p.turns = ev.turns ?? p.turns + 1;
       if (ev.state === 'stalled') tell(`stalled:${ev.agent}`, 'stalled', `${ev.agent}${a.model ? ` (${a.model})` : ''}`, 'swarm');
       const all = [...p.agents.values()];
       // (no AI can work: each rests with its plan used up, or failed). detail: "resting or failed / all"
       if (all.length && all.every((x) => x.state === 'held' || x.state === 'error')) tell('allResting', 'allResting', `${all.length}/${all.length}`, 'swarm');
       break;
     }
+    case 'swarm.verifying':
+      p.turns = ev.turns;
+      break;
     case 'swarm.usage': {
       const a = agent(ev.agent);
       if (ev.pct != null) a.pct = Math.round(Number(ev.pct));
@@ -210,6 +220,9 @@ export function partyRead(store, s, run, modelLabel = (r) => r) {
     ...base,
     run: p.id,
     goal: p.goal,
+    limits: p.limits,
+    turns: p.turns,
+    criteria: p.criteria,
     tasks: [...p.tasks.values()].map((t) => ({ id: t.id, title: t.title, status: t.status, owner: t.owner || null, ...(t.doneBy ? { doneBy: t.doneBy } : {}) })),
     agents: [...p.agents.values()].map((a) => ({ id: a.id, model: a.model, state: a.state, usage: a.pct == null ? null : `${a.pct}%`, near: !!a.near })),
     mergedFiles: p.mergedFiles,
@@ -231,7 +244,7 @@ export function partyEnd(rec) {
     const w = rec.swarm;
     const tally = w.tasks || {};
     const total = (tally.done || 0) + (tally.failed || 0) + (tally.left || 0);
-    return { kind: 'swarm', status: w.status || rec.outcome || '', done: tally.done || 0, failed: tally.failed || 0, left: tally.left || 0, total, merge: (w.merge && w.merge.status) || 'none', ...(w.merge && w.merge.n != null ? { files: w.merge.n } : w.mergedFiles != null ? { files: w.mergedFiles } : {}), bossAnswered: answered(rec.events) };
+    return { kind: 'swarm', status: w.status || rec.outcome || '', done: tally.done || 0, failed: tally.failed || 0, left: tally.left || 0, total, merge: (w.merge && w.merge.status) || 'none', ...(w.merge && w.merge.n != null ? { files: w.merge.n } : w.mergedFiles != null ? { files: w.mergedFiles } : {}), bossAnswered: answered(rec.events), limits: w.limits || null, turns: w.turns ?? null, limitReason: w.limitReason || null, verification: w.verification || null };
   }
   return null;
 }
@@ -239,5 +252,5 @@ export function partyEnd(rec) {
 // the same in one line for the model: "RAID done: 3 of 4 tasks done, 1 failed · merge merged (12 files) · 2 BOSS answered"
 export function partyEndLine(e) {
   if (!e) return '';
-  return `${e.kind === 'raid' ? 'RAID' : 'SWARM'} ${e.status}: ${e.done} of ${e.total} task${e.total === 1 ? '' : 's'} done${e.failed ? `, ${e.failed} failed` : ''}${e.left ? `, ${e.left} left` : ''} · merge ${e.merge}${e.files != null ? ` (${e.files} file${e.files === 1 ? '' : 's'})` : ''}${e.bossAnswered ? ` · ${e.bossAnswered} BOSS answered by the user` : ''}`;
+  return `${e.kind === 'raid' ? 'RAID' : 'SWARM'} ${e.status}${e.limitReason ? ` (${e.limitReason} limit)` : ''}: ${e.done} of ${e.total} task${e.total === 1 ? '' : 's'} done${e.failed ? `, ${e.failed} failed` : ''}${e.left ? `, ${e.left} left` : ''} · merge ${e.merge}${e.files != null ? ` (${e.files} file${e.files === 1 ? '' : 's'})` : ''}${e.bossAnswered ? ` · ${e.bossAnswered} BOSS answered by the user` : ''}`;
 }

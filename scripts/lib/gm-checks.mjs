@@ -275,12 +275,28 @@ export async function gmUnitChecks({ check }) {
     // a finished PARTY turn in numbers, and its words for the model and for the page
     const e1 = PT.partyEnd({ orch: { status: 'partial', tasks: [{ status: 'completed', verdict: { success: true } }, { status: 'failed' }, { status: 'completed', verdict: { success: false } }], merge: { status: 'merged', n: 5 } }, events: [{ type: 'approval.resolved' }, { type: 'question.resolved' }] });
     const e2 = PT.partyEnd({ swarm: { status: 'left', tasks: { done: 2, failed: 1, left: 1 }, merge: { status: 'merged' }, mergedFiles: 3 }, events: [] });
+    const verification = { status: 'partial', results: [{ criterion: 'Output checked', verdict: 'unknown', evidence: 'No check output' }] };
+    const e3 = PT.partyEnd({ swarm: { status: 'limit', limitReason: 'turns', turns: 4, verification } });
+    c(e3.limitReason === 'turns' && e3.turns === 4 && J(e3.verification) === J(verification) && /SWARM limit \(turns limit\)/.test(PT.partyEndLine(e3)), 'party_read shares the completed Swarm limit and verification evidence with session_read');
     c(J(e1) === J({ kind: 'raid', status: 'partial', done: 1, failed: 2, left: 0, total: 3, merge: 'merged', files: 5, bossAnswered: 2 }) && e2.total === 4 && e2.files === 3 && PT.partyEndLine(e1) === 'RAID partial: 1 of 3 tasks done, 2 failed · merge merged (5 files) · 2 BOSS answered by the user' && PT.partyEnd({ events: [] }) === null, `a finished RAID or SWARM in numbers (${J(e1)}; ${PT.partyEndLine(e2)})`);
     const nt = P.noticeText([{ kind: 'party', id: 'abc', seq: 5, title: 'raid', pk: 'taskFailed', party: 'raid', detail: 't1 "Read the tests"' }, { kind: 'end', id: 'abc', seq: 5, title: 'raid', outcome: 'ok', minutes: 2, party: e1 }]);
     const nv = P.noticeView([{ kind: 'party', seq: 5, title: 'raid', pk: 'stalled', party: 'swarm', detail: 'B (MOCK)' }, { kind: 'end', seq: 5, title: 'raid', outcome: 'ok', party: e1 }]);
     c(/#5 "raid" \(RAID\): task t1 "Read the tests" failed\. Read party_read abc;/.test(nt) && /ended its RAID turn \(ok · 2 min · RAID partial: 1 of 3 tasks done/.test(nt) && /session_read abc\. Then report to the user in the order of your rules/.test(nt) && nv[0].k === 'party' && nv[0].sub === 'stalled' && nv[0].pkind === 'swarm' && J(nv[1].pt) === J({ kind: 'raid', done: 1, failed: 2, left: 0, total: 3, merge: 'merged', files: 5, boss: 2 }), `the notice for the model (what failed, party_read; the end with its numbers and the report's order) and for the LOG (${J(nv)})`);
     const rules = P.gmRules({ tools: 'mcp' });
-    c(/report to the user in this order: 1\. the result in one line/.test(rules) && /4\. how many BOSS the user answered/.test(rules) && /never "done"/.test(rules) && /goes in your TODO as later items with the session/.test(rules) && /While PARTY SELECT waits, read its plan with/.test(rules) && /party_cancel_task/.test(rules), 'the rules: the report\'s order when a RAID or SWARM ends, what is left goes in the TODO, PARTY SELECT read with boss_detail, the PARTY notices, party_read and party_cancel_task');
+    c(/swarmRecovery in sessions_list/.test(rules) && /choose Continue Swarm on the interrupted LOG card/.test(rules), 'GameMaster reads Swarm recovery and directs the user to the LOG card');
+    const interrupted = { id: 't1', kind: 'swarm', outcome: 'interrupted' };
+    const child = { id: 'fixture-sw', seq: 3, turns: [interrupted] };
+    const recovery = { status: 'interrupted', resumable: true, runId: 's000001', turnId: interrupted.id };
+    const api = T.handlers({
+      store: { sessions: new Map([[child.id, child]]), runs: new Map(), meta: () => ({ seq: child.seq, id: child.id }),
+        swarm: { recoveryOf: (_, turnId) => !turnId || turnId === interrupted.id ? recovery : null } },
+      gm: { id: 'fixture-gm' }, settings: {}, host: { watching: () => false },
+    });
+    const unpack = (answer) => JSON.parse(answer.output.split('\n')[1]);
+    const listed = unpack(await api.sessions_list());
+    const read = unpack(await api.party_read({ id: child.id }));
+    c(J(listed[0].swarmRecovery) === J(recovery) && J(read.last) === J(recovery) && read.running === false, 'sessions_list and party_read report the same interrupted Swarm and its eligibility');
+    c(/report to the user in this order: 1\. the result in one line/.test(rules) && /4\. how many BOSS the user answered/.test(rules) && /met means every checklist item was met/.test(rules) && /For partial, name the unmet or unknown items/.test(rules) && /For done, say all tasks finished and the goal was not checked/.test(rules) && /For limit, say which limit stopped/.test(rules) && /goes in your TODO as later items with the session/.test(rules) && /While PARTY SELECT waits, read its plan with/.test(rules) && /party_cancel_task/.test(rules), 'the rules: the report\'s order when a RAID or SWARM ends, what is left goes in the TODO, PARTY SELECT read with boss_detail, the PARTY notices, party_read and party_cancel_task');
   });
 
   await part(c, 'CI after a push: a push is seen in a command, GitHub remotes, a failed log cleaned, the notice', async () => {
@@ -1151,7 +1167,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     if (q) await request('POST', '/api/approval', { id: q.id, decision: 'deny' });
     const [t3] = (await gmTurnsAfter(n, 20000)) || [];
     const ev = t3 ? t3.events.find((e) => e.type === 'approval.request') : null;
-    c(ev && ev.tool === 'gm:session_send' && ev.risk === 'high' && /SWARM \(試用版\) ×2/.test(ev.target) && /^SWARM 出発/.test(ev.preview) && /目的: find why the build breaks and fix it/.test(ev.preview) && /AI: 2 体/.test(ev.preview) && /A: MOCK · MOCK AGENT（使用量 まだ読んでいない） ← リーダー/.test(ev.preview) && /B: MOCK · MOCK AGENT/.test(ev.preview) && /時間の上限: なし/.test(ev.preview) && /タスク数・ターン数の上限: なし/.test(ev.preview) && /場所: (git のブランチ|SAVE POINT)/.test(ev.preview) && Array.isArray(ev.list) && ev.list.length === 4 && ev.wrap === true && q && Array.isArray(q.list), `the SWARM departure card: the goal, each AI with its model and usage (A leads), the time limit, the limits, where; on the waiting item too (${J(ev && ev.list)})`);
+    c(ev && ev.tool === 'gm:session_send' && ev.risk === 'high' && /SWARM \(試用版\) ×2/.test(ev.target) && /^SWARM 出発/.test(ev.preview) && /目的: find why the build breaks and fix it/.test(ev.preview) && /AI: 2 体/.test(ev.preview) && /A: MOCK · MOCK AGENT（使用量 まだ読んでいない） ← リーダー/.test(ev.preview) && /B: MOCK · MOCK AGENT/.test(ev.preview) && /時間の上限: 60 分/.test(ev.preview) && /タスク数の上限: 30/.test(ev.preview) && /ターン合計の上限: 40/.test(ev.preview) && /場所: (git のブランチ|SAVE POINT)/.test(ev.preview) && Array.isArray(ev.list) && ev.list.length === 6 && ev.wrap === true && q && Array.isArray(q.list), `the SWARM departure card: the goal, each AI with its model and usage (A leads), the time limit, the limits, where; on the waiting item too (${J(ev && ev.list)})`);
     c(sw && (await record(sw.id)).turns.length === 0 && /session_send: refused \| The user refused/.test(said(t3)), 'refused on the card: nothing starts');
     // 4. the queue keeps the form it was sent with: a task without party (the lever off) waits behind a running turn;
     //    the user turns the lever on meanwhile; it still starts as a normal turn

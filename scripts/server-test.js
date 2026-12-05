@@ -4024,15 +4024,71 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
       `STOP ends the Swarm's turn: nothing merged, no worktree left; its AGENT LOG streamed live while it ran (${JSON.stringify({ end: end.status, outcome: streamEnd.outcome, live: live && live.evs.map((e) => e.type).slice(0, 6) })})`);
   }
 
-  // 10. the time limit (GUILD → SETTINGS; none by default): here a test limit of 1.5 s on [limit]
+  // 10. the three Swarm limits (GUILD → SETTINGS) and the reason in the report
   {
     const cfg = (await request('GET', '/api/orchestrator/config')).json;
     const bad = await request('PUT', '/api/orchestrator/config', { swarm: { agents: 9 } });
-    check(cfg && cfg.swarm && cfg.swarm.timeLimitMin === 0 && cfg.swarm.agents === 3 && bad.status === 400, `the Swarm has no time limit by default, and its settings are checked (${JSON.stringify(cfg && cfg.swarm)}, agents 9: ${bad.status})`);
+    check(cfg?.swarm?.timeLimitMin === 60 && cfg.swarm.taskLimit === 30 && cfg.swarm.turnLimit === 0 && cfg.swarm.agents === 3 && bad.status === 400, 'Swarm defaults to 60 minutes, 30 tasks and automatic turns; invalid settings are rejected');
     const S = await newSes('edit');
     done.push(S.id);
     const t = await swarmTurn(S.id, 'slow work [limit]');
-    check(endOf(t).status === 'limit' && (of(t, 'stream.end')[0] || {}).outcome === 'ok', `a time limit, when one is set, stops the Swarm and ends its turn (${JSON.stringify(endOf(t))})`);
+    const timeReport = of(t, 'text.delta').map((e) => e.text).join('');
+    check(endOf(t).status === 'limit' && endOf(t).limitReason === 'time' && endOf(t).limits?.turns === 60 && (of(t, 'stream.end')[0] || {}).outcome === 'ok' && /時間の上限|time limit/.test(timeReport), `the time limit stops ongoing work and is reported (${JSON.stringify(endOf(t))})`);
+    for (const [reason, settings, goal, count, pattern] of [
+      ['tasks', { taskLimit: 2 }, 'post work [task-cap]', (r) => of(r, 'swarm.post').length === 2, /タスク数の上限|task limit/],
+      ['turns', { taskLimit: 30, turnLimit: 1 }, 'run work [turn-cap]', (r) => of(r, 'swarm.agent').filter((e) => e.state === 'working').length === 1 && endOf(r).turns === 1, /ターン合計の上限|total turn limit/],
+    ]) {
+      try {
+        const saved = await request('PUT', '/api/orchestrator/config', { swarm: settings });
+        const W = await newSes('edit');
+        done.push(W.id);
+        const r = await swarmTurn(W.id, goal);
+        const end = endOf(r);
+        check(saved.status === 200 && end.status === 'limit' && end.limitReason === reason && count(r)
+          && (await lastTurn(W.id))?.swarm?.limitReason === reason && pattern.test(of(r, 'text.delta').map((e) => e.text).join('')),
+        `Swarm stops at the ${reason} limit, persists the reason, and reports it (${JSON.stringify(end)})`);
+      } finally {
+        await request('PUT', '/api/orchestrator/config', { swarm: cfg.swarm });
+      }
+    }
+  }
+
+  // 10a. a checklist, a read-only one-shot review and the result on the board and in the report
+  {
+    for (const [marker, status, verdicts] of [
+      ['met', 'met', 'met,met,met'],
+      ['partial', 'partial', 'met,unknown,unmet'],
+      ['unchecked', 'done', ''],
+    ]) {
+      const S = await newSes('edit');
+      done.push(S.id);
+      const r = await swarmTurn(S.id, `Record the outcome [goal-${marker}]`);
+      const rec = await lastTurn(S.id);
+      const end = endOf(r);
+      const checklist = of(r, 'swarm.criteria')[0]?.criteria;
+      const results = end.verification?.results || [];
+      const report = of(r, 'text.delta').map((e) => e.text).join('');
+      check(checklist?.length === 3 && rec?.events?.some((e) => e.type === 'swarm.criteria') && end.status === status &&
+        of(r, 'swarm.verifying').length === 1 && end.turns === of(r, 'swarm.agent').filter((e) => e.state === 'working').length + 1 &&
+        results.map((v) => v.verdict).join(',') === verdicts && JSON.stringify(rec.swarm?.verification) === JSON.stringify(end.verification) &&
+        (results.length ? results.every((v, i) => v.criterion === checklist[i] && report.includes(v.criterion) && report.includes(v.evidence)) : end.verification?.status === 'unchecked'),
+      `Swarm records and reports each check and its evidence (${status}: ${JSON.stringify(end.verification)})`);
+    }
+    const { verifySwarmGoal } = await import('../server/swarm/verification.js');
+    const ac = new AbortController();
+    const model = { provider: 'harness', harness: 'codex', model: 'mock-model' };
+    let calls = 0;
+    let readOnly = false;
+    const result = await verifySwarmGoal({
+      model, criteria: ['a', 'b', 'c'], goal: 'check only', tasks: [], diff: '', workspace: swWs, signal: ac.signal,
+      harnesses: { async runTurn(harness, opts) {
+        calls++;
+        readOnly = harness === model.harness && opts.model === model.model && opts.noTools === true &&
+          opts.resume === null && !opts.equipKit && await opts.approve({ tool: 'apply_patch' }) === 'deny';
+        opts.emit({ type: 'turn.end', messages: [{ content: 'invalid JSON' }] });
+      } },
+    });
+    check(readOnly && calls === 1 && result.status === 'unchecked', 'the verifier uses the leader model in a fresh turn with no tools, denies writes and does not retry an invalid response');
   }
 
   // 11. the number of agents and their models, per session (⚔ PARTY menu); what refuses to start
@@ -4181,8 +4237,8 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     const field = (text, k) => (text.match(new RegExp(`${k}=([^|]*)`)) || [])[1] || '';
     check(end.status === 'done' && end.tasks && end.tasks.done === 3 && end.merge && end.merge.status === 'merged' && ['claude.txt', 'codex.txt', 'mock.txt'].every((f) => fs.existsSync(path.join(swWs, f))) && (st.agents || []).map((a) => a.kind).join() === 'claude,codex,mock' && !of(t, 'approval.request').length,
       `Claude Code, Codex and the mock work in one Swarm: three tasks done and merged, no BOSS for the board's tools in FULL (${JSON.stringify({ end: end.status, tasks: end.tasks, merge: end.merge && end.merge.status, kinds: (st.agents || []).map((a) => a.kind), asks: of(t, 'approval.request').length })})`);
-    check(/swarm-mix/.test(aText) && field(aText, 'tools').trim() === '13' && field(aText, 'write1').trim() === 'denied' && /swarm_acquire/.test(field(aText, 'why1')) && field(aText, 'write2').trim() === 'ran' && field(aText, 'bash').trim() === 'ran' && new RegExp(`PORT=${ports[0]} PORTS=${ports[0]}-${ports[0] + 9} AGENT=A`).test(aText) && /hello A, C is here/.test(field(aText, 'note')),
-      `Claude Code as an agent: the board's 13 tools over MCP; a Write before swarm_acquire is denied by the hook with the reason, allowed after it; its Bash gets its ports and name; C's message reached it mid-turn on stdin (${aText.slice(0, 420)})`);
+    check(/swarm-mix/.test(aText) && field(aText, 'tools').trim() === '14' && field(aText, 'write1').trim() === 'denied' && /swarm_acquire/.test(field(aText, 'why1')) && field(aText, 'write2').trim() === 'ran' && field(aText, 'bash').trim() === 'ran' && new RegExp(`PORT=${ports[0]} PORTS=${ports[0]}-${ports[0] + 9} AGENT=A`).test(aText) && /hello A, C is here/.test(field(aText, 'note')),
+      `Claude Code as an agent: the board's 14 tools over MCP; a Write before swarm_acquire is denied by the hook with the reason, allowed after it; its Bash gets its ports and name; C's message reached it mid-turn on stdin (${aText.slice(0, 420)})`);
     check(/swarm-wake \| resume=fake-session-A/.test(aText) && /swarm-codex-wake \| resumed=true/.test(bText) && turnsOf(t, 'A').map((e) => e.why).join() === 'start,wake:remind' && turnsOf(t, 'B').map((e) => e.why).join() === 'start,wake:remind',
       `an agent that ended its turn holding a task is reminded, and Claude Code / Codex go on in their own session / thread (A ${turnsOf(t, 'A').map((e) => e.why)}, B ${turnsOf(t, 'B').map((e) => e.why)})`);
     check(/swarm-codex/.test(bText) && field(bText, 'asks').trim() === 'true' && field(bText, 'first').trim() === 'decline' && /swarm_acquire/.test(field(bText, 'steer')) && field(bText, 'second').trim() === 'accept' && field(bText, 'setToken').trim() === 'true' && field(bText, 'setPort').trim() === `"${ports[1]}"` && field(bText, 'setAgent').trim() === '"B"',
@@ -4474,6 +4530,96 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     // job 2 ends by itself (8 s; the record no longer named it, so nothing stopped it): the test waits for its id to go
     if (twoPid) for (let i = 0; i < 150 && alive(twoPid); i++) await sleep(100);
     done.push(S.id);
+  }
+  // 14. Replay a real interrupted Swarm, including its file branch and the budget already spent.
+  {
+    const gitFolder = makeRepo('swarm-restart-state').dir;
+    const spFolder = path.join(tmp, 'swarm-restart-savepoint');
+    fs.mkdirSync(spFolder, { recursive: true });
+    fs.writeFileSync(path.join(spFolder, 'README.md'), '# Resume SAVE POINT\n');
+    const fixtures = [];
+    for (const folder of [gitFolder, spFolder]) {
+      const S = await newSes('edit', { swarm: { agents: 2, models: [] } }, folder);
+      done.push(S.id);
+      const t = await swarmTurn(S.id, 'Continue only remaining work [resume-story]', { wait: false });
+      const file = () => path.join(dataDir, 'swarm', 'runs', idOf(t), 'kernel.jsonl');
+      let original;
+      for (let i = 0; i < 240; i++) {
+        if (idOf(t) && fs.existsSync(file())) {
+          const lines = fs.readFileSync(file(), 'utf8').trim().split('\n');
+          original = lines.slice(1).reverse().map((line) => JSON.parse(line)).find((row) => row.line === 'dump');
+          if (original?.res?.locks?.some((l) => l.key === 'fs:unfinished.txt')) break;
+        }
+        await sleep(100);
+      }
+      const agents = of(t, 'swarm.start')[0]?.agents || [];
+      check(original?.res?.tasks?.some((item) => item.status === 'done' && item.merged) &&
+        original.res.locks.some((l) => l.key === 'fs:unfinished.txt') && agents.length === 2, 'the interrupted fixture has one merged task and a live file lock');
+      const replay = await replayFile(file());
+      check(replay.moves > 6 && !replay.diffs.length && !replay.skipped, 'recorded live kernel answers, including the original dump, replay identically');
+      fixtures.push({ S, folder, file: file(), t, agents });
+    }
+    const old = server;
+    server = null;
+    const gone = new Promise((resolve) => old.once('exit', resolve));
+    old.kill('SIGKILL');
+    await gone;
+    await sleep(500);
+    await startServer();
+    for (const { S, folder, file, t, agents } of fixtures) {
+      const original = await lastTurn(S.id);
+      const route = `/api/sessions/${S.id}/swarm/resume`;
+      const read = async () => (await request('GET', `${route}?turn=${original.id}`)).json.recovery;
+      const available = await read();
+      check(original?.outcome === 'interrupted' && available?.resumable && available.tasks.done === 1, `interrupted Swarm is eligible for replay (${JSON.stringify(available)})`);
+      const saved = fs.readFileSync(file, 'utf8');
+      fs.appendFileSync(file, JSON.stringify({ line: 'dump', res: { ok: true, tasks: [], now: 0, locks: [] } }) + '\n');
+      try {
+        const mismatch = await read();
+        const rejected = await request('POST', route, { turn: original.id });
+        check(mismatch?.reason === 'replay' && rejected.status === 409, 'different replay answers remove the continuation and refuse the request');
+      } finally {
+        fs.writeFileSync(file, saved);
+      }
+      const extra = path.join(folder, 'changed-after-start.txt');
+      fs.writeFileSync(extra, 'folder changed');
+      try {
+        check((await read())?.reason === 'folder', 'changes in the user folder make a Swarm ineligible for continuation');
+      } finally {
+        fs.rmSync(extra);
+      }
+      const result = await request('POST', route, { turn: original.id });
+      const resumed = { evs: [] };
+      if (result.status === 202) {
+        await sse('GET', `/api/sessions/${S.id}/stream?from=0`, undefined, (event) => resumed.evs.push(event)).done;
+      }
+      const start = of(resumed, 'swarm.start')[0];
+      const end = endOf(resumed);
+      const resumedLog = start ? fs.readFileSync(path.join(dataDir, 'swarm', 'runs', start.id, 'kernel.jsonl'), 'utf8') : '';
+      const freshDone = of(resumed, 'swarm.status').filter((ev) => ev.status === 'done' && !ev.restored);
+      check(result.status === 202 && (await read())?.reason === 'continued' && start?.continuedFrom === idOf(t) &&
+        (start.agents || []).map((a) => a.model.ref).join() === agents.map((a) => a.model.ref).join() &&
+        freshDone.length === 1 && end.tasks?.done === 2 && end.status === 'met' && end.verification?.results?.length === 3 &&
+        end.turns > available?.turns && end.limits?.turns === available?.limits?.turns && /expire\\t/.test(resumedLog) &&
+        fs.existsSync(path.join(folder, 'first-result.txt')) && fs.existsSync(path.join(folder, 'goal-result.txt')) &&
+        !fs.existsSync(path.join(folder, 'unfinished.txt')),
+      `Swarm resumes in ${folder === spFolder ? 'a SAVE POINT' : 'Git'}, keeps completed work, expires the old lock, inherits the budget, and verifies the goal (${JSON.stringify({ status: result.status, end })})`);
+    }
+  }
+
+  // 15. A running Swarm stops when the kernel dies.
+  {
+    const S = await newSes('edit');
+    done.push(S.id);
+    const fault = path.join(dataDir, 'test-kernel-fault');
+    fs.writeFileSync(fault, 'after:9');
+    try {
+      const t = await swarmTurn(S.id, 'kernel stops while agents work');
+      check(of(t, 'swarm.agent').some((e) => e.state === 'working') && endOf(t).status === 'kernel-down' &&
+        (await lastTurn(S.id))?.swarm?.status === 'kernel-down', 'a kernel that dies during a Swarm ends it as kernel-down');
+    } finally {
+      fs.rmSync(fault, { force: true });
+    }
   }
   for (const id of done) await request('DELETE', `/api/sessions/${id}`);
 }

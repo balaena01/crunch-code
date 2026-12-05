@@ -1466,7 +1466,10 @@ class AssistantView {
         const kernel = ev.kernel;
         const verified = kernel ? t(Number.isInteger(kernel.theorems) ? 'orch.sw.kernelProofs' : 'orch.sw.kernel',
           { v: kernel.version || '?', n: kernel.theorems }) : '';
-        const place = [ev.branch ? t('orch.sw.branch', { branch: ev.branch }) : '', verified, ev.lease ? t('orch.sw.lease', { s: ev.lease }) : '', ev.timeLimitMin ? t('orch.sw.limit', { m: ev.timeLimitMin }) : t('orch.sw.noLimit')].filter(Boolean);
+        const place = [ev.branch ? t('orch.sw.branch', { branch: ev.branch }) : '', verified, ev.lease ? t('orch.sw.lease', { s: ev.lease }) : ''].filter(Boolean);
+        const time = ev.limits?.timeLimitMin ?? ev.timeLimitMin;
+        place.push(time ? t('orch.sw.limit', { m: time }) : t('orch.sw.noLimit'));
+        if (ev.limits) place.push(t('orch.sw.taskLimit', { n: ev.limits.tasks }), t('orch.sw.turnLimit', { n: ev.limits.turns }));
         card.querySelector('.sw-place').textContent = place.join(' · ');
         // a SAVE POINT (a folder that is not a git repository): what it is, in so many words (E-6)
         if (ev.place && ev.place.kind === 'savepoint') {
@@ -1485,6 +1488,13 @@ class AssistantView {
         this.push(card, 'swarm');
         return;
       }
+      case 'swarm.criteria':
+        this.swLine(t('orch.sw.criteria'), 'k-criteria', ev);
+        for (const [i, criterion] of (ev.criteria || []).entries()) this.swLine(`${i + 1}. ${criterion}`, 'k-criteria-item', ev);
+        return;
+      case 'swarm.verifying':
+        this.swLine(t('orch.sw.verifying'), 'k-verification', ev);
+        return;
       case 'swarm.agent': {
         const b = sw.chips.get(ev.agent);
         if (b) b.dataset.state = ev.state === 'error' && ev.again ? 'idle' : ev.state;
@@ -1578,7 +1588,18 @@ class AssistantView {
       case 'swarm.end': {
         const c = ev.counts || {};
         const k = ev.tasks || {};
-        this.swLine(`★ ${t('orch.sw.end', { status: t(`orch.sw.status.${ev.status}`), done: k.done || 0, failed: k.failed || 0, left: k.left || 0, moves: c.moves || 0, refused: c.refused || 0 })}`, `k-end s-${ev.status}`, ev);
+        const status = ev.status === 'limit' ? t(`orch.sw.limit.${ev.limitReason || 'time'}`) : t(`orch.sw.status.${ev.status}`);
+        this.swLine(`★ ${t('orch.sw.end', { status, done: k.done || 0, failed: k.failed || 0, left: k.left || 0, moves: c.moves || 0, refused: c.refused || 0 })}`, `k-end s-${ev.status}`, ev);
+        const verification = ev.verification;
+        if (ev.status === 'done') {
+          this.swLine(t(verification?.reason ? `orch.sw.unchecked.${verification.reason}` : 'orch.sw.unchecked.legacy'), 'k-verification', ev);
+        } else if (verification?.results?.length) {
+          this.swLine(t('orch.sw.verification'), 'k-verification', ev);
+          for (const check of verification.results) {
+            const verdict = t(`orch.sw.verdict.${check.verdict}`);
+            this.swLine(`${verdict} · ${check.criterion} — ${check.evidence}`, 'k-verification-item', ev);
+          }
+        }
         const m = ev.merge || {};
         // a SAVE POINT: its own line follows (savepoint.end)
         if (!m.savepoint && m.status && m.status !== 'none') this.swLine(this.swMergeText(m), `k-merge m-${m.status}`, ev);

@@ -9,13 +9,14 @@
 //   recover()                    after a restart: the worktrees of a Swarm that was cut off are removed
 import path from 'node:path';
 import { Swarm } from './run.js';
-import { loadAgentLog, loadSwarmRecord } from './events.js';
+import { loadAgentLog, loadSwarmRecord, writeSwarmRecord } from './events.js';
 import { recoverSwarms } from './files.js';
 import { SwarmTokens } from './mcp.js';
 import { listSavePoints, readMeta, publicMeta, restoreSavePoint, removeSavePoint, pruneSavePoints, recoverSavePoints, answerGate, isLive, SAVEPOINT_ID } from './savepoint.js';
 import { swarmConfig } from './run.js';
 import { sseHead, writeSSE, httpError } from '../sessions.js';
 import { scratchDirOf } from '../tools.js';
+import { inspectResume, interruptedSwarm } from './resume.js';
 
 const AGENT = /^[A-E]$/;
 const RUN = /^s[0-9a-f]{6}$/;
@@ -28,13 +29,16 @@ function keepAlive(res) {
 export class SwarmHost {
   // settings: the model registry; runner: server/index.js runTurn; config(): the orchestrator config (GUILD → SETTINGS)
   // mcpUrl: where Claude Code / Codex agents reach the board (POST /api/swarm/mcp, server/swarm/mcp.js)
-  constructor({ settings, runner, config, mcpUrl = '' }) {
+  constructor({ settings, runner, config, harnesses = null, mcpUrl = '' }) {
     this.settings = settings;
     this.runner = runner;
+    this.harnesses = harnesses;
     this.config = typeof config === 'function' ? config : () => ({});
     this.mcpUrl = mcpUrl;
     this.tokens = new SwarmTokens(); // each Claude Code / Codex agent's own token
     this.bySession = new Map();
+    this.resuming = new Set();
+    this.recovered = new Map(); // turn id → run id, also when the first LOG event had not been written yet
     this.recent = new Map(); // swarm id → Swarm, the last few (their AGENT LOGs are read from memory while they last)
   }
 
@@ -135,10 +139,48 @@ export class SwarmHost {
   // after a restart: the worktrees of a Swarm cut off go (and its background commands), its SAVE POINT is kept, and
   // the old SAVE POINTs go
   async recover() {
-    const runs = await recoverSwarms();
-    recoverSavePoints();
-    this.pruneSavePoints();
-    return runs;
+    this.recovering = (async () => {
+      const runs = await recoverSwarms();
+      for (const run of runs) {
+        if (run.turnId && run.ready) this.recovered.set(run.turnId, run.id);
+        if (!run.ready || !run.continuedFrom) continue;
+        const source = loadSwarmRecord(run.continuedFrom);
+        if (source?.sessionId === run.sessionId && !source.continuedBy) {
+          writeSwarmRecord(source.id, { ...source, continuedBy: run.id });
+        }
+      }
+      recoverSavePoints();
+      this.pruneSavePoints();
+      return runs;
+    })();
+    return this.recovering;
+  }
+
+  async recoveryOf(s, turnId = null) {
+    const turn = turnId ? s.turns.find((t) => t.id === turnId) : s.turns.at(-1);
+    if (!interruptedSwarm(turn)) return null;
+    await this.recovering;
+    return inspectResume(s, turn, this.settings, { runId: this.recovered.get(turn.id) });
+  }
+
+  async continueTurn(store, s, turnId, uiLang) {
+    if (store.runs.has(s.id) || this.resuming.has(s.id)) throw httpError(409, 'err.turnRunning');
+    this.resuming.add(s.id);
+    let resume;
+    let started = false;
+    try {
+      await this.recovering;
+      const turn = s.turns.find((t) => t.id === turnId);
+      resume = await inspectResume(s, turn, this.settings, { keepGate: true, runId: this.recovered.get(turnId) });
+      if (!resume.resumable) throw httpError(409, `err.swarm.resume.${resume.reason}`);
+      const goal = resume.record.goal;
+      const result = store.startTurn(s.id, { mode: 'swarm', content: goal, display: { text: goal } }, { uiLang, origin: 'swarm-resume', swarmResume: resume });
+      started = true;
+      return result;
+    } finally {
+      if (!started) resume?.gate?.close();
+      this.resuming.delete(s.id);
+    }
   }
 
   // ── the SAVE POINT check (a Swarm or a RAID in a folder that is not a git repository) ──

@@ -92,6 +92,7 @@ export class Gate {
     const p = this.k.send(line).then(
       (res) => {
         entry.res = res;
+        this.onRecord?.(entry);
         // a refusal, or a resource handed out that the kernel would not (two writers in one place)
         if (!res.ok || res.granted === false) {
           const r = { move: line.replace(/\t/g, ' '), error: res.error || 'busy', note };
@@ -130,6 +131,7 @@ export class Gate {
       throw new GateDown(err.message);
     }
     entry.res = res;
+    this.onRecord?.(entry);
     return res;
   }
 
