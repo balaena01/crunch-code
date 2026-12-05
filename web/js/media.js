@@ -1,5 +1,6 @@
 // Pictures in the LOG. When the agent writes, reads or generates an image file, or names one in its reply
-// (![alt](path) or `path.png`), a thumbnail appears under it; a click opens it large. Files come from the
+// (![alt](path), `path.png`, or a path in its text), a thumbnail appears under it; a click opens it large, with a
+// SAVE · SHARE button (and a phone's own long-press menu on the picture). Files come from the
 // server's /api/sessions/<id>/file route, which only hands out image files inside the session's own
 // folders (server/media.js). A picture a tool handed to the agent (a Read of an image file, an MCP tool's
 // picture, Codex's view_image) comes as the server's saved copy (server/tool-images.js), so a file outside the
@@ -37,13 +38,34 @@ export function imagesInArgs(args) {
   return [...new Set(out)];
 }
 
-// images a Markdown reply points at: ![alt](src) and `some/file.png`
+// the most pictures one reply shows (the paths it names after that are left as text)
+export const MAX_REPLY_IMAGES = 8;
+// a path written in the reply's text: a Windows path (C:\…, C:/…, \\server\…), an absolute or relative path, or a
+// file name, ending in .png .jpg .jpeg .gif .webp. It starts after a space, a bracket, a quote or a colon and ends
+// before a space, a closing bracket, a quote or the sentence's punctuation (a path with spaces only in `…`)
+const BARE_IMAGE = /(?:^|[\s(（「『"'：:=])((?:[A-Za-z]:[\\/]|\\\\)?[^\s"'`<>|*?()（）「」『』、。，]+\.(?:png|jpe?g|gif|webp))(?=$|[\s)）」』"'、。，,.;:!?])/gi;
+
+// images a reply points at: ![alt](src), `some/file.png`, and a path written in its text ("Made it:
+// C:\…\shot.png"), in that order, each once, MAX_REPLY_IMAGES at most. Not in a ``` block, never a URL (a picture on
+// the internet is never loaded). A path the server does not hand out (outside the session's folders) shows nothing
 export function imagesInMarkdown(src) {
+  const text = String(src);
   const out = [];
-  for (const m of String(src).matchAll(/!\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) out.push({ src: m[2], alt: m[1] });
-  for (const m of String(src).matchAll(/`([^`\n]+)`/g)) if (looksLikeImage(m[1])) out.push({ src: m[1].trim(), alt: '' });
+  for (const m of text.matchAll(/!\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) out.push({ src: m[2], alt: m[1] });
+  for (const m of text.matchAll(/`([^`\n]+)`/g)) if (looksLikeImage(m[1])) out.push({ src: m[1].trim(), alt: '' });
+  // the text without code blocks, inline code (both are not prose) and URLs: what is left is searched for paths
+  const prose = text
+    .replace(/^```[^\n]*\n[\s\S]*?(?:^```[^\n]*$|(?![\s\S]))/gm, '\n')
+    .replace(/`[^`\n]*`/g, ' ')
+    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ');
+  for (const m of prose.matchAll(BARE_IMAGE)) {
+    // words written right before a drive ("作りました:C:\…") are not part of the path
+    const drive = m[1].search(/[A-Za-z]:[\\/]/);
+    const p = drive > 0 ? m[1].slice(drive) : m[1];
+    if (looksLikeImage(p)) out.push({ src: p, alt: '' });
+  }
   const seen = new Set();
-  return out.filter((x) => (seen.has(x.src) ? false : seen.add(x.src)));
+  return out.filter((x) => (seen.has(x.src) ? false : seen.add(x.src))).slice(0, MAX_REPLY_IMAGES);
 }
 
 const fileUrl = (sid, p, v) => `/api/sessions/${encodeURIComponent(sid)}/file?path=${encodeURIComponent(p)}${v ? `&v=${v}` : ''}`;
@@ -88,6 +110,7 @@ export function addThumbs(after, sid, items, opts = {}) {
   let row = after.nextElementSibling && after.nextElementSibling.classList.contains('log-media') && after.nextElementSibling.forEl === after ? after.nextElementSibling : null;
   for (const it of items) {
     const src = typeof it === 'string' ? it : it.src;
+    if (row && row.seen.size >= MAX_REPLY_IMAGES) break; // a row of MAX_REPLY_IMAGES at most
     if (opts.seen) {
       if (opts.seen.has(src)) continue; // one picture once per reply (a tool wrote it, then the reply names it)
       opts.seen.add(src);
@@ -114,6 +137,69 @@ export function addThumbs(after, sid, items, opts = {}) {
     if (th) row.appendChild(th);
   }
   return row;
+}
+
+// the file name a saved picture gets: the name shown, with the picture's own extension when the name has none
+const SAVE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
+export function saveName(name, url) {
+  const base = String(name || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').trim().slice(0, 120) || 'image';
+  if (SAVE_EXT.test(base)) return base;
+  let ext = '';
+  try {
+    const u = new URL(url, 'http://x/');
+    const m = (u.searchParams.get('path') || u.pathname).match(SAVE_EXT);
+    if (m) ext = m[0];
+  } catch {
+    /* a data: URL: below */
+  }
+  const d = /^data:image\/(png|jpe?g|gif|webp|bmp|avif)/i.exec(String(url));
+  if (!ext && d) ext = `.${d[1].toLowerCase() === 'jpeg' ? 'jpg' : d[1].toLowerCase()}`;
+  return base + (ext || '.png');
+}
+
+// SAVE · SHARE in the viewer. A phone shares the file (Web Share with a file: iPhone's share sheet has "Save Image",
+// Android's has its apps); where that is not there (a page over plain http on the LAN, an older browser) it opens the
+// picture in a new tab, where a long press saves it. A computer downloads it. On a phone the file is fetched when
+// the viewer opens, so the share starts inside the press: iPhone's Safari refuses a share that comes after a wait.
+// The phone's own long-press menu on the picture works too (style.css lets it through).
+function saveButton(url, name, touch) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'lb-save chip';
+  b.innerHTML = `${ic('disk')} `;
+  b.append(t('main.media.save'));
+  b.title = t(touch ? 'main.media.saveTouch' : 'main.media.saveMouse');
+  const fileName = saveName(name, url);
+  let file = null;
+  let blobUrl = '';
+  if (touch) {
+    fetch(url)
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((blob) => {
+        if (!blob) return;
+        file = new File([blob], fileName, { type: blob.type || 'image/png' });
+        if (String(url).startsWith('data:')) blobUrl = URL.createObjectURL(blob); // a new tab does not open data: URLs
+      })
+      .catch(() => {});
+  }
+  b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (touch) {
+      if (file && typeof navigator.share === 'function' && navigator.canShare && navigator.canShare({ files: [file] })) {
+        navigator.share({ files: [file], title: fileName }).catch(() => {}); // closed without choosing: nothing
+        return;
+      }
+      window.open(blobUrl || url, '_blank', 'noopener');
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  });
+  return b;
 }
 
 // the picture, large, over everything, with its own zoom (the page itself never needs to be zoomed):
@@ -144,7 +230,8 @@ export function lightbox(url, name) {
   const hint = t(touch ? 'main.media.zoomTouch' : 'main.media.zoomMouse');
   cap.textContent = `${name} · ${hint}`;
   img.onload = () => (cap.textContent = `${name} · ${img.naturalWidth}×${img.naturalHeight} · ${hint}`);
-  box.append(stage, shut, cap);
+  const save = saveButton(url, name, touch);
+  box.append(stage, save, shut, cap);
 
   // the view: scale k around the picture's centre, then moved by (x, y)
   let k = 1;

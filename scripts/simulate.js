@@ -1479,6 +1479,29 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   const mathInCode = md('```\n$x^2$ and \\(y\\)\n```');
   check(!mathInCode.includes('md-math') && mathInCode.includes('<code>$x^2$ and \\(y\\)</code>'), `code: "$…$" inside a block is code, not a formula (${mathInCode})`);
 }
+// the pictures a reply names (media.js imagesInMarkdown): ![](…), `…`, and a path in its text; not in code blocks,
+// never a URL, eight at most; the file name a saved picture gets (saveName)
+{
+  const { imagesInMarkdown: pics, saveName, MAX_REPLY_IMAGES } = await import('../web/js/media.js');
+  const srcs = (s) => pics(s).map((x) => x.src);
+  const cases = [
+    ['作りました: C:\\Users\\me\\.crunch-code\\scratch\\abc\\release-v0.1.0-ja.png', ['C:\\Users\\me\\.crunch-code\\scratch\\abc\\release-v0.1.0-ja.png']],
+    ['作りました:C:/work/out/a.webp。', ['C:/work/out/a.webp']],
+    ['See out/shot.png.', ['out/shot.png']],
+    ['Saved (art/front.jpeg) and ./b.gif, then x.JPG!', ['art/front.jpeg', './b.gif', 'x.JPG']],
+    ['![alt](art/a.png) and `docs/b.png`', ['art/a.png', 'docs/b.png']],
+    ['「画像は shots/phone.png」', ['shots/phone.png']],
+  ];
+  const wrong = cases.filter(([s, want]) => JSON.stringify(srcs(s)) !== JSON.stringify(want));
+  check(!wrong.length, `reply pictures: paths in the text, Windows and relative (${wrong.map(([s, w]) => `${JSON.stringify(s)} → ${JSON.stringify(srcs(s))} (want ${JSON.stringify(w)})`).join(' · ') || 'ok'})`);
+  const none = ['https://example.com/a.png and http://x.y/b.jpg', '```\nls out/\nout/shot.png\n```', 'notes.txt, a.svg, b.tiff, c.bmp.exe', 'the .png format'];
+  const leaked = none.filter((s) => srcs(s).length);
+  check(!leaked.length, `reply pictures: no URL, nothing in a code block, no other extension (${leaked.map((s) => `${JSON.stringify(s)} → ${JSON.stringify(srcs(s))}`).join(' · ') || 'ok'})`);
+  const many = Array.from({ length: 12 }, (_, i) => `p${i}.png`).join(' ');
+  check(pics(many).length === MAX_REPLY_IMAGES && MAX_REPLY_IMAGES === 8, `reply pictures: ${MAX_REPLY_IMAGES} at most (${pics(many).length})`);
+  const names = [saveName('shot.png', '/x'), saveName('スクショ', '/api/sessions/ab/file?path=out%2Fa.webp'), saveName('a/b:c', 'data:image/jpeg;base64,AAAA'), saveName('', '/x')];
+  check(JSON.stringify(names) === JSON.stringify(['shot.png', 'スクショ.webp', 'a_b_c.jpg', 'image.png']), `saved file names keep or get the picture's extension (${names.join(' · ')})`);
+}
 check(maxActive < 700, `audio voice budget exceeded in party mode: ${maxActive} active sources`);
 check(fx.rockets.length === 0 && fx.stars.length === 0 && fx.bolts.length === 0 && fx.queue.length === 0, 'fx styles left objects behind after the party RAID');
 

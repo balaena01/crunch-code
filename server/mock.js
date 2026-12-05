@@ -280,6 +280,19 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     return;
   }
 
+  // "[say]" in the prompt: the text after it is the answer, word for word, streamed like any answer (tests and the
+  // screen: a reply that names picture paths the test made, web/js/media.js)
+  const say = /\[say\]\s*([\s\S]+)$/.exec(prompt);
+  if (say) {
+    emit({ type: 'step.start', step: 1 });
+    await prefill(1);
+    await stream('text.delta', say[1], 120);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 1 });
+    emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+    return;
+  }
+
   // a skill session's words (server/skills/smith.js) name the draft folder: answered below, before anything else
   // reads them (they say "prohibitions" too)
   const smithDir = (/^- Draft folder: (.+?) — /m.exec(prompt) || /Fix them in (.+?) \(and /.exec(prompt) || /\(Change the draft in (.+?) and /.exec(prompt) || [])[1];

@@ -51,7 +51,7 @@ web/
   js/markdown.js    LOG の Markdown（全部エスケープしてから、コードブロック・見出し・リスト・表・太字・数式・http(s) のリンクなどだけを HTML に戻す。ほかの HTML は出さない）。リンクは新しいタブで開く（noopener noreferrer）。コードブロックには「コピー」のボタン（ページに 1 つのクリックの受け手。clipboard API、なければ隠したテキスト欄と copy の命令、だめならコードを選択）。数式は Temml で MathML にする（数式のあるメッセージが来たときに初めて読み込む）
   vendor/temml/     Temml 0.14.0（LaTeX → MathML、MIT。LICENSE 付き）。取り直しは `node scripts/fetch-temml.mjs`（npm の配布物を落とし、sha512 を確かめてから書く。版とハッシュはスクリプトの先頭）
   js/attachments.js ファイル・画像の添付
-  js/media.js       LOG に出る画像（小さな絵・拡大表示）
+  js/media.js       LOG に出る画像（小さな絵・拡大表示・「保存・共有」）。返答の ![](…)・`…`・文の中のパスを拾う（1 つの返答で 8 枚まで）。画像は GET /api/sessions/:id/file から（server/media.js resolveImage: セッションのフォルダとそのセッションの scratch、データフォルダの中はデータフォルダを含まない入口だけ、鍵のファイルの形は断る）
   js/split.js       パソコンの LOG と右の列の間の仕切り（ドラッグは離したときに幅を変える、ダブルクリックと Enter で元の幅、←・→。幅は localStorage の adhd-herness:sideWidth、右の列 300 px・LOG 360 px より狭くしない。main.grid の大きさを ResizeObserver で見て合わせ直す）
   js/voice.js       音声入力（Web Speech API ＋ マイクの音量）
   js/theater.js     SKILL CAST の舞台の演目

@@ -40,6 +40,7 @@ import { questionUnitChecks, questionServerChecks, questionRestartPrepare, quest
 import { gmUnitChecks, gmServerChecks, gmRestartChecks, gmStats } from './lib/gm-checks.mjs';
 import { restartChecks, restartStats } from './lib/restart-checks.mjs';
 import { updateChecks, updateStats } from './lib/update-checks.mjs';
+import { mediaChecks } from './lib/media-checks.mjs';
 import { openAIProviderChecks } from './lib/openai-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1904,6 +1905,8 @@ check(repoint.status === 200 && repoint.json.workspace === tmp, 'an empty sessio
   check(gone.status === 404, `a missing picture is a 404 (got ${gone.status})`);
   const evil = await rawGet(`/api/sessions/${C2.json.id}/file?path=art/pic.png`, { Host: 'evil.example:80' });
   check(evil.status === 421, `the picture route keeps the Host guard (got ${evil.status})`);
+  // the session's scratch, a work folder that holds the data folder, key files, junctions, sizes (lib/media-checks.mjs)
+  await mediaChecks({ check, request, rawGet, tmp, dataDir, sid: C2.json.id });
 }
 const lockedWs = await request('PATCH', `/api/sessions/${A.id}`, { workspace: path.join(tmp, 'proj-b') });
 check(lockedWs.status === 409, `a session that has worked keeps its folder (got ${lockedWs.status})`);
