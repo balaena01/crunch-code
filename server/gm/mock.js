@@ -66,7 +66,13 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
   const call = async (name, args = {}) => {
     const id = `gm${++n}`;
     emit({ type: 'tool.call', id, name, args: JSON.stringify(args) });
-    const r = byName.has(name) ? await byName.get(name).run(args) : { ok: false, summary: 'unknown', output: `no tool ${name}` };
+    // (a tool that throws answers with its words, as in our loop and over MCP: a question nobody answered, AskTimeout)
+    let r;
+    try {
+      r = byName.has(name) ? await byName.get(name).run(args) : { ok: false, summary: 'unknown', output: `no tool ${name}` };
+    } catch (err) {
+      r = { ok: false, summary: 'error', output: `${name} failed: ${String((err && err.message) || err)}` };
+    }
     const pics = Array.isArray(r.images) ? r.images.map((p) => p && p.path).filter(Boolean) : [];
     emit({ type: 'tool.result', id, ok: r.ok, summary: r.summary, output: String(r.output).slice(0, 4000), ms: 5, ...(pics.length ? { images: pics } : {}) });
     lines.push(`${name}: ${r.ok ? 'ok' : 'refused'} | ${String(r.output)}`);

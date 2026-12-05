@@ -64,23 +64,34 @@ export async function lastCommitTimes(root, files) {
 }
 
 // ── change blocks ───────────────────────────────────────────────────────
-// git diff -U0 → [{ oldStart, oldLen, newStart, newLen, del: [lines], add: [lines], noNl }]; a binary file → null
+// git diff -U0 → [{ oldStart, oldLen, newStart, newLen, del: [lines], add: [lines], endOld, endNew }]; a binary file
+// → null. endOld / endNew: the block holds the file's last line, which has no line end in HEAD / now ("\ No newline at
+// end of file" after its - / + lines)
 export function parseHunks(out) {
   const hunks = [];
   let cur = null;
+  let last = '';
   let binary = false;
   for (const l of String(out).split('\n')) {
     const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(l);
     if (m) {
       cur = { oldStart: Number(m[1]), oldLen: m[2] == null ? 1 : Number(m[2]), newStart: Number(m[3]), newLen: m[4] == null ? 1 : Number(m[4]), del: [], add: [] };
       hunks.push(cur);
+      last = '';
       continue;
     }
     if (/^Binary files .* differ$/.test(l) || l.startsWith('GIT binary patch')) binary = true;
     if (!cur) continue;
-    if (l.startsWith('-')) cur.del.push(l.slice(1));
-    else if (l.startsWith('+')) cur.add.push(l.slice(1));
-    else if (l.startsWith('\\')) cur.noNl = true;
+    if (l.startsWith('-')) {
+      cur.del.push(l.slice(1));
+      last = '-';
+    } else if (l.startsWith('+')) {
+      cur.add.push(l.slice(1));
+      last = '+';
+    } else if (l.startsWith('\\')) {
+      if (last === '-') cur.endOld = true;
+      else if (last === '+') cur.endNew = true;
+    }
   }
   return binary ? null : hunks;
 }
@@ -244,7 +255,9 @@ export async function makePlan(root, commits, dir) {
     const headBuf = inHead ? await git(root, ['show', `HEAD:${file}`], { encoding: 'buffer' }) : null;
     let nowBuf = null;
     if (f.c.status !== 'D') nowBuf = await storedOf(root, file, crlf);
-    if (!f.hunks) {
+    // taken whole: a new, deleted or binary file, or a changed one taken as "all" (as files_changed says for a file with
+    // too many blocks to list): HEAD's content before its commit, the content now from it on
+    if (!f.hunks || f.all) {
       states.set(file, Array.from({ length: N + 1 }, (_, k) => (k >= f.all ? nowBuf : headBuf)));
       if (f.all && nowBuf) {
         const want = String(await git(root, ['hash-object', '--', file])).trim();
@@ -269,7 +282,11 @@ export async function makePlan(root, commits, dir) {
     const text = headBuf.toString('utf8');
     const eol = text.endsWith('\n');
     const old = (eol ? text.slice(0, -1) : text).split('\n');
-    if (f.hunks.some((h) => h.noNl)) throw err(`${file}: its last line has no line end: take it whole in one commit, or commit it by hand.`);
+    // a file whose last line has no line end (in HEAD, now, or both): the block that holds that line decides it. Taken,
+    // the file ends as it does now; not taken, as in HEAD. That block goes whole (or not at all)
+    const endAt = f.hunks.findIndex((h) => h.endOld || h.endNew);
+    if (endAt >= 0 && segsOf[endAt].length > 1) throw err(`${file}: block ${endAt} holds the file's last line, which has no line end: take block ${endAt} whole.`);
+    const eolAt = (k) => (endAt < 0 ? eol : segsOf[endAt][0].step <= k ? !f.hunks[endAt].endNew : !f.hunks[endAt].endOld);
     const at = (k) => {
       const out = [];
       let pos = 0;
@@ -286,7 +303,7 @@ export async function makePlan(root, commits, dir) {
         pos = start + h.oldLen;
       });
       out.push(...old.slice(pos));
-      return Buffer.from(out.join('\n') + (eol ? '\n' : ''), 'utf8');
+      return Buffer.from(out.join('\n') + (eolAt(k) ? '\n' : ''), 'utf8');
     };
     const st = Array.from({ length: N + 1 }, (_, k) => at(k));
     if (!st[0].equals(headBuf)) throw err(`${file}: could not read its blocks back to HEAD: commit it by hand.`);
@@ -336,7 +353,7 @@ export async function makePlan(root, commits, dir) {
   // the blocks each commit takes, and those none takes, in short
   const label = (file, pick) => {
     const f = files.get(file);
-    if (!f.hunks) return `${file} (all)`;
+    if (!f.hunks || f.all) return `${file} (all)`;
     const ns = [];
     f.hunks.forEach((h, n) => {
       for (const s of f.segs.get(n) || []) if (pick(s.step)) ns.push(s.whole ? String(n) : `${n}:${s.from}-${s.to}`);
@@ -348,7 +365,7 @@ export async function makePlan(root, commits, dir) {
   for (const c of status) {
     const f = files.get(c.file);
     if (!f) left.push(`${c.file} (all)`);
-    else if (f.hunks) {
+    else if (f.hunks && !f.all) {
       const ns = [];
       f.hunks.forEach((h, n) => {
         const segs = f.segs.get(n) || [];
