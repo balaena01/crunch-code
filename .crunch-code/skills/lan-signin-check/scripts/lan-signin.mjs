@@ -118,9 +118,12 @@ const runNode = (args, env = {}) =>
     p.on('close', (code) => resolve({ code, so, se }));
   });
 
-const post = (port, p) =>
-  new Promise((resolve, reject) => {
-    const r = http.request({ host: '127.0.0.1', port, path: p, method: 'POST', headers: { 'Content-Type': 'application/json' } }, (res) => {
+// a POST from this PC carries the page pass, as from the page (the repository's scripts/lib/page-pass.mjs)
+const post = async (port, p) => {
+  const pp = await import(pathToFileURL(path.join(o.repo, 'scripts', 'lib', 'page-pass.mjs')).href);
+  const pass = await pp.passFor(port);
+  return new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port, path: p, method: 'POST', headers: { 'Content-Type': 'application/json', ...pp.passHeaders(pass) } }, (res) => {
       let b = '';
       res.on('data', (c) => (b += c));
       res.on('end', () => {
@@ -134,6 +137,7 @@ const post = (port, p) =>
     r.on('error', reject);
     r.end('{}');
   });
+};
 
 // ── 1. checks ──
 if (o.only.includes('checks')) {

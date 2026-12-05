@@ -34,6 +34,8 @@ import { diagnosticsUnitChecks, diagnosticsServerChecks } from './lib/diagnostic
 import { keyFileUnitChecks, keysServerChecks } from './lib/keys-checks.mjs';
 import { permUnitChecks } from './lib/perm-checks.mjs';
 import { signinUnitChecks, signinServerChecks } from './lib/signin-checks.mjs';
+import { passFor, forgetPass, passHeaders, changes } from './lib/page-pass.mjs';
+import { passUnitChecks, passServerChecks, passRestartPrepare, passRestartChecks } from './lib/pass-checks.mjs';
 import { questionUnitChecks, questionServerChecks, questionRestartPrepare, questionRestartChecks, questionStats } from './lib/question-checks.mjs';
 import { gmUnitChecks, gmServerChecks, gmRestartChecks, gmStats } from './lib/gm-checks.mjs';
 import { restartChecks, restartStats } from './lib/restart-checks.mjs';
@@ -479,6 +481,9 @@ if (!record) {
   // the LAN sign-in: where a request comes from, the token, its cookie, the waits, the token file kept from the AI
   // (scripts/lib/signin-checks.mjs)
   await signinUnitChecks({ check });
+  // the page pass: who gets one, cookie and header together, its secret kept across restarts and from the AI, which
+  // requests need one (scripts/lib/pass-checks.mjs)
+  await passUnitChecks({ check });
   check((await requestApproval({ id: 'c5', tool: 'run_command', emit, scope: 'unit-always', mode: 'read', details: { risk: 'high' } })) === 'deny', 'READ mode refuses it');
   {
     // a card's answer (the card of another session, the BOSS QUEUE): allow / deny only, and never for a high-risk
@@ -775,10 +780,19 @@ function rawGet(pathname, headers = {}) {
   });
 }
 
-function request(method, pathname, body, headers = {}) {
+// every change carries the page pass, as from the page (server/pass.js; scripts/lib/page-pass.mjs). A pass the server
+// refuses (a server started on another data folder) is asked for again, once
+async function request(method, pathname, body, headers = {}) {
+  const r = await requestOnce(method, pathname, body, headers, changes(method) ? await passFor(PORT) : null);
+  if (r.status !== 403 || !r.json || r.json.pass !== 'needed' || !changes(method)) return r;
+  forgetPass(PORT);
+  return requestOnce(method, pathname, body, headers, await passFor(PORT));
+}
+function requestOnce(method, pathname, body, headers, pass) {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? null : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
-    const h = { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...headers };
+    const { Cookie: cookie, ...rest } = headers;
+    const h = { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...passHeaders(pass, cookie || ''), ...rest };
     const req = http.request({ host: '127.0.0.1', port: PORT, path: pathname, method, headers: h }, (res) => {
       res.setEncoding('utf8');
       let buf = '';
@@ -798,12 +812,13 @@ function request(method, pathname, body, headers = {}) {
   });
 }
 
-// open an SSE stream (GET or POST); resolves `done` when the server ends it
+// open an SSE stream (GET or POST: a POST carries the page pass); resolves `done` when the server ends it
 function sse(method, pathname, body, onEvent) {
   let req;
-  const done = new Promise((resolve, reject) => {
+  let closed = false;
+  const done = (async () => (changes(method) ? passFor(PORT) : null))().then((pass) => new Promise((resolve, reject) => {
     const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
-    req = http.request({ host: '127.0.0.1', port: PORT, path: pathname, method, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {} }, (res) => {
+    req = http.request({ host: '127.0.0.1', port: PORT, path: pathname, method, headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...passHeaders(pass) } }, (res) => {
       res.setEncoding('utf8');
       let buf = '';
       res.on('data', (chunk) => {
@@ -820,8 +835,15 @@ function sse(method, pathname, body, onEvent) {
     });
     req.on('error', (e) => (e.code === 'ECONNRESET' ? resolve(0) : reject(e)));
     req.end(data || undefined);
-  });
-  return { done, close: () => req.destroy() };
+    if (closed) req.destroy();
+  }));
+  return {
+    done,
+    close: () => {
+      closed = true;
+      if (req) req.destroy();
+    },
+  };
 }
 
 // the prohibition suggestions on a new session's first prompt are off for every section but their own (7g turns
@@ -2548,6 +2570,9 @@ await keysServerChecks({ check, request, sessionTurn, said, sleep, tmp });
 // ── 7m. the LAN sign-in: its own server opened to the LAN, asked from 127.0.0.1 and from this PC's LAN address
 // (scripts/lib/signin-checks.mjs) ──
 await signinServerChecks({ check });
+// ── 7m. the page pass: a change without it (curl, Node's http) is refused; only the page's fetch gets one
+// (scripts/lib/pass-checks.mjs) ──
+await passServerChecks({ check, port: PORT, dataDir });
 // ── 7m. the choice cards: a card from the mock, Claude Code and Codex, answered from the LOG or the input box (scripts/lib/question-checks.mjs) ──
 await questionServerChecks({ check, request, sse, sleep, tmp });
 // ── 7n. GameMaster: the session that runs the other sessions (scripts/lib/gm-checks.mjs) ──
@@ -2795,12 +2820,15 @@ check(statesOf(B.id).includes('blocked'), 'B should be blocked on an approval be
 const inflightMark = await inflightRestartPrepare({ check, request, sleep, tmp, dataDir });
 // a fourth session whose choice card waits when the server stops (scripts/lib/question-checks.mjs)
 const questionMark = await questionRestartPrepare({ request, sleep, tmp });
+// a page left open holds its pass while the server restarts (scripts/lib/pass-checks.mjs)
+const passMark = await passRestartPrepare({ port: PORT });
 await sleep(1700); // let the debounced save land
 feedStream.close();
 closeRunning.st.close();
 await stopServer();
 check(fs.readdirSync(path.join(dataDir, 'sessions')).filter((f) => f.endsWith('.json')).length >= 2, 'sessions should be saved under the data dir');
 await startServer();
+await passRestartChecks(passMark, { check, port: PORT });
 const after = (await request('GET', `/api/sessions/${B.id}`)).json;
 check(after && after.session.state === 'error' && after.session.summaryKey === 'interrupted' && after.turns[after.turns.length - 1].outcome === 'interrupted', `a turn cut off by a restart comes back as interrupted (got ${after && after.session.state})`);
 {

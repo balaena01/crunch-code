@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { keeper, startServer, portAnswers } from './testserver.mjs';
+import { passFor, passHeaders, changes } from './page-pass.mjs';
 
 const J = (v) => JSON.stringify(v);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -50,11 +51,13 @@ export async function updateChecks({ check, root }) {
   await new Promise((r) => fake.listen(0, '127.0.0.1', r));
   const URL_ = `http://127.0.0.1:${fake.address().port}/latest.json`;
   const latest = (version) => ({ version, date: '2030-01-02', notes: { ja: ['一行目', '二行目'], en: ['line one', 'line two'] }, url: 'https://crunchcode.app/changelog' });
-  // a POST always carries JSON (the server refuses one without: server/index.js guard)
-  const req = (method, p, body = method === 'POST' ? {} : undefined) =>
-    new Promise((resolve) => {
+  // a POST always carries JSON (the server refuses one without: server/index.js guard); a change carries the page pass,
+  // as from the page (scripts/lib/page-pass.mjs)
+  const req = async (method, p, body = method === 'POST' ? {} : undefined) => {
+    const pass = changes(method) ? await passFor(PORT).catch(() => null) : null;
+    return new Promise((resolve) => {
       const data = body ? Buffer.from(J(body)) : null;
-      const r = http.request({ host: '127.0.0.1', port: PORT, path: p, method, timeout: 15000, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {} }, (res) => {
+      const r = http.request({ host: '127.0.0.1', port: PORT, path: p, method, timeout: 15000, headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...passHeaders(pass) } }, (res) => {
         let t = '';
         res.on('data', (x) => (t += x));
         res.on('end', () => {
@@ -71,6 +74,7 @@ export async function updateChecks({ check, root }) {
       r.on('timeout', () => r.destroy());
       r.end(data || undefined);
     });
+  };
   const until = async (fn, ms) => {
     for (let i = 0; i < ms / 100; i++) {
       const v = await fn();
@@ -106,7 +110,7 @@ export async function updateChecks({ check, root }) {
   };
   let server = null;
   const start = async (w, env) => {
-    server = await startServer({ root, world: w, port: PORT, keep, env: { CRUNCH_TEST_HOOKS: '1', ...env } });
+    server =await startServer({ root, world: w, port: PORT, keep, env: { CRUNCH_TEST_HOOKS: '1', ...env } });
   };
   const stop = async () => {
     if (server) await keep.stopAndWait(server.pid);

@@ -42,7 +42,7 @@ const DATA_SHOWN = (DATA_DIR === home || DATA_DIR.startsWith(`${home}${path.sep}
 export const BUILTINS = [
   { id: 'builtin:prohibitions', builtin: true, enabled: true, text: 'Do not edit the prohibitions file .crunch-code/prohibitions.json.', commands: [], paths: ['.crunch-code/prohibitions.json', '.crunch/prohibitions.json'], reads: false },
   { id: 'builtin:instructions', builtin: true, enabled: true, text: 'Do not edit AGENTS.md or CLAUDE.md.', commands: [], paths: ['AGENTS.md', 'CLAUDE.md'], reads: false },
-  { id: 'builtin:keys', builtin: true, enabled: true, text: `Do not read, write, copy or delete Crunch Code's key files in ${DATA_SHOWN}: ${KEY_FILES.join(', ')} (API keys, the notification key, equipment tokens, browser logins, the LAN sign-in token).`, commands: [], paths: [], reads: true, shown: KEY_FILES.map((k) => `${DATA_SHOWN}/${k}`) },
+  { id: 'builtin:keys', builtin: true, enabled: true, text: `Do not read, write, copy or delete Crunch Code's key files in ${DATA_SHOWN}: ${KEY_FILES.join(', ')} (API keys, the notification key, equipment tokens, browser logins, the LAN sign-in token, the page pass's secret).`, commands: [], paths: [], reads: true, shown: KEY_FILES.map((k) => `${DATA_SHOWN}/${k}`) },
   { id: 'builtin:skills', builtin: true, enabled: true, text: `Do not write, delete or rename anything in the user's own skills folder ${DATA_SHOWN}/skills (reading the skills and running their scripts is fine).`, commands: [], paths: [], reads: false, shown: [`${DATA_SHOWN}/skills/`, `${DATA_SHOWN}/skill-links/`] },
 ];
 

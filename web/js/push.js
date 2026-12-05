@@ -2,7 +2,7 @@
 // Turned on per device in OPTIONS → ALERTS. A device that is looking at the app tells the server so
 // (presence), and gets no push while it does. On iPhone this works in the app added to the home screen
 // (iOS 16.4+), and the permission prompt has to come straight from a tap.
-import { api } from './api.js';
+import { api, getPass, passHeader } from './api.js';
 
 const ID_KEY = 'crunch:push-id';
 const myId = () => {
@@ -97,10 +97,15 @@ export async function disablePush() {
 
 export const thisDevice = () => myId();
 
+// keepalive: it still goes when the page is closing. Right after the page opens it waits for the page pass first
+// (api.js getPass: a change without it is refused)
 function sendPresence() {
   const id = myId();
   if (!id) return;
-  fetch('/api/push/presence', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, visible: document.visibilityState === 'visible' }), keepalive: true }).catch(() => {});
+  const visible = document.visibilityState === 'visible';
+  const send = () => fetch('/api/push/presence', { method: 'POST', headers: { 'Content-Type': 'application/json', ...passHeader() }, body: JSON.stringify({ id, visible }), keepalive: true }).catch(() => {});
+  if (passHeader()['X-Crunch-Pass']) send();
+  else getPass().then(send);
 }
 
 // "I am on screen" while the app is visible (every 25 s), and "gone" when it is hidden

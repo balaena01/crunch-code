@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { keeper, startServer, portAnswers } from './testserver.mjs';
+import { passFor, passHeaders, changes } from './page-pass.mjs';
 
 const J = (v) => JSON.stringify(v);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -31,10 +32,13 @@ export async function restartChecks({ check, root }) {
   const world = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-restart-'));
   keep.dirs.add(world);
   const pids = new Set();
-  const req = (method, p, body, headers = {}) =>
-    new Promise((resolve) => {
+  // a change carries the page pass, as from the page (scripts/lib/page-pass.mjs; the data folder's secret stays across
+  // the restart, so the same pass works on the new server)
+  const req = async (method, p, body, headers = {}) => {
+    const pass = changes(method) ? await passFor(PORT).catch(() => null) : null;
+    return new Promise((resolve) => {
       const data = body ? Buffer.from(JSON.stringify(body)) : null;
-      const r = http.request({ host: '127.0.0.1', port: PORT, path: p, method, timeout: 5000, headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...headers } }, (res) => {
+      const r = http.request({ host: '127.0.0.1', port: PORT, path: p, method, timeout: 5000, headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...passHeaders(pass), ...headers } }, (res) => {
         let t = '';
         res.on('data', (x) => (t += x));
         res.on('end', () => {
@@ -51,6 +55,7 @@ export async function restartChecks({ check, root }) {
       r.on('timeout', () => r.destroy());
       r.end(data || undefined);
     });
+  };
   const alive = (pid) => {
     try {
       process.kill(pid, 0);

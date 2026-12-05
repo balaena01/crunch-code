@@ -32,6 +32,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './lib/cdp.mjs';
 import { fakeAcpAgents } from './lib/testserver.mjs';
+import { passFor, passHeaders, changes } from './lib/page-pass.mjs';
 import { encodePNG, blank } from '../server/characters/png.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -83,10 +84,12 @@ const finish = (code) =>
   })());
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => finish(130));
 
-const api = (method, p, body) =>
-  new Promise((resolve, reject) => {
+// a change carries the page pass, as from the page (lib/page-pass.mjs)
+const api = async (method, p, body) => {
+  const pass = changes(method) ? await passFor(PORT) : null;
+  return new Promise((resolve, reject) => {
     const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
-    const req = http.request({ host: '127.0.0.1', port: PORT, path: p, method, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {} }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port: PORT, path: p, method, headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...passHeaders(pass) } }, (res) => {
       let b = '';
       res.setEncoding('utf8');
       res.on('data', (c) => (b += c));
@@ -101,6 +104,7 @@ const api = (method, p, body) =>
     req.on('error', reject);
     req.end(data || undefined);
   });
+};
 
 try {
   for (let i = 0; i < 80; i++) {

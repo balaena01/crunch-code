@@ -36,6 +36,7 @@ import { MAX_SHARE_BYTES } from './characters/share.js';
 import { Push } from './push.js';
 import { TailnetGate } from './tailnet.js';
 import { SignIn, whereFrom } from './signin.js';
+import { PagePass, needsPass } from './pass.js';
 import { RUN_ID } from './orchestrator/runlog.js';
 import { Equipments, EQUIP_IMAGE_DIR } from './equipments/index.js';
 import { findEquipment } from './equipments/forge.js';
@@ -1477,6 +1478,9 @@ const signin = new SignIn({ dataDir: DATA_DIR });
 // the sign-in page's language: the app's own header, else the browser's first language (ja, otherwise en)
 const pageLang = (req) => (req.headers['x-crunch-lang'] ? reqLang(req) : /^\s*ja\b/i.test(String(req.headers['accept-language'] || '')) ? 'ja' : 'en');
 const SIGNIN_PATHS = (p) => p === '/signin' || p === '/api/signout' || p === '/api/signin' || p.startsWith('/api/signin/');
+// the page pass (server/pass.js): every change through the API comes from Crunch Code's own page, never from another
+// program on this PC (a command an AI runs answering its own BOSS)
+const pagePass = new PagePass({ dataDir: DATA_DIR });
 
 const server = http.createServer(async (req, res) => {
   const blocked = guard(req) || (await tailnet.check(req).catch(() => [503, 'could not check the Tailscale user']));
@@ -1496,6 +1500,19 @@ const server = http.createServer(async (req, res) => {
   const lanOut = where === 'lan' && !signin.signedIn(req);
   if (lanOut && !(url.pathname === '/signin' || (url.pathname === '/api/signin' && req.method === 'POST'))) {
     signin.refuse(req, res, url, sctx);
+    req.resume();
+    return;
+  }
+  // the page pass: given to the page's own fetch; without it, no change is taken
+  if (url.pathname === '/api/pass' && req.method === 'POST') {
+    const r = pagePass.issue(req);
+    if (r.cookie) res.setHeader('Set-Cookie', r.cookie);
+    sendJson(res, r.status, r.body);
+    req.resume();
+    return;
+  }
+  if (needsPass(req.method, url.pathname) && !pagePass.valid(req)) {
+    sendJson(res, 403, { error: msg(sctx.lang, 'pass.needed'), pass: 'needed' });
     req.resume();
     return;
   }

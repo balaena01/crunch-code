@@ -30,6 +30,14 @@ npm run shot -- --attach --port 3943 --size 1280x800 --click "#btn-guild" --wait
 - 立てたサーバーとブラウザは、起動したときに覚えたプロセス ID だけで止める（普通の終わり、失敗、Ctrl+C、3分の時間切れ。スクリプトが外から止められたときも、横の見張りのプロセスが止める）。サーバーとブラウザの立て方は `scripts/lib/testserver.mjs`（`scripts/perf.mjs` と共通）。
 - 終わりのコード: 0 撮れた、2 オプションの間違い、3 ポートを断った・使われている、4 ブラウザがない、1 そのほか。
 
+## API に変更を送るスクリプト（画面の通行証）
+
+サーバーは、`/api/` への GET 以外を、画面の通行証（`server/pass.js`）がないと 403 で断る。テストの道具がテスト用のサーバーに変更を送るときは、`scripts/lib/page-pass.mjs` で、画面と同じ取り方（`Origin` 付きの `POST /api/pass`）で通行証を受け取り、クッキーとヘッダーを付けて送る。
+
+- `scripts/lib/testserver.mjs` の `request`、`server-test.js` の `request`・`sse`、`sweep.mjs`・`readme-shots.mjs`・`restart-checks.mjs`・`update-checks.mjs`・`signin-checks.mjs` は、もうそうしている。断られたら（別のデータフォルダのサーバー）、1 回だけ受け取り直す。
+- 通行証のない変更が断られることは、`scripts/lib/pass-checks.mjs` が確かめる。そこでは、わざと通行証なしで送る。
+- 3939 には通行証を取りに行かない（`fetchPass` が断る）。
+
 ## README の画像
 
 `node scripts/readme-shots.mjs` は、README と `docs/guide/` が使う画像（`docs/images/` の PNG）を撮り直す。**画面を変えたら、このコマンドで README の画像を撮り直す。** CI では動かさない。
