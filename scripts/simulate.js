@@ -1605,6 +1605,27 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   check(!leaked.length, `reply pictures: no URL, nothing in a code block, no other extension (${leaked.map((s) => `${JSON.stringify(s)} → ${JSON.stringify(srcs(s))}`).join(' · ') || 'ok'})`);
   const many = Array.from({ length: 12 }, (_, i) => `p${i}.png`).join(' ');
   check(pics(many).length === MAX_REPLY_IMAGES && MAX_REPLY_IMAGES === 8, `reply pictures: ${MAX_REPLY_IMAGES} at most (${pics(many).length})`);
+  // file:// URLs (Antigravity names its pictures this way): the path, %-codes decoded, Windows' /C:/ without its slash
+  const { fileUrlPath, isExternal } = await import('../web/js/media.js');
+  const agyName = 'a4_message_card_mockup_1796470116251.jpg';
+  const agyDir = 'C:/Users/me/.gemini/antigravity-cli/brain/30ec974c-7991-4c2b-9041-8a0a102cbe59';
+  const agy = pics(`画像を作りました: [${agyName}](file:///${agyDir}/${agyName})`);
+  check(agy.length === 1 && agy[0].src === `${agyDir}/${agyName}` && agy[0].alt === agyName, `reply pictures: [name](file:///C:/…) is the picture at C:/…, once, named by its link (${JSON.stringify(agy)})`);
+  const fileCases = [
+    ['![図](file:///C:/My%20Pics/%E7%B5%B5.png)', ['C:/My Pics/絵.png']],
+    ['作りました file:///home/me/out/a%20b.webp。次は', ['/home/me/out/a b.webp']],
+    ['file:///C:/x/shot.pngを作った、(file:///C:/x/two.gif)', ['C:/x/shot.png', 'C:/x/two.gif']],
+    ['file://localhost/C:/x/y.gif and FILE:///D:/Z.JPEG?v=2', ['C:/x/y.gif', 'D:/Z.JPEG']],
+    ['`file:///D:/z.jpeg` and [a](file:///C:/a.png)[b](file:///C:/b.png)', ['C:/a.png', 'D:/z.jpeg', 'C:/b.png']],
+  ];
+  const wrongFile = fileCases.filter(([s, want]) => JSON.stringify(srcs(s)) !== JSON.stringify(want));
+  check(!wrongFile.length, `reply pictures: file:// URLs in links, pictures, inline code and the text (${wrongFile.map(([s, w]) => `${JSON.stringify(s)} → ${JSON.stringify(srcs(s))} (want ${JSON.stringify(w)})`).join(' · ') || 'ok'})`);
+  // not a picture here: another computer, not a picture's extension, a broken %-code, a line break in it, a code
+  // block, a web link; a web picture ![](https://…) stays a URL, which thumb() never loads
+  const noFile = ['file://server/share/a.png', 'file:///C:/notes.txt and [doc](file:///C:/a.pdf)', 'file:///C:/bad%E0%A4.png', 'file:///C:/x%0Ay.png', '```\nfile:///C:/a.png\n[a](file:///C:/b.png)\n```', '[pic](https://example.com/a.png) http://x.y/b.jpg'];
+  const leakedFile = noFile.filter((s) => srcs(s).length);
+  const web = srcs('![w](https://example.com/a.png)');
+  check(!leakedFile.length && web.every(isExternal) && fileUrlPath('file:///C:/a.png') === 'C:/a.png' && fileUrlPath('https://example.com/a.png') === null, `reply pictures: no file:// URL of another computer, another extension, a broken code or in a code block; web pictures stay URLs (${leakedFile.map((s) => `${JSON.stringify(s)} → ${JSON.stringify(srcs(s))}`).join(' · ') || 'ok'})`);
   const names = [saveName('shot.png', '/x'), saveName('スクショ', '/api/sessions/ab/file?path=out%2Fa.webp'), saveName('a/b:c', 'data:image/jpeg;base64,AAAA'), saveName('', '/x')];
   check(JSON.stringify(names) === JSON.stringify(['shot.png', 'スクショ.webp', 'a_b_c.jpg', 'image.png']), `saved file names keep or get the picture's extension (${names.join(' · ')})`);
 }

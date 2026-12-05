@@ -57,6 +57,7 @@ import { userFolders } from './gm/tools.js';
 import { studioOf } from './gm/studio.js';
 import { trackParty, limitTimer, partyProgress, partyEnd } from './gm/party.js';
 import { reminder } from './prompt.js';
+import { noteHarnessSession } from './media.js';
 
 // key + vars (server/i18n.js) let the response be written in the requester's language
 export class HttpError extends Error {
@@ -1120,7 +1121,8 @@ export class SessionStore {
         };
         const onHarnessSession = (hid, info) => {
           if (model.provider !== 'harness' || !hid) return;
-          s.harnessSessions = { ...(s.harnessSessions || {}), [model.harness]: hid };
+          // (Antigravity: every id it used is kept too, for its pictures in the LOG: server/media.js)
+          noteHarnessSession(s, model.harness, hid);
           if (info && info.fresh && harnessSession) carry('lost');
         };
         const replyLang = resolveReplyLang(this.settings.replyLang, uiLang);
@@ -1571,7 +1573,7 @@ export class SessionStore {
         replyLang: resolveReplyLang(this.settings.replyLang, uiLang),
         harnessSession: harness ? (s.harnessSessions || {})[model.harness] || null : null,
         onHarnessSession: (hid) => {
-          if (harness && hid) s.harnessSessions = { ...(s.harnessSessions || {}), [model.harness]: hid };
+          if (harness && hid) noteHarnessSession(s, model.harness, hid);
         },
         permission: 'ask', // our approvals answer READ; a harness in plan mode would plan instead of answering
         equipKit: null,
