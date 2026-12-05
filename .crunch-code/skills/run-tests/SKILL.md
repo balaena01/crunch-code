@@ -1,6 +1,6 @@
 ---
 name: run-tests
-description: Crunch Code のコードを変えたあと、変更箇所に合うテストを選び、一時環境で流して終了コードとログを残す。CI と同じステップを手元で流すときは scripts/ci-local.mjs を使い、テスト用ポートの衝突は scripts/check-port.mjs で確かめる。
+description: Crunch Code のコードを変えたあと、変更箇所に合うテストを選び、一時環境で流して終了コードとログを残す。CI と同じステップを手元で流すときは scripts/ci-local.mjs を使い、テスト用ポートの衝突は scripts/check-port.mjs で確かめる。GameMaster（server/gm/）を直している間は、リポジトリの scripts フォルダの lib にある gm-checks.mjs の検査だけを scripts/gm-run.mjs で流す（unit・server・all、構文の確認と一時サーバーの後片付けつき）。
 metadata:
   crunch-icon: "🧪"
   crunch-color: "#7cf27c"
@@ -49,12 +49,36 @@ npm run i18n    # 画面の言葉。日本語と英語の両方があるか（i1
 | 変えた場所 | 流すもの |
 |---|---|
 | `server/`（セッション、ハーネス、承認、API） | `run-isolated.mjs server`（`server-test.js`） |
+| `server/gm/` と GameMaster の検査（リポジトリの scripts フォルダの lib にある `gm-checks.mjs`） | まず `gm-run.mjs`（下の節）。通ったら `run-isolated.mjs server` |
 | `server/orchestrator/`、RAID、PARTY | `run-isolated.mjs orch`（`server-test.js --orch`） |
 | `web/js/arena.js`、`audio.js`、`fx.js`、`economy.js`（ARENA の演出・音・Cr） | `simulate.js` |
 | 画面の見た目（`web/*.css`、画面の JS） | スキル `screen-check`（`npm run shot`）。広く変えたら `SWEEP_ONLY=<画面> npm run sweep` |
 | `kernel/` | `npm run kernel` と `kernel-test.mjs` |
 | 秘密の値が入りそうな変更（設定、ログ、例の文） | `npm run secrets`（secrets-check.js） |
 | 全部（カーネル・RAID の中身を変えたとき） | `npm test` |
+
+## GameMaster の検査だけを流す
+
+`server-test.js` は全部で数分かかる。GameMaster（`server/gm/`）を直している間は、GameMaster の検査（リポジトリの scripts フォルダの lib にある `gm-checks.mjs`）だけを、このスキルの `scripts/gm-run.mjs` で流す。runner を作業場所に毎回書かない。
+
+1. モードを選ぶ。
+   - `unit`: `gmUnitChecks` をこのプロセスで流す。数秒。ツールの一覧、承認の段階、プロンプトの文を変えたとき。
+   - `server`: 一時サーバー（モックのモデル、偽の CLI、OS の一時フォルダのデータ）で `gmServerChecks` を流し、1回再起動して `gmRestartChecks` も流す。数分。子のセッション、通知、BOSS、MCP を変えたとき。
+   - `all`: `unit` のあとに `server`。
+2. 流す。`--out` は作業場所（scratch）の絶対パス。リポジトリの中は拒否される。
+
+   ```sh
+   node <このスキル>/scripts/gm-run.mjs --repo . --mode unit --out <作業場所>/gm
+   node <このスキル>/scripts/gm-run.mjs --repo . --mode server --out <作業場所>/gm --show "in FULL"
+   ```
+
+   - 最初に `server/gm/*.js` と `gm-checks.mjs` へ `node --check` を流す。1つでも構文エラーなら `SYNTAX FAIL <ファイル>` を出し、サーバーを立てずに終了コード 1 で止まる。同じフォルダで別の作業がそのファイルを書きかけのこともある。自分の変更でなければ、そのファイルは直さず、報告して待つ。
+   - ポートは 4100〜4179 の空きを選ぶ。`--port` で指定もできる。3939 は拒否される。
+   - `--show <正規表現>` で、合う PASS の行も表示する（例 `"in FULL"`）。
+   - 再起動の部分を飛ばすときは `--no-restart`。
+3. 結果を見る。画面には FAIL の行と、最後に `checks N, PASS N, FAIL N` が出る。全部の行は `<out>/gm-<モード>-<時刻>.log`、サーバーの出力は同じ名前の `.server.log` に残る。終了コードは 0 が全部通った、1 が失敗あり、2 が引数の誤り。
+4. サーバーが起動中に止まった（`server exited 1 while starting`）ときは、`.server.log` の末尾を見る。
+5. 後片付けは runner がする。止めるのは自分が起動したサーバーの PID だけ（Windows は `taskkill /PID <pid> /T` で偽の CLI ごと）。一時フォルダは消す。残して中を見たいときは `--keep-temp`。ログは `--out` に残る。
 
 ## CI と同じステップを手元で流す
 
