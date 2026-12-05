@@ -3642,9 +3642,16 @@ async function kernelWitnessChecks({ hasGit, makeRepo }) {
   for (const f of files) {
     const r = await replayFile(f);
     replayed += r.moves;
-    if (r.diffs.length) diff.push({ f: path.basename(path.dirname(f)), d: r.diffs[0] });
+    if (r.skipped || r.diffs.length) diff.push({ f: path.basename(path.dirname(f)), d: r.skipped || r.diffs[0] });
   }
   check(files.length >= 8 && !diff.length, `every recorded run replays with the same answers (${files.length} runs, ${replayed} moves, different: ${JSON.stringify(diff.slice(0, 2))})`);
+  const oldLog = path.join(dataDir, 'old-kernel.jsonl');
+  const unversionedLog = path.join(dataDir, 'unversioned-kernel.jsonl');
+  const oldMove = JSON.stringify({ line: 'covers\t0\t1\tfs:src/a.js', res: { ok: true, covers: true } });
+  fs.writeFileSync(oldLog, `${JSON.stringify({ kernelVersion: '0.3.0' })}\n${oldMove}\n`);
+  fs.writeFileSync(unversionedLog, `${oldMove}\n`);
+  const skipped = await Promise.all([oldLog, unversionedLog].map(replayFile));
+  check(skipped.every((r) => r.skipped && r.moves === 0 && !r.diffs.length), 'replay skips older and unversioned logs');
 
   // ── the Swarm, round 1: mock agents organising themselves, every move through the enforced gate ──
   const sw = await request('POST', '/api/swarm/runs', { lang: 'en', speed: 20 });
@@ -3659,8 +3666,7 @@ async function kernelWitnessChecks({ hasGit, makeRepo }) {
   check(ss && ss.status === 'done' && ss.tasks.length === 7 && ss.tasks.every((x) => x === 'done') && ss.refusals.join() === 'badState,depsNotMet',
     `the Swarm finishes: 7 tasks done, refused exactly the second grab of one request and the test that started too early (${JSON.stringify(ss && { status: ss.status, tasks: ss.tasks, refusals: ss.refusals, error: ss.error })})`);
   if (sr && sr.log) {
-    const lf = path.join(dataDir, 'swarm-kernel.jsonl');
-    fs.writeFileSync(lf, sr.log.map((e) => JSON.stringify(e)).join('\n') + '\n');
+    const lf = path.join(dataDir, 'swarm', 'runs', sw.json.id, 'kernel.jsonl');
     const rp = await replayFile(lf);
     check(rp.moves > 30 && !rp.diffs.length, `the Swarm's moves replay with the same answers (${rp.moves} moves, ${rp.diffs.length} different)`);
   }
@@ -3668,6 +3674,10 @@ async function kernelWitnessChecks({ hasGit, makeRepo }) {
   const swSt = sse('GET', `/api/swarm/runs/${sw.json && sw.json.id}/stream?from=0`, undefined, (ev) => swEvs.push(ev));
   await swSt.done;
   const kinds = (k) => swEvs.filter((e) => e.type === k).length;
+  const swarmKernel = swEvs.find((e) => e.type === 'swarm.start')?.kernel;
+  const kernelStatus = (await request('GET', '/api/kernel')).json;
+  check(swarmKernel?.version === '0.4.0' && swarmKernel.theorems === 31 && kernelStatus?.theorems?.length === 31,
+    'the Swarm card and GUILD kernel status use the same 31 theorems');
   check(kinds('swarm.start') === 1 && kinds('swarm.post') === 7 && kinds('swarm.refused') === 2 && kinds('swarm.flow') === 1 && kinds('swarm.merge') === 2 && kinds('swarm.end') === 1,
     `the Swarm's stream tells the story (${['swarm.post', 'swarm.refused', 'swarm.flow', 'swarm.merge', 'swarm.end'].map((k) => `${k} ${kinds(k)}`).join(', ')})`);
   if (hasGit) {
@@ -3688,7 +3698,7 @@ async function swarmOwnershipChecks({ makeRepo }) {
     for (let i = 0; i < 400 && !ready.has(step); i++) await sleep(50);
     if (!ready.has(step)) throw new Error(`Swarm ownership check timed out at ${step}`);
   };
-  let first, second, failedTask, sawReleased, staleBeforeFinish, clockChecked, harnessClockChecked;
+  let first, second, failedTask, sawReleased, staleBeforeFinish, clockChecked, harnessClockChecked, expiredGuards;
   const steps = [];
   const runner = async (o) => {
     const sw = host.swarmOf(s.id);
@@ -3763,6 +3773,12 @@ async function swarmOwnershipChecks({ makeRepo }) {
         sw.gate.covers = covers;
       }
       await start(failedTask, ['race.txt']);
+      now = sw.held.get(failedTask).deadline + 1;
+      const late = await o.guardWrite(abs, () => 'wrote');
+      const lateHarness = await sw.writeRefusal(sw.agent('A'), { op: { kind: 'write', paths: [abs] } });
+      expiredGuards = !!late.refused && lateHarness?.why === 'covers';
+      await sw.reclaim(sw.agent('B'), failedTask);
+      await start(failedTask, ['race.txt']);
       await write('race.txt', 'failed changes\n');
       await call('swarm_finish', { task: failedTask, ok: false, summary: 'known failure' });
     } else if (!isA && !ready.has('second finished')) {
@@ -3789,12 +3805,14 @@ async function swarmOwnershipChecks({ makeRepo }) {
   const report = events.filter((ev) => ev.type === 'text.delta').map((ev) => ev.text).join('');
   const filesOfFirst = g('log', '--all', '--format=', '--name-only', '--grep=^t[0-9]*: first draft$').trim();
   const log = summary?.log || [];
-  const denied = log.some((e) => e.line === `covers\t${first}\t1\tfs:shared.txt` && e.res?.covers === false);
+  const held = log.filter((e) => e.line === `held\t${first}\t1`);
+  const denied = held.length === 1 && JSON.stringify(held[0].res?.held) === JSON.stringify([{ key: 'fs:keep[1].txt', mode: 'x' }]);
   const replacementKept = fs.readFileSync(path.join(dir, 'shared.txt'), 'utf8').replace(/\r\n/g, '\n') === 'replacement\n';
   check(sawReleased && staleBeforeFinish && denied && filesOfFirst === 'keep[1].txt' && replacementKept,
     `Swarm await releases paths: only the held literal path went into the first commit (${filesOfFirst || 'no commit'}, released ${sawReleased}, old draft ${staleBeforeFinish}, denied ${denied}, replacement kept ${replacementKept})`);
   check(steps.join() === 'written,expired', `Swarm expiry waits for the checked write to finish and undoes it (${steps.join() || 'no write'})`);
   check(clockChecked && harnessClockChecked, `Swarm advances the kernel clock before covers in the loop and in the harness check (${clockChecked}, ${harnessClockChecked})`);
+  check(expiredGuards, 'Swarm rejects late writes in the loop and harness approval before the task is reclaimed');
   const cancelled = log.some((e) => e.line === `cancel\tA\t${failedTask}` && e.res?.ok);
   check(cancelled && summary?.tasks.join() === 'done,done,cancelled' && end.status === 'left' && end.tasks?.done === 2 && end.tasks?.failed === 1 && end.tasks?.left === 0 && end.merge?.status === 'merged' && run.swarm?.status === 'left' && run.activity.includes('✓2/3') && /✗.*known failure/.test(report) && !fs.existsSync(path.join(dir, 'race.txt')),
     `Swarm cancels the failed task in the kernel, reports it as failed and keeps successful work (${end.status}, ${JSON.stringify(end.tasks)}, cancelled ${cancelled})`);

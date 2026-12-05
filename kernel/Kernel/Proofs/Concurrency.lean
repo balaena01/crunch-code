@@ -95,14 +95,14 @@ theorem local_comm {s s1 s2 s12 s21 : State} {c1 c2 : Cmd} {i j : Nat}
   rw [upd_now, upd_now]
   exact upd_comm hij _ _ _ _
 
-/-- The workers' moves: they look only at their own task and at what it waits for. -/
+/-- The workers' moves depend on their own task, its dependencies, and the clock. -/
 def Cmd.worker : Cmd → Bool
   | .claim .. | .handoff .. | .release .. | .start .. | .resume .. | .publish .. | .finish .. | .renew ..
   | .retry .. | .cancel .. => true
   | _ => false
 
 theorem check_congr {c : Cmd} (hw : c.worker = true) {s s' : State} {t : Task}
-    (h : s'.depsMet t = s.depsMet t) : c.check s' t = c.check s t := by
+    (h : s'.depsMet t = s.depsMet t) (hn : s'.now = s.now) : c.check s' t = c.check s t := by
   cases c <;> simp_all [Cmd.worker, Cmd.check]
 
 theorem met_upd_indep {s : State} {i : Nat} {t0 t : Task} {d : Bool} (h0 : s.tasks[i]? = some t0)
@@ -151,13 +151,13 @@ theorem independent_comm {s s1 s2 : State} {c1 c2 : Cmd} {i j : Nat} {ti tj : Ta
     unfold localStep
     rw [getElem?_upd_ne hti (Ne.symm hij), htj]
     simp only
-    rw [check_congr hw2 (depsMet_upd_indep hti hind1), hc2]
+    rw [check_congr hw2 (depsMet_upd_indep hti hind1) rfl, hc2]
     rfl
   · rw [step_local hi]
     unfold localStep
     rw [getElem?_upd_ne htj hij, hti]
     simp only
-    rw [check_congr hw1 (depsMet_upd_indep htj hind2), hc1]
+    rw [check_congr hw1 (depsMet_upd_indep htj hind2) rfl, hc1]
     rw [upd_now]
     exact congrArg Except.ok (upd_comm (Ne.symm hij) _ _ _ _)
 

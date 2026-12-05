@@ -42,6 +42,10 @@ export class GateRefused extends Error {
   }
 }
 
+export function formatKernelLog(version, log) {
+  return [{ kernelVersion: version ?? null }, ...log].map((entry) => JSON.stringify(entry)).join('\n') + '\n';
+}
+
 export class Gate {
   constructor(kernel, mode, { onReject = null } = {}) {
     this.k = kernel;
@@ -61,6 +65,10 @@ export class Gate {
     if (!k) {
       if (mode === 'enforced') throw new GateDown('no kernel for this machine (see docs/guide/party.md, kernel)');
       return null;
+    }
+    if (mode === 'enforced' && !k.info.theorems.includes('covers_live')) {
+      k.close();
+      throw new GateDown('the kernel lacks lease-aware writes (requires kernel v0.4.0 or later)');
     }
     const g = new Gate(k, mode, opts);
     if (fault && fault.startsWith('after:')) g.killAfter = Number(fault.slice(6));
@@ -108,11 +116,10 @@ export class Gate {
     });
   }
 
-  // a read-only question; in shadow mode the answer is always yes (nothing is enforced)
-  async covers(task, epoch, key) {
-    if (this.mode === 'shadow') return true;
+  // Read-only requests are recorded for replay but do not count as rejected moves.
+  async read(fields) {
     if (this.broken) throw new GateDown(this.broken);
-    const line = ['covers', task, epoch, key].map(field).join('\t');
+    const line = fields.map(field).join('\t');
     const entry = { line, res: null };
     this.log.push(entry);
     let res;
@@ -123,7 +130,19 @@ export class Gate {
       throw new GateDown(err.message);
     }
     entry.res = res;
-    return !!(res && res.ok && res.covers);
+    return res;
+  }
+
+  async covers(task, epoch, key) {
+    if (this.mode === 'shadow') return true;
+    const res = await this.read(['covers', task, epoch, key]);
+    return res?.ok === true && res.covers === true;
+  }
+
+  async held(task, epoch) {
+    const res = await this.read(['held', task, epoch]);
+    if (!res?.ok || !Array.isArray(res.held)) throw new GateDown('invalid held response');
+    return res.held;
   }
 
   async dump() {

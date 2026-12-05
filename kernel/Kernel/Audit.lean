@@ -67,6 +67,9 @@ import Kernel.Proofs.Progress
 /-- info: 'Kernel.two_workers_same_file' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kernel.two_workers_same_file
 
+/-- info: 'Kernel.two_workers_same_relative_file' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.two_workers_same_relative_file
+
 /-- info: 'Kernel.start_refusal_needed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kernel.start_refusal_needed
 
@@ -75,6 +78,9 @@ import Kernel.Proofs.Progress
 
 /-- info: 'Kernel.acquire_clash_needed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kernel.acquire_clash_needed
+
+/-- info: 'Kernel.covers_live' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.covers_live
 
 /-- info: 'Kernel.stale_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kernel.stale_refused

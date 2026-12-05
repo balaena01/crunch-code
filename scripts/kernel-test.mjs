@@ -3,7 +3,9 @@
 // leases running out), the moves that must be refused, and thousands of random moves after which every
 // rule is checked again here, independently of Lean.
 // Skipped when there is no kernel (`npm run kernel` builds it; kernel/bin/ holds prebuilt copies).
+import fs from 'node:fs';
 import { Kernel, kernelPath } from '../server/kernel/index.js';
+import { Witness } from '../server/kernel/witness.js';
 
 if (!kernelPath()) {
   console.log('- kernel: none for this machine, skipped (npm run kernel)');
@@ -16,7 +18,10 @@ const check = (ok, what) => {
 };
 
 const k = await Kernel.open();
-check(k && k.info.theorems.length >= 10, `the kernel says hello with its theorems (${k && k.info.theorems.join(', ')})`);
+const audit = fs.readFileSync(new URL('../kernel/Kernel/Audit.lean', import.meta.url), 'utf8');
+const audited = [...audit.matchAll(/^#guard_msgs in #print axioms Kernel\.(\w+)$/gm)].map((m) => m[1]);
+check(k && k.info.version === '0.4.0' && audited.length === 31 && k.info.theorems.join() === audited.join(),
+  `hello lists the same 31 theorems as Audit (${k?.info.version}, ${k?.info.theorems.length})`);
 const expect = async (f, want, what) => {
   const r = await k.send(f);
   const ok = typeof want === 'string' ? r.ok === false && r.error === want : r.ok === true && Object.entries(want || {}).every(([key, v]) => r[key] === v);
@@ -90,8 +95,24 @@ await expect(['start', 'R', 8, 1], null, 'R starts once it is merged');
 await expect(['post', 'H', 3], { id: 9 }, 'H posts something');
 await expect(['claim', 'H', 9, 10], { epoch: 1 }, 'H takes it with a short lease');
 await expect(['start', 'H', 9, 1], null, 'H starts, then goes silent');
+await expect(['acquire', 'H', 9, 1, 'x:fs:src', 's:fs:docs'], { granted: true }, 'H holds a write folder and a read folder');
+const live = await expect(['held', 9, 1], null, 'read the live resources');
+check(JSON.stringify(live.held) === JSON.stringify([{ key: 'fs:src', mode: 'x' }, { key: 'fs:docs', mode: 's' }]), 'held lists both modes');
+const staleHeld = await expect(['held', 9, 0], null, 'read with an old epoch');
+check(staleHeld.held?.length === 0, 'held returns no resources for an old epoch');
+await expect(['covers', 9, 1, 'fs:docs/README.md'], { covers: false }, 'a shared folder does not cover a write');
 await expect(['expire', 'X', 9], 'notExpired', 'the lease has not run out yet');
+await expect(['tick', 10], null, 'advance to the exact lease boundary');
+await expect(['covers', 9, 1, 'fs:src/app.js'], { covers: true }, 'an exclusive folder covers a write at the lease boundary');
+await expect(['renew', 'H', 9, 1, 10], null, 'renew at the lease boundary');
 await expect(['tick', 50], null, 'time passes');
+const beforeExpiry = await dump();
+await expect(['covers', 9, 1, 'fs:src/app.js'], { covers: false }, 'an expired lease immediately stops covering writes');
+const expiredHeld = await expect(['held', 9, 1], null, 'query the expired lease');
+check(expiredHeld.held?.length === 0, 'held returns no resources after the lease expires');
+await expect(['renew', 'H', 9, 1, 1000], 'expired', 'a late heartbeat cannot renew an expired lease');
+await expect(['renew', 'H', 9, 0, 1000], 'stale', 'a stale epoch is still refused');
+check(JSON.stringify(await dump()) === JSON.stringify(beforeExpiry), 'queries and refused renewals leave the state unchanged');
 await expect(['expire', 'X', 9], null, 'anyone may take back a task whose lease ran out');
 await expect(['claim', 'H', 9, 1000], { epoch: 2 }, 'H comes back and takes it again: a new epoch');
 await expect(['start', 'H', 9, 1], 'stale', 'its old epoch is refused');
@@ -109,6 +130,31 @@ await expect(['claim', 'A', 'x', 1], 'parse', 'garbage is refused');
 await expect(['fly', 'A'], 'parse', 'unknown moves are refused');
 d = await dump();
 check(d.tasks[2].merged && d.tasks[0].status === 'running' && d.tasks[4].status === 'done', `the story ends as told: ${d.tasks.map((t) => t.status).join()}`);
+
+// An enforced RAID must also advance the clock on a write or heartbeat between periodic ticks.
+const expiries = [];
+const w = await Witness.open({ mode: 'enforced', leaseMs: 100, onExpire: (...args) => expiries.push(args) });
+try {
+  clearInterval(w.timer);
+  let now = 10;
+  w.now = () => now;
+  await w.post([{ id: 't0', level: 0, dependsOn: [] }]);
+  const task = await w.dispatched('t0', 'worker', '/work');
+  check(task.ok, 'RAID dispatch obtains its lease and folder lock');
+  w.heartbeat('t0', 'worker');
+  await w.gate.locks.get(0);
+  w.renewed.clear();
+  now = 111;
+  const write = await w.guardFor('t0', 'worker')('/work/late.txt', () => 'wrote');
+  check(write.refused && !write.result, 'RAID write guard refuses a late write before periodic expiry');
+  w.heartbeat('t0', 'worker');
+  await w.gate.locks.get(0);
+  const result = await w.dispatchEnd('t0', 'worker', 'completed');
+  check(w.gate.rejects.some((r) => r.error === 'expired') && expiries.length === 1 && expiries[0].join() === 't0,worker' && result.error === 'stale',
+    'a refused RAID renewal expires the dispatch once and fences its late result');
+} finally {
+  await w.finish([]);
+}
 
 // ── 2. random moves: every rule still holds, checked here without Lean ──
 const k2 = await Kernel.open();

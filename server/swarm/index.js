@@ -262,7 +262,7 @@ class SwarmRun {
     }
     const moves = this.gate.log.filter((e) => e.res).length;
     this.summary = { status, error, moves, refused: this.gate.rejects.length, refusals: this.gate.rejects.map((r) => r.error), tasks: dump ? dump.tasks.map((t) => t.status) : [], log: this.gate.log };
-    saveSwarmLog(this.id, this.gate.log);
+    saveSwarmLog(this.id, this.gate.info.version, this.gate.log);
     this.gate.close();
     this.emit({ type: 'swarm.end', status, error, moves, refused: this.gate.rejects.length, tasks: this.summary.tasks });
     this.done = true;

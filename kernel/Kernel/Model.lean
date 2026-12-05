@@ -47,8 +47,9 @@ inductive Mode where
   | exclusive
   deriving DecidableEq, Repr
 
-/-- A real resource, named by the app: `fs:<absolute path>` (a git worktree is its own path, so the
-same file in two worktrees never clashes), `merge:<repository>`, `mcp:<server>`, … -/
+/-- A resource key supplied by the app. RAID uses `fs:<absolute path>` for its worktrees. Swarm uses
+`fs:<repository-relative path>` shared by all agents in the run. Other keys include `merge:<repository>`
+and `mcp:<server>`. The kernel compares the supplied keys without resolving them on disk. -/
 structure Res where
   key  : String
   mode : Mode
@@ -104,6 +105,7 @@ inductive Err where
   | notMerger    -- merging needs a running task holding the merge resource exclusively
   | badRequest   -- the request itself makes no sense (an empty list, a soft await, …)
   | notExpired   -- the lease has not run out
+  | expired      -- the lease has run out and cannot be renewed
   | internal     -- the kernel could not finish its own check (never expected)
   deriving DecidableEq, Repr
 
@@ -152,6 +154,19 @@ def State.holds (s : State) (i : Nat) : Bool := s.locks.any fun l => l.task == i
 
 /-- `b` is inside `a` (keys are normalised by the app: forward slashes, no trailing one). -/
 def under (a b : String) : Bool := b.startsWith (a ++ "/")
+
+/-- Resources held by a running task at the specified epoch while its lease is still live. -/
+def State.heldResources (s : State) (i e : Nat) : List Res :=
+  match s.tasks[i]? with
+  | some t =>
+    if t.status = .running ∧ t.epoch = e ∧ s.now ≤ t.lease then
+      (s.locks.filter fun l => l.task == i).map Lock.res
+    else []
+  | none => []
+
+/-- Whether the task may write the key, including descendants of an exclusive folder key. -/
+def State.covers (s : State) (i e : Nat) (p : String) : Bool :=
+  (s.heldResources i e).any fun r => r.mode == .exclusive && (r.key == p || under r.key p)
 
 /-- Two keys name overlapping resources: the same one, or one inside the other. -/
 def overlaps (a b : String) : Bool := a == b || under a b || under b a
@@ -220,10 +235,15 @@ def Cmd.check (c : Cmd) (s : State) (t : Task) : Option Err :=
   | .claim _ _ _ =>
     if t.status ≠ .todo then some .badState
     else if t.attempts ≥ t.cap then some .capReached else none
-  | .handoff a _ e _ | .release a _ e | .renew a _ e _ =>
+  | .handoff a _ e _ | .release a _ e =>
     if held t.status = false then some .badState
     else if t.owner ≠ some a then some .notOwner
     else if t.epoch ≠ e then some .stale else none
+  | .renew a _ e _ =>
+    if held t.status = false then some .badState
+    else if t.owner ≠ some a then some .notOwner
+    else if t.epoch ≠ e then some .stale
+    else if s.now > t.lease then some .expired else none
   | .start a _ e =>
     if t.status ≠ .claimed then some .badState
     else if t.owner ≠ some a then some .notOwner

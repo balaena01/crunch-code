@@ -14,6 +14,16 @@ import Kernel.Proofs.Concurrency
 
 namespace Kernel
 
+/-- A permitted write belongs to a running task at the given epoch with a live lease. -/
+theorem covers_live {s : State} {i e : Nat} {p : String} (h : s.covers i e p = true) :
+    ∃ t, s.tasks[i]? = some t ∧ t.status = .running ∧ t.epoch = e ∧ s.now ≤ t.lease := by
+  cases ht : s.tasks[i]? with
+  | none => simp [State.covers, State.heldResources, ht] at h
+  | some t =>
+    by_cases live : t.status = .running ∧ t.epoch = e ∧ s.now ≤ t.lease
+    · exact ⟨t, rfl, live⟩
+    · simp [State.covers, State.heldResources, ht, live] at h
+
 /-- The epoch a one-task move carries (the holder's token), if any. -/
 def Cmd.token : Cmd → Option Nat
   | .handoff _ _ e _ | .release _ _ e | .start _ _ e | .resume _ _ e | .publish _ _ e _
@@ -31,11 +41,10 @@ theorem stale_refused {s s' : State} {c : Cmd} {i e : Nat} {t : Task} (hi : c.ta
   cases c <;> simp only [Cmd.token, Option.some.injEq, reduceCtorEq] at hk <;> subst hk <;>
     simp only [Cmd.check] at hc
   all_goals
-    first
-    | (obtain ⟨_, hc⟩ := ite_none hc; obtain ⟨_, hc⟩ := ite_none hc; obtain ⟨h3, -⟩ := ite_none hc;
-       exact h3 he)
-    | (obtain ⟨_, hc⟩ := ite_none hc; obtain ⟨_, hc⟩ := ite_none hc; obtain ⟨h3, -⟩ := ite_none hc;
-       exact h3 he)
+    obtain ⟨_, hc⟩ := ite_none hc
+    obtain ⟨_, hc⟩ := ite_none hc
+    obtain ⟨h3, -⟩ := ite_none hc
+    exact h3 he
 
 /-- The same for the moves that take resources, give them back, or pause to wait. -/
 theorem stale_refused_more {s s' : State} {a : String} {i e : Nat} {t : Task} (ht : s.tasks[i]? = some t)
@@ -266,15 +275,26 @@ theorem reachable_foldl : ∀ (cs : List Cmd) {s : State}, Reachable s → Reach
   | [], _, h => h
   | c :: cs, _, h => reachable_foldl cs (.next c h)
 
+private def startTwoWorkers : List Cmd :=
+  [.post "A" [] 1, .post "B" [] 1, .claim "A" 0 10, .claim "B" 1 10, .start "A" 0 1, .start "B" 1 1]
+
 /-- Two workers in two worktrees of the same repository. -/
-def twoWorkers : List Cmd :=
-  [.post "A" [] 1, .post "B" [] 1, .claim "A" 0 10, .claim "B" 1 10, .start "A" 0 1, .start "B" 1 1,
-   .acquire "A" 0 1 [⟨"fs:/data/worktrees/r1/t0/src/app.js", .exclusive⟩],
+def twoWorkers : List Cmd := startTwoWorkers ++
+  [.acquire "A" 0 1 [⟨"fs:/data/worktrees/r1/t0/src/app.js", .exclusive⟩],
    .acquire "B" 1 1 [⟨"fs:/data/worktrees/r1/t1/src/app.js", .exclusive⟩]]
 
 /-- A reachable state where both run at once and each holds src/app.js of its own worktree exclusively. -/
 theorem two_workers_same_file : ∃ s, Reachable s ∧ s.tasks.map Task.status = [.running, .running] ∧
     s.locks.map (·.task) = [1, 0] :=
   ⟨twoWorkers.foldl exec {}, reachable_foldl _ .init, by decide, by decide⟩
+
+/-- Two Swarm workers ask for the same repository-relative file. The first holds it and the second waits. -/
+theorem two_workers_same_relative_file :
+    let r : Res := ⟨"fs:src/app.js", .exclusive⟩
+    ∃ s, Reachable s ∧ s.tasks.map Task.status = [.running, .running] ∧
+      s.locks = [⟨r, 0⟩] ∧ s.tasks.map Task.wants = [[], [r]] := by
+  intro r
+  let cmds := startTwoWorkers ++ [.acquire "A" 0 1 [r], .acquire "B" 1 1 [r]]
+  exact ⟨cmds.foldl exec {}, reachable_foldl _ .init, by decide, by decide, by decide⟩
 
 end Kernel
