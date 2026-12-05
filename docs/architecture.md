@@ -48,6 +48,9 @@ web/
   js/arena-prefill.js  ARENA の PREFILL（BREAKTHROUGH: ドリルと壁）
   js/arena-think.js ARENA の THINKING（DEEP DIVE: 星座と言葉）
   js/arena-write.js ARENA の DECODE（LOOT STREAM: コインの山・JACKPOT・CASH OUT）。celebrate() と loot() は arena.js に残す
+  js/arena-cards.js ARENA の SKILL CAST（道具のカード・針のゲーム・山札）。theater.js（道具ごとの演出）を使う
+  js/arena-spells.js  ARENA の呪文（長い道具の GRAND CAST と、カードが撃つ魔法）
+  js/arena-solo.js  ARENA の 1 人の RAID（ワークフローのフェーズごとの BOSS 戦: パーティーとプレイヤーの攻撃、BOSS、手下、RAID の画面）
   js/arena-common.js  ARENA の定数と小さな描く関数（glyph・clamp・RUSH など）。arena.js が import し、ほかのファイルが arena.js から読む名前は arena.js が export し直す（Issue #8 で分けた）
   js/mixin.js       mixin(Target, ...Sources): 別のファイルのクラスのメソッドを、元のクラスに足す（大きいクラスを分けるため。同じ名前があれば例外で止める）
   js/audio.js       ASMRサウンドエンジン（soundState() / testSound() は OPTIONS → SOUND 用）
