@@ -1,6 +1,6 @@
 ---
 name: run-tests
-description: Crunch Code のコードを変えたあと、変更箇所に合うテストを選び、一時環境で流して終了コードとログを残す。CI と同じステップを手元で流すときは scripts/ci-local.mjs を使い、テスト用ポートの衝突は scripts/check-port.mjs で確かめる。GameMaster（server/gm/）を直している間は、リポジトリの scripts フォルダの lib にある gm-checks.mjs の検査だけを scripts/gm-run.mjs で流す（unit・server・all、構文の確認と一時サーバーの後片付けつき）。
+description: Crunch Code のコードを変えたあと、変更箇所に合うテストを選び、一時環境で流して終了コードとログを残す。CI と同じステップを手元で流すときは scripts/ci-local.mjs を使い、テスト用ポートの衝突は scripts/check-port.mjs で確かめる。GameMaster（server/gm/）を直している間は、リポジトリの scripts フォルダの lib にある gm-checks.mjs の検査だけを scripts/gm-run.mjs で流す（unit・server・all、構文の確認と一時サーバーの後片付けつき）。テストやスキルのスクリプトが本物のデータフォルダ（~/.crunch-code）に書かないかは、scripts/write-audit.mjs で書き込みの呼び出しと書き先の定義を行番号つきの表にして確かめ、直したあと --compare で前後を比べる。
 metadata:
   crunch-icon: "🧪"
   crunch-color: "#7cf27c"
@@ -54,6 +54,7 @@ npm run i18n    # 画面の言葉。日本語と英語の両方があるか（i1
 | `web/js/arena.js`、`audio.js`、`fx.js`、`economy.js`（ARENA の演出・音・Cr） | `simulate.js` |
 | 画面の見た目（`web/*.css`、画面の JS） | スキル `screen-check`（`npm run shot`）。広く変えたら `SWEEP_ONLY=<画面> npm run sweep` |
 | `kernel/` | `npm run kernel` と `kernel-test.mjs` |
+| テスト・スキルのスクリプトの書き込み、データフォルダの扱い（リポジトリの scripts フォルダの lib にある `test-env.mjs`・`test-paths.mjs`） | `write-audit.mjs`（下の「本物のデータフォルダに書かないか」の節） |
 | 秘密の値が入りそうな変更（設定、ログ、例の文） | `npm run secrets`（secrets-check.js） |
 | 全部（カーネル・RAID の中身を変えたとき） | `npm test` |
 
@@ -79,6 +80,45 @@ npm run i18n    # 画面の言葉。日本語と英語の両方があるか（i1
 3. 結果を見る。画面には FAIL の行と、最後に `checks N, PASS N, FAIL N` が出る。全部の行は `<out>/gm-<モード>-<時刻>.log`、サーバーの出力は同じ名前の `.server.log` に残る。終了コードは 0 が全部通った、1 が失敗あり、2 が引数の誤り。
 4. サーバーが起動中に止まった（`server exited 1 while starting`）ときは、`.server.log` の末尾を見る。
 5. 後片付けは runner がする。止めるのは自分が起動したサーバーの PID だけ（Windows は `taskkill /PID <pid> /T` で偽の CLI ごと）。一時フォルダは消す。残して中を見たいときは `--keep-temp`。ログは `--out` に残る。
+
+## テストが本物のデータフォルダに書かないかを確かめる
+
+テストやスキルのスクリプトを足した・直したとき、データフォルダの扱い（リポジトリの scripts フォルダの lib にある `test-env.mjs` と `test-paths.mjs`）を変えたときに使う。grep と変数の定義を手で読み直さずに `scripts/write-audit.mjs` を使う。読むだけで、何も流さない。
+
+1. 表を出し、比較用に保存する。保存先は作業場所（scratch）。リポジトリの中は拒否される。
+
+   ```sh
+   node <このスキル>/scripts/write-audit.mjs --save <作業場所>/write-audit-before.json
+   ```
+
+   - 調べるのは `scripts` と `.crunch-code/skills` の `.js`・`.mjs`。`--dirs` で変えられる。
+   - 拾う呼び出しは `rmSync`・`writeFileSync`・`unlinkSync`・`renameSync`・`mkdirSync`・`cpSync`・`appendFileSync`・`createWriteStream` などと、`fsp.` / `fs.promises.` の同じ名前のもの。
+   - 1行ずつ、分類・ファイルと行・呼び出し・書き先の引数・引数の名前の定義（`名前@行=右辺`、3段まで）が出る。最後に分類ごとの件数が出る。
+2. 分類を見る。上から順に、最初に当てはまるものになる。
+
+   | 分類 | 意味 | すること |
+   |---|---|---|
+   | `GUARDED` | `testPath(`・`TEST_DATA_DIR`・`mustBeTestDir(` を通る | なし |
+   | `DATA` | データフォルダの定数（`DATA_DIR`・`GM_ROOT`・`SKILLS_DIR` など、`homedir`）を使い、そのファイルが `test-env.mjs` の後に動かない | 直す（手順 4） |
+   | `DATA-ENV` | 同じ定数を使うが、`test-env.mjs` を最初に import するか `checkDataDir()` を呼ぶファイル（またはそこから import されるファイル） | 定義の列を読み、一時フォルダか確かめる |
+   | `TEMP` | `tmpdir`・`mkdtemp`・`TEMP`・`scratch`・`--out` | なし |
+   | `ARG` | コマンド行で渡すパス（`opt(...)`・`argv`） | 既定値が本物のデータフォルダでないか見る |
+   | `REPO` | `ROOT`・`__dirname`・`import.meta.url` | リポジトリに書いてよいものか見る |
+   | `?` | 定義をたどれない | 定義を手で読む |
+
+   見るだけなら `--only DATA,DATA-ENV,?` で絞る。終了コードは `DATA` が 0 件なら 0、1 件以上なら 1、引数の誤りは 2。
+3. `DATA-ENV` と `?` の行は、定義の列に出た行番号でファイルを開き、書き先が環境変数（`CRUNCH_DATA_DIR`・`TEMP`）か `os.tmpdir()` から来ているかを確かめる。文字の照合だけで判定しているので、行は「読む場所の目印」で、証明ではない。
+4. 本物のデータフォルダを指す行があれば直す。
+   - サーバーのモジュールを読むテストは、リポジトリの scripts フォルダの lib にある `test-env.mjs` を最初の import にする（`server/settings.js` は `DATA_DIR` を読み込みのときに1回だけ決める）。サーバーのモジュールを読み終えたら `checkDataDir()` を呼ぶ。
+   - データフォルダから消す・書くパスは `testPath(p)` に通す。
+   - 決まりは `docs/testing.md` の「テストのデータフォルダ」にある。
+5. 直したら、同じ表をもう一度出して前と比べる。
+
+   ```sh
+   node <このスキル>/scripts/write-audit.mjs --compare <作業場所>/write-audit-before.json --only DATA,DATA-ENV
+   ```
+
+   `gone`（消えた行）・`new`（増えた行）・`changed`（分類が変わった行）と、分類ごとの件数の `前 -> 後` が出る。行番号がずれても、ファイル・呼び出し・引数が同じなら同じ行として比べる。`DATA` が 0 件で、増えた行が意図どおりなら終わり。そのあと、変えたテストを上の節の手順で流す。
 
 ## CI と同じステップを手元で流す
 
