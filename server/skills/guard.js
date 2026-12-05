@@ -11,7 +11,9 @@
 //     - a word it writes that holds a variable given the folder in this command (S=…skills…; rm -rf "$S"), or one
 //       this command does not give a value (read, the environment, PowerShell's $_), or a command's output whose
 //       commands name the folder, use such a variable or read a file ("$(dirname "$S")", "$(cat /tmp/list)"): asked
-//     - a relative path it writes after cd to a folder not known here (cd "$X" && rm -rf .crunch-code/skills/x): asked
+//     - a relative path it writes after cd to a folder not known here (cd "$X" && rm -rf .crunch-code/skills/x): asked.
+//       cd to a variable this command gave one plain value before it (S=/c/x/scratch && cd $S/out && mkdir ../logs)
+//       is followed like cd to that folder (prohibit-match.js givenHere)
 //     - a command held in a variable ($c) whose value is not known here, or one given here that writes there
 //       (c="rm -rf …skills/x"; $c), or a program xargs feeds: asked. In PowerShell ($s = …, Get-…, $_), $s alone prints
 //       its value and $_ -match … is a test: only & $s, . $s and iex $s run it
@@ -147,7 +149,7 @@ export function skillsHomeWrite(op) {
   if (op.kind !== 'command' || !op.command || !namesHome(op.command)) return null;
   let w;
   try {
-    w = commandWrites(op.command, op.dialect || 'both', op.cwd || null);
+    w = commandWrites(op.command, op.dialect || 'both', op.cwd || null, { followVars: true });
   } catch {
     return { paths: [SKILLS_DIR] }; // a command we could not read that names the folder: asked
   }

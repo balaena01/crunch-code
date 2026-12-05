@@ -502,6 +502,50 @@ async function skillsGuardChecks({ check }) {
   const hit05 = reads05.filter((c) => fromRepo(c, 'posix')).map((c) => c.slice(0, 70));
   const missed05 = writes05.filter((c) => !fromRepo(c, 'posix')).map((c) => c.slice(0, 70));
   check(!hit05.length && !missed05.length, `a program in a variable that is one path, and PowerShell's foreach over a repository's skill scripts, are not writes; a write in the home skills or through skill-links still is (wrongly asked: ${hit05.join(' | ') || 'none'}; missed: ${missed05.join(' | ') || 'none'})`);
+  // 2026-12-05 (a command stopped a session): cd to a variable this command gave one plain value (S=…/scratch/x;
+  // cd $S/g1/after) is followed, so the relative paths after it (mkdir -p ../shots-after) and the repository's own
+  // skills given relatively before it (DC=.crunch-code/skills/…) are placed. cd into the home skills (~, Git Bash's
+  // /c/…, a variable given it) and a write there still are writes; a variable whose value is not sure still asks
+  const repoNextG = process.platform === 'win32' ? repoNext.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, l) => `/${l.toLowerCase()}`) : repoNext;
+  const reads05b = [
+    `S=${G}/scratch/7aa788e4d27b && export CRUNCH_BROWSER_PROFILES=$S/profiles && DC=${dataName}/skills/screen-check/scripts/dom-compare.mjs && for v in "desk ja" "phone en"; do set -- $v; node $DC --check $S/g1/check-workflows.mjs --before $S/g1/before --root $S/g1/after --$1 --lang $2 > $S/g1/dom-$1-$2.log 2>&1; echo "dom $1 $2 exit $? changed=$(grep -c CHANGED $S/g1/dom-$1-$2.log) same=$(grep -c '  same' $S/g1/dom-$1-$2.log)"; done; cd $S/g1/after && SK=${repoNextG}/${dataName}/skills/screen-check/scripts && mkdir -p ../shots-after && for L in ja en; do node $SK/isolated-shot.mjs ../shots-after -- --desk --phone --lang $L --port 3951 > ../shots-after/shot-$L.log 2>&1; echo "shot $L exit $?"; done; node scripts/simulate.js --coverage > ../sim-cov-after.log 2>&1; grep -A2 "Arena coverage" ../sim-cov-after.log`,
+    `S=${G}/scratch/x; node ${dataName}/skills/a/b.mjs; cd "\${S}/out" && mkdir -p ../logs`,
+    `S=${G}/scratch/x; node ${dataName}/skills/a/b.mjs; (cd $S && mkdir -p new)`,
+    `cd ${repoNextG} && S=${G}/scratch/x && DC=${dataName}/skills/a/b.mjs && node $DC && cd $S && mkdir -p ../logs`,
+  ];
+  const writes05b = [
+    `cd ~/${dataName}/skills/x && rm -rf ../y`,
+    `cd ~/${dataName}/skills && mkdir new`,
+    `cd ${G}/skills && mkdir new`,
+    `S=${G}/skills; cd $S && mkdir new`,
+    `S=~/${dataName}/skills/x; cd $S/.. && rm -rf y`,
+    `S=${G}/scratch; read S; cd $S && rm -rf ${dataName}/skills/x`,
+    `S=${G}/scratch; cd $S && rm -rf ${dataName}/skills/x; S=${G}`,
+    `S=${G}/scratch cd $S && rm -rf ${dataName}/skills/x`,
+    `S=${G}/scratch; cd \${S:-~} && rm -rf ${dataName}/skills/x`,
+    `bash -c 'S=/tmp/x'; cd $S && rm -rf ${dataName}/skills/x`,
+    // an assignment that may not run: cd $S then goes to the home folder
+    `false && S=${G}/scratch; cd $S && rm -rf ${dataName}/skills/x`,
+    `if [ -d x ]; then S=${G}/scratch; fi; cd $S && rm -rf ${dataName}/skills/x`,
+    `S=${G}/scratch | cat; cd $S && rm -rf ${dataName}/skills/x`,
+  ];
+  // ~ is the data folder's parent here, as ~/.crunch-code is the data folder on a person's PC (set and put back
+  // with nothing else running in between)
+  const homeWas = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  let hit05b;
+  let missed05b;
+  try {
+    process.env.HOME = path.dirname(path.dirname(sk.SKILLS_DIR));
+    process.env.USERPROFILE = process.env.HOME;
+    hit05b = reads05b.filter((c) => fromRepo(c, 'posix')).map((c) => c.slice(0, 70));
+    missed05b = [...writes05b.filter((c) => !fromRepo(c, 'posix')), ...writes05b.filter((c) => !fromRepo(c))].map((c) => c.slice(0, 70));
+  } finally {
+    for (const [k, v] of Object.entries(homeWas)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+  check(!hit05b.length && !missed05b.length, `cd to a variable given one plain value in the command is followed (the repository's skills and scratch paths after it pass); cd into the home skills and a variable not sure still ask (wrongly asked: ${hit05b.join(' | ') || 'none'}; missed: ${missed05b.join(' | ') || 'none'})`);
   const viaLink =path.join(sk.LINKS_ROOT, 'abc-1', '.claude', 'skills', 'my-home', 'SKILL.md');
   const repoSkill = path.join(os.tmpdir(), 'some-repo', '.crunch-code', 'skills', 'x', 'SKILL.md');
   check(!!skillsHomeWrite({ kind: 'write', paths: [path.join(d, 'SKILL.md')] }) && !!skillsHomeWrite({ kind: 'write', paths: [viaLink] }) && !!skillsHomeWrite({ kind: 'command', command: `rm -rf ${path.join(sk.SKILLS_DIR, 'my-home').replace(/\\/g, '/')}`, dialect: 'posix', cwd: os.tmpdir() }) && !skillsHomeWrite({ kind: 'write', paths: [repoSkill] }) && !skillsHomeWrite({ kind: 'command', command: 'rm -rf .crunch-code/skills/x', dialect: 'posix', cwd: path.join(os.tmpdir(), 'some-repo') }) && !skillsHomeWrite({ kind: 'write', paths: [path.join(os.tmpdir(), 'x.txt')] }) && !skillsHomeWrite({ kind: 'read', paths: [path.join(d, 'SKILL.md')] }), 'a file write in the home skills (or through a folder of links) is one; a repository\'s .crunch-code/skills, elsewhere, or a read, is not');
