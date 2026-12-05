@@ -68,6 +68,8 @@ export const DEFS = [
   { name: 'todo_add', level: 'read', description: 'Add an item to your TODO: kind later (something put off; say what, for which session or folder, and when) or ask (a question you asked the user and wait on). session: the session it is about, if any (the user can press the item to go there).', properties: { kind: { type: 'string', enum: ['later', 'ask'] }, text: { type: 'string', description: 'One line, up to 300 characters.' }, session: { type: 'string', description: 'A session id or "#3" (optional).' } }, required: ['kind', 'text'] },
   { name: 'todo_update', level: 'read', description: 'Change one TODO item: done true when it is done or answered (the user can tick it too), done false to open it again; working true when its work has started ("working" on the user\'s screen; an item the user sent you as a tag is marked so already), false to put it back; session: the session doing it ("#34"; the user can open it from the item; "" unties it); new text; or remove true to take it off.', properties: { id: { type: 'string', description: 'The item id from todo_list or todo_add.' }, done: { type: 'boolean' }, working: { type: 'boolean' }, session: { type: 'string', description: 'The session doing it ("#34" or its id); "" unties it.' }, text: str, remove: { type: 'boolean' } }, required: ['id'] },
   { name: 'workflows_list', level: 'read', description: "The saved workflows a PARTY can follow in one of the user's folders: fixed phases of tasks, with {{objective}} replaced by your task. Each: id (for session_send's party.workflow), title, description, where it is kept (global: for every folder, in the user's data folder; project: in that folder's repository, .crunch-code/workflows/*.json, read only), its phases with the type and title of each task. A project workflow works only for a session in that folder's repository. Without folder: the user's default folder.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." } } },
+  // CI after a push (server/gm/ci.js): only while the user has it on (GameMaster's menu)
+  { name: 'ci_watch', level: 'read', description: "Watch one commit's CI (GitHub Actions) in one of the user's folders, through the user's gh: you get a notice when its runs end (success; failure with the failed jobs and the end of their log; cancelled). Pushes by you and your sessions are watched by themselves: use it for a commit pushed another way. Only while the user has \"CI after a push\" on in your menu; GitHub only. sha: the commit (default: the folder's HEAD).", properties: { folder: { type: 'string', description: "One of the user's folders (path or name; default: the user's default folder)." }, sha: str } },
   // a running PARTY (server/gm/party.js: the same counts as the "running" line of its TODO)
   { name: 'party_read', level: 'read', description: "A session's running RAID or SWARM in full: progress (tasks done, failed, running, waiting; a RAID's stage and what it waits for: PARTY SELECT, the MERGE TITAN; a SWARM's AIs working, resting, stalled, its time left), each task (a RAID: status, worker, attempts, files, review; a SWARM: status, owner), a SWARM's AIs (state, usage), the BOSS the user answered. With none running: the last PARTY turn's result.", properties: { id }, required: ['id'] },
   { name: 'party_cancel_task', level: 'danger', description: "Stop one task of a session's running RAID (task: its id from party_read, e.g. t2). Tasks that wait for it stop too. The user is asked every time: use it only when the user asked for it. A SWARM's tasks are its AIs': tell them with session_tell, or stop the turn.", properties: { id, task: str }, required: ['id', 'task'] },
@@ -523,6 +525,23 @@ export function handlers(deps) {
           ? ['A normal turn: the session\'s PARTY lever is off now.']
           : [];
       return ok({ n: s.seq, ...(rename ? { title: s.title } : {}), mode: r.mode, ...(r.turnId ? { turnId: r.turnId } : {}), party: lever, ...(notes.length ? { notes } : {}) }, `#${s.seq} ${r.mode === 'queued' ? 'queued' : 'started'}${lever ? ` (${PARTY_MODES[lever.mode].label})` : ''}${rename ? `, renamed` : ''}`);
+    },
+
+    // one commit's CI after a push (server/gm/ci.js; host.ciWatch): only while the user has it on
+    ci_watch: async (a = {}) => {
+      const fo = folderOf(a.folder);
+      if (fo.err) return fail(fo.err);
+      const r = await host.ciWatch({ folder: fo.dir, sha: a.sha ? String(a.sha).trim() : null });
+      const why = {
+        off: 'CI after a push is off: the user turns it on in your menu (right-click on your tab). Do not run gh yourself to wait for it.',
+        notFolder: `${fo.dir} is not there.`,
+        notGit: `${fo.dir} is not a git repository.`,
+        notGithub: `${fo.dir} has no GitHub remote (github.com): only GitHub Actions can be watched.`,
+        badSha: `No commit "${short(a.sha, 40)}" in ${fo.dir}.`,
+        tooMany: 'Five commits are watched already: wait for one to end.',
+      };
+      if (r.error) return fail(why[r.error] || r.error, r.error);
+      return ok({ watching: r.watch, ...(r.again ? { note: 'It was watched already.' } : {}), note2: 'You get a notice when its runs end.' }, `CI ${r.watch.repo} @${r.watch.sha}`);
     },
 
     // a running RAID or SWARM (server/gm/party.js: the same counts as its TODO's line); none: the last PARTY turn's result

@@ -88,6 +88,18 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 - ハッシュ（SHA-256）が `kernel/release.json` と同じときだけ使う。
 - 止め方: `CRUNCH_KERNEL_FETCH=off`。**`CRUNCH_KERNEL=off` だけでは、起動時のダウンロードは止まらない**（使わないだけ）。
 
+### プッシュのあとの CI（GitHub Actions、gh）
+
+`server/gm/ci.js`。GameMaster のメニューの「プッシュのあと CI を見張る」を ON にしたときだけ動く。**最初は OFF**（OFF の間は gh を一度も動かさない）。
+
+- 先: GitHub だけ。この PC の GitHub CLI（`gh`）を、シェルを通さずに動かす。gh があなたのログインで GitHub に問い合わせる。Crunch Code がほかの先に送るものはない。
+- ON にするとき: `gh --version` と `gh auth status` で、gh があってログインしているかを確かめる（`gh auth status` の文はアカウントの名前を含むので、終了コードだけを見る）。
+- 見張るもの: GameMaster 自身と、GameMaster が作った・見張っているセッションの `git push` のあと（または GameMaster の道具 `ci_watch`）、そのコミットの Actions の実行。`gh run list --commit <コミット>` を 30 秒ごと（10 分を過ぎたら 60 秒ごと）に 1 回。全部終わったら止める。5 分たっても実行が出なければ止める。2 時間たっても終わらなければ止める。同時に見張るのは 5 つまで。
+- 失敗したとき: `gh run view <実行> --json jobs` で落ちたジョブの名前、`gh run view <実行> --log-failed` でログの最後の 15 行を読む。トークン・キー・メールアドレス・URL の中の認証は `[secret]` などに置き換えてから、GameMaster に「データ」として渡す。
+- 画面に出すもの: リポジトリの名前（持ち主の名前は出さない）、ブランチ、コミットの最初の 7 文字、実行の名前と状態。
+- 公開でも非公開のリポジトリでも同じ。Actions の分数を使うのは CI 自身で、見張りは使わない（問い合わせは GitHub の API の回数に数えられる）。
+- 止め方: メニューで OFF（見張り中のものも止まる）。GitLab など GitHub でないものは見張らない。
+
 ### 新しい版の確認（crunchcode.app）
 
 `server/update.js`。Crunch Code の新しい版が出たかを、サーバーが確かめる。最初から ON。

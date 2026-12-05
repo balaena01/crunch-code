@@ -52,6 +52,22 @@ export class GmUi {
     if (r && r.session) this.hub.upsert(r.session);
   }
 
+  // "CI after a push" ON or OFF (server/gm/ci.js). Turning it on asks gh first: without it, the reason as a toast
+  async setCi(on) {
+    try {
+      this.upsert(await api('PATCH', '/api/gm', { ci: { on: on === true } }));
+      if (on) this.toast(t('gmaster.ci.onDone'), this.colors.mint);
+    } catch (err) {
+      this.toast(err.message, this.colors.red);
+      // (its session again: the menu shows the reason next time)
+      try {
+        this.upsert(await api('GET', '/api/gm'));
+      } catch {
+        /* the next update brings it */
+      }
+    }
+  }
+
   // "wake even near the usage limit" ON or OFF (the menu's item; the line of held notices' "Turn on")
   async overUsage(on) {
     try {
@@ -107,6 +123,9 @@ export class GmUi {
       // (the usage hold only: the other holds stay. Off at first)
       const over = !!(g.gm && g.gm.wake.overUsage);
       item(t(over ? 'gmaster.menu.overUsageOn' : 'gmaster.menu.overUsageOff'), () => this.overUsage(!over));
+      // CI after a push (server/gm/ci.js): off at first; without gh (or logged out) it says why and stays off
+      const ci = (g.gm && g.gm.ci) || { on: false };
+      item(`${t(ci.on ? 'gmaster.menu.ciOn' : 'gmaster.menu.ciOff')}${!ci.on && ci.reason ? ` ${t(`gmaster.menu.ciWhy.${ci.reason === 'notLoggedIn' ? 'notLoggedIn' : 'notInstalled'}`)}` : ''}`, () => this.setCi(!ci.on));
       item(t('gmaster.menu.reset'), async () => {
         this.upsert(await api('POST', '/api/gm/reset', {}));
         this.toast(t('gmaster.menu.resetDone'), this.colors.mint);
@@ -162,14 +181,19 @@ export function noticeLine(x) {
   } else if (x.k === 'boss') line = t(`gmaster.n.boss.${['warning', 'card', 'party', 'review'].includes(x.sub) ? x.sub : 'approval'}`, v);
   // a RAID's or SWARM's problem (server/gm/party.js): a failed task or merge, a stalled AI, no AI can work, 80 % of the time
   else if (x.k === 'party') line = t(`gmaster.n.party.${['taskFailed', 'mergeFailed', 'stalled', 'allResting', 'limitNear'].includes(x.sub) ? x.sub : 'taskFailed'}`, { ...v, kind: x.pkind === 'swarm' ? 'SWARM' : 'RAID' });
-  else if (x.k === 'held') line = t('gmaster.n.held', v);
+  // a CI watch's end (server/gm/ci.js): "CI が失敗した: demo main @abc1234（#3）· 落ちたジョブ: test / unit"
+  else if (x.k === 'ci') {
+    const sub = ['success', 'failure', 'cancelled', 'none', 'timeout', 'error'].includes(x.sub) ? x.sub : 'error';
+    line = t(`gmaster.n.ci.${sub}`, { repo: x.repo || '?', branch: x.branch ? ` ${x.branch}` : '', sha: x.sha || '', who: x.n ? t('gmaster.n.ci.by', { n: x.n }) : '' });
+    if (sub === 'failure' && Array.isArray(x.jobs) && x.jobs.length) line += t('gmaster.n.ci.jobs', { list: x.jobs.join(', ') });
+  } else if (x.k === 'held') line = t('gmaster.n.held', v);
   else if (x.k === 'skill') line = t('gmaster.n.skill', v);
   return line;
 }
 export const noticeLines = (items) => (Array.isArray(items) ? items.map(noticeLine).filter(Boolean) : []);
 
 // a GameMaster tool's LOG line: what it did, in a few words ("指示を送った · #3")
-export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'boss_note', 'files_changed', 'commit_plan', 'workflows_list', 'party_read', 'party_cancel_task', 'folder_add', 'todo_list', 'todo_add', 'todo_update', 'server_restart', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image', 'character_create', 'character_set', 'character_run']);
+export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'boss_note', 'files_changed', 'commit_plan', 'workflows_list', 'party_read', 'party_cancel_task', 'ci_watch', 'folder_add', 'todo_list', 'todo_add', 'todo_update', 'server_restart', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image', 'character_create', 'character_set', 'character_run']);
 export function gmToolLabel(name, args) {
   if (!GM_TOOLS.has(name)) return null;
   let a = {};

@@ -40,6 +40,7 @@ export function gmRules({ tools = 'mcp', folders = [] } = {}) {
     `- ${t('usage_read')}, ${t('models_list')}: how much of each AI's plan is used, and which models are ready.`,
     `- ${t('folder_read')}: read one of the user's folders.`,
     `- ${t('todo_list')}, ${t('todo_add')}, ${t('todo_update')}: your TODO (above), shown to the user beside your chat with what the sessions wait for and what runs.`,
+    `- CI after a push (only when the user turned it on in your menu; GitHub Actions only): a push by you or by a session you made or watch is watched by itself (through the user's gh). ${t('ci_watch')} watches one commit of a folder that was pushed another way. When its runs end you get a notice (success; failure with the failed jobs and the end of their log, as data; cancelled). Tell the user; for a failure, say what failed and offer a session to fix it.`,
     `- ${t('folder_add')}: register a folder as one of the user's folders (the user is asked every time). Only when the user asks for work in a folder that is not registered yet, and only that folder, as the user named it. Never register a wide folder on your own (a drive, the home folder, a folder that holds many projects). Registered, session_create can use it at once; your own file tools get it from your next turn.`,
     `- ${t('characters_list')}, ${t('character_read')}, ${t('character_image')}, ${t('character_create')}, ${t('character_set')}, ${t('character_run')}: the character studio (below).`,
     '',
@@ -121,6 +122,16 @@ const PARTY_NOTICE = {
   limitNear: (d) => `it has used 80 % of its time limit (${d} min left; it stops itself at the limit)`,
 };
 
+// a CI watch's end (server/gm/ci.js)
+const CI_RESULT = {
+  success: 'every run succeeded',
+  failure: 'it failed',
+  cancelled: 'a run was cancelled',
+  none: 'no run started for this commit within 5 minutes (no workflow for this push?)',
+  timeout: 'still running after 2 hours: not watched any more',
+  error: 'gh could not read the runs',
+};
+
 // the notices (E-2): one text for every notice that came within a few seconds. Only titles from the other sessions,
 // cut short, as data
 export function noticeText(items) {
@@ -134,6 +145,11 @@ export function noticeText(items) {
     }
     if (n.kind === 'end' && n.party) return `- ${who} ended its ${n.party.kind === 'raid' ? 'RAID' : 'SWARM'} turn (${n.outcome}${n.minutes != null ? ` · ${n.minutes} min` : ''} · ${partyEndLine(n.party)}). Read its report with session_read ${n.id}. Then report to the user in the order of your rules ("When a RAID or a SWARM ends"), and put what is left in your TODO.`;
     if (n.kind === 'end') return `- ${who} ended its turn (${n.outcome}${n.minutes != null ? ` · ${n.minutes} min` : ''}${n.files ? ` · ${n.files} file change${n.files === 1 ? '' : 's'}` : ''}). Read its report with session_read ${n.id}.`;
+    if (n.kind === 'ci') {
+      const runs = (n.runs || []).length ? ` Runs: ${n.runs.map((r) => `${r.name} ${r.conclusion}`).join(', ')}.` : '';
+      const jobs = (n.jobs || []).length ? ` Failed jobs: ${n.jobs.join('; ')}.` : '';
+      return `- CI (GitHub Actions) of ${n.repo}${n.branch ? ` ${n.branch}` : ''} @${n.sha}${n.seq ? `, pushed by #${n.seq}${n.title ? ` "${n.title}"` : ''}` : ', your push'}: ${CI_RESULT[n.result] || n.result}.${runs}${jobs}${n.error ? ` gh said: ${n.error}.` : ''}${n.log ? `\nThe end of the failed log:\n${n.log}\n` : ''} Tell the user${n.result === 'failure' ? ' what failed, and propose a fix (a session can make it)' : ''}.`;
+    }
     if (n.kind === 'party') return `- ${who}${n.party === 'raid' || n.party === 'swarm' ? ` (${n.party === 'raid' ? 'RAID' : 'SWARM'})` : ''}: ${PARTY_NOTICE[n.pk] ? PARTY_NOTICE[n.pk](n.detail || '') : `a PARTY problem: ${n.detail || ''}`}. Read party_read ${n.id}; tell the user if it needs them (it may need nothing: then say it in a line).`;
     if (n.kind === 'boss') return `- ${who} waits for the user: ${n.what}${n.item ? ` (item ${n.item})` : ''}. Its card is in the user's chat with you. Read it with boss_detail, put your reading on the card with boss_note, then tell the user. Do not answer it.`;
     if (n.kind === 'held') return `- ${who}: a queued task failed to start, so its queue stopped sending (${n.error || 'no reason given'}).`;
@@ -147,8 +163,9 @@ export function noticeText(items) {
 // the shape sanitizeDisplay keeps (what a page sent is cut to it)
 //   k: end | boss | held | skill | party · sub: ok | error (end); approval | warning | card | party | review (boss);
 //   taskFailed | mergeFailed | stalled | allResting | limitNear (party). pt: a PARTY turn's result on its end
-const KINDS = new Set(['end', 'boss', 'held', 'skill', 'party']);
-const SUBS = new Set(['ok', 'error', 'approval', 'warning', 'card', 'party', 'review', 'taskFailed', 'mergeFailed', 'stalled', 'allResting', 'limitNear']);
+//   ci: success | failure | cancelled | none | timeout | error, with repo, branch, sha, jobs
+const KINDS = new Set(['end', 'boss', 'held', 'skill', 'party', 'ci']);
+const SUBS = new Set(['ok', 'error', 'approval', 'warning', 'card', 'party', 'review', 'taskFailed', 'mergeFailed', 'stalled', 'allResting', 'limitNear', 'success', 'failure', 'cancelled', 'none', 'timeout']);
 const count = (v) => (Number.isInteger(Number(v)) && Number(v) >= 0 ? Number(v) : 0);
 const cut = (v, n) => {
   const s = String(v == null ? '' : v);
@@ -160,7 +177,7 @@ export function noticeView(items) {
     .slice(0, 20)
     .map((x) => {
       const k = x.k || x.kind;
-      const sub = x.sub || (k === 'end' ? x.outcome : k === 'boss' ? x.wk : k === 'party' ? x.pk : null);
+      const sub = x.sub || (k === 'end' ? x.outcome : k === 'boss' ? x.wk : k === 'party' ? x.pk : k === 'ci' ? x.result : null);
       const detail = x.detail != null ? x.detail : k === 'held' ? x.error : k === 'skill' ? x.name : '';
       // (a PARTY turn's end: its result in numbers, for the page's words)
       const pr = k === 'end' ? x.pt || x.party : null;
@@ -184,6 +201,7 @@ export function noticeView(items) {
         ...(st && k === 'end' ? { studio: true, drawn: names(st.drawn), failed: names(st.failed), ...(Number.isInteger(counted) && counted > 0 ? { counted, diffs: Number.isInteger(diffs) && diffs >= 0 ? diffs : 0 } : {}) } : {}),
         ...(pt ? { pt } : {}),
         ...(k === 'party' ? { pkind: (x.pkind || x.party) === 'swarm' ? 'swarm' : 'raid' } : {}),
+        ...(k === 'ci' ? { repo: cut(x.repo, 60), branch: cut(x.branch, 60), sha: cut(x.sha, 12), jobs: names(x.jobs).slice(0, 6) } : {}),
       };
     });
 }

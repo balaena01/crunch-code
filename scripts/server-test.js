@@ -37,7 +37,7 @@ import { signinUnitChecks, signinServerChecks } from './lib/signin-checks.mjs';
 import { passFor, forgetPass, passHeaders, changes } from './lib/page-pass.mjs';
 import { passUnitChecks, passServerChecks, passRestartPrepare, passRestartChecks } from './lib/pass-checks.mjs';
 import { questionUnitChecks, questionServerChecks, questionRestartPrepare, questionRestartChecks, questionStats } from './lib/question-checks.mjs';
-import { gmUnitChecks, gmServerChecks, gmRestartChecks, gmStats } from './lib/gm-checks.mjs';
+import { gmUnitChecks, gmServerChecks, gmRestartChecks, gmStats, ciEnv } from './lib/gm-checks.mjs';
 import { restartChecks, restartStats } from './lib/restart-checks.mjs';
 import { updateChecks, updateStats } from './lib/update-checks.mjs';
 import { mediaChecks } from './lib/media-checks.mjs';
@@ -730,7 +730,7 @@ let serverOut = ''; // everything the test servers printed (a Swarm agent's toke
 // more: env for this start only (the GOALS check turns the goals on: CRUNCH_TEST_GOALS)
 // FAKE_SWARM_DUMP: where the fake CLIs keep the Swarm tokens they were given (the test looks for them elsewhere)
 async function startServer(more = {}) {
-  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', FAKE_SWARM_DUMP: path.join(tmp, 'swarm-dump'), ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), ...fakeAcpAgents(path.join(ROOT, 'scripts', 'fixtures')),GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_TEST_SWARM_LIMIT_MS: '1500', CRUNCH_TEST_BG_WAIT_MS: '300', CRUNCH_TEST_GM_BATCH_MS: '300' };
+  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', FAKE_SWARM_DUMP: path.join(tmp, 'swarm-dump'), ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), ...fakeAcpAgents(path.join(ROOT, 'scripts', 'fixtures')),GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_TEST_SWARM_LIMIT_MS: '1500', CRUNCH_TEST_BG_WAIT_MS: '300', CRUNCH_TEST_GM_BATCH_MS: '300', ...ciEnv(dataDir) };
   env.CRUNCH_FIRST_BYTE_TIMEOUT = '5';
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';

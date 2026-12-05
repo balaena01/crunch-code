@@ -35,13 +35,15 @@
 //                      (title="…") and the task "check the release" (task="…") with party { mode=<draft|auto|manual|
 //                      swarm|off>, workflow=<id> }. on=<n>: sent to session #n instead. via=create: the party given to
 //                      session_create, the task sent without one
+//   [gm-ci-watch]      ci_watch (folder=<path> sha=<sha>, both optional; one call for each sha=)
 //   [gm-detail:<n>:<item>]   boss_detail of item <item> of #n (PARTY SELECT: its gate id)
 //   [gm-party-read:<n>]      party_read #n
 //   [gm-cancel:<n>:<task>]   party_cancel_task (the user is asked every time)
 //   TODO items on the prompt ("[Crunch Code: TODO picked by the user]")   its answer lists each (picked: <id> <kind>
 //                      <words>) and the words typed after them (typed: "…")
 //   a notice ("[Crunch Code → GameMaster]")   reads what each line names: session_read for an end, boss_list,
-//                      boss_detail and boss_note ("mock reading: …") for a wait
+//                      boss_detail and boss_note ("mock reading: …") for a wait, party_read for a PARTY's problem;
+//                      a CI watch's end is quoted (ci-notice: "…")
 // Its answer quotes every tool result, so a test can read what came back.
 const sleep = (ms, signal) =>
   new Promise((resolve) => {
@@ -82,10 +84,12 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
   if (!said) emit({ type: 'text.delta', text: 'GameMaster (mock). ' });
   const mark = (re) => re.exec(prompt);
   // (held notices ride in front of the user's next prompt: its TODO and folder marks still act, as a model would)
-  if (notice && !/\[gm-(todo-|folder-add|send:|party\]|party-read:|detail:|cancel:)/.test(prompt)) {
+  if (notice && !/\[gm-(todo-|folder-add|send:|party\]|party-read:|detail:|cancel:|ci-watch\])/.test(prompt)) {
     for (const m of prompt.matchAll(/session_read (\S+?)\./g)) await call('session_read', { id: m[1] });
     // a PARTY's problem: party_read once a session
     for (const id of new Set([...prompt.matchAll(/party_read (\S+?);/g)].map((m) => m[1]))) await call('party_read', { id });
+    // a CI watch's end: what it was told, for a test to read (server/gm/prompts.js noticeText)
+    if (prompt.includes('- CI (GitHub Actions)')) lines.push(`ci-notice: ${JSON.stringify(prompt.slice(prompt.indexOf('- CI (GitHub Actions)')).slice(0, 3000))}`);
     if (/waits for the user/.test(prompt)) {
       const list = await call('boss_list');
       const items = /"item":"([^"]+)"/.exec(list.output);
@@ -124,6 +128,11 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
       const c = json(await call('session_create', { title: named || 'party child', permission: 'edit' }));
       if (c.id) await call('session_send', { id: c.id, text: task, party });
     }
+  } else if (mark(/\[gm-ci-watch\]/)) {
+    // (each sha= is one ci_watch: several commits in one turn)
+    const folder = (prompt.match(/folder=(\S+)/) || [])[1];
+    const shas = [...prompt.matchAll(/\bsha=([0-9a-f]{7,40})\b/gi)].map((m) => m[1]);
+    for (const sha of shas.length ? shas : [null]) await call('ci_watch', { ...(folder ? { folder } : {}), ...(sha ? { sha } : {}) });
   } else if (mark(/\[gm-detail:(\d+):([a-z0-9-]+)\]/)) {
     const m = mark(/\[gm-detail:(\d+):([a-z0-9-]+)\]/);
     await call('boss_detail', { id: `#${m[1]}`, item: m[2] });

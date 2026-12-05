@@ -88,6 +88,18 @@ The model used for small jobs (GUILD → SETTINGS; `server/backstage.js`). It se
 - It is used only when its hash (SHA-256) is the one in `kernel/release.json`.
 - How to stop it: `CRUNCH_KERNEL_FETCH=off`. **`CRUNCH_KERNEL=off` alone does not stop the download at start** (it only stops using the kernel).
 
+### CI after a push (GitHub Actions, gh)
+
+`server/gm/ci.js`. Only when "Watch CI after a push" is ON in GameMaster's menu. **OFF at first** (while it is OFF, gh never runs).
+
+- Where to: GitHub only. It runs the GitHub CLI (`gh`) on this PC, without a shell. gh asks GitHub with your login. Crunch Code sends nothing anywhere else.
+- When you turn it on: `gh --version` and `gh auth status` check that gh is there and logged in (the words of `gh auth status` name your account, so only its exit code is read).
+- What it watches: after a `git push` by GameMaster or by a session it made or watches (or GameMaster's tool `ci_watch`), that commit's Actions runs. `gh run list --commit <commit>` once every 30 seconds (every 60 seconds after 10 minutes). It stops when every run has ended, when no run appears within 5 minutes, or after 2 hours. Five commits at most at a time.
+- When it fails: `gh run view <run> --json jobs` for the failed jobs' names, `gh run view <run> --log-failed` for the last 15 lines of the log. Tokens, keys, e-mail addresses and credentials in URLs are replaced with `[secret]` and the like before it goes to GameMaster, as data.
+- What the screen shows: the repository's name (never its owner), the branch, the first 7 characters of the commit, the runs' names and states.
+- Public and private repositories alike. Actions minutes are used by the CI itself, not by the watching (its calls count towards GitHub's API limits).
+- How to stop it: OFF in the menu (what is being watched stops too). GitLab and anything that is not GitHub is not watched.
+
 ### New version check (crunchcode.app)
 
 `server/update.js`. The server checks whether a new version of Crunch Code is out. It is ON from the start.

@@ -183,6 +183,8 @@ export class GmTodo {
     const later = todo.filter((x) => x.kind === 'later');
     const waits = this.waits(g);
     const run = this.running();
+    // the commits whose CI it watches after a push (server/gm/ci.js): "CI: test 実行中 · #3"
+    const ci = g.gm && g.gm.ci && Array.isArray(g.gm.ci.watches) ? g.gm.ci.watches : [];
     // the tab's count: what waits for the user (the auto ones and its questions); else how many are put off
     const n = waits.length + asks.length;
     const badge = this.tabsEl.querySelector('.qtab-n');
@@ -204,8 +206,20 @@ export class GmTodo {
     for (const w of waits) root.appendChild(w.held ? this.heldRow(w.held) : this.row(w));
     for (const x of asks) root.appendChild(this.memo(x, true));
     // 2. running
-    root.appendChild(this.head(t('gmaster.todo.running'), run.length));
-    if (!run.length) root.appendChild(el('p', 'todo-none', t('gmaster.todo.none.running')));
+    root.appendChild(this.head(t('gmaster.todo.running'), run.length + ci.length));
+    if (!run.length && !ci.length) root.appendChild(el('p', 'todo-none', t('gmaster.todo.none.running')));
+    for (const w of ci) {
+      const s = w.sessionId ? this.hub.get(w.sessionId) : null;
+      const who = w.seq ? `#${w.seq}` : w.sha;
+      const names = (w.runs || []).filter((x) => x.status !== 'completed').map((x) => x.name);
+      const what = w.state === 'running' ? t('gmaster.todo.ci.running', { names: (names.length ? names : (w.runs || []).map((x) => x.name)).slice(0, 3).join(', ') || 'CI', who }) : t('gmaster.todo.ci.waiting', { who });
+      const row = this.row({ key: `ci:${w.id}`, icon: 'flow', what, who: '', text: `${w.repo}${w.branch ? ` ${w.branch}` : ''} @${w.sha}`, go: () => (s ? this.goSession(s.id) : null) });
+      row.dataset.ci = w.state;
+      const time = el('span', 'todo-time', clock(Date.now() - w.startedAt));
+      time.dataset.start = String(w.startedAt);
+      row.appendChild(time);
+      root.appendChild(row);
+    }
     for (const r of run) {
       // (a RAID or SWARM: its progress in a line instead of what it does now)
       const party = r.s.party ? partyLine(r.s.party) : '';
@@ -223,7 +237,7 @@ export class GmTodo {
     // the ticked asks, dim, at the end
     for (const x of todo.filter((y) => y.kind === 'ask' && y.done)) root.appendChild(this.memo(x, true));
     root.scrollTop = keepTop;
-    if (run.length) this.startClock();
+    if (run.length || ci.length) this.startClock();
     else this.stopClock();
   }
 

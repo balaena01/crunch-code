@@ -1684,6 +1684,14 @@ export class SessionStore {
     // a PARTY turn (a RAID, a Swarm): its progress for GameMaster (meta.party, party_read) and the problems that wake it
     // (a failed task or merge, a stalled AI, every AI resting, 80 % of a Swarm's time limit: server/gm/party.js)
     if (run.kind === 'orch' || run.kind === 'swarm') this.partyEvent(s, run, ev);
+    // a command that pushes with git: its CI is watched when GameMaster's CI watching is on (server/gm/ci.js)
+    if (this.gm && (ev.type === 'tool.call' || ev.type === 'tool.result')) {
+      try {
+        this.gm.seePush(s, run, ev);
+      } catch (err) {
+        console.warn(`  ! CI watch: ${short(err && err.message, 200)}`);
+      }
+    }
     // a tool call that uses a skill carries the skill's card (ev.skill) for the ARENA and the LOG
     if (ev.type === 'tool.call' && run.skills) {
       try {
