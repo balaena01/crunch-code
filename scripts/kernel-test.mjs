@@ -3,9 +3,14 @@
 // leases running out), the moves that must be refused, and thousands of random moves after which every
 // rule is checked again here, independently of Lean.
 // Skipped when there is no kernel (`npm run kernel` builds it; kernel/bin/ holds prebuilt copies).
+// FIRST: the test's own data folder (CRUNCH_DATA_DIR) is set before the server modules below load (docs/testing.md)
+import './lib/test-env.mjs';
+import { checkDataDir } from './lib/test-paths.mjs';
 import fs from 'node:fs';
 import { Kernel, kernelPath } from '../server/kernel/index.js';
 import { Witness } from '../server/kernel/witness.js';
+
+await checkDataDir(); // a test folder, or the run stops here
 
 if (!kernelPath()) {
   console.log('- kernel: none for this machine, skipped (npm run kernel)');
