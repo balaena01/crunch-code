@@ -158,6 +158,62 @@ export async function rulesUnitChecks({ check, sleep }) {
   const wrongHits = passes.filter(([it, c]) => hits(c, it) || hits(c, it, 'both')).map(([, c]) => c.replace(/\s+/g, ' ').slice(0, 60));
   const wrongPass = stops.filter(([it, c]) => !hits(c, it) || !hits(c, it, 'both')).map(([, c]) => c.replace(/\s+/g, ' ').slice(0, 60));
   check(!wrongHits.length && !wrongPass.length, `a heredoc written to a file, a read next to a variable, code that only reads or holds a command as text do not hit; a heredoc a shell or a program reads, writes, variables and loops that hold the file, code that runs a program, * as the program do (false: ${wrongHits.join(' | ') || 'none'}; missed: ${wrongPass.join(' | ') || 'none'})`);
+  // 2026-12-06 (a command stopped a session): a command whose output goes to a file with a variable ("$P/work.patch")
+  // is read as text too, but only the words it writes and the values given to their variables count: the
+  // prohibitions file or AGENTS.md named only to be read (a pathspec, git show, cp's source) does not hit. Writing,
+  // removing, renaming or restoring them still hits, through a variable too
+  const passes06 = [
+    [pfile, `P=/tmp/pc && mkdir -p $P && git worktree add --detach /tmp/pre-commit HEAD 2>&1 | tail -2 && git diff --binary HEAD -- . ':(exclude).crunch-code/prohibitions.json' > $P/work.patch && git ls-files --others --exclude-standard > $P/untracked.txt && wc -l $P/untracked.txt && cat $P/untracked.txt && ls -la $P/work.patch | awk '{print $5}'`],
+    [pfile, 'git diff HEAD -- .crunch-code/prohibitions.json'],
+    [pfile, 'git diff HEAD -- .crunch-code/prohibitions.json > $OUT/x.patch'],
+    [pfile, 'cat .crunch-code/prohibitions.json'],
+    [pfile, 'cp .crunch-code/prohibitions.json $S/backup.json'],
+    [pfile, 'ls -la .crunch/ && git check-ignore -v .crunch/prohibitions.json; head -c 600 .crunch/prohibitions.json 2>/dev/null'],
+    [agents, "P=/tmp/x; git diff -- . ':(exclude)AGENTS.md' ':!CLAUDE.md' > $P/a.patch"],
+    [agents, 'git log -3 -- AGENTS.md && git show HEAD:CLAUDE.md > $T/c.md'],
+    // PowerShell's $x = …: a value given is not a write; a command on the right is read as that command
+    [agents, "$f = 'AGENTS.md'; Get-Content $f"],
+    [pfile, "$p = '.crunch-code/prohibitions.json'; Get-Content $p | ConvertFrom-Json"],
+    [agents, '$c = Get-Content AGENTS.md'],
+    // a sed / awk / perl script that names the file but writes another one (its script is not a path)
+    [agents, "sed -i 's/AGENTS.md/CLAUDE.md/' README.md"],
+    [agents, "perl -pi -e 's/AGENTS.md/CLAUDE.md/' README.md"],
+    [agents, "awk '/AGENTS.md/ {print}' x > out.txt"],
+  ];
+  const stops06 = [
+    [pfile, 'echo x > .crunch-code/prohibitions.json'],
+    [pfile, "sed -i 's/a/b/' .crunch-code/prohibitions.json"],
+    [pfile, 'git checkout -- .crunch-code/prohibitions.json'],
+    [pfile, 'rm .crunch-code/prohibitions.json'],
+    [pfile, 'git rm --cached .crunch-code/prohibitions.json'],
+    [pfile, `D=.crunch-code; echo '{}' > "$D/prohibitions.json"`],
+    [agents, 'git restore AGENTS.md'],
+    [agents, "perl -pi -e 's/a/b/' CLAUDE.md"],
+    [agents, 'F=AGENTS.md; rm "$F"'],
+    [agents, 'for f in AGENTS.md CLAUDE.md; do cp /tmp/a "$f"; done'],
+    [agents, "$f = 'AGENTS.md'; Remove-Item $f"],
+    [agents, '$x = Remove-Item AGENTS.md'],
+    [pfile, '$x = Copy-Item a.json .crunch-code/prohibitions.json -PassThru'],
+    [agents, "sed -n 'w AGENTS.md' x"],
+    [agents, "sed 's/a/b/w CLAUDE.md' x"],
+  ];
+  const wrongHits06 = passes06.filter(([it, c]) => hits(c, it) || hits(c, it, 'both')).map(([, c]) => c.slice(0, 60));
+  const wrongPass06 = stops06.filter(([it, c]) => !hits(c, it) || !hits(c, it, 'both')).map(([, c]) => c.slice(0, 60));
+  const toolWrite06 = matchOperation({ kind: 'write', paths: [path.join(root, '.crunch-code', 'prohibitions.json')], cwd: root }, [pfile], { root }).length > 0;
+  check(!wrongHits06.length && !wrongPass06.length && toolWrite06,`the prohibitions file and AGENTS.md named only to be read next to a write to a variable's place do not hit; writes, removals, restores and the file tools do (false: ${wrongHits06.join(' | ') || 'none'}; missed: ${wrongPass06.join(' | ') || 'none'})`);
+  // the same for GameMaster's folder (builtin:gamemaster, server/gm/folder-guard.js): read next to a write to a
+  // variable given a plain value elsewhere is not a write there; a variable that can be the folder still asks
+  {
+    const { gmFolderWrite } = await import('../../server/gm/folder-guard.js');
+    const { GM_ROOT } = await import('../../server/tools.js');
+    const g = GM_ROOT.replace(/\\/g, '/');
+    const gmAsks = (c) => !!gmFolderWrite({ kind: 'command', command: c, dialect: 'posix', cwd: root });
+    const gmReads = [`P=/tmp/x; cat ${g}/notes.md > $P/out.txt`, `P=/tmp/x && git diff --no-index -- ${g}/a.md b.md > $P/d.patch`, `for L in ja en; do cat ${g}/notes.md > /tmp/out-$L.txt; done`];
+    const gmWrites = [`cat ${g}/notes.md > $OUT`, `G=${g}; echo x > "$G/notes.md"`, `S=${g}; cp a.md $S/`, `echo x > ${g}/notes.md`];
+    const gmFalse = gmReads.filter(gmAsks).map((c) => c.slice(0, 60));
+    const gmMissed = gmWrites.filter((c) => !gmAsks(c)).map((c) => c.slice(0, 60));
+    check(!gmFalse.length && !gmMissed.length, `GameMaster's folder read next to a write to a variable given a plain value elsewhere is not a write there; a variable not given or given the folder still asks (false: ${gmFalse.join(' | ') || 'none'}; missed: ${gmMissed.join(' | ') || 'none'})`);
+  }
   const at = (p) => path.join(root, p);
   const fileHits = (p, it, kind = 'write') => matchOperation({ kind, paths: [p], cwd: root }, [it], { root }).length > 0;
   check(fileHits(at('AGENTS.md'), agents) && fileHits(at('docs/AGENTS.md'), agents) && fileHits(path.join(os.tmpdir(), 'CLAUDE.md'), agents) && !fileHits(at('README.md'), agents) && fileHits(at('.crunch-code/prohibitions.json'), pfile) && !fileHits(at('.crunch-code/rules.md'), pfile) && !fileHits(at('AGENTS.md'), agents, 'read'), 'the file tools: AGENTS.md / CLAUDE.md in any folder, the prohibitions file; a read is not a write');

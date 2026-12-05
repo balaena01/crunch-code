@@ -543,8 +543,9 @@ function emitCommand(words, redirects, src, dialect, env, out) {
     ws = ws.slice(1);
   }
   if (!ws.length) {
-    if (redirects.length) out.units.push({ progs: new Set(), prog: '', args: [], redirects, src, cwd: env.cwd, via: env.via });
-    if (redirects.some((r) => r.mode === 'write' && !NULL_DEVICE.test(r.word.alt) && hasVarIn(r.word.text, dialect))) out.opaque.push({ text: src, via: env.via, line: true });
+    const only = { progs: new Set(), prog: '', args: [], redirects, src, cwd: env.cwd, via: env.via };
+    if (redirects.length) out.units.push(only);
+    if (redirects.some((r) => r.mode === 'write' && !NULL_DEVICE.test(r.word.alt) && hasVarIn(r.word.text, dialect))) out.opaque.push({ text: src, via: env.via, line: true, unit: only });
     return env.cwd;
   }
   const first = ws[0].alt.toLowerCase();
@@ -591,7 +592,7 @@ function emitCommand(words, redirects, src, dialect, env, out) {
   // (parseCommand: c="git add -A"; $c → $c and c="git add -A"). Not the whole line: a read elsewhere in it
   // (git diff -- AGENTS.md; … $_.Line) is not part of what the variable holds
   const varWord = (w) => hasVarIn(w.text, dialect);
-  if (varWord(ws[0]) || (ws.slice(1).some(varWord) && !onlyReads(unit)) || redirects.some((r) => r.mode === 'write' && !NULL_DEVICE.test(r.word.alt) && varWord(r.word))) out.opaque.push({ text: src, via: env.via, line: true });
+  if (varWord(ws[0]) || (ws.slice(1).some(varWord) && !onlyReads(unit)) || redirects.some((r) => r.mode === 'write' && !NULL_DEVICE.test(r.word.alt) && varWord(r.word))) out.opaque.push({ text: src, via: env.via, line: true, unit });
   descend(unit, ws, dialect, env, out);
   if (CD.has(unit.prog)) {
     const rest = unit.args.filter((w) => !/^(\/d|-L|-P|--|-Path|-LiteralPath)$/i.test(w.alt));
@@ -843,7 +844,7 @@ function textHasAnchor(text, anchor, whole) {
 // programs that only read the files they name (the paths in them are not writes)
 const READS = new Set([...READ_ONLY, 'less', 'more', 'file', 'md5sum', 'sha1sum', 'sha256sum', 'tree', 'bat', 'test', '[', 'xxd', 'od', 'hexdump', 'strings', 'cmp', 'certutil', 'get-filehash', 'measure-object', 'select-object', 'format-hex', 'code', 'start', 'explorer', 'open', 'xdg-open']);
 // git subcommands that do not change files in the working folder
-const GIT_READS = new Set(['status', 'log', 'diff', 'show', 'blame', 'ls-files', 'grep', 'add', 'commit', 'rev-parse', 'cat-file', 'describe', 'shortlog', 'whatchanged', 'ls-tree', 'annotate', 'difftool', 'fetch', 'remote', 'config', 'branch', 'tag', 'notes']);
+const GIT_READS = new Set(['status', 'log', 'diff', 'show', 'blame', 'ls-files', 'grep', 'add', 'commit', 'rev-parse', 'cat-file', 'describe', 'shortlog', 'whatchanged', 'ls-tree', 'annotate', 'difftool', 'fetch', 'remote', 'config', 'branch', 'tag', 'notes', 'check-ignore', 'check-attr', 'rev-list', 'diff-tree', 'diff-index', 'diff-files', 'ls-remote', 'show-ref', 'for-each-ref', 'merge-base', 'name-rev', 'cherry', 'range-diff', 'count-objects', 'var', 'version', 'help']);
 
 // does the unit's program only read the files it names? (sed -i, sort -o, find -delete, git checkout write)
 function onlyReads(unit) {
@@ -861,14 +862,40 @@ function onlyReads(unit) {
   return READS.has(name) || READS.has(GROUP_OF.get(name) || '');
 }
 
-// the words of a unit that may be paths, each with whether the unit writes it
-function pathWords(unit) {
+// the words of a program's arguments that are code given as text, not files (codeTexts: sed -i 's/AGENTS.md/x/'
+// README.md, perl -pi -e '…' f, node -e '…'): the script word, and an option word that holds it (--expression=…)
+function codeWords(name, args) {
+  const row = CODE_OPTS.find(([p]) => p.test(name));
+  const out = new Set();
+  if (!row) return out;
+  for (let k = 0; k < args.length; k++) {
+    if (!row[1].test(args[k].alt)) continue;
+    if (args[k].alt.indexOf('=') > 0 && /^--/.test(args[k].alt)) out.add(args[k]);
+    else if (k + 1 < args.length) out.add(args[++k]);
+  }
+  if (!out.size && /^(sed|gsed|awk|gawk|mawk|nawk)$/.test(name) && !args.some((w) => /^(-f|--file)/.test(w.alt))) {
+    for (let k = 0; k < args.length; k++) {
+      if (/^(-F|-v|--assign|--field-separator|-l)$/.test(args[k].alt)) k++;
+      else if (!/^-/.test(args[k].alt)) {
+        out.add(args[k]);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+// the words of a unit that may be paths, each with whether the unit writes it. skipCode (matchOperation): leave out
+// the code given as text (codeWords). commandWrites keeps it: there the first word after node … is the script it runs
+function pathWords(unit, { skipCode = false } = {}) {
   const out = [];
   for (const r of unit.redirects || []) out.push({ word: r.word, write: r.mode === 'write' });
   if (!unit.prog) return out;
   const name = unit.prog;
   const plain = [];
+  const code = skipCode ? codeWords(name, unit.args) : new Set();
   for (const w of unit.args) {
+    if (code.has(w)) continue;
     if (/^-/.test(w.text) || /^\/\//.test(w.text)) {
       const eq = w.text.indexOf('=');
       if (eq > 0) plain.push({ text: w.text.slice(eq + 1), alt: w.alt.slice(w.alt.indexOf('=') + 1) });
@@ -1101,7 +1128,64 @@ export const codeWrites = (code) => {
 };
 // a path shape found in code given as text in a programming language counts only when the code may write or run
 // something (a read, require(), JSON.parse, console.log of the file is not a write); awk and sed: always
-const mayWrite = (o) => !o.code || !LANG_CODE.test(o.prog || '') || codeWrites(o.text) || (/^(perl|ruby|php)$/.test(o.prog) && /`|>/.test(o.text));
+// sed and awk: only a script that can write a file or run a command (sed's w / W / e, s///w; awk's >, | and
+// system()): sed -i 's/AGENTS.md/CLAUDE.md/' README.md writes README.md, not the names in its script
+const SED_WRITES = /(^|[;{}\s\d$/])[wWe](\s|$)|\/[gpIiMm\d]*[we](\s|$|;)/;
+const AWK_WRITES = /[>|]|system\s*\(/;
+const mayWrite = (o) => {
+  if (!o.code) return true;
+  if (/^(sed|gsed)$/.test(o.prog || '')) return SED_WRITES.test(o.text);
+  if (/^(awk|gawk|mawk|nawk)$/.test(o.prog || '')) return AWK_WRITES.test(o.text);
+  return !LANG_CODE.test(o.prog || '') || codeWrites(o.text) || (/^(perl|ruby|php)$/.test(o.prog) && /`|>/.test(o.text));
+};
+
+// PowerShell's $x = …, for a path item: the right side alone. A value ($f = 'AGENTS.md', 3, @(…)) writes nothing (only
+// a redirect would); a command run for its output ($x = Remove-Item a, $c = Get-Content AGENTS.md) is read as that
+// command (two words or more, or one plain word that can be a program's name). Other units: themselves
+function rightOf(u) {
+  if (!u.assign) return u;
+  const right = u.args.slice(1);
+  const command = right.length > 1 || (right.length === 1 && !right[0].quoted && /^[A-Za-z][\w.-]*$/.test(right[0].alt));
+  return command ? makeUnit(right, u.redirects || [], u.src, { cwd: u.cwd, via: u.via || [] }) : { progs: new Set(), prog: '', args: [], redirects: u.redirects || [], src: u.src, cwd: u.cwd, via: u.via || [] };
+}
+
+// a command read as text because a word it writes holds a variable (parseCommand's line: git diff -- AGENTS.md >
+// "$P/x.patch"): for a path item that stops only writes, what can reach a place it writes. Its words written with a
+// variable or a command's output, with the values this command gives those variables (S=…; for S in …: texts to look
+// for the item's name in, and paths when every variable in the word has plain values here). The words it only reads
+// (a pathspec, cat's file, cp's source) were read already (pathWords). The whole text when the program itself is a
+// variable ($c …: what runs is not known). → { texts, paths } or null (the whole text)
+function lineWrites(o, assigns) {
+  if (!o.unit) return null;
+  const u = rightOf(o.unit);
+  if (hasVarText(u.first || '')) return null;
+  const n = (u.redirects || []).length;
+  const written = pathWords(u, { skipCode: true }).filter((pw, k) =>pw.write && !(k < n && NULL_DEVICE.test(pw.word.alt)) && (hasVarText(pw.word.text) || pw.word.text.includes(NUL)));
+  const texts = [];
+  const paths = [];
+  // names compared without case (PowerShell's $F is $f; for sh this only finds more values: the safe side)
+  const valuesOf = (name) => assigns.flatMap((a) => a.names.map((x, k) => (x.toLowerCase() === name.toLowerCase() ? { v: (a.vals || [])[k], src: a.src } : null)).filter(Boolean));
+  for (const pw of written) {
+    const text = pw.word.text;
+    texts.push(subShown(text), ...(pw.word.subs || []));
+    const names = [...new Set([...text.matchAll(VAR_NAMES)].map((m) => m[1] || m[2]))];
+    let forms = text.includes(NUL) ? [] : [text];
+    for (const name of names) {
+      const vals = valuesOf(name);
+      for (const { v, src } of vals) texts.push(v && !hasVarText(v.text) ? v.text : src);
+      const plainVals = vals.filter(({ v }) => v && !hasVarText(v.text) && !v.text.includes(NUL)).map(({ v }) => v.text);
+      if (!vals.length || plainVals.length < vals.length) forms = [];
+      const re = new RegExp(`\\$\\{${name}\\}|\\$${name}(?![A-Za-z0-9_])|%${name}%`, 'gi');
+      forms = forms.flatMap((f) => plainVals.map((v) => f.replace(re, () => v))).slice(0, 20);
+    }
+    for (const f of forms) {
+      const abs = placeWord(f, u.cwd);
+      if (abs) paths.push({ abs, rel: null });
+      else if (f && !hasVarText(f) && !f.includes(NUL)) paths.push({ abs: null, rel: f });
+    }
+  }
+  return { texts, paths };
+}
 
 // ── one operation against the list ──────────────────────────────────────
 // items: [{ id, text, builtin?, commands: [], paths: [], reads }] (enabled ones only)
@@ -1151,8 +1235,9 @@ export function matchOperation(op, items, { root = null } = {}) {
       }
     }
     if (!hit && item.paths && item.paths.length) {
-      outer: for (const u of parsed.units) {
-        for (const pw of pathWords(u)) {
+      outer: for (const unit of parsed.units) {
+        const u = rightOf(unit);
+        for (const pw of pathWords(u, { skipCode: true })) {
           if (!pw.write && !item.reads) continue;
           const abs = placeWord(pw.word.text, u.cwd);
           const rel = abs ? null : pw.word.alt;
@@ -1164,12 +1249,30 @@ export function matchOperation(op, items, { root = null } = {}) {
           }
         }
       }
+      // a command read as text for a word it writes with a variable: for an item that stops only writes, the places
+      // that word can be (its variables' values given here) and the texts that can reach it, not the words the
+      // command only reads (git diff -- . ':(exclude).crunch-code/prohibitions.json' > "$P/work.patch")
+      const focus = new Map();
+      if (!hit && !item.reads) {
+        outer2: for (const x of opaque) {
+          if (!x.line) continue;
+          const lw = lineWrites(x, parsed.assigns);
+          focus.set(x, lw ? lw.texts.join('\n') : x.text);
+          for (const p of lw ? lw.paths : []) {
+            const pat = item.paths.find((pp) => pathMatches(pp, p.abs, root, p.rel));
+            if (pat) {
+              hit = { ...base(item), kind: 'path', pattern: pat, path: p.abs ? shown(p.abs) : p.rel, unit: { text: x.text.slice(0, 400), via: viaText(x.via) } };
+              break outer2;
+            }
+          }
+        }
+      }
       if (!hit) {
         for (const pat of item.paths) {
           const anchor = anchorOf(pat);
           if (!anchor) continue;
           const whole = !/[*?]/.test(pat);
-          const o = opaque.find((x) => (item.reads || mayWrite(x)) && textHasAnchor(x.text, anchor, whole));
+          const o = opaque.find((x) => (item.reads || mayWrite(x)) && textHasAnchor(focus.has(x) ? focus.get(x) : x.text, anchor, whole));
           if (o) {
             hit = { ...base(item), kind: 'path', pattern: pat, path: anchor, unit: { text: o.text.slice(0, 400), via: viaText(o.via) }, opaque: true };
             break;
