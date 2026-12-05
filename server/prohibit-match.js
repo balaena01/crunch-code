@@ -182,6 +182,7 @@ function parse(text, dialect, env, out) {
   let here = []; // the heredocs of the command being read
   let waiting = []; // the heredocs whose bodies start on the next line
   let piped = false; // the command being read gets the output of the one before it (|)
+  let before = 'start'; // the separator before the command being read (assignAt)
   const word = () => (cur = cur || { text: '', alt: '', quoted: false, subs: [] });
   const add = (t, a = t) => {
     word();
@@ -204,12 +205,16 @@ function parse(text, dialect, env, out) {
   };
   const finish = (end, pipeNext = false) => {
     flush();
+    const after = sepAt(text, end);
     if (words.length || redirects.length || here.length) {
       const from = out.units.length;
       const at = cwd;
-      if (words.length || redirects.length) cwd = emitCommand(words, redirects, text.slice(Math.max(0, start), end).trim(), dialect, { ...env, cwd }, out);
+      if (words.length || redirects.length) cwd = emitCommand(words, redirects, text.slice(Math.max(0, start), end).trim(), dialect, { ...env, cwd, sep: [before, after] }, out);
       cmds.push({ from, to: out.units.length, cwd: at, here, piped });
     }
+    // the line's own && chains (assignAt): a new one after ; a new line, || or &
+    if (!(env.via || []).length && after !== '&&' && after !== '|') out.chain = (out.chain || 0) + 1;
+    before = after;
     here = [];
     piped = pipeNext;
     words = [];
@@ -531,7 +536,12 @@ const VAR_NAMES = /\$\{?([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%/g;
 // one simple command → its unit (and the units inside it); returns the folder the next command runs in
 function emitCommand(words, redirects, src, dialect, env, out) {
   let ws = words;
-  while (ws.length && !ws[0].quoted && SH_LEAD.test(ws[0].alt)) ws = ws.slice(1);
+  // how deep the line's own shell is inside if / while / until / for / case (an assignment there may not run)
+  const top = dialect === 'posix' && !(env.via || []).length;
+  while (ws.length && !ws[0].quoted && SH_LEAD.test(ws[0].alt)) {
+    if (top && /^(if|while|until)$/.test(ws[0].alt)) out.nest = (out.nest || 0) + 1;
+    ws = ws.slice(1);
+  }
   if (!ws.length) {
     if (redirects.length) out.units.push({ progs: new Set(), prog: '', args: [], redirects, src, cwd: env.cwd, via: env.via });
     if (redirects.some((r) => r.mode === 'write' && !NULL_DEVICE.test(r.word.alt) && hasVarIn(r.word.text, dialect))) out.opaque.push({ text: src, via: env.via, line: true });
@@ -543,9 +553,10 @@ function emitCommand(words, redirects, src, dialect, env, out) {
       // for f in a b c: f gets each word after "in" (no "in": the script's arguments, not known here)
       const at = ws.findIndex((w, k) => k >= 2 && w.alt === 'in');
       const list = at >= 0 ? ws.slice(at + 1) : [];
-      if (list.length) for (const w of list) out.assigns.push({ names: [ws[1].alt], vals: [wordValue(w)], src });
-      else out.assigns.push({ names: [ws[1].alt], vals: [null], src });
+      if (list.length) for (const w of list) out.assigns.push({ names: [ws[1].alt], vals: [wordValue(w)], src, ...assignAt(dialect, env, out) });
+      else out.assigns.push({ names: [ws[1].alt], vals: [null], src, ...assignAt(dialect, env, out) });
     }
+    if (top) out.nest = Math.max(0, (out.nest || 0) + (SH_END.test(first) ? -1 : 1));
     if (redirects.length) out.units.push({ progs: new Set(), prog: '', args: [], redirects, src, cwd: env.cwd, via: env.via });
     return env.cwd;
   }
@@ -558,20 +569,21 @@ function emitCommand(words, redirects, src, dialect, env, out) {
   let k = 0;
   while (k < ws.length - 1 && ASSIGN.test(ws[k].alt)) k++;
   if (ASSIGN.test(ws[k].alt) && k === ws.length - 1) {
-    out.assigns.push({ names: ws.map((w) => assignName(w.alt)), vals: ws.map(assignValue), src });
+    out.assigns.push({ names: ws.map((w) => assignName(w.alt)), vals: ws.map(assignValue), src, ...assignAt(dialect, env, out) });
     return env.cwd; // only assignments
   }
-  if (k) out.assigns.push({ names: ws.slice(0, k).map((w) => assignName(w.alt)), vals: ws.slice(0, k).map(assignValue), src });
+  // S=x cmd: the value is for that one command only
+  if (k) out.assigns.push({ names: ws.slice(0, k).map((w) => assignName(w.alt)), vals: ws.slice(0, k).map(assignValue), src, ...assignAt(dialect, env, out), sure: false });
   ws = ws.slice(k);
   const unit = makeUnit(ws, redirects, src, env);
   if (DECLARES.has(unit.prog)) {
     const given = unit.args.filter((w) => ASSIGN.test(w.alt));
-    if (given.length) out.assigns.push({ names: given.map((w) => assignName(w.alt)), vals: given.map(assignValue), src });
+    if (given.length) out.assigns.push({ names: given.map((w) => assignName(w.alt)), vals: given.map(assignValue), src, ...assignAt(dialect, env, out) });
   }
   // PowerShell's $S = …: a value given, not a program run (its right side's commands are units of their own)
   if (PS_ASSIGN.test(ws[0].alt) && ws[1] && ws[1].alt === '=') {
     unit.assign = true;
-    out.assigns.push({ names: [ws[0].alt.slice(1)], vals: [ws.length === 3 ? wordValue(ws[2]) : null], src });
+    out.assigns.push({ names: [ws[0].alt.slice(1)], vals: [ws.length === 3 ? wordValue(ws[2]) : null], src, ...assignAt(dialect, env, out) });
   }
   pushUnit(out, unit);
   // a variable as the program, or among the words or the files written (>) of a program that may write or run: what
@@ -585,10 +597,64 @@ function emitCommand(words, redirects, src, dialect, env, out) {
     const rest = unit.args.filter((w) => !/^(\/d|-L|-P|--|-Path|-LiteralPath)$/i.test(w.alt));
     if (!rest.length) return os.homedir();
     if (rest.length > 1) return null;
-    const p = placeWord(rest[0].text, env.cwd);
+    const p = placeWord(rest[0].text, env.cwd) || placeWord(givenHere(rest[0], dialect, env, out), env.cwd);
     return p || null;
   }
   return env.cwd;
+}
+
+// where an assignment was read (dialect) and whether it always runs before what comes after it in the line (sure):
+// in the line's own shell (not inside ( ), $( ), bash -c, eval …), not inside if / while / until / for / case, not
+// piped (a | b runs in subshells) or sent to the background (&), and first in the line, after ; or a new line, or
+// after && (chain: then only for a cd in the same && chain: false && S=/x; cd $S runs cd without S)
+const assignAt = (dialect, env, out) => {
+  const [before, after] = env.sep || ['?', '?'];
+  const sure = !(env.via || []).length && !out.nest && ['start', ';', '\n', '&', '&&'].includes(before) && !['|', '&'].includes(after);
+  return { dialect, sure, chain: before === '&&' ? out.chain || 0 : null };
+};
+// the separator at text[k] after a simple command (parse's finish)
+const sepAt = (text, k) => {
+  const c = text[k];
+  if (c === undefined) return 'end';
+  if (c === '&') return text[k + 1] === '&' ? '&&' : '&';
+  if (c === '|') return text[k + 1] === '|' ? '||' : '|';
+  return c === ';' ? ';' : '\n';
+};
+// a folder cd is given through variables this line gave a value before it (S=/c/x/scratch && …; cd $S/g1/after):
+// the folder with the values put in, or null. Only when asked (parseCommand's followVars: the home skills' guard),
+// only sh's $S and ${S}, with cd in the line's own shell or a subshell. Each variable: the line gives it one value,
+// one plain word (no $, %, `, a command's output or a glob), with an assignment that always runs (assignAt: not
+// S=x cmd, not after || or inside if …), before this cd; and the line names it nowhere else than that assignment
+// and $S / ${S} (not read S, for S in a b, S+=…, ${S:-…}, unset S, a second S= or $S = …; names are compared
+// without case, as PowerShell does). Not when the line runs source, . or eval (they can give any value).
+const SUBSHELLS = new Set(['( )', '{ }', '$( )', '` `']);
+const RUNS_OTHER = /(^|[;&|({\n]\s*|\b(then|do|else)\s+)(source|eval|\.)\s/;
+function givenHere(word, dialect, env, out) {
+  const text = String(word.text || '');
+  if (!out.followVars || dialect !== 'posix' || text !== word.alt || !text.includes('$') || text.includes(NUL)) return null;
+  if (!(env.via || []).every((v) => SUBSHELLS.has(v))) return null;
+  const line = String(env.line || '');
+  if (RUNS_OTHER.test(line)) return null;
+  let known = true;
+  const put = text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_, a, b) => {
+    const v = valueGiven(a || b, line, out);
+    if (v == null) known = false;
+    return v == null ? '' : v;
+  });
+  return known && !put.includes('$') ? put : null;
+}
+function valueGiven(name, line, out) {
+  const count = (re) => (line.match(new RegExp(re, 'gi')) || []).length;
+  const ps = count(`\\$${name}\\s*=(?![=~])`);
+  const sets = count(`(?<![\\w$])${name}=`) + ps;
+  const uses = count(`\\$\\{${name}\\}`) + count(`\\$${name}(?!\\w)`) - ps;
+  if (sets !== 1 || count(`(?<!\\w)${name}(?!\\w)`) !== sets + uses) return null;
+  const low = name.toLowerCase();
+  const recs = (out.assigns || []).filter((a) => a.dialect === 'posix' && a.names.some((x) => x.toLowerCase() === low));
+  if (recs.length !== 1 || !recs[0].sure || (recs[0].chain != null && recs[0].chain !== (out.chain || 0))) return null;
+  const v = recs[0].vals[recs[0].names.findIndex((x) => x.toLowerCase() === low)];
+  if (!v || v.text !== v.alt || !v.text || /[$%`*?[\]\u0000]/.test(v.text)) return null;
+  return v.text;
 }
 
 // the units inside a unit: what a program in front runs, a shell's script, code given as text
@@ -663,8 +729,10 @@ function descend(unit, ws, dialect, env, out) {
 
 // → { units, opaque: [{ text, via, line? (the whole line: a variable among a program's words), code? (node -e …),
 // heredoc? }], assigns: [{ names, vals, src }] }
-export function parseCommand(command, dialect = 'both', cwd = null) {
-  const out = { units: [], opaque: [], assigns: [], subHere: [] };
+// followVars: cd to a variable this line gave one plain value before it is followed (givenHere). Only the home
+// skills' guard asks for it; the fence and the prohibitions keep such a folder not known
+export function parseCommand(command, dialect = 'both', cwd = null, { followVars = false } = {}) {
+  const out = { units: [], opaque: [], assigns: [], subHere: [], followVars };
   const line = String(command || '');
   parse(line, dialect === 'posix' || dialect === 'cmd' ? dialect : 'both', { depth: 0, cwd: cwd ? path.resolve(cwd) : null, via: [], line }, out);
   // a heredoc given to cat inside $( ): its text is the $( )'s output. Data when every command that gets it only
@@ -839,6 +907,7 @@ function pathWords(unit) {
 //                              is told another folder (git -C, --work-tree …: a relative word is not from cwd)
 //   cwds      [folder | null]  the folders the command's parts run in (null: a cd this reading can't follow)
 // A redirect to the null device (> /dev/null, 2>$null, > NUL) writes nothing. }
+// opts.followVars: parseCommand's (cd $S with S given here is followed)
 const DIR_OPTION = /^(-C|--git-dir|--work-tree|--cwd|--directory|--prefix|--root|-WorkingDirectory|-wd)(=|$)/i;
 const RUNNERS = /^(node|nodejs|deno|bun|python[\d.]*|py|pythonw|ruby|perl|php|bash|sh|zsh|dash|ksh|fish|pwsh|powershell|tsx|ts-node)$/;
 const VAR_ONLY = /^"?(\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[^%\s]+%)"?$/;
@@ -849,8 +918,8 @@ const NOT_A_PROGRAM = /^[\d.]+[smhd]?$|=|^-/;
 // PowerShell commands that take a script block ({ … }): the block is code (its commands are units of their own), not a
 // path the command writes
 const BLOCK_TAKERS = new Set(['foreach-object', '%', 'where-object', '?', 'sort-object', 'group-object', 'select-object', 'measure-object', 'invoke-command', 'icm', 'start-job', 'start-threadjob', 'measure-command', 'trace-command', 'foreach', 'where']);
-export function commandWrites(command, dialect = 'both', cwd = null) {
-  const parsed = parseCommand(String(command || ''), dialect, cwd);
+export function commandWrites(command, dialect = 'both', cwd = null, opts = {}) {
+  const parsed = parseCommand(String(command || ''), dialect, cwd, opts);
   const paths = [];
   const rels = [];
   const varWords = [];
