@@ -85,6 +85,17 @@
 .gmaster-kids[hidden] { display: none; }
 .gmaster-kids span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gmaster-kids:hover { border-color: var(--ink2); color: var(--ink); }
+/* above its input while waking it is held and notices wait (main.js paintGmHeld): the reason, the count, "Read now".
+   On a phone the words end in "…" and the button stays */
+.gmaster-held { display: flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; box-sizing: border-box; padding: 2px 4px 2px 8px; border: 1px solid var(--lemon); border-left-width: 3px; color: var(--ink); font: 11px/1.5 var(--mono); }
+.gmaster-held[hidden] { display: none; }
+.gmaster-held > .ic { flex: none; width: 14px; height: 14px; color: var(--lemon); }
+.gmaster-held-txt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gmaster-held-now { flex: none; padding: 1px 8px; border: 1px solid var(--lemon); background: var(--lemon); color: var(--on); font: 700 11px/1.4 var(--mono); cursor: pointer; }
+.gmaster-held-now:hover { filter: brightness(1.1); }
+.gmaster-held-now:disabled { opacity: 0.6; cursor: progress; }
+.gmaster-held-now:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+html.is-mobile .gmaster-held-now { min-height: 32px; padding: 2px 10px; }
 
 /* LOG: a prompt that came from GameMaster (in a child session) or the notices that woke it (in its own LOG) */
 .msg.user:is(.from-gm, .from-notice) { border-left-style: double; }
@@ -275,6 +286,9 @@ button.todo-text:hover { text-decoration: underline dotted; text-underline-offse
 .todo-del { flex: none; width: 22px; height: 20px; padding: 0; background: none; border: 1px solid transparent; color: var(--dim); font: 14px/1 var(--mono); cursor: pointer; }
 .todo-del:hover { border-color: var(--line); color: var(--ink); }
 .todo-memo.done .todo-text { color: var(--dim); text-decoration: line-through; }
+/* the line of held notices (gm-todo.js heldRow): not a link, its button reads them now */
+.todo-row.todo-held { align-items: center; cursor: default; border-left-color: var(--lemon); }
+.todo-row.todo-held:hover { border-color: transparent; border-left-color: var(--lemon); background: none; }
 /* a card shown from the TODO: marked for a moment */
 .gmc.flash { animation: gmc-flash 1.2s ease-out; }
 @keyframes gmc-flash { 0%, 30% { box-shadow: 0 0 0 3px var(--lemon); } 100% { box-shadow: 0 0 0 0 transparent; } }

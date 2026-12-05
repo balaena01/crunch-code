@@ -7,8 +7,8 @@
 //                                    become notices: told to its running turn (steer), or a new turn that wakes it
 //   route(req, res)                  POST /api/gm/mcp (server/mcp-serve.js)
 // Waking costs a turn of GameMaster's model, so it is held after `wake.max` wakes in a row without a word from the
-// user, while its model is near its plan's limit, and after two failed woken turns. Held notices go in front of the
-// user's next prompt.
+// user, while its model is near its plan's limit (unless `wake.overUsage`), and after two failed woken turns. Held
+// notices go in front of the user's next prompt, or into a turn the user starts with "Read now" (wakeNow).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -26,7 +26,8 @@ import { GmTodo } from './todo.js';
 
 export const SERVER = 'crunch';
 const FILE = () => path.join(DATA_DIR, 'gm.json');
-const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 10 }, watch: [] };
+// wake.overUsage: wake it even while its model is near its plan's limit (the other holds stay)
+const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 10, overUsage: false }, watch: [] };
 const BATCH_MS = Number(process.env.CRUNCH_TEST_GM_BATCH_MS) > 0 ? Number(process.env.CRUNCH_TEST_GM_BATCH_MS) : 3000;
 // the dangerous tools whose BOSS offers "allow all in this prompt" (permit): deleting sessions, a session in FULL made
 // or set (not the server's restart, a PARTY on AUTO or SWARM, or the studio's drawing)
@@ -151,6 +152,7 @@ export class GmHost {
     this.wakes = 0; // wakes in a row without a word from the user
     this.fails = 0; // woken turns that failed, in a row
     this.held = null; // why waking is held: 'max' | 'usage' | 'fails' | 'off' | null
+    this.heldPct = null; // held for 'usage': how much of its plan is used (%), when known
     this.stopped = new Set(); // sessions whose turn GameMaster stopped itself (their end is no notice)
     this.seq = 0;
     // its TODO (server/gm/todo.js): in the data folder beside gm.json; a change is sent to the pages with its session
@@ -200,10 +202,12 @@ export class GmHost {
   // GET /api/gm
   // notices: every notice not told yet; badge: the ones its tab counts — not those already in its chat (a waiting
   // item's card, a skill candidate's line: web/js/gm-cards.js, onChild below)
+  // held, heldPct: why waking is held (with the plan's % for 'usage'); wakes: a notice that wakes it waits. The page
+  // shows them with `notices` as the line above its input and in its TODO (web/js/gm.js heldLine)
   view() {
     const s = this.session;
     // (todo: its TODO's items, for the TODO tab of its page: web/js/gm-todo.js)
-    return { exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, badge: this.queue.filter((q) => q.kind !== 'boss' && q.kind !== 'skill').length, held: this.held, todo: this.todo ? this.todo.view() : [] };
+    return { exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, badge: this.queue.filter((q) => q.kind !== 'boss' && q.kind !== 'skill').length, held: this.held, heldPct: this.held === 'usage' ? this.heldPct : null, wakes: this.queue.some((q) => q.kind !== 'skill'), todo: this.todo ? this.todo.view() : [] };
   }
 
   // a waiting item a notice tells of still waits (answered elsewhere before GameMaster read it: it is not told)
@@ -268,13 +272,14 @@ export class GmHost {
     return s;
   }
 
-  // PATCH /api/gm { shown?, wake?: { on?, max? } }
+  // PATCH /api/gm { shown?, wake?: { on?, max?, overUsage? } }
   setState(body = {}) {
-    // tests only: act as if GameMaster's model were near its plan's limit
-    if (body.testNear !== undefined && process.env.CRUNCH_TEST_HOOKS === '1') this.testNear = body.testNear === true;
+    // tests only: act as if GameMaster's model were near its plan's limit (a number: at that %)
+    if (body.testNear !== undefined && process.env.CRUNCH_TEST_HOOKS === '1') this.testNear = Number.isFinite(body.testNear) ? body.testNear : body.testNear === true;
     if (body.shown !== undefined) this.data.shown = body.shown !== false;
     if (body.wake && typeof body.wake === 'object') {
       if (body.wake.on !== undefined) this.data.wake.on = body.wake.on !== false;
+      if (body.wake.overUsage !== undefined) this.data.wake.overUsage = body.wake.overUsage === true;
       if (body.wake.max !== undefined) {
         const n = Number(body.wake.max);
         if (!Number.isInteger(n) || n < 1 || n > 50) throw Object.assign(new Error('1–50'), { status: 400, key: 'err.gm.wakeMax' });
@@ -449,6 +454,7 @@ export class GmHost {
     this.wakes = 0;
     this.fails = 0;
     this.held = null;
+    this.heldPct = null;
     this.queue = this.queue.filter((q) => q.kind !== 'boss' || this.stillWaits(q)); // (answered meanwhile: not told)
     if (!this.queue.length) return content;
     const text = noticeText(this.queue.splice(0));
@@ -485,7 +491,8 @@ export class GmHost {
     this.timer = setTimeout(() => this.deliver(), BATCH_MS);
   }
 
-  deliver() {
+  // force: the user pressed "Read now" (wakeNow): no hold stops this one wake. → true when a turn started
+  deliver({ force = false } = {}) {
     const gm = this.session;
     // a waiting item answered before GameMaster read its notice (in its session, on its card in the chat): not told
     const before = this.queue.length;
@@ -507,10 +514,14 @@ export class GmHost {
       }
       return;
     }
-    if (!this.data.wake.on) return this.hold('off');
-    if (this.wakes >= this.data.wake.max) return this.hold('max');
-    if (this.fails >= 2) return this.hold('fails');
-    if (this.testNear || this.isNear(gm.modelRef)) return this.hold('usage');
+    if (!force) {
+      if (!this.data.wake.on) return this.hold('off');
+      if (this.wakes >= this.data.wake.max) return this.hold('max');
+      if (this.fails >= 2) return this.hold('fails');
+      // (isNear: { pct } or null; the test hook: true, or a %)
+      const near = this.data.wake.overUsage ? null : this.testNear ? { pct: typeof this.testNear === 'number' ? this.testNear : null } : this.isNear(gm.modelRef);
+      if (near) return this.hold('usage', near.pct);
+    }
     const items = this.queue.splice(0);
     const text = noticeText(items);
     this.ensureFolder();
@@ -518,18 +529,40 @@ export class GmHost {
       this.store.startTurn(gm.id, { content: text, display: { text, from: 'notice', notices: noticeView(items), info: { power: 0, mult: 1, lines: 0 } } }, { origin: 'notice', auto: true });
       this.wakes++;
       this.held = null;
+      this.heldPct = null;
+      return true;
     } catch (err) {
       this.queue.unshift(...items);
       console.warn(`  ! GameMaster: could not wake: ${short(err && err.message, 160)}`);
+      if (force) throw err;
+      return false;
     }
   }
 
-  hold(why) {
-    if (this.held !== why) {
+  // (sent again when the reason, the % or the count of held notices changed: the page's line shows them)
+  hold(why, pct = null) {
+    const p = Number.isFinite(pct) ? Math.round(pct) : null;
+    if (this.held !== why || this.heldPct !== p || this.heldCount !== this.queue.length) {
       this.held = why;
+      this.heldPct = p;
+      this.heldCount = this.queue.length;
       const gm = this.session;
       if (gm) this.store.broadcast(gm);
     }
+  }
+
+  // POST /api/gm/wake: the user pressed "Read now" on the line of held notices. One turn reads them now, whatever
+  // held it; the counts stay, so the next notice is held again for the same reason. While its turn runs the notices
+  // go into it as usual. → { woke }
+  wakeNow() {
+    const gm = this.session;
+    if (!gm) throw Object.assign(new Error('no GameMaster'), { status: 404, key: 'err.gm.none' });
+    clearTimeout(this.timer);
+    if (this.store.runs.has(gm.id)) {
+      this.deliver();
+      return { woke: false };
+    }
+    return { woke: this.deliver({ force: true }) === true };
   }
 
   // ── POST /api/gm/mcp ──

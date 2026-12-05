@@ -25,7 +25,7 @@
 //   [gm-files]         files_changed (folder=<path> names one of the user's folders; "hunks" asks for the blocks)
 //   [gm-commit]        commit_plan (folder=<path>, plan=<base64 of the commits as JSON>)
 //   [gm-restart]       server_restart (when: idle; the user is asked first)
-//   [gm-send:<n>]      session_send to #n with no party (task="…")
+//   [gm-send:<n>]      session_send to #n with no party (task="…"; rename="…": its title as well)
 //   [gm-todo-add]      todo_add kind=<later|ask> text="…" (session=<#n>); [gm-todo-list] todo_list;
 //   [gm-todo-done:<id>] todo_update done; [gm-todo-remove:<id>] todo_update remove
 //   [gm-folder-add]    folder_add of each path=<path> in the prompt; with "make", then a session_create there
@@ -118,7 +118,8 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
     }
   } else if (mark(/\[gm-send:(\d+)\]/)) {
     // a task with no party (task="…")
-    await call('session_send', { id: `#${mark(/\[gm-send:(\d+)\]/)[1]}`, text: (prompt.match(/task="([^"]{1,200})"/) || [])[1] || 'look' });
+    const rename = (prompt.match(/rename="([^"]{1,80})"/) || [])[1];
+    await call('session_send', { id: `#${mark(/\[gm-send:(\d+)\]/)[1]}`, text: (prompt.match(/task="([^"]{1,200})"/) || [])[1] || 'look', ...(rename ? { title: rename } : {}) });
   } else if (mark(/\[gm-todo-add\]/)) {
     const kind = (prompt.match(/\bkind=(later|ask)\b/) || [])[1] || 'later';
     const text = (prompt.match(/text="([^"]{1,300})"/) || [])[1] || 'a thing for later';

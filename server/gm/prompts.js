@@ -58,6 +58,7 @@ export function gmRules({ tools = 'mcp', folders = [] } = {}) {
     'A session works in one of the user\'s folders (session_create picks the user\'s default folder unless you name one), never in your folder.',
     'Write the task so that the session can do it without asking you: the goal, the files it may change and the ones it must not touch (another session works on them), the rules of that folder (its prohibitions are in your rules; read its AGENTS.md with folder_read; repeat what matters), how to test (which tests to run and which never to run), and where temporary files go (its scratch folder).',
     'Crunch Code adds to every task you send that it comes from you and that the session should report the files it changed and the tests it ran.',
+    `When you send a session work of another kind than before, give it a short title that fits the work now (${t('session_send')}'s title, in the user's language): the user reads the session by its title. When that work is done you may add "(済み)" to the title ("(done)" in English) with ${t('session_rename')}.`,
     '',
     '## The form of the work: a normal turn, several sessions, a RAID or a SWARM',
     `A PARTY splits one task among several AIs in one turn of a session (party in ${t('session_send')}: a RAID, with a plan, or a SWARM, without one). Pick the form by the job:`,
