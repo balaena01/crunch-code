@@ -12,7 +12,7 @@ server/
   sessions.js セッション: サーバー側で並列に実行、状態の導出、保存と復元、SSE の配信
   battle.js   共通バトル: 全部のセッションで1つの倍率・BATTLE・POWER・色の段。時計、DATA_DIR/battle.json、/api/events の battle（計算は web/js/battle-core.js）
   progress.js Cr・LV・SHOP・STREAK・STATS・TOOL DEX の記録（DATA_DIR/progress.json）。端末ごとの番号で二重を防ぐ、買う、引き継ぎ、ターンの結果と配当（計算は web/js/progress-core.js）
-  casino.js   AI が止まっているときの ARENA の Cr のゲーム（DOUBLE UP・HOLD'EM）。カードを配り、賭けと払い戻しは progress.js の stake / payout（残高だけ。lifetime は動かさない。残高はマイナスになってよい）。連勝と TABLE CLEAR は progress.js の casinoRecord で records へ（DOUBLE UP は GOALS にもある）。卓は progress.json の casino。画面は web/js/casino.js（カードとボタン）と web/js/arena.js drawCasino（後ろの台・電球・ライト・ディーラーの絵。casino.js が台とディーラーの位置を setCasino で渡す）
+  casino.js   AI が止まっているときの ARENA の Cr のゲーム（DOUBLE UP・HOLD'EM）。カードを配り、賭けと払い戻しは progress.js の stake / payout（残高だけ。lifetime は動かさない。残高はマイナスになってよい）。連勝と TABLE CLEAR は progress.js の casinoRecord で records へ（DOUBLE UP は GOALS にもある）。卓は progress.json の casino。画面は web/js/casino.js（カードとボタン）と web/js/arena-idle.js drawCasino（後ろの台・電球・ライト・ディーラーの絵。casino.js が台とディーラーの位置を setCasino で渡す）
   settings.js プロバイダ・モデル・作業フォルダの登録（既定値 < config.json < 環境変数）、フォルダブラウザ
   prompt.js   AI が読むもの: system prompt、AGENTS.md の読み込み、日付・ブランチの reminder、API 用のメッセージ整形
   agent.js    OpenAI互換のストリーミング・エージェントループ（DeepSeekの reasoning_content / cache hit に対応）。最後の答えの x-ratelimit-* ヘッダーをエンドポイントごとに覚える
@@ -43,7 +43,11 @@ web/
   js/composer.js    コンボエンジン
   js/battle-core.js 共通バトルの計算だけ（サーバーと画面の両方が使う。DOM も時計も使わない）
   js/heat.js        画面の色の段と HUD のバトルの数（サーバーの値を出す。BOSS DEFEAT BONUS の数え上げ）
-  js/arena.js       フェーズ別のシーン（canvas）
+  js/arena.js       フェーズ別のシーン（canvas）。場面ごとのファイルのメソッドを、最後の mixin で Arena に足す
+  js/arena-idle.js  ARENA の静かな場面: IDLE、Cr のゲームの後ろの台（casino.js）、RESULT、WAITING の箱
+  js/arena-prefill.js  ARENA の PREFILL（BREAKTHROUGH: ドリルと壁）
+  js/arena-think.js ARENA の THINKING（DEEP DIVE: 星座と言葉）
+  js/arena-write.js ARENA の DECODE（LOOT STREAM: コインの山・JACKPOT・CASH OUT）。celebrate() と loot() は arena.js に残す
   js/arena-common.js  ARENA の定数と小さな描く関数（glyph・clamp・RUSH など）。arena.js が import し、ほかのファイルが arena.js から読む名前は arena.js が export し直す（Issue #8 で分けた）
   js/mixin.js       mixin(Target, ...Sources): 別のファイルのクラスのメソッドを、元のクラスに足す（大きいクラスを分けるため。同じ名前があれば例外で止める）
   js/audio.js       ASMRサウンドエンジン（soundState() / testSound() は OPTIONS → SOUND 用）

@@ -569,7 +569,7 @@ casino = new Casino({
   tier: () => Number(root.dataset.tier || 0),
   cutin: (kind, text) => cutin && cutin.show(kind, { stage: Number(root.dataset.tier || 0), text }),
   say: (text) => kujiraSay(text),
-  // the table behind the cards and the dealer's sprite are drawn by the arena (arena.js drawCasino)
+  // the table behind the cards and the dealer's sprite are drawn by the arena (arena-idle.js drawCasino)
   scene: (state) => arena.setCasino(state),
   pose: (name) => arena.casinoPose(name),
   burst: (x, y, level) => arena.casinoBurst(x, y, level),
