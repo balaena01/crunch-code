@@ -342,10 +342,11 @@ export class SetupGuide {
     lab.htmlFor = id;
     box.appendChild(lab);
     box.appendChild(el('p', 'su-help', t('setup.model.defaultHelp')));
-    const ready = (s.models || []).filter((m) => m.ready);
-    // a real model first; the mock (a demo) last
-    ready.sort((a, b) => (a.provider === 'mock') - (b.provider === 'mock'));
-    if (!ready.length || ready.every((m) => m.provider === 'mock')) box.appendChild(el('p', 'su-note warn', t('setup.model.none')));
+    // the real models that can run; the mock (for testing) is no choice here, unless it is the default already (a
+    // default fixed by CRUNCH_PROVIDER=mock: the select shows what is so)
+    const usable = (s.models || []).filter((m) => m.ready);
+    if (!usable.some((m) => m.provider !== 'mock')) box.appendChild(el('p', 'su-note warn', t('setup.model.none')));
+    const ready = usable.filter((m) => m.provider !== 'mock' || m.ref === s.defaultModel);
     if (!ready.length) return;
     const sel = el('select', 'su-select');
     sel.id = id;

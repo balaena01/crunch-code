@@ -205,7 +205,7 @@ export function maskPairs({ world, home, user }) {
   // the READY line of an empty session (main.ready.mock): what Crunch Code runs on
   pairs.push(['モックエージェントで動作中（OPTIONS → MODELS で DeepSeek などの API キーを入れると実モデル）', 'Claude Code や Codex で動く'], ['Running the mock agent (add an API key, like DeepSeek, in OPTIONS → MODELS to use a real model)', 'Runs on Claude Code, Codex and more']);
   // the mock model and the fake CLIs' models answer with scripted words: they are shown as MOCK_NAME, never by the name
-  // of a real product
-  pairs.push(['MOCK AGENT', MOCK_NAME], ['mock/mock-agent', MOCK_ID], ['mock-agent', MOCK_ID], ['Fake Codex Mini', `${MOCK_NAME} Mini`], ['Fake Codex', MOCK_NAME], ['モックエージェント', MOCK_NAME], ['mock agent', MOCK_NAME]);
+  // of a real product (the model lists name the mock "MOCK（テスト用）" / "MOCK (for testing)": server/i18n.js model.mock)
+  pairs.push(['MOCK（テスト用）', MOCK_NAME], ['MOCK (for testing)', MOCK_NAME], ['MOCK AGENT', MOCK_NAME], ['mock/mock-agent', MOCK_ID], ['mock-agent', MOCK_ID], ['Fake Codex Mini', `${MOCK_NAME} Mini`], ['Fake Codex', MOCK_NAME], ['モックエージェント', MOCK_NAME], ['mock agent', MOCK_NAME]);
   return pairs;
 }

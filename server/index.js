@@ -907,8 +907,13 @@ function workspaceList() {
   };
 }
 
-// model.reason is a code ('noKey'); say it in the requester's language
-const localModels = (models, lang) => models.map((x) => (x.reason ? { ...x, reason: msg(lang, `reason.${x.reason}`) } : x));
+// model.reason is a code ('noKey'); say it in the requester's language. The mock is named as what it is, a model for
+// testing ("MOCK (for testing)"; its ref mock/mock-agent stays, the tests and the screen scripts pick it by that)
+const localModels = (models, lang) =>
+  models.map((x) => {
+    const y = x.reason ? { ...x, reason: msg(lang, `reason.${x.reason}`) } : x;
+    return y.provider === 'mock' ? { ...y, label: msg(lang, 'model.mock'), providerLabel: msg(lang, 'model.mockGroup') } : y;
+  });
 // sessionsDir: where the sessions are saved (OPTIONS → DATA shows the place only, never what is in it)
 const publicSettings = (req) => {
   const pub = settings.public();

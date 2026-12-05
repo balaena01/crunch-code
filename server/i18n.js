@@ -266,6 +266,8 @@ const DICT = {
     'reason.notInstalled': '未インストール',
     'reason.notLoggedIn': '未ログイン',
     'reason.checking': '確認中',
+    'model.mock': 'MOCK（テスト用）',
+    'model.mockGroup': 'テスト用',
     // orchestrator (PARTY / RAID)
     'err.gateStale': 'このパーティ選択はもう終わっています。画面を開き直してください',
     'err.orch.noRun': 'このセッションは RAID を実行していません',
@@ -642,6 +644,8 @@ const DICT = {
     'reason.notInstalled': 'Not installed',
     'reason.notLoggedIn': 'Not signed in',
     'reason.checking': 'Checking',
+    'model.mock': 'MOCK (for testing)',
+    'model.mockGroup': 'For testing',
     // orchestrator (PARTY / RAID)
     'err.gateStale': 'This party screen is already closed. Open it again.',
     'err.orch.noRun': 'This session is not running a RAID.',
