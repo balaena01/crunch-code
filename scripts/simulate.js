@@ -1397,6 +1397,11 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   const big = [[2.74e23, '274Sx'], [1e21, '1.00Sx'], [9.999e20, '1.00Sx'], [999999, '1.00M'], [9996000, '10.0M'], [99960000, '100M'], [1e33, '1.00Dc'], [5.5e45, '5.50Qad'], [1e63, '1.00Vg'], [9.99e65, '999Vg'], [9.9999e65, '1.00e66'], [1e66, '1.00e66'], [-2.74e23, '-274Sx']];
   const badBig = big.filter(([x, want]) => fmtBig(x) !== want);
   check(!badBig.length && big.every(([x]) => fmtBig(x).length <= 7), `fmtBig: ${badBig.map(([x, w]) => `${x} → ${fmtBig(x)} (want ${w})`).join(', ') || 'ok'}`);
+  // the idle ARENA's amount buttons (casino.js): a share of the Cr held, cut down to two digits
+  const { stakeOf } = await import('../web/js/theme.js');
+  const stakes = [[12345, 0.1, 1200], [987654, 0.25, 240000], [1000, 0.1, 100], [999, 0.1, 99], [5000, 0.5, 2500], [10000, 0.1, 1000], [1e6, 0.1, 100000], [123456789, 0.5, 61000000], [1234.9, 0.1, 120], [0, 0.5, 0], [-500, 0.5, 0], [2.74e23, 0.25, 6.8e22]];
+  const badStake = stakes.filter(([held, sh, want]) => stakeOf(held, sh) !== want);
+  check(!badStake.length && stakeOf(9.99e20, 0.5) <= 9.99e20 * 0.5, `stakeOf: ${badStake.map(([h, s, w]) => `${h} × ${s} → ${stakeOf(h, s)} (want ${w})`).join(', ') || 'ok'}`);
 }
 // a skill's icon is always one of ours (icons.js): an emoji we draw stays, any other emoji becomes the card
 {

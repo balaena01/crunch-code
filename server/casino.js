@@ -20,7 +20,7 @@
 //              RECORDS); you out of chips ends the table.
 import crypto from 'node:crypto';
 
-export const DOUBLE_BET = 1000; // DOUBLE UP's bet when the page names none (it picks one like HOLD'EM's BUY-IN)
+export const DOUBLE_BET = 1000; // the amount a new game starts with when the page names none (DOUBLE UP's bet, HOLD'EM's BUY-IN)
 export const MAX_ROUNDS = 40;
 // Numbers: the Cr are doubles (finite up to about 1.8e308; whole numbers exact up to 2^53, about 9,007T; past that,
 // 15–16 digits, so a balance of 122Qa moves in steps of 16 Cr). Doubling is exact at any size, so DOUBLE UP's pot
@@ -28,7 +28,9 @@ export const MAX_ROUNDS = 40;
 // buyIn / chips Cr each.
 // the most wins in a row a pot can take: 40, fewer only when bet × 2^wins would pass the largest finite double
 export const maxRoundsOf = (bet) => Math.max(1, Math.min(MAX_ROUNDS, Math.floor(Math.log2(Number.MAX_VALUE / bet)) - 1));
-export const BUY_IN_PRESETS = [1000, 10000, 100000];
+// the page's three amount buttons: these shares of the Cr held now (web/js/casino.js stakeOf: cut to two digits).
+// The server checks the amount itself, not the share (MIN_BUY_IN, MAX_BUY_IN, the most Cr ever held)
+export const STAKE_SHARES = [0.1, 0.25, 0.5];
 export const MIN_BUY_IN = 100;
 // the largest bet the arithmetic takes: DOUBLE UP's pot after MAX_ROUNDS wins stays finite (about 8e295 Cr). In play
 // the most Cr ever held (mayStake) limits it long before
@@ -342,13 +344,13 @@ export class Casino {
     // a HOLD'EM table saved before the BUY-IN could be chosen has no blinds: they follow from its BUY-IN (1,000 → the
     // 10/20 it was played with)
     const H = R.casino.holdem;
-    if (H && typeof H === 'object' && !Array.isArray(H.blinds)) H.blinds = blindsOf(Number(H.buyIn) || BUY_IN_PRESETS[0]);
+    if (H && typeof H === 'object' && !Array.isArray(H.blinds)) H.blinds = blindsOf(Number(H.buyIn) || DOUBLE_BET);
     return R.casino;
   }
 
   view() {
     const T = this.tables;
-    return { double: viewDouble(T.double), holdem: viewHoldem(T.holdem), bet: DOUBLE_BET, presets: BUY_IN_PRESETS, minBuyIn: MIN_BUY_IN, maxBuyIn: MAX_BUY_IN, maxRounds: MAX_ROUNDS };
+    return { double: viewDouble(T.double), holdem: viewHoldem(T.holdem), bet: DOUBLE_BET, shares: STAKE_SHARES, minBuyIn: MIN_BUY_IN, maxBuyIn: MAX_BUY_IN, maxRounds: MAX_ROUNDS };
   }
 
   // a move: { game: 'double' | 'holdem', action, step, buyIn }. → the tables as they are now. The Cr may go below 0
@@ -364,7 +366,7 @@ export class Casino {
     // and if that game has ended since (the same press from another page lost it), it is refused, not a new bet
     // the amount a new game starts with (DOUBLE UP's bet, HOLD'EM's BUY-IN): a whole number in the same range
     const amount = (v, name) => {
-      const n = v ?? BUY_IN_PRESETS[0];
+      const n = v ?? DOUBLE_BET;
       if (!Number.isInteger(n) || n < MIN_BUY_IN || n > MAX_BUY_IN) throw new CasinoError(400, `${name}: a whole number from ${MIN_BUY_IN} to ${MAX_BUY_IN}`);
       return n;
     };
