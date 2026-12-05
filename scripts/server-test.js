@@ -2667,6 +2667,40 @@ const gmId = await gmServerChecks({ check, request, sleep, tmp, dataDir });
   check(inLight.status === 201 && L2.id === 'test-chara-2' && L2.fromFile && L2.imported && L2.hasArena && L2.drawn === 0 && !L2.builtIn, `a light file becomes a new character, ready to use: ${inLight.body.slice(0, 240)}`);
   const m2 = JSON.parse((await request('GET', '/assets/characters/test-chara-2/character.json')).body);
   check(m2.id === 'test-chara-2' && m2.arena && m2.cutins.go && (await rawGet('/assets/characters/test-chara-2/arena.png')).status === 200, `its app files are served under the new id: ${JSON.stringify(m2).slice(0, 120)}`);
+  // a served file has an ETag (a hash of its bytes) and still Cache-Control: no-cache: the page's copy is asked about
+  // again each time, 304 with no body while the bytes are the same (HEAD too; a weak tag, a list, *), 200 for another
+  // tag; a file whose bytes change gets 200 and a new tag. /api/ answers have none
+  {
+    const headOf = (p, headers = {}) => new Promise((resolve, reject) => {
+      const rq = http.request({ host: '127.0.0.1', port: PORT, path: p, method: 'HEAD', headers }, (r) => {
+        r.resume();
+        r.on('end', () => resolve({ status: r.statusCode, headers: r.headers }));
+      });
+      rq.on('error', reject);
+      rq.end();
+    });
+    const first = await rawGet('/js/main.js');
+    const tag = first.headers.etag || '';
+    const same = await rawGet('/js/main.js', { 'If-None-Match': tag });
+    const weak = await rawGet('/js/main.js', { 'If-None-Match': `W/${tag}` });
+    const list = await rawGet('/js/main.js', { 'If-None-Match': `"other", ${tag}` });
+    const star = await rawGet('/js/main.js', { 'If-None-Match': '*' });
+    const other = await rawGet('/js/main.js', { 'If-None-Match': '"not-this-one"' });
+    const head = await headOf('/js/main.js', { 'If-None-Match': tag });
+    const headNew = await headOf('/js/main.js');
+    check(first.status === 200 && /^"[\w-]{20,}"$/.test(tag) && first.headers['cache-control'] === 'no-cache' && first.bytes > 1000 && same.status === 304 && same.bytes === 0 && same.headers.etag === tag && same.headers['cache-control'] === 'no-cache' && weak.status === 304 && list.status === 304 && star.status === 304 && other.status === 200 && other.bytes === first.bytes && other.headers.etag === tag && head.status === 304 && headNew.status === 200 && headNew.headers.etag === tag,
+      `a served file: an ETag and no-cache; its own tag (weak, in a list, *) gets 304 with no body, HEAD too; another tag gets the file (${JSON.stringify({ tag, first: first.status, same: same.status, sameBytes: same.bytes, weak: weak.status, list: list.status, star: star.status, other: other.status, head: head.status, headNew: headNew.status })})`);
+    const cj = '/assets/characters/test-chara-2/character.json';
+    const cjFile = path.join(dataDir, 'characters', 'test-chara-2', 'assets', 'character.json');
+    const c1 = await rawGet(cj);
+    const c1same = await rawGet(cj, { 'If-None-Match': c1.headers.etag || '' });
+    fs.writeFileSync(cjFile, `${JSON.stringify(JSON.parse(fs.readFileSync(cjFile, 'utf8')), null, 1)}\n`); // other bytes, the same character
+    const c2 = await rawGet(cj, { 'If-None-Match': c1.headers.etag || '' });
+    const c2same = await rawGet(cj, { 'If-None-Match': c2.headers.etag || '' });
+    const api = await rawGet('/api/config');
+    check(c1.status === 200 && !!c1.headers.etag && c1same.status === 304 && c2.status === 200 && c2.bytes > 0 && !!c2.headers.etag && c2.headers.etag !== c1.headers.etag && c2same.status === 304 && api.status === 200 && !api.headers.etag,
+      `a file whose bytes change gets 200 and a new ETag, then 304 again; /api/ answers carry none (${JSON.stringify({ c1: c1.status, c1same: c1same.status, c2: c2.status, changed: c2.headers.etag !== c1.headers.etag, c2same: c2same.status, apiTag: api.headers.etag || null })})`);
+  }
   const inFull = await request('POST', '/api/characters/import', exFull.body);
   const F2 = inFull.json && inFull.json.character;
   const F2d = F2 && (await request('GET', `/api/characters/${F2.id}`)).json;
