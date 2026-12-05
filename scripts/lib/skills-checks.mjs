@@ -12,6 +12,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+// (a folder from the data folder is checked before a check removes it: never ~/.crunch-code. docs/testing.md)
+import { testPath, checkDataDir } from './test-paths.mjs';
 
 const skillMd = (name, description, extra = '') => `---\nname: ${name}\ndescription: ${description}\n${extra}---\n\n# ${name}\n\nThe steps of ${name}.\n`;
 function makeSkill(dir, name, description, { extra = '', files = {} } = {}) {
@@ -27,6 +29,8 @@ function makeSkill(dir, name, description, { extra = '', files = {} } = {}) {
 
 // ── in-process ──────────────────────────────────────────────────────────
 export async function skillsUnitChecks({ check }) {
+  // the skills' folders below come from this process's data folder: a test folder, or the run stops before a write
+  await checkDataDir();
   const sk = await import('../../server/skills/index.js');
   const us = await import('../../server/skills/usage.js');
   const { turnSkills } = await import('../../server/skills/turn.js');
@@ -269,8 +273,8 @@ export async function skillsUnitChecks({ check }) {
   };
   check(o.sizes.map((s) => s.label).join() === 'phone,desk,1280x800' && o.query === 'guild=skills' && o.clicks.length === 2 && o.port === 3944 && parseArgs([]).sizes[0].label === 'desk' && /unknown option/.test(err(['--bogus'])) && /--size/.test(err(['--size', 'big'])) && /--lang/.test(err(['--lang', 'fr'])), `npm run shot: sizes, query, clicks, port 3944 by default; bad options are refused (${o.sizes.map((s) => s.label)})`);
 
-  fs.rmSync(path.join(sk.HOME_SKILLS, 'my-notes'), { recursive: true, force: true });
-  fs.rmSync(path.join(sk.HOME_SKILLS, 'shot'), { recursive: true, force: true });
+  fs.rmSync(testPath(path.join(sk.HOME_SKILLS, 'my-notes')), { recursive: true, force: true });
+  fs.rmSync(testPath(path.join(sk.HOME_SKILLS, 'shot')), { recursive: true, force: true });
   fs.rmSync(repo, { recursive: true, force: true });
   await skillsGuardChecks({ check });
   await skillsCandidateChecks({ check });
@@ -358,9 +362,9 @@ async function skillsMoveChecks({ check }) {
   const moved = sk.migrateHome();
   const list = sk.listSkills(os.tmpdir(), { cli: false });
   check(moved.join() === 'old-one' && fs.existsSync(path.join(sk.SKILLS_DIR, 'old-one', 'scripts', 'a.mjs')) && !fs.existsSync(path.join(oldHome, 'old-one')) && fs.existsSync(path.join(oldHome, 'kept')) && list.skills.some((s) => s.key === 'home:old-one') && list.skills.find((s) => s.key === 'home:kept').description === 'The new place wins.', `your own skills move from skills/home/.claude/skills to skills/ (a name already there stays in the old place) (${moved})`);
-  fs.rmSync(path.join(sk.SKILLS_DIR, 'home'), { recursive: true, force: true });
-  fs.rmSync(path.join(sk.SKILLS_DIR, 'old-one'), { recursive: true, force: true });
-  fs.rmSync(path.join(sk.SKILLS_DIR, 'kept'), { recursive: true, force: true });
+  fs.rmSync(testPath(path.join(sk.SKILLS_DIR, 'home')), { recursive: true, force: true });
+  fs.rmSync(testPath(path.join(sk.SKILLS_DIR, 'old-one')), { recursive: true, force: true });
+  fs.rmSync(testPath(path.join(sk.SKILLS_DIR, 'kept')), { recursive: true, force: true });
 }
 
 // ── the home skills: reading and running pass, writing / removing / renaming is the built-in prohibition ──
@@ -787,6 +791,7 @@ async function skillsCandidateChecks({ check }) {
 // ── against the test server ─────────────────────────────────────────────
 // tmp: the tests' work folder; dataDir: the test server's data folder
 export async function skillsServerChecks({ check, request, sse, sessionTurn, said, sleep, tmp, dataDir }) {
+  testPath(dataDir); // the test server's data folder: in the temp folder, never ~/.crunch-code
   const ws = path.join(tmp, 'skills-proj');
   fs.mkdirSync(ws, { recursive: true });
   makeSkill(path.join(ws, '.crunch-code', 'skills'), 'demo-skill', 'A demo skill for the tests.', { files: { 'scripts/run.mjs': 'console.log("demo")\n' } });

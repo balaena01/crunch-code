@@ -8,6 +8,8 @@
 //   node scripts/simulate.js --coverage   also list the Arena methods this run never calls (Issue #8: what a split of
 //                                         arena.js cannot be checked by here)
 
+// FIRST: a test's own data folder (CRUNCH_DATA_DIR), should any module it loads read one (docs/testing.md)
+import './lib/test-env.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

@@ -12,6 +12,9 @@
 //   node scripts/server-test.js --orch     only the orchestrator checks (section 8)
 //   node scripts/server-test.js --record   record an all-approved demo turn into web/dev/replay.json
 
+// FIRST: the test's own data folder (CRUNCH_DATA_DIR) is set before any server module loads (docs/testing.md)
+import { TEST_DATA_DIR } from './lib/test-env.mjs';
+import { checkDataDir } from './lib/test-paths.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -54,11 +57,17 @@ const check = (ok, msg) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-code-'));
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-code-data-'));
+const dataDir = TEST_DATA_DIR; // made by scripts/lib/test-env.mjs, the first import (a new folder in the temp folder)
 process.env.CRUNCH_DATA_DIR = dataDir; // the in-process unit checks import server modules too
 process.env.CRUNCH_CLI_SKILLS = 'off'; // the skills in this PC's ~/.claude, ~/.agents, ~/.codex stay out (server/skills/)
 process.env.CRUNCH_SKILLS_FIND = 'off'; // no skill candidates after the turns, except in the checks that turn it on
+const { DATA_DIR: loadedDataDir } = await import('../server/settings.js');
+if (path.resolve(loadedDataDir) !== path.resolve(dataDir)) throw new Error('server-test did not load its temporary data directory');
+await checkDataDir(); // a test folder (in the system temp folder, not ~/.crunch-code), or the run stops here
 fs.writeFileSync(path.join(tmp, 'a.txt'), 'alpha\nbeta\nbeta\n');
+
+// ── 0. the test's data folder (docs/testing.md): a run that would read ~/.crunch-code stops before it writes ──
+await (await import('./lib/datadir-checks.mjs')).dataDirChecks({ check, tmp });
 
 // ── 1. tools ───────────────────────────────────────────────────────────
 const { executeTool, describeForApproval, needsApproval } = await import('../server/tools.js');

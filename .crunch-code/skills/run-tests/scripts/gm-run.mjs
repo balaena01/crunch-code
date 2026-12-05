@@ -102,6 +102,22 @@ const check = (ok, msg) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const imp = (rel) => import(pathToFileURL(path.join(repo, rel)).href);
 
+// …and server/settings.js really took it (DATA_DIR is read once, when the module loads): anything else, or a folder
+// that is or is inside ~/.crunch-code, stops the run here, before a check writes (docs/testing.md "テストのデータフォルダ")
+{
+  const { DATA_DIR } = await imp('server/settings.js');
+  const norm = (p) => {
+    const s = path.resolve(String(p)).replace(/\\/g, '/').replace(/\/+$/, '');
+    return process.platform === 'win32' ? s.toLowerCase() : s;
+  };
+  const user = norm(path.join(os.homedir(), '.crunch-code'));
+  const got = norm(DATA_DIR);
+  if (got !== norm(dataDir) || got === user || got.startsWith(`${user}/`) || user.startsWith(`${got}/`)) {
+    console.error(`STOP: server/settings.js DATA_DIR is ${DATA_DIR}, not this run's temp folder ${dataDir}. Nothing was written.`);
+    process.exit(1);
+  }
+}
+
 const gm = await imp('scripts/lib/gm-checks.mjs');
 const pp = await imp('scripts/lib/page-pass.mjs');
 const { fakeAcpAgents } = await imp('scripts/lib/testserver.mjs');

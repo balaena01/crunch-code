@@ -13,6 +13,10 @@ npm run shot -- --phone --desk --query guild=skills   # 画面のスクリーン
 node scripts/readme-shots.mjs  # README と docs/guide の画像を撮り直す（Chrome / Edge が要る。CI では動かさない。下の「README の画像」）
 ```
 
+## テストのデータフォルダ
+
+テストは、本物のデータフォルダ（`~/.crunch-code`）に触れない。サーバーのモジュールは、読み込まれた最初の 1 回だけ `CRUNCH_DATA_DIR` を読んで、データフォルダ（`server/settings.js` の `DATA_DIR`）を決める。そのあとの import も、その値を使う。そのため、サーバーのモジュールを読むテストのプロセスは、**最初の import** を `scripts/lib/test-env.mjs` にする。静的な import は書いた順に動くので、ほかのモジュールより先に `CRUNCH_DATA_DIR` が決まる。`test-env.mjs` は、`CRUNCH_DATA_DIR` がテスト用のフォルダならそのまま使い、入っていないときや、テスト用でないときは、OS の一時フォルダに新しいフォルダを作って入れる。テスト用のフォルダとは、OS の一時フォルダの中にあり、`~/.crunch-code` でも、それを含むフォルダでも、その中（`scratch/` のほかは）でもないもの（`scripts/lib/test-paths.mjs` の `notTestDir`）。サーバーのモジュールを読んだあと、テストは `checkDataDir()` を呼ぶ。`DATA_DIR` がそのフォルダでなければ、何も書かずに理由を出して止まる（終了コード 3）。検査がデータフォルダから来たパス（`GM_ROOT`・`SKILLS_DIR` など）を消す・書く前には `testPath()` を通す。`scripts/lib/testserver.mjs` の `startServer` も、データフォルダがテスト用のフォルダでなければサーバーを起こさない。`scripts/lib/datadir-checks.mjs` は、わざと順番を間違えたテストのプロセス（ホームを一時フォルダに向けた子プロセス）が止まり、何も書かないことを確かめる。2026-12-06 に、データフォルダを決める前にサーバーのモジュールを読んだテストが、ユーザーの `gamemaster/instructions.md` を消したため。
+
 ## スクリーンショット
 
 `npm run shot` は、テスト用のサーバー（偽の AI、一時的なデータフォルダ、`CRUNCH_USAGE_AUTO=off`）を自分で立てて、ヘッドレスの Chrome / Edge で画面を撮る。撮った PNG のパスを1行ずつ出す（進み具合は stderr）。本物のモデルは呼ばない。スキル `screen-check`（`.claude/skills/screen-check/SKILL.md`）が、AI に使い方を伝える。

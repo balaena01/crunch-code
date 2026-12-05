@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ACP_AGENTS } from '../../server/harness/acp-list.js';
 import { passFor, forgetPass, passHeaders, changes } from './page-pass.mjs';
+import { notTestDir } from './test-paths.mjs';
 
 export const DAILY_PORT = 3939;
 
@@ -163,6 +164,9 @@ export const portAnswers = (port) =>
 // → { pid, ws, base }. Waits until the server answers and the harness checks are done.
 export async function startServer({ root, world, port, keep, fallbackFixtures = null, env: extra = {} }) {
   if (Number(port) === DAILY_PORT) throw new Error('port 3939 is the server in daily use: use another port (3943, 3944)');
+  // its data folder: in the system temp folder, never ~/.crunch-code (docs/testing.md); else nothing starts
+  const notTest = notTestDir(path.join(world, 'data'));
+  if (notTest) throw new Error(`a test server's data folder must be a test folder (${path.join(world, 'data')}: ${notTest}): make the world with fs.mkdtempSync(path.join(os.tmpdir(), …))`);
   if (await portAnswers(port)) throw new Error(`port ${port} already answers (a server that is not this script's): use another port`);
   forgetPass(port); // a page pass from an earlier server on this port (another data folder) is not this one's
   const ws = path.join(world, 'project');
