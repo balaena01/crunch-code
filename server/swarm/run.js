@@ -1,7 +1,6 @@
-// The Swarm as one session turn (stage 1a of docs/internal/swarm-v3.md). There is no planner: several agents post,
-// take, work on and finish tasks toward the session's prompt. Each agent is a model in our own loop (or the mock),
-// with the Swarm's operations as tools next to the file tools. Every operation goes through the kernel in enforced
-// mode (server/kernel/gate.js): a refused operation is not carried out and the agent reads why.
+// The Swarm as one session turn. Several agents post, take, work on and finish tasks toward the session's prompt.
+// Agents use our loop, the mock, or Claude Code, Codex and Grok Build with the Swarm tools over MCP.
+// Every task operation goes through the kernel in enforced mode (server/kernel/gate.js). The agent sees any refusal.
 //
 // No rounds. Each agent works in long turns. While a turn runs, three kinds of note reach it by interrupting (the
 // TELL NOW path, agent.inbox): a message to it, something it waited for is there, a task of its was taken back. A
@@ -58,7 +57,7 @@ const short = (s, n) => {
 };
 // a title compared for "the same work": case, spaces and punctuation do not count
 const sameTitle = (s) => String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
-const FINISHED = new Set(['done', 'failed', 'cancelled']);
+const INACTIVE = new Set(['done', 'failed', 'cancelled']); // there is no retry tool for a failed task
 // a path (relative to the repository) under one of these (a held file, or a held folder)
 const covered = (f, held) => [...held].some((h) => f === h || f.startsWith(`${h}/`));
 const GIT_PART = /(^|\/)\.git(\/|$)/i;
@@ -391,23 +390,26 @@ export class Swarm {
   // the tasks an agent holds go back to the board (the app does it for an agent that rests): its changes for them
   // are undone, and another agent can take them
   async releaseAll(agent, why) {
-    for (const [task, h] of [...this.held]) {
-      if (h.agent !== agent.id) continue;
-      const r = await this.move(agent, ['release', agent.id, task, h.epoch], task).catch(() => ({ error: 'gone' }));
-      if (r.error) continue;
-      this.held.delete(task);
-      const meta = this.tasks.get(task);
-      await this.place.undo(agent.id, meta ? [...meta.paths] : []).catch(() => {});
-      if (meta) meta.paths.clear();
-      this.emit({ type: 'swarm.status', task, status: 'todo', agent: agent.id, why });
-      this.emit({ type: 'swarm.lock', agent: agent.id, task, key: '', on: false });
+    for (const [task, held] of [...this.held]) {
+      if (held.agent !== agent.id) continue;
+      await this.gate.withTask(task, async () => {
+        if (this.held.get(task) !== held) return;
+        const r = await this.move(agent, ['release', agent.id, task, held.epoch], task).catch(() => ({ error: 'gone' }));
+        if (r.error) return;
+        this.held.delete(task);
+        const meta = this.tasks.get(task);
+        await this.place.undo(agent.id, meta ? [...meta.paths] : []).catch(() => {});
+        if (meta) meta.paths.clear();
+        this.emit({ type: 'swarm.status', task, status: 'todo', agent: agent.id, why });
+        this.emit({ type: 'swarm.lock', agent: agent.id, task, key: '', on: false });
+      });
     }
   }
 
-  // the tab's line: tasks finished / all, agents at work
+  // the tab's line: successful tasks / all, agents at work
   activity() {
     const all = [...this.tasks.keys()].length;
-    const done = [...this.tasks.values()].filter((m) => m.final).length;
+    const done = [...this.tasks.values()].filter((m) => m.final && !m.failed).length;
     const work = [...this.agents.values()].filter((a) => a.state === 'working').length;
     this.turn.phase = 'swarm';
     this.turn.activity = `🐝 SWARM ✓${done}/${all} · ${work}/${this.agents.size}`;
@@ -472,26 +474,26 @@ export class Swarm {
 
   // the holder of `task` was silent past its lease: the kernel takes it back (expire). → true when it did
   async reclaim(agent, task) {
-    const h = this.held.get(task);
-    if (!h || h.agent === agent.id) return false;
-    const r = await this.gate.withTask(task, async () => {
+    return this.gate.withTask(task, async () => {
+      const h = this.held.get(task);
+      if (!h || h.agent === agent.id) return false;
       await this.clock();
-      return this.move(agent, ['expire', agent.id, task], task);
+      const r = await this.move(agent, ['expire', agent.id, task], task);
+      if (r.error) return false;
+      this.held.delete(task);
+      this.lost.set(`${h.agent}:${task}`, h.epoch);
+      const meta = this.tasks.get(task);
+      await this.place.undo(h.agent, meta ? [...meta.paths] : []);
+      const old = this.agent(h.agent);
+      // a late write of the old holder to these paths is put back if it ever holds them again (swarm_acquire)
+      if (old && meta) for (const p of meta.paths) old.lostPaths.add(p);
+      if (meta) meta.paths.clear();
+      if (old) old.addNote('lost', `Task ${task}${meta && meta.title ? ` "${meta.title}"` : ''} was taken back by the kernel: you did nothing on it for longer than its lease (${Math.round(this.lease / 1000)} s), and ${agent.id} claimed it. Your changes for it were undone; do not work on it any more.`, { task });
+      this.emit({ type: 'swarm.expired', task, from: h.agent, by: agent.id });
+      this.emit({ type: 'swarm.status', task, status: 'todo', agent: h.agent, why: 'expired' });
+      this.emit({ type: 'swarm.lock', agent: h.agent, task, key: '', on: false });
+      return true;
     });
-    if (r.error) return false;
-    this.held.delete(task);
-    this.lost.set(`${h.agent}:${task}`, h.epoch);
-    const meta = this.tasks.get(task);
-    await this.place.undo(h.agent, meta ? [...meta.paths] : []);
-    const old = this.agent(h.agent);
-    // a late write of the old holder to these paths is put back if it ever holds them again (swarm_acquire)
-    if (old && meta) for (const p of meta.paths) old.lostPaths.add(p);
-    if (meta) meta.paths.clear();
-    if (old) old.addNote('lost', `Task ${task}${meta && meta.title ? ` "${meta.title}"` : ''} was taken back by the kernel: you did nothing on it for longer than its lease (${Math.round(this.lease / 1000)} s), and ${agent.id} claimed it. Your changes for it were undone; do not work on it any more.`, { task });
-    this.emit({ type: 'swarm.expired', task, from: h.agent, by: agent.id });
-    this.emit({ type: 'swarm.status', task, status: 'todo', agent: h.agent, why: 'expired' });
-    this.emit({ type: 'swarm.lock', agent: h.agent, task, key: '', on: false });
-    return true;
   }
 
   // one operation through the gate; the reason comes back to the agent when it is refused
@@ -662,22 +664,23 @@ export class Swarm {
         return { ok: true, summary: `posted t${t}`, output: `Posted task ${t}.` };
       },
       swarm_claim: async ({ task }) => {
-        await this.clock();
-        // held by another agent that was silent past its lease: the kernel takes it back before the claim
         const h0 = this.held.get(task);
         if (h0 && h0.agent !== agent.id && h0.deadline <= this.now()) await this.reclaim(agent, task);
-        const r = await this.move(agent, ['claim', agent.id, task, this.lease], task);
-        const h = this.held.get(task);
-        if (r.error === 'badState' && h && h.agent !== agent.id) {
-          const left = Math.max(1, Math.ceil((h.deadline - this.now()) / 1000));
-          return { ok: false, summary: `held by ${h.agent}`, output: `The kernel refused the claim: task ${task} is held by agent ${h.agent}. If ${h.agent} does nothing for ${left} more seconds, its lease runs out and you can claim it.` };
-        }
-        if (r.error) return this.refusedText(r.error);
-        this.lost.delete(`${agent.id}:${task}`);
-        this.held.set(task, { agent: agent.id, epoch: r.res.epoch, deadline: this.now() + this.lease, renewed: this.now() });
-        this.emit({ type: 'swarm.status', task, status: 'claimed', agent: agent.id });
-        await this.noteWaiting(task);
-        return { ok: true, summary: `claimed t${task}`, output: `You hold task ${task}.` };
+        return this.gate.withTask(task, async () => {
+          await this.clock();
+          const r = await this.move(agent, ['claim', agent.id, task, this.lease], task);
+          const h = this.held.get(task);
+          if (r.error === 'badState' && h && h.agent !== agent.id) {
+            const left = Math.max(1, Math.ceil((h.deadline - this.now()) / 1000));
+            return { ok: false, summary: `held by ${h.agent}`, output: `The kernel refused the claim: task ${task} is held by agent ${h.agent}. If ${h.agent} does nothing for ${left} more seconds, its lease runs out and you can claim it.` };
+          }
+          if (r.error) return this.refusedText(r.error);
+          this.lost.delete(`${agent.id}:${task}`);
+          this.held.set(task, { agent: agent.id, epoch: r.res.epoch, deadline: this.now() + this.lease, renewed: this.now() });
+          this.emit({ type: 'swarm.status', task, status: 'claimed', agent: agent.id });
+          await this.noteWaiting(task);
+          return { ok: true, summary: `claimed t${task}`, output: `You hold task ${task}.` };
+        });
       },
       swarm_start: async ({ task }) => {
         const r = await this.move(agent, ['start', agent.id, task, this.epochOf(agent, task)], task);
@@ -742,22 +745,31 @@ export class Swarm {
         return { ok: true, summary: `published ${n}`, output: `Published ${n}.` };
       },
       swarm_finish: async ({ task, ok = true, summary = '' }) => {
-        const r = await this.move(agent, ['finish', agent.id, task, this.epochOf(agent, task), ok ? 'ok' : 'fail'], task);
-        if (r.error) return this.refusedText(r.error, agent, task);
+        const epoch = this.epochOf(agent, task);
         const meta = this.tasks.get(task);
+        // finish releases the locks, so record the paths the kernel still covers before sending it.
+        const paths = [];
+        if (this.held.get(task)?.agent === agent.id) {
+          for (const rel of meta?.paths || []) {
+            await this.clock();
+            if (await this.gate.covers(task, epoch, this.keyOf(rel))) paths.push(rel);
+          }
+        }
+        const r = await this.move(agent, ['finish', agent.id, task, epoch, ok ? 'ok' : 'fail'], task);
+        if (r.error) return this.refusedText(r.error, agent, task);
         const sum = String(summary).slice(0, 300);
-        if (meta) Object.assign(meta, { summary: sum, doneBy: agent.id, final: true });
+        if (meta) Object.assign(meta, { summary: sum, doneBy: agent.id, final: true, failed: !ok });
         this.held.delete(task);
         this.emit({ type: 'swarm.status', task, status: ok ? 'done' : 'failed', agent: agent.id, ...(sum ? { summary: sum } : {}) });
         this.emit({ type: 'swarm.lock', agent: agent.id, task, key: '', on: false });
         this.activity();
         if (!ok) {
-          await this.place.undo(agent.id, meta ? [...meta.paths] : []);
+          await this.place.undo(agent.id, paths);
           await this.checkReady();
           return { ok: true, summary: `t${task} failed`, output: `Task ${task} is failed; its changes were undone.` };
         }
         // the merge runs in the order tasks finished; a later sync waits for it
-        const job = this.chain.then(() => this.mergeTask(agent, task));
+        const job = this.chain.then(() => this.mergeTask(agent, task, paths));
         this.chain = job.catch(() => {});
         const m = await job.catch((err) => ({ ok: false, note: String((err && err.message) || err) }));
         await this.checkReady();
@@ -767,9 +779,11 @@ export class Swarm {
         const dep = kind === 'artifact' ? `art:${Number(on)}:${String(name || 'result').replace(/[\t:\r\n]/g, ' ')}` : `hard:${Number(on)}`;
         const r = await this.move(agent, ['await', agent.id, task, this.epochOf(agent, task), dep], task);
         if (r.error) return this.refusedText(r.error);
+        this.tasks.get(task)?.paths.clear();
+        this.emit({ type: 'swarm.lock', agent: agent.id, task, key: '', on: false });
         this.emit({ type: 'swarm.status', task, status: 'blocked', agent: agent.id, waitsFor: Number(on) });
         await this.noteWaiting(task);
-        return { ok: true, summary: `t${task} waits for t${on}`, output: `Task ${task} is paused until task ${on} is ready. You may end your turn now: you are woken when it is there. Then call swarm_resume.` };
+        return { ok: true, summary: `t${task} waits for t${on}`, output: `Task ${task} is paused until task ${on} is ready. Its path locks were released. You may end your turn now: you are woken when it is there. Then call swarm_resume and acquire any paths you still need.` };
       },
       swarm_resume: async ({ task }) => {
         const r = await this.move(agent, ['resume', agent.id, task, this.epochOf(agent, task)], task);
@@ -820,12 +834,14 @@ export class Swarm {
       stop_background: async ({ n }) => this.bg.stop(agent.id, Number(n)),
     };
     const quiet = new Set(['swarm_board', 'swarm_post', 'swarm_say']);
+    const changesLocks = new Set(['swarm_start', 'swarm_acquire', 'swarm_finish', 'swarm_await', 'swarm_resume', 'swarm_release']);
     for (const k of Object.keys(H)) {
       const fn = H[k];
       H[k] = async (args) => {
         this.touch(agent);
         if (this.over) return { ok: false, summary: 'over', output: 'The Swarm has ended. End your turn.' };
-        const res = await fn(args || {});
+        const input = args || {};
+        const res = await (changesLocks.has(k) ? this.gate.withTask(input.task, () => fn(input)) : fn(input));
         // the first agent moves alone until it did something besides reading, posting and talking
         if (this.leader === agent.id && !quiet.has(k)) this.letOthersGo();
         this.schedule();
@@ -857,9 +873,9 @@ export class Swarm {
   }
 
   // a task finished ok: commit the files it held, put that commit on the shared branch, tell the kernel
-  async mergeTask(agent, task) {
-    const meta = this.tasks.get(task) || { paths: new Set(), title: '' };
-    const c = await this.place.commitTask(agent.id, [...meta.paths], `t${task}: ${meta.title || 'task'}`);
+  async mergeTask(agent, task, paths) {
+    const title = this.tasks.get(task)?.title || 'task';
+    const c = await this.place.commitTask(agent.id, paths, `t${task}: ${title}`);
     if (!c.ok) {
       this.mergeFails.push({ task, agent: agent.id, why: c.why });
       this.emit({ type: 'swarm.mergefail', agent: agent.id, task, why: c.why });
@@ -868,6 +884,22 @@ export class Swarm {
     await this.gate.move(['merge', MERGER, this.merger.m, this.merger.epoch, this.merger.key, task], MERGER);
     this.emit({ type: 'swarm.merge', agent: agent.id, task, files: c.files.length });
     return { ok: true, note: c.note };
+  }
+
+  // A wrapper keeps a successful write distinct from a path the kernel did not cover.
+  async withCoveredPath(agent, rel, run = () => true) {
+    const key = this.keyOf(rel);
+    for (const [task, h] of this.held) {
+      if (h.agent !== agent.id) continue;
+      const written = await this.gate.withTask(task, async () => {
+        if (this.held.get(task) !== h) return null;
+        await this.clock();
+        if (!(await this.gate.covers(task, h.epoch, key))) return null;
+        return { result: await run() };
+      });
+      if (written) return written;
+    }
+    return null;
   }
 
   // a write by this agent: only when one of its tasks holds the path right now (one step with the check). Its own
@@ -881,14 +913,8 @@ export class Swarm {
       }
       const rel = this.relOf(agent, abs);
       if (!rel) return { refused: 'the path is outside your working folder' };
-      const key = this.keyOf(rel);
       this.touch(agent);
-      for (const [task, h] of this.held) {
-        if (h.agent !== agent.id) continue;
-        const ok = await this.gate.withTask(task, () => this.gate.covers(task, h.epoch, key));
-        if (ok) return { result: await this.gate.withTask(task, run) };
-      }
-      return { refused: `none of your tasks holds ${rel} (use swarm_acquire first)` };
+      return (await this.withCoveredPath(agent, rel, run)) || { refused: `none of your tasks holds ${rel} (use swarm_acquire first)` };
     };
   }
 
@@ -1077,7 +1103,7 @@ export class Swarm {
     const tasks = await this.boardTasks();
     if (this.ending) return;
     const byId = new Map(tasks.map((t) => [t.id, t]));
-    const unfinished = tasks.some((t) => !FINISHED.has(t.status));
+    const unfinished = tasks.some((t) => !INACTIVE.has(t.status));
     const idle = (a) => a.state === 'idle' || a.state === 'stalled';
     // 2. an idle agent with a note for it
     for (const a of list) {
@@ -1144,7 +1170,7 @@ export class Swarm {
       return !!holder && holder.state !== 'working' && (t.status === 'running' || (t.status === 'claimed' && depsMet(t, byId)));
     });
     if (!launched && !runsOut && !list.some((a) => a.state === 'working' || (a.state === 'new' && (a.id === this.leader || this.othersGo)))) {
-      const status = !tasks.length ? 'empty' : tasks.every((t) => FINISHED.has(t.status)) ? 'done' : 'left';
+      const status = !tasks.length ? 'empty' : tasks.every((t) => t.status === 'done') && !this.mergeFails.length ? 'done' : 'left';
       this.endNow(status);
     }
   }
@@ -1364,16 +1390,7 @@ export class Swarm {
         continue;
       }
       if (GIT_PART.test(rel)) return { why: 'fence', text: "a path in .git is git's own: the app runs git" };
-      const key = this.keyOf(rel);
-      let ok = false;
-      for (const [task, h] of this.held) {
-        if (h.agent !== agent.id) continue;
-        if (await this.gate.withTask(task, () => this.gate.covers(task, h.epoch, key))) {
-          ok = true;
-          break;
-        }
-      }
-      if (!ok) return { why: 'covers', text: `none of your tasks holds ${rel}; call swarm_acquire first (the task's number and this path), then write it again` };
+      if (!(await this.withCoveredPath(agent, rel))) return { why: 'covers', text: `none of your tasks holds ${rel}; call swarm_acquire first (the task's number and this path), then write it again` };
     }
     this.touch(agent);
     return null;
@@ -1512,9 +1529,20 @@ export class Swarm {
     let tasks = [];
     try {
       tasks = await this.boardTasks();
-    } catch {
-      /* the kernel is gone */
+      for (const t of tasks) {
+        if (t.status === 'done' || t.status === 'cancelled') continue;
+        const agent = t.owner || this.tasks.get(t.id)?.doneBy || MERGER;
+        await this.gate.withTask(t.id, () => this.gate.move(['cancel', agent, t.id], agent));
+        if (t.owner) this.emit({ type: 'swarm.lock', agent: t.owner, task: t.id, key: '', on: false });
+        this.held.delete(t.id);
+        t.status = 'cancelled';
+      }
+    } catch (err) {
+      const kernelDown = err?.code === 'kernelDown';
+      if (!kernelDown && this.gate) this.errors.push({ agent: '-', message: short((err && err.message) || err, 300) });
+      if (status === 'done') status = kernelDown ? 'kernel-down' : 'failed';
     }
+    if (status === 'done' && (tasks.some((t) => t.status !== 'done') || this.mergeFails.length)) status = 'left';
     let merge = { status: 'none' };
     try {
       if (this.place) {
@@ -1548,7 +1576,10 @@ export class Swarm {
     for (const r of rejects) byError[r.error] = (byError[r.error] || 0) + 1;
     if (this.gate) recordKernelRun({ mode: 'enforced', checked: log.filter((e) => e.res).length, byError }, 'swarm');
     const counts = { moves: log.filter((e) => e.res && !e.line.startsWith('covers')).length, covers: log.filter((e) => e.line.startsWith('covers')).length, refused: rejects.length };
-    const tally = { done: tasks.filter((t) => t.status === 'done').length, failed: tasks.filter((t) => t.status === 'failed').length, left: tasks.filter((t) => !FINISHED.has(t.status)).length };
+    const reported = new Map(tasks.map((t) => [t.id, this.tasks.get(t.id)?.failed ? 'failed' : t.status]));
+    const done = tasks.filter((t) => t.status === 'done').length;
+    const failed = [...reported.values()].filter((status) => status === 'failed').length;
+    const tally = { done, failed, left: tasks.length - done - failed };
     this.summary = { status, merge, mockNotes: this.mockNotes || null, mergeFails: this.mergeFails, errors: this.errors.slice(0, 10), ...counts, refusals: rejects.map((r) => r.error), tasks: tasks.map((t) => t.status), log };
     if (this.gate) this.gate.close();
     this.emit({ type: 'swarm.end', id: this.id, status, merge, counts, tasks: tally });
@@ -1561,7 +1592,7 @@ export class Swarm {
       return;
     }
     if (status === 'failed' || status === 'kernel-down') this.emit({ type: 'error', message: msg(this.uiLang, 'swarm.report.crashed', { message: (this.errors[this.errors.length - 1] || {}).message || status }) });
-    this.finishTurn(this.report(status, merge, new Map(tasks.map((t) => [t.id, t.status]))), status, { merge, tally });
+    this.finishTurn(this.report(status, merge, reported), status, { merge, tally });
   }
 
   turnRecord(status, merge, tally) {
