@@ -2,7 +2,8 @@
 // LOG (TODO first); every other session keeps the QUEST LOG alone. The TODO has three groups:
 //   waiting for you  read from the sessions (the same source as its tool boss_list): what the sessions it made or
 //                    watches wait for (a BOSS, a prohibition's warning, a choice card, PARTY SELECT, "install?"), their
-//                    LOOT, its skill candidates, its own BOSS or choice card; and the questions it wrote down (ask)
+//                    LOOT, its skill candidates, its own BOSS or choice card; the questions it wrote down (ask); and,
+//                    while waking it is held, that line with "Read now" (gm.js heldLine)
 //   running          its sessions whose turn runs: number, title, what it does, how long
 //   later            what it wrote down for later (server/gm/todo.js); the user ticks or removes them
 // Pressing an item goes to its card in the chat (made full or opened) or to its session. The TODO tab's count is what
@@ -11,6 +12,7 @@ import { api } from './api.js';
 import { t } from './i18n.js';
 import { ic } from './icons.js';
 import { fmtBig } from './theme.js';
+import { heldLine } from './gm.js';
 
 const pendingsOf = (s) => (Array.isArray(s.pendings) ? s.pendings : s.pending ? [s.pending] : []);
 const el = (tag, cls, text) => {
@@ -27,12 +29,13 @@ const clock = (ms) => {
 };
 
 // how many things wait for the user, for GameMaster's tab and the phone's GM button (web/js/sessions.js renderGm,
-// main.js paintGmButton): what its sessions wait for and their LOOT, its own BOSS or choice card, its questions (ask).
-// The same items as the TODO's "waiting for you", less the skill candidates (those are read with its chat)
+// main.js paintGmButton): what its sessions wait for and their LOOT, its own BOSS or choice card, its questions (ask),
+// the line of held notices. The same items as the TODO's "waiting for you", less the skill candidates (those are read
+// with its chat)
 export function waitCount(hub) {
   const g = hub && typeof hub.gm === 'function' ? hub.gm() : null;
   if (!g) return 0;
-  let n = pendingsOf(g).length + (g.gm && Array.isArray(g.gm.todo) ? g.gm.todo.filter((x) => x.kind === 'ask' && !x.done).length : 0);
+  let n = pendingsOf(g).length + (g.gm && Array.isArray(g.gm.todo) ? g.gm.todo.filter((x) => x.kind === 'ask' && !x.done).length : 0) + (heldLine(g) ? 1 : 0);
   for (const s of hub.all()) {
     if (s.kind === 'gm' || !(s.gmBy || s.gmWatched) || s.archived) continue;
     n += pendingsOf(s).length;
@@ -102,6 +105,10 @@ export class GmTodo {
   waits(g) {
     const out = [];
     const ses = (s) => `#${s.seq} ${s.title}`;
+    // waking it is held while notices wait: the same line as above its input, with "Read now" (first: the others
+    // are read once it is awake)
+    const held = heldLine(g);
+    if (held) out.push({ key: 'held', held });
     for (const s of this.kids()) {
       for (const p of pendingsOf(s)) {
         if (!p || !p.id) continue;
@@ -168,7 +175,7 @@ export class GmTodo {
     // 1. waiting for you
     root.appendChild(this.head(t('gmaster.todo.waits'), n, n > 0));
     if (!n) root.appendChild(el('p', 'todo-none', t('gmaster.todo.none.waits')));
-    for (const w of waits) root.appendChild(this.row(w));
+    for (const w of waits) root.appendChild(w.held ? this.heldRow(w.held) : this.row(w));
     for (const x of asks) root.appendChild(this.memo(x, true));
     // 2. running
     root.appendChild(this.head(t('gmaster.todo.running'), run.length));
@@ -210,6 +217,25 @@ export class GmTodo {
     b.append(i, body);
     b.addEventListener('click', go);
     return b;
+  }
+
+  // the line of held notices (gm.js heldLine) and its "Read now" (main.js gmUi.wakeNow)
+  heldRow(text) {
+    const row = el('div', 'todo-row todo-held');
+    const i = el('i', 'todo-ic');
+    i.innerHTML = ic('pause');
+    const body = el('span', 'todo-body');
+    body.appendChild(el('span', 'todo-text', text));
+    const go = el('button', 'gmaster-held-now', t('gmaster.held.now'));
+    go.type = 'button';
+    go.title = t('gmaster.held.nowTitle');
+    go.addEventListener('click', async () => {
+      go.disabled = true;
+      if (this.wakeNow) await this.wakeNow();
+      go.disabled = false;
+    });
+    row.append(i, body, go);
+    return row;
   }
 
   // an item GameMaster wrote (later, ask): tick it, remove it; its session (if any) by pressing its words

@@ -4,7 +4,9 @@
 //   open()          GameMaster's session; the first time, the NEW SESSION screen in its own mode (the model only: its
 //                   folder is fixed; it starts with EDIT), then POST /api/gm/start. A hidden one is shown again (PATCH
 //                   /api/gm)
-//   menu(anchor)    open · start over (a new conversation, the LOG stays) · wake on notices ON / OFF · hide
+//   menu(anchor)    open · wake on notices ON / OFF · wake even near the usage limit ON / OFF · start over (a new
+//                   conversation, the LOG stays) · hide
+//   wakeNow()       "Read now" on the line of held notices (heldLine): POST /api/gm/wake
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { ic } from './icons.js';
@@ -50,6 +52,15 @@ export class GmUi {
     if (r && r.session) this.hub.upsert(r.session);
   }
 
+  // the user's press on "Read now": GameMaster reads the held notices in a turn now (this once, whatever held it)
+  async wakeNow() {
+    try {
+      this.upsert(await api('POST', '/api/gm/wake', {}));
+    } catch (err) {
+      this.toast(t('gmaster.held.failed', { error: err.message }), this.colors.red);
+    }
+  }
+
   close(refocus = false) {
     hidePopover(this, refocus);
   }
@@ -84,6 +95,9 @@ export class GmUi {
     if (g) {
       const wakeOn = !g.gm || g.gm.wake.on !== false;
       item(t(wakeOn ? 'gmaster.menu.wakeOn' : 'gmaster.menu.wakeOff'), async () => this.upsert(await api('PATCH', '/api/gm', { wake: { on: !wakeOn } })));
+      // (the usage hold only: the other holds stay. Off at first)
+      const over = !!(g.gm && g.gm.wake.overUsage);
+      item(t(over ? 'gmaster.menu.overUsageOn' : 'gmaster.menu.overUsageOff'), async () => this.upsert(await api('PATCH', '/api/gm', { wake: { overUsage: !over } })));
       item(t('gmaster.menu.reset'), async () => {
         this.upsert(await api('POST', '/api/gm/reset', {}));
         this.toast(t('gmaster.menu.resetDone'), this.colors.mint);
@@ -93,6 +107,16 @@ export class GmUi {
     if (this.tick) this.tick();
     showPopover(this, anchor);
   }
+}
+
+// waking GameMaster is held while a notice that wakes it waits (server/gm/host.js view: held, heldPct, wakes, notices):
+// the line above its input (main.js paintGmHeld) and in its TODO's "waiting for you" (gm-todo.js), with "Read now".
+// "起こすのを止めています（理由: 使用量 91%）。届いた報告 3 件" → its words, or '' (nothing held or waiting; its turn runs)
+export function heldLine(g) {
+  const v = g && g.kind === 'gm' ? g.gm : null;
+  if (!v || !v.held || !v.wakes || g.running) return '';
+  const why = v.held === 'usage' ? (Number.isFinite(v.heldPct) ? t('gmaster.held.why.usage', { pct: v.heldPct }) : t('gmaster.held.why.usageNear')) : t(`gmaster.held.why.${v.held}`, { n: v.wake ? v.wake.max : 10 });
+  return t('gmaster.held.line', { why, n: v.notices || 0 });
 }
 
 // how GameMaster's children are doing, for the line above its input: "子 3: 作業中 1 · 待ち 1 · 完了 1"

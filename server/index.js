@@ -293,9 +293,12 @@ const gm = new GmHost({
   usage: () => usageList({ settings, harnesses }).items.map((x) => ({ label: x.label, kind: x.kind, bars: x.value && Array.isArray(x.value.bars) ? x.value.bars.map((b) => ({ label: b.label, usedPercent: b.usedPercent, resetsAt: b.resetsAt || null, scope: b.scope || '' })) : null, read: !!x.value })),
   // (called while a GameMaster turn runs, long after `equipments` below is made)
   secrets: () => [...settings.providers().map((p) => p.apiKey), ...equipments.list().flatMap((e) => Object.values(equipments.envOf(e.id) || {}))].filter(Boolean),
+  // → { pct } of its fullest window at 90 % or more (a window used up: 100), or null
   isNear: (ref) => {
     const models = settings.models();
-    return !!nearLimit(models)(ref) || !!limitHolds(models)(ref);
+    const near = nearLimit(models)(ref);
+    if (near) return { pct: near.pct };
+    return limitHolds(models)(ref) ? { pct: 100 } : null;
   },
   // its tool server_restart (the user is asked first, every time): this server's restart, after its own turn
   restart: (o) => restarter.request(o),
@@ -1264,7 +1267,9 @@ async function route(req, res, url) {
   //   POST  /api/gm/start {modelRef, effort, permission: edit|full} → 201 { gm, session }; 409 when there is one. Its
   //         folder is fixed (DATA_DIR/gamemaster): a workspace in the body is not used
   //   POST  /api/gm/reset {modelRef?, effort?}          → { gm, session }: a new conversation, the LOG stays; 409 while it runs
-  //   PATCH /api/gm {shown?, wake?: {on?, max?}}        → { gm, session }
+  //   PATCH /api/gm {shown?, wake?: {on?, max?, overUsage?}} → { gm, session }
+  //   POST  /api/gm/wake                                → { gm, session, woke }: the held notices are read now (the
+  //         user's "Read now"; no hold stops this one wake)
   //   POST  /api/gm/mcp                                 its tools over MCP, for its own turn's token (server/mcp-serve.js)
   if (p === '/api/gm/mcp') return gm.route(req, res);
   //   GET /api/gm/todo → { todo }; PATCH /api/gm/todo/:id {done} → the user ticks one; DELETE /api/gm/todo/:id → removes
@@ -1274,8 +1279,8 @@ async function route(req, res, url) {
     const r = gm.todoCall(m, gtm[1] || null, m === 'PATCH' ? await readJson(req, 4 * 1024) : null);
     return sendJson(res, r.status, r.json);
   }
-  if (p === '/api/gm' || p === '/api/gm/start' || p === '/api/gm/reset') {
-    const out = (status) => sendJson(res, status, { gm: gm.view(), session: gm.session ? store.meta(gm.session) : null });
+  if (p === '/api/gm' || p === '/api/gm/start' || p === '/api/gm/reset' || p === '/api/gm/wake') {
+    const out = (status, more = {}) => sendJson(res, status, { gm: gm.view(), session: gm.session ? store.meta(gm.session) : null, ...more });
     const keyed = (fn) => {
       try {
         return fn();
@@ -1299,6 +1304,10 @@ async function route(req, res, url) {
       const body = await readJson(req, 16 * 1024);
       keyed(() => gm.reset({ modelRef: body.modelRef, effort: body.effort }));
       return out(200);
+    }
+    if (p === '/api/gm/wake' && m === 'POST') {
+      const r = wrap(() => keyed(() => gm.wakeNow()));
+      return out(200, { woke: r.woke });
     }
   }
   // ── the SAVE POINTs of Swarms and RAIDs (a folder that is not a git repository: server/swarm/savepoint.js) ──

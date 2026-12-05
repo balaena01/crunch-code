@@ -9,7 +9,7 @@ import { api, readSSE } from './api.js';
 import { SessionHub, SessionBar, Switcher, STATES, isRunning } from './sessions.js';
 import { OptionsMenu } from './settings.js';
 import { NewSessionDialog, ModelMenu } from './newsession.js';
-import { GmUi, kidsLine } from './gm.js';
+import { GmUi, kidsLine, heldLine } from './gm.js';
 import { CrewMenu, crewLine } from './crew.js';
 import { Grimoire } from './grimoire.js';
 import { Guild } from './guild.js';
@@ -1886,8 +1886,9 @@ function queueNote(text) {
 function pushPrompt() {
   const box = $('queue-list');
   const kids = $('gmaster-kids');
+  const held = $('gmaster-held');
   const crew = $('crew-line');
-  const h = (box && !box.hidden ? box.offsetHeight + 6 : 0) + (kids && !kids.hidden ? kids.offsetHeight + 6 : 0) + (crew && !crew.hidden ? crew.offsetHeight + 6 : 0);
+  const h = (box && !box.hidden ? box.offsetHeight + 6 : 0) + (kids && !kids.hidden ? kids.offsetHeight + 6 : 0) + (held && !held.hidden ? held.offsetHeight + 6 : 0) + (crew && !crew.hidden ? crew.offsetHeight + 6 : 0);
   box.parentElement.style.setProperty('--ql-push', `${h}px`);
 }
 
@@ -3914,6 +3915,7 @@ function onSessionChange(meta, prev, initial) {
 // GameMaster on screen: one line above its input, how the sessions it made or watches are doing ("子 3: 作業中 1 ·
 // 待ち 1"); pressing it opens SESSION SELECT. Elsewhere the line is not there
 function paintGmKids() {
+  paintGmHeld();
   const s = hub.get(focusId);
   let el = $('gmaster-kids');
   const text = s && s.kind === 'gm' ? kidsLine(hub) : '';
@@ -3937,6 +3939,47 @@ function paintGmKids() {
   el.hidden = false;
   el.innerHTML = `${ic('gm')}<span></span>`;
   el.querySelector('span').textContent = text;
+  pushPrompt();
+}
+
+// GameMaster on screen while its waking is held and notices wait: one line above its input (above the line of its
+// sessions), "起こすのを止めています（理由: 使用量 91%）。届いた報告 3 件 [今読ませる]" (gm.js heldLine). The button
+// starts its turn with the notices now (gmUi.wakeNow)
+function paintGmHeld() {
+  const s = hub.get(focusId);
+  let el = $('gmaster-held');
+  const text = s && s.kind === 'gm' ? heldLine(s) : '';
+  if (!text) {
+    if (el && !el.hidden) {
+      el.hidden = true;
+      pushPrompt();
+    }
+    return;
+  }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'gmaster-held';
+    el.className = 'gmaster-held';
+    el.setAttribute('role', 'status');
+    el.innerHTML = `${ic('pause')}<span class="gmaster-held-txt"></span><button type="button" class="gmaster-held-now"></button>`;
+    const go = el.querySelector('button');
+    go.addEventListener('click', async () => {
+      sfx.init();
+      go.disabled = true;
+      await gmUi.wakeNow();
+      go.disabled = false;
+    });
+    // (above the line of its sessions, which goes right above the queue's list)
+    const q = $('gmaster-kids') || $('queue-list');
+    if (q && q.parentNode) q.parentNode.insertBefore(el, q);
+    else return;
+  }
+  el.hidden = false;
+  el.querySelector('.gmaster-held-txt').textContent = text;
+  el.title = text;
+  const go = el.querySelector('button');
+  go.textContent = t('gmaster.held.now');
+  go.title = t('gmaster.held.nowTitle');
   pushPrompt();
 }
 
@@ -4261,6 +4304,7 @@ const gmTodo = new GmTodo({
   toolShown: (tool) => toolShown(tool),
   toLog: () => mobile.on && mobile.go(1, false),
   toast: (text) => toast(text, C.red),
+  wakeNow: () => gmUi.wakeNow(),
 });
 // another session waits for an answer: its card, and the BOSS QUEUE behind the "!" (xboss.js). An item already on a
 // card in GameMaster's chat on screen gets no card of its own here (the BOSS QUEUE still lists it)

@@ -354,6 +354,7 @@ export async function gmUnitChecks({ check }) {
     const rf = P.gmRules({ tools: 'direct', folders: ['/work/app'] });
     c(/keep your notes there/.test(r) && /A small fix you may make yourself/.test(r) && /A bigger job goes to a session/.test(r) && /Never change a file that a session is working on now/.test(r) && /Touch only the part you change/.test(r) && /Each folder's prohibitions/.test(r) && rf.includes('"/work/app"') && /never in your folder/.test(r), "the rules: its notes in its folder; small fixes itself in the user's folders (named), a bigger job to a session; never a file a session works on; only its own part; each folder's prohibitions");
     c(P.TASK_FOOTER.includes('GameMaster') && /files you changed/.test(P.TASK_FOOTER), 'a task it sends asks for the files changed, the tests and what is left');
+    c(/work of another kind than before, give it a short title/.test(r) && /session_send's title/.test(r) && r.includes('(済み)') && /session_rename/.test(r), 'the rules: another kind of work gets a short title that fits it (session_send title); "(済み)" when it is done');
     c(/Only the built-in ones and the items the user marked "stop GameMaster too" \(\[checked\]\) stop you/.test(r) && /its instructions for you: follow them/.test(r) && /They stop every other session/.test(r) && !/skipGameMaster/.test(r), "the rules: a folder's items stop it only when marked, the others are instructions it follows, and they stop the sessions it gives tasks to");
     c(/put what you found on its card with boss_note/.test(r) && /the user answers it there/.test(r) && /files_changed/.test(r), "the rules: its reading of a waiting item goes on the item's card in the user's chat (boss_note), where the user answers; files_changed before splitting commits");
     const v = P.noticeView([
@@ -1296,6 +1297,113 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     await request('PATCH', '/api/gm', { testNear: false });
     const after = await gmTurnsAfter(n, 15000);
     c(after && after[0].display.from === 'notice' && (await gmView()).notices === 0, 'when it is no longer near, the held notice wakes it');
+  });
+
+  await part(c, 'held waking: its line, "Read now", waking near the limit', async () => {
+    await quiet();
+    const g0 = await gmView();
+    c(g0.wake.overUsage === false && g0.held === null, `"wake even near the usage limit" is off at first (${J(g0.wake)})`);
+    // near its limit (91 %) with the setting off: held, with the % and the count (the line above its input, the TODO)
+    await request('PATCH', '/api/gm', { testNear: 91 });
+    let n = (await record(gmId)).turns.length;
+    await turn(kid.id, '[img:README.md] held one');
+    await idle(kid.id);
+    await turn(kid.id, '[img:README.md] held two');
+    await idle(kid.id);
+    const held = await until(async () => {
+      const g = await gmView();
+      return g.held === 'usage' && g.notices === 2 ? g : null;
+    }, 8000);
+    const tab = (await sessions()).find((s) => s.id === gmId);
+    c(held && held.heldPct === 91 && held.wakes === true && (await record(gmId)).turns.length === n && tab && tab.gm.held === 'usage' && tab.gm.heldPct === 91 && tab.gm.notices === 2, `near its limit, the setting off: held, with the % and the count of notices (${J(held && { held: held.held, pct: held.heldPct, notices: held.notices, wakes: held.wakes })})`);
+    // "Read now": one turn reads them all now, though its model is still near
+    const w = await request('POST', '/api/gm/wake', {});
+    const [rt] = (await gmTurnsAfter(n, 15000)) || [];
+    const g1 = await gmView();
+    const read = rt && Array.isArray(rt.display.notices) ? rt.display.notices.length : -1;
+    c(w.status === 200 && w.json.woke === true && rt && rt.display.from === 'notice' && read === 2 && /session_read: ok/.test(said(rt)) && g1.notices === 0 && g1.held === null, `"Read now" wakes it once and the turn reads the 2 held notices (${w.status} woke ${w.json && w.json.woke}; ${read} in the turn)`);
+    // once only: the next notice is held again
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(kid.id, '[img:README.md] held three');
+    await idle(kid.id);
+    const again = await until(async () => {
+      const g = await gmView();
+      return g.held === 'usage' && g.notices === 1 ? g : null;
+    }, 8000);
+    c(again && (await record(gmId)).turns.length === n, 'only once: the next notice is held again');
+    // the setting on: the usage hold goes and the held notice wakes it; a new notice wakes it while still near
+    const on = await request('PATCH', '/api/gm', { wake: { overUsage: true } });
+    const ot = await gmTurnsAfter(n, 15000);
+    c(on.status === 200 && on.json.gm.wake.overUsage === true && ot && ot[0].display.from === 'notice' && (await gmView()).held === null, `"wake even near the usage limit" ON: the held notice wakes it (${J(on.json && on.json.gm.wake)})`);
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(kid.id, '[img:README.md] near but on');
+    const ot2 = await gmTurnsAfter(n, 15000);
+    c(ot2 && ot2[0].display.from === 'notice', 'with it ON, a notice wakes it while its model is near the limit');
+    // the other holds stay: waking OFF holds it; "Read now" wakes it once all the same
+    await quiet();
+    await request('PATCH', '/api/gm', { wake: { on: false } });
+    n = (await record(gmId)).turns.length;
+    await turn(kid.id, '[img:README.md] off but read');
+    await idle(kid.id);
+    const off = await until(async () => {
+      const g = await gmView();
+      return g.held === 'off' && g.notices === 1 ? g : null;
+    }, 8000);
+    const w2 = await request('POST', '/api/gm/wake', {});
+    const [ft] = (await gmTurnsAfter(n, 15000)) || [];
+    c(off && w2.json && w2.json.woke === true && ft && ft.display.from === 'notice', `waking OFF still holds it (the setting covers the usage hold only); "Read now" wakes it all the same (${J(off && off.held)})`);
+    await quiet();
+    await request('PATCH', '/api/gm', { wake: { on: true, overUsage: false }, testNear: false });
+    // nothing waits: "Read now" starts nothing
+    n = (await record(gmId)).turns.length;
+    const none = await request('POST', '/api/gm/wake', {});
+    await sleep(400);
+    const g3 = await gmView();
+    c(none.status === 200 && none.json.woke === false && (await record(gmId)).turns.length === n && g3.wake.overUsage === false, `nothing waits: "Read now" starts nothing (${none.status} ${J(none.json && none.json.woke)})`);
+  });
+
+  await part(c, 'session_send renames the session with title', async () => {
+    // its session_send in a turn: what it sent, what came back (the summary, the JSON)
+    const sendOf = (t) => {
+      const call = t && t.events.find((e) => e.type === 'tool.call' && e.name === 'session_send');
+      const res = call && t.events.find((e) => e.type === 'tool.result' && e.id === call.id);
+      const parse = (v) => {
+        try {
+          return JSON.parse(v);
+        } catch {
+          return {};
+        }
+      };
+      return { args: call ? parse(call.args) : {}, ok: !!(res && res.ok), summary: res ? res.summary : '', out: res ? parse(res.output) : {} };
+    };
+    await quiet();
+    let n = (await record(gmId)).turns.length;
+    await turn(gmId, `send it [gm-send:${kid.seq}] task="[img:README.md] look" rename="リリースの確認"`);
+    const [t1] = (await gmTurnsAfter(n, 20000)) || [];
+    const m1 = await meta(kid.id);
+    const s1 = sendOf(t1);
+    c(m1.title === 'リリースの確認' && s1.ok && s1.args.title === 'リリースの確認' && s1.out.title === 'リリースの確認' && /renamed/.test(s1.summary), `title renames the session as the task is sent (${J(m1.title)}; ${J(s1.summary)})`);
+    // the same name changes nothing; a long one is cut to 40 characters
+    await idle(kid.id);
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, `same [gm-send:${kid.seq}] task="[img:README.md] look" rename="リリースの確認"`);
+    const [t2] = (await gmTurnsAfter(n, 20000)) || [];
+    await idle(kid.id);
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    const long = 'x'.repeat(60);
+    await turn(gmId, `long [gm-send:${kid.seq}] task="[img:README.md] look" rename="${long}"`);
+    await gmTurnsAfter(n, 20000);
+    const m3 = await meta(kid.id);
+    const s2 = sendOf(t2);
+    c(s2.ok && !/renamed/.test(s2.summary) && s2.out.title === undefined && m3.title.length === 40 && m3.title.endsWith('…'), `the same title: no rename; a long one is cut to 40 characters (${J(s2.summary)}; ${m3.title.length})`);
+    // (its name back, for the checks after this)
+    await idle(kid.id);
+    await quiet();
+    await request('PATCH', `/api/sessions/${kid.id}`, { title: 'child' });
   });
 
   await part(c, 'Claude Code as GameMaster (MCP), a notice in its running turn', async () => {

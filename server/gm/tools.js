@@ -59,7 +59,7 @@ export const DEFS = [
   { name: 'sessions_list', level: 'read', description: 'Every session: number, id, title, folder, model, permission, state (working, blocked = waits for the user, done, error, idle), what it does now, its last turn, whether you made or watch it. Filters are optional.', properties: { state: { type: 'string', enum: ['working', 'blocked', 'done', 'error', 'idle'] }, folder: str, archived: { type: 'boolean', description: 'Include archived sessions (default false).' } } },
   { name: 'session_read', level: 'read', description: "A session's latest turns (1-5, default 1): the prompt, the last answer, the files it changed, how many commands it ran, its approvals, its choice cards, errors. A running turn: what it did so far.", properties: { id, turns: { type: 'integer', minimum: 1, maximum: 5 } }, required: ['id'] },
   { name: 'session_create', level: 'normal', description: "Create a session. folder: one of the user's folders (OPTIONS → FOLDERS; default: the user's default folder; never your own folder). permission: read, ask, edit (default edit), or full (the user is asked first). It does not start a turn: send it a task with session_send. party: its PARTY lever from the start (see session_send); it starts nothing.", properties: { title: str, folder: str, model: { type: 'string', description: 'A model ref from models_list (default: yours).' }, effort: str, permission: { type: 'string', enum: PERMS }, party } },
-  { name: 'session_send', level: 'normal', description: "Send a task to a session: it starts a turn now, or waits in its queue when a turn runs (a task with party starts only when no turn runs). You watch it from now on. Without party it is a normal turn; while the session's PARTY lever is on (sessions_list: party), a task without party is refused: say the form each time. A queued task starts in the form it was sent with.", properties: { id, text: { type: 'string', description: 'The task, complete (see your rules on what a task says).' }, party }, required: ['id', 'text'] },
+  { name: 'session_send', level: 'normal', description: "Send a task to a session: it starts a turn now, or waits in its queue when a turn runs (a task with party starts only when no turn runs). You watch it from now on. Without party it is a normal turn; while the session's PARTY lever is on (sessions_list: party), a task without party is refused: say the form each time. A queued task starts in the form it was sent with. title: a new title for the session, short, for the work you send now (when it is another kind of work than before).", properties: { id, text: { type: 'string', description: 'The task, complete (see your rules on what a task says).' }, title: { type: 'string', description: 'Optional: rename the session to this (short, in the user\'s language) as the task is sent.' }, party }, required: ['id', 'text'] },
   { name: 'folder_add', level: 'danger', description: "Register a folder as one of the user's folders (OPTIONS → FOLDERS), the same as the user does there: then session_create can make sessions in it and folder_read can read it at once; your own file tools get it from your next turn. Use it only when the user asks for work in a folder that is not registered yet, with the folder the user named. Never register a wide folder on your own (a drive, the home folder, a folder that holds many projects). The user is asked first, every time. Refused: a path that is not there or not a folder, a drive's top, the home folder, the system's folders (Windows, Program Files…), Crunch Code's data folder and what is in it or holds it, your own folder. A folder already registered is not asked again (already: true).", properties: { path: { type: 'string', description: 'The folder\'s full path (as the user gave it).' } }, required: ['path'] },
   // its TODO (server/gm/todo.js): a list on the user's screen beside its chat. Writing it asks nothing (level read: it
   // changes nothing of the user's)
@@ -422,6 +422,9 @@ export function handlers(deps) {
       const text = String(a.text || '').trim();
       if (!text) return fail('text is empty.');
       const s = f.s;
+      // title: the session's new name for this work (40 characters, as a rename); the same name changes nothing
+      const named = a.title == null ? '' : short(String(a.title).replace(/\s+/g, ' ').trim(), 40);
+      const rename = named && named !== s.title ? named : '';
       const pt = partyOf(a.party, s.workspace, s.modelRef);
       if (pt.err) return fail(pt.err);
       // the lever on and no party: refused, with the lever, so that the form of every turn is written when it is sent
@@ -439,7 +442,7 @@ export function handlers(deps) {
       const lineUser = partyLine(lever, s.workspace, true);
       const dep = lever && lever.mode === 'swarm' ? departure(s, text, lever) : null;
       const d = await ask(big ? 'danger' : 'normal', 'session_send', {
-        target: `#${s.seq} ${s.title}${lineUser ? ` · ${lineUser}` : ''}`,
+        target: `#${s.seq} ${s.title}${rename ? ` → ${rename}` : ''}${lineUser ? ` · ${lineUser}` : ''}`,
         preview: dep ? dep.preview : short(text, 2000),
         ...(dep ? { list: dep.list, wrap: true } : {}),
         ...(big ? { note: say(lever.mode === 'swarm' ? 'gmAsk.swarm' : 'gmAsk.partyAuto') } : {}),
@@ -447,6 +450,7 @@ export function handlers(deps) {
       if (d === 'deny') return fail('The user refused to send this.', 'refused');
       if (!pt.none && store.runs.has(s.id)) return fail(busy());
       host.watch(s.id, true);
+      if (rename) store.patch(s.id, { title: rename });
       // the lever, as the PARTY menu sets it; then the turn reads it. A RAID's or SWARM's objective is the task as
       // written (the footer asks for a report the RAID writes itself)
       if (!pt.none) store.patch(s.id, { orch: pt.orch });
@@ -464,7 +468,7 @@ export function handlers(deps) {
         : pt.mode === 'off'
           ? ['A normal turn: the session\'s PARTY lever is off now.']
           : [];
-      return ok({ n: s.seq, mode: r.mode, ...(r.turnId ? { turnId: r.turnId } : {}), party: lever, ...(notes.length ? { notes } : {}) }, `#${s.seq} ${r.mode === 'queued' ? 'queued' : 'started'}${lever ? ` (${PARTY_MODES[lever.mode].label})` : ''}`);
+      return ok({ n: s.seq, ...(rename ? { title: s.title } : {}), mode: r.mode, ...(r.turnId ? { turnId: r.turnId } : {}), party: lever, ...(notes.length ? { notes } : {}) }, `#${s.seq} ${r.mode === 'queued' ? 'queued' : 'started'}${lever ? ` (${PARTY_MODES[lever.mode].label})` : ''}${rename ? `, renamed` : ''}`);
     },
 
     session_tell: async (a = {}) => {

@@ -28,6 +28,11 @@ GameMaster has the 33 tools below (the 6 for the character studio are under "Cha
   - With no folder given, it covers every git folder among your folders. Use it before you hand out work (is another session touching the same file?), and when you split commits by job. git runs without a shell.
 - `commit_plan`: makes the patches that split one folder's changes into one commit per job (see "Splitting commits by job" below).
 - `workflows_list`, and `party` in `session_send` and `session_create`: see "Sending as a PARTY (RAID, Swarm)" below.
+- `title` in `session_send` (optional): renames the session as the task is sent. For example `{ id: "#3", text: "…", title: "Check the release" }`.
+  - Up to 40 characters (a longer one is cut with "…"). The same name as now changes nothing. The new name counts as a name you gave yourself (it does not go back to an automatic name later).
+  - When a BOSS is asked, its target shows "#3 old name → new name". If it is refused, the name does not change either.
+  - The rules tell it: "When you send work of another kind than before, give the session a short title that fits the work now with `title` (in the user's language). When the work is done you may add (done) with `session_rename`." So that the TODO and SESSION SELECT show the work by its name.
+  - `session_create` names the session with its own `title`, as before.
 
 ## Sending as a PARTY (RAID, Swarm)
 
@@ -165,9 +170,9 @@ GameMaster can run the character studio too. For each character's session, it st
 On GameMaster's page, the right column's QUEST LOG gets the tabs "TODO | LOG". TODO comes first; LOG is the QUEST LOG as before. Every other session's page keeps the QUEST LOG alone. On a phone the same tabs show on the STATUS page.
 
 - **The TODO tab's count**: how many wait for you (yellow). When none waits, how many "Later" items are open (outlined).
-- **The count on other pages too**: GameMaster's tab at the left end shows "N wait" (red). On a phone, while another page is on screen, the top bar's "GM" button shows with N in its corner. It counts what the sessions wait for, LOOT not opened, GameMaster's own BOSS and choice card, and its questions (not the skill candidates: those are read when its chat opens).
+- **The count on other pages too**: GameMaster's tab at the left end shows "N wait" (red). On a phone, while another page is on screen, the top bar's "GM" button shows with N in its corner. It counts what the sessions wait for, LOOT not opened, GameMaster's own BOSS and choice card, its questions, and the line that says waking is held (not the skill candidates: those are read when its chat opens).
 - **Three groups**:
-  - **Waiting for you** (automatic): what the sessions GameMaster made or watches wait for you to answer (the same source as `boss_list`): a BOSS, a prohibition warning, a choice card, PARTY SELECT, the review of the prohibition candidates, a skill's "Install the skill?", a LOOT not opened yet, a skill candidate, GameMaster's own BOSS and choice card. Each with what it is (the BOSS's name and tool and so on), the session's number and name, and the target. Also the questions GameMaster wrote down (marked `?`; tick one to mark it done).
+  - **Waiting for you** (automatic): what the sessions GameMaster made or watches wait for you to answer (the same source as `boss_list`): a BOSS, a prohibition warning, a choice card, PARTY SELECT, the review of the prohibition candidates, a skill's "Install the skill?", a LOOT not opened yet, a skill candidate, GameMaster's own BOSS and choice card. Each with what it is (the BOSS's name and tool and so on), the session's number and name, and the target. Also the questions GameMaster wrote down (marked `?`; tick one to mark it done). While waking is held and notices wait, "Waking is held (reason: …). Notices waiting: N" with "Read now" comes first (see "Notices: waking GameMaster" below).
   - **Running** (automatic): the sessions GameMaster made or watches whose turn runs (not the ones that wait for you): number, name, what it does now, how long (it counts every second).
   - **Later** (GameMaster writes these): what was put off (for example "tomorrow: the Japanese post on X", "next version: the supporters' names in the credits"). With the session it is about, if any. Tick one to mark it done (press again to undo), × removes it. Done ones are dim, struck through, below the rest. Three days after being ticked they go.
 - **Press to go there**: an item that waits goes to its card in GameMaster's chat (made full if it was one line, and marked with a yellow frame for a moment). With no card in the chat, to its session. A running one, and a "Later" with a session, go to that session. On a phone this moves to the LOG page.
@@ -280,10 +285,18 @@ In these cases it is not woken. The notices are kept and added before the next i
 
 - It was woken 10 times in a row (counting starts again when you send an instruction)
 - The turns it was woken for failed twice in a row
-- The usage of GameMaster's model is near its limit (90% or more), or used up
+- The usage of GameMaster's model is near its limit (90% or more), or used up. With "Wake even near the usage limit: ON" in the menu, this reason does not hold it (OFF at first; the other three reasons still hold it when ON)
 - "Wake on notices: OFF" is set in the menu
 
 The number of kept notices shows on the tab as "N notices". What the chat already shows (cards of what waits, skill candidate cards) is not counted. Why it is not woken shows in the tab's tooltip. While it is hidden, it gets no notices.
+
+**Showing that waking is held**: while waking is held and notices that wake it are kept, a one-line bar shows above the input box of GameMaster's chat.
+
+- For example: "Waking is held (reason: usage 91%). Notices waiting: 3 [Read now]"
+- The reason is one of "usage N%" ("usage near its limit" when the % is not known), "10 wakes in a row", "two woken turns failed in a row", "waking on notices is OFF". The count is every kept notice (skill candidates too).
+- The same line shows at the top of the TODO's "Waiting for you". It also counts as 1 in GameMaster's tab "N wait" and in the phone's GM button.
+- **Read now**: starts a GameMaster turn with the kept notices now. You pressed it, so it wakes this once even while a reason holds it. The counts do not change, so the next notice is held again for the same reason. While GameMaster runs, the bar does not show (notices go into its running turn).
+- When you send an instruction, the kept notices go in front of it as before, and the bar goes away.
 
 ## Not forgetting the earlier conversation
 
@@ -321,8 +334,8 @@ An instruction GameMaster sends gets one line added for the AI: "An instruction 
 - **Tab**: fixed at the left end (it does not move when the tab row scrolls). A double-line frame. States show the same way as on other tabs. When there is no GameMaster yet, it has a dotted frame and "START".
 - **Child sessions' tabs**: a session GameMaster made or watches gets a "GM" mark at the bottom right of its sigil. The tooltip says "Made by GameMaster" or "Watched by GameMaster".
 - **A child session's LOG**: an instruction GameMaster sent shows as "From GameMaster".
-- **GameMaster's LOG**: tool lines have the "GM" mark and a short text such as "sent a task · #3". The cards of what waits ("Chat cards" above). Above the input box, a line such as "3 sessions: 1 working · 1 waiting · 1 done" shows (press it for SESSION SELECT).
-- **Menu** (right-click or press and hold the tab): Open / Wake on notices: ON or OFF / Start over (drops the conversation; the LOG stays; the earlier conversation is not given) / Hide.
+- **GameMaster's LOG**: tool lines have the "GM" mark and a short text such as "sent a task · #3". The cards of what waits ("Chat cards" above). Above the input box, a line such as "3 sessions: 1 working · 1 waiting · 1 done" shows (press it for SESSION SELECT). While waking is held, the bar that says so shows above it (see "Notices: waking GameMaster" above).
+- **Menu** (right-click or press and hold the tab): Open / Wake on notices: ON or OFF / Wake even near the usage limit: ON or OFF / Start over (drops the conversation; the LOG stays; the earlier conversation is not given) / Hide.
 - **SESSION SELECT**: GameMaster's row at the top (`0`). When hidden: "hidden (click to show)". When there is none yet: "not there yet (click to start)".
 
 ## Record
