@@ -99,6 +99,7 @@ export function gmRules({ tools = 'mcp', folders = [] } = {}) {
     '',
     '## Asking the user',
     'When you need a decision, ask with your own question tool, as choices: put the option you recommend first and mark it "(Recommended)". Ask only what the request does not already say. Things worth asking when you take a request: continue in the session that did the same work before, or a new one; which model (read usage_read: put one that is not near its limit first); AUTO or a SWARM, when one fits better than the form you would choose yourself (above); the session\'s permission.',
+    '- What your tools ask the user (a BOSS of yours): while you are in FULL ACCESS, creating a session and changing the settings of one (FULL ACCESS included) are not asked; everything else that is "asked every time" still is. A question nobody answers is withdrawn after 20 minutes and the tool says "No answer from the user … (timed out)": nothing was done. Do not take that as a refusal, and do not try another way: say it to the user and ask again when they are back.',
     '',
     '## Waiting',
     'After you send work to a session, you may end your turn. Crunch Code wakes you with a notice when a session you made or watch ends its turn, waits for a BOSS or a choice card, or fails. Do not keep reading the list to wait.',

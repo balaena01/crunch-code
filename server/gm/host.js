@@ -34,6 +34,21 @@ const BATCH_MS = Number(process.env.CRUNCH_TEST_GM_BATCH_MS) > 0 ? Number(proces
 // the dangerous tools whose BOSS offers "allow all in this prompt" (permit): deleting sessions, a session in FULL made
 // or set (not the server's restart, a PARTY on AUTO or SWARM, or the studio's drawing)
 const TURN_ALL = new Set(['session_delete', 'session_create', 'session_set']);
+// the tools that go through without asking while GameMaster itself is in FULL ACCESS (permit): creating a session and
+// changing one's settings (FULL ACCESS included: the user chose to treat them alike)
+const FULL_PASS = new Set(['session_create', 'session_set']);
+// how long one of its questions waits for the user before it is withdrawn (tests: PATCH /api/gm { testAskMs }); the
+// harness is told to wait longer for the tool (gmKit), so this answer is the one GameMaster reads
+const ASK_WAIT_MS = 20 * 60000;
+const HARNESS_WAIT_MS = 30 * 60000;
+// a question that waited ASK_WAIT with no answer: what the tool answers
+export class AskTimeout extends Error {
+  constructor(ms) {
+    const min = Math.max(1, Math.round(ms / 60000));
+    super(`No answer from the user: the question waited ${min} minute${min === 1 ? '' : 's'} and nobody answered, so it was withdrawn (timed out). Nothing was done. Ask again when the user is back, or ask in the chat.`);
+    this.name = 'AskTimeout';
+  }
+}
 // GameMaster's earlier conversation given to a conversation that started anew (carryFor): about this many tokens
 const CARRY_TOKENS = 10000;
 const CARRY_ONE = 6000; // characters of one message at most
@@ -98,7 +113,9 @@ export function gmKit({ url, token, base = null }) {
           servers = {};
         }
       }
-      servers[SERVER] = { type: 'http', url, headers: header };
+      // (timeout: how long Claude Code waits for one of its tools, in ms: past ASK_WAIT, so a question nobody answers
+      // ends with its own words, not with Claude Code's "The operation timed out." after its 5-minute idle limit)
+      servers[SERVER] = { type: 'http', url, headers: header, timeout: HARNESS_WAIT_MS };
       const dir = path.join(DATA_DIR, 'run');
       fs.mkdirSync(dir, { recursive: true });
       const file = path.join(dir, `mcp-${crypto.randomBytes(6).toString('hex')}.json`);
@@ -117,7 +134,8 @@ export function gmKit({ url, token, base = null }) {
       const b = base ? base.codexConfig() : null;
       const key = `mcp_servers.${SERVER}`;
       return {
-        args: [...(b ? b.args : []), '-c', `${key}.url=${JSON.stringify(url)}`, '-c', `${key}.bearer_token_env_var="CRUNCH_GM_TOKEN"`, '-c', `${key}.default_tools_approval_mode="prompt"`, '-c', 'shell_environment_policy.set.CRUNCH_GM_TOKEN=""'],
+        // (tool_timeout_sec: how long Codex waits for one of its tools; its own default is 60 s: past ASK_WAIT instead)
+        args: [...(b ? b.args : []), '-c', `${key}.url=${JSON.stringify(url)}`, '-c', `${key}.bearer_token_env_var="CRUNCH_GM_TOKEN"`, '-c', `${key}.default_tools_approval_mode="prompt"`, '-c', `${key}.tool_timeout_sec=${Math.round(HARNESS_WAIT_MS / 1000)}`, '-c', 'shell_environment_policy.set.CRUNCH_GM_TOKEN=""'],
         env: { ...(b ? b.env : {}), CRUNCH_GM_TOKEN: token },
         ids: [...(b ? b.ids : []), SERVER],
       };
@@ -298,6 +316,8 @@ export class GmHost {
   setState(body = {}) {
     // tests only: act as if GameMaster's model were near its plan's limit (a number: at that %)
     if (body.testNear !== undefined && process.env.CRUNCH_TEST_HOOKS === '1') this.testNear = Number.isFinite(body.testNear) ? body.testNear : body.testNear === true;
+    // tests only: how long its questions wait before they are withdrawn (ms; 0: the usual 20 minutes)
+    if (body.testAskMs !== undefined && process.env.CRUNCH_TEST_HOOKS === '1') this.testAskMs = Number(body.testAskMs) > 0 ? Number(body.testAskMs) : null;
     if (body.shown !== undefined) this.data.shown = body.shown !== false;
     if (body.wake && typeof body.wake === 'object') {
       if (body.wake.on !== undefined) this.data.wake.on = body.wake.on !== false;
@@ -399,21 +419,40 @@ export class GmHost {
       if (level === 'read') return Promise.resolve('allow');
       const danger = level === 'danger';
       const turnAll = danger && TURN_ALL.has(name);
-      if (turnAll && run.gmTurnAll && run.gmTurnAll.has(name)) {
+      const pass = (reason) => {
         const { preview, list, ...shown } = details; // eslint-disable-line no-unused-vars
-        emit({ type: 'approval.auto', id: `${s.id}:gm-${++this.seq}`, tool: `gm:${name}`, reason: 'gm:turn', decision: 'allow', ...shown, risk: 'high' });
+        emit({ type: 'approval.auto', id: `${s.id}:gm-${++this.seq}`, tool: `gm:${name}`, reason, decision: 'allow', ...shown, risk: danger ? 'high' : shown.risk || 'low' });
         return Promise.resolve('allow');
-      }
+      };
+      if (turnAll && run.gmTurnAll && run.gmTurnAll.has(name)) return pass('gm:turn');
+      // GameMaster in FULL ACCESS: creating a session and setting one (FULL included) are not asked (the user's choice);
+      // their line stays in the LOG. Its other dangerous tools are still asked every time
+      if (FULL_PASS.has(name) && s.permission === 'full') return pass('gm:full');
+      // a question nobody answers is withdrawn after ASK_WAIT_MS: the tool then says so (AskTimeout), and nothing is done
+      // later by a late answer. The harness waits longer for the tool (gmKit: HARNESS_WAIT_MS)
+      const wait = this.testAskMs || ASK_WAIT_MS;
+      const ac = new AbortController();
+      const onStop = () => ac.abort();
+      run.ac.signal.addEventListener('abort', onStop, { once: true });
+      let late = false;
+      const timer = setTimeout(() => {
+        late = true;
+        ac.abort();
+      }, wait);
+      if (timer.unref) timer.unref();
       return requestApproval({
         id: `gm-${++this.seq}`,
         tool: `gm:${name}`,
         emit,
-        signal: run.ac.signal,
+        signal: ac.signal,
         details: { ...details, ...(danger ? { alwaysAsk: true, risk: 'high', ...(turnAll ? { turnAll: true } : {}) } : { asEdit: true, risk: details.risk || 'low' }) },
         scope: s.id,
         mode: s.permission || 'edit',
         noAlways: danger,
       }).then((d) => {
+        clearTimeout(timer);
+        run.ac.signal.removeEventListener('abort', onStop);
+        if (late && !run.ac.signal.aborted) throw new AskTimeout(wait);
         if (d !== 'turn') return d;
         if (!run.gmTurnAll) run.gmTurnAll = new Set();
         run.gmTurnAll.add(name);

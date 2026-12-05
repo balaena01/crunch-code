@@ -447,6 +447,78 @@ export async function gmUnitChecks({ check }) {
     }
   });
 
+  await part(c, 'commit_plan: "all" on a changed file; a file whose last line has no line end', async () => {
+    try {
+      execFileSync('git', ['--version'], { stdio: 'ignore' });
+    } catch {
+      return c(true, 'commit_plan: no git here (not checked)');
+    }
+    const CM = await import('../../server/gm/commits.js');
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-plan2-'));
+    const plans = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-plans2-'));
+    const g = (...a) => String(execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'user.email=test@example.com', '-c', 'user.name=test', ...a], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] }));
+    const put = (f, text) => fs.writeFileSync(path.join(repo, f), text);
+    const no = async (commits) => {
+      try {
+        await CM.makePlan(repo, commits, plans);
+        return 'made';
+      } catch (e) {
+        return e.planError ? e.message : `other: ${e.message}`;
+      }
+    };
+    const apply = (p) => {
+      for (const k of p.commits.map((x) => String(x.n).padStart(2, '0'))) {
+        g('apply', '--cached', path.join(p.dir, `${k}.patch`));
+        g('commit', '-q', '-F', path.join(p.dir, `${k}.msg`));
+      }
+    };
+    try {
+      g('init', '-q');
+      const ten = Array.from({ length: 10 }, (_, i) => `row ${i + 1}`);
+      put('m.txt', `${ten.join('\n')}\n`);
+      put('e1.svg', 'a\nb\nc');
+      put('e2.txt', 'x\ny');
+      put('e3.txt', 'p\nq\n');
+      put('e4.txt', '1\n2\n3\n4\n5');
+      g('add', 'm.txt', 'e1.svg', 'e2.txt', 'e3.txt', 'e4.txt');
+      g('commit', '-qm', 'first');
+      // (a) a changed file with three blocks, taken as "all": one commit with all of it
+      const m = ten.slice();
+      m[0] = 'row one';
+      m[4] = 'row five';
+      m.push('row eleven');
+      put('m.txt', `${m.join('\n')}\n`);
+      const mh = await CM.hunksOf(repo, 'm.txt');
+      const both = await no([{ message: 'x', take: { 'm.txt': ['all', '0'] } }]);
+      const pa = await CM.makePlan(repo, [{ message: 'All of m', take: { 'm.txt': 'all' } }], plans);
+      apply(pa);
+      c(mh.length === 3 && J(pa.commits[0].files) === J(['m.txt (all)']) && !pa.left.some((x) => x.startsWith('m.txt')) && g('diff', 'HEAD', '--', 'm.txt') === '' && /taken twice \(all, and block 0\)/.test(both), `"all" takes a changed file's every block in one commit, and is listed as "(all)" (${mh.length} blocks; ${J(pa.commits[0].files)}; with a block too: ${both})`);
+      // (b) a last line with no line end: a line added after it (none now either), the line end added, the line end taken
+      //     away, and two blocks of one file in two commits (the first leaves the end as in HEAD)
+      put('e1.svg', 'a\nb\nc\nd');
+      put('e2.txt', 'x\ny\n');
+      put('e3.txt', 'p\nq');
+      put('e4.txt', 'one\n2\n3\n4\nfive');
+      const h1 = await CM.hunksOf(repo, 'e1.svg');
+      const h4 = await CM.hunksOf(repo, 'e4.txt');
+      const pb = await CM.makePlan(repo, [{ message: 'Ends, part one', take: { 'e1.svg': ['0'], 'e2.txt': ['0'], 'e3.txt': ['0'], 'e4.txt': ['0'] } }, { message: 'Ends, part two', take: { 'e4.txt': ['1'] } }], plans);
+      apply(pb);
+      const mid = g('show', 'HEAD~1:e4.txt');
+      c(h1.length === 1 && h1[0].endOld && h1[0].endNew && h4.length === 2 && !h4[0].endOld && h4[1].endOld && h4[1].endNew && g('diff', 'HEAD') === '' && mid === 'one\n2\n3\n4\n5' && g('show', 'HEAD:e2.txt') === 'x\ny\n' && g('show', 'HEAD:e3.txt') === 'p\nq', `a file whose last line has no line end: its blocks are taken (a line added after it, the line end added or taken away), and a first commit without the last block keeps the end as in HEAD (${J(mid)})`);
+      // the block with that last line goes whole: some of its lines alone are refused
+      put('e5.txt', 'k\n');
+      g('add', 'e5.txt');
+      g('commit', '-qm', 'e5');
+      put('e5.txt', 'k\nl\nm');
+      const some = await no([{ message: 'x', take: { 'e5.txt': ['0:1-1'] } }]);
+      const whole = await CM.makePlan(repo, [{ message: 'e5 whole', take: { 'e5.txt': ['0'] } }], plans);
+      c(/holds the file's last line, which has no line end: take block 0 whole/.test(some) && J(whole.commits[0].files) === J(['e5.txt [0]']), `some lines of the block with that last line are refused, the whole block is taken (${some})`);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(plans, { recursive: true, force: true });
+    }
+  });
+
   await part(c, 'folder_add: the folders it refuses', async () => {
     const S = await import('../../server/settings.js');
     const TL = await import('../../server/tools.js');
@@ -576,6 +648,8 @@ export async function gmUnitChecks({ check }) {
     const file = JSON.parse(fs.readFileSync(cc.file, 'utf8'));
     cc.dispose();
     c(file.mcpServers.crunch.url.endsWith('/api/gm/mcp') && file.mcpServers.crunch.headers.Authorization === 'Bearer TOKEN-123' && path.basename(path.dirname(cc.file)) === 'run' && !fs.existsSync(cc.file), 'Claude Code: one --mcp-config file in the data folder\'s run/, removed after the turn');
+    // (a question nobody answers ends with its own words: the harness waits 30 minutes for a tool, past its 20)
+    c(file.mcpServers.crunch.timeout === 30 * 60000 && args.includes('mcp_servers.crunch.tool_timeout_sec=1800'), `the harnesses wait 30 minutes for one of its tools (Claude Code: timeout; Codex: tool_timeout_sec), past its own 20 for a question (${J(file.mcpServers.crunch.timeout)})`);
     c(J(kit.resolve('crunch/session_send')) === J({ id: 'crunch', tool: 'session_send', full: 'session_send', readOnly: false }) && kit.resolve('crunch/nope') === null && kit.resolve('other/x') === null, 'its tools show under their own names; others are not its');
   });
 
@@ -1909,6 +1983,56 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
         /* removed with the temp folder */
       }
     }
+  });
+
+  await part(c, 'GameMaster in FULL ACCESS: creating a session is not asked, deleting still is; a question nobody answers ends with its own words', async () => {
+    // 1. FULL: a session in FULL ACCESS is created with no question, its line in the LOG; deleting it is still asked
+    await quiet();
+    await request('PATCH', `/api/sessions/${gmId}`, { permission: 'full' });
+    let n = (await record(gmId)).turns.length;
+    await turn(gmId, 'make one [gm-full]');
+    const [t1] = (await gmTurnsAfter(n, 20000)) || [];
+    const fk = await kidOf('full child');
+    const auto = t1 && t1.events.find((e) => e.type === 'approval.auto' && e.tool === 'gm:session_create');
+    c(t1 && !t1.events.some((e) => e.type === 'approval.request') && auto && auto.reason === 'gm:full' && auto.decision === 'allow' && fk && (await meta(fk.id)).permission === 'full' && /session_create: ok/.test(said(t1)), `GameMaster in FULL: a session in FULL is created with no question, and the LOG keeps its line (${J(auto && { reason: auto.reason, target: auto.target })})`);
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, `delete it [gm-delete:${fk ? fk.seq : 0}]`);
+    const q = await gmWaiting();
+    if (q) await request('POST', '/api/approval', { id: q.id, decision: 'deny' });
+    const [t2] = (await gmTurnsAfter(n, 20000)) || [];
+    c(q && /gm:session_delete/.test(q.call || q.tool || '') && t2 && /session_delete: refused/.test(said(t2)) && fk && (await sessions()).some((s) => s.id === fk.id), 'in FULL its other dangerous tools are still asked (deleting a session)');
+    // in FULL, raising a session to FULL ACCESS is not asked either (the mock then lowers it again: never asked)
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, `raise it [gm-set-full:${kid.seq}]`);
+    const [t5] = (await gmTurnsAfter(n, 20000)) || [];
+    const up = t5 && t5.events.find((e) => e.type === 'approval.auto' && e.tool === 'gm:session_set' && /"permission":"full"/.test(e.target || ''));
+    c(t5 && !t5.events.some((e) => e.type === 'approval.request') && up && up.reason === 'gm:full' && up.decision === 'allow' && (said(t5).match(/session_set: ok/g) || []).length === 2, `GameMaster in FULL: raising a session to FULL is not asked, and the LOG keeps its line (${J(up && { reason: up.reason, target: up.target })})`);
+    // 2. back in EDIT: raising a session to FULL is asked again (refused: it stays as it was)
+    await quiet();
+    await request('PATCH', `/api/sessions/${gmId}`, { permission: 'edit' });
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, `raise it again [gm-set-full:${kid.seq}]`);
+    const q6 = await gmWaiting();
+    if (q6) await request('POST', '/api/approval', { id: q6.id, decision: 'deny' });
+    const [t6] = (await gmTurnsAfter(n, 20000)) || [];
+    c(q6 && /gm:session_set/.test(q6.call || q6.tool || '') && t6 && /session_set: refused/.test(said(t6)) && (await meta(kid.id)).permission !== 'full', 'out of FULL, raising a session to FULL is asked; refused, it is not raised');
+    await request('PATCH', `/api/sessions/${kid.id}`, { permission: 'edit' }); // (as it was made)
+    // 3. nobody answers: withdrawn, and the tool says so (nothing created)
+    await quiet();
+    await request('PATCH', '/api/gm', { testAskMs: 1200 });
+    const before2 = new Set((await sessions()).map((s) => s.id));
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, 'make another [gm-full]');
+    const [t3] = (await gmTurnsAfter(n, 20000)) || [];
+    await request('PATCH', '/api/gm', { testAskMs: 0 });
+    const asked = t3 && t3.events.find((e) => e.type === 'approval.request' && e.tool === 'gm:session_create');
+    const gone = t3 && asked && t3.events.find((e) => e.type === 'approval.resolved' && e.id === asked.id);
+    const madeNow = (await sessions()).filter((s) => !before2.has(s.id) && s.title === 'full child');
+    for (const s of madeNow) made.push(s.id);
+    c(asked && gone && /session_create: refused \| session_create failed: No answer from the user: the question waited 1 minute and nobody answered, so it was withdrawn \(timed out\)\. Nothing was done\./.test(said(t3)) && !madeNow.length && !((await record(gmId)).session.pendings || []).length, `back in EDIT it is asked; with no answer the question is withdrawn and the tool says "no answer (timed out)", nothing created (${said(t3).slice(said(t3).indexOf('session_create'), said(t3).indexOf('session_create') + 200)})`);
+    await quiet();
   });
 
   await part(c, 'Claude Code as GameMaster (MCP), a notice in its running turn', async () => {

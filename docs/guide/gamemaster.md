@@ -21,7 +21,10 @@ GameMaster の道具は、次の 36 個（キャラ工房の 6 個は、下の�
 |---|---|---|
 | 読む | `sessions_list`（一覧。各セッションの PARTY のレバーも）、`session_read`（最近のターンの報告）、`boss_list`・`boss_detail`（待っている BOSS・警告・カード）、`always_list`（ALWAYS の一覧）、`usage_read`（USAGE）、`models_list`（モデルの一覧）、`folder_read`（ユーザーのフォルダのファイルの一覧と、テキストのファイル）、`files_changed`（まだコミットしていないファイルと、変えたセッション）、`commit_plan`（コミットの分け方のパッチを作る。ユーザーのフォルダは変えない）、`workflows_list`（PARTY が使えるワークフローの一覧）、`party_read`（動いている RAID・Swarm の進み具合）、`ci_watch`（コミットの CI を見張る。下の「プッシュのあとの CI」）、`todo_list`・`todo_add`・`todo_update`（TODO を読む・書く・直す。画面のメモなので聞かない） | 聞かない |
 | 動かす | `session_create`（作る）、`session_send`（指示を送る。PARTY の DRAFT・MANUAL も）、`session_tell`（動いているターンに伝える）、`session_stop`（止める）、`session_rename`（名前を変える）、`session_archive`（閉じる・戻す）、`session_set`（モデル・考える量・許可モード）、`session_watch`（見張る・やめる）、`always_revoke`（ALWAYS を取り消す）、`boss_note`（待っているもののカードに、読んだ結果を 1〜3 行書く） | 「編集は自動」とフルアクセスでは聞かない（ファイルの編集と同じ扱い） |
-| 危ない | `session_delete`（削除。`ids` で複数をまとめて）、`server_restart`（Crunch Code のサーバーを再起動する）、`folder_add`（ユーザーのフォルダを登録する）、`party_cancel_task`（RAID のタスクを 1 つ止める）、フルアクセスのセッションを作る、セッションをフルアクセスにする、PARTY の AUTO と SWARM で指示を送る、キャラ工房の `full`（と、一度に 5 枚以上描く動き） | どのモードでも毎回聞く。削除・フルアクセスの 2 つは ALL（この指示の間は全部許可）も出る |
+| 危ない | `session_delete`（削除。`ids` で複数をまとめて）、`server_restart`（Crunch Code のサーバーを再起動する）、`folder_add`（ユーザーのフォルダを登録する）、`party_cancel_task`（RAID のタスクを 1 つ止める）、フルアクセスのセッションを作る、セッションをフルアクセスにする、PARTY の AUTO と SWARM で指示を送る、キャラ工房の `full`（と、一度に 5 枚以上描く動き） | どのモードでも毎回聞く（GameMaster 自身がフルアクセスのとき、セッションを作る・フルアクセスにするのだけは聞かない。下の「フルアクセスの GameMaster」）。削除・フルアクセスの 2 つは ALL（この指示の間は全部許可）も出る |
+
+- **フルアクセスの GameMaster**: GameMaster 自身の許可がフルアクセスのときは、`session_create`（フルアクセスのセッションを作るときも）と `session_set`（今のセッションをフルアクセスに上げるときも）を聞かずに通す。GameMaster の LOG には、いつもどおり道具の行と「許可モードで自動許可」の行が残る。ほかの「毎回聞く」もの（`session_delete`・`server_restart`・`folder_add`・`party_cancel_task`・AUTO と SWARM の出発・キャラ工房の `full`）は、フルアクセスでも今までどおり毎回聞く。GameMaster が「毎回聞く」「編集は自動」のときは、作る・フルアクセスに上げるときも今までどおり聞く。
+- **答えのない確かめ**: GameMaster の道具の確かめ（BOSS）に 20 分だれも答えないと、カードを下げ、道具は「No answer from the user: … (timed out). Nothing was done.」（ユーザーの答えがなかった・時間切れ・何もしていない）と答える。あとから押しても何も起きない（下げたので）。GameMaster を動かす AI には、道具を 30 分まで待つように伝えている（Claude Code は MCP の設定の `timeout`、Codex は `tool_timeout_sec`）。そうしないと、Claude Code は動きのない 5 分で「The operation timed out.」とだけ返し、Codex は 60 秒で切る。規則の文で「時間切れは断られたのではない。ユーザーに伝え、戻ってきたらもう一度聞く」と伝えている。
 
 - `files_changed`: git のフォルダの、まだコミットしていないファイルを 1 行ずつ返す。1 行は「状態 パス · セッション」（例: `M server/gm/tools.js · #12* #5`）。セッションは、そのファイルの**最後のコミットより後に**、ファイルの道具（`Write`・`Edit`・`write_file` など、Codex の `apply_patch`）で変えたもの（新しい順。`*` は今ターンが動いている。`-` はなし: 手やコマンドで変えた、消したセッションが変えた）。セッションの名前と状態は、最後に 1 回だけまとめて出す。
   - `hunks: true` を付けると、ファイルごとに変更のかたまり（`git diff -U0 HEAD` の hunk。0 から番号）と、それぞれのセッションも出す（例: `· 3 blocks: #12 0,2 · ? 1`。`?` は分からない）。セッションは、そのセッションのファイルの道具が書いた行が、かたまりの行と同じかで決める。60 個より多いファイルは数だけ。
@@ -124,6 +127,8 @@ GameMaster が送った RAID と Swarm は、GameMaster が見張る。答える
 1. GameMaster が `files_changed`（`hunks: true`）で、ファイルとかたまりと、それぞれのセッションを読む。分からないかたまりは `git diff` で読む。
 2. 作業ごとにコミットを決める（作業をした順）。2 つの作業が混ざったかたまりは、後のコミットに入れて、そう伝える。コミットの文は、そのフォルダの書き方（`git log`）に合わせる。
 3. `commit_plan` に案を渡す。`commits` は順に `{ message, take }`。`message` は件名・空行・本文。`take` はファイルごとに `"all"` か、かたまりの番号の一覧（`"3"`、追加だけのかたまりの一部は `"3:1-4"` = 追加した 1〜4 行目）。
+   - `"all"` は、新しいファイル・消したファイル・バイナリだけでなく、変更したファイル（M）にも効く。かたまりが多すぎて `files_changed` が一覧にしないファイル（「too many to list: take it whole」）は、`"all"` で 1 つのコミットに丸ごと入れる。`"all"` と番号を同じファイルに一緒に書くと断る。
+   - 最後の行に改行がないファイル（git の「\ No newline at end of file」）も、かたまりごとに取れる。最後の行を含むかたまりを取ったコミットからは今のファイルの終わり方、取らない間は HEAD の終わり方になる。そのかたまりは丸ごと取る（一部の行だけは断る）。
    - 同じかたまりを 2 回取る、ないかたまり、行を消すかたまりの一部などは、理由を付けて断る。どのコミットも取らないかたまりは、コミットせずに残る。
    - 全部のかたまりを取ったファイルは、最後のコミットのあとで今のファイルと同じになるかを確かめる（`git hash-object`）。
    - パッチと文は、GameMaster のフォルダの `commit-plans/<id>/`（`01.patch`・`01.msg` …）に書く。新しい 10 個だけ残す。ユーザーのフォルダは変えない。
