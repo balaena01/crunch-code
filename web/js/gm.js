@@ -52,6 +52,15 @@ export class GmUi {
     if (r && r.session) this.hub.upsert(r.session);
   }
 
+  // "wake even near the usage limit" ON or OFF (the menu's item; the line of held notices' "Turn on")
+  async overUsage(on) {
+    try {
+      this.upsert(await api('PATCH', '/api/gm', { wake: { overUsage: on === true } }));
+    } catch (err) {
+      this.toast(err.message, this.colors.red);
+    }
+  }
+
   // the user's press on "Read now": GameMaster reads the held notices in a turn now (this once, whatever held it)
   async wakeNow() {
     try {
@@ -97,7 +106,7 @@ export class GmUi {
       item(t(wakeOn ? 'gmaster.menu.wakeOn' : 'gmaster.menu.wakeOff'), async () => this.upsert(await api('PATCH', '/api/gm', { wake: { on: !wakeOn } })));
       // (the usage hold only: the other holds stay. Off at first)
       const over = !!(g.gm && g.gm.wake.overUsage);
-      item(t(over ? 'gmaster.menu.overUsageOn' : 'gmaster.menu.overUsageOff'), async () => this.upsert(await api('PATCH', '/api/gm', { wake: { overUsage: !over } })));
+      item(t(over ? 'gmaster.menu.overUsageOn' : 'gmaster.menu.overUsageOff'), () => this.overUsage(!over));
       item(t('gmaster.menu.reset'), async () => {
         this.upsert(await api('POST', '/api/gm/reset', {}));
         this.toast(t('gmaster.menu.resetDone'), this.colors.mint);

@@ -175,7 +175,17 @@ On GameMaster's page, the right column's QUEST LOG gets the tabs "TODO | LOG". T
   - **Waiting for you** (automatic): what the sessions GameMaster made or watches wait for you to answer (the same source as `boss_list`): a BOSS, a prohibition warning, a choice card, PARTY SELECT, the review of the prohibition candidates, a skill's "Install the skill?", a LOOT not opened yet, a skill candidate, GameMaster's own BOSS and choice card. Each with what it is (the BOSS's name and tool and so on), the session's number and name, and the target. Also the questions GameMaster wrote down (marked `?`; tick one to mark it done). While waking is held and notices wait, "Waking is held (reason: …). Notices waiting: N" with "Read now" comes first (see "Notices: waking GameMaster" below).
   - **Running** (automatic): the sessions GameMaster made or watches whose turn runs (not the ones that wait for you): number, name, what it does now, how long (it counts every second).
   - **Later** (GameMaster writes these): what was put off (for example "tomorrow: the Japanese post on X", "next version: the supporters' names in the credits"). With the session it is about, if any. Tick one to mark it done (press again to undo), × removes it. Done ones are dim, struck through, below the rest. Three days after being ticked they go.
-- **Press to go there**: an item that waits goes to its card in GameMaster's chat (made full if it was one line, and marked with a yellow frame for a moment). With no card in the chat, to its session. A running one, and a "Later" with a session, go to that session. On a phone this moves to the LOG page.
+- **Press to go there** (Waiting for you, Running): an item that waits goes to its card in GameMaster's chat (made full if it was one line, and marked with a yellow frame for a moment). With no card in the chat, to its session. A running one goes to that session. On a phone this moves to the LOG page.
+- **Press to put it on the input** (Later, questions): pressing an item's words puts a "TODO tag" on GameMaster's input box. Nothing goes into the text box.
+  - The tag shows in the same row as the 📎 file tags: a mark, the item's words (cut with "…" after 14 characters; the whole text is its tooltip), "TODO" ("Question" for a question), and ×. × takes it off.
+  - Put on as many as you like (up to 20). The same item does not go on twice (pressing it again says "It is on the input already"). An item that is on the input shows in yellow in the TODO.
+  - **When sent**: GameMaster gets each tagged item's id and words, as data that "the user picked from the TODO", in front of the prompt. The server reads the words from the TODO (the page sends only the ids). An item that is gone is not sent.
+  - Tags with no words mean "go on with this". Words you add come with them (for example a tag + "do it with Codex"). Words added to a question's tag answer that question.
+  - The user's row in GameMaster's LOG shows the tags that came with it (tags alone when there were no words).
+  - Sent while GameMaster runs, it is queued like any prompt (the items go when it starts). Sent with TELL NOW, they go into the running turn.
+  - The rules tell it: a "Later" tag means start that work now (in the way the words say, if any). A question's tag: the words answer that question (no words: ask it again). When the work is done, tick it with `todo_update`.
+  - **On a phone**: the TODO is on the STATUS page. Pressing an item's words puts the tag on and moves to the LOG page, where the input is (the tag shows at once and can be sent as it is).
+- **Open the session**: a "Later" item or question with a session has a **↗** at the right of its row, which goes to that session (an item with no session has none).
 - **GameMaster's tools** (not asked, as it is a note on your screen):
   - `todo_list`: the TODO's "Later" items and questions (the open ones first). Session names come as data.
   - `todo_add`: `{ kind: "later" | "ask", text, session? }`. text is one line (up to 300 characters). session is the session it is about (such as `#3`).
@@ -295,6 +305,7 @@ The number of kept notices shows on the tab as "N notices". What the chat alread
 - For example: "Waking is held (reason: usage 91%). Notices waiting: 3 [Read now]"
 - The reason is one of "usage N%" ("usage near its limit" when the % is not known), "10 wakes in a row", "two woken turns failed in a row", "waking on notices is OFF". The count is every kept notice (skill candidates too).
 - The same line shows at the top of the TODO's "Waiting for you". It also counts as 1 in GameMaster's tab "N wait" and in the phone's GM button.
+- When the reason is usage, **Turn on** shows left of "Read now". It turns on "Wake even near the usage limit", and the kept notices are read at once too (the menu turns it off again). The tab's tooltip shows the % as well: "Its model's plan is at 91%, near its limit: not woken now".
 - **Read now**: starts a GameMaster turn with the kept notices now. You pressed it, so it wakes this once even while a reason holds it. The counts do not change, so the next notice is held again for the same reason. While GameMaster runs, the bar does not show (notices go into its running turn).
 - When you send an instruction, the kept notices go in front of it as before, and the bar goes away.
 

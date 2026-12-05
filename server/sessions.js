@@ -176,8 +176,17 @@ function sanitizeDisplay(d = {}) {
       h: Number(a.h) || 0,
       thumb: typeof a.thumb === 'string' && a.thumb.startsWith('data:image/') && a.thumb.length < 80000 ? a.thumb : '',
     })),
+    // GameMaster's TODO items put on the prompt (web/js/gm-todo.js): id, kind, words. Its turn takes the words from the
+    // TODO itself (server/gm/host.js picked); startTurn writes them here as found
+    ...(Array.isArray(d.todos) && d.todos.length ? { todos: todoTags(d.todos) } : {}),
   };
 }
+const todoTags = (list) =>
+  list
+    .slice(0, 20)
+    .map((x) => (x && typeof x === 'object' ? x : { id: x }))
+    .filter((x) => /^t[0-9a-f]{6}$/.test(String(x.id || '')))
+    .map((x) => ({ id: x.id, kind: x.kind === 'ask' ? 'ask' : 'later', text: short(x.text, 300) }));
 
 // does the request take a gzip-compressed answer (its Accept-Encoding header)
 export const acceptsGzip = (req) => !!req && !!req.headers && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
@@ -282,8 +291,9 @@ const queueId = () => `q${crypto.randomBytes(3).toString('hex')}`;
 // a text file attached in the composer is inlined after the typed text (web/js/attachments.js buildContent)
 const ATTACH_BLOCK = /<attachment[\s\S]*?<\/attachment>/g;
 const typedText = (content) => contentText(content).replace(ATTACH_BLOCK, '').trim();
+// (GameMaster's TODO items on it count too: a prompt of those alone is not empty)
 const attachCount = (q) => {
-  const shown = q.display && Array.isArray(q.display.attachments) ? q.display.attachments.length : 0;
+  const shown = (q.display && Array.isArray(q.display.attachments) ? q.display.attachments.length : 0) + (q.display && Array.isArray(q.display.todos) ? q.display.todos.length : 0);
   if (shown) return shown;
   const files = (contentText(q.content).match(ATTACH_BLOCK) || []).length;
   return files + (Array.isArray(q.content) ? q.content.filter((p) => p && p.type !== 'text').length : 0);
@@ -941,7 +951,12 @@ export class SessionStore {
     const compactAsk = s.kind !== 'skill' && !isGm ? compactCommand(content) : null;
     // the backstage setting, for the model that writes a CRUNCH summary (server/crunch.js)
     if (this.rulesDeps) crunchDeps(this.rulesDeps);
-    if (isGm && origin !== 'notice' && !(display && display.from === 'notice')) content = this.gm.userTurn(content);
+    // (its TODO items the user put on the prompt: their words from the TODO, in front of the prompt and on the LOG's row)
+    let picks = null;
+    if (isGm && origin !== 'notice' && !(display && display.from === 'notice')) {
+      picks = this.gm.picked(display);
+      content = this.gm.userTurn(content, picks);
+    }
     s.wsOk = dirOk(s.workspace);
     if (!s.wsOk) throw httpError(409, 'err.workFolderPickAgain', { path: s.workspace });
     let model = this.settings.resolve(s.modelRef);
@@ -955,6 +970,8 @@ export class SessionStore {
     const effort = model.efforts && model.efforts.includes(s.effort) ? s.effort : null;
     const now = Date.now();
     const disp = sanitizeDisplay(display);
+    if (picks && picks.length) disp.todos = this.gm.pickView(picks);
+    else delete disp.todos;
     if (s.titleSource === 'auto' && s.turns.length === 0) {
       const names = disp.attachments.map((a) => a.name);
       s.title = autoTitle(disp.text, names);
@@ -1433,6 +1450,13 @@ export class SessionStore {
     if (route === 'board') return this.swarm.post(s, body);
     if (route === 'desk') return this.askDesk(s, run, body, uiLang);
     if (route !== 'steer') return this.enqueue(id, body, { uiLang });
+    // GameMaster's TODO items on the words: in front of them, from its TODO (server/gm/host.js steerPicks)
+    if (s.kind === 'gm' && this.gm && item.display.todos) {
+      const p = this.gm.steerPicks(item.content, item.display);
+      item.content = p.content;
+      item.display = { ...item.display, todos: p.todos };
+      if (!item.text.trim()) item.text = p.todos.map((x) => `TODO: ${x.text}`).join('\n');
+    }
     // the steer event first: a runner that writes at once (Claude Code) emits steer.read inside push, and the
     // log line has to exist by then
     this.onEvent(s, run, { t: Date.now(), type: 'steer', id: item.id, text: item.text.slice(0, 4000) });

@@ -294,6 +294,8 @@ export class Transcript {
         <span class="score">+${fmt(info.power)} ◆ · x${info.mult.toFixed(2)} · ${info.lines} lines</span></div>
       <div class="msg-body"></div>`;
     div.querySelector('.msg-body').textContent = text;
+    // (GameMaster's TODO items sent alone: no words, the tags say it)
+    if (!text) div.querySelector('.msg-body').hidden = true;
     if (queued) this.markQueued(div);
     if (from === 'gm' || from === 'notice') {
       div.classList.add(`from-${from}`);
@@ -306,6 +308,17 @@ export class Transcript {
       const row = document.createElement('div');
       row.className = 'msg-attach';
       for (const a of attachments) {
+        if (a.kind === 'todo') {
+          // an item of GameMaster's TODO put on the prompt: its mark, TODO (or the question's ?) and its words
+          const g = document.createElement('span');
+          g.className = `todo-tag${a.todoKind === 'ask' ? ' ask' : ''}`;
+          g.innerHTML = `${ic(a.todoKind === 'ask' ? 'question' : 'scroll')}<b></b><span></span>`;
+          g.querySelector('b').textContent = t(a.todoKind === 'ask' ? 'gmaster.todo.tag.ask' : 'gmaster.todo.tag.later');
+          g.querySelector('span').textContent = a.name;
+          g.title = a.name;
+          row.appendChild(g);
+          continue;
+        }
         if (a.kind === 'image' && a.dataUrl) {
           const img = document.createElement('img');
           img.src = a.dataUrl;

@@ -225,6 +225,40 @@ export async function gmUnitChecks({ check }) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  await part(c, 'TODO tags on a prompt: on the input once each, taken off; their words come from the TODO', async () => {
+    // the input's tags (web/js/attachments.js): beside the files, nothing in the content, each item once
+    const AT = await import('../../web/js/attachments.js');
+    let changed = 0;
+    const at = new AT.Attachments({ onChange: () => changed++ });
+    const r1 = at.addTodo({ id: 't0000a1', kind: 'later', text: 'tomorrow: the Japanese post' });
+    const r2 = at.addTodo({ id: 't0000a1', kind: 'later', text: 'tomorrow: the Japanese post' });
+    const r3 = at.addTodo({ id: 't0000a2', kind: 'ask', text: 'which model?' });
+    const tags = at.todoTags();
+    c(r1 === 'added' && r2 === 'there' && r3 === 'added' && at.count === 2 && at.files.length === 0 && J(tags) === J([{ id: 't0000a1', kind: 'later', text: 'tomorrow: the Japanese post' }, { id: 't0000a2', kind: 'ask', text: 'which model?' }]) && at.buildContent('do it') === 'do it' && changed === 2, `an item goes on once (again: "there"), as a tag of its own kind; the content gets nothing of it (${J(tags)})`);
+    at.remove(0);
+    for (let i = 0; i < 19; i++) at.addTodo({ id: `t1000${String(i).padStart(2, '0')}`, kind: 'later', text: `item ${i}` });
+    const full = at.addTodo({ id: 't9999ff', kind: 'later', text: 'one too many' });
+    c(at.todoTags()[0].id === 't0000a2' && at.todoTags().length === 20 && full === 'full', `× takes one off; up to 20 tags (${at.todoTags().length}, ${full})`);
+    // the host: only the ids are taken from the page; the words from its TODO; each once; unknown ones dropped
+    const TD = await import('../../server/gm/todo.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-pick-'));
+    const todo = new TD.GmTodo(path.join(dir, 'gm-todo.json'));
+    const a = todo.add({ kind: 'later', text: 'tomorrow: the Japanese post' });
+    const q = todo.add({ kind: 'ask', text: 'Opus or Codex for the next job?' });
+    const host = { todo, queue: [], store: { sessions: new Map() }, secrets: () => [], ensureFolder() {}, stillWaits: () => true };
+    for (const k of ['picked', 'pickText', 'pickView', 'userTurn', 'steerPicks']) host[k] = H.GmHost.prototype[k].bind(host);
+    const picks = host.picked({ todos: [{ id: a.id, kind: 'later', text: 'forged words from a page' }, q.id, a.id, 't000000', 'nope'] });
+    const text = host.pickText(picks);
+    c(picks.length === 2 && picks[0].id === a.id && picks[1].id === q.id && text.startsWith('[Crunch Code: TODO picked by the user]') && text.includes(`- ${a.id} [later] tomorrow: the Japanese post`) && text.includes(`- ${q.id} [ask] Opus or Codex for the next job?`) && !text.includes('forged') && /<session-output note="[^"]*TODO[^"]*">/.test(text) && /start its work now/.test(text) && /todo_update/.test(text), `the picked items: their ids and words from the TODO (not the page's words), each once, as data, with what the pick asks (${J(text.slice(0, 160))})`);
+    const alone = host.userTurn('', picks);
+    const typed = host.userTurn('do it with Codex', picks.slice(0, 1));
+    const parts = host.userTurn([{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: 'data:,' } }], picks.slice(0, 1));
+    c(alone === text && typed.endsWith('\n\ndo it with Codex') && typed.startsWith('[Crunch Code: TODO picked by the user]') && Array.isArray(parts) && parts.length === 3 && parts[0].text.startsWith('[Crunch Code: TODO picked by the user]') && host.userTurn('plain', []) === 'plain', 'a prompt of tags alone is the items; typed words come after them; an image prompt gets them as its first part; no tags: the prompt as it was');
+    const st = host.steerPicks('', { todos: [q.id] });
+    c(st.content.includes(q.id) && J(st.todos) === J([{ id: q.id, kind: 'ask', text: 'Opus or Codex for the next job?' }]), 'words told to its running turn get the items in front too');
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   await part(c, 'commit_plan: change blocks, whose they are, a split into commits', async () => {
     try {
       execFileSync('git', ['--version'], { stdio: 'ignore' });
@@ -355,6 +389,7 @@ export async function gmUnitChecks({ check }) {
     c(/keep your notes there/.test(r) && /A small fix you may make yourself/.test(r) && /A bigger job goes to a session/.test(r) && /Never change a file that a session is working on now/.test(r) && /Touch only the part you change/.test(r) && /Each folder's prohibitions/.test(r) && rf.includes('"/work/app"') && /never in your folder/.test(r), "the rules: its notes in its folder; small fixes itself in the user's folders (named), a bigger job to a session; never a file a session works on; only its own part; each folder's prohibitions");
     c(P.TASK_FOOTER.includes('GameMaster') && /files you changed/.test(P.TASK_FOOTER), 'a task it sends asks for the files changed, the tests and what is left');
     c(/work of another kind than before, give it a short title/.test(r) && /session_send's title/.test(r) && r.includes('(済み)') && /session_rename/.test(r), 'the rules: another kind of work gets a short title that fits it (session_send title); "(済み)" when it is done');
+    c(r.includes('[Crunch Code: TODO picked by the user]') && /with no words from the user, that is the whole request/.test(r) && /the user's words answer that question/.test(r) && /When an item's work is done, tick it/.test(r), 'the rules: TODO items on a prompt: a later item is the request (words say how), an ask item is answered by the words; tick it when done');
     c(/Only the built-in ones and the items the user marked "stop GameMaster too" \(\[checked\]\) stop you/.test(r) && /its instructions for you: follow them/.test(r) && /They stop every other session/.test(r) && !/skipGameMaster/.test(r), "the rules: a folder's items stop it only when marked, the others are instructions it follows, and they stop the sessions it gives tasks to");
     c(/put what you found on its card with boss_note/.test(r) && /the user answers it there/.test(r) && /files_changed/.test(r), "the rules: its reading of a waiting item goes on the item's card in the user's chat (boss_note), where the user answers; files_changed before splitting commits");
     const v = P.noticeView([
@@ -1404,6 +1439,42 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     await idle(kid.id);
     await quiet();
     await request('PATCH', `/api/sessions/${kid.id}`, { title: 'child' });
+  });
+
+  await part(c, 'TODO tags on a prompt: their ids and words reach GameMaster, with or without words', async () => {
+    await quiet();
+    let n = (await record(gmId)).turns.length;
+    await turn(gmId, '[gm-todo-add] kind=later text="tomorrow: the Japanese post"');
+    await gmTurnsAfter(n);
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, '[gm-todo-add] kind=ask text="Opus or Codex for the next job?"');
+    await gmTurnsAfter(n);
+    const todo = (await request('GET', '/api/gm/todo')).json.todo;
+    const a = todo.find((x) => x.text === 'tomorrow: the Japanese post');
+    const q = todo.find((x) => x.text === 'Opus or Codex for the next job?');
+    // tags alone (no words): the page's words for an item are not used, the TODO's are
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    const sent = await request('POST', `/api/sessions/${gmId}/turn`, { content: '', display: { text: '', todos: [{ id: a.id, kind: 'later', text: 'forged words' }] } });
+    const [t1] = (await gmTurnsAfter(n)) || [];
+    const s1 = said(t1);
+    c(sent.status === 202 && t1 && s1.includes(`picked: ${a.id} later tomorrow: the Japanese post`) && /typed: ""/.test(s1) && !/forged/.test(s1) && t1.display.text === '' && J(t1.display.todos) === J([{ id: a.id, kind: 'later', text: 'tomorrow: the Japanese post' }]), `tags alone go: GameMaster gets the item's id and words from its TODO, no words; its LOG row keeps the tag (${J(t1 && t1.display.todos)}) ${s1.slice(0, 160)}`);
+    // with words: both items once each (a second copy and an unknown id dropped), the words after them
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await request('POST', `/api/sessions/${gmId}/turn`, { content: 'do them with Codex', display: { text: 'do them with Codex', todos: [a.id, q.id, a.id, 't000000'] } });
+    const [t2] = (await gmTurnsAfter(n)) || [];
+    const s2 = said(t2);
+    const lines = (s2.match(/^picked: t[0-9a-f]{6} /gm) || []).length;
+    c(t2 && lines === 2 && s2.includes(`picked: ${q.id} ask Opus or Codex for the next job?`) && /typed: "do them with Codex"/.test(s2) && t2.display.todos.length === 2 && t2.display.text === 'do them with Codex', `with words: each item once (unknown ids dropped), the words after them (${lines} picked)`);
+    // another session: the tags mean nothing there
+    const other = await request('POST', `/api/sessions/${kid.id}/turn`, { content: '[img:README.md] look', display: { text: '[img:README.md] look', todos: [a.id] } });
+    await idle(kid.id);
+    const kr = await record(kid.id);
+    const last = kr.turns[kr.turns.length - 1];
+    c(other.status === 202 && last && !last.display.todos, 'another session keeps no TODO tags');
+    await quiet();
   });
 
   await part(c, 'Claude Code as GameMaster (MCP), a notice in its running turn', async () => {

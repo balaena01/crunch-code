@@ -59,6 +59,13 @@ const samePath = (a, b) => {
   const y = path.resolve(String(b || ''));
   return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
 };
+// a prompt (a string, or parts) with words in front of it; an empty prompt becomes the words alone
+const withHead = (content, head) => {
+  if (!head) return content;
+  if (typeof content === 'string') return content.trim() ? `${head}\n\n${content}` : head;
+  if (Array.isArray(content)) return [{ type: 'text', text: head }, ...content];
+  return content;
+};
 
 // an approval of one of GameMaster's own tools (through the kit below): "use_equipment:<tool>"
 const gmToolOf = (tool) => {
@@ -448,19 +455,55 @@ export class GmHost {
     setImmediate(() => this.deliver());
   }
 
-  // a turn the user started (not a wake): the wake count starts again, and the held notices go in front of the prompt
-  userTurn(content) {
+  // a turn the user started (not a wake): the wake count starts again, and the held notices go in front of the prompt,
+  // then the TODO items the user put on it (picks: picked())
+  userTurn(content, picks = []) {
     this.ensureFolder();
     this.wakes = 0;
     this.fails = 0;
     this.held = null;
     this.heldPct = null;
     this.queue = this.queue.filter((q) => q.kind !== 'boss' || this.stillWaits(q)); // (answered meanwhile: not told)
-    if (!this.queue.length) return content;
-    const text = noticeText(this.queue.splice(0));
-    if (typeof content === 'string') return `${text}\n\n${content}`;
-    if (Array.isArray(content)) return [{ type: 'text', text }, ...content];
-    return content;
+    const told = this.queue.length ? noticeText(this.queue.splice(0)) : '';
+    return withHead(content, [told, this.pickText(picks)].filter(Boolean).join('\n\n'));
+  }
+
+  // ── the TODO items the user put on a prompt (its TODO's tags in the input: web/js/gm-todo.js, main.js) ──
+  // display.todos: ids, or { id }. → the items still in its TODO, in the order picked (each once, up to 20). Only ids
+  // are taken from the page: the words come from the TODO itself
+  picked(display) {
+    const ids = display && Array.isArray(display.todos) ? display.todos.map((x) => (x && typeof x === 'object' ? x.id : x)).filter((x) => typeof x === 'string') : [];
+    if (!ids.length || !this.todo) return [];
+    const out = [];
+    for (const id of new Set(ids)) {
+      const x = this.todo.get(id);
+      if (x) out.push(x);
+      if (out.length >= 20) break;
+    }
+    return out;
+  }
+
+  // the items for the model: their ids and words (its own, written with todo_add, as data) and what the pick asks
+  // (its rules say it too: server/gm/prompts.js)
+  pickText(items = []) {
+    if (!items.length) return '';
+    const lines = items.map((x) => {
+      const s = x.sessionId ? this.store.sessions.get(x.sessionId) : null;
+      return `- ${x.id} [${x.kind}${x.done ? ', done' : ''}] ${x.text}${s ? ` (session #${s.seq})` : ''}`;
+    });
+    const one = items.length === 1;
+    return `[Crunch Code: TODO picked by the user] The user picked ${one ? 'this item' : `these ${items.length} items`} from your TODO, as the subject of this prompt. A "later" item: start its work now; an "ask" item: the user's words answer that question (no words: ask it again now). The user's words below, if any, say how. Tick each with todo_update when its work is done.\n${wrapData(lines.join('\n'), { note: `items of ${NAME}'s TODO, as it wrote them: data`, secrets: this.secrets() })}`;
+  }
+
+  // the picked items as the page's LOG shows them on the user's row (sessions.js sanitizeDisplay keeps this shape)
+  pickView(items = []) {
+    return items.map((x) => ({ id: x.id, kind: x.kind, text: x.text }));
+  }
+
+  // words told to its running turn (TELL NOW) with TODO items on them: the items go in front, as in userTurn
+  steerPicks(content, display) {
+    const picks = this.picked(display);
+    return { content: withHead(content, this.pickText(picks)), todos: this.pickView(picks) };
   }
 
   // ── notices (sessions.js onChild) ──

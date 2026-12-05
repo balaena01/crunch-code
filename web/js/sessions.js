@@ -404,7 +404,9 @@ export class SessionBar {
     wait.hidden = !waits;
     wait.textContent = waits ? t('gmaster.tab.waits', { n: waits }) : '';
     // (no folder: GameMaster's is fixed, server/gm/host.js)
-    tab.title = g ? `${t('gmaster.tab.title')}${info && info.held ? `\n${t(`gmaster.tab.held.${info.held}`, { n: info.wake ? info.wake.max : 10 })}` : ''}\n🤖 ${g.modelLabel}` : t('gmaster.tab.startTitle');
+    // (held for usage with its %: the same number as the line above its input, gm.js heldLine)
+    const heldKey = info && info.held === 'usage' && Number.isFinite(info.heldPct) ? 'usagePct' : info && info.held;
+    tab.title = g ? `${t('gmaster.tab.title')}${info && info.held ? `\n${t(`gmaster.tab.held.${heldKey}`, { n: info.wake ? info.wake.max : 10, pct: info.heldPct })}` : ''}\n🤖 ${g.modelLabel}` : t('gmaster.tab.startTitle');
   }
 
   render() {

@@ -94,8 +94,12 @@
 .gmaster-held-now { flex: none; padding: 1px 8px; border: 1px solid var(--lemon); background: var(--lemon); color: var(--on); font: 700 11px/1.4 var(--mono); cursor: pointer; }
 .gmaster-held-now:hover { filter: brightness(1.1); }
 .gmaster-held-now:disabled { opacity: 0.6; cursor: progress; }
-.gmaster-held-now:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
-html.is-mobile .gmaster-held-now { min-height: 32px; padding: 2px 10px; }
+.gmaster-held-now:focus-visible, .gmaster-held-on:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+/* held for usage: "Turn on" (wake even near the usage limit), outlined beside "Read now" */
+.gmaster-held-on { flex: none; padding: 1px 8px; border: 1px solid var(--lemon); background: none; color: var(--lemon); font: 700 11px/1.4 var(--mono); cursor: pointer; }
+.gmaster-held-on[hidden] { display: none; }
+.gmaster-held-on:disabled { opacity: 0.6; cursor: progress; }
+html.is-mobile :is(.gmaster-held-now, .gmaster-held-on) { min-height: 32px; padding: 2px 10px; }
 
 /* LOG: a prompt that came from GameMaster (in a child session) or the notices that woke it (in its own LOG) */
 .msg.user:is(.from-gm, .from-notice) { border-left-style: double; }
@@ -286,6 +290,22 @@ button.todo-text:hover { text-decoration: underline dotted; text-underline-offse
 .todo-del { flex: none; width: 22px; height: 20px; padding: 0; background: none; border: 1px solid transparent; color: var(--dim); font: 14px/1 var(--mono); cursor: pointer; }
 .todo-del:hover { border-color: var(--line); color: var(--ink); }
 .todo-memo.done .todo-text { color: var(--dim); text-decoration: line-through; }
+/* an item GameMaster wrote: its session's ↗ (pressing the words puts the item on the input); an item on the input now */
+.todo-go { flex: none; width: 22px; height: 20px; padding: 0; background: none; border: 1px solid var(--line); color: var(--ink2); font: 13px/1 var(--mono); cursor: pointer; }
+.todo-go:hover { border-color: var(--ink2); color: var(--ink); }
+.todo-go:focus-visible, button.todo-text:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+.todo-memo.picked { border-left-color: var(--lemon); background: color-mix(in srgb, var(--lemon) 8%, transparent); }
+.todo-memo.picked .todo-text { color: var(--lemon); }
+html.is-mobile .todo-go { width: 32px; height: 32px; }
+/* its TODO items as tags: on its input, beside the attached files (main.js attachments onChange), and on the user's row
+   of its LOG (transcript.js addUser) */
+.chip-att.chip-todo { border-color: color-mix(in srgb, var(--lemon) 60%, var(--line)); }
+.chip-todo .ic { flex: none; width: 14px; height: 14px; color: var(--lemon); }
+.chip-todo small { color: var(--lemon); }
+.msg-attach .todo-tag { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; min-width: 0; box-sizing: border-box; padding: 3px 8px; border: 1px solid color-mix(in srgb, var(--lemon) 60%, var(--line)); border-left-width: 3px; border-radius: 6px; font: 11px/1.45 var(--mono); color: var(--ink); }
+.todo-tag .ic { flex: none; width: 14px; height: 14px; align-self: center; color: var(--lemon); }
+.todo-tag b { flex: none; color: var(--lemon); }
+.todo-tag span { min-width: 0; overflow-wrap: anywhere; }
 /* the line of held notices (gm-todo.js heldRow): not a link, its button reads them now */
 .todo-row.todo-held { align-items: center; cursor: default; border-left-color: var(--lemon); }
 .todo-row.todo-held:hover { border-color: transparent; border-left-color: var(--lemon); background: none; }
