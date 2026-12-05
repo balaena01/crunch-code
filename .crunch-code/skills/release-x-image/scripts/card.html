@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="{{LANG}}">
+<head>
+  <meta charset="utf-8">
+  <title>Crunch Code {{VERSION}}</title>
+  <link rel="stylesheet" href="/fonts/site.css">
+  <style>
+    :root {
+      --bg: {{BG}};
+      --ink: {{INK}};
+      --ink2: {{INK2}};
+      --accent: {{ACCENT}};
+      --display: "DotGothic16", "MS Gothic", monospace;
+      --body: "M PLUS 1 Code", "BIZ UDGothic", Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); }
+    .card { position: relative; width: {{WIDTH}}px; height: {{HEIGHT}}px; overflow: hidden; isolation: isolate; }
+    .art, .card::before, .card::after { position: absolute; inset: 0; }
+    .art { width: 100%; height: 100%; object-fit: cover; z-index: -3; }
+    .card::before {
+      content: "";
+      background: linear-gradient(90deg, var(--bg) 0%, rgba(8, 9, 10, .89) 34%, rgba(8, 9, 10, .57) 47%, transparent 64%);
+      z-index: -2;
+    }
+    .card::after { content: ""; inset: 22px; border: 1px solid rgba(0, 229, 255, .25); pointer-events: none; }
+    .copy {
+      position: absolute;
+      inset: 58px auto 61px 76px;
+      width: 680px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      font-family: var(--body);
+    }
+    .logo { display: block; width: 600px; height: 200px; object-fit: contain; object-position: left center; flex: none; }
+    h1 {
+      margin: 4px 0 24px;
+      width: 100%;
+      font: 400 {{VERSION_SIZE}}px/1.24 var(--display);
+      letter-spacing: .015em;
+      color: var(--accent);
+      text-shadow: 4px 4px 0 #103544;
+      overflow-wrap: anywhere;
+    }
+    ul { width: 100%; display: grid; gap: 12px; padding: 22px 0 0; margin: 0; list-style: none; border-top: 1px solid rgba(0, 229, 255, .45); }
+    li { position: relative; padding-left: 28px; font: 400 31px/1.35 var(--body); overflow-wrap: anywhere; }
+    li::before { content: ""; position: absolute; top: .54em; left: 2px; width: 9px; height: 9px; background: var(--accent); }
+    .domain { margin: auto 0 0; padding-top: 18px; font: 400 25px/1.5 var(--body); letter-spacing: .085em; color: var(--ink2); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <img class="art" src="/art" alt="">
+    <section class="copy">
+      <img class="logo" src="/logo" alt="Crunch Code">
+      <h1>{{VERSION}}</h1>
+      <ul>{{NOTES}}</ul>
+      <p class="domain">{{SITE}}</p>
+    </section>
+  </main>
+</body>
+</html>
