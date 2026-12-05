@@ -1,18 +1,18 @@
 {
-  "version": "0.1.1",
+  "version": "0.1.2",
   "date": "2026-12-05",
   "notes": {
     "ja": [
-      "LAN に開いたときのサインインを足した（この PC と Tailscale は今までどおり）",
-      "BOSS への答えは Crunch Code の画面からだけ受け付ける（更新したら、開いている画面を一度読み込み直す）",
-      "GameMaster: TODO を指示に添えられる・RAID と Swarm の窓口になる",
-      "LOG に答えの画像を出して保存できる。スマホの表示の直し。カーネル v0.4.0"
+      "新しいセッションで、モデルを AI ごとにたたんで選べるようになった。名前で探すこともできる",
+      "テスト用の MOCK を一番下に移した。最初から選ばれることはなくなった",
+      "GameMaster が、プッシュしたあとの GitHub のテストの結果を教えてくれるようになった（GameMaster のメニューでオンにする）",
+      "OPTIONS → DATA で、カーネル（RAID と Swarm の安全装置）の状態が見られるようになった"
     ],
     "en": [
-      "Sign-in when the server is opened to a LAN (this PC and Tailscale work as before)",
-      "Answers to bosses come only from the Crunch Code page (after updating, reload open pages once)",
-      "GameMaster: attach TODO items to a prompt, and send RAID and Swarm through it",
-      "Images an answer names show in the LOG and can be saved; phone fixes; kernel v0.4.0"
+      "NEW SESSION: models are grouped by AI and fold away, and you can search them by name",
+      "MOCK (for testing) moved to the bottom and is no longer picked for you",
+      "GameMaster can tell you GitHub's test results after a push (turn it on in GameMaster's menu)",
+      "OPTIONS → DATA shows the kernel's status (the safety check behind RAID and Swarm)"
     ]
   },
   "url": "https://crunchcode.app/changelog"
