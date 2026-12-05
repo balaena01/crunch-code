@@ -72,7 +72,17 @@ function streamCompletion({ config, body, signal, onFirst, onDelta }) {
         if (res.statusCode !== 200) {
           let errBody = '';
           res.on('data', (c) => (errBody += c));
-          res.on('end', () => fail(new Error(`HTTP ${res.statusCode}: ${errBody.slice(0, 600)}`)));
+          res.on('end', () => {
+            const prefix = `HTTP ${res.statusCode}: `;
+            const contextTooLong = tooLong(prefix + errBody.slice(0, 600));
+            // A provider can echo the credential in its error, including inside a JSON string.
+            if (config.apiKey) {
+              const escaped = JSON.stringify(config.apiKey).slice(1, -1);
+              errBody = errBody.replaceAll(escaped, '[key hidden]');
+              if (escaped !== config.apiKey) errBody = errBody.replaceAll(config.apiKey, '[key hidden]');
+            }
+            fail(Object.assign(new Error(prefix + errBody.slice(0, 600)), { contextTooLong }));
+          });
           return;
         }
         let buf = '';
@@ -415,7 +425,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
         });
         break;
       } catch (err) {
-        if (attempt > 0 || prefillDone || signal.aborted || !tooLong(err)) throw err;
+        if (attempt > 0 || prefillDone || signal.aborted || !err?.contextTooLong) throw err;
         learnLimit(config, Math.round(cruncher.raw(convo) * cruncher.ratio * 0.9));
         const cr = await cruncher.beforeRequest(convo, { force: true });
         if (!cr) throw err;

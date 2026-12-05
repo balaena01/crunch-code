@@ -145,6 +145,17 @@ GitHub の CI は2つのワークフローに分かれている。
 
 Claude Code は `result` のあとも動き続けることがある（裏の作業の知らせで自分でターンを始める、再開したセッションが最初にモデルを使わない `result` を出す）。サーバーテストでは、そのあとのツールでも PreToolUse のフックと許可の問い合わせに答えられ、ツールが動くことを確かめる（偽 Claude Code の目印 `[bg-task]`・`[orphan-notice]`。`[nostate]` を足すと、状態の知らせ `session_state_changed` を出さない古い CLI になる）。偽 Claude Code は本物と同じく、入力が閉じたあとの問い合わせを「The user doesn't want to take this action right now」で取り消すので、入力を早く閉じるとテストが落ちる。ほかに、裏の作業が終わってもターンが続かないとき約3秒でターンが終わること（`[bg-task-silent]`）、裏の作業を待つ間の STOP（`[bg-task-forever]`）、Claude Code が自分で取り消したツールに「ユーザーが断ったのではない」の LOG が出ること（`[cli-cancel]`）、同じセッションの前のプロセスが動いているときは止めてから次のターンを始めることを確かめる。
 
+## OpenAI 互換 API
+
+`scripts/server-test.js` の最後で `scripts/lib/openai-checks.mjs` を呼ぶ。カスタムプロバイダの Base URL を、ループバック上の `scripts/fixtures/fake-openai.mjs` に向ける。偽のサーバーは `/v1/models` と `/v1/chat/completions` を持ち、指定した順に SSE または JSON の応答を返す。検査はテスト用キーとローカル通信だけで動く。
+
+- 文章と思考が LOG に届き、トークン数がターンに残る。応答ヘッダーのトークン上限と残りは USAGE に出る。
+- 引数が分割されたツール呼び出しや複数の呼び出しに、BOSS で許可または拒否を返す。モデルに結果が届き、次の返答が来る。
+- 401・429・500、途中で切れた SSE、応答前と途中の時間切れは失敗で終わる。待ち時間は各5秒。これらの失敗でリクエストを送り直すことはない。STOP は接続を閉じて中断になる。
+- モデル一覧の取得で、保存したキーは保存先にだけ送る。HTTP エラー本文に含まれたキーは LOG・エラー・診断・サーバー出力に残らない。
+
+CI の `.github/workflows/test.yml` は `npm test` から通常の `server-test.js` を流すため、この検査も動く。
+
 ## 画面の重さ（`scripts/perf.mjs`）
 
 画面を開いている間の、メインのスレッドの忙しさを測る。ヘッドレスの Chrome / Edge と、スクリプトが自分で立てる使い捨てのサーバーを使う（偽の AI、出力フォルダの中のデータフォルダ、`CRUNCH_USAGE_AUTO=off`）。本物のモデルは呼ばず、本物のデータフォルダにも触らない。ブラウザが要り、数字が PC によって変わるので、CI では動かさない。
