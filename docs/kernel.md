@@ -89,7 +89,10 @@
 ## 6. ビルドと配布
 
 - Lean のソース、ツールチェーンの固定（`kernel/lean-toolchain`）、証明、テストはリポジトリに置く。ビルド済みの実行ファイルは置かない。
-- `kernel-v<版>` のタグを push すると、`.github/workflows/kernel-release.yml` が Linux・Windows・Mac でビルド（証明の検査を含む）とテストをして、3つの実行ファイルと `SHA256SUMS`・`SOURCE`（ソースの指紋）を GitHub Release にする。
-- `node scripts/kernel-release.mjs pin <タグ>` が `kernel/release.json`（タグ・指紋・各ファイルのハッシュ）を書く。アプリは最初に必要になったとき（サーバー起動時）にこの機械用の1つをダウンロードし、ハッシュと指紋が合うときだけ使う（`npm run kernel:fetch` でも取れる）。`gh` が使えれば `gh` で、使えなければ HTTPS で取る。リポジトリは公開なので、ログインは要らない。
+- `balaena01/crunch-code` に `kernel-v<版>` のタグを push すると、`.github/workflows/kernel-release.yml` が Linux・Windows・macOS でビルドと検査をする。3つの実行ファイルと `SHA256SUMS`・`SOURCE`（ソースの指紋）は、公開リポジトリ `balaena01/crunch-code-kernel` の GitHub Release に載せる。配布先のタグは `main` を対象に作る。
+- 初回に、GitHub の **Settings → Developer settings → Personal access tokens → Fine-grained tokens** で PAT を作る。Resource owner を `balaena01`、Repository access を `Only select repositories` にし、`crunch-code-kernel` だけを選ぶ。Repository permissions の **Contents** を **Read and write** にする。次に `crunch-code` の **Settings → Secrets and variables → Actions → New repository secret** で、PAT を `KERNEL_RELEASE_TOKEN` として保存する。secret がないとワークフローはビルド前に止まる。
+- `node scripts/kernel-release.mjs pin <タグ>` は `kernel/release.json` の `repo` にある配布先から取得し、タグ・指紋・各ファイルのハッシュを記録する。`repo` がない旧形式は `balaena01/crunch-code` を使う。旧版のアプリが参照する配布物は `crunch-code` に残す。
+- サーバーは `kernel/.lake/build/bin/` の実行ファイルに `hello` を送り、ソースが示す版と一致したときに使う。手元のビルドが古いか応答しなければログに1行出し、配布先の実行ファイルを使う。ダウンロードには、ソースの指紋とその OS の実行ファイルの SHA-256 の一致が必要。`npm run kernel:fetch` でも取得できる。`gh` で取得できなければ公開 HTTPS を使う。
+- OPTIONS → DATA の「カーネル」で必要な版、取得済みか手元で作ったものか、手元のビルドが古いかを確認できる。手元のビルドは `npm run kernel` で作り直せる。`CRUNCH_KERNEL` で実行ファイルのパスを指定した場合は、その指定が優先される。
 - 通常の CI は、自分でビルドしたものと pin したリリースのファイルを1バイトずつ比べる（Windows はリンカーの時刻を入れない設定）。
 - Lean ソースを変えた版は、ソースのコミットにタグを付けて配布物を作り、その版を pin したコミットまで揃えてから `main` に反映する。enforced の RAID と Swarm は v0.4.0 以降のリース確認を使うため、Lean がない環境では新しい pin が必要になる。

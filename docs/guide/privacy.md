@@ -25,7 +25,7 @@ Crunch Code が外と通信する先、手元（データフォルダ）に残�
 | [連携ハーネスの CLI](#連携ハーネスの-cli) | 起動時の確認、ターン、USAGE、ログイン | CLI が自分の会社へ送る | CLI を入れない・ログインしない |
 | [裏方モデル](#裏方モデル) | 禁則事項の候補、BOSS の 1 行説明、スキルの候補 | CLAUDE.md・AGENTS.md の中身、コマンドの文、ターンの短い記録 | GUILD → SETTINGS で「使わない」 |
 | [USAGE の公式 API](#usage-の公式-api) | USAGE を読むとき、30 分ごとの自動記録 | そのプロバイダの API キー | `CRUNCH_USAGE_AUTO=off`（自動記録だけ） |
-| [カーネルの取得](#カーネルの取得github-releases) | 起動時、カーネルがまだないときに 1 回 | ダウンロードの要求 | `CRUNCH_KERNEL_FETCH=off` |
+| [カーネルの取得](#カーネルの取得github-releases) | 起動時、使えるカーネルがないときに 1 回 | ダウンロードの要求 | `CRUNCH_KERNEL_FETCH=off` |
 | [新しい版の確認](#新しい版の確認crunchcodeapp) | 起動の 1 分後と、そのあと 24 時間ごと（サーバーが 1 回） | `latest.json` の要求だけ | OPTIONS → DATA で OFF、`CRUNCH_UPDATE_CHECK=off` |
 | [Web Push](#web-pushスマホへの通知) | オンにした端末へ知らせるとき | 暗号化した通知の文 | 「スマホに通知」をオフ |
 | [Tailscale](#tailscale) | `npm run tailnet` で起動したとき | この PC の Tailscale への問い合わせ | `npm start` で起動する |
@@ -82,10 +82,10 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 
 ### カーネルの取得（GitHub Releases）
 
-`server/kernel/index.js`。サーバーの起動時に、ダウンロード済みのカーネルがなく、自分でビルドしたカーネルもないとき、`kernel/release.json` に書いた版を 1 回だけ取りにいく。
+`server/kernel/index.js`。サーバーの起動時に使えるカーネルがなければ、`kernel/release.json` に書いた版を 1 回だけ取りにいく。手元で作ったものは、版が合うときだけ使う。
 
-- まず `gh release download`（GitHub。gh のログインを使う）。だめなら `https://github.com/<リポジトリ>/releases/download/<版>/<ファイル>`。
-- ハッシュ（SHA-256）が `kernel/release.json` と同じときだけ使う。
+- 現在の取得先は公開リポジトリ `balaena01/crunch-code-kernel`。`repo` のない旧形式では `balaena01/crunch-code`。まず `gh release download`（gh のログインを使う）を試し、取得できなければ公開の HTTPS URL を使う。
+- ソースの指紋と実行ファイルのハッシュ（SHA-256）が `kernel/release.json` と一致したものを使う。状態は OPTIONS → DATA の「カーネル」に表示する。
 - 止め方: `CRUNCH_KERNEL_FETCH=off`。**`CRUNCH_KERNEL=off` だけでは、起動時のダウンロードは止まらない**（使わないだけ）。
 
 ### プッシュのあとの CI（GitHub Actions、gh）

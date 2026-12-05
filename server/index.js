@@ -50,7 +50,7 @@ import { Progress, ProgressError } from './progress.js';
 import { Casino, CasinoError } from './casino.js';
 import { sweepLinks } from './skills/links.js';
 import { migrateHome } from './skills/index.js';
-import { kernelPath, readRelease, fetchKernel, Kernel } from './kernel/index.js';
+import { kernelSelection, readRelease, fetchKernel, Kernel } from './kernel/index.js';
 import { readKernelStats } from './kernel/stats.js';
 import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
 import { SwarmHost } from './swarm/host.js';
@@ -116,22 +116,26 @@ async function swarmRoute(req, res, p, m, url) {
 }
 
 // GUILD → KERNEL: is there a kernel, which one, what it proves, what it has done (hello is cached a minute)
-let kernelHello = { at: 0, info: null };
+let kernelHello = { file: null, at: 0, info: null };
 async function kernelInfo() {
-  const file = kernelPath();
-  if (file && Date.now() - kernelHello.at > 60000) {
+  const selection = kernelSelection();
+  const file = selection.path;
+  if (file && (file !== kernelHello.file || Date.now() - kernelHello.at > 60000)) {
     const k = await Kernel.open().catch(() => null);
-    kernelHello = { at: Date.now(), info: k ? k.info : null };
+    kernelHello = { file, at: Date.now(), info: k ? k.info : null };
     if (k) k.close();
   }
   const info = file ? kernelHello.info : null;
   const rel = readRelease();
-  const local = !!file && /[\\/]\.lake[\\/]/.test(file);
   return {
     available: !!info,
-    source: !file ? null : process.env.CRUNCH_KERNEL ? 'env' : local ? 'local' : 'release',
+    source: selection.source,
     release: rel ? rel.tag : null,
     version: info ? info.version : null,
+    expectedVersion: selection.expectedVersion,
+    matches: !!info && info.version === selection.expectedVersion,
+    staleLocal: selection.staleLocal,
+    disabled: !!selection.disabled,
     theorems: info ? info.theorems : [],
     mode: process.env.CRUNCH_KERNEL_MODE || orchestrator.store.config.kernelMode || 'shadow',
     stats: readKernelStats(),
@@ -1595,7 +1599,13 @@ server.listen(PORT, HOST, () => {
   // a new version: latest.json a minute from now, then every 24 hours (server/update.js; OPTIONS → DATA to stop)
   updates.start();
   // the kernel: when there is none yet, fetch the prebuilt one pinned in kernel/release.json (hash-checked)
-  if (!kernelPath() && process.env.CRUNCH_KERNEL_FETCH !== 'off' && readRelease()) {
+  const kernel = kernelSelection();
+  if (kernel.staleLocal) {
+    const local = kernel.staleLocal.version ? `v${kernel.staleLocal.version}` : 'unknown version';
+    const next = kernel.path ? 'using the downloaded kernel' : 'checking the pinned download if enabled';
+    console.log(`  ▶ kernel: ignoring local build (${local}, expected v${kernel.expectedVersion || '?'}), ${next}. Rebuild with npm run kernel.`);
+  }
+  if (!kernel.path && process.env.CRUNCH_KERNEL_FETCH !== 'off' && readRelease()) {
     fetchKernel({ log: (msg) => console.log(`  ▶ ${msg}`) })
       .then((r) => r.path || console.log(`  ▶ kernel: ${r.why}`))
       .catch(() => {});

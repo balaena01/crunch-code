@@ -25,7 +25,7 @@ This splits into two.
 | [Linked harness CLIs](#linked-harness-clis) | The check at start, turns, USAGE, sign-in | What the CLI sends to its own company | Do not install the CLI, or do not sign in |
 | [Backstage model](#backstage-model) | Prohibition candidates, the one-line description of a BOSS, skill candidates | The text of CLAUDE.md and AGENTS.md, command text, a short record of a turn | "Off" in GUILD → SETTINGS |
 | [Official USAGE APIs](#official-usage-apis) | When USAGE is read, and the automatic record every 30 minutes | That provider's API key | `CRUNCH_USAGE_AUTO=off` (the automatic record only) |
-| [Getting the kernel](#getting-the-kernel-github-releases) | Once at start, when there is no kernel yet | A download request | `CRUNCH_KERNEL_FETCH=off` |
+| [Getting the kernel](#getting-the-kernel-github-releases) | Once at startup, when there is no usable kernel | A download request | `CRUNCH_KERNEL_FETCH=off` |
 | [New version check](#new-version-check-crunchcodeapp) | One minute after start, then every 24 hours (once, by the server) | Only the request for `latest.json` | OFF in OPTIONS → DATA, `CRUNCH_UPDATE_CHECK=off` |
 | [Web Push](#web-push-phone-notifications) | When a device that turned it on is told something | The encrypted notification text | Turn "Phone notifications" off |
 | [Tailscale](#tailscale) | When started with `npm run tailnet` | Requests to this PC's Tailscale | Start with `npm start` |
@@ -82,10 +82,10 @@ The model used for small jobs (GUILD → SETTINGS; `server/backstage.js`). It se
 
 ### Getting the kernel (GitHub Releases)
 
-`server/kernel/index.js`. When the server starts with no downloaded kernel and no kernel you built yourself, it fetches the version written in `kernel/release.json`, once.
+`server/kernel/index.js`. If there is no usable kernel at startup, the server tries once to fetch the version in `kernel/release.json`. It uses a locally built kernel when its version matches.
 
-- First with `gh release download` (GitHub, with gh's login). If that fails, `https://github.com/<repository>/releases/download/<version>/<file>`.
-- It is used only when its hash (SHA-256) is the one in `kernel/release.json`.
+- The current download source is the public `balaena01/crunch-code-kernel` repository. Older manifests without `repo` use `balaena01/crunch-code`. The server tries `gh release download` first (using the `gh` login), then the public HTTPS URL if that fails.
+- The server checks the source fingerprint and the executable's SHA-256 against `kernel/release.json`. OPTIONS → DATA → Kernel shows the status.
 - How to stop it: `CRUNCH_KERNEL_FETCH=off`. **`CRUNCH_KERNEL=off` alone does not stop the download at start** (it only stops using the kernel).
 
 ### CI after a push (GitHub Actions, gh)
