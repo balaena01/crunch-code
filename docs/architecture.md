@@ -41,6 +41,8 @@ web/
   js/battle-core.js 共通バトルの計算だけ（サーバーと画面の両方が使う。DOM も時計も使わない）
   js/heat.js        画面の色の段と HUD のバトルの数（サーバーの値を出す。BOSS DEFEAT BONUS の数え上げ）
   js/arena.js       フェーズ別のシーン（canvas）
+  js/arena-common.js  ARENA の定数と小さな描く関数（glyph・clamp・RUSH など）。arena.js が import し、ほかのファイルが arena.js から読む名前は arena.js が export し直す（Issue #8 で分けた）
+  js/mixin.js       mixin(Target, ...Sources): 別のファイルのクラスのメソッドを、元のクラスに足す（大きいクラスを分けるため。同じ名前があれば例外で止める）
   js/audio.js       ASMRサウンドエンジン（soundState() / testSound() は OPTIONS → SOUND 用）
   js/fx.js          全画面パーティクル、コインの飛行、ポップアップ文字
   js/economy.js     Cr / LV / SHOP / 統計の写し（サーバーの値 + まだ受け付けられていない操作）、操作の送信、SHOP の行の文
