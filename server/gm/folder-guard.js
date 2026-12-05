@@ -13,8 +13,9 @@
 //       gamemaster is followed like any cd)
 //     - a relative path it writes while it runs in the folder
 //     - when its text names the folder (<data folder name>/gamemaster, or its full path): a write the text alone
-//       can't place (a word with a variable or a command's output, a program in a variable, a program xargs feeds, a
-//       path after cd to a folder not known, code given as text that writes, a part that can't be read): asked
+//       can't place (a word with a variable that can be the folder or a command's output, a program in a variable, a
+//       program xargs feeds, a path after cd to a folder not known, code given as text that writes, a part that
+//       can't be read): asked. A variable this command gives only plain values elsewhere is placed (unplaced)
 import path from 'node:path';
 import { GM_ROOT, OFF_LIMITS, realPathSync } from '../tools.js';
 import { commandWrites, codeWrites } from '../prohibit-match.js';
@@ -50,9 +51,20 @@ function namesFolder(text) {
   return names.some((n) => new RegExp(`${esc(n)}/gamemaster${ENDS}`).test(low.toLowerCase()));
 }
 
-// what a command writes that its text alone does not place (commandWrites) → why it is asked, or null
+// the variables a text uses: $S, ${S}, %S% (not PowerShell's $null, $true, $false)
+const NOT_VARS = new Set(['null', 'true', 'false']);
+const varsIn = (text) => [...String(text || '').matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%/g)].map((m) => m[1] || m[2]).filter((n) => !NOT_VARS.has(n.toLowerCase()));
+
+// what a command writes that its text alone does not place (commandWrites) → why it is asked, or null.
+// A word written with a variable is asked when it can be in the folder: it names the folder, holds a command's
+// output, is written while the command runs in the folder, or uses a variable this command gives no value, or a
+// value that names the folder or is not one plain word. A variable given only plain values elsewhere is not
+// (P=/tmp/x; cat <folder>/notes.md > $P/out.txt: the folder is only read)
 function unplaced(w) {
-  const word = (w.varWords || [])[0];
+  const vals = new Map();
+  for (const a of w.assigns || []) a.names.forEach((n, k) => vals.set(n, [...(vals.get(n) || []), (a.vals || [])[k] || null]));
+  const mayReach = (n) => !vals.has(n) || vals.get(n).some((v) => !v || /[$%`]/.test(v.text) || namesFolder(v.text) || namesFolder(v.alt));
+  const word = (w.varWords || []).find((x) => x.sub || namesFolder(x.text) || (x.cwd && inGmFolder(x.cwd)) || varsIn(x.text).some(mayReach));
   if (word) return `a word written: ${word.text}`;
   const prog = (w.varProgs || [])[0];
   if (prog) return `a program in a variable: ${prog.text}`;

@@ -134,7 +134,7 @@ GameMaster は、ユーザーの全部のフォルダで働く。フォルダの
 - `builtin:gamemaster`（`server/gm/folder-guard.js`。コマンドが書く場所は `commandWrites`。`server/skills/guard.js` は使わない）: GameMaster の scope（`setGameMasterOf`）のときは当てはめない。ほかのセッションでは、どの AI でも、どの許可モード（フルアクセスも）でも当たる。
   - ファイルのツール: 書く場所（リンクの先の本当の場所も）が、そのフォルダの中、そのフォルダ自身、データフォルダ自身のとき。
   - コマンド: 書く場所が同じ場所のとき（`cd` の先からの相対の場所も）。そのフォルダの中で動くコマンドの、行き先の決まらない相対の場所も。
-  - コマンドの文がそのフォルダを名指しする（`<データフォルダの名前>/gamemaster` か、そのフルパス）ときは、決まらない書き込み（変数か `$( … )` を含む書き先、変数に入れたプログラム、`xargs` に渡すプログラム、行き先の分からない `cd` のあとの相対の場所、書き込む `node -e` などのコード、読めない部分）も当てる。
+  - コマンドの文がそのフォルダを名指しする（`<データフォルダの名前>/gamemaster` か、そのフルパス）ときは、決まらない書き込み（そのフォルダになりうる変数か `$( … )` を含む書き先、変数に入れたプログラム、`xargs` に渡すプログラム、行き先の分からない `cd` のあとの相対の場所、書き込む `node -e` などのコード、読めない部分）も当てる。書き先の変数に、このコマンドがフォルダの外の値だけを入れているとき（`P=/tmp/x; cat <フォルダ>/notes.md > $P/out.txt`）は当てない。
   - 読むこと（`cat`・`ls`・Read）と、名前の続く別のフォルダ（`gamemaster-old`）には当たらない。
   - どの AI でも効く: 書く前に Crunch Code に聞くところで当てはめるため（Claude Code の `can_use_tool` と PreToolUse のフック、Codex の読むだけのサンドボックスでの問い合わせ、ACP の `session/request_permission`。自動で許すフラグは使わない）。AI が聞かずに書く道があれば、ほかの組み込みの禁則事項と同じく止められない。
 
@@ -174,8 +174,8 @@ GameMaster は、ユーザーの全部のフォルダで働く。フォルダの
 - 前に置くプログラム（`timeout`、`env`、`sudo`、`nohup`、`npx`、`start`、`xargs`、`find -exec` など）のあとのコマンドも単位にする。
 - 引用符と escape（sh の `\`、cmd の `^`、PowerShell の `` ` ``）を外してから比べる。どのシェルが読むか分からないとき（Gemini CLI・Grok）は、sh と cmd.exe の両方の読み方で見る。
 - 確かに読めない部分は、文字として読んで当てる（形のプログラムと語が全部その文字にあれば当たり）:
-  - 変数がプログラムの位置にある（`c="git add -A"; $c`）、または書き込みや実行ができるコマンドの引数・`>` の先に変数がある: その単位と、その変数に値を入れたところ（`c=…`、`for f in …`、PowerShell の `$c = …`）を文字として読む。行のほかの部分（読むだけのコマンド）は入れない。`2>$null`・`> /dev/null`・`> NUL` は書き込みではない。sh と PowerShell では `%X%` を変数と見ない（`date +%H:%M:%S`）。変数と見るのは cmd.exe だけ。
-  - コードを文字で渡す（`node -e`、`python -c`、`perl -e`、`ruby -e`、`php -r`、`deno eval`、`awk` と `sed` のスクリプト）。node・python・perl・ruby・php などのコードでは、コマンドの形は、コードがプログラムを起こすとき（`child_process`・`execSync`・`spawn`・`subprocess`・`os.system`・`system(`・perl・ruby・php の `` ` `` など）だけ当てる。場所の形（`reads` でないもの）は、コードが書くか（`writeFileSync`・`rmSync`・`open(…, 'w')`・`json.dump` など）、プログラムを起こすときだけ当てる。読むだけ（`require`・`readFileSync`・`JSON.parse`・`console.log`）は当てない。`awk` と `sed` は今までどおり文字で当てる。
+  - 変数がプログラムの位置にある（`c="git add -A"; $c`）、または書き込みや実行ができるコマンドの引数・`>` の先に変数がある: その単位と、その変数に値を入れたところ（`c=…`、`for f in …`、PowerShell の `$c = …`）を文字として読む。行のほかの部分（読むだけのコマンド）は入れない。場所の形（`reads` でないもの）は、その単位のうち、変数を含む書き先と、その変数に入れた値だけを見る。読むだけの語（`git diff -- . ':(exclude).crunch-code/prohibitions.json' > "$P/work.patch"` の pathspec、`git show` のファイル、`cp` の元）に名前があっても当てない。書き先の変数の値がこのコマンドで決まっていれば、値を入れた場所で当てる（`D=.crunch-code; echo '{}' > "$D/prohibitions.json"` は当たる）。プログラムの位置に変数があるときは、今までどおり単位の全部を見る。PowerShell の `$x = …` は、場所の形では右側だけを見る。値（`$f = 'AGENTS.md'`）は書き込みではない。コマンド（`$x = Remove-Item AGENTS.md`）は、そのコマンドとして読む。`2>$null`・`> /dev/null`・`> NUL` は書き込みではない。sh と PowerShell では `%X%` を変数と見ない（`date +%H:%M:%S`）。変数と見るのは cmd.exe だけ。
+  - コードを文字で渡す（`node -e`、`python -c`、`perl -e`、`ruby -e`、`php -r`、`deno eval`、`awk` と `sed` のスクリプト）。node・python・perl・ruby・php などのコードでは、コマンドの形は、コードがプログラムを起こすとき（`child_process`・`execSync`・`spawn`・`subprocess`・`os.system`・`system(`・perl・ruby・php の `` ` `` など）だけ当てる。場所の形（`reads` でないもの）は、コードが書くか（`writeFileSync`・`rmSync`・`open(…, 'w')`・`json.dump` など）、プログラムを起こすときだけ当てる。読むだけ（`require`・`readFileSync`・`JSON.parse`・`console.log`）は当てない。`awk` と `sed` は今までどおり文字で当てる。ただし場所の形は、スクリプトがファイルに書けるか、コマンドを動かせるとき（`sed` の `w`・`W`・`e` と `s///w`、`awk` の `>`・`|`・`system(`）だけ当てる。スクリプトの文そのもの（`sed -i 's/AGENTS.md/CLAUDE.md/' README.md` の `s/…/…/`、`perl -pi -e '…'` の `-e` の値）は、書くファイルの名前として見ない。
   - ヒアドキュメント（`<<EOF` から、`EOF` だけの行まで）: 本文を読むプログラムで分ける。
     - データとして読む（`cat`・`tee`・`grep`・`sed`・`awk`・`sort`・`jq`・`git commit`・`git tag` など。パイプの先も同じ種類のとき）: 本文はコマンドとも場所とも見ない。`cat > 作業場所/x.mjs <<'EOF'` の本文に `git add -A` や `.crunch-code/prohibitions.json` があっても当てない。書き込み先は `>`・`>>`・`tee` の先だけ。
     - シェルが読む（`bash <<EOF`・`sh -s`・`bash -`・`pwsh -Command -`、`cat <<EOF | sh` のようにパイプの先のシェルも）: 本文をコマンドとして読む。
@@ -207,7 +207,7 @@ GameMaster は、ユーザーの全部のフォルダで働く。フォルダの
 
 - ファイルのツール: 自前の `write_file`・`edit_file`、Claude Code の `Write`・`Edit`・`MultiEdit`・`NotebookEdit`、Codex の apply_patch の各ファイル、Gemini CLI・Grok の編集・削除・移動。`reads` なら読むツール（自前の `read_file`・`grep` の場所、Claude Code の `Read`・`Grep` の場所）も。
 - コマンド: 単位の中の、場所に見える語（オプションでない語、`--x=値` の値、`>`・`>>` の先）を、その時点の今のフォルダ（`cd` を追う）で場所にしてから比べる。
-  - 書き込みとみなさない単位: 読むだけのコマンド（`cat`、`type`、`Get-Content`、`grep`、`rg`、`head`、`tail`、`sed`（`-i` なし）、`wc`、`diff`、`ls` など）と、ファイルの中身を変えない git（`status`・`log`・`diff`・`show`・`blame`・`ls-files`・`grep`・`add`・`commit` など）。
+  - 書き込みとみなさない単位: 読むだけのコマンド（`cat`、`type`、`Get-Content`、`grep`、`rg`、`head`、`tail`、`sed`（`-i` なし）、`wc`、`diff`、`ls` など）と、ファイルの中身を変えない git（`status`・`log`・`diff`・`show`・`blame`・`ls-files`・`grep`・`add`・`commit`・`check-ignore`・`rev-list`・`diff-tree` など）。
   - `cp`・`copy`・`Copy-Item` は、コピー先だけを書き込みとみなす。`>`・`>>` の先は、どのコマンドでも書き込み。
 
 ## 止める場所と順番
