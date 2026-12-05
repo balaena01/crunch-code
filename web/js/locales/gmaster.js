@@ -222,7 +222,7 @@ export default {
     'gmaster.review.noTests': 'テストはありません',
     'gmaster.review.testsNotRun': 'テスト {n} 件（まだ流していない）',
     'gmaster.review.testsRun': 'テスト: {n} 件のうち {ok} 件 通った',
-    'gmaster.review.installed': '入れた: {name}（スキル作りのセッションは消えた）',
+    'gmaster.review.installed': '入れた: {name}（スキル作りのセッションは削除済み）',
     'gmaster.review.failed': 'できませんでした: {error}',
     // GameMaster's tools that ask, as its BOSS names them (web/js/gm-tool-names.js; the tool's own name stays small).
     // (gmaster.tool.* are its tool rows in the LOG: what it did)
@@ -254,7 +254,7 @@ export default {
     'gmaster.fold.expandTitle': '押すとカードを大きくする（答えるのは大きくしてから）',
     'gmaster.fold.openTitle': '押すとカードの中身を開く',
     'gmaster.fold.closeTitle': '押すと 1 行にたたむ',
-    'gmaster.fold.installed': '{name}（セッションは消えた）',
+    'gmaster.fold.installed': '{name}（セッションは削除済み）',
     // its earlier conversation given to a conversation that started anew (server/gm/host.js carryFor)
     'gmaster.carry.new': '前の会話 {n} 件を渡した（この AI との会話が新しく始まったため）',
     'gmaster.carry.lost': '前の会話 {n} 件を渡した（前の会話を続けられなかったため）',
@@ -480,7 +480,7 @@ export default {
     'gmaster.review.noTests': 'No tests',
     'gmaster.review.testsNotRun': '{n} tests (not run yet)',
     'gmaster.review.testsRun': 'Tests: {ok} of {n} passed',
-    'gmaster.review.installed': 'Installed: {name} (the skill session is gone)',
+    'gmaster.review.installed': 'Installed: {name} (the skill session was deleted)',
     'gmaster.review.failed': "Couldn't do it: {error}",
     'gmaster.ask.session_create': 'Create a session',
     'gmaster.ask.session_send': 'Send a task',
@@ -509,7 +509,7 @@ export default {
     'gmaster.fold.expandTitle': 'Make the card full (you answer it once it is full)',
     'gmaster.fold.openTitle': 'Open the card',
     'gmaster.fold.closeTitle': 'Fold it to one line',
-    'gmaster.fold.installed': '{name} (the session is gone)',
+    'gmaster.fold.installed': '{name} (the session was deleted)',
     'gmaster.carry.new': 'Gave it the earlier conversation: {n} messages (its conversation with this AI started anew)',
     'gmaster.carry.lost': 'Gave it the earlier conversation: {n} messages (the old conversation could not be resumed)',
     'gmaster.carry.part': 'the newest {n} of {total}',

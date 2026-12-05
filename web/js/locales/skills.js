@@ -216,7 +216,7 @@ export default {
     'skills.smith.running': 'AI が作業中です。ターンが終わると、ここに出ます。',
     'skills.smith.loading': '下書きを読んでいます…',
     'skills.smith.installed': '入れました: {name}',
-    'skills.smith.removed': 'スキル作りのセッションを消しました: {name}',
+    'skills.smith.removed': 'スキル作りのセッションを削除しました: {name}',
     'skills.smith.cancelled': 'やめました',
     'skills.smith.reopen': '「入れますか？」を開く',
     'skills.smith.waiting': '🃏 {name} を入れますか？',
