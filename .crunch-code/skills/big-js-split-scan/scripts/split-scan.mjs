@@ -5,6 +5,7 @@
 // method groups with module names and cross-group `this.x()` calls.
 // Text-based (regex), not a parser: counts are close, not exact.
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 
 const HELP = `usage: node split-scan.mjs <file.js> [more files] [options]
 
@@ -17,27 +18,40 @@ Reads each file (never writes) and prints:
      module names used per group, this.x() calls into other groups
 
 options:
-  --only <list>   parts to print, comma list of: decl,sections,deps,lets,class
+  --only <list>   parts to print, comma list of: decl,sections,deps,lets,class,move
                   (default: all)
   --top <n>       names shown per row (default 6)
   --chunk <n>     class group size in lines when the class has no headers
                   (default 400)
   --header <re>   regex for a header line (default: ^\\s*// ──)
+  --move <ranges> plan a split before doing it: lines to move into a new file,
+                  comma list of 120-340, S5 or S5-S7 (section ids). Prints the
+                  names each side declares, the imports the new file needs,
+                  the names it needs from the original file, the imports the
+                  original no longer uses, and what the original must import
+                  back. With --move, only this part is printed unless --only
+                  says otherwise (part name: move).
+  --to <path>     path of the new file (for --move); relative import paths
+                  are rewritten for it. Default: ./NEW.js next to the file
   --json          print one JSON object per file instead of tables
   --help          this text
 
-example: node split-scan.mjs web/js/main.js --only sections,deps,lets`;
+examples:
+  node split-scan.mjs web/js/main.js --only sections,deps,lets
+  node split-scan.mjs web/js/main.js --move S17-S18 --to web/js/shop.js`;
 
 const args = process.argv.slice(2);
 if (!args.length || args.includes('--help') || args.includes('-h')) {
   console.log(HELP);
   process.exit(args.length ? 0 : 1);
 }
-const opt = { only: null, top: 6, chunk: 400, header: /^\s*\/\/ ──/, json: false };
+const opt = { only: null, top: 6, chunk: 400, header: /^\s*\/\/ ──/, json: false, move: null, to: null };
 const files = [];
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === '--only') opt.only = new Set(args[++i].split(','));
+  else if (a === '--move') opt.move = args[++i];
+  else if (a === '--to') opt.to = args[++i];
   else if (a === '--top') opt.top = Number(args[++i]) || 6;
   else if (a === '--chunk') opt.chunk = Number(args[++i]) || 400;
   else if (a === '--header') opt.header = new RegExp(args[++i]);
@@ -45,6 +59,9 @@ for (let i = 0; i < args.length; i++) {
   else if (a.startsWith('--')) { console.error(`unknown option ${a}`); process.exit(1); }
   else files.push(a);
 }
+if (opt.move && !opt.only) opt.only = new Set(['move']);
+if (opt.move && files.length !== 1) { console.error('--move takes exactly one file'); process.exit(1); }
+if (opt.to && !opt.move) { console.error('--to needs --move'); process.exit(1); }
 const want = (p) => !opt.only || opt.only.has(p);
 
 const KEYWORDS = new Set(('if for while switch catch return function class const let var new typeof ' +
@@ -159,19 +176,21 @@ function scan(file) {
     const mod = (/['"]([^'"]+)['"]/.exec(buf) || [])[1] || '?';
     const head = buf.replace(/from\s+['"][^'"]+['"].*$/, '').replace(/^import\s*/, '');
     const names = [];
+    const specs = []; // { local, imported, kind: named|default|ns }
     for (const part of head.replace(/\{([^}]*)\}/, (_, inner) => {
       for (const p of inner.split(',')) {
-        const nm = p.trim().split(/\s+as\s+/).pop().trim();
-        if (nm) names.push(nm);
+        const bits = p.trim().split(/\s+as\s+/).map((x) => x.trim());
+        const nm = bits[bits.length - 1];
+        if (nm) { names.push(nm); specs.push({ local: nm, imported: bits[0], kind: 'named' }); }
       }
       return '';
     }).split(',')) {
       const t = part.trim();
       if (!t) continue;
       const nm = t.split(/\s+as\s+/).pop().trim();
-      if (/^[A-Za-z_$][\w$]*$/.test(nm)) names.push(nm);
+      if (/^[A-Za-z_$][\w$]*$/.test(nm)) { names.push(nm); specs.push({ local: nm, imported: nm, kind: /^\*/.test(t) ? 'ns' : 'default' }); }
     }
-    imports.push({ line: i + 1, module: mod, names });
+    imports.push({ line: i + 1, endLine: j + 1, module: mod, names, specs });
     i = j;
   }
   const importOf = new Map();
@@ -208,7 +227,19 @@ function scan(file) {
       }
       if (!names.length) { const nm = /^\s*([A-Za-z_$][\w$]*)/.exec(rest); if (nm) names = [nm[1]]; }
     }
-    for (const nm of names) decls.push({ line: i + 1, kind, name: nm });
+    const exported = /^export\b/.test(code[i]);
+    for (const nm of names) decls.push({ line: i + 1, kind, name: nm, exported });
+  }
+  // `export { a, b as c };` lists (without `from`)
+  const exportLists = [];
+  for (let i = 0; i < n; i++) {
+    const m = /^export\s*\{([^}]*)\}\s*(;|$)/.exec(code[i]);
+    if (!m) continue;
+    exportLists.push(i + 1);
+    for (const p of m[1].split(',')) {
+      const nm = p.trim().split(/\s+as\s+/)[0].trim();
+      for (const d of decls) if (d.name === nm) d.exported = true;
+    }
   }
 
   // sections: header lines outside class bodies
@@ -336,7 +367,179 @@ function scan(file) {
     c.sharedFields = [...fieldWriters].filter(([, s]) => s.size > 1).map(([f, s]) => [f, [...s]]).sort((a, b) => b[1].length - a[1].length);
   }
 
-  return { file, lines: n, imports, decls, sections, deps, lets, classes };
+  const r = { file, lines: n, imports, decls, sections, deps, lets, classes };
+  // kept out of JSON output
+  Object.defineProperty(r, 'code', { value: code, enumerable: false });
+  Object.defineProperty(r, 'exportLists', { value: exportLists, enumerable: false });
+  if (opt.move) r.move = moveScan(r, parseRanges(opt.move, r));
+  return r;
+}
+
+// `let x` assignment on a line: x = / x += / x++ / ++x (not x.y = or x ==)
+function writeRe(name) {
+  const nm = name.replace(/\$/g, '\\$');
+  return new RegExp(`(?:^|[^.\\w$])(?:${nm}\\s*(?:[-+*/%&|^]|\\*\\*|<<|>>>?|\\?\\?|&&|\\|\\|)?=(?!=)|${nm}\\s*(?:\\+\\+|--)|(?:\\+\\+|--)\\s*${nm}\\b)`);
+}
+
+function parseRanges(spec, r) {
+  const out = [];
+  for (const part of spec.split(',')) {
+    const p = part.trim();
+    let m;
+    if ((m = /^S(\d+)(?:-S(\d+))?$/i.exec(p))) {
+      const a = r.sections[Number(m[1]) - 1];
+      const b = r.sections[Number(m[2] || m[1]) - 1];
+      if (!a || !b) throw new Error(`no section ${p} (this file has S1-S${r.sections.length})`);
+      out.push([a.start, b.end]);
+    } else if ((m = /^(\d+)-(\d+)$/.exec(p))) out.push([Number(m[1]), Number(m[2])]);
+    else throw new Error(`bad range "${p}" (use 120-340, S5 or S5-S7)`);
+  }
+  for (const [a, b] of out) if (a < 1 || b > r.lines || a > b) throw new Error(`range ${a}-${b} is outside 1-${r.lines}`);
+  return out.sort((x, y) => x[0] - y[0]);
+}
+
+function importLines(mod, specs) {
+  const lines = [];
+  const def = specs.find((s) => s.kind === 'default');
+  const named = specs.filter((s) => s.kind === 'named').map((s) => (s.imported === s.local ? s.local : `${s.imported} as ${s.local}`));
+  const parts = [];
+  if (def) parts.push(def.local);
+  if (named.length) parts.push(`{ ${named.join(', ')} }`);
+  if (parts.length) lines.push(`import ${parts.join(', ')} from '${mod}';`);
+  for (const s of specs.filter((x) => x.kind === 'ns')) lines.push(`import * as ${s.local} from '${mod}';`);
+  return lines;
+}
+
+function moveScan(r, ranges) {
+  const { code, file } = r;
+  const n = r.lines;
+  const inMove = (ln) => ranges.some(([a, b]) => ln >= a && ln <= b);
+  const fileDir = path.dirname(file);
+  const toPath = (opt.to || path.join(fileDir, 'NEW.js')).replace(/\\/g, '/');
+  const rel = (target) => {
+    let p = path.relative(path.dirname(toPath), target).replace(/\\/g, '/');
+    if (!p.startsWith('.')) p = './' + p;
+    return p;
+  };
+  const modFor = (mod) => (mod.startsWith('.') ? rel(path.resolve(fileDir, mod)) : mod);
+
+  // brace depth before each line, to warn about ranges that cut a block
+  const depth = [0];
+  for (let i = 0; i < n; i++) depth.push(depth[i] + (code[i].match(/[{]/g) || []).length - (code[i].match(/[}]/g) || []).length);
+  const warnings = [];
+  for (const [a, b] of ranges) {
+    if (depth[a - 1] !== depth[b]) warnings.push(`range ${a}-${b}: brace depth ${depth[a - 1]} at the start, ${depth[b]} after the end (the range cuts a block)`);
+    else if (depth[a - 1] > 1) warnings.push(`range ${a}-${b}: starts at brace depth ${depth[a - 1]} (inside a function or method)`);
+  }
+
+  const skip = new Set(r.exportLists);
+  for (const im of r.imports) for (let ln = im.line; ln <= im.endLine; ln++) skip.add(ln);
+  const spec = new Map();
+  for (const im of r.imports) for (const s of im.specs) spec.set(s.local, { ...s, module: im.module, line: im.line });
+  const declOf = new Map();
+  for (const d of r.decls) if (!declOf.has(d.name)) declOf.set(d.name, d);
+
+  const used = { moved: new Map(), kept: new Map() };
+  const writes = { moved: new Map(), kept: new Map() };
+  for (let ln = 1; ln <= n; ln++) {
+    if (skip.has(ln)) continue;
+    const side = inMove(ln) ? 'moved' : 'kept';
+    for (const id of idents(code[ln - 1])) {
+      if (!spec.has(id) && !declOf.has(id)) continue;
+      used[side].set(id, (used[side].get(id) || 0) + 1);
+    }
+  }
+  for (const d of r.decls.filter((x) => x.kind === 'let' || x.kind === 'var')) {
+    const re = writeRe(d.name);
+    for (let ln = 1; ln <= n; ln++) {
+      if (ln === d.line || skip.has(ln) || !re.test(code[ln - 1])) continue;
+      const side = inMove(ln) ? 'moved' : 'kept';
+      writes[side].set(d.name, (writes[side].get(d.name) || 0) + 1);
+    }
+  }
+
+  const movedDecls = r.decls.filter((d) => inMove(d.line));
+  const keptDecls = r.decls.filter((d) => !inMove(d.line));
+  const movedNames = new Set(movedDecls.map((d) => d.name));
+  const sorted = (m) => [...m].sort((a, b) => b[1] - a[1]);
+
+  // 1. imports the new file needs (from the original import lines)
+  const newImports = new Map(); // module -> specs
+  for (const [nm] of sorted(used.moved)) {
+    const s = spec.get(nm);
+    if (!s || movedNames.has(nm)) continue;
+    if (!newImports.has(s.module)) newImports.set(s.module, []);
+    newImports.get(s.module).push(s);
+  }
+  const needImports = [...newImports].map(([module, specs]) => ({ module, path: modFor(module), names: specs.map((s) => s.local), lines: importLines(modFor(module), specs) }));
+
+  // 2. names the new file needs from the original file
+  const fromOriginal = sorted(used.moved).filter(([nm]) => declOf.has(nm) && !movedNames.has(nm) && !spec.has(nm)).map(([nm, count]) => {
+    const d = declOf.get(nm);
+    return { name: nm, count, kind: d.kind, line: d.line, exported: d.exported, writtenInNew: writes.moved.get(nm) || 0 };
+  });
+
+  // 3. imports the original no longer uses
+  const dropImports = [];
+  const deadImports = [];
+  for (const im of r.imports) {
+    const drop = im.names.filter((nm) => !used.kept.get(nm) && used.moved.get(nm));
+    const dead = im.names.filter((nm) => !used.kept.get(nm) && !used.moved.get(nm));
+    if (drop.length) dropImports.push({ line: im.line, module: im.module, names: drop, wholeLine: drop.length + dead.length === im.names.length && im.names.length > 0 });
+    if (dead.length) deadImports.push({ line: im.line, module: im.module, names: dead });
+  }
+
+  // 4. what the original must import back from the new file
+  const back = sorted(used.kept).filter(([nm]) => movedNames.has(nm)).map(([nm, count]) => {
+    const d = declOf.get(nm);
+    return { name: nm, count, kind: d.kind, line: d.line, writtenInOriginal: writes.kept.get(nm) || 0 };
+  });
+  const origToNew = (() => {
+    let p = path.relative(fileDir, path.resolve(toPath)).replace(/\\/g, '/');
+    if (!p.startsWith('.')) p = './' + p;
+    return p;
+  })();
+
+  // 5. exported names that move: other files import them from the original
+  const exportedMoved = movedDecls.filter((d) => d.exported).map((d) => d.name);
+
+  // 6. class ranges: methods that move and this.x() calls across the cut
+  let cls = null;
+  const c = r.classes.find((k) => ranges.every(([a, b]) => a > k.start && b < k.end));
+  if (c) {
+    const methodRe = /^ {2}(?:static\s+)?(?:async\s+)?(?:get\s+|set\s+)?\*?(#?[A-Za-z_$][\w$]*)\s*\(/;
+    const side = new Map();
+    for (let ln = c.start + 1; ln < c.end; ln++) {
+      const m = methodRe.exec(code[ln - 1]);
+      if (!m || KEYWORDS.has(m[1])) continue;
+      if (!/[{]\s*$|,\s*$|\(\s*$/.test(code[ln - 1]) && !/\)\s*{/.test(code[ln - 1])) continue;
+      if (!side.has(m[1])) side.set(m[1], inMove(ln) ? 'moved' : 'kept');
+    }
+    const calls = { movedToKept: new Map(), keptToMoved: new Map() };
+    for (let ln = c.start + 1; ln < c.end; ln++) {
+      const from = inMove(ln) ? 'moved' : 'kept';
+      for (const m of code[ln - 1].matchAll(/this\.(#?[A-Za-z_$][\w$]*)\s*\(/g)) {
+        const to = side.get(m[1]);
+        if (!to || to === from) continue;
+        const map = from === 'moved' ? calls.movedToKept : calls.keptToMoved;
+        map.set(m[1], (map.get(m[1]) || 0) + 1);
+      }
+    }
+    cls = {
+      name: c.name,
+      movedMethods: [...side].filter(([, s]) => s === 'moved').map(([m]) => m),
+      privateMoved: [...side].filter(([m, s]) => s === 'moved' && m.startsWith('#')).map(([m]) => m),
+      movedToKept: sorted(calls.movedToKept),
+      keptToMoved: sorted(calls.keptToMoved),
+    };
+  }
+
+  return {
+    ranges, to: toPath, movedLines: ranges.reduce((a, [x, y]) => a + y - x + 1, 0), warnings,
+    movedNames: movedDecls.map((d) => d.name), keptNames: keptDecls.map((d) => d.name),
+    needImports, fromOriginal, dropImports, deadImports, back, origToNew, exportedMoved, cls,
+    cycle: fromOriginal.length > 0 && back.length > 0,
+  };
 }
 
 const pad = (s, w) => { s = String(s); return s.length >= w ? s : s + ' '.repeat(w - s.length); };
@@ -398,6 +601,55 @@ function print(r) {
         console.log(`       ${short(c.sharedFields.slice(0, 30).map(([f, g]) => `${f}(${g.join(',')})`).join(' '), 400)}`);
       }
     }
+  }
+  if (want('move') && r.move) printMove(r);
+}
+
+function printMove(r) {
+  const m = r.move;
+  const list = (a) => (a.length ? a.join(', ') : '-');
+  console.log(`\n-- move ${m.ranges.map(([a, b]) => `${a}-${b}`).join(',')}  (${m.movedLines} lines) -> ${m.to}`);
+  for (const w of m.warnings) console.log(`WARN ${w}`);
+  console.log(`moved top-level names (${m.movedNames.length}): ${short(list(m.movedNames), 400)}`);
+  console.log(`kept top-level names: ${m.keptNames.length}`);
+
+  console.log(`\n[1] new file: imports it needs (${m.needImports.length} modules; paths are for ${m.to})`);
+  for (const im of m.needImports) for (const l of im.lines) console.log(`  ${l}`);
+
+  console.log(`\n[2] new file: names it uses from the original file (${m.fromOriginal.length})`);
+  for (const f of m.fromOriginal) {
+    const flags = [f.exported ? 'exported' : 'NOT EXPORTED', f.writtenInNew ? `ASSIGNED in new file ×${f.writtenInNew} (an imported binding cannot be assigned)` : ''].filter(Boolean).join('  ');
+    console.log(`  ${lpad(f.line, 6)}  ${pad(f.kind, 8)} ${pad(f.name, 24)} uses ${lpad(f.count, 4)}  ${flags}`);
+  }
+  if (m.fromOriginal.length) {
+    const names = m.fromOriginal.map((f) => f.name);
+    let p = path.relative(path.dirname(m.to), path.resolve(r.file)).replace(/\\/g, '/');
+    if (!p.startsWith('.')) p = './' + p;
+    console.log(`  import { ${names.join(', ')} } from '${p}';`);
+  }
+
+  console.log(`\n[3] original file: imports it no longer uses after the move (${m.dropImports.length} lines)`);
+  for (const d of m.dropImports) console.log(`  ${lpad(d.line, 6)}  ${pad(d.module, 28)} ${d.wholeLine ? 'REMOVE LINE' : 'drop'}: ${d.names.join(', ')}`);
+  if (m.deadImports.length) {
+    console.log(`  already unused before the move (not caused by it):`);
+    for (const d of m.deadImports) console.log(`  ${lpad(d.line, 6)}  ${pad(d.module, 28)} ${d.names.join(', ')}`);
+  }
+
+  console.log(`\n[4] original file: moved names it still uses (${m.back.length}) -> export them from the new file`);
+  for (const b of m.back) {
+    const flag = b.writtenInOriginal ? `  ASSIGNED in original ×${b.writtenInOriginal} (an imported binding cannot be assigned)` : '';
+    console.log(`  ${lpad(b.line, 6)}  ${pad(b.kind, 8)} ${pad(b.name, 24)} uses ${lpad(b.count, 4)}${flag}`);
+  }
+  if (m.back.length) console.log(`  import { ${m.back.map((b) => b.name).join(', ')} } from '${m.origToNew}';`);
+
+  console.log(`\n[5] exported names that move (other files import them from ${path.basename(r.file)}): ${list(m.exportedMoved)}`);
+  if (m.cycle) console.log(`\nWARN import cycle: the new file imports the original ([2]) and the original imports the new file ([4]). Top-level code that runs at load time may see undefined.`);
+
+  if (m.cls) {
+    console.log(`\n[6] class ${m.cls.name}: ${m.cls.movedMethods.length} methods move: ${short(list(m.cls.movedMethods), 300)}`);
+    if (m.cls.privateMoved.length) console.log(`  WARN private methods (#) cannot move out of the class: ${list(m.cls.privateMoved)}`);
+    console.log(`  this-calls moved -> kept: ${m.cls.movedToKept.reduce((a, x) => a + x[1], 0)}  ${top(m.cls.movedToKept)}`);
+    console.log(`  this-calls kept -> moved: ${m.cls.keptToMoved.reduce((a, x) => a + x[1], 0)}  ${top(m.cls.keptToMoved)}`);
   }
 }
 
