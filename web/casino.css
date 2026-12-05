@@ -168,6 +168,12 @@ button.cz-card.back:hover, button.cz-card.back:focus-visible { transform: transl
 .cz-amount small { font-size: 10px; color: var(--dim); }
 .cz-stake .cz-note { min-height: 0; overflow: auto; }
 .cz-stake .cz-note:empty { display: none; }
+/* a phone's width: the share buttons ("10% · 98,000") and MAX stay on one line with BUY-IN */
+@container (max-width: 420px) {
+  .cz-buyin { gap: 4px; }
+  .cz-lbl2 { margin-right: 0; }
+  .cz-stake .chip { padding-inline: 5px; letter-spacing: 0; }
+}
 
 @container (max-height: 135px) {
   .cz-panel .cz-body:has(> .cz-stake) { gap: 2px; padding: 32px 6px 4px; }

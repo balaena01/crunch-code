@@ -161,6 +161,19 @@ export function fmtBig(n) {
   return `${s}${units[u]}`;
 }
 
+// a share of the Cr held (the idle ARENA's amount buttons, casino.js), cut down to its first two digits: 12,345 × 10%
+// → 1,200; 987,654 × 25% → 240,000; below 100 it stays as it is; nothing held (or a debt) → 0
+export function stakeOf(held, share) {
+  const n = Math.floor((Number(held) || 0) * share);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (n < 100) return n;
+  let d = Math.floor(Math.log10(n));
+  if (10 ** (d + 1) <= n) d += 1; // log10 a hair off at a power of ten
+  else if (10 ** d > n) d -= 1;
+  const step = 10 ** (d - 1);
+  return Math.floor(n / step) * step;
+}
+
 // a multiplier without its ×: 12.34 below 100, 1,234 below 100,000, then fmtBig (123K, 1.23M). At most 7 characters
 export function fmtMult(x) {
   x = Number(x) || 1;
