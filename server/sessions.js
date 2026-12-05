@@ -1293,18 +1293,20 @@ export class SessionStore {
 
   // ── A: the queue, B: steer ─────────────────────────────────────────────
   // a prompt kept for later: content as sent, display for the LOG, text = what was typed (without the text files)
-  queueItem({ content, display } = {}, uiLang = 'ja') {
+  // mode: the form it was sent with ('normal' | 'orchestrate' | 'swarm'; GameMaster's session_send): the turn starts
+  // in that form, whatever the session's PARTY lever says by then. None: the lever decides when it starts
+  queueItem({ content, display, mode } = {}, uiLang = 'ja') {
     if (content == null || (typeof content !== 'string' && !Array.isArray(content))) throw new HttpError(400, 'content must be a string or an array of parts');
     const disp = sanitizeDisplay(display);
     const text = disp.text || typedText(content);
-    return { id: queueId(), content, display: { ...disp, text }, text, uiLang: uiLang === 'en' ? 'en' : 'ja', createdAt: Date.now() };
+    return { id: queueId(), content, display: { ...disp, text }, text, uiLang: uiLang === 'en' ? 'en' : 'ja', createdAt: Date.now(), ...(['normal', 'orchestrate', 'swarm'].includes(mode) ? { mode } : {}) };
   }
 
   // POST /api/sessions/:id/queue: kept while a turn runs; sent now when none runs (it may have just ended)
   enqueue(id, body = {}, { uiLang = 'ja' } = {}) {
     const s = this.get(id);
     if (s.kind === 'character') throw httpError(409, 'err.queueCharacter');
-    if (!this.runs.has(id)) return { mode: 'started', ...this.startTurn(id, { content: body.content, display: body.display }, { uiLang, origin: 'queue' }) };
+    if (!this.runs.has(id)) return { mode: 'started', ...this.startTurn(id, { content: body.content, display: body.display, ...(body.mode ? { mode: body.mode } : {}) }, { uiLang, origin: 'queue' }) };
     if (!Array.isArray(s.queue)) s.queue = [];
     if (s.queue.length >= QUEUE_MAX) throw httpError(409, 'err.queueFull', { n: QUEUE_MAX });
     const item = this.queueItem(body, uiLang);
@@ -1349,7 +1351,7 @@ export class SessionStore {
     if (i < 0) throw httpError(404, 'err.queueGone');
     const [q] = s.queue.splice(i, 1);
     try {
-      return this.startTurn(id, { content: q.content, display: q.display }, { uiLang: uiLang || q.uiLang, origin: 'queue' });
+      return this.startTurn(id, { content: q.content, display: q.display, ...(q.mode ? { mode: q.mode } : {}) }, { uiLang: uiLang || q.uiLang, origin: 'queue' });
     } catch (err) {
       s.queue.splice(i, 0, q);
       throw err;
@@ -1393,7 +1395,8 @@ export class SessionStore {
     if (this.sessions.get(s.id) !== s || this.runs.has(s.id) || s.queueHold || !Array.isArray(s.queue) || !s.queue.length) return;
     const q = s.queue.shift();
     try {
-      this.startTurn(s.id, { content: q.content, display: q.display }, { uiLang: q.uiLang, origin: 'queue', auto: true });
+      // (sent with a form: it starts in that form, whatever the lever says now)
+      this.startTurn(s.id, { content: q.content, display: q.display, ...(q.mode ? { mode: q.mode } : {}) }, { uiLang: q.uiLang, origin: 'queue', auto: true });
     } catch (err) {
       s.queue.unshift(q);
       this.save(s, true);

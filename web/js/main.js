@@ -51,7 +51,7 @@ import { SlashMenu } from './slash.js';
 import { SetupGuide } from './setup.js';
 import { GmCards } from './gm-cards.js';
 import { GM_BOSS, isGmTool, gmToolName } from './gm-tool-names.js';
-import { GmTodo } from './gm-todo.js';
+import { GmTodo, waitCount } from './gm-todo.js';
 import { RestartUi } from './restart.js';
 import { updateUi } from './update.js';
 import { Splitter } from './split.js';
@@ -4032,9 +4032,12 @@ function paintGmButton() {
   const b = $('m-gm');
   if (!b) return;
   const g = hub.gm();
-  const needs = !!g && g.id !== focusId && ['blocked', 'done', 'error'].includes(g.state) && !(g.gm && g.gm.shown === false);
+  // (also while something waits for you: its count on the button, as on its tab)
+  const waits = g ? waitCount(hub) : 0;
+  const needs = !!g && g.id !== focusId && (['blocked', 'done', 'error'].includes(g.state) || waits > 0) && !(g.gm && g.gm.shown === false);
   b.hidden = !needs;
   b.dataset.state = g ? g.state : 'none';
+  b.dataset.n = waits ? String(waits) : '';
 }
 
 // browser tab title + favicon carry the counts while you're elsewhere. The tab shows the official icon
