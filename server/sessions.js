@@ -430,6 +430,7 @@ export class SessionStore {
     this.runs = new Map();
     this.subs = new Set();
     this.timers = new Map();
+    this.writing = new Map(); // session id → its file write on its way (persist)
     this.seq = 0;
     fs.mkdirSync(dir, { recursive: true });
     this.load();
@@ -2187,11 +2188,13 @@ export class SessionStore {
   }
 
   // ── persistence ────────────────────────────────────────────────────────
+  // now: on disk before this returns (a turn's end: before anyone hears it is over; writeNow). Else in 1.5 s, without
+  // stopping the server (write → persist)
   save(s, now = false) {
     clearTimeout(this.timers.get(s.id));
     if (now) {
       this.timers.delete(s.id);
-      this.write(s);
+      this.writeNow(s);
       return;
     }
     this.timers.set(
@@ -2203,22 +2206,86 @@ export class SessionStore {
     );
   }
 
-  write(s) {
-    if (this.frozen) return; // (a restart hands over: freeze)
+  // what a session's file holds: the session, and its running turn as a partial turn
+  dataOf(s) {
     const run = this.runs.get(s.id);
     const data = {
       ...s,
       running: run ? { turnId: run.turnId, startedAt: run.startedAt } : null,
       partial: run ? { id: run.turnId, startedAt: run.startedAt, display: run.display, model: run.model, ...(run.origin ? { origin: run.origin } : {}), ...(run.kind === 'swarm' ? { kind: 'swarm' } : {}), events: compact(run.events), stats: { ms: Date.now() - run.startedAt, tokOut: run.tokOut, tokThink: run.tokThink, tools: run.tools, raid: run.raid } } : null,
     };
-    const file = path.join(this.dir, `${s.id}.json`);
+    if (run?.handoffDeferred) data.partial.handoffDeferred = true;
+    return data;
+  }
+
+  write(s) {
+    if (this.frozen) return; // (a restart hands over: freeze)
+    this.persist(s.id, path.join(this.dir, `${s.id}.json`), JSON.stringify(this.dataOf(s)));
+  }
+
+  // The saves while a session works (every 1.5 s at most), written without stopping the server: the text goes to a
+  // temporary file that then takes the file's name, both asynchronous. On Windows a rename can wait seconds while
+  // another program (security software) reads the file; done synchronously, that stopped every session, notice and
+  // page for those seconds (GameMaster's file, large and saved often, the most). One write per session at a time: a
+  // newer text that comes meanwhile goes next, the ones between are dropped. A session removed meanwhile leaves no
+  // file. A turn's end and flushAll (a stop, a restart's handover) write at once instead (writeNow).
+  persist(id, file, text) {
+    const w = this.writing.get(id);
+    if (w) {
+      w.next = text;
+      return;
+    }
+    const st = { next: null, stop: false };
+    this.writing.set(id, st);
     const tmp = `${file}.tmp`;
+    const done = (err, body, renamed = false) => {
+      if (err && !st.stop) {
+        try {
+          fs.writeFileSync(file, body);
+        } catch {
+          console.warn(`  ! could not save session ${id}: ${err.message}`);
+        }
+      }
+      if (this.writing.get(id) === st) this.writing.delete(id);
+      const s = this.sessions.get(id);
+      if (!s) {
+        fs.rm(file, { force: true }, () => {}); // (removed meanwhile)
+        return;
+      }
+      // writeNow wrote the file while this older text was taking its name: written again, so the newer text stays
+      if (st.stop && renamed && !this.frozen) return this.writeNow(s);
+      if (st.next != null && !st.stop && !this.frozen) this.persist(id, file, st.next);
+    };
+    const go = (body) => {
+      fs.writeFile(tmp, body, (err) => {
+        if (err) return done(err, body);
+        // (written at once meanwhile, writeNow: this older text does not take the file's name)
+        if (st.stop) return fs.rm(tmp, { force: true }, () => done(null, body));
+        fs.rename(tmp, file, (e) => done(e, body, !e));
+      });
+    };
+    go(text);
+  }
+
+  // written now, synchronously (a turn's end, flushAll): the file gets this text, and a write on its way stops
+  writeNow(s) {
+    if (this.frozen) return;
+    clearTimeout(this.timers.get(s.id));
+    this.timers.delete(s.id);
+    const w = this.writing.get(s.id);
+    if (w) {
+      w.stop = true;
+      w.next = null;
+      this.writing.delete(s.id);
+    }
+    const file = path.join(this.dir, `${s.id}.json`);
+    const text = JSON.stringify(this.dataOf(s));
     try {
-      fs.writeFileSync(tmp, JSON.stringify(data));
-      fs.renameSync(tmp, file);
+      fs.writeFileSync(`${file}.now.tmp`, text);
+      fs.renameSync(`${file}.now.tmp`, file);
     } catch (err) {
       try {
-        fs.writeFileSync(file, JSON.stringify(data));
+        fs.writeFileSync(file, text);
       } catch {
         console.warn(`  ! could not save session ${s.id}: ${err.message}`);
       }
@@ -2228,7 +2295,7 @@ export class SessionStore {
   flushAll() {
     for (const s of this.sessions.values()) {
       clearTimeout(this.timers.get(s.id));
-      this.write(s);
+      this.writeNow(s);
     }
     this.timers.clear();
   }

@@ -72,7 +72,7 @@
 //                   resumed, its process id and how many prompts this process has had
 //     GameMaster ([gm-claude] in the prompt; its tools are the MCP server "crunch" of --mcp-config, each call asked
 //     first through the hook and can_use_tool): sessions_list, session_create "gm child", session_send "Say hello.
-//     [gm-child]" to it; with steer-wait also in the prompt it waits up to 5 s for a line on stdin (a notice). The
+//     [gm-child]" to it; with steer-wait also in the prompt it waits up to 20 s for a line on stdin (a notice). The
 //     answer says whether its rules came (--append-system-prompt), how each call went and the line it got. A notice
 //     prompt ("[Crunch Code → GameMaster]"): session_read of the first #n in it; the answer says whether the result
 //     was wrapped as data. [gm-write] (with [gm-claude]): a Write of notes.md in its own folder (the cwd), then of each
@@ -479,8 +479,10 @@ async function gmTurn(prompt, { st, result }) {
   }
   // (title: required, as for any GameMaster: the session's current one, nothing changes)
   const sent = n ? await swarmCall('session_send', { id: `#${n}`, text: 'Say hello. [gm-child]', title: 'gm child' }) : { how: 'skipped', text: '' };
-  // a line on stdin while it works (a notice that went into the running turn): taken with the next tool result
-  const note = prompt.includes('steer-wait') ? await nextLine(5000) : null;
+  // a line on stdin while it works (a notice that went into the running turn): taken with the next tool result. Up to
+  // 20 s: the notice comes after the child's BOSS, and a new Claude Code process (the child's) can take seconds to start
+  // on Windows while security software reads the files written just before; the line ends the wait as soon as it comes
+  const note = prompt.includes('steer-wait') ? await nextLine(20000) : null;
   // (instr: the first line of its instructions.md as the rules carried it, server/gm/prompts.js instructionsText)
   const instr = (/## The user's standing instructions \(instructions\.md in your folder\)\n[^\n]*\n\n([^\n]*)/.exec(appended) || [])[1] || 'none';
   end(`gm-claude | rules=${rules} | instr=${instr.slice(0, 80)} | list=${list.how} | create=${made.how} n=${n || 'none'} | send=${sent.how} | note=${note ? note.replace(/\s+/g, ' ').slice(0, 120) : 'none'}`);
