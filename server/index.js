@@ -854,6 +854,46 @@ async function characterRoute(req, res, url, p, m) {
   return sendJson(res, 405, { error: 'method not allowed' });
 }
 
+// A served file's ETag: a hash of its bytes, kept per path with its size and the time it was changed, and made again
+// when either of them changes. The page asks again every time (Cache-Control: no-cache, as before); when its copy is
+// the same (If-None-Match), the answer is 304 with no body, else 200 with the file. The same bytes keep the same tag
+// after a restart, or a checkout that only touched the file
+const etags = new Map(); // absolute path → { size, mtimeMs, etag }
+const ETAGS_MAX = 2000;
+const etagOf = (buf) => `"${crypto.createHash('sha256').update(buf).digest('base64url').slice(0, 27)}"`;
+// If-None-Match: "a", W/"b" (a weak tag is compared by its value: the bytes are the same either way) or *
+function sameCopy(req, etag) {
+  const h = req.headers['if-none-match'];
+  return !!h && String(h).split(',').some((t) => {
+    const x = t.trim();
+    return x === '*' || x.replace(/^W\//, '') === etag;
+  });
+}
+// a file with its ETag: 304 when the page's copy is the same, else the file (the bytes just hashed when the tag was
+// made now, else read again). HEAD gets the same head and no body (node sends none for HEAD)
+function sendFile(req, res, abs, st, headers) {
+  const answer = (etag, buf) => {
+    if (sameCopy(req, etag)) {
+      res.writeHead(304, { ...headers, ETag: etag });
+      res.end();
+    } else {
+      res.writeHead(200, { ...headers, ETag: etag });
+      if (buf) res.end(buf);
+      else fs.createReadStream(abs).pipe(res);
+    }
+  };
+  const known = etags.get(abs);
+  if (known && known.size === st.size && known.mtimeMs === st.mtimeMs) return answer(known.etag, null);
+  fs.readFile(abs, (err, buf) => {
+    if (err) return sendJson(res, 404, { error: 'not found' });
+    const etag = etagOf(buf);
+    etags.delete(abs);
+    if (etags.size >= ETAGS_MAX) etags.delete(etags.keys().next().value);
+    etags.set(abs, { size: st.size, mtimeMs: st.mtimeMs, etag });
+    answer(etag, buf);
+  });
+}
+
 function serveStatic(req, res, pathname) {
   let rel;
   try {
@@ -867,8 +907,10 @@ function serveStatic(req, res, pathname) {
   const ca = rel.match(/^\/assets\/characters\/([a-z0-9-]{1,40})\/([\w.-]{1,80})$/);
   const own = ca && studio.assetFile(ca[1], ca[2]);
   if (own && !own.startsWith(WEB_ROOT + path.sep)) {
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(own).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
-    fs.createReadStream(own).pipe(res);
+    fs.stat(own, (err, st) => {
+      if (err || !st.isFile()) return sendJson(res, 404, { error: 'not found' });
+      sendFile(req, res, own, st, { 'Content-Type': MIME[path.extname(own).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+    });
     return;
   }
   const abs = path.resolve(WEB_ROOT, `.${rel}`);
@@ -883,11 +925,10 @@ function serveStatic(req, res, pathname) {
     }
     // web/fonts: every file name carries its content's hash (scripts/fetch-fonts.mjs), so a browser keeps it for a year
     const named = /^\/fonts\/.+\.[0-9a-f]{8}\.(woff2|css)$/.test(rel);
-    res.writeHead(200, {
+    sendFile(req, res, abs, st, {
       'Content-Type': MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream',
       'Cache-Control': named ? 'public, max-age=31536000, immutable' : 'no-cache',
     });
-    fs.createReadStream(abs).pipe(res);
   });
 }
 
