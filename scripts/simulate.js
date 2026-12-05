@@ -5,6 +5,8 @@
 //
 //   npm test            (syntax check + this simulation)
 //   node scripts/simulate.js --verbose
+//   node scripts/simulate.js --coverage   also list the Arena methods this run never calls (Issue #8: what a split of
+//                                         arena.js cannot be checked by here)
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -147,6 +149,40 @@ const canvas = { getContext: () => ctx2d, getBoundingClientRect: () => ({ left: 
 
 // ── the real modules ───────────────────────────────────────────────────
 const { Arena } = await import('../web/js/arena.js');
+// --coverage: every own method and getter of Arena.prototype counts its calls (the wrapper calls the same function
+// with the same this and arguments). Without the flag nothing is wrapped
+const coverage = process.argv.includes('--coverage') ? new Map() : null;
+if (coverage) {
+  const proto = Arena.prototype;
+  for (const name of Object.getOwnPropertyNames(proto)) {
+    if (name === 'constructor') continue;
+    const d = Object.getOwnPropertyDescriptor(proto, name);
+    coverage.set(name, 0);
+    const count = () => coverage.set(name, coverage.get(name) + 1);
+    if (typeof d.value === 'function') {
+      const fn = d.value;
+      d.value = function (...args) {
+        count();
+        return fn.apply(this, args);
+      };
+    }
+    if (d.get) {
+      const get = d.get;
+      d.get = function () {
+        count();
+        return get.call(this);
+      };
+    }
+    if (d.set) {
+      const set = d.set;
+      d.set = function (v) {
+        count();
+        return set.call(this, v);
+      };
+    }
+    Object.defineProperty(proto, name, d);
+  }
+}
 const { Sfx } = await import('../web/js/audio.js');
 const { FX } = await import('../web/js/fx.js');
 const { Economy } = await import('../web/js/economy.js');
@@ -1459,6 +1495,10 @@ Object.assign(summary, {
 
 if (verbose) console.log(JSON.stringify({ ...summary, celebrationList: celebrations }, null, 2));
 else console.log(Object.entries(summary).map(([k, v]) => `  ${k}: ${v}`).join('\n'));
+if (coverage) {
+  const never = [...coverage].filter(([, n]) => !n).map(([k]) => k).sort();
+  console.log(`\nArena coverage: ${coverage.size - never.length} of ${coverage.size} methods ran; never called (${never.length}):\n  ${never.join(' ') || '-'}`);
+}
 if (failures.length) {
   console.error(`\n✗ ${failures.length} check(s) failed:\n- ${failures.join('\n- ')}`);
   process.exit(1);
