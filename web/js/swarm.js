@@ -1,11 +1,11 @@
-// The Swarm board on the arena (round 1). Not a fixed grid: the plan draws itself as the agents work.
+// The Swarm board on the arena, drawn from the tasks agents post as they work.
 //   top     the shared goal as the boss; its HP is the work still open (it grows when an agent posts work
 //           nobody planned, and drops as tasks finish)
 //   middle  the agents: who holds what, what they say, the resource they write in, a check for every move
 //           the kernel accepted and a cross for a refusal (the arena's shield names the rule); an orb flies
 //           when one agent's artifact feeds another
 //   bottom  the constellation: every task as it is posted, its dependencies as lines, coloured by status
-// Events come from server/swarm/index.js (swarm.*).
+// The demo (server/swarm/index.js) and session turns (server/swarm/run.js) emit swarm.* events.
 import { C, FONT_DISPLAY, FONT_MONO } from './theme.js';
 import { drawIcon } from './icons.js';
 

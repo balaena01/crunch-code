@@ -3660,7 +3660,134 @@ async function kernelWitnessChecks({ hasGit, makeRepo }) {
   const kinds = (k) => swEvs.filter((e) => e.type === k).length;
   check(kinds('swarm.start') === 1 && kinds('swarm.post') === 7 && kinds('swarm.refused') === 2 && kinds('swarm.flow') === 1 && kinds('swarm.merge') === 2 && kinds('swarm.end') === 1,
     `the Swarm's stream tells the story (${['swarm.post', 'swarm.refused', 'swarm.flow', 'swarm.merge', 'swarm.end'].map((k) => `${k} ${kinds(k)}`).join(', ')})`);
-  if (hasGit) await swarmTurnChecks({ makeRepo, replayFile });
+  if (hasGit) {
+    await swarmOwnershipChecks({ makeRepo });
+    await swarmTurnChecks({ makeRepo, replayFile });
+  }
+}
+
+async function swarmOwnershipChecks({ makeRepo }) {
+  const { SwarmHost } = await import('../server/swarm/host.js');
+  const model = { provider: 'stand-in', ref: 'stand-in/ownership', label: 'Stand-in', ready: true };
+  const { dir, g } = makeRepo('swarm-ownership', { 'shared.txt': 'base\n' });
+  const s = { id: 'ab1122cd3344', workspace: dir, orch: { swarm: { agents: 2 } } };
+  const run = { turnId: 'ownership', ac: new AbortController() };
+  const events = [];
+  const ready = new Set();
+  const waitFor = async (step) => {
+    for (let i = 0; i < 400 && !ready.has(step); i++) await sleep(50);
+    if (!ready.has(step)) throw new Error(`Swarm ownership check timed out at ${step}`);
+  };
+  let first, second, failedTask, sawReleased, staleBeforeFinish, clockChecked, harnessClockChecked;
+  const steps = [];
+  const runner = async (o) => {
+    const sw = host.swarmOf(s.id);
+    const isA = o.scratch.endsWith('-A');
+    const call = async (name, args = {}) => {
+      const result = await o.extraTools.find((t) => t.def.function.name === name).run(args);
+      if (!result.ok) throw new Error(`${name}: ${result.summary}`);
+      return result.output;
+    };
+    const post = async (title) => Number((await call('swarm_post', { title })).match(/^Posted task (\d+)/)[1]);
+    const start = async (task, paths) => {
+      await call('swarm_claim', { task });
+      await call('swarm_start', { task });
+      await call('swarm_acquire', { task, paths });
+    };
+    const write = (rel, content) => o.guardWrite(path.join(o.workspace, rel), () => fs.writeFileSync(path.join(o.workspace, rel), content));
+    if (isA && !first) {
+      let now = 0;
+      sw.now = () => now;
+      first = await post('first draft');
+      second = await post('replacement');
+      await start(first, ['shared.txt']);
+      now += 100;
+      const beforeWrite = sw.gate.log.length;
+      await write('shared.txt', 'old draft\n');
+      const writeLog = sw.gate.log.slice(beforeWrite);
+      clockChecked = writeLog[0]?.line === 'tick\t100' && writeLog[1]?.line === `covers\t${first}\t1\tfs:shared.txt` && writeLog[1]?.res?.covers;
+      await call('swarm_await', { task: first, on: second, kind: 'artifact', name: 'ready' });
+      sawReleased = !sw.tasks.get(first).paths.size;
+      ready.add('awaited');
+      await waitFor('published');
+      await call('swarm_resume', { task: first });
+      await call('swarm_acquire', { task: first, paths: ['keep[1].txt'] });
+      await write('keep[1].txt', 'first task output\n');
+      fs.writeFileSync(path.join(o.workspace, 'keep1.txt'), 'unheld wildcard match\n');
+      staleBeforeFinish = fs.readFileSync(path.join(o.workspace, 'shared.txt'), 'utf8') === 'old draft\n';
+      // A stale candidate in JS must still be refused by the kernel before finish.
+      sw.tasks.get(first).paths.add('shared.txt');
+      await call('swarm_finish', { task: first, ok: true });
+      ready.add('first finished');
+      await waitFor('second finished');
+
+      failedTask = await post('failed attempt');
+      await start(failedTask, ['race.txt']);
+      const abs = path.join(o.workspace, 'race.txt');
+      now += 100;
+      const beforeHarness = sw.gate.log.length;
+      const refusal = await sw.writeRefusal(sw.agent('A'), { op: { kind: 'write', paths: [abs] } });
+      const harnessLog = sw.gate.log.slice(beforeHarness);
+      harnessClockChecked = !refusal && harnessLog[0]?.line === 'tick\t200' && harnessLog[1]?.line.startsWith('covers\t');
+
+      // Queue an expiry as soon as covers answers yes, before control comes back to guardWrite.
+      const covers = sw.gate.covers.bind(sw.gate);
+      let expired;
+      sw.gate.covers = async (task, epoch, key) => {
+        const allowed = await covers(task, epoch, key);
+        if (task === failedTask && allowed && !expired) {
+          now = sw.held.get(task).deadline + 1;
+          expired = sw.reclaim(sw.agent('B'), task).then((ok) => { steps.push(ok ? 'expired' : 'refused'); });
+        }
+        return allowed;
+      };
+      try {
+        await o.guardWrite(abs, () => {
+          const expiredInKernel = sw.gate.log.some((e) => e.line === `expire\tB\t${failedTask}` && e.res?.ok);
+          steps.push(expiredInKernel ? 'write after expiry' : 'written');
+          fs.writeFileSync(abs, 'before expiry\n');
+        });
+        await expired;
+        if (fs.existsSync(abs)) steps.push('stale file');
+      } finally {
+        sw.gate.covers = covers;
+      }
+      await start(failedTask, ['race.txt']);
+      await write('race.txt', 'failed changes\n');
+      await call('swarm_finish', { task: failedTask, ok: false, summary: 'known failure' });
+    } else if (!isA && !ready.has('second finished')) {
+      await waitFor('awaited');
+      await start(second, ['shared.txt']);
+      await write('shared.txt', 'replacement\n');
+      await call('swarm_publish', { task: second, name: 'ready' });
+      ready.add('published');
+      await waitFor('first finished');
+      await call('swarm_finish', { task: second, ok: true });
+      ready.add('second finished');
+    }
+    o.emit({ type: 'turn.end', messages: [] });
+  };
+  const host = new SwarmHost({ settings: { resolve: () => model }, runner, config: () => ({}) });
+  const timeout = setTimeout(() => run.ac.abort(), 60000);
+  try {
+    await host.run({ s, run, content: 'Swarm ownership check', model, uiLang: 'en', emit: (ev) => events.push(ev), mode: () => 'edit' });
+  } finally {
+    clearTimeout(timeout);
+  }
+  const { summary } = [...host.recent.values()][0];
+  const end = events.find((ev) => ev.type === 'swarm.end') || {};
+  const report = events.filter((ev) => ev.type === 'text.delta').map((ev) => ev.text).join('');
+  const filesOfFirst = g('log', '--all', '--format=', '--name-only', '--grep=^t[0-9]*: first draft$').trim();
+  const log = summary?.log || [];
+  const denied = log.some((e) => e.line === `covers\t${first}\t1\tfs:shared.txt` && e.res?.covers === false);
+  const replacementKept = fs.readFileSync(path.join(dir, 'shared.txt'), 'utf8').replace(/\r\n/g, '\n') === 'replacement\n';
+  check(sawReleased && staleBeforeFinish && denied && filesOfFirst === 'keep[1].txt' && replacementKept,
+    `Swarm await releases paths: only the held literal path went into the first commit (${filesOfFirst || 'no commit'}, released ${sawReleased}, old draft ${staleBeforeFinish}, denied ${denied}, replacement kept ${replacementKept})`);
+  check(steps.join() === 'written,expired', `Swarm expiry waits for the checked write to finish and undoes it (${steps.join() || 'no write'})`);
+  check(clockChecked && harnessClockChecked, `Swarm advances the kernel clock before covers in the loop and in the harness check (${clockChecked}, ${harnessClockChecked})`);
+  const cancelled = log.some((e) => e.line === `cancel\tA\t${failedTask}` && e.res?.ok);
+  check(cancelled && summary?.tasks.join() === 'done,done,cancelled' && end.status === 'left' && end.tasks?.done === 2 && end.tasks?.failed === 1 && end.tasks?.left === 0 && end.merge?.status === 'merged' && run.swarm?.status === 'left' && run.activity.includes('✓2/3') && /✗.*known failure/.test(report) && !fs.existsSync(path.join(dir, 'race.txt')),
+    `Swarm cancels the failed task in the kernel, reports it as failed and keeps successful work (${end.status}, ${JSON.stringify(end.tasks)}, cancelled ${cancelled})`);
 }
 
 // ── the Swarm as a session turn (⚔ PARTY → SWARM; server/swarm/, docs/internal/swarm-v3.md stage 1a) ──

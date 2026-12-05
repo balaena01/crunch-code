@@ -1,7 +1,7 @@
 # npm test on every push and pull request: syntax, secrets, i18n, the effect simulation, the kernel's tests, the
 # server tests, then the RAID and Swarm tests (server-test.js --orch) and every screen at phone size. Fake Claude
 # Code / Codex / Grok / Gemini, no real model and no API key. No dependencies to install.
-# The kernel's build and its checks on Linux, Windows and macOS are in kernel.yml (only when a kernel file changes).
+# kernel.yml builds and checks the kernel on Linux and Windows. macOS builds run in kernel-release.yml.
 name: test
 on:
   push:

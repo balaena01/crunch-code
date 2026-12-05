@@ -3,9 +3,8 @@
 // clock, the saving (DATA_DIR/battle.json), and telling the pages (/api/events: { type: 'battle', battle }).
 //
 // What counts: every turn the session store runs (a chat session, a skill session, a character's studio action, a
-// RAID turn with its members done, its dispatches and verdicts, and the approvals of its workers), from the events
-// the turn emits (server/sessions.js onEvent → event). The Swarm runs its own agents outside the sessions and does
-// not count. The pages send only what happens on them: taps and loot on the arena (input).
+// RAID turn with its dispatches and verdicts, or a Swarm turn with its completed tasks, artifacts and merges).
+// These come from the turn's events (server/sessions.js onEvent → event). The pages send taps and loot on the arena.
 //
 // Telling the pages: at most every 0.15 s while hits come in; at once when the colour stage, the state, the held
 // numbers or a lane changes, a combo breaks, or a BOSS DEFEAT BONUS happens. A battle event is a few hundred bytes.

@@ -1,9 +1,10 @@
-// The Swarm, round 1: mock agents organising themselves around one shared goal. There is no planner: an
+// The scripted Swarm demo. For Swarm session turns with models, see server/swarm/run.js.
+// Mock agents organise themselves around one shared goal. There is no planner: an
 // agent posts what it needs ("can someone analyse the DB?"), another one takes it, a third builds on its
 // artifact while it is still running, a tester waits for the fix, finds a regression and posts a follow-up
 // nobody planned, a free agent picks that up, the first agent pauses to wait for a newer task, then reviews
-// everything, and one merger merges. The agents here follow a script (real models come next); what is real
-// is the referee: every move goes through the kernel in enforced mode (server/kernel/gate.js), so two
+// everything, and one merger merges. Every scripted move goes through the kernel in enforced mode
+// (server/kernel/gate.js), so two
 // agents grabbing the same request at once really are told no, and a test that starts too early really is
 // refused. Without a kernel the Swarm does not run.
 //

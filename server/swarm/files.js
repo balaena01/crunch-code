@@ -129,8 +129,10 @@ export class GitPlace {
     }
     if (!files.length) return { ok: true, note: 'no files changed', files: [] };
     // the index back to the last commit, then only the held paths staged: nothing else goes into the commit
-    await this.wts.g(['reset', '-q'], r.wt);
-    await this.wts.g(['add', '-A', '--', ...files], r.wt);
+    const reset = await this.wts.g(['reset', '-q'], r.wt);
+    if (reset.code) return { ok: false, why: `reset failed: ${(reset.stderr || reset.stdout).trim().slice(0, 200)}` };
+    const add = await this.wts.g(['--literal-pathspecs', 'add', '--', ...files], r.wt);
+    if (add.code) return { ok: false, why: `staging failed: ${(add.stderr || add.stdout).trim().slice(0, 200)}` };
     const q = await this.wts.g(['diff', '--cached', '--quiet'], r.wt);
     if (q.code === 0) return { ok: true, note: 'no files changed', files: [] };
     const c = await this.wts.g([...this.wts.ident(agent), 'commit', '-q', '--no-verify', '-m', message], r.wt);
