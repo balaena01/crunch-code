@@ -1,15 +1,15 @@
 ---
 name: split-range-compare
-description: 大きい JS ファイル（web/js/arena.js など）から別ファイルへ移した行の範囲を、元のファイルの行と1行ずつ比べる。範囲ごとに、違う行の数、最初の数行（移し先の行番号・元の行番号・両方の中身）、CR/LF の数、\u と //u の行を表にする。split-check --moved は全体で「行が移っただけか」を見るが、範囲ごとのずれと差の行は出さない。分けたあと範囲ごとに確かめたいとき、PowerShell の比べるループを毎回手で組まずに scripts/range-compare.mjs を使う。読むだけで、ファイルは変えない。
+description: 大きい JS ファイル（web/js/arena.js など）を分けた1段を確かめる。scripts/range-compare.mjs は、移した行の範囲を元のファイルの行と1行ずつ比べ、範囲ごとに違う行の数・差の行・CR/LF の数・\u と //u の行を出す。scripts/stage-check.mjs は、分割前と分割後のコピーで split-check --moved（HEAD と分割前のリビジョン）、未使用 import と再エクスポートの数、simulate --coverage と i18n-check の件数、モジュールの深さとファイル数を1つの表にする。scripts/lp-load.mjs は、2つのコピーの読み込み時間を HTTP/1.1 と HTTP/2 で測る。分けた段の終わりに、PowerShell のループや使い捨てのスクリプトを毎回組まずに使う。読むだけで、リポジトリのファイルは変えない。
 metadata:
   crunch-icon: "🔍"
 ---
 
-# 分けた行の範囲を元ファイルと行ごとに比べる
+# 分けた1段を、行の範囲と段全体で確かめる
 
-読むだけの確認です。差が見つかっても、ここでは直しません。
+読むだけの確認です。差や FAIL が見つかっても、ここでは直しません。計画の決まりは docs/internal/split-plan.md（2-3 節の「1 つの段の決まり」と 8 節の測り方）にあります。
 
-## 手順
+## A. 行の範囲を元ファイルと1行ずつ比べる（range-compare）
 
 1. 移した範囲を一覧にする。1つの範囲は `移し先:始め-終わり@元の開始行` の形。
    - 例 `web/js/arena-idle.js:9-218@391` は「arena-idle.js の 9〜218 行目が、元の 391 行目から始まる 210 行と同じはず」という意味。
@@ -32,13 +32,47 @@ metadata:
    - `LF` と `CR`: 行の数と、CR 付きの行の数（移し先 / 元）。違うと `<- differs`。
    - `\u lines`: `\u` の書き方がある行。`//u lines`: `\u` がコメントの `//u` に変わった行。数が違うと `<- count differs`。
    - 最後に全部の範囲の表と、`ok: ... (move only)` か `FAIL: ...`。
+5. 全部の行がずれて違うとき（最初の行から違う）は、元の開始行の取り違えが多い。`@auto` で開始行を出し直す。
+
+## B. 段全体を前後で比べる（stage-check と lp-load）
+
+1. 作業場所（scratch）に2つのコピーを作る。リポジトリの中には作らない。
+   - 前: その段の前のコミットを取り出す。`git archive <段の前のコミット> server web scripts package.json | tar -x -C <scratch>/a3-before`
+   - 後: 前のコピーを丸ごと複製し、その段で変えたファイル（元のファイルと新しいファイル）だけを作業ツリーから上書きする。ほかのセッションの変更が混ざらない。
+2. stage-check を、リポジトリのフォルダで流す。`--rev` には分割を始める前のコミットを渡す（arena.js なら `805cbde~1`。HEAD だけを前にすると、コミット済みの mixin の段のメソッドが「new」と出るため）。
+
+   ```
+   node scripts/stage-check.mjs --before <scratch>/a3-before --after <scratch>/a3-after \
+     --file web/js/arena.js --rev 805cbde~1 --out <scratch>/a3-stage
+   ```
+
+   - 新しいファイルは、前のコピーに無い `<名前>-*.js` を自分で探す。別の名前なら `--new web/js/a.js,web/js/b.js` で渡す。
+   - simulate は 1 コピーで約 1 分かかる。急ぐときだけ `--skip-sim`（報告では「simulate は流していない」と書く）。
+3. 表を読む。
+   - 1: `vs HEAD` は check 5（行が移っただけか）だけを見る。「method is new」の行は数えない。`vs <rev>` は全部の検査が ok で exit 0。
+   - 2: 未使用の import（unused）は 0 が目標。再エクスポート（re-exports）は数だけ記録する。
+   - 3: i18n-check と simulate が両方 exit 0。simulate の「never」（一度も呼ばれないメソッド）が増えていないか。`ReferenceError!` が出たら import の落とし。
+   - 4: max depth が増えたら FAIL。`new at depth` の行で、どのモジュールが深くなったかを見る。移すコードだけが import していたモジュールは、元のファイルに名前なしの import（`import './theater.js';`）を残すと深さが戻る。
+   - modulepreload が増えたら FAIL。計画どおり足さない。
+   - 各コマンドの全文は `--out` のフォルダの `.log` にある。
+4. 読み込み時間を、HTTP/1.1 と HTTP/2 で1回ずつ測る（ヘッドレスの Chrome / Edge と、使い捨てのテストサーバーを使う。ポート 3980 から。3939 は使わない）。
+
+   ```
+   node scripts/lp-load.mjs --rounds 9 before=<scratch>/a3-before after=<scratch>/a3-after
+   node scripts/lp-load.mjs --rounds 9 --h2 before=<scratch>/a3-before after=<scratch>/a3-after
+   ```
+
+   - 片道 100 ms・下り 10 Mbps・キャッシュなしが既定（8 節と同じ）。HTTP/2 は openssl で使い捨ての証明書を一時フォルダに作る。
+   - 同じ版どうしでも ±40 ms ほどぶれる。その中の差は「変わらない」と書く。
+   - `page error` の行が出たら、そのまま報告する。
 5. 報告する。
-   - 全部 ok（終了コード 0）なら「移動は元と同じ」と、表を付けて報告する。
-   - FAIL（終了コード 1）なら、範囲・違う行の数・`t:` と `s:` の行番号と中身をそのまま報告して止める。直さない。
-   - 全部の行がずれて違うとき（最初の行から違う）は、元の開始行の取り違えが多い。`@auto` で開始行を出し直してから報告する。
+   - stage-check の表と、lp-load の DOMContentLoaded・FCP・JS の数を「前 → 後」で並べる。docs/internal/split-plan.md の 8-4 節の表と同じ列（HTTP/1.1 前 → 後、HTTP/2 前 → 後、JS の数、モジュールの段）にする。
+   - FAIL（終了コード 1）なら、表の FAIL の行とログの該当行をそのまま書いて止める。直さない。
 
 ## してはいけないこと
 
 - 差を見つけても、移し先や元のファイルを書き換えない（報告だけ）。
-- `server/index.js` を node で import しない。このスクリプトはファイルを文字として読むだけ。
-- 結果のファイルを作るときは、リポジトリの中でなく作業場所（scratch）に置く。
+- `index.html` に `<link rel="modulepreload">` を足さない（8 節で測って、足さないと決めた）。
+- コピー・ログ・結果のファイルを、リポジトリの中に作らない。作業場所（scratch）に置く。
+- `server/index.js` を node で import しない。lp-load はリポジトリの scripts フォルダの lib にある testserver.mjs で、コピーの server/index.js を別のプロセスとして起こし、終わったら覚えた PID だけを止める。
+- ポート 3939 を使わない（lp-load の `--port` は 3939 に重ならないようにする）。
