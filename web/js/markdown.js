@@ -1,9 +1,10 @@
 // The LOG's Markdown (transcript.js): a small, safe subset. Everything is escaped first; only these come back as
 // HTML: code blocks (```), headings (# … ####), lists (- * 1., nested, task boxes - [ ] / - [x]), tables (GFM: a row of cells, then a row of dashes),
-// paragraphs, maths (LaTeX, below), and inline code, bold, italic, http(s) links (below) and a picture's name. No raw
-// HTML (a <br> in a table cell is the one exception: tables cannot hold a line break otherwise).
+// quotes (lines starting with ">", below), paragraphs, maths (LaTeX, below), and inline code, bold, italic,
+// http(s) links (below) and a picture's name. No raw HTML (a <br> in a table cell is the one exception: tables
+// cannot hold a line break otherwise).
 // It is called again and again while the text streams in: a table shows once its row of dashes is complete, a
-// formula once its closing delimiter has come. A code block has a COPY button (below).
+// formula once its closing delimiter has come. A code block and a quote have a COPY button (below).
 import { ic } from './icons.js';
 import { t } from './i18n.js';
 
@@ -308,7 +309,8 @@ const itemHtml = (it) => {
 };
 const listHtml = (L) => `<${L.tag}${L.tag === 'ol' && L.start !== 1 ? ` start="${L.start}"` : ''}>${L.items.map(itemHtml).join('')}</${L.tag}>`;
 
-export function renderMarkdown(src) {
+// opts.inQuote: the text inside a quote (quoteHtml): a quote in it has no COPY button of its own
+export function renderMarkdown(src, opts = {}) {
   const out = [];
   let para = [];
   // the open lists, outermost first: { tag, indent, start, items: [{ lines, kids }] }
@@ -360,6 +362,23 @@ export function renderMarkdown(src) {
       flushPara();
       flushList();
       code = { lang: fence[1] || '', lines: [] };
+      continue;
+    }
+    const q = line.match(QUOTE);
+    if (q) {
+      flushPara();
+      // the quote: this line and the lines right after it that start with ">" too (a blank line ends it)
+      let j = i;
+      while (j < lines.length && QUOTE.test(lines[j])) j++;
+      const html = quoteHtml(lines.slice(i, j), !!opts.inQuote);
+      const top = stack[stack.length - 1];
+      // indented under an open list's item: the quote is part of that item, after its text so far
+      if (top && top.items.length && indentOf(q[1]) > top.indent) top.items[top.items.length - 1].lines.push({ html });
+      else {
+        flushList();
+        out.push(html);
+      }
+      i = j - 1;
       continue;
     }
     const h = line.match(/^(#{1,4})\s+(.*)/);
@@ -420,6 +439,98 @@ export function renderMarkdown(src) {
   return out.join('');
 }
 
+// ── quotes ──
+// Lines that start with ">" (after any indent), one after another, are one quote; a blank line ends it. The ">" and
+// one space after it are taken off and the rest is Markdown again (paragraphs, lists, code, links, maths). A line
+// that is only ">" is a blank line inside the quote: it starts a new paragraph. ">>" is a quote inside the quote.
+// A ">" inside a code block is code, not a quote. A quote has a COPY button like a code block's (below); a quote
+// inside it has none of its own.
+const QUOTE = /^(\s*)>/;
+const unquote = (line) => line.replace(/^\s*> ?/, '');
+
+function quoteHtml(lines, inner) {
+  const body = renderMarkdown(lines.map(unquote).join('\n'), { inQuote: true });
+  if (inner) return `<blockquote>${body}</blockquote>`;
+  listenCopy();
+  const text = quoteCopyText(lines);
+  return `<div class="md-quote" data-copy="${esc(text)}"><blockquote>${body}</blockquote><div class="md-code-bar">${copyButton(text, 'tr.quote.copyAria')}</div></div>`;
+}
+
+// What COPY on a quote puts on the clipboard: its words ready to paste as they are (an X post, a mail). No ">" at
+// the start of any line (at every depth). Bold, italic and inline code lose their marks (** * `), a heading its
+// "#", a picture's name is its alt text, "[text](url)" is "text (url)" (the URL alone when the text is the URL).
+// A list keeps its numbers and bullets ("* a" becomes "- a"). The ``` lines of a code block are left out and its
+// lines stay as they are. Paragraphs, and a quote inside the quote, are one blank line apart; there is no blank
+// line at the start or the end.
+// lines: the quote's lines as written, ">" included
+export function quoteCopyText(lines) {
+  const out = [];
+  for (const line of copyLines(lines.map(unquote))) {
+    if (line) out.push(line);
+    else if (out.length && out[out.length - 1]) out.push('');
+  }
+  while (out.length && !out[out.length - 1]) out.pop();
+  return out.join('\n');
+}
+// lines with one ">" already taken off → the lines to copy ('' between paragraphs)
+function copyLines(lines) {
+  const out = [];
+  let inCode = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (inCode) {
+      if (/^```/.test(line)) inCode = false;
+      else out.push(line.trimEnd());
+      continue;
+    }
+    if (/^```/.test(line)) {
+      inCode = true;
+      continue;
+    }
+    if (QUOTE.test(line)) {
+      let j = i;
+      while (j < lines.length && QUOTE.test(lines[j])) j++;
+      out.push('', ...copyLines(lines.slice(i, j).map(unquote)), '');
+      i = j - 1;
+      continue;
+    }
+    out.push(plainLine(line));
+  }
+  return out;
+}
+function plainLine(line) {
+  if (!line.trim()) return '';
+  const h = line.match(/^(#{1,4})\s+(.*)/);
+  if (h) return plainInline(h[2]).trim();
+  const li = line.match(LIST_ITEM);
+  if (li) return `${li[1]}${li[2] ? '-' : `${li[3]}.`} ${plainInline(li[4])}`.trimEnd();
+  return plainInline(line).trim();
+}
+const plainEmphasis = (s) => s.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1$2');
+// one line without its inline marks: what inline() would show, as text. Code spans, links and URLs are held out of
+// the bold / italic rule (a URL may have "*" and "_" of its own), as in inline()
+function plainInline(s) {
+  const held = [];
+  const hold = (text) => `${H0}${held.push(text) - 1}${H1}`;
+  let t = String(s).replace(HELD_ALL, '');
+  t = t.replace(/`([^`]+)`/g, (_, code) => hold(code));
+  t = t.replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g, (_, alt, src) => hold(alt || src.split(/[\\/]/).pop()));
+  t = t.replace(MD_LINK, (m, text, url) => {
+    if (!hostOk(url)) return m;
+    const words = plainEmphasis(text).trim();
+    return hold(!words || words === url ? url : `${words} (${url})`);
+  });
+  t = t.replace(ANGLE_LINK, (m, url) => (hostOk(url) ? hold(url) : m));
+  t = t.replace(BARE_URL, (m) => {
+    const u = cleanUrl(m);
+    return hostOk(u) ? hold(u) + m.slice(u.length) : m;
+  });
+  t = plainEmphasis(t);
+  // a held piece may hold another (a code span in a link's text)
+  for (let n = 0; n < 3 && HELD.test(t); n++) t = t.replace(HELD_REF, (_, k) => held[k]);
+  return t;
+}
+
 // ── code blocks: the COPY button ──
 // Every code block gets its language and a COPY button over its top right corner, in a band of its own above the
 // first line (style.css), outside the <pre> so they stay put when the code scrolls sideways. The button copies the
@@ -433,11 +544,15 @@ let lastCopy = null; // { text, state: 'ok' | 'fail', until }
 let listening = false;
 
 const copyLabel = (state) => t(state === 'ok' ? 'tr.code.copied' : state === 'fail' ? 'tr.code.copyFail' : 'tr.code.copy');
+// the COPY button of a code block or a quote (quoteHtml); text: what it copies
+function copyButton(text, ariaKey) {
+  const state = lastCopy && lastCopy.text === text && Date.now() < lastCopy.until ? lastCopy.state : '';
+  return `<button type="button" class="md-copy${state ? ` ${state}` : ''}" aria-label="${esc(t(ariaKey))}">${esc(copyLabel(state))}</button>`;
+}
 function codeHtml(lang, lines, open) {
   listenCopy();
   const text = lines.join('\n');
-  const state = lastCopy && lastCopy.text === text && Date.now() < lastCopy.until ? lastCopy.state : '';
-  const bar = `<div class="md-code-bar">${lang ? `<span class="md-code-lang">${esc(lang)}</span>` : ''}<button type="button" class="md-copy${state ? ` ${state}` : ''}" aria-label="${esc(t('tr.code.copyAria'))}">${esc(copyLabel(state))}</button></div>`;
+  const bar = `<div class="md-code-bar">${lang ? `<span class="md-code-lang">${esc(lang)}</span>` : ''}${copyButton(text, 'tr.code.copyAria')}</div>`;
   return `<div class="md-code${open ? ' open' : ''}"><pre data-lang="${esc(lang)}"${open ? ' class="open"' : ''}><code>${esc(text)}</code></pre>${bar}</div>`;
 }
 
@@ -454,18 +569,23 @@ const paintCopy = (btn, state) => {
   btn.classList.remove('ok', 'fail');
   if (state) btn.classList.add(state);
   btn.textContent = copyLabel(state);
-  btn.title = state === 'fail' ? t('tr.code.copySelected') : '';
+  const quote = !btn.closest('.md-code') && btn.closest('.md-quote');
+  btn.title = state === 'fail' ? t(quote ? 'tr.quote.copySelected' : 'tr.code.copySelected') : '';
 };
 
+// a code block's button copies its code as it came; a quote's copies quoteCopyText (kept in data-copy)
 async function copyCode(btn) {
-  const code = btn.closest('.md-code') && btn.closest('.md-code').querySelector('pre > code');
-  if (!code) return;
-  const text = code.textContent;
+  const box = btn.closest('.md-code, .md-quote');
+  if (!box) return;
+  const quote = box.classList.contains('md-quote');
+  const node = box.querySelector(quote ? 'blockquote' : 'pre > code');
+  if (!node) return;
+  const text = quote ? box.dataset.copy || '' : node.textContent;
   const ok = await copyText(text);
-  // nothing reached the clipboard: the code is selected instead, for Ctrl+C or the long-press menu
+  // nothing reached the clipboard: the code (the quote) is selected instead, for Ctrl+C or the long-press menu
   if (!ok) {
     const r = document.createRange();
-    r.selectNodeContents(code);
+    r.selectNodeContents(node);
     const sel = document.getSelection();
     sel.removeAllRanges();
     sel.addRange(r);

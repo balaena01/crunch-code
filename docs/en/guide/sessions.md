@@ -2,7 +2,7 @@
 
 # Sessions and AI settings
 
-New sessions, models and providers (OPTIONS → MODELS), the linked harnesses (Claude Code, Codex, Grok Build, Gemini CLI), what the AI reads, moving between sessions and their states, OPTIONS, the screen language, input, making characters, images in the LOG, links in the LOG, code blocks in the LOG, and maths in the LOG. Contents: [README.md](README.md).
+New sessions, models and providers (OPTIONS → MODELS), the linked harnesses (Claude Code, Codex, Grok Build, Gemini CLI), what the AI reads, moving between sessions and their states, OPTIONS, the screen language, input, making characters, images in the LOG, links in the LOG, code blocks in the LOG, quotes in the LOG, and maths in the LOG. Contents: [README.md](README.md).
 
 ## New sessions: pick a working folder and a model
 
@@ -209,7 +209,7 @@ Sessions run on the server. Switch tabs or close the browser, and the sessions i
 - A long session shows only its newest 3 turns when opened. Scroll up and the earlier log loads 3 turns at a time (the place you were reading does not move).
 - Inside one turn too, only the newest 40 items (tools, text, thinking, approvals and so on) show. Earlier ones are folded into "+ Show the work so far (116 more, 40 at a time)" above the turn. Press it, or scroll up to it, and 40 more show at a time. A running turn works the same (while you read above, what you read is not folded; back at the bottom, it folds).
 - A tool line that changed a file (Edit, Write, MultiEdit, edit_file, a Codex patch and so on) gets "± DIFF". Press it to open the DIFF, which shows the changed lines with "−" (removed lines, a dotted line on the left) and "+" (added lines, a solid line on the left). On a computer it comes in from the side, in the place of the right column (the ARENA and the QUEST LOG); on a phone it moves to the STATUS page and shows there. ✕, Esc or the phone's "back" closes it (on a phone you go back to the page you opened it from). While it is open, the ARENA is not drawn. It closes when a BOSS shows and when you switch to another session. Edit shows only the replaced part, with no line numbers of the file; Write keeps no earlier content, so it shows all the new content as "+". It shows 400 lines at a time.
-- The format of the AI's text: headings, bold and italic, code, tables, lists. Lists nest by indent, and numbers start from the number written (with small items or blank lines between, `2.` stays 2). `- [ ]` and `- [x]` become square boxes, and the `[x]` box gets a check mark.
+- The format of the AI's text: headings, bold and italic, code, tables, lists, quotes (a `>` at the start of a line; [Quotes in the LOG](#quotes-in-the-log-copy)). Lists nest by indent, and numbers start from the number written (with small items or blank lines between, `2.` stays 2). `- [ ]` and `- [x]` become square boxes, and the `[x]` box gets a check mark.
 - While you are at the bottom, the LOG follows new lines. When you scroll up yourself, it stops following. If new lines come after that, "▼ NEWEST" shows under the LOG (press it to go back to the bottom and follow again). Scrolling back down to the bottom yourself also makes it follow again.
 - **Width of the LOG and the right column** (a computer only): drag the thin line between the LOG and the right column (ARENA, QUEST LOG) to change the right column's width. While you drag, only the line moves; the width changes when you let go (Esc cancels). A double-click brings back the default width. With the keyboard, `Tab` to the line: `←` makes the right column wider and `→` narrower (24 px a press, 96 px with `Shift`), `Enter` brings back the default. The right column is never narrower than 300 px, nor the LOG than 360 px. The right column can take up to 60 % of the row. The width is kept per browser; when the window gets narrower, it shrinks to keep both minimums.
 - The QUEST LOG keeps up to 2000 lines on the page (beyond that, the oldest lines go). It shows the newest 120 lines; scroll up to add 120 older lines at a time. While you scroll up yourself, new lines do not move it to the bottom.
@@ -319,6 +319,23 @@ A code block in a reply (the part between ``` lines) has a COPY button at its to
 - On a computer the button lights up when the mouse is on the block. On a phone it is always there, big enough for a finger.
 - A block still coming in (its closing ``` has not arrived yet) has the button too: it copies what has come so far. Its place is kept from the start, so the block does not move when it closes.
 - Inline code (`` `…` ``) has no button.
+
+## Quotes in the LOG (COPY)
+
+In a reply, lines that start with `>` are a quote. It has a thin line on its left, and its text is a little dimmer. GameMaster's chat has it too.
+
+- What is a quote: lines that start with `>`, one after another (the one space after `>` is dropped). A blank line ends the quote.
+- Inside it you can write paragraphs, lists, bold, code, links and maths. A line that is only `>` starts a new paragraph inside the quote. `>>` is a quote inside the quote.
+- What is not a quote: a `>` inside a code block (```), and a `>` in the middle of a line.
+- A quote has a COPY button at its top right. It looks and works like a code block's button. A quote inside a quote has no button of its own.
+- **The text COPY gives**: ready to paste as it is, into an X post for example.
+  - The `>` at the start of each line is removed, at every depth.
+  - The marks of bold, italic and inline code (`**`, `*`, `` ` ``) and the `#` of a heading are removed.
+  - `[text](https://…)` becomes "text (https://…)". When the text is the URL, it becomes the URL alone. A picture becomes its alt text.
+  - List marks stay (`- ` and numbers such as `1.`; `* ` becomes `- `).
+  - Paragraphs, and a quote inside the quote, are one blank line apart. There is no blank line at the start or the end. Spaces at the end of a line are removed.
+  - A code block inside the quote is copied as it is, without its ``` lines.
+- While the text is still coming in, the quote's box and its button show from the first `>` line, and they do not move.
 
 ## Maths in the LOG
 
