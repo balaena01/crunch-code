@@ -9,14 +9,21 @@
 //
 // The files after the split: the file itself, the new files named <name>-*.js beside it, the new files it imports
 // (and the new files those import), and --into. "New" = not in the commit given by --rev.
-// Checks (FAIL → exit 1):
+// The parts that commit already had: the classes the file before adds with mixin(Target, ...Sources), read from the
+// same commit. An earlier stage's parts count on both sides of 3 and 5, so each stage compares against HEAD.
+// Checks (FAIL → exit 1, warn → exit 0):
 //   1. every top-level name of the file before has a home after (declared at the top of one of the files)
 //   2. no file after uses a name of the file before (its top-level names and its imports) without declaring or
 //      importing it; every import from a local file names something that file exports
-//   3. each class before has the same methods after, counting the classes added with mixin(Target, ...Sources)
+//   3. each class before has the same methods after, counting the classes added with mixin(Target, ...Sources),
+//      before and after
 //   4. the file exports, after, everything it exported before
-//   5. --moved: the lines that left the file are the lines that arrived (indentation, "export ", comments, blank
-//      lines, import/export/mixin statements and the wrapper lines of a mixin class do not count)
+//   5. --moved: the lines that left the file (and the parts the commit already had) are the lines that arrived
+//      (indentation, "export ", comments, blank lines, import/export/mixin statements and the wrapper lines of a mixin
+//      class do not count)
+//   6. a file of a page (an index.html in a folder above it): the page's module depth, the number of imports the
+//      browser follows one after another from the page's <script type="module"> before it has every module. A warn
+//      when it grows (one more round trip on a slow line: HTTP/2 at 100 ms took 130 ms longer in stage A3)
 // The parse is a tokenizer with scopes, not a full parser: a name declared inside a function counts for that function
 // and the blocks in it; `var` is taken as block-scoped. It errs on the side of reporting less, never more.
 import fs from 'node:fs';
@@ -607,6 +614,40 @@ export function analyze(src) {
   return { top, imports, exports, stars, uses, classes, mixins, glueLines, unresolved };
 }
 
+// the modules a module loads before it runs, as written: import … from 'x', import 'x' (no names), export … from 'x'.
+// Not import('x'): that one is loaded later, when it runs
+export function moduleSpecs(src) {
+  const T = tokenize(src);
+  const out = [];
+  const str = (j) => (T[j] && T[j].t === 'str' ? T[j].v : null);
+  const isP = (j, v) => !!T[j] && T[j].t === 'p' && T[j].v === v;
+  for (let k = 0; k < T.length; k++) {
+    const x = T[k];
+    if (x.t !== 'kw' || (x.v !== 'import' && x.v !== 'export')) continue;
+    if (isP(k - 1, '.') || isP(k - 1, '?.')) continue; // a property named import
+    let j = k + 1;
+    if (x.v === 'import') {
+      if (isP(j, '(') || isP(j, '.')) continue; // import(...) and import.meta
+      if (str(j) != null) {
+        out.push(str(j));
+        continue;
+      }
+    } else if (!isP(j, '{') && !isP(j, '*')) continue; // export const / function / class / default: loads nothing
+    // the list up to `from 'x'`: names, commas, `as`, `*`, a { … } group
+    for (let d = 0; j < T.length; j++) {
+      const y = T[j];
+      if (isP(j, '{')) d++;
+      else if (isP(j, '}')) d--;
+      else if (d > 0) continue;
+      else if (y.t === 'id' && y.v === 'from' && str(j + 1) != null) {
+        out.push(str(j + 1));
+        break;
+      } else if (!(y.t === 'id' || isP(j, ',') || isP(j, '*'))) break;
+    }
+  }
+  return out;
+}
+
 // ── the check ─────────────────────────────────────────────────────────
 function parseArgs(argv) {
   const o = { rev: 'HEAD', into: [], moved: false, verbose: false, root: REPO, file: null, free: null };
@@ -663,6 +704,27 @@ function main() {
     console.log(`FAIL ${rel} is not in ${o.rev}`);
     process.exit(1);
   }
+  // files of the commit, many at once (one git process): path → text, or null when the commit has no such file
+  const revFiles = (paths) => {
+    const out = new Map();
+    if (!paths.length) return out;
+    const buf = execFileSync('git', ['cat-file', '--batch'], { cwd: REPO, input: paths.map((p) => `${o.rev}:${p}\n`).join(''), stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
+    let i = 0;
+    for (const p of paths) {
+      const nl = buf.indexOf(10, i);
+      const head = buf.toString('utf8', i, nl < 0 ? buf.length : nl);
+      i = nl + 1;
+      const m = /^\S+ (\S+) (\d+)$/.exec(head); // "<sha> blob <size>", or "<name> missing"
+      if (!m) {
+        out.set(p, null);
+        continue;
+      }
+      const size = Number(m[2]);
+      out.set(p, m[1] === 'blob' ? buf.toString('utf8', i, i + size) : null);
+      i += size + 1;
+    }
+    return out;
+  };
   const known = new Map();
   const isNew = (r) => {
     if (!known.has(r)) {
@@ -729,6 +791,27 @@ function main() {
     return false;
   });
   const before = analyze(beforeSrc);
+  // the parts the commit already had: the classes the file before adds with mixin(), from a local file it imports
+  const revParts = []; // { target, cls, file, src, a }
+  {
+    const want = [];
+    for (const mx of before.mixins) {
+      for (const s of mx.sources) {
+        const im = before.imports.get(s);
+        const file = im && !before.classes.has(s) ? resolveSpec(rel, im.from) : null;
+        if (file) want.push({ target: mx.target, cls: im.name, file });
+      }
+    }
+    const texts = revFiles([...new Set(want.map((w) => w.file))]);
+    const analyzed = new Map();
+    for (const w of want) {
+      const src = texts.get(w.file);
+      if (src == null) continue;
+      if (!analyzed.has(w.file)) analyzed.set(w.file, analyze(src));
+      const a = analyzed.get(w.file);
+      if (a.classes.has(w.cls)) revParts.push({ ...w, src, a });
+    }
+  }
   let fails = 0;
   let warns = 0;
   const fail = (s) => {
@@ -844,15 +927,23 @@ function main() {
         }
       }
     }
-    const was = [...crec.methods.keys()];
+    // before: the class's own methods and those of the parts the commit already had
+    const wasAt = new Map(); // method → where it was
+    for (const [m, l] of crec.methods) wasAt.set(m, `line ${l} of ${rel}`);
+    const revSources = [];
+    for (const part of revParts.filter((p) => p.target === cn)) {
+      revSources.push(`${part.cls} (${part.file})`);
+      for (const m of part.a.classes.get(part.cls).methods.keys()) if (m !== 'constructor' && !wasAt.has(m)) wasAt.set(m, `${part.file} ${part.cls}`);
+    }
+    const was = [...wasAt.keys()];
     const gone = was.filter((m) => !have.has(m));
-    const extra = [...have.keys()].filter((m) => !crec.methods.has(m));
+    const extra = [...have.keys()].filter((m) => !wasAt.has(m));
     const twice = [...have.entries()].filter(([, w]) => w.length > 1);
-    for (const m of gone) fail(`class ${cn}: method ${m} (line ${crec.methods.get(m)} before) is in no class after`);
+    for (const m of gone) fail(`class ${cn}: method ${m} (${wasAt.get(m)} before) is in no class after`);
     for (const m of extra) fail(`class ${cn}: method ${m} is new (${have.get(m).join(', ')}): a split only moves methods`);
     for (const [m, w] of twice) fail(`class ${cn}: method ${m} is in ${w.length} places (${w.join(', ')}): mixin would refuse it`);
     methodFails += gone.length + extra.length + twice.length;
-    if (!gone.length && !extra.length && !twice.length) console.log(`ok   3. class ${cn}: ${was.length} methods before, the same ${have.size} after${sourcesUsed.length ? ` (with ${sourcesUsed.join(', ')})` : ''}`);
+    if (!gone.length && !extra.length && !twice.length) console.log(`ok   3. class ${cn}: ${was.length} methods before${revSources.length ? ` (with ${revSources.length} part(s) ${o.rev} already had)` : ''}, the same ${have.size} after${sourcesUsed.length ? ` (with ${sourcesUsed.join(', ')})` : ''}`);
   }
   if (!before.classes.size) console.log(`ok   3. ${rel} has no class`);
 
@@ -866,17 +957,17 @@ function main() {
   if (o.moved) {
     // the lines that count: code, without indentation and a leading "export " (moving a constant to a shared file
     // exports it), not import/export-list/mixin statements, not the first and last line of a class used in a mixin
-    const countLines = (src, a, wrappers) => {
-      const out = new Map();
+    // text of a line → where it is (file:line); into: a map to add to
+    const countLines = (src, a, wrappers, file, into = new Map()) => {
       src.split(/\r?\n/).forEach((l, i) => {
         const ln = i + 1;
         if (a.glueLines.has(ln) || wrappers.has(ln)) return;
         let s = l.trim();
         if (!s || s.startsWith('//') || s.startsWith('*') || s.startsWith('/*')) return;
         s = s.replace(/^export\s+(?!default\b)/, '');
-        out.set(s, [...(out.get(s) || []), ln]);
+        into.set(s, [...(into.get(s) || []), `${file}:${ln}`]);
       });
-      return out;
+      return into;
     };
     const wrapperLines = (r, a) => {
       const set = new Set();
@@ -890,8 +981,23 @@ function main() {
       }
       return set;
     };
-    const B = countLines(beforeSrc, before, new Set());
-    let sides = files.map((r) => ({ r, m: countLines(parse(r).src, parse(r).a, wrapperLines(r, parse(r).a)) }));
+    const B = countLines(beforeSrc, before, new Set(), rel);
+    // the parts the commit already had: before as in the commit, after as in the folder (a stage may move lines into
+    // one, and must not change one otherwise)
+    const partFiles = [...new Set(revParts.map((p) => p.file))].filter((f) => !files.includes(f));
+    for (const f of partFiles) {
+      const p = revParts.find((x) => x.file === f);
+      const wraps = new Set();
+      for (const x of revParts.filter((y) => y.file === f)) {
+        const c = x.a.classes.get(x.cls);
+        wraps.add(c.line);
+        wraps.add(c.end);
+      }
+      countLines(p.src, p.a, wraps, f, B);
+    }
+    const afterFiles = [...files, ...partFiles.filter((f) => parse(f))];
+    for (const f of partFiles) if (!parse(f)) console.log(`       ${f} (a part ${o.rev} had) is gone from the folder: its lines count as gone`);
+    let sides = afterFiles.map((r) => ({ r, m: countLines(parse(r).src, parse(r).a, wrapperLines(r, parse(r).a), r) }));
     const total = (m) => [...m.values()].reduce((n, v) => n + v.length, 0);
     // a new file with no line of the file before is a new helper (mixin.js), not moved code: named, not counted
     // (only lines with a name in them compare: "}" and "return;" are in every file)
@@ -900,23 +1006,102 @@ function main() {
     for (const { r, m } of helpers) warn(`${r} is a new file with no line of ${rel} (${total(m)} lines of new code, not counted as moved): look at it yourself`);
     sides = sides.filter((s) => !helpers.includes(s));
     const A = new Map();
-    for (const { r, m } of sides) for (const [s, lns] of m) A.set(s, [...(A.get(s) || []), ...lns.map((l) => `${r}:${l}`)]);
+    for (const { m } of sides) for (const [s, at] of m) A.set(s, [...(A.get(s) || []), ...at]);
     const goneLines = [];
     const newLines = [];
-    for (const [s, lns] of B) {
+    for (const [s, at] of B) {
       const k = (A.get(s) || []).length;
-      if (lns.length > k) goneLines.push(...lns.slice(k).map((l) => `- ${rel}:${l} ${s}`));
+      if (at.length > k) goneLines.push(...at.slice(k).map((w) => `- ${w} ${s}`));
     }
     for (const [s, where] of A) {
       const k = (B.get(s) || []).length;
       if (where.length > k) newLines.push(...where.slice(k).map((w) => `+ ${w} ${s}`));
     }
     const changed = goneLines.length + newLines.length;
-    if (!changed) console.log(`ok   5. lines only moved: ${total(B)} lines of code before, the same ${total(A)} after (import/export/mixin statements, "export ", comments and mixin class wrappers not counted)`);
+    if (!changed) console.log(`ok   5. lines only moved: ${total(B)} lines of code before, the same ${total(A)} after${partFiles.length ? ` (with ${partFiles.length} part file(s) ${o.rev} already had)` : ''} (import/export/mixin statements, "export ", comments and mixin class wrappers not counted)`);
     else {
       fail(`5. ${changed} line(s) changed, not moved (${goneLines.length} only before, ${newLines.length} only after):`);
       for (const s of [...goneLines, ...newLines].slice(0, 40)) console.log(`       ${s.slice(0, 160)}`);
       if (changed > 40) console.log(`       … and ${changed - 40} more`);
+    }
+  }
+
+  // 6. the page's module depth (a file of a page only: an index.html in a folder above it)
+  {
+    let pageDir = null;
+    for (let d = path.posix.dirname(rel); d && d !== '.'; ) {
+      if (fs.existsSync(path.join(o.root, d, 'index.html'))) {
+        pageDir = d;
+        break;
+      }
+      const up = path.posix.dirname(d);
+      if (up === d) break;
+      d = up;
+    }
+    // a module path as the browser asks for it: /x is from the page's folder, ./x from the module's own
+    const resolveModule = (fromRel, spec) => {
+      const s = String(spec).replace(/[?#].*$/, '');
+      if (s.startsWith('/')) return posix(path.posix.join(pageDir, s));
+      return s.startsWith('.') ? posix(path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), s))) : null;
+    };
+    // the module scripts of the page's .html files
+    const entriesOf = (read) => {
+      const htmls = fs.existsSync(path.join(o.root, pageDir)) ? fs.readdirSync(path.join(o.root, pageDir)).filter((f) => f.endsWith('.html')).map((f) => `${pageDir}/${f}`) : [];
+      const texts = read(htmls);
+      const out = [];
+      for (const h of htmls) {
+        for (const m of String(texts.get(h) || '').matchAll(/<script\b([^>]*)>/gi)) {
+          const src = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(m[1]);
+          if (/\btype\s*=\s*["']?module\b/i.test(m[1]) && src && !/^[a-z]+:/i.test(src[1])) out.push(resolveModule(h, src[1]));
+        }
+      }
+      return [...new Set(out)];
+    };
+    // breadth first from the entries: module → { depth, from } (from: the module that found it first)
+    const graph = (entries, read) => {
+      const info = new Map();
+      let level = entries.map((r) => ({ r, from: null }));
+      for (let depth = 1; level.length && depth < 100; depth++) {
+        const fresh = level.filter((x, i) => !info.has(x.r) && level.findIndex((y) => y.r === x.r) === i);
+        const texts = read(fresh.map((x) => x.r));
+        const next = [];
+        for (const { r, from } of fresh) {
+          const src = texts.get(r);
+          if (src == null) continue;
+          info.set(r, { depth, from });
+          for (const spec of moduleSpecs(src)) {
+            const t = resolveModule(r, spec);
+            if (t && !info.has(t)) next.push({ r: t, from: r });
+          }
+        }
+        level = next;
+      }
+      return info;
+    };
+    const chain = (g, r) => {
+      const out = [];
+      for (let x = r; x && out.length < 100; x = g.get(x).from) out.unshift(x);
+      return out.join(' → ');
+    };
+    const maxDepth = (g) => Math.max(0, ...[...g.values()].map((v) => v.depth));
+    if (!pageDir) console.log(`ok   6. ${rel} is not a file of a page (no index.html in a folder above it): module depth not checked`);
+    else {
+      const readNow = (paths) => new Map(paths.map((r) => [r, readAfter(r)]));
+      const eB = entriesOf(revFiles);
+      const eA = entriesOf(readNow);
+      const gB = graph(eB, revFiles);
+      const gA = graph(eA, readNow);
+      if (!gA.has(rel) && !gB.has(rel)) console.log(`ok   6. ${pageDir}/*.html does not load ${rel}: module depth not checked`);
+      else {
+        const dB = maxDepth(gB);
+        const dA = maxDepth(gA);
+        const later = [...gA].filter(([r, v]) => gB.has(r) && v.depth > gB.get(r).depth).map(([r, v]) => `${r} (${gB.get(r).depth} → ${v.depth})`);
+        if (dA > dB) {
+          warn(`6. the page's module depth grows from ${dB} to ${dA} (modules from ${eA.join(', ')}): the browser waits for one more file, one after another, before it has them all`);
+          for (const [r, v] of gA) if (v.depth > dB) console.log(`       depth ${v.depth}: ${chain(gA, r)}${gB.has(r) ? ` (depth ${gB.get(r).depth} before: ${chain(gB, r)})` : ''}`);
+          console.log(`       a module only the moved code imports: import it also from ${rel} without names (import './x.js';), so the browser finds it as early as before`);
+        } else console.log(`ok   6. the page's module depth: ${dB} before, ${dA} after (${gB.size} → ${gA.size} modules from ${eA.join(', ')})${later.length ? `; found later than before: ${later.slice(0, 6).join(', ')}${later.length > 6 ? ` and ${later.length - 6} more` : ''}` : ''}`);
+      }
     }
   }
 

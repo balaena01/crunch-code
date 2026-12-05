@@ -3,23 +3,29 @@
 // scripts/split-check.mjs --moved passes a correct split and fails a wrong one, and that the correct split still runs
 // scripts/simulate.js --coverage without a ReferenceError. The repository is never changed.
 //
-//   good  : the top-level code before the class -> <name>-common.js (exported), methods [--from, --to) -> <name>-think.js
-//           (class <Class>Think, added back with mixin(<Class>, <Class>Think))         expect split-check exit 0
-//   bad   : the same, but <name>-think.js does not import one name the moved methods use   expect exit 1
-//   extra : the same as good, plus one extra line inside a moved method (--moved must see it) expect exit 1
+// Each copy is the commit given by --rev (web/js, web/dev, web/vendor, web/index.html, scripts/simulate.js,
+// package.json, read with git), plus one split of it:
+//   good  : methods [--from, --to) -> <name>-selftest.js (class <Class>Selftest, added back with
+//           mixin(<Class>, <Class>Selftest)). When the file still has top-level code before the class (the shape before
+//           stage A1), that code -> <name>-common.js (exported), as stage A1 did                expect exit 0
+//   bad   : the same, but <name>-selftest.js does not import one name the moved methods use     expect exit 1
+//   extra : the same as good, plus one extra line inside a moved method (--moved must see it)   expect exit 1
+//   deep  : the same as good, plus a bare import of a new module in <name>-selftest.js: the page's module depth grows
+//           by one                                                                         expect exit 0 and "warn 6."
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 const HELP = `node scripts/selftest.mjs --out <scratch dir> [options]   (run from the repository folder)
   --out <dir>        where the copies go (required; outside the repository). Each variant: <dir>/<variant>/
   --file <path>      the file to split (default web/js/arena.js)
   --class <Name>     the class in it (default Arena)
-  --from <method>    first method moved out (default ensureThink)
-  --to <method>      first method that stays after the moved block (default ensureWrite)
-  --drop <name>      the import the bad variant leaves out (default: the first shared name the moved methods use)
-  --rev <commit>     the file before the split, as split-check compares against it (default HEAD)
-  --only good,bad    run only these variants (default good,bad,extra)
+  --from <method>    first method moved out (default spawn)
+  --to <method>      first method that stays after the moved block (default setDraft)
+  --drop <name>      the import the bad variant leaves out (default: the first name from a local file the moved methods use)
+  --rev <commit>     the commit the copies are made from, and that split-check compares against (default HEAD)
+  --only good,bad    run only these variants (default good,bad,extra,deep)
   --no-sim           do not run simulate.js --coverage on the good copy
   --verbose          print every line of split-check, not only ok / FAIL / warn
 Exit: 0 every result matched the expectation, 1 one did not, 2 wrong options or the file has no such anchors.`;
@@ -37,10 +43,10 @@ const REPO = process.cwd();
 const out = opt('--out');
 const FILE = opt('--file', 'web/js/arena.js').replace(/\\/g, '/');
 const CLS = opt('--class', 'Arena');
-const FROM = opt('--from', 'ensureThink');
-const TO = opt('--to', 'ensureWrite');
+const FROM = opt('--from', 'spawn');
+const TO = opt('--to', 'setDraft');
 const REV = opt('--rev', 'HEAD');
-const VARIANTS = opt('--only', 'good,bad,extra').split(',').filter(Boolean);
+const VARIANTS = opt('--only', 'good,bad,extra,deep').split(',').filter(Boolean);
 const SIM = !args.includes('--no-sim');
 const VERBOSE = args.includes('--verbose');
 const die = (m) => {
@@ -52,26 +58,80 @@ if (!fs.existsSync(path.join(REPO, 'scripts/split-check.mjs'))) die('run it from
 const outAbs = path.resolve(out);
 const rel = path.relative(REPO, outAbs);
 if (!rel.startsWith('..') && !path.isAbsolute(rel)) die('--out must be outside the repository');
-for (const v of VARIANTS) if (!['good', 'bad', 'extra'].includes(v)) die(`unknown variant ${v}`);
+for (const v of VARIANTS) if (!['good', 'bad', 'extra', 'deep'].includes(v)) die(`unknown variant ${v}`);
+const { analyze } = await import(pathToFileURL(path.join(REPO, 'scripts/split-check.mjs')).href);
+
+// the commit's files, read with git into <out>/_rev (one git process for the contents)
+const TREE = ['web/js', 'web/dev', 'web/vendor', 'web/index.html', 'scripts/simulate.js', 'package.json'];
+const revDir = path.join(outAbs, '_rev');
+{
+  const list = execFileSync('git', ['ls-tree', '-r', '--name-only', REV, '--', ...TREE], { cwd: REPO, encoding: 'utf8', maxBuffer: 64 << 20 }).split('\n').filter(Boolean);
+  if (!list.includes(FILE)) die(`${FILE} is not in ${REV}`);
+  const buf = execFileSync('git', ['cat-file', '--batch'], { cwd: REPO, input: list.map((p) => `${REV}:${p}\n`).join(''), maxBuffer: 1 << 30 });
+  fs.rmSync(revDir, { recursive: true, force: true });
+  let i = 0;
+  for (const p of list) {
+    const nl = buf.indexOf(10, i);
+    const m = /^\S+ blob (\d+)$/.exec(buf.toString('utf8', i, nl));
+    i = nl + 1;
+    if (!m) continue;
+    const size = Number(m[1]);
+    fs.mkdirSync(path.dirname(path.join(revDir, p)), { recursive: true });
+    fs.writeFileSync(path.join(revDir, p), buf.subarray(i, i + size));
+    i += size + 1;
+  }
+}
 
 const base = path.basename(FILE, '.js');
 const dir = path.posix.dirname(FILE);
-const src = execFileSync('git', ['show', `${REV}:${FILE}`], { cwd: REPO, encoding: 'utf8', maxBuffer: 64 << 20 }).split('\n');
-const lastImport = src.reduce((k, l, i) => (/^import /.test(l) ? i : k), -1);
+const srcText = fs.readFileSync(path.join(revDir, FILE), 'utf8');
+const src = srcText.split('\n');
+const A = analyze(srcText);
+const classAt = src.findIndex((l) => new RegExp(`^(?:export\\s+)?class ${CLS}\\b`).test(l));
+const anchor = (nm) => src.findIndex((l) => new RegExp(`^ {2}(?:async |static |get |set )?${nm}\\(`).test(l));
+const a = anchor(FROM);
+const b = anchor(TO);
+if (classAt < 0) die(`no "class ${CLS}" in ${FILE} at ${REV}`);
+if (a < 0 || b < 0 || b <= a) die(`methods ${FROM} .. ${TO} not found in this order in ${FILE} at ${REV} (pick others with --from / --to)`);
+const moved = src.slice(a, b);
+const movedText = moved.join('\n');
+const usedIn = (n, text) => new RegExp(`(?<![\\w$.])${n.replace(/\$/g, '\\$')}(?![\\w$])`).test(text);
+
+// the shape before stage A1: top-level code before the class goes to <name>-common.js, as A1 did
+const topNames = [...A.top.keys()].filter((n) => n !== CLS);
+const OLD = topNames.length > 0;
+const lastImport = src.reduce((k, l, i) => (i < classAt && /^import /.test(l) ? i : k), -1);
 const importLines = src.slice(0, lastImport + 1);
-const classAt = src.findIndex((l) => new RegExp(`^export class ${CLS}\\b`).test(l));
-const a = src.findIndex((l) => new RegExp(`^ {2}${FROM}\\(`).test(l));
-const b = src.findIndex((l) => new RegExp(`^ {2}${TO}\\(`).test(l));
-if (classAt < 0) die(`no "export class ${CLS}" in ${FILE}`);
-if (a < 0 || b < 0 || b <= a) die(`methods ${FROM} .. ${TO} not found in this order in ${FILE}`);
-const commonBody = src.slice(lastImport + 1, classAt);
+const commonBody = OLD ? src.slice(lastImport + 1, classAt) : [];
 const DECL = /^(?:export\s+)?(?:async\s+)?(?:function\*?|const|let|class)\s+([A-Za-z_$][\w$]*)/;
 const names = commonBody.map((l) => (l.match(DECL) || [])[1]).filter(Boolean);
 const exportedBefore = commonBody.filter((l) => /^export /.test(l)).map((l) => l.match(DECL)[1]);
-const thinkSrc = src.slice(a, b).join('\n');
-const used = names.filter((n) => new RegExp(`(?<![\\w$.])${n.replace(/\$/g, '\\$')}(?![\\w$])`).test(thinkSrc));
-const DROP = opt('--drop', used[0]);
-if (VARIANTS.includes('bad') && (!DROP || !used.includes(DROP))) die(`the moved methods use none of the shared names${DROP ? ` (or not ${DROP})` : ''}; pick other --from/--to`);
+// the names the moved methods use: top-level names (old shape) or imports of the file (today's shape)
+const usedTop = names.filter((n) => usedIn(n, movedText));
+const usedImports = [...A.imports.keys()].filter((n) => usedIn(n, movedText));
+const localImports = usedImports.filter((n) => String(A.imports.get(n).from || '').startsWith('.'));
+const DROP = opt('--drop', OLD ? usedTop[0] : localImports[0] || usedImports[0]);
+const dropOk = OLD ? usedTop.includes(DROP) : usedImports.includes(DROP);
+if (VARIANTS.includes('bad') && (!DROP || !dropOk)) die(`the moved methods use none of the shared names${DROP ? ` (or not ${DROP})` : ''}; pick other --from/--to`);
+
+// import statements for some imported names of the file, grouped by module
+const importsFor = (list) => {
+  const byFrom = new Map();
+  for (const n of list) {
+    const im = A.imports.get(n);
+    if (!byFrom.has(im.from)) byFrom.set(im.from, { def: null, ns: null, named: [] });
+    const g = byFrom.get(im.from);
+    if (im.name === 'default') g.def = n;
+    else if (im.name === '*') g.ns = n;
+    else g.named.push(im.name === n ? n : `${im.name} as ${n}`);
+  }
+  const outLines = [];
+  for (const [from, g] of byFrom) {
+    if (g.ns) outLines.push(`import ${g.def ? `${g.def}, ` : ''}* as ${g.ns} from '${from}';`);
+    if (g.named.length || (g.def && !g.ns)) outLines.push(`import ${[g.def && !g.ns ? g.def : '', g.named.length ? `{ ${g.named.join(', ')} }` : ''].filter(Boolean).join(', ')} from '${from}';`);
+  }
+  return outLines;
+};
 
 const MIXIN = [
   '// copy the methods of each source class onto the target class (refuses a name the target has already)',
@@ -91,50 +151,54 @@ const MIXIN = [
 function build(variant) {
   const root = path.join(outAbs, variant);
   fs.rmSync(root, { recursive: true, force: true });
-  for (const d of ['web/js', 'web/dev', 'web/vendor']) if (fs.existsSync(path.join(REPO, d))) fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
-  fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
-  fs.copyFileSync(path.join(REPO, 'scripts/simulate.js'), path.join(root, 'scripts/simulate.js'));
-  fs.copyFileSync(path.join(REPO, 'package.json'), path.join(root, 'package.json'));
-  fs.mkdirSync(path.join(root, dir), { recursive: true });
+  fs.cpSync(revDir, root, { recursive: true });
   const at = (f) => path.join(root, dir, f);
-
-  const common = [...importLines, ...commonBody.map((l) => (DECL.test(l) && !/^export /.test(l) ? `export ${l}` : l))];
-  fs.writeFileSync(at(`${base}-common.js`), `${common.join('\n')}\n`);
-  let think = src.slice(a, b);
-  if (variant === 'extra') think = [think[0], '    void 0;', ...think.slice(1)];
-  const thinkNames = variant === 'bad' ? names.filter((n) => n !== DROP) : names;
-  fs.writeFileSync(
-    at(`${base}-think.js`),
-    [...importLines, `import { ${thinkNames.join(', ')} } from './${base}-common.js';`, '', `export class ${CLS}Think {`, ...think, '}', ''].join('\n'),
-  );
-  if (!fs.existsSync(at('mixin.js'))) fs.writeFileSync(at('mixin.js'), MIXIN);
-  const main = [
-    ...importLines,
-    `import { ${names.join(', ')} } from './${base}-common.js';`,
-    ...(exportedBefore.length ? [`export { ${exportedBefore.join(', ')} } from './${base}-common.js';`] : []),
-    "import { mixin } from './mixin.js';",
-    `import { ${CLS}Think } from './${base}-think.js';`,
-    '',
-    ...src.slice(classAt, a),
-    ...src.slice(b),
-  ];
+  const PART = `${CLS}Selftest`;
+  let body = moved;
+  if (variant === 'extra') body = [body[0], '    void 0;', ...body.slice(1)];
+  const leaf = variant === 'deep' ? ["import './selftest-leaf.js';"] : [];
+  if (variant === 'deep') fs.writeFileSync(at('selftest-leaf.js'), 'export const SELFTEST_LEAF = 1;\n');
+  const hasMixin = A.imports.has('mixin');
+  if (!hasMixin && !fs.existsSync(at('mixin.js'))) fs.writeFileSync(at('mixin.js'), MIXIN);
+  let main;
+  if (OLD) {
+    const common = [...importLines, ...commonBody.map((l) => (DECL.test(l) && !/^export /.test(l) ? `export ${l}` : l))];
+    fs.writeFileSync(at(`${base}-common.js`), `${common.join('\n')}\n`);
+    const partNames = variant === 'bad' ? names.filter((n) => n !== DROP) : names;
+    fs.writeFileSync(at(`${base}-selftest.js`), [...importLines, `import { ${partNames.join(', ')} } from './${base}-common.js';`, ...leaf, '', `export class ${PART} {`, ...body, '}', ''].join('\n'));
+    main = [
+      ...importLines,
+      `import { ${names.join(', ')} } from './${base}-common.js';`,
+      ...(exportedBefore.length ? [`export { ${exportedBefore.join(', ')} } from './${base}-common.js';`] : []),
+      ...(hasMixin ? [] : ["import { mixin } from './mixin.js';"]),
+      `import { ${PART} } from './${base}-selftest.js';`,
+      '',
+      ...src.slice(classAt, a),
+      ...src.slice(b),
+    ];
+  } else {
+    const partNames = variant === 'bad' ? usedImports.filter((n) => n !== DROP) : usedImports;
+    fs.writeFileSync(at(`${base}-selftest.js`), [...importsFor(partNames), ...leaf, '', `export class ${PART} {`, ...body, '}', ''].join('\n'));
+    main = [...(hasMixin ? [] : ["import { mixin } from './mixin.js';"]), `import { ${PART} } from './${base}-selftest.js';`, ...src.slice(0, a), ...src.slice(b)];
+  }
   let end = main.length - 1; // the class ends with the last line "}" at column 0
   while (end > 0 && main[end] !== '}') end--;
-  main.splice(end + 1, 0, `mixin(${CLS}, ${CLS}Think);`);
+  main.splice(end + 1, 0, `mixin(${CLS}, ${PART});`);
   fs.writeFileSync(at(`${base}.js`), main.join('\n'));
   return root;
 }
 
-const EXPECT = { good: 0, bad: 1, extra: 1 };
+// the result of a run: the exit code, and ", warn 6" when split-check warned that the module depth grew
+const EXPECT = { good: '0', bad: '1', extra: '1', deep: '0, warn 6' };
 const rows = [];
-console.log(`selftest: ${FILE} (before = ${REV}), ${CLS}.${FROM} .. ${TO} (${b - a} lines) -> ${base}-think.js, ${commonBody.length} lines -> ${base}-common.js; bad drops ${DROP || '-'}`);
+console.log(`selftest: ${FILE} at ${REV} (${OLD ? 'top-level code before the class: it goes to ' + base + '-common.js too' : 'no top-level code before the class'}), ${CLS}.${FROM} .. ${TO} (${b - a} lines) -> ${base}-selftest.js; bad drops ${DROP || '-'}`);
 for (const v of VARIANTS) {
   const root = build(v);
   const r = spawnSync(process.execPath, ['scripts/split-check.mjs', FILE, '--rev', REV, '--root', root, '--moved'], { cwd: REPO, encoding: 'utf8', maxBuffer: 64 << 20 });
   const text = `${r.stdout || ''}${r.stderr || ''}`;
   console.log(`\n== ${v}  (${root})`);
-  for (const l of text.split('\n')) if (VERBOSE || /^(ok|FAIL|warn)\b|split-check:|^\s{7}[+-]/.test(l)) console.log(`  ${l}`);
-  rows.push({ variant: v, check: 'split-check --moved', expect: EXPECT[v], exit: r.status, note: '' });
+  for (const l of text.split('\n')) if (VERBOSE || /^(ok|FAIL|warn)\b|split-check:|^\s{7}[+-]|^\s{7}depth/.test(l)) console.log(`  ${l}`);
+  rows.push({ variant: v, check: 'split-check --moved', expect: EXPECT[v], exit: `${r.status}${/^warn\s+6\./m.test(text) ? ', warn 6' : ''}`, note: '' });
   if (v === 'good' && SIM) {
     const s = spawnSync(process.execPath, ['scripts/simulate.js', '--coverage'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 });
     const st = `${s.stdout || ''}${s.stderr || ''}`;
@@ -142,16 +206,16 @@ for (const v of VARIANTS) {
     fs.writeFileSync(log, st);
     const refErr = (st.match(/ReferenceError[^\n]*/) || [])[0];
     const cov = (st.match(/Arena coverage: [^;\n]*/) || [])[0];
-    rows.push({ variant: v, check: 'simulate --coverage', expect: 0, exit: refErr ? 'RefErr' : s.status, note: refErr || cov || `log ${log}` });
+    rows.push({ variant: v, check: 'simulate --coverage', expect: '0', exit: refErr ? 'RefErr' : String(s.status), note: refErr || cov || `log ${log}` });
   }
 }
 
-console.log('\nvariant  check                 expect  exit    result    note');
+console.log('\nvariant  check                 expect     exit       result    note');
 let bad = 0;
 for (const r of rows) {
   const ok = r.exit === r.expect;
   if (!ok) bad++;
-  console.log(`${r.variant.padEnd(8)} ${r.check.padEnd(21)} ${String(r.expect).padEnd(7)} ${String(r.exit).padEnd(7)} ${(ok ? 'OK' : 'MISMATCH').padEnd(9)} ${r.note}`);
+  console.log(`${r.variant.padEnd(8)} ${r.check.padEnd(21)} ${r.expect.padEnd(10)} ${r.exit.padEnd(10)} ${(ok ? 'OK' : 'MISMATCH').padEnd(9)} ${r.note}`);
 }
 console.log(bad ? `\n${bad} result(s) did not match: fix those first.` : '\nall results matched.');
 process.exit(bad ? 1 : 0);
