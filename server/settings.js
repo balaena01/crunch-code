@@ -240,20 +240,25 @@ export class Settings {
     return this.harness ? this.harness.providers() : [];
   }
 
+  // every model, in the order of every model list on screen (NEW SESSION, the model menu, OPTIONS, SETUP): the
+  // harnesses first (harness/index.js MODULES: Claude Code, Codex, Grok Build, Antigravity and the other trial
+  // agents, Gemini CLI), then the API providers, then the mock (canned answers, for tests and demos) last
   models() {
-    const out = [];
+    const harness = [];
+    const api = [];
+    const mock = [];
+    for (const h of this.harnessProviders()) {
+      for (const m of h.models) {
+        harness.push({ ref: `${h.id}/${m.id}`, provider: h.id, providerLabel: h.label, id: m.id, label: m.label, description: m.description || '', vision: m.vision !== false, efforts: m.efforts || null, ready: h.ready, reason: h.ready ? '' : h.reason, harness: true, ...(h.trial ? { trial: true } : {}) });
+      }
+    }
     for (const p of this.providers()) {
       const ready = p.kind === 'mock' || !!p.apiKey || p.noKey;
       for (const m of p.models) {
-        out.push({ ref: `${p.id}/${m.id}`, provider: p.id, providerLabel: p.label, id: m.id, label: m.label, vision: p.kind === 'mock' || m.vision, efforts: m.efforts, ready, reason: ready ? '' : 'noKey' });
+        (p.kind === 'mock' ? mock : api).push({ ref: `${p.id}/${m.id}`, provider: p.id, providerLabel: p.label, id: m.id, label: m.label, vision: p.kind === 'mock' || m.vision, efforts: m.efforts, ready, reason: ready ? '' : 'noKey' });
       }
     }
-    for (const h of this.harnessProviders()) {
-      for (const m of h.models) {
-        out.push({ ref: `${h.id}/${m.id}`, provider: h.id, providerLabel: h.label, id: m.id, label: m.label, description: m.description || '', vision: m.vision !== false, efforts: m.efforts || null, ready: h.ready, reason: h.ready ? '' : h.reason, harness: true, ...(h.trial ? { trial: true } : {}) });
-      }
-    }
-    return out;
+    return [...harness, ...api, ...mock];
   }
 
   resolve(ref) {

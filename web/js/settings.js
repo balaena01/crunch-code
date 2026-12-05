@@ -482,7 +482,8 @@ export class OptionsMenu {
 
   renderModelsPage(s, editing = null) {
     this.clearBelowTitle();
-    const ready = s.models.filter((m) => m.ready);
+    // the default model: the models that can run, not the mock (for testing) unless it is the default already
+    const ready = s.models.filter((m) => m.ready && (m.provider !== 'mock' || m.ref === s.defaultModel));
     const sel = el('select', 'opt-select');
     for (const m of ready) {
       const o = el('option', '', `${m.label} — ${m.providerLabel}`);

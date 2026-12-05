@@ -34,6 +34,7 @@ web/
   js/gm.js          GameMaster の始め方・メニュー・子の行（kidsLine）・道具の行の短い文（gmToolLabel）
   js/settings.js    OPTIONS 画面（MODELS / FOLDERS など。SOUND に音の状態と試し鳴らし、DATA に USAGE の自動記録）
   js/newsession.js  NEW SESSION（フォルダ + モデル）、フォルダブラウザ、入力欄の下のモデルメニュー
+  js/model-list.js  その 2 つのモデルの一覧: 探す欄と、AI ごとのまとまり（開く・たたむ。localStorage の adhd-herness:modelGroups）。並びはサーバーの settings.models()（ハーネス → API → モック）、モックの名前は /api/models が「MOCK（テスト用）」にする
   js/popover.js     ボタンから開くメニューの共通部品（ボタンの隣に置く、1つだけ開く、キー操作）
   js/grimoire.js    📜 GRIMOIRE（AI に渡す system prompt・ツール・AGENTS.md・環境の表示）
   js/usage.js       ◔ USAGE（エージェントごとのカードを先に出し、読めたものから埋める。各枠の下に使い切る時刻の予測）

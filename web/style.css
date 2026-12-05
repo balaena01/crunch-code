@@ -560,6 +560,23 @@ body.calm .mark-swap .stab.raiding.by-gmaster .stab-raid { display: block; }
 .ns-ws-main small { font: 10px var(--mono); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ns-ws-meta { font: 10px var(--mono); color: var(--mint); white-space: nowrap; }
 .ns-group { font-family: var(--body); font-size: 9px; letter-spacing: 0.12em; color: var(--dim); margin: 6px 2px 0; }
+/* the model lists' search field and group headings (model-list.js; NEW SESSION and the model menu): a heading opens
+   or folds its group and says how many models it holds, and why none of them can run when that is so */
+.ml-search { width: 100%; box-sizing: border-box; min-height: 32px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg2); color: var(--ink); font: 12px var(--body); }
+.ml-search:focus { outline: none; border-color: var(--cyan); }
+.ml-groups { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.ml-head { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 30px; margin: 0; padding: 4px 6px; border: 0; border-bottom: 1px dashed var(--line); border-radius: 0; background: none; text-align: left; cursor: pointer; font: 11px var(--body); letter-spacing: 0.06em; color: var(--ink2); }
+.ml-head:hover, .ml-head:focus-visible { outline: none; color: var(--ink); background: var(--bg2); }
+.ml-head[aria-expanded="true"] { color: var(--ink); }
+.ml-caret { flex: none; width: 10px; color: var(--dim); }
+.ml-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ml-count { flex: none; color: var(--dim); }
+.ml-why { flex: none; margin-left: auto; font-size: 10px; letter-spacing: 0; color: var(--orange); }
+.ml-none { padding: 8px 6px; font-size: 12px; color: var(--dim); }
+.mm-list { margin: 2px 0 4px; }
+.mm-list .ml-groups { gap: 0; }
+html.is-mobile .ml-head { min-height: 40px; font-size: 12px; }
+html.is-mobile .ml-search { min-height: 40px; font-size: 16px; } /* 16 px: iPhone does not zoom into the field */
 .ns-add, .ns-back { background: none; border: 2px dashed var(--line); border-radius: 10px; padding: 8px; color: var(--dim); font-size: 12px; }
 .ns-add:hover, .ns-back:hover { border-color: var(--lemon); color: var(--lemon); border-style: solid; }
 .ns-effort { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--lemon); padding: 10px 16px; border-top: 1px dashed var(--line); }

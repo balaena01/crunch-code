@@ -3,12 +3,17 @@
 //   NewSessionDialog folder list + model list + optional title; Enter starts with what's selected,
 //                    so Alt+N → Enter repeats the last setup in one keystroke
 //   ModelMenu        the picker under the chat input; choosing also sets the default for new sessions
+// Both model lists have a search field and groups that open and fold (model-list.js); the mock (for testing) is last.
 
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { showPopover, hidePopover, closeOnOutside } from './popover.js';
 import { permSegment, permOf } from './permission.js';
 import { orchSegment, orchLevel, orchPatch, authHelp } from './orch.js';
+import { mountModelList, groupKeyOf } from './model-list.js';
+
+// a group that holds several AIs or providers (the trial agents, the API models): each row says whose model it is
+const whereOf = (m) => (['trial', 'api'].includes(groupKeyOf(m)) && m.providerLabel ? `${m.providerLabel} · ` : '');
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -127,7 +132,8 @@ export class NewSessionDialog {
         e.stopPropagation();
         if (this.browser) this.closeBrowser();
         else this.finish(null);
-      } else if (e.key === 'Enter' && !e.target.closest('.fb')) {
+      } else if (e.key === 'Enter' && !e.target.closest('.fb') && !e.target.closest('.ml-head')) {
+        // (Enter on a group's heading opens or folds it: model-list.js)
         e.preventDefault();
         e.stopPropagation();
         this.start();
@@ -177,7 +183,8 @@ export class NewSessionDialog {
       orch: session ? orchLevel(session, { authority: (session.orch && session.orch.authority) || 2 }) : 0, // 0 = off
     };
     if (!this.models.models.some((m) => m.ref === this.sel.modelRef && m.ready)) {
-      const first = this.models.models.find((m) => m.ready);
+      // the first real model that can run; the mock (for testing) only when nothing else can
+      const first = this.models.models.find((m) => m.ready && m.provider !== 'mock') || this.models.models.find((m) => m.ready);
       this.sel.modelRef = first ? first.ref : this.sel.modelRef;
     }
     this.renderWs(error);
@@ -293,49 +300,65 @@ export class NewSessionDialog {
     if (render) this.renderWs();
   }
 
+  // the models: a search field and the groups that open and fold (model-list.js), then "manage models"
   renderModels() {
     this.modelBox.innerHTML = '';
-    const groups = {};
-    for (const m of this.models.models) (groups[m.providerLabel] = groups[m.providerLabel] || []).push(m);
-    for (const [label, list] of Object.entries(groups)) {
-      this.modelBox.appendChild(el('div', 'ns-group', label));
-      for (const m of list) {
-        const row = el('button', `ns-model${m.ref === this.sel.modelRef ? ' on' : ''}`);
-        row.disabled = !m.ready;
-        row.innerHTML = `<span class="ns-dot"></span><span class="ns-ws-main"><b></b><small></small></span><span class="ns-badges">${modelBadges(m)}</span>`;
-        row.querySelector('b').textContent = m.label;
-        row.querySelector('small').textContent = m.ready ? m.id : `${m.id} · ${m.reason}`;
-        row.addEventListener('click', () => {
-          this.sel.modelRef = m.ref;
-          if (!m.efforts || !m.efforts.includes(this.sel.effort)) this.sel.effort = null;
-          this.tick();
-          this.renderModels();
-        });
-        row.addEventListener('dblclick', () => this.start());
-        this.modelBox.appendChild(row);
-      }
-    }
+    const listBox = el('div', 'ns-model-list');
+    this.modelBox.appendChild(listBox);
+    this.modelList = mountModelList(listBox, {
+      models: this.models.models,
+      cur: this.sel.modelRef,
+      prefix: 'ns',
+      rowOf: (m) => this.modelRow(m),
+      // Enter in the search field: the first model shown that can run is chosen (START is the next Enter)
+      onEnter: (list) => {
+        const first = list.querySelector('.ns-model:not([disabled])');
+        if (first) first.click();
+      },
+    });
     const manage = el('button', 'ns-add', t('ns.models.manage'));
     manage.addEventListener('click', () => {
       this.finish(null);
       this.onManageModels();
     });
     this.modelBox.appendChild(manage);
+    this.renderEffort();
+  }
+
+  modelRow(m) {
+    const row = el('button', `ns-model${m.ref === this.sel.modelRef ? ' on' : ''}`);
+    row.dataset.ref = m.ref;
+    row.disabled = !m.ready;
+    row.innerHTML = `<span class="ns-dot"></span><span class="ns-ws-main"><b></b><small></small></span><span class="ns-badges">${modelBadges(m)}</span>`;
+    row.querySelector('b').textContent = m.label;
+    row.querySelector('small').textContent = `${whereOf(m)}${m.ready ? m.id : `${m.id} · ${m.reason}`}`;
+    row.addEventListener('click', () => {
+      this.sel.modelRef = m.ref;
+      if (!m.efforts || !m.efforts.includes(this.sel.effort)) this.sel.effort = null;
+      this.tick();
+      // the mark moves; the list (its search words, its open groups) stays as it is
+      this.modelBox.querySelectorAll('.ns-model').forEach((r) => r.classList.toggle('on', r.dataset.ref === this.sel.modelRef));
+      this.renderEffort();
+    });
+    row.addEventListener('dblclick', () => this.start());
+    return row;
+  }
+
+  renderEffort() {
     const m = this.models.models.find((x) => x.ref === this.sel.modelRef);
     this.effortBox.hidden = !(m && m.efforts);
-    if (m && m.efforts) {
-      this.effortBox.innerHTML = `<span>${t('ns.effort')}</span>`;
-      const seg = el('div', 'seg');
-      for (const e of m.efforts) {
-        const b = el('button', (this.sel.effort || m.efforts[0]) === e ? 'on' : '', e);
-        b.addEventListener('click', () => {
-          this.sel.effort = e;
-          this.renderModels();
-        });
-        seg.appendChild(b);
-      }
-      this.effortBox.appendChild(seg);
+    if (!(m && m.efforts)) return;
+    this.effortBox.innerHTML = `<span>${t('ns.effort')}</span>`;
+    const seg = el('div', 'seg');
+    for (const e of m.efforts) {
+      const b = el('button', (this.sel.effort || m.efforts[0]) === e ? 'on' : '', e);
+      b.addEventListener('click', () => {
+        this.sel.effort = e;
+        this.renderEffort();
+      });
+      seg.appendChild(b);
     }
+    this.effortBox.appendChild(seg);
   }
 }
 
@@ -372,23 +395,32 @@ export class ModelMenu {
     const head = el('div', 'mm-head');
     head.innerHTML = `<b>🤖 MODEL</b><small>${t('ns.mm.sub')}</small>`;
     this.root.appendChild(head);
-    const groups = {};
-    for (const m of data.models) (groups[m.providerLabel] = groups[m.providerLabel] || []).push(m);
-    for (const [label, list] of Object.entries(groups)) {
-      this.root.appendChild(el('div', 'mm-group', label));
-      for (const m of list) {
-        const row = el('button', `mm-row${m.ref === cur ? ' on' : ''}`);
-        row.disabled = !m.ready;
-        row.innerHTML = `<span class="mm-check">${m.ref === cur ? '✓' : ''}</span><span class="mm-name"></span><small></small><span class="ns-badges">${modelBadges(m)}</span>`;
-        row.querySelector('.mm-name').textContent = m.label;
-        row.querySelector('small').textContent = m.ready ? m.id : m.reason;
-        row.addEventListener('click', () => {
-          this.close();
-          if (m.ref !== cur) this.onPick(m.ref, null);
-        });
-        this.root.appendChild(row);
-      }
-    }
+    // the same list as NEW SESSION: a search field and the groups that open and fold (model-list.js)
+    const listBox = el('div', 'mm-list');
+    this.root.appendChild(listBox);
+    const rowOf = (m) => {
+      const row = el('button', `mm-row${m.ref === cur ? ' on' : ''}`);
+      row.disabled = !m.ready;
+      row.innerHTML = `<span class="mm-check">${m.ref === cur ? '✓' : ''}</span><span class="mm-name"></span><small></small><span class="ns-badges">${modelBadges(m)}</span>`;
+      row.querySelector('.mm-name').textContent = m.label;
+      row.querySelector('small').textContent = m.ready ? `${whereOf(m)}${m.id}` : m.reason;
+      row.addEventListener('click', () => {
+        this.close();
+        if (m.ref !== cur) this.onPick(m.ref, null);
+      });
+      return row;
+    };
+    const ml = mountModelList(listBox, {
+      models: data.models,
+      cur,
+      prefix: 'mm',
+      rowOf,
+      // Enter in the search field: the first model shown that can run
+      onEnter: (list) => {
+        const first = list.querySelector('.mm-row:not([disabled])');
+        if (first) first.click();
+      },
+    });
     const m = data.models.find((x) => x.ref === cur);
     if (m && m.efforts) {
       const eff = el('div', 'mm-effort');
@@ -411,7 +443,8 @@ export class ModelMenu {
       this.onManage();
     });
     this.root.appendChild(manage);
-    const first = this.root.querySelector('.mm-row.on') || this.root.querySelector('.mm-row:not([disabled])');
+    // the chosen model's row when its group is open, else the search field
+    const first = this.root.querySelector('.mm-row.on') || ml.search;
     if (first) first.focus();
   }
 

@@ -233,9 +233,10 @@ export const SCENES = [
     skip: 1.5,
     seconds: 6,
     at: [[0.5, (ctx) => ctx.click('#btn-model')]],
-    // only the agents Crunch Code supports in full: not the mock (the first group), not a model without its key
-    // (DeepSeek), not the trial agents; the fake CLIs' model ids by neutral names
-    css: '.mm-head + .mm-group, .mm-head + .mm-group + .mm-row, .mm-row:disabled, .mm-group:has(+ .mm-row:disabled), .mm-row:has(.mb-trial), .mm-group:has(+ .mm-row .mb-trial) { display: none !important; }',
+    // only the agents Crunch Code supports in full: not the mock (the "for testing" group, last), not the API models
+    // without a key (DeepSeek), not the trial agents (Antigravity's own group and the rest); the groups by their key
+    // (web/js/model-list.js); the fake CLIs' model ids by neutral names
+    css: '.mm-list .ml-head:is([data-group="test"], [data-group="api"], [data-group="trial"], [data-group="antigravity"]), .mm-list .ml-head[data-group="test"] ~ .mm-row, .mm-row:disabled, .mm-row:has(.mb-trial) { display: none !important; }',
     // (this is the app's own menu: its Codex rows keep Codex's names, not the mock's; these come before the rest)
     mask: {
       ja: [['Fake Codex Mini', 'Codex Mini'], ['Fake Codex', 'Codex'], ['fake-codex-mini', 'codex-mini'], ['fake-codex', 'codex'], ['grok-fake-mini', 'grok-mini'], ['grok-fake-1', 'grok-code']],

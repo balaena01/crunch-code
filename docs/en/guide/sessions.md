@@ -11,7 +11,12 @@ Open **NEW SESSION** with `Alt`+`N` or `＋`, pick a working folder and a model,
 - **Working folder**: pick one of the folders you added. `＋ Add a folder…` opens a folder browser (jumps to drives and home, typing a path, a mark on git repositories). If you pick the top of a drive or your home folder, it warns that this covers too much.
   - When it is fixed: a session's folder is fixed when its first turn is sent. To work in another folder, use a new session.
   - Reach: the tools do not read or write outside that folder.
-- **Model**: grouped by provider. 🖼 marks image input, and ◎ marks a model where you can pick the thinking level (off / low / medium / high). A model with no key set cannot be picked.
+- **Model**: grouped by AI, in this order: Claude Code → Codex → Grok Build → Antigravity → Trial AIs → Gemini CLI → API models → For testing. 🖼 marks image input, and ◎ marks a model where you can pick the thinking level (off / low / medium / high). A model with no key set, or not signed in, cannot be picked.
+  - **Group headings**: press one to open or fold it. A heading shows how many models the group has ("Claude Code · 2") and, when none of them can run, why (not installed, not signed in, no API key). In "Trial AIs" and "API models" each row also says whose model it is.
+  - **The group open first**: only the group of the model you have picked (else the first group with a model that can run). The groups you open or fold stay that way in this browser.
+  - **Search field**: type in the field above the list to see only the models, from every group, whose name, id or group name has a word starting with what you typed (all groups open while you type; `Enter` picks the first model that can run; `Esc` empties the field).
+  - **MOCK (for testing)**: a model for testing that answers with set words. It is at the bottom, under "For testing". It never becomes the default model (only when no other model can run).
+  - The model menu under the input box (`🤖 model ▾`) has the same groups, search field and order.
 - **Quick start**: `Enter` starts with the same folder and model as last time (`Alt`+`N` → `Enter`). If the current session is still empty, no new tab is made; that session's settings change instead.
 - **The chips under the input box**: `📁 folder ⎇ branch` and `🤖 model ▾`. Click the model chip or press `Alt`+`M` to change the model at any time; it is used from the next turn. The model you pick also becomes the default for new sessions.
 - **Chip menus** (⚔ PARTY, 🛡 permission, 🤖 model, 📁 folder): a menu opens right above the chip you pressed, and the chip lights up while it is open. Pick with `↑`/`↓` and `Enter`; `Esc` closes it and goes back to the chip. After you pick, you are back in the input box and can keep typing. Only one menu is open at a time.
@@ -22,7 +27,7 @@ Open **NEW SESSION** with `Alt`+`N` or `＋`, pick a working folder and a model,
 
 ## OPTIONS → MODELS
 
-- **Provider cards**: providers are shown as cards. DeepSeek (`deepseek-chat` / `deepseek-reasoner`) and the mock are built in.
+- **Provider cards**: providers are shown as cards. DeepSeek (`deepseek-chat` / `deepseek-reasoner`) and the mock are built in (in the model lists the mock shows as "MOCK (for testing)", at the bottom).
 - **Adding a provider**: OpenAI / OpenRouter / Ollama (local, no key needed) can be added with one click. In **Custom API (OpenAI-compatible)**, set the Provider ID, the display name, the Base URL, the API key and the models.
 - **Getting the model list**: `🔍 Get available models` calls the endpoint's `GET /models`, and you can pick models to add. If it cannot get the list, you can still type an id by hand.
 - **Settings per model**: the display name, 🖼 image input, ◎ thinking level. The thinking level is sent as `reasoning_effort` (off sends nothing).
