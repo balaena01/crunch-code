@@ -4,6 +4,12 @@
     "tag": "kernel-v0.4.0",
     "items": [
       {
+        "type": "start",
+        "release": "v0.1.1",
+        "ja": "Crunch Code v0.1.1 を公開した",
+        "en": "Crunch Code v0.1.1 is out"
+      },
+      {
         "type": "kernel",
         "release": "kernel-v0.4.0",
         "ja": "カーネル v0.4.0 を公開した。証明済みの定理は 31 個",

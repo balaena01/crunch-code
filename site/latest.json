@@ -1,18 +1,18 @@
 {
-  "version": "0.1.0",
-  "date": "2026-12-04",
+  "version": "0.1.1",
+  "date": "2026-12-05",
   "notes": {
     "ja": [
-      "最初の公開版",
-      "AI の待ち時間を、楽しく気持ちよく: コンボ、ARENA、Cr、SHOP、承認は BOSS 戦",
-      "Claude Code・Codex・Grok Build・Antigravity をブラウザから動かす（OpenCode など 10 個は試用）",
-      "GameMaster（ほかのセッションを動かす）、RAID、初回セットアップ、新しい版の知らせ"
+      "LAN に開いたときのサインインを足した（この PC と Tailscale は今までどおり）",
+      "BOSS への答えは Crunch Code の画面からだけ受け付ける（更新したら、開いている画面を一度読み込み直す）",
+      "GameMaster: TODO を指示に添えられる・RAID と Swarm の窓口になる",
+      "LOG に答えの画像を出して保存できる。スマホの表示の直し。カーネル v0.4.0"
     ],
     "en": [
-      "First public release",
-      "Waiting for your AI, made fun and satisfying: combos, the ARENA, Cr, the SHOP, approvals as BOSS fights",
-      "Runs Claude Code, Codex, Grok Build and Antigravity from the browser (OpenCode and 9 more on trial)",
-      "GameMaster (one session that runs the others), RAID, first-run SETUP, new-version notice"
+      "Sign-in when the server is opened to a LAN (this PC and Tailscale work as before)",
+      "Answers to bosses come only from the Crunch Code page (after updating, reload open pages once)",
+      "GameMaster: attach TODO items to a prompt, and send RAID and Swarm through it",
+      "Images an answer names show in the LOG and can be saved; phone fixes; kernel v0.4.0"
     ]
   },
   "url": "https://crunchcode.app/changelog"
