@@ -8,6 +8,7 @@ import { drawIcon, plain, equipGlyph, isKrakenEquip } from './icons.js';
 import { DeepSea } from './deepsea.js';
 import { Screen } from './screen.js';
 import { Sprite } from './sprites.js';
+import { loadSponsors, arenaNames } from './sponsors.js';
 // the constants and small drawing helpers live in arena-common.js (Issue #8); the names other files import from
 // arena.js (scripts/simulate.js) are exported from here as before
 import {
@@ -42,6 +43,8 @@ export class Arena {
     // heroes are drawn as characters (GUILD → CHARACTERS): each hero by the one cast for its model or
     // its provider, else the mascot (Yaseki Kujira); the knight is the fallback while none is loaded
     this.cast = { mascot: 'kujira', by: {} };
+    // Guild Master sponsors' names for the RAID monsters (sponsors.js; empty: the monsters keep their own names)
+    loadSponsors();
     this.sprites = new Map(); // character id → Sprite, or null (loading, or it has no arena sheet)
     if (typeof document !== 'undefined') this.loadHero('kujira');
     Object.assign(this, { sfx, econ, onReward, onScene, onLoot, onCelebrate, onPartyClick });
@@ -2855,6 +2858,8 @@ export class Arena {
       members: (p.members || []).map((m, j) => ({ id: m.id, label: m.label, idx: j, weapon: WEAPON_CYCLE[(i + j) % WEAPON_CYCLE.length], status: 'pending', at: this.t, dealt: 0, inflight: 0, runSince: 0, atkT: Math.random() * 0.6, atkEvery: 0.6, note: '', noteAt: -9, tokens: 0, x: 0, y: 0, recoil: 0 })),
     }));
     this.wf = { id: wf.id, title: wf.title || 'Workflow', phases, done: false, born: this.t, doneCount: 0, total: phases.reduce((a, p) => a + p.members.length, 0), lastEvent: this.t, minions: [], spawnT: 0.4, routeX: null, enrage: 0 };
+    // a sponsor's name on each phase's boss, one name per phase while they last (sponsors.js)
+    this.wf.named = arenaNames(`${wf.id || ''}${wf.title || ''}`);
     this.armory.clear();
     this.pc = { n: 0, lastAt: -9, total: 0, fired: {}, pop: 0, ever: 0 };
     if (this.theaterBusy()) this.request('workflow');
@@ -2902,6 +2907,7 @@ export class Arena {
       const prev = this.wf.phases[p.idx - 1];
       const delay = prev && prev.boss && prev.boss.dead ? Math.max(0, prev.boss.deadAt + 0.6 - this.t) : 0;
       p.boss = { name: def.name, color: def.color, maxHp: SHARE * Math.max(1, p.members.length), shown: 1, born: this.t + delay, flinch: 0, dead: false, deadAt: 0, blink: 0, kx: 0, kv: 0, flash: 0, dizzy: 0, shieldFlash: 0, scars: [] };
+      p.boss.sponsor = (this.wf.named && this.wf.named[p.idx]) || null;
       setTimeout(() => this.sfx.bossAppear(), delay * 1000);
     }
     return p.boss;
@@ -3496,7 +3502,8 @@ export class Arena {
     g.textAlign = 'left';
     g.font = `10px ${FONT_DISPLAY}`;
     g.fillStyle = b.color;
-    g.fillText(b.name, bx, by - 5);
+    // a sponsor's boss: "name · BOSS", cut to leave room for the HP on the right
+    g.fillText(b.sponsor ? fitText(g, `${b.sponsor} · ${b.name}`, Math.max(40, bw * 0.62)) : b.name, bx, by - 5);
     g.textAlign = 'right';
     g.font = `9px ${FONT_MONO}`;
     g.fillStyle = C.ink;
@@ -3828,7 +3835,7 @@ export class Arena {
     if (info.writes != null) L.writes = !!info.writes;
     L.tp = typeInfo(L.type, P.catalog);
     const def = monsterOf(L.type);
-    if (!L.mon) L.mon = { name: def.name, shape: def.shape, color: L.tp.color, dealt: 0, inflight: 0, shown: 1, flash: 0, kx: 0, kv: 0, flinch: 0, shield: 0, dead: false, deadAt: 0, laugh: -9, phase: Math.random() * TAU, morphAt: null, morphed: false };
+    if (!L.mon) L.mon = { name: def.name, shape: def.shape, color: L.tp.color, dealt: 0, inflight: 0, shown: 1, flash: 0, kx: 0, kv: 0, flinch: 0, shield: 0, dead: false, deadAt: 0, laugh: -9, phase: Math.random() * TAU, morphAt: null, morphed: false, sponsor: (P.named && P.named[L.idx]) || null };
     else if (!L.mon.dead) Object.assign(L.mon, { name: def.name, shape: def.shape, color: L.tp.color });
     this.pmSort();
     return L;
@@ -3879,6 +3886,8 @@ export class Arena {
       done: false,
       lanes: new Map(),
       order: [],
+      // a sponsor's name on each lane's monster, one name per lane while they last (sponsors.js)
+      named: arenaNames(`${run.id || ''}${run.objective || ''}`),
       catalog: null,
       deck: [],
       nextDeal: 0,
@@ -5980,7 +5989,9 @@ export class Arena {
           g.font = `8px ${FONT_DISPLAY}`;
           g.fillStyle = M.color;
           g.globalAlpha = 0.85;
-          g.fillText(M.name, mx, Math.max(L.y + 10, mid - R - 5));
+          // a sponsor's monster: "name · MONSTER", cut to the room right of the task's title and inside the arena
+          const named = M.sponsor ? fitText(g, `${M.sponsor} · ${M.name}`, 2 * Math.max(36, Math.min(this.w - mx - 4, R + 40))) : M.name;
+          g.fillText(named, mx, Math.max(L.y + 10, mid - R - 5));
           g.globalAlpha = 1;
         }
       }

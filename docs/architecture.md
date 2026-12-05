@@ -32,7 +32,9 @@ web/
   js/locales/*.js   画面の文字の辞書（ファイルごとに ja / en）
   js/sessions.js    セッションタブ（左端に GameMaster のタブ）、SESSION SELECT、全セッションの状態フィード
   js/gm.js          GameMaster の始め方・メニュー・子の行（kidsLine）・道具の行の短い文（gmToolLabel）
-  js/settings.js    OPTIONS 画面（MODELS / FOLDERS など。SOUND に音の状態と試し鳴らし、DATA に USAGE の自動記録）
+  js/settings.js    OPTIONS 画面（MODELS / FOLDERS など。SOUND に音の状態と試し鳴らし、DATA に USAGE の自動記録、一番下に CREDITS）
+  js/sponsors.js    GitHub Sponsors の名前（sponsors.json をこのサーバーから 1 回読む。GitHub には聞かない。ユーザー名の形だけを残す）。credits は OPTIONS → CREDITS、arena は ARENA の RAID のモンスターとワークフローの BOSS の名前（1 回のバトルで 1 人 1 回、順番はバトルごと）
+  sponsors.json     その一覧（credits・arena・exclude のハッシュ）。scripts/sponsors.mjs が gh で作り直す（docs/website.md「アプリに出す支援者の名前」）
   js/newsession.js  NEW SESSION（フォルダ + モデル）、フォルダブラウザ、入力欄の下のモデルメニュー
   js/model-list.js  その 2 つのモデルの一覧: 探す欄と、AI ごとのまとまり（開く・たたむ。localStorage の adhd-herness:modelGroups）。並びはサーバーの settings.models()（ハーネス → API → モック）、モックの名前は /api/models が「MOCK（テスト用）」にする
   js/popover.js     ボタンから開くメニューの共通部品（ボタンの隣に置く、1つだけ開く、キー操作）

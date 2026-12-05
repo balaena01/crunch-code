@@ -42,6 +42,7 @@ import { restartChecks, restartStats } from './lib/restart-checks.mjs';
 import { updateChecks, updateStats } from './lib/update-checks.mjs';
 import { mediaChecks } from './lib/media-checks.mjs';
 import { openAIProviderChecks } from './lib/openai-checks.mjs';
+import { sponsorsChecks } from './lib/sponsors-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -2919,6 +2920,8 @@ if (!record) {
     // Do not include an unexpected HTTP body, which is one of the surfaces under check.
     check(false, `OpenAI fixture checks did not finish (${err.name})`);
   }
+  // GitHub Sponsors → web/sponsors.json, with a fake gh (no GitHub)
+  sponsorsChecks({ check });
 }
 await stopServer();
 

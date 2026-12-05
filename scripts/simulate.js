@@ -949,6 +949,40 @@ try {
 } catch (err) {
   failures.push(`tap rush exception: ${err.stack || err}`);
 }
+// GitHub Sponsors (sponsors.js, web/sponsors.json): only GitHub logins are kept (a name is never markup), a long one
+// is cut on a monster; Guild Master names go on RAID monsters and workflow bosses, each once per battle, the same
+// battle keeps its order; with no sponsor the monsters keep their own names. Drawing a named lane or boss runs
+{
+  const { setSponsors, cleanLogins, arenaNames, shortLogin } = await import('../web/js/sponsors.js');
+  const long = 'a'.repeat(39);
+  const kept = cleanLogins(['alice', ' Bob-1 ', '<img src=x onerror=alert(1)>', 'a--b', '-x', 'y-', long, `${long}b`, 'alice', 42, null]);
+  check(JSON.stringify(kept) === JSON.stringify(['alice', 'Bob-1', long, '42']), `sponsors: only GitHub logins are kept, each once (${JSON.stringify(kept)})`);
+  check(shortLogin(long) === `${'a'.repeat(15)}…` && shortLogin('alice') === 'alice', 'sponsors: a name on a monster is cut to 16 characters');
+  setSponsors({ credits: ['alice', 'bob', 'carol'], arena: ['alice', long] });
+  const order = arenaNames('run-1demo');
+  check(order.length === 2 && order.includes('alice') && order.includes(shortLogin(long)) && JSON.stringify(arenaNames('run-1demo')) === JSON.stringify(order), `sponsors: every Guild Master once, in the same order for the same battle (${order})`);
+  try {
+    arena.resetTurn();
+    arena.partyStart({ id: 'run-1', objective: 'demo' });
+    const mons = ['t1', 't2', 't3'].map((id) => arena.pmLane(id, { type: 'research' }).mon.sponsor);
+    check(mons[0] === order[0] && mons[1] === order[1] && mons[2] === null, `sponsors: RAID monsters take the names in order, each once, then none (${mons})`);
+    for (let i = 0; i < 20; i++) arena.frame(1 / 60);
+    arena.resetTurn();
+    arena.workflowStart({ id: 'wf-1', title: 'Flow', phases: ['a', 'b', 'c'].map((id) => ({ id, title: id, members: [{ id: `${id}1`, label: 'member' }] })) });
+    const bosses = arena.wf.phases.map((p) => arena.ensureBoss(p).sponsor);
+    check(bosses[0] && bosses[1] && bosses[0] !== bosses[1] && bosses[2] === null, `sponsors: workflow bosses take names too, each once (${bosses})`);
+    for (let i = 0; i < 20; i++) arena.frame(1 / 60);
+    arena.resetTurn();
+    setSponsors({});
+    arena.partyStart({ id: 'run-2', objective: 'demo' });
+    check(arena.pmLane('t1', { type: 'research' }).mon.sponsor === null, 'sponsors: with no sponsor a RAID monster has no name on it');
+    arena.resetTurn();
+    arena.setScene('idle');
+  } catch (err) {
+    failures.push(`sponsors exception: ${err.stack || err}`);
+  }
+  setSponsors({});
+}
 // OPTIONS → VISUAL (look.js): a stage turned off looks as the next stage below it that is on; MONO is always on;
 // past RAINBOW MAX counts as RAINBOW MAX; the older rainbowMax: false is RAINBOW MAX turned off
 {

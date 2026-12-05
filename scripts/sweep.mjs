@@ -253,7 +253,7 @@ try {
     ['LOG (new session)', ''],
     ['studio', `#${made.session.id}`],
     ...['heroes', 'characters', 'equipments', 'skills', 'profiles', 'policy', 'types', 'workflows', 'settings', 'kernel'].map((t) => [`GUILD ${t}`, `?guild=${t}`]),
-    ...['language', 'sound', 'visual', 'alerts', 'models', 'instructions', 'folders', 'safety', 'input', 'keys', 'data'].map((s) => [`OPTIONS ${s}`, `?options=${s}`]),
+    ...['language', 'sound', 'visual', 'alerts', 'models', 'instructions', 'folders', 'safety', 'input', 'keys', 'data', 'credits'].map((s) => [`OPTIONS ${s}`, `?options=${s}`]),
     ...['newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'equipmenu', 'orchmenu', 'party=demo', 'workerlog=demo', 'shop', 'records', 'records=dex', 'grimoire'].map((q) => [q.replace('=demo', ''), `?${q}`]),
   ];
   // on the foldables: one of each kind of screen, and the BOSS (many heads, high risk) and a long warning over the arena

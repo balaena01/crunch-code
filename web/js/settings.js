@@ -11,6 +11,7 @@ import { PERMS } from './permission.js';
 import { pushState, enablePush, disablePush } from './push.js';
 import { savePointList } from './savepoint.js';
 import { updateUi } from './update.js';
+import { loadSponsors, SPONSORS_URL } from './sponsors.js';
 
 export const KEYMAP = [
   [t('opt.keys.group.input'), [['Enter', t('opt.keys.enter')], ['Ctrl+Enter', t('opt.keys.ctrlEnter')], ['Esc', t('opt.keys.esc')], ['Alt+V', t('opt.keys.altV')]]],
@@ -63,6 +64,7 @@ export class OptionsMenu {
       { id: 'input', icon: '🎙', label: 'INPUT', build: () => this.buildInput() },
       { id: 'keys', icon: '⌨', label: 'KEYS', build: () => this.buildKeys() },
       { id: 'data', icon: '💾', label: 'DATA', build: () => this.buildData() },
+      { id: 'credits', icon: '⭐', label: 'CREDITS', build: () => this.buildCredits() },
     ];
     for (const s of this.sections) {
       const b = el('button', 'opt-tab');
@@ -1376,5 +1378,48 @@ export class OptionsMenu {
         row.remove();
         state.remove();
       });
+  }
+
+  // ── CREDITS: who made it, what it uses, the sponsors ────────────────
+  // The sponsors are GitHub Sponsors of Guild Member ($10 a month) and up, from web/sponsors.json, which ships with
+  // the app (sponsors.js): nothing is asked of GitHub. Every name is set as text. The link opens only when pressed
+  buildCredits() {
+    const box = el('div', 'opt-credits');
+    box.appendChild(el('div', 'opt-sub', t('opt.credits.madeBy')));
+    box.appendChild(el('p', 'opt-credits-by', 'balaena01'));
+    box.appendChild(el('div', 'opt-sub', t('opt.credits.uses')));
+    const uses = el('ul', 'opt-credits-uses');
+    // web/vendor (scripts/fetch-temml.mjs), web/fonts (scripts/fetch-fonts.mjs) and the kernel (kernel/, Lean 4)
+    for (const u of [
+      { name: 'Temml', what: t('opt.credits.temml'), licence: 'MIT License', href: '/vendor/temml/LICENSE' },
+      { name: 'DotGothic16', what: t('opt.credits.fontDisplay'), licence: 'SIL Open Font License 1.1', href: '/fonts/dotgothic16/OFL.txt' },
+      { name: 'M PLUS 1 Code', what: t('opt.credits.fontBody'), licence: 'SIL Open Font License 1.1', href: '/fonts/mplus1code/OFL.txt' },
+      { name: 'Lean 4', what: t('opt.credits.lean'), licence: 'Apache License 2.0', href: null },
+    ]) {
+      const li = el('li');
+      li.appendChild(el('b', '', u.name));
+      li.appendChild(el('span', 'opt-credits-what', u.what));
+      if (u.href) {
+        const a = el('a', 'opt-credits-licence', u.licence);
+        Object.assign(a, { href: u.href, target: '_blank', rel: 'noopener noreferrer' });
+        li.appendChild(a);
+      } else li.appendChild(el('span', 'opt-credits-licence', u.licence));
+      uses.appendChild(li);
+    }
+    box.appendChild(uses);
+    box.appendChild(el('div', 'opt-sub', t('opt.credits.sponsors')));
+    box.appendChild(el('p', 'opt-credits-help', t('opt.credits.sponsorsHelp')));
+    const names = el('ul', 'opt-credits-names');
+    box.appendChild(names);
+    const link = el('a', 'opt-credits-link', 'GitHub Sponsors');
+    Object.assign(link, { href: SPONSORS_URL, target: '_blank', rel: 'noopener noreferrer' });
+    box.appendChild(link);
+    box.appendChild(el('p', 'opt-credits-help', t('opt.credits.arenaNote')));
+    this.body.appendChild(box);
+    loadSponsors().then(({ credits }) => {
+      if (!names.isConnected) return;
+      if (!credits.length) names.replaceWith(el('p', 'opt-credits-none', t('opt.credits.none')));
+      else for (const n of credits) names.appendChild(el('li', '', n));
+    });
   }
 }

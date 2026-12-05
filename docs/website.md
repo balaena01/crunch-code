@@ -37,6 +37,23 @@ Crunch Code の紹介サイト。依存ゼロの静的ファイル（HTML・CSS�
 - GitHub のものは何も読み込まない（GitHub のボタンの iframe・画像・スクリプトとも）。ボタンは、ふつうのリンク。CSP（`site/_headers`）は変えていない。
 - プランの「次の版から」（アプリのクレジット・ARENA のモンスターの名前）は、アプリにその仕組みが入ったら、`site/index.html` と `site/main.js` の `sup.next` を消す。
 
+### アプリに出す支援者の名前（`web/sponsors.json`）
+
+- アプリは支援者かどうかを確かめない。GitHub にも聞きに行かない。名前の一覧は、リポジトリに入れた `web/sponsors.json` で、アプリと一緒に配る。画面は自分のサーバーの `/sponsors.json` を 1 回読む（`web/js/sponsors.js`）。
+- 中身: `credits`（Guild Member $10 以上。OPTIONS → CREDITS）、`arena`（Guild Master $25 以上。ARENA の RAID のモンスターと、1 人の RAID のフェーズの BOSS に「名前 · モンスター」の形で付く）、`exclude`（載せないでと言った人。名前ではなく、小文字のユーザー名の SHA-256 だけを書く。名前を書くと、その人の名前をアプリと一緒に配ってしまうため）、`updated`（作り直した日）。金額は書かない。
+- 画面に出すのは GitHub のユーザー名の形（英数字と 1 つずつのハイフン、39 文字まで）だけ。それ以外の文字列は出さない。
+
+**作り直し方**（版を出す前に、メンテナーが手で行う）:
+
+1. `gh auth refresh -s read:user`（支援が公開か非公開か（`privacyLevel`）を読むのに、`read:user` の権限が要る。1 回でよい）。
+2. `node scripts/sponsors.mjs`（今の支援を gh で読み、`web/sponsors.json` を書く。`--dry-run` で書かずに見る）。
+3. 出た名前を見てから、`web/sponsors.json` をコミットする。名前が変わらないときは、ファイルも変わらない。
+
+- 読むのは、続いている月ごとの公開の支援だけ。非公開の支援は聞きもしない（`includePrivate: false`）。答えの `privacyLevel` が `PUBLIC` でないものも載せない。1 回きりの支援は載せない。カスタムの金額は、その金額以下でいちばん高いプランとして数える（$10 以上ならクレジット、$25 以上なら ARENA）。
+- `read:user` がないと、gh の答えが誤りになる。そのときは何も書かず、`gh auth refresh -s read:user` をするように出して止まる（終わりのコード 3）。答えに `privacyLevel` がないときも、推測せずに止まる。
+- 本人が「載せないで」と言ったら: `node scripts/sponsors.mjs --exclude <ユーザー名>`（一覧から外し、ハッシュを `exclude` に書く）。戻すときは `--include <ユーザー名>`。
+- テストは本物の GitHub を呼ばない: `scripts/lib/sponsors-checks.mjs`（`server-test.js` から呼ぶ）が、一時フォルダに偽の gh を書いて試す。
+
 ## 更新履歴（/changelog）
 
 - `site/changelog.html` が `site/changelog.json` を読んで並べる。新しい日を先頭に足す:

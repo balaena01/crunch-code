@@ -234,6 +234,7 @@ ACP（Agent Client Protocol）で外から動かせる 11 の AI を、**試用*
 | INPUT | 音声認識の言語 |
 | KEYS | ショートカット一覧 |
 | DATA | セッションの保存先、今のセッションを Markdown で書き出す、USAGE を30分ごとに記録する（ON / OFF。`CRUNCH_USAGE_AUTO` で固定できる）、診断情報（不具合を伝える文を作って見せ、自分でコピーする。アプリは送らない。[privacy.md](privacy.md#診断情報)） |
+| CREDITS | 作った人、使っているもの（数式の Temml、字体の DotGothic16 と M PLUS 1 Code、カーネルの Lean 4）とライセンス、支援者（GitHub Sponsors の Guild Member（月 $10）以上の、公開の支援の人のユーザー名）。一覧はアプリと一緒に配っていて、アプリは GitHub に聞きに行かない。まだいないときは「まだいません。」。GitHub Sponsors のリンクは、押したときだけブラウザで開く。Guild Master（月 $25）以上の人の名前は、ARENA の RAID のモンスターにも付く |
 
 **iPhone で音が出ないとき（OPTIONS → SOUND）**: 「音の状態」は、アプリの中の音（Web Audio の AudioContext）の状態を1秒ごとに出す。
 
