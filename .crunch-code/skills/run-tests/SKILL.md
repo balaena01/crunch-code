@@ -1,6 +1,6 @@
 ---
 name: run-tests
-description: Crunch Code のテストを、変えた場所に合わせて選んで流す。コードを変えたあと、コミットの前、レビュー役に渡す前に使う。どのテストを流すか（構文・言葉・サーバー・オーケストレーター・ARENA の演出・画面）と、流してはいけないもの（本物のモデル）を決める。CI（test.yml）と同じステップを作業ツリーで順に流し、ステップごとのログと summary を作るときは scripts/ci-local.mjs を使う。
+description: Crunch Code のコードを変えたあと、コミットやレビューの前に、変更箇所に合うテストを選んで流す。構文とサーバーのテストを一時環境で流して終了コードとログを残し、CI と同じステップを手元で流すときは scripts/ci-local.mjs を使う。
 metadata:
   crunch-icon: "🧪"
   crunch-color: "#7cf27c"
@@ -10,21 +10,34 @@ metadata:
 
 変えた場所に合うテストだけを流す。全部を流すのは、カーネル（`kernel/`）と RAID の中身（`server/orchestrator/`、`server/swarm/`）を変えたときだけ。ほかは CI（GitHub）が全部を流す。
 
-テストのスクリプト（`server-test.js`、`simulate.js`、`kernel-test.mjs` など）は、リポジトリの `scripts` フォルダにある。このスキルのフォルダには無い。リポジトリの直下から、`npm run` の名前か `node scripts/<ファイル名>` で流す。
+テスト本体はリポジトリの `scripts/` にある。コマンドはリポジトリの直下から流す。
 
 ## 毎回流すもの
 
 ```sh
-npm run check   # 構文（check.js）
 npm run i18n    # 画面の言葉。日本語と英語の両方があるか（i18n-check.js）
 ```
+
+構文は次の手順で `check` を流す。
+
+## 構文とサーバーのテストを一時環境で流す
+
+1. Crunch Code が指定した作業場所（scratch）の絶対パスを渡す。構文は `check`、サーバーは `server`、オーケストレーターは `orch` を指定する。
+
+   ```powershell
+   node "<このスキル>/scripts/run-isolated.mjs" check --scratch "<作業場所>"
+   $testExit = $LASTEXITCODE
+   ```
+
+2. 実行ごとに作業場所の下に新しいフォルダができる。テストには、そのフォルダを `TEMP`・`TMP`・`TMPDIR` に、配下の `data/` を `CRUNCH_DATA_DIR` に渡す。`server-test.js` は `TEMP` などを参照して専用のデータフォルダを作る。`CRUNCH_KERNEL_FETCH=off` でカーネルの取得を止める。
+3. 表示されたパスの `test.log` に標準出力と標準エラーが入る。終了コードは `exit-code.txt` に残る。失敗時はログの先頭で Node のエラー行を探す。一時フォルダや環境変数のエラーなら設定を確認し、テスト項目の失敗なら該当する行を確認する。秘密の値は報告に含めない。
 
 ## 変えた場所ごと
 
 | 変えた場所 | 流すもの |
 |---|---|
-| `server/`（セッション、ハーネス、承認、API） | `server-test.js` |
-| `server/orchestrator/`、RAID、PARTY | `server-test.js --orch` |
+| `server/`（セッション、ハーネス、承認、API） | `run-isolated.mjs server`（`server-test.js`） |
+| `server/orchestrator/`、RAID、PARTY | `run-isolated.mjs orch`（`server-test.js --orch`） |
 | `web/js/arena.js`、`audio.js`、`fx.js`、`economy.js`（ARENA の演出・音・Cr） | `simulate.js` |
 | 画面の見た目（`web/*.css`、画面の JS） | スキル `screen-check`（`npm run shot`）。広く変えたら `SWEEP_ONLY=<画面> npm run sweep` |
 | `kernel/` | `npm run kernel` と `kernel-test.mjs` |
