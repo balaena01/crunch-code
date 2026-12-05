@@ -13,6 +13,12 @@
 //   MODAL     a dialog, a menu, the BOSS or the warning sticks out of the screen (up or down only counts when
 //             nothing around it scrolls), a BOSS button is outside its card, or the BOSS shows less than 72 px of
 //             what it asks while that part has to scroll
+// On every size, also:
+//   PAGE ERROR  the page threw while the screen was open and nobody caught it, or wrote a JS error (ReferenceError,
+//               TypeError, a module that failed to load or lacks an export…) with console.error or into the browser's
+//               log, or a .js / .mjs file failed to load (404). A function moved to another file without its import
+//               fails like this only when it runs (Issue #8).
+//               Other console.error lines (the app's own) are listed under the size and do not fail.
 // The arena seen is canvas.arena-screen (screen.js, WebGL); #arena is its 2D source and is transparent on purpose.
 // SIDEWAYS there allows the two strips the computer layout scrolls on purpose: the session tabs and the RAID board.
 // It runs its own server with the fake AIs and a throwaway data folder (a git folder with a long name, a
@@ -148,7 +154,7 @@ try {
 
   // a page in the chosen language: the app reads its language from this key (web/js/i18n.js) before it draws
   const pageAt = async (opts) => {
-    const p = await browser.page(opts);
+    const p = await browser.page({ ...opts, logs: true });
     if (LANG) await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('adhd-herness:lang', ${JSON.stringify(LANG)}); } catch {}` });
     return p;
   };
@@ -256,11 +262,38 @@ try {
   let bad = 0;
   let n = 0;
   let checked = 0;
+  let errorScreens = 0;
   const only = String(process.env.SWEEP_ONLY || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean);
+  // PAGE ERROR (the header): what the page threw, and the console / browser error lines that are JS errors
+  // (a module file that answers 404 shows only as the browser's network line "Failed to load resource … (…/x.js)":
+  // a moved file with a wrong name or a file left out of the commit)
+  const JS_ERROR = /\b(ReferenceError|TypeError|SyntaxError|RangeError|EvalError|URIError)\b|is not defined|is not a function|Cannot read propert|does not provide an export|Failed to load module script|Failed to fetch dynamically imported module|Importing a module script failed|^log network: Failed to load resource\b.*\([^)]*\.m?js(\?[^)]*)?\)$/i;
+  const markOf = (page) => ({ e: page.errors.length, c: page.consoleErrors.length });
+  const pageErrors = (page, mark, where) => {
+    const found = [...page.errors.slice(mark.e), ...page.consoleErrors.slice(mark.c).filter((s) => JS_ERROR.test(s))];
+    if (!found.length) return;
+    bad++;
+    errorScreens++;
+    console.log(`✗    ${where}: PAGE ERROR${found.length > 1 ? ` ×${found.length}` : ''}\n       ${found.slice(0, 4).join('\n       ')}`);
+  };
   // one size: phone (the pages MENU / LOG / STATUS) or a foldable (the computer layout and foldProbe)
   async function sweepAt(page, list, { phone, size }) {
+    const start = markOf(page);
     for (const [label, q] of list) {
       if (only.length && !only.some((w) => label.toLowerCase().includes(w))) continue;
+      const mark = markOf(page);
+      try {
+        await sweepScreen(page, label, q, { phone, size });
+      } finally {
+        pageErrors(page, mark, `${size}${label}`);
+      }
+    }
+    const other = page.consoleErrors.slice(start.c).filter((s) => !JS_ERROR.test(s));
+    if (other.length) console.log(`  console errors that do not fail${size ? ` (${size.trim()})` : ''}: ${other.length} · ${other.slice(0, 3).join(' | ')}`);
+  }
+  // one screen (the block is the loop body it was before, unchanged)
+  async function sweepScreen(page, label, q, { phone, size }) {
+    {
       checked++;
       await page.go(`${BASE}/?sweep=${n++}${q.startsWith('?') ? `&${q.slice(1)}` : q}`);
       // the page settles: the layout is on, async lists arrived, the screen opened
@@ -282,7 +315,7 @@ try {
         bad++;
         const seen = await page.eval(`(() => { const g = document.getElementById('guild'); const slow = performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/')).map((e) => e.name.replace(location.origin, '') + ' ' + Math.round(e.duration) + 'ms').join(' | '); return (g ? 'guild ' + (g.hidden ? 'hidden' : 'open') : 'no guild') + ' · api: ' + slow; })()`).catch((e) => e.message);
         console.log(`✗    ${size}${label}: never opened (${sel}) · ${seen} · still waiting for: ${page.pending().map((u) => u.replace(BASE, '')).join(' | ')}`);
-        continue;
+        return;
       }
       await sleep(1600);
       if (process.env.SWEEP_CSS) await page.eval(`(() => { const st = document.createElement('style'); st.textContent = ${JSON.stringify(process.env.SWEEP_CSS)}; document.head.appendChild(st); })()`);
@@ -323,7 +356,6 @@ try {
         } else console.log(`ok   ${where}${f && f.size ? ` · arena ${f.size}` : ''}`);
       }
     }
-    if (page.errors.length) console.log(`  page errors${size ? ` (${size.trim()})` : ''}: ${page.errors.slice(0, 3).join(' | ')}`);
   }
   // a page that is done goes to about:blank (the app stops drawing there); Browser.close at the end closes the tabs
   await sweepAt(page, screens, { phone: true, size: '' });
@@ -336,7 +368,7 @@ try {
     fp.close();
   }
   const sizes = `a phone (390px) and open foldables (${FOLDS.map((f) => `${f.width}×${f.height}`).join(', ')})`;
-  console.log(bad ? `\n✗ sweep: ${bad} screen(s) that do not fit ${sizes}` : `\n✓ sweep: ${checked} screens fit ${sizes}`);
+  console.log(bad ? `\n✗ sweep: ${bad} screen(s) that do not fit ${sizes}${errorScreens ? ` (${errorScreens} of them with a PAGE ERROR)` : ''}` : `\n✓ sweep: ${checked} screens fit ${sizes}, with no page error`);
   finish(bad ? 1 : 0);
 } catch (err) {
   console.error(err);

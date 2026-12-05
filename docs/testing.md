@@ -2,10 +2,11 @@
 
 ```sh
 npm test        # 構文チェック + 秘密の混入チェック + 言語チェック + 回帰シミュレーション + サーバーテスト
-npm run sweep   # 全画面をスマホの幅（390px）で開いて、はみ出し・横スクロール・切れた文字・縦書きを探す。続けて、開いた折りたたみ端末の大きさ（720×620・890×626、PC の画面）で一部の画面と BOSS・警告を開き、同じ検査に加えて ARENA とモーダルの位置を見る（Chrome / Edge が要る）
+npm run sweep   # 全画面をスマホの幅（390px）で開いて、はみ出し・横スクロール・切れた文字・縦書きを探す。続けて、開いた折りたたみ端末の大きさ（720×620・890×626、PC の画面）で一部の画面と BOSS・警告を開き、同じ検査に加えて ARENA とモーダルの位置を見る。どの画面でも、ページの JS のエラーで落ちる（Chrome / Edge が要る）
 npm run secrets # API キー・トークン・秘密鍵・個人のメールアドレスがリポジトリに入っていないか
 npm run i18n    # 日本語・英語の辞書のチェックだけ
-npm run sim     # シミュレーションの詳細出力（--trace でシーン遷移を1秒ごとに表示）
+npm run sim     # シミュレーションの詳細出力（--trace でシーン遷移を1秒ごとに表示。--coverage で一度も呼ばれない ARENA のメソッドを出す）
+node scripts/split-check.mjs web/js/arena.js --moved   # 大きいファイルを分けたあと、名前の行き先と import を確かめる（下の「大きいファイルを分けるとき」）
 npm run record  # 全承認のデモターンを録画して web/dev/replay.json を更新
 node scripts/perf.mjs  # 画面の重さを測る（Chrome / Edge が要る。CI では動かさない。下の「画面の重さ」）
 npm run shot -- --phone --desk --query guild=skills   # 画面のスクリーンショット（下の「スクリーンショット」）
@@ -198,6 +199,53 @@ node scripts/perf.mjs --base /tmp/crunch-before --only idle-phone,turn-phone
 - 使い回す理由: 以前は起動のたびに一時フォルダに新しいフォルダを作り、終わったら消していた。Windows では、Edge がプロフィールに書いたファイルを、Edge 以外のプログラム（node、PowerShell、エクスプローラー）が読むことも消すこともできず（`ACCESS_DENIED`。たぶんセキュリティのソフトが守っている）、フォルダが一時フォルダにたまった。
 - 選び方: 番号の小さいほうから、使われていないフォルダを選ぶ。フォルダの横のロックのファイル（`1.lock`）に、スクリプトとブラウザのプロセス ID を書く。ロックのファイルは「同じ名前のファイルがあれば失敗する」形で作るので、2つのスクリプトが同時に動いても同じフォルダを使わない。スクリプトとブラウザの両方が止まっていれば、そのフォルダはまた使える。12時間より古いロックも使える（プロセス ID が別のプログラムに使い回された場合）。ブラウザが止まると、ロックのファイルを消す。
 - ページは、フォルダとは別のブラウザのコンテキスト（プライベートウィンドウと同じもの）で開く。クッキーとサイトの保存データはメモリーにだけ置くので、使い回したフォルダでも、毎回まっさらな状態から始まる。
+
+## 大きいファイルを分けるとき（Issue #8）
+
+分ける計画は `docs/internal/split-plan.md`（git に入らない）。1 つの段では、コードを移すだけにする。確かめは次の 4 つ。
+
+### 名前の行き先と import（`scripts/split-check.mjs`）
+
+移した関数やメソッドが import を書き忘れると、そのコードが動いたときに初めて `ReferenceError` になる。`split-check` は、分ける前（git のコミット）と後（作業ツリー）の文字を比べて、動かす前に見つける。モデルもサーバーも使わない。
+
+```sh
+node scripts/split-check.mjs web/js/arena.js --moved     # 前 = HEAD、後 = 作業ツリー
+node scripts/split-check.mjs web/js/arena.js --rev HEAD~1 --into web/js/mixin.js --verbose
+node scripts/split-check.mjs web/js/arena.js --root <コピーのフォルダ>   # 後 = そのコピー
+node scripts/split-check.mjs --free web/js/main.js       # 宣言も import もしていない名前（ページか Node のグローバルだけのはず）
+```
+
+- 後のファイル: 元のファイル、その横の新しい `<名前>-*.js`、元のファイルが import する新しいファイル（その先も）、`--into` で足したもの。「新しい」は、`--rev` のコミットにないファイル。
+- 確かめること。どれかが FAIL なら、終わりのコードは 1:
+  1. 前のファイルの一番外側の名前が、後のどれか 1 つのファイルの一番外側にある。2 つ以上にあれば警告（移したのではなく写した）。
+  2. 後のファイルが、前のファイルの名前（一番外側の名前と、import した名前）を使うなら、そのファイルで宣言か import をしている。手元のファイルからの import は、そのファイルが export している。分けた先のファイルが元のファイルを import していれば警告（import の循環）。
+  3. 前のクラスのメソッドが、後でも同じ。`mixin(Target, ...Sources)` で足したクラスのメソッドも数える。なくなったメソッド・新しいメソッド・2 か所にあるメソッドは FAIL。
+  4. 元のファイルが前に export していた名前を、後も export している（`export … from` と `export *` も数える）。
+  5. `--moved`: 前のファイルから消えた行と、後のファイルに増えた行が同じ。字下げ、行頭の `export `、コメント、空行、import・export・mixin の文、mixin のクラスの最初と最後の行は数えない。前のファイルの行を 1 つも含まない新しいファイル（`mixin.js` など）は、警告で名前を出し、数えない。
+- 作り: 字句を区切り、スコープ（名前の見える範囲）を追う。JS を全部読む作りではない。関数の中で宣言した名前は、その関数とその中で見える。`var` も区切りの中だけと見なす。迷う所は「報告しない」側に倒す。
+- 2026-12-05 の試し: 作業場所のコピーで、`arena.js` を計画どおりに分けた（定数を `arena-common.js` に、THINK のメソッドを `arena-think.js` に mixin で）。正しい分け方は通り、そのコピーで `simulate.js` も通った。`THINK_SPIN` の import を書き忘れた版は「`arena-think.js:107 uses THINK_SPIN but neither declares nor imports it`」で落ちた（`simulate.js` も、その版では `ReferenceError` で落ちる）。移したメソッドに 1 行足した版は、5 で落ちた。
+
+### sweep のページのエラー
+
+`npm run sweep` は画面ごとに、次のものを数える。1 つでもあれば `PAGE ERROR` で、その画面を落とす。
+
+- ページが投げて、誰も捕まえなかったエラー（ない export を import したときの `SyntaxError` もここに出る）
+- JS のエラーの形の `console.error` とブラウザのログ（`ReferenceError`・`TypeError` など）
+- `.js`・`.mjs` のファイルの読み込みの失敗（404 など）。分けたファイルの名前のまちがいや、ファイルの入れ忘れはこの形になる。Chrome は、この場合「Failed to load module script」を出さず、ネットワークの「Failed to load resource」の行だけを出す
+
+それ以外の `console.error`（アプリが自分で書くもの）とネットワークの失敗（`favicon.ico` の 404 など）は、大きさごとに「console errors that do not fail」として並べるだけ。sweep が開く画面で動くコードの書き忘れを拾う。画面を開いただけでは動かないコードは拾えない。
+
+2026-12-05 に、作業場所の試しのページで確かめた: 捕まえないエラー・`TypeError` の `console.error`・404 のモジュール・ない export は落ち、アプリの `console.error` と `favicon.ico` の 404 は並べるだけになった。
+
+### ARENA のメソッドの穴（`simulate.js --coverage`）
+
+`node scripts/simulate.js --coverage` は、`Arena` のメソッドが呼ばれた回数を数え、最後に一度も呼ばれなかったメソッドを並べる。ここに出るメソッドは、`arena.js` を分けたあと `simulate.js` では確かめられない（`split-check` だけが頼り）。分ける前と後で、同じ一覧になることを確かめる。`simulate.js` には乱数があり、呼ばれたり呼ばれなかったりするメソッドがある（2026-12-05 には `luckyLand`）。
+
+2026-12-05 の一覧（240 のうち 21。`luckyLand` を入れると 22）: `casinoBurst` `casinoPose` `checkSeen` `clickPrefill` `dealerSprite` `drawCasino` `drawHeroSprite` `drawKraken` `drawWarden` `encounterClose` `encounterDismiss` `limit` `loadHero` `pmTypeFromLabel` `setCasino` `setCast` `setCovered` `setDraft` `settleCard` `shield` `stuck`。
+
+### 大きさの警告（`scripts/check.js`）
+
+`node scripts/check.js` は最後に、`server/` と `web/js/` の中で 2000 行を超えるコードのファイルを `warn` で並べる。落とさない。言葉の表（`web/js/locales/`）、アイコンの表（`web/js/icons.js`）、`scripts/` は数えない。分け終わったら、大きいファイルが増えたときに落とす形に変える（計画の D4）。
 
 ## 言語
 

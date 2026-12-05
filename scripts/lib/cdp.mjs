@@ -281,7 +281,10 @@ export async function launchBrowser({ group = false, profiles = profilesRoot() }
     port,
     profile,
     close,
-    async page({ width = 1440, height = 960, mobile = false, userAgent = null } = {}) {
+    // errors: what the page threw and nobody caught (Runtime.exceptionThrown). consoleErrors: console.error calls,
+    // and with logs: true also the browser's own error lines (Log.entryAdded: a module script that failed to load,
+    // a request that failed), each "console: …" or "log <source>: …"
+    async page({ width = 1440, height = 960, mobile = false, userAgent = null, logs = false } = {}) {
       let wsUrl;
       if (contextId) {
         const r = await browserWs.send('Target.createTarget', { url: 'about:blank', browserContextId: contextId });
@@ -290,20 +293,26 @@ export async function launchBrowser({ group = false, profiles = profilesRoot() }
       } else wsUrl = (await getJSON(port, '/json/new?about:blank', 'PUT')).webSocketDebuggerUrl;
       const c = await connect(wsUrl);
       const errors = [];
+      const consoleErrors = [];
       const inflight = new Map(); // requestId → url (what the page is still waiting for)
+      const argText = (a) => (a.value !== undefined ? String(a.value) : a.description || a.type || '');
       c.on((m) => {
         if (m.method === 'Network.requestWillBeSent') inflight.set(m.params.requestId, m.params.request.url);
         if (m.method === 'Network.loadingFinished' || m.method === 'Network.loadingFailed') inflight.delete(m.params.requestId);
         if (m.method === 'Runtime.exceptionThrown') errors.push(`${m.params.exceptionDetails.text} ${m.params.exceptionDetails.exception ? m.params.exceptionDetails.exception.description : ''}`.slice(0, 300));
+        if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') consoleErrors.push(`console: ${(m.params.args || []).map(argText).join(' ')}`.slice(0, 300));
+        if (m.method === 'Log.entryAdded' && m.params.entry && m.params.entry.level === 'error') consoleErrors.push(`log ${m.params.entry.source}: ${m.params.entry.text}${m.params.entry.url ? ` (${m.params.entry.url})` : ''}`.slice(0, 300));
       });
       await c.send('Runtime.enable');
       await c.send('Page.enable');
       await c.send('Network.enable');
+      if (logs) await c.send('Log.enable');
       await c.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
       if (mobile) await c.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
       if (userAgent) await c.send('Emulation.setUserAgentOverride', { userAgent });
       return {
         errors,
+        consoleErrors,
         pending: () => [...inflight.values()],
         send: (method, params) => c.send(method, params),
         async shot(file) {
