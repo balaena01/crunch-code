@@ -36,6 +36,7 @@ web/
   js/guild.js       GUILD HALL（オーケストレーターのギルド: HEROES・CHARACTERS・PROFILES・POLICY・TASK TYPES・SETTINGS など。EQUIPMENTS・SKILLS・KERNEL は equipments.js・skills.js・relics.js）。タブのファイルのメソッドを、最後の mixin で Guild に足す
   js/guild-workflows.js  GUILD → WORKFLOWS（RAID の型の一覧・フォームと JSON の編集・保存前の検査 checkWorkflow・下見・保存と削除）。WORKFLOWS だけが使う定数（WORKFLOW_ID・KEY_ID・PHASE_COLORS）もここ（Issue #8 で分けた）
   js/guild-common.js  GUILD の定数と小さな部品（h・select・row・field・iconBtn・typeLabel・ベンチの関数など）。guild.js とタブのファイルが import する。タブのファイルは guild.js を import しない（Issue #8 で分けた）
+  js/guild-heroes.js  GUILD → HEROES と CHARACTERS（キャラの一覧・書き出し・取り込み、RAID での配役、ヒーローのカード・詳しい画面、すぐのベンチ、戦績のリセット）（Issue #8 で分けた）
   js/sponsors.js    GitHub Sponsors の名前（sponsors.json をこのサーバーから 1 回読む。GitHub には聞かない。ユーザー名の形だけを残す）。credits は OPTIONS → CREDITS、arena は ARENA の RAID のモンスターとワークフローの BOSS の名前（1 回のバトルで 1 人 1 回、順番はバトルごと）
   sponsors.json     その一覧（credits・arena・exclude のハッシュ）。scripts/sponsors.mjs が gh で作り直す（docs/website.md「アプリに出す支援者の名前」）
   js/newsession.js  NEW SESSION（フォルダ + モデル）、フォルダブラウザ、入力欄の下のモデルメニュー
