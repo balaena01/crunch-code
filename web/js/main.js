@@ -1220,6 +1220,9 @@ function viewEvent(v, ev) {
     case 'gm.carry':
       v.gmCarry(ev);
       break;
+    case 'conversation.carry':
+      v.raidLine('↪', t('tr.ctx.carry', { n: ev.count }));
+      break;
     // a prompt told to the running turn (TELL NOW), then read by the AI, or moved to the next turn when the turn
     // ended before the AI read it
     case 'steer':

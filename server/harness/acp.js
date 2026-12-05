@@ -286,7 +286,7 @@ function toPrompt(content, { images }) {
 // env: variables for the agent's process (a Swarm agent's ports and name)
 // inbox: the instructions sent while the turn runs (sessions.js run.inbox; only when CAPS.steer), or null
 // noTools: a backstage call (server/backstage.js): no skills in the words (its tools are refused when they ask)
-export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '', skills = true, equipKit = null, env = null, inbox = null, noTools = false }) {
+export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '', carryHistory = null, skills = true, equipKit = null, env = null, inbox = null, noTools = false }) {
   const b = cfg.bin();
   if (!b) throw new Error(`${cfg.label} is not installed`);
   const last = messages[messages.length - 1];
@@ -567,9 +567,9 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     const appended = compacting ? '' : [appendSystemPrompt, skillWords].filter(Boolean).join('\n\n');
     if (appended) before.push({ type: 'text', text: `<system-reminder>\n${appended}\n</system-reminder>` });
     if (notice && !compacting) before.push({ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` });
-    if (!opened.loaded && !compacting) {
-      const h = historyText(messages);
-      if (h) before.push({ type: 'text', text: `<earlier-conversation>\n${h}\n</earlier-conversation>` });
+    if (!compacting) {
+      const h = carryHistory ? carryHistory(opened.loaded) : !opened.loaded ? historyText(messages) : '';
+      if (h) before.push({ type: 'text', text: carryHistory ? h : `<earlier-conversation>\n${h}\n</earlier-conversation>` });
     }
     if (cfg.limits) cfg.limits(peer).then(tellLimits, () => {});
     const crunch = compacting ? `ax${++crunchN}` : null;

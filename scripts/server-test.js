@@ -10,6 +10,7 @@
 //
 //   node scripts/server-test.js            run the checks
 //   node scripts/server-test.js --orch     only the orchestrator checks (section 8)
+//   node scripts/server-test.js --carry    only the CLI conversation handoff
 //   node scripts/server-test.js --record   record an all-approved demo turn into web/dev/replay.json
 
 // FIRST: the test's own data folder (CRUNCH_DATA_DIR) is set before any server module loads (docs/testing.md)
@@ -46,6 +47,7 @@ import { updateChecks, updateStats } from './lib/update-checks.mjs';
 import { mediaChecks, antigravityMediaChecks } from './lib/media-checks.mjs';
 import { openAIProviderChecks } from './lib/openai-checks.mjs';
 import { sponsorsChecks } from './lib/sponsors-checks.mjs';
+import { carryChecks } from './lib/carry-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -877,6 +879,22 @@ function sse(method, pathname, body, onEvent) {
   fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, backstage: { model: 'auto', jobs: { prohibitions: 'off', bossLine: 'off' } } }, null, 2));
 }
 await startServer();
+
+if (process.argv.includes('--carry')) {
+  try {
+    await carryChecks({ check, request, sessionTurn, tmp, dataDir });
+  } finally {
+    await stopServer();
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+  if (failures.length) {
+    console.error(`\n✗ ${failures.length} handoff check(s) failed:\n- ${failures.join('\n- ')}`);
+    process.exit(1);
+  }
+  console.log('✓ CLI conversation handoff checks passed');
+  process.exit(0);
+}
 
 if (process.argv.includes('--orch')) {
   await orchestratorChecks();
@@ -2432,6 +2450,7 @@ check(!storedH.messages.some((m) => m._kind) && storedH.harnessSessions['claude-
   else process.env.CRUNCH_CLAUDE_BIN = prevBin;
 }
 const H2 = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'codex/fake-codex', effort: 'low' })).json;
+await carryChecks({ check, request, sessionTurn, tmp, dataDir });
 const tc1 = await sessionTurn(H2.id, 'run the tests', () => 'allow');
 await tc1.st.done;
 check(tc1.evs.some((e) => e.type === 'approval.request' && e.tool === 'run_command' && e.target === 'npm test') && tc1.evs.some((e) => e.type === 'tool.result' && e.ok && e.summary === 'exit 0'), 'Codex asks approval → BOSS ENCOUNTER → the command result comes back');

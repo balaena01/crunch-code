@@ -204,6 +204,24 @@ async function runTurn(params, thread, turnId) {
   const skillIn = (params.input || []).find((i) => i.type === 'skill') || null;
   notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
   if (process.env.CRUNCH_SWARM_AGENT && argOf('mcp_servers.crunch.url')) return swarmTurn(params, thread, turnId, text);
+  // Capture the received prompt in a test workspace; the answer itself does not echo it.
+  if ((params.input || []).some((i) => i.type === 'text' && i.text === '[handoff-write]')) {
+    const id = 'handoff-file';
+    const file = 'handoff-input.txt';
+    const changes = [{ path: file, kind: { type: 'add' }, diff: text }];
+    notify('item/started', { threadId, turnId, item: { type: 'fileChange', id, changes, status: 'inProgress' } });
+    const decision = await ask('item/fileChange/requestApproval', { threadId, turnId, itemId: id, changes, availableDecisions: ['accept', 'decline'] });
+    const accepted = decision?.decision === 'accept';
+    if (accepted) fsMod.writeFileSync(pathMod.join(process.cwd(), file), text);
+    notify('item/completed', { threadId, turnId, item: { type: 'fileChange', id, changes, status: accepted ? 'completed' : 'declined' } });
+    const answer = 'Codex finished the handoff note.';
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'handoff-answer', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'handoff-answer', delta: answer });
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'handoff-answer', text: answer } });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+    return;
+  }
   // "[compact]": Codex compacts its conversation first, as 0.172's schema says (the token usage before it, the
   // contextCompaction item, the older thread/compacted), then the usual turn
   if (text.includes('[compact]')) {
