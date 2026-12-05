@@ -22,6 +22,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './lib/cdp.mjs';
 import { keeper, request, portAnswers, startServer, DAILY_PORT, fakeAcpAgents } from './lib/testserver.mjs';
+import { passFor, passHeaders, changes } from './lib/page-pass.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
@@ -136,11 +137,13 @@ function api(port) {
   };
 }
 
-// one JSON request as a page in `lang` sends it (X-Crunch-Lang: the server writes its lines in that language)
-const requestIn = (port, lang, method, p, body) =>
-  new Promise((resolve, reject) => {
+// one JSON request as a page in `lang` sends it (X-Crunch-Lang: the server writes its lines in that language; a change
+// carries the page pass, lib/page-pass.mjs)
+const requestIn = async (port, lang, method, p, body) => {
+  const pass = changes(method) ? await passFor(port) : null;
+  return new Promise((resolve, reject) => {
     const data = body ? Buffer.from(JSON.stringify(body)) : null;
-    const headers = { 'X-Crunch-Lang': lang, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}) };
+    const headers = { 'X-Crunch-Lang': lang, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...passHeaders(pass) };
     const r = http.request({ host: '127.0.0.1', port, path: p, method, headers }, (res) => {
       let b = '';
       res.on('data', (c) => (b += c));
@@ -156,6 +159,7 @@ const requestIn = (port, lang, method, p, body) =>
     r.setTimeout(5000, () => r.destroy(new Error('timeout')));
     r.end(data || undefined);
   });
+};
 
 // GameMaster's words in its picture (server/gm/mock.js reads them from the marks: title, task, say, note, then)
 const GM_ASK = 'Fix the login bug, and add a test for it';

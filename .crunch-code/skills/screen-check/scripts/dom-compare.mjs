@@ -118,11 +118,17 @@ async function makeCopy(root, rev, dest) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// the repository's scripts/lib/page-pass.mjs (set in main): a change carries the page pass, as from the page. A copy
+// from before the page pass has none to give: its changes go without one
+let pagePass = null;
+const passOf = async (port, method) => (pagePass && pagePass.changes(method) ? pagePass.passFor(port).catch(() => null) : null);
+
 // one JSON request with a 30 s limit (a server that has just started can take more than 5 s for its first turn)
-const request = (port, method, p, body) =>
-  new Promise((resolve, reject) => {
+const request = async (port, method, p, body) => {
+  const pass = await passOf(port, method);
+  return new Promise((resolve, reject) => {
     const data = body ? Buffer.from(JSON.stringify(body)) : null;
-    const r = http.request({ host: '127.0.0.1', port, path: p, method, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {} }, (res) => {
+    const r = http.request({ host: '127.0.0.1', port, path: p, method, headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...(pagePass ? pagePass.passHeaders(pass) : {}) } }, (res) => {
       let b = '';
       res.on('data', (c) => (b += c));
       res.on('end', () => {
@@ -137,6 +143,7 @@ const request = (port, method, p, body) =>
     r.setTimeout(30000, () => r.destroy(new Error(`${method} ${p}: no answer within 30 s`)));
     r.end(data || undefined);
   });
+};
 
 async function runSide({ o, side, root, port, check, lib }) {
   const { keep, startServer, launchBrowser } = lib;
@@ -259,6 +266,7 @@ async function main() {
 
   const lib = await import(pathToFileURL(path.join(o.root, 'scripts', 'lib', 'testserver.mjs')).href);
   const { launchBrowser } = await import(pathToFileURL(path.join(o.root, 'scripts', 'lib', 'cdp.mjs')).href);
+  pagePass = await import(pathToFileURL(path.join(o.root, 'scripts', 'lib', 'page-pass.mjs')).href).catch(() => null);
   const keep = lib.keeper({ log: console.error });
   const check = (await import(pathToFileURL(o.check).href)).default;
   if (typeof check !== 'function') {

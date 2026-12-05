@@ -18,6 +18,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { ACP_AGENTS } from '../../server/harness/acp-list.js';
+import { passFor, forgetPass, passHeaders, changes } from './page-pass.mjs';
 
 export const DAILY_PORT = 3939;
 
@@ -121,11 +122,12 @@ export function keeper({ log = console.log } = {}) {
   return { track, stop, stopAndWait, removeDir, stopAll, dirs, live };
 }
 
-// one JSON request to a local server → the parsed answer (or the text)
-export const request = (port, method, p, body) =>
+// one JSON request to a local server → the parsed answer (or the text). A change carries the page pass, as from the
+// page (scripts/lib/page-pass.mjs); a pass the server no longer knows is asked for again once
+const requestOnce = (port, method, p, body, pass) =>
   new Promise((resolve, reject) => {
     const data = body ? Buffer.from(JSON.stringify(body)) : null;
-    const r = http.request({ host: '127.0.0.1', port, path: p, method, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {} }, (res) => {
+    const r = http.request({ host: '127.0.0.1', port, path: p, method, headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...passHeaders(pass) } }, (res) => {
       let b = '';
       res.on('data', (c) => (b += c));
       res.on('end', () => {
@@ -140,6 +142,15 @@ export const request = (port, method, p, body) =>
     r.setTimeout(5000, () => r.destroy(new Error('timeout')));
     r.end(data || undefined);
   });
+// (an older copy of Crunch Code — perf.mjs --base, a commit copy — has no page pass: its changes go without one)
+export async function request(port, method, p, body) {
+  if (!changes(method)) return requestOnce(port, method, p, body, null);
+  const pass = () => passFor(port).catch(() => null);
+  const out = await requestOnce(port, method, p, body, await pass());
+  if (!(out && out.pass === 'needed')) return out;
+  forgetPass(port);
+  return requestOnce(port, method, p, body, await pass());
+}
 
 export const portAnswers = (port) =>
   request(port, 'GET', '/api/config').then(
@@ -153,6 +164,7 @@ export const portAnswers = (port) =>
 export async function startServer({ root, world, port, keep, fallbackFixtures = null, env: extra = {} }) {
   if (Number(port) === DAILY_PORT) throw new Error('port 3939 is the server in daily use: use another port (3943, 3944)');
   if (await portAnswers(port)) throw new Error(`port ${port} already answers (a server that is not this script's): use another port`);
+  forgetPass(port); // a page pass from an earlier server on this port (another data folder) is not this one's
   const ws = path.join(world, 'project');
   fs.mkdirSync(ws, { recursive: true });
   if (!fs.existsSync(path.join(ws, 'README.md'))) fs.writeFileSync(path.join(ws, 'README.md'), '# demo\n');

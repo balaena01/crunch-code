@@ -132,7 +132,8 @@ Only when started with `npm run tailnet` (`scripts/tailnet.mjs`, `server/tailnet
 
 - Commands the AI runs (`run_command`, each harness's Bash and so on) can connect to outside places (for example `npm install`, `curl`). So can tools that read the web (Claude Code's WebFetch, WebSearch and so on). A skill's scripts are run by the AI as commands too.
 - How to stop it: with the permission mode (Read only, Ask), check each one in a BOSS before it runs. Stop it with prohibitions. Crunch Code itself does not connect anywhere for skills.
-- The key files in the data folder (`config.json`, `push.json`, `equipments/*/env.json`, `run/`, `browser-profiles/`, `signin.json`) are protected by built-in prohibitions. In every mode, before the AI reads, writes, copies or removes them, a warning screen stops it. But Codex, Grok Build and Gemini CLI run read-only actions (including Codex's read-only commands such as `cat`) without asking Crunch Code, so **with these harnesses reading cannot be stopped** (writes, and commands they ask Crunch Code about, are stopped). More in [Permissions and approvals](approvals.md).
+- The key files in the data folder (`config.json`, `push.json`, `equipments/*/env.json`, `run/`, `browser-profiles/`, `signin.json`, `page-pass.json`) are protected by built-in prohibitions. In every mode, before the AI reads, writes, copies or removes them, a warning screen stops it. But Codex, Grok Build and Gemini CLI run read-only actions (including Codex's read-only commands such as `cat`) without asking Crunch Code, so **with these harnesses reading cannot be stopped** (writes, and commands they ask Crunch Code about, are stopped). More in [Permissions and approvals](approvals.md).
+- A command the AI runs cannot answer a BOSS or change a setting by calling the server's API directly. A change is taken only with the pass that Crunch Code's page holds ("Answers come only from Crunch Code's page" in [Permissions and approvals](approvals.md)).
 
 ### Outside things the screen (browser) reads
 
@@ -164,6 +165,7 @@ The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's
 | `equipments/` | Equipment settings, the values you entered (`env.json`, 0600), pictures returned by tools (`.images/`, the newest 300) |
 | `run/` | The equipment config given to a Claude Code turn (with the values you entered, 0600). Removed when the turn ends |
 | `signin.json` | The LAN sign-in token (0600). Made the first time a sign-in is needed from the LAN, or when you look at it in OPTIONS → DATA. The AI cannot read it |
+| `page-pass.json` | The secret the page's pass is made from (0600). Made the first time a page asks for a pass. The AI cannot read it |
 | `forge/` | The code and design of equipment you made |
 | `tool-images/` | Copies of pictures tools returned to the AI (for the LOG; the newest 400, up to 300 MB) |
 | `skills/`, `skill-links/` | Skills only for you; the links to skills made for each turn (removed when the turn ends) |

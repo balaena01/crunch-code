@@ -6,6 +6,8 @@
 const DICT = {
   ja: {
     unset: '(未設定)',
+    // the page pass (server/pass.js)
+    'pass.needed': 'この操作は、Crunch Code の画面からだけ受け付けます（ほかのプログラムからの承認・変更は断ります）',
     // the LAN sign-in (server/signin.js)
     'signin.needed': 'サインインしてください（この Crunch Code は、別の PC から開かれています）',
     'signin.wrong': 'トークンが違います（あと {n} 回まちがえると、しばらく待つことになります）',
@@ -368,6 +370,7 @@ const DICT = {
   },
   en: {
     unset: '(not set)',
+    'pass.needed': "Only Crunch Code's own page can do this (answers and changes from other programs are refused)",
     'signin.needed': 'Sign in first (this Crunch Code is opened from another computer)',
     'signin.wrong': 'Wrong token ({n} more wrong tries, then a wait)',
     'signin.wait': 'Too many wrong tries: wait {s} s',

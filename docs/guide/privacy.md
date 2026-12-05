@@ -132,7 +132,8 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 
 - AI が動かすコマンド（`run_command`、各ハーネスの Bash など）が通信することがある（例: `npm install`、`curl`）。Web を読むツール（Claude Code の WebFetch・WebSearch など）も同じ。スキルのスクリプトも、AI がコマンドとして動かす。
 - 止め方: 許可モード（読むだけ・毎回聞く）で、動かす前に BOSS で確かめる。禁則事項で止める。Crunch Code 自身は、スキルのために通信しない。
-- データフォルダの鍵のファイル（`config.json`・`push.json`・`equipments/*/env.json`・`run/`・`browser-profiles/`・`signin.json`）は、組み込みの禁則事項で守る。どのモードでも、AI が読む・書く・写す・消す前に警告の画面で止める。ただし Codex・Grok Build・Gemini CLI は、読むだけの操作（Codex の `cat` などの読むだけのコマンドも）を Crunch Code に聞かずに動かすので、**このハーネスでは読むのを止められない**（書き込みと、Crunch Code に聞いてくるコマンドは止める）。詳しくは [許可と承認](approvals.md)。
+- データフォルダの鍵のファイル（`config.json`・`push.json`・`equipments/*/env.json`・`run/`・`browser-profiles/`・`signin.json`・`page-pass.json`）は、組み込みの禁則事項で守る。どのモードでも、AI が読む・書く・写す・消す前に警告の画面で止める。ただし Codex・Grok Build・Gemini CLI は、読むだけの操作（Codex の `cat` などの読むだけのコマンドも）を Crunch Code に聞かずに動かすので、**このハーネスでは読むのを止められない**（書き込みと、Crunch Code に聞いてくるコマンドは止める）。詳しくは [許可と承認](approvals.md)。
+- AI が動かすコマンドは、サーバーの API を直接呼んでも、BOSS などに答えたり設定を変えたりできない。変更は、Crunch Code の画面が持つ通行証があるときだけ受け付ける（[許可と承認](approvals.md) の「答えは Crunch Code の画面からだけ」）。
 
 ### 画面（ブラウザ）が読む外のもの
 
@@ -164,6 +165,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 | `equipments/` | 装備の設定、入れた値（`env.json`、0600）、ツールが返した画像（`.images/`、新しい 300 枚） |
 | `run/` | Claude Code のターンに渡す装備の設定（入れた値を含む、0600）。ターンが終わると消す |
 | `signin.json` | LAN のサインインのトークン（0600）。LAN から初めてサインインが要ったとき、または OPTIONS → DATA で見たときに作る。AI は読めない |
+| `page-pass.json` | 画面の通行証の元になる秘密の値（0600）。画面が初めて通行証を受け取るときに作る。AI は読めない |
 | `forge/` | 作った装備のコードと設計 |
 | `tool-images/` | ツールが AI に返した画像の写し（LOG 用。新しい 400 枚・300 MB まで） |
 | `skills/`、`skill-links/` | 自分だけのスキル、ターンごとのスキルへのリンク（ターンが終わると外す） |

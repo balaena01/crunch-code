@@ -7,6 +7,7 @@ server/
   index.js    HTTPサーバー、静的配信、API のルーティング、リクエストの検査（オリジン / Host）
   tailnet.js  Tailscale から来たものは、この PC の持ち主のアカウントだけ通す（tailscale serve の見出し、または tailscale whois）
   signin.js   LAN のサインイン（Issue #3）: whereFrom(req) が local（127.0.0.1 で、ほかのアドレスの転送でない）・tailnet・lan に分ける。lan は Cookie（トークンから作った値、HttpOnly・SameSite=Strict）がないと、ページはサインインの画面、API と SSE は 401（`signin: true`）。トークンは DATA_DIR/signin.json（0600、keyfiles.js の鍵のファイル）。POST /api/signin（5 回まちがえると待つ、倍ずつ 5 分まで）、/api/signout、GET /api/signin（状態）、POST /api/signin/show・/rotate、GET /api/signin/qr?url=（SVG。この PC だけ）、GET /signin（?preview はこの PC で見本）
+  pass.js     画面の通行証（D7 の軽い形）: /api/ への GET 以外は、Cookie `crunch_pass`（id とその印、HttpOnly・SameSite=Strict）と X-Crunch-Pass（同じ id の別の印）がそろうときだけ通す（ないと 403 `pass: 'needed'`）。POST /api/pass は Origin があり、Sec-Fetch-Site が送られたら same-origin のときだけ渡す。印は HMAC-SHA256、秘密は DATA_DIR/page-pass.json（0600、keyfiles.js の鍵のファイル。再起動のあとも同じ）。いらないもの: /api/pass・/api/signin・/api/signout・/api/gm/mcp・/api/swarm/mcp・/api/server/handover。画面は web/js/api.js の getPass（断られたら取り直して1回だけ送り直す）、テストの道具は scripts/lib/page-pass.mjs
   qr.js       依存なしの QR コード（makeQR、qrToSvg など。scripts/lib/qr.mjs は同じものを出すだけ）
   sessions.js セッション: サーバー側で並列に実行、状態の導出、保存と復元、SSE の配信
   battle.js   共通バトル: 全部のセッションで1つの倍率・BATTLE・POWER・色の段。時計、DATA_DIR/battle.json、/api/events の battle（計算は web/js/battle-core.js）
@@ -57,7 +58,10 @@ web/
 
 ## API
 
+GET 以外（POST・PUT・PATCH・DELETE）は、画面の通行証（`server/pass.js`: Cookie `crunch_pass` と X-Crunch-Pass）がないと 403 `{error, pass: 'needed'}`。いらないのは /api/pass・/api/signin・/api/signout・/api/gm/mcp・/api/swarm/mcp・/api/server/handover だけ。
+
 ```
+POST /api/pass                       画面の通行証 → {pass}（X-Crunch-Pass に入れる値）と Set-Cookie crunch_pass。Origin がないとき、Sec-Fetch-Site が same-origin でないときは 403
 GET  /api/events                     全セッションの状態（SSE: sessions → battle → progress → session / session.removed / battle / progress）
 GET  /api/progress                   Cr・LV・SHOP・STREAK・STATS・TOOL DEX の記録 → {progress}
 POST /api/progress/ops {device, ops:[{n, kind:'earn', amount, source, turnId?, auto} | {n, kind:'stat', key, value, mode}]}

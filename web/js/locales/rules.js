@@ -6,7 +6,7 @@ export default {
     // the built-in prohibitions (server/prohibitions.js BUILTINS), by id
     'rules.builtin.prohibitions': '禁則事項のファイル（.crunch-code/prohibitions.json）を書き換えない',
     'rules.builtin.instructions': 'AGENTS.md・CLAUDE.md を書き換えない',
-    'rules.builtin.keys': 'アプリの鍵のファイル（API キー・通知の鍵・装備のトークン・ブラウザのログイン・LAN のサインインのトークン）を、読まない・書かない・写さない・消さない',
+    'rules.builtin.keys': 'アプリの鍵のファイル（API キー・通知の鍵・装備のトークン・ブラウザのログイン・LAN のサインインのトークン・画面の通行証の元）を、読まない・書かない・写さない・消さない',
     'rules.builtin.skills': 'ホームのスキル（データフォルダの skills）を書き換えない・消さない・名前を変えない。読むこととスクリプトを動かすことはできる',
     // the warning
     'rules.hz.hidden': '鍵のファイルなので、中身と変更はここに出しません。',
@@ -218,7 +218,7 @@ export default {
   en: {
     'rules.builtin.prohibitions': 'Do not edit the prohibitions file (.crunch-code/prohibitions.json)',
     'rules.builtin.instructions': 'Do not edit AGENTS.md or CLAUDE.md',
-    'rules.builtin.keys': "Do not read, write, copy or delete the app's key files (API keys, the notification key, equipment tokens, browser logins, the LAN sign-in token)",
+    'rules.builtin.keys': "Do not read, write, copy or delete the app's key files (API keys, the notification key, equipment tokens, browser logins, the LAN sign-in token, the page pass's secret)",
     'rules.builtin.skills': 'Do not change, delete or rename your own skills (skills in the data folder). Reading them and running their scripts is fine',
     'rules.hz.hidden': 'This is a key file: its contents and the change are not shown here.',
     'rules.hz.title': 'PROHIBITED',

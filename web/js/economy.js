@@ -11,6 +11,7 @@
 import { t } from './i18n.js';
 import * as P from './progress-core.js';
 import { fmt, fmtBig } from './theme.js';
+import { passHeader } from './api.js';
 
 export { UPGRADES, GROUPS, CARD_LEVELS, cardLevel, STREAK_IDLE, streakMult, streakFloor } from './progress-core.js';
 
@@ -274,7 +275,7 @@ export class Economy {
         this.save();
         if (!this.queue.length) return;
         try {
-          fetch('/api/progress/ops', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device: this.device, ops: this.queue.slice(0, 200) }) }).catch(() => {});
+          fetch('/api/progress/ops', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', ...passHeader() }, body: JSON.stringify({ device: this.device, ops: this.queue.slice(0, 200) }) }).catch(() => {});
         } catch {
           /* the next page load sends them */
         }

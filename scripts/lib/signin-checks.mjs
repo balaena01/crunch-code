@@ -11,6 +11,7 @@ import net from 'node:net';
 import path from 'node:path';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { fetchPass, passHeaders, changes } from './page-pass.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TAILNET = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./;
@@ -97,11 +98,12 @@ async function freePort(from) {
   throw new Error('no free port');
 }
 
-// one request to `host`, with the headers given → { status, headers, text, json }
-function ask(host, port, method, p, { body, cookie, hostHeader } = {}) {
+// one request to `host`, with the headers given → { status, headers, text, json }; `pass`: the page pass
+// (scripts/lib/page-pass.mjs), its cookie joined to `cookie`
+function ask(host, port, method, p, { body, cookie, hostHeader, pass } = {}) {
   return new Promise((resolve, reject) => {
     const data = body ? Buffer.from(JSON.stringify(body)) : null;
-    const headers = { Host: hostHeader || `${host}:${port}`, 'Accept-Language': 'ja,en;q=0.8', ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...(cookie ? { Cookie: cookie } : {}) };
+    const headers = { Host: hostHeader || `${host}:${port}`, 'Accept-Language': 'ja,en;q=0.8', ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...passHeaders(pass, cookie) };
     const r = http.request({ host, port, path: p, method, headers }, (res) => {
       let text = '';
       res.setEncoding('utf8');
@@ -144,7 +146,9 @@ export async function signinServerChecks({ check }) {
   let srv = null;
   try {
     srv = await startServer({ root: ROOT, world, port, keep, env: { HOST: '0.0.0.0', CRUNCH_ALLOWED_HOSTS: `${ip}:${port}` } });
-    const local = (m, p, o) => ask('127.0.0.1', port, m, p, o);
+    // this PC's changes carry the page pass, as from the page (server/pass.js)
+    const localPass = await fetchPass(port);
+    const local = (m, p, o = {}) => ask('127.0.0.1', port, m, p, { pass: changes(m) ? localPass : null, ...o });
     const lan = (m, p, o) => ask(ip, port, m, p, o);
     // from this PC: as before
     const lApi = await local('GET', '/api/config');
@@ -158,7 +162,8 @@ export async function signinServerChecks({ check }) {
     const nFs = await lan('GET', `/api/fs?path=${encodeURIComponent(os.homedir())}`);
     const nPost = await lan('POST', '/api/sessions', { body: {} });
     const nShow = await lan('POST', '/api/signin/show', { body: {} });
-    check(nApi.status === 401 && nApi.json && nApi.json.signin === true && nPage.status === 401 && /id="tok"/.test(nPage.text) && /サインイン/.test(nPage.text) && nAsset.status === 401 && /id="tok"/.test(nAsset.text) && nSse.status === 401 && nFs.status === 401 && !nFs.text.includes(path.basename(os.homedir())) && nPost.status === 401 && nShow.status === 401, `the LAN without signing in: the API, the event stream, /api/fs and a POST answer 401; every page (and the app's files) is the sign-in page (${[nApi, nPage, nAsset, nSse, nFs, nPost, nShow].map((r) => r.status).join(' ')})`);
+    const nPass = await fetchPass(port, { host: ip }).then(() => 'given', (e) => String(e.message).slice(0, 20));
+    check(nApi.status === 401 && nApi.json && nApi.json.signin === true && nPage.status === 401 && /id="tok"/.test(nPage.text) && /サインイン/.test(nPage.text) && nAsset.status === 401 && /id="tok"/.test(nAsset.text) && nSse.status === 401 && nFs.status === 401 && !nFs.text.includes(path.basename(os.homedir())) && nPost.status === 401 && nShow.status === 401 && /401/.test(nPass), `the LAN without signing in: the API, the event stream, /api/fs, a POST and the page pass answer 401; every page (and the app's files) is the sign-in page (${[nApi, nPage, nAsset, nSse, nFs, nPost, nShow].map((r) => r.status).join(' ')} ${nPass})`);
     // the token, from this PC only
     const st = await local('GET', '/api/signin');
     const shown = await local('POST', '/api/signin/show', { body: {} });
@@ -175,9 +180,16 @@ export async function signinServerChecks({ check }) {
     const cApi = await lan('GET', '/api/config', { cookie });
     const cPage = await lan('GET', '/', { cookie });
     const cSse = await lan('GET', '/api/events', { cookie });
-    const cShow = await lan('POST', '/api/signin/show', { body: {}, cookie });
-    const cRotate = await lan('POST', '/api/signin/rotate', { body: {}, cookie });
-    check(wrong.status === 401 && wrong.json && wrong.json.left === 4 && right.status === 200 && /HttpOnly/i.test(set) && /SameSite=Strict/i.test(set) && /Path=\//.test(set) && !set.includes(token) && cApi.status === 200 && cPage.status === 200 && !/id="tok"/.test(cPage.text) && cSse.status === 200 && cShow.status === 403 && cRotate.status === 403, `the LAN: a wrong token is 401 (4 left), the right one sets an HttpOnly, SameSite=Strict cookie (not the token); with it the API, the app and the event stream answer; the token and a new token stay this PC's (${[wrong, right, cApi, cPage, cSse, cShow, cRotate].map((r) => r.status).join(' ')})`);
+    // after the sign-in, the page on the phone gets its page pass the same way (both cookies go along)
+    const lanPass = await fetchPass(port, { host: ip, cookie });
+    const cShow = await lan('POST', '/api/signin/show', { body: {}, cookie, pass: lanPass });
+    const cRotate = await lan('POST', '/api/signin/rotate', { body: {}, cookie, pass: lanPass });
+    check(wrong.status === 401 && wrong.json && wrong.json.left === 4 && right.status === 200 && /HttpOnly/i.test(set) && /SameSite=Strict/i.test(set) && /Path=\//.test(set) && !set.includes(token) && cApi.status === 200 && cPage.status === 200 && !/id="tok"/.test(cPage.text) && cSse.status === 200 && cShow.status === 403 && cRotate.status === 403 && !(cShow.json && cShow.json.pass) && !(cRotate.json && cRotate.json.pass), `the LAN: a wrong token is 401 (4 left), the right one sets an HttpOnly, SameSite=Strict cookie (not the token); with it the API, the app and the event stream answer; the token and a new token stay this PC's, even with the page pass (${[wrong, right, cApi, cPage, cSse, cShow, cRotate].map((r) => r.status).join(' ')})`);
+    // the page pass from the LAN: an approval answer without it is refused, with it it gets through (no such BOSS: 404)
+    const aNo = await lan('POST', '/api/approval', { body: { id: 'no-such-boss', decision: 'deny' }, cookie });
+    const aYes = await lan('POST', '/api/approval', { body: { id: 'no-such-boss', decision: 'deny' }, cookie, pass: lanPass });
+    const aOther = await lan('POST', '/api/approval', { body: { id: 'no-such-boss', decision: 'deny' }, cookie, pass: localPass });
+    check(lanPass.cookie.startsWith('crunch_pass=') && aNo.status === 403 && aNo.json && aNo.json.pass === 'needed' && aYes.status === 404 && aOther.status === 404, `the LAN after the sign-in: the page gets its page pass; an approval answer without it is 403 (pass needed), with it it reaches the approvals (no such BOSS: 404); a pass is not tied to an address (${[aNo, aYes, aOther].map((r) => r.status).join(' ')})`);
     // a new token ends the old cookie
     const rot = await local('POST', '/api/signin/rotate', { body: {} });
     const old = await lan('GET', '/api/config', { cookie });

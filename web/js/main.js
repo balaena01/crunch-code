@@ -5277,7 +5277,7 @@ function decide(decision, force = false) {
   if (!ev || (!force && performance.now() < encounter.armedAt)) return;
   if (decision === 'always' && (ev.risk === 'high' || ev.noAlways)) decision = 'allow'; // Shift+Enter where ALWAYS is not offered
   if (!REPLAY) {
-    fetch('/api/approval', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: ev.id, decision }) }).catch(() => {});
+    api('POST', '/api/approval', { id: ev.id, decision }).catch(() => {}); // (api: with the page pass, server/pass.js)
   }
   closeEncounter(decision, true);
 }
