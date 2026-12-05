@@ -40,7 +40,7 @@ import { questionUnitChecks, questionServerChecks, questionRestartPrepare, quest
 import { gmUnitChecks, gmServerChecks, gmRestartChecks, gmStats, ciEnv } from './lib/gm-checks.mjs';
 import { restartChecks, restartStats } from './lib/restart-checks.mjs';
 import { updateChecks, updateStats } from './lib/update-checks.mjs';
-import { mediaChecks } from './lib/media-checks.mjs';
+import { mediaChecks, antigravityMediaChecks } from './lib/media-checks.mjs';
 import { openAIProviderChecks } from './lib/openai-checks.mjs';
 import { sponsorsChecks } from './lib/sponsors-checks.mjs';
 
@@ -2565,6 +2565,8 @@ await backstageServerChecks({ check, request, sse, sleep, tmp });
 await crunchServerChecks({ check, request, sessionTurn, sleep, tmp, dataDir });
 // ── 7h3. the trial ACP agents (scripts/lib/acp-agents-checks.mjs) ──
 await acpAgentsServerChecks({ check, request, sessionTurn, sleep, tmp });
+// ── 7h4. Antigravity's pictures in the LOG: only its own conversations' folders (scripts/lib/media-checks.mjs) ──
+await antigravityMediaChecks({ check, request, rawGet, sessionTurn, tmp, brain: fakeAcpAgents(path.join(ROOT, 'scripts', 'fixtures')).CRUNCH_ANTIGRAVITY_BRAIN });
 // ── 7i. the skills from every harness, and GUILD → SKILLS (scripts/lib/skills-checks.mjs) ──
 await skillsServerChecks({ check, request, sse, sessionTurn, said, sleep, tmp, dataDir });
 // ── 7j. prompts sent while a turn runs: the queue (A) and telling the running turn (B) (scripts/lib/inflight-checks.mjs) ──

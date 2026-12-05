@@ -1,5 +1,6 @@
 // Pictures in the LOG. When the agent writes, reads or generates an image file, or names one in its reply
-// (![alt](path), `path.png`, or a path in its text), a thumbnail appears under it; a click opens it large, with a
+// (![alt](path), `path.png`, a path in its text, or a file:/// URL: Antigravity's [name](file:///C:/…)), a thumbnail
+// appears under it; a click opens it large, with a
 // SAVE · SHARE button (and a phone's own long-press menu on the picture). Files come from the
 // server's /api/sessions/<id>/file route, which only hands out image files inside the session's own
 // folders (server/media.js). A picture a tool handed to the agent (a Read of an image file, an MCP tool's
@@ -45,20 +46,57 @@ export const MAX_REPLY_IMAGES = 8;
 // before a space, a closing bracket, a quote or the sentence's punctuation (a path with spaces only in `…`)
 const BARE_IMAGE = /(?:^|[\s(（「『"'：:=])((?:[A-Za-z]:[\\/]|\\\\)?[^\s"'`<>|*?()（）「」『』、。，]+\.(?:png|jpe?g|gif|webp))(?=$|[\s)）」』"'、。，,.;:!?])/gi;
 
-// images a reply points at: ![alt](src), `some/file.png`, and a path written in its text ("Made it:
-// C:\…\shot.png"), in that order, each once, MAX_REPLY_IMAGES at most. Not in a ``` block, never a URL (a picture on
-// the internet is never loaded). A path the server does not hand out (outside the session's folders) shows nothing
+// a file:// URL of a picture on this computer → its path: file:///C:/My%20Pics/a.png → C:/My Pics/a.png,
+// file:///home/me/a.png → /home/me/a.png (file://localhost/… the same). %-codes are decoded. Another computer
+// (file://host/…), a broken %-code, or a file that is not a picture (by its extension) → null. The server still
+// hands out only pictures in the session's own folders (server/media.js)
+export function fileUrlPath(url) {
+  const m = /^file:\/\/(?:localhost)?(\/[^?#]*)(?:[?#].*)?$/i.exec(String(url).trim());
+  if (!m) return null;
+  let p;
+  try {
+    p = decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+  if (/^\/[A-Za-z]:[\\/]/.test(p)) p = p.slice(1); // Windows: /C:/… → C:/…
+  return looksLikeImage(p) ? p : null;
+}
+// a file:// URL written in the text: it ends right after the picture's extension (before a bracket, a sentence's
+// punctuation or Japanese written right after it)
+const FILE_URL = /file:\/\/[^\s<>"'`]*?\.(?:png|jpe?g|gif|webp|bmp|avif)(?=$|[^\w%/.\-])/gi;
+// a link to a picture on this computer: [name](file:///…) (not ![…](…), read above it)
+const FILE_LINK = /(?:^|[^!])\[([^\]\n]*)\]\(\s*<?(file:\/\/[^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/gi;
+
+// images a reply points at: ![alt](src), [name](file:///…), `some/file.png`, and a path or file:/// URL written in
+// its text ("Made it: C:\…\shot.png"), in that order, each once, MAX_REPLY_IMAGES at most. A file:// URL counts as
+// its path (fileUrlPath). Not in a ``` block, never a web URL (a picture on the internet is never loaded). A path the
+// server does not hand out (outside the session's folders) shows nothing
 export function imagesInMarkdown(src) {
   const text = String(src);
   const out = [];
-  for (const m of text.matchAll(/!\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) out.push({ src: m[2], alt: m[1] });
-  for (const m of text.matchAll(/`([^`\n]+)`/g)) if (looksLikeImage(m[1])) out.push({ src: m[1].trim(), alt: '' });
-  // the text without code blocks, inline code (both are not prose) and URLs: what is left is searched for paths
-  const prose = text
-    .replace(/^```[^\n]*\n[\s\S]*?(?:^```[^\n]*$|(?![\s\S]))/gm, '\n')
-    .replace(/`[^`\n]*`/g, ' ')
-    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ');
-  for (const m of prose.matchAll(BARE_IMAGE)) {
+  const asPath = (s) => (/^file:/i.test(s) ? fileUrlPath(s) : s);
+  for (const m of text.matchAll(/!\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
+    const p = asPath(m[2]);
+    if (p) out.push({ src: p, alt: m[1] });
+  }
+  // the text without code blocks (they are not prose)
+  const noCode = text.replace(/^```[^\n]*\n[\s\S]*?(?:^```[^\n]*$|(?![\s\S]))/gm, '\n');
+  for (const m of noCode.matchAll(FILE_LINK)) {
+    const p = fileUrlPath(m[2]);
+    if (p) out.push({ src: p, alt: m[1].trim() });
+  }
+  for (const m of text.matchAll(/`([^`\n]+)`/g)) {
+    const p = /^\s*file:\/\//i.test(m[1]) ? fileUrlPath(m[1]) : looksLikeImage(m[1]) ? m[1].trim() : null;
+    if (p) out.push({ src: p, alt: '' });
+  }
+  // without inline code too: file:/// URLs written in the text, then (all URLs taken out) the paths
+  const prose = noCode.replace(/`[^`\n]*`/g, ' ');
+  for (const m of prose.matchAll(FILE_URL)) {
+    const p = fileUrlPath(m[0]);
+    if (p) out.push({ src: p, alt: '' });
+  }
+  for (const m of prose.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ').matchAll(BARE_IMAGE)) {
     // words written right before a drive ("作りました:C:\…") are not part of the path
     const drive = m[1].search(/[A-Za-z]:[\\/]/);
     const p = drive > 0 ? m[1].slice(drive) : m[1];

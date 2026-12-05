@@ -26,6 +26,7 @@ import { safeEnv } from '../tools.js';
 import * as grok from '../harness/grok.js';
 import * as gemini from '../harness/gemini.js';
 import { acpHarnessOf } from '../harness/acp-agents.js';
+import { antigravityBrain } from '../media.js';
 import { jobPrompt } from './pipeline.js';
 import { decodeImage } from './image.js';
 import { encodePNG } from './png.js';
@@ -173,8 +174,8 @@ function acpBackend({ id, label, mod, outDirs, refPaths = false, background = 'f
 
 const grokBackend = acpBackend({ id: 'grok', label: 'Grok Build', mod: grok, outDirs: () => [] });
 // Antigravity's pictures: ~/.gemini/antigravity-cli/brain/<ACP session id>/ (agy 1.5.24); CRUNCH_ANTIGRAVITY_BRAIN
-// points elsewhere (the tests: the fake ACP CLI writes there)
-const agyBrain = () => process.env.CRUNCH_ANTIGRAVITY_BRAIN || path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain');
+// points elsewhere (the tests: the fake ACP CLI writes there). The same place as the LOG's (server/media.js)
+const agyBrain = antigravityBrain;
 const antigravityBackend = acpBackend({ id: 'antigravity', label: 'Antigravity', mod: acpHarnessOf('antigravity'), outDirs: (cwd, sid) => (sid && /^[\w-]{1,80}$/.test(sid) ? [path.join(agyBrain(), sid)] : []), refPaths: true });
 const geminiBackend = acpBackend({ id: 'gemini', label: 'Gemini CLI', mod: gemini, outDirs: (cwd) => [path.join(cwd, 'nanobanana-output')] });
 

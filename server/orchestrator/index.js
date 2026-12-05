@@ -35,6 +35,7 @@ import { msg } from '../i18n.js';
 import { httpError, sseHead, writeSSE } from '../sessions.js';
 import { replyRules } from '../prompt.js';
 import { scratchDirOf } from '../tools.js';
+import { noteHarnessSession } from '../media.js';
 import { INTEGRATE } from './catalog.js';
 import { Witness } from '../kernel/witness.js';
 import { formatKernelLog } from '../kernel/gate.js';
@@ -700,7 +701,7 @@ class Raid {
     if (session && model.provider === 'harness') {
       cont.resume = () => (this.s.harnessSessions || {})[model.harness] || null;
       cont.onSession = (hid) => {
-        if (hid) this.s.harnessSessions = { ...(this.s.harnessSessions || {}), [model.harness]: hid };
+        if (hid) noteHarnessSession(this.s, model.harness, hid);
       };
     } else if (session && model.provider !== 'mock') cont.history = textHistory(this.s.messages.slice(0, this.turn.mark));
     const aux = { id, taskId: purpose, attempt: 1, modelRef: model.ref, label, events: [], listeners: new Set(), outcome: null, startedAt: Date.now(), endedAt: null, closed: false };

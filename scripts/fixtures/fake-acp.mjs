@@ -22,6 +22,8 @@
 //   "[equip:<server>__<tool>]": the call titled "Run mcp_<server>_<tool>", rawInput = its arguments + "toolSummary",
 //     asked first with the options allow / deny; the answer names the MCP servers session/new gave
 //   the character studio's "Use your built-in image generation tool": a JPEG from an image subagent (see prompt())
+//   "[agy-pic]": a JPEG saved in <CRUNCH_ANTIGRAVITY_BRAIN>/<session id>/, named in the answer as a file:/// link, as
+//     agy did in a session on 2026-12-05 (the LOG's pictures: web/js/media.js fileUrlPath, server/media.js)
 // A Swarm agent (CRUNCH_SWARM_AGENT set, the MCP server "crunch" given in session/new / session/load): each board
 // tool is a use_tool "crunch__<tool>" asked first with session/request_permission, as grok 1.0.100, then called over
 // HTTP with the header session/new gave.
@@ -213,6 +215,19 @@ async function prompt(params, loaded) {
     return { stopReason: 'end_turn' };
   }
   // a trial agent's /compact (Antigravity's own command, see the top)
+  // "[agy-pic]": a picture in the brain folder, named as "[name](file:///C:/…/name.jpg)" (%-codes for spaces and
+  // other letters, as a browser writes a file URL)
+  if (newStyle && text.includes('[agy-pic]')) {
+    const brain = process.env.CRUNCH_ANTIGRAVITY_BRAIN || path.join(cwd, 'fake-brain');
+    const dir = path.join(brain, sid);
+    fs.mkdirSync(dir, { recursive: true });
+    const name = `a4_message_card_mockup_${Date.now()}.jpg`;
+    const out = path.join(dir, name);
+    fs.copyFileSync(new URL('./sample.jpg', import.meta.url), out);
+    const url = encodeURI(`file:///${out.replace(/\\/g, '/').replace(/^\/+/, '')}`);
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `I made the card mockup:\n\n[${name}](${url})` } });
+    return { stopReason: 'end_turn' };
+  }
   if (newStyle && /^\s*\/compact(\s|$)/.test(text)) {
     if (blocks.length !== 1 || text.trim() !== '/compact') update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'compact-not-alone' } });
     update(sid, { sessionUpdate: 'usage_update', used: 54000, size: 1048576 });
