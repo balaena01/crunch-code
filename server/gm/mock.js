@@ -25,6 +25,7 @@
 //   [gm-files]         files_changed (folder=<path> names one of the user's folders; "hunks" asks for the blocks)
 //   [gm-commit]        commit_plan (folder=<path>, plan=<base64 of the commits as JSON>)
 //   [gm-restart]       server_restart (when: idle; the user is asked first)
+//   [gm-send:<n>]      session_send to #n with no party (task="…")
 //   [gm-todo-add]      todo_add kind=<later|ask> text="…" (session=<#n>); [gm-todo-list] todo_list;
 //   [gm-todo-done:<id>] todo_update done; [gm-todo-remove:<id>] todo_update remove
 //   [gm-folder-add]    folder_add of each path=<path> in the prompt; with "make", then a session_create there
@@ -75,7 +76,7 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
   if (!said) emit({ type: 'text.delta', text: 'GameMaster (mock). ' });
   const mark = (re) => re.exec(prompt);
   // (held notices ride in front of the user's next prompt: its TODO and folder marks still act, as a model would)
-  if (notice && !/\[gm-(todo-|folder-add)/.test(prompt)) {
+  if (notice && !/\[gm-(todo-|folder-add|send:|party\])/.test(prompt)) {
     for (const m of prompt.matchAll(/session_read (\S+?)\./g)) await call('session_read', { id: m[1] });
     if (/waits for the user/.test(prompt)) {
       const list = await call('boss_list');
@@ -103,7 +104,9 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
     const arg = (k) => (prompt.match(new RegExp(`\\b${k}=([^\\s"]+)`)) || [])[1] || '';
     const named = (prompt.match(/title="([^"]{1,60})"/) || [])[1];
     const task = (prompt.match(/task="([^"]{1,200})"/) || [])[1] || 'check the release';
-    const party = { mode: arg('mode') || 'draft', ...(arg('workflow') ? { workflow: arg('workflow') } : {}) };
+    // (agents=<n> models=<ref,ref>: party.swarm)
+    const sw = arg('agents') || arg('models') ? { swarm: { ...(arg('agents') ? { agents: Number(arg('agents')) } : {}), ...(arg('models') ? { models: arg('models').split(',') } : {}) } } : {};
+    const party = { mode: arg('mode') || 'draft', ...(arg('workflow') ? { workflow: arg('workflow') } : {}), ...sw };
     if (/\blist\b/.test(prompt)) await call('workflows_list', arg('folder') ? { folder: arg('folder') } : {});
     if (arg('on')) await call('session_send', { id: `#${arg('on')}`, text: task, party });
     else if (arg('via') === 'create') {
@@ -113,6 +116,9 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
       const c = json(await call('session_create', { title: named || 'party child', permission: 'edit' }));
       if (c.id) await call('session_send', { id: c.id, text: task, party });
     }
+  } else if (mark(/\[gm-send:(\d+)\]/)) {
+    // a task with no party (task="…")
+    await call('session_send', { id: `#${mark(/\[gm-send:(\d+)\]/)[1]}`, text: (prompt.match(/task="([^"]{1,200})"/) || [])[1] || 'look' });
   } else if (mark(/\[gm-todo-add\]/)) {
     const kind = (prompt.match(/\bkind=(later|ask)\b/) || [])[1] || 'later';
     const text = (prompt.match(/text="([^"]{1,300})"/) || [])[1] || 'a thing for later';

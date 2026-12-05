@@ -8,6 +8,7 @@
 import { readSSE } from './api.js';
 import { t } from './i18n.js';
 import { ic } from './icons.js';
+import { waitCount } from './gm-todo.js';
 
 export const STATES = {
   blocked: { label: t('ses.state.blocked'), tag: 'NEEDS YOU', glyph: '☠', color: '#ff4f5e', rank: 0 },
@@ -249,7 +250,7 @@ export class SessionBar {
   constructor(el, { hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump, hasDraft = () => false, onGm = () => {}, onGmMenu = () => {} }) {
     Object.assign(this, { el, hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump, hasDraft, onGm, onGmMenu });
     el.innerHTML = `
-      <button class="gmaster-tab" type="button" title="${t('gmaster.tab.title')}"><span class="gmaster-ic">${ic('gm')}</span><span class="gmaster-body"><b>GameMaster</b><small class="gmaster-act"></small></span><span class="stab-state gmaster-state"></span><em class="gmaster-badge" hidden></em><i class="stab-bar"></i></button>
+      <button class="gmaster-tab" type="button" title="${t('gmaster.tab.title')}"><span class="gmaster-ic">${ic('gm')}</span><span class="gmaster-body"><b>GameMaster</b><small class="gmaster-act"></small></span><span class="stab-state gmaster-state"></span><span class="gmaster-badges"><em class="gmaster-wait" hidden></em><em class="gmaster-badge" hidden></em></span><i class="stab-bar"></i></button>
       <div class="stabs" role="tablist" aria-label="${t('ses.bar.aria')}"></div>
       <button class="stab-new" title="${t('ses.bar.new')}" aria-label="${t('ses.bar.newAria')}">＋</button>
       <div class="sbar-spacer"></div>
@@ -397,6 +398,11 @@ export class SessionBar {
     const badge = tab.querySelector('.gmaster-badge');
     badge.hidden = !count;
     badge.textContent = count ? t('gmaster.tab.notices', { n: count }) : '';
+    // what waits for the user (its TODO's "waiting for you": web/js/gm-todo.js)
+    const waits = g ? waitCount(this.hub) : 0;
+    const wait = tab.querySelector('.gmaster-wait');
+    wait.hidden = !waits;
+    wait.textContent = waits ? t('gmaster.tab.waits', { n: waits }) : '';
     // (no folder: GameMaster's is fixed, server/gm/host.js)
     tab.title = g ? `${t('gmaster.tab.title')}${info && info.held ? `\n${t(`gmaster.tab.held.${info.held}`, { n: info.wake ? info.wake.max : 10 })}` : ''}\n🤖 ${g.modelLabel}` : t('gmaster.tab.startTitle');
   }

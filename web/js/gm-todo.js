@@ -26,6 +26,21 @@ const clock = (ms) => {
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${m}:${String(s % 60).padStart(2, '0')}`;
 };
 
+// how many things wait for the user, for GameMaster's tab and the phone's GM button (web/js/sessions.js renderGm,
+// main.js paintGmButton): what its sessions wait for and their LOOT, its own BOSS or choice card, its questions (ask).
+// The same items as the TODO's "waiting for you", less the skill candidates (those are read with its chat)
+export function waitCount(hub) {
+  const g = hub && typeof hub.gm === 'function' ? hub.gm() : null;
+  if (!g) return 0;
+  let n = pendingsOf(g).length + (g.gm && Array.isArray(g.gm.todo) ? g.gm.todo.filter((x) => x.kind === 'ask' && !x.done).length : 0);
+  for (const s of hub.all()) {
+    if (s.kind === 'gm' || !(s.gmBy || s.gmWatched) || s.archived) continue;
+    n += pendingsOf(s).length;
+    if (s.lootDue && s.lootDue.amount > 0) n++;
+  }
+  return n;
+}
+
 export class GmTodo {
   // hub: SessionHub; focused(): the session on screen; open(id): go to that session; cards: GmCards (its chat's cards:
   // reveal, the candidates); bossOf / toolShown: main.js; toLog(): a phone goes to its LOG page; toast(text)
@@ -92,7 +107,7 @@ export class GmTodo {
         if (!p || !p.id) continue;
         let what;
         if (p.kind === 'question') what = t('gmaster.todo.w.ask');
-        else if (p.kind === 'party') what = 'PARTY SELECT';
+        else if (p.kind === 'party') what = t('gmaster.todo.w.party', { n: parseInt(p.target, 10) || 0 });
         else if (p.kind === 'rules') what = t('gmaster.todo.w.rules');
         else if (p.kind === 'skill') what = t('gmaster.card.review');
         else if (p.prohibited) what = `${t('main.xb.warn')} · ${this.toolShown(p.call || p.tool)}`;
@@ -109,11 +124,14 @@ export class GmTodo {
       const k = c.x.candidate;
       out.push({ key: `c:${c.id}`, icon: 'card', what: t('gmaster.card.cand'), who: ses(c.x.session), text: k.name || k.title || '', go: () => this.goCard('cand', c.id, c.x.session.id) });
     }
-    // its own BOSS or choice card (on its own screen)
+    // its own BOSS or choice card (on its own screen). A SWARM's or an AUTO RAID's start waits on its question: named so
     for (const p of pendingsOf(g)) {
       if (!p || !p.id) continue;
       const q = p.kind === 'question';
-      out.push({ key: `g:${p.id}`, icon: q ? 'question' : 'skull', high: !q, what: q ? t('gmaster.todo.w.ownAsk') : `${this.bossOf({ tool: p.call || p.tool }).name} · ${this.toolShown(p.call || p.tool)}`, who: 'GameMaster', text: p.targetLong || p.target || '', go: () => this.goOwn(q) });
+      const target = p.targetLong || p.target || '';
+      const start = /session_send$/.test(p.call || p.tool || '') ? (/· SWARM/.test(target) ? 'swarm' : /· PARTY AUTO/.test(target) ? 'auto' : '') : '';
+      const what = q ? t('gmaster.todo.w.ownAsk') : start ? t(`gmaster.todo.w.${start}`) : `${this.bossOf({ tool: p.call || p.tool }).name} · ${this.toolShown(p.call || p.tool)}`;
+      out.push({ key: `g:${p.id}`, icon: q ? 'question' : start === 'swarm' ? 'bee' : 'skull', high: !q, what, who: 'GameMaster', text: target, go: () => this.goOwn(q) });
     }
     return out;
   }

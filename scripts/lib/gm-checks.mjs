@@ -980,6 +980,74 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     }
   });
 
+  await part(c, 'SWARM from GameMaster: its AIs (party.swarm), the departure card, the lever and the queue keep the form', async () => {
+    const newest = async (title) => until(async () => (await sessions()).find((s) => s.gmBy && s.title === title), 15000);
+    const gmWaits = () => until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question'), 15000);
+    // 1. models_list: each model's usage (usedMax, near) and whether it can be a Swarm's AI
+    await quiet();
+    let n = (await record(gmId)).turns.length;
+    // (a turn of the mock that calls models_list: [gm-self] does, then refuses itself)
+    await turn(gmId, `me [gm-self] self=${gmId}`);
+    const [tm] = (await gmTurnsAfter(n, 20000)) || [];
+    const mock = (said(tm).match(/\{"ref":"mock\/mock-agent"[^}]*\}/) || [''])[0];
+    const gem = (said(tm).match(/\{"ref":"gemini\/flash"[^}]*\}/) || [''])[0];
+    c(/"usedMax":null/.test(mock) && /"near":false/.test(mock) && /"swarm":true/.test(mock) && /"harness":"[^"]+"/.test(gem) && /"swarm":false/.test(gem), `models_list: usedMax and near from the usage read, and swarm (mock: yes; Gemini CLI: no) (${mock} ${gem})`);
+    // 2. session_create with party.swarm: the lever with its AIs, in sessions_list; Gemini CLI refused as an AI
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, 'two of them [gm-party] via=create mode=swarm agents=2 models=mock/mock-agent,mock/mock-agent title="swarm two"');
+    const [t1] = (await gmTurnsAfter(n, 30000)) || [];
+    const sw = await newest('swarm two');
+    if (sw) made.push(sw.id);
+    const m1 = sw ? await meta(sw.id) : null;
+    c(sw && m1.orch.enabled && m1.orch.kind === 'swarm' && J(m1.orch.swarm) === J({ agents: 2, models: ['mock/mock-agent', 'mock/mock-agent'] }) && new RegExp(`session_send: refused \\| #${sw.seq}'s PARTY lever is on: SWARM \\(trial version\\) ×2\\. Say this turn's form: party \\{ mode: "swarm", swarm: \\{ agents: 2 \\} \\}`).test(said(t1)), `party.swarm sets the Swarm's number and AIs; a task without party is refused, naming the lever (${J(m1 && m1.orch)}) ${said(t1).slice(said(t1).indexOf('session_send'), said(t1).indexOf('session_send') + 200)}`);
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, 'list [gm-list]');
+    const [tl] = (await gmTurnsAfter(n, 20000)) || [];
+    const row = (said(tl).match(/"title":"swarm two"(?:(?!"title":)[^])*/) || [''])[0];
+    c(/"party":\{"mode":"swarm","agents":2,"models":\["mock\/mock-agent","mock\/mock-agent"\]\}/.test(row), `sessions_list: a SWARM's lever with its AIs ${row.slice(0, 300)}`);
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, `bad [gm-party] on=${sw ? sw.seq : 0} mode=swarm agents=2 models=mock/mock-agent,gemini/flash`);
+    const [tg] = (await gmTurnsAfter(n, 20000)) || [];
+    c(tg && /session_send: refused \| AI B: [^\n]*cannot be a Swarm's AI yet/.test(said(tg)) && !tg.events.some((e) => e.type === 'approval.request'), `Gemini CLI is refused as a Swarm's AI, before anything is asked ${said(tg).slice(said(tg).indexOf('session_send'), said(tg).indexOf('session_send') + 160)}`);
+    // 3. the departure card: asked every time, with the goal, each AI (A leads), the time limit and where; refused,
+    //    nothing starts
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, `go [gm-party] on=${sw ? sw.seq : 0} mode=swarm agents=2 models=mock/mock-agent,mock/mock-agent task="find why the build breaks and fix it"`);
+    const q = await gmWaits();
+    if (q) await request('POST', '/api/approval', { id: q.id, decision: 'deny' });
+    const [t3] = (await gmTurnsAfter(n, 20000)) || [];
+    const ev = t3 ? t3.events.find((e) => e.type === 'approval.request') : null;
+    c(ev && ev.tool === 'gm:session_send' && ev.risk === 'high' && /SWARM \(試用版\) ×2/.test(ev.target) && /^SWARM 出発/.test(ev.preview) && /目的: find why the build breaks and fix it/.test(ev.preview) && /AI: 2 体/.test(ev.preview) && /A: MOCK · MOCK AGENT（使用量 まだ読んでいない） ← リーダー/.test(ev.preview) && /B: MOCK · MOCK AGENT/.test(ev.preview) && /時間の上限: なし/.test(ev.preview) && /タスク数・ターン数の上限: なし/.test(ev.preview) && /場所: (git のブランチ|SAVE POINT)/.test(ev.preview) && Array.isArray(ev.list) && ev.list.length === 4 && ev.wrap === true && q && Array.isArray(q.list), `the SWARM departure card: the goal, each AI with its model and usage (A leads), the time limit, the limits, where; on the waiting item too (${J(ev && ev.list)})`);
+    c(sw && (await record(sw.id)).turns.length === 0 && /session_send: refused \| The user refused/.test(said(t3)), 'refused on the card: nothing starts');
+    // 4. the queue keeps the form it was sent with: a task without party (the lever off) waits behind a running turn;
+    //    the user turns the lever on meanwhile; it still starts as a normal turn
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, 'one more [gm-boss] title="queue kid"');
+    await gmTurnsAfter(n, 30000);
+    const qk = await newest('queue kid');
+    if (qk) made.push(qk.id);
+    const boss = qk ? await until(async () => ((await meta(qk.id)).pendings || [])[0], 15000) : null;
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, `then [gm-send:${qk ? qk.seq : 0}] task="[img:README.md] look"`);
+    const [t4] = (await gmTurnsAfter(n, 20000)) || [];
+    const queued = qk ? ((await meta(qk.id)).queue || []).length : 0;
+    if (qk) await request('PATCH', `/api/sessions/${qk.id}`, { orch: { enabled: true, kind: 'raid', authority: 2 } });
+    if (boss) await denyAll(qk.id);
+    const next = qk ? await until(async () => { const r = await record(qk.id); return r.turns.find((x) => x.display && x.display.text === '[img:README.md] look') || null; }, 30000) : null;
+    if (qk) {
+      await denyAll(qk.id);
+      await until(async () => !(await meta(qk.id)).running, 20000);
+      await request('PATCH', `/api/sessions/${qk.id}`, { orch: { enabled: false } });
+    }
+    c(t4 && /session_send: ok \| [^\n]*"mode":"queued"/.test(said(t4)) && queued === 1 && next && next.kind !== 'orch', `a task queued behind a running turn starts in the form it was sent with (a normal turn), though the lever was turned on meanwhile (${next && next.kind})`);
+  });
+
   await part(c, 'its TODO: written with its tools (no question), sent with its session, ticked and removed on the page', async () => {
     const view = async () => ((await meta(gmId)).gm || {}).todo || [];
     await quiet();
@@ -1114,15 +1182,21 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       const bad = (await record(gmId)).turns.slice(n3).filter((x) => x.display && /^bad /.test(x.display.text)).map(said).join('\n');
       c(/MANUAL starts with no tasks/.test(bad) && /No workflow "nope"[^\n]*project:release-check/.test(bad) && /party\.mode is draft/.test(bad) && k2 && (await record(k2.id)).turns.length === 0, `refused with the reason: MANUAL with a workflow, an unknown workflow (with the ones there are), an unknown mode ${bad.replace(/\n/g, ' ').slice(0, 300)}`);
 
-      // 5. the lever from session_create: a task sent without party is a DRAFT RAID; sessions_list shows the lever;
-      //    party off: a normal turn, the lever off
+      // 5. the lever from session_create: a task sent without party is refused, naming the lever (nothing starts); sent
+      //    with party draft, a DRAFT RAID; sessions_list shows the lever; party off: a normal turn, the lever off
       await quiet();
       const n4 = (await record(gmId)).turns.length;
       await turn(gmId, 'made for it [gm-party] via=create mode=draft title="lever kid"');
       const [t4] = (await gmTurnsAfter(n4, 30000)) || [];
       const k4 = await newKid('lever kid');
+      const k4r = k4 ? await record(k4.id) : null;
+      c(t4 && /session_create: ok \| [^\n]*"party":\{"mode":"draft"\}[^\n]*Every task you send to it must say its form/.test(said(t4)) && new RegExp(`session_send: refused \\| #${k4 ? k4.seq : 0}'s PARTY lever is on: PARTY DRAFT\\. Say this turn's form: party \\{ mode: "draft" \\}[^\\n]*party \\{ mode: "off" \\}`).test(said(t4)) && k4r && k4r.turns.length === 0 && !k4r.session.running, `session_create with party sets the lever; a task sent without party is refused, naming the lever, and nothing starts ${said(t4).slice(said(t4).indexOf('session_send'), said(t4).indexOf('session_send') + 220)}`);
+      await quiet();
+      const n4b = (await record(gmId)).turns.length;
+      await turn(gmId, `again [gm-party] on=${k4 ? k4.seq : 0} mode=draft`);
+      await gmTurnsAfter(n4b, 30000);
       const g4 = k4 ? await until(async () => ((await meta(k4.id)).pendings || []).some((p) => p.kind === 'party'), 30000) : null;
-      c(t4 && /session_create: ok \| [^\n]*"party":\{"mode":"draft"\}[^\n]*every turn sent to it is a PARTY turn/.test(said(t4)) && g4, `session_create with party sets the lever; the task sent without party is a RAID waiting in PARTY SELECT ${said(t4).slice(0, 200)}`);
+      c(g4, 'sent with party draft, it is a RAID waiting in PARTY SELECT');
       if (k4) await settle(k4.id);
       await quiet();
       const n5 = (await record(gmId)).turns.length;
