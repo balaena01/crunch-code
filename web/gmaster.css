@@ -262,7 +262,8 @@ html.is-mobile .gmc-fold { min-height: 36px; }
 .qtab-n[hidden] { display: none; }
 /* (hidden wins over the phone's display: flex of the QUEST LOG, style.css html.is-mobile .quest) */
 .quest[hidden], .todo[hidden] { display: none !important; }
-.todo { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 12px 10px; font: 12px/1.45 var(--body); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+/* (gm-todo.js render keeps the item at the top of the view in place itself: the browser's own anchoring is off) */
+.todo { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 20px 12px 10px; font: 12px/1.45 var(--body); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .todo-h { display: flex; align-items: baseline; gap: 8px; margin: 10px 0 4px; font: 11px var(--mono); letter-spacing: 0.08em; color: var(--dim); }
 .todo-h:first-child { margin-top: 0; }
 .todo-h.need { color: var(--lemon); }
@@ -276,8 +277,11 @@ html.is-mobile .gmc-fold { min-height: 36px; }
 .todo-ic svg { width: 100%; height: 100%; }
 .todo-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .todo-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
-.todo-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--mono); color: var(--ink2); }
-.todo-time { flex: none; font: 11px var(--mono); color: var(--lemon); }
+/* one line of a fixed height: a running session's QUEST LOG line starts with a mark (🔨 ⚑ 🐝 ⛏ ◎ ✎ ✦) drawn from
+   another font each time, and a line height left "normal" took that font's height (the rows below moved) */
+.todo-sub { min-width: 0; height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px/16px var(--mono); color: var(--ink2); }
+.todo-mark { display: inline-block; width: 14px; height: 16px; margin-right: 4px; overflow: hidden; text-align: center; vertical-align: top; }
+.todo-time { flex: none; font: 11px/16px var(--mono); color: var(--lemon); }
 /* an item GameMaster wrote (later, ask): tick it, remove it */
 .todo-memo { display: flex; align-items: flex-start; gap: 7px; min-width: 0; padding: 3px 6px; margin: 1px 0; border-left: 3px solid var(--line); }
 .todo-memo.ask { border-left-color: var(--lemon); }
