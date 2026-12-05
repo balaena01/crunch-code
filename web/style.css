@@ -82,6 +82,9 @@
 /* any emoji that still slips through (the AI's own text) stays one-colour and grey */
 :root:is([data-tier="0"], [data-tier="1"], [data-tier="2"]) :is(.model-btn, .stab-sigil, .pm-icon, .mm-row, .ns-model, .up-ico, .dex-ico, .brand-mark, .welcome-logo) { filter: grayscale(1); }
 
+/* iPhone Safari makes text bigger by itself when the phone is turned sideways, and can keep it bigger after the phone
+   is turned back (seen on USAGE): text keeps the sizes this CSS gives it, on every screen. Pinch zoom still zooms */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 html, body {
   margin: 0;
   height: 100%;
