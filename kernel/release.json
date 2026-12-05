@@ -1,19 +1,19 @@
 {
-  "tag": "kernel-v0.3.0",
+  "tag": "kernel-v0.4.0",
   "repo": "balaena01/crunch-code",
-  "source": "521f0aec776a6e2fc75f40fc5d3f5550d286a21ff091b952c2aa07dec081a33c",
+  "source": "7b3cbe3c7452122b0e9c64d7663e844d1e0a7d4d32d91f3a30bd217e80a5c883",
   "files": {
     "darwin-arm64": {
       "name": "crunch-kernel-darwin-arm64",
-      "sha256": "51bb649f40bd3982a95c5ac0f3f0c65e005de305c98b23ecd9da4614e5c0724d"
+      "sha256": "29166dc62830632a55300b05aca8c96a799cd71b1b48be64bf7add1f94d2ef23"
     },
     "linux-x64": {
       "name": "crunch-kernel-linux-x64",
-      "sha256": "974e59ed7b34cee74e302ffe767282cef8d426027395852816a96bc7e51720d6"
+      "sha256": "acb18ce5ace62764104d13aa5b3cfa7bc5e388368d9e45b29c9882b994eabde4"
     },
     "win32-x64": {
       "name": "crunch-kernel-win32-x64.exe",
-      "sha256": "85db66bca733b6c6aa6a1ebdd4e6be338cc6babf77a0e8f0e5404db23370c23d"
+      "sha256": "e9dfa6dec820b059b313658421a341963955184d28ef306052e5a57c7cd96003"
     }
   }
 }
