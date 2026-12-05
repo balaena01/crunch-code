@@ -182,7 +182,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 | `forge/` | 作った装備のコードと設計 |
 | `tool-images/` | ツールが AI に返した画像の写し（LOG 用。新しい 400 枚・300 MB まで） |
 | `skills/`、`skill-links/` | 自分だけのスキル、ターンごとのスキルへのリンク（ターンが終わると外す） |
-| `gm.json`、`gamemaster/` | GameMaster のセッションがどれか・隠しているか・起こす設定・見張っているセッション。`gamemaster/` は GameMaster の作業フォルダ（GameMaster が書くメモ） |
+| `gm.json`、`gm-inbox.json`、`gamemaster/` | GameMaster のセッションがどれか・隠しているか・起こす設定・見張っているセッション。`gm-inbox.json` は GameMaster にまだ読ませていない報告（ほかのセッションの題と結果。7 日まで）と起こした回数。`gamemaster/` は GameMaster の作業フォルダ（GameMaster が書くメモ） |
 | `backstage/` | 裏方モデルの記録（確かめた CLAUDE.md・AGENTS.md の印など） |
 | `characters/` | 作ったキャラ |
 | `kernel/`、`kernel-stats.json` | ダウンロードしたカーネル、定理ごとの数 |
