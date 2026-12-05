@@ -60,7 +60,7 @@ Crunch Code の紹介サイト。依存ゼロの静的ファイル（HTML・CSS�
   1. `package.json` の版を書く。
   2. `site/latest.json` を書く（`--ja` と `--en` が 1 行ずつ「変わったこと」になる。`--url` でリリースノートの URL を変えられる。既定は `https://crunchcode.app/changelog`）。
   3. 更新履歴に「Crunch Code v0.2.0 を公開した」の 1 行を足す（`scripts/site-changelog.mjs` の `addAppRelease`。同じ版なら置き換える）。
-  4. コミットするファイルと、`git tag` と `git push` のコマンドを出す。**スクリプトはコミット・タグ・プッシュをしない。**
+  4. コミット、タグ、プッシュ、アプリの GitHub Release を作る手順を表示する。タグをプッシュしたら、表示された `site/latest.json` の日英ノートを作業場所の Markdown ファイルに保存し、`gh release create vX.Y.Z --verify-tag --notes-file "<ノートの絶対パス>"` を実行する。スクリプトの実行自体では公開しない。
 - 版は `1.2.3` か `1.2.3-beta.1`。`package.json` より古い版は断る。同じ版でもう一度動かすと、3 つのファイルを書き直す（文を直すとき）。
 - `--dry-run` で、書く中身を見るだけ（何も書かない）。`--date` で日付を変える（既定はこの PC の今日）。
 - 版を作ったら、X に投稿する前に [release-x-image](../.crunch-code/skills/release-x-image/SKILL.md) で日英の告知画像を作る。

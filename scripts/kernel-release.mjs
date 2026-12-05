@@ -1,5 +1,5 @@
 // The prebuilt kernels live in GitHub Releases, not in the repository. kernel/release.json pins one release:
-// its tag, the fingerprint of the kernel source it was built from, and each file's SHA-256. The app fetches
+// its repository and tag, the kernel source fingerprint, and each file's SHA-256. The app fetches
 // the file for this machine on first need, checks the hash, and runs it only when the fingerprint matches
 // the source in the checkout (server/kernel/index.js).
 //
@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ROOT, EXE, PLATFORM, sha256, sourceHash, readRelease, fetchKernel } from '../server/kernel/index.js';
+import { ROOT, EXE, PLATFORM, LEGACY_RELEASE_REPO, sha256, sourceHash, readRelease, fetchKernel, selectKernel, expectedKernelVersion } from '../server/kernel/index.js';
 
 const RELEASE = path.join(ROOT, 'kernel', 'release.json');
 const [cmd, ...args] = process.argv.slice(2);
@@ -28,7 +28,7 @@ const [cmd, ...args] = process.argv.slice(2);
 if (cmd === 'status') {
   const r = readRelease();
   const source = sourceHash();
-  console.log(`kernel source ${source.slice(0, 12)}; pinned ${r ? `${r.tag} (${r.source.slice(0, 12)}, ${r.source === source ? 'matches' : 'older source'})` : 'nothing'}`);
+  console.log(`kernel source ${source.slice(0, 12)}; pinned ${r ? `${r.repo} ${r.tag} (${r.source.slice(0, 12)}, ${r.source === source ? 'matches' : 'older source'})` : 'nothing'}`);
   for (const [p, f] of Object.entries((r && r.files) || {})) console.log(`  ${p} ${f.name} ${f.sha256.slice(0, 12)}`);
 } else if (cmd === 'fetch') {
   const r = await fetchKernel({ log: (m) => console.log(m) });
@@ -36,7 +36,7 @@ if (cmd === 'status') {
   process.exit(r.path ? 0 : 1);
 } else if (cmd === 'pin' && args.length === 1) {
   const tag = args[0];
-  const repo = execFileSync('gh', ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], { cwd: ROOT, encoding: 'utf8' }).trim();
+  const repo = readRelease()?.repo ?? LEGACY_RELEASE_REPO;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-pin-'));
   execFileSync('gh', ['release', 'download', tag, '--repo', repo, '--pattern', 'SHA256SUMS', '--pattern', 'SOURCE', '--dir', dir], { cwd: ROOT, stdio: 'inherit' });
   const source = fs.readFileSync(path.join(dir, 'SOURCE'), 'utf8').trim();
@@ -71,13 +71,16 @@ if (cmd === 'status') {
   }
 } else if (cmd === 'place') {
   const built = path.join(ROOT, 'kernel', '.lake', 'build', 'bin', EXE);
-  if (fs.existsSync(built)) {
-    console.log(`ok   a kernel is there already: ${path.relative(ROOT, built)}`);
+  const release = readRelease();
+  if (selectKernel(built, expectedKernelVersion(), release).source === 'local') {
+    console.log(`ok   a matching local kernel is there already: ${path.relative(ROOT, built)}`);
   } else {
     // fetchKernel: only the pin for this source, only with the pinned SHA-256 (server/kernel/index.js)
-    const r = await fetchKernel({ log: (m) => console.log(m) });
+    const r = await fetchKernel({ release, log: (m) => console.log(m) });
     if (!r.path) {
       console.log(`::warning::the tests run without a kernel: ${r.why}`);
+    } else if (fs.existsSync(built)) {
+      console.log('ok   using the pinned kernel in the cache; the local build is incompatible');
     } else {
       fs.mkdirSync(path.dirname(built), { recursive: true });
       fs.copyFileSync(r.path, built);

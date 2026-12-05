@@ -2,8 +2,8 @@
 // small program, one request per line in, one JSON line out (kernel/Kernel/Protocol.lean). The app does
 // the work; the kernel only says whether a move is allowed. It never decides who does what.
 //
-// Where it is: CRUNCH_KERNEL (a path, or "off"), else kernel/.lake/build/bin/ (after `npm run kernel`, needs
-// Lean), else the prebuilt kernel for this machine from the GitHub release pinned in kernel/release.json,
+// Where it is: CRUNCH_KERNEL (a path, or "off"), else a version-matched build in kernel/.lake/build/bin/,
+// else the prebuilt kernel for this machine from the GitHub release pinned in kernel/release.json,
 // downloaded once into the data folder (no Lean needed). The download is used only when its SHA-256 is the
 // pinned one and the release was built from exactly the kernel source in this folder (a fingerprint of the
 // Lean files); CI rebuilds it from the source and checks the bytes are the same. No kernel → kernelPath()
@@ -13,7 +13,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import https from 'node:https';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, spawnSync, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { safeEnv, killTree } from '../tools.js';
 import { DATA_DIR } from '../settings.js';
@@ -22,6 +22,7 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const KDIR = path.join(ROOT, 'kernel');
 export const EXE = process.platform === 'win32' ? 'crunch-kernel.exe' : 'crunch-kernel';
 export const PLATFORM = `${process.platform}-${process.arch}`;
+export const LEGACY_RELEASE_REPO = 'balaena01/crunch-code';
 
 export const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
@@ -50,9 +51,10 @@ export function sourceHash() {
   return h.digest('hex');
 }
 
-export function readRelease() {
+export function readRelease(file = path.join(KDIR, 'release.json')) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(KDIR, 'release.json'), 'utf8'));
+    const release = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return { ...release, repo: release.repo ?? LEGACY_RELEASE_REPO };
   } catch {
     return null;
   }
@@ -64,8 +66,7 @@ function fetchedPath(r) {
 }
 
 // the downloaded kernel for this machine, if it is the pinned one and matches this source
-export function fetched() {
-  const r = readRelease();
+export function fetched(r = readRelease()) {
   if (!r || !r.files || !r.files[PLATFORM]) return { path: null, why: 'no prebuilt kernel for this machine' };
   if (r.source !== sourceHash()) return { path: null, why: 'the pinned release is for an older kernel source' };
   const file = fetchedPath(r);
@@ -103,35 +104,37 @@ function getUrl(url, hops = 0) {
   });
 }
 
-// download the pinned kernel for this machine (gh first: it works for a private repository with the
-// user's own login; then a plain download, which works once the repository is public). Never runs anything
-// it fetched unless the SHA-256 is the pinned one.
+// gh also works with a private repository when the user is signed in. The public mirror needs no login.
+async function downloadAsset(url, { repo, tag, name }) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-fetch-'));
+  try {
+    const buf = await new Promise((resolve) => {
+      execFile('gh', ['release', 'download', tag, '--repo', repo, '--pattern', name, '--dir', tmp], { windowsHide: true, timeout: 120000 }, (err) => {
+        if (err) return resolve(null);
+        try {
+          resolve(fs.readFileSync(path.join(tmp, name)));
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+    return buf || await getUrl(url).catch(() => null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 let fetching = null;
-export function fetchKernel({ log = () => {} } = {}) {
+export function fetchKernel({ log = () => {}, release = readRelease(), download = downloadAsset } = {}) {
   if (fetching) return fetching;
   fetching = (async () => {
-    const have = fetched();
+    const r = release;
+    const have = fetched(r);
     if (have.path || have.why !== 'not downloaded yet') return have;
-    const r = readRelease();
     const want = r.files[PLATFORM];
     const dest = fetchedPath(r);
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-fetch-'));
-    let buf = null;
-    try {
-      buf = await new Promise((resolve) => {
-        execFile('gh', ['release', 'download', r.tag, '--repo', r.repo, '--pattern', want.name, '--dir', tmp], { windowsHide: true, timeout: 120000 }, (err) => {
-          if (err) return resolve(null);
-          try {
-            resolve(fs.readFileSync(path.join(tmp, want.name)));
-          } catch {
-            resolve(null);
-          }
-        });
-      });
-      if (!buf) buf = await getUrl(`https://github.com/${r.repo}/releases/download/${encodeURIComponent(r.tag)}/${encodeURIComponent(want.name)}`).catch(() => null);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
+    const url = `https://github.com/${r.repo}/releases/download/${encodeURIComponent(r.tag)}/${encodeURIComponent(want.name)}`;
+    const buf = await download(url, { repo: r.repo, tag: r.tag, name: want.name });
     if (!buf) return { path: null, why: `could not download ${want.name} from ${r.repo} ${r.tag} (a private repository needs \`gh auth login\`)` };
     if (sha256(buf) !== want.sha256) return { path: null, why: `${want.name} does not match the pinned SHA-256; not used` };
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -145,22 +148,62 @@ export function fetchKernel({ log = () => {} } = {}) {
   return fetching;
 }
 
-let found;
-export function kernelPath() {
-  const env = process.env.CRUNCH_KERNEL;
-  if (env === 'off') return null;
-  if (found !== undefined && !env) return found;
-  const isFile = (f) => {
+function statFile(file) {
+  try {
+    const stat = fs.statSync(file);
+    return stat.isFile() ? stat : null;
+  } catch {
+    return null;
+  }
+}
+
+export function expectedKernelVersion() {
+  try {
+    const wire = fs.readFileSync(path.join(KDIR, 'Kernel', 'Protocol.lean'), 'utf8');
+    return /^def version : String := "([0-9A-Za-z.-]+)"$/m.exec(wire)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function selectKernel(local, expectedVersion, release) {
+  let staleLocal = null;
+  if (statFile(local)) {
+    const result = spawnSync(local, [], { input: 'hello\n', encoding: 'utf8', windowsHide: true, timeout: 4000, env: safeEnv() });
+    let version = null;
     try {
-      return fs.statSync(f).isFile();
+      const hello = JSON.parse(result.stdout?.trim());
+      if (result.status === 0 && hello.ok === true && hello.kernel === 'crunch-kernel' && /^[\w.-]{1,50}$/.test(hello.version || '')) version = hello.version;
     } catch {
-      return false;
+      // Treat an unreadable local build like an incompatible one.
     }
-  };
-  if (env) return isFile(env) ? env : null;
-  const local = path.join(KDIR, '.lake', 'build', 'bin', EXE);
-  found = isFile(local) ? local : fetched().path;
+    if (version && version === expectedVersion) return { path: local, source: 'local', expectedVersion, staleLocal };
+    staleLocal = { version };
+  }
+  const file = fetched(release).path;
+  return { path: file, source: file ? 'release' : null, expectedVersion, staleLocal };
+}
+
+const localBuild = path.join(KDIR, '.lake', 'build', 'bin', EXE);
+let found;
+let localStamp;
+export function kernelSelection() {
+  const env = process.env.CRUNCH_KERNEL;
+  if (env) {
+    const file = env !== 'off' && statFile(env) ? env : null;
+    return { path: file, source: file ? 'env' : null, expectedVersion: expectedKernelVersion(), staleLocal: null, disabled: env === 'off' };
+  }
+  const stat = statFile(localBuild);
+  const stamp = stat ? `${stat.mtimeMs}:${stat.size}:${stat.ino}` : '';
+  if (!found || stamp !== localStamp) {
+    localStamp = stamp;
+    found = selectKernel(localBuild, expectedKernelVersion(), readRelease());
+  }
   return found;
+}
+
+export function kernelPath() {
+  return kernelSelection().path;
 }
 
 // a field on the wire: tabs and line breaks would split it

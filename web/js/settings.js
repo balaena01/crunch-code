@@ -1079,8 +1079,33 @@ export class OptionsMenu {
     this.note(t('opt.data.archiveNote'));
     if (s) this.usageAutoRow(s);
     this.updateRow();
+    this.kernelRow();
     this.diagnosticsRow();
     this.savePointsRow();
+  }
+
+  kernelRow() {
+    const box = el('div', 'opt-kernel-state', t('opt.kernel.loading'));
+    box.setAttribute('aria-live', 'polite');
+    this.row(t('opt.kernel.label'), t('opt.kernel.help'), null);
+    this.body.appendChild(box);
+    // line 1: what is used ("v0.4.0 を使用中"); then plain sentences: where it came from and whether it fits this app
+    const show = (k) => {
+      const lines = [];
+      if (k.available) {
+        lines.push([t('opt.kernel.using', { v: k.version }), k.matches ? '' : t('opt.kernel.mismatch')].filter(Boolean).join(' · '));
+        const from = { local: t('opt.kernel.fromLocal'), release: t('opt.kernel.fromRelease'), env: t('opt.kernel.fromEnv') }[k.source] || '';
+        const fit = k.matches ? t('opt.kernel.fits') : k.expectedVersion ? t('opt.kernel.needs', { v: k.expectedVersion }) : '';
+        lines.push(t('opt.kernel.detail', { from, fit }).trim());
+      } else if (k.disabled) lines.push(t('opt.kernel.off'));
+      else lines.push(k.expectedVersion ? t('opt.kernel.missing', { v: k.expectedVersion }) : t('opt.kernel.missingAny'));
+      if (k.staleLocal) lines.push(k.staleLocal.version ? t('opt.kernel.ignored', { v: k.staleLocal.version }) : t('opt.kernel.ignoredUnknown'));
+      if (k.disabled) lines.push(t('opt.kernel.enable'));
+      else if (k.available && k.source === 'env' && !k.matches) lines.push(t('opt.kernel.changeOverride'));
+      else if (!k.available) lines.push(t(k.staleLocal ? 'opt.kernel.download' : 'opt.kernel.install'));
+      box.replaceChildren(...lines.filter(Boolean).map((text, i) => el(i ? 'small' : 'b', '', text)));
+    };
+    api('GET', '/api/kernel').then(show).catch(() => { box.textContent = t('opt.kernel.error'); });
   }
 
   // the LAN sign-in (server/signin.js): whether the server is open past this PC, the token (hidden until "show"), a new

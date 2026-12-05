@@ -63,7 +63,7 @@ node scripts/readme-shots.mjs --out <作業場所>     # 別のフォルダに�
 GitHub の CI は2つのワークフローに分かれている。
 
 - `.github/workflows/test.yml`: ブランチへの push と pull request のたびに、Linux で次の順に動く。タグの push では動かない。
-  1. `node scripts/kernel-release.mjs place`: `kernel/release.json` で pin したカーネル（Linux 用）を、リポジトリのリリースから `gh` で取ってくる（その run のトークン `GH_TOKEN` を使う）。pin がこのソースのもので、SHA-256 が合うときだけ、ビルドと同じ場所（`kernel/.lake/build/bin/`）に置く。合わないときは警告を出して、カーネルなしで進む。
+  1. `node scripts/kernel-release.mjs place`: `kernel/release.json` の `repo`（現在は `balaena01/crunch-code-kernel`）にあるリリースから Linux 用カーネルを取得する。`gh` で取得できなければ公開 HTTPS を使う。pin がこのソースのもので、SHA-256 が合うときだけ、ビルドと同じ場所（`kernel/.lake/build/bin/`）に置く。合わないときは警告を出して、カーネルなしで進む。
   2. `npm test`（カーネルがあれば `kernel-test.mjs` も動く）。
   3. `node scripts/server-test.js --orch`（RAID と Swarm。カーネルがないと、カーネルの確認と Swarm の確認は飛ばす）。
   4. `npm run sweep`。
@@ -74,7 +74,7 @@ GitHub の CI は2つのワークフローに分かれている。
 - 1回の push の分数の目安（非公開のリポジトリの数え方: Linux 1倍・Windows 2倍・Mac 10倍、ジョブごとに分を切り上げ。2026-12-03 の実行の時間から）:
   - カーネルが変わらないとき: 約 15 分（`test.yml` だけ）。
   - 変わったとき: 約 21〜24 分（`test.yml` の約 15 分に、`kernel.yml` の Windows 約 4〜6 分・Linux 約 2〜3 分）。
-  - カーネルのリリース（`kernel-v*` のタグ）: `kernel-release.yml` が Linux・Windows・Mac でビルドする。Mac だけで約 20 分。
+  - カーネルのリリース（`kernel-v*` のタグ）: `kernel-release.yml` が Linux・Windows・Mac でビルドし、`KERNEL_RELEASE_TOKEN` を使って `balaena01/crunch-code-kernel` に公開する。設定方法は [カーネルの配布](kernel.md#6-ビルドと配布)。Mac だけで約 20 分。
 
 `npm run sweep` は偽の AI と使い捨てのデータフォルダで自分のサーバーを立てるので、本物の設定やモデルには触らない。`SWEEP_ONLY=guild,options` で画面を絞れて、`SWEEP_CSS="..."` でわざと崩した CSS を足して、検査が崩れを見つけることを確かめられる。`SWEEP_LANG=en`（または `ja`）で画面の言語を決められる。決めないときはブラウザの言語になる（CI は英語、日本語の Windows は日本語）。英語の単語は途中で折り返せないので、狭い所で先に押しつぶされる。画面を直したときは、英語でも通すこと。字の幅に余裕があるかは、`SWEEP_CSS='body * { letter-spacing: 0.1em !important; }'` で字の間を広げて確かめられる。
 
@@ -260,6 +260,7 @@ node scripts/split-check.mjs --free web/js/main.js       # 宣言も import も�
 ## カーネル
 
 - `npm run kernel`（`kernel/` で `lake build`）がビルドで、ここで全部の証明が検査される。`Kernel/Audit.lean` が `sorry` を見つけるとビルドが落ちる。
+- `node scripts/kernel-fetch-test.mjs` はループバックの偽配布先で、現行と旧形式の配布先、SHA-256 と指紋の拒否を確認する。カーネルを起動できる環境では、古い手元のビルドを外して配布物を優先することも確認する。
 - `node scripts/kernel-test.mjs`（`npm test` に入っている。この機械用のカーネルがなければ飛ばす）:
   - 外から見た形式（hello、壊れた行、知らない操作）
   - Swarm の話: 調査役が DB の分析を頼む → B が引き受け、途中で成果物を出す → C はその成果物だけを待って、B が走っている間に始める → 別の worktree の同じファイルを2人が書く → 古いタスクが新しいベンチマークを待って一時停止し、終わったら再開 → マージ役だけがマージでき、マージ待ちのタスクはマージで始まる → 黙った持ち主の期限切れ、古い epoch の拒否、handoff 後の遅れた結果の拒否 → 読むだけは同時に、書くのは待つ（欲しい資源が記録される）
@@ -269,7 +270,7 @@ node scripts/split-check.mjs --free web/js/main.js       # 宣言も import も�
 - enforced モード（`server-test.js`）: 通常（ワーカーはカーネルの「はい」で始まり、書き込みは `covers` で確かめ、マージは記録される）・カーネルなし（ワーカーを1つも始めずに止まる）・途中で落ちる（止まり、マージしない）・黙ったワーカー（期限切れで取り戻して止める）。カーネルの故障は `CRUNCH_TEST_HOOKS=1` のときだけ効く `DATA_DIR/test-kernel-fault` で起こす。
 - Replay（`scripts/kernel-replay.mjs`）: 記録の先頭行でカーネルの版を確認し、同じ版なら答えの一致を確かめる。版が違う記録と版がない旧記録はスキップする。
 - CI の kernel ジョブ（`.github/workflows/kernel.yml`。Linux・Windows。カーネルに関わるファイルが変わったときだけ。Mac はリリースの `kernel-release.yml` だけ）は、自分でビルドしたものが `kernel/release.json` で pin したリリースのファイルと1バイトも違わないかを `scripts/kernel-release.mjs verify` で確かめる。
-- `test.yml` は、pin したカーネルを `scripts/kernel-release.mjs place` で置いてから、`npm test` と `server-test.js --orch` を流す。手元で Lean なしにカーネルを使うときも同じコマンドが使える（すでにビルドがあれば何もしない）。
+- `test.yml` は、pin したカーネルを `scripts/kernel-release.mjs place` で置いてから、`npm test` と `server-test.js --orch` を流す。手元で Lean なしにカーネルを使うときも同じコマンドが使える。版の合うビルドがあれば取得不要。古いビルドがある場合は、取得した方をキャッシュから使う。
 
 ## オーケストレーター
 

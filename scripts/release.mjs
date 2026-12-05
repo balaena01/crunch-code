@@ -10,7 +10,7 @@
 //     changelog). The site publishes it from main (Cloudflare Pages): servers see the new version within a day
 //  3. site/changelog.json: "Crunch Code vX.Y.Z is out" on the date (scripts/site-changelog.mjs addAppRelease; the
 //     same version again replaces its line)
-//  4. prints: the files to commit, then git tag and git push
+//  4. prints: the files to commit, the tag and push commands, and the GitHub Release notes and command
 // <version>: 1.2.3 or 1.2.3-beta.1, not older than package.json's (the same version again rewrites the files, for
 // a fix in the lines). --date: default today on this computer. --dry-run: shows what it would write, writes
 // nothing. --root: another copy of the repository (tests).
@@ -85,4 +85,8 @@ console.log(`  1. look at the changes and commit them: git add ${rel(pkgFile)} $
 console.log(`  2. git tag -a ${tag} -m "Crunch Code ${tag}"`);
 console.log('  3. git push origin main');
 console.log(`     git push origin ${tag}`);
+console.log('  4. save the Markdown below in release-notes.md outside the repository, then create the app release:');
+console.log(`     gh release create ${tag} --verify-tag --notes-file "<path-to-release-notes.md>"`);
 console.log(`  the site publishes site/latest.json from main: every Crunch Code server that checks sees ${tag} within a day`);
+console.log('\nRelease notes (the Japanese and English notes from site/latest.json):\n');
+console.log(['## 日本語', ...latest.notes.ja.map((line) => `- ${line}`), '', '## English', ...latest.notes.en.map((line) => `- ${line}`)].join('\n'));

@@ -1,7 +1,7 @@
 # A kernel release: push a tag `kernel-v<version>` and this builds the kernel on Linux, Windows and macOS
 # (building checks every proof; Kernel/Audit.lean fails on a `sorry`), runs the kernel tests on each, and
 # publishes the three programs with SHA256SUMS and SOURCE (the fingerprint of the kernel source they were
-# built from) as a GitHub release. Then `node scripts/kernel-release.mjs pin <tag>` writes kernel/release.json,
+# built from) as a release in the distribution repository. Then `node scripts/kernel-release.mjs pin <tag>` writes kernel/release.json,
 # which the app uses to download and check its kernel. Binaries never go into the repository.
 name: kernel-release
 on:
@@ -9,8 +9,22 @@ on:
     tags: ['kernel-v*']
 permissions:
   contents: read
+env:
+  KERNEL_RELEASE_REPO: balaena01/crunch-code-kernel
 jobs:
+  credentials:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the publishing secret
+        env:
+          GH_TOKEN: ${{ secrets.KERNEL_RELEASE_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo '::error::Set the KERNEL_RELEASE_TOKEN Actions secret in crunch-code. Use a fine-grained PAT with Contents read and write for crunch-code-kernel. See docs/kernel.md.'
+            exit 1
+          fi
   build:
+    needs: credentials
     strategy:
       fail-fast: true
       matrix:
@@ -68,8 +82,6 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -88,13 +100,15 @@ jobs:
       # byte-identical to it
       - name: Publish the release (or check the existing one is the same)
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.KERNEL_RELEASE_TOKEN }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --pattern SOURCE --dir published
+          if gh release view "$GITHUB_REF_NAME" --repo "$KERNEL_RELEASE_REPO" >/dev/null 2>&1; then
+            gh release download "$GITHUB_REF_NAME" --repo "$KERNEL_RELEASE_REPO" --pattern SHA256SUMS --pattern SOURCE --dir published
             diff published/SHA256SUMS dist/SHA256SUMS
             diff published/SOURCE dist/SOURCE
             echo "the release already exists and this build is byte-identical to it"
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --title "Kernel $GITHUB_REF_NAME"               --notes "Prebuilt Crunch Code kernels (Linux x64, Windows x64, macOS arm64), built and tested by CI from $GITHUB_SHA. Verify with SHA256SUMS; SOURCE is the kernel source fingerprint (kernel/release.json pins both)."
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$KERNEL_RELEASE_REPO" --target main \
+              --title "Kernel $GITHUB_REF_NAME" \
+              --notes "Prebuilt Crunch Code kernels (Linux x64, Windows x64, macOS arm64), built and tested by CI from $GITHUB_REPOSITORY@$GITHUB_SHA. Verify with SHA256SUMS; SOURCE is the kernel source fingerprint (kernel/release.json pins both)."
           fi
