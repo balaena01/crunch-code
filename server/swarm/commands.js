@@ -13,10 +13,12 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { parseCommand } from '../prohibit-match.js';
 import { safeEnv, killTree } from '../tools.js';
 
 const WIN = process.platform === 'win32';
+const WINDOWS_BACKGROUND = fileURLToPath(new URL('./background-win.js', import.meta.url));
 // git subcommands an agent may run itself: they only read
 const GIT_READ = new Set(['status', 'diff', 'log', 'show', 'blame', 'grep', 'ls-files', 'rev-parse', 'cat-file', 'ls-tree', 'rev-list', 'shortlog', 'describe', 'show-ref', 'merge-base', 'help', 'version', 'whatchanged', 'annotate', 'name-rev', 'for-each-ref', 'check-ignore', 'diff-tree', 'diff-files', 'diff-index', 'var']);
 // git's own options that take the next word as their value (git -C <dir> status)
@@ -152,6 +154,21 @@ export async function allocPorts(n, from = 4300) {
 export const BG_MAX = 3;
 // how long a background start waits for its first output (tests: shorter)
 const firstWait = () => (process.env.CRUNCH_TEST_HOOKS === '1' && Number(process.env.CRUNCH_TEST_BG_WAIT_MS) > 0 ? Number(process.env.CRUNCH_TEST_BG_WAIT_MS) : 5000);
+
+// Read only this start's first output, even if a resumed run reused its log.
+function firstOutput(log, offset) {
+  let fd;
+  try {
+    fd = fs.openSync(log, 'r');
+    const buffer = Buffer.alloc(4096);
+    const bytes = fs.readSync(fd, buffer, 0, buffer.length, offset);
+    return buffer.toString('utf8', 0, bytes).trim().slice(0, 3000) || '(no output yet)';
+  } catch {
+    return '(no output yet)';
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
 
 // ── a process by its id (never by its name or command line) ──
 // a mark that tells this process apart from a later one that gets the same id: its start time, looked up by the id
@@ -299,35 +316,62 @@ export class Backgrounds {
     this.seq.set(agent, n);
     const log = path.join(dir, `bg-${n}.log`);
     fs.mkdirSync(dir, { recursive: true });
-    const file = fs.createWriteStream(log, { flags: 'a' });
     const line = WIN ? `chcp 65001>nul & ${command}` : command;
     let child;
+    let fd;
+    let file;
+    let offset = 0;
     try {
-      // detached everywhere: on Windows, a child that is not detached is stopped with this server while the commands
-      // it started go on (and keep its worktree open); detached, the shell outlives a stop of the server with all it
-      // started, so the next start stops the whole tree by the shell's id (recoverBackgrounds, killPid /T)
-      child = spawn(line, { cwd, shell: true, windowsHide: true, env: { ...safeEnv(), ...(env || {}) }, detached: true });
+      // Keep the tree root and its log alive if the server is killed. On
+      // Windows a detached cmd.exe makes its children open a console, so only
+      // the Node launcher is detached. The Unix shell still leads its own group.
+      const options = { cwd, windowsHide: true, env: { ...safeEnv(), ...(env || {}) }, detached: true };
+      if (WIN) {
+        fd = fs.openSync(log, 'a');
+        offset = fs.fstatSync(fd).size;
+        // The launcher must not hold the worktree open if the shell has cd'd out of it.
+        child = spawn(process.execPath, [WINDOWS_BACKGROUND, cwd || process.cwd(), line], {
+          ...options,
+          cwd: path.dirname(WINDOWS_BACKGROUND),
+          stdio: ['ignore', fd, fd],
+        });
+      } else {
+        file = fs.createWriteStream(log, { flags: 'a' });
+        child = spawn(line, { ...options, shell: true });
+      }
     } catch (err) {
-      file.end();
+      file?.end();
       return { ok: false, summary: 'could not start', output: `error: ${err.message}` };
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
-    const b = { n, child, command: String(command).slice(0, 300), log, closed: null, first: '' };
+    const b = { n, child, command: String(command).slice(0, 300), log, closed: null };
     mine.set(n, b);
-    const take = (d) => {
-      file.write(d);
-      if (b.first.length < 4000) b.first += d.toString('utf8');
-    };
-    child.stdout.on('data', take);
-    child.stderr.on('data', take);
+    let first = '';
+    if (file) {
+      const take = (d) => {
+        file.write(d);
+        if (first.length < 4000) first += d.toString('utf8');
+      };
+      child.stdout.on('data', take);
+      child.stderr.on('data', take);
+    }
+    let startError = '';
     b.closed = new Promise((resolve) => {
-      child.on('error', (err) => {
-        file.write(`\nerror: ${err.message}\n`);
-        resolve(127);
-      });
-      child.on('close', (code) => resolve(code));
+      child.on('error', (err) => (startError = `\nerror: ${err.message}\n`));
+      child.on('close', (code) => resolve(startError ? 127 : code));
     });
     b.closed.then((code) => {
-      file.end(`\n[exit ${code}]\n`);
+      const end = `${startError}\n[exit ${code}]\n`;
+      if (file) file.end(end);
+      else {
+        first = firstOutput(log, offset);
+        try {
+          fs.appendFileSync(log, end);
+        } catch {
+          /* the job has still ended if its log could not be updated */
+        }
+      }
       this.record(() => (this.recorded = this.recorded.filter((j) => !(j.agent === agent && j.n === n))));
       if (mine.get(n) === b) {
         mine.delete(n);
@@ -342,9 +386,9 @@ export class Backgrounds {
     this.onEvent({ agent, n, state: 'started', command: b.command, log: path.basename(log) });
     const wait = firstWait();
     const code = await Promise.race([b.closed, new Promise((r) => setTimeout(() => r(undefined), wait))]);
-    const first = b.first.trim().slice(0, 3000) || '(no output yet)';
-    if (code !== undefined) return { ok: code === 0, summary: `exited ${code}`, output: `The command ended at once (exit ${code}); it is not running in the background.\n${first}\nIts log: ${log}` };
-    return { ok: true, summary: `background #${n}`, output: `Running in the background as #${n}. Its output so far:\n${first}\nThe rest goes into ${log} (read it with read_file). Stop it with stop_background {"n": ${n}}.` };
+    const preview = (WIN && code === undefined ? firstOutput(log, offset) : first.trim().slice(0, 3000)) || '(no output yet)';
+    if (code !== undefined) return { ok: code === 0, summary: `exited ${code}`, output: `The command ended at once (exit ${code}); it is not running in the background.\n${preview}\nIts log: ${log}` };
+    return { ok: true, summary: `background #${n}`, output: `Running in the background as #${n}. Its output so far:\n${preview}\nThe rest goes into ${log} (read it with read_file). Stop it with stop_background {"n": ${n}}.` };
   }
 
   // stop one (its whole process tree) and wait until it is gone (up to 4 s)
