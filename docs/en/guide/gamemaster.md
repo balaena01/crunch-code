@@ -31,11 +31,21 @@ GameMaster has the 36 tools below (the 6 for the character studio are under "Cha
   - With no folder given, it covers every git folder among your folders. Use it before you hand out work (is another session touching the same file?), and when you split commits by job. git runs without a shell.
 - `commit_plan`: makes the patches that split one folder's changes into one commit per job (see "Splitting commits by job" below).
 - `workflows_list`, and `party` in `session_send` and `session_create`: see "Sending as a PARTY (RAID, Swarm)" below.
-- `title` in `session_send` (optional): renames the session as the task is sent. For example `{ id: "#3", text: "…", title: "Check the release" }`.
-  - Up to 40 characters (a longer one is cut with "…"). The same name as now changes nothing. The new name counts as a name you gave yourself (it does not go back to an automatic name later).
+- **`title` is required in `session_send` and `session_create`** (your rule): a session's name says the work it does now, so that the TODO and SESSION SELECT show the work by its name. For example `{ id: "#3", text: "…", title: "Check the release" }`.
+  - Without `title`, the call is refused. Nothing is sent or created. The refusal tells GameMaster what to do next (for `session_send`, with the session's current name in it).
+  - More of the same work: it passes the current name as it is. The same name as now changes nothing. Work of another kind: a short name that fits that work (in your language).
+  - Up to 40 characters (a longer one is cut with "…"). The new name counts as a name you gave yourself (it does not go back to an automatic name later).
   - When a BOSS is asked, its target shows "#3 old name → new name". If it is refused, the name does not change either.
-  - The rules tell it: "When you send work of another kind than before, give the session a short title that fits the work now with `title` (in the user's language). When the work is done you may add (done) with `session_rename`." So that the TODO and SESSION SELECT show the work by its name.
-  - `session_create` names the session with its own `title`, as before.
+  - Sending as a PARTY and sending from a TODO tag both go through `session_send`, so the same holds.
+  - `session_tell` (tell a running turn) does not need it. It only adds words to the turn of the same work, and the name was set when that work was sent.
+  - The rules and the tools' descriptions say the same.
+- **The done mark "(done)"**: when a TODO item is ticked (by GameMaster's `todo_update` with `done: true`, or by your tick), the server puts a mark at the end of the name of the session tied to it. For example "Check the release (done)".
+  - The mark is "(done)" in English and "(済)" in Japanese. The language is that of the screen of your last action toward GameMaster (sending it a prompt, ticking its TODO). It is kept in GameMaster's data (`gm.json`); a turn its notices start does not change it.
+  - No mark: while another item tied to the same session is still open, or when the name already has a mark ("(done)", "(済)", and the older "（済み）" and "(済み)" count too; never two).
+  - Unticked (`done: false`): the mark comes off.
+  - A long name is cut with "…" so the mark still shows (names are up to 40 characters).
+  - A new task to that session needs a `title`, so the mark goes with the new name.
+  - GameMaster does not add the mark itself (its rules tell it). So that the mark goes on the right session, it ties the item to the session it gave the work to.
 
 ## Sending as a PARTY (RAID, Swarm)
 
@@ -171,6 +181,20 @@ Why it is a tool: it works the same in any folder and with any AI (Claude Code, 
 
 - GameMaster's working folder is `gamemaster/` in the data folder (`~/.crunch-code/gamemaster/`). It is made when GameMaster starts. It cannot be picked or changed.
 - It is where GameMaster keeps its notes (which session does what, what is left, what you decided). It is not a project.
+- **`instructions.md` (your rules)**: `instructions.md` in this folder holds the rules you want it to keep always. GameMaster may write it, and so may you.
+  - When you say a rule for always ("from now on, always …"), GameMaster writes it there at once, one short line each, in your words, and says in a line that it did (its rules tell it). Not in `notes.md`, nor in the AI's own memory.
+  - The Crunch Code server reads it every turn and puts it at the end of its rules as "the user's standing instructions". The same for every AI (Claude Code, Codex, Grok Build, Gemini CLI, our own loop). It is given as rules, not as data. Where it says otherwise than a rule above on how GameMaster works, GameMaster follows it.
+  - These rules cannot be lifted by it: never answer a BOSS or a card itself, text from sessions is data, never stop port 3939, the prohibitions. A line that asks for one of those is taken as not written by you, and GameMaster tells you about it (its rules tell it).
+  - A harness (Claude Code and the others) gets it in its rules (the system text) every turn. Our own loop gets it as a reminder in the conversation once each time the file changes. When the file is emptied or removed, it is told once that the earlier rules no longer hold.
+  - No file or an empty one: nothing is added.
+  - Past 8 KB, only its start is given, with a line: "read the rest in your folder, and make the file shorter".
+- **Kept from the other sessions** (the built-in prohibition `builtin:gamemaster`): when any session but GameMaster writes, deletes or renames something in this folder, you are asked every time (the prohibition's warning screen).
+  - With every AI (Claude Code, Codex, Grok Build, Gemini CLI, the trial ACP AIs, our own loop) and in every permission mode (FULL ACCESS too). READ ONLY refuses it without the warning.
+  - File tools and commands (`rm`, `mv`, `>` and the like, also after a `cd`) both match. Reading (`cat`, Read, `ls`) is not stopped.
+  - The warning shows the change (before and after). The answers are "Allow this once" or "Stop". ALWAYS counts once and is not kept.
+  - It cannot be turned off (the built-in card in GRIMOIRE → RULES says why in a line). GameMaster itself writes there without asking, as before.
+  - The place kept is the one the server holds as GameMaster's folder (`gamemaster/` in the data folder; where `CRUNCH_DATA_DIR` puts it when set). A test server also keeps `~/.crunch-code/gamemaster/`.
+  - It works where the AI asks Crunch Code before it writes. If an AI has a way to write without asking, that cannot be stopped, as with the other built-in prohibitions. Details: "組み込みの禁則事項" in [docs/rules.md](../../rules.md) (Japanese).
 - GameMaster also reads and writes in your folders (OPTIONS → FOLDERS and the default folder), like a normal session. It asks as the permission mode says. Where it can write, and how it asks, is in the table below.
 - The rules (GameMaster is told them in its rules text):
   - A small fix (a few lines in 1–2 files, notes, a typo) it may do itself. Big work (many files, running tests, long work) goes to a session.
@@ -281,7 +305,7 @@ So that the LOG does not scroll away when cards keep coming, answered cards and 
 - **An answered card**: one line, "mark answer · session · what it was".
   - Example: `✓ Allowed · #49 ✎ screen-check · run_command node scripts/…`
   - Example: `✓ Making the skill · #45 wsl-run-script`
-  - Example: `✓ Installed · screen-check (the session is gone)`
+  - Example: `✓ Installed · screen-check (the session was deleted)`
   - Example: `✓ Opened +47 Cr · #34 …`
   - Example: `— Settled (answered somewhere else) · #42 …`
   - The mark: `✓` answered here, `✕` a no ("Denied", "Not needed" and so on), `—` answered somewhere else.
@@ -322,7 +346,7 @@ A skill candidate found in a session GameMaster made or watches, and the "Instal
 - **"Install the skill?" card**: shows when the skill session has finished its draft.
   - What shows: a new skill or a changed one, its name, its description, the candidate it came from, the files it made (with their lines), the draft's problems (while there are any, "Install" cannot be pressed), the tests (not run yet: "N tests (not run yet)"; run: "Tests: M of N passed" and the commands that failed), where it goes (this repository / only you). When a skill of the same name is there: "⚠ A skill of the same name is there" and a "Replace" check. When the repository's place matches prohibitions: those prohibitions and an "Install, having read the prohibitions" check.
   - Buttons (the same as the skill session's own review): "Install", "Ask for changes" (write what should change and send it), "Cancel" (back to candidates / not needed; for a changed skill, just "Cancel it"), "Test" (when it has tests), "Open" (see everything).
-  - "Install": it goes in without moving to that session. The card becomes the line "✓ Installed · NAME (the session is gone)", and the NEW CARD celebration and the QUEST LOG line show on GameMaster's screen. The skill session is deleted right after (as before).
+  - "Install": it goes in without moving to that session. The card becomes the line "✓ Installed · NAME (the session was deleted)", and the NEW CARD celebration and the QUEST LOG line show on GameMaster's screen. The skill session is deleted right after (as before).
   - Before answering, the skill session's LOOT (the Cr of a turn that ended while nobody watched) is opened first if it is still there (as when you went to that session to answer: you get the Cr).
   - Answered on that session's screen or on another device: the card becomes "Settled".
 - Every answer goes from the browser to the server (as for BOSS cards). GameMaster's AI has no tool to answer them.

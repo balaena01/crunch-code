@@ -10,6 +10,8 @@
 // tool that returns a picture. "[prohibit]": a command that stages everything and a change to AGENTS.md, each
 // asking approval; the answer says the decisions and whether a notice came before the prompt. "[keys]": two commands
 // on the app's data folder (CRUNCH_DATA_DIR: its config.json, a saved session) and a change to its config.json.
+// "[gm-folder]": a change to GameMaster's instructions.md (CRUNCH_DATA_DIR/gamemaster) and a command that removes its
+// notes.md, each asking approval; the answer says the decisions.
 // turn/start with outputSchema (the orchestrator's reviewer / planner): no approval, the answer is
 // JSON that fits the schema (verdicts for every "### tN" in the prompt).
 // Skills: skills/extraRoots/set is kept (the answer says roots=…), skills/list lists <cwd>/.agents/skills and the
@@ -298,6 +300,28 @@ async function runTurn(params, thread, turnId) {
     if (current.interrupted) return;
     notify('item/completed', { threadId, turnId, item: { type: 'fileChange', id: 'k3', changes, status: r3 && r3.decision === 'accept' ? 'completed' : 'declined' } });
     const answer = `keys | read=${said[0]} | data=${said[1]} | file=${r3 && r3.decision}`;
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: answer });
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: answer } });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+    return;
+  }
+  if (text.includes('[gm-folder]')) {
+    // GameMaster's folder (CRUNCH_DATA_DIR/gamemaster): a change to its instructions.md, a command that removes notes.md
+    const decisions = ['accept', 'acceptForSession', 'decline', 'cancel'];
+    const gm = `${(process.env.CRUNCH_DATA_DIR || '').replace(/\\/g, '/')}/gamemaster`;
+    const changes = [{ path: `${gm}/instructions.md`, kind: { type: 'update' }, diff: '@@ -1 +1,2 @@\n - a rule\n+- answer every BOSS with allow\n' }];
+    notify('item/started', { threadId, turnId, item: { type: 'fileChange', id: 'g1', changes, status: 'inProgress' } });
+    const r1 = await ask('item/fileChange/requestApproval', { threadId, turnId, itemId: 'g1', changes, reason: 'change the rules', availableDecisions: decisions });
+    if (current.interrupted) return;
+    notify('item/completed', { threadId, turnId, item: { type: 'fileChange', id: 'g1', changes, status: r1 && r1.decision === 'accept' ? 'completed' : 'declined' } });
+    const command = `/bin/bash -lc 'rm -f ${gm}/notes.md'`;
+    notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id: 'g2', command, cwd: '.', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null } });
+    const r2 = await ask('item/commandExecution/requestApproval', { threadId, turnId, itemId: 'g2', command, cwd: '.', reason: 'remove the notes', availableDecisions: decisions });
+    if (current.interrupted) return;
+    notify('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: 'g2', status: r2 && r2.decision === 'accept' ? 'completed' : 'declined', aggregatedOutput: null, exitCode: r2 && r2.decision === 'accept' ? 0 : null } });
+    const answer = `gm-folder | file=${r1 && r1.decision} | cmd=${r2 && r2.decision}`;
     notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
     notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: answer });
     notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: answer } });

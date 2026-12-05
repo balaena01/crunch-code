@@ -549,7 +549,7 @@ export class Grimoire {
         del.addEventListener('click', () => confirm(t('rules.ed.removeConfirm', { text: it.text })) && call('DELETE', `/prohibitions/${encodeURIComponent(it.id)}`, null, err));
         row.append(toggle, edit, del);
         c.append(row, err, host);
-      } else if (it.fixed) c.appendChild(el('small', 'gm-rule-meta', t('rules.gm.builtinKeysNote')));
+      } else if (it.fixed) c.appendChild(el('small', 'gm-rule-meta', t(it.id === 'builtin:gamemaster' ? 'rules.gm.builtinGmNote' : 'rules.gm.builtinKeysNote')));
       else {
         // a built-in item: on or off in this folder (off is held: it stops nothing then), and "stop GameMaster too"
         c.appendChild(el('small', 'gm-rule-meta', t('rules.gm.builtinNote')));

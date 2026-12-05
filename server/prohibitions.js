@@ -13,10 +13,11 @@
 // as text, gmMaterial), and only the built-in items and the items marked stopGameMaster ("stop GameMaster too") stop
 // it. Every other session is stopped by every enabled item with shapes. A version-1 file (made before the mark) is
 // read with the mark on its dangerous items (stopsByDefault); see "GameMaster and a folder's items" below.
-// Four built-in items are always on and can't be changed: the prohibitions file itself, AGENTS.md / CLAUDE.md, the
-// app's key files (builtin:keys) and the person's own skills (builtin:skills). The last two are not path shapes of a
-// repository: approvals.js matches them itself (server/keyfiles.js, server/skills/guard.js), in every work folder,
-// and their `shown` is what the GRIMOIRE page lists.
+// Five built-in items, whose words can't be changed: the prohibitions file itself, AGENTS.md / CLAUDE.md, the app's
+// key files (builtin:keys), the person's own skills (builtin:skills) and GameMaster's folder (builtin:gamemaster: any
+// session but GameMaster). The last three are not path shapes of a repository: approvals.js matches them itself
+// (server/keyfiles.js, server/skills/guard.js, server/gm/folder-guard.js), in every work folder, and their `shown` is
+// what the GRIMOIRE page lists.
 // approvals.js asks checkOperation before anything else; the GRIMOIRE page and the warning edit through the
 // functions below (the user's own edits are not the AI's, so they never meet the built-in items).
 
@@ -42,20 +43,25 @@ const DATA_SHOWN = (DATA_DIR === home || DATA_DIR.startsWith(`${home}${path.sep}
 export const BUILTINS = [
   { id: 'builtin:prohibitions', builtin: true, enabled: true, text: 'Do not edit the prohibitions file .crunch-code/prohibitions.json.', commands: [], paths: ['.crunch-code/prohibitions.json', '.crunch/prohibitions.json'], reads: false },
   { id: 'builtin:instructions', builtin: true, enabled: true, text: 'Do not edit AGENTS.md or CLAUDE.md.', commands: [], paths: ['AGENTS.md', 'CLAUDE.md'], reads: false },
-  { id: 'builtin:keys', builtin: true, enabled: true, text: `Do not read, write, copy or delete Crunch Code's key files in ${DATA_SHOWN}: ${KEY_FILES.join(', ')} (API keys, the notification key, equipment tokens, browser logins, the LAN sign-in token, the page pass's secret).`, commands: [], paths: [], reads: true, shown: KEY_FILES.map((k) => `${DATA_SHOWN}/${k}`) },
+  { id: 'builtin:keys', builtin: true, enabled: true, fixed: true, text: `Do not read, write, copy or delete Crunch Code's key files in ${DATA_SHOWN}: ${KEY_FILES.join(', ')} (API keys, the notification key, equipment tokens, browser logins, the LAN sign-in token, the page pass's secret).`, commands: [], paths: [], reads: true, shown: KEY_FILES.map((k) => `${DATA_SHOWN}/${k}`) },
   { id: 'builtin:skills', builtin: true, enabled: true, text: `Do not write, delete or rename anything in the user's own skills folder ${DATA_SHOWN}/skills (reading the skills and running their scripts is fine).`, commands: [], paths: [], reads: false, shown: [`${DATA_SHOWN}/skills/`, `${DATA_SHOWN}/skill-links/`] },
+  // (GameMaster's own folder: never for GameMaster, which is left out of it and does not get it in its prohibitions)
+  { id: 'builtin:gamemaster', builtin: true, enabled: true, fixed: true, gmOwn: true, text: `Do not write, delete or rename anything in GameMaster's folder ${DATA_SHOWN}/gamemaster (its notes and the user's standing rules for it): only GameMaster writes there. Reading it is fine.`, commands: [], paths: [], reads: false, shown: [`${DATA_SHOWN}/gamemaster/`] },
 ];
 
 const err = (status, key, vars) => Object.assign(new Error(key), { status, key, vars });
 
 // ── the built-in items of one repository ────────────────────────────────
 // The user may turn builtin:prohibitions, builtin:instructions and builtin:skills off for a repository, and may free
-// GameMaster from one ("stop GameMaster too" off: then it is an instruction for GameMaster). builtin:keys (the app's
-// key files) can never be changed: only its warning's "allow once" lets one action through. The state is kept in the
-// app's settings (config.json: one of the key files, which no AI can read or write, whatever the mode), never in the
-// repository's prohibitions.json, so no AI can turn a built-in item off by writing a file. index.js sets the reader
-// (settings.builtinRules): repository key → { "<id>": { off?: true, gm?: false } }
+// GameMaster from one ("stop GameMaster too" off: then it is an instruction for GameMaster). The fixed ones (fixed:
+// builtin:keys, the app's key files, and builtin:gamemaster, GameMaster's folder: one place for every folder) can
+// never be changed: only their warning's "allow once" lets one action through. builtin:gamemaster never stops
+// GameMaster (gmOwn: stopGameMaster false). The state is kept in the app's settings (config.json: one of the key
+// files, which no AI can read or write, whatever the mode), never in the repository's prohibitions.json, so no AI can
+// turn a built-in item off by writing a file. index.js sets the reader (settings.builtinRules): repository key →
+// { "<id>": { off?: true, gm?: false } }
 export const BUILTIN_FIXED = 'builtin:keys';
+const FIXED_ERR = { 'builtin:keys': 'err.rules.builtinKeys', 'builtin:gamemaster': 'err.rules.builtinGm' };
 let builtinStateOf = () => null;
 export function setBuiltinState(fn) {
   builtinStateOf = typeof fn === 'function' ? fn : () => null;
@@ -69,8 +75,8 @@ export function builtinsOf(root) {
     st = null;
   }
   return BUILTINS.map((b) => {
-    const s = b.id !== BUILTIN_FIXED && st && st[b.id] && typeof st[b.id] === 'object' ? st[b.id] : {};
-    return { ...b, enabled: s.off !== true, stopGameMaster: s.gm !== false };
+    const s = !b.fixed && st && st[b.id] && typeof st[b.id] === 'object' ? st[b.id] : {};
+    return { ...b, enabled: s.off !== true, stopGameMaster: !b.gmOwn && s.gm !== false };
   });
 }
 // does a built-in item stop this operation in this repository? (gm: GameMaster's)
@@ -78,10 +84,11 @@ export function builtinApplies(root, id, { gm = false } = {}) {
   const b = builtinsOf(root).find((x) => x.id === id);
   return !b || (b.enabled && (!gm || b.stopGameMaster));
 }
-// a change from the GRIMOIRE page: { enabled?, stopGameMaster? } → what to keep ({ off?, gm? }); builtin:keys: 403
+// a change from the GRIMOIRE page: { enabled?, stopGameMaster? } → what to keep ({ off?, gm? }); a fixed one: 403
 export function builtinPatch(id, patch) {
-  if (!BUILTINS.some((b) => b.id === id)) throw err(404, 'err.rules.notFound');
-  if (id === BUILTIN_FIXED) throw err(403, 'err.rules.builtinKeys');
+  const b = BUILTINS.find((x) => x.id === id);
+  if (!b) throw err(404, 'err.rules.notFound');
+  if (b.fixed) throw err(403, FIXED_ERR[id] || 'err.rules.builtin');
   const p = patch && typeof patch === 'object' ? patch : {};
   const out = {};
   if (typeof p.enabled === 'boolean') out.off = !p.enabled;
@@ -594,9 +601,10 @@ export function promptMaterial(workspace) {
 export function gmMaterial(workspace, folders) {
   const root = rootOf(workspace);
   const rules = readRules(root).text.trim();
-  // the built-in items as they are in its own folder; a folder where the user changed one says so in its list
+  // the built-in items as they are in its own folder; a folder where the user changed one says so in its list. Not
+  // builtin:gamemaster (gmOwn): its folder is its own
   const mine = builtinsOf(root);
-  const items = mine.filter((b) => b.enabled).map((b) => ({ text: b.text, checked: b.stopGameMaster, builtin: true, ...(b.stopGameMaster ? {} : { note: 'built-in; it does not stop you' }) }));
+  const items = mine.filter((b) => b.enabled && !b.gmOwn).map((b) => ({ text: b.text, checked: b.stopGameMaster, builtin: true, ...(b.stopGameMaster ? {} : { note: 'built-in; it does not stop you' }) }));
   const seen = new Set();
   const groups = [];
   for (const dir of [root, ...folders.map((f) => rootOf(f))]) {

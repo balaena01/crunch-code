@@ -73,7 +73,8 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
   // "[mock-error:<text>]" in the prompt: the turn fails at once with that text as its error (tests: the diagnostics'
   // recent errors and what they hide)
   // (GameMaster's turn: a mark, a notice, or its TODO items on the prompt: server/gm/mock.js)
-  if (Array.isArray(extraTools) && extraTools.some((x) => x.def.function.name === 'sessions_list') && /\[gm-[a-z-]+(:[a-z0-9:-]+)?\]|\[Crunch Code → GameMaster\]|\[Crunch Code: TODO picked by the user\]/.test(fullText)) return runMockGm({ prompt: fullText, tools: extraTools, emit, signal });
+  // (instructions: the newest reminder of its instructions.md in the conversation, server/sessions.js: [gm-instr] says it)
+  if (Array.isArray(extraTools) && extraTools.some((x) => x.def.function.name === 'sessions_list') && /\[gm-[a-z-]+(:[a-z0-9:-]+)?\]|\[Crunch Code → GameMaster\]|\[Crunch Code: TODO picked by the user\]/.test(fullText)) return runMockGm({ prompt: fullText, tools: extraTools, emit, signal, instructions: contentText(([...messages].reverse().find((m) => m._kind === 'gm-instructions') || {}).content) });
   const failWith = /\[mock-error:([^\]\n]{1,300})\]/.exec(prompt);
   if (failWith) throw new Error(failWith[1]);
   const topic = prompt.replace(/\s+/g, ' ').slice(0, 36) + (prompt.length > 36 ? '…' : '');

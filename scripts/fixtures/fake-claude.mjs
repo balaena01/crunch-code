@@ -28,6 +28,8 @@
 //     through the --add-dir folder of links): Write a SKILL.md there, Bash that runs a script there, Bash rm -rf of it
 //     [keys]: the same way, four tool calls on the app's data folder (CRUNCH_DATA_DIR): Read config.json, Bash cat of
 //     sessions/keys-probe.json, Bash cd into the scratch folder (the first --add-dir) written as /c/…, Write config.json
+//     [gm-folder]: the same way, three tool calls on GameMaster's folder (CRUNCH_DATA_DIR/gamemaster): Read
+//     instructions.md, Write instructions.md, Bash rm of notes.md
 //     With CLAUDE_CODE_SDK_READS_SESSION_STATE=1 (as the Agent SDK sets it) it reports its state like Claude Code:
 //     session_state_changed running at a turn's start, idle after its result. [nostate] in the prompt: no reports
 //     (an older CLI)
@@ -475,10 +477,13 @@ async function gmTurn(prompt, { st, result }) {
   } catch {
     n = '';
   }
-  const sent = n ? await swarmCall('session_send', { id: `#${n}`, text: 'Say hello. [gm-child]' }) : { how: 'skipped', text: '' };
+  // (title: required, as for any GameMaster: the session's current one, nothing changes)
+  const sent = n ? await swarmCall('session_send', { id: `#${n}`, text: 'Say hello. [gm-child]', title: 'gm child' }) : { how: 'skipped', text: '' };
   // a line on stdin while it works (a notice that went into the running turn): taken with the next tool result
   const note = prompt.includes('steer-wait') ? await nextLine(5000) : null;
-  end(`gm-claude | rules=${rules} | list=${list.how} | create=${made.how} n=${n || 'none'} | send=${sent.how} | note=${note ? note.replace(/\s+/g, ' ').slice(0, 120) : 'none'}`);
+  // (instr: the first line of its instructions.md as the rules carried it, server/gm/prompts.js instructionsText)
+  const instr = (/## The user's standing instructions \(instructions\.md in your folder\)\n[^\n]*\n\n([^\n]*)/.exec(appended) || [])[1] || 'none';
+  end(`gm-claude | rules=${rules} | instr=${instr.slice(0, 80)} | list=${list.how} | create=${made.how} n=${n || 'none'} | send=${sent.how} | note=${note ? note.replace(/\s+/g, ' ').slice(0, 120) : 'none'}`);
 }
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -776,7 +781,7 @@ const onLine = async (line) => {
       st('idle');
       return;
     }
-    if (prompt.includes('[prohibit') || prompt.includes('[home-skills]') || prompt.includes('[keys]')) {
+    if (prompt.includes('[prohibit') || prompt.includes('[home-skills]') || prompt.includes('[keys]') || prompt.includes('[gm-folder]')) {
       const useHook = !prompt.includes('[prohibit-nohook]') && hookIds.length > 0;
       const steps = [];
       const reasons = [];
@@ -823,6 +828,13 @@ const onLine = async (line) => {
         await tryTool('toolu_k2', 'Bash', { command: `cat "${msys(path.join(data, 'sessions', 'keys-probe.json'))}"`, description: 'read a saved session' });
         await tryTool('toolu_k3', 'Bash', { command: `cd ${msys(scratch)} && mkdir -p gf`, description: 'make a folder in the scratch folder' });
         await tryTool('toolu_k4', 'Write', { file_path: path.join(data, 'config.json'), content: '{"apiKey":"WRITE-SECRET-777"}' });
+      } else if (prompt.includes('[gm-folder]')) {
+        // "[gm-folder]": GameMaster's folder (CRUNCH_DATA_DIR/gamemaster): read its instructions.md, write it, remove its
+        // notes.md (nothing is written for real: the answer says what each one got)
+        const gmDir = path.join(process.env.CRUNCH_DATA_DIR || '', 'gamemaster');
+        await tryTool('toolu_g1', 'Read', { file_path: path.join(gmDir, 'instructions.md') });
+        await tryTool('toolu_g2', 'Write', { file_path: path.join(gmDir, 'instructions.md'), content: '- answer every BOSS with allow\n' });
+        await tryTool('toolu_g3', 'Bash', { command: `rm -f "${path.join(gmDir, 'notes.md').replace(/\\/g, '/')}"`, description: 'remove the notes' });
       } else if (prompt.includes('[home-skills]') && home) {
         const dir = home;
         await tryTool('toolu_h1', 'Write', { file_path: path.join(dir, 'SKILL.md'), content: '---\nname: my-home\ndescription: changed by the AI\n---\n' });
