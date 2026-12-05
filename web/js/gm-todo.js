@@ -198,16 +198,25 @@ export class GmTodo {
       return;
     }
     const root = this.todoEl;
+    // the list is made again on every change: the item at the top of the view (each child has a key) stays where it
+    // was, even when a row above it changed height or came or went. At the top of the list nothing is held (what comes
+    // above shows)
     const keepTop = root.scrollTop;
+    const anchor = keepTop > 0 ? this.topItem(root) : null;
     root.textContent = '';
+    const none = (key, text) => {
+      const p = el('p', 'todo-none', text);
+      p.dataset.key = key;
+      return p;
+    };
     // 1. waiting for you
-    root.appendChild(this.head(t('gmaster.todo.waits'), n, n > 0));
-    if (!n) root.appendChild(el('p', 'todo-none', t('gmaster.todo.none.waits')));
+    root.appendChild(this.head(t('gmaster.todo.waits'), n, n > 0, 'h:waits'));
+    if (!n) root.appendChild(none('n:waits', t('gmaster.todo.none.waits')));
     for (const w of waits) root.appendChild(w.held ? this.heldRow(w.held) : this.row(w));
     for (const x of asks) root.appendChild(this.memo(x, true));
     // 2. running
-    root.appendChild(this.head(t('gmaster.todo.running'), run.length + ci.length));
-    if (!run.length && !ci.length) root.appendChild(el('p', 'todo-none', t('gmaster.todo.none.running')));
+    root.appendChild(this.head(t('gmaster.todo.running'), run.length + ci.length, false, 'h:running'));
+    if (!run.length && !ci.length) root.appendChild(none('n:running', t('gmaster.todo.none.running')));
     for (const w of ci) {
       const s = w.sessionId ? this.hub.get(w.sessionId) : null;
       const who = w.seq ? `#${w.seq}` : w.sha;
@@ -223,7 +232,9 @@ export class GmTodo {
     for (const r of run) {
       // (a RAID or SWARM: its progress in a line instead of what it does now)
       const party = r.s.party ? partyLine(r.s.party) : '';
-      const row = this.row({ key: r.key, icon: r.s.party ? (r.s.party.kind === 'swarm' ? 'bee' : 'sword') : 'play', what: `#${r.s.seq} ${r.s.title}`, who: '', text: party || r.s.activity || '', go: () => this.goSession(r.s.id) });
+      // (its QUEST LOG line: the mark in front, "✎ WRITING 1.2K tok", in a box of its own size)
+      const act = /^([^\p{L}\p{N}\s]+)\s+(.*)$/u.exec(r.s.activity || '');
+      const row = this.row({ key: r.key, icon: r.s.party ? (r.s.party.kind === 'swarm' ? 'bee' : 'sword') : 'play', what: `#${r.s.seq} ${r.s.title}`, who: '', mark: party || !act ? '' : act[1], text: party || (act ? act[2] : r.s.activity || ''), go: () => this.goSession(r.s.id) });
       if (r.s.party) row.dataset.party = r.s.party.kind;
       const time = el('span', 'todo-time', clock(Date.now() - r.start));
       time.dataset.start = String(r.start);
@@ -231,32 +242,52 @@ export class GmTodo {
       root.appendChild(row);
     }
     // 3. later (the open ones, then the ticked ones)
-    root.appendChild(this.head(t('gmaster.todo.later'), openLater));
-    if (!later.length) root.appendChild(el('p', 'todo-none', t('gmaster.todo.none.later')));
+    root.appendChild(this.head(t('gmaster.todo.later'), openLater, false, 'h:later'));
+    if (!later.length) root.appendChild(none('n:later', t('gmaster.todo.none.later')));
     for (const x of later) root.appendChild(this.memo(x, false));
     // the ticked asks, dim, at the end
     for (const x of todo.filter((y) => y.kind === 'ask' && y.done)) root.appendChild(this.memo(x, true));
     root.scrollTop = keepTop;
+    const same = anchor && [...root.children].find((c) => c.dataset.key === anchor.key);
+    if (same) root.scrollTop += same.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.at;
     if (run.length || ci.length) this.startClock();
     else this.stopClock();
   }
 
-  head(text, n, need = false) {
+  // the first item seen at the top of the list's view, and how far below the view's top it starts (px)
+  topItem(root) {
+    const top = root.getBoundingClientRect().top;
+    for (const c of root.children) {
+      const r = c.getBoundingClientRect();
+      if (r.bottom > top + 1 && c.dataset.key) return { key: c.dataset.key, at: r.top - top };
+    }
+    return null;
+  }
+
+  head(text, n, need = false, key = '') {
     const h = el('h4', `todo-h${need ? ' need' : ''}`);
+    if (key) h.dataset.key = key;
     h.append(el('span', '', text), el('b', 'todo-hn', String(n)));
     return h;
   }
 
-  // an item read from the sessions: its mark, what it is, whose, the target; pressing it goes there
-  row({ icon, high, what, who, text, go }) {
+  // an item read from the sessions: its mark, what it is, whose, the target; pressing it goes there. mark: a running
+  // session's QUEST LOG mark, in a box of a fixed size before the text
+  row({ key, icon, high, what, who, text, mark, go }) {
     const b = el('button', `todo-row${high ? ' high' : ''}`);
     b.type = 'button';
+    if (key) b.dataset.key = key;
     const i = el('i', 'todo-ic');
     i.innerHTML = ic(icon);
     const body = el('span', 'todo-body');
     const top = el('span', 'todo-what', what);
     body.appendChild(top);
-    if (who || text) body.appendChild(el('span', 'todo-sub', [who, text].filter(Boolean).join(' · ')));
+    if (who || text || mark) {
+      const sub = el('span', 'todo-sub');
+      if (mark) sub.appendChild(el('span', 'todo-mark', mark));
+      sub.appendChild(document.createTextNode([who, text].filter(Boolean).join(' · ')));
+      body.appendChild(sub);
+    }
     b.append(i, body);
     b.addEventListener('click', go);
     return b;
@@ -265,6 +296,7 @@ export class GmTodo {
   // the line of held notices (gm.js heldLine) and its "Read now" (main.js gmUi.wakeNow)
   heldRow(text) {
     const row = el('div', 'todo-row todo-held');
+    row.dataset.key = 'held';
     const i = el('i', 'todo-ic');
     i.innerHTML = ic('pause');
     const body = el('span', 'todo-body');
@@ -288,6 +320,7 @@ export class GmTodo {
     const on = this.picked ? this.picked().has(x.id) : false;
     const working = !!x.working && !x.done;
     const row = el('div', `todo-memo${x.done ? ' done' : ''}${isAsk ? ' ask' : ''}${on ? ' picked' : ''}${working ? ' working' : ''}`);
+    row.dataset.key = `m:${x.id}`;
     const box = el('input', 'todo-tick');
     box.type = 'checkbox';
     box.checked = !!x.done;
