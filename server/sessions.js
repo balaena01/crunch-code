@@ -52,7 +52,7 @@ import { toolDiff } from './diffs.js';
 import { msg } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 import { askUser, answerQuestion, pendingQuestions, forgetQuestions } from './questions.js';
-import { gmRules, noticeView } from './gm/prompts.js';
+import { gmRules, noticeView, instructionsText, INSTR_GONE } from './gm/prompts.js';
 import { userFolders } from './gm/tools.js';
 import { studioOf } from './gm/studio.js';
 import { trackParty, limitTimer, partyProgress, partyEnd } from './gm/party.js';
@@ -1005,7 +1005,14 @@ export class SessionStore {
       const ctx = model.provider === 'harness' ? { add: [], event: null } : contextUpdate(s.messages, s.workspace, new Date(), kit);
       // GameMaster on our loop: its rules once per conversation, as a reminder (a harness gets them as system text)
       const gmRulesMsg = isGm && model.provider !== 'harness' && !s.messages.some((m) => m._kind === 'gm-rules') ? [{ role: 'user', _kind: 'gm-rules', content: reminder(gmRules({ tools: 'direct', folders: userFolders(this.settings) })) }] : [];
-      s.messages.push(...ctx.add, ...gmRulesMsg, { role: 'user', content });
+      // its instructions.md (the user's standing rules, server/gm/host.js instructions): again whenever the file is not
+      // what the newest of these reminders says (changed, back to an older text, or emptied / removed)
+      const instr = isGm && model.provider !== 'harness' ? this.gm.instructions() : '';
+      const instrKey = instr ? crypto.createHash('sha256').update(instr).digest('hex').slice(0, 16) : '';
+      const lastInstr = isGm ? [...s.messages].reverse().find((m) => m._kind === 'gm-instructions') : null;
+      const instrNow = isGm && model.provider !== 'harness' && (lastInstr ? lastInstr._key !== instrKey : !!instr);
+      const instrMsg = instrNow ? [{ role: 'user', _kind: 'gm-instructions', _key: instrKey, content: reminder(instr ? instructionsText(instr) : INSTR_GONE) }] : [];
+      s.messages.push(...ctx.add, ...gmRulesMsg, ...instrMsg, { role: 'user', content });
       ctxEvent = ctx.event;
     };
     // (a skill session starts from words the server wrote: no prohibition suggestions there)

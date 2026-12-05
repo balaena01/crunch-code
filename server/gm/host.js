@@ -31,6 +31,11 @@ const FILE = () => path.join(DATA_DIR, 'gm.json');
 // ci.on: watch GitHub Actions after a push (server/gm/ci.js); off at first
 const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 10, overUsage: false }, ci: { on: false }, watch: [] };
 const BATCH_MS = Number(process.env.CRUNCH_TEST_GM_BATCH_MS) > 0 ? Number(process.env.CRUNCH_TEST_GM_BATCH_MS) : 3000;
+// the done mark a ticked TODO item puts at the end of its session's title (todoUpdate), in the user's language; the
+// forms written before ("（済み）", "(済み)", "(done)" …) count as a mark too, so a title never gets two
+const DONE_MARK = { ja: '(済)', en: '(done)' };
+const DONE_TAIL = /\s*[(（]\s*(?:済み?|done)\s*[)）]\s*$/i;
+const TITLE_MAX = 40; // (sessions.js patch: a title is cut to 40 characters)
 // the dangerous tools whose BOSS offers "allow all in this prompt" (permit): deleting sessions, a session in FULL made
 // or set (not the server's restart, a PARTY on AUTO or SWARM, or the studio's drawing)
 const TURN_ALL = new Set(['session_delete', 'session_create', 'session_set']);
@@ -40,6 +45,8 @@ const FULL_PASS = new Set(['session_create', 'session_set']);
 // how long one of its questions waits for the user before it is withdrawn (tests: PATCH /api/gm { testAskMs }); the
 // harness is told to wait longer for the tool (gmKit), so this answer is the one GameMaster reads
 const ASK_WAIT_MS = 20 * 60000;
+// instructions.md (the user's standing rules, instructions()): how much of it goes with its rules each turn
+const INSTR_MAX = 8 * 1024;
 const HARNESS_WAIT_MS = 30 * 60000;
 // a question that waited ASK_WAIT with no answer: what the tool answers
 export class AskTimeout extends Error {
@@ -201,17 +208,67 @@ export class GmHost {
   }
 
   // the page's ticks and removals of TODO items (GET / PATCH / DELETE /api/gm/todo[/:id]) → { status, json }
-  todoCall(method, id, body) {
+  // lang: the page's language (X-Crunch-Lang): a tick is a word of the user's (noteLang)
+  todoCall(method, id, body, lang = null) {
     if (method === 'GET' && !id) return { status: 200, json: { todo: this.todo.view() } };
     if (!id) return { status: 404, json: { error: 'no such TODO item' } };
     if (method === 'DELETE') return this.todo.remove(id) ? { status: 200, json: { ok: true, todo: this.todo.view() } } : { status: 404, json: { error: 'no such TODO item' } };
     if (method === 'PATCH') {
       // (the page ticks or unticks, or puts a "working" item back; the words are GameMaster's)
       const b = body || {};
-      const x = this.todo.update(id, { ...(b.working != null ? { working: !!b.working } : {}), ...(b.done != null || b.working == null ? { done: !!b.done } : {}) });
+      if (lang) this.noteLang(lang);
+      const x = this.todoUpdate(id, { ...(b.working != null ? { working: !!b.working } : {}), ...(b.done != null || b.working == null ? { done: !!b.done } : {}) });
       return x ? { status: 200, json: { ok: true, item: x, todo: this.todo.view() } } : { status: 404, json: { error: 'no such TODO item' } };
     }
     return { status: 405, json: { error: 'method not allowed' } };
+  }
+
+  // the language of the user's last word to GameMaster: a turn the user sent it (turnSetup; not one its notices
+  // started) or a tick on its TODO page. ja | en, kept in gm.json (the done mark below is written in it)
+  noteLang(lang) {
+    const l = lang === 'en' ? 'en' : 'ja';
+    if (this.data.uiLang === l) return;
+    this.data.uiLang = l;
+    this.save();
+  }
+
+  lang() {
+    return this.data.uiLang === 'en' ? 'en' : 'ja';
+  }
+
+  // a TODO item changed, by the page or by todo_update → the item, or null. Ticked (done false → true): its session's
+  // title gets the done mark at its end, unless another item tied to that session is still open or the title has a
+  // mark already. Unticked (true → false): the mark comes off. A new task needs a new title (session_send), so the
+  // mark does not stay past the work it marks
+  todoUpdate(id, body) {
+    const before = this.todo.get(id);
+    const was = before ? !!before.done : null;
+    const x = this.todo.update(id, body);
+    if (x && was !== null && x.done !== was && x.sessionId) this.markDone(x.sessionId, x.done);
+    return x;
+  }
+
+  markDone(sessionId, done) {
+    const s = this.store.sessions.get(sessionId);
+    if (!s || s.kind === 'gm') return;
+    const title = String(s.title || '');
+    let next = null;
+    if (done) {
+      if (DONE_TAIL.test(title) || this.todo.items.some((t) => t.sessionId === sessionId && !t.done)) return;
+      const mark = DONE_MARK[this.lang()];
+      // (titles are 40 characters at most: a long one is cut so the mark still shows)
+      const room = TITLE_MAX - mark.length - 1;
+      next = `${title.length > room ? `${title.slice(0, room - 1)}…` : title} ${mark}`;
+    } else {
+      if (!DONE_TAIL.test(title)) return;
+      next = title.replace(DONE_TAIL, '').trim();
+    }
+    if (!next || next === title) return;
+    try {
+      this.store.patch(sessionId, { title: next });
+    } catch (err) {
+      console.warn(`  ! GameMaster: could not mark #${s.seq} done: ${short(err && err.message, 160)}`);
+    }
   }
 
   load() {
@@ -364,11 +421,35 @@ export class GmHost {
     this.stopped.add(id);
   }
 
+  // the user's standing instructions: instructions.md in its folder (GameMaster writes it with its file tools when the
+  // user says a rule; the user may edit it). Its folder is its own: no other session has it as its folder, and a
+  // session's file tools reach only their own folder unless it is in FULL ACCESS. Given with its rules every turn
+  // (a harness: its system text; our loop: a reminder when it changed, sessions.js). '' when there is none; past
+  // INSTR_MAX only its start, and a line saying so
+  instructions() {
+    let buf;
+    try {
+      buf = fs.readFileSync(path.join(GM_ROOT, 'instructions.md'));
+    } catch {
+      return '';
+    }
+    let text = buf.toString('utf8').replace(/\r\n/g, '\n').trim();
+    if (!text) return '';
+    if (Buffer.byteLength(text, 'utf8') > INSTR_MAX) {
+      const head = buf.subarray(0, INSTR_MAX).toString('utf8').replace(/\r\n/g, '\n');
+      const cut = head.lastIndexOf('\n');
+      text = `${(cut > 0 ? head.slice(0, cut) : head.replace(/�+$/, '')).trimEnd()}\n\n(instructions.md goes on past ${Math.round(INSTR_MAX / 1024)} KB: only its start is given here. Read the rest in your folder, and make the file shorter.)`;
+    }
+    return text;
+  }
+
   // ── one GameMaster turn ──
   // → { approve, equipKit, extraTools, system, rules }: the harness gets the kit and the rules as system text; our loop
   // and the mock get the tools directly and the rules as a reminder
   turnSetup(s, run, { model, kit, approve, uiLang = 'ja' }) {
     const harness = model.provider === 'harness';
+    // a turn the user sent (not one its notices started): the page's language is the user's (noteLang)
+    if (run.origin !== 'notice') this.noteLang(uiLang);
     const H = this.handlersFor(s, run, uiLang);
     // its own tools go through without a BOSS here (each one asks by its level inside, tools.js)
     const wrapped = (opts) => (gmToolOf(opts && opts.tool) ? Promise.resolve('allow') : approve(opts));
@@ -379,7 +460,8 @@ export class GmHost {
     const folders = userFolders(this.settings);
     if (harness) {
       const token = this.tokens.issue(run, { sid: s.id });
-      return { approve: wrapped, equipKit: gmKit({ url: this.mcpUrl, token, base: kit }), extraTools: null, system: gmRules({ tools: 'mcp', folders }), rules: null, folders };
+      // (the harness gets its rules as system text every turn: instructions.md with them, as the file is now)
+      return { approve: wrapped, equipKit: gmKit({ url: this.mcpUrl, token, base: kit }), extraTools: null, system: gmRules({ tools: 'mcp', folders, instructions: this.instructions() }), rules: null, folders };
     }
     const extraTools = FUNCTION_DEFS.map((def) => ({ def, run: (args) => H[def.function.name](args || {}) }));
     return { approve: wrapped, equipKit: kit, extraTools, system: '', rules: gmRules({ tools: 'direct', folders }), folders };

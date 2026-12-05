@@ -13,11 +13,13 @@
 // (recheckProhibited: an operation that no longer matches goes through, one that still does is shown again).
 // check (checkProhibited) runs the prohibitions alone: our own loop's read tools and Claude Code's PreToolUse
 // hook ask it before a tool that would not otherwise ask.
-// Two built-in prohibitions are matched here, in every work folder (builtinHits):
+// Three built-in prohibitions are matched here, in every work folder (builtinHits):
 //   builtin:keys    the app's key files (server/keyfiles.js; tools.js touchesKeys for a command): read, written,
 //                   copied or deleted. Nothing of the file is shown: no diff, no proposal, no preview (hidden)
 //   builtin:skills  a write, a removal or a rename in the person's own skills (server/skills/guard.js); its diff is
 //                   shown like the other built-in items'
+//   builtin:gamemaster  a write, a removal or a rename in GameMaster's folder by any other session
+//                   (server/gm/folder-guard.js); never for GameMaster's own scope; its diff is shown
 //
 // Permission modes (per session), read when a request arrives:
 //   read  everything that writes or runs is refused automatically (AUTO DODGE)
@@ -50,6 +52,7 @@ import { checkOperation, changeTexts, lineDiff, LIMITS, BUILTINS, rootOf, builti
 import { parseCommand, progNameOf } from './prohibit-match.js';
 import { holdsKeysIn } from './keyfiles.js';
 import { skillsHomeWrite } from './skills/guard.js';
+import { gmFolderWrite } from './gm/folder-guard.js';
 import { fenceWrites } from './fence.js';
 
 export const PERMISSION_MODES = ['read', 'ask', 'edit', 'full'];
@@ -290,9 +293,17 @@ function skillsHit(op) {
   const first = home.paths[0];
   return { id: 'builtin:skills', text: builtinText('builtin:skills'), builtin: true, kind: 'path', pattern: first, path: first };
 }
-function builtinHits(op) {
+// GameMaster's folder (server/gm/folder-guard.js) → a hit, or null
+function gmFolderHit(op) {
+  const g = gmFolderWrite(op);
+  if (!g) return null;
+  const first = g.paths[0];
+  return { id: 'builtin:gamemaster', text: builtinText('builtin:gamemaster'), builtin: true, kind: 'path', pattern: first, path: first };
+}
+// gm: the operation is GameMaster's own (its folder is its own: builtin:gamemaster is not matched for it)
+function builtinHits(op, { gm = false } = {}) {
   try {
-    return [keyHit(op), skillsHit(op)].filter(Boolean);
+    return [keyHit(op), skillsHit(op), gm ? null : gmFolderHit(op)].filter(Boolean);
   } catch (err) {
     console.warn(`  ! prohibitions: could not check the built-in items: ${String((err && err.message) || err).slice(0, 200)}`);
     return [];
@@ -313,10 +324,10 @@ function guardOf(scope, details) {
   } catch {
     gm = false;
   }
-  // the key files and the home skills: as the first folder's user set them (builtin:skills may be off there, or not
-  // stop GameMaster; builtin:keys always applies)
+  // the key files, the home skills and GameMaster's folder: as the first folder's user set them (builtin:skills may be
+  // off there, or not stop GameMaster; builtin:keys and builtin:gamemaster always apply)
   const home = list.length ? rootOf(list[0]) : null;
-  const extra = builtinHits(op).filter((h) => !home || builtinApplies(home, h.id, { gm }));
+  const extra = builtinHits(op, { gm }).filter((h) => !home || builtinApplies(home, h.id, { gm }));
   let guard = null;
   for (const ws of list) {
     let g = null;

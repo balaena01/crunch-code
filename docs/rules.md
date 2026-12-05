@@ -101,13 +101,16 @@ GameMaster は、ユーザーの全部のフォルダで働く。フォルダの
 | `builtin:instructions` | できる（長押しで確かめる） | 外せる |
 | `builtin:skills` | できる（長押しで確かめる） | 外せる |
 | `builtin:keys` | できない | 外せない |
+| `builtin:gamemaster` | できない | GameMaster は止めない（GameMaster 自身のフォルダのため） |
 
 - 無効にすると、そのリポジトリでは、どのセッションも止めない。AI に渡す文からも外す。一覧のカードは黄色の縞と「無効（組み込み）」の札になり、一覧の上と、そのリポジトリの警告の画面に「組み込みの禁則事項を無効にしています: …」の 1 行が出る。
 - 「GameMaster も止める」を外すと、GameMaster には指示として渡す（規則の文に `[instruction]`）。ほかのセッションは止める。
 - `builtin:keys`（API キー・通知の鍵・装備のトークン・ブラウザのログイン）は、無効にも、GameMaster だけ外すこともできない（API は 403 `err.rules.builtinKeys`）。1 回の操作だけを、警告の「今回だけ許す」で通せる（今までどおり）。画面にその理由を 1 行出す。
+- `builtin:gamemaster`（GameMaster のフォルダ）も、無効にできない（API は 403 `err.rules.builtinGm`）。1 つの場所を、どのフォルダのセッションにも同じに守るため。GameMaster 自身は止めない（`stopGameMaster` はいつも `false`。GameMaster の規則の文にも入れない）。1 回の操作だけを、警告の「今回だけ許す」で通せる。画面にその理由を 1 行出す。
+- 無効にできない 2 つは、`server/prohibitions.js` の `BUILTINS` で `fixed: true`。`GET /api/sessions/:id/rules` の `builtins` にも `fixed: true` が付く。
 - 置き場所: アプリの設定（データフォルダの `config.json` の `builtinRules`: `{ "<リポジトリの根元>": { "builtin:instructions": { "off": true, "gm": false } } }`。既定と違うものだけ）。`config.json` は `builtin:keys` の鍵のファイルなので、どの AI も読めず書けない。`builtin:keys` は外せないので、AI がこの置き場所を書き換えて組み込みの禁則事項を外すことはできない（リポジトリの `prohibitions.json` に置くと、`builtin:prohibitions` を無効にしたときに AI が書き換えられる）。
 - `PUT /api/sessions/:id/prohibitions/<組み込みの id>`（`{ item: { enabled?, stopGameMaster? } }`）で変える。文などほかの欄は受け取らない。変えたら、待っている警告をもう一度当てはめる（当たらなくなれば通る）。`DELETE` は 403。AI の `request_prohibition_change` も 403。
-- `builtin:keys` と `builtin:skills` は、操作の最初のフォルダ（セッションの作業フォルダ。GameMaster は、ファイルならそのファイルのフォルダ、コマンドなら自分のフォルダ）の設定で決める。
+- `builtin:keys`・`builtin:skills`・`builtin:gamemaster` は、操作の最初のフォルダ（セッションの作業フォルダ。GameMaster は、ファイルならそのファイルのフォルダ、コマンドなら自分のフォルダ）の設定で決める（無効にできないものは、いつも当たる）。
 
 | id | 文 | 当たるもの |
 |---|---|---|
@@ -115,10 +118,11 @@ GameMaster は、ユーザーの全部のフォルダで働く。フォルダの
 | `builtin:instructions` | AGENTS.md・CLAUDE.md を書き換えない | 名前が `AGENTS.md`・`CLAUDE.md` のファイル（どのフォルダでも。大文字・小文字は見ない） |
 | `builtin:keys` | アプリの鍵のファイルを、読まない・書かない・写さない・消さない | データフォルダ（`~/.crunch-code`。テスト用のサーバーでは、そのサーバーのデータフォルダと `~/.crunch-code` の両方）の `config.json`（モデルの API キー）・`push.json`（Web Push の秘密鍵）・`equipments/*/env.json`（装備のトークン）・`run/`（Claude Code のターンに渡す装備の設定。トークンを含む）・`browser-profiles/`（画面のテストのブラウザのログイン）・`signin.json`（LAN のサインインのトークン）・`page-pass.json`（画面の通行証の元）。読むことにも当たる |
 | `builtin:skills` | ホームのスキルを書き換えない・消さない・名前を変えない | データフォルダの `skills/`・`skill-links/`（`server/skills/guard.js`）。読むこととスクリプトを動かすことには当たらない |
+| `builtin:gamemaster` | GameMaster のフォルダを書き換えない・消さない・名前を変えない（GameMaster のほかのセッション） | データフォルダの `gamemaster/`（メモと `instructions.md`）、そのフォルダ自身、データフォルダ自身（消す・動かすとフォルダも一緒に動くため）。テスト用のサーバーでは、`~/.crunch-code/gamemaster/` も（`server/gm/folder-guard.js`）。読むことには当たらない |
 
 ファイルのツールでも、場所が書かれたコマンドでも当たる。警告の場面で、変更（ファイルのツールなら前と後、コマンドなら全文）を出す。`.crunch-code/rules.md` は組み込みにしていない。
 
-`builtin:keys` と `builtin:skills` は、リポジトリの場所の形ではないので、`server/approvals.js`（`builtinHits`）が自分で当てはめる。作業フォルダがどこでも当たる。
+`builtin:keys`・`builtin:skills`・`builtin:gamemaster` は、リポジトリの場所の形ではないので、`server/approvals.js`（`builtinHits`）が自分で当てはめる。作業フォルダがどこでも当たる。
 - `builtin:keys`（`server/keyfiles.js`、コマンドは `server/tools.js` の `touchesKeys`）: ファイルの読み書き（リンクの先の本当の場所でも見る）、鍵のファイルを名指しするコマンド（`cat`・`type`・`Get-Content`・`cp`・`node -e` の中・`*.json` のようなワイルドカード・`cd` の先から）、鍵のファイルを持つフォルダ（データフォルダ・`equipments/`・`equipments/<id>/`）を名指しするコマンド（`grep -r`・`cp -r`・`rm -rf` など。`cd` の先は除く）。名前を並べるだけのコマンド（`ls`・`dir`・`Get-ChildItem`・`tree`・`du`・`stat`）だけの行は当てない。自前のループの `grep` は鍵のファイルを読まないので、データフォルダを探しても当てない。
 - `builtin:keys` の警告・BOSS・記録・LOG・通知には、そのファイルの中身を出さない: 差分・中身を直して入れる案・preview（書き込む中身、Claude Code の入力の JSON）を送らない（`prohibited.hidden`）。ツールの呼び出しの LOG でも、書き込む中身を「(not shown: a key file)」にする（自前のループ・Claude Code・Gemini CLI・Grok）。Codex と Gemini CLI・Grok の変更の結果に出る差分も、鍵のファイルでは出さない。
 - 「今回だけ許す」で読ませた結果（コマンドの出力など）は、ほかのツールの結果と同じく LOG に出る。
@@ -127,6 +131,12 @@ GameMaster は、ユーザーの全部のフォルダで働く。フォルダの
   - PowerShell の `$s;`（値を出すだけ）・`$_ -match …`（比べるだけ）・`-not (…)`・`ForEach-Object { … }` の `{ … }`。変数のプログラムを動かすのは `&`・`.`・`iex` のあとだけ
   - 値をこのコマンドで入れた変数のプログラム（`H="node x.mjs"; $H stage`）は、その値のコマンドとして読む。ファイルの場所だけの値は、そのファイルを動かすだけ
   - 何も名指ししない `$( … )`（`$(mktemp -d)`・`$(whoami)`）
+- `builtin:gamemaster`（`server/gm/folder-guard.js`。コマンドが書く場所は `commandWrites`。`server/skills/guard.js` は使わない）: GameMaster の scope（`setGameMasterOf`）のときは当てはめない。ほかのセッションでは、どの AI でも、どの許可モード（フルアクセスも）でも当たる。
+  - ファイルのツール: 書く場所（リンクの先の本当の場所も）が、そのフォルダの中、そのフォルダ自身、データフォルダ自身のとき。
+  - コマンド: 書く場所が同じ場所のとき（`cd` の先からの相対の場所も）。そのフォルダの中で動くコマンドの、行き先の決まらない相対の場所も。
+  - コマンドの文がそのフォルダを名指しする（`<データフォルダの名前>/gamemaster` か、そのフルパス）ときは、決まらない書き込み（変数か `$( … )` を含む書き先、変数に入れたプログラム、`xargs` に渡すプログラム、行き先の分からない `cd` のあとの相対の場所、書き込む `node -e` などのコード、読めない部分）も当てる。
+  - 読むこと（`cat`・`ls`・Read）と、名前の続く別のフォルダ（`gamemaster-old`）には当たらない。
+  - どの AI でも効く: 書く前に Crunch Code に聞くところで当てはめるため（Claude Code の `can_use_tool` と PreToolUse のフック、Codex の読むだけのサンドボックスでの問い合わせ、ACP の `session/request_permission`。自動で許すフラグは使わない）。AI が聞かずに書く道があれば、ほかの組み込みの禁則事項と同じく止められない。
 
 ## コマンドの形
 
@@ -290,7 +300,7 @@ To ask for a change to a prohibition, call request_prohibition_change.
 - ふつうのセッションの文には、GameMaster の印のことは書かない（形のあるものは全部 `[checked]`）。
 - 組み込みの禁則事項は、そのリポジトリで無効のものを渡さない。GameMaster の文では、自分のフォルダの状態で並べ（「GameMaster も止める」を外したものは `[instruction]`）、状態が違うフォルダには、そのフォルダの一覧に注記つきで入れる（「the user turned it off in this folder」「it does not stop you in this folder」など）。
 - 「禁則事項に当たる操作は、ユーザーがその操作をはっきり頼んだときだけ試す。そのとき警告が出てユーザーが決める。頼まれていなければ試さない。回り道はしない」は、ふつうのセッションにも GameMaster にも同じ文で渡す（`server/prompt.js` の `ASKED_ONLY`）。
-- GameMaster の文（`server/prohibitions.js` の `gmMaterial`、`server/prompt.js` の `gmProhibitionRules`）: 組み込みの禁則事項（`[checked]`）のあとに、自分のフォルダとユーザーのフォルダごとに `### Folder "<リポジトリの根元>"` の見出しで、有効な禁則事項を並べる。`stopGameMaster` で形のあるものは `[checked]`、ほかは `[instruction]`。「`[instruction]` は止めないが、そのフォルダでのユーザーの指示なので守る。ほかのセッションは全部で止まるので、指示に書く」と入れる。禁則事項を変えたいときは、ユーザーに GRIMOIRE で変えてもらうように書く。
+- GameMaster の文（`server/prohibitions.js` の `gmMaterial`、`server/prompt.js` の `gmProhibitionRules`）: 組み込みの禁則事項（`[checked]`。`builtin:gamemaster` は入れない: 自分のフォルダのため）のあとに、自分のフォルダとユーザーのフォルダごとに `### Folder "<リポジトリの根元>"` の見出しで、有効な禁則事項を並べる。`stopGameMaster` で形のあるものは `[checked]`、ほかは `[instruction]`。「`[instruction]` は止めないが、そのフォルダでのユーザーの指示なので守る。ほかのセッションは全部で止まるので、指示に書く」と入れる。禁則事項を変えたいときは、ユーザーに GRIMOIRE で変えてもらうように書く。
 - 自前のループ: AGENTS.md と同じく `<system-reminder>` で、中身が変わったときだけ足す（system prompt は変えない）。
 - Claude Code・Gemini CLI・Grok: 毎ターンの付け足しの文に入れる。
 - Codex: スレッドの最初は `developerInstructions` に入る。途中で変わったら、そのターンの入力の前に足す。

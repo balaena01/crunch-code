@@ -35,6 +35,14 @@ const short = (v, n) => {
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 };
 const str = { type: 'string' };
+// a session's title from a tool's argument: one line, 40 characters ('' when none)
+const titleOf = (v) => (v == null ? '' : short(String(v).replace(/\s+/g, ' ').trim(), 40));
+// session_send and session_create need a title (the user's rule: a session's name says the work it does now); without
+// one the tool says what to pass
+const TITLE_NEEDED = {
+  send: (s) => `title is required (the user's rule): the session's name for the work you send now, short, in the user's language. More of the same work: pass its current title as it is ("${short(s.title, 40)}"), and nothing changes. Work of another kind: a new short title that fits it. Then call session_send again with title.`,
+  create: "title is required (the user's rule): name the session for the work it will do, short, in the user's language (as the user would name it). Then call session_create again with title.",
+};
 const id = { type: 'string', description: 'The session id (from sessions_list), or its number written as "#3".' };
 // a PARTY (docs/guide/party.md): the session's PARTY lever, set as the PARTY menu sets it. draft = PARTY Ⅱ, auto = Ⅰ,
 // manual = Ⅲ, swarm = 🐝 SWARM (a trial version), off = a normal turn
@@ -60,8 +68,8 @@ const party = {
 export const DEFS = [
   { name: 'sessions_list', level: 'read', description: 'Every session: number, id, title, folder, model, permission, state (working, blocked = waits for the user, done, error, idle), what it does now, its last turn, whether you made or watch it. Filters are optional.', properties: { state: { type: 'string', enum: ['working', 'blocked', 'done', 'error', 'idle'] }, folder: str, archived: { type: 'boolean', description: 'Include archived sessions (default false).' } } },
   { name: 'session_read', level: 'read', description: "A session's latest turns (1-5, default 1; a RAID's or SWARM's turn also says its result in numbers: tasks done, failed, left, the merge and its files, the BOSS answered): the prompt, the last answer, the files it changed, how many commands it ran, its approvals, its choice cards, errors. A running turn: what it did so far.", properties: { id, turns: { type: 'integer', minimum: 1, maximum: 5 } }, required: ['id'] },
-  { name: 'session_create', level: 'normal', description: "Create a session. folder: one of the user's folders (OPTIONS → FOLDERS; default: the user's default folder; never your own folder). permission: read, ask, edit (default edit), or full (the user is asked first, unless you are in FULL ACCESS yourself: then creating is not asked). It does not start a turn: send it a task with session_send. party: its PARTY lever from the start (see session_send); it starts nothing.", properties: { title: str, folder: str, model: { type: 'string', description: 'A model ref from models_list (default: yours).' }, effort: str, permission: { type: 'string', enum: PERMS }, party } },
-  { name: 'session_send', level: 'normal', description: "Send a task to a session: it starts a turn now, or waits in its queue when a turn runs (a task with party starts only when no turn runs). You watch it from now on. Without party it is a normal turn; while the session's PARTY lever is on (sessions_list: party), a task without party is refused: say the form each time. A queued task starts in the form it was sent with. title: a new title for the session, short, for the work you send now (when it is another kind of work than before).", properties: { id, text: { type: 'string', description: 'The task, complete (see your rules on what a task says).' }, title: { type: 'string', description: 'Optional: rename the session to this (short, in the user\'s language) as the task is sent.' }, party }, required: ['id', 'text'] },
+  { name: 'session_create', level: 'normal', description: "Create a session. folder: one of the user's folders (OPTIONS → FOLDERS; default: the user's default folder; never your own folder). permission: read, ask, edit (default edit), or full (the user is asked first, unless you are in FULL ACCESS yourself: then creating is not asked). It does not start a turn: send it a task with session_send. party: its PARTY lever from the start (see session_send); it starts nothing. title is required: the session's name for the work it will do.", properties: { title: { type: 'string', description: "Required: the session's name for the work it will do, short, in the user's language." }, folder: str, model: { type: 'string', description: 'A model ref from models_list (default: yours).' }, effort: str, permission: { type: 'string', enum: PERMS }, party }, required: ['title'] },
+  { name: 'session_send', level: 'normal', description: "Send a task to a session: it starts a turn now, or waits in its queue when a turn runs (a task with party starts only when no turn runs). You watch it from now on. Without party it is a normal turn; while the session's PARTY lever is on (sessions_list: party), a task without party is refused: say the form each time. A queued task starts in the form it was sent with. title is required (refused without): the session's name for the work you send now; more of the same work: its current title as it is (nothing changes); another kind of work: a new short title (the session is renamed).", properties: { id, text: { type: 'string', description: 'The task, complete (see your rules on what a task says).' }, title: { type: 'string', description: "Required: the session's name for this work, short, in the user's language. The same as now changes nothing; another one renames it." }, party }, required: ['id', 'text', 'title'] },
   { name: 'folder_add', level: 'danger', description: "Register a folder as one of the user's folders (OPTIONS → FOLDERS), the same as the user does there: then session_create can make sessions in it and folder_read can read it at once; your own file tools get it from your next turn. Use it only when the user asks for work in a folder that is not registered yet, with the folder the user named. Never register a wide folder on your own (a drive, the home folder, a folder that holds many projects). The user is asked first, every time. Refused: a path that is not there or not a folder, a drive's top, the home folder, the system's folders (Windows, Program Files…), Crunch Code's data folder and what is in it or holds it, your own folder. A folder already registered is not asked again (already: true).", properties: { path: { type: 'string', description: 'The folder\'s full path (as the user gave it).' } }, required: ['path'] },
   // its TODO (server/gm/todo.js): a list on the user's screen beside its chat. Writing it asks nothing (level read: it
   // changes nothing of the user's)
@@ -457,6 +465,9 @@ export function handlers(deps) {
     },
 
     session_create: async (a = {}) => {
+      // title (required: the user's rule): the session's name for the work it will do
+      const title = titleOf(a.title);
+      if (!title) return fail(TITLE_NEEDED.create, 'title needed');
       const permission = a.permission == null ? 'edit' : String(a.permission);
       if (!PERMS.includes(permission)) return fail(`permission is one of ${PERMS.join(', ')}.`);
       const fo = folderOf(a.folder);
@@ -475,9 +486,9 @@ export function handlers(deps) {
       if (pt.err) return fail(pt.err);
       const lever = leverFrom(pt, modelRef);
       const level = permission === 'full' ? 'danger' : 'normal';
-      const d = await ask(level, 'session_create', { target: `${a.title || 'NEW SESSION'} · ${folder} · ${modelRef} · ${permission}${lever ? ` · ${partyLine(lever, folder, true)}` : ''}`, note: permission === 'full' ? say('gmAsk.createFull') : '' });
+      const d = await ask(level, 'session_create', { target: `${title} · ${folder} · ${modelRef} · ${permission}${lever ? ` · ${partyLine(lever, folder, true)}` : ''}`, note: permission === 'full' ? say('gmAsk.createFull') : '' });
       if (d === 'deny') return fail('The user refused to create this session.', 'refused');
-      const s = store.create({ title: a.title ? String(a.title) : undefined, workspace: folder, modelRef, effort: a.effort ? String(a.effort) : undefined, permission, quiet: true });
+      const s = store.create({ title, workspace: folder, modelRef, effort: a.effort ? String(a.effort) : undefined, permission, quiet: true });
       host.adopt(s);
       if (lever) store.patch(s.id, { orch: pt.orch });
       return ok({ id: s.id, n: s.seq, title: s.title, folder: s.workspace, model: modelRef, permission: s.permission, party: lever, ...(lever ? { partyNote: `Its PARTY lever is ${partyLine(lever, folder)}. Every task you send to it must say its form: party { mode: "${lever.mode}" } (or "off" for a normal turn); a task without party is refused while the lever is on.${pt.mode === 'swarm' ? ` ${PARTY_NOTE.swarm}` : ''}` } : {}) }, `#${s.seq} created`);
@@ -489,9 +500,11 @@ export function handlers(deps) {
       const text = String(a.text || '').trim();
       if (!text) return fail('text is empty.');
       const s = f.s;
-      // title: the session's new name for this work (40 characters, as a rename); the same name changes nothing
-      const named = a.title == null ? '' : short(String(a.title).replace(/\s+/g, ' ').trim(), 40);
-      const rename = named && named !== s.title ? named : '';
+      // title (required: the user's rule): the session's name for this work (40 characters, as a rename); the same name
+      // changes nothing
+      const named = titleOf(a.title);
+      if (!named) return fail(TITLE_NEEDED.send(s), 'title needed');
+      const rename = named !== s.title ? named : '';
       const pt = partyOf(a.party, s.workspace, s.modelRef);
       if (pt.err) return fail(pt.err);
       // the lever on and no party: refused, with the lever, so that the form of every turn is written when it is sent
@@ -988,7 +1001,8 @@ export function handlers(deps) {
         }
       }
       try {
-        const x = host.todo.update(id, { ...(a.text != null ? { text: a.text } : {}), ...(a.done != null ? { done: !!a.done } : {}), ...(a.working != null && a.done !== true ? { working: !!a.working } : {}), ...(sessionId !== undefined ? { sessionId } : {}) });
+        // (host.todoUpdate: a tick puts the done mark on its session's title, an untick takes it off)
+        const x = host.todoUpdate(id, { ...(a.text != null ? { text: a.text } : {}), ...(a.done != null ? { done: !!a.done } : {}), ...(a.working != null && a.done !== true ? { working: !!a.working } : {}), ...(sessionId !== undefined ? { sessionId } : {}) });
         const s = x.sessionId ? store.sessions.get(x.sessionId) : null;
         return ok({ id: x.id, kind: x.kind, text: x.text, done: x.done, working: !!x.working, ...(s ? { session: `#${s.seq}` } : {}) }, x.done ? 'done' : x.working ? 'working' : 'changed');
       } catch (err) {

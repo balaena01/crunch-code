@@ -25,7 +25,8 @@
 //   [gm-files]         files_changed (folder=<path> names one of the user's folders; "hunks" asks for the blocks)
 //   [gm-commit]        commit_plan (folder=<path>, plan=<base64 of the commits as JSON>)
 //   [gm-restart]       server_restart (when: idle; the user is asked first)
-//   [gm-send:<n>]      session_send to #n with no party (task="…"; rename="…": its title as well)
+//   [gm-send:<n>]      session_send to #n with no party (task="…"; rename="…": its title, required: without it the
+//                      tool refuses)
 //   [gm-todo-add]      todo_add kind=<later|ask> text="…" (session=<#n>); [gm-todo-list] todo_list;
 //   [gm-todo-done:<id>] todo_update done; [gm-todo-remove:<id>] todo_update remove;
 //   [gm-todo-tie:<id>:<n>] todo_update working, with session #n
@@ -33,9 +34,11 @@
 //                      (title "in the new folder")
 //   [gm-party]         a PARTY: with "list", workflows_list first (folder=<path>); then a session "party child"
 //                      (title="…") and the task "check the release" (task="…") with party { mode=<draft|auto|manual|
-//                      swarm|off>, workflow=<id> }. on=<n>: sent to session #n instead. via=create: the party given to
-//                      session_create, the task sent without one
+//                      swarm|off>, workflow=<id> }. on=<n>: sent to session #n instead (title="…": its title, as the
+//                      send needs one). via=create: the party given to session_create, the task sent without one
 //   [gm-ci-watch]      ci_watch (folder=<path> sha=<sha>, both optional; one call for each sha=)
+//   [gm-instr]         its answer quotes the instructions.md it was given (instructions: "…")
+//   [gm-create] notitle   session_create with no title (refused: a title is required)
 //   [gm-detail:<n>:<item>]   boss_detail of item <item> of #n (PARTY SELECT: its gate id)
 //   [gm-party-read:<n>]      party_read #n
 //   [gm-cancel:<n>:<task>]   party_cancel_task (the user is asked every time)
@@ -54,7 +57,7 @@ const sleep = (ms, signal) =>
 // a screenshot's words for the next notice turn ([gm-boss] with note= / then=): one at a time, used once
 let staged = null;
 
-export async function runMockGm({ prompt, tools, emit, signal }) {
+export async function runMockGm({ prompt, tools, emit, signal, instructions = '' }) {
   const byName = new Map(tools.map((x) => [x.def.function.name, x]));
   let n = 0;
   const lines = [];
@@ -115,9 +118,9 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
       const then = (prompt.match(/then="([^"]{1,300})"/) || [])[1];
       if (note || then) staged = { note: note || '', then: then || '' };
     }
-    const c = json(await call('session_create', { title: named || (boss ? 'boss child' : 'child'), permission: 'edit' }));
+    const c = json(await call('session_create', { ...(/\bnotitle\b/.test(prompt) ? {} : { title: named || (boss ? 'boss child' : 'child') }), permission: 'edit' }));
     // a screenshot's turn (say=) names the session as a model writes it (#n); tests keep its id
-    if (c.id) await call('session_send', { id: said && c.n ? `#${c.n}` : c.id, text: task || (boss ? '[skill-repeat] boss' : '[img:README.md] look') });
+    if (c.id) await call('session_send', { id: said && c.n ? `#${c.n}` : c.id, text: task || (boss ? '[skill-repeat] boss' : '[img:README.md] look'), title: c.title });
   } else if (mark(/\[gm-party\]/)) {
     const arg = (k) => (prompt.match(new RegExp(`\\b${k}=([^\\s"]+)`)) || [])[1] || '';
     const named = (prompt.match(/title="([^"]{1,60})"/) || [])[1];
@@ -126,13 +129,14 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
     const sw = arg('agents') || arg('models') ? { swarm: { ...(arg('agents') ? { agents: Number(arg('agents')) } : {}), ...(arg('models') ? { models: arg('models').split(',') } : {}) } } : {};
     const party = { mode: arg('mode') || 'draft', ...(arg('workflow') ? { workflow: arg('workflow') } : {}), ...sw };
     if (/\blist\b/.test(prompt)) await call('workflows_list', arg('folder') ? { folder: arg('folder') } : {});
-    if (arg('on')) await call('session_send', { id: `#${arg('on')}`, text: task, party });
+    // (on=<n>: the session's title is title="…", as a model passes the current one for more of the same work)
+    if (arg('on')) await call('session_send', { id: `#${arg('on')}`, text: task, party, ...(named ? { title: named } : {}) });
     else if (arg('via') === 'create') {
       const c = json(await call('session_create', { title: named || 'party child', permission: 'edit', party }));
-      if (c.id) await call('session_send', { id: c.id, text: task });
+      if (c.id) await call('session_send', { id: c.id, text: task, title: c.title });
     } else {
       const c = json(await call('session_create', { title: named || 'party child', permission: 'edit' }));
-      if (c.id) await call('session_send', { id: c.id, text: task, party });
+      if (c.id) await call('session_send', { id: c.id, text: task, party, title: c.title });
     }
   } else if (mark(/\[gm-ci-watch\]/)) {
     // (each sha= is one ci_watch: several commits in one turn)
@@ -149,6 +153,7 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
     await call('party_cancel_task', { id: `#${m[1]}`, task: m[2] });
   } else if (mark(/\[gm-send:(\d+)\]/)) {
     // a task with no party (task="…")
+    // (rename="…": its title; without it no title is passed, as a model that forgets it: refused)
     const rename = (prompt.match(/rename="([^"]{1,80})"/) || [])[1];
     await call('session_send', { id: `#${mark(/\[gm-send:(\d+)\]/)[1]}`, text: (prompt.match(/task="([^"]{1,200})"/) || [])[1] || 'look', ...(rename ? { title: rename } : {}) });
   } else if (mark(/\[gm-todo-add\]/)) {
@@ -240,6 +245,8 @@ export async function runMockGm({ prompt, tools, emit, signal }) {
     }
     await call('commit_plan', { folder, commits });
   }
+  // [gm-instr]: the instructions.md it was given in this conversation (the newest reminder), for a test to read
+  if (/\[gm-instr\]/.test(prompt)) lines.push(`instructions: ${JSON.stringify(String(instructions || '').slice(0, 600))}`);
   // TODO items the user put on the prompt (server/gm/host.js pickText): each one as it came, for a test to read
   if (/\[Crunch Code: TODO picked by the user\]/.test(prompt)) {
     for (const m of prompt.matchAll(/^- (t[0-9a-f]{6}) \[(later|ask)[^\]]*\] (.+)$/gm)) lines.push(`picked: ${m[1]} ${m[2]} ${m[3]}`);

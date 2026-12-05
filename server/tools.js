@@ -23,7 +23,8 @@ import { keyShapeIn, holdsKeysIn, globReachesKeysIn, KEY_NAMES } from './keyfile
 // person's own skills (server/skills/: an AI reads them and runs their scripts; a write there is the built-in
 // prohibition builtin:skills, server/skills/guard.js), <data folder>/skill-links, the links a turn gets to them, and
 // <data folder>/gamemaster, GameMaster's own work folder (server/gm/host.js: its notes; it writes files only there
-// and in its scratch folder, approvals.js fence).
+// and in its scratch folder, approvals.js fence). Any other session's write there is the built-in prohibition
+// builtin:gamemaster (server/gm/folder-guard.js).
 // A repository's own .crunch-code/ folder (rules, prohibitions, skills) is an ordinary folder of the repository.
 export const DEFAULT_DATA_DIR = path.join(os.homedir(), '.crunch-code');
 const sameDir = (a, b) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));

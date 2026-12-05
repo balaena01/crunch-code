@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { runMockTurn } from './mock.js';
 import { runAgentTurn } from './agent.js';
 import { answerApproval, approvalState, cardRefusal, gmCardRefusal, turnRefusal, recheckProhibited, warningOfPending } from './approvals.js';
-import { rootOf, loadProhibitions, readRules, writeRules, addItem, updateItem, removeItem, saveFileText, promptMaterial, LIMITS as RULE_LIMITS, DIR as PROHIBITIONS_DIR, setBuiltinState, builtinsOf, builtinPatch, rootKey, BUILTIN_FIXED } from './prohibitions.js';
+import { rootOf, loadProhibitions, readRules, writeRules, addItem, updateItem, removeItem, saveFileText, promptMaterial, LIMITS as RULE_LIMITS, DIR as PROHIBITIONS_DIR, setBuiltinState, builtinsOf, builtinPatch, rootKey } from './prohibitions.js';
 import { exampleMatches, sameAs, matchOperation } from './prohibit-match.js';
 import { suggestNow, stopScan, reviewOf, answerReview, suggestState, jobNow } from './rules-suggest.js';
 import { pickAuto, backstageOf, canBackstage, destinationOf, jobView, speedOf, JOBS as BACKSTAGE_JOBS } from './backstage.js';
@@ -503,8 +503,9 @@ function rulesView(s, ws = s.workspace) {
     file: { path: view.path, exists: view.exists, error: view.error, sources: view.sources },
     rules: { path: rules.path, exists: rules.exists, text: rules.text },
     items,
-    // (each with this repository's state: enabled, stopGameMaster; fixed: builtin:keys, which cannot be changed)
-    builtins: builtinsOf(root).map((b) => ({ id: b.id, builtin: true, enabled: b.enabled, stopGameMaster: b.stopGameMaster, ...(b.id === BUILTIN_FIXED ? { fixed: true } : {}), checked: true, commands: [], paths: b.shown || b.paths, ...(b.reads ? { reads: true } : {}) })),
+    // (each with this repository's state: enabled, stopGameMaster; fixed: builtin:keys and builtin:gamemaster, which
+    // cannot be changed)
+    builtins: builtinsOf(root).map((b) => ({ id: b.id, builtin: true, enabled: b.enabled, stopGameMaster: b.stopGameMaster, ...(b.fixed ? { fixed: true } : {}), checked: true, commands: [], paths: b.shown || b.paths, ...(b.reads ? { reads: true } : {}) })),
     aiText: prohibitionRules(promptMaterial(s.workspace), { ownLoop: harness.id === 'own' || harness.id === 'mock' }).join('\n'),
     harness,
     limits: RULE_LIMITS,
@@ -1337,7 +1338,7 @@ async function route(req, res, url) {
   //   one (its TODO: server/gm/todo.js; GameMaster writes it with its tools)
   const gtm = p.match(/^\/api\/gm\/todo(?:\/(t[0-9a-f]{6}))?$/);
   if (gtm) {
-    const r = gm.todoCall(m, gtm[1] || null, m === 'PATCH' ? await readJson(req, 4 * 1024) : null);
+    const r = gm.todoCall(m, gtm[1] || null, m === 'PATCH' ? await readJson(req, 4 * 1024) : null, reqLang(req));
     return sendJson(res, r.status, r.json);
   }
   if (p === '/api/gm' || p === '/api/gm/start' || p === '/api/gm/reset' || p === '/api/gm/wake') {

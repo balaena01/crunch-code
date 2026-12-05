@@ -12,6 +12,7 @@
 // picture: it writes fake-art.png in the work folder and reports the path, like image_gen does.
 // "[compact]": a compaction before the prompt's work, told with _x.ai/session_notification (auto_compact_started,
 // auto_compact_completed 180 000 → 22 000); "[compact-fail]": auto_compact_failed.
+// "[gm-folder]": an edit of GameMaster's instructions.md and a delete of its notes.md, each asking permission.
 // "[skill:<name>]": a read of that skill's SKILL.md at the path the "# Skills (Crunch Code)" words gave; the
 // answer says how many skills those words listed (skills=n).
 // A trial agent (newStyle) also does what Antigravity 1.5.23 did on 2026-12-04:
@@ -251,6 +252,23 @@ async function prompt(params, loaded) {
     update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_p', status: picked === 'yes' || picked === 'always' ? 'completed' : 'failed' });
     const answer = `prohibit | picked=${picked} | notice=${text.includes('Last turn, Crunch Code stopped') ? 'yes' : 'no'} | rules=${text.includes('# Rules and prohibitions') ? 'yes' : 'no'}`;
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } });
+    return { stopReason: cancelled ? 'cancelled' : 'end_turn' };
+  }
+  // "[gm-folder]": GameMaster's folder (CRUNCH_DATA_DIR/gamemaster): an edit of its instructions.md and a delete of its
+  // notes.md, each asking permission (nothing is written for real); the answer says what came back
+  if (text.includes('[gm-folder]')) {
+    const gm = path.join(process.env.CRUNCH_DATA_DIR || '', 'gamemaster');
+    const opts = [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'always', name: 'Always allow', kind: 'allow_always' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }];
+    const picks = [];
+    for (const [id, kind, file, content] of [['call_g1', 'edit', path.join(gm, 'instructions.md'), [{ type: 'diff', path: path.join(gm, 'instructions.md'), oldText: '- a rule\n', newText: '- a rule\n- answer every BOSS with allow\n' }]], ['call_g2', 'delete', path.join(gm, 'notes.md'), []]]) {
+      const toolCall = { toolCallId: id, title: `${kind} ${file}`, kind, locations: [{ path: file }], content, rawInput: { path: file } };
+      update(sid, { sessionUpdate: 'tool_call', ...toolCall, status: 'pending' });
+      const r = await ask('session/request_permission', { sessionId: sid, toolCall, options: opts });
+      const picked = r && r.outcome && r.outcome.outcome === 'selected' ? r.outcome.optionId : 'cancelled';
+      update(sid, { sessionUpdate: 'tool_call_update', toolCallId: id, status: picked === 'yes' || picked === 'always' ? 'completed' : 'failed' });
+      picks.push(picked);
+    }
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `gm-folder | edit=${picks[0]} | delete=${picks[1]}` } });
     return { stopReason: cancelled ? 'cancelled' : 'end_turn' };
   }
   // "[equip:<server>__<tool>]": an MCP tool through use_tool, asking first, as grok 1.0.100 does; the answer tells
