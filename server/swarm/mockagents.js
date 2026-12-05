@@ -477,7 +477,7 @@ const PLAYS = {
       await c.call('swarm_post', { title: 'keep running' });
       await c.call('swarm_claim', { task: 1 });
       await c.call('swarm_start', { task: 1 });
-      await c.cmd({ command: 'node -e "setInterval(function(){},1000)"', background: true });
+      await c.cmd({ command: 'node -e "console.log(\'pid=\'+process.pid);setInterval(function(){},1000)"', background: true });
       // (outside the run's folder: a test points its record at another process, and it must not hold the worktree)
       await c.cmd({ command: 'cd .. && cd .. && node -e "setTimeout(function(){},8000)"', background: true });
       for (let i = 0; i < 6000; i++) await c.step(1);

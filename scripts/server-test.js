@@ -4554,11 +4554,15 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     }
     const one = jobs.find((j) => j.n === 1);
     const two = jobs.find((j) => j.n === 2);
+    // On Windows the recorded process is the launcher. Also check its Node grandchild, reported in its own log.
+    const windows = process.platform === 'win32';
+    const log = path.join(dataDir, 'scratch', S.id, `${id}-A`, 'bg-1.log');
+    const leaf = windows && fs.existsSync(log) ? Number(/^pid=(\d+)/m.exec(fs.readFileSync(log, 'utf8'))?.[1]) : null;
     // a process of the test's own, whose id the record of job 2 now names (its start time is not the one recorded). It
     // starts more than a second after job 2: Linux counts start times in 10 ms steps and macOS's ps in seconds, so one
     // started at once could have job 2's mark (in real use an id comes back only after the ids wrap around)
     await sleep(1100);
-    const decoy = spawn(process.execPath, ['-e', 'setInterval(function(){},1000)'], { stdio: 'ignore' });
+    const decoy = spawn(process.execPath, ['-e', 'setInterval(function(){},1000)'], { stdio: 'ignore', windowsHide: true });
     const twoPid = two ? two.pid : null;
     if (two) {
       two.pid = decoy.pid;
@@ -4579,6 +4583,7 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     s.kill('SIGKILL');
     await gone;
     const leftAfterKill = !!(one && alive(one.pid));
+    const leafSurvived = windows && leaf > 0 && alive(leaf);
     await startServer();
     // (the recovery runs right after the start)
     for (let i = 0; i < 200 && id && (fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) || (one && alive(one.pid))); i++) await sleep(100);
@@ -4593,6 +4598,8 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     }
     check(rec && rec.outcome === 'interrupted' && rec.kind === 'swarm' && id && !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) && one && one.mark && leftAfterKill && !alive(one.pid) && alive(decoy.pid) && !fs.existsSync(bgFile) && bgLines.length === 1 && bgLines[0].n === 1,
       `after the server was killed, its next start stops the Swarm's background command whose process id and start time match the record (and says so in the turn), leaves alone a process whose id the record names with another start time, removes the worktrees, and keeps the turn as an interrupted Swarm (${JSON.stringify({ rec: rec && { outcome: rec.outcome, kind: rec.kind }, one: one && { pid: one.pid, mark: !!one.mark }, leftAfterKill, oneAlive: one && alive(one.pid), decoyAlive: alive(decoy.pid), bgFile: fs.existsSync(bgFile), bgLines: bgLines.length, worktree: id && fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) })}; ${JSON.stringify({ decoy: decoy.pid, twoPid, decoyExit: decoy.exitCode, decoySignal: decoy.signalCode, lines: bgLines.map((e) => e.n), server: serverOut.split('\n').filter((l) => /background #/.test(l)).slice(-4) })})`);
+    if (windows) check(leafSurvived && leaf !== one?.pid && !alive(leaf),
+      'Windows restart reaps the background launcher and its Node grandchild, which both survived the server kill');
     decoy.kill(); // the test's own process, by its own handle
     // job 2 ends by itself (8 s; the record no longer named it, so nothing stopped it): the test waits for its id to go
     if (twoPid) for (let i = 0; i < 150 && alive(twoPid); i++) await sleep(100);
