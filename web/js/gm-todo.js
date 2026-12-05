@@ -303,7 +303,7 @@ export class GmTodo {
     words.append(isAsk ? el('b', 'todo-q', '?') : '', x.text);
     if (s && !working) words.appendChild(el('small', 'todo-ses', ` #${s.seq} ${s.title}`));
     const parts = [box, words];
-    // working (sent as a tag, or GameMaster said so): "▶ 作業中 · #34", which opens its session like ↗; ↺ puts it back
+    // A working item's badge opens its session.
     if (working) {
       const badge = el(s ? 'button' : 'span', 'todo-working', `▶ ${t('gmaster.todo.working')}${s ? ` · #${s.seq}` : ''}`);
       badge.title = `${t('gmaster.todo.workingSince', { time: clockOf(x.workingAt) })}${s ? `\n${t('gmaster.todo.openSession', { n: s.seq, title: s.title })}` : ''}`;
@@ -311,12 +311,7 @@ export class GmTodo {
         badge.type = 'button';
         badge.addEventListener('click', () => this.goSession(s.id));
       }
-      const back = el('button', 'todo-unwork', '↺');
-      back.type = 'button';
-      back.title = t('gmaster.todo.unwork');
-      back.setAttribute('aria-label', back.title);
-      back.addEventListener('click', () => this.unwork(x));
-      parts.push(badge, back);
+      parts.push(badge);
     } else if (s) {
       const go = el('button', 'todo-go', '↗');
       go.type = 'button';
@@ -325,12 +320,15 @@ export class GmTodo {
       go.addEventListener('click', () => this.goSession(s.id));
       parts.push(go);
     }
-    const del = el('button', 'todo-del', '×');
-    del.type = 'button';
-    del.title = t('gmaster.todo.remove');
-    del.setAttribute('aria-label', del.title);
-    del.addEventListener('click', () => this.remove(x));
-    row.append(...parts, del);
+    if (!working) {
+      const del = el('button', 'todo-del', '×');
+      del.type = 'button';
+      del.title = t('gmaster.todo.remove');
+      del.setAttribute('aria-label', del.title);
+      del.addEventListener('click', () => this.confirmRemove(x));
+      parts.push(del);
+    }
+    row.append(...parts);
     return row;
   }
 
@@ -343,17 +341,51 @@ export class GmTodo {
     }
   }
 
-  // a "working" item back to not started (the user changed their mind; GameMaster sees it in todo_list)
-  async unwork(x) {
-    try {
-      await api('PATCH', `/api/gm/todo/${x.id}`, { working: false });
-    } catch (err) {
-      if (this.toast) this.toast(t('gmaster.todo.failed', { error: err.message }));
-    }
+  confirmRemove(x) {
+    if (this.removeDialog) return;
+    const dialog = el('dialog', 'modal-card todo-remove-dialog');
+    dialog.setAttribute('aria-labelledby', 'todo-remove-title');
+    dialog.setAttribute('aria-describedby', 'todo-remove-preview');
+    const form = el('form');
+    form.method = 'dialog';
+    const head = el('div', 'modal-head');
+    const title = el('b', '', t('gmaster.todo.removeTitle'));
+    title.id = 'todo-remove-title';
+    head.appendChild(title);
+    const chars = Array.from(x.text);
+    const preview = el('p', 'todo-remove-preview', chars.length > 120 ? chars.slice(0, 119).join('') + '…' : x.text);
+    preview.id = 'todo-remove-preview';
+    const actions = el('div', 'todo-remove-actions');
+    const cancel = el('button', 'chip', t('gmaster.todo.removeCancel'));
+    cancel.value = 'cancel';
+    cancel.autofocus = true;
+    const remove = el('button', 'chip danger', t('gmaster.todo.remove'));
+    remove.value = 'remove';
+    actions.append(cancel, remove);
+    form.append(head, preview, actions);
+    dialog.appendChild(form);
+    dialog.addEventListener('close', async () => {
+      try {
+        if (dialog.returnValue === 'remove') await this.remove(x);
+      } finally {
+        dialog.remove();
+        this.removeDialog = null;
+      }
+    }, { once: true });
+    this.removeDialog = dialog;
+    document.body.appendChild(dialog);
+    dialog.showModal();
   }
 
   async remove(x) {
     try {
+      // GameMaster may edit the item or start work while the dialog is open.
+      const { todo } = await api('GET', '/api/gm/todo');
+      const current = todo.find((item) => item.id === x.id);
+      if (!current || current.text !== x.text || (current.working && !current.done)) {
+        this.toast?.(t('gmaster.todo.removeChanged'));
+        return;
+      }
       await api('DELETE', `/api/gm/todo/${x.id}`);
     } catch (err) {
       if (this.toast) this.toast(t('gmaster.todo.failed', { error: err.message }));

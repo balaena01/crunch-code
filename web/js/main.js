@@ -5254,6 +5254,7 @@ function renderScope(ev) {
   encScope.hidden = !encScope.textContent;
 }
 const encounter = { active: null, queue: [], armedAt: 0, holdStart: 0, holding: false };
+const nativeModalOpen = () => !!document.querySelector('dialog[open]');
 // a prohibition's warning is not a BOSS: its own full-screen alarm (web/js/hazard.js), shown before any BOSS
 const hazard = new Hazard({ sfx, quest, toast, calm: () => settings.fx === 2 || matchMedia('(prefers-reduced-motion: reduce)').matches, sessionId: () => (turn && turn.sessionId) || focusId });
 // the review of the prohibition suggestions from CLAUDE.md / AGENTS.md (web/js/rules-review.js): a first prompt's gate
@@ -5330,7 +5331,7 @@ function openEncounter(ev) {
   setTimeout(encMore, 400); // again after the arena has grown (phones) and the card's entrance
   el.classList.add('arming');
   setTimeout(() => el.classList.remove('arming'), 450);
-  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  if (!nativeModalOpen()) document.activeElement?.blur?.();
   // a decision must never sit behind a celebration: clear the banner (its resting state is hidden)
   $('banner').getAnimations({ subtree: true }).forEach((a) => a.cancel());
   arena.encounterStart({ tool: ev.tool, name: boss.name, color: high ? '#ff3b5c' : boss.color, risk: ev.risk, target: ev.target, worker: ev.worker || null, id: ev.id, equip: ev.equip || null });
@@ -5435,6 +5436,7 @@ window.addEventListener(
   'keydown',
   (e) => {
     if (!encounter.active || hazard.isOpen || e.isComposing || e.keyCode === 229) return; // the warning has its own keys
+    if (nativeModalOpen()) return;
     if (document.activeElement && document.activeElement.closest('#queue-list')) return; // a queued prompt being fixed has its own keys
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -5457,7 +5459,7 @@ window.addEventListener('keyup', (e) => {
 }, true);
 // Alt+V toggles the microphone
 window.addEventListener('keydown', (e) => {
-  if (e.altKey && (e.key === 'v' || e.key === 'V')) {
+  if (e.altKey && (e.key === 'v' || e.key === 'V') && !nativeModalOpen()) {
     e.preventDefault();
     if (voice.supported && (!studioLocked() || voice.on)) {
       sfx.init();
@@ -5631,7 +5633,7 @@ $('btn-ctx').addEventListener('click', () => {
   openGrimoire();
 });
 window.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || e.isComposing) return;
+  if (e.key !== 'Escape' || e.isComposing || nativeModalOpen()) return;
   if (party.isOpen) {
     if (party.mode === 'formation') party.endFormation();
     else party.minimize();
@@ -5648,7 +5650,7 @@ window.addEventListener('keydown', (e) => {
 });
 // session + menu shortcuts (Alt+letters use the physical key so IME / layouts don't matter)
 window.addEventListener('keydown', (e) => {
-  if (e.isComposing || e.keyCode === 229) return;
+  if (e.isComposing || e.keyCode === 229 || nativeModalOpen()) return;
   const mod = e.ctrlKey || e.metaKey;
   if (mod && !e.altKey && (e.key === 'k' || e.key === 'K')) {
     e.preventDefault();
