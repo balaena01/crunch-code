@@ -1268,7 +1268,7 @@ async function route(req, res, url) {
   //   POST  /api/gm/start {modelRef, effort, permission: edit|full} → 201 { gm, session }; 409 when there is one. Its
   //         folder is fixed (DATA_DIR/gamemaster): a workspace in the body is not used
   //   POST  /api/gm/reset {modelRef?, effort?}          → { gm, session }: a new conversation, the LOG stays; 409 while it runs
-  //   PATCH /api/gm {shown?, wake?: {on?, max?, overUsage?}} → { gm, session }
+  //   PATCH /api/gm {shown?, wake?: {on?, max?, overUsage?}, ci?: {on}} → { gm, session } (ci on: 409 without gh)
   //   POST  /api/gm/wake                                → { gm, session, woke }: the held notices are read now (the
   //         user's "Read now"; no hold stops this one wake)
   //   POST  /api/gm/mcp                                 its tools over MCP, for its own turn's token (server/mcp-serve.js)
@@ -1293,6 +1293,15 @@ async function route(req, res, url) {
     if (p === '/api/gm' && m === 'GET') return out(200);
     if (p === '/api/gm' && m === 'PATCH') {
       const body = await readJson(req, 16 * 1024);
+      // ci: { on }: CI after a push (server/gm/ci.js); on asks gh first (409 with the reason without it)
+      if (body.ci && typeof body.ci === 'object') {
+        try {
+          await gm.setCi(body.ci);
+        } catch (err) {
+          if (err && err.status && err.key) throw httpError(err.status, err.key);
+          throw err;
+        }
+      }
       keyed(() => gm.setState(body));
       return out(200);
     }

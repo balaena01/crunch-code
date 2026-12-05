@@ -351,6 +351,20 @@ export async function runMockTurn({ messages, emit, signal, approve = requestApp
     return;
   }
 
+  // "[git-push]" in the prompt: one command that pushes with git (asked first; nothing really runs). GameMaster's CI
+  // watching sees it (server/gm/ci.js pushOf) and watches the folder's HEAD
+  if (/\[git-push\]/.test(prompt)) {
+    emit({ type: 'step.start', step: 1 });
+    await prefill(1);
+    const command = 'git push';
+    await gatedTool('g1', 'run_command', { command }, 200, { summary: L('モック: 実際には動かしていません', 'mock: nothing really ran'), output: '(mock)' }, workspace ? await describeForApproval('run_command', { command }, workspace) : { target: command, risk: 'medium' });
+    await stream('text.delta', L('プッシュしました（モック）。', 'Pushed (mock).'), 80);
+    emit({ type: 'usage', prompt: SYSTEM + TOOLS + history + ctxTok + promptTok, completion: estimateTokens(textAll), cacheHit: SYSTEM + TOOLS + history });
+    emit({ type: 'step.end', step: 1 });
+    emit({ type: 'turn.end', messages: [{ role: 'assistant', content: textAll }] });
+    return;
+  }
+
   // "[skill-repeat]" in the prompt: a turn the skill candidates read (server/skills/suggest.js): a list, a read and the
   // same command twice (each asks first; nothing really runs)
   if (/\[skill-repeat\]/.test(prompt)) {

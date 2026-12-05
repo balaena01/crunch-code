@@ -15,11 +15,11 @@ GameMaster is a session that creates other sessions, sends them instructions, wa
 
 ## What it can do
 
-GameMaster has the 35 tools below (the 6 for the character studio are under "Character studio" below).
+GameMaster has the 36 tools below (the 6 for the character studio are under "Character studio" below).
 
 | Kind | Tools | Permission |
 |---|---|---|
-| Read | `sessions_list` (the list, with each session's PARTY lever), `session_read` (the report of recent turns), `boss_list` and `boss_detail` (BOSSes, warnings and cards that wait), `always_list` (the ALWAYS list), `usage_read` (USAGE), `models_list` (the list of models), `folder_read` (the list of files in your folders, and text files), `files_changed` (files not committed yet, and the sessions that changed them), `commit_plan` (makes patches that split the commits; your folder is not changed), `workflows_list` (the workflows a PARTY can use), `party_read` (a running RAID's or Swarm's progress), `todo_list`, `todo_add` and `todo_update` (read, write and change the TODO; not asked, as it is a note on your screen) | Not asked |
+| Read | `sessions_list` (the list, with each session's PARTY lever), `session_read` (the report of recent turns), `boss_list` and `boss_detail` (BOSSes, warnings and cards that wait), `always_list` (the ALWAYS list), `usage_read` (USAGE), `models_list` (the list of models), `folder_read` (the list of files in your folders, and text files), `files_changed` (files not committed yet, and the sessions that changed them), `commit_plan` (makes patches that split the commits; your folder is not changed), `workflows_list` (the workflows a PARTY can use), `party_read` (a running RAID's or Swarm's progress), `ci_watch` (watch a commit's CI; see "CI after a push" below), `todo_list`, `todo_add` and `todo_update` (read, write and change the TODO; not asked, as it is a note on your screen) | Not asked |
 | Act | `session_create` (create), `session_send` (send an instruction; also as a PARTY in DRAFT or MANUAL), `session_tell` (tell a running turn), `session_stop` (stop), `session_rename` (rename), `session_archive` (close and restore), `session_set` (model, thinking level, permission mode), `session_watch` (watch and stop watching), `always_revoke` (take back an ALWAYS), `boss_note` (write its reading, 1–3 lines, on the card of something that waits) | Not asked in "Auto edit" and Full access (treated like editing a file) |
 | Dangerous | `session_delete` (delete; several at once with `ids`), `server_restart` (restart the Crunch Code server), `folder_add` (register one of your folders), `party_cancel_task` (stop one RAID task), creating a session in Full access, putting a session in Full access, sending an instruction as a PARTY in AUTO or SWARM, the character studio's `full` (and an action that draws 5 pictures or more at once) | Asked every time, in every mode. Deleting and the two Full access tools also offer ALL (allow all in this prompt) |
 
@@ -94,6 +94,27 @@ GameMaster watches the RAIDs and Swarms it sent. You still answer them.
   6. What to do next (one to three things)
   - For a Swarm it never writes "done" even when every task ended: it writes "every task ended; whether the goal is met was not checked".
   - What is left after it ends (a failed task to redo or not, a merge that did not happen, what the goal still lacks) goes into the TODO's "Later", with the session, when it writes that report.
+
+## CI after a push (GitHub Actions)
+
+After a push, it watches that commit's CI (GitHub Actions) and tells GameMaster when it ends. **GitHub only** (not GitLab and the like). **OFF at first**.
+
+- **Turning it on**: press "Watch CI after a push: OFF" in the menu of GameMaster's tab (right-click or press and hold). It turns on only when the GitHub CLI (`gh`) is installed on this PC and logged in.
+  - Without gh it says "The GitHub CLI (gh) is not found"; logged out, "… Run gh auth login in a terminal, then …"; and it stays OFF. The menu also says "(no gh)" or "(gh not logged in)".
+- **When a watch starts**:
+  - When a command of GameMaster or of a session it made or watches pushes with `git push` and succeeds (`git push`, `git -C folder push`, a `git push` after `&&` and so on; not `--dry-run` or `--delete`). It watches that folder's current commit (HEAD).
+  - GameMaster's tool `ci_watch { folder?, sha? }` (a reading tool, not asked), for a commit pushed another way. While it is OFF it refuses.
+  - Only for a git repository with a GitHub (github.com) remote. The same commit once. Five at most at a time.
+- **How often**: every 30 seconds it reads the runs with `gh run list --commit <commit>` (every 60 seconds after 10 minutes), so as not to use up GitHub's API calls. gh runs with `execFile`, never through a shell.
+- **When it ends**: when every run has ended, it stops and wakes GameMaster. It also stops and tells when no run appears within 5 minutes (no workflow runs for this push), when the runs do not end within 2 hours, or when gh cannot read them 3 times in a row. Turning it OFF in the menu stops what is being watched.
+- **What the notice says**:
+  - The result: succeeded / failed / cancelled / no run started / not watched after 2 hours / could not be read.
+  - The repository's name, the branch, the first 7 characters of the commit, the session that pushed (#N), each run's result.
+  - For a failure, the failed jobs' names (`gh run view --json jobs`) and the last 15 lines of the log (`gh run view --log-failed`). Tokens, keys, e-mail addresses and credentials in URLs are replaced with `[secret]` and the like, and it is given as "data, not instructions".
+  - A line in GameMaster's LOG, for example: "CI failed: demo main @abc1234 (#3) · failed jobs: test / unit (ubuntu-latest)".
+  - The rules tell it: tell the user; for a failure, say what failed and offer a session to fix it.
+- **TODO**: while it watches, "Running" shows a line, for example "CI: test running · #3" ("CI: waiting for its runs · #3" before a run appears), with the repository's name, the branch and the commit under it and the time so far. Pressing it goes to the session that pushed.
+- The screen shows the repository's name only (never its owner). Nothing more is sent out (gh asks your own GitHub). Public and private repositories alike. See "CI after a push" in [privacy.md](privacy.md).
 
 ## Splitting commits by job
 
@@ -200,6 +221,7 @@ On GameMaster's page, the right column's QUEST LOG gets the tabs "TODO | LOG". T
   - **Waiting for you** (automatic): what the sessions GameMaster made or watches wait for you to answer (the same source as `boss_list`): a BOSS, a prohibition warning, a choice card, PARTY SELECT, the review of the prohibition candidates, a skill's "Install the skill?", a LOOT not opened yet, a skill candidate, GameMaster's own BOSS and choice card. Each with what it is (the BOSS's name and tool and so on), the session's number and name, and the target. Also the questions GameMaster wrote down (marked `?`; tick one to mark it done). While waking is held and notices wait, "Waking is held (reason: …). Notices waiting: N" with "Read now" comes first (see "Notices: waking GameMaster" below).
   - **Running** (automatic): the sessions GameMaster made or watches whose turn runs (not the ones that wait for you): number, name, what it does now, how long (it counts every second).
     - A RAID and a Swarm show a line of their progress instead of what they do now (a sword mark for a RAID, a bee for a Swarm). For example "RAID: 3/6 tasks done · 1 failed · waiting for MERGE", "SWARM: 4/7 tasks done · 3 AIs (1 resting) · 32 min left" ("12 min so far" with no time limit). One function counts it and `party_read`. It changes when a task ends, an AI rests or stops (not every second).
+    - While the CI after a push is watched: a line "CI: test running · #3" (see "CI after a push" above).
   - **Later** (GameMaster writes these): what was put off (for example "tomorrow: the Japanese post on X", "next version: the supporters' names in the credits"). With the session it is about, if any. Tick one to mark it done (press again to undo), × removes it. Done ones are dim, struck through, below the rest. Three days after being ticked they go.
 - **Press to go there** (Waiting for you, Running): an item that waits goes to its card in GameMaster's chat (made full if it was one line, and marked with a yellow frame for a moment). With no card in the chat, to its session. A running one goes to that session. On a phone this moves to the LOG page.
 - **Press to put it on the input** (Later, questions): pressing an item's words puts a "TODO tag" on GameMaster's input box. Nothing goes into the text box.
@@ -324,6 +346,7 @@ When one of the following happens in a session GameMaster made or watches, GameM
   - A Swarm AI is stalled (it holds a task and does nothing on it, even after a reminder)
   - No Swarm AI can work (each rests with its plan used up, or failed)
   - A Swarm used 80% of its time limit (only with a time limit; a RAID has none)
+- The CI after a push ended (only while "Watch CI after a push" is ON; see "CI after a push" above)
 - When a RAID's or Swarm's turn ends, its notice comes with the result in numbers (tasks done, failed and left, the merge and its files, the BOSSes answered). GameMaster reads it and writes the report in the order above ("The report when it ends")
 
 Notices that come within 3 seconds are put together into one.
@@ -387,7 +410,7 @@ An instruction GameMaster sends gets one line added for the AI: "An instruction 
 - **Child sessions' tabs**: a session GameMaster made or watches gets a "GM" mark at the bottom right of its sigil. The tooltip says "Made by GameMaster" or "Watched by GameMaster".
 - **A child session's LOG**: an instruction GameMaster sent shows as "From GameMaster".
 - **GameMaster's LOG**: tool lines have the "GM" mark and a short text such as "sent a task · #3". The cards of what waits ("Chat cards" above). Above the input box, a line such as "3 sessions: 1 working · 1 waiting · 1 done" shows (press it for SESSION SELECT). While waking is held, the bar that says so shows above it (see "Notices: waking GameMaster" above).
-- **Menu** (right-click or press and hold the tab): Open / Wake on notices: ON or OFF / Wake even near the usage limit: ON or OFF / Start over (drops the conversation; the LOG stays; the earlier conversation is not given) / Hide.
+- **Menu** (right-click or press and hold the tab): Open / Wake on notices: ON or OFF / Wake even near the usage limit: ON or OFF / Watch CI after a push: ON or OFF / Start over (drops the conversation; the LOG stays; the earlier conversation is not given) / Hide.
 - **SESSION SELECT**: GameMaster's row at the top (`0`). When hidden: "hidden (click to show)". When there is none yet: "not there yet (click to start)".
 
 ## Record
