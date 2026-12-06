@@ -17,6 +17,9 @@ const FOG = [3, 8, 16];
 // the whale's body: [position along it 0..1 from the head, radius]
 const PROF = [[0, 0.12], [0.06, 0.4], [0.17, 0.54], [0.32, 0.57], [0.48, 0.5], [0.63, 0.37], [0.77, 0.23], [0.89, 0.12], [1, 0.06]];
 const SIDES = 6;
+// the backdrop's still layer (DeepSea.layerFor) is painted again once something in it has moved this many canvas
+// pixels: half a pixel, below what the screen pass shows (a phone's pass draws 2-pixel cells)
+const LAYER_STEP = 0.5;
 
 export class DeepSea {
   constructor() {
@@ -142,8 +145,9 @@ export class DeepSea {
     }
   }
 
-  backdrop(g, W, H, t, { intensity = 1, dt = 1 / 60 } = {}) {
-    const view = this.view(W, H, t);
+  // the water, the light shafts from the surface and the sea floor: everything of the backdrop that moves only with
+  // the camera's slow sway and the shafts' slow drift (shafts: their x positions)
+  water(g, W, H, view, shafts, intensity) {
     g.save();
     g.fillStyle = '#010203';
     g.fillRect(0, 0, W, H);
@@ -156,8 +160,7 @@ export class DeepSea {
     g.fillRect(0, 0, W, H);
     // shafts of light from the surface, far above
     g.globalCompositeOperation = 'lighter';
-    for (let i = 0; i < 3; i++) {
-      const x0 = W * (0.18 + i * 0.3) + Math.sin(t * 0.3 + i * 2) * W * 0.04;
+    for (const x0 of shafts) {
       g.fillStyle = 'rgba(150, 205, 255, 0.06)';
       g.beginPath();
       g.moveTo(x0 - 0.02 * W, 0);
@@ -168,7 +171,66 @@ export class DeepSea {
       g.fill();
     }
     g.globalCompositeOperation = 'source-over';
-    const tris = this.sea.slice();
+    this.paint(g, this.sea, view);
+    g.restore();
+  }
+
+  // The water, the shafts and the floor (water()) are painted into a layer of their own, the size of the arena's
+  // canvas, and copied onto the arena on every frame: about 960 fills and strokes of small triangles a frame become one
+  // copy (the SKILL CAST and every scene that moves fast draw the backdrop 60 times a second). The layer is painted
+  // again when the sway or the drift has moved something by LAYER_STEP canvas pixels or more since it was painted (at
+  // the nearest row of the floor, which moves the most), or the size or the intensity changed. The whale and the marine
+  // snow are drawn on every frame as before, after the floor: the part of the floor nearer than the whale is always
+  // well below it on the screen, so drawing the whole floor first gives the same picture. Without a document (the
+  // tests in Node) everything is painted straight onto the arena, as before.
+  layerFor(g, W, H, view, shafts, intensity) {
+    if (typeof document === 'undefined' || !g.getTransform || !g.canvas) return false;
+    const m = g.getTransform();
+    const sx = m.a;
+    const sy = m.d;
+    const cw = g.canvas.width;
+    const ch = g.canvas.height;
+    let L = this.layer;
+    if (!L) {
+      const c = document.createElement('canvas');
+      const lg = c.getContext('2d', { alpha: false });
+      if (!lg) return false;
+      L = this.layer = { c, g: lg, key: '', cam: null, shafts: null };
+    }
+    const key = `${cw}x${ch}|${W}x${H}|${sx},${sy}|${intensity}`;
+    let stale = L.key !== key;
+    if (!stale) {
+      // how far the nearest floor row (z 2.6) and the shafts have moved on the canvas since the layer was painted
+      const near = (view.f / 2.6) * Math.hypot(view.cam[0] - L.cam[0], view.cam[1] - L.cam[1]);
+      let drift = 0;
+      for (let i = 0; i < shafts.length; i++) drift = Math.max(drift, Math.abs(shafts[i] - L.shafts[i]));
+      stale = Math.max(near, drift) * Math.max(sx, sy) >= LAYER_STEP;
+    }
+    if (stale) {
+      if (L.c.width !== cw || L.c.height !== ch) {
+        L.c.width = cw;
+        L.c.height = ch;
+      }
+      L.g.setTransform(sx, 0, 0, sy, 0, 0);
+      this.water(L.g, W, H, view, shafts, intensity);
+      L.key = key;
+      L.cam = view.cam.slice();
+      L.shafts = shafts.slice();
+    }
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.drawImage(L.c, 0, 0);
+    g.restore();
+    return true;
+  }
+
+  backdrop(g, W, H, t, { intensity = 1, dt = 1 / 60 } = {}) {
+    const view = this.view(W, H, t);
+    const shafts = [0, 1, 2].map((i) => W * (0.18 + i * 0.3) + Math.sin(t * 0.3 + i * 2) * W * 0.04);
+    if (!this.layerFor(g, W, H, view, shafts, intensity)) this.water(g, W, H, view, shafts, intensity);
+    g.save();
+    g.globalAlpha = intensity;
+    const tris = [];
     this.whale(t, tris);
     this.paint(g, tris, view);
     // marine snow (the sideways drift is per second, as at 60 frames a second, so a calm arena drawn less often

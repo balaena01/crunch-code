@@ -156,11 +156,36 @@ export function roundRect(g, x, y, w, h, r) {
   g.closePath();
 }
 
+// the text cut to fit `max` px with "…" (the whole text when it fits): the longest start (at least one character)
+// whose width with "…" is within max. The length is found by halving (about 11 measureText calls for 1,300
+// characters, not one per character), and the answer is kept per font, width and text: the arena draws the same lines
+// on every frame (the SKILL CAST's terminal shows a long command, a here-document commit, 60 times a second). A web
+// font that finishes loading changes the widths, so the kept answers are dropped then.
+const FIT_KEEP = 600;
+const fitKept = new Map();
+if (typeof document !== 'undefined' && document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', () => fitKept.clear());
 export function fitText(g, text, max) {
-  if (g.measureText(text).width <= max) return text;
-  let s = text;
-  while (s.length > 1 && g.measureText(`${s}…`).width > max) s = s.slice(0, -1);
-  return `${s}…`;
+  text = String(text);
+  const key = `${g.font}\n${max}\n${text}`;
+  const kept = fitKept.get(key);
+  if (kept !== undefined) return kept;
+  let out = text;
+  if (g.measureText(text).width > max) {
+    let lo = 1;
+    let hi = text.length - 1;
+    let n = 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (g.measureText(`${text.slice(0, mid)}…`).width <= max) {
+        n = mid;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    out = `${text.slice(0, n)}…`;
+  }
+  if (fitKept.size >= FIT_KEEP) fitKept.clear();
+  fitKept.set(key, out);
+  return out;
 }
 
 // ── party mode (orchestrator) vocabulary ──────────────────────────────
