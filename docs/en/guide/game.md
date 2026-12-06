@@ -154,11 +154,12 @@ The line under the ARENA shows what a tap does in the current scene ("tap" on a 
 
 ## The ARENA while no AI is working: TAP, DOUBLE UP, HOLD'EM, SHIP IT
 
-When no AI is working (the IDLE scene, and RESULT after a turn ends), four buttons appear at the top left of the ARENA: `TAP` `DOUBLE UP` `HOLD'EM` `SHIP IT`.
+When no AI is working (the IDLE scene, and RESULT after a turn ends), and when the AI has answered and only work it started runs in the background (tests, training…; while the `STOP BACKGROUND` button shows), four buttons appear at the top left of the ARENA: `TAP` `DOUBLE UP` `HOLD'EM` `SHIP IT`.
 
 - `TAP`: the usual ARENA. Taps earn Cr. Pressing it on RESULT closes RESULT and goes back to the usual ARENA (tapping on RESULT only earns Cr; it does not close RESULT).
 - `DOUBLE UP`, `HOLD'EM` and `SHIP IT`: games where you bet Cr. The game's screen shows over the ARENA.
 - When you start typing in the input box, it goes back to `TAP`. When an AI starts working, it also goes back to `TAP` and the buttons disappear.
+- During background work, the buttons appear once the AI's tool cards have played out. While a game is open, the ARENA shows its IDLE scene; `TAP` brings back the AI's scene. When the AI goes on (the background work ends and the AI's next event comes), when the turn ends, or when you press `STOP BACKGROUND`, it goes back to `TAP`. The game stays on the server, and you can go on with it later.
 - A game in progress is kept on the server. Press its button again to go on from where you were. The same game goes on across the PC and the phone. A button with a game in progress has a dot.
 - Behind the game's screen, the ARENA draws a casino table: the sea background (darker), an oval table around the cards, light bulbs chasing around its edge, and lights from above. The more DOUBLE UP wins in a row, the faster the bulbs chase and the more lights there are, brighter; from 5 wins in a row, beams of light turn behind it.
 - The dealer (your opponent in HOLD'EM) is the mascot chosen in GUILD → CHARACTERS. The character's full-body ARENA picture stands beside the table. It moves its hands when it deals, looks hurt when you win, is pleased when the dealer wins, uses a special move on ALL IN, and falls down on TABLE CLEAR. On your turn in HOLD'EM, it is shown waiting for you. A mascot with no full-body picture shows its face (the same face as Kujira next to the input box). Cut-ins appear at big moments.

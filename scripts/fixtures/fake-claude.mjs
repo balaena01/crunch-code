@@ -41,6 +41,8 @@
 //                        of its own that uses Bash again. The answer says how each tool went and whether stdin was open
 //     [bg-task-silent]   the task finishes, and no turn follows
 //     [bg-task-forever]  the task never finishes (end_session, an interrupt or a kill ends the process)
+//     [bg-ms=N]          with [bg-task] / [bg-task-silent]: the task takes N ms instead of 400 (a screen check plays
+//                        a game in the arena while it runs)
 //     [orphan-notice]    a resumed session's first result has no model turn (num_turns 0, empty), then the answer
 //                        to the prompt comes, with a Bash
 //     [cli-cancel]       a Bash whose result is the CLI's own cancel text, without a question
@@ -716,7 +718,7 @@ const onLine = async (line) => {
         if (first.how !== 'ran') done();
         return;
       }
-      await sleep(400);
+      await sleep(Number((prompt.match(/\[bg-ms=(\d+)\]/) || [])[1]) || 400);
       // the task finishes: Claude Code says so, and starts a turn of its own with the notification
       out({ type: 'system', subtype: 'task_updated', task_id: 'bg1', patch: { status: 'completed', end_time: Date.now() }, session_id: session });
       out({ type: 'system', subtype: 'task_notification', task_id: 'bg1', tool_use_id: 'toolu_bg1', status: 'completed', output_file: '', summary: 'Background command "node sweep.mjs" completed (exit code 0)', session_id: session });

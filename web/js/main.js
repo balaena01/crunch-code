@@ -232,16 +232,43 @@ const arena = new Arena($('arena'), {
     if (casino) casino.sync();
   },
 });
-// while no AI works, the arena has three modes: TAP (as above), DOUBLE UP and HOLD'EM (casino.js, server/casino.js).
-// Typing in the input, or a turn starting, puts it back to TAP
+// the agent of the session on screen has answered and only work it started runs in the background (meta.phase 'bg':
+// a long test, training a model; the STOP button says STOP BACKGROUND), with no BOSS, PARTY, RAID or Swarm waiting on
+// the arena, and the AI's tool cards played out (while they play, the arena keeps its TOOL scene: arena.js frame):
+// the arena is as free as when no AI works
+const bgOnly = () => {
+  if (!busy || REPLAY) return false; // (first: the hub is made further down, after the casino's first sync)
+  const s = hub.get(focusId);
+  return !!(s && s.phase === 'bg') && !encounter.active && !arena.holdScene() && !arena.theaterBusy() && arena.scene !== 'boss' && arena.scene !== 'swarm';
+};
+// background work: the scene the arena had (the AI's last one) while a game covers it in its IDLE scene
+let bgScene = null;
+let bgSyncT = 0; // seconds until the casino's buttons are looked at again while a turn runs (the frame loop)
+// while no AI works, and while only background work runs, the arena has four modes: TAP (as above), DOUBLE UP,
+// HOLD'EM and SHIP IT (casino.js, server/casino.js). Typing in the input, a turn starting, or (in background work) the
+// AI's next event, the turn ending or STOP BACKGROUND, puts it back to TAP; the game stays on the server
 casino = new Casino({
   wrap: $('arena').closest('.arena-wrap'),
   econ,
   sfx,
-  // the mode buttons show on the RESULT of a turn too: any of them leaves the RESULT for the IDLE arena (TAP) or a game
-  isIdle: () => !REPLAY && !busy && (arena.scene === 'idle' || arena.scene === 'clear'),
+  // the mode buttons show on the RESULT of a turn too: any of them leaves the RESULT for the IDLE arena (TAP) or a game.
+  // In background work they show over the AI's scene; a game there holds the IDLE scene (a scene of the AI coming back
+  // means the AI goes on: back to TAP)
+  isIdle: () => !REPLAY && ((!busy && (arena.scene === 'idle' || arena.scene === 'clear')) || (bgOnly() && (!casino || casino.mode === 'tap' || arena.scene === 'idle'))),
   onPick: () => arena.scene === 'clear' && arena.setScene('idle'),
-  onMode: (mode) => (arena.hintOver = mode === 'tap' ? null : { tap: `casino.hint.${mode}`, hold: null }),
+  onMode: (mode) => {
+    arena.hintOver = mode === 'tap' ? null : { tap: `casino.hint.${mode}`, hold: null };
+    // background work: a game draws its table in the IDLE scene (arena-idle.js drawCasino); TAP puts back the AI's
+    // scene, unless the AI moved it meanwhile (its next event) or the turn ended (RESULT)
+    if (mode !== 'tap' && busy && arena.scene !== 'idle') {
+      bgScene = arena.scene;
+      arena.setScene('idle');
+    } else if (mode === 'tap' && bgScene) {
+      const back = bgScene;
+      bgScene = null;
+      if (busy && arena.scene === 'idle') arena.setScene(back);
+    }
+  },
   onTabs: (shown) => (arena.idleTop = shown ? 30 : 0),
   flyCoins: (n, from) => flyCoins(n, from),
   celebrate: (level, title, opts) => celebrate(level, title, opts),
@@ -3063,6 +3090,8 @@ function onSessionChange(meta, prev, initial) {
   gmCards.sync({ quiet: initial }); // GameMaster's chat on screen: its sessions' waiting items as cards there
   gmTodo.sync(); // its TODO tab: what waits, what runs, what is put off
   if (meta.id === focusId) applySessionIdentity(meta);
+  // the session on screen began or ended its background work (meta.phase 'bg'): the Cr games' buttons follow
+  if (meta.id === focusId && casino && (!prev || prev.phase !== meta.phase)) casino.sync();
   if (meta.id === focusId) smithUI.sync(meta); // a skill session waiting on "install it?"
   if (meta.id === focusId) paintGmNote(); // GameMaster's lines on this session's BOSS (boss_note)
   // the model changed: the skill candidates' "made by" line follows
@@ -3917,6 +3946,15 @@ function loop(now) {
   stepAcc = 0;
   const quiet = quietSeconds(now);
   arena.waiting(quiet);
+  // a turn running: the Cr games' buttons may come or go with no scene change (background work begins to show them
+  // once the AI's tool cards have played out: bgOnly). Looked at 4 times a second, only while a turn runs
+  if (busy && casino) {
+    bgSyncT -= dt;
+    if (bgSyncT <= 0) {
+      bgSyncT = 0.25;
+      casino.sync();
+    }
+  }
   // the battle's clock is the server's (it stops while some AI works quietly); this moves the S rank's moment and a
   // BOSS DEFEAT BONUS count-up on, and REPLAY's own battle
   heat.tick(dt, { quiet });
