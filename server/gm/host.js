@@ -28,13 +28,18 @@ import { gmRules, noticeText, noticeView, NAME } from './prompts.js';
 import { estimateTokens } from '../tokens.js';
 import { GmTodo } from './todo.js';
 import { GmInbox } from './inbox.js';
+import { GmTimers } from './timers.js';
+import { msg } from '../i18n.js';
 import { CiWatcher, pushOf } from './ci.js';
 
 export const SERVER = 'crunch';
 const FILE = () => path.join(DATA_DIR, 'gm.json');
 // wake.overUsage: wake it even while its model is near its plan's limit (the other holds stay)
 // ci.on: watch GitHub Actions after a push (server/gm/ci.js); off at first
-const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 10, overUsage: false }, ci: { on: false }, watch: [] };
+// morning: the morning summary (D5), a schedule of its timers every day at `at`; off at first
+const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 10, overUsage: false }, ci: { on: false }, morning: { on: false, at: '08:00' }, watch: [] };
+// how often its timers are looked at (server/gm/timers.js); the tests move their clock instead (setState testClock)
+const TIMER_TICK_MS = 30000;
 const BATCH_MS = Number(process.env.CRUNCH_TEST_GM_BATCH_MS) > 0 ? Number(process.env.CRUNCH_TEST_GM_BATCH_MS) : 3000;
 // the done mark a ticked TODO item puts at the end of its session's title (todoUpdate), in the user's language; the
 // forms written before ("（済み）", "(済み)", "(done)" …) count as a mark too, so a title never gets two
@@ -213,6 +218,84 @@ export class GmHost {
     // notices kept from before a restart: read as usual once the sessions are loaded (an answered BOSS is dropped
     // then, stillWaits; a hold still holds them)
     if (this.inbox.items.some((q) => q.kind !== 'skill')) this.timer = setTimeout(() => this.deliver(), BATCH_MS);
+    // its timers (server/gm/timers.js): in the data folder beside gm.json, looked at every 30 s; each one that came
+    // goes into its inbox (fireTimers). timerClock: what a test moved their clock by (setState testClock). The first
+    // look comes once the sessions are loaded: a moment passed while the server was stopped comes then, once
+    this.timerClock = 0;
+    this.timers = new GmTimers(path.join(DATA_DIR, 'gm-timers.json'), {
+      now: () => Date.now() + this.timerClock,
+      onChange: () => {
+        const s = this.session;
+        if (s) this.store.broadcast(s);
+      },
+    });
+    this.flushTimers = () => this.timers.flush();
+    process.once('exit', this.flushTimers);
+    this.timerTick = setInterval(() => this.fireTimers(), TIMER_TICK_MS);
+    if (this.timerTick.unref) this.timerTick.unref();
+    const first = setTimeout(() => {
+      this.syncMorning();
+      this.fireTimers();
+    }, BATCH_MS);
+    if (first.unref) first.unref();
+  }
+
+  // ── its timers (server/gm/timers.js) ──
+  // the timers whose moment came → its inbox, one notice each (kind 'timer', its key: the timer and the moment). A
+  // schedule that came again while the last one still waits there (waking held) keeps only the newest. Not while
+  // GameMaster is not there or hidden: they wait
+  fireTimers() {
+    const gm = this.session;
+    if (!gm || this.data.shown === false) return 0;
+    let n = 0;
+    for (const { timer: t, due, late } of this.timers.due()) {
+      if (t.kind === 'schedule') this.inbox.drop((q) => q.kind === 'timer' && q.ref === t.id);
+      const s = t.sessionId ? this.store.sessions.get(t.sessionId) : null;
+      const item = this.addNotice({ kind: 'timer', ref: t.id, due, timerKind: t.kind, text: t.text, by: t.by, ...(t.every ? { every: t.every } : {}), ...(t.builtin ? { builtin: t.builtin } : {}), ...(t.todoId ? { todoId: t.todoId } : {}), ...(s ? { id: s.id, seq: s.seq, title: short(s.title, 40) } : {}), late: Math.floor(late / 60000) });
+      if (item) n++;
+    }
+    return n;
+  }
+
+  // the morning summary (D5): when it is on, one schedule (builtin 'morning', not counted in the limit) every day at
+  // data.morning.at; off, none
+  syncMorning() {
+    const have = this.timers.items.filter((x) => x.builtin === 'morning');
+    const want = this.data.morning && this.data.morning.on;
+    if (want && !have.length) this.timers.add({ every: `daily ${this.data.morning.at || '08:00'}`, text: 'the morning summary', by: 'user', builtin: 'morning' });
+    if (!want) for (const x of have) this.timers.remove(x.id);
+  }
+
+  // PATCH /api/gm { morning: { on } }
+  setMorning(body = {}) {
+    if (typeof body.on !== 'boolean') return;
+    this.data.morning = { ...DEFAULT.morning, ...(this.data.morning || {}), on: body.on };
+    this.save();
+    this.syncMorning();
+  }
+
+  // a TODO item's time (the user's ⏰ on the page: PATCH /api/gm/todo/:id { at }): one follow-up for it (a new time
+  // replaces the old one; null takes it off). at: ms, or "YYYY-MM-DD HH:MM" / "HH:MM". → the timer, or null
+  todoTimer(x, at) {
+    for (const t of this.timers.items.filter((y) => y.todoId === x.id && !y.builtin)) this.timers.remove(t.id);
+    if (at == null || at === '') return null;
+    return this.timers.add({ at, text: x.text, todoId: x.id, ...(x.sessionId ? { sessionId: x.sessionId } : {}), by: 'user' });
+  }
+
+  // the page's × on a timer (DELETE /api/gm/timers/:id) → { status, json }. The morning summary's: its setting goes off
+  timerCall(method, id) {
+    if (method === 'GET' && !id) return { status: 200, json: { timers: this.timers.view() } };
+    if (method !== 'DELETE' || !id) return { status: 405, json: { error: 'method not allowed' } };
+    const t = this.timers.get(id);
+    if (!t) return { status: 404, json: { error: 'no such timer' } };
+    if (t.builtin === 'morning') this.setMorning({ on: false });
+    else this.timers.remove(id);
+    return { status: 200, json: { ok: true, timers: this.timers.view() } };
+  }
+
+  // a TODO item ticked or removed: its time goes with it
+  dropTodoTimers(id) {
+    for (const t of this.timers.items.filter((y) => y.todoId === id)) this.timers.remove(t.id);
   }
 
   // the notices not yet told (its inbox's events; read only: they change through the inbox)
@@ -281,11 +364,27 @@ export class GmHost {
   todoCall(method, id, body, lang = null) {
     if (method === 'GET' && !id) return { status: 200, json: { todo: this.todo.view() } };
     if (!id) return { status: 404, json: { error: 'no such TODO item' } };
-    if (method === 'DELETE') return this.todo.remove(id) ? { status: 200, json: { ok: true, todo: this.todo.view() } } : { status: 404, json: { error: 'no such TODO item' } };
+    if (method === 'DELETE') {
+      if (!this.todo.remove(id)) return { status: 404, json: { error: 'no such TODO item' } };
+      this.dropTodoTimers(id);
+      return { status: 200, json: { ok: true, todo: this.todo.view() } };
+    }
     if (method === 'PATCH') {
       // (the page ticks or unticks, or puts a "working" item back; the words are GameMaster's)
       const b = body || {};
       if (lang) this.noteLang(lang);
+      // its time (the ⏰ of an open item): a follow-up timer that wakes GameMaster then about it; null: none
+      if (Object.prototype.hasOwnProperty.call(b, 'at')) {
+        const x = this.todo.get(id);
+        if (!x) return { status: 404, json: { error: 'no such TODO item' } };
+        if (x.done) return { status: 409, json: { error: msg(lang || this.lang(), 'err.gm.timer.done') } };
+        try {
+          const timer = this.todoTimer(x, b.at);
+          return { status: 200, json: { ok: true, item: { ...x }, timer, todo: this.todo.view(), timers: this.timers.view() } };
+        } catch (err) {
+          return { status: 400, json: { error: msg(lang || this.lang(), /timers already/.test(err.message) ? 'err.gm.timer.limit' : 'err.gm.timer.bad') } };
+        }
+      }
       const x = this.todoUpdate(id, { ...(b.working != null ? { working: !!b.working } : {}), ...(b.done != null || b.working == null ? { done: !!b.done } : {}) });
       return x ? { status: 200, json: { ok: true, item: x, todo: this.todo.view() } } : { status: 404, json: { error: 'no such TODO item' } };
     }
@@ -305,31 +404,56 @@ export class GmHost {
     return this.data.uiLang === 'en' ? 'en' : 'ja';
   }
 
-  // a TODO item changed, by the page or by todo_update → the item, or null. Ticked (done false → true): its session's
-  // title gets the done mark at its end, unless another item tied to that session is still open or the title has a
-  // mark already. Unticked (true → false): the mark comes off. A new task needs a new title (session_send), so the
-  // mark does not stay past the work it marks
-  todoUpdate(id, body) {
-    const before = this.todo.get(id);
-    const was = before ? !!before.done : null;
-    const x = this.todo.update(id, body);
-    if (x && was !== null && x.done !== was && x.sessionId) this.markDone(x.sessionId, x.done);
+  // a session's title without the done mark (what its work is called)
+  bareTitle(sessionId) {
+    const s = sessionId ? this.store.sessions.get(sessionId) : null;
+    return s ? String(s.title || '').replace(DONE_TAIL, '').trim() : '';
+  }
+
+  // a TODO item added (todo_add): tied to a session, it keeps the session's title then (tiedTitle), and an open item
+  // tied to it takes the done mark off that session (its work is not done)
+  todoAdd(body) {
+    const x = this.todo.add({ ...body, tiedTitle: body.sessionId ? this.bareTitle(body.sessionId) : null });
+    if (x.sessionId) this.markDone(x.sessionId, false);
     return x;
   }
 
-  markDone(sessionId, done) {
+  // a TODO item changed, by the page or by todo_update → the item, or null.
+  //   Tied to a session (sessionId): it keeps the session's title then (tiedTitle); an open item tied to it takes the
+  //   done mark off that session.
+  //   Ticked (done false → true): its session's title gets the done mark at its end, unless another item tied to that
+  //   session is still open, the title has a mark already, or the session was given another work since the item was
+  //   tied (its title is not the one the item kept: a new task needs a new title, session_send). Unticked (true →
+  //   false): the mark comes off, for that same work only
+  todoUpdate(id, body) {
+    const before = this.todo.get(id);
+    const was = before ? !!before.done : null;
+    const tie = body && body.sessionId ? { tiedTitle: this.bareTitle(body.sessionId) } : {};
+    const x = this.todo.update(id, { ...body, ...tie });
+    if (!x) return x;
+    if (x.done) this.dropTodoTimers(x.id); // (ticked: its time goes with it)
+    if (body && body.sessionId && !x.done) this.markDone(x.sessionId, false, x);
+    else if (was !== null && x.done !== was && x.sessionId) this.markDone(x.sessionId, x.done, x);
+    return x;
+  }
+
+  // item: the TODO item ticked or unticked (its tiedTitle: the work it was tied to)
+  markDone(sessionId, done, item = null) {
     const s = this.store.sessions.get(sessionId);
     if (!s || s.kind === 'gm') return;
     const title = String(s.title || '');
+    // (another work since the item was tied: its title is not the one the item kept; an item from before tiedTitle
+    // was kept counts as the same work)
+    const sameWork = !item || !item.tiedTitle || title.replace(DONE_TAIL, '').trim() === item.tiedTitle;
     let next = null;
     if (done) {
-      if (DONE_TAIL.test(title) || this.todo.items.some((t) => t.sessionId === sessionId && !t.done)) return;
+      if (!sameWork || DONE_TAIL.test(title) || this.todo.items.some((t) => t.sessionId === sessionId && !t.done)) return;
       const mark = DONE_MARK[this.lang()];
       // (titles are 40 characters at most: a long one is cut so the mark still shows)
       const room = TITLE_MAX - mark.length - 1;
       next = `${title.length > room ? `${title.slice(0, room - 1)}…` : title} ${mark}`;
     } else {
-      if (!DONE_TAIL.test(title)) return;
+      if (!DONE_TAIL.test(title) || !sameWork) return;
       next = title.replace(DONE_TAIL, '').trim();
     }
     if (!next || next === title) return;
@@ -343,9 +467,9 @@ export class GmHost {
   load() {
     try {
       const d = JSON.parse(fs.readFileSync(FILE(), 'utf8'));
-      return { ...DEFAULT, ...d, wake: { ...DEFAULT.wake, ...(d.wake || {}) }, ci: { on: !!(d.ci && d.ci.on) }, watch: Array.isArray(d.watch) ? d.watch.filter((x) => typeof x === 'string') : [] };
+      return { ...DEFAULT, ...d, wake: { ...DEFAULT.wake, ...(d.wake || {}) }, ci: { on: !!(d.ci && d.ci.on) }, morning: { ...DEFAULT.morning, on: !!(d.morning && d.morning.on) }, watch: Array.isArray(d.watch) ? d.watch.filter((x) => typeof x === 'string') : [] };
     } catch {
-      return { ...DEFAULT, wake: { ...DEFAULT.wake }, ci: { ...DEFAULT.ci }, watch: [] };
+      return { ...DEFAULT, wake: { ...DEFAULT.wake }, ci: { ...DEFAULT.ci }, morning: { ...DEFAULT.morning }, watch: [] };
     }
   }
 
@@ -373,7 +497,8 @@ export class GmHost {
     const s = this.session;
     // (todo: its TODO's items, for the TODO tab of its page: web/js/gm-todo.js)
     // (ci: CI after a push, on or off, why it could not be turned on, the commits it watches: server/gm/ci.js)
-    return { exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, badge: this.queue.filter((q) => q.kind !== 'boss' && q.kind !== 'skill').length, held: this.held, heldPct: this.held === 'usage' ? this.heldPct : null, wakes: this.queue.some((q) => q.kind !== 'skill'), todo: this.todo ? this.todo.view() : [], ci: { on: !!(this.data.ci && this.data.ci.on), ...(this.ciReason ? { reason: this.ciReason } : {}), watches: this.ci ? this.ci.view() : [] } };
+    // (timers: its timers, the TODO's "Scheduled"; morning: the morning summary on or off, and its time)
+    return { timers: this.timers ? this.timers.view() : [], morning: { on: !!(this.data.morning && this.data.morning.on), at: (this.data.morning && this.data.morning.at) || '08:00' }, exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, badge: this.queue.filter((q) => q.kind !== 'boss' && q.kind !== 'skill').length, held: this.held, heldPct: this.held === 'usage' ? this.heldPct : null, wakes: this.queue.some((q) => q.kind !== 'skill'), todo: this.todo ? this.todo.view() : [], ci: { on: !!(this.data.ci && this.data.ci.on), ...(this.ciReason ? { reason: this.ciReason } : {}), watches: this.ci ? this.ci.view() : [] } };
   }
 
   // a waiting item a notice tells of still waits (answered elsewhere before GameMaster read it: it is not told)
@@ -438,7 +563,7 @@ export class GmHost {
     return s;
   }
 
-  // PATCH /api/gm { shown?, wake?: { on?, max?, overUsage? } }
+  // PATCH /api/gm { shown?, wake?: { on?, max?, overUsage? }, morning?: { on } }
   setState(body = {}) {
     // tests only: act as if GameMaster's model were near its plan's limit (a number: at that %)
     if (body.testNear !== undefined && process.env.CRUNCH_TEST_HOOKS === '1') this.testNear = Number.isFinite(body.testNear) ? body.testNear : body.testNear === true;
@@ -457,8 +582,15 @@ export class GmHost {
         this.data.wake.max = n;
       }
     }
+    // morning: { on } the morning summary (D5)
+    if (body.morning && typeof body.morning === 'object') this.setMorning(body.morning);
     this.save();
     if (testNotice) this.addNotice(testNotice);
+    // tests only: its timers' clock moved on by testClock ms (a moment comes without waiting for it), and looked at now
+    if (Number.isFinite(body.testClock) && process.env.CRUNCH_TEST_HOOKS === '1') {
+      this.timerClock += body.testClock;
+      this.fireTimers();
+    }
     if (this.data.wake.on) {
       this.held = null;
       this.deliver();

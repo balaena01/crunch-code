@@ -76,6 +76,10 @@ export const DEFS = [
   { name: 'todo_list', level: 'read', description: "Your TODO, the one list of what is left, shown to the user beside your chat: later (things put off: \"tomorrow\", \"after the restart\", \"next version\") and ask (questions you asked the user and wait on). Each: id, kind, text, session, done. The open ones first. (What the sessions wait for and what runs are shown there too, read from the sessions: you do not write those.)", properties: {} },
   { name: 'todo_add', level: 'read', description: 'Add an item to your TODO: kind later (something put off; say what, for which session or folder, and when) or ask (a question you asked the user and wait on). session: the session it is about, if any (the user can press the item to go there).', properties: { kind: { type: 'string', enum: ['later', 'ask'] }, text: { type: 'string', description: 'One line, up to 300 characters.' }, session: { type: 'string', description: 'A session id or "#3" (optional).' } }, required: ['kind', 'text'] },
   { name: 'todo_update', level: 'read', description: 'Change one TODO item: done true when it is done or answered (the user can tick it too), done false to open it again; working true when its work has started ("working" on the user\'s screen; an item the user sent you as a tag is marked so already), false to put it back; session: the session doing it ("#34"; the user can open it from the item; "" unties it); new text; or remove true to take it off.', properties: { id: { type: 'string', description: 'The item id from todo_list or todo_add.' }, done: { type: 'boolean' }, working: { type: 'boolean' }, session: { type: 'string', description: 'The session doing it ("#34" or its id); "" unties it.' }, text: str, remove: { type: 'boolean' } }, required: ['id'] },
+  // its timers (server/gm/timers.js): a moment that wakes it (a notice "a timer you set"), kept across a restart
+  { name: 'timer_add', level: 'read', description: 'Set a timer: at its moment Crunch Code wakes you with a notice that says its text (as any notice: a held wake holds it too). A follow-up comes once: in (minutes, 1 at least) or at ("HH:MM": today, or tomorrow once that time has passed; or "YYYY-MM-DD HH:MM"). A schedule comes again and again: every "daily HH:MM", "weekdays HH:MM", "weekly <mon..sun> HH:MM", "hourly" or "every <N>h" (once an hour at most) — set one only when the user asks for it. text: what to do then, for yourself ("look at the CI of #3", "does #5 still wait for its BOSS? boss_list"). session / todo: what it is about, if anything. 20 timers at most (the user\'s limit). Times are this PC\'s.', properties: { in: { type: 'number', description: 'Minutes from now (a follow-up).' }, at: { type: 'string', description: '"HH:MM" or "YYYY-MM-DD HH:MM" (a follow-up).' }, every: { type: 'string', description: 'A schedule: "daily 08:00", "weekdays 09:00", "weekly mon 09:00", "hourly", "every 2h".' }, text: str, session: { type: 'string', description: 'The session it is about ("#34" or its id).' }, todo: { type: 'string', description: 'The TODO item it is about (its id).' } }, required: ['text'] },
+  { name: 'timer_list', level: 'read', description: 'Your timers, the soonest first: id, kind (followup, schedule), when it comes next (at, this PC\'s time), every (a schedule), text, session, todo, by (you, or the user: a time the user put on a TODO item, the morning summary).', properties: {} },
+  { name: 'timer_remove', level: 'read', description: 'Take a timer off (its id from timer_list or timer_add): one no longer needed. The morning summary is the user\'s setting: it is not taken off here.', properties: { id: { type: 'string', description: 'The timer id ("tm…").' } }, required: ['id'] },
   { name: 'workflows_list', level: 'read', description: "The saved workflows a PARTY can follow in one of the user's folders: fixed phases of tasks, with {{objective}} replaced by your task. Each: id (for session_send's party.workflow), title, description, where it is kept (global: for every folder, in the user's data folder; project: in that folder's repository, .crunch-code/workflows/*.json, read only), its phases with the type and title of each task. A project workflow works only for a session in that folder's repository. Without folder: the user's default folder.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." } } },
   // CI after a push (server/gm/ci.js): only while the user has it on (GameMaster's menu)
   { name: 'ci_watch', level: 'read', description: "Watch one commit's CI (GitHub Actions) in one of the user's folders, through the user's gh: you get a notice when its runs end (success; failure with the failed jobs and the end of their log; cancelled). Pushes by you and your sessions are watched by themselves: use it for a commit pushed another way. Only while the user has \"CI after a push\" on in your menu; GitHub only. sha: the commit (default: the folder's HEAD).", properties: { folder: { type: 'string', description: "One of the user's folders (path or name; default: the user's default folder)." }, sha: str } },
@@ -244,6 +248,16 @@ export function handlers(deps) {
   const ok = (value, summary = 'done') => ({ ok: true, summary, output: typeof value === 'string' ? value : JSON.stringify(value) });
   const fail = (output, summary = 'refused') => ({ ok: false, summary, output });
   const data = (value, session = '') => wrapData(typeof value === 'string' ? value : JSON.stringify(value), { session, secrets: secrets() });
+  // a timer as the model reads it: its moment in this PC's time, the session by its number, who set it
+  const localTime = (ms) => {
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+  const timerView = (t) => {
+    const s = t.sessionId ? store.sessions.get(t.sessionId) : null;
+    return { id: t.id, kind: t.kind, at: localTime(t.at), ...(t.every ? { every: t.every } : {}), text: t.text, ...(s ? { session: `#${s.seq}` } : {}), ...(t.todoId ? { todo: t.todoId } : {}), by: t.builtin === 'morning' ? 'the user (the morning summary)' : t.by === 'user' ? 'the user' : 'you' };
+  };
   // "#3", "3" or an id → the session; GameMaster itself and the unknown are refused
   const find = (ref, { forWork = false } = {}) => {
     const r = String(ref == null ? '' : ref).trim();
@@ -975,7 +989,8 @@ export function handlers(deps) {
         sessionId = f.s.id;
       }
       try {
-        const x = host.todo.add({ kind: String(a.kind || ''), text: a.text, sessionId });
+        // (host.todoAdd: tied to a session, the item keeps its title; an open item tied takes the done mark off)
+        const x = host.todoAdd ? host.todoAdd({ kind: String(a.kind || ''), text: a.text, sessionId }) : host.todo.add({ kind: String(a.kind || ''), text: a.text, sessionId });
         return ok({ id: x.id, kind: x.kind, text: x.text }, `${x.kind} added`);
       } catch (err) {
         return fail(err.message);
@@ -988,6 +1003,7 @@ export function handlers(deps) {
       if (!host.todo.get(id)) return fail(`No TODO item "${short(id, 20)}". Read todo_list for the ids.`);
       if (a.remove === true) {
         host.todo.remove(id);
+        if (host.dropTodoTimers) host.dropTodoTimers(id); // (its time goes with it)
         return ok({ id, removed: true }, 'removed');
       }
       // session: the session doing it ("#34"; "" unties it); working: true "working", false back to open
@@ -1008,6 +1024,45 @@ export function handlers(deps) {
       } catch (err) {
         return fail(err.message);
       }
+    },
+
+    // ── its timers (server/gm/timers.js; host.js fireTimers puts each one that came into its inbox) ──
+    timer_add: async (a = {}) => {
+      if (!host.timers) return fail('Timers are not available here.');
+      let sessionId = null;
+      if (a.session != null && String(a.session).trim()) {
+        const f = find(a.session);
+        if (f.err) return fail(f.err);
+        sessionId = f.s.id;
+      }
+      let todoId = null;
+      if (a.todo != null && String(a.todo).trim()) {
+        const x = host.todo && host.todo.get(String(a.todo).trim());
+        if (!x) return fail(`No TODO item "${short(a.todo, 20)}". Read todo_list for the ids.`);
+        todoId = x.id;
+      }
+      try {
+        const t = host.timers.add({ in: a.in, at: a.at, every: a.every, text: a.text, sessionId, todoId, by: 'gm' });
+        return ok(timerView(t), `timer ${t.id} at ${localTime(t.at)}`);
+      } catch (err) {
+        return fail(err.message);
+      }
+    },
+
+    timer_list: async () => {
+      if (!host.timers) return fail('Timers are not available here.');
+      const list = host.timers.view().map(timerView);
+      return ok(list.length ? data(list) : 'No timers.', `${list.length} timer${list.length === 1 ? '' : 's'}`);
+    },
+
+    timer_remove: async (a = {}) => {
+      if (!host.timers) return fail('Timers are not available here.');
+      const id = String(a.id || '').trim();
+      const t = host.timers.get(id);
+      if (!t) return fail(`No timer "${short(id, 20)}". Read timer_list for the ids.`);
+      if (t.builtin) return fail('This is the morning summary, the user\'s setting (GameMaster\'s menu): tell the user how to turn it off instead.');
+      host.timers.remove(id);
+      return ok({ id, removed: true }, 'removed');
     },
 
     // one more of the user's folders (OPTIONS → FOLDERS), the same way the user adds one (settings.addWorkspace; the

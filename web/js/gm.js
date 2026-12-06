@@ -126,6 +126,12 @@ export class GmUi {
       // CI after a push (server/gm/ci.js): off at first; without gh (or logged out) it says why and stays off
       const ci = (g.gm && g.gm.ci) || { on: false };
       item(`${t(ci.on ? 'gmaster.menu.ciOn' : 'gmaster.menu.ciOff')}${!ci.on && ci.reason ? ` ${t(`gmaster.menu.ciWhy.${ci.reason === 'notLoggedIn' ? 'notLoggedIn' : 'notInstalled'}`)}` : ''}`, () => this.setCi(!ci.on));
+      // the morning summary (server/gm/host.js setMorning): a schedule every day at its time; off at first
+      const morning = (g.gm && g.gm.morning) || { on: false, at: '08:00' };
+      item(t(morning.on ? 'gmaster.menu.morningOn' : 'gmaster.menu.morningOff', { at: morning.at || '08:00' }), async () => {
+        this.upsert(await api('PATCH', '/api/gm', { morning: { on: !morning.on } }));
+        if (!morning.on) this.toast(t('gmaster.menu.morningOnDone', { at: morning.at || '08:00' }), this.colors.mint);
+      });
       item(t('gmaster.menu.reset'), async () => {
         this.upsert(await api('POST', '/api/gm/reset', {}));
         this.toast(t('gmaster.menu.resetDone'), this.colors.mint);
@@ -188,12 +194,14 @@ export function noticeLine(x) {
     if (sub === 'failure' && Array.isArray(x.jobs) && x.jobs.length) line += t('gmaster.n.ci.jobs', { list: x.jobs.join(', ') });
   } else if (x.k === 'held') line = t('gmaster.n.held', v);
   else if (x.k === 'skill') line = t('gmaster.n.skill', v);
+  // a timer that came (server/gm/timers.js): GameMaster's own, a time you set on a TODO item, the morning summary
+  else if (x.k === 'timer') line = `${t(`gmaster.n.timer.${['user', 'morning'].includes(x.sub) ? x.sub : 'gm'}`, v)}${x.late ? t('gmaster.n.timer.late', { n: x.late }) : ''}`;
   return line;
 }
 export const noticeLines = (items) => (Array.isArray(items) ? items.map(noticeLine).filter(Boolean) : []);
 
 // a GameMaster tool's LOG line: what it did, in a few words ("指示を送った · #3")
-export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'boss_note', 'files_changed', 'commit_plan', 'workflows_list', 'party_read', 'party_cancel_task', 'ci_watch', 'folder_add', 'todo_list', 'todo_add', 'todo_update', 'server_restart', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image', 'character_create', 'character_set', 'character_run']);
+export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'boss_note', 'files_changed', 'commit_plan', 'workflows_list', 'party_read', 'party_cancel_task', 'ci_watch', 'folder_add', 'todo_list', 'todo_add', 'todo_update', 'timer_add', 'timer_list', 'timer_remove', 'server_restart', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image', 'character_create', 'character_set', 'character_run']);
 export function gmToolLabel(name, args) {
   if (!GM_TOOLS.has(name)) return null;
   let a = {};

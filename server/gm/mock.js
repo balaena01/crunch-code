@@ -30,6 +30,8 @@
 //   [gm-todo-add]      todo_add kind=<later|ask> text="…" (session=<#n>); [gm-todo-list] todo_list;
 //   [gm-todo-done:<id>] todo_update done; [gm-todo-remove:<id>] todo_update remove;
 //   [gm-todo-tie:<id>:<n>] todo_update working, with session #n
+//   [gm-timer-add]     timer_add in=<minutes> | at="…" | every="…", text="…" (session=<#n>, todo=<id>);
+//   [gm-timer-list] timer_list; [gm-timer-remove:<id>] timer_remove
 //   [gm-folder-add]    folder_add of each path=<path> in the prompt; with "make", then a session_create there
 //                      (title "in the new folder")
 //   [gm-party]         a PARTY: with "list", workflows_list first (folder=<path>); then a session "party child"
@@ -93,7 +95,7 @@ export async function runMockGm({ prompt, tools, emit, signal, instructions = ''
   if (!said) emit({ type: 'text.delta', text: 'GameMaster (mock). ' });
   const mark = (re) => re.exec(prompt);
   // (held notices ride in front of the user's next prompt: its TODO and folder marks still act, as a model would)
-  if (notice && !/\[gm-(todo-|folder-add|send:|party\]|party-read:|detail:|cancel:|ci-watch\])/.test(prompt)) {
+  if (notice && !/\[gm-(todo-|timer-|folder-add|send:|party\]|party-read:|detail:|cancel:|ci-watch\])/.test(prompt)) {
     for (const m of prompt.matchAll(/session_read (\S+?)\./g)) await call('session_read', { id: m[1] });
     // a PARTY's problem: party_read once a session
     for (const id of new Set([...prompt.matchAll(/party_read (\S+?);/g)].map((m) => m[1]))) await call('party_read', { id });
@@ -170,6 +172,14 @@ export async function runMockGm({ prompt, tools, emit, signal, instructions = ''
   } else if (mark(/\[gm-todo-tie:(t[0-9a-f]{6}):(\d+)\]/)) {
     const m = mark(/\[gm-todo-tie:(t[0-9a-f]{6}):(\d+)\]/);
     await call('todo_update', { id: m[1], session: `#${m[2]}`, working: true });
+  } else if (mark(/\[gm-timer-add\]/)) {
+    const arg = (k) => (prompt.match(new RegExp(`\\b${k}="([^"]{1,300})"`)) || prompt.match(new RegExp(`\\b${k}=([^\\s"]+)`)) || [])[1];
+    const inMin = arg('in');
+    await call('timer_add', { ...(inMin != null ? { in: Number(inMin) } : {}), ...(arg('at') ? { at: arg('at') } : {}), ...(arg('every') ? { every: arg('every') } : {}), text: arg('text') || 'look again', ...(arg('session') ? { session: arg('session') } : {}), ...(arg('todo') ? { todo: arg('todo') } : {}) });
+  } else if (mark(/\[gm-timer-list\]/)) {
+    await call('timer_list');
+  } else if (mark(/\[gm-timer-remove:(tm[0-9a-f]{6})\]/)) {
+    await call('timer_remove', { id: mark(/\[gm-timer-remove:(tm[0-9a-f]{6})\]/)[1] });
   } else if (mark(/\[gm-folder-add\]/)) {
     const paths = [...prompt.matchAll(/\bpath=(\S+)/g)].map((m) => m[1]);
     for (const p of paths) await call('folder_add', { path: p });
