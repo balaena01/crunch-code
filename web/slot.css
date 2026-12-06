@@ -43,13 +43,30 @@
 .sl-sym { display: grid; place-items: center; }
 .sl-cell .ic, .sl-scell .ic { width: calc(var(--cell) * 0.62); height: calc(var(--cell) * 0.62); }
 /* the symbols' colours: the screen's colour stage */
-:is(.sl-cell, .sl-scell)[data-sym="semi"] { color: var(--ink); }
-:is(.sl-cell, .sl-scell)[data-sym="brace"] { color: var(--cyan); }
-:is(.sl-cell, .sl-scell)[data-sym="coffee"] { color: var(--orange); }
-:is(.sl-cell, .sl-scell)[data-sym="star"] { color: var(--lemon); }
-:is(.sl-cell, .sl-scell)[data-sym="chip"] { color: var(--mint); }
-:is(.sl-cell, .sl-scell)[data-sym="crown"] { color: var(--gold); }
-:is(.sl-cell, .sl-scell)[data-sym="rocket"] { color: var(--pink); }
+:is(.sl-cell, .sl-scell, .sl-symmark)[data-sym="semi"] { color: var(--ink); }
+:is(.sl-cell, .sl-scell, .sl-symmark)[data-sym="brace"] { color: var(--cyan); }
+:is(.sl-cell, .sl-scell, .sl-symmark)[data-sym="coffee"] { color: var(--orange); }
+:is(.sl-cell, .sl-scell, .sl-symmark)[data-sym="star"] { color: var(--lemon); }
+:is(.sl-cell, .sl-scell, .sl-symmark)[data-sym="chip"] { color: var(--mint); }
+:is(.sl-cell, .sl-scell, .sl-symmark)[data-sym="crown"] { color: var(--gold); }
+:is(.sl-cell, .sl-scell, .sl-symmark)[data-sym="rocket"] { color: var(--pink); }
+/* a symbol inside a line of text (the dealer's favourite, RECORDS' release notes) */
+.sl-symmark { display: inline-flex; vertical-align: -0.2em; }
+.sl-symmark .ic { width: 1.25em; height: 1.25em; }
+/* the dealer's favourite symbol: a line in the lobby, FAV in the quota's top line during a run */
+.sl-favline { display: flex; align-items: center; gap: 5px; margin-bottom: 3px; font-size: 11.5px; line-height: 1.4; color: var(--ink); }
+.sl-favline:empty { display: none; }
+.sl-fav { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; font: 10px var(--display); letter-spacing: 0.04em; color: var(--dim); cursor: help; }
+.sl-fav .sl-symmark .ic { width: 13px; height: 13px; }
+
+/* RECORDS → STATS: SHIP IT's release notes (records-panel.js; .shop-stats lays out its own rows as a grid) */
+#rec-stats .rec-notes { grid-column: 1 / -1; margin-top: 8px; }
+#rec-stats .rec-notes h4 { margin: 0 0 4px; font: 400 11px var(--display); letter-spacing: 0.06em; color: var(--lemon); }
+#rec-stats .rec-notes p { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 4px 0; border-bottom: 1px dashed var(--line); overflow-wrap: anywhere; }
+#rec-stats .rn-top b { color: var(--lemon); font-weight: 400; font-family: var(--display); }
+#rec-stats .rn-top, #rec-stats .rn-nums { color: var(--dim); }
+#rec-stats .rn-build { color: var(--ink); }
+#rec-stats .rn-empty { color: var(--dim); }
 /* the reel turning: the cells wait under a strip of symbols that runs down, round and round (twice the symbols,
    moved by half its height) */
 .sl-col.rolling .sl-cell { visibility: hidden; }

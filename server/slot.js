@@ -75,7 +75,9 @@ export const SPINS = 5; // spins in a round (OVERTIME adds)
 export const ROUNDS = 3; // rounds in a sprint
 export const SPRINTS = 4; // sprints in a run (the 4th release is v1.0)
 export const SLOTS = 5; // patches held at once (a patch held again goes up a level instead)
-export const QUOTAS = [200, 700, 2200, 5000]; // PT a sprint must reach (scripts/slot-sim.mjs checks the balance)
+// PT a sprint must reach (scripts/slot-sim.mjs checks the balance). Raised from [200, 700, 2200, 5000] with the dealer's
+// favourite symbol (2026-12-06): with くじら's COFFEE the bots come out where they were without one
+export const QUOTAS = [200, 760, 2450, 5600];
 export const VERSIONS = ['v0.1', 'v0.2', 'v0.3', 'v1.0'];
 export const BUG_RATES = [0.02, 0.04, 0.06, 0.08]; // the chance of a BUG on each cell, by sprint
 export const RETURNS = [0, 0.5, 1, 2, 4]; // the bet comes back × this, by the number of releases
@@ -125,9 +127,30 @@ export function seeded(seed) {
   };
 }
 
+// ── the dealer's favourite symbol ────────────────────────────────────────
+// Each dealer (the mascot picked in GUILD → CHARACTERS) has one favourite symbol: its value is FAVORITE_BONUS more for
+// the whole run (the run keeps the one it started with). The built-in characters' are chosen for them; a character
+// made in the studio gets one from its id (FNV-1a of the id, the same symbol every time). web/js/slot.js works it out
+// the same way to show it before a run starts
+export const FAVORITES = {
+  kujira: 'coffee', // 夜汐くじら: sleepy-eyed, broadcasting through the night from the deep sea
+  elena: 'chip', // エレナ: gears and machine parts on her arm
+};
+export const FAVORITE_BONUS = 1;
+const CHARACTER_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+export function favoriteOf(mascot) {
+  const id = typeof mascot === 'string' ? mascot : '';
+  if (!CHARACTER_ID.test(id)) return null;
+  if (Object.prototype.hasOwnProperty.call(FAVORITES, id)) return FAVORITES[id];
+  let h = 0x811c9dc5;
+  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 0x01000193) >>> 0;
+  return SYMBOLS[h % SYMBOLS.length].id;
+}
+
 // ── what the patches add up to ───────────────────────────────────────────
-// patches: [{ id, lv }]. ci: the quarter steps CI PIPELINE has added so far (run.ci)
-export function buildOf(patches = [], ci = 0) {
+// patches: [{ id, lv }]. ci: the quarter steps CI PIPELINE has added so far (run.ci). fav: the dealer's favourite
+// symbol (its value + FAVORITE_BONUS), or none
+export function buildOf(patches = [], ci = 0, fav = null) {
   const B = {
     symAdd: SYMBOLS.map(() => 0),
     symMul: SYMBOLS.map(() => 1),
@@ -159,6 +182,7 @@ export function buildOf(patches = [], ci = 0) {
     }
   }
   if (ci > 0) for (const k of KIND_IDS) B.patMul[k] += ci / 4;
+  if (fav && SYM[fav] !== undefined) B.symAdd[SYM[fav]] += FAVORITE_BONUS;
   return B;
 }
 
@@ -308,12 +332,15 @@ export class SlotError extends Error {
   }
 }
 
-// a new run (the bet is already taken by server/casino.js). → the run as kept in progress.json (casino.slot)
-export function newRun({ id, bet, rand, now = 0 }) {
+// a new run (the bet is already taken by server/casino.js). mascot: the dealer it starts with (its favourite symbol is
+// kept as `fav` for the whole run). → the run as kept in progress.json (casino.slot)
+export function newRun({ id, bet, rand, now = 0, mascot = null }) {
   return {
     id,
     step: 1,
     bet,
+    mascot: typeof mascot === 'string' && CHARACTER_ID.test(mascot) ? mascot : null,
+    fav: favoriteOf(mascot),
     phase: 'kickoff',
     sprint: 1,
     round: 1,
@@ -344,7 +371,7 @@ function finish(S, why) {
 
 // the last spin of a round: TICKET, CI PIPELINE, and the shop — or, after the third round, the deadline
 function endRound(S, rand) {
-  const B = buildOf(S.patches, S.ci);
+  const B = buildOf(S.patches, S.ci, S.fav);
   S.tickets += TICKETS.round;
   S.ci += B.ciStep;
   if (S.round < ROUNDS) {
@@ -390,12 +417,12 @@ export function move(S, action, body = {}, rand) {
     S.patches.push({ id, lv: 1 });
     S.offers = null;
     S.phase = 'spin';
-    S.spins = buildOf(S.patches, S.ci).spins;
+    S.spins = buildOf(S.patches, S.ci, S.fav).spins;
     return null;
   }
   if (action === 'spin') {
     if (phase !== 'spin' || S.spin >= S.spins) throw new SlotError(409, 'changed');
-    const r = spin(buildOf(S.patches, S.ci), S.sprint, rand);
+    const r = spin(buildOf(S.patches, S.ci, S.fav), S.sprint, rand);
     S.last = r;
     S.pt += r.total;
     S.spin++;
@@ -441,7 +468,7 @@ export function move(S, action, body = {}, rand) {
       S.pt = 0;
     } else S.round++;
     S.spin = 0;
-    S.spins = buildOf(S.patches, S.ci).spins;
+    S.spins = buildOf(S.patches, S.ci, S.fav).spins;
     S.offers = null;
     S.release = null;
     S.phase = 'spin';
@@ -467,13 +494,15 @@ export const RULES = {
   bugRates: BUG_RATES,
   returns: RETURNS,
   tickets: TICKETS,
+  favorites: FAVORITES,
+  favoriteBonus: FAVORITE_BONUS,
 };
 
 // a run as the page gets it: the run itself (nothing in it is secret: no draw is made before its press) and what
 // follows from it (the quota, luck, the BUG chance, what LEAVE would bring back)
 export function viewRun(S) {
   if (!S || typeof S !== 'object') return null;
-  const B = buildOf(S.patches, S.ci);
+  const B = buildOf(S.patches, S.ci, S.fav);
   const sprint = Math.min(SPRINTS, S.sprint);
   return {
     id: S.id,
@@ -494,6 +523,8 @@ export function viewRun(S) {
     returnNow: returnOf(S.released),
     owedNow: owedOf(S.bet, S.released),
     patches: S.patches.map((p) => ({ id: p.id, lv: p.lv, rarity: PATCH[p.id] ? PATCH[p.id].rarity : null })),
+    mascot: S.mascot || null,
+    fav: S.fav || null,
     luck: B.luck,
     bugRate: bugRateOf(sprint, B),
     ciBonus: S.ci / 4,

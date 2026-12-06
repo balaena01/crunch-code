@@ -372,6 +372,14 @@ export const GOALS = [
   // DOUBLE UP (the idle ARENA's game, server/casino.js): wins in a row. Not a battle record: the game sends it
   // (server/progress.js casinoRecord)
   { id: 'doubleUp', table: [5, 7, 10, 15], after: (v) => v + 5 },
+  // SHIP IT (the idle ARENA's slot game, server/casino.js), sent the same way: the most releases in one run (4 is v1.0:
+  // no step after it), the runs that reached v1.0, the most PT in one spin. From scripts/slot-sim.mjs (2026-12-06,
+  // くじら's COFFEE): a greedy player releases v0.1 in 96 % of its runs, v0.2 73 %, v0.3 20 %, v1.0 5 % (a random one
+  // under 1 %); the biggest spin of a run is 300 PT at the median for a random player, 520 for a greedy one, 5,400 at
+  // the greedy 99th percentile
+  { id: 'slotBest', table: [1, 2, 3, 4], after: () => Infinity },
+  { id: 'slotShips', table: [1, 2, 3, 5, 10], after: (v) => v + 5 },
+  { id: 'slotSpin', table: [300, 1000, 2500, 5000, 10000], after: (v) => v * 2 },
 ];
 export const goalOf = (id) => GOALS.find((g) => g.id === id) || null;
 

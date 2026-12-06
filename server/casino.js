@@ -27,6 +27,7 @@ import crypto from 'node:crypto';
 import { newRun as newSlotRun, move as moveSlot, viewRun as viewSlot, RULES as SLOT_RULES, SlotError } from './slot.js';
 
 export const DOUBLE_BET = 1000; // the amount a new game starts with when the page names none (DOUBLE UP's bet, HOLD'EM's BUY-IN)
+export const SLOT_NOTES = 10; // SHIP IT's release notes kept in RECORDS (the newest)
 export const MAX_ROUNDS = 40;
 // Numbers: the Cr are doubles (finite up to about 1.8e308; whole numbers exact up to 2^53, about 9,007T; past that,
 // 15–16 digits, so a balance of 122Qa moves in steps of 16 Cr). Doubling is exact at any size, so DOUBLE UP's pot
@@ -387,7 +388,7 @@ export class Casino {
       if (live) throw new CasinoError(409, 'busy');
       const bet = this.mayStake(amount(body.bet, 'bet'));
       this.progress.stake(bet);
-      T.slot = newSlotRun({ id: newId(), bet, rand: this.rand, now: Date.now() });
+      T.slot = newSlotRun({ id: newId(), bet, rand: this.rand, now: Date.now(), mascot: body.mascot });
     } else {
       if (!live) throw new CasinoError(409, 'over');
       if (body.step !== cur.step) throw new CasinoError(409, 'changed');
@@ -463,8 +464,31 @@ export class Casino {
       S.paid = this.progress.payout(S.owed);
       S.endedAt = Date.now();
       this.progress.casinoRecord('slotBest', S.released);
-      if (S.why === 'shipped') this.progress.casinoRecord('slotShips', 1, { count: true });
+      if (S.why === 'shipped') {
+        this.progress.casinoRecord('slotShips', 1, { count: true });
+        this.releaseNote(S);
+      }
     }
+  }
+
+  // a run that reached v1.0: one release note line in RECORDS (records.slotNotes, the newest SLOT_NOTES first): when,
+  // how long, the dealer and its favourite, the patches held at the end, the biggest spin, the bet and what came back
+  releaseNote(S) {
+    const R = this.progress.R;
+    if (!R || !R.records) return;
+    const note = {
+      at: S.endedAt || Date.now(),
+      secs: S.startedAt ? Math.max(0, Math.round(((S.endedAt || Date.now()) - S.startedAt) / 1000)) : 0,
+      mascot: S.mascot || null,
+      fav: S.fav || null,
+      patches: S.patches.map((p) => [p.id, p.lv]),
+      best: S.best,
+      bet: S.bet,
+      paid: S.paid,
+    };
+    const old = Array.isArray(R.records.slotNotes) ? R.records.slotNotes : [];
+    R.records = { ...R.records, slotNotes: [note, ...old].slice(0, SLOT_NOTES) };
+    if (typeof this.progress.changed === 'function') this.progress.changed();
   }
 
   // ── HOLD'EM ──

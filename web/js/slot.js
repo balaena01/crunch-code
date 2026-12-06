@@ -158,8 +158,30 @@ function el(tag, cls = '', text = null) {
 const releaseTickets = (S, R) => (R.tickets.release || 0) + (S.release.bonus || 0);
 // a multiplier as written in a formula: 2, 1.25
 const mul = (n) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100));
-const patchName = (id) => PATCH_NAME[id] || id;
+export const patchName = (id) => PATCH_NAME[id] || id;
 const patchFx = (id) => t(`casino.slot.patch.${id}`);
+
+// the dealer's favourite symbol (server/slot.js favoriteOf: its table for the built-in characters, else the same
+// FNV-1a of the character's id). R: the rules the server sends (slotRules); none yet → no favourite shown
+export function favoriteOf(mascot, R) {
+  const id = typeof mascot === 'string' ? mascot : '';
+  if (!R || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(id)) return null;
+  const favs = R.favorites || {};
+  if (Object.prototype.hasOwnProperty.call(favs, id)) return favs[id];
+  const syms = R.symbols || [];
+  if (!syms.length) return null;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 0x01000193) >>> 0;
+  return syms[h % syms.length].id;
+}
+// a symbol's picture and name as text sees it (the favourite, RECORDS' release notes)
+export function symMark(sym, cls = 'sl-symmark') {
+  const s = el('span', cls);
+  s.dataset.sym = sym;
+  s.appendChild(symEl(sym));
+  return s;
+}
+export const symName = (sym) => SYM_NAME[sym] || sym;
 
 // one cell's symbol (a BUG on it stays)
 function paintCell(cell, sym) {
@@ -275,17 +297,34 @@ export class SlotTable {
     H.pose('idle');
     const msg = el('div', 'cz-msg');
     if (S && S.done) msg.appendChild(this.resultLine(S));
+    msg.appendChild(this.favLine());
     const rules = el('ul', 'cz-rules');
     for (const k of ['rule1', 'rule2', 'rule3']) rules.appendChild(el('li', '', t(`casino.slot.${k}`)));
     msg.appendChild(rules);
     const lobby = el('div', 'cz-lobby');
     lobby.append(H.dealerTag(), msg);
-    const pick = H.amountPicker('slot', 'SHIP IT', (bet) => H.send('slot', 'start', { bet }), (v, ok) => {
+    // (the dealer at START is the run's: its favourite stays for the whole run)
+    const pick = H.amountPicker('slot', 'SHIP IT', (bet) => H.send('slot', 'start', { bet, mascot: H.mascot }), (v, ok) => {
       head.textContent = '';
       if (ok) head.appendChild(el('span', 'cz-meta', `BET ${fmtBig(v)} Cr`));
     });
     H.body.append(lobby, pick);
     this.done();
+  }
+
+  // the lobby's line for the dealer's favourite symbol (empty when there is none to show)
+  favLine() {
+    const line = el('div', 'sl-favline');
+    const fav = favoriteOf(this.host.mascot, this.R);
+    if (!fav) return line;
+    line.append(symMark(fav), document.createTextNode(t('casino.slot.fav', { sym: symName(fav), n: this.R.favoriteBonus || 1 })));
+    return line;
+  }
+
+  // the mascot changed (GUILD → CHARACTERS): the lobby's favourite line follows it. A run keeps the favourite it
+  // started with
+  mascotChanged() {
+    this.host.body.querySelectorAll('.sl-favline').forEach((n) => n.replaceWith(this.favLine()));
   }
 
   // ── kickoff ────────────────────────────────────────────────────────────
@@ -381,6 +420,14 @@ export class SlotTable {
     const top = el('div', 'sl-qline');
     const ptEl = el('b', 'sl-pt', fmtBig(pt));
     top.append(el('span', 'sl-ver', S.version), ptEl, el('span', 'sl-of', ` / ${fmtBig(S.quota)} PT`));
+    // the run's dealer's favourite symbol: FAV, its picture, +1 (the line stays on a phone and in a low window)
+    if (S.fav) {
+      const n = R.favoriteBonus || 1;
+      const fav = el('span', 'sl-fav', 'FAV');
+      fav.title = t('casino.slot.favTitle', { sym: symName(S.fav), n });
+      fav.append(symMark(S.fav), document.createTextNode(`+${n}`));
+      top.appendChild(fav);
+    }
     const bar = el('div', 'sl-bar');
     const fill = el('i');
     bar.appendChild(fill);

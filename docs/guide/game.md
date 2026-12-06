@@ -27,7 +27,7 @@ Cr・LV・SHOP・RECORDS・GOALS・共通バトル（インクリメンタル要
   - GameMaster が作った・見張っているセッションの LOOT は、GameMaster のチャットの LOOT のカードでも開封できる。カードに、入る Cr と内訳が出る。2 つ以上なら「まとめて開封（合計 +N Cr）」。開封したセッションは「待機中」になる（[gamemaster.md](gamemaster.md) の「LOOT のカード」）。
 - **RECORDS**（上のボタン。スマホはメニュー）: これまでの記録を、GOALS・STATS・TOOL DEX の3ページで1つずつ見る。SHOP は売り物だけ
 - **TOOL DEX**（RECORDS 内）: 使ったツールがカードとして集まる。ページのタブにカードの数が出る。使用回数 1 / 3 / 8 / 20 / 50 / 120 / 300 で星が増え、次の星までのバーが常に見える。サーバーが数えるので、見ていない裏のセッションのツールも入る（STATS の TURNS・TOOLS・TOKENS も同じ）
-- **GOALS（達成目標）**: 共通バトルの大きな数そのものが目標になる。どの目標も段（STEP）が終わりなく続く。サーバーが判定し、PC とスマホで同じ
+- **GOALS（達成目標）**: 共通バトルの大きな数そのものが目標になる。段（STEP）は終わりなく続く（SHIP IT BEST RELEASE だけは v1.0 の 4 段で終わる）。サーバーが判定し、PC とスマホで同じ
   | 目標 | 測るもの | STEP |
   |---|---|---|
   | BATTLE 倍率 | 1つのバトルの最高倍率 | ×10、×100、×1,000、×10,000、×100,000、そのあと10倍ごと |
@@ -39,10 +39,13 @@ Cr・LV・SHOP・RECORDS・GOALS・共通バトル（インクリメンタル要
   | 虹の先 | RAINBOW MAX を超えた段 | +1、+3、+5、+10、そのあと5ずつ |
   | BOSS DEFEAT BONUS | 1回の BOSS DEFEAT BONUS で戻った色の段 | 1、2、3、4、6、そのあと2ずつ |
   | DOUBLE UP | AI が止まっているときの DOUBLE UP の連勝（バトルとは別） | 5、7、10、15、そのあと5ずつ |
+  | SHIP IT BEST RELEASE | SHIP IT の 1 回でいちばん先に出した版 | v0.1、v0.2、v0.3、v1.0（ここで終わり） |
+  | SHIP IT v1.0 SHIPPED | SHIP IT で v1.0 までリリースした回数 | 1、2、3、5、10、そのあと5ずつ |
+  | SHIP IT BEST SPIN | SHIP IT の 1 スピンでいちばん多い PT | 300、1,000、2,500、5,000、10,000、そのあと2倍ごと |
   - 届いたとき: QUEST LOG に `🏆 GOAL · BATTLE 倍率 ×100 · STEP 2 · +◆` の1行と、帯（STEP が上がるほど大きく、STEP 5 からはくじらのカットイン）。見ていない間（ページを閉じていた、隠れていた）に届いたものは、次に見たとき QUEST LOG に「不在中」の1行だけ
   - ごほうび: 今の LV で次に要る XP の 25%（STEP 1）から、STEP ごとに倍。SHOP の Goal Bounty で増える。サーバーが1回だけ払う
   - もうすぐのとき: BATTLE 倍率と COMBO が次の STEP の 90% を超えると、QUEST LOG に `NEXT GOAL · … まで あと …` が1回だけ出る
-  - RECORDS の GOALS: 目標ごとに星（最初の STEP）、次の STEP までの棒、これまでの最高と次の値。RECORDS の STATS には BEST BATTLE・BEST BATTLE COMBO・MOST AT ONCE・LONGEST RAINBOW・LONGEST BATTLE（どれもこれまでのバトルの最高）と、BEST DOUBLE UP（いちばん長い連勝）・TABLE CLEAR（HOLD'EM で勝った回数）・BEST RELEASE（SHIP IT の 1 回でいちばん先に出した版）・v1.0 SHIPPED（SHIP IT で v1.0 まで行った回数）・BEST SPIN（SHIP IT の 1 スピンでいちばん多い PT）
+  - RECORDS の GOALS: 目標ごとに星（最初の STEP）、次の STEP までの棒、これまでの最高と次の値。全部の段に届いた目標（SHIP IT BEST RELEASE の v1.0）は、棒がいっぱいになり「全部の段に届いた」と出る。RECORDS の STATS には BEST BATTLE・BEST BATTLE COMBO・MOST AT ONCE・LONGEST RAINBOW・LONGEST BATTLE（どれもこれまでのバトルの最高）と、BEST DOUBLE UP（いちばん長い連勝）・TABLE CLEAR（HOLD'EM で勝った回数）・BEST RELEASE（SHIP IT の 1 回でいちばん先に出した版）・v1.0 SHIPPED（SHIP IT で v1.0 まで行った回数）・BEST SPIN（SHIP IT の 1 スピンでいちばん多い PT）。数の下に SHIP IT の RELEASE NOTES（下の SHIP IT の説明）
 - **大きな数**: 倍率は `×12.34`（100 未満）→ `×1,234`（10 万未満）→ `×123K`・`×1.23M` の形で、7 文字に収まる。POWER・SCORE・Cr は 3 けたと単位の名前で出す。単位は 1,000 倍ごとに K（千）→ M → B → T → Qa → Qi（10^18）→ Sx（10^21）→ Sp → Oc → No → Dc（10^33）→ Ud → Dd → Td → Qad → Qid → Sxd → Spd → Ocd → Nod → Vg（10^63）。例: `123K`・`1.23M`・`274Sx`。四捨五入で 1000 になるときは次の単位（`999.9…Qi` は `1.00Sx`）。Vg より大きい数は `1.23e66` の形。数に上限はない
 - **RANK**: ターン終了時に S/A/B/C を判定（そのターンの間に入った Cr で決まる）。ターンの結果（RANK・STREAK・SCORE と、そこから入る Cr）はサーバーが1回だけ出す。2台で同じターンを見ていても1回
 - **SCORE（入力 × バトル × ランク × STREAK）**: 1ターンの成績は掛け算（`web/js/battle-core.js`）。
@@ -221,9 +224,9 @@ ARENA の下の行に、いまの場面でタップすると何が起きるか�
 | スプリント | ノルマ | リリース | BUG の出る確率（1 マス） |
 |---|---|---|---|
 | 1 | 200 PT | v0.1 | 2% |
-| 2 | 700 PT | v0.2 | 4% |
-| 3 | 2,200 PT | v0.3 | 6% |
-| 4 | 5,000 PT | v1.0 | 8% |
+| 2 | 760 PT | v0.2 | 4% |
+| 3 | 2,450 PT | v0.3 | 6% |
+| 4 | 5,600 PT | v1.0 | 8% |
 
 - 絵柄は 7 種類（値）: `;` 2、`{}` 2、COFFEE 3、STAR 4、CHIP 5、CROWN 6、ROCKET 10。15 マスは、それぞれ別に決まる。
 - 役（値）: LINE 3（横 3）10、LINE 4 30、LINE 5 80、COLUMN（縦 3）10、DIAGONAL（斜め 3）10、BLOCK（2×2）25、V 60、Λ（逆 V）60、ZIGZAG（2 行を行き来する 5 マス）60、FULL BOARD（15 マスが全部同じ）300。横の並びは、いちばん長いものだけを数える。ほかの役は重ねて数える（V がそろうと、中の DIAGONAL 2 つも数える）。
@@ -232,6 +235,9 @@ ARENA の下の行に、いまの場面でタップすると何が起きるか�
 - **運（LUCK）**: スピンのあと、運の % の確率で、1 マスがとなりの絵柄にそろう（いちばん PT が増える絵柄を選ぶ）。100% を越えた分は 2 マス目。
 - **TICKET**: 始めに 2 枚、ラウンドの終わりに 2 枚、リリースで 2 枚。ノルマを 4 分の 1 越えるごとに 1 枚（3 枚まで）。使わなかった分は持ち越す。
 - **店**: パッチが 3 つ並ぶ（COMMON 3 枚、RARE 4 枚、EPIC 6 枚）。`REROLL`（TICKET 1 枚）で並べ直す。持っているパッチを買うと Lv が上がり、効き目がもう 1 回足される。持てるのは 5 つまで。5 つ持っているときに新しいパッチを買うと、外すパッチを選ぶ（外すと TICKET 1 枚が戻る）。
+- **ディーラーの好きな絵柄**: ディーラー（GUILD → CHARACTERS で選んだマスコット）ごとに、好きな絵柄が 1 つある。その絵柄の値が +1 になる。くじらは COFFEE、エレナは CHIP。キャラ工房で作ったキャラは、キャラの id から決まる（いつも同じ絵柄）。START を押したときのディーラーで決まり、途中でマスコットを変えても、そのランの間は変わらない。始める前の画面に `ディーラーの好きな絵柄: COFFEE …` の行が、ラン中はノルマの行の右に `FAV`・絵柄・`+1` が出る。
+- **RELEASE NOTES**: v1.0 までリリースしたランは、RECORDS → STATS の数の下に 1 件ずつ残る（新しい 10 件まで。11 件目からは古いものから外す）。1 件に書くもの: 終わった日時とかかった時間、好きな絵柄、最後に持っていたパッチと Lv、そのランの 1 スピンの最高 PT（BEST SPIN）、BET と戻った Cr。
+- GOALS には「SHIP IT BEST RELEASE」「SHIP IT v1.0 SHIPPED」「SHIP IT BEST SPIN」がある（上の GOALS の表）。届くと Goal Bounty の Cr が入る。
 
 | パッチ | 効き目（Lv 1 つにつき） | 珍しさ |
 |---|---|---|

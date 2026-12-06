@@ -27,7 +27,7 @@ Cr, LV, SHOP, RECORDS, GOALS and the shared battle (the incremental parts), the 
   - The LOOT of a session GameMaster made or watches can also be opened on a LOOT card in GameMaster's chat. The card shows the Cr you get and what it is made of. With two or more, "Open all (+N Cr in total)". A session opened there becomes "Idle" ([gamemaster.md](gamemaster.md), "LOOT cards").
 - **RECORDS** (the button at the top; on a phone, in the menu): your records so far, on three pages, GOALS, STATS and TOOL DEX, one page at a time. The SHOP shows only the items
 - **TOOL DEX** (in RECORDS): the tools that have been used are collected as cards. The page's tab shows the number of cards. A card gains a star at 1 / 3 / 8 / 20 / 50 / 120 / 300 uses, and a bar to the next star is always shown. The server does the counting, so tools in background sessions you are not watching count too (the same goes for TURNS, TOOLS and TOKENS in STATS)
-- **GOALS**: the big numbers of the shared battle are the goals themselves. Every goal has steps (STEP) that never end. The server decides, so the PC and the phone show the same
+- **GOALS**: the big numbers of the shared battle are the goals themselves. The steps (STEP) never end (only SHIP IT BEST RELEASE ends with its 4th step, v1.0). The server decides, so the PC and the phone show the same
   | Goal | What it measures | STEP |
   |---|---|---|
   | BATTLE multiplier | the top multiplier in one battle | ×10, ×100, ×1,000, ×10,000, ×100,000, then every ×10 |
@@ -39,10 +39,13 @@ Cr, LV, SHOP, RECORDS, GOALS and the shared battle (the incremental parts), the 
   | Past RAINBOW MAX | the stages past RAINBOW MAX | +1, +3, +5, +10, then +5 each |
   | BOSS DEFEAT BONUS | the colour stages brought back by one BOSS DEFEAT BONUS | 1, 2, 3, 4, 6, then +2 each |
   | DOUBLE UP | DOUBLE UP wins in a row while no AI is working (separate from the battle) | 5, 7, 10, 15, then +5 each |
+  | SHIP IT BEST RELEASE | The furthest version released in one SHIP IT run | v0.1, v0.2, v0.3, v1.0 (the last step) |
+  | SHIP IT v1.0 SHIPPED | The SHIP IT runs that released v1.0 | 1, 2, 3, 5, 10, then +5 each |
+  | SHIP IT BEST SPIN | The most PT in one SHIP IT spin | 300, 1,000, 2,500, 5,000, 10,000, then ×2 each |
   - When a goal is reached: the QUEST LOG shows one line like `🏆 GOAL · BATTLE multiplier ×100 · STEP 2 · +◆`, and a banner appears (bigger at higher STEPs; from STEP 5, Kujira cuts in). Goals reached while you were not watching (the page was closed or hidden) show the next time you look, as one "while away" line in the QUEST LOG only
   - Reward: 25% of the XP your current LV needs for the next LV (STEP 1), doubled at each STEP. Goal Bounty in the SHOP raises it. The server pays it once
   - When you are close: once the BATTLE multiplier or COMBO passes 90% of the next STEP, the QUEST LOG shows `NEXT GOAL · … · … to go`, once
-  - GOALS in RECORDS: for each goal, a star (the first STEP), a bar to the next STEP, the best so far and the next value. STATS in RECORDS shows BEST BATTLE, BEST BATTLE COMBO, MOST AT ONCE, LONGEST RAINBOW, LONGEST BATTLE (each the best of all battles so far), BEST DOUBLE UP (the longest winning run), TABLE CLEAR (the number of HOLD'EM wins), BEST RELEASE (the furthest version released in one SHIP IT run), v1.0 SHIPPED (the SHIP IT runs that reached v1.0) and BEST SPIN (the most PT in one SHIP IT spin)
+  - GOALS in RECORDS: for each goal, a star (the first STEP), a bar to the next STEP, the best so far and the next value. A goal with every step reached (SHIP IT BEST RELEASE at v1.0) shows a full bar and "every step reached". STATS in RECORDS shows BEST BATTLE, BEST BATTLE COMBO, MOST AT ONCE, LONGEST RAINBOW, LONGEST BATTLE (each the best of all battles so far), BEST DOUBLE UP (the longest winning run), TABLE CLEAR (the number of HOLD'EM wins), BEST RELEASE (the furthest version released in one SHIP IT run), v1.0 SHIPPED (the SHIP IT runs that reached v1.0) and BEST SPIN (the most PT in one SHIP IT spin). Under the numbers: SHIP IT's RELEASE NOTES (see SHIP IT below)
 - **Big numbers**: the multiplier shows as `×12.34` (below 100) → `×1,234` (below 100,000) → `×123K`, `×1.23M`, always within 7 characters. POWER, SCORE and Cr show 3 digits and a unit name. The unit changes every ×1,000: K (thousand) → M → B → T → Qa → Qi (10^18) → Sx (10^21) → Sp → Oc → No → Dc (10^33) → Ud → Dd → Td → Qad → Qid → Sxd → Spd → Ocd → Nod → Vg (10^63). Examples: `123K`, `1.23M`, `274Sx`. When rounding gives 1000, the next unit is used (`999.9…Qi` shows as `1.00Sx`). Numbers above Vg show as `1.23e66`. There is no upper limit
 - **RANK**: S/A/B/C, decided when a turn ends (by the Cr earned during that turn). The server gives a turn's result (RANK, STREAK, SCORE and the Cr from it) once. Even when two devices watch the same turn, it is given once
 - **SCORE (input × battle × rank × STREAK)**: a turn's score is a product (`web/js/battle-core.js`).
@@ -221,9 +224,9 @@ When the run ends, the BET comes back by the number of releases.
 | Sprint | Quota | Release | BUG chance (per cell) |
 |---|---|---|---|
 | 1 | 200 PT | v0.1 | 2% |
-| 2 | 700 PT | v0.2 | 4% |
-| 3 | 2,200 PT | v0.3 | 6% |
-| 4 | 5,000 PT | v1.0 | 8% |
+| 2 | 760 PT | v0.2 | 4% |
+| 3 | 2,450 PT | v0.3 | 6% |
+| 4 | 5,600 PT | v1.0 | 8% |
 
 - 7 symbols (value): `;` 2, `{}` 2, COFFEE 3, STAR 4, CHIP 5, CROWN 6, ROCKET 10. Each of the 15 cells is drawn on its own.
 - Patterns (value): LINE 3 (3 in a row) 10, LINE 4 30, LINE 5 80, COLUMN (3 down) 10, DIAGONAL (3 diagonal) 10, BLOCK (2×2) 25, V 60, Λ (upside-down V) 60, ZIGZAG (5 cells going up and down between two rows) 60, FULL BOARD (all 15 cells the same) 300. In a row, only the longest run counts. Other patterns count on top of each other (a V also pays the two DIAGONALs inside it).
@@ -232,6 +235,9 @@ When the run ends, the BET comes back by the number of releases.
 - **Luck (LUCK)**: after a spin, with the chance of your luck %, one cell takes the symbol of a neighbour (the one that adds the most PT). Above 100%, the rest is the chance of a second cell.
 - **TICKET**: 2 at the start, 2 at the end of every round, 2 at a release, and 1 for each quarter of the quota a sprint went over (3 at most). Unused ones carry over.
 - **Shop**: three patches (COMMON 3, RARE 4, EPIC 6 TICKETs). `REROLL` (1 TICKET) shows three others. Buying a patch you hold raises its level and adds its effect once more. You hold 5 patches at most. To buy a new one with 5 held, pick one to take off (1 TICKET back).
+- **The dealer's favourite symbol**: each dealer (the mascot picked in GUILD → CHARACTERS) has one favourite symbol, whose value is +1. くじら's is COFFEE, Elena's is CHIP. A character made in the character studio gets one from its id (always the same symbol). The dealer at the moment you press START sets it, and it stays for that run even if you change the mascot. Before a run, a line `The dealer’s favourite symbol: COFFEE …` shows; during a run, `FAV`, the symbol and `+1` show at the right of the quota line.
+- **RELEASE NOTES**: each run that releases v1.0 leaves one note under the numbers in RECORDS → STATS (the newest 10; from the 11th on, the oldest is taken off). A note says: when it ended and how long it took, the favourite symbol, the patches held at the end with their levels, the run's most PT in one spin (BEST SPIN), the bet and the Cr that came back.
+- GOALS has "SHIP IT BEST RELEASE", "SHIP IT v1.0 SHIPPED" and "SHIP IT BEST SPIN" (the GOALS table above). Reaching a step pays the Goal Bounty Cr.
 
 | Patch | Effect (per level) | Rarity |
 |---|---|---|

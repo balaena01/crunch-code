@@ -5,20 +5,29 @@
 //   node scripts/slot-sim.mjs                 the table (300 runs per bot)
 //   node scripts/slot-sim.mjs --runs 1000     more runs
 //   node scripts/slot-sim.mjs --check         fewer runs, and exit 1 when a number leaves its range (CI)
+//   node scripts/slot-sim.mjs --fav star      the dealer's favourite symbol (default coffee: くじら's, the default
+//                                             mascot; `none` plays without one)
 //
 // The bots: none (takes the kickoff patch, never buys), random (buys something it can pay for, 8 times in 10),
 // greedy (tries each patch it can pay for on the same 40 spins and buys the one that adds the most PT per TICKET;
 // rerolls once when nothing helps). No bot takes a patch off to make room.
-import { newRun, move, buildOf, spin, seeded, priceOf, PATCH, SLOTS, SPRINTS, RETURNS, TICKETS, VERSIONS } from '../server/slot.js';
+import { newRun, move, buildOf, spin, seeded, priceOf, PATCH, SLOTS, SPRINTS, RETURNS, TICKETS, VERSIONS, SYMBOLS, FAVORITES } from '../server/slot.js';
 
 const argv = process.argv.slice(2);
 const CHECK = argv.includes('--check');
-const opt = (name, def) => {
+const arg = (name) => {
   const i = argv.indexOf(name);
-  return i >= 0 && argv[i + 1] ? Number(argv[i + 1]) : def;
+  return i >= 0 && argv[i + 1] ? argv[i + 1] : null;
 };
+const opt = (name, def) => (arg(name) ? Number(arg(name)) : def);
 const RUNS = opt('--runs', CHECK ? 200 : 300);
 const EVAL_SPINS = opt('--eval', 40);
+const FAV_NAME = arg('--fav') || FAVORITES.kujira;
+const FAV = FAV_NAME === 'none' ? null : FAV_NAME;
+if (FAV && !SYMBOLS.some((s) => s.id === FAV)) {
+  console.error(`--fav: one of ${SYMBOLS.map((s) => s.id).join(', ')} or none`);
+  process.exit(2);
+}
 
 // seconds a player takes (docs/internal/slot.md "2."). A spin's show has the numbers of web/js/slot.js TIMING (keep
 // them the same): the reels turn 0.9 s, the five columns stop 0.12 s apart (+0.15 s), a quarter second for each cell
@@ -35,9 +44,9 @@ const spinSecs = []; // every spin's show (without the press), all bots
 
 // the PT a build makes over a round, on the same spins for every build (so two builds compare fairly)
 function worth(patches, ci, sprint, spins = EVAL_SPINS) {
-  const B = buildOf(patches, ci);
+  const B = buildOf(patches, ci, FAV);
   // CI PIPELINE keeps growing: valued as if three more round ends had passed
-  const B2 = B.ciStep ? buildOf(patches, ci + B.ciStep * 3) : B;
+  const B2 = B.ciStep ? buildOf(patches, ci + B.ciStep * 3, FAV) : B;
   const rand = seeded(7919 + sprint * 31);
   let pt = 0;
   for (let k = 0; k < spins; k++) pt += spin(B2, sprint, rand).total;
@@ -70,6 +79,7 @@ function play(bot, seed) {
   const rand = seeded(seed);
   const botRand = seeded(seed ^ 0x5bd1e995);
   const S = newRun({ id: 'sim', bet: 1000, rand });
+  S.fav = FAV; // (newRun takes it from the mascot; here the symbol is chosen directly)
   let time = T.bet + T.kickoff;
   // kickoff: none and random take one at random, greedy the best
   const pick = bot === 'greedy' ? S.offers.reduce((a, id) => (worth([{ id, lv: 1 }], 0, 1) > worth([{ id: a, lv: 1 }], 0, 1) ? id : a)) : S.offers[botRand(S.offers.length)];
@@ -126,7 +136,7 @@ function summary(bot) {
 }
 
 const pct = (x) => `${Math.round(x * 100)}%`.padStart(4);
-console.log(`SHIP IT estimate: ${RUNS} runs per bot, seeds 1000..${999 + RUNS}, greedy tries each patch on ${EVAL_SPINS} spins`);
+console.log(`SHIP IT estimate: ${RUNS} runs per bot, seeds 1000..${999 + RUNS}, greedy tries each patch on ${EVAL_SPINS} spins, favourite ${FAV || 'none'}`);
 console.log(`bot     ${VERSIONS.map((v) => v.padStart(5)).join('')}  return  time p50 / p90 / max   biggest spin p50 / p99`);
 const results = {};
 for (const bot of ['none', 'random', 'greedy']) {

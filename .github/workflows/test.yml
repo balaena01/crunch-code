@@ -1,6 +1,7 @@
 # npm test on every push and pull request: syntax, secrets, i18n, the effect simulation, the kernel's tests, the
-# server tests, then the RAID and Swarm tests (server-test.js --orch) and every screen at phone size. Fake Claude
-# Code / Codex / Grok / Gemini, no real model and no API key. No dependencies to install.
+# server tests, then SHIP IT's balance (slot-sim.mjs --check), the RAID and Swarm tests (server-test.js --orch) and
+# every screen at phone size. Fake Claude Code / Codex / Grok / Gemini, no real model and no API key. No dependencies
+# to install.
 # kernel.yml builds and checks the kernel on Linux and Windows. macOS builds run in kernel-release.yml.
 name: test
 on:
@@ -33,6 +34,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - run: npm test
+      # SHIP IT's balance and run length on fixed seeds (server/slot.js played by bots, no server): how far a run gets,
+      # what the bet brings back, how long a run takes. Exit 1 when a number leaves its range (docs/internal/slot.md)
+      - run: node scripts/slot-sim.mjs --check
       # the RAID and Swarm tests (with the kernel above: the RAIDs watched by it, the Swarm through it)
       - run: node scripts/server-test.js --orch
       # every screen at phone size in headless Chrome: nothing sticking out, scrolling sideways, cut off or
