@@ -176,7 +176,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 | `update.json` | 新しい版の確認: 最後に読んだ `latest.json` の中身、その時刻、「この版は知らせない」にした版、ON / OFF |
 | `push.json` | Web Push の鍵（秘密鍵を含む）と、通知する端末の一覧（0600） |
 | `equipments/` | 装備の設定、入れた値（`env.json`、0600）、ツールが返した画像（`.images/`、新しい 300 枚） |
-| `run/` | Claude Code のターンに渡す装備の設定（入れた値を含む、0600）。ターンが終わると消す |
+| `run/` | Claude Code のターンに渡す装備の設定（入れた値を含む、0600）と、長いときの system prompt に足す文（GameMaster の規則など、0600）。ターンが終わると消す |
 | `signin.json` | LAN のサインインのトークン（0600）。LAN から初めてサインインが要ったとき、または OPTIONS → DATA で見たときに作る。AI は読めない |
 | `page-pass.json` | 画面の通行証の元になる秘密の値（0600）。画面が初めて通行証を受け取るときに作る。AI は読めない |
 | `forge/` | 作った装備のコードと設計 |

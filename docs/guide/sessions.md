@@ -61,7 +61,7 @@
   - 作業が終わって AI が続きを答えると、ふつうのターンの終わりと同じく知らせる。
   - 時間で止めたいときは、OPTIONS → MODELS の「裏の作業の上限」で 1 / 3 / 10 時間を選ぶ（`CRUNCH_BG_LIMIT_MIN` で固定もできる）。
   - 裏の作業中にふつうに送った指示（次に回す）は、ターンが終わるまで待つ。その間に AI に伝えたいときは「今伝える」を使う。
-- **返答のルール**: ADHD 向けの書き方と返答の言語（OPTIONS → LANGUAGE）を、ハーネスの system prompt の後ろに足す（Claude Code は `--append-system-prompt`、Codex は `developerInstructions`）。足している文は 📜 GRIMOIRE で見られる。ハーネスは自分の指示ファイル（CLAUDE.md / AGENTS.md）を自分で読むので、Crunch Code の AGENTS.md の reminder は送らない。
+- **返答のルール**: ADHD 向けの書き方と返答の言語（OPTIONS → LANGUAGE）を、ハーネスの system prompt の後ろに足す（Claude Code は `--append-system-prompt`。4,000 字を超えるときは、ターンの間だけの一時ファイルにして `--append-system-prompt-file` で渡す（Windows はコマンド行が約 32,000 字を超えるとプログラムを起動しないため）。Codex は `developerInstructions`）。足している文は 📜 GRIMOIRE で見られる。ハーネスは自分の指示ファイル（CLAUDE.md / AGENTS.md）を自分で読むので、Crunch Code の AGENTS.md の reminder は送らない。
 - **ログイン**: カードのボタンで、ハーネス自身のログインコマンドを新しいターミナルで開く（`claude auth login --claudeai` / `--console`、`codex login` / `--device-auth`）。ログインが済むとカードが自動で更新される。ログアウトもカードから。メールアドレスなどのアカウント情報は画面に出さず、サインイン方法とプランだけを出す。
 - **使用量と上限（ヘッダーの ◔ USAGE）**: 1つの画面に、各エージェントの使用量・上限・残高を出す。公式のコマンドと API だけで読み、モデルは動かさない。
   - Claude Code: `claude -p /usage`（CLI の `/usage` と同じ表示。5時間の枠・1週間の枠と、それぞれのリセット時刻）。2.1.318 より古い Claude Code からは読まない（古い版では `/usage` がモデルへの質問として送られることがあるため）。

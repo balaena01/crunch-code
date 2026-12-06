@@ -30,7 +30,10 @@
 // Claude Code asks before edits and shell commands (permission mode "default"); every such
 // question becomes a BOSS ENCOUNTER, so nothing runs without the user's say.
 
+import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { DATA_DIR } from '../settings.js';
 import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, safeEnv, hideKeyArgs, inDataFolder } from '../tools.js';
@@ -362,6 +365,19 @@ const headline = (s) => {
 // when a result came, the state is idle (or the CLI reports none) and no background task runs
 // (background_tasks_changed, task_started / task_updated / task_notification).
 const STATE_ENV = { CLAUDE_CODE_SDK_READS_SESSION_STATE: '1' };
+
+// The words added to Claude Code's system prompt past this many characters go in a file (--append-system-prompt-file,
+// claude.exe 2.x) instead of on the command line: Windows refuses a command line past 32 767 characters (8 191 through
+// cmd.exe), and GameMaster's rules with every folder's prohibitions grow past that (spawn ENAMETOOLONG: none of its
+// turns started)
+export const PROMPT_ARG_MAX = 4000;
+function writePromptFile(text) {
+  const dir = path.join(DATA_DIR, 'run');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `prompt-${crypto.randomBytes(6).toString('hex')}.md`);
+  fs.writeFileSync(file, text, { mode: 0o600 });
+  return { file, dispose: () => fs.rmSync(file, { force: true }) };
+}
 // The limit for background work after the last turn (CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: Claude Code's own, 10
 // minutes when not given; 0 = none): past it the background work is stopped and the turn ends. Crunch Code gives
 // Claude Code its own setting (OPTIONS → MODELS, settings.bgLimitMin: none by default), so a long job (training a
@@ -476,7 +492,13 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
   if (model && model !== 'default') args.push('--model', model);
   if (effort && effort !== 'off') args.push('--effort', effort);
   if (resume) args.push('--resume', resume);
-  if (appendSystemPrompt) args.push('--append-system-prompt', appendSystemPrompt);
+  // the words added to its system prompt: on the command line when short; longer ones (GameMaster's rules with every
+  // folder's prohibitions, tens of thousands of characters) in a file only this turn uses, in DATA_DIR/run as the MCP
+  // config (mode 600; removed when the process ends), given with --append-system-prompt-file. Windows starts no
+  // program whose command line passes 32 767 characters (spawn ENAMETOOLONG; 8 191 through cmd.exe)
+  const promptFile = appendSystemPrompt && appendSystemPrompt.length > PROMPT_ARG_MAX ? writePromptFile(appendSystemPrompt) : null;
+  if (promptFile) args.push('--append-system-prompt-file', promptFile.file);
+  else if (appendSystemPrompt) args.push('--append-system-prompt', appendSystemPrompt);
   if (jsonSchema) args.push('--json-schema', JSON.stringify(jsonSchema));
   // the backstage model (server/backstage.js): no built-in tool, no MCP server, nothing kept to resume
   if (noTools) args.push('--tools', '', '--strict-mcp-config', '--no-session-persistence');
@@ -501,6 +523,10 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     if (mcp) {
       child.once('exit', () => mcp.dispose());
       child.once('error', () => mcp.dispose());
+    }
+    if (promptFile) {
+      child.once('exit', () => promptFile.dispose());
+      child.once('error', () => promptFile.dispose());
     }
     if (links) {
       child.once('exit', () => links.dispose());
@@ -1060,7 +1086,11 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     promptSent = true;
     writeSteer();
   });
-  // the process could not even start: its links go now
-  if (links) turn.catch(() => links.dispose());
+  // the process could not even start: its links, its MCP config and its prompt file go now
+  turn.catch(() => {
+    if (links) links.dispose();
+    if (mcp) mcp.dispose();
+    if (promptFile) promptFile.dispose();
+  });
   return turn;
 }

@@ -73,7 +73,7 @@
 //     GameMaster ([gm-claude] in the prompt; its tools are the MCP server "crunch" of --mcp-config, each call asked
 //     first through the hook and can_use_tool): sessions_list, session_create "gm child", session_send "Say hello.
 //     [gm-child]" to it; with steer-wait also in the prompt it waits up to 20 s for a line on stdin (a notice). The
-//     answer says whether its rules came (--append-system-prompt), how each call went and the line it got. A notice
+//     answer says whether its rules came (--append-system-prompt or its file), how each call went and the line it got. A notice
 //     prompt ("[Crunch Code → GameMaster]"): session_read of the first #n in it; the answer says whether the result
 //     was wrapped as data. [gm-write] (with [gm-claude]): a Write of notes.md in its own folder (the cwd), then of each
 //     of user=<path>, data=<path>, key=<path>, locked=<path>, free=<path> in the prompt (data= and key= are never
@@ -157,7 +157,16 @@ if (argv[0] === '-p' && argv[1] === '/usage') {
 // (a Swarm agent's own session id, so two Claude Code agents of one Swarm do not share one)
 const session = flag('--resume') || (process.env.CRUNCH_SWARM_AGENT ? `fake-session-${process.env.CRUNCH_SWARM_AGENT}` : 'fake-session-1');
 let userTurns = 0; // prompts this process has had (a Swarm wake on the same process's stdin is the second)
-const appended = flag('--append-system-prompt') || '';
+// (the words added to its system prompt: on the command line, or in a file when they are long, as claude.exe takes
+// them: server/harness/claude.js PROMPT_ARG_MAX)
+const appendedFile = flag('--append-system-prompt-file');
+const appended = flag('--append-system-prompt') || (appendedFile ? (() => {
+  try {
+    return fs.readFileSync(appendedFile, 'utf8');
+  } catch {
+    return '';
+  }
+})() : '');
 const model = flag('--model') || 'default';
 const schemaArg = flag('--json-schema');
 const disallowed = flag('--disallowedTools') || '';

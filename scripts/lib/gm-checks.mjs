@@ -2351,9 +2351,10 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       const [w] = (await gmTurnsAfter(n1, 20000)) || [];
       c(w && /gm-claude notice \| read=ran \| wrapped=yes/.test(said(w)), `woken, Claude Code reads the child's report over MCP, wrapped as data ${said(w).slice(0, 160)}`);
     }
-    const left = fs.existsSync(path.join(dataDir, 'run')) ? fs.readdirSync(path.join(dataDir, 'run')).filter((f) => f.startsWith('mcp-')) : [];
+    // (its rules went in a file, --append-system-prompt-file: long, server/harness/claude.js PROMPT_ARG_MAX)
+    const left = fs.existsSync(path.join(dataDir, 'run')) ? fs.readdirSync(path.join(dataDir, 'run')).filter((f) => f.startsWith('mcp-') || f.startsWith('prompt-')) : [];
     const whole = J(await record(gmId));
-    c(!left.length && !/Bearer /.test(whole), `no MCP config file is left, and no token is in its record (${left.join(', ')})`);
+    c(!left.length && !/Bearer /.test(whole), `no MCP config file or prompt file is left, and no token is in its record (${left.join(', ')})`);
     // its own work, as a session's: its folder and the user's folders are written as the mode says; the rest of the
     // data folder is asked every time (except in FULL); a key file and a project's prohibition are the warning. A
     // user folder of its own, with a prohibition, registered for the test

@@ -176,7 +176,7 @@ The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's
 | `update.json` | The new version check: the last `latest.json` read, its time, the versions marked "Don't tell me about this version", ON / OFF |
 | `push.json` | The Web Push keys (including the private key) and the list of devices to notify (0600) |
 | `equipments/` | Equipment settings, the values you entered (`env.json`, 0600), pictures returned by tools (`.images/`, the newest 300) |
-| `run/` | The equipment config given to a Claude Code turn (with the values you entered, 0600). Removed when the turn ends |
+| `run/` | The equipment config given to a Claude Code turn (with the values you entered, 0600), and the words added to its system prompt when they are long (GameMaster's rules and the like, 0600). Removed when the turn ends |
 | `signin.json` | The LAN sign-in token (0600). Made the first time a sign-in is needed from the LAN, or when you look at it in OPTIONS → DATA. The AI cannot read it |
 | `page-pass.json` | The secret the page's pass is made from (0600). Made the first time a page asks for a pass. The AI cannot read it |
 | `forge/` | The code and design of equipment you made |
