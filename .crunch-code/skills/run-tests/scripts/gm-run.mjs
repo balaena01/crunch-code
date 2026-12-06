@@ -209,6 +209,8 @@ function serverEnv() {
     FAKE_SWARM_DUMP: path.join(tmp, 'swarm-dump'),
     CRUNCH_TEST_BG_WAIT_MS: '300',
     CRUNCH_TEST_GM_BATCH_MS: '300',
+    // (the push checks: a fake push service on 127.0.0.1, as scripts/server-test.js has it)
+    CRUNCH_PUSH_ALLOW_LOCAL: '1',
     ...gm.ciEnv(dataDir),
   };
 }

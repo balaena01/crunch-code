@@ -103,7 +103,9 @@ HOST=0.0.0.0 CRUNCH_ALLOWED_HOSTS=192.168.1.10:3939 npm start   # 192.168.1.10 �
 
 ## スマホに通知（Web Push）
 
-OPTIONS → ALERTS →「スマホに通知」で、BOSS（承認待ち）・PARTY の編成待ち・完了・失敗を、その端末に通知する。通知をタップすると、そのセッションが開く。
+OPTIONS → ALERTS →「スマホに通知」で、BOSS（承認待ち）・PARTY の編成待ち・完了・失敗・GameMaster が選んだ知らせを、その端末に通知する。どれを送るかは端末ごとに選べる。通知をタップすると、そのセッションが開く。
+
+- GameMaster が作った・見張っているセッションの完了と失敗は送らない（GameMaster が伝える）。GameMaster の知らせ方と静かな時間は [gamemaster.md](gamemaster.md) の「知らせ方と静かな時間」。
 
 - iPhone・iPad は、ホーム画面に追加したアプリの中からオンにする（iOS 16.4 以降。Safari のタブからはオンにできない）。HTTPS が要るので `npm run tailnet` で開く。
 - アプリを開いて見ている端末には送らない（見ている間は、その端末から「見ている」と伝えている）。

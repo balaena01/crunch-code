@@ -56,6 +56,7 @@ import { gmRules, noticeView, instructionsText, INSTR_GONE } from './gm/prompts.
 import { userFolders } from './gm/tools.js';
 import { studioOf } from './gm/studio.js';
 import { trackParty, limitTimer, partyProgress, partyEnd } from './gm/party.js';
+import { quietAnswer } from './gm/notify.js';
 import { reminder } from './prompt.js';
 import { noteHarnessSession } from './media.js';
 import { carryConversation } from './carry.js';
@@ -575,7 +576,10 @@ export class SessionStore {
     // everything that waits for an answer, oldest first (the cards of other sessions and the BOSS QUEUE)
     // (GameMaster's lines about an item, boss_note: on the item, for its card in GameMaster's chat and the BOSS itself)
     const noted = (p) => (p && this.gmNotes.has(p.id) ? { ...p, gmNote: this.gmNotes.get(p.id) } : p);
-    const pendings = (run ? [...(gatePending ? [gatePending] : []), ...run.pending.values(), ...questions].sort((a, b) => (a.at || 0) - (b.at || 0)) : review ? [review] : []).map(noted);
+    // GameMaster's deferred approvals (server/gm/host.js defer): cards with no turn behind them. They wait for the user
+    // (its chat, its TODO, the cards of other sessions, the BOSS QUEUE) but do not make it "blocked": it works on
+    const deferred = s.kind === 'gm' && this.gm && typeof this.gm.deferredPendings === 'function' ? this.gm.deferredPendings() : [];
+    const pendings = [...(run ? [...(gatePending ? [gatePending] : []), ...run.pending.values(), ...questions] : review ? [review] : []), ...deferred].sort((a, b) => (a.at || 0) - (b.at || 0)).map(noted);
     const state = run ? (pending ? 'blocked' : 'working') : review ? 'blocked' : s.unseen ? (s.lastOutcome === 'error' ? 'error' : 'done') : 'idle';
     const last = s.turns[s.turns.length - 1];
     const model = this.settings.resolve(s.modelRef);
@@ -1282,7 +1286,9 @@ export class SessionStore {
     if (!pending) return null;
     const run = this.runs.get(s.id);
     const ev = run ? [...run.events].reverse().find((e) => (e.type === 'approval.request' || e.type === 'question.request') && e.id === key) || null : null;
-    return { session: { id: s.id, seq: s.seq, title: s.title }, pending, request: ev };
+    // (a deferred approval of GameMaster's: its request is kept with its card, not in a turn)
+    const own = !ev && pending.deferred && s.kind === 'gm' && this.gm && typeof this.gm.deferredRequest === 'function' ? this.gm.deferredRequest(key) : null;
+    return { session: { id: s.id, seq: s.seq, title: s.title }, pending, request: ev || own };
   }
 
   // GameMaster's lines about a waiting item (its tool boss_note): kept on the item until it is answered, shown on its
@@ -2046,9 +2052,12 @@ export class SessionStore {
     }
     s.branch = gitBranch(s.workspace);
     s.lastOutcome = outcome === 'ok' ? 'ok' : outcome === 'aborted' ? 'aborted' : 'error';
-    s.unseen = outcome !== 'aborted'; // you pressed STOP yourself: nothing new to look at
+    // (GameMaster that ended with "[quiet]" alone: it checked and had nothing to tell, server/gm/notify.js — no new
+    // thing to look at, and its line says so)
+    const gmQuiet = s.kind === 'gm' && outcome === 'ok' && quietAnswer(run.answer);
+    s.unseen = outcome !== 'aborted' && !gmQuiet; // you pressed STOP yourself: nothing new to look at
     s.lastSummary = outcome === 'ok' ? `✓ ${headline(run.answer)}`.trim() : outcome === 'aborted' ? '■ aborted' : `✗ ${short(run.error || 'failed', 80)}`;
-    s.summaryKey = outcome === 'aborted' ? 'aborted' : outcome === 'error' && !run.error ? 'failed' : null;
+    s.summaryKey = outcome === 'aborted' ? 'aborted' : outcome === 'error' && !run.error ? 'failed' : gmQuiet ? 'gmQuiet' : null;
     s.updatedAt = endedAt;
     clearTimeout(run.bcTimer);
     this.runs.delete(s.id);
@@ -2060,7 +2069,7 @@ export class SessionStore {
     }
     run.listeners.clear();
     this.broadcast(s);
-    if (outcome !== 'aborted') this.alert(s, outcome === 'ok' ? 'done' : 'fail', { summary: short(outcome === 'ok' ? headline(run.answer) : run.error || 'failed', 80) });
+    if (outcome !== 'aborted') this.alert(s, outcome === 'ok' ? 'done' : 'fail', { summary: short(outcome === 'ok' ? headline(run.answer) : run.error || 'failed', 80) }, run);
     // skill candidates (server/skills/suggest.js): the turn's short record may be read in the background. The
     // session itself does nothing and waits for nothing
     if (this.scout) {
@@ -2131,9 +2140,12 @@ export class SessionStore {
   }
 
   // a phone notification for something worth coming back for (never blocks the turn)
-  alert(s, kind, extra) {
+  // run: the turn that ended (done, fail). GameMaster holds some back (server/gm/host.js pushFor: its quiet time, the
+  // ends of the sessions it tells of itself, its woken turns' "done", a BOSS in "quiet")
+  alert(s, kind, extra, run = null) {
     if (!this.notify) return;
     try {
+      if (this.gm && typeof this.gm.pushFor === 'function' && this.gm.pushFor(s, kind, extra || {}, run) === false) return;
       Promise.resolve(this.notify(kind, { id: s.id, title: s.title, sigil: s.sigil }, extra)).catch(() => {});
     } catch {
       // a notification is never worth a failed turn

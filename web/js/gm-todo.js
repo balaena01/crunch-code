@@ -170,14 +170,15 @@ export class GmTodo {
       const k = c.x.candidate;
       out.push({ key: `c:${c.id}`, icon: 'card', what: t('gmaster.card.cand'), who: ses(c.x.session), text: k.name || k.title || '', go: () => this.goCard('cand', c.id, c.x.session.id) });
     }
-    // its own BOSS or choice card (on its own screen). A SWARM's or an AUTO RAID's start waits on its question: named so
+    // its own BOSS or choice card (on its own screen), and its deferred approvals (a card in its chat: pressing goes to
+    // it). A SWARM's or an AUTO RAID's start waits on its question: named so
     for (const p of pendingsOf(g)) {
       if (!p || !p.id) continue;
       const q = p.kind === 'question';
       const target = p.targetLong || p.target || '';
       const start = /session_send$/.test(p.call || p.tool || '') ? (/· SWARM/.test(target) ? 'swarm' : /· PARTY AUTO/.test(target) ? 'auto' : '') : '';
       const what = q ? t('gmaster.todo.w.ownAsk') : start ? t(`gmaster.todo.w.${start}`) : `${this.bossOf({ tool: p.call || p.tool }).name} · ${this.toolShown(p.call || p.tool)}`;
-      out.push({ key: `g:${p.id}`, icon: q ? 'question' : start === 'swarm' ? 'bee' : 'skull', high: !q, what, who: 'GameMaster', text: target, go: () => this.goOwn(q) });
+      out.push({ key: `g:${p.id}`, icon: q ? 'question' : start === 'swarm' ? 'bee' : 'skull', high: !q, what, who: p.deferred ? t('gmaster.todo.w.deferred') : 'GameMaster', text: target, go: () => (p.deferred ? this.goCard('item', p.id, g.id) : this.goOwn(q)) });
     }
     return out;
   }
