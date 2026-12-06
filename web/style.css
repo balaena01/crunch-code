@@ -1736,7 +1736,7 @@ html.is-mobile .m-face.show { width: 32px; opacity: 1; }
 .m-title small { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .m-title small.need { color: var(--red); font-weight: 700; }
 .m-combo { font: 16px/1 var(--display); color: var(--acc); white-space: nowrap; font-variant-numeric: tabular-nums; }
-/* the Cr on a phone's LOG bar and in the COMBO box on the STATUS page (index.html; main.js hudFrame): the HUD with it
+/* the Cr on a phone's LOG bar and in the COMBO box on the STATUS page (index.html; celebrate.js hudFrame): the HUD with it
    is on the MENU page */
 .m-cr, .cr-row { display: none; }
 html.is-mobile .m-cr { display: inline-flex; align-items: center; gap: 3px; font: 15px/1 var(--display); color: var(--gold); white-space: nowrap; font-variant-numeric: tabular-nums; }

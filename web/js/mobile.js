@@ -12,7 +12,7 @@
 // The arena is a page away, so a sent prompt points at it ("ARENA ▶", tap or swipe) and a finished turn
 // seen from the arena points back ("◀ 結果"). With settings.autoArena the pages turn by themselves.
 // The pages go round: a swipe left on STATUS brings the MENU in from the right, a swipe right on the MENU brings
-// STATUS in from the left. The Cr is on the LOG bar and the STATUS page too (main.js hudFrame).
+// STATUS in from the left. The Cr is on the LOG bar and the STATUS page too (celebrate.js hudFrame).
 import { t } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);

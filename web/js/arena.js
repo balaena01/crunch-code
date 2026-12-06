@@ -398,8 +398,8 @@ export class Arena {
     if (this.scene === 'clear' && this.res && this.t - this.res.born > 1.0) this.request('idle');
   }
 
-  // stage a full-screen celebration (main.js) at an arena-local point
-  // a banner, bursts over the page and a sound at the arena (main.js celebrate). Not while the DIFF panel covers the
+  // stage a full-screen celebration (celebrate.js) at an arena-local point
+  // a banner, bursts over the page and a sound at the arena (celebrate.js celebrate). Not while the DIFF panel covers the
   // arena: they were drawn over the diff being read (the Cr it pays still comes: loot)
   celebrate(level, title, opts = {}) {
     if (!this.onCelebrate || this.covered) return;

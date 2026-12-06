@@ -16,9 +16,12 @@ export let serverVision = true;
 export let turn = null;
 // the settings of this browser: main.js adds the saved ones (localStorage) at start
 export let settings = { volume: 0.7, muted: false, fx: 0, music: true, typingSound: true, shake: true, lowFlash: false, kujira: true, mascot: 'kujira', cast: {}, autoArena: false, alertToast: true, alertSound: true, crossCard: true, alertOS: false, titleBadge: true, voiceLang: 'auto', colorFix: 'auto' };
-// celebrations (main.js): the screen shake still to play, and the last moment shown
+// celebrations (celebrate.js since stage M6; main.js's loop plays the shake): the screen shake still to play, and the
+// last moment shown
 export let appShake = 0;
 export let lastCelebration = { at: -1e9, level: 0 };
+// what happened while the turn's connection was lost is being replayed (celebrate.js shows no banners meanwhile)
+export let catchingUp = false;
 export let logPage = null; // { id, from }: the focused session and the index of the oldest turn drawn
 export let leverTurn = null; // { id: session, level }
 export let recPage = 'goals';
@@ -79,4 +82,9 @@ export function setLastScore(v) {
 // write it)
 export function setQueueEditId(v) {
   queueEditId = v;
+}
+// (since stage M6: celebrate.js celebrate reads it. Not setCatchingUp: main.js setCatchingUp(on) sets it and mutes
+// the sound)
+export function setCatchingUpState(v) {
+  catchingUp = v;
 }
