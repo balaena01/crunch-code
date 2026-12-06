@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 
-const HELP = `node scripts/range-compare.mjs --src <file> [--rev <commit>] --pair <target>:<from>-<to>@<srcStart> [--pair ...] [--show N] [--root <dir>]
+const HELP = `node scripts/range-compare.mjs --src <file> [--rev <commit>] --pair <target>:<from>-<to>@<srcStart> [--pair ...] [--show N] [--ignore-export] [--root <dir>]
 
   --src     the file the lines came from (for example web/js/arena.js)
   --rev     read --src from this commit (git show <rev>:<src>) instead of the working tree.
@@ -18,15 +18,20 @@ const HELP = `node scripts/range-compare.mjs --src <file> [--rev <commit>] --pai
             @auto: find <srcStart> as the source line where the first 3 lines of the range match
             (used only when there is exactly one such place; otherwise the candidates are listed).
   --show    how many differing lines to print per range (default 5)
+  --ignore-export
+            a line that differs only by a leading "export " (not "export default") counts as the same: a
+            declaration moved to a shared file is exported there (let x → export let x). Such lines are counted
+            and shown as "only by export"; everything else on the line must still be the same
   --root    folder the paths are relative to (default: the current folder)
 
 Exit code: 0 when every range is the same, 1 when a range differs or is out of the file, 2 on bad arguments.`;
 
 function args(argv) {
-  const o = { src: null, rev: null, pairs: [], show: 5, root: process.cwd() };
+  const o = { src: null, rev: null, pairs: [], show: 5, root: process.cwd(), ignoreExport: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') o.help = true;
+    else if (a === '--ignore-export') o.ignoreExport = true;
     else if (a === '--src') o.src = argv[++i];
     else if (a === '--rev') o.rev = argv[++i];
     else if (a === '--show') o.show = Number(argv[++i]);
@@ -60,6 +65,8 @@ const nums = (idx, base) => idx.length ? idx.slice(0, 8).map((i) => i + base).jo
 const o = args(process.argv.slice(2));
 if (o.help) { console.log(HELP); process.exit(0); }
 if (!o.src || !o.pairs.length) { console.error('need --src and at least one --pair (see --help)'); process.exit(2); }
+// --ignore-export: the line without a leading "export " (its indentation and the rest kept)
+const norm = (s) => (o.ignoreExport ? s.replace(/^(\s*)export\s+(?!default\b)/, '$1') : s);
 
 let srcText;
 if (o.rev) srcText = execFileSync('git', ['show', `${o.rev}:${o.src.replace(/\\/g, '/')}`], { cwd: o.root, encoding: 'utf8', maxBuffer: 64 << 20 });
@@ -76,7 +83,7 @@ for (const p of o.pairs) {
   if (p.at === 'auto') {
     const k = Math.min(3, n), head = t.slice(p.from - 1, p.from - 1 + k);
     const hits = [];
-    for (let j = 0; j + k <= src.length; j++) if (head.every((x, q) => x === src[j + q])) hits.push(j + 1);
+    for (let j = 0; j + k <= src.length; j++) if (head.every((x, q) => norm(x) === norm(src[j + q]))) hits.push(j + 1);
     if (hits.length !== 1) {
       bad++;
       console.log(`\nFAIL ${p.target}:${p.from}-${p.to} @auto: ${hits.length} places in the source match the first ${k} lines${hits.length ? ` (${hits.slice(0, 10).join(', ')})` : ''}; give @<srcStart>`);
@@ -95,13 +102,19 @@ for (const p of o.pairs) {
   }
   const A = t.slice(p.from - 1, p.to), B = src.slice(p.at - 1, p.at - 1 + n);
   const diffs = [];
-  for (let i = 0; i < n; i++) if (A[i] !== B[i]) diffs.push(i);
+  const exportOnly = [];
+  for (let i = 0; i < n; i++) {
+    if (A[i] === B[i]) continue;
+    if (norm(A[i]) === norm(B[i])) exportOnly.push(i);
+    else diffs.push(i);
+  }
   const sa = stats(A), sb = stats(B);
   const crOk = sa.cr === sb.cr && sa.lf === sb.lf;
   const escOk = sa.esc.length === sb.esc.length && sa.broken.length === sb.broken.length;
   const ok = !diffs.length && crOk && escOk;
   if (!ok) bad++;
-  console.log(`\n${ok ? 'ok  ' : 'FAIL'} ${label}: ${n} lines, ${diffs.length} differ`);
+  console.log(`\n${ok ? 'ok  ' : 'FAIL'} ${label}: ${n} lines, ${diffs.length} differ${o.ignoreExport ? `, ${exportOnly.length} only by a leading "export " (not counted)` : ''}`);
+  if (exportOnly.length) console.log(`     only by export: target ${nums(exportOnly, p.from)}`);
   console.log(`     LF ${sa.lf} / ${sb.lf}   CR ${sa.cr} / ${sb.cr}   (target / source)${crOk ? '' : '   <- differs'}`);
   console.log(`     \\u lines  target ${nums(sa.esc, p.from)}  source ${nums(sb.esc, p.at)}${sa.esc.length === sb.esc.length ? '' : '   <- count differs'}`);
   console.log(`     //u lines target ${nums(sa.broken, p.from)}  source ${nums(sb.broken, p.at)}${sa.broken.length === sb.broken.length ? '' : '   <- count differs'}`);
@@ -110,11 +123,11 @@ for (const p of o.pairs) {
     console.log(`     s:${p.at + i} ${show(B[i])}`);
   }
   if (diffs.length > o.show) console.log(`     … ${diffs.length - o.show} more`);
-  rows.push([label, n, diffs.length, `${sa.cr}/${sb.cr}`, `${sa.esc.length}/${sb.esc.length}`, `${sa.broken.length}/${sb.broken.length}`]);
+  rows.push([label, n, diffs.length, ...(o.ignoreExport ? [exportOnly.length] : []), `${sa.cr}/${sb.cr}`, `${sa.esc.length}/${sb.esc.length}`, `${sa.broken.length}/${sb.broken.length}`]);
 }
 
-console.log('\n| range (target <- source) | lines | differ | CR t/s | \\u t/s | //u t/s |');
-console.log('|---|---|---|---|---|---|');
+console.log(`\n| range (target <- source) | lines | differ |${o.ignoreExport ? ' only export |' : ''} CR t/s | \\u t/s | //u t/s |`);
+console.log(`|---|---|---|${o.ignoreExport ? '---|' : ''}---|---|---|`);
 for (const r of rows) console.log(`| ${r.join(' | ')} |`);
 console.log(bad ? `\nFAIL: ${bad} of ${o.pairs.length} range(s) differ. Report the line numbers; do not fix here.` : `\nok: all ${o.pairs.length} range(s) are the same as the source (move only).`);
 process.exit(bad ? 1 : 0);

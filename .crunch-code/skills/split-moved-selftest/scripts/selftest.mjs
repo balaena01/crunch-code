@@ -4,7 +4,7 @@
 // scripts/simulate.js --coverage without a ReferenceError. The repository is never changed.
 //
 // Each copy is the commit given by --rev (web/js, web/dev, web/vendor, web/index.html, scripts/simulate.js,
-// package.json, read with git), plus one split of it:
+// scripts/lib, package.json, read with git), plus one split of it:
 //   good  : methods [--from, --to) -> <name>-selftest.js (class <Class>Selftest, added back with
 //           mixin(<Class>, <Class>Selftest)). When the file still has top-level code before the class (the shape before
 //           stage A1), that code -> <name>-common.js (exported), as stage A1 did                expect exit 0
@@ -12,6 +12,8 @@
 //   extra : the same as good, plus one extra line inside a moved method (--moved must see it)   expect exit 1
 //   deep  : the same as good, plus a bare import of a new module in <name>-selftest.js: the page's module depth grows
 //           by one                                                                         expect exit 0 and "warn 6."
+//   write : the same as good, plus one line in a moved method that writes a name <name>-selftest.js imports
+//           (x = x;): check 7 must see it (check 5 sees the extra line too)            expect exit 1 and "FAIL 7."
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -25,7 +27,7 @@ const HELP = `node scripts/selftest.mjs --out <scratch dir> [options]   (run fro
   --to <method>      first method that stays after the moved block (default setDraft)
   --drop <name>      the import the bad variant leaves out (default: the first name from a local file the moved methods use)
   --rev <commit>     the commit the copies are made from, and that split-check compares against (default HEAD)
-  --only good,bad    run only these variants (default good,bad,extra,deep)
+  --only good,bad    run only these variants (default good,bad,extra,deep,write)
   --no-sim           do not run simulate.js --coverage on the good copy
   --verbose          print every line of split-check, not only ok / FAIL / warn
 Exit: 0 every result matched the expectation, 1 one did not, 2 wrong options or the file has no such anchors.`;
@@ -46,7 +48,7 @@ const CLS = opt('--class', 'Arena');
 const FROM = opt('--from', 'spawn');
 const TO = opt('--to', 'setDraft');
 const REV = opt('--rev', 'HEAD');
-const VARIANTS = opt('--only', 'good,bad,extra,deep').split(',').filter(Boolean);
+const VARIANTS = opt('--only', 'good,bad,extra,deep,write').split(',').filter(Boolean);
 const SIM = !args.includes('--no-sim');
 const VERBOSE = args.includes('--verbose');
 const die = (m) => {
@@ -58,11 +60,12 @@ if (!fs.existsSync(path.join(REPO, 'scripts/split-check.mjs'))) die('run it from
 const outAbs = path.resolve(out);
 const rel = path.relative(REPO, outAbs);
 if (!rel.startsWith('..') && !path.isAbsolute(rel)) die('--out must be outside the repository');
-for (const v of VARIANTS) if (!['good', 'bad', 'extra', 'deep'].includes(v)) die(`unknown variant ${v}`);
+for (const v of VARIANTS) if (!['good', 'bad', 'extra', 'deep', 'write'].includes(v)) die(`unknown variant ${v}`);
 const { analyze } = await import(pathToFileURL(path.join(REPO, 'scripts/split-check.mjs')).href);
 
 // the commit's files, read with git into <out>/_rev (one git process for the contents)
-const TREE = ['web/js', 'web/dev', 'web/vendor', 'web/index.html', 'scripts/simulate.js', 'package.json'];
+// (scripts/lib: simulate.js imports ./lib/test-env.mjs, which imports ./test-paths.mjs)
+const TREE = ['web/js', 'web/dev', 'web/vendor', 'web/index.html', 'scripts/simulate.js', 'scripts/lib', 'package.json'];
 const revDir = path.join(outAbs, '_rev');
 {
   const list = execFileSync('git', ['ls-tree', '-r', '--name-only', REV, '--', ...TREE], { cwd: REPO, encoding: 'utf8', maxBuffer: 64 << 20 }).split('\n').filter(Boolean);
@@ -113,6 +116,10 @@ const localImports = usedImports.filter((n) => String(A.imports.get(n).from || '
 const DROP = opt('--drop', OLD ? usedTop[0] : localImports[0] || usedImports[0]);
 const dropOk = OLD ? usedTop.includes(DROP) : usedImports.includes(DROP);
 if (VARIANTS.includes('bad') && (!DROP || !dropOk)) die(`the moved methods use none of the shared names${DROP ? ` (or not ${DROP})` : ''}; pick other --from/--to`);
+// the name the write variant writes: imported by <name>-selftest.js, and no parameter or local of the moved methods
+// has its spelling (that one would be another name)
+const WRITE = (OLD ? usedTop : usedImports).find((n) => !usedIn(n, moved[0]) && !new RegExp(`(?:let|const|var|function|class)\\s+${n.replace(/\$/g, '\\$')}(?![\\w$])`).test(movedText));
+if (VARIANTS.includes('write') && !WRITE) die('the moved methods use no shared name that the write variant can write; pick other --from/--to');
 
 // import statements for some imported names of the file, grouped by module
 const importsFor = (list) => {
@@ -156,6 +163,7 @@ function build(variant) {
   const PART = `${CLS}Selftest`;
   let body = moved;
   if (variant === 'extra') body = [body[0], '    void 0;', ...body.slice(1)];
+  if (variant === 'write') body = [body[0], `    ${WRITE} = ${WRITE};`, ...body.slice(1)];
   const leaf = variant === 'deep' ? ["import './selftest-leaf.js';"] : [];
   if (variant === 'deep') fs.writeFileSync(at('selftest-leaf.js'), 'export const SELFTEST_LEAF = 1;\n');
   const hasMixin = A.imports.has('mixin');
@@ -188,17 +196,18 @@ function build(variant) {
   return root;
 }
 
-// the result of a run: the exit code, and ", warn 6" when split-check warned that the module depth grew
-const EXPECT = { good: '0', bad: '1', extra: '1', deep: '0, warn 6' };
+// the result of a run: the exit code, ", warn 6" when split-check warned that the module depth grew, ", FAIL 7" when
+// it found a write to an imported name
+const EXPECT = { good: '0', bad: '1', extra: '1', deep: '0, warn 6', write: '1, FAIL 7' };
 const rows = [];
-console.log(`selftest: ${FILE} at ${REV} (${OLD ? 'top-level code before the class: it goes to ' + base + '-common.js too' : 'no top-level code before the class'}), ${CLS}.${FROM} .. ${TO} (${b - a} lines) -> ${base}-selftest.js; bad drops ${DROP || '-'}`);
+console.log(`selftest: ${FILE} at ${REV} (${OLD ? 'top-level code before the class: it goes to ' + base + '-common.js too' : 'no top-level code before the class'}), ${CLS}.${FROM} .. ${TO} (${b - a} lines) -> ${base}-selftest.js; bad drops ${DROP || '-'}; write writes ${WRITE || '-'}`);
 for (const v of VARIANTS) {
   const root = build(v);
   const r = spawnSync(process.execPath, ['scripts/split-check.mjs', FILE, '--rev', REV, '--root', root, '--moved'], { cwd: REPO, encoding: 'utf8', maxBuffer: 64 << 20 });
   const text = `${r.stdout || ''}${r.stderr || ''}`;
   console.log(`\n== ${v}  (${root})`);
   for (const l of text.split('\n')) if (VERBOSE || /^(ok|FAIL|warn)\b|split-check:|^\s{7}[+-]|^\s{7}depth/.test(l)) console.log(`  ${l}`);
-  rows.push({ variant: v, check: 'split-check --moved', expect: EXPECT[v], exit: `${r.status}${/^warn\s+6\./m.test(text) ? ', warn 6' : ''}`, note: '' });
+  rows.push({ variant: v, check: 'split-check --moved', expect: EXPECT[v], exit: `${r.status}${/^warn\s+6\./m.test(text) ? ', warn 6' : ''}${/^FAIL\s+7\./m.test(text) ? ', FAIL 7' : ''}`, note: '' });
   if (v === 'good' && SIM) {
     const s = spawnSync(process.execPath, ['scripts/simulate.js', '--coverage'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 });
     const st = `${s.stdout || ''}${s.stderr || ''}`;

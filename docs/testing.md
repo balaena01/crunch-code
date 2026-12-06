@@ -240,9 +240,10 @@ node scripts/split-check.mjs --free web/js/main.js       # 宣言も import も�
   4. 元のファイルが前に export していた名前を、後も export している（`export … from` と `export *` も数える）。
   5. `--moved`: 前のファイル（とコミットにもうある分けたファイル）から消えた行と、後のファイルに増えた行が同じ。字下げ、行頭の `export `、コメント、空行、import・export・mixin の文、mixin のクラスの最初と最後の行は数えない。前のファイルの行を 1 つも含まない新しいファイル（`mixin.js` など）は、警告で名前を出し、数えない。
   6. ページのファイル（上のフォルダに `index.html` がある）なら、ページのモジュールの段の数を前と後で数える。段の数は、ブラウザがページの `<script type="module">` から、import を何回続けてたどると全部のモジュールがそろうか。増えたら warn で、深くなったモジュールと、そこまでの import のつながりを出す。段が 1 つ増えると、遅い回線では往復 1 回ぶん遅くなる（段 A3: HTTP/2・片道 100 ms で +130 ms）。分けたファイルだけが import するモジュールは、元のファイルからも名前なしで import する（`import './theater.js';`）と、前と同じ段で見つかる。
+  7. 後のどのファイルも、import した名前に書き込まない（`x = …`・`x += …`・`x++`・`--x`・`[x] = …`・`({ x } = …)`・`for (x of …)`）。import した名前は読めるが書けない。書くと、その行が動いたときに初めて `TypeError` になる。別のファイルに移した共有の `let` は、そのファイルの関数で書く（`web/js/app-state.js` の `setFocusId` など）。関数の引数や中の変数に同じ綴りがあれば、それは別の名前なので数えない。
 - 作り: 字句を区切り、スコープ（名前の見える範囲）を追う。JS を全部読む作りではない。関数の中で宣言した名前は、その関数とその中で見える。`var` も区切りの中だけと見なす。迷う所は「報告しない」側に倒す。
 - 2026-12-05 の試し: 作業場所のコピーで、`arena.js` を計画どおりに分けた（定数を `arena-common.js` に、THINK のメソッドを `arena-think.js` に mixin で）。正しい分け方は通り、そのコピーで `simulate.js` も通った。`THINK_SPIN` の import を書き忘れた版は「`arena-think.js:107 uses THINK_SPIN but neither declares nor imports it`」で落ちた（`simulate.js` も、その版では `ReferenceError` で落ちる）。移したメソッドに 1 行足した版は、5 で落ちた。
-- 見本での確かめ: リポジトリのスキル `split-moved-selftest`（`.crunch-code/skills/split-moved-selftest/scripts/selftest.mjs`）が、`--rev` のコミットから見本を 4 つ作り、終わりのコードを期待と並べる（good 0、bad 1、extra 1、deep 0 と warn 6）。`split-check.mjs` を直したら流す。
+- 見本での確かめ: リポジトリのスキル `split-moved-selftest`（`.crunch-code/skills/split-moved-selftest/scripts/selftest.mjs`）が、`--rev` のコミットから見本を 5 つ作り、終わりのコードを期待と並べる（good 0、bad 1、extra 1、deep 0 と warn 6、write 1 と FAIL 7）。`split-check.mjs` を直したら流す。
 
 ### sweep のページのエラー
 
