@@ -38,6 +38,7 @@ web/
   js/composer-extras.js  入力欄のまわり: 添付（ファイルのチップ・貼り付け・ドロップ）、セッションごとの下書き、音声入力、スマホの休んでいる入力欄。添付と音声を作り、入力欄に見張りを付けるのは initComposerExtras() で、main.js が前と同じ所で呼ぶ（Issue #8 で分けた）
   js/boss-ui.js     承認の BOSS ENCOUNTER（カード・PARRY / ALWAYS / DODGE・キー・長押し）と、禁則の警告（hazard.js）を作る所。カードに行を足し、見張りを付けるのは initBossUi() で、main.js が前と同じ所で呼ぶ。カードの GameMaster のメモ（paintGmNote）は main.js に残る（Issue #8 で分けた）
   js/party-ui.js    PARTY と RAID の画面の関数: ⚔ PARTY のチップとモードの切り替え、PARTY SELECT とルールの門、RAID のイベント（QUEST LOG の行・編成・計画役の言葉・ランクアップ）、ワーカーのログ、クルーの行。PARTY のメニューとクルーの一覧を作るのは main.js のまま（読み込みのときに動く所）。main.js が作った物は initPartyUi() で受け取り、同じ名前で使う（Issue #8 で分けた）
+  js/knobs.js       許可のモードを変える（pickPermission）、許可のつまみと PARTY のレバー（1 段ずつ回す・止めてから送る）、その 2 つが使う dial（クリックで 1 段、右クリック・長押しでメニュー）。許可のメニューを作り、つまみとレバーに dial を付けるのは main.js のまま。main.js が作った物は initKnobs() で受け取る（Issue #8 で分けた）
   js/api.js         JSON API と SSE の読み取り（X-Crunch-Lang を付ける）
   js/i18n.js        画面の言語: t(), 言語の決定, data-i18n の反映
   js/locales/*.js   画面の文字の辞書（ファイルごとに ja / en）
