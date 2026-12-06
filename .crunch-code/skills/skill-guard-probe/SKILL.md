@@ -1,6 +1,6 @@
 ---
 name: skill-guard-probe
-description: ホームのスキルを守る判定（server/skills/guard.js の skillsHomeWrite）に、読むだけのコマンドの表と書くコマンドの表を通し、誤検知（読むだけなのに止める）と見逃し（書くのに通す）を件数で出す。セッションに実際に出た禁則の警告を集め、最後のコミットと作業ツリーで判定し直して「前 → 後」で比べることもできる。判定や prohibit-match.js の commandWrites を直す前と後、「読むだけなのに警告が出た」と言われたときに使う。検査のスクリプトを毎回自分で書かずに scripts/guard-probe.mjs（表）と scripts/replay-warnings.mjs（実際の警告）を使う。
+description: ホームのスキルを守る判定（server/skills/guard.js の skillsHomeWrite）に、読むだけのコマンドの表と書くコマンドの表を通し、誤検知（読むだけなのに止める）と見逃し（書くのに通す）を件数で出す。セッションに実際に出た禁則の警告を集め、最後のコミットと作業ツリーで判定し直して「前 → 後」で比べることもできる。git commit・push・git add -A などの禁則の照合（prohibit-match.js の matchOperation）は、一時の git リポジトリ（本体・別のリポジトリ・worktree・同じ origin の clone）を作って、ケースごとの想定（hit / pass）と比べる。判定や prohibit-match.js の commandWrites・matchOperation を直す前と後、「読むだけなのに警告が出た」「別のリポジトリの git なのに止まった」と言われたときに使う。検査のスクリプトを毎回自分で書かずに scripts/guard-probe.mjs（表）、scripts/replay-warnings.mjs（実際の警告）、scripts/git-repo-probe.mjs（git の禁則）を使う。
 metadata:
   crunch-icon: "🛡"
 ---
@@ -99,7 +99,59 @@ metadata:
    終了コードは、悪くなった件が無く、後の誤検知と見逃しが 0 なら 0。`still guesses` が出ていたら、正解を付け終わっていない。
    直したい件が `pass` になり、ほかの件が変わっていないことを確かめる。直しても止まる件は、コマンドを `{D}` に書き換えて `--table` 用の表に入れ、上の「手順」の 2〜3 で原因を絞る。
 
+## git の禁則を一時リポジトリで確かめる
+
+フォルダの git の禁則（「コミットとプッシュは頼まれたときだけ」「git add -A は使わない」）は、そのフォルダのリポジトリにだけ効く。別のリポジトリへの git（作業場所での `git init`、`git -C <別の場所>`）は止めず、本体・その worktree・同じ origin の clone からの push は止める。この判定（`server/prohibit-match.js` の `matchOperation` と `otherRepo`）を直す前と後に使う。
+
+`scripts/git-repo-probe.mjs` は、OS の一時フォルダに本物の git で次を作り、表のコマンドを照合して、最後に一時フォルダを消す。コマンドは照合するだけで、実行しない。git は引数の配列で動かし、シェルを通さない。
+
+- `{MAIN}`: 本体（コミット1つ、origin あり）。判定の root
+- `{OTHER}`: 別のリポジトリ
+- `{WT}`: `{MAIN}` の worktree
+- `{CLONE}`: `{MAIN}` と同じ origin の clone
+- `{ORIGIN}`: bare の origin、`{NEW}`: まだ無いフォルダ、`{TMP}`: 一時フォルダ
+
+組み込みの表は 19 件（止めない 8 件、止める 11 件）。禁則項目は、既定では commit・push と git add -A の2つ。
+
+作業場所（scratch）を `$S` とする。
+
+1. 直す前の結果を保存する。
+
+   ```
+   node scripts/git-repo-probe.mjs --repo . --save $S/git-before.json
+   ```
+
+   各行が `ok` か `WRONG` で、最後の行が `WRONG: n / 19`。終了コードは、全部が想定どおりなら 0、外れがあれば 1。
+   リポジトリの本当の禁則で試すときは `--items .crunch-code/prohibitions.json` を付ける（コマンドの形がある項目だけ使う）。
+
+2. 調べたいコマンドがあれば、ケースファイルを作業場所に書く。
+
+   ```json
+   [
+     { "command": "git -C {CLONE} push", "cwd": "{TMP}", "want": "hit" },
+     { "command": "git commit -m x", "cwd": "{OTHER}", "dialect": "both", "want": "pass" }
+   ]
+   ```
+
+   - `dialect` の既定は `posix`。`item` を省くと、コマンドの git のサブコマンド（commit・push・add）を形に持つ項目を使う。
+   - `--cases <file>` で組み込みの表に足す。新しい行だけ見るときは `--only-cases` も付ける。
+
+3. 直したら、同じ表で流して比べる。
+
+   ```
+   node scripts/git-repo-probe.mjs --repo . [--cases $S/cases.json] --compare $S/git-before.json
+   ```
+
+   `before: WRONG n` と、判定の変わった行（`pass -> hit (want pass): …`）が出る。直した行以外が変わっていたら、ほかの判定を変えてしまっている。
+
+4. 最後のコミットと比べるときは、`replay-warnings.mjs head-copy` で作ったコピーを `--repo $S/head` に渡す。
+5. 外れが 0 になったら、足した行のうち大事なものを、リポジトリのルールのテスト（リポジトリの scripts フォルダの lib にある `rules-checks.mjs` の git の節）に移すか、ユーザーに聞く。
+
+一時フォルダを残して中を見たいときは `--keep`（パスが出る）。見終わったら自分で消す。
+
 ## しないこと
+
+- git-repo-probe.mjs の表のコマンドを、本当のリポジトリで実行しない。照合するだけのもの。
 
 - warnings.json・cases.json・結果の JSON には本物のパスとユーザー名が入る。作業場所の外（リポジトリ、表のファイル、サーバーのテスト）に、そのまま写さない。表に移すときは `{D}` に書き換える。
 

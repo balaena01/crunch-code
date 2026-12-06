@@ -544,7 +544,8 @@ function testProhibition(s, body, ws = s.workspace) {
   const w = body && body.approvalId ? warningOfPending(String(body.approvalId)) : null;
   // (GameMaster's warning, and the draft is not marked "stop GameMaster too": it no longer stops this operation)
   const skipped = raw.stopGameMaster !== true && s.kind === 'gm';
-  const hits = w && w.scope === s.id && w.op && !skipped ? matchOperation(w.op, [item], { root: rootOf(w.op.cwd || s.workspace) }) : [];
+  // (home: the folder the warning came from, for the git shapes: GameMaster commits there from its own folder)
+  const hits = w && w.scope === s.id && w.op && !skipped ? matchOperation(w.op, [item], { root: rootOf(w.op.cwd || s.workspace), home: w.root || root }) : [];
   const examples = (Array.isArray(raw.examples) ? raw.examples : []).slice(0, RULE_LIMITS.examples).map((ex) => exampleMatches(item, String(ex), { root }));
   return { matches: hits.length > 0, hit: hits[0] || null, examples, sameAs: Object.fromEntries(item.commands.map((c) => [c, sameAs(c)])) };
 }

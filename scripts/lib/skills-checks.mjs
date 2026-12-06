@@ -582,6 +582,27 @@ async function skillsGuardChecks({ check }) {
     }
   }
   check(!hit06.length && !missed06.length, `a <data folder name>/skills inside a scratch copy is placed by its variable's value and passes; mkdir, cp, rm in the home skills, cd into the data folder and a variable given it still ask (wrongly asked: ${hit06.join(' | ') || 'none'}; missed: ${missed06.join(' | ') || 'none'})`);
+  // 2026-12-06 (a command stopped a session): PowerShell that only reads a scratch file through a script block held in
+  // a variable ($get = { param($f) Get-Content $f -Raw }; $B = & $get "$s\a.log") is not a write: the block's commands
+  // are read as commands (param(...) at its start too), and the words given to it only go to it. Set-Content,
+  // Out-File, >, Remove-Item, Copy-Item into the home skills, and a block that writes the path it is given, still are
+  const psReads = [
+    `$s = '${W}\\scratch\\7aa788e4d27b\\m1\\stage'; $get = { param($f) $t = Get-Content $f -Raw; $i = $t.IndexOf('never called'); $t.Substring($i, [Math]::Min(1200, $t.Length - $i)) }; $B = & $get "$s\\simulate-before.log"; $A = & $get "$s\\simulate-after.log"; $bn = ($B -split '[\\s,]+') ; $an = ($A -split '[\\s,]+'); "only after: " + (($an | Where-Object { $bn -notcontains $_ }) -join ' '); "only before: " + (($bn | Where-Object { $an -notcontains $_ }) -join ' ')`,
+    `$r = { param($f) Get-Content $f -Raw }; & $r '${W}\\skills\\x\\SKILL.md'`,
+    `Get-ChildItem ${W}\\skills | Select-Object Name`,
+  ];
+  const psWrites = [
+    `Set-Content ${W}\\skills\\x\\SKILL.md 'x'`,
+    `'x' | Out-File ${W}\\skills\\x\\a.md`,
+    `'x' > ${W}\\skills\\x\\a.md`,
+    `Remove-Item -Recurse ${W}\\skills\\x`,
+    `Copy-Item a.md ${W}\\skills\\x\\`,
+    `$w = { param($f) Set-Content $f 'x' }; & $w '${W}\\skills\\x\\a.md'`,
+    `$rm = { Remove-Item -Recurse ${W}\\skills\\x }; & $rm`,
+  ];
+  const psHit = psReads.filter((c) => fromRepo(c, 'posix')).map((c) => c.slice(0, 70));
+  const psMissed = psWrites.filter((c) => !fromRepo(c, 'posix')).map((c) => c.slice(0, 70));
+  check(!psHit.length && !psMissed.length, `PowerShell that reads through a script block in a variable passes; Set-Content, Out-File, >, Remove-Item, Copy-Item into the home skills and a block that writes its path still ask (wrongly asked: ${psHit.join(' | ') || 'none'}; missed: ${psMissed.join(' | ') || 'none'})`);
   const viaLink =path.join(sk.LINKS_ROOT, 'abc-1', '.claude', 'skills', 'my-home', 'SKILL.md');
   const repoSkill = path.join(os.tmpdir(), 'some-repo', '.crunch-code', 'skills', 'x', 'SKILL.md');
   check(!!skillsHomeWrite({ kind: 'write', paths: [path.join(d, 'SKILL.md')] }) && !!skillsHomeWrite({ kind: 'write', paths: [viaLink] }) && !!skillsHomeWrite({ kind: 'command', command: `rm -rf ${path.join(sk.SKILLS_DIR, 'my-home').replace(/\\/g, '/')}`, dialect: 'posix', cwd: os.tmpdir() }) && !skillsHomeWrite({ kind: 'write', paths: [repoSkill] }) && !skillsHomeWrite({ kind: 'command', command: 'rm -rf .crunch-code/skills/x', dialect: 'posix', cwd: path.join(os.tmpdir(), 'some-repo') }) && !skillsHomeWrite({ kind: 'write', paths: [path.join(os.tmpdir(), 'x.txt')] }) && !skillsHomeWrite({ kind: 'read', paths: [path.join(d, 'SKILL.md')] }), 'a file write in the home skills (or through a folder of links) is one; a repository\'s .crunch-code/skills, elsewhere, or a read, is not');

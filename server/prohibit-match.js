@@ -33,6 +33,7 @@
 //   - an unclosed quote
 // This errs on the side of matching: a prohibition stops more, never less.
 
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { READ_ONLY } from './tools.js';
@@ -95,7 +96,10 @@ const variants = (w) => (w.text === w.alt ? [w.text] : [w.text, w.alt]);
 // ── splitting a line into units ─────────────────────────────────────────
 const SH_LEAD = /^(do|then|else|elif|if|while|until|!)$/;
 const SH_END = /^(done|fi|esac)$/;
-const CD = new Set(['cd', 'chdir', 'pushd', 'set-location', 'sl']);
+const CD = new Set(['cd', 'chdir', 'pushd', 'set-location', 'sl', 'push-location']);
+// back to the folder pushd / Push-Location left (the parse's own stack: nothing there, the folder is not known)
+const POPD = new Set(['popd', 'pop-location']);
+const PUSHD = new Set(['pushd', 'push-location']);
 const WRAPPERS = new Set(['timeout', 'gtimeout', 'env', 'nice', 'ionice', 'nohup', 'setsid', 'unbuffer', 'builtin', 'command', 'time', 'exec', 'stdbuf', 'sudo', 'doas', 'start', 'start-process', 'saps', 'call', 'watch', 'npx', 'pnpx', 'bunx', 'uvx', 'xargs', 'parallel', 'nocorrect', 'noglob', 'chronic', 'caffeinate']);
 const WRAPPERS2 = new Set(['npm exec', 'npm x', 'pnpm exec', 'pnpm dlx', 'yarn exec', 'yarn dlx', 'bun x', 'uv run', 'poetry run', 'pipenv run', 'pdm run', 'conda run', 'bundle exec']);
 const SH = /^(bash|sh|zsh|dash|ksh|fish|ash|mksh|su)$/;
@@ -183,6 +187,7 @@ function parse(text, dialect, env, out) {
   let waiting = []; // the heredocs whose bodies start on the next line
   let piped = false; // the command being read gets the output of the one before it (|)
   let before = 'start'; // the separator before the command being read (assignAt)
+  const dirs = []; // the folders pushd / Push-Location left, for popd / Pop-Location (this part of the line only)
   const word = () => (cur = cur || { text: '', alt: '', quoted: false, subs: [] });
   const add = (t, a = t) => {
     word();
@@ -209,7 +214,7 @@ function parse(text, dialect, env, out) {
     if (words.length || redirects.length || here.length) {
       const from = out.units.length;
       const at = cwd;
-      if (words.length || redirects.length) cwd = emitCommand(words, redirects, text.slice(Math.max(0, start), end).trim(), dialect, { ...env, cwd, sep: [before, after] }, out);
+      if (words.length || redirects.length) cwd = emitCommand(words, redirects, text.slice(Math.max(0, start), end).trim(), dialect, { ...env, cwd, sep: [before, after], dirs }, out);
       cmds.push({ from, to: out.units.length, cwd: at, here, piped });
     }
     // the line's own && chains (assignAt): a new one after ; a new line, || or &
@@ -337,9 +342,12 @@ function parse(text, dialect, env, out) {
     }
     if (c === '`' && dialect === 'posix') {
       let end = text.indexOf('`', i + 1);
+      // no closing ` anywhere after it: PowerShell's escape (Claude Code's PowerShell commands are read as sh: `$, `n),
+      // a character as it is. sh can't run such a line (no closing `), so no command hides behind it
       if (end < 0) {
-        unclosed();
-        end = n;
+        add(c, '');
+        i++;
+        continue;
       }
       sub(text.slice(i + 1, end), '` `');
       addSub(text.slice(i + 1, end));
@@ -395,9 +403,12 @@ function parse(text, dialect, env, out) {
           sub(text.slice(i + 2, end), '$( )');
           addSub(text.slice(i + 2, end));
           i = end + 1;
+        } else if (dialect === 'posix' && ch === '`' && text.indexOf('`', i + 1) < 0) {
+          // (no closing ` after it: PowerShell's escape, "`$" — as above)
+          add(ch, '');
+          i++;
         } else if (dialect === 'posix' && ch === '`') {
-          let end = text.indexOf('`', i + 1);
-          if (end < 0) end = n;
+          const end = text.indexOf('`', i + 1);
           sub(text.slice(i + 1, end), '` `');
           addSub(text.slice(i + 1, end));
           i = end + 1;
@@ -542,6 +553,9 @@ function emitCommand(words, redirects, src, dialect, env, out) {
     if (top && /^(if|while|until)$/.test(ws[0].alt)) out.nest = (out.nest || 0) + 1;
     ws = ws.slice(1);
   }
+  // PowerShell's param(...) at a script block's start ({ param($f) Set-Content $f 'x' }) names its parameters: the
+  // command is what follows (read as one word with the ( ), it was a program name with its output in it, and dropped)
+  if (ws.length && !ws[0].quoted && /^param\u0000?$/i.test(ws[0].text)) ws = ws.slice(ws[0].text.length === 5 && ws[1] && ws[1].text === NUL ? 2 : 1);
   if (!ws.length) {
     const only = { progs: new Set(), prog: '', args: [], redirects, src, cwd: env.cwd, via: env.via };
     if (redirects.length) out.units.push(only);
@@ -584,7 +598,10 @@ function emitCommand(words, redirects, src, dialect, env, out) {
   // PowerShell's $S = …: a value given, not a program run (its right side's commands are units of their own)
   if (PS_ASSIGN.test(ws[0].alt) && ws[1] && ws[1].alt === '=') {
     unit.assign = true;
-    out.assigns.push({ names: [ws[0].alt.slice(1)], vals: [ws.length === 3 ? wordValue(ws[2]) : null], src, ...assignAt(dialect, env, out) });
+    // (ps: PowerShell's \ is no escape: its value is the text as written, "$M\m1\repo". block: the value is a script
+    // block, $get = { param($f) Get-Content $f }: its commands are units of their own, read here)
+    const block = ws.length === 3 && ws[2].text === NUL && ws[2].blocks === 1;
+    out.assigns.push({ names: [ws[0].alt.slice(1)], vals: [ws.length === 3 ? wordValue(ws[2]) : null], src, ...assignAt(dialect, env, out), ps: true, ...(block ? { block: true } : {}) });
   }
   pushUnit(out, unit);
   // a variable as the program, or among the words or the files written (>) of a program that may write or run: what
@@ -594,9 +611,11 @@ function emitCommand(words, redirects, src, dialect, env, out) {
   const varWord = (w) => hasVarIn(w.text, dialect);
   if (varWord(ws[0]) || (ws.slice(1).some(varWord) && !onlyReads(unit)) || redirects.some((r) => r.mode === 'write' && !NULL_DEVICE.test(r.word.alt) && varWord(r.word))) out.opaque.push({ text: src, via: env.via, line: true, unit });
   descend(unit, ws, dialect, env, out);
+  if (POPD.has(unit.prog)) return env.dirs && env.dirs.length ? env.dirs.pop() : null;
   if (CD.has(unit.prog)) {
+    if (PUSHD.has(unit.prog) && env.dirs) env.dirs.push(env.cwd);
     const rest = unit.args.filter((w) => !/^(\/d|-L|-P|--|-Path|-LiteralPath)$/i.test(w.alt));
-    if (!rest.length) return os.homedir();
+    if (!rest.length) return PUSHD.has(unit.prog) ? null : os.homedir();
     if (rest.length > 1) return null;
     const p = placeWord(rest[0].text, env.cwd) || placeWord(givenHere(rest[0], dialect, env, out), env.cwd);
     return p || null;
@@ -633,7 +652,12 @@ const SUBSHELLS = new Set(['( )', '{ }', '$( )', '` `']);
 const RUNS_OTHER = /(^|[;&|({\n]\s*|\b(then|do|else)\s+)(source|eval|\.)\s/;
 function givenHere(word, dialect, env, out) {
   const text = String(word.text || '');
-  if (!out.followVars || dialect !== 'posix' || text !== word.alt || !text.includes('$') || text.includes(NUL)) return null;
+  if (!out.followVars || dialect !== 'posix' || !text.includes('$') || text.includes(NUL)) return null;
+  // a word whose \ sh would take away ("$R\sub"): only with PowerShell's variables ($R = …), where \ is no escape
+  if (text !== word.alt) {
+    const names = [...text.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1].toLowerCase());
+    if (!names.every((n) => (out.assigns || []).some((a) => a.ps && a.names.some((x) => x.toLowerCase() === n)))) return null;
+  }
   if (!(env.via || []).every((v) => SUBSHELLS.has(v))) return null;
   const line = String(env.line || '');
   if (RUNS_OTHER.test(line)) return null;
@@ -645,18 +669,30 @@ function givenHere(word, dialect, env, out) {
   });
   return known && !put.includes('$') ? put : null;
 }
-function valueGiven(name, line, out) {
+// (the name counted as a word of a command only: the m of "git commit -m" is not the variable M)
+function valueGiven(name, line, out, depth = 0) {
   const count = (re) => (line.match(new RegExp(re, 'gi')) || []).length;
+  const lead = '(?:^|[\\s;&|({])';
   const ps = count(`\\$${name}\\s*=(?![=~])`);
-  const sets = count(`(?<![\\w$])${name}=`) + ps;
-  const uses = count(`\\$\\{${name}\\}`) + count(`\\$${name}(?!\\w)`) - ps;
-  if (sets !== 1 || count(`(?<!\\w)${name}(?!\\w)`) !== sets + uses) return null;
+  const sets = count(`${lead}(?:(?:export|set|local|declare|typeset|readonly)\\s+)?${name}=`) + ps;
+  const other = count(`${lead}${name}(?=$|[\\s;&|)}])`) + count(`${lead}${name}\\+=`) + count(`\\$\\{${name}[^}\\w]`);
+  if (sets !== 1 || other) return null;
   const low = name.toLowerCase();
   const recs = (out.assigns || []).filter((a) => a.dialect === 'posix' && a.names.some((x) => x.toLowerCase() === low));
   if (recs.length !== 1 || !recs[0].sure || (recs[0].chain != null && recs[0].chain !== (out.chain || 0))) return null;
   const v = recs[0].vals[recs[0].names.findIndex((x) => x.toLowerCase() === low)];
-  if (!v || v.text !== v.alt || !v.text || /[$%`*?[\]\u0000]/.test(v.text)) return null;
-  return v.text;
+  // (PowerShell's value is its text: there \ is no escape)
+  if (!v || !v.text || (!recs[0].ps && v.text !== v.alt) || /[%`*?[\]\u0000]/.test(v.text)) return null;
+  if (!v.text.includes('$')) return v.text;
+  // a value with variables of its own ($R = "$M\m1\repo"): each put in when it is sure too (3 deep at most)
+  if (depth >= 3) return null;
+  let known = true;
+  const put = v.text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_, a, b) => {
+    const x = valueGiven(a || b, line, out, depth + 1);
+    if (x == null) known = false;
+    return x == null ? '' : x;
+  });
+  return known && !put.includes('$') ? put : null;
 }
 
 // the units inside a unit: what a program in front runs, a shell's script, code given as text
@@ -968,6 +1004,9 @@ export function commandWrites(command, dialect = 'both', cwd = null, opts = {}) 
     }
     if (real && u.prog && VAR_ONLY.test(u.first || '')) varProgs.push({ text: u.first, args: u.args.map((w) => subShown(w.text)), via: u.via || [] });
     if (real && u.prog && (u.via || []).some((v) => v === 'xargs' || v === 'parallel') && !onlyReads(u)) fed.push(u.prog);
+    // PowerShell's script block run from its variable (& $get "$s\a.log", $get = { param($f) Get-Content $f }): its
+    // words only go to the block, whose commands were read as units of their own (a write there is judged there)
+    const blockRun = !!(real && u.prog && VAR_ONLY.test(u.first || '') && blockVar(u.first, parsed.assigns));
     const redirects = (u.redirects || []).length;
     let script = !!(u.prog && RUNNERS.test(u.prog));
     // code given as text (node -e, bash -c, pwsh -Command): its first word is that code, not a script's path
@@ -980,6 +1019,7 @@ export function commandWrites(command, dialect = 'both', cwd = null, opts = {}) 
       if (front ? !redirect : !real) return;
       if (redirect && NULL_DEVICE.test(pw.word.alt)) return;
       if (!redirect && BLOCK_TAKERS.has(u.prog) && pw.word.text === NUL && pw.word.blocks === 1) return;
+      if (!redirect && blockRun) return;
       const ran = script && !redirect && pw.write; // the script it runs
       if (ran) script = false;
       const text = pw.word.text;
@@ -1188,10 +1228,124 @@ function lineWrites(o, assigns) {
   return { texts, paths };
 }
 
+// a variable given only PowerShell script blocks in this line ($get = { … }; the word "$get" or $get)
+function blockVar(word, assigns) {
+  const m = /\$\{?([A-Za-z_][A-Za-z0-9_]*)/.exec(String(word || ''));
+  if (!m) return false;
+  const low = m[1].toLowerCase();
+  const recs = (assigns || []).filter((a) => a.names.some((x) => x.toLowerCase() === low));
+  return recs.length > 0 && recs.every((a) => a.block);
+}
+
+// ── which repository a git command acts on (a folder's git shapes are for that folder) ──
+const dirKey = (p) => {
+  const s = slashes(path.resolve(String(p))).replace(/\/+$/, '');
+  return process.platform === 'win32' ? s.toLowerCase() : s;
+};
+const dirWithin = (a, b) => a === b || a.startsWith(`${b}/`);
+// the repository a folder belongs to: its common git folder (a worktree's .git file points into the main
+// repository's .git/worktrees/<name>, whose commondir is that .git: a worktree anywhere is the same repository), or
+// null when there is none above it (a folder not made yet is looked at from the first one above it that is there)
+function commonDirOf(gitDir) {
+  try {
+    return dirKey(path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()));
+  } catch {
+    return dirKey(gitDir);
+  }
+}
+function repoOf(dir) {
+  let d = path.resolve(String(dir));
+  for (let i = 0; i < 64; i++) {
+    const dot = path.join(d, '.git');
+    let st = null;
+    try {
+      st = fs.statSync(dot);
+    } catch {
+      st = null;
+    }
+    if (st && st.isDirectory()) return commonDirOf(dot);
+    if (st && st.isFile()) {
+      const m = /gitdir:\s*(.+)/.exec(fs.readFileSync(dot, 'utf8'));
+      if (m) return commonDirOf(path.resolve(d, m[1].trim()));
+    }
+    const up = path.dirname(d);
+    if (up === d) return null;
+    d = up;
+  }
+  return null;
+}
+// a repository's remotes (the url lines of its config), compared without case, a trailing / or .git
+const urlKey = (u) => String(u).trim().toLowerCase().replace(/\/+$/, '').replace(/\.git$/, '');
+function remotesOf(gitDir) {
+  try {
+    return [...fs.readFileSync(path.join(gitDir, 'config'), 'utf8').matchAll(/^\s*url\s*=\s*(.+?)\s*$/gm)].map((m) => m[1]);
+  } catch {
+    return [];
+  }
+}
+// the folder a git unit acts in: -C <dir> (each from the one before), --git-dir / --work-tree, else the folder it runs
+// in. → { dir } | { gitDir } | null when it can't be told (a variable, a folder not known, GIT_DIR / GIT_WORK_TREE /
+// GIT_COMMON_DIR anywhere in the line)
+function gitTarget(unit, line) {
+  if (/\bGIT_(DIR|WORK_TREE|COMMON_DIR)\b/.test(line)) return null;
+  let dir = unit.cwd || null;
+  let gitDir = null;
+  const a = unit.args;
+  const valueAt = (k) => {
+    const w = a[k].text;
+    const eq = w.indexOf('=');
+    return eq > 0 && /^--/.test(w) ? { text: w.slice(eq + 1), next: k + 1 } : { text: a[k + 1] ? a[k + 1].text : null, next: k + 2 };
+  };
+  let k = 0;
+  while (k < a.length && isOptWord(a[k].alt)) {
+    const w = a[k].alt;
+    if (w === '-C' || /^--(git-dir|work-tree)(=|$)/.test(w)) {
+      const v = valueAt(k);
+      const at = v.text == null || hasVarText(v.text) || v.text.includes(NUL) ? null : placeWord(v.text, dir);
+      if (!at) return null;
+      if (w === '-C' || w.startsWith('--work-tree')) dir = at;
+      else gitDir = at;
+      k = v.next;
+    } else k += GIT_VALUES.test(w) ? 2 : 1;
+  }
+  if (gitDir) return { gitDir, sub: a[k] ? a[k].alt.toLowerCase() : '', rest: a.slice(k + 1), dir };
+  return dir ? { dir, sub: a[k] ? a[k].alt.toLowerCase() : '', rest: a.slice(k + 1) } : null;
+}
+// does a git unit act on another repository than the folders it is checked for (roots: the folder whose list the
+// items are, home, and the repository the operation runs in, root; GameMaster runs in its own folder and commits in
+// a user's folder with git -C)? A git init in a scratch folder, git -C <elsewhere>: yes. Not when the folder it acts
+// in can't be told, is inside one of them, or is one's repository (a worktree of it anywhere is). A push also not
+// when that repository's remotes, or a remote or path named after push, are their remotes or their repositories
+// themselves (a clone, git push ../repo)
+function otherRepo(unit, roots, line) {
+  if (!roots.length) return false;
+  const t = gitTarget(unit, line);
+  if (!t) return false;
+  const keys = roots.map(dirKey);
+  if (!t.gitDir && keys.some((k) => dirWithin(dirKey(t.dir), k))) return false;
+  const mine = roots.map(repoOf).filter(Boolean);
+  const theirs = t.gitDir ? commonDirOf(t.gitDir) : repoOf(t.dir);
+  if (theirs && mine.includes(theirs)) return false;
+  if (t.sub === 'push') {
+    const rootUrls = new Set(mine.flatMap((g) => remotesOf(g)).map(urlKey));
+    const isRoot = (u) => {
+      if (rootUrls.has(urlKey(u))) return true;
+      if (/^[a-z][\w+.-]*:\/\//i.test(u) || /^[\w.-]+@[^:/]+:/.test(u)) return false; // a URL, user@host:path
+      const at = placeWord(u, t.dir || null);
+      return !!at && (keys.some((k) => dirWithin(dirKey(at), k)) || mine.includes(repoOf(at)));
+    };
+    const named = t.rest.filter((w) => !isOptWord(w.alt) && !hasVarText(w.text)).map((w) => w.alt);
+    if ((theirs ? remotesOf(theirs) : []).some(isRoot) || named.some(isRoot)) return false;
+  }
+  return true;
+}
+
 // ── one operation against the list ──────────────────────────────────────
 // items: [{ id, text, builtin?, commands: [], paths: [], reads }] (enabled ones only)
 // → [{ id, text, builtin, kind: 'command' | 'path', pattern, unit?: { text, via }, path?, opaque? }]
-export function matchOperation(op, items, { root = null } = {}) {
+// root: the repository the operation runs in (relative path shapes are read from it); home: the folder whose list
+// the items are (prohibitions.js checkOperation; a git shape is for that folder's repository too)
+export function matchOperation(op, items, { root = null, home = null } = {}) {
   if (!op || !Array.isArray(items) || !items.length) return [];
   const hits = [];
   const shown = (abs) => {
@@ -1219,12 +1373,23 @@ export function matchOperation(op, items, { root = null } = {}) {
   if (op.kind !== 'command') return hits;
   const parsed = parseCommand(op.command, op.dialect, op.cwd);
   const opaque = parsed.opaque.map((o) => ({ ...o, tokens: tokensOf(o.text) }));
+  // a git shape: the folders the commands run in, also after cd to a variable given a sure value here (givenHere),
+  // to tell a git command that acts on another repository (otherRepo). The same units, only their folders differ
+  let gitUnits = null;
+  const unitsFor = (shape) => {
+    if (shape.prog !== 'git') return parsed.units;
+    if (!gitUnits) {
+      const f = parseCommand(op.command, op.dialect, op.cwd, { followVars: true }).units;
+      gitUnits = f.length === parsed.units.length ? f : parsed.units;
+    }
+    return gitUnits;
+  };
   for (const item of items) {
     let hit = null;
     for (const line of item.commands || []) {
       const shape = parseShape(line);
       if (!shape) continue;
-      const u = parsed.units.find((x) => unitMatches(shape, x));
+      const u = unitsFor(shape).find((x) => unitMatches(shape, x) && !(shape.prog === 'git' && otherRepo(x, [root, home].filter(Boolean), op.command)));
       if (u) {
         hit = { ...base(item), kind: 'command', pattern: line, unit: { text: u.src, via: viaText(u.via) } };
         break;

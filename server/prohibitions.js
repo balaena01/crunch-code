@@ -497,7 +497,8 @@ export function checkOperation(workspace, op, { gm = false } = {}) {
   const view = loadProhibitions(root);
   const items = [...builtinsOf(root).filter((b) => b.enabled && (!gm || b.stopGameMaster)), ...view.items.filter((i) => i.enabled && (!gm || i.stopGameMaster))];
   // each hit of one of the file's items carries the whole item (the warning edits it in place)
-  const hits = matchOperation(op, items, { root: rootOf(op.cwd || workspace) }).map((h) => (h.builtin ? h : { ...h, item: view.items.find((i) => i.id === h.id) || null }));
+  // (home: the list's folder, for the git shapes: GameMaster commits in it from its own folder with git -C)
+  const hits = matchOperation(op, items, { root: rootOf(op.cwd || workspace), home: root }).map((h) => (h.builtin ? h : { ...h, item: view.items.find((i) => i.id === h.id) || null }));
   return { root, hits, error: view.error };
 }
 
