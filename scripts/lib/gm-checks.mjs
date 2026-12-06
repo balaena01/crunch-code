@@ -17,6 +17,7 @@
 //   gmRestartChecks  after a restart: GameMaster is still there, with its setting
 // No real model is called: the mock model and the fake CLIs in scripts/fixtures.
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -46,6 +47,59 @@ const counted = (check) => (ok, msg) => {
 };
 
 // a check that throws is a failed check, and the rest go on
+// a phone for the push checks: a push service on 127.0.0.1 (the test server needs CRUNCH_PUSH_ALLOW_LOCAL=1) and the
+// device's own keys, so it decrypts what arrives (RFC 8291, the receiving side). → { got: [{ message }], id, close() },
+// or null when the server refuses a local push service
+async function fakePhone(request) {
+  const b64u = (buf) => Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const hmac = (k, d) => crypto.createHmac('sha256', k).update(d).digest();
+  const ua = crypto.createECDH('prime256v1');
+  const uaPublic = ua.generateKeys();
+  const authSecret = crypto.randomBytes(16);
+  const got = [];
+  const svc = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (x) => chunks.push(x));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      let message = null;
+      try {
+        const salt = body.subarray(0, 16);
+        const idlen = body[20];
+        const asPublic = body.subarray(21, 21 + idlen);
+        const ikm = hmac(hmac(authSecret, ua.computeSecret(asPublic)), Buffer.concat([Buffer.from('WebPush: info\0'), uaPublic, asPublic, Buffer.from([1])]));
+        const prk = hmac(salt, ikm);
+        const cek = hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: aes128gcm\0'), Buffer.from([1])])).subarray(0, 16);
+        const nonce = hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: nonce\0'), Buffer.from([1])])).subarray(0, 12);
+        const ct = body.subarray(21 + idlen);
+        const d = crypto.createDecipheriv('aes-128-gcm', cek, nonce);
+        d.setAuthTag(ct.subarray(ct.length - 16));
+        const plain = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()]);
+        message = JSON.parse(plain.subarray(0, plain.lastIndexOf(2)).toString('utf8'));
+      } catch (err) {
+        message = { error: err.message };
+      }
+      got.push({ at: Date.now(), message });
+      res.writeHead(201);
+      res.end();
+    });
+  });
+  await new Promise((r) => svc.listen(0, '127.0.0.1', r));
+  const sub = await request('POST', '/api/push/subscribe', { subscription: { endpoint: `http://127.0.0.1:${svc.address().port}/push/gm-phone`, keys: { p256dh: b64u(uaPublic), auth: b64u(authSecret) } }, label: 'gm test phone' });
+  if (sub.status !== 201) {
+    svc.close();
+    return null;
+  }
+  return {
+    got,
+    id: sub.json.id,
+    close: async () => {
+      await request('DELETE', `/api/push/${sub.json.id}`);
+      svc.close();
+    },
+  };
+}
+
 async function part(c, name, fn) {
   try {
     await fn();
@@ -409,6 +463,129 @@ export async function gmUnitChecks({ check }) {
     const view = P.noticeView([{ kind: 'timer', text: 'post the notes', by: 'user', late: 45 }, { kind: 'timer', builtin: 'morning', by: 'user' }]);
     c(/timer_add, the "crunch" MCP tool timer_list, the "crunch" MCP tool timer_remove: your timers/.test(r) && /promise it with the "crunch" MCP tool timer_add instead of waiting/.test(r) && /A schedule \(every\) only when the user asks for one/.test(r) && /check it is still needed before you act; not needed .*end without a word/.test(r), 'the rules: promise later checks with timer_add; when it wakes you, check it is still needed (else end without a word); a schedule only when the user asks');
     c(/- A timer you set \(#3 "fix login"\): "look at the CI of #3"\. Check it is still needed/.test(txt) && /- A time the user set \(TODO item t0000a1\) \(45 min after its time: Crunch Code was not running then\): "post the notes"/.test(txt) && /- The morning summary: tell the user in 3–5 lines/.test(txt) && view[0].k === 'timer' && view[0].sub === 'user' && view[0].detail === 'post the notes' && view[0].late === 45 && view[1].sub === 'morning', `a timer's notice: yours or the user's, what it is about, how late; the morning summary its own; the LOG keeps them as data (${J(view)})`);
+  });
+
+  await part(c, 'deferred approvals (server/gm/deferred.js): kept in a file, the same call once, 10 at most, written as running before it runs', async () => {
+    const DF = await import('../../server/gm/deferred.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-deferred-'));
+    const file = path.join(dir, 'gm-deferred.json');
+    let now = 1800000000000;
+    const all = [];
+    const open = () => {
+      const x = new DF.GmDeferred(file, { now: () => now });
+      all.push(x);
+      return x;
+    };
+    try {
+      const a = open();
+      const x = a.add({ tool: 'session_delete', args: { id: '#14' }, details: { target: '#14 old work' }, sessionId: 'gm1', uiLang: 'en' });
+      // (the key does not depend on the order of the arguments)
+      const k1 = DF.callKey('session_send', { id: '#3', text: 'go', title: 't' });
+      const k2 = DF.callKey('session_send', { title: 't', text: 'go', id: '#3' });
+      const same = a.same('session_delete', { id: '#14' });
+      const other = a.same('session_delete', { id: '#15' });
+      c(/^d[0-9a-f]{6}$/.test(x.id) && x.state === 'waiting' && x.expiresAt - x.createdAt === DF.DEFERRED_MS && DF.DEFERRED_MS === 24 * 3600000 && same && same.id === x.id && other === null && k1 === k2, `one record: an id d + 6 hex, waiting, 24 hours (D1); the same call (tool and arguments, in any order) finds it, another does not (${J({ id: x.id, hours: (x.expiresAt - x.createdAt) / 3600000 })})`);
+      // 10 waiting at most (DEFERRED_MAX): the 11th is refused
+      for (let i = 0; i < 9; i++) a.add({ tool: 'folder_add', args: { path: `/p${i}` }, details: {}, sessionId: 'gm1' });
+      let refused = '';
+      try {
+        a.add({ tool: 'folder_add', args: { path: '/p-more' }, details: {}, sessionId: 'gm1' });
+      } catch (err) {
+        refused = err.code || err.message;
+      }
+      c(a.waiting().length === 10 && refused === 'limit' && DF.DEFERRED_MAX === 10, `10 wait at most: the 11th is refused (${refused})`);
+      // running is written before it runs (now: true): a restart in the middle finds it running
+      a.set(x.id, 'running', { now: true });
+      const onDisk = JSON.parse(fs.readFileSync(file, 'utf8')).items.find((y) => y.id === x.id);
+      const b = open();
+      c(onDisk && onDisk.state === 'running' && b.get(x.id) && b.get(x.id).state === 'running' && b.waiting().length === 9, `written as running at once, and read back so after a restart (${onDisk && onDisk.state})`);
+      // ended: endedAt and the result; the overdue ones; ended ones go after a week
+      b.set(x.id, 'done', { result: '{"n":14,"deleted":true}' });
+      now += DF.DEFERRED_MS + 1;
+      const overdue = b.overdue().length;
+      for (const y of b.waiting()) b.set(y.id, 'expired');
+      now += 8 * 86400000;
+      b.prune();
+      c(overdue === 9 && b.items.length === 0, `past 24 hours the waiting ones are overdue (${overdue}); ended ones go after a week (${b.items.length} left)`);
+      // a broken file: nothing kept, no throw
+      fs.writeFileSync(file, '{ not json');
+      c(open().items.length === 0, 'a broken file reads as none');
+    } finally {
+      for (const x of all) clearTimeout(x.timer);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await part(c, 'how it tells the user (server/gm/notify.js): the table by level, the quiet time, [quiet], the outbox, kept notices in the text', async () => {
+    const N = await import('../../server/gm/notify.js');
+    const ev = {
+      boss: { kind: 'boss' },
+      timer: { kind: 'timer' },
+      deferred: { kind: 'deferred' },
+      skill: { kind: 'skill' },
+      fail: { kind: 'end', outcome: 'error' },
+      party: { kind: 'party' },
+      held: { kind: 'held' },
+      ciBad: { kind: 'ci', result: 'failure' },
+      ok: { kind: 'end', outcome: 'ok' },
+      ciOk: { kind: 'ci', result: 'success' },
+    };
+    const row = (level, lastOfWork = false) => Object.fromEntries(Object.entries(ev).map(([k, e]) => [k, N.noticeClass(e, { level, lastOfWork })]));
+    const quiet = row('quiet');
+    const normal = row('normal');
+    const normalLast = row('normal', true);
+    const all = row('all');
+    const now = (r, keys) => keys.every((k) => r[k] === 'now');
+    const dig = (r, keys) => keys.every((k) => r[k] === 'digest');
+    c(now(quiet, ['boss', 'timer', 'deferred']) && dig(quiet, ['skill', 'fail', 'party', 'held', 'ciBad', 'ok', 'ciOk']) && now(normal, ['boss', 'timer', 'deferred', 'fail', 'party', 'held', 'ciBad']) && dig(normal, ['skill', 'ok', 'ciOk']) && normalLast.ok === 'now' && normalLast.ciOk === 'digest' && dig(all, ['skill']) && now(all, ['boss', 'timer', 'deferred', 'fail', 'party', 'held', 'ciBad', 'ok', 'ciOk']) && N.noticeClass(ev.ok, { level: 'odd' }) === 'digest', `the table: quiet wakes for answers, deferred approvals and timers only; normal also for failures and the last end of its work; all for every notice; a skill candidate never (${J({ quiet, normal, all })})`);
+    const at = (h, m) => new Date(2026, 11, 6, h, m).getTime();
+    const night = { from: '23:00', to: '07:00' };
+    const day = { from: '12:00', to: '13:30' };
+    c(N.inQuiet(night, at(23, 0)) && N.inQuiet(night, at(3, 10)) && !N.inQuiet(night, at(7, 0)) && !N.inQuiet(night, at(12, 0)) && N.inQuiet(day, at(12, 45)) && !N.inQuiet(day, at(13, 30)) && !N.inQuiet(null, at(3, 0)) && N.cleanQuiet({ from: '7:05', to: '23:00' }).from === '07:05' && N.cleanQuiet({ from: '25:00', to: '01:00' }) === undefined && N.cleanQuiet({ from: '08:00', to: '08:00' }) === undefined && N.cleanQuiet(null) === null, 'the quiet time: from is in it, to is not, across midnight too; a wrong time is refused');
+    c(N.quietAnswer('[quiet]') && N.quietAnswer('  [QUIET]\n') && !N.quietAnswer('[quiet] but one more thing') && !N.quietAnswer(''), '"[quiet]" alone is a turn with nothing to tell; anything more is not');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-outbox-'));
+    try {
+      const o = new N.GmOutbox(path.join(dir, 'gm-outbox.json'));
+      for (let i = 0; i < 205; i++) o.add({ kind: 'chat', text: `line ${i}` });
+      o.add({ kind: 'phone', text: 'look at #3', why: 'it waits', sent: 1 });
+      o.add({ kind: 'quiet' });
+      const bad = o.add({ kind: 'nope' });
+      o.flush();
+      clearTimeout(o.timer);
+      const back = new N.GmOutbox(path.join(dir, 'gm-outbox.json'));
+      c(back.items.length === 200 && back.items[back.items.length - 1].kind === 'quiet' && back.items[back.items.length - 2].sent === 1 && bad === null && back.items[0].text === 'line 7', `the outbox keeps the newest 200 (what it told, sent, kept quiet) and reads back (${back.items.length})`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    const txt = P.noticeText([{ kind: 'end', id: 'a', seq: 3, title: 'fix login', outcome: 'error', minutes: 1 }, { kind: 'end', id: 'b', seq: 4, title: 'docs', outcome: 'ok', minutes: 2, digest: true }, { kind: 'ci', repo: 'app', sha: 'abc1234', result: 'success', digest: true }]);
+    const v = P.noticeView([{ kind: 'end', seq: 4, title: 'docs', outcome: 'ok', digest: true }]);
+    const r = P.gmRules({ tools: 'mcp' });
+    c(/#3 "fix login" ended its turn \(error/.test(txt) && txt.indexOf('fix login') < txt.indexOf('Kept to tell together (digest, 2)') && /Kept to tell together \(digest, 2\): tell these in 3–5 lines, not one by one[^\n]*\n- #4 "docs" ended its turn/.test(txt) && v[0].dg === true, `kept notices come after the others, as one part to tell in 3–5 lines; the LOG marks them (${J(v)})`);
+    c(/## Notices and the phone/.test(r) && /write only `\[quiet\]` and end/.test(r) && /notify_user sends one message to the user's phone\. Use it only when the user's answer or decision is needed/.test(r) && /never send those again/.test(r) && /In the user's quiet time nothing is sent/.test(r) && /Tell kept ones in 3–5 lines/.test(r), 'the rules: [quiet] when there is nothing to tell; notify_user only when an answer is needed and the user is away, never for what the phone gets by itself, not in the quiet time; kept notices in 3–5 lines');
+  });
+
+  await part(c, 'deferred approvals in the rules and the notices: do not wait, do not call again; each answer told; the ones still waiting named', async () => {
+    const r = P.gmRules({ tools: 'mcp' });
+    const asked = Date.now() - 3 * 3600000;
+    const txt = P.noticeText(
+      [
+        { kind: 'deferred', ref: 'd111111', decision: 'allow', state: 'done', tool: 'session_delete', target: '#14 old work', result: '{"n":14,"deleted":true}', askedAt: asked },
+        { kind: 'deferred', ref: 'd222222', decision: 'allow', state: 'failed', tool: 'session_delete', target: '#15 busy', result: '#15 is running: it cannot be deleted now.', askedAt: asked },
+        { kind: 'deferred', ref: 'd333333', decision: 'deny', state: 'refused', tool: 'folder_add', target: '/work/x', askedAt: asked },
+        { kind: 'deferred', ref: 'd444444', decision: 'expired', state: 'expired', tool: 'server_restart', target: 'restart', askedAt: asked },
+      ],
+      [{ id: 'd555555', tool: 'session_delete', target: '#16 left', ago: '3 h' }],
+    );
+    const plain = P.noticeText([{ kind: 'end', id: 'x', seq: 2, title: 't', outcome: 'ok', turn: 'x1' }], [{ id: 'd555555', tool: 'session_delete', target: '#16 left', ago: '3 h' }]);
+    const view = P.noticeView([
+      { kind: 'deferred', decision: 'allow', state: 'done', tool: 'session_delete', target: '#14 old work' },
+      { kind: 'deferred', decision: 'allow', state: 'failed', tool: 'session_delete', target: '#15' },
+      { kind: 'deferred', decision: 'deny', tool: 'folder_add', target: '/work/x' },
+      { kind: 'deferred', decision: 'expired', tool: 'server_restart', target: 'restart' },
+    ]);
+    c(/does not wait for the answer: it shows its card to the user and answers at once "Deferred \(d…\)"/.test(r) && /Do not wait, do not call it again/.test(r) && /expires: that is not a refusal/.test(r) && /At most 10 wait at once/.test(r) && !/withdrawn after 20 minutes/.test(r) && !/timed out/.test(r) && /deferred_list, the "crunch" MCP tool deferred_cancel/.test(r), 'the rules: a tool that asks every time answers "Deferred" at once (do not wait, do not call again), the answer comes as a notice, 24 h then expired (not a refusal), 10 at most; the 20-minute time-out is gone');
+    c(/- The user allowed your deferred approval d111111 \(session_delete #14 old work, asked 3 h ago\), and Crunch Code ran it once\. Its result: \{"n":14,"deleted":true\} .*Do not call it again\./.test(txt) && /- The user allowed your deferred approval d222222 .* but it did not go through\. Its result: #15 is running/.test(txt) && /- The user refused your deferred approval d333333 \(folder_add \/work\/x/.test(txt) && /- Your deferred approval d444444 .* expired: nobody answered .* That is not a refusal/.test(txt), `each answer is told: done with its result, failed with why, refused, expired (not a refusal) ${txt.slice(0, 300)}`);
+    c(/Your deferred approvals still on their cards, not answered yet: d555555 session_delete #16 left \(3 h ago\)\. If one is urgent, mention it to the user in a line\./.test(plain) && !/waits for the user/.test(txt + plain) && J(view.map((v) => v.sub)) === J(['done', 'failed', 'refused', 'expired']) && view[0].k === 'deferred' && view[0].detail === 'session_delete #14 old work', `another notice ends with the ones still on their cards (and never says "waits for the user", the words of a session's BOSS); the LOG keeps them as data (${J(view)})`);
   });
 
   await part(c, "GameMaster's inbox (server/gm/inbox.js): kept in a file, the same event once, 200 at most, 7 days, a broken file", async () => {
@@ -797,9 +974,9 @@ export async function gmUnitChecks({ check }) {
   });
 
   await part(c, 'tools and levels', async () => {
-    const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'files_changed', 'commit_plan', 'workflows_list', 'party_read', 'ci_watch', 'todo_list', 'todo_add', 'todo_update', 'timer_add', 'timer_list', 'timer_remove', 'characters_list', 'character_read', 'character_image'];
-    c(T.NAMES.size === 39 && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.server_restart === 'danger' && T.LEVEL.folder_add === 'danger' && T.LEVEL.party_cancel_task === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && T.LEVEL.boss_note === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `39 tools; the reads (commit_plan too: it writes in its own folder only; the TODO's and the timers: lists on the user's screen; party_read) ask nothing, delete, the server's restart, adding a folder and stopping a RAID task are dangerous, a note on a card and the studio's changes ask as the mode says (${J(T.LEVEL)})`);
-    c(T.MCP_TOOLS.length === 39 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
+    const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'files_changed', 'commit_plan', 'workflows_list', 'party_read', 'ci_watch', 'todo_list', 'todo_add', 'todo_update', 'timer_add', 'timer_list', 'timer_remove', 'deferred_list', 'deferred_cancel', 'characters_list', 'character_read', 'character_image'];
+    c(T.NAMES.size === 42 && T.LEVEL.notify_user === 'normal' && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.server_restart === 'danger' && T.LEVEL.folder_add === 'danger' && T.LEVEL.party_cancel_task === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && T.LEVEL.boss_note === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `42 tools; notify_user acts as the mode says; the reads (commit_plan too: it writes in its own folder only; the TODO's, the timers and the deferred approvals: lists on the user's screen; party_read) ask nothing, delete, the server's restart, adding a folder and stopping a RAID task are dangerous, a note on a card and the studio's changes ask as the mode says (${J(T.LEVEL)})`);
+    c(T.MCP_TOOLS.length === 42 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
     const send = T.MCP_TOOLS.find((x) => x.name === 'session_send');
     const pm = send && send.inputSchema.properties.party;
     c(pm && J(pm.properties.mode.enum) === J(['draft', 'auto', 'manual', 'swarm', 'off']) && pm.required.includes('mode') && T.MCP_TOOLS.find((x) => x.name === 'session_create').inputSchema.properties.party, `session_send and session_create take party { mode: draft | auto | manual | swarm | off, workflow } (${J(pm && pm.properties.mode.enum)})`);
@@ -905,7 +1082,7 @@ export async function gmUnitChecks({ check }) {
     cc.dispose();
     c(file.mcpServers.crunch.url.endsWith('/api/gm/mcp') && file.mcpServers.crunch.headers.Authorization === 'Bearer TOKEN-123' && path.basename(path.dirname(cc.file)) === 'run' && !fs.existsSync(cc.file), 'Claude Code: one --mcp-config file in the data folder\'s run/, removed after the turn');
     // (a question nobody answers ends with its own words: the harness waits 30 minutes for a tool, past its 20)
-    c(file.mcpServers.crunch.timeout === 30 * 60000 && args.includes('mcp_servers.crunch.tool_timeout_sec=1800'), `the harnesses wait 30 minutes for one of its tools (Claude Code: timeout; Codex: tool_timeout_sec), past its own 20 for a question (${J(file.mcpServers.crunch.timeout)})`);
+    c(file.mcpServers.crunch.timeout === 30 * 60000 && args.includes('mcp_servers.crunch.tool_timeout_sec=1800'), `the harnesses wait 30 minutes for one of its tools (Claude Code: timeout; Codex: tool_timeout_sec): a read that waits on a prohibition's warning still gets its answer (${J(file.mcpServers.crunch.timeout)})`);
     c(J(kit.resolve('crunch/session_send')) === J({ id: 'crunch', tool: 'session_send', full: 'session_send', readOnly: false }) && kit.resolve('crunch/nope') === null && kit.resolve('other/x') === null, 'its tools show under their own names; others are not its');
   });
 
@@ -988,13 +1165,13 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     return m && m.state !== 'working' ? m : null;
   }, ms);
   const gmView = async () => (await request('GET', '/api/gm')).json.gm;
-  // GameMaster is quiet: not working, no notice waiting to wake it (held ones aside), and still so after the batch time
-  // (300 ms). A child can wake it twice in a row (a second BOSS, then its end): a test that counts its turns and sends
-  // it a prompt waits for this first, or the prompt meets a running turn (409)
+  // GameMaster is quiet: not working, no notice waiting to wake it (held ones aside; kept ones, stage D's digest, wake
+  // nothing), and still so after the batch time (300 ms). A child can wake it twice in a row (a second BOSS, then its
+  // end): a test that counts its turns and sends it a prompt waits for this first, or the prompt meets a running turn
   const quiet = (ms = 30000) => until(async () => {
     const a = await record(gmId);
     const g = await gmView();
-    if (a.session.state === 'working' || (g.notices && !g.held)) return null;
+    if (a.session.state === 'working' || (g.wakes && !g.held)) return null;
     await sleep(700);
     const b = await record(gmId);
     return b.session.state !== 'working' && b.turns.length === a.turns.length ? true : null;
@@ -1016,6 +1193,38 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
   };
   const sessions = async () => (await request('GET', '/api/sessions')).json.sessions;
   let gmId = null;
+  // GameMaster's deferred approvals (server/gm/host.js defer). A card that waits: one of its meta.pendings with deferred
+  // (not one of `but`)
+  const deferredCard = (but = []) => until(async () => ((await meta(gmId)).pendings || []).find((p) => p.deferred && !but.includes(p.id)), 15000);
+  // its record (GET /api/gm deferred) once it is in one of these states
+  const deferredState = (id, states = ['done', 'failed', 'refused', 'expired', 'cancelled'], ms = 20000) =>
+    until(async () => {
+      const d = ((await gmView()).deferred || []).find((x) => x.id === id);
+      return d && states.includes(d.state) ? d : null;
+    }, ms);
+  // a prompt whose dangerous tool is deferred: its turn (ended at once), the card, the card's request in full
+  const deferTurn = async (text, { lang = null, but = [] } = {}) => {
+    await quiet();
+    const n = (await record(gmId)).turns.length;
+    await request('POST', `/api/sessions/${gmId}/turn`, { content: text, display: { text } }, lang ? { 'X-Crunch-Lang': lang } : {});
+    const [t] = (await gmTurnsAfter(n, 20000)) || [];
+    const p = await deferredCard(but);
+    const ev = p ? ((await request('GET', `/api/sessions/${gmId}/pending/${encodeURIComponent(p.id)}`)).json || {}).request || null : null;
+    return { t, p, ev };
+  };
+  // the user answers a deferred card: the answer's status, the record once it ended, and the notice turn that told
+  // GameMaster (its text: the notice as sent)
+  const answerDeferred = async (p, decision, from = null) => {
+    if (!p) return { status: 0, st: null, told: null, text: '' };
+    await quiet();
+    const n = (await record(gmId)).turns.length;
+    const r = await request('POST', '/api/approval', { id: p.id, decision, ...(from ? { from } : {}) });
+    const st = await deferredState(p.deferred);
+    const ts = (await gmTurnsAfter(n, 20000)) || [];
+    const told = ts.find((x) => x.display && x.display.from === 'notice' && (x.display.notices || []).some((v) => v.k === 'deferred'));
+    await quiet();
+    return { status: r.status, st, told, text: told ? told.display.text : '' };
+  };
   // its timers' clock (server/gm/host.js timerClock): moved on by the tests, and how far (a time from the page is
   // that far ahead of this process's clock too)
   let clockMoved = 0;
@@ -1048,6 +1257,10 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const m = await meta(gmId);
     c(arch.status === 409 && perm.status === 400 && party.status === 400 && del.status === 409 && m && m.kind === 'gm' && !m.archived && m.gm && m.gm.exists, `it cannot be archived (409), deleted (409), put under EDIT (400) or on PARTY (400) (${[arch.status, perm.status, party.status, del.status]})`);
     c(fs.existsSync(path.join(dataDir, 'gm.json')) && JSON.parse(fs.readFileSync(path.join(dataDir, 'gm.json'), 'utf8')).sessionId === gmId, 'which session it is is kept in the data folder (gm.json)');
+    // how it tells the user (stage D): "normal" at first. The checks below were written for a GameMaster woken by every
+    // notice: they run in "all" (as before stage D); the part on telling the user sets its own level and sets "all" back
+    c(st.json.gm.notify && st.json.gm.notify.level === 'normal' && st.json.gm.notify.quiet === null, `how it tells the user: "normal" at first, no quiet time (${J(st.json.gm.notify)})`);
+    await request('PATCH', '/api/gm', { notify: { level: 'all' } });
   });
   if (!gmId) return null;
 
@@ -1307,54 +1520,69 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     fs.rmSync(repo, { recursive: true, force: true });
   });
 
-  await part(c, 'FULL and delete are asked every time', async () => {
+  await part(c, 'FULL and delete are asked every time: deferred at once, run once by the server when allowed', async () => {
     if (!kid) return c(false, 'no child to work on');
-    await quiet();
-    const n0 = (await record(gmId)).turns.length;
-    // a child in FULL: asked; refused
-    await turn(gmId, 'a full one [gm-full]');
-    const req = await until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question'), 15000);
-    const card = req ? await request('POST', '/api/approval', { id: req.id, decision: 'allow', from: 'card' }) : null;
-    // (GameMaster's own BOSS is no card of its chat: an answer "from its chat" is refused, the item still waits)
-    const fromChat = req ? await request('POST', '/api/approval', { id: req.id, decision: 'allow', from: 'gm' }) : null;
-    c(fromChat && fromChat.status === 403 && (await record(gmId)).session.pendings.some((p) => p.id === req.id), `GameMaster's own dangerous BOSS cannot be answered as a card of its chat (${fromChat && fromChat.status})`);
-    if (req) await request('POST', '/api/approval', { id: req.id, decision: 'deny' });
-    const [t] = (await gmTurnsAfter(n0)) || [];
-    const ev = t && t.events.find((e) => e.type === 'approval.request');
-    c(ev && ev.tool === 'gm:session_create' && ev.risk === 'high' && ev.noAlways === true && card && card.status === 403 && /session_create: refused/.test(said(t)) && !(await sessions()).some((s) => s.title === 'full child'), `a child in FULL asks the user in EDIT, a card of another session cannot answer it, and refused it is not made (${card && card.status})`);
-    // FULL for a child: asked, allowed; lowering it again asks nothing
-    await turn(gmId, `raise it [gm-set-full:${kid.seq}]`);
-    const req2 = await until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question'), 15000);
-    if (req2) await request('POST', '/api/approval', { id: req2.id, decision: 'allow' });
-    const [t2] = (await gmTurnsAfter(n0 + 1)) || [];
-    const asked = t2 ? t2.events.filter((e) => e.type === 'approval.request') : [];
-    c(asked.length === 1 && asked[0].tool === 'gm:session_set' && (said(t2).match(/session_set: ok/g) || []).length === 2 && (await meta(kid.id)).permission === 'ask', `setting a child to FULL is asked; lowering it is not (${asked.length} asked, now ${(await meta(kid.id)).permission})`);
-    // delete, with GameMaster in FULL: still asked
+    // a child in FULL: the tool answers "Deferred" at once and the turn ends; the card waits with no turn behind it
+    // (24 h), GameMaster is not blocked by it; a card of another session cannot answer it; refused, nothing is made
+    const A = await deferTurn('a full one [gm-full]');
+    const m0 = await meta(gmId);
+    const card = A.p ? await request('POST', '/api/approval', { id: A.p.id, decision: 'allow', from: 'card' }) : null;
+    const turnAll = A.p ? await request('POST', '/api/approval', { id: A.p.id, decision: 'turn' }) : null;
+    c(A.t && /session_create: ok \| Deferred \(d[0-9a-f]{6}\): the user is asked on a card\. Do not wait and do not call it again/.test(said(A.t)) && !A.t.events.some((e) => e.type === 'approval.request') && A.p && A.p.tool === 'gm:session_create' && A.p.risk === 'high' && A.p.noAlways === true && /^d[0-9a-f]{6}$/.test(A.p.deferred) && A.p.expiresAt - Date.now() > 23 * 3600000 && m0.state !== 'blocked' && !m0.running && A.ev && A.ev.type === 'approval.request' && /full child/.test(A.ev.target) && !A.ev.turnAll && card && card.status === 403 && turnAll && turnAll.status === 400, `a child in FULL: "Deferred" at once, the turn ends; the card waits with no turn (24 h), GameMaster is ${m0.state}, not blocked; no card of another session (${card && card.status}) and no "allow all in this prompt" (${turnAll && turnAll.status})`);
+    const A2 = await answerDeferred(A.p, 'deny');
+    c(A2.st && A2.st.state === 'refused' && A2.told && /- The user refused your deferred approval d[0-9a-f]{6} \(session_create full child/.test(A2.text) && (A2.told.display.notices || []).some((v) => v.k === 'deferred' && v.sub === 'refused') && !(await sessions()).some((s) => s.title === 'full child') && !((await meta(gmId)).pendings || []).some((p) => p.deferred), `refused: nothing is made, the card goes, and a notice tells GameMaster "refused" (${J(A2.st)})`);
+    // FULL for a child: deferred; lowering it again is not asked and happens at once. Allowed from GameMaster's chat
+    // (the card's only screen), the server sets FULL once
+    const B = await deferTurn(`raise it [gm-set-full:${kid.seq}]`);
+    const lowered = (await meta(kid.id)).permission;
+    const B2 = await answerDeferred(B.p, 'allow', 'gm');
+    const raised = (await meta(kid.id)).permission;
+    c(B.t && /session_set: ok \| Deferred/.test(said(B.t)) && (said(B.t).match(/session_set: ok/g) || []).length === 2 && B.p && B.p.tool === 'gm:session_set' && lowered === 'ask' && B2.status === 200 && B2.st && B2.st.state === 'done' && raised === 'full' && /and Crunch Code ran it once\. Its result: \{"n":\d+,[^\n]*"permission":"full"/.test(B2.text), `setting a child to FULL is deferred, lowering it is not asked (now ${lowered}); allowed from GameMaster's chat, the server sets it once (now ${raised}) and tells GameMaster the result`);
+    await request('PATCH', `/api/sessions/${kid.id}`, { permission: 'edit' });
+    // delete, with GameMaster in FULL: still deferred (the question in the language of the page that started the turn:
+    // Japanese here, no X-Crunch-Lang); nothing is deleted yet; the same call again makes no second card
     await request('PATCH', `/api/sessions/${gmId}`, { permission: 'full' });
     const extra = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'mock/mock-agent' })).json;
     made.push(extra.id);
+    const D = await deferTurn(`remove it [gm-delete:${extra.seq}]`);
+    const still = (await request('GET', `/api/sessions/${extra.id}`)).status;
+    c(D.t && /session_delete: ok \| Deferred/.test(said(D.t)) && D.p && D.p.tool === 'gm:session_delete' && D.p.risk === 'high' && D.ev && /LOG と会話は元に戻せません/.test(J(D.ev)) && still === 200, `deleting is deferred even in FULL (with what is lost, in the page's language); nothing is deleted yet (${still})`);
+    await quiet();
+    const n2 = (await record(gmId)).turns.length;
     await turn(gmId, `remove it [gm-delete:${extra.seq}]`);
-    const req3 = await until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question'), 15000);
-    if (req3) await request('POST', '/api/approval', { id: req3.id, decision: 'allow' });
-    const [t3] = (await gmTurnsAfter(n0 + 2)) || [];
+    const [t2b] = (await gmTurnsAfter(n2, 20000)) || [];
+    const cards = ((await meta(gmId)).pendings || []).filter((p) => p.deferred);
+    c(t2b && new RegExp(`session_delete: ok \\| Already deferred \\(${D.p && D.p.deferred}\\)`).test(said(t2b)) && cards.length === 1, `the same call again: "Already deferred", no second card (${cards.length}) ${said(t2b).slice(said(t2b).indexOf('session_delete'), said(t2b).indexOf('session_delete') + 120)}`);
+    // allowed: the server deletes it once, and GameMaster is woken with the result
+    const D2 = await answerDeferred(D.p, 'allow');
     const gone = (await request('GET', `/api/sessions/${extra.id}`)).status;
-    const ev3 = t3 && t3.events.find((e) => e.type === 'approval.request');
-    // (the question in the language of the page that started the turn: Japanese here, no X-Crunch-Lang)
-    c(ev3 && ev3.tool === 'gm:session_delete' && ev3.risk === 'high' && /LOG と会話は元に戻せません/.test(J(ev3)) && gone === 404, `deleting asks even in FULL (with what is lost, in the page's language), and allowed it deletes (${gone} ${ev3 && ev3.note})`);
-    // the server's restart: asked even in FULL, never ALWAYS, a card of another session cannot answer it; refused,
+    c(D2.st && D2.st.state === 'done' && gone === 404 && D2.told && (D2.told.display.notices || []).some((v) => v.k === 'deferred' && v.sub === 'done') && /and Crunch Code ran it once\. Its result: \{"n":\d+,"deleted":true\}/.test(D2.text), `allowed: the server deletes it once, and a notice tells GameMaster the result (${gone}) ${D2.text.slice(0, 260)}`);
+    // the server's restart: deferred even in FULL, never ALWAYS, a card of another session cannot answer it; refused,
     // nothing waits to restart
-    await turn(gmId, 'restart it [gm-restart]');
-    const req4 = await until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question'), 15000);
-    const card4 = req4 ? await request('POST', '/api/approval', { id: req4.id, decision: 'allow', from: 'card' }) : null;
-    if (req4) await request('POST', '/api/approval', { id: req4.id, decision: 'deny' });
-    const [t4] = (await gmTurnsAfter(n0 + 3)) || [];
-    const ev4 = t4 && t4.events.find((e) => e.type === 'approval.request');
+    const R = await deferTurn('restart it [gm-restart]');
+    const card4 = R.p ? await request('POST', '/api/approval', { id: R.p.id, decision: 'allow', from: 'card' }) : null;
+    const R2 = await answerDeferred(R.p, 'deny');
     const srv = (await request('GET', '/api/server')).json;
-    c(ev4 && ev4.tool === 'gm:server_restart' && ev4.risk === 'high' && ev4.noAlways === true && card4 && card4.status === 403 && /server_restart: refused/.test(said(t4)) && srv && srv.restart === null, `the server's restart asks even in FULL, never with ALWAYS, not from a card; refused, nothing waits (${J(srv && srv.restart)})`);
+    c(R.p && R.p.tool === 'gm:server_restart' && R.p.risk === 'high' && R.p.noAlways === true && card4 && card4.status === 403 && R2.st && R2.st.state === 'refused' && srv && srv.restart === null, `the server's restart is deferred even in FULL, never with ALWAYS, not from a card; refused, nothing waits (${J(srv && srv.restart)})`);
     await request('PATCH', `/api/sessions/${gmId}`, { permission: 'edit' });
+    // allowed while a session works: the restart is set as the card says (idle: it waits for the running turns), by
+    // GameMaster; then taken back here (DELETE /api/server/restart) so the test server goes on
+    await quiet();
+    const busy = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'mock/mock-agent' })).json;
+    made.push(busy.id);
+    await request('POST', `/api/sessions/${busy.id}/turn`, { content: '[skill-repeat] boss', display: { text: 'wait here' } });
+    await until(async () => ((await meta(busy.id)).pendings || [])[0], 15000);
+    const W = await deferTurn('restart it [gm-restart]');
+    await request('POST', '/api/approval', { id: W.p ? W.p.id : 'none', decision: 'allow' });
+    const W2 = W.p ? await deferredState(W.p.deferred) : null;
+    const set = (await request('GET', '/api/server')).json.restart;
+    const back = await request('DELETE', '/api/server/restart');
+    await denyAll(busy.id);
+    await quiet();
+    c(W2 && W2.state === 'done' && set && set.phase === 'waiting' && set.when === 'idle' && set.by === 'gm' && back.json && back.json.cancelled === true, `allowed while a session works: the restart is set as asked (idle, by GameMaster) and waits for the running turns (${J(set)})`);
   });
 
-  await part(c, 'several deleted with one question; "allow all in this prompt" for the rest of the turn, the same tool only', async () => {
+  await part(c, 'deferred cards: several deleted with one card; one card per call; expired after its time; taken back; a stale one fails with its reason', async () => {
     const mk = async (title) => {
       const x = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'mock/mock-agent' })).json;
       made.push(x.id);
@@ -1362,62 +1590,208 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       return x;
     };
     const status = async (x) => (await request('GET', `/api/sessions/${x.id}`)).status;
-    const gmWaits = (but = null) => until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question' && p.id !== but), 15000);
-    // 1. ids: one question lists them all; a running session is refused with the reason, the others are deleted
+    // 1. ids: one card lists them all; a running session is refused with the reason, the others are deleted
     const d1 = await mk('del one');
     const d2 = await mk('del two');
     const busy = await mk('del busy');
     await request('POST', `/api/sessions/${busy.id}/turn`, { content: '[skill-repeat] boss', display: { text: 'wait here' } });
     const busyBoss = await until(async () => ((await meta(busy.id)).pendings || [])[0], 15000);
-    await quiet();
-    const n0 = (await record(gmId)).turns.length;
-    // (sent from an English page: the question is worded in English)
-    await request('POST', `/api/sessions/${gmId}/turn`, { content: `clean up [gm-delete-many:${d1.seq}:${d2.seq}:${busy.seq}]`, display: { text: 'clean up' } }, { 'X-Crunch-Lang': 'en' });
-    const p1 = await gmWaits();
-    // ("all in this prompt" only on its own screen: not from a card, nor from GameMaster's chat; and only where offered)
-    const fromCard = p1 ? (await request('POST', '/api/approval', { id: p1.id, decision: 'turn', from: 'card' })).status : 0;
-    const fromChat = p1 ? (await request('POST', '/api/approval', { id: p1.id, decision: 'turn', from: 'gm' })).status : 0;
+    // (sent from an English page: the card is worded in English)
+    const M = await deferTurn(`clean up [gm-delete-many:${d1.seq}:${d2.seq}:${busy.seq}]`, { lang: 'en' });
+    const ev = M.ev || {};
+    // ("allow all in this prompt" is on no deferred card: refused from anywhere, as on any request that does not offer it)
+    const turnHere = M.p ? (await request('POST', '/api/approval', { id: M.p.id, decision: 'turn' })).status : 0;
     const notOffered = busyBoss ? (await request('POST', '/api/approval', { id: busyBoss.id, decision: 'turn' })).status : 0;
-    if (p1) await request('POST', '/api/approval', { id: p1.id, decision: 'allow' });
-    const [t] = (await gmTurnsAfter(n0, 20000)) || [];
-    const asks = t ? t.events.filter((e) => e.type === 'approval.request') : [];
-    const ev = asks[0] || {};
+    c(M.p && ev.tool === 'gm:session_delete' && ev.risk === 'high' && ev.noAlways === true && !ev.turnAll && Array.isArray(ev.list) && ev.list.length === 2 && /^#\d+ del one · chat · 0 turns · last — · /.test(ev.list[0]) && /cannot come back/.test(ev.note || '') && new RegExp(`Not deleted: #${busy.seq}`).test(ev.preview || '') && Array.isArray(M.p.list) && M.p.list.length === 2 && turnHere === 400 && notOffered === 400, `ids: one card, listing each (number, title, kind, turns, last turn, folder), also on the waiting item; the running one named as not deleted; no "allow all in this prompt" (${J({ list: ev.list, target: ev.target, turn: [turnHere, notOffered] })})`);
+    const M2 = await answerDeferred(M.p, 'allow', 'gm');
     const gone = [await status(d1), await status(d2), await status(busy)];
-    c(asks.length === 1 && ev.tool === 'gm:session_delete' && ev.risk === 'high' && ev.noAlways === true && ev.turnAll === true && Array.isArray(ev.list) && ev.list.length === 2 && /^#\d+ del one · chat · 0 turns · last — · /.test(ev.list[0]) && /cannot come back/.test(ev.note || '') && new RegExp(`Not deleted: #${busy.seq}`).test(ev.preview || '') && p1 && Array.isArray(p1.list) && p1.list.length === 2, `ids: one question, listing each (number, title, kind, turns, last turn, folder) also on the waiting item for the cards; the running one named as not deleted (${J({ asks: asks.length, list: ev.list, target: ev.target })})`);
-    c(J(gone) === J([404, 404, 200]) && new RegExp(`session_delete: ok \\| \\{"deleted":\\[${d1.seq},${d2.seq}\\],"refused":\\[\\{"n":${busy.seq},"why":"#${busy.seq} is running`).test(said(t)), `allowed: the two are deleted, the running one is refused with the reason (${J(gone)} ${said(t).slice(said(t).indexOf('session_delete'), said(t).indexOf('session_delete') + 200)})`);
-    c(fromCard === 400 && fromChat === 400 && notOffered === 400, `"all in this prompt" is refused from a card of another session, from GameMaster's chat, and on a request that does not offer it (${[fromCard, fromChat, notOffered]})`);
+    c(J(gone) === J([404, 404, 200]) && M2.st && M2.st.state === 'done' && new RegExp(`Its result: \\{"deleted":\\[${d1.seq},${d2.seq}\\],"refused":\\[\\{"n":${busy.seq},"why":"#${busy.seq} is running`).test(M2.text), `allowed: the two are deleted, the running one is refused with the reason, and GameMaster hears it (${J(gone)} ${M2.text.slice(M2.text.indexOf('Its result'), M2.text.indexOf('Its result') + 160)})`);
     await denyAll(busy.id);
-    // 2. one by one in one turn: the first asks; answered "all in this prompt", the other deletions go through with a
-    //    LOG line each; another dangerous tool (a session set to FULL) still asks
+    // 2. one by one in one turn: each call is its own card (four: three deletions, a session set to FULL), all made
+    //    while the turn goes on; each answered on its own. One target deleted by hand meanwhile: allowed, it fails with
+    //    the tool's own reason, and nothing else is done
     const each = [await mk('each one'), await mk('each two'), await mk('each three')];
     const k = await mk('to full');
     await quiet();
     const n1 = (await record(gmId)).turns.length;
     await turn(gmId, `clean up [gm-delete-each:${each.map((x) => x.seq).join(':')}] full=${k.seq}`);
-    const q1 = await gmWaits();
-    const turnOk = q1 ? (await request('POST', '/api/approval', { id: q1.id, decision: 'turn' })).status : 0;
-    const q2 = q1 ? await gmWaits(q1.id) : null;
-    if (q2) await request('POST', '/api/approval', { id: q2.id, decision: 'deny' });
     const [t1] = (await gmTurnsAfter(n1, 20000)) || [];
-    const evs = t1 ? t1.events : [];
-    const asked = evs.filter((e) => e.type === 'approval.request');
-    const passed = evs.filter((e) => e.type === 'approval.auto' && e.reason === 'gm:turn');
-    const answered = evs.find((e) => e.type === 'approval.resolved' && q1 && e.id === q1.id);
-    const left = await Promise.all(each.map(status));
-    c(turnOk === 200 && answered && answered.decision === 'turn' && asked.length === 2 && asked[0].tool === 'gm:session_delete' && asked[0].turnAll === true && passed.length === 2 && passed.every((e) => e.tool === 'gm:session_delete' && e.decision === 'allow' && e.risk === 'high') && passed[0].target === `#${each[1].seq} each two` && passed[1].target === `#${each[2].seq} each three` && J(left) === J([404, 404, 404]), `answered "all in this prompt": the next deletions of that turn pass without a question, each with its LOG line (${J(passed.map((e) => e.target))}, ${J(left)})`);
-    c(q2 && q2.tool === 'gm:session_set' && asked[1] && asked[1].tool === 'gm:session_set' && (await meta(k.id)).permission !== 'full', `another dangerous tool in the same turn (a session set to FULL) still asks (${q2 && q2.tool})`);
-    // 3. the next turn asks again
-    const z = await mk('next turn');
+    const four = await until(async () => {
+      const list = ((await meta(gmId)).pendings || []).filter((p) => p.deferred);
+      return list.length >= 4 ? list : null;
+    }, 15000) || [];
+    const byTarget = (re) => four.find((p) => re.test(p.targetLong || p.target || ''));
+    const c1 = byTarget(new RegExp(`^#${each[0].seq} each one`));
+    const c2 = byTarget(new RegExp(`^#${each[1].seq} each two`));
+    const c3 = byTarget(new RegExp(`^#${each[2].seq} each three`));
+    const c4 = four.find((p) => p.tool === 'gm:session_set');
+    c(t1 && (said(t1).match(/: ok \| Deferred \(d/g) || []).length === 4 && four.length === 4 && c1 && c2 && c3 && c4, `one by one: four calls, four cards, and the turn ended without waiting (${four.map((p) => p.tool).join(', ')})`);
+    await request('DELETE', `/api/sessions/${each[2].id}`);
+    const a1 = await answerDeferred(c1, 'allow');
+    const a2 = await answerDeferred(c2, 'deny');
+    const a3 = await answerDeferred(c3, 'allow');
+    const left = [await status(each[0]), await status(each[1])];
+    c(a1.st && a1.st.state === 'done' && a2.st && a2.st.state === 'refused' && a3.st && a3.st.state === 'failed' && J(left) === J([404, 200]) && new RegExp(`but it did not go through\\. Its result: No session "#${each[2].seq}"`).test(a3.text), `each card on its own: allowed → deleted, denied → kept; a target gone meanwhile → allowed, it fails with the tool's reason (${J({ states: [a1.st && a1.st.state, a2.st && a2.st.state, a3.st && a3.st.state], left })}) ${a3.text.slice(a3.text.indexOf('but it'), a3.text.indexOf('but it') + 120)}`);
+    // 3. taken back by GameMaster (deferred_cancel): the card goes, nothing is done, no notice; deferred_list shows it
     await quiet();
     const n2 = (await record(gmId)).turns.length;
-    await turn(gmId, `remove it [gm-delete:${z.seq}]`);
-    const q3 = await gmWaits();
-    if (q3) await request('POST', '/api/approval', { id: q3.id, decision: 'deny' });
+    await turn(gmId, `never mind [gm-deferred-cancel:${c4 ? c4.deferred : 'd000000'}]`);
     const [t2] = (await gmTurnsAfter(n2, 20000)) || [];
-    c(q3 && t2 && t2.events.some((e) => e.type === 'approval.request' && e.tool === 'gm:session_delete') && !t2.events.some((e) => e.reason === 'gm:turn') && (await status(z)) === 200, 'the next turn asks again (it was for that turn only)');
+    const cst = c4 ? await deferredState(c4.deferred, ['cancelled']) : null;
+    await quiet();
+    const n3 = (await record(gmId)).turns.length;
+    await turn(gmId, 'which [gm-deferred-list]');
+    const [t3] = (await gmTurnsAfter(n3, 20000)) || [];
+    const woke = (await record(gmId)).turns.slice(n2).some((x) => x.display.from === 'notice');
+    c(t2 && /deferred_cancel: ok \| \{[^\n]*"cancelled":true/.test(said(t2)) && cst && !((await meta(gmId)).pendings || []).some((p) => p.deferred) && (await meta(k.id)).permission !== 'full' && !woke && t3 && new RegExp(`"id":"${c4 && c4.deferred}","tool":"session_set","target":"(?:[^"\\\\]|\\\\.)*","state":"cancelled"`).test(said(t3)) && /deferred_list: ok/.test(said(t3)), `deferred_cancel: the card goes, nothing is done, no notice; deferred_list lists it with its state ${said(t3).slice(said(t3).indexOf('deferred_list'), said(t3).indexOf('deferred_list') + 200)}`);
+    // 4. nobody answers within its time (a test's short time limit): expired, the card goes, GameMaster is told it is
+    //    not a refusal; a notice while one waits names it at the end
+    await request('PATCH', '/api/gm', { testDeferMs: 6000 });
+    const z = await mk('next turn');
+    const E = await deferTurn(`remove it [gm-delete:${z.seq}]`);
+    await request('PATCH', '/api/gm', { testDeferMs: 0 });
+    // (another notice comes while it waits: it names the card still waiting)
+    const n4 = (await record(gmId)).turns.length;
+    await request('PATCH', '/api/gm', { testNotice: { kind: 'end', id: 'deferred-probe', seq: 97, title: 'deferred probe', outcome: 'error', turn: 'dp-1' } });
+    const named = await until(async () => (await record(gmId)).turns.slice(n4).find((x) => x.display.from === 'notice' && /deferred probe/.test(x.display.text)), 15000);
+    const ex = E.p ? await deferredState(E.p.deferred, ['expired'], 15000) : null;
+    const told = await until(async () => (await record(gmId)).turns.slice(n4).find((x) => x.display.from === 'notice' && (x.display.notices || []).some((v) => v.k === 'deferred' && v.sub === 'expired')), 15000);
+    await quiet();
+    c(named && new RegExp(`Your deferred approvals still on their cards, not answered yet: ${E.p && E.p.deferred} session_delete #${z.seq} next turn \\(\\d+ min ago\\)`).test(named.display.text), `a notice while a card waits names it at the end ${named ? named.display.text.slice(-200) : ''}`);
+    c(E.p && ex && told && /expired: nobody answered within its time, so its card was taken down\. Nothing was done\. That is not a refusal/.test(told.display.text) && !((await meta(gmId)).pendings || []).some((p) => p.deferred) && (await status(z)) === 200, `nobody answered within its time: expired, the card goes, nothing is done, and GameMaster hears it is not a refusal (${J(ex)})`);
   });
 
-  await part(c, 'folder_add: asked every time, then the folder is one of the user\'s at once; refused and known ones ask nothing', async () => {
+  await part(c, 'how it tells the user: kept notices, [quiet], notify_user, no double "done" on the phone, the quiet time, a BOSS in "quiet"', async () => {
+    const phone = await fakePhone(request);
+    if (!phone) return c(false, 'no fake phone: the test server refuses a local push service (CRUNCH_PUSH_ALLOW_LOCAL=1)');
+    const mk = async (title) => {
+      const x = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'mock/mock-agent' })).json;
+      made.push(x.id);
+      await request('PATCH', `/api/sessions/${x.id}`, { title });
+      return x;
+    };
+    const tags = (from) => phone.got.slice(from).map((g) => (g.message && g.message.tag) || '');
+    const noticeTurns = async (n) => (await record(gmId)).turns.slice(n).filter((t) => t.display && t.display.from === 'notice');
+    try {
+      // 0. "normal" here (the other checks run in "all"); a wrong level or time is refused and changes nothing
+      await request('PATCH', '/api/gm', { notify: { level: 'normal' } });
+      const g0 = await gmView();
+      const bad1 = await request('PATCH', '/api/gm', { notify: { level: 'loud' } });
+      const bad2 = await request('PATCH', '/api/gm', { notify: { quiet: { from: '9', to: '10:00' } } }, { 'X-Crunch-Lang': 'en' });
+      c(g0.notify && g0.notify.level === 'normal' && g0.notify.quiet === null && g0.notify.quietNow === false && bad1.status === 400 && bad2.status === 400 && /HH:MM/.test((bad2.json && bad2.json.error) || '') && (await gmView()).notify.level === 'normal', `normal, no quiet time; a wrong level or time is refused (${J(g0.notify)} ${bad1.status} ${bad2.status})`);
+      // 1. normal: a success's end while another of its sessions still runs is kept (no wake); the end of the last one
+      //    wakes it, with the kept one told together. The phone: the BOSS of a session it watches, never their ends,
+      //    never its woken turns' "done"
+      const A = await mk('tell busy');
+      const B = await mk('tell quick');
+      await quiet();
+      const p0 = phone.got.length;
+      await turn(gmId, `go [gm-send:${A.seq}] task="[skill-repeat] boss" rename="tell busy"`);
+      await until(async () => ((await meta(A.id)).pendings || [])[0], 15000);
+      await quiet();
+      const n1 = (await record(gmId)).turns.length;
+      const pB = phone.got.length;
+      // (a quick turn with no tool: it ends by itself)
+      await turn(gmId, `and [gm-send:${B.seq}] task="[img:README.md] look" rename="tell quick"`);
+      await until(async () => !['working', 'blocked'].includes((await meta(B.id)).state), 15000);
+      const kept = (await until(async () => {
+        const g = await gmView();
+        return g.digest >= 1 ? g : null;
+      }, 5000)) || (await gmView());
+      await quiet();
+      const wokeForB = (await noticeTurns(n1)).some((t) => (t.display.notices || []).some((x) => x.n === B.seq));
+      const running = (await sessions()).filter((s) => (s.gmBy || s.gmWatched) && (s.state === 'working' || s.state === 'blocked')).map((s) => `#${s.seq}`);
+      c(kept.digest >= 1 && !wokeForB, `a success's end while another of its sessions runs is kept, not woken for (digest ${kept.digest}; running ${J(running)})`);
+      const n2 = (await record(gmId)).turns.length;
+      const pD = phone.got.length;
+      await denyAll(A.id);
+      const told = await until(async () => (await noticeTurns(n2)).find((t) => (t.display.notices || []).some((x) => x.n === A.seq)), 20000);
+      await quiet();
+      c(told && new RegExp(`Kept to tell together \\(digest, \\d+\\)[^]*#${B.seq} "tell quick" ended its turn`).test(told.display.text) && (told.display.notices || []).some((x) => x.n === B.seq && x.dg === true) && (await gmView()).digest === 0, `the next wake tells the kept one together, marked so in the LOG ${told ? told.display.text.slice(0, 300) : ''}`);
+      // (its own turns the user sent still say "done": only the woken ones do not)
+      const tB = tags(pB);
+      const tD = tags(pD);
+      c(tags(p0).includes(`boss-${A.id}`) && !tB.includes(`end-${B.id}`) && !tD.some((x) => x === `end-${A.id}` || x === `end-${gmId}`), `the phone got the BOSS of a session it watches; no "done" of those sessions, nor of its woken turns (${J({ before: tags(p0).slice(0, 6), afterDeny: tD })})`);
+      // 2. a woken turn with nothing to tell: "[quiet]" → its line says so, it is not marked new, the outbox keeps it
+      await quiet();
+      const n3 = (await record(gmId)).turns.length;
+      // (a failed end: told now in normal, whatever else runs)
+      await request('PATCH', '/api/gm', { testNotice: { kind: 'end', id: 'quiet-probe', seq: 96, title: 'quiet-probe', outcome: 'error', turn: 'qp-1' } });
+      const qt = await until(async () => (await noticeTurns(n3)).find((t) => /quiet-probe/.test(t.display.text)), 15000);
+      await quiet();
+      const qm = await meta(gmId);
+      const outbox = await until(async () => {
+        try {
+          return (JSON.parse(fs.readFileSync(path.join(dataDir, 'gm-outbox.json'), 'utf8')).items || []).find((x) => x.kind === 'quiet' && qt && x.turn === qt.id) || null;
+        } catch {
+          return null;
+        }
+      }, 5000);
+      c(qt && said(qt).trim() === '[quiet]' && qm.summaryKey === 'gmQuiet' && qm.unseen === false && outbox, `nothing to tell: "[quiet]" alone; its line "checked: nothing to tell", not marked new; the outbox keeps it (${J({ said: said(qt), key: qm.summaryKey, unseen: qm.unseen, outbox: !!outbox })})`);
+      // 3. notify_user: one message on the phone, in its own words; in the quiet time nothing goes (the tool says so)
+      await quiet();
+      const p1 = phone.got.length;
+      let n = (await record(gmId)).turns.length;
+      await turn(gmId, 'tell me [gm-notify] text="please answer the card of #5" why="it waits for you"');
+      const [tn] = (await gmTurnsAfter(n, 20000)) || [];
+      await sleep(500);
+      const sentMsg = phone.got.slice(p1).map((g) => g.message).find((m) => m && /^gm-/.test(m.tag || ''));
+      c(tn && /notify_user: ok \| \{"sent":true,"devices":1\}/.test(said(tn)) && sentMsg && sentMsg.title === 'GameMaster より' && sentMsg.body === 'please answer the card of #5' && sentMsg.url === `/#${gmId}`, `notify_user: one message on the phone, its words as the body (${J(sentMsg)}) ${said(tn).slice(said(tn).indexOf('notify_user'), said(tn).indexOf('notify_user') + 80)}`);
+      const d = new Date();
+      const hhmm = (dt) => `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+      await request('PATCH', '/api/gm', { notify: { quiet: { from: hhmm(new Date(d.getTime() - 3600000)), to: hhmm(new Date(d.getTime() + 3600000)) } } });
+      const gq = await gmView();
+      await quiet();
+      const p2 = phone.got.length;
+      n = (await record(gmId)).turns.length;
+      await turn(gmId, 'again [gm-notify] text="second one"');
+      const [tq] = (await gmTurnsAfter(n, 20000)) || [];
+      await sleep(500);
+      c(gq.notify.quietNow === true && tq && /notify_user: ok \| \{"sent":false,"why":"It is the user's quiet time/.test(said(tq)) && phone.got.length === p2, `in the quiet time nothing goes to the phone (not even its own turn's "done"), and the tool says why (${J(gq.notify)}; ${phone.got.length - p2} pushes)`);
+      await request('PATCH', '/api/gm', { notify: { quiet: null } });
+      const outbox2 = JSON.parse(fs.readFileSync(path.join(dataDir, 'gm-outbox.json'), 'utf8')).items || [];
+      c(outbox2.some((x) => x.kind === 'phone' && x.text === 'please answer the card of #5' && x.sent === 1 && x.why === 'it waits for you') || (await until(async () => (JSON.parse(fs.readFileSync(path.join(dataDir, 'gm-outbox.json'), 'utf8')).items || []).some((x) => x.kind === 'phone' && x.sent === 1), 5000)), 'the outbox keeps what went to the phone, with why');
+      // 4. "quiet": a BOSS of a session it watches goes to the phone only when it still waits a while later; a success's
+      //    end is kept even when it is the last; the user's next prompt gets it in front
+      await request('PATCH', '/api/gm', { notify: { level: 'quiet' }, testLatePushMs: 2500 });
+      await quiet();
+      const p3 = phone.got.length;
+      await turn(gmId, `once more [gm-send:${A.seq}] task="[skill-repeat] boss" rename="tell busy"`);
+      await until(async () => ((await meta(A.id)).pendings || [])[0], 15000);
+      await sleep(800);
+      const early = tags(p3).includes(`boss-${A.id}`);
+      const late = await until(async () => (tags(p3).includes(`boss-${A.id}`) ? true : null), 8000);
+      await quiet();
+      const n4 = (await record(gmId)).turns.length;
+      await denyAll(A.id);
+      await until(async () => (await meta(A.id)).state !== 'working' && (await meta(A.id)).state !== 'blocked', 15000);
+      await sleep(1200);
+      const keptQ = await gmView();
+      const wokeQ = (await noticeTurns(n4)).some((t) => (t.display.notices || []).some((x) => x.n === A.seq && x.k === 'end'));
+      c(!early && late && keptQ.digest >= 1 && !wokeQ, `"quiet": the BOSS reaches the phone only after its wait (early ${early}, late ${!!late}); a success's end is kept even as the last one (digest ${keptQ.digest})`);
+      await quiet();
+      n = (await record(gmId)).turns.length;
+      await turn(gmId, 'what happened?');
+      const [tu] = (await gmTurnsAfter(n, 20000)) || [];
+      // (the mock quotes the kept part it was given: kept-notice: "…")
+      c(tu && /kept-notice: "Kept to tell together \(digest, \d+\)/.test(said(tu)) && (await gmView()).digest === 0, `the user's next prompt gets the kept notices in front, and none stay (${(await gmView()).digest}) ${said(tu).slice(said(tu).indexOf('kept-notice'), said(tu).indexOf('kept-notice') + 160)}`);
+      // 5. kept notices that pile up to 20 wake it once (normal)
+      await request('PATCH', '/api/gm', { notify: { level: 'normal' }, testLatePushMs: 0 });
+      await quiet();
+      const n5 = (await record(gmId)).turns.length;
+      for (let i = 0; i < 20; i++) await request('PATCH', '/api/gm', { testNotice: { kind: 'ci', repo: 'pile', sha: `p${String(i).padStart(6, '0')}`, result: 'success', runs: [], jobs: [] } });
+      const pile = await until(async () => (await noticeTurns(n5)).find((t) => Number((/Kept to tell together \(digest, (\d+)\)/.exec(t.display.text) || [])[1]) >= 20), 15000);
+      await quiet();
+      c(pile && (await noticeTurns(n5)).length === 1 && (await gmView()).digest === 0, `20 kept notices wake it once, all told together (${(await noticeTurns(n5)).length} woken)`);
+    } finally {
+      await request('PATCH', '/api/gm', { notify: { level: 'all', quiet: null }, testLatePushMs: 0 });
+      await denyAll((await sessions()).find((s) => s.title === 'tell busy')?.id || 'none').catch(() => {});
+      await phone.close();
+      await quiet();
+    }
+  });
+
+  await part(c, 'folder_add: deferred every time, allowed it is one of the user\'s at once; refused and known ones ask nothing', async () => {
     const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-add-'));
     const other = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-add2-'));
     fs.writeFileSync(path.join(proj, 'AGENTS.md'), '# rules\n');
@@ -1428,19 +1802,20 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const before = await ws();
     const has = (list, p) => (list.list || []).some((w) => path.resolve(w.path) === path.resolve(p));
     try {
-      // 1. asked (in EDIT too), with what the folder is; allowed: in OPTIONS → FOLDERS, and session_create uses it at once
+      // 1. deferred (in EDIT too), with what the folder is; allowed: in OPTIONS → FOLDERS, and session_create uses it
+      //    at once (its next call: already registered, then a session there)
+      const F = await deferTurn(`add it [gm-folder-add] path=${proj}`);
+      const ev = F.ev;
+      c(F.t && /folder_add: ok \| Deferred/.test(said(F.t)) && ev && ev.tool === 'gm:folder_add' && ev.risk === 'high' && ev.noAlways === true && !ev.turnAll && path.resolve(ev.target) === path.resolve(proj) && /あるか: ある/.test(ev.preview) && /git のリポジトリ: いいえ/.test(ev.preview) && /AGENTS\.md: ある/.test(ev.preview) && /\.crunch-code\/（禁則事項など）: ある/.test(ev.preview) && /ファイル: 約 2 個/.test(ev.preview) && !has(await ws(), proj), `deferred every time (also in EDIT), no ALWAYS nor ALL, with the path, git, AGENTS.md, .crunch-code/ and about how many files; not added yet (${J(ev && { target: ev.target, preview: ev.preview })})`);
+      const F2 = await answerDeferred(F.p, 'allow');
+      const after = await ws();
       await quiet();
       const n0 = (await record(gmId)).turns.length;
       await turn(gmId, `add it [gm-folder-add] path=${proj} make`);
-      const q = await until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question'), 15000);
-      if (q) await request('POST', '/api/approval', { id: q.id, decision: 'allow' });
       const [t] = (await gmTurnsAfter(n0, 20000)) || [];
-      const ev = t ? t.events.find((e) => e.type === 'approval.request') : null;
-      const after = await ws();
       const made2 = (await sessions()).find((s) => s.gmBy && s.title === 'in the new folder');
       if (made2) made.push(made2.id);
-      c(ev && ev.tool === 'gm:folder_add' && ev.risk === 'high' && ev.noAlways === true && !ev.turnAll && path.resolve(ev.target) === path.resolve(proj) && /あるか: ある/.test(ev.preview) && /git のリポジトリ: いいえ/.test(ev.preview) && /AGENTS\.md: ある/.test(ev.preview) && /\.crunch-code\/（禁則事項など）: ある/.test(ev.preview) && /ファイル: 約 2 個/.test(ev.preview), `asked every time (also in EDIT), no ALWAYS nor ALL, with the path, git, AGENTS.md, .crunch-code/ and about how many files (${J(ev && { target: ev.target, preview: ev.preview })})`);
-      c(has(after, proj) && path.resolve(after.last) === path.resolve(before.last) && /folder_add: ok \| [^\n]*"added":true[^\n]*from your next turn/.test(said(t)) && made2 && path.resolve(made2.workspace) === path.resolve(proj), `allowed: one of the user's folders (OPTIONS → FOLDERS), the default folder kept, and session_create makes a session there in the same turn (${made2 && made2.workspace})`);
+      c(F2.st && F2.st.state === 'done' && has(after, proj) && path.resolve(after.last) === path.resolve(before.last) && /Its result: \{[^\n]*"added":true[^\n]*from your next turn/.test(F2.text) && /folder_add: ok \| \{[^\n]*"already":true/.test(said(t)) && made2 && path.resolve(made2.workspace) === path.resolve(proj), `allowed: one of the user's folders (OPTIONS → FOLDERS), the default folder kept, GameMaster told; then session_create makes a session there (${made2 && made2.workspace})`);
       // 2. already registered: not asked; refused ones: not asked, with the reason
       await quiet();
       const n1 = (await record(gmId)).turns.length;
@@ -1450,13 +1825,9 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       const lines = out.split('\n').filter((l) => /^folder_add: /.test(l));
       c(t1 && !t1.events.some((e) => e.type === 'approval.request') && lines.length === 7 && /^folder_add: ok \| \{[^\n]*"already":true/.test(lines[0]) && /is not there/.test(lines[1]) && /is not a folder/.test(lines[2]) && /drive's top/.test(lines[3]) && /home folder/.test(lines[4]) && /data folder, or in it/.test(lines[5]) && /your own folder/.test(lines[6]), `a known folder: "already", not asked; refused without asking: not there, a file, a drive's top, the home folder, the data folder, its own folder (${lines.map((l) => l.slice(0, 90)).join(' / ')})`);
       // 3. refused by the user: not added
-      await quiet();
-      const n2 = (await record(gmId)).turns.length;
-      await turn(gmId, `add [gm-folder-add] path=${other}`);
-      const q2 = await until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question'), 15000);
-      if (q2) await request('POST', '/api/approval', { id: q2.id, decision: 'deny' });
-      const [t2] = (await gmTurnsAfter(n2, 20000)) || [];
-      c(q2 && /folder_add: refused \| The user refused/.test(said(t2)) && !has(await ws(), other), 'refused by the user: not added');
+      const G = await deferTurn(`add [gm-folder-add] path=${other}`);
+      const G2 = await answerDeferred(G.p, 'deny');
+      c(G.p && G2.st && G2.st.state === 'refused' && /The user refused your deferred approval d[0-9a-f]{6} \(folder_add /.test(G2.text) && !has(await ws(), other), 'refused by the user: not added, and GameMaster hears it');
     } finally {
       await request('DELETE', `/api/workspaces?path=${encodeURIComponent(proj)}`);
       fs.rmSync(proj, { recursive: true, force: true });
@@ -1466,7 +1837,6 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
 
   await part(c, 'SWARM from GameMaster: its AIs (party.swarm), the departure card, the lever and the queue keep the form', async () => {
     const newest = async (title) => until(async () => (await sessions()).find((s) => s.gmBy && s.title === title), 15000);
-    const gmWaits = () => until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question'), 15000);
     // 1. models_list: each model's usage (usedMax, near) and whether it can be a Swarm's AI
     await quiet();
     let n = (await record(gmId)).turns.length;
@@ -1496,17 +1866,14 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     await turn(gmId, `bad [gm-party] on=${sw ? sw.seq : 0} mode=swarm agents=2 models=mock/mock-agent,gemini/flash title="swarm two"`);
     const [tg] = (await gmTurnsAfter(n, 20000)) || [];
     c(tg && /session_send: refused \| AI B: [^\n]*cannot be a Swarm's AI yet/.test(said(tg)) && !tg.events.some((e) => e.type === 'approval.request'), `Gemini CLI is refused as a Swarm's AI, before anything is asked ${said(tg).slice(said(tg).indexOf('session_send'), said(tg).indexOf('session_send') + 160)}`);
-    // 3. the departure card: asked every time, with the goal, each AI (A leads), the time limit and where; refused,
+    // 3. the departure card: deferred every time, with the goal, each AI (A leads), the time limit and where; refused,
     //    nothing starts
-    await quiet();
-    n = (await record(gmId)).turns.length;
-    await turn(gmId, `go [gm-party] on=${sw ? sw.seq : 0} mode=swarm agents=2 models=mock/mock-agent,mock/mock-agent task="find why the build breaks and fix it" title="swarm two"`);
-    const q = await gmWaits();
-    if (q) await request('POST', '/api/approval', { id: q.id, decision: 'deny' });
-    const [t3] = (await gmTurnsAfter(n, 20000)) || [];
-    const ev = t3 ? t3.events.find((e) => e.type === 'approval.request') : null;
-    c(ev && ev.tool === 'gm:session_send' && ev.risk === 'high' && /SWARM \(試用版\) ×2/.test(ev.target) && /^SWARM 出発/.test(ev.preview) && /目的: find why the build breaks and fix it/.test(ev.preview) && /AI: 2 体/.test(ev.preview) && /A: MOCK · MOCK AGENT（使用量 まだ読んでいない） ← リーダー/.test(ev.preview) && /B: MOCK · MOCK AGENT/.test(ev.preview) && /時間の上限: 60 分/.test(ev.preview) && /タスク数の上限: 30/.test(ev.preview) && /ターン合計の上限: 40/.test(ev.preview) && /場所: (git のブランチ|SAVE POINT)/.test(ev.preview) && Array.isArray(ev.list) && ev.list.length === 6 && ev.wrap === true && q && Array.isArray(q.list), `the SWARM departure card: the goal, each AI with its model and usage (A leads), the time limit, the limits, where; on the waiting item too (${J(ev && ev.list)})`);
-    c(sw && (await record(sw.id)).turns.length === 0 && /session_send: refused \| The user refused/.test(said(t3)), 'refused on the card: nothing starts');
+    const S3 = await deferTurn(`go [gm-party] on=${sw ? sw.seq : 0} mode=swarm agents=2 models=mock/mock-agent,mock/mock-agent task="find why the build breaks and fix it" title="swarm two"`);
+    const ev = S3.ev;
+    const q = S3.p;
+    const S4 = await answerDeferred(q, 'deny');
+    c(S3.t && /session_send: ok \| Deferred/.test(said(S3.t)) && ev && ev.tool === 'gm:session_send' && ev.risk === 'high' && /SWARM \(試用版\) ×2/.test(ev.target) && /^SWARM 出発/.test(ev.preview) && /目的: find why the build breaks and fix it/.test(ev.preview) && /AI: 2 体/.test(ev.preview) && /A: MOCK · MOCK AGENT（使用量 まだ読んでいない） ← リーダー/.test(ev.preview) && /B: MOCK · MOCK AGENT/.test(ev.preview) && /時間の上限: 60 分/.test(ev.preview) && /タスク数の上限: 30/.test(ev.preview) && /ターン合計の上限: 40/.test(ev.preview) && /場所: (git のブランチ|SAVE POINT)/.test(ev.preview) && Array.isArray(ev.list) && ev.list.length === 6 && ev.wrap === true && q && Array.isArray(q.list), `the SWARM departure card (deferred): the goal, each AI with its model and usage (A leads), the time limit, the limits, where; on the waiting item too (${J(ev && ev.list)})`);
+    c(sw && (await record(sw.id)).turns.length === 0 && S4.st && S4.st.state === 'refused', 'refused on the card: nothing starts');
     // 4. the queue keeps the form it was sent with: a task without party (the lever off) waits behind a running turn;
     //    the user turns the lever on meanwhile; it still starts as a normal turn
     await quiet();
@@ -1600,7 +1967,6 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       await request('POST', `/api/sessions/${id}/abort`, {});
       await until(async () => !(await meta(id)).running, 20000);
     };
-    const gmAsk = () => until(async () => (await record(gmId)).session.pendings?.find((p) => p.kind !== 'question'), 15000);
     try {
       // 1. the list; DRAFT with the workflow: a usual send in EDIT; the child's RAID waits in PARTY SELECT, its plan the
       //    workflow's two tasks; its PARTY lever is on
@@ -1617,14 +1983,11 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       c(g && g.authority === 2 && g.plannerSource === 'workflow' && (g.tasks || []).length === 2 && km.orch.enabled === true && km.orch.kind === 'raid' && km.orch.authority === 2 && km.orch.workflowId === 'project:release-check', `the child's turn is a DRAFT RAID whose plan is the workflow, waiting in PARTY SELECT; its lever: ${J(km && km.orch)} (${J(g && { authority: g.authority, source: g.plannerSource, tasks: (g.tasks || []).length })})`);
       if (k) await settle(k.id);
 
-      // 2. AUTO: asked every time (GameMaster in EDIT), with what it does; allowed, it starts with no PARTY SELECT
-      await quiet();
-      const n1 = (await record(gmId)).turns.length;
-      await turn(gmId, 'go [gm-party] mode=auto workflow=release-check title="raid auto"');
-      const ask1 = await gmAsk();
-      if (ask1) await request('POST', '/api/approval', { id: ask1.id, decision: 'allow' });
-      const [t1] = (await gmTurnsAfter(n1, 30000)) || [];
-      const ev1 = t1 && t1.events.find((e) => e.type === 'approval.request');
+      // 2. AUTO: deferred every time (GameMaster in EDIT), with what it does; allowed, the server sends it once and it
+      //    starts with no PARTY SELECT
+      const U = await deferTurn('go [gm-party] mode=auto workflow=release-check title="raid auto"');
+      const ev1 = U.ev;
+      const U2 = await answerDeferred(U.p, 'allow');
       const k1 = await newKid('raid auto');
       // (live, or from the turn's events once it ended: a RAID of two reading tasks on the mock can end fast)
       const r1 = k1
@@ -1638,21 +2001,17 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
           }, 30000)
         : null;
       const gate1 = k1 ? ((await meta(k1.id)).pendings || []).some((p) => p.kind === 'party') : true;
-      c(ev1 && ev1.tool === 'gm:session_send' && ev1.risk === 'high' && ev1.noAlways === true && /PARTY AUTO/.test(J(ev1)) && /PARTY AUTO: 計画とチームが、PARTY SELECT で確かめずにすぐ始まる/.test(J(ev1)), `AUTO is asked every time, also in EDIT, never with ALWAYS, and the question says what it does, in the page's language (${J(ev1 && { tool: ev1.tool, risk: ev1.risk, target: ev1.target, note: ev1.note })})`);
-      c(r1 && r1.authority === 1 && r1.source === 'workflow' && r1.auto && !gate1 && /session_send: ok/.test(said(t1)), `allowed, the child's RAID starts as AUTO from the workflow, with no PARTY SELECT (${J(r1)})`);
+      c(U.t && /session_send: ok \| Deferred/.test(said(U.t)) && ev1 && ev1.tool === 'gm:session_send' && ev1.risk === 'high' && ev1.noAlways === true && /PARTY AUTO/.test(J(ev1)) && /PARTY AUTO: 計画とチームが、PARTY SELECT で確かめずにすぐ始まる/.test(J(ev1)), `AUTO is deferred every time, also in EDIT, never with ALWAYS, and the card says what it does, in the page's language (${J(ev1 && { tool: ev1.tool, risk: ev1.risk, target: ev1.target, note: ev1.note })})`);
+      c(r1 && r1.authority === 1 && r1.source === 'workflow' && r1.auto && !gate1 && U2.st && U2.st.state === 'done' && /Crunch Code ran it once\. Its result: \{/.test(U2.text), `allowed, the server sends it once: the child's RAID starts as AUTO from the workflow, with no PARTY SELECT (${J(r1)})`);
       if (k1) await settle(k1.id);
 
-      // 3. SWARM: asked every time; refused, nothing is sent and the lever stays off
-      await quiet();
-      const n2 = (await record(gmId)).turns.length;
-      await turn(gmId, 'swarm [gm-party] mode=swarm title="swarm kid"');
-      const ask2 = await gmAsk();
-      if (ask2) await request('POST', '/api/approval', { id: ask2.id, decision: 'deny' });
-      const [t2] = (await gmTurnsAfter(n2, 30000)) || [];
-      const ev2 = t2 && t2.events.find((e) => e.type === 'approval.request');
+      // 3. SWARM: deferred every time; refused, nothing is sent and the lever stays off
+      const W = await deferTurn('swarm [gm-party] mode=swarm title="swarm kid"');
+      const ev2 = W.ev;
+      const W2 = await answerDeferred(W.p, 'deny');
       const k2 = await newKid('swarm kid');
       const r2 = k2 ? await record(k2.id) : null;
-      c(ev2 && ev2.risk === 'high' && /SWARM \(試用版\)/.test(ev2.target || '') && /SWARM（試用版）/.test(ev2.note || '') && /session_send: refused/.test(said(t2)) && r2 && r2.turns.length === 0 && !r2.session.orch.enabled, `SWARM is asked every time (a trial version); refused, no turn and the lever stays off (${J(ev2 && ev2.target)})`);
+      c(ev2 && ev2.risk === 'high' && /SWARM \(試用版\)/.test(ev2.target || '') && /SWARM（試用版）/.test(ev2.note || '') && W2.st && W2.st.state === 'refused' && r2 && r2.turns.length === 0 && !r2.session.orch.enabled, `SWARM is deferred every time (a trial version); refused, no turn and the lever stays off (${J(ev2 && ev2.target)})`);
 
       // 4. refused before anything: MANUAL with a workflow, an unknown workflow, an unknown mode
       const n3 = (await record(gmId)).turns.length;
@@ -1977,7 +2336,8 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
 
   await part(c, 'the inbox: an event through the one way in wakes GameMaster once, and is kept in the data folder', async () => {
     const file = path.join(dataDir, 'gm-inbox.json');
-    const ev = { kind: 'end', id: 'inbox-probe', seq: 97, title: 'inbox probe A', outcome: 'ok', turn: 'probe-a-1', minutes: 1, files: 1 };
+    // (a failed end: told now in normal, whatever else runs — stage D keeps a success's end while other work runs)
+    const ev = { kind: 'end', id: 'inbox-probe', seq: 97, title: 'inbox probe A', outcome: 'error', turn: 'probe-a-1', minutes: 1, files: 1 };
     await quiet();
     let n = (await record(gmId)).turns.length;
     await request('PATCH', '/api/gm', { testNotice: ev });
@@ -1998,7 +2358,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
         return null;
       }
     }, 5000);
-    c(woke.length === 1 && /#97 "inbox probe A" ended its turn \(ok · 1 min · 1 file change\)/.test(woke[0].display.text) && after === n && g.notices === 0 && saved && saved.version === 1 && saved.state && Number.isInteger(saved.state.wakes), `one woken turn reads it; the same event again wakes nothing; gm-inbox.json keeps its key as told (${J({ woke: woke.length, again: after - n, notices: g.notices })})`);
+    c(woke.length === 1 && /#97 "inbox probe A" ended its turn \(error · 1 min · 1 file change\)/.test(woke[0].display.text) && after === n && g.notices === 0 && saved && saved.version === 1 && saved.state && Number.isInteger(saved.state.wakes), `one woken turn reads it; the same event again wakes nothing; gm-inbox.json keeps its key as told (${J({ woke: woke.length, again: after - n, notices: g.notices })})`);
   });
 
   await part(c, 'TODO done: its session gets "(済)" / "(done)" in the user\'s language, only when nothing tied to it is open; unticked, it comes off', async () => {
@@ -2280,16 +2640,13 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const view = quoted(said(t3), 'party_read');
     const line = kh ? (await meta(kh.id)).party : null;
     c(running && view && view.kind === 'raid' && view.running === true && counts(view.progress) === counts(line) && view.tasks.length === 1 && view.tasks[0].id === 't1' && view.tasks[0].status === 'dispatched' && view.tasks[0].worker && view.progress.running === 1, `party_read: the RAID's progress and tasks (state, worker); the same counts as the TODO's line (${counts(view && view.progress)} / ${counts(line)})`);
-    await quiet();
-    n = (await record(gmId)).turns.length;
-    await turn(gmId, `stop it [gm-cancel:${kh ? kh.seq : 0}:t1]`);
-    const q3 = await gmWaiting();
-    if (q3) await request('POST', '/api/approval', { id: q3.id, decision: 'allow' });
-    const [t4] = (await gmTurnsAfter(n, 20000)) || [];
-    const ask = t4 && t4.events.find((e) => e.type === 'approval.request');
+    // (deferred: the card waits; allowed, the server runs it once and the notice gives its result)
+    const X = await deferTurn(`stop it [gm-cancel:${kh ? kh.seq : 0}:t1]`);
+    const ask = X.ev;
+    const X2 = await answerDeferred(X.p, 'allow');
     const out = (() => {
       try {
-        return JSON.parse((/party_cancel_task: ok \| (\{[^\n]*\})/.exec(said(t4)) || [])[1] || 'null');
+        return JSON.parse((/Its result: (\{[^\n]*?\}) Tell the user/.exec(X2.text) || [])[1] || 'null');
       } catch {
         return null;
       }
@@ -2301,7 +2658,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       const rec = (await record(kh.id)).turns.find((x) => x.kind === 'orch');
       return rec && rec.orch && (rec.orch.tasks || []).some((x) => x.id === 't1' && x.status === 'cancelled') ? true : null;
     }, 20000) : null;
-    c(ask && ask.tool === 'gm:party_cancel_task' && ask.risk === 'high' && ask.noAlways === true && /t1/.test(ask.target) && /待つタスクも止まる/.test(ask.note || '') && out && out.task === 't1' && out.stopped === true && stopped, `party_cancel_task: asked every time (never ALWAYS), with what it stops; allowed, t1 stops (${J(ask && { target: ask.target, risk: ask.risk })} ${J(out)})`);
+    c(X.t && /party_cancel_task: ok \| Deferred/.test(said(X.t)) && ask && ask.tool === 'gm:party_cancel_task' && ask.risk === 'high' && ask.noAlways === true && /t1/.test(ask.target) && /待つタスクも止まる/.test(ask.note || '') && out && out.task === 't1' && out.stopped === true && stopped, `party_cancel_task: deferred every time (never ALWAYS), with what it stops; allowed, the server stops t1 once (${J(ask && { target: ask.target, risk: ask.risk })} ${J(out)})`);
     if (kh) await stopTurn(kh.id);
     await quiet();
   }
@@ -2394,12 +2751,13 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     };
     await request('PATCH', '/api/gm', { wake: { on: true, max: 50 } });
     try {
-      // 1. off at first: the folder registered (and a session there); ci_watch refused; gh never asked
+      // 1. off at first: the folder registered (deferred, allowed), then a session there; ci_watch refused; gh never
+      //    asked
+      const F = await deferTurn(`add it [gm-folder-add] path=${repo}`);
+      await answerDeferred(F.p, 'allow');
       await quiet();
       let n = (await record(gmId)).turns.length;
       await turn(gmId, `add it [gm-folder-add] path=${repo} make`);
-      const q0 = await gmWaiting();
-      if (q0) await request('POST', '/api/approval', { id: q0.id, decision: 'allow' });
       await gmTurnsAfter(n, 20000);
       const kid = await kidOf('in the new folder');
       await quiet();
@@ -2475,7 +2833,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     }
   });
 
-  await part(c, 'GameMaster in FULL ACCESS: creating a session is not asked, deleting still is; a question nobody answers ends with its own words', async () => {
+  await part(c, 'GameMaster in FULL ACCESS: creating a session is not asked (not deferred), deleting still is (deferred)', async () => {
     // 1. FULL: a session in FULL ACCESS is created with no question, its line in the LOG; deleting it is still asked
     await quiet();
     await request('PATCH', `/api/sessions/${gmId}`, { permission: 'full' });
@@ -2485,13 +2843,9 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const fk = await kidOf('full child');
     const auto = t1 && t1.events.find((e) => e.type === 'approval.auto' && e.tool === 'gm:session_create');
     c(t1 && !t1.events.some((e) => e.type === 'approval.request') && auto && auto.reason === 'gm:full' && auto.decision === 'allow' && fk && (await meta(fk.id)).permission === 'full' && /session_create: ok/.test(said(t1)), `GameMaster in FULL: a session in FULL is created with no question, and the LOG keeps its line (${J(auto && { reason: auto.reason, target: auto.target })})`);
-    await quiet();
-    n = (await record(gmId)).turns.length;
-    await turn(gmId, `delete it [gm-delete:${fk ? fk.seq : 0}]`);
-    const q = await gmWaiting();
-    if (q) await request('POST', '/api/approval', { id: q.id, decision: 'deny' });
-    const [t2] = (await gmTurnsAfter(n, 20000)) || [];
-    c(q && /gm:session_delete/.test(q.call || q.tool || '') && t2 && /session_delete: refused/.test(said(t2)) && fk && (await sessions()).some((s) => s.id === fk.id), 'in FULL its other dangerous tools are still asked (deleting a session)');
+    const Q = await deferTurn(`delete it [gm-delete:${fk ? fk.seq : 0}]`);
+    const Q2 = await answerDeferred(Q.p, 'deny');
+    c(Q.p && /gm:session_delete/.test(Q.p.call || Q.p.tool || '') && Q.t && /session_delete: ok \| Deferred/.test(said(Q.t)) && Q2.st && Q2.st.state === 'refused' && fk && (await sessions()).some((s) => s.id === fk.id), 'in FULL its other dangerous tools are still asked (deleting a session: deferred; refused, kept)');
     // in FULL, raising a session to FULL ACCESS is not asked either (the mock then lowers it again: never asked)
     await quiet();
     n = (await record(gmId)).turns.length;
@@ -2499,29 +2853,14 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const [t5] = (await gmTurnsAfter(n, 20000)) || [];
     const up = t5 && t5.events.find((e) => e.type === 'approval.auto' && e.tool === 'gm:session_set' && /"permission":"full"/.test(e.target || ''));
     c(t5 && !t5.events.some((e) => e.type === 'approval.request') && up && up.reason === 'gm:full' && up.decision === 'allow' && (said(t5).match(/session_set: ok/g) || []).length === 2, `GameMaster in FULL: raising a session to FULL is not asked, and the LOG keeps its line (${J(up && { reason: up.reason, target: up.target })})`);
-    // 2. back in EDIT: raising a session to FULL is asked again (refused: it stays as it was)
+    // 2. back in EDIT: raising a session to FULL is deferred again (refused: it stays as it was)
     await quiet();
     await request('PATCH', `/api/sessions/${gmId}`, { permission: 'edit' });
-    n = (await record(gmId)).turns.length;
-    await turn(gmId, `raise it again [gm-set-full:${kid.seq}]`);
-    const q6 = await gmWaiting();
-    if (q6) await request('POST', '/api/approval', { id: q6.id, decision: 'deny' });
-    const [t6] = (await gmTurnsAfter(n, 20000)) || [];
-    c(q6 && /gm:session_set/.test(q6.call || q6.tool || '') && t6 && /session_set: refused/.test(said(t6)) && (await meta(kid.id)).permission !== 'full', 'out of FULL, raising a session to FULL is asked; refused, it is not raised');
+    await request('PATCH', `/api/sessions/${kid.id}`, { permission: 'edit' });
+    const Q6 = await deferTurn(`raise it again [gm-set-full:${kid.seq}]`);
+    const Q7 = await answerDeferred(Q6.p, 'deny');
+    c(Q6.p && /gm:session_set/.test(Q6.p.call || Q6.p.tool || '') && Q6.t && /session_set: ok \| Deferred/.test(said(Q6.t)) && Q7.st && Q7.st.state === 'refused' && (await meta(kid.id)).permission !== 'full', 'out of FULL, raising a session to FULL is asked (deferred); refused, it is not raised');
     await request('PATCH', `/api/sessions/${kid.id}`, { permission: 'edit' }); // (as it was made)
-    // 3. nobody answers: withdrawn, and the tool says so (nothing created)
-    await quiet();
-    await request('PATCH', '/api/gm', { testAskMs: 1200 });
-    const before2 = new Set((await sessions()).map((s) => s.id));
-    n = (await record(gmId)).turns.length;
-    await turn(gmId, 'make another [gm-full]');
-    const [t3] = (await gmTurnsAfter(n, 20000)) || [];
-    await request('PATCH', '/api/gm', { testAskMs: 0 });
-    const asked = t3 && t3.events.find((e) => e.type === 'approval.request' && e.tool === 'gm:session_create');
-    const gone = t3 && asked && t3.events.find((e) => e.type === 'approval.resolved' && e.id === asked.id);
-    const madeNow = (await sessions()).filter((s) => !before2.has(s.id) && s.title === 'full child');
-    for (const s of madeNow) made.push(s.id);
-    c(asked && gone && /session_create: refused \| session_create failed: No answer from the user: the question waited 1 minute and nobody answered, so it was withdrawn \(timed out\)\. Nothing was done\./.test(said(t3)) && !madeNow.length && !((await record(gmId)).session.pendings || []).length, `back in EDIT it is asked; with no answer the question is withdrawn and the tool says "no answer (timed out)", nothing created (${said(t3).slice(said(t3).indexOf('session_create'), said(t3).indexOf('session_create') + 200)})`);
     await quiet();
   });
 
@@ -2859,14 +3198,12 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     await turn(gmId, 'try [gm-chara-builtin]');
     const [b] = (await gmTurnsAfter(n)) || [];
     c((said(b).match(/is a built-in character: it cannot be changed or run/g) || []).length === 2, `the built-in character cannot be changed or run ${said(b).slice(0, 160)}`);
-    // full is asked every time, and says how many pictures with which backend
-    await quiet();
-    n = (await record(gmId)).turns.length;
-    await turn(gmId, 'all of it [gm-chara-run:gm-chara:full]');
-    const [f] = (await refusing(n)) || [];
-    const fr = f && f.events.find((e) => e.type === 'approval.request' && e.tool === 'gm:character_run');
+    // full is asked every time (deferred), and says how many pictures with which backend; refused, nothing is drawn
+    const FU = await deferTurn('all of it [gm-chara-run:gm-chara:full]');
+    const fr = FU.ev;
+    const FU2 = await answerDeferred(FU.p, 'deny');
     // (its note in the page's language: Japanese here, no X-Crunch-Lang)
-    c(fr && fr.risk === 'high' && fr.noAlways && /FULL · \d+ picture\(s\)/.test(fr.target) && /\d+ 枚の絵を .+ で描く。1 枚に数分かかり、その AI のプランかクレジットを使う/.test(fr.note) && /character_run: refused/.test(said(f)), `drawing every missing picture asks the user every time, with how many and which backend (${fr && fr.target} — ${fr && fr.note})`);
+    c(FU.t && /character_run: ok \| Deferred/.test(said(FU.t)) && fr && fr.tool === 'gm:character_run' && fr.risk === 'high' && fr.noAlways && /FULL · \d+ picture\(s\)/.test(fr.target) && /\d+ 枚の絵を .+ で描く。1 枚に数分かかり、その AI のプランかクレジットを使う/.test(fr.note) && FU2.st && FU2.st.state === 'refused', `drawing every missing picture is asked every time (deferred), with how many and which backend (${fr && fr.target} — ${fr && fr.note})`);
     // Claude Code looks at the picture over MCP: an image item in the answer
     await request('PATCH', `/api/sessions/${gmId}`, { modelRef: 'claude-code/default' });
     await quiet();
@@ -2887,6 +3224,27 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     c(none.status === 401 && wrong.status === 401 && get.status === 405, `it wants a turn's token (${none.status}, ${wrong.status}), POST only (${get.status})`);
   });
 
+  // for the restart (gmRestartChecks): a deferred card that waits, kept in gm-deferred.json. Made here, while GameMaster
+  // runs on the mock (the parts below change its AI); they leave it waiting (its session is not in `made`: the restart
+  // checks delete it by allowing the card)
+  await part(c, 'deferred approvals before a restart: a waiting card is in its file', async () => {
+    await request('PATCH', `/api/sessions/${gmId}`, { modelRef: 'mock/mock-agent' });
+    const probe = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'mock/mock-agent' })).json;
+    await request('PATCH', `/api/sessions/${probe.id}`, { title: 'deferred restart probe' });
+    const D = await deferTurn(`remove it [gm-delete:${probe.seq}]`);
+    const inFile = D.p
+      ? await until(async () => {
+          try {
+            return (JSON.parse(fs.readFileSync(path.join(dataDir, 'gm-deferred.json'), 'utf8')).items || []).some((x) => x.id === D.p.deferred && x.state === 'waiting') ? true : null;
+          } catch {
+            return null;
+          }
+        }, 5000)
+      : null;
+    if (D.p && inFile) restartMark.deferred = { id: D.p.deferred, key: D.p.id, probe: probe.id };
+    c(D.p && inFile, `a waiting deferred card is kept in gm-deferred.json for the restart (${D.p && D.p.deferred})`);
+  });
+
   await part(c, 'start over', async () => {
     const before = (await record(gmId)).turns.length;
     const r = await request('POST', '/api/gm/reset', {});
@@ -2895,13 +3253,14 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
   });
 
   await part(c, 'the earlier conversation, for a conversation that starts anew', async () => {
-    // (since "start over" above). The test stands in for the user: what a turn asks is refused
+    // (since "start over" above). The test stands in for the user: what a turn asks is refused (not the deferred card
+    // left for the restart checks)
     const answering = () => {
       let stop = false;
       const done = (async () => {
         while (!stop) {
           const m = await meta(gmId);
-          for (const p of (m.pendings || []).filter((x) => x.kind !== 'question')) await request('POST', '/api/approval', { id: p.id, decision: 'deny' });
+          for (const p of (m.pendings || []).filter((x) => x.kind !== 'question' && !x.deferred)) await request('POST', '/api/approval', { id: p.id, decision: 'deny' });
           await sleep(150);
         }
       })();
@@ -2952,7 +3311,8 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
 
   // for the restart (gmRestartChecks): a notice that waits (waking off), kept in gm-inbox.json
   await part(c, 'the inbox before a restart: a waiting notice is in its file', async () => {
-    const ev = { kind: 'end', id: 'inbox-probe', seq: 98, title: 'inbox probe B', outcome: 'ok', turn: 'probe-b-1', minutes: 2, files: 2 };
+    // (a failed end: one that wakes it in normal, so waking off holds it — a kept one would hold nothing)
+    const ev = { kind: 'end', id: 'inbox-probe', seq: 98, title: 'inbox probe B', outcome: 'error', turn: 'probe-b-1', minutes: 2, files: 2 };
     await request('PATCH', '/api/gm', { wake: { on: false }, testNotice: ev });
     await sleep(800);
     const g = await gmView();
@@ -2986,7 +3346,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
   return gmId;
 }
 // the conversations GameMaster has before the restart, and a notice that waits (gmServerChecks → gmRestartChecks)
-const restartMark = { claude: null, codex: null, inbox: null, timerTodo: null, timerAt: null };
+const restartMark = { claude: null, codex: null, inbox: null, timerTodo: null, timerAt: null, deferred: null, deferredNotice: false };
 
 // ── after a restart ─────────────────────────────────────────────────────
 export async function gmRestartChecks(gmId, { check, request }) {
@@ -2998,6 +3358,32 @@ export async function gmRestartChecks(gmId, { check, request }) {
     // its TODO item written before the restart (gmServerChecks) is still there, open
     const kept = (r.gm.todo || []).find((x) => x.text === 'kept across the restart');
     c(kept && !kept.done, `its TODO is still there after a restart (${J((r.gm.todo || []).map((x) => x.text))})`);
+  });
+  // the deferred card that waited before the restart (gmServerChecks): back among GameMaster's waiting items, with the
+  // same id; allowed while waking is held (off since before the restart), the server still runs it once, and its notice
+  // waits in the inbox (told with the next part's)
+  await part(c, 'deferred approvals after a restart: the card is back, and allowed it runs once', async () => {
+    if (!restartMark.deferred) return c(false, 'no deferred card before the restart');
+    const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+    const meta = async () => (await request('GET', `/api/sessions/${gmId}`)).json.session;
+    const rec = async () => ((await request('GET', '/api/gm')).json.gm.deferred || []).find((x) => x.id === restartMark.deferred.id) || null;
+    let p = null;
+    for (let i = 0; i < 100 && !p; i++) {
+      p = ((await meta()).pendings || []).find((x) => x.deferred === restartMark.deferred.id) || null;
+      if (!p) await sleep(100);
+    }
+    const g0 = (await request('GET', '/api/gm')).json.gm;
+    const r = p ? await request('POST', '/api/approval', { id: p.id, decision: 'allow', from: 'gm' }) : null;
+    let st = null;
+    for (let i = 0; i < 100; i++) {
+      st = await rec();
+      if (st && st.state !== 'waiting' && st.state !== 'running') break;
+      await sleep(100);
+    }
+    const gone = (await request('GET', `/api/sessions/${restartMark.deferred.probe}`)).status;
+    const g1 = (await request('GET', '/api/gm')).json.gm;
+    if (st && st.state === 'done') restartMark.deferredNotice = true;
+    c(p && p.id === restartMark.deferred.key && r && r.status === 200 && st && st.state === 'done' && gone === 404 && g0.held === 'off' && g1.notices === g0.notices + 1, `the card is back after the restart (the same id); allowed while waking is held, the server deletes the session once and its notice waits (${J({ state: st && st.state, gone, held: g0.held, notices: [g0.notices, g1.notices] })})`);
   });
   // the notice that waited before the restart (gmServerChecks): back, then told once when waking is on again
   await part(c, 'the inbox after a restart: what waited is told once', async () => {
@@ -3023,7 +3409,8 @@ export async function gmRestartChecks(gmId, { check, request }) {
     const r2 = await record();
     for (const p of (r2.session.pendings || []).filter((x) => x.kind !== 'question')) await request('POST', '/api/approval', { id: p.id, decision: 'deny' });
     const g1 = (await request('GET', '/api/gm')).json.gm;
-    c(g0.notices === 1 && g0.held === 'off' && first.length === 1 && /#98 "inbox probe B" ended its turn \(ok · 2 min · 2 file changes\)/.test(first[0].display.text) && notices(r2).length === 1 && g1.notices === 0, `the notice that waited before the restart is back (held: off), then told once; the same event again is not told (${J({ before: g0.notices, held: g0.held, told: first.length, again: notices(r2).length - first.length })})`);
+    // (the deferred card allowed just before (the part above) left its notice here too)
+    c(g0.notices === 1 + (restartMark.deferredNotice ? 1 : 0) && g0.held === 'off' && first.length === 1 && /#98 "inbox probe B" ended its turn \(error · 2 min · 2 file changes\)/.test(first[0].display.text) && (!restartMark.deferredNotice || /- The user allowed your deferred approval d[0-9a-f]{6} \(session_delete #\d+ deferred restart probe/.test(first[0].display.text)) && notices(r2).length === 1 && g1.notices === 0, `the notice that waited before the restart is back (held: off), then told once (with the deferred card's answer); the same event again is not told (${J({ before: g0.notices, held: g0.held, told: first.length, again: notices(r2).length - first.length })})`);
     for (let i = 0; i < 100 && (await record()).session.state === 'working'; i++) await sleep(200);
   });
   // the time put on a TODO item before the restart (gmServerChecks): back, and it comes once at its moment

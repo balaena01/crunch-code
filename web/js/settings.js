@@ -401,7 +401,8 @@ export class OptionsMenu {
       const mine = st.devices.find((d) => d.id === st.id);
       if (mine) {
         const evs = el('div', 'opt-inline');
-        for (const k of ['boss', 'party', 'done', 'fail']) {
+        // (gm: a message GameMaster chose to send, its tool notify_user)
+        for (const k of ['boss', 'party', 'done', 'fail', 'gm']) {
           const lab = el('label', 'opt-check');
           const cb = el('input');
           cb.type = 'checkbox';

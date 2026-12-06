@@ -351,15 +351,16 @@ smith.sweep();
 const push = new Push({ dataDir: DATA_DIR, contact: envOf('PUSH_CONTACT') || undefined, allowLocal: envOf('PUSH_ALLOW_LOCAL') === '1' });
 // a prohibition's warning goes out with the BOSS switch, in its own words (extra.prohibited: the rule's text), and so
 // do the review of the prohibition suggestions (extra.rules: how many) and an AI's choice card (extra.question: the
-// first question, server/questions.js)
+// first question, server/questions.js). gm: a message GameMaster chose to send (its tool notify_user: extra.text), each
+// its own (its tag has the time)
 store.notify = (kind, s, extra = {}) =>
   push.notify(kind, (lang) => {
     const words = kind === 'boss' && extra.rules != null ? 'rules' : kind === 'boss' && extra.prohibited != null ? 'prohibited' : kind === 'boss' && extra.question != null ? 'question' : kind;
     const rule = extra.builtin ? msg(lang, `push.rule.${extra.builtin}`) : extra.prohibited || '';
     return {
       title: msg(lang, `push.${words}.title`),
-      body: msg(lang, `push.${words}.body`, { session: `${s.sigil || ''} ${s.title || ''}`.trim(), tool: extra.tool || '', target: extra.target || '', summary: extra.summary || '', rule, n: extra.rules == null ? '' : String(extra.rules), question: extra.question || '' }).trim(),
-      tag: `${kind === 'done' || kind === 'fail' ? 'end' : kind}-${s.id}`,
+      body: msg(lang, `push.${words}.body`, { session: `${s.sigil || ''} ${s.title || ''}`.trim(), tool: extra.tool || '', target: extra.target || '', summary: extra.summary || '', rule, n: extra.rules == null ? '' : String(extra.rules), question: extra.question || '', text: extra.text || '' }).trim(),
+      tag: kind === 'gm' ? `gm-${Date.now()}` : `${kind === 'done' || kind === 'fail' ? 'end' : kind}-${s.id}`,
       url: `/#${s.id}`,
     };
   });
@@ -1165,10 +1166,11 @@ async function route(req, res, url) {
       const no = cardRefusal(String(id), String(decision));
       if (no) return sendJson(res, no.status, { error: no.error });
     }
-    // from: 'gm' = a waiting item's card in GameMaster's chat (a session it made or watches): allow / deny, high risk
-    // and warnings included (that card holds as their own screens do)
+    // from: 'gm' = a waiting item's card in GameMaster's chat (a session it made or watches, or GameMaster's own deferred
+    // approval: its only screen is that card): allow / deny, high risk and warnings included (that card holds as their
+    // own screens do)
     if (from === 'gm') {
-      const no = gmCardRefusal(String(id), String(decision), (scope) => gm.watching(scope));
+      const no = gmCardRefusal(String(id), String(decision), (scope) => gm.watching(scope) || gm.isDeferredCard(String(id)));
       if (no) return sendJson(res, no.status, { error: no.error });
     }
     // 'turn' = "allow all in this prompt": only on a GameMaster's dangerous request, on its own BOSS screen

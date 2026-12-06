@@ -14,7 +14,8 @@ import https from 'node:https';
 import path from 'node:path';
 
 const PUSH_HOSTS = [/(^|\.)push\.apple\.com$/, /^fcm\.googleapis\.com$/, /^android\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)notify\.windows\.com$/];
-export const EVENTS = ['boss', 'party', 'done', 'fail'];
+// gm: a message GameMaster chose to send you (its tool notify_user, server/gm/host.js notifyUser)
+export const EVENTS = ['boss', 'party', 'done', 'fail', 'gm'];
 const VISIBLE_MS = 45 * 1000; // a device that said "I am on screen" this recently gets no push
 const MAX_DEVICES = 12;
 
@@ -126,7 +127,7 @@ export class Push {
     else this.seen.delete(id);
   }
 
-  // kind: boss | party | done | fail | test; make(lang) → { title, body, tag, url }
+  // kind: boss | party | done | fail | gm | test; make(lang) → { title, body, tag, url }
   async notify(kind, make, { only = null, force = false } = {}) {
     const now = Date.now();
     const targets = this.data.devices.filter((d) => (only ? d.id === only : true) && (kind === 'test' || d.events[kind] !== false) && (force || now - (this.seen.get(d.id) || 0) > VISIBLE_MS));

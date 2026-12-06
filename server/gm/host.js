@@ -5,10 +5,13 @@
 //                                    Grok, extra tools for our loop and the mock), its rules, its token
 //   onChild(s, kind, info)           sessions.js tells what happened in a session; the ones GameMaster made or watches
 //                                    become notices: told to its running turn (steer), or a new turn that wakes it
-//   addNotice(event, { wake })       the one way in for whatever should wake GameMaster later (onChild, CI, and the
-//                                    timers and answered cards of the next stages): kept in its inbox
-//                                    (server/gm/inbox.js, DATA_DIR/gm-inbox.json: a restart loses none, the same
-//                                    event is told once), then read as below
+//   addNotice(event, { wake })       the one way in for whatever should wake GameMaster later (onChild, CI, its
+//                                    timers, its deferred approvals): kept in its inbox (server/gm/inbox.js,
+//                                    DATA_DIR/gm-inbox.json: a restart loses none, the same event is told once), then
+//                                    read as below
+//   deferred approvals               a tool that asks every time does not wait: its card stays with no turn, the tool
+//                                    answers "Deferred" at once, and the user's answer runs it once (server/gm/deferred.js,
+//                                    DATA_DIR/gm-deferred.json; defer, runDeferred below)
 //   route(req, res)                  POST /api/gm/mcp (server/mcp-serve.js)
 // Waking costs a turn of GameMaster's model, so it is held after `wake.max` wakes in a row without a word from the
 // user, while its model is near its plan's limit (unless `wake.overUsage`), and after two failed woken turns. Held
@@ -16,6 +19,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { DATA_DIR } from '../settings.js';
 import { GM_ROOT } from '../tools.js';
 import { requestApproval, checkProhibited } from '../approvals.js';
@@ -29,6 +33,8 @@ import { estimateTokens } from '../tokens.js';
 import { GmTodo } from './todo.js';
 import { GmInbox } from './inbox.js';
 import { GmTimers } from './timers.js';
+import { GmDeferred, DEFERRED_MAX, DEFERRED_MS } from './deferred.js';
+import { noticeClass, inQuiet, cleanQuiet, quietAnswer, GmOutbox, LEVELS, DIGEST_MAX, LATE_PUSH_MS } from './notify.js';
 import { msg } from '../i18n.js';
 import { CiWatcher, pushOf } from './ci.js';
 
@@ -37,7 +43,9 @@ const FILE = () => path.join(DATA_DIR, 'gm.json');
 // wake.overUsage: wake it even while its model is near its plan's limit (the other holds stay)
 // ci.on: watch GitHub Actions after a push (server/gm/ci.js); off at first
 // morning: the morning summary (D5), a schedule of its timers every day at `at`; off at first
-const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 10, overUsage: false }, ci: { on: false }, morning: { on: false, at: '08:00' }, watch: [] };
+// notify: how it tells the user (stage D, server/gm/notify.js): level quiet | normal | all (D6: normal at first), quiet
+// the user's quiet time { from, to } or null (D8: none at first)
+const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 10, overUsage: false }, ci: { on: false }, morning: { on: false, at: '08:00' }, notify: { level: 'normal', quiet: null }, watch: [] };
 // how often its timers are looked at (server/gm/timers.js); the tests move their clock instead (setState testClock)
 const TIMER_TICK_MS = 30000;
 const BATCH_MS = Number(process.env.CRUNCH_TEST_GM_BATCH_MS) > 0 ? Number(process.env.CRUNCH_TEST_GM_BATCH_MS) : 3000;
@@ -46,26 +54,36 @@ const BATCH_MS = Number(process.env.CRUNCH_TEST_GM_BATCH_MS) > 0 ? Number(proces
 const DONE_MARK = { ja: '(済)', en: '(done)' };
 const DONE_TAIL = /\s*[(（]\s*(?:済み?|done)\s*[)）]\s*$/i;
 const TITLE_MAX = 40; // (sessions.js patch: a title is cut to 40 characters)
-// the dangerous tools whose BOSS offers "allow all in this prompt" (permit): deleting sessions, a session in FULL made
-// or set (not the server's restart, a PARTY on AUTO or SWARM, or the studio's drawing)
-const TURN_ALL = new Set(['session_delete', 'session_create', 'session_set']);
 // the tools that go through without asking while GameMaster itself is in FULL ACCESS (permit): creating a session and
 // changing one's settings (FULL ACCESS included: the user chose to treat them alike)
 const FULL_PASS = new Set(['session_create', 'session_set']);
-// how long one of its questions waits for the user before it is withdrawn (tests: PATCH /api/gm { testAskMs }); the
-// harness is told to wait longer for the tool (gmKit), so this answer is the one GameMaster reads
-const ASK_WAIT_MS = 20 * 60000;
 // instructions.md (the user's standing rules, instructions()): how much of it goes with its rules each turn
 const INSTR_MAX = 8 * 1024;
+// how long the harness waits for one of its tools (gmKit). Its tools that ask every time answer at once (deferred);
+// what may still wait is a prohibition's warning on a read (folder_read), answered on its own screen
 const HARNESS_WAIT_MS = 30 * 60000;
-// a question that waited ASK_WAIT with no answer: what the tool answers
-export class AskTimeout extends Error {
-  constructor(ms) {
-    const min = Math.max(1, Math.round(ms / 60000));
-    super(`No answer from the user: the question waited ${min} minute${min === 1 ? '' : 's'} and nobody answered, so it was withdrawn (timed out). Nothing was done. Ask again when the user is back, or ask in the chat.`);
-    this.name = 'AskTimeout';
+// which tool call is running (handlersFor wraps each handler): permit reads its name and arguments to defer it
+const callNow = new AsyncLocalStorage();
+// a tool that asks every time, deferred (permit → defer): what the tool answers at once, thrown through the tool's
+// code so that nothing after its question runs now (handlersFor catches it)
+class Deferred extends Error {
+  constructor(result) {
+    super('deferred');
+    this.name = 'Deferred';
+    this.result = result;
   }
 }
+// a time in this PC's clock for the model: "2026-12-07 14:05"
+const localTime = (ms) => {
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+// how long ago, short: "3 min", "2 h", "1 d"
+const ago = (ms) => {
+  const m = Math.max(0, Math.round(ms / 60000));
+  return m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`;
+};
 // GameMaster's earlier conversation given to a conversation that started anew (carryFor): about this many tokens
 const CARRY_TOKENS = 10000;
 const CARRY_ONE = 6000; // characters of one message at most
@@ -130,8 +148,8 @@ export function gmKit({ url, token, base = null }) {
           servers = {};
         }
       }
-      // (timeout: how long Claude Code waits for one of its tools, in ms: past ASK_WAIT, so a question nobody answers
-      // ends with its own words, not with Claude Code's "The operation timed out." after its 5-minute idle limit)
+      // (timeout: how long Claude Code waits for one of its tools, in ms: past its 5-minute idle limit, so a read that
+      // waits on a prohibition's warning ends with the user's answer, not with "The operation timed out.")
       servers[SERVER] = { type: 'http', url, headers: header, timeout: HARNESS_WAIT_MS };
       const dir = path.join(DATA_DIR, 'run');
       fs.mkdirSync(dir, { recursive: true });
@@ -151,7 +169,7 @@ export function gmKit({ url, token, base = null }) {
       const b = base ? base.codexConfig() : null;
       const key = `mcp_servers.${SERVER}`;
       return {
-        // (tool_timeout_sec: how long Codex waits for one of its tools; its own default is 60 s: past ASK_WAIT instead)
+        // (tool_timeout_sec: how long Codex waits for one of its tools; its own default is 60 s: HARNESS_WAIT instead)
         args: [...(b ? b.args : []), '-c', `${key}.url=${JSON.stringify(url)}`, '-c', `${key}.bearer_token_env_var="CRUNCH_GM_TOKEN"`, '-c', `${key}.default_tools_approval_mode="prompt"`, '-c', `${key}.tool_timeout_sec=${Math.round(HARNESS_WAIT_MS / 1000)}`, '-c', 'shell_environment_policy.set.CRUNCH_GM_TOKEN=""'],
         env: { ...(b ? b.env : {}), CRUNCH_GM_TOKEN: token },
         ids: [...(b ? b.ids : []), SERVER],
@@ -231,13 +249,217 @@ export class GmHost {
     });
     this.flushTimers = () => this.timers.flush();
     process.once('exit', this.flushTimers);
-    this.timerTick = setInterval(() => this.fireTimers(), TIMER_TICK_MS);
+    // its deferred approvals (server/gm/deferred.js): in the data folder beside gm.json; the cards that wait (deferWait:
+    // id → { ac, req, timer }) come back once the sessions are loaded (restoreDeferred). testDeferMs: a test's shorter
+    // time limit for the new ones
+    this.deferred = new GmDeferred(path.join(DATA_DIR, 'gm-deferred.json'), {
+      now: () => Date.now() + this.timerClock,
+      onChange: () => {
+        const s = this.session;
+        if (s) this.store.broadcast(s);
+      },
+    });
+    this.deferWait = new Map();
+    this.testDeferMs = null;
+    this.flushDeferred = () => this.deferred.flush();
+    process.once('exit', this.flushDeferred);
+    // what it told and sent (server/gm/notify.js GmOutbox, DATA_DIR/gm-outbox.json); the BOSS pushes it holds back in
+    // "quiet" (session id → timer: sent after LATE_PUSH_MS if still waiting; tests: testLatePushMs)
+    this.outbox = new GmOutbox(path.join(DATA_DIR, 'gm-outbox.json'), { now: () => Date.now() + this.timerClock });
+    this.flushOutbox = () => this.outbox.flush();
+    process.once('exit', this.flushOutbox);
+    this.latePush = new Map();
+    this.testLatePushMs = null;
+    this.timerTick = setInterval(() => {
+      this.fireTimers();
+      this.expireDeferred();
+    }, TIMER_TICK_MS);
     if (this.timerTick.unref) this.timerTick.unref();
     const first = setTimeout(() => {
       this.syncMorning();
       this.fireTimers();
+      this.restoreDeferred();
     }, BATCH_MS);
     if (first.unref) first.unref();
+  }
+
+  // ── its deferred approvals (server/gm/deferred.js; docs/internal/gm-always-on.md stage C) ──
+  // A tool that asks every time (permit, level danger) is deferred: the record is kept, its card is shown with no turn
+  // behind it (showDeferred), and the tool answers at once. The same call again (the same tool and arguments) makes no
+  // second card; more than DEFERRED_MAX waiting: refused. → the Deferred to throw, or the refusal
+  defer(s, name, details, uiLang) {
+    const call = callNow.getStore() || { name, args: {} };
+    const tool = call.name || name;
+    const same = this.deferred.same(tool, call.args);
+    if (same) {
+      const w = `Already deferred (${same.id}): the same call (${tool} with the same arguments) has waited for the user's answer on its card for ${ago(this.deferred.now() - same.createdAt)}. Do not call it again: you get a notice with the answer.`;
+      return new Deferred({ ok: true, summary: 'deferred', output: w, deferred: same.id });
+    }
+    let x;
+    try {
+      const { turnAll, alwaysAsk, ...card } = details || {}; // eslint-disable-line no-unused-vars
+      x = this.deferred.add({ tool, args: call.args, details: card, sessionId: s.id, uiLang, ms: this.testDeferMs || DEFERRED_MS });
+    } catch (err) {
+      if (err.code !== 'limit') throw err;
+      return new Deferred({ ok: false, summary: 'too many deferred', output: `Not asked: ${DEFERRED_MAX} of your approvals already wait for the user's answer (deferred_list). Ask the user to answer the older cards first, or take one back with deferred_cancel; then call it again.` });
+    }
+    this.showDeferred(x);
+    const hours = Math.round((x.expiresAt - x.createdAt) / 3600000);
+    const out = `Deferred (${x.id}): the user is asked on a card. Do not wait and do not call it again: end your turn or go on with other work. You get a notice with the answer; the action runs when they allow it. The card waits until ${localTime(x.expiresAt)}${hours >= 1 ? ` (${hours} h)` : ''}; then it expires, which is not a refusal.`;
+    return new Deferred({ ok: true, summary: 'deferred', output: out, deferred: x.id });
+  }
+
+  // one record's card: a waiting approval of GameMaster's session (server/approvals.js), with no turn. quiet: no phone
+  // notification (a card back after a restart)
+  showDeferred(x, { quiet = false } = {}) {
+    const gm = this.session;
+    if (!gm || x.sessionId !== gm.id || this.deferWait.has(x.id)) return;
+    const w = { ac: new AbortController(), req: null, timer: null };
+    this.deferWait.set(x.id, w);
+    const emit = (ev) => {
+      if (ev.type !== 'approval.request') return;
+      w.req = { t: x.createdAt, ...ev };
+      this.store.broadcast(gm);
+      if (!quiet) this.store.alert(gm, 'boss', { tool: String(ev.tool || ''), target: short(ev.target, 40) });
+    };
+    requestApproval({ id: x.id, tool: `gm:${x.tool}`, emit, signal: w.ac.signal, details: { ...x.details, alwaysAsk: true, risk: 'high', deferred: x.id, expiresAt: x.expiresAt }, scope: gm.id, mode: gm.permission || 'edit', noAlways: true })
+      .then((d) => this.deferredAnswered(x.id, d))
+      .catch((err) => console.warn(`  ! GameMaster: a deferred approval: ${short(err && err.message, 160)}`));
+    // its time limit (the look every 30 s also checks it: a clock that jumped, a PC that slept)
+    const left = x.expiresAt - this.deferred.now();
+    w.timer = setTimeout(() => this.expireDeferred(), Math.max(0, Math.min(left + 50, 2147483000)));
+    if (w.timer.unref) w.timer.unref();
+  }
+
+  // the card is down (answered, expired, taken back): no more answer reaches it
+  dropDeferWait(id) {
+    const w = this.deferWait.get(id);
+    if (!w) return;
+    this.deferWait.delete(id);
+    clearTimeout(w.timer);
+    w.ac.abort(); // (a card still waiting: its approval resolves as deny, deferredAnswered then finds it ended)
+  }
+
+  // the user answered its card. allow: run once (runDeferred); deny: refused. Either way a notice for GameMaster
+  deferredAnswered(id, d) {
+    const x = this.deferred.get(id);
+    this.dropDeferWait(id);
+    if (!x || x.state !== 'waiting') return;
+    if (d === 'allow' || d === 'always') return this.runDeferred(x);
+    this.deferred.set(id, 'refused', { result: 'The user refused it. Nothing was done.' });
+    this.deferredNotice(x, 'deny');
+  }
+
+  // The tool runs once, with the arguments it was asked with, and asks nothing more (the user's answer was for this
+  // call): the record is written as running first (a restart in the middle then never runs it twice), then done or
+  // failed with the tool's words. The tool checks everything again as usual (the session is gone, works now, the folder
+  // is not there): what it refuses is "failed", with its reason. It runs even while waking GameMaster is held (the
+  // user's answer); its notice then waits in the inbox
+  async runDeferred(x) {
+    this.deferred.set(x.id, 'running', { now: true });
+    const gm = this.session;
+    let r;
+    try {
+      if (!gm) throw new Error('GameMaster is not there any more');
+      const H = this.runHandlers(gm, x);
+      r = typeof H[x.tool] === 'function' ? await H[x.tool](x.args || {}) : { ok: false, output: `No tool ${x.tool}.` };
+    } catch (err) {
+      r = { ok: false, output: `${x.tool} failed: ${short(err && err.message, 300)}` };
+    }
+    const ok = !!(r && r.ok);
+    this.deferred.set(x.id, ok ? 'done' : 'failed', { result: String((r && r.output) || '') });
+    this.deferredNotice(this.deferred.get(x.id) || x, 'allow');
+  }
+
+  // the tools as one deferred call runs them: no turn (its events go nowhere), its own tool allowed without asking,
+  // any other question refused (none of these tools asks another)
+  runHandlers(gm, x) {
+    const permit = (level, name) => Promise.resolve(level === 'read' || name === x.tool ? 'allow' : 'deny');
+    const check = () => Promise.resolve({ decision: 'deny', reason: 'A prohibition check is not asked while a deferred approval runs.' });
+    return handlers({ store: this.store, settings: this.settings, gm, permit, check, host: this, usage: this.usage, secrets: this.secrets, restart: this.restart, uiLang: x.uiLang || 'ja' });
+  }
+
+  // the records whose time is over: their card goes down, and GameMaster hears that nobody answered
+  expireDeferred() {
+    let n = 0;
+    for (const x of this.deferred.overdue()) {
+      this.dropDeferWait(x.id);
+      const hours = Math.max(1, Math.round((x.expiresAt - x.createdAt) / 3600000));
+      this.deferred.set(x.id, 'expired', { result: `Nobody answered within ${hours} h: the card was taken down. Nothing was done.` });
+      this.deferredNotice(x, 'expired');
+      n++;
+    }
+    return n;
+  }
+
+  // its tool deferred_cancel: taken back without asking the user (the card goes down). → the record, or null
+  cancelDeferred(id) {
+    const x = this.deferred.get(id);
+    if (!x || x.state !== 'waiting') return null;
+    this.dropDeferWait(id);
+    this.deferred.set(id, 'cancelled', { result: 'Taken back by GameMaster (deferred_cancel). Nothing was done.' });
+    return x;
+  }
+
+  // after a restart (once the sessions are loaded): one that was running stopped in the middle → failed (it is never
+  // run twice; GameMaster is told to check); the waiting ones' cards come back, quietly; the overdue ones expire
+  restoreDeferred() {
+    const gm = this.session;
+    for (const x of [...this.deferred.items]) {
+      if (x.state === 'running') {
+        this.deferred.set(x.id, 'failed', { result: 'Crunch Code restarted while it ran: whether it was done is not known. Check it (sessions_list, the folder) before you do anything more.' });
+        this.deferredNotice(this.deferred.get(x.id) || x, 'allow');
+      } else if (x.state === 'waiting' && (!gm || x.sessionId !== gm.id)) {
+        this.deferred.set(x.id, 'cancelled', { result: 'GameMaster was removed: nothing was done.' });
+      }
+    }
+    this.expireDeferred();
+    for (const x of this.deferred.waiting()) this.showDeferred(x, { quiet: true });
+  }
+
+  // decision: allow (with the record's state: done | failed) · deny · expired
+  deferredNotice(x, decision) {
+    const target = x.details && x.details.target ? String(x.details.target) : '';
+    this.addNotice({ kind: 'deferred', ref: x.id, decision, state: x.state, tool: x.tool, target: short(target, 160), result: short(x.result || '', 1500), askedAt: x.createdAt });
+  }
+
+  // the cards that wait now, as meta.pendings lists them (server/sessions.js meta: GameMaster's own session)
+  deferredPendings() {
+    const out = [];
+    for (const [id, w] of this.deferWait) {
+      const x = this.deferred.get(id);
+      if (!x || !w.req) continue;
+      const ev = w.req;
+      out.push({ id: ev.id, tool: String(ev.tool || ''), target: short(ev.target, 60), risk: 'high', at: x.createdAt, call: short(ev.tool, 120), targetLong: short(ev.target, 240), noAlways: true, ...(Array.isArray(ev.list) && ev.list.length ? { list: ev.list.slice(0, 50).map((v) => short(v, 200)) } : {}), deferred: x.id, expiresAt: x.expiresAt });
+    }
+    return out;
+  }
+
+  // one waiting card's request in full (GET /api/sessions/:id/pending/:item): what its card shows
+  deferredRequest(key) {
+    for (const w of this.deferWait.values()) if (w.req && w.req.id === key) return w.req;
+    return null;
+  }
+
+  // a deferred card's approval id (POST /api/approval from GameMaster's chat may answer it, with its hold)
+  isDeferredCard(key) {
+    return !!this.deferredRequest(String(key || ''));
+  }
+
+  // the cards still waiting, for the end of a notice text (server/gm/prompts.js noticeText)
+  deferredBrief() {
+    const now = this.deferred.now();
+    return this.deferred.waiting().map((x) => ({ id: x.id, tool: x.tool, target: short(x.details && x.details.target, 80), ago: ago(now - x.createdAt) }));
+  }
+
+  // its page and the tests: the waiting ones and those ended within a day, newest first
+  deferredView() {
+    const now = this.deferred.now();
+    return this.deferred.items
+      .filter((x) => x.state === 'waiting' || x.state === 'running' || now - (x.endedAt || 0) < 86400000)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 20)
+      .map((x) => ({ id: x.id, key: `${x.sessionId}:${x.id}`, tool: x.tool, target: short(x.details && x.details.target, 120), state: x.state, createdAt: x.createdAt, expiresAt: x.expiresAt, ...(x.endedAt ? { endedAt: x.endedAt } : {}) }));
   }
 
   // ── its timers (server/gm/timers.js) ──
@@ -345,18 +567,133 @@ export class GmHost {
   // only, it wakes nothing by itself (a skill candidate). → the event as kept, or null (GameMaster is not there or
   // hidden, or the same event waits or was told within a day). The holds, the batch of a few seconds (BATCH_MS) and a
   // running turn (told into it) are deliver's, as before
-  addNotice(event, { wake = true } = {}) {
+  // wake: true / false decides; not given, the table of stage D does (server/gm/notify.js noticeClass, the user's level):
+  // 'digest' is kept marked so (digest: true) and told with the next wake, the user's next prompt or the morning
+  // summary; from DIGEST_MAX kept ones (normal, all) they wake it once
+  addNotice(event, { wake } = {}) {
     const gm = this.session;
     if (!gm || this.data.shown === false) return null;
-    const item = this.inbox.add(event);
+    const now = wake !== undefined ? !!wake : this.noticeClassOf(event) === 'now';
+    const item = this.inbox.add(now ? event : { ...event, digest: true });
     if (!item) return null;
-    if (!wake) {
+    if (!now) {
       this.store.broadcast(gm); // (its tab's count)
+      if (this.digestFull()) {
+        clearTimeout(this.timer);
+        this.timer = setTimeout(() => this.deliver(), BATCH_MS);
+      }
       return item;
     }
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.deliver(), BATCH_MS);
     return item;
+  }
+
+  // ── how it tells the user (stage D, server/gm/notify.js) ──
+  level() {
+    const l = this.data.notify && this.data.notify.level;
+    return LEVELS.includes(l) ? l : 'normal';
+  }
+
+  // the user's quiet time now (D8): nothing of GameMaster's goes to the phone
+  quietNow() {
+    return inQuiet(this.data.notify && this.data.notify.quiet, Date.now() + this.timerClock);
+  }
+
+  noticeClassOf(event) {
+    return noticeClass(event, { level: this.level(), lastOfWork: !!event && event.kind === 'end' && this.lastOfWork(event.id) });
+  }
+
+  // a success's end is "the last of its work" (told now in normal) when no other session it made or watches runs a
+  // turn, and that session has nothing queued
+  lastOfWork(sessionId) {
+    const s = sessionId ? this.store.sessions.get(sessionId) : null;
+    if (s && Array.isArray(s.queue) && s.queue.length) return false;
+    const gm = this.session;
+    for (const id of this.store.runs.keys()) if (id !== sessionId && (!gm || id !== gm.id) && this.watching(id)) return false;
+    return true;
+  }
+
+  // a notice that wakes it waits (not one kept to tell together)
+  wakeWaits() {
+    return this.queue.some((q) => !q.digest && q.kind !== 'skill');
+  }
+
+  // kept notices that came to DIGEST_MAX: told at once (in normal and all; quiet keeps them)
+  digestFull() {
+    return this.level() !== 'quiet' && this.queue.filter((q) => q.digest).length >= DIGEST_MAX;
+  }
+
+  // PATCH /api/gm { notify: { level?, quiet? } }: quiet | normal | all; quiet { from, to } (HH:MM) or null (none)
+  setNotify(body = {}) {
+    const cur = { level: this.level(), quiet: (this.data.notify && this.data.notify.quiet) || null };
+    if (body.level !== undefined) {
+      if (!LEVELS.includes(body.level)) throw Object.assign(new Error('quiet, normal or all'), { status: 400, key: 'err.gm.notifyLevel' });
+      cur.level = body.level;
+    }
+    if (body.quiet !== undefined) {
+      const q = cleanQuiet(body.quiet);
+      if (q === undefined) throw Object.assign(new Error('from and to as HH:MM'), { status: 400, key: 'err.gm.quietTime' });
+      cur.quiet = q;
+    }
+    this.data.notify = cur;
+    this.save();
+  }
+
+  // Every phone notification sessions.js sends asks here first (its alert): false holds it back. Only GameMaster's own
+  // and those of the sessions it made or watches, while it is there and shown:
+  //   - the user's quiet time (D8): none
+  //   - GameMaster's turn woken by notices, or one that ended with [quiet]: no "done" (it chooses, with notify_user)
+  //   - a session it watches: its end ("done", "failed") is GameMaster's to tell, while waking it is on and not held
+  //     (otherwise it goes as before)
+  //   - in "quiet": a BOSS / PARTY SELECT of a session it watches goes only after LATE_PUSH_MS with no answer
+  pushFor(s, kind, extra = {}, run = null) {
+    const gm = this.session;
+    if (!gm || !s || this.data.shown === false) return true;
+    const own = s.id === gm.id;
+    if (!own && !this.watching(s.id)) return true;
+    if (this.quietNow()) return false;
+    if (own) return !(kind === 'done' && run && (run.origin === 'notice' || quietAnswer(run.answer)));
+    if ((kind === 'done' || kind === 'fail') && this.data.wake.on && !this.held) return false;
+    if ((kind === 'boss' || kind === 'party') && this.level() === 'quiet' && !extra.late) {
+      this.pushLater(s, kind, extra);
+      return false;
+    }
+    return true;
+  }
+
+  // "quiet": the phone hears of a session's waiting item only if it still waits after LATE_PUSH_MS (one timer a session)
+  pushLater(s, kind, extra) {
+    if (this.latePush.has(s.id)) return;
+    const t = setTimeout(() => {
+      this.latePush.delete(s.id);
+      const now = this.store.sessions.get(s.id);
+      if (!now) return;
+      const waits = (this.store.meta(now).pendings || []).length > 0;
+      if (waits) this.store.alert(now, kind, { ...extra, late: true });
+    }, this.testLatePushMs || LATE_PUSH_MS);
+    if (t.unref) t.unref();
+    this.latePush.set(s.id, t);
+  }
+
+  // its tool notify_user: one message to the user's phone (push kind 'gm'; OPTIONS → ALERTS "GameMaster's choice").
+  // No count limit (D7); not in the quiet time. → { sent, devices, quiet }
+  async notifyUser({ text, why = '' } = {}) {
+    const gm = this.session;
+    if (!gm) return { sent: 0, devices: 0, quiet: false, none: true };
+    if (this.quietNow()) {
+      this.outbox.add({ kind: 'phone', text, why, sent: 0 });
+      return { sent: 0, devices: 0, quiet: true };
+    }
+    let results = [];
+    try {
+      results = this.store.notify ? (await this.store.notify('gm', { id: gm.id, title: gm.title, sigil: gm.sigil }, { text, why })) || [] : [];
+    } catch {
+      results = [];
+    }
+    const sent = results.filter((r) => r.status >= 200 && r.status < 300).length;
+    this.outbox.add({ kind: 'phone', text, why, sent });
+    return { sent, devices: results.length, quiet: false };
   }
 
   // the page's ticks and removals of TODO items (GET / PATCH / DELETE /api/gm/todo[/:id]) → { status, json }
@@ -467,9 +804,10 @@ export class GmHost {
   load() {
     try {
       const d = JSON.parse(fs.readFileSync(FILE(), 'utf8'));
-      return { ...DEFAULT, ...d, wake: { ...DEFAULT.wake, ...(d.wake || {}) }, ci: { on: !!(d.ci && d.ci.on) }, morning: { ...DEFAULT.morning, on: !!(d.morning && d.morning.on) }, watch: Array.isArray(d.watch) ? d.watch.filter((x) => typeof x === 'string') : [] };
+      const n = d.notify && typeof d.notify === 'object' ? d.notify : {};
+      return { ...DEFAULT, ...d, wake: { ...DEFAULT.wake, ...(d.wake || {}) }, ci: { on: !!(d.ci && d.ci.on) }, morning: { ...DEFAULT.morning, on: !!(d.morning && d.morning.on) }, notify: { level: LEVELS.includes(n.level) ? n.level : 'normal', quiet: cleanQuiet(n.quiet) || null }, watch: Array.isArray(d.watch) ? d.watch.filter((x) => typeof x === 'string') : [] };
     } catch {
-      return { ...DEFAULT, wake: { ...DEFAULT.wake }, ci: { ...DEFAULT.ci }, morning: { ...DEFAULT.morning }, watch: [] };
+      return { ...DEFAULT, wake: { ...DEFAULT.wake }, ci: { ...DEFAULT.ci }, morning: { ...DEFAULT.morning }, notify: { ...DEFAULT.notify }, watch: [] };
     }
   }
 
@@ -498,7 +836,9 @@ export class GmHost {
     // (todo: its TODO's items, for the TODO tab of its page: web/js/gm-todo.js)
     // (ci: CI after a push, on or off, why it could not be turned on, the commits it watches: server/gm/ci.js)
     // (timers: its timers, the TODO's "Scheduled"; morning: the morning summary on or off, and its time)
-    return { timers: this.timers ? this.timers.view() : [], morning: { on: !!(this.data.morning && this.data.morning.on), at: (this.data.morning && this.data.morning.at) || '08:00' }, exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, badge: this.queue.filter((q) => q.kind !== 'boss' && q.kind !== 'skill').length, held: this.held, heldPct: this.held === 'usage' ? this.heldPct : null, wakes: this.queue.some((q) => q.kind !== 'skill'), todo: this.todo ? this.todo.view() : [], ci: { on: !!(this.data.ci && this.data.ci.on), ...(this.ciReason ? { reason: this.ciReason } : {}), watches: this.ci ? this.ci.view() : [] } };
+    // (deferred: its deferred approvals, waiting and ended within a day: how its chat's cards end, web/js/gm-cards.js)
+    // (notify: the level, the quiet time and whether it is now; digest: the notices kept to tell together)
+    return { deferred: this.deferred ? this.deferredView() : [], timers: this.timers ? this.timers.view() : [], morning: { on: !!(this.data.morning && this.data.morning.on), at: (this.data.morning && this.data.morning.at) || '08:00' }, notify: { level: this.level(), quiet: (this.data.notify && this.data.notify.quiet) || null, quietNow: this.quietNow() }, digest: this.queue.filter((q) => q.digest && q.kind !== 'skill').length, exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, badge: this.queue.filter((q) => q.kind !== 'boss' && q.kind !== 'skill').length, held: this.held, heldPct: this.held === 'usage' ? this.heldPct : null, wakes: this.wakeWaits(), todo: this.todo ? this.todo.view() : [], ci: { on: !!(this.data.ci && this.data.ci.on), ...(this.ciReason ? { reason: this.ciReason } : {}), watches: this.ci ? this.ci.view() : [] } };
   }
 
   // a waiting item a notice tells of still waits (answered elsewhere before GameMaster read it: it is not told)
@@ -563,12 +903,16 @@ export class GmHost {
     return s;
   }
 
-  // PATCH /api/gm { shown?, wake?: { on?, max?, overUsage? }, morning?: { on } }
+  // PATCH /api/gm { shown?, wake?: { on?, max?, overUsage? }, morning?: { on }, notify?: { level?, quiet? } }
   setState(body = {}) {
     // tests only: act as if GameMaster's model were near its plan's limit (a number: at that %)
     if (body.testNear !== undefined && process.env.CRUNCH_TEST_HOOKS === '1') this.testNear = Number.isFinite(body.testNear) ? body.testNear : body.testNear === true;
-    // tests only: how long its questions wait before they are withdrawn (ms; 0: the usual 20 minutes)
-    if (body.testAskMs !== undefined && process.env.CRUNCH_TEST_HOOKS === '1') this.testAskMs = Number(body.testAskMs) > 0 ? Number(body.testAskMs) : null;
+    // tests only: how long its new deferred approvals wait before they expire (ms; 0: the usual 24 hours)
+    if (body.testDeferMs !== undefined && process.env.CRUNCH_TEST_HOOKS === '1') this.testDeferMs = Number(body.testDeferMs) > 0 ? Number(body.testDeferMs) : null;
+    // tests only: how long a BOSS push waits in "quiet" (ms; 0: the usual 10 minutes)
+    if (body.testLatePushMs !== undefined && process.env.CRUNCH_TEST_HOOKS === '1') this.testLatePushMs = Number(body.testLatePushMs) > 0 ? Number(body.testLatePushMs) : null;
+    // notify: { level?, quiet? } how it tells the user (stage D); refused whole when one part is wrong
+    if (body.notify && typeof body.notify === 'object') this.setNotify(body.notify);
     // tests only: an event through the one way in (addNotice), as the next stages' timers and cards will send them
     // (after the wake setting below is taken)
     const testNotice = process.env.CRUNCH_TEST_HOOKS === '1' && body.testNotice && typeof body.testNotice === 'object' ? body.testNotice : null;
@@ -587,9 +931,11 @@ export class GmHost {
     this.save();
     if (testNotice) this.addNotice(testNotice);
     // tests only: its timers' clock moved on by testClock ms (a moment comes without waiting for it), and looked at now
+    // (the deferred approvals' time limits too)
     if (Number.isFinite(body.testClock) && process.env.CRUNCH_TEST_HOOKS === '1') {
       this.timerClock += body.testClock;
       this.fireTimers();
+      this.expireDeferred();
     }
     if (this.data.wake.on) {
       this.held = null;
@@ -699,59 +1045,44 @@ export class GmHost {
     const emit = (ev) => {
       if (this.store.runs.get(s.id) === run) this.store.onEvent(s, run, { t: Date.now(), ...ev });
     };
-    // "allow all in this prompt" (docs/guide/gamemaster.md): a dangerous request of these tools offers it on its BOSS.
-    // Answered so, the same tool goes through without asking until this turn ends (run.gmTurnAll: never saved, never
-    // in the ALWAYS list), each with its line in the LOG. Another tool, and the next turn, are asked again
+    // A tool that asks every time (level danger) is deferred (defer): its card stays with no turn, the tool answers
+    // "Deferred" at once (the Deferred thrown here ends the tool's code before what comes after its question), and
+    // the user's answer runs it once later (runDeferred). A usual one (level normal) is asked as GameMaster's permission
+    // mode says: GameMaster is in EDIT or FULL, which let it through, each with its line in the LOG
     const permit = (level, name, details = {}) => {
       if (level === 'read') return Promise.resolve('allow');
       const danger = level === 'danger';
-      const turnAll = danger && TURN_ALL.has(name);
       const pass = (reason) => {
         const { preview, list, ...shown } = details; // eslint-disable-line no-unused-vars
         emit({ type: 'approval.auto', id: `${s.id}:gm-${++this.seq}`, tool: `gm:${name}`, reason, decision: 'allow', ...shown, risk: danger ? 'high' : shown.risk || 'low' });
         return Promise.resolve('allow');
       };
-      if (turnAll && run.gmTurnAll && run.gmTurnAll.has(name)) return pass('gm:turn');
       // GameMaster in FULL ACCESS: creating a session and setting one (FULL included) are not asked (the user's choice);
-      // their line stays in the LOG. Its other dangerous tools are still asked every time
+      // their line stays in the LOG. Its other dangerous tools are deferred to the user every time
       if (FULL_PASS.has(name) && s.permission === 'full') return pass('gm:full');
-      // a question nobody answers is withdrawn after ASK_WAIT_MS: the tool then says so (AskTimeout), and nothing is done
-      // later by a late answer. The harness waits longer for the tool (gmKit: HARNESS_WAIT_MS)
-      const wait = this.testAskMs || ASK_WAIT_MS;
-      const ac = new AbortController();
-      const onStop = () => ac.abort();
-      run.ac.signal.addEventListener('abort', onStop, { once: true });
-      let late = false;
-      const timer = setTimeout(() => {
-        late = true;
-        ac.abort();
-      }, wait);
-      if (timer.unref) timer.unref();
-      return requestApproval({
-        id: `gm-${++this.seq}`,
-        tool: `gm:${name}`,
-        emit,
-        signal: ac.signal,
-        details: { ...details, ...(danger ? { alwaysAsk: true, risk: 'high', ...(turnAll ? { turnAll: true } : {}) } : { asEdit: true, risk: details.risk || 'low' }) },
-        scope: s.id,
-        mode: s.permission || 'edit',
-        noAlways: danger,
-      }).then((d) => {
-        clearTimeout(timer);
-        run.ac.signal.removeEventListener('abort', onStop);
-        if (late && !run.ac.signal.aborted) throw new AskTimeout(wait);
-        if (d !== 'turn') return d;
-        if (!run.gmTurnAll) run.gmTurnAll = new Set();
-        run.gmTurnAll.add(name);
-        return 'allow';
-      });
+      if (danger) return Promise.reject(this.defer(s, name, details, uiLang));
+      return requestApproval({ id: `gm-${++this.seq}`, tool: `gm:${name}`, emit, signal: run.ac.signal, details: { ...details, asEdit: true, risk: details.risk || 'low' }, scope: s.id, mode: s.permission || 'edit' });
     };
     // a read's prohibitions (folder_read): nothing, or the warning and the user's answer
     const check = (details) => {
       let reason = '';
       return checkProhibited({ id: `gm-r${++this.seq}`, tool: 'read_file', emit, signal: run.ac.signal, details, scope: s.id, mode: s.permission || 'edit', onBlocked: (r) => (reason = r) }).then((decision) => ({ decision, reason }));
     };
-    run.gmHandlers = handlers({ store: this.store, settings: this.settings, gm: s, permit, check, host: this, usage: this.usage, secrets: this.secrets, restart: this.restart, uiLang });
+    const raw = handlers({ store: this.store, settings: this.settings, gm: s, permit, check, host: this, usage: this.usage, secrets: this.secrets, restart: this.restart, uiLang });
+    // each tool runs with its name and arguments known to permit (callNow); a deferred one answers with its words
+    const H = {};
+    for (const [name, fn] of Object.entries(raw)) {
+      H[name] = (args = {}) =>
+        callNow.run({ name, args: args && typeof args === 'object' ? args : {} }, async () => {
+          try {
+            return await fn(args);
+          } catch (err) {
+            if (err instanceof Deferred) return err.result;
+            throw err;
+          }
+        });
+    }
+    run.gmHandlers = H;
     return run.gmHandlers;
   }
 
@@ -793,6 +1124,12 @@ export class GmHost {
   turnEnded(s, run, outcome) {
     this.tokens.revoke(run);
     if (run.origin === 'notice') this.fails = outcome === 'error' ? this.fails + 1 : 0;
+    // its outbox: what a turn woken by notices told the user (its first line), or that it had nothing to tell ([quiet])
+    if (run.origin === 'notice' && outcome === 'ok') {
+      const answer = String(run.answer || '').trim();
+      if (quietAnswer(answer)) this.outbox.add({ kind: 'quiet', turn: run.turnId });
+      else if (answer) this.outbox.add({ kind: 'chat', text: answer.split('\n').find((l) => l.trim()) || answer, turn: run.turnId });
+    }
     setImmediate(() => this.deliver());
   }
 
@@ -802,7 +1139,7 @@ export class GmHost {
     this.ensureFolder();
     this.inbox.setState({ wakes: 0, fails: 0, held: null, heldPct: null });
     this.inbox.drop((q) => q.kind === 'boss' && !this.stillWaits(q)); // (answered meanwhile: not told)
-    const told = this.inbox.size ? noticeText(this.inbox.take()) : '';
+    const told = this.inbox.size ? noticeText(this.inbox.take(), this.deferredBrief()) : '';
     this.markWorking(picks);
     return withHead(content, [told, this.pickText(picks)].filter(Boolean).join('\n\n'));
   }
@@ -874,8 +1211,9 @@ export class GmHost {
     // with the same words is another item; a PARTY's problem, told once a turn by server/gm/party.js, by its kind and
     // detail in that turn; a turn's end by the turn), also across a restart
     // a skill candidate: a card in its chat (web/js/gm-cards.js, GET /api/skills/gm), answered there; the model hears
-    // it with the next notice that wakes it, and it never wakes it by itself
-    this.addNotice(item, { wake: kind !== 'skill' });
+    // it with the next notice that wakes it, and it never wakes it by itself. Which others wake it now: the table of
+    // stage D (addNotice, server/gm/notify.js)
+    this.addNotice(item);
   }
 
   // force: the user pressed "Read now" (wakeNow): no hold stops this one wake. → true when a turn started
@@ -884,7 +1222,8 @@ export class GmHost {
     // a waiting item answered before GameMaster read its notice (in its session, on its card in the chat): not told
     const dropped = this.inbox.drop((q) => q.kind === 'boss' && !this.stillWaits(q));
     if (gm && dropped) this.store.broadcast(gm);
-    if (!gm || !this.queue.some((q) => q.kind !== 'skill')) return;
+    // (only kept notices: they wait for the next wake, the user's prompt or the morning summary, unless they piled up)
+    if (!gm || !(this.wakeWaits() || this.digestFull())) return;
     const run = this.store.runs.get(gm.id);
     if (run) {
       // its own choice card waits: the notice waits for the answer (they are not mixed)
@@ -896,7 +1235,7 @@ export class GmHost {
       // told to the running turn when it takes words mid-turn; otherwise after it (turnEnded)
       if (run.inbox) {
         const told = this.inbox.take();
-        this.store.tellNotice(gm, run, noticeText(told), noticeView(told));
+        this.store.tellNotice(gm, run, noticeText(told, this.deferredBrief()), noticeView(told));
       }
       return;
     }
@@ -909,7 +1248,7 @@ export class GmHost {
       if (near) return this.hold('usage', near.pct);
     }
     const items = this.inbox.take();
-    const text = noticeText(items);
+    const text = noticeText(items, this.deferredBrief());
     this.ensureFolder();
     try {
       this.store.startTurn(gm.id, { content: text, display: { text, from: 'notice', notices: noticeView(items), info: { power: 0, mult: 1, lines: 0 } } }, { origin: 'notice', auto: true });

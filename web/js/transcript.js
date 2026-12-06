@@ -678,6 +678,14 @@ class AssistantView {
   renderMd() {
     this.blocks.querySelectorAll('.md').forEach((m) => {
       if (m.rendered !== m.src.length) {
+        // GameMaster woken with nothing to tell answers "[quiet]" alone (server/gm/notify.js): one line instead
+        if (/^\s*\[quiet\]\s*$/i.test(m.src)) {
+          m.classList.add('gm-quiet');
+          m.textContent = t('gmaster.quiet.line');
+          m.rendered = m.src.length;
+          return;
+        }
+        m.classList.remove('gm-quiet');
         m.innerHTML = renderMarkdown(m.src);
         m.rendered = m.src.length;
         const pics = imagesInMarkdown(m.src);
@@ -819,6 +827,14 @@ class AssistantView {
     d.classList.remove('casting');
     d.classList.add(ev.ok ? 'ok' : 'fail');
     d.querySelector('.tstat').textContent = `${ev.ok ? '✓' : '✗'} ${ev.summary || ''}`;
+    // one of GameMaster's tools deferred (server/gm/host.js defer): its card asks the user; nothing was done yet. Our
+    // loop and the mock say it in the summary; a harness's summary is the answer's first words ("Deferred (d1a2b3c): …")
+    const deferredWords = (v) => /^(?:Already deferred|Deferred) \(d[0-9a-f]{6}\)/.test(String(v || ''));
+    if (ev.ok && (ev.summary === 'deferred' || deferredWords(ev.summary) || deferredWords(ev.output)) && d.classList.contains('gmaster-tool')) {
+      const label = gmToolLabel(d.querySelector('.tname').textContent, d.args, { deferred: true });
+      if (label) d.querySelector('.targ').textContent = label;
+      d.classList.add('gm-deferred');
+    }
     if (ev.outputCut && this.turnId && this.tr.sid) this.lazyOutput(d, ev.id);
     else d.querySelector('.tout').textContent = ev.output || '';
     const row = pics.length ? addThumbs(d, this.tr.sid, pics, { bust: true, seen: this.pics, announce: !this.tr.quiet }) : null;

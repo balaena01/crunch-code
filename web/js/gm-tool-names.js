@@ -3,7 +3,7 @@
 // the tool's own name stays beside it, small, to look it up.
 import { t } from './i18n.js';
 
-// the BOSS of GameMaster's tools (the other BOSSes: main.js BOSS_OF)
+// the BOSS of GameMaster's tools (the other BOSSes: boss-ui.js BOSS_OF)
 export const GM_BOSS = { name: 'OVERLORD', color: '#ffd23f' };
 
 export const isGmTool = (tool) => /^gm:[a-z_]+$/.test(String(tool || ''));

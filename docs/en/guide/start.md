@@ -103,7 +103,9 @@ HOST=0.0.0.0 CRUNCH_ALLOWED_HOSTS=192.168.1.10:3939 npm start   # 192.168.1.10 i
 
 ## Phone notifications (Web Push)
 
-OPTIONS → ALERTS → "Phone notifications" sends a notification to that device for a BOSS (waiting for approval), a PARTY waiting to be formed, a finished turn, and a failure. Tap the notification and that session opens.
+OPTIONS → ALERTS → "Phone notifications" sends a notification to that device for a BOSS (waiting for approval), a PARTY waiting to be formed, a finished turn, a failure, and a message GameMaster chose to send. Which of them each device gets can be chosen. Tap the notification and that session opens.
+
+- The finished and failed turns of the sessions GameMaster made or watches are not sent (GameMaster tells them). How GameMaster tells you and its quiet time: "How it tells you, and the quiet time" in [gamemaster.md](gamemaster.md).
 
 - On an iPhone or iPad, turn it on from inside the app added to the Home Screen (iOS 16.4 or later; it cannot be turned on from a Safari tab). It needs HTTPS, so open it with `npm run tailnet`.
 - A device where you have the app open and are looking at it gets nothing (while you look, that device tells the server so).

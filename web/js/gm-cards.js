@@ -12,6 +12,10 @@
 //   - a choice card: the same card as in its own LOG, its answer sent to that session
 //   - a gate: OPEN only
 //   - answered here: what was chosen; answered elsewhere (its session, another device, the BOSS QUEUE): "settled"
+//   - GameMaster's own deferred approval (server/gm/host.js defer: a tool of its that asks every time answered at once,
+//     and its card waits with no turn): this card is its only screen. A high-risk BOSS (allow held 0.9 s, deny), with
+//     when it expires; no OPEN. Allowed, the server runs the call once and GameMaster hears the result. Expired: "expired";
+//     taken back by GameMaster (deferred_cancel): "taken back"
 //   - LOOT: a turn of one of its sessions ended while nobody watched it: the Cr its loot pays, opened here (the same
 //     PATCH seen as going to that session: paid once, whichever page asks first); "open all" when two or more wait.
 //     Collected elsewhere: "collected elsewhere". GameMaster's model has no tool for it
@@ -39,10 +43,19 @@ const SETTLED_MAX = 12; // …and only the last ones
 const PACK_AT = 3; // this many waiting cards of one kind: the oldest is a full card, the others one line each
 // the answers that said no (their line starts with ✕; a settled one with —; the others with ✓)
 const NEGATIVE = new Set(['denied', 'stopped', 'skipped', 'declined', 'cancelled']);
+// ended with no answer from here: answered elsewhere; a deferred approval that expired or that GameMaster took back
+const QUIET = new Set(['gone', 'expired', 'withdrawn']);
 // a time as ms (a number, or an ISO string)
 const msOf = (v) => (typeof v === 'number' ? v : Date.parse(v || '') || 0);
 // a session as the lines name it: "#45 ✎ wsl-run-script"
 const sesLine = (s) => (s ? `#${s.seq} ${s.sigil || '◆'} ${s.title || ''}`.trim() : '');
+// a time of day ("14:05"; another day: "12/07 14:05")
+const clockOf = (at) => {
+  if (!at) return '';
+  const d = new Date(at);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return new Date().toDateString() === d.toDateString() ? hm : `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${hm}`;
+};
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -106,6 +119,11 @@ export class GmCards {
   live() {
     const out = new Map();
     for (const s of this.hub.all()) {
+      // GameMaster's own deferred approvals: their card here is their only screen
+      if (s.kind === 'gm') {
+        for (const p of pendingsOf(s)) if (p && p.id && p.deferred) out.set(p.id, { p, s });
+        continue;
+      }
       if (!this.isKid(s)) continue;
       for (const p of pendingsOf(s)) if (p && p.id) out.set(p.id, { p, s });
     }
@@ -622,7 +640,7 @@ export class GmCards {
     const cls = c.root.classList;
     const done = cls.contains('folded');
     const open = done && cls.contains('open');
-    const mark = !done ? '' : c.state === 'gone' ? '—' : NEGATIVE.has(c.state) ? '✕' : '✓';
+    const mark = !done ? '' : QUIET.has(c.state) ? '—' : NEGATIVE.has(c.state) ? '✕' : '✓';
     const state = !done ? t('gmaster.fold.wait') : c.state === 'installed' ? t('gmaster.card.done.installed') : c.stateEl.textContent;
     const rest = this.foldParts(c, done).filter(Boolean).join(' · ');
     const key = [done, open, mark, state, rest].join('\n');
@@ -630,7 +648,7 @@ export class GmCards {
     c.foldKey = key;
     const txt = f.firstChild;
     txt.textContent = '';
-    if (mark) txt.append(el('span', `gmc-fold-mark ${c.state === 'gone' ? 'gone' : NEGATIVE.has(c.state) ? 'no' : 'yes'}`, mark), ' ');
+    if (mark) txt.append(el('span', `gmc-fold-mark ${QUIET.has(c.state) ? 'gone' : NEGATIVE.has(c.state) ? 'no' : 'yes'}`, mark), ' ');
     txt.appendChild(el('b', 'gmc-fold-state', state));
     // ("Waiting: #45 …"; "✓ Allowed · #45 …")
     if (rest) txt.append(done ? ` · ${rest}` : ` ${rest}`);
@@ -676,13 +694,21 @@ export class GmCards {
     head.appendChild(c.stateEl);
     root.appendChild(head);
     root.setAttribute('aria-label', `${this.kindLabel(p, kind)} · #${s.seq} ${s.title}`);
-    // the session: pressing it goes there
-    const ses = el('button', 'gmc-ses');
-    ses.type = 'button';
-    ses.title = t('gmaster.card.openTitle');
-    ses.append(el('span', 'stab-sigil', s.sigil || '◆'), el('b', 'gmc-title', `#${s.seq} ${s.title}`), el('small', 'gmc-model', `🤖 ${s.modelLabel || '?'}`));
-    ses.addEventListener('click', () => this.open(s.id));
-    root.appendChild(ses);
+    if (p.deferred) {
+      // GameMaster's own deferred approval: what it is and until when it waits (no session to go to: it is this one)
+      root.classList.add('gmc-deferred');
+      const until = el('p', 'gmc-deferred-line');
+      until.append(el('b', '', t('gmaster.card.deferred')), ` ${t('gmaster.card.deferredUntil', { time: clockOf(p.expiresAt) })}`);
+      root.appendChild(until);
+    } else {
+      // the session: pressing it goes there
+      const ses = el('button', 'gmc-ses');
+      ses.type = 'button';
+      ses.title = t('gmaster.card.openTitle');
+      ses.append(el('span', 'stab-sigil', s.sigil || '◆'), el('b', 'gmc-title', `#${s.seq} ${s.title}`), el('small', 'gmc-model', `🤖 ${s.modelLabel || '?'}`));
+      ses.addEventListener('click', () => this.open(s.id));
+      root.appendChild(ses);
+    }
     c.body = el('div', 'gmc-body');
     root.appendChild(c.body);
     this.fillShort(c, p);
@@ -1094,13 +1120,16 @@ export class GmCards {
       a.appendChild(this.holdBtn(c, 'allow', t('rules.hz.allow'), HOLD_WARN, () => this.answer(c, 'allow')));
       a.appendChild(this.holdBtn(c, 'deny', t('rules.hz.stop'), HOLD_WARN, () => this.answer(c, 'deny')));
     }
-    const open = el('button', 'gmc-btn open');
-    open.type = 'button';
-    open.appendChild(el('span', '', t('main.xb.open')));
-    open.title = c.kind === 'warn' ? t('gmaster.card.openWarn') : t('gmaster.card.openTitle');
-    open.addEventListener('click', () => this.open(x.s.id));
-    a.appendChild(open);
-    if (c.kind === 'high' || c.kind === 'warn') c.root.appendChild(el('p', 'gmc-hint', t(c.kind === 'warn' ? 'gmaster.card.holdWarn' : 'gmaster.card.holdHigh')));
+    // (GameMaster's own deferred approval: this card is its screen, nothing to open)
+    if (!x.p.deferred) {
+      const open = el('button', 'gmc-btn open');
+      open.type = 'button';
+      open.appendChild(el('span', '', t('main.xb.open')));
+      open.title = c.kind === 'warn' ? t('gmaster.card.openWarn') : t('gmaster.card.openTitle');
+      open.addEventListener('click', () => this.open(x.s.id));
+      a.appendChild(open);
+    }
+    if (c.kind === 'high' || c.kind === 'warn') c.root.appendChild(el('p', 'gmc-hint', t(c.kind === 'warn' ? 'gmaster.card.holdWarn' : x.p.deferred ? 'gmaster.card.holdDeferred' : 'gmaster.card.holdHigh')));
   }
 
   // a button that acts once it has been held for ms (pointer, or Enter / Space held); its bar fills meanwhile
@@ -1169,17 +1198,29 @@ export class GmCards {
     }
   }
 
+  // a deferred approval's card that went without an answer from here: how it ended (GameMaster's meta.gm.deferred:
+  // expired, taken back), or null (answered elsewhere: "settled")
+  deferredEnd(c) {
+    const p = c.x && c.x.p;
+    if (!p || !p.deferred) return null;
+    const g = this.hub.get(c.sid);
+    const rec = g && g.gm && Array.isArray(g.gm.deferred) ? g.gm.deferred.find((d) => d.id === p.deferred) : null;
+    if (rec && rec.state === 'expired') return 'expired';
+    if (rec && rec.state === 'cancelled') return 'withdrawn';
+    return !rec && p.expiresAt && p.expiresAt <= Date.now() ? 'expired' : null;
+  }
+
   // answered: here (what was chosen) or elsewhere ("settled"); the card stays as a line of the chat (and is kept for
   // a while, to come back if the LOG is drawn again)
   settle(c, how, { again = false } = {}) {
     const here = c.sentHere;
-    const shown = how === 'gone' && here ? here : how;
+    const shown = how === 'gone' && here ? here : how === 'gone' ? this.deferredEnd(c) || how : how;
     if (!again) {
       this.settled.set(c.id, { x: c.x, how: shown, at: Date.now() });
       while (this.settled.size > SETTLED_MAX) this.settled.delete(this.settled.keys().next().value);
     }
     c.state = shown;
-    c.root.dataset.state = shown === 'gone' ? 'gone' : 'done';
+    c.root.dataset.state = QUIET.has(shown) ? 'gone' : 'done';
     c.stateEl.textContent = t(`gmaster.card.done.${shown}`);
     c.acts.textContent = '';
     for (const n of c.root.querySelectorAll('.gmc-hint, .gmc-loading, .ask-acts')) n.remove();

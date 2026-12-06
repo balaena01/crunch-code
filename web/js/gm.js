@@ -4,13 +4,18 @@
 //   open()          GameMaster's session; the first time, the NEW SESSION screen in its own mode (the model only: its
 //                   folder is fixed; it starts with EDIT), then POST /api/gm/start. A hidden one is shown again (PATCH
 //                   /api/gm)
-//   menu(anchor)    open · wake on notices ON / OFF · wake even near the usage limit ON / OFF · start over (a new
+//   menu(anchor)    open · wake on notices ON / OFF · wake even near the usage limit ON / OFF · CI after a push · the
+//                   morning summary · how it tells you (quiet / normal / all) · the quiet time · start over (a new
 //                   conversation, the LOG stays) · hide
 //   wakeNow()       "Read now" on the line of held notices (heldLine): POST /api/gm/wake
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { ic } from './icons.js';
 import { showPopover, hidePopover, closeOnOutside } from './popover.js';
+
+// how GameMaster tells you (server/gm/notify.js LEVELS, QUIET_PRESETS): the menu steps through them
+const LEVELS = ['quiet', 'normal', 'all'];
+const QUIET = [null, { from: '23:00', to: '07:00' }, { from: '00:00', to: '08:00' }, { from: '22:00', to: '06:00' }];
 
 export class GmUi {
   // deps: { hub, newDialog, focusSession, toast, colors: { red, mint }, tick }
@@ -132,6 +137,22 @@ export class GmUi {
         this.upsert(await api('PATCH', '/api/gm', { morning: { on: !morning.on } }));
         if (!morning.on) this.toast(t('gmaster.menu.morningOnDone', { at: morning.at || '08:00' }), this.colors.mint);
       });
+      // how it tells you (server/gm/notify.js): the level (quiet → normal → all → quiet), and the quiet time (none →
+      // 23–7 → 0–8 → 22–6 → none). Each press moves to the next; a toast says what it does now
+      const nv = (g.gm && g.gm.notify) || { level: 'normal', quiet: null };
+      const level = LEVELS.includes(nv.level) ? nv.level : 'normal';
+      item(t('gmaster.menu.level', { level: t(`gmaster.level.${level}`) }), async () => {
+        const next = LEVELS[(LEVELS.indexOf(level) + 1) % LEVELS.length];
+        this.upsert(await api('PATCH', '/api/gm', { notify: { level: next } }));
+        this.toast(t(`gmaster.level.done.${next}`), this.colors.mint);
+      });
+      const qi = QUIET.findIndex((q) => (q ? !!nv.quiet && nv.quiet.from === q.from && nv.quiet.to === q.to : !nv.quiet));
+      const range = (q) => (q ? `${q.from}–${q.to}` : t('gmaster.quiet.none'));
+      item(t('gmaster.menu.quiet', { range: range(nv.quiet) }), async () => {
+        const next = QUIET[(qi + 1) % QUIET.length];
+        this.upsert(await api('PATCH', '/api/gm', { notify: { quiet: next } }));
+        this.toast(next ? t('gmaster.quiet.done', { range: range(next) }) : t('gmaster.quiet.doneNone'), this.colors.mint);
+      });
       item(t('gmaster.menu.reset'), async () => {
         this.upsert(await api('POST', '/api/gm/reset', {}));
         this.toast(t('gmaster.menu.resetDone'), this.colors.mint);
@@ -196,13 +217,21 @@ export function noticeLine(x) {
   else if (x.k === 'skill') line = t('gmaster.n.skill', v);
   // a timer that came (server/gm/timers.js): GameMaster's own, a time you set on a TODO item, the morning summary
   else if (x.k === 'timer') line = `${t(`gmaster.n.timer.${['user', 'morning'].includes(x.sub) ? x.sub : 'gm'}`, v)}${x.late ? t('gmaster.n.timer.late', { n: x.late }) : ''}`;
-  return line;
+  // a deferred approval's answer (server/gm/host.js deferredNotice): run after "allow" (done, or did not go through),
+  // refused, expired
+  else if (x.k === 'deferred') line = t(`gmaster.n.deferred.${['done', 'failed', 'refused', 'expired'].includes(x.sub) ? x.sub : 'failed'}`, v);
+  // a notice kept to be told together (server/gm/notify.js digest): marked so
+  return line && x.dg ? t('gmaster.n.digest', { line }) : line;
 }
 export const noticeLines = (items) => (Array.isArray(items) ? items.map(noticeLine).filter(Boolean) : []);
 
 // a GameMaster tool's LOG line: what it did, in a few words ("指示を送った · #3")
-export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'boss_note', 'files_changed', 'commit_plan', 'workflows_list', 'party_read', 'party_cancel_task', 'ci_watch', 'folder_add', 'todo_list', 'todo_add', 'todo_update', 'timer_add', 'timer_list', 'timer_remove', 'server_restart', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image', 'character_create', 'character_set', 'character_run']);
-export function gmToolLabel(name, args) {
+export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'boss_note', 'files_changed', 'commit_plan', 'workflows_list', 'party_read', 'party_cancel_task', 'ci_watch', 'folder_add', 'todo_list', 'todo_add', 'todo_update', 'timer_add', 'timer_list', 'timer_remove', 'deferred_list', 'deferred_cancel', 'notify_user', 'server_restart', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image', 'character_create', 'character_set', 'character_run']);
+// the tools that can be deferred (they ask every time: server/gm/host.js defer): what they ask, for the LOG row of a
+// deferred call ("カードで聞いた: セッションの削除 · #14")
+const DEFERRABLE = new Set(['session_delete', 'server_restart', 'folder_add', 'party_cancel_task', 'session_send', 'session_create', 'session_set', 'character_run']);
+// deferred: the call answered "Deferred" (its card waits for the user; nothing was done yet)
+export function gmToolLabel(name, args, { deferred = false } = {}) {
   if (!GM_TOOLS.has(name)) return null;
   let a = {};
   try {
@@ -210,10 +239,11 @@ export function gmToolLabel(name, args) {
   } catch {
     a = {};
   }
+  const verb = deferred && DEFERRABLE.has(name) ? t('gmaster.tool.deferred', { what: t(`gmaster.ask.${name}`) }) : t(`gmaster.tool.${name}`);
   // the studio's tools: the character, and the action or the picture ("動きを始めた · gm-chara · TRIAL")
   if (name.startsWith('character') && name !== 'characters_list') {
     const what = [a.id ? String(a.id).slice(0, 32) : a.name ? String(a.name).slice(0, 32) : '', a.action ? String(a.action).toUpperCase() : '', a.file ? String(a.file).slice(0, 40) : ''].filter(Boolean).join(' · ');
-    return `${t(`gmaster.tool.${name}`)}${what ? ` · ${what}` : ''}`;
+    return `${verb}${what ? ` · ${what}` : ''}`;
   }
   // "#3" or "3" as the number; a session id by its first characters (the row's args say the rest)
   const raw = a.id != null ? String(a.id).trim() : '';
@@ -225,5 +255,5 @@ export function gmToolLabel(name, args) {
   // folder_add: the folder's name ("フォルダを登録した · my-app"); workflows_list: the folder it listed
   const last = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || '';
   const what = name === 'folder_read' ? String(a.path || a.folder || '').slice(0, 60) : name === 'files_changed' ? String(a.folder || '').slice(0, 60) : name === 'folder_add' ? last(a.path).slice(0, 60) : name === 'workflows_list' ? last(a.folder).slice(0, 60) : name === 'todo_add' ? String(a.text || '').slice(0, 60) : plan;
-  return `${t(`gmaster.tool.${name}`)}${target ? ` · ${target}` : a.title ? ` · ${a.title}` : what ? ` · ${what}` : ''}`;
+  return `${verb}${target ? ` · ${target}` : a.title ? ` · ${a.title}` : what ? ` · ${what}` : ''}`;
 }

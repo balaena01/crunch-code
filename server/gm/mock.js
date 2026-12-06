@@ -32,6 +32,10 @@
 //   [gm-todo-tie:<id>:<n>] todo_update working, with session #n
 //   [gm-timer-add]     timer_add in=<minutes> | at="…" | every="…", text="…" (session=<#n>, todo=<id>);
 //   [gm-timer-list] timer_list; [gm-timer-remove:<id>] timer_remove
+//   [gm-deferred-list] deferred_list; [gm-deferred-cancel:<id>] deferred_cancel
+//   [gm-notify]        notify_user text="…" (why="…")
+//   a notice about a session titled "quiet-probe": the answer is "[quiet]" alone (nothing to tell)
+//   (a tool that asks every time answers "Deferred (d…)" at once: server/gm/host.js defer)
 //   [gm-folder-add]    folder_add of each path=<path> in the prompt; with "make", then a session_create there
 //                      (title "in the new folder")
 //   [gm-party]         a PARTY: with "list", workflows_list first (folder=<path>); then a session "party child"
@@ -48,7 +52,8 @@
 //                      <words>) and the words typed after them (typed: "…")
 //   a notice ("[Crunch Code → GameMaster]")   reads what each line names: session_read for an end, boss_list,
 //                      boss_detail and boss_note ("mock reading: …") for a wait, party_read for a PARTY's problem;
-//                      a CI watch's end is quoted (ci-notice: "…")
+//                      a CI watch's end is quoted (ci-notice: "…"), and so are a deferred approval's answer and the
+//                      line of those still waiting (deferred-notice: "…")
 // Its answer quotes every tool result, so a test can read what came back.
 const sleep = (ms, signal) =>
   new Promise((resolve) => {
@@ -67,11 +72,12 @@ export async function runMockGm({ prompt, tools, emit, signal, instructions = ''
   const shot = notice ? staged : null;
   if (notice) staged = null;
   // the answer a screenshot asks for, instead of the quoted tool results
-  const said = notice ? (shot && shot.then) || '' : /\[gm-boss\]/.test(prompt) ? (prompt.match(/say="([^"]{1,300})"/) || [])[1] || '' : '';
+  // (a notice about a session titled "quiet-probe": nothing to tell, the answer is "[quiet]" alone: server/gm/notify.js)
+  const said = notice ? (shot && shot.then) || (/quiet-probe/.test(prompt) ? '[quiet]' : '') : /\[gm-boss\]/.test(prompt) ? (prompt.match(/say="([^"]{1,300})"/) || [])[1] || '' : '';
   const call = async (name, args = {}) => {
     const id = `gm${++n}`;
     emit({ type: 'tool.call', id, name, args: JSON.stringify(args) });
-    // (a tool that throws answers with its words, as in our loop and over MCP: a question nobody answered, AskTimeout)
+    // (a tool that throws answers with its words, as in our loop and over MCP)
     let r;
     try {
       r = byName.has(name) ? await byName.get(name).run(args) : { ok: false, summary: 'unknown', output: `no tool ${name}` };
@@ -94,13 +100,18 @@ export async function runMockGm({ prompt, tools, emit, signal, instructions = ''
   emit({ type: 'step.start', step: 1 });
   if (!said) emit({ type: 'text.delta', text: 'GameMaster (mock). ' });
   const mark = (re) => re.exec(prompt);
-  // (held notices ride in front of the user's next prompt: its TODO and folder marks still act, as a model would)
-  if (notice && !/\[gm-(todo-|timer-|folder-add|send:|party\]|party-read:|detail:|cancel:|ci-watch\])/.test(prompt)) {
+  // (held and kept notices ride in front of the user's next prompt: its marks still act, as a model would)
+  if (notice && !/\[gm-[a-z]/.test(prompt)) {
     for (const m of prompt.matchAll(/session_read (\S+?)\./g)) await call('session_read', { id: m[1] });
     // a PARTY's problem: party_read once a session
     for (const id of new Set([...prompt.matchAll(/party_read (\S+?);/g)].map((m) => m[1]))) await call('party_read', { id });
     // a CI watch's end: what it was told, for a test to read (server/gm/prompts.js noticeText)
     if (prompt.includes('- CI (GitHub Actions)')) lines.push(`ci-notice: ${JSON.stringify(prompt.slice(prompt.indexOf('- CI (GitHub Actions)')).slice(0, 3000))}`);
+    // a deferred approval's answer, and the line of those still on their cards (server/gm/prompts.js noticeText)
+    for (const m of prompt.matchAll(/^(- .*your deferred approval .*|Your deferred approvals still on their cards.*)$/gim)) lines.push(`deferred-notice: ${JSON.stringify(m[1].slice(0, 2000))}`);
+    // the notices kept to be told together (stage D's digest): the head of that part
+    const kept = prompt.indexOf('Kept to tell together');
+    if (kept >= 0) lines.push(`kept-notice: ${JSON.stringify(prompt.slice(kept, kept + 300))}`);
     if (/waits for the user/.test(prompt)) {
       const list = await call('boss_list');
       const items = /"item":"([^"]+)"/.exec(list.output);
@@ -180,6 +191,14 @@ export async function runMockGm({ prompt, tools, emit, signal, instructions = ''
     await call('timer_list');
   } else if (mark(/\[gm-timer-remove:(tm[0-9a-f]{6})\]/)) {
     await call('timer_remove', { id: mark(/\[gm-timer-remove:(tm[0-9a-f]{6})\]/)[1] });
+  } else if (mark(/\[gm-notify\]/)) {
+    const text = (prompt.match(/text="([^"]{1,300})"/) || [])[1] || 'please look at #1';
+    const why = (prompt.match(/why="([^"]{1,300})"/) || [])[1];
+    await call('notify_user', { text, ...(why ? { why } : {}) });
+  } else if (mark(/\[gm-deferred-list\]/)) {
+    await call('deferred_list');
+  } else if (mark(/\[gm-deferred-cancel:(d[0-9a-f]{6})\]/)) {
+    await call('deferred_cancel', { id: mark(/\[gm-deferred-cancel:(d[0-9a-f]{6})\]/)[1] });
   } else if (mark(/\[gm-folder-add\]/)) {
     const paths = [...prompt.matchAll(/\bpath=(\S+)/g)].map((m) => m[1]);
     for (const p of paths) await call('folder_add', { path: p });
