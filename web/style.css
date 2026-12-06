@@ -1300,13 +1300,13 @@ body.busy .stop { font-size: 22px; }
 }
 .up-buy:disabled { background: var(--panel2); color: var(--dim); cursor: not-allowed; box-shadow: none; }
 .up-buy:not(:disabled):active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow); }
-/* held to keep buying (main.js shopHold): no long-press menu, no text selection, no scroll taking the finger away */
+/* held to keep buying (shop-panel.js shopHold): no long-press menu, no text selection, no scroll taking the finger away */
 .up-buy { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 .up-buy.holding { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow), 0 0 0 2px var(--mint), 0 0 14px color-mix(in srgb, var(--mint) 60%, transparent); }
 .up.bought { animation: up-bought 0.32s ease-out; }
 @keyframes up-bought { from { border-color: var(--mint); background: color-mix(in srgb, var(--mint) 18%, var(--bg2)); } to { border-color: var(--line); background: var(--bg2); } }
 .ug-buy.ug-max { color: var(--mint); letter-spacing: 0.08em; }
-/* the SHOP's groups (main.js renderShop): a header with the group's effects together, opening and closing it */
+/* the SHOP's groups (shop-panel.js renderShop): a header with the group's effects together, opening and closing it */
 .up-group { display: grid; grid-template-columns: 14px auto minmax(0, 1fr) auto; align-items: baseline; gap: 8px; width: 100%; margin-top: 4px; padding: 6px 8px; background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--ink); text-align: left; cursor: pointer; font: inherit; }
 .up-group:first-child { margin-top: 0; }
 .up-group:hover { border-bottom-color: var(--ink2); }
@@ -1341,7 +1341,7 @@ html.is-mobile .ug-sum { grid-column: 2 / -1; grid-row: 2; }
 .shop-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; font-family: var(--mono); font-size: 11px; }
 .shop-stats div { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px dashed var(--line); padding: 3px 0; }
 .shop-stats span { color: var(--dim); }
-/* GOALS (main.js renderGoals): each goal's stars, a bar to its next step, the best of every battle */
+/* GOALS (records-panel.js renderGoals): each goal's stars, a bar to its next step, the best of every battle */
 .goals { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; font-family: var(--mono); font-size: 11px; }
 .goal-row { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; min-width: 0; }
 .goal-row.got { border-color: color-mix(in srgb, var(--lemon) 45%, var(--line)); }

@@ -378,7 +378,7 @@ export class Economy {
   }
 }
 
-// ── holding a SHOP button (main.js shopHold) ──────────────────────────────
+// ── holding a SHOP button (shop-panel.js shopHold) ────────────────────────
 // The press buys one at once. Held, the next one comes HOLD_FIRST ms after the first purchase began, and every gap
 // after that is HOLD_SPEEDUP times the one before, down to HOLD_MIN ms (about 1.7 s of holding reaches it). A gap
 // never starts before the server has answered the last purchase, so on a slow link the pace is the link's.
