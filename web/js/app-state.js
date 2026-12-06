@@ -4,7 +4,7 @@
 // a part that only reads it imports it by its name. Moved from main.js as they were: the same names, the same first
 // values. This file imports nothing and runs nothing but these declarations.
 
-// orchestrator mode: the global orchestrator config (main.js loadOrchConfig, GUILD → SETTINGS)
+// orchestrator mode: the global orchestrator config (party-ui.js loadOrchConfig, GUILD → SETTINGS)
 export let orchConfig = { authority: 2, formationAnimation: true };
 export let charList = []; // GET /api/characters → characters (faces in PARTY SELECT)
 export let busy = false;
