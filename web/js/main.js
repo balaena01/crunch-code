@@ -55,6 +55,7 @@ import { GmTodo, waitCount } from './gm-todo.js';
 import { RestartUi } from './restart.js';
 import { updateUi } from './update.js';
 import { Splitter } from './split.js';
+import { orchConfig, setOrchConfig, charList, setCharList, busy, setBusyState, focusId, setFocusId, streamCtl, setStreamCtl, abortCtl, setAbortCtl, model, setModel, serverVision, setServerVision, turn, setTurn, settings, setSettings, appShake, setAppShake, lastCelebration, setLastCelebration, logPage, setLogPage, leverTurn, setLeverTurn, recPage, setRecPage } from './app-state.js';
 
 // no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
 startIconizer(document.body);
@@ -73,8 +74,6 @@ const transcript = new Transcript($('transcript'));
 // an answer from a choice card in the LOG (web/js/question.js) → the session it belongs to (server/questions.js)
 transcript.onQuestion = (sid, body) => api('POST', `/api/sessions/${sid}/question`, body);
 // orchestrator mode: PARTY SELECT, the worker log drawer, and the global orchestrator config
-let orchConfig = { authority: 2, formationAnimation: true };
-let charList = []; // GET /api/characters → characters (faces in PARTY SELECT)
 const party = new PartySelect($('party'), {
   sfx,
   fx,
@@ -108,8 +107,8 @@ const guild = new Guild($('guild'), {
   getCast: () => settings.cast || {},
   setCast: (key, id) => setCast(key, id),
   onChanged: (kind, value) => {
-    if (kind === 'config' && value && typeof value === 'object') orchConfig = { ...orchConfig, ...value };
-    if (kind === 'characters' && value && Array.isArray(value.characters)) charList = value.characters;
+    if (kind === 'config' && value && typeof value === 'object') setOrchConfig({ ...orchConfig, ...value });
+    if (kind === 'characters' && value && Array.isArray(value.characters)) setCharList(value.characters);
   },
 });
 const workerLog = new WorkerLog($('worker-log'), {
@@ -128,14 +127,7 @@ const RAID_DEMO = params.get('raid');
 const REPLAY = params.has('replay') || params.has('raid');
 const REPLAY_URL = RAID_DEMO ? '/dev/raid-replay.json' : '/dev/replay.json';
 econ.replay = REPLAY; // a replay's Cr stay on this page (nothing is sent to the server)
-let busy = false;
-let focusId = null; // the session on screen
 const drafts = new Map(); // session id → its draft in the input: { text, items } (see stashDraft)
-let streamCtl = null; // its live stream
-let abortCtl = null;
-let model = 'mock-agent';
-let serverVision = true;
-let turn = null;
 
 // ── settings ──────────────────────────────────────────────────────────
 const SETTINGS_KEY = 'adhd-herness:settings:v1'; // old app name kept on purpose: saved progress and settings carry over
@@ -146,9 +138,8 @@ const FX_LEVELS = [
 ];
 // colorFix: OPTIONS → VISUAL's COLOR ('auto' or a stage 0 … 6), colorOff: the stages the screen does not show (1 … 6,
 // look.js; set below, so that an older saved rainbowMax: false still counts)
-let settings = { volume: 0.7, muted: false, fx: 0, music: true, typingSound: true, shake: true, lowFlash: false, kujira: true, mascot: 'kujira', cast: {}, autoArena: false, alertToast: true, alertSound: true, crossCard: true, alertOS: false, titleBadge: true, voiceLang: 'auto', colorFix: 'auto' };
 try {
-  settings = { ...settings, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') };
+  setSettings({ ...settings, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') });
 } catch {
   /* defaults */
 }
@@ -233,8 +224,6 @@ econ.on('levelup', (lv) => {
 // One entry point for every "stage up" moment: slot-style sound (5 tiers), a BIG WIN banner,
 // full-screen sunburst / flash / confetti / coin shower, and a screen shake.
 // A smaller moment never stomps on a bigger one that is still playing.
-let appShake = 0;
-let lastCelebration = { at: -1e9, level: 0 };
 let finaleUntil = 0;
 
 // Each kind of moment has its own visual vocabulary; combo/chain tiers get a fixed,
@@ -283,12 +272,12 @@ function celebrate(level, title, { color = C.lemon, rainbow = false, sub = '', x
     if (x != null) fx.burst(x, y, { count: 20 * level, colors: [color, '#fff'], speed: 420, life: 0.7 });
     return;
   }
-  lastCelebration = { at: now, level };
+  setLastCelebration({ at: now, level });
   sfx.celebrate(level, kind, { tier });
   showBanner(title, { level, color, rainbow, sub, kind, entrance: entrance || ENTRANCE[kind] || 'slam' });
   if (settings.fx === 2) return; // CALM: sound + banner only
   fx.celebrate({ x: x ?? window.innerWidth / 2, y: y ?? window.innerHeight * 0.32, level, color, rainbow, styles: pickStyles(kind, level, tier) });
-  appShake = Math.max(appShake, [0, 3, 6, 10, 14, 20][level]);
+  setAppShake(Math.max(appShake, [0, 3, 6, 10, 14, 20][level]));
 }
 
 const BANNER_IN = {
@@ -362,12 +351,12 @@ function payoutFinale(total, tier, rank) {
   const hit = sfx.jackpotFinale(tier);
   const now = performance.now();
   finaleUntil = now + (hit + 2.4) * 1000;
-  lastCelebration = { at: now + hit * 1000, level: 6 };
+  setLastCelebration({ at: now + hit * 1000, level: 6 });
   const calm = settings.fx === 2;
   if (!calm) {
     fx.marqueeFor(hit + 2.8, tier >= 3 ? [C.pink, C.lemon, C.cyan, C.mint, C.grape] : null);
     fx.celebrate({ level: 2, styles: ['starfall'], color: '#ffd23f' });
-    appShake = Math.max(appShake, 4);
+    setAppShake(Math.max(appShake, 4));
   }
   showBanner('TOTAL WIN', { level: 3, kind: 'money', color: '#ffd23f', sub: '0 ◆', entrance: 'drop', hold: hit * 1000 - 200 });
   const subEl = $('banner').querySelector('.b-sub');
@@ -385,7 +374,7 @@ function payoutFinale(total, tier, rank) {
     if (tier >= 2) styles.push('starfall', 'ripple');
     if (tier >= 3) styles.push('lightning', 'spiral');
     fx.celebrate({ level: 5, color: COLORS[tier], rainbow: tier >= 3, styles });
-    appShake = Math.max(appShake, 14 + tier * 4);
+    setAppShake(Math.max(appShake, 14 + tier * 4));
   }, hit * 1000);
 }
 
@@ -757,7 +746,7 @@ function colorUp(stage, { by = null } = {}) {
   const looks = lookStage(shown); // the colours of the bursts (OPTIONS → VISUAL: look.js); the words stay the stage's
   const level = soft ? 1 : shown >= 5 ? 3 : 2;
   fx.celebrate({ x: window.innerWidth / 2, y: window.innerHeight * 0.2, level, color: C.lemon, rainbow: looks >= 5, styles: pickStyles('combo', level, looks) });
-  if (!soft) appShake = Math.max(appShake, [0, 3, 5, 7, 10, 14, 18][shown]);
+  if (!soft) setAppShake(Math.max(appShake, [0, 3, 5, 7, 10, 14, 18][shown]));
   paintWash(shown, tag, `BATTLE ×${fmtMult(heat.battle)}${who ? ` · ${who}` : ''}`);
 }
 
@@ -845,11 +834,11 @@ function playBonus(r) {
     if (!stages) return celebrate(level, title, { sub, color: C.lemon, kind: 'combo' });
     // colour stages came back: the band of that stage's palette carries the title (one label on the screen, not a
     // banner on top of the band), with the celebration's sound and sparks
-    lastCelebration = { at: performance.now(), level };
+    setLastCelebration({ at: performance.now(), level });
     sfx.celebrate(level, 'combo', {});
     const looks = lookStage(Math.min(MAX_COLOR, r.to.stage)); // as the stage looks (look.js)
     fx.celebrate({ x: window.innerWidth / 2, y: window.innerHeight * 0.32, level, color: C.lemon, rainbow: looks >= 5, styles: pickStyles('combo', level, looks) });
-    appShake = Math.max(appShake, [0, 3, 6, 10, 14, 20][level]);
+    setAppShake(Math.max(appShake, [0, 3, 6, 10, 14, 20][level]));
     paintWash(Math.min(MAX_COLOR, r.to.stage), title, `${stageTag(r.to.stage)} · ×${fmtMult(r.from.mult)} → ×${fmtMult(r.to.mult)} · ${t('main.bonus.waited', { n: r.waited || 0 })}`, { long: true });
   }, (delay + dur) * 1000);
 }
@@ -1635,7 +1624,7 @@ function newTurn({ view, info, startWall, turnId = null, sessionId = null, live 
 
 function setBusy(on) {
   const was = busy;
-  busy = on;
+  setBusyState(on);
   document.body.classList.toggle('busy', on);
   // the battle has the HUD while the AI works; the typing numbers start again from 0 after the turn (composer.js)
   if (on && !was) composer.hold();
@@ -2001,9 +1990,9 @@ async function runReplay(text, info, sent) {
   attachments.clear();
   setBusy(true);
   arena.resetTurn();
-  turn = newTurn({ view: transcript.startAssistant(model), info });
+  setTurn(newTurn({ view: transcript.startAssistant(model), info }));
   quest('▶', `SEND · POWER ${fmt(info.power)} · x${info.mult.toFixed(2)}`, C.pink);
-  abortCtl = new AbortController();
+  setAbortCtl(new AbortController());
   try {
     const seek = Number(params.get('seek')) || 0;
     const wasMuted = sfx.muted;
@@ -2046,7 +2035,7 @@ function attachRun(id, run, { own = false, info = null } = {}) {
   T.view.turnId = run.turnId;
   T.userEl = userEl;
   T.fromQueue = fromQueue;
-  turn = T;
+  setTurn(T);
   setBusy(true);
   // the shared battle goes on as it is (the server's); a turn from the queue takes the last turn's POWER and MULT
   if (fromQueue) startFromQueue(T, run.lane || null);
@@ -2055,7 +2044,7 @@ function attachRun(id, run, { own = false, info = null } = {}) {
     quest('↻', t('main.quest.join', { name: s ? `${s.sigil} ${s.title}` : id }), C.cyan);
   }
   const ctl = new AbortController();
-  streamCtl = ctl;
+  setStreamCtl(ctl);
   // events: the turn so far, kept until the live edge and then drawn at once (drawBacklog)
   const back = { tools: new Map(), wf: null, appr: new Map(), last: null, events: [] };
   // the connection: every event carries its index (seq); after a cut we ask for the events after the last one
@@ -2397,7 +2386,7 @@ function catchUp(back) {
 function detachTurn() {
   if (streamCtl) {
     streamCtl.abort();
-    streamCtl = null;
+    setStreamCtl(null);
   }
   party.close();
   if (rulesReview.pendingGate) rulesReview.close(); // it opens again when you come back (catchUp)
@@ -2406,7 +2395,7 @@ function detachTurn() {
   if (turn.link) clearTimeout(turn.link.timer);
   showLink(null);
   setCatchingUp(false);
-  turn = null;
+  setTurn(null);
   demoBot.on = false;
   hideEncounter();
   setBusy(false);
@@ -2432,7 +2421,7 @@ function finishTurn(end = {}) {
   showLink(null);
   setCatchingUp(false);
   if (T.sessionId) refreshCtxChip(T.sessionId);
-  streamCtl = null;
+  setStreamCtl(null);
   demoBot.on = false;
   if (encounter.active) closeEncounter('deny', false);
   encounter.queue = [];
@@ -2442,7 +2431,7 @@ function finishTurn(end = {}) {
   setBusy(false);
   mobile.turnEnded({ auto: !!settings.autoArena });
   if (T.lineText || end.outcome) mobile.ticker((end.outcome || 'ok') === 'ok' ? '✓' : '✗', T.lineText || t((end.outcome || 'ok') === 'ok' ? 'main.m.cleared' : 'main.m.stopped'), { done: true });
-  abortCtl = null;
+  setAbortCtl(null);
   const outcome = end.outcome || 'ok';
   kujira.react(outcome === 'ok' ? 'done' : 'fail', outcome === 'ok' ? 2.6 : 2.4);
   if (outcome === 'aborted') {
@@ -2464,7 +2453,7 @@ function finishTurn(end = {}) {
   T.view.palette(battleAtEnd && battleAtEnd.color != null ? battleAtEnd.color : Number(root.dataset.tier || 0));
   const base = { time, ttft, tokIn: promptSum, tokOut: T.tokOut, tokThink: T.tokThink, cacheRate: promptKnown ? cacheSum / promptKnown : null, tools: T.tools, raid: T.raid, failed: T.failed, aborted: T.aborted };
   const guess = localResult(T, battleAtEnd);
-  turn = null;
+  setTurn(null);
   // The result (rank, STREAK, SCORE and the Cr it pays) is the server's, once per turn whatever page asks
   // (server/progress.js): this page sends the Cr it just earned first, then shows what comes back. Without the
   // server it shows its own guess (the server still pays the turn, a little later)
@@ -2609,7 +2598,7 @@ function renderHistory(d) {
   drawTurns(d.turns);
   flushText(); // the turns' text drawn now: the LOG is laid out once, with it, for the scroll below
   transcript.quiet = false;
-  logPage = { id: s.id, from: d.turnsFrom || 0 };
+  setLogPage({ id: s.id, from: d.turnsFrom || 0 });
   historyMore();
   transcript.scroll(true);
   // pictures and formulas may still change the height: go to the bottom again on the next frame
@@ -2637,7 +2626,6 @@ function drawTurns(turns) {
 // (a line at the top of the LOG loads the next page when it comes near, or on a click). 3, not 6: opening a
 // session lays out every row of the turns it draws, and on a phone six long turns took about 1.4 s, three 0.85 s
 const HISTORY_PAGE = 3;
-let logPage = null; // { id, from }: the focused session and the index of the oldest turn drawn
 let moreObserver = null;
 let loadingOlder = false;
 
@@ -2700,7 +2688,7 @@ function setMascot(id) {
 // the characters (for their faces in PARTY SELECT): a summary list, loaded at start and after changes
 function loadCharList() {
   api('GET', '/api/characters')
-    .then((d) => (charList = (d && d.characters) || []))
+    .then((d) => setCharList((d && d.characters) || []))
     .catch(() => {});
 }
 
@@ -2841,7 +2829,7 @@ async function focusSession(id, { force = false, keepFocus = false } = {}) {
   restoreDraft(id);
   diffView.close({ quiet: true });
   detachTurn();
-  focusId = id;
+  setFocusId(id);
   try {
     localStorage.setItem(LAST_FOCUS_KEY, id);
   } catch {
@@ -2855,7 +2843,7 @@ async function focusSession(id, { force = false, keepFocus = false } = {}) {
   bar.render();
   xboss.sync({ quiet: !prevId }); // this session's items leave the cards; the one you left joins them
   gmTodo.sync(); // the right column: GameMaster's TODO | LOG tabs, or the QUEST LOG alone
-  logPage = null;
+  setLogPage(null);
   if (moreObserver) moreObserver.disconnect();
   transcript.clear();
   transcript.sid = id;
@@ -3114,7 +3102,7 @@ function equipFx({ id, on }) {
     btn.animate([{ transform: 'scale(1.45) rotate(-4deg)' }, { transform: 'scale(0.9)' }, { transform: 'none' }], { duration: 280, easing: 'cubic-bezier(.2,1.6,.4,1)' });
     if (settings.fx !== 2) {
       fx.burst(x, y, { count: 36, colors: [col, '#ffffff', C.lemon], speed: 440, life: 0.5 });
-      appShake = Math.max(appShake, 4);
+      setAppShake(Math.max(appShake, 4));
     }
     fx.text(x, r.top - 12, `EQUIP! ${e ? e.name : ''}`.trim(), { color: col, size: 16 }); // canvas text: no emoji
   } else {
@@ -3199,7 +3187,6 @@ const KNOB = [
   { id: 'full', a: 120 },
 ];
 let knobTurn = null; // { id: session, mode } while being turned
-let leverTurn = null; // { id: session, level }
 function paintKnob(s) {
   const pb = $('btn-perm');
   if (knobTurn && knobTurn.id !== s.id) knobTurn = null;
@@ -3249,7 +3236,7 @@ function turnLever(dir) {
   const cur = leverTurn ? leverTurn.level : orchLevel(s, orchConfig);
   // five notches: OFF · Ⅰ · Ⅱ · Ⅲ · SWARM
   const level = (cur + dir + 5) % 5;
-  leverTurn = { id: s.id, level };
+  setLeverTurn({ id: s.id, level });
   updateOrchChip(s);
   sfx.tick();
   clearTimeout(turnLever.timer);
@@ -3257,7 +3244,7 @@ function turnLever(dir) {
     const turn = leverTurn;
     if (!turn || turn.id !== focusId) return;
     if (turn.level !== orchLevel(hub.get(turn.id), orchConfig)) await pickOrch(orchPatch(turn.level));
-    if (leverTurn === turn) leverTurn = null;
+    if (leverTurn === turn) setLeverTurn(null);
     const now = hub.get(focusId);
     if (now) updateOrchChip(now);
   }, 650);
@@ -3416,7 +3403,7 @@ $('transcript').addEventListener('keydown', (e) => {
 // ── orchestrator: ⚔ PARTY chip · PARTY SELECT · RAID events · worker log ───
 async function loadOrchConfig() {
   try {
-    orchConfig = { ...orchConfig, ...(await api('GET', '/api/orchestrator/config')) };
+    setOrchConfig({ ...orchConfig, ...(await api('GET', '/api/orchestrator/config')) });
   } catch {
     /* engine not there yet: defaults */
   }
@@ -3426,7 +3413,7 @@ async function loadOrchConfig() {
 
 // the ⚔ PARTY chip + the SEND button follow the session's orchestrator mode
 function updateOrchChip(s) {
-  if (leverTurn && leverTurn.id !== s.id) leverTurn = null;
+  if (leverTurn && leverTurn.id !== s.id) setLeverTurn(null);
   // GameMaster has no PARTY lever: its turns are never a RAID or a Swarm (it starts those in other sessions); and no
   // folder button: its folder is fixed (server/gm/host.js)
   $('btn-orch').style.display = s.kind === 'gm' ? 'none' : '';
@@ -3845,7 +3832,7 @@ async function closeSession(id) {
     const next = open[i + 1] || open[i - 1];
     if (next && next.id !== id) focusSession(next.id);
     else {
-      focusId = null;
+      setFocusId(null);
       ensureSession();
     }
   }
@@ -3881,7 +3868,7 @@ async function deleteSession(id) {
   bar.render();
   switcher.refresh();
   if (id === focusId) {
-    focusId = null;
+    setFocusId(null);
     const next = hub.open()[0];
     if (next) focusSession(next.id);
     else ensureSession();
@@ -4248,7 +4235,7 @@ const hub = new SessionHub({
     updateBadge();
     xboss.sync();
     if (id === focusId) {
-      focusId = null;
+      setFocusId(null);
       const next = hub.open()[0];
       if (next) focusSession(next.id);
     }
@@ -4782,7 +4769,6 @@ function openShop(open) {
 // RECORDS (the button next to the SHOP): GOALS, STATS and TOOL DEX, one page at a time. Only the page in sight is
 // written; the tab of TOOL DEX shows how many cards there are
 const REC_PAGES = ['goals', 'stats', 'dex'];
-let recPage = 'goals';
 function renderRecords() {
   for (const b of document.querySelectorAll('#records .rec-tab')) {
     const on = b.dataset.page === recPage;
@@ -4799,7 +4785,7 @@ function renderRecords() {
 function openRecords(open, page = '') {
   $('records').hidden = !open;
   if (open) {
-    if (REC_PAGES.includes(page)) recPage = page;
+    if (REC_PAGES.includes(page)) setRecPage(page);
     renderRecords();
     sfx.tick();
   } else focusInput();
@@ -5545,7 +5531,7 @@ $('records').addEventListener('pointerdown', (e) => {
 for (const b of document.querySelectorAll('#records .rec-tab')) {
   b.addEventListener('click', () => {
     if (recPage === b.dataset.page) return;
-    recPage = b.dataset.page;
+    setRecPage(b.dataset.page);
     sfx.tick();
     renderRecords();
   });
@@ -5769,8 +5755,8 @@ async function boot() {
   try {
     const cfg = await api('GET', '/api/config');
     setupNow = !!cfg.setup; // the first-run setup is pending (server/settings.js setupPending)
-    model = REPLAY ? 'replay' : cfg.model;
-    serverVision = cfg.vision !== false;
+    setModel(REPLAY ? 'replay' : cfg.model);
+    setServerVision(cfg.vision !== false);
     // a computer gets the keys; a phone (html.is-mobile, style.css) gets only what is done by tapping
     readyHtml =
       `<b>◆ READY</b> — ${cfg.provider === 'mock' ? t('main.ready.mock') : t('main.ready.model', { model: escHtml(cfg.model) })}<br>` +
@@ -5948,7 +5934,7 @@ function loop(now) {
   demoBot.step(dt);
   if (!settings.shake) {
     arena.shake = 0;
-    appShake = 0;
+    setAppShake(0);
   }
   if (settings.lowFlash) arena.flashAll = Math.min(arena.flashAll, 0.08);
   arena.lowFlash = !!settings.lowFlash;
@@ -5958,10 +5944,10 @@ function loop(now) {
   hudFrame(dt);
   if (appShake > 0.3) {
     appEl.style.transform = `translate(${((Math.random() - 0.5) * appShake).toFixed(1)}px, ${((Math.random() - 0.5) * appShake).toFixed(1)}px)`;
-    appShake *= Math.pow(0.003, dt);
+    setAppShake(appShake * Math.pow(0.003, dt));
   } else if (appEl.style.transform) {
     appEl.style.transform = '';
-    appShake = 0;
+    setAppShake(0);
   }
   nextFrame(now);
 }

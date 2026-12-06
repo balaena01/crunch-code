@@ -27,6 +27,7 @@ server/
   gm/         GameMaster: host.js（GmHost: 状態・知らせ・起こす・MCP の口）、tools.js（道具 28 個と重さ）、commits.js（files_changed と commit_plan の git とかたまり）、studio.js（キャラ工房の道具 6 個）、prompts.js（規則・知らせの文）、mock.js（モックの GameMaster）
 web/
   js/main.js        イベント → 演出のオーケストレーション、セッションの切り替え
+  js/app-state.js   main.js の部分どうしで共有する状態（focusId・turn・busy・settings など 15 個の let）と、それを書く関数（setFocusId など）。読む所は名前で import する。import した let には代入できないので、書く所は関数を呼ぶ（Issue #8 で分けた）
   js/api.js         JSON API と SSE の読み取り（X-Crunch-Lang を付ける）
   js/i18n.js        画面の言語: t(), 言語の決定, data-i18n の反映
   js/locales/*.js   画面の文字の辞書（ファイルごとに ja / en）
