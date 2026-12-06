@@ -610,7 +610,8 @@ function emitCommand(words, redirects, src, dialect, env, out) {
 // after && (chain: then only for a cd in the same && chain: false && S=/x; cd $S runs cd without S)
 const assignAt = (dialect, env, out) => {
   const [before, after] = env.sep || ['?', '?'];
-  const sure = !(env.via || []).length && !out.nest && ['start', ';', '\n', '&', '&&'].includes(before) && !['|', '&'].includes(after);
+  // (cmd.exe's single & runs the next command after this one, as ; does: not the background)
+  const sure = !(env.via || []).length && !out.nest && ['start', ';', '\n', '&', '&&'].includes(before) && !['|', ...(dialect === 'cmd' ? [] : ['&'])].includes(after);
   return { dialect, sure, chain: before === '&&' ? out.chain || 0 : null };
 };
 // the separator at text[k] after a simple command (parse's finish)
