@@ -2831,7 +2831,8 @@ function switchFx(s) {
   fx.ring(r.left + 60, r.top + 10, { color: hueColor(s), radius: 160, width: 5, life: 0.4 });
 }
 
-async function focusSession(id, { force = false } = {}) {
+// keepFocus: the focus stays where it is (the model menu stays open while its levels are picked: newsession.js)
+async function focusSession(id, { force = false, keepFocus = false } = {}) {
   if (!id || (id === focusId && !force)) return;
   const my = ++focusSeq;
   const prevId = focusId;
@@ -2887,7 +2888,7 @@ async function focusSession(id, { force = false } = {}) {
   // a turn that began while this page was loading the session: its update came before the history (joined now)
   else if (isRunning(hub.get(id))) joinElsewhere(id);
   else if (d.session.unseen && !document.hidden) collect(d.session);
-  if (!encounter.active) focusInput();
+  if (!encounter.active && !keepFocus) focusInput();
 }
 
 // a finished background turn pays out when you come to look at it (done → seen)
@@ -2986,20 +2987,45 @@ async function setupSession() {
   }
 }
 
-async function pickModel(ref, effort) {
+// a switch made while the model menu stays open for its levels: its toast and QUEST LOG line wait until the menu
+// closes (on a phone the toast would cover the level buttons), then settleEquip tells it once
+let quietEquip = null;
+
+// stay: the model menu is still open (its levels are open under the row that was pressed): the focus stays in it
+async function pickModel(ref, effort, { stay = false } = {}) {
   const id = focusId;
   if (!id) return;
+  if (!stay) quietEquip = null; // this pick is told itself
+  const req = api('PATCH', `/api/sessions/${id}`, { modelRef: ref, effort });
+  if (stay) quietEquip = req;
   try {
-    const meta = await api('PATCH', `/api/sessions/${id}`, { modelRef: ref, effort });
+    const meta = await req;
     hub.upsert(meta);
     sfx.equip();
     const r = $('btn-model').getBoundingClientRect();
     fx.burst(r.left + r.width / 2, r.top, { count: 26, colors: [C.mint, C.cyan, '#fff'], speed: 320, life: 0.6 });
-    toast(t(busy ? 'main.toast.equipNextTurn' : 'main.toast.equipNextSend', { model: `${meta.modelLabel}${meta.effort ? ` · ◎${meta.effort}` : ''}` }), C.mint);
-    quest('🤖', `EQUIP ${meta.modelLabel}${meta.effort ? ` ◎${meta.effort}` : ''}`, C.mint);
-    if (!meta.turns) focusSession(id, { force: true });
+    if (!stay) tellEquip(meta);
+    if (!meta.turns) focusSession(id, { force: true, keepFocus: stay });
   } catch (err) {
+    if (quietEquip === req) quietEquip = null;
     toast(err.message, C.red);
+  }
+}
+
+function tellEquip(meta) {
+  toast(t(busy ? 'main.toast.equipNextTurn' : 'main.toast.equipNextSend', { model: `${meta.modelLabel}${meta.effort ? ` · ◎${meta.effort}` : ''}` }), C.mint);
+  quest('🤖', `EQUIP ${meta.modelLabel}${meta.effort ? ` ◎${meta.effort}` : ''}`, C.mint);
+}
+
+// the model menu closed after a switch made while it was open: tell that switch now (once)
+async function settleEquip() {
+  const req = quietEquip;
+  quietEquip = null;
+  if (!req) return;
+  try {
+    tellEquip(await req);
+  } catch {
+    // pickModel already showed the error
   }
 }
 
@@ -3275,10 +3301,16 @@ dial($('btn-perm'), turnKnob, () => permMenu.toggle(hub.get(focusId)));
 const newDialog = new NewSessionDialog($('newsession'), { onManageModels: () => options.open('models'), tick: () => sfx.tick() });
 const modelMenu = new ModelMenu($('model-menu'), {
   anchor: $('btn-model'),
-  onPick: (ref, effort) => {
-    backToInput();
-    pickModel(ref, effort);
+  // stay: the menu stays open (a model's levels are open under its row): no going back to the input yet.
+  // same: nothing to change (the level kept is the one picked): the switch made on the row press is told, then
+  // back to the input. The pick runs before backToInput: moving the focus out closes the menu (onClose)
+  onPick: (ref, effort, { stay = false, same = false } = {}) => {
+    if (!same) pickModel(ref, effort, { stay });
+    else settleEquip();
+    if (!stay) backToInput();
   },
+  // Esc, a press outside, the chip pressed again: the switch made on the row press (if any) is told
+  onClose: () => settleEquip(),
   onManage: () => options.open('models'),
 });
 $('btn-model').addEventListener('click', () => {

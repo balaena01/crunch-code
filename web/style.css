@@ -544,7 +544,6 @@ a.opt-credits-licence, .opt-credits-link { color: var(--cyan); text-decoration: 
 .mm-check { color: var(--mint); font-weight: 700; }
 .mm-name { font-weight: 700; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mm-row small { font: 10px var(--mono); color: var(--dim); white-space: nowrap; }
-.mm-effort { display: flex; align-items: center; gap: 10px; padding: 8px; border-top: 1px dashed var(--line); margin-top: 6px; font-size: 11px; color: var(--lemon); }
 .mm-manage { width: 100%; margin-top: 6px; background: none; border: 1px dashed var(--line); border-radius: 8px; padding: 6px; color: var(--dim); font-size: 11px; }
 .mm-manage:hover { color: var(--ink); border-color: var(--mint); }
 .mb { font-style: normal; font-size: 11px; margin-left: 3px; }
@@ -593,8 +592,17 @@ html.is-mobile .ml-head { min-height: 40px; font-size: 12px; }
 html.is-mobile .ml-search { min-height: 40px; font-size: 16px; } /* 16 px: iPhone does not zoom into the field */
 .ns-add, .ns-back { background: none; border: 2px dashed var(--line); border-radius: 10px; padding: 8px; color: var(--dim); font-size: 12px; }
 .ns-add:hover, .ns-back:hover { border-color: var(--lemon); color: var(--lemon); border-style: solid; }
-.ns-effort { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--lemon); padding: 10px 16px; border-top: 1px dashed var(--line); }
-.ns-effort[hidden] { display: none; }
+/* a model's thinking levels, right under its row (model-list.js effortRow; NEW SESSION and the model menu): one row
+   open at a time; the level chosen is lit, "not set" says the AI's own default is used. The chosen row shows its level
+   beside its badges (.ml-now). The buttons wrap on a narrow screen */
+.ml-eff { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 2px 0 4px 22px; padding: 6px 8px; border-left: 2px solid var(--lemon); font-size: 11px; color: var(--lemon); }
+.ml-eff-label { flex: none; }
+.ml-eff .seg { flex: 0 1 auto; flex-wrap: wrap; max-width: 100%; }
+.ml-eff .seg button:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+.ml-eff-unset { flex-basis: 100%; font-size: 10px; color: var(--dim); }
+.ml-now { color: var(--lemon); font-family: var(--mono); font-size: 10px; margin-right: 4px; }
+html.is-mobile .ml-eff { margin-left: 10px; }
+html.is-mobile .ml-eff .seg button { min-height: 36px; padding: 6px 14px; font-size: 12px; }
 .ns-foot { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-top: 2px solid var(--line); }
 .ns-name { flex: 1; min-width: 0; background: var(--bg2); border: 2px solid var(--line); border-radius: 9px; color: var(--ink); padding: 8px 10px; font: 13px var(--body); outline: none; }
 .ns-name:focus { border-color: var(--lemon); }
@@ -2189,7 +2197,7 @@ html.is-mobile .ns-head { position: sticky; top: 0; z-index: 2; background: var(
 html.is-mobile .ns-sub { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 html.is-mobile .ns-foot { position: sticky; bottom: 0; z-index: 2; background: var(--panel); padding: 8px 12px; }
 html.is-mobile .ns-hint { display: none; }
-html.is-mobile .ns-perm, html.is-mobile .ns-effort { padding: 8px 12px; }
+html.is-mobile .ns-perm { padding: 8px 12px; }
 /* phone: a long celebration title wraps instead of running off both edges of the screen */
 html.is-mobile .banner { white-space: normal; width: max-content; max-width: calc(100vw - 16px); }
 html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: anywhere; }

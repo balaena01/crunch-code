@@ -8,6 +8,8 @@
 //     opened or folded is open when it holds the chosen model (else the first group with a model that can run)
 //   search: the models whose name, id or group has the words, from every group, all open while there are words
 // rowOf(model) makes a row (each list keeps its own row: newsession.js).
+// The thinking level: pressing a model's row chooses it and opens its levels in a row right under it (effortRow,
+// one row open at a time); the level is kept across the change of model by carryEffort.
 import { t } from './i18n.js';
 
 const KEY = 'adhd-herness:modelGroups'; // old app name kept on purpose, like the other keys
@@ -129,4 +131,88 @@ export function mountModelList(box, { models, cur, rowOf, prefix, onEnter = null
   });
   draw();
   return { search, list, redraw: draw };
+}
+
+// ── the thinking level ──
+// the levels, weakest first: "the nearest level" when the new model does not have the one chosen
+const LEVELS = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+// the thinking level to keep when the model changes from `from` to `to` (models: { provider, efforts })
+//   `to` has no levels → null. No level chosen (null: the AI's own default) → null
+//   `to` has the same level by name → that level (the same AI or another one)
+//   the same AI (provider) → the nearest level in `to`'s list, by LEVELS (a tie → the stronger one); a level LEVELS
+//     does not know goes by its place in `from`'s list
+//   another AI without that level → null (its own default)
+export function carryEffort(effort, from, to) {
+  const list = to && Array.isArray(to.efforts) ? to.efforts : null;
+  if (!list || !list.length || !effort) return null;
+  if (list.includes(effort)) return effort;
+  if (!from || from.provider !== to.provider) return null;
+  const rank = LEVELS.indexOf(effort);
+  const known = list.filter((e) => LEVELS.includes(e));
+  if (rank >= 0 && known.length) {
+    let best = null;
+    for (const e of known) {
+      const r = LEVELS.indexOf(e);
+      const d = Math.abs(r - rank);
+      if (!best || d < best.d || (d === best.d && r > best.r)) best = { e, d, r };
+    }
+    return best.e;
+  }
+  const own = Array.isArray(from.efforts) ? from.efforts : [];
+  const i = own.indexOf(effort);
+  if (i < 0) return null;
+  const share = own.length > 1 ? i / (own.length - 1) : 1;
+  return list[Math.round(share * (list.length - 1))];
+}
+
+// a model's levels in a row right under its row. level: the one chosen now (null: none chosen); row: the model's row
+// (↑ goes back to it); onPick(level). Keys: ← → move between the levels, ↑ back to the model's row, ↓ on to the row
+// after, Enter or Space picks the level under the focus
+export function effortRow({ model, level, prefix, row, onPick }) {
+  const box = el('div', `ml-eff ${prefix}-eff`);
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', t('ns.effort.of', { model: model.label }));
+  box.appendChild(el('span', 'ml-eff-label', t('ns.effort')));
+  const seg = el('div', 'seg ml-eff-seg');
+  const buttons = model.efforts.map((e) => {
+    const b = el('button', e === level ? 'on' : '', e);
+    b.type = 'button';
+    b.dataset.effort = e;
+    b.setAttribute('aria-pressed', e === level ? 'true' : 'false');
+    b.addEventListener('click', () => onPick(e));
+    seg.appendChild(b);
+    return b;
+  });
+  box.appendChild(seg);
+  if (!level) box.appendChild(el('small', 'ml-eff-unset', t('ns.effort.unset')));
+  box.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    const i = buttons.indexOf(document.activeElement);
+    let to = null;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') to = buttons[Math.max(0, Math.min(buttons.length - 1, (i < 0 ? 0 : i) + (e.key === 'ArrowRight' ? 1 : -1)))];
+    else if (e.key === 'Home') to = buttons[0];
+    else if (e.key === 'End') to = buttons[buttons.length - 1];
+    else if (e.key === 'ArrowUp') to = row;
+    else if (e.key === 'ArrowDown') {
+      let n = box.nextElementSibling;
+      while (n && !(n.matches('button') && !n.disabled)) n = n.nextElementSibling;
+      to = n || null;
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (to) to.focus();
+  });
+  return box;
+}
+
+// a model's row that has its levels open under it: ↓ goes to the level chosen (else the first one)
+export function intoEfforts(row, e) {
+  if (e.key !== 'ArrowDown' || e.isComposing) return false;
+  const box = row.nextElementSibling;
+  if (!box || !box.classList.contains('ml-eff')) return false;
+  e.preventDefault();
+  e.stopPropagation();
+  (box.querySelector('button.on') || box.querySelector('button')).focus();
+  return true;
 }
