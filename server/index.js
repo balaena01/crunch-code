@@ -33,16 +33,18 @@ import { listFiles, readTextFile } from './scratch-files.js';
 import { TOOL_IMAGE_DIR } from './tool-images.js';
 import { IMAGE_DIR as GROK_IMAGE_DIR } from './harness/grok.js';
 import { CharacterStudio } from './characters/studio.js';
-import { MAX_SHARE_BYTES } from './characters/share.js';
 import { Push } from './push.js';
 import { TailnetGate } from './tailnet.js';
 import { SignIn, whereFrom } from './signin.js';
 import { PagePass, needsPass } from './pass.js';
-import { RUN_ID } from './orchestrator/runlog.js';
 import { Equipments, EQUIP_IMAGE_DIR } from './equipments/index.js';
-import { findEquipment } from './equipments/forge.js';
-import { designEquipment, testEquipment, installEquipment, shareForged, unpackForged, writeForged } from './equipments/smith.js';
 import { skillsRoute } from './skills/api.js';
+// the routes in files of their own (Issue #8): route() calls them with deps (made once, below)
+import { pushRoute } from './routes/push.js';
+import { equipRoute } from './routes/equip.js';
+import { characterRoute } from './routes/characters.js';
+import { orchRoute } from './routes/orch.js';
+import { swarmRoute } from './routes/swarm.js';
 import { SkillScout } from './skills/suggest.js';
 import { SkillSmith } from './skills/smith.js';
 import { Battle } from './battle.js';
@@ -52,7 +54,6 @@ import { sweepLinks } from './skills/links.js';
 import { migrateHome } from './skills/index.js';
 import { kernelSelection, readRelease, fetchKernel, Kernel } from './kernel/index.js';
 import { readKernelStats } from './kernel/stats.js';
-import { startSwarm, getRun as getDemoRun } from './swarm/index.js';
 import { SwarmHost } from './swarm/host.js';
 import { mcpRoute } from './swarm/mcp.js';
 import { GmHost } from './gm/host.js';
@@ -82,37 +83,6 @@ for (const level of ['warn', 'error']) {
       /* printing goes on */
     }
   };
-}
-
-// the Swarm's scripted demo (GUILD → KERNEL: mock agents, every move through the enforced kernel gate;
-// server/swarm/index.js). The real Swarm runs as a session turn (⚔ PARTY → 🐝, server/swarm/host.js)
-//   POST /api/swarm/runs {lang?, speed?} → {id}; 503 without a kernel
-//   GET  /api/swarm/runs/:id/stream?from=N   its events (SSE)
-//   GET  /api/swarm/runs/:id                 how it ended
-async function swarmRoute(req, res, p, m, url) {
-  if (p === '/api/swarm/runs' && m === 'POST') {
-    const body = (await readJson(req).catch(() => null)) || {};
-    const r = await startSwarm({ lang: body.lang, speed: body.speed });
-    if (r.error) throw new HttpError(503, 'swarm: kernel', 'err.swarm.kernel');
-    return sendJson(res, 201, r);
-  }
-  const mm = p.match(/^\/api\/swarm\/runs\/(s[0-9a-f]{6})(\/stream)?$/);
-  const run = mm && getDemoRun(mm[1]);
-  if (!run) return sendJson(res, 404, { error: 'not found' });
-  if (mm[2] && m === 'GET') {
-    sseHead(res);
-    const off = run.subscribe((ev) => {
-      writeSSE(res, ev);
-      if (ev.type === 'swarm.end') res.end();
-    }, Number(url.searchParams.get('from') || 0));
-    req.on('close', off);
-    return;
-  }
-  if (m === 'GET') {
-    const s = run.summary;
-    return sendJson(res, 200, { id: run.id, done: run.done, events: run.events.length, summary: s ? { ...s, log: undefined } : null, log: s ? s.log : null });
-  }
-  return sendJson(res, 405, { error: 'method' });
 }
 
 // GUILD → KERNEL: is there a kernel, which one, what it proves, what it has done (hello is cached a minute)
@@ -646,217 +616,6 @@ async function handleTurn(req, res) {
   }
 }
 
-// /api/characters…: list, create (with its session), settings, reference images, draw-off pick,
-// and studio actions (they run as the character session's turns)
-// phone notifications: the VAPID key for subscribing, the devices, a test, and "I am on screen"
-async function pushRoute(req, res, p, m) {
-  if (p === '/api/push' && m === 'GET') return sendJson(res, 200, { publicKey: push.publicKey, devices: push.devices() });
-  if (p === '/api/push/subscribe' && m === 'POST') {
-    const r = push.subscribe({ ...(await readJson(req, 16 * 1024)), lang: reqLang(req) });
-    return r.error ? sendJson(res, 400, { error: msg(reqLang(req), `err.push.${r.error}`) }) : sendJson(res, 201, { id: r.id, devices: push.devices() });
-  }
-  if (p === '/api/push/test' && m === 'POST') {
-    const { id } = await readJson(req, 4096);
-    const results = await push.notify('test', (lang) => ({ title: msg(lang, 'push.test.title'), body: msg(lang, 'push.test.body'), tag: 'test', url: '/' }), { only: id ? String(id) : null, force: true });
-    return sendJson(res, 200, { results });
-  }
-  if (p === '/api/push/presence' && m === 'POST') {
-    const { id, visible } = await readJson(req, 4096);
-    push.presence(String(id || ''), !!visible);
-    return sendJson(res, 200, { ok: true });
-  }
-  const pm = p.match(/^\/api\/push\/([0-9a-f]{16})$/);
-  if (pm && m === 'PATCH') return push.update(pm[1], await readJson(req, 4096)) ? sendJson(res, 200, { devices: push.devices() }) : sendJson(res, 404, { error: 'not found' });
-  if (pm && m === 'DELETE') return push.remove(pm[1]) ? sendJson(res, 200, { devices: push.devices() }) : sendJson(res, 404, { error: 'not found' });
-  return sendJson(res, 404, { error: 'not found' });
-}
-
-// ── equipment: install (after a preview the user confirms), take off, variables, tool list, share file ──
-async function equipRoute(req, res, url, p, m) {
-  try {
-    if (p === '/api/equipments' && m === 'GET') return sendJson(res, 200, { equipments: equipments.list(), running: equipments.pool.status(), max: equipments.pool.max });
-    // a share file of a forged equipment carries its design: the confirmation gets the whole server file
-    const forged = (text) => {
-      try {
-        return unpackForged(text);
-      } catch (e) {
-        throw new HttpError(400, e.message, e.key);
-      }
-    };
-    if (p === '/api/equipments/preview' && m === 'POST') {
-      const body = await readJson(req, 4 * 1024 * 1024);
-      const fx = forged(body.text);
-      const items = equipments.preview(fx ? fx.text : body.text, { name: body.name });
-      if (fx) items[0] = { ...items[0], forged: true, code: fx.code, tools: fx.spec.tools.map((x) => ({ name: x.name, description: x.description, readOnly: x.readOnly })) };
-      return sendJson(res, 200, { items });
-    }
-    // the forge: a model looks up an existing MCP server by name and proposes its config (nothing is installed)
-    const forgeModel = (body) => {
-      let ses = null;
-      try {
-        ses = body.sessionId ? store.get(String(body.sessionId)) : null;
-      } catch {
-        ses = null;
-      }
-      const model = settings.resolve((body.modelRef && String(body.modelRef)) || (ses && ses.modelRef) || settings.defaultModel || '');
-      if (!model || !model.ready) throw new HttpError(400, 'no ready model', 'err.forge.model');
-      return { model, ses };
-    };
-    // the forge, "make new": a model designs a small MCP server; the app assembles it, tests it when the user
-    // presses test, and installs it (server/equipments/smith.js)
-    if (p === '/api/equipments/forge/design' && m === 'POST') {
-      const body = await readJson(req, 512 * 1024);
-      const { model, ses } = forgeModel(body);
-      const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), 4 * 60 * 1000);
-      res.on('close', () => {
-        if (!res.writableEnded) ac.abort();
-      });
-      try {
-        const r = await designEquipment({ want: body.want, previous: body.previous || null, fix: body.fix || '', results: body.results || null, model, harnesses, workspace: (ses && ses.workspace) || settings.lastWorkspace || DEFAULT_WORKSPACE, signal: ac.signal, lang: reqLang(req) });
-        if (r.error) throw new HttpError(r.error === 'err.forge.want' ? 400 : 502, r.error, r.error, r.vars);
-        return sendJson(res, 200, r);
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    if (p === '/api/equipments/forge/test' && m === 'POST') {
-      const body = await readJson(req, 512 * 1024);
-      return sendJson(res, 200, await testEquipment({ spec: body.spec, values: body.values || {} }));
-    }
-    if (p === '/api/equipments/forge/install' && m === 'POST') {
-      const body = await readJson(req, 512 * 1024);
-      const ids = installEquipment({ spec: body.spec, equipments, replace: body.replace === true });
-      const values = Object.fromEntries(Object.entries(body.values || {}).filter(([, v]) => typeof v === 'string' && v));
-      if (Object.keys(values).length) equipments.setEnv(ids[0], values);
-      return sendJson(res, 201, { ids, equipments: equipments.list() });
-    }
-    if (p === '/api/equipments/find' && m === 'POST') {
-      const body = await readJson(req, 64 * 1024);
-      const { model, ses } = forgeModel(body);
-      const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), 3 * 60 * 1000);
-      res.on('close', () => {
-        if (!res.writableEnded) ac.abort();
-      });
-      try {
-        const r = await findEquipment({ query: body.query, model, harnesses, workspace: (ses && ses.workspace) || settings.lastWorkspace || DEFAULT_WORKSPACE, signal: ac.signal, lang: reqLang(req) });
-        if (r.error) throw new HttpError(r.error === 'err.forge.query' ? 400 : 502, r.error, r.error, r.vars);
-        const lang = reqLang(req);
-        return sendJson(res, 200, { ...r, proposals: r.proposals.map((x) => (x.error ? { ...x, error: msg(lang, x.error, x.vars || {}) } : x)) });
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    if (p === '/api/equipments' && m === 'POST') {
-      const body = await readJson(req, 4 * 1024 * 1024);
-      const fx = forged(body.text);
-      const ids = equipments.install(fx ? fx.text : body.text, { replace: body.replace === true, name: body.name });
-      if (fx) writeForged(fx.spec);
-      return sendJson(res, 201, { ids, equipments: equipments.list() });
-    }
-    const em = p.match(/^\/api\/equipments\/([a-z0-9][a-z0-9-]{0,31})(?:\/(env|default|check|export|cards\/[\w-]{1,60}\.png))?$/);
-    if (!em) return sendJson(res, 404, { error: 'not found' });
-    const [, id, sub] = em;
-    if (!sub && m === 'DELETE') {
-      equipments.remove(id);
-      return sendJson(res, 200, { equipments: equipments.list() });
-    }
-    if (sub === 'env' && m === 'PUT') {
-      equipments.setEnv(id, (await readJson(req, 64 * 1024)).values || {});
-      return sendJson(res, 200, { equipment: equipments.summary(id) });
-    }
-    if (sub === 'default' && m === 'PUT') {
-      equipments.setDefault(id, (await readJson(req, 4096)).on === true);
-      return sendJson(res, 200, { equipment: equipments.summary(id) });
-    }
-    if (sub === 'check' && m === 'POST') {
-      // start the server (if needed) and read its tools: the way to test an install and its variables
-      try {
-        await equipments.refreshTools(id, { workspace: settings.lastWorkspace });
-      } catch (e) {
-        if (e.status) throw e;
-        return sendJson(res, 502, { error: String(e.message || e).slice(0, 400), equipment: equipments.summary(id) });
-      }
-      return sendJson(res, 200, { equipment: equipments.summary(id) });
-    }
-    if (sub === 'export' && m === 'GET') {
-      res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Disposition': `attachment; filename="${id}.crunch-equipment.json"`, 'Cache-Control': 'no-store' });
-      return res.end(JSON.stringify(shareForged(equipments.exportShare(id)), null, 2));
-    }
-    if (sub && sub.startsWith('cards/') && m === 'GET') {
-      const file = equipments.artFile(id, sub.slice(6));
-      if (!file) return sendJson(res, 404, { error: 'not found' });
-      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
-      return fs.createReadStream(file).pipe(res);
-    }
-    return sendJson(res, 405, { error: 'method not allowed' });
-  } catch (e) {
-    throw e instanceof HttpError ? e : e && e.status ? new HttpError(e.status, e.message, e.key, e.vars) : e;
-  }
-}
-
-async function characterRoute(req, res, url, p, m) {
-  if (p === '/api/characters' && m === 'GET') return sendJson(res, 200, { characters: studio.list(), backends: studio.backends() });
-  if (p === '/api/characters' && m === 'POST') {
-    const body = await readJson(req, 64 * 1024);
-    const id = studio.create(body);
-    const w = studio.where(id);
-    const s = store.createCharacterSession({ characterId: id, dir: w.dir, title: studio.summary(id).name });
-    studio.attachSession(id, s.id);
-    return sendJson(res, 201, { character: studio.detail(id), session: store.meta(s) });
-  }
-  // a character someone shared (one .crunch-character.json file) → a new character of your own
-  if (p === '/api/characters/import' && m === 'POST') {
-    const id = studio.importShare(await readJson(req, MAX_SHARE_BYTES));
-    return sendJson(res, 201, { character: studio.summary(id) });
-  }
-  const cm = p.match(/^\/api\/characters\/([a-z0-9-]{1,40})(?:\/(refs|adopt|run|session|export))?$/);
-  if (!cm) return sendJson(res, 404, { error: 'not found' });
-  const [, id, sub] = cm;
-  if (!sub && m === 'GET') return sendJson(res, 200, studio.detail(id));
-  if (!sub && m === 'PATCH') {
-    studio.patch(id, await readJson(req, 256 * 1024));
-    return sendJson(res, 200, studio.detail(id));
-  }
-  if (sub === 'refs' && m === 'POST') {
-    studio.addRef(id, await readJson(req, 12 * 1024 * 1024));
-    return sendJson(res, 200, studio.detail(id));
-  }
-  if (sub === 'refs' && m === 'DELETE') {
-    studio.removeRef(id, String(url.searchParams.get('ref') || ''));
-    return sendJson(res, 200, studio.detail(id));
-  }
-  if (sub === 'export' && m === 'GET') {
-    const { name, body } = studio.shareFile(id, { full: url.searchParams.get('full') === '1' });
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-    return res.end(JSON.stringify(body));
-  }
-  if (sub === 'adopt' && m === 'POST') {
-    studio.adopt(id, String((await readJson(req, 4096)).backend || ''));
-    return sendJson(res, 200, studio.detail(id));
-  }
-  // the character's session (made again if it was deleted)
-  const sessionOf = () => {
-    const w = studio.must(id, { writable: true });
-    const sid = studio.summary(id).sessionId;
-    const known = sid && store.sessions.get(sid);
-    if (known && known.kind === 'character' && known.character === id) return known; // a copied folder may name another character's session
-    const s = store.createCharacterSession({ characterId: id, dir: w.dir, title: studio.summary(id).name });
-    studio.attachSession(id, s.id);
-    return s;
-  };
-  if (sub === 'session' && m === 'POST') return sendJson(res, 200, { session: store.meta(sessionOf()) });
-  if (sub === 'run' && m === 'POST') {
-    const body = await readJson(req, 64 * 1024);
-    const s = sessionOf();
-    const label = `🎨 ${String(body.action || '').toUpperCase()}${Array.isArray(body.assets) && body.assets.length ? ` · ${body.assets.join(', ')}` : ''}${body.note ? ` · ${String(body.note).slice(0, 80)}` : ''}`;
-    const r = store.startTurn(s.id, { content: label, display: { text: label }, character: body }, { uiLang: reqLang(req) });
-    return sendJson(res, 202, { ...r, sessionId: s.id });
-  }
-  return sendJson(res, 405, { error: 'method not allowed' });
-}
-
 // A served file's ETag: a hash of its bytes, kept per path with its size and the time it was changed, and made again
 // when either of them changes. The page asks again every time (Cache-Control: no-cache, as before); when its copy is
 // the same (If-None-Match), the answer is 304 with no body, else 200 with the file. The same bytes keep the same tag
@@ -964,77 +723,8 @@ const publicSettings = (req) => {
   return { ...pub, models: localModels(pub.models || [], reqLang(req)), sessionsDir: SESSIONS_DIR };
 };
 
-// ── orchestrator settings / stats / runs ────────────────────────────────
-async function orchRoute(req, res, url, p, m) {
-  const o = orchestrator;
-  const lang = reqLang(req);
-  const sub = p.slice('/api/orchestrator/'.length);
-  const body = () => readJson(req, 512 * 1024);
-  if (sub === 'catalog' && m === 'GET') return sendJson(res, 200, { types: o.store.catalog });
-  if (sub === 'catalog' && m === 'PUT') {
-    const b = await body();
-    const custom = wrap(() => o.store.setCustomTypes(b.custom));
-    return sendJson(res, 200, { custom, types: o.store.catalog });
-  }
-  if (sub === 'config' && m === 'GET') return sendJson(res, 200, o.store.config);
-  if (sub === 'backstage' && m === 'GET') return sendJson(res, 200, backstageView(lang));
-  if (sub === 'config' && m === 'PUT') {
-    const b = await body();
-    return sendJson(res, 200, wrap(() => o.store.setConfig(b)));
-  }
-  if (sub === 'profiles' && m === 'GET') return sendJson(res, 200, o.store.profiles);
-  if (sub === 'profiles' && m === 'PUT') {
-    const b = await body();
-    return sendJson(res, 200, wrap(() => o.store.setProfiles(b)));
-  }
-  if (sub === 'policy' && m === 'GET') return sendJson(res, 200, o.syncBench());
-  if (sub === 'policy' && m === 'PUT') {
-    const b = await body();
-    return sendJson(res, 200, wrap(() => o.setPolicy(b)));
-  }
-  if (sub === 'workflows' && m === 'GET') {
-    const ws = url.searchParams.get('workspace');
-    return sendJson(res, 200, { workflows: o.store.workflows(ws ? path.resolve(ws) : null) });
-  }
-  // POST workflows/preview {workflow, objective} → { tasks, total, maxTasks }: what a RAID makes of it (GUILD → WORKFLOWS)
-  if (sub === 'workflows/preview' && m === 'POST') {
-    const b = await body();
-    return sendJson(res, 200, wrap(() => o.store.previewWorkflow(b && b.workflow, b && b.objective)));
-  }
-  // PUT / DELETE workflows/:id; a "project:<id>" one is the file in the repository of ?workspace= (the session's folder)
-  const wm = sub.match(/^workflows\/([^/]{1,60})$/);
-  const wfWs = url.searchParams.get('workspace');
-  if (wm && m === 'PUT') {
-    const b = await body();
-    return sendJson(res, 200, wrap(() => o.store.setWorkflow(decodeURIComponent(wm[1]), b, { workspace: wfWs ? path.resolve(wfWs) : null })));
-  }
-  if (wm && m === 'DELETE') {
-    const gone = wrap(() => o.store.removeWorkflow(decodeURIComponent(wm[1]), { workspace: wfWs ? path.resolve(wfWs) : null }));
-    return sendJson(res, gone ? 200 : 404, gone ? { ok: true } : { error: msg(lang, 'err.orch.workflowUnknown', { id: wm[1] }) });
-  }
-  if (sub === 'roster' && m === 'GET') {
-    const sid = url.searchParams.get('session');
-    const s = sid && store.sessions.get(sid);
-    return sendJson(res, 200, o.roster({ sessionModelRef: s ? s.modelRef : settings.defaultModel, lang }));
-  }
-  if (sub === 'stats' && m === 'GET') return sendJson(res, 200, o.stats.view());
-  if (sub === 'stats' && m === 'DELETE') {
-    o.stats.reset(url.searchParams.get('modelRef') || null);
-    return sendJson(res, 200, o.stats.view());
-  }
-  const rm = sub.match(/^runs\/(r[0-9a-f]{6})(?:\/dispatches\/([a-z]\d{1,4}))?$/);
-  if (rm && m === 'GET' && RUN_ID.test(rm[1])) {
-    if (rm[2]) {
-      const d = o.dispatchEvents(rm[1], rm[2]);
-      if (!d) throw httpError(404, 'err.orch.dispatchUnknown');
-      return sendJson(res, 200, d);
-    }
-    const rec = o.runRecord(rm[1]);
-    if (!rec) throw httpError(404, 'err.orch.runUnknown');
-    return sendJson(res, 200, rec);
-  }
-  return sendJson(res, 404, { error: 'unknown endpoint' });
-}
+// what the route files (server/routes/, Issue #8) take from here, made once; each route takes the names it uses
+const deps = { store, settings, harnesses, orchestrator, studio, equipments, push, MIME, readJson, sendJson, wrap, backstageView };
 
 async function route(req, res, url) {
   const p = url.pathname;
@@ -1158,7 +848,7 @@ async function route(req, res, url) {
   if (p === '/api/instructions' && m === 'PUT') return sendJson(res, 200, writeGlobalInstructions((await readJson(req, 256 * 1024)).text));
   if (p === '/api/fs' && m === 'GET') return sendJson(res, 200, wrap(() => listDirs(url.searchParams.get('path') || '')));
   // ── approvals / turns / sessions ──
-  if (p.startsWith('/api/push')) return pushRoute(req, res, p, m);
+  if (p.startsWith('/api/push')) return pushRoute(req, res, p, m, deps);
   if (p === '/api/approval' && m === 'POST') {
     const { id, decision, from } = await readJson(req, 64 * 1024);
     // from: 'card' = the card of another session or the BOSS QUEUE: allow / deny only, not high risk, not a warning
@@ -1236,7 +926,7 @@ async function route(req, res, url) {
     const s = wrap(() => store.create({ title: body.title, workspace: body.workspace, modelRef: body.modelRef, effort: body.effort, permission: body.permission, orch: body.orch }));
     return sendJson(res, 201, store.meta(s));
   }
-  if (p.startsWith('/api/orchestrator/')) return orchRoute(req, res, url, p, m);
+  if (p.startsWith('/api/orchestrator/')) return orchRoute(req, res, url, p, m, deps);
   // ── a session's RAID: snapshot, party gate, task cancel, live worker transcripts ──
   const om = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/orch(?:\/(party|tasks\/(t\d{1,3})\/cancel|dispatches\/([a-z]\d{1,4})\/stream))?$/);
   if (om) {
@@ -1320,8 +1010,8 @@ async function route(req, res, url) {
     return sendJson(res, r.status || 200, r.status ? { error: r.error } : r);
   }
   // ── characters: the studio (GUILD → CHARACTERS) ──
-  if (p.startsWith('/api/characters')) return characterRoute(req, res, url, p, m);
-  if (p === '/api/equipments' || p.startsWith('/api/equipments/')) return equipRoute(req, res, url, p, m);
+  if (p.startsWith('/api/characters')) return characterRoute(req, res, url, p, m, deps);
+  if (p === '/api/equipments' || p.startsWith('/api/equipments/')) return equipRoute(req, res, url, p, m, deps);
   // the skills (GUILD → SKILLS, server/skills/api.js)
   if (p === '/api/skills' || p.startsWith('/api/skills/')) return skillsRoute(req, res, url, p, m, { store, harnesses, scout, smith, readJson, sendJson });
   if (p === '/api/kernel' && m === 'GET') return sendJson(res, 200, await kernelInfo());
@@ -1405,7 +1095,7 @@ async function route(req, res, url) {
   }
   if (spm && spm[2] && m === 'POST') return sendJson(res, 200, await swarms.restoreSavePoint(spm[1]));
   if (spm && !spm[2] && m === 'DELETE') return sendJson(res, 200, swarms.removeSavePoint(spm[1]));
-  if (p === '/api/swarm/runs' || p.startsWith('/api/swarm/runs/')) return swarmRoute(req, res, p, m, url);
+  if (p === '/api/swarm/runs' || p.startsWith('/api/swarm/runs/')) return swarmRoute(req, res, p, m, url, deps);
   // ── a picture for the LOG: only image files in the session's own folders (server/media.js) ──
   const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/file$/);
   if (fm && (m === 'GET' || m === 'HEAD')) {
