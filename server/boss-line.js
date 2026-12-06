@@ -36,7 +36,9 @@ export function redactSecrets(cmd) {
     .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '[secret]')
     .replace(/\bxox[abpr]-[A-Za-z0-9-]{10,}/g, '[secret]')
     .replace(/\bAKIA[0-9A-Z]{16}\b/g, '[secret]')
-    .replace(/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [secret]')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [secret]')
+    // "token <value>" only when the value has a digit: prose such as "two token sequences" stays (a skill's text was refused for it)
+    .replace(/\b(token)\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [secret]')
     .replace(/\b([A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD)[A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S+)/gi, '$1=[secret]')
     .replace(/(--?(?:token|api-?key|key|secret|password|passwd|pass|auth)(?:=|\s+))("[^"]*"|'[^']*'|\S+)/gi, '$1[secret]');
 }

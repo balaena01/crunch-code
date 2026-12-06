@@ -49,6 +49,9 @@ export async function backstageUnitChecks({ check, sleep }) {
   const red = bl.redactSecrets(`curl -H "Authorization: Bearer abcdefgh12345678" https://x && OPENAI_API_KEY=${fakeOpenAi} node a.js --password hunter2 --token=${fakeGitHub}`);
   // nothing of them stays, not even their first letters (sk-abcdef…, the GitHub prefix)
   check(!['abcdefgh1234', fakeOpenAi.slice(0, 9), 'hunter2', fakeGitHub.slice(0, 4)].some((s) => red.includes(s)) && /Bearer \[secret\]/.test(red) && /OPENAI_API_KEY=\[secret\]/.test(red) && /--password \[secret\]/.test(red) && /^curl -H/.test(red) && bl.redactSecrets('npm test') === 'npm test', `keys and tokens become [secret] (${red})`);
+  // "token" in prose stays; a token value after it (with a digit) does not
+  const prose = 'compare two token sequences, token by token';
+  check(bl.redactSecrets(prose) === prose && bl.redactSecrets('echo token abcd1234efgh') === 'echo token [secret]', `"token <word>" is a secret only with a digit (${bl.redactSecrets('token abcd1234efgh')})`);
 
   // a line from the mock, then the same command again without a call; a broken answer; a BOSS answered first
   b.clearSpeeds();
