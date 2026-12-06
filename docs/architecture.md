@@ -33,10 +33,13 @@ web/
   js/sessions.js    セッションタブ（左端に GameMaster のタブ）、SESSION SELECT、全セッションの状態フィード
   js/gm.js          GameMaster の始め方・メニュー・子の行（kidsLine）・道具の行の短い文（gmToolLabel）
   js/settings.js    OPTIONS 画面（MODELS / FOLDERS など。SOUND に音の状態と試し鳴らし、DATA に USAGE の自動記録、一番下に CREDITS）
-  js/guild.js       GUILD HALL（オーケストレーターのギルド: HEROES・CHARACTERS・PROFILES・POLICY・TASK TYPES・SETTINGS など。EQUIPMENTS・SKILLS・KERNEL は equipments.js・skills.js・relics.js）。タブのファイルのメソッドを、最後の mixin で Guild に足す
+  js/guild.js       GUILD HALL（オーケストレーターのギルド）の枠: 画面の枠とタブ・読み込み（need・show・render の振り分け）・共有のデータ（types・models・savedBench など）・下書きと保存の帯・部品（input・seg・stepper・armButton など）・デモのデータ。タブのファイル（guild-*.js）のメソッドを、最後の mixin で Guild に足す。EQUIPMENTS・SKILLS・KERNEL は equipments.js・skills.js・relics.js
   js/guild-workflows.js  GUILD → WORKFLOWS（RAID の型の一覧・フォームと JSON の編集・保存前の検査 checkWorkflow・下見・保存と削除）。WORKFLOWS だけが使う定数（WORKFLOW_ID・KEY_ID・PHASE_COLORS）もここ（Issue #8 で分けた）
   js/guild-common.js  GUILD の定数と小さな部品（h・select・row・field・iconBtn・typeLabel・ベンチの関数など）。guild.js とタブのファイルが import する。タブのファイルは guild.js を import しない（Issue #8 で分けた）
   js/guild-heroes.js  GUILD → HEROES と CHARACTERS（キャラの一覧・書き出し・取り込み、RAID での配役、ヒーローのカード・詳しい画面、すぐのベンチ、戦績のリセット）（Issue #8 で分けた）
+  js/guild-profiles.js  GUILD → PROFILES と POLICY（名前つきの作業役: モデル・effort・権限・得意な種類・装備・役割の文、既定の ★。種類ごとの選び方・優先・試す割合・ベンチ）（Issue #8 で分けた）
+  js/guild-types.js GUILD → TASK TYPES（組み込みの種類と自分の種類: 名前・アイコン・色・書くか読むか・段・役割の文）（Issue #8 で分けた）
+  js/guild-settings.js  GUILD → SETTINGS（裏方のモデルと仕事ごとの選び方、RAID の権限・上限・時間切れ・プロバイダの上限・レビュアー・マージ・カーネル、Swarm と SAVE POINT、演出）（Issue #8 で分けた）
   js/sponsors.js    GitHub Sponsors の名前（sponsors.json をこのサーバーから 1 回読む。GitHub には聞かない。ユーザー名の形だけを残す）。credits は OPTIONS → CREDITS、arena は ARENA の RAID のモンスターとワークフローの BOSS の名前（1 回のバトルで 1 人 1 回、順番はバトルごと）
   sponsors.json     その一覧（credits・arena・exclude のハッシュ）。scripts/sponsors.mjs が gh で作り直す（docs/website.md「アプリに出す支援者の名前」）
   js/newsession.js  NEW SESSION（フォルダ + モデル）、フォルダブラウザ、入力欄の下のモデルメニュー
