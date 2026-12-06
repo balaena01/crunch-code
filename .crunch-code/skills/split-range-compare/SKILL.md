@@ -1,6 +1,6 @@
 ---
 name: split-range-compare
-description: 大きい JS ファイル（web/js/arena.js など）を分けた1段を確かめる。scripts/range-compare.mjs は、移した行の範囲を元のファイルの行と1行ずつ比べ、範囲ごとに違う行の数・差の行・CR/LF の数・\u と //u の行を出す（--ignore-export で、頭の export だけの違いは数えない）。scripts/stage-check.mjs は、分割前と分割後のコピーで split-check --moved（HEAD と分割前のリビジョン）、未使用 import と再エクスポートの数、simulate --coverage と i18n-check の件数、モジュールの深さとファイル数を1つの表にする。scripts/lp-load.mjs は、2つのコピーの読み込み時間を HTTP/1.1 と HTTP/2 で測る。分けた段の終わりに、PowerShell のループや使い捨てのスクリプトを毎回組まずに使う。読むだけで、リポジトリのファイルは変えない。
+description: 大きい JS ファイル（web/js/arena.js など）を分けた1段を確かめる。scripts/range-compare.mjs は、移した行の範囲を元のファイルの行と1行ずつ比べ、範囲ごとに違う行の数・差の行・CR/LF の数・\u と //u の行を出す（--ignore-export で、頭の export だけの違いは数えない）。scripts/line-map.mjs は、元のファイルの移した行の範囲（例 4534-4852）を移し先のファイルの行に1行ずつ対応づけ、元の範囲ごとに移し先の範囲（boss-ui.js:a-b <- 元の範囲）を出し、移し先だけの export を export added と印を付け、対応しない行を行番号つきで出して止める。scripts/stage-check.mjs は、分割前と分割後のコピーで split-check --moved（HEAD と分割前のリビジョン）、未使用 import と再エクスポートの数、simulate --coverage と i18n-check の件数、モジュールの深さとファイル数を1つの表にする。scripts/lp-load.mjs は、2つのコピーの読み込み時間を HTTP/1.1 と HTTP/2 で測る。分けた段の終わりに、PowerShell のループや使い捨てのスクリプトを毎回組まずに使う。読むだけで、リポジトリのファイルは変えない。
 metadata:
   crunch-icon: "🔍"
 ---
@@ -8,6 +8,31 @@ metadata:
 # 分けた1段を、行の範囲と段全体で確かめる
 
 読むだけの確認です。差や FAIL が見つかっても、ここでは直しません。計画の決まりは docs/internal/split-plan.md（2-3 節の「1 つの段の決まり」と 8 節の測り方）にあります。
+
+## A0. 元の範囲が移し先のどこに行ったかを出す（line-map）
+
+移し先の行番号が分からないとき、移すときに順番を入れ替えたとき、関数の中に入れて字下げが変わったときに、range-compare の前に使う。line-map.mjs を何度も流し直したり、export の追加を手で数えたりしない。
+
+1. 元のファイルの移した行の範囲と、移し先のファイルを決める。
+   - 範囲は元のファイルの行番号（例 `4534-4852`）。複数あれば `--range` を並べる。
+   - 移し先は作業ツリーのファイル。行の一部だけなら `web/js/boss-ui.js:30-336` の形。
+   - 元のファイルに残した行（呼び出しの行など）も対応させたいときは、元のファイルも `--to web/js/main.js:4260-4310` のように範囲を絞って足す。ファイル全体を渡すと「範囲の外」の行がたくさん出る。
+2. リポジトリのフォルダで流す。元のファイルがもう行を失っているときは `--rev HEAD`。
+
+   ```
+   node scripts/line-map.mjs --src web/js/main.js --rev HEAD \
+     --range 5176-5505 --to web/js/boss-ui.js --ignore-indent
+   ```
+
+   - `--ignore-indent`: 行頭の空白を無視して比べる。コードを関数（`initBossUi()` など）の中に入れた段で付ける。字下げが変わった行は `indent changed` の数に出る。
+   - 行は CR と行末の空白を除いて比べる。頭に `export `（`export default` は別）が付いただけの行は同じ行として対応させる。
+3. 出力を読む。
+   - `range a-b: N lines, M mapped, K unmatched`: 元の範囲ごとの行の数。
+   - `<移し先>:c-d <- e-f`: 移し先の c〜d 行目が、元の e〜f 行目と対応する。元の行の順に並ぶ。`export added: 110,112` は、頭に `export ` が付いた移し先の行。
+   - `UNMATCHED source lines`: 移し先に対応する行が無い元の行。`s:<行>` の下の `changed? <移し先>:<行>` は、同じ位置にある移し先の行（移すときに書き換えた行。例 `const x = …` → `x = …`）。
+   - `target lines not from the ranges`: 元の範囲から来ていない移し先の行（import・コメント・空行・`export added`・`changed?`・other の数）。`export added (line only in the target)` は移し先だけにある export の行。`in the source outside the ranges` が出たら、範囲の取り違えを疑う。
+   - `for range-compare.mjs`: そのまま A の range-compare に渡せる `--pair`。字下げが変わった範囲は range-compare では全部の行が違うと出るので、ここには出さない（数だけ出る）。
+4. 終了コード 1（`FAIL: N non-blank source line(s) have no target line`）なら、UNMATCHED の行番号と `changed?` の行をそのまま報告して止める。直さない。対応しない空行は数えない（`blank unmatched` に出るだけ）。
 
 ## A. 行の範囲を元ファイルと1行ずつ比べる（range-compare）
 
