@@ -1674,9 +1674,18 @@ export class PartySelect {
   launch() {
     this.busy = false;
     this.done = true;
+    // the server's orch.party.resolved came before the answer to START and closed the card (resolved → close): the RAID
+    // has started all the same, so its sound and main.js's banner and QUEST line (onStarted) still come; only the card's
+    // own launch (its flash, the bursts, closing it later) is skipped, there is no card any more
+    const card = this.root.querySelector('.ps-card');
+    if (!card) {
+      if (this.sfx) this.sfx.cardSlam(3);
+      if (this.onStarted) this.onStarted({ tasks: this.tasks.length, demo: this.demo });
+      return;
+    }
     this.launching = true;
     // the party charges out: every slot flashes, the screen lifts away; main.js shows the banner
-    this.root.querySelector('.ps-card').classList.add('launch');
+    card.classList.add('launch');
     if (this.sfx) this.sfx.cardSlam(3);
     if (this.fx) {
       const zones = [...this.root.querySelectorAll('.ps-drop')];
