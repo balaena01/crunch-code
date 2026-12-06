@@ -15,11 +15,11 @@ GameMaster is a session that creates other sessions, sends them instructions, wa
 
 ## What it can do
 
-GameMaster has the 36 tools below (the 6 for the character studio are under "Character studio" below).
+GameMaster has the 39 tools below (the 6 for the character studio are under "Character studio" below).
 
 | Kind | Tools | Permission |
 |---|---|---|
-| Read | `sessions_list` (the list, with each session's PARTY lever), `session_read` (the report of recent turns), `boss_list` and `boss_detail` (BOSSes, warnings and cards that wait), `always_list` (the ALWAYS list), `usage_read` (USAGE), `models_list` (the list of models), `folder_read` (the list of files in your folders, and text files), `files_changed` (files not committed yet, and the sessions that changed them), `commit_plan` (makes patches that split the commits; your folder is not changed), `workflows_list` (the workflows a PARTY can use), `party_read` (a running RAID's or Swarm's progress), `ci_watch` (watch a commit's CI; see "CI after a push" below), `todo_list`, `todo_add` and `todo_update` (read, write and change the TODO; not asked, as it is a note on your screen) | Not asked |
+| Read | `sessions_list` (the list, with each session's PARTY lever), `session_read` (the report of recent turns), `boss_list` and `boss_detail` (BOSSes, warnings and cards that wait), `always_list` (the ALWAYS list), `usage_read` (USAGE), `models_list` (the list of models), `folder_read` (the list of files in your folders, and text files), `files_changed` (files not committed yet, and the sessions that changed them), `commit_plan` (makes patches that split the commits; your folder is not changed), `workflows_list` (the workflows a PARTY can use), `party_read` (a running RAID's or Swarm's progress), `ci_watch` (watch a commit's CI; see "CI after a push" below), `todo_list`, `todo_add` and `todo_update` (read, write and change the TODO; not asked, as it is a note on your screen), `timer_add`, `timer_list` and `timer_remove` (set a time, read the schedule, take one off; see "Scheduled (timers)" below; not asked, as it is a note on your screen) | Not asked |
 | Act | `session_create` (create), `session_send` (send an instruction; also as a PARTY in DRAFT or MANUAL), `session_tell` (tell a running turn), `session_stop` (stop), `session_rename` (rename), `session_archive` (close and restore), `session_set` (model, thinking level, permission mode), `session_watch` (watch and stop watching), `always_revoke` (take back an ALWAYS), `boss_note` (write its reading, 1–3 lines, on the card of something that waits) | Not asked in "Auto edit" and Full access (treated like editing a file) |
 | Dangerous | `session_delete` (delete; several at once with `ids`), `server_restart` (restart the Crunch Code server), `folder_add` (register one of your folders), `party_cancel_task` (stop one RAID task), creating a session in Full access, putting a session in Full access, sending an instruction as a PARTY in AUTO or SWARM, the character studio's `full` (and an action that draws 5 pictures or more at once) | Asked every time, in every mode (except creating a session or putting one in Full access while GameMaster itself is in Full access: see "GameMaster in Full access" below). Deleting and the two Full access tools also offer ALL (allow all in this prompt) |
 
@@ -42,7 +42,9 @@ GameMaster has the 36 tools below (the 6 for the character studio are under "Cha
 - **The done mark "(done)"**: when a TODO item is ticked (by GameMaster's `todo_update` with `done: true`, or by your tick), the server puts a mark at the end of the name of the session tied to it. For example "Check the release (done)".
   - The mark is "(done)" in English and "(済)" in Japanese. The language is that of the screen of your last action toward GameMaster (sending it a prompt, ticking its TODO). It is kept in GameMaster's data (`gm.json`); a turn its notices start does not change it.
   - No mark: while another item tied to the same session is still open, or when the name already has a mark ("(done)", "(済)", and the older "（済み）" and "(済み)" count too; never two).
-  - Unticked (`done: false`): the mark comes off.
+  - No mark (another work): when the session was sent another work under a new title after the item was tied. The item keeps the title it was tied under; when the title now is another one, no mark (ticking an earlier work's item puts no "(done)" on the new work's title). An item made by an earlier version (no title kept) gets the mark as before.
+  - When an open item is newly tied to the session (`session` of `todo_add` or of `todo_update`), its mark comes off (work is left there).
+  - Unticked (`done: false`): the mark comes off, for the same work only (the title it was tied under is the title now).
   - A long name is cut with "…" so the mark still shows (names are up to 40 characters).
   - A new task to that session needs a `title`, so the mark goes with the new name.
   - GameMaster does not add the mark itself (its rules tell it). So that the mark goes on the right session, it ties the item to the session it gave the work to.
@@ -277,7 +279,30 @@ On GameMaster's page, the right column's QUEST LOG gets the tabs "TODO | LOG". T
   - `todo_update`: `{ id, done?, working?, session?, text?, remove? }`: done (`done: true`), undo (`false`), working (`working: true`), back from working (`working: false`), tie the session doing it (`session: "#34"`), new text, remove (`remove: true`). GameMaster sees items you tick on the page as done.
 - **Where it is kept**: one file, `gm-todo.json` in the data folder (beside `gm.json`). Not in GameMaster's own folder (so that its file tools cannot rewrite it directly: only its tools and your page change it). It stays after a server restart. Up to 100 items (past that, the oldest done ones go first).
 - **One list**: its rules say "what is put off and questions to you go in the TODO; `notes.md` is the history". When its conversation starts anew (the earlier one handed over), the TODO's open items go into the first text too.
-- The page uses `PATCH /api/gm/todo/:id` (`{ done }`) and `DELETE /api/gm/todo/:id`. A change reaches every open page with GameMaster's session.
+- The page uses `PATCH /api/gm/todo/:id` (`{ done }`, `{ at }`) and `DELETE /api/gm/todo/:id`. A change reaches every open page with GameMaster's session.
+
+## Scheduled (timers)
+
+GameMaster puts a time on what it will check later, and wakes at that time. The TODO's "Scheduled" lists the times and what they are for.
+
+- **GameMaster sets them** (`timer_add`): for example "look at #3's CI in 20 minutes", "in 30 minutes, tell the user if #5 still waits for its BOSS". Its rules say: "What you will check later, promise it with `timer_add` instead of waiting. When it wakes you, check it is still needed before you act; not needed: end without a word."
+  - Once (a follow-up): `in` (minutes from now, 1 at least) or `at` (`"18:00"`: today, or tomorrow once that time has passed; `"2026-12-07 09:00"`). Gone once it came.
+  - Again and again (a schedule): `every` (`"daily 08:00"`, `"weekdays 09:00"`, `"weekly mon 09:00"`, `"hourly"`, `"every 2h"`). A gap shorter than an hour is refused. Its rules say: "a schedule only when the user asks for one".
+  - `timer_list` (the list) and `timer_remove` (take one off). None is asked (a note on your screen).
+- **You set one**: press the clock button of an open item in the TODO's "Later": "Today 18:00" (while it is ahead), "Tomorrow 9:00", or pick a date and time and press "Set". The button shows the time set. Press it again to change it or "Remove the time".
+  - At that time GameMaster wakes up and picks that item up (its notice says "the time you set").
+  - Ticking or removing the item takes its time off too.
+- **Morning summary**: turn it ON with "Morning summary (every day at 08:00)" in GameMaster's menu (OFF at first). Every morning at 8 GameMaster wakes and sums up in 3–5 lines what happened since the last one (sessions that ended or failed, what waits for you, CI results, what is left in the TODO). The × in "Scheduled" turns it OFF too.
+- **How it wakes GameMaster**: at its time it goes into the inbox ("The inbox" above) as a notice, and wakes GameMaster as any notice does.
+  - While waking is held (usage, 10 in a row, OFF and so on), it waits in the inbox and is counted in the bar's "notices". When the same schedule comes several times meanwhile, only the newest stays.
+  - A wake by a timer counts in the "10 in a row" too.
+  - The LOG says "A time GameMaster set came: …", "The time you set came: …" or "Time for the morning summary".
+- **Time**: this PC's. The server looks every 30 seconds (up to 30 seconds after the time).
+- **Limit**: 20 (the morning summary is not counted). Past that the tool refuses, and the page says to take one off the schedule.
+- **Kept and restarts**: `gm-timers.json` in the data folder (beside `gm.json`). It stays across a restart.
+  - A one-time moment that passed while Crunch Code was not running comes once after the start (its notice says how many minutes later).
+  - A schedule's moment that passed comes once when it is within 2 hours; an older one is skipped to the next (a night off does not bring several morning summaries).
+- The page uses `PATCH /api/gm/todo/:id { at }` (an item's time; `null` takes it off), `DELETE /api/gm/timers/:id` (take a timer off) and `PATCH /api/gm { morning: { on } }` (the morning summary).
 
 ## Chat cards: answer what waits, here
 

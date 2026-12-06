@@ -74,20 +74,22 @@ export class GmTodo {
     return this.items.find((x) => x.id === id) || null;
   }
 
-  // { kind, text, sessionId? } → the item; throws a message for a bad one
-  add({ kind, text, sessionId = null, by = 'gm' } = {}) {
+  // { kind, text, sessionId?, tiedTitle? } → the item; throws a message for a bad one. tiedTitle: the session's title
+  // when the item was tied to it (host.js: the done mark goes on that work's title only)
+  add({ kind, text, sessionId = null, tiedTitle = null, by = 'gm' } = {}) {
     if (!TODO_KINDS.includes(kind)) throw new Error(`kind is ${TODO_KINDS.join(' or ')}.`);
     const t = clip(text, TEXT_MAX);
     if (!t) throw new Error('text is empty.');
-    const item = { id: `t${crypto.randomBytes(3).toString('hex')}`, kind, text: t, sessionId: sessionId || null, done: false, at: Date.now(), by };
+    const item = { id: `t${crypto.randomBytes(3).toString('hex')}`, kind, text: t, sessionId: sessionId || null, ...(sessionId && tiedTitle ? { tiedTitle } : {}), done: false, at: Date.now(), by };
     this.items.push(item);
     this.prune();
     this.save();
     return { ...item };
   }
 
-  // { text?, done?, working?, sessionId?, kind? } → the item, or null (no such id). working: true marks it "working"
-  // (since now, unless it was already), false puts it back; done true clears it
+  // { text?, done?, working?, sessionId?, tiedTitle?, kind? } → the item, or null (no such id). working: true marks it
+  // "working" (since now, unless it was already), false puts it back; done true clears it. sessionId with tiedTitle:
+  // the session's title then (untied: none)
   update(id, body = {}) {
     const x = this.get(id);
     if (!x) return null;
@@ -100,7 +102,11 @@ export class GmTodo {
       if (!TODO_KINDS.includes(body.kind)) throw new Error(`kind is ${TODO_KINDS.join(' or ')}.`);
       x.kind = body.kind;
     }
-    if (body.sessionId !== undefined) x.sessionId = body.sessionId || null;
+    if (body.sessionId !== undefined) {
+      x.sessionId = body.sessionId || null;
+      if (x.sessionId && body.tiedTitle) x.tiedTitle = body.tiedTitle;
+      else delete x.tiedTitle;
+    }
     if (body.working != null) {
       if (body.working && !x.working) {
         x.working = true;

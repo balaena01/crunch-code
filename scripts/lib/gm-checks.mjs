@@ -325,6 +325,92 @@ export async function gmUnitChecks({ check }) {
     c(/CI after a push \(only when the user turned it on in your menu; GitHub Actions only\)/.test(P.gmRules({ tools: 'mcp' })), 'the rules: CI after a push, only when the user turned it on, GitHub only');
   });
 
+  await part(c, "GameMaster's timers (server/gm/timers.js): follow-ups and schedules, limits, what a restart does with a missed moment", async () => {
+    const TM = await import('../../server/gm/timers.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-timers-'));
+    const file = path.join(dir, 'gm-timers.json');
+    // a Monday, 10:00 this PC's time
+    const base = new Date(2026, 11, 7, 10, 0, 0, 0).getTime();
+    let now = base;
+    const all = [];
+    const open = () => {
+      const x = new TM.GmTimers(file, { now: () => now });
+      all.push(x);
+      return x;
+    };
+    const refused = (fn) => {
+      try {
+        fn();
+        return '';
+      } catch (e) {
+        return e.message;
+      }
+    };
+    try {
+      const a = open();
+      const f1 = a.add({ in: 20, text: 'look at the CI of #3', sessionId: 's3' });
+      const f2 = a.add({ at: '09:00', text: 'tomorrow morning' });
+      const f3 = a.add({ at: '2026-12-08 18:30', text: 'a date' });
+      const s1 = a.add({ every: 'weekdays 08:00', text: 'weekday summary' });
+      const s2 = a.add({ every: 'hourly', text: 'each hour' });
+      const tooOften = refused(() => a.add({ every: 'every 30m', text: 'x' }));
+      const tooSoon = refused(() => a.add({ in: 0.5, text: 'x' }));
+      const empty = refused(() => a.add({ in: 5, text: '  ' }));
+      const badEvery = refused(() => a.add({ every: 'weekly fun 09:00', text: 'x' }));
+      const hrs = (ms) => (ms - base) / 3600000;
+      c(f1.kind === 'followup' && f1.at === base + 20 * 60000 && /^tm[0-9a-f]{6}$/.test(f1.id) && hrs(f2.at) === 23 && f3.at === new Date(2026, 11, 8, 18, 30).getTime() && s1.kind === 'schedule' && hrs(s1.at) === 22 && hrs(s2.at) === 1 && /once an hour at most/.test(tooOften) && /1 at least/.test(tooSoon) && /text is empty/.test(empty) && /mon, tue/.test(badEvery), `follow-ups (in, "HH:MM": tomorrow once past, a date) and schedules (weekdays, hourly); refused: shorter than an hour, under a minute, no words, a day not known (${J({ f2: hrs(f2.at), s1: hrs(s1.at), s2: hrs(s2.at) })})`);
+      // 20 at most (D3); the morning summary is not counted
+      for (let i = a.items.length; i < 20; i++) a.add({ in: 60 + i, text: `filler ${i}` });
+      const over = refused(() => a.add({ in: 5, text: 'one too many' }));
+      const morning = a.add({ every: 'daily 08:00', text: 'the morning summary', by: 'user', builtin: 'morning' });
+      c(a.items.filter((x) => !x.builtin).length === 20 && /20 timers already/.test(over) && morning && morning.builtin === 'morning', `20 at most (the morning summary aside): the 21st is refused (${J(over)})`);
+      // their moments: a follow-up once, then gone; a schedule comes and gets its next moment
+      now = base + 21 * 60000;
+      const d1 = a.due();
+      const again = a.due();
+      now = base + 61 * 60000;
+      const d2 = a.due();
+      const s2now = a.get(s2.id);
+      c(d1.length === 1 && d1[0].timer.id === f1.id && !a.get(f1.id) && again.length === 0 && d2.some((x) => x.timer.id === s2.id) && s2now && s2now.at === base + 2 * 3600000, `a follow-up comes once and leaves; a schedule comes and gets its next moment (${J({ d1: d1.map((x) => x.timer.text), d2: d2.map((x) => x.timer.text) })})`);
+      // a restart: what was kept comes back; a follow-up missed while stopped comes once, late; a schedule's moment
+      // missed by 30 minutes comes once, one missed by 3 hours is skipped to its next time
+      a.flush();
+      fs.writeFileSync(file, JSON.stringify({ version: 1, items: [
+        { id: 'tm000001', kind: 'followup', at: base - 45 * 60000, text: 'missed follow-up', by: 'gm', createdAt: base - 3600000 },
+        { id: 'tm000002', kind: 'schedule', every: 'daily 09:30', at: base - 30 * 60000, text: 'missed by 30 min', by: 'gm', createdAt: base - 86400000 },
+        { id: 'tm000003', kind: 'schedule', every: 'daily 07:00', at: base - 3 * 3600000, text: 'missed by 3 h', by: 'user', builtin: 'morning', createdAt: base - 86400000 },
+        { nonsense: true },
+      ] }));
+      now = base;
+      const b = open();
+      const d3 = b.due();
+      const missed = d3.find((x) => x.timer.id === 'tm000001');
+      const thirty = d3.find((x) => x.timer.id === 'tm000002');
+      const skipped = !d3.some((x) => x.timer.id === 'tm000003') && b.get('tm000003').at === new Date(2026, 11, 8, 7, 0).getTime();
+      c(b.items.length === 2 && missed && missed.late === 45 * 60000 && thirty && b.get('tm000002').at === new Date(2026, 11, 8, 9, 30).getTime() && skipped, `after a restart: a missed follow-up comes once (late, ${missed && missed.late / 60000} min); a schedule missed by 30 min comes once, one missed by 3 h does not (next time instead); a broken entry is left out`);
+      // the weekdays rule skips the weekend; weekly comes on its day
+      const fri = new Date(2026, 11, 11, 9, 0).getTime();
+      const nextWd = TM.nextOf(TM.parseEvery('weekdays 08:00'), fri);
+      const nextWk = TM.nextOf(TM.parseEvery('weekly wed 09:00'), base);
+      c(new Date(nextWd).getDay() === 1 && new Date(nextWd).getHours() === 8 && new Date(nextWk).getDay() === 3 && new Date(nextWk).getDate() === 9, `weekdays skips Saturday and Sunday; weekly comes on its day (${new Date(nextWd).toDateString()}, ${new Date(nextWk).toDateString()})`);
+    } finally {
+      for (const x of all) clearTimeout(x.timer);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await part(c, 'timers in the rules and the notices: promise later checks with timer_add; a timer\'s notice says whose and how late', async () => {
+    const r = P.gmRules({ tools: 'mcp' });
+    const txt = P.noticeText([
+      { kind: 'timer', ref: 'tm1', text: 'look at the CI of #3', by: 'gm', seq: 3, title: 'fix login', late: 0 },
+      { kind: 'timer', ref: 'tm2', text: 'post the notes', by: 'user', todoId: 't0000a1', late: 45 },
+      { kind: 'timer', ref: 'tm3', text: 'the morning summary', by: 'user', builtin: 'morning', every: 'daily 08:00', late: 0 },
+    ]);
+    const view = P.noticeView([{ kind: 'timer', text: 'post the notes', by: 'user', late: 45 }, { kind: 'timer', builtin: 'morning', by: 'user' }]);
+    c(/timer_add, the "crunch" MCP tool timer_list, the "crunch" MCP tool timer_remove: your timers/.test(r) && /promise it with the "crunch" MCP tool timer_add instead of waiting/.test(r) && /A schedule \(every\) only when the user asks for one/.test(r) && /check it is still needed before you act; not needed .*end without a word/.test(r), 'the rules: promise later checks with timer_add; when it wakes you, check it is still needed (else end without a word); a schedule only when the user asks');
+    c(/- A timer you set \(#3 "fix login"\): "look at the CI of #3"\. Check it is still needed/.test(txt) && /- A time the user set \(TODO item t0000a1\) \(45 min after its time: Crunch Code was not running then\): "post the notes"/.test(txt) && /- The morning summary: tell the user in 3–5 lines/.test(txt) && view[0].k === 'timer' && view[0].sub === 'user' && view[0].detail === 'post the notes' && view[0].late === 45 && view[1].sub === 'morning', `a timer's notice: yours or the user's, what it is about, how late; the morning summary its own; the LOG keeps them as data (${J(view)})`);
+  });
+
   await part(c, "GameMaster's inbox (server/gm/inbox.js): kept in a file, the same event once, 200 at most, 7 days, a broken file", async () => {
     const IB = await import('../../server/gm/inbox.js');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-inbox-'));
@@ -711,9 +797,9 @@ export async function gmUnitChecks({ check }) {
   });
 
   await part(c, 'tools and levels', async () => {
-    const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'files_changed', 'commit_plan', 'workflows_list', 'party_read', 'ci_watch', 'todo_list', 'todo_add', 'todo_update', 'characters_list', 'character_read', 'character_image'];
-    c(T.NAMES.size === 36 && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.server_restart === 'danger' && T.LEVEL.folder_add === 'danger' && T.LEVEL.party_cancel_task === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && T.LEVEL.boss_note === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `36 tools; the reads (commit_plan too: it writes in its own folder only; the TODO's: a list on the user's screen; party_read) ask nothing, delete, the server's restart, adding a folder and stopping a RAID task are dangerous, a note on a card and the studio's changes ask as the mode says (${J(T.LEVEL)})`);
-    c(T.MCP_TOOLS.length === 36 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
+    const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'files_changed', 'commit_plan', 'workflows_list', 'party_read', 'ci_watch', 'todo_list', 'todo_add', 'todo_update', 'timer_add', 'timer_list', 'timer_remove', 'characters_list', 'character_read', 'character_image'];
+    c(T.NAMES.size === 39 && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.server_restart === 'danger' && T.LEVEL.folder_add === 'danger' && T.LEVEL.party_cancel_task === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && T.LEVEL.boss_note === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `39 tools; the reads (commit_plan too: it writes in its own folder only; the TODO's and the timers: lists on the user's screen; party_read) ask nothing, delete, the server's restart, adding a folder and stopping a RAID task are dangerous, a note on a card and the studio's changes ask as the mode says (${J(T.LEVEL)})`);
+    c(T.MCP_TOOLS.length === 39 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
     const send = T.MCP_TOOLS.find((x) => x.name === 'session_send');
     const pm = send && send.inputSchema.properties.party;
     c(pm && J(pm.properties.mode.enum) === J(['draft', 'auto', 'manual', 'swarm', 'off']) && pm.required.includes('mode') && T.MCP_TOOLS.find((x) => x.name === 'session_create').inputSchema.properties.party, `session_send and session_create take party { mode: draft | auto | manual | swarm | off, workflow } (${J(pm && pm.properties.mode.enum)})`);
@@ -930,6 +1016,13 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
   };
   const sessions = async () => (await request('GET', '/api/sessions')).json.sessions;
   let gmId = null;
+  // its timers' clock (server/gm/host.js timerClock): moved on by the tests, and how far (a time from the page is
+  // that far ahead of this process's clock too)
+  let clockMoved = 0;
+  const moveClock = async (ms) => {
+    clockMoved += ms;
+    await request('PATCH', '/api/gm', { testClock: ms });
+  };
 
   await part(c, 'one GameMaster', async () => {
     const before = (await request('GET', '/api/gm')).json;
@@ -1945,9 +2038,144 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const t6 = await title();
     await request('PATCH', `/api/gm/todo/${B.id}`, { done: false });
     await request('PATCH', `/api/sessions/${S.id}`, { title: 'x'.repeat(40) });
+    // (another title is another work: the item is tied again under the long title, as GameMaster ties it to a work)
+    await gmTurn(`tie it [gm-todo-tie:${B.id}:${S.seq}]`);
     await request('PATCH', `/api/gm/todo/${B.id}`, { done: true });
     const t7 = await title();
     c(t5 === 'release check' && t6 === 'release check (済み)' && t7.length === 40 && t7.endsWith('… (済)'), `"（済み）" comes off when unticked; "(済み)" gets no second mark; a 40-character title is cut so "(済)" shows (${J([t5, t6, t7])})`);
+  });
+
+  await part(c, 'TODO done: no "(済)" on the title of a work sent after the item was tied; an open item tied takes it off', async () => {
+    const list = async () => (await request('GET', '/api/gm/todo')).json.todo;
+    const S = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'mock/mock-agent', title: 'old work' })).json;
+    made.push(S.id);
+    const title = async () => (await meta(S.id)).title;
+    const gmTurn = async (text) => {
+      await quiet();
+      const n = (await record(gmId)).turns.length;
+      await turn(gmId, text);
+      await gmTurnsAfter(n);
+    };
+    // (a) the item is tied to "old work"; then a new work goes to the session under a new title; the old item ticked
+    await gmTurn(`[gm-todo-add] kind=later text="tied A: the old work" session=#${S.seq}`);
+    const A = (await list()).find((x) => x.text === 'tied A: the old work');
+    await gmTurn(`next [gm-send:${S.seq}] task="[img:README.md] look" rename="new work"`);
+    await idle(S.id);
+    const t0 = await title();
+    await gmTurn(`done [gm-todo-done:${A ? A.id : 't000000'}]`);
+    const t1 = await title();
+    // (b) the new work's own item: tied while "new work" is the title, ticked → the mark; then a new open item tied to
+    // it takes the mark off (todo_add with a session, and todo_update's tie)
+    await gmTurn(`[gm-todo-add] kind=later text="tied B: the new work" session=#${S.seq}`);
+    const B = (await list()).find((x) => x.text === 'tied B: the new work');
+    await gmTurn(`done [gm-todo-done:${B ? B.id : 't000000'}]`);
+    const t2 = await title();
+    await gmTurn(`[gm-todo-add] kind=later text="tied C: more of it" session=#${S.seq}`);
+    const t3 = await title();
+    const C = (await list()).find((x) => x.text === 'tied C: more of it');
+    await gmTurn(`done [gm-todo-done:${C ? C.id : 't000000'}]`);
+    const t4 = await title();
+    await gmTurn('[gm-todo-add] kind=later text="tied D: tied later"');
+    const D = (await list()).find((x) => x.text === 'tied D: tied later');
+    await gmTurn(`tie it [gm-todo-tie:${D ? D.id : 't000000'}:${S.seq}]`);
+    const t5 = await title();
+    c(A && B && C && D && t0 === 'new work' && t1 === 'new work' && t2 === 'new work (済)' && t3 === 'new work' && t4 === 'new work (済)' && t5 === 'new work', `(a) the old work's item ticked after a new work came: no mark on the new title; (b) its own item: "(済)"; a new open item tied (todo_add, todo_update) takes it off (${J([t0, t1, t2, t3, t4, t5])})`);
+  });
+
+  // ── its timers (server/gm/timers.js; stage B). The tests move the timers' clock (PATCH /api/gm testClock) ──
+  await part(c, 'timers: one GameMaster sets wakes it once at its moment; a schedule comes again; shorter than an hour is refused', async () => {
+    const gmTurn = async (text) => {
+      await quiet();
+      const n = (await record(gmId)).turns.length;
+      await turn(gmId, text);
+      return (await gmTurnsAfter(n)) || [];
+    };
+    const timers = async () => (await gmView()).timers || [];
+    const timerTurn = (ts, text) => (ts || []).find((t) => t.display && t.display.from === 'notice' && (t.display.notices || []).some((x) => x.k === 'timer' && (!text || x.detail === text)));
+    const kid = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'mock/mock-agent', title: 'timer kid' })).json;
+    made.push(kid.id);
+    const [t1] = await gmTurn(`[gm-timer-add] in=5 text="look at the CI of the kid" session=#${kid.seq}`);
+    const tm = (await timers()).find((x) => x.text === 'look at the CI of the kid');
+    const [tl] = await gmTurn('[gm-timer-list]');
+    await quiet();
+    let n = (await record(gmId)).turns.length;
+    await moveClock(6 * 60000);
+    const wt = timerTurn(await gmTurnsAfter(n, 15000), 'look at the CI of the kid');
+    const gone = !(await timers()).some((x) => tm && x.id === tm.id);
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await moveClock(60000);
+    await sleep(900);
+    const noMore = (await record(gmId)).turns.length === n;
+    c(/timer_add: ok/.test(said(t1)) && tm && tm.kind === 'followup' && tm.by === 'gm' && tm.sessionId === kid.id && /timer_list: ok/.test(said(tl)) && said(tl).includes('look at the CI of the kid') && wt && /- A timer you set \(#\d+ "timer kid"\): "look at the CI of the kid"/.test(wt.display.text) && wt.display.notices.find((x) => x.k === 'timer').sub === 'gm' && gone && noMore, `a follow-up in 5 min: listed; at its moment one woken turn reads it ("a timer you set"), then it is gone and nothing comes again (${J(tm && { kind: tm.kind, by: tm.by })})`);
+    // a schedule: shorter than an hour refused; hourly comes and stays with its next moment; taken off
+    const [t2] = await gmTurn('[gm-timer-add] every="every 30m" text="too often"');
+    await gmTurn('[gm-timer-add] every="hourly" text="each hour"');
+    const h = (await timers()).find((x) => x.text === 'each hour');
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await moveClock(61 * 60000);
+    const hw = timerTurn(await gmTurnsAfter(n, 15000), 'each hour');
+    const h2 = (await timers()).find((x) => h && x.id === h.id);
+    const [t3] = await gmTurn(`[gm-timer-remove:${h ? h.id : 'tm000000'}]`);
+    const left = (await timers()).some((x) => h && x.id === h.id);
+    c(/timer_add: refused/.test(said(t2)) && /once an hour at most/.test(said(t2)) && h && h.kind === 'schedule' && hw && h2 && h2.at > h.at && /timer_remove: ok/.test(said(t3)) && !left, `a schedule: "every 30m" is refused (once an hour at most); hourly comes, keeps its next moment, and is taken off (${J(h && { at: h.at, next: h2 && h2.at })})`);
+  });
+
+  await part(c, 'timers: while waking is held the timer waits in the inbox (counted), and is read when it is on again', async () => {
+    const timers = async () => (await gmView()).timers || [];
+    await quiet();
+    await request('PATCH', '/api/gm', { wake: { on: false } });
+    let n = (await record(gmId)).turns.length;
+    await turn(gmId, '[gm-timer-add] in=2 text="held one"');
+    await gmTurnsAfter(n);
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await moveClock(3 * 60000);
+    await sleep(900);
+    const g1 = await gmView();
+    const none = (await record(gmId)).turns.length === n;
+    await request('PATCH', '/api/gm', { wake: { on: true } });
+    const ts = (await gmTurnsAfter(n, 15000)) || [];
+    const read = ts.find((t) => t.display && t.display.from === 'notice' && (t.display.notices || []).some((x) => x.k === 'timer' && x.detail === 'held one'));
+    c(g1.held === 'off' && g1.notices >= 1 && none && read && !(await timers()).some((x) => x.text === 'held one'), `waking OFF: the timer that came waits in the inbox (counted: ${g1.notices}, held ${g1.held}), no turn; ON again: one turn reads it`);
+  });
+
+  await part(c, "timers: a TODO item's time from the page; ticking the item takes it off; × in Scheduled; the morning summary on and off", async () => {
+    const list = async () => (await request('GET', '/api/gm/todo')).json.todo;
+    const timers = async () => (await gmView()).timers || [];
+    await quiet();
+    let n = (await record(gmId)).turns.length;
+    await turn(gmId, '[gm-todo-add] kind=later text="timer todo: post the notes"');
+    await gmTurnsAfter(n);
+    await quiet();
+    n = (await record(gmId)).turns.length;
+    await turn(gmId, '[gm-todo-add] kind=later text="timer todo: kept across the restart"');
+    await gmTurnsAfter(n);
+    const X = (await list()).find((x) => x.text === 'timer todo: post the notes');
+    restartMark.timerTodo = ((await list()).find((x) => x.text === 'timer todo: kept across the restart') || {}).id || null;
+    const at = Date.now() + clockMoved + 2 * 3600000;
+    const p1 = await request('PATCH', `/api/gm/todo/${X ? X.id : 't000000'}`, { at });
+    const tt = (await timers()).find((x) => X && x.todoId === X.id);
+    const past = await request('PATCH', `/api/gm/todo/${X ? X.id : 't000000'}`, { at: Date.now() + clockMoved - 1000 }, { 'X-Crunch-Lang': 'en' });
+    const kept = (await timers()).find((x) => X && x.todoId === X.id);
+    await request('PATCH', `/api/gm/todo/${X ? X.id : 't000000'}`, { done: true });
+    const off = !(await timers()).some((x) => X && x.todoId === X.id);
+    const done = await request('PATCH', `/api/gm/todo/${X ? X.id : 't000000'}`, { at });
+    c(p1.status === 200 && tt && tt.by === 'user' && tt.kind === 'followup' && tt.at === at && tt.text === 'timer todo: post the notes' && past.status === 400 && /more than a minute ahead/.test((past.json && past.json.error) || '') && !kept && off && done.status === 409, `a time on an item: a follow-up the user set (its words), a past time refused (and the old one is gone), ticking takes it off, a ticked item gets none (${J({ set: p1.status, past: past.status, done: done.status })})`);
+    // × in Scheduled
+    const Y = (await list()).find((x) => x.text === 'timer todo: kept across the restart');
+    await request('PATCH', `/api/gm/todo/${Y ? Y.id : 't000000'}`, { at });
+    const ty = (await timers()).find((x) => Y && x.todoId === Y.id);
+    const del = await request('DELETE', `/api/gm/timers/${ty ? ty.id : 'tm000000'}`);
+    const delGone = !(await timers()).some((x) => ty && x.id === ty.id);
+    // the morning summary: on → a schedule every day at 08:00 (not counted in the limit); its × turns it off
+    const on = await request('PATCH', '/api/gm', { morning: { on: true } });
+    const mt = (await timers()).find((x) => x.builtin === 'morning');
+    const g = await gmView();
+    const md = await request('DELETE', `/api/gm/timers/${mt ? mt.id : 'tm000000'}`);
+    const g2 = await gmView();
+    c(del.status === 200 && delGone && on.status === 200 && g.morning.on && mt && mt.kind === 'schedule' && mt.every === 'daily 08:00' && new Date(mt.at).getHours() === 8 && md.status === 200 && !g2.morning.on && !(g2.timers || []).some((x) => x.builtin === 'morning'), `× takes a timer off; the morning summary ON is a schedule every day at 08:00, and its × turns it OFF (${J({ morning: g.morning, at: mt && new Date(mt.at).toString().slice(0, 21) })})`);
   });
 
   // ── a PARTY watched by GameMaster (server/gm/party.js; docs/internal/swarm-gm.md stage 2) ──
@@ -2738,13 +2966,27 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     }, 5000);
     if (g.notices === 1 && g.held === 'off' && saved) restartMark.inbox = ev;
     c(g.notices === 1 && g.held === 'off' && saved, `waking off: the notice waits, and gm-inbox.json has it (${J({ notices: g.notices, held: g.held, saved })})`);
+    // a time on a TODO item, two days ahead (it does not come before the restart), kept in gm-timers.json
+    if (restartMark.timerTodo) {
+      const at = Date.now() + clockMoved + 2 * 86400000;
+      const set = await request('PATCH', `/api/gm/todo/${restartMark.timerTodo}`, { at });
+      const inFile = await until(async () => {
+        try {
+          return (JSON.parse(fs.readFileSync(path.join(dataDir, 'gm-timers.json'), 'utf8')).items || []).some((x) => x.todoId === restartMark.timerTodo && x.at === at) ? true : null;
+        } catch {
+          return null;
+        }
+      }, 5000);
+      if (set.status === 200 && inFile) restartMark.timerAt = at;
+      c(set.status === 200 && inFile, `a time on a TODO item is kept in gm-timers.json for the restart (${set.status})`);
+    }
   });
 
   for (const id of made) await request('DELETE', `/api/sessions/${id}`);
   return gmId;
 }
 // the conversations GameMaster has before the restart, and a notice that waits (gmServerChecks → gmRestartChecks)
-const restartMark = { claude: null, codex: null, inbox: null };
+const restartMark = { claude: null, codex: null, inbox: null, timerTodo: null, timerAt: null };
 
 // ── after a restart ─────────────────────────────────────────────────────
 export async function gmRestartChecks(gmId, { check, request }) {
@@ -2782,6 +3024,34 @@ export async function gmRestartChecks(gmId, { check, request }) {
     for (const p of (r2.session.pendings || []).filter((x) => x.kind !== 'question')) await request('POST', '/api/approval', { id: p.id, decision: 'deny' });
     const g1 = (await request('GET', '/api/gm')).json.gm;
     c(g0.notices === 1 && g0.held === 'off' && first.length === 1 && /#98 "inbox probe B" ended its turn \(ok · 2 min · 2 file changes\)/.test(first[0].display.text) && notices(r2).length === 1 && g1.notices === 0, `the notice that waited before the restart is back (held: off), then told once; the same event again is not told (${J({ before: g0.notices, held: g0.held, told: first.length, again: notices(r2).length - first.length })})`);
+    for (let i = 0; i < 100 && (await record()).session.state === 'working'; i++) await sleep(200);
+  });
+  // the time put on a TODO item before the restart (gmServerChecks): back, and it comes once at its moment
+  await part(c, 'timers after a restart: kept, and a time the user set comes once', async () => {
+    if (!restartMark.timerAt) return c(false, 'no timer before the restart');
+    const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+    const record = async () => (await request('GET', `/api/sessions/${gmId}`)).json;
+    const g0 = (await request('GET', '/api/gm')).json.gm;
+    const kept = (g0.timers || []).find((x) => x.todoId === restartMark.timerTodo);
+    for (let i = 0; i < 100 && (await record()).session.state === 'working'; i++) await sleep(200);
+    const n = (await record()).turns.length;
+    // (the timers' clock of this new server starts again: moved on to just past that moment)
+    await request('PATCH', '/api/gm', { testClock: restartMark.timerAt - Date.now() + 60000 });
+    const told = (r) => r.turns.slice(n).filter((t) => t.display && t.display.from === 'notice' && (t.display.notices || []).some((x) => x.k === 'timer' && x.sub === 'user' && x.detail === 'timer todo: kept across the restart'));
+    let r = null;
+    for (let i = 0; i < 200; i++) {
+      r = await record();
+      for (const p of (r.session.pendings || []).filter((x) => x.kind !== 'question')) await request('POST', '/api/approval', { id: p.id, decision: 'deny' });
+      if (told(r).length && r.session.state !== 'working') break;
+      await sleep(150);
+    }
+    const first = told(r).length;
+    await request('PATCH', '/api/gm', { testClock: 60000 });
+    await sleep(1500);
+    const r2 = await record();
+    for (const p of (r2.session.pendings || []).filter((x) => x.kind !== 'question')) await request('POST', '/api/approval', { id: p.id, decision: 'deny' });
+    const g1 = (await request('GET', '/api/gm')).json.gm;
+    c(kept && kept.at === restartMark.timerAt && kept.by === 'user' && first === 1 && told(r2).length === 1 && !(g1.timers || []).some((x) => x.todoId === restartMark.timerTodo), `the time put on a TODO item is back after the restart; at its moment one turn reads it ("a time the user set"), then it is gone (${J({ kept: !!kept, told: first, again: told(r2).length - first })})`);
     for (let i = 0; i < 100 && (await record()).session.state === 'working'; i++) await sleep(200);
   });
   // a usual restart: Codex and Claude Code go on in their conversations, and nothing is put in front

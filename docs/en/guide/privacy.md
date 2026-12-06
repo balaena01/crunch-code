@@ -182,7 +182,7 @@ The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's
 | `forge/` | The code and design of equipment you made |
 | `tool-images/` | Copies of pictures tools returned to the AI (for the LOG; the newest 400, up to 300 MB) |
 | `skills/`, `skill-links/` | Skills only for you; the links to skills made for each turn (removed when the turn ends) |
-| `gm.json`, `gm-inbox.json`, `gamemaster/` | Which session is GameMaster, whether it is hidden, its wake-up settings, the sessions it watches. `gm-inbox.json` holds the notices GameMaster has not read yet (other sessions' titles and results, up to 7 days) and its wake counts. `gamemaster/` is GameMaster's working folder (notes GameMaster writes) |
+| `gm.json`, `gm-inbox.json`, `gm-timers.json`, `gamemaster/` | Which session is GameMaster, whether it is hidden, its wake-up settings, the sessions it watches. `gm-inbox.json` holds the notices GameMaster has not read yet (other sessions' titles and results, up to 7 days) and its wake counts. `gm-timers.json` holds GameMaster's schedule (times and what they are for). `gamemaster/` is GameMaster's working folder (notes GameMaster writes) |
 | `backstage/` | The backstage model's records (the marks of the CLAUDE.md and AGENTS.md it checked, and so on) |
 | `characters/` | The characters you made |
 | `kernel/`, `kernel-stats.json` | The downloaded kernel; the counts per theorem |

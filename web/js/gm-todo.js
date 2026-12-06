@@ -1,11 +1,13 @@
 // GameMaster's TODO (docs/guide/gamemaster.md "TODO"): on its page the right column's QUEST LOG gets two tabs, TODO and
-// LOG (TODO first); every other session keeps the QUEST LOG alone. The TODO has three groups:
+// LOG (TODO first); every other session keeps the QUEST LOG alone. The TODO has four groups:
 //   waiting for you  read from the sessions (the same source as its tool boss_list): what the sessions it made or
 //                    watches wait for (a BOSS, a prohibition's warning, a choice card, PARTY SELECT, "install?"), their
 //                    LOOT, its skill candidates, its own BOSS or choice card; the questions it wrote down (ask); and,
 //                    while waking it is held, that line with "Read now" (gm.js heldLine)
 //   running          its sessions whose turn runs: number, title, what it does, how long
-//   later            what it wrote down for later (server/gm/todo.js); the user ticks or removes them
+//   scheduled        its timers (server/gm/timers.js): its own, the times the user put on items, the morning summary
+//   later            what it wrote down for later (server/gm/todo.js); the user ticks or removes them, or puts a time
+//                    on one (the timer button: a timer that wakes GameMaster then about that item)
 // Pressing an item of the first two groups goes to its card in the chat (made full or opened) or to its session. Pressing
 // the words of an item GameMaster wrote (later, ask) puts it on its input as a tag, as an attached file is (main.js
 // pickTodo); its session opens with the ↗ beside it. The TODO tab's count is what waits for the user. The items
@@ -29,6 +31,17 @@ const clockOf = (at) => {
   const d = new Date(at);
   const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   return new Date().toDateString() === d.toDateString() ? hm : `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${hm}`;
+};
+// a schedule's rule (server/gm/timers.js every) in the page's words: "毎日 08:00", "平日 09:00", "毎週月曜 09:00"
+const everyText = (every) => {
+  const s = String(every || '');
+  let m = /^(daily|weekdays) (\d{1,2}:\d{2})$/.exec(s);
+  if (m) return t(`gmaster.todo.every.${m[1]}`, { time: m[2] });
+  m = /^weekly (mon|tue|wed|thu|fri|sat|sun)\w* (\d{1,2}:\d{2})$/.exec(s);
+  if (m) return t('gmaster.todo.every.weekly', { day: t(`gmaster.todo.day.${m[1]}`), time: m[2] });
+  if (s === 'hourly') return t('gmaster.todo.every.hourly');
+  m = /^every (\d+) ?(h|hours?)$/.exec(s);
+  return m ? t('gmaster.todo.every.hours', { n: m[1] }) : s;
 };
 const clock = (ms) => {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -185,6 +198,9 @@ export class GmTodo {
     const run = this.running();
     // the commits whose CI it watches after a push (server/gm/ci.js): "CI: test 実行中 · #3"
     const ci = g.gm && g.gm.ci && Array.isArray(g.gm.ci.watches) ? g.gm.ci.watches : [];
+    // its timers (server/gm/timers.js), for "Scheduled" and each item's time
+    const timers = g.gm && Array.isArray(g.gm.timers) ? g.gm.timers : [];
+    this.timersNow = timers;
     // the tab's count: what waits for the user (the auto ones and its questions); else how many are put off
     const n = waits.length + asks.length;
     const badge = this.tabsEl.querySelector('.qtab-n');
@@ -241,7 +257,12 @@ export class GmTodo {
       row.appendChild(time);
       root.appendChild(row);
     }
-    // 3. later (the open ones, then the ticked ones)
+    // 3. scheduled: its timers, the soonest first (server/gm/timers.js): its own, the times you put on items, the morning
+    // summary; × takes one off
+    root.appendChild(this.head(t('gmaster.todo.timers'), timers.length, false, 'h:timers'));
+    if (!timers.length) root.appendChild(none('n:timers', t('gmaster.todo.none.timers')));
+    for (const tm of timers) root.appendChild(this.timerRow(tm));
+    // 4. later (the open ones, then the ticked ones)
     root.appendChild(this.head(t('gmaster.todo.later'), openLater, false, 'h:later'));
     if (!later.length) root.appendChild(none('n:later', t('gmaster.todo.none.later')));
     for (const x of later) root.appendChild(this.memo(x, false));
@@ -353,6 +374,24 @@ export class GmTodo {
       go.addEventListener('click', () => this.goSession(s.id));
       parts.push(go);
     }
+    // an open "later" item: its time (a timer that wakes GameMaster then about it), set or changed here
+    const tm = !isAsk && !x.done ? (this.timersNow || []).find((y) => y.todoId === x.id) : null;
+    if (!isAsk && !x.done && !working) {
+      const at = el('button', `todo-at${tm ? ' set' : ''}`);
+      at.type = 'button';
+      const i = el('i', 'todo-at-ic');
+      i.innerHTML = ic('timer');
+      at.appendChild(i);
+      if (tm) at.appendChild(el('span', '', clockOf(tm.at)));
+      at.title = tm ? t('gmaster.todo.at.set', { time: clockOf(tm.at) }) : t('gmaster.todo.at.button');
+      at.setAttribute('aria-label', at.title);
+      at.setAttribute('aria-expanded', String(this.atOpen === x.id));
+      at.addEventListener('click', () => {
+        this.atOpen = this.atOpen === x.id ? null : x.id;
+        this.sync();
+      });
+      parts.push(at);
+    }
     if (!working) {
       const del = el('button', 'todo-del', '×');
       del.type = 'button';
@@ -362,6 +401,93 @@ export class GmTodo {
       parts.push(del);
     }
     row.append(...parts);
+    if (this.atOpen === x.id && !isAsk && !x.done && !working) {
+      row.classList.add('with-pick');
+      row.appendChild(this.atPick(x, tm));
+    }
+    return row;
+  }
+
+  // the choices for an item's time: today 18:00 (while it is ahead), tomorrow 9:00, a date and time, none
+  atPick(x, tm) {
+    const box = el('div', 'todo-at-pick');
+    const day = (plus, h) => {
+      const d = new Date();
+      d.setDate(d.getDate() + plus);
+      d.setHours(h, 0, 0, 0);
+      return d.getTime();
+    };
+    const chip = (text, fn, cls = '') => {
+      const b = el('button', `chip${cls ? ` ${cls}` : ''}`, text);
+      b.type = 'button';
+      b.addEventListener('click', fn);
+      box.appendChild(b);
+      return b;
+    };
+    const today = day(0, 18);
+    if (today - Date.now() > 120000) chip(t('gmaster.todo.at.today', { time: '18:00' }), () => this.setAt(x, today));
+    chip(t('gmaster.todo.at.tomorrow', { time: '9:00' }), () => this.setAt(x, day(1, 9)));
+    const pick = el('input', 'todo-at-input');
+    pick.type = 'datetime-local';
+    pick.setAttribute('aria-label', t('gmaster.todo.at.pick'));
+    pick.title = t('gmaster.todo.at.pick');
+    const local = (ms) => {
+      const d = new Date(ms);
+      const p = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+    };
+    pick.min = local(Date.now() + 120000);
+    pick.value = local(tm ? tm.at : day(1, 9));
+    box.appendChild(pick);
+    chip(t('gmaster.todo.at.ok'), () => {
+      const ms = new Date(pick.value).getTime();
+      if (Number.isFinite(ms)) this.setAt(x, ms);
+    });
+    if (tm) chip(t('gmaster.todo.at.clear'), () => this.setAt(x, null), 'todo-at-clear');
+    chip(t('gmaster.todo.at.close'), () => {
+      this.atOpen = null;
+      this.sync();
+    });
+    return box;
+  }
+
+  // PATCH /api/gm/todo/:id { at }: its time (ms), or none (null)
+  async setAt(x, at) {
+    try {
+      await api('PATCH', `/api/gm/todo/${x.id}`, { at });
+      this.atOpen = null;
+      this.sync();
+    } catch (err) {
+      if (this.toast) this.toast(t('gmaster.todo.failed', { error: err.message }));
+    }
+  }
+
+  // one of its timers in "Scheduled": when, what, who set it (and how it repeats); × takes it off (the morning
+  // summary's turns that setting off)
+  timerRow(tm) {
+    const row = el('div', 'todo-row todo-timer');
+    row.dataset.key = `tm:${tm.id}`;
+    const i = el('i', 'todo-ic');
+    i.innerHTML = ic('timer');
+    const body = el('span', 'todo-body');
+    const morning = tm.builtin === 'morning';
+    body.appendChild(el('span', 'todo-what', morning ? t('gmaster.todo.timer.morning') : tm.text));
+    const s = tm.sessionId ? this.hub.get(tm.sessionId) : null;
+    const sub = [t(morning || tm.by === 'user' ? 'gmaster.todo.timer.user' : 'gmaster.todo.timer.gm'), tm.every ? t('gmaster.todo.timer.every', { every: everyText(tm.every) }) : '', s ? `#${s.seq} ${s.title}` : ''].filter(Boolean).join(' · ');
+    body.appendChild(el('span', 'todo-sub', sub));
+    const time = el('span', 'todo-time', clockOf(tm.at));
+    const del = el('button', 'todo-del', '×');
+    del.type = 'button';
+    del.title = t(morning ? 'gmaster.todo.timer.removeMorning' : 'gmaster.todo.timer.remove');
+    del.setAttribute('aria-label', del.title);
+    del.addEventListener('click', async () => {
+      try {
+        await api('DELETE', `/api/gm/timers/${tm.id}`);
+      } catch (err) {
+        if (this.toast) this.toast(t('gmaster.todo.failed', { error: err.message }));
+      }
+    });
+    row.append(i, body, time, del);
     return row;
   }
 
