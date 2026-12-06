@@ -1,4 +1,5 @@
-// The idle ARENA's Cr games (web/js/casino.js): DOUBLE UP and HOLD'EM. The page shows them only while no AI works.
+// The idle ARENA's Cr games (web/js/casino.js): DOUBLE UP, HOLD'EM and SHIP IT (the slot game, rules in
+// server/slot.js). The page shows them only while no AI works.
 // The server deals: the cards are drawn here (node:crypto), a card nobody may see yet never leaves the server, and
 // the Cr are taken and paid through server/progress.js (stake, payout). What is won or lost moves the balance only:
 // the level (lifetime) counts Cr earned, not Cr won. A bet may be larger than the balance: the Cr go below 0 (a debt;
@@ -18,7 +19,12 @@
 //              dealer sits with the same. Blinds 1/100 and 1/50 of it, the button moves every hand. LEAVE (between
 //              hands) pays your stack back; the dealer out of chips pays it at once (TABLE CLEAR, counted in
 //              RECORDS); you out of chips ends the table.
+//   SHIP IT    A 3×5 slot run of up to 4 sprints (docs/internal/slot.md). START bets the amount chosen (the same range
+//              as above); the run's moves are server/slot.js move. When the run ends (a quota missed, v1.0, LEAVE)
+//              the bet comes back × 0.5 / 1 / 2 / 4 for the releases made. RECORDS: slotBest (most releases in a
+//              run), slotShips (runs that reached v1.0), slotSpin (most PT in one spin).
 import crypto from 'node:crypto';
+import { newRun as newSlotRun, move as moveSlot, viewRun as viewSlot, RULES as SLOT_RULES, SlotError } from './slot.js';
 
 export const DOUBLE_BET = 1000; // the amount a new game starts with when the page names none (DOUBLE UP's bet, HOLD'EM's BUY-IN)
 export const MAX_ROUNDS = 40;
@@ -340,7 +346,8 @@ export class Casino {
 
   get tables() {
     const R = this.progress.R;
-    if (!R.casino || typeof R.casino !== 'object') R.casino = { double: null, holdem: null };
+    if (!R.casino || typeof R.casino !== 'object') R.casino = { double: null, holdem: null, slot: null };
+    if (R.casino.slot === undefined) R.casino.slot = null; // a record from before SHIP IT
     // a HOLD'EM table saved before the BUY-IN could be chosen has no blinds: they follow from its BUY-IN (1,000 → the
     // 10/20 it was played with)
     const H = R.casino.holdem;
@@ -350,14 +357,14 @@ export class Casino {
 
   view() {
     const T = this.tables;
-    return { double: viewDouble(T.double), holdem: viewHoldem(T.holdem), bet: DOUBLE_BET, shares: STAKE_SHARES, minBuyIn: MIN_BUY_IN, maxBuyIn: MAX_BUY_IN, maxRounds: MAX_ROUNDS };
+    return { double: viewDouble(T.double), holdem: viewHoldem(T.holdem), slot: viewSlot(T.slot), slotRules: SLOT_RULES, bet: DOUBLE_BET, shares: STAKE_SHARES, minBuyIn: MIN_BUY_IN, maxBuyIn: MAX_BUY_IN, maxRounds: MAX_ROUNDS };
   }
 
-  // a move: { game: 'double' | 'holdem', action, step, buyIn }. → the tables as they are now. The Cr may go below 0
-  // (a debt): a bet is taken whatever the balance is
+  // a move: { game: 'double' | 'holdem' | 'slot', action, step, buyIn, bet, id, drop }. → the tables as they are now.
+  // The Cr may go below 0 (a debt): a bet is taken whatever the balance is
   act(body = {}) {
     const game = body.game;
-    if (game !== 'double' && game !== 'holdem') throw new CasinoError(400, 'game: double or holdem');
+    if (game !== 'double' && game !== 'holdem' && game !== 'slot') throw new CasinoError(400, 'game: double, holdem or slot');
     const action = String(body.action || '');
     const T = this.tables;
     const cur = T[game];
@@ -376,11 +383,17 @@ export class Casino {
       const buyIn = this.mayStake(amount(body.buyIn, 'buyIn'));
       this.progress.stake(buyIn);
       T.holdem = this.startHoldem(buyIn);
+    } else if (game === 'slot' && action === 'start') {
+      if (live) throw new CasinoError(409, 'busy');
+      const bet = this.mayStake(amount(body.bet, 'bet'));
+      this.progress.stake(bet);
+      T.slot = newSlotRun({ id: newId(), bet, rand: this.rand, now: Date.now() });
     } else {
       if (!live) throw new CasinoError(409, 'over');
       if (body.step !== cur.step) throw new CasinoError(409, 'changed');
       if (game === 'double') this.moveDouble(cur, action);
-      else this.moveHoldem(cur, action);
+      else if (game === 'holdem') this.moveHoldem(cur, action);
+      else this.moveSlotRun(cur, action, body);
       cur.step++;
     }
     this.progress.write(); // on disk before the page hears it
@@ -432,6 +445,26 @@ export class Casino {
       D.paid = this.progress.payout(D.pot);
       Object.assign(D, { phase: 'collected', done: true });
     } else throw new CasinoError(400, 'double up: double or collect');
+  }
+
+  // ── SHIP IT ──
+  // a move on the run (server/slot.js move: a refused move changes nothing). The most PT in one spin is a record;
+  // a run that ends pays what it owes and keeps its records
+  moveSlotRun(S, action, body) {
+    let r;
+    try {
+      r = moveSlot(S, action, { id: body.id, drop: body.drop }, this.rand);
+    } catch (err) {
+      if (err instanceof SlotError) throw new CasinoError(err.status, err.message);
+      throw err;
+    }
+    if (r && r.total > 0) this.progress.casinoRecord('slotSpin', r.total);
+    if (S.done) {
+      S.paid = this.progress.payout(S.owed);
+      S.endedAt = Date.now();
+      this.progress.casinoRecord('slotBest', S.released);
+      if (S.why === 'shipped') this.progress.casinoRecord('slotShips', 1, { count: true });
+    }
   }
 
   // ── HOLD'EM ──
