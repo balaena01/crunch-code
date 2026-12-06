@@ -53,7 +53,8 @@
 //   a notice ("[Crunch Code → GameMaster]")   reads what each line names: session_read for an end, boss_list,
 //                      boss_detail and boss_note ("mock reading: …") for a wait, party_read for a PARTY's problem;
 //                      a CI watch's end is quoted (ci-notice: "…"), and so are a deferred approval's answer and the
-//                      line of those still waiting (deferred-notice: "…")
+//                      line of those still waiting (deferred-notice: "…"), the kept notices (kept-notice: "…"), the
+//                      nightly tidy (dream-notice: "…") and "Split my notes" (split-notes: "…")
 // Its answer quotes every tool result, so a test can read what came back.
 const sleep = (ms, signal) =>
   new Promise((resolve) => {
@@ -100,8 +101,10 @@ export async function runMockGm({ prompt, tools, emit, signal, instructions = ''
   emit({ type: 'step.start', step: 1 });
   if (!said) emit({ type: 'text.delta', text: 'GameMaster (mock). ' });
   const mark = (re) => re.exec(prompt);
-  // (held and kept notices ride in front of the user's next prompt: its marks still act, as a model would)
-  if (notice && !/\[gm-[a-z]/.test(prompt)) {
+  // (held and kept notices ride in front of the user's next prompt: its marks still act, as a model would. Marks
+  // inside data — <session-output>, such as the nightly tidy's list of the user's prompts — are not the user's now)
+  const own = prompt.replace(/<session-output[^>]*>[\s\S]*?<\/session-output>/g, '');
+  if (notice && !/\[gm-[a-z]/.test(own)) {
     for (const m of prompt.matchAll(/session_read (\S+?)\./g)) await call('session_read', { id: m[1] });
     // a PARTY's problem: party_read once a session
     for (const id of new Set([...prompt.matchAll(/party_read (\S+?);/g)].map((m) => m[1]))) await call('party_read', { id });
@@ -112,6 +115,11 @@ export async function runMockGm({ prompt, tools, emit, signal, instructions = ''
     // the notices kept to be told together (stage D's digest): the head of that part
     const kept = prompt.indexOf('Kept to tell together');
     if (kept >= 0) lines.push(`kept-notice: ${JSON.stringify(prompt.slice(kept, kept + 300))}`);
+    // the nightly tidy of its notes, and "Split my notes" (stage E): what it was asked
+    const dream = prompt.indexOf('The nightly tidy of your notes');
+    if (dream >= 0) lines.push(`dream-notice: ${JSON.stringify(prompt.slice(dream, dream + 9000))}`);
+    const split = prompt.indexOf('The user asks you to split your notes');
+    if (split >= 0) lines.push(`split-notes: ${JSON.stringify(prompt.slice(split, split + 1500))}`);
     if (/waits for the user/.test(prompt)) {
       const list = await call('boss_list');
       const items = /"item":"([^"]+)"/.exec(list.output);
