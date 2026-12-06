@@ -13,7 +13,8 @@ server/
   sessions.js セッション: サーバー側で並列に実行、状態の導出、保存と復元、SSE の配信
   battle.js   共通バトル: 全部のセッションで1つの倍率・BATTLE・POWER・色の段。時計、DATA_DIR/battle.json、/api/events の battle（計算は web/js/battle-core.js）
   progress.js Cr・LV・SHOP・STREAK・STATS・TOOL DEX の記録（DATA_DIR/progress.json）。端末ごとの番号で二重を防ぐ、買う、引き継ぎ、ターンの結果と配当（計算は web/js/progress-core.js）
-  casino.js   AI が止まっているときの ARENA の Cr のゲーム（DOUBLE UP・HOLD'EM）。カードを配り、賭けと払い戻しは progress.js の stake / payout（残高だけ。lifetime は動かさない。残高はマイナスになってよい）。連勝と TABLE CLEAR は progress.js の casinoRecord で records へ（DOUBLE UP は GOALS にもある）。卓は progress.json の casino。画面は web/js/casino.js（カードとボタン）と web/js/arena-idle.js drawCasino（後ろの台・電球・ライト・ディーラーの絵。casino.js が台とディーラーの位置を setCasino で渡す）
+  slot.js     SHIP IT（カジノの 4 つ目のゲーム、3×5 のスロット）の中身: 盤・絵柄・BUG・役の判定・払い出し・運・パッチ・店・ノルマ・精算。同じ種なら同じ 1 回になる。casino.js が game 'slot' として呼び、progress.json の casino.slot に保存する。画面は web/js/slot.js・web/slot.css、音は web/js/slot-sfx.js
+  casino.js   AI が止まっているときの ARENA の Cr のゲーム（DOUBLE UP・HOLD'EM・SHIP IT）。カードを配り、賭けと払い戻しは progress.js の stake / payout（残高だけ。lifetime は動かさない。残高はマイナスになってよい）。連勝と TABLE CLEAR は progress.js の casinoRecord で records へ（DOUBLE UP は GOALS にもある）。卓は progress.json の casino。画面は web/js/casino.js（カードとボタン）と web/js/arena-idle.js drawCasino（後ろの台・電球・ライト・ディーラーの絵。casino.js が台とディーラーの位置を setCasino で渡す）
   settings.js プロバイダ・モデル・作業フォルダの登録（既定値 < config.json < 環境変数）、フォルダブラウザ
   prompt.js   AI が読むもの: system prompt、AGENTS.md の読み込み、日付・ブランチの reminder、API 用のメッセージ整形
   agent.js    OpenAI互換のストリーミング・エージェントループ（DeepSeekの reasoning_content / cache hit に対応）。最後の答えの x-ratelimit-* ヘッダーをエンドポイントごとに覚える

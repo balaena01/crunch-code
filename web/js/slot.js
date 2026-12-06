@@ -1,0 +1,895 @@
+// SHIP IT, the idle ARENA's slot game (docs/internal/slot.md). The rules and the run are the server's (server/slot.js,
+// server/casino.js game 'slot'): a spin, a buy, a release are decided there and kept in progress.json, so a reload or
+// another page shows the same board. casino.js shows SHIP IT as its fourth mode and hands this class itself (host):
+// the table's box (body), its buttons, its server moves (send), the BET picker, the dealer, the sounds.
+//   lobby    no run, or one that ended while this page was away: the rules, the dealer, the BET picker
+//   kickoff  three free COMMON patches; one is taken
+//   spin     the quota, the board, the last spin's patterns and PT, SPIN and LEAVE, the patches held
+//   shop     after a round: three patches for TICKET, REROLL, NEXT (after a release, its line first)
+//   over     how far the run went and what the bet brought back; NEW RUN
+// The show of a spin: each column's reel turns (a strip of symbols moved by CSS, no drawing every frame) and stops
+// column by column with a bounce; when the last column will finish a pattern it turns a little longer (a reach: never
+// shown for a pattern that does not come). Then luck turns a cell over, DEBUGGER stamps a BUG and walks it off the
+// board, and the patterns light up one by one: their cells pop, a line runs through them, their PT floats up. A spin
+// worth 15 % of the quota brings the banner, 35 % the dealer's cut-in, 75 % the rainbow and the table's sunburst.
+// The sounds are slot-sfx.js. FX: CALM and "reduce motion" keep the sounds and the lines and drop the motion.
+import { t } from './i18n.js';
+import { fmt, fmtBig } from './theme.js';
+import { icEl } from './icons.js';
+import { SlotSfx } from './slot-sfx.js';
+
+// the symbols, 16 × 16 like icons.js ('#' the colour, '+' a dimmer tone of it): STAR, CHIP, CROWN and ROCKET are the
+// app's own icons; ;, {} and COFFEE are drawn here. Their colours are the screen's colour stage (slot.css)
+const GLYPHS = {
+  semi: [
+    '................',
+    '................',
+    '................',
+    '......####......',
+    '......####......',
+    '......####......',
+    '................',
+    '................',
+    '......####......',
+    '......####......',
+    '......####......',
+    '.......###......',
+    '.......##.......',
+    '......##........',
+    '................',
+    '................',
+  ],
+  brace: [
+    '................',
+    '...###....###...',
+    '..##........##..',
+    '..##........##..',
+    '..##........##..',
+    '..##........##..',
+    '.##..........##.',
+    '##............##',
+    '.##..........##.',
+    '..##........##..',
+    '..##........##..',
+    '..##........##..',
+    '..##........##..',
+    '...###....###...',
+    '................',
+    '................',
+  ],
+  coffee: [
+    '................',
+    '.....#...#......',
+    '....#...#.......',
+    '.....#...#......',
+    '................',
+    '.##########.....',
+    '.#++++++++####..',
+    '.#++++++++#..#..',
+    '.#++++++++#..#..',
+    '.#++++++++####..',
+    '.#++++++++#.....',
+    '..#++++++#......',
+    '...######.......',
+    '############....',
+    '................',
+    '................',
+  ],
+};
+// a glyph as icons.js draws its own: one path for '#', one dimmer for '+'
+function pathOf(rows, ch) {
+  let d = '';
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) {
+      if (row[x] !== ch) continue;
+      let w = 1;
+      while (row[x + w] === ch) w++;
+      d += `M${x} ${y}h${w}v1h-${w}z`;
+      x += w - 1;
+    }
+  });
+  return d;
+}
+const GLYPH_SVG = Object.fromEntries(
+  Object.entries(GLYPHS).map(([k, rows]) => {
+    const dim = pathOf(rows, '+');
+    return [k, `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="${pathOf(rows, '#')}"/>${dim ? `<path class="ic-dim" d="${dim}"/>` : ''}</svg>`];
+  }),
+);
+const LOOK = {
+  semi: { glyph: 'semi' },
+  brace: { glyph: 'brace' },
+  coffee: { glyph: 'coffee' },
+  star: { icon: 'star' },
+  chip: { icon: 'chip' },
+  crown: { icon: 'crown' },
+  rocket: { icon: 'rocket' },
+};
+// a symbol's picture (an <svg>)
+function symEl(sym) {
+  const look = LOOK[sym];
+  if (look && look.icon) return icEl(look.icon);
+  const tpl = document.createElement('template');
+  tpl.innerHTML = (look && GLYPH_SVG[look.glyph]) || '';
+  return tpl.content.firstElementChild || el('b', '', '?');
+}
+const SYM_NAME = { semi: ';', brace: '{}', coffee: 'COFFEE', star: 'STAR', chip: 'CHIP', crown: 'CROWN', rocket: 'ROCKET' };
+const KIND_NAME = { line3: 'LINE 3', line4: 'LINE 4', line5: 'LINE 5', column: 'COLUMN', diag: 'DIAGONAL', block: 'BLOCK', v: 'V', lambda: 'Λ', zigzag: 'ZIGZAG', full: 'FULL BOARD' };
+const PATCH_NAME = {
+  linter: 'LINTER',
+  espresso: 'ESPRESSO',
+  stargazer: 'STARGAZER',
+  tallMonitor: 'TALL MONITOR',
+  italics: 'ITALICS',
+  rubberDuck: 'RUBBER DUCK',
+  debugger: 'DEBUGGER',
+  testSuite: 'TEST SUITE',
+  ultrawide: 'ULTRAWIDE',
+  pixelArt: 'PIXEL ART',
+  pairProgramming: 'PAIR PROGRAMMING',
+  overtime: 'OVERTIME',
+  ciPipeline: 'CI PIPELINE',
+  scopeCut: 'SCOPE CUT',
+  greenBuild: 'GREEN BUILD',
+};
+const SYMS = Object.keys(LOOK);
+
+// a spin's timing in seconds: the reels turn at least `reels` from the press, then the columns stop `stopGap` apart
+// (the last one `reach` later when it finishes a pattern); each cell luck moves, each BUG DEBUGGER fixes and each
+// pattern shown take their time (the patterns payMax at most), then `tail`. scripts/slot-sim.mjs counts a run's length
+// with the same numbers (and the same reach rule: keep them the same)
+export const TIMING = { reels: 0.9, stopGap: 0.12, reach: 0.5, luck: 0.25, fix: 0.25, payEach: 0.35, payMax: 2.4, tail: 0.2 };
+// a reach: a pattern that pays and runs from the other columns into the last one
+export const reachOf = (last) => last.pays.some((p) => p.pt > 0 && p.cells.some((i) => i % 5 === 4) && p.cells.some((i) => i % 5 < 4));
+// the seconds a spin's show takes (from the press, the answer of the server counted as at once)
+export const spinSeconds = (last) => TIMING.reels + 4 * TIMING.stopGap + 0.15 + (reachOf(last) ? TIMING.reach : 0) + last.luck.length * TIMING.luck + last.fixed.length * TIMING.fix + Math.min(TIMING.payMax, last.pays.length * TIMING.payEach) + TIMING.tail;
+// a spin's PT against the quota: 0 below 15 %, 1 the banner, 2 the cut-in (35 %), 3 the rainbow (75 %)
+export const tierOf = (pt, quota) => (!quota || pt <= 0 ? 0 : pt >= quota * 0.75 ? 3 : pt >= quota * 0.35 ? 2 : pt >= quota * 0.15 ? 1 : 0);
+// the motion is cut short (FX: CALM, or the system's "reduce motion"): the sounds and the lines stay
+const calm = () => document.body.classList.contains('calm') || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+function el(tag, cls = '', text = null) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+// the TICKET a release gave: its fixed ones and those for going over the quota
+const releaseTickets = (S, R) => (R.tickets.release || 0) + (S.release.bonus || 0);
+// a multiplier as written in a formula: 2, 1.25
+const mul = (n) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100));
+const patchName = (id) => PATCH_NAME[id] || id;
+const patchFx = (id) => t(`casino.slot.patch.${id}`);
+
+// one cell's symbol (a BUG on it stays)
+function paintCell(cell, sym) {
+  cell.dataset.sym = sym;
+  const old = cell.querySelector('.sl-sym');
+  const s = el('span', 'sl-sym');
+  s.appendChild(symEl(sym));
+  if (old) old.replaceWith(s);
+  else cell.prepend(s);
+  cell.title = SYM_NAME[sym] || sym;
+}
+function bugOn(cell) {
+  if (cell.querySelector('.sl-bug')) return;
+  cell.appendChild(icEl('bug', 'sl-bug'));
+}
+// a column's reel while it turns: a strip of four symbols, twice over (the CSS moves it by half its height, round and
+// round; four is the fewest that fill a column of three, so a phone has fewer pictures to move)
+function stripEl(col) {
+  const strip = el('div', 'sl-strip');
+  const order = [...SYMS.slice(col % SYMS.length), ...SYMS.slice(0, col % SYMS.length)].slice(0, 4);
+  for (let k = 0; k < 2; k++) for (const sym of order) {
+    const c = el('div', 'sl-scell');
+    c.dataset.sym = sym;
+    c.appendChild(symEl(sym));
+    strip.appendChild(c);
+  }
+  return strip;
+}
+
+export class SlotTable {
+  // host: the Casino (web/js/casino.js)
+  constructor(host) {
+    this.host = host;
+    this.rollFrom = 0; // when this page pressed SPIN (the reels turn from then)
+    this.rolling = false;
+    this.dropFor = null; // the shop: the patch to buy once one held is chosen to be taken off
+    this.leaveArm = 0; // LEAVE was pressed once: a second press within 3 s settles
+    this.snd = new SlotSfx(host.sfx);
+  }
+
+  get S() {
+    return (this.host.S && this.host.S.slot) || null;
+  }
+
+  get R() {
+    const r = this.host.S && this.host.S.slotRules;
+    return r || { rounds: 3, sprints: 4, slots: 5, versions: ['v0.1', 'v0.2', 'v0.3', 'v1.0'], returns: [0, 0.5, 1, 2, 4], tickets: { reroll: 1, drop: 1 } };
+  }
+
+  // the arena's table: its bulbs grow faster as the PT come near the quota (0–10)
+  heat() {
+    const S = this.S;
+    if (!S || S.done || !S.quota) return 0;
+    return Math.max(0, Math.min(10, Math.floor((S.pt / S.quota) * 10)));
+  }
+
+  // called by casino.js render(); `force` draws again even when the run has not moved
+  render(force = false) {
+    const H = this.host;
+    const S = this.S;
+    const prev = H.last.slot;
+    H.last.slot = S ? { id: S.id, step: S.step } : null;
+    const same = !!(prev && S && prev.id === S.id);
+    if (!force && same && prev.step === S.step) return;
+    H.clearTimers();
+    const wasTurning = this.rolling && this.boardEl && this.boardEl.isConnected;
+    this.rolling = false;
+    delete H.body.dataset.spin; // (data-spin="on": a spin's show is running; tests wait for it to end)
+    // this page pressed SPIN and the board came back: the spin is shown first, the next phase after it. The reels
+    // turning since the press go on in the same board (nothing is drawn again: a phone keeps its frame rate)
+    const spun = H.pressed === 'slot:spin' && same && S.last && prev.step !== S.step;
+    if (spun) {
+      const dur = wasTurning ? this.animateSpin(S, S.last, { cells: this.cells, board: this.boardEl, quota: this.quota, spin: this.spinBtn, ptBefore: S.pt - S.last.total }) : this.drawRun(S, { animate: true });
+      if (S.phase !== 'spin') {
+        H.lockUntil = performance.now() + (dur + 0.6) * 1000;
+        H.later(dur + 0.6, () => this.drawPhase(S, { fresh: true }));
+      }
+      return;
+    }
+    // (LEAVE pressed on this page: the end and its coins show here)
+    this.drawPhase(S, { fresh: H.pressed === 'slot:leave', same });
+  }
+
+  // the view for the run's phase
+  drawPhase(S, { fresh = false, same = true } = {}) {
+    this.dropFor = this.dropFor && S && S.phase === 'shop' ? this.dropFor : null;
+    if (!S || (S.done && !same && !fresh)) return this.drawLobby(S);
+    if (S.done) return this.drawOver(S, fresh);
+    if (S.phase === 'kickoff') return this.drawKickoff(S);
+    if (S.phase === 'shop') return this.drawShop(S, fresh);
+    return this.drawRun(S, { animate: false });
+  }
+
+  start() {
+    const H = this.host;
+    H.body.textContent = '';
+    H.body.classList.remove('cz-hit', 'cz-bust');
+    H.setHeat(0);
+    const head = el('div', 'cz-head');
+    H.body.appendChild(head);
+    return head;
+  }
+
+  done() {
+    this.host.layoutScene();
+    this.host.later(0.7, () => this.host.layoutScene());
+  }
+
+  // ── lobby ──────────────────────────────────────────────────────────────
+  drawLobby(S) {
+    const H = this.host;
+    const head = this.start();
+    H.pose('idle');
+    const msg = el('div', 'cz-msg');
+    if (S && S.done) msg.appendChild(this.resultLine(S));
+    const rules = el('ul', 'cz-rules');
+    for (const k of ['rule1', 'rule2', 'rule3']) rules.appendChild(el('li', '', t(`casino.slot.${k}`)));
+    msg.appendChild(rules);
+    const lobby = el('div', 'cz-lobby');
+    lobby.append(H.dealerTag(), msg);
+    const pick = H.amountPicker('slot', 'SHIP IT', (bet) => H.send('slot', 'start', { bet }), (v, ok) => {
+      head.textContent = '';
+      if (ok) head.appendChild(el('span', 'cz-meta', `BET ${fmtBig(v)} Cr`));
+    });
+    H.body.append(lobby, pick);
+    this.done();
+  }
+
+  // ── kickoff ────────────────────────────────────────────────────────────
+  drawKickoff(S) {
+    const H = this.host;
+    const head = this.start();
+    head.textContent = `BET ${fmtBig(S.bet)} Cr`;
+    H.body.appendChild(el('div', 'cz-msg', t('casino.slot.kickoff')));
+    const offers = el('div', 'sl-offers');
+    for (const o of S.offers || []) {
+      const card = this.offerCard(o, { label: 'FREE', onClick: () => H.send('slot', 'pick', { id: o.id }) });
+      offers.appendChild(card);
+    }
+    H.body.appendChild(offers);
+    const acts = el('div', 'cz-acts');
+    acts.appendChild(this.leaveButton(S));
+    H.body.appendChild(acts);
+    this.done();
+  }
+
+  // ── the run: quota, board, patterns, SPIN ──────────────────────────────
+  // animate: this page pressed SPIN (the reels turn and stop, then luck, DEBUGGER, the patterns). → seconds it takes
+  drawRun(S, { animate }) {
+    const H = this.host;
+    const R = this.R;
+    const head = this.start();
+    head.textContent = `SPRINT ${S.sprint}/${R.sprints} · ROUND ${S.round}/${R.rounds}`;
+    const L = S.last;
+    // the board of a round not begun yet is the last round's: shown dim, with no patterns
+    const fresh = S.phase === 'spin' && S.spin === 0;
+    const ptBefore = animate && L ? S.pt - L.total : S.pt;
+
+    const run = el('div', 'sl-run');
+    // the board: five columns of three cells (cell = row * 5 + column), the patterns' lines over them
+    const board = el('div', `sl-board${fresh || !L ? ' idle' : ''}`);
+    const cells = new Array(15);
+    const cols = [];
+    for (let c = 0; c < 5; c++) {
+      const col = el('div', 'sl-col');
+      for (let r = 0; r < 3; r++) {
+        const cell = el('div', 'sl-cell');
+        const i = r * 5 + c;
+        if (L) paintCell(cell, animate ? L.rolled[i] : L.grid[i]); // (no spin yet in this run: empty cells)
+        cells[i] = cell;
+        col.appendChild(cell);
+      }
+      cols.push(col);
+      board.appendChild(col);
+    }
+    const lines = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    lines.setAttribute('class', 'sl-lines');
+    lines.setAttribute('aria-hidden', 'true');
+    board.appendChild(lines);
+    this.boardEl = board;
+    this.cols = cols;
+    this.lines = lines;
+    if (L && !animate && !fresh) {
+      const fixed = new Set(L.fixed);
+      for (const i of L.bugs) if (!fixed.has(i)) bugOn(cells[i]);
+      for (const p of L.pays) for (const i of p.cells) cells[i].classList.add(p.bug ? 'bugged' : 'hit');
+      // the lines once the board has its size (a reload, the page opened again)
+      requestAnimationFrame(() => this.payOrder(L).forEach((p) => this.drawLine(p, { now: true })));
+    }
+    const side = el('div', 'sl-side');
+    const quota = this.quotaBox(S, ptBefore);
+    // the patterns' lines; on a phone one line at a time (the newest), all of them on a tap
+    const pays = el('div', 'sl-pays');
+    pays.addEventListener('click', () => pays.classList.toggle('open'));
+    this.pays = pays;
+    if (L && !animate && !fresh) this.fillPays(pays, L);
+    else if (fresh) pays.appendChild(el('div', 'sl-pay dim', t('casino.slot.roundStart', { r: S.round })));
+    side.append(quota.box, pays);
+    run.append(H.dealerTag(), board, side);
+    H.body.appendChild(run);
+
+    const acts = el('div', 'cz-acts');
+    const spin = H.button(`SPIN ${Math.min(S.spin + 1, S.spins)}/${S.spins}`, () => this.pressSpin(), 'main sl-spin');
+    spin.disabled = S.phase !== 'spin' || animate;
+    acts.append(spin, this.leaveButton(S));
+    H.body.append(acts, this.patchRow(S));
+    this.cells = cells;
+    this.spinBtn = spin;
+    this.quota = quota;
+    this.done();
+    if (!animate || !L) return 0;
+    return this.animateSpin(S, L, { cells, board, quota, spin, ptBefore });
+  }
+
+  // the quota box: the version aimed at, PT / QUOTA with a bar, how much and how many spins are left; TICKET, LUCK, BUG
+  quotaBox(S, pt) {
+    const R = this.R;
+    const box = el('div', 'sl-quota');
+    const top = el('div', 'sl-qline');
+    const ptEl = el('b', 'sl-pt', fmtBig(pt));
+    top.append(el('span', 'sl-ver', S.version), ptEl, el('span', 'sl-of', ` / ${fmtBig(S.quota)} PT`));
+    const bar = el('div', 'sl-bar');
+    const fill = el('i');
+    bar.appendChild(fill);
+    const left = el('div', 'sl-left');
+    // (the round also shows here on a phone, where the line over the board steps aside for the four mode buttons)
+    const info = el('div', 'sl-info');
+    info.append(el('span', 'sl-round', `ROUND ${S.round}/${R.rounds} · `), document.createTextNode(`TICKET ${fmt(S.tickets)} · LUCK ${fmt(S.luck)}% · BUG ${Math.round(S.bugRate * 1000) / 10}%`));
+    const sub = el('div', 'sl-qsub');
+    sub.append(left, info);
+    const spinsLeft = (R.rounds - S.round) * S.spins + (S.spins - S.spin);
+    const set = (v) => {
+      ptEl.textContent = fmtBig(v);
+      fill.style.transform = `scaleX(${Math.min(1, v / S.quota).toFixed(4)})`; // (a transform: no layout each frame)
+      bar.classList.toggle('full', v >= S.quota);
+      left.textContent = v >= S.quota ? t('casino.slot.reached', { s: spinsLeft }) : t('casino.slot.toGo', { n: fmtBig(S.quota - v), s: spinsLeft });
+    };
+    set(pt);
+    box.append(top, bar, sub);
+    return { box, set };
+  }
+
+  // the last spin's lines: luck, DEBUGGER, each pattern with its formula, the total
+  fillPays(box, L, upTo = Infinity) {
+    box.textContent = '';
+    for (const l of L.luck) box.appendChild(el('div', 'sl-pay luck', `LUCK · ${SYM_NAME[l.from]} → ${SYM_NAME[l.to]}`));
+    if (L.fixed.length) box.appendChild(el('div', 'sl-pay fix', t('casino.slot.fixed', { n: L.fixed.length })));
+    const order = this.payOrder(L);
+    order.slice(0, upTo).forEach((p) => box.appendChild(this.payLine(p)));
+    if (!L.pays.length) box.appendChild(el('div', 'sl-pay dim', t('casino.slot.noPattern')));
+    else if (upTo >= order.length) box.appendChild(el('div', `sl-pay total${L.total ? '' : ' zero'}`, `+${fmtBig(L.total)} PT`));
+    box.scrollTop = box.scrollHeight;
+  }
+
+  // a line added to the patterns' list: the list shows its end (on a phone, one line: the newest)
+  addPay(node) {
+    if (!this.pays) return;
+    this.pays.appendChild(node);
+    this.pays.scrollTop = this.pays.scrollHeight;
+  }
+
+  // the patterns in the order they light up: the smaller first, a BUG's at the end of its size
+  payOrder(L) {
+    return L.pays.slice().sort((a, b) => (a.f ? a.f[2] : 0) - (b.f ? b.f[2] : 0) || a.pt - b.pt);
+  }
+
+  payLine(p) {
+    const line = el('div', `sl-pay${p.bug ? ' bug' : ''}`);
+    const f = p.f || [0, 1, 0, 1, 1];
+    const sym = `${SYM_NAME[p.sym] || p.sym} ${mul(f[0])} × ${mul(f[1])}`;
+    const kind = `${KIND_NAME[p.kind] || p.kind} ${mul(f[2])} × ${mul(f[3])}`;
+    const all = f[4] !== 1 ? ` × ${mul(f[4])}` : '';
+    line.textContent = p.bug ? `${KIND_NAME[p.kind] || p.kind} · ${SYM_NAME[p.sym] || p.sym} · BUG = 0` : `${kind} · ${sym}${all} = ${fmtBig(p.pt)}`;
+    return line;
+  }
+
+  // the reels of these columns start turning (a strip each; CALM: the cells only dim)
+  turn(cols) {
+    const still = calm();
+    for (const col of cols) {
+      if (col.classList.contains('rolling')) continue;
+      col.classList.add('rolling');
+      if (!still) col.appendChild(stripEl(this.cols.indexOf(col)));
+    }
+  }
+
+  // a column stops on its three cells (a bounce)
+  land(col) {
+    col.classList.remove('rolling', 'reach');
+    const strip = col.querySelector('.sl-strip');
+    if (strip) strip.remove();
+    if (calm()) return;
+    col.classList.remove('landed');
+    void col.offsetWidth;
+    col.classList.add('landed');
+  }
+
+  // a pattern's line over the board: through its cells' centres (a BLOCK and FULL BOARD: a frame round them); a BUG's
+  // red and dashed. now: drawn at once (no stroke running along it)
+  drawLine(p, { now = false } = {}) {
+    const board = this.boardEl;
+    const svg = this.lines;
+    if (!board || !svg || !board.isConnected) return;
+    const B = board.getBoundingClientRect();
+    if (!B.width) return;
+    svg.setAttribute('viewBox', `0 0 ${Math.round(B.width)} ${Math.round(B.height)}`);
+    const centre = (i) => {
+      const r = this.cells[i].getBoundingClientRect();
+      return [r.left - B.left + r.width / 2, r.top - B.top + r.height / 2, r.width];
+    };
+    let pts;
+    if (p.kind === 'block' || p.kind === 'full') {
+      const cs = p.cells.map(centre);
+      const half = cs[0][2] * 0.46;
+      const x0 = Math.min(...cs.map((c) => c[0])) - half;
+      const x1 = Math.max(...cs.map((c) => c[0])) + half;
+      const y0 = Math.min(...cs.map((c) => c[1])) - half;
+      const y1 = Math.max(...cs.map((c) => c[1])) + half;
+      pts = [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
+    } else pts = p.cells.map(centre);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+    line.setAttribute('points', pts.map((q) => `${q[0].toFixed(1)},${q[1].toFixed(1)}`).join(' '));
+    line.setAttribute('class', `sl-line${p.bug ? ' bug' : ''}`);
+    svg.appendChild(line);
+    if (now || calm()) return;
+    let len = 0;
+    for (let k = 1; k < pts.length; k++) len += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
+    line.style.strokeDasharray = p.bug ? '' : `${len}`;
+    line.style.strokeDashoffset = p.bug ? '' : `${len}`;
+    void line.getBoundingClientRect();
+    line.classList.add('run');
+    line.style.strokeDashoffset = '0';
+  }
+
+  // a pattern's PT floats up from its last cell
+  pop(p) {
+    const board = this.boardEl;
+    if (!board || calm()) return;
+    const B = board.getBoundingClientRect();
+    const r = this.cells[p.cells[p.cells.length - 1]].getBoundingClientRect();
+    const n = el('span', `sl-pop${p.bug ? ' bug' : ''}`, p.bug ? 'BUG' : `+${fmtBig(p.pt)}`);
+    n.style.left = `${r.left - B.left + r.width / 2}px`;
+    n.style.top = `${r.top - B.top + r.height * 0.2}px`;
+    board.appendChild(n);
+    n.addEventListener('animationend', () => n.remove());
+  }
+
+  // the spin's show, in the order of TIMING; the buttons wait until it ends. → seconds
+  animateSpin(S, L, { cells, board, quota, spin, ptBefore }) {
+    const H = this.host;
+    const T = TIMING;
+    const snd = this.snd;
+    const since = this.rollFrom ? (performance.now() - this.rollFrom) / 1000 : T.reels;
+    const fromPress = !!this.rollFrom;
+    this.rollFrom = 0;
+    const first = Math.max(0.15, T.reels - since);
+    const reach = reachOf(L);
+    H.body.dataset.spin = 'on';
+    // the reels turn (they were turning since the press: a fresh board turns them on again)
+    this.turn(this.cols);
+    if (!fromPress) snd.reelSpin(first + 4 * T.stopGap);
+    for (let c = 0; c < 5; c++) {
+      const stopAt = first + c * T.stopGap + (c === 4 && reach ? T.reach : 0);
+      H.later(stopAt, () => {
+        for (let r = 0; r < 3; r++) {
+          const i = r * 5 + c;
+          paintCell(cells[i], L.rolled[i]);
+          if (L.bugs.includes(i)) bugOn(cells[i]);
+        }
+        this.land(this.cols[c]);
+        snd.reelStop(c);
+      });
+    }
+    // a reach: the last column turns on while the others have stopped, under a drumroll
+    if (reach) {
+      H.later(first + 3 * T.stopGap, () => {
+        this.cols[4].classList.add('reach');
+        snd.reach(T.reach + T.stopGap);
+      });
+    }
+    let at = first + 4 * T.stopGap + 0.15 + (reach ? T.reach : 0);
+    // luck: a cell turns over to its neighbour's symbol
+    for (const l of L.luck) {
+      H.later(at, () => {
+        const c = cells[l.cell];
+        paintCell(c, l.to);
+        c.classList.remove('lucky');
+        void c.offsetWidth;
+        c.classList.add('lucky');
+        this.addPay(el('div', 'sl-pay luck', `LUCK · ${SYM_NAME[l.from]} → ${SYM_NAME[l.to]}`));
+        snd.luck();
+      });
+      at += T.luck;
+    }
+    // DEBUGGER: a check stamped on the BUG, and the BUG walks off the board
+    for (const i of L.fixed) {
+      H.later(at, () => {
+        const b = cells[i].querySelector('.sl-bug');
+        if (b) b.classList.add('fixed');
+        const ok = icEl('check', 'sl-check');
+        cells[i].appendChild(ok);
+        snd.fix();
+      });
+      at += T.fix;
+    }
+    if (L.fixed.length) H.later(at - T.fix, () => this.addPay(el('div', 'sl-pay fix', t('casino.slot.fixed', { n: L.fixed.length }))));
+    // the patterns, one by one: the cells pop, the line runs through them, the PT floats up
+    const order = this.payOrder(L);
+    const each = order.length ? Math.min(T.payEach, T.payMax / order.length) : 0;
+    let pt = ptBefore;
+    order.forEach((p, k) => {
+      H.later(at, () => {
+        for (const i of p.cells) {
+          const c = cells[i];
+          c.classList.remove('hit', 'bugged');
+          void c.offsetWidth;
+          c.classList.add(p.bug ? 'bugged' : 'hit');
+        }
+        this.drawLine(p);
+        this.pop(p);
+        this.addPay(this.payLine(p));
+        pt += p.pt;
+        quota.set(pt);
+        if (p.bug) snd.bug();
+        else snd.pattern(k, p.cells.length);
+      });
+      at += each;
+    });
+    const end = at + T.tail;
+    H.lockUntil = performance.now() + end * 1000;
+    H.later(end, () => {
+      if (!L.pays.length) this.addPay(el('div', 'sl-pay dim', t('casino.slot.noPattern')));
+      else this.addPay(el('div', `sl-pay total${L.total ? '' : ' zero'}`, `+${fmtBig(L.total)} PT`));
+      quota.set(S.pt);
+      if (S.phase === 'spin') {
+        // the round goes on in the same board: the next SPIN, and the quota box with the spins left now
+        spin.textContent = `SPIN ${Math.min(S.spin + 1, S.spins)}/${S.spins}`;
+        spin.disabled = false;
+        const q = this.quotaBox(S, S.pt);
+        if (quota.box.isConnected) quota.box.replaceWith(q.box);
+        this.quota = q;
+      }
+      board.classList.remove('idle');
+      delete H.body.dataset.spin;
+      this.bigWin(S, L, order);
+    });
+    return end;
+  }
+
+  // the spin's PT against the quota: coins always; 15 % the banner, 35 % the dealer's cut-in, 75 % the rainbow and
+  // the table's sunburst (casino.js scene: heat 10, for a moment)
+  bigWin(S, L, order) {
+    const H = this.host;
+    if (!(L.total > 0)) return;
+    let tier = tierOf(L.total, S.quota);
+    // one big moment at a time: a cut-in, the rainbow and the sunburst again within 6 s would pile up on the last ones
+    // (a phone would drop frames): the banner only, then
+    const now = performance.now();
+    if (tier >= 2 && now - (this.bigAt || 0) < 6000) tier = 1;
+    else if (tier >= 2) this.bigAt = now;
+    this.snd.payout(tier, order.length);
+    if (!tier) return;
+    const best = order.filter((p) => !p.bug).sort((a, b) => b.pt - a.pt)[0];
+    const sub = best ? `${KIND_NAME[best.kind] || best.kind} · ${SYM_NAME[best.sym] || best.sym}` : '';
+    const title = `+${fmtBig(L.total)} PT`;
+    H.celebrate(tier === 3 ? 5 : tier + 1, tier === 3 ? `MEGA SPIN ${title}` : tier === 2 ? `BIG SPIN ${title}` : title, { kind: 'money', rainbow: tier === 3, sub });
+    if (tier >= 2) {
+      H.react('fail', 2.2); // the dealer is hit
+      H.later(0.25, () => H.cutin('peak', title));
+      this.shake(tier === 3 ? 8 : 5);
+    }
+    if (tier === 3) {
+      // the table's sunburst (from heat 5; 6 is what DOUBLE UP's 6th win shows: the same weight on a phone)
+      H.later(0.4, () => H.say(t('casino.slot.say.huge')));
+      H.scene({ heat: 6 });
+      H.later(2.6, () => H.layoutScene());
+    }
+  }
+
+  // the panel shakes (casino.css cz-hit; --heat sets how hard)
+  shake(heat) {
+    if (calm()) return;
+    const body = this.host.body;
+    body.style.setProperty('--heat', String(heat));
+    body.classList.remove('cz-hit');
+    void body.offsetWidth;
+    body.classList.add('cz-hit');
+  }
+
+  // SPIN: the reels start turning at once (the answer of the server stops them)
+  async pressSpin() {
+    const H = this.host;
+    if (H.pending || performance.now() < H.lockUntil || !this.cells) return;
+    this.rollFrom = performance.now();
+    this.rolling = true;
+    H.body.dataset.spin = 'on';
+    if (this.spinBtn) this.spinBtn.disabled = true;
+    if (this.boardEl) this.boardEl.classList.remove('idle');
+    // the last spin's marks go: its lines, lights, BUGs and checks, its patterns' list
+    if (this.lines) this.lines.textContent = '';
+    for (const c of this.cells) {
+      c.classList.remove('hit', 'bugged', 'lucky');
+      c.querySelectorAll('.sl-bug, .sl-check').forEach((n) => n.remove());
+    }
+    if (this.pays) {
+      this.pays.textContent = '';
+      this.pays.classList.remove('open');
+    }
+    this.turn(this.cols || []);
+    this.snd.reelSpin(TIMING.reels + 4 * TIMING.stopGap);
+    await H.send('slot', 'spin');
+    // no new board (the server refused, or could not be reached): the board as it was
+    if (this.rolling) {
+      this.rolling = false;
+      this.rollFrom = 0;
+      this.render(true);
+    }
+  }
+
+  // LEAVE: two presses (the run ends here and the bet comes back for the releases so far)
+  leaveButton(S) {
+    const H = this.host;
+    const x = this.R.returns[S.released] || 0;
+    const b = H.button(`LEAVE · ×${mul(x)}`, () => {
+      if (Date.now() - this.leaveArm < 3000) {
+        this.leaveArm = 0;
+        H.send('slot', 'leave');
+        return;
+      }
+      this.leaveArm = Date.now();
+      b.textContent = `LEAVE? · +${fmtBig(S.owedNow)} Cr`;
+      b.classList.add('hot');
+      H.later(3, () => {
+        b.textContent = `LEAVE · ×${mul(x)}`;
+        b.classList.remove('hot');
+      });
+    }, 'dim sl-leave');
+    b.title = t('casino.slot.leaveTitle', { x: mul(x), n: fmtBig(S.owedNow) });
+    return b;
+  }
+
+  // the patches held, in their slots (empty slots dashed). pick(id): the shop asks which one to take off
+  patchRow(S, pick = null) {
+    const row = el('div', `sl-patches${pick ? ' picking' : ''}`);
+    const tip = el('div', 'sl-tip');
+    for (let i = 0; i < this.R.slots; i++) {
+      const p = S.patches[i];
+      if (!p) {
+        row.appendChild(el('span', 'sl-patch empty', '·'));
+        continue;
+      }
+      const b = el('button', `sl-patch r-${p.rarity}`);
+      b.type = 'button';
+      b.append(el('span', '', patchName(p.id)));
+      if (p.lv > 1) b.append(el('i', '', `Lv${p.lv}`));
+      b.title = patchFx(p.id);
+      b.addEventListener('click', () => {
+        if (pick) return pick(p.id);
+        tip.textContent = `${patchName(p.id)}${p.lv > 1 ? ` Lv${p.lv}` : ''}: ${patchFx(p.id)}`;
+      });
+      row.appendChild(b);
+    }
+    const wrap = el('div', 'sl-patchbox');
+    wrap.append(row, tip);
+    return wrap;
+  }
+
+  // a patch offered: its rarity, name, level if held, what it does, and what it costs
+  offerCard(o, { label, onClick, disabled = false }) {
+    const card = el('button', `sl-offer r-${o.rarity}`);
+    card.type = 'button';
+    const top = el('div', 'sl-otop');
+    top.append(el('span', 'sl-rar', o.rarity.toUpperCase()), el('b', '', patchName(o.id)));
+    if (o.lv) top.append(el('i', 'sl-lv', `Lv${o.lv} → ${o.lv + 1}`));
+    card.append(top, el('span', 'sl-fx', patchFx(o.id)), el('span', 'sl-price', label));
+    card.disabled = disabled;
+    card.addEventListener('click', onClick);
+    return card;
+  }
+
+  // ── the shop ───────────────────────────────────────────────────────────
+  drawShop(S, fresh) {
+    const H = this.host;
+    const R = this.R;
+    const head = this.start();
+    head.textContent = `SPRINT ${S.sprint}/${R.sprints} · ROUND ${S.round}/${R.rounds}`;
+    const shop = el('div', 'sl-shop');
+    // a release first (and its moment, once, on the page that played it)
+    if (S.release) {
+      const line = el('div', 'cz-msg');
+      line.append(el('b', 'win', `${S.release.version} RELEASED`), document.createTextNode(` ${t('casino.slot.released', { pt: fmtBig(S.release.pt), q: fmtBig(S.release.quota), n: releaseTickets(S, R) })}`), el('span', 'sl-wide', ` ${t('casino.slot.nextZero')}`));
+      shop.appendChild(line);
+      // the release, once, on the page that played it: a rocket lifts off the panel, the banner, the fanfare
+      if (fresh) {
+        this.snd.release();
+        H.react('fail');
+        H.say(t('casino.slot.say.release', { v: S.release.version }));
+        H.celebrate(3, `${S.release.version} RELEASED`, { kind: 'money', sub: `${fmtBig(S.release.pt)} / ${fmtBig(S.release.quota)} PT` });
+        this.launch();
+      }
+    }
+    const nextSprint = !!S.release;
+    const info = el('div', 'sl-info sl-shopinfo');
+    const versions = R.versions;
+    const held = `PATCH ${S.patches.length}/${R.slots}`;
+    info.textContent = nextSprint
+      ? `TICKET ${fmt(S.tickets)} · ${held} · NEXT ${versions[S.sprint] || ''} · QUOTA ${fmtBig((R.quotas || [])[S.sprint] || 0)} PT`
+      : `TICKET ${fmt(S.tickets)} · ${held} · ${S.version} · ${fmtBig(S.pt)} / ${fmtBig(S.quota)} PT`;
+    shop.appendChild(info);
+    const full = S.patches.length >= R.slots;
+    // (the plain hint steps aside on a phone; the full-slots and take-off lines stay)
+    const msg = el('div', this.dropFor || full ? 'cz-msg' : 'cz-msg sl-hint', this.dropFor ? t('casino.slot.dropPick', { name: patchName(this.dropFor) }) : full ? t('casino.slot.shopFull') : t('casino.slot.shop'));
+    shop.appendChild(msg);
+    const offers = el('div', 'sl-offers');
+    for (const o of S.offers || []) {
+      const held = !!o.lv;
+      const poor = S.tickets + (full && !held ? R.tickets.drop : 0) < o.price;
+      const card = this.offerCard(o, {
+        label: `${o.price} TICKET`,
+        disabled: poor || !!this.dropFor,
+        onClick: () => {
+          if (full && !held) {
+            this.dropFor = o.id;
+            return this.render(true);
+          }
+          H.send('slot', 'buy', { id: o.id });
+        },
+      });
+      if (poor) card.title = t('casino.slot.err.tickets');
+      offers.appendChild(card);
+    }
+    if (!(S.offers || []).length) offers.appendChild(el('div', 'cz-note', t('casino.slot.soldOut')));
+    shop.appendChild(offers);
+    H.body.appendChild(shop);
+    const acts = el('div', 'cz-acts');
+    if (this.dropFor) {
+      acts.appendChild(
+        H.button('CANCEL', () => {
+          this.dropFor = null;
+          this.render(true);
+        }, 'dim'),
+      );
+    } else {
+      const reroll = H.button(`REROLL · ${R.tickets.reroll} TICKET`, () => H.send('slot', 'reroll'));
+      reroll.disabled = S.tickets < R.tickets.reroll;
+      acts.append(reroll, H.button(nextSprint ? 'NEXT SPRINT' : 'NEXT ROUND', () => H.send('slot', 'next'), 'main'), this.leaveButton(S));
+    }
+    H.body.appendChild(acts);
+    const pick = this.dropFor
+      ? (drop) => {
+          const id = this.dropFor;
+          this.dropFor = null;
+          H.send('slot', 'buy', { id, drop });
+        }
+      : null;
+    // the patches held: on a phone only while one is picked to be taken off (TICKET and the count say the rest)
+    const row = this.patchRow(S, pick);
+    row.classList.add('sl-inshop');
+    if (pick) row.classList.add('picking');
+    H.body.appendChild(row);
+    this.done();
+  }
+
+  // ── the end ────────────────────────────────────────────────────────────
+  resultLine(S) {
+    const line = el('div', 'cz-over');
+    const R = this.R;
+    const x = R.returns[S.released] || 0;
+    if (S.why === 'shipped') line.append(el('b', 'win', 'v1.0 SHIPPED'));
+    else if (S.why === 'missed') line.append(el('b', 'lose', 'DEADLINE MISSED'));
+    else line.append(el('b', '', 'LEAVE'));
+    const sub = S.released ? t('casino.slot.paid', { v: S.shipped, x: mul(x), n: fmtBig(S.paid) }) : t('casino.slot.paidNone');
+    line.append(document.createTextNode(` ${sub}`));
+    return line;
+  }
+
+  drawOver(S, fresh) {
+    const H = this.host;
+    const head = this.start();
+    head.textContent = `BET ${fmtBig(S.bet)} Cr`;
+    const over = el('div', 'sl-over');
+    const msg = el('div', 'cz-msg');
+    if (S.why === 'missed' && S.release) msg.appendChild(el('div', '', t('casino.slot.missed', { q: fmtBig(S.release.quota), pt: fmtBig(S.release.pt), v: S.release.version })));
+    if (S.why === 'shipped') msg.appendChild(el('div', '', t('casino.slot.shippedLine')));
+    msg.appendChild(this.resultLine(S));
+    msg.appendChild(el('div', 'sl-best', `BEST SPIN ${fmtBig(S.best)} PT`));
+    over.appendChild(msg);
+    H.body.appendChild(over);
+    const acts = el('div', 'cz-acts');
+    acts.appendChild(
+      H.button('NEW RUN', () => {
+        H.last.slot = null;
+        this.drawLobby(null);
+      }, 'main'),
+    );
+    H.body.appendChild(acts);
+    this.done();
+    if (!fresh) return;
+    // the moment the run ended, on the page that played it
+    if (S.why === 'missed') {
+      // the deadline passed with the quota short: the panel flashes red and shakes, the dealer's cut-in
+      this.snd.missed();
+      H.react('done');
+      H.say(t('casino.slot.say.missed'));
+      H.later(0.1, () => H.cutin('oops', 'DEADLINE MISSED'));
+      over.classList.add('missed');
+      if (!calm()) {
+        H.body.classList.remove('cz-bust');
+        void H.body.offsetWidth;
+        H.body.classList.add('cz-bust');
+      }
+    } else if (S.why === 'shipped') {
+      // v1.0: the rocket, the rainbow banner, the dealer goes down
+      this.snd.release();
+      H.react('down');
+      H.say(t('casino.slot.say.shipped'));
+      H.celebrate(5, 'v1.0 SHIPPED', { kind: 'money', rainbow: true, sub: `+${fmtBig(S.paid)} Cr` });
+      H.later(0.3, () => H.cutin('win', 'v1.0 SHIPPED'));
+      H.scene({ heat: 6 });
+      this.launch();
+    }
+    if (S.paid > 0) H.later(0.3, () => H.payFx(S.paid, S.paid / (S.bet || 1)));
+  }
+
+  // a rocket lifts off from the bottom of the panel (a release; CALM: none)
+  launch() {
+    if (calm()) return;
+    const r = el('span', 'sl-launch');
+    r.appendChild(icEl('rocket'));
+    this.host.body.appendChild(r);
+    r.addEventListener('animationend', () => r.remove());
+  }
+}

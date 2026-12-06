@@ -18,6 +18,11 @@
 /* a game left halfway: a blinking dot */
 .cz-tab.live:not(.on)::after { content: ""; display: inline-block; width: 5px; height: 5px; margin-left: 5px; vertical-align: 1px; background: var(--lemon); animation: cz-blink 1s steps(2) infinite; }
 @keyframes cz-blink { 50% { opacity: 0; } }
+/* a phone's width: four mode buttons (TAP · DOUBLE UP · HOLD'EM · SHIP IT) leave room for the game's numbers at the
+   right (.cz-head) */
+@media (max-width: 480px) {
+  .cz-tab { padding: 5px 6px; letter-spacing: 0.02em; }
+}
 
 /* see-through: the arena draws the table, its bulbs and beams, and the dealer behind the cards (arena-idle.js drawCasino).
    A little shade at the top and the bottom keeps the words and the buttons easy to read */
@@ -168,8 +173,10 @@ button.cz-card.back:hover, button.cz-card.back:focus-visible { transform: transl
 .cz-amount small { font-size: 10px; color: var(--dim); }
 .cz-stake .cz-note { min-height: 0; overflow: auto; }
 .cz-stake .cz-note:empty { display: none; }
-/* a phone's width: the share buttons ("10% · 98,000") and MAX stay on one line with BUY-IN */
+/* a phone's width: the share buttons ("10% · 98,000") and MAX stay on one line with BUY-IN; the game's numbers at the
+   right of the mode buttons are a size smaller */
 @container (max-width: 420px) {
+  .cz-head { font-size: 9px; letter-spacing: 0.02em; }
   .cz-buyin { gap: 4px; }
   .cz-lbl2 { margin-right: 0; }
   .cz-stake .chip { padding-inline: 5px; letter-spacing: 0; }
@@ -215,7 +222,7 @@ button.cz-card.back:hover, button.cz-card.back:focus-visible { transform: transl
 /* the dealer's words over くじら next to the input (main.js kujiraSay; the picture bubble's look, text only) */
 .kj-bubble.say { cursor: default; padding: 6px 10px; font: 15px/1.2 var(--display); white-space: nowrap; pointer-events: none; }
 
-/* a debt (the Cr below 0, from these games): the Cr counters say DEBT (main.js hudFrame sets body.in-debt) */
+/* a debt (the Cr below 0, from these games): the Cr counters say DEBT (celebrate.js hudFrame sets body.in-debt) */
 body.in-debt #dopa-val, body.in-debt .m-cr-val { color: var(--red); }
 body.in-debt .hud-dopa small::after, body.in-debt .m-cr::after, body.in-debt .cr-row small::after { content: " DEBT"; color: var(--red); letter-spacing: 0.08em; }
 body.in-debt .m-cr::after { font-size: 9px; }

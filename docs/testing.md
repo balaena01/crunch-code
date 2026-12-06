@@ -7,6 +7,8 @@ npm run secrets # API キー・トークン・秘密鍵・個人のメールア�
 npm run i18n    # 日本語・英語の辞書のチェックだけ
 npm run sim     # シミュレーションの詳細出力（--trace でシーン遷移を1秒ごとに表示。--coverage で一度も呼ばれない ARENA のメソッドを出す）
 node scripts/split-check.mjs web/js/arena.js --moved   # 大きいファイルを分けたあと、名前の行き先と import を確かめる（下の「大きいファイルを分けるとき」）
+node scripts/server-test.js --casino   # AI が止まっているときの Cr のゲーム（DOUBLE UP・HOLD'EM・SHIP IT）の検査だけ（下の「カジノ」）
+node scripts/slot-sim.mjs --check      # SHIP IT のつり合いと 1 回の長さの見積もり（下の「カジノ」）
 npm run record  # 全承認のデモターンを録画して web/dev/replay.json を更新
 node scripts/perf.mjs  # 画面の重さを測る（Chrome / Edge が要る。CI では動かさない。下の「画面の重さ」）
 npm run shot -- --phone --desk --query guild=skills   # 画面のスクリーンショット（下の「スクリーンショット」）
@@ -172,6 +174,15 @@ CI の `.github/workflows/test.yml` は `npm test` から通常の `server-test.
 - リポジトリの `web/sponsors.json` が JSON で、ユーザー名の形の名前だけを持つ。
 
 画面の側は `scripts/simulate.js` で確かめる: ユーザー名の形だけを残す（`<img …>` は出さない）、モンスターの名前は 16 文字で切る、RAID のモンスターとワークフローの BOSS に 1 人 1 回ずつ付く、支援者がいなければ付かない、名前の付いたレーンと BOSS を描いても落ちない。
+
+## カジノ（DOUBLE UP・HOLD'EM・SHIP IT）
+
+`scripts/server-test.js` は、`scripts/lib/casino-checks.mjs`（DOUBLE UP・HOLD'EM）と `scripts/lib/slot-checks.mjs`（SHIP IT）を呼ぶ。`--casino` を付けると、テスト用サーバーを立ててこの検査だけを流す（テスト用の記録に Cr を入れてから。SHIP IT は、サーバーを止めて立て直したあとも同じゲームが続くかも見る）。
+
+- SHIP IT の単体の検査（`slotUnitChecks`）: 決まった盤で役と PT が合う（横は長い並びだけ、V の中の DIAGONAL も数える、FULL BOARD は 29 の役）、BUG のマスを使う役は 0、払いの式とかけた数 `f`、パッチの数（TEST SUITE・SCOPE CUT・Lv）、運と DEBUGGER（決まった乱数で）、精算の倍率と TICKET、同じ種なら同じ 1 回、断る操作は何も変えない、店の珍しさの割合、締め切り（リリース・届かない・v1.0・LEAVE）、`server/casino.js` を通した BET と払い戻しと RECORDS、借金と最高残高。
+- SHIP IT のサーバーの検査（`slotServerChecks`）: `/api/casino` の START・二重の SPIN・読み直し・断る操作・最後まで遊んだときの払い戻し・LEAVE。
+- `scripts/slot-sim.mjs` は、`server/slot.js` の手順をそのまま使い、3 つの bot（買わない・でたらめに買う・考えて買う）を決まった種で遊ばせる。`--check` で、到達の割合・平均の戻り・1 回の長さ（画面の演出の時間 `web/js/slot.js` の `TIMING` と同じ数）が範囲を外れたら失敗する。
+- 画面は `npm run sweep` が、準備で SHIP IT を始めて 2 回スピンした状態（`?casino=slot`）を、スマホと折りたたみの幅で調べる。
 
 ## 画面の重さ（`scripts/perf.mjs`）
 

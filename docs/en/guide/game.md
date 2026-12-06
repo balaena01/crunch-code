@@ -2,7 +2,7 @@
 
 # The game parts
 
-Cr, LV, SHOP, RECORDS, GOALS and the shared battle (the incremental parts), the ARENA effects, ARENA taps, the Cr games while no AI is working (DOUBLE UP, HOLD'EM), the player's attacks in a RAID, and the big-win effects. Contents: [README.md](README.md).
+Cr, LV, SHOP, RECORDS, GOALS and the shared battle (the incremental parts), the ARENA effects, ARENA taps, the Cr games while no AI is working (DOUBLE UP, HOLD'EM, SHIP IT), the player's attacks in a RAID, and the big-win effects. Contents: [README.md](README.md).
 
 ## Incremental parts
 
@@ -42,7 +42,7 @@ Cr, LV, SHOP, RECORDS, GOALS and the shared battle (the incremental parts), the 
   - When a goal is reached: the QUEST LOG shows one line like `🏆 GOAL · BATTLE multiplier ×100 · STEP 2 · +◆`, and a banner appears (bigger at higher STEPs; from STEP 5, Kujira cuts in). Goals reached while you were not watching (the page was closed or hidden) show the next time you look, as one "while away" line in the QUEST LOG only
   - Reward: 25% of the XP your current LV needs for the next LV (STEP 1), doubled at each STEP. Goal Bounty in the SHOP raises it. The server pays it once
   - When you are close: once the BATTLE multiplier or COMBO passes 90% of the next STEP, the QUEST LOG shows `NEXT GOAL · … · … to go`, once
-  - GOALS in RECORDS: for each goal, a star (the first STEP), a bar to the next STEP, the best so far and the next value. STATS in RECORDS shows BEST BATTLE, BEST BATTLE COMBO, MOST AT ONCE, LONGEST RAINBOW, LONGEST BATTLE (each the best of all battles so far), BEST DOUBLE UP (the longest winning run) and TABLE CLEAR (the number of HOLD'EM wins)
+  - GOALS in RECORDS: for each goal, a star (the first STEP), a bar to the next STEP, the best so far and the next value. STATS in RECORDS shows BEST BATTLE, BEST BATTLE COMBO, MOST AT ONCE, LONGEST RAINBOW, LONGEST BATTLE (each the best of all battles so far), BEST DOUBLE UP (the longest winning run), TABLE CLEAR (the number of HOLD'EM wins), BEST RELEASE (the furthest version released in one SHIP IT run), v1.0 SHIPPED (the SHIP IT runs that reached v1.0) and BEST SPIN (the most PT in one SHIP IT spin)
 - **Big numbers**: the multiplier shows as `×12.34` (below 100) → `×1,234` (below 100,000) → `×123K`, `×1.23M`, always within 7 characters. POWER, SCORE and Cr show 3 digits and a unit name. The unit changes every ×1,000: K (thousand) → M → B → T → Qa → Qi (10^18) → Sx (10^21) → Sp → Oc → No → Dc (10^33) → Ud → Dd → Td → Qad → Qid → Sxd → Spd → Ocd → Nod → Vg (10^63). Examples: `123K`, `1.23M`, `274Sx`. When rounding gives 1000, the next unit is used (`999.9…Qi` shows as `1.00Sx`). Numbers above Vg show as `1.23e66`. There is no upper limit
 - **RANK**: S/A/B/C, decided when a turn ends (by the Cr earned during that turn). The server gives a turn's result (RANK, STREAK, SCORE and the Cr from it) once. Even when two devices watch the same turn, it is given once
 - **SCORE (input × battle × rank × STREAK)**: a turn's score is a product (`web/js/battle-core.js`).
@@ -152,12 +152,12 @@ The line under the ARENA shows what a tap does in the current scene ("tap" on a 
 - The needle gets a little faster with each hit, up to a fixed speed. The gold range also gets a little narrower, down to a fixed width.
 - So that it can be seen on a phone, the ring is thick (with a black outline) and the needle is a thick bar with a round head. The gold gets brighter as the needle comes near it. The card shrinks to fit inside the ring, and the ring is drawn over the card. Five marks outside the ring show the steps to the next Lv (a GOOD fills half a mark). Under the card, the current multiplier shows, like `CAST ×2.99`.
 
-## The ARENA while no AI is working: TAP, DOUBLE UP, HOLD'EM
+## The ARENA while no AI is working: TAP, DOUBLE UP, HOLD'EM, SHIP IT
 
-When no AI is working (the IDLE scene, and RESULT after a turn ends), three buttons appear at the top left of the ARENA: `TAP` `DOUBLE UP` `HOLD'EM`.
+When no AI is working (the IDLE scene, and RESULT after a turn ends), four buttons appear at the top left of the ARENA: `TAP` `DOUBLE UP` `HOLD'EM` `SHIP IT`.
 
 - `TAP`: the usual ARENA. Taps earn Cr. Pressing it on RESULT closes RESULT and goes back to the usual ARENA (tapping on RESULT only earns Cr; it does not close RESULT).
-- `DOUBLE UP` and `HOLD'EM`: games where you bet Cr. The game's screen shows over the ARENA.
+- `DOUBLE UP`, `HOLD'EM` and `SHIP IT`: games where you bet Cr. The game's screen shows over the ARENA.
 - When you start typing in the input box, it goes back to `TAP`. When an AI starts working, it also goes back to `TAP` and the buttons disappear.
 - A game in progress is kept on the server. Press its button again to go on from where you were. The same game goes on across the PC and the phone. A button with a game in progress has a dot.
 - Behind the game's screen, the ARENA draws a casino table: the sea background (darker), an oval table around the cards, light bulbs chasing around its edge, and lights from above. The more DOUBLE UP wins in a row, the faster the bulbs chase and the more lights there are, brighter; from 5 wins in a row, beams of light turn behind it.
@@ -166,9 +166,9 @@ When no AI is working (the IDLE scene, and RESULT after a turn ends), three butt
 - Winning and losing change only your Cr balance. LV (experience) neither goes up nor down (a GOALS reward still goes into LV, like any other GOALS reward).
 - **The most you can bet is the most Cr you ever held.** You can bet up to your highest balance so far (`MOST Cr HELD` in RECORDS → STATS). Choices above it cannot be pressed. The `MAX` choice picks that amount. The highest balance before this record started (2026-12-04) is not known, so it counts from the balance at that time.
 - **Up to that amount, you can bet even without enough Cr.** What you do not have becomes a debt, and the balance goes below zero. While it is below zero, the Cr on screen shows like `-94,000 Cr DEBT`. The SHOP still cannot sell when you do not have enough Cr.
-- **While in debt, you cannot place a new bet** (BET in DOUBLE UP, SIT DOWN in HOLD'EM). A game already started can go on (COLLECT or the next DOUBLE UP, the hands of HOLD'EM).
+- **While in debt, you cannot place a new bet** (BET in DOUBLE UP, SIT DOWN in HOLD'EM, BET in SHIP IT). A game already started can go on (COLLECT or the next DOUBLE UP, the hands of HOLD'EM, the spins and the shop of SHIP IT).
 - **When the turn of any session ends successfully (DONE), the debt is paid off.** The balance becomes the Cr that turn had earned so far (its reward). Cr that comes in after that (the SCORE Cr of the result, coins that arrive late, the LOOT of turns you were not watching) is added on top. A stopped or failed turn does not pay off the debt. When it is paid off, a `DEBT CLEARED` banner appears and the dealer says "All paid off! Nice work".
-- The server deals the cards (random numbers from `node:crypto`). Cards that are not face up yet are not sent to the page.
+- The server decides the cards and SHIP IT's board (random numbers from `node:crypto`). Cards that are not face up yet are not sent to the page. A SHIP IT spin is decided and saved by the server when you press it, so a reload shows the same board.
 
 **DOUBLE UP**: there are only two buttons, `COLLECT` and `DOUBLE UP`.
 
@@ -201,6 +201,64 @@ The more wins in a row, the bigger the effects.
 - Between hands: `NEXT HAND` or `LEAVE`. `LEAVE` turns the chips in front of you back into Cr.
 - When the dealer's chips reach 0: TABLE CLEAR. Your chips go back into Cr. The count is kept as `TABLE CLEAR` in RECORDS → STATS. When your chips reach 0, the game ends.
 - The dealer works out how likely it is to win from its two cards and the board cards (it deals the remaining cards at random and tries 300 times), and compares that with the amount needed to call. Sometimes it bluffs.
+
+**SHIP IT**: a slot machine of 3 rows × 5 columns. In sprints up to a release, you earn the PT (points) of each quota. A run takes about 3–5 minutes.
+
+1. Choose the BET (the same choices as DOUBLE UP's BET: `10%` `25%` `50%` `MAX`, or any amount from 100 Cr up to the most Cr you ever held). Press `SHIP IT · 1,000 Cr` to pay the BET and start.
+2. Kickoff: pick one of three COMMON patches for free.
+3. Press `SPIN` to turn the board. The same symbols in a pattern pay PT. A round is 5 spins, a sprint is 3 rounds.
+4. After every round the shop opens. Patches cost TICKETs.
+5. At the end of a sprint (the last spin of its third round), PT at or over the quota make a release. The next sprint counts PT from 0. Below the quota, the run ends there.
+6. Past the 4th sprint the run is complete with v1.0. `LEAVE` (pressed twice) ends a run early.
+
+When the run ends, the BET comes back by the number of releases.
+
+| Releases | 0 | 1 (v0.1) | 2 (v0.2) | 3 (v0.3) | 4 (v1.0) |
+|---|---|---|---|---|---|
+| Cr back | 0 | BET × 0.5 | BET × 1 | BET × 2 | BET × 4 |
+
+| Sprint | Quota | Release | BUG chance (per cell) |
+|---|---|---|---|
+| 1 | 200 PT | v0.1 | 2% |
+| 2 | 700 PT | v0.2 | 4% |
+| 3 | 2,200 PT | v0.3 | 6% |
+| 4 | 5,000 PT | v1.0 | 8% |
+
+- 7 symbols (value): `;` 2, `{}` 2, COFFEE 3, STAR 4, CHIP 5, CROWN 6, ROCKET 10. Each of the 15 cells is drawn on its own.
+- Patterns (value): LINE 3 (3 in a row) 10, LINE 4 30, LINE 5 80, COLUMN (3 down) 10, DIAGONAL (3 diagonal) 10, BLOCK (2×2) 25, V 60, Λ (upside-down V) 60, ZIGZAG (5 cells going up and down between two rows) 60, FULL BOARD (all 15 cells the same) 300. In a row, only the longest run counts. Other patterns count on top of each other (a V also pays the two DIAGONALs inside it).
+- A pattern's PT = (symbol value + added) × symbol multiplier × pattern value × pattern multiplier × all multiplier. The patterns' list shows this formula with its numbers (e.g. `LINE 3 10 × 1 · STAR 4 × 1 = 40`).
+- **BUG**: a bad symbol that sits on a cell. The symbol under it stays visible. A pattern that uses a cell with a BUG pays 0 PT (a red dashed line and `BUG = 0`).
+- **Luck (LUCK)**: after a spin, with the chance of your luck %, one cell takes the symbol of a neighbour (the one that adds the most PT). Above 100%, the rest is the chance of a second cell.
+- **TICKET**: 2 at the start, 2 at the end of every round, 2 at a release, and 1 for each quarter of the quota a sprint went over (3 at most). Unused ones carry over.
+- **Shop**: three patches (COMMON 3, RARE 4, EPIC 6 TICKETs). `REROLL` (1 TICKET) shows three others. Buying a patch you hold raises its level and adds its effect once more. You hold 5 patches at most. To buy a new one with 5 held, pick one to take off (1 TICKET back).
+
+| Patch | Effect (per level) | Rarity |
+|---|---|---|
+| LINTER | Value of `;` and `{}` +1 | COMMON |
+| ESPRESSO | COFFEE multiplier +2 | COMMON |
+| STARGAZER | STAR multiplier +1 | COMMON |
+| TALL MONITOR | COLUMN multiplier +2 | COMMON |
+| ITALICS | DIAGONAL multiplier +2 | COMMON |
+| RUBBER DUCK | Luck +30% | COMMON |
+| DEBUGGER | Every spin, fixes the BUG that stops the most PT | COMMON |
+| TEST SUITE | BUG chance −75% | COMMON |
+| ULTRAWIDE | LINE 3 multiplier +1, LINE 4 and LINE 5 multipliers +2 | RARE |
+| PIXEL ART | BLOCK, V, Λ and ZIGZAG multipliers +3 | RARE |
+| PAIR PROGRAMMING | Luck +60% | RARE |
+| OVERTIME | Spins per round +1 (from the next round) | RARE |
+| CI PIPELINE | At every round's end, every pattern multiplier +0.25 | RARE |
+| SCOPE CUT | Takes `{}` off the board (no longer drawn) and luck +30%. Bought once | EPIC |
+| GREEN BUILD | All multiplier +1 | EPIC |
+
+Effects:
+
+- Press `SPIN` and the five reels start turning at once; they stop column by column from the left. When the last column finishes a pattern, it turns a little longer (a reach; it never shows for a pattern that does not come).
+- A cell changed by luck turns over to its new symbol. DEBUGGER stamps a check on the BUG, and the BUG walks off the board.
+- The patterns light up one by one, the smaller first: their cells light up, a line runs through them, their PT floats up.
+- A spin worth 15% of the quota or more brings a banner, 35% the dealer's cut-in, 75% a rainbow banner and the table's beams of light. When a cut-in or bigger moment comes again within 6 seconds, the second one shows the banner only (so the effects do not pile up on a phone).
+- A release sends a rocket up and shows a `v0.1 RELEASED` banner. Below the quota, the panel shakes in red and the `DEADLINE MISSED` cut-in appears.
+- The symbols' colours follow the screen's colour stage (black and white at first, colours as COMBO earns them). With `FX: CALM` or "reduce motion", the turning reels, the bounces, the floating PT and the rocket are left out (the sounds and the lines stay).
+- On a phone, the quota shows in two lines over the board, and the patterns in one line under it (the newest). Tap that line to open all the patterns over the board.
 
 ## The player's attacks in a RAID
 
