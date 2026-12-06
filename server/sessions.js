@@ -967,6 +967,8 @@ export class SessionStore {
     if (isGm && origin !== 'notice' && !(display && display.from === 'notice')) {
       picks = this.gm.picked(display);
       content = this.gm.userTurn(content, picks);
+      // (the user wrote to it now — not a queued prompt sent by itself after a turn: its review counts an answer)
+      if (!auto) this.gm.userActed('prompt');
     }
     s.wsOk = dirOk(s.workspace);
     if (!s.wsOk) throw httpError(409, 'err.workFolderPickAgain', { path: s.workspace });
@@ -1330,11 +1332,13 @@ export class SessionStore {
     }
   }
 
-  // POST /api/sessions/:id/question { id, answers?, notes?, chat?, skip? } → { ok, how }
+  // POST /api/sessions/:id/question { id, answers?, notes?, chat?, skip?, from? } → { ok, how }. from: 'gm' — answered on
+  // its card in GameMaster's chat (web/js/gm-cards.js): GameMaster's review counts it as an answer, as one on its own card
   answerQuestion(id, body = {}) {
-    this.get(id);
+    const s = this.get(id);
     const r = answerQuestion(id, String(body.id || ''), body);
     if (!r.ok) throw httpError(r.status, r.error, r.vars || {});
+    if (this.gm && (s.kind === 'gm' || body.from === 'gm')) this.gm.userActed('card');
     return r;
   }
 
@@ -1497,6 +1501,8 @@ export class SessionStore {
   steer(id, body = {}, { uiLang = 'ja' } = {}) {
     const s = this.get(id);
     if (s.kind === 'character') throw httpError(409, 'err.queueCharacter');
+    // (words for GameMaster — told, queued or answering its card: its review counts an answer)
+    if (s.kind === 'gm' && this.gm) this.gm.userActed('tell');
     const run = this.runs.get(id);
     const item = this.queueItem(body, uiLang);
     const route = this.steerRoute(s, run, item.text.trim());

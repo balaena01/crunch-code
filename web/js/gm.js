@@ -4,18 +4,16 @@
 //   open()          GameMaster's session; the first time, the NEW SESSION screen in its own mode (the model only: its
 //                   folder is fixed; it starts with EDIT), then POST /api/gm/start. A hidden one is shown again (PATCH
 //                   /api/gm)
-//   menu(anchor)    open · wake on notices ON / OFF · wake even near the usage limit ON / OFF · CI after a push · the
-//                   morning summary · how it tells you (quiet / normal / all) · the quiet time · start over (a new
-//                   conversation, the LOG stays) · hide
+//   menu(anchor)    its tab's right-click / long press: open · settings… (web/js/gm-settings.js: one screen that stays
+//                   open) · split my notes (only while its notes are one notes.md) · reset the conversation (asked
+//                   again in the menu; the LOG, its notes and its TODO stay) · hide the tab (SESSION SELECT shows it
+//                   again)
 //   wakeNow()       "Read now" on the line of held notices (heldLine): POST /api/gm/wake
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { ic } from './icons.js';
 import { showPopover, hidePopover, closeOnOutside } from './popover.js';
-
-// how GameMaster tells you (server/gm/notify.js LEVELS, QUIET_PRESETS): the menu steps through them
-const LEVELS = ['quiet', 'normal', 'all'];
-const QUIET = [null, { from: '23:00', to: '07:00' }, { from: '00:00', to: '08:00' }, { from: '22:00', to: '06:00' }];
+import { GmSettings } from './gm-settings.js';
 
 export class GmUi {
   // deps: { hub, newDialog, focusSession, toast, colors: { red, mint }, tick }
@@ -28,6 +26,8 @@ export class GmUi {
     this.root.setAttribute('aria-label', 'GameMaster');
     document.body.appendChild(this.root);
     closeOnOutside(this);
+    // its settings screen (web/js/gm-settings.js)
+    this.settings = new GmSettings({ hub: this.hub, upsert: (r) => this.upsert(r), toast: this.toast, colors: this.colors, tick: this.tick });
   }
 
   get isOpen() {
@@ -57,23 +57,7 @@ export class GmUi {
     if (r && r.session) this.hub.upsert(r.session);
   }
 
-  // "CI after a push" ON or OFF (server/gm/ci.js). Turning it on asks gh first: without it, the reason as a toast
-  async setCi(on) {
-    try {
-      this.upsert(await api('PATCH', '/api/gm', { ci: { on: on === true } }));
-      if (on) this.toast(t('gmaster.ci.onDone'), this.colors.mint);
-    } catch (err) {
-      this.toast(err.message, this.colors.red);
-      // (its session again: the menu shows the reason next time)
-      try {
-        this.upsert(await api('GET', '/api/gm'));
-      } catch {
-        /* the next update brings it */
-      }
-    }
-  }
-
-  // "wake even near the usage limit" ON or OFF (the menu's item; the line of held notices' "Turn on")
+  // "wake even near the usage limit" ON or OFF (its settings screen has the same; the line of held notices' "Turn on")
   async overUsage(on) {
     try {
       this.upsert(await api('PATCH', '/api/gm', { wake: { overUsage: on === true } }));
@@ -95,6 +79,7 @@ export class GmUi {
     hidePopover(this, refocus);
   }
 
+  // its tab's right-click / long press: five items at most. The settings are in their own screen (openSettings)
   menu(anchor) {
     if (this.isOpen) return this.close();
     const g = this.hub.gm();
@@ -104,14 +89,16 @@ export class GmUi {
     head.innerHTML = `<b>${ic('gm')} GameMaster</b><small></small>`;
     head.querySelector('small').textContent = g ? g.modelLabel || '' : t('gmaster.tab.startTitle');
     this.root.appendChild(head);
-    const item = (label, fn, { danger = false } = {}) => {
+    // keep: the menu stays open (the row asks again inside it)
+    const item = (label, fn, { danger = false, keep = false, title = '' } = {}) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `pm-row gmaster-mi${danger ? ' danger' : ''}`;
       b.innerHTML = '<span class="mm-check"></span><i class="pm-icon"></i><span class="pm-text"><b></b></span>';
       b.querySelector('b').textContent = label;
+      if (title) b.title = title;
       b.addEventListener('click', async () => {
-        this.close();
+        if (!keep) this.close();
         try {
           await fn();
         } catch (err) {
@@ -123,28 +110,7 @@ export class GmUi {
     };
     item(t('gmaster.menu.open'), () => this.open());
     if (g) {
-      const wakeOn = !g.gm || g.gm.wake.on !== false;
-      item(t(wakeOn ? 'gmaster.menu.wakeOn' : 'gmaster.menu.wakeOff'), async () => this.upsert(await api('PATCH', '/api/gm', { wake: { on: !wakeOn } })));
-      // (the usage hold only: the other holds stay. Off at first)
-      const over = !!(g.gm && g.gm.wake.overUsage);
-      item(t(over ? 'gmaster.menu.overUsageOn' : 'gmaster.menu.overUsageOff'), () => this.overUsage(!over));
-      // CI after a push (server/gm/ci.js): off at first; without gh (or logged out) it says why and stays off
-      const ci = (g.gm && g.gm.ci) || { on: false };
-      item(`${t(ci.on ? 'gmaster.menu.ciOn' : 'gmaster.menu.ciOff')}${!ci.on && ci.reason ? ` ${t(`gmaster.menu.ciWhy.${ci.reason === 'notLoggedIn' ? 'notLoggedIn' : 'notInstalled'}`)}` : ''}`, () => this.setCi(!ci.on));
-      // the morning summary (server/gm/host.js setMorning): a schedule every day at its time; off at first
-      const morning = (g.gm && g.gm.morning) || { on: false, at: '08:00' };
-      item(t(morning.on ? 'gmaster.menu.morningOn' : 'gmaster.menu.morningOff', { at: morning.at || '08:00' }), async () => {
-        this.upsert(await api('PATCH', '/api/gm', { morning: { on: !morning.on } }));
-        if (!morning.on) this.toast(t('gmaster.menu.morningOnDone', { at: morning.at || '08:00' }), this.colors.mint);
-      });
-      // the nightly tidy of its notes (server/gm/host.js setDream): every day at its time; off at first. Its last time
-      // is said when it rested (its model's plan was used 70 % or more)
-      const dream = (g.gm && g.gm.dream) || { on: false, at: '03:00', last: null };
-      const rested = dream.last && dream.last.ran === false && Number.isFinite(dream.last.pct) ? t('gmaster.menu.dreamRested', { pct: dream.last.pct }) : '';
-      item(`${t(dream.on ? 'gmaster.menu.dreamOn' : 'gmaster.menu.dreamOff', { at: dream.at || '03:00' })}${rested}`, async () => {
-        this.upsert(await api('PATCH', '/api/gm', { dream: { on: !dream.on } }));
-        if (!dream.on) this.toast(t('gmaster.menu.dreamOnDone', { at: dream.at || '03:00' }), this.colors.mint);
-      });
+      item(t('gmaster.menu.settings'), () => this.openSettings());
       // its notes still one notes.md (no notes/index.md): "Split my notes" — the server keeps a copy, then GameMaster
       // splits it in a turn (server/gm/host.js splitNotes)
       const notes = (g.gm && g.gm.notes) || {};
@@ -153,32 +119,56 @@ export class GmUi {
           const r = await api('PATCH', '/api/gm', { splitNotes: true });
           this.upsert(r);
           this.toast(t('gmaster.menu.splitNotesDone', { backup: (r.gm && r.gm.notes && r.gm.notes.backup) || '' }), this.colors.mint);
-        });
+        }, { title: t('gmaster.menu.splitNotesTitle') });
       }
-      // how it tells you (server/gm/notify.js): the level (quiet → normal → all → quiet), and the quiet time (none →
-      // 23–7 → 0–8 → 22–6 → none). Each press moves to the next; a toast says what it does now
-      const nv = (g.gm && g.gm.notify) || { level: 'normal', quiet: null };
-      const level = LEVELS.includes(nv.level) ? nv.level : 'normal';
-      item(t('gmaster.menu.level', { level: t(`gmaster.level.${level}`) }), async () => {
-        const next = LEVELS[(LEVELS.indexOf(level) + 1) % LEVELS.length];
-        this.upsert(await api('PATCH', '/api/gm', { notify: { level: next } }));
-        this.toast(t(`gmaster.level.done.${next}`), this.colors.mint);
-      });
-      const qi = QUIET.findIndex((q) => (q ? !!nv.quiet && nv.quiet.from === q.from && nv.quiet.to === q.to : !nv.quiet));
-      const range = (q) => (q ? `${q.from}–${q.to}` : t('gmaster.quiet.none'));
-      item(t('gmaster.menu.quiet', { range: range(nv.quiet) }), async () => {
-        const next = QUIET[(qi + 1) % QUIET.length];
-        this.upsert(await api('PATCH', '/api/gm', { notify: { quiet: next } }));
-        this.toast(next ? t('gmaster.quiet.done', { range: range(next) }) : t('gmaster.quiet.doneNone'), this.colors.mint);
-      });
-      item(t('gmaster.menu.reset'), async () => {
-        this.upsert(await api('POST', '/api/gm/reset', {}));
-        this.toast(t('gmaster.menu.resetDone'), this.colors.mint);
-      }, { danger: true });
+      // a new conversation (server/gm/host.js reset): asked again in the menu first
+      item(t('gmaster.menu.reset'), () => this.askReset(anchor), { danger: true, keep: true });
       item(t('gmaster.menu.hide'), async () => this.upsert(await api('PATCH', '/api/gm', { shown: false })));
     }
     if (this.tick) this.tick();
     showPopover(this, anchor);
+  }
+
+  // "Reset the conversation": the menu asks again (what stays, what changes), with Reset and Cancel
+  askReset(anchor) {
+    this.root.innerHTML = '';
+    const box = document.createElement('div');
+    box.className = 'gmaster-ask';
+    const p = document.createElement('p');
+    p.className = 'gmaster-ask-text';
+    p.textContent = t('gmaster.menu.resetAsk');
+    const yes = document.createElement('button');
+    yes.type = 'button';
+    yes.className = 'gmaster-ask-yes';
+    yes.textContent = t('gmaster.menu.resetYes');
+    yes.addEventListener('click', async () => {
+      this.close();
+      try {
+        this.upsert(await api('POST', '/api/gm/reset', {}));
+        this.toast(t('gmaster.menu.resetDone'), this.colors.mint);
+      } catch (err) {
+        this.toast(err.message, this.colors.red);
+      }
+    });
+    const no = document.createElement('button');
+    no.type = 'button';
+    no.className = 'gmaster-ask-no';
+    no.textContent = t('gmaster.menu.resetNo');
+    no.addEventListener('click', () => {
+      this.close();
+      this.menu(anchor);
+    });
+    const acts = document.createElement('div');
+    acts.className = 'gmaster-ask-acts';
+    acts.append(yes, no);
+    box.append(p, acts);
+    this.root.appendChild(box);
+    no.focus();
+  }
+
+  // its settings screen (web/js/gm-settings.js)
+  openSettings() {
+    this.settings.open();
   }
 }
 
@@ -238,6 +228,13 @@ export function noticeLine(x) {
   // a deferred approval's answer (server/gm/host.js deferredNotice): run after "allow" (done, or did not go through),
   // refused, expired
   else if (x.k === 'deferred') line = t(`gmaster.n.deferred.${['done', 'failed', 'refused', 'expired'].includes(x.sub) ? x.sub : 'failed'}`, v);
+  // a report of its own that did not match the records (server/gm/host.js checkReport): kept to tell together
+  else if (x.k === 'check') line = t(`gmaster.n.check.${['outcome', 'tests', 'commit'].includes(x.sub) ? x.sub : 'outcome'}`, { ...v, sha: x.sha || '' });
+  // a drive's free space under your line (server/storage.js): "ドライブ C: の空きが 3.2 GB（知らせる線 20 GB より少ない）"
+  else if (x.k === 'disk') {
+    const holds = (Array.isArray(x.holds) ? x.holds : []).filter((h) => h === 'data' || h === 'temp').map((h) => t(`gmaster.n.disk.${h}`));
+    line = t('gmaster.n.disk', { drive: x.detail || '?', free: Number(x.freeGb || 0).toFixed(1), line: x.lineGb || 0 }) + (holds.length ? t('gmaster.n.disk.holds', { list: holds.join(' · ') }) : '');
+  }
   // a notice kept to be told together (server/gm/notify.js digest): marked so
   return line && x.dg ? t('gmaster.n.digest', { line }) : line;
 }

@@ -10,7 +10,7 @@ GameMaster is a session that creates other sessions, sends them instructions, wa
 - The first time, NEW SESSION opens for GameMaster. You pick only the model. The folder is fixed (see "GameMaster's folder" below).
 - The permission mode starts as "Auto edit". Later, the 🛡 chip under the input box can make it Full access. It cannot be set to Read only or Ask.
 - There is only one GameMaster. It cannot be closed (archived) or deleted.
-- It can be hidden (right-click or press and hold the tab → "Hide"). Press the top row of SESSION SELECT (`Ctrl`+`K`) to bring it back.
+- It can be hidden (right-click or press and hold the tab → "Hide the tab"). Press the top row of SESSION SELECT (`Ctrl`+`K`) to bring it back.
 - GameMaster itself has no PARTY (RAID, Swarm) lever. It can send PARTY turns to other sessions (see "Sending as a PARTY (RAID, Swarm)" below). The ARENA effects are the same as in other sessions.
 
 ## What it can do
@@ -135,14 +135,14 @@ GameMaster watches the RAIDs and Swarms it sent. You still answer them.
 
 After a push, it watches that commit's CI (GitHub Actions) and tells GameMaster when it ends. **GitHub only** (not GitLab and the like). **OFF at first**.
 
-- **Turning it on**: press "Watch CI after a push: OFF" in the menu of GameMaster's tab (right-click or press and hold). It turns on only when the GitHub CLI (`gh`) is installed on this PC and logged in.
-  - Without gh it says "The GitHub CLI (gh) is not found"; logged out, "… Run gh auth login in a terminal, then …"; and it stays OFF. The menu also says "(no gh)" or "(gh not logged in)".
+- **Turning it on**: turn on "Watch CI after a push" in GameMaster settings (right-click or press and hold its tab → "Settings…"). It turns on only when the GitHub CLI (`gh`) is installed on this PC and logged in.
+  - Without gh it says "The GitHub CLI (gh) is not found"; logged out, "… Run gh auth login in a terminal, then …"; and it stays OFF. Under the switch it also says "It cannot be ON: the GitHub CLI (gh) is not found" or "… is not logged in".
 - **When a watch starts**:
   - When a command of GameMaster or of a session it made or watches pushes with `git push` and succeeds (`git push`, `git -C folder push`, a `git push` after `&&` and so on; not `--dry-run` or `--delete`). It watches that folder's current commit (HEAD).
   - GameMaster's tool `ci_watch { folder?, sha? }` (a reading tool, not asked), for a commit pushed another way. While it is OFF it refuses.
   - Only for a git repository with a GitHub (github.com) remote. The same commit once. Five at most at a time.
 - **How often**: every 30 seconds it reads the runs with `gh run list --commit <commit>` (every 60 seconds after 10 minutes), so as not to use up GitHub's API calls. gh runs with `execFile`, never through a shell.
-- **When it ends**: when every run has ended, it stops and wakes GameMaster. It also stops and tells when no run appears within 5 minutes (no workflow runs for this push), when the runs do not end within 2 hours, or when gh cannot read them 3 times in a row. Turning it OFF in the menu stops what is being watched.
+- **When it ends**: when every run has ended, it stops and wakes GameMaster. It also stops and tells when no run appears within 5 minutes (no workflow runs for this push), when the runs do not end within 2 hours, or when gh cannot read them 3 times in a row. Turning it OFF in the settings stops what is being watched.
 - **What the notice says**:
   - The result: succeeded / failed / cancelled / no run started / not watched after 2 hours / could not be read.
   - The repository's name, the branch, the first 7 characters of the commit, the session that pushed (#N), each run's result.
@@ -211,18 +211,18 @@ Why it is a tool: it works the same in any folder and with any AI (Claude Code, 
   - A topic past 8 KB, or an index past 60 lines: the older part moves to `notes/archive/<topic>-<year-month>.md`, with one line left where it was, pointing there. Notes are never deleted.
   - No tool was added: GameMaster reads and writes them with its own file tools (the same for every AI).
   - When its conversation starts anew, the earlier conversation handed to it also carries "what you told the user lately" (the newest 10 of its outbox `gm-outbox.json`), so it does not tell the same twice.
-- **Split my notes** (from the earlier single `notes.md`): while `notes.md` is there and `notes/index.md` is not, GameMaster's menu shows "Split my notes (notes.md, N KB → an index and one file per topic)".
+- **Split my notes** (from the earlier single `notes.md`): while `notes.md` is there and `notes/index.md` is not, GameMaster's menu shows "Split my notes (now N KB)" (into an index and one file per topic).
   - Pressed, the server first keeps a copy of `notes.md` in the same folder as `notes-backup-<date-time>.md` (never written over). Then it sends GameMaster fixed words, and GameMaster reads it 300 lines at a time and writes the topic files and the index.
   - Lines that look like your rules are not written to `instructions.md`: each goes into the TODO's questions as "Add to your standing instructions?", asked on one choice card at the end.
   - At the end, GameMaster renames `notes.md` to `notes-old.md` (not deleted). The copy stays too.
   - Until it is split, GameMaster reads `notes.md` 300 lines at a time and adds new notes at its end (its rules).
-- **The nightly tidy**: turned on with "Nightly tidy (every night at 03:00)" in GameMaster's menu (**off at first**). Every night at 3:00, GameMaster wakes and works the day into its notes.
+- **The nightly tidy** (named "Summary work" in the settings): turned on with "Summary work" in GameMaster settings (**off at first**; its time is 03:00 at first and can be changed). Every day at that time, GameMaster wakes and works the day into its notes.
   - What the server hands it: the prompts you sent GameMaster since the last tidy (a day at most) and what it told you (its outbox), as data.
   - What GameMaster does: reads the index and the topics it touches, adds the day to its topics, makes old parts shorter, moves the older part of a topic past 8 KB to `notes/archive/` (nothing is deleted), and fixes the index.
   - Rules you said that are not in `instructions.md`: it does not write them itself; each goes into the TODO's questions. The choice card comes when you are back, not in the night.
   - Notes still a single `notes.md`: it adds a few lines at its end instead of splitting, and adds a "Split my notes" TODO item if there is none.
   - In the chat, 3 lines at most (nothing changed: `[quiet]`, the one line "Checked: nothing to tell"). Nothing goes to your phone.
-  - On a night GameMaster's model's plan is used 70% or more, it rests. The menu then says "last time it rested (plan used N%)".
+  - On a day GameMaster's model's plan is used 70% or more, it rests. Under "Summary work" in the settings it then says "Last time it rested (plan used N%)".
   - It shows in the TODO's "Scheduled" as "Nightly tidy (its notes)"; its × turns it off.
 - **Kept from the other sessions** (the built-in prohibition `builtin:gamemaster`): when any session but GameMaster writes, deletes or renames something in this folder, you are asked every time (the prohibition's warning screen).
   - With every AI (Claude Code, Codex, Grok Build, Gemini CLI, the trial ACP AIs, our own loop) and in every permission mode (FULL ACCESS too). READ ONLY refuses it without the warning.
@@ -326,7 +326,7 @@ GameMaster puts a time on what it will check later, and wakes at that time. The 
 - **You set one**: press the clock button of an open item in the TODO's "Later": "Today 18:00" (while it is ahead), "Tomorrow 9:00", or pick a date and time and press "Set". The button shows the time set. Press it again to change it or "Remove the time".
   - At that time GameMaster wakes up and picks that item up (its notice says "the time you set").
   - Ticking or removing the item takes its time off too.
-- **Morning summary**: turn it ON with "Morning summary (every day at 08:00)" in GameMaster's menu (OFF at first). Every morning at 8 GameMaster wakes and sums up in 3–5 lines what happened since the last one (sessions that ended or failed, what waits for you, CI results, what is left in the TODO). The × in "Scheduled" turns it OFF too.
+- **Morning summary** (named "Daily report" in the settings): turn it ON with "Daily report" in GameMaster settings (OFF at first; its time is 08:00 at first and can be changed). Every day at that time GameMaster wakes and sums up in 3–5 lines what happened since the last one (sessions that ended or failed, what waits for you, CI results, what is left in the TODO). The × in "Scheduled" turns it OFF too.
 - **How it wakes GameMaster**: at its time it goes into the inbox ("The inbox" above) as a notice, and wakes GameMaster as any notice does.
   - While waking is held (usage, 10 in a row, OFF and so on), it waits in the inbox and is counted in the bar's "notices". When the same schedule comes several times meanwhile, only the newest stays.
   - A wake by a timer counts in the "10 in a row" too.
@@ -436,7 +436,7 @@ When one of the following happens in a session GameMaster made or watches, GameM
   - A Swarm AI is stalled (it holds a task and does nothing on it, even after a reminder)
   - No Swarm AI can work (each rests with its plan used up, or failed)
   - A Swarm used 80% of its time limit (only with a time limit; a RAID has none)
-- The CI after a push ended (only while "Watch CI after a push" is ON; see "CI after a push" above)
+- The CI after a push ended (only while "Watch CI after a push" is ON in the settings; see "CI after a push" above)
 - A deferred approval got its answer (allowed and done, could not be done, denied, its time ran out; see "Deferred approvals" above). When another notice comes while deferred approvals wait, the notice ends with the ones not answered yet
 - When a RAID's or Swarm's turn ends, its notice comes with the result in numbers (tasks done, failed and left, the merge and its files, the BOSSes answered). GameMaster reads it and writes the report in the order above ("The report when it ends")
 
@@ -452,17 +452,17 @@ In these cases it is not woken. The notices are kept and added before the next i
 
 - It was woken 10 times in a row (counting starts again when you send an instruction)
 - The turns it was woken for failed twice in a row
-- The usage of GameMaster's model is near its limit (90% or more), or used up. With "Wake even near the usage limit: ON" in the menu, this reason does not hold it (OFF at first; the other three reasons still hold it when ON)
-- "Wake on notices: OFF" is set in the menu
+- The usage of GameMaster's model is near its limit (90% or more), or used up. With "Wake whatever the usage limit" ON in GameMaster settings, this reason does not hold it (OFF at first; the other three reasons still hold it when ON)
+- "Wake on each session's end" is OFF in GameMaster settings
 
 The number of kept notices shows on the tab as "N notices". What the chat already shows (cards of what waits, skill candidate cards) is not counted. Why it is not woken shows in the tab's tooltip. While it is hidden, it gets no notices.
 
 **Showing that waking is held**: while waking is held and notices that wake it are kept, a one-line bar shows above the input box of GameMaster's chat.
 
 - For example: "Waking is held (reason: usage 91%). Notices waiting: 3 [Read now]"
-- The reason is one of "usage N%" ("usage near its limit" when the % is not known), "10 wakes in a row", "two woken turns failed in a row", "waking on notices is OFF". The count is every kept notice (skill candidates too).
+- The reason is one of "usage N%" ("usage near its limit" when the % is not known), "10 wakes in a row", "two woken turns failed in a row", "\"Wake on each session's end\" is OFF". The count is every kept notice (skill candidates too).
 - The same line shows at the top of the TODO's "Needs action". It also counts as 1 in GameMaster's tab "N wait" and in the phone's GM button.
-- When the reason is usage, **Turn on** shows left of "Read now". It turns on "Wake even near the usage limit", and the kept notices are read at once too (the menu turns it off again). The tab's tooltip shows the % as well: "Its model's plan is at 91%, near its limit: not woken now".
+- When the reason is usage, **Turn on** shows left of "Read now". It turns on "Wake whatever the usage limit", and the kept notices are read at once too (GameMaster settings turn it off again). The tab's tooltip shows the % as well: "Its model's plan is at 91%, near its limit: not woken now".
 - **Read now**: starts a GameMaster turn with the kept notices now. You pressed it, so it wakes this once even while a reason holds it. The counts do not change, so the next notice is held again for the same reason. While GameMaster runs, the bar does not show (notices go into its running turn).
 - When you send an instruction, the kept notices go in front of it as before, and the bar goes away.
 
@@ -477,34 +477,83 @@ The number of kept notices shows on the tab as "N notices". What the chat alread
 
 ### How it tells you, and the quiet time
 
-Chosen in GameMaster's menu (right-click on its tab). Both are kept in `gm.json` and stay after a restart.
+Chosen under "How it tells you" in GameMaster settings (right-click or press and hold its tab → "Settings…"). Both are kept in `gm.json` and stay after a restart.
 
-- **How it tells you: quiet / normal / all** (normal at first). Each press moves to the next, and a toast says what changes.
+- **How often it reports: quiet / normal / all** (normal at first). The chosen level is explained under it.
 
 | Notice | quiet | normal | all |
 |---|---|---|---|
 | A BOSS, choice card or PARTY SELECT waits | wakes it | wakes it | wakes it |
 | A deferred approval's answer (see "Deferred approvals" above), a timer | wakes it | wakes it | wakes it |
+| A drive's free space under the line of "Tell me when free space is low" in OPTIONS → DATA (once a day per drive) | wakes it | wakes it | wakes it |
 | A failed turn, a RAID or Swarm problem, a failed CI | kept | wakes it | wakes it |
 | A turn that succeeded, a successful CI | kept | kept (the end of the last of GameMaster's work wakes it) | wakes it |
-| A skill candidate | kept | kept | kept |
+| A skill candidate, a report check that did not match (see "What it told you, and the weekly review" below) | kept | kept | kept |
+
+- A drive's free space: GameMaster gets the drive, the free space, the line and what the drive holds (the data folder, the temporary folder), and is asked to tell you in a line or two, that OPTIONS → DATA → STORAGE shows what can be deleted, to delete nothing itself, and to use the phone (`notify_user`) only if you are likely away from the screen. The LOG shows `Drive C: has 3.2 GB free (less than your line of 20 GB). On this drive: Crunch Code's data folder · the temporary folder`.
 
 - "The last of GameMaster's work": no other session GameMaster made or watches runs a turn, and that session has nothing queued.
 - **Kept notices** (told together): they stay in the inbox without waking GameMaster. They are handed over, apart from the other notices, as "told together", and GameMaster tells them in 3–5 lines, not one by one, when:
   - a notice that wakes it comes
   - you write to GameMaster (they go in front of your prompt)
-  - the morning summary comes (see "Scheduled (timers)" above)
+  - the daily report (the morning summary) comes (see "Scheduled (timers)" above)
   - in normal and all, 20 kept notices have piled up (it is woken once to tell them)
   - The notice lines in the LOG say "Told together: …". The tab's "N notices" counts them too.
 - **Nothing to tell**: GameMaster woken by notices first decides whether you need to hear anything. If not, it writes only `[quiet]` and ends. The LOG shows that answer as one line, "Checked: nothing to tell", and so does its tab (it does not count as something new). What needs your answer, failures and the end of work you asked for are told (its rules).
 - **The phone** (devices with notifications ON in OPTIONS → ALERTS):
   - A BOSS, a choice card and PARTY SELECT still come from that session. Only in "quiet", those of the sessions GameMaster made or watches come when there is still no answer after 10 minutes.
   - A deferred approval's card comes at every level.
-  - The finished and failed turns of the sessions GameMaster made or watches are not sent (GameMaster tells them). While "wake on notices" is OFF or waking is held, they are sent as before.
+  - The finished and failed turns of the sessions GameMaster made or watches are not sent (GameMaster tells them). While "Wake on each session's end" is OFF or waking is held, they are sent as before.
   - GameMaster's turns woken by notices send no "finished". The turns you sent it still do.
   - When GameMaster decides something should reach your phone, it sends one message with `notify_user { text, why }` (no count limit). Its rules say: only when your answer or decision is needed and you are away from the screen; never what reaches the phone by itself (a BOSS, its deferred cards). The notification's title is "From GameMaster", its body the 1–2 lines GameMaster wrote. Each device can turn it off with "GameMaster's choice" in OPTIONS → ALERTS.
-- **Quiet time: none / 23:00–07:00 / 00:00–08:00 / 22:00–06:00** (none at first). Each press moves to the next. In it, nothing of GameMaster or of the sessions it made or watches goes to the phone (no BOSS, no finished turn, no deferred card, no `notify_user`). It stays in the chat. `notify_user` answers that it was not sent because of the quiet time. Other sessions' notifications do not change.
-- **The outbox**: what GameMaster told when woken by notices (its answer's first line), the turns it ended with `[quiet]`, and what it sent to the phone (the text, why, how many devices got it) are kept in `gm-outbox.json` in the data folder, the newest 200 (to check later what was told already).
+- **No phone notices in these hours (the quiet time): none / from–to** (none at first). Turning the switch on starts at 23:00–07:00, and From and To can be any times (across midnight too; not the same time). In it, nothing of GameMaster or of the sessions it made or watches goes to the phone (no BOSS, no finished turn, no deferred card, no `notify_user`). It stays in the chat. `notify_user` answers that it was not sent because of the quiet time. Other sessions' notifications do not change.
+- **The outbox**: what GameMaster told when woken by notices (its answer's first line), the turns it ended with `[quiet]`, and what it sent to the phone (the text, why, how many devices got it) are kept in `gm-outbox.json` in the data folder, the newest 200 (to check later what was told already). It is also used by "What it told you, and the weekly review" below.
+
+### What it told you, and the weekly review
+
+Whether GameMaster tells you too much, and whether its reports are right, is counted without a model.
+
+- **The record** (`gm-outbox.json`):
+  - For each turn woken by notices: the kinds of the notices that woke it (a session's success or failure, CI success or other ends, RAID or SWARM, queued tasks stopped, a BOSS or card waits, a timer, a deferred approval's answer) and how many kept notices came with it.
+  - If within 30 minutes after it you wrote to GameMaster (sent or queued a prompt, told its running turn) or answered a card in its chat (a choice card, the BOSS or warning card of a session it watches, a deferred approval), it is kept as "answered". The same for what it sent to the phone.
+  - The counts per day (woken, told, answered, the buttons below, per kind) are kept for 35 days.
+  - Answering a watched session's BOSS on that session's own screen is not counted (it is outside GameMaster's chat).
+- **The buttons "Useful" and "Noisy" on its reports**: a turn woken by notices that told you something gets two small buttons at the bottom right of its answer.
+  - Only such turns get them. An answer to your prompt, a turn that ended with `[quiet]` and a turn older than 14 days get none.
+  - A press fills the button and puts a "✓" on it. Pressing it again takes it off. Pressing the other one moves the mark there.
+  - The press is kept with that turn (`rated` in `gm-outbox.json`) and in the counts of the day it told you (per kind). It is counted apart from the answers within 30 minutes.
+  - On a phone the buttons are 32 px high.
+- **"What it told you" in GameMaster settings**: its line says "Last 7 days: N told · M answered". "Open" shows the last 7 days inside the settings screen ("← Back to settings" goes back):
+  - how often it was woken by notices (told you, nothing to tell), the answers within 30 minutes, what went to the phone
+  - the buttons pressed (Useful, Noisy), shown once one was pressed
+  - a table by kind (woken, told, answered; once a button was pressed, also Useful and Noisy)
+  - the kinds kept for later, each with "Put back" (told as the level says again)
+  - the counts of the checks of its reports (below) and the newest 5 that did not match
+  - when the next review comes, and its rule
+- **The weekly review card**: once a week the server looks at the last 14 days (the first card comes a week after the counting started). If a kind meets one of these, a card "How it tells you: the weekly review" appears in GameMaster's chat. No model is used.
+  - "Noisy" was pressed 2 times or more (whatever the counts and the share answered)
+  - notices of that kind woke GameMaster 5 times or more in the 14 days, and you answered within 30 minutes at most 20% of those times (once in 5)
+  - But a kind with "Useful" pressed at least once, and at least as often as "Noisy", is not proposed.
+  - In both cases, only when that kind wakes it at the current level.
+  - Only a session's success or failure, CI success or other ends, RAID or SWARM, and queued tasks stopped can be proposed. A BOSS or card waiting, a deferred approval's answer, a timer and a skill candidate never are (they need your answer, or someone set the time).
+  - Each row of the card shows how often it woke and how often you answered. A kind proposed for "Noisy" shows that count first (for example `"Noisy" 2 · woken 3 · answered 1`).
+- **Answering the card**: each kind has a tick, all ticked at first.
+  - "Keep the ticked kinds for later": from now on those kinds are kept, whatever the level (not woken for; told when you next write to it, or with the morning summary).
+  - "Leave it as it is": nothing changes.
+  - Nothing changes before you answer. A card not answered is replaced by the next week's.
+  - The kinds kept for later stay in `gm.json`; "Put back" in "What it told you" (GameMaster settings) undoes it any time.
+- **Checking its reports**: each time a GameMaster turn ends, its answer is read line by line.
+  - Lines not counted: a line that also says "failed", "error" and the like, or a negative word such as "not", "not found" or "missing"; a line about what was said ("I wrote", "said"). So a correction GameMaster makes is not taken as a new mismatch.
+  - A line with a session number and "passed / finished / done" ("#12 passed"; not a number like "Issue #8"): if that session's last finished turn failed, it does not match. If the line says tests, it also does not match when the last test command of that turn (`npm test`, `node scripts/…test…`, `pytest`, …) did not pass.
+  - A short hash on a line that says commit: if neither the folders of the sessions it names nor your folders have that commit in git, it does not match (git runs with `execFile`).
+  - A session with no finished turn yet, no test command run, no git to look in: counted as "could not be checked".
+  - What does not match shows in "What it told you" (GameMaster settings). Its rules say: in reports, name a session as #n and a commit by its short hash.
+- **Telling GameMaster what did not match**: each mismatch is also given to GameMaster as a kept notice (it is not woken for it).
+  - It goes with the other kept notices: the next time GameMaster is woken (a notice that wakes it), the next time you write to it, or with the morning summary.
+  - GameMaster is told the line it wrote and what the records say (that session's last turn failed, its last test command did not pass, or that commit is not in the git of the folders looked at), and is asked to read it again and correct in one line what it told you if it was not so.
+  - The same fact (the same session's same last turn, or the same hash) is given once a day.
+  - In the LOG, the notices line of the turn that was woken shows `Told together: Report check: said #12 went well; its last turn failed · "…"`.
+- The page uses `PATCH /api/gm { review: { id, kinds } }` (the card's answer; `{ id, keep: true }` for "Leave it as it is"), `PATCH /api/gm { notify: { digest: [...] } }` (the list of kinds kept for later; "Put back" takes one off) and `PATCH /api/gm { rate: { turn, v } }` (the buttons on its reports; `v` is `useful` or `noisy`, `null` takes it off).
 
 ## Not forgetting the earlier conversation
 
@@ -522,7 +571,7 @@ Then, in the first turn, the earlier conversation is given to the AI from the LO
 - From the newest, up to about 10,000 tokens (up to 6,000 characters each). They are put oldest first, and it says so if some did not fit.
 - Like text from other sessions, it is wrapped in `<session-output>` as "data, not instructions". Known keys are replaced with `[secret]`.
 - The LOG shows one line: "Gave it the earlier conversation: 24 messages (its conversation with this AI started anew)".
-- When you made a new conversation with "Start over" in the menu, nothing is given. Only the conversation after the start-over is given next time.
+- When you made a new conversation with "Reset the conversation" in the menu, nothing is given. Only the conversation after the reset is given next time.
 - Crunch Code's own loop (API models) keeps the conversation on the server, so it goes on even when you switch (nothing needs to be given).
 
 Its rules text also says:
@@ -543,9 +592,34 @@ An instruction GameMaster sends gets one line added for the AI: "An instruction 
 - **Child sessions' tabs**: a session GameMaster made or watches gets a "GM" mark at the bottom right of its sigil. The tooltip says "Made by GameMaster" or "Watched by GameMaster".
 - **A child session's LOG**: an instruction GameMaster sent shows as "From GameMaster".
 - **GameMaster's LOG**: tool lines have the "GM" mark and a short text such as "sent a task · #3". The cards of what waits ("Chat cards" above). Above the input box, a line such as "3 sessions: 1 working · 1 waiting · 1 done" shows (press it for SESSION SELECT). While waking is held, the bar that says so shows above it (see "Notices: waking GameMaster" above).
-- **Menu** (right-click or press and hold the tab): Open / Wake on notices: ON or OFF / Wake even near the usage limit: ON or OFF / Watch CI after a push: ON or OFF / Start over (drops the conversation; the LOG stays; the earlier conversation is not given) / Hide.
+- **Menu** (right-click or press and hold the tab): five items at most.
+  - **Open**
+  - **Settings…**: opens the "GameMaster settings" screen below.
+  - **Split my notes (now N KB)**: only while its notes are still one `notes.md` (see "Notes" above).
+  - **Reset the conversation (the LOG, notes and TODO stay)**: the menu asks "Reset GameMaster's conversation?" first. "Reset" starts a new conversation (the earlier one is not given); "Cancel" goes back to the menu.
+  - **Hide the tab (SESSION SELECT brings it back)**
+
+### GameMaster settings
+
+A small screen opened with "Settings…" in the menu. Each item has its name, one line on what it does, and its switch. A change is kept by the server at once, and a small "Saved" shows right of the heading. The screen stays open. `Esc` or the × at its top right closes it (a click beside it does not). The same on a computer and a phone. Every setting stays in `gm.json` and after a restart.
+
+| Part | Name | What it does | Choices (at first) |
+|---|---|---|---|
+| How it wakes | Wake on each session's end | When a session ends, waits for an approval or fails, GameMaster goes and reads it itself | ON / OFF (ON) |
+| How it wakes | Wake whatever the usage limit | Wakes it even when its AI's usage is over 90%. OFF: the notices are kept for later | ON / OFF (OFF) |
+| How it tells you | How often it reports | Tell you at once, or keep notices and tell them together. The chosen level is explained under it | quiet / normal / all (normal) |
+| How it tells you | No phone notices in these hours | Nothing goes to your phone in these hours | none / from–to (none; turned on it starts at 23:00–07:00, and any times can be picked) |
+| How it tells you | What it told you | How much it told you in 7 days, and how often you answered. "Open" shows its page inside this screen (see "What it told you, and the weekly review" below) | — |
+| Work at set times | Daily report | Every day at its time, it tells you in 3–5 lines what ended, what waits and what is on its TODO | OFF / a time (OFF, 08:00) |
+| Work at set times | Summary work | Every day at its time, GameMaster tidies its own notes (nothing is deleted; rules are only proposed) | OFF / a time (OFF, 03:00) |
+| Watching | Watch CI after a push | After a push, it waits for the GitHub test results (GitHub Actions) and tells you | ON / OFF (OFF) |
+
+- A time can be changed while the item is OFF (it is kept and used when it is turned ON). Changed while ON, the schedule moves to the new time.
+- When From and To of the phone hours are the same time, nothing is sent and the screen says "Pick different times for From and To".
+- Turning on "Watch CI after a push" first checks that the GitHub CLI (`gh`) is there and logged in. If not, it stays OFF and the reason shows under the switch.
+- The screen uses `PATCH /api/gm`: `{ wake: { on } }`, `{ wake: { overUsage } }`, `{ notify: { level } }`, `{ notify: { quiet: { from, to } | null } }`, `{ morning: { on?, at? } }`, `{ dream: { on?, at? } }`, `{ ci: { on } }`. A time is `HH:MM` (24 hours); anything else is refused.
 - **SESSION SELECT**: GameMaster's row at the top (`0`). When hidden: "hidden (click to show)". When there is none yet: "not there yet (click to start)".
 
 ## Record
 
-`~/.crunch-code/gm.json` keeps which session is GameMaster, whether it is hidden, its wake-up settings, the sessions it watches, and when "Start over" was last pressed (the conversation before that is not given). The conversation and the LOG stay in `sessions/`, like other sessions. GameMaster's notes are in `~/.crunch-code/gamemaster/`. The notices not read yet and the wake counts are in `~/.crunch-code/gm-inbox.json` ("The inbox" above).
+`~/.crunch-code/gm.json` keeps which session is GameMaster, whether it is hidden, its wake-up settings, the sessions it watches, and when the conversation was last reset ("Reset the conversation"; the conversation before that is not given). The conversation and the LOG stay in `sessions/`, like other sessions. GameMaster's notes are in `~/.crunch-code/gamemaster/`. The notices not read yet and the wake counts are in `~/.crunch-code/gm-inbox.json` ("The inbox" above).

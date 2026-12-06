@@ -576,6 +576,125 @@ export async function gmUnitChecks({ check }) {
     c(/## Notices and the phone/.test(r) && /write only `\[quiet\]` and end/.test(r) && /notify_user sends one message to the user's phone\. Use it only when the user's answer or decision is needed/.test(r) && /never send those again/.test(r) && /In the user's quiet time nothing is sent/.test(r) && /Tell kept ones in 3–5 lines/.test(r), 'the rules: [quiet] when there is nothing to tell; notify_user only when an answer is needed and the user is away, never for what the phone gets by itself, not in the quiet time; kept notices in 3–5 lines');
   });
 
+  await part(c, 'the review (server/gm/review.js, 6): kinds, answers within 30 minutes, two weeks of counts, the weekly proposal, reports checked', async () => {
+    const R = await import('../../server/gm/review.js');
+    const N = await import('../../server/gm/notify.js');
+    const g = (x) => R.groupOf(x);
+    c(g({ kind: 'end', outcome: 'ok' }) === 'end.ok' && g({ kind: 'end', outcome: 'error' }) === 'end.error' && g({ k: 'end', sub: 'ok' }) === 'end.ok' && g({ kind: 'ci', result: 'success' }) === 'ci.success' && g({ k: 'ci', sub: 'timeout' }) === 'ci.fail' && g({ kind: 'boss' }) === 'boss' && g({ k: 'deferred', sub: 'done' }) === 'deferred' && g({ kind: 'nope' }) === null, 'a notice\'s kind for the review: end.ok / end.error, ci.success / ci.fail, the others by their kind');
+    // the outbox: what woke a turn, answers within 30 minutes (once, not after), the counts per day, read back
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-review-'));
+    try {
+      let now = new Date(2026, 11, 6, 10, 0).getTime();
+      const o = new N.GmOutbox(path.join(dir, 'gm-outbox.json'), { now: () => now });
+      for (let i = 0; i < 5; i++) o.add({ kind: 'chat', text: `told ${i}`, wake: ['end.error', 'end.error'], kept: 2 });
+      o.add({ kind: 'quiet', wake: ['ci.fail'] });
+      o.add({ kind: 'phone', text: 'look', sent: 1 });
+      now += 10 * 60000;
+      const first = o.react('prompt');
+      const again = o.react('card');
+      now += 31 * 60000;
+      o.add({ kind: 'chat', text: 'later', wake: ['end.ok'] });
+      now += 31 * 60000;
+      const late = o.react('tell');
+      const odd = o.react('nope');
+      o.flush();
+      clearTimeout(o.timer);
+      const back = new N.GmOutbox(path.join(dir, 'gm-outbox.json'));
+      const d = back.days['2026-12-06'] || {};
+      const it = back.items.find((x) => x.text === 'told 0');
+      c(first === 6 && again === 0 && late === 0 && odd === 0 && d.told === 6 && d.reacted === 5 && d.quiet === 1 && d.phone === 1 && d.phoneReacted === 1 && J(d.g['end.error']) === J([5, 5, 5, 0, 0]) && J(d.g['ci.fail']) === J([1, 0, 0, 0, 0]) && J(d.g['end.ok']) === J([1, 1, 0, 0, 0]) && it && J(it.wake) === J(['end.error']) && it.kept === 2 && it.reacted && it.reacted.by === 'prompt', `answered within 30 minutes once (the first prompt), not later; the day counts each kind (woke, told, answered) and the phone, and reads back (${J(d)})`);
+      // a version-1 file (items only) still reads
+      fs.writeFileSync(path.join(dir, 'v1.json'), J({ version: 1, items: [{ at: now, kind: 'chat', text: 'old' }] }));
+      const v1 = new N.GmOutbox(path.join(dir, 'v1.json'));
+      c(v1.items.length === 1 && J(v1.days) === '{}' && v1.mismatches.length === 0, 'a version-1 outbox (items only) is read: no counts yet');
+      // two weeks of counts; the weekly proposal: at least 5 wakes, answered at most 1 in 5, woken for now, not kept already
+      const day = (ago) => R.dayKey(now - ago * 86400000);
+      const days = { [day(0)]: { g: { 'end.ok': [3, 3, 0], 'ci.fail': [2, 2, 1], boss: [9, 9, 0] } }, [day(5)]: { g: { 'end.ok': [2, 2, 1], 'ci.fail': [2, 2, 0], party: [4, 4, 0] } }, [day(13)]: { g: { 'ci.success': [5, 5, 1] } }, [day(14)]: { g: { held: [9, 9, 0] } } };
+      const rows = R.reviewRows(days, { now });
+      const by = Object.fromEntries(rows.map((r) => [r.group, r]));
+      const pick = (o2) => R.proposal(rows, o2).map((r) => r.group).sort();
+      c(by['end.ok'].woke === 5 && by['end.ok'].reacted === 1 && by['ci.fail'].reacted === 1 && by['ci.success'].woke === 5 && !by.held && rows[0].group === 'boss', `14 days of counts: day 13 is in, day 14 is not; the most woken first (${J(rows)})`);
+      c(J(pick({})) === J(['ci.success', 'end.ok']) && J(pick({ digest: ['end.ok'] })) === J(['ci.success']) && J(pick({ nowFor: (x) => x !== 'ci.success' })) === J(['end.ok']), `proposed: 5 wakes answered once (end.ok, ci.success); not 4 wakes answered once (ci.fail), not a BOSS, not 4 wakes (party); not a kind already kept, nor one that does not wake it now (${J(pick({}))})`);
+      c(R.REVIEW_DAYS === 14 && R.REVIEW_MIN_WOKE === 5 && R.REVIEW_MAX_SHARE === 0.2 && R.REACT_MS === 30 * 60000 && R.REVIEW_EVERY === 7 * 86400000 && J(R.cleanDigest(['end.ok', 'boss', 'end.ok', 'x'])) === J(['end.ok']) && R.cleanDigest('end.ok') === undefined, 'the numbers: 14 days, 5 wakes, 1 in 5, 30 minutes, once a week; a list of kinds keeps only those that may be kept for later');
+      c(N.noticeClass({ kind: 'end', outcome: 'error' }, { level: 'normal', digest: ['end.error'] }) === 'digest' && N.noticeClass({ kind: 'ci', result: 'success' }, { level: 'all', digest: ['ci.success'] }) === 'digest' && N.noticeClass({ kind: 'boss' }, { digest: ['end.error'] }) === 'now' && N.noticeClass({ kind: 'end', outcome: 'error' }, { level: 'normal', digest: [] }) === 'now', 'a kind the user keeps for later is kept whatever the level says; a BOSS still wakes it');
+      // reports against the facts
+      const cl = R.claimsOf(['#12 のテストが通りました。コミット 1a2b3c4 を入れました。', '#13 は失敗したテストを直して通過', 'Issue #8 is done', '#14 finished; commit facade is fine, deadbeef1 too', '- #15 done'].join('\n'));
+      const out = R.checkClaims(cl, {
+        session: (n) => ({ 12: { outcome: 'ok', tests: false }, 14: { outcome: 'error', tests: null }, 15: { outcome: 'ok', tests: null } })[n] || null,
+        commit: (sha) => (sha === '1a2b3c4' ? false : sha === 'deadbeef1' ? null : true),
+      });
+      const types = out.mismatches.map((m) => `${m.type}:${m.n || m.sha}`).sort();
+      c(J(cl.sessions.map((x) => x.n)) === J([12, 14, 15]) && J(cl.commits.map((x) => x.sha)) === J(['1a2b3c4', 'deadbeef1']) && J(types) === J(['commit:1a2b3c4', 'outcome:14', 'tests:12']) && out.claims === 5 && out.unverified === 1, `a line that says #n passed (not one that also says failed, not "Issue #8"), its tests (the last test command did not pass), a commit not in git; a hash git could not be asked about is unverified (${J(out)})`);
+      const rec = { events: [{ type: 'tool.call', id: 'a', name: 'Bash', args: J({ command: 'npm test' }) }, { type: 'tool.result', id: 'a', ok: false }, { type: 'tool.call', id: 'b', name: 'run_command', args: J({ command: 'node scripts/check.js' }) }, { type: 'tool.result', id: 'b', ok: true }, { type: 'tool.call', id: 'c', name: 'run_command', args: J({ command: 'git status' }) }, { type: 'tool.result', id: 'c', ok: false }] };
+      c(R.testsOf(rec) === true && R.testsOf({ events: rec.events.slice(0, 2) }) === false && R.testsOf({ events: [] }) === null, "a turn's tests: its last test command (git status is not one)");
+      // (a repository of its own in the temp folder: the copy under test need not be one)
+      const repo = path.join(dir, 'repo');
+      fs.mkdirSync(repo);
+      execFileSync('git', ['init', '-q', repo]);
+      execFileSync('git', ['-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'probe']);
+      const head = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+      c((await R.commitKnown([repo], head.slice(0, 7))) === true && (await R.commitKnown([repo], 'abcdef1234567')) === false && (await R.commitKnown([dir], head.slice(0, 7))) === null, 'a commit is looked up with git (execFile): there, not there, no repository to look in');
+      // the buttons "Useful" / "Noisy" on a woken turn that told something: counted the day it was told (a row of the
+      // first days with 3 numbers is filled up); a press on the other one moves it, null takes it off; not a quiet turn,
+      // an unknown turn or a wrong value; not after 14 days
+      const today = R.dayKey(now);
+      fs.writeFileSync(path.join(dir, 'rate.json'), J({ version: 2, items: [], days: { [today]: { told: 3, reacted: 0, quiet: 0, phone: 0, phoneReacted: 0, claims: 0, unverified: 0, mismatched: 0, g: { party: [3, 3, 0] } } } }));
+      const ro = new N.GmOutbox(path.join(dir, 'rate.json'), { now: () => now });
+      ro.add({ kind: 'chat', text: 'a', turn: 'ta', wake: ['ci.success'] });
+      ro.add({ kind: 'quiet', turn: 'tq', wake: ['ci.success'] });
+      ro.add({ kind: 'chat', text: 'b', turn: 'tb', wake: ['end.ok'] });
+      ro.add({ kind: 'chat', text: 'c', turn: 'tc', wake: ['party'] });
+      const r1 = !!ro.rate('ta', 'noisy');
+      const moves = [ro.rate('tb', 'useful'), ro.rate('tb', 'noisy'), ro.rate('tb', null)].every(Boolean);
+      const r3 = !!ro.rate('tc', 'useful');
+      const refused = [ro.rate('tq', 'noisy'), ro.rate('nope', 'useful'), ro.rate('ta', 'great')].every((x) => x === null);
+      const states = J(ro.rates());
+      ro.flush();
+      clearTimeout(ro.timer);
+      const rb = new N.GmOutbox(path.join(dir, 'rate.json'), { now: () => now });
+      const rd = rb.days[today];
+      c(r1 && moves && r3 && refused && states === J({ tc: 'useful', tb: '', ta: 'noisy' }) && rd.useful === 1 && rd.noisy === 1 && J(rd.g['ci.success']) === J([2, 1, 0, 0, 1]) && J(rd.g['end.ok']) === J([1, 1, 0, 0, 0]) && J(rd.g.party) === J([4, 4, 0, 1, 0]) && rb.items.find((x) => x.turn === 'ta').rated.v === 'noisy', `the buttons are counted by kind the day it was told, moved and taken off; a quiet turn, an unknown turn and a wrong value are refused; the page gets each turn's state (${J({ states, rd })})`);
+      now += 15 * 86400000;
+      c(rb.rate('ta', 'useful') === null && J(rb.rates()) === '{}', 'after 14 days a turn can no longer be rated, and the page gets no buttons for it');
+      // the proposal with the buttons: "noisy" twice proposes whatever the counts; "useful" at least as often as "noisy"
+      // keeps it off the card
+      const rated = R.reviewRows({ [R.dayKey(now)]: { g: { 'end.ok': [2, 2, 2, 0, 2], 'ci.success': [9, 9, 0, 1, 1], 'end.error': [1, 1, 0, 0, 1], party: [6, 6, 0, 1, 2], held: [5, 5, 0] } } }, { now });
+      const prop = R.proposal(rated);
+      const why = Object.fromEntries(prop.map((r) => [r.group, r.why]));
+      c(J(Object.keys(why).sort()) === J(['end.ok', 'held', 'party']) && why['end.ok'] === 'noisy' && why.party === 'noisy' && why.held === 'counts' && R.REVIEW_NOISY === 2 && rated.find((r) => r.group === 'held').useful === 0, `"Noisy" twice: proposed though answered (end.ok) or "Useful" once (party); "Useful" as often as "Noisy": not, though woken 9 times unanswered (ci.success); "Noisy" once: not (end.error); a 3-number row by the counts (held) (${J(why)})`);
+      const ws = R.weekSummary({ [R.dayKey(now)]: { told: 3, useful: 2, noisy: 1, g: {} } }, { now });
+      c(ws.useful === 2 && ws.noisy === 1, `the menu's 7 days count the buttons (${J({ useful: ws.useful, noisy: ws.noisy })})`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    c(/Report what you read, not what you expect: name the session as #n and a commit by its short hash/.test(P.gmRules({ tools: 'mcp' })), 'the rules: reports name the session as #n and a commit by its short hash (they are checked)');
+    // a mismatch told to GameMaster: always kept to tell together (any level), worded for it and for the LOG
+    const ct = P.noticeText([{ kind: 'check', type: 'outcome', id: 'x', seq: 12, title: 'login', line: '#12 は完了しました', turn: 't1', digest: true }, { kind: 'check', type: 'commit', sha: '1a2b3c4', line: 'コミット 1a2b3c4 を入れた', turn: 't1', digest: true }]);
+    const cv = P.noticeView([{ kind: 'check', type: 'tests', seq: 12, title: 'login', line: '#12 のテストが通った', digest: true }, { kind: 'check', type: 'commit', sha: '1a2b3c4d5e6f7a8b', line: 'commit 1a2b3c4d', digest: true }]);
+    const NN = await import('../../server/gm/notify.js');
+    const IB = await import('../../server/gm/inbox.js');
+    const noClaim = (x) => R.claimsOf(x).commits.length === 0 && R.claimsOf(x).sessions.length === 0;
+    c(['コミット 1a2b3c4 は見つかりませんでした', 'commit 1a2b3c4 was not found', 'the commit 1a2b3c4 failed to push', '- A check of your report: … You wrote: "#2 のテストが通りました。コミット 1a2b3c4 を入れた". But commit 1a2b3c4 is in none of the git folders', '#2 のテストが通ったと書きましたが、最後のターンはエラーでした', '#2 は通りました。ただしコミット 1a2b3c4 は見つかりませんでした', 'I said #2 was done; it was not'].every(noClaim) && R.claimsOf('コミット 1a2b3c4 を入れました').commits.length === 1 && R.claimsOf('#2 のテストが通りました').sessions.length === 1, 'a line that says a failure or "not", or one about what was said (a quoted check, "と書きましたが"), makes no claim: a correction is not checked again; a plain report still does');
+    // a drive's free space under the user's line (server/storage.js tellGm's shape): taken by the inbox once a day per
+    // drive, wakes it at every level, worded for GameMaster (no deleting by itself; the phone only if the user is away)
+    // and for the LOG
+    const GB = 1024 ** 3;
+    const disk = { key: 'disk:C::2026-12-06', kind: 'disk', id: 'gm1', drive: 'C:', free: 3.25 * GB, total: 950 * GB, threshold: 20, holds: ['data', 'temp'] };
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-disk-'));
+    try {
+      const ib = new IB.GmInbox(path.join(dir2, 'gm-inbox.json'));
+      const first = ib.add(disk);
+      const again = ib.add({ ...disk, free: 3 * GB });
+      clearTimeout(ib.timer);
+      const dt = P.noticeText([disk]);
+      const dv = P.noticeView([disk]);
+      c(!!first && again === null && ['quiet', 'normal', 'all'].every((level) => NN.noticeClass({ kind: 'disk' }, { level }) === 'now') && /- Free space is low on drive C:: 3\.3 GB free of 950\.0 GB, under the user's line of 20 GB\. It holds Crunch Code's data folder and the temporary folder\. Tell the user in a line or two; OPTIONS → DATA → STORAGE shows what can be deleted\. Do not delete anything yourself\. Send it to the phone \(notify_user\) only if the user is likely away from the screen\./.test(dt) && J(dv[0]) === J({ k: 'disk', n: 0, title: '', detail: 'C:', freeGb: 3.3, lineGb: 20, holds: ['data', 'temp'] }) && J(P.noticeView(dv)) === J(dv), `a low drive (kind disk): the inbox takes it once per key, it wakes GameMaster at every level, its words for GameMaster and the LOG (${J(dv[0])})`);
+    } finally {
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
+    c(['quiet', 'normal', 'all'].every((level) => NN.noticeClass({ kind: 'check' }, { level }) === 'digest') && IB.INBOX_KINDS.includes('check') && /Kept to tell together \(digest, 2\)/.test(ct) && /- A check of your report: it does not match Crunch Code's records\. You wrote: "#12 は完了しました"\. But the last turn of #12 "login" ended with an error\. Read it again \(session_read\); if you told the user something that was not so, correct it in one line\./.test(ct) && /But commit 1a2b3c4 is in none of the git folders looked at/.test(ct) && J(cv[0]) === J({ k: 'check', sub: 'tests', n: 12, title: 'login', detail: '#12 のテストが通った', dg: true }) && cv[1].sha === '1a2b3c4d5e6f' && J(P.noticeView(cv)) === J(cv), `a report that did not match: kept to tell together at every level; its words for GameMaster (read again, correct it in one line) and for the LOG (${J(cv)})`);
+  });
+
   await part(c, 'its notes (stage E): the index and topic files in the rules, the nightly tidy and "Split my notes" in its words', async () => {
     const r = P.gmRules({ tools: 'mcp' });
     c(/keep your notes there, in notes\/ /.test(r) && /notes\/index\.md: the contents, one line per topic: its file, what it is about, the date you last changed it/.test(r) && /60 lines at most/.test(r) && /notes\/<topic>\.md: one topic each, a short kebab-case name; 8 KB at most/.test(r) && /move the older part to notes\/archive\/<topic>-<yyyy-mm>\.md and leave one line pointing there\. Never delete a note/.test(r) && /old single notes\.md and no notes\/index\.md: read notes\.md in parts \(300 lines at a time\)/.test(r) && /read your TODO \(the "crunch" MCP tool todo_list\) and notes\/index\.md first/.test(r) && /Open a topic file only when the work needs it/.test(r) && /with what you told the user lately/.test(r) && !/in notes\.md: the history/.test(r), 'the rules: notes/index.md read first (60 lines), one file per topic (8 KB), older parts to notes/archive/ (never deleted), the old notes.md read in parts until it is split');
@@ -1815,6 +1934,125 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     }
   });
 
+  await part(c, 'the review (6): what woke it and whether the user answered; the weekly card proposes, nothing changes until answered; a report checked against the turns and git', async () => {
+    const noticeTurns = async (n) => (await record(gmId)).turns.slice(n).filter((t) => t.display && t.display.from === 'notice');
+    const outboxFile = () => {
+      try {
+        return JSON.parse(fs.readFileSync(path.join(dataDir, 'gm-outbox.json'), 'utf8'));
+      } catch {
+        return { items: [], days: {}, mismatches: [] };
+      }
+    };
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-claim-'));
+    // a session made in a folder makes it the last folder used, where GameMaster's new sessions go: the test folder is
+    // made the last one again (a session made there, then deleted), before the git folder is removed at the end
+    const lastFolderBack = async () => {
+      const back = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'mock/mock-agent' })).json;
+      if (back && back.id) await request('DELETE', `/api/sessions/${back.id}`);
+    };
+    try {
+      await quiet();
+      await request('PATCH', '/api/gm', { notify: { level: 'normal' }, testReviewReset: true });
+      const g0 = await gmView();
+      c(g0.review && g0.review.card === null && J(g0.review.digest) === '[]' && g0.review.week && g0.review.week.told === 0 && g0.review.next > Date.now() + 6 * 86400000 && g0.review.rule && g0.review.rule.days === 14 && g0.review.rule.minWoke === 5, `the review starts with nothing counted, no card, the next look in a week (${J(g0.review && { ...g0.review, week: undefined })})`);
+      // 1. a child whose turn failed, in a git folder; a notice about it wakes GameMaster, whose report says its tests
+      //    passed and names a commit that is not there
+      execFileSync('git', ['init', '-q', repo]);
+      const kid = (await request('POST', '/api/sessions', { workspace: repo, modelRef: 'mock/mock-agent' })).json;
+      made.push(kid.id);
+      await lastFolderBack();
+      await turn(kid.id, '[mock-error:the build broke]');
+      await idle(kid.id, 15000);
+      await quiet();
+      const n1 = (await record(gmId)).turns.length;
+      await request('PATCH', '/api/gm', { testNotice: { kind: 'end', id: kid.id, seq: kid.seq, title: 'claim-probe', outcome: 'error', turn: 'claim-1' } });
+      const ct = await until(async () => (await noticeTurns(n1)).find((t) => /claim-probe/.test(t.display.text)), 15000);
+      await quiet();
+      const told = await until(async () => {
+        const o = outboxFile();
+        const x = ct && (o.items || []).find((y) => y.kind === 'chat' && y.turn === ct.id);
+        return x && (o.mismatches || []).some((m) => m.turn === ct.id) ? { x, o } : null;
+      }, 8000);
+      const mm = told ? told.o.mismatches.filter((m) => m.turn === ct.id).map((m) => `${m.type}:${m.n || m.sha}`).sort() : [];
+      c(told && J(told.x.wake) === J(['end.error']) && J(mm) === J(['commit:1a2b3c4', `outcome:${kid.seq}`]), `its report is kept with what woke it (end.error); "#${kid.seq} のテストが通りました" against a failed last turn, and a commit git does not have, do not match (${J({ wake: told && told.x.wake, mm })})`);
+      // 1b. each mismatch is told to GameMaster too, kept to tell together: it wakes nothing
+      const kept1 = await until(async () => {
+        const g = await gmView();
+        return g.digest >= 2 ? g : null;
+      }, 5000);
+      await sleep(1500);
+      const woke1 = (await noticeTurns(n1)).filter((t) => t.id !== ct.id).length;
+      const rates1 = kept1 && kept1.review && kept1.review.rates;
+      c(kept1 && woke1 === 0, `the two mismatches are kept for GameMaster (kept ${kept1 && kept1.digest}) and wake nothing (${woke1} more turns)`);
+      c(rates1 && rates1[ct.id] === '', `its woken turn that told something gets the buttons (the page's state: ${J(rates1)})`);
+      // 2. the user writes to it within 30 minutes: what it told counts as answered (by: prompt); the kept mismatches go
+      //    in front of the prompt. ([gm-list]: a short turn of the mock GameMaster; words with no mark start the mock's
+      //    long scripted turn, which notices would go into)
+      const n2 = (await record(gmId)).turns.length;
+      const mmBefore = (await gmView()).review.week.mismatched;
+      await turn(gmId, 'thanks, noted [gm-list]');
+      const [t2] = (await gmTurnsAfter(n2, 20000)) || [];
+      await quiet();
+      const rx = (outboxFile().items || []).find((y) => ct && y.turn === ct.id);
+      const g1 = await gmView();
+      c(rx && rx.reacted && rx.reacted.by === 'prompt' && g1.review.week.reacted >= 1 && g1.review.week.mismatched >= 2 && g1.review.mismatches.some((m) => m.type === 'outcome' && m.n === kid.seq), `the user's prompt after it answered the report (${J(rx && rx.reacted)}); the menu's numbers count it and the mismatches (${J({ reacted: g1.review.week.reacted, mismatched: g1.review.week.mismatched })})`);
+      const t2said = said(t2);
+      const quoted = new RegExp(`check-notice: "- A check of your report: it does not match Crunch Code's records\\. You wrote: \\\\"#${kid.seq} のテストが通りました[^\\n]*But the last turn of #${kid.seq} [^\\n]*ended with an error`);
+      c(quoted.test(t2said) && /check-notice: "[^\n]*But commit 1a2b3c4 is in none of the git folders looked at/.test(t2said) && g1.digest === 0, `the mismatches go in front of the user's next prompt, worded for GameMaster, and none stay (kept ${g1.digest}) ${t2said.slice(t2said.indexOf('check-notice'), t2said.indexOf('check-notice') + 240)}`);
+      // its answer quotes the check (a line that says "error" and "none": no claim), so nothing new is told
+      await sleep(1200);
+      const g1b = await gmView();
+      c(g1b.digest === 0 && mmBefore === 2 && g1b.review.week.mismatched === mmBefore, `the answer that quotes the check makes no new mismatch (kept ${g1b.digest}, mismatched ${mmBefore} → ${g1b.review.week.mismatched})`);
+      // 2b. the buttons: "Noisy" on that report, moved to "Useful", then taken off; a turn not woken by notices is refused
+      const r1 = await request('PATCH', '/api/gm', { rate: { turn: ct.id, v: 'noisy' } });
+      const r2 = await request('PATCH', '/api/gm', { rate: { turn: ct.id, v: 'useful' } });
+      const rUser = await request('PATCH', '/api/gm', { rate: { turn: t2 && t2.id, v: 'noisy' } });
+      const rBad = await request('PATCH', '/api/gm', { rate: { turn: ct.id, v: 'great' } });
+      const ox = (outboxFile().items || []).find((y) => y.turn === ct.id);
+      const rw = r2.json && r2.json.gm && r2.json.gm.review;
+      c(r1.status === 200 && r2.status === 200 && rw && rw.rates[ct.id] === 'useful' && rw.week.useful === 1 && rw.week.noisy === 0 && rUser.status === 404 && rBad.status === 400 && (!t2 || !(t2.id in rw.rates)), `a press is kept and moved (${rw && rw.rates[ct.id]}, useful ${rw && rw.week.useful}, noisy ${rw && rw.week.noisy}); an answer to the user's prompt has no buttons (${rUser.status}); a wrong value is refused (${rBad.status})`);
+      await until(async () => {
+        const o = (outboxFile().items || []).find((y) => y.turn === ct.id);
+        return o && o.rated && o.rated.v === 'useful';
+      }, 3000);
+      const r3 = await request('PATCH', '/api/gm', { rate: { turn: ct.id, v: null } });
+      c(r3.status === 200 && r3.json.gm.review.rates[ct.id] === '' && r3.json.gm.review.week.useful === 0 && ox !== undefined, `taken off: the turn has no mark and is not counted (${J(r3.json && r3.json.gm.review.week)})`);
+      // 3. five more failures it woke for, none answered → the weekly look proposes keeping "a session's failure" for later
+      for (let i = 0; i < 5; i++) {
+        const n = (await record(gmId)).turns.length;
+        await request('PATCH', '/api/gm', { testNotice: { kind: 'end', id: `review-probe-${i}`, seq: 90 + i, title: 'review-probe', outcome: 'error', turn: `rp-${i}` } });
+        await until(async () => (await noticeTurns(n)).length, 15000);
+        await quiet();
+      }
+      await request('PATCH', '/api/gm', { testReviewNow: true });
+      const g2 = await gmView();
+      const card = g2.review.card;
+      const row = card && card.rows.find((r) => r.group === 'end.error');
+      c(card && row && row.woke >= 6 && row.reacted === 1 && J(g2.review.digest) === '[]', `the weekly card proposes "a session's failure" (woken ${row && row.woke}, answered ${row && row.reacted}); nothing is kept for later until the user answers (${J(card)})`);
+      // 4. the answer: another card's id is refused; ticking it keeps that kind for later from now on
+      const wrong = await request('PATCH', '/api/gm', { review: { id: 'rv000000', kinds: ['end.error'] } });
+      const none = await request('PATCH', '/api/gm', { review: { id: card && card.id, kinds: ['boss'] } });
+      const ok = await request('PATCH', '/api/gm', { review: { id: card && card.id, kinds: ['end.error'] } });
+      const g3 = ok.json && ok.json.gm;
+      c(wrong.status === 409 && none.status === 400 && ok.status === 200 && g3 && J(g3.review.digest) === J(['end.error']) && g3.review.card === null && g3.review.answered && g3.review.answered.how === 'applied', `another card's id: 409; a kind it did not propose: 400; the answer keeps it for later and the card is gone (${wrong.status} ${none.status} ${ok.status} ${J(g3 && g3.review.answered)})`);
+      await quiet();
+      const n4 = (await record(gmId)).turns.length;
+      await request('PATCH', '/api/gm', { testNotice: { kind: 'end', id: 'review-after', seq: 99, title: 'review-after', outcome: 'error', turn: 'ra-1' } });
+      await sleep(1500);
+      const g4 = await gmView();
+      c(g4.digest >= 1 && (await noticeTurns(n4)).length === 0, `a session's failure is kept now, not woken for (digest ${g4.digest})`);
+      // 5. "Put back" (its menu): the list without it
+      const back = await request('PATCH', '/api/gm', { notify: { digest: [] } });
+      const bad = await request('PATCH', '/api/gm', { notify: { digest: 'end.error' } });
+      c(back.status === 200 && J(back.json.gm.review.digest) === '[]' && bad.status === 400, `put back: the kind is told as the level says again; a list that is not one is refused (${bad.status})`);
+    } finally {
+      await request('PATCH', '/api/gm', { notify: { level: 'all', digest: [] }, testReviewReset: true });
+      await quiet();
+      await lastFolderBack();
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   await part(c, 'its notes (stage E): "Split my notes" keeps a copy first; the nightly tidy (off at first) comes at its time with the day, rests at 70 %', async () => {
     const gmDir = path.join(dataDir, 'gamemaster');
     const notesFile = testPath(path.join(gmDir, 'notes.md'));
@@ -2630,6 +2868,20 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const md = await request('DELETE', `/api/gm/timers/${mt ? mt.id : 'tm000000'}`);
     const g2 = await gmView();
     c(del.status === 200 && delGone && on.status === 200 && g.morning.on && mt && mt.kind === 'schedule' && mt.every === 'daily 08:00' && new Date(mt.at).getHours() === 8 && md.status === 200 && !g2.morning.on && !(g2.timers || []).some((x) => x.builtin === 'morning'), `× takes a timer off; the morning summary ON is a schedule every day at 08:00, and its × turns it OFF (${J({ morning: g.morning, at: mt && new Date(mt.at).toString().slice(0, 21) })})`);
+    // its settings screen picks the time (web/js/gm-settings.js): the daily report and the summary work at any HH:MM.
+    // A new time replaces the schedule (one, at the new time); a time set while off is kept for when it is on; a wrong
+    // time is refused
+    const m1 = await request('PATCH', '/api/gm', { morning: { on: true, at: '7:30' } });
+    const m2 = await request('PATCH', '/api/gm', { morning: { at: '06:15' } });
+    const mts = (await timers()).filter((x) => x.builtin === 'morning');
+    const bad = await request('PATCH', '/api/gm', { morning: { at: '25:00' } });
+    const d1 = await request('PATCH', '/api/gm', { dream: { at: '02:10' } });
+    const dOff = (await timers()).some((x) => x.builtin === 'dream');
+    const d2 = await request('PATCH', '/api/gm', { dream: { on: true } });
+    const dts = (await timers()).filter((x) => x.builtin === 'dream');
+    const g3 = await gmView();
+    c(m1.status === 200 && m1.json.gm.morning.at === '07:30' && m2.status === 200 && mts.length === 1 && mts[0].every === 'daily 06:15' && new Date(mts[0].at).getHours() === 6 && bad.status === 400 && /HH:MM/.test((bad.json && bad.json.error) || '') && g3.morning.at === '06:15' && d1.status === 200 && !dOff && d2.status === 200 && dts.length === 1 && dts[0].every === 'daily 02:10' && g3.dream.on && g3.dream.at === '02:10', `the times: the daily report at 07:30, then 06:15 (one schedule: ${J(mts.map((x) => x.every))}); 25:00 refused (${bad.status}); the summary work's time set while off (no schedule), then on at 02:10 (${J(dts.map((x) => x.every))})`);
+    await request('PATCH', '/api/gm', { morning: { on: false, at: '08:00' }, dream: { on: false, at: '03:00' } });
   });
 
   // ── a PARTY watched by GameMaster (server/gm/party.js; docs/internal/swarm-gm.md stage 2) ──
@@ -3436,13 +3688,22 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       if (set.status === 200 && inFile) restartMark.timerAt = at;
       c(set.status === 200 && inFile, `a time on a TODO item is kept in gm-timers.json for the restart (${set.status})`);
     }
+    // the review (6): a kind kept for later, and what it told so far (the outbox's counts), for the restart
+    // (and a time picked on its settings screen: the summary work's, while it is off)
+    const kept = await request('PATCH', '/api/gm', { notify: { digest: ['ci.success'] }, dream: { at: '04:20' } });
+    const w = kept.json && kept.json.gm && kept.json.gm.review && kept.json.gm.review.week;
+    if (kept.status === 200 && w) restartMark.review = { woke: w.told + w.quiet, dreamAt: kept.json.gm.dream && kept.json.gm.dream.at };
+    await (async () => {
+      const o = path.join(dataDir, 'gm-outbox.json');
+      for (let i = 0; i < 30 && !fs.existsSync(o); i++) await sleep(100);
+    })();
   });
 
   for (const id of made) await request('DELETE', `/api/sessions/${id}`);
   return gmId;
 }
 // the conversations GameMaster has before the restart, and a notice that waits (gmServerChecks → gmRestartChecks)
-const restartMark = { claude: null, codex: null, inbox: null, timerTodo: null, timerAt: null, deferred: null, deferredNotice: false };
+const restartMark = { claude: null, codex: null, inbox: null, timerTodo: null, timerAt: null, deferred: null, deferredNotice: false, review: null };
 
 // ── after a restart ─────────────────────────────────────────────────────
 export async function gmRestartChecks(gmId, { check, request }) {
@@ -3454,6 +3715,11 @@ export async function gmRestartChecks(gmId, { check, request }) {
     // its TODO item written before the restart (gmServerChecks) is still there, open
     const kept = (r.gm.todo || []).find((x) => x.text === 'kept across the restart');
     c(kept && !kept.done, `its TODO is still there after a restart (${J((r.gm.todo || []).map((x) => x.text))})`);
+    // the review (6): the kind kept for later (gm.json) and the counts so far (gm-outbox.json) are back; then put back
+    const rv = r.gm.review;
+    c(restartMark.review && rv && J(rv.digest) === J(['ci.success']) && rv.week.told + rv.week.quiet >= restartMark.review.woke, `the review after a restart: the kind kept for later and what it told so far are back (${J(rv && { digest: rv.digest, woke: rv.week.told + rv.week.quiet, before: restartMark.review })})`);
+    c(restartMark.review && restartMark.review.dreamAt === '04:20' && r.gm.dream && r.gm.dream.at === '04:20' && !r.gm.dream.on, `a time picked on its settings screen is back after a restart (the summary work at ${r.gm.dream && r.gm.dream.at})`);
+    await request('PATCH', '/api/gm', { notify: { digest: [] }, dream: { at: '03:00' } });
   });
   // the deferred card that waited before the restart (gmServerChecks): back among GameMaster's waiting items, with the
   // same id; allowed while waking is held (off since before the restart), the server still runs it once, and its notice

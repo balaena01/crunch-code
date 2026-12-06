@@ -34,6 +34,7 @@ import { t } from './i18n.js';
 import { questionCard } from './question.js';
 import { ic } from './icons.js';
 import { fmtBig } from './theme.js';
+import { kindName, weekRows, rateBar, paintRate } from './gm-review.js';
 
 const ARM_MS = 800;
 const HOLD_HIGH = 900;
@@ -92,6 +93,11 @@ export class GmCards {
     // skill sessions installed from a card here: the NEW CARD celebration plays on this page (main.js onNote)
     this.installing = new Map(); // session id → until
     this.made = 0; // cards made: the order of cards that came at the same time
+    // the weekly review of how it tells you (its session's gm.review.card: server/gm/host.js reviewTick): one card
+    this.week = null;
+    // a turn drawn to its end in the LOG (web/js/transcript.js finish): its "Useful" / "Noisy" buttons, if it is a turn
+    // of GameMaster's woken by notices that told you something
+    if (this.transcript) this.transcript.onFinish = (view) => this.rateOne(view.root);
   }
 
   // a skill was installed from a card in this chat (lately): main.js celebrates it here
@@ -140,6 +146,7 @@ export class GmCards {
         this.allBar = null;
         this.cands.clear();
         this.candsAt = 0;
+        this.week = null;
       }
       return;
     }
@@ -176,6 +183,8 @@ export class GmCards {
     }
     if (fresh && !quiet && this.sfx && this.sfx.crossCard) this.sfx.crossCard();
     this.syncLoot({ quiet });
+    this.syncWeek({ quiet });
+    this.syncRates();
     // the candidates: read when the chat is drawn (first, or its LOG drawn again)
     if (!this.candsAt || redrawn || [...this.cands.values()].some((c) => !c.root.isConnected)) {
       this.candsAt = Date.now();
@@ -336,6 +345,132 @@ export class GmCards {
       c.acts.appendChild(b);
     }
     this.fold(c);
+  }
+
+  // ── the weekly review of how it tells you (docs/internal/gm-always-on.md 6; server/gm/host.js reviewTick) ──
+  // Its session's gm.review.card: the kinds that woke it in the last two weeks and that you rarely answered within 30
+  // minutes, each with a tick. "Keep the ticked kinds for later" or "Leave it as it is" (PATCH /api/gm { review });
+  // nothing changes without an answer. Answered elsewhere (another device), or replaced by a newer card: "settled"
+  syncWeek({ quiet = false } = {}) {
+    const g = this.hub.all().find((s) => s.kind === 'gm');
+    const rv = g && g.gm && g.gm.review;
+    const card = rv && rv.card;
+    // (the LOG was drawn again: a waiting card is made again below)
+    if (this.week && !this.week.root.isConnected) this.week = null;
+    const w = this.week;
+    if (w && (w.state === 'wait' || w.state === 'sending') && (!card || card.id !== w.id)) this.settleWeek(w, rv && rv.answered && rv.answered.id === w.id ? rv.answered : null);
+    if (card && (!this.week || this.week.id !== card.id)) {
+      this.week = this.makeWeek(card, rv);
+      if (!quiet && this.sfx && this.sfx.crossCard) this.sfx.crossCard();
+      this.transcript.scroll();
+    }
+  }
+
+  makeWeek(card, rv) {
+    const root = el('div', 'gmc gmc-week');
+    root.dataset.state = 'wait';
+    root.setAttribute('role', 'group');
+    root.setAttribute('aria-label', t('gmaster.week.card'));
+    const c = { id: card.id, root, state: 'wait', x: { card } };
+    const head = el('div', 'gmc-head');
+    const kind = el('b', 'gmc-kind');
+    kind.innerHTML = `<i class="gmc-ic">${ic('gm')}</i>`;
+    kind.append(` ${t('gmaster.week.card')}`);
+    head.appendChild(kind);
+    c.stateEl = el('span', 'gmc-state', t('gmaster.card.wait'));
+    head.appendChild(c.stateEl);
+    root.appendChild(head);
+    c.body = el('div', 'gmc-body');
+    c.body.appendChild(el('p', 'gmc-line', t('gmaster.week.cardLead', { days: (rv && rv.rule && rv.rule.days) || 14 })));
+    c.body.appendChild(weekRows(card));
+    c.body.appendChild(el('p', 'gmc-hint', t('gmaster.week.cardNote')));
+    root.appendChild(c.body);
+    c.acts = el('div', 'gmc-acts');
+    const btn = (cls, label, keep) => {
+      const b = el('button', `gmc-btn ${cls}`);
+      b.type = 'button';
+      b.appendChild(el('span', '', label));
+      b.addEventListener('click', () => this.weekAct(c, keep));
+      c.acts.appendChild(b);
+    };
+    btn('allow', t('gmaster.week.apply'), false);
+    btn('', t('gmaster.week.keep'), true);
+    root.appendChild(c.acts);
+    this.addFold(c, 'week', 'week', card.at);
+    this.transcript.root.appendChild(root);
+    return c;
+  }
+
+  async weekAct(c, keep) {
+    if (c.state !== 'wait') return;
+    const kinds = keep ? [] : [...c.body.querySelectorAll('input[type="checkbox"]:checked')].map((b) => b.value);
+    if (!keep && !kinds.length) return this.toast(t('gmaster.week.pickOne'));
+    c.state = 'sending';
+    c.root.dataset.state = 'sending';
+    c.stateEl.textContent = t('gmaster.card.sending');
+    try {
+      await api('PATCH', '/api/gm', { review: keep ? { id: c.id, keep: true } : { id: c.id, kinds } });
+      if (this.sfx && this.sfx.tick) this.sfx.tick();
+      this.settleWeek(c, { how: keep ? 'kept' : 'applied', kinds });
+    } catch (err) {
+      // (answered elsewhere meanwhile, or a newer card took its place: "settled")
+      if (err.status === 409) return this.settleWeek(c, null);
+      c.state = 'wait';
+      c.root.dataset.state = 'wait';
+      c.stateEl.textContent = t('gmaster.card.wait');
+      this.toast(t('gmaster.week.failed', { error: err.message }));
+    }
+  }
+
+  // answered (here or elsewhere: answered is the server's record) or settled (gone); the card folds to its line
+  settleWeek(c, answered) {
+    const how = answered ? answered.how : 'gone';
+    c.state = how === 'applied' ? 'applied' : how === 'kept' ? 'kept' : 'gone';
+    c.root.dataset.state = c.state === 'gone' ? 'gone' : 'done';
+    c.stateEl.textContent = how === 'applied' ? t('gmaster.week.done.applied', { kinds: (answered.kinds || []).map(kindName).join(' · ') }) : how === 'kept' ? t('gmaster.week.done.kept') : t('gmaster.week.done.gone');
+    c.acts.textContent = '';
+    this.fold(c);
+  }
+
+  // ── "Useful" / "Noisy" under its turns woken by notices (docs/internal/gm-always-on.md 6) ──
+  // Its session's gm.review.rates (server/gm/notify.js rates): { turn id: useful | noisy | '' } of its newest woken turns
+  // that told you something. Such a turn in the LOG (a .msg.ai with data-turn: web/js/transcript.js finish) gets the
+  // buttons at its bottom right; the others (its answers to you, an older turn) get none. A press is sent as PATCH
+  // /api/gm { rate: { turn, v } } and kept in its outbox; the weekly review reads it
+  rates() {
+    const g = this.hub.all().find((s) => s.kind === 'gm');
+    const r = g && g.gm && g.gm.review && g.gm.review.rates;
+    return r && typeof r === 'object' ? r : null;
+  }
+
+  syncRates() {
+    const rates = this.rates();
+    if (!rates || !this.transcript || !this.transcript.root) return;
+    for (const m of this.transcript.root.querySelectorAll('.msg.ai[data-turn]')) this.rateOne(m, rates);
+  }
+
+  rateOne(root, rates = this.rates()) {
+    if (!root || !rates || !this.onScreen()) return;
+    const id = root.dataset.turn;
+    if (!id || !Object.prototype.hasOwnProperty.call(rates, id)) return;
+    let bar = root.querySelector(':scope > .gmaster-rate');
+    if (!bar) {
+      bar = rateBar(rates[id], (v) => this.rate(id, v));
+      root.appendChild(bar);
+      return;
+    }
+    // (the server's state, unless a press of this page is on its way)
+    if (bar.dataset.busy !== '1') paintRate(bar, rates[id]);
+  }
+
+  async rate(turnId, v) {
+    try {
+      await api('PATCH', '/api/gm', { rate: { turn: turnId, v } });
+      if (this.sfx && this.sfx.tick) this.sfx.tick();
+    } catch (err) {
+      this.toast(t('gmaster.rate.failed', { error: err.message }));
+      throw err;
+    }
   }
 
   // ── LOOT: a turn of one of its sessions ended while nobody watched it, its loot not collected yet ──
@@ -659,6 +794,7 @@ export class GmCards {
 
   // who and what, for the line
   foldParts(c, done) {
+    if (c.type === 'week') return [t('gmaster.week.card')];
     if (c.type === 'loot') return [sesLine(c.x.s), done ? '' : t('gmaster.loot.amount', { amount: fmtBig(c.x.loot.amount || 0) })];
     if (c.type === 'cand') {
       const k = c.x.candidate;
@@ -799,7 +935,8 @@ export class GmCards {
         onSend: async (body) => {
           c.sentHere = body && body.skip ? 'skipped' : 'answered';
           try {
-            await api('POST', `/api/sessions/${s.id}/question`, body);
+            // (from: 'gm' — answered here: GameMaster's review counts it, server/gm/host.js userActed)
+            await api('POST', `/api/sessions/${s.id}/question`, { ...body, from: 'gm' });
           } catch (err) {
             c.sentHere = null;
             throw err;

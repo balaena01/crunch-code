@@ -125,6 +125,7 @@ export class Transcript {
     this.root = el; // el is swapped while older turns are built off-page (prepend); root never is
     this.sid = null; // the session shown here: pictures in the log are fetched from its folders
     this.onQuestion = null; // (sessionId, body) → Promise: an answer from a choice card (main.js posts it)
+    this.onFinish = null; // (view) → a turn was drawn to its end, with its id (web/js/gm-cards.js rateOne)
     this.quiet = false; // true while old turns are drawn: their pictures don't call for attention
     // Following the newest line is decided by what you did, not measured after a line was added (a tall block
     // used to look like "you scrolled away"): scrolling up yourself stops it, scrolling back down to the
@@ -1928,6 +1929,11 @@ class AssistantView {
     const scoreBit = sc ? ` <span class="score" title="POWER × MULT × BATTLE × RANK × STREAK">${esc(`${fmt(sc.power)} × ${sc.mult.toFixed(2)} × ${sc.resumed ? '+' : ''}${sc.battle.toFixed(2)} × ${sc.rank}${sc.rankMult}${streakBit} = ${fmt(sc.score)}`)}</span>` : '';
     const gain = (stats.dopa || 0) + (stats.scoreBonus || 0);
     this.foot.innerHTML = `${bits.map(esc).join(' · ')} <b class="rank r-${esc(stats.rank)}">${esc(stats.rank)}</b>${scoreBit}${gain > 0 ? ` <span class="gain">+${fmt(gain)} ◆</span>` : ''}`;
+    // the turn's id on its element, and whoever listens (web/js/gm-cards.js: the buttons under GameMaster's reports)
+    if (this.turnId && this.extras) {
+      this.root.dataset.turn = this.turnId;
+      if (this.tr.onFinish) this.tr.onFinish(this);
+    }
     this.tr.scroll();
   }
 }

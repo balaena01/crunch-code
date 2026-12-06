@@ -53,7 +53,8 @@
 //   a notice ("[Crunch Code → GameMaster]")   reads what each line names: session_read for an end, boss_list,
 //                      boss_detail and boss_note ("mock reading: …") for a wait, party_read for a PARTY's problem;
 //                      a CI watch's end is quoted (ci-notice: "…"), and so are a deferred approval's answer and the
-//                      line of those still waiting (deferred-notice: "…"), the kept notices (kept-notice: "…"), the
+//                      line of those still waiting (deferred-notice: "…"), the kept notices (kept-notice: "…"), a check
+//                      of its report that did not match (check-notice: "…", in front of a user's prompt too), the
 //                      nightly tidy (dream-notice: "…") and "Split my notes" (split-notes: "…")
 // Its answer quotes every tool result, so a test can read what came back.
 const sleep = (ms, signal) =>
@@ -74,7 +75,11 @@ export async function runMockGm({ prompt, tools, emit, signal, instructions = ''
   if (notice) staged = null;
   // the answer a screenshot asks for, instead of the quoted tool results
   // (a notice about a session titled "quiet-probe": nothing to tell, the answer is "[quiet]" alone: server/gm/notify.js)
-  const said = notice ? (shot && shot.then) || (/quiet-probe/.test(prompt) ? '[quiet]' : '') : /\[gm-boss\]/.test(prompt) ? (prompt.match(/say="([^"]{1,300})"/) || [])[1] || '' : '';
+  // (a notice about a session titled "claim-probe": a report that says its tests passed and names a commit that is not
+  // there — for the check of its reports, server/gm/review.js). Only that session's end: the check's own notice names
+  // the session too, and must not make the same report again
+  const claim = notice ? /^- #(\d+) "claim-probe" ended its turn/m.exec(prompt) : null;
+  const said = notice ? (shot && shot.then) || (/quiet-probe/.test(prompt) ? '[quiet]' : claim ? `#${claim[1]} のテストが通りました。コミット 1a2b3c4 を入れました。` : '') : /\[gm-boss\]/.test(prompt) ? (prompt.match(/say="([^"]{1,300})"/) || [])[1] || '' : '';
   const call = async (name, args = {}) => {
     const id = `gm${++n}`;
     emit({ type: 'tool.call', id, name, args: JSON.stringify(args) });
@@ -101,6 +106,9 @@ export async function runMockGm({ prompt, tools, emit, signal, instructions = ''
   emit({ type: 'step.start', step: 1 });
   if (!said) emit({ type: 'text.delta', text: 'GameMaster (mock). ' });
   const mark = (re) => re.exec(prompt);
+  // a check of its report that did not match (kept, server/gm/host.js checkReport): quoted, with a user's prompt in
+  // front of which it rides too
+  if (notice) for (const m of prompt.matchAll(/^- A check of your report: .*$/gm)) lines.push(`check-notice: ${JSON.stringify(m[0].slice(0, 600))}`);
   // (held and kept notices ride in front of the user's next prompt: its marks still act, as a model would. Marks
   // inside data — <session-output>, such as the nightly tidy's list of the user's prompts — are not the user's now)
   const own = prompt.replace(/<session-output[^>]*>[\s\S]*?<\/session-output>/g, '');
