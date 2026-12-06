@@ -25,6 +25,8 @@ server/
   approvals.js 承認の待ち合わせ（セッションごとのスコープ。/api/approval で答える。中断されたら拒否）
   mcp-serve.js 組み込みの MCP サーバーの共通部品（Streamable HTTP の JSON だけ、Bearer の合言葉: ハッシュだけを持つ Tokens）。Swarm と GameMaster が使う
   gm/         GameMaster: host.js（GmHost: 状態・知らせ・起こす・MCP の口）、tools.js（道具 28 個と重さ）、commits.js（files_changed と commit_plan の git とかたまり）、studio.js（キャラ工房の道具 6 個）、prompts.js（規則・知らせの文）、mock.js（モックの GameMaster）
+  orchestrator/ PARTY と RAID: index.js（Orchestrator: ベンチ・ロースター・RAID を 1 つのターンとして動かす・再起動のあとの片付け）、raid.js（Raid の土台: 作る・始める・SAVE POINT。段ごとのファイル raid-*.js のメソッドを、最後の mixin で Raid に足す）、raid-plan.js（計画・窓口・ask）、raid-party.js（PARTY SELECT と顔ぶれ）、raid-run.js（実行とカーネル）、raid-merge.js（レビュー・マージ・SAVE POINT の書き戻し）、raid-end.js（片付けと報告）、util.js（小さな関数と、会話の読み取り）
+  mixin.js    mixin(Target, ...Sources): 別のファイルのクラスのメソッドを、元のクラスに足す（web/js/mixin.js と同じもの。同じ名前があれば例外で止める）
 web/
   js/main.js        イベント → 演出のオーケストレーション、セッションの切り替え
   js/app-state.js   main.js の部分どうしで共有する状態（focusId・turn・busy・settings など 17 個の let）と、それを書く関数（setFocusId など）。読む所は名前で import する。import した let には代入できないので、書く所は関数を呼ぶ（Issue #8 で分けた）
