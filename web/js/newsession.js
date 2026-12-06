@@ -4,13 +4,16 @@
 //                    so Alt+N → Enter repeats the last setup in one keystroke
 //   ModelMenu        the picker under the chat input; choosing also sets the default for new sessions
 // Both model lists have a search field and groups that open and fold (model-list.js); the mock (for testing) is last.
+// In both, pressing a model's row chooses it and opens its thinking levels right under it (one row at a time); the
+// level chosen before is kept when it can be (model-list.js carryEffort). A level pressed is the choice: the menu
+// closes (NEW SESSION: the levels' row closes and START has the focus). A model with no levels is chosen at once.
 
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { showPopover, hidePopover, closeOnOutside } from './popover.js';
 import { permSegment, permOf } from './permission.js';
 import { orchSegment, orchLevel, orchPatch, authHelp } from './orch.js';
-import { mountModelList, groupKeyOf } from './model-list.js';
+import { mountModelList, groupKeyOf, carryEffort, effortRow, intoEfforts } from './model-list.js';
 
 // a group that holds several AIs or providers (the trial agents, the API models): each row says whose model it is
 const whereOf = (m) => (['trial', 'api'].includes(groupKeyOf(m)) && m.providerLabel ? `${m.providerLabel} · ` : '');
@@ -22,6 +25,25 @@ const el = (tag, cls, text) => {
   return e;
 };
 const isBroad = (p, home) => /^[A-Za-z]:\\?$/.test(p) || p === '/' || (home && p.replace(/[\\/]+$/, '') === home.replace(/[\\/]+$/, ''));
+
+// a model's row: its rows in a list (the levels open under a row hold it with a DocumentFragment)
+const withEfforts = (row, box) => {
+  if (!box) return row;
+  const f = document.createDocumentFragment();
+  f.append(row, box);
+  return f;
+};
+// the chosen row's level beside its badges ("◎ high"); nothing on the other rows
+const showLevel = (row, level) => {
+  const at = row.querySelector('.ns-badges');
+  let now = at.querySelector('.ml-now');
+  if (!level) {
+    if (now) now.remove();
+    return;
+  }
+  if (!now) at.prepend((now = el('i', 'mb ml-now')));
+  now.textContent = `◎ ${level}`;
+};
 
 export function modelBadges(m) {
   const b = [];
@@ -109,7 +131,7 @@ export class NewSessionDialog {
         <div class="ns-head"><b class="ns-title">◆ NEW SESSION</b><span class="ns-sub">${t('ns.sub')}</span><button class="chip icon ns-close" aria-label="${t('ns.close')}">✕</button></div>
         <div class="ns-body">
           <section class="ns-col ns-col-ws"><div class="ns-label">${t('ns.label.folder')}</div><div class="ns-ws"></div></section>
-          <section class="ns-col"><div class="ns-label">${t('ns.label.model')}</div><div class="ns-models"></div><div class="ns-effort" hidden></div></section>
+          <section class="ns-col"><div class="ns-label">${t('ns.label.model')}</div><div class="ns-models"></div></section>
         </div>
         <div class="ns-perm"></div>
         <div class="ns-orch"></div>
@@ -117,7 +139,6 @@ export class NewSessionDialog {
       </div>`;
     this.wsBox = root.querySelector('.ns-ws');
     this.modelBox = root.querySelector('.ns-models');
-    this.effortBox = root.querySelector('.ns-effort');
     this.permBox = root.querySelector('.ns-perm');
     this.orchBox = root.querySelector('.ns-orch');
     root.querySelector('.ns-close').addEventListener('click', () => this.finish(null));
@@ -132,8 +153,9 @@ export class NewSessionDialog {
         e.stopPropagation();
         if (this.browser) this.closeBrowser();
         else this.finish(null);
-      } else if (e.key === 'Enter' && !e.target.closest('.fb') && !e.target.closest('.ml-head')) {
-        // (Enter on a group's heading opens or folds it: model-list.js)
+      } else if (e.key === 'Enter' && !e.target.closest('.fb, .ml-head, .ns-model, .ml-eff')) {
+        // (Enter on a group's heading opens or folds it: model-list.js; on a model's row it chooses the model and
+        // opens its levels, on a level it picks it)
         e.preventDefault();
         e.stopPropagation();
         this.start();
@@ -185,8 +207,14 @@ export class NewSessionDialog {
     if (!this.models.models.some((m) => m.ref === this.sel.modelRef && m.ready)) {
       // the first real model that can run; the mock (for testing) only when nothing else can
       const first = this.models.models.find((m) => m.ready && m.provider !== 'mock') || this.models.models.find((m) => m.ready);
-      this.sel.modelRef = first ? first.ref : this.sel.modelRef;
+      if (first) {
+        this.sel.effort = carryEffort(this.sel.effort, this.models.models.find((m) => m.ref === this.sel.modelRef), first);
+        this.sel.modelRef = first.ref;
+      }
     }
+    // a level the model does not have (saved for another model): its nearest one, or none
+    const chosen = this.models.models.find((m) => m.ref === this.sel.modelRef);
+    if (chosen) this.sel.effort = carryEffort(this.sel.effort, chosen, chosen);
     this.renderWs(error);
     this.renderModels();
     this.renderPerm();
@@ -300,9 +328,12 @@ export class NewSessionDialog {
     if (render) this.renderWs();
   }
 
-  // the models: a search field and the groups that open and fold (model-list.js), then "manage models"
+  // the models: a search field and the groups that open and fold (model-list.js), then "manage models". The chosen
+  // model's levels are open under its row when the dialog opens
   renderModels() {
     this.modelBox.innerHTML = '';
+    const cur = this.models.models.find((x) => x.ref === this.sel.modelRef);
+    this.openRef = cur && cur.ready && cur.efforts ? cur.ref : null;
     const listBox = el('div', 'ns-model-list');
     this.modelBox.appendChild(listBox);
     this.modelList = mountModelList(listBox, {
@@ -310,10 +341,13 @@ export class NewSessionDialog {
       cur: this.sel.modelRef,
       prefix: 'ns',
       rowOf: (m) => this.modelRow(m),
-      // Enter in the search field: the first model shown that can run is chosen (START is the next Enter)
+      // Enter in the search field: the first model shown that can run is chosen, as a press on its row (its levels
+      // open, ↓ goes to them; a model with no levels: START has the focus, the next Enter starts)
       onEnter: (list) => {
         const first = list.querySelector('.ns-model:not([disabled])');
-        if (first) first.click();
+        if (!first) return;
+        first.focus();
+        first.click();
       },
     });
     const manage = el('button', 'ns-add', t('ns.models.manage'));
@@ -322,7 +356,6 @@ export class NewSessionDialog {
       this.onManageModels();
     });
     this.modelBox.appendChild(manage);
-    this.renderEffort();
   }
 
   modelRow(m) {
@@ -332,40 +365,61 @@ export class NewSessionDialog {
     row.innerHTML = `<span class="ns-dot"></span><span class="ns-ws-main"><b></b><small></small></span><span class="ns-badges">${modelBadges(m)}</span>`;
     row.querySelector('b').textContent = m.label;
     row.querySelector('small').textContent = `${whereOf(m)}${m.ready ? m.id : `${m.id} · ${m.reason}`}`;
-    row.addEventListener('click', () => {
-      this.sel.modelRef = m.ref;
-      if (!m.efforts || !m.efforts.includes(this.sel.effort)) this.sel.effort = null;
-      this.tick();
-      // the mark moves; the list (its search words, its open groups) stays as it is
-      this.modelBox.querySelectorAll('.ns-model').forEach((r) => r.classList.toggle('on', r.dataset.ref === this.sel.modelRef));
-      this.renderEffort();
-    });
+    if (m.ref === this.sel.modelRef) showLevel(row, m.efforts ? this.sel.effort : null);
+    row.addEventListener('click', () => this.chooseModel(m, row));
+    row.addEventListener('keydown', (e) => intoEfforts(row, e));
     row.addEventListener('dblclick', () => this.start());
-    return row;
+    return withEfforts(row, m.ref === this.openRef && m.ready && m.efforts ? this.levelsOf(m, row) : null);
   }
 
-  renderEffort() {
-    const m = this.models.models.find((x) => x.ref === this.sel.modelRef);
-    this.effortBox.hidden = !(m && m.efforts);
-    if (!(m && m.efforts)) return;
-    this.effortBox.innerHTML = `<span>${t('ns.effort')}</span>`;
-    const seg = el('div', 'seg');
-    for (const e of m.efforts) {
-      const b = el('button', (this.sel.effort || m.efforts[0]) === e ? 'on' : '', e);
-      b.addEventListener('click', () => {
-        this.sel.effort = e;
-        this.renderEffort();
-      });
-      seg.appendChild(b);
+  // a press on a model's row: it is the model now, with the level kept from the model before (carryEffort); its
+  // levels open under it, the other rows' close. The list (its search words, its open groups) stays as it is
+  chooseModel(m, row) {
+    if (m.ref !== this.sel.modelRef) {
+      const from = this.models.models.find((x) => x.ref === this.sel.modelRef);
+      this.sel.effort = carryEffort(this.sel.effort, from, m);
+      this.sel.modelRef = m.ref;
     }
-    this.effortBox.appendChild(seg);
+    this.tick();
+    this.modelBox.querySelectorAll('.ns-model').forEach((r) => {
+      const on = r.dataset.ref === this.sel.modelRef;
+      r.classList.toggle('on', on);
+      showLevel(r, on && m.efforts ? this.sel.effort : null);
+    });
+    this.modelBox.querySelectorAll('.ml-eff').forEach((x) => x.remove());
+    if (m.efforts) {
+      this.openRef = m.ref;
+      row.after(this.levelsOf(m, row));
+    } else {
+      this.openRef = null;
+      this.root.querySelector('.ns-start').focus();
+    }
+  }
+
+  // the levels under a model's row: a level pressed is the level; its row closes and START has the focus
+  levelsOf(m, row) {
+    return effortRow({
+      model: m,
+      level: this.sel.effort,
+      prefix: 'ns',
+      row,
+      onPick: (e) => {
+        this.sel.effort = e;
+        this.tick();
+        showLevel(row, e);
+        this.openRef = null;
+        this.modelBox.querySelectorAll('.ml-eff').forEach((x) => x.remove());
+        this.root.querySelector('.ns-start').focus();
+      },
+    });
   }
 }
 
 // ── the model picker under the chat input ───────────────────────────────
 export class ModelMenu {
-  constructor(root, { anchor, onPick, onManage }) {
-    Object.assign(this, { root, anchor, onPick, onManage });
+  // onClose: called on every close (Esc, a press outside, the chip, a pick)
+  constructor(root, { anchor, onPick, onManage, onClose }) {
+    Object.assign(this, { root, anchor, onPick, onManage, onClose });
     closeOnOutside(this); // keys, placement and focus: popover.js
   }
 
@@ -390,7 +444,12 @@ export class ModelMenu {
   }
 
   render(data, session) {
-    const cur = session ? session.modelRef : data.defaultModel;
+    this.data = data;
+    this.sel = { ref: session ? session.modelRef : data.defaultModel, effort: session ? session.effort : data.defaultEffort };
+    const curModel = data.models.find((x) => x.ref === this.sel.ref);
+    if (curModel) this.sel.effort = carryEffort(this.sel.effort, curModel, curModel);
+    // the chosen model's levels are open under its row when the menu opens
+    this.openRef = curModel && curModel.ready && curModel.efforts ? curModel.ref : null;
     this.root.innerHTML = '';
     const head = el('div', 'mm-head');
     head.innerHTML = `<b>🤖 MODEL</b><small>${t('ns.mm.sub')}</small>`;
@@ -399,44 +458,32 @@ export class ModelMenu {
     const listBox = el('div', 'mm-list');
     this.root.appendChild(listBox);
     const rowOf = (m) => {
-      const row = el('button', `mm-row${m.ref === cur ? ' on' : ''}`);
+      const on = m.ref === this.sel.ref;
+      const row = el('button', `mm-row${on ? ' on' : ''}`);
+      row.dataset.ref = m.ref;
       row.disabled = !m.ready;
-      row.innerHTML = `<span class="mm-check">${m.ref === cur ? '✓' : ''}</span><span class="mm-name"></span><small></small><span class="ns-badges">${modelBadges(m)}</span>`;
+      row.innerHTML = `<span class="mm-check">${on ? '✓' : ''}</span><span class="mm-name"></span><small></small><span class="ns-badges">${modelBadges(m)}</span>`;
       row.querySelector('.mm-name').textContent = m.label;
       row.querySelector('small').textContent = m.ready ? `${whereOf(m)}${m.id}` : m.reason;
-      row.addEventListener('click', () => {
-        this.close();
-        if (m.ref !== cur) this.onPick(m.ref, null);
-      });
-      return row;
+      if (on) showLevel(row, m.efforts ? this.sel.effort : null);
+      row.addEventListener('click', () => this.choose(m, row));
+      row.addEventListener('keydown', (e) => intoEfforts(row, e));
+      return withEfforts(row, m.ref === this.openRef && m.ready && m.efforts ? this.levelsOf(m, row) : null);
     };
     const ml = mountModelList(listBox, {
       models: data.models,
-      cur,
+      cur: this.sel.ref,
       prefix: 'mm',
       rowOf,
-      // Enter in the search field: the first model shown that can run
+      // Enter in the search field: the first model shown that can run, as a press on its row (its levels open,
+      // ↓ goes to them; a model with no levels is chosen and the menu closes)
       onEnter: (list) => {
         const first = list.querySelector('.mm-row:not([disabled])');
-        if (first) first.click();
+        if (!first) return;
+        first.focus();
+        first.click();
       },
     });
-    const m = data.models.find((x) => x.ref === cur);
-    if (m && m.efforts) {
-      const eff = el('div', 'mm-effort');
-      eff.appendChild(el('span', '', t('ns.effort')));
-      const seg = el('div', 'seg');
-      for (const e of m.efforts) {
-        const b = el('button', ((session && session.effort) || m.efforts[0]) === e ? 'on' : '', e);
-        b.addEventListener('click', () => {
-          this.close();
-          this.onPick(m.ref, e);
-        });
-        seg.appendChild(b);
-      }
-      eff.appendChild(seg);
-      this.root.appendChild(eff);
-    }
     const manage = el('button', 'mm-manage', t('ns.models.manage'));
     manage.addEventListener('click', () => {
       this.close();
@@ -448,8 +495,55 @@ export class ModelMenu {
     if (first) first.focus();
   }
 
+  // a press on a model's row: the session uses it at once, with the level kept from the model before (carryEffort),
+  // and its levels open under its row (the other rows' close); the menu stays open for them. A model with no levels
+  // is chosen and the menu closes
+  choose(m, row) {
+    const changed = m.ref !== this.sel.ref;
+    if (changed) {
+      const from = this.data.models.find((x) => x.ref === this.sel.ref);
+      this.sel = { ref: m.ref, effort: carryEffort(this.sel.effort, from, m) };
+    }
+    // the pick goes first, then the close: onClose then finds nothing left to tell (main.js settleEquip)
+    if (!m.efforts) {
+      this.openRef = null;
+      this.onPick(m.ref, null, { same: !changed });
+      this.close();
+      return;
+    }
+    if (changed) {
+      this.onPick(m.ref, this.sel.effort, { stay: true });
+      this.root.querySelectorAll('.mm-row').forEach((r) => {
+        const on = r.dataset.ref === this.sel.ref;
+        r.classList.toggle('on', on);
+        r.querySelector('.mm-check').textContent = on ? '✓' : '';
+        showLevel(r, on ? this.sel.effort : null);
+      });
+    }
+    this.root.querySelectorAll('.ml-eff').forEach((x) => x.remove());
+    this.openRef = m.ref;
+    row.after(this.levelsOf(m, row));
+  }
+
+  // the levels under a model's row: a level pressed is the choice, and the menu closes
+  levelsOf(m, row) {
+    return effortRow({
+      model: m,
+      level: this.sel.effort,
+      prefix: 'mm',
+      row,
+      onPick: (e) => {
+        const same = e === this.sel.effort;
+        this.sel.effort = e;
+        this.onPick(m.ref, e, { same });
+        this.close();
+      },
+    });
+  }
+
   close(refocus = false) {
     hidePopover(this, refocus);
+    if (this.onClose) this.onClose();
   }
 
   toggle(session, opts) {

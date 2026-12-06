@@ -37,6 +37,9 @@ export default {
     'ns.group.test': 'テスト用',
     'ns.group.notReady': '今は使えない',
     'ns.effort': '◎ 思考の強さ',
+    // a model's levels under its row (model-list.js effortRow)
+    'ns.effort.of': '{model} の思考の強さ',
+    'ns.effort.unset': '未指定: AI の既定の強さで動く',
     // model menu under the input
     'ns.mm.sub': 'このセッションで使うモデル · 新しいセッションの既定にもなる',
   },
@@ -73,6 +76,8 @@ export default {
     'ns.group.test': 'For testing',
     'ns.group.notReady': 'Not usable now',
     'ns.effort': '◎ Thinking level',
+    'ns.effort.of': 'Thinking level of {model}',
+    'ns.effort.unset': 'Not set: the AI runs at its own default level',
     'ns.mm.sub': 'Model for this session · also the default for new sessions',
   },
 };

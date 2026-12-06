@@ -1592,6 +1592,31 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   const copyEn = copyOf('> Crunch Code **0.1.2** is out.\n>\n> - Models are grouped by AI\n>\n> https://crunchcode.app');
   check(copyNested === 'outer\n\ninner\ninner 2\n\nback' && copyHead === 'Title\nbody\n  npm test\ndone' && copyEn === 'Crunch Code 0.1.2 is out.\n\n- Models are grouped by AI\n\nhttps://crunchcode.app', `quote COPY: nested, heading, code, English (${JSON.stringify([copyNested, copyHead, copyEn])})`);
 }
+// the thinking level kept when the model changes (model-list.js carryEffort): the same level by name, else the
+// nearest one in the same AI (a tie: the stronger), else the new AI's own default (null); a model with no levels: null
+{
+  const { carryEffort } = await import('../web/js/model-list.js');
+  const opus = { provider: 'claude-code', efforts: ['low', 'medium', 'high', 'max'] };
+  const sonnet = { provider: 'claude-code', efforts: ['low', 'medium', 'high'] };
+  const haiku = { provider: 'claude-code', efforts: null };
+  const codex = { provider: 'codex', efforts: ['minimal', 'low', 'high', 'xhigh'] };
+  const twoLevels = { provider: 'claude-code', efforts: ['low', 'high'] };
+  const odd = { provider: 'x', efforts: ['a', 'b', 'c'] };
+  const odd2 = { provider: 'x', efforts: ['p', 'q'] };
+  const cases = [
+    [['high', opus, sonnet], 'high'], // Opus high → Sonnet: high stays
+    [['max', opus, sonnet], 'high'], // the same AI without max: the nearest, high
+    [['medium', sonnet, twoLevels], 'high'], // a tie (low / high): the stronger
+    [['high', opus, haiku], null], // no levels to pick
+    [[null, opus, sonnet], null], // none chosen: the AI's own default
+    [['high', opus, codex], 'high'], // another AI with the same name
+    [['medium', opus, codex], null], // another AI without it: its default
+    [['b', odd, odd2], 'q'], // levels the order does not know: by their place in the list
+    [['low', null, sonnet], 'low'], // no model before (NEW SESSION's first pick): the same name still counts
+  ];
+  const wrong = cases.filter(([args, want]) => carryEffort(...args) !== want);
+  check(!wrong.length, `carryEffort: ${wrong.map(([args, want]) => `${args[0]} ${JSON.stringify(args[1] && args[1].efforts)} → ${JSON.stringify(args[2] && args[2].efforts)} = ${carryEffort(...args)} (want ${want})`).join(' · ') || 'ok'}`);
+}
 // the pictures a reply names (media.js imagesInMarkdown): ![](…), `…`, and a path in its text; not in code blocks,
 // never a URL, eight at most; the file name a saved picture gets (saveName)
 {
