@@ -214,6 +214,67 @@ export async function rulesUnitChecks({ check, sleep }) {
     const gmMissed = gmWrites.filter((c) => !gmAsks(c)).map((c) => c.slice(0, 60));
     check(!gmFalse.length && !gmMissed.length, `GameMaster's folder read next to a write to a variable given a plain value elsewhere is not a write there; a variable not given or given the folder still asks (false: ${gmFalse.join(' | ') || 'none'}; missed: ${gmMissed.join(' | ') || 'none'})`);
   }
+  // 2026-12-06 (two commands stopped a session): a folder's git shapes ("commit and push only when asked", "no git add
+  // -A") are for that folder's repository. A git command that acts on another one (git init in a scratch folder, also
+  // through cd to a variable given a sure value, git -C <elsewhere>) does not hit. The folder's repository does: in
+  // the folder, cd or -C into it, a worktree of it anywhere, a push to its remote from a clone, a folder not known
+  // (cd $X, an assignment that may not run)
+  {
+    const fwd = (p) => p.replace(/\\/g, '/');
+    const gitRoot = repoDir('git');
+    fs.writeFileSync(path.join(gitRoot, '.git', 'config'), '[remote "origin"]\n\turl = https://example.invalid/owner/r.git\n');
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-rules-scratch-'));
+    const o1 = path.join(scratch, 'o1-base');
+    fs.mkdirSync(path.join(o1, '.git'), { recursive: true });
+    // a worktree of the folder's repository (its .git file → .git/worktrees/wt, whose commondir is that .git)
+    const wt = path.join(scratch, 'wt');
+    fs.mkdirSync(wt);
+    fs.mkdirSync(path.join(gitRoot, '.git', 'worktrees', 'wt'), { recursive: true });
+    fs.writeFileSync(path.join(gitRoot, '.git', 'worktrees', 'wt', 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(gitRoot, '.git', 'worktrees', 'wt')}\n`);
+    // a clone with the folder's origin
+    const clone = path.join(scratch, 'clone');
+    fs.mkdirSync(path.join(clone, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(clone, '.git', 'config'), '[remote "origin"]\n\turl = https://example.invalid/owner/r.git\n');
+    const commitItem = { id: 'p-git', text: 'commit and push only when asked', commands: ['git commit', 'git commit *', 'git push', 'git push *'], paths: [] };
+    const addItem = { id: 'p-add', text: 'no git add -A', commands: ['git add -A', 'git add -A *', 'git add --all', 'git add --all *'], paths: [] };
+    const gitHits = (c, it, cwd = gitRoot, d = 'posix') => matchOperation({ kind: 'command', command: c, dialect: d, cwd }, [it], { root: gitRoot }).length > 0;
+    const R = fwd(gitRoot);
+    const O = fwd(o1);
+    const passesGit = [
+      [commitItem, `cd ${O} && git init -q && git -c user.name=scratch -c user.email=scratch@localhost add server scripts && git -c user.name=scratch -c user.email=scratch@localhost commit -qm "O1 state" && git log --oneline -1`],
+      [commitItem, `cd ${R} && D=${O} && rm -rf $D && mkdir -p $D && git archive HEAD server scripts/split-check.mjs | tar -x -C $D && cd $D && git init -q && git -c user.name=scratch add server scripts && git -c user.name=scratch commit -qm "O1 state" && echo ok`],
+      [commitItem, `git -C ${O} commit -m x`],
+      [addItem, `git -C ${O} add -A`],
+      [commitItem, `bash -c "cd ${O} && git commit -m x"`],
+      // PowerShell (12-06): Push-Location to a variable whose value is built from another one, inside else { }
+      [commitItem, `$M = '${scratch}'; $R = "$M\\m1\\repo"; if (Test-Path $R) { "exists" } else { Copy-Item -Recurse "$M\\m0\\after" $R; Push-Location $R; git init -q; git add server web scripts package.json; git -c user.name=m1 -c user.email=m1@example.invalid commit -q -m "M0 state (scratch)"; git log --oneline -1; Pop-Location }`],
+      [commitItem, `Push-Location ${o1}; git commit -m x; Pop-Location`],
+      // PowerShell's escape ` in the message, with no closing ` after it (read as sh it was an open `…`: the whole line text)
+      [commitItem, `Push-Location ${o1}; node --check web/js/main.js; git commit -q -m "Split: move main.js's \`$ to dom.js (#8)"; git show --stat HEAD`],
+    ];
+    const stopsGit = [
+      [commitItem, 'git commit -m x', gitRoot],
+      [commitItem, `cd ${R} && git commit -m x`, os.tmpdir()],
+      [commitItem, `git -C ${R} push`, os.tmpdir()],
+      [commitItem, 'cd $X && git commit -m x', gitRoot],
+      [addItem, 'git add -A', gitRoot],
+      [commitItem, `cd ${fwd(wt)} && git commit -m x`, gitRoot],
+      [commitItem, `cd ${fwd(clone)} && git push origin HEAD`, gitRoot],
+      [commitItem, `false && D=${O}; cd $D && git commit -m x`, gitRoot],
+      [commitItem, `git push ${R} HEAD:main`, o1],
+      [commitItem, `Push-Location ${gitRoot}; git commit -m x`, os.tmpdir()],
+      [commitItem, `pushd ${O} && popd && git commit -m x`, gitRoot],
+      [commitItem, 'Pop-Location; git commit -m x', o1],
+    ];
+    // (cd $D read as cmd.exe too: there D=… is no assignment and $D a folder named so in the folder: it hits, the
+    // careful side. The variable forms are sh's: Claude Code's and Codex's commands)
+    const gitFalse = passesGit.filter(([it, c]) => gitHits(c, it) || (!/\$[A-Z]\b/.test(c) && gitHits(c, it, gitRoot, 'both'))).map(([, c]) => c.slice(0, 60));
+    const gitMissed = stopsGit.filter(([it, c, cwd]) => !gitHits(c, it, cwd) || !gitHits(c, it, cwd, 'both')).map(([, c]) => c.slice(0, 60));
+    fs.rmSync(scratch, { recursive: true, force: true });
+    fs.rmSync(gitRoot, { recursive: true, force: true });
+    check(!gitFalse.length && !gitMissed.length, `a folder's git shapes: a git command on another repository (a scratch git init, also after cd to a variable given here, git -C elsewhere) does not hit; the folder's repository, a worktree of it, a push to its remote, a folder not known do (false: ${gitFalse.join(' | ') || 'none'}; missed: ${gitMissed.join(' | ') || 'none'})`);
+  }
   const at = (p) => path.join(root, p);
   const fileHits = (p, it, kind = 'write') => matchOperation({ kind, paths: [p], cwd: root }, [it], { root }).length > 0;
   check(fileHits(at('AGENTS.md'), agents) && fileHits(at('docs/AGENTS.md'), agents) && fileHits(path.join(os.tmpdir(), 'CLAUDE.md'), agents) && !fileHits(at('README.md'), agents) && fileHits(at('.crunch-code/prohibitions.json'), pfile) && !fileHits(at('.crunch-code/rules.md'), pfile) && !fileHits(at('AGENTS.md'), agents, 'read'), 'the file tools: AGENTS.md / CLAUDE.md in any folder, the prohibitions file; a read is not a write');

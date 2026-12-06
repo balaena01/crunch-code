@@ -194,6 +194,10 @@ GameMaster は、ユーザーの全部のフォルダで働く。フォルダの
 | `bash <<'EOF'`（本文に `git add -A`）、`cat <<'EOF' \| sh`（同じ） | 当たる |
 | `git status`、`git add src/a.js`、`git commit -m "git add -A"`、`echo "git add -A"` | 当たらない |
 | `cat > notes.md <<'EOF'`（本文に `git add -A`）、`node -e "console.log('git add -A')"` | 当たらない |
+| `cd <scratch>/copy && git init -q && git add -A`、`D=<scratch>/copy && … && cd $D && git add -A`、`git -C <scratch>/copy add -A` | 当たらない（下） |
+| `cd $X && git add -A`（`X` の値が分からない）、`cd <フォルダの worktree> && git add -A` | 当たる |
+
+git の形（`git commit`・`git push`・`git add -A` など）は、そのフォルダのリポジトリのためのもの。git が効くリポジトリを、`cd` の行き先（同じコマンドで値が確かに決まった変数への `cd` も追う）・`git -C`・`--git-dir`・`--work-tree` から決める。PowerShell の `Set-Location`・`Push-Location`・`pushd` も `cd` と同じで、`Pop-Location`・`popd` は積んだフォルダに戻る（積んでいなければ行き先が分からない）。PowerShell の変数（`$R = "$M\m1\repo"`）は、`\` を消さずに読み、値の中の変数も確かに決まっていれば入れる。閉じるバッククォートが後ろにないバッククォート（PowerShell の `` `$ ``）は、ただの文字として読む。比べる相手は、そのフォルダ（禁止の一覧の持ち主）と、操作が動くリポジトリの両方（GameMaster は自分のフォルダから `git -C <ユーザーのフォルダ>` でコミットする）。フォルダの外にあり、フォルダと同じリポジトリでもない（scratch で新しく `git init` したものなど）なら当てない。フォルダの worktree は、どこにあっても同じリポジトリなので当てる。`git push` は、さらに、そのリポジトリのリモートか、`push` のあとに書いたリモート・パスが、フォルダのリモートかフォルダのリポジトリそのもの（clone、`git push ../repo`）なら当てる。行き先が分からないとき（値の分からない変数への `cd`、`GIT_DIR`・`GIT_WORK_TREE` を入れたとき、文字として読む部分）は、今までどおり当てる。
 
 ## 場所の形
 

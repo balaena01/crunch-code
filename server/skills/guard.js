@@ -247,7 +247,7 @@ function unplaced(w, named, ctx) {
     a.names.forEach((n, k) => {
       given.add(n);
       const v = (a.vals || [])[k] || null;
-      values.set(n, [...(values.get(n) || []), v]);
+      values.set(n, [...(values.get(n) || []), v && a.block ? { ...v, block: true } : v]);
       if (!namesHome(a.src)) return;
       cut.add(n);
       if (!valueElsewhere(v, ctx)) home.add(n);
@@ -276,6 +276,9 @@ function unplaced(w, named, ctx) {
     if (ctx.ps && !ranBy && !callsVar(ctx.command, n)) return false;
     if (!given.has(n)) return named;
     const vals = values.get(n) || [];
+    // PowerShell's script block ($get = { param($f) Get-Content $f }; & $get "$s\a.log"): its commands were read here
+    // as units of their own (a write in it is judged there), so running it is not a program not known
+    if (vals.length && vals.every((v) => v && v.block)) return false;
     // one word that is a program's path, even with a variable in it (A="$LOCALAPPDATA/agy/bin/agy.exe"; "$A" --version):
     // running it is not a write; it can reach the folder only through what it is given (its arguments)
     const oneWord = (v) => !!v && !/\s/.test(String(v.text || '').trim()) && !/\s/.test(String(v.alt || '').trim()) && !namesHome(v.text) && !namesHome(v.alt) && !carved(v.text) && !varsIn(v.text).some((m) => home.has(m));
