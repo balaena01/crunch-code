@@ -83,8 +83,8 @@ export const DEFS = [
   { name: 'todo_update', level: 'read', description: 'Change one TODO item: done true when it is done or answered (the user can tick it too), done false to open it again; working true when its work has started ("working" on the user\'s screen; an item the user sent you as a tag is marked so already), false to put it back; session: the session doing it ("#34"; the user can open it from the item; "" unties it); new text; or remove true to take it off.', properties: { id: { type: 'string', description: 'The item id from todo_list or todo_add.' }, done: { type: 'boolean' }, working: { type: 'boolean' }, session: { type: 'string', description: 'The session doing it ("#34" or its id); "" unties it.' }, text: str, remove: { type: 'boolean' } }, required: ['id'] },
   // its timers (server/gm/timers.js): a moment that wakes it (a notice "a timer you set"), kept across a restart
   { name: 'timer_add', level: 'read', description: 'Set a timer: at its moment Crunch Code wakes you with a notice that says its text (as any notice: a held wake holds it too). A follow-up comes once: in (minutes, 1 at least) or at ("HH:MM": today, or tomorrow once that time has passed; or "YYYY-MM-DD HH:MM"). A schedule comes again and again: every "daily HH:MM", "weekdays HH:MM", "weekly <mon..sun> HH:MM", "hourly" or "every <N>h" (once an hour at most) — set one only when the user asks for it. text: what to do then, for yourself ("look at the CI of #3", "does #5 still wait for its BOSS? boss_list"). session / todo: what it is about, if anything. 20 timers at most (the user\'s limit). Times are this PC\'s.', properties: { in: { type: 'number', description: 'Minutes from now (a follow-up).' }, at: { type: 'string', description: '"HH:MM" or "YYYY-MM-DD HH:MM" (a follow-up).' }, every: { type: 'string', description: 'A schedule: "daily 08:00", "weekdays 09:00", "weekly mon 09:00", "hourly", "every 2h".' }, text: str, session: { type: 'string', description: 'The session it is about ("#34" or its id).' }, todo: { type: 'string', description: 'The TODO item it is about (its id).' } }, required: ['text'] },
-  { name: 'timer_list', level: 'read', description: 'Your timers, the soonest first: id, kind (followup, schedule), when it comes next (at, this PC\'s time), every (a schedule), text, session, todo, by (you, or the user: a time the user put on a TODO item, the morning summary).', properties: {} },
-  { name: 'timer_remove', level: 'read', description: 'Take a timer off (its id from timer_list or timer_add): one no longer needed. The morning summary is the user\'s setting: it is not taken off here.', properties: { id: { type: 'string', description: 'The timer id ("tm…").' } }, required: ['id'] },
+  { name: 'timer_list', level: 'read', description: 'Your timers, the soonest first: id, kind (followup, schedule), when it comes next (at, this PC\'s time), every (a schedule), text, session, todo, by (you, or the user: a time the user put on a TODO item, the morning summary, the nightly tidy of your notes).', properties: {} },
+  { name: 'timer_remove', level: 'read', description: 'Take a timer off (its id from timer_list or timer_add): one no longer needed. The morning summary and the nightly tidy are the user\'s settings: they are not taken off here.', properties: { id: { type: 'string', description: 'The timer id ("tm…").' } }, required: ['id'] },
   // its deferred approvals (server/gm/deferred.js, host.js defer): reading them, and taking one back, change nothing of
   // the user's (level read; taking back only takes its card down)
   { name: 'deferred_list', level: 'read', description: 'Your deferred approvals (a tool that asks every time answered "Deferred (d…)"): the ones still waiting for the user on their cards, with when they expire, and the ones that ended within a week: done (allowed and run once; its result), failed (allowed, but it did not go through; why), refused, expired (nobody answered in time; not a refusal), cancelled (taken back).', properties: {} },
@@ -268,7 +268,7 @@ export function handlers(deps) {
   };
   const timerView = (t) => {
     const s = t.sessionId ? store.sessions.get(t.sessionId) : null;
-    return { id: t.id, kind: t.kind, at: localTime(t.at), ...(t.every ? { every: t.every } : {}), text: t.text, ...(s ? { session: `#${s.seq}` } : {}), ...(t.todoId ? { todo: t.todoId } : {}), by: t.builtin === 'morning' ? 'the user (the morning summary)' : t.by === 'user' ? 'the user' : 'you' };
+    return { id: t.id, kind: t.kind, at: localTime(t.at), ...(t.every ? { every: t.every } : {}), text: t.text, ...(s ? { session: `#${s.seq}` } : {}), ...(t.todoId ? { todo: t.todoId } : {}), by: t.builtin === 'morning' ? 'the user (the morning summary)' : t.builtin === 'dream' ? 'the user (the nightly tidy of your notes)' : t.by === 'user' ? 'the user' : 'you' };
   };
   // "#3", "3" or an id → the session; GameMaster itself and the unknown are refused
   const find = (ref, { forWork = false } = {}) => {
@@ -1073,7 +1073,7 @@ export function handlers(deps) {
       const id = String(a.id || '').trim();
       const t = host.timers.get(id);
       if (!t) return fail(`No timer "${short(id, 20)}". Read timer_list for the ids.`);
-      if (t.builtin) return fail('This is the morning summary, the user\'s setting (GameMaster\'s menu): tell the user how to turn it off instead.');
+      if (t.builtin) return fail(`This is ${t.builtin === 'dream' ? 'the nightly tidy of your notes' : 'the morning summary'}, the user's setting (GameMaster's menu): tell the user how to turn it off instead.`);
       host.timers.remove(id);
       return ok({ id, removed: true }, 'removed');
     },

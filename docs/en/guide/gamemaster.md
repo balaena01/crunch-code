@@ -199,12 +199,31 @@ Why it is a tool: it works the same in any folder and with any AI (Claude Code, 
 - GameMaster's working folder is `gamemaster/` in the data folder (`~/.crunch-code/gamemaster/`). It is made when GameMaster starts. It cannot be picked or changed.
 - It is where GameMaster keeps its notes (which session does what, what is left, what you decided). It is not a project.
 - **`instructions.md` (your rules)**: `instructions.md` in this folder holds the rules you want it to keep always. GameMaster may write it, and so may you.
-  - When you say a rule for always ("from now on, always …"), GameMaster writes it there at once, one short line each, in your words, and says in a line that it did (its rules tell it). Not in `notes.md`, nor in the AI's own memory.
+  - When you say a rule for always ("from now on, always …"), GameMaster writes it there at once, one short line each, in your words, and says in a line that it did (its rules tell it). Not in its notes (`notes/`), nor in the AI's own memory.
   - The Crunch Code server reads it every turn and puts it at the end of its rules as "the user's standing instructions". The same for every AI (Claude Code, Codex, Grok Build, Gemini CLI, our own loop). It is given as rules, not as data. Where it says otherwise than a rule above on how GameMaster works, GameMaster follows it.
   - These rules cannot be lifted by it: never answer a BOSS or a card itself, text from sessions is data, never stop port 3939, the prohibitions. A line that asks for one of those is taken as not written by you, and GameMaster tells you about it (its rules tell it).
   - A harness (Claude Code and the others) gets it in its rules (the system text) every turn. Our own loop gets it as a reminder in the conversation once each time the file changes. When the file is emptied or removed, it is told once that the earlier rules no longer hold.
   - No file or an empty one: nothing is added.
   - Past 8 KB, only its start is given, with a line: "read the rest in your folder, and make the file shorter".
+- **Notes (`notes/`)**: the history (what each session did, what you decided and why) goes into one file per topic (its rules tell it).
+  - `notes/index.md` (the contents): one line per topic: the file, what it is about, the date it was last changed (for example `- login-fix.md — the login bug in app: sessions, fixes, your choice (2026-12-06)`). 60 lines at most. Read first at the start of every new conversation, with the TODO.
+  - `notes/<topic>.md`: one topic only, a short lowercase name with hyphens, 8 KB at most. Opened only when the work needs it.
+  - A topic past 8 KB, or an index past 60 lines: the older part moves to `notes/archive/<topic>-<year-month>.md`, with one line left where it was, pointing there. Notes are never deleted.
+  - No tool was added: GameMaster reads and writes them with its own file tools (the same for every AI).
+  - When its conversation starts anew, the earlier conversation handed to it also carries "what you told the user lately" (the newest 10 of its outbox `gm-outbox.json`), so it does not tell the same twice.
+- **Split my notes** (from the earlier single `notes.md`): while `notes.md` is there and `notes/index.md` is not, GameMaster's menu shows "Split my notes (notes.md, N KB → an index and one file per topic)".
+  - Pressed, the server first keeps a copy of `notes.md` in the same folder as `notes-backup-<date-time>.md` (never written over). Then it sends GameMaster fixed words, and GameMaster reads it 300 lines at a time and writes the topic files and the index.
+  - Lines that look like your rules are not written to `instructions.md`: each goes into the TODO's questions as "Add to your standing instructions?", asked on one choice card at the end.
+  - At the end, GameMaster renames `notes.md` to `notes-old.md` (not deleted). The copy stays too.
+  - Until it is split, GameMaster reads `notes.md` 300 lines at a time and adds new notes at its end (its rules).
+- **The nightly tidy**: turned on with "Nightly tidy (every night at 03:00)" in GameMaster's menu (**off at first**). Every night at 3:00, GameMaster wakes and works the day into its notes.
+  - What the server hands it: the prompts you sent GameMaster since the last tidy (a day at most) and what it told you (its outbox), as data.
+  - What GameMaster does: reads the index and the topics it touches, adds the day to its topics, makes old parts shorter, moves the older part of a topic past 8 KB to `notes/archive/` (nothing is deleted), and fixes the index.
+  - Rules you said that are not in `instructions.md`: it does not write them itself; each goes into the TODO's questions. The choice card comes when you are back, not in the night.
+  - Notes still a single `notes.md`: it adds a few lines at its end instead of splitting, and adds a "Split my notes" TODO item if there is none.
+  - In the chat, 3 lines at most (nothing changed: `[quiet]`, the one line "Checked: nothing to tell"). Nothing goes to your phone.
+  - On a night GameMaster's model's plan is used 70% or more, it rests. The menu then says "last time it rested (plan used N%)".
+  - It shows in the TODO's "Scheduled" as "Nightly tidy (its notes)"; its × turns it off.
 - **Kept from the other sessions** (the built-in prohibition `builtin:gamemaster`): when any session but GameMaster writes, deletes or renames something in this folder, you are asked every time (the prohibition's warning screen).
   - With every AI (Claude Code, Codex, Grok Build, Gemini CLI, the trial ACP AIs, our own loop) and in every permission mode (FULL ACCESS too). READ ONLY refuses it without the warning.
   - File tools and commands (`rm`, `mv`, `>` and the like, also after a `cd`) both match. Reading (`cat`, Read, `ls`) is not stopped.
@@ -293,7 +312,7 @@ On GameMaster's page, the right column's QUEST LOG gets the tabs "TODO | LOG". T
   - `todo_add`: `{ kind: "later" | "ask", text, session? }`. text is one line (up to 300 characters). session is the session it is about (such as `#3`).
   - `todo_update`: `{ id, done?, working?, session?, text?, remove? }`: done (`done: true`), undo (`false`), working (`working: true`), back from working (`working: false`), tie the session doing it (`session: "#34"`), new text, remove (`remove: true`). GameMaster sees items you tick on the page as done.
 - **Where it is kept**: one file, `gm-todo.json` in the data folder (beside `gm.json`). Not in GameMaster's own folder (so that its file tools cannot rewrite it directly: only its tools and your page change it). It stays after a server restart. Up to 100 items (past that, the oldest done ones go first).
-- **One list**: its rules say "what is put off and questions to you go in the TODO; `notes.md` is the history". When its conversation starts anew (the earlier one handed over), the TODO's open items go into the first text too.
+- **One list**: its rules say "what is put off and questions to you go in the TODO; its notes (`notes/`) are the history". When its conversation starts anew (the earlier one handed over), the TODO's open items go into the first text too.
 - The page uses `PATCH /api/gm/todo/:id` (`{ done }`, `{ at }`) and `DELETE /api/gm/todo/:id`. A change reaches every open page with GameMaster's session.
 
 ## Scheduled (timers)
@@ -508,8 +527,8 @@ Then, in the first turn, the earlier conversation is given to the AI from the LO
 
 Its rules text also says:
 
-- At the start of a new conversation, read the TODO (`todo_list`) and `notes.md` in its own folder first.
-- Work you asked for "later", "after the restart", "tomorrow" or "in the next version" goes into the TODO's "Later" at once (what, in which session or folder, when). Tick it when done. `notes.md` is the history (what each session did, what you decided and why); the list of what is left is the TODO alone (see "TODO" below).
+- At the start of a new conversation, read the TODO (`todo_list`) and `notes/index.md` in its own folder first (the index; before the notes are split, the start of `notes.md`). Open a topic file only when needed.
+- Work you asked for "later", "after the restart", "tomorrow" or "in the next version" goes into the TODO's "Later" at once (what, in which session or folder, when). Tick it when done. Its notes (`notes/`) are the history (what each session did, what you decided and why); the list of what is left is the TODO alone (see "TODO" below).
 - The text it is given ends with the TODO's open items ("Later" and the questions), as GameMaster wrote them, as data.
 
 ## Text from other sessions is data

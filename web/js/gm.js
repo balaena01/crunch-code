@@ -137,6 +137,24 @@ export class GmUi {
         this.upsert(await api('PATCH', '/api/gm', { morning: { on: !morning.on } }));
         if (!morning.on) this.toast(t('gmaster.menu.morningOnDone', { at: morning.at || '08:00' }), this.colors.mint);
       });
+      // the nightly tidy of its notes (server/gm/host.js setDream): every day at its time; off at first. Its last time
+      // is said when it rested (its model's plan was used 70 % or more)
+      const dream = (g.gm && g.gm.dream) || { on: false, at: '03:00', last: null };
+      const rested = dream.last && dream.last.ran === false && Number.isFinite(dream.last.pct) ? t('gmaster.menu.dreamRested', { pct: dream.last.pct }) : '';
+      item(`${t(dream.on ? 'gmaster.menu.dreamOn' : 'gmaster.menu.dreamOff', { at: dream.at || '03:00' })}${rested}`, async () => {
+        this.upsert(await api('PATCH', '/api/gm', { dream: { on: !dream.on } }));
+        if (!dream.on) this.toast(t('gmaster.menu.dreamOnDone', { at: dream.at || '03:00' }), this.colors.mint);
+      });
+      // its notes still one notes.md (no notes/index.md): "Split my notes" — the server keeps a copy, then GameMaster
+      // splits it in a turn (server/gm/host.js splitNotes)
+      const notes = (g.gm && g.gm.notes) || {};
+      if (notes.old && !notes.index) {
+        item(t('gmaster.menu.splitNotes', { kb: notes.oldKB || 0 }), async () => {
+          const r = await api('PATCH', '/api/gm', { splitNotes: true });
+          this.upsert(r);
+          this.toast(t('gmaster.menu.splitNotesDone', { backup: (r.gm && r.gm.notes && r.gm.notes.backup) || '' }), this.colors.mint);
+        });
+      }
       // how it tells you (server/gm/notify.js): the level (quiet → normal → all → quiet), and the quiet time (none →
       // 23–7 → 0–8 → 22–6 → none). Each press moves to the next; a toast says what it does now
       const nv = (g.gm && g.gm.notify) || { level: 'normal', quiet: null };
@@ -216,7 +234,7 @@ export function noticeLine(x) {
   } else if (x.k === 'held') line = t('gmaster.n.held', v);
   else if (x.k === 'skill') line = t('gmaster.n.skill', v);
   // a timer that came (server/gm/timers.js): GameMaster's own, a time you set on a TODO item, the morning summary
-  else if (x.k === 'timer') line = `${t(`gmaster.n.timer.${['user', 'morning'].includes(x.sub) ? x.sub : 'gm'}`, v)}${x.late ? t('gmaster.n.timer.late', { n: x.late }) : ''}`;
+  else if (x.k === 'timer') line = `${t(`gmaster.n.timer.${['user', 'morning', 'dream'].includes(x.sub) ? x.sub : 'gm'}`, v)}${x.late ? t('gmaster.n.timer.late', { n: x.late }) : ''}`;
   // a deferred approval's answer (server/gm/host.js deferredNotice): run after "allow" (done, or did not go through),
   // refused, expired
   else if (x.k === 'deferred') line = t(`gmaster.n.deferred.${['done', 'failed', 'refused', 'expired'].includes(x.sub) ? x.sub : 'failed'}`, v);

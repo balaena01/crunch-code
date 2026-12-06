@@ -471,15 +471,17 @@ export class GmTodo {
     const i = el('i', 'todo-ic');
     i.innerHTML = ic('timer');
     const body = el('span', 'todo-body');
+    // (the user's settings: the morning summary, the nightly tidy of its notes)
     const morning = tm.builtin === 'morning';
-    body.appendChild(el('span', 'todo-what', morning ? t('gmaster.todo.timer.morning') : tm.text));
+    const dream = tm.builtin === 'dream';
+    body.appendChild(el('span', 'todo-what', morning ? t('gmaster.todo.timer.morning') : dream ? t('gmaster.todo.timer.dream') : tm.text));
     const s = tm.sessionId ? this.hub.get(tm.sessionId) : null;
-    const sub = [t(morning || tm.by === 'user' ? 'gmaster.todo.timer.user' : 'gmaster.todo.timer.gm'), tm.every ? t('gmaster.todo.timer.every', { every: everyText(tm.every) }) : '', s ? `#${s.seq} ${s.title}` : ''].filter(Boolean).join(' · ');
+    const sub = [t(morning || dream || tm.by === 'user' ? 'gmaster.todo.timer.user' : 'gmaster.todo.timer.gm'), tm.every ? t('gmaster.todo.timer.every', { every: everyText(tm.every) }) : '', s ? `#${s.seq} ${s.title}` : ''].filter(Boolean).join(' · ');
     body.appendChild(el('span', 'todo-sub', sub));
     const time = el('span', 'todo-time', clockOf(tm.at));
     const del = el('button', 'todo-del', '×');
     del.type = 'button';
-    del.title = t(morning ? 'gmaster.todo.timer.removeMorning' : 'gmaster.todo.timer.remove');
+    del.title = t(morning ? 'gmaster.todo.timer.removeMorning' : dream ? 'gmaster.todo.timer.removeDream' : 'gmaster.todo.timer.remove');
     del.setAttribute('aria-label', del.title);
     del.addEventListener('click', async () => {
       try {

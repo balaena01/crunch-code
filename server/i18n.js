@@ -86,6 +86,9 @@ const DICT = {
     'err.gm.timer.bad': 'その時刻は付けられません（1 分より先の時刻を選んでください）',
     'err.gm.timer.done': '済みの項目には時刻を付けられません',
     'err.gm.notifyLevel': '知らせ方は「静か」「ふつう」「全部」のどれかです',
+    'err.gm.notesNone': 'GameMaster のフォルダに notes.md がないので、分けるものはありません',
+    // "Split my notes" (GameMaster's menu): the user's line in its LOG
+    'gm.notes.split': 'メモを分けて（notes.md を目次と話題ごとのファイルに）',
     'err.gm.quietTime': '静かな時間は、始まりと終わりを HH:MM で、別の時刻にしてください',
     'err.gm.ci.notInstalled': 'GitHub CLI（gh）が見つかりません。入れてから、もう一度 ON にしてください',
     'err.gm.ci.notLoggedIn': 'GitHub CLI（gh）にログインしていません。ターミナルで gh auth login をしてから、もう一度 ON にしてください',
@@ -502,6 +505,8 @@ const DICT = {
     'err.gm.timer.bad': 'That time cannot be set (pick a time more than a minute ahead).',
     'err.gm.timer.done': 'A ticked item gets no time.',
     'err.gm.notifyLevel': 'How GameMaster tells you is quiet, normal or all.',
+    'err.gm.notesNone': "GameMaster's folder has no notes.md: there is nothing to split.",
+    'gm.notes.split': 'Split my notes (notes.md into an index and one file per topic)',
     'err.gm.quietTime': 'The quiet time needs a start and an end as HH:MM, at different times.',
     'err.gm.ci.notInstalled': 'The GitHub CLI (gh) is not found. Install it, then turn this ON again.',
     'err.gm.ci.notLoggedIn': 'The GitHub CLI (gh) is not logged in. Run gh auth login in a terminal, then turn this ON again.',

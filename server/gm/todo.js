@@ -6,7 +6,7 @@
 // The page shows them with what the sessions wait for and what runs (web/js/gm-todo.js; those two are read from the
 // sessions, not kept here). GameMaster adds, changes, ticks and removes items with its tools (server/gm/tools.js
 // todo_*); the user ticks or removes them on the page (PATCH / DELETE /api/gm/todo/:id). One list: its rules say
-// that what is left goes here and notes.md keeps the history.
+// that what is left goes here and its notes (notes/ in its folder) keep the history.
 // Kept in the data folder (DATA_DIR/gm-todo.json, beside gm.json), not in GameMaster's own folder: its file tools
 // write there, and the list is changed only through these tools and the page.
 import fs from 'node:fs';
