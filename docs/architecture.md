@@ -47,7 +47,7 @@ web/
   js/composer.js    コンボエンジン
   js/battle-core.js 共通バトルの計算だけ（サーバーと画面の両方が使う。DOM も時計も使わない）
   js/heat.js        画面の色の段と HUD のバトルの数（サーバーの値を出す。BOSS DEFEAT BONUS の数え上げ）
-  js/arena.js       フェーズ別のシーン（canvas）。場面ごとのファイルのメソッドを、最後の mixin で Arena に足す
+  js/arena.js       ARENA の土台（canvas・場面の切り替え・粒子・タップと入力・毎フレーム）。場面ごとのファイル（arena-*.js）のメソッドを、最後の mixin で Arena に足す
   js/arena-idle.js  ARENA の静かな場面: IDLE、Cr のゲームの後ろの台（casino.js）、RESULT、WAITING の箱
   js/arena-prefill.js  ARENA の PREFILL（BREAKTHROUGH: ドリルと壁）
   js/arena-think.js ARENA の THINKING（DEEP DIVE: 星座と言葉）
@@ -57,6 +57,10 @@ web/
   js/arena-solo.js  ARENA の 1 人の RAID（ワークフローのフェーズごとの BOSS 戦: パーティーとプレイヤーの攻撃、BOSS、手下、RAID の画面）
   js/arena-party.js ARENA の PARTY の RAID の流れ（WAR ROOM・カードを配る・PARTY SELECT を待つ・行進、レーンとヒーロー、毎フレームの更新、場とテーブルの配置）
   js/arena-party-fight.js  ARENA の PARTY の RAID の戦い（RAID FIELD の出撃・スキル・撃破・KO、場の承認、JUDGEMENT、MERGE TITAN、最後、プレイヤーの攻撃）
+  js/arena-party-draw.js  ARENA の PARTY の RAID の絵（WAR ROOM のテーブル・ろうそく・巻物・タスクのカード、RAID FIELD とレーン）
+  js/arena-actors.js  ARENA の役者（ヒーローの配役とキャラの絵、描いたヒーロー、空いた椅子、モンスター、倒したあとのコイン）。sprites.js を使う
+  js/arena-stage.js ARENA の PARTY の場の上の物（審査役、MERGE TITAN、場の下の帯、RAID START・ランクアップ・最後）と、どの場面にも出る盾・プランの上限・STUCK
+  js/arena-boss.js  ARENA の BOSS の出会い（承認を待つ BOSS の場面）と BOSS の絵（REPO KRAKEN・RELIC WARDEN・ドラゴン・ゴーレム・ヒドラ）
   js/arena-common.js  ARENA の定数と小さな描く関数（glyph・clamp・RUSH など）。arena.js が import し、ほかのファイルが arena.js から読む名前は arena.js が export し直す（Issue #8 で分けた）
   js/mixin.js       mixin(Target, ...Sources): 別のファイルのクラスのメソッドを、元のクラスに足す（大きいクラスを分けるため。同じ名前があれば例外で止める）
   js/audio.js       ASMRサウンドエンジン（soundState() / testSound() は OPTIONS → SOUND 用）
