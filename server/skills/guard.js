@@ -63,6 +63,15 @@ const namesHome = (text) => {
   if (ROOTS().some((r) => new RegExp(`${esc(r)}${ENDS}`).test(low))) return true;
   return new RegExp(`${esc(NAME)}/(skills|skill-links)${ENDS}`).test(low.toLowerCase());
 };
+// the text names the data folder itself (its full path, or its name as a folder: cd ~/.crunch-code && mkdir -p
+// skills/z, C=~/.crunch-code && rm -rf $C/skills/y): the command is read too, and what it writes is placed
+const namesData = (text) => {
+  const t = String(text || '').replace(/\\/g, '/');
+  const low = WIN ? t.toLowerCase() : t;
+  const data = norm(DATA_DIR);
+  if ([data, data.replace(/^([a-z]):/i, (_, l) => `/${l.toLowerCase()}`)].some((r) => new RegExp(`${esc(r)}${ENDS}`).test(low))) return true;
+  return new RegExp(`(^|[\\s"'=(:/~])${esc(NAME)}${ENDS}`).test(low.toLowerCase());
+};
 
 // a path written in full with a folder before the data folder's name (C:/work/repo/.crunch-code/…, Git Bash's
 // /c/work/repo/.crunch-code/…). A drive or / alone before it is not enough: such a value can be put after another
@@ -146,15 +155,20 @@ export function skillsHomeWrite(op) {
     const hit = (op.paths || []).filter(insideHome);
     return hit.length ? { paths: hit } : null;
   }
-  if (op.kind !== 'command' || !op.command || !namesHome(op.command)) return null;
+  if (op.kind !== 'command' || !op.command) return null;
+  const names = namesHome(op.command);
+  if (!names && !namesData(op.command)) return null;
   let w;
   try {
     w = commandWrites(op.command, op.dialect || 'both', op.cwd || null, { followVars: true });
   } catch {
-    return { paths: [SKILLS_DIR] }; // a command we could not read that names the folder: asked
+    return names ? { paths: [SKILLS_DIR] } : null; // a command we could not read that names the folder: asked
   }
   const hit = w.paths.filter(insideHome);
   if (op.cwd && insideHome(op.cwd)) for (const r of w.rels) hit.push(path.resolve(op.cwd, r));
+  // a word written with variables this command gave values (C=~/.crunch-code && mkdir -p $C/skills/z): any of them
+  // that lands in the folders
+  for (const x of w.varWords || []) hit.push(...valuePlaces(x, w).filter(insideHome));
   if (hit.length) return { paths: hit, why: 'path' };
   const ctx = { homeBase: homeBase(op.command), cwds: w.cwds || [op.cwd || null], ps: PS_LOOK.test(op.command), command: op.command, cwd: op.cwd || null };
   const why = unplaced(w, namedLeft(op.command, w, ctx), ctx);
@@ -164,6 +178,58 @@ export function skillsHomeWrite(op) {
 // the variables a text uses: $S, ${S}, %S% (not PowerShell's $null, $true, $false)
 const NOT_VARS = new Set(['null', 'true', 'false']);
 const varsIn = (text) => [...String(text || '').matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%/g)].map((m) => m[1] || m[2]).filter((n) => !NOT_VARS.has(n.toLowerCase()));
+
+// a variable's value that is sure when the command runs: given here once, in the line's own shell and not after
+// && or inside if / a loop / a pipe (prohibit-match.js assignAt: sure, no chain), one plain word, set before its first
+// use, and named nowhere else in the line than that assignment and $S / ${S} / %S% (not read S, S+=…, ${S:-…}); names
+// compared without case. → the value, or null
+function sureValue(name, assigns, line) {
+  const low = name.toLowerCase();
+  const recs = (assigns || []).filter((a) => a.names.some((x) => x.toLowerCase() === low));
+  if (!recs.length || recs.some((a) => !a.sure || a.chain != null)) return null;
+  const vals = new Set(recs.map((a) => {
+    const v = (a.vals || [])[a.names.findIndex((x) => x.toLowerCase() === low)];
+    return v && v.text === v.alt && v.text && !/[$%`*?[\]\u0000]/.test(v.text) ? v.text : null;
+  }));
+  if (vals.size !== 1 || vals.has(null)) return null; // ('both': the same assignment read as sh and as cmd)
+  const count = (re) => (line.match(new RegExp(re, 'gi')) || []).length;
+  // (as a word of a command only: the c of Git Bash's /c/Users is not the variable C)
+  const lead = '(?:^|[\\s;&|(])';
+  const sets = count(`${lead}(?:(?:export|set|local|declare|typeset|readonly)\\s+)?${name}=`);
+  const other = count(`${lead}${name}(?=$|[\\s;&|)])`) + count(`${lead}${name}\\+=`) + count(`\\$\\{${name}[^}\\w]`) + count(`\\$${name}\\s*=(?!=)`);
+  if (sets !== 1 || other) return null;
+  const setAt = line.search(new RegExp(`${lead}(?:(?:export|set|local|declare|typeset|readonly)\\s+)?${name}=`, 'i'));
+  const useAt = line.search(new RegExp(`\\$\\{?${name}(?!\\w)|%${name}%`, 'i'));
+  return setAt >= 0 && setAt < useAt ? [...vals][0] : null;
+}
+// a word written with variables (varWords: mkdir -p "$C/.crunch-code/skills") put together from their sure values and
+// placed from the folder it is written in: where it writes, or null when a value is not sure here
+function valuePlace(x, w, line) {
+  if (x.sub) return null;
+  const names = varsIn(x.text);
+  if (!names.length) return null;
+  let out = x.text;
+  for (const n of names) {
+    const v = sureValue(n, w.assigns, String(line || ''));
+    if (v == null) return null;
+    out = out.replace(new RegExp(`\\$\\{${n}\\}|\\$${n}(?![A-Za-z0-9_])|%${n}%`, 'gi'), () => v);
+  }
+  return /[$%`\u0000]/.test(out) ? null : placeWord(out, x.cwd || null);
+}
+// every place the word can write with the plain values this command gives its variables (sure or not: C=a; …; C=b,
+// for C in a b): to stop a write that any of them puts in the folders. [] when a variable has no plain value here
+function valuePlaces(x, w) {
+  if (x.sub) return [];
+  let forms = [x.text];
+  for (const n of varsIn(x.text)) {
+    const low = n.toLowerCase();
+    const vals = [...new Set((w.assigns || []).flatMap((a) => a.names.map((nm, k) => (nm.toLowerCase() === low ? (a.vals || [])[k] : null)).filter(Boolean)).filter((v) => v.text === v.alt && v.text && !/[$%`*?[\]\u0000]/.test(v.text)).map((v) => v.text))];
+    if (!vals.length) return [];
+    const re = new RegExp(`\\$\\{${n}\\}|\\$${n}(?![A-Za-z0-9_])|%${n}%`, 'gi');
+    forms = forms.flatMap((f) => vals.map((v) => f.replace(re, () => v))).slice(0, 16);
+  }
+  return forms.filter((f) => !/[$%`\u0000]/.test(f)).map((f) => placeWord(f, x.cwd || null)).filter(Boolean);
+}
 // a PowerShell command (Claude Code's PowerShell tool is read like sh): $s alone prints its value and $_ -match … is a
 // test; a variable runs as a program only after &, . or iex
 const PS_LOOK = /\$[A-Za-z_]\w*\s+=\s|\b(Get|Set|New|Remove|Select|Where|ForEach|Test|Join|Split|Out|Write|Invoke|Copy|Move|Resolve|Measure|Sort|Format|Rename)-[A-Z][A-Za-z]+\b|\$_\b|\$PSItem\b|\$env:|-ErrorAction\b|@\(/;
@@ -196,7 +262,9 @@ function unplaced(w, named, ctx) {
   // "$(mktemp -d)", "$(whoami)"
   const READS_FILE = /(^|[\s|;&(])(cat|head|tail|type|gc|get-content|less|more|tac|sed|awk|jq|sort|uniq|cut|grep|rg|findstr|select-string|xargs)\b|</i;
   const subHome = (x) => named && (!(x.subs || []).length || x.subs.some((t) => holdsHome(t) || READS_FILE.test(t)));
-  const word = (w.varWords || []).find((x) => (x.sub && subHome(x)) || holdsHome(x.text) || (x.cwd && insideHome(x.cwd)));
+  // (a word whose variables have sure values here is placed: skillsHomeWrite took it when it lands in the folders;
+  // anywhere else it writes elsewhere, whatever its text: C=…/scratch/x && mkdir -p "$C/.crunch-code/skills")
+  const word = (w.varWords || []).find((x) => !valuePlace(x, w, ctx.command) && ((x.sub && subHome(x)) || holdsHome(x.text) || (x.cwd && insideHome(x.cwd))));
   if (word) return `a word written: ${word.text}`;
   // a program held in a variable ($c): with values given here, a file's path runs that file (not a write) and a
   // command line is read like the command; a value not known is asked (when the command names the home folders)

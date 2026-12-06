@@ -550,6 +550,38 @@ async function skillsGuardChecks({ check }) {
     }
   }
   check(!hit05b.length && !missed05b.length, `cd to a variable given one plain value in the command is followed (the repository's skills and scratch paths after it pass); cd into the home skills and a variable not sure still ask (wrongly asked: ${hit05b.join(' | ') || 'none'}; missed: ${missed05b.join(' | ') || 'none'})`);
+  // 2026-12-06 (a command stopped a session): a folder named <data folder name>/skills somewhere else (a copy in a
+  // scratch folder: C=…/scratch/…/noguard && mkdir -p $C/.crunch-code/skills) is not the home skills: a written word
+  // with variables given a sure value here is placed and judged by where it lands. A write in the home skills, also
+  // through cd into the data folder or a variable given it (any of its values), still is one
+  const reads06 = [
+    `C=${G}/scratch/7205157d3731/datadir/noguard && rm -rf $C && mkdir -p $C/${dataName}/skills $C/kernel && cd ${repoNextG} && cp -r server scripts web package.json $C/ && cp -r ${dataName}/skills/run-tests $C/${dataName}/skills/ && cp kernel/release.json $C/kernel/ 2>/dev/null; ls $C; ls $C/scripts/lib/test-paths.mjs`,
+    `cd ~/${dataName} && ls skills && cat skills/x/SKILL.md`,
+    `cd ~/${dataName}/scratch/s1 && mkdir -p out/${dataName}/skills`,
+  ];
+  const writes06 = [
+    `mkdir -p ~/${dataName}/skills/x`,
+    `cp -r a ~/${dataName}/skills/`,
+    `rm -rf ~/${dataName}/skills/y`,
+    `cd ~/${dataName} && mkdir -p skills/z`,
+    `C=~/${dataName} && mkdir -p $C/skills/z`,
+    `C=${G}/scratch/s1 && rm -rf $C; C=~/${dataName} && mkdir -p $C/skills/x`,
+    `false && C=${G}/scratch/s1; rm -rf $C/${dataName}/skills/x`,
+  ];
+  let hit06;
+  let missed06;
+  try {
+    process.env.HOME = path.dirname(path.dirname(sk.SKILLS_DIR));
+    process.env.USERPROFILE = process.env.HOME;
+    hit06 = reads06.filter((c) => fromRepo(c, 'posix')).map((c) => c.slice(0, 70));
+    missed06 = [...writes06.filter((c) => !fromRepo(c, 'posix')), ...writes06.filter((c) => !fromRepo(c))].map((c) => c.slice(0, 70));
+  } finally {
+    for (const [k, v] of Object.entries(homeWas)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+  check(!hit06.length && !missed06.length, `a <data folder name>/skills inside a scratch copy is placed by its variable's value and passes; mkdir, cp, rm in the home skills, cd into the data folder and a variable given it still ask (wrongly asked: ${hit06.join(' | ') || 'none'}; missed: ${missed06.join(' | ') || 'none'})`);
   const viaLink =path.join(sk.LINKS_ROOT, 'abc-1', '.claude', 'skills', 'my-home', 'SKILL.md');
   const repoSkill = path.join(os.tmpdir(), 'some-repo', '.crunch-code', 'skills', 'x', 'SKILL.md');
   check(!!skillsHomeWrite({ kind: 'write', paths: [path.join(d, 'SKILL.md')] }) && !!skillsHomeWrite({ kind: 'write', paths: [viaLink] }) && !!skillsHomeWrite({ kind: 'command', command: `rm -rf ${path.join(sk.SKILLS_DIR, 'my-home').replace(/\\/g, '/')}`, dialect: 'posix', cwd: os.tmpdir() }) && !skillsHomeWrite({ kind: 'write', paths: [repoSkill] }) && !skillsHomeWrite({ kind: 'command', command: 'rm -rf .crunch-code/skills/x', dialect: 'posix', cwd: path.join(os.tmpdir(), 'some-repo') }) && !skillsHomeWrite({ kind: 'write', paths: [path.join(os.tmpdir(), 'x.txt')] }) && !skillsHomeWrite({ kind: 'read', paths: [path.join(d, 'SKILL.md')] }), 'a file write in the home skills (or through a folder of links) is one; a repository\'s .crunch-code/skills, elsewhere, or a read, is not');
