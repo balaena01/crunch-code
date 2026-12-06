@@ -1,0 +1,366 @@
+// GUILD → SETTINGS (Issue #8, stage G3: moved from guild.js as it was): the backstage model and its jobs, the RAID
+// (authority, limits, timeouts, provider limits, the reviewer, merge, the kernel), the Swarm and the SAVE POINT, the
+// show. guild.js adds these methods to Guild with mixin(Guild, GuildSettings): `this` is the Guild. The helpers come
+// from guild-common.js (never guild.js).
+import { t } from './i18n.js';
+import { API, LIMIT_KEY, KEEP, AUTH, CONFIG_DEFAULTS, BACKSTAGE_JOBS, clone, h, select, sec, row, iconBtn } from './guild-common.js';
+
+export class GuildSettings {
+  // ════════════════════════════════════════════════════════════════════
+  // SETTINGS
+  // ════════════════════════════════════════════════════════════════════
+  checkSettings(d) {
+    const errs = [];
+    const seen = new Set();
+    for (const [k, v] of d.limits || []) {
+      const key = String(k).trim();
+      if (!key) {
+        errs.push(t('guild.set.err.limitKey'));
+        continue;
+      }
+      if (!LIMIT_KEY.test(key)) errs.push(t('guild.set.err.limitBad', { key }));
+      else if (seen.has(key)) errs.push(t('guild.set.err.limitDup', { key }));
+      seen.add(key);
+      if (!(Number.isInteger(v) && v >= 1 && v <= 8)) errs.push(t('guild.set.err.limitVal', { key }));
+    }
+    const dirs = d.value.linkIgnoredDirs || [];
+    if (dirs.length > 8 || dirs.some((s) => /[\\/:*?"<>|]/.test(s) || s === '.' || s === '..' || s === '.git')) errs.push(t('guild.set.err.dirs'));
+    return errs;
+  }
+
+  renderSettings() {
+    const d = this.draft('settings', () => ({ ...CONFIG_DEFAULTS, ...clone(this.cache.config || {}) }));
+    if (!d.limits) d.limits = Object.entries(d.value.providerLimits || {}).map(([k, v]) => [k, v]);
+    const c = d.value;
+    const touch = () => this.touch('settings');
+    const B = this.body;
+
+    this.renderBackstage(c, touch);
+
+    B.append(sec(t('guild.set.raid'), t('guild.set.raidHelp')));
+    const auth = h('div.gd-auth', { role: 'radiogroup', 'aria-label': t('guild.set.authority') });
+    for (const n of [1, 2, 3]) {
+      const on = c.authority === n;
+      const b = h(
+        'button.gd-auth-opt',
+        { type: 'button', class: on ? 'on' : null, role: 'radio', 'aria-checked': on ? 'true' : 'false', style: { '--ac': AUTH[n].color } },
+        h('span.gd-auth-n', AUTH[n].roman),
+        h('b', t(`guild.auth.${n}`)),
+        h('small', t(`guild.auth.${n}.help`)),
+      );
+      b.addEventListener('click', () => {
+        c.authority = n;
+        for (const x of auth.children) {
+          x.classList.toggle('on', x === b);
+          x.setAttribute('aria-checked', x === b ? 'true' : 'false');
+        }
+        this.tick();
+        touch();
+      });
+      auth.append(b);
+    }
+    B.append(row(t('guild.set.authority'), t('guild.set.authorityHelp'), auth, 'stack'));
+    const num = (label, help, k, min, max) =>
+      B.append(
+        row(
+          label,
+          help,
+          this.stepper(c[k], { min, max, fid: `set.${k}` }, (n) => {
+            c[k] = n;
+            touch();
+          }),
+        ),
+      );
+    num(t('guild.set.maxParallel'), t('guild.set.maxParallelHelp'), 'maxParallel', 1, 8);
+    num(t('guild.set.maxTasks'), t('guild.set.maxTasksHelp'), 'maxTasks', 1, 12);
+    num(t('guild.set.maxAttempts'), t('guild.set.maxAttemptsHelp'), 'maxAttempts', 1, 3);
+    B.append(
+      row(
+        t('guild.set.timeout'),
+        t('guild.set.timeoutHelp'),
+        this.stepper(c.taskTimeoutMs ? Math.max(1, Math.round(c.taskTimeoutMs / 60000)) : null, { min: 1, max: 1440, allowEmpty: true, start: 15, placeholder: t('guild.none'), suffix: t('guild.min'), fid: 'set.timeout' }, (n) => {
+          c.taskTimeoutMs = n ? n * 60000 : null;
+          touch();
+        }),
+      ),
+    );
+
+    B.append(sec(t('guild.set.limits'), t('guild.set.limitsHelp')));
+    const provIds = [...new Set(this.models().map((m) => String(m.modelRef || '').split('/')[0]).filter(Boolean))];
+    const sync = () => {
+      c.providerLimits = Object.fromEntries(d.limits.filter(([k]) => String(k).trim()).map(([k, v]) => [String(k).trim(), v]));
+      touch();
+    };
+    const limits = h('div.gd-limits', h('datalist', { id: 'gd-prov-list' }, ['*', ...provIds].map((p) => h('option', { value: p }))));
+    d.limits.forEach((pair, i) => {
+      limits.append(
+        h(
+          'div.gd-limit',
+          this.input(
+            pair[0],
+            (val) => {
+              pair[0] = val;
+              sync();
+            },
+            { fid: `lim${i}.k`, mono: true, list: 'gd-prov-list', placeholder: t('guild.set.limitKeyPh'), cls: 'gd-input.mid', maxLength: 32 },
+          ),
+          h('span.gd-dim', pair[0] === '*' ? t('guild.set.limitStar') : t('guild.set.limitAtOnce')),
+          this.stepper(pair[1], { min: 1, max: 8, fid: `lim${i}.v` }, (n) => {
+            pair[1] = n;
+            sync();
+          }),
+          iconBtn(
+            '✕',
+            () => {
+              d.limits.splice(i, 1);
+              sync();
+              this.rerender();
+            },
+            false,
+            t('guild.remove'),
+          ),
+        ),
+      );
+    });
+    limits.append(
+      h(
+        'button.gd-add.small',
+        {
+          type: 'button',
+          on: {
+            click: () => {
+              d.limits.push(['', 2]);
+              sync();
+              this.rerender();
+              const k = this.card.querySelector(`[data-fid="lim${d.limits.length - 1}.k"]`);
+              if (k) k.focus();
+            },
+          },
+        },
+        `+ ${t('guild.set.addLimit')}`,
+      ),
+    );
+    B.append(limits);
+
+    B.append(sec(t('guild.set.team'), t('guild.set.teamHelp')));
+    const profs = this.savedProfiles();
+    const profSelect = (k) => {
+      const opts = [{ value: '', label: `↺ ${t('guild.sessionModel')}` }, ...profs.map((p) => ({ value: p.id, label: `${p.icon || '🗡'} ${p.name || p.id}` }))];
+      if (c[k] && !profs.some((p) => p.id === c[k])) opts.push({ value: c[k], label: `⚠ ${c[k]}` });
+      return select(opts, c[k] || '', (val) => {
+        c[k] = val || null;
+        touch();
+      });
+    };
+    // (the plan is written by the session's own AI, in its conversation with you: no planner to pick here)
+    // (the long words go on the label side, which wraps; the control side is short: it never grows past a phone)
+    B.append(row(t('guild.set.planner'), `${t('guild.set.plannerHelp')} · ${t('guild.set.plannerSession')}`, h('span.gd-fhelp', t('guild.set.plannerWho'))));
+    B.append(row(t('guild.set.reviewer'), t('guild.set.reviewerHelp'), profSelect('reviewerProfile')));
+
+    B.append(sec(t('guild.set.merge'), t('guild.set.mergeHelp')));
+    B.append(
+      row(
+        t('guild.set.resolve'),
+        t('guild.set.resolveHelp'),
+        this.toggle(c.resolveConflicts !== false, (on) => {
+          c.resolveConflicts = on;
+          touch();
+        }),
+      ),
+    );
+    B.append(
+      row(
+        t('guild.set.keep'),
+        t('guild.set.keepHelp'),
+        this.seg(
+          KEEP.map((k) => ({ value: k, label: t(`guild.keep.${k}`), title: t(`guild.keep.${k}.help`) })),
+          c.keepBranches || 'failed',
+          (val) => {
+            c.keepBranches = val;
+            touch();
+          },
+        ),
+      ),
+    );
+    B.append(
+      row(
+        t('guild.set.hooks'),
+        t('guild.set.hooksHelp'),
+        this.toggle(!!c.workerCommitHooks, (on) => {
+          c.workerCommitHooks = on;
+          touch();
+        }),
+      ),
+    );
+    // the kernel (docs/kernel.md): shadow watches, enforced waits for its yes on every move
+    B.append(
+      row(
+        t('guild.set.kernel'),
+        t('guild.set.kernelHelp'),
+        this.seg(
+          ['shadow', 'enforced'].map((k) => ({ value: k, label: t(`guild.kernel.${k}`), title: t(`guild.kernel.${k}.help`) })),
+          c.kernelMode || 'shadow',
+          (val) => {
+            c.kernelMode = val;
+            touch();
+          },
+        ),
+      ),
+    );
+    B.append(
+      row(
+        t('guild.set.dirs'),
+        t('guild.set.dirsHelp'),
+        this.input(
+          (c.linkIgnoredDirs || []).join(', '),
+          (val) => {
+            c.linkIgnoredDirs = val
+              .split(/[,\n]/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            touch();
+          },
+          { fid: 'set.dirs', mono: true, placeholder: 'node_modules, .venv', cls: 'gd-input.wide' },
+        ),
+      ),
+    );
+
+    // the Swarm (⚔ PARTY → SWARM, server/swarm/): nothing stops it by time unless a limit is set here
+    if (!c.swarm || typeof c.swarm !== 'object') c.swarm = clone(CONFIG_DEFAULTS.swarm);
+    const sw = c.swarm;
+    B.append(sec(t('guild.set.swarm'), t('guild.set.swarmHelp')));
+    const swNum = (label, help, k, opts) =>
+      B.append(
+        row(
+          label,
+          help,
+          this.stepper(opts.allowEmpty ? (sw[k] ?? CONFIG_DEFAULTS.swarm[k]) || null : sw[k] ?? CONFIG_DEFAULTS.swarm[k], { ...opts, fid: `set.swarm.${k}` }, (n) => {
+            sw[k] = opts.allowEmpty ? n || 0 : n;
+            touch();
+          }),
+        ),
+      );
+    swNum(t('guild.set.swarmAgents'), t('guild.set.swarmAgentsHelp'), 'agents', { min: 2, max: 5 });
+    swNum(t('guild.set.swarmLimit'), t('guild.set.swarmLimitHelp'), 'timeLimitMin', { min: 1, max: 1440, allowEmpty: true, start: 60, placeholder: t('guild.none'), suffix: t('guild.min') });
+    swNum(t('guild.set.swarmTaskLimit'), t('guild.set.swarmTaskLimitHelp'), 'taskLimit', { min: 1, max: 1000 });
+    swNum(t('guild.set.swarmTurnLimit'), t('guild.set.swarmTurnLimitHelp'), 'turnLimit', { min: 1, max: 5000, allowEmpty: true, start: (sw.agents ?? CONFIG_DEFAULTS.swarm.agents) * 20, placeholder: t('guild.set.swarmTurnAuto') });
+    swNum(t('guild.set.swarmSteps'), t('guild.set.swarmStepsHelp'), 'stepsPerTurn', { min: 4, max: 200 });
+    swNum(t('guild.set.swarmLease'), t('guild.set.swarmLeaseHelp'), 'leaseSec', { min: 30, max: 3600, suffix: t('guild.sec') });
+    // the SAVE POINT (a folder that is not a git repository): how long it stays, when the SAVE POINT check comes, and
+    // the size over which a file is not recorded
+    swNum(t('guild.set.spDays'), t('guild.set.spDaysHelp'), 'savepointDays', { min: 1, max: 90, suffix: t('guild.days') });
+    swNum(t('guild.set.spFiles'), t('guild.set.spFilesHelp'), 'savepointFiles', { min: 100, max: 10000000, suffix: t('guild.files') });
+    swNum(t('guild.set.spMB'), t('guild.set.spMBHelp'), 'savepointMB', { min: 10, max: 1000000, suffix: 'MB' });
+    swNum(t('guild.set.spBigMB'), t('guild.set.spBigMBHelp'), 'savepointBigMB', { min: 1, max: 4096, suffix: 'MB' });
+
+    B.append(sec(t('guild.set.show'), null));
+    B.append(
+      row(
+        t('guild.set.formation'),
+        t('guild.set.formationHelp'),
+        this.toggle(c.formationAnimation !== false, (on) => {
+          c.formationAnimation = on;
+          touch();
+        }),
+      ),
+    );
+    this.saveBar('settings', () => this.saveSettings());
+  }
+
+  async saveSettings() {
+    const v = clone(this.drafts.settings.value);
+    const r = await this.put(`${API}/config`, v);
+    this.cache.config = r && typeof r === 'object' && 'maxParallel' in r ? r : v;
+    delete this.drafts.settings;
+    delete this.cache.backstage; // what each job uses now is read again next time
+    this.onChanged('config', this.cache.config);
+  }
+
+  // the backstage model (server/backstage.js): a model for small jobs, 'auto' by default. "Now" says which model
+  // auto picks and why (each step: ✓ picked, ・ usable, ✗ none / not signed in / nearly used up / stopped)
+  renderBackstage(c, touch) {
+    const B = this.body;
+    const bs = this.cache.backstage || null;
+    if (!c.backstage || typeof c.backstage !== 'object' || c.backstage === CONFIG_DEFAULTS.backstage) c.backstage = clone(c.backstage && typeof c.backstage === 'object' ? c.backstage : CONFIG_DEFAULTS.backstage);
+    if (!c.backstage.jobs) c.backstage.jobs = clone(CONFIG_DEFAULTS.backstage.jobs);
+    B.append(sec(t('guild.set.backstage'), t('guild.set.backstageHelp')));
+    const choices = (bs && bs.choices) || [];
+    const fixed = ['same', 'auto', 'off'];
+    // a model's average time per call so far (server/backstage.js): "1.9 s"
+    const secs = (ms) => t('guild.bs.ms', { s: (ms / 1000).toFixed(1) });
+    const nameOf = (ref) => {
+      const m = choices.find((x) => x.ref === ref);
+      return m ? `${m.providerLabel} · ${m.label}${m.ms != null ? ` · ${secs(m.ms)}` : ''}` : ref;
+    };
+    const opts = (withSame, cur) => {
+      const list = [...(withSame ? [{ value: 'same', label: `↑ ${t('guild.bs.same')}` }] : []), { value: 'auto', label: `✦ ${t('guild.bs.auto')}` }, { value: 'off', label: `✕ ${t('guild.bs.off')}` }];
+      if (choices.length) list.push({ group: t('guild.bs.models'), items: choices.map((m) => ({ value: m.ref, label: `${nameOf(m.ref)}${m.ready ? '' : ` (${m.reason || t('guild.bs.notReady')})`}` })) });
+      // a saved model that is not listed now stays visible
+      if (cur && !fixed.includes(cur) && !choices.some((m) => m.ref === cur)) list.push({ value: cur, label: `⚠ ${cur}` });
+      return list;
+    };
+    const now = h('div.gd-bs-now');
+    const paint = () => {
+      now.textContent = '';
+      const want = c.backstage.model;
+      if (want === 'off') {
+        now.append(h('p', t('guild.bs.nowOff')));
+        return;
+      }
+      if (want !== 'auto') {
+        const m = choices.find((x) => x.ref === want);
+        now.append(h('p', t('guild.bs.nowChosen', { model: nameOf(want) })));
+        if (m && !m.ready) now.append(h('p.gd-bs-warn', t('guild.bs.chosenNotReady', { why: m.reason || t('guild.bs.notReady') })));
+        return;
+      }
+      if (!bs || !bs.auto) {
+        now.append(h('p', t('guild.bs.nowUnknown')));
+        return;
+      }
+      now.append(h('p', bs.auto.ref ? t('guild.bs.now', { model: nameOf(bs.auto.ref) }) : t('guild.bs.nowNone')));
+      const steps = h('ul.gd-bs-steps');
+      for (const s of bs.auto.steps || []) {
+        const mark = s.state === 'pick' ? '✓' : s.state === 'spare' ? '·' : '✗';
+        const state = t(`guild.bs.st.${s.state}`, { pct: s.pct || 0 });
+        steps.append(h(`li.st-${s.state}`, `${mark} ${t(`guild.bs.step.${s.id}`)}: ${state}${s.label && s.state !== 'none' ? ` (${s.label}${s.ms != null ? ` · ${secs(s.ms)}` : ''})` : ''}`));
+      }
+      now.append(steps);
+      now.append(h('p.gd-bs-speed', t('guild.bs.speedHelp')));
+    };
+    // each job: its menu, and the model it uses with what is chosen now ("same" follows the menu above; a job's own
+    // "auto" may use fewer steps: the BOSS line only small API models)
+    const jobPainters = [];
+    const jobLine = (job, node) => {
+      node.textContent = '';
+      const v = c.backstage.jobs[job] || 'same';
+      const eff = v === 'same' ? c.backstage.model : v;
+      if (eff === 'off') return node.append(h('p', t('guild.bs.jobOff')));
+      if (eff !== 'auto') return node.append(h('p', t('guild.bs.nowChosen', { model: nameOf(eff) })));
+      const a = bs && bs.autoJobs && bs.autoJobs[job];
+      if (!a) return node.append(h('p', t('guild.bs.nowUnknown')));
+      node.append(h('p', a.ref ? t('guild.bs.now', { model: nameOf(a.ref) }) : t('guild.bs.jobNone')));
+    };
+    const modelSel = select(opts(false, c.backstage.model), c.backstage.model, (v) => {
+      c.backstage.model = v;
+      paint();
+      for (const p of jobPainters) p();
+      touch();
+    });
+    paint();
+    // gd-bsrow / gd-bsjob: a model's name can be long; the menus shrink to the screen (web/guild.css)
+    B.append(row(t('guild.set.bsModel'), t('guild.set.bsModelHelp'), h('div.gd-bs', modelSel, now), 'stack.gd-bsrow'));
+    for (const job of BACKSTAGE_JOBS) {
+      const line = h('div.gd-bs-now');
+      const paintJob = () => jobLine(job, line);
+      jobPainters.push(paintJob);
+      const jobSel = select(opts(true, c.backstage.jobs[job]), c.backstage.jobs[job] || 'same', (v) => {
+        c.backstage.jobs[job] = v;
+        paintJob();
+        touch();
+      });
+      paintJob();
+      B.append(row(t(`guild.set.bsJob.${job}`), t(`guild.set.bsJobHelp.${job}`), h('div.gd-bs', jobSel, line), 'gd-bsjob'));
+    }
+    B.append(h('p.gd-bs-data', t('guild.set.bsData')));
+  }
+}
