@@ -16,8 +16,8 @@ import { Guild } from './guild.js';
 import { UsagePanel, windowName as usageWindow, fmtWhen as usageWhen } from './usage.js';
 import { PermissionMenu, permOf } from './permission.js';
 import { replayTurn } from './replay.js';
-import { Attachments, thumbnail } from './attachments.js';
-import { Voice } from './voice.js';
+import { thumbnail } from './attachments.js';
+import './voice.js';
 import { C, TIERS, fmt, fmtBig, fmtMult, estimateTokens, rarityOf, argsLabel, registerCard } from './theme.js';
 import { EquipStore, EquipMenu, paintEquipChip } from './equipments.js';
 import { t, applyStatic } from './i18n.js';
@@ -25,7 +25,7 @@ import { PartySelect, PARTY_DEMO, rankUp } from './party.js';
 import { showPopover, hidePopover, closeOnOutside, openPopover } from './popover.js';
 import { OrchMenu, WorkerLog, orchChip, orchLevel, orchPatch, levelInfo, SWARM, authOf, typeInfo, typeLabel } from './orch.js';
 import { RANK_COLORS } from './radar.js';
-import { startIconizer, plain, equipGlyph, skillGlyph, isKrakenEquip, ic } from './icons.js';
+import { startIconizer, plain, skillGlyph, ic } from './icons.js';
 import { Kujira } from './kujira.js';
 import { Mobile } from './mobile.js';
 import { DiffView } from './diffview.js';
@@ -42,25 +42,27 @@ import { onLogClick as onSavePointClick } from './savepoint.js';
 import { lightbox } from './media.js';
 import { Studio } from './studio.js';
 import { castFor } from './faces.js';
-import { Hazard } from './hazard.js';
+import './hazard.js';
 import { CrossBoss } from './xboss.js';
 import { RulesReview } from './rules-review.js';
 import { SkillSmithUI } from './skill-smith.js';
 import { Casino } from './casino.js';
-import { SlashMenu } from './slash.js';
+import './slash.js';
 import { SetupGuide } from './setup.js';
 import { GmCards } from './gm-cards.js';
-import { GM_BOSS, isGmTool, gmToolName } from './gm-tool-names.js';
+import './gm-tool-names.js';
 import { GmTodo, waitCount } from './gm-todo.js';
 import { RestartUi } from './restart.js';
 import { updateUi } from './update.js';
 import { Splitter } from './split.js';
-import { orchConfig, setOrchConfig, charList, setCharList, busy, setBusyState, focusId, setFocusId, streamCtl, setStreamCtl, abortCtl, setAbortCtl, model, setModel, serverVision, setServerVision, turn, setTurn, settings, setSettings, appShake, setAppShake, lastCelebration, setLastCelebration, logPage, setLogPage, leverTurn, setLeverTurn, recPage, setRecPage, setLastScore } from './app-state.js';
+import { orchConfig, setOrchConfig, charList, setCharList, busy, setBusyState, focusId, setFocusId, streamCtl, setStreamCtl, abortCtl, setAbortCtl, model, setModel, setServerVision, turn, setTurn, settings, setSettings, appShake, setAppShake, lastCelebration, setLastCelebration, logPage, setLogPage, leverTurn, setLeverTurn, recPage, setRecPage, setLastScore, queueEditId, setQueueEditId } from './app-state.js';
 import { $ } from './dom.js';
 import { toast } from './toast.js';
 import { initQuestLog, questToBottom, quest } from './quest-log.js';
 import { initShopPanel, renderShop, refreshShopBadge, openShop } from './shop-panel.js';
 import { initRecordsPanel, onGoal, goalsAway, goalNudge, renderRecords, openRecords } from './records-panel.js';
+import { initComposerExtras, attachments, voice, studioLocked, stashDraft, restoreDraft, dropDraft, composerRest } from './composer-extras.js';
+import { initBossUi, encExplain, encMore, encounter, bossOf, toolShown, toolAndTarget, openEncounter, nativeModalOpen, closeEncounter, hazard, onExplain, hideEncounter, decide } from './boss-ui.js';
 
 // no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
 startIconizer(document.body);
@@ -1572,7 +1574,6 @@ function queueOf(s, extra = null) {
 // Every row is shown, also past QUEUE_MAX (instructions nobody read go back to the front), so each can be cancelled.
 // The meta comes every 0.4 s while a turn runs: the list is drawn again only when what it shows has changed
 // (queueKey), so a tap on FIX / CANCEL lands on the row it was meant for and a phone's slide goes on.
-let queueEditId = null;
 let queueNoteText = '';
 let queueKey = '';
 const attachCount = (item) => Number(item.attachments) || 0;
@@ -1580,7 +1581,7 @@ function renderQueue(s = hub.get(focusId), extra = null) {
   const box = $('queue-list');
   if (!box) return;
   const q = queueOf(s, extra);
-  if (queueEditId && !q.some((x) => x.id === queueEditId)) queueEditId = null;
+  if (queueEditId && !q.some((x) => x.id === queueEditId)) setQueueEditId(null);
   // held: a turn from the queue failed without a word, so the server stopped sending by itself (meta.queueHold)
   const held = s && s.queueHold && q.length ? s.queueHold : null;
   // while the running turn takes words mid-turn (meta.canSteer), each row can be told to it now, by the same way as
@@ -1672,7 +1673,7 @@ function queueEditStart(row) {
   const s = hub.get(focusId);
   const item = queueOf(s).find((x) => x.id === row.dataset.id);
   if (!item) return;
-  queueEditId = item.id;
+  setQueueEditId(item.id);
   row.classList.add('editing');
   row.innerHTML = '<textarea class="ql-edit" rows="2" spellcheck="false"></textarea><button type="button" class="ql-btn go" data-act="save"></button><button type="button" class="ql-btn" data-act="stop"></button>';
   const ta = row.querySelector('textarea');
@@ -1698,7 +1699,7 @@ function queueEditStart(row) {
 }
 
 function queueEditEnd() {
-  queueEditId = null;
+  setQueueEditId(null);
   const box = $('queue-list');
   box.replaceChildren(); // drawn again from the meta, the edited row too
   queueKey = '';
@@ -4262,327 +4263,13 @@ async function runDemo() {
   composer.send();
 }
 
-// ── attachments ───────────────────────────────────────────────────────
-const attachments = new Attachments({
-  notify: (msg) => toast(msg, C.red),
-  onAdded: (item) => {
-    const r = $('chips').getBoundingClientRect();
-    fx.burst(r.left + Math.min(r.width, 40), r.top + 10, { count: 26, colors: [C.lemon, C.cyan, '#fff'], speed: 300, life: 0.6 });
-    const n = attachments.count;
-    fx.text(r.left + 40 + n * 70, r.top - 8 - (n % 2) * 18, item.kind === 'image' ? 'PHOTO GET!' : item.kind === 'todo' ? 'QUEST SET!' : 'ITEM GET!', { color: C.lemon, size: 16 });
-    if (item.kind === 'image') {
-      sfx.shutter();
-      const sv = hub.get(focusId);
-      if (sv ? !sv.modelVision : !serverVision) toast(t('main.toast.noVision', { model: sv ? sv.modelLabel : t('main.toast.thisModel') }));
-    } else sfx.pickup();
-  },
-  onChange: (items) => {
-    const box = $('chips');
-    box.innerHTML = '';
-    items.forEach((it, i) => {
-      const chip = document.createElement('span');
-      chip.className = 'chip-att';
-      if (it.kind === 'todo') {
-        // GameMaster's TODO item (gm-todo.js): its mark, its words, TODO (or the question's ?), ×
-        chip.classList.add('chip-todo');
-        if (it.todoKind === 'ask') chip.classList.add('ask');
-        // (its words cut shorter than a file's name: two tags fit beside the buttons; the whole text is its tooltip)
-        chip.innerHTML = `${ic(it.todoKind === 'ask' ? 'question' : 'scroll')}<span></span><small></small>`;
-        chip.querySelector('span').textContent = it.name.length > 14 ? `${it.name.slice(0, 13)}…` : it.name;
-        chip.querySelector('small').textContent = t(it.todoKind === 'ask' ? 'gmaster.todo.tag.ask' : 'gmaster.todo.tag.later');
-        chip.title = it.name;
-        const x = document.createElement('button');
-        x.type = 'button';
-        x.textContent = '×';
-        x.title = t('gmaster.todo.tag.remove');
-        x.setAttribute('aria-label', x.title);
-        x.addEventListener('click', () => attachments.remove(i));
-        chip.appendChild(x);
-        box.appendChild(chip);
-        return;
-      }
-      if (it.kind === 'image') {
-        const img = document.createElement('img');
-        img.src = it.dataUrl;
-        img.alt = '';
-        chip.appendChild(img);
-      } else chip.appendChild(document.createTextNode('📄'));
-      const name = document.createElement('span');
-      name.textContent = it.name.length > 22 ? `${it.name.slice(0, 21)}…` : it.name;
-      chip.appendChild(name);
-      const meta = document.createElement('small');
-      meta.textContent = it.kind === 'image' ? `${it.w}×${it.h}` : `${it.lines}L`;
-      chip.appendChild(meta);
-      const x = document.createElement('button');
-      x.textContent = '×';
-      x.title = t('main.att.remove');
-      x.addEventListener('click', () => attachments.remove(i));
-      chip.appendChild(x);
-      box.appendChild(chip);
-    });
-    gmTodo.sync(); // (the TODO marks the items on the input)
-    // a phone's composer: a file wakes it; the last one taken off lets it rest (after the tap: composerRest)
-    if (items.length) setTimeout(() => wakeComposer(), 0);
-    else setTimeout(() => composerRest(), 650);
-  },
-});
-// the character studio (studio.js) does not use the input box: no files, no drop, no voice while html.studio-mode is on
-const studioLocked = () => root.classList.contains('studio-mode');
-$('btn-attach').addEventListener('click', () => !studioLocked() && $('file-input').click());
-$('file-input').addEventListener('change', (e) => {
-  if (!studioLocked()) attachments.addFiles(e.target.files);
-  e.target.value = '';
-});
-// the input's draft per session: what is typed (and the files attached) stays with its session, and a switch puts
-// the other session's own draft in the box (focusSession). The text also stays over a reload (localStorage, the 30
-// newest sessions); the files only on this page. Sending empties the session's draft.
-const DRAFTS_KEY = 'crunch:drafts';
-try {
-  for (const [id, text] of Object.entries(JSON.parse(localStorage.getItem(DRAFTS_KEY) || '{}'))) if (typeof text === 'string' && text.trim()) drafts.set(id, { text, items: [] });
-} catch {
-  /* none kept */
-}
-function keepDrafts() {
-  while (drafts.size > 30) drafts.delete(drafts.keys().next().value);
-  const keep = {};
-  for (const [id, d] of drafts) if (d.text.trim()) keep[id] = d.text.slice(0, 20000);
-  try {
-    localStorage.setItem(DRAFTS_KEY, JSON.stringify(keep));
-  } catch {
-    /* full or private mode: kept on this page only */
-  }
-}
-// the box as it is now becomes session id's draft (an empty box: no draft)
-function stashDraft(id) {
-  if (!id) return;
-  const had = drafts.has(id);
-  const text = $('input').value;
-  drafts.delete(id); // a changed draft moves to the newest place
-  if (text.trim() || attachments.count) drafts.set(id, { text, items: attachments.items.slice() });
-  keepDrafts();
-  if (had !== drafts.has(id)) bar.render(); // the pencil on the session's tab comes or goes
-}
-// session id's draft goes into the box (no draft: the box empties)
-function restoreDraft(id) {
-  const d = drafts.get(id);
-  $('input').value = d ? d.text : '';
-  const items = d ? d.items.slice() : [];
-  if (items.length || attachments.count) {
-    attachments.items = items;
-    attachments.onChange(items);
-  }
-}
-function dropDraft(id) {
-  if (!id || !drafts.delete(id)) return;
-  keepDrafts();
-  bar.render();
-}
-let draftTimer = 0;
-$('input').addEventListener('input', () => {
-  clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => stashDraft(focusId), 400);
-});
-window.addEventListener('pagehide', () => stashDraft(focusId));
-const composerEl = document.querySelector('.composer');
-let dragDepth = 0;
-composerEl.addEventListener('dragenter', (e) => {
-  if (!e.dataTransfer || ![...e.dataTransfer.types].includes('Files') || studioLocked()) return;
-  e.preventDefault();
-  dragDepth++;
-  composerEl.classList.add('dragging');
-});
-composerEl.addEventListener('dragover', (e) => {
-  if (!e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
-  e.preventDefault();
-  if (studioLocked()) e.dataTransfer.dropEffect = 'none'; // the studio: no drop here (and the browser opens nothing)
-});
-composerEl.addEventListener('dragleave', () => {
-  dragDepth = Math.max(0, dragDepth - 1);
-  if (!dragDepth) composerEl.classList.remove('dragging');
-});
-composerEl.addEventListener('drop', (e) => {
-  dragDepth = 0;
-  composerEl.classList.remove('dragging');
-  if (!e.dataTransfer || !e.dataTransfer.files.length) return;
-  e.preventDefault();
-  if (!studioLocked()) attachments.addFiles(e.dataTransfer.files);
-});
-// pasted files / screenshots attach instead of triggering the text PASTE BOMB
-document.querySelector('.input-wrap').addEventListener(
-  'paste',
-  (e) => {
-    const files = e.clipboardData && e.clipboardData.files;
-    if (!files || !files.length) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (!studioLocked()) attachments.addFiles(files);
-  },
-  true,
-);
+// ── attachments, the input's drafts, voice input, the composer at rest on a phone: composer-extras.js ──
+// (made here, where their code was: the session tabs, GameMaster's TODO and the casino are made by now)
+initComposerExtras({ drafts, sfx, fx, mobile, bar, paintInputHint, pushPrompt, hub, gmTodo, root, composer, arena, casino });
 
-// ── voice input ───────────────────────────────────────────────────────
-let lastVoiceKick = 0;
-const voice = new Voice({
-  onInterim: (text) => {
-    const b = $('voice-bubble');
-    b.hidden = !text;
-    b.textContent = text ? `🎙 ${text}` : '';
-  },
-  onFinal: (text) => {
-    if (!text) return;
-    composer.voiceLine(text);
-    const r = $('btn-voice').getBoundingClientRect();
-    fx.burst(r.left + r.width / 2, r.top, { count: 30, colors: [C.mint, C.cyan, '#fff'], speed: 320, life: 0.6 });
-  },
-  onLevel: (level) => {
-    $('btn-voice').style.setProperty('--lvl', level.toFixed(3));
-    const now = performance.now();
-    if (level > 0.18 && now - lastVoiceKick > 120) {
-      lastVoiceKick = now;
-      arena.kick(level * 0.6, false);
-    }
-  },
-  onState: (state, detail) => {
-    $('btn-voice').classList.toggle('live', state === 'on');
-    // a phone's composer wakes while you speak, and rests again when nothing came of it (composerRest)
-    if (state === 'on') wakeComposer();
-    else setTimeout(() => composerRest(), 0);
-    if (state === 'on' || state === 'off') sfx.voiceToggle(state === 'on');
-    if (state === 'error') toast(detail === 'not-allowed' ? t('main.voice.denied') : t('main.voice.error', { error: detail }), C.red);
-  },
-});
-if (!voice.supported) {
-  $('btn-voice').disabled = true;
-  $('btn-voice').title = t('main.voice.unsupported');
-}
-$('btn-voice').addEventListener('click', () => {
-  sfx.init();
-  if (!studioLocked() || voice.on) voice.toggle(); // the studio: the voice can be turned off, not on
-});
-
-// ── the composer at rest on a phone (style.css .composer.rest) ──────────
-// Until you tap the input, a phone's composer takes one line: the input is one line high, a mic stands where SEND
-// is, and only the model is shown under it, so the LOG gets the room. It wakes when you tap the input, speak, or
-// attach something, and stays awake while there is text, a file, or the voice is on. A tap outside the composer, or
-// the input losing focus with nothing in it, puts it back to rest. A running turn still shows STOP.
-// A tap on a composer button (FILE, the model…) never makes the buttons move under the finger: losing focus that way
-// waits until the tap is over. (composerEl: the composer, declared with the file drop above)
-let composerTouchAt = 0;
-function composerRest() {
-  const rest = mobile.on && document.activeElement !== $('input') && !$('input').value.trim() && !attachments.count && !voice.on && !queueEditId; // a queued prompt being fixed keeps it awake
-  if (composerEl.classList.contains('rest') === rest) return;
-  composerEl.classList.toggle('rest', rest);
-  paintInputHint();
-  pushPrompt(); // at rest the queued prompts show as their count only
-}
-const wakeComposer = () => {
-  if (!composerEl.classList.contains('rest')) return;
-  composerEl.classList.remove('rest');
-  paintInputHint();
-  pushPrompt();
-};
-composerEl.classList.toggle('voiceless', !voice.supported); // no voice input: SEND stays in its place
-// a tap on the input wakes the composer only after the finger is up: waking moves the input up, and the tap's click
-// must not land on the button that comes under the finger (the model, PARTY…). Focus without a finger (a key, a
-// script) wakes it at once
-let inputPressed = false;
-$('input').addEventListener('pointerdown', () => (inputPressed = true));
-$('input').addEventListener('focus', () => {
-  if (!inputPressed) wakeComposer();
-});
-$('input').addEventListener('click', () => {
-  inputPressed = false;
-  setTimeout(wakeComposer, 0);
-});
-document.addEventListener(
-  'pointerup',
-  () => {
-    if (!inputPressed) return;
-    // the finger slid away (no click on the input): wake when the input has the focus anyway
-    setTimeout(() => {
-      if (!inputPressed) return;
-      inputPressed = false;
-      if (document.activeElement === $('input')) wakeComposer();
-    }, 120);
-  },
-  true,
-);
-$('input').addEventListener('input', () => $('input').value && wakeComposer());
-$('input').addEventListener('input', () => $('input').value && casino.toTap()); // typing: the usual arena again
-// "/" at the start of the input: the skills this session can call by name (slash.js; server/skills/command.js)
-new SlashMenu({ input: $('input'), host: $('input').closest('.input-wrap'), session: () => focusId, touch: () => mobile.on });
-$('input').addEventListener('blur', () => {
-  setTimeout(() => {
-    if (performance.now() - composerTouchAt < 600) return; // a composer button was tapped: stay as it is
-    composerRest();
-  }, 250);
-});
-composerEl.addEventListener('pointerdown', () => (composerTouchAt = performance.now()), true);
-document.addEventListener(
-  'pointerdown',
-  (e) => {
-    if (!mobile.on || composerEl.contains(e.target)) return;
-    setTimeout(() => composerRest(), 0); // after the input has lost its focus
-  },
-  true,
-);
-$('btn-mic').addEventListener('click', () => {
-  sfx.init();
-  if (!studioLocked() || voice.on) voice.toggle(); // the voice turns on: the composer wakes (voice onState)
-});
-
-// ── approval: BOSS ENCOUNTER ──────────────────────────────────────────
-const BOSS_OF = {
-  write_file: { name: 'FILE GOLEM', color: '#ff8a3d' },
-  edit_file: { name: 'PATCH HYDRA', color: '#a37bff' },
-  run_command: { name: 'SHELL DRAGON', color: '#ff3b5c' },
-  merge_worktree: { name: 'MERGE TITAN', color: '#4fd8ff' }, // orchestrator: merge the RAID's branches
-};
-// what a request is called on screen: an equipment tool without its internal prefix ("use_equipment:calc/add" → "calc/add");
-// a GameMaster tool by its name in the page's language ("gm:session_delete" → "Delete sessions": web/js/gm-tool-names.js)
-const toolShown = (tool) => gmToolName(tool) || String(tool || '').replace(/^(use_equipment|mcp):/, '');
-// the tool and what it acts on, once (an equipment tool's target is its own name)
-const toolAndTarget = (ev) => {
-  const shown = toolShown(ev.tool);
-  return ev.target && ev.target !== shown ? `${shown} ${ev.target}` : shown;
-};
-// the boss for a request: the built-in ones by tool; an equipment's tool meets the RELIC WARDEN in the
-// equipment's colour
-function bossOf(ev) {
-  if (BOSS_OF[ev.tool]) return BOSS_OF[ev.tool];
-  if (isGmTool(ev.tool)) return GM_BOSS;
-  if (/^(use_equipment|mcp):/.test(String(ev.tool || ''))) return { name: isKrakenEquip(ev.equip) ? 'REPO KRAKEN' : 'RELIC WARDEN', color: (ev.equip && ev.equip.color) || '#00e5ff' };
-  return { name: 'UNKNOWN BEAST', color: C.red };
-}
-// the worker that asked (orchestrator mode): an extra line under the boss name
-const encWorker = document.createElement('div');
-encWorker.className = 'enc-worker';
-encWorker.hidden = true;
-$('enc-name').after(encWorker);
-// the backstage model's one line on what the command does (server/boss-line.js): "writing…" while it is written, then
-// the line. It comes a moment after the BOSS opens; the BOSS never waits for it
-const encExplain = document.createElement('div');
-encExplain.className = 'enc-explain';
-encExplain.hidden = true;
-encWorker.after(encExplain);
-const explainOf = new Map(); // approval id → its last approval.explain event
-function paintExplain(ev) {
-  encExplain.classList.toggle('pending', !!ev && ev.state === 'pending');
-  if (!ev || ev.state === 'failed') {
-    encExplain.hidden = true;
-    encExplain.textContent = '';
-    return;
-  }
-  encExplain.hidden = false;
-  encExplain.textContent = ev.state === 'pending' ? t('main.enc.explainPending', { model: (ev.model && ev.model.label) || '' }) : `🤖 ${ev.text}`;
-  encExplain.title = ev.state === 'done' ? t('main.enc.explainTitle') : '';
-  requestAnimationFrame(encMore);
-}
-function onExplain(ev) {
-  explainOf.set(ev.id, ev);
-  if (explainOf.size > 200) explainOf.delete(explainOf.keys().next().value);
-  if (encounter.active && encounter.active.id === ev.id) paintExplain(ev);
-}
+// ── approval: BOSS ENCOUNTER: boss-ui.js ──────────────────────────────
+// (made here, where its code was: the arena, the DIFF panel and the phone layout are made by now)
+initBossUi({ sfx, celebrate, arena, REPLAY, mobile, diffView, focusInput, paintGmNote });
 // GameMaster's lines on this BOSS (its tool boss_note; the item's gmNote in meta.pendings): under the one line above
 const encGmNote = document.createElement('div');
 encGmNote.className = 'enc-gmnote';
@@ -4599,257 +4286,11 @@ function paintGmNote() {
   encGmNote.textContent = note ? `${t('gmaster.card.note')}: ${note.replace(/\n/g, ' / ')}` : '';
   if (note) requestAnimationFrame(encMore);
 }
-// what ALWAYS would allow, just above the buttons: a command by its heads (the program and its first
-// argument, server/tools.js commandHeads), any other tool as a whole — or why ALWAYS is not offered
-const encScope = document.createElement('div');
-encScope.className = 'enc-scope';
-encScope.hidden = true;
-$('enc-body').appendChild(encScope); // the last thing in the part that scrolls; the buttons stay below it
-// the scrolling part fades out at its bottom while more of the request is below (style.css .enc-body.more)
-function encMore() {
-  const b = $('enc-body');
-  b.classList.toggle('more', b.scrollHeight - b.scrollTop - b.clientHeight > 2);
-}
-$('enc-body').addEventListener('scroll', encMore, { passive: true });
-window.addEventListener('resize', () => !$('encounter').hidden && encMore());
-// "… {heads} …" with each head as <code>, joined by "or"; a read-only command's head says so (ro: a Set of them)
-function headsInto(node, key, heads, ro = new Set()) {
-  const [before, after = ''] = t(key, { heads: '\u0000' }).split('\u0000');
-  node.append(before);
-  heads.forEach((h, i) => {
-    if (i) node.append(t('main.enc.headsOr'));
-    const c = document.createElement('code');
-    c.textContent = h;
-    node.append(c);
-    if (ro.has(h)) node.append(t('main.enc.headRo'));
-  });
-  node.append(after);
-}
-const headsText = (heads) => heads.join(t('main.enc.headsOr'));
-function renderScope(ev) {
-  encScope.textContent = '';
-  encScope.classList.toggle('warn', false);
-  const high = ev.risk === 'high';
-  // GameMaster's dangerous tools: what ALL (held) lets through, instead of ALWAYS
-  if (ev.turnAll) {
-    encScope.textContent = t('main.enc.scopeTurn', { tool: toolShown(ev.tool) });
-  } else if (ev.tool === 'run_command' && high) {
-    encScope.textContent = t('main.enc.scopeHigh');
-    encScope.classList.add('warn');
-  } else if (ev.tool === 'run_command' && Array.isArray(ev.heads) && ev.heads.length && !ev.noAlways) {
-    headsInto(encScope, 'main.enc.scopeCmd', ev.heads, new Set(Array.isArray(ev.headsReadOnly) ? ev.headsReadOnly : []));
-  } else if (ev.tool === 'run_command' && ev.headsWhy) {
-    encScope.textContent = t(`main.enc.scopeWhy.${ev.headsWhy}`);
-    encScope.classList.add('warn');
-  } else if (ev.tool !== 'run_command' && !high && !ev.noAlways) {
-    encScope.textContent = t('main.enc.scopeTool', { tool: toolShown(ev.tool) });
-  }
-  encScope.hidden = !encScope.textContent;
-}
-const encounter = { active: null, queue: [], armedAt: 0, holdStart: 0, holding: false };
-const nativeModalOpen = () => !!document.querySelector('dialog[open]');
-// a prohibition's warning is not a BOSS: its own full-screen alarm (web/js/hazard.js), shown before any BOSS
-const hazard = new Hazard({ sfx, quest, toast, calm: () => settings.fx === 2 || matchMedia('(prefers-reduced-motion: reduce)').matches, sessionId: () => (turn && turn.sessionId) || focusId });
 // the review of the prohibition suggestions from CLAUDE.md / AGENTS.md (web/js/rules-review.js): a first prompt's gate
 const rulesReview = new RulesReview({ sfx, quest, toast });
 // a skill session's "install it?" (web/js/skill-smith.js, server/skills/smith.js)
 const smithUI = new SkillSmithUI({ openSession: (id) => focusSession(id), celebrate, quest, toast, sfx, off: REPLAY });
 
-function renderPreview(text) {
-  const pre = $('enc-preview');
-  pre.textContent = '';
-  for (const line of String(text || '').split('\n')) {
-    const span = document.createElement('span');
-    span.className = /^\+/.test(line) ? 'add' : /^-/.test(line) ? 'del' : /^\$/.test(line) ? 'cmd' : '';
-    span.textContent = `${line}\n`;
-    pre.appendChild(span);
-  }
-}
-
-// the small line under PARRY / ALWAYS / DODGE, in two forms: what the button does with its key (.enc-long), and what
-// it does only (.enc-short; a high-risk PARRY keeps "hold"). style.css shows the short one on a phone and on a
-// narrow BOSS card (an open foldable, where English with the key was pressed into a column). Painted when a BOSS
-// opens
-function paintEncKeys() {
-  const high = $('enc-allow-key').dataset.high === '1';
-  const put = (id, long, short) => {
-    const span = (cls, text) => Object.assign(document.createElement('span'), { className: cls, textContent: text });
-    $(id).replaceChildren(span('enc-long', long), span('enc-short', short));
-  };
-  put('enc-allow-key', t(high ? 'main.enc.allowHold' : 'main.enc.allowKey'), t(high ? 'main.enc.allowHoldTouch' : 'main.enc.allowTouch'));
-  put('enc-always-key', t('html.enc.alwaysKey'), t('main.enc.alwaysTouch'));
-  put('enc-turn-key', t('main.enc.turnKey'), t('main.enc.turnTouch'));
-  put('enc-deny-key', t('html.enc.denyKey'), t('main.enc.denyTouch'));
-}
-
-function openEncounter(ev) {
-  diffView.close({ quiet: true }); // the BOSS is in the arena: the DIFF panel makes way
-  if (ev.prohibited) return hazard.open(ev);
-  if (encounter.active) {
-    encounter.queue.push(ev);
-    $('enc-queue').textContent = `+${encounter.queue.length} more waiting`;
-    return;
-  }
-  encounter.active = ev;
-  encounter.armedAt = performance.now() + 450; // ignore keys typed just before it appeared
-  const boss = bossOf(ev);
-  const high = ev.risk === 'high';
-  const el = $('encounter');
-  el.style.setProperty('--enc', toVar(high ? '#ff3b5c' : boss.color));
-  $('enc-name').textContent = `${boss.name} · ${toolShown(ev.tool)}`;
-  // (a GameMaster tool: its own name too, small, to look it up)
-  if (gmToolName(ev.tool)) $('enc-name').appendChild(Object.assign(document.createElement('small'), { className: 'enc-raw', textContent: ev.tool }));
-  $('enc-risk').textContent = `RISK ${String(ev.risk || 'medium').toUpperCase()}`;
-  $('enc-note').textContent = [ev.target, ev.note].filter(Boolean).join(' — ');
-  // who asks: a RAID worker, and / or the equipment whose tool it is
-  const asks = [ev.worker && ev.worker.label ? t('party.enc.worker', { label: ev.worker.label }) : '', ev.equip ? t('main.enc.equip', { name: `${equipGlyph(ev.equip.icon)} ${ev.equip.name || ev.equip.id}` }) : ''].filter(Boolean);
-  encWorker.hidden = !asks.length;
-  encWorker.textContent = asks.join(' · ');
-  paintExplain(explainOf.get(ev.id) || null);
-  paintGmNote();
-  renderPreview(ev.preview);
-  $('enc-preview').classList.toggle('wrap', (Array.isArray(ev.list) && ev.list.length > 0) || ev.wrap === true);
-  $('enc-always').hidden = high || !!ev.noAlways; // never offer "always" for destructive commands, nor where the server takes no "always" (a merge)
-  // "allow all in this prompt": only GameMaster's dangerous tools offer it (server/gm/host.js permit), held 0.9 s
-  $('enc-turn').hidden = !ev.turnAll;
-  $('enc-turn-hold').style.transform = 'scaleX(0)';
-  renderScope(ev);
-  $('enc-body').scrollTop = 0; // a long request scrolls inside the card; it opens at its top
-  $('enc-allow-key').dataset.high = high ? '1' : '';
-  paintEncKeys();
-  $('enc-queue').textContent = encounter.queue.length ? `+${encounter.queue.length} more waiting` : '';
-  $('enc-hold').style.transform = 'scaleX(0)';
-  el.hidden = false;
-  requestAnimationFrame(encMore);
-  setTimeout(encMore, 400); // again after the arena has grown (phones) and the card's entrance
-  el.classList.add('arming');
-  setTimeout(() => el.classList.remove('arming'), 450);
-  if (!nativeModalOpen()) document.activeElement?.blur?.();
-  // a decision must never sit behind a celebration: clear the banner (its resting state is hidden)
-  $('banner').getAnimations({ subtree: true }).forEach((a) => a.cancel());
-  arena.encounterStart({ tool: ev.tool, name: boss.name, color: high ? '#ff3b5c' : boss.color, risk: ev.risk, target: ev.target, worker: ev.worker || null, id: ev.id, equip: ev.equip || null });
-  sfx.encounterStart(ev.risk);
-  mobile.showStatus(); // on a phone the BOSS lives on the STATUS page: go there, and back once it is answered
-  quest('☠', `BOSS: ${boss.name} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${toolAndTarget(ev)}`, boss.color);
-}
-
-// hide without deciding (you switched to another session; the request keeps waiting there)
-function hideEncounter() {
-  encounter.active = null;
-  encounter.queue = [];
-  encounter.holding = false;
-  $('encounter').hidden = true;
-  arena.encounterDismiss();
-  hazard.hide();
-}
-
-// hide the dialog; `local` = the user decided here (vs. resolved by the stream / turn end)
-function closeEncounter(decision, local) {
-  const ev = encounter.active;
-  if (!ev) return;
-  mobile.restore();
-  encounter.active = null;
-  encounter.holding = false;
-  $('encounter').hidden = true;
-  // ('turn': allowed, and the same GameMaster tool for the rest of its turn)
-  arena.encounterResolve(decision === 'turn' ? 'allow' : decision);
-  if (turn) turn.view.approvalDone(ev.id, decision);
-  if (local) {
-    if (decision === 'deny') {
-      sfx.dodge();
-      celebrate(1, 'DODGE!', { kind: 'raid', color: C.cyan, sub: t('main.enc.deniedSub', { tool: toolShown(ev.tool) }) });
-    } else {
-      sfx.parry();
-      const alwaysSub = Array.isArray(ev.heads) && ev.heads.length && ev.tool === 'run_command' ? t('main.enc.alwaysSubCmd', { heads: headsText(ev.heads) }) : t('main.enc.alwaysSub', { tool: toolShown(ev.tool) });
-      const sub = decision === 'always' ? alwaysSub : decision === 'turn' ? t('main.enc.turnSub', { tool: toolShown(ev.tool) }) : t('main.enc.allowedSub', { tool: toolShown(ev.tool) });
-      celebrate(1, decision === 'always' ? 'TRUSTED PARRY!' : 'PARRY!', { kind: 'raid', color: C.lemon, sub });
-    }
-  }
-  quest(decision === 'deny' ? '↯' : '⚔', `${decision === 'deny' ? 'DODGE' : 'PARRY'} · ${toolShown(ev.tool)}${decision === 'always' ? ' (always)' : decision === 'turn' ? ` (${t('main.enc.turnQuest')})` : ''}`, decision === 'deny' ? C.cyan : C.lemon);
-  focusInput();
-  // the next waiting BOSS (it may have been answered elsewhere in the meantime)
-  if (encounter.queue.length) setTimeout(() => encounter.queue.length && !encounter.active && openEncounter(encounter.queue.shift()), 450);
-}
-
-function decide(decision, force = false) {
-  const ev = encounter.active;
-  if (!ev || (!force && performance.now() < encounter.armedAt)) return;
-  if (decision === 'always' && (ev.risk === 'high' || ev.noAlways)) decision = 'allow'; // Shift+Enter where ALWAYS is not offered
-  if (!REPLAY) {
-    api('POST', '/api/approval', { id: ev.id, decision }).catch(() => {}); // (api: with the page pass, server/pass.js)
-  }
-  closeEncounter(decision, true);
-}
-
-// high-risk actions need Enter (or the button) held down for 0.9 s; ALL (kind 'turn') is held the same way, on its
-// own button only
-function startHold(kind = 'allow') {
-  if (!encounter.active || encounter.holding || performance.now() < encounter.armedAt) return;
-  encounter.holding = kind;
-  encounter.holdStart = performance.now();
-  const bar = $(kind === 'turn' ? 'enc-turn-hold' : 'enc-hold');
-  const tick = () => {
-    if (encounter.holding !== kind || !encounter.active) return;
-    const k = Math.min(1, (performance.now() - encounter.holdStart) / 900);
-    bar.style.transform = `scaleX(${k})`;
-    if (Math.floor(k * 9) !== Math.floor((k - 0.02) * 9)) sfx.tick();
-    if (k >= 1) {
-      encounter.holding = false;
-      decide(kind);
-      return;
-    }
-    requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
-}
-function cancelHold() {
-  if (!encounter.holding) return;
-  encounter.holding = false;
-  $('enc-hold').style.transform = 'scaleX(0)';
-  $('enc-turn-hold').style.transform = 'scaleX(0)';
-}
-
-$('enc-allow').addEventListener('pointerdown', () => {
-  if (encounter.active && encounter.active.risk === 'high') startHold();
-});
-['pointerup', 'pointerleave'].forEach((t) => $('enc-allow').addEventListener(t, cancelHold));
-$('enc-allow').addEventListener('click', () => {
-  if (encounter.active && encounter.active.risk !== 'high') decide('allow');
-});
-$('enc-always').addEventListener('click', () => decide('always'));
-$('enc-turn').addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  if (encounter.active && encounter.active.turnAll) startHold('turn');
-});
-['pointerup', 'pointerleave', 'pointercancel'].forEach((n) => $('enc-turn').addEventListener(n, cancelHold));
-$('enc-turn').addEventListener('contextmenu', (e) => e.preventDefault());
-$('enc-deny').addEventListener('click', () => decide('deny'));
-// while a decision is pending the dialog owns Enter / Esc (capture phase, before the composer)
-window.addEventListener(
-  'keydown',
-  (e) => {
-    if (!encounter.active || hazard.isOpen || e.isComposing || e.keyCode === 229) return; // the warning has its own keys
-    if (nativeModalOpen()) return;
-    if (document.activeElement && document.activeElement.closest('#queue-list')) return; // a queued prompt being fixed has its own keys
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      decide('deny');
-    } else if (e.key === 'Enter') {
-      // Enter inside the prompt box stays a newline: approving needs focus outside of it
-      if (document.activeElement === $('input')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.repeat) return;
-      if (encounter.active.risk === 'high') startHold();
-      else decide(e.shiftKey ? 'always' : 'allow');
-    }
-  },
-  true,
-);
-window.addEventListener('keyup', (e) => {
-  if (e.key === 'Enter') cancelHold();
-}, true);
 // Alt+V toggles the microphone
 window.addEventListener('keydown', (e) => {
   if (e.altKey && (e.key === 'v' || e.key === 'V') && !nativeModalOpen()) {

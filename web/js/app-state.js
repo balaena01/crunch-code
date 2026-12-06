@@ -23,6 +23,7 @@ export let logPage = null; // { id, from }: the focused session and the index of
 export let leverTurn = null; // { id: session, level }
 export let recPage = 'goals';
 export let lastScore = 0; // the last SCORE (the SHOP's Battle Payout line shows what it would pay)
+export let queueEditId = null;
 
 export function setOrchConfig(v) {
   orchConfig = v;
@@ -73,4 +74,9 @@ export function setRecPage(v) {
 // (since stage M2: the SHOP, shop-panel.js, reads it; main.js showTurnResult writes it)
 export function setLastScore(v) {
   lastScore = v;
+}
+// (since stage M3: composer-extras.js composerRest reads it; main.js renderQueue, queueEditStart and queueEditEnd
+// write it)
+export function setQueueEditId(v) {
+  queueEditId = v;
 }
