@@ -948,7 +948,7 @@ html:not(.is-mobile) .touch-only { display: none; }
 .quest li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; padding: 3px 4px; border-radius: 5px; animation: q-in 0.3s ease-out; }
 .quest li:last-child { background: rgba(255, 255, 255, 0.04); }
 @keyframes q-in { from { opacity: 0; transform: translateX(-8px); } }
-/* a line that came while the QUEST LOG was off screen (a phone's other page; main.js quest): no slide in, no one saw it */
+/* a line that came while the QUEST LOG was off screen (a phone's other page; quest-log.js quest): no slide in, no one saw it */
 .quest li.quiet { animation: none; }
 .qi { text-align: center; }
 .qt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink2); }
@@ -1815,7 +1815,7 @@ html.is-mobile #combo { font-size: 32px; }
 html.is-mobile #mult { font-size: 16px; }
 html.is-mobile .quest-panel { flex: 1; min-height: 0; margin-top: 10px; }
 /* the QUEST LOG on a phone: the newest lines that fit, at the bottom of the box; older ones are cut off at its top.
-   It does not scroll (main.js keeps the newest QUEST_PHONE lines on the page) */
+   It does not scroll (quest-log.js keeps the newest QUEST_PHONE lines on the page) */
 html.is-mobile .quest { overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
 html.is-mobile .quest > li { flex: none; }
 /* MENU page */
