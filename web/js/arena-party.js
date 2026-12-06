@@ -11,7 +11,7 @@ export class ArenaParty {
   // ══ party mode (orchestrator) ═══════════════════════════════════════
   // One orchestrator turn is one continuous story on the 'party' scene, told in stages:
   //   plan    WAR ROOM: the planner reads the objective; its words are written on the scroll
-  //           (the planner's own stream when main.js can tap it, else the objective's words)
+  //           (the planner's own stream when party-ui.js can tap it, else the objective's words)
   //   deal    the plan's task cards are dealt onto the table, one per beat, in columns by level
   //   gate    AWAITING ORDERS: PARTY SELECT is open; empty slots pulse, heroes idle on the bench
   //   field   RAID FIELD: the cards turn into monsters and the heroes march in. One lane per
@@ -292,7 +292,7 @@ export class ArenaParty {
     this.harvestWords(I);
   }
 
-  // the planner's own transcript (main.js taps its dispatch stream; the replay carries it)
+  // the planner's own transcript (party-ui.js tapPlanner taps its dispatch stream; the replay carries it)
   plannerDelta(text) {
     const P = this.pm;
     if (!P || !text || P.stage !== 'plan') return;

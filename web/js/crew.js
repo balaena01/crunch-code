@@ -2,7 +2,7 @@
 //   crewLine(crew)   the line above the input, in the place and look of GameMaster's line of its sessions:
 //                    "RAID 3: 作業中 2 · 完了 1"
 //   CrewMenu         the list that line opens: each worker (a RAID's task) or agent (a Swarm's) with its model, its
-//                    state and its time. Picking one opens its log (main.js: the worker log, as a task in the RAID
+//                    state and its time. Picking one opens its log (party-ui.js: the worker log, as a task in the RAID
 //                    card does). A menu next to the line, not a new tab.
 import { t } from './i18n.js';
 import { showPopover, hidePopover, closeOnOutside } from './popover.js';
@@ -51,7 +51,7 @@ function timeOf(m, now = Date.now()) {
 const canOpen = (crew, m) => crew.kind === 'swarm' || !!m.did;
 
 export class CrewMenu {
-  // onOpen(member, crew): open that member's log (main.js)
+  // onOpen(member, crew): open that member's log (party-ui.js openCrewMember, given by main.js)
   constructor({ onOpen }) {
     const root = document.createElement('div');
     root.className = 'model-menu crew-menu';
