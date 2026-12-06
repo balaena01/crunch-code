@@ -1,5 +1,6 @@
-// The idle ARENA's three modes: TAP (the arena as it is: every tap pays Cr), DOUBLE UP and HOLD'EM (Cr games;
-// server/casino.js deals the cards and moves the Cr). The mode buttons sit in the arena's top left corner while no AI
+// The idle ARENA's four modes: TAP (the arena as it is: every tap pays Cr), DOUBLE UP, HOLD'EM and SHIP IT (Cr games;
+// server/casino.js deals the cards and moves the Cr; SHIP IT, the slot game, is drawn by slot.js). The mode buttons
+// sit in the arena's top left corner while no AI
 // works (the IDLE scene and no turn running). A game covers the arena. Typing in the input puts the arena back to
 // TAP, and so does a turn starting. A game left halfway is kept by the server and is there again when its mode is
 // opened (on this page or another one).
@@ -9,11 +10,13 @@ import { t } from './i18n.js';
 import { api } from './api.js';
 import { fmt, fmtBig, stakeOf } from './theme.js';
 import { Kujira } from './kujira.js';
+import { SlotTable } from './slot.js';
 
 const MODES = [
   ['tap', 'TAP'],
   ['double', 'DOUBLE UP'],
   ['holdem', "HOLD'EM"],
+  ['slot', 'SHIP IT'],
 ];
 // the suits as text, not as colour emoji (U+FE0E asks for the text form)
 const SUIT = { S: '♠︎', H: '♥︎', D: '♦︎', C: '♣︎' };
@@ -47,9 +50,9 @@ function blindsOf(buyIn) {
   return [sb, sb * 2];
 }
 
-// the amount chosen last on this device: HOLD'EM's BUY-IN, DOUBLE UP's bet
+// the amount chosen last on this device: HOLD'EM's BUY-IN, DOUBLE UP's and SHIP IT's bet
 // (and the share of the Cr held it came from, 0 for an amount typed in or MAX)
-const AMOUNT_KEYS = { holdem: 'crunch:holdem-buyin', double: 'crunch:double-bet', holdemShare: 'crunch:holdem-share', doubleShare: 'crunch:double-share', debtSeen: 'crunch:debt-clear-seen' };
+const AMOUNT_KEYS = { holdem: 'crunch:holdem-buyin', double: 'crunch:double-bet', slot: 'crunch:slot-bet', holdemShare: 'crunch:holdem-share', doubleShare: 'crunch:double-share', slotShare: 'crunch:slot-share', debtSeen: 'crunch:debt-clear-seen' };
 function loadAmount(game) {
   try {
     return Number(localStorage.getItem(AMOUNT_KEYS[game])) || 0;
@@ -134,7 +137,7 @@ export class Casino {
     this.pending = false;
     this.lockUntil = 0; // the cards are still coming in: buttons wait
     this.timers = [];
-    this.last = { double: null, holdem: null }; // what was drawn last, to tell what is new
+    this.last = { double: null, holdem: null, slot: null }; // what was drawn last, to tell what is new
 
     this.tabs = el('div', 'cz-tabs');
     this.tabs.hidden = true; // sync() below shows them (and tells onTabs)
@@ -158,8 +161,12 @@ export class Casino {
     this.panel.hidden = true;
     this.body = el('div', 'cz-body');
     this.panel.appendChild(this.body);
+    this.slot = new SlotTable(this); // SHIP IT draws into this.body with this table's buttons and moves
     wrap.append(this.panel, this.tabs);
     this.paintTabs();
+    // ?casino=slot (or double / holdem): that mode opens the first time the arena is idle (screenshots, npm run sweep)
+    const want = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('casino') : null;
+    this.wantMode = MODES.some(([id]) => id === want && id !== 'tap') ? want : null;
     this.sync();
     // the page changed size: the table and the dealer follow the cards
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.layoutScene()).observe(wrap);
@@ -184,8 +191,11 @@ export class Casino {
       const cards = [...this.body.querySelectorAll('.cz-dbl .cz-card')].map(rel).filter(Boolean);
       table = cards.length ? cards.reduce((a, b) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.max(a.x + a.w, b.x + b.w) - Math.min(a.x, b.x), h: Math.max(a.y + a.h, b.y + b.h) - Math.min(a.y, b.y) })) : rel(q('.cz-dbl'));
     }
+    // SHIP IT: the table goes round the board (the shop: its patches); its bulbs grow with the PT toward the quota
+    if (this.mode === 'slot') table = rel(q('.sl-board')) || rel(q('.sl-offers')) || table;
     const H = this.mode === 'holdem' && this.S && this.S.holdem;
-    this.scene({ game: this.mode, stand, table, heat: this.mode === 'double' ? this.heat : 0, waiting: !!(H && H.mine && !H.done) });
+    const heat = this.mode === 'double' ? this.heat : this.mode === 'slot' ? this.slot.heat() : 0;
+    this.scene({ game: this.mode, stand, table, heat, waiting: !!(H && H.mine && !H.done) });
   }
 
   // the dealer reacts: its face (when the mascot has no sprite) and its sprite's move
@@ -264,6 +274,11 @@ export class Casino {
     if (this.tabs.hidden === idle) this.onTabs(idle);
     this.tabs.hidden = !idle;
     if (!idle && this.mode !== 'tap') this.setMode('tap');
+    if (idle && this.wantMode) {
+      const mode = this.wantMode;
+      this.wantMode = null;
+      this.setMode(mode);
+    }
   }
 
   // typing started: the usual arena again
@@ -345,6 +360,8 @@ export class Casino {
       const code = body && body.error;
       if (code === 'debt') this.toast(t('casino.err.debt'));
       else if (code === 'peak') this.toast(t('casino.err.peak'));
+      else if (code === 'tickets') this.toast(t('casino.slot.err.tickets'));
+      else if (code === 'full') this.toast(t('casino.slot.err.full'));
       else if (code === 'changed' || code === 'busy' || code === 'over') this.toast(t('casino.err.changed'));
       else if (err && err.status === 400) this.toast(t('casino.err.amount'));
       else this.toast(t('casino.err.offline'));
@@ -358,6 +375,7 @@ export class Casino {
   render() {
     if (this.mode === 'double') this.renderDouble();
     else if (this.mode === 'holdem') this.renderHoldem();
+    else if (this.mode === 'slot') return this.slot.render(); // (it lays the scene out itself, after its board is drawn)
     this.layoutScene();
     // again once the cards coming in have landed (they move while they come in)
     this.later(0.7, () => this.layoutScene());

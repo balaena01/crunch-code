@@ -28,6 +28,7 @@ export function initRecordsPanel(deps) {
 // A step reached: a QUEST line, a band (bigger for higher steps; くじら from step 5), the reward's coins. Reached
 // while this page was hidden or closed: only a QUEST line ("while away"), the next time it is shown.
 const GOALS_SEEN_KEY = 'crunch:goals-seen';
+const SLOT_VERSIONS = ['v0.1', 'v0.2', 'v0.3', 'v1.0']; // SHIP IT's releases (server/slot.js VERSIONS)
 const goalName = (id) => t(`main.goal.name.${id}`);
 function durText(sec) {
   sec = Math.max(0, Math.floor(sec || 0));
@@ -176,6 +177,11 @@ function renderStats() {
     // the idle ARENA's games (server/casino.js)
     ['BEST DOUBLE UP', econ.records.doubleUp ? `×${fmtBig(2 ** econ.records.doubleUp)} · ${t('main.goal.unit.wins', { n: fmt(econ.records.doubleUp) })}` : '—'],
     ['TABLE CLEAR', fmt(econ.records.tableClears || 0)],
+    // SHIP IT (server/slot.js): the most releases in one run as its version, the runs that reached v1.0, the most PT
+    // in one spin
+    ['BEST RELEASE', SLOT_VERSIONS[(econ.records.slotBest || 0) - 1] || '—'],
+    ['v1.0 SHIPPED', fmt(econ.records.slotShips || 0)],
+    ['BEST SPIN', econ.records.slotSpin ? `${fmtBig(econ.records.slotSpin)} PT` : '—'],
     ['MOST Cr HELD', `◆ ${fmtBig(econ.records.peakCr || 0)}`], // the idle ARENA's games bet up to it (server/progress.js)
   ]
     .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`)

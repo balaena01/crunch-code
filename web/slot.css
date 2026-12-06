@@ -1,0 +1,236 @@
+/* SHIP IT, the idle arena's slot game (web/js/slot.js). It sits in casino.css's .cz-panel (a size container): the
+   board grows with the arena. Wide: the dealer, the board, the numbers side by side. Narrow (a phone): the numbers
+   over the board, the patterns under it, no dealer. The symbols are 16 × 16 pixel pictures in the screen's colour
+   stage (the colour variables: white on the 1-bit screen, colours as the combo earns them). The show moves only
+   transform and opacity (the reels' strips, the bounces, the floating PT), so a phone keeps its frame rate */
+.cz-panel[data-game="slot"] {
+  --cell: clamp(24px, min(calc((100cqh - 150px) / 3.3), 8.6cqw), 62px);
+  --face: clamp(34px, 18cqh, 64px);
+  --stand-h: clamp(56px, 44cqh, 150px);
+  --stand-w: clamp(48px, 12cqw, 96px);
+}
+.cz-panel[data-game="slot"] .cz-body { gap: 5px; }
+.cz-panel[data-game="slot"] .cz-acts { flex: none; margin-top: 0; }
+.sl-run, .sl-shop, .sl-over { flex: 1 1 auto; min-height: 0; }
+
+/* ── the run: the board in the middle ── */
+.sl-run { display: flex; align-items: center; justify-content: center; gap: 12px; }
+.sl-board {
+  position: relative;
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(5, var(--cell));
+  gap: 3px;
+  padding: 4px;
+  background: rgba(0, 0, 0, 0.62);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.sl-board.idle .sl-cell { opacity: 0.4; }
+/* a column: its three cells, and its reel's strip while it turns */
+.sl-col { position: relative; display: grid; grid-template-rows: repeat(3, var(--cell)); gap: 3px; overflow: hidden; contain: layout paint; }
+.sl-cell, .sl-scell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  overflow: hidden;
+  color: var(--ink);
+  background: #0d0e10;
+  border: 1px solid #2a2d33;
+  border-radius: 4px;
+}
+.sl-sym { display: grid; place-items: center; }
+.sl-cell .ic, .sl-scell .ic { width: calc(var(--cell) * 0.62); height: calc(var(--cell) * 0.62); }
+/* the symbols' colours: the screen's colour stage */
+:is(.sl-cell, .sl-scell)[data-sym="semi"] { color: var(--ink); }
+:is(.sl-cell, .sl-scell)[data-sym="brace"] { color: var(--cyan); }
+:is(.sl-cell, .sl-scell)[data-sym="coffee"] { color: var(--orange); }
+:is(.sl-cell, .sl-scell)[data-sym="star"] { color: var(--lemon); }
+:is(.sl-cell, .sl-scell)[data-sym="chip"] { color: var(--mint); }
+:is(.sl-cell, .sl-scell)[data-sym="crown"] { color: var(--gold); }
+:is(.sl-cell, .sl-scell)[data-sym="rocket"] { color: var(--pink); }
+/* the reel turning: the cells wait under a strip of symbols that runs down, round and round (twice the symbols,
+   moved by half its height) */
+.sl-col.rolling .sl-cell { visibility: hidden; }
+.sl-strip { position: absolute; left: 0; right: 0; top: 0; z-index: 1; animation: sl-roll 0.22s linear infinite; will-change: transform; }
+.sl-scell { height: var(--cell); margin-bottom: 3px; }
+.sl-scell .ic { opacity: 0.8; }
+@keyframes sl-roll { from { transform: translateY(-50%); } to { transform: translateY(0); } }
+/* a column stops: its cells drop in with a bounce */
+.sl-col.landed .sl-cell { animation: sl-land 0.22s cubic-bezier(0.3, 1.6, 0.5, 1); }
+@keyframes sl-land { from { transform: translateY(-24%); } }
+/* a reach: the last column turns on with a blinking frame */
+.sl-col.reach::after { content: ""; position: absolute; inset: 0; z-index: 2; border: 2px solid var(--lemon); border-radius: 4px; pointer-events: none; animation: cz-blink 0.3s steps(2) infinite; }
+/* a pattern: its cells light up and pop */
+.sl-cell.hit { border-color: var(--lemon); box-shadow: inset 0 0 0 1px var(--lemon); }
+.sl-cell.hit .sl-sym { animation: sl-pop 0.3s cubic-bezier(0.2, 1.6, 0.4, 1); }
+@keyframes sl-pop { from { transform: scale(1.35); } }
+.sl-cell.bugged { border-color: var(--red); box-shadow: inset 0 0 0 1px var(--red); }
+/* luck: the cell turns over to its new symbol */
+.sl-cell.lucky { border-color: var(--mint); }
+.sl-cell.lucky .sl-sym { animation: sl-flip 0.35s ease-out; }
+@keyframes sl-flip { from { transform: rotateY(90deg) scale(1.2); } }
+/* a BUG on a cell (its symbol stays). DEBUGGER stamps a check on it and the BUG walks off the board */
+.sl-cell .ic.sl-bug { position: absolute; right: 1px; bottom: 1px; z-index: 1; width: 46%; height: 46%; color: var(--red); }
+.sl-cell .ic.sl-bug.fixed { animation: sl-walk 0.5s ease-in forwards; }
+@keyframes sl-walk { 30% { transform: translate(0, -18%); } to { transform: translate(160%, 10%); opacity: 0; } }
+.sl-cell .ic.sl-check { position: absolute; left: 2px; top: 2px; z-index: 1; width: 46%; height: 46%; color: var(--mint); animation: sl-stamp 0.3s cubic-bezier(0.2, 1.6, 0.4, 1); }
+@keyframes sl-stamp { from { transform: scale(2.2); opacity: 0; } }
+/* the patterns' lines over the board (a BUG's red and dashed), and the PT floating up */
+.sl-lines { position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.sl-line { fill: none; stroke: var(--lemon); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; opacity: 0.85; }
+.sl-line.run { transition: stroke-dashoffset 0.25s ease-out; }
+.sl-line.bug { stroke: var(--red); stroke-dasharray: 5 4; opacity: 0.9; }
+.sl-pop { position: absolute; z-index: 4; transform: translate(-50%, 0); font: 13px/1 var(--display); color: var(--lemon); white-space: nowrap; text-shadow: 0 1px 2px #000, 0 0 6px #000; pointer-events: none; animation: sl-float 0.9s ease-out forwards; }
+.sl-pop.bug { color: var(--red); }
+@keyframes sl-float {
+  from { opacity: 0; transform: translate(-50%, 6px) scale(0.8); }
+  20% { opacity: 1; transform: translate(-50%, -4px) scale(1.2); }
+  to { opacity: 0; transform: translate(-50%, -28px) scale(1); }
+}
+/* a release: a rocket lifts off from the bottom of the panel */
+.sl-launch { position: absolute; left: 50%; bottom: 8px; z-index: 6; color: var(--lemon); pointer-events: none; animation: sl-launch 1.3s cubic-bezier(0.5, 0, 0.8, 0.4) forwards; }
+.sl-launch .ic { width: 44px; height: 44px; }
+@keyframes sl-launch { from { transform: translate(-50%, 0); } 15% { transform: translate(calc(-50% - 2px), 2px); } to { transform: translate(-50%, calc(-100cqh - 60px)); } }
+
+/* ── the numbers: the quota, TICKET / LUCK / BUG, the last spin's patterns ── */
+.sl-side { flex: 0 1 270px; min-width: 0; max-height: 100%; display: flex; flex-direction: column; gap: 4px; }
+.sl-quota { flex: none; display: flex; flex-direction: column; gap: 3px; padding: 5px 8px; background: rgba(0, 0, 0, 0.66); border: 1px solid var(--line); border-radius: 6px; }
+.sl-qline { display: flex; align-items: baseline; gap: 6px; font: 11px var(--display); color: var(--dim); white-space: nowrap; }
+.sl-ver { color: var(--cyan); letter-spacing: 0.04em; }
+.sl-pt { font: 400 20px/1 var(--display); color: var(--lemon); font-variant-numeric: tabular-nums; }
+.sl-bar { height: 6px; background: #1a1c20; border-radius: 3px; overflow: hidden; }
+.sl-bar i { display: block; width: 100%; height: 100%; background: var(--lemon); transform: scaleX(0); transform-origin: left; transition: transform 0.25s; }
+.sl-bar.full i { background: var(--mint); }
+.sl-qsub { display: flex; flex-direction: column; gap: 3px; }
+.sl-left { font-size: 11px; line-height: 1.3; color: var(--ink2); }
+.sl-info { font: 10px/1.3 var(--display); letter-spacing: 0.04em; color: var(--dim); }
+.sl-round { display: none; } /* the line over the board says it */
+.sl-pays { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 1px; padding: 4px 8px; font: 10.5px/1.35 var(--mono); color: var(--ink2); background: rgba(0, 0, 0, 0.6); border-radius: 6px; }
+.sl-pays:empty { display: none; }
+.sl-pay { flex: none; overflow-wrap: anywhere; }
+.sl-pay.bug { color: var(--red); }
+.sl-pay.luck, .sl-pay.fix { color: var(--mint); }
+.sl-pay.dim { color: var(--dim); }
+.sl-pay.total { font: 13px var(--display); color: var(--lemon); }
+.sl-pay.total.zero { color: var(--dim); }
+
+/* ── SPIN, LEAVE, the patches held ── */
+.sl-spin { flex: 2 1 0; padding: 9px 6px; font-size: 13px; }
+.sl-leave { flex: 1 1 0; }
+.sl-patchbox { flex: none; display: flex; flex-direction: column; gap: 2px; }
+.sl-patches { display: flex; gap: 4px; }
+.sl-patch {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 22px;
+  padding: 2px 3px;
+  font: 9px/1.05 var(--display);
+  letter-spacing: 0.02em;
+  text-align: center;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  background: rgba(13, 14, 16, 0.9);
+  border: 1px solid var(--ink2);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.sl-patch i { font-style: normal; color: var(--lemon); }
+.sl-patch.empty { color: var(--line); border-style: dashed; border-color: var(--line); background: transparent; cursor: default; }
+.sl-patch.r-rare, .sl-offer.r-rare { border-color: var(--cyan); }
+.sl-patch.r-epic, .sl-offer.r-epic { border-color: var(--grape); }
+.sl-patches.picking .sl-patch:not(.empty) { border-color: var(--red); color: var(--red); animation: cz-blink 1s steps(2) infinite; }
+.sl-tip { min-height: 0; font-size: 10.5px; line-height: 1.3; color: var(--ink2); text-shadow: 0 1px 2px #000; }
+.sl-tip:empty { display: none; }
+
+/* ── the shop and the kickoff: three patches ── */
+.sl-shop { display: flex; flex-direction: column; gap: 5px; overflow: hidden; }
+.sl-offers { flex: 1 1 auto; min-height: 0; display: flex; align-items: stretch; gap: 6px; }
+.sl-offer {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  text-align: left;
+  font: 11px/1.35 var(--body);
+  color: var(--ink);
+  background: rgba(13, 14, 16, 0.92);
+  border: 1px solid var(--ink2);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.sl-offer:hover:not(:disabled) { border-color: var(--acc); }
+.sl-offer:disabled { opacity: 0.45; cursor: default; }
+.sl-otop { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.sl-otop b { font: 400 12px var(--display); letter-spacing: 0.04em; }
+.sl-rar { font: 9px var(--display); letter-spacing: 0.08em; color: var(--dim); }
+.sl-offer.r-rare .sl-rar { color: var(--cyan); }
+.sl-offer.r-epic .sl-rar { color: var(--grape); }
+.sl-lv { font: normal 10px var(--display); color: var(--lemon); }
+.sl-fx { flex: 1 1 auto; color: var(--ink2); }
+.sl-price { align-self: flex-end; font: 11px var(--display); color: var(--lemon); }
+.sl-shopinfo { flex: none; }
+
+/* ── the end ── */
+.sl-over { display: flex; flex-direction: column; justify-content: center; }
+.sl-over .cz-msg { align-self: center; padding: 8px 12px; font-size: 12.5px; }
+/* the deadline passed with the quota short: the end's box in red */
+.sl-over.missed .cz-msg { border: 1px solid var(--red); box-shadow: inset 0 0 18px color-mix(in srgb, var(--red) 30%, transparent); }
+.sl-over .cz-over b { font-size: 16px; }
+.sl-best { margin-top: 4px; font: 11px var(--display); letter-spacing: 0.04em; color: var(--dim); }
+
+/* a phone (narrow): the quota in two lines over the board, the patterns in one line under it (the newest; a tap opens
+   them all over the board), no dealer. The line over the board (SPRINT · ROUND) steps aside for the four mode buttons:
+   the version and the spins left say where the sprint is. In the shop the plain hint and the patches held step aside
+   (TICKET and PATCH n/5 say it); the patches come back while one is picked to be taken off. (The variables are set on
+   .cz-body: a container query styles what is inside the container, not the container itself) */
+@container (max-width: 560px) {
+  .cz-panel[data-game="slot"] .cz-body { --cell: clamp(20px, min(calc((100cqh - 190px) / 3), 16.5cqw), 56px); gap: 4px; padding: 38px 8px 6px; }
+  .cz-panel[data-game="slot"] .cz-head { display: none; }
+  .cz-panel[data-game="slot"] .cz-btn { padding-block: 7px; }
+  .cz-panel[data-game="slot"] .cz-acts .cz-btn { white-space: normal; }
+  .sl-run { position: relative; flex-direction: column; align-items: stretch; gap: 3px; }
+  .sl-run .cz-who.dealer { display: none; }
+  .sl-side { display: contents; }
+  .sl-quota { order: 1; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 2px 8px; padding: 3px 8px; }
+  .sl-quota .sl-bar { min-width: 40px; }
+  .sl-qsub { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; }
+  .sl-pt { font-size: 15px; }
+  .sl-info { font-size: 9px; letter-spacing: 0.02em; }
+  .sl-board { order: 2; align-self: center; }
+  .sl-pays { order: 3; flex: none; height: 16px; padding: 1px 8px; overflow: hidden; cursor: pointer; }
+  .sl-pays.open { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; height: auto; max-height: 100%; overflow: auto; background: rgba(0, 0, 0, 0.94); border: 1px solid var(--line); }
+  .sl-pay { white-space: nowrap; overflow: hidden; text-overflow: clip; }
+  .sl-pays.open .sl-pay { white-space: normal; }
+  .sl-patch { min-height: 18px; }
+  .sl-hint, .sl-wide, .sl-patchbox.sl-inshop:not(.picking) { display: none; }
+  .sl-offers { flex-direction: column; overflow: auto; gap: 4px; }
+  .sl-offer { flex: none; display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; padding: 4px 8px; }
+  .sl-offer .sl-otop { grid-column: 1 / -1; }
+  .sl-offer .sl-price { align-self: center; }
+}
+/* a very low arena (a small desktop window: about 190px): the board first. The patterns' line, the patches held and
+   the quota's second line step aside; the shop's patches scroll */
+@container (max-height: 240px) {
+  .cz-panel[data-game="slot"] .cz-body { --cell: clamp(18px, min(calc((100cqh - 124px) / 3), 16.5cqw), 56px); }
+  .sl-run .sl-pays, .sl-run ~ .sl-patchbox, .sl-run .sl-qsub { display: none; }
+}
+
+/* FX: CALM and "reduce motion": no reels (the cells dim while they wait), no bounce, pop, flip or flight; the lines and
+   the sounds stay (slot.js calm() skips the strips, the floating PT and the rocket) */
+body.calm .sl-col.rolling .sl-cell { visibility: visible; opacity: 0.35; }
+body.calm :is(.sl-col.landed .sl-cell, .sl-cell.hit .sl-sym, .sl-cell.lucky .sl-sym, .sl-col.reach::after, .sl-cell .ic.sl-check) { animation: none; }
+body.calm .sl-cell .ic.sl-bug.fixed { animation: none; opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .sl-col.rolling .sl-cell { visibility: visible; opacity: 0.35; }
+  .sl-col.landed .sl-cell, .sl-cell.hit .sl-sym, .sl-cell.lucky .sl-sym, .sl-col.reach::after, .sl-cell .ic.sl-check, .sl-patches.picking .sl-patch { animation: none; }
+  .sl-cell .ic.sl-bug.fixed { animation: none; opacity: 0; }
+  .sl-bar i { transition: none; }
+}

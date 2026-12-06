@@ -230,7 +230,7 @@ Each name links to its part of the user guide.
 - **[New-version notice](docs/en/guide/start.md#when-a-new-version-is-out)**: Once a day the server reads crunchcode.app/latest.json (only that file is requested) and shows a bar when a newer Crunch Code is out. Turn it off in OPTIONS → DATA or with `CRUNCH_UPDATE_CHECK=off`.
 - **[Screen language](docs/en/guide/sessions.md#screen-language-日本語--english)**: The screen is in Japanese and English. The language of the AI's replies is a separate choice, from 20 major languages.
 - **[ARENA taps](docs/en/guide/game.md#arena-taps-clicks)**: Taps less than one second apart raise the tap count, and each step pays more Cr per tap.
-- **[Cr games](docs/en/guide/game.md#the-arena-while-no-ai-is-working-tap-double-up-holdem)**: When no AI is working, the ARENA has DOUBLE UP and HOLD'EM, dealt by the mascot. Cr can go below zero (debt). You cannot bet while in debt, and the next turn that ends successfully clears the debt.
+- **[Cr games](docs/en/guide/game.md#the-arena-while-no-ai-is-working-tap-double-up-holdem-ship-it)**: When no AI is working, the ARENA has DOUBLE UP, HOLD'EM and the slot game SHIP IT, dealt by the mascot. Cr can go below zero (debt). You cannot bet while in debt, and the next turn that ends successfully clears the debt.
 
 ## Supported AI
 

@@ -226,7 +226,7 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 - **[新しい版の知らせ](docs/guide/start.md#新しい版が出たとき)**: サーバーが 1 日 1 回 crunchcode.app/latest.json を読み（送るのはそのファイルの要求だけ）、新しい版が出たら帯で知らせる。OPTIONS → DATA か `CRUNCH_UPDATE_CHECK=off` で止められる。
 - **[画面の言語](docs/guide/sessions.md#画面の言語日本語--english)**: 画面は日本語と English。AI の返答の言語は、主要 20 言語から別に選べる。
 - **[ARENA のタップ](docs/guide/game.md#arena-のタップクリック)**: 1 秒以内に続けて叩くと連打の数が増え、段階ごとに 1 回あたりの Cr が増える。
-- **[Cr のゲーム](docs/guide/game.md#ai-が止まっているときの-arena-tapdouble-upholdem)**: AI が動いていないとき、ARENA で DOUBLE UP と HOLD'EM ができる。ディーラーはマスコット。Cr はマイナス（借金）にもなる。借金の間は賭けられず、次にターンが成功して終わると借金は消える。
+- **[Cr のゲーム](docs/guide/game.md#ai-が止まっているときの-arena-tapdouble-upholdemship-it)**: AI が動いていないとき、ARENA で DOUBLE UP・HOLD'EM と、スロットの SHIP IT ができる。ディーラーはマスコット。Cr はマイナス（借金）にもなる。借金の間は賭けられず、次にターンが成功して終わると借金は消える。
 
 ## 使える AI
 

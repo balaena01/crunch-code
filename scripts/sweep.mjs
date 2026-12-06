@@ -148,6 +148,12 @@ try {
     await sleep(250);
   }
   await api('POST', '/api/sessions', {}); // and an empty one
+  // SHIP IT (the idle arena's slot game, ?casino=slot) with a run in progress: some Cr (an old browser save), START,
+  // the kickoff patch, two spins (the board and its patterns show)
+  await api('POST', '/api/progress/import', { device: 'sweepcasino01', save: { dopa: 100000, lifetime: 100000, paid: ['sweep-casino'] } });
+  let slot = (await api('POST', '/api/casino', { game: 'slot', action: 'start', bet: 1000 })).casino.slot;
+  slot = (await api('POST', '/api/casino', { game: 'slot', action: 'pick', id: slot.offers[0].id, step: slot.step })).casino.slot;
+  for (let i = 0; i < 2; i++) slot = (await api('POST', '/api/casino', { game: 'slot', action: 'spin', step: slot.step })).casino.slot;
   // a character with a drafted settings sheet (fake Codex)
   const made = await api('POST', '/api/characters', { name: 'スイープ', romaji: 'Sweep Test' });
   const ref = blank(64, 64);
@@ -254,7 +260,7 @@ try {
     }
     return res;
   })()`;
-  const READY = { newsession: '#newsession:not([hidden]) .ns-ws-row', switcher: '#switcher:not([hidden]) .sw-row', studio: '#studio .st-block', party: '.ps-card .hero', folderbrowser: '.fb-list > *', workerlog: '#worker-log:not([hidden])', shop: '#shop:not([hidden])', records: '#records:not([hidden])', 'records=dex': '#records:not([hidden]) #rec-dex > *', grimoire: '#grimoire:not([hidden])', modelmenu: '#model-menu:not([hidden])', permmenu: '#perm-menu:not([hidden])', equipmenu: '#equip-menu:not([hidden])' };
+  const READY = { newsession: '#newsession:not([hidden]) .ns-ws-row', switcher: '#switcher:not([hidden]) .sw-row', studio: '#studio .st-block', party: '.ps-card .hero', folderbrowser: '.fb-list > *', workerlog: '#worker-log:not([hidden])', shop: '#shop:not([hidden])', records: '#records:not([hidden])', 'records=dex': '#records:not([hidden]) #rec-dex > *', grimoire: '#grimoire:not([hidden])', modelmenu: '#model-menu:not([hidden])', permmenu: '#perm-menu:not([hidden])', equipmenu: '#equip-menu:not([hidden])', 'SHIP IT': '.cz-panel[data-game="slot"]:not([hidden]) .sl-board .sl-cell[data-sym]' };
   const ready = (label) => READY[label] || (label.startsWith('GUILD') ? '#guild:not([hidden]) .gd-body > :not(.gd-loading)' : label.startsWith('OPTIONS') ? '.opt-body > *' : label.startsWith('BOSS') ? '#encounter:not([hidden]) .enc-actions' : label.startsWith('warning') ? '.hz-card' : null);
   const screens = [
     ['LOG (a finished turn)', `#${chat.id}`],
@@ -263,9 +269,10 @@ try {
     ...['heroes', 'characters', 'equipments', 'skills', 'profiles', 'policy', 'types', 'workflows', 'settings', 'kernel'].map((t) => [`GUILD ${t}`, `?guild=${t}`]),
     ...['language', 'sound', 'visual', 'alerts', 'models', 'instructions', 'folders', 'safety', 'input', 'keys', 'data', 'credits'].map((s) => [`OPTIONS ${s}`, `?options=${s}`]),
     ...['newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'equipmenu', 'orchmenu', 'party=demo', 'workerlog=demo', 'shop', 'records', 'records=dex', 'grimoire'].map((q) => [q.replace('=demo', ''), `?${q}`]),
+    ['SHIP IT', '?casino=slot'], // the slot run made above (a phone: on the STATUS page, where the arena is)
   ];
   // on the foldables: one of each kind of screen, and the BOSS (many heads, high risk) and a long warning over the arena
-  const FOLD_LABELS = new Set(['LOG (a finished turn)', 'LOG (new session)', 'studio', 'GUILD heroes', 'GUILD equipments', 'GUILD workflows', 'GUILD settings', 'OPTIONS alerts', 'OPTIONS models', 'OPTIONS safety', 'OPTIONS data', 'newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'equipmenu', 'orchmenu', 'party', 'workerlog', 'shop', 'records', 'grimoire']);
+  const FOLD_LABELS = new Set(['LOG (a finished turn)', 'LOG (new session)', 'studio', 'GUILD heroes', 'GUILD equipments', 'GUILD workflows', 'GUILD settings', 'OPTIONS alerts', 'OPTIONS models', 'OPTIONS safety', 'OPTIONS data', 'newsession', 'switcher', 'modelmenu', 'folderbrowser', 'permmenu', 'equipmenu', 'orchmenu', 'party', 'workerlog', 'shop', 'records', 'grimoire', 'SHIP IT']);
   const foldScreens = [...screens.filter(([label]) => FOLD_LABELS.has(label)), ['BOSS (many heads)', `?boss=many#${chat.id}`], ['BOSS (high risk)', `?boss=high#${chat.id}`], ['warning (long)', `?hazard=long#${chat.id}`]];
   let bad = 0;
   let n = 0;
@@ -329,7 +336,7 @@ try {
       if (process.env.SWEEP_CSS) await page.eval(`(() => { const st = document.createElement('style'); st.textContent = ${JSON.stringify(process.env.SWEEP_CSS)}; document.head.appendChild(st); })()`);
       await sleep(process.env.SWEEP_CSS ? 300 : 0);
       if (label.startsWith('studio')) await page.eval(`document.querySelectorAll('#studio .st-block').forEach((d) => (d.open = true))`).catch(() => {});
-      for (const pane of phone && label.startsWith('LOG (a finished') ? [1, 0, 2] : [null]) {
+      for (const pane of phone && label.startsWith('LOG (a finished') ? [1, 0, 2] : phone && label === 'SHIP IT' ? [2] : [null]) {
         if (pane != null) {
           // the page, at once (web/js/mobile.js moves the pages with transforms: the pager does not scroll)
           await page.eval(`document.getElementById('m-pager').goPage(${pane})`);
