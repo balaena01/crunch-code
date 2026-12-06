@@ -130,6 +130,7 @@ export function gmRules({ tools = 'mcp', folders = [], instructions = '' } = {})
     '## Notices and the phone',
     '- Crunch Code decides which notices wake you, by the user\'s setting (quiet, normal, all). The others are kept and come later together, marked as kept (digest): with the next notice that wakes you, in front of the user\'s next prompt, or with the morning summary. Tell kept ones in 3–5 lines, not one by one.',
     '- When notices wake you, first decide whether the user needs to hear anything. If not, write only `[quiet]` and end: Crunch Code folds that turn to one line ("checked: nothing to tell"). Tell what needs the user\'s answer, failures, and the end of work the user asked for.',
+    '- Report what you read, not what you expect: name the session as #n and a commit by its short hash. Crunch Code checks your reports against the sessions\' turns and git (a session you say passed whose last turn failed, a commit that is not there) and shows the user what did not match.',
     `- ${t('notify_user')} sends one message to the user's phone. Use it only when the user's answer or decision is needed and they are likely away from the screen. The phone already gets a session's BOSS, choice card and PARTY SELECT and your deferred cards by itself: never send those again. Your turns woken by notices send no "done" to the phone, and neither do the sessions you made or watch: you tell their ends. In the user's quiet time nothing is sent (the tool says so): say it in the chat instead.`,
     '',
     '## Reporting to the user',
@@ -210,6 +211,9 @@ function deferredLine(n) {
   return `- The user allowed your deferred approval ${what}, but it did not go through.${result} Tell the user why. Call it again only if the user still wants it (it is asked again).`;
 }
 
+// bytes as GB (1024³, as server/storage.js counts them), one decimal: "12.3"
+const gbOf = (bytes) => (Number.isFinite(Number(bytes)) && Number(bytes) >= 0 ? (Number(bytes) / 1024 ** 3).toFixed(1) : '?');
+
 // the notices (E-2): one text for every notice that came within a few seconds. Only titles from the other sessions,
 // cut short, as data. waiting: its deferred approvals that still wait for the user (host.js deferredBrief), named at
 // the end
@@ -242,6 +246,17 @@ export function noticeText(items, waiting = []) {
       return `- ${n.by === 'user' ? 'A time the user set' : 'A timer you set'}${about ? ` (${about})` : ''}${n.every ? ` (every ${n.every})` : ''}${late}: "${String(n.text || '').slice(0, 300)}". Check it is still needed before you act; not needed: end without a word.`;
     }
     if (n.kind === 'deferred') return deferredLine(n);
+    // a drive's free space under the user's line (server/storage.js tellGm: once a day per drive)
+    if (n.kind === 'disk') {
+      const holds = (Array.isArray(n.holds) ? n.holds : []).map((h) => (h === 'data' ? "Crunch Code's data folder" : h === 'temp' ? 'the temporary folder' : '')).filter(Boolean);
+      return `- Free space is low on drive ${n.drive || '?'}: ${gbOf(n.free)} GB free of ${gbOf(n.total)} GB, under the user's line of ${Number(n.threshold) || '?'} GB.${holds.length ? ` It holds ${holds.join(' and ')}.` : ''} Tell the user in a line or two; OPTIONS → DATA → STORAGE shows what can be deleted. Do not delete anything yourself. Send it to the phone (notify_user) only if the user is likely away from the screen.`;
+    }
+    // a report of its own that did not match Crunch Code's records (host.js checkReport, server/gm/review.js)
+    if (n.kind === 'check') {
+      const said = n.line ? `You wrote: "${String(n.line).slice(0, 200)}". ` : '';
+      const fact = n.type === 'commit' ? `commit ${n.sha || '?'} is in none of the git folders looked at (the folders of the sessions you named, the user's folders)` : n.type === 'tests' ? `the last test command of ${who} did not go through` : `the last turn of ${who} ended with an error`;
+      return `- A check of your report: it does not match Crunch Code's records. ${said}But ${fact}. Read it again (session_read${n.type === 'commit' ? ', files_changed' : ''}); if you told the user something that was not so, correct it in one line.`;
+    }
     return `- ${n.seq ? `${who}: ` : ''}${n.kind}`;
   };
   // (its deferred approvals still on their cards: named once at the end, so it can mention one the user forgot)
@@ -265,8 +280,11 @@ export function noticeText(items, waiting = []) {
 //   timer: gm (its own) | user (a time on a TODO item) | morning (the morning summary) | dream (the nightly tidy of its
 //   notes), its text as detail
 //   deferred: done | failed (allowed, then run) | refused | expired, with its tool and target as detail
-const KINDS = new Set(['end', 'boss', 'held', 'skill', 'party', 'ci', 'timer', 'deferred']);
-const SUBS = new Set(['ok', 'error', 'approval', 'warning', 'card', 'party', 'review', 'taskFailed', 'mergeFailed', 'stalled', 'allResting', 'limitNear', 'success', 'failure', 'cancelled', 'none', 'timeout', 'gm', 'user', 'morning', 'dream', 'done', 'failed', 'refused', 'expired']);
+//   check: outcome | tests | commit (a report of its own that did not match), its line as detail, the commit as sha
+//   disk: a drive's free space under the user's line: the drive as detail, freeGb and lineGb (numbers), holds (data,
+//   temp)
+const KINDS = new Set(['end', 'boss', 'held', 'skill', 'party', 'ci', 'timer', 'deferred', 'check', 'disk']);
+const SUBS = new Set(['ok', 'error', 'approval', 'warning', 'card', 'party', 'review', 'taskFailed', 'mergeFailed', 'stalled', 'allResting', 'limitNear', 'success', 'failure', 'cancelled', 'none', 'timeout', 'gm', 'user', 'morning', 'dream', 'done', 'failed', 'refused', 'expired', 'outcome', 'tests', 'commit']);
 // a deferred approval's notice as the LOG names it
 const deferredSub = (x) => (x.decision === 'deny' ? 'refused' : x.decision === 'expired' ? 'expired' : x.state === 'done' ? 'done' : 'failed');
 const count = (v) => (Number.isInteger(Number(v)) && Number(v) >= 0 ? Number(v) : 0);
@@ -280,8 +298,8 @@ export function noticeView(items) {
     .slice(0, 20)
     .map((x) => {
       const k = x.k || x.kind;
-      const sub = x.sub || (k === 'end' ? x.outcome : k === 'boss' ? x.wk : k === 'party' ? x.pk : k === 'ci' ? x.result : k === 'timer' ? (x.builtin === 'morning' || x.builtin === 'dream' ? x.builtin : x.by === 'user' ? 'user' : 'gm') : k === 'deferred' ? deferredSub(x) : null);
-      const detail = x.detail != null ? x.detail : k === 'held' ? x.error : k === 'skill' ? x.name : k === 'timer' && !x.builtin ? x.text : k === 'deferred' ? `${x.tool || ''} ${x.target || ''}`.trim() : '';
+      const sub = x.sub || (k === 'end' ? x.outcome : k === 'boss' ? x.wk : k === 'party' ? x.pk : k === 'ci' ? x.result : k === 'timer' ? (x.builtin === 'morning' || x.builtin === 'dream' ? x.builtin : x.by === 'user' ? 'user' : 'gm') : k === 'deferred' ? deferredSub(x) : k === 'check' ? x.type : null);
+      const detail = x.detail != null ? x.detail : k === 'held' ? x.error : k === 'skill' ? x.name : k === 'timer' && !x.builtin ? x.text : k === 'deferred' ? `${x.tool || ''} ${x.target || ''}`.trim() : k === 'check' ? x.line : k === 'disk' ? x.drive : '';
       // (a PARTY turn's end: its result in numbers, for the page's words)
       const pr = k === 'end' ? x.pt || x.party : null;
       const pt = pr && typeof pr === 'object' ? { kind: pr.kind === 'swarm' ? 'swarm' : 'raid', done: count(pr.done), failed: count(pr.failed), left: count(pr.left), total: count(pr.total), merge: cut(pr.merge, 24), ...(pr.files != null ? { files: count(pr.files) } : {}), boss: count(pr.boss != null ? pr.boss : pr.bossAnswered) } : null;
@@ -305,6 +323,9 @@ export function noticeView(items) {
         ...(pt ? { pt } : {}),
         ...(k === 'party' ? { pkind: (x.pkind || x.party) === 'swarm' ? 'swarm' : 'raid' } : {}),
         ...(k === 'ci' ? { repo: cut(x.repo, 60), branch: cut(x.branch, 60), sha: cut(x.sha, 12), jobs: names(x.jobs).slice(0, 6) } : {}),
+        ...(k === 'check' && x.sha ? { sha: String(x.sha).slice(0, 12) } : {}),
+        // (a drive's free space: GB with one decimal, the user's line, what the drive holds)
+        ...(k === 'disk' ? { freeGb: x.freeGb != null ? Number(x.freeGb) || 0 : Number(gbOf(x.free)) || 0, lineGb: Math.max(0, Number(x.lineGb != null ? x.lineGb : x.threshold) || 0), holds: (Array.isArray(x.holds) ? x.holds : []).filter((h) => h === 'data' || h === 'temp') } : {}),
         // (a timer that came after its time: minutes; under 2, the look every 30 s, not said)
         ...(k === 'timer' && Number(x.late) >= 2 ? { late: Math.min(99999, Math.floor(Number(x.late))) } : {}),
         // (kept to be told together: stage D's digest)

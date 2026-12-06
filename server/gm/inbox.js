@@ -3,7 +3,10 @@
 // fails, held: server/gm/host.js). host.js decides when GameMaster reads them (BATCH_MS, the holds, a running turn);
 // this file only keeps them.
 //   One event: { key, kind, at, ...what it says }. kind: end · boss · held · skill · party · ci, and later timer
-//   (stage B) · deferred (stage C).
+//   (stage B) · deferred (stage C) · check (a report of its own that did not match the records: host.js checkReport,
+//   always kept to tell together; key check:<type>:<session number>:<that session's last turn> or check:commit:<hash>,
+//   so the same fact is told once a day) · disk (a drive's free space under the user's line: server/storage.js tellGm,
+//   key disk:<drive>:<day>, so once a day per drive).
 //   The key makes the same event one (keyOf): an event whose key is waiting here, or was told to GameMaster within a
 //   day (seen), is not added again — the same turn's end before and after a restart is told once.
 //   end: end:<session>:<turn id> · boss: boss:<session>:<item> (no item: boss:<session>:<turn>:<what>) · party:
@@ -11,21 +14,21 @@
 //   deferred:<ref>:<decision> · held, skill: <kind>:<session>:<turn>:<the head of its words>. The turn is in the
 //   keys of boss without an item, party, held and skill, so the same words in a later turn are a new event. A caller
 //   may give its own key.
-// Kept: 7 days at most (D11), 200 events at most (past that the oldest end and skill go first, then the oldest held,
-// party, ci and timer; boss and deferred are never dropped for room). The file is written a second after a change (a
+// Kept: 7 days at most (D11), 200 events at most (past that the oldest end, skill and check go first, then the oldest
+// held, party, ci, timer and disk; boss and deferred are never dropped for room). The file is written a second after a change (a
 // burst is one write), to a temporary file that is then renamed, asynchronously (flushLater: a rename that waits on
 // Windows does not stop the server); flush() writes at once, synchronously (host.js: when the process exits). A file
 // that cannot be read is kept as gm-inbox.broken.json and the inbox starts empty (a line in the log).
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const INBOX_KINDS = ['end', 'boss', 'held', 'skill', 'party', 'ci', 'timer', 'deferred'];
+export const INBOX_KINDS = ['end', 'boss', 'held', 'skill', 'party', 'ci', 'timer', 'deferred', 'check', 'disk'];
 export const INBOX_MAX = 200;
 export const INBOX_KEEP_MS = 7 * 86400000; // D11
 const SEEN_MS = 86400000; // a told event's key is kept a day
 const WRITE_MS = 1000;
 // dropped first when there are too many; boss and deferred never
-const DROP_ORDER = [new Set(['end', 'skill']), new Set(['held', 'party', 'ci', 'timer'])];
+const DROP_ORDER = [new Set(['end', 'skill', 'check']), new Set(['held', 'party', 'ci', 'timer', 'disk'])];
 const HELD = new Set(['max', 'usage', 'fails', 'off']);
 
 const head = (v, n = 60) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);

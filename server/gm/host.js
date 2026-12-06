@@ -36,6 +36,7 @@ import { GmInbox } from './inbox.js';
 import { GmTimers } from './timers.js';
 import { GmDeferred, DEFERRED_MAX, DEFERRED_MS } from './deferred.js';
 import { noticeClass, inQuiet, cleanQuiet, quietAnswer, GmOutbox, LEVELS, DIGEST_MAX, LATE_PUSH_MS } from './notify.js';
+import { groupOf, reviewRows, weekSummary, proposal, cleanDigest, claimsOf, checkClaims, commitKnown, testsOf, REVIEW_EVERY, REVIEW_DAYS, REVIEW_MIN_WOKE, REVIEW_MAX_SHARE, REVIEW_NOISY, RATES, REACT_MS } from './review.js';
 import { msg } from '../i18n.js';
 import { CiWatcher, pushOf } from './ci.js';
 
@@ -48,7 +49,11 @@ const FILE = () => path.join(DATA_DIR, 'gm.json');
 // the user's quiet time { from, to } or null (D8: none at first)
 // dream: the nightly tidy of its notes (stage E, D9): a schedule every day at `at`; off at first; last: the last time it
 // came { at, ran, pct? } (skipped while its model's plan is used DREAM_SKIP_PCT or more)
-const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 10, overUsage: false }, ci: { on: false }, morning: { on: false, at: '08:00' }, notify: { level: 'normal', quiet: null }, dream: { on: false, at: '03:00', last: null }, watch: [] };
+// notify.digest: the kinds the user keeps for later whatever the level says (server/gm/review.js DIGESTABLE: the weekly
+// card's answer, or its menu's list). review: the weekly look at what it told (docs/internal/gm-always-on.md 6): since
+// (when the counting started: the first card comes a week after), lastAt (the last weekly look), card (the proposal
+// waiting for the user's answer: { id, at, rows }), answered ({ id, at, how: applied | kept, kinds })
+const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 10, overUsage: false }, ci: { on: false }, morning: { on: false, at: '08:00' }, notify: { level: 'normal', quiet: null, digest: [] }, dream: { on: false, at: '03:00', last: null }, review: { since: null, lastAt: null, card: null, answered: null }, watch: [] };
 const DREAM_SKIP_PCT = 70; // D9: the nightly tidy only under this much of its model's plan
 const DREAM_MATERIAL = 6000; // characters of what happened since the last tidy, at most
 const NOTES_LOOK_MS = 5000; // the notes' shape in its view: looked at again after this long
@@ -118,6 +123,28 @@ const samePath = (a, b) => {
   const y = path.resolve(String(b || ''));
   return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
 };
+// a time of day as HH:MM, 24 hours (the morning summary's, the nightly tidy's: its settings screen) → "07:05", or null
+const cleanAt = (v) => {
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(v == null ? '' : v).trim());
+  return m ? `${m[1].padStart(2, '0')}:${m[2]}` : null;
+};
+// a weekly card's row (server/gm/review.js proposal): the counts of its kind, and why it is proposed (noisy: "noisy"
+// pressed; counts: woken often, rarely answered)
+const cardRow = (x) => {
+  const n = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+  return { group: x.group, woke: n(x.woke), told: n(x.told), reacted: n(x.reacted), useful: n(x.useful), noisy: n(x.noisy), why: x.why === 'noisy' ? 'noisy' : 'counts' };
+};
+// gm.json's review (DEFAULT.review), as read back: times as numbers, the card's rows cut to their shape
+const cleanReview = (v) => {
+  const r = v && typeof v === 'object' ? v : {};
+  const time = (x) => (Number.isFinite(x) && x > 0 ? x : null);
+  const c = r.card && typeof r.card === 'object' && typeof r.card.id === 'string' && Array.isArray(r.card.rows) ? r.card : null;
+  const card = c ? { id: c.id.slice(0, 24), at: time(c.at), rows: c.rows.filter((x) => x && cleanDigest([x.group]).length).slice(0, 10).map(cardRow) } : null;
+  const a = r.answered && typeof r.answered === 'object' && typeof r.answered.id === 'string' ? r.answered : null;
+  const answered = a ? { id: a.id.slice(0, 24), at: time(a.at), how: a.how === 'applied' ? 'applied' : 'kept', kinds: cleanDigest(a.kinds) || [] } : null;
+  return { since: time(r.since), lastAt: time(r.lastAt), card: card && card.rows.length ? card : null, answered };
+};
+
 // a prompt (a string, or parts) with words in front of it; an empty prompt becomes the words alone
 const withHead = (content, head) => {
   if (!head) return content;
@@ -277,9 +304,11 @@ export class GmHost {
     process.once('exit', this.flushOutbox);
     this.latePush = new Map();
     this.testLatePushMs = null;
+    // (the weekly look at what it told, docs/internal/gm-always-on.md 6: reviewTick, on the same look every 30 s)
     this.timerTick = setInterval(() => {
       this.fireTimers();
       this.expireDeferred();
+      this.reviewTick();
     }, TIMER_TICK_MS);
     if (this.timerTick.unref) this.timerTick.unref();
     const first = setTimeout(() => {
@@ -287,6 +316,7 @@ export class GmHost {
       this.syncDream();
       this.fireTimers();
       this.restoreDeferred();
+      this.reviewTick();
     }, BATCH_MS);
     if (first.unref) first.unref();
   }
@@ -353,6 +383,7 @@ export class GmHost {
     const x = this.deferred.get(id);
     this.dropDeferWait(id);
     if (!x || x.state !== 'waiting') return;
+    this.userActed('card'); // (an answer of the user's: what it told lately counts as answered)
     if (d === 'allow' || d === 'always') return this.runDeferred(x);
     this.deferred.set(id, 'refused', { result: 'The user refused it. Nothing was done.' });
     this.deferredNotice(x, 'deny');
@@ -559,17 +590,20 @@ export class GmHost {
   }
 
   // the nightly tidy (D9): when it is on, one schedule (builtin 'dream', not counted in the limit) every day at its time
+  // (a schedule at another time, after the time was changed, is replaced)
   syncDream() {
-    const have = this.timers.items.filter((x) => x.builtin === 'dream');
     const want = this.data.dream && this.data.dream.on;
-    if (want && !have.length) this.timers.add({ every: `daily ${this.data.dream.at || '03:00'}`, text: 'the nightly tidy of your notes', by: 'user', builtin: 'dream' });
-    if (!want) for (const x of have) this.timers.remove(x.id);
+    const every = `daily ${(this.data.dream && this.data.dream.at) || DEFAULT.dream.at}`;
+    for (const x of this.timers.items.filter((y) => y.builtin === 'dream')) if (!want || x.every !== every) this.timers.remove(x.id);
+    if (want && !this.timers.items.some((x) => x.builtin === 'dream')) this.timers.add({ every, text: 'the nightly tidy of your notes', by: 'user', builtin: 'dream' });
   }
 
-  // PATCH /api/gm { dream: { on } }
+  // PATCH /api/gm { dream: { on?, at? } }: on or off; at: its time, HH:MM (its settings screen). A wrong time is refused
   setDream(body = {}) {
-    if (typeof body.on !== 'boolean') return;
-    this.data.dream = { ...DEFAULT.dream, ...(this.data.dream || {}), on: body.on };
+    const at = body.at !== undefined ? cleanAt(body.at) : undefined;
+    if (at === null) throw Object.assign(new Error('a time as HH:MM'), { status: 400, key: 'err.gm.timeAt' });
+    if (typeof body.on !== 'boolean' && !at) return;
+    this.data.dream = { ...DEFAULT.dream, ...(this.data.dream || {}), ...(typeof body.on === 'boolean' ? { on: body.on } : {}), ...(at ? { at } : {}) };
     this.save();
     this.syncDream();
   }
@@ -597,17 +631,21 @@ export class GmHost {
 
   // the morning summary (D5): when it is on, one schedule (builtin 'morning', not counted in the limit) every day at
   // data.morning.at; off, none
+  // (a schedule at another time, after the time was changed, is replaced)
   syncMorning() {
-    const have = this.timers.items.filter((x) => x.builtin === 'morning');
     const want = this.data.morning && this.data.morning.on;
-    if (want && !have.length) this.timers.add({ every: `daily ${this.data.morning.at || '08:00'}`, text: 'the morning summary', by: 'user', builtin: 'morning' });
-    if (!want) for (const x of have) this.timers.remove(x.id);
+    const every = `daily ${(this.data.morning && this.data.morning.at) || DEFAULT.morning.at}`;
+    for (const x of this.timers.items.filter((y) => y.builtin === 'morning')) if (!want || x.every !== every) this.timers.remove(x.id);
+    if (want && !this.timers.items.some((x) => x.builtin === 'morning')) this.timers.add({ every, text: 'the morning summary', by: 'user', builtin: 'morning' });
   }
 
-  // PATCH /api/gm { morning: { on } }
+  // PATCH /api/gm { morning: { on?, at? } }: on or off; at: its time, HH:MM (its settings screen). A wrong time is
+  // refused
   setMorning(body = {}) {
-    if (typeof body.on !== 'boolean') return;
-    this.data.morning = { ...DEFAULT.morning, ...(this.data.morning || {}), on: body.on };
+    const at = body.at !== undefined ? cleanAt(body.at) : undefined;
+    if (at === null) throw Object.assign(new Error('a time as HH:MM'), { status: 400, key: 'err.gm.timeAt' });
+    if (typeof body.on !== 'boolean' && !at) return;
+    this.data.morning = { ...DEFAULT.morning, ...(this.data.morning || {}), ...(typeof body.on === 'boolean' ? { on: body.on } : {}), ...(at ? { at } : {}) };
     this.save();
     this.syncMorning();
   }
@@ -719,7 +757,12 @@ export class GmHost {
   }
 
   noticeClassOf(event) {
-    return noticeClass(event, { level: this.level(), lastOfWork: !!event && event.kind === 'end' && this.lastOfWork(event.id) });
+    return noticeClass(event, { level: this.level(), lastOfWork: !!event && event.kind === 'end' && this.lastOfWork(event.id), digest: this.digestKinds() });
+  }
+
+  // the kinds the user keeps for later (the weekly card's answer, its menu's list: server/gm/review.js DIGESTABLE)
+  digestKinds() {
+    return (this.data.notify && Array.isArray(this.data.notify.digest) && this.data.notify.digest) || [];
   }
 
   // a success's end is "the last of its work" (told now in normal) when no other session it made or watches runs a
@@ -742,9 +785,10 @@ export class GmHost {
     return this.level() !== 'quiet' && this.queue.filter((q) => q.digest).length >= DIGEST_MAX;
   }
 
-  // PATCH /api/gm { notify: { level?, quiet? } }: quiet | normal | all; quiet { from, to } (HH:MM) or null (none)
+  // PATCH /api/gm { notify: { level?, quiet?, digest? } }: quiet | normal | all; quiet { from, to } (HH:MM) or null (none);
+  // digest: the kinds kept for later, the whole list (its menu takes one off: "put back")
   setNotify(body = {}) {
-    const cur = { level: this.level(), quiet: (this.data.notify && this.data.notify.quiet) || null };
+    const cur = { level: this.level(), quiet: (this.data.notify && this.data.notify.quiet) || null, digest: [...this.digestKinds()] };
     if (body.level !== undefined) {
       if (!LEVELS.includes(body.level)) throw Object.assign(new Error('quiet, normal or all'), { status: 400, key: 'err.gm.notifyLevel' });
       cur.level = body.level;
@@ -754,8 +798,142 @@ export class GmHost {
       if (q === undefined) throw Object.assign(new Error('from and to as HH:MM'), { status: 400, key: 'err.gm.quietTime' });
       cur.quiet = q;
     }
+    if (body.digest !== undefined) {
+      const d = cleanDigest(body.digest);
+      if (d === undefined) throw Object.assign(new Error('a list of kinds'), { status: 400, key: 'err.gm.digestKinds' });
+      cur.digest = d;
+    }
     this.data.notify = cur;
     this.save();
+  }
+
+  // ── the review of what it told (docs/internal/gm-always-on.md 6, server/gm/review.js) ──
+  // The user wrote to it (prompt: a prompt sent or queued, tell: words told to its running turn) or answered a card in
+  // its chat (card: a choice card of its own, a waiting item's card of a session it watches, a deferred approval): what
+  // it told within 30 minutes before counts as answered (the outbox keeps it)
+  userActed(by) {
+    if (this.outbox) this.outbox.react(by);
+  }
+
+  // the review's clock (a test moves it with testClock, as the timers')
+  reviewNow() {
+    return Date.now() + this.timerClock;
+  }
+
+  // Once a week (REVIEW_EVERY, the first a week after the counting started): the kinds it was woken for in the last
+  // REVIEW_DAYS days and that the user rarely answered (server/gm/review.js proposal) become a card in its chat that
+  // proposes keeping them for later. The card waits for the user's answer (setReview); a week later a new look replaces
+  // a card not answered. Nothing changes without the answer. force: now (a test's hook). → the card, or null
+  reviewTick({ force = false } = {}) {
+    const gm = this.session;
+    if (!gm || this.data.shown === false) return null;
+    const now = this.reviewNow();
+    const r = (this.data.review = { ...DEFAULT.review, ...(this.data.review || {}) });
+    if (!r.since) {
+      r.since = now;
+      r.lastAt = now;
+      this.save();
+      if (!force) return null;
+    }
+    if (!force && now - (r.lastAt || r.since) < REVIEW_EVERY) return null;
+    r.lastAt = now;
+    // (the counts are kept by this PC's clock, as the outbox writes them)
+    const rows = proposal(reviewRows(this.outbox.days, { now: Date.now(), span: REVIEW_DAYS }), { digest: this.digestKinds(), nowFor: (g) => this.wakesFor(g) });
+    r.card = rows.length ? { id: `rv${crypto.randomBytes(3).toString('hex')}`, at: now, rows: rows.map(cardRow) } : null;
+    this.save();
+    this.store.broadcast(gm);
+    return r.card;
+  }
+
+  // does this kind wake it now, at the user's level (a success's end: as the last of its work, the case that wakes)?
+  wakesFor(group) {
+    const [k, sub] = String(group).split('.');
+    const ev = k === 'end' ? { kind: 'end', outcome: sub === 'ok' ? 'ok' : 'error' } : k === 'ci' ? { kind: 'ci', result: sub === 'success' ? 'success' : 'failure' } : { kind: k };
+    return noticeClass(ev, { level: this.level(), lastOfWork: true, digest: this.digestKinds() }) === 'now';
+  }
+
+  // the user's answer on the weekly card (PATCH /api/gm { review: { id, kinds } } — keep these for later; { id, keep:
+  // true } — leave it as it is). Only kinds the card proposed are taken; another card's id is refused
+  setReview(body = {}) {
+    const r = this.data.review || {};
+    const card = r.card;
+    if (!card || body.id !== card.id) throw Object.assign(new Error('no such card'), { status: 409, key: 'err.gm.reviewGone' });
+    const offered = new Set(card.rows.map((x) => x.group));
+    const kinds = body.keep === true ? [] : (cleanDigest(body.kinds) || []).filter((g) => offered.has(g));
+    if (body.keep !== true && !kinds.length) throw Object.assign(new Error('pick a kind'), { status: 400, key: 'err.gm.reviewKinds' });
+    if (kinds.length) this.setNotify({ digest: [...this.digestKinds(), ...kinds] });
+    this.data.review = { ...r, card: null, answered: { id: card.id, at: this.reviewNow(), how: kinds.length ? 'applied' : 'kept', kinds } };
+    this.save();
+  }
+
+  // the user's button on a turn of its woken by notices that told something (PATCH /api/gm { rate: { turn, v } }; v:
+  // useful | noisy, or null to take it off). Kept in its outbox with the turn (server/gm/notify.js rate); the weekly
+  // look reads it (server/gm/review.js proposal)
+  rateTurn(body = {}) {
+    const v = body.v === null || body.v === '' ? null : body.v;
+    if (typeof body.turn !== 'string' || !body.turn || body.turn.length > 64 || (v !== null && !RATES.includes(v))) throw Object.assign(new Error('turn, and v: useful, noisy or null'), { status: 400, key: 'err.gm.rateValue' });
+    if (!this.outbox.rate(body.turn, v)) throw Object.assign(new Error('no such report'), { status: 404, key: 'err.gm.rateGone' });
+    const gm = this.session;
+    if (gm) this.store.broadcast(gm);
+  }
+
+  // for its page (view().review): the last 7 days in numbers, the kinds kept for later, the card, when the next look
+  // comes, the newest mismatches its reports had, the buttons' state of its newest woken turns (rates)
+  reviewView() {
+    const r = this.data.review || DEFAULT.review;
+    const now = this.reviewNow();
+    const week = this.outbox ? weekSummary(this.outbox.days, { now: Date.now(), span: 7 }) : null;
+    const answered = r.answered && r.answered.at && now - r.answered.at < 86400000 ? r.answered : null;
+    return {
+      week,
+      digest: this.digestKinds(),
+      card: r.card || null,
+      answered,
+      next: r.since ? (r.lastAt || r.since) + REVIEW_EVERY : null,
+      rule: { days: REVIEW_DAYS, minWoke: REVIEW_MIN_WOKE, maxShare: REVIEW_MAX_SHARE, reactMin: Math.round(REACT_MS / 60000), noisy: REVIEW_NOISY },
+      mismatches: this.outbox ? this.outbox.mismatches.slice(-5).reverse() : [],
+      rates: this.outbox ? this.outbox.rates() : {},
+    };
+  }
+
+  // whether one of its reports matches what happened (server/gm/review.js claimsOf, checkClaims): "#12 passed" against
+  // that session's last finished turn (and its last test command, when the line says tests), a commit hash against the
+  // git folders of the sessions it names and the user's folders. Counted in the outbox. Each mismatch is told to
+  // GameMaster too, kept to tell together (an inbox event of kind check: it wakes nothing; it goes with the next notice
+  // that wakes it, the user's next prompt or the morning summary)
+  async checkReport(s, run) {
+    const answer = String(run.answer || '').trim();
+    if (!answer || quietAnswer(answer)) return null;
+    const claims = claimsOf(answer);
+    if (!claims.sessions.length && !claims.commits.length) return null;
+    const at = Date.now();
+    const bySeq = new Map();
+    for (const k of this.store.sessions.values()) if (k.id !== s.id && k.kind !== 'gm') bySeq.set(k.seq, k);
+    const dirs = [...claims.sessions.map((x) => bySeq.get(x.n)).filter(Boolean).map((k) => k.workspace), ...userFolders(this.settings)];
+    const known = new Map();
+    for (const x of claims.commits) known.set(x.sha, await commitKnown(dirs, x.sha));
+    const lastTurn = new Map(); // session number → the id of the turn the claim was checked against
+    const facts = {
+      session: (n) => {
+        const k = bySeq.get(n);
+        if (!k) return null;
+        const done = (k.turns || []).filter((t) => (t.endedAt || 0) <= at && t.outcome !== 'aborted');
+        const last = done[done.length - 1];
+        if (last) lastTurn.set(n, last.id);
+        return last ? { outcome: last.outcome === 'ok' ? 'ok' : 'error', tests: testsOf(last) } : { outcome: null, tests: null };
+      },
+      commit: (sha) => known.get(sha),
+    };
+    const out = checkClaims(claims, facts);
+    this.outbox.addCheck({ turn: run.turnId, ...out });
+    // (the key is the fact, not the report: the same session's same last turn, or the same commit, is told once a day —
+    // a later report that says it again, or a correction that names it, does not tell it again: server/gm/inbox.js)
+    for (const m of out.mismatches) {
+      const k = m.n ? bySeq.get(m.n) : null;
+      const key = m.type === 'commit' ? `check:commit:${m.sha}` : `check:${m.type}:${m.n}:${lastTurn.get(m.n) || ''}`;
+      this.addNotice({ kind: 'check', key, type: m.type, line: m.line, turn: run.turnId, ...(k ? { id: k.id, seq: k.seq, title: k.title || '' } : {}), ...(m.sha ? { sha: m.sha } : {}) }, { wake: false });
+    }
+    return out;
   }
 
   // Every phone notification sessions.js sends asks here first (its alert): false holds it back. Only GameMaster's own
@@ -924,9 +1102,9 @@ export class GmHost {
       const d = JSON.parse(fs.readFileSync(FILE(), 'utf8'));
       const n = d.notify && typeof d.notify === 'object' ? d.notify : {};
       const dr = d.dream && typeof d.dream === 'object' ? d.dream : {};
-      return { ...DEFAULT, ...d, wake: { ...DEFAULT.wake, ...(d.wake || {}) }, ci: { on: !!(d.ci && d.ci.on) }, morning: { ...DEFAULT.morning, on: !!(d.morning && d.morning.on) }, notify: { level: LEVELS.includes(n.level) ? n.level : 'normal', quiet: cleanQuiet(n.quiet) || null }, dream: { ...DEFAULT.dream, on: !!dr.on, last: dr.last && typeof dr.last === 'object' && Number.isFinite(dr.last.at) ? dr.last : null }, watch: Array.isArray(d.watch) ? d.watch.filter((x) => typeof x === 'string') : [] };
+      return { ...DEFAULT, ...d, wake: { ...DEFAULT.wake, ...(d.wake || {}) }, ci: { on: !!(d.ci && d.ci.on) }, morning: { ...DEFAULT.morning, on: !!(d.morning && d.morning.on), at: cleanAt(d.morning && d.morning.at) || DEFAULT.morning.at }, notify: { level: LEVELS.includes(n.level) ? n.level : 'normal', quiet: cleanQuiet(n.quiet) || null, digest: cleanDigest(n.digest) || [] }, dream: { ...DEFAULT.dream, on: !!dr.on, at: cleanAt(dr.at) || DEFAULT.dream.at, last: dr.last && typeof dr.last === 'object' && Number.isFinite(dr.last.at) ? dr.last : null }, review: cleanReview(d.review), watch: Array.isArray(d.watch) ? d.watch.filter((x) => typeof x === 'string') : [] };
     } catch {
-      return { ...DEFAULT, wake: { ...DEFAULT.wake }, ci: { ...DEFAULT.ci }, morning: { ...DEFAULT.morning }, notify: { ...DEFAULT.notify }, dream: { ...DEFAULT.dream }, watch: [] };
+      return { ...DEFAULT, wake: { ...DEFAULT.wake }, ci: { ...DEFAULT.ci }, morning: { ...DEFAULT.morning }, notify: { ...DEFAULT.notify, digest: [] }, dream: { ...DEFAULT.dream }, review: { ...DEFAULT.review }, watch: [] };
     }
   }
 
@@ -960,9 +1138,11 @@ export class GmHost {
     // (dream: the nightly tidy on or off, its time, its last time; notes: the shape of its notes in its folder, and the
     // copy "Split my notes" made last)
     // (the notes' shape is looked at once in NOTES_LOOK_MS: the view is made on every update of its session)
+    // (review: what it told in the last 7 days and how often the user answered, the kinds kept for later, the weekly
+    // card, the newest mismatches of its reports: reviewView)
     const now = Date.now();
     if (!this.notesSeen || now - this.notesSeen.at > NOTES_LOOK_MS) this.notesSeen = { at: now, v: this.notesState() };
-    return { dream: { on: !!(this.data.dream && this.data.dream.on), at: (this.data.dream && this.data.dream.at) || '03:00', last: (this.data.dream && this.data.dream.last) || null }, notes: { ...this.notesSeen.v, ...(this.lastSplit ? { backup: this.lastSplit } : {}) }, deferred: this.deferred ? this.deferredView() : [], timers: this.timers ? this.timers.view() : [], morning: { on: !!(this.data.morning && this.data.morning.on), at: (this.data.morning && this.data.morning.at) || '08:00' }, notify: { level: this.level(), quiet: (this.data.notify && this.data.notify.quiet) || null, quietNow: this.quietNow() }, digest: this.queue.filter((q) => q.digest && q.kind !== 'skill').length, exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, badge: this.queue.filter((q) => q.kind !== 'boss' && q.kind !== 'skill').length, held: this.held, heldPct: this.held === 'usage' ? this.heldPct : null, wakes: this.wakeWaits(), todo: this.todo ? this.todo.view() : [], ci: { on: !!(this.data.ci && this.data.ci.on), ...(this.ciReason ? { reason: this.ciReason } : {}), watches: this.ci ? this.ci.view() : [] } };
+    return { review: this.reviewView(), dream: { on: !!(this.data.dream && this.data.dream.on), at: (this.data.dream && this.data.dream.at) || '03:00', last: (this.data.dream && this.data.dream.last) || null }, notes: { ...this.notesSeen.v, ...(this.lastSplit ? { backup: this.lastSplit } : {}) }, deferred: this.deferred ? this.deferredView() : [], timers: this.timers ? this.timers.view() : [], morning: { on: !!(this.data.morning && this.data.morning.on), at: (this.data.morning && this.data.morning.at) || '08:00' }, notify: { level: this.level(), quiet: (this.data.notify && this.data.notify.quiet) || null, quietNow: this.quietNow() }, digest: this.queue.filter((q) => q.digest && q.kind !== 'skill').length, exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, badge: this.queue.filter((q) => q.kind !== 'boss' && q.kind !== 'skill').length, held: this.held, heldPct: this.held === 'usage' ? this.heldPct : null, wakes: this.wakeWaits(), todo: this.todo ? this.todo.view() : [], ci: { on: !!(this.data.ci && this.data.ci.on), ...(this.ciReason ? { reason: this.ciReason } : {}), watches: this.ci ? this.ci.view() : [] } };
   }
 
   // a waiting item a notice tells of still waits (answered elsewhere before GameMaster read it: it is not told)
@@ -1027,8 +1207,8 @@ export class GmHost {
     return s;
   }
 
-  // PATCH /api/gm { shown?, wake?: { on?, max?, overUsage? }, morning?: { on }, notify?: { level?, quiet? }, dream?: { on },
-  // splitNotes?: true }
+  // PATCH /api/gm { shown?, wake?: { on?, max?, overUsage? }, morning?: { on?, at? }, notify?: { level?, quiet?,
+  // digest? }, dream?: { on?, at? }, splitNotes?: true, review?: { id, kinds } | { id, keep: true }, rate?: { turn, v } }
   setState(body = {}) {
     // tests only: act as if GameMaster's model were near its plan's limit (a number: at that %)
     if (body.testNear !== undefined && process.env.CRUNCH_TEST_HOOKS === '1') this.testNear = Number.isFinite(body.testNear) ? body.testNear : body.testNear === true;
@@ -1036,8 +1216,18 @@ export class GmHost {
     if (body.testDeferMs !== undefined && process.env.CRUNCH_TEST_HOOKS === '1') this.testDeferMs = Number(body.testDeferMs) > 0 ? Number(body.testDeferMs) : null;
     // tests only: how long a BOSS push waits in "quiet" (ms; 0: the usual 10 minutes)
     if (body.testLatePushMs !== undefined && process.env.CRUNCH_TEST_HOOKS === '1') this.testLatePushMs = Number(body.testLatePushMs) > 0 ? Number(body.testLatePushMs) : null;
-    // notify: { level?, quiet? } how it tells the user (stage D); refused whole when one part is wrong
+    // notify: { level?, quiet?, digest? } how it tells the user (stage D); refused whole when one part is wrong
     if (body.notify && typeof body.notify === 'object') this.setNotify(body.notify);
+    // review: { id, kinds } or { id, keep: true } — the user's answer on the weekly card (docs/internal/gm-always-on.md 6)
+    if (body.review && typeof body.review === 'object') this.setReview(body.review);
+    // rate: { turn, v } — the user's button on a woken turn ("useful" / "noisy", null: taken off)
+    if (body.rate && typeof body.rate === 'object') this.rateTurn(body.rate);
+    // tests only: the review starts over (no counts, no card, the counting starts now), or its weekly look comes now
+    if (body.testReviewReset === true && process.env.CRUNCH_TEST_HOOKS === '1') {
+      this.outbox.clearReview();
+      this.data.review = { ...DEFAULT.review, since: this.reviewNow(), lastAt: this.reviewNow() };
+    }
+    if (body.testReviewNow === true && process.env.CRUNCH_TEST_HOOKS === '1') this.reviewTick({ force: true });
     // tests only: an event through the one way in (addNotice), as the next stages' timers and cards will send them
     // (after the wake setting below is taken)
     const testNotice = process.env.CRUNCH_TEST_HOOKS === '1' && body.testNotice && typeof body.testNotice === 'object' ? body.testNotice : null;
@@ -1256,12 +1446,22 @@ export class GmHost {
   turnEnded(s, run, outcome) {
     this.tokens.revoke(run);
     if (run.origin === 'notice') this.fails = outcome === 'error' ? this.fails + 1 : 0;
-    // its outbox: what a turn woken by notices told the user (its first line), or that it had nothing to tell ([quiet])
+    // its outbox: what a turn woken by notices told the user (its first line), or that it had nothing to tell ([quiet]),
+    // with the kinds that woke it (the notices on its LOG row, not the kept ones: those came along) for the review
     if (run.origin === 'notice' && outcome === 'ok') {
       const answer = String(run.answer || '').trim();
-      if (quietAnswer(answer)) this.outbox.add({ kind: 'quiet', turn: run.turnId });
-      else if (answer) this.outbox.add({ kind: 'chat', text: answer.split('\n').find((l) => l.trim()) || answer, turn: run.turnId });
+      const notices = (run.display && Array.isArray(run.display.notices) && run.display.notices) || [];
+      const wake = notices.filter((x) => !x.dg).map(groupOf).filter(Boolean);
+      const kept = notices.filter((x) => x.dg).length;
+      if (quietAnswer(answer)) this.outbox.add({ kind: 'quiet', turn: run.turnId, wake, kept });
+      else if (answer) {
+        this.outbox.add({ kind: 'chat', text: answer.split('\n').find((l) => l.trim()) || answer, turn: run.turnId, wake, kept });
+        // (its pages get the turn's buttons now: the session was sent to them before this, at the turn's end)
+        this.store.broadcast(s);
+      }
     }
+    // whether what it said matches what happened (any turn of its that ended well and said something)
+    if (outcome === 'ok') this.checkReport(s, run).catch((err) => console.warn(`  ! GameMaster: the check of a report: ${short(err && err.message, 160)}`));
     setImmediate(() => this.deliver());
   }
 
