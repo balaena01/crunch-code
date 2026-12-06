@@ -169,6 +169,18 @@ POST /api/update/check               latest.json を今読む（OFF のときは
 - `CRUNCH_PROVIDER=mock` のサーバーは、`CRUNCH_UPDATE_URL` がないと読まない。テスト（`CRUNCH_TEST_HOOKS=1`）: `CRUNCH_TEST_UPDATE_FIRST`（ミリ秒）で 1 回目を早める（`scripts/lib/update-checks.mjs`: 手元の偽の latest.json で確かめる）。
 - `site/latest.json` は `scripts/release.mjs` が書く（[website.md](website.md)）。
 
+### 作業場所と空き（`server/storage.js`）
+
+- 4 か所を見る: データフォルダの `scratch/<セッション id>/`、`<一時フォルダ>/claude/<プロジェクト>/<Claude Code のセッション id>/`、`<一時フォルダ>/crunch-*`、`<一時フォルダ>/wsl-crashes`。大きさは、リンクとジャンクションをたどらずに数える。
+- 自動の削除: 起動の 10 分後と 1 時間ごと。`settings.cleanupDays`（`config.json`、既定 7、0 で OFF）日のあいだ使っていないセッションの作業場所と、そのセッションの Claude Code の一時フォルダ（`s.harnessSessions['claude-code']`）。削除済みのセッションの Claude Code の一時フォルダは、`storage.json` に残した id で見つけ、1 日たったら削除する。「使った」は `s.updatedAt` と作業場所のいちばん新しいファイルの時刻の新しいほう。対象外: `store.runs` にあるセッション、`meta().state` が `working`・`blocked`、`kind` が `skill`・`gm`。
+- 削除は `removeTree`: 読み取り専用のファイルは書けるようにしてから消す。リンクとジャンクションはリンクだけを外す。消せないファイルがあっても、残りを消し続け、残った数と大きさを返す。削除する前に、場所の中か（場所そのものでないか）を `allowed` で確かめる。
+- 「今すぐ片付ける」: `POST /api/storage/plan` と `/clean` は `{ days, groups }` だけを受け取り（`days`: 1・3・7・14・30、`groups`: scratch・claude・leftovers・wsl）、削除するものをサーバーで決め直す。画面がパスを送ることはない。
+- 空き: `diskFree`（Node 18.15 以上は `fs.statfs`、Node 16 の Windows は PowerShell の `System.IO.DriveInfo`、ほかは `df -kP`）。5 分ごと。`settings.lowDiskGb`（既定 5、0 で OFF）を下回ると、全部のページに `{ type: 'storage', storage }`（`/api/events`。帯は `web/js/storage-bar.js`）と、GameMaster の `addNotice({ kind: 'disk', key: 'disk:<ドライブ>:<日付>', … })`。1 GB 上に戻ると、もう一度 `{ type: 'storage' }`。
+- 記録: `storage.json`（最後の 20 回の削除、Claude Code のセッション id と Crunch Code のセッション id の組）。サーバーのログに `▶ storage: deleted …`。
+- 子プロセスの環境変数 `CRUNCH_SCRATCH`: 自前のループの `run_command`（`server/agent.js`）、Claude Code（`harness/claude.js`）、Codex（`harness/codex.js`）、ACP のエージェント（`harness/acp.js`）に、セッションの作業場所を渡す（指示文の「一時ファイルはここに」と同じ場所）。
+- テストのブラウザのプロフィールは、共有の `scratch/_test-browsers/`（`scripts/lib/cdp.mjs`、[testing.md](testing.md)）。名前がセッションの id ではないので、自動の削除も起動時の掃除も触らない。STORAGE は大きさだけを出す。
+- テスト: `CRUNCH_TEST_TEMP_ROOT` で一時フォルダを差し替える（テスト用サーバーは必ず渡す）。`scripts/lib/storage-checks.mjs`。
+
 ### サーバーの再起動（`server/restart.js`）
 
 - 古いサーバーが、新しいサーバーを切り離して起動する。同じ node・同じ引数（`--open` は除く）・同じ作業フォルダ・同じ環境変数。環境変数 `CRUNCH_HANDOVER` に、古いサーバーのポートと token を入れる（新しいサーバーは読んだらすぐ消す。そこから起動するものには渡らない）。Windows では窓を出さない。出力はデータフォルダの `logs/server-restart.log`。

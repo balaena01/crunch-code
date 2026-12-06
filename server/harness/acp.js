@@ -290,7 +290,9 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
   const b = cfg.bin();
   if (!b) throw new Error(`${cfg.label} is not installed`);
   const last = messages[messages.length - 1];
-  const peer = new AcpPeer(b, cfg.args({ model, effort }), { cwd: workspace, label: cfg.label, env });
+  // (CRUNCH_SCRATCH: the session's scratch folder, for the commands it runs; scripts/lib/cdp.mjs keeps a test
+  // browser's profile there)
+  const peer = new AcpPeer(b, cfg.args({ model, effort }), { cwd: workspace, label: cfg.label, env: env || scratch ? { ...(env || {}), ...(scratch ? { CRUNCH_SCRATCH: scratch } : {}) } : null });
   let step = 0;
   let prefillOpen = false;
   let thinkingOpen = false;

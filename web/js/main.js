@@ -54,6 +54,7 @@ import './gm-tool-names.js';
 import { GmTodo, waitCount } from './gm-todo.js';
 import { RestartUi } from './restart.js';
 import { updateUi } from './update.js';
+import { StorageBar } from './storage-bar.js';
 import { Splitter } from './split.js';
 import { orchConfig, setOrchConfig, charList, setCharList, busy, setBusyState, focusId, setFocusId, streamCtl, setStreamCtl, abortCtl, setAbortCtl, model, setModel, setServerVision, turn, setTurn, settings, setSettings, appShake, setAppShake, setLastCelebration, logPage, setLogPage, recPage, setRecPage, setLastScore, queueEditId, setQueueEditId, catchingUp, setCatchingUpState } from './app-state.js';
 import { $ } from './dom.js';
@@ -3347,6 +3348,8 @@ const hub = new SessionHub({
     if (ev.type === 'server.restart') return restartUi.state(ev.restart);
     // a new version of Crunch Code, or "don't tell me about this version" from another page (web/js/update.js)
     if (ev.type === 'update') return updates.state(ev.update);
+    // a drive's free space went under the line of OPTIONS → DATA, or back over it (web/js/storage-bar.js)
+    if (ev.type === 'storage') return storageBar.state(ev.storage);
     // a notice line in GameMaster's chat while it does not run (a skill candidate): drawn now when its LOG is on screen
     if (ev.type === 'gm.notice') {
       if (ev.sessionId === focusId && !focusLoading) transcript.addGmNotice(ev);
@@ -3647,6 +3650,8 @@ const options = new OptionsMenu($('options'), {
 const restartUi = new RestartUi({ toast: (text) => toast(text, C.red) });
 // a new version of Crunch Code (web/js/update.js; server/update.js): the bar at the top and its screen
 const updates = updateUi({ onRestart: () => restartUi.open(), toast: (text) => toast(text, C.red) });
+// a low free space: a bar, and its button opens OPTIONS → DATA (its STORAGE rows)
+const storageBar = new StorageBar({ onOpen: () => options.open('data') });
 // SETUP: the first-run setup (web/js/setup.js). It opens by itself on a new data folder (boot), from OPTIONS' SETUP
 // chip, and with ?setup. A default model picked there also goes to the first session while it is still empty
 const setup = new SetupGuide($('setup'), {

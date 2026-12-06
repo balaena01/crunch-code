@@ -370,7 +370,9 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   const asEquip = (server, tool) => (cx && cx.ids.includes(server) ? equipKit.resolve(`${server}/${tool}`) : null);
   // its request_user_input, only where someone answers (CAPS)
   const asks = !!ask && !noTools && !jsonSchema;
-  const s = new AppServer(b, { cwd: workspace, extraArgs: [...(cx ? cx.args : []), ...(asks ? ['-c', ASK_FEATURE] : [])], env: cx || env ? { ...(env || {}), ...(cx ? cx.env : {}) } : null, experimental: asks });
+  // (CRUNCH_SCRATCH: the session's scratch folder, for the commands it runs; scripts/lib/cdp.mjs keeps a test
+  // browser's profile there)
+  const s = new AppServer(b, { cwd: workspace, extraArgs: [...(cx ? cx.args : []), ...(asks ? ['-c', ASK_FEATURE] : [])], env: cx || env || scratch ? { ...(env || {}), ...(cx ? cx.env : {}), ...(scratch ? { CRUNCH_SCRATCH: scratch } : {}) } : null, experimental: asks });
   const links = !noTools && skills !== false ? linkSkills(workspace, { native: 'agents', tag: scratch ? path.basename(scratch) : '' }) : null;
   if (links) {
     s.exited.then(() => links.dispose());

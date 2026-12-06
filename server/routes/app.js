@@ -146,6 +146,9 @@ export async function appRoute(req, res, url, p, m, { settings, harnesses, resta
       if (body.maxSteps !== undefined) settings.setMaxSteps(body.maxSteps);
       if (body.usageAuto !== undefined) settings.setUsageAuto(body.usageAuto === true);
       if (body.bgLimitMin !== undefined) settings.setBgLimitMin(body.bgLimitMin);
+      // the storage (server/storage.js): days a session's scratch is kept, and the free space that is told of
+      if (body.cleanupDays !== undefined) settings.setCleanupDays(body.cleanupDays);
+      if (body.lowDiskGb !== undefined) settings.setLowDiskGb(body.lowDiskGb);
       if (body.replyLang !== undefined) settings.setReplyLang(body.replyLang);
       if (body.defaultPermission !== undefined) settings.setDefaultPermission(body.defaultPermission);
       // the first-run setup: 'done' (its last step) or 'later' (put off); it no longer opens by itself

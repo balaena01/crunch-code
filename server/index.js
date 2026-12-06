@@ -44,7 +44,10 @@ import { sessionRoute } from './routes/sessions.js';
 import { appRoute, pageRoute } from './routes/app.js';
 import { gmRoute } from './routes/gm.js';
 import { savepointRoute } from './routes/savepoints.js';
+import { storageRoute } from './routes/storage.js';
 import { NEXT } from './routes/next.js';
+import { Storage } from './storage.js';
+import { SCRATCH_ROOT } from './tools.js';
 import { SkillScout } from './skills/suggest.js';
 import { SkillSmith } from './skills/smith.js';
 import { Battle } from './battle.js';
@@ -279,6 +282,9 @@ const gm = new GmHost({
   restart: (o) => restarter.request(o),
 });
 store.gm = gm;
+// the storage (server/storage.js, OPTIONS → DATA): the scratch of sessions not used for some days is deleted by itself,
+// the sizes on the screen, and a low free space told to every page and to GameMaster
+const storage = new Storage({ store, settings, gm, scratchRoot: SCRATCH_ROOT, dataDir: DATA_DIR, tell: (ev) => store.tell(ev) });
 // character sessions (GUILD → CHARACTERS): the studio runs their turns (server/characters/studio.js)
 const studio = new CharacterStudio({ dataDir: DATA_DIR, harnesses });
 store.characters = studio;
@@ -779,6 +785,9 @@ async function route(req, res, url) {
   // the SAVE POINTs of Swarms and RAIDs (server/routes/savepoints.js); NEXT: none of its paths matched
   const spr = await savepointRoute(req, res, url, p, m, deps);
   if (spr !== NEXT) return spr;
+  // the storage: sizes, free space, "clean now" (server/routes/storage.js); NEXT: none of its paths matched
+  const stor = await storageRoute(req, res, url, p, m, deps);
+  if (stor !== NEXT) return stor;
   if (p === '/api/swarm/runs' || p.startsWith('/api/swarm/runs/')) return swarmRoute(req, res, p, m, url, deps);
   // a session's pictures, rules and prohibitions, queue and steer, choice card, waiting item, and the session itself
   // (server/routes/sessions.js); NEXT: none of its paths matched
@@ -862,7 +871,7 @@ const updates = new UpdateCheck({ file: path.join(DATA_DIR, 'update.json'), vers
 
 // what the route files (server/routes/, Issue #8) take from here, made once; each route takes the names it uses
 // (made here, after restarter and updates, and before server.listen: route() runs only after that)
-const deps = { store, settings, harnesses, orchestrator, studio, equipments, push, gm, swarms, battle, progress, casino, restarter, updates, MIME, readJson, sendJson, wrap, backstageView, rulesFolder, rulesView, publicConfig, publicSettings, workspaceList, localModels, diagnostics };
+const deps = { store, settings, harnesses, orchestrator, studio, equipments, push, gm, swarms, battle, progress, casino, restarter, updates, storage, MIME, readJson, sendJson, wrap, backstageView, rulesFolder, rulesView, publicConfig, publicSettings, workspaceList, localModels, diagnostics };
 
 server.on('error', (err) => {
   // a restart: the old server may hold the port a moment longer (this is the new one), or this one takes its port
@@ -894,6 +903,8 @@ server.listen(PORT, HOST, () => {
   startAutoRecord({ settings, harnesses }, { isOn: () => settings.usageAuto, ...(testFirst > 0 ? { first: testFirst } : {}) });
   // a new version: latest.json a minute from now, then every 24 hours (server/update.js; OPTIONS → DATA to stop)
   updates.start();
+  // the storage: the scratch of unused sessions 10 minutes from now and every hour, the free space every 5 minutes
+  storage.start();
   // the kernel: when there is none yet, fetch the prebuilt one pinned in kernel/release.json (hash-checked)
   const kernel = kernelSelection();
   if (kernel.staleLocal) {

@@ -26,6 +26,11 @@ export const DEFAULT_WORKSPACE = path.resolve(envOf('WORKSPACE') || process.cwd(
 const EFFORTS = ['off', 'low', 'medium', 'high'];
 // the choices for the background work's limit, in minutes (0: none)
 export const BG_LIMITS = [0, 60, 180, 600];
+// the storage (server/storage.js, OPTIONS → DATA): the scratch of a session not used for this many days is deleted by
+// itself (0: off; 7 by default), and the screen and GameMaster hear when a drive has less free space than this many GB
+// (0: off; 5 by default)
+export const CLEANUP_DAYS = [0, 1, 3, 7, 14, 30];
+export const LOW_DISK_GB = [0, 2, 5, 10, 20];
 
 // providers you can add with one click (the model list is yours to fill or fetch)
 export const PRESETS = [
@@ -392,6 +397,33 @@ export class Settings {
     this.save();
   }
 
+  // the storage (server/storage.js): days a session's scratch is kept after its last use (0: never deleted by itself),
+  // and the free space under which the screen and GameMaster hear of it, in GB (0: not told). A value that is not one
+  // of the choices is not taken (the screen offers only those)
+  get cleanupDays() {
+    const v = this.file.cleanupDays;
+    return CLEANUP_DAYS.includes(v) ? v : 7;
+  }
+
+  setCleanupDays(v) {
+    const n = Number(v);
+    if (!CLEANUP_DAYS.includes(n)) return;
+    this.file.cleanupDays = n;
+    this.save();
+  }
+
+  get lowDiskGb() {
+    const v = this.file.lowDiskGb;
+    return LOW_DISK_GB.includes(v) ? v : 5;
+  }
+
+  setLowDiskGb(v) {
+    const n = Number(v);
+    if (!LOW_DISK_GB.includes(n)) return;
+    this.file.lowDiskGb = n;
+    this.save();
+  }
+
   // permission mode for new sessions: read | ask | edit. FULL is never a default: it is picked
   // per session, on purpose
   get defaultPermission() {
@@ -477,6 +509,10 @@ export class Settings {
       usageAuto: this.usageAuto,
       bgLimitMin: this.bgLimitMin,
       bgLimits: BG_LIMITS,
+      cleanupDays: this.cleanupDays,
+      cleanupChoices: CLEANUP_DAYS,
+      lowDiskGb: this.lowDiskGb,
+      lowDiskChoices: LOW_DISK_GB,
       replyLang: this.replyLang,
       defaultPermission: this.defaultPermission,
       replyLangs: REPLY_LANGS,
