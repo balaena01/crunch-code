@@ -22,6 +22,7 @@ export let lastCelebration = { at: -1e9, level: 0 };
 export let logPage = null; // { id, from }: the focused session and the index of the oldest turn drawn
 export let leverTurn = null; // { id: session, level }
 export let recPage = 'goals';
+export let lastScore = 0; // the last SCORE (the SHOP's Battle Payout line shows what it would pay)
 
 export function setOrchConfig(v) {
   orchConfig = v;
@@ -68,4 +69,8 @@ export function setLeverTurn(v) {
 }
 export function setRecPage(v) {
   recPage = v;
+}
+// (since stage M2: the SHOP, shop-panel.js, reads it; main.js showTurnResult writes it)
+export function setLastScore(v) {
+  lastScore = v;
 }

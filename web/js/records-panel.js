@@ -1,0 +1,246 @@
+// ── RECORDS: GOALS, STATS and TOOL DEX ───────────────────────────────
+// The RECORDS panel and the GOALS. Moved from main.js (Issue #8, stage M2). main.js gives the objects and functions it
+// made (the economy, the cut-in, the celebration, the flying coins …) with initRecordsPanel(), where the GOALS code
+// was; the moved code uses them by the same names.
+import { $ } from './dom.js';
+import { C, fmt, fmtBig, fmtMult, rarityOf, toVar } from './theme.js';
+import { t } from './i18n.js';
+import { CARD_LEVELS, cardLevel } from './economy.js';
+import { goalThreshold, GOALS } from './battle-core.js';
+import { quest } from './quest-log.js';
+import { recPage, setRecPage } from './app-state.js';
+
+// main.js's objects and functions (initRecordsPanel)
+let econ = null;
+let celebrate = null;
+let cutin = null;
+let root = null;
+let flyCoins = null;
+let arenaCenter = null;
+let sfx = null;
+let focusInput = null;
+// main.js calls this once, where the GOALS code was (after the cut-in is made), before anything here runs
+export function initRecordsPanel(deps) {
+  ({ econ, celebrate, cutin, root, flyCoins, arenaCenter, sfx, focusInput } = deps);
+}
+
+// ── GOALS (web/js/battle-core.js GOALS; the server judges them and pays the reward: server/progress.js) ──
+// A step reached: a QUEST line, a band (bigger for higher steps; くじら from step 5), the reward's coins. Reached
+// while this page was hidden or closed: only a QUEST line ("while away"), the next time it is shown.
+const GOALS_SEEN_KEY = 'crunch:goals-seen';
+const goalName = (id) => t(`main.goal.name.${id}`);
+function durText(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  if (sec < 60) return t('main.goal.dur.s', { n: sec });
+  if (sec < 3600) return t('main.goal.dur.m', { n: Math.floor(sec / 60) });
+  return t('main.goal.dur.h', { n: Number((sec / 3600).toFixed(sec % 3600 ? 1 : 0)) });
+}
+function goalValue(id, v) {
+  switch (id) {
+    case 'battle':
+      return `×${fmtMult(v)}`;
+    case 'combo':
+      return `${fmtBig(v)} COMBO`;
+    case 'parallel':
+      return t('main.goal.unit.sessions', { n: fmt(v) });
+    case 'rainbow':
+    case 'marathon':
+      return durText(v);
+    case 'turns':
+      return t('main.goal.unit.turns', { n: fmt(v) });
+    case 'over':
+      return `RAINBOW MAX +${fmt(v)}`;
+    case 'bonus':
+      return t('main.goal.unit.stages', { n: fmt(v) });
+    case 'doubleUp':
+      return t('main.goal.unit.wins', { n: fmt(v) });
+    default:
+      return fmtBig(v);
+  }
+}
+function goalsSeen() {
+  try {
+    const v = JSON.parse(localStorage.getItem(GOALS_SEEN_KEY) || 'null');
+    return v && typeof v === 'object' ? v : null;
+  } catch {
+    return null;
+  }
+}
+function markGoalsSeen(map) {
+  try {
+    localStorage.setItem(GOALS_SEEN_KEY, JSON.stringify(map));
+  } catch {
+    /* this page only */
+  }
+}
+export function onGoal(g) {
+  const seen = goalsSeen() || {};
+  seen[g.id] = Math.max(Number(seen[g.id]) || 0, g.step);
+  markGoalsSeen(seen);
+  const text = `${goalName(g.id)} ${goalValue(g.id, g.threshold)} · STEP ${g.step}${g.reward ? ` · +${fmtBig(g.reward)} ◆` : ''}`;
+  if (document.hidden) {
+    quest('🏆', `GOAL (${t('main.goal.away')}) · ${text}`, C.lemon);
+    return;
+  }
+  quest('🏆', `GOAL · ${text}`, C.lemon);
+  const level = g.step >= 5 ? 4 : g.step >= 3 ? 3 : 2;
+  celebrate(level, `GOAL · ${goalName(g.id)}`, { sub: `${goalValue(g.id, g.threshold)} · STEP ${g.step}${g.reward ? ` · +${fmtBig(g.reward)} ◆` : ''}`, color: C.lemon, kind: 'rank' });
+  if (g.step >= 5) cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'GOAL' });
+  if (g.reward > 0) setTimeout(() => flyCoins(Math.min(14, 3 + Math.floor(Math.log2(g.reward + 1))), arenaCenter(), C.lemon), 500);
+  if (!$('records').hidden) renderRecords();
+}
+// steps the server reached while this page was not there to hear it: one QUEST line each
+export function goalsAway() {
+  const seen = goalsSeen();
+  const now = econ.goals;
+  if (!seen) {
+    markGoalsSeen({ ...now }); // the first time on this device: what is there already is not news
+    return;
+  }
+  let changed = false;
+  for (const [id, step] of Object.entries(now)) {
+    for (let s = (Number(seen[id]) || 0) + 1; s <= step; s++) {
+      quest('🏆', `GOAL (${t('main.goal.away')}) · ${goalName(id)} ${goalValue(id, goalThreshold(id, s))} · STEP ${s}`, C.lemon);
+      changed = true;
+    }
+    if (step > (Number(seen[id]) || 0)) seen[id] = step;
+  }
+  if (changed) markGoalsSeen(seen);
+}
+// NEXT GOAL: the battle is past 90% of the next step of BATTLE or COMBO: one QUEST line (once per step)
+const goalNudged = new Set();
+export function goalNudge(v) {
+  if (!v || v.state !== 'live') return;
+  for (const [id, value] of [['battle', v.mult], ['combo', v.combo]]) {
+    const step = (Number(econ.goals[id]) || 0) + 1;
+    const target = goalThreshold(id, step);
+    const key = `${id}:${step}`;
+    if (!(target > 0) || value < target * 0.9 || value >= target || goalNudged.has(key)) continue;
+    goalNudged.add(key);
+    const left = id === 'battle' ? `×${fmtMult(target - value)}` : fmt(target - value);
+    quest('🏆', t('main.goal.next', { name: goalName(id), target: goalValue(id, target), left }), C.dim);
+  }
+}
+
+// RECORDS → GOALS: each goal's stars (its first steps), STEP past them, a bar to the next step, and the best of every
+// battle
+let goalsKey = '';
+function renderGoals() {
+  const el = $('rec-goals');
+  if (!el) return;
+  const steps = econ.goals;
+  const rec = econ.records;
+  const key = JSON.stringify([steps, rec]);
+  if (key === goalsKey && el.childElementCount) return;
+  goalsKey = key;
+  el.textContent = '';
+  for (const g of GOALS) {
+    const step = Number(steps[g.id]) || 0;
+    const best = Number(rec[g.id]) || 0;
+    const prev = step ? goalThreshold(g.id, step) : 0;
+    const next = goalThreshold(g.id, step + 1);
+    // a goal whose steps grow ten times or more (BATTLE) fills its bar on a log scale
+    const logScale = prev > 0 && next / prev >= 5;
+    const frac = Math.max(0, Math.min(1, logScale ? Math.log(Math.max(best, prev) / prev) / Math.log(next / prev) : (best - prev) / Math.max(1e-9, next - prev)));
+    const shown = Math.min(step, g.table.length);
+    const row = document.createElement('div');
+    row.className = `goal-row${step ? ' got' : ''}`;
+    row.innerHTML = `<div class="goal-top"><b class="goal-name"></b><span class="goal-stars">${'★'.repeat(shown)}<span>${'☆'.repeat(g.table.length - shown)}</span>${step > g.table.length ? ` +${step - g.table.length}` : ''}</span></div><div class="goal-bar"><i style="transform:scaleX(${frac.toFixed(3)})"></i></div><small class="goal-meta"></small>`;
+    row.querySelector('.goal-name').textContent = goalName(g.id);
+    row.querySelector('.goal-meta').textContent = `${t('main.goal.best', { v: best ? goalValue(g.id, best) : '—' })} · ${t('main.goal.nextTo', { v: goalValue(g.id, next) })}`;
+    el.appendChild(row);
+  }
+}
+
+// RECORDS → STATS (written again only when a number changed)
+let statsKey = '';
+function renderStats() {
+  const s = econ.stats;
+  const rows = [
+    ['KEYS', fmt(s.keys)],
+    ['LINES', fmt(s.lines)],
+    ['BEST COMBO', fmt(s.bestCombo)],
+    ['BEST MULT', `x${(s.bestMult || 1).toFixed(2)}`],
+    ['BEST STREAK', `${fmt(econ.streak.best || 0)}${econ.streakNow() ? ` · NOW ${econ.streakNow()}` : ''}`],
+    ['CRITS', fmt(s.crits)],
+    ['TURNS', fmt(s.turns)],
+    ['TOOLS', fmt(s.tools)],
+    ['TOKENS', `${fmtBig(s.tokensIn)} in / ${fmtBig(s.tokensOut)} out`],
+    ['LIFETIME', `◆ ${fmtBig(econ.lifetime)}`],
+    // the best of every shared battle (server/progress.js records)
+    ['BEST BATTLE', `×${fmtMult(econ.records.battle || 1)}`],
+    ['BEST BATTLE COMBO', fmtBig(econ.records.combo || 0)],
+    ['MOST AT ONCE', fmt(econ.records.parallel || 0)],
+    ['LONGEST RAINBOW', durText(econ.records.rainbow || 0)],
+    ['LONGEST BATTLE', durText(econ.records.marathon || 0)],
+    // the idle ARENA's games (server/casino.js)
+    ['BEST DOUBLE UP', econ.records.doubleUp ? `×${fmtBig(2 ** econ.records.doubleUp)} · ${t('main.goal.unit.wins', { n: fmt(econ.records.doubleUp) })}` : '—'],
+    ['TABLE CLEAR', fmt(econ.records.tableClears || 0)],
+    ['MOST Cr HELD', `◆ ${fmtBig(econ.records.peakCr || 0)}`], // the idle ARENA's games bet up to it (server/progress.js)
+  ]
+    .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`)
+    .join('');
+  if (rows === statsKey) return;
+  statsKey = rows;
+  $('rec-stats').innerHTML = rows;
+}
+
+// RECORDS → TOOL DEX: each tool is a card that levels up with use; the bar shows the way to the next star
+// (written again only when a card changed)
+let dexKey = '';
+function renderDex() {
+  const dex = $('rec-dex');
+  const key = JSON.stringify(econ.cards);
+  if (key === dexKey && dex.childElementCount) return;
+  dexKey = key;
+  const names = Object.keys(econ.cards).sort((a, b) => rarityOf(b).tier - rarityOf(a).tier || econ.cards[b].uses - econ.cards[a].uses);
+  if (!names.length) {
+    dex.innerHTML = `<div class="dex-empty">${t('main.dex.empty')}</div>`;
+    return;
+  }
+  dex.innerHTML = '';
+  for (const name of names) {
+    const c = econ.cards[name];
+    const r = rarityOf(name);
+    const lvl = cardLevel(c.uses);
+    const prev = CARD_LEVELS[lvl - 1] || 0;
+    const next = CARD_LEVELS[lvl];
+    const frac = next ? (c.uses - prev) / (next - prev) : 1;
+    const tile = document.createElement('div');
+    tile.className = 'dex-card';
+    tile.style.setProperty('--rar', toVar(r.color));
+    tile.innerHTML = `
+      <div class="dex-top"><span class="dex-ico">${r.icon}</span><span class="dex-rar">${r.label}</span></div>
+      <div class="dex-name"></div>
+      <div class="dex-stars">${'★'.repeat(lvl)}<span>${'☆'.repeat(Math.max(0, CARD_LEVELS.length - lvl))}</span></div>
+      <div class="dex-bar"><i style="transform:scaleX(${frac.toFixed(3)})"></i></div>
+      <div class="dex-meta">${fmt(c.uses)} uses · ${next ? `next ★ at ${next}` : 'MAX'} · ✓${fmt(c.ok)} ✗${fmt(c.fail)}</div>`;
+    tile.querySelector('.dex-name').textContent = name;
+    dex.appendChild(tile);
+  }
+}
+
+// RECORDS (the button next to the SHOP): GOALS, STATS and TOOL DEX, one page at a time. Only the page in sight is
+// written; the tab of TOOL DEX shows how many cards there are
+const REC_PAGES = ['goals', 'stats', 'dex'];
+export function renderRecords() {
+  for (const b of document.querySelectorAll('#records .rec-tab')) {
+    const on = b.dataset.page === recPage;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+  }
+  for (const p of document.querySelectorAll('#records .rec-page')) p.hidden = p.dataset.page !== recPage;
+  $('dex-count').textContent = fmt(Object.keys(econ.cards).length);
+  if (recPage === 'goals') renderGoals();
+  else if (recPage === 'stats') renderStats();
+  else renderDex();
+}
+
+export function openRecords(open, page = '') {
+  $('records').hidden = !open;
+  if (open) {
+    if (REC_PAGES.includes(page)) setRecPage(page);
+    renderRecords();
+    sfx.tick();
+  } else focusInput();
+}
