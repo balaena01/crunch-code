@@ -12,6 +12,7 @@
 //   node scripts/server-test.js --orch     only the orchestrator checks (section 8)
 //   node scripts/server-test.js --carry    only the CLI conversation handoff
 //   node scripts/server-test.js --casino   only the idle ARENA's Cr games (DOUBLE UP, HOLD'EM, SHIP IT)
+//   node scripts/server-test.js --storage  only the storage (deleting unused scratch, sizes, low free space)
 //   node scripts/server-test.js --record   record an all-approved demo turn into web/dev/replay.json
 
 // FIRST: the test's own data folder (CRUNCH_DATA_DIR) is set before any server module loads (docs/testing.md)
@@ -51,6 +52,7 @@ import { sponsorsChecks } from './lib/sponsors-checks.mjs';
 import { carryChecks } from './lib/carry-checks.mjs';
 import { casinoServerChecks, casinoUnitChecks } from './lib/casino-checks.mjs';
 import { slotServerChecks, slotUnitChecks } from './lib/slot-checks.mjs';
+import { storageUnitChecks, storageServerChecks, storageStats } from './lib/storage-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -745,7 +747,7 @@ let serverOut = ''; // everything the test servers printed (a Swarm agent's toke
 // more: env for this start only (the GOALS check turns the goals on: CRUNCH_TEST_GOALS)
 // FAKE_SWARM_DUMP: where the fake CLIs keep the Swarm tokens they were given (the test looks for them elsewhere)
 async function startServer(more = {}) {
-  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', FAKE_SWARM_DUMP: path.join(tmp, 'swarm-dump'), ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), ...fakeAcpAgents(path.join(ROOT, 'scripts', 'fixtures')),GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_TEST_SWARM_LIMIT_MS: '1500', CRUNCH_TEST_BG_WAIT_MS: '300', CRUNCH_TEST_GM_BATCH_MS: '300', ...ciEnv(dataDir) };
+  const env = { ...process.env, CRUNCH_TEST_GOALS: 'off', FAKE_SWARM_DUMP: path.join(tmp, 'swarm-dump'), ...more, PORT: String(PORT), CRUNCH_PROVIDER: 'mock', CRUNCH_WORKSPACE: tmp, CRUNCH_DATA_DIR: dataDir, CRUNCH_TEST_TEMP_ROOT: path.join(tmp, 'temp'), CRUNCH_AUTO_APPROVE: '', CRUNCH_MOCK_SPEED: record ? '1' : '4', CRUNCH_CLAUDE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-claude.mjs'), CRUNCH_CODEX_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs'), CRUNCH_GROK_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), CRUNCH_GEMINI_BIN: path.join(ROOT, 'scripts', 'fixtures', 'fake-acp.mjs'), ...fakeAcpAgents(path.join(ROOT, 'scripts', 'fixtures')),GEMINI_API_KEY: 'fake-gemini-key', FAKE_ACP_SIGNIN: '1', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_ALLOWED_HOSTS: 'box.tail1234.ts.net,box.tail1234.ts.net:443', CRUNCH_TAILNET_USERS: 'owner@example.com', CRUNCH_STREAM_IDLE_TIMEOUT: '5', CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_USAGE_FIRST: '1000', CRUNCH_TEST_RESULT_WAIT: '3600000', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_TEST_SWARM_LIMIT_MS: '1500', CRUNCH_TEST_BG_WAIT_MS: '300', CRUNCH_TEST_GM_BATCH_MS: '300', ...ciEnv(dataDir) };
   env.CRUNCH_FIRST_BYTE_TIMEOUT = '5';
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
@@ -923,6 +925,25 @@ if (process.argv.includes('--carry')) {
     process.exit(1);
   }
   console.log('✓ CLI conversation handoff checks passed');
+  process.exit(0);
+}
+
+if (process.argv.includes('--storage')) {
+  // the storage alone: its rules in a temp folder of its own, then its API on this test server
+  try {
+    await storageUnitChecks({ check });
+    await storageServerChecks({ check, request, dataDir });
+  } finally {
+    await stopServer();
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+  // (the checks before the server starts run in every mode: their failures are counted apart)
+  if (failures.length) {
+    console.error(`\n✗ ${failures.length} check(s) failed (storage: ${storageStats.failed} of ${storageStats.checks}; the rest are checks every mode runs first):\n- ${failures.join('\n- ')}`);
+    process.exit(1);
+  }
+  console.log(`✓ storage checks passed (${storageStats.checks} checks)`);
   process.exit(0);
 }
 
@@ -2749,6 +2770,9 @@ await gmRestartChecks(gmId, { check, request });
 await restartChecks({ check, root: ROOT });
 // a new version of Crunch Code, on test servers of its own and a fake latest.json (scripts/lib/update-checks.mjs)
 await updateChecks({ check, root: ROOT });
+// the storage: its rules in a temp folder of its own, and its API on this server (scripts/lib/storage-checks.mjs)
+await storageUnitChecks({ check });
+await storageServerChecks({ check, request, dataDir });
 const list = (await request('GET', '/api/sessions')).json.sessions.filter((x) => x.kind !== 'gm');
 check(list.length === 2 && list[0].id === A.id && list[0].title === 'ログイン修正' && list[0].turns === 2, `sessions persist across restarts: ${JSON.stringify(list.map((x) => [x.title, x.turns, x.state]))}`);
 {
@@ -2825,6 +2849,7 @@ console.log(`  choice cards: ${questionStats.checks} checks, ${questionStats.fai
 console.log(`  GameMaster: ${gmStats.checks} checks, ${gmStats.failed} failed (scripts/lib/gm-checks.mjs)`);
 console.log(`  restart: ${restartStats.checks} checks, ${restartStats.failed} failed (scripts/lib/restart-checks.mjs)`);
 console.log(`  new versions: ${updateStats.checks} checks, ${updateStats.failed} failed (scripts/lib/update-checks.mjs)`);
+console.log(`  storage: ${storageStats.checks} checks, ${storageStats.failed} failed (scripts/lib/storage-checks.mjs)`);
 if (failures.length) {
   console.error(`\n✗ ${failures.length} server check(s) failed:\n- ${failures.join('\n- ')}`);
   process.exit(1);

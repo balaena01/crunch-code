@@ -12,6 +12,7 @@ import { pushState, enablePush, disablePush } from './push.js';
 import { savePointList } from './savepoint.js';
 import { updateUi } from './update.js';
 import { loadSponsors, SPONSORS_URL } from './sponsors.js';
+import { fmtBytes } from './storage-bar.js';
 
 export const KEYMAP = [
   [t('opt.keys.group.input'), [['Enter', t('opt.keys.enter')], ['Ctrl+Enter', t('opt.keys.ctrlEnter')], ['Esc', t('opt.keys.esc')], ['Alt+V', t('opt.keys.altV')]]],
@@ -1076,6 +1077,7 @@ export class OptionsMenu {
     rs.addEventListener('click', () => this.onRestart());
     this.row(t('restart.optLabel'), t('restart.optHelp'), rs);
     if (s) this.row(t('opt.data.dir'), t('opt.data.dirHelp'), el('code', 'opt-path', s.sessionsDir));
+    if (s) this.storageRows(s);
     this.signinRow();
     const exp = el('button', 'chip', t('opt.data.exportBtn'));
     exp.addEventListener('click', () => this.onExport());
@@ -1225,6 +1227,190 @@ export class OptionsMenu {
       }
       box.appendChild(el('small', 'opt-signin-note', t('opt.signin.note')));
     })();
+  }
+
+  // ── STORAGE (server/storage.js): the sizes and the free space, the deleting by itself (days), the free space that is
+  // told, and "clean now": what would be deleted is shown first, by group, and goes only after "Delete" ──
+  storageRows(s) {
+    this.body.appendChild(el('div', 'opt-sub', t('opt.storage.title')));
+    this.row(t('opt.storage.sizes'), t('opt.storage.sizesHelp'), null);
+    const box = el('div', 'st-box', t('opt.storage.loading'));
+    box.setAttribute('aria-live', 'polite');
+    this.body.appendChild(box);
+    const load = async (fresh = false) => {
+      box.replaceChildren(el('small', '', t('opt.storage.loading')));
+      try {
+        const r = await api('GET', `/api/storage${fresh ? '?fresh=1' : ''}`);
+        if (this.current !== 'data' || !box.isConnected) return;
+        this.paintStorage(box, r, () => load(true));
+      } catch (err) {
+        if (box.isConnected) box.replaceChildren(el('small', 'st-bad', t('opt.storage.error', { error: err.message })));
+      }
+    };
+    load();
+    const select = (choices, value, label) => {
+      const sel = el('select', 'opt-select');
+      for (const v of choices) {
+        const o = el('option', '', label(v));
+        o.value = String(v);
+        sel.appendChild(o);
+      }
+      sel.value = String(value);
+      return sel;
+    };
+    const save = (sel, key) =>
+      sel.addEventListener('change', async () => {
+        try {
+          await api('PUT', '/api/settings', { [key]: Number(sel.value) });
+          this.tick();
+        } catch (err) {
+          this.flash(err.message);
+        }
+      });
+    // the deleting by itself
+    const auto = select(s.cleanupChoices || [0, 1, 3, 7, 14, 30], s.cleanupDays != null ? s.cleanupDays : 7, (d) => (d ? t('opt.storage.days', { n: d }) : t('opt.storage.off')));
+    save(auto, 'cleanupDays');
+    this.row(t('opt.storage.auto'), t('opt.storage.autoHelp'), auto);
+    // the free space that is told (the bar on the page, GameMaster's inbox)
+    const low = select(s.lowDiskChoices || [0, 2, 5, 10, 20], s.lowDiskGb != null ? s.lowDiskGb : 5, (g) => (g ? t('opt.storage.gb', { n: g }) : t('opt.storage.off')));
+    save(low, 'lowDiskGb');
+    this.row(t('opt.storage.low'), t('opt.storage.lowHelp'), low);
+    // clean now: the days, then what would go
+    const days = select([1, 3, 7, 14, 30], s.cleanupDays || 7, (d) => t('opt.storage.notUsed', { n: d }));
+    const look = el('button', 'chip', t('opt.storage.look'));
+    const ctl = el('div', 'st-ctl');
+    ctl.append(days, look);
+    this.row(t('opt.storage.now'), t('opt.storage.nowHelp'), ctl);
+    const pv = el('div', 'st-preview');
+    pv.hidden = true;
+    this.body.appendChild(pv);
+    look.addEventListener('click', () => this.storagePreview(pv, Number(days.value), () => load(true)));
+  }
+
+  // the sizes: each drive's free space, the four places, the biggest scratch folders, the last delete
+  paintStorage(box, r, again) {
+    const hours = (at) => Math.max(0, (Date.now() - at) / 3600000);
+    const ago = (at) => (!at ? '' : hours(at) < 24 ? t('opt.storage.hoursAgo', { n: Math.round(hours(at)) }) : t('opt.storage.daysAgo', { n: Math.floor(hours(at) / 24) }));
+    const when = (at) => {
+      const d = new Date(at);
+      const two = (n) => String(n).padStart(2, '0');
+      return `${d.getMonth() + 1}/${d.getDate()} ${two(d.getHours())}:${two(d.getMinutes())}`;
+    };
+    const line = (cls, label, value) => {
+      const p = el('div', cls);
+      p.append(el('span', 'st-k', label), el('span', 'st-v', value));
+      return p;
+    };
+    const rows = [];
+    for (const d of (r.disk && r.disk.drives) || []) {
+      const lowNow = ((r.disk && r.disk.low) || []).includes(d.drive);
+      rows.push(line(lowNow ? 'st-line st-low' : 'st-line', t('opt.storage.drive', { drive: d.drive }), t('opt.storage.free', { free: fmtBytes(d.free), total: fmtBytes(d.total) })));
+    }
+    rows.push(line('st-line', t('opt.storage.g.scratch'), t('opt.storage.scratchSize', { size: fmtBytes(r.scratch.bytes), n: r.scratch.count })));
+    rows.push(line('st-line', t('opt.storage.g.claude'), t('opt.storage.claudeSize', { size: fmtBytes(r.claude.bytes), mine: fmtBytes(r.claude.mine), n: r.claude.count })));
+    rows.push(line('st-line', t('opt.storage.g.leftovers'), t('opt.storage.countSize', { size: fmtBytes(r.leftovers.bytes), n: r.leftovers.count })));
+    rows.push(line('st-line', t('opt.storage.g.wsl'), t('opt.storage.countSize', { size: fmtBytes(r.wsl.bytes), n: r.wsl.count })));
+    if (r.browsers) rows.push(line('st-line', t('opt.storage.browsers'), t('opt.storage.countSize', { size: fmtBytes(r.browsers.bytes), n: r.browsers.count })));
+    const items = (r.scratch.items || []).filter((x) => x.bytes > 0).slice(0, 12);
+    if (items.length) {
+      rows.push(el('b', 'st-h', t('opt.storage.bySession')));
+      const list = el('ul', 'st-list');
+      for (const x of items) {
+        const li = el('li');
+        const name = x.orphan ? t('opt.storage.deletedSession', { id: x.id }) : `#${x.seq || '?'} ${x.title || x.id}`;
+        li.append(el('span', 'st-name', name), el('span', 'st-size', fmtBytes(x.bytes)), el('small', 'st-when', [ago(x.lastUsed), x.keep ? t(`opt.storage.keep.${x.keep}`) : ''].filter(Boolean).join(' · ')));
+        list.appendChild(li);
+      }
+      rows.push(list);
+    }
+    const h = (r.history || [])[0];
+    rows.push(el('small', 'st-last', h ? t('opt.storage.last', { when: when(h.at), by: t(h.by === 'auto' ? 'opt.storage.byAuto' : 'opt.storage.byUser'), size: fmtBytes(h.bytes), n: h.count }) : t('opt.storage.lastNone')));
+    const measure = el('button', 'chip mini', t('opt.storage.measure'));
+    measure.addEventListener('click', () => again());
+    rows.push(measure);
+    box.replaceChildren(...rows);
+  }
+
+  // "clean now": what would be deleted for these days, by group (each can be left out), then [Delete] / [Cancel]. The
+  // server asks again what goes from the days and the groups (a session that started meanwhile is left)
+  async storagePreview(pv, days, reload) {
+    pv.hidden = false;
+    pv.replaceChildren(el('small', '', t('opt.storage.looking')));
+    const GROUPS = ['scratch', 'claude', 'leftovers', 'wsl'];
+    let plan;
+    try {
+      plan = await api('POST', '/api/storage/plan', { days, groups: GROUPS });
+    } catch (err) {
+      pv.replaceChildren(el('small', 'st-bad', err.message));
+      return;
+    }
+    if (!pv.isConnected) return;
+    const itemName = (x) => {
+      const ses = x.session ? `#${x.session.seq || '?'} ${x.session.title || x.session.id}` : '';
+      if (x.group === 'scratch') return ses || t('opt.storage.deletedSession', { id: x.name });
+      if (x.group === 'claude') return `${ses ? t('opt.storage.claudeOf', { name: ses }) : x.gone ? t('opt.storage.claudeGone') : t('opt.storage.claudeUnknown')} · ${x.name.slice(0, 8)}`;
+      return x.name;
+    };
+    const checks = {};
+    const parts = [el('b', 'st-h', plan.count ? t('opt.storage.planHead', { size: fmtBytes(plan.bytes), n: plan.count, days }) : t('opt.storage.planNone', { days }))];
+    for (const g of GROUPS) {
+      const items = plan.items.filter((x) => x.group === g);
+      if (!items.length) continue;
+      const sum = items.reduce((a, x) => a + x.bytes, 0);
+      const lab = el('label', 'st-group');
+      const cb = el('input');
+      cb.type = 'checkbox';
+      cb.checked = true;
+      checks[g] = cb;
+      lab.append(cb, el('span', 'st-gname', t(`opt.storage.g.${g}`)), el('span', 'st-size', t('opt.storage.countSize', { size: fmtBytes(sum), n: items.length })));
+      parts.push(lab);
+      const ul = el('ul', 'st-list st-plan');
+      for (const x of items.slice(0, 8)) {
+        const li = el('li');
+        li.append(el('span', 'st-name', itemName(x)), el('span', 'st-size', fmtBytes(x.bytes)));
+        ul.appendChild(li);
+      }
+      if (items.length > 8) ul.appendChild(el('li', 'st-more', t('opt.storage.more', { n: items.length - 8 })));
+      parts.push(ul);
+    }
+    const cancel = el('button', 'chip', t(plan.count ? 'opt.storage.cancel' : 'opt.storage.closePlan'));
+    cancel.addEventListener('click', () => {
+      pv.hidden = true;
+      pv.replaceChildren();
+    });
+    const act = el('div', 'st-act');
+    if (plan.count) {
+      const go = el('button', 'chip danger', t('opt.storage.delete'));
+      act.append(go);
+      parts.push(el('small', 'st-note', t('opt.storage.planNote')));
+      go.addEventListener('click', async () => {
+        const chosen = Object.keys(checks).filter((g) => checks[g].checked);
+        if (!chosen.length) return;
+        go.disabled = true;
+        cancel.disabled = true;
+        go.textContent = t('opt.storage.deleting');
+        try {
+          const r = await api('POST', '/api/storage/clean', { days, groups: chosen });
+          const out = [el('b', 'st-done', t('opt.storage.done', { size: fmtBytes(r.bytes), n: r.count }))];
+          if (r.failedCount) out.push(el('small', 'st-bad', t('opt.storage.failed', { n: r.failedCount, size: fmtBytes((r.failed || []).reduce((a, x) => a + (x.left || 0), 0)) })));
+          const ok = el('button', 'chip', t('opt.storage.closePlan'));
+          ok.addEventListener('click', () => {
+            pv.hidden = true;
+            pv.replaceChildren();
+          });
+          const row = el('div', 'st-act');
+          row.append(ok);
+          pv.replaceChildren(...out, row);
+          this.tick();
+          reload();
+        } catch (err) {
+          pv.replaceChildren(el('small', 'st-bad', err.message));
+        }
+      });
+    }
+    act.append(cancel);
+    parts.push(act);
+    pv.replaceChildren(...parts);
   }
 
   // the Swarm's SAVE POINTs (a folder that is not a git repository): each with [Undo] and [Remove] (savepoint.js)

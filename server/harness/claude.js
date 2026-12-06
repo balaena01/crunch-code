@@ -516,8 +516,9 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
   const hookCheck = approve && typeof approve.check === 'function' ? approve.check : null;
 
   const turn = new Promise((resolve, reject) => {
-    // (Claude Code gets the same limit for its background work as Crunch Code waits for: 0 = none)
-    const child = spawnBin(b, args, { cwd: workspace, env: { ...safeEnv(b.keep), ...(env || {}), ...STATE_ENV, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(bgCeilingMs()) } });
+    // (Claude Code gets the same limit for its background work as Crunch Code waits for: 0 = none). CRUNCH_SCRATCH: the
+    // session's scratch folder, for the commands it runs (scripts/lib/cdp.mjs keeps a test browser's profile there)
+    const child = spawnBin(b, args, { cwd: workspace, env: { ...safeEnv(b.keep), ...(env || {}), ...(scratch ? { CRUNCH_SCRATCH: scratch } : {}), ...STATE_ENV, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(bgCeilingMs()) } });
     const exited = new Promise((r) => child.once('exit', r));
     child.stdin.on('error', () => {}); // a process gone before a write: its exit says what happened
     if (mcp) {

@@ -8,6 +8,7 @@ npm run i18n    # 日本語・英語の辞書のチェックだけ
 npm run sim     # シミュレーションの詳細出力（--trace でシーン遷移を1秒ごとに表示。--coverage で一度も呼ばれない ARENA のメソッドを出す）
 node scripts/split-check.mjs web/js/arena.js --moved   # 大きいファイルを分けたあと、名前の行き先と import を確かめる（下の「大きいファイルを分けるとき」）
 node scripts/server-test.js --casino   # AI が止まっているときの Cr のゲーム（DOUBLE UP・HOLD'EM・SHIP IT）の検査だけ（下の「カジノ」）
+node scripts/server-test.js --storage  # 作業場所の自動の削除・大きさ・空きの知らせの検査だけ（下の「作業場所と空き」）
 node scripts/slot-sim.mjs --check      # SHIP IT のつり合いと 1 回の長さの見積もり（下の「カジノ」）
 npm run record  # 全承認のデモターンを録画して web/dev/replay.json を更新
 node scripts/perf.mjs  # 画面の重さを測る（Chrome / Edge が要る。CI では動かさない。下の「画面の重さ」）
@@ -221,11 +222,25 @@ node scripts/perf.mjs --base /tmp/crunch-before --only idle-phone,turn-phone
 `npm run sweep` と `scripts/perf.mjs` は、ヘッドレスの Chrome / Edge を `scripts/lib/cdp.mjs` の `launchBrowser` で起動する。
 
 - どのブラウザ: Chrome を先に使い、Chrome がないときだけ Edge を使う。Windows 11 の Alt+Tab は Edge のタブを1つずつ並べるので、ヘッドレスの Edge が開いた「Crunch Code」のページが、テストのあとも Alt+Tab に残った。`CHROME_PATH` で別のブラウザを指定できる。
-- 閉じ方: `close()` は、まず CDP の `Browser.close` を送り、ブラウザに自分でページを閉じさせる。5秒たっても終わらなければ、起動したときのプロセス ID で、子プロセスごと止める（Windows は `taskkill /PID <pid> /T /F`）。`npm run sweep` と `scripts/perf.mjs` は、終わったとき・失敗したとき・Ctrl+C のときに、この `close()` を通る。
-- プロフィールのフォルダは消さずに使い回す。場所はブラウザごとに分かれる: `<データフォルダ>/browser-profiles/chrome/1`、`2`…、`…/edge/1`…（データフォルダは `CRUNCH_DATA_DIR`、なければ `~/.crunch-code`）。Edge と Chrome のプロフィールは混ぜない。`CRUNCH_BROWSER_PROFILES` で別の場所にできる。
-- 使い回す理由: 以前は起動のたびに一時フォルダに新しいフォルダを作り、終わったら消していた。Windows では、Edge がプロフィールに書いたファイルを、Edge 以外のプログラム（node、PowerShell、エクスプローラー）が読むことも消すこともできず（`ACCESS_DENIED`。たぶんセキュリティのソフトが守っている）、フォルダが一時フォルダにたまった。
-- 選び方: 番号の小さいほうから、使われていないフォルダを選ぶ。フォルダの横のロックのファイル（`1.lock`）に、スクリプトとブラウザのプロセス ID を書く。ロックのファイルは「同じ名前のファイルがあれば失敗する」形で作るので、2つのスクリプトが同時に動いても同じフォルダを使わない。スクリプトとブラウザの両方が止まっていれば、そのフォルダはまた使える。12時間より古いロックも使える（プロセス ID が別のプログラムに使い回された場合）。ブラウザが止まると、ロックのファイルを消す。
+- 閉じ方: `close()` は、まず CDP の `Browser.close` を送り、ブラウザに自分でページを閉じさせる。5秒たっても終わらなければ、起動したときのプロセス ID で、子プロセスごと止める（Windows は `taskkill /PID <pid> /T /F`）。そのあと、ロックを持ったままプロフィールのフォルダを削除し（子プロセスがファイルを放すのを待って数回試す）、ロックのファイルを消す。`close()` は `{ removed }` を返す（`false`: 削除できずに残った）。`npm run sweep` と `scripts/perf.mjs` は、終わったとき・失敗したとき・Ctrl+C のときに、この `close()` を通る。
+- 場所: `CRUNCH_BROWSER_PROFILES` か `launchBrowser({ profiles })`。ただし OS の一時フォルダ（`%TEMP%`・`/tmp`）の中なら使わない。それ以外は、全部のスクリプトとセッションで共有する `<データフォルダ>/scratch/_test-browsers`（データフォルダは、OS の一時フォルダの中でない `CRUNCH_DATA_DIR`、なければ `~/.crunch-code`。テストが書いてよいのは `scratch/` の中だけ）。その下はブラウザごとに分かれる: `chrome/1`、`2`…、`edge/1`…。Edge と Chrome のプロフィールは混ぜない。2026-12-06 まで、AI のテストは鍵の場所 `browser-profiles/` を避けて OS の一時フォルダに作り、`%TEMP%\crunch-*` が 109 個・2.3 GB たまって C ドライブの空きがなくなった。
+- 共有の 1 か所にする理由（削除できないフォルダ）: この PC（Windows 11、ESET Security）では、ヘッドレスの Chrome を起動して約 36〜48 秒たつと、そのプロフィールのフォルダ（`Default`。`--profile-directory` で名前を変えても同じ）が、Chrome 以外のプログラム（node、PowerShell、エクスプローラー）から読めず、書けず、削除もできなくなる（`ACCESS_DENIED`）。Chrome が終わったあとも続く。36 秒より前に閉じれば削除できる。2026-12-06 に調べたこと:
+  - そのファイルとフォルダのアクセス権（SDDL）は、自分で作った消せるファイルと同じで、ユーザー本人に「フル コントロール」がある。整合性ラベルも、プロセスの信頼ラベルもない。
+  - 開いているプロセスはない（再起動マネージャー）。削除待ちでもない（持ち主と属性は読める）。許されるのは属性と権限情報を読むことだけで、中身を読む・書く・削除・権限を変える・持ち主を変えるは、すべて拒否される。そのフォルダに新しいファイルを作ることもできない。
+  - Claude Code のシェルから起動した Chrome でも起きる。`%TEMP%` にある Codex の Windows サンドボックスの項目（`CodexSandboxUsers` と 2 つの SID。中のファイルにも受け継がれる）は、本人の権限を減らしておらず、原因ではない。
+  - 権限情報に何も付かずに開くことだけを止めるのは、ファイルシステムのフィルターの動き。この PC では ESET Security のブラウザのデータを守る働きの見込みが高い。管理者の権限がないので、フィルターの一覧（`fltmc`）と ESET の記録は見ていない。アクセス権を先に付けても、起動の引数でフォルダ名を変えても防げない。防ぐには、ESET の設定でこのフォルダを対象から外す（ユーザーが決める）。
+  - そのため、削除できないフォルダは、そのまま残して次の起動で使い回す（ロックが空いていれば番号の小さいほうを選ぶ。Chrome 自身は読み書きできる）。共有の 1 か所なので、増えるのは同時に動いたブラウザの数まで。セッションごとの作業場所に作ると、セッションの数だけ増える。
+- 選び方: 番号の小さいほうから、使われていないフォルダを選ぶ。フォルダの横のロックのファイル（`1.lock`）に、スクリプトとブラウザのプロセス ID を書く。ロックのファイルは「同じ名前のファイルがあれば失敗する」形で作るので、2つのスクリプトが同時に動いても同じフォルダを使わない。スクリプトとブラウザの両方が止まっていれば、そのフォルダはまた使える。12時間より古いロックも使える（プロセス ID が別のプログラムに使い回された場合）。`close()` を通らずにブラウザが止まったときも、ロックのファイルを消す（フォルダは残り、次の起動で使い回す）。
 - ページは、フォルダとは別のブラウザのコンテキスト（プライベートウィンドウと同じもの）で開く。クッキーとサイトの保存データはメモリーにだけ置くので、使い回したフォルダでも、毎回まっさらな状態から始まる。
+
+## 作業場所と空き（`scripts/lib/storage-checks.mjs`）
+
+`server/storage.js`（OPTIONS → DATA の STORAGE、[docs/guide/start.md](guide/start.md#作業場所と空きoptions--data--storage)）の検査。通常の `server-test.js` の中で流れ、`--storage` でこれだけ流す。
+
+- 決まりの検査は、自分の一時フォルダの中に、偽のデータフォルダ（作業場所）・偽の一時フォルダ（`claude`・`crunch-*`・`wsl-crashes`）・偽のセッションの一覧を作って流す。本物の `~/.crunch-code` と本物の `%TEMP%` は見ない。消すのは、その一時フォルダの中だけ。
+- 確かめること: 古い使っていないセッションの作業場所とその Claude Code の一時フォルダが消える。動いているセッション・BOSS を待っているセッション・スキルを作っているセッション・GameMaster・最近書いたファイルがあるセッションは残る。日数が効く。OFF なら何も消さない。削除済みのセッションの Claude Code の一時フォルダは消え、知らないものは手で選んだときだけ。テストの一時フォルダと WSL の記録は手で選んだときだけ。中のリンクは外すだけで、指す先は残る。読み取り専用のファイルも消える。`storage.json` とサーバーのログに残る。空きが少ないと画面と GameMaster に 1 回だけ知らせ、戻ったことも知らせる。
+- API の検査は、テスト用サーバーで `GET /api/storage`・`/api/storage/status`・設定・`POST /api/storage/plan`・`/clean`（画面の通行証つき）を流す。テスト用サーバーは、`CRUNCH_TEST_TEMP_ROOT`（`scripts/lib/testserver.mjs`・`server-test.js`・`sweep.mjs` が渡す）で自分の一時フォルダだけを見る。
+- テスト用の環境変数（`CRUNCH_TEST_HOOKS=1` のとき）: `CRUNCH_TEST_DISK_FREE`（空きのバイト数を決める。帯を出して撮るとき）、`CRUNCH_TEST_DISK_FIRST_MS`・`CRUNCH_TEST_DISK_EVERY_MS`（空きを確かめる時刻）、`CRUNCH_TEST_STORAGE_FIRST_MS`・`CRUNCH_TEST_STORAGE_EVERY_MS`（自動の削除の時刻）。
 
 ## 大きいファイルを分けるとき（Issue #8）
 

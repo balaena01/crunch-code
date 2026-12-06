@@ -180,6 +180,8 @@ export async function startServer({ root, world, port, keep, fallbackFixtures = 
     CRUNCH_PROVIDER: 'mock',
     CRUNCH_WORKSPACE: ws,
     CRUNCH_DATA_DIR: path.join(world, 'data'),
+    // the storage (server/storage.js) looks at a temp folder of the world's, never at this PC's real one
+    CRUNCH_TEST_TEMP_ROOT: path.join(world, 'temp'),
     CRUNCH_MOCK_SPEED: '4',
     CRUNCH_AUTO_APPROVE: '',
     CRUNCH_USAGE_AUTO: 'off',

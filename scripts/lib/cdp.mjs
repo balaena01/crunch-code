@@ -10,16 +10,20 @@
 // killed from outside). launchBrowser({ group: true }) starts it as its own process group outside Windows, so
 // process.kill(-b.pid) stops its child processes too.
 //
-// Profile folders are kept and used again, one set per browser: <data folder>/browser-profiles/chrome/1, 2, … and
-// …/edge/1, … (the data folder is CRUNCH_DATA_DIR or ~/.crunch-code; CRUNCH_BROWSER_PROFILES or { profiles }
-// names another folder). A new folder
-// per run piled up in the temp folder: on Windows, files that Edge writes in a profile could not be read or removed
-// by any other program (ACCESS_DENIED, most likely the security software), so close() could not remove it.
+// Profile folders, one set per browser: <root>/chrome/1, 2, … and <root>/edge/1, …. The root: CRUNCH_BROWSER_PROFILES
+// or { profiles }, unless that is in the OS temp folder; else the shared <data folder>/scratch/_test-browsers (the data
+// folder: CRUNCH_DATA_DIR when it is not in the OS temp folder, else ~/.crunch-code). Folders left in the temp folder
+// piled up to gigabytes (2026-12-06). On this kind of Windows PC the security software makes a browser's profile folder
+// refuse every other program about 40 seconds after the browser starts (read, write and delete give ACCESS_DENIED,
+// although the user has full control and no process holds the files; it stays after the browser ends:
+// docs/testing.md), so such a folder cannot be deleted: one shared place keeps them few, as each is used again.
 // A folder is taken with a lock file next to it (1.lock: the script's and the browser's process ids, created with
 // "wx" so two scripts never take the same folder). A lock is free again when neither process is running (or it is
-// older than 12 hours: a process id used again by another program). The pages open in a new browser context (like a
-// private window): cookies and site storage stay in memory, so a folder used again starts every run empty.
-// b.profile is the folder in use.
+// older than 12 hours: a process id used again by another program). close() stops the browser by its process id, then
+// deletes its profile folder while it still holds the lock, then frees the lock; a folder that refuses (a file still
+// held) stays and is used again by the next run. The pages open in a new browser context (like a private window):
+// cookies and site storage stay in memory, so a folder used again starts every run empty. b.profile is the folder in
+// use; b.close() resolves to { removed } (false: the folder stayed).
 import { spawn, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -139,11 +143,22 @@ export function browserKind(bin) {
   return 'browser';
 }
 
-// the folder that holds the profile folders (one folder per browser kind inside it)
-export function profilesRoot() {
-  if (process.env.CRUNCH_BROWSER_PROFILES) return path.resolve(process.env.CRUNCH_BROWSER_PROFILES);
-  const data = process.env.CRUNCH_DATA_DIR ? path.resolve(process.env.CRUNCH_DATA_DIR) : path.join(os.homedir(), '.crunch-code');
-  return path.join(data, 'browser-profiles');
+// is p in the OS temp folder?
+const inTemp = (p) => {
+  const rel = path.relative(path.resolve(os.tmpdir()), path.resolve(p));
+  return !rel || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
+// the folder that holds the profile folders (one folder per browser kind inside it). given: { profiles } of a caller.
+// A folder in the OS temp folder is never used: the shared one instead (what is left in the temp folder is never
+// deleted). The shared one is in the data folder's scratch/ (where tests may write), one for every script and session,
+// so the folders that cannot be deleted are used again instead of piling up
+export function profilesRoot(given = null) {
+  const asked = given || process.env.CRUNCH_BROWSER_PROFILES || null;
+  if (asked && !inTemp(asked)) return path.resolve(asked);
+  const fromEnv = process.env.CRUNCH_DATA_DIR ? path.resolve(process.env.CRUNCH_DATA_DIR) : null;
+  const data = fromEnv && !inTemp(fromEnv) ? fromEnv : path.join(os.homedir(), '.crunch-code');
+  return path.join(data, 'scratch', '_test-browsers');
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -204,11 +219,11 @@ function claimProfile(root) {
   throw new Error(`no free browser profile in ${root} (64 are held)`);
 }
 
-export async function launchBrowser({ group = false, profiles = profilesRoot() } = {}) {
+export async function launchBrowser({ group = false, profiles = null } = {}) {
   const bin = findBrowser();
   if (!bin) return null;
   const kind = browserKind(bin);
-  const { dir: profile, lock } = claimProfile(path.join(profiles, kind));
+  const { dir: profile, lock } = claimProfile(path.join(profilesRoot(profiles), kind));
   const port = 9400 + Math.floor(Math.random() * 400);
   // no background downloads into the profile (Edge fetched about 350 MB of components into one otherwise)
   const quiet = ['--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-extensions', '--disable-sync', '--no-pings', '--metrics-recording-only'];
@@ -223,14 +238,18 @@ export async function launchBrowser({ group = false, profiles = profilesRoot() }
   const exited = new Promise((resolve) => proc.once('exit', resolve));
   const mine = JSON.stringify({ pid: process.pid, browser: proc.pid, at: Date.now() });
   fs.writeFileSync(lock, mine);
-  // the folder is free again once the browser is gone (not before: a second browser on a folder still in use
-  // would hand its work to the first one and quit)
-  proc.on('exit', () => {
+  const freeLock = () => {
     try {
       if (fs.readFileSync(lock, 'utf8') === mine) fs.rmSync(lock, { force: true });
     } catch {
       // removed already
     }
+  };
+  // the folder is free again once the browser is gone (not before: a second browser on a folder still in use
+  // would hand its work to the first one and quit). While close() runs, close() frees it after the folder is deleted
+  let closingNow = false;
+  proc.on('exit', () => {
+    if (!closingNow) freeLock();
   });
   proc.on('error', () => {}); // a browser that fails to start shows up as a page() that fails
   let version = null;
@@ -256,10 +275,13 @@ export async function launchBrowser({ group = false, profiles = profilesRoot() }
   }
   // close (resolves once the browser is gone): first asks the browser to close (CDP Browser.close), so it closes its
   // pages the normal way and Windows hears that they are gone; if it is still running after `timeout` ms, it and its
-  // child processes are stopped by the process id it was started with (taskkill /T /F on Windows)
+  // child processes are stopped by the process id it was started with (taskkill /T /F on Windows). Then its profile
+  // folder is deleted (a few tries: its child processes let go of their files a moment later), and the lock is freed.
+  // → { removed }
   let closing = null;
   const close = ({ timeout = 5000 } = {}) => {
     if (!closing) {
+      closingNow = true;
       closing = (async () => {
         if (proc.exitCode === null && proc.signalCode === null) {
           if (browserWs) browserWs.send('Browser.close', {}, timeout).catch(() => {});
@@ -270,6 +292,24 @@ export async function launchBrowser({ group = false, profiles = profilesRoot() }
           }
         }
         if (browserWs) browserWs.close();
+        let removed = false;
+        if (proc.exitCode !== null || proc.signalCode !== null) {
+          // a few short tries, never rmSync's own retries: those wait seconds for every file that refuses, and a
+          // profile the security software keeps has a few hundred of them (the script then hung for many minutes)
+          let error = null;
+          for (let i = 0; i < 3 && !removed; i++) {
+            if (i) await sleep(500);
+            try {
+              fs.rmSync(profile, { recursive: true, force: true });
+            } catch (e) {
+              error = e;
+            }
+            removed = !fs.existsSync(profile);
+          }
+          if (!removed) console.error(`browser profile left (could not be deleted, used again by the next run): ${profile}${error ? ` (${error.code || error.message})` : ''}`);
+          freeLock();
+        }
+        return { removed };
       })();
     }
     return closing;

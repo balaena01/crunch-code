@@ -1,0 +1,47 @@
+/* ── the storage (server/storage.js): the bar for a low free space (web/js/storage-bar.js, class names "dk-") and the
+   STORAGE rows of OPTIONS → DATA (web/js/settings.js storageRows, class names "st-") ── */
+
+/* the bar: on a computer in the bottom-right corner, over the page (it holds its place until × or more free space); on
+   a phone right under the top row (its ☰ and ▦ buttons stay free: the bar may stay for hours), lower when the restart
+   bar or the new-version bar shows too. Under the dialogs (.modal: 30), like the new-version bar: an open OPTIONS
+   covers it, its close button stays free */
+.dk-bar { position: fixed; right: 12px; bottom: 12px; z-index: 29; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; max-width: min(520px, calc(100vw - 24px)); padding: 6px 6px 6px 10px; border: 2px solid var(--red); background: var(--panel2); color: var(--ink); font: 12px/1.4 var(--body); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.6); }
+.dk-bar[hidden] { display: none; }
+.dk-ic { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border: 2px solid var(--red); color: var(--red); font: 700 11px/1 var(--mono); }
+.dk-text { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.dk-x { padding: 3px 8px; }
+html.is-mobile .dk-bar { left: 8px; right: 8px; bottom: auto; top: calc(54px + env(safe-area-inset-top)); max-width: none; }
+html.is-mobile body:has(> .rs-bar:not([hidden])) .dk-bar,
+html.is-mobile body:has(.up-bar:not([hidden])) .dk-bar { top: calc(160px + env(safe-area-inset-top)); }
+html.is-mobile .dk-bar .chip { min-height: 44px; }
+html.is-mobile .dk-btn { flex: 1 1 auto; }
+html.is-mobile .dk-x { width: 44px; }
+
+/* the sizes */
+.st-box { display: grid; gap: 2px; margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--line); background: var(--bg2); font: 12px/1.6 var(--body); }
+.st-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.st-line .st-k { color: var(--ink2); }
+.st-line .st-v { font-family: var(--mono); }
+.st-low .st-k, .st-low .st-v { color: var(--red); font-weight: 700; }
+.st-h { display: block; margin-top: 8px; font-size: 11px; letter-spacing: 0.06em; color: var(--dim); }
+.st-list { display: grid; gap: 3px; margin: 2px 0 0; padding: 0; list-style: none; }
+.st-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; align-items: baseline; }
+.st-list .st-name { min-width: 0; overflow-wrap: anywhere; }
+.st-list .st-size { font-family: var(--mono); white-space: nowrap; }
+.st-list .st-when { grid-column: 1 / -1; color: var(--dim); }
+.st-last { display: block; margin-top: 6px; color: var(--dim); }
+.st-box > .chip { justify-self: start; margin-top: 4px; }
+
+/* "clean now" */
+.st-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.st-preview { display: grid; gap: 4px; margin: 0 0 12px; padding: 8px 10px; border: 2px solid var(--line); background: var(--bg2); font: 12px/1.6 var(--body); }
+.st-preview[hidden] { display: none; }
+.st-group { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 6px; font-weight: 700; cursor: pointer; }
+.st-group .st-gname { min-width: 0; overflow-wrap: anywhere; }
+.st-group .st-size { margin-left: auto; font-family: var(--mono); font-weight: 400; }
+.st-plan { padding-left: 24px; }
+.st-more, .st-note { color: var(--dim); }
+.st-act { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.st-done { color: var(--mint); }
+.st-bad { color: var(--red); }
+html.is-mobile .st-ctl > .opt-select { flex: 1 1 100%; width: auto; }

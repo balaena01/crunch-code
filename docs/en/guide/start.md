@@ -42,6 +42,28 @@ How to update:
 2. Use "Restart the server" in OPTIONS → DATA to switch to a server with the new code ("Restart the server…" on the banner's screen opens it too).
 3. If you did not install it with git, get the new version again and put it in place of the current folder. Sessions, settings and Cr are in the data folder (`~/.crunch-code`), so they stay.
 
+## Work folders and free space (OPTIONS → DATA → STORAGE)
+
+The AI's work leaves temporary files (copies of test repositories, screenshots, test browser folders). When they pile up, the drive runs out of free space and sessions can no longer write files. STORAGE in OPTIONS → DATA shows their size and deletes them.
+
+- **Sizes and free space**: the free space of the drives that hold the data folder and the temporary folder, the size of the four places below, the sessions with the biggest work folders (when each was last used, and why it is kept if it is), and the last delete. Counted when it opens; "Count again" counts again.
+  - The sessions' work folders (`~/.crunch-code/scratch/<session id>/`)
+  - Claude Code's temporary folders (`%TEMP%\claude\…\<Claude Code session id>\`: Claude Code's own work folder and the output of its background tasks)
+  - Test temporary folders (`%TEMP%\crunch-*`: folders and browser folders the test scripts left)
+  - WSL's crash records (`%TEMP%\wsl-crashes`: WSL writes one each time a program in it crashes)
+- **Delete the work folders of unused sessions automatically**: OFF, 1, 3, 7, 14 or 30 days (7 days by default). Every hour (the first time 10 minutes after the server starts), deletes the work folder of each session not used for this many days, with that session's Claude Code temporary folder. The Claude Code temporary folder of a deleted session is deleted after a day.
+  - "Used" is the later of the session's last turn and the newest file in its work folder.
+  - Kept: running sessions, sessions waiting for the BOSS, sessions making a skill (their draft is in the work folder) and GameMaster.
+  - Only temporary files are deleted. The sessions themselves and their LOG stay.
+  - What was deleted goes to the server's log ("storage: deleted 1.2 GB …") and shows as "Last delete" in STORAGE.
+- **Tell me when free space is low**: OFF, 2, 5, 10 or 20 GB (5 GB by default). Checked every 5 minutes. Below it, a bar shows on the screen (bottom right on a computer, right under the top row on a phone) and GameMaster's inbox is told (once a day per drive). GameMaster decides whether the phone hears of it. When 1 GB or more comes back, the bar goes away. "×" on the bar hides it on that page only.
+- **Clean now**: pick the days (1, 3, 7, 14 or 30) and press "Show what would be deleted": a list by group. Groups you uncheck are not deleted. Nothing is deleted until you press "Delete".
+  - Besides what the automatic delete takes, it also offers Claude Code temporary folders used outside Crunch Code (by the days), test temporary folders older than a day, and WSL records older than 10 minutes.
+  - When you press it, the server looks again (a session that started meanwhile is not touched).
+  - What could not be deleted completely is shown with its count and the size left. The security software (ESET and others) may block reading and deleting a test browser folder; while it does, the folder cannot be deleted ([docs/testing.md](../../testing.md), in Japanese).
+- "Test browsers (folders used again)" only shows a size (`scratch/_test-browsers/`). The test browsers use these folders again, so there are never more of them than browsers that ran at the same time.
+- The WSL settings (`.wslconfig`) are not changed. To stop WSL records from piling up, fix the program that crashes in WSL.
+
 ## First-run setup (SETUP)
 
 The first time you open it (when the data folder has no settings file and no session), the SETUP screen opens by itself. In three steps, it sets only what you need to start.

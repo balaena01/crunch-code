@@ -302,7 +302,9 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   // session's mode now, read at each call) they reach the app's data folder too, except its key files
   // the folders the file tools may use besides the workspace: the scratch folder, and the folders the turn was given
   // (GameMaster: the user's folders, index.js runTurn)
-  const toolOpts = { roots: [...(config.scratch ? [config.scratch] : []), ...(Array.isArray(config.folders) ? config.folders : [])], full: typeof approve.full === 'function' ? approve.full : false };
+  // (env: CRUNCH_SCRATCH, the session's scratch folder, for the commands it runs; scripts/lib/cdp.mjs keeps a test
+  // browser's profile there)
+  const toolOpts = { roots: [...(config.scratch ? [config.scratch] : []), ...(Array.isArray(config.folders) ? config.folders : [])], full: typeof approve.full === 'function' ? approve.full : false, ...(config.scratch ? { env: { CRUNCH_SCRATCH: config.scratch } } : {}) };
   const convo = [sys, ...messages];
   // the equipped listing: a session keeps it in its history (prompt.js contextUpdate); a RAID worker's
   // fresh conversation gets it here, just before the task

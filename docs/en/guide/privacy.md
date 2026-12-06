@@ -166,7 +166,8 @@ The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's
 |---|---|
 | `config.json` | Settings, providers, models, **API keys** (unencrypted JSON; on Mac and Linux it is written as 0600, readable by the owner only) |
 | `sessions/` | Each session's conversation (what you sent, attachments and pictures, the AI's replies, tool results) and the record of its turns |
-| `scratch/<session id>/` | Each session's scratch folder (screenshots, logs and so on) |
+| `scratch/<session id>/` | Each session's scratch folder (screenshots, logs and so on). The folder of a session not used for some days (7 by default) is deleted automatically ([start.md](start.md#work-folders-and-free-space-options--data--storage)) |
+| `storage.json` | The record of deleted work folders (the last 20: time, automatic or by hand, size, count), and the Claude Code session ids Crunch Code's sessions used (to delete that Claude Code temporary folder after its session is deleted). To read the free space on Windows with a Node older than 18.15, PowerShell runs on this PC (nothing is sent anywhere) |
 | `worktrees/` | The git worktrees of RAID writing tasks and of Swarm AIs (removed when they end) |
 | `savepoints/<id>/` | The SAVE POINTs of Swarm and RAID. When a Swarm or a RAID runs in a folder that is not git: the folder's contents when it started (see "SAVE POINT" below), the result of the AI's work, and the list of files written back (`meta.json`) |
 | `orchestrator/` | PARTY settings, profiles, policy and workflows; the records of RAIDs (`runs/`) |
@@ -188,7 +189,8 @@ The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's
 | `kernel/`, `kernel-stats.json` | The downloaded kernel; the counts per theorem |
 | `swarm/` | The Swarm's records (moves sent to the kernel) |
 | `AGENTS.md` | Instructions given to every session (OPTIONS → AGENTS.md) |
-| `browser-profiles/` | The browser profiles used by the screen tests (`npm run sweep`, `npm run shot` and so on). Made only during development |
+| `browser-profiles/` | The browser profiles the screen tests of earlier versions used (this version uses `scratch/_test-browsers/`). There only after development |
+| `scratch/_test-browsers/` | The browser profiles used by the screen tests (`npm run sweep`, `npm run shot` and so on). Made only during development. Deleted after the browser closes; one that cannot be deleted is used again by the next test |
 
 What stays in other places:
 

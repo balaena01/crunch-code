@@ -166,7 +166,8 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 |---|---|
 | `config.json` | 設定、プロバイダ、モデル、**API キー**（暗号化しない JSON。Mac・Linux では持ち主だけが読める 0600 で書く） |
 | `sessions/` | セッションごとの会話（送った文・添付・画像、AI の返事、ツールの結果）とターンの記録 |
-| `scratch/<セッション id>/` | セッションごとの作業場所（スクリーンショット・ログなど） |
+| `scratch/<セッション id>/` | セッションごとの作業場所（スクリーンショット・ログなど）。決まった日数（既定 7 日）使っていないセッションの分は自動で削除する（[start.md](start.md#作業場所と空きoptions--data--storage)） |
+| `storage.json` | 作業場所の削除の記録（最後の 20 回: 時刻・自動か手か・大きさ・件数）と、Crunch Code のセッションが使った Claude Code のセッション id（セッションを削除したあとに、その Claude Code の一時フォルダを削除するため）。空きを確かめるとき、Node 18.15 より前の Windows では PowerShell をこの PC の中で動かす（外には何も送らない） |
 | `worktrees/` | RAID の書くタスクと Swarm の AI の git worktree（終わると消す） |
 | `savepoints/<id>/` | Swarm と RAID の SAVE POINT。git でないフォルダで Swarm か RAID を動かしたとき、始めたときのフォルダの中身（下の「SAVE POINT」）、AI の作業の結果、書き戻したファイルの一覧（`meta.json`） |
 | `orchestrator/` | PARTY の設定・プロファイル・方針・ワークフロー、RAID の記録（`runs/`） |
@@ -188,7 +189,8 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 | `kernel/`、`kernel-stats.json` | ダウンロードしたカーネル、定理ごとの数 |
 | `swarm/` | Swarm の記録（カーネルへの操作） |
 | `AGENTS.md` | 全部のセッションに渡す指示（OPTIONS → AGENTS.md） |
-| `browser-profiles/` | 画面のテスト（`npm run sweep`・`npm run shot` など）が使うブラウザのプロフィール。開発するときだけできる |
+| `browser-profiles/` | 前の版の画面のテストが使ったブラウザのプロフィール（今の版は `scratch/_test-browsers/` を使う）。開発したときだけある |
+| `scratch/_test-browsers/` | 画面のテスト（`npm run sweep`・`npm run shot` など）が使うブラウザのプロフィール。開発するときだけできる。ブラウザを閉じたあとに削除し、削除できないものは次のテストで使い回す |
 
 ほかの場所に残るもの:
 

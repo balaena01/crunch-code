@@ -101,7 +101,8 @@ function scratchLines(scratch) {
   return [
     `- Scratch folder: ${scratch}`,
     "- Put the temporary files you make here: screenshots, logs, test output, downloads. Reading and writing here is treated like the workspace. Do not put temporary files in the user's workspace, and do not change .gitignore or other project files for them.",
-    '- The scratch folder belongs to this session and is deleted with the session.',
+    '- The scratch folder belongs to this session. It is deleted with the session, and also when the session has not been used for some days (a setting of Crunch Code).',
+    '- Your commands get its path in the environment variable CRUNCH_SCRATCH. Put the browser profiles, test copies and other temporary folders you make there too, not in the OS temp folder (%TEMP%, /tmp): nothing deletes them there.',
   ];
 }
 export function scratchRules(scratch) {
