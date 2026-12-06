@@ -65,6 +65,7 @@ Run the **Claude Code**, **Codex**, **Grok Build** and **Gemini CLI** installed 
 - **Background work (Claude Code)**: work the AI started (a long test, training a model and so on) can go on in the background after the AI answers.
   - Time does not stop it (the first setting). Claude Code is also told "no limit". Even work that takes 10 hours keeps the turn open until it ends.
   - Meanwhile the tab shows "⏳ BACKGROUND <work>", and the STOP button becomes "STOP BACKGROUND". Press it to stop the turn together with that work.
+  - Meanwhile you can also play the Cr games (DOUBLE UP, HOLD'EM, SHIP IT) in the ARENA ([game.md](game.md#the-arena-while-no-ai-is-working-tap-double-up-holdem-ship-it)).
   - When the work ends and the AI answers again, you are told as at the end of any turn.
   - To stop it by time, pick 1 / 3 / 10 hours in "Background work limit" in OPTIONS → MODELS (`CRUNCH_BG_LIMIT_MIN` can fix it).
   - An instruction sent the normal way during background work (QUEUE) waits until the turn ends. To tell the AI something meanwhile, use TELL NOW.

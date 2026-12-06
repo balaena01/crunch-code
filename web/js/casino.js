@@ -1,9 +1,10 @@
 // The idle ARENA's four modes: TAP (the arena as it is: every tap pays Cr), DOUBLE UP, HOLD'EM and SHIP IT (Cr games;
 // server/casino.js deals the cards and moves the Cr; SHIP IT, the slot game, is drawn by slot.js). The mode buttons
-// sit in the arena's top left corner while no AI
-// works (the IDLE scene and no turn running). A game covers the arena. Typing in the input puts the arena back to
-// TAP, and so does a turn starting. A game left halfway is kept by the server and is there again when its mode is
-// opened (on this page or another one).
+// sit in the arena's top left corner while no AI works (the IDLE scene and no turn running), and while the AI has
+// answered and only work it started runs in the background (STOP BACKGROUND; main.js isIdle). A game covers the arena.
+// Typing in the input puts the arena back to TAP, and so does a turn starting (in background work: the AI's next
+// event, the turn ending, STOP BACKGROUND). A game left halfway is kept by the server and is there again when its mode
+// is opened (on this page or another one).
 // The dealer (the CPU at HOLD'EM) is the mascot picked in GUILD → CHARACTERS: its face (kujira.js, the same faces as
 // next to the input) reacts to the cards, and its cut-ins (cutin.js) come at the big moments.
 import { t } from './i18n.js';
@@ -75,7 +76,8 @@ const late = (node, at) => {
 };
 
 export class Casino {
-  // wrap: the arena's box (.arena-wrap). isIdle(): no AI works and the arena shows IDLE or a turn's RESULT. onPick(mode):
+  // wrap: the arena's box (.arena-wrap). isIdle(): no AI works and the arena shows IDLE or a turn's RESULT, or only
+  // background work runs (main.js). onPick(mode):
   // a mode button was pressed (also the one already on: from RESULT, TAP goes back to the IDLE arena). onMode(mode): the
   // mode changed (main.js puts the game's line under the arena). flyCoins / celebrate / toast: main.js
   // onTabs(shown): the mode buttons came or went (the arena moves its top line below them). mascot: the dealer's
