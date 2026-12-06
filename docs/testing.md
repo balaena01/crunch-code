@@ -179,9 +179,9 @@ CI の `.github/workflows/test.yml` は `npm test` から通常の `server-test.
 
 `scripts/server-test.js` は、`scripts/lib/casino-checks.mjs`（DOUBLE UP・HOLD'EM）と `scripts/lib/slot-checks.mjs`（SHIP IT）を呼ぶ。`--casino` を付けると、テスト用サーバーを立ててこの検査だけを流す（テスト用の記録に Cr を入れてから。SHIP IT は、サーバーを止めて立て直したあとも同じゲームが続くかも見る）。
 
-- SHIP IT の単体の検査（`slotUnitChecks`）: 決まった盤で役と PT が合う（横は長い並びだけ、V の中の DIAGONAL も数える、FULL BOARD は 29 の役）、BUG のマスを使う役は 0、払いの式とかけた数 `f`、パッチの数（TEST SUITE・SCOPE CUT・Lv）、運と DEBUGGER（決まった乱数で）、精算の倍率と TICKET、同じ種なら同じ 1 回、断る操作は何も変えない、店の珍しさの割合、締め切り（リリース・届かない・v1.0・LEAVE）、`server/casino.js` を通した BET と払い戻しと RECORDS、借金と最高残高。
-- SHIP IT のサーバーの検査（`slotServerChecks`）: `/api/casino` の START・二重の SPIN・読み直し・断る操作・最後まで遊んだときの払い戻し・LEAVE。
-- `scripts/slot-sim.mjs` は、`server/slot.js` の手順をそのまま使い、3 つの bot（買わない・でたらめに買う・考えて買う）を決まった種で遊ばせる。`--check` で、到達の割合・平均の戻り・1 回の長さ（画面の演出の時間 `web/js/slot.js` の `TIMING` と同じ数）が範囲を外れたら失敗する。
+- SHIP IT の単体の検査（`slotUnitChecks`）: 決まった盤で役と PT が合う（横は長い並びだけ、V の中の DIAGONAL も数える、FULL BOARD は 29 の役）、BUG のマスを使う役は 0、払いの式とかけた数 `f`、パッチの数（TEST SUITE・SCOPE CUT・Lv）、運と DEBUGGER（決まった乱数で）、精算の倍率と TICKET、同じ種なら同じ 1 回、断る操作は何も変えない、店の珍しさの割合、締め切り（リリース・届かない・v1.0・LEAVE）、`server/casino.js` を通した BET と払い戻しと RECORDS、借金と最高残高、ディーラーの好きな絵柄（くじら COFFEE・エレナ CHIP・キャラ工房のキャラは id から、ページの `favoriteOf` と同じ答え）、v1.0 のリリースノート（新しい 10 件）と SHIP IT の GOALS。
+- SHIP IT のサーバーの検査（`slotServerChecks`）: `/api/casino` の START（ディーラーの好きな絵柄も）・二重の SPIN・読み直し・断る操作・最後まで遊んだときの払い戻し・LEAVE。
+- `scripts/slot-sim.mjs` は、`server/slot.js` の手順をそのまま使い、3 つの bot（買わない・でたらめに買う・考えて買う）を決まった種で遊ばせる。好きな絵柄は既定でくじらの COFFEE（`--fav star` などで変える。`--fav none` で無し）。`--check` で、到達の割合・平均の戻り・1 回の長さ（画面の演出の時間 `web/js/slot.js` の `TIMING` と同じ数）が範囲を外れたら失敗する。CI（`.github/workflows/test.yml`）も `npm test` のあとに流す。
 - 画面は `npm run sweep` が、準備で SHIP IT を始めて 2 回スピンした状態（`?casino=slot`）を、スマホと折りたたみの幅で調べる。
 
 ## 画面の重さ（`scripts/perf.mjs`）

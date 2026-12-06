@@ -215,6 +215,7 @@ export class Casino {
     if (mascot === this.mascot) return;
     const first = this.mascot === undefined;
     this.mascot = mascot;
+    if (this.slot && this.mode === 'slot') this.slot.mascotChanged(); // (SHIP IT's lobby shows the dealer's favourite symbol)
     if (!first || mascot !== 'kujira') this.dealer.loadPortrait(mascot); // a new face object loads くじら's by itself
     this.dealerName = '';
     fetch(`/assets/characters/${encodeURIComponent(mascot)}/character.json`)

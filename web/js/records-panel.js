@@ -9,6 +9,7 @@ import { CARD_LEVELS, cardLevel } from './economy.js';
 import { goalThreshold, GOALS } from './battle-core.js';
 import { quest } from './quest-log.js';
 import { recPage, setRecPage } from './app-state.js';
+import { patchName, symMark, symName } from './slot.js';
 
 // main.js's objects and functions (initRecordsPanel)
 let econ = null;
@@ -55,6 +56,12 @@ function goalValue(id, v) {
       return t('main.goal.unit.stages', { n: fmt(v) });
     case 'doubleUp':
       return t('main.goal.unit.wins', { n: fmt(v) });
+    case 'slotBest':
+      return SLOT_VERSIONS[v - 1] || fmt(v);
+    case 'slotShips':
+      return t('main.goal.unit.ships', { n: fmt(v) });
+    case 'slotSpin':
+      return `${fmtBig(v)} PT`;
     default:
       return fmtBig(v);
   }
@@ -140,15 +147,17 @@ function renderGoals() {
     const best = Number(rec[g.id]) || 0;
     const prev = step ? goalThreshold(g.id, step) : 0;
     const next = goalThreshold(g.id, step + 1);
+    // a goal with no step after its last one (SHIP IT's v1.0): a full bar and "every step reached"
+    const end = !Number.isFinite(next);
     // a goal whose steps grow ten times or more (BATTLE) fills its bar on a log scale
     const logScale = prev > 0 && next / prev >= 5;
-    const frac = Math.max(0, Math.min(1, logScale ? Math.log(Math.max(best, prev) / prev) / Math.log(next / prev) : (best - prev) / Math.max(1e-9, next - prev)));
+    const frac = end ? 1 : Math.max(0, Math.min(1, logScale ? Math.log(Math.max(best, prev) / prev) / Math.log(next / prev) : (best - prev) / Math.max(1e-9, next - prev)));
     const shown = Math.min(step, g.table.length);
     const row = document.createElement('div');
     row.className = `goal-row${step ? ' got' : ''}`;
     row.innerHTML = `<div class="goal-top"><b class="goal-name"></b><span class="goal-stars">${'★'.repeat(shown)}<span>${'☆'.repeat(g.table.length - shown)}</span>${step > g.table.length ? ` +${step - g.table.length}` : ''}</span></div><div class="goal-bar"><i style="transform:scaleX(${frac.toFixed(3)})"></i></div><small class="goal-meta"></small>`;
     row.querySelector('.goal-name').textContent = goalName(g.id);
-    row.querySelector('.goal-meta').textContent = `${t('main.goal.best', { v: best ? goalValue(g.id, best) : '—' })} · ${t('main.goal.nextTo', { v: goalValue(g.id, next) })}`;
+    row.querySelector('.goal-meta').textContent = `${t('main.goal.best', { v: best ? goalValue(g.id, best) : '—' })} · ${end ? t('main.goal.allSteps') : t('main.goal.nextTo', { v: goalValue(g.id, next) })}`;
     el.appendChild(row);
   }
 }
@@ -186,9 +195,57 @@ function renderStats() {
   ]
     .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`)
     .join('');
-  if (rows === statsKey) return;
-  statsKey = rows;
+  const notes = Array.isArray(econ.records.slotNotes) ? econ.records.slotNotes : [];
+  const key = rows + JSON.stringify(notes);
+  if (key === statsKey) return;
+  statsKey = key;
   $('rec-stats').innerHTML = rows;
+  $('rec-stats').appendChild(notesEl(notes));
+}
+
+// RECORDS → STATS, under the numbers: SHIP IT's release notes (records.slotNotes, server/casino.js releaseNote: the
+// newest SLOT_NOTES runs that reached v1.0). One note: v1.0, when and how long; the dealer's favourite symbol and the
+// patches held at the end; the biggest spin; the bet and what came back
+const SLOT_NOTES = 10;
+const pad2 = (n) => String(n).padStart(2, '0');
+function stampOf(ms) {
+  const d = new Date(Number(ms) || 0);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function notesEl(notes) {
+  const box = document.createElement('section');
+  box.className = 'rec-notes';
+  const head = document.createElement('h4');
+  head.textContent = `SHIP IT · RELEASE NOTES`;
+  box.appendChild(head);
+  if (!notes.length) {
+    const p = document.createElement('p');
+    p.className = 'rn-empty';
+    p.textContent = t('main.rec.notesEmpty', { n: SLOT_NOTES });
+    box.appendChild(p);
+    return box;
+  }
+  for (const n of notes.slice(0, SLOT_NOTES)) {
+    if (!n || typeof n !== 'object') continue;
+    const p = document.createElement('p');
+    p.className = 'rn';
+    const top = document.createElement('span');
+    top.className = 'rn-top';
+    const ver = document.createElement('b');
+    ver.textContent = 'v1.0';
+    top.append(ver, ` ${stampOf(n.at)} · ${durText(n.secs)}`);
+    const build = document.createElement('span');
+    build.className = 'rn-build';
+    if (typeof n.fav === 'string' && n.fav) build.append('FAV ', symMark(n.fav), ` ${symName(n.fav)} · `);
+    const patches = Array.isArray(n.patches) ? n.patches.filter((x) => Array.isArray(x) && typeof x[0] === 'string') : [];
+    build.append(patches.length ? patches.map(([id, lv]) => `${patchName(id)}${lv > 1 ? ` Lv${fmt(lv)}` : ''}`).join(', ') : 'NO PATCH');
+    const nums = document.createElement('span');
+    nums.className = 'rn-nums';
+    nums.textContent = `BEST SPIN ${fmtBig(Number(n.best) || 0)} PT · BET ${fmtBig(Number(n.bet) || 0)} → ${fmtBig(Number(n.paid) || 0)} Cr`;
+    p.append(top, build, nums);
+    box.appendChild(p);
+  }
+  return box;
 }
 
 // RECORDS → TOOL DEX: each tool is a card that levels up with use; the bar shows the way to the next star
