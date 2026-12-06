@@ -154,7 +154,7 @@ export class RestartUi {
     this.bar.textContent = '';
     if (r.phase === 'waiting') {
       this.over.hidden = true;
-      const gmOnly = r.by === 'gm' && n <= 1;
+      const gmOnly = r.by === 'gm' && (n === 0 || (n === 1 && v.running[0].kind === 'gm')); // the one running turn is GameMaster's own, not another session's
       const text = r.when === 'now' ? (r.by === 'gm' ? t('restart.waitGm') : t('restart.waitNow')) : gmOnly ? t('restart.waitGm') : t('restart.wait', { n });
       this.bar.append(el('span', 'rs-ic', '⟳'), el('span', 'rs-text', `${text}${r.by === 'gm' ? ` ${t('restart.byGm')}` : ''}`));
       const undo = el('button', 'rs-btn', t('restart.undo'));
