@@ -988,7 +988,7 @@ html.is-mobile .arena-panel:has(.encounter:not([hidden])) { flex-basis: 58%; }
 .enc-risk { font-family: var(--body); font-size: 10px; padding: 2px 8px; border-radius: 6px; background: var(--enc); color: var(--on); }
 .enc-name { font-family: var(--display); font-size: 16px; color: var(--ink); }
 .enc-note { flex: none; font-family: var(--mono); font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* the backstage model's one line on what the command does (main.js paintExplain): wraps, never cut */
+/* the backstage model's one line on what the command does (boss-ui.js paintExplain): wraps, never cut */
 .enc-explain { flex: none; font-family: var(--body); font-size: 12px; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
 .enc-explain[hidden] { display: none; }
 .enc-explain.pending { color: var(--dim); animation: enc-explain 1.2s ease-in-out infinite; }
@@ -1036,7 +1036,7 @@ html.is-mobile .tool summary > .tdiff { padding: 7px 10px; }
 .enc-btn { position: relative; overflow: hidden; border-radius: 9px; border: 2px solid var(--shadow); padding: 6px 8px; font-family: var(--body); font-size: 13px; display: flex; flex-direction: column; align-items: center; gap: 1px; box-shadow: 3px 3px 0 var(--shadow); transition: transform 0.08s, opacity 0.2s; }
 .enc-btn span, .enc-btn small { position: relative; z-index: 1; }
 .enc-btn small { font-family: var(--mono); font-size: 9px; opacity: 0.85; }
-/* the small line has two forms (main.js paintEncKeys): what the button does with its key, and what it does only.
+/* the small line has two forms (boss-ui.js paintEncKeys): what the button does with its key, and what it does only.
    The short one on a phone, and on a BOSS card under 400 px wide (an open foldable): there English with the key was
    pressed into a column (720 px wide: "Always allow · Shift+Enter" in 51 px) */
 .encounter { container: enc / inline-size; }
@@ -1775,7 +1775,7 @@ html.is-mobile .input-tools > * { flex: none; }
 html.is-mobile .actions { width: auto; height: auto; flex-direction: column; }
 html.is-mobile :is(.send, .stop) { font-size: 16px; padding: 0 12px; }
 html.is-mobile body.busy :is(.send, .steer, .stop) { font-size: 13px; padding: 2px 8px; }
-/* the composer at rest (main.js composerRest): one line high, the mic where SEND is, only the model under it, so the
+/* the composer at rest (composer-extras.js composerRest): one line high, the mic where SEND is, only the model under it, so the
    LOG gets the room. A running turn still shows STOP; without voice input SEND stays */
 .mic { display: none; }
 html.is-mobile .composer.rest #input { height: 42px; overflow: hidden; }
