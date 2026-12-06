@@ -56,6 +56,7 @@ import { RestartUi } from './restart.js';
 import { updateUi } from './update.js';
 import { Splitter } from './split.js';
 import { orchConfig, setOrchConfig, charList, setCharList, busy, setBusyState, focusId, setFocusId, streamCtl, setStreamCtl, abortCtl, setAbortCtl, model, setModel, serverVision, setServerVision, turn, setTurn, settings, setSettings, appShake, setAppShake, lastCelebration, setLastCelebration, logPage, setLogPage, leverTurn, setLeverTurn, recPage, setRecPage } from './app-state.js';
+import { $ } from './dom.js';
 
 // no emoji on screen: every one the UI writes is drawn as one of our pixel icons (icons.js)
 startIconizer(document.body);
@@ -63,7 +64,6 @@ startIconizer(document.body);
 // fill the static markup (index.html data-i18n*) before anything reads or replaces it
 applyStatic();
 
-const $ = (id) => document.getElementById(id);
 const root = document.documentElement;
 const appEl = document.getElementById('app');
 
