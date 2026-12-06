@@ -1,4 +1,5 @@
 import { C, FONT_DISPLAY, FONT_MONO, cardLook } from './theme.js';
+import { fitText } from './arena-common.js';
 
 // SPELL THEATER — what a tool call looks like on the SKILL CAST stage.
 // Each act has two halves:
@@ -19,13 +20,8 @@ const back = (t) => {
   return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
 };
 
-function fit(g, text, max) {
-  text = String(text);
-  if (g.measureText(text).width <= max) return text;
-  let s = text;
-  while (s.length > 1 && g.measureText(`${s}…`).width > max) s = s.slice(0, -1);
-  return `${s}…`;
-}
+// (arena-common.js: found by halving and kept per font, width and text, so a line drawn on every frame is measured once)
+const fit = fitText;
 
 function lines(output) {
   return String(output || '')
