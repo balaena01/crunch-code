@@ -29,7 +29,7 @@ server/
   mixin.js    mixin(Target, ...Sources): 別のファイルのクラスのメソッドを、元のクラスに足す（web/js/mixin.js と同じもの。同じ名前があれば例外で止める）
 web/
   js/main.js        イベント → 演出のオーケストレーション、セッションの切り替え
-  js/app-state.js   main.js の部分どうしで共有する状態（focusId・turn・busy・settings など 17 個の let）と、それを書く関数（setFocusId など）。読む所は名前で import する。import した let には代入できないので、書く所は関数を呼ぶ（Issue #8 で分けた）
+  js/app-state.js   main.js の部分どうしで共有する状態（focusId・turn・busy・settings など 18 個の let）と、それを書く関数（setFocusId など）。読む所は名前で import する。import した let には代入できないので、書く所は関数を呼ぶ（Issue #8 で分けた）
   js/dom.js         $(id)（document.getElementById の短い形）。main.js と、main.js から分けたファイルが import する（分けたファイルが main.js を import しないため。Issue #8 で分けた）
   js/toast.js       右下の短い知らせ（toast）（Issue #8 で main.js から分けた）
   js/quest-log.js   QUEST LOG（quest・questToBottom）。#quest を探し、見張り（IntersectionObserver とスクロール）を付けるのは initQuestLog() で、main.js が前と同じ所で呼ぶ（Issue #8 で分けた）
@@ -39,6 +39,7 @@ web/
   js/boss-ui.js     承認の BOSS ENCOUNTER（カード・PARRY / ALWAYS / DODGE・キー・長押し）と、禁則の警告（hazard.js）を作る所。カードに行を足し、見張りを付けるのは initBossUi() で、main.js が前と同じ所で呼ぶ。カードの GameMaster のメモ（paintGmNote）は main.js に残る（Issue #8 で分けた）
   js/party-ui.js    PARTY と RAID の画面の関数: ⚔ PARTY のチップとモードの切り替え、PARTY SELECT とルールの門、RAID のイベント（QUEST LOG の行・編成・計画役の言葉・ランクアップ）、ワーカーのログ、クルーの行。PARTY のメニューとクルーの一覧を作るのは main.js のまま（読み込みのときに動く所）。main.js が作った物は initPartyUi() で受け取り、同じ名前で使う（Issue #8 で分けた）
   js/knobs.js       許可のモードを変える（pickPermission）、許可のつまみと PARTY のレバー（1 段ずつ回す・止めてから送る）、その 2 つが使う dial（クリックで 1 段、右クリック・長押しでメニュー）。許可のメニューを作り、つまみとレバーに dial を付けるのは main.js のまま。main.js が作った物は initKnobs() で受け取る（Issue #8 で分けた）
+  js/celebrate.js   HUD（Cr・LV・XP のバー、コインが飛ぶ先）、お祝いの演出（celebrate・バナー・支払いのフィナーレ）、demo（?demo の入力と、ARENA を遊ぶ demoBot）。HUD の要素を探すのは initCelebrate() で、main.js が前と同じ所で呼ぶ。econ の sync・gain・levelup を受けるのは main.js のまま（Issue #8 で分けた）
   js/api.js         JSON API と SSE の読み取り（X-Crunch-Lang を付ける）
   js/i18n.js        画面の言語: t(), 言語の決定, data-i18n の反映
   js/locales/*.js   画面の文字の辞書（ファイルごとに ja / en）
