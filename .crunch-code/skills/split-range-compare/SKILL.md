@@ -1,6 +1,6 @@
 ---
 name: split-range-compare
-description: 大きい JS ファイル（web/js/arena.js など）を分けた1段を確かめる。scripts/range-compare.mjs は、移した行の範囲を元のファイルの行と1行ずつ比べ、範囲ごとに違う行の数・差の行・CR/LF の数・\u と //u の行を出す。scripts/stage-check.mjs は、分割前と分割後のコピーで split-check --moved（HEAD と分割前のリビジョン）、未使用 import と再エクスポートの数、simulate --coverage と i18n-check の件数、モジュールの深さとファイル数を1つの表にする。scripts/lp-load.mjs は、2つのコピーの読み込み時間を HTTP/1.1 と HTTP/2 で測る。分けた段の終わりに、PowerShell のループや使い捨てのスクリプトを毎回組まずに使う。読むだけで、リポジトリのファイルは変えない。
+description: 大きい JS ファイル（web/js/arena.js など）を分けた1段を確かめる。scripts/range-compare.mjs は、移した行の範囲を元のファイルの行と1行ずつ比べ、範囲ごとに違う行の数・差の行・CR/LF の数・\u と //u の行を出す（--ignore-export で、頭の export だけの違いは数えない）。scripts/stage-check.mjs は、分割前と分割後のコピーで split-check --moved（HEAD と分割前のリビジョン）、未使用 import と再エクスポートの数、simulate --coverage と i18n-check の件数、モジュールの深さとファイル数を1つの表にする。scripts/lp-load.mjs は、2つのコピーの読み込み時間を HTTP/1.1 と HTTP/2 で測る。分けた段の終わりに、PowerShell のループや使い捨てのスクリプトを毎回組まずに使う。読むだけで、リポジトリのファイルは変えない。
 metadata:
   crunch-icon: "🔍"
 ---
@@ -26,6 +26,7 @@ metadata:
    ```
 
    差の行をもっと見たいときは `--show 20` を付ける。
+   宣言を共有のファイルに移して頭に `export ` を付けた段（`main.js` の M0 の `let x` → `app-state.js` の `export let x` など）では `--ignore-export` を付ける。頭の `export `（`export default` は別）だけが違う行は同じと数え、`only by export` の行番号と、表の `only export` の列に数だけ出す。ほかの所が 1 文字でも違えば、今までどおり違う行になる。
 4. 出力を読む。範囲ごとに次が出る。
    - `N lines, M differ`: 比べた行の数と、違う行の数。
    - `t:<行> "..."` と `s:<行> "..."`: 違う行の、移し先と元の中身（最初の 5 行）。

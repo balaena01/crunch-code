@@ -24,6 +24,10 @@
 //   6. a file of a page (an index.html in a folder above it): the page's module depth, the number of imports the
 //      browser follows one after another from the page's <script type="module"> before it has every module. A warn
 //      when it grows (one more round trip on a slow line: HTTP/2 at 100 ms took 130 ms longer in stage A3)
+//   7. no file after writes a name it imports (x = …, x += …, x++, --x, [x] = …, ({ x } = …), for (x of …)): an
+//      imported name can be read but not written, and the write throws a TypeError only when that line runs. A shared
+//      `let` moved to another file is written through a function there (web/js/app-state.js setFocusId). A name of the
+//      same spelling declared inside a function (a parameter, a let) is another name and does not count
 // The parse is a tokenizer with scopes, not a full parser: a name declared inside a function counts for that function
 // and the blocks in it; `var` is taken as block-scoped. It errs on the side of reporting less, never more.
 import fs from 'node:fs';
@@ -186,7 +190,8 @@ export function tokenize(src) {
 // → { top: Map(name → line), imports: Map(local → {from, name, line}), exports: Map(exported → {local, from, line}),
 //     stars: [from], uses: [{name, line, scope}], classes: Map(name → {line, methods: Map(name → line), end}),
 //     mixins: [{target, sources, line, end}], glueLines: Set(line) (import/export-list/mixin statements),
-//     unresolved(): Map(name → line) }
+//     writes: [{name, line, scope}] (the uses that write the name), unresolved(): Map(name → line),
+//     importWrites(): the writes to a name the file imports }
 export function analyze(src) {
   const T = tokenize(src);
   const match = new Array(T.length).fill(-1);
@@ -253,6 +258,27 @@ export function analyze(src) {
     ids.forEach((j) => bindTok.add(j));
     arrowParams.set(k, ids);
   });
+  // the targets of a destructuring assignment: [a, b] = … and ({ a, k: b } = …) (no let/const/var before the bracket;
+  // a parameter's pattern binds its names and never reaches the uses)
+  const destrTok = new Set();
+  T.forEach((x, k) => {
+    if (!(x.t === 'p' && (x.v === ']' || x.v === '}') && isP(k + 1, '=') && match[k] >= 0)) return;
+    const before = T[match[k] - 1];
+    if (before && before.t === 'kw' && ['let', 'const', 'var'].includes(before.v)) return;
+    pattern(match[k], k).forEach((j) => destrTok.add(j));
+  });
+  const ASSIGN = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '|=', '^=', '&&=', '||=', '??=']);
+  // the name at token k is written: x = …, x op= …, x++, ++x, a destructuring target, for (x of / in …)
+  const writesAt = (k) => {
+    const nx = T[k + 1];
+    const pv = T[k - 1];
+    if (nx && nx.t === 'p' && (ASSIGN.has(nx.v) || nx.v === '++' || nx.v === '--')) return true;
+    if (pv && pv.t === 'p' && (pv.v === '++' || pv.v === '--')) return true;
+    if (destrTok.has(k)) return true;
+    const forAt = isP(k - 1, '(') ? (T[k - 2] && T[k - 2].v === 'for' ? k - 2 : T[k - 2] && T[k - 2].v === 'await' && T[k - 3] && T[k - 3].v === 'for' ? k - 3 : -1) : -1;
+    return forAt >= 0 && !!nx && (nx.v === 'of' || nx.v === 'in');
+  };
+  const writes = []; // { name, line, scope }
   const paramScopes = []; // { close, saved }
   // a function's, method's or catch's parameter list at the ( with index open: its names are bindings (not uses),
   // they are seen by the default values after them and by the body (the next block)
@@ -593,7 +619,17 @@ export function analyze(src) {
       }
     }
     uses.push({ name: x.v, line: x.line, scope: cur });
+    if (writesAt(k)) writes.push({ name: x.v, line: x.line, scope: cur });
   }
+
+  // the writes to a name the file imports (not to a name of the same spelling declared inside a function)
+  const importWrites = () =>
+    writes.filter((w) => {
+      if (!imports.has(w.name)) return false;
+      let s = w.scope;
+      while (s && !s.names.has(w.name)) s = s.parent;
+      return s === topScope;
+    });
 
   const unresolved = () => {
     const out = new Map();
@@ -611,7 +647,7 @@ export function analyze(src) {
     }
     return out;
   };
-  return { top, imports, exports, stars, uses, classes, mixins, glueLines, unresolved };
+  return { top, imports, exports, stars, uses, writes, classes, mixins, glueLines, unresolved, importWrites };
 }
 
 // the modules a module loads before it runs, as written: import … from 'x', import 'x' (no names), export … from 'x'.
@@ -1103,6 +1139,19 @@ function main() {
         } else console.log(`ok   6. the page's module depth: ${dB} before, ${dA} after (${gB.size} → ${gA.size} modules from ${eA.join(', ')})${later.length ? `; found later than before: ${later.slice(0, 6).join(', ')}${later.length > 6 ? ` and ${later.length - 6} more` : ''}` : ''}`);
       }
     }
+  }
+
+  // 7. writes to an imported name
+  {
+    let n = 0;
+    for (const r of files) {
+      const p = parse(r);
+      for (const w of p.a.importWrites()) {
+        n++;
+        fail(`7. ${r}:${w.line} writes ${w.name}, which it imports from '${p.a.imports.get(w.name).from}': an imported name can be read but not written (a TypeError when the line runs). Write it through a function of the file that declares it (web/js/app-state.js setFocusId)`);
+      }
+    }
+    if (!n) console.log(`ok   7. no file after writes a name it imports (${files.length} file(s))`);
   }
 
   if (o.verbose) {
