@@ -6,7 +6,7 @@
 server/
   index.js    HTTPサーバー、静的配信、API のルーティング、リクエストの検査（オリジン / Host）
   routes/     API の道（Issue #8 で index.js から移した）: app.js（appRoute: config・update・server・harnesses・USAGE・models・settings・workspaces・AGENTS.md・fs。pageRoute: events・diagnostics・battle・progress・casino）、sessions.js（/api/sessions/:id/…）、gm.js、orch.js、equip.js、characters.js、push.js、swarm.js（Swarm の見本）、savepoints.js、crunch-server.js（CrunchServer の画面の道）。index.js の route() が上から順に呼び、要る値は deps で渡す。どの道にも合わなければ NEXT（next.js）を返し、route() は次の道へ進む
-  crunch-server/ CrunchServer（外の AI パートナーをモデルにする）: registry.js（パートナーと合言葉のハッシュ）、relay.js（受け箱）、api.js（パートナーの道 /v1）、mcp.js（同じことの MCP の道具）、listen.js（Tailscale の中だけの入口）、host.js（まとめ役）、files.js（LOG に渡すファイル）。下の「CrunchServer」の節
+  crunch-server/ CrunchServer（外の AI パートナーをモデルにする）: registry.js（パートナーと合言葉のハッシュ）、relay.js（受け箱）、api.js（パートナーの道 /v1）、mcp.js（同じことの MCP の道具）、listen.js（Tailscale の中だけの入口）、host.js（まとめ役）、files.js（LOG に渡すファイル）、home.js（パートナーの固定のセッションと、パートナーから送るメッセージ）。下の「CrunchServer」の節
   tailnet.js  Tailscale から来たものは、この PC の持ち主のアカウントだけ通す（tailscale serve の見出し、または tailscale whois）
   signin.js   LAN のサインイン（Issue #3）: whereFrom(req) が local（127.0.0.1 で、ほかのアドレスの転送でない）・tailnet・lan に分ける。lan は Cookie（トークンから作った値、HttpOnly・SameSite=Strict）がないと、ページはサインインの画面、API と SSE は 401（`signin: true`）。トークンは DATA_DIR/signin.json（0600、keyfiles.js の鍵のファイル）。POST /api/signin（5 回まちがえると待つ、倍ずつ 5 分まで）、/api/signout、GET /api/signin（状態）、POST /api/signin/show・/rotate、GET /api/signin/qr?url=（SVG。この PC だけ）、GET /signin（?preview はこの PC で見本）
   pass.js     画面の通行証（D7 の軽い形）: /api/ への GET 以外は、Cookie `crunch_pass`（id とその印、HttpOnly・SameSite=Strict）と X-Crunch-Pass（同じ id の別の印）がそろうときだけ通す（ないと 403 `pass: 'needed'`）。POST /api/pass は Origin があり、Sec-Fetch-Site が送られたら same-origin のときだけ渡す。印は HMAC-SHA256、秘密は DATA_DIR/page-pass.json（0600、keyfiles.js の鍵のファイル。再起動のあとも同じ）。いらないもの: /api/pass・/api/signin・/api/signout・/api/gm/mcp・/api/swarm/mcp・/api/server/handover。画面は web/js/api.js の getPass（断られたら取り直して1回だけ送り直す）、テストの道具は scripts/lib/page-pass.mjs
@@ -668,7 +668,8 @@ approval.*                                                             worker: {
 | `registry.js` | `PartnerRegistry`: パートナー（`label`・`vision`・`context`・`parallel`・`enabled`・`node`）と、合言葉の SHA-256 だけ。`DATA_DIR/crunch-server.json`（鍵のファイル、0600）。`add`・`newToken` だけが合言葉を返す（1 回）。`find(token)` は全部と定数時間で比べる。`pin`: 最初に来た端末 |
 | `relay.js` | `Relay`: パートナーごとの受け箱。頼みの様子 waiting → taken → done / cancelled / gone。貸し出し（`CRUNCH_PARTNER_LEASE`、既定 120 秒）が切れると、`resume` を付けて受け箱の先頭へ戻す。取られてから答えのない時間（`CRUNCH_PARTNER_IDLE_TIMEOUT`、既定 600 秒）でターンを止める（`err.partner.silent`）。`relayCompletion` は `streamCompletion` と同じ返り値 |
 | `api.js` | パートナーの道（下の表）。入口ごとに、tailnet から来たか（`deviceOf`）、合言葉、端末の固定、回数と大きさを見る |
-| `mcp.js` | 同じことを MCP の道具 7 個で（`POST /mcp`、Streamable HTTP の JSON だけ） |
+| `mcp.js` | 同じことを MCP の道具 8 個で（`POST /mcp`、Streamable HTTP の JSON だけ） |
+| `home.js` | `PartnerHomes`: パートナーごとの固定のセッション（`s.partner`）。`sync`: 足したとき・起動したときに作る、名前を合わせる、外したパートナーのセッションはふつうのアーカイブにする（`partnerWas`）、同じ id を足し直すと戻す。`deliver`: パートナーが自分から送ったメッセージ（ファイルは `partner/` へ）→ `sessions.js partnerSend` |
 | `listen.js` | `Doors`: 名前の口（`127.0.0.1:<port>` ＋ `tailscale serve --bg --https=8443 <port>`）と IP の口（Tailscale の IP の `<port>`）。ほかの `:8443` の項目には触らない（`nameTaken`）。再起動では serve の項目を残し、ふつうに閉じるときは外す |
 | `host.js` | `CrunchServer`: 上をまとめる。`settings.js` に `models()`・`resolve()`（解決したモデルは JSON に出ない `relay` を持つ）、`index.js runTurn` に `relayFor`、画面に `view()` と変更 |
 | `files.js` | パートナーから届いたファイルを LOG のボタンに渡す（`GET /api/sessions/:id/partner-file`、下）。`openKindOf`: 開ける種類 |
@@ -677,6 +678,9 @@ approval.*                                                             worker: {
 - **待っている間の言葉**: 頼みが取られる前に来た steer は、取られるときに頼みへ足す（`takeWaiting`。`steer.read` を出す）。
 - **新しいセッション**: モデルが `crunchserver/` なら、許可は ASK で始まる（`sessions.js create`）。
 - **自動で選ばない**: 裏方モデル（`backstage.js canBackstage` と auto の `api` の段）と、RAID の自動のベンチ（`orchestrator syncBench`）。
+- **パートナーに最初に言うこと**（`relay.js PARTNER_NOTE`）: Crunch Code の道具に加えて、自分のマシンと道具（画像生成など）も使ってよい、作ったものはファイルとして送る（`/files`・`crunch_send_file`）。`agent.js` が `config.relay` のとき system の文の最後に足し、`mcp.js` が `initialize` の `instructions` に足す。
+- **パートナーの固定のセッション**（`home.js`、`s.partner`、ページには `meta.partner`）: 名前はパートナーの名前、モデルはそのパートナー、許可は ASK で始まる、作業フォルダは `<データフォルダ>/partners/<id>`（`tools.js PARTNERS_ROOT`、作業フォルダの守りの例外）。`sessions.js` がアーカイブ（409 `err.partnerSession.archive`）・削除（409 `err.partnerSession.delete`）・名前の変更（400 `err.partnerSession.title`）・モデルの変更（400 `err.partnerSession.model`）を断る。ページ: `SessionHub.open()` が番号のタブの先頭に並べ、× と SESSION SELECT のアーカイブ・名前のボタンを出さない。モデルのメニューはそのパートナーだけ（`newsession.js modelsFor`）。PARTY のレバーはない（GameMaster と同じ）: `orchOf` はいつも off、`startTurn` はいつもふつうのターン、レバーを ON にする `orch` は 400 `err.partnerSession.party`、GameMaster の `session_send` は RAID・SWARM の `party` を断る。ページは `orch.js noParty` でレバー・メニュー・SESSION SETUP の PARTY の欄を出さない。
+- **パートナーが自分から送ったメッセージ**: `home.js deliver` → `sessions.js partnerSend`。ターンが動いていなければ `startTurn`（`origin: 'partner'`、いつもふつうのターン、許可のつまみはそのセッションのとおり）、動いていればキューの最後（`QUEUE_MAX` をかけない）。表示は `display.from: 'partner'`・`partner`（名前）・`files`（`{ name, path, size, kind }`）。パートナーに渡す言葉は、頭に「自分で送ったメッセージ」の 1 文（`contentFor`）。ターンの言語は GameMaster が覚えている画面の言語。通知は `finish` の `alert` のまま。モデルが使えないとき: `err.partner.off`・`err.partner.notReady`（`err.noKey` ではなく）。
 - **GameMaster のモデルにしない**: `sessions.js` の `create`（`kind: 'gm'`。モデルを書かず既定のモデルがパートナーのときも）と `patch`（GameMaster のセッションのモデルの変更）、`gm/host.js reset`（何も変える前）が 400 `err.gm.partnerModel` で断る。画面は GameMaster の NEW SESSION と、GameMaster を開いているときのモデルのメニューから外す（`web/js/newsession.js withoutPartners`）。
 - **テスト**: `CRUNCH_SERVER_LISTEN=127.0.0.1:<port>` で、Tailscale なしの入口を 1 つ（3939 と本体のポートは断る）。モックのサーバー（`CRUNCH_PROVIDER=mock`）と `CRUNCH_SERVER_TAILSCALE=off` は `tailscale` の CLI を呼ばない。偽のパートナーは `scripts/fixtures/fake-partner.mjs`、検査は `scripts/lib/crunch-server-checks.mjs`。
 
@@ -692,7 +696,8 @@ POST /v1/jobs/:id/completion         OpenAI の chat.completion（まとめて 1
 POST /v1/jobs/:id/fail               { message }
 POST /v1/jobs/:id/files              { name, mime, data (base64) } → 201 { path, name, bytes }（作業場所の partner/。20 MB、1 つの頼みで 10 個）
 GET  /v1/jobs/:id/images/<n>         32 MB を超える頼みの画像（そのときだけ image_url がこの道になる）
-POST /mcp                            crunch_next_request · crunch_send_text · crunch_call_tools · crunch_finish · crunch_send_file · crunch_job_status · crunch_fail
+POST /v1/messages                    { text?, files?: [{ name, mime?, data }] } → 202 { session, state: started | queued, files }（自分のセッションへ。ファイル 1 つ 20 MB、体 28 MB）
+POST /mcp                            crunch_next_request · crunch_send_text · crunch_call_tools · crunch_finish · crunch_send_file · crunch_job_status · crunch_fail · crunch_send_message
 ```
 
 - **頼み**: `{ job, kind: chat | complete, conversation（パートナーごとのハッシュ。セッションの id ではない）, step, created_at, new_from, reset, resume, request（OpenAI の chat.completions の要求: model・messages・tools・reasoning_effort・response_format）, limits }`。`new_from`: この会話で前に渡した `messages` の長さ（前の部分が同じときだけ。違えば 0 と `reset: true`）。

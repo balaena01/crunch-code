@@ -19,6 +19,30 @@ Use an AI partner that has its own machine (Muse and the like) as one of Crunch 
 
 A partner card's "here / away" and its number of waiting requests change on screen as soon as they change (no need to reload the page). A partner that has no open request waiting for work becomes "away" 1 minute after its last request.
 
+## The partner's session (a pinned tab)
+
+Adding a partner makes one session of its own.
+
+- It is named as the partner (for example "Muse"). A new name of the partner is the session's new name. The session's name alone cannot be changed.
+- Its tab sits right after GameMaster, at the front of the numbered tabs (mark `◈`). It has no ×, and it cannot be closed (archived) or deleted. SESSION SELECT shows "PINNED" for it.
+- Its model is that partner only. The model menu shows that partner only.
+- Its permission switch starts at **ASK**. You can change it as in any session.
+- It has no PARTY lever (as GameMaster). Turns you write and turns a partner's message starts are always normal turns. Start a RAID or a SWARM in another session.
+- Its work folder is `partners/<id>/` in the data folder. Before its first turn you can change it, as in any session.
+- What you write there is an ordinary turn (the model is that partner). You can still pick the partner in other sessions.
+- Taking the partner off makes the session an ordinary one, in the archive. Its LOG stays; delete it from SESSION SELECT if you no longer need it. Adding a partner with the same id again makes that session its pinned session again.
+
+## Messages the partner sends on its own
+
+Besides answering requests, the partner can send messages of its own.
+
+- A message goes to that partner's session (never to another session). The LOG shows "FROM Muse" instead of YOU.
+- A message starts a turn in that session. The model is that partner, and its tools follow the permission switch, the BOSS and the prohibitions as usual (in ASK, the BOSS asks before a write).
+- A message that comes while a turn runs waits in the queue (like "send for the next turn" while the AI works). When the turn ends, the waiting messages become the next turns, in order. The queue's limit of 3 does not apply to the partner's messages.
+- Pictures and files can come with it (20 MB each). They go into the `partner` folder of the session's scratch folder and show on the message's row: a picture shows itself, any other file gets SAVE (text files and PDFs also OPEN).
+- Notifications are as for any session (the phone at a turn's end, a failure or a BOSS; the mark on the tab and in the list).
+- There is no limit on how many messages a partner sends (the door's 240 requests a minute and the size limits stay).
+
 ## The doors
 
 | Door | Address | For |
@@ -63,8 +87,11 @@ A partner card's "here / away" and its number of waiting requests change on scre
 "What to write on the partner's side (example)" under the cards shows examples with your address.
 
 - **HTTP**: take a request with `GET /v1/jobs/next?wait=30` (it waits up to 30 seconds for one), send the answer in pieces with `POST /v1/jobs/<job>/events`, and end it with `POST /v1/jobs/<job>/done`. A whole OpenAI-style answer at once (`POST /v1/jobs/<job>/completion`) is taken too. Authentication: `Authorization: Bearer <token>`.
-- **MCP**: `<address>/mcp` (Streamable HTTP, the same header). The tools: `crunch_next_request`, `crunch_send_text`, `crunch_call_tools`, `crunch_finish`, `crunch_send_file`, `crunch_job_status`, `crunch_fail`. A partner that connects over MCP needs a job of its own that keeps calling `crunch_next_request` to wait for requests.
+- **Sending on its own (HTTP)**: `POST /v1/messages` with `{"text": "…", "files": [{"name": "notes.md", "mime": "text/markdown", "data": "<base64>"}]}` (`files` may be left out). The answer is `202 { session, state }` (`state`: `started` when a turn started, `queued` when it waits in the queue).
+- **MCP**: `<address>/mcp` (Streamable HTTP, the same header). The 8 tools: `crunch_next_request`, `crunch_send_text`, `crunch_call_tools`, `crunch_finish`, `crunch_send_file`, `crunch_job_status`, `crunch_fail`, `crunch_send_message` (sending on its own). A partner that connects over MCP needs a job of its own that keeps calling `crunch_next_request` to wait for requests.
 - A request is an OpenAI-compatible chat.completions request (`messages`, `tools`). The details are in the CrunchServer section of [docs/architecture.md](../../architecture.md) (Japanese).
+- **The worker's rule we recommend** (write it on the partner's side): besides Crunch Code's tools, use your own machine and tools (image generation and the like) freely. Send the pictures and files you make with your answer, as files (HTTP: `POST /v1/jobs/<job>/files`; MCP: `crunch_send_file`).
+  - Crunch Code also says the same at the end of each request's system message and in the MCP door's first words (`instructions` of `initialize`).
 
 ## Not yet
 

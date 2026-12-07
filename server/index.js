@@ -60,6 +60,7 @@ import { kernelSelection, readRelease, fetchKernel, Kernel } from './kernel/inde
 import { readKernelStats } from './kernel/stats.js';
 import { SwarmHost } from './swarm/host.js';
 import { CrunchServer } from './crunch-server/host.js';
+import { PartnerHomes } from './crunch-server/home.js';
 import { mcpRoute } from './swarm/mcp.js';
 import { GmHost } from './gm/host.js';
 import { userFolders } from './gm/tools.js';
@@ -295,6 +296,9 @@ const gm = new GmHost({
   restart: (o) => restarter.request(o),
 });
 store.gm = gm;
+// each CrunchServer partner's own session (server/crunch-server/home.js): made now for the partners that have none, and
+// where a partner's own messages go (POST /v1/messages); its turns start in the language GameMaster saw last
+crunchServer.setHome(new PartnerHomes({ store, registry: crunchServer.registry, lang: () => gm.lang() }));
 // the storage (server/storage.js, OPTIONS → DATA): the scratch of sessions not used for some days is deleted by itself,
 // the sizes on the screen, and a low free space told to every page and to GameMaster
 const storage = new Storage({ store, settings, gm, scratchRoot: SCRATCH_ROOT, dataDir: DATA_DIR, tell: (ev) => store.tell(ev) });

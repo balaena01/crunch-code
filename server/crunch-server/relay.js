@@ -13,18 +13,19 @@
 //   images: a request over LIMITS.jobBytes gets its pictures as links (GET /v1/jobs/:id/images/<n>), not inline
 //   files: what the partner sends (POST /v1/jobs/:id/files) goes into the session's scratch folder, partner/
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import { envOf } from '../env.js';
-import { openKindOf } from './files.js';
+import { saveFile, PARTNER_FOLDER } from './files.js';
 
 const secs = (name, d, min = 5) => Math.max(min, Number(envOf(name)) || d) * 1000;
 // CRUNCH_PARTNER_LEASE / CRUNCH_PARTNER_IDLE_TIMEOUT (seconds): shorter in the tests
 export const LEASE_MS = secs('PARTNER_LEASE', 120, 2);
 export const IDLE_MS = secs('PARTNER_IDLE_TIMEOUT', 600);
 export const LIMITS = { answerBytes: 2 * 1024 * 1024, argBytes: 4 * 1024 * 1024, jobBytes: 32 * 1024 * 1024, fileBytes: 20 * 1024 * 1024, filesPerJob: 10 };
-const IMAGE_MIME = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
 const KEEP_ENDED_MS = 10 * 60 * 1000; // an ended job answers 409 / 410 for this long, then job_unknown
+// what a partner is told first, at the end of the system message of its requests (server/agent.js) and in the MCP
+// door's instructions (mcp.js): the worker's rule recommended in docs/guide/crunch-server.md
+export const PARTNER_NOTE = "You work for this user through CrunchServer. Besides the tools in this request (Crunch Code runs them on the user's PC, as its permission settings say), you may freely use your own machine and your own tools (image generation and the like). Send the pictures and files you make with your answer, as files: over HTTP POST /v1/jobs/<job>/files, over MCP crunch_send_file.";
 const SEEN_MS = 60 * 1000; // "connected": a waiting GET now, or a request this recently
 
 // an error of the partner's request: its HTTP status and code (api.js answers { error: { code, message } })
@@ -255,20 +256,10 @@ export class Relay {
     const data = typeof body.data === 'string' ? Buffer.from(body.data, 'base64') : null;
     if (!data || !data.length) throw callError(400, 'bad_request', 'data (base64) is missing');
     if (data.length > LIMITS.fileBytes) throw callError(413, 'too_large', `a file is at most ${LIMITS.fileBytes} bytes`);
-    const mime = String(body.mime || 'application/octet-stream').toLowerCase().slice(0, 100);
-    let name = path.basename(String(body.name || '').replace(/\\/g, '/')).normalize('NFC').replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(0, 100);
-    if (!name || /^[._]+$/.test(name)) name = `file${IMAGE_MIME[mime] || '.bin'}`;
-    if (name.startsWith('.')) name = `_${name}`;
-    const dir = path.join(job.scratch, 'partner');
-    fs.mkdirSync(dir, { recursive: true });
-    const ext = path.extname(name);
-    const stem = name.slice(0, name.length - ext.length);
-    let file = path.join(dir, name);
-    for (let n = 2; fs.existsSync(file); n++) file = path.join(dir, `${stem}-${n}${ext}`);
-    fs.writeFileSync(file, data);
+    const f = saveFile(path.join(job.scratch, PARTNER_FOLDER), { name: body.name, mime: body.mime, data });
     job.files++;
-    job.onNote('file', { label: job.label, name: path.basename(file), kind: openKindOf(file), size: data.length >= 1024 * 1024 ? `${(data.length / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(data.length / 1024))} KB`, path: file });
-    return { path: file, name: path.basename(file), bytes: data.length };
+    job.onNote('file', { label: job.label, name: f.name, kind: f.kind, size: f.size, path: f.file });
+    return { path: f.file, name: f.name, bytes: data.length };
   }
 
   // the lease: any call about the job renews it; when it runs out the job goes back to the queue

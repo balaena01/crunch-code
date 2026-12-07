@@ -35,6 +35,59 @@ const rejected = async (p) => {
 
 export const crunchServerStats = { checks: 0, failed: 0 };
 
+// a phone for the notification check (as scripts/lib/gm-checks.mjs fakePhone): a push service on 127.0.0.1 (the test
+// server runs with CRUNCH_PUSH_ALLOW_LOCAL=1) with the device's own keys, so it reads what arrives (RFC 8291).
+// request(method, path, body) → { status, json }. → { got: [{ message }], close() }, or null when refused
+async function fakePhone(request) {
+  const crypto = await import('node:crypto');
+  const b64u = (buf) => Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const hmac = (k, d) => crypto.createHmac('sha256', k).update(d).digest();
+  const ua = crypto.createECDH('prime256v1');
+  const uaPublic = ua.generateKeys();
+  const authSecret = crypto.randomBytes(16);
+  const got = [];
+  const svc = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (x) => chunks.push(x));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      let message = null;
+      try {
+        const salt = body.subarray(0, 16);
+        const idlen = body[20];
+        const asPublic = body.subarray(21, 21 + idlen);
+        const ikm = hmac(hmac(authSecret, ua.computeSecret(asPublic)), Buffer.concat([Buffer.from('WebPush: info\0'), uaPublic, asPublic, Buffer.from([1])]));
+        const prk = hmac(salt, ikm);
+        const cek = hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: aes128gcm\0'), Buffer.from([1])])).subarray(0, 16);
+        const nonce = hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: nonce\0'), Buffer.from([1])])).subarray(0, 12);
+        const ct = body.subarray(21 + idlen);
+        const d = crypto.createDecipheriv('aes-128-gcm', cek, nonce);
+        d.setAuthTag(ct.subarray(ct.length - 16));
+        const plain = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()]);
+        message = JSON.parse(plain.subarray(0, plain.lastIndexOf(2)).toString('utf8'));
+      } catch (err) {
+        message = { error: err.message };
+      }
+      got.push({ at: Date.now(), message });
+      res.writeHead(201);
+      res.end();
+    });
+  });
+  await new Promise((r) => svc.listen(0, '127.0.0.1', r));
+  const sub = await request('POST', '/api/push/subscribe', { subscription: { endpoint: `http://127.0.0.1:${svc.address().port}/push/cs-phone`, keys: { p256dh: b64u(uaPublic), auth: b64u(authSecret) } }, label: 'crunchserver test phone' });
+  if (sub.status !== 201) {
+    svc.close();
+    return null;
+  }
+  return {
+    got,
+    close: async () => {
+      await request('DELETE', `/api/push/${sub.json.id}`);
+      svc.close();
+    },
+  };
+}
+
 // the relay's timers do not hold the process open (unref): this does, while the checks wait on them
 export async function crunchServerUnitChecks(args) {
   const hold = setInterval(() => {}, 1000);
@@ -518,7 +571,7 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
 
   let srv = null;
   try {
-    srv = await startServer({ root, world, port: PORT, keep, env: { CRUNCH_SERVER_LISTEN: `127.0.0.1:${DOOR}`, CRUNCH_PARTNER_LEASE: '3', CRUNCH_PARTNER_IDLE_TIMEOUT: '6', CRUNCH_KERNEL_FETCH: 'off' } });
+    srv = await startServer({ root, world, port: PORT, keep, env: { CRUNCH_SERVER_LISTEN: `127.0.0.1:${DOOR}`, CRUNCH_PARTNER_LEASE: '3', CRUNCH_PARTNER_IDLE_TIMEOUT: '6', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_PUSH_ALLOW_LOCAL: '1' } });
     const dataDir = path.join(world, 'data');
 
     // A. the page's routes: a partner with its token once, the models, the door open
@@ -536,6 +589,30 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     const dupe = await api('POST', '/api/crunch-server/partners', { id: 'muse', label: 'Again' });
     const badId = await api('POST', '/api/crunch-server/partners', { id: 'Bad Id!', label: 'x' });
     check(dupe.status === 409 && badId.status === 400 && /id/.test(badId.json.error), `a taken id: 409; a bad id: 400 (${dupe.status} ${badId.status})`);
+
+    // O. each partner's own session (server/crunch-server/home.js): made when the partner was added, named as the
+    //    partner, its model that partner, ASK, its folder <data>/partners/<id>; never archived or deleted, its title
+    //    and model fixed; a new name of the partner is its new title
+    const homes = async () => (await api('GET', '/api/sessions')).json.sessions.filter((s) => s.partner);
+    const homeOf = async (id) => (await homes()).find((s) => s.partner === id) || null;
+    const museHome = await homeOf('muse');
+    const otherHome = await homeOf('other');
+    check(museHome && otherHome && (await homes()).length === 2 && museHome.title === 'Muse' && otherHome.title === 'Other' && museHome.modelRef === 'crunchserver/muse' && museHome.permission === 'ask' && museHome.workspace === path.join(dataDir, 'partners', 'muse') && fs.existsSync(museHome.workspace), `adding a partner makes its own session, named as the partner (${J(museHome && { title: museHome.title, model: museHome.modelRef, perm: museHome.permission, ws: museHome.workspace })})`);
+    const hid = museHome ? museHome.id : 'none';
+    const noArchive = await api('PATCH', `/api/sessions/${hid}`, { archived: true });
+    const noDelete = await api('DELETE', `/api/sessions/${hid}`);
+    const noTitle = await api('PATCH', `/api/sessions/${hid}`, { title: 'Renamed' });
+    const noModel = await api('PATCH', `/api/sessions/${hid}`, { modelRef: 'mock/mock-agent' });
+    await api('PATCH', '/api/crunch-server/partners/muse', { label: 'Muse Two' });
+    const renamed = await homeOf('muse');
+    await api('PATCH', '/api/crunch-server/partners/muse', { label: 'Muse' });
+    const named = await homeOf('muse');
+    // no PARTY lever there (as GameMaster's): it reads off; turning it on is refused; an "off" form (what SESSION SETUP
+    // sends) changes nothing
+    const leverOn = await api('PATCH', `/api/sessions/${hid}`, { orch: { enabled: true, kind: 'raid', authority: 2 } });
+    const leverOff = await api('PATCH', `/api/sessions/${hid}`, { orch: { enabled: false }, permission: 'ask' });
+    check(museHome && museHome.orch.enabled === false && leverOn.status === 400 && /PARTY/.test((leverOn.json && leverOn.json.error) || '') && leverOff.status === 200 && leverOff.json.orch.enabled === false, `its session has no PARTY lever: turning it on is refused, an "off" form changes nothing (${leverOn.status} ${leverOff.status})`);
+    check(noArchive.status === 409 && noDelete.status === 409 && noTitle.status === 400 && noModel.status === 400 && renamed && renamed.id === hid && renamed.title === 'Muse Two' && named.title === 'Muse' && !named.archived && (await homes()).length === 2, `its session is never archived or deleted, its title and model are fixed; the partner's new name is its title (${noArchive.status} ${noDelete.status} ${noTitle.status} ${noModel.status} "${renamed && renamed.title}")`);
 
     // B. the door: tailnet only, the token, the device pin, only its own paths
     const noTok = await door('GET', '/v1/me');
@@ -615,6 +692,81 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     const t4 = await turn(sid, '[partner:tool write_file b.txt]', { during: async () => boss('deny') });
     check(!fs.existsSync(path.join(srv.ws, 'b.txt')) && /denied/i.test(t4.answer), `a refused write did not run, and the partner heard it (${JSON.stringify(t4.answer.slice(0, 90))})`);
 
+    // P. the partner's own messages (POST /v1/messages): to its own session only; a turn starts there (the session's
+    //    permission switch decides its tools), or it waits in the queue; the phone hears the turn's end as for any turn
+    const detail = async (id) => (await api('GET', `/api/sessions/${id}`)).json;
+    const ended = (id, n) => waitFor(async () => {
+      const x = await detail(id);
+      return x && x.turnsTotal >= n && !x.run ? x : null;
+    }, 60000, 250);
+    const said = (t) => (t.events || []).filter((e) => e.type === 'text.delta').map((e) => e.text).join('');
+    const bossAt = (id, decision) => waitFor(async () => {
+      const x = await detail(id);
+      const p = x && x.session.pending && x.session.pending.tool === 'write_file' ? x.session.pending : null;
+      if (p) await api('POST', '/api/approval', { id: p.id, decision });
+      return p;
+    }, 30000);
+    const phone = await fakePhone(api);
+    const send = (body, token = museToken, xff = '100.64.0.7') => door('POST', '/v1/messages', body, { token, xff });
+    // P1. a message starts a turn in the partner's own session; the LOG shows it as the partner's; the partner gets its
+    //     own words, said to be its own
+    const n0 = (await detail(hid)).turnsTotal;
+    const pm1 = await send({ text: 'hello there, I finished the draft' });
+    const d1 = await ended(hid, n0 + 1);
+    const r1 = d1 ? d1.turns[d1.turns.length - 1] : {};
+    check(pm1.status === 202 && pm1.json.state === 'started' && pm1.json.session.id === hid && pm1.json.session.title === 'Muse' && r1.origin === 'partner' && r1.display.from === 'partner' && r1.display.partner === 'Muse' && r1.display.text === 'hello there, I finished the draft' && /sent on your own/.test(said(r1)) && /hello there, I finished the draft/.test(said(r1)), `the partner's own message starts a turn in its session, shown as the partner's (${pm1.status} ${J(pm1.json)} ${J(said(r1).slice(0, 90))})`);
+    // P2. the notification of that turn's end, as for any turn
+    const pushed = phone ? await waitFor(async () => phone.got.find((g) => g.message && g.message.tag === `end-${hid}`) || null, 8000) : null;
+    check(phone && pushed && /Muse/.test(pushed.message.body || '') && pushed.message.url === `/#${hid}`, `the phone hears the end of that turn, as for any session (${phone ? J(phone.got.map((g) => g.message && g.message.tag)) : 'no phone'})`);
+    // P3. its tools follow the session's permission switch: ASK waits at the BOSS (refused here); EDIT writes at once
+    const pm2 = await send({ text: '[partner:tool write_file p1.txt]' });
+    const asked = await bossAt(hid, 'deny');
+    const d2 = await ended(hid, n0 + 2);
+    await api('PATCH', `/api/sessions/${hid}`, { permission: 'edit' });
+    const pm3 = await send({ text: '[partner:tool write_file p2.txt]' });
+    const d3 = await ended(hid, n0 + 3);
+    const p2 = path.join(dataDir, 'partners', 'muse', 'p2.txt');
+    check(pm2.status === 202 && asked && d2 && !fs.existsSync(path.join(dataDir, 'partners', 'muse', 'p1.txt')) && pm3.status === 202 && d3 && fs.existsSync(p2) && !d3.turns[d3.turns.length - 1].events.some((e) => e.type === 'approval.request'), `its tools follow the permission switch: ASK waited at the BOSS and was refused; EDIT wrote in its folder without asking (${!!asked} ${fs.existsSync(p2)})`);
+    await api('PATCH', `/api/sessions/${hid}`, { permission: 'ask' });
+    // P4. while a turn runs, the messages wait in the queue (past the queue's usual 3) and become the next turns
+    const s1 = await send({ text: '[partner:slow 3]' });
+    const queued = [];
+    for (const n of [1, 2, 3, 4]) queued.push(await send({ text: `queued message ${n}` }));
+    const q = (await detail(hid)).session.queue || [];
+    const d4 = await ended(hid, n0 + 8);
+    const last4 = d4 ? d4.turns.slice(-4) : [];
+    check(s1.json.state === 'started' && queued.every((r) => r.status === 202 && r.json.state === 'queued') && q.length === 4 && last4.length === 4 && last4.every((t, i) => t.origin === 'queue' && t.display.from === 'partner' && new RegExp(`queued message ${i + 1}`).test(said(t))), `while a turn runs, 4 messages wait in the queue and run in order (${J(queued.map((r) => r.json && r.json.state))} queue ${q.length})`);
+    // P5. files and pictures: in its session's scratch partner/ folder, on the message's LOG row, opened by the buttons
+    const PNG2 = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==';
+    const pm5 = await send({ text: 'two files for you', files: [{ name: 'shot.png', mime: 'image/png', data: PNG2 }, { name: 'notes.md', mime: 'text/markdown', data: Buffer.from('# notes\n').toString('base64') }] });
+    const d5 = await ended(hid, n0 + 9);
+    const r5 = d5 ? d5.turns[d5.turns.length - 1] : { display: {} };
+    const fl = r5.display.files || [];
+    const pic5 = fl.find((f) => f.kind === 'image');
+    const md5 = fl.find((f) => f.kind === 'text');
+    const picGet = pic5 ? await once(PORT, 'GET', `/api/sessions/${hid}/file?path=${encodeURIComponent(pic5.path)}`) : { status: 0 };
+    const mdGet = md5 ? await once(PORT, 'GET', `/api/sessions/${hid}/partner-file?path=${encodeURIComponent(md5.path)}`) : { status: 0 };
+    const empty = await send({ text: '  ' });
+    check(pm5.status === 202 && fl.length === 2 && pic5 && md5 && path.basename(path.dirname(md5.path)) === 'partner' && picGet.status === 200 && mdGet.status === 200 && mdGet.text === '# notes\n' && /Files you sent with it/.test(said(r5)) && empty.status === 400 && empty.json.error.code === 'bad_request', `a picture and a file ride with a message: in partner/, on its LOG row, opened by the buttons; an empty message: 400 (${fl.map((f) => f.name).join(',')} ${picGet.status} ${mdGet.status} ${empty.status})`);
+    // P6. another partner's message goes to that partner's own session, never to this one (a session in the body is
+    //     not read)
+    const on = (await detail(hid)).turnsTotal;
+    const other1 = await send({ text: 'hi from other', session: hid }, otherToken, '100.64.0.9');
+    await sleep(500);
+    const museAfter = (await detail(hid)).turnsTotal;
+    if (otherHome) {
+      await api('POST', `/api/sessions/${otherHome.id}/abort`, {});
+      await waitFor(async () => !(await detail(otherHome.id)).run, 10000);
+    }
+    check(other1.status === 202 && otherHome && other1.json.session.id === otherHome.id && other1.json.session.id !== hid && museAfter === on, `another partner's message reaches its own session only (${other1.status} ${other1.json && other1.json.session && other1.json.session.title})`);
+    // P7. a turn asked as a RAID there is a normal turn (no PARTY in a partner's own session)
+    const nr = (await detail(hid)).turnsTotal;
+    const asRaid = await api('POST', `/api/sessions/${hid}/turn`, { content: '[partner:once] as a raid?', display: { text: 'as a raid?' }, mode: 'orchestrate' });
+    const dr = await ended(hid, nr + 1);
+    const rr = dr ? dr.turns[dr.turns.length - 1] : {};
+    check(asRaid.status === 202 && rr.kind !== 'orch' && rr.kind !== 'swarm' && said(rr) === 'All at once.', `a turn asked as a RAID in its session is a normal turn (${asRaid.status} ${rr.kind || 'turn'} ${J(said(rr))})`);
+    if (phone) await phone.close();
+
     // E. a dropped connection: the job comes back and the partner goes on; the LOG says so
     const t5 = await turn(sid, '[partner:drop]');
     check(t5.answer === 'Before the drop. After the drop.' && t5.events.some((e) => e.type === 'notice' && e.key === 'srv.notice.partner.lost'), `after a dropped connection the partner went on from where it was (${JSON.stringify(t5.answer)})`);
@@ -652,6 +804,9 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     const jobId = got.json && got.json.job;
     const peek = await door('GET', `/v1/jobs/${jobId}`, undefined, { token: otherToken, xff: '100.64.0.9' });
     check(otherWait.status === 204 && got.status === 200 && peek.status === 404 && /^c[0-9a-f]{12}$/.test(got.json.conversation) && got.json.conversation !== sid, `another partner gets no job and cannot see this one (${otherWait.status} ${peek.status}); the job's conversation mark is not the session id`);
+    // the worker's rule at the end of the request's system message (relay.js PARTNER_NOTE)
+    const sysMsg = ((got.json && got.json.request && got.json.request.messages) || [])[0] || {};
+    check(sysMsg.role === 'system' && /your own machine and your own tools \(image generation/.test(String(sysMsg.content)) && /POST \/v1\/jobs\/<job>\/files, over MCP crunch_send_file/.test(String(sysMsg.content)), `the request's system message ends with the worker's rule (own machine and tools; files by /files or crunch_send_file)`);
     // the picture the user attached reaches a partner that takes images, inline
     const lastUser = got.json.request.messages.filter((m) => m.role === 'user').pop();
     const sentPic = Array.isArray(lastUser.content) && lastUser.content.find((p) => p.type === 'image_url');
@@ -685,6 +840,23 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     const del = await api('DELETE', '/api/crunch-server/partners/other');
     const after = (await api('GET', '/api/models')).json.models.map((m) => m.ref);
     check(del.status === 200 && !after.includes('crunchserver/other') && after.includes('crunchserver/muse'), 'a partner taken off leaves the model list');
+    // its own session becomes an ordinary archived one (its LOG stays, it may be deleted); the same id added again
+    // gets that session back
+    const offHome = otherHome ? (await detail(otherHome.id)).session : null;
+    // (an ordinary session meanwhile: its PARTY lever may be turned on, and stays saved when it is pinned again)
+    const leverSaved = offHome ? await api('PATCH', `/api/sessions/${otherHome.id}`, { orch: { enabled: true, kind: 'raid', authority: 2 } }) : { status: 0 };
+    const again = await api('POST', '/api/crunch-server/partners', { id: 'other', label: 'Other' });
+    tokens.push(again.json && again.json.token);
+    const backHome = await homeOf('other');
+    check(offHome && !offHome.partner && offHome.archived && offHome.turns >= 1 && backHome && backHome.id === otherHome.id && !backHome.archived && backHome.partner === 'other' && (await homes()).length === 2, `a partner taken off leaves its session as an ordinary archived one; added again, the same session comes back (${J(offHome && { partner: offHome.partner, archived: offHome.archived })} ${backHome && backHome.id === (otherHome && otherHome.id)})`);
+    // a lever saved ON before is off there now, and a turn is a normal one (it waits for the partner: stopped here)
+    const tb = backHome ? await api('POST', `/api/sessions/${backHome.id}/turn`, { content: 'a turn with the old lever', display: { text: 'a turn with the old lever' } }) : { status: 0 };
+    const runB = backHome ? (await detail(backHome.id)).run : null;
+    if (backHome) {
+      await api('POST', `/api/sessions/${backHome.id}/abort`, {});
+      await waitFor(async () => !(await detail(backHome.id)).run, 10000);
+    }
+    check(leverSaved.status === 200 && leverSaved.json.orch.enabled === true && backHome && backHome.orch.enabled === false && tb.status === 202 && runB && runB.kind === 'turn', `a PARTY lever saved ON before reads off once it is a partner's session again, and its turn is a normal one (${leverSaved.status} ${backHome && J(backHome.orch.enabled)} ${runB && runB.kind})`);
 
     // N. OPTIONS → MODELS is drawn from /api/events (it reads no more by itself): a partner's change comes as
     //    { type: 'crunchserver', view }
@@ -724,7 +896,7 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     const mInit = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'check', version: '1' } });
     const mList = await rpc('tools/list', {});
     const names = ((mList.json && mList.json.result && mList.json.result.tools) || []).map((x) => x.name);
-    check(mGet.status === 405 && mNo.status === 401 && mInit.json.result.serverInfo.name === 'crunch-server' && names.length === 7 && names.includes('crunch_next_request') && names.includes('crunch_call_tools'), `the MCP door: POST only, the token, 7 tools (${mGet.status} ${mNo.status} ${names.join(',')})`);
+    check(mGet.status === 405 && mNo.status === 401 && mInit.json.result.serverInfo.name === 'crunch-server' && names.length === 8 && names.includes('crunch_next_request') && names.includes('crunch_call_tools') && names.includes('crunch_send_message') && /your own machine and your own tools/.test(String(mInit.json.result.instructions || '')), `the MCP door: POST only, the token, 8 tools, the worker's rule in its instructions (${mGet.status} ${mNo.status} ${names.join(',')})`);
     startPartner(mt, ['--mcp']);
     const m1 = await turn(sid, '[partner:text] over mcp');
     const m2 = await turn(sid, '[partner:tool write_file m.txt]', { during: async () => boss('allow') });
@@ -734,6 +906,13 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     const m4 = await turn(sid, [{ type: 'text', text: 'look at this' }, { type: 'image_url', image_url: { url: `data:image/png;base64,${PNG}` }, _name: 'red.png' }]);
     check(m1.answer === 'Uno, dos, tres.' && /^MCP calls write_file\. Done over MCP: /.test(m2.answer) && mText === 'written over MCP\n', `turns over MCP: text in pieces, a tool through the BOSS (${JSON.stringify(m1.answer)} ${JSON.stringify(m2.answer.slice(0, 60))})`);
     check(mPic && fs.existsSync(mPic) && /look at this/.test(m4.answer) && /\+1 picture/.test(m4.answer), `over MCP: a picture to the user, and the user's picture to the partner as an image content (${path.basename(mPic)} ${JSON.stringify(m4.answer.slice(-40))})`);
+    // over MCP, a message of its own (crunch_send_message) with a file: its session starts a turn, the partner answers it
+    const mn = (await detail(hid)).turnsTotal;
+    const mSend = await rpc('tools/call', { name: 'crunch_send_message', arguments: { text: '[partner:text] my own, over mcp', files: [{ name: 'mcp-note.txt', mime: 'text/plain', data_base64: Buffer.from('over mcp\n').toString('base64') }] } });
+    const mSaid = (((mSend.json && mSend.json.result && mSend.json.result.content) || [])[0] || {}).text || '';
+    const mDone = await ended(hid, mn + 1);
+    const mRec = mDone ? mDone.turns[mDone.turns.length - 1] : { display: {} };
+    check(/Sent to your session "Muse"/.test(mSaid) && mRec.origin === 'partner' && mRec.display.from === 'partner' && (mRec.display.files || []).some((f) => f.name === 'mcp-note.txt') && said(mRec) === 'Uno, dos, tres.', `over MCP, crunch_send_message starts a turn in its session with the file (${JSON.stringify(mSaid.slice(0, 80))} ${JSON.stringify(said(mRec))})`);
     await stopPartner();
 
     // M. GameMaster's own model is never a partner at first: its start (named, or the default model when that is a
@@ -749,6 +928,23 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     const gmNow = gmId ? (await api('GET', `/api/sessions/${gmId}`)).json : null;
     const plainS = await api('PATCH', `/api/sessions/${sid}`, { modelRef: 'crunchserver/muse' });
     check(gmBad.status === 400 && /partner/i.test((gmBad.json && gmBad.json.error) || '') && gmDefault.status === 400 && gmOk.status === 201 && gmPatch.status === 400 && gmReset.status === 400 && gmNow && gmNow.session.modelRef === mockRef && plainS.status === 200, `GameMaster refuses a partner as its model (start ${gmBad.status}, default ${gmDefault.status}, change ${gmPatch.status}, reset ${gmReset.status}); a plain session takes one (${plainS.status})`);
+    // GameMaster's session_send to a partner's own session (gm/mock.js [gm-party]): a party is refused before anything
+    // is asked; party "off" is a normal turn there; its title stays the partner's name
+    const turnBy = (id, text) => waitFor(async () => ((await detail(id)) || { turns: [] }).turns.find((t) => t.display && t.display.text === text) || null, 30000, 300);
+    if (gmId) {
+      await api('POST', `/api/sessions/${gmId}/turn`, { content: `[gm-party] on=${museHome.seq} mode=draft task="look at this" title="Renamed by gm"`, display: { text: 'party to the partner' } });
+      const gt1 = await turnBy(gmId, 'party to the partner');
+      await waitFor(async () => !(await detail(gmId)).run, 20000);
+      const hn = (await detail(hid)).turnsTotal;
+      await api('POST', `/api/sessions/${gmId}/turn`, { content: `[gm-party] on=${museHome.seq} mode=off task="a normal one" title="Renamed by gm"`, display: { text: 'off to the partner' } });
+      const gt2 = await turnBy(gmId, 'off to the partner');
+      const homeRun = await waitFor(async () => (await detail(hid)).run || null, 10000);
+      const homeTitle = (await detail(hid)).session.title;
+      await api('POST', `/api/sessions/${hid}/abort`, {});
+      await waitFor(async () => !(await detail(hid)).run, 10000);
+      const said1 = gt1 ? said(gt1) : '';
+      check(gt1 && new RegExp(`session_send: refused \\| #${museHome.seq} is the CrunchServer partner Muse's own session: it has no PARTY`).test(said1) && !gt1.events.some((e) => e.type === 'approval.request') && gt2 && /session_send: ok/.test(said(gt2)) && homeRun && homeRun.kind === 'turn' && homeTitle === 'Muse' && (await detail(hid)).turnsTotal >= hn, `GameMaster's session_send: a party for a partner's session is refused before asking; "off" is a normal turn there; its title stays (${J(said1.slice(said1.indexOf('session_send'), said1.indexOf('session_send') + 140))} ${homeRun && homeRun.kind} "${homeTitle}")`);
+    } else check(false, 'GameMaster did not start: its session_send could not be checked');
 
     // K. no token in any file of the data folder, nor in the diagnostics
     const diag = (await api('GET', '/api/diagnostics')).json.text || '';

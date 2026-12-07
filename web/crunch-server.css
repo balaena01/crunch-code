@@ -1,4 +1,4 @@
-/* OPTIONS → MODELS → CrunchServer (web/js/crunch-server.js): the doors, the partners' cards, the token box. The cards
+/* CrunchServer on the page. OPTIONS → MODELS → CrunchServer (web/js/crunch-server.js): the doors, the partners' cards, the token box. The cards
    use the provider cards' look (.pv in style.css); here only what differs: the controls wrap instead of squeezing */
 .cs-box { margin-bottom: 8px; }
 .cs-state.ok { border-left-color: var(--mint); color: var(--mint); }
@@ -29,3 +29,21 @@
 .notice.partner-file .pf-text { flex: 1 1 220px; min-width: 0; }
 .notice.partner-file .pf-acts { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .notice.partner-file .pf-acts .chip { text-decoration: none; white-space: nowrap; }
+
+/* a partner's own session (web/js/sessions.js: meta.partner): pinned at the front of the tabs, no ×, "PINNED" in
+   SESSION SELECT instead of the rename and archive buttons */
+.stab.stab-partner .stab-x { display: none; }
+.stab.stab-partner .stab-sigil { border-style: double; border-width: 3px; }
+.sw-pinned { font: 10px var(--mono); color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; white-space: nowrap; }
+
+/* a partner's own message in the LOG (web/js/transcript.js addUser from 'partner'): its name instead of YOU, its files
+   under the words (a picture shows itself; any other file has SAVE, a text file or a PDF also OPEN) */
+.msg.user.from-partner { border-left-style: double; }
+.msg.user.from-partner .who { background: var(--cyan); color: var(--on); }
+.pf-files { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.pf-file { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font: 11px var(--mono); overflow-wrap: anywhere; }
+.pf-file .pf-icon { display: inline-flex; flex: 0 0 auto; }
+.pf-file .pf-icon svg { width: 12px; height: 12px; }
+.pf-file .pf-text { flex: 1 1 200px; min-width: 0; }
+.pf-file .pf-acts { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.pf-file .pf-acts .chip { text-decoration: none; white-space: nowrap; }

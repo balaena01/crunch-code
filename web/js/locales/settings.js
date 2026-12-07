@@ -271,6 +271,8 @@ export default {
     'opt.cs.howto': 'パートナーの側に書く設定の例',
     'opt.cs.howto.http': 'HTTP: 頼みを取りに来て（長く待つ GET）、答えを少しずつ返します。',
     'opt.cs.howto.mcp': 'MCP: つなぎ先と見出し。MCP でつなぐパートナーは、crunch_next_request を何度も呼んで頼みを待つ仕事を、自分の側に置く必要があります。',
+    'opt.cs.howto.send': '自分から送る: パートナーのメッセージは、そのパートナーのセッションに届き、ターンが始まります（動いている間はキューに入る）。ファイルは base64 で添えます（1 つ 20 MB まで）。MCP では crunch_send_message。',
+    'opt.cs.howto.rules': '勧めるワーカーの決まり（パートナーの側に書く）: Crunch Code の道具に加えて、自分のマシンや道具（画像生成など）も自由に使ってよい。作った画像やファイルは、答えにファイルとして付けて送る（HTTP は POST /v1/jobs/<job>/files、MCP は crunch_send_file）。Crunch Code も、頼みの system の文の最後に同じことを書いて渡します。',
     'opt.cs.modelHere': '来ています',
     'opt.cs.modelAway': '来ていません',
 
@@ -793,6 +795,8 @@ export default {
     'opt.cs.howto': 'What to write on the partner\'s side (example)',
     'opt.cs.howto.http': 'HTTP: come for the work (a long-waiting GET) and send the answer back in pieces.',
     'opt.cs.howto.mcp': 'MCP: the address and the header. A partner that connects over MCP needs a job of its own that keeps calling crunch_next_request to wait for requests.',
+    'opt.cs.howto.send': "Sending on its own: the partner's message goes to its own session and starts a turn (it waits in the queue while a turn runs). Files go with it in base64 (20 MB each). Over MCP: crunch_send_message.",
+    'opt.cs.howto.rules': "The worker's rule we recommend (write it on the partner's side): besides Crunch Code's tools, use your own machine and tools (image generation and the like) freely. Send the pictures and files you make with your answer, as files (HTTP: POST /v1/jobs/<job>/files; MCP: crunch_send_file). Crunch Code also says the same at the end of each request's system message.",
     'opt.cs.modelHere': 'here',
     'opt.cs.modelAway': 'away',
 

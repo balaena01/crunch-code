@@ -60,8 +60,13 @@ const el = (tag, cls, text) => {
   return e;
 };
 
+// a session with no PARTY lever: GameMaster's, and a CrunchServer partner's own session (meta.partner). Their turns are
+// always normal ones (server/sessions.js orchOf)
+export const noParty = (s) => !!s && (s.kind === 'gm' || !!s.partner);
+
 // 0 = off, 1..3 = the RAID's authority in effect for this session (null → the global default), 4 = the Swarm
 export function orchLevel(session, config) {
+  if (noParty(session)) return 0;
   const o = session && session.orch;
   if (!o || !o.enabled) return 0;
   if (o.kind === 'swarm') return SWARM.id;

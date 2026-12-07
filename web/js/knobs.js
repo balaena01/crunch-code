@@ -11,7 +11,7 @@ import { api } from './api.js';
 import { quest } from './quest-log.js';
 import { toast } from './toast.js';
 import { permOf } from './permission.js';
-import { orchLevel, orchPatch } from './orch.js';
+import { orchLevel, orchPatch, noParty } from './orch.js';
 import { updateOrchChip, pickOrch } from './party-ui.js';
 import { focusId, orchConfig, leverTurn, setLeverTurn } from './app-state.js';
 
@@ -107,7 +107,7 @@ export function turnKnob(dir) {
 }
 export function turnLever(dir) {
   const s = hub.get(focusId);
-  if (!s) return;
+  if (!s || noParty(s)) return; // (GameMaster and a partner's own session have no lever: orch.js noParty)
   const cur = leverTurn ? leverTurn.level : orchLevel(s, orchConfig);
   // five notches: OFF · Ⅰ · Ⅱ · Ⅲ · SWARM
   const level = (cur + dir + 5) % 5;
