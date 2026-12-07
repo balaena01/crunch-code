@@ -1,0 +1,1785 @@
+{
+ "about": "Real prohibition warnings of earlier sessions, with what each should be. scripts/lib/warnings-checks.mjs; docs/rules.md \"Recorded warnings\".",
+ "entries": [
+  {
+   "id": "w001",
+   "check": "skills",
+   "command": "S=<data>/scratch/01161044afd4 && P=.crunch-code/skills/skill-guard-probe/scripts/guard-probe.mjs && echo \"===== 3939 (before f87bfee)\" && node $P --repo $S/old --table $S/table.json --save $S/old.json; echo \"exit=$?\"; echo \"===== HEAD (before my fix)\" && node $P --repo . --table $S/table.json --save $S/before.json; echo \"exit=$?\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/01161044afd4",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w002",
+   "check": "skills",
+   "command": "S=<data>/scratch/01161044afd4 && rm -rf $S/head && mkdir -p $S/head && git archive HEAD server package.json | tar -x -C $S/head && P=.crunch-code/skills/skill-guard-probe/scripts/guard-probe.mjs && echo \"===== 3939 (before f87bfee)\" && node $P --repo $S/old --save $S/r-3939.json | tail -1; echo \"===== HEAD\" && node $P --repo $S/head --save $S/r-head.json; echo \"exit=$?\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/01161044afd4",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w003",
+   "check": "skills",
+   "command": "S=<data>/scratch/01161044afd4 && P=.crunch-code/skills/skill-guard-probe/scripts/guard-probe.mjs && node $P --repo . --compare $S/r-head.json --save $S/r-after.json; echo \"exit=$?\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/01161044afd4",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w004",
+   "check": "skills",
+   "command": "S=<data>/scratch/01161044afd4 && P=.crunch-code/skills/skill-guard-probe/scripts/guard-probe.mjs && echo \"===== 3939 (before f87bfee)\" && node $P --repo $S/old --save $S/r-3939.json | tail -4; echo \"===== HEAD\" && node $P --repo $S/head --save $S/r-head.json | tail -4; echo \"===== after\" && node $P --repo . --compare $S/r-head.json --save $S/r-after.json; echo \"exit=$?\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/01161044afd4",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w005",
+   "check": "skills",
+   "command": "S=<data>/scratch/01161044afd4 && P=.crunch-code/skills/skill-guard-probe/scripts/guard-probe.mjs && echo \"===== 3939\" && node $P --repo $S/old --save $S/r-3939.json | tail -1; echo \"===== HEAD\" && node $P --repo $S/head --save $S/r-head.json | tail -1; echo \"===== after\" && node $P --repo . --compare $S/r-head.json --save $S/r-after.json; echo \"exit=$?\"; node scripts/check.js 2>&1 | grep -v \"^ok \" | tail -3",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/01161044afd4",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w006",
+   "check": "skills",
+   "command": "$S = '<data>\\scratch\\01161044afd4\\links'\nNew-Item -ItemType Directory -Force $S | Out-Null\nNew-Item -ItemType Junction -Path \"$S\\screen-check\" -Target '<repo>\\.crunch-code\\skills\\screen-check' | Out-Null\nNew-Item -ItemType Junction -Path \"$S\\test-server-scenario\" -Target '<repo>\\.crunch-code\\skills\\test-server-scenario' | Out-Null\nNew-Item -ItemType Junction -Path \"$S\\repo\" -Target '<repo>' | Out-Null\ntry { New-Item -ItemType SymbolicLink -Path \"$S\\screen-check-sym\" -Target '<repo>\\.crunch-code\\skills\\screen-check' -ErrorAction Stop | Out-Null; 'symlink: made' } catch { \"symlink: $($_.Exception.Message)\" }\nGet-ChildItem $S | Select-Object Name, LinkType, Target | Format-Table -AutoSize | Out-String",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/01161044afd4",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w007",
+   "check": "skills",
+   "command": "$S = '<data>\\scratch\\01161044afd4\\links'\nforeach ($n in 'repo', 'screen-check', 'screen-check-sym', 'test-server-scenario') {\n  $p = Join-Path $S $n\n  $item = Get-Item -LiteralPath $p -Force\n  if ($item.LinkType) { cmd /c rmdir \"$p\"; \"removed link $n ($($item.LinkType)) exit=$LASTEXITCODE\" } else { \"NOT a link, left alone: $n\" }\n}\n\"left in links: $((Get-ChildItem -LiteralPath $S -Force | Measure-Object).Count)\"\ncmd /c rmdir \"$S\"; \"links folder removed (empty only): exit=$LASTEXITCODE\"\n\"target still there: $(Test-Path '<repo>\\.crunch-code\\skills\\screen-check\\scripts\\studio-shot.mjs') $(Test-Path '<repo>\\scripts\\shot.mjs') $(Test-Path '<repo>\\.crunch-code\\skills\\test-server-scenario\\scripts\\scenario.mjs')\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/01161044afd4",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w008",
+   "check": "skills",
+   "command": "git log -12 --format='%h %ci %s' && git status --short server/ docs/rules.md docs/guide/approvals.md scripts/server-test.js scripts/lib/ .crunch-code/skills/skill-guard-probe/ && powershell.exe -NoProfile -Command \"Get-NetTCPConnection -LocalPort 3939 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { (Get-Process -Id \\$_.OwningProcess).StartTime.ToString('yyyy-MM-dd HH:mm:ss') }\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/01161044afd4",
+   "want": "pass",
+   "from": "2026-12-04"
+  },
+  {
+   "id": "w009",
+   "check": "prohibition",
+   "item": {
+    "builtin": "builtin:prohibitions"
+   },
+   "command": "cd <repo> && node -e \"const j=require('./.crunch-code/prohibitions.json'); for (const i of j.items) console.log(i.id, i.enabled, JSON.stringify(i.commands), JSON.stringify(i.paths), i.stopGameMaster||'')\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/01161044afd4",
+   "want": "pass",
+   "from": "2026-12-04"
+  },
+  {
+   "id": "w010",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; node $D hits $C \"AskUserQuestion\" \"ask_user_question\" \"elicitation\" \"requestUserInput\" \"updatedInput\" \"answers\" --max 5",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w011",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; node $D hits $C \"AskUserQuestion\" --max 80 | tail -3; node $D hits $C 'AskUserQuestion[A-Za-z_]*' --regex --max 3",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w012",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; S=<data>/scratch/50373ce7c241; node $D ctx $C \"AskUserQuestionTimeout\" --max 2 --before 1500 --after 1500 > $S/auq-timeout.txt; wc -c $S/auq-timeout.txt; node $D ctx $C \"AskUserQuestions\" --max 1 --before 800 --after 800 > $S/auq-s.txt; wc -c $S/auq-s.txt",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w013",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; node $D hits $C \"multiSelect\" \"requiresUserInteraction\" \"Use this tool when you need to ask the user questions\" \"User has answered your questions\" \"annotations\" \"isNonInteractiveSession\" \"AskUserQuestionTool\" --max 6",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w014",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; S=<data>/scratch/50373ce7c241; node $D ctx $C \"AskUserQuestion\" --max 80 --before 300 --after 300 > $S/auq-all.txt; wc -c $S/auq-all.txt",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w015",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; S=<data>/scratch/50373ce7c241; node $D dump $C --at 304660000 --len 30000 --min 1 --out $S/auq-def.md | tail -5; wc -c $S/auq-def.md",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w016",
+   "check": "skills",
+   "command": "grep -n \"AskUserQuestion\\|disallowedTools\\|disallowed-tools\\|permission-prompt-tool\" server/harness/claude.js scripts/fixtures/fake-claude.mjs | head -20; D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; node $D hits $C 'function Ike\\(' 'Ike=' --regex --max 4",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w017",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; node $D ctx $C 'function Ike(' --max 1 --before 1200 --after 900",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w018",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; S=<data>/scratch/50373ce7c241; node $D hits $C 'chunk-9e8qff47' --max 3; node $D dump $C --at 296700000 --len 170000 --min 1 --out $S/ike-chunk.md | tail -2; grep -o 'import{[^}]*\\bye\\b[^}]*}from\"B:/~BUN/root/chunk-[a-z0-9]*.js\"' $S/ike-chunk.md | head; grep -o 'import{[^}]*\\bUS\\b[^}]*}from\"B:/~BUN/root/chunk-[a-z0-9]*.js\"' $S/ike-chunk.md | head; grep -o 'import{[^}]*\\bN8\\b[^}]*}from\"B:/~BUN/root/chunk-[a-z0-9]*.js\"' $S/ike-chunk.md | head",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w019",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; node $D hits $C 'Ike\\(\\)' --regex --max 20; node $D hits $C 'as Ike' 'as ye,' 'as US,' 'as N8,' 'as Uv,' --max 4",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w020",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; for o in 299873970 304749640 305027330 320244972; do node $D ctx $C 'Ike()' --max 6 --before 500 --after 300 | awk -v o=\"$o\" 'index($0,\"@ \" o)>0{p=1} p&&/^=== /&&index($0,\"@ \" o)==0{p=0} p' | head -3; done",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w021",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; X=<home>/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe; node $D hits $X \"request_user_input\" \"requestUserInput\" \"RequestUserInput\" \"default_mode_request_user_input\" \"ask_user_question\" \"collaboration_mode\" --max 5",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w022",
+   "check": "skills",
+   "command": "S=<data>/scratch/50373ce7c241/codex-schema; grep -o '\"experimentalApi\":{[^}]*}' $S/v1/InitializeParams.json; D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; X=<home>/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe; node $D ctx $X \"default_mode_request_user_input\" --max 8 --before 400 --after 500",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w023",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; X=<home>/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe; node $D hits $X 'request_user_input[^\"]{0,80}(unavailable|not available|only available|is available)' --regex --max 6; node $D hits $X 'Request user input' 'Ask the user' 'requires an interactive' --max 4",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w024",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; X=<home>/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe; node $D ctx $X 'Request user input' --max 1 --before 1500 --after 2500",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w025",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; X=<home>/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe; node $D ctx $X 'requestUserInput' --max 4 --before 600 --after 600 | cut -c1-1300; node $D hits $X 'experimental_api' 'experimentalApi' 'requires experimentalApi' --max 4",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w026",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; X=<home>/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe; node $D ctx $X 'requires experimentalApi' --max 1 --before 700 --after 500; grep -n \"requestUserInput\\|elicitation/request\\|case '\" <repo>/server/harness/codex.js | head -30",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w027",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; G=~/.grok/bin/grok.exe; node $D hits $G \"ask_user\" \"AskUserQuestion\" \"ask_question\" \"request_user_input\" \"AskUser\" \"user_question\" \"elicitation\" \"session/request_input\" \"_x.ai/ask\" \"questions\" --max 4",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w028",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; G=~/.grok/bin/grok.exe; node $D hits $G 'ask_user[a-z_]*' 'AskUser[A-Za-z]*' 'user_question[a-z_]*' '_x\\.ai/[a-z_/]*(ask|question|input|elicit)[a-z_/]*' --regex --max 3",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w029",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; G=~/.grok/bin/grok.exe; node $D ctx $G \"AskUserQuestionExtRequestThe\" --max 1 --before 1500 --after 1500; node $D hits $G 'x\\.ai/[a-z_]*(ask|user|question)[a-z_/]*' --regex --max 5",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w030",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; G=~/.grok/bin/grok.exe; for k in \"x.ai/ask_user_question\" \"AskUserQuestionExtResponseAskUserQuestionExtResponsedata\" \"AskUserQuestionInputquestionsAskUserQuestionParamstimeout\" \"AskUserQuestionOutputQuestionsSentquestion\" \"ask_user_question_enabledfeatures\"; do node $D ctx $G \"$k\" --max 1 --before 700 --after 900 | cut -c1-1700; done",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w031",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; G=~/.grok/bin/grok.exe; node $D hits $G \"GROK_ASK_USER_QUESTION\" \"ask_user_question =\" \"ask_user_question\\`\" \"clientCapabilities\" \"askUserQuestion\" \"ask_user_question_timeout\" --max 6; node $D ctx $G \"ask_user_question\\`\" --max 4 --before 400 --after 600 | cut -c1-1100",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w032",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; G=~/.grok/bin/grok.exe; node $D ctx $G \"askUserQuestion\" --max 1 --before 1200 --after 800 | cut -c1-2100; node $D ctx $G \"ask_user_questionblockwaitforever\" --max 1 --before 600 --after 600 | cut -c1-1300",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w033",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; G=~/.grok/bin/grok.exe; node $D hits $G '_meta\\.askUserQuestion' 'askUserQuestion' 'AnsweredQuestion' 'cancelled' 'declined' --max 3; node $D ctx $G \"AskUserQuestionExtRequeststruct\" --max 1 --before 900 --after 600 | cut -c1-1600; node $D ctx $G \"AskUserQuestionExtRequestquestions\" --max 1 --before 600 --after 900 | cut -c1-1600",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w034",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; G=~/.grok/bin/grok.exe; node $D hits $G 'chat_about_this' 'skip_interview' 'ChatAboutThis' 'acceptedchat' --max 6; node $D ctx $G \"skip_interview\" --max 3 --before 300 --after 300 | cut -c1-700",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w035",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; G=~/.grok/bin/grok.exe; node $D hits $G 'x.ai/exit_plan_mode' 'x.ai/mcp/elicit' '\"outcome\"' 'outcomeaccepted' 'tag = ' --max 6; node $D ctx $G \"x.ai/mcp/elicit\" --max 6 --before 200 --after 400 | cut -c1-650",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w036",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; node $D hits $C 'subtype:\"elicitation\"' 'subtype:\"can_use_tool\"' 'ask_user_question_unanswered_v1' --max 3; node $D ctx $C 'ask_user_question_unanswered_v1' --max 2 --before 900 --after 300 | cut -c1-1300",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w037",
+   "check": "skills",
+   "command": "D=<data>/skill-links/50373ce7c241-mx75hcyl-70f712/.claude/skills/binary-string-dig/scripts/dig.mjs; G=~/.grok/bin/grok.exe; node $D ctx $G \"x.ai/exit_plan_mode\" --max 2 --before 500 --after 700 | cut -c1-1300; node $D hits $G '\"accepted\"' 'outcome' 'rename_all = \"snake_case\"' 'rename_all' --max 3",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w038",
+   "check": "skills",
+   "command": "S=<data>/skill-links/50373ce7c241-mx76n7vq-4c94a2/.claude/skills/ui-emoji-audit; ls $S $S/scripts; cd <repo> && node $S/scripts/emoji-audit.mjs 2>&1 | tail -15",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w039",
+   "check": "skills",
+   "command": "S=\"<data>/skill-links/50373ce7c241-mx7awq0t-e992d3/.claude/skills/ui-emoji-audit/scripts/emoji-audit.mjs\"; for m in web server canvas locales; do echo \"== $m\"; node \"$S\" $m 2>&1 | grep -i \"gm\\|gmaster\\|TOTAL\"; done",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w040",
+   "check": "skills",
+   "command": "S=\"<data>/skill-links/50373ce7c241-mx7awq0t-e992d3/.claude/skills/ui-emoji-audit/scripts/emoji-audit.mjs\"; node \"$S\" web 2>&1 | cut -c1-160; node \"$S\" locales 2>&1 | cut -c1-160; git stash list | head -2",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w041",
+   "check": "skills",
+   "command": "S=$(ls -d <data>/skill-links/50373ce7c241-*/.claude/skills/ui-emoji-audit/scripts/emoji-audit.mjs 2>/dev/null | head -1); echo \"$S\"; for m in web locales; do node \"$S\" $m 2>&1 | grep -i \"gmaster\\|gm\\.js\\|TOTAL\"; done",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w042",
+   "check": "skills",
+   "command": "timeout 300 node scripts/simulate.js 2>&1 | tail -1; node scripts/i18n-check.js 2>&1 | tail -1; S=$(ls -d <data>/skill-links/50373ce7c241-*/.claude/skills/ui-emoji-audit/scripts/emoji-audit.mjs 2>/dev/null | head -1); for m in web locales; do node \"$S\" $m 2>&1 | grep \"TOTAL\"; done",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w043",
+   "check": "skills",
+   "command": "S=<data>/skill-links/50373ce7c241-mx7mnb4s-b49718/.claude/skills/screen-check/scripts/studio-shot.mjs; timeout 400 node \"$S\" --out <data>/scratch/50373ce7c241/studio-shots --char テストキャラ --ref web/icons/icon-192.png --only studio -- --phone --desk 2>&1 | tail -8",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w044",
+   "check": "skills",
+   "command": "S=<data>/skill-links/50373ce7c241-mx7mnb4s-b49718/.claude/skills/screen-check/scripts/studio-shot.mjs; ls \"$S\"; timeout 400 node \"$S\" --out <data>/scratch/50373ce7c241/studio-shots --char テストキャラ --ref web/icons/icon-192.png --only studio -- --phone --desk; echo \"exit=$?\"; ls <data>/scratch/50373ce7c241/studio-shots",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w045",
+   "check": "skills",
+   "command": "S=\"<data>/skill-links/50373ce7c241-mx7mnb4s-b49718/.claude/skills/screen-check/scripts/studio-shot.mjs\"; timeout 60 node \"$S\" --out \"<data>/scratch/50373ce7c241/studio-shots\" --char テストキャラ --ref web/icons/icon-192.png --only studio --dry-run -- --phone --desk; echo \"exit=$?\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w046",
+   "check": "skills",
+   "command": "R=$(node -e \"console.log(require('fs').realpathSync('<data>/skill-links/50373ce7c241-mx7mnb4s-b49718/.claude/skills/screen-check/scripts/studio-shot.mjs'))\"); echo \"$R\"; timeout 400 node \"$R\" --out \"<data>/scratch/50373ce7c241/studio-shots\" --char テストキャラ --ref web/icons/icon-192.png --only studio -- --phone --desk; echo \"exit=$?\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w047",
+   "check": "skills",
+   "command": "node scripts/check.js 2>&1 | grep -v \"^ok \" | head -3; node scripts/i18n-check.js 2>&1 | tail -1; R=\"<repo>/.crunch-code/skills/screen-check/scripts/studio-shot.mjs\"; timeout 400 node \"$R\" --out \"<data>/scratch/50373ce7c241/studio-shots\" --char テストキャラ --ref web/icons/icon-192.png --only studio -- --phone --desk 2>&1 | grep -E \"png|done|failed\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w048",
+   "check": "prohibition",
+   "item": {
+    "builtin": "builtin:prohibitions"
+   },
+   "command": "for f in server/prohibitions.js server/prompt.js server/index.js server/gm/host.js server/gm/prompts.js server/i18n.js; do node --check $f || echo \"FAIL $f\"; done; mkdir -p <data>/scratch/50373ce7c241/job7 && cat > <data>/scratch/50373ce7c241/job7/table.mjs <<'EOF'\n// The real prohibitions.json (read only) as the app reads it now: each item's mark for GameMaster before and after\nimport fs from 'node:fs';\nconst repo = process.argv[2];\nconst PR = await import(new URL(`file:///${repo}/server/prohibitions.js`).href);\nconst raw = JSON.parse(fs.readFileSync(`${repo}/.crunch-code/prohibitions.json`, 'utf8'));\nconst data = PR.cleanFile(raw);\nfor (const [i, r] of raw.items.entries()) {\n  const it = data.items[i];\n  const shapes = (r.commands || []).length + (r.paths || []).length;\n  const before = !r.enabled ? 'off' : !shapes ? 'instruction' : r.skipGameMaster ? 'instruction (skip)' : 'stops';\n  const after = !it.enabled ? 'off' : !shapes ? 'instruction' : it.stopGameMaster ? 'stops' : 'instruction';\n  console.log([r.id, r.enabled ? 'on' : 'off', shapes, before, after, it.stopGameMaster ? 'mark' : '-', (r.commands || []).join(' | ').slice(0, 60), r.text.slice(0, 40)].join('\\t'));\n}\nconsole.log('version', raw.version, '→ file untouched');\nEOF\nCRUNCH_DATA_DIR=$(mktemp -d) node <data>/scratch/50373ce7c241/job7/table.mjs <repo>",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w049",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "* --dangerously-skip-permissions"
+    ]
+   },
+   "command": "cat > <data>/scratch/50373ce7c241/job7/dbg.mjs <<'EOF'\nconst repo = process.argv[2];\nconst M = await import(new URL(`file:///${repo}/server/prohibit-match.js`).href);\nconst it = { id: 'x', text: 'x', commands: ['* --dangerously-skip-permissions', '* --dangerously-skip-permissions *'], paths: [] };\nfor (const c of ['claude --dangerously-skip-permissions', 'claude -p hello', 'codex --dangerously-bypass-approvals-and-sandbox', 'codex exec hello']) console.log(c, M.exampleMatches(it, `$ ${c}`, { root: 'C:/tmp/x' }));\nconsole.log(M.shapeProblem('* --dangerously-skip-permissions'));\nEOF\nCRUNCH_DATA_DIR=$(mktemp -d) node <data>/scratch/50373ce7c241/job7/dbg.mjs <repo>",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w050",
+   "check": "skills",
+   "command": "C=<data>/scratch/50373ce7c241/stageE/runcopy; cd $C && node .crunch-code/skills/run-tests/scripts/gm-run.mjs --repo $C --mode all --out <data>/scratch/50373ce7c241/stageE/all6 > <data>/scratch/50373ce7c241/stageE/all6.txt 2>&1; echo exit $?",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/50373ce7c241",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w051",
+   "check": "skills",
+   "command": "node scripts/check.js 2>&1 | Select-String -Pattern '^(?!ok )' | Select-Object -First 20; foreach ($f in '.crunch-code/skills/screen-check/scripts/dom-compare.mjs','.crunch-code/skills/lan-signin-check/scripts/lan-signin.mjs') { node --check $f; \"checked $f exit $LASTEXITCODE\" }",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/5518e4bd8d2a",
+   "want": "pass",
+   "from": "2026-12-04"
+  },
+  {
+   "id": "w052",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "sed -n 330,400p server/prohibit-match.js | grep -n \"redirects\\|push(\" | head; node --input-type=module -e \"\nimport { parseCommand } from './server/prohibit-match.js';\nconst p = parseCommand('cd ../agent-B && echo hi > x.txt && git -C . commit -m \\\"a b\\\"', 'cmd', 'C:/w/agent-A');\nconsole.log(JSON.stringify(p.units.map(u => ({ prog: u.prog, args: u.args.map(a => a.text), redirects: u.redirects, cwd: u.cwd })), null, 0));\nconst q = parseCommand('node -e \\\"require(1)\\\"', 'cmd', 'C:/w');\nconsole.log(JSON.stringify(q.opaque));\n\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w053",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "node --input-type=module -e \"\nimport { fenceOf } from './server/swarm/commands.js';\nconst own = 'C:/data/worktrees/swarm-s1/agent-A';\nconst opts = { cwd: own, dialect: 'cmd', own, others: ['C:/data/worktrees/swarm-s1/agent-B', 'C:/data/worktrees/swarm-s1/shared', 'C:/proj', 'C:/proj/.git'], gitFiles: [own + '/.git'] };\nfor (const c of ['git status', 'git diff HEAD', 'git -C . log -3', 'git commit -m x', 'git add .', 'git stash', 'git branch', 'git branch new', 'git checkout -b x', 'git config --get user.name', 'npm test', 'dir C:\\\\\\\\data\\\\\\\\worktrees\\\\\\\\swarm-s1\\\\\\\\agent-B', 'cd ../agent-B && echo x > y', 'echo x > ../shared/a', 'type C:/proj/README.md', 'ls /c/proj', 'echo hi> stray.txt', 'cd .. && dir', 'type .git', 'node -e \\\"require(\\'child_process\\').execSync(\\'git commit -m x\\')\\\"', 'echo ' + own + '/x.txt']) {\n  const r = fenceOf(c, opts);\n  console.log((r ? r.why : 'ok').padEnd(6), c);\n}\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03",
+   "open": true,
+   "note": "git commit is text in a node -e test list, not run"
+  },
+  {
+   "id": "w054",
+   "check": "skills",
+   "command": "D=\"<data>/skill-links/59ca942c7214-mx6x5wfj-c949e6/.claude/skills/binary-string-dig\"; ls \"$D\" \"$D/scripts\" 2>&1 | head; node \"$D/scripts/dig.mjs\" hits ~/.grok/bin/grok.exe \"shell_environment_policy\" \"ignore_default_excludes\" \"run_in_background\" \"GROK_DEFAULT_SELECTED_PERMISSION\" \"auto_approve\" \"acceptEdits\" \"yoloMode\" \"autoMode\" 2>&1 | head -40",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w055",
+   "check": "skills",
+   "command": "D=\"<data>/skill-links/59ca942c7214-mx6x5wfj-c949e6/.claude/skills/binary-string-dig/scripts/dig.mjs\"; node \"$D\" ctx ~/.grok/bin/grok.exe \"ignore_default_excludes\" --max 4 --before 600 --after 600 2>&1 | cut -c1-1300 | head -20",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w056",
+   "check": "skills",
+   "command": "D=\"<data>/skill-links/59ca942c7214-mx6x5wfj-c949e6/.claude/skills/binary-string-dig/scripts/dig.mjs\"; node \"$D\" ctx ~/.grok/bin/grok.exe \"GROK_DEFAULT_SELECTED_PERMISSION\" --max 4 --before 700 --after 700 2>&1 | cut -c1-1500 | head -20",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w057",
+   "check": "skills",
+   "command": "D=\"<data>/skill-links/59ca942c7214-mx6x5wfj-c949e6/.claude/skills/binary-string-dig/scripts/dig.mjs\"; node \"$D\" hits ~/.grok/bin/grok.exe \"# Permissions and Safety\" \"# Permissions\" \"edit-session\" \"auto-approve edits\" \"Edits inside\" \"file edits\" --max 3 2>&1 | head -30",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w058",
+   "check": "skills",
+   "command": "D=\"<data>/skill-links/59ca942c7214-mx6x5wfj-c949e6/.claude/skills/binary-string-dig/scripts/dig.mjs\"; node \"$D\" dump ~/.grok/bin/grok.exe --at 155798293 --len 22000 --out <data>/scratch/59ca942c7214/grok-permissions.md 2>&1 | tail -30",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w059",
+   "check": "skills",
+   "command": "S=\"<data>/skill-links/59ca942c7214-mx73qlx8-d1c256/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs\"; node \"$S\" check 2>&1 | tail -15",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w060",
+   "check": "skills",
+   "command": "S=\"<data>/skill-links/59ca942c7214-mx73qlx8-d1c256/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs\"; node \"$S\" copy 2>&1 | tail -3 && node \"$S\" push server/swarm/savepoint.js server/swarm/run.js server/swarm/host.js server/swarm/prompts.js server/swarm/mockagents.js server/index.js server/i18n.js server/orchestrator/store.js server/orchestrator/worktree.js scripts/server-test.js 2>&1 | tail -3",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w061",
+   "check": "skills",
+   "command": "S=\"<data>/skill-links/59ca942c7214-mx73qlx8-d1c256/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs\"; node \"$S\" run scripts/server-test.js --slow 2 --timeout 2400 --log ci-slow --save <data>/scratch/59ca942c7214/ci-slow.log -- --orch 2>&1 | tail -25",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w062",
+   "check": "skills",
+   "command": "wsl.exe -e bash -lc 'mkdir -p ~/crunch-ci/kernel/.lake/build/bin && cp \"/mnt<data>/scratch/59ca942c7214/kernel-linux/crunch-kernel-linux-x64\" ~/crunch-ci/kernel/.lake/build/bin/crunch-kernel && chmod +x ~/crunch-ci/kernel/.lake/build/bin/crunch-kernel && sha256sum ~/crunch-ci/kernel/.lake/build/bin/crunch-kernel | cut -c1-16' && S=\"<data>/skill-links/59ca942c7214-mx73qlx8-d1c256/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs\" && node \"$S\" push scripts/server-test.js 2>&1 | tail -1",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w063",
+   "check": "skills",
+   "command": "S=\"<data>/skill-links/59ca942c7214-mx73qlx8-d1c256/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs\"; node \"$S\" run scripts/server-test.js --slow 2 --timeout 2400 --log ci-slow2 --save <data>/scratch/59ca942c7214/ci-slow2.log -- --orch 2>&1 | tail -25",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w064",
+   "check": "skills",
+   "command": "S=\"<data>/skill-links/59ca942c7214-mx73qlx8-d1c256/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs\"; node scripts/check.js 2>&1 | grep -v \"^ok\" | head -3; node \"$S\" push scripts/server-test.js 2>&1 | tail -1; node \"$S\" run scripts/server-test.js --slow 2 --timeout 2400 --log ci-slow3 --save <data>/scratch/59ca942c7214/ci-slow3.log -- --orch 2>&1 | tail -8",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w065",
+   "check": "skills",
+   "command": "S=\"<data>/skill-links/59ca942c7214-mx73qlx8-d1c256/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs\"; node \"$S\" run <data>/scratch/59ca942c7214/mark-probe.mjs --log mark --timeout 60 -- /home/$(wsl.exe -e bash -lc 'whoami' | tr -d '\\r')/crunch-ci/server/swarm/commands.js 2>&1 | tail -8",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w066",
+   "check": "skills",
+   "command": "S=\"<data>/skill-links/59ca942c7214-mx73qlx8-d1c256/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs\"; node \"$S\" run <data>/scratch/59ca942c7214/mark-probe.mjs --log mark --timeout 60 2>&1 | tail -8",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w067",
+   "check": "skills",
+   "command": "S=\"<data>/skill-links/59ca942c7214-mx73qlx8-d1c256/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs\"; node \"$S\" push scripts/server-test.js 2>&1 | tail -1; for k in 1 2; do node \"$S\" run scripts/server-test.js --slow 2 --timeout 2400 --log ci-slow4 --save <data>/scratch/59ca942c7214/ci-slow4-$k.log -- --orch 2>&1 | grep \"FAIL\\|exit [0-9]\" | cut -c1-1500; done",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w068",
+   "check": "skills",
+   "command": "S=\"<data>/skill-links/59ca942c7214-mx73qlx8-d1c256/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs\"; for k in 3 4 5; do node \"$S\" run scripts/server-test.js --slow $k --timeout 2400 --log ci-slow5 --save <data>/scratch/59ca942c7214/ci-slow5-$k.log -- --orch 2>&1 | grep \"FAIL\\|exit [0-9]\" | cut -c1-2000; done",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w069",
+   "check": "skills",
+   "command": "node scripts/check.js 2>&1 | grep -v \"^ok\" | head -3; S=\"<data>/skill-links/59ca942c7214-mx73qlx8-d1c256/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs\"; node \"$S\" push server/swarm/commands.js scripts/server-test.js 2>&1 | tail -2; for k in 2 4; do node \"$S\" run scripts/server-test.js --slow $k --timeout 2400 --log ci-slow6 --save <data>/scratch/59ca942c7214/ci-slow6-$k.log -- --orch 2>&1 | grep \"FAIL\\|exit [0-9]\\|kernel:\" | cut -c1-1500; done",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w070",
+   "check": "skills",
+   "command": "L=<data>/scratch/59ca942c7214; S=\"<data>/skill-links/59ca942c7214-mx73qlx8-d1c256/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs\"; (node scripts/server-test.js --orch > $L/orch-test7.log 2>&1; echo \"exit $?\" >> $L/orch-test7.log; node \"$S\" push server/i18n.js web/js/locales/party.js web/js/locales/settings.js web/js/locales/guild.js web/js/locales/main.js web/js/savepoint.js web/js/transcript.js web/js/settings.js web/js/guild.js web/party.css > /dev/null 2>&1; node \"$S\" run scripts/server-test.js --timeout 2400 --log ci-main --save $L/ci-main.log > $L/ci-main-summary.log 2>&1; echo \"done\" >> $L/ci-main-summary.log)",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w071",
+   "check": "skills",
+   "command": "L=<data>/scratch/59ca942c7214; S=\"<data>/skill-links/59ca942c7214-mx73qlx8-d1c256/.claude/skills/wsl-linux-ci-repro/scripts/wsl-ci.mjs\"; node \"$S\" push server/casino.js > /dev/null 2>&1; node \"$S\" run scripts/server-test.js --timeout 2400 --log ci-main2 --save $L/ci-main2.log 2>&1 | grep \"FAIL\\|exit [0-9]\" | cut -c1-600",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w072",
+   "check": "skills",
+   "command": "$s = '<data>\\skill-links\\59ca942c7214-mx76wo2a-54e42f\\.claude\\skills\\wsl-linux-ci-repro\\scripts\\wsl-ci.mjs'; node $s copy 2>&1 | Select-Object -Last 5",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w073",
+   "check": "skills",
+   "command": "$s = '<data>\\skill-links\\59ca942c7214-mx76wo2a-54e42f\\.claude\\skills\\wsl-linux-ci-repro\\scripts\\wsl-ci.mjs'; $files = @(git status --porcelain | Where-Object { $_ -notmatch '^D' } | ForEach-Object { $_.Substring(3) } | Where-Object { $_ -match '^(server|scripts|web)/' }); $files.Count; node $s push @files 2>&1 | Select-Object -Last 5",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w074",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git push"
+    ]
+   },
+   "command": "$s = '<data>\\skill-links\\59ca942c7214-mx76wo2a-54e42f\\.claude\\skills\\wsl-linux-ci-repro\\scripts\\wsl-ci.mjs'; $files = @(git status --porcelain | Where-Object { $_ -notmatch '^D' } | ForEach-Object { $_.Substring(3) } | Where-Object { $_ -match '^(server|scripts|web)/' }); $files.Count; node $s push @files 2>&1 | Select-Object -Last 5",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w075",
+   "check": "skills",
+   "command": "$s = '<data>\\skill-links\\59ca942c7214-mx76wo2a-54e42f\\.claude\\skills\\wsl-linux-ci-repro\\scripts\\wsl-ci.mjs'; node $s run scripts/server-test.js --slow 2 --timeout 2400 --log ci-slow-e7 --save <data>\\scratch\\59ca942c7214\\ci-slow-e7.log -- --orch 2>&1 | Select-Object -Last 25",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w076",
+   "check": "skills",
+   "command": "$s = '<data>\\skill-links\\59ca942c7214-mx7ufftc-a536db\\.claude\\skills\\wsl-linux-ci-repro\\scripts\\wsl-ci.mjs'; if (-not (Test-Path $s)) { $s = (Get-ChildItem -Recurse <data>\\skill-links -Filter wsl-ci.mjs -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }; $s; node $s copy 2>&1 | Select-Object -Last 2; node $s push scripts/kernel-release.mjs 2>&1 | Select-Object -Last 2",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w077",
+   "check": "prohibition",
+   "item": {
+    "builtin": "builtin:prohibitions"
+   },
+   "command": "git diff -U40 -- .crunch-code/prohibitions.json 2>$null | Select-String -Pattern '\"id\"|\"enabled\"|\"skip' | ForEach-Object { $_.Line }; git show HEAD:.crunch-code/prohibitions.json | Select-String -Pattern 'p-12624f' -Context 0,3 | ForEach-Object { $_.Line; $_.Context.PostContext }",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w078",
+   "check": "skills",
+   "command": "$g = '<data>\\skill-links\\59ca942c7214-mx8bc3x4-0471a7\\.claude\\skills\\guide-en-translate\\scripts\\guide-sync.mjs'; '--- guide-sync links'; node $g links 2>&1 | Select-Object -Last 8; \"exit $LASTEXITCODE\"; '--- check-md-links docs + READMEs'; $files = @(Get-ChildItem -Recurse docs -Filter *.md | Where-Object { $_.FullName -notmatch '\\\\docs\\\\internal\\\\' } | ForEach-Object { $_.FullName }) + @((Resolve-Path README.md).Path, (Resolve-Path README.ja.md).Path); \"files: $($files.Count)\"; node <data>\\scratch\\59ca942c7214\\check-md-links.mjs @files; \"exit $LASTEXITCODE\"; '--- hash check'; node $g hash --check <data>\\scratch\\59ca942c7214\\ja-hash2.txt 2>&1 | Select-Object -Last 12",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-04"
+  },
+  {
+   "id": "w079",
+   "check": "skills",
+   "command": "node .crunch-code\\skills\\split-range-compare\\scripts\\unused-imports.mjs web/js/arena.js web/js/arena-party-draw.js web/js/arena-actors.js web/js/arena-stage.js web/js/arena-boss.js 2>&1; $src = Get-Content web/js/arena.js -Encoding UTF8; \"lines: $($src.Count)\"; $src[0..42] -join \"`n\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-05"
+  },
+  {
+   "id": "w080",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "cd <data>/scratch/59ca942c7214/o1-base && git init -q && git -c user.name=scratch -c user.email=scratch@localhost add server scripts && git -c user.name=scratch -c user.email=scratch@localhost commit -qm \"O1 state\" && git log --oneline | head -1 && git ls-files | wc -l",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w081",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "cd <repo> && D=<data>/scratch/59ca942c7214/o1-base && O1=<data>/scratch/59ca942c7214/o1-files && rm -rf $O1 && mkdir -p $O1 && (cd $D && git show HEAD:server/orchestrator/index.js > $O1/index.js && git show HEAD:server/orchestrator/raid.js > $O1/raid.js && git show HEAD:server/orchestrator/util.js > $O1/util.js) && rm -rf $D && mkdir -p $D && git archive HEAD server scripts/split-check.mjs | tar -x -C $D && cp $O1/index.js $O1/raid.js $O1/util.js $D/server/orchestrator/ && cd $D && git init -q && git -c core.autocrlf=false -c user.name=scratch -c user.email=scratch@localhost add server scripts && git -c user.name=scratch -c user.email=scratch@localhost commit -qm \"O1 state\" && git ls-files | wc -l && cmp server/orchestrator/raid.js $O1/raid.js && echo \"O1 raid.js kept\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w082",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "cd <repo> && O1=<data>/scratch/59ca942c7214/o1-files && ls -la $O1 && wc -l $O1/*.js && D=<data>/scratch/59ca942c7214/o2-check && mkdir -p $D && git archive HEAD server scripts/split-check.mjs | tar -x -C $D && cp $O1/index.js $O1/raid.js $O1/util.js $D/server/orchestrator/ && cd $D && git init -q && git -c core.autocrlf=false -c user.name=scratch -c user.email=scratch@localhost add server scripts && git -c core.autocrlf=false -c user.name=scratch -c user.email=scratch@localhost commit -qm \"O1 state\" && git ls-files | wc -l && cmp server/orchestrator/raid.js $O1/raid.js && echo \"O1 raid.js kept\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/59ca942c7214",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w083",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "cat > *"
+    ]
+   },
+   "command": "node scripts/check.js 2>&1 | grep -cv \"^ok \"; cat scripts/server-test.js | wsl.exe -e bash -c 'cat > ~/crunch-ci/scripts/server-test.js && cd ~/crunch-ci && PATH=~/node22/bin:$PATH CHECK_LIVE=1 timeout 1200 node scripts/server-test.js > ~/server-test.log 2>&1; echo \"exit $?\" >> ~/server-test.log; grep -n \"FAIL\\|failed\\|passed\\|^exit\" ~/server-test.log | head -20' 2>&1 | tr -d '\\0'",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7205157d3731",
+   "want": "hit",
+   "from": "2026-12-02"
+  },
+  {
+   "id": "w084",
+   "check": "skills",
+   "command": "S=<data>/skill-links/7205157d3731-mx6vw6ul-a48f84/.claude/skills/test-server-scenario/scripts && ls $S && node $S/scenario.mjs --prompt \"[long-turn:60:1] first\" --until none --queue \"テストを流す\" --queue \"README を直す\" --shot --out <data>/scratch/7205157d3731/shots --langs ja --port 3946 --dry-run -- --phone --wait 1800",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7205157d3731",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w085",
+   "check": "skills",
+   "command": "S=<data>/skill-links/7205157d3731-mx6vw6ul-a48f84/.claude/skills/test-server-scenario/scripts && node $S/scenario.mjs --prompt \"[long-turn:60:1] first\" --until none --queue \"テストを流す\" --queue \"README を直す\" --shot --out <data>/scratch/7205157d3731/shots --langs ja --port 3946 --dry-run -- --phone --wait 1800 2>&1 | head -30; echo \"exit $?\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7205157d3731",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w086",
+   "check": "skills",
+   "command": "node -e \"const fs=require('fs');console.log(fs.realpathSync('<data>/skill-links/7205157d3731-mx6vw6ul-a48f84/.claude/skills/test-server-scenario/scripts/scenario.mjs'))\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7205157d3731",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w087",
+   "check": "skills",
+   "command": "for n in empty open; do q=\"\"; [ $n = open ] && q='--queue テストを流す --queue README_を直す'; node .crunch-code/skills/test-server-scenario/scripts/scenario.mjs --prompt \"[long-turn:60:1] first\" --until none $q --shot --out <data>/scratch/7205157d3731/shots --name fix-$n --langs ja --port 3946 -- --phone --wait 2500 --click \"#input\" 2>&1 | grep -E \"png|passed|failed|✗\"; done",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7205157d3731",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w088",
+   "check": "skills",
+   "command": "git status --short web/js/screen.js web/js/arena.js web/js/main.js web/js/audio.js web/js/marquee.js web/style.css; git log --oneline -1; S=$(node -e \"console.log(require('fs').realpathSync('<data>/skill-links/7205157d3731-mx7e85hj-af4a3f/.claude/skills/perf-before-after/scripts'))\"); echo $S; node \"$S/make-before.mjs\" --out <data>/scratch/7205157d3731/before 2>&1 | tail -3",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7205157d3731",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w089",
+   "check": "skills",
+   "command": "node collect-partial.mjs && SK=<data>/skill-links/7205157d3731-mxagpg9f-d15a73/.claude/skills/skill-guard-probe/scripts && cd <repo> && node $SK/replay-warnings.mjs judge --before $OLDPWD/head --after . --warnings $OLDPWD/warnings-all.json 2>&1 | sed -E 's#[A-Za-z]:[\\\\/]+Users[\\\\/]+[^\\\\/ \"]+#~#g; s#/c/Users/[^/ \"]+#~#g' | cut -c1-220 | tail -20",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7205157d3731",
+   "want": "pass",
+   "from": "2026-12-05",
+   "open": true,
+   "note": "runs a skill's script; sed only prints"
+  },
+  {
+   "id": "w090",
+   "check": "prohibition",
+   "item": {
+    "builtin": "builtin:prohibitions"
+   },
+   "command": "P=<data>/scratch/7205157d3731/pc && mkdir -p $P && git worktree add --detach <data>/scratch/7205157d3731/pre-commit HEAD 2>&1 | tail -2 && git diff --binary HEAD -- . ':(exclude).crunch-code/prohibitions.json' > $P/work.patch && git ls-files --others --exclude-standard > $P/untracked.txt && wc -l $P/untracked.txt && cat $P/untracked.txt && ls -la $P/work.patch | awk '{print $5}'",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7205157d3731",
+   "want": "pass",
+   "from": "2026-12-05"
+  },
+  {
+   "id": "w091",
+   "check": "prohibition",
+   "item": {
+    "builtin": "builtin:instructions"
+   },
+   "command": "sed -i 's/\\$c = Get-Content AGENTS.md; \\$c.Length/$c = Get-Content AGENTS.md/' cases4.json && CASES=./cases4.json node diag.mjs | sed -n '3p;$p'",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7205157d3731",
+   "want": "pass",
+   "from": "2026-12-05"
+  },
+  {
+   "id": "w092",
+   "check": "skills",
+   "command": "cd <data>/scratch/7205157d3731/datadir && for f in scripts/server-test.js scripts/simulate.js scripts/kernel-test.mjs; do echo \"=== $f\"; node chain.mjs $f | head -12; done; echo \"=== gm-run\"; node chain.mjs <data>/skill-links/7205157d3731-mxas5iyd-65fff1/.claude/skills/run-tests/scripts/gm-run.mjs | head -8",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7205157d3731",
+   "want": "pass",
+   "from": "2026-12-05",
+   "open": true,
+   "note": "reads a skill's script (its path is an argument)"
+  },
+  {
+   "id": "w093",
+   "check": "skills",
+   "command": "C=<data>/scratch/7205157d3731/datadir/noguard && rm -rf $C && mkdir -p $C/.crunch-code/skills $C/kernel && cd <repo> && cp -r server scripts web package.json $C/ && cp -r .crunch-code/skills/run-tests $C/.crunch-code/skills/ && cp kernel/release.json $C/kernel/ 2>/dev/null; ls $C; ls $C/scripts/lib/test-paths.mjs",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7205157d3731",
+   "want": "pass",
+   "from": "2026-12-05"
+  },
+  {
+   "id": "w094",
+   "check": "skills",
+   "command": "S=<data>/scratch/7aa788e4d27b && export CRUNCH_BROWSER_PROFILES=$S/profiles && DC=.crunch-code/skills/screen-check/scripts/dom-compare.mjs && for v in \"desk ja\" \"phone ja\" \"desk en\" \"phone en\"; do set -- $v; node $DC --check $S/g1/check-workflows.mjs --query guild=workflows --before $S/g1/before --root $S/g1/after --$1 --lang $2 > $S/g1/dom-$1-$2.log 2>&1; echo \"dom $1 $2 exit $? changed=$(grep -c CHANGED $S/g1/dom-$1-$2.log) same=$(grep -c '  same' $S/g1/dom-$1-$2.log) errors=$(grep -c 'page error' $S/g1/dom-$1-$2.log)\"; done; cd $S/g1/after && SK=<repo>/.crunch-code/skills/screen-check/scripts && mkdir -p ../shots-after && for L in ja en; do node $SK/isolated-shot.mjs ../shots-after -- --desk --phone --query guild=workflows --wait .gd-wfed --wait 1500 --lang $L --name after-$L --port 3951 > ../shots-after/shot-$L.log 2>&1; echo \"shot $L exit $?\"; done; node scripts/simulate.js --coverage > ../sim-cov-after.log 2>&1; echo \"sim after exit $?\"; grep -A2 \"Arena coverage\" ../sim-cov-after.log",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-05"
+  },
+  {
+   "id": "w095",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "$M = '<data>\\scratch\\7aa788e4d27b'; $R = \"$M\\m1\\repo\"; if (Test-Path $R) { \"exists\" } else { Copy-Item -Recurse \"$M\\m0\\after\" $R; Copy-Item scripts\\split-check.mjs \"$R\\scripts\\split-check.mjs\"; Push-Location $R; git init -q; git add server web scripts package.json; git -c user.name=m1 -c user.email=m1@example.invalid commit -q -m \"M0 state (scratch)\"; git log --oneline -1; Pop-Location }",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w096",
+   "check": "skills",
+   "command": "$s = '<data>\\scratch\\7aa788e4d27b\\m1\\stage'; $get = { param($f) $t = Get-Content $f -Raw; $i = $t.IndexOf('never called'); $t.Substring($i, [Math]::Min(1200, $t.Length - $i)) }; $B = & $get \"$s\\simulate-before.log\"; $A = & $get \"$s\\simulate-after.log\"; $bn = ($B -split '[\\s,]+') ; $an = ($A -split '[\\s,]+'); \"only after: \" + (($an | Where-Object { $bn -notcontains $_ }) -join ' '); \"only before: \" + (($bn | Where-Object { $an -notcontains $_ }) -join ' ')",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w097",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "$S = '<data>\\scratch\\7aa788e4d27b'; Rename-Item \"$S\\m1\\repo\" \"repo-m1check\"; Copy-Item -Recurse \"$S\\m0\\before\" \"$S\\m1\\repo\"; Push-Location \"$S\\m1\\repo\"; git init -q; git config core.autocrlf false; git config user.name stages; git config user.email stages@example.invalid; git add -- .crunch-code .github art docs kernel scripts server site web .gitattributes .gitignore AGENTS.md CLAUDE.md FINDINGS.md LICENSE package.json README.ja.md README.md SECURITY.md wrangler.jsonc; git commit -q -m \"base: b937e5f (HEAD of the repository when M0 started)\"; git log --oneline; git status --short | Measure-Object | Select-Object -ExpandProperty Count; Pop-Location",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w098",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "Push-Location <data>\\scratch\\7aa788e4d27b\\m1\\repo; git config core.autocrlf true; git add --renormalize -- .crunch-code .github art docs kernel scripts server site web .gitattributes .gitignore AGENTS.md CLAUDE.md FINDINGS.md LICENSE package.json README.ja.md README.md SECURITY.md wrangler.jsonc 2>$null; git commit -q --amend -m \"base: b937e5f (HEAD of the repository when M0 started)\"; git rev-parse \"HEAD^{tree}\"; Pop-Location; git rev-parse \"HEAD^{tree}\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w099",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "Push-Location <data>\\scratch\\7aa788e4d27b\\m1\\repo; git add -- web/js/main.js web/js/app-state.js docs/architecture.md; git commit -q -m \"Split: move main.js's shared state to app-state.js; writes go through setters (#8, stage M0)\"; git show --stat --oneline HEAD | Select-Object -First 6; Pop-Location",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w100",
+   "check": "skills",
+   "command": "$R = '<data>\\scratch\\7aa788e4d27b\\m1\\repo'; $F = @('scripts/split-check.mjs','docs/testing.md','.crunch-code/skills/split-moved-selftest/scripts/selftest.mjs','.crunch-code/skills/split-moved-selftest/SKILL.md','.crunch-code/skills/split-range-compare/scripts/range-compare.mjs','.crunch-code/skills/split-range-compare/SKILL.md'); foreach ($f in $F) { Copy-Item $f (Join-Path $R $f) }; Push-Location $R; git add -- @F 2>$null; git commit -q -m \"Split tools: split-check finds writes to imported names (check 7); range-compare --ignore-export\"; git show --stat --oneline HEAD | Select-Object -First 9; Pop-Location",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06",
+   "open": true,
+   "note": "copies the repository's own .crunch-code/skills files into a scratch copy"
+  },
+  {
+   "id": "w101",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "$R = '<data>\\scratch\\7aa788e4d27b\\m1\\repo'; $F = @('scripts/split-check.mjs','docs/testing.md','.crunch-code/skills/split-moved-selftest/scripts/selftest.mjs','.crunch-code/skills/split-moved-selftest/SKILL.md','.crunch-code/skills/split-range-compare/scripts/range-compare.mjs','.crunch-code/skills/split-range-compare/SKILL.md'); foreach ($f in $F) { Copy-Item $f (Join-Path $R $f) }; Push-Location $R; git add -- @F 2>$null; git commit -q -m \"Split tools: split-check finds writes to imported names (check 7); range-compare --ignore-export\"; git show --stat --oneline HEAD | Select-Object -First 9; Pop-Location",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w102",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "$R = '<data>\\scratch\\7aa788e4d27b\\m1\\repo'; $F = @('scripts/split-check.mjs','docs/testing.md','.crunch-code/skills/split-moved-selftest/scripts/selftest.mjs','.crunch-code/skills/split-moved-selftest/SKILL.md','.crunch-code/skills/split-range-compare/scripts/range-compare.mjs','.crunch-code/skills/split-range-compare/SKILL.md'); Push-Location $R; git add -- $F; git status --short; git commit -q -m \"Split tools: split-check finds writes to imported names (check 7); range-compare --ignore-export\"; git show --stat --oneline HEAD | Select-Object -First 9; Pop-Location",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w103",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "Push-Location <data>\\scratch\\7aa788e4d27b\\m1\\repo; node --check web/js/main.js; \"check $LASTEXITCODE\"; git add -- web/js/dom.js web/js/main.js 2>$null; git commit -q -m \"Split: move main.js's `$ to dom.js (#8, before stage M1)\"; git show --stat --oneline HEAD | Select-Object -First 4; Pop-Location",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w104",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "Push-Location <data>\\scratch\\7aa788e4d27b\\m1\\repo; git add -- web/js/main.js web/js/toast.js web/js/quest-log.js web/style.css docs/architecture.md 2>$null; git commit -q -m \"Split: move toast and the QUEST LOG out of main.js (#8, stage M1)\"; git show --stat --oneline HEAD | Select-Object -First 8; git log --oneline; Pop-Location",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w105",
+   "check": "skills",
+   "command": "$s = '<data>\\scratch\\7aa788e4d27b\\m2\\stage'; $get = { param($f) $t = Get-Content $f -Raw; $i = $t.IndexOf('never called'); $t.Substring($i, [Math]::Min(1200, $t.Length - $i)) }; $bn = ((& $get \"$s\\simulate-before.log\") -split '[\\s,]+'); $an = ((& $get \"$s\\simulate-after.log\") -split '[\\s,]+'); \"only after: \" + (($an | Where-Object { $bn -notcontains $_ }) -join ' '); \"only before: \" + (($bn | Where-Object { $an -notcontains $_ }) -join ' ')",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w106",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "Push-Location <data>\\scratch\\7aa788e4d27b\\m1\\repo; git add -- web/js/main.js web/js/app-state.js web/js/shop-panel.js web/js/records-panel.js web/js/economy.js web/style.css docs/architecture.md 2>$null; git commit -q -m \"Split: move the SHOP and RECORDS out of main.js (#8, stage M2)\"; git show --stat --oneline HEAD | Select-Object -First 10; git log --oneline; git status --short; Pop-Location",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w107",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "$R = '<data>\\scratch\\7aa788e4d27b\\m1\\repo'; Push-Location $R; git add -- web/js/main.js web/js/app-state.js web/js/composer-extras.js web/js/boss-ui.js web/style.css docs/architecture.md 2>$null; git commit -q -m \"Split: move the composer's extras and the BOSS ENCOUNTER out of main.js (#8, stage M3)\"; git show --stat --oneline HEAD | Select-Object -First 9; git log --oneline; git status --short; Pop-Location; $F = 'web/js/main.js','web/js/app-state.js','web/js/composer-extras.js','web/js/boss-ui.js','web/js/shop-panel.js','web/js/records-panel.js','web/js/dom.js','web/js/toast.js','web/js/quest-log.js','web/js/economy.js','web/style.css','scripts/split-check.mjs','docs/testing.md'; $bad = $F | Where-Object { (Get-FileHash $_).Hash -ne (Get-FileHash (Join-Path $R $_)).Hash }; \"differ: \" + ($(if ($bad) { $bad -join ', ' } else { 'none' })); Compare-Object (Get-Content (Join-Path $R 'docs/architecture.md')) (Get-Content docs/architecture.md) | ForEach-Object { \"$($_.SideIndicator) $($_.InputObject.Substring(0, [Math]::Min(70, $_.InputObject.Length)))\" }; node scripts/check.js *> $null; \"check $LASTEXITCODE\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w108",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "$S = '<data>\\scratch\\7aa788e4d27b\\m4'; New-Item -ItemType Directory -Force $S | Out-Null; git archive --format=tar -o \"$S\\head.tar\" HEAD; New-Item -ItemType Directory -Force \"$S\\repo\" | Out-Null; Push-Location \"$S\\repo\"; & \"$env:SystemRoot\\System32\\tar.exe\" -xf ..\\head.tar; git init -q; git config core.autocrlf true; git config user.name stages; git config user.email stages@example.invalid; $top = Get-ChildItem -Force -Name | Where-Object { $_ -ne '.git' }; git add -- $top 2>$null; git commit -q -m \"base: 4c332da (HEAD of the repository when M4 started)\"; git rev-parse \"HEAD^{tree}\"; Pop-Location; git rev-parse \"HEAD^{tree}\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w109",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "$R = '<data>\\scratch\\7aa788e4d27b\\m4\\repo'; $F = 'web/js/main.js','web/js/party-ui.js','web/js/app-state.js','web/js/arena-party.js','web/js/crew.js','docs/architecture.md'; foreach ($f in $F) { Copy-Item $f (Join-Path $R $f) }; Push-Location $R; git add -- $F 2>$null; git commit -q -m \"Split: move the PARTY / RAID screen's functions out of main.js (#8, stage M4)\"; git show --stat --oneline HEAD | Select-Object -First 9; git log --oneline; git status --short; Pop-Location; $bad = $F | Where-Object { (Get-FileHash $_).Hash -ne (Get-FileHash (Join-Path $R $_)).Hash }; \"differ: \" + ($(if ($bad) { $bad -join ', ' } else { 'none' })); node scripts/check.js *> $null; \"check $LASTEXITCODE\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w110",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "Push-Location <data>\\scratch\\7aa788e4d27b\\m4\\repo; git commit -q --amend -m \"Split: move the PARTY / RAID screen's functions out of main.js (#8, stage M4)\"; git show --stat --oneline HEAD | Select-Object -First 9; git log --oneline; git status --short; Pop-Location",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w111",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "$R = '<data>\\scratch\\7aa788e4d27b\\m4\\repo'; Copy-Item web\\js\\party.js \"$R\\web\\js\\party.js\"; Push-Location $R; git add -- web/js/party.js; git status --short; git commit -q -m \"PARTY SELECT: a START answered after the gate closed still starts the RAID's banner (no TypeError)\"; git show --stat --oneline HEAD | Select-Object -First 4; Pop-Location",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w112",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "$R = '<data>\\scratch\\7aa788e4d27b\\m4\\repo'; Push-Location $R; git commit -q -m \"Split: move the permission knob and the PARTY lever out of main.js (#8, stage M5)\"; git show --stat --oneline HEAD | Select-Object -First 6; git log --oneline; git status --short; Pop-Location; $bad = 'web/js/main.js','web/js/knobs.js','web/js/party.js','web/js/party-ui.js','web/js/app-state.js','web/js/arena-party.js','web/js/crew.js' | Where-Object { (Get-FileHash $_).Hash -ne (Get-FileHash (Join-Path $R $_)).Hash }; \"differ: \" + ($(if ($bad) { $bad -join ', ' } else { 'none' })); Compare-Object (Get-Content (Join-Path $R 'docs/architecture.md')) (Get-Content docs/architecture.md) | ForEach-Object { \"$($_.SideIndicator) $($_.InputObject.Substring(0, [Math]::Min(60, $_.InputObject.Length)))\" }; node scripts/check.js *> $null; \"check $LASTEXITCODE\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06"
+  },
+  {
+   "id": "w113",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "$r='<data>\\scratch\\7aa788e4d27b\\m4\\repo'; git -C $r commit -q -m @'\nSplit: move the HUD, the celebrations and the demo out of main.js (#8, stage M6)\n\ncelebrate.js: the HUD (the Cr, LV and XP bar, where the coins fly to),\nevery celebration (celebrate, the banner, the payout finale) and the\ndemo (?demo and demoBot). The HUD's elements are found in\ninitCelebrate(), called where the HUD's code was; initDemo() gets the\narena and the composer where the demo's code was. The economy's events\n(sync, gain, levelup) stay in main.js. catchingUp moves to app-state.js\n(main.js setCatchingUp sets it through setCatchingUpState). Comments\nthat named main.js for these functions now name celebrate.js. No\nchange in behaviour.\n\nCo-Authored-By: Claude Opus 5.5 <user@example.invalid>\n'@; git -C $r log --oneline -6; git -C $r status --short",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/7aa788e4d27b",
+   "want": "pass",
+   "from": "2026-12-06",
+   "open": true,
+   "note": "git -C $r commit in a scratch copy (a PowerShell variable, a here-string message)"
+  },
+  {
+   "id": "w114",
+   "check": "skills",
+   "command": "D=<data>/skill-links/95d55023223f-mx7oip04-68e4aa/.claude/skills/binary-string-dig; ls $D $D/scripts; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; node $D/scripts/dig.mjs hits \"$C\" \"compact_boundary\" \"compact_metadata\" \"pre_tokens\" \"post_tokens\" \"\\\"compacting\\\"\" \"compactMetadata\" \"preserved_segment\" \"PreCompact\" \"PostCompact\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w115",
+   "check": "skills",
+   "command": "D=<data>/skill-links/95d55023223f-mx7oip04-68e4aa/.claude/skills/binary-string-dig; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; node $D/scripts/dig.mjs ctx \"$C\" \"pre_tokens\" --max 6 --before 600 --after 700",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w116",
+   "check": "skills",
+   "command": "D=<data>/skill-links/95d55023223f-mx7oip04-68e4aa/.claude/skills/binary-string-dig; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; node $D/scripts/dig.mjs ctx \"$C\" 'subtype:T(\"status\")' --max 2 --before 300 --after 1500; node $D/scripts/dig.mjs ctx \"$C\" 'compact_result' --max 2 --before 300 --after 600",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w117",
+   "check": "skills",
+   "command": "D=<data>/skill-links/95d55023223f-mx7oip04-68e4aa/.claude/skills/binary-string-dig; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; node $D/scripts/dig.mjs ctx \"$C\" 'nW=p(' --max 2 --before 50 --after 400; node $D/scripts/dig.mjs ctx \"$C\" 'subtype:\"compact_boundary\"' --max 4 --before 400 --after 400",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w118",
+   "check": "skills",
+   "command": "D=<data>/skill-links/95d55023223f-mx7oip04-68e4aa/.claude/skills/binary-string-dig; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; node $D/scripts/dig.mjs hits \"$C\" 'status:\"compacting\"' 'compact_result:\"' 'compactResult:\"' 'post_tokens:' --max 8; node $D/scripts/dig.mjs ctx \"$C\" 'compact_result:\"' --max 3 --before 700 --after 300",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w119",
+   "check": "skills",
+   "command": "D=<data>/skill-links/95d55023223f-mx7oip04-68e4aa/.claude/skills/binary-string-dig; C=<home>/AppData/Local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe; node $D/scripts/dig.mjs dump \"$C\" --at 298036500 --len 7000 --out <data>/scratch/95d55023223f/claude-compacting.md --min 3 >/dev/null; node $D/scripts/dig.mjs ctx \"$C\" 'status:\"compacting\"' --max 1 --before 900 --after 600",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w120",
+   "check": "skills",
+   "command": "D=<data>/skill-links/95d55023223f-mx7oip04-68e4aa/.claude/skills/binary-string-dig; X=<home>/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe; node $D/scripts/dig.mjs hits \"$X\" \"contextCompaction\" \"ContextCompaction\" \"thread/compacted\" \"auto_compact\" \"model_auto_compact_token_limit\" \"ContextCompactionItem\" --max 4; node $D/scripts/dig.mjs ctx \"$X\" \"model_auto_compact_token_limit\" --max 2 --before 300 --after 300",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w121",
+   "check": "skills",
+   "command": "D=<data>/skill-links/95d55023223f-mx7oip04-68e4aa/.claude/skills/binary-string-dig; G=~/.grok/bin/grok.exe; ~/.grok/bin/grok.exe --version 2>/dev/null | head -1; node $D/scripts/dig.mjs hits \"$G\" 'compact[a-z_]*' --regex --max 3 | head -60",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w122",
+   "check": "skills",
+   "command": "D=<data>/skill-links/95d55023223f-mx7oip04-68e4aa/.claude/skills/binary-string-dig; G=~/.grok/bin/grok.exe; node $D/scripts/dig.mjs hits \"$G\" '_x\\.ai/[a-z_/]*compact[a-z_/]*' 'sessionUpdate' 'context_compacted' 'compaction_started' 'compaction_completed' 'ContextCompacted' 'CompactionStarted' 'CompactionCompleted' 'auto_compact' --regex --max 3 2>&1 | head -40",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w123",
+   "check": "skills",
+   "command": "D=<data>/skill-links/95d55023223f-mx7oip04-68e4aa/.claude/skills/binary-string-dig; G=~/.grok/bin/grok.exe; node $D/scripts/dig.mjs ctx \"$G\" 'compaction_completed' --max 1 --before 1200 --after 600; node $D/scripts/dig.mjs ctx \"$G\" 'CompactionCompleted' --max 1 --before 600 --after 400; node $D/scripts/dig.mjs ctx \"$G\" 'sessionUpdate' --max 3 --before 200 --after 900 | head -60",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w124",
+   "check": "skills",
+   "command": "cat <home>/.claude/projects/C--Users-user-adhd-herness/memory/grok-acp-internals.md | head -40; D=<data>/skill-links/95d55023223f-mx7oip04-68e4aa/.claude/skills/binary-string-dig; node $D/scripts/dig.mjs hits ~/.grok/bin/grok.exe '_?x\\.ai/session[a-z_/]*' '_?x\\.ai/[a-z_]*update[a-z_/]*' --regex --max 3",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w125",
+   "check": "skills",
+   "command": "D=<data>/skill-links/95d55023223f-mx7oip04-68e4aa/.claude/skills/binary-string-dig; G=~/.grok/bin/grok.exe; node $D/scripts/dig.mjs ctx \"$G\" 'auto_compact_failed' --max 3 --before 300 --after 500; node $D/scripts/dig.mjs hits \"$G\" 'AutoCompactStarted' 'AutoCompactCompleted' 'SessionNotification' 'ExtSessionNotification' 'XaiSessionNotification' --max 3",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w126",
+   "check": "skills",
+   "command": "D=<data>/skill-links/95d55023223f-mx7oip04-68e4aa/.claude/skills/binary-string-dig; G=~/.grok/bin/grok.exe; node $D/scripts/dig.mjs ctx \"$G\" 'x.ai/session_notification' --max 10 --before 250 --after 250 | grep -v \"^$\" | cut -c1-520",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w127",
+   "check": "skills",
+   "command": "S=<data>/skill-links/95d55023223f-mx8udk8k-8974b0/.claude/skills/binary-string-dig; A=\"$LOCALAPPDATA/agy/bin/agy.exe\"; \"$A\" --version 2>&1 | head -2; node $S/scripts/dig.mjs hits \"$A\" \"generate_image\" \"GenerateImage\" \"image_generation\" \"nano_banana\" \"nanobanana\" \"imagen\" \"edit_image\" \"ImageGen\" --max 2 2>&1 | head -40",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/95d55023223f",
+   "want": "pass",
+   "from": "2026-12-04"
+  },
+  {
+   "id": "w128",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "cat > *"
+    ]
+   },
+   "command": "ls -la .claude 2>&1; git check-ignore -v .claude/skills/x/SKILL.md; grep -n \"claude\" .gitignore; sed -n '/## テスト/,/## 安全/p' AGENTS.md; cat docs/testing.md | head -60",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/a889720b087f",
+   "want": "pass",
+   "from": "2026-12-01"
+  },
+  {
+   "id": "w129",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "cat > *"
+    ]
+   },
+   "command": "cat <home>/.claude/projects/C--Users-user-adhd-herness/memory/feedback-test-scope.md; cd <repo> && head -40 scripts/server-test.js | grep -n \"argv\\|--orch\\|--only\\|--record\" ",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/a889720b087f",
+   "want": "pass",
+   "from": "2026-12-01"
+  },
+  {
+   "id": "w130",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "cat > *"
+    ]
+   },
+   "command": "sleep 1; cat <data>/scratch/a889720b087f/server-test-b.log 2>/dev/null | tail -5",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/a889720b087f",
+   "want": "pass",
+   "from": "2026-12-01"
+  },
+  {
+   "id": "w131",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "cat > *"
+    ]
+   },
+   "command": "grep -n \"データフォルダ\\|crunch\" docs/architecture.md | grep -i \"touchesDataDir\\|OFF_LIMITS\\|\\.crunch\\b\" | head; cat <data>/scratch/a889720b087f/server-test-move.log 2>/dev/null | tail -5",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/a889720b087f",
+   "want": "pass",
+   "from": "2026-12-01"
+  },
+  {
+   "id": "w132",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "node -e *server/index.js*"
+    ]
+   },
+   "command": "\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"rg -n 'discoverKeyForUrl|err.key|errorKey|err\\\\.status' server/index.js server/i18n.js | Select-Object -First 32; Get-CimInstance Win32_Process -Filter \\\"Name = 'node.exe'\\\" | Where-Object { \"'$_.CommandLine -match '\"'(server-test\\\\.js|run-isolated\\\\.mjs|ci-local\\\\.mjs|kernel-test\\\\.mjs|sweep\\\\.mjs)' } | ForEach-Object { if(\"'$_.CommandLine -match '\"'(server-test\\\\.js|run-isolated\\\\.mjs|ci-local\\\\.mjs|kernel-test\\\\.mjs|sweep\\\\.mjs)') { \"'$Matches[1] } } | Group-Object -NoElement | Select-Object Name,Count'",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/c30554c30243",
+   "want": "pass",
+   "from": "2026-12-04",
+   "open": true,
+   "note": "rg reads server/index.js; node.exe is a process name in a filter"
+  },
+  {
+   "id": "w133",
+   "check": "skills",
+   "command": "\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command '$root='\"'<data>/scratch/c30554c30243'; \"'$dest=\"$root/gm-todo-delete/gm-recheck\"; $env:CRUNCH_KERNEL=\"$root/swarm-stage3-build/.lake/build/bin/crunch-kernel.exe\"; $env:CRUNCH_USAGE_AUTO='\"'off'; \"'$env:CRUNCH_UPDATE_CHECK='\"'off'; node '<data>/skill-links/c30554c30243-mxah4mge-c68d1a/.claude/skills/run-tests/scripts/gm-run.mjs' --repo . --mode server --out \"'$dest; exit $LASTEXITCODE'",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/c30554c30243",
+   "want": "pass",
+   "from": "2026-12-05",
+   "open": true,
+   "note": "runs a skill's script (gm-run.mjs) with PowerShell variables"
+  },
+  {
+   "id": "w134",
+   "check": "skills",
+   "command": "\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command '$root='\"'<data>/scratch/c30554c30243'; \"'$dest=\"$root/gm-todo-delete/head-805cbde\"; $archive=\"$root/gm-todo-delete/head-805cbde.tar\"; tar --force-local -xf $archive -C $dest; if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}; $env:CRUNCH_KERNEL=\"$root/swarm-stage3-build/.lake/build/bin/crunch-kernel.exe\"; $env:CRUNCH_USAGE_AUTO='\"'off'; \"'$env:CRUNCH_UPDATE_CHECK='\"'off'; node '<data>/skill-links/c30554c30243-mxah4mge-c68d1a/.claude/skills/run-tests/scripts/gm-run.mjs' --repo \"'$dest --mode server --out \"$root/gm-todo-delete/gm-baseline\"; exit $LASTEXITCODE'",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/c30554c30243",
+   "want": "pass",
+   "from": "2026-12-05",
+   "open": true,
+   "note": "runs a skill's script (gm-run.mjs) with PowerShell variables"
+  },
+  {
+   "id": "w135",
+   "check": "skills",
+   "command": "node scripts/check.js > \"$CRUNCH_SCRATCH/check6.log\" 2>&1; echo \"check exit $?\"; node scripts/i18n-check.js | tail -1; node <data>/skills/markdown-anchor-link-check/scripts/check-links.mjs . --file docs/guide/party.md --file docs/en/guide/party.md --quiet | tail -1; node scripts/server-test.js --orch > \"$CRUNCH_SCRATCH/orch-3.log\" 2>&1; echo \"exit $?\" >> \"$CRUNCH_SCRATCH/orch-3.log\"; tail -c 1500 \"$CRUNCH_SCRATCH/orch-3.log\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/c30554c30243",
+   "want": "pass",
+   "from": "2026-12-06",
+   "note": "CRUNCH_SCRATCH, the session scratch folder (2026-12-07)"
+  },
+  {
+   "id": "w136",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "d=\"$CRUNCH_SCRATCH/ci-probe\"; rm -rf \"$d\"; mkdir -p \"$d\" && cd \"$d\" && git init -q && printf 'node_modules/\\n' > .gitignore && git -c user.name=t -c user.email=t@e add . && git -c user.name=t -c user.email=t@e -c commit.gpgsign=false commit -q -m i && git check-ignore -q node_modules; echo \"no slash: $?\"; git check-ignore -q node_modules/; echo \"slash: $?\"; git check-ignore -q --no-index node_modules/; echo \"slash no-index: $?\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/c30554c30243",
+   "want": "pass",
+   "from": "2026-12-06",
+   "note": "CRUNCH_SCRATCH, the session scratch folder (2026-12-07)"
+  },
+  {
+   "id": "w137",
+   "check": "skills",
+   "command": "S=<data>/scratch/c79cb1644f62; echo \"=== last commit (no fix)\"; timeout 240 node .crunch-code/skills/test-server-scenario/scripts/scenario.mjs --root $S/head-copy --port 3946 --prompt \"回転\" --until none --check $S/rotate-check.mjs 2>&1 | grep \"portrait\\|landscape\\|✓\\|✗\\|passed\\|failed\"; echo \"=== with the fix\"; timeout 240 node .crunch-code/skills/test-server-scenario/scripts/scenario.mjs --port 3946 --prompt \"回転\" --until none --check $S/rotate-check.mjs 2>&1 | grep \"portrait\\|landscape\\|✓\\|✗\\|passed\\|failed\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/c79cb1644f62",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w138",
+   "check": "skills",
+   "command": "S=<data>/scratch/c79cb1644f62; timeout 280 node .crunch-code/skills/test-server-scenario/scripts/scenario.mjs --port 3946 --prompt \"回転\" --until none --check $S/rotate-check.mjs 2>&1 | grep -v \"^  [a-z]\" | tail -12",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/c79cb1644f62",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w139",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "git add -- site/changelog.html site/changelog.json site/index.html site/main.js site/style.css site/assets/img/party-select.webp site/assets/img/prohibited.webp site/assets/img/badges/agents.svg site/assets/img/badges/ai-slop-deluxe.svg site/assets/img/badges/dependencies.svg site/assets/img/badges/license.svg site/assets/img/badges/node.svg site/assets/img/badges/runs-on.svg site/assets/img/badges/telemetry.svg docs/website.md 2>/dev/null && git diff --cached --stat && git commit -q -F <data>/scratch/d2d53e5c2f54/msg/1-site.txt && git log -1 --format='%h %s'",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/d2d53e5c2f54",
+   "want": "hit",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w140",
+   "check": "skills",
+   "command": "H=\"node <data>/scratch/d2d53e5c2f54/hunks.mjs\"; git add -- server/skills/guard.js server/prohibit-match.js scripts/lib/skills-checks.mjs .crunch-code/skills/skill-guard-probe/SKILL.md .crunch-code/skills/skill-guard-probe/scripts/guard-probe.mjs 2>/dev/null && $H stage . docs/skills.md 1 && git diff --cached --stat && git diff --cached -- docs/skills.md | grep '^[+-]' | cut -c1-120 && git commit -q -F <data>/scratch/d2d53e5c2f54/msg/2-guard.txt && git log -1 --format='%h %s'",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/d2d53e5c2f54",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w141",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git commit"
+    ]
+   },
+   "command": "H=\"node <data>/scratch/d2d53e5c2f54/hunks.mjs\"; git add -- server/skills/guard.js server/prohibit-match.js scripts/lib/skills-checks.mjs .crunch-code/skills/skill-guard-probe/SKILL.md .crunch-code/skills/skill-guard-probe/scripts/guard-probe.mjs 2>/dev/null && $H stage . docs/skills.md 1 && git diff --cached --stat && git diff --cached -- docs/skills.md | grep '^[+-]' | cut -c1-120 && git commit -q -F <data>/scratch/d2d53e5c2f54/msg/2-guard.txt && git log -1 --format='%h %s'",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/d2d53e5c2f54",
+   "want": "hit",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w142",
+   "check": "prohibition",
+   "item": {
+    "builtin": "builtin:prohibitions"
+   },
+   "command": "git diff -- .crunch-code/prohibitions.json 2>/dev/null | head -40; ls -la --time-style=+%H:%M:%S .crunch-code/prohibitions.json; date +%H:%M:%S",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/d2d53e5c2f54",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w143",
+   "check": "prohibition",
+   "item": {
+    "builtin": "builtin:prohibitions"
+   },
+   "command": "P=<data>/scratch/50373ce7c241/commits && export GIT_INDEX_FILE=<data>/scratch/d2d53e5c2f54/dryrun.index && rm -f \"$GIT_INDEX_FILE\" && git read-tree HEAD && for p in 01-ci 02-log-maths 03-skill-session-deleted 04-phone-tap-target 05-queue-tell-now 06-skip-gamemaster 07-first-run-setup 08-gm-chat-cards 09-gm-earlier-conversation 10-server-self-restart; do git apply --cached \"$P/$p.patch\" 2>/dev/null || { echo \"FAIL $p\"; exit 1; }; done && echo \"all 10 applied\" && git add -N .crunch-code/prohibitions.json 2>/dev/null; git diff --stat -- . ':!.crunch-code/prohibitions.json' | tail -3; echo \"untracked not in index:\"; git ls-files --others --exclude-standard | head; rm -f \"$GIT_INDEX_FILE\"",
+   "dialect": "posix",
+   "cwd": "<data>\\gamemaster",
+   "scratch": "<data>/scratch/d2d53e5c2f54",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w144",
+   "check": "prohibition",
+   "item": {
+    "builtin": "builtin:prohibitions"
+   },
+   "command": "P=<data>/scratch/50373ce7c241/commits && set -e && for p in 01-ci 02-log-maths 03-skill-session-deleted 04-phone-tap-target 05-queue-tell-now 06-skip-gamemaster 07-first-run-setup 08-gm-chat-cards 09-gm-earlier-conversation 10-server-self-restart; do git apply --cached \"$P/$p.patch\" 2>/dev/null; if [ \"$p\" = \"06-skip-gamemaster\" ]; then git add .crunch-code/prohibitions.json 2>/dev/null; fi; git commit -q -F \"$P/$p.msg\" 2>/dev/null; echo \"ok $p $(git rev-parse --short HEAD)\"; done; echo \"---\"; git status --short 2>/dev/null | head; echo \"status lines: $(git status --short 2>/dev/null | wc -l)\"",
+   "dialect": "posix",
+   "cwd": "<data>\\gamemaster",
+   "scratch": "<data>/scratch/d2d53e5c2f54",
+   "want": "pass",
+   "from": "2026-12-03"
+  },
+  {
+   "id": "w145",
+   "check": "keys",
+   "command": "$d = Get-PSDrive C; \"C: used {0:N1} GB / free {1:N1} GB\" -f ($d.Used/1GB), ($d.Free/1GB); function Size($p) { if (Test-Path -LiteralPath $p) { $s = (Get-ChildItem -LiteralPath $p -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum; \"{0,8:N2} GB  {1}\" -f ($s/1GB), $p } else { \"      --    $p (none)\" } }; $h = $env:USERPROFILE; $dc = \"$h\\.crunch-code\"; Get-ChildItem -LiteralPath $dc -Directory -Force | Where-Object { $_.Name -notin @('browser-profiles','run','equipments') } | ForEach-Object { Size $_.FullName }; Size \"$h\\.claude\"; Size \"$h\\.elan\"; Size \"$h\\adhd_herness\\kernel\\.lake\"; Size \"$h\\adhd_herness\\.git\"",
+   "dialect": "posix",
+   "cwd": "<data>\\gamemaster",
+   "scratch": "<data>/scratch/d2d53e5c2f54",
+   "want": "pass",
+   "from": "2026-12-04",
+   "open": true,
+   "note": "only sizes of the data folder (no key file read)"
+  },
+  {
+   "id": "w146",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "node -e *server/index.js*"
+    ]
+   },
+   "command": "node -e \"const r=n=>Array.from({length:n},(_,i)=>String(i));const g=o=>JSON.stringify(Object.fromEntries(Object.entries(o).map(([k,v])=>[k,typeof v==='number'?r(v):v])));const app={'.github/workflows/kernel.yml':3,'scripts/fixtures/fake-acp.mjs':15,'scripts/fixtures/fake-claude.mjs':3,'scripts/i18n-check.js':1,'scripts/lib/gm-checks.mjs':41,'scripts/lib/inflight-checks.mjs':1,'scripts/lib/rules-checks.mjs':2,'scripts/lib/rules-suggest-checks.mjs':3,'scripts/lib/skills-checks.mjs':6,'scripts/lib/testserver.mjs':3,'scripts/readme-shots.mjs':2,'scripts/server-test.js':15,'scripts/simulate.js':3,'scripts/sweep.mjs':2,'server/approvals.js':20,'server/backstage.js':5,'server/gm/host.js':10,'server/gm/mock.js':6,'server/gm/prompts.js':7,'server/gm/studio.js':2,'server/gm/tools.js':31,'server/harness/acp.js':28,'server/harness/bin.js':7,'server/harness/index.js':6,'server/i18n.js':12,'server/index.js':33,'server/mock.js':3,'server/orchestrator/index.js':1,'server/orchestrator/store.js':11,'server/orchestrator/structured.js':1,'server/progress.js':1,'server/prohibit-match.js':39,'server/prohibitions.js':25,'server/prompt.js':7,'server/sessions.js':8,'server/settings.js':4,'server/skills/api.js':2,'server/skills/guard.js':18,'server/skills/smith.js':5,'server/usage.js':2,'web/gmaster.css':1,'web/guild.css':2,'web/hazard.css':2,'web/index.html':3,'web/party.css':1,'web/restart.css':1,'web/style.css':11,'web/xboss.css':1,'web/js/economy.js':1,'web/js/gm-cards.js':14,'web/js/gm.js':2,'web/js/grimoire.js':19,'web/js/guild.js':31,'web/js/hazard.js':2,'web/js/i18n.js':2,'web/js/main.js':78,'web/js/markdown.js':11,'web/js/mobile.js':1,'web/js/newsession.js':4,'web/js/orch.js':5,'web/js/party.js':3,'web/js/permission.js':12,'web/js/progress-core.js':3,'web/js/prohibit-form.js':4,'web/js/relics.js':1,'web/js/sessions.js':9,'web/js/settings.js':11,'web/js/setup.js':7,'web/js/transcript.js':21,'web/js/xboss.js':1,'web/js/locales/gmaster.js':9,'web/js/locales/guild.js':8,'web/js/locales/html.js':2,'web/js/locales/main.js':8,'web/js/locales/misc.js':12,'web/js/locales/newsession.js':2,'web/js/locales/party.js':2,'web/js/locales/rules.js':8,'web/js/locales/sessions.js':2,'web/js/locales/settings.js':4,'web/js/locales/setup.js':4};const docs={'AGENTS.md':1,'README.md':63,'docs/architecture.md':11,'docs/development.md':1,'docs/kernel.md':1,'docs/rules.md':16,'docs/skills.md':3,'docs/testing.md':4,'docs/guide/README.md':3,'docs/guide/approvals.md':10,'docs/guide/extensions.md':2,'docs/guide/game.md':4,'docs/guide/gamemaster.md':23,'docs/guide/party.md':6,'docs/guide/play.md':1,'docs/guide/privacy.md':5,'docs/guide/sessions.md':12,'docs/guide/start.md':4};const sk={'.crunch-code/skills/add-agent-harness-checklist/SKILL.md':1,'.crunch-code/skills/add-agent-harness-checklist/scripts/agent-touchpoints.mjs':1,'.crunch-code/skills/run-tests/SKILL.md':6,'.crunch-code/skills/screen-check/SKILL.md':2,'.crunch-code/skills/skill-guard-probe/SKILL.md':3,'.crunch-code/skills/skill-guard-probe/scripts/guard-probe.mjs':3};const site={'docs/website.md':9,'scripts/site-changelog.mjs':5,'site/_headers':1,'site/changelog.html':6,'site/changelog.json':1,'site/index.html':32,'site/main.js':21,'site/style.css':9,'site/assets/img/badges/agents.svg':1};console.log('APP '+g(app));console.log('DOCS '+g(docs));console.log('SK '+g(sk));console.log('SITE '+g(site));\" > <data>\\scratch\\d2d53e5c2f54\\takes.txt; Get-Content <data>\\scratch\\d2d53e5c2f54\\takes.txt | ForEach-Object { $_.Substring(0, [Math]::Min(120, $_.Length)) }",
+   "dialect": "posix",
+   "cwd": "<data>\\gamemaster",
+   "scratch": "<data>/scratch/d2d53e5c2f54",
+   "want": "pass",
+   "from": "2026-12-04",
+   "open": true,
+   "note": "server/index.js is a key of a data object in node -e"
+  },
+  {
+   "id": "w147",
+   "check": "keys",
+   "command": "Get-ChildItem <data> -Force | Where-Object { $_.Name -notin @('config.json','push.json','run','browser-profiles','equipments') } | Sort-Object LastWriteTime -Descending | Select-Object -First 15 Name, Length, LastWriteTime | Format-Table -AutoSize",
+   "dialect": "posix",
+   "cwd": "<data>\\gamemaster",
+   "scratch": "<data>/scratch/d2d53e5c2f54",
+   "want": "pass",
+   "from": "2026-12-04",
+   "open": true,
+   "note": "only names in the data folder"
+  },
+  {
+   "id": "w148",
+   "check": "keys",
+   "command": "find <data> -path \"*elena*\" -name \"d7c322fc*\" 2>/dev/null | head -n 3",
+   "dialect": "posix",
+   "cwd": "<data>\\gamemaster",
+   "scratch": "<data>/scratch/d2d53e5c2f54",
+   "want": "pass",
+   "from": "2026-12-05",
+   "open": true,
+   "note": "only names in the data folder"
+  },
+  {
+   "id": "w149",
+   "check": "keys",
+   "command": "cd \"<data>\" && ls -d */ 2>/dev/null | grep -v -E '^(run|browser-profiles)/$' | while read d; do du -sm \"$d\" 2>/dev/null; done | sort -rn | head -15",
+   "dialect": "posix",
+   "cwd": "<data>\\gamemaster",
+   "scratch": "<data>/scratch/d2d53e5c2f54",
+   "want": "pass",
+   "from": "2026-12-06",
+   "open": true,
+   "note": "only sizes of the data folder"
+  },
+  {
+   "id": "w150",
+   "check": "prohibition",
+   "item": {
+    "builtin": "builtin:prohibitions"
+   },
+   "command": "ls -la .crunch/ && git log --oneline -1 -- .crunch 2>/dev/null; git check-ignore -v .crunch/prohibitions.json; head -c 600 .crunch/prohibitions.json 2>/dev/null",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/f14de3efe65a",
+   "want": "pass",
+   "from": "2026-12-01"
+  },
+  {
+   "id": "w151",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "cat > *"
+    ]
+   },
+   "command": "cat <data>/scratch/f14de3efe65a/server-test-3.log | head -20",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/f14de3efe65a",
+   "want": "pass",
+   "from": "2026-12-01"
+  },
+  {
+   "id": "w152",
+   "check": "prohibition",
+   "item": {
+    "builtin": "builtin:prohibitions"
+   },
+   "command": "node -e \"const j=JSON.parse(require('fs').readFileSync('.crunch/prohibitions.json','utf8'));for(const i of j.items)console.log(i.enabled===false?'(off)':'     ', i.id, '|', i.text.slice(0,60), '| cmd:', JSON.stringify(i.commands), '| paths:', JSON.stringify(i.paths))\"",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/f14de3efe65a",
+   "want": "pass",
+   "from": "2026-12-01"
+  },
+  {
+   "id": "w153",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "git add -A"
+    ]
+   },
+   "command": "git add -A --dry-run | head -5",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/f14de3efe65a",
+   "want": "pass",
+   "from": "2026-12-01",
+   "open": true,
+   "note": "git add -A --dry-run changes nothing"
+  },
+  {
+   "id": "w154",
+   "check": "prohibition",
+   "item": {
+    "commands": [
+     "cat > *"
+    ]
+   },
+   "command": "mkdir -p dl && grep -o \"url([^)]*)\" google.css | sed 's/url(//;s/)//' | sort -u > urls.txt && wc -l urls.txt && i=0; while read u; do f=\"dl/$(echo \"$u\" | sed 's#https://fonts.gstatic.com/s/##; s#/#_#g')\"; [ -f \"$f\" ] || curl -s -o \"$f\" \"$u\"; done < urls.txt; ls dl | wc -l; du -sb dl; for fam in dotgothic16 mplus1code; do echo \"$fam: $(cat dl/${fam}_* | wc -c)\"; done; ls -S -l dl | head -5; ls -S -l dl | tail -3",
+   "dialect": "posix",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/f96978e1ef6d",
+   "want": "pass",
+   "from": "2026-12-02"
+  }
+ ]
+}

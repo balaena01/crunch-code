@@ -157,10 +157,14 @@ export function skillsHomeWrite(op) {
   }
   if (op.kind !== 'command' || !op.command) return null;
   const names = namesHome(op.command);
-  if (!names && !namesData(op.command)) return null;
+  // a command that names a folder variable Crunch Code gave it (op.vars: CRUNCH_SCRATCH, inside the data folder) is read
+  // too: "$CRUNCH_SCRATCH/../../skills/x" names no folder, its value does
+  const viaVars = Object.keys(op.vars && typeof op.vars === 'object' ? op.vars : {}).some((k) => new RegExp(`\\$\\{?(env:)?${k}(?![A-Za-z0-9_])|%${k}%`, 'i').test(op.command));
+  if (!names && !namesData(op.command) && !viaVars) return null;
   let w;
   try {
-    w = commandWrites(op.command, op.dialect || 'both', op.cwd || null, { followVars: true });
+    // (op.vars: the folders Crunch Code gave the session's commands, CRUNCH_SCRATCH: read as their values)
+    w = commandWrites(op.command, op.dialect || 'both', op.cwd || null, { followVars: true, vars: op.vars });
   } catch {
     return names ? { paths: [SKILLS_DIR] } : null; // a command we could not read that names the folder: asked
   }
@@ -170,7 +174,7 @@ export function skillsHomeWrite(op) {
   // that lands in the folders
   for (const x of w.varWords || []) hit.push(...valuePlaces(x, w).filter(insideHome));
   if (hit.length) return { paths: hit, why: 'path' };
-  const ctx = { homeBase: homeBase(op.command), cwds: w.cwds || [op.cwd || null], ps: PS_LOOK.test(op.command), command: op.command, cwd: op.cwd || null };
+  const ctx = { homeBase: homeBase(op.command), cwds: w.cwds || [op.cwd || null], ps: PS_LOOK.test(op.command), command: op.command, cwd: op.cwd || null, vars: op.vars || null };
   const why = unplaced(w, namedLeft(op.command, w, ctx), ctx);
   return why ? { paths: [SKILLS_DIR], why } : null;
 }
@@ -284,7 +288,7 @@ function unplaced(w, named, ctx) {
     const oneWord = (v) => !!v && !/\s/.test(String(v.text || '').trim()) && !/\s/.test(String(v.alt || '').trim()) && !namesHome(v.text) && !namesHome(v.alt) && !carved(v.text) && !varsIn(v.text).some((m) => home.has(m));
     if (vals.length && vals.every(oneWord)) return (vp.args || []).some((a) => holdsHome(a));
     if (vals.some((v) => !v || !plain(v.text) || !plain(v.alt))) return true;
-    return vals.some((v) => /\s/.test(v.alt.trim()) && !!skillsHomeWrite({ kind: 'command', command: [v.alt, ...(vp.args || [])].join(' '), dialect: 'posix', cwd: ctx.cwd }));
+    return vals.some((v) => /\s/.test(v.alt.trim()) && !!skillsHomeWrite({ kind: 'command', command: [v.alt, ...(vp.args || [])].join(' '), dialect: 'posix', cwd: ctx.cwd, ...(ctx.vars ? { vars: ctx.vars } : {}) }));
   };
   const prog = (w.varProgs || []).find(progHome);
   if (prog) return `a program in a variable: ${prog.text}`;

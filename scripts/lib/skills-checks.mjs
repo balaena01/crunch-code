@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 // (a folder from the data folder is checked before a check removes it: never ~/.crunch-code. docs/testing.md)
 import { testPath, checkDataDir } from './test-paths.mjs';
+import { warningCorpusChecks } from './warnings-checks.mjs';
 
 const skillMd = (name, description, extra = '') => `---\nname: ${name}\ndescription: ${description}\n${extra}---\n\n# ${name}\n\nThe steps of ${name}.\n`;
 function makeSkill(dir, name, description, { extra = '', files = {} } = {}) {
@@ -281,6 +282,19 @@ export async function skillsUnitChecks({ check }) {
   await skillsMoveChecks({ check });
   await skillsSmithChecks({ check });
   await skillsSlashChecks({ check });
+  // CRUNCH_SCRATCH (12-07): the session's scratch folder (op.vars) is no place of the home skills: a log written there
+  // passes. Up from it into the home skills (…/../../skills) hits, also when the command names no folder itself
+  {
+    const { skillsHomeWrite } = await import('../../server/skills/guard.js');
+    const { scratchDirOf } = await import('../../server/tools.js');
+    const sc = scratchDirOf('abcdef012345');
+    const op = (command, dialect = 'posix', vars = { CRUNCH_SCRATCH: sc }) => ({ kind: 'command', command, dialect, cwd: os.tmpdir(), ...(vars ? { vars } : {}) });
+    const pass = [op('node scripts/check.js > "$CRUNCH_SCRATCH/check6.log" 2>&1; node ~/.crunch-code/skills/mark/scripts/x.mjs'), op('Set-Content -Path "$env:CRUNCH_SCRATCH\\a.log" -Value x', 'both'), op('echo x > "$CRUNCH_SCRATCH/../bbbbbbbbbbbb/x.log"')].filter((o) => skillsHomeWrite(o));
+    const stop = [op('echo x > "$CRUNCH_SCRATCH/../../skills/my-skill/SKILL.md"'), op('Set-Content -Path "$env:CRUNCH_SCRATCH\\..\\..\\skills\\my-skill\\SKILL.md" -Value x', 'both')].filter((o) => !skillsHomeWrite(o));
+    check(!pass.length && !stop.length, `the home skills: a write in the session's scratch (CRUNCH_SCRATCH) passes; up from it into the home skills hits (false: ${pass.map((o) => o.command.slice(0, 60)).join(' | ') || 'none'}; missed: ${stop.map((o) => o.command.slice(0, 60)).join(' | ') || 'none'})`);
+  }
+  // the recorded warnings of the home skills (scripts/lib/warnings-corpus.json, scripts/lib/warnings-checks.mjs)
+  await warningCorpusChecks({ check, which: 'skills' });
 }
 
 // ── /<name>: a skill called by name, written for each AI (server/skills/command.js) ──

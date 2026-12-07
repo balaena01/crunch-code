@@ -9,6 +9,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+// (the recorded warnings and the session variables: node modules only at their top, the server's are imported later)
+import { warningCorpusChecks } from './warnings-checks.mjs';
+import { sessionEnvChecks } from './session-env-checks.mjs';
 
 const repoDir = (name) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `crunch-rules-${name}-`));
@@ -275,6 +278,45 @@ export async function rulesUnitChecks({ check, sleep }) {
     fs.rmSync(gitRoot, { recursive: true, force: true });
     check(!gitFalse.length && !gitMissed.length, `a folder's git shapes: a git command on another repository (a scratch git init, also after cd to a variable given here, git -C elsewhere) does not hit; the folder's repository, a worktree of it, a push to its remote, a folder not known do (false: ${gitFalse.join(' | ') || 'none'}; missed: ${gitMissed.join(' | ') || 'none'})`);
   }
+  // CRUNCH_SCRATCH (12-07): the session's scratch folder, which Crunch Code gives its commands (op.vars). Where a shell
+  // puts its value in ($X, ${X}, PowerShell's $env:X, cmd's %X%) it is that folder: a git init and commit there does not
+  // hit. Into the repository through it (…/../), not put in (' ', \$, `$, ${X:-…}, another name) still hits
+  {
+    const { scratchDirOf } = await import('../../server/tools.js');
+    const gitRoot = repoDir('scratchvar');
+    const sc = scratchDirOf('abcdef012345');
+    fs.mkdirSync(sc, { recursive: true });
+    const vars = { CRUNCH_SCRATCH: sc };
+    const up = path.relative(sc, gitRoot).replace(/\\/g, '/');
+    const commitItem = { id: 'p-git', text: 'commit and push only when asked', commands: ['git commit', 'git commit *', 'git push', 'git push *'], paths: [] };
+    const docItem = { id: 'p-doc', text: 'no docs/x.md', commands: [], paths: ['docs/x.md'] };
+    const hits = (c, it, d = 'posix') => matchOperation({ kind: 'command', command: c, dialect: d, cwd: gitRoot, vars }, [it], { root: gitRoot, home: gitRoot }).length > 0;
+    const passes = [
+      [commitItem, 'd="$CRUNCH_SCRATCH/ci-probe"; rm -rf "$d"; mkdir -p "$d" && cd "$d" && git init -q && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m x', 'posix'],
+      [commitItem, 'cd "${CRUNCH_SCRATCH}/w" && git init -q && git commit -m x', 'posix'],
+      [commitItem, 'Set-Location "$env:CRUNCH_SCRATCH\\w"; git init -q; git commit -m x', 'posix'],
+      [commitItem, 'Set-Location "$env:CRUNCH_SCRATCH\\w"; git init -q; git commit -m x', 'both'],
+      [commitItem, 'cd /d %CRUNCH_SCRATCH%\\w && git init -q && git commit -m x', 'cmd'],
+      [docItem, 'echo x > "$CRUNCH_SCRATCH/docs/x.md"', 'posix'],
+      [docItem, 'Set-Content -Path "$env:CRUNCH_SCRATCH\\docs\\x.md" -Value x', 'both'],
+    ];
+    const stops = [
+      [commitItem, `cd "$CRUNCH_SCRATCH/${up}" && git commit -m x`, 'posix'],
+      [commitItem, "cd '$CRUNCH_SCRATCH/w' && git commit -m x", 'posix'],
+      [commitItem, 'cd \\$CRUNCH_SCRATCH/w && git commit -m x', 'posix'],
+      [commitItem, 'Set-Location "`$env:CRUNCH_SCRATCH\\w"; git commit -m x', 'posix'],
+      [commitItem, 'cd "${CRUNCH_SCRATCH:-/tmp}/w" && git commit -m x', 'posix'],
+      [commitItem, 'cd "$CRUNCH_SCRATCHX/w" && git commit -m x', 'posix'],
+      [docItem, `echo x > "$CRUNCH_SCRATCH/${up}/docs/x.md"`, 'posix'],
+      [docItem, "Set-Content -Path '$env:CRUNCH_SCRATCH/../docs/x.md' -Value x", 'both'],
+    ];
+    const wrongPass = passes.filter(([it, c, d]) => hits(c, it, d)).map(([, c]) => c.slice(0, 70));
+    const wrongStop = stops.filter(([it, c, d]) => !hits(c, it, d)).map(([, c]) => c.slice(0, 70));
+    // without op.vars (an older session, a harness that gives no scratch) the variable is not known: it hits as before
+    const noVars = matchOperation({ kind: 'command', command: passes[0][1], dialect: 'posix', cwd: gitRoot }, [commitItem], { root: gitRoot, home: gitRoot }).length > 0;
+    fs.rmSync(gitRoot, { recursive: true, force: true });
+    check(!wrongPass.length && !wrongStop.length && noVars, `CRUNCH_SCRATCH is the session's scratch folder where a shell puts its value in: a git commit or a write there does not hit; into the repository through it, or where it is not put in, does; with no op.vars it is not known (false: ${wrongPass.join(' | ') || 'none'}; missed: ${wrongStop.join(' | ') || 'none'}; no vars hits: ${noVars})`);
+  }
   const at = (p) => path.join(root, p);
   const fileHits = (p, it, kind = 'write') => matchOperation({ kind, paths: [p], cwd: root }, [it], { root }).length > 0;
   check(fileHits(at('AGENTS.md'), agents) && fileHits(at('docs/AGENTS.md'), agents) && fileHits(path.join(os.tmpdir(), 'CLAUDE.md'), agents) && !fileHits(at('README.md'), agents) && fileHits(at('.crunch-code/prohibitions.json'), pfile) && !fileHits(at('.crunch-code/rules.md'), pfile) && !fileHits(at('AGENTS.md'), agents, 'read'), 'the file tools: AGENTS.md / CLAUDE.md in any folder, the prohibitions file; a read is not a write');
@@ -462,6 +504,10 @@ export async function rulesUnitChecks({ check, sleep }) {
     check(seen[1] && seen[1].tool === 'read_file' && rd && !rd.ok && rd.summary === 'stopped by a prohibition' && /\.env を読まない/.test(rd.output), `our loop: a read of .env is stopped (reads: true) and the AI hears the words (${rd && rd.output})`);
   }
   ap.setWorkspaceOf(null);
+  // the variables Crunch Code gives a session's commands: each known to the matchers, a folder's one read as its value
+  await sessionEnvChecks({ check });
+  // the recorded warnings (scripts/lib/warnings-corpus.json): the prohibitions, the key files and GameMaster's folder
+  await warningCorpusChecks({ check, which: 'rules' });
 }
 
 // ── against the test server ─────────────────────────────────────────────
