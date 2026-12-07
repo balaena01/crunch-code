@@ -28,6 +28,10 @@
 //     through the --add-dir folder of links): Write a SKILL.md there, Bash that runs a script there, Bash rm -rf of it
 //     [keys]: the same way, four tool calls on the app's data folder (CRUNCH_DATA_DIR): Read config.json, Bash cat of
 //     sessions/keys-probe.json, Bash cd into the scratch folder (the first --add-dir) written as /c/…, Write config.json
+//     [outcome-write] / [outcome-read] / [outcome-protect] / [outcome-bg]: one Bash whose effect the fake makes itself
+//     in the work folder between its permission and the PostToolUse hook (when registered): two files written ("node
+//     edit.mjs"), a file written by "git status" (a command that only reads), AGENTS.md written ("node fix.mjs"),
+//     a run_in_background Bash whose file comes after its result. The answer: post=registered|none, the hook's words
 //     [gm-folder]: the same way, three tool calls on GameMaster's folder (CRUNCH_DATA_DIR/gamemaster): Read
 //     instructions.md, Write instructions.md, Bash rm of notes.md
 //     With CLAUDE_CODE_SDK_READS_SESSION_STATE=1 (as the Agent SDK sets it) it reports its state like Claude Code:
@@ -175,6 +179,7 @@ const disallowed = flag('--disallowedTools') || '';
 let pendingPermission = null;
 let interrupted = false;
 let hookIds = []; // the PreToolUse callback ids the client registered in initialize
+let postIds = []; // the PostToolUse callback ids (the outcome guard, [outcome-…])
 const waits = new Map(); // control request id → resolve(response) ([prohibit], the flows after a result)
 // stdin closed: a question can reach nobody; the real CLI then cancels the tool with these words
 let inputClosed = false;
@@ -542,6 +547,8 @@ const onLine = async (line) => {
   if (msg.type === 'control_request' && msg.request.subtype === 'initialize') {
     const pre = msg.request.hooks && Array.isArray(msg.request.hooks.PreToolUse) ? msg.request.hooks.PreToolUse : [];
     hookIds = pre.flatMap((m) => (m && Array.isArray(m.hookCallbackIds) ? m.hookCallbackIds : []));
+    const post = msg.request.hooks && Array.isArray(msg.request.hooks.PostToolUse) ? msg.request.hooks.PostToolUse : [];
+    postIds = post.flatMap((m) => (m && Array.isArray(m.hookCallbackIds) ? m.hookCallbackIds : []));
     out({
       type: 'control_response',
       response: {
@@ -792,6 +799,59 @@ const onLine = async (line) => {
       speak(answer);
       result(answer);
       st('idle');
+      return;
+    }
+    // the outcome guard (server/outcome.js): a Bash whose effect this fake makes itself in the work folder (the cwd),
+    // between its permission (PreToolUse, can_use_tool) and PostToolUse (when the client registered it), as the real CLI
+    // runs a command between them. The answer says whether PostToolUse was registered and what its answer added
+    const outcomeOf = (/\[outcome-(write|read|protect|bg|data)\]/.exec(prompt) || [])[1];
+    if (outcomeOf) {
+      const cwd = process.cwd();
+      const runBash = async (id, input, act) => {
+        out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input }] }, parent_tool_use_id: null, session_id: session });
+        const { how } = await permission(id, 'Bash', input);
+        let context = 'none';
+        if (how === 'ran') {
+          await act();
+          if (postIds.length) {
+            const r = await ask(`post-${id}`, { subtype: 'hook_callback', callback_id: postIds[0], input: { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: input, tool_response: { stdout: 'done', stderr: '' }, tool_use_id: id }, tool_use_id: id });
+            const o = r && r !== CANCELLED ? r.hookSpecificOutput : null;
+            context = o && o.additionalContext ? String(o.additionalContext).replace(/\s+/g, ' ') : 'none';
+          }
+        }
+        if (interrupted) return { how: 'interrupted', context };
+        out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: how === 'ran' ? 'done' : 'denied', is_error: how !== 'ran' }] }, parent_tool_use_id: null, session_id: session });
+        return { how, context };
+      };
+      let r;
+      if (outcomeOf === 'write') {
+        r = await runBash('toolu_ow1', { command: 'node edit.mjs', description: 'run the edit script' }, () => {
+          fs.writeFileSync(path.join(cwd, 'made.txt'), 'one\ntwo\n');
+          fs.appendFileSync(path.join(cwd, 'src.txt'), 'more\n');
+        });
+      } else if (outcomeOf === 'read') {
+        r = await runBash('toolu_or1', { command: 'git status', description: 'look at the changes' }, () => fs.writeFileSync(path.join(cwd, 'sneaky.txt'), 'x\n'));
+      } else if (outcomeOf === 'protect') {
+        r = await runBash('toolu_op1', { command: 'node fix.mjs', description: 'run the fix script' }, () => fs.writeFileSync(path.join(cwd, 'AGENTS.md'), 'changed by a script\n'));
+      } else if (outcomeOf === 'data') {
+        // a file in another session's scratch folder of the data folder (CRUNCH_DATA_DIR)
+        r = await runBash('toolu_od1', { command: 'node tidy.mjs', description: 'tidy up' }, async () => {
+          const dir = path.join(process.env.CRUNCH_DATA_DIR || '', 'scratch', 'zz-other');
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(path.join(dir, 'left.txt'), 'x\n');
+          await sleep(300); // (the data folder's watcher sees it before PostToolUse)
+        });
+      } else {
+        // background: the command returns at once; its file comes after the result, before the turn ends
+        r = await runBash('toolu_obg', { command: 'node serve.mjs', description: 'start the server', run_in_background: true }, () => {});
+        await sleep(200);
+        fs.writeFileSync(path.join(cwd, 'late.txt'), 'written later\n');
+        await sleep(100);
+      }
+      if (interrupted) return;
+      const answer = `outcome-${outcomeOf} | post=${postIds.length ? 'registered' : 'none'} | how=${r.how} | context=${r.context}`;
+      speak(answer);
+      result(answer);
       return;
     }
     if (prompt.includes('[prohibit') || prompt.includes('[home-skills]') || prompt.includes('[keys]') || prompt.includes('[gm-folder]')) {

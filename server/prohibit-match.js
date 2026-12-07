@@ -1520,7 +1520,7 @@ export function matchOperation(op, items, { root = null, home = null } = {}) {
           const whole = !/[*?]/.test(pat);
           const o = opaque.find((x) => (item.reads || mayWrite(x)) && textHasAnchor(focus.has(x) ? focus.get(x) : x.text, anchor, whole));
           if (o) {
-            hit = { ...base(item), kind: 'path', pattern: pat, path: anchor, unit: { text: o.text.slice(0, 400), via: viaText(o.via) }, opaque: true };
+            hit = { ...base(item), kind: 'path', pattern: pat, path: anchor, unit: { text: o.text.slice(0, 400), via: viaText(o.via) }, opaque: true, ...(item.reads ? { reads: true } : {}) };
             break;
           }
         }

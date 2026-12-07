@@ -1032,6 +1032,16 @@ body.calm .diff-panel { transform: none; opacity: 1; transition: none; }
 .tool summary > .tdiff { flex: none; font: 700 11px/1 var(--body); color: var(--ink); background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; cursor: pointer; }
 .tool summary > .tdiff:hover { border-color: var(--ink2); }
 html.is-mobile .tool summary > .tdiff { padding: 7px 10px; }
+/* the files a command really changed (server/outcome.js), under its row */
+.tfiles { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0 6px 22px; font: 12px/1.4 var(--body); color: var(--ink2); }
+.tfiles .tfiles-head { color: var(--ink); }
+.tfiles .tfiles-list { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono, monospace); }
+.tfiles .tdiff { flex: none; font: 700 11px/1 var(--body); color: var(--ink); background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; cursor: pointer; }
+.tfiles .tdiff:hover { border-color: var(--ink2); }
+html.is-mobile .tfiles .tdiff { padding: 7px 10px; }
+.tfiles .tfiles-prot { flex: 1 1 100%; color: #7fd8ff; }
+.tfiles .tfiles-prot.restoreFailed, .tfiles .tfiles-prot.kept { color: #ffd400; }
+.tfiles .tfiles-who { flex: 1 1 100%; color: var(--ink2); }
 .enc-actions { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 8px; }
 .enc-btn { position: relative; overflow: hidden; border-radius: 9px; border: 2px solid var(--shadow); padding: 6px 8px; font-family: var(--body); font-size: 13px; display: flex; flex-direction: column; align-items: center; gap: 1px; box-shadow: 3px 3px 0 var(--shadow); transition: transform 0.08s, opacity 0.2s; }
 .enc-btn span, .enc-btn small { position: relative; z-index: 1; }

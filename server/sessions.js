@@ -38,7 +38,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { estimateTokens, contentText } from './tokens.js';
-import { requestApproval, checkProhibited, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, setGameMasterOf, setFenceOf, PERMISSION_MODES } from './approvals.js';
+import { requestApproval, checkProhibited, askChanged, readsOnlyCommand, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, setGameMasterOf, setFenceOf, PERMISSION_MODES } from './approvals.js';
+import { outcomeGuard, noteWrite } from './outcome.js';
+import { noteTurn, onRestore } from './written.js';
 import { promptMaterial } from './prohibitions.js';
 import { rulesCheck } from './rules-suggest.js';
 import { turnSkills } from './skills/turn.js';
@@ -252,6 +254,8 @@ function keepAlive(res) {
 // What is still open (a tool without its result, an approval waiting) is sent whole: the ARENA and the BOSS use it.
 const LEAN_OUTPUT = 200;
 const LEAN_ARG = 300;
+// the tools whose file writes are noted for the outcome guard (onEvent → server/outcome.js noteWrite)
+const EDIT_TOOL_NAMES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'write_file', 'edit_file', 'apply_patch']);
 const labelText = (v) => typeof v === 'string' && !!v.trim() && !/^(true|false)$/i.test(v.trim());
 function leanArgs(args) {
   if (typeof args !== 'string' || args.length <= LEAN_ARG) return args;
@@ -281,6 +285,12 @@ export function leanEvents(events) {
     switch (e.type) {
       case 'tool.result':
         return typeof e.output === 'string' && e.output.length > LEAN_OUTPUT ? { ...e, output: '', outputCut: e.output.length } : e;
+      // the files a command changed: the list stays, their diffs come when the DIFF panel opens (diffs.js)
+      case 'files.changed': {
+        if (e.diff == null) return e;
+        const { diff, ...rest } = e; // eslint-disable-line no-unused-vars
+        return { ...rest, diffCut: true };
+      }
       case 'tool.call': {
         if (!done.has(`t:${e.id}`)) return e;
         const args = leanArgs(e.args);
@@ -446,6 +456,17 @@ export class SessionStore {
     this.subs = new Set();
     this.timers = new Map();
     this.writing = new Map(); // session id → its file write on its way (persist)
+    // a session's file a command changed or removed: the outcome guard puts it back from the list (server/outcome.js)
+    onRestore(
+      this.dir,
+      (abs) => {
+        const s = this.sessions.get(path.basename(abs, '.json'));
+        if (!s) return false;
+        this.save(s, true);
+        return true;
+      },
+      { prefix: true },
+    );
     this.seq = 0;
     fs.mkdirSync(dir, { recursive: true });
     this.load();
@@ -750,10 +771,13 @@ export class SessionStore {
     const replyLang = resolveReplyLang(this.settings.replyLang, uiLang);
     const equip = this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: s.workspace }) : null;
     const scratch = scratchDirOf(s.id); // (shown as it will be; made when a turn starts)
-    const base = inspect({ workspace: s.workspace, messages: s.messages, replyLang, permission: s.permission || 'ask', equip, scratch });
     const model = this.settings.resolve(s.modelRef);
+    // as a turn gets it: the rules for a session whose commands the outcome guard looks at (startTurn: our own loop and
+    // Claude Code, not GameMaster)
+    const watched = !!model && s.kind !== 'gm' && (model.provider === 'harness' ? model.harness === 'claude-code' : model.provider !== 'mock');
+    const base = inspect({ workspace: s.workspace, messages: s.messages, replyLang, permission: s.permission || 'ask', equip, scratch, watched });
     if (!model || model.provider !== 'harness') return base;
-    const appended = [...scratchRules(scratch), '', ...editRules(), '', ...prohibitionRules(promptMaterial(s.workspace)), '', ...replyRules(replyLang)].join('\n');
+    const appended = [...scratchRules(scratch), '', ...editRules(undefined, { watched }), '', ...prohibitionRules(promptMaterial(s.workspace)), '', ...replyRules(replyLang)].join('\n');
     return { ...base, harness: { id: model.harness, label: model.providerLabel, session: (s.harnessSessions || {})[model.harness] || null }, system: { text: appended, tokens: estimateTokens(appended) } };
   }
 
@@ -1142,8 +1166,10 @@ export class SessionStore {
       if (!run.blocked.includes(line)) run.blocked.push(line);
       if (opts && typeof opts.onBlocked === 'function') opts.onBlocked(r, info);
     };
-    const approve = (opts) => requestApproval({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts) });
-    approve.check = (opts) => checkProhibited({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts) });
+    // watched: the outcome guard looks at this turn's commands (approve.outcome, set below for our own loop and Claude
+    // Code): EDIT lets their commands through, and a write the text cannot place is left to the guard (approvals.js O6)
+    const approve = (opts) => requestApproval({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts), watched: !!approve.outcome });
+    approve.check = (opts) => checkProhibited({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts), watched: !!approve.outcome });
     // our loop's file tools reach the app's data folder (except its key files) while the session is in FULL
     // (server/tools.js resolveInside); a RAID worker's or a Swarm agent's stay in their own folders
     approve.full = () => s.permission === 'full';
@@ -1228,7 +1254,18 @@ export class SessionStore {
             emit({ type: 'conversation.carry', count: earlier.count });
             return earlier.text;
           } : null;
-          await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}) });
+          // the outcome guard (server/outcome.js, docs/internal/outcome-guard.md): the files each command really changed,
+          // looked at before and after it runs; a protected file changed waits on the warning. Only where it can look
+          // before and after a command: our own loop and Claude Code (not the mock, Codex or an ACP CLI yet: O4/O5);
+          // not GameMaster (its folder is in the data folder; its approvals are its own)
+          const watchedRunner = model.provider === 'harness' ? model.harness === 'claude-code' : model.provider !== 'mock';
+          const outcome = !gmSet && s.workspace && watchedRunner ? outcomeGuard({ scope: s.id, workspace: s.workspace, scratch: this.scratchOf(s), emit, readsOnly: readsOnlyCommand, askChanged: (o) => askChanged({ ...o, emit, scope: s.id, mode: s.permission || 'ask' }), onLater: (words) => blocked(null)(words, null), patrolMs: Number(process.env.CRUNCH_TEST_OUTCOME_PATROL_MS) || 30000 }) : null;
+          approve.outcome = outcome;
+          try {
+            await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}), ...(outcome ? { watched: true } : {}) });
+          } finally {
+            if (outcome) await outcome.end({ signal: run.ac.signal }).catch(() => {});
+          }
           // Claude Code could not find the conversation it was asked to resume (it stops with an error before it
           // reads the prompt): forget that id, so the next turn starts with the earlier conversation
           if ((gmHarness || plainHarness) && harnessSession && run.error && /no conversation found|session .*not found/i.test(run.error) && (s.harnessSessions || {})[model.harness] === harnessSession) {
@@ -1787,6 +1824,20 @@ export class SessionStore {
         console.warn(`  ! CI watch: ${short(err && err.message, 200)}`);
       }
     }
+    // when this session's turn runs: a change in its own scratch folder (or in GameMaster's folder, for GameMaster)
+    // while it runs is its own, not another session's command's (server/outcome.js, server/written.js)
+    if (ev.type === 'turn.start') noteTurn(s.id, true, { kind: s.kind === 'gm' ? 'gm' : '' });
+    // a file an edit tool writes (any session): a change to it inside a command's window is the edit tool's, not the
+    // command's (server/outcome.js)
+    if (ev.type === 'tool.call' && EDIT_TOOL_NAMES.has(ev.name) && s.workspace) {
+      try {
+        const a = typeof ev.args === 'string' ? JSON.parse(ev.args || '{}') : ev.args || {};
+        const files = [a.file_path, a.path, a.notebook_path, ...(Array.isArray(a.files) ? a.files : [])].filter((f) => typeof f === 'string' && f);
+        for (const f of files) noteWrite(path.resolve(s.workspace, f), { scope: s.id, by: 'edit' });
+      } catch {
+        /* arguments that cannot be read: nothing noted */
+      }
+    }
     // a tool call that uses a skill carries the skill's card (ev.skill) for the ARENA and the LOG
     if (ev.type === 'tool.call' && run.skills) {
       try {
@@ -2064,6 +2115,7 @@ export class SessionStore {
   }
 
   finish(s, run) {
+    noteTurn(s.id, false);
     // a choice card still waiting (its AI went away without taking an answer) ends as aborted, in this turn
     forgetQuestions(s.id);
     // B: steers the runner never read go to the front of the queue (all of them, even past QUEUE_MAX)

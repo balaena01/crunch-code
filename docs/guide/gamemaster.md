@@ -255,7 +255,7 @@ GameMaster が送った RAID と Swarm は、GameMaster が見張る。答える
 | データフォルダの鍵のファイル | 禁則事項の警告 | 禁則事項の警告 |
 | それ以外のフォルダ | Claude Code: 聞かずに書く（ふつうのセッションが自分のフォルダの外に書くときと同じ。ALWAYS なし）。自前のループ: 断る | Claude Code: 聞かずに書く。自前のループ: 断る |
 
-コマンドは、ふつうのセッションと同じ（「編集は自動」では毎回聞く。フルアクセスは、組み込みと「GameMaster も止める」の禁則事項だけで止まる）。git のコマンド（`git commit`・`git push` など）も同じ。Claude Code の GameMaster は `Bash` で、自前のループの GameMaster は `run_command` で動かす。Codex・Grok Build の GameMaster は、次の段で同じにする。
+コマンドは「編集は自動」では毎回聞く（ふつうのセッションの Claude Code と自前のループは、変わったファイルを記録するので聞かずに通すが、GameMaster にはまだその記録がない。[approvals.md](approvals.md) の「変わったファイルの記録と、守るファイル」）。フルアクセスは、組み込みと「GameMaster も止める」の禁則事項だけで止まる。git のコマンド（`git commit`・`git push` など）も同じ。Claude Code の GameMaster は `Bash` で、自前のループの GameMaster は `run_command` で動かす。Codex・Grok Build の GameMaster は、次の段で同じにする。
 - このフォルダは、データフォルダの中でも、ほかの AI が名指ししても「データフォルダ」として止めない場所（`scratch/` と同じ扱い）。
 - 前の版で、選んだフォルダで始めた GameMaster は、サーバーを起動したときにこのフォルダへ移る。LOG と自前のループの会話は残る。Claude Code・Codex の会話はフォルダごとに残るので、始め直しになる。
 

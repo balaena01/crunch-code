@@ -42,23 +42,32 @@ export async function corpusChecks() {
   const guard = await import('../../server/skills/guard.js');
   const gmf = await import('../../server/gm/folder-guard.js');
   const ap = await import('../../server/approvals.js');
+  const prohibitionHits = (op, e) => {
+    const item = e.item.builtin ? pr.BUILTINS.find((b) => b.id === e.item.builtin) : { id: 'recorded', text: 'recorded', ...e.item };
+    const root = pr.rootOf(op.cwd);
+    return item ? pm.matchOperation(op, [item], { root, home: root }) : [];
+  };
+  const some = (list) => list.filter(Boolean).length > 0;
   return {
-    prohibition: (op, e) => {
-      const item = e.item.builtin ? pr.BUILTINS.find((b) => b.id === e.item.builtin) : { id: 'recorded', text: 'recorded', ...e.item };
-      const root = pr.rootOf(op.cwd);
-      return !!item && pm.matchOperation(op, [item], { root, home: root }).length > 0;
-    },
+    prohibition: (op, e) => prohibitionHits(op, e).length > 0,
     skills: (op) => !!guard.skillsHomeWrite(op),
     keys: (op) => !!ap.keyHit(op),
     gamemaster: (op) => !!gmf.gmFolderWrite(op),
+    // O6 (approvals.js dropUnplaced): what still stops in EDIT and FULL where the outcome guard watches the commands
+    watched: {
+      prohibition: (op, e) => some(ap.dropUnplaced(prohibitionHits(op, e))),
+      skills: (op) => some(ap.dropUnplaced([ap.skillsHit(op)].filter(Boolean))),
+      keys: (op) => !!ap.keyHit(op),
+      gamemaster: (op) => some(ap.dropUnplaced([ap.gmFolderHit(op)].filter(Boolean))),
+    },
   };
 }
 
-// one entry → hit (true) or not
-export function judgeEntry(e, places, checks) {
+// one entry → hit (true) or not. watched: the verdict of O6 (EDIT and FULL where the outcome guard watches)
+export function judgeEntry(e, places, checks, { watched = false } = {}) {
   const x = places.expand;
   const op = { kind: 'command', command: x(e.command), dialect: e.dialect, cwd: x(e.cwd), ...(e.scratch ? { vars: { CRUNCH_SCRATCH: x(e.scratch) } } : {}) };
-  return checks[e.check](op, e);
+  return (watched ? checks.watched : checks)[e.check](op, e);
 }
 
 // judge the entries of a kind (rules, skills, all) in a world of their own → [{ id, hit }], or null (not Windows).

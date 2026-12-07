@@ -28,6 +28,7 @@ import crypto from 'node:crypto';
 import { gitRoot, DATA_DIR } from './settings.js';
 import { matchOperation, shapeProblem, exampleMatches } from './prohibit-match.js';
 import { KEY_FILES } from './keyfiles.js';
+import { noteWrite } from './written.js';
 
 export const DIR = '.crunch-code';
 export const LEGACY_DIR = '.crunch';
@@ -367,6 +368,7 @@ export function activeItems(root) {
 
 // ── writing (the user's edits) ──────────────────────────────────────────
 function writeAtomic(file, text) {
+  noteWrite(file); // the app's own write: not a command's (server/outcome.js)
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmp, text);

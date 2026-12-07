@@ -58,9 +58,20 @@ const PERMISSION_LINES = {
   inspect: "- Permission: READ-ONLY TASK. write_file and edit_file are refused. run_command is for looking around only (listing, searching, running tests) and follows the user's approval mode. Never run a command that changes files.",
   full: '- Permission mode: FULL ACCESS. write_file, edit_file and run_command run without asking; only a prohibition (listed below) stops them. Before anything destructive or hard to undo (deleting files, git reset, force pushes), say what you will do in one sentence first.',
 };
+// AUTO EDIT where the outcome guard looks at the commands (watched, server/outcome.js): commands that change files go
+// through too
+const EDIT_WATCHED = "- Permission mode: AUTO EDIT. write_file, edit_file and run_command run without asking, except a high-risk run_command (deleting folders, git reset --hard, force pushes …) and one that names Crunch Code's data folder: those need the user's approval. Say in one short sentence why before calling them. If the user denies an action, do not retry it.";
+// how files are changed where the outcome guard looks at the commands (our own loop and Claude Code): the editing tools
+// as usual, a command or a script when that is simpler; what a command changes is recorded, and a protected file
+// changed stops the turn
+const WATCHED_LINES = (edit, shell) => [
+  `- Usually change files with ${edit}. You may also change files with ${shell} (a command or a script) when that is simpler.`,
+  "- Crunch Code records every file a command changes (the user sees them in the LOG). A command that changes a protected file (AGENTS.md, CLAUDE.md, .crunch-code/prohibitions.json, a file a prohibition covers, Crunch Code's data folder outside your scratch folder) stops the turn until the user decides whether to put it back.",
+];
 
-// scratch: the session's scratch folder (DATA_DIR/scratch/<session id>), or null
-export function systemPrompt({ workspace, replyLang, permission = 'ask', scratch = null }) {
+// scratch: the session's scratch folder (DATA_DIR/scratch/<session id>), or null. watched: the outcome guard looks
+// at this turn's commands (sessions.js: our own loop, not the mock, a RAID worker or a Swarm agent)
+export function systemPrompt({ workspace, replyLang, permission = 'ask', scratch = null, watched = false }) {
   const sh = shellInfo();
   const shell = sh.windows
     ? [
@@ -83,9 +94,15 @@ export function systemPrompt({ workspace, replyLang, permission = 'ask', scratch
     '# How to work',
     '- Inspect the workspace with list_dir, read_file and grep before answering questions about it. Use them instead of shell commands to read files.',
     '- Prefer several focused tool calls over guessing. Call independent read-only tools in parallel.',
-    PERMISSION_LINES[permission] || PERMISSION_LINES.ask,
-    '- Use edit_file for small changes to existing files and write_file for new files or full rewrites. Do not change files with run_command (node -e, sed -i, cat >>, echo >): such a command asks the user every time.',
+    (watched && permission === 'edit' ? EDIT_WATCHED : PERMISSION_LINES[permission]) || PERMISSION_LINES.ask,
+    ...(editRulesVersion() === 'v2'
+      ? []
+      : watched
+        ? WATCHED_LINES('edit_file for small changes to existing files and write_file for new files or full rewrites', 'run_command')
+        : ['- Use edit_file for small changes to existing files and write_file for new files or full rewrites. Do not change files with run_command (node -e, sed -i, cat >>, echo >): such a command asks the user every time.']),
     '- The user may attach files (inside <attachment> tags) or images.',
+    // the v2 rules (CRUNCH_TEST_EDIT_RULES=v2 only, see editRules) with our own tool names
+    ...(editRulesVersion() === 'v2' ? ['', ...editRulesV2({ edit: 'edit_file (write_file for a new file)', write: 'write_file', shell: 'run_command', read: 'read_file calls in parallel', grep: 'grep, or git grep -n in run_command' })] : []),
     '',
     '# Harness messages',
     '- Text inside <system-reminder> tags is added by the harness, not typed by the user. It carries the instructions from AGENTS.md files and the current date and git branch.',
@@ -110,12 +127,70 @@ export function scratchRules(scratch) {
 }
 
 // How an external harness (Claude Code, Codex, Grok Build, Gemini CLI) changes files: with its editing tools, which
-// follow the session's permission mode ("edit" lets them through), never with a command, which asks every time
-export function editRules() {
+// follow the session's permission mode ("edit" lets them through), never with a command, which asks every time.
+// v2 (docs/internal/outcome-guard.md 8.2): small or per-file changes with the editing tools, the same change in 3+
+// places or 3+ files with one script file in the scratch folder, reading in batches. Only with
+// CRUNCH_TEST_EDIT_RULES=v2 (tests and the measurement of the spec's chapter 10); sessions keep v1 until O6
+export const editRulesVersion = () => (process.env.CRUNCH_TEST_EDIT_RULES === 'v2' ? 'v2' : 'v1');
+// watched: the outcome guard looks at the commands (index.js runTurn: Claude Code in a session); the others (Codex, an
+// ACP CLI, GameMaster, a RAID worker, a Swarm agent) keep the rule "with the editing tools, never a command"
+export function editRules(version = editRulesVersion(), { watched = false } = {}) {
+  if (version === 'v2') return editRulesV2({ edit: 'your file editing tools (Edit, MultiEdit and Write in Claude Code; apply_patch in Codex)', write: 'your file writing tool (Write in Claude Code)', shell: 'your shell tool (Bash or PowerShell in Claude Code; the shell in Codex)', read: 'Read calls in parallel (Claude Code)', grep: 'git grep -n, rg -n, or Grep in Claude Code' });
+  if (watched) {
+    return [
+      '# Changing files',
+      ...WATCHED_LINES('your file editing tools (Edit, MultiEdit and Write)', 'your shell tool (Bash or PowerShell)'),
+      "- In Crunch Code's AUTO EDIT mode such commands run without asking, except high-risk ones (deleting folders, git reset --hard, force pushes …) and ones that name Crunch Code's data folder: those need the user's approval.",
+      '- Use shell commands to run programs, tests and builds, and to read files.',
+    ];
+  }
   return [
     '# Changing files',
     "- Change files with your file editing tools (Edit, MultiEdit and Write in Claude Code; apply_patch in Codex). Do not change files with shell commands such as node -e \"…\", python -c \"…\", sed -i, perl -pi, cat >>, echo > or Set-Content. Such a command needs the user's approval every time, while the editing tools follow the session's permission mode.",
     '- Use shell commands to run programs, tests and builds, and to read files.',
+  ];
+}
+
+// the v2 rules with a runner's own tool names (a harness: editRules; our own loop: systemPrompt)
+function editRulesV2(t) {
+  return [
+    '# Changing files',
+    `- Small changes, or changes that differ in each file (1–2 files, logic that is different per file): use ${t.edit}. You may call them in parallel for several files.`,
+    '- The same mechanical change in 3 or more places of one file, or in 3 or more files (a rename, import fixes, moving to a new API): write one script instead of many edit calls.',
+    `  - Save the script as a file in your scratch folder (CRUNCH_SCRATCH: $CRUNCH_SCRATCH in Bash, $env:CRUNCH_SCRATCH in PowerShell, %CRUNCH_SCRATCH% in cmd) with ${t.write}, then run it with ${t.shell}. Do not use heredocs (<<'EOF'): they do not work in PowerShell or cmd.`,
+    '  - Each replacement checks that its text is found exactly once; when it is not, the script stops and prints the file and the count.',
+    '  - Check before you write: run the script with --check first; it only prints how many times each text is found and writes nothing. Run it without --check only after every count is 1.',
+    "  - Keep each file's line endings: read the text, replace, and write it back unchanged otherwise. In a file with CRLF line endings the text to find needs \\r\\n too.",
+    '  - The script prints each file it changed.',
+    `- Files full of escapes (regular expressions, shell scripts, templates): use ${t.edit}, not a script.`,
+    '- Crunch Code sees every file a command changes: they show in the LOG and in the session\'s record. A command that changes a protected file (AGENTS.md, CLAUDE.md, .crunch-code/prohibitions.json, a file a prohibition covers) stops the turn until the user decides whether to put it back.',
+    '- A script for replacements, in Node (always there; Python is fine too when the repository uses it):',
+    '```js',
+    '// $CRUNCH_SCRATCH/edit-1.mjs — check: node "$CRUNCH_SCRATCH/edit-1.mjs" --check   then write: node "$CRUNCH_SCRATCH/edit-1.mjs"',
+    "import fs from 'node:fs';",
+    "const check = process.argv.includes('--check');",
+    'const edit = (file, reps) => {',
+    "  let s = fs.readFileSync(file, 'utf8');",
+    '  for (const [from, to] of reps) {',
+    '    const n = s.split(from).length - 1;',
+    "    if (check) console.log(`${n === 1 ? 'ok ' : 'BAD'} ${file}: ${n} x ${JSON.stringify(from.slice(0, 60))}`);",
+    '    else if (n !== 1) throw new Error(`${file}: ${n} matches for ${JSON.stringify(from.slice(0, 80))}`);',
+    '    if (n === 1) s = s.replace(from, () => to);',
+    '  }',
+    '  if (check) return;',
+    '  fs.writeFileSync(file, s);',
+    '  console.log(`changed ${file} (${reps.length})`);',
+    '};',
+    "edit('src/a.js', [[\"import { foo } from './foo.js';\", \"import { foo } from './lib/foo.js';\"]]);",
+    '```',
+    '- Use shell commands to run programs, tests and builds.',
+    '',
+    '# Reading code',
+    `- Find the lines first (${t.grep}), then read several ranges at once: ${t.read}, or one command such as sed -n '45,65p;210,230p' a.js; sed -n '10,35p' b.js. Do not read one small range per turn.`,
+    '- To understand a part of the code (up to about 6 files), read the files whole, in parallel.',
+    '',
+    '# Large work',
+    '- Work over about 20 files: split it by package or by commit (a RAID, or your sub-agents), so one conversation does not hold every file.',
   ];
 }
 
@@ -520,8 +595,8 @@ export function splitTurn(messages) {
 // Everything the model reads for this session, for the GRIMOIRE viewer: the system prompt,
 // the tool list, the AGENTS.md files and the environment note — and whether the next turn
 // will send a newer version of the last two.
-export function inspect({ workspace, messages = [], replyLang, permission = 'ask', equip = null, scratch = null }) {
-  const system = systemPrompt({ workspace, replyLang, permission, scratch });
+export function inspect({ workspace, messages = [], replyLang, permission = 'ask', equip = null, scratch = null, watched = false }) {
+  const system = systemPrompt({ workspace, replyLang, permission, scratch, watched });
   const ins = loadInstructions(workspace);
   const rt = renderRuntime(runtimeFacts(workspace));
   const prevIns = lastOf(messages, 'instructions');

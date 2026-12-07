@@ -180,7 +180,7 @@ export class Hazard {
     head.insertAdjacentHTML('beforeend', SIGN);
     const title = el('div', 'hz-titles');
     title.appendChild(el('b', 'hz-title', t('rules.hz.title')));
-    title.appendChild(el('span', 'hz-sub', this.mode === 'warn' ? t('rules.hz.sub') : this.mode === 'edit' ? t('rules.ed.title') : t('rules.ed.proposalTitle')));
+    title.appendChild(el('span', 'hz-sub', this.mode === 'warn' ? t(w.outcome ? 'rules.hz.outcomeSub' : 'rules.hz.sub') : this.mode === 'edit' ? t('rules.ed.title') : t('rules.ed.proposalTitle')));
     head.appendChild(title);
     this.queueEl = el('span', 'hz-queue');
     head.appendChild(this.queueEl);
@@ -214,6 +214,12 @@ export class Hazard {
       meta.push(t(h.kind === 'path' ? 'rules.hz.byPath' : 'rules.hz.byCommand', { shape: h.pattern }));
       r.appendChild(el('small', 'hz-meta', meta.join(' · ')));
       body.appendChild(r);
+    }
+    // a change a command already made (server/outcome.js): the protected files it changed, the command, the diff; the
+    // answers put the files back or keep them this once
+    if (w.outcome) {
+      this.renderOutcome(body, actions, ev, w, hits);
+      return;
     }
     // what matched
     body.appendChild(el('h4', 'hz-h', t('rules.hz.part')));
@@ -269,6 +275,38 @@ export class Hazard {
     actions.appendChild(this.holdButton('allow', t('rules.hz.allow'), () => this.answer('allow')));
     actions.appendChild(this.holdButton('fix', fixKind === 'proposal' ? t('rules.hz.fixProposal') : t('rules.hz.fix'), () => this.openEditor(fixKind, userHit), fixKind ? null : t('rules.hz.fixNo')));
     actions.appendChild(this.holdButton('stop', t('rules.hz.stop'), () => this.answer('deny')));
+    setTimeout(() => {
+      const stop = actions.querySelector('.hz-btn.hz-stop');
+      if (stop && this.isOpen) stop.focus({ preventScroll: true });
+    }, 60);
+  }
+
+  renderOutcome(body, actions, ev, w, hits) {
+    const o = w.outcome || {};
+    body.appendChild(el('h4', 'hz-h', t('rules.hz.outcomeFiles')));
+    const list = el('div', 'hz-paths');
+    for (const f of Array.isArray(o.files) ? o.files : []) list.appendChild(el('code', '', f));
+    body.appendChild(list);
+    if (o.command) {
+      body.appendChild(el('h4', 'hz-h', t('rules.hz.outcomeCmd')));
+      const pre = el('pre', 'hz-cmd');
+      pre.textContent = `$ ${o.command}`;
+      body.appendChild(pre);
+    }
+    if (w.hidden) body.appendChild(el('p', 'hz-hidden', t('rules.hz.hidden')));
+    else if (w.diff) {
+      body.appendChild(el('h4', 'hz-h', t('rules.hz.diff')));
+      const pre = el('pre', 'hz-diff');
+      for (const line of String(w.diff).split('\n')) pre.appendChild(el('span', /^\+/.test(line) ? 'add' : /^-/.test(line) ? 'del' : /^(…|──)/.test(line) ? 'gap' : '', `${line}\n`));
+      body.appendChild(pre);
+    }
+    if (w.error) body.appendChild(el('p', 'hz-error', t('rules.hz.error', { error: w.error })));
+    this.hint = el('p', 'hz-hint', t('rules.hz.holdHint'));
+    body.appendChild(this.hint);
+    const userHit = hits.find((h) => !h.builtin && (w.items || []).some((i) => i.id === h.id));
+    actions.appendChild(this.holdButton('allow', t('rules.hz.outcomeKeep'), () => this.answer('allow')));
+    actions.appendChild(this.holdButton('fix', t('rules.hz.fix'), () => this.openEditor('edit', userHit), userHit ? null : t('rules.hz.fixNo')));
+    actions.appendChild(this.holdButton('stop', t('rules.hz.outcomeRestore'), () => this.answer('deny')));
     setTimeout(() => {
       const stop = actions.querySelector('.hz-btn.hz-stop');
       if (stop && this.isOpen) stop.focus({ preventScroll: true });
@@ -362,7 +400,9 @@ export class Hazard {
     const ev = this.active;
     if (!ev) return;
     api('POST', '/api/approval', { id: ev.id, decision }).catch(() => {});
-    if (this.quest) this.quest('☣', t(decision === 'deny' ? 'rules.hz.stopped' : 'rules.hz.allowed', { what: this.firstText(ev) }), decision === 'deny' ? '#7fd8ff' : '#ffd400');
+    // a change a command already made (server/outcome.js): "deny" puts the files back, "allow" keeps them this once
+    const done = ev.prohibited && ev.prohibited.outcome ? (decision === 'deny' ? 'rules.hz.restoredLog' : 'rules.hz.keptLog') : decision === 'deny' ? 'rules.hz.stopped' : 'rules.hz.allowed';
+    if (this.quest) this.quest('☣', t(done, { what: this.firstText(ev) }), decision === 'deny' ? '#7fd8ff' : '#ffd400');
     if (this.sfx && this.sfx.hazardDone) this.sfx.hazardDone(decision);
     this.next();
   }

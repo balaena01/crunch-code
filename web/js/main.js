@@ -716,6 +716,9 @@ function viewEvent(v, ev) {
     case 'tool.result':
       v.toolResult(ev);
       break;
+    case 'files.changed':
+      v.filesChanged(ev);
+      break;
     case 'workflow.start':
       v.workflow(ev.workflow);
       break;
