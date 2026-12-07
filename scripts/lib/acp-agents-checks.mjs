@@ -46,6 +46,21 @@ export async function acpAgentsUnitChecks({ check }) {
   check(J(ag2.slice(0, 4)) === J([{ server: 'crunch', tool: 'gm_sessions' }, { server: 'fake-ag', tool: 'add' }, { server: 'fake-ag', tool: 'add' }, { server: 'crunch', tool: 'gm_sessions' }]) && ag2[4] === null,
     `Antigravity's "Run mcp_<server>_<tool>" is read as its server and tool (${J(ag2)})`);
 
+  // the folder an agent's process starts in: Antigravity's moves to a local folder for a network work folder (agy
+  // 1.5.25 started in \\wsl.localhost\… answers session/new "Authentication required"); every other agent's stays
+  {
+    const { isUncPath, processCwd } = await import('../../server/harness/acp.js');
+    const os = await import('node:os');
+    const local = path.dirname(FAKE); // a folder that exists
+    const unc = '\\\\wsl.localhost\\Ubuntu\\home\\someone\\work';
+    const uncs = [unc, '//wsl$/Ubuntu/home/x', '\\\\server\\share\\x'].every(isUncPath) && !['C:\\work', 'C:/work', '/home/x', '', null].some(isUncPath);
+    const agy = ACP_AGENTS.find((a) => a.id === 'antigravity');
+    const moved = processCwd({ localCwd: true }, unc, local) === local && processCwd({ localCwd: true }, unc, null) === os.tmpdir() && processCwd({ localCwd: true }, unc, '\\\\other\\scratch') === os.tmpdir();
+    const kept = processCwd({ localCwd: true }, 'C:\\work', local) === 'C:\\work' && processCwd({}, unc, local) === unc && processCwd({ localCwd: false }, unc, local) === unc;
+    check(uncs && moved && kept && agy.localCwd === true && ACP_AGENTS.filter((a) => a.localCwd).length === 1,
+      'Antigravity\'s process starts in the session\'s scratch folder (else the OS temp folder) when the work folder is a network path; other work folders and other agents keep the work folder');
+  }
+
   // each agent, through the fake ACP CLI: installed, signed in; FAKE_ACP_NEW_SIGNOUT=1: not signed in
   const saved = {};
   for (const a of ACP_AGENTS) {
@@ -220,4 +235,36 @@ export async function acpAgentsServerChecks({ check, request, sessionTurn, sleep
   }
 
   for (const S of Object.values(sessions)) await request('DELETE', `/api/sessions/${S.id}`);
+}
+
+// ── a session the agent does not open ───────────────────────────────────
+// -32000 is JSON-RPC's code for any server error: a trial agent (Crunch Code never signs it in) that refuses
+// session/new says its own words on the screen; "not signed in" only when its session list asks for a sign-in too.
+// Grok Build and Gemini CLI (they sign in silently, authPrefer) keep their way. The fake refuses by the work
+// folder's name (scripts/fixtures/fake-acp.mjs session/new)
+export async function acpOpenErrorChecks({ check, request, sessionTurn, tmp }) {
+  const fs = await import('node:fs');
+  const errorOf = async (modelRef, folder) => {
+    const dir = path.join(tmp, folder);
+    fs.mkdirSync(dir, { recursive: true });
+    const S = (await request('POST', '/api/sessions', { workspace: dir, modelRef })).json;
+    const tr = await sessionTurn(S.id, 'hello', () => null);
+    await tr.st.done;
+    await request('DELETE', `/api/sessions/${S.id}`);
+    return tr.evs.filter((e) => e.type === 'error').map((e) => String(e.message || '')).join(' | ');
+  };
+  const other = await errorOf('antigravity/default', 'fake-open-error');
+  check(/did not open the session/.test(other) && /"Model gemini-4-fake is not available for this account" \(code -32000\)/.test(other) && /but it is signed in/.test(other) && !/not signed in/.test(other),
+    `a trial agent that refuses its session with -32000 and other words: those words on the screen, no "not signed in" (${other.slice(0, 200)})`);
+  const signedIn = await errorOf('antigravity/default', 'fake-open-auth');
+  check(/did not open the session/.test(signedIn) && /"Authentication required" \(code -32000\)/.test(signedIn) && /but it is signed in/.test(signedIn) && /Work folder: .*fake-open-auth/.test(signedIn) && !/not signed in \(sign in from/.test(signedIn),
+    `"Authentication required" from a trial agent whose session list answers: it is signed in, so its words and the work folder, not the sign-in guidance (${signedIn.slice(0, 200)})`);
+  const out = await errorOf('antigravity/default', 'fake-signed-out');
+  check(/not signed in \(sign in from OPTIONS → MODELS\)/.test(out) && /It said "Authentication required" \(code -32000\)/.test(out),
+    `a trial agent whose session list asks for a sign-in too: "not signed in" with the guidance, and its words (${out.slice(0, 200)})`);
+  // Grok Build and Gemini CLI: they sign in by themselves and try once more; the second refusal comes as it was
+  const grok = await errorOf('grok/grok-fake-1', 'fake-open-auth');
+  const gemini = await errorOf('gemini/flash', 'fake-open-error');
+  check(/Authentication required/.test(grok) && !/did not open the session|not signed in/.test(grok) && /not available for this account/.test(gemini) && !/did not open the session|not signed in/.test(gemini),
+    `Grok Build and Gemini CLI keep their way: a silent sign-in, then the agent's refusal as it came (${grok.slice(0, 100)} / ${gemini.slice(0, 100)})`);
 }

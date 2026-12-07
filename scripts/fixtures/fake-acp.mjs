@@ -99,6 +99,7 @@ const ask = (method, params) =>
   });
 
 let authed = newStyle ? process.env.FAKE_ACP_NEW_SIGNOUT !== '1' : process.env.FAKE_ACP_SIGNIN !== '1';
+let signedOutHere = false; // a "fake-signed-out" work folder was refused: session/list asks for a sign-in too
 let cwd = process.cwd();
 let model = argModel || 'grok-fake-1';
 let mode = 'auto'; // a trial agent's own permission mode (config option "mode"): Crunch Code pins it
@@ -395,7 +396,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
       return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } }, authMethods: [{ id: 'cached_token', name: 'Cached login' }, { id: 'oauth-personal', name: 'Google' }] });
     case 'session/list':
       if (!newStyle) return fail(-32601, 'Method not found');
-      if (!authed) return fail(-32000, 'Authentication required');
+      if (!authed || signedOutHere) return fail(-32000, 'Authentication required');
       return reply({ sessions: [...sessions].map((sessionId) => ({ sessionId, cwd })) });
     case 'session/set_config_option':
       if (!newStyle) return fail(-32601, 'Method not found');
@@ -407,6 +408,17 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
       return reply({});
     case 'session/new': {
       if (!authed) return fail(-32000, 'Authentication required');
+      // a work folder whose name asks for a refused session (scripts/lib/acp-agents-checks.mjs acpOpenErrorChecks):
+      // fake-open-error → -32000 with words that are no sign-in; fake-open-auth → -32000 "Authentication required"
+      // while session/list still answers (signed in: agy 1.5.25 started in a network folder); fake-signed-out → the
+      // same, and session/list asks for a sign-in too (really signed out)
+      const want = String(msg.params.cwd || '');
+      if (want.includes('fake-open-error')) return fail(-32000, 'Model gemini-4-fake is not available for this account');
+      if (want.includes('fake-open-auth')) return fail(-32000, 'Authentication required');
+      if (want.includes('fake-signed-out')) {
+        signedOutHere = true;
+        return fail(-32000, 'Authentication required');
+      }
       cwd = msg.params.cwd || cwd;
       mcpGiven = Array.isArray(msg.params.mcpServers) ? msg.params.mcpServers : [];
       const id = `fake-acp-${sessions.size + 1}`;

@@ -26,6 +26,8 @@
 //             'compact' its own /compact command as a prompt (one CRUNCH line in the LOG)
 //   backstage { small } — it may be the backstage model when the person chooses it (server/backstage.js); small: its
 //             models for the 'auto' steps, used only when acp-agents.js BACKSTAGE_AUTO is true
+//   localCwd  true: with a network work folder (\\server\share, \\wsl.localhost\…) its process starts in a local
+//             folder (the session's scratch); session/new still gets the work folder (acp.js processCwd)
 // The login is checked over ACP for every one: initialize, then session/list (an agent that is not signed in
 // answers -32000, "Authentication required"); nothing to sign in to = signed in.
 // Instructions while a turn runs (steer): only the ones whose `works` says so; the others wait for the next turn, as
@@ -65,6 +67,11 @@ export const ACP_AGENTS = [
     //   compact: "/compact" (in its available_commands) alone as the prompt answers end_turn with no text and no
     //   notice of its own; the next call's usage_update.used was smaller (12830 → 11200). usage_update.used is the
     //   size of the last call; session/load says it again.
+    // agy 1.5.25 (2026-12-07, no model call): started with a network work folder as its own folder
+    // (\\wsl.localhost\Ubuntu\…), session/new answers -32000 "Authentication required" although it is signed in (that
+    // read as "not signed in" in Crunch Code); started in a local folder, the same path as session/new's cwd opens.
+    // So its process starts in the session's scratch folder then (acp.js processCwd)
+    localCwd: true,
     checked: '1.5.23',
     works: ['steer', 'equip', 'compact'],
     // its "-low" models (thought level low) for the 'auto' steps, if BACKSTAGE_AUTO is ever turned on
