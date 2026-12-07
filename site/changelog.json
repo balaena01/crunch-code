@@ -1,5 +1,17 @@
 [
   {
+    "date": "2026-12-07",
+    "tag": "v0.2.0",
+    "items": [
+      {
+        "type": "start",
+        "release": "v0.2.0",
+        "ja": "Crunch Code v0.2.0 を公開した",
+        "en": "Crunch Code v0.2.0 is out"
+      }
+    ]
+  },
+  {
     "date": "2026-12-05",
     "tag": "kernel-v0.4.0",
     "items": [
