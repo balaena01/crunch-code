@@ -1,0 +1,12 @@
+{
+  "terms": [
+    {
+      "id": "defer",
+      "old": { "ja": ["預ける", "預けて", "預かった"], "en": ["deferred", "Deferred"] },
+      "new": { "ja": "承認保留", "en": "held approval" }
+    }
+  ],
+  "keep": [
+    { "term": "*", "line": "'gmaster.tool.deferred_" }
+  ]
+}
