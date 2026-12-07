@@ -38,7 +38,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { estimateTokens, contentText } from './tokens.js';
-import { requestApproval, checkProhibited, askChanged, readsOnlyCommand, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, setGameMasterOf, setFenceOf, PERMISSION_MODES } from './approvals.js';
+import { requestApproval, checkProhibited, askChanged, writesNothingCommand, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, setGameMasterOf, setFenceOf, PERMISSION_MODES } from './approvals.js';
 import { outcomeGuard, noteWrite } from './outcome.js';
 import { noteTurn, onRestore } from './written.js';
 import { promptMaterial } from './prohibitions.js';
@@ -1259,7 +1259,7 @@ export class SessionStore {
           // before and after a command: our own loop and Claude Code (not the mock, Codex or an ACP CLI yet: O4/O5);
           // not GameMaster (its folder is in the data folder; its approvals are its own)
           const watchedRunner = model.provider === 'harness' ? model.harness === 'claude-code' : model.provider !== 'mock';
-          const outcome = !gmSet && s.workspace && watchedRunner ? outcomeGuard({ scope: s.id, workspace: s.workspace, scratch: this.scratchOf(s), emit, readsOnly: readsOnlyCommand, askChanged: (o) => askChanged({ ...o, emit, scope: s.id, mode: s.permission || 'ask' }), onLater: (words) => blocked(null)(words, null), patrolMs: Number(process.env.CRUNCH_TEST_OUTCOME_PATROL_MS) || 30000 }) : null;
+          const outcome = !gmSet && s.workspace && watchedRunner ? outcomeGuard({ scope: s.id, workspace: s.workspace, scratch: this.scratchOf(s), emit, readsOnly: writesNothingCommand, askChanged: (o) => askChanged({ ...o, emit, scope: s.id, mode: s.permission || 'ask' }), onLater: (words) => blocked(null)(words, null), patrolMs: Number(process.env.CRUNCH_TEST_OUTCOME_PATROL_MS) || 30000 }) : null;
           approve.outcome = outcome;
           try {
             await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}), ...(outcome ? { watched: true } : {}) });

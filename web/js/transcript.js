@@ -933,6 +933,13 @@ class AssistantView {
       p.textContent = t(`tr.files.${k}`, { list });
       row.appendChild(p);
     }
+    // a key file that could not be put back: what to do, on the screen that does it (server/outcome.js keyFixOf)
+    for (const f of files.filter((x) => x.protected && x.restored === false && x.fix)) {
+      const p = document.createElement('span');
+      p.className = 'tfiles-prot tfiles-fix';
+      p.textContent = t(`tr.files.fix.${f.fix}`, { file: nameOf(f), name: f.fixName || '' });
+      row.appendChild(p);
+    }
     if (Array.isArray(ev.who) && ev.who.length) {
       const w = document.createElement('span');
       w.className = 'tfiles-who';

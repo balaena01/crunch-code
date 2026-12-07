@@ -1,5 +1,6 @@
-// Who wrote a file, besides a session's command, kept for 10 minutes. The outcome guard (server/outcome.js) leaves
-// such a change out of a command's window: it is that writer's, not the command's.
+// Who wrote a file, besides a session's command, kept for 10 minutes (longer while a command window that started
+// before the write is still open: keepWritesFrom). The outcome guard (server/outcome.js) leaves such a change out of a
+// command's window: it is that writer's, not the command's.
 //   - the app itself: every write this server process makes through node:fs (recordAppWrites patches the module once,
 //     at the server's start: writeFile, rename, rm, mkdir …, sync, callback and promise forms, write streams). A
 //     command runs in a process of its own, so its writes are never among them
@@ -18,15 +19,23 @@ const keyOf = (p) => (process.platform === 'win32' ? path.resolve(String(p)).toL
 const byKey = new Map(); // key → [{ at, by, scope }] (the last few)
 const prefixes = []; // { key (a folder + separator), at, by, scope }: a folder removed or renamed whole
 let lastPrune = 0;
+// the start of the oldest command window still open (server/outcome.js keepWritesFrom): the writes since then stay
+// while it is open, however long it runs (a window of an hour must still know the app's write of its first minute)
+let keepFrom = Infinity;
+export function keepWritesFrom(at) {
+  keepFrom = Number.isFinite(at) ? at : Infinity;
+}
+export const writesKeptFrom = () => keepFrom;
 function prune(now) {
   if (now - lastPrune < 30000) return;
   lastPrune = now;
+  const cut = Math.min(now - RECENT_MS, keepFrom - 5000);
   for (const [k, list] of byKey) {
-    const kept = list.filter((w) => now - w.at <= RECENT_MS);
+    const kept = list.filter((w) => w.at >= cut);
     if (kept.length) byKey.set(k, kept);
     else byKey.delete(k);
   }
-  while (prefixes.length && now - prefixes[0].at > RECENT_MS) prefixes.shift();
+  while (prefixes.length && prefixes[0].at < cut) prefixes.shift();
 }
 
 export function noteWrite(abs, { scope = '', by = 'app', at = Date.now() } = {}) {
@@ -61,13 +70,24 @@ const WRITE_FLAGS = /[wa+]/;
 // name → [argument indexes that are written paths, whole folder?]
 const SYNC = { writeFileSync: [[0]], appendFileSync: [[0]], renameSync: [[0, 1], true], copyFileSync: [[1]], cpSync: [[1], true], unlinkSync: [[0]], rmSync: [[0], true], rmdirSync: [[0], true], mkdirSync: [[0]], truncateSync: [[0]], utimesSync: [[0]], symlinkSync: [[1]], linkSync: [[1]], createWriteStream: [[0]] };
 const ASYNC = { writeFile: [[0]], appendFile: [[0]], rename: [[0, 1], true], copyFile: [[1]], cp: [[1], true], unlink: [[0]], rm: [[0], true], rmdir: [[0], true], mkdir: [[0]], truncate: [[0]], utimes: [[0]], symlink: [[1]], link: [[1]] };
+// a path that is a folder now (before the call: a rename's or a copy's source, what rm removes)
+const isFolder = (p) => {
+  try {
+    return !!p && fs.lstatSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
 function wrap(obj, name, [idx, folder = false]) {
   const orig = obj && obj[name];
   if (typeof orig !== 'function' || orig.__crunchWrapped) return;
   const w = function (...a) {
+    // a whole folder only when it is one (rename, cp, rm of a file: that file; rmdir: always a folder). The app writes
+    // most files through a temporary file and a rename: those stay out of the folder list
+    const whole = folder && (/^rmdir/.test(name) || isFolder(pathOf(a[0])));
     for (const i of idx) {
       const p = pathOf(a[i]);
-      if (p) (folder ? noteFolder : noteWrite)(path.resolve(p), { by: 'app' });
+      if (p) (whole ? noteFolder : noteWrite)(path.resolve(p), { by: 'app' });
     }
     return orig.apply(this, a);
   };

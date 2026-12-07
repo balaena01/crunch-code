@@ -1044,7 +1044,7 @@ html.is-mobile .tool summary > .tdiff { padding: 7px 10px; }
 .tfiles .tdiff:hover { border-color: var(--ink2); }
 html.is-mobile .tfiles .tdiff { padding: 7px 10px; }
 .tfiles .tfiles-prot { flex: 1 1 100%; color: #7fd8ff; }
-.tfiles .tfiles-prot.restoreFailed, .tfiles .tfiles-prot.kept { color: #ffd400; }
+.tfiles .tfiles-prot.restoreFailed, .tfiles .tfiles-prot.kept, .tfiles .tfiles-prot.tfiles-fix { color: #ffd400; }
 .tfiles .tfiles-who { flex: 1 1 100%; color: var(--ink2); }
 .enc-actions { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 8px; }
 .enc-btn { position: relative; overflow: hidden; border-radius: 9px; border: 2px solid var(--shadow); padding: 6px 8px; font-family: var(--body); font-size: 13px; display: flex; flex-direction: column; align-items: center; gap: 1px; box-shadow: 3px 3px 0 var(--shadow); transition: transform 0.08s, opacity 0.2s; }

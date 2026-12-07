@@ -21,7 +21,7 @@ import { git } from './orchestrator/worktree.js';
 import { safeEnv, keyShapeOf } from './tools.js';
 import { NAME_DIRS, NAME_FILES, folderKey, folderRefusal } from './swarm/savepoint.js';
 import { lineDiff } from './prohibitions.js';
-import { noteWrite, writtenBy, ranBetween, restorerFor } from './written.js';
+import { noteWrite, writtenBy, ranBetween, restorerFor, keepWritesFrom } from './written.js';
 
 export const OUTCOME_DIR = path.join(DATA_DIR, 'outcome');
 export const OUTCOME_LIMITS = { bigBytes: 5 * 1024 * 1024, dirty: 5000, treeFiles: 20000, treeBytes: 500 * 1024 * 1024, diffBytes: 256 * 1024, diffLines: 400, diffFiles: 20, files: 200, days: 7 };
@@ -421,23 +421,25 @@ export async function restoreChange(pl, c, { trash }) {
 export { noteWrite };
 
 // ── outside the work folder: the app's data folder ───────────────────────
-// What a command may not change there (each change stops the turn on the warning, as in the work folder):
-//   - the key files (builtin:keys): put back without asking, from what the app keeps (config.json, push.json:
-//     server/index.js onRestore); the others are reported as not put back
-//   - skills/ (builtin:skills), gamemaster/ (builtin:gamemaster; not while GameMaster's own turn runs): put back from
-//     the copy kept in Crunch Code's own git folder
-//   - sessions/ (a session's record: put back from the session list), the files at the top of the data folder (the
-//     app's state), scratch/<id>/ of another session (not while that session's turn runs; not _test-browsers, the
-//     test browsers all sessions share): builtin:data
-// The rest of the data folder is the app's own work (worktrees, savepoints, swarm, kernel, backstage, skill-links,
-// outcome, logs, characters …, written by the app and the programs it starts): not looked at. A new file is moved to
-// the trash; a changed or removed file the app keeps no copy of is reported as not put back.
+// Only the key files (builtin:keys) are acted on: put back without asking, from what the app keeps (config.json,
+// push.json: server/index.js onRestore); one that cannot be put back is reported with what the user does (keyFixOf).
+// These places are recorded in the LOG only (files.changed; never asked about, put back or moved to the trash):
+//   - skills/ (a writing command is stopped before it runs by its shape: builtin:skills), gamemaster/ (not while
+//     GameMaster's own turn runs)
+//   - sessions/, the files at the top of the data folder (the app's state), scratch/<id>/ of another session (not
+//     while that session's turn runs)
+// Never counted: the test browsers all sessions share (scratch/_test-browsers), the app's own files at the top of
+// skills/ (candidates.json, shapes.json, usage.json, settings.json: server/skills/), a file whose content did not change
+// (a read), and a command that writes nothing (approvals.js writesNothingCommand: no window at all). The rest of the
+// data folder is the app's own work (worktrees, savepoints, swarm, kernel, backstage, skill-links, outcome, logs,
+// characters …, written by the app and the programs it starts): not looked at.
 // The changes are seen by a watcher of the whole data folder (fs.watch recursive: Windows and macOS; on a Linux whose
-// Node lacks it only skills/ and gamemaster/ are compared, every window). skills/ and gamemaster/ also have a copy,
-// taken again only after the watcher saw a change there.
+// Node lacks it only skills/ and gamemaster/ are compared, every window). skills/ and gamemaster/ also have a copy (for
+// the LOG's diff), taken again only after the watcher saw a change there.
 const DATA_TREES = ['skills', 'gamemaster'];
 const SHARED_SCRATCH = new Set(['_test-browsers']);
-const DATA_KINDS = new Set(['sessions', 'state', 'scratch']); // matched by builtin:data (approvals.js askChanged)
+// a file at the top of skills/ is the app's own (the skills are folders)
+const appFileInTree = (name, rel) => name === 'skills' && !slash(rel).includes('/');
 const dataEvents = []; // { rel (slashes, below DATA_DIR), at }, oldest first
 let watcher = null; // fs.FSWatcher, or false (not available)
 const trees = new Map(); // name → { pl, snap, dirty, busy } | { off: true }
@@ -475,7 +477,7 @@ export function dataPlaceOf(rel, scope) {
   if (keyShapeOf(path.join(DATA_DIR, r))) return { kind: 'key' };
   const parts = r.split('/');
   if (parts.length === 1) return r ? { kind: 'state' } : null;
-  if (DATA_TREES.includes(parts[0])) return { kind: parts[0] };
+  if (DATA_TREES.includes(parts[0])) return appFileInTree(parts[0], parts.slice(1).join('/')) ? null : { kind: parts[0] };
   if (parts[0] === 'sessions') return { kind: 'sessions' };
   if (parts[0] === 'scratch') {
     const sid = parts[1];
@@ -539,7 +541,7 @@ async function outsideChanges({ scope, start, end, before = null }) {
       if (watcher && !dataEvents.some((e) => e.at >= start - 200 && e.rel.startsWith(`${name}/`))) continue;
       const now = await retake(t);
       if (!now) continue;
-      for (const c of await changesBetween(t.pl, b, now)) out.push({ ...c, kind: name, pl: t.pl });
+      for (const c of await changesBetween(t.pl, b, now)) if (!appFileInTree(name, c.rel)) out.push({ ...c, kind: name, pl: t.pl });
     }
   }
   if (watcher) {
@@ -557,6 +559,10 @@ async function outsideChanges({ scope, start, end, before = null }) {
         st = null;
       }
       if (st && st.isDirectory()) continue;
+      // a read comes as an event too (Windows: the last access time; also an attribute or a scan by another program):
+      // a file counts only when it was written (its content's time) or made inside the window, or is gone. The time is
+      // the file system's, so this needs no copy and never reads the file (a key file stays unread)
+      if (st && st.mtimeMs < start - 1000 && st.birthtimeMs < start - 1000) continue;
       const isNew = !!st && st.birthtimeMs >= start - 1000;
       out.push({ rel: e.rel, abs, status: !st ? 'D' : isNew ? 'A' : 'M', from: isNew ? { absent: true } : { unknown: true }, to: st ? {} : { absent: true }, kind: place.kind, owner: place.owner });
     }
@@ -564,6 +570,26 @@ async function outsideChanges({ scope, start, end, before = null }) {
   // not the command's: the app's own write or an edit tool's (server/written.js), another session's scratch while its
   // turn ran, GameMaster's folder while GameMaster's turn ran
   return out.filter((c) => !writtenBy(c.abs, start - 1500, end + 1000) && !(c.kind === 'scratch' && ranBetween({ scope: c.owner }, start, end)) && !(c.kind === 'gamemaster' && ranBetween({ kind: 'gm' }, start, end)));
+}
+
+// a key file the guard could not put back: what the user does to set it right, by the screen that does it (the LOG's
+// line, web/js/transcript.js tr.files.fix.*, and the words to the AI). config.json and push.json are written again by
+// the app itself (server/index.js onRestore), so they never come here
+const KEY_FIX = [
+  [/^equipments\/([^/]+)\/env\.json$/i, 'equip', "re-enters the values of the equipment \"{name}\" in GUILD → EQUIPMENTS"],
+  [/^signin\.json$/i, 'signin', 'makes a new LAN sign-in token in OPTIONS → DATA → LAN sign-in ("Make a new one")'],
+  [/^crunch-server\.json$/i, 'crunchServer', 'checks the autonomous agents in OPTIONS → MODELS → CRUNCHSERVER and makes a new token for each ("New token")'],
+  [/^page-pass\.json$/i, 'pagePass', 'stops Crunch Code, deletes page-pass.json in the data folder and starts it again (a new secret is made)'],
+  [/^run\//i, 'run', 'has nothing to do: Crunch Code makes these files again for each turn'],
+  [/^browser-profiles\//i, 'browser', 'signs in again in the screen tests\' browser, if a login is needed'],
+];
+export function keyFixOf(dataRel) {
+  const r = slash(dataRel || '');
+  for (const [re, fix, en] of KEY_FIX) {
+    const m = re.exec(r);
+    if (m) return { fix, ...(m[1] ? { name: m[1] } : {}), en: en.replace('{name}', m[1] || '') };
+  }
+  return { fix: 'key', en: 'checks this key file of Crunch Code and enters its values again where the app asks for them' };
 }
 
 // one change in the data folder put back → { ok, how }: a copy of skills/ or gamemaster/, a new file to the trash, a
@@ -585,6 +611,9 @@ async function restoreOutside(c, trash) {
 // windows: open ones, and the ones that ended in the last minutes (for overlaps and background work)
 const openWins = new Set();
 const closedWins = [];
+// the app's writes stay known from the start of the oldest open window on (server/written.js): a window longer than
+// their 10 minutes still leaves the app's write of its first minutes out
+const holdWrites = () => keepWritesFrom(openWins.size ? Math.min(...[...openWins].map((w) => w.start)) : null);
 export const outcomeStats = { windows: 0, skippedRead: 0, off: 0, snapshots: 0, snapMs: 0, maxSnapMs: 0, changed: 0, restored: 0 };
 const countSnap = (s) => {
   if (!s) return;
@@ -605,8 +634,8 @@ function overlapping(key, scope, from, to) {
 // ── the guard of one session's turn ──────────────────────────────────────
 // scope: the session; workspace; scratch (a new file a command made goes to <scratch>/outcome-trash when it is put
 // back); emit: the turn's events; askChanged({ id, tool, paths, diff, command, signal }) → null (no prohibition) |
-// { decision: 'keep' | 'restore', hits } (approvals.js); readsOnly(details) → true for a command that only reads
-// (approvals.js readsOnlyCommand: it gets no window); onLater(words): what a background change says to the AI at its
+// { decision: 'keep' | 'restore', hits } (approvals.js); readsOnly(details) → true for a command that writes nothing
+// (approvals.js writesNothingCommand: it gets no window); onLater(words): what a background change says to the AI at its
 // next turn (sessions.js run.blocked)
 export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askChanged = null, readsOnly = () => false, onLater = null, patrolMs = 30000 }) {
   startDataWatch(); // (once per process: the data folder's watcher)
@@ -643,10 +672,12 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
       files.push({ path: x.shown, status: x.c.status, add: d.add, del: d.del, ...(x.outside ? { outside: x.c.kind, dataRel: slash(path.relative(DATA_DIR, x.c.abs)) } : {}), ...(d.binary ? { binary: true } : {}), ...(d.big ? { big: true } : {}) });
       if (i < OUTCOME_LIMITS.diffFiles && d.lines.length) diffs[x.shown] = d.cut ? [...d.lines, `… ${d.cut} more lines`] : d.lines;
     }
-    // protected files: the prohibitions and the built-in items on what the command changed, and builtin:data
+    // protected files: the prohibitions and the built-in items on what the command changed in the work folder, and the
+    // data folder's key files (the rest of the data folder stays a LOG record)
     let words = '';
-    if (askChanged) {
-      const asked = await askChanged({ id: `outcome-${id}`, tool, paths: all.map((x) => x.c.abs), dataPaths: outside.filter((c) => DATA_KINDS.has(c.kind)).map((c) => c.abs), cwd: pl ? pl.top : DATA_DIR, command, diff: Object.entries(diffs).map(([p, l]) => [`── ${p}`, ...l].join('\n')).join('\n').slice(0, 16000), signal });
+    const asking = all.filter((x) => !x.outside || x.c.kind === 'key');
+    if (askChanged && asking.length) {
+      const asked = await askChanged({ id: `outcome-${id}`, tool, paths: asking.map((x) => x.c.abs), cwd: pl ? pl.top : DATA_DIR, command, diff: Object.entries(diffs).map(([p, l]) => [`── ${p}`, ...l].join('\n')).join('\n').slice(0, 16000), signal });
       if (asked) {
         // only the files a prohibition or a built-in item covers (askChanged matches them one by one)
         const protKeys = new Set((asked.paths || []).map((p) => folderKey(p)));
@@ -663,12 +694,20 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
             results.push([x, x.outside ? await restoreOutside(x.c, where) : await restoreChange(pl, x.c, { trash })]);
           }
           outcomeStats.restored += results.filter(([, r]) => r.ok).length;
+          // a key file that could not be put back: what the user does to set it right (keyFixOf)
+          const fixes = [];
           for (const f of files) {
             const r = results.find(([x]) => x.shown === f.path);
-            if (r) Object.assign(f, { protected: true, restored: r[1].ok, how: r[1].how });
+            if (!r) continue;
+            Object.assign(f, { protected: true, restored: r[1].ok, how: r[1].how });
+            if (!r[1].ok && r[0].c.kind === 'key') {
+              const k = keyFixOf(f.dataRel);
+              Object.assign(f, { fix: k.fix, ...(k.name ? { fixName: k.name } : {}) });
+              fixes.push(`${f.dataRel}: the user ${k.en}`);
+            }
           }
           const failed = results.filter(([, r]) => !r.ok).map(([x]) => x.shown);
-          words = `\n\n[Crunch Code] This ${what} changed protected file(s): ${names} (prohibition ${rule}). Crunch Code put them back as they were${failed.length ? `, except ${failed.join(', ')} (no copy to put back)` : ''}. Do not change them again in another way. Tell the user what you wanted to do and why.`;
+          words = `\n\n[Crunch Code] This ${what} changed protected file(s): ${names} (prohibition ${rule}). Crunch Code put them back as they were${failed.length ? `, except ${failed.join(', ')} (no copy to put back)` : ''}. Do not change them again in another way. Tell the user what you wanted to do and why.${fixes.length ? ` Tell the user how to set the key file(s) right: ${fixes.join('; ')}.` : ''}`;
         } else {
           for (const f of files) if (prot.some((x) => x.shown === f.path)) Object.assign(f, { protected: true, kept: true });
           words = `\n\n[Crunch Code] This ${what} changed protected file(s): ${names} (prohibition ${rule}). The user let the change stay this once.`;
@@ -692,6 +731,7 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
       }
       if (readsOnly(details)) {
         outcomeStats.skippedRead++;
+        if (old) holdWrites();
         return null;
       }
       // the work folder (none when it is not watched: a drive's top, the home folder …) and the data folder's copies
@@ -704,6 +744,7 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
       const w = { id, tool, scope, key: pl && snap ? pl.key : '', pl: pl && snap ? pl : null, before: snap, trees: treesBefore, start: Date.now(), end: null, background: !!background, command: String((details.op && details.op.command) || details.target || '') };
       wins.set(id, w);
       openWins.add(w);
+      holdWrites();
       outcomeStats.windows++;
       return w;
     },
@@ -723,6 +764,7 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
       closedWins.push(w);
       while (closedWins.length && Date.now() - closedWins[0].end > RECENT_MS) closedWins.shift();
       const r = await report({ id, tool: w.tool, by: 'command', pl: snap ? w.pl : null, before: w.before, after: snap, start: w.start, end: w.end, command: w.command, signal, trees: w.trees });
+      holdWrites(); // (after its report: the writes of its time were still needed there)
       w.changed = new Set(r.changed);
       // a command that goes on in the background: what it changes later is looked at from here (patrol, end)
       if (background) {
@@ -765,6 +807,7 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
       bg.clear();
       for (const w of wins.values()) openWins.delete(w);
       wins.clear();
+      holdWrites();
     },
   };
   return guard;

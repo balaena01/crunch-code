@@ -177,6 +177,13 @@ export function readsOnlyCommand(details) {
   }
   return true;
 }
+// a command that changes no file, wherever it reads (cat, ls, grep … with no redirect into a file): the outcome guard
+// opens no window for it and looks at nothing (server/outcome.js). Unlike readsOnlyCommand, a command that names the
+// data folder or a place outside the work folder counts too: reading there changes nothing (whether it may read there
+// is the approval's question, asked before it runs)
+export function writesNothingCommand(details) {
+  return !!details && readsOnlyCommand({ ...details, sensitive: false, risk: 'medium' });
+}
 
 // ── prohibitions ────────────────────────────────────────────────────────
 // the session's work folder for a scope (sessions.js sets it): its repository keeps the prohibitions
@@ -459,20 +466,16 @@ export function checkProhibited({ id, tool, emit, signal, details = {}, scope = 
 // writing them, matched file by file. → null (none matches) | { decision: 'restore' | 'keep', hits, paths (the
 // protected ones) }. The warning (the same as a prohibition's, marked outcome: the page says "put back" and "keep this
 // once") waits for the user; READ and a key file (builtin:keys) put the files back without asking. A STOP of the turn
-// puts them back too.
-// dataPaths: the changed files of the data folder that no prohibition names but that are not the session's (another
-// session's record or scratch folder, the app's state: server/outcome.js) → builtin:data
-export const DATA_HIT_TEXT = "Do not change Crunch Code's data folder outside this session's own scratch folder (other sessions' records and scratch folders, the app's state).";
-export function askChanged({ id, tool = 'run_command', emit, signal, scope = '', mode = 'ask', cap = null, paths = [], dataPaths = [], cwd = '', command = '', diff = '', why = '' }) {
+// puts them back too. paths: the work folder's changed files and the data folder's key files only (the rest of the
+// data folder is recorded in the LOG and never asked about: server/outcome.js)
+export function askChanged({ id, tool = 'run_command', emit, signal, scope = '', mode = 'ask', cap = null, paths = [], cwd = '', command = '', diff = '', why = '' }) {
   const hits = [];
   const prot = [];
   let root = null;
   let error = null;
-  const data = new Set(dataPaths.map((p) => path.resolve(p)));
   for (const p of paths) {
     const g = guardOf(scope, { op: { kind: 'write', paths: [p], cwd } });
-    const own = g ? g.hits : [];
-    const all = data.has(path.resolve(p)) && !own.length ? [{ id: 'builtin:data', text: DATA_HIT_TEXT, builtin: true, kind: 'path', pattern: p, path: p }] : own;
+    const all = g ? g.hits : [];
     if (!all.length) continue;
     prot.push(p);
     root = root || (g && g.root);

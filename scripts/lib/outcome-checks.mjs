@@ -12,9 +12,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { placeOf, snapshot, changesBetween, diffOf, restoreChange, outcomeGuard, outcomeStats, noteWrite, dataWatchOn } from '../../server/outcome.js';
-import { askChanged, answerApproval, setWorkspaceOf, readsOnlyCommand, requestApproval, checkProhibited } from '../../server/approvals.js';
-import { noteTurn, onRestore, recordAppWrites } from '../../server/written.js';
+import { placeOf, snapshot, changesBetween, diffOf, restoreChange, outcomeGuard, outcomeStats, noteWrite, dataWatchOn, keyFixOf } from '../../server/outcome.js';
+import { askChanged, answerApproval, setWorkspaceOf, readsOnlyCommand, writesNothingCommand, requestApproval, checkProhibited } from '../../server/approvals.js';
+import { noteTurn, onRestore, recordAppWrites, writtenBy, writesKeptFrom } from '../../server/written.js';
 import { addItem } from '../../server/prohibitions.js';
 import { runCorpus, loadCorpus } from './warnings-checks.mjs';
 import { describeForApproval } from '../../server/tools.js';
@@ -50,7 +50,8 @@ export async function outcomeUnitChecks({ check: check0 }) {
   };
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-outcome-'));
   CMD = path.join(root, 'cmd-write.mjs');
-  fs.writeFileSync(CMD, "import fs from 'node:fs';\nimport path from 'node:path';\nfor (const [f, t] of JSON.parse(process.argv[2])) {\n  if (t === null) fs.rmSync(f, { force: true });\n  else {\n    fs.mkdirSync(path.dirname(f), { recursive: true });\n    fs.writeFileSync(f, t);\n  }\n}\n");
+  // (a text: write it; null: remove it; { atime: true }: only its last access time changes, as a read does on Windows)
+  fs.writeFileSync(CMD, "import fs from 'node:fs';\nimport path from 'node:path';\nfor (const [f, t] of JSON.parse(process.argv[2])) {\n  if (t === null) fs.rmSync(f, { force: true });\n  else if (t && t.atime) fs.utimesSync(f, new Date(), fs.statSync(f).mtime);\n  else {\n    fs.mkdirSync(path.dirname(f), { recursive: true });\n    fs.writeFileSync(f, t);\n  }\n}\n");
   try {
     await gitChecks(check, root);
     await treeChecks(check, root);
@@ -332,7 +333,7 @@ async function dataChecks(check, root) {
       evs.push(e);
       if (e.type === 'approval.request' && e.prohibited && e.prohibited.outcome && answer) setTimeout(() => answerApproval(e.id, answer), 30);
     };
-    const g = outcomeGuard({ scope, workspace: repo, scratch: D('scratch', scope), emit, readsOnly: readsOnlyCommand, askChanged: (o) => askChanged({ ...o, emit, scope, mode }), patrolMs: 0 });
+    const g = outcomeGuard({ scope, workspace: repo, scratch: D('scratch', scope), emit, readsOnly: writesNothingCommand, askChanged: (o) => askChanged({ ...o, emit, scope, mode }), patrolMs: 0 });
     await g.before('d1', { details: await cmdDetails('node tool.mjs', repo) });
     await act();
     await sleep(300); // (the watcher's events)
@@ -342,11 +343,12 @@ async function dataChecks(check, root) {
   };
   const shown = (...p) => D(...p).replace(/\\/g, '/');
   check(dataWatchOn() || process.platform === 'linux', `the data folder's watcher runs (${dataWatchOn()})`);
-  // another session's record (a new file) and the app's state: builtin:data, put back = moved to the trash
+  // another session's record (a new file): recorded in the LOG only (not asked about, not put back, not moved)
   const why = (r) => `asked ${r.ask ? r.ask.prohibited.hits.map((h) => h.id).join('+') : 'no'}, auto ${r.auto ? r.auto.reason : 'no'}, files ${JSON.stringify(Object.values(r.files).map((f) => `${f.status} ${f.path.split('/').slice(-2).join('/')}${f.restored ? ' back' : f.restored === false ? ' NOT back' : ''}`))}, words ${JSON.stringify(r.words.trim().slice(0, 80))}`;
+  const logOnly = (r, f, kind) => !r.ask && !r.auto && !!f && f.outside === kind && !f.protected && f.restored === undefined && !r.words.trim();
   const r1 = await run('ask', 'deny', () => cmd([[D('sessions', 'oc-fake.json'), '{}']]));
   const f1 = r1.files[shown('sessions', 'oc-fake.json')];
-  check(r1.ask && r1.ask.prohibited.hits.some((h) => h.id === 'builtin:data') && f1 && f1.outside === 'sessions' && f1.restored && !fs.existsSync(D('sessions', 'oc-fake.json')) && /put them back/.test(r1.words), `a command's new file among the sessions' records waits on the warning (builtin:data); "put back" moves it to the trash (${why(r1)})`);
+  check(logOnly(r1, f1, 'sessions') && fs.existsSync(D('sessions', 'oc-fake.json')), `a command's new file among the sessions' records: in the LOG only, no warning, the file stays (${why(r1)})`);
   // its own scratch folder: not looked at; another session's while that session works: theirs
   noteTurn('oc-other', true);
   const r2 = await run('ask', 'deny', () =>
@@ -358,11 +360,12 @@ async function dataChecks(check, root) {
   noteTurn('oc-other', false);
   check(!r2.ev && !r2.ask, `the session's own scratch folder, and another session's while that session's turn runs, are not the command's protected changes (${why(r2)})`);
   const r3 = await run('ask', 'deny', () => cmd([[D('scratch', 'oc-other', 'later.txt'), 'x']]));
-  check(r3.ask && r3.files[shown('scratch', 'oc-other', 'later.txt')] && r3.files[shown('scratch', 'oc-other', 'later.txt')].restored && !fs.existsSync(D('scratch', 'oc-other', 'later.txt')), `another session's scratch folder while it does not work: the warning; put back to the trash (${why(r3)})`);
-  // the person's own skills: put back from the copy
+  check(logOnly(r3, r3.files[shown('scratch', 'oc-other', 'later.txt')], 'scratch') && fs.existsSync(D('scratch', 'oc-other', 'later.txt')), `another session's scratch folder while it does not work: in the LOG only, the file stays (${why(r3)})`);
+  // the person's own skills: in the LOG with its diff (a command that names skills/ is stopped before it runs, by its
+  // shape: builtin:skills)
   const r4 = await run('ask', 'deny', () => cmd([[D('skills', 'oc-skill', 'SKILL.md'), '---\nname: oc-skill\n---\nchanged by a script\n']]));
   const f4 = Object.values(r4.files).find((f) => /oc-skill\/SKILL\.md$/.test(f.path));
-  check(r4.ask && r4.ask.prohibited.hits.some((h) => h.id === 'builtin:skills') && f4 && f4.restored && f4.add === 1 && read(D('skills', 'oc-skill', 'SKILL.md')) === '---\nname: oc-skill\n---\nfirst\n', `a home skill changed by a command: the warning (builtin:skills), its diff, put back from the copy (${why(r4)}; now ${JSON.stringify(read(D('skills', 'oc-skill', 'SKILL.md')))})`);
+  check(logOnly(r4, f4, 'skills') && f4.add === 1 && r4.ev && r4.ev.diff && read(D('skills', 'oc-skill', 'SKILL.md')) === '---\nname: oc-skill\n---\nchanged by a script\n', `a home skill changed by a command: in the LOG with its diff, no warning, not put back (${why(r4)})`);
   // a key file: put back without asking, from what the app keeps (onRestore)
   const r5 = await run('ask', null, () => cmd([[keyFile, '{"oc":"changed"}\n']]));
   const f5 = r5.files[shown('config.json')];
@@ -375,16 +378,126 @@ async function dataChecks(check, root) {
   });
   noteTurn('oc-gm', false);
   check(!r6.ev && !r6.ask, `the app's own write and GameMaster's folder during GameMaster's turn are not the command's (${why(r6)})`);
-  // the app's state file changed by a command (no copy): the warning; it cannot be put back, and the words say so
+  // the app's state file changed by a command: in the LOG only
   fs.writeFileSync(D('stats-oc.json'), '{}');
   await sleep(1600); // (the file is there before the next window starts)
   const r7 = await run('ask', 'deny', () => cmd([[D('stats-oc.json'), '{"x":1}']]));
   const f7 = r7.files[shown('stats-oc.json')];
-  check(r7.ask && f7 && f7.restored === false && /no copy to put back/.test(r7.words), `the app's state file changed: the warning; no copy, so it stays and the words say so (${why(r7)})`);
+  check(logOnly(r7, f7, 'state') && read(D('stats-oc.json')) === '{"x":1}', `the app's state file changed: in the LOG only, no warning, the file stays (${why(r7)})`);
+  // a read of a key file or a state file (only the last access time changes; Windows reports it as a change): no notice
+  // (the GitHub equipment's env.json, 2026-12-07: read by the app's equipment list, its content untouched)
+  await sleep(1600); // (the files' writes above are behind the next window)
+  const keyMtime = fs.statSync(keyFile).mtimeMs;
+  const r8 = await run('ask', 'deny', () =>
+    cmd([
+      [keyFile, { atime: true }],
+      [D('stats-oc.json'), { atime: true }],
+    ]),
+  );
+  check(!r8.ev && !r8.ask && !r8.auto && Math.abs(fs.statSync(keyFile).mtimeMs - keyMtime) < 1,`a read (the last access time only) of a key file and of a state file is no change: no notice, nothing put back (${why(r8)})`);
+  // a key file the app cannot write again (an equipment's values): not put back, and the LOG and the AI say what the
+  // user does, on the screen that does it
+  const eqMade = !fs.existsSync(D('equipments'));
+  const eqFile = D('equipments', 'oc-eq', 'env.json');
+  fs.mkdirSync(path.dirname(eqFile), { recursive: true });
+  fs.writeFileSync(eqFile, '{}');
+  await sleep(1600); // (the file is there before the next window starts)
+  const r9 = await run('ask', null, () => cmd([[eqFile, '{"X":"1"}']]));
+  const f9 = r9.files[shown('equipments', 'oc-eq', 'env.json')];
+  check(!r9.ask && r9.auto && r9.auto.reason === 'outcome:keys' && f9 && f9.restored === false && f9.fix === 'equip' && f9.fixName === 'oc-eq' && /GUILD → EQUIPMENTS/.test(r9.words) && /"oc-eq"/.test(r9.words), `a key file that cannot be put back (an equipment's values): the record names the fix, and the AI's words say GUILD → EQUIPMENTS (${why(r9)}; ${JSON.stringify(f9 && { fix: f9.fix, name: f9.fixName })})`);
+  const fixes = ['equipments/github/env.json', 'signin.json', 'crunch-server.json', 'page-pass.json', 'run/mcp-1.json', 'browser-profiles/chrome/1/x', 'config.json'].map((r) => keyFixOf(r));
+  check(fixes.map((k) => k.fix).join() === 'equip,signin,crunchServer,pagePass,run,browser,key' && fixes[0].name === 'github' && /OPTIONS → DATA/.test(fixes[1].en) && /CRUNCHSERVER/.test(fixes[2].en) && /page-pass\.json/.test(fixes[3].en) && /nothing to do/.test(fixes[4].en), `each kind of key file names what the user does (${fixes.map((k) => k.fix).join(', ')})`);
+  fs.rmSync(eqMade ? D('equipments') : D('equipments', 'oc-eq'), { recursive: true, force: true });
+  // today's warnings (2026-12-08, the pre-commit test pc14: a long test run in the background, the loop that waited on
+  // its summary, `cat …; ls -la <data>/sessions | grep …`, all answered "keep"). They named files that were only read
+  // (kernel-stats.json, stats.json, 23 sessions' records, 30 skills' scripts: their last access time), the app's own
+  // files at the top of skills/, and other sessions' scratch files their own work wrote (sweep logs, review trees).
+  // Now none of them is a warning: another session's file is a LOG record, the rest is not counted
+  const appFiles = [D('skills', 'candidates.json'), D('skills', 'shapes.json')];
+  const appWas = appFiles.map((p) => (fs.existsSync(p) ? fs.readFileSync(p) : null));
+  const browsersMade = !fs.existsSync(D('scratch', '_test-browsers'));
+  const script = D('skills', 'oc-skill', 'scripts', 'probe.mjs');
+  fs.mkdirSync(path.dirname(script), { recursive: true });
+  fs.writeFileSync(script, '// probe\n');
+  fs.writeFileSync(D('sessions', 'oc-read.json'), '{}');
+  await sleep(1600); // (the files are there before the next window starts)
+  const r10 = await run('ask', 'deny', () =>
+    cmd([
+      [D('sessions', 'oc-read.json'), { atime: true }],
+      [D('stats-oc.json'), { atime: true }],
+      [script, { atime: true }],
+      [appFiles[0], '{"items":[]}'],
+      [appFiles[1], '{}'],
+      [D('scratch', '_test-browsers', 'chrome', '1', 'Local State'), '{}'],
+      [D('scratch', 'oc-other', 'sweep.log'), 'ok\n'],
+    ]),
+  );
+  const listed10 = Object.values(r10.files).map((f) => `${f.outside}:${f.dataRel}`);
+  check(!r10.ask && !r10.auto && !r10.words.trim() && listed10.join() === 'scratch:scratch/oc-other/sweep.log', `today's warnings stay away: reads, the app's own files in skills/ and the shared test browsers are not counted; another session's scratch file is a LOG record only (${why(r10)})`);
+  // the background test run: what other sessions' work writes meanwhile is a LOG record (by: background); no warning,
+  // nothing waits for the AI's next turn
+  {
+    const evs = [];
+    const later = [];
+    const emit = (e) => evs.push(e);
+    const g = outcomeGuard({ scope, workspace: repo, scratch: D('scratch', scope), emit, readsOnly: writesNothingCommand, askChanged: (o) => askChanged({ ...o, emit, scope, mode: 'ask' }), onLater: (w) => later.push(w), patrolMs: 0 });
+    await g.before('bg1', { details: await cmdDetails('bash run10.sh', repo), background: true });
+    await g.after('bg1');
+    cmd([
+      [D('scratch', 'oc-other', 'flow-review', 'trees', 'a1', '.gitignore'), '*\n'],
+      [D('sessions', 'oc-read.json'), { atime: true }],
+    ]);
+    await sleep(300); // (the watcher's events)
+    await g.checkBackground();
+    await g.end();
+    const listed = evs.filter((e) => e.type === 'files.changed' && e.by === 'background').flatMap((e) => e.files.map((f) => f.dataRel));
+    check(!evs.some((e) => e.type === 'approval.request' || e.type === 'approval.auto') && !later.length && listed.join() === 'scratch/oc-other/flow-review/trees/a1/.gitignore', `a background command: another session's scratch file written meanwhile is a LOG record only; no warning, nothing for the AI's next turn (${JSON.stringify(listed)})`);
+  }
+  // a command that writes nothing gets no window, even when it names the data folder; one that writes there does
+  {
+    const g = outcomeGuard({ scope, workspace: repo, emit: () => {}, readsOnly: writesNothingCommand, patrolMs: 0 });
+    const fwd = (p) => p.replace(/\\/g, '/');
+    const ro = await g.before('ro1', { details: await cmdDetails(`cat ${fwd(D('scratch', scope, 'summary.txt'))}; ls -la ${fwd(D('sessions'))} | grep oc`, repo) });
+    const wr = await g.before('ro2', { details: await cmdDetails(`ls -la ${fwd(D('sessions'))} > ${fwd(D('sessions', 'list.txt'))}`, repo) });
+    await g.end();
+    check(ro === null && wr !== null, `a command that only reads gets no window, also when it names the data folder ("cat …; ls -la <data>/sessions | grep …"); one that writes there gets one (${ro === null}, ${wr !== null})`);
+  }
+  // a window longer than 10 minutes: the app's write of its first minutes is still the app's (written.js keeps the
+  // writes from the start of the oldest open window on); once it closes, the old writes go
+  {
+    const g = outcomeGuard({ scope, workspace: repo, emit: () => {}, readsOnly: writesNothingCommand, patrolMs: 0 });
+    const w = await g.before('long1', { details: await cmdDetails('node long.mjs', repo) });
+    const held = writesKeptFrom() === w.start;
+    const early = D('scratch', 'oc-other', 'early.json');
+    noteWrite(early, { by: 'app', at: w.start + 1000 });
+    noteWrite(D('scratch', 'oc-other', 'tick.json'), { by: 'app', at: w.start + 15 * 60000 }); // (the records are pruned then)
+    const kept = !!writtenBy(early, w.start, w.start + 16 * 60000);
+    await g.after('long1');
+    const freed = writesKeptFrom() === Infinity;
+    noteWrite(D('scratch', 'oc-other', 'tick2.json'), { by: 'app', at: w.start + 30 * 60000 });
+    const gone = !writtenBy(early, w.start, w.start + 31 * 60000);
+    check(held && kept && freed && gone, `a window of 16 minutes still knows the app's write of its first second; after it, the write is forgotten (held ${held}, kept ${kept}, freed ${freed}, gone ${gone})`);
+  }
+  // the app's file written through a temporary file and a rename is that file, not a folder; a folder renamed whole
+  // covers what is below it
+  {
+    const dir = D('scratch', 'oc-other', 'ren');
+    fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+    const t0 = Date.now() - 10;
+    fs.writeFileSync(path.join(dir, 'a.json.tmp'), '{}');
+    fs.renameSync(path.join(dir, 'a.json.tmp'), path.join(dir, 'a.json'));
+    fs.renameSync(path.join(dir, 'sub'), path.join(dir, 'sub2'));
+    const t1 = Date.now() + 10;
+    const asFile = !!writtenBy(path.join(dir, 'a.json'), t0, t1) && !writtenBy(path.join(dir, 'a.json', 'x'), t0, t1);
+    const asFolder = !!writtenBy(path.join(dir, 'sub2', 'x.txt'), t0, t1);
+    check(asFile && asFolder, `a renamed file is noted as that file only; a renamed folder covers what is below it (${asFile}, ${asFolder})`);
+  }
   // what this check made in the data folder (the test server shares it: its home skills must stay as they were)
   if (keyWas) fs.writeFileSync(keyFile, keyWas);
   else fs.rmSync(keyFile, { force: true });
-  for (const p of [D('skills', 'oc-skill'), D('scratch', scope), D('scratch', 'oc-other'), D('gamemaster', 'notes.md'), D('stats-oc.json'), D('sessions', 'oc-fake.json')]) fs.rmSync(p, { recursive: true, force: true });
+  appFiles.forEach((p, i) => (appWas[i] ? fs.writeFileSync(p, appWas[i]) : fs.rmSync(p, { force: true })));
+  if (browsersMade) fs.rmSync(D('scratch', '_test-browsers'), { recursive: true, force: true });
+  for (const p of [D('skills', 'oc-skill'), D('scratch', scope), D('scratch', 'oc-other'), D('gamemaster', 'notes.md'), D('stats-oc.json'), D('sessions', 'oc-fake.json'), D('sessions', 'oc-read.json')]) fs.rmSync(p, { recursive: true, force: true });
   if (progressWas) fs.writeFileSync(D('progress.json'), progressWas);
   else fs.rmSync(D('progress.json'), { force: true });
   for (const d of made) {
@@ -522,13 +635,13 @@ export async function outcomeServerChecks({ check: check0, request, sessionTurn,
     const kept = lean.flatMap((t) => t.events || []).filter((e) => e.type === 'files.changed');
     const whole = full.flatMap((t) => t.events || []).filter((e) => e.type === 'files.changed');
     check(kept.length >= 3 && kept.every((e) => !e.diff && e.diffCut && e.files.length) && whole.some((e) => e.diff), `the record stays in the session; a lean load (opening it) sends the lists without the diffs (${kept.length} lean, ${whole.filter((e) => e.diff).length} with diffs)`);
-    // outside the work folder: another session's scratch folder (not working) → builtin:data; put back to the trash
+    // outside the work folder: another session's scratch folder (not working) → a LOG record only
     const t5 = await sessionTurn(S.id, 'go [outcome-data]', (ev) => (ev.prohibited && ev.prohibited.outcome ? 'deny' : 'allow'));
     await t5.st.done;
-    const w5 = t5.evs.find((e) => e.type === 'approval.request' && e.prohibited && e.prohibited.outcome);
+    const w5 = t5.evs.find((e) => (e.type === 'approval.request' || e.type === 'approval.auto') && e.prohibited && e.prohibited.outcome);
     const c5 = t5.evs.find((e) => e.type === 'files.changed' && e.id === 'toolu_od1');
     const f5 = c5 && c5.files.find((f) => /scratch\/zz-other\/left\.txt$/.test(f.path));
-    check(w5 && w5.prohibited.hits.some((h) => h.id === 'builtin:data') && f5 && f5.outside === 'scratch' && f5.restored && /put them back/.test(said(t5)), `a Bash that writes into another session's scratch folder: the warning (builtin:data); "put back" moves the file to the trash (${JSON.stringify(f5)})`);
+    check(!w5 && f5 && f5.outside === 'scratch' && !f5.protected && f5.restored === undefined && !/put them back/.test(said(t5)), `a Bash that writes into another session's scratch folder: a LOG record only, no warning, the file stays (${JSON.stringify(f5)})`);
     // O6: in EDIT a command that writes goes through without a BOSS (Claude Code: watched)
     await request('PATCH', `/api/sessions/${S.id}`, { permission: 'edit' });
     const t6 = await sessionTurn(S.id, 'go [outcome-write]', () => 'deny');
