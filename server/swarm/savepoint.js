@@ -26,6 +26,13 @@ export const NAME_DIRS = ['node_modules', '.venv', 'venv', '__pycache__', '.pyte
 export const NAME_FILES = ['.DS_Store', 'Thumbs.db'];
 // linked into each agent's worktree from the folder (top level only; junctions on Windows), as the RAID does
 export const LINK_DIRS = ['node_modules', '.venv', 'venv'];
+// the folders a SAVE POINT links, from GUILD → SETTINGS "Shared folders" (linkIgnoredDirs): LINK_DIRS while the list
+// is empty or only the shared default (['node_modules']: server/orchestrator/store.js SHARED_DIRS_DEFAULT), as before
+// that default came; any other list as it is
+export function savepointLinkDirs(list) {
+  const l = Array.isArray(list) ? list : [];
+  return !l.length || (l.length === 1 && l[0] === 'node_modules') ? LINK_DIRS : l;
+}
 export const SP_DEFAULTS = { days: 7, files: 20000, mb: 500, bigMB: 5 };
 // a SAVE POINT has its run's id: a Swarm's (s…) or a RAID's (r…)
 export const SAVEPOINT_ID = /^[sr][0-9a-f]{6}$/;

@@ -62,7 +62,7 @@ export const CONFIG_DEFAULTS = {
   resolveConflicts: true,
   keepBranches: 'failed',
   formationAnimation: true,
-  linkIgnoredDirs: [],
+  linkIgnoredDirs: ['node_modules'],
   workerCommitHooks: false,
   kernelMode: 'shadow',
   kernelLeaseMs: 600000,

@@ -30,6 +30,18 @@
 //   [swarm-grok]  the mock (A, first) posts "grok file" and "mock file", takes "mock file", writes to B (Grok Build:
 //                 the note waits for B's next swarm_* result), writes mock.txt and finishes it
 // In a folder that is not a git repository (a SAVE POINT, stage 3):
+// The check command (check.js) on the shared result:
+//   [check-fix]  A posts the checklist with check "node check.mjs" and a title, then one task that writes check.mjs and
+//                value.txt ("bad"): the check fails, Crunch Code posts a fix task, an idle agent takes it and writes
+//                "good": the check passes
+//   [check-fail] the same, but each fix writes another wrong value: after two fix tasks the check still fails
+//   [check-auto] no check is given; A writes a package.json whose "test" script passes: Crunch Code runs npm test
+//   [link-check] a git folder whose node_modules GUILD → SETTINGS links: A tries to take node_modules/dep/index.js
+//                (refused: linked), looks for it in its worktree, writes link-check.mjs (the check: is it there?)
+//   [release-rule] B writes b.txt for its task, tries to give the task back (refused: only the leader, written
+//                work) and asks A; A tries without a reason (refused), then gives it back with one and does it itself.
+//                C gives back a task it wrote nothing for (allowed), then does it
+// In a folder that is not a git repository (a SAVE POINT, stage 3):
 //   [sp]       A takes one task: tries to take big.bin (not recorded: refused), takes README.md, old.txt, new.txt,
 //              user.txt; changes README.md and user.txt, writes new.txt, removes old.txt with a command, runs a command
 //              that names the SAVE POINT's own folder (the fence), looks at node_modules in its worktree (linked from
@@ -43,6 +55,9 @@ const WIN = process.platform === 'win32';
 
 function storyOf(goal) {
   if (/\[resume-story\]/.test(goal)) return 'restart';
+  if (/\[check-(fix|fail|auto)\]/.test(goal)) return 'checkFix';
+  if (/\[link-check\]/.test(goal)) return 'linked';
+  if (/\[release-rule\]/.test(goal)) return 'releaseRule';
   if (/\[goal-(met|partial|unchecked)\]/.test(goal)) return 'goalCheck';
   if (/\[(task|turn)-cap\]/.test(goal)) return 'budget';
   const h = String(goal || '').match(/\[swarm-(mix|bg|limit|grok)\]/);
@@ -150,6 +165,90 @@ const PLAYS = {
     await c.call('swarm_set_criteria', { criteria });
     await c.call('swarm_post', { title: 'Record the outcome' });
     await doTask(c, idOf(sw, 'Record the outcome'), 'goal-result.txt', 'complete; output checked');
+    return nothing(c);
+  },
+  async checkFix(c, sw, n) {
+    const auto = /\[check-auto\]/.test(sw.goal);
+    if (c.me === sw.leader && n === 1) {
+      await c.call('swarm_board');
+      const criteria = ['value.txt holds the right value', 'The check passes', 'Nothing else changes'];
+      await c.call('swarm_set_criteria', auto ? { criteria } : { criteria, check: 'node check.mjs', title: 'Write the checked value' });
+      await c.call('swarm_post', { title: 'Write the value', detail: 'value.txt must contain the word good; check.mjs reads it.' });
+      const id = idOf(sw, 'Write the value');
+      await c.call('swarm_claim', { task: id });
+      await c.call('swarm_start', { task: id });
+      const files = auto ? ['package.json', 'check.mjs', 'value.txt'] : ['check.mjs', 'value.txt'];
+      await c.call('swarm_acquire', { task: id, paths: files });
+      if (auto) await c.write('package.json', `${JSON.stringify({ name: 'mock-check', private: true, scripts: { test: 'node check.mjs' } }, null, 2)}\n`);
+      await c.write('check.mjs', CHECK_SRC);
+      await c.write('value.txt', auto ? 'good\n' : 'bad\n');
+      await c.call('swarm_finish', { task: id, ok: true, summary: 'value written' });
+      return nothing(c);
+    }
+    // a task Crunch Code posted for a failing check: take it if it is free
+    const fix = [...sw.tasks.entries()].find(([id, m]) => m.fix && !m.final && !sw.held.has(id));
+    if (!fix) return nothing(c);
+    const [id, meta] = fix;
+    const board = await c.call('swarm_board');
+    sw.mockNotes = sw.mockNotes || {};
+    sw.mockNotes.fixDetail = /exit code 1/.test(board.output || '') && /value: bad/.test(board.output || '');
+    const r = await c.call('swarm_claim', { task: id });
+    if (!r.ok) return nothing(c);
+    await c.call('swarm_start', { task: id });
+    await c.call('swarm_acquire', { task: id, paths: ['value.txt'] });
+    await c.write('value.txt', /\[check-fail\]/.test(sw.goal) ? `still bad ${meta.fix}\n` : 'good\n');
+    await c.call('swarm_finish', { task: id, ok: true, summary: 'value fixed' });
+    return nothing(c);
+  },
+  async linked(c, sw, n) {
+    if (c.me !== sw.leader || n !== 1) return nothing(c);
+    await c.call('swarm_board');
+    await c.call('swarm_set_criteria', { criteria: ['node_modules is there', 'link-check.mjs passes', 'node_modules is not changed'], check: 'node link-check.mjs', title: 'Check the linked folder' });
+    await c.call('swarm_post', { title: 'Look at the linked folder' });
+    const id = idOf(sw, 'Look at the linked folder');
+    await c.call('swarm_claim', { task: id });
+    await c.call('swarm_start', { task: id });
+    const nm = await c.call('swarm_acquire', { task: id, paths: ['node_modules/dep/index.js'] }); // refused: linked
+    await c.call('swarm_acquire', { task: id, paths: ['link-check.mjs'] });
+    await c.write('link-check.mjs', LINK_SRC);
+    const seen = fs.existsSync(path.join(sw.place.rootOf(c.me), 'node_modules', 'dep', 'index.js'));
+    await c.call('swarm_finish', { task: id, ok: true, summary: `linked=${seen} nm=${nm.ok ? 'taken' : nm.summary}` });
+    return nothing(c);
+  },
+  async releaseRule(c, sw, n, why) {
+    if (c.me === 'A' && n === 1) {
+      await c.call('swarm_board');
+      await c.call('swarm_post', { title: 'Write b.txt' });
+      await c.call('swarm_post', { title: 'Write c.txt' });
+      return c.say('posted');
+    }
+    if (c.me === 'B' && n === 1) {
+      const id = idOf(sw, 'Write b.txt');
+      await c.call('swarm_board');
+      await c.call('swarm_claim', { task: id });
+      await c.call('swarm_start', { task: id });
+      await c.call('swarm_acquire', { task: id, paths: ['b.txt'] });
+      await c.write('b.txt', 'from B\n');
+      await c.call('swarm_release', { task: id }); // refused: written work, and B is not the leader
+      await c.call('swarm_say', { to: 'A', text: 'please give the b.txt task back: wrong approach', task: id });
+      return c.say('asked A'); // ends its turn holding the task
+    }
+    if (c.me === 'C' && n === 1) {
+      const id = idOf(sw, 'Write c.txt');
+      await c.call('swarm_board');
+      await c.call('swarm_claim', { task: id });
+      await c.call('swarm_release', { task: id }); // nothing written: allowed
+      await doTask(c, id, 'c.txt', 'c written');
+      return nothing(c);
+    }
+    if (c.me === 'A' && why === 'wake:msg') {
+      const id = idOf(sw, 'Write b.txt');
+      await c.call('swarm_board');
+      await c.call('swarm_release', { task: id }); // refused: B's task, no reason
+      const r = await c.call('swarm_release', { task: id, reason: 'B asked: wrong approach' });
+      if (r.ok) await doTask(c, id, 'b.txt', 'b written by A');
+      return nothing(c);
+    }
     return nothing(c);
   },
   async budget(c, sw, n) {
@@ -513,6 +612,12 @@ const PLAYS = {
     return c.say('nothing for me');
   },
 };
+
+// the check of the [check-*] stories: value.txt must say good (Node 16: plain ESM)
+const CHECK_SRC = "import fs from 'node:fs';\nconst v = fs.readFileSync('value.txt', 'utf8').trim();\nconsole.log(`value: ${v}`);\nprocess.exit(v === 'good' ? 0 : 1);\n";
+
+// the check of [link-check]: the linked folder's file is there
+const LINK_SRC = "import fs from 'node:fs';\nconst ok = fs.existsSync('node_modules/dep/index.js');\nconsole.log(`linked: ${ok}`);\nprocess.exit(ok ? 0 : 1);\n";
 
 // the id of the task with this title, or null
 const idOf = (sw, title) => {

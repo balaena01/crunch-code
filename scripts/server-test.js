@@ -4008,6 +4008,161 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
       } },
     });
     check(readOnly && calls === 1 && result.status === 'unchecked', 'the verifier uses the leader model in a fresh turn with no tools, denies writes and does not retry an invalid response');
+    // what the verifier reads: the folder as it is (not its own scratch folder), every changed file, the check's
+    // output and the rule that reading code is no proof; a failing check never ends as met
+    let seen = '';
+    const failing = { command: 'npm test', by: 'leader', ok: false, code: 1, output: 'not ok 3 - counts lines\n21 passed, 5 failed' };
+    const said = await verifySwarmGoal({
+      model, criteria: ['a', 'b', 'c'], goal: 'g', tasks: [], workspace: swWs, signal: ac.signal, lang: 'en', place: 'git', check: failing,
+      evidence: { diff: 'diff --git a/x b/x', truncated: false, files: ['A\tsrc/count.js', 'M\tREADME.md'], more: 0 },
+      harnesses: { async runTurn(harness, opts) {
+        seen = String(opts.messages?.[0]?.content || opts.prompt || JSON.stringify(opts));
+        opts.emit({ type: 'turn.end', messages: [{ content: JSON.stringify({ results: [{ verdict: 'met', evidence: 'x' }, { verdict: 'met', evidence: 'y' }, { verdict: 'met', evidence: 'z' }] }) }] });
+      } },
+    });
+    check(said.status === 'partial' && /is a git repository/.test(seen) && /ignore any note that it is not a git repository/.test(seen) && /A\tsrc\/count\.js/.test(seen) && /the list is complete/.test(seen) && /failed \(exit code 1\)/.test(seen) && /21 passed, 5 failed/.test(seen) && /Reading the code is not proof/.test(seen) && /Diff \(complete\)/.test(seen),
+      `the verifier reads where the evidence comes from, every changed file and the check's output; a failing check makes "met" verdicts partial (${said.status}; ${seen.length} chars)`);
+  }
+
+  // 10b. the check command (server/swarm/check.js): run on the shared result when every task is done; a failing one
+  // posts a task to fix it and the Swarm goes on; still failing after two fixes: said at the top of the report. The
+  // merge commit's subject is the leader's title (not the head of the goal)
+  {
+    const fixRepo = makeRepo('swarm-check-fix');
+    const S = await newSes('edit', {}, fixRepo.dir);
+    done.push(S.id);
+    const t = await swarmTurn(S.id, '## 目的\nWrite the value [check-fix]');
+    const end = endOf(t);
+    const states = of(t, 'swarm.check').map((e) => e.state).join(',');
+    const fixPosts = of(t, 'swarm.post').filter((e) => e.check);
+    const report = of(t, 'text.delta').map((e) => e.text).join('');
+    const subject = fixRepo.g('log', '-1', '--format=%s').trim();
+    const asks = of(t, 'approval.request').filter((e) => e.worker && e.worker.agent === 'CHECK');
+    const logs = await Promise.all(['A', 'B', 'C'].map((a) => agentLog(S.id, idOf(t), a).catch(() => null)));
+    const sawDetail = logs.some((l) => ((l && l.events) || []).some((e) => e.type === 'tool.result' && /value: bad/.test(e.output || '') && /exit code 1/.test(e.output || '')));
+    const titanAuto = of(t, 'approval.auto').some((e) => e.tool === 'merge_worktree') && !of(t, 'approval.request').some((e) => e.tool === 'merge_worktree');
+    check(states === 'running,failed,running,passed' && fixPosts.length === 1 && end.status === 'met' && end.verification?.check?.ok === true && end.verification.check.fixes === 1 &&
+      asks.length === 2 && sawDetail && titanAuto && /✓ 確かめ `node check\.mjs`|✓ Check `node check\.mjs`/.test(report) && subject === `Crunch Code Swarm: Write the checked value (${idOf(t)})` &&
+      fs.readFileSync(path.join(fixRepo.dir, 'value.txt'), 'utf8').trim() === 'good',
+    `a failing check posts a fix task with its output, the Swarm goes on, and the check passes on the fixed result; the merge commit uses the leader's title, and the MERGE TITAN follows the mode (${states}; ${end.status}; ${subject}; asks ${asks.length}; detail ${sawDetail}; titan auto ${titanAuto})`);
+
+    // still failing after the fix tasks: the MERGE TITAN asks even in FULL, with the command and its output's end
+    const failRepo = makeRepo('swarm-check-fail');
+    const F = await newSes('full', {}, failRepo.dir);
+    done.push(F.id);
+    const tf = await swarmTurn(F.id, 'Write the value [check-fail]');
+    const endF = endOf(tf);
+    const reportF = of(tf, 'text.delta').map((e) => e.text).join('');
+    const statesF = of(tf, 'swarm.check').filter((e) => e.state !== 'running').map((e) => e.state).join(',');
+    const titanF = of(tf, 'approval.request').filter((e) => e.tool === 'merge_worktree');
+    const cardF = (titanF[0] && titanF[0].preview) || '';
+    check(statesF === 'failed,failed,failed' && of(tf, 'swarm.post').filter((e) => e.check).length === 2 && endF.status === 'partial' &&
+      endF.verification?.check?.ok === false && endF.verification.check.code === 1 && endF.verification.check.fixes === 2 &&
+      /✗ 確かめ `node check\.mjs`: 落ちている（終了コード 1）|✗ Check `node check\.mjs`: failing \(exit code 1\)/.test(reportF.split('\n').slice(0, 4).join('\n')) &&
+      (await lastTurn(F.id))?.swarm?.verification?.check?.ok === false &&
+      titanF.length === 1 && titanF[0].alwaysAsk === true && titanF[0].risk === 'high' && /node check\.mjs/.test(cardF) && /value: still bad 2/.test(cardF) &&
+      !of(tf, 'approval.auto').some((e) => e.tool === 'merge_worktree') && endF.merge?.status === 'merged',
+    `a check that still fails after two fix tasks ends the Swarm as partial, with the failure near the top of the report; in FULL the MERGE TITAN still asks, showing the command and the end of its output (${statesF}; ${endF.status}; titan ${titanF.length} ${JSON.stringify(cardF.slice(0, 160))})`);
+
+    // no check given: the folder's own test script (package.json "test") is the check
+    const autoRepo = makeRepo('swarm-check-auto');
+    const U = await newSes('edit', {}, autoRepo.dir);
+    done.push(U.id);
+    const tu = await swarmTurn(U.id, 'Write the value [check-auto]');
+    const runU = of(tu, 'swarm.check').find((e) => e.state === 'running') || {};
+    check(runU.command === 'npm test' && runU.by === 'auto' && endOf(tu).verification?.check?.ok === true && !of(tu, 'swarm.post').some((e) => e.check),
+      `without a check command, the folder's test script runs as the check (${JSON.stringify(runU)}; ${JSON.stringify(endOf(tu).verification?.check)})`);
+
+    // the commit subject without a title: the goal's first line that says something
+    const { goalTitle } = await import('../server/swarm/check.js');
+    const g1 = goalTitle('## 目的\nこのフォルダ（git ではない。今は `hello.txt` だけ）に、小さな Node の道具 `tally` を作る。指定したフォルダの…\n## 作るもの');
+    const g2 = goalTitle('# Fix the parser\n- details');
+    check(g1 === 'このフォルダに、小さな Node の道具 tally を作る' && g2 === 'Fix the parser', `the commit subject from a goal skips a short heading and asides (${g1} | ${g2})`);
+  }
+
+  // 10c. a git folder: the folders GUILD → SETTINGS links into a RAID's worktrees (linkIgnoredDirs) are linked into
+  // each agent's worktree and the check's, never taken by a task, and left as they were
+  {
+    const linkRepo = makeRepo('swarm-link', { 'README.md': '# demo\n', '.gitignore': 'node_modules/\n' });
+    const dep = path.join(linkRepo.dir, 'node_modules', 'dep', 'index.js');
+    fs.mkdirSync(path.dirname(dep), { recursive: true });
+    fs.writeFileSync(dep, 'module.exports = 1;\n');
+    const before = (await request('GET', '/api/orchestrator/config')).json;
+    try {
+      const set = await request('PUT', '/api/orchestrator/config', { linkIgnoredDirs: ['node_modules'] });
+      const L = await newSes('edit', {}, linkRepo.dir);
+      done.push(L.id);
+      const tl = await swarmTurn(L.id, 'Look at the linked folder [link-check]');
+      const endL = endOf(tl);
+      const doneL = of(tl, 'swarm.status').find((e) => e.status === 'done') || {};
+      const startL = of(tl, 'swarm.start')[0] || {};
+      check(set.status === 200 && (startL.place?.linked || []).join() === 'node_modules' && doneL.summary === 'linked=true nm=linked' &&
+        endL.verification?.check?.ok === true && fs.readFileSync(dep, 'utf8') === 'module.exports = 1;\n' &&
+        !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${idOf(tl)}`)),
+      `a Swarm in a git folder links the folders of GUILD → SETTINGS into its worktrees and the check's, refuses a task to take a path in them, and leaves them as they were (${JSON.stringify(startL.place)}; ${doneL.summary}; check ${JSON.stringify(endL.verification?.check)})`);
+    } finally {
+      await request('PUT', '/api/orchestrator/config', { linkIgnoredDirs: (before && before.linkIgnoredDirs) || [] });
+    }
+  }
+
+  // 10c2. "Shared folders" (linkIgnoredDirs): node_modules by default; an empty list saved before config version 2
+  // (when [] was the default) reads as the default; an empty list saved since then stays empty. A SAVE POINT keeps
+  // its own three folders for an empty list or the default alone
+  {
+    const cfgFile = path.join(dataDir, 'orchestrator', 'config.json');
+    const kept = fs.existsSync(cfgFile) ? fs.readFileSync(cfgFile, 'utf8') : null;
+    const dirs = async () => ((await request('GET', '/api/orchestrator/config')).json || {}).linkIgnoredDirs;
+    const put = (obj) => {
+      fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
+      fs.writeFileSync(cfgFile, JSON.stringify(obj));
+    };
+    try {
+      put({});
+      const fresh = await dirs();
+      put({ v: 1, linkIgnoredDirs: [] });
+      const oldEmpty = await dirs();
+      put({ linkIgnoredDirs: [] });
+      const noVersion = await dirs();
+      put({ v: 1, linkIgnoredDirs: ['vendor'] });
+      const oldList = await dirs();
+      const cleared = await request('PUT', '/api/orchestrator/config', { linkIgnoredDirs: [] });
+      const afterClear = await dirs();
+      const savedV = JSON.parse(fs.readFileSync(cfgFile, 'utf8')).v;
+      const { savepointLinkDirs, LINK_DIRS } = await import('../server/swarm/savepoint.js');
+      const sp = [savepointLinkDirs([]), savepointLinkDirs(['node_modules']), savepointLinkDirs(['vendor'])];
+      check(JSON.stringify(fresh) === '["node_modules"]' && JSON.stringify(oldEmpty) === '["node_modules"]' && JSON.stringify(noVersion) === '["node_modules"]' &&
+        JSON.stringify(oldList) === '["vendor"]' && cleared.status === 200 && JSON.stringify(afterClear) === '[]' && savedV === 2 &&
+        sp[0] === LINK_DIRS && sp[1] === LINK_DIRS && sp[2].join() === 'vendor',
+      `"Shared folders": node_modules by default, an old empty list reads as the default, an empty list saved now stays empty, a SAVE POINT keeps its three folders for the default (${JSON.stringify({ fresh, oldEmpty, noVersion, oldList, afterClear, savedV, sp })})`);
+    } finally {
+      if (kept == null) fs.rmSync(cfgFile, { force: true });
+      else fs.writeFileSync(cfgFile, kept);
+    }
+  }
+
+  // 10d. giving back a task with written work: the leader only, with a reason (other agents are told to ask it); a
+  // task with nothing written goes back by its holder as before
+  {
+    const relRepo = makeRepo('swarm-release');
+    const R = await newSes('edit', {}, relRepo.dir);
+    done.push(R.id);
+    const tr = await swarmTurn(R.id, 'Write two files [release-rule]');
+    const idR = idOf(tr);
+    const logOf = async (a) => ((await agentLog(R.id, idR, a)) || {}).events || [];
+    const releases = async (a) => {
+      const evs = await logOf(a);
+      return evs.filter((e) => e.type === 'tool.result' && evs.some((c) => c.type === 'tool.call' && c.id === e.id && c.name === 'swarm_release'));
+    };
+    const [relA, relB, relC] = [await releases('A'), await releases('B'), await releases('C')];
+    const byLeader = of(tr, 'swarm.status').find((e) => e.status === 'todo' && e.by === 'A');
+    const own = of(tr, 'swarm.status').find((e) => e.status === 'todo' && e.agent === 'C' && !e.by);
+    const lostB = ((await logOf('B')).filter((e) => e.type === 'swarm.note').map((e) => e.text).join('\n'));
+    check(endOf(tr).status === 'done' && relB.length === 1 && relB[0].ok === false && /Only the leader \(A\)/.test(relB[0].output || '') &&
+      relA.length === 2 && relA[0].ok === false && /reason/.test(relA[0].output || '') && relA[1].ok === true &&
+      byLeader && byLeader.agent === 'B' && byLeader.reason === 'B asked: wrong approach' && /gave task \d+ .*back to the board: B asked: wrong approach/.test(lostB) &&
+      relC.length === 1 && relC[0].ok === true && own && !own.reason &&
+      fs.readFileSync(path.join(relRepo.dir, 'b.txt'), 'utf8').replace(/\r\n/g, '\n') === 'b written by A\n',
+    `only the leader gives back a task with written work, with a reason that the LOG keeps and the holder hears; another agent is told to ask the leader; a task with nothing written goes back as before (B ${JSON.stringify(relB.map((r) => r.ok))}, A ${JSON.stringify(relA.map((r) => r.ok))}, C ${JSON.stringify(relC.map((r) => r.ok))}, ${JSON.stringify(byLeader)})`);
   }
 
   // 11. the number of agents and their models, per session (⚔ PARTY menu); what refuses to start
@@ -4529,7 +4684,7 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
         end.turns > available?.turns && end.limits?.turns === available?.limits?.turns && /expire\\t/.test(resumedLog) &&
         fs.existsSync(path.join(folder, 'first-result.txt')) && fs.existsSync(path.join(folder, 'goal-result.txt')) &&
         !fs.existsSync(path.join(folder, 'unfinished.txt')),
-      `Swarm resumes in ${folder === spFolder ? 'a SAVE POINT' : 'Git'}, keeps completed work, expires the old lock, inherits the budget, and verifies the goal (${JSON.stringify({ status: result.status, end })})`);
+      `Swarm resumes in ${folder === spFolder ? 'a SAVE POINT' : 'Git'}, keeps completed work, expires the old lock, inherits the budget, and verifies the goal (${JSON.stringify({ status: result.status, reason: (await read())?.reason, from: start?.continuedFrom === idOf(t), fresh: freshDone.length, turns: [available?.turns, end.turns], limits: [available?.limits?.turns, end.limits?.turns], expire: /expire\t/.test(resumedLog), files: ['first-result.txt', 'goal-result.txt', 'unfinished.txt'].map((f) => fs.existsSync(path.join(folder, f))), end: { status: end.status, tasks: end.tasks, merge: end.merge } })})`);
     }
   }
 
