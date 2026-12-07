@@ -506,7 +506,7 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
       c(m2.queue.map((q) => q.text).join('|') === [T1, T2, T3].join('|') && m2.queue.every((q) => typeof q.createdAt === 'number' && q.attachments === 0), `meta.queue lists the waiting prompts in the order they came (${J(m2.queue.map((q) => q.text))})`);
       const full = await queue(S.id, `${QUICK} queued four`);
       const fullEn = await queue(S.id, `${QUICK} queued four`, EN);
-      c(full.status === 409 && /3 つまで/.test(full.json.error) && fullEn.status === 409 && /Up to 3 prompts can wait/.test(fullEn.json.error) && (await metaOf(S.id)).queue.length === 3, `a 4th prompt is refused with 409 err.queueFull, in both languages (${full.status} ${full.json && full.json.error} / ${fullEn.json && fullEn.json.error})`);
+      c(full.status === 409 && /3 つまで/.test(full.json.error) && fullEn.status === 409 && /Up to 3 queued instructions can wait/.test(fullEn.json.error) && (await metaOf(S.id)).queue.length === 3, `a 4th prompt is refused with 409 err.queueFull, in both languages (${full.status} ${full.json && full.json.error} / ${fullEn.json && fullEn.json.error})`);
 
       const gone = `/api/sessions/${S.id}/queue/${q3.json.item.id}`;
       const del = await request('DELETE', gone);
