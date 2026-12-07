@@ -3,6 +3,7 @@
 // sessions.js leanEvents), so the page never computes a diff itself.
 //   - from the tool call's arguments: Claude Code's Edit (old_string → new_string), MultiEdit (each edit), Write and
 //     NotebookEdit (the new text, every line added), our edit_file / write_file, an ACP CLI's edit with the same names
+//   - a command's: the files it really changed, from its files.changed events (server/outcome.js), one "── path" each
 //   - else from the preview of the approval asked for that call (Codex's apply_patch: a unified diff per file)
 // Lines: "  text" (unchanged), "- text", "+ text", "… N lines" (unchanged lines not shown), "@@ …" (a hunk of a unified
 // diff), "── path" (the next file). An Edit is a replacement inside a file: its lines are the replaced text and a few
@@ -73,15 +74,33 @@ function fromArgs(name, args) {
 export function toolDiff(events, toolId) {
   const list = Array.isArray(events) ? events : [];
   const call = list.find((e) => e.type === 'tool.call' && e.id === toolId);
-  if (!call) return null;
+  // the files a command changed (server/outcome.js): files.changed carries each file's lines, kept as the turn stored
+  // them; a command that went on in the background may have several (its window, then each later look)
+  const changed = list.filter((e) => e.type === 'files.changed' && e.id === toolId);
+  if (!call && !changed.length) return null;
   let args = null;
   try {
-    args = typeof call.args === 'string' ? JSON.parse(call.args) : call.args;
+    args = call && typeof call.args === 'string' ? JSON.parse(call.args) : call ? call.args : null;
   } catch {
     args = null;
   }
-  let got = fromArgs(call.name, args);
+  let got = call ? fromArgs(call.name, args) : null;
+  if (!got && changed.length) {
+    const lines = [];
+    const names = [];
+    for (const ev of changed) {
+      for (const f of Array.isArray(ev.files) ? ev.files : []) {
+        names.push(f.path);
+        lines.push(`── ${f.path}`);
+        const own = ev.diff && Array.isArray(ev.diff[f.path]) ? ev.diff[f.path] : null;
+        if (own) lines.push(...own);
+        else lines.push(f.binary ? '… binary file' : f.big ? '… large file: no diff' : f.status === 'D' ? '… deleted' : '… no diff kept');
+      }
+    }
+    got = { file: names.length > 3 ? `${names.slice(0, 3).join(', ')} +${names.length - 3}` : names.join(', '), kind: 'command', lines };
+  }
   if (!got) {
+    if (!call) return null;
     // Codex's apply_patch (and any tool whose arguments do not carry the text): the approval's preview
     const ask = list.find((e) => (e.type === 'approval.request' || e.type === 'approval.auto') && e.id === toolId && typeof e.preview === 'string' && e.preview);
     if (!ask) return null;
@@ -104,5 +123,5 @@ export function toolDiff(events, toolId) {
   cut += lines.length - kept.length;
   const add = kept.filter((l) => l.startsWith('+ ')).length;
   const del = kept.filter((l) => l.startsWith('- ')).length;
-  return { tool: call.name, file: got.file, kind: got.kind, lines: kept, add, del, cut };
+  return { tool: call ? call.name : String((changed[0] && changed[0].tool) || ''), file: got.file, kind: got.kind, lines: kept, add, del, cut };
 }

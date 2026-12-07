@@ -24,7 +24,11 @@
 // Permission modes (per session), read when a request arrives:
 //   read  everything that writes or runs is refused automatically (AUTO DODGE)
 //   ask   every request waits for the user (BOSS ENCOUNTER) — the default
-//   edit  file edits and commands that only read (readsOnlyCommand) go through automatically; other commands ask
+//   edit  file edits and commands that only read (readsOnlyCommand) go through automatically; other commands ask.
+//         A watched session (watched: the outcome guard looks at its commands, server/outcome.js — our own loop and
+//         Claude Code, not GameMaster, a RAID worker, a Swarm agent, Codex or an ACP CLI): every command goes through
+//         too, except a high-risk one and one that names the data folder; and a write whose place the text does not
+//         tell is left to the guard (dropUnplaced, in EDIT and FULL)
 //   full  everything goes through automatically (AUTO PARRY): only a prohibition (the warning) and a fence stop it
 // A command that names the app's data folder outside its key files (details.sensitive, tools.js touchesDataDir):
 // READ refuses it, ASK and EDIT ask every time (never ALWAYS, never CRUNCH_AUTO_APPROVE), FULL lets it through.
@@ -135,6 +139,9 @@ function decideByMode(mode, tool, details) {
   if (details && details.asEdit && mode === 'edit') return 'allow';
   // a command that only reads (readsOnlyCommand): EDIT lets it through like a file edit
   if (details && details.readsOnly && mode === 'edit' && COMMAND_TOOLS.has(tool) && details.risk !== 'high') return 'allow';
+  // O6: any command of a watched session (the outcome guard looks at what it changes and stops on a protected file):
+  // EDIT lets it through too, except a high-risk one and one that names the data folder (sensitive, above)
+  if (details && details.watched && mode === 'edit' && COMMAND_TOOLS.has(tool) && details.risk !== 'high') return 'allow';
   return modeDecision(mode, tool);
 }
 
@@ -286,20 +293,30 @@ export function keyHit(op) {
   if (!t || onlyLists(op.command, op.dialect, op.cwd)) return null;
   return hit(t.word, { unit: { text: t.word, via: '' } });
 }
-// the person's own skills (server/skills/guard.js) → a hit, or null
-function skillsHit(op) {
+// the person's own skills (server/skills/guard.js) → a hit, or null. unplaced: a command whose text names the folder
+// but does not tell where it writes (O6: left to the outcome guard in EDIT and FULL, dropUnplaced)
+export function skillsHit(op) {
   const home = skillsHomeWrite(op);
   if (!home) return null;
   const first = home.paths[0];
-  return { id: 'builtin:skills', text: builtinText('builtin:skills'), builtin: true, kind: 'path', pattern: first, path: first };
+  return { id: 'builtin:skills', text: builtinText('builtin:skills'), builtin: true, kind: 'path', pattern: first, path: first, ...(op.kind === 'command' && home.why !== 'path' ? { unplaced: true } : {}) };
 }
-// GameMaster's folder (server/gm/folder-guard.js) → a hit, or null
-function gmFolderHit(op) {
+// GameMaster's folder (server/gm/folder-guard.js) → a hit, or null (unplaced as above)
+export function gmFolderHit(op) {
   const g = gmFolderWrite(op);
   if (!g) return null;
   const first = g.paths[0];
-  return { id: 'builtin:gamemaster', text: builtinText('builtin:gamemaster'), builtin: true, kind: 'path', pattern: first, path: first };
+  return { id: 'builtin:gamemaster', text: builtinText('builtin:gamemaster'), builtin: true, kind: 'path', pattern: first, path: first, ...(op.kind === 'command' && g.why !== 'path' ? { unplaced: true } : {}) };
 }
+
+// O6 (docs/internal/outcome-guard.md 7): in a session whose commands the outcome guard watches, in EDIT and FULL, a
+// write whose place the command's text does not tell is left to the guard (it sees what really changed): a path
+// matched only as text inside code or a line it could not place (opaque), the home skills' or GameMaster's folder named
+// but not placed (unplaced). Kept: command shapes (git push …), what stops reading, and the key files.
+export function dropUnplaced(hits) {
+  return (hits || []).filter((h) => h.id === 'builtin:keys' || !(h.unplaced || (h.kind === 'path' && h.opaque && !h.reads)));
+}
+const leavesToGuard = (watched, mode) => !!watched && (mode === 'edit' || mode === 'full');
 // gm: the operation is GameMaster's own (its folder is its own: builtin:gamemaster is not matched for it)
 function builtinHits(op, { gm = false } = {}) {
   try {
@@ -359,7 +376,9 @@ function warningOf(guard, details, scope) {
   const hidden = hidesFile(guard.hits);
   let diff = null;
   let proposal = null;
-  if (builtin && !hidden && op.kind === 'write') {
+  // a change a command already made (askChanged): its diff, unless a key file is among them
+  if (details.outcome && !hidden) diff = String(details.preview || '');
+  else if (builtin && !hidden && op.kind === 'write') {
     const t = changeTexts(op);
     if (t && t.after != null) diff = lineDiff(t.before, t.after);
     else if (t && t.edits) diff = t.edits.map((e) => [...String(e.old ?? '').split('\n').map((l) => `- ${l}`), ...String(e.new ?? '').split('\n').map((l) => `+ ${l}`)].join('\n')).join('\n…\n');
@@ -380,6 +399,7 @@ function warningOf(guard, details, scope) {
     builtin,
     ...(hidden ? { hidden: true } : {}),
     kind: op.kind || null,
+    ...(details.outcome ? { outcome: details.outcome } : {}),
     diff: diff ? diff.slice(0, 16000) : null,
     proposal,
     why: details.why ? String(details.why).slice(0, 600) : null,
@@ -416,14 +436,17 @@ function waitWarning({ key, id, tool, emit, signal, details, guard, scope, cap, 
 const lastWarning = new Map();
 
 // the prohibitions alone → null (nothing matches) | 'allow' | 'deny'
-export function checkProhibited({ id, tool, emit, signal, details = {}, scope = '', mode = 'ask', cap = null, autoReason = null, onBlocked = null }) {
+// watched: the session's commands are looked at by the outcome guard (sessions.js: our own loop, Claude Code); in EDIT
+// and FULL a write it cannot place is left to the guard (dropUnplaced)
+export function checkProhibited({ id, tool, emit, signal, details = {}, scope = '', mode = 'ask', cap = null, autoReason = null, onBlocked = null, watched = false }) {
   details = details || {};
   const fenced = fenceRefusal(scope, details);
   if (fenced) return refuseFenced({ id, tool, emit, details, scope, onBlocked, fenced });
-  const guard = guardOf(scope, details);
+  const eff = narrow(mode, cap);
+  let guard = guardOf(scope, details);
+  if (guard && leavesToGuard(watched, eff)) guard = { ...guard, hits: dropUnplaced(guard.hits) };
   if (!guard || !guard.hits.length) return Promise.resolve(null);
   const key = scope ? `${scope}:${id}` : String(id);
-  const eff = narrow(mode, cap);
   if (eff === 'read' && details.op.kind !== 'read') {
     if (onBlocked) onBlocked(blockedReason(guard.hits), { tool, target: details.target || '' });
     emit({ type: 'approval.auto', id: key, tool, reason: autoReason || `mode:${eff}`, mode: eff, decision: 'deny', ...publicOf(details, hidesFile(guard.hits)), prohibited: { hits: guard.hits.map(({ item, ...h }) => h) } }); // eslint-disable-line no-unused-vars
@@ -432,17 +455,56 @@ export function checkProhibited({ id, tool, emit, signal, details = {}, scope = 
   return waitWarning({ key, id, tool, emit, signal, details, guard, scope, cap, onBlocked });
 }
 
+// A command changed these files (server/outcome.js, the outcome guard): the prohibitions and built-in items that stop
+// writing them, matched file by file. → null (none matches) | { decision: 'restore' | 'keep', hits, paths (the
+// protected ones) }. The warning (the same as a prohibition's, marked outcome: the page says "put back" and "keep this
+// once") waits for the user; READ and a key file (builtin:keys) put the files back without asking. A STOP of the turn
+// puts them back too.
+// dataPaths: the changed files of the data folder that no prohibition names but that are not the session's (another
+// session's record or scratch folder, the app's state: server/outcome.js) → builtin:data
+export const DATA_HIT_TEXT = "Do not change Crunch Code's data folder outside this session's own scratch folder (other sessions' records and scratch folders, the app's state).";
+export function askChanged({ id, tool = 'run_command', emit, signal, scope = '', mode = 'ask', cap = null, paths = [], dataPaths = [], cwd = '', command = '', diff = '', why = '' }) {
+  const hits = [];
+  const prot = [];
+  let root = null;
+  let error = null;
+  const data = new Set(dataPaths.map((p) => path.resolve(p)));
+  for (const p of paths) {
+    const g = guardOf(scope, { op: { kind: 'write', paths: [p], cwd } });
+    const own = g ? g.hits : [];
+    const all = data.has(path.resolve(p)) && !own.length ? [{ id: 'builtin:data', text: DATA_HIT_TEXT, builtin: true, kind: 'path', pattern: p, path: p }] : own;
+    if (!all.length) continue;
+    prot.push(p);
+    root = root || (g && g.root);
+    error = error || (g && g.error);
+    for (const h of all) if (!hits.some((x) => x.id === h.id && x.path === (h.path || p))) hits.push({ ...h, path: h.path || p });
+  }
+  if (!hits.length) return Promise.resolve(null);
+  const guard = { root, hits, error };
+  const rel = (p) => path.relative(cwd || '.', p).replace(/\\/g, '/');
+  const details = { target: command || prot.map(rel).join(', '), preview: diff, risk: 'high', outcome: { files: prot.map(rel), command: String(command || '').slice(0, 2000) }, op: { kind: 'write', paths: prot, cwd }, ...(why ? { why } : {}) };
+  const key = scope ? `${scope}:${id}` : String(id);
+  const eff = narrow(mode, cap);
+  const hidden = hidesFile(hits);
+  if (eff === 'read' || hidden) {
+    emit({ type: 'approval.auto', id: key, tool, reason: hidden ? 'outcome:keys' : `outcome:${eff}`, mode: eff, decision: 'deny', ...publicOf(details, hidden), prohibited: { hits: hits.map(({ item, ...h }) => h), outcome: details.outcome } }); // eslint-disable-line no-unused-vars
+    return Promise.resolve({ decision: 'restore', hits, paths: prot });
+  }
+  return waitWarning({ key, id, tool, emit, signal, details, guard, scope, cap, onBlocked: null }).then((d) => ({ decision: d === 'deny' ? 'restore' : 'keep', hits, paths: prot }));
+}
+
 // autoReason: what an automatic decision is shown as (default `mode:<mode>`), e.g. 'task:read'
 // A high-risk request (details.risk === 'high': rm -rf, git push --force, a path outside the
 // folder…) never rides on an earlier "always" and never records one: it asks every time,
 // unless the session's mode decides it (FULL lets it through, READ refuses it).
 // onBlocked(reason): told the words for the AI when a prohibition stopped the request
-export function requestApproval({ id, tool, emit, signal, details = {}, scope = '', mode = 'ask', noAlways = false, cap = null, autoReason = null, onBlocked = null }) {
+export function requestApproval({ id, tool, emit, signal, details = {}, scope = '', mode = 'ask', noAlways = false, cap = null, autoReason = null, onBlocked = null, watched = false }) {
   details = details || {};
   const fenced = fenceRefusal(scope, details);
   if (fenced) return refuseFenced({ id, tool, emit, details, scope, onBlocked, fenced });
   const guard = guardOf(scope, details);
-  if (guard && guard.hits.length) return checkProhibited({ id, tool, emit, signal, details, scope, mode, cap, autoReason, onBlocked });
+  const hits = guard ? (leavesToGuard(watched, narrow(mode, cap)) ? dropUnplaced(guard.hits) : guard.hits) : [];
+  if (hits.length) return checkProhibited({ id, tool, emit, signal, details, scope, mode, cap, autoReason, onBlocked, watched });
   if (details.risk === 'high' || details.alwaysAsk) noAlways = true;
   // a command that only reads: EDIT lets it through (readsOnlyCommand); kept with a waiting request for a mode switch
   if (COMMAND_TOOLS.has(tool) && !details.readsOnly && readsOnlyCommand(details)) details = { ...details, readsOnly: true };
@@ -451,9 +513,10 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   const key = scope ? `${scope}:${id}` : String(id);
   const eff = narrow(mode, cap);
   const pub = publicOf(details);
-  const byMode = decideByMode(eff, tool, details);
+  const byMode = decideByMode(eff, tool, { ...details, watched });
   if (byMode) {
-    emit({ type: 'approval.auto', id: key, tool, reason: autoReason || (byMode === 'allow' && eff === 'edit' && details.readsOnly && COMMAND_TOOLS.has(tool) ? 'mode:edit:read' : `mode:${eff}`), mode: eff, decision: byMode, ...pub });
+    const editCmd = byMode === 'allow' && eff === 'edit' && COMMAND_TOOLS.has(tool);
+    emit({ type: 'approval.auto', id: key, tool, reason: autoReason || (editCmd && details.readsOnly ? 'mode:edit:read' : editCmd && watched ? 'mode:edit:watched' : `mode:${eff}`), mode: eff, decision: byMode, ...pub });
     return Promise.resolve(byMode);
   }
   const trusted = always.get(scope);
@@ -468,7 +531,7 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   return new Promise((resolve) => {
     // turnAll: it may be answered 'turn' (GameMaster's dangerous tools, server/gm/host.js permit: the same tool goes
     // through for the rest of that GameMaster turn). It stays with the caller: nothing is recorded here
-    waiting = { resolve, tool, scope, cap, risk: details.alwaysAsk ? 'high' : details.risk || 'medium', sensitive: !!details.sensitive, alwaysAsk: !!details.alwaysAsk, asEdit: !!details.asEdit, readsOnly: !!details.readsOnly, turnAll: !!details.turnAll, entries: noAlways ? null : entries, passedBy: null };
+    waiting = { resolve, tool, scope, cap, risk: details.alwaysAsk ? 'high' : details.risk || 'medium', sensitive: !!details.sensitive, alwaysAsk: !!details.alwaysAsk, asEdit: !!details.asEdit, readsOnly: !!details.readsOnly, watched: !!watched, turnAll: !!details.turnAll, entries: noAlways ? null : entries, passedBy: null };
     pending.set(key, waiting);
     emit({ type: 'approval.request', id: key, tool, ...(noAlways ? { noAlways: true } : {}), ...pub });
     const onAbort = () => {
@@ -608,7 +671,7 @@ export function applyMode(scope, mode) {
       continue;
     }
     // (GameMaster's dangerous requests, alwaysAsk, stay: a mode never answers them)
-    const d = decideByMode(narrow(mode, p.cap), p.tool, { sensitive: p.sensitive, alwaysAsk: p.alwaysAsk, asEdit: p.asEdit, readsOnly: p.readsOnly, risk: p.risk });
+    const d = decideByMode(narrow(mode, p.cap), p.tool, { sensitive: p.sensitive, alwaysAsk: p.alwaysAsk, asEdit: p.asEdit, readsOnly: p.readsOnly, watched: p.watched, risk: p.risk });
     if (!d) continue;
     pending.delete(key);
     p.resolve(d);

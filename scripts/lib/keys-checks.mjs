@@ -193,15 +193,17 @@ export async function keysServerChecks({ check, request, sessionTurn, said, slee
     check(!SECRETS.test(stored), 'Claude Code: the saved session holds nothing the AI wrote into config.json');
     await request('DELETE', `/api/sessions/${S.id}`);
   }
-  // Claude Code in EDIT: the saved session asks every time (no ALWAYS); the scratch folder as /c/… asks like any command
+  // Claude Code in EDIT: the saved session asks every time (no ALWAYS); the scratch folder as /c/… is not the data
+  // folder, so EDIT lets the command through (Claude Code's commands are watched by the outcome guard: O6)
   {
     const S = (await request('POST', '/api/sessions', { workspace: tmp, modelRef: 'claude-code/default', permission: 'edit' })).json;
     const t = await sessionTurn(S.id, '[keys]', (ev) => (ev.prohibited ? 'deny' : 'allow'));
     await t.st.done;
     const bash = t.evs.filter((e) => e.type === 'approval.request' && !e.prohibited && e.tool === 'run_command');
     const data = bash.find((e) => /keys-probe/.test(e.target || ''));
-    const scratch = bash.find((e) => /mkdir -p gf/.test(e.target || ''));
-    check(data && data.noAlways && data.risk === 'high' && scratch && !scratch.noAlways && scratch.risk !== 'high' && Array.isArray(scratch.heads), `Claude Code in EDIT: cat of a saved session asks without ALWAYS; cd into the scratch folder as /c/… is not the data folder (ALWAYS offered) (${JSON.stringify({ data: data && data.noAlways, scratch: scratch && { noAlways: scratch.noAlways, risk: scratch.risk, heads: scratch.heads } })})`);
+    const scratchAsked = bash.find((e) => /mkdir -p gf/.test(e.target || ''));
+    const scratch = t.evs.find((e) => e.type === 'approval.auto' && e.tool === 'run_command' && /mkdir -p gf/.test(e.target || ''));
+    check(data && data.noAlways && data.risk === 'high' && !scratchAsked && scratch && scratch.reason === 'mode:edit:watched' && !scratch.sensitive, `Claude Code in EDIT: cat of a saved session asks without ALWAYS; cd into the scratch folder as /c/… is not the data folder, and EDIT lets it through (${JSON.stringify({ data: data && data.noAlways, scratchAsked: !!scratchAsked, scratch: scratch && { reason: scratch.reason, sensitive: !!scratch.sensitive } })})`);
     await request('DELETE', `/api/sessions/${S.id}`);
   }
   // Codex in FULL: its commands and its file change come to us; config.json is the warning, without the diff anywhere

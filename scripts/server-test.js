@@ -13,6 +13,7 @@
 //   node scripts/server-test.js --carry    only the CLI conversation handoff
 //   node scripts/server-test.js --casino   only the idle ARENA's Cr games (DOUBLE UP, HOLD'EM, SHIP IT)
 //   node scripts/server-test.js --storage  only the storage (deleting unused scratch, sizes, low free space)
+//   node scripts/server-test.js --outcome  only the outcome guard (the files a command really changed)
 //   node scripts/server-test.js --record   record an all-approved demo turn into web/dev/replay.json
 
 // FIRST: the test's own data folder (CRUNCH_DATA_DIR) is set before any server module loads (docs/testing.md)
@@ -54,6 +55,7 @@ import { carryChecks } from './lib/carry-checks.mjs';
 import { casinoServerChecks, casinoUnitChecks } from './lib/casino-checks.mjs';
 import { slotServerChecks, slotUnitChecks } from './lib/slot-checks.mjs';
 import { storageUnitChecks, storageServerChecks, storageStats } from './lib/storage-checks.mjs';
+import { outcomeUnitChecks, outcomeServerChecks, outcomeCheckStats } from './lib/outcome-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -580,6 +582,8 @@ if (!record) await questionUnitChecks({ check, tmp });
 if (!record) await gmUnitChecks({ check });
 // 1a'''''. the diagnostics: what is taken out of the text (scripts/lib/diagnostics-checks.mjs)
 if (!record) await diagnosticsUnitChecks({ check });
+// the outcome guard's rules (scripts/lib/outcome-checks.mjs: temp folders of their own)
+if (!record && !process.argv.includes('--outcome')) await outcomeUnitChecks({ check });
 
 {
   const ok = await guardedWriteTurn(false);
@@ -947,6 +951,31 @@ if (process.argv.includes('--storage')) {
     process.exit(1);
   }
   console.log(`✓ storage checks passed (${storageStats.checks} checks)`);
+  process.exit(0);
+}
+
+if (process.argv.includes('--outcome')) {
+  // the outcome guard alone (server/outcome.js): its rules in temp folders of its own, then Claude Code (the fake)
+  // through a session on this test server
+  try {
+    const saidOf = (t) => t.evs.filter((e) => e.type === 'text.delta').map((e) => e.text).join('');
+    await outcomeUnitChecks({ check });
+    await outcomeServerChecks({ check, request, sessionTurn, said: saidOf, sleep });
+    // the checks that go through the same hooks of Claude Code (the warning in every harness, the home skills)
+    await rulesServerChecks({ check, request, sessionTurn, sleep, said: saidOf, tmp });
+    await skillsServerChecks({ check, request, sse, sessionTurn, said: saidOf, sleep, tmp, dataDir });
+  } finally {
+    await stopServer();
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+  const ms = outcomeCheckStats.snapMs;
+  if (failures.length) {
+    console.error(`\n✗ ${failures.length} check(s) failed (outcome: ${outcomeCheckStats.failed} of ${outcomeCheckStats.checks}; the rest are checks every mode runs first):\n- ${failures.join('\n- ')}`);
+    process.exit(1);
+  }
+  const win = outcomeCheckStats.windowMs.map((m) => `before ${m.before} + after ${m.after} + compare ${m.compare}`).join('; ');
+  console.log(`✓ outcome guard checks passed (${outcomeCheckStats.checks} checks; then the rules and skills server checks through the same hooks; snapshots of this repository: ${ms.join(' / ')} ms with ${outcomeCheckStats.listed} listed files; a Claude Code command's window: ${win} ms)`);
   process.exit(0);
 }
 
@@ -2436,6 +2465,8 @@ check(!fs.existsSync(scratchH1) && !fs.existsSync(path.join(dataDir, 'scratch', 
 
 // ── 7f. rules and prohibitions: the warning in every harness (scripts/lib/rules-checks.mjs) ──
 await rulesServerChecks({ check, request, sessionTurn, sleep, said, tmp });
+// ── 7f2. the outcome guard: the files a command really changed (scripts/lib/outcome-checks.mjs) ──
+await outcomeServerChecks({ check, request, sessionTurn, said, sleep });
 // ── 7g. the prohibition suggestions from CLAUDE.md / AGENTS.md (scripts/lib/rules-suggest-checks.mjs) ──
 await suggestServerChecks({ check, request, sse, sleep, dataDir, tmp });
 // ── 7h. the BOSS's one-line description from the backstage model (scripts/lib/backstage-checks.mjs) ──

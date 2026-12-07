@@ -67,6 +67,7 @@ import { userFolders } from './gm/tools.js';
 import { takeOver, listenAgain, Restarter } from './restart.js';
 import { UpdateCheck } from './update.js';
 import { recordError, recentErrors, cleanText, diagnosticsText } from './diagnostics.js';
+import { recordAppWrites, onRestore } from './written.js';
 
 // the diagnostics' recent errors (OPTIONS → DATA): what the server prints as a warning or an error is also kept,
 // in memory only (server/diagnostics.js)
@@ -187,7 +188,15 @@ async function diagnostics() {
 // port, and only then is anything read from the data folder
 await takeOver();
 
+// every write of this process is the app's own, never a session command's (server/written.js; the outcome guard
+// leaves it out of a command's window)
+recordAppWrites();
 const settings = new Settings();
+// a key file a command changed is put back from what the app keeps (server/outcome.js, builtin:keys)
+onRestore(path.join(DATA_DIR, 'config.json'), () => {
+  settings.save();
+  return true;
+});
 // the built-in prohibitions each repository's user changed: kept in config.json (server/prohibitions.js builtinsOf)
 setBuiltinState((key) => settings.builtinRules(key));
 // Claude Code / Codex: their status and model lists load in the background
@@ -224,12 +233,14 @@ settings.crunchServer = crunchServer;
 // folders: more folders the AI works in besides its own (GameMaster: the user's folders, server/gm/host.js): Claude
 // Code gets them with --add-dir, our loop's file tools may use them. Each write there is asked as the mode says
 // sessionId: the session the turn belongs to (a CrunchServer partner keeps its memory per conversation: relayFor)
-function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null }) {
+// watched: the outcome guard looks at this turn's commands (sessions.js: our own loop and Claude Code in a session):
+// the rules for changing files allow commands and scripts, and AUTO EDIT lets them through (approvals.js O6)
+function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false }) {
   const m = model || settings.resolve(settings.defaultModel);
   if (m.provider === 'harness') {
     // the harness runs its own loop and tools in the folder; we add the scratch folder, the repository's rules
     // and prohibitions (.crunch-code/) and our reply rules to its prompt
-    const appended = [...(system ? [system, ''] : []), ...(scratch ? [...scratchRules(scratch), ''] : []), ...editRules(), '', ...prohibitionRules(promptMaterial(workspace)), '', ...replyRules(replyLang)];
+    const appended = [...(system ? [system, ''] : []), ...(scratch ? [...scratchRules(scratch), ''] : []), ...editRules(undefined, { watched: watched && m.harness === 'claude-code' }), '', ...prohibitionRules(promptMaterial(workspace)), '', ...replyRules(replyLang)];
     // a limit notice of the harness: a used-up window holds its models until it resets (server/usage.js)
     const emitH = (ev) => {
       if (ev && ev.type === 'limit') noteLimit(ev);
@@ -240,7 +251,7 @@ function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPAC
   if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit, workspace, inbox, ask, extraTools });
   // a CrunchServer partner: our own loop, with each step's request waiting in the partner's mailbox (config.relay)
   const partner = m.relay ? { relay: crunchServer.relayFor(m, sessionId), ...(m.contextLimit ? { contextLimit: m.contextLimit } : {}) } : {};
-  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, ...partner, ...(folders && folders.length ? { folders } : {}), ...(swarmTools || {}), ...(ask ? { ask } : {}) };
+  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, ...partner, ...(folders && folders.length ? { folders } : {}), ...(swarmTools || {}), ...(ask ? { ask } : {}), ...(watched ? { watched: true } : {}) };
   return runAgentTurn({ config, messages, emit, signal, approve, inbox });
 }
 
@@ -342,6 +353,10 @@ migrateHome();
 smith.sweep();
 // phone notifications (OPTIONS → ALERTS): a BOSS waiting, a PARTY to form, a turn done or failed
 const push = new Push({ dataDir: DATA_DIR, contact: envOf('PUSH_CONTACT') || undefined, allowLocal: envOf('PUSH_ALLOW_LOCAL') === '1' });
+onRestore(path.join(DATA_DIR, 'push.json'), () => {
+  push.save();
+  return true;
+});
 // a prohibition's warning goes out with the BOSS switch, in its own words (extra.prohibited: the rule's text), and so
 // do the review of the prohibition suggestions (extra.rules: how many) and an AI's choice card (extra.question: the
 // first question, server/questions.js). gm: a message GameMaster chose to send (its tool notify_user: extra.text), each

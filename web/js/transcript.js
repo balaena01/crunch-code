@@ -886,6 +886,64 @@ class AssistantView {
     d.querySelector('summary').insertBefore(b, d.querySelector('.tstat'));
   }
 
+  // the files a command really changed (server/outcome.js): a line under its row, "± 差分" opens their diffs (the DIFF
+  // panel, server/diffs.js), and what happened to a protected file. A command that went on in the background may add
+  // more lines later
+  filesChanged(ev) {
+    const files = Array.isArray(ev.files) ? ev.files : [];
+    if (!files.length || this.ghostNow) return;
+    const card = this.tools.get(ev.id);
+    if (card && isGhost(card)) return;
+    const row = document.createElement('div');
+    row.className = 'tfiles';
+    const n = files.length + (ev.more || 0);
+    const add = files.reduce((s, f) => s + (f.add || 0), 0);
+    const del = files.reduce((s, f) => s + (f.del || 0), 0);
+    const head = document.createElement('span');
+    head.className = 'tfiles-head';
+    head.textContent = t(ev.by === 'background' ? 'tr.files.background' : 'tr.files.changed', { n, add, del });
+    row.appendChild(head);
+    if (this.tr.onDiff) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'tdiff';
+      b.textContent = t('tr.diff.button');
+      b.title = t('tr.files.diffTitle');
+      b.addEventListener('click', () => {
+        if (this.tr.onDiff && this.turnId) this.tr.onDiff({ turnId: this.turnId, toolId: ev.id, name: String(ev.tool || ''), label: files.map((f) => f.path).join(', ') });
+      });
+      row.appendChild(b);
+    }
+    // a file of the data folder by its place below it ("データフォルダ/sessions/…"); the full path is its title
+    const nameOf = (f) => (f.outside && f.dataRel ? t('tr.files.inData', { rel: f.dataRel }) : f.path);
+    const names = document.createElement('span');
+    names.className = 'tfiles-list';
+    names.textContent = files.slice(0, 6).map((f) => `${f.status} ${nameOf(f)}`).join(' · ') + (n > 6 ? ` · ${t('tr.files.more', { n: n - 6 })}` : '');
+    names.title = files.map((f) => f.path).join('\n');
+    row.appendChild(names);
+    const prot = (pick) => files.filter(pick).map(nameOf).join(', ');
+    const lines = [
+      ['restored', prot((f) => f.protected && f.restored)],
+      ['restoreFailed', prot((f) => f.protected && f.restored === false)],
+      ['kept', prot((f) => f.protected && f.kept)],
+    ].filter(([, list]) => list);
+    for (const [k, list] of lines) {
+      const p = document.createElement('span');
+      p.className = `tfiles-prot ${k}`;
+      p.textContent = t(`tr.files.${k}`, { list });
+      row.appendChild(p);
+    }
+    if (Array.isArray(ev.who) && ev.who.length) {
+      const w = document.createElement('span');
+      w.className = 'tfiles-who';
+      w.textContent = t('tr.files.who');
+      row.appendChild(w);
+    }
+    if (card) card.after(row);
+    else this.push(row, 'files');
+    this.tr.scroll();
+  }
+
   toolResult(ev) {
     const d = this.tools.get(ev.id);
     if (!d) return;
@@ -1071,6 +1129,8 @@ class AssistantView {
     apprTool(div.querySelector('code'), ev.tool);
     div.querySelector('.appr-target').textContent = ev.target || '';
     workerTag(div, ev.worker);
+    // a change a command already made (server/outcome.js): its answer puts the files back or keeps them
+    if (ev.prohibited && ev.prohibited.outcome) div.dataset.outcome = '1';
     this.approvals = this.approvals || new Map();
     this.approvals.set(ev.id, div);
     this.push(div, 'appr');
@@ -1090,7 +1150,7 @@ class AssistantView {
     apprTool(div.querySelector('code'), ev.tool);
     div.querySelector('.appr-target').textContent = ev.target || '';
     // say WHY it was decided: the session mode, "always", a read-only task, or the planner/reviewer role
-    const why = ev.reason === 'task:read' ? 'tr.appr.autoDodgeTask' : ev.reason === 'role:read' ? 'tr.appr.autoDodgeRole' : ev.reason === 'swarm:git' ? 'tr.appr.autoDodgeSwarmGit' : ev.reason === 'swarm:fence' ? 'tr.appr.autoDodgeSwarmFence' : ev.reason === 'swarm:covers' ? 'tr.appr.autoDodgeSwarmCovers' : ev.reason === 'fence:skill' ? 'tr.appr.autoDodgeSkillFence' : deny ? 'tr.appr.autoDodge' : ev.reason === 'always' ? 'tr.appr.autoTrusted' : ev.reason === 'gm:turn' ? 'tr.appr.autoTurn' : ev.reason === 'mode:edit:read' ? 'tr.appr.autoParryRead' : 'tr.appr.autoParry';
+    const why = ev.reason === 'outcome:read' || ev.reason === 'outcome:keys' ? `tr.appr.autoRestored${ev.reason === 'outcome:keys' ? 'Keys' : ''}` : ev.reason === 'task:read' ? 'tr.appr.autoDodgeTask' : ev.reason === 'role:read' ? 'tr.appr.autoDodgeRole' : ev.reason === 'swarm:git' ? 'tr.appr.autoDodgeSwarmGit' : ev.reason === 'swarm:fence' ? 'tr.appr.autoDodgeSwarmFence' : ev.reason === 'swarm:covers' ? 'tr.appr.autoDodgeSwarmCovers' : ev.reason === 'fence:skill' ? 'tr.appr.autoDodgeSkillFence' : deny ? 'tr.appr.autoDodge' : ev.reason === 'always' ? 'tr.appr.autoTrusted' : ev.reason === 'gm:turn' ? 'tr.appr.autoTurn' : ev.reason === 'mode:edit:read' ? 'tr.appr.autoParryRead' : ev.reason === 'mode:edit:watched' ? 'tr.appr.autoParryWatched' : 'tr.appr.autoParry';
     div.querySelector('.appr-state').textContent = t(why);
     workerTag(div, ev.worker);
     this.push(div, 'appr');
@@ -1364,7 +1424,8 @@ class AssistantView {
     if (!div || isGhost(div)) return;
     // ('turn': allowed, and the same GameMaster tool for the rest of that turn)
     div.className = `appr ${decision === 'turn' ? 'always turn' : decision}`;
-    div.querySelector('.appr-state').textContent = { allow: t('tr.appr.allow'), always: t('tr.appr.always'), turn: t('tr.appr.turn'), deny: t('tr.appr.deny') }[decision] || decision;
+    const words = div.dataset.outcome ? { allow: t('tr.appr.kept'), deny: t('tr.appr.restored') } : { allow: t('tr.appr.allow'), always: t('tr.appr.always'), turn: t('tr.appr.turn'), deny: t('tr.appr.deny') };
+    div.querySelector('.appr-state').textContent = words[decision] || decision;
     this.tr.scroll();
   }
 

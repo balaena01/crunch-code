@@ -59,7 +59,9 @@
   - Codex: サンドボックス `read-only` と承認ポリシー `on-request`。ファイルの変更と、書き込みやネットが要るコマンドで聞く。`bash -lc '…'` のように包まれたコマンドは、中のコマンドで先頭を決める。
   - Grok Build / Gemini CLI: ACP の `session/request_permission` で届く。こちらはファイルやターミナルを貸さないので、エージェントは自分のツールで作業し、許可が要るものは全部問い合わせになる。
 - **作業場所**: セッションごとの作業場所（データフォルダの `scratch/<セッション id>/`）を、追加の指示文で伝える。Claude Code には `--add-dir` でも渡すので、ここのファイルは聞かずに読める（書き込みは作業フォルダと同じく聞く）。
-- **ファイルの書き換え**: 追加の指示文で「ファイルの書き換えは編集のツール（Claude Code の Edit・Write、Codex の apply_patch）を使う。`node -e`・`sed -i`・`cat >>` などのコマンドで書き換えない」と伝える。編集のツールは許可モードに従う（「編集は自動」なら聞かずに通る）が、コマンドでの書き換えは毎回聞くため。
+- **ファイルの書き換え**: 追加の指示文で、書き換えのしかたを伝える。
+  - Claude Code（ふつうのセッション）: 「ふつうは編集のツール（Edit・Write）。コマンドやスクリプトで書き換えてもよい。コマンドが変えたファイルは記録され、守るファイルが変わったらターンが止まる」。コマンドが変えたファイルは Crunch Code が調べるため（[approvals.md](approvals.md) の「変わったファイルの記録と、守るファイル」）。
+  - Codex・Grok Build・Gemini CLI・試用の AI、GameMaster、RAID のワーカー、Swarm の AI: 「ファイルの書き換えは編集のツール（Codex の apply_patch など）を使う。`node -e`・`sed -i`・`cat >>` などのコマンドで書き換えない」。編集のツールは許可モードに従う（「編集は自動」なら聞かずに通る）が、コマンドでの書き換えは毎回聞くため。
   - 全部許可するモード（`--dangerously-skip-permissions`・`--yolo`・`--always-approve` など）は使わない。
 - **会話の続き**: ハーネスは自分で会話を持つ。Crunch Code はハーネスのセッション ID（Claude Code の session_id、Codex の thread id）を覚え、次のターンで再開する（`--resume` / `thread/resume`）。
 - **裏の作業（Claude Code）**: AI が答えたあとも、AI が始めた作業（長いテスト、学習など）が裏で続くことがある。

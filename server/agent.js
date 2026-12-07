@@ -300,7 +300,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     return { ...res, output: `${res.output}\n\n(This exact call has now failed ${n} times. Do not repeat it: change the tool, its name or its arguments, or ask the user.)` };
   };
   // (a CrunchServer partner, config.relay: it may also use its own machine and tools, and sends what it makes as files)
-  const sys = { role: 'system', content: systemPrompt({ workspace: config.workspace, replyLang: config.replyLang, permission: config.permission, scratch: config.scratch || null }) + (config.relay ? `\n\n${PARTNER_NOTE}` : '') };
+  const sys = { role: 'system', content: systemPrompt({ workspace: config.workspace, replyLang: config.replyLang, permission: config.permission, scratch: config.scratch || null, watched: !!config.watched }) + (config.relay ? `\n\n${PARTNER_NOTE}` : '') };
   // the session's scratch folder counts as inside for the file tools (server/tools.js); in FULL (approve.full: the
   // session's mode now, read at each call) they reach the app's data folder too, except its key files
   // the folders the file tools may use besides the workspace: the scratch folder, and the folders the turn was given
@@ -564,10 +564,31 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
         if (why) details.why = why;
         let reason = null; // a prohibition's words
         const decision = await approve({ id: tc.id, tool: name, emit, signal, details, onBlocked: (x) => (reason = x) });
+        // the outcome guard (server/outcome.js, given by the session): a command's files before and after it runs. A
+        // command that only reads gets no window (outcome.before → null)
+        const outcome = decision !== 'deny' && name === 'run_command' && !config.runCommand && approve.outcome ? approve.outcome : null;
+        let win = null;
+        if (outcome) {
+          try {
+            win = await outcome.before(tc.id, { tool: name, details });
+          } catch {
+            win = null;
+          }
+        }
         // (allowed: a key file got its warning first, approvals.js builtin:keys — keys: the tool may use it)
         res = decision === 'deny'
           ? { ok: false, output: reason || 'The user denied this action. Do not retry it; ask the user or choose another approach.', summary: reason ? 'stopped by a prohibition' : 'denied by user' }
           : await guarded(name, args, () => (name === 'run_command' && config.runCommand ? config.runCommand(args, signal) : executeTool(name, args, config.workspace, signal, { ...toolOpts, keys: true })));
+        if (win) {
+          // the files it changed go into the record and the LOG; a protected one waits on the warning, and what was
+          // decided is added to the result the model reads
+          try {
+            const more = await outcome.after(tc.id, { signal });
+            if (more) res = { ...res, output: `${res.output}${more}` };
+          } catch {
+            /* the result as it is */
+          }
+        }
         if (decision !== 'deny' && config.afterTool) {
           try {
             const more = await config.afterTool(name, args, res);

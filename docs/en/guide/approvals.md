@@ -12,7 +12,7 @@ With the 🛡 chip under the input box (`Alt`+`P`) or in NEW SESSION, choose for
 |---|---|
 | 👁 Read only | Writes and commands are refused automatically (**AUTO-DODGE**). Claude Code runs in plan mode |
 | 🛡 Ask (the default) | Every write and every command asks with a BOSS ENCOUNTER |
-| ✎ Auto edit | File edits and read-only commands (below) go through by themselves. Other commands ask |
+| ✎ Auto edit | File edits and read-only commands (below) go through by themselves. With Claude Code and Crunch Code's own loop, commands and scripts that change files go through too (below, "Recording changed files, and protected files"). High-risk commands and commands that name the data folder ask. With the other AIs, other commands ask |
 | ⚡ Full access | It stops only when a prohibition matches (the warning screen). Everything else goes through by itself. The boss appears for a moment and is parried automatically (**AUTO-PARRY**). High-risk commands and commands that name the data folder do not stop either |
 
 - **Takes effect at once**: the mode is read when a request comes. Switching to Full access while a boss is waiting lets it go ahead on the spot (except GameMaster's dangerous tools; see "Permissions for GameMaster's tools" below).
@@ -24,6 +24,21 @@ With the 🛡 chip under the input box (`Alt`+`P`) or in NEW SESSION, choose for
   - The LOG says "a read-only command: auto edit lets it through". In Ask, read-only commands still ask.
 - **How the AI is told**: for Crunch Code's own agent, the mode is written in the system prompt (in Read only, "suggest only, do not try" and so on).
 - **Linked harnesses**: the same mode applies to the requests of Claude Code and Codex.
+
+## Recording changed files, and protected files
+
+In sessions of Claude Code and of Crunch Code's own loop, Crunch Code compares the folder before and after each command the AI runs, and finds the files that really changed. It does not read the command's text for this.
+
+- **Where**: Claude Code and the own loop in ordinary sessions. Codex, Grok Build, Gemini CLI, the trial AIs, GameMaster, RAID workers and Swarm agents work as before (a command that changes files asks).
+- **Read-only commands** (`git status`, `rg` …, "Read-only commands that Auto edit lets through" above) are not compared. A command takes about 0.1–0.3 seconds longer.
+- **LOG**: under the command's row, "n files changed (+added lines −removed lines)" and the files' names. "± DIFF" opens the DIFF panel. Files that a command running in the background (`run_in_background` …) changes later show as "changed in the background", before the turn ends. Files written by an edit tool (Edit, Write …) and by Crunch Code itself are not counted as the command's changes.
+- **Protected files**: when one of these changes, the AI's turn stops on the warning screen (the same screen as a prohibition's: "A command changed a protected file").
+  - In the work folder: files a prohibition's path shape covers, `.crunch-code/prohibitions.json`, `AGENTS.md` and `CLAUDE.md`
+  - In the data folder: the key files, your own skills (`skills/`), GameMaster's folder (`gamemaster/`, except while GameMaster works), other sessions' records (`sessions/`) and scratch folders (`scratch/<id>/`, except while that session works), and the files at the top of the data folder (the app's state). The places of the app's own work (RAID worktrees, SAVE POINTs, the Swarm …) are not looked at
+- **The warning's answers**: "Put back (recommended)", "Keep (this once)" and "Fix the prohibition", each held for 2 seconds. The AI is told what was decided, with the command's result.
+  - How files are put back: from the copy taken before the command. A file the command made is moved to `outcome-trash/` in the scratch folder, not deleted. A key file is written again from what the app keeps (`config.json`, `push.json`). A file with no copy (such as the app's state files) cannot be put back: the LOG and the words to the AI say so.
+  - In Read only mode, and for key files, the files are put back without asking.
+- **Limits**: reading is not seen. Files in `.gitignore` are not compared. A push or anything sent over the network cannot be put back (a command-shape prohibition stops those first). When another session's command ran in the same folder at the same time, the LOG says so.
 
 ## Approvals: BOSS ENCOUNTER
 
@@ -188,6 +203,7 @@ Put the way of working (rules) and the things not to do (prohibitions) in `.crun
   - `.crunch-code/skills/` in a repository (these are not the home skills). Running a skill's script through a variable (`$s`, `S=…`)
 - **Actions it still matches**: a heredoc that a shell or a program reads (`bash <<EOF`, `cat <<EOF | sh`, `node - <<EOF`, `python - <<EOF`, `pwsh -Command - <<EOF`), changes with `>`, `>>`, `tee`, `cp`, `mv`, `rm` or `Remove-Item`, writes after a variable that holds a file or after a loop, writes from code such as `node -e`, and really running a command that has the shape (`* --dangerously-skip-permissions` matches both `claude …` and `npx claude …`).
 - **When it stops**: even in Full access and in Auto edit. ALWAYS and a saved ALWAYS do not let it through. In Read only mode, writes and commands are refused without a warning (read-only actions get the warning).
+  - Only in sessions of Claude Code and the own loop, in Auto edit and Full access: a write whose place the command's text does not decide (a name that appears only inside code such as `node -e`, or after a variable; a command that names the skills' or GameMaster's folder without saying where it writes) gets no warning beforehand. The files that really changed are checked after it (above, "Recording changed files, and protected files"). Command shapes (`git push` …), prohibitions on reading, and the key files still stop first.
 - **The warning screen**: a screen separate from the BOSS (a biohazard sign, yellow-and-black stripes, a red screen, a siren). It shows the prohibition's sentence, the part that matched, the AI's reason, and for a built-in one, the change (before and after). For the key files, neither the contents nor the change are shown (it says only "This is a key file: its contents and the change are not shown here."). There are three choices, each decided by a 2-second hold:
   - "Allow this once": lets only this action through.
   - "Fix the prohibition": fix it, turn it off or remove it on the spot. If it no longer matches after the fix, the action goes through (no BOSS). If it still matches, the warning appears again.

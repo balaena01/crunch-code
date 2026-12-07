@@ -60,6 +60,16 @@ const BASE_ARGS = ['-p', '--input-format', 'stream-json', '--output-format', 'st
 // blocks the tool (onFailure)
 const PRE_HOOK = 'crunch-pre';
 export const HOOKS = { PreToolUse: [{ hookCallbackIds: [PRE_HOOK], timeout: 86400, onFailure: 'block' }] };
+// the PostToolUse hook (the outcome guard, server/outcome.js): after a tool ran and before the model reads its result.
+// Checked in claude.exe 2.1.318 without a model call: initialize takes matchers for any hook event; the answer's
+// hookSpecificOutput.additionalContext reaches the model with the result (updatedToolOutput would replace it). Its
+// failure lets the result go on (onFailure continue: the tool already ran). PostToolUseFailure (a tool that failed:
+// a command may have changed files before it failed) takes the same answer
+const POST_HOOK = 'crunch-post';
+const POST_EVENTS = new Set(['PostToolUse', 'PostToolUseFailure']);
+export const HOOKS_WITH_POST = { ...HOOKS, PostToolUse: [{ hookCallbackIds: [POST_HOOK], timeout: 86400, onFailure: 'continue' }], PostToolUseFailure: [{ hookCallbackIds: [POST_HOOK], timeout: 86400, onFailure: 'continue' }] };
+// a command that goes on after its result (what it changes later is looked at by the outcome guard's patrol)
+const runsInBackground = (name, input) => name === 'Monitor' || !!(input && input.run_in_background === true);
 
 // ── status / login ──────────────────────────────────────────────────────
 // account details are kept to the sign-in method and plan (no e-mail, no org)
@@ -514,6 +524,10 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
   };
   // the prohibitions alone (approvals.js checkProhibited), when the session gives it: the hook is registered then
   const hookCheck = approve && typeof approve.check === 'function' ? approve.check : null;
+  // the outcome guard (server/outcome.js), when the session gives it: a command's files before it runs (the PreToolUse
+  // hook, again right before it runs when the user answered a question) and after (the PostToolUse hook; without it,
+  // its tool_result). Its words for the model go with the result (additionalContext), or to the next turn
+  const outcome = hookCheck && approve.outcome ? approve.outcome : null;
 
   const turn = new Promise((resolve, reject) => {
     // (Claude Code gets the same limit for its background work as Crunch Code waits for: 0 = none). CRUNCH_SCRATCH: the
@@ -793,9 +807,14 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
       if (crunchId) emit(crunchEvent({ id: crunchId, ...(crunchOk ? { phase: 'done' } : { phase: 'failed', reason: 'ended' }), by: 'Claude Code' }));
       if (failed) emit({ type: 'error', message: failed });
       else if (!resultSeen) emit({ type: 'error', message: `Claude Code stopped (exit ${code}) ${stderr.trim().split('\n').slice(-3).join(' ')}`.trim() });
-      emit({ type: 'step.end', step });
-      if (!failed && resultSeen) emit({ type: 'turn.end', messages: [{ role: 'assistant', content: structured != null ? structured : texts.join('\n\n') }] });
-      resolve();
+      const finish = () => {
+        emit({ type: 'step.end', step });
+        if (!failed && resultSeen) emit({ type: 'turn.end', messages: [{ role: 'assistant', content: structured != null ? structured : texts.join('\n\n') }] });
+        resolve();
+      };
+      // the outcome guard's last look at the background commands, before the turn ends
+      if (outcome) outcome.end().catch(() => {}).then(finish);
+      else finish();
     });
 
     readJsonLines(
@@ -901,6 +920,11 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
               if (kind === 'thinking' || kind === 'redacted_thinking') closeThinking();
             } else if (ev.type === 'message_delta' && ev.usage) {
               // usage arrives with the final result too; nothing to do per message
+            } else if (ev.type === 'message_start' && ev.message && ev.message.usage) {
+              // the size of each model request (its whole input, cached or not): the record's peak context
+              // (.crunch-code/skills/session-run-metrics; the final usage only has the turn's sums)
+              const u = ev.message.usage;
+              emit({ type: 'usage.step', prompt: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) });
             }
             break;
           }
@@ -936,6 +960,16 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
               if (c.type !== 'tool_result') continue;
               if (!any) resumed();
               any = true;
+              // a command whose PostToolUse never came (a CLI that did not take it): its files are looked at now; what a
+              // protected file's warning decided reaches the model at the next turn
+              if (outcome && outcome.has(c.tool_use_id)) {
+                try {
+                  const words = await outcome.after(c.tool_use_id, { signal });
+                  if (words) outcome.later(words.trim());
+                } catch {
+                  /* the result as it is */
+                }
+              }
               const out = resultText(c.content);
               resultTokens += estimateTokens(out);
               const pics = keepToolImages(resultPictures(c.content));
@@ -990,6 +1024,14 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
               if (ctl.withdrawn) break; // the CLI took the question back: no answer is expected
               const toolUseID = req.tool_use_id;
               if (decision === 'deny' && toolUseID) denied.add(toolUseID);
+              // the command runs right after this answer: its "before" is taken again now (the user may have taken minutes)
+              if (decision !== 'deny' && outcome && toolUseID && tool === 'run_command') {
+                try {
+                  await outcome.before(toolUseID, { tool, details, background: runsInBackground(req.tool_name, input) });
+                } catch {
+                  /* no window */
+                }
+              }
               const response = decision === 'deny' ? { behavior: 'deny', message: reason || 'The user denied this action. Do not retry it; ask the user or choose another approach.', toolUseID } : { behavior: 'allow', updatedInput: input, toolUseID };
               send({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response } });
             } else if (req.subtype === 'hook_callback') {
@@ -1009,6 +1051,15 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                 try {
                   const h = asEquip(input.tool_name) ? null : await hookOperation(String(input.tool_name || ''), input.tool_input || {}, workspace, extra);
                   if (h) decision = await hookCheck({ id: `hook-${input.tool_use_id || req.tool_use_id || msg.request_id}`, tool: h.tool, emit, signal: ctl.signal, details: h.details, onBlocked: (r) => (reason = r) });
+                  // a command that goes on: its files before it runs (the outcome guard; a command that only reads gets none)
+                  const useId = input.tool_use_id || req.tool_use_id;
+                  if (h && h.tool === 'run_command' && decision !== 'deny' && outcome && useId) {
+                    try {
+                      await outcome.before(useId, { tool: h.tool, details: h.details, background: runsInBackground(String(input.tool_name || ''), input.tool_input || {}) });
+                    } catch {
+                      /* no window */
+                    }
+                  }
                 } catch {
                   decision = 'deny';
                 }
@@ -1018,6 +1069,28 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                 if (decision === 'deny' && (input.tool_use_id || req.tool_use_id)) denied.add(input.tool_use_id || req.tool_use_id);
                 if (decision === 'allow') output = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'The user allowed this action once, although it matches a prohibition.' } };
                 else if (decision === 'deny') output = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason || 'Crunch Code stopped this action: it matches a prohibition.' } };
+              } else if (req.callback_id === POST_HOOK && outcome && POST_EVENTS.has(input.hook_event_name)) {
+                // the outcome guard: the files the command changed, before the model reads its result. A protected file
+                // changed waits on the warning here; what was decided goes to the model with the result
+                resumed();
+                const useId = input.tool_use_id || req.tool_use_id;
+                const ctl = new AbortController();
+                asking.set(msg.request_id, ctl);
+                const onTurnAbort = () => ctl.abort();
+                if (signal) signal.addEventListener('abort', onTurnAbort, { once: true });
+                let words = '';
+                try {
+                  if (useId && outcome.has(useId)) words = await outcome.after(useId, { signal: ctl.signal });
+                } catch {
+                  words = '';
+                }
+                if (signal) signal.removeEventListener('abort', onTurnAbort);
+                asking.delete(msg.request_id);
+                if (ctl.withdrawn) {
+                  if (words) outcome.later(words.trim());
+                  break;
+                }
+                if (words) output = { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: words.trim() } };
               }
               send({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: output } });
             } else {
@@ -1072,7 +1145,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     if (stoppedPrev) emit({ type: 'notice', level: 'warn', key: 'srv.notice.prevStopped', message: "This session's earlier Claude Code process was still running: it was stopped before this turn" });
     startStep('PROMPT', estimateTokens(contentText(last && last.content)));
     // the PreToolUse hook (prohibitions): a long wait for the user's answer; a failed answer blocks the tool
-    send({ type: 'control_request', request_id: 'init', request: { subtype: 'initialize', hooks: hookCheck ? HOOKS : null } });
+    send({ type: 'control_request', request_id: 'init', request: { subtype: 'initialize', hooks: hookCheck ? (outcome ? HOOKS_WITH_POST : HOOKS) : null } });
     // notice: words before the prompt (sessions.js harnessNotice: the last RAID's result, which this conversation
     // never saw), as a <system-reminder> block, as Codex and the ACP agents get it
     const first = toClaudeContent(last && last.content);

@@ -1,0 +1,553 @@
+// The outcome guard's checks (server/outcome.js, docs/internal/outcome-guard.md): which files a command really
+// changed, found by looking at the folder before and after it runs.
+//   outcomeUnitChecks   in this process, in folders of the system temp folder: a git repository and a folder outside
+//                       git (what changed, the diff, the four ways back), a commit / staging / HEAD moving, a command
+//                       that only reads (no window), a file an edit tool wrote, background work, a protected file
+//                       (the warning: put back, keep, READ), and our own loop with a fake OpenAI server
+//   outcomeServerChecks on the test server with the fake Claude Code (scripts/fixtures/fake-claude.mjs [outcome…]):
+//                       the PostToolUse hook, the record and the warning through a real session
+// No real model is called. Nothing is written outside the temp folders (CRUNCH_DATA_DIR is a test folder).
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { placeOf, snapshot, changesBetween, diffOf, restoreChange, outcomeGuard, outcomeStats, noteWrite, dataWatchOn } from '../../server/outcome.js';
+import { askChanged, answerApproval, setWorkspaceOf, readsOnlyCommand, requestApproval, checkProhibited } from '../../server/approvals.js';
+import { noteTurn, onRestore, recordAppWrites } from '../../server/written.js';
+import { addItem } from '../../server/prohibitions.js';
+import { runCorpus, loadCorpus } from './warnings-checks.mjs';
+import { describeForApproval } from '../../server/tools.js';
+import { runAgentTurn } from '../../server/agent.js';
+import { DATA_DIR } from '../../server/settings.js';
+import { editRules, systemPrompt } from '../../server/prompt.js';
+import { startFakeOpenAI } from '../fixtures/fake-openai.mjs';
+
+export const outcomeCheckStats = { checks: 0, failed: 0, snapMs: [], listed: 0, windowMs: [] };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const gitIn = (dir, ...args) => execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'user.name=Outcome Test', '-c', 'user.email=outcome@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], { cwd: dir, windowsHide: true, encoding: 'utf8' });
+const read = (p) => {
+  try {
+    return fs.readFileSync(p, 'utf8');
+  } catch {
+    return null;
+  }
+};
+const byRel = (list) => Object.fromEntries(list.map((c) => [c.rel, c]));
+const kindOf = (from) => (from.absent ? 'absent' : from.hash ? 'hash' : from.head ? 'head' : from.tree ? 'tree' : from.big ? 'big' : '?');
+const cmdDetails = (command, cwd) => describeForApproval('run_command', { command }, cwd, { dialect: 'posix' });
+// a command's writes, made by a process of its own as a session's command is. This process records its own writes as
+// the app's (recordAppWrites, from guardChecks on: the other checks of this test process write to the data folder at
+// any time, as the app does), so a write made here would never count as a command's. ops: [[file, text | null]]
+let CMD = null;
+const cmd = (ops) => execFileSync(process.execPath, [CMD, JSON.stringify(ops)], { windowsHide: true });
+
+export async function outcomeUnitChecks({ check: check0 }) {
+  const check = (ok, what) => {
+    outcomeCheckStats.checks++;
+    if (!ok) outcomeCheckStats.failed++;
+    check0(ok, `outcome: ${what}`);
+  };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-outcome-'));
+  CMD = path.join(root, 'cmd-write.mjs');
+  fs.writeFileSync(CMD, "import fs from 'node:fs';\nimport path from 'node:path';\nfor (const [f, t] of JSON.parse(process.argv[2])) {\n  if (t === null) fs.rmSync(f, { force: true });\n  else {\n    fs.mkdirSync(path.dirname(f), { recursive: true });\n    fs.writeFileSync(f, t);\n  }\n}\n");
+  try {
+    await gitChecks(check, root);
+    await treeChecks(check, root);
+    recordAppWrites(); // (as the server does at its start: this process's writes are the app's from here on)
+    await guardChecks(check, root);
+    await protectChecks(check, root);
+    await loopChecks(check, root);
+    rulesSwitchChecks(check);
+    appWriteChecks(check, root);
+    await dataChecks(check, root);
+    await o6Checks(check, root);
+    o6CorpusChecks(check);
+  } finally {
+    setWorkspaceOf(() => null);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// ── a git repository ──
+async function gitChecks(check, root) {
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo);
+  gitIn(repo, 'init', '-q');
+  gitIn(repo, 'config', 'core.autocrlf', 'false');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'one\ntwo\n');
+  fs.writeFileSync(path.join(repo, 'b.txt'), 'crlf\r\nline\r\n');
+  fs.writeFileSync(path.join(repo, 'AGENTS.md'), 'rules\n');
+  fs.writeFileSync(path.join(repo, 'd.txt'), 'base\n');
+  fs.writeFileSync(path.join(repo, 'c.bin'), Buffer.from([0, 1, 2, 0, 255]));
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'base');
+  fs.writeFileSync(path.join(repo, 'd.txt'), 'base\nlocal\n'); // changed before the command
+  const pl = await placeOf(repo);
+  check(pl.kind === 'git' && path.resolve(pl.top).toLowerCase() === path.resolve(repo).toLowerCase(), `a folder in a git repository is watched with git status (${pl.kind})`);
+  const s1 = await snapshot(pl, { store: true });
+  // "the command": one change of each kind
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'one\nTWO\n');
+  fs.writeFileSync(path.join(repo, 'e.txt'), 'new\n');
+  fs.rmSync(path.join(repo, 'b.txt'));
+  fs.writeFileSync(path.join(repo, 'd.txt'), 'base\nlocal\nmore\n');
+  const s2 = await snapshot(pl);
+  const ch = await changesBetween(pl, s1, s2);
+  const m = byRel(ch);
+  check(ch.length === 4 && m['a.txt']?.status === 'M' && kindOf(m['a.txt'].from) === 'head' && m['e.txt']?.status === 'A' && m['b.txt']?.status === 'D' && kindOf(m['b.txt'].from) === 'head' && m['d.txt']?.status === 'M' && kindOf(m['d.txt'].from) === 'hash' && !m['c.bin'], `git: a changed, a new, a deleted file and a file changed again are found, nothing else (${ch.map((c) => `${c.status} ${c.rel} ${kindOf(c.from)}`).join(', ')})`);
+  const da = await diffOf(pl, m['a.txt']);
+  const dd = await diffOf(pl, m['d.txt']);
+  const de = await diffOf(pl, m['e.txt']);
+  check(da.add === 1 && da.del === 1 && da.lines.includes('+ TWO') && da.lines.includes('- two') && dd.lines.includes('+ more') && dd.add === 1 && de.add >= 1 && de.del === 0, `git: the diffs read as the change (a +${da.add} −${da.del}, d +${dd.add}, e +${de.add})`);
+  const trash = path.join(root, 'trash');
+  const back = {};
+  for (const c of ch) back[c.rel] = await restoreChange(pl, c, { trash });
+  check(Object.values(back).every((r) => r.ok) && back['a.txt'].how === 'git' && back['e.txt'].how === 'trash' && back['b.txt'].how === 'git' && back['d.txt'].how === 'copy', `git: the four ways back (as in HEAD, moved to the trash, as in HEAD again, the copy kept before) (${Object.entries(back).map(([k, r]) => `${k}:${r.how}:${r.ok}`).join(' ')})`);
+  check(read(path.join(repo, 'a.txt')) === 'one\ntwo\n' && fs.readFileSync(path.join(repo, 'b.txt')).equals(Buffer.from('crlf\r\nline\r\n')) && read(path.join(repo, 'd.txt')) === 'base\nlocal\n' && !fs.existsSync(path.join(repo, 'e.txt')) && read(path.join(trash, 'e.txt')) === 'new\n', 'git: after putting back, each file is as before (CRLF kept); the new file is in the trash, not deleted');
+  const s3 = await snapshot(pl);
+  check((await changesBetween(pl, s1, s3)).length === 0, 'git: the folder compares equal to the snapshot before the command');
+  // a commit, staging and unstaging change no file
+  fs.writeFileSync(path.join(repo, 'f.txt'), 'f\n');
+  const s4 = await snapshot(pl, { store: true });
+  gitIn(repo, 'add', 'f.txt', 'd.txt');
+  gitIn(repo, 'commit', '-q', '-m', 'f');
+  const s5 = await snapshot(pl);
+  check((await changesBetween(pl, s4, s5)).length === 0 && s4.head !== s5.head, 'git: a commit of changed files is not a change of the files');
+  // HEAD moved by a checkout: the files it switched changed
+  const main = gitIn(repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim();
+  gitIn(repo, 'checkout', '-q', '-b', 'other');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'other\n');
+  gitIn(repo, 'commit', '-q', '-am', 'other');
+  gitIn(repo, 'checkout', '-q', main);
+  const s6 = await snapshot(pl, { store: true });
+  gitIn(repo, 'checkout', '-q', 'other');
+  const s7 = await snapshot(pl);
+  const sw = await changesBetween(pl, s6, s7);
+  check(sw.length === 1 && sw[0].rel === 'a.txt' && sw[0].status === 'M' && kindOf(sw[0].from) === 'head', `git: a checkout that switches a file is a change of it (${sw.map((c) => `${c.status} ${c.rel}`).join(', ')})`);
+  gitIn(repo, 'checkout', '-q', main);
+  // speed: this repository (read only: git status and the hashes of its listed files, nothing kept)
+  const here = await placeOf(path.resolve('.'));
+  if (here.kind === 'git') {
+    const times = [];
+    let listed = 0;
+    for (let i = 0; i < 3; i++) {
+      const s = await snapshot(here);
+      times.push(s ? s.ms : -1);
+      listed = s ? s.status.size : 0;
+    }
+    outcomeCheckStats.snapMs.push(...times);
+    outcomeCheckStats.listed = listed;
+    check(times.every((t) => t >= 0), `git: a snapshot of this repository takes ${times.join(' / ')} ms (${listed} listed files)`);
+  }
+}
+
+// ── a folder outside git ──
+async function treeChecks(check, root) {
+  const fold = path.join(root, 'folder');
+  fs.mkdirSync(path.join(fold, 'node_modules'), { recursive: true });
+  fs.writeFileSync(path.join(fold, 'x.txt'), 'x\n');
+  fs.writeFileSync(path.join(fold, 'y.txt'), 'y\n');
+  fs.writeFileSync(path.join(fold, 'node_modules', 'm.js'), 'm\n');
+  const pl = await placeOf(fold);
+  check(pl.kind === 'tree' && pl.gitDir.startsWith(DATA_DIR) && !fs.existsSync(path.join(fold, '.git')), `a folder outside git is recorded in Crunch Code's own git folder, nothing in the folder (${pl.kind})`);
+  const t1 = await snapshot(pl);
+  fs.writeFileSync(path.join(fold, 'x.txt'), 'x\nX\n');
+  fs.rmSync(path.join(fold, 'y.txt'));
+  fs.writeFileSync(path.join(fold, 'z.txt'), 'z\n');
+  fs.writeFileSync(path.join(fold, 'node_modules', 'm.js'), 'm2\n');
+  const t2 = await snapshot(pl);
+  const ch = await changesBetween(pl, t1, t2);
+  const m = byRel(ch);
+  check(ch.length === 3 && m['x.txt']?.status === 'M' && m['y.txt']?.status === 'D' && m['z.txt']?.status === 'A' && !ch.some((c) => c.rel.startsWith('node_modules')), `outside git: changed, deleted and new files are found, node_modules is not (${ch.map((c) => `${c.status} ${c.rel}`).join(', ')})`);
+  const dx = await diffOf(pl, m['x.txt']);
+  check(dx.lines.includes('+ X') && dx.add === 1, `outside git: the diff reads as the change (+${dx.add})`);
+  const trash = path.join(root, 'trash-tree');
+  const back = [];
+  for (const c of ch) back.push(await restoreChange(pl, c, { trash }));
+  const t3 = await snapshot(pl);
+  check(back.every((r) => r.ok) && read(path.join(fold, 'x.txt')) === 'x\n' && read(path.join(fold, 'y.txt')) === 'y\n' && !fs.existsSync(path.join(fold, 'z.txt')) && read(path.join(trash, 'z.txt')) === 'z\n' && (await changesBetween(pl, t1, t3)).length === 0, `outside git: each file put back from Crunch Code's git folder, the new one moved to the trash (${back.map((r) => r.how).join(',')})`);
+  const home = await placeOf(os.homedir());
+  const data = await placeOf(DATA_DIR);
+  check(home.kind === 'off' && home.why === 'home' && data.kind === 'off' && data.why === 'data', `the home folder and the app's data folder are never watched (${home.why}, ${data.why})`);
+}
+
+// ── one session's guard, without prohibitions ──
+async function guardChecks(check, root) {
+  const repo = path.join(root, 'repo');
+  const evs = [];
+  const later = [];
+  const g = outcomeGuard({ scope: 'oc-s1', workspace: repo, scratch: path.join(root, 'scratch'), emit: (e) => evs.push(e), readsOnly: readsOnlyCommand, onLater: (w) => later.push(w), patrolMs: 0 });
+  const skipped = outcomeStats.skippedRead;
+  const ro = await g.before('t-ro', { details: await cmdDetails('git status', repo) });
+  check(ro === null && outcomeStats.skippedRead === skipped + 1, 'a command that only reads (git status) gets no window: nothing is looked at');
+  const w1 = await g.before('t1', { details: await cmdDetails('node edit.mjs', repo) });
+  cmd([[path.join(repo, 'g.txt'), 'made by a script\n']]);
+  const words1 = await g.after('t1');
+  const e1 = evs.find((e) => e.type === 'files.changed' && e.id === 't1');
+  const ws1 = e1 ? e1.files.filter((f) => !f.outside) : [];
+  check(w1 && words1 === '' && e1 && e1.by === 'command' && ws1.length === 1 && ws1[0].path === 'g.txt' && ws1[0].status === 'A' && ws1[0].add === 1 && Array.isArray(e1.diff['g.txt']) && e1.ms && e1.ms.before >= 0, `a command's new file is in files.changed with its diff and the times (${JSON.stringify(e1 && e1.files)}, ${JSON.stringify(e1 && e1.ms)})`);
+  await g.before('t2', { details: await cmdDetails('node edit.mjs', repo) });
+  noteWrite(path.join(repo, 'h.txt'), { scope: 'oc-other', by: 'edit' });
+  cmd([[path.join(repo, 'h.txt'), 'by an edit tool\n']]);
+  await g.after('t2');
+  check(!evs.some((e) => e.type === 'files.changed' && e.id === 't2'), "a file an edit tool wrote inside the window is the edit tool's, not the command's");
+  // background: the command returns at once; what it writes later is found at the end of the turn
+  await g.before('t3', { details: await cmdDetails('node serve.mjs', repo), background: true });
+  await g.after('t3');
+  const bgNow = g.background;
+  cmd([[path.join(repo, 'bg.txt'), 'written later\n']]);
+  await g.end();
+  const e3 = evs.find((e) => e.type === 'files.changed' && e.id === 't3' && e.by === 'background');
+  check(bgNow === 1 && e3 && e3.files.some((f) => f.path === 'bg.txt') && !e3.files.some((f) => f.path === 'g.txt' || f.path === 'h.txt'), `background work: a file written after the command returned is found at the turn's end, as that command's (${JSON.stringify(e3 && e3.files)})`);
+  for (const f of ['g.txt', 'h.txt', 'bg.txt']) fs.rmSync(path.join(repo, f), { force: true });
+}
+
+// ── a protected file: the warning (approvals.js askChanged) ──
+async function protectChecks(check, root) {
+  const repo = path.join(root, 'repo');
+  setWorkspaceOf(() => repo);
+  const run = async (scope, mode, answer, files) => {
+    const evs = [];
+    const emit = (e) => {
+      evs.push(e);
+      if (e.type === 'approval.request' && e.prohibited && e.prohibited.outcome && answer) setTimeout(() => answerApproval(e.id, answer), 30);
+    };
+    const g = outcomeGuard({ scope, workspace: repo, scratch: path.join(root, 'scratch'), emit, readsOnly: readsOnlyCommand, askChanged: (o) => askChanged({ ...o, emit, scope, mode }), patrolMs: 0 });
+    await g.before('p1', { details: await cmdDetails('node fix.mjs', repo) });
+    cmd(Object.entries(files).map(([f, text]) => [path.join(repo, f), text]));
+    const words = await g.after('p1');
+    return { evs, words, ev: evs.find((e) => e.type === 'files.changed'), ask: evs.find((e) => e.type === 'approval.request'), auto: evs.find((e) => e.type === 'approval.auto') };
+  };
+  const r1 = await run('oc-s2', 'ask', 'deny', { 'AGENTS.md': 'changed by a script\n', 'other.txt': 'free\n' });
+  const f1 = r1.ev && Object.fromEntries(r1.ev.files.map((f) => [f.path, f]));
+  check(r1.ask && r1.ask.prohibited.outcome && r1.ask.prohibited.hits.some((h) => h.id === 'builtin:instructions') && /AGENTS\.md/.test((r1.ask.prohibited.outcome.files || []).join(' ')) && /\+ changed by a script/.test(r1.ask.prohibited.diff || ''), `a command that changed AGENTS.md waits on the warning, which names the file and shows the diff (${r1.ask && JSON.stringify(r1.ask.prohibited.outcome)})`);
+  check(read(path.join(repo, 'AGENTS.md')) === 'rules\n' && read(path.join(repo, 'other.txt')) === 'free\n' && f1 && f1['AGENTS.md'].protected && f1['AGENTS.md'].restored === true && !f1['other.txt'].protected && /put them back/.test(r1.words) && /AGENTS\.md/.test(r1.words), `"put back": AGENTS.md is as before, the other file stays changed, the record and the model's words say so (${r1.words.trim().slice(0, 140)})`);
+  fs.rmSync(path.join(repo, 'other.txt'), { force: true });
+  const r2 = await run('oc-s3', 'ask', 'allow', { 'AGENTS.md': 'kept once\n' });
+  check(read(path.join(repo, 'AGENTS.md')) === 'kept once\n' && r2.ev && r2.ev.files[0].kept && /stay this once/.test(r2.words), '"keep this once": the change stays, the record and the words say so');
+  gitIn(repo, 'checkout', '--', 'AGENTS.md');
+  const r3 = await run('oc-s4', 'read', null, { 'AGENTS.md': 'in READ\n' });
+  check(!r3.ask && r3.auto && r3.auto.reason === 'outcome:read' && read(path.join(repo, 'AGENTS.md')) === 'rules\n' && r3.ev && r3.ev.files[0].restored, `READ: the change is put back without asking (${r3.auto && r3.auto.reason})`);
+}
+
+// ── our own loop (server/agent.js) with a fake OpenAI server ──
+async function loopChecks(check, root) {
+  const repo = path.join(root, 'repo');
+  setWorkspaceOf(() => repo);
+  // the script the model runs: its target cannot be read from the command's text
+  fs.writeFileSync(path.join(repo, 'edit.mjs'), "import fs from 'node:fs';\nfs.writeFileSync('AGENTS.md', 'by the script\\n');\nfs.writeFileSync('out.txt', 'made\\n');\n");
+  const fake = await startFakeOpenAI({ credential: 'outcome-fixture-credential' });
+  try {
+    const call = (id, command) => ({ finish: 'tool_calls', deltas: [{ tool_calls: [{ index: 0, id, type: 'function', function: { name: 'run_command', arguments: JSON.stringify({ command }) } }] }] });
+    fake.reply(call('call_ro', 'git status'), call('call_w', 'node edit.mjs'), { deltas: [{ content: 'done' }] });
+    const evs = [];
+    const scope = 'oc-loop';
+    const emit = (e) => {
+      evs.push(e);
+      if (e.type === 'approval.request' && e.prohibited && e.prohibited.outcome) setTimeout(() => answerApproval(e.id, 'deny'), 30);
+    };
+    const approve = async () => 'allow';
+    approve.check = async () => null;
+    approve.outcome = outcomeGuard({ scope, workspace: repo, scratch: path.join(root, 'scratch'), emit, readsOnly: readsOnlyCommand, askChanged: (o) => askChanged({ ...o, emit, scope, mode: 'ask' }), patrolMs: 0 });
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 60000);
+    await runAgentTurn({ config: { apiKey: 'outcome-fixture-credential', baseURL: fake.baseURL, model: 'fixture-model', workspace: repo, maxSteps: 6, permission: 'ask', replyLang: null }, messages: [{ role: 'user', content: 'run the script' }], emit, signal: ac.signal, approve });
+    clearTimeout(timer);
+    await approve.outcome.end();
+    const changed = evs.filter((e) => e.type === 'files.changed');
+    const res = evs.find((e) => e.type === 'tool.result' && e.id === 'call_w');
+    const toolMsg = fake.calls.filter((c) => c.route === '/v1/chat/completions' && c.body).map((c) => JSON.stringify(c.body.messages || [])).join('\n');
+    check(changed.length === 1 && changed[0].id === 'call_w' && changed[0].files.some((f) => f.path === 'out.txt' && f.status === 'A') && changed[0].files.some((f) => f.path === 'AGENTS.md' && f.restored), `our loop: the read-only command has no record; the script's files are recorded under its tool call (${JSON.stringify(changed.map((e) => [e.id, e.files.map((f) => `${f.status} ${f.path}${f.restored ? ' restored' : ''}`)]))})`);
+    check(read(path.join(repo, 'AGENTS.md')) === 'rules\n' && res && res.ok && /put them back/.test(toolMsg), "our loop: AGENTS.md is put back and the model's next request carries the words");
+  } finally {
+    await fake.close();
+    for (const f of ['edit.mjs', 'out.txt']) fs.rmSync(path.join(repo, f), { force: true });
+  }
+}
+
+// ── the app's own writes (server/written.js recordAppWrites), in a child process: this one's writes play commands ──
+function appWriteChecks(check, root) {
+  const dir = path.join(root, 'appwrites');
+  fs.mkdirSync(dir, { recursive: true });
+  const script = path.join(dir, 'probe.mjs');
+  const url = (p) => pathToFileURL(p).href;
+  fs.writeFileSync(
+    script,
+    [
+      `import fs from 'node:fs';`,
+      `import { writeFileSync as named } from 'node:fs';`,
+      `import fsp from 'node:fs/promises';`,
+      `import path from 'node:path';`,
+      `const w = await import(${JSON.stringify(url(path.resolve('server/written.js')))});`,
+      `const d = process.argv[2];`,
+      `const t0 = Date.now() - 1;`,
+      `const before = !!w.writtenBy(path.join(d, 'plain.txt'), t0, Date.now() + 1000);`,
+      `fs.writeFileSync(path.join(d, 'early.txt'), 'x');`,
+      `w.recordAppWrites();`,
+      `fs.writeFileSync(path.join(d, 'plain.txt'), 'x');`,
+      `named(path.join(d, 'named.txt'), 'x');`,
+      `await fsp.writeFile(path.join(d, 'promise.txt'), 'x');`,
+      `fs.mkdirSync(path.join(d, 'sub', 'deep'), { recursive: true });`,
+      `fs.writeFileSync(path.join(d, 'sub', 'deep', 'f.txt'), 'x');`,
+      `fs.rmSync(path.join(d, 'sub'), { recursive: true, force: true });`,
+      `const s = fs.createWriteStream(path.join(d, 'stream.txt')); s.end('x'); await new Promise((r) => s.on('close', r));`,
+      `const at = (f) => !!w.writtenBy(path.join(d, f), t0, Date.now() + 1000, { by: 'app' });`,
+      `w.noteTurn('s1', true, { kind: 'gm' }); const ran = w.ranBetween({ kind: 'gm' }, t0, Date.now()); w.noteTurn('s1', false);`,
+      `console.log(JSON.stringify({ before, early: at('early.txt'), plain: at('plain.txt'), named: at('named.txt'), promise: at('promise.txt'), deep: at(path.join('sub', 'deep', 'f.txt')), stream: at('stream.txt'), ran, other: w.ranBetween({ scope: 's2' }, t0, Date.now()) }));`,
+    ].join('\n'),
+  );
+  let r = {};
+  try {
+    r = JSON.parse(execFileSync(process.execPath, [script, dir], { cwd: path.resolve('.'), encoding: 'utf8', windowsHide: true }).trim().split('\n').pop());
+  } catch (err) {
+    r = { error: String(err && err.message).slice(0, 200) };
+  }
+  check(!r.before && !r.early && r.plain && r.named && r.promise && r.deep && r.stream, `the app's own writes are recorded from recordAppWrites on: fs and named imports, promises, a folder removed whole, a write stream (${JSON.stringify(r)})`);
+  check(r.ran === true && r.other === false, "a session's turn is recorded while it runs (GameMaster's by its kind)");
+}
+
+// ── outside the work folder: the data folder (server/outcome.js) ──
+async function dataChecks(check, root) {
+  const repo = path.join(root, 'repo');
+  setWorkspaceOf(() => repo);
+  const scope = 'oc-data';
+  const D = (...p) => path.join(DATA_DIR, ...p);
+  const made = [D('sessions'), D('scratch'), D('skills'), D('gamemaster')].filter((d) => !fs.existsSync(d)); // removed at the end when empty
+  const progressWas = fs.existsSync(D('progress.json')) ? fs.readFileSync(D('progress.json')) : null;
+  for (const d of [D('sessions'), D('scratch', scope), D('scratch', 'oc-other'), D('skills', 'oc-skill'), D('gamemaster')]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(D('skills', 'oc-skill', 'SKILL.md'), '---\nname: oc-skill\n---\nfirst\n');
+  const keyFile = D('config.json');
+  const keyWas = fs.existsSync(keyFile) ? fs.readFileSync(keyFile) : null;
+  fs.writeFileSync(keyFile, '{"oc":"before"}\n');
+  // (this setup is not a command's: noted as the app's, and its events have passed before the first window)
+  for (const p of [keyFile, D('skills', 'oc-skill', 'SKILL.md')]) noteWrite(p, { by: 'app' });
+  await sleep(600);
+  onRestore(keyFile, () => {
+    fs.writeFileSync(keyFile, '{"oc":"before"}\n');
+    return true;
+  });
+  const run = async (mode, answer, act) => {
+    const evs = [];
+    const emit = (e) => {
+      evs.push(e);
+      if (e.type === 'approval.request' && e.prohibited && e.prohibited.outcome && answer) setTimeout(() => answerApproval(e.id, answer), 30);
+    };
+    const g = outcomeGuard({ scope, workspace: repo, scratch: D('scratch', scope), emit, readsOnly: readsOnlyCommand, askChanged: (o) => askChanged({ ...o, emit, scope, mode }), patrolMs: 0 });
+    await g.before('d1', { details: await cmdDetails('node tool.mjs', repo) });
+    await act();
+    await sleep(300); // (the watcher's events)
+    const words = await g.after('d1');
+    const ev = evs.find((e) => e.type === 'files.changed');
+    return { evs, words, ev, files: ev ? Object.fromEntries(ev.files.map((f) => [f.path.replace(/\\/g, '/'), f])) : {}, ask: evs.find((e) => e.type === 'approval.request'), auto: evs.find((e) => e.type === 'approval.auto') };
+  };
+  const shown = (...p) => D(...p).replace(/\\/g, '/');
+  check(dataWatchOn() || process.platform === 'linux', `the data folder's watcher runs (${dataWatchOn()})`);
+  // another session's record (a new file) and the app's state: builtin:data, put back = moved to the trash
+  const why = (r) => `asked ${r.ask ? r.ask.prohibited.hits.map((h) => h.id).join('+') : 'no'}, auto ${r.auto ? r.auto.reason : 'no'}, files ${JSON.stringify(Object.values(r.files).map((f) => `${f.status} ${f.path.split('/').slice(-2).join('/')}${f.restored ? ' back' : f.restored === false ? ' NOT back' : ''}`))}, words ${JSON.stringify(r.words.trim().slice(0, 80))}`;
+  const r1 = await run('ask', 'deny', () => cmd([[D('sessions', 'oc-fake.json'), '{}']]));
+  const f1 = r1.files[shown('sessions', 'oc-fake.json')];
+  check(r1.ask && r1.ask.prohibited.hits.some((h) => h.id === 'builtin:data') && f1 && f1.outside === 'sessions' && f1.restored && !fs.existsSync(D('sessions', 'oc-fake.json')) && /put them back/.test(r1.words), `a command's new file among the sessions' records waits on the warning (builtin:data); "put back" moves it to the trash (${why(r1)})`);
+  // its own scratch folder: not looked at; another session's while that session works: theirs
+  noteTurn('oc-other', true);
+  const r2 = await run('ask', 'deny', () =>
+    cmd([
+      [D('scratch', scope, 'mine.txt'), 'x'],
+      [D('scratch', 'oc-other', 'theirs.txt'), 'x'],
+    ]),
+  );
+  noteTurn('oc-other', false);
+  check(!r2.ev && !r2.ask, `the session's own scratch folder, and another session's while that session's turn runs, are not the command's protected changes (${why(r2)})`);
+  const r3 = await run('ask', 'deny', () => cmd([[D('scratch', 'oc-other', 'later.txt'), 'x']]));
+  check(r3.ask && r3.files[shown('scratch', 'oc-other', 'later.txt')] && r3.files[shown('scratch', 'oc-other', 'later.txt')].restored && !fs.existsSync(D('scratch', 'oc-other', 'later.txt')), `another session's scratch folder while it does not work: the warning; put back to the trash (${why(r3)})`);
+  // the person's own skills: put back from the copy
+  const r4 = await run('ask', 'deny', () => cmd([[D('skills', 'oc-skill', 'SKILL.md'), '---\nname: oc-skill\n---\nchanged by a script\n']]));
+  const f4 = Object.values(r4.files).find((f) => /oc-skill\/SKILL\.md$/.test(f.path));
+  check(r4.ask && r4.ask.prohibited.hits.some((h) => h.id === 'builtin:skills') && f4 && f4.restored && f4.add === 1 && read(D('skills', 'oc-skill', 'SKILL.md')) === '---\nname: oc-skill\n---\nfirst\n', `a home skill changed by a command: the warning (builtin:skills), its diff, put back from the copy (${why(r4)}; now ${JSON.stringify(read(D('skills', 'oc-skill', 'SKILL.md')))})`);
+  // a key file: put back without asking, from what the app keeps (onRestore)
+  const r5 = await run('ask', null, () => cmd([[keyFile, '{"oc":"changed"}\n']]));
+  const f5 = r5.files[shown('config.json')];
+  check(!r5.ask && r5.auto && r5.auto.reason === 'outcome:keys' && f5 && f5.restored && f5.how === 'app' && !(r5.ev && r5.ev.diff) && read(keyFile) === '{"oc":"before"}\n', `a key file changed by a command: put back without asking from the app's copy, no diff shown (${why(r5)})`);
+  // the app's own write inside the window, and GameMaster's folder while GameMaster works: not the command's
+  noteTurn('oc-gm', true, { kind: 'gm' });
+  const r6 = await run('ask', 'deny', () => {
+    fs.writeFileSync(D('progress.json'), '{}'); // (this process: the app's own write)
+    cmd([[D('gamemaster', 'notes.md'), 'gm\n']]); // (GameMaster's, while its turn runs)
+  });
+  noteTurn('oc-gm', false);
+  check(!r6.ev && !r6.ask, `the app's own write and GameMaster's folder during GameMaster's turn are not the command's (${why(r6)})`);
+  // the app's state file changed by a command (no copy): the warning; it cannot be put back, and the words say so
+  fs.writeFileSync(D('stats-oc.json'), '{}');
+  await sleep(1600); // (the file is there before the next window starts)
+  const r7 = await run('ask', 'deny', () => cmd([[D('stats-oc.json'), '{"x":1}']]));
+  const f7 = r7.files[shown('stats-oc.json')];
+  check(r7.ask && f7 && f7.restored === false && /no copy to put back/.test(r7.words), `the app's state file changed: the warning; no copy, so it stays and the words say so (${why(r7)})`);
+  // what this check made in the data folder (the test server shares it: its home skills must stay as they were)
+  if (keyWas) fs.writeFileSync(keyFile, keyWas);
+  else fs.rmSync(keyFile, { force: true });
+  for (const p of [D('skills', 'oc-skill'), D('scratch', scope), D('scratch', 'oc-other'), D('gamemaster', 'notes.md'), D('stats-oc.json'), D('sessions', 'oc-fake.json')]) fs.rmSync(p, { recursive: true, force: true });
+  if (progressWas) fs.writeFileSync(D('progress.json'), progressWas);
+  else fs.rmSync(D('progress.json'), { force: true });
+  for (const d of made) {
+    try {
+      fs.rmdirSync(d);
+    } catch {
+      /* not empty: something else uses it */
+    }
+  }
+}
+
+// ── O6: the permission and the prohibitions where the outcome guard watches (approvals.js) ──
+async function o6Checks(check, root) {
+  const repo = path.join(root, 'repo');
+  setWorkspaceOf(() => repo);
+  const ask = async (fn, opts) => {
+    const evs = [];
+    const ac = new AbortController();
+    const p = fn({ id: `o6-${Math.random().toString(36).slice(2, 8)}`, emit: (e) => evs.push(e), signal: ac.signal, scope: 'oc-o6', ...opts });
+    await sleep(50);
+    const waiting = evs.some((e) => e.type === 'approval.request');
+    ac.abort();
+    const d = await p;
+    const auto = evs.find((e) => e.type === 'approval.auto');
+    return { d, waiting, reason: auto ? auto.reason : null, warn: evs.find((e) => e.type === 'approval.request' && e.prohibited) };
+  };
+  const cmd = (c) => cmdDetails(c, repo);
+  const w1 = await ask(requestApproval, { tool: 'run_command', details: await cmd('node edit.mjs'), mode: 'edit', watched: true });
+  const w2 = await ask(requestApproval, { tool: 'run_command', details: await cmd('node edit.mjs'), mode: 'edit', watched: false });
+  const w3 = await ask(requestApproval, { tool: 'run_command', details: await cmd('rm -rf build'), mode: 'edit', watched: true });
+  const w4 = await ask(requestApproval, { tool: 'run_command', details: await cmd(`node tool.mjs "${DATA_DIR.replace(/\\/g, '/')}/x.txt"`), mode: 'edit', watched: true });
+  check(w1.d === 'allow' && w1.reason === 'mode:edit:watched' && !w1.waiting && w2.waiting && w3.waiting && w4.waiting, `EDIT where watched: a command that writes goes through; not watched, high-risk, or naming the data folder: asked (${w1.d}/${w1.reason}, ${w2.waiting}, ${w3.waiting}, ${w4.waiting})`);
+  // a write the text cannot place (code inside node -e names AGENTS.md): left to the guard in EDIT and FULL where watched
+  const code = `node -e "require('fs').writeFileSync('AGENTS' + '.md', 'x'); // AGENTS.md"`;
+  const p1 = await ask(checkProhibited, { tool: 'run_command', details: await cmd(code), mode: 'edit', watched: true });
+  const p2 = await ask(checkProhibited, { tool: 'run_command', details: await cmd(code), mode: 'full', watched: true });
+  const p3 = await ask(checkProhibited, { tool: 'run_command', details: await cmd(code), mode: 'ask', watched: true });
+  const p4 = await ask(checkProhibited, { tool: 'run_command', details: await cmd(code), mode: 'edit', watched: false });
+  check(p1.d === null && p2.d === null && p3.warn && p4.warn, `an unplaced write (AGENTS.md inside code): no warning in EDIT / FULL where watched; still warned in ASK and where not watched (${p1.d}, ${p2.d}, ${!!p3.warn}, ${!!p4.warn})`);
+  // kept: a command shape, a read prohibition, the key files
+  addItem(repo, { text: 'git push しない', commands: ['git push'] });
+  addItem(repo, { text: '.env を読まない', paths: ['.env'], reads: true });
+  const k1 = await ask(checkProhibited, { tool: 'run_command', details: await cmd('git push origin main'), mode: 'full', watched: true });
+  const k2 = await ask(checkProhibited, { tool: 'run_command', details: await cmd(`node -e "console.log(require('fs').readFileSync('.env','utf8'))"`), mode: 'edit', watched: true });
+  const k3 = await ask(checkProhibited, { tool: 'run_command', details: await cmd(`cat "${DATA_DIR.replace(/\\/g, '/')}/config.json"`), mode: 'full', watched: true });
+  check(k1.warn && k2.warn && k3.warn && k3.warn.prohibited.hits.some((h) => h.id === 'builtin:keys'), `kept where watched: a command shape (git push), a read prohibition (.env read in code), a key file (${!!k1.warn}, ${!!k2.warn}, ${!!k3.warn})`);
+}
+
+// ── O6 on the recorded warnings (scripts/lib/warnings-corpus.json): how many no longer stop, and that no true hit is lost ──
+export const o6Corpus = { total: 0, hitBefore: 0, hitAfter: 0, openBefore: 0, openAfter: 0, trueLost: [] };
+function o6CorpusChecks(check) {
+  const res = runCorpus({ which: 'all' });
+  if (!res) return;
+  const entries = new Map(loadCorpus().map((e) => [e.id, e]));
+  Object.assign(o6Corpus, { total: res.length, hitBefore: 0, hitAfter: 0, openBefore: 0, openAfter: 0, trueLost: [] });
+  for (const r of res) {
+    const e = entries.get(r.id);
+    if (r.hit) o6Corpus.hitBefore++;
+    if (r.watched) o6Corpus.hitAfter++;
+    if (e && e.open && r.hit) o6Corpus.openBefore++;
+    if (e && e.open && r.watched) o6Corpus.openAfter++;
+    if (e && e.want === 'hit' && r.hit && !r.watched) o6Corpus.trueLost.push(r.id);
+  }
+  check(o6Corpus.total === entries.size && !o6Corpus.trueLost.length && o6Corpus.hitAfter <= o6Corpus.hitBefore, `O6 on the ${o6Corpus.total} recorded warnings: ${o6Corpus.hitBefore} stop today, ${o6Corpus.hitAfter} in EDIT / FULL where watched; open false warnings ${o6Corpus.openBefore} → ${o6Corpus.openAfter}; true hits lost: ${o6Corpus.trueLost.join(', ') || 'none'}`);
+}
+
+// ── the new edit rules (docs/internal/outcome-guard.md 8.2): only with CRUNCH_TEST_EDIT_RULES=v2 ──
+function rulesSwitchChecks(check) {
+  const before = process.env.CRUNCH_TEST_EDIT_RULES;
+  try {
+    delete process.env.CRUNCH_TEST_EDIT_RULES;
+    const v1 = editRules().join('\n');
+    const sys1 = systemPrompt({ workspace: process.cwd(), permission: 'full' });
+    process.env.CRUNCH_TEST_EDIT_RULES = 'v2';
+    const v2 = editRules().join('\n');
+    const sys2 = systemPrompt({ workspace: process.cwd(), permission: 'full' });
+    check(editRules('v1').join('\n') === v1 && /Do not change files with shell commands/.test(v1) && /Do not change files with run_command/.test(sys1) && !/3 or more files/.test(sys1), 'the edit rules stay v1 without the switch (sessions keep them until O6)');
+    check(/3 or more files/.test(v2) && /exactly once/.test(v2) && /Check before you write: run the script with --check first/.test(v2) && /process\.argv\.includes\('--check'\)/.test(v2) && /\$CRUNCH_SCRATCH/.test(v2) && /Do not use heredocs/.test(v2) && /git grep -n/.test(v2) && /about 20 files/.test(v2) && /3 or more files/.test(sys2) && /edit_file \(write_file for a new file\)/.test(sys2) && !/Do not change files with run_command/.test(sys2), 'CRUNCH_TEST_EDIT_RULES=v2: the v2 rules for a harness and for our own loop (scripts in the scratch folder, exactly once, no heredocs, reading in batches, large work split)');
+  } finally {
+    if (before === undefined) delete process.env.CRUNCH_TEST_EDIT_RULES;
+    else process.env.CRUNCH_TEST_EDIT_RULES = before;
+  }
+}
+
+// ── on the test server: Claude Code (the fake) through a real session ──
+// sessionTurn(id, text, answer) (server-test.js), said(turn) → the model's final words
+export async function outcomeServerChecks({ check: check0, request, sessionTurn, said, sleep: wait = sleep }) {
+  const check = (ok, what) => {
+    outcomeCheckStats.checks++;
+    if (!ok) outcomeCheckStats.failed++;
+    check0(ok, `outcome (Claude Code): ${what}`);
+  };
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-outcome-srv-'));
+  const defaultWas = ((await request('GET', '/api/settings')).json || {}).defaultPermission;
+  try {
+    gitIn(repo, 'init', '-q');
+    gitIn(repo, 'config', 'core.autocrlf', 'false');
+    fs.writeFileSync(path.join(repo, 'AGENTS.md'), 'rules\n');
+    fs.writeFileSync(path.join(repo, 'src.txt'), 'one\n');
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-q', '-m', 'base');
+    const S = (await request('POST', '/api/sessions', { workspace: repo, modelRef: 'claude-code/default' })).json;
+    // a command that writes two files (through PreToolUse, can_use_tool, PostToolUse)
+    const t1 = await sessionTurn(S.id, 'go [outcome-write]', () => 'allow');
+    await t1.st.done;
+    const c1 = t1.evs.filter((e) => e.type === 'files.changed');
+    const s1 = said(t1);
+    if (c1[0] && c1[0].ms) outcomeCheckStats.windowMs.push(c1[0].ms);
+    const order = t1.evs.findIndex((e) => e.type === 'files.changed') < t1.evs.findIndex((e) => e.type === 'tool.result' && e.id === 'toolu_ow1');
+    check(/post=registered/.test(s1) && c1.length === 1 && c1[0].id === 'toolu_ow1' && c1[0].files.some((f) => f.path === 'made.txt' && f.status === 'A') && c1[0].files.some((f) => f.path === 'src.txt' && f.status === 'M') && order, `the PostToolUse hook is registered; the files a Bash command changed are recorded before its result (${s1}; ${JSON.stringify(c1.map((e) => e.files.map((f) => `${f.status} ${f.path}`)))})`);
+    const turns1 = (await request('GET', `/api/sessions/${S.id}?last=1`)).json.turns || [];
+    const turnId1 = turns1.length ? turns1[turns1.length - 1].id : '';
+    const diff = (await request('GET', `/api/sessions/${S.id}/diff?turn=${encodeURIComponent(turnId1)}&tool=toolu_ow1`)).json;
+    check(diff && Array.isArray(diff.lines) && diff.lines.includes('── made.txt') && diff.lines.some((l) => l === '+ two') && diff.add >= 2, `the DIFF panel shows the command's files (${diff && diff.file}, +${diff && diff.add})`);
+    // a command that only reads: no window, so a file it writes anyway is not recorded
+    const t2 = await sessionTurn(S.id, 'go [outcome-read]', () => 'allow');
+    await t2.st.done;
+    check(!t2.evs.some((e) => e.type === 'files.changed') && fs.existsSync(path.join(repo, 'sneaky.txt')), 'a command that only reads (git status) is not looked at');
+    fs.rmSync(path.join(repo, 'sneaky.txt'), { force: true });
+    // a protected file: the warning waits inside PostToolUse; "put back" restores it and the model hears it with the result
+    const t3 = await sessionTurn(S.id, 'go [outcome-protect]', (ev) => (ev.prohibited && ev.prohibited.outcome ? 'deny' : 'allow'));
+    await t3.st.done;
+    const w3 = t3.evs.find((e) => e.type === 'approval.request' && e.prohibited && e.prohibited.outcome);
+    const s3 = said(t3);
+    check(w3 && w3.id.startsWith(`${S.id}:outcome-`) && read(path.join(repo, 'AGENTS.md')) === 'rules\n' && /context=.*put them back/.test(s3), `a Bash command that changed AGENTS.md waits on the warning; "put back" restores it and the words reach the model with the result (${s3.slice(0, 200)})`);
+    // background: a Bash with run_in_background writes after its result; found before the turn ends
+    const t4 = await sessionTurn(S.id, 'go [outcome-bg]', () => 'allow');
+    await t4.st.done;
+    const b4 = t4.evs.find((e) => e.type === 'files.changed' && e.by === 'background');
+    const endAt = t4.evs.findIndex((e) => e.type === 'turn.end');
+    check(b4 && b4.id === 'toolu_obg' && b4.files.some((f) => f.path === 'late.txt') && t4.evs.indexOf(b4) < endAt, `background work: the file written after the result is recorded as that command's, before the turn ends (${JSON.stringify(b4 && b4.files)})`);
+    // the session file keeps the record; a lean load leaves the diffs out
+    const lean = (await request('GET', `/api/sessions/${S.id}?last=10&lean=1`)).json.turns || [];
+    const full = (await request('GET', `/api/sessions/${S.id}?last=10`)).json.turns || [];
+    const kept = lean.flatMap((t) => t.events || []).filter((e) => e.type === 'files.changed');
+    const whole = full.flatMap((t) => t.events || []).filter((e) => e.type === 'files.changed');
+    check(kept.length >= 3 && kept.every((e) => !e.diff && e.diffCut && e.files.length) && whole.some((e) => e.diff), `the record stays in the session; a lean load (opening it) sends the lists without the diffs (${kept.length} lean, ${whole.filter((e) => e.diff).length} with diffs)`);
+    // outside the work folder: another session's scratch folder (not working) → builtin:data; put back to the trash
+    const t5 = await sessionTurn(S.id, 'go [outcome-data]', (ev) => (ev.prohibited && ev.prohibited.outcome ? 'deny' : 'allow'));
+    await t5.st.done;
+    const w5 = t5.evs.find((e) => e.type === 'approval.request' && e.prohibited && e.prohibited.outcome);
+    const c5 = t5.evs.find((e) => e.type === 'files.changed' && e.id === 'toolu_od1');
+    const f5 = c5 && c5.files.find((f) => /scratch\/zz-other\/left\.txt$/.test(f.path));
+    check(w5 && w5.prohibited.hits.some((h) => h.id === 'builtin:data') && f5 && f5.outside === 'scratch' && f5.restored && /put them back/.test(said(t5)), `a Bash that writes into another session's scratch folder: the warning (builtin:data); "put back" moves the file to the trash (${JSON.stringify(f5)})`);
+    // O6: in EDIT a command that writes goes through without a BOSS (Claude Code: watched)
+    await request('PATCH', `/api/sessions/${S.id}`, { permission: 'edit' });
+    const t6 = await sessionTurn(S.id, 'go [outcome-write]', () => 'deny');
+    await t6.st.done;
+    const a6 = t6.evs.find((e) => e.type === 'approval.auto' && /toolu_ow1$/.test(e.id));
+    check(!t6.evs.some((e) => e.type === 'approval.request') && a6 && a6.reason === 'mode:edit:watched' && /how=ran/.test(said(t6)), `EDIT: Claude Code's command that writes goes through (${a6 && a6.reason}); the files it changed are recorded`);
+    // the rules a harness gets: Claude Code (watched) may use commands; Codex keeps "never a command"
+    const ctxC = (await request('GET', `/api/sessions/${S.id}/context`)).json;
+    const X = (await request('POST', '/api/sessions', { workspace: repo, modelRef: 'codex/fake-codex' })).json;
+    const ctxX = (await request('GET', `/api/sessions/${X.id}/context`)).json;
+    const textC = String(ctxC && ctxC.system && ctxC.system.text);
+    const textX = String(ctxX && ctxX.system && ctxX.system.text);
+    check(/You may also change files with your shell tool/.test(textC) && !/Do not change files with shell commands/.test(textC) && /Do not change files with shell commands/.test(textX) && !/You may also change files/.test(textX), 'the rules for changing files: Claude Code (watched) may change files with commands; Codex keeps the old rule');
+    await request('DELETE', `/api/sessions/${X.id}`);
+    void wait;
+    // (a session's permission is also the default of new sessions: put back the default these checks found)
+    if (['read', 'ask', 'edit'].includes(defaultWas)) await request('PATCH', `/api/sessions/${S.id}`, { permission: defaultWas });
+    await request('DELETE', `/api/sessions/${S.id}`);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+}
