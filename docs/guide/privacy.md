@@ -29,6 +29,7 @@ Crunch Code が外と通信する先、手元（データフォルダ）に残�
 | [新しい版の確認](#新しい版の確認crunchcodeapp) | 起動の 1 分後と、そのあと 24 時間ごと（サーバーが 1 回） | `latest.json` の要求だけ | OPTIONS → DATA で OFF、`CRUNCH_UPDATE_CHECK=off` |
 | [Web Push](#web-pushスマホへの通知) | オンにした端末へ知らせるとき | 暗号化した通知の文 | 「スマホに通知」をオフ |
 | [Tailscale](#tailscale) | `npm run tailnet` で起動したとき | この PC の Tailscale への問い合わせ | `npm start` で起動する |
+| [CrunchServer](#crunchserver) | パートナーを足し、そのパートナーのセッションでターンを送ったとき | パートナーが取りに来た頼み（会話・道具の一覧・道具の結果・添付）。Crunch Code からは送りに行かない | パートナーを足さない・外す、OPTIONS → MODELS で off |
 | [装備（MCP サーバー）](#装備mcp-サーバー) | AI が装備のツールを使うとき、「確かめる」 | AI の頼んだ内容、入れた値 | 装備しない・消す |
 | [AI が動かすコマンド](#ai-が動かすコマンドとツール) | 許可したコマンド・ツール | そのコマンドによる | 許可モード、禁則事項 |
 | [画面（ブラウザ）](#画面ブラウザが読む外のもの) | 音声入力、通知の登録、リンクを押したとき。ページを開くだけでは通信しない | 音声、ブラウザのふつうの要求 | 下を見る |
@@ -130,6 +131,15 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 - 止め方: `npm start` で起動する（`127.0.0.1` だけで待つ）。
 - LAN に開いたとき（`HOST=0.0.0.0`）は、この PC と Tailscale 以外の端末は、トークンでサインインしないと何も使えない（[LAN から使う](start.md#lan-から使うサインイン)）。Crunch Code はトークンをどこにも送らない。QR コードの URL ではトークンを `#` のうしろに入れるので、サーバーにも送られない。
 
+### CrunchServer
+
+外の AI パートナーをモデルにしたとき（[CrunchServer](crunch-server.md)、`server/crunch-server/`）。パートナーを 1 つも足していなければ、何もしない。
+
+- Crunch Code からは送りに行かない。パートナーが Tailscale を通って、頼みを取りに来る（入口は Tailscale の中だけ。LAN とインターネットには開かない）。
+- パートナーが受け取るもの: そのパートナーのセッションの会話の全部（system の文。作業フォルダのパス・禁止事項・AGENTS.md の中身を含む）、道具の一覧、道具の結果、添付（画像は「画像を受け取る」が on のときだけ）。API のモデルに送る中身と同じ。その先の扱いは、パートナーのサービスの決まりによる。
+- この PC の `tailscale` に、`status`・`serve`（名前の口を `:8443` に開く・閉じる）・`ip`・`whois`（パートナーの端末の名前）を頼む。
+- 止め方: パートナーを外す、OPTIONS → MODELS の CrunchServer を off にする（入口はすぐ閉じる）。
+
 ### 装備（MCP サーバー）
 
 `server/equipments/`。あなたが入れたものだけが動く。
@@ -144,7 +154,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 
 - AI が動かすコマンド（`run_command`、各ハーネスの Bash など）が通信することがある（例: `npm install`、`curl`）。Web を読むツール（Claude Code の WebFetch・WebSearch など）も同じ。スキルのスクリプトも、AI がコマンドとして動かす。
 - 止め方: 許可モード（読むだけ・毎回聞く）で、動かす前に BOSS で確かめる。禁則事項で止める。Crunch Code 自身は、スキルのために通信しない。
-- データフォルダの鍵のファイル（`config.json`・`push.json`・`equipments/*/env.json`・`run/`・`browser-profiles/`・`signin.json`・`page-pass.json`）は、組み込みの禁則事項で守る。どのモードでも、AI が読む・書く・写す・消す前に警告の画面で止める。ただし Codex・Grok Build・Gemini CLI は、読むだけの操作（Codex の `cat` などの読むだけのコマンドも）を Crunch Code に聞かずに動かすので、**このハーネスでは読むのを止められない**（書き込みと、Crunch Code に聞いてくるコマンドは止める）。詳しくは [許可と承認](approvals.md)。
+- データフォルダの鍵のファイル（`config.json`・`push.json`・`equipments/*/env.json`・`run/`・`browser-profiles/`・`signin.json`・`page-pass.json`・`crunch-server.json`）は、組み込みの禁則事項で守る。どのモードでも、AI が読む・書く・写す・消す前に警告の画面で止める。ただし Codex・Grok Build・Gemini CLI は、読むだけの操作（Codex の `cat` などの読むだけのコマンドも）を Crunch Code に聞かずに動かすので、**このハーネスでは読むのを止められない**（書き込みと、Crunch Code に聞いてくるコマンドは止める）。詳しくは [許可と承認](approvals.md)。
 - AI が動かすコマンドは、サーバーの API を直接呼んでも、BOSS などに答えたり設定を変えたりできない。変更は、Crunch Code の画面が持つ通行証があるときだけ受け付ける（[許可と承認](approvals.md) の「答えは Crunch Code の画面からだけ」）。
 
 ### 画面（ブラウザ）が読む外のもの
@@ -180,6 +190,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 | `run/` | Claude Code のターンに渡す装備の設定（入れた値を含む、0600）と、長いときの system prompt に足す文（GameMaster の規則など、0600）。ターンが終わると消す |
 | `signin.json` | LAN のサインインのトークン（0600）。LAN から初めてサインインが要ったとき、または OPTIONS → DATA で見たときに作る。AI は読めない |
 | `page-pass.json` | 画面の通行証の元になる秘密の値（0600）。画面が初めて通行証を受け取るときに作る。AI は読めない |
+| `crunch-server.json` | CrunchServer のパートナーの登録と、合言葉のハッシュ（合言葉そのものは残さない。0600）。パートナーを足したときに作る。AI は読めない |
 | `forge/` | 作った装備のコードと設計 |
 | `tool-images/` | ツールが AI に返した画像の写し（LOG 用。新しい 400 枚・300 MB まで） |
 | `skills/`、`skill-links/` | 自分だけのスキル、ターンごとのスキルへのリンク（ターンが終わると外す） |

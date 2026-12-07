@@ -16,6 +16,7 @@ Two things come first in its design: time spent waiting should not feel like wai
 - [start.md](start.md): starting it, using it from a phone (Tailscale), using it over your LAN (sign-in), phone notifications (Web Push), the list of environment variables
 - [play.md](play.md): how to play (typing, sending, keys), sending instructions while the AI works (QUEUE, TELL NOW, ASK)
 - [sessions.md](sessions.md): new sessions, OPTIONS → MODELS, linked harnesses (and USAGE), what the AI reads, sessions, OPTIONS, screen language, input, making characters, images in the LOG, links in the LOG, code blocks in the LOG (COPY), quotes in the LOG (COPY), maths in the LOG
+- [crunch-server.md](crunch-server.md): CrunchServer (outside AI partners as models), the doors (inside Tailscale only), tokens, the device pin, the partner's side (HTTP, MCP)
 - [gamemaster.md](gamemaster.md): GameMaster (a session that creates, instructs and watches other sessions), notices, what it cannot do
 - [approvals.md](approvals.md): permission modes, approvals (BOSS ENCOUNTER, what ALWAYS covers, cards from other sessions, scratch folders), rules and prohibitions
 - [party.md](party.md): the orchestrator (PARTY / RAID), the desk, the kernel, Swarm

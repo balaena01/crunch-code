@@ -116,7 +116,7 @@ GameMaster は、ユーザーの全部のフォルダで働く。フォルダの
 |---|---|---|
 | `builtin:prohibitions` | 禁則事項のファイルを書き換えない | そのリポジトリの `.crunch-code/prohibitions.json`（移す前の `.crunch/prohibitions.json` も） |
 | `builtin:instructions` | AGENTS.md・CLAUDE.md を書き換えない | 名前が `AGENTS.md`・`CLAUDE.md` のファイル（どのフォルダでも。大文字・小文字は見ない） |
-| `builtin:keys` | アプリの鍵のファイルを、読まない・書かない・写さない・消さない | データフォルダ（`~/.crunch-code`。テスト用のサーバーでは、そのサーバーのデータフォルダと `~/.crunch-code` の両方）の `config.json`（モデルの API キー）・`push.json`（Web Push の秘密鍵）・`equipments/*/env.json`（装備のトークン）・`run/`（Claude Code のターンに渡す装備の設定。トークンを含む）・`browser-profiles/`（画面のテストのブラウザのログイン）・`signin.json`（LAN のサインインのトークン）・`page-pass.json`（画面の通行証の元）。読むことにも当たる |
+| `builtin:keys` | アプリの鍵のファイルを、読まない・書かない・写さない・消さない | データフォルダ（`~/.crunch-code`。テスト用のサーバーでは、そのサーバーのデータフォルダと `~/.crunch-code` の両方）の `config.json`（モデルの API キー）・`push.json`（Web Push の秘密鍵）・`equipments/*/env.json`（装備のトークン）・`run/`（Claude Code のターンに渡す装備の設定。トークンを含む）・`browser-profiles/`（画面のテストのブラウザのログイン）・`signin.json`（LAN のサインインのトークン）・`page-pass.json`（画面の通行証の元）・`crunch-server.json`（CrunchServer のパートナーの合言葉のハッシュ）。読むことにも当たる |
 | `builtin:skills` | ホームのスキルを書き換えない・消さない・名前を変えない | データフォルダの `skills/`・`skill-links/`（`server/skills/guard.js`）。読むこととスクリプトを動かすことには当たらない |
 | `builtin:gamemaster` | GameMaster のフォルダを書き換えない・消さない・名前を変えない（GameMaster のほかのセッション） | データフォルダの `gamemaster/`（メモと `instructions.md`）、そのフォルダ自身、データフォルダ自身（消す・動かすとフォルダも一緒に動くため）。テスト用のサーバーでは、`~/.crunch-code/gamemaster/` も（`server/gm/folder-guard.js`）。読むことには当たらない |
 

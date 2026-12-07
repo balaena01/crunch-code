@@ -13,6 +13,7 @@ import { savePointList } from './savepoint.js';
 import { updateUi } from './update.js';
 import { loadSponsors, SPONSORS_URL } from './sponsors.js';
 import { fmtBytes } from './storage-bar.js';
+import { crunchServerSection } from './crunch-server.js';
 
 export const KEYMAP = [
   [t('opt.keys.group.input'), [['Enter', t('opt.keys.enter')], ['Ctrl+Enter', t('opt.keys.ctrlEnter')], ['Esc', t('opt.keys.esc')], ['Alt+V', t('opt.keys.altV')]]],
@@ -556,6 +557,11 @@ export class OptionsMenu {
     add.appendChild(custom);
     this.body.appendChild(add);
     this.note(t('opt.models.keyNote', { dir: s.dataDir.replace(/[&<>]/g, '') }));
+    // CrunchServer: outside AI partners as models (web/js/crunch-server.js)
+    this.body.appendChild(el('div', 'opt-sub', t('opt.cs.title')));
+    const csBox = el('div', 'cs-box');
+    this.body.appendChild(csBox);
+    crunchServerSection(this, csBox);
     if (editing) {
       const card = this.body.querySelector('.pv.editing');
       if (card) card.scrollIntoView({ block: 'nearest' });

@@ -31,7 +31,8 @@ import { rulesUnitChecks, rulesServerChecks } from './lib/rules-checks.mjs';
 import { suggestUnitChecks, suggestServerChecks } from './lib/rules-suggest-checks.mjs';
 import { backstageUnitChecks, backstageServerChecks } from './lib/backstage-checks.mjs';
 import { crunchUnitChecks, crunchServerChecks } from './lib/crunch-checks.mjs';
-import { acpAgentsUnitChecks, acpAgentsServerChecks } from './lib/acp-agents-checks.mjs';
+import { crunchServerUnitChecks, crunchServerServerChecks } from './lib/crunch-server-checks.mjs';
+import { acpAgentsUnitChecks, acpAgentsServerChecks, acpOpenErrorChecks } from './lib/acp-agents-checks.mjs';
 import { backdropUnitChecks } from './lib/backdrop-checks.mjs';
 import { fakeAcpAgents } from './lib/testserver.mjs';
 import { skillsUnitChecks, skillsServerChecks } from './lib/skills-checks.mjs';
@@ -563,6 +564,8 @@ if (!record) await suggestUnitChecks({ check });
 if (!record) await backstageUnitChecks({ check, sleep });
 // CRUNCH: our own loop makes a long conversation shorter (scripts/lib/crunch-checks.mjs)
 if (!record) await crunchUnitChecks({ check, tmp });
+// CrunchServer: outside AI partners as models, their mailbox and our loop with it (scripts/lib/crunch-server-checks.mjs)
+if (!record) await crunchServerUnitChecks({ check, tmp });
 // the trial ACP agents: Antigravity, OpenCode … through the fake ACP CLI (scripts/lib/acp-agents-checks.mjs)
 if (!record) await acpAgentsUnitChecks({ check });
 // the background taken out of drawn character pictures, and the drawing words per backend (scripts/lib/backdrop-checks.mjs)
@@ -2441,6 +2444,7 @@ await backstageServerChecks({ check, request, sse, sleep, tmp });
 await crunchServerChecks({ check, request, sessionTurn, sleep, tmp, dataDir });
 // ── 7h3. the trial ACP agents (scripts/lib/acp-agents-checks.mjs) ──
 await acpAgentsServerChecks({ check, request, sessionTurn, sleep, tmp });
+await acpOpenErrorChecks({ check, request, sessionTurn, tmp });
 // ── 7h4. Antigravity's pictures in the LOG: only its own conversations' folders (scripts/lib/media-checks.mjs) ──
 await antigravityMediaChecks({ check, request, rawGet, sessionTurn, tmp, brain: fakeAcpAgents(path.join(ROOT, 'scripts', 'fixtures')).CRUNCH_ANTIGRAVITY_BRAIN });
 // ── 7i. the skills from every harness, and GUILD → SKILLS (scripts/lib/skills-checks.mjs) ──
@@ -2770,6 +2774,8 @@ await gmRestartChecks(gmId, { check, request });
 await restartChecks({ check, root: ROOT });
 // a new version of Crunch Code, on test servers of its own and a fake latest.json (scripts/lib/update-checks.mjs)
 await updateChecks({ check, root: ROOT });
+// CrunchServer with a test server of its own and the fake partner (scripts/fixtures/fake-partner.mjs)
+await crunchServerServerChecks({ check, root: ROOT, tmp });
 // the storage: its rules in a temp folder of its own, and its API on this server (scripts/lib/storage-checks.mjs)
 await storageUnitChecks({ check });
 await storageServerChecks({ check, request, dataDir });

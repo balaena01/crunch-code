@@ -5,7 +5,8 @@
 ```
 server/
   index.js    HTTPサーバー、静的配信、API のルーティング、リクエストの検査（オリジン / Host）
-  routes/     API の道（Issue #8 で index.js から移した）: app.js（appRoute: config・update・server・harnesses・USAGE・models・settings・workspaces・AGENTS.md・fs。pageRoute: events・diagnostics・battle・progress・casino）、sessions.js（/api/sessions/:id/…）、gm.js、orch.js、equip.js、characters.js、push.js、swarm.js（Swarm の見本）、savepoints.js。index.js の route() が上から順に呼び、要る値は deps で渡す。どの道にも合わなければ NEXT（next.js）を返し、route() は次の道へ進む
+  routes/     API の道（Issue #8 で index.js から移した）: app.js（appRoute: config・update・server・harnesses・USAGE・models・settings・workspaces・AGENTS.md・fs。pageRoute: events・diagnostics・battle・progress・casino）、sessions.js（/api/sessions/:id/…）、gm.js、orch.js、equip.js、characters.js、push.js、swarm.js（Swarm の見本）、savepoints.js、crunch-server.js（CrunchServer の画面の道）。index.js の route() が上から順に呼び、要る値は deps で渡す。どの道にも合わなければ NEXT（next.js）を返し、route() は次の道へ進む
+  crunch-server/ CrunchServer（外の AI パートナーをモデルにする）: registry.js（パートナーと合言葉のハッシュ）、relay.js（受け箱）、api.js（パートナーの道 /v1）、mcp.js（同じことの MCP の道具）、listen.js（Tailscale の中だけの入口）、host.js（まとめ役）、files.js（LOG に渡すファイル）。下の「CrunchServer」の節
   tailnet.js  Tailscale から来たものは、この PC の持ち主のアカウントだけ通す（tailscale serve の見出し、または tailscale whois）
   signin.js   LAN のサインイン（Issue #3）: whereFrom(req) が local（127.0.0.1 で、ほかのアドレスの転送でない）・tailnet・lan に分ける。lan は Cookie（トークンから作った値、HttpOnly・SameSite=Strict）がないと、ページはサインインの画面、API と SSE は 401（`signin: true`）。トークンは DATA_DIR/signin.json（0600、keyfiles.js の鍵のファイル）。POST /api/signin（5 回まちがえると待つ、倍ずつ 5 分まで）、/api/signout、GET /api/signin（状態）、POST /api/signin/show・/rotate、GET /api/signin/qr?url=（SVG。この PC だけ）、GET /signin（?preview はこの PC で見本）
   pass.js     画面の通行証（D7 の軽い形）: /api/ への GET 以外は、Cookie `crunch_pass`（id とその印、HttpOnly・SameSite=Strict）と X-Crunch-Pass（同じ id の別の印）がそろうときだけ通す（ないと 403 `pass: 'needed'`）。POST /api/pass は Origin があり、Sec-Fetch-Site が送られたら same-origin のときだけ渡す。印は HMAC-SHA256、秘密は DATA_DIR/page-pass.json（0600、keyfiles.js の鍵のファイル。再起動のあとも同じ）。いらないもの: /api/pass・/api/signin・/api/signout・/api/gm/mcp・/api/swarm/mcp・/api/server/handover。画面は web/js/api.js の getPass（断られたら取り直して1回だけ送り直す）、テストの道具は scripts/lib/page-pass.mjs
@@ -657,3 +658,61 @@ approval.*                                                             worker: {
 ```
 
 作業ログだけのイベント: `swarm.turn {n, why}`（ターンの始め）、`swarm.note {how, text}`（AI に渡した知らせ）。ターンの記録は `kind: 'swarm'`、`swarm: {id, goal, status, merge, tasks, agents}`。途中の記録（`partial`）にも `kind` を入れるので、再起動のあとも中断した Swarm として見える。
+
+## CrunchServer（`server/crunch-server/`）
+
+外の AI パートナー（自分のマシンを持つ AI）を、モデルの 1 つにする。モデルの参照名は `crunchserver/<パートナーの id>`。使い方は [docs/guide/crunch-server.md](guide/crunch-server.md)。
+
+| ファイル | 中身 |
+|---|---|
+| `registry.js` | `PartnerRegistry`: パートナー（`label`・`vision`・`context`・`parallel`・`enabled`・`node`）と、合言葉の SHA-256 だけ。`DATA_DIR/crunch-server.json`（鍵のファイル、0600）。`add`・`newToken` だけが合言葉を返す（1 回）。`find(token)` は全部と定数時間で比べる。`pin`: 最初に来た端末 |
+| `relay.js` | `Relay`: パートナーごとの受け箱。頼みの様子 waiting → taken → done / cancelled / gone。貸し出し（`CRUNCH_PARTNER_LEASE`、既定 120 秒）が切れると、`resume` を付けて受け箱の先頭へ戻す。取られてから答えのない時間（`CRUNCH_PARTNER_IDLE_TIMEOUT`、既定 600 秒）でターンを止める（`err.partner.silent`）。`relayCompletion` は `streamCompletion` と同じ返り値 |
+| `api.js` | パートナーの道（下の表）。入口ごとに、tailnet から来たか（`deviceOf`）、合言葉、端末の固定、回数と大きさを見る |
+| `mcp.js` | 同じことを MCP の道具 7 個で（`POST /mcp`、Streamable HTTP の JSON だけ） |
+| `listen.js` | `Doors`: 名前の口（`127.0.0.1:<port>` ＋ `tailscale serve --bg --https=8443 <port>`）と IP の口（Tailscale の IP の `<port>`）。ほかの `:8443` の項目には触らない（`nameTaken`）。再起動では serve の項目を残し、ふつうに閉じるときは外す |
+| `host.js` | `CrunchServer`: 上をまとめる。`settings.js` に `models()`・`resolve()`（解決したモデルは JSON に出ない `relay` を持つ）、`index.js runTurn` に `relayFor`、画面に `view()` と変更 |
+| `files.js` | パートナーから届いたファイルを LOG のボタンに渡す（`GET /api/sessions/:id/partner-file`、下）。`openKindOf`: 開ける種類 |
+
+- **流れ**: `runTurn` は `crunchserver` のモデルを自前のループ（`runAgentTurn`）に回し、`config.relay` を付ける。ループは 1 歩ごとに `relayCompletion` を呼ぶ（API の代わりに受け箱へ）。CRUNCH の要約（`crunch.js summarize`）と RAID の構造化の呼び出し（`structured.js`）も、モデルの `relay` を渡すと同じ道を通る。道具・許可・BOSS・禁止事項は、ふつうのループと同じ。
+- **待っている間の言葉**: 頼みが取られる前に来た steer は、取られるときに頼みへ足す（`takeWaiting`。`steer.read` を出す）。
+- **新しいセッション**: モデルが `crunchserver/` なら、許可は ASK で始まる（`sessions.js create`）。
+- **自動で選ばない**: 裏方モデル（`backstage.js canBackstage` と auto の `api` の段）と、RAID の自動のベンチ（`orchestrator syncBench`）。
+- **GameMaster のモデルにしない**: `sessions.js` の `create`（`kind: 'gm'`。モデルを書かず既定のモデルがパートナーのときも）と `patch`（GameMaster のセッションのモデルの変更）、`gm/host.js reset`（何も変える前）が 400 `err.gm.partnerModel` で断る。画面は GameMaster の NEW SESSION と、GameMaster を開いているときのモデルのメニューから外す（`web/js/newsession.js withoutPartners`）。
+- **テスト**: `CRUNCH_SERVER_LISTEN=127.0.0.1:<port>` で、Tailscale なしの入口を 1 つ（3939 と本体のポートは断る）。モックのサーバー（`CRUNCH_PROVIDER=mock`）と `CRUNCH_SERVER_TAILSCALE=off` は `tailscale` の CLI を呼ばない。偽のパートナーは `scripts/fixtures/fake-partner.mjs`、検査は `scripts/lib/crunch-server-checks.mjs`。
+
+パートナーの道（入口だけにある。3939 にはない）:
+
+```
+GET  /v1/me                          { partner: {id, label, vision, parallel}, server, limits }
+GET  /v1/jobs/next?wait=<0-30>       頼み（200）、来なければ 204
+GET  /v1/jobs/:id                    { job, state, accepted_seq, resume }
+POST /v1/jobs/:id/events             { seq, events: [text | thinking | tool_call | usage | openai_chunk | heartbeat] } → { accepted_seq }
+POST /v1/jobs/:id/done               { finish_reason?: stop | tool_calls | length, usage? }
+POST /v1/jobs/:id/completion         OpenAI の chat.completion（まとめて 1 回）
+POST /v1/jobs/:id/fail               { message }
+POST /v1/jobs/:id/files              { name, mime, data (base64) } → 201 { path, name, bytes }（作業場所の partner/。20 MB、1 つの頼みで 10 個）
+GET  /v1/jobs/:id/images/<n>         32 MB を超える頼みの画像（そのときだけ image_url がこの道になる）
+POST /mcp                            crunch_next_request · crunch_send_text · crunch_call_tools · crunch_finish · crunch_send_file · crunch_job_status · crunch_fail
+```
+
+- **頼み**: `{ job, kind: chat | complete, conversation（パートナーごとのハッシュ。セッションの id ではない）, step, created_at, new_from, reset, resume, request（OpenAI の chat.completions の要求: model・messages・tools・reasoning_effort・response_format）, limits }`。`new_from`: この会話で前に渡した `messages` の長さ（前の部分が同じときだけ。違えば 0 と `reset: true`）。
+- **断る**: tailnet でない（名前の口は `X-Forwarded-For` が 100.64.0.0/10、IP の口は相手の IP） 403 `not_tailnet`、合言葉なし・違う 401 `unauthorized`、止めた 403 `partner_off`、別の端末 403 `wrong_device`、ほかのパートナーの頼み・知らない頼み 404 `job_unknown`、STOP 410 `job_cancelled`、時間切れ 410 `job_gone`、答えたあと 409 `job_done`、1 分 240 回・待つ GET 2 本 429 `rate_limited`、8 MB を超える体 413 `too_large`。形は `{ error: { code, message } }`。
+- **LOG**: お知らせ `srv.notice.partner.wait`・`picked`・`lost`・`file`（`web/js/locales/server.js`）、`{ type: 'partner', state, label, at }`（`sessions.js` が `phase: 'partner'`・`⧗ WAITING · 名前` にする）。ターンの止め: `err.partner.silent`・`failed`・`tooLong`・`off`・`removed`（`server/i18n.js`）。
+  - ページ（`web/js/transcript.js partner`）は `partner` イベントで行を描き、同じ行のお知らせ（wait・lost・file）は描かない（QUEST LOG には出る）。wait・lost の行は `at` から待った時間を 1 秒ごとに数え、`picked` の `at` で止める。終わったターンを開いたとき（`stored`）は数えず、`picked` があればその差だけ出す。
+  - file は `{ name, path, size, kind }`。`kind`（`files.js openKindOf`）: `image`（行の下に画像）、`text`・`pdf`（開く・保存）、空（保存だけ）。
+
+画面の道（3939、ページの通行証）:
+
+```
+GET    /api/crunch-server                      { on, doors, port, namePort, open, reason, partners: [... status] }
+PUT    /api/crunch-server {on?, doors?}        入口を開き直す
+POST   /api/crunch-server/partners {id, label, vision?, context?, parallel?} → 201 { partner, token, view }（合言葉はここだけ）
+POST   /api/crunch-server/partners/:id/token   → { partner, token, view }（古い合言葉はすぐ使えない）
+PATCH  /api/crunch-server/partners/:id {label?, vision?, context?, parallel?, enabled?, unpin?}
+DELETE /api/crunch-server/partners/:id
+GET    /api/sessions/:id/partner-file?path=<file の path>[&save=1]   パートナーのファイル（下）
+```
+
+`/api/events` に `{ type: 'crunchserver', view }`（パートナーが来た・離れた・待っている頼みの数が変わったとき。300 ms に 1 回まで）。「離れた」は、待つ GET がなく、最後の要求から 60 秒たったとき（`relay.js noteSeen` のタイマー）。OPTIONS → MODELS の欄（`web/js/crunch-server.js`）は、開いたときと自分の変更のあとに 1 回読み、ほかはこのイベントで描き直す（`main.js onNote` → `crunchServerFeed`。入力欄にフォーカスがある間は、離れたときに描く）。「12 秒前」はページで数える。
+
+パートナーのファイル（`files.js`）: 本当の場所（リンクをたどった先）が、そのセッションの作業場所の本当の場所の `partner/` か、1 つ下のフォルダ（RAID の作業者・Swarm の AI の作業場所）の `partner/` にあるファイルだけ。鍵のファイルの場所は断る。開く: テキストは `text/plain; charset=utf-8`、PDF は `application/pdf`、画像はその型。ほかは開かない。保存（`save=1`）: どれも `application/octet-stream` の `attachment`。いつも `nosniff`、PDF を開くとき以外は `Content-Security-Policy: default-src 'none'; sandbox`。

@@ -90,6 +90,9 @@ const nameOf = (m) => `${m.id || ''} ${m.label || ''}`;
 // it; askJson reads the JSON out of its text); the others (Gemini CLI, Grok Build) never are
 export const canBackstage = (m, capsOf) => {
   if (!m) return false;
+  // a CrunchServer partner (an outside AI that comes for its work) is not a backstage model (not at first:
+  // docs/internal/crunch-server.md 13)
+  if (m.provider === 'crunchserver' || m.partner) return false;
   if (!m.harness && m.provider !== 'harness') return true;
   const id = m.harness === true ? m.provider : m.harness;
   const caps = capsOf ? capsOf(id) : null;
@@ -101,7 +104,7 @@ export const canBackstage = (m, capsOf) => {
 // BACKSTAGE_AUTO; false now: Antigravity is used only when chosen)
 export function autoOrder(capsOf, harnessIds = []) {
   const order = [
-    { id: 'api', match: (m) => !m.harness && m.provider !== 'mock' && SMALL.test(nameOf(m)) },
+    { id: 'api', match: (m) => !m.harness && m.provider !== 'mock' && m.provider !== 'crunchserver' && SMALL.test(nameOf(m)) },
     { id: 'claude-code', match: (m) => m.harness && m.provider === 'claude-code' && /haiku/i.test(nameOf(m)) },
     { id: 'codex', match: (m) => m.harness && m.provider === 'codex' && SMALL.test(nameOf(m)) },
   ];

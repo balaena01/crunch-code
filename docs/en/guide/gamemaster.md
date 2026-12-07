@@ -8,6 +8,7 @@ GameMaster is a session that creates other sessions, sends them instructions, wa
 
 - Press "GameMaster" at the left end of the tab row (`Alt`+`0`). On a phone it is the top tab on the MENU page. While you look at another session, a "GM" button also shows in the top bar when GameMaster waits, has ended or has failed.
 - The first time, NEW SESSION opens for GameMaster. You pick only the model. The folder is fixed (see "GameMaster's folder" below).
+  - A CrunchServer partner ([crunch-server.md](crunch-server.md)) cannot be GameMaster's model. It is not in this screen, nor in the model menu while GameMaster is open.
 - The permission mode starts as "Auto edit". Later, the 🛡 chip under the input box can make it Full access. It cannot be set to Read only or Ask.
 - There is only one GameMaster. It cannot be closed (archived) or deleted.
 - It can be hidden (right-click or press and hold the tab → "Hide the tab"). Press the top row of SESSION SELECT (`Ctrl`+`K`) to bring it back.

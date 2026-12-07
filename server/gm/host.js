@@ -1196,6 +1196,8 @@ export class GmHost {
     const s = this.session;
     if (!s) throw Object.assign(new Error('no GameMaster'), { status: 404, key: 'err.gm.none' });
     if (this.store.runs.has(s.id)) throw Object.assign(new Error('running'), { status: 409, key: 'err.gm.running' });
+    // (refused before anything changes: a CrunchServer partner is not one of its models, sessions.js patch)
+    if (modelRef && String(modelRef).startsWith('crunchserver/')) throw Object.assign(new Error('a partner'), { status: 400, key: 'err.gm.partnerModel' });
     s.messages = [];
     s.harnessSessions = {};
     // (a new conversation on purpose: what came before is never given to it, carryFor)
