@@ -680,6 +680,10 @@ html.is-mobile .ml-eff .seg button { min-height: 36px; padding: 6px 14px; font-s
 }
 .side {
   display: grid;
+  /* (its one column is the column's width, never wider: with the default auto column, a long line that does not
+     wrap — GameMaster's TODO had one — made ARENA, its hint and the panel below wider than the column, cut on the
+     right) */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(260px, 62%) minmax(0, 1fr);
   gap: 14px;
   min-height: 0;
