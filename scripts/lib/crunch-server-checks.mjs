@@ -1083,7 +1083,7 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     const gmReset = await api('POST', '/api/gm/reset', { modelRef: 'crunchserver/muse' });
     const gmNow = gmId ? (await api('GET', `/api/sessions/${gmId}`)).json : null;
     const plainS = await api('PATCH', `/api/sessions/${sid}`, { modelRef: 'crunchserver/muse' });
-    check(gmBad.status === 400 && /partner/i.test((gmBad.json && gmBad.json.error) || '') && gmDefault.status === 400 && gmOk.status === 201 && gmPatch.status === 400 && gmReset.status === 400 && gmNow && gmNow.session.modelRef === mockRef && plainS.status === 200, `GameMaster refuses a partner as its model (start ${gmBad.status}, default ${gmDefault.status}, change ${gmPatch.status}, reset ${gmReset.status}); a plain session takes one (${plainS.status})`);
+    check(gmBad.status === 400 && /自律型エージェント|autonomous agent/i.test((gmBad.json && gmBad.json.error) || '') && gmDefault.status === 400 && gmOk.status === 201 && gmPatch.status === 400 && gmReset.status === 400 && gmNow && gmNow.session.modelRef === mockRef && plainS.status === 200, `GameMaster refuses a partner as its model (start ${gmBad.status}, default ${gmDefault.status}, change ${gmPatch.status}, reset ${gmReset.status}); a plain session takes one (${plainS.status})`);
     // GameMaster's session_send to a partner's own session (gm/mock.js [gm-party]): a party is refused before anything
     // is asked; party "off" is a normal turn there; its title stays the partner's name
     const turnBy = (id, text) => waitFor(async () => ((await detail(id)) || { turns: [] }).turns.find((t) => t.display && t.display.text === text) || null, 30000, 300);

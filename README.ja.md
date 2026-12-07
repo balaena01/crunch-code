@@ -116,7 +116,7 @@ GameMaster に頼むと、セッションを作り、指示を送り、見張り
 
 </td>
 <td width="50%">
-  <a href="docs/guide/gamemaster.md#チャットのカード-待っているものにここで答える"><img src="docs/images/feature-gamemaster.png" alt="GameMaster のチャット（英語の画面）。頼み、作ったセッションと送った指示の行、報告で起きたところ、作ったセッションの SHELL DRAGON のカードと、GameMaster の見立て 2 行、Allow・Deny・Open のボタン" width="100%" /></a>
+  <a href="docs/guide/gamemaster.md#チャットのカード-待っているものにここで答える"><img src="docs/images/feature-gamemaster.png" alt="GameMaster のチャット（英語の画面）。頼み、作ったセッションと送った指示の行、報告で起動したところ、作ったセッションの SHELL DRAGON のカードと、GameMaster の見立て 2 行、Allow・Deny・Open のボタン" width="100%" /></a>
 </td>
 </tr>
 <tr>
@@ -142,13 +142,13 @@ Gemini CLI は最後に並ぶ。2026 年 6 月から、API キーでしか使え
 
 ### 作業中に指示を送る
 
-AI の作業中も、入力欄に書いて送れる。「次に回す」は今のターンのあとに送る（3 つまで預かる）。「今伝える」は、今のターンの AI に足す。預けた指示も、あとから「今伝える」で今のターンに渡せる。
+AI の作業中も、入力欄に書いて送れる。「次に回す」は今のターンのあとに送る（3 つまで予約できる）。「今伝える」は、今のターンの AI に足す。予約した指示も、あとから「今伝える」で今のターンに渡せる。
 
 [詳しく →](docs/guide/play.md#作業中に指示を送る)
 
 </td>
 <td width="50%">
-  <a href="docs/guide/play.md#作業中に指示を送る"><img src="docs/images/feature-queue.png" alt="作業中の画面。入力欄の上に預かった指示が 2 つ、LOG に「今のターンに伝えた」の行" width="100%" /></a>
+  <a href="docs/guide/play.md#作業中に指示を送る"><img src="docs/images/feature-queue.png" alt="作業中の画面。入力欄の上に予約した指示が 2 つ、LOG に「今のターンに伝えた」の行" width="100%" /></a>
 </td>
 </tr>
 <tr>
@@ -220,7 +220,7 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 - **[LOG に出る画像](docs/guide/sessions.md#log-に出る画像)**: AI が作った画像と読んだ画像を、LOG に小さく出す。クリックで大きく表示する。
 - **[カーネル](docs/guide/party.md#カーネル-タスクと資源の規則を-lean-で証明したプログラム)**: タスクと資源の規則を Lean で書いて証明したプログラム。RAID と Swarm の操作を 1 つずつ確かめる。
 - **[Swarm（試用版）](docs/guide/party.md#swarm)**: 計画役を置かず、複数の AI がタスクを出す・取る・終える。すべての操作をカーネルが確かめる。動き・画面・設定は、これから変わることがある。
-- **[CrunchServer](docs/guide/crunch-server.md)**: 自分のマシンを持つ外の AI パートナーを、モデルの 1 つにする。パートナーは Tailscale を通って（LAN とインターネットには開かない）自分の合言葉で頼みを取りに来る。道具は、ふつうのモデルと同じ許可のつまみ・BOSS・禁止事項のとおりに動く。HTTP API と MCP。
+- **[CrunchServer](docs/guide/crunch-server.md)**: 自律型エージェント連携。自分のマシンを持つ自律型エージェントを、モデルの 1 つにする。エージェントは Tailscale を通って（LAN とインターネットには開かない）自分の合言葉で頼みを取りに来る。道具は、ふつうのモデルと同じ許可のつまみ・BOSS・禁止事項のとおりに動く。HTTP API と MCP。
 - **[CRUNCH](docs/guide/sessions.md#会話が長くなったとき-crunch)**: 自前のループの AI で、会話がモデルの上限に近づくと、古いターンを要約 1 つにまとめる。ターンはそのまま続く。`/compact` で、すぐにまとめることもできる。連携ハーネスが自分で圧縮したときも、LOG に同じ 1 行が出る。
 - **[LOG の数式](docs/guide/sessions.md#log-の数式)**: 返答の LaTeX（`$$ … $$`・`$ … $`）を、LOG に数式で出す。PC でもスマホでも、ブラウザが描く。`$5` や `$HOME` は文字のまま出る。
 - **[LOG のリンク](docs/guide/sessions.md#log-のリンク)**: AI の返事の中の URL（http・https）を押すと、新しいタブで開く。コードの中の URL はリンクにしない。
@@ -266,7 +266,7 @@ Crunch Code 自身は何も集めない。通信する先は [docs/guide/privacy
 - [docs/development.md](docs/development.md): 開発用の URL パラメータ、言語の足し方
 - [docs/testing.md](docs/testing.md): テストの動かし方と、確かめていること（画面のスクリーンショット `npm run shot` も）
 - [docs/skills.md](docs/skills.md): スキルの置き場所、AI ごとの渡し方、使われた回数と LV
-- [docs/architecture.md](docs/architecture.md): ファイル構成、API、イベント、連携ハーネスのしくみ、作業中の指示（預け・inbox）
+- [docs/architecture.md](docs/architecture.md): ファイル構成、API、イベント、連携ハーネスのしくみ、作業中の指示（予約・inbox）
 - [docs/character-sprites.md](docs/character-sprites.md): キャラの絵の作り方と決まり
 - [docs/brand-guidelines.md](docs/brand-guidelines.md): ロゴ、アイコン、色
 

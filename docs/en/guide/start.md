@@ -17,7 +17,7 @@ After you update the code, you can start the server again from Crunch Code's scr
 
 - It lists the sessions that are working.
 - **Restart when every running session has ended** (the default): until then, a "Restart waiting" banner shows at the top of the screen. "Take back" on the banner cancels it.
-- **Restart now**: the running turns stop, and after the restart they stay as "interrupted" (the same as any restart). Queued prompts, ALWAYS and the GameMaster conversation stay.
+- **Restart now**: the running turns stop, and after the restart they stay as "interrupted" (the same as any restart). Queued instructions, ALWAYS and the GameMaster conversation stay.
 - During the restart, a "Restarting…" screen shows. Once the new server answers, the page reloads by itself.
 - The new server starts on the same port, with the same node, the same arguments, the same folder and the same environment variables (`CRUNCH_ALLOWED_HOSTS`, `CRUNCH_DATA_DIR` and so on). It opens no window, and writes its output to `logs/server-restart.log` in the data folder.
 - **When the new code cannot start** (a syntax error, for example), the server running now goes on. A red banner at the top of the screen shows the reason and the end of the log.
@@ -100,7 +100,7 @@ The first time you open it (when the data folder has no settings file and no ses
   - The pages are MENU → LOG → STATUS (the whale, COMBO, the QUEST LOG and the arena), and they go round. Swipe left on STATUS and MENU comes in from the right (STATUS shows a little, darkened, on its left; tap it to go back to STATUS). Swipe right on MENU and STATUS comes in from the left.
   - Cr shows in MENU, in the bar above the LOG, and in the COMBO box in STATUS (under COLOR). Coins fly to the number you can see.
   - The arena is the page on the right. When you send a prompt, "ARENA ▶" shows at the right edge of the LOG (tap or swipe to move). When the turn ends while you watch the arena, "◀ RESULT" shows at the left edge. Turn on "Phone: go to the arena after sending" in OPTIONS → VISUAL to move to the arena by itself when you send, and back to the LOG when the turn ends.
-  - You can write in the input box while the AI works. QUEUE sends it after the current turn. With an AI that can take a message in the middle of a turn, TELL NOW shows too ([Sending instructions while the AI works](play.md#sending-instructions-while-the-ai-works)). While the input box is shrunk to one line (before you tap it), only the number of queued prompts shows and TELL NOW is hidden. Tap the input box and the list and the buttons come back.
+  - You can write in the input box while the AI works. QUEUE sends it after the current turn. With an AI that can take a message in the middle of a turn, TELL NOW shows too ([Sending instructions while the AI works](play.md#sending-instructions-while-the-ai-works)). While the input box is shrunk to one line (before you tap it), only the number of queued instructions shows and TELL NOW is hidden. Tap the input box and the list and the buttons come back.
   - In a new session, the LOG explains only what you can do with a tap (tap the ARENA; allow or deny a BOSS). No key lines show. The SEND and STOP buttons and the input box hints show no keys either (`Ctrl`+`Enter`, `Esc`). The small text under the BOSS buttons is only "Allow", "Always allow" and "Deny" (no keys; the high-risk PARRY shows "Allow · press and hold").
 
 ## Using it over your LAN (sign-in)

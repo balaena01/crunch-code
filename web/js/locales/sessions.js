@@ -31,7 +31,7 @@ export default {
     'ses.tab.preview': '「{text}」',
     'ses.tab.draft': '入力欄に下書きがある（送っていない文字かファイル）',
     // a CrunchServer partner's own session (pinned at the front of the tab strip)
-    'ses.tab.partner': 'CrunchServer のパートナーのセッション（タブに固定。閉じられない。パートナーを外すと、ふつうのセッションになる）',
+    'ses.tab.partner': 'CrunchServer の自律型エージェントのセッション（タブに固定。閉じられない。エージェントを外すと、ふつうのセッションになる）',
     'ses.sw.partner': '固定',
     'ses.tab.turns': '{n} ターン · ダブルクリックで名前を変更',
     // SESSION SELECT groups
@@ -79,7 +79,7 @@ export default {
     'ses.tab.noFolder': '(no folder set)',
     'ses.tab.preview': '“{text}”',
     'ses.tab.draft': 'A draft waits in the input (text or files not sent yet)',
-    'ses.tab.partner': "A CrunchServer partner's session (pinned in the tabs, cannot be closed; taking the partner off makes it an ordinary session)",
+    'ses.tab.partner': "A CrunchServer autonomous agent's session (pinned in the tabs, cannot be closed; taking the agent off makes it an ordinary session)",
     'ses.sw.partner': 'PINNED',
     'ses.tab.turns': (v) => `${v.n} ${plural(v.n, 'turn', 'turns')} · double-click to rename`,
     'ses.group.blocked': '☠ NEEDS YOU · waiting for approval',
