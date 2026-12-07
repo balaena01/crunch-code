@@ -66,7 +66,7 @@ const EDIT_WATCHED = "- Permission mode: AUTO EDIT. write_file, edit_file and ru
 // changed stops the turn
 const WATCHED_LINES = (edit, shell) => [
   `- Usually change files with ${edit}. You may also change files with ${shell} (a command or a script) when that is simpler.`,
-  "- Crunch Code records every file a command changes (the user sees them in the LOG). A command that changes a protected file (AGENTS.md, CLAUDE.md, .crunch-code/prohibitions.json, a file a prohibition covers, Crunch Code's data folder outside your scratch folder) stops the turn until the user decides whether to put it back.",
+  "- Crunch Code records every file a command changes (the user sees them in the LOG). A command that changes a protected file (AGENTS.md, CLAUDE.md, .crunch-code/prohibitions.json, a file a prohibition covers) stops the turn until the user decides whether to put it back. A key file of Crunch Code's data folder is put back without asking. The rest of the data folder outside your scratch folder is only recorded; still, do not change it.",
 ];
 
 // scratch: the session's scratch folder (DATA_DIR/scratch/<session id>), or null. watched: the outcome guard looks
