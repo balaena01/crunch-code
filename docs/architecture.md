@@ -668,7 +668,8 @@ approval.*                                                             worker: {
 | `registry.js` | `PartnerRegistry`: パートナー（`label`・`vision`・`context`・`parallel`・`enabled`・`node`）と、合言葉の SHA-256 だけ。`DATA_DIR/crunch-server.json`（鍵のファイル、0600）。`add`・`newToken` だけが合言葉を返す（1 回）。`find(token)` は全部と定数時間で比べる。`pin`: 最初に来た端末 |
 | `relay.js` | `Relay`: パートナーごとの受け箱。頼みの様子 waiting → taken → done / cancelled / gone。貸し出し（`CRUNCH_PARTNER_LEASE`、既定 120 秒）が切れると、`resume` を付けて受け箱の先頭へ戻す。取られてから答えのない時間（`CRUNCH_PARTNER_IDLE_TIMEOUT`、既定 600 秒）でターンを止める（`err.partner.silent`）。`relayCompletion` は `streamCompletion` と同じ返り値 |
 | `api.js` | パートナーの道（下の表）。入口ごとに、tailnet から来たか（`deviceOf`）、合言葉、端末の固定、回数と大きさを見る |
-| `mcp.js` | 同じことを MCP の道具 8 個で（`POST /mcp`、Streamable HTTP の JSON だけ） |
+| `mcp.js` | 同じことを MCP の道具 9 個で（`POST /mcp`、Streamable HTTP の JSON だけ）。道具の結果はどれも JSON 1 つ（`content` の text と `structuredContent`。説明は `note`） |
+| `setup.js` | パートナーのチャットに貼るセットアップの文（Muse 向け・ほかのパートナー向け、日英）。今開いている入口の住所（`doorUrls`）を埋める。合言葉は入らない（サーバーはハッシュしか持たない） |
 | `home.js` | `PartnerHomes`: パートナーごとの固定のセッション（`s.partner`）。`sync`: 足したとき・起動したときに作る、名前を合わせる、外したパートナーのセッションはふつうのアーカイブにする（`partnerWas`）、同じ id を足し直すと戻す。`deliver`: パートナーが自分から送ったメッセージ（ファイルは `partner/` へ）→ `sessions.js partnerSend` |
 | `listen.js` | `Doors`: 名前の口（`127.0.0.1:<port>` ＋ `tailscale serve --bg --https=8443 <port>`）と IP の口（Tailscale の IP の `<port>`）。ほかの `:8443` の項目には触らない（`nameTaken`）。再起動では serve の項目を残し、ふつうに閉じるときは外す |
 | `host.js` | `CrunchServer`: 上をまとめる。`settings.js` に `models()`・`resolve()`（解決したモデルは JSON に出ない `relay` を持つ）、`index.js runTurn` に `relayFor`、画面に `view()` と変更 |
@@ -688,8 +689,9 @@ approval.*                                                             worker: {
 
 ```
 GET  /v1/me                          { partner: {id, label, vision, parallel}, server, limits }
-GET  /v1/jobs/next?wait=<0-30>       頼み（200）、来なければ 204
+GET  /v1/jobs/next?wait=<0-30>[&full=1]  頼み（200）、来なければ 204。full=1: パートナーが会話を忘れた（その頼みとそのあとを全部で）
 GET  /v1/jobs/:id                    { job, state, accepted_seq, resume }
+GET  /v1/jobs/:id/full               手元の頼みを、会話の全部で
 POST /v1/jobs/:id/events             { seq, events: [text | thinking | tool_call | usage | openai_chunk | heartbeat] } → { accepted_seq }
 POST /v1/jobs/:id/done               { finish_reason?: stop | tool_calls | length, usage? }
 POST /v1/jobs/:id/completion         OpenAI の chat.completion（まとめて 1 回）
@@ -697,10 +699,13 @@ POST /v1/jobs/:id/fail               { message }
 POST /v1/jobs/:id/files              { name, mime, data (base64) } → 201 { path, name, bytes }（作業場所の partner/。20 MB、1 つの頼みで 10 個）
 GET  /v1/jobs/:id/images/<n>         32 MB を超える頼みの画像（そのときだけ image_url がこの道になる）
 POST /v1/messages                    { text?, files?: [{ name, mime?, data }] } → 202 { session, state: started | queued, files }（自分のセッションへ。ファイル 1 つ 20 MB、体 28 MB）
-POST /mcp                            crunch_next_request · crunch_send_text · crunch_call_tools · crunch_finish · crunch_send_file · crunch_job_status · crunch_fail · crunch_send_message
+POST /mcp                            crunch_next_request（full）· crunch_full_request · crunch_send_text · crunch_call_tools · crunch_finish · crunch_send_file · crunch_job_status · crunch_fail · crunch_send_message
 ```
 
-- **頼み**: `{ job, kind: chat | complete, conversation（パートナーごとのハッシュ。セッションの id ではない）, step, created_at, new_from, reset, resume, request（OpenAI の chat.completions の要求: model・messages・tools・reasoning_effort・response_format）, limits }`。`new_from`: この会話で前に渡した `messages` の長さ（前の部分が同じときだけ。違えば 0 と `reset: true`）。
+- **頼み**（JSON 1 つだけ。後ろに文を付けない）: `{ job, kind: chat | complete, conversation（パートナーごとのハッシュ。セッションの id ではない）, step, created_at, full, new_from, messages_total, reset, tools_unchanged, resume, request（OpenAI の chat.completions の要求: model・messages・tools・reasoning_effort・response_format）, limits, note（パートナーへの説明: 答え方、会話の一部か全部か、ファイルの保存先を文に書くこと） }`。
+  - **会話は 2 回目から新しい所だけ**（`relay.js take`・`publicJob`）: `convs`（パートナー｜会話 → 渡した長さ・ハッシュ・道具の一覧のハッシュ）。前の部分が同じなら `new_from` = 前に渡した長さ、`request.messages` はそこから後だけ、道具の一覧が同じなら `request.tools` を省いて `tools_unchanged: true`。
+  - 全部を送る（`full: true`、`new_from: 0`）: 会話の最初、前の部分が違う（`reset: true`）、リースが切れて戻った頼み（`tries > 0`、`reset: true`）、`conversation` のない頼み（要約・RAID の計画）、`forget(partner)` のあと（`GET /v1/me`、MCP の `initialize`、`?full=1`・`full: true`、しばらく来ていなかったパートナーが戻ったとき `noteSeen`）。Crunch Code の再起動で `convs` は空になる。
+  - `whole(partner, id)`（`GET /v1/jobs/:id/full`・`crunch_full_request`）: 手元の頼みを全部で返す。
 - **断る**: tailnet でない（名前の口は `X-Forwarded-For` が 100.64.0.0/10、IP の口は相手の IP） 403 `not_tailnet`、合言葉なし・違う 401 `unauthorized`、止めた 403 `partner_off`、別の端末 403 `wrong_device`、ほかのパートナーの頼み・知らない頼み 404 `job_unknown`、STOP 410 `job_cancelled`、時間切れ 410 `job_gone`、答えたあと 409 `job_done`、1 分 240 回・待つ GET 2 本 429 `rate_limited`、8 MB を超える体 413 `too_large`。形は `{ error: { code, message } }`。
 - **LOG**: お知らせ `srv.notice.partner.wait`・`picked`・`lost`・`file`（`web/js/locales/server.js`）、`{ type: 'partner', state, label, at }`（`sessions.js` が `phase: 'partner'`・`⧗ WAITING · 名前` にする）。ターンの止め: `err.partner.silent`・`failed`・`tooLong`・`off`・`removed`（`server/i18n.js`）。
   - ページ（`web/js/transcript.js partner`）は `partner` イベントで行を描き、同じ行のお知らせ（wait・lost・file）は描かない（QUEST LOG には出る）。wait・lost の行は `at` から待った時間を 1 秒ごとに数え、`picked` の `at` で止める。終わったターンを開いたとき（`stored`）は数えず、`picked` があればその差だけ出す。
@@ -716,6 +721,7 @@ POST   /api/crunch-server/partners/:id/token   → { partner, token, view }（�
 PATCH  /api/crunch-server/partners/:id {label?, vision?, context?, parallel?, enabled?, unpin?}
 DELETE /api/crunch-server/partners/:id
 GET    /api/sessions/:id/partner-file?path=<file の path>[&save=1]   パートナーのファイル（下）
+GET    /api/crunch-server/partners/:id/setup?kind=muse|generic&lang=ja|en → { kind, lang, text }（setup.js。kind を書かなければ、id か名前に muse が入っていれば muse）
 ```
 
 `/api/events` に `{ type: 'crunchserver', view }`（パートナーが来た・離れた・待っている頼みの数が変わったとき。300 ms に 1 回まで）。「離れた」は、待つ GET がなく、最後の要求から 60 秒たったとき（`relay.js noteSeen` のタイマー）。OPTIONS → MODELS の欄（`web/js/crunch-server.js`）は、開いたときと自分の変更のあとに 1 回読み、ほかはこのイベントで描き直す（`main.js onNote` → `crunchServerFeed`。入力欄にフォーカスがある間は、離れたときに描く）。「12 秒前」はページで数える。

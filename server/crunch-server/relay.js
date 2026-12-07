@@ -8,7 +8,9 @@
 //         (CRUNCH_PARTNER_IDLE_TIMEOUT, seconds); else the turn stops (err.partner.silent)
 //   waiting has no limit: STOP (the turn's signal) cancels the job
 //   refresh(): words the user sent while the job still waited (steer) are put into it before it is handed out
-//   new_from / reset: where this conversation's messages are new since the partner's last job of it
+//   new_from / reset / full: from the second job of a conversation on, only the messages new since the partner's last
+//                job of it (and the tool list only when it changed); the whole conversation on the safe side (take)
+//   the job's JSON carries its words for the partner in `note` (never text after the JSON)
 // Only the job's partner can see it: a job id of another partner, or one this server does not know, is job_unknown.
 //   images: a request over LIMITS.jobBytes gets its pictures as links (GET /v1/jobs/:id/images/<n>), not inline
 //   files: what the partner sends (POST /v1/jobs/:id/files) goes into the session's scratch folder, partner/
@@ -25,8 +27,15 @@ export const LIMITS = { answerBytes: 2 * 1024 * 1024, argBytes: 4 * 1024 * 1024,
 const KEEP_ENDED_MS = 10 * 60 * 1000; // an ended job answers 409 / 410 for this long, then job_unknown
 // what a partner is told first, at the end of the system message of its requests (server/agent.js) and in the MCP
 // door's instructions (mcp.js): the worker's rule recommended in docs/guide/crunch-server.md
-export const PARTNER_NOTE = "You work for this user through CrunchServer. Besides the tools in this request (Crunch Code runs them on the user's PC, as its permission settings say), you may freely use your own machine and your own tools (image generation and the like). Send the pictures and files you make with your answer, as files: over HTTP POST /v1/jobs/<job>/files, over MCP crunch_send_file.";
+export const PARTNER_NOTE = "You work for this user through CrunchServer. Besides the tools in this request (Crunch Code runs them on the user's PC, as its permission settings say), you may freely use your own machine and your own tools (image generation and the like). Send the pictures and files you make with your answer, as files: over HTTP POST /v1/jobs/<job>/files, over MCP crunch_send_file. When you send a file, also write its saved path (the answer to the upload gives it) in your answer text: the user's screen shows the file from there.";
 const SEEN_MS = 60 * 1000; // "connected": a waiting GET now, or a request this recently
+
+// a job's `note`: how to answer it, and what its messages are (a field of the JSON, never words after it)
+function jobNote(id, from, how) {
+  const answer = how === 'mcp' ? `Answer with crunch_send_text, then crunch_call_tools or crunch_finish, giving job "${id}".` : `Answer with POST /v1/jobs/${id}/events, then POST /v1/jobs/${id}/done (or /completion at once).`;
+  const part = from > 0 ? `request.messages are only the messages after the first ${from} of this conversation (new_from): add them to what you have. If you no longer have the earlier ones, ${how === 'mcp' ? 'call crunch_full_request with this job' : `GET /v1/jobs/${id}/full`}.` : 'request.messages are the whole conversation (full); if reset is true, drop what you had of it.';
+  return `${answer} ${part} When you send a file, also write its saved path in your answer text.`;
+}
 
 // an error of the partner's request: its HTTP status and code (api.js answers { error: { code, message } })
 export const callError = (status, code, message = code) => Object.assign(new Error(message), { status, code });
@@ -184,25 +193,34 @@ export class Relay {
       if (!w.alive()) continue;
       const job = q.shift();
       this.take(job);
-      w.resolve(this.publicJob(job));
+      w.resolve(this.publicJob(job, { how: w.how }));
     }
   }
 
+  // full: the partner asked for the whole conversation (GET /v1/jobs/next?full=1, crunch_next_request full)
   take(job, { fresh = true } = {}) {
     if (fresh && job.refresh && job.tries === 0) {
       const b = job.refresh();
       if (b) job.body = b;
     }
     if (job.tries === 0) this.linkImages(job);
-    if (job.tries === 0) {
-      // where the messages are new since this partner's last job of this conversation
-      const msgs = (job.body && job.body.messages) || [];
-      const key = `${job.partner}|${job.conversation}`;
-      const prev = this.convs.get(key);
-      if (prev && prev.len <= msgs.length && hashOf(msgs.slice(0, prev.len)) === prev.hash) job.newFrom = prev.len;
-      else job.reset = !!prev;
-      this.convs.set(key, { len: msgs.length, hash: hashOf(msgs) });
-    }
+    // what this partner already has of the conversation: from the second request on, only the messages after it
+    // (new_from) and the tool list only when it changed. The whole of it, on the safe side, when: the conversation is
+    // new to it (or Crunch Code restarted), its messages changed (CRUNCH shortened them: reset), the job comes back
+    // after its lease ran out, the partner asked (full), or it came back / restarted (forget: GET /v1/me, MCP
+    // initialize, back after being away). A job with no conversation (a summary, a RAID's planner) is always whole
+    const msgs = (job.body && job.body.messages) || [];
+    const tools = hashOf((job.body && job.body.tools) || []);
+    const key = job.conversation ? `${job.partner}|${job.conversation}` : '';
+    const prev = key ? this.convs.get(key) : null;
+    job.newFrom = 0;
+    job.reset = false;
+    job.sameTools = false;
+    if (prev && job.tries === 0 && prev.len <= msgs.length && hashOf(msgs.slice(0, prev.len)) === prev.hash) {
+      job.newFrom = prev.len;
+      job.sameTools = prev.tools === tools;
+    } else job.reset = !!prev;
+    if (key) this.convs.set(key, { len: msgs.length, hash: hashOf(msgs), tools });
     job.state = 'taken';
     job.takenAt = this.now();
     clearTimeout(job.show);
@@ -289,19 +307,45 @@ export class Relay {
     }, this.idleMs);
   }
 
-  publicJob(job) {
+  // the job as the partner gets it. JSON only: the words for the partner are in `note` (never after the JSON).
+  // request.messages: the messages from new_from on (full: the whole conversation, the system message first);
+  // request.tools: left out when tools_unchanged. whole: give the whole conversation now (GET /v1/jobs/:id/full)
+  publicJob(job, { whole = false, how = 'http' } = {}) {
+    const msgs = (job.body && job.body.messages) || [];
+    const from = whole ? 0 : job.newFrom;
+    const sameTools = !whole && from > 0 && job.sameTools;
+    const request = from > 0 || sameTools ? { ...job.body, messages: msgs.slice(from) } : job.body;
+    if (sameTools && request) delete request.tools;
     return {
       job: job.id,
       kind: job.kind,
       conversation: job.conversation,
       step: job.step,
       created_at: new Date(job.createdAt).toISOString(),
-      new_from: job.newFrom,
-      reset: job.reset,
+      full: from === 0,
+      new_from: from,
+      messages_total: msgs.length,
+      reset: !whole && job.reset,
+      tools_unchanged: sameTools,
       resume: job.resume,
-      request: job.body,
+      request,
       limits: { lease_seconds: Math.round(this.leaseMs / 1000), answer_bytes: LIMITS.answerBytes, argument_bytes: LIMITS.argBytes },
+      note: jobNote(job.id, from, how),
     };
+  }
+
+  // GET /v1/jobs/:id/full, crunch_full_request: the whole conversation of a job the partner holds (it lost its own
+  // copy). The next jobs of the conversation go on from this one
+  whole(partner, id, how = 'http') {
+    const job = this.own(partner, id);
+    this.renew(job);
+    return this.publicJob(job, { whole: true, how });
+  }
+
+  // the partner came back or restarted (GET /v1/me, MCP initialize, back after being away): it may have lost what it
+  // had, so every conversation of it starts whole again
+  forget(partner) {
+    for (const k of [...this.convs.keys()]) if (k.startsWith(`${partner}|`)) this.convs.delete(k);
   }
 
   // ── the partner's side ────────────────────────────────────────────────
@@ -319,28 +363,35 @@ export class Relay {
         this.changed(partner);
       }, this.seenMs + 100),
     );
-    if (!was) this.changed(partner);
+    if (!was) {
+      // (back after being away: it may have restarted meanwhile, so its conversations start whole again)
+      this.forget(partner);
+      this.changed(partner);
+    }
   }
 
   openWaits(partner) {
     return (this.waiters.get(partner) || []).length;
   }
 
-  // the next job, or null after waitMs. alive(): the request is still open (a job is never handed to a closed one)
-  next(partner, { waitMs = 0, alive = () => true } = {}) {
+  // the next job, or null after waitMs. alive(): the request is still open (a job is never handed to a closed one).
+  // full: the partner lost its conversations (it restarted): every one starts whole again (forget). how: 'http' or
+  // 'mcp', for the job's note
+  next(partner, { waitMs = 0, alive = () => true, full = false, how = 'http' } = {}) {
+    if (full) this.forget(partner);
     const q = this.queue(partner);
     const p = this.registry ? this.registry.get(partner) : null;
     const max = p ? p.parallel : 2;
     if (q.length && this.takenCount(partner) < max) {
       const job = q.shift();
       this.take(job);
-      return Promise.resolve(this.publicJob(job));
+      return Promise.resolve(this.publicJob(job, { how }));
     }
     if (waitMs <= 0) return Promise.resolve(null);
     return new Promise((resolve) => {
       const list = this.waiters.get(partner) || [];
       this.waiters.set(partner, list);
-      const w = { resolve, alive };
+      const w = { resolve, alive, how };
       w.timer = later(() => {
         const i = list.indexOf(w);
         if (i >= 0) list.splice(i, 1);

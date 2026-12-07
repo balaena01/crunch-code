@@ -11,8 +11,11 @@
 //   GET  /v1/me                          { partner: { id, label }, server, limits, session: { id, title } }
 //   POST /v1/messages                    { text?, files?: [{ name, mime?, data }] } → 202 { session, state, files }:
 //                                        the partner's own message to its own session (home.js)
-//   GET  /v1/jobs/next?wait=<0-30>       the next job (200), or 204 after the wait
+//   GET  /v1/jobs/next?wait=<0-30>[&full=1]  the next job (200), or 204 after the wait. JSON only (its words: `note`).
+//                                        From a conversation's second job on, request.messages are the new ones only
+//                                        (new_from); full=1: the partner lost its conversations, they come whole again
 //   GET  /v1/jobs/:id                    { job, state, accepted_seq, resume }
+//   GET  /v1/jobs/:id/full               the job with its whole conversation (the partner lost the earlier messages)
 //   POST /v1/jobs/:id/events             { seq, events: [...] } → { accepted_seq }
 //   POST /v1/jobs/:id/done               { finish_reason?, usage? }
 //   POST /v1/jobs/:id/completion         an OpenAI chat.completion (the whole answer at once)
@@ -128,6 +131,8 @@ export function partnerApi({ host, version = '', whois = async () => null, extra
       if (extra && (await extra(req, res, ctx))) return;
 
       if (p === '/v1/me' && m === 'GET') {
+        // (a partner asks who it is when it starts: whatever it had of its conversations, the next jobs are whole)
+        relay.forget(partner.id);
         const home = host.home ? host.home.sessionOf(partner.id) : null;
         return send(res, 200, { partner: { id: partner.id, label: partner.label, vision: partner.vision, parallel: partner.parallel }, server: { name: 'Crunch Code', version }, limits: { ...API_LIMITS, lease_seconds: Math.round(relay.leaseMs / 1000) }, ...(home ? { session: { id: home.id, title: home.title } } : {}) });
       }
@@ -147,7 +152,8 @@ export function partnerApi({ host, version = '', whois = async () => null, extra
           closed = true;
           relay.dropWaits(partner.id, alive);
         });
-        const job = await relay.next(partner.id, { waitMs: wait * 1000, alive });
+        // (full=1: the partner lost its conversations, so this job and the next ones come whole: relay.js forget)
+        const job = await relay.next(partner.id, { waitMs: wait * 1000, alive, full: /^(1|true)$/.test(String(url.searchParams.get('full') || '')) });
         return job ? send(res, 200, job) : send(res, 204, null);
       }
       // a job's picture handed out as a link (a request over 32 MB: relay.js linkImages)
@@ -157,10 +163,12 @@ export function partnerApi({ host, version = '', whois = async () => null, extra
         res.writeHead(200, { 'Content-Type': pic.mime, 'Content-Length': pic.bytes.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
         return res.end(pic.bytes);
       }
-      const jm = p.match(/^\/v1\/jobs\/(j[0-9a-f]{10})(?:\/(events|done|completion|fail|files))?$/);
+      const jm = p.match(/^\/v1\/jobs\/(j[0-9a-f]{10})(?:\/(events|done|completion|fail|files|full))?$/);
       if (!jm) return fail(res, 404, 'not_found', 'no such path');
       const [, id, sub] = jm;
       if (!sub && m === 'GET') return send(res, 200, relay.view(partner.id, id));
+      // the whole conversation of a job the partner holds (it lost its own copy of the earlier messages)
+      if (sub === 'full') return m === 'GET' ? send(res, 200, relay.whole(partner.id, id)) : fail(res, 405, 'method', 'this path takes GET');
       if (!sub || m !== 'POST') return fail(res, 405, 'method', 'this path takes another method');
       // a file is 20 MB at most: its base64 is about 4/3 of that
       if (sub === 'files') return send(res, 201, relay.addFile(partner.id, id, await ctx.readJson(API_LIMITS.fileBodyBytes)));

@@ -7,7 +7,7 @@
 // A token is in the answer of the request that made it; it is shown here once and kept only in this page's memory,
 // until the user closes it (never in localStorage, never sent again).
 import { api } from './api.js';
-import { t } from './i18n.js';
+import { t, lang } from './i18n.js';
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -19,6 +19,7 @@ const el = (tag, cls, text) => {
 let reveal = null; // { id, label, token }: the token made last, until it is closed
 let live = null; // the section on screen: (view) → drawn (crunchServerFeed)
 let howtoOpen = false; // "what to write on the partner's side" stays open when the section is drawn again
+const setupKind = new Map(); // partner id → the setup text picked on its card (kept when the section is drawn again)
 
 // a 'crunchserver' event of /api/events (main.js onNote): the section on screen draws it at once
 export function crunchServerFeed(view) {
@@ -39,15 +40,16 @@ export function statusText(st) {
   return st.lastSeen ? t('opt.cs.away', { ago: agoText(st.lastSeen) }) : t('opt.cs.never');
 }
 
-function copyButton(text, flash) {
+// say: { ok(message), bad(message) } (a success has no ✗ in front)
+function copyButton(text, say) {
   const b = el('button', 'chip mini', t('opt.cs.copy'));
   b.type = 'button';
   b.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(text);
-      flash(t('opt.cs.copied'));
+      say.ok(t('opt.cs.copied'));
     } catch {
-      flash(t('opt.cs.copyFailed'));
+      say.bad(t('opt.cs.copyFailed'));
     }
   });
   return b;
@@ -58,6 +60,12 @@ export function crunchServerSection(menu, box) {
   let pending = null; // a view that came while a field had the focus
   let clock = null;
   const flash = (m) => menu.flash(m);
+  // a line that tells of a success (no ✗ in front), gone after 4 s like flash's
+  const done = (m) => {
+    const n = menu.note(String(m).replace(/[&<>]/g, ''));
+    setTimeout(() => n.remove(), 4000);
+  };
+  const say = { ok: done, bad: flash };
   const shown = () => menu.isOpen !== false && menu.current === 'models' && box.isConnected;
   const typing = () => box.contains(document.activeElement) && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
   const stop = () => {
@@ -128,7 +136,7 @@ export function crunchServerSection(menu, box) {
     const d = v.open && v.open[key];
     if (d && d.url) {
       ctl.appendChild(el('code', 'pv-url', d.url));
-      if (d.open) ctl.appendChild(copyButton(d.url, flash));
+      if (d.open) ctl.appendChild(copyButton(d.url, say));
       else ctl.appendChild(el('span', 'pv-key', d.error === 'nameTaken' ? t('opt.cs.state.nameTaken') : t('opt.cs.closed')));
     } else if (v.on && v.doors[key]) ctl.appendChild(el('span', 'pv-key', t('opt.cs.closed')));
     r.append(lab, ctl);
@@ -187,7 +195,47 @@ export function crunchServerSection(menu, box) {
     });
     ctl.appendChild(rm);
     card.appendChild(ctl);
+    card.appendChild(setupRow(p));
     return card;
+  };
+
+  // "Copy the setup text": the first words for the partner's own chat (GET …/setup: the open doors' addresses, never
+  // the token). For Muse, or the short text for any other partner; Muse first when its id or name says Muse. Where the
+  // page cannot write the clipboard (plain http on the LAN), the text shows in a box to copy by hand
+  const setupRow = (p) => {
+    const row = el('div', 'pv-actions cs-ctl cs-setup');
+    const kind = el('select', 'opt-select');
+    kind.setAttribute('aria-label', t('opt.cs.setup.kind'));
+    for (const k of ['muse', 'generic']) {
+      const o = el('option', '', t(`opt.cs.setup.${k}`));
+      o.value = k;
+      kind.appendChild(o);
+    }
+    kind.value = setupKind.get(p.id) || (/muse/i.test(`${p.id} ${p.label}`) ? 'muse' : 'generic');
+    kind.addEventListener('change', () => setupKind.set(p.id, kind.value));
+    const copy = el('button', 'chip mini', t('opt.cs.setup.copy'));
+    copy.title = t('opt.cs.setup.help');
+    const box = el('textarea', 'opt-text cs-setup-text');
+    Object.assign(box, { readOnly: true, rows: 8, spellcheck: false, hidden: true });
+    box.setAttribute('aria-label', t('opt.cs.setup.copy'));
+    copy.addEventListener('click', async () => {
+      let text = '';
+      try {
+        text = (await api('GET', `/api/crunch-server/partners/${p.id}/setup?kind=${kind.value}&lang=${lang === 'en' ? 'en' : 'ja'}`)).text;
+        await navigator.clipboard.writeText(text);
+        box.hidden = true;
+        done(t('opt.cs.setup.copied'));
+      } catch (err) {
+        if (!text) return flash(String(err.message || err));
+        box.value = text;
+        box.hidden = false;
+        box.focus();
+        box.select();
+        flash(t('opt.cs.setup.manual'));
+      }
+    });
+    row.append(kind, copy, box);
+    return row;
   };
 
   const tokenBox = () => {
@@ -202,7 +250,7 @@ export function crunchServerSection(menu, box) {
       reveal = null;
       load();
     });
-    line.append(field, copyButton(reveal.token, flash), close);
+    line.append(field, copyButton(reveal.token, say), close);
     b.append(line, el('div', 'opt-note', t('opt.cs.token.note')));
     return b;
   };
@@ -233,7 +281,9 @@ export function crunchServerSection(menu, box) {
     d.addEventListener('toggle', () => (howtoOpen = d.open));
     d.appendChild(el('summary', '', t('opt.cs.howto')));
     d.appendChild(el('div', 'opt-note', t('opt.cs.howto.http')));
-    d.appendChild(el('pre', 'cs-code', [`GET  ${base}/v1/jobs/next?wait=30`, `     Authorization: Bearer <${t('opt.cs.token.word')}>`, `POST ${base}/v1/jobs/<job>/events  {"seq":1,"events":[{"type":"text","text":"…"}]}`, `POST ${base}/v1/jobs/<job>/done    {"finish_reason":"stop"}`].join('\n')));
+    d.appendChild(el('pre', 'cs-code', [`GET  ${base}/v1/jobs/next?wait=30          (full=1: ${t('opt.cs.howto.fullWord')})`, `     Authorization: Bearer <${t('opt.cs.token.word')}>`, `POST ${base}/v1/jobs/<job>/events  {"seq":1,"events":[{"type":"text","text":"…"}]}`, `POST ${base}/v1/jobs/<job>/done    {"finish_reason":"stop"}`, `GET  ${base}/v1/jobs/<job>/full`].join('\n')));
+    // the JSON-only answers and the conversation sent in parts (server/crunch-server/relay.js publicJob)
+    d.appendChild(el('div', 'opt-note', t('opt.cs.howto.json')));
     d.appendChild(el('div', 'opt-note', t('opt.cs.howto.mcp')));
     d.appendChild(el('pre', 'cs-code', JSON.stringify({ type: 'http', url: `${base}/mcp`, headers: { Authorization: `Bearer <${t('opt.cs.token.word')}>` } }, null, 2)));
     // the worker's rule we recommend (the same words end each request's system message: relay.js PARTNER_NOTE)

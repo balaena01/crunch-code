@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // A fake CrunchServer partner for the tests (docs/internal/crunch-server.md 9): it comes for jobs at a partner door
 // and answers by the marks in the user's words. No model, no outside service.
-//   FAKE_PARTNER_TOKEN=<token> node fake-partner.mjs --url http://127.0.0.1:<port> [--xff 100.64.0.7]
+//   FAKE_PARTNER_TOKEN=<token> node fake-partner.mjs --url http://127.0.0.1:<port> [--xff 100.64.0.7] [--mcp] [--forgetful]
+//   (it keeps each conversation, as only the new messages come from the second request on; --forgetful keeps none
+//   and asks for every conversation whole: GET /v1/jobs/:id/full, crunch_full_request)
 //   (the token only from the environment, never on the command line; --xff: the tailnet address `tailscale serve`
 //   would name, for a test door on 127.0.0.1)
 // The marks (in the newest user words of the request):
@@ -53,8 +55,29 @@ function call(method, p, body = null, timeout = 40000) {
 
 const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => (p && p.type === 'text' ? p.text : '')).join('\n') : '');
 
+// the conversations it keeps, as a real partner must: from a conversation's second request on, only the new messages
+// come (new_from). One it does not have (or --forgetful: it keeps none) it asks for whole (whole() → the job JSON)
+const FORGETFUL = process.argv.includes('--forgetful');
+const convs = new Map();
+async function conversationOf(job, whole) {
+  const key = job.conversation || '';
+  const got = (job.request && job.request.messages) || [];
+  let msgs = got;
+  if (!job.full && key) {
+    const had = convs.get(key);
+    if (had && had.length === job.new_from) msgs = [...had, ...got];
+    else {
+      const w = await whole();
+      msgs = (w && w.request && w.request.messages) || got;
+      log(`job ${job.job}: asked for the whole conversation (${msgs.length} messages)`);
+    }
+  }
+  if (key && !FORGETFUL) convs.set(key, msgs);
+  return msgs;
+}
+
 async function handle(job) {
-  const msgs = job.request.messages || [];
+  const msgs = await conversationOf(job, async () => (await call('GET', `/v1/jobs/${job.job}/full`)).json);
   const last = msgs[msgs.length - 1] || {};
   const users = msgs.filter((m) => m.role === 'user');
   const words = textOf((users[users.length - 1] || {}).content);
@@ -62,7 +85,7 @@ async function handle(job) {
   let seq = job.resume ? job.resume.accepted_seq : 0;
   const send = (events) => call('POST', `/v1/jobs/${job.job}/events`, { seq: ++seq, events });
   const done = (finish_reason) => call('POST', `/v1/jobs/${job.job}/done`, { finish_reason, usage: { prompt_tokens: 100, completion_tokens: 10 } });
-  log(`job ${job.job} step ${job.step} new_from ${job.new_from} ${mark || '(plain)'}${job.resume ? ' (resume)' : ''}`);
+  log(`job ${job.job} step ${job.step} ${job.full ? 'full' : `new_from ${job.new_from}`} ${mark || '(plain)'}${job.resume ? ' (resume)' : ''}`);
   // a tool's result came back: say what it was
   if (last.role === 'tool') {
     await send([{ type: 'text', text: `Done: ${textOf(last.content).slice(0, 120)}` }]);
@@ -130,8 +153,15 @@ const tool = async (name, args) => {
   const r = await call('POST', '/mcp', { jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name, arguments: args } });
   return r.json && r.json.result;
 };
+const jsonOf = (r) => {
+  try {
+    return JSON.parse((r && r.content && r.content[0] && r.content[0].text) || 'null');
+  } catch {
+    return null;
+  }
+};
 async function handleMcp(job) {
-  const msgs = job.request.messages || [];
+  const msgs = await conversationOf(job, async () => jsonOf(await tool('crunch_full_request', { job: job.job })));
   const last = msgs[msgs.length - 1] || {};
   const users = msgs.filter((m) => m.role === 'user');
   const words = textOf((users[users.length - 1] || {}).content);
@@ -148,7 +178,7 @@ async function handleMcp(job) {
   }
   if (mark.startsWith('[partner:image')) {
     const r = await tool('crunch_send_file', { job: job.job, name: 'mcp.png', mime: 'image/png', data_base64: PNG });
-    const p = (/Saved for the user: (\S+)/.exec((r && r.content && r.content[0].text) || '') || [])[1] || '?';
+    const p = (jsonOf(r) || {}).path || '?';
     return tool('crunch_finish', { job: job.job, text: `Picture over MCP: ${p}` });
   }
   const pics = job.request.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((p) => p && p.type === 'text' && /^\[picture \d+:/.test(p.text)).length;
@@ -158,12 +188,11 @@ if (process.argv.includes('--mcp')) {
   log(`coming for jobs over MCP at ${BASE.origin}/mcp`);
   await call('POST', '/mcp', { jsonrpc: '2.0', id: ++rpcId, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fake-partner', version: '1' } } });
   for (;;) {
+    // (one JSON object: the job, or job null when none came; its words are in note)
     const r = await tool('crunch_next_request', { wait_seconds: 10 });
-    const first = r && r.content && r.content[0] && r.content[0].text;
-    if (first && first.startsWith('{')) {
-      const j = JSON.parse(first.split('\n\nAnswer with')[0]);
-      handleMcp(j).catch((e) => log(`mcp error: ${e.message}`));
-    } else if (!r) await sleep(1000);
+    const j = jsonOf(r);
+    if (j && j.job) handleMcp(j).catch((e) => log(`mcp error: ${e.message}`));
+    else if (!r) await sleep(1000);
   }
 }
 
