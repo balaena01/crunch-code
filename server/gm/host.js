@@ -1073,7 +1073,8 @@ export class GmHost {
   // item: the TODO item ticked or unticked (its tiedTitle: the work it was tied to)
   markDone(sessionId, done, item = null) {
     const s = this.store.sessions.get(sessionId);
-    if (!s || s.kind === 'gm') return;
+    // (a CrunchServer partner's own session keeps the partner's name: no done mark there)
+    if (!s || s.kind === 'gm' || s.partner) return;
     const title = String(s.title || '');
     // (another work since the item was tied: its title is not the one the item kept; an item from before tiedTitle
     // was kept counts as the same work)

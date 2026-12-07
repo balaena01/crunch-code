@@ -8,7 +8,9 @@
 //      wrong_device, until the user takes the pin off. A switched-off partner → 403 partner_off
 //   4. keeps to the limits: 240 requests a minute, 2 waiting GETs, 8 MB a body → 429 / 413
 // Errors: { error: { code, message } }. The token is never written anywhere (not in a log, not in an answer).
-//   GET  /v1/me                          { partner: { id, label }, server, limits }
+//   GET  /v1/me                          { partner: { id, label }, server, limits, session: { id, title } }
+//   POST /v1/messages                    { text?, files?: [{ name, mime?, data }] } → 202 { session, state, files }:
+//                                        the partner's own message to its own session (home.js)
 //   GET  /v1/jobs/next?wait=<0-30>       the next job (200), or 204 after the wait
 //   GET  /v1/jobs/:id                    { job, state, accepted_seq, resume }
 //   POST /v1/jobs/:id/events             { seq, events: [...] } → { accepted_seq }
@@ -126,7 +128,15 @@ export function partnerApi({ host, version = '', whois = async () => null, extra
       if (extra && (await extra(req, res, ctx))) return;
 
       if (p === '/v1/me' && m === 'GET') {
-        return send(res, 200, { partner: { id: partner.id, label: partner.label, vision: partner.vision, parallel: partner.parallel }, server: { name: 'Crunch Code', version }, limits: { ...API_LIMITS, lease_seconds: Math.round(relay.leaseMs / 1000) } });
+        const home = host.home ? host.home.sessionOf(partner.id) : null;
+        return send(res, 200, { partner: { id: partner.id, label: partner.label, vision: partner.vision, parallel: partner.parallel }, server: { name: 'Crunch Code', version }, limits: { ...API_LIMITS, lease_seconds: Math.round(relay.leaseMs / 1000) }, ...(home ? { session: { id: home.id, title: home.title } } : {}) });
+      }
+      // a message of the partner's own, to its own session (home.js deliver): a turn starts there, or it waits in the
+      // queue. Files ride along (base64, 20 MB each); the body is up to 28 MB
+      if (p === '/v1/messages') {
+        if (m !== 'POST') return fail(res, 405, 'method', 'this path takes POST');
+        if (!host.home) return fail(res, 503, 'not_ready', 'Crunch Code is starting; try again in a moment');
+        return send(res, 202, host.home.deliver(partner.id, await ctx.readJson(API_LIMITS.fileBodyBytes)));
       }
       if (p === '/v1/jobs/next' && m === 'GET') {
         const wait = Math.max(0, Math.min(API_LIMITS.waitSeconds, Number(url.searchParams.get('wait')) || 0));

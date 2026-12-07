@@ -22,6 +22,23 @@ export const openKindOf = (name) => {
   return IMAGE[ext] ? 'image' : TEXT.test(ext) ? 'text' : ext === '.pdf' ? 'pdf' : '';
 };
 
+// a partner's file into dir (a partner/ folder): a plain name (letters, digits, ".", "_", "-"; never a path), "-2",
+// "-3" … when the name is taken. data: a Buffer. → { file, name, size (words: "12 KB"), kind }
+const MIME_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
+export function saveFile(dir, { name, mime, data }) {
+  let base = path.basename(String(name || '').replace(/\\/g, '/')).normalize('NFC').replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(0, 100);
+  if (!base || /^[._]+$/.test(base)) base = `file${MIME_EXT[String(mime || '').toLowerCase()] || '.bin'}`;
+  if (base.startsWith('.')) base = `_${base}`;
+  fs.mkdirSync(dir, { recursive: true });
+  const ext = path.extname(base);
+  const stem = base.slice(0, base.length - ext.length);
+  let file = path.join(dir, base);
+  for (let n = 2; fs.existsSync(file); n++) file = path.join(dir, `${stem}-${n}${ext}`);
+  fs.writeFileSync(file, data);
+  const size = data.length >= 1024 * 1024 ? `${(data.length / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(data.length / 1024))} KB`;
+  return { file, name: path.basename(file), size, kind: openKindOf(file) };
+}
+
 const real = (p) => {
   try {
     return fs.realpathSync.native(p);

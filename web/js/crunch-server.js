@@ -236,6 +236,11 @@ export function crunchServerSection(menu, box) {
     d.appendChild(el('pre', 'cs-code', [`GET  ${base}/v1/jobs/next?wait=30`, `     Authorization: Bearer <${t('opt.cs.token.word')}>`, `POST ${base}/v1/jobs/<job>/events  {"seq":1,"events":[{"type":"text","text":"…"}]}`, `POST ${base}/v1/jobs/<job>/done    {"finish_reason":"stop"}`].join('\n')));
     d.appendChild(el('div', 'opt-note', t('opt.cs.howto.mcp')));
     d.appendChild(el('pre', 'cs-code', JSON.stringify({ type: 'http', url: `${base}/mcp`, headers: { Authorization: `Bearer <${t('opt.cs.token.word')}>` } }, null, 2)));
+    // the worker's rule we recommend (the same words end each request's system message: relay.js PARTNER_NOTE)
+    d.appendChild(el('div', 'opt-note', t('opt.cs.howto.rules')));
+    // a message of the partner's own (server/crunch-server/home.js): to its own session, a turn starts there
+    d.appendChild(el('div', 'opt-note', t('opt.cs.howto.send')));
+    d.appendChild(el('pre', 'cs-code', [`POST ${base}/v1/messages`, `     Authorization: Bearer <${t('opt.cs.token.word')}>`, `     {"text":"…","files":[{"name":"notes.md","mime":"text/markdown","data":"<base64>"}]}`].join('\n')));
     return d;
   };
 

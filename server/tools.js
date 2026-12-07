@@ -17,14 +17,15 @@ import { keyShapeIn, holdsKeysIn, globReachesKeysIn, KEY_NAMES } from './keyfile
 //     use it as a folder of their own; a key file then only after the warning's "allow once" (opts.keys)
 // The default place (~/.crunch-code) is off limits too when this server keeps its data elsewhere (a test server):
 // the keys saved there are the person's.
-// Five exceptions: <data folder>/worktrees, where RAID workers do their tasks (each in its own folder,
+// Six exceptions: <data folder>/worktrees, where RAID workers do their tasks (each in its own folder,
 // and the usual workspace check keeps a worker inside its own), <data folder>/scratch, where each
 // session keeps its temporary files (scratch/<session id>, deleted with the session), <data folder>/skills, the
 // person's own skills (server/skills/: an AI reads them and runs their scripts; a write there is the built-in
 // prohibition builtin:skills, server/skills/guard.js), <data folder>/skill-links, the links a turn gets to them, and
 // <data folder>/gamemaster, GameMaster's own work folder (server/gm/host.js: its notes; it writes files only there
 // and in its scratch folder, approvals.js fence). Any other session's write there is the built-in prohibition
-// builtin:gamemaster (server/gm/folder-guard.js).
+// builtin:gamemaster (server/gm/folder-guard.js). And <data folder>/partners, the work folders of the CrunchServer
+// partners' own sessions (partners/<id>, server/crunch-server/home.js).
 // A repository's own .crunch-code/ folder (rules, prohibitions, skills) is an ordinary folder of the repository.
 export const DEFAULT_DATA_DIR = path.join(os.homedir(), '.crunch-code');
 const sameDir = (a, b) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
@@ -33,7 +34,9 @@ export const SCRATCH_ROOT = path.join(DATA_DIR, 'scratch');
 export const SKILLS_ROOT = path.join(DATA_DIR, 'skills');
 export const SKILL_LINKS_ROOT = path.join(DATA_DIR, 'skill-links');
 export const GM_ROOT = path.join(DATA_DIR, 'gamemaster');
-export const OFF_LIMITS_EXCEPT = [path.join(DATA_DIR, 'worktrees'), SCRATCH_ROOT, SKILLS_ROOT, SKILL_LINKS_ROOT, GM_ROOT];
+// a CrunchServer partner's own session works in partners/<id> (server/crunch-server/home.js)
+export const PARTNERS_ROOT = path.join(DATA_DIR, 'partners');
+export const OFF_LIMITS_EXCEPT = [path.join(DATA_DIR, 'worktrees'), SCRATCH_ROOT, SKILLS_ROOT, SKILL_LINKS_ROOT, GM_ROOT, PARTNERS_ROOT];
 export const scratchDirOf = (sessionId) => path.join(SCRATCH_ROOT, String(sessionId));
 
 const within = (dir, p) => {

@@ -50,6 +50,24 @@ function countWait(w) {
   WAITS.add(w);
   if (!waitTimer) waitTimer = setInterval(tickWaits, 1000);
 }
+// a CrunchServer partner's file ({ name, path, kind }): OPEN (a text file or a PDF, in a new tab) and SAVE (any file),
+// from GET /api/sessions/:id/partner-file (server/crunch-server/files.js)
+function partnerFileActs(sid, f) {
+  const url = `/api/sessions/${encodeURIComponent(sid)}/partner-file?path=${encodeURIComponent(f.path)}`;
+  const acts = document.createElement('span');
+  acts.className = 'pf-acts';
+  const link = (cls, href, label, title) => {
+    const a = document.createElement('a');
+    a.className = `chip mini ${cls}`;
+    a.href = href;
+    a.textContent = label;
+    a.title = title;
+    return acts.appendChild(a);
+  };
+  if (f.kind === 'text' || f.kind === 'pdf') Object.assign(link('pf-open', url, t('main.partner.open'), t('main.partner.openTitle')), { target: '_blank', rel: 'noopener' });
+  link('pf-save', `${url}&save=1`, t('main.partner.save'), t('main.partner.saveTitle')).download = f.name || '';
+  return acts;
+}
 // "C:\a\proj\AGENTS.md" → "proj"
 const folderOf = (p) => String(p || '').split(/[\\/]/).slice(-2, -1)[0] || '';
 
@@ -312,7 +330,9 @@ export class Transcript {
   // queued: the turn began from a prompt queued while the AI worked (its typing scored nothing: the tag says so)
   // from: not typed by the user — 'gm' (a task GameMaster sent), 'notice' (GameMaster woken by its notices; notices:
   // the items, worded here in the page's language instead of the text written for the model)
-  addUser(text, info, attachments = [], { queued = false, from = null, notices = null } = {}) {
+  // 'partner' (a CrunchServer partner's own message: partner = its name, files = what it sent with it, each with its
+  // place: a picture shows itself, any other file has SAVE, a text file or a PDF also OPEN)
+  addUser(text, info, attachments = [], { queued = false, from = null, notices = null, partner = '', files = [] } = {}) {
     if (from === 'notice' && noticeLines(notices).length) text = noticeLines(notices).join('\n');
     const div = document.createElement('div');
     div.className = 'msg user';
@@ -330,6 +350,33 @@ export class Transcript {
       who.innerHTML = `${ic('gm')}<span></span>`;
       who.querySelector('span').textContent = t(`gmaster.from.${from}`);
       div.querySelector('.msg-head .score').textContent = '';
+    }
+    if (from === 'partner') {
+      div.classList.add('from-partner');
+      const who = div.querySelector('.msg-head .who');
+      who.textContent = t('main.partner.from', { label: partner || '?' });
+      who.title = t('main.partner.fromTitle', { label: partner || '?' });
+      div.querySelector('.msg-head .score').textContent = '';
+    }
+    if (from === 'partner' && Array.isArray(files) && files.length) {
+      const box = document.createElement('div');
+      box.className = 'pf-files';
+      const pics = [];
+      for (const f of files) {
+        if (!f || !f.path) continue;
+        if (f.kind === 'image') {
+          pics.push({ src: f.path, alt: f.name || '' });
+          continue;
+        }
+        const line = document.createElement('div');
+        line.className = 'pf-file';
+        line.innerHTML = `<i class="pf-icon">${ic('file')}</i><span class="pf-text"></span>`;
+        line.querySelector('.pf-text').textContent = `${f.name || ''}${f.size ? ` (${f.size})` : ''}`;
+        if (this.sid) line.appendChild(partnerFileActs(this.sid, f));
+        box.appendChild(line);
+      }
+      if (box.children.length) div.appendChild(box);
+      if (pics.length) addThumbs(div.querySelector('.msg-body'), this.sid, pics, { announce: !this.quiet });
     }
     if (attachments.length) {
       const row = document.createElement('div');
@@ -1387,22 +1434,7 @@ class AssistantView {
     div.className = 'notice partner-file';
     div.innerHTML = `<i class="pf-icon">${ic('file')}</i><span class="pf-text"></span>`;
     div.querySelector('.pf-text').textContent = t('srv.notice.partner.file', { label: ev.label || '', name: ev.name || '', size: ev.size || '' });
-    if (sid && ev.path && ev.kind !== 'image') {
-      const url = `/api/sessions/${encodeURIComponent(sid)}/partner-file?path=${encodeURIComponent(ev.path)}`;
-      const acts = document.createElement('span');
-      acts.className = 'pf-acts';
-      const link = (cls, href, label, title) => {
-        const a = document.createElement('a');
-        a.className = `chip mini ${cls}`;
-        a.href = href;
-        a.textContent = label;
-        a.title = title;
-        return acts.appendChild(a);
-      };
-      if (ev.kind === 'text' || ev.kind === 'pdf') Object.assign(link('pf-open', url, t('main.partner.open'), t('main.partner.openTitle')), { target: '_blank', rel: 'noopener' });
-      link('pf-save', `${url}&save=1`, t('main.partner.save'), t('main.partner.saveTitle')).download = ev.name || '';
-      div.appendChild(acts);
-    }
+    if (sid && ev.path && ev.kind !== 'image') div.appendChild(partnerFileActs(sid, ev));
     this.push(div, 'notice');
     if (ev.kind === 'image' && ev.path) addThumbs(div, sid, [{ src: ev.path, alt: ev.name || '' }], { seen: this.pics, announce: !this.tr.quiet });
   }

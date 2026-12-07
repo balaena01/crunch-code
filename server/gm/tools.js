@@ -32,6 +32,9 @@ const SWARM_HARNESSES = new Set(['claude-code', 'codex', 'grok']);
 const cliOf = (m) => (m && m.provider === 'harness' ? m.harness : m && m.harness === true ? m.provider : null);
 const swarmable = (m) => !!m && (!cliOf(m) || SWARM_HARNESSES.has(cliOf(m)));
 const DELETE_MAX = 50; // sessions one session_delete takes (one question lists them all)
+// a CrunchServer partner's own session (s.partner, server/crunch-server/home.js): what it never does, refused before
+// anything is asked (server/sessions.js refuses it too)
+const PARTNER_FIXED = (s, why) => `#${s.seq} is the CrunchServer partner ${s.title}'s own session: ${why}`;
 const short = (v, n) => {
   const s = String(v == null ? '' : v);
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
@@ -362,6 +365,7 @@ export function handlers(deps) {
   // a session's PARTY lever: null (a normal turn) or { mode, workflow? }; a Swarm's: { mode, agents, models } (each
   // AI's model, A first; an empty place is the session's model). A level not set is the PARTY setting's own
   const leverOf = (s) => {
+    if (s.partner) return null; // a CrunchServer partner's own session has no PARTY lever (server/sessions.js orchOf)
     const o = s.orch && typeof s.orch === 'object' ? s.orch : {};
     if (!o.enabled) return null;
     if (o.kind === 'swarm') {
@@ -530,9 +534,14 @@ export function handlers(deps) {
       // changes nothing
       const named = titleOf(a.title);
       if (!named) return fail(TITLE_NEEDED.send(s), 'title needed');
-      const rename = named !== s.title ? named : '';
-      const pt = partyOf(a.party, s.workspace, s.modelRef);
+      // (a CrunchServer partner's own session keeps the partner's name: no rename there)
+      const rename = named !== s.title && !s.partner ? named : '';
+      let pt = partyOf(a.party, s.workspace, s.modelRef);
       if (pt.err) return fail(pt.err);
+      // a CrunchServer partner's own session has no PARTY: a RAID or a SWARM there is refused; party { mode: "off" } is
+      // the normal turn every turn there is
+      if (s.partner && !pt.none && pt.mode !== 'off') return fail(PARTNER_FIXED(s, 'it has no PARTY, every turn there is a normal one. Send this without party (or start the RAID / SWARM in another session).'), 'no party');
+      if (s.partner) pt = { none: true };
       // the lever on and no party: refused, with the lever, so that the form of every turn is written when it is sent
       // (no turn becomes a RAID by a lever left on, or one the user moved meanwhile: docs/internal/swarm-gm.md 2-7)
       const cur = leverOf(s);
@@ -661,6 +670,7 @@ export function handlers(deps) {
       if (f.err) return fail(f.err);
       const title = String(a.title || '').trim();
       if (!title) return fail('title is empty.');
+      if (f.s.partner) return fail(PARTNER_FIXED(f.s, 'it is named as the partner (the user changes the name in OPTIONS → MODELS).'));
       const d = await ask('normal', 'session_rename', { target: `#${f.s.seq} → ${short(title, 40)}` });
       if (d === 'deny') return fail('The user refused.', 'refused');
       const m = store.patch(f.s.id, { title });
@@ -671,6 +681,7 @@ export function handlers(deps) {
       const f = find(a.id);
       if (f.err) return fail(f.err);
       const archived = a.archived !== false;
+      if (archived && f.s.partner) return fail(PARTNER_FIXED(f.s, 'it is never archived (taking the partner off in OPTIONS → MODELS makes it an ordinary session).'));
       if (archived && store.runs.has(f.s.id)) return fail(`#${f.s.seq} is running: it cannot be archived now.`);
       const d = await ask('normal', 'session_archive', { target: `#${f.s.seq} ${f.s.title}${archived ? '' : say('gmAsk.unarchive')}` });
       if (d === 'deny') return fail('The user refused.', 'refused');
@@ -684,7 +695,7 @@ export function handlers(deps) {
       if (!refs.length) return fail('Give id (one session) or ids (several).');
       if (refs.length > DELETE_MAX) return fail(`At most ${DELETE_MAX} sessions at once.`);
       // why one cannot be deleted now ('' = it can)
-      const notNow = (s) => (store.runs.has(s.id) ? `#${s.seq} is running: it cannot be deleted now.` : s.kind === 'skill' && s.skill && s.skill.state !== 'installed' ? `#${s.seq} is a skill session still making its skill: leave it to the skill flow.` : '');
+      const notNow = (s) => (s.partner ? PARTNER_FIXED(s, 'it is never deleted (taking the partner off in OPTIONS → MODELS makes it an ordinary session).') : store.runs.has(s.id) ? `#${s.seq} is running: it cannot be deleted now.` : s.kind === 'skill' && s.skill && s.skill.state !== 'installed' ? `#${s.seq} is a skill session still making its skill: leave it to the skill flow.` : '');
       const picked = [];
       const refused = [];
       for (const ref of refs) {

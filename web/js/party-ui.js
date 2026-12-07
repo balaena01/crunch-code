@@ -10,7 +10,7 @@ import { t } from './i18n.js';
 import { api, readSSE } from './api.js';
 import { quest } from './quest-log.js';
 import { toast } from './toast.js';
-import { SWARM, levelInfo, authOf, typeInfo, typeLabel, orchChip, orchLevel } from './orch.js';
+import { SWARM, levelInfo, authOf, typeInfo, typeLabel, orchChip, orchLevel, noParty } from './orch.js';
 import { RANK_COLORS } from './radar.js';
 import { refusalText } from './relics.js';
 import { rankUp, PARTY_DEMO } from './party.js';
@@ -62,8 +62,9 @@ export async function loadOrchConfig() {
 export function updateOrchChip(s) {
   if (leverTurn && leverTurn.id !== s.id) setLeverTurn(null);
   // GameMaster has no PARTY lever: its turns are never a RAID or a Swarm (it starts those in other sessions); and no
-  // folder button: its folder is fixed (server/gm/host.js)
-  $('btn-orch').style.display = s.kind === 'gm' ? 'none' : '';
+  // folder button: its folder is fixed (server/gm/host.js). A CrunchServer partner's own session (meta.partner) has no
+  // PARTY lever either: its turns are always normal ones
+  $('btn-orch').style.display = noParty(s) ? 'none' : '';
   $('btn-ws').style.display = s.kind === 'gm' ? 'none' : '';
   const lv = orchChip($('btn-orch'), s, orchConfig, leverTurn ? leverTurn.level : null);
   $('btn-orch').title = `${$('btn-orch').title.split('\n')[0]}\n${t('main.party.leverHint')}`;
@@ -120,8 +121,10 @@ export async function pickOrch(patch) {
 }
 
 export function toggleOrchMenu() {
+  const s = hub.get(focusId);
+  if (s && noParty(s)) return; // (no lever there: its menu does not open either)
   sfx.init();
-  orchMenu.toggle(hub.get(focusId), orchConfig);
+  orchMenu.toggle(s, orchConfig);
 }
 
 export function openPartyGate(gate, sessionId) {

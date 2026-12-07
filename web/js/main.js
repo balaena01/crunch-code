@@ -1634,7 +1634,7 @@ function attachRun(id, run, { own = false, info = null } = {}) {
   const sm = hub.get(id);
   // a turn the server started from the queue (run / meta.running origin, or this page's own SEND NOW)
   const fromQueue = run.origin === 'queue' || (!!sm && !!sm.running && sm.running.turnId === run.turnId && sm.running.origin === 'queue') || (!!resumeTurnId && resumeTurnId === run.turnId);
-  const userEl = own ? null : transcript.addUser(d.text || (d.todos && d.todos.length ? '' : '(attachments)'), d.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(d.attachments, d.todos), { queued: fromQueue, from: d.from || null, notices: d.notices || null });
+  const userEl = own ? null : transcript.addUser(d.text || (d.todos && d.todos.length ? '' : (d.files || []).length ? '' : '(attachments)'), d.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(d.attachments, d.todos), { queued: fromQueue, from: d.from || null, notices: d.notices || null, partner: d.partner || '', files: d.files || [] });
   arena.resetTurn();
   const T = newTurn({ view: transcript.startAssistant((run.model && run.model.label) || (sm && sm.modelLabel) || model), info: info || d.info, startWall: run.startedAt, turnId: run.turnId, sessionId: id, live: own });
   T.view.turnId = run.turnId;
@@ -2211,7 +2211,7 @@ function renderHistory(d) {
 function drawTurns(turns) {
   for (const rec of turns) {
     const disp = rec.display || {};
-    transcript.addUser(disp.text || (disp.todos && disp.todos.length ? '' : '(attachments)'), disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments, disp.todos), { queued: rec.origin === 'queue', from: disp.from || null, notices: disp.notices || null });
+    transcript.addUser(disp.text || (disp.todos && disp.todos.length ? '' : (disp.files || []).length ? '' : '(attachments)'), disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments, disp.todos), { queued: rec.origin === 'queue', from: disp.from || null, notices: disp.notices || null, partner: disp.partner || '', files: disp.files || [] });
     const v = transcript.startAssistant(rec.model ? `${rec.model.label}${rec.effort ? ` · ◎${rec.effort}` : ''}` : model);
     v.turnId = rec.id; // a tool output left out (lean) is asked for with it
     v.stored = true; // a turn that ended: a partner's waiting time is not counted on (transcript.js partner)
@@ -2972,6 +2972,12 @@ dial($('btn-orch'), turnLever, toggleOrchMenu);
 async function closeSession(id) {
   const s = hub.get(id);
   if (!s) return;
+  // a CrunchServer partner's own session stays in the tab strip (taking the partner off makes it an ordinary one)
+  if (s.partner) {
+    toast(t('main.toast.partnerPinned'), C.dim);
+    bar.ping(id);
+    return;
+  }
   if (isRunning(s)) {
     toast(t('main.toast.closeBusy'), C.red);
     bar.ping(id);

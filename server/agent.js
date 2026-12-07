@@ -10,7 +10,7 @@ import { listing as skillListing, SKILL_TOOL_DEFS, useSkill } from './skills/ind
 import { envOf } from './env.js';
 import { askUserTool } from './questions.js';
 import { Cruncher, tooLong, learnLimit } from './crunch.js';
-import { relayCompletion } from './crunch-server/relay.js';
+import { relayCompletion, PARTNER_NOTE } from './crunch-server/relay.js';
 
 // How long a model may stay silent (Issue #5): before its first byte, and between two pieces of the stream
 // once it is talking. Keep-alive lines count as talking. CRUNCH_FIRST_BYTE_TIMEOUT / CRUNCH_STREAM_IDLE_TIMEOUT
@@ -299,7 +299,8 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     if (n < 2) return res;
     return { ...res, output: `${res.output}\n\n(This exact call has now failed ${n} times. Do not repeat it: change the tool, its name or its arguments, or ask the user.)` };
   };
-  const sys = { role: 'system', content: systemPrompt({ workspace: config.workspace, replyLang: config.replyLang, permission: config.permission, scratch: config.scratch || null }) };
+  // (a CrunchServer partner, config.relay: it may also use its own machine and tools, and sends what it makes as files)
+  const sys = { role: 'system', content: systemPrompt({ workspace: config.workspace, replyLang: config.replyLang, permission: config.permission, scratch: config.scratch || null }) + (config.relay ? `\n\n${PARTNER_NOTE}` : '') };
   // the session's scratch folder counts as inside for the file tools (server/tools.js); in FULL (approve.full: the
   // session's mode now, read at each call) they reach the app's data folder too, except its key files
   // the folders the file tools may use besides the workspace: the scratch folder, and the folders the turn was given

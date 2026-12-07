@@ -4,6 +4,7 @@
 //   api.js       what a partner calls (GET /v1/jobs/next, POST /v1/jobs/:id/events, …)
 //   mcp.js       the same as MCP tools (POST /mcp)
 //   listen.js    the doors the partners come in by (tailnet only)
+//   home.js      each partner's own session, and the messages a partner sends on its own (setHome)
 // For settings.js it gives the partners' models (models, resolve); for index.js runTurn the relay of a turn
 // (relayFor); for the page (server/routes/crunch-server.js) the view and the changes. A resolved model carries its
 // relay as a property that JSON does not see (model.relay), so the callers that run a model of our own loop (the
@@ -27,6 +28,22 @@ export class CrunchServer {
     this.extras = [partnerMcp({ host: this, version })]; // (req, res, ctx) → true when answered: POST /mcp
     this.listeners = new Set(); // () → the page's view changed
     this.relay.onChange(() => this.changed());
+    this.home = null; // the partners' own sessions (home.js PartnerHomes), set by index.js once the sessions are there
+  }
+
+  // index.js: the partners' own sessions; each partner gets its session now (server start), and on every change below
+  setHome(home) {
+    this.home = home;
+    this.syncHomes();
+  }
+
+  syncHomes() {
+    if (!this.home) return;
+    try {
+      this.home.sync();
+    } catch (err) {
+      console.warn(`  ! CrunchServer sessions: ${String((err && err.message) || err).slice(0, 200)}`);
+    }
   }
 
   async extra(req, res, ctx) {
@@ -130,6 +147,7 @@ export class CrunchServer {
     const first = !this.registry.ids().length;
     const r = this.registry.add(body);
     if (first) await this.doors.start(); // the doors open with the first partner
+    this.syncHomes(); // its own session (home.js)
     this.changed();
     return r;
   }
@@ -144,6 +162,7 @@ export class CrunchServer {
   update(id, body = {}) {
     const p = this.registry.update(id, body);
     if (body.enabled === false) this.relay.closePartner(id, keyed('err.partner.off', { label: p.label }, `${p.label} is switched off`));
+    this.syncHomes(); // (a new name: its session's title)
     this.changed();
     return p;
   }
@@ -153,6 +172,7 @@ export class CrunchServer {
     this.relay.closePartner(id, keyed('err.partner.removed', { label: p.label }, `${p.label} was taken off`));
     this.registry.remove(id);
     if (!this.registry.ids().length) await this.doors.start(); // no partner: no door
+    this.syncHomes(); // its session becomes an ordinary archived one (home.js detach)
     this.changed();
   }
 }

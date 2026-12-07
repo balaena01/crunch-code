@@ -1,4 +1,4 @@
-// CrunchServer's MCP door (docs/internal/crunch-server.md 5): the HTTP API as 7 tools, for a partner that connects
+// CrunchServer's MCP door (docs/internal/crunch-server.md 5): the HTTP API as 8 tools, for a partner that connects
 // to MCP servers. POST /mcp on the partner doors; api.js has checked the tailnet, the token, the device and the limits
 // before this runs. MCP's Streamable HTTP answered as plain JSON (no SSE stream), as Crunch Code's other MCP servers
 // (server/mcp-serve.js); GET and the rest: 405.
@@ -7,6 +7,7 @@
 // A request's pictures come as MCP image contents after its JSON (the JSON says where each one was).
 import { rpcError } from '../mcp-serve.js';
 import { API_LIMITS } from './api.js';
+import { PARTNER_NOTE } from './relay.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']; // as server/swarm/mcp.js
 const MAX_WAIT = 25; // seconds: an MCP client gives one tool call 30–60 s at most
@@ -47,6 +48,11 @@ export const MCP_TOOLS = [
     name: 'crunch_fail',
     description: 'Say you cannot answer a request; the user sees why and the turn ends.',
     inputSchema: { type: 'object', properties: { job, message: { type: 'string' } }, required: ['job', 'message'] },
+  },
+  {
+    name: 'crunch_send_message',
+    description: "Send a message of your own (not an answer to a request) to your session with the user in Crunch Code, with files or pictures if you like (20 MB each). It starts a turn in that session, or waits in its queue while a turn runs: a request for you then comes through crunch_next_request, as for the user's messages. Your tool calls in that turn follow the session's permission switch.",
+    inputSchema: { type: 'object', properties: { text: { type: 'string' }, files: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, mime: { type: 'string' }, data_base64: { type: 'string' } }, required: ['name', 'data_base64'] } } } },
   },
 ];
 const NAMES = new Set(MCP_TOOLS.map((t) => t.name));
@@ -138,6 +144,13 @@ export function partnerMcp({ host, version = '' }) {
         case 'crunch_fail':
           relay.failed(partner, String(a.job || ''), { message: a.message });
           return text('Crunch Code tells the user you could not answer.');
+        case 'crunch_send_message': {
+          if (!host.home) return { ...text('Crunch Code is starting; try again in a moment.'), isError: true };
+          const files = Array.isArray(a.files) ? a.files.map((f) => ({ name: f && f.name, mime: f && f.mime, data: f && f.data_base64 })) : [];
+          const r = host.home.deliver(partner, { text: typeof a.text === 'string' ? a.text : '', files });
+          const saved = r.files.length ? ` Files: ${r.files.map((f) => f.path).join(', ')}.` : '';
+          return text(`Sent to your session "${r.session.title}": ${r.state === 'started' ? 'a turn started; its request comes through crunch_next_request.' : 'a turn runs there now, so it waits in the queue and starts after it.'}${saved}`);
+        }
         default:
           return null;
       }
@@ -152,7 +165,7 @@ export function partnerMcp({ host, version = '' }) {
           protocolVersion: VERSIONS.includes(p.protocolVersion) ? p.protocolVersion : VERSIONS[1],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'crunch-server', version: version || '1' },
-          instructions: "You are one of the user's models in Crunch Code. Keep calling crunch_next_request; answer each request with crunch_send_text, then crunch_call_tools or crunch_finish.",
+          instructions: `You are one of the user's models in Crunch Code. Keep calling crunch_next_request; answer each request with crunch_send_text, then crunch_call_tools or crunch_finish. To start something yourself, send a message to your session with crunch_send_message. ${PARTNER_NOTE}`,
         });
       }
       if (msg.method === 'ping') return ok({});

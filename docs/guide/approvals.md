@@ -72,7 +72,7 @@ AI が聞かずにやっていい範囲（許可モード）、書き込みと�
     - 自前のループのファイルのツールは、フルアクセスのときだけデータフォルダを読み書きできる。鍵のファイルは、警告で「今回だけ許す」を押したときだけ。ほかのモードでは触れない
     - 決めるのは文字ではなく実際の場所で、コマンドの中のパスを絶対パスにして見る（`~`・`$HOME`・`%USERPROFILE%`・Git Bash の `/c/…`・`cd` の先・`~/.crunch*` のようなワイルドカードも）。コードの中（`node -e` など）や変数のあとにデータフォルダの名前があるときも当てる。ただし、名前のすぐあとが例外の場所（`.crunch-code/scratch/<id>` など）で、そこから `..` で上がらないときは当てない
     - リポジトリの `.crunch-code/` は、普通のリポジトリのフォルダとして当てない
-    - 例外（作業フォルダと同じ扱い）: RAID の worktree、各セッションの作業場所（下）、自分だけのスキル（`skills/`。書き込み・削除・名前の変更は組み込みの禁則事項）、GameMaster のフォルダ（`gamemaster/`。GameMaster のほかのセッションの書き込み・削除・名前の変更は組み込みの禁則事項。[gamemaster.md](gamemaster.md)）
+    - 例外（作業フォルダと同じ扱い）: RAID の worktree、各セッションの作業場所（下）、自分だけのスキル（`skills/`。書き込み・削除・名前の変更は組み込みの禁則事項）、GameMaster のフォルダ（`gamemaster/`。GameMaster のほかのセッションの書き込み・削除・名前の変更は組み込みの禁則事項。[gamemaster.md](gamemaster.md)）、CrunchServer のパートナーのセッションの作業フォルダ（`partners/`。[crunch-server.md](crunch-server.md)）
   - ファイルのツールは、作業フォルダの中にあるシンボリックリンクやジャンクションをたどって外に出ない（リンク先の本当の場所で確かめる）。`grep` はリンクの中に入らない
   - AI が実行するコマンドには、API キー・トークン・パスワードらしい環境変数を渡さない（名前に `API_KEY`、`TOKEN`、`SECRET`、`PASSWORD` などを含むもの）。Claude Code・Codex・Grok Build・Gemini CLI には、それぞれ自分のログイン用の変数（`ANTHROPIC_*`・`CLAUDE_*` / `OPENAI_*`・`CODEX_*` / `XAI_*`・`GROK_*` / `GEMINI_*`・`GOOGLE_*`）だけ残す
   - 時間制限もチャージゲージもない。ボスはいつまでも待つ
