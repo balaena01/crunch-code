@@ -115,7 +115,8 @@ GameMaster watches the RAIDs and Swarms it sent. You still answer them.
 - **Reading the progress** (`party_read`, not asked): returns the running RAID or Swarm. With none running, the result of the last PARTY turn.
   - The progress (`progress`): the number of tasks (all, done, failed, cancelled, working, waiting). A RAID also has its stage (planning, PARTY SELECT, running, reviewing, merging) and what it waits for (PARTY SELECT, the MERGE TITAN). A Swarm has its AIs (working, resting, stalled) and the time left (with no time limit: the time so far).
   - A RAID's tasks: status, worker, attempts, files, what each waits for, the review's result, why it failed.
-  - A Swarm includes task status and owners, AI state and usage, all three limits, total turns and the goal checklist. After the turn ends, it includes the limit reached and each goal criterion's verdict and evidence when available.
+  - A Swarm includes task status and owners, AI state and usage, all three limits, total turns, the goal checklist, and the check command with its last state (`check`: not run yet, running, passed, or failed with its exit code). After the turn ends, it includes the limit reached, the check's result and each goal criterion's verdict and evidence when available.
+  - Its rules say: when a Swarm's report says the check fails, GameMaster tells you that first (with the command and its exit code). When no check ran, it says the goal check judged from reading the code only.
   - For an interrupted Swarm, it reports whether the run can continue and the reason if it cannot. The session list also shows this in `swarmRecovery`. Select **Continue Swarm** on the interrupted turn's LOG card to continue.
   - The BOSSes and choice cards you answered on the way.
   - It counts the same way as the "Running" line of the TODO (one function counts both).

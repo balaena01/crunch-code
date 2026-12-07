@@ -9,19 +9,40 @@
 // git runs through execFile (worktree.js), never a shell.
 import fs from 'node:fs';
 import path from 'node:path';
-import { Worktrees, dirtyFiles, cleanupRecorded } from '../orchestrator/worktree.js';
+import { Worktrees, dirtyFiles, cleanupRecorded, removeWorktree, unlinkJunctions } from '../orchestrator/worktree.js';
 import { SWARM_RUNS_DIR, writeSwarmRecord } from './events.js';
 import { recoverBackgrounds } from './commands.js';
 
 export class GitPlace {
-  // iso: detect() of the folder (isolation 'worktree'); id: the Swarm's id
-  constructor({ iso, id }) {
+  // iso: detect() of the folder (isolation 'worktree'); id: the Swarm's id; links: folders git ignores (node_modules…)
+  // linked from the repository into each worktree, as a RAID's (GUILD → SETTINGS linkIgnoredDirs): the agents' and the
+  // check's. A link is never copied and never written through by a task (notRecorded)
+  constructor({ iso, id, links = [] }) {
     this.iso = iso;
     this.id = id;
     this.record = {};
-    this.wts = new Worktrees({ repo: iso.repo, runId: `swarm-${id}`, record: this.record });
+    this.links = Array.isArray(links) ? links : [];
+    this.wts = new Worktrees({ repo: iso.repo, runId: `swarm-${id}`, record: this.record, linkIgnoredDirs: this.links });
     this.roots = new Map(); // agent → { wt, root, branch }
     this.int = null;
+  }
+
+  // the linked folders' names that are linked now (a worktree's junctions)
+  linkedNames() {
+    return [...new Set((this.record.junctions || []).map((j) => path.basename(j)))];
+  }
+
+  // paths (relative to the folder) no task may take: inside a linked folder (it is the user's own folder; a write or
+  // an undo there would change it). (A SAVE POINT's version also leaves out what it does not record)
+  async notRecorded(agent, rels) {
+    const names = this.linkedNames();
+    if (!names.length) return [];
+    const sub = this.iso.sub ? this.iso.sub.replace(/\\/g, '/').replace(/\/+$/, '') : '';
+    const key = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+    return rels.filter((rel) => {
+      const g = key(sub ? `${sub}/${rel}` : rel);
+      return names.some((n) => g === key(n) || g.startsWith(`${key(n)}/`));
+    });
   }
 
   async setup(agents, baseCommit = this.iso.baseCommit) {
@@ -152,10 +173,38 @@ export class GitPlace {
     return { stat: await this.wts.diffStat(baseCommit, this.int.branch), dels: await this.wts.deletions(baseCommit, this.int.branch) };
   }
 
+  // the goal verification's evidence: every changed path (name-status, complete up to 300 lines) and the diff of the
+  // shared result against the start, cut at 24000 characters (truncated says whether it was). Secrets' files are
+  // left out of the diff (their names stay in the list)
   async verificationDiff() {
     const excludes = ['**/.env*', '**/.npmrc', '**/*.pem', '**/*.p12', '**/*key*', '**/*secret*', '**/*token*', '**/*credential*', '**/*password*'];
-    const diff = await this.wts.g(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=2', this.iso.baseCommit, this.int.branch, '--', this.iso.sub || '.', ...excludes.map((p) => `:(exclude,glob,icase)${p}`)], this.int.path);
-    return diff.stdout.slice(0, 24000);
+    const scope = ['--', this.iso.sub || '.'];
+    const diff = await this.wts.g(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=2', this.iso.baseCommit, this.int.branch, ...scope, ...excludes.map((p) => `:(exclude,glob,icase)${p}`)], this.int.path);
+    const ns = await this.wts.g(['diff', '--name-status', '--no-renames', this.iso.baseCommit, this.int.branch, ...scope], this.int.path);
+    const files = ns.code ? [] : ns.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const text = diff.code ? '' : diff.stdout;
+    return { diff: text.slice(0, 24000), truncated: text.length > 24000, files: files.slice(0, 300), more: Math.max(0, files.length - 300) };
+  }
+
+  // a fresh worktree of the shared result at `ref` for the check command (check.js), apart from the agents' folders
+  // and the shared branch's own folder. → { path, root } (root: the folder inside it, as the agents' roots)
+  async checkView(name, ref) {
+    const v = await this.wts.addView({ name, base: ref });
+    return { path: v.path, root: path.join(v.path, this.iso.sub || '') };
+  }
+
+  // that worktree away again (its links first: a delete never goes through a link)
+  async dropView(view) {
+    if (!view) return;
+    const inView = (p) => {
+      const r = path.relative(view.path, p);
+      return r && !r.startsWith('..') && !path.isAbsolute(r);
+    };
+    const links = this.wts.rec.junctions.filter(inView);
+    unlinkJunctions(links);
+    this.wts.rec.junctions = this.wts.rec.junctions.filter((j) => !links.includes(j));
+    await removeWorktree(this.wts.repo, view.path);
+    this.wts.rec.worktrees = this.wts.rec.worktrees.filter((w) => w !== view.path);
   }
 
   // the shared branch into the folder (when `merge` is true and something changed), worktrees away.

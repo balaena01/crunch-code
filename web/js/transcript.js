@@ -1487,6 +1487,8 @@ class AssistantView {
         const time = ev.limits?.timeLimitMin ?? ev.timeLimitMin;
         place.push(time ? t('orch.sw.limit', { m: time }) : t('orch.sw.noLimit'));
         if (ev.limits) place.push(t('orch.sw.taskLimit', { n: ev.limits.tasks }), t('orch.sw.turnLimit', { n: ev.limits.turns }));
+        // a git folder: the folders GUILD → SETTINGS links into every worktree (a SAVE POINT says its own in savepoint.made)
+        if (ev.place && ev.place.kind === 'git' && (ev.place.linked || []).length) place.push(t('orch.sw.spLinked', { list: ev.place.linked.join(', ') }));
         card.querySelector('.sw-place').textContent = place.join(' · ');
         // a SAVE POINT (a folder that is not a git repository): what it is, in so many words (E-6)
         if (ev.place && ev.place.kind === 'savepoint') {
@@ -1508,6 +1510,11 @@ class AssistantView {
       case 'swarm.criteria':
         this.swLine(t('orch.sw.criteria'), 'k-criteria', ev);
         for (const [i, criterion] of (ev.criteria || []).entries()) this.swLine(`${i + 1}. ${criterion}`, 'k-criteria-item', ev);
+        if (ev.check) this.swLine(t('orch.sw.checkCmd', { cmd: ev.check }), 'k-criteria-item', ev);
+        return;
+      // the check command on the shared result (server/swarm/check.js): running, then its result
+      case 'swarm.check':
+        this.swLine(this.swCheckText(ev), `k-check s-${ev.state}`, ev);
         return;
       case 'swarm.verifying':
         this.swLine(t('orch.sw.verifying'), 'k-verification', ev);
@@ -1550,14 +1557,28 @@ class AssistantView {
         return;
       case 'swarm.post': {
         sw.titles.set(ev.task, ev.title || '');
+        // a task Crunch Code posted because the check failed (no agent posted it)
+        if (ev.check) {
+          this.swLine(`+ ${t('orch.sw.postCheck', { t: task(ev.task) })}`, 'k-post k-check', ev);
+          return;
+        }
         const deps = (ev.deps || []).map((d) => (d.kind === 'art' ? t('orch.sw.depArt', { t: `t${d.on}`, name: d.name || '' }) : d.kind === 'soft' ? t('orch.sw.depSoft', { t: `t${d.on}` }) : `t${d.on}`));
         this.swLine(`+ ${t('orch.sw.post', { a: A(ev.agent), t: task(ev.task) })}${deps.length ? ` ${t('orch.sw.waits', { list: deps.join(', ') })}` : ''}`, 'k-post', ev);
         return;
       }
       case 'swarm.status': {
         if (ev.status === 'todo' && ev.why === 'expired') return; // the swarm.expired line says it
+        // the leader gave another agent's task back, with its reason (swarm_release)
+        if (ev.status === 'todo' && ev.by && ev.by !== ev.agent) {
+          this.swLine(t('orch.sw.releaseBy', { by: A(ev.by), a: A(ev.agent), t: task(ev.task), why: ev.reason || '' }), 'k-release', ev);
+          return;
+        }
         const key = ev.status === 'todo' && ev.why === 'held' ? 'releaseHeld' : { claimed: 'claim', running: 'start', done: 'done', failed: 'failed', blocked: 'blocked', todo: 'release' }[ev.status];
         if (!key) return;
+        if (key === 'release' && ev.reason) {
+          this.swLine(t('orch.sw.releaseWhy', { a: A(ev.agent), t: task(ev.task), why: ev.reason }), 'k-release', ev);
+          return;
+        }
         const line = this.swLine(t(`orch.sw.${key}`, { a: A(ev.agent), t: task(ev.task), on: ev.waitsFor ? `t${ev.waitsFor}` : '' }) + (ev.summary ? `: ${ev.summary}` : ''), `k-${key}`, ev);
         if (ev.status === 'done') sw.done.set(ev.task, line);
         return;
@@ -1608,8 +1629,15 @@ class AssistantView {
         const status = ev.status === 'limit' ? t(`orch.sw.limit.${ev.limitReason || 'time'}`) : t(`orch.sw.status.${ev.status}`);
         this.swLine(`★ ${t('orch.sw.end', { status, done: k.done || 0, failed: k.failed || 0, left: k.left || 0, moves: c.moves || 0, refused: c.refused || 0 })}`, `k-end s-${ev.status}`, ev);
         const verification = ev.verification;
+        // the check's last result comes first: a failing one is what the user must see
+        if (verification?.check) {
+          const ck = verification.check;
+          const state = ck.ok ? 'passed' : ck.denied ? 'denied' : ck.refused ? 'refused' : ck.aborted ? 'stopped' : 'failed';
+          this.swLine(this.swCheckText({ ...ck, state }), `k-check s-${state}`, ev);
+          if (ck.fixes) this.swLine(t(ck.ok ? 'orch.sw.check.fixedAfter' : 'orch.sw.check.fixesFailed', { n: ck.fixes }), `k-check s-${state}`, ev);
+        }
         if (ev.status === 'done') {
-          this.swLine(t(verification?.reason ? `orch.sw.unchecked.${verification.reason}` : 'orch.sw.unchecked.legacy'), 'k-verification', ev);
+          if (verification?.reason !== 'not-run') this.swLine(t(verification?.reason ? `orch.sw.unchecked.${verification.reason}` : 'orch.sw.unchecked.legacy'), 'k-verification', ev);
         } else if (verification?.results?.length) {
           this.swLine(t('orch.sw.verification'), 'k-verification', ev);
           for (const check of verification.results) {
@@ -1810,6 +1838,18 @@ class AssistantView {
     div.append(time, span);
     this.push(div, 'swarm');
     return div;
+  }
+
+  // the check command's line (swarm.check, and its last result in swarm.end): state running · passed · failed ·
+  // denied · refused · stopped
+  swCheckText(ev) {
+    const cmd = ev.command || '';
+    const s = Math.max(1, Math.round((Number(ev.ms) || 0) / 1000));
+    const tail = ev.tail ? ` ${t('orch.sw.check.tail', { tail: ev.tail })}` : '';
+    if (ev.state === 'running') return t(ev.by === 'auto' ? 'orch.sw.check.runningAuto' : 'orch.sw.check.running', { cmd });
+    if (ev.state === 'passed') return t('orch.sw.check.passed', { cmd, s });
+    if (ev.state === 'failed') return t('orch.sw.check.failed', { cmd, code: ev.code == null ? '?' : ev.code }) + tail;
+    return t(`orch.sw.check.${ev.state === 'denied' || ev.state === 'refused' ? ev.state : 'stopped'}`, { cmd });
   }
 
   // in an AGENT LOG: where a turn of the agent begins, and why it was woken

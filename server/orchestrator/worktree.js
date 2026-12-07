@@ -173,8 +173,9 @@ export class Worktrees {
       } catch {
         continue;
       }
-      // only a folder git ignores: a link to a tracked folder would be committed
-      const ig = await this.g(['check-ignore', '-q', name], wt);
+      // only a folder git ignores: a link to a tracked folder would be committed. Asked as a folder ("name/"): the
+      // worktree has no such folder yet, and a .gitignore line "node_modules/" matches only a folder
+      const ig = await this.g(['check-ignore', '-q', `${name}/`], wt);
       if (ig.code) continue;
       try {
         fs.symlinkSync(src, dst, 'junction');

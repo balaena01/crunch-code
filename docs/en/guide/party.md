@@ -121,7 +121,8 @@ A mode with no planner: several AIs post tasks, take them, wait and hand over ar
   - Messages: `A → B: …`, `A → everyone: …`, `YOU → B: …`, `B → YOU: …`. A message to someone gets "✓ read" when they read it.
   - Tasks: posted, taken, started, waiting, finished ✓/✗, put back, artifact published, taken back after the lease expired. A "finished" line shows how many files went into the shared branch.
   - Operations the kernel refused (whose, which operation, why).
-  - The final status, the limit reached, each goal criterion with its verdict and evidence, and the merge or write-back result.
+  - The check command (the one the leader set), a line while it runs, and its result (✓ passed / ✗ failed, the exit code, the last output). A "Fix" task Crunch Code posted because it failed.
+  - The final status, the limit reached, the check's result, each goal criterion with its verdict and evidence, and the merge or write-back result.
 - Click an AI's name (on its badge or in a line) to open its AGENT LOG: its tool calls, the breaks between its turns (why it was woken) and the notices it was given (whether they arrived while it worked, came with an operation's result, or came at the start of a turn). 📂 shows the files in that AI's scratch folder.
 - The board's lines stay in the turn's record. They look the same after a reload and from another device. A device that opens partway also shows the board on the arena.
 
@@ -145,10 +146,19 @@ A mode with no planner: several AIs post tasks, take them, wait and hand over ar
 - **Waking idle AIs**: an AI that ended its turn (including one that called swarm_done) is woken in a new turn when:
   - one of the three notices above comes.
   - free work appears. For each free task, only one AI is woken (the one woken longest ago first), leaving out the share that working AIs holding nothing are likely to take. An AI that was woken but did not take the task is never woken again for the same task.
-  - it ended its turn while holding a task (one reminder). If it does nothing in the reminder turn either, it becomes STALLED and is not woken again. Once the lease expires, other AIs can take that task.
+  - it ended its turn while holding a task (one reminder). If it does nothing in the reminder turn either (reading the board and swarm_done count as nothing), it becomes STALLED and is not woken again. Once the lease expires, other AIs can take that task.
+  - Free work wakes an AI only for a task whose dependencies are met and can start. A task still waiting for another one wakes nobody (it does once that one is done).
   - Messages between AIs wake them only while some task is unfinished. Waking the same AI by messages alone, while the kernel accepts none of its operations, happens at most 3 times in a row. The user's messages always wake.
-- **The first one**: A works alone first and posts the goal, split into tasks that can run in parallel (it takes at most one itself). When A does anything other than post, read and write (or ends its turn), the other AIs start.
+- **swarm_done** is refused while the AI holds a task that can run ("finish it, wait for the task it needs with swarm_await, or give it back").
+- **Giving a task back (swarm_release)**: what was written for the task is undone.
+  - A task with nothing written (only taken) goes back by its holder, as before.
+  - Only the leader (A) gives back a task with written changes, and it needs a reason (`reason`). The leader can give back another AI's task the same way; that AI gets the reason.
+  - When another AI tries to give back a task with written changes, it is refused. The refusal says: "to keep the work, finish it with swarm_finish; to undo it, ask the leader with swarm_say and say why". Trying to give back another AI's task gets the same advice to ask the leader.
+  - The reason stays on the board (the task's `given_back`), in the LOG ("The leader A gave B's t2 back (B's written changes undone). Reason: …") and in the Swarm's record.
+- **The first one**: A works alone first. It puts the checklist, the check command and the result's title on the board ("The end" below), and posts the goal split into tasks that can run in parallel (it takes at most one itself). When A does anything other than post, read and write (or ends its turn), the other AIs start.
+- **A task's detail**: a task has a title (up to 120 characters) and a detail (up to 1500 characters): what whoever takes it must know (its files, the names, arguments and return shapes of functions, rules for edge cases). The detail shows on the board and in the notice that wakes an AI for a free task. The rest of a title over 120 characters goes into the detail. The leader is told: when code and its tests are separate tasks, write the same rules in both details, and make the tests task depend on the code task.
 - **A task with the same title** cannot be posted again (the app checks this, not the kernel).
+- **Other names**: names AIs often use instead (`task_id`, `message` in `swarm_say`, `path` in `swarm_acquire`) are taken as they are. An operation without a task number is refused before the kernel (it does not count as a kernel refusal). The kernel's most common refusals (a task takes all its paths at once, dependencies not met, not the holder) come back with what to do next.
 
 ### Commands
 
@@ -187,6 +197,12 @@ A mode with no planner: several AIs post tasks, take them, wait and hand over ar
 ### Files
 
 - In a git repository folder (on a branch, with at least one commit), it runs in git worktrees of that repository. In a folder that is not git, it makes a SAVE POINT and runs on it ("💾 SAVE POINT" below). Either way, each AI writes in its own git worktree (under the data folder), and nothing is written to your folder while it runs. If git is not installed, it does not start.
+- **Shared folders** (a git folder): the folders in GUILD → SETTINGS "Shared folders" (the same setting as a RAID's; `node_modules` at first), such as `node_modules`, are linked from your folder into each AI's workspace and into the check's (a junction on Windows; nothing is copied). Only a folder at the top of the folder that git ignores is linked. The SWARM card says "linked into the worktrees: …".
+  - A file inside a linked folder cannot be taken by a task (writing it would change your folder). The AIs are told not to reinstall dependencies.
+  - When the workspaces are removed at the end, the links are taken off first. What is inside your folder is never removed.
+  - Saved empty, nothing is linked (in a project with dependencies, a check such as `npm test` then fails for want of them).
+  - Settings saved by the versions whose default was empty hold an empty list. It reads as today's default (`node_modules`); the settings file is not rewritten. An empty list you save yourself from this version on stays empty (the saved settings' version number `v` tells them apart: from 2 on, the list is your choice).
+  - In a folder that is not git (a SAVE POINT), an empty setting or the default alone (`node_modules`) links `node_modules`, `.venv` and `venv`, as before. Any other list is linked as it is.
 - Writes follow the session's permission mode (Ask: a BOSS for each write of an AI, and the BOSS shows which AI asks; Auto edit and above: they pass). Prohibitions apply too.
 - An AI can write only the paths the kernel has allowed its task to hold. The own loop and the mock check just before writing, and the check and the write are one operation. Claude Code, Codex and Grok Build check before writing (the check and the write are not one operation; only the paths held by a task that finished ok go into the shared branch). Paths are judged relative to the folder, so two AIs never hold the same file at the same time.
 - Temporary files go in each AI's scratch folder (`scratch/<session id>/<Swarm id>-<AI>/`). Writes there are not checked and do not go into the shared branch.
@@ -200,13 +216,26 @@ A mode with no planner: several AIs post tasks, take them, wait and hand over ar
 
 ### The end
 
-- In GUILD → SETTINGS, you can change the time (60 minutes by default), tasks posted to the board (30), and total turns (20 per participating AI). Goal verification counts as one turn. Clear the time to remove its limit. Clear the turn limit to restore the per-agent default.
+- In GUILD → SETTINGS, you can change the time (60 minutes by default), tasks posted to the board (30), and total turns (20 per participating AI). Goal verification counts as one turn. Clear the time to remove its limit. Clear the turn limit to restore the per-agent default. Settings saved before the limits came (before Swarm stage 4) hold that time's default, "no time limit": it reads as today's default (60 minutes). A "no time limit" saved by clearing the field after stage 4 is kept.
 - Reaching a limit ends the run with `limit`. The time and task limits stop ongoing turns. At the total turn limit, turns that already started can finish. The report, LOG and GameMaster's `party_read` show which limit was reached.
-- The leader is prompted to post 3–7 checkable goal criteria before posting tasks. Work can proceed if the checklist is missing. When every task finishes, a fresh read-only call on the leader's model checks the shared diff and task reports once. Each item gets a verdict (Met, Unmet, or Unknown) and evidence.
-- **Final status**. `met` means every criterion was met. `partial` means at least one was unmet or unknown. `done` means all tasks finished and the goal was unchecked. This includes a missing checklist and a Grok Build leader, which cannot run a read-only review. If verification finishes on the last allowed turn, the LOG shows `limit` and the results. It also identifies unfinished tasks, an empty board, STOP and failures.
-- When all tasks finish, tasks are left, or the run reaches a limit, finished changes from the shared branch are merged once with `--no-ff`. MERGE TITAN follows the session's permission mode. If you refuse, no answer arrives for 10 minutes, or the Swarm touched the same file as uncommitted changes in your folder, the result stays on the branch. A SAVE POINT writes back files (see "💾 SAVE POINT" below).
+- The leader first puts three things on the board with `swarm_set_criteria`:
+  - The checklist: 3–7 checkable lines for the goal. When the goal lists numbered conditions, each becomes a line. The leader is prompted to post it; work can proceed without it.
+  - The check command (`check`): the command that checks the whole result (`npm test`, `cd app && npm test` and so on; the one the goal names, if it names one).
+  - The result's title (`title`): a short English title, the merge commit's subject.
+- **The check command**: when every task is done, Crunch Code runs it on the shared branch's result (every finished task merged).
+  - When the leader gave none, a real `test` script in `package.json` at the top of the folder makes it `npm test`. With neither, nothing runs (the report says nobody ran the tests).
+  - It runs in a separate worktree made from the shared branch (not an AI's workspace), removed afterwards.
+  - Permission is the same as for an AI's command (the permission mode, BOSS, prohibitions). The BOSS says "🐝 CHECK". When it is refused, the check does not run. It is stopped after 5 minutes.
+  - When it fails (a nonzero exit code), Crunch Code posts a task `Fix: the check "…" fails (round 1)` on the board. Its detail has the command, the exit code and the end of the output. An idle AI takes it; once it is done, the check runs again on the shared result. One Swarm posts at most 2 fix tasks (and only within the task limit).
+  - If it still fails, the Swarm ends as it is. The final status is never `met`, and the report says "✗ Check `…`: failing (exit code N)" near the top.
+- The goal check is one read-only call on the leader's model. It reads: the list of every changed file, the diff (up to 24000 characters, and whether it was cut), the check command's result with the end of its output, and the task reports. It is told whether the folder is git or a SAVE POINT. Its rules: tests or a build count as passing only when the check output shows it; when the check failed, an item that needs it to pass is unmet; reading the code alone is no proof that it works. Each item gets a verdict (Met, Unmet, or Unknown) and evidence.
+- **Final status**. `met` means every criterion was met and the check did not fail. `partial` means at least one was unmet or unknown, or the check failed. `done` means all tasks finished and the goal was unchecked. This includes a missing checklist and a Grok Build leader, which cannot run a read-only review. If verification finishes on the last allowed turn, the LOG shows `limit` and the results. It also identifies unfinished tasks, an empty board, STOP and failures.
+- When all tasks finish, tasks are left, or the run reaches a limit, finished changes from the shared branch are merged once with `--no-ff`. The commit subject is `Crunch Code Swarm: <the result's title> (<Swarm id>)`. Without a title, it is the goal's first line that says something (a short heading such as "## Goal" is skipped, asides in brackets are left out, up to the end of its first sentence). The body lists the finished tasks' titles.
+- MERGE TITAN follows the session's permission mode. Its card starts with the check's result and the criteria counts. A failing check or an unmet item makes it high risk.
+- **When the check still fails** (after the fix tasks, the last run of the check ended with a nonzero exit code), MERGE TITAN asks even with Full access (a SAVE POINT's write-back too). Its card says why, and shows the check command, its exit code and the end of its output (up to 1200 characters). ALWAYS does not let it through. When the check passed, did not run, or was denied at the BOSS, the permission mode decides as before.
+- If you refuse, no answer arrives for 10 minutes, or the Swarm touched the same file as uncommitted changes in your folder, the result stays on the branch. A SAVE POINT writes back files (see "💾 SAVE POINT" below).
 - **STOP**: the session's STOP. Each AI's turn is interrupted, and nothing is merged into your folder (what went into the shared branch stays on the branch).
-- The turn's answer is the Swarm's report (each task's result and the merge). In Claude Code and Codex sessions, that report is given once, at the start of the next turn.
+- The turn's answer is the Swarm's report: the final status, each AI's model (which AI A, B and C are), the check's result, the criteria counts, each criterion's verdict and evidence, each task's result, what the AIs wrote to you (the newest 5), and the merge or write-back result. In Claude Code and Codex sessions, that report is given once, at the start of the next turn.
 - **Restart**: if the server stops partway, the next start stops the recorded background work, cleans up the worktrees and marks that turn "Interrupted".
 
 ### Continuing after the server stops
@@ -233,7 +262,7 @@ When you start a Swarm or a RAID in a folder that is not git, Crunch Code record
   - "Leave out and start" starts it. If it is still over the limit, the check appears again. "Stop" ends the turn, and nothing is left.
   - The folders you left out are remembered, and are already checked the next time you start in the same folder.
 - **Writing back** (at the end): of the files the AI changed (added, changed, removed), **only the ones you did not change while the AI worked** are written to your folder. A file that had changed is not written; yours is kept, and it is listed in the LOG and the report. In a RAID, the work of the tasks that succeeded and were merged (the `int` branch) is written back.
-  - MERGE TITAN appears before writing (following the session's permission mode). It shows the files to write back, the files not written back and the files to remove. If any file would be removed, it is high risk. Files that changed while MERGE TITAN waited are checked again just before writing, and left out.
+  - MERGE TITAN appears before writing (following the session's permission mode; when a Swarm's check still fails, it asks even with Full access: "The end" above). It shows the files to write back, the files not written back and the files to remove. If any file would be removed, it is high risk. Files that changed while MERGE TITAN waited are checked again just before writing, and left out.
   - On a refusal, no answer, or STOP: nothing is written. The result stays in the SAVE POINT. The RAID's report lists no branches (the branches are in the record inside the data folder, not in your repository).
 - **Undo the write-back**: "💾 Undo the write-back" on the LOG's end line, or [Undo] in the SAVE POINT list in OPTIONS → DATA.
   - Only the files that were written back are put back. A file that changed after the write-back is not put back; it is listed on the confirmation screen.

@@ -51,8 +51,12 @@ export function writeJson(p, value) {
 }
 
 // ── defaults ────────────────────────────────────────────────────────────
+// the version a saved config.json carries. 2: its linkIgnoredDirs is the user's ([] means no folder). 1 (or none):
+// saved when the default was [] and every save wrote it, so an empty list there reads as SHARED_DIRS_DEFAULT
+export const CONFIG_V = 2;
+export const SHARED_DIRS_DEFAULT = ['node_modules'];
 export const DEFAULT_CONFIG = {
-  v: 1,
+  v: CONFIG_V,
   authority: 2,
   maxParallel: 3,
   maxTasks: 6,
@@ -64,7 +68,8 @@ export const DEFAULT_CONFIG = {
   resolveConflicts: true,
   keepBranches: 'failed',
   formationAnimation: true,
-  linkIgnoredDirs: [],
+  // GUILD → SETTINGS "Shared folders": linked into a RAID's and a Swarm's worktrees (SHARED_DIRS_DEFAULT below)
+  linkIgnoredDirs: SHARED_DIRS_DEFAULT,
   workerCommitHooks: false,
   kernelMode: 'shadow', // shadow: the kernel watches; enforced: every move waits for its yes (docs/guide/party.md, kernel)
   kernelLeaseMs: 600000, // enforced: a worker silent this long is taken back and stopped
@@ -129,18 +134,24 @@ export class OrchStore {
   get config() {
     const saved = readJson(file('config.json'), {});
     const s = saved && typeof saved === 'object' ? saved : {};
-    const swarm = s.swarm && typeof s.swarm === 'object' && !Array.isArray(s.swarm) ? s.swarm : {};
-    return { ...DEFAULT_CONFIG, ...s, providerLimits: { ...DEFAULT_CONFIG.providerLimits, ...(s.providerLimits || {}) }, backstage: backstageOf(s), swarm: { ...DEFAULT_CONFIG.swarm, ...swarm } };
+    const saved0 = s.swarm && typeof s.swarm === 'object' && !Array.isArray(s.swarm) ? s.swarm : {};
+    // Swarm settings saved before Swarm stage 4 (no taskLimit in them) hold timeLimitMin 0: that was the default then
+    // ("no limit"), and every save of any setting wrote it. It reads as today's default (60 minutes). A 0 saved since
+    // stage 4 (taskLimit is there) is kept: "no limit" chosen in GUILD → SETTINGS
+    const swarm = saved0.taskLimit == null && saved0.timeLimitMin === 0 ? { ...saved0, timeLimitMin: SWARM_LIMIT_DEFAULTS.timeLimitMin } : saved0;
+    // shared folders: an empty list saved before version 2 was the old default, not the user's choice
+    const oldEmpty = !(Number(s.v) >= CONFIG_V) && Array.isArray(s.linkIgnoredDirs) && !s.linkIgnoredDirs.length;
+    return { ...DEFAULT_CONFIG, ...s, ...(oldEmpty ? { linkIgnoredDirs: [...SHARED_DIRS_DEFAULT] } : {}), providerLimits: { ...DEFAULT_CONFIG.providerLimits, ...(s.providerLimits || {}) }, backstage: backstageOf(s), swarm: { ...DEFAULT_CONFIG.swarm, ...swarm } };
   }
 
   // a partial update is merged into the current config, then the whole thing is checked
   setConfig(body = {}) {
     if (!body || typeof body !== 'object') throw keyed('err.orch.field', { field: 'config' });
     const cur = this.config;
-    const next = { ...cur, ...body, v: 1 };
+    const next = { ...cur, ...body, v: CONFIG_V };
     const profiles = this.profiles.profiles.map((p) => p.id);
     const out = {
-      v: 1,
+      v: CONFIG_V,
       authority: int(next.authority, 1, 3, 'authority'),
       maxParallel: int(next.maxParallel, 1, 8, 'maxParallel'),
       maxTasks: int(next.maxTasks, 1, 12, 'maxTasks'),

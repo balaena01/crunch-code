@@ -98,6 +98,10 @@
 .sw-line.k-verification, .sw-line.k-verification-item { border-left-color: var(--cyan); }
 .sw-line.k-criteria, .sw-line.k-verification { font-weight: 700; }
 .sw-line.k-end.s-failed, .sw-line.k-end.s-kernel-down { border-left-color: var(--red); }
+/* the check command on the shared result (server/swarm/check.js) */
+.sw-line.k-check { border-left-color: var(--cyan); }
+.sw-line.k-check.s-passed { border-left-color: var(--mint); }
+.sw-line.k-check.s-failed { border-left-color: var(--red); font-weight: 700; }
 .sw-line.k-merge { border-left-color: var(--cyan); color: var(--dim); }
 .sw-line.k-cmd { color: var(--dim); font-family: var(--mono); font-size: 11px; }
 .sw-line.k-cmd.bad { color: var(--orange); }

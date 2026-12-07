@@ -6,7 +6,7 @@ import { nearLimit, limitHolds } from '../usage.js';
 import { detect, Worktrees } from './worktree.js';
 import { contentText } from '../tokens.js';
 import { msg } from '../i18n.js';
-import { folderRefusal, savepointLimits, prepareSavePoint, recordSavePoint, dropSavePoint, pruneSavePoints, isLive, LINK_DIRS } from '../swarm/savepoint.js';
+import { folderRefusal, savepointLimits, prepareSavePoint, recordSavePoint, dropSavePoint, pruneSavePoints, isLive, savepointLinkDirs } from '../swarm/savepoint.js';
 import { short, Abort } from './util.js';
 // the steps in files of their own (Issue #8): their methods are added to Raid at the end of this file (mixin)
 import { mixin } from '../mixin.js';
@@ -199,7 +199,7 @@ export class Raid {
       return true;
     }
     const limits = savepointLimits(this.config.swarm || {});
-    const links = Array.isArray(this.config.linkIgnoredDirs) && this.config.linkIgnoredDirs.length ? this.config.linkIgnoredDirs : LINK_DIRS;
+    const links = savepointLinkDirs(this.config.linkIgnoredDirs);
     let prep = null;
     try {
       prep = await prepareSavePoint({ id: this.id, folder: this.s.workspace, sessionId: this.sessionId, limits, links, emit: (ev) => this.emit(ev), signal: this.signal });

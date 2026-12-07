@@ -13,7 +13,7 @@ const SYSTEM = {
     '- swarm_publish: 途中の成果物を名前付きで出す（その名前を待つタスクが始められる）。',
     '- swarm_finish: 終える（ok と短い要約）。ok なら、終える時点で持つパスの変更が共有ブランチに入る。',
     '- swarm_await: 実行中のタスクを止め、パスを返して別のタスクを待つ。そろったら swarm_resume し、必要なパスを取り直す。',
-    '- swarm_release: 取ったタスクを戻す（そのタスクで書いた変更は消える）。',
+    '- swarm_release: 取ったタスクを戻す（そのタスクで書いた変更は消える）。書いた変更のあるタスクを戻せるのはリーダーだけで、理由（reason）が要る。リーダーは、ほかの AI のタスクも理由を付けて戻せる。リーダー以外は、戻してほしいときリーダーに頼む。',
     '- swarm_say: 盤面に短く書く。to に AI の名前（A など）を書くと、その AI 宛て（作業中でも届く）。to がなければ全員宛て。to: "you" はユーザー宛て。re に返事をする書き込みの番号、task に関係するタスクの番号を付けられる。',
     '- swarm_done: 今は自分の仕事がないときに呼ぶ。',
     '知らせ: 「あなた宛ての書き込み」「あなたが待っていたものが来た」「あなたのタスクが取り戻された」の3つは、作業中でも [Swarm → あなた] で始まる文で届く。届いていない知らせは、次の swarm_* の結果の後ろにも付く。',
@@ -34,7 +34,7 @@ const SYSTEM = {
     '- swarm_publish: publish a named intermediate result (tasks waiting for that name can start).',
     '- swarm_finish: end the task (ok and a short summary). With ok, changes to paths the task holds at finish go into the shared branch.',
     '- swarm_await: pause a running task and release its paths. When the other task is ready, call swarm_resume and acquire the paths you still need.',
-    '- swarm_release: give a task back (the changes you wrote for it are undone).',
+    "- swarm_release: give a task back (the changes you wrote for it are undone). Only the leader gives back a task with written changes, with a reason (reason); the leader can give back another agent's task that way too. Others ask the leader.",
     '- swarm_say: write a short message on the board. With to set to an agent\'s name (A …) it is for that agent (it reaches the agent even while it works); without to it is for everyone; to "you" is for the user. re: the number of the message you answer; task: the task it is about.',
     '- swarm_done: call when nothing is left for you right now.',
     'Notes: three things reach you even while you work, as text that starts with [Swarm → you]: a message to you, something you waited for is there, a task of yours was taken back. A note you have not got yet is also added after the result of your next swarm_* operation.',
@@ -47,9 +47,20 @@ const SYSTEM = {
   ].join('\n'),
 };
 
+// the check command (check.js) and the tests: one rule for every kind of agent (added before the last line)
+const CHECK_RULE = {
+  ja: '確かめ: タスクが全部 done になると、Crunch Code が共有ブランチの結果で確かめのコマンド（盤面の check）を流す。落ちたら、その出力つきで「直す」タスクが盤面に出て、Swarm は続く。コードやテストを変えるタスクでは、swarm_finish の前に作業フォルダでテストを流し、結果（通った数・落ちた数）を要約に書く。流していないのに「通る」と書かない。タスクの detail（盤面）に書かれた決まりに従う。',
+  en: "Check: when every task is done, Crunch Code runs the check command (check on the board) on the shared branch's result. When it fails, a task to fix it appears on the board with its output, and the Swarm goes on. In a task that changes code or tests, run the tests in your working folder before swarm_finish and write the result (passed and failed counts) in the summary; never write that tests pass when you did not run them. Follow the rules a task's detail (on the board) gives.",
+};
+
+const withCheckRule = (L, text) => {
+  const lines = text.split('\n');
+  return [...lines.slice(0, -1), CHECK_RULE[L], lines[lines.length - 1]].join('\n');
+};
+
 export function systemText(lang, { lease, scratch = false } = {}) {
   const L = lang === 'en' ? 'en' : 'ja';
-  const base = SYSTEM[L].replace('{lease}', String(Math.round(lease / 1000)));
+  const base = withCheckRule(L, SYSTEM[L].replace('{lease}', String(Math.round(lease / 1000))));
   if (!scratch) return base;
   // the scratch folder itself is named by our loop's system prompt (prompt.js scratchLines); here only how it differs
   // in a Swarm: no swarm_acquire for it, and it never reaches the folder
@@ -94,21 +105,41 @@ export function harnessRules(lang, { kind, lease }) {
   if (kind === 'grok') lines[12] = H.grokNotes;
   const shell = kind === 'codex' || kind === 'grok' ? 'shell' : 'Bash / PowerShell';
   const write = kind === 'codex' ? 'apply_patch' : kind === 'grok' ? 'edit' : 'Write · Edit';
-  return [...lines, H.write.replace('{write}', write), H.command.replace('{shell}', shell), H.strays, H[kind] || H.claude, SYSTEM[L].split('\n').slice(-1)[0]].join('\n');
+  return [...lines, H.write.replace('{write}', write), H.command.replace('{shell}', shell), H.strays, H[kind] || H.claude, CHECK_RULE[L], SYSTEM[L].split('\n').slice(-1)[0]].join('\n');
 }
 
 // the first agent moves alone: it splits the goal into tasks and keeps at most one. ports: the agent's own range.
 // sp: a SAVE POINT (a folder that is not a git repository): { linked: [folder names], big: [paths], left: [paths] }
-export function firstPrompt(lang, { goal, agent, n, root, first, resumed = false, ports = null, sp = null }) {
-  const spText = sp ? savePointNote(lang, sp) : '';
+// linked: in a git folder, the folders linked into every worktree (GUILD → SETTINGS linkIgnoredDirs) or null
+export function firstPrompt(lang, { goal, agent, n, root, first, resumed = false, ports = null, sp = null, linked = null }) {
+  const spText = sp ? savePointNote(lang, sp) : linked && linked.length ? `\n${linkNote(lang, linked)}` : '';
   if (lang === 'en') {
-    const firstNote = resumed ? '\nThe Swarm was interrupted. Continue from the restored board and shared files. Take remaining tasks and leave finished tasks alone.' : first ? `\nYou move first, alone. Before posting tasks, call swarm_set_criteria with 3–7 distinct, checkable lines that define success for this goal. Then split the goal into parallel tasks and post them (files that depend on each other can be one task). Claim at most one; the other ${n - 1} agents take the rest.` : '';
+    const firstNote = resumed ? '\nThe Swarm was interrupted. Continue from the restored board and shared files. Take remaining tasks and leave finished tasks alone.' : first ? [
+      '\nYou move first, alone. Before posting tasks, call swarm_set_criteria:',
+      '- criteria: 3–7 distinct, checkable lines that define success for this goal (when the goal lists numbered conditions, make each one a line).',
+      '- check: the command that checks the whole result from the top of the working folder (the tests or a build: npm test, cd app && npm test…; the one the goal names, if it names one). Crunch Code runs it on the shared result when every task is done.',
+      '- title: a short English title for the result (the commit subject).',
+      `Then split the goal into parallel tasks and post them (files that depend on each other can be one task). Give each task a detail: what whoever takes it must know (its files, the names, arguments and return shapes of functions, rules for edge cases). When code and its tests are separate tasks, write the same rules in both details and give the tests task a hard dependency on the code task, so its tests run on the code; a README that shows the code's use depends on the code too. Claim at most one; the other ${n - 1} agents take the rest.`,
+    ].join('\n') : '';
     const portNote = ports ? `\nPorts: a server you start uses PORT (${ports.from}). ${ports.from}–${ports.to} are yours (CRUNCH_SWARM_PORTS); use no other port.` : '';
     return `Goal: ${goal}\nYou are agent ${agent} of ${n}. Working folder: ${root}${portNote}${spText}\nRead the board with swarm_board, then act.${firstNote}`;
   }
-  const firstNote = resumed ? '\nSwarm が中断した。復元した盤面と共有ファイルを読み、残りのタスクから続ける。完了したタスクは取り直さない。' : first ? `\nあなたが最初に1人で動く。タスクを出す前に swarm_set_criteria を呼び、目標を満たしたか判定できる重複のない確認項目を3〜7行書く。その後、並行して進められるタスクに分けて出す（互いに関係するファイルは1つのタスクにしてよい）。自分で取るのは1つまで。残りはほかの ${n - 1} 人が取る。` : '';
+  const firstNote = resumed ? '\nSwarm が中断した。復元した盤面と共有ファイルを読み、残りのタスクから続ける。完了したタスクは取り直さない。' : first ? [
+    '\nあなたが最初に1人で動く。タスクを出す前に swarm_set_criteria を呼ぶ:',
+    '- criteria: 目標を満たしたか判定できる、重複のない確認項目を3〜7行（目標に番号付きの条件があれば、それぞれを1行にする）。',
+    '- check: 結果全体を作業フォルダの一番上から確かめるコマンド（テストかビルド。npm test、cd app && npm test など。目標が名指ししていればそれ）。タスクが全部終わると、Crunch Code が共有の結果でこれを流す。',
+    '- title: 結果の短い題（英語。コミットの題になる）。',
+    `その後、並行して進められるタスクに分けて出す（互いに関係するファイルは1つのタスクにしてよい）。各タスクに detail を付け、取る AI が知るべきこと（ファイル、関数の名前・引数・戻り値の形、端のケースの決まり）を書く。コードとそのテストを別のタスクにするときは、同じ決まりを両方の detail に書き、テストのタスクにコードのタスクへの hard の依存を付ける（コードが入ってからテストを流せるように）。コードの使い方を書く README なども、コードのタスクに依存させる。自分で取るのは1つまで。残りはほかの ${n - 1} 人が取る。`,
+  ].join('\n') : '';
   const portNote = ports ? `\nポート: サーバーを立てるときは PORT（${ports.from}）を使う。${ports.from}〜${ports.to} はあなた専用（CRUNCH_SWARM_PORTS）。ほかの番号は使わない。` : '';
   return `目標: ${goal}\nあなたは ${n} 人のうちの ${agent}。作業フォルダ: ${root}${portNote}${spText}\nswarm_board で盤面を読んでから動いて。${firstNote}`;
+}
+
+// folders linked to the user's folder (a SAVE POINT's, or a git folder's from GUILD → SETTINGS): one line
+function linkNote(lang, linked) {
+  return lang === 'en'
+    ? `${linked.join(', ')} ${linked.length === 1 ? 'is' : 'are'} linked to the user's folder: do not run commands that install dependencies again (npm install, pip install…): they would change the user's folder. Files in ${linked.length === 1 ? 'it' : 'them'} cannot be taken by a task.`
+    : `${linked.join('・')} は元のフォルダにつながっている。依存を入れ直すコマンド（npm install・pip install など）は使わない（元のフォルダが変わる）。その中のファイルはタスクで取れない。`;
 }
 
 // what an agent needs to know of a SAVE POINT (swarm-v3.md E-2, E-3)
@@ -117,11 +148,11 @@ function savePointNote(lang, { linked = [], big = [], left = [] }) {
   const paths = [...big, ...left];
   if (lang === 'en') {
     out.push('This folder is not a git repository. Crunch Code recorded it in a SAVE POINT (a git folder in its data folder); your working folder is a worktree of it. At the end, Crunch Code writes the files the Swarm changed back into the folder.');
-    if (linked.length) out.push(`${linked.join(', ')} ${linked.length === 1 ? 'is' : 'are'} linked to the user's folder: do not run commands that install dependencies again (npm install, pip install…): they would change the user's folder.`);
+    if (linked.length) out.push(linkNote(lang, linked));
     if (paths.length) out.push(`Not recorded (read them there; they cannot be written in this Swarm): ${paths.slice(0, 20).join(', ')}${paths.length > 20 ? ` and ${paths.length - 20} more` : ''}.`);
   } else {
     out.push('このフォルダは git ではない。Crunch Code がフォルダを SAVE POINT（データフォルダの中の git）に記録した。あなたの作業フォルダはその worktree。終わったら、Crunch Code が Swarm の変えたファイルを元のフォルダに書き戻す。');
-    if (linked.length) out.push(`${linked.join('・')} は元のフォルダにつながっている。依存を入れ直すコマンド（npm install・pip install など）は使わない（元のフォルダが変わる）。`);
+    if (linked.length) out.push(linkNote(lang, linked));
     if (paths.length) out.push(`記録していないもの（そこを読むのはよい。この Swarm では書けない）: ${paths.slice(0, 20).join(', ')}${paths.length > 20 ? ` ほか ${paths.length - 20} 個` : ''}`);
   }
   return `\n${out.join('\n')}`;
@@ -163,8 +194,8 @@ const DEP = { type: 'object', properties: { task: { type: 'integer' }, kind: { t
 
 export const TOOLS = [
   fn('swarm_board', 'Read the board: tasks, their status, holder, dependencies, artifacts, the messages, and the messages to you that you have not read.'),
-  fn('swarm_set_criteria', 'Leader only, once: record 3–7 distinct, checkable criteria for the goal before posting tasks.', { criteria: { type: 'array', minItems: 3, maxItems: 7, items: { type: 'string', maxLength: 240 } } }, ['criteria']),
-  fn('swarm_post', 'Post a task for work that is needed.', { title: { type: 'string' }, deps: { type: 'array', items: DEP } }, ['title']),
+  fn('swarm_set_criteria', 'Leader only, once: record 3–7 distinct, checkable criteria for the goal before posting tasks; check: the command that checks the whole result from the top of the working folder (tests or a build), run by Crunch Code on the shared result when every task is done; title: a short English title for the result (the commit subject).', { criteria: { type: 'array', minItems: 3, maxItems: 7, items: { type: 'string', maxLength: 240 } }, check: { type: 'string' }, title: { type: 'string' } }, ['criteria']),
+  fn('swarm_post', 'Post a task for work that is needed. title: at most 120 characters (the rest goes into detail). detail: what whoever takes it must know (its files, the names, arguments and return shapes of functions, rules for edge cases), up to 1500 characters.', { title: { type: 'string' }, detail: { type: 'string' }, deps: { type: 'array', items: DEP } }, ['title']),
   fn('swarm_claim', 'Take a task nobody holds, or one whose holder did nothing for longer than its lease (lease_left_s 0 on the board): the kernel takes it back first.', { task: { type: 'integer' } }, ['task']),
   fn('swarm_start', 'Begin a task you hold (refused until its dependencies are met).', { task: { type: 'integer' } }, ['task']),
   fn('swarm_acquire', 'Take paths (relative to the working folder) for writing before you write them; all at once.', { task: { type: 'integer' }, paths: { type: 'array', items: { type: 'string' } } }, ['task', 'paths']),
@@ -172,7 +203,7 @@ export const TOOLS = [
   fn('swarm_finish', 'Finish a running task.', { task: { type: 'integer' }, ok: { type: 'boolean' }, summary: { type: 'string' } }, ['task', 'ok']),
   fn('swarm_await', 'Pause a running task to wait for another task (or its artifact).', { task: { type: 'integer' }, on: { type: 'integer' }, kind: { type: 'string', enum: ['hard', 'artifact'] }, name: { type: 'string' } }, ['task', 'on', 'kind']),
   fn('swarm_resume', 'Continue a paused task once what it waits for is there.', { task: { type: 'integer' } }, ['task']),
-  fn('swarm_release', 'Give a task you hold back to the board.', { task: { type: 'integer' } }, ['task']),
+  fn('swarm_release', "Give a task back to the board (what was written for it is undone). A task with written changes: the leader only, with reason; the leader may give back another agent's task that way. Others ask the leader.", { task: { type: 'integer' }, reason: { type: 'string' } }, ['task']),
   fn(
     'swarm_say',
     'Write a short message on the board. to: an agent\'s name (it reaches that agent even while it works), "all" (the default) or "you" (the user). re: the number of the message you answer. task: the task it is about.',

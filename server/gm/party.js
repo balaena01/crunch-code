@@ -61,6 +61,11 @@ export function trackParty(run, ev, ctx = {}) {
   switch (ev.type) {
     case 'swarm.criteria':
       p.criteria = ev.criteria;
+      if (ev.check) p.check = { command: ev.check, state: 'not run yet' };
+      break;
+    // the check command on the shared result (server/swarm/check.js): its last state
+    case 'swarm.check':
+      p.check = { command: ev.command || (p.check && p.check.command) || '', state: ev.state, ...(ev.code != null ? { exitCode: ev.code } : {}), ...(ev.tail ? { tail: short(ev.tail, 200) } : {}) };
       break;
     case 'swarm.post':
       p.tasks.set(String(ev.task), { id: String(ev.task), title: short(ev.title, 120), status: 'todo', owner: null, by: ev.agent || null });
@@ -223,6 +228,7 @@ export function partyRead(store, s, run, modelLabel = (r) => r) {
     limits: p.limits,
     turns: p.turns,
     criteria: p.criteria,
+    check: p.check || null,
     tasks: [...p.tasks.values()].map((t) => ({ id: t.id, title: t.title, status: t.status, owner: t.owner || null, ...(t.doneBy ? { doneBy: t.doneBy } : {}) })),
     agents: [...p.agents.values()].map((a) => ({ id: a.id, model: a.model, state: a.state, usage: a.pct == null ? null : `${a.pct}%`, near: !!a.near })),
     mergedFiles: p.mergedFiles,
@@ -252,5 +258,7 @@ export function partyEnd(rec) {
 // the same in one line for the model: "RAID done: 3 of 4 tasks done, 1 failed · merge merged (12 files) · 2 BOSS answered"
 export function partyEndLine(e) {
   if (!e) return '';
-  return `${e.kind === 'raid' ? 'RAID' : 'SWARM'} ${e.status}${e.limitReason ? ` (${e.limitReason} limit)` : ''}: ${e.done} of ${e.total} task${e.total === 1 ? '' : 's'} done${e.failed ? `, ${e.failed} failed` : ''}${e.left ? `, ${e.left} left` : ''} · merge ${e.merge}${e.files != null ? ` (${e.files} file${e.files === 1 ? '' : 's'})` : ''}${e.bossAnswered ? ` · ${e.bossAnswered} BOSS answered by the user` : ''}`;
+  const ck = e.verification && e.verification.check;
+  const check = ck ? ` · check \`${short(ck.command, 60)}\` ${ck.ok ? 'passed' : ck.denied ? 'denied' : ck.refused ? 'not run' : ck.aborted ? 'stopped' : `FAILED (exit ${ck.code == null ? '?' : ck.code})`}` : '';
+  return `${e.kind === 'raid' ? 'RAID' : 'SWARM'} ${e.status}${e.limitReason ? ` (${e.limitReason} limit)` : ''}: ${e.done} of ${e.total} task${e.total === 1 ? '' : 's'} done${e.failed ? `, ${e.failed} failed` : ''}${e.left ? `, ${e.left} left` : ''}${check} · merge ${e.merge}${e.files != null ? ` (${e.files} file${e.files === 1 ? '' : 's'})` : ''}${e.bossAnswered ? ` · ${e.bossAnswered} BOSS answered by the user` : ''}`;
 }
