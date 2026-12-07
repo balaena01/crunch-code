@@ -367,10 +367,16 @@ html.is-mobile .gmc-fold { min-height: 36px; }
 .todo-ic { flex: none; width: 14px; height: 14px; margin-top: 2px; display: inline-flex; }
 .todo-ic svg { width: 100%; height: 100%; }
 .todo-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.todo-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+/* (its words wrap in a narrow right column: nothing is cut) */
+.todo-what { min-width: 0; overflow-wrap: anywhere; font-weight: 700; }
 /* one line of a fixed height: a running session's QUEST LOG line starts with a mark (🔨 ⚑ 🐝 ⛏ ◎ ✎ ✦) drawn from
-   another font each time, and a line height left "normal" took that font's height (the rows below moved) */
+   another font each time, and a line height left "normal" took that font's height (the rows below moved). That line
+   changes every few seconds, so it stays one line (cut with "…" when narrow, as the QUEST LOG's lines) */
 .todo-sub { min-width: 0; height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px/16px var(--mono); color: var(--ink2); }
+/* (a row whose second line does not change while shown — waiting for you, a timer: "set by you · repeats: every day
+   at 03:00" —: it wraps in a narrow right column, nothing is cut. Only a running session's and a CI watch's rows
+   (.live, gm-todo.js) keep one line) */
+.todo-row:not(.live) .todo-sub { height: auto; white-space: normal; overflow-wrap: anywhere; }
 .todo-mark { display: inline-block; width: 14px; height: 16px; margin-right: 4px; overflow: hidden; text-align: center; vertical-align: top; }
 .todo-time { flex: none; font: 11px/16px var(--mono); color: var(--lemon); }
 /* an item GameMaster wrote (later, ask): tick it, remove it */

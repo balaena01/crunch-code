@@ -241,6 +241,7 @@ export class GmTodo {
       const what = w.state === 'running' ? t('gmaster.todo.ci.running', { names: (names.length ? names : (w.runs || []).map((x) => x.name)).slice(0, 3).join(', ') || 'CI', who }) : t('gmaster.todo.ci.waiting', { who });
       const row = this.row({ key: `ci:${w.id}`, icon: 'flow', what, who: '', text: `${w.repo}${w.branch ? ` ${w.branch}` : ''} @${w.sha}`, go: () => (s ? this.goSession(s.id) : null) });
       row.dataset.ci = w.state;
+      row.classList.add('live'); // (its second line changes while it runs: one line, gmaster.css)
       const time = el('span', 'todo-time', clock(Date.now() - w.startedAt));
       time.dataset.start = String(w.startedAt);
       row.appendChild(time);
@@ -253,6 +254,7 @@ export class GmTodo {
       const act = /^([^\p{L}\p{N}\s]+)\s+(.*)$/u.exec(r.s.activity || '');
       const row = this.row({ key: r.key, icon: r.s.party ? (r.s.party.kind === 'swarm' ? 'bee' : 'sword') : 'play', what: `#${r.s.seq} ${r.s.title}`, who: '', mark: party || !act ? '' : act[1], text: party || (act ? act[2] : r.s.activity || ''), go: () => this.goSession(r.s.id) });
       if (r.s.party) row.dataset.party = r.s.party.kind;
+      row.classList.add('live'); // (its QUEST LOG line changes every few seconds: one line, gmaster.css)
       const time = el('span', 'todo-time', clock(Date.now() - r.start));
       time.dataset.start = String(r.start);
       row.appendChild(time);
