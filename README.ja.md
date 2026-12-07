@@ -286,8 +286,8 @@ Crunch Code は無料で、これからも無料。役に立ったら、[GitHub 
 | プラン | 月額 | 見返り |
 |---|---|---|
 | Adventurer | $5 | GitHub のスポンサーバッジ |
-| Guild Member | $10 | アプリのクレジットに名前（次の版から） |
-| Guild Master | $25 | ARENA のモンスターに名前（次の版から） |
+| Guild Member | $10 | アプリのクレジットに名前 |
+| Guild Master | $25 | ARENA のモンスターに名前 |
 | Legendary Patron | $100 | サイトに名前かロゴ |
 | Corporate Sponsor | $500 | サイトとこの README にロゴ |
 

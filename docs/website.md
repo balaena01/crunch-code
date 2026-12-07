@@ -35,7 +35,7 @@ Crunch Code の紹介サイト。依存ゼロの静的ファイル（HTML・CSS�
 - **審査が通ったら、ここに URL を入れる**: `site/main.js` の一番上の `const SPONSOR_URL = '';`。形は `https://github.com/sponsors/<名前>`（この形でないと出さない）。空のあいだは、節もフッターのリンクも出ない。
 - 試すとき: `?sponsor=1`（例: `http://127.0.0.1:4173/?sponsor=1`）で、`https://github.com/sponsors/balaena01` を仮の URL にして節とリンクを出せる。チェンジログのページでも、フッターのリンクが出る。
 - GitHub のものは何も読み込まない（GitHub のボタンの iframe・画像・スクリプトとも）。ボタンは、ふつうのリンク。CSP（`site/_headers`）は変えていない。
-- プランの「次の版から」（アプリのクレジット・ARENA のモンスターの名前）は、アプリにその仕組みが入ったら、`site/index.html` と `site/main.js` の `sup.next` を消す。
+- プランのアプリのクレジット・ARENA のモンスターの名前は、v0.2.0 からアプリに入っている（「次の版から」の表示 `sup.next` は v0.2.0 で削除した）。
 
 ### アプリに出す支援者の名前（`web/sponsors.json`）
 

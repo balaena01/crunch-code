@@ -241,7 +241,6 @@
     'sup.t3': 'ARENA のモンスターに名前',
     'sup.t4': 'このサイトに名前かロゴ',
     'sup.t5': 'このサイトと README にロゴ',
-    'sup.next': '（次の版から）',
   };
   const EN = { 'sound.on': 'SOUND ON', 'get.copied': 'COPIED ✓', 'boss.writing': 'Haiku is writing what this command does…', 'gm.allowed': 'Allowed', 'gm.denied': 'Denied', 'gm.opened': 'Goes to #2 login-fix', 'trailer.title': 'Crunch Code trailer' };
   $$('[data-i18n]').forEach((el) => {
