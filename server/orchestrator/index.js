@@ -55,14 +55,15 @@ export class Orchestrator {
   // ── the bench ──────────────────────────────────────────────────────────
   // an older version of a model ("Opus 4.8" when "Opus 5.5" is there, same provider) and the mock (canned
   // answers: a test double, not a worker) go on the bench by themselves, unless the user brought them back
-  // (policy.unbenched). Called when the roster, the policy or a RAID
+  // (policy.unbenched). So does a CrunchServer partner (an outside AI: not picked by itself at first,
+  // docs/internal/crunch-server.md 13). Called when the roster, the policy or a RAID
   // reads it. → the policy
   syncBench() {
     const pol = this.store.policy;
     const on = benchMatcher(pol.bench);
     const back = new Set(pol.unbenched || []);
     const models = this.settings.models();
-    const mocks = models.filter((m) => m.provider === 'mock').map((m) => m.ref);
+    const mocks = models.filter((m) => m.provider === 'mock' || m.provider === 'crunchserver').map((m) => m.ref);
     const add = [...olderVersions(models), ...mocks].filter((ref) => !on(ref) && !back.has(ref));
     if (!add.length) return pol;
     return this.store.setPolicy({ bench: [...pol.bench, ...add].slice(0, 100), autoBench: [...new Set([...(pol.autoBench || []), ...add])] });

@@ -13,7 +13,8 @@ import path from 'node:path';
 const TAILNET_IP = /^(::ffff:)?100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/; // 100.64.0.0/10 (CGNAT, Tailscale)
 const LOOPBACK = /^(::ffff:)?127\.|^::1$/;
 
-function tailscaleBin() {
+// (also used by CrunchServer's doors: server/crunch-server/listen.js)
+export function tailscaleBin() {
   const c = [process.env.TAILSCALE_BIN, process.platform === 'win32' ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe') : null, process.platform === 'darwin' ? '/Applications/Tailscale.app/Contents/MacOS/Tailscale' : null].filter(Boolean);
   return c.find((f) => fs.existsSync(f)) || 'tailscale';
 }

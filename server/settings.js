@@ -263,7 +263,9 @@ export class Settings {
         (p.kind === 'mock' ? mock : api).push({ ref: `${p.id}/${m.id}`, provider: p.id, providerLabel: p.label, id: m.id, label: m.label, vision: p.kind === 'mock' || m.vision, efforts: m.efforts, ready, reason: ready ? '' : 'noKey' });
       }
     }
-    return [...harness, ...api, ...mock];
+    // CrunchServer's partners (server/crunch-server/host.js: set by server/index.js), after the API models
+    const partners = this.crunchServer ? this.crunchServer.models() : [];
+    return [...harness, ...api, ...partners, ...mock];
   }
 
   resolve(ref) {
@@ -278,6 +280,8 @@ export class Settings {
       const m = h.models.find((x) => x.id === id) || { id, label: id, efforts: null };
       return { ref, label: m.label, provider: 'harness', harness: h.id, providerLabel: h.label, model: m.id, vision: m.vision !== false, efforts: m.efforts || null, ready: h.ready, reason: h.reason };
     }
+    // a CrunchServer partner: crunchserver/<partner id> (null when it was taken off)
+    if (ref.slice(0, i) === 'crunchserver') return this.crunchServer ? this.crunchServer.resolve(ref.slice(i + 1), ref) : null;
     const p = this.providers().find((x) => x.id === ref.slice(0, i));
     const m = p && p.models.find((x) => x.id === ref.slice(i + 1));
     if (!m) return null;

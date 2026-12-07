@@ -111,6 +111,9 @@ const SIGILS = [
 ];
 const FALLBACK_SIGILS = ['🗡', '🛡', '🔮', '🧭', '🪄', '🏹', '💎', '🗝'];
 
+// a CrunchServer partner's model ref (server/crunch-server/): crunchserver/<partner id>
+const isPartnerRef = (ref) => String(ref || '').startsWith('crunchserver/');
+
 export function pickSigil(text, seq = 0) {
   for (const [re, s] of SIGILS) if (re.test(text)) return s;
   return FALLBACK_SIGILS[seq % FALLBACK_SIGILS.length];
@@ -788,6 +791,8 @@ export class SessionStore {
     if (picked && !quiet) this.settings.setDefaultModel(picked, effort);
     if (PERMISSION_MODES.includes(permission) && !quiet) this.settings.setDefaultPermission(permission); // FULL is not remembered
     const ref = picked || this.settings.defaultModel;
+    // GameMaster never runs on a CrunchServer partner at first (the default model may be one: then it is refused too)
+    if (kind === 'gm' && isPartnerRef(ref)) throw httpError(400, 'err.gm.partnerModel');
     this.seq++;
     const now = Date.now();
     const s = {
@@ -805,7 +810,9 @@ export class SessionStore {
       branch: gitBranch(ws),
       modelRef: ref,
       effort: effort || (ref === this.settings.defaultModel ? this.settings.defaultEffort : null),
-      permission: PERMISSION_MODES.includes(permission) ? permission : this.settings.defaultPermission,
+      // a CrunchServer partner's new session starts in ASK, whatever was asked for or remembered (the user may raise
+      // it afterwards, as in any session: docs/internal/crunch-server.md, decided 3)
+      permission: isPartnerRef(ref) ? 'ask' : PERMISSION_MODES.includes(permission) ? permission : this.settings.defaultPermission,
       orch: orchSet,
       equipments: this.equipments ? this.equipments.defaults() : [],
       createdAt: now,
@@ -836,6 +843,8 @@ export class SessionStore {
       if (typeof body.permission === 'string' && !['edit', 'full'].includes(body.permission)) throw httpError(400, 'err.gm.permission');
       if (body.orch !== undefined) throw httpError(400, 'err.gm.party');
       if (body.workspace !== undefined) throw httpError(400, 'err.gm.folder');
+      // a CrunchServer partner is not one of GameMaster's own models at first (docs/internal/crunch-server.md)
+      if (typeof body.modelRef === 'string' && isPartnerRef(body.modelRef)) throw httpError(400, 'err.gm.partnerModel');
     }
     if (typeof body.title === 'string') {
       const t = short(body.title, 40);
@@ -1155,7 +1164,7 @@ export class SessionStore {
         if (manual) {
           // /compact: the CRUNCH line is the whole turn; its event's replace makes the conversation shorter (onEvent)
           emit({ type: 'turn.start' });
-          const done = await crunchSession({ c: { baseURL: model.baseURL, apiKey: model.apiKey, model: model.model, mock: model.provider === 'mock' }, messages: s.messages.slice(), emit, signal: run.ac.signal, focus: manual.focus });
+          const done = await crunchSession({ c: { baseURL: model.baseURL, apiKey: model.apiKey, model: model.model, mock: model.provider === 'mock', ...(model.relay ? { relay: model.relay } : {}) }, messages: s.messages.slice(), emit, signal: run.ac.signal, focus: manual.focus });
           if (done) run.answer = `CRUNCH ${fmtK(done.before)} → ${fmtK(done.after)} tok`;
           emit({ type: 'turn.end', messages: [] });
         } else if (swarmTurn) {
@@ -1190,7 +1199,7 @@ export class SessionStore {
             emit({ type: 'conversation.carry', count: earlier.count });
             return earlier.text;
           } : null;
-          await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}) });
+          await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}) });
           // Claude Code could not find the conversation it was asked to resume (it stops with an error before it
           // reads the prompt): forget that id, so the next turn starts with the earlier conversation
           if ((gmHarness || plainHarness) && harnessSession && run.error && /no conversation found|session .*not found/i.test(run.error) && (s.harnessSessions || {})[model.harness] === harnessSession) {
@@ -1771,6 +1780,16 @@ export class SessionStore {
         run.activity = `⛏ PREFILL ${fmtK(tok)} tok`;
         break;
       }
+      // a CrunchServer partner (server/crunch-server/relay.js): its request waits until the partner comes for it
+      case 'partner':
+        if (ev.state === 'wait' || ev.state === 'lost') {
+          run.phase = 'partner';
+          run.activity = `⧗ WAITING · ${short(ev.label || '', 30)}`;
+        } else if (ev.state === 'picked' && run.phase === 'partner') {
+          run.phase = 'prefill';
+          run.activity = `◇ ${short(ev.label || '', 30)}`;
+        }
+        break;
       case 'thinking.start': // a thinking block whose text may never come (Opus 5.5)
         run.phase = 'think';
         run.activity = run.tokThink ? `◎ THINKING ${fmtK(run.tokThink)} tok` : '◎ THINKING';

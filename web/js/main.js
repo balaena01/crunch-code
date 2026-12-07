@@ -55,6 +55,7 @@ import { GmTodo, waitCount } from './gm-todo.js';
 import { RestartUi } from './restart.js';
 import { updateUi } from './update.js';
 import { StorageBar } from './storage-bar.js';
+import { crunchServerFeed } from './crunch-server.js';
 import { Splitter } from './split.js';
 import { orchConfig, setOrchConfig, charList, setCharList, busy, setBusyState, focusId, setFocusId, streamCtl, setStreamCtl, abortCtl, setAbortCtl, model, setModel, setServerVision, turn, setTurn, settings, setSettings, appShake, setAppShake, setLastCelebration, logPage, setLogPage, recPage, setRecPage, setLastScore, queueEditId, setQueueEditId, catchingUp, setCatchingUpState } from './app-state.js';
 import { $ } from './dom.js';
@@ -690,6 +691,9 @@ function reward(amount, source, burst = false) {
   if (n) flyCoins(n, arenaCenter(), source === 'think' ? C.grape : C.lemon);
 }
 
+// the notices of a CrunchServer partner that its 'partner' event draws in the LOG (the QUEST LOG keeps them)
+const PARTNER_LINES = new Set(['srv.notice.partner.wait', 'srv.notice.partner.lost', 'srv.notice.partner.file']);
+
 // transcript rendering of one event — shared by live turns and stored history
 function viewEvent(v, ev) {
   switch (ev.type) {
@@ -740,7 +744,12 @@ function viewEvent(v, ev) {
     case 'approval.explain':
       onExplain(ev); // the BOSS's one line (a live turn, one joined late, or one shown again)
       break;
+    // a CrunchServer partner (server/agent.js partnerNote): the waiting line and its time, a file and its buttons
+    case 'partner':
+      v.partner(ev);
+      break;
     case 'notice':
+      if (PARTNER_LINES.has(ev.key)) break; // the 'partner' event right before it drew this line
       v.notice(ev.key ? t(ev.key, ev.vars) : ev.message);
       break;
     case 'limit':
@@ -2205,6 +2214,7 @@ function drawTurns(turns) {
     transcript.addUser(disp.text || (disp.todos && disp.todos.length ? '' : '(attachments)'), disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments, disp.todos), { queued: rec.origin === 'queue', from: disp.from || null, notices: disp.notices || null });
     const v = transcript.startAssistant(rec.model ? `${rec.model.label}${rec.effort ? ` · ◎${rec.effort}` : ''}` : model);
     v.turnId = rec.id; // a tool output left out (lean) is asked for with it
+    v.stored = true; // a turn that ended: a partner's waiting time is not counted on (transcript.js partner)
     v.drawStored(rec.events, viewEvent); // only the blocks it shows are built (transcript.js)
     if (rec.outcome === 'interrupted' && rec.kind === 'swarm') {
       v.crew = null;
@@ -3350,6 +3360,8 @@ const hub = new SessionHub({
     if (ev.type === 'update') return updates.state(ev.update);
     // a drive's free space went under the line of OPTIONS → DATA, or back over it (web/js/storage-bar.js)
     if (ev.type === 'storage') return storageBar.state(ev.storage);
+    // CrunchServer's partners changed (a partner came, went, took a request): OPTIONS → MODELS draws it at once
+    if (ev.type === 'crunchserver') return crunchServerFeed(ev.view);
     // a notice line in GameMaster's chat while it does not run (a skill candidate): drawn now when its LOG is on screen
     if (ev.type === 'gm.notice') {
       if (ev.sessionId === focusId && !focusLoading) transcript.addGmNotice(ev);

@@ -16,7 +16,9 @@ import { orchSegment, orchLevel, orchPatch, authHelp } from './orch.js';
 import { mountModelList, groupKeyOf, carryEffort, effortRow, intoEfforts } from './model-list.js';
 
 // a group that holds several AIs or providers (the trial agents, the API models): each row says whose model it is
-const whereOf = (m) => (['trial', 'api'].includes(groupKeyOf(m)) && m.providerLabel ? `${m.providerLabel} · ` : '');
+const whereOf = (m) => (groupKeyOf(m) === 'partner' ? `${m.status && m.status.connected ? t('opt.cs.modelHere') : t('opt.cs.modelAway')} · ` : ['trial', 'api'].includes(groupKeyOf(m)) && m.providerLabel ? `${m.providerLabel} · ` : '');
+// GET /api/models without the CrunchServer partners (GameMaster's own model)
+const withoutPartners = (data) => ({ ...data, models: data.models.filter((m) => groupKeyOf(m) !== 'partner') });
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -196,7 +198,8 @@ export class NewSessionDialog {
     this.modelBox.innerHTML = '';
     const [ws, models] = await Promise.all([api('GET', '/api/workspaces'), api('GET', '/api/models')]);
     this.ws = ws;
-    this.models = models;
+    // GameMaster: no CrunchServer partner among its models at first (the server refuses one too: err.gm.partnerModel)
+    this.models = mode === 'gm' ? withoutPartners(models) : models;
     this.sel = {
       workspace: session && session.workspace && !session.wsMissing ? session.workspace : ws.last,
       modelRef: session ? session.modelRef : models.defaultModel,
@@ -443,7 +446,9 @@ export class ModelMenu {
     this.render(data, session);
   }
 
-  render(data, session) {
+  render(all, session) {
+    // GameMaster's own model: no CrunchServer partner at first (NewSession.open does the same)
+    const data = session && session.kind === 'gm' ? withoutPartners(all) : all;
     this.data = data;
     this.sel = { ref: session ? session.modelRef : data.defaultModel, effort: session ? session.effort : data.defaultEffort };
     const curModel = data.models.find((x) => x.ref === this.sel.ref);

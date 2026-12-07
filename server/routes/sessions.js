@@ -1,4 +1,4 @@
-// /api/sessions/:id/…: a session's pictures, its rules and prohibitions (the GRIMOIRE page, the warning), the queue
+// /api/sessions/:id/…: a session's pictures, a CrunchServer partner's files, its rules and prohibitions (the GRIMOIRE page, the warning), the queue
 // and steer, the choice card, a waiting item, and the session itself (Issue #8: moved from server/index.js as they
 // were). server/index.js calls sessionRoute with deps (store, settings, gm, studio, readJson, sendJson, rulesFolder,
 // rulesView); this file does not import server/index.js. → NEXT when none of these paths matched.
@@ -14,6 +14,7 @@ import { scratchDirOf, OFF_LIMITS } from '../tools.js';
 import { TOOL_IMAGE_DIR } from '../tool-images.js';
 import { IMAGE_DIR as GROK_IMAGE_DIR } from '../harness/grok.js';
 import { EQUIP_IMAGE_DIR } from '../equipments/index.js';
+import { partnerFileOf, sendPartnerFile } from '../crunch-server/files.js';
 import { NEXT } from './next.js';
 
 // errors from server/prohibitions.js carry their status and key
@@ -52,6 +53,15 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
     const hit = resolveImage(url.searchParams.get('path'), { base: s.workspace || scratch, roots: [s.workspace, scratch, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR, EQUIP_IMAGE_DIR, TOOL_IMAGE_DIR, ...harnessPictureDirs(s), ...(s.kind === 'gm' ? gm.mediaRoots(studio.root) : [])], guard: { dataDirs: OFF_LIMITS } });
     if (hit.status) return sendJson(res, hit.status, { error: hit.error });
     return sendImage(res, hit);
+  }
+  // ── a file a CrunchServer partner sent, for the LOG's open and save buttons: only from a partner/ folder of the
+  // session's own scratch folder (server/crunch-server/files.js) ──
+  const pfm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/partner-file$/);
+  if (pfm && (m === 'GET' || m === 'HEAD')) {
+    const s = store.get(pfm[1]);
+    const hit = partnerFileOf(url.searchParams.get('path'), { scratch: scratchDirOf(s.id), dataDirs: OFF_LIMITS });
+    if (hit.status) return sendJson(res, hit.status, { error: hit.error });
+    return sendPartnerFile(req, res, hit, url.searchParams.get('save') === '1');
   }
   // the repository's rules and prohibitions (.crunch-code/, server/prohibitions.js): the GRIMOIRE page and the warning.
   // Every change is checked against the waiting warnings at once (approvals.js recheckProhibited)

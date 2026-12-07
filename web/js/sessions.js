@@ -141,7 +141,9 @@ export class SessionHub {
       this.onProgress(ev.progress);
     } else if (ev.type === 'goal' && ev.goal) {
       this.onGoal(ev.goal);
-    } else if (ev.type === 'skill.candidate' || ev.type === 'queue.error' || ev.type === 'skill.candidate.state' || ev.type === 'skill.installed' || ev.type === 'gm.notice' || ev.type === 'server.restart' || ev.type === 'update') {
+    } else if (ev.type === 'skill.candidate' || ev.type === 'queue.error' || ev.type === 'skill.candidate.state' || ev.type === 'skill.installed' || ev.type === 'gm.notice' || ev.type === 'server.restart' || ev.type === 'update' || ev.type === 'crunchserver' || ev.type === 'storage') {
+      // storage: free space or the cleanup changed ({ storage: GET /api/storage/status's view }: server/storage.js → storage-bar.js)
+      // crunchserver: CrunchServer's partners changed ({ view: GET /api/crunch-server's view }: OPTIONS → MODELS)
       // server.restart: this server's restart ({ restart: GET /api/server's view }: server/restart.js)
       // update: a new version of Crunch Code ({ update: GET /api/update's view }: server/update.js)
       // queue.error: a queued prompt could not be sent as the next turn ({ sessionId, message }); a candidate's

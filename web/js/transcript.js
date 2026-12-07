@@ -24,6 +24,32 @@ const palOf = (stage) => {
 };
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+// a CrunchServer partner's waiting lines still counting (AssistantView.partner): one timer for all of them, every second
+// while there is one. A line whose turn left the page (another session opened) stops counting
+const WAITS = new Set();
+let waitTimer = 0;
+const pad2 = (n) => String(n).padStart(2, '0');
+function waitClock(ms) {
+  const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  const h = Math.floor(s / 3600);
+  return h ? `${h}:${pad2(Math.floor(s / 60) % 60)}:${pad2(s % 60)}` : `${Math.floor(s / 60)}:${pad2(s % 60)}`;
+}
+function tickWaits() {
+  const now = Date.now();
+  for (const w of WAITS) {
+    if (!w.view.root.isConnected) WAITS.delete(w);
+    else w.clock.textContent = `⧗ ${waitClock(now - w.at)}`;
+  }
+  if (!WAITS.size) {
+    clearInterval(waitTimer);
+    waitTimer = 0;
+  }
+}
+function countWait(w) {
+  WAITS.add(w);
+  if (!waitTimer) waitTimer = setInterval(tickWaits, 1000);
+}
 // "C:\a\proj\AGENTS.md" → "proj"
 const folderOf = (p) => String(p || '').split(/[\\/]/).slice(-2, -1)[0] || '';
 
@@ -528,6 +554,8 @@ class AssistantView {
     this.keepAll = false; // no folding (a view that builds blocks for another one)
     this.extras = true; // false: no skill card under the turn (a view that only counts or builds blocks)
     this.source = null; // drawStored: build(from, to) makes the placeholders' blocks
+    this.stored = false; // a turn that ended, drawn from its record (main.js drawTurns): no waiting time counts on
+    this.pwait = null; // a CrunchServer partner's waiting line not picked up yet (partner)
   }
 
   push(el, kind) {
@@ -578,6 +606,7 @@ class AssistantView {
       v.keepAll = true;
       v.extras = false;
       v.turnId = this.turnId;
+      v.stored = true; // (an older block: its waiting time, if any, is the one the record shows)
       const lo = made[from];
       let hi = to < made.length ? made[to] : events.length;
       if (to < made.length && to > 0 && made[to] === made[to - 1]) hi++; // one event made both blocks
@@ -1303,6 +1332,81 @@ class AssistantView {
     this.push(div, 'notice');
   }
 
+  // a CrunchServer partner (server/agent.js partnerNote; its notices for these lines are not drawn, main.js viewEvent):
+  //   wait · lost  the line with the time the request has waited (⧗ 0:42), counted every second until the partner
+  //                picks it up or the turn ends. A turn drawn from its record shows the time it waited (picked's at −
+  //                wait's at), or no time when it was never picked up
+  //   picked       the count stops there
+  //   file         the file's line: a picture shows itself (as one the AI names), a text file or a PDF has OPEN (a new
+  //                tab), every file has SAVE (GET /api/sessions/:id/partner-file)
+  partner(ev) {
+    if (ev.state === 'picked') return this.partnerStop(Number(ev.at) || 0);
+    if (ev.state === 'file') return this.partnerFile(ev);
+    if (ev.state !== 'wait' && ev.state !== 'lost') return;
+    this.partnerStop(0);
+    if (this.ghostNow) {
+      this.ghost('notice');
+      return;
+    }
+    const div = document.createElement('div');
+    div.className = `notice partner-wait${ev.state === 'lost' ? ' lost' : ''}`;
+    div.innerHTML = '<b class="pw-clock"></b><span class="pw-text"></span>';
+    div.querySelector('.pw-text').textContent = t(`srv.notice.partner.${ev.state}`, { label: ev.label || '' });
+    const clock = div.querySelector('.pw-clock');
+    clock.title = t('main.partner.waited');
+    const w = { div, clock, at: Number(ev.at) || 0, view: this };
+    this.pwait = w;
+    this.push(div, 'notice');
+    if (!w.at || this.stored) {
+      clock.textContent = '⧗';
+      return;
+    }
+    clock.textContent = `⧗ ${waitClock(Date.now() - w.at)}`;
+    countWait(w);
+  }
+
+  // the waiting line stops counting: at end (picked's at), or now (a live turn that ended), or no time (a stored turn
+  // that was never picked up)
+  partnerStop(end) {
+    const w = this.pwait;
+    if (!w) return;
+    this.pwait = null;
+    WAITS.delete(w);
+    const until = end || (this.stored ? 0 : Date.now());
+    w.clock.textContent = until && w.at ? `⧗ ${waitClock(until - w.at)}` : '⧗';
+    w.div.classList.add('done');
+  }
+
+  partnerFile(ev) {
+    if (this.ghostNow) {
+      this.ghost('notice');
+      return;
+    }
+    const sid = this.tr.sid;
+    const div = document.createElement('div');
+    div.className = 'notice partner-file';
+    div.innerHTML = `<i class="pf-icon">${ic('file')}</i><span class="pf-text"></span>`;
+    div.querySelector('.pf-text').textContent = t('srv.notice.partner.file', { label: ev.label || '', name: ev.name || '', size: ev.size || '' });
+    if (sid && ev.path && ev.kind !== 'image') {
+      const url = `/api/sessions/${encodeURIComponent(sid)}/partner-file?path=${encodeURIComponent(ev.path)}`;
+      const acts = document.createElement('span');
+      acts.className = 'pf-acts';
+      const link = (cls, href, label, title) => {
+        const a = document.createElement('a');
+        a.className = `chip mini ${cls}`;
+        a.href = href;
+        a.textContent = label;
+        a.title = title;
+        return acts.appendChild(a);
+      };
+      if (ev.kind === 'text' || ev.kind === 'pdf') Object.assign(link('pf-open', url, t('main.partner.open'), t('main.partner.openTitle')), { target: '_blank', rel: 'noopener' });
+      link('pf-save', `${url}&save=1`, t('main.partner.save'), t('main.partner.saveTitle')).download = ev.name || '';
+      div.appendChild(acts);
+    }
+    this.push(div, 'notice');
+    if (ev.kind === 'image' && ev.path) addThumbs(div, sid, [{ src: ev.path, alt: ev.name || '' }], { seen: this.pics, announce: !this.tr.quiet });
+  }
+
   // GameMaster's conversation started anew and its earlier one from the LOG went in front of the prompt
   // (server/gm/host.js carryFor): one line, how many messages and why
   gmCarry(ev) {
@@ -1957,6 +2061,7 @@ class AssistantView {
 
   finish(stats) {
     this.thinkingEnd();
+    this.partnerStop(0); // a partner never came for the last request (STOP): its time stops here
     this.root.classList.remove('live');
     const bits = [`${stats.time.toFixed(1)}s`];
     if (stats.ttft != null) bits.push(`TTFT ${stats.ttft.toFixed(2)}s`);

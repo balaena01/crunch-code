@@ -29,6 +29,7 @@ This splits into two.
 | [New version check](#new-version-check-crunchcodeapp) | One minute after start, then every 24 hours (once, by the server) | Only the request for `latest.json` | OFF in OPTIONS → DATA, `CRUNCH_UPDATE_CHECK=off` |
 | [Web Push](#web-push-phone-notifications) | When a device that turned it on is told something | The encrypted notification text | Turn "Phone notifications" off |
 | [Tailscale](#tailscale) | When started with `npm run tailnet` | Requests to this PC's Tailscale | Start with `npm start` |
+| [CrunchServer](#crunchserver) | When you added a partner and send a turn in its session | The requests the partner comes for (the conversation, the tool list, tool results, attachments). Crunch Code does not send them out itself | Add no partner, take it off, or switch CrunchServer off in OPTIONS → MODELS |
 | [Equipment (MCP servers)](#equipment-mcp-servers) | When the AI uses an equipment tool, and "CHECK" | What the AI asked for, the values you entered | Do not wear it, or remove it |
 | [Commands the AI runs](#commands-and-tools-the-ai-runs) | Commands and tools you allowed | Depends on the command | The permission mode, prohibitions |
 | [The screen (browser)](#outside-things-the-screen-browser-reads) | Voice input, signing up for notifications, pressing a link. Opening the page alone connects nowhere | Voice, the browser's ordinary requests | See below |
@@ -130,6 +131,15 @@ Only when started with `npm run tailnet` (`scripts/tailnet.mjs`, `server/tailnet
 - How to stop it: start with `npm start` (it listens on `127.0.0.1` only).
 - When opened to a LAN (`HOST=0.0.0.0`), devices other than this PC and Tailscale can use nothing until they sign in with the token ([Using it over your LAN](start.md#using-it-over-your-lan-sign-in)). Crunch Code sends the token nowhere. The QR code's URL carries it after `#`, so it does not reach the server either.
 
+### CrunchServer
+
+When an outside AI partner is one of your models ([CrunchServer](crunch-server.md), `server/crunch-server/`). With no partner added, it does nothing.
+
+- Crunch Code does not send anything out itself: the partner comes over Tailscale for its requests (the doors are inside Tailscale only, never the LAN or the internet).
+- What the partner gets: the whole conversation of its session (the system words, with the work folder's path, the prohibitions and the AGENTS.md contents), the tool list, tool results and attachments (pictures only when "Takes images" is on). The same as what goes to an API model. What happens there depends on the partner service's own terms.
+- It asks this PC's `tailscale` for `status`, `serve` (opening and closing the name door on `:8443`), `ip` and `whois` (the name of the partner's device).
+- How to stop it: take the partner off, or switch CrunchServer off in OPTIONS → MODELS (the doors close at once).
+
 ### Equipment (MCP servers)
 
 `server/equipments/`. Only what you installed runs.
@@ -144,7 +154,7 @@ Only when started with `npm run tailnet` (`scripts/tailnet.mjs`, `server/tailnet
 
 - Commands the AI runs (`run_command`, each harness's Bash and so on) can connect to outside places (for example `npm install`, `curl`). So can tools that read the web (Claude Code's WebFetch, WebSearch and so on). A skill's scripts are run by the AI as commands too.
 - How to stop it: with the permission mode (Read only, Ask), check each one in a BOSS before it runs. Stop it with prohibitions. Crunch Code itself does not connect anywhere for skills.
-- The key files in the data folder (`config.json`, `push.json`, `equipments/*/env.json`, `run/`, `browser-profiles/`, `signin.json`, `page-pass.json`) are protected by built-in prohibitions. In every mode, before the AI reads, writes, copies or removes them, a warning screen stops it. But Codex, Grok Build and Gemini CLI run read-only actions (including Codex's read-only commands such as `cat`) without asking Crunch Code, so **with these harnesses reading cannot be stopped** (writes, and commands they ask Crunch Code about, are stopped). More in [Permissions and approvals](approvals.md).
+- The key files in the data folder (`config.json`, `push.json`, `equipments/*/env.json`, `run/`, `browser-profiles/`, `signin.json`, `page-pass.json`, `crunch-server.json`) are protected by built-in prohibitions. In every mode, before the AI reads, writes, copies or removes them, a warning screen stops it. But Codex, Grok Build and Gemini CLI run read-only actions (including Codex's read-only commands such as `cat`) without asking Crunch Code, so **with these harnesses reading cannot be stopped** (writes, and commands they ask Crunch Code about, are stopped). More in [Permissions and approvals](approvals.md).
 - A command the AI runs cannot answer a BOSS or change a setting by calling the server's API directly. A change is taken only with the pass that Crunch Code's page holds ("Answers come only from Crunch Code's page" in [Permissions and approvals](approvals.md)).
 
 ### Outside things the screen (browser) reads
@@ -180,6 +190,7 @@ The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's
 | `run/` | The equipment config given to a Claude Code turn (with the values you entered, 0600), and the words added to its system prompt when they are long (GameMaster's rules and the like, 0600). Removed when the turn ends |
 | `signin.json` | The LAN sign-in token (0600). Made the first time a sign-in is needed from the LAN, or when you look at it in OPTIONS → DATA. The AI cannot read it |
 | `page-pass.json` | The secret the page's pass is made from (0600). Made the first time a page asks for a pass. The AI cannot read it |
+| `crunch-server.json` | CrunchServer's partners and the hashes of their tokens (the tokens themselves are not kept; 0600). Made when you add a partner. The AI cannot read it |
 | `forge/` | The code and design of equipment you made |
 | `tool-images/` | Copies of pictures tools returned to the AI (for the LOG; the newest 400, up to 300 MB) |
 | `skills/`, `skill-links/` | Skills only for you; the links to skills made for each turn (removed when the turn ends) |
