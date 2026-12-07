@@ -93,6 +93,37 @@ const hasVarText = (s) => /\$|%[^%\s]+%/.test(String(s || ''));
 const globRe = (pat, flags = 'i') => new RegExp(`^${String(pat).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, flags);
 const variants = (w) => (w.text === w.alt ? [w.text] : [w.text, w.alt]);
 
+// ── the variables Crunch Code gives a session's commands ────────────────
+// Every variable Crunch Code puts in the environment of the commands an AI runs (server/harness/*.js, server/agent.js,
+// server/swarm/*, server/gm/host.js), and whether it holds a folder. A folder's variable is read as its value where a
+// shell puts it in (op.vars, given by server/tools.js describeForApproval): CRUNCH_SCRATCH is the session's scratch
+// folder, so "$CRUNCH_SCRATCH/x.log" is a file there, not a place not known. scripts/lib/session-env-checks.mjs finds
+// the variables in those files: a new one that is not listed here fails it, and a folder's one has to be given in
+// op.vars and read here
+export const SESSION_ENV = {
+  CRUNCH_SCRATCH: 'folder', // the session's scratch folder (harness/claude.js, codex.js, acp.js, agent.js)
+  CLAUDE_CODE_SDK_READS_SESSION_STATE: 'value', // 1 (harness/claude.js)
+  CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: 'value', // a time (harness/claude.js)
+  PORT: 'value', // a Swarm agent's port (swarm/agent.js)
+  CRUNCH_SWARM_PORTS: 'value', // a Swarm agent's ports, from-to (swarm/agent.js)
+  CRUNCH_SWARM_AGENT: 'value', // a Swarm agent's letter (swarm/agent.js, swarm/check.js)
+  CRUNCH_SWARM_TOKEN: 'value', // the Swarm board's MCP token (swarm/mcp.js)
+  CRUNCH_GM_TOKEN: 'value', // GameMaster's MCP token (gm/host.js)
+  GOOSE_MODE: 'value', // a trial agent's setting (harness/acp-list.js)
+};
+// op.vars → Map(name → value): only the folders of SESSION_ENV, as absolute paths with /
+function sessionVars(vars) {
+  const m = new Map();
+  for (const [k, v] of Object.entries(vars && typeof vars === 'object' ? vars : {})) {
+    if (SESSION_ENV[k] !== 'folder' || typeof v !== 'string' || !v || /[\0\r\n]/.test(v) || !path.isAbsolute(v)) continue;
+    m.set(k, path.resolve(v).replace(/\\/g, '/'));
+  }
+  return m;
+}
+// a value that one shell word holds as it is (no space, quote or character a shell reads): else it is put in only
+// inside " " and in PowerShell, which do not split a value into words
+const PLAIN_VALUE = /^[^\s"'`$%!*?[\]{}()<>|&;^]+$/;
+
 // ── splitting a line into units ─────────────────────────────────────────
 const SH_LEAD = /^(do|then|else|elif|if|while|until|!)$/;
 const SH_END = /^(done|fi|esac)$/;
@@ -251,6 +282,35 @@ function parse(text, dialect, env, out) {
   };
   const sub = (inner, via, d = dialect) => parse(inner, d, { depth: env.depth + 1, cwd, via: [...env.via, via], line: env.line }, out);
   const unclosed = () => out.opaque.push({ text, via: env.via });
+  // a variable of the session's (SESSION_ENV, op.vars) at text[at], where the shell puts its value in → { len, value }
+  // or null. sh: $X and ${X} (not ${X:-…}; not inside ' ' or after \, which never reach here). PowerShell: $env:X and
+  // ${env:X}, any case (not inside its ' ' or after its escape `; not when the line gives a variable named env a
+  // value, which sh would read there). cmd: %X%, any case. Claude Code's PowerShell is read as sh too (posix): the
+  // PowerShell forms count in both. quoted: inside " " (a value with spaces stays one word there)
+  let psq = false; // (cmd: inside PowerShell's ' ')
+  const knownVarAt = (at, quoted) => {
+    if (!out.vars || !out.vars.size) return null;
+    const rest = text.slice(at, at + 80);
+    const escaped = !!cur && /`$/.test(cur.text);
+    const find = (name, ci) => [...out.vars.keys()].find((k) => (ci ? k.toLowerCase() === name.toLowerCase() : k === name));
+    const take = (m, name, ci, splits) => {
+      const k = m && find(name, ci);
+      if (!k) return null;
+      const value = out.vars.get(k);
+      if (splits && !quoted && !PLAIN_VALUE.test(value)) return null;
+      return { len: m[0].length, value };
+    };
+    if (text[at] === '%') {
+      const m = dialect === 'cmd' ? /^%([A-Za-z_][A-Za-z0-9_]*)%/.exec(rest) : null;
+      return m ? take(m, m[1], true, true) : null;
+    }
+    if (text[at] !== '$' || escaped) return null;
+    const ps = /^\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}|^\$env:([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])/i.exec(rest);
+    if (ps) return (dialect === 'cmd' && psq) || out.envAssigned ? null : take(ps, ps[1] || ps[2], true, false);
+    if (dialect !== 'posix') return null;
+    const sh = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}|^\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])/.exec(rest);
+    return sh ? take(sh, sh[1] || sh[2], false, true) : null;
+  };
   while (i < n) {
     const c = text[i];
     if (c === ' ' || c === '\t') {
@@ -413,6 +473,13 @@ function parse(text, dialect, env, out) {
           addSub(text.slice(i + 1, end));
           i = end + 1;
         } else {
+          // a variable of the session's: its value (knownVarAt)
+          const v = ch === '$' || ch === '%' ? knownVarAt(i, true) : null;
+          if (v) {
+            add(v.value);
+            i += v.len;
+            continue;
+          }
           add(ch, ch === '`' ? '' : ch);
           i++;
         }
@@ -445,6 +512,14 @@ function parse(text, dialect, env, out) {
       i++;
       continue;
     }
+    // a variable of the session's: its value (knownVarAt)
+    const v = c === '$' || c === '%' ? knownVarAt(i, false) : null;
+    if (v) {
+      add(v.value);
+      i += v.len;
+      continue;
+    }
+    if (c === "'" && dialect === 'cmd') psq = !psq;
     add(c);
     i++;
   }
@@ -769,9 +844,13 @@ function descend(unit, ws, dialect, env, out) {
 // heredoc? }], assigns: [{ names, vals, src }] }
 // followVars: cd to a variable this line gave one plain value before it is followed (givenHere). Only the home
 // skills' guard asks for it; the fence and the prohibitions keep such a folder not known
-export function parseCommand(command, dialect = 'both', cwd = null, { followVars = false } = {}) {
-  const out = { units: [], opaque: [], assigns: [], subHere: [], followVars };
+// vars: the folders Crunch Code gave the session's commands in their environment (op.vars, SESSION_ENV): read as
+// their values where the shell puts them in (knownVarAt)
+export function parseCommand(command, dialect = 'both', cwd = null, { followVars = false, vars = null } = {}) {
   const line = String(command || '');
+  // (a line that gives a variable named env a value: sh would read $env:X as that value and ":X")
+  const envAssigned = /(^|[^\w$-])env\s*=|\$env\s*=/i.test(line);
+  const out = { units: [], opaque: [], assigns: [], subHere: [], followVars, vars: sessionVars(vars), envAssigned };
   parse(line, dialect === 'posix' || dialect === 'cmd' ? dialect : 'both', { depth: 0, cwd: cwd ? path.resolve(cwd) : null, via: [], line }, out);
   // a heredoc given to cat inside $( ): its text is the $( )'s output. Data when every command that gets it only
   // reads (git commit -m "$(cat <<'EOF' …)", echo "$(…)"); else (rm "$(cat <<EOF …)", bash -c "$(…)") read as text,
@@ -1371,7 +1450,8 @@ export function matchOperation(op, items, { root = null, home = null } = {}) {
     return hits;
   }
   if (op.kind !== 'command') return hits;
-  const parsed = parseCommand(op.command, op.dialect, op.cwd);
+  // (op.vars: the folders Crunch Code gave the session's commands, CRUNCH_SCRATCH: read as their values)
+  const parsed = parseCommand(op.command, op.dialect, op.cwd, { vars: op.vars });
   const opaque = parsed.opaque.map((o) => ({ ...o, tokens: tokensOf(o.text) }));
   // a git shape: the folders the commands run in, also after cd to a variable given a sure value here (givenHere),
   // to tell a git command that acts on another repository (otherRepo). The same units, only their folders differ
@@ -1379,7 +1459,7 @@ export function matchOperation(op, items, { root = null, home = null } = {}) {
   const unitsFor = (shape) => {
     if (shape.prog !== 'git') return parsed.units;
     if (!gitUnits) {
-      const f = parseCommand(op.command, op.dialect, op.cwd, { followVars: true }).units;
+      const f = parseCommand(op.command, op.dialect, op.cwd, { followVars: true, vars: op.vars }).units;
       gitUnits = f.length === parsed.units.length ? f : parsed.units;
     }
     return gitUnits;

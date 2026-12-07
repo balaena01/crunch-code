@@ -199,6 +199,46 @@ GameMaster は、ユーザーの全部のフォルダで働く。フォルダの
 
 git の形（`git commit`・`git push`・`git add -A` など）は、そのフォルダのリポジトリのためのもの。git が効くリポジトリを、`cd` の行き先（同じコマンドで値が確かに決まった変数への `cd` も追う）・`git -C`・`--git-dir`・`--work-tree` から決める。PowerShell の `Set-Location`・`Push-Location`・`pushd` も `cd` と同じで、`Pop-Location`・`popd` は積んだフォルダに戻る（積んでいなければ行き先が分からない）。PowerShell の変数（`$R = "$M\m1\repo"`）は、`\` を消さずに読み、値の中の変数も確かに決まっていれば入れる。閉じるバッククォートが後ろにないバッククォート（PowerShell の `` `$ ``）は、ただの文字として読む。比べる相手は、そのフォルダ（禁止の一覧の持ち主）と、操作が動くリポジトリの両方（GameMaster は自分のフォルダから `git -C <ユーザーのフォルダ>` でコミットする）。フォルダの外にあり、フォルダと同じリポジトリでもない（scratch で新しく `git init` したものなど）なら当てない。フォルダの worktree は、どこにあっても同じリポジトリなので当てる。`git push` は、さらに、そのリポジトリのリモートか、`push` のあとに書いたリモート・パスが、フォルダのリモートかフォルダのリポジトリそのもの（clone、`git push ../repo`）なら当てる。行き先が分からないとき（値の分からない変数への `cd`、`GIT_DIR`・`GIT_WORK_TREE` を入れたとき、文字として読む部分）は、今までどおり当てる。
 
+### Crunch Code がコマンドに渡す変数
+
+Crunch Code は、セッションのコマンドに環境変数を渡す。その一覧は `server/prohibit-match.js` の `SESSION_ENV` にある。それぞれに、フォルダ（`folder`）か値（`value`）かを書く。
+
+- フォルダの変数（今は `CRUNCH_SCRATCH`：そのセッションの作業場所）は、`server/tools.js` の `describeForApproval` が操作（`op.vars`）に入れる。見張り（禁則事項・ホームのスキル・GameMaster のフォルダ）は、シェルが値を入れる場所でだけ、その変数をフォルダとして読む。
+  - 読む形：sh の `$X`・`${X}`、PowerShell の `$env:X`・`${env:X}`、cmd の `%X%`。
+  - 読まない形：sh の `'…'` の中、`\$`、PowerShell の `'…'` の中、`` `$ ``、`${X:-…}`、行の中で `env` に値を入れているときの `$env:X`。これらは今までどおり「値の分からない変数」として当てる。
+  - スペースなどを含む値は、`"…"` の中と PowerShell でだけ入れる（sh と cmd では語が分かれるため）。
+- そのため、`"$CRUNCH_SCRATCH/check.log"` への書き込みや、`d="$CRUNCH_SCRATCH/ci-probe"; … cd "$d" && git init && git commit` は当たらない（作業場所の中）。
+- `"$CRUNCH_SCRATCH/../../skills/x"`（ホームのスキル）や、`cd "$CRUNCH_SCRATCH/<リポジトリまでの ../>" && git commit`（本物のリポジトリ）は当たる。
+- コマンドの文がフォルダを名指ししていなくても、フォルダの変数を使っていれば、ホームのスキルの見張りは中まで読む。
+- セッションに渡す変数を足すときは、`SESSION_ENV` にも足す。
+  - `scripts/lib/session-env-checks.mjs`（`rulesUnitChecks` から流れる）は、セッションの子プロセスを起動するファイル（`server/harness/*`・`server/agent.js`・`server/tools.js`・`server/swarm/*`・`server/gm/host.js`）から変数の名前を拾う。
+  - `SESSION_ENV` にも、セッションの変数でないもの（`NOT_SESSION`）にもない名前があると、落ちる。
+  - フォルダの変数は、`op.vars` に入っていて、4 つの書き方すべてでフォルダとして読めることも確かめる。
+
+### 本物の警告の一覧
+
+`scripts/lib/warnings-corpus.json` は、これまでのセッションで本当に出た禁則事項の警告の一覧。データフォルダの `sessions/*.json` の記録から集めた。それぞれに、当たるべきか（`hit`）・当たるべきでないか（`pass`）を書いてある。見張りを直したら、この一覧の判定が変わっていないことを確かめる。
+
+- 流れる場所：
+  - `rulesUnitChecks`：禁則事項・鍵のファイル・GameMaster のフォルダ。
+  - `skillsUnitChecks`：ホームのスキル。
+  - どちらも `scripts/lib/warnings-checks.mjs` から呼ぶ。
+- 落ちる条件：直した誤検知がまた当たったとき、当たるべきものが当たらなくなったとき。
+- `"open": true` は、まだ直していない誤検知。当たっても落ちない（数だけ出す）。当たらなくなったら「open を外す」と出る。
+- 一覧の中身：
+  - 場所は名前に置き換えてある。リポジトリは `<repo>`、ホームのフォルダは `<home>`、データフォルダは `<data>`（`~/.crunch-code` も）、OS の一時フォルダは `<temp>`。
+  - ユーザー名とメールアドレスは入れない（リポジトリは公開）。
+  - 判定のときは、一時フォルダに、ユーザーの PC と同じ並び（ホームの下にデータフォルダ `.crunch-code` とリポジトリ）を作って入れる。データフォルダの名前も判定に効くので、そのフォルダをデータフォルダにした子プロセス（`scripts/lib/warnings-run.mjs`）で判定する。
+  - コマンドは Windows で出たもの（PowerShell、`C:\…`、Git Bash の `/c/…`）なので、Windows でだけ流す。
+- 新しい誤検知が出たら、一覧に 1 件足す。
+  1. 警告のコマンド・作業フォルダ・読み方（Claude Code と Codex は `posix`）を、記録（データフォルダの `sessions/<id>.json` の `approval.request`。`target` がコマンド、`preview` の `(cwd: …)` がフォルダ）から写す。
+  2. 場所を `<repo>`・`<home>`・`<data>`・`<temp>` に置き換え、ユーザー名とメールアドレスを消す。
+  3. `check`（`prohibition`・`skills`・`keys`・`gamemaster`）と、禁則事項なら当たった形（`item`：`{ "commands": [<形>] }`・`{ "paths": [<形>] }`・`{ "builtin": "<id>" }`）を書く。
+  4. `want` を `pass` にする。まだ直していなければ `"open": true` と、なぜ誤検知かを `note` に書く。
+  5. 直したら `open` を外す。そのあとは、また当たると落ちる。
+  - 当たるべき警告も、`want: "hit"` で足せる。
+- 置き換えのあとも判定が同じかは、本物のコマンドを本物のデータフォルダで判定した結果と比べて確かめた（2026-12-07、154 件すべて同じ）。
+
 ## 場所の形
 
 - リポジトリの根元からの場所。`/` で書く（`\` も `/` とみなす）。大文字・小文字は、どの OS でも見ない。Linux でも、名前が大文字・小文字だけ違う別のファイル（`AGENTS.MD`）に当たる（すり抜けるより安全な側のため）。

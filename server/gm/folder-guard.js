@@ -87,7 +87,8 @@ export function gmFolderWrite(op) {
   const named = namesFolder(op.command);
   let w;
   try {
-    w = commandWrites(op.command, op.dialect || 'both', op.cwd || null, { followVars: true });
+    // (op.vars: the folders Crunch Code gave the session's commands, CRUNCH_SCRATCH: read as their values)
+    w = commandWrites(op.command, op.dialect || 'both', op.cwd || null, { followVars: true, vars: op.vars });
   } catch {
     // a command we could not read: asked when it names the folder
     return named ? { paths: [GM_ROOT], why: 'unread' } : null;

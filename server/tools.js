@@ -1596,7 +1596,11 @@ export async function describeForApproval(name, rawArgs, workspace, opts = {}) {
     const cmd = String(args.command || '');
     const h = commandHeads(cmd, { dialect: opts.dialect, cwd: workspace, writable: roots });
     const always = h.heads ? { heads: h.heads, ...(h.readOnly ? { headsReadOnly: h.readOnly } : {}) } : { headsWhy: h.why };
-    const op = { kind: 'command', command: cmd, dialect, cwd: workspace };
+    // vars: the folders Crunch Code gives the session's commands in their environment (prohibit-match.js SESSION_ENV):
+    // CRUNCH_SCRATCH is the session's scratch folder, the first root inside DATA_DIR/scratch (every harness gives it
+    // first: harness/claude.js, codex.js, acp.js, agent.js)
+    const scratch = roots.find((r) => r && within(SCRATCH_ROOT, path.resolve(String(r))) && path.resolve(String(r)) !== path.resolve(SCRATCH_ROOT));
+    const op = { kind: 'command', command: cmd, dialect, cwd: workspace, ...(scratch ? { vars: { CRUNCH_SCRATCH: path.resolve(String(scratch)) } } : {}) };
     if (touchesDataDir(cmd, workspace)) return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})\n⚠ names the app's own data folder (sessions, settings): asked every time, except in FULL`, risk: 'high', sensitive: true, op, ...always };
     return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})`, risk: isHighRisk(cmd) ? 'high' : 'medium', op, ...always };
   }

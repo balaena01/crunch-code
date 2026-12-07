@@ -267,8 +267,8 @@ function onlyLists(command, dialect, cwd) {
 // the key files (server/keyfiles.js): a file read or written, or a command that names one → a hit, or null.
 // A read of a folder that holds them (a search: Claude Code's Grep) counts, except our own grep (op.skipsKeys:
 // it never reads them). A command whose every part only lists names (ls, dir, Get-ChildItem, tree, du, stat, cd)
-// reads no file: it is not one
-function keyHit(op) {
+// reads no file: it is not one. (exported for the recorded warnings' checks: scripts/lib/warnings-checks.mjs)
+export function keyHit(op) {
   const hit = (p, extra = {}) => ({ id: 'builtin:keys', text: builtinText('builtin:keys'), builtin: true, kind: 'path', ...extra, pattern: extra.pattern || p });
   if (op.kind === 'write' || op.kind === 'read') {
     for (const raw of op.paths || []) {
