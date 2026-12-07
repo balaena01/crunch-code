@@ -163,7 +163,7 @@ export function acpHarness(def) {
   // equipment when CAPS.equip (sessions.js equipWorksFor). steer / compact: see runAcpTurn (acp.js)
   function runTurn(opts) {
     const env = def.env || opts.env ? { ...(def.env || {}), ...(opts.env || {}) } : null;
-    return runAcpTurn({ id: ID, label: LABEL, bin, args: () => def.args, authPrefer: () => [], mcp: true, mcpTool, mode: def.mode || null, steer: works.has('steer'), compact: works.has('compact') }, { ...opts, env });
+    return runAcpTurn({ id: ID, label: LABEL, bin, args: () => def.args, authPrefer: () => [], mcp: true, mcpTool, mode: def.mode || null, steer: works.has('steer'), compact: works.has('compact'), localCwd: !!def.localCwd }, { ...opts, env });
   }
 
   // the plan's usage, from a command that prints it as JSON (no model call)

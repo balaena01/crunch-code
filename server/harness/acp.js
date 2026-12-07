@@ -18,6 +18,8 @@
 // We offer no file system and no terminal of our own: the agent works with its own tools, and every
 // tool that needs permission asks through request_permission, which becomes a BOSS ENCOUNTER (the
 // session's permission mode applies). Auto-approve flags (--yolo, --always-approve) are never used.
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnBin, readJsonLines } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
@@ -123,6 +125,36 @@ export class AcpPeer {
 }
 
 const looksLikeAuth = (err) => err && (err.code === -32000 || /auth|login|sign.?in|credential/i.test(String(err.message || '')));
+
+// a Windows network path (\\server\share\…, \\wsl.localhost\Ubuntu\…, \\wsl$\…)
+export const isUncPath = (p) => /^(\\\\|\/\/)[^\\/]/.test(String(p || ''));
+
+// the folder the agent's process starts in: the work folder, except for an agent whose list line says localCwd
+// (Antigravity) when the work folder is a network path. agy 1.5.25 started in \\wsl.localhost\Ubuntu\… answers
+// session/new with -32000 "Authentication required" although it is signed in; started in a local folder it opens
+// the same \\wsl.localhost path given as session/new's cwd (checked 2026-12-07, no model call). The local folder is
+// the session's scratch folder (Crunch Code's own), else the OS temp folder
+export function processCwd(cfg, workspace, scratch = null) {
+  if (!cfg || !cfg.localCwd || !isUncPath(workspace)) return workspace;
+  return scratch && !isUncPath(scratch) && fs.existsSync(scratch) ? scratch : os.tmpdir();
+}
+
+// a session that did not open with what looks like a sign-in error (-32000 or words like "auth"), for an agent
+// Crunch Code cannot sign in itself (a trial agent: authPrefer is empty). -32000 is JSON-RPC's code for any server
+// error, so the agent's own words go to the screen. Only when its session list asks for a sign-in too is it
+// called "not signed in" (with the guidance to sign in from OPTIONS → MODELS)
+export async function openError(peer, label, err, workspace) {
+  const said = `"${String((err && err.message) || err).slice(0, 300)}"${err && err.code != null ? ` (code ${err.code})` : ''}`;
+  let signedIn = null; // null: the agent has no session list, or it failed for another reason
+  try {
+    await peer.request('session/list', {}, 20000);
+    signedIn = true;
+  } catch (e) {
+    if (looksLikeAuth(e)) signedIn = false;
+  }
+  if (signedIn === false) return Object.assign(new Error(`${label}: not signed in (sign in from OPTIONS → MODELS). It said ${said}`), { code: err && err.code, signIn: true });
+  return Object.assign(new Error(`${label} did not open the session. It said ${said}${signedIn ? ', but it is signed in (its session list answers), so the cause is something else' : ''}. Work folder: ${workspace}`), { code: err && err.code });
+}
 
 // sign in with a non-interactive method the agent offers (a cached login, an API key in the env).
 // Methods that would open a browser are never started from here: the user signs in from OPTIONS.
@@ -271,7 +303,9 @@ function toPrompt(content, { images }) {
   return [...blocks, { type: 'text', text: texts.join('\n') }];
 }
 
-// cfg: { id, label, bin(), args({model, effort}), authPrefer() → [method ids],
+// cfg: { id, label, bin(), args({model, effort}), authPrefer() → [method ids] (empty: Crunch Code never signs it in;
+//        a session that does not open is told with the agent's own words, openError),
+//        localCwd: true when the agent's process must start in a local folder for a network work folder (processCwd),
 //        mode: the agent's own permission modes to pin, the first one it offers (the trial agents of acp-list.js:
 //        Antigravity 'default'), through its 'mode' config option or session/set_mode,
 //        mcp: true when the agent takes the session's equipment as MCP servers in session/new (Grok, Gemini),
@@ -292,7 +326,9 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
   const last = messages[messages.length - 1];
   // (CRUNCH_SCRATCH: the session's scratch folder, for the commands it runs; scripts/lib/cdp.mjs keeps a test
   // browser's profile there)
-  const peer = new AcpPeer(b, cfg.args({ model, effort }), { cwd: workspace, label: cfg.label, env: env || scratch ? { ...(env || {}), ...(scratch ? { CRUNCH_SCRATCH: scratch } : {}) } : null });
+  // (the process starts in the work folder, except Antigravity's in a network path: processCwd; session/new still
+  // gets the work folder)
+  const peer = new AcpPeer(b, cfg.args({ model, effort }), { cwd: processCwd(cfg, workspace, scratch), label: cfg.label, env: env || scratch ? { ...(env || {}), ...(scratch ? { CRUNCH_SCRATCH: scratch } : {}) } : null });
   let step = 0;
   let prefillOpen = false;
   let thinkingOpen = false;
@@ -534,7 +570,10 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       opened = await open();
     } catch (err) {
       if (!looksLikeAuth(err) || !authMethods.length) throw err;
-      await authenticate(peer, authMethods, cfg.authPrefer());
+      // no sign-in method Crunch Code may start (a trial agent): say what the agent said (openError)
+      const prefer = cfg.authPrefer();
+      if (!prefer.length) throw await openError(peer, cfg.label, err, workspace);
+      await authenticate(peer, authMethods, prefer);
       opened = await open();
     }
     sessionId = opened.id;

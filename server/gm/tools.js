@@ -979,6 +979,19 @@ export function handlers(deps) {
 
     // (usedMax / near from the usage values already read: nothing is read here)
     models_list: async () => {
+      // a harness whose model list is older than 10 minutes reads it again first, as GET /api/models does (a CLI may
+      // list new models since: Antigravity's Neon). At most 10 s; then the list as it is
+      const reg = settings.harness;
+      if (reg && typeof reg.refreshAll === 'function') {
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, 10000);
+          if (t.unref) t.unref();
+          reg.refreshAll().catch(() => {}).then(() => {
+            clearTimeout(t);
+            resolve();
+          });
+        });
+      }
       const use = usageFor();
       return ok(settings.models().map((m) => ({ ref: m.ref, label: m.label, ready: !!m.ready, ...(m.efforts ? { efforts: m.efforts } : {}), ...(cliOf(m) ? { harness: m.providerLabel } : {}), ...use(m.ref), swarm: swarmable(m) })), 'models');
     },

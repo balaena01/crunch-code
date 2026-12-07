@@ -123,6 +123,8 @@ ACP（Agent Client Protocol）で外から動かせる 11 の AI を、**試用*
   - 途中の指示: ターン中に 2 つ目の指示を送ると、Antigravity はそれを受け取る。今の作業を続け、次にモデルに聞く前に新しい指示を読む（長い一覧を書き終えてから、新しい指示に答えた）。
   - 圧縮: `/compact` を送ると、Antigravity が自分の会話を短くする（次の呼び出しで会話の大きさが 12830 → 11200 トークンに減った）。終わったという知らせは来ない。
 - **許可**: Grok Build と同じく、ACP の `session/request_permission` が BOSS ENCOUNTER になる。Antigravity・Command Code・Qwen Code・Mistral Vibe は、その AI 自身の許可のモードを `default`（聞くモード）に固定する（Antigravity の `auto` では、聞かずに動く操作があるため）。Goose は `GOOSE_MODE=approve` で起動する（ないと何も聞かない）。
+- **セッションが開かなかったとき**: 試用の AI が返したエラーの文と番号を、そのまま出す（例: `Antigravity did not open the session. It said "…" (code -32000)`）。番号 -32000 はいろいろなエラーに使われるので、それだけでは「ログインしていない」とは出さない。「ログインしていない（OPTIONS → MODELS でログイン）」と出すのは、その AI のセッションの一覧もログインを求めたときだけ。Grok Build・Gemini CLI は今までどおり、自分でログインし直してからもう一度開く。
+- **作業フォルダが WSL などのネットワークのパス（`\\wsl.localhost\Ubuntu\…`）のとき**: Antigravity（agy 1.5.25）は、そのフォルダの中で起動すると、ログインしていても `session/new` に「Authentication required」と答える（2026-12-07 に確かめた）。そこで Crunch Code は、Antigravity をセッションの作業場所（データフォルダの `scratch/<セッション id>/`）で起動し、作業フォルダは `session/new` で渡す。こうすると、そのフォルダで作業できる。
 - **Antigravity で使えるもの**（本物で確かめたもの）:
   - 途中の指示（今伝える）: 動いているターンに届く。
   - 装備: セッションの装備を渡す。装備の道具の呼び出しは、その装備の道具として出て、BOSS で聞く。
