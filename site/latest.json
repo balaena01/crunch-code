@@ -1,19 +1,13 @@
 {
-  "version": "0.2.0",
-  "date": "2026-12-07",
+  "version": "0.2.1",
+  "date": "2026-12-08",
   "notes": {
     "ja": [
-      "GameMaster を半自律型エージェントに改修 — あなたが席を外しても、頼んだ仕事をセッションに振って進め、終わりを確かめ、大事なことだけスマホに知らせる。許可が要ることは承認保留にしておけるので、あとで答えればいい",
-      "CrunchServer（自律型エージェント連携） — 自律型エージェントを、モデルとして使える（Muse 以外は未調整）",
-      "違うエージェントのモデルに替えても、会話を引き継げるように — 例: Claude Code から Codex へ替えても、それまでの話の続きから",
-      "新ゲーム「SHIP IT」 — ノルマを稼いで v1.0 のリリースを目指すスロット"
+      "「結果を見る守り」の警告が出すぎる問題を直した（読んだだけ・データフォルダの変化・裏のテストで止まらなくなった）"
     ],
     "en": [
-      "GameMaster is now a semi-autonomous agent — while you are away, it hands the work you asked for to sessions, keeps it moving, checks how it ended, and sends only what matters to your phone. Anything that needs your OK waits as a pending approval, for you to answer later",
-      "CrunchServer (autonomous agents) — use autonomous agents as models (only Muse is tuned so far)",
-      "Switch to another agent's model and keep the conversation — e.g. from Claude Code to Codex, picking up where you left off",
-      "New game: SHIP IT — a slot run where you earn your quota and ship v1.0"
+      "Fixed too many protection warnings (reads, data-folder changes and background tests no longer stop a turn)"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.2.0"
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.2.1"
 }
