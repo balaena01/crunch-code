@@ -226,6 +226,72 @@ async function unitChecks({ check: outer, tmp }) {
     check(J(seqs) === J([[0, false], [2, false], [0, true]]), `new_from marks the new messages; reset after they changed (${J(seqs)})`);
   }
 
+  // 7b. the conversation in parts: the second job has only the new messages and no tool list while it is the same;
+  //     whole() gives all of it; a changed tool list comes again; full forgets; a job with no conversation is whole
+  {
+    const r = new Relay({ registry });
+    const tA = [{ type: 'function', function: { name: 'read_file', parameters: {} } }];
+    const tB = [...tA, { type: 'function', function: { name: 'write_file', parameters: {} } }];
+    const m1 = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'a' }];
+    const m2 = [...m1, { role: 'assistant', content: 'b' }, { role: 'user', content: 'c' }];
+    const m3 = [...m2, { role: 'assistant', content: 'd' }, { role: 'user', content: 'e' }];
+    const m4 = [...m3, { role: 'assistant', content: 'f' }, { role: 'user', content: 'g' }];
+    const run = async (messages, tools, { conversation = 'cp', full = false, beforeDone = null } = {}) => {
+      const ans = r.ask('a', { conversation, body: { model: 'a', messages, tools } });
+      const job = await r.next('a', { waitMs: 1000, full });
+      const extra = beforeDone ? beforeDone(job) : null;
+      r.done('a', job.job, {});
+      await ans;
+      return { job, extra };
+    };
+    const { job: j1 } = await run(m1, tA);
+    const { job: j2, extra: j2w } = await run(m2, tA, { beforeDone: (j) => r.whole('a', j.job) });
+    const { job: j3 } = await run(m3, tB);
+    const { job: j4 } = await run(m4, tB, { full: true });
+    const { job: n1 } = await run(m1, tA, { conversation: '' });
+    const { job: n2 } = await run(m2, tA, { conversation: '' });
+    const texts = (j) => j.request.messages.map((m) => m.content).join(',');
+    check(j1.full && j1.new_from === 0 && texts(j1) === 'sys,a' && j1.request.tools.length === 1 && /whole conversation \(full\)/.test(j1.note) && /POST \/v1\/jobs\//.test(j1.note), `the first job is whole, with its note in a field (${texts(j1)})`);
+    check(!j2.full && j2.new_from === 2 && j2.messages_total === 4 && texts(j2) === 'b,c' && !('tools' in j2.request) && j2.tools_unchanged && /only the messages after the first 2/.test(j2.note) && j2w.full && texts(j2w) === 'sys,a,b,c' && j2w.request.tools.length === 1, `the second job: only the new messages and no tool list; whole() gives all of it (${texts(j2)} / ${texts(j2w)})`);
+    check(!j3.full && texts(j3) === 'd,e' && j3.request.tools.length === 2 && !j3.tools_unchanged && j4.full && !j4.reset && texts(j4).startsWith('sys,') && n1.full && n2.full && texts(n2) === 'sys,a,b,c', `a changed tool list comes again; full forgets (the next one is whole); a job with no conversation is always whole (${texts(j3)} ${j4.full} ${n2.full})`);
+  }
+
+  // 7c. on the safe side: a job back after its lease ran out is whole (reset); so is the next job after the partner was
+  //     away and came back (it may have restarted meanwhile)
+  {
+    const r = new Relay({ registry, leaseMs: 120, seenMs: 60 });
+    const m1 = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'a' }];
+    const m2 = [...m1, { role: 'assistant', content: 'b' }, { role: 'user', content: 'c' }];
+    const m3 = [...m2, { role: 'assistant', content: 'd' }, { role: 'user', content: 'e' }];
+    r.noteSeen('a', null);
+    const a1 = r.ask('a', { conversation: 'cl', body: { model: 'a', messages: m1 } });
+    const k1 = await r.next('a', { waitMs: 1000 });
+    r.done('a', k1.job, {});
+    await a1;
+    const a2 = r.ask('a', { conversation: 'cl', body: { model: 'a', messages: m2 } });
+    const k2 = await r.next('a', { waitMs: 1000 });
+    await sleep(260); // no answer: the lease runs out and the job comes back
+    const k2b = await r.next('a', { waitMs: 1000 });
+    r.done('a', k2b.job, {});
+    await a2;
+    await sleep(120); // away (no request for longer than seenMs), then back
+    r.noteSeen('a', null);
+    const a3 = r.ask('a', { conversation: 'cl', body: { model: 'a', messages: m3 } });
+    const k3 = await r.next('a', { waitMs: 1000 });
+    r.done('a', k3.job, {});
+    await a3;
+    check(!k2.full && k2b.job === k2.job && k2b.full && k2b.reset && k2b.resume && k3.full, `a job back after its lease ran out is whole; so is the next one after the partner was away (${k2.full} ${k2b.full} ${k2b.reset} ${k3.full})`);
+  }
+
+  // 7d. the setup text (server/crunch-server/setup.js): the open doors' addresses, a placeholder without one
+  {
+    const { setupText, doorUrls } = await import('../../server/crunch-server/setup.js');
+    const urls = doorUrls({ open: { name: { open: true, url: 'https://box.tail1.ts.net:8443' }, ip: { open: true, url: 'http://100.64.0.2:3950' } } });
+    const ja = setupText({ kind: 'muse', lang: 'ja', urls, lease: 120 });
+    const en = setupText({ kind: 'generic', lang: 'en', urls: [], lease: 120 });
+    check(urls.length === 2 && ja.includes('`https://box.tail1.ts.net:8443/mcp`（名前の入口）') && ja.includes('`http://100.64.0.2:3950/mcp`（IP の入口）') && ja.includes('GET https://box.tail1.ts.net:8443/v1/me') && /約 120 秒/.test(ja) && /full: true/.test(ja) && /保存先のパスを文にも書く/.test(ja) && en.includes('<the address OPTIONS → MODELS → CrunchServer shows>/mcp') && /full=1/.test(en), 'the setup text has the open doors\' addresses (a placeholder without one), the parts rule, full and the saved path');
+  }
+
   // 8. parallel: a partner holds at most its number of jobs; the next one waits until one is answered
   {
     const r = new Relay({ registry });
@@ -612,6 +678,14 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     const leverOn = await api('PATCH', `/api/sessions/${hid}`, { orch: { enabled: true, kind: 'raid', authority: 2 } });
     const leverOff = await api('PATCH', `/api/sessions/${hid}`, { orch: { enabled: false }, permission: 'ask' });
     check(museHome && museHome.orch.enabled === false && leverOn.status === 400 && /PARTY/.test((leverOn.json && leverOn.json.error) || '') && leverOff.status === 200 && leverOff.json.orch.enabled === false, `its session has no PARTY lever: turning it on is refused, an "off" form changes nothing (${leverOn.status} ${leverOff.status})`);
+    // S. the setup text to paste into the partner's chat: the open door's addresses (MCP and HTTP), never a token; Muse's
+    //    for a partner named Muse, the short one for any other (or as asked); in the page's language
+    const su = await api('GET', '/api/crunch-server/partners/muse/setup?lang=ja');
+    const sg = await api('GET', '/api/crunch-server/partners/muse/setup?kind=generic&lang=en');
+    const so = await api('GET', '/api/crunch-server/partners/other/setup?lang=en');
+    const sx = await api('GET', '/api/crunch-server/partners/nobody/setup');
+    const allText = [su, sg, so].map((r) => (r.json && r.json.text) || '').join('\n');
+    check(su.status === 200 && su.json.kind === 'muse' && su.json.text.includes(`\`http://127.0.0.1:${DOOR}/mcp\``) && su.json.text.includes(`GET http://127.0.0.1:${DOOR}/v1/me`) && /中継役/.test(su.json.text) && /full: true/.test(su.json.text) && sg.json.kind === 'generic' && /^I'd like you to connect/.test(sg.json.text) && /full=1/.test(sg.json.text) && so.json.kind === 'generic' && !tokens.some((tk) => tk && allText.includes(tk)) && !/[0-9a-f]{64}/.test(allText) && sx.status === 404, `the setup text has the door's addresses and no token; Muse's for Muse, the short one for others (${su.json && su.json.kind} ${sg.json && sg.json.kind} ${so.json && so.json.kind} ${sx.status})`);
     check(noArchive.status === 409 && noDelete.status === 409 && noTitle.status === 400 && noModel.status === 400 && renamed && renamed.id === hid && renamed.title === 'Muse Two' && named.title === 'Muse' && !named.archived && (await homes()).length === 2, `its session is never archived or deleted, its title and model are fixed; the partner's new name is its title (${noArchive.status} ${noDelete.status} ${noTitle.status} ${noModel.status} "${renamed && renamed.title}")`);
 
     // B. the door: tailnet only, the token, the device pin, only its own paths
@@ -804,9 +878,13 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     const jobId = got.json && got.json.job;
     const peek = await door('GET', `/v1/jobs/${jobId}`, undefined, { token: otherToken, xff: '100.64.0.9' });
     check(otherWait.status === 204 && got.status === 200 && peek.status === 404 && /^c[0-9a-f]{12}$/.test(got.json.conversation) && got.json.conversation !== sid, `another partner gets no job and cannot see this one (${otherWait.status} ${peek.status}); the job's conversation mark is not the session id`);
-    // the worker's rule at the end of the request's system message (relay.js PARTNER_NOTE)
-    const sysMsg = ((got.json && got.json.request && got.json.request.messages) || [])[0] || {};
-    check(sysMsg.role === 'system' && /your own machine and your own tools \(image generation/.test(String(sysMsg.content)) && /POST \/v1\/jobs\/<job>\/files, over MCP crunch_send_file/.test(String(sysMsg.content)), `the request's system message ends with the worker's rule (own machine and tools; files by /files or crunch_send_file)`);
+    // this conversation's later job: only the new messages (no system message, no tool list), its words in note; the
+    // whole of it (GET …/full) has the system message, which ends with the worker's rule (relay.js PARTNER_NOTE)
+    const gj = got.json || { request: { messages: [] } };
+    const fullGot = await door('GET', `/v1/jobs/${jobId}/full`, undefined, { token: museToken });
+    const sysMsg = ((fullGot.json && fullGot.json.request && fullGot.json.request.messages) || [])[0] || {};
+    check(gj.full === false && gj.new_from > 0 && (gj.request.messages[0] || {}).role !== 'system' && gj.tools_unchanged === true && !('tools' in gj.request) && /POST \/v1\/jobs\//.test(String(gj.note)) && fullGot.status === 200 && fullGot.json.full === true && fullGot.json.request.messages.length === gj.messages_total && Array.isArray(fullGot.json.request.tools), `a later job of a conversation has only its new messages and its note; GET …/full has all of them (${gj.full} ${gj.new_from}/${gj.messages_total} ${fullGot.status})`);
+    check(sysMsg.role === 'system' && /your own machine and your own tools \(image generation/.test(String(sysMsg.content)) && /POST \/v1\/jobs\/<job>\/files, over MCP crunch_send_file/.test(String(sysMsg.content)) && /write its saved path/.test(String(sysMsg.content)), `the request's system message ends with the worker's rule (own machine and tools; files by /files or crunch_send_file; their saved path in the text)`);
     // the picture the user attached reaches a partner that takes images, inline
     const lastUser = got.json.request.messages.filter((m) => m.role === 'user').pop();
     const sentPic = Array.isArray(lastUser.content) && lastUser.content.find((p) => p.type === 'image_url');
@@ -826,6 +904,77 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     await Promise.all([w1, w2]);
     const big = await door('POST', '/v1/jobs/j0000000000/events', JSON.stringify({ seq: 1, events: [{ type: 'text', text: 'x'.repeat(8 * 1024 * 1024 + 10) }] }), { token: otherToken, xff: '100.64.0.9' });
     check(w3.status === 429 && w3.json.error.code === 'rate_limited' && big.status === 413, `a third waiting GET: 429; a body over 8 MB: 413 (${w3.status} ${big.status})`);
+
+    // R. the conversation in parts, played by hand at the door: from the second job on only the new messages; the whole
+    //    of it with full=1, with GET …/full, after GET /v1/me (a fresh start) and when a job comes back after its lease
+    //    ran out (3 s here); over MCP the same, its answers one JSON each (crunch_full_request, initialize)
+    const say = async (text) => {
+      const before = (await detail(sid)).turnsTotal;
+      await api('POST', `/api/sessions/${sid}/turn`, { content: text, display: { text } });
+      return before;
+    };
+    const takeJob = async (q = '') => (await door('GET', `/v1/jobs/next?wait=10${q}`, undefined, { token: museToken })).json || {};
+    const finishJob = async (j) => {
+      await door('POST', `/v1/jobs/${j.job}/events`, { seq: 1, events: [{ type: 'text', text: 'ok' }] }, { token: museToken });
+      await door('POST', `/v1/jobs/${j.job}/done`, {}, { token: museToken });
+    };
+    const settle = async (n) => ended(sid, n + 1);
+    const roles = (j) => ((j.request && j.request.messages) || []).map((m) => m.role).join(',');
+    let n = await say('parts one');
+    const ja = await takeJob();
+    await finishJob(ja);
+    await settle(n);
+    n = await say('parts two');
+    const jb = await takeJob();
+    const jbAll = (await door('GET', `/v1/jobs/${jb.job}/full`, undefined, { token: museToken })).json || {};
+    await finishJob(jb);
+    await settle(n);
+    const newTexts = (jb.request.messages || []).map((m) => (typeof m.content === 'string' ? m.content : '')).join('|');
+    check(jb.full === false && jb.new_from === ja.messages_total && jb.request.messages.length === jb.messages_total - jb.new_from && !roles(jb).includes('system') && /ok/.test(newTexts) && /parts two/.test(newTexts) && jb.tools_unchanged && jbAll.full && jbAll.request.messages.length === jb.messages_total && roles(jbAll).startsWith('system') && Array.isArray(jbAll.request.tools), `HTTP: the second job has only what is new since the first (its answer and the new words); …/full has all of it (${jb.new_from}/${jb.messages_total} ${roles(jb)})`);
+    n = await say('parts three');
+    const jc = await takeJob('&full=1');
+    await finishJob(jc);
+    await settle(n);
+    await door('GET', '/v1/me', undefined, { token: museToken });
+    n = await say('parts four');
+    const jd = await takeJob();
+    await finishJob(jd);
+    await settle(n);
+    check(jc.full === true && jc.reset === false && roles(jc).startsWith('system') && Array.isArray(jc.request.tools) && jd.full === true && roles(jd).startsWith('system'), `HTTP: full=1 gives the whole conversation; after GET /v1/me (a fresh start) the next job is whole too (${jc.full} ${jd.full})`);
+    n = await say('parts five');
+    const je = await takeJob();
+    await sleep(3600); // no answer: the lease (3 s here) runs out and the job comes back
+    const je2 = await takeJob();
+    await finishJob(je2);
+    await settle(n);
+    check(je.full === false && je2.job === je.job && je2.full === true && je2.reset === true && !!je2.resume, `HTTP: a job back after its lease ran out comes whole (${je.full} → ${je2.full}, reset ${je2.reset})`);
+    // MCP: one JSON per answer (its words in note, the same object as structuredContent)
+    const mrpc = async (method, params) => (await door('POST', '/mcp', { jsonrpc: '2.0', id: 1, method, params }, { token: museToken })).json || {};
+    const mjson = (r) => {
+      try {
+        return JSON.parse(((r.result && r.result.content) || [])[0].text);
+      } catch {
+        return null;
+      }
+    };
+    n = await say('parts six');
+    const r6 = await mrpc('tools/call', { name: 'crunch_next_request', arguments: { wait_seconds: 5 } });
+    const j6 = mjson(r6) || {};
+    const j6All = mjson(await mrpc('tools/call', { name: 'crunch_full_request', arguments: { job: j6.job } })) || {};
+    const fin6 = mjson(await mrpc('tools/call', { name: 'crunch_finish', arguments: { job: j6.job, text: 'ok' } })) || {};
+    await settle(n);
+    check(j6.job && j6.full === false && /crunch_send_text/.test(String(j6.note)) && r6.result.structuredContent && r6.result.structuredContent.job === j6.job && j6All.full === true && roles(j6All).startsWith('system') && fin6.ok === true && typeof fin6.note === 'string', `MCP: the answer is one JSON (note inside, structuredContent the same); a later job has only the new messages; crunch_full_request gives all (${j6.full} ${j6All.full})`);
+    await mrpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'check', version: '1' } });
+    n = await say('parts seven');
+    const j7 = mjson(await mrpc('tools/call', { name: 'crunch_next_request', arguments: { wait_seconds: 5 } })) || {};
+    await mrpc('tools/call', { name: 'crunch_finish', arguments: { job: j7.job, text: 'ok' } });
+    await settle(n);
+    n = await say('parts eight');
+    const j8 = mjson(await mrpc('tools/call', { name: 'crunch_next_request', arguments: { wait_seconds: 5, full: true } })) || {};
+    await mrpc('tools/call', { name: 'crunch_finish', arguments: { job: j8.job, text: 'ok' } });
+    await settle(n);
+    const none = mjson(await mrpc('tools/call', { name: 'crunch_next_request', arguments: { wait_seconds: 0 } })) || {};
+    check(j7.full === true && roles(j7).startsWith('system') && j8.full === true && none.job === null && typeof none.note === 'string', `MCP: after initialize (a fresh start) the next job is whole; full: true gives it whole; no job is { job: null, note } (${j7.full} ${j8.full} ${J(none).slice(0, 80)})`);
 
     // J. switched off, a new token, taken off
     await api('PATCH', '/api/crunch-server/partners/muse', { enabled: false });
@@ -896,7 +1045,7 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     const mInit = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'check', version: '1' } });
     const mList = await rpc('tools/list', {});
     const names = ((mList.json && mList.json.result && mList.json.result.tools) || []).map((x) => x.name);
-    check(mGet.status === 405 && mNo.status === 401 && mInit.json.result.serverInfo.name === 'crunch-server' && names.length === 8 && names.includes('crunch_next_request') && names.includes('crunch_call_tools') && names.includes('crunch_send_message') && /your own machine and your own tools/.test(String(mInit.json.result.instructions || '')), `the MCP door: POST only, the token, 8 tools, the worker's rule in its instructions (${mGet.status} ${mNo.status} ${names.join(',')})`);
+    check(mGet.status === 405 && mNo.status === 401 && mInit.json.result.serverInfo.name === 'crunch-server' && names.length === 9 && names.includes('crunch_next_request') && names.includes('crunch_full_request') && names.includes('crunch_call_tools') && names.includes('crunch_send_message') && /your own machine and your own tools/.test(String(mInit.json.result.instructions || '')) && /full: true/.test(String(mInit.json.result.instructions || '')), `the MCP door: POST only, the token, 9 tools, the worker's rule and the parts rule in its instructions (${mGet.status} ${mNo.status} ${names.join(',')})`);
     startPartner(mt, ['--mcp']);
     const m1 = await turn(sid, '[partner:text] over mcp');
     const m2 = await turn(sid, '[partner:tool write_file m.txt]', { during: async () => boss('allow') });
@@ -910,9 +1059,16 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     const mn = (await detail(hid)).turnsTotal;
     const mSend = await rpc('tools/call', { name: 'crunch_send_message', arguments: { text: '[partner:text] my own, over mcp', files: [{ name: 'mcp-note.txt', mime: 'text/plain', data_base64: Buffer.from('over mcp\n').toString('base64') }] } });
     const mSaid = (((mSend.json && mSend.json.result && mSend.json.result.content) || [])[0] || {}).text || '';
+    const mObj = (() => {
+      try {
+        return JSON.parse(mSaid);
+      } catch {
+        return {};
+      }
+    })();
     const mDone = await ended(hid, mn + 1);
     const mRec = mDone ? mDone.turns[mDone.turns.length - 1] : { display: {} };
-    check(/Sent to your session "Muse"/.test(mSaid) && mRec.origin === 'partner' && mRec.display.from === 'partner' && (mRec.display.files || []).some((f) => f.name === 'mcp-note.txt') && said(mRec) === 'Uno, dos, tres.', `over MCP, crunch_send_message starts a turn in its session with the file (${JSON.stringify(mSaid.slice(0, 80))} ${JSON.stringify(said(mRec))})`);
+    check(/Sent to your session "Muse"/.test(String(mObj.note)) && mObj.state === 'started' && mRec.origin === 'partner' && mRec.display.from === 'partner' && (mRec.display.files || []).some((f) => f.name === 'mcp-note.txt') && said(mRec) === 'Uno, dos, tres.', `over MCP, crunch_send_message starts a turn in its session with the file (${JSON.stringify(mSaid.slice(0, 80))} ${JSON.stringify(said(mRec))})`);
     await stopPartner();
 
     // M. GameMaster's own model is never a partner at first: its start (named, or the default model when that is a

@@ -1,4 +1,4 @@
-// CrunchServer's MCP door (docs/internal/crunch-server.md 5): the HTTP API as 8 tools, for a partner that connects
+// CrunchServer's MCP door (docs/internal/crunch-server.md 5): the HTTP API as 9 tools, for a partner that connects
 // to MCP servers. POST /mcp on the partner doors; api.js has checked the tailnet, the token, the device and the limits
 // before this runs. MCP's Streamable HTTP answered as plain JSON (no SSE stream), as Crunch Code's other MCP servers
 // (server/mcp-serve.js); GET and the rest: 405.
@@ -16,8 +16,13 @@ const job = { type: 'string', description: 'The job id from crunch_next_request 
 export const MCP_TOOLS = [
   {
     name: 'crunch_next_request',
-    description: "Wait for Crunch Code's next request for you (up to wait_seconds) and take it. A request is one step of a user's session: the conversation (OpenAI chat messages, a system message first), the tools you may call, and its pictures. Answer it with crunch_send_text, then crunch_call_tools or crunch_finish. With no request it says so: call it again (keep calling it while you work for Crunch Code).",
-    inputSchema: { type: 'object', properties: { wait_seconds: { type: 'number', description: `0 to ${MAX_WAIT} (default ${MAX_WAIT}).` } } },
+    description: "Wait for Crunch Code's next request for you (up to wait_seconds) and take it. The result is one JSON object (its words for you are in `note`): one step of a user's session, the conversation as OpenAI chat messages, the tools you may call, and its pictures as image contents after the JSON. From a conversation's second request on, request.messages are only the new messages (new_from; full is false) and tools are left out when tools_unchanged: keep the conversation yourself. If you lost it (you restarted), call this with full: true. Answer with crunch_send_text, then crunch_call_tools or crunch_finish. With no request, job is null: call it again (keep calling it while you work for Crunch Code).",
+    inputSchema: { type: 'object', properties: { wait_seconds: { type: 'number', description: `0 to ${MAX_WAIT} (default ${MAX_WAIT}).` }, full: { type: 'boolean', description: 'true: you lost your conversations (a restart): this request and the next ones come whole again.' } } },
+  },
+  {
+    name: 'crunch_full_request',
+    description: 'The whole conversation of a request you hold (the system message first, every message, the tool list), as one JSON object like crunch_next_request gives. Use it when request.messages are only the new ones and you no longer have the earlier ones.',
+    inputSchema: { type: 'object', properties: { job }, required: ['job'] },
   },
   {
     name: 'crunch_send_text',
@@ -36,7 +41,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'crunch_send_file',
-    description: "Send a file or a picture to the user (20 MB at most, 10 a request). It goes into the session's scratch folder, partner/; the answer says its path. Name a picture's path in your text and the user sees the picture.",
+    description: "Send a file or a picture to the user (20 MB at most, 10 a request). It goes into the session's scratch folder, partner/; the answer (JSON) says its path. Write that path in your answer text too: the user's screen shows the file from there.",
     inputSchema: { type: 'object', properties: { job, name: { type: 'string' }, mime: { type: 'string' }, data_base64: { type: 'string' } }, required: ['job', 'name', 'data_base64'] },
   },
   {
@@ -57,7 +62,10 @@ export const MCP_TOOLS = [
 ];
 const NAMES = new Set(MCP_TOOLS.map((t) => t.name));
 
-const text = (s) => ({ content: [{ type: 'text', text: s }] });
+// every tool answers one JSON object (its words for the partner in `note`), as text and as structuredContent: a relay
+// script reads it with one JSON.parse, never words after the JSON
+const json = (o, isError = false) => ({ content: [{ type: 'text', text: JSON.stringify(o) }], structuredContent: o, ...(isError ? { isError: true } : {}) });
+const text = (note, more = {}) => json({ ...more, note });
 
 // a request for MCP: its pictures (data URLs) out of the JSON, as image contents after it
 function asContent(j) {
@@ -76,8 +84,7 @@ function asContent(j) {
     };
   });
   const out = { ...j, request: { ...j.request, messages } };
-  const how = `Answer with crunch_send_text / crunch_call_tools / crunch_finish, giving job "${j.job}".`;
-  return { content: [{ type: 'text', text: `${JSON.stringify(out)}\n\n${how}` }, ...images] };
+  return { content: [{ type: 'text', text: JSON.stringify(out) }, ...images], structuredContent: out };
 }
 
 // api.js extra: answers POST /mcp, else false
@@ -114,42 +121,43 @@ export function partnerMcp({ host, version = '' }) {
       switch (name) {
         case 'crunch_next_request': {
           const wait = Math.max(0, Math.min(MAX_WAIT, a.wait_seconds === undefined ? MAX_WAIT : Number(a.wait_seconds) || 0));
-          if (wait > 0 && relay.openWaits(partner) >= API_LIMITS.waits) return { ...text(`At most ${API_LIMITS.waits} waiting calls at a time. Try again in a few seconds.`), isError: true };
-          const j = await relay.next(partner, { waitMs: wait * 1000, alive });
+          if (wait > 0 && relay.openWaits(partner) >= API_LIMITS.waits) return json({ error: { code: 'rate_limited', message: `At most ${API_LIMITS.waits} waiting calls at a time. Try again in a few seconds.` } }, true);
+          const j = await relay.next(partner, { waitMs: wait * 1000, alive, full: a.full === true, how: 'mcp' });
           if (!j) relay.dropWaits(partner, alive);
-          return j ? asContent(j) : text('No request for you now. Call crunch_next_request again to keep waiting.');
+          return j ? asContent(j) : text('No request for you now. Call crunch_next_request again to keep waiting.', { job: null });
         }
+        case 'crunch_full_request':
+          return asContent(relay.whole(partner, String(a.job || ''), 'mcp'));
         case 'crunch_send_text':
           relay.append(partner, String(a.job || ''), [{ type: 'text', text: String(a.text || '') }]);
-          return text('Taken.');
+          return text('Taken.', { ok: true });
         case 'crunch_call_tools': {
           const calls = Array.isArray(a.calls) ? a.calls.slice(0, 50) : [];
-          if (!calls.length) return { ...text('calls is empty: give at least one tool call, or use crunch_finish.'), isError: true };
+          if (!calls.length) return json({ error: { code: 'bad_request', message: 'calls is empty: give at least one tool call, or use crunch_finish.' } }, true);
           const stamp = Date.now().toString(36);
           const events = [...(a.text ? [{ type: 'text', text: String(a.text) }] : []), ...calls.map((c, i) => ({ type: 'tool_call', id: `call_${stamp}_${i}`, name: String((c && c.name) || ''), arguments: typeof (c && c.arguments) === 'string' ? c.arguments : JSON.stringify((c && c.arguments) || {}) }))];
           relay.append(partner, String(a.job || ''), events);
           relay.done(partner, String(a.job || ''), { finish_reason: 'tool_calls' });
-          return text('The tools run in Crunch Code now (the user may be asked first). Their results come in your next request: call crunch_next_request.');
+          return text('The tools run in Crunch Code now (the user may be asked first). Their results come in your next request: call crunch_next_request.', { ok: true });
         }
         case 'crunch_finish':
           if (a.text) relay.append(partner, String(a.job || ''), [{ type: 'text', text: String(a.text) }]);
           relay.done(partner, String(a.job || ''), { finish_reason: 'stop' });
-          return text('Your answer is sent.');
+          return text('Your answer is sent.', { ok: true });
         case 'crunch_send_file': {
           const f = relay.addFile(partner, String(a.job || ''), { name: a.name, mime: a.mime, data: a.data_base64 });
-          return text(`Saved for the user: ${f.path} (${f.bytes} bytes). Name this path in your text to show it.`);
+          return text('Saved for the user. Write this path in your answer text too: the user sees the file there.', { path: f.path, name: f.name, bytes: f.bytes });
         }
         case 'crunch_job_status':
-          return text(JSON.stringify(relay.view(partner, String(a.job || ''))));
+          return json(relay.view(partner, String(a.job || '')));
         case 'crunch_fail':
           relay.failed(partner, String(a.job || ''), { message: a.message });
-          return text('Crunch Code tells the user you could not answer.');
+          return text('Crunch Code tells the user you could not answer.', { ok: true });
         case 'crunch_send_message': {
-          if (!host.home) return { ...text('Crunch Code is starting; try again in a moment.'), isError: true };
+          if (!host.home) return json({ error: { code: 'not_ready', message: 'Crunch Code is starting; try again in a moment.' } }, true);
           const files = Array.isArray(a.files) ? a.files.map((f) => ({ name: f && f.name, mime: f && f.mime, data: f && f.data_base64 })) : [];
           const r = host.home.deliver(partner, { text: typeof a.text === 'string' ? a.text : '', files });
-          const saved = r.files.length ? ` Files: ${r.files.map((f) => f.path).join(', ')}.` : '';
-          return text(`Sent to your session "${r.session.title}": ${r.state === 'started' ? 'a turn started; its request comes through crunch_next_request.' : 'a turn runs there now, so it waits in the queue and starts after it.'}${saved}`);
+          return text(`Sent to your session "${r.session.title}": ${r.state === 'started' ? 'a turn started; its request comes through crunch_next_request.' : 'a turn runs there now, so it waits in the queue and starts after it.'}${r.files.length ? ' Write the files\' paths in your text when you mention them.' : ''}`, { session: r.session, state: r.state, files: r.files });
         }
         default:
           return null;
@@ -161,11 +169,13 @@ export function partnerMcp({ host, version = '' }) {
       const p = msg.params && typeof msg.params === 'object' ? msg.params : {};
       const ok = (result) => ({ jsonrpc: '2.0', id: msg.id, result });
       if (msg.method === 'initialize') {
+        // (a new MCP session: the partner (re)started and may have lost its conversations: the next requests are whole)
+        relay.forget(partner);
         return ok({
           protocolVersion: VERSIONS.includes(p.protocolVersion) ? p.protocolVersion : VERSIONS[1],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'crunch-server', version: version || '1' },
-          instructions: `You are one of the user's models in Crunch Code. Keep calling crunch_next_request; answer each request with crunch_send_text, then crunch_call_tools or crunch_finish. To start something yourself, send a message to your session with crunch_send_message. ${PARTNER_NOTE}`,
+          instructions: `You are one of the user's models in Crunch Code. Keep calling crunch_next_request; answer each request with crunch_send_text, then crunch_call_tools or crunch_finish. Every tool answers one JSON object (its words for you are in its note field). From a conversation's second request on, only its new messages come (new_from): keep the conversation yourself; after a restart call crunch_next_request with full: true, or crunch_full_request for a request you hold. To start something yourself, send a message to your session with crunch_send_message. ${PARTNER_NOTE}`,
         });
       }
       if (msg.method === 'ping') return ok({});
@@ -176,7 +186,7 @@ export function partnerMcp({ host, version = '' }) {
       try {
         return ok(await call(name, p.arguments && typeof p.arguments === 'object' ? p.arguments : {}));
       } catch (err) {
-        return ok({ ...text(`${(err && err.code) || 'error'}: ${String((err && err.message) || err).slice(0, 300)}`), isError: true });
+        return ok(json({ error: { code: (err && err.code) || 'error', message: String((err && err.message) || err).slice(0, 300) } }, true));
       }
     };
     const batch = Array.isArray(body);
