@@ -16,15 +16,15 @@ GameMaster は、ほかのセッションを作り、指示を送り、見張り
 
 ## できること
 
-GameMaster の道具は、次の 42 個（キャラ工房の 6 個は、下の「キャラ工房」）。
+GameMaster の道具は、次の 45 個（キャラ工房の 6 個は、下の「キャラ工房」）。
 
 | 種類 | 道具 | 許可 |
 |---|---|---|
-| 読む | `sessions_list`（一覧。各セッションのグループと PARTY のレバーも）、`session_read`（最近のターンの報告）、`boss_list`・`boss_detail`（待っている BOSS・警告・カード）、`always_list`（ALWAYS の一覧）、`usage_read`（USAGE）、`models_list`（モデルの一覧）、`folder_read`（ユーザーのフォルダのファイルの一覧と、テキストのファイル）、`files_changed`（まだコミットしていないファイルと、変えたセッション）、`commit_plan`（コミットの分け方のパッチを作る。ユーザーのフォルダは変えない）、`workflows_list`（PARTY が使えるワークフローの一覧）、`party_read`（動いている RAID・Swarm の進み具合）、`ci_watch`（コミットの CI を見張る。下の「プッシュのあとの CI」）、`todo_list`・`todo_add`・`todo_update`（TODO を読む・書く・直す。画面のメモなので聞かない）、`timer_add`・`timer_list`・`timer_remove`（時刻を付ける・予定を読む・外す。下の「予定（タイマー）」。画面のメモなので聞かない）、`deferred_list`・`deferred_cancel`（承認保留の一覧・取り下げ。下の「承認保留」。カードを下げるだけなので聞かない） | 聞かない |
-| 動かす | `session_create`（作る。グループも指定可）、`session_send`（指示を送る。PARTY の DRAFT・MANUAL も）、`session_tell`（動いているターンに伝える）、`session_stop`（止める）、`session_rename`（名前を変える）、`session_archive`（閉じる・戻す）、`session_set`（モデル・考える量・許可モード・グループ）、`session_watch`（見張る・やめる）、`always_revoke`（ALWAYS を取り消す）、`boss_note`（待っているもののカードに、読んだ結果を 1〜3 行書く）、`notify_user`（スマホに 1 件送る。下の「知らせ方と静かな時間」） | 「編集は自動」とフルアクセスでは聞かない（ファイルの編集と同じ扱い） |
-| 危ない | `session_delete`（削除。`ids` で複数をまとめて）、`server_restart`（Crunch Code のサーバーを再起動する）、`folder_add`（ユーザーのフォルダを登録する）、`party_cancel_task`（RAID のタスクを 1 つ止める）、フルアクセスのセッションを作る、セッションをフルアクセスにする、PARTY の AUTO と SWARM で指示を送る、キャラ工房の `full`（と、一度に 5 枚以上描く動き） | どのモードでも毎回聞く。聞くときは、答えを待たずに承認保留にする（下の「承認保留」）。GameMaster 自身がフルアクセスのとき、セッションを作る・フルアクセスにするのだけは聞かない（下の「フルアクセスの GameMaster」） |
+| 読む | `sessions_list`（一覧。各セッションのグループと PARTY のレバーも）、`session_read`（最近のターンの報告）、`boss_list`・`boss_detail`（待っている BOSS・警告・カード）、`always_list`（ALWAYS の一覧）、`usage_read`（USAGE）、`models_list`（モデルの一覧）、`folder_read`（ユーザーのフォルダのファイルの一覧と、テキストのファイル）、`files_changed`（まだコミットしていないファイルと、変えたセッション）、`commit_plan`（コミットの分け方のパッチを作る。ユーザーのフォルダは変えない）、`workflows_list`（PARTY が使えるワークフローの一覧）、`workflow_read`（ワークフローの中身を全部）、`party_read`（動いている RAID・Swarm の進み具合）、`ci_watch`（コミットの CI を見張る。下の「プッシュのあとの CI」）、`todo_list`・`todo_add`・`todo_update`（TODO を読む・書く・直す。画面のメモなので聞かない）、`timer_add`・`timer_list`・`timer_remove`（時刻を付ける・予定を読む・外す。下の「予定（タイマー）」。画面のメモなので聞かない）、`deferred_list`・`deferred_cancel`（承認保留の一覧・取り下げ。下の「承認保留」。カードを下げるだけなので聞かない） | 聞かない |
+| 動かす | `session_create`（作る。グループも指定可）、`session_send`（指示を送る。PARTY の DRAFT・MANUAL も）、`session_tell`（動いているターンに伝える）、`session_stop`（止める）、`session_rename`（名前を変える）、`session_archive`（閉じる・戻す）、`session_set`（モデル・考える量・許可モード・グループ）、`session_watch`（見張る・やめる）、`always_revoke`（ALWAYS を取り消す）、`boss_note`（待っているもののカードに、読んだ結果を 1〜3 行書く）、`notify_user`（スマホに 1 件送る。下の「知らせ方と静かな時間」）、`workflow_save`（ワークフローを保存する。全部のフォルダ用・リポジトリ用） | 「編集は自動」とフルアクセスでは聞かない（ファイルの編集と同じ扱い） |
+| 危ない | `session_delete`（削除。`ids` で複数をまとめて）、`server_restart`（Crunch Code のサーバーを再起動する）、`folder_add`（ユーザーのフォルダを登録する）、`party_cancel_task`（RAID のタスクを 1 つ止める）、`workflow_delete`（ワークフローを削除する）、フルアクセスのセッションを作る、セッションをフルアクセスにする、PARTY の AUTO と SWARM で指示を送る、キャラ工房の `full`（と、一度に 5 枚以上描く動き） | どのモードでも毎回聞く。聞くときは、答えを待たずに承認保留にする（下の「承認保留」）。GameMaster 自身がフルアクセスのとき、セッションを作る・フルアクセスにするのだけは聞かない（下の「フルアクセスの GameMaster」） |
 
-- **フルアクセスの GameMaster**: GameMaster 自身の許可がフルアクセスのときは、`session_create`（フルアクセスのセッションを作るときも）と `session_set`（今のセッションをフルアクセスに上げるときも）を聞かずに通す。GameMaster の LOG には、いつもどおり道具の行と「許可モードで自動許可」の行が残る。ほかの「毎回聞く」もの（`session_delete`・`server_restart`・`folder_add`・`party_cancel_task`・AUTO と SWARM の出発・キャラ工房の `full`）は、フルアクセスでも今までどおり毎回聞く。GameMaster が「毎回聞く」「編集は自動」のときは、作る・フルアクセスに上げるときも今までどおり聞く。
+- **フルアクセスの GameMaster**: GameMaster 自身の許可がフルアクセスのときは、`session_create`（フルアクセスのセッションを作るときも）と `session_set`（今のセッションをフルアクセスに上げるときも）を聞かずに通す。GameMaster の LOG には、いつもどおり道具の行と「許可モードで自動許可」の行が残る。ほかの「毎回聞く」もの（`session_delete`・`server_restart`・`folder_add`・`party_cancel_task`・`workflow_delete`・AUTO と SWARM の出発・キャラ工房の `full`）は、フルアクセスでも今までどおり毎回聞く。GameMaster が「毎回聞く」「編集は自動」のときは、作る・フルアクセスに上げるときも今までどおり聞く。
 
 ### 承認保留
 
@@ -88,6 +88,15 @@ GameMaster は、ほかのセッションに PARTY のターン（RAID か Swarm
 - **ワークフロー**: `workflow` に `workflows_list` の id を書くと、AI の計画の代わりに、そのワークフローのフェーズとタスクが計画になる（PARTY のメニューの「📜 ワークフロー」と同じ）。`draft` と `auto` だけ。`manual` と `swarm` では断る（`manual` は、ユーザーが PARTY SELECT でワークフローを選べる）。
   - `workflows_list`: 全部のフォルダ用（データフォルダの `orchestrator/workflows/`）と、そのフォルダのリポジトリ用（`.crunch-code/workflows/*.json`。id は `project:名前`）のワークフローを返す。それぞれ id・題・説明・置き場所・フェーズとタスクの数・タスクの種類と題。フォルダを指定しなければ、ユーザーの既定のフォルダ。ファイルの中身は、ほかのセッションの文と同じく「データ」として渡す。
   - リポジトリ用のワークフローは、そのリポジトリのフォルダで動くセッションにだけ使える。ないワークフローは、そのフォルダにあるワークフローの id を付けて断る。
+  - `workflow_read { id, folder? }`: ワークフローを 1 つ、全部の中身で返す（id・題・説明・置き場所とファイル、フェーズと、各タスクの `key`・`type`・`title`・`count`・`spec`・`profile`・`dependsOn`）。使えるタスクの種類（`types`）も返す。中身は「データ」として渡す。`project:名前` は `folder`（省略すると既定のフォルダ）のリポジトリから読む。聞かない。
+  - `workflow_save { id, scope, folder?, title?, description?, phases }`: ワークフローを保存する。GUILD → WORKFLOWS と同じ保存と同じ確かめ。
+    - `scope`: `global`（データフォルダ。全部のフォルダ用）か `project`（`folder` のリポジトリの `.crunch-code/workflows/<id>.json`。`folder` を省略すると既定のフォルダ。登録していないフォルダは断る）。`id` を `project:名前` で書くと `project` になる。
+    - `id` は小文字の英数字とハイフン（40 文字まで）。同じ id があれば書き換える（答えに `replaced`）。
+    - `phases` は 1〜8 個、それぞれ `{ title, tasks }`（タスクは 1〜8 個、全部で 12 個まで）。タスクは `{ key, type, title, count（1〜4）, spec, profile, dependsOn }`。`spec` の `{{objective}}` は、セッションに送った指示に置き換わる。
+    - 正しくないもの（ない種類、あとのタスクを待つ `dependsOn`、id の形など）は、理由を付けて断る。そのときは何も聞かず、何も書かない。
+    - 許可は「動かす」と同じ（「編集は自動」とフルアクセスでは聞かない）。
+  - `workflow_delete { id, folder? }`: ワークフローを削除する。毎回聞く（承認保留）。カードには、置き場所と「元に戻せない」こと、そのワークフローを PARTY のレバーで使っているセッションが出る。ない id は、聞く前に断る。許可したときだけ、サーバーが 1 回削除する。
+  - GameMaster には「ユーザーに頼まれたときだけ、ワークフローを直す・削除する」と伝えている（規則の文）。
 - **PARTY SELECT はユーザーが答える**: GameMaster は答えない（答える道具がない）。待つと GameMaster に報告が来て、チャットに PARTY SELECT のカード（「開く」だけ）が出る。
 - **AUTO と SWARM を毎回聞く理由**: どちらも、ユーザーの確かめ（PARTY SELECT）なしに、いくつものモデルを同時に動かし、それぞれのプランの使用量を使う。GameMaster が「編集は自動」やフルアクセスでも、ユーザーが知らないうちに始まらないようにする。質問には、セッション・モード・ワークフロー（タスクの数）・指示の文と、「確かめずにすぐ始まり、いくつものモデルが使用量を使う」ことを出す。ALWAYS は出ない。
 - **レバーが残る**: `party` は、PARTY のメニューと同じく、そのセッションの PARTY のレバーを変える。そのセッションの次のターン（ユーザーが送ったものも）も PARTY になる。`sessions_list` に各セッションのレバー（`party`）が出る（Swarm なら人数と AI も: `{ mode: "swarm", agents: 3, models: [...] }`）。

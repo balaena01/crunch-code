@@ -95,7 +95,12 @@ export const DEFS = [
   // through, with its line in the LOG); no count limit (the user's D7); never in the quiet time
   { name: 'notify_user', level: 'normal', description: "Send one short message to the user's phone (OPTIONS → ALERTS). Only when the user's answer or decision is needed and they are likely away from the screen. Never for what the phone gets by itself: a session's BOSS, choice card or PARTY SELECT, and your deferred cards. In the user's quiet time nothing is sent (the tool says so): say it in the chat instead. text: what the user should know or do, one or two lines in the user's language (200 characters at most); why: why it cannot wait for the user to look (for your record).", properties: { text: { type: 'string', description: 'The message, one or two lines, in the user\'s language.' }, why: { type: 'string', description: 'Why it cannot wait (kept in your record, not sent).' } }, required: ['text'] },
   { name: 'deferred_cancel', level: 'read', description: "Take back one of your deferred approvals that still waits (its id from deferred_list or the tool's answer): its card goes down and nothing is done. The user is not asked. Use it when it is no longer needed (the user changed their mind, you asked the wrong thing).", properties: { id: { type: 'string', description: 'The deferred approval\'s id ("d…").' } }, required: ['id'] },
-  { name: 'workflows_list', level: 'read', description: "The saved workflows a PARTY can follow in one of the user's folders: fixed phases of tasks, with {{objective}} replaced by your task. Each: id (for session_send's party.workflow), title, description, where it is kept (global: for every folder, in the user's data folder; project: in that folder's repository, .crunch-code/workflows/*.json, read only), its phases with the type and title of each task. A project workflow works only for a session in that folder's repository. Without folder: the user's default folder.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." } } },
+  { name: 'workflows_list', level: 'read', description: "The saved workflows a PARTY can follow in one of the user's folders: fixed phases of tasks, with {{objective}} replaced by your task. Each: id (for session_send's party.workflow), title, description, where it is kept (global: for every folder, in the user's data folder; project: in that folder's repository, .crunch-code/workflows/*.json), its phases with the type and title of each task. A project workflow works only for a session in that folder's repository. Without folder: the user's default folder. workflow_read reads one in full; workflow_save and workflow_delete change them.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." } } },
+  // the workflows themselves (server/orchestrator/store.js: the same saving and checks as GUILD → WORKFLOWS). Reading
+  // asks nothing; saving is asked as GameMaster's permission mode says (as session_create); deleting every time
+  { name: 'workflow_read', level: 'read', description: "One saved workflow in full: id, title, description, where it is kept (global: the user's data folder, for every folder; project: a file in a folder's repository) and its file, its phases (id, title) and each task: key, type, title, count (how many AIs do it), spec (its words; {{objective}} is replaced by the task the session is sent; null: the session's AI writes them), profile, dependsOn (keys of earlier tasks it waits for). Also the task types a workflow can use (types). Read it before you change a workflow with workflow_save.", properties: { id: { type: 'string', description: 'A workflow id from workflows_list ("release-check"; "project:release-check" for a folder\'s repository one).' }, folder: { type: 'string', description: "For a project workflow: one of the user's folders (path or name; default: the user's default folder)." } }, required: ['id'] },
+  { name: 'workflow_save', level: 'normal', description: "Save a workflow: a new one, or one that replaces the workflow with the same id (to change one, read it with workflow_read, then save it whole). The same check as GUILD → WORKFLOWS: a workflow that is not valid is refused with why, and nothing is written. scope: global (kept in the user's data folder, for every folder) or project (a file in a folder's repository, .crunch-code/workflows/<id>.json; folder: one of the user's folders, default: the user's default folder; a folder not registered is refused). id: lowercase letters, numbers and hyphens, up to 40 characters (\"project:<id>\" means scope project). phases: 1 to 8, each { title (up to 24 characters), tasks: 1 to 8 }; 12 tasks at most in all. A task: { key (unique; lowercase letters, numbers, _ or -, up to 16), type (one of the types workflow_read lists), title, count (1 to 4 AIs), spec (its words; {{objective}} is the task sent; leave it out to let the session's AI write them), profile, dependsOn: [keys of earlier tasks] }. It is asked as your permission mode says.", properties: { id: { type: 'string', description: 'The workflow id: lowercase letters, numbers and hyphens (up to 40).' }, scope: { type: 'string', enum: ['global', 'project'] }, folder: { type: 'string', description: "scope project: one of the user's folders (path or name; default: the user's default folder)." }, title: { type: 'string', description: 'Up to 60 characters (default: the id).' }, description: { type: 'string', description: 'Up to 300 characters.' }, phases: { type: 'array', items: { type: 'object', properties: { title: str, tasks: { type: 'array', items: { type: 'object', properties: { key: str, type: str, title: str, count: { type: 'integer', minimum: 1, maximum: 4 }, spec: str, profile: str, dependsOn: { type: 'array', items: str } }, required: ['type'] } } }, required: ['tasks'] } } }, required: ['id', 'scope', 'phases'] },
+  { name: 'workflow_delete', level: 'danger', description: "Delete a saved workflow for good (an id from workflows_list; \"project:<id>\" deletes that file in the folder's repository; folder: as for workflow_read). A session whose PARTY lever names it can no longer follow it (the card says which). The user is asked first, every time. " + DEFER, properties: { id: { type: 'string', description: 'A workflow id from workflows_list.' }, folder: { type: 'string', description: "For a project workflow: one of the user's folders (path or name; default: the user's default folder)." } }, required: ['id'] },
   // CI after a push (server/gm/ci.js): only while the user has it on (GameMaster's menu)
   { name: 'ci_watch', level: 'read', description: "Watch one commit's CI (GitHub Actions) in one of the user's folders, through the user's gh: you get a notice when its runs end (success; failure with the failed jobs and the end of their log; cancelled). Pushes by you and your sessions are watched by themselves: use it for a commit pushed another way. Only while the user has \"CI after a push\" on in your menu; GitHub only. sha: the commit (default: the folder's HEAD).", properties: { folder: { type: 'string', description: "One of the user's folders (path or name; default: the user's default folder)." }, sha: str } },
   // a running PARTY (server/gm/party.js: the same counts as the "running" line of its TODO)
@@ -382,6 +387,25 @@ export function handlers(deps) {
   const wfBrief = (w) => {
     const phases = (w.phases || []).map((p) => ({ title: p.title || p.id || '', tasks: (p.tasks || []).map((x) => `${x.type || '?'}: ${short(x.title || x.key || '', 80)}`) }));
     return { id: w.id, title: w.title || w.id, description: short(w.description || '', 300), source: w.source, phases: phases.length, tasks: phases.reduce((k, p) => k + p.tasks.length, 0), steps: phases };
+  };
+  // a workflow in full (workflow_read, workflow_save's answer): every field a task has, as store.js keeps it
+  const wfFull = (w) => ({
+    id: w.id,
+    title: w.title || w.id,
+    description: w.description || '',
+    source: w.source,
+    ...(w.file ? { file: w.file } : {}),
+    phases: (w.phases || []).map((p) => ({ id: p.id, title: p.title, tasks: (p.tasks || []).map((x) => ({ key: x.key, type: x.type, ...(x.title ? { title: x.title } : {}), count: x.count || 1, spec: x.spec == null ? null : x.spec, ...(x.profile ? { profile: x.profile } : {}), ...(x.dependsOn ? { dependsOn: x.dependsOn } : {}) })) })),
+  });
+  // the task types a workflow can use (GUILD → TYPES: the built-in ones and the user's); integrate is the server's own
+  const taskTypes = () => (orch() && orch().store ? orch().store.catalog.filter((t) => t.id !== 'integrate').map((t) => t.id) : []);
+  // a refusal of store.js (keyed: err.orch.*) in the model's words
+  const orchErr = (err) => (err && err.key ? msg('en', err.key, err.vars || {}) : short(err && err.message, 300));
+  // the sessions whose PARTY lever names this workflow (a project one: in the same repository)
+  const leverUsers = (w, dir) => {
+    const o = orch();
+    const same = (ws) => !dir || (o && o.store && norm(o.store.projectWorkflowDir(ws)) === norm(o.store.projectWorkflowDir(dir)));
+    return [...store.sessions.values()].filter((s) => s.orch && s.orch.enabled && s.orch.workflowId === w.id && (w.source !== 'project' || same(s.workspace))).map((s) => `#${s.seq}`);
   };
   // party → { none } | { err } | { mode, def, wf, swarm, orch: the session's new PARTY setting }; workspace: where it
   // runs; sessionRef: the session's model (a Swarm's AI with no model of its own)
@@ -1213,6 +1237,89 @@ export function handlers(deps) {
       if (fo.err) return fail(fo.err);
       const list = workflowsIn(fo.dir).map(wfBrief);
       return ok(data({ folder: fo.dir, workflows: list }), `${list.length} workflows`);
+    },
+
+    // one workflow in full; a project one ("project:<id>") from the repository of one of the user's folders
+    workflow_read: async (a = {}) => {
+      const o = orch();
+      if (!o || !o.store) return fail('PARTY is not available here.');
+      const wid = String(a.id == null ? '' : a.id).trim();
+      if (!wid) return fail('id is required: a workflow id from workflows_list.');
+      const fo = wid.startsWith('project:') || a.folder ? folderOf(a.folder) : { dir: null };
+      if (fo.err) return fail(fo.err);
+      const w = o.store.workflow(wid, fo.dir);
+      if (!w) return fail(`No workflow "${short(wid, 60)}"${fo.dir ? ` for the folder ${fo.dir}` : ''}. Its workflows: ${workflowsIn(fo.dir).map((x) => x.id).join(', ') || '(none)'}.`, 'not found');
+      return ok(data({ ...(fo.dir ? { folder: fo.dir } : {}), workflow: wfFull(w), types: taskTypes() }), w.id);
+    },
+
+    // a workflow saved through store.js (the same check and the same files as GUILD → WORKFLOWS): checked first (nothing
+    // is asked for one that is not valid), then asked as GameMaster's permission mode says (as session_create)
+    workflow_save: async (a = {}) => {
+      const o = orch();
+      if (!o || !o.store) return fail('PARTY is not available here.');
+      const raw = String(a.id == null ? '' : a.id).trim();
+      const prefixed = raw.startsWith('project:');
+      const scope = a.scope == null || a.scope === '' ? (prefixed ? 'project' : '') : String(a.scope);
+      if (!['global', 'project'].includes(scope)) return fail("scope is global (kept in the user's data folder, for every folder) or project (a file in one of the user's folders' repository).");
+      if (prefixed && scope !== 'project') return fail(`"${short(raw, 60)}" is a project id: give scope project, or the id without "project:" for a global workflow.`);
+      const bare = prefixed ? raw.slice('project:'.length) : raw;
+      const listId = scope === 'project' ? `project:${bare}` : bare;
+      let dir = null;
+      if (scope === 'project') {
+        const fo = folderOf(a.folder);
+        if (fo.err) return fail(fo.err);
+        dir = fo.dir;
+        try {
+          if (!fs.statSync(dir).isDirectory()) return fail(`${dir} is not a folder.`);
+        } catch {
+          return fail(`The folder ${dir} is not there.`);
+        }
+      }
+      const body = { title: a.title, description: a.description, phases: a.phases };
+      let clean;
+      try {
+        o.store.workflowPlace(listId, dir); // (the id's rule: lowercase letters, numbers and hyphens)
+        clean = o.store.cleanWorkflow(body, bare);
+      } catch (err) {
+        return fail(`Not saved: ${orchErr(err)}`, 'not valid');
+      }
+      const before = o.store.workflow(listId, dir);
+      const tasks = clean.phases.reduce((k, p) => k + p.tasks.length, 0);
+      const where = scope === 'project' ? path.join(o.store.projectWorkflowDir(dir), `${bare}.json`) : say('gmAsk.workflowGlobal');
+      const d = await ask('normal', 'workflow_save', { target: `${listId} · ${clean.title} · ${clean.phases.length} phases · ${tasks} tasks`, note: say(before ? 'gmAsk.workflowReplace' : 'gmAsk.workflowNew', { where }) });
+      if (d === 'deny') return fail('The user refused to save this workflow.', 'refused');
+      let saved;
+      try {
+        saved = o.store.setWorkflow(listId, body, { workspace: dir });
+      } catch (err) {
+        return fail(`Not saved: ${orchErr(err)}`, 'not saved');
+      }
+      return ok({ saved: before ? 'replaced' : 'created', ...(dir ? { folder: dir } : {}), workflow: wfFull(saved) }, `${listId} ${before ? 'replaced' : 'created'}`);
+    },
+
+    // a workflow deleted for good: asked every time (deferred: its card waits, the user's answer runs it once). Checked
+    // first: an id that is not there is refused before anything is asked, and again when it runs
+    workflow_delete: async (a = {}) => {
+      const o = orch();
+      if (!o || !o.store) return fail('PARTY is not available here.');
+      const wid = String(a.id == null ? '' : a.id).trim();
+      if (!wid) return fail('id is required: a workflow id from workflows_list.');
+      const fo = wid.startsWith('project:') ? folderOf(a.folder) : { dir: null };
+      if (fo.err) return fail(fo.err);
+      const w = o.store.workflow(wid, fo.dir);
+      if (!w) return fail(`No workflow "${short(wid, 60)}"${fo.dir ? ` for the folder ${fo.dir}` : ''}. Its workflows: ${workflowsIn(fo.dir).map((x) => x.id).join(', ') || '(none)'}.`, 'not found');
+      const users = leverUsers(w, fo.dir);
+      const where = w.source === 'project' && w.file ? w.file : say('gmAsk.workflowGlobal');
+      const d = await ask('danger', 'workflow_delete', { target: `${w.id} · ${short(w.title || w.id, 60)}`, note: `${say('gmAsk.workflowDelete', { where })}${users.length ? say('gmAsk.workflowUsed', { list: users.join(' ') }) : ''}` });
+      if (d === 'deny') return fail('The user refused to delete it.', 'refused');
+      let gone;
+      try {
+        gone = o.store.removeWorkflow(w.id, { workspace: fo.dir });
+      } catch (err) {
+        return fail(`Not deleted: ${orchErr(err)}`);
+      }
+      if (!gone) return fail(`The workflow "${w.id}" is not there any more: nothing was deleted.`, 'not found');
+      return ok({ id: w.id, deleted: true, ...(users.length ? { leverOf: users } : {}) }, `${w.id} deleted`);
     },
 
     // reading a project without changing it: GameMaster writes only in its own folder (approvals.js fence), so what it
