@@ -48,7 +48,7 @@ Besides answering requests, the agent can send messages of its own.
 | Door | Address | For |
 |---|---|---|
 | Name door (HTTPS) | `https://<this PC>.<tailnet>.ts.net:8443` | An agent that comes by name (Muse and the like). Opened with `tailscale serve`; only when the tailnet has MagicDNS and HTTPS certificates on |
-| IP door (http) | `http://100.x.y.z:3950` | An agent that cannot look names up (a Codex Cloud environment, for one). Listens on this PC's Tailscale address only |
+| IP door (HTTP) | `http://100.x.y.z:3950` | An agent that cannot look names up (a Codex Cloud environment, for one). Listens on this PC's Tailscale address only |
 
 - Each door can be switched on and off in OPTIONS, and so can CrunchServer as a whole (off closes the doors at once).
 - When another `tailscale serve` entry uses `:8443`, Crunch Code leaves it alone and does not open the name door (the screen says so).
