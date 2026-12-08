@@ -335,6 +335,163 @@ fn handle_supervisor_event(shared: &Arc<(Mutex<SharedState>, Condvar)>, ev: &Sup
     cvar.notify_all();
 }
 
+/// Outcome of stopping an already-running Crunch Code instance via `DATA_DIR/server.lock`.
+#[derive(Debug, Clone, Default)]
+pub struct StopRunningReport {
+    pub found: bool,
+    pub pid: Option<u32>,
+    pub supervisor_pid: Option<u32>,
+    pub stopped_gracefully: bool,
+    pub forced: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct ServerLockFile {
+    #[serde(default)]
+    pid: Option<u32>,
+    #[serde(default, rename = "supervisorPid")]
+    supervisor_pid: Option<u32>,
+}
+
+/// Checks whether a specific numeric PID is alive (never searches by process name or command line).
+pub fn pid_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return false;
+        }
+        let mut code: u32 = 0;
+        let ok = unsafe { GetExitCodeProcess(handle, &mut code as *mut u32) };
+        unsafe {
+            CloseHandle(handle);
+        }
+        ok != 0 && code == STILL_ACTIVE as u32
+    }
+    #[cfg(unix)]
+    {
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+fn terminate_exact_pid(pid: u32) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+        if handle.is_null() {
+            return false;
+        }
+        let ok = unsafe { TerminateProcess(handle, 1) };
+        unsafe {
+            CloseHandle(handle);
+        }
+        ok != 0
+    }
+    #[cfg(unix)]
+    {
+        unsafe { libc::kill(pid as i32, libc::SIGTERM) == 0 }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Gracefully stops an already-running Crunch Code desktop server using ONLY the exact PID(s)
+/// recorded in `DATA_DIR/server.lock`. Used by NSIS `NSIS_HOOK_PREINSTALL` / `NSIS_HOOK_PREUNINSTALL`
+/// (`crunch-desktop.exe --stop-running`) so sidecar binaries (`node.exe`, `crunch-sh.exe`) are
+/// released cleanly before file replacement.
+pub fn stop_running_from_lock(data_dir: &Path, grace: Duration) -> StopRunningReport {
+    let lock_path = data_dir.join("server.lock");
+    let Ok(raw) = fs::read_to_string(&lock_path) else {
+        return StopRunningReport::default();
+    };
+    let Ok(lock) = serde_json::from_str::<ServerLockFile>(&raw) else {
+        return StopRunningReport::default();
+    };
+    let Some(pid) = lock.pid.filter(|&p| p > 0 && p != std::process::id()) else {
+        return StopRunningReport::default();
+    };
+    let sup_pid = lock
+        .supervisor_pid
+        .filter(|&p| p > 0 && p != std::process::id() && p != pid);
+
+    let mut report = StopRunningReport {
+        found: true,
+        pid: Some(pid),
+        supervisor_pid: sup_pid,
+        stopped_gracefully: false,
+        forced: false,
+    };
+
+    if !pid_is_alive(pid) {
+        if let Some(sp) = sup_pid {
+            if pid_is_alive(sp) {
+                let _ = terminate_exact_pid(sp);
+                report.forced = true;
+            }
+        }
+        let _ = fs::remove_file(&lock_path);
+        report.stopped_gracefully = true;
+        return report;
+    }
+
+    // Ask the running server to flush sessions and exit cleanly via DATA_DIR/run/quit-<pid>.
+    signal_restarted_process(data_dir, pid);
+
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline {
+        let server_done = !pid_is_alive(pid);
+        let sup_done = sup_pid.is_none_or(|sp| !pid_is_alive(sp));
+        if server_done && sup_done {
+            report.stopped_gracefully = true;
+            return report;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    // Grace period elapsed: terminate ONLY the exact PID(s) recorded in server.lock.
+    if pid_is_alive(pid) {
+        let _ = terminate_exact_pid(pid);
+        report.forced = true;
+    }
+    if let Some(sp) = sup_pid {
+        if pid_is_alive(sp) {
+            let _ = terminate_exact_pid(sp);
+            report.forced = true;
+        }
+    }
+    let post = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < post {
+        if !pid_is_alive(pid) && sup_pid.is_none_or(|sp| !pid_is_alive(sp)) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    if !pid_is_alive(pid) {
+        let _ = fs::remove_file(&lock_path);
+    }
+    report
+}
+
 fn signal_restarted_process(data_dir: &Path, pid: u32) {
     if pid == 0 {
         return;
@@ -469,6 +626,60 @@ mod tests {
         );
         assert!(tmp.join("logs").join("desktop-server.log").is_file());
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn stop_running_from_lock_stops_supervised_server_gracefully_without_process_scan() {
+        let base = RuntimePaths::resolve(None).expect("resolve dev paths");
+        let port = pick_free_port();
+        let scratch = std::env::var_os("CRUNCH_SCRATCH")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let tmp = scratch.join(format!(
+            "crunch-desktop-stop-lock-{}-{}",
+            std::process::id(),
+            port
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("mkdir tmp");
+
+        let paths = RuntimePaths {
+            node_bin: base.node_bin,
+            server_entry: base.server_entry,
+            server_cwd: base.server_cwd,
+            crunch_sh_bin: base.crunch_sh_bin,
+            kernel_bin: base.kernel_bin,
+            data_dir: tmp.clone(),
+            host: "127.0.0.1".to_string(),
+            port,
+        };
+
+        std::env::set_var("CRUNCH_PROVIDER", "mock");
+        std::env::set_var("CRUNCH_KERNEL_FETCH", "off");
+        std::env::set_var("CRUNCH_UPDATE_CHECK", "off");
+
+        let sup = SidecarSupervisor::start(paths, |_| {}).expect("start supervisor");
+        let state = sup.wait_until_ready(Duration::from_secs(15));
+        let server_pid = match state {
+            ServerState::Ready { pid, .. } => pid,
+            other => {
+                sup.shutdown_graceful(Duration::from_secs(2));
+                let _ = fs::remove_dir_all(&tmp);
+                panic!("expected Ready, got {other:?}");
+            }
+        };
+        assert!(tmp.join("server.lock").is_file());
+        assert!(pid_is_alive(server_pid));
+
+        let rep = stop_running_from_lock(&tmp, Duration::from_secs(6));
+        assert!(rep.found);
+        assert_eq!(rep.pid, Some(server_pid));
+        assert!(rep.stopped_gracefully && !rep.forced);
+        assert!(!pid_is_alive(server_pid));
+        assert!(!tmp.join("server.lock").exists());
+
+        sup.shutdown_graceful(Duration::from_secs(2));
         let _ = fs::remove_dir_all(&tmp);
     }
 }

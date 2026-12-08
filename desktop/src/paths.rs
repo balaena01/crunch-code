@@ -23,10 +23,16 @@ impl RuntimePaths {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf));
+        let env_resource_dir = std::env::var("CRUNCH_RESOURCE_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let eff_resource_dir = env_resource_dir.as_deref().or(resource_dir);
         let repo_root = find_repo_root(exe_dir.as_deref());
 
-        let node_bin = resolve_node_bin(exe_dir.as_deref(), resource_dir)?;
-        let server_entry = resolve_server_entry(resource_dir, repo_root.as_deref())?;
+        let node_bin = resolve_node_bin(exe_dir.as_deref(), eff_resource_dir)?;
+        let server_entry = resolve_server_entry(exe_dir.as_deref(), eff_resource_dir, repo_root.as_deref())?;
         let server_cwd = server_entry
             .parent()
             .and_then(|p| p.parent())
@@ -37,7 +43,7 @@ impl RuntimePaths {
         let crunch_sh_bin = resolve_optional_bin(
             "CRUNCH_SH",
             exe_dir.as_deref(),
-            resource_dir,
+            eff_resource_dir,
             repo_root.as_deref(),
             if cfg!(windows) {
                 "crunch-sh.exe"
@@ -50,7 +56,7 @@ impl RuntimePaths {
         let kernel_bin = resolve_optional_bin(
             "CRUNCH_KERNEL",
             exe_dir.as_deref(),
-            resource_dir,
+            eff_resource_dir,
             repo_root.as_deref(),
             if cfg!(windows) {
                 "crunch-kernel.exe"
@@ -93,6 +99,10 @@ impl RuntimePaths {
     pub fn build_child_env(&self) -> HashMap<OsString, OsString> {
         let mut env: HashMap<OsString, OsString> = std::env::vars_os().collect();
         env.insert(OsString::from("CRUNCH_SUPERVISOR"), OsString::from("desktop"));
+        env.insert(
+            OsString::from("CRUNCH_SUPERVISOR_PID"),
+            OsString::from(std::process::id().to_string()),
+        );
         env.insert(OsString::from("HOST"), OsString::from(&self.host));
         env.insert(OsString::from("PORT"), OsString::from(self.port.to_string()));
         env.insert(OsString::from("CRUNCH_DATA_DIR"), self.data_dir.as_os_str().to_os_string());
@@ -165,13 +175,25 @@ fn find_repo_root(exe_dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+fn bundled_roots(exe_dir: Option<&Path>, resource_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for base in [resource_dir, exe_dir].into_iter().flatten() {
+        roots.push(base.join("staged"));
+        roots.push(base.to_path_buf());
+    }
+    roots
+}
+
 fn resolve_node_bin(exe_dir: Option<&Path>, resource_dir: Option<&Path>) -> Result<PathBuf, String> {
     if let Ok(v) = std::env::var("CRUNCH_NODE_BIN") {
-        let p = PathBuf::from(v.trim());
-        if p.is_file() {
-            return Ok(p);
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Ok(p);
+            }
+            return Err(format!("CRUNCH_NODE_BIN does not exist: {}", p.display()));
         }
-        return Err(format!("CRUNCH_NODE_BIN does not exist: {}", p.display()));
     }
 
     let names: &[&str] = if cfg!(windows) {
@@ -186,8 +208,8 @@ fn resolve_node_bin(exe_dir: Option<&Path>, resource_dir: Option<&Path>) -> Resu
         &["node", "node-x86_64-unknown-linux-gnu"]
     };
 
-    for base in [exe_dir, resource_dir].into_iter().flatten() {
-        for sub in [base.to_path_buf(), base.join("binaries")] {
+    for root in bundled_roots(exe_dir, resource_dir) {
+        for sub in [root.join("binaries"), root] {
             for name in names {
                 let cand = sub.join(name);
                 if cand.is_file() {
@@ -205,18 +227,22 @@ fn resolve_node_bin(exe_dir: Option<&Path>, resource_dir: Option<&Path>) -> Resu
 }
 
 fn resolve_server_entry(
+    exe_dir: Option<&Path>,
     resource_dir: Option<&Path>,
     repo_root: Option<&Path>,
 ) -> Result<PathBuf, String> {
     if let Ok(v) = std::env::var("CRUNCH_SERVER_ENTRY") {
-        let p = PathBuf::from(v.trim());
-        if p.is_file() {
-            return Ok(p);
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Ok(p);
+            }
+            return Err(format!("CRUNCH_SERVER_ENTRY does not exist: {}", p.display()));
         }
-        return Err(format!("CRUNCH_SERVER_ENTRY does not exist: {}", p.display()));
     }
-    if let Some(res) = resource_dir {
-        let bundled = res.join("server").join("index.js");
+    for root in bundled_roots(exe_dir, resource_dir) {
+        let bundled = root.join("server").join("index.js");
         if bundled.is_file() {
             return Ok(bundled);
         }
@@ -250,8 +276,8 @@ fn resolve_optional_bin(
             }
         }
     }
-    for base in [exe_dir, resource_dir].into_iter().flatten() {
-        for sub in [base.to_path_buf(), base.join("binaries")] {
+    for root in bundled_roots(exe_dir, resource_dir) {
+        for sub in [root.join("binaries"), root] {
             let cand = sub.join(file_name);
             if cand.is_file() {
                 return Some(cand);
@@ -325,5 +351,49 @@ mod tests {
         assert!(resolved.server_entry.is_file());
         assert!(resolved.server_entry.ends_with(Path::new("server").join("index.js")));
         assert!(resolved.base_url().starts_with("http://"));
+    }
+
+    #[test]
+    fn resolves_bundled_staged_resource_layout_before_repo_fallback() {
+        let base = std::env::var_os("CRUNCH_SCRATCH")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let res_dir = base.join(format!("crunch-desktop-paths-test-{}", std::process::id()));
+        let staged = res_dir.join("staged");
+        let _ = std::fs::remove_dir_all(&res_dir);
+        std::fs::create_dir_all(staged.join("server")).unwrap();
+        std::fs::create_dir_all(staged.join("binaries")).unwrap();
+
+        let node_name = if cfg!(windows) { "node.exe" } else { "node" };
+        let sh_name = if cfg!(windows) { "crunch-sh.exe" } else { "crunch-sh" };
+        let k_name = if cfg!(windows) { "crunch-kernel.exe" } else { "crunch-kernel" };
+        std::fs::write(staged.join("server").join("index.js"), b"// bundled").unwrap();
+        std::fs::write(staged.join("binaries").join(node_name), b"node").unwrap();
+        std::fs::write(staged.join("binaries").join(sh_name), b"sh").unwrap();
+        std::fs::write(staged.join("binaries").join(k_name), b"kernel").unwrap();
+
+        let resolved = RuntimePaths::resolve(Some(&res_dir)).expect("bundled paths");
+        assert_eq!(resolved.node_bin, staged.join("binaries").join(node_name));
+        assert_eq!(resolved.server_entry, staged.join("server").join("index.js"));
+        assert_eq!(resolved.server_cwd, staged);
+        assert_eq!(resolved.crunch_sh_bin, Some(staged.join("binaries").join(sh_name)));
+        assert_eq!(resolved.kernel_bin, Some(staged.join("binaries").join(k_name)));
+
+        let env = resolved.build_child_env();
+        assert_eq!(
+            env.get(&OsString::from("CRUNCH_SUPERVISOR")).and_then(|v| v.to_str()),
+            Some("desktop")
+        );
+        assert!(env.contains_key(&OsString::from("CRUNCH_SUPERVISOR_PID")));
+        assert_eq!(
+            env.get(&OsString::from("CRUNCH_SH")),
+            Some(&staged.join("binaries").join(sh_name).into_os_string())
+        );
+        assert_eq!(
+            env.get(&OsString::from("CRUNCH_KERNEL")),
+            Some(&staged.join("binaries").join(k_name).into_os_string())
+        );
+
+        let _ = std::fs::remove_dir_all(&res_dir);
     }
 }
