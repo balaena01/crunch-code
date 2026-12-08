@@ -156,8 +156,17 @@ export class SwarmHost {
     return this.recovering;
   }
 
+  // a stored turn whole (its events): set by server/index.js to the session store's turnOf (a stored turn of the new
+  // form is a row until read: server/session-disk.js)
+  turnOf(s, row) {
+    return row;
+  }
+
   async recoveryOf(s, turnId = null) {
-    const turn = turnId ? s.turns.find((t) => t.id === turnId) : s.turns.at(-1);
+    const row = turnId ? s.turns.find((t) => t.id === turnId) : s.turns.at(-1);
+    // (read whole only for an interrupted Swarm turn: GameMaster's sessions_list asks this of every session)
+    if (!row || row.kind !== 'swarm' || row.outcome !== 'interrupted') return null;
+    const turn = this.turnOf(s, row);
     if (!interruptedSwarm(turn)) return null;
     await this.recovering;
     return inspectResume(s, turn, this.settings, { runId: this.recovered.get(turn.id) });
@@ -170,7 +179,8 @@ export class SwarmHost {
     let started = false;
     try {
       await this.recovering;
-      const turn = s.turns.find((t) => t.id === turnId);
+      const row = s.turns.find((t) => t.id === turnId);
+      const turn = row ? this.turnOf(s, row) : row;
       resume = await inspectResume(s, turn, this.settings, { keepGate: true, runId: this.recovered.get(turnId) });
       if (!resume.resumable) throw httpError(409, `err.swarm.resume.${resume.reason}`);
       const goal = resume.record.goal;

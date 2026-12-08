@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { approvalState, revokeAlways } from '../approvals.js';
-import { changedFiles, lastCommitTimes, hunksOf, editsOfEvents, ownersOf, makePlan, prunePlans, keyOf } from './commits.js';
+import { changedFiles, lastCommitTimes, hunksOf, editsByFile, withLines, ownersOf, makePlan, prunePlans, keyOf } from './commits.js';
 import { gitRoot, gitBranch, DATA_DIR } from '../settings.js';
 import { resolveInside, GM_ROOT } from '../tools.js';
 import { TASK_FOOTER } from './prompts.js';
@@ -487,7 +487,8 @@ export function handlers(deps) {
       const n = Math.max(1, Math.min(5, Number(a.turns) || 1));
       const run = store.runs.get(s.id);
       // (a PARTY turn: its result in numbers; a running one: its progress, as party_read counts it)
-      const done = s.turns.slice(-n).map((t) => ({ ...turnSummary(t), ...(partyEnd(t) ? { party: partyEnd(t) } : {}) }));
+      // (the whole turns: a stored turn's events are read when asked for, server/session-disk.js)
+      const done = s.turns.slice(-n).map((row) => store.turnOf(s, row)).map((t) => ({ ...turnSummary(t), ...(partyEnd(t) ? { party: partyEnd(t) } : {}) }));
       if (run) {
         const p = partyProgress(store, s, run);
         done.push({ ...turnSummary({ ...run, display: run.display, events: run.events }, true), ...(p ? { party: { running: true, ...p } } : {}) });
@@ -615,7 +616,7 @@ export function handlers(deps) {
       const last = [...s.turns].reverse().find((t) => t.kind === 'orch' || t.kind === 'swarm');
       const recovery = last ? await store.swarm?.recoveryOf?.(s, last.id) : null;
       if (recovery) return ok(data({ n: s.seq, kind: 'swarm', running: false, last: recovery }, s.seq), `#${s.seq} SWARM interrupted`);
-      const end = last ? partyEnd(last) : null;
+      const end = last ? partyEnd(store.turnOf(s, last)) : null;
       if (!end) return fail(`#${s.seq} runs no RAID or SWARM, and has run none.`, 'no PARTY');
       return ok(data({ n: s.seq, running: false, last: { ...end, endedAt: last.endedAt || null } }, s.seq), `#${s.seq} last PARTY`);
     },
@@ -879,19 +880,10 @@ export function handlers(deps) {
       } else dirs = userFolders(settings);
       const roots = [...new Map(dirs.map((d) => gitRoot(d)).filter(Boolean).map((r) => [keyOf(r), r])).values()];
       if (!roots.length) return fail(a.folder ? `${short(a.folder, 120)} is not in a git repository.` : "None of the user's folders is a git repository.");
-      // every session's file edits (its turns, and the running one), by file: what it wrote, and when
-      const edits = new Map(); // file key → [{ who, at, added, removed }]
-      for (const s of store.sessions.values()) {
-        const run = store.runs.get(s.id);
-        const turns = [...s.turns.map((t) => ({ events: t.events, at: t.endedAt || t.startedAt })), ...(run ? [{ events: run.events, at: Date.now() }] : [])];
-        for (const tr of turns) {
-          for (const x of editsOfEvents(tr.events, s.workspace, tr.at)) {
-            const k = keyOf(x.abs);
-            if (!edits.has(k)) edits.set(k, []);
-            edits.get(k).push({ who: s.id, at: x.at, added: x.added, removed: x.removed });
-          }
-        }
-      }
+      // every session's file edits (its turns, and the running one), by file: who wrote it, and when (a finished turn's
+      // from its session's edits.jsonl: no turn is read for this; the lines only for hunks, below)
+      const edits = editsByFile(store, keyOf); // file key → [{ who, at, turn?, added?, removed? }]
+      const lineMemo = new Map();
       // "#12" for a session ("*": its turn runs now); each one named once, in sessions below
       const named = new Map();
       const tag = (sid) => {
@@ -931,9 +923,12 @@ export function handlers(deps) {
             if (hs === null) line += ' · binary (take it whole)';
             else if (hs.length > MAX_BLOCKS) line += ` · ${hs.length} blocks (too many to list: take it whole)`;
             else if (hs.length) {
+              // (each write's lines: a finished turn's are read from it now, only for this file)
+              const fileKey = keyOf(path.join(root, c.file));
+              const written = withLines(store, mine, fileKey, keyOf, after + 1000, lineMemo);
               const groups = new Map(); // tag → [block numbers]
               hs.forEach((h, n) => {
-                const owner = ownersOf(h, mine)[0];
+                const owner = ownersOf(h, written)[0];
                 const t = owner ? tag(owner) : '?';
                 if (!groups.has(t)) groups.set(t, []);
                 groups.get(t).push(n);

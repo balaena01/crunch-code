@@ -10,6 +10,10 @@
 //   leftovers  <temp>/crunch-*: folders the test scripts left (throwaway worlds, browser profiles). Only "clean now",
 //              when not touched for a day. Files a browser wrote there may refuse to be deleted (docs/testing.md)
 //   wsl        <temp>/wsl-crashes: the dumps WSL writes when a program in it crashes. Only "clean now"
+//   v1         DATA_DIR/sessions-v1: the sessions as one file each, copied when they were moved to the new form
+//              (server/session-disk.js). Only "clean now", whatever the days, and only when ticked (unticked at first)
+//   trash      DATA_DIR/sessions-trash/<id>: a session folder whose head was gone (deleted by an older Crunch Code, or a
+//              delete that stopped part-way). The same as v1
 // The test browsers' shared profile folders (scratch/_test-browsers, scripts/lib/cdp.mjs) are only measured: they are
 // used again, and the security software may keep them from being deleted (docs/testing.md)
 // Never deleted: the scratch of a session that runs a turn, waits for the user (BOSS, a gate, a skill review), makes a
@@ -25,8 +29,9 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { backupDirOf, trashDirOf } from './session-files.js';
 
-export const GROUPS = ['scratch', 'claude', 'leftovers', 'wsl'];
+export const GROUPS = ['scratch', 'claude', 'leftovers', 'wsl', 'v1', 'trash'];
 export const MANUAL_DAYS = [1, 3, 7, 14, 30]; // "clean now": not used for this many days
 const AUTO_GROUPS = ['scratch', 'claude'];
 const MIN = 60000;
@@ -236,6 +241,9 @@ export class Storage {
     this.stateFile = stateFile || path.join(this.dataDir, 'storage.json');
     this.claudeRoot = path.join(this.tempRoot, 'claude');
     this.wslRoot = path.join(this.tempRoot, 'wsl-crashes');
+    // the sessions' old copies and the folders of deleted sessions (server/session-files.js)
+    this.v1Root = backupDirOf(path.join(this.dataDir, 'sessions'));
+    this.trashRoot = trashDirOf(path.join(this.dataDir, 'sessions'));
     this.state = this.readState();
     this.busy = Promise.resolve(); // deletes one after another (the pass by itself and "clean now")
     this.cache = null; // the last report and its time
@@ -388,6 +396,26 @@ export class Storage {
     return out;
   }
 
+  // DATA_DIR/sessions-v1: one item, the whole folder (or none)
+  async v1Items() {
+    try {
+      if (!(await fsp.lstat(this.v1Root)).isDirectory()) return [];
+    } catch {
+      return [];
+    }
+    return [{ name: path.basename(this.v1Root), dir: this.v1Root, ...(await this.measured(this.v1Root)) }];
+  }
+
+  // DATA_DIR/sessions-trash/<id>: one item per folder
+  async trashItems() {
+    const out = [];
+    for (const name of await this.subdirs(this.trashRoot)) {
+      const dir = path.join(this.trashRoot, name);
+      out.push({ name, dir, ...(await this.measured(dir)) });
+    }
+    return out;
+  }
+
   // <temp>/crunch-*: the test scripts' folders
   async leftoverItems() {
     const out = [];
@@ -463,6 +491,9 @@ export class Storage {
         items.push({ group: 'wsl', name: x.name, dir: x.dir, bytes: x.bytes, files: x.files, lastUsed: x.lastUsed });
       }
     }
+    // the sessions' old copies and the folders of deleted sessions: by hand only, whatever the days
+    if (!auto && want.has('v1')) for (const x of await this.v1Items()) items.push({ group: 'v1', name: x.name, dir: x.dir, bytes: x.bytes, files: x.files, lastUsed: x.lastUsed });
+    if (!auto && want.has('trash')) for (const x of await this.trashItems()) items.push({ group: 'trash', name: x.name, dir: x.dir, bytes: x.bytes, files: x.files, lastUsed: x.lastUsed });
     return items;
   }
 
@@ -473,6 +504,8 @@ export class Storage {
     if (item.group === 'claude') return inside(d, this.claudeRoot) && CLAUDE_ID.test(path.basename(d));
     if (item.group === 'leftovers') return path.dirname(path.resolve(d)) === this.tempRoot && LEFTOVER.test(path.basename(d));
     if (item.group === 'wsl') return path.dirname(path.resolve(d)) === this.wslRoot;
+    if (item.group === 'v1') return path.resolve(d) === this.v1Root;
+    if (item.group === 'trash') return inside(d, this.trashRoot) && path.dirname(path.resolve(d)) === this.trashRoot;
     return false;
   }
 
@@ -526,7 +559,7 @@ export class Storage {
   async report({ fresh = false } = {}) {
     if (!fresh && this.cache && this.now() - this.cache.at < REPORT_TTL) return this.cache.value;
     const t = this.now();
-    const [scratch, claude, leftovers, wsl] = await Promise.all([this.scratchItems(), this.claudeItems(), this.leftoverItems(), this.wslItems()]);
+    const [scratch, claude, leftovers, wsl, v1, trash] = await Promise.all([this.scratchItems(), this.claudeItems(), this.leftoverItems(), this.wslItems(), this.v1Items(), this.trashItems()]);
     await this.checkDisk().catch(() => {});
     const sum = (xs) => xs.reduce((a, x) => a + (x.bytes || 0), 0);
     const bySize = (a, b) => b.bytes - a.bytes;
@@ -553,6 +586,9 @@ export class Storage {
       // the test browsers' shared profile folders (scripts/lib/cdp.mjs): used again, never deleted from here
       browsers: await this.browsersSize(),
       wsl: { root: this.wslRoot, bytes: sum(wsl), count: wsl.length },
+      // (count: v1 the files in the copy; trash the folders)
+      v1: { root: this.v1Root, bytes: sum(v1), count: v1.reduce((a, x) => a + (x.files || 0), 0) },
+      trash: { root: this.trashRoot, bytes: sum(trash), count: trash.length },
       history: this.state.history.slice(-5).reverse(),
       days: MANUAL_DAYS,
     };

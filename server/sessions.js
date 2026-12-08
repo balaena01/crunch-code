@@ -9,8 +9,10 @@
 //   error    a turn failed while you weren't looking         (cleared when you view it)
 //   idle     ready, and you've seen the latest result
 //
-// Persistence: one JSON file per session. If the server stops mid-turn, the session comes back
-// with the partial transcript and an "interrupted" error, but the turn itself is not resumed.
+// Persistence (server/session-disk.js, docs/internal/session-store.md): a head file per session, its turns in files of
+// their own, the running turn in an append-only journal. A session not moved yet keeps the old form, one JSON file
+// (write/writeNow below). If the server stops mid-turn, the session comes back with the partial transcript and an
+// "interrupted" error, but the turn itself is not resumed.
 //
 // Context: AGENTS.md instructions and the date / git branch are appended to the
 // history as <system-reminder> user messages right before a prompt, only when they changed.
@@ -63,6 +65,9 @@ import { reminder } from './prompt.js';
 import { noteHarnessSession } from './media.js';
 import { carryConversation } from './carry.js';
 import { GroupStore } from './groups.js';
+import { compactEvents } from './session-files.js';
+import { SessionDisk, rowOfTurn } from './session-disk.js';
+import { turnEditsOf } from './gm/commits.js';
 
 // key + vars (server/i18n.js) let the response be written in the requester's language
 export class HttpError extends Error {
@@ -144,30 +149,9 @@ function headline(answer) {
   return short(line, 70);
 }
 
-// merge consecutive deltas so stored transcripts stay small. A Swarm's arena-only events (every accepted move, a
-// path taken, an artifact flowing) are not kept: the LOG draws nothing from them. Nor a CRUNCH's progress (the
-// characters of its summary so far: its start and end are kept)
-const ARENA_ONLY = new Set(['swarm.move', 'swarm.lock', 'swarm.flow']);
-function compact(events) {
-  const out = [];
-  for (const ev of events) {
-    if (ARENA_ONLY.has(ev.type)) continue;
-    if (ev.type === 'context' && ev.crunch && ev.crunch.phase === 'progress') continue;
-    const last = out[out.length - 1];
-    const delta = ev.type === 'thinking.delta' || ev.type === 'text.delta';
-    // (a desk answer's pieces: one event per answer, between the RAID's other events)
-    if (ev.type === 'desk.delta') {
-      let open = null;
-      for (let i = out.length - 1; i >= 0 && !open; i--) if (out[i].type === 'desk.delta' && out[i].id === ev.id) open = out[i];
-      if (open) open.text += ev.text || '';
-      else out.push({ ...ev });
-      continue;
-    }
-    if (delta && last && last.type === ev.type) last.text += ev.text;
-    else out.push(delta ? { ...ev } : ev);
-  }
-  return out;
-}
+// a turn's events as they are kept: consecutive deltas merged, a Swarm's arena-only events and a CRUNCH's progress
+// left out (server/session-files.js compactEvents: the journal of a running turn uses the same)
+const compact = compactEvents;
 
 function sanitizeDisplay(d = {}) {
   const info = d.info || {};
@@ -456,18 +440,22 @@ export class SessionStore {
     this.runs = new Map();
     this.subs = new Set();
     this.timers = new Map();
-    this.writing = new Map(); // session id → its file write on its way (persist)
+    this.writing = new Map(); // session id → its file write on its way (persist; the old form)
+    // how the sessions are kept on disk (server/session-disk.js): the new form, or the old one for a session not moved yet
+    this.disk = new SessionDisk({ dir, sessions: this.sessions, runs: this.runs, frozen: () => !!this.frozen });
     this.groups = new GroupStore({ file: path.join(path.dirname(dir), 'groups.json'), tell: (ev) => this.tell(ev), httpError });
     onRestore(this.groups.file, () => {
       this.groups.save();
       return true;
     });
-    // a session's file a command changed or removed: the outcome guard puts it back from the list (server/outcome.js)
+    // a session's file a command changed or removed: the outcome guard puts it back from the list (server/outcome.js).
+    // The session is the first name below the folder (<id>.json, or <id>/… in the new form)
     onRestore(
       this.dir,
       (abs) => {
-        const s = this.sessions.get(path.basename(abs, '.json'));
+        const s = this.sessions.get(path.relative(this.dir, abs).split(/[\\/]/)[0].replace(/\.json$/, ''));
         if (!s) return false;
+        if (this.disk.is2(s)) return this.disk.restore(s, abs);
         this.save(s, true);
         return true;
       },
@@ -542,13 +530,12 @@ export class SessionStore {
     }
   }
 
+  // every session from disk (server/session-disk.js load: the new form set right and the old one moved when the drive
+  // has room; a turn that ran when the server stopped is an interrupted turn already in the new form)
   load() {
-    for (const f of fs.readdirSync(this.dir)) {
-      if (!f.endsWith('.json')) continue;
+    for (const s of this.disk.load()) {
       try {
-        const s = JSON.parse(fs.readFileSync(path.join(this.dir, f), 'utf8'));
-        if (!s || !s.id || !Array.isArray(s.messages) || !Array.isArray(s.turns)) continue;
-        if (s.running) {
+        if (!this.disk.is2(s) && s.running) {
           // the server stopped mid-turn: the transcript comes back, the turn doesn't. A choice card that still waited
           // ends there as aborted (else the LOG would draw it as one to answer)
           if (s.partial && Array.isArray(s.partial.events)) {
@@ -575,7 +562,7 @@ export class SessionStore {
         this.sessions.set(s.id, s);
         this.seq = Math.max(this.seq, s.seq || 0);
       } catch (err) {
-        console.warn(`  ! skipped unreadable session file ${f}: ${err.message}`);
+        console.warn(`  ! skipped session ${s && s.id}: ${err.message}`);
       }
     }
   }
@@ -720,7 +707,8 @@ export class SessionStore {
     const s = this.get(id);
     const run = this.runs.get(id);
     const from = last > 0 ? Math.max(0, s.turns.length - last) : 0;
-    const turns = from ? s.turns.slice(from) : s.turns;
+    // (the turns sent, whole: a stored turn's events are read now, through the cache)
+    const turns = (from ? s.turns.slice(from) : s.turns).map((t) => this.turnOf(s, t));
     return {
       session: this.meta(s),
       turns: lean ? turns.map(leanTurn) : turns,
@@ -735,7 +723,7 @@ export class SessionStore {
     const s = this.get(id);
     const end = Math.max(0, Math.min(s.turns.length, before | 0));
     const from = Math.max(0, end - Math.max(1, Math.min(50, limit | 0)));
-    const turns = s.turns.slice(from, end);
+    const turns = s.turns.slice(from, end).map((t) => this.turnOf(s, t));
     return { turns: lean ? turns.map(leanTurn) : turns, from };
   }
 
@@ -744,7 +732,7 @@ export class SessionStore {
   output(id, turnId, toolId) {
     const s = this.get(id);
     const run = this.runs.get(id);
-    const rec = run && run.turnId === turnId ? run : s.turns.find((t) => t.id === turnId);
+    const rec = run && run.turnId === turnId ? run : this.turnOf(s, s.turns.find((t) => t.id === turnId));
     const ev = rec && Array.isArray(rec.events) ? rec.events.find((e) => e.type === 'tool.result' && e.id === toolId) : null;
     if (!ev) throw new HttpError(404, 'no such tool result');
     return { output: typeof ev.output === 'string' ? ev.output : '' };
@@ -754,7 +742,7 @@ export class SessionStore {
   diff(id, turnId, toolId) {
     const s = this.get(id);
     const run = this.runs.get(id);
-    const rec = run && run.turnId === turnId ? run : s.turns.find((t) => t.id === turnId);
+    const rec = run && run.turnId === turnId ? run : this.turnOf(s, s.turns.find((t) => t.id === turnId));
     const got = rec ? toolDiff(rec.events, toolId) : null;
     if (!got) throw new HttpError(404, 'no file change for this tool call');
     return got;
@@ -974,7 +962,10 @@ export class SessionStore {
     }
     if (body.turnStats && typeof body.turnStats === 'object') {
       const t = s.turns.find((x) => x.id === body.turnStats.turnId);
-      if (t) t.clientStats = { rank: short(body.turnStats.rank, 2), dopa: Number(body.turnStats.dopa) || 0, ttft: Number(body.turnStats.ttft) || null };
+      if (t) {
+        t.clientStats = { rank: short(body.turnStats.rank, 2), dopa: Number(body.turnStats.dopa) || 0, ttft: Number(body.turnStats.ttft) || null };
+        this.turnChanged(s, t, ['clientStats']);
+      }
     }
     if (typeof body.revokeAlways === 'string') revokeAlways(id, body.revokeAlways);
     if (body.orch !== undefined) s.orch = cleanOrch(orchOf(s), body.orch);
@@ -1024,10 +1015,13 @@ export class SessionStore {
     this.timers.delete(id);
     forgetScope(id);
     forgetQuestions(id);
-    try {
-      fs.unlinkSync(path.join(this.dir, `${s.id}.json`));
-    } catch {
-      /* already gone */
+    if (this.disk.is2(s)) this.disk.removed(s); // its head, then its folder
+    else {
+      try {
+        fs.unlinkSync(path.join(this.dir, `${s.id}.json`));
+      } catch {
+        /* already gone */
+      }
     }
     try {
       fs.rmSync(scratchDirOf(s.id), { recursive: true, force: true }); // its scratch folder goes with it
@@ -1191,7 +1185,7 @@ export class SessionStore {
     this.runs.set(id, run);
     this.laneStart(s, run);
     s.updatedAt = now;
-    this.save(s, true);
+    this.turnStarted(s, run);
     this.broadcast(s);
     // the context event (AGENTS.md loaded / date / branch) follows the runner's turn.start
     const emit = (ev) => {
@@ -1291,6 +1285,7 @@ export class SessionStore {
             const earlier = carryConversation(s.turns, {
               harness: model.harness,
               resuming,
+              full: (t) => this.turnOf(s, t), // (a stored turn read only when looked at, newest first)
               modelName: (prev) => {
                 const provider = prev?.ref && (this.settings.resolve(prev.ref)?.providerLabel || prev.ref.split('/')[0]);
                 return [provider, prev?.label].filter(Boolean).join(' / ') || 'AI';
@@ -1343,7 +1338,7 @@ export class SessionStore {
     this.runs.set(s.id, run);
     this.laneStart(s, run);
     s.updatedAt = now;
-    this.save(s, true);
+    this.turnStarted(s, run);
     this.broadcast(s);
     const emit = (ev) => this.onEvent(s, run, { t: Date.now(), ...ev });
     (async () => {
@@ -2134,7 +2129,9 @@ export class SessionStore {
         break;
     }
     s.updatedAt = ev.t;
-    this.save(s, ev.type === 'swarm.start');
+    // the new form: the turn's journal (at once for what the pages wait on); the old form: the whole file
+    if (this.disk.is2(s)) this.disk.event(s, run, urgent || ev.type === 'swarm.start');
+    else this.save(s, ev.type === 'swarm.start');
     const now = Date.now();
     if (urgent || now - run.lastBroadcast > 400) {
       clearTimeout(run.bcTimer);
@@ -2210,7 +2207,9 @@ export class SessionStore {
     clearTimeout(run.partyTimer);
     if (run.origin) rec.origin = run.origin;
     if (run.handoffDeferred) rec.handoffDeferred = true;
-    s.turns.push(rec);
+    // the new form keeps the turn's row (its events go to its file: server/session-disk.js turnOf reads them back)
+    const form2 = this.disk.is2(s);
+    s.turns.push(form2 ? rowOfTurn(rec) : rec);
     // the counts every turn adds (STATS), and a turn some page watched to its end: its result is due
     // (server/progress.js: the page asks for it, or the server works it out alone a little later)
     if (this.progress) {
@@ -2231,7 +2230,17 @@ export class SessionStore {
     s.updatedAt = endedAt;
     clearTimeout(run.bcTimer);
     this.runs.delete(s.id);
-    this.save(s, true); // on disk before anyone hears the turn is over
+    // on disk before anyone hears the turn is over: the old form at once; the new form when its end is written
+    // (server/session-disk.js turnEnded: asynchronously, so no other session waits for it)
+    // (its line of edits.jsonl: the files its file tools wrote, for GameMaster's files_changed)
+    const written = form2 ? this.disk.turnEnded(s, run, rec, { edits: turnEditsOf(rec, s.workspace) }) : (this.save(s, true), null);
+    const told = () => this.turnTold(s, run, rec, { outcome, endedAt, battle });
+    if (written) written.then(told, told);
+    else told();
+  }
+
+  // the rest of a turn's end, once it is on disk: the pages hear it, the notifications, what reads the turn, the queue
+  turnTold(s, run, rec, { outcome, endedAt, battle }) {
     const end = { type: 'stream.end', t: endedAt, outcome, turnId: run.turnId, ...(battle ? { battle } : {}) };
     for (const res of run.listeners) {
       writeSSE(res, end);
@@ -2275,11 +2284,12 @@ export class SessionStore {
   noteTurn(sessionId, turnId, ev) {
     const s = this.sessions.get(sessionId);
     if (!s || !ev || !ev.type) return false;
-    const rec = s.turns.find((t) => t.id === turnId);
-    if (!rec) return false;
+    const row = s.turns.find((t) => t.id === turnId);
+    if (!row) return false;
+    const rec = this.turnOf(s, row); // (whole: its events, read through the cache)
     if (!Array.isArray(rec.events)) rec.events = [];
     rec.events.push({ ...ev, t: Date.now() });
-    this.save(s, true);
+    this.turnFileChanged(s, rec);
     const out = { ...ev, type: ev.type, sessionId, turnId };
     for (const res of this.subs) writeSSE(res, out);
     if (ev.type === 'skill.candidate' && !ev.again) this.childNote(s, 'skill', { name: short((ev.candidate && (ev.candidate.title || ev.candidate.name)) || '', 60) });
@@ -2291,7 +2301,8 @@ export class SessionStore {
   renoteCandidate(cand, from = []) {
     for (const f of from) {
       const s = f && this.sessions.get(f.sessionId);
-      const rec = s && s.turns.find((t) => t.id === f.turnId);
+      const row = s && s.turns.find((t) => t.id === f.turnId);
+      const rec = row ? this.turnOf(s, row) : null;
       if (!rec || !Array.isArray(rec.events)) continue;
       let hit = false;
       for (const ev of rec.events) {
@@ -2299,7 +2310,7 @@ export class SessionStore {
         ev.candidate = { ...ev.candidate, ...cand };
         hit = true;
       }
-      if (hit) this.save(s, true);
+      if (hit) this.turnFileChanged(s, rec);
     }
     this.tell({ type: 'skill.candidate.state', candidate: cand });
   }
@@ -2389,9 +2400,11 @@ export class SessionStore {
   }
 
   // ── persistence ────────────────────────────────────────────────────────
-  // now: on disk before this returns (a turn's end: before anyone hears it is over; writeNow). Else in 1.5 s, without
-  // stopping the server (write → persist)
+  // a session's fields changed. The new form (server/session-disk.js): its head (and messages.json when they changed),
+  // now or 1.5 s after the first change. The old form: now: on disk before this returns (writeNow). Else in 1.5 s,
+  // without stopping the server (write → persist)
   save(s, now = false) {
+    if (this.disk.is2(s)) return this.disk.save(s, now);
     clearTimeout(this.timers.get(s.id));
     if (now) {
       this.timers.delete(s.id);
@@ -2493,12 +2506,58 @@ export class SessionStore {
     }
   }
 
+  // a stored turn whole: its events and its whole prompt (a row of the new form is read from its file through the cache,
+  // server/session-disk.js; the old form keeps whole turns). row: one of s.turns (undefined → undefined)
+  turnOf(s, row) {
+    if (!row || !this.disk.is2(s)) return row;
+    return this.disk.turnOf(s, row);
+  }
+  eventsOf(s, row) {
+    const t = this.turnOf(s, row);
+    return t && Array.isArray(t.events) ? t.events : [];
+  }
+  // what each finished turn's file tools wrote → [{ turn, at, files: [[abs, at], …] }] (GameMaster's files_changed:
+  // gm/commits.js editsByFile). The new form keeps it in edits.jsonl; the old form works it out from its whole turns
+  turnEdits(s) {
+    if (this.disk.is2(s)) return this.disk.edits(s, (t) => turnEditsOf(t, s.workspace));
+    return s.turns.map((t) => turnEditsOf(t, s.workspace));
+  }
+
+  // done when the session's (or every session's) turn ends on their way are on disk: GET /api/sessions[/:id] waits for
+  // it, so the API never says a turn is over before its files are there (as the old form, written at once)
+  saved(id) {
+    return this.disk.idle(id);
+  }
+  savedAll() {
+    return this.disk.idleAll();
+  }
+
+  // a turn starts: the new form writes its journal's first line and the head that says it runs
+  turnStarted(s, run) {
+    if (this.disk.is2(s)) this.disk.turnStarted(s, run);
+    else this.save(s, true);
+  }
+
+  // a finished turn's events changed afterwards (a skill candidate): the new form writes that turn's file only
+  turnFileChanged(s, rec) {
+    if (this.disk.is2(s)) this.disk.turnFileChanged(s, rec);
+    else this.save(s, true);
+  }
+
+  // a finished turn's own fields changed afterwards (keys: result, clientStats; server/progress.js, PATCH turnStats)
+  turnChanged(s, rec, keys) {
+    if (this.disk.is2(s)) this.disk.turnRowChanged(s, rec, keys);
+    else this.save(s, true);
+  }
+
   flushAll() {
     for (const s of this.sessions.values()) {
+      if (this.disk.is2(s)) continue;
       clearTimeout(this.timers.get(s.id));
       this.writeNow(s);
     }
     this.timers.clear();
+    this.disk.flushAll(); // the new form: journals, turn ends on their way, heads
   }
 
   // a restart hands over (server/restart.js): from now on this process writes no session (what is on disk is what

@@ -193,7 +193,10 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
   if (sm) {
     const [, id, sub] = sm;
     const lean = url.searchParams.get('lean') === '1';
-    if (!sub && m === 'GET') return sendJson(res, 200, store.detail(id, { last: Number(url.searchParams.get('last')) || 0, lean }));
+    if (!sub && m === 'GET') {
+      await store.saved(id); // (a turn's end on its way to disk: answered once it is there)
+      return sendJson(res, 200, store.detail(id, { last: Number(url.searchParams.get('last')) || 0, lean }));
+    }
     if (sub === 'turns' && m === 'GET') return sendJson(res, 200, store.turns(id, { before: Number(url.searchParams.get('before')) || 0, limit: Number(url.searchParams.get('limit')) || 8, lean }));
     if (sub === 'output' && m === 'GET') return sendJson(res, 200, store.output(id, url.searchParams.get('turn') || '', url.searchParams.get('tool') || ''));
     if (sub === 'diff' && m === 'GET') return sendJson(res, 200, store.diff(id, url.searchParams.get('turn') || '', url.searchParams.get('tool') || ''));

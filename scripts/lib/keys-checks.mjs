@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readSession } from '../../server/session-files.js'; // (reads nothing when it loads)
 
 const WIN = process.platform === 'win32';
 // Git Bash's way of writing C:\Users\… (/c/Users/…)
@@ -189,7 +190,8 @@ export async function keysServerChecks({ check, request, sessionTurn, said, slee
     const leaks = t.evs.filter((e) => SECRETS.test(JSON.stringify(e)));
     check(warns.length === 2 && warns.every((e) => e.prohibited.hits[0].id === 'builtin:keys' && e.prohibited.hidden && e.preview === undefined) && !boss.length && auto.length === 2 && /Read:deny:stopped \| Bash:none:ran \| Bash:none:ran \| Write:deny:stopped/.test(ans), `Claude Code in FULL: Read and Write of config.json are the warning (hidden); the saved session and the scratch folder (/c/…) go through without asking (${warns.length} warnings, ${boss.length} BOSS, ${auto.length} auto · ${ans.slice(0, 160)})`);
     check(!leaks.length, `Claude Code: no event carries what the AI wrote into config.json (${leaks.map((e) => e.type).join(', ') || 'none'})`);
-    const stored = fs.readFileSync(path.join(process.env.CRUNCH_DATA_DIR, 'sessions', `${S.id}.json`), 'utf8');
+    // (all of it: the head, messages.json and every turn file)
+    const stored = JSON.stringify(readSession(path.join(process.env.CRUNCH_DATA_DIR, 'sessions'), S.id));
     check(!SECRETS.test(stored), 'Claude Code: the saved session holds nothing the AI wrote into config.json');
     await request('DELETE', `/api/sessions/${S.id}`);
   }

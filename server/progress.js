@@ -44,7 +44,7 @@ export class ProgressError extends Error {
 
 export class Progress {
   // file: where it is kept. tell(ev): to every page (/api/events). findTurn(turnId) → { s, rec } of a stored turn.
-  // saveSession(s): keep a session's file (a turn's result is written into it)
+  // saveSession(s, rec): keep a session's turn rec, whose result and clientStats were just written into it
   constructor({ file, tell = () => {}, findTurn = () => null, saveSession = () => {} } = {}) {
     this.file = file;
     this.tell = tell;
@@ -460,7 +460,7 @@ export class Progress {
     R.paid = [...R.paid, turnId].slice(-300);
     this.earned.delete(turnId);
     this.changed();
-    this.saveSession(s);
+    this.saveSession(s, rec);
     this.write();
     this.publish(true);
     return res;

@@ -288,6 +288,7 @@ store.orchestrator = orchestrator;
 // (its Claude Code / Codex agents reach the board over MCP at mcpUrl: server/swarm/mcp.js)
 const swarms = new SwarmHost({ settings, harnesses, runner: runTurn, config: () => orchestrator.store.config, mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/swarm/mcp` });
 store.swarm = swarms;
+swarms.turnOf = (s, row) => store.turnOf(s, row); // (a stored turn whole: its events are read when asked for)
 // GameMaster (server/gm/): one session that runs the others; its Claude Code / Codex / Grok turns reach its tools over
 // MCP at mcpUrl. secrets(): what it never passes on from another session (the providers' keys, the equipment's values)
 const gm = new GmHost({
@@ -339,7 +340,7 @@ const battle = new Battle({ file: path.join(DATA_DIR, 'battle.json'), tell: (ev)
 store.battle = battle;
 // Cr, levels, the SHOP, STREAK, STATS and the TOOL DEX: one record for every page (server/progress.js; its
 // arithmetic is web/js/progress-core.js). Saved in DATA_DIR/progress.json
-const progress = new Progress({ file: path.join(DATA_DIR, 'progress.json'), tell: (ev) => store.tell(ev), findTurn: (id) => store.findTurn(id), saveSession: (s) => store.save(s, true) });
+const progress = new Progress({ file: path.join(DATA_DIR, 'progress.json'), tell: (ev) => store.tell(ev), findTurn: (id) => store.findTurn(id), saveSession: (s, rec) => store.turnChanged(s, rec, ['result', 'clientStats']) });
 store.progress = progress;
 // the idle ARENA's Cr games, DOUBLE UP and HOLD'EM (server/casino.js): the tables are kept in progress.json
 const casino = new Casino(progress);
@@ -715,7 +716,10 @@ async function route(req, res, url) {
   // of its paths matched
   const pr = await pageRoute(req, res, url, p, m, deps);
   if (pr !== NEXT) return pr;
-  if (p === '/api/sessions' && m === 'GET') return sendJson(res, 200, { sessions: store.list(), groups: store.groups.list() });
+  if (p === '/api/sessions' && m === 'GET') {
+    await store.savedAll(); // (turn ends on their way to disk: answered once they are there)
+    return sendJson(res, 200, { sessions: store.list(), groups: store.groups.list() });
+  }
   if (p === '/api/sessions' && m === 'POST') {
     const body = await readJson(req, 64 * 1024);
     const s = wrap(() => store.create({ title: body.title, workspace: body.workspace, modelRef: body.modelRef, effort: body.effort, permission: body.permission, orch: body.orch, group: body.group, groupName: body.groupName }));
