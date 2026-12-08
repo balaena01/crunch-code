@@ -475,6 +475,14 @@ export async function gmUnitChecks({ check }) {
     const view = P.noticeView([{ kind: 'timer', text: 'post the notes', by: 'user', late: 45 }, { kind: 'timer', builtin: 'morning', by: 'user' }]);
     c(/timer_add, the "crunch" MCP tool timer_list, the "crunch" MCP tool timer_remove: your timers/.test(r) && /promise it with the "crunch" MCP tool timer_add instead of waiting/.test(r) && /A schedule \(every\) only when the user asks for one/.test(r) && /check it is still needed before you act; not needed .*end without a word/.test(r), 'the rules: promise later checks with timer_add; when it wakes you, check it is still needed (else end without a word); a schedule only when the user asks');
     c(/- A timer you set \(#3 "fix login"\): "look at the CI of #3"\. Check it is still needed/.test(txt) && /- A time the user set \(TODO item t0000a1\) \(45 min after its time: Crunch Code was not running then\): "post the notes"/.test(txt) && /- The morning summary: tell the user in 3–5 lines/.test(txt) && view[0].k === 'timer' && view[0].sub === 'user' && view[0].detail === 'post the notes' && view[0].late === 45 && view[1].sub === 'morning', `a timer's notice: yours or the user's, what it is about, how late; the morning summary its own; the LOG keeps them as data (${J(view)})`);
+    // the times on its TODO (web/js/gm-clock.js): a timer's moment as a time of day, a running row's time counted up;
+    // what is not a time is shown as nothing, never "NaN:NaN" (the running rows' clock once counted up the timers' rows
+    // too: Number(undefined) → "NaN:NaN")
+    const GC = await import('../../web/js/gm-clock.js');
+    const now = new Date(2026, 11, 8, 10, 0).getTime();
+    const shown = [GC.clockOf(new Date(2026, 11, 8, 10, 41).getTime(), now), GC.clockOf(new Date(2026, 11, 9, 3, 0).getTime(), now), GC.clockOf(String(new Date(2026, 11, 8, 10, 41).getTime()), now), GC.clock(65000), GC.clock(3723000)];
+    const empty = [GC.clockOf(undefined), GC.clockOf(null), GC.clockOf(''), GC.clockOf('soon'), GC.clockOf(9e15), GC.clockOf({}), GC.clock(NaN), GC.clock(undefined), GC.clock(Date.now() - Number(undefined))];
+    c(J(shown) === J(['10:41', '12/09 03:00', '10:41', '1:05', '1:02:03']) && empty.every((x) => x === ''), `a moment today is "10:41", another day "12/09 03:00", a time run "1:05"; a missing or wrong value is nothing, never "NaN:NaN" (${J(shown)} ${J(empty)})`);
   });
 
   await part(c, 'deferred approvals (server/gm/deferred.js): kept in a file, the same call once, 10 at most, written as running before it runs', async () => {
