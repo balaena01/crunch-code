@@ -2198,7 +2198,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const sw = await newest('swarm two');
     if (sw) made.push(sw.id);
     const m1 = sw ? await meta(sw.id) : null;
-    c(sw && m1.orch.enabled && m1.orch.kind === 'swarm' && J(m1.orch.swarm) === J({ agents: 2, models: ['mock/mock-agent', 'mock/mock-agent'] }) && new RegExp(`session_send: refused \\| #${sw.seq}'s PARTY lever is on: SWARM \\(trial version\\) ×2\\. Say this turn's form: party \\{ mode: "swarm", swarm: \\{ agents: 2 \\} \\}`).test(said(t1)), `party.swarm sets the Swarm's number and AIs; a task without party is refused, naming the lever (${J(m1 && m1.orch)}) ${said(t1).slice(said(t1).indexOf('session_send'), said(t1).indexOf('session_send') + 200)}`);
+    c(sw && m1.orch.enabled && m1.orch.kind === 'swarm' && J(m1.orch.swarm) === J({ agents: 2, models: ['mock/mock-agent', 'mock/mock-agent'] }) && new RegExp(`session_send: refused \\| #${sw.seq}'s PARTY lever is on: SWARM ×2\\. Say this turn's form: party \\{ mode: "swarm", swarm: \\{ agents: 2 \\} \\}`).test(said(t1)), `party.swarm sets the Swarm's number and AIs; a task without party is refused, naming the lever (${J(m1 && m1.orch)}) ${said(t1).slice(said(t1).indexOf('session_send'), said(t1).indexOf('session_send') + 200)}`);
     await quiet();
     n = (await record(gmId)).turns.length;
     await turn(gmId, 'list [gm-list]');
@@ -2216,7 +2216,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const ev = S3.ev;
     const q = S3.p;
     const S4 = await answerDeferred(q, 'deny');
-    c(S3.t && /session_send: ok \| Deferred/.test(said(S3.t)) && ev && ev.tool === 'gm:session_send' && ev.risk === 'high' && /SWARM \(試用版\) ×2/.test(ev.target) && /^SWARM 出発/.test(ev.preview) && /目的: find why the build breaks and fix it/.test(ev.preview) && /AI: 2 体/.test(ev.preview) && /A: MOCK · MOCK AGENT（使用量 まだ読んでいない） ← リーダー/.test(ev.preview) && /B: MOCK · MOCK AGENT/.test(ev.preview) && /時間の上限: 60 分/.test(ev.preview) && /タスク数の上限: 30/.test(ev.preview) && /ターン合計の上限: 40/.test(ev.preview) && /場所: (git のブランチ|SAVE POINT)/.test(ev.preview) && Array.isArray(ev.list) && ev.list.length === 6 && ev.wrap === true && q && Array.isArray(q.list), `the SWARM departure card (deferred): the goal, each AI with its model and usage (A leads), the time limit, the limits, where; on the waiting item too (${J(ev && ev.list)})`);
+    c(S3.t && /session_send: ok \| Deferred/.test(said(S3.t)) && ev && ev.tool === 'gm:session_send' && ev.risk === 'high' && /SWARM ×2/.test(ev.target) && !/試用|trial/i.test(ev.target) && /^SWARM 出発/.test(ev.preview) && /目的: find why the build breaks and fix it/.test(ev.preview) && /AI: 2 体/.test(ev.preview) && /A: MOCK · MOCK AGENT（使用量 まだ読んでいない） ← リーダー/.test(ev.preview) && /B: MOCK · MOCK AGENT/.test(ev.preview) && /時間の上限: 60 分/.test(ev.preview) && /タスク数の上限: 30/.test(ev.preview) && /ターン合計の上限: 40/.test(ev.preview) && /場所: (git のブランチ|SAVE POINT)/.test(ev.preview) && Array.isArray(ev.list) && ev.list.length === 6 && ev.wrap === true && q && Array.isArray(q.list), `the SWARM departure card (deferred): the goal, each AI with its model and usage (A leads), the time limit, the limits, where; on the waiting item too (${J(ev && ev.list)})`);
     c(sw && (await record(sw.id)).turns.length === 0 && S4.st && S4.st.state === 'refused', 'refused on the card: nothing starts');
     // 4. the queue keeps the form it was sent with: a task without party (the lever off) waits behind a running turn;
     //    the user turns the lever on meanwhile; it still starts as a normal turn
@@ -2355,7 +2355,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       const W2 = await answerDeferred(W.p, 'deny');
       const k2 = await newKid('swarm kid');
       const r2 = k2 ? await record(k2.id) : null;
-      c(ev2 && ev2.risk === 'high' && /SWARM \(試用版\)/.test(ev2.target || '') && /SWARM（試用版）/.test(ev2.note || '') && W2.st && W2.st.state === 'refused' && r2 && r2.turns.length === 0 && !r2.session.orch.enabled, `SWARM is deferred every time (a trial version); refused, no turn and the lever stays off (${J(ev2 && ev2.target)})`);
+      c(ev2 && ev2.risk === 'high' && /SWARM/.test(ev2.target || '') && /^SWARM: /.test(ev2.note || '') && !/試用|trial/i.test(`${ev2.target || ''} ${ev2.note || ''}`) && W2.st && W2.st.state === 'refused' && r2 && r2.turns.length === 0 && !r2.session.orch.enabled, `SWARM is deferred every time; refused, no turn and the lever stays off (${J(ev2 && ev2.target)})`);
 
       // 4. refused before anything: MANUAL with a workflow, an unknown workflow, an unknown mode
       const n3 = (await record(gmId)).turns.length;

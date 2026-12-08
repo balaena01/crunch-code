@@ -24,8 +24,6 @@ export const AUTHORITIES = [
 export const authOf = (id) => AUTHORITIES.find((a) => a.id === Number(id)) || AUTHORITIES[1];
 // the lever's fifth notch: the Swarm (no planner; the agents organise themselves on a board, server/swarm/)
 export const SWARM = { id: 4, roman: '🐝', name: 'SWARM', color: '#ffd84f', icon: '🐝' };
-// the Swarm is still a preview: every place that picks it says so (orch.swarm.trial)
-export const trialBadge = () => el('em', 'om-trial', t('orch.swarm.trial'));
 // a lever position (1–3: the RAID's authority, 4: the Swarm) → what it shows
 export const levelInfo = (lv) => (Number(lv) === SWARM.id ? SWARM : authOf(lv));
 export const authHelp = (id) => (Number(id) === SWARM.id ? t('orch.swarm.help') : id ? t(`orch.auth.${id}.help`) : t('orch.auth.off.help'));
@@ -85,8 +83,7 @@ export function orchChip(btn, session, config, level = null) {
   if (!btn.querySelector('.lever-knob')) btn.innerHTML = '<span class="lever-track" aria-hidden="true"><i class="lever-knob"></i></span><span class="dial-text"><small>PARTY</small><b></b></span>';
   btn.querySelector('.lever-knob').style.setProperty('--lv', String(lv));
   btn.querySelector('.dial-text b').textContent = lv ? info.roman : 'OFF';
-  // (the Swarm: "SWARM (preview)")
-  const name = lv === SWARM.id ? `${info.name} (${t('orch.swarm.trial')})` : `${info.roman} ${info.name}`;
+  const name = `${info.roman} ${info.name}`;
   btn.setAttribute('aria-label', `PARTY: ${lv ? name : 'OFF'}`);
   if (lv) btn.style.setProperty('--a', toVar(info.color));
   else btn.style.removeProperty('--a');
@@ -198,7 +195,6 @@ export class OrchMenu {
       row.querySelector('.pm-icon').textContent = r.icon;
       row.querySelector('b').textContent = r.label;
       if (r.id && r.id === def) row.querySelector('b').appendChild(el('em', 'om-def', t('orch.menu.default')));
-      if (r.id === SWARM.id) row.querySelector('b').appendChild(trialBadge());
       row.querySelector('small').textContent = authHelp(r.id);
       row.addEventListener('click', () => {
         // the Swarm's row stays open on a second press: its settings are under it
@@ -270,10 +266,6 @@ export function orchSegment(current, onPick) {
     b.type = 'button';
     b.style.setProperty('--a', toVar(r.color));
     b.title = authHelp(r.id);
-    if (r.id === SWARM.id) {
-      b.appendChild(trialBadge());
-      b.title = `${t('orch.swarm.trial')} · ${b.title}`;
-    }
     b.addEventListener('click', () => onPick(r.id));
     w.appendChild(b);
   }

@@ -84,7 +84,6 @@ change it here and in the guide.
 | 時間の上限 | Time limit | GUILD → SETTINGS |
 | 1ターンのステップ | Steps per turn | GUILD → SETTINGS |
 | 記録のみ / 強制（カーネル） | Record only / Enforced | `kernelMode` shadow / enforced |
-| 試用版（Swarm） | PREVIEW | the badge; "a preview" in prose |
 | 試用（新しい連携ハーネス） | trial | the badge on trial agents |
 | 書き戻す / 書き戻す前に戻す | write back / Undo the write-back | SAVE POINT |
 | SAVE POINT の確認 / 除いて始める | SAVE POINT check / Leave out and start | |
@@ -317,5 +316,5 @@ change it here and in the guide.
 - 行の確定 → "lines you type".
 - 自前のループ → "Own loop".
 - 見立て → "reading".
-- Swarm is "Swarm (preview)", as the app's PREVIEW badge says. "trial" is only for the 11 agents on trial (ACP).
+- Swarm is just "Swarm" (it has no badge any more). "trial" is only for the 11 agents on trial (ACP).
   The agents badge in README ends with "+11 trial".

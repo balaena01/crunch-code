@@ -289,7 +289,7 @@
         <p class="sec-k"><span>05</span> VERIFIED KERNEL</p>
         <h2 data-i18n="kernel.h">Rules proved, not promised.</h2>
         <p data-i18n="kernel.p1">Under the raid sits a small kernel written and proved in Lean 4. It never decides who does what. It takes each operation on a task (claim, start, finish, take a file …) one at a time, and refuses the ones that break a rule.</p>
-        <p data-i18n="kernel.p2">Swarm (a trial version) has no planner: several AIs post tasks on one board, take them and finish them. The kernel checks every one of those operations, and Swarm does not start without it.</p>
+        <p data-i18n="kernel.p2">Swarm has no planner: several AIs post tasks on one board, take them and finish them. The kernel checks every one of those operations, and Swarm does not start without it.</p>
         <ul class="props">
           <li><b>SAFETY</b><span data-i18n="kernel.s">no file is held by two tasks at once; a result from a task that was taken back is refused</span></li>
           <li><b>DEADLOCK FREE</b><span data-i18n="kernel.d">following who waits for whom never leads from a task back to the same task</span></li>
@@ -359,7 +359,7 @@
       <details><summary data-i18n="faq.q2">What do I need?</summary><p data-i18n="faq.a2">Node.js 16.17 or newer and a browser. There is no npm install: zero dependencies.</p></details>
       <details><summary data-i18n="faq.q3">Which agents and models work?</summary><p data-i18n="faq.a3">Claude Code, Codex and Grok Build through their own logins, and any OpenAI-compatible API (Ollama, OpenRouter and others). 11 more agents that speak ACP run on trial: Antigravity, OpenCode, Kilo Code, Mistral Vibe, GitHub Copilot, Command Code, Cline, Goose, Kimi Code, oh-my-pi and Qwen Code. Only Antigravity has been tried with its real CLI so far. Gemini CLI works with an API key (since June 2026 a personal Google account sign-in no longer works).</p></details>
       <details><summary data-i18n="faq.q4">Does my code leave my machine?</summary><p data-i18n="faq.a4">Only to the AI you choose. The server listens on localhost; phone access goes through your own Tailscale. API keys are write-only.</p></details>
-      <details><summary data-i18n="faq.q5">Do I need Lean for the kernel?</summary><p data-i18n="faq.a5">No. Prebuilt kernels come from GitHub Releases and are checked by hash before they run. Without a kernel, everything except Swarm (a trial version) still works.</p></details>
+      <details><summary data-i18n="faq.q5">Do I need Lean for the kernel?</summary><p data-i18n="faq.a5">No. Prebuilt kernels come from GitHub Releases and are checked by hash before they run. Without a kernel, everything except Swarm still works.</p></details>
       <details><summary data-i18n="faq.q7">Can I forbid some actions outright?</summary><p data-i18n="faq.a7">Yes. List them in .crunch-code/prohibitions.json in your repository, as a command form (git add -A) or a path form (docs/internal/**). A matching action stops even in full access, and a warning screen asks you what to do. If your repository has a CLAUDE.md or AGENTS.md, the first prompt of a new session offers prohibitions taken from them.</p></details>
       <details><summary data-i18n="faq.q6">Is it loud?</summary><p data-i18n="faq.a6">Crunchy, and only if you want: sound is a switch, like on this page.</p></details>
     </section>

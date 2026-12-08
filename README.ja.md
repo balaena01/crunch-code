@@ -219,7 +219,7 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 - **[キャラ作り](docs/guide/sessions.md#キャラ作りguild--characters)**: カットインと ARENA のヒーローに出るキャラを、AI（Codex・Grok Build・Antigravity・Gemini CLI）に描かせて足す。
 - **[LOG に出る画像](docs/guide/sessions.md#log-に出る画像)**: AI が作った画像と読んだ画像を、LOG に小さく出す。クリックで大きく表示する。
 - **[カーネル](docs/guide/party.md#カーネル-タスクと資源の規則を-lean-で証明したプログラム)**: タスクと資源の規則を Lean で書いて証明したプログラム。RAID と Swarm の操作を 1 つずつ確かめる。
-- **[Swarm（試用版）](docs/guide/party.md#swarm)**: 計画役を置かず、複数の AI がタスクを出す・取る・終える。すべての操作をカーネルが確かめる。動き・画面・設定は、これから変わることがある。
+- **[Swarm](docs/guide/party.md#swarm)**: 計画役を置かず、複数の AI がタスクを出す・取る・終える。すべての操作をカーネルが確かめる。
 - **[CrunchServer](docs/guide/crunch-server.md)**: 自律型エージェント連携。自分のマシンを持つ自律型エージェントを、モデルの 1 つにする。エージェントは Tailscale を通って（LAN とインターネットには開かない）自分のトークンで頼みを取りに来る。ツールは、ふつうのモデルと同じ許可のつまみ・BOSS・禁則事項のとおりに動く。HTTP API と MCP。
 - **[CRUNCH](docs/guide/sessions.md#会話が長くなったとき-crunch)**: 自前のループの AI で、会話がモデルの上限に近づくと、古いターンを要約 1 つにまとめる。ターンはそのまま続く。`/compact` で、すぐにまとめることもできる。連携ハーネスが自分で圧縮したときも、LOG に同じ 1 行が出る。
 - **[LOG の数式](docs/guide/sessions.md#log-の数式)**: 返答の LaTeX（`$$ … $$`・`$ … $`）を、LOG に数式で出す。PC でもスマホでも、ブラウザが描く。`$5` や `$HOME` は文字のまま出る。

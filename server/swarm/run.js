@@ -224,9 +224,10 @@ export class Swarm {
     this.procs = new Set(); // Claude Code processes that still run after their answer (background work; agent.live)
     this.leader = null; // the agent that moves first, alone (the first one whose usage is not used up)
     this.near = () => null; // agent → its usage near the limit ({ pct }) or null (D-4)
-    // STOP (the session's abort): every agent turn is aborted; nothing is merged into the folder
-    this.onSessionAbort = () => this.stop();
-    if (run.ac.signal.aborted) this.stop();
+    // STOP (the session's abort): every agent turn is aborted; nothing is merged into the folder. A restart's handover
+    // aborts the turn too (sessions.js abort(id, 'restart')): then the Swarm is suspended, not stopped (suspend)
+    this.onSessionAbort = () => (run.abortReason === 'restart' ? this.suspend() : this.stop());
+    if (run.ac.signal.aborted) this.onSessionAbort();
     else run.ac.signal.addEventListener('abort', this.onSessionAbort, { once: true });
   }
 
@@ -236,7 +237,7 @@ export class Swarm {
   }
 
   stop() {
-    if (this.over) return false;
+    if (this.over || this.suspended) return false;
     this.stopped = true;
     this.ac.abort();
     this.stopAc.abort();
@@ -245,7 +246,31 @@ export class Swarm {
     return true;
   }
 
+  // the server restarts (restart.js handover → sessions.js abort(id, 'restart')): the Swarm stops in this process
+  // without ending, so the new server can continue it. Called while the handover answers, before the new server reads
+  // anything: the record is saved once more as it is now ('running', with the kernel log's count so far), then this
+  // process writes no record and no kernel log line again. Nothing is merged, written back or dropped: the shared
+  // branch, the SAVE POINT and kernel.jsonl stay. The new server's start marks the run interrupted and removes its
+  // worktrees (files.js recoverSwarms, savepoint.js recoverSavePoints). The agents' turns end (their processes with
+  // them) and the background commands stop. A Swarm already writing its end ('finishing') stays that way.
+  suspend() {
+    if (this.suspended || (this.over && !this.ending)) return false;
+    if (this.ready && this.journal && !this.finalizing && !this.over) this.saveRecord('running');
+    this.suspended = true;
+    if (this.gate) this.gate.onRecord = null;
+    this.cleanupListeners();
+    this.ac.abort();
+    this.stopAc.abort();
+    this.verifierAc?.abort();
+    this.host.tokens.revoke(this);
+    this.bg.stopAll('restart').catch(() => {});
+    this.endNow('suspended');
+    this.schedule();
+    return true;
+  }
+
   saveRecord(status) {
+    if (this.suspended) return false;
     try {
       writeSwarmRecord(this.id, {
         id: this.id, status, goal: this.goal, sessionId: this.sessionId, turnId: this.turn.turnId,
@@ -278,10 +303,17 @@ export class Swarm {
     this.emit({ type: 'turn.start' });
     const why = await this.prepare();
     if (why) return why.cancelled ? this.cancelStart() : this.failStart(why);
+    // a restart came before anything was made: nothing to keep, nothing to make (a new SAVE POINT whose snapshot was
+    // never recorded goes; a continued Swarm's stays as it was, still interrupted)
+    if (this.suspended) {
+      this.gate?.close();
+      if (this.sp && !this.resume) this.dropSavePoint();
+      return;
+    }
     let status = 'failed';
     try {
       this.gate.k.child.once('exit', () => {
-        if (this.stopped || this.over) return;
+        if (this.stopped || this.over || this.suspended) return;
         this.kernelLost = true;
         this.ac.abort();
         this.verifierAc?.abort();
@@ -1086,6 +1118,8 @@ export class Swarm {
 
   // a task finished ok: commit the files it held, put that commit on the shared branch, tell the kernel
   async mergeTask(agent, task, paths) {
+    // (suspended for a restart: the shared branch stays as the record has it)
+    if (this.suspended) return { ok: false, note: 'the server is restarting' };
     const title = this.tasks.get(task)?.title || 'task';
     const c = await this.place.commitTask(agent.id, paths, `t${task}: ${title}`);
     if (!c.ok) {
@@ -1772,6 +1806,8 @@ export class Swarm {
   }
 
   async end(status) {
+    // a restart suspended it (suspend): no merge, no write-back, no drop, no record (also when it comes part-way)
+    if (this.suspended) return this.endSuspended();
     this.ending = true;
     // STOP or the time limit: the agents' turns end first (aborted), so nothing writes during the merge. A Claude
     // Code process that still runs for its background work ends the same way (its background work with it)
@@ -1784,6 +1820,7 @@ export class Swarm {
     // background commands (servers) stop before the merge: nothing writes while the result goes into the folder
     await this.bg.stopAll(this.stopped ? 'stop' : 'end').catch(() => {});
     await this.chain;
+    if (this.suspended) return this.endSuspended();
     let tasks = [];
     try {
       tasks = await this.boardTasks();
@@ -1805,6 +1842,7 @@ export class Swarm {
       this.verification = await this.verifyGoal();
       if (this.verification.status !== 'unchecked') status = this.verification.status;
     }
+    if (this.suspended) return this.endSuspended();
     // the check's last run goes with the result (the report, the LOG, GameMaster): a failing one is said at the top
     const lastCheck = this.lastCheck();
     if (lastCheck) this.verification = { ...(this.verification || { status: 'unchecked', reason: 'not-run', results: [] }), check: lastCheck };
@@ -1827,7 +1865,8 @@ export class Swarm {
       if (this.place) {
         const keepAgents = this.mergeFails.map((f) => f.agent);
         if (['done', 'met', 'partial', 'left', 'limit'].includes(status)) merge = await this.place.finish({ merge: true, ask: (changed) => this.askMerge(changed), message: this.commitMessage(), keepAgents });
-        else merge = await this.place.drop();
+        // (a restart that came while the end was being written: nothing is dropped; the new server's start takes it)
+        else if (!this.suspended) merge = await this.place.drop();
       }
     } catch (err) {
       merge = { status: 'failed', note: short((err && err.message) || err, 200) };
@@ -1873,6 +1912,20 @@ export class Swarm {
     }
     if (status === 'failed' || status === 'kernel-down') this.emit({ type: 'error', message: msg(this.uiLang, 'swarm.report.crashed', { message: (this.errors[this.errors.length - 1] || {}).message || status }) });
     this.finishTurn(this.report(status, merge, reported), status, { merge, tally });
+  }
+
+  // the end of a suspended Swarm (suspend): its turns end (their processes with them) and its background commands
+  // stop; its kernel closes. Nothing else: the shared branch, the SAVE POINT, kernel.jsonl and run.json stay as the
+  // new server will find them
+  async endSuspended() {
+    this.ending = true;
+    this.over = true;
+    this.ac.abort();
+    if (this.turns.size || this.procs.size) await Promise.race([Promise.allSettled([...this.turns, ...this.procs]), sleep(STOP_WAIT)]);
+    await this.bg.stopAll('restart').catch(() => {});
+    for (const a of this.agents.values()) if (a.state === 'working') a.state = 'idle';
+    if (this.gate) this.gate.close();
+    this.turn.swarm = this.turnRecord('interrupted', { status: 'none' }, null);
   }
 
   // the merge commit: the leader's title, or the goal's first line that says something (check.js goalTitle)

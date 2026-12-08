@@ -82,7 +82,7 @@ GameMaster can send a PARTY turn (a RAID or a Swarm) to another session. How a P
 | `draft` (the default to use) | Ⅱ DRAFT | The session's AI writes the plan; it starts after you check the team in PARTY SELECT | As "Act" |
 | `auto` | Ⅰ AUTO | After the plan and the assignment, it starts at once, with no check | Asked every time |
 | `manual` | Ⅲ MANUAL | PARTY SELECT starts empty; you pick the tasks and the models | As "Act" |
-| `swarm` | SWARM (trial version) | Several AIs share the work with no planner | Asked every time |
+| `swarm` | SWARM | Several AIs share the work with no planner | Asked every time |
 | `off` | none | A normal turn (the lever goes off) | As "Act" |
 
 - **Workflows**: with a `workflows_list` id in `workflow`, the workflow's phases and tasks are the plan instead of the AI's (the same as "📜 Workflow" in the PARTY menu). Only with `draft` and `auto`. With `manual` or `swarm` it is refused (with `manual`, you can pick a workflow in PARTY SELECT).
@@ -95,7 +95,7 @@ GameMaster can send a PARTY turn (a RAID or a Swarm) to another session. How a P
 - **A queued instruction runs in the form it was sent with**: an instruction sent to a session whose turn is running (without `party`, a normal turn) waits in the queue and starts as a normal turn even if you turned the lever on meanwhile (the queued item keeps the form). An instruction with `party` is still refused while a turn runs.
 - `session_create` also takes `party`. It only sets the lever when the session is made, and starts nothing (with AUTO or SWARM too, the question comes when an instruction is sent).
 - A PARTY turn's instruction does not get the "write a report" text that normal turns get (a RAID writes its own report). A workflow task's `{{objective}}` gets the instruction as sent.
-- **A Swarm's number and AIs** (`party.swarm`): `{ agents: 2–5, models: [A's model, B's model, …] }`. A is the leader (works alone first and makes the tasks). A missing one is the session's model. With no number, GUILD → SETTINGS's number. Only Claude Code, Codex, Grok Build, an API model (the built-in loop) and the mock can be a Swarm's AI; Gemini CLI and the trial ACP agents are refused until the Swarm leaves its trial (before anything is asked, with the reason).
+- **A Swarm's number and AIs** (`party.swarm`): `{ agents: 2–5, models: [A's model, B's model, …] }`. A is the leader (works alone first and makes the tasks). A missing one is the session's model. With no number, GUILD → SETTINGS's number. Only Claude Code, Codex, Grok Build, an API model (the built-in loop) and the mock can be a Swarm's AI; Gemini CLI and the trial ACP agents are refused, as they are not supported in a Swarm yet (before anything is asked, with the reason).
 - **The SWARM departure card**: asks every time before starting a Swarm. It has no ALWAYS or ALL.
   - It shows the goal, the AIs and their models, usage, the leader, limits on time, tasks and total turns, and where (a git branch or SAVE POINT).
   - The card uses the language that started the GameMaster turn. Cards for other sessions and the BOSS QUEUE show the AIs, all three limits and where.
@@ -104,7 +104,7 @@ GameMaster can send a PARTY turn (a RAID or a Swarm) to another session. How a P
   - The forms: a normal turn (one place, few files, going on in talk), several normal sessions (2–4 jobs that do not depend on each other and touch different files), a RAID in DRAFT (it can be split before it starts; a fixed procedure; review and merge wanted), a Swarm (a clear goal, but how to split it is not known before it starts; the work grows as it goes).
   - When you did not say the form, GameMaster picks a normal turn, several sessions or a RAID in DRAFT itself (in doubt, a normal turn or DRAFT: PARTY SELECT checks a DRAFT, so a wrong pick runs nothing). AUTO and Swarm only when you asked for them, or picked them on its choice card; both are asked again before they start.
   - A Swarm has 3 AIs as a rule; 2 when the goal is in one or two places, or every AI that could be picked is at 70 % or more; 4–5 when there are four or more separate places and every AI picked is under 50 %. The leader gets the strongest model. Never an AI at 90 % or more. Mix two or more companies' AIs when it can. An API model only when you said to use one.
-  - Use `workflow` when a workflow fits. Say that Swarm is a trial version.
+  - Use `workflow` when a workflow fits.
 - **TODO**: while the Swarm's departure card waits, the TODO's "Needs action" shows "SWARM departure check" ("PARTY AUTO departure check" for AUTO). A session waiting in PARTY SELECT shows as "PARTY SELECT · a plan of N tasks (pick the team)" (see "TODO" below).
 
 ### Watching a PARTY
