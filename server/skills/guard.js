@@ -36,7 +36,7 @@
 import path from 'node:path';
 import { DATA_DIR } from '../settings.js';
 import { SKILLS_DIR, LINKS_ROOT } from './index.js';
-import { commandWrites, placeWord, codeWrites } from '../prohibit-match.js';
+import { commandWrites, commandWritesFromParsed, placeWord, codeWrites, PS_LOOK } from '../prohibit-match.js';
 
 export { codeWrites };
 
@@ -64,13 +64,33 @@ const namesHome = (text) => {
   return new RegExp(`${esc(NAME)}/(skills|skill-links)${ENDS}`).test(low.toLowerCase());
 };
 // the text names the data folder itself (its full path, or its name as a folder: cd ~/.crunch-code && mkdir -p
-// skills/z, C=~/.crunch-code && rm -rf $C/skills/y): the command is read too, and what it writes is placed
+// skills/z, C=~/.crunch-code && rm -rf $C/skills/y): the command is read too, and what it writes is placed.
+// A command that only names non-skill exception folders (scratch/, worktrees/, gamemaster/, partners/) with no ".."
+// anywhere cannot reach skills/ from them, so it is skipped here.
+const DATA_EXCEPT = new Set(['scratch', 'worktrees', 'gamemaster', 'partners']);
+const HAS_DOTDOT = /(?:^|[\\/"'\s;|&(,=])\.\.(?=$|[\\/"'\s;|&),*?`$}])/;
+const HAS_SKILL_WORD = /(?:^|[\\/"'\s;|&(,=])(skills|skill-links)(?=$|[\\/"'\s;|&),*?`$}])/i;
 const namesData = (text) => {
   const t = String(text || '').replace(/\\/g, '/');
   const low = WIN ? t.toLowerCase() : t;
   const data = norm(DATA_DIR);
-  if ([data, data.replace(/^([a-z]):/i, (_, l) => `/${l.toLowerCase()}`)].some((r) => new RegExp(`${esc(r)}${ENDS}`).test(low))) return true;
-  return new RegExp(`(^|[\\s"'=(:/~])${esc(NAME)}${ENDS}`).test(low.toLowerCase());
+  const forms = [data, data.replace(/^([a-z]):/i, (_, l) => `/${l.toLowerCase()}`)];
+  const hasFull = forms.some((r) => new RegExp(`${esc(r)}${ENDS}`).test(low));
+  const hasName = new RegExp(`(^|[\\s"'=(:/~])${esc(NAME)}${ENDS}`).test(low.toLowerCase());
+  if (!hasFull && !hasName) return false;
+  if (HAS_DOTDOT.test(t)) return true;
+  // check every mention of the data folder name: if every one goes straight into a non-skill exception folder, skip
+  const lowAll = t.toLowerCase();
+  const re = new RegExp(`(^|[\\s"'=(:/~])${esc(NAME)}(?=$|[/"'\\s;|&),*?\`$}])`, 'g');
+  let saw = false;
+  let m;
+  while ((m = re.exec(lowAll))) {
+    saw = true;
+    const after = lowAll.slice(m.index + m[0].length);
+    const sub = /^\/([a-z0-9_-]+)(?=$|[/"'\s;|&),*?`$}])/.exec(after);
+    if (!sub || !DATA_EXCEPT.has(sub[1])) return true;
+  }
+  return !saw;
 };
 
 // a path written in full with a folder before the data folder's name (C:/work/repo/.crunch-code/…, Git Bash's
@@ -164,7 +184,9 @@ export function skillsHomeWrite(op) {
   let w;
   try {
     // (op.vars: the folders Crunch Code gave the session's commands, CRUNCH_SCRATCH: read as their values)
-    w = commandWrites(op.command, op.dialect || 'both', op.cwd || null, { followVars: true, vars: op.vars });
+    w = op.parsed
+      ? commandWritesFromParsed(op.parsed, op.cwd || null)
+      : commandWrites(op.command, op.dialect || 'both', op.cwd || null, { followVars: true, vars: op.vars });
   } catch {
     return names ? { paths: [SKILLS_DIR] } : null; // a command we could not read that names the folder: asked
   }
@@ -179,8 +201,8 @@ export function skillsHomeWrite(op) {
   return why ? { paths: [SKILLS_DIR], why } : null;
 }
 
-// the variables a text uses: $S, ${S}, %S% (not PowerShell's $null, $true, $false)
-const NOT_VARS = new Set(['null', 'true', 'false']);
+// the variables a text uses: $S, ${S}, %S% (not PowerShell's automatic/constant variables)
+const NOT_VARS = new Set(['null', 'true', 'false', 'lastexitcode', 'erroractionpreference', 'psversiontable', 'psscriptroot', 'pid', 'matches', 'args', 'input', 'pscmdlet', 'iswindows', 'islinux', 'ismacos']);
 const varsIn = (text) => [...String(text || '').matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%/g)].map((m) => m[1] || m[2]).filter((n) => !NOT_VARS.has(n.toLowerCase()));
 
 // a variable's value that is sure when the command runs: given here once, in the line's own shell and not after
@@ -234,70 +256,138 @@ function valuePlaces(x, w) {
   }
   return forms.filter((f) => !/[$%`\u0000]/.test(f)).map((f) => placeWord(f, x.cwd || null)).filter(Boolean);
 }
-// a PowerShell command (Claude Code's PowerShell tool is read like sh): $s alone prints its value and $_ -match … is a
-// test; a variable runs as a program only after &, . or iex
-const PS_LOOK = /\$[A-Za-z_]\w*\s+=\s|\b(Get|Set|New|Remove|Select|Where|ForEach|Test|Join|Split|Out|Write|Invoke|Copy|Move|Resolve|Measure|Sort|Format|Rename)-[A-Z][A-Za-z]+\b|\$_\b|\$PSItem\b|\$env:|-ErrorAction\b|@\(/;
+// Does every home-like path token inside an assignment source resolve outside the home skills folders?
+// (e.g. PowerShell `$F = @('scripts/a.mjs', '.crunch-code/skills/x/SKILL.md')` in a repo without $HOME / ~ / ..)
+function srcElsewhere(src, ctx) {
+  if (homeBase(src) || ctx.homeBase || HAS_DOTDOT.test(src)) return false;
+  const tokens = String(src || '').split(/[\s'"`,;()[\]{}|&<>=]+/).filter(Boolean);
+  const refs = tokens.filter((t) => namesHome(t));
+  if (!refs.length) return false;
+  return refs.every((t) => {
+    if (!plain(t)) return false;
+    if (deepAbsolute(t)) {
+      const a = placeWord(t, null);
+      return !!a && !insideHome(a);
+    }
+    if (isAbs(t) || !ctx.cwds.length || ctx.cwds.some((c) => !c)) return false;
+    return ctx.cwds.every((c) => {
+      const a = placeWord(t, c);
+      return !!a && !insideHome(a);
+    });
+  });
+}
+
+// a PowerShell command: $s alone prints its value and $_ -match … is a test; only &, . or iex run it
 const callsVar = (command, n) => new RegExp(`(^|[\\s;|&({])(&|\\.|iex|Invoke-Expression)\\s+["']?\\$\\{?${n}\\b`, 'i').test(command);
-// what a command writes that its text alone does not place (commandWrites): does it reach the folder?
-// named: the command names the home folders (namedLeft). Only then does a value decided when it runs count: a
-// variable this command does not give a value, a command's output ("$(…)") whose commands are not known, a path in a
-// folder cd can't tell
+const PIPE_VARS = new Set(['_', 'psitem']);
+const READS_FILE = /(^|[\s|;&(])(cat|head|tail|type|gc|get-content|less|more|tac|sed|awk|jq|sort|uniq|cut|grep|rg|findstr|select-string|xargs)\b|</i;
+
+// Statement-level taint tracking for unplaced writes (commandWrites):
+// only variables, pipes, block calls, or command substitutions tainted by the home skills folders
+// trigger an unplaced write warning. Unrelated environment variables ($OLDPWD, $SCRATCH, etc.)
+// are not tainted merely because a home skill script was named earlier on the line.
 function unplaced(w, named, ctx) {
-  const given = new Set();
-  const home = new Set();
-  const cut = new Set(); // given a value that names a folder of that name: ${S#…} can cut the home folder out of it
-  const values = new Map(); // each variable's values given here (null: not one plain word)
+  const given = new Set(); // lowercased variable names assigned anywhere in the command
+  const home = new Set(); // lowercased variable names tainted by home skills
+  const dataVars = new Set(); // lowercased variable names tainted by DATA_DIR itself
+  const cut = new Set(); // lowercased variable names whose assignment mentioned a skills folder (for ${S#...})
+  const values = new Map(); // lowercased name -> [value | null]
   for (const a of w.assigns || []) {
     a.names.forEach((n, k) => {
-      given.add(n);
+      const low = n.toLowerCase();
+      given.add(low);
       const v = (a.vals || [])[k] || null;
-      values.set(n, [...(values.get(n) || []), v && a.block ? { ...v, block: true } : v]);
-      if (!namesHome(a.src)) return;
-      cut.add(n);
-      if (!valueElsewhere(v, ctx)) home.add(n);
+      values.set(low, [...(values.get(low) || []), v && a.block ? { ...v, block: true } : v]);
+      if (namesHome(a.src)) {
+        cut.add(low);
+        if (!valueElsewhere(v, ctx) && !srcElsewhere(a.src, ctx)) home.add(low);
+      } else if (namesData(a.src)) {
+        dataVars.add(low);
+        if (HAS_SKILL_WORD.test(a.src)) home.add(low);
+      }
     });
   }
-  const unknown = (n) => named && !given.has(n);
-  const carved = (text) => [...String(text || '').matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)[#%/]/g)].some((m) => cut.has(m[1]));
-  // a word that names the folder, or uses a variable given it here — or one this command does not give a value
-  const holdsHome = (text) => namesHome(text) || carved(text) || varsIn(text).some((n) => home.has(n) || unknown(n));
-  // a command's output ("$(dirname "$S")/out"): when the command names the home folders, and what runs inside names
-  // them, uses such a variable, or reads a file whose text is not known here ("$(cat /tmp/list)"); not
-  // "$(mktemp -d)", "$(whoami)"
-  const READS_FILE = /(^|[\s|;&(])(cat|head|tail|type|gc|get-content|less|more|tac|sed|awk|jq|sort|uniq|cut|grep|rg|findstr|select-string|xargs)\b|</i;
-  const subHome = (x) => named && (!(x.subs || []).length || x.subs.some((t) => holdsHome(t) || READS_FILE.test(t)));
-  // (a word whose variables have sure values here is placed: skillsHomeWrite took it when it lands in the folders;
-  // anywhere else it writes elsewhere, whatever its text: C=…/scratch/x && mkdir -p "$C/.crunch-code/skills")
-  const word = (w.varWords || []).find((x) => !valuePlace(x, w, ctx.command) && ((x.sub && subHome(x)) || holdsHome(x.text) || (x.cwd && insideHome(x.cwd))));
+  // Propagate taint through chained assignments (e.g. C=$DATA; c="rm -rf $C/skills/x"; foreach ($f in $S))
+  for (let round = 0; round < 4; round++) {
+    let changed = false;
+    for (const a of w.assigns || []) {
+      const used = varsIn(a.src).map((n) => n.toLowerCase());
+      const hitsHome = used.some((u) => home.has(u)) || (used.some((u) => dataVars.has(u)) && HAS_SKILL_WORD.test(a.src));
+      const hitsData = used.some((u) => dataVars.has(u));
+      for (const n of a.names) {
+        const low = n.toLowerCase();
+        if (hitsHome && !home.has(low)) {
+          home.add(low);
+          changed = true;
+        }
+        if (hitsData && !dataVars.has(low)) {
+          dataVars.add(low);
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+
+  const carved = (text) => [...String(text || '').matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)[#%/]/g)].some((m) => cut.has(m[1].toLowerCase()));
+  const holdsHome = (text) => namesHome(text) || carved(text) || varsIn(text).some((n) => {
+    const low = n.toLowerCase();
+    return home.has(low) || (dataVars.has(low) && HAS_SKILL_WORD.test(text));
+  });
+  const dataRoot = norm(DATA_DIR);
+  const pipeHoldsHome = (pipeFrom, cwd) => {
+    const list = pipeFrom || [];
+    return list.some((s) => holdsHome(s) || (namesData(s) && HAS_SKILL_WORD.test(s)) || (cwd && norm(cwd) === dataRoot && HAS_SKILL_WORD.test(s)));
+  };
+  const taintedBlockCall = (w.blockCalls || []).some((bc) => (bc.args || []).some((a) => holdsHome(a)));
+  const subHome = (x) => (x.subs || []).some((t) => holdsHome(t) || (named && READS_FILE.test(t))) || (!(x.subs || []).length && named);
+
+  const word = (w.varWords || []).find((x) => {
+    if (valuePlace(x, w, ctx.command)) return false;
+    if (holdsHome(x.text) || (x.cwd && insideHome(x.cwd))) return true;
+    if (x.sub && subHome(x)) return true;
+    const used = varsIn(x.text).map((n) => n.toLowerCase());
+    if (used.some((n) => PIPE_VARS.has(n)) && pipeHoldsHome(x.pipeFrom, x.cwd)) return true;
+    if (taintedBlockCall && (x.via || []).includes('{ }') && used.some((n) => !given.has(n))) return true;
+    return false;
+  });
   if (word) return `a word written: ${word.text}`;
-  // a program held in a variable ($c): with values given here, a file's path runs that file (not a write) and a
-  // command line is read like the command; a value not known is asked (when the command names the home folders)
+
   const progHome = (vp) => {
     const n = varsIn(vp.text)[0];
     if (!n) return false;
-    // run by a program in front (sudo $c, iex $c, bash -c '$c'), not just inside ( ) or { }
+    const low = n.toLowerCase();
     const ranBy = (vp.via || []).some((v) => !['( )', '{ }', '$( )', '` `'].includes(v));
-    if (ctx.ps && !ranBy && !callsVar(ctx.command, n)) return false;
-    if (!given.has(n)) return named;
-    const vals = values.get(n) || [];
-    // PowerShell's script block ($get = { param($f) Get-Content $f }; & $get "$s\a.log"): its commands were read here
-    // as units of their own (a write in it is judged there), so running it is not a program not known
+    if (ctx.ps && !ranBy && !vp.callOp && !callsVar(ctx.command, n)) return false;
+    if (!given.has(low)) return (vp.args || []).some((a) => holdsHome(a)) || pipeHoldsHome(vp.pipeFrom, null);
+    const vals = values.get(low) || [];
     if (vals.length && vals.every((v) => v && v.block)) return false;
-    // one word that is a program's path, even with a variable in it (A="$LOCALAPPDATA/agy/bin/agy.exe"; "$A" --version):
-    // running it is not a write; it can reach the folder only through what it is given (its arguments)
-    const oneWord = (v) => !!v && !/\s/.test(String(v.text || '').trim()) && !/\s/.test(String(v.alt || '').trim()) && !namesHome(v.text) && !namesHome(v.alt) && !carved(v.text) && !varsIn(v.text).some((m) => home.has(m));
+    const oneWord = (v) => !!v && !/\s/.test(String(v.text || '').trim()) && !/\s/.test(String(v.alt || '').trim()) && !namesHome(v.text) && !namesHome(v.alt) && !carved(v.text) && !varsIn(v.text).some((m) => home.has(m.toLowerCase()));
     if (vals.length && vals.every(oneWord)) return (vp.args || []).some((a) => holdsHome(a));
-    if (vals.some((v) => !v || !plain(v.text) || !plain(v.alt))) return true;
+    if (vals.some((v) => !v || !plain(v.text) || !plain(v.alt))) return home.has(low) || (vp.args || []).some((a) => holdsHome(a));
     return vals.some((v) => /\s/.test(v.alt.trim()) && !!skillsHomeWrite({ kind: 'command', command: [v.alt, ...(vp.args || [])].join(' '), dialect: 'posix', cwd: ctx.cwd, ...(ctx.vars ? { vars: ctx.vars } : {}) }));
   };
   const prog = (w.varProgs || []).find(progHome);
   if (prog) return `a program in a variable: ${prog.text}`;
-  if ((w.fed || []).length) return `a program xargs feeds: ${w.fed[0]}`;
-  // a relative path written after cd to a folder not known here (cd "$X" && rm -rf .crunch-code/skills/x)
-  if (named && (w.rels || []).length) return `a path after cd to a folder not known: ${w.rels[0]}`;
-  const usesHome = (text) => [...home].some((n) => new RegExp(`\\b${n}\\b`).test(text));
-  const code = (w.codes || []).find((c) => codeWrites(c.text) && (namesHome(c.text) || usesHome(c.text) || carved(c.text) || varsIn(c.text).some(unknown) || (c.cwd && insideHome(c.cwd))));
+
+  const fedHit = (w.fed || []).find((f) => {
+    const pf = typeof f === 'string' ? [] : f.pipeFrom || [];
+    const cwd = typeof f === 'string' ? null : f.cwd;
+    if (cwd && insideHome(cwd)) return true;
+    if (pf.length) return pipeHoldsHome(pf, cwd);
+    return named || (namesData(ctx.command) && HAS_SKILL_WORD.test(ctx.command));
+  });
+  if (fedHit) return `a program xargs feeds: ${typeof fedHit === 'string' ? fedHit : fedHit.prog}`;
+
+  // Relative write after an unresolved cd: block if the relative path names skills or cd target was tainted
+  const cdTainted = (w.cdTargets || []).some((c) => holdsHome(c.text) || namesData(c.text));
+  const relHit = (w.rels || []).find((r) => namesHome(r) || (HAS_SKILL_WORD.test(r) && (namesData(ctx.command) || named)) || cdTainted);
+  if (relHit) return `a path after cd to a folder not known: ${relHit}`;
+
+  const usesHome = (text) => [...home].some((n) => new RegExp(`\\b${n}\\b`, 'i').test(text));
+  const code = (w.codes || []).find((c) => codeWrites(c.text) && (namesHome(c.text) || usesHome(c.text) || carved(c.text) || (c.cwd && insideHome(c.cwd))));
   if (code) return `code that writes: ${code.text.slice(0, 80)}`;
+
   const other = (w.others || []).find((t) => namesHome(t) || usesHome(t));
   return other ? `text that can't be read: ${other.slice(0, 80)}` : null;
 }

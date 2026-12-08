@@ -617,6 +617,50 @@ async function skillsGuardChecks({ check }) {
   const psHit = psReads.filter((c) => fromRepo(c, 'posix')).map((c) => c.slice(0, 70));
   const psMissed = psWrites.filter((c) => !fromRepo(c, 'posix')).map((c) => c.slice(0, 70));
   check(!psHit.length && !psMissed.length, `PowerShell that reads through a script block in a variable passes; Set-Content, Out-File, >, Remove-Item, Copy-Item into the home skills and a block that writes its path still ask (wrongly asked: ${psHit.join(' | ') || 'none'}; missed: ${psMissed.join(' | ') || 'none'})`);
+  // 2026-12-08 (#89, #98, xargs sibling, dropUnplaced safety): Write-Host with $LASTEXITCODE next to a home skill
+  // run, & $installer / Start-Process in scratch with no skills word, and xargs in scratch with no skills word pass;
+  // real writes (xargs with skills, scratch/../skills, Get-ChildItem | Remove-Item, variable-held rm of skills) still
+  // stop, and dropUnplaced keeps builtin:skills unplaced hits so watched EDIT/FULL does not drop them
+  {
+    const sc = path.join(path.dirname(sk.SKILLS_DIR), 'scratch', '93d7cb6e575c');
+    const scF = sc.replace(/\\/g, '/');
+    const op = (command, dialect = 'both') => ({ kind: 'command', command, dialect, cwd: repoNext, vars: { CRUNCH_SCRATCH: sc } });
+    const pass08 = [
+      `node "${path.join(d, 'scripts', 'check-links.mjs')}" .; Write-Host "done $LASTEXITCODE"`,
+      `$ErrorActionPreference = 'Stop'; $scratch = $env:CRUNCH_SCRATCH; if (-not $scratch) { $scratch = '${sc}' }; $installer = Join-Path $scratch 'rustup-init.exe'; Invoke-WebRequest -Uri 'https://win.rustup.rs/x86_64' -OutFile $installer; & $installer -y`,
+      `$scratch = '${sc}'; $installer = Join-Path $scratch 'rustup-init.exe'; Start-Process -FilePath $installer -ArgumentList '-y' -Wait`,
+      `find "${scF}" -name '*.tmp' | xargs rm -f`,
+    ];
+    const stop08 = [
+      `cd "${W}" && echo skills/my-home | xargs rm -rf`,
+      `cd "${scF}" && rm -rf ../../skills/my-home`,
+      `C="${W}"; c="rm -rf $C/skills/my-home"; $c`,
+      `Get-ChildItem "${fwd}" | Remove-Item -Recurse`,
+      `S=$(ls -d "${fwd}"); rm -rf "$S"`,
+    ];
+    const false08 = pass08.filter((c) => !!skillsHomeWrite(op(c))).map((c) => c.slice(0, 70));
+    const miss08 = stop08.filter((c) => !skillsHomeWrite(op(c))).map((c) => c.slice(0, 70));
+    const unp = ap.skillsHit(op(`S=$(ls -d "${fwd}"); rm -rf "$S"`, 'posix'));
+    const kept = ap.dropUnplaced([unp].filter(Boolean));
+    check(!false08.length && !miss08.length && !!unp && unp.unplaced === true && kept.length === 1, `2026-12-08 short-term fixes: #89 Write-Host+$LASTEXITCODE, #98 & $installer / Start-Process and xargs in scratch pass; indirect skills writes still stop and survive dropUnplaced (false: ${false08.join(' | ') || 'none'}; missed: ${miss08.join(' | ') || 'none'}; kept: ${kept.length})`);
+    // 2026-12-08 mid-term: whitelist write detection + statement-level taint tracking (w089, w092, w100)
+    const passMid = [
+      `SK=${L}/abc-1/.claude/skills/probe/scripts && node $SK/replay.mjs judge --before $OLDPWD/head --after . --warnings $OLDPWD/w.json`,
+      `node chain.mjs ${L}/abc-1/.claude/skills/run-tests/scripts/gm-run.mjs | head -8`,
+      `node "${fwd}/scripts/run.mjs" --out "$UNRELATED_OUT/res"`,
+      `$R = '${sc}'; $F = @('scripts/a.mjs','${dataName}/skills/s1/SKILL.md'); foreach ($f in $F) { Copy-Item $f (Join-Path $R $f) }`,
+    ];
+    const stopMid = [
+      `S=${fwd}; T="$S/sub"; rm -rf "$T"`,
+      `S=${fwd}; node "$S/scripts/run.mjs" --out "$S/out"`,
+      `ls ${fwd} | while read f; do rm -rf "$f"; done`,
+      `Get-ChildItem ${path.dirname(fwd)} | ForEach-Object { Remove-Item -Recurse $_ }`,
+      `$w = { param($f) Set-Content $f 'x' }; & $w '${W}\\skills\\x\\a.md'`,
+    ];
+    const falseMid = passMid.filter((c) => !!skillsHomeWrite(op(c, 'posix'))).map((c) => c.slice(0, 70));
+    const missMid = stopMid.filter((c) => !skillsHomeWrite(op(c, 'posix'))).map((c) => c.slice(0, 70));
+    check(!falseMid.length && !missMid.length, `2026-12-08 mid-term: non-write script args, unrelated env vars, and repo-local PowerShell skill arrays pass; chained taint, piped read/ForEach-Object, --out to tainted var, and tainted block calls stop (false: ${falseMid.join(' | ') || 'none'}; missed: ${missMid.join(' | ') || 'none'})`);
+  }
   const viaLink =path.join(sk.LINKS_ROOT, 'abc-1', '.claude', 'skills', 'my-home', 'SKILL.md');
   const repoSkill = path.join(os.tmpdir(), 'some-repo', '.crunch-code', 'skills', 'x', 'SKILL.md');
   check(!!skillsHomeWrite({ kind: 'write', paths: [path.join(d, 'SKILL.md')] }) && !!skillsHomeWrite({ kind: 'write', paths: [viaLink] }) && !!skillsHomeWrite({ kind: 'command', command: `rm -rf ${path.join(sk.SKILLS_DIR, 'my-home').replace(/\\/g, '/')}`, dialect: 'posix', cwd: os.tmpdir() }) && !skillsHomeWrite({ kind: 'write', paths: [repoSkill] }) && !skillsHomeWrite({ kind: 'command', command: 'rm -rf .crunch-code/skills/x', dialect: 'posix', cwd: path.join(os.tmpdir(), 'some-repo') }) && !skillsHomeWrite({ kind: 'write', paths: [path.join(os.tmpdir(), 'x.txt')] }) && !skillsHomeWrite({ kind: 'read', paths: [path.join(d, 'SKILL.md')] }), 'a file write in the home skills (or through a folder of links) is one; a repository\'s .crunch-code/skills, elsewhere, or a read, is not');

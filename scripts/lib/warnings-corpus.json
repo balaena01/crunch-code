@@ -551,7 +551,6 @@
    "scratch": "<data>/scratch/59ca942c7214",
    "want": "pass",
    "from": "2026-12-03",
-   "open": true,
    "note": "git commit is text in a node -e test list, not run"
   },
   {
@@ -941,7 +940,6 @@
    "scratch": "<data>/scratch/7205157d3731",
    "want": "pass",
    "from": "2026-12-05",
-   "open": true,
    "note": "runs a skill's script; sed only prints"
   },
   {
@@ -979,7 +977,6 @@
    "scratch": "<data>/scratch/7205157d3731",
    "want": "pass",
    "from": "2026-12-05",
-   "open": true,
    "note": "reads a skill's script (its path is an argument)"
   },
   {
@@ -1081,7 +1078,6 @@
    "scratch": "<data>/scratch/7aa788e4d27b",
    "want": "pass",
    "from": "2026-12-06",
-   "open": true,
    "note": "copies the repository's own .crunch-code/skills files into a scratch copy"
   },
   {
@@ -1273,7 +1269,6 @@
    "scratch": "<data>/scratch/7aa788e4d27b",
    "want": "pass",
    "from": "2026-12-06",
-   "open": true,
    "note": "git -C $r commit in a scratch copy (a PowerShell variable, a here-string message)"
   },
   {
@@ -1490,7 +1485,6 @@
    "scratch": "<data>/scratch/c30554c30243",
    "want": "pass",
    "from": "2026-12-04",
-   "open": true,
    "note": "rg reads server/index.js; node.exe is a process name in a filter"
   },
   {
@@ -1502,7 +1496,6 @@
    "scratch": "<data>/scratch/c30554c30243",
    "want": "pass",
    "from": "2026-12-05",
-   "open": true,
    "note": "runs a skill's script (gm-run.mjs) with PowerShell variables"
   },
   {
@@ -1514,7 +1507,6 @@
    "scratch": "<data>/scratch/c30554c30243",
    "want": "pass",
    "from": "2026-12-05",
-   "open": true,
    "note": "runs a skill's script (gm-run.mjs) with PowerShell variables"
   },
   {
@@ -1652,7 +1644,6 @@
    "scratch": "<data>/scratch/d2d53e5c2f54",
    "want": "pass",
    "from": "2026-12-04",
-   "open": true,
    "note": "only sizes of the data folder (no key file read)"
   },
   {
@@ -1669,7 +1660,6 @@
    "scratch": "<data>/scratch/d2d53e5c2f54",
    "want": "pass",
    "from": "2026-12-04",
-   "open": true,
    "note": "server/index.js is a key of a data object in node -e"
   },
   {
@@ -1681,7 +1671,6 @@
    "scratch": "<data>/scratch/d2d53e5c2f54",
    "want": "pass",
    "from": "2026-12-04",
-   "open": true,
    "note": "only names in the data folder"
   },
   {
@@ -1693,7 +1682,6 @@
    "scratch": "<data>/scratch/d2d53e5c2f54",
    "want": "pass",
    "from": "2026-12-05",
-   "open": true,
    "note": "only names in the data folder"
   },
   {
@@ -1705,7 +1693,6 @@
    "scratch": "<data>/scratch/d2d53e5c2f54",
    "want": "pass",
    "from": "2026-12-06",
-   "open": true,
    "note": "only sizes of the data folder"
   },
   {
@@ -1763,7 +1750,6 @@
    "scratch": "<data>/scratch/f14de3efe65a",
    "want": "pass",
    "from": "2026-12-01",
-   "open": true,
    "note": "git add -A --dry-run changes nothing"
   },
   {
@@ -1780,6 +1766,28 @@
    "scratch": "<data>/scratch/f96978e1ef6d",
    "want": "pass",
    "from": "2026-12-02"
+  },
+  {
+   "id": "w155",
+   "check": "skills",
+   "command": "node \"<data>\\skills\\markdown-anchor-link-check\\scripts\\check-links.mjs\" .; Write-Host \"done $LASTEXITCODE\"",
+   "dialect": "both",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/890000000089",
+   "want": "pass",
+   "from": "2026-12-08",
+   "note": "runs a home skill script followed by Write-Host with $LASTEXITCODE"
+  },
+  {
+   "id": "w156",
+   "check": "skills",
+   "command": "$ErrorActionPreference = 'Stop'; $scratch = $env:CRUNCH_SCRATCH; if (-not $scratch) { $scratch = '<data>\\scratch\\93d7cb6e575c' }; $installer = Join-Path $scratch 'rustup-init.exe'; Invoke-WebRequest -Uri 'https://win.rustup.rs/x86_64' -OutFile $installer; & $installer -y --default-toolchain stable",
+   "dialect": "both",
+   "cwd": "<repo>",
+   "scratch": "<data>/scratch/93d7cb6e575c",
+   "want": "pass",
+   "from": "2026-12-08",
+   "note": "downloads and runs an installer in scratch via & $installer; never names skills"
   }
  ]
 }

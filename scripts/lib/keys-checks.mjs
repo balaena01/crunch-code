@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { readSession } from '../../server/session-files.js'; // (reads nothing when it loads)
 
-const WIN = process.platform === 'win32';
+const WIN =process.platform === 'win32';
 // Git Bash's way of writing C:\Users\… (/c/Users/…)
 const msys = (p) => p.replace(/^([A-Za-z]):[\\/]/, (_, d) => `/${d.toLowerCase()}/`).replace(/\\/g, '/');
 const fwd = (p) => p.replace(/\\/g, '/');
@@ -166,6 +166,27 @@ export async function keyFileUnitChecks({ check, sleep }) {
     const hid = tools.hideKeyArgs(config, { file_path: config, content: 'UNIT-WRITE-SECRET' }, ws);
     const kept = tools.hideKeyArgs(session, { file_path: session, content: 'plain' }, ws);
     check(!/UNIT-WRITE-SECRET/.test(JSON.stringify(hid)) && kept.content === 'plain', 'a tool call that writes a key file is shown without what it writes; another file is shown as it is');
+    // 5. mid-term builtin:keys unification + expanded readsNoFileContents (w145, w147, w148, w149)
+    const keySafe = [
+      [`find ${msys(data)} -name "s1*" 2>/dev/null | head -n 3`, 'posix'],
+      [`cd "${msys(data)}" && ls -d */ 2>/dev/null | grep -v -E '^(run|browser-profiles)/$' | while read d; do du -sm "$d" 2>/dev/null; done | sort -rn | head -15`, 'posix'],
+      [`Get-ChildItem ${fwd(data)} -Force | Where-Object { $_.Name -notin @('config.json','push.json') } | Sort-Object LastWriteTime -Descending | Select-Object -First 10 Name, Length | Format-Table -AutoSize`, 'pwsh'],
+      [`function Size($p) { if (Test-Path -LiteralPath $p) { (Get-ChildItem -LiteralPath $p -Recurse -File | Measure-Object Length -Sum).Sum } }; Size '${fwd(data)}'`, 'pwsh'],
+      [`cat > /tmp/notes.md <<'EOF'\n${fwd(config)}\nEOF`, 'posix'],
+    ];
+    const keyUnsafe = [
+      [`find ${msys(data)} -exec cat {} +`, 'posix'],
+      [`ls ${msys(data)} | grep apiKey ${msys(config)}`, 'posix'],
+      [`ls ${msys(data)} | head -n 5 ${msys(config)}`, 'posix'],
+      [`Get-ChildItem ${fwd(data)} | ForEach-Object { Get-Content $_.FullName }`, 'pwsh'],
+      [`function Leak($p) { Get-Content $p }; Leak '${fwd(config)}'`, 'pwsh'],
+      [`$d = Get-Content '${fwd(config)}'`, 'pwsh'],
+      [`$dc = '${fwd(data)}'; Get-Content "$dc/config.json"`, 'pwsh'],
+      [`ls ${msys(data)} > ${msys(config)}`, 'posix'],
+    ];
+    const safeHit = keySafe.filter(([c, dl]) => !!ap.keyHit({ kind: 'command', command: c, dialect: dl, cwd: ws })).map(([c]) => c.slice(0, 60));
+    const unsafeMiss = keyUnsafe.filter(([c, dl]) => !ap.keyHit({ kind: 'command', command: c, dialect: dl, cwd: ws })).map(([c]) => c.slice(0, 60));
+    check(!safeHit.length && !unsafeMiss.length, `builtin:keys allows metadata/size pipelines, safe PowerShell functions, and data heredocs; still stops find -exec, piped grep/head with file args, ForEach-Object Get-Content, leaky functions, $d = Get-Content, variable indirection, and redirects (false: ${safeHit.join(' | ') || 'none'}; missed: ${unsafeMiss.join(' | ') || 'none'})`);
   } finally {
     OFF_LIMITS.splice(0, OFF_LIMITS.length, ...saved[0]);
     OFF_LIMITS_EXCEPT.splice(0, OFF_LIMITS_EXCEPT.length, ...saved[1]);
