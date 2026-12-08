@@ -3437,7 +3437,10 @@ const groupMenu = new GroupMenu({
 const bar = new SessionBar($('sessions'), {
   hub,
   focused: () => focusId,
-  onSelect: (id) => focusSession(id),
+  onSelect: (id) => {
+    if (mobile.on) mobile.go(1);
+    focusSession(id);
+  },
   onNew: () => newSession(),
   onClose: (id) => closeSession(id),
   onRename: (id, title) => renameSession(id, title),

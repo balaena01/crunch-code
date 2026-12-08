@@ -1,9 +1,10 @@
 // Session group strings. Keys: see web/js/i18n.js.
 export default {
   ja: {
-    'grp.tab.expand': 'クリックで広げる',
-    'grp.tab.collapse': 'クリックでたたむ',
+    'grp.tab.openList': 'クリックでセッション一覧を開く',
+    'grp.tab.closeList': 'クリックで一覧を閉じる',
     'grp.tab.menuHint': '右クリック（スマホは長押し）でメニュー',
+    'grp.pop.more': 'グループの操作（名前変更・削除）',
     'grp.tab.working': '作業中 {n}',
     'grp.tab.blocked': '承認待ち {n}',
     'grp.tab.error': '失敗 {n}',
@@ -36,9 +37,10 @@ export default {
     'grp.sw.archivedGroup': 'グループ: {name}',
   },
   en: {
-    'grp.tab.expand': 'Click to expand',
-    'grp.tab.collapse': 'Click to collapse',
+    'grp.tab.openList': 'Click to open sessions list',
+    'grp.tab.closeList': 'Click to close list',
     'grp.tab.menuHint': 'Right-click (long-press on phone) for menu',
+    'grp.pop.more': 'Group actions (rename, delete)',
     'grp.tab.working': 'Working {n}',
     'grp.tab.blocked': 'Waiting {n}',
     'grp.tab.error': 'Failed {n}',
