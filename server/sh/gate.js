@@ -1,0 +1,473 @@
+// Guarded execution pipeline for crunch-sh:
+// inspect -> AST adapter -> Crunch Code approval/prohibition/keys/fence -> outcome.before -> crunch-sh -> outcome.after.
+// Shared by both POST /api/sh/mcp and Crunch Code's own API loop (server/agent.js).
+import path from 'node:path';
+import { keyHit, getFenceOf } from '../approvals.js';
+import { inspectToParsed, buildCommandDetails } from './adapter.js';
+import { buildPolicy, buildCommandEnv } from './policy.js';
+
+const MAX_BATCH_JOBS = 32;
+const CLIP_LIMIT = 60000;
+
+function clipText(s) {
+  const str = String(s || '');
+  return str.length > CLIP_LIMIT ? `${str.slice(0, CLIP_LIMIT)}\n… [truncated ${str.length - CLIP_LIMIT} chars]` : str;
+}
+
+export function formatRunOutput(res, timeoutMs = 60000, outcomeNote = '', aborted = false) {
+  let body = typeof res.text === 'string' && res.text.length ? res.text : '';
+  if (!body) {
+    const parts = [];
+    if (res.stdout) parts.push(res.stdout);
+    if (res.stderr) parts.push(res.stderr);
+    body = parts.join(parts.length > 1 && !parts[0].endsWith('\n') ? '\n' : '');
+  }
+  if (!body) body = '(no output)';
+  const spillPath = res.spilled_path || res.spill_path || null;
+  if (spillPath && !body.includes(spillPath)) {
+    body += `\n… [output spilled to ${spillPath}]`;
+  }
+  let killed = '';
+  if (aborted || res.cancelled) killed = 'aborted';
+  else if (res.timed_out) killed = `killed after ${timeoutMs} ms`;
+  if (killed) body += `\n… ${killed}`;
+  body = clipText(body);
+  const code = res.exit_code == null ? (res.timed_out ? 124 : aborted ? 130 : 1) : res.exit_code;
+  const output = `${body}\n[exit ${code}]${outcomeNote || ''}`;
+  const ok = code === 0 && !res.timed_out && !aborted && !res.cancelled;
+  const summary = killed || `exit ${code}`;
+  return { ok, output, summary, exit_code: code, spill_path: spillPath };
+}
+
+function resolveWriteFence(ctx) {
+  if (Array.isArray(ctx.writeFence) && ctx.writeFence.length) return ctx.writeFence;
+  if (ctx.scope) {
+    const f = getFenceOf(ctx.scope);
+    if (f && Array.isArray(f.dirs) && f.dirs.length) return f.dirs;
+  }
+  return null;
+}
+
+function resolveCwd(workspace, sub) {
+  const base = path.resolve(String(workspace || '.'));
+  if (!sub) return base;
+  return path.resolve(base, String(sub));
+}
+
+async function safeInspect(client, cmd, cwd, env, signal) {
+  try {
+    return await client.inspect(cmd, { cwd, env, signal });
+  } catch {
+    return null;
+  }
+}
+
+export async function runGuarded(ctx, args = {}) {
+  const cmd = String(args.cmd ?? args.command ?? '').trim();
+  if (!cmd) return { ok: false, output: 'error: empty command', summary: 'empty command' };
+  const cwd = resolveCwd(ctx.workspace, args.cwd);
+  const timeout = Math.max(1000, Math.min(300000, Number(args.timeout_ms) || 60000));
+  const maxOutputBytes = args.max_output_bytes ? Math.max(256, Math.min(262144, Number(args.max_output_bytes))) : undefined;
+  const env = buildCommandEnv({ scratch: ctx.scratch, extraEnv: ctx.env });
+  const vars = ctx.scratch ? { CRUNCH_SCRATCH: path.resolve(String(ctx.scratch)) } : null;
+  const callId = ctx.callId || `sh_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const inspect = await safeInspect(ctx.client, cmd, cwd, env, ctx.signal);
+  const parsed = inspectToParsed(inspect, cmd, cwd, { dialect: 'posix', vars });
+  const details = await buildCommandDetails(cmd, cwd, {
+    inspect,
+    parsed,
+    roots: ctx.roots,
+    scratch: ctx.scratch,
+    why: ctx.why,
+  });
+
+  let reason = null;
+  const decision = await ctx.approve({
+    id: callId,
+    tool: 'run_command',
+    emit: ctx.emit,
+    signal: ctx.signal,
+    details,
+    onBlocked: (r) => (reason = r),
+  });
+  if (decision === 'deny') {
+    return {
+      ok: false,
+      blocked: true,
+      output: reason || 'The user denied this action. Do not retry it; ask the user or choose another approach.',
+      summary: reason ? 'stopped by a prohibition' : 'denied by user',
+    };
+  }
+
+  const allowKeys = !!(details.op && keyHit(details.op));
+  const writeFence = resolveWriteFence(ctx);
+  const policy = buildPolicy({
+    workspace: ctx.workspace,
+    scratch: ctx.scratch,
+    roots: ctx.roots,
+    writeFence,
+    allowKeys,
+  });
+
+  const outcome = ctx.outcome || (ctx.approve && ctx.approve.outcome) || null;
+  let win = null;
+  if (outcome) {
+    try {
+      win = await outcome.before(callId, { tool: 'run_command', details });
+    } catch {
+      win = null;
+    }
+  }
+
+  let res;
+  try {
+    res = await ctx.client.run(
+      {
+        cmd,
+        cwd,
+        env,
+        policy,
+        timeout_ms: timeout,
+        ...(maxOutputBytes ? { max_output_bytes: maxOutputBytes } : {}),
+        ...(ctx.scratch ? { spill_dir: path.resolve(String(ctx.scratch)) } : {}),
+        ...(ctx.turnId ? { turn_id: ctx.turnId } : {}),
+      },
+      { signal: ctx.signal },
+    );
+  } catch (err) {
+    if (win) {
+      try {
+        await outcome.after(callId, { signal: ctx.signal });
+      } catch {
+        /* ignore */
+      }
+    }
+    const aborted = (ctx.signal && ctx.signal.aborted) || (err && err.code === 'ABORT_ERR');
+    if (aborted) return { ok: false, output: '(no output)\n… aborted\n[exit 130]', summary: 'aborted' };
+    return { ok: false, output: `error: ${(err && err.message) || err}`, summary: String((err && err.message) || err).slice(0, 80) };
+  }
+
+  let outcomeNote = '';
+  if (win) {
+    try {
+      outcomeNote = (await outcome.after(callId, { signal: ctx.signal })) || '';
+    } catch {
+      outcomeNote = '';
+    }
+  }
+
+  const aborted = !!(ctx.signal && ctx.signal.aborted);
+  const formatted = formatRunOutput(res, timeout, outcomeNote, aborted);
+  return {
+    ...formatted,
+    stdout: res.stdout || '',
+    stderr: res.stderr || '',
+    truncated: !!formatted.spill_path,
+    duration_ms: res.elapsed_ms || 0,
+    outcome_note: outcomeNote,
+  };
+}
+
+export async function runBatchGuarded(ctx, args = {}) {
+  const rawJobs = Array.isArray(args.jobs) ? args.jobs : Array.isArray(args.cmds) ? args.cmds : [];
+  if (!rawJobs.length) return { ok: false, output: 'error: run_batch requires at least one job', summary: 'empty batch' };
+  if (rawJobs.length > MAX_BATCH_JOBS) {
+    return { ok: false, output: `error: run_batch accepts at most ${MAX_BATCH_JOBS} jobs (got ${rawJobs.length})`, summary: 'batch too large' };
+  }
+
+  const batchCwd = resolveCwd(ctx.workspace, args.cwd);
+  const timeout = Math.max(1000, Math.min(300000, Number(args.timeout_ms) || 60000));
+  const maxConcurrency = Math.max(1, Math.min(8, Number(args.max_concurrency) || 4));
+  const failFast = !!args.fail_fast;
+  const maxOutputBytes = args.max_output_bytes ? Math.max(256, Math.min(262144, Number(args.max_output_bytes))) : undefined;
+  const env = buildCommandEnv({ scratch: ctx.scratch, extraEnv: ctx.env });
+  const vars = ctx.scratch ? { CRUNCH_SCRATCH: path.resolve(String(ctx.scratch)) } : null;
+  const callId = ctx.callId || `shb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+  // Phase A: inspect and build approval details for EVERY job before running any of them.
+  const prepared = await Promise.all(
+    rawJobs.map(async (raw, index) => {
+      const obj = typeof raw === 'string' ? { cmd: raw } : raw && typeof raw === 'object' ? raw : {};
+      const cmd = String(obj.cmd ?? obj.command ?? '').trim();
+      const cwd = obj.cwd ? resolveCwd(ctx.workspace, obj.cwd) : batchCwd;
+      const inspect = cmd ? await safeInspect(ctx.client, cmd, cwd, env, ctx.signal) : null;
+      const parsed = cmd ? inspectToParsed(inspect, cmd, cwd, { dialect: 'posix', vars }) : null;
+      const details = cmd
+        ? await buildCommandDetails(cmd, cwd, { inspect, parsed, roots: ctx.roots, scratch: ctx.scratch, why: ctx.why })
+        : null;
+      return {
+        index,
+        cmd,
+        id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : undefined,
+        after: Array.isArray(obj.after) ? obj.after.map((s) => String(s)) : undefined,
+        after_any: Array.isArray(obj.after_any) ? obj.after_any.map((s) => String(s)) : undefined,
+        cwd,
+        timeout_ms: obj.timeout_ms ? Math.max(1000, Math.min(300000, Number(obj.timeout_ms))) : undefined,
+        max_output_bytes: obj.max_output_bytes ? Math.max(256, Math.min(262144, Number(obj.max_output_bytes))) : undefined,
+        inspect,
+        details,
+      };
+    }),
+  );
+
+  for (const job of prepared) {
+    if (!job.cmd) {
+      return { ok: false, output: `error: job #${job.index + 1} has an empty command`, summary: 'empty command' };
+    }
+  }
+
+  // Phase B: gate EVERY job individually under `tool: 'run_command'` (NEVER `'run_batch'`).
+  // Any ALWAYS answer records only `run_command:<head>`. Any block/deny stops the whole batch before execution.
+  let anyKeysAllowed = false;
+  for (const job of prepared) {
+    let reason = null;
+    const decision = await ctx.approve({
+      id: `${callId}:${job.index}`,
+      tool: 'run_command',
+      emit: ctx.emit,
+      signal: ctx.signal,
+      details: job.details,
+      onBlocked: (r) => (reason = r),
+    });
+    if (decision === 'deny') {
+      return {
+        ok: false,
+        blocked: true,
+        failed_index: job.index,
+        results: [],
+        output: reason || `Job #${job.index + 1} (${job.cmd}) was denied by the user. Batch cancelled before execution.`,
+        summary: reason ? 'stopped by a prohibition' : 'denied by user',
+      };
+    }
+    if (job.details && job.details.op && keyHit(job.details.op)) anyKeysAllowed = true;
+  }
+
+  // Phase C: open a synchronous outcome window if any job may write, execute in parallel, then await outcome.after.
+  const allReadOnly = prepared.every((j) => j.details && (j.details.shReadOnly || j.details.readsOnly));
+  const outcome = ctx.outcome || (ctx.approve && ctx.approve.outcome) || null;
+  let win = null;
+  if (outcome && !allReadOnly) {
+    try {
+      const combinedCmd = prepared.map((j) => j.cmd).join(' && ');
+      win = await outcome.before(callId, {
+        tool: 'run_command',
+        details: {
+          target: combinedCmd.slice(0, 500),
+          risk: 'medium',
+          op: { kind: 'command', command: combinedCmd, dialect: 'posix', cwd: batchCwd },
+        },
+      });
+    } catch {
+      win = null;
+    }
+  }
+
+  const writeFence = resolveWriteFence(ctx);
+  const policy = buildPolicy({
+    workspace: ctx.workspace,
+    scratch: ctx.scratch,
+    roots: ctx.roots,
+    writeFence,
+    allowKeys: anyKeysAllowed,
+  });
+
+  let res;
+  try {
+    res = await ctx.client.runBatch(
+      {
+        jobs: prepared.map((j) => ({
+          cmd: j.cmd,
+          ...(j.id ? { id: j.id } : {}),
+          ...(j.after ? { after: j.after } : {}),
+          ...(j.after_any ? { after_any: j.after_any } : {}),
+          cwd: j.cwd,
+          ...(j.timeout_ms ? { timeout_ms: j.timeout_ms } : {}),
+          ...(j.max_output_bytes ? { max_output_bytes: j.max_output_bytes } : {}),
+        })),
+        cwd: batchCwd,
+        env,
+        policy,
+        max_concurrency: maxConcurrency,
+        fail_fast: failFast,
+        timeout_ms: timeout,
+        ...(maxOutputBytes ? { max_output_bytes: maxOutputBytes } : {}),
+        ...(ctx.scratch ? { spill_dir: path.resolve(String(ctx.scratch)) } : {}),
+        ...(ctx.turnId ? { turn_id: ctx.turnId } : {}),
+      },
+      { signal: ctx.signal },
+    );
+  } catch (err) {
+    if (win) {
+      try {
+        await outcome.after(callId, { signal: ctx.signal });
+      } catch {
+        /* ignore */
+      }
+    }
+    return { ok: false, output: `error: ${(err && err.message) || err}`, summary: String((err && err.message) || err).slice(0, 80), results: [] };
+  }
+
+  let outcomeNote = '';
+  if (win) {
+    try {
+      outcomeNote = (await outcome.after(callId, { signal: ctx.signal })) || '';
+    } catch {
+      outcomeNote = '';
+    }
+  }
+
+  const results = Array.isArray(res.results) ? res.results : [];
+  const failedCount = typeof res.failed_count === 'number' ? res.failed_count : results.filter((r) => r.exit_code !== 0 || r.timed_out).length;
+  const allOk = failedCount === 0 && results.length === prepared.length;
+  let output = res.text ? clipText(res.text) : '';
+  if (!output) {
+    const lines = results.map((r, idx) => {
+      const job = prepared[idx] || { cmd: '' };
+      const f = formatRunOutput(r, job.timeout_ms || timeout, '');
+      return `=== [${idx + 1}/${prepared.length}] ${job.cmd} ===\n${f.output}`;
+    });
+    output = clipText(lines.join('\n\n'));
+  }
+  if (res.spilled_path && !output.includes(res.spilled_path)) {
+    output += `\n… [output spilled to ${res.spilled_path}]`;
+  }
+  output += outcomeNote;
+  const passed = results.length - failedCount;
+  return {
+    ok: allOk,
+    all_ok: allOk,
+    duration_ms: res.total_elapsed_ms || 0,
+    spill_path: res.spilled_path || null,
+    results,
+    output,
+    summary: `${passed}/${prepared.length} ok`,
+    outcome_note: outcomeNote,
+  };
+}
+
+export async function sessionGuarded(ctx, args = {}) {
+  const action = String(args.action || '').trim().toLowerCase();
+  if (!['start', 'read', 'write', 'kill'].includes(action)) {
+    return { ok: false, output: 'error: session action must be one of start, read, write, kill', summary: 'bad action' };
+  }
+  const owned = ctx.ownedSessions || null;
+  const scope = ctx.scope || '';
+
+  if (action === 'start') {
+    const cmd = String(args.cmd ?? args.command ?? '').trim();
+    if (!cmd) return { ok: false, output: 'error: session start requires cmd', summary: 'empty command' };
+    const cwd = resolveCwd(ctx.workspace, args.cwd);
+    const env = buildCommandEnv({ scratch: ctx.scratch, extraEnv: ctx.env });
+    const vars = ctx.scratch ? { CRUNCH_SCRATCH: path.resolve(String(ctx.scratch)) } : null;
+    const callId = ctx.callId || `shs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const inspect = await safeInspect(ctx.client, cmd, cwd, env, ctx.signal);
+    const parsed = inspectToParsed(inspect, cmd, cwd, { dialect: 'posix', vars });
+    const details = await buildCommandDetails(cmd, cwd, { inspect, parsed, roots: ctx.roots, scratch: ctx.scratch, why: ctx.why });
+
+    let reason = null;
+    const decision = await ctx.approve({
+      id: callId,
+      tool: 'run_command',
+      emit: ctx.emit,
+      signal: ctx.signal,
+      details,
+      onBlocked: (r) => (reason = r),
+    });
+    if (decision === 'deny') {
+      return {
+        ok: false,
+        blocked: true,
+        output: reason || 'The user denied starting this session.',
+        summary: reason ? 'stopped by a prohibition' : 'denied by user',
+      };
+    }
+
+    const allowKeys = !!(details.op && keyHit(details.op));
+    const writeFence = resolveWriteFence(ctx);
+    const policy = buildPolicy({ workspace: ctx.workspace, scratch: ctx.scratch, roots: ctx.roots, writeFence, allowKeys });
+    const outcome = ctx.outcome || (ctx.approve && ctx.approve.outcome) || null;
+    let win = null;
+    if (outcome) {
+      try {
+        win = await outcome.before(callId, { tool: 'run_command', details, background: true });
+      } catch {
+        win = null;
+      }
+    }
+
+    const res = await ctx.client.session(
+      {
+        action: 'start',
+        cmd,
+        cwd,
+        env,
+        policy,
+        ...(args.wait_for ? { wait_for: String(args.wait_for) } : {}),
+        ...(args.timeout_ms ? { timeout_ms: Number(args.timeout_ms) } : {}),
+        ...(ctx.turnId ? { turn_id: ctx.turnId } : {}),
+      },
+      { signal: ctx.signal },
+    );
+
+    const sid = res && res.id ? res.id : null;
+    if (owned && sid) owned.set(sid, { scope, turnId: ctx.turnId || null });
+
+    let outcomeNote = '';
+    if (win) {
+      try {
+        outcomeNote = (await outcome.after(callId, { signal: ctx.signal })) || '';
+      } catch {
+        outcomeNote = '';
+      }
+    }
+
+    const running = !res.exited;
+    const body = `${res.text || ''}${outcomeNote}`;
+    return {
+      ok: true,
+      session_id: sid,
+      running,
+      matched: !!res.matched,
+      exit_code: res.exit_code ?? null,
+      output: `session ${sid} (${running ? 'running' : `exit ${res.exit_code}`})${body ? `\n${body}` : ''}`,
+      summary: `session ${sid}`,
+      raw: res,
+    };
+  }
+
+  const sessionId = String(args.session_id || args.id || '').trim();
+  if (!sessionId) return { ok: false, output: `error: session ${action} requires session_id`, summary: 'missing session_id' };
+  if (owned) {
+    const owner = owned.get(sessionId);
+    if (!owner || (scope && owner.scope !== scope)) {
+      return { ok: false, output: `error: unknown session_id "${sessionId}"`, summary: 'unknown session' };
+    }
+  }
+
+  const res = await ctx.client.session(
+    {
+      action,
+      id: sessionId,
+      ...(args.input != null ? { input: String(args.input) } : {}),
+      ...(args.wait_for ? { wait_for: String(args.wait_for) } : {}),
+      ...(args.timeout_ms ? { timeout_ms: Number(args.timeout_ms) } : {}),
+    },
+    { signal: ctx.signal },
+  );
+  const running = !res.exited;
+  if (owned && (action === 'kill' || !running)) owned.delete(sessionId);
+
+  const state = running ? 'running' : `exit ${res.exit_code ?? 0}`;
+  return {
+    ok: true,
+    session_id: res.id || sessionId,
+    running,
+    matched: !!res.matched,
+    exit_code: res.exit_code ?? null,
+    output: `session ${res.id || sessionId} (${state})${res.text ? `\n${res.text}` : ''}`,
+    summary: `session ${action}`,
+    raw: res,
+  };
+}

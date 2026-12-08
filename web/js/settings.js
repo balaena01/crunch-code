@@ -1090,6 +1090,7 @@ export class OptionsMenu {
     this.row(t('opt.data.export'), t('opt.data.exportHelp'), exp);
     this.note(t('opt.data.archiveNote'));
     if (s) this.usageAutoRow(s);
+    if (s) this.crunchShRow(s);
     this.updateRow();
     this.kernelRow();
     this.diagnosticsRow();
@@ -1511,6 +1512,41 @@ export class OptionsMenu {
     });
     this.row(t('opt.data.usageAuto'), locked ? t('opt.models.lockedEnv', { name: locked }) : t('opt.data.usageAutoHelp'), b);
     this.note(t('opt.data.usageAutoNote'));
+  }
+
+  // Dedicated Rust shell (server/sh/): ON by default. Saved on the server; CRUNCH_SH locks it.
+  crunchShRow(s) {
+    const locked = s.locks && s.locks.crunchSh;
+    const b = el('button', 'switch');
+    const paint = (on) => {
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.innerHTML = `<i></i><span>${on ? 'ON' : 'OFF'}</span>`;
+    };
+    paint(!!s.crunchSh);
+    b.disabled = !!locked;
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        const r = await api('PUT', '/api/settings', { crunchSh: b.getAttribute('aria-pressed') !== 'true' });
+        paint(!!r.crunchSh);
+        this.tick();
+      } catch (err) {
+        this.flash(err.message);
+      }
+      b.disabled = false;
+    });
+    this.row(t('opt.data.crunchSh'), locked ? t('opt.models.lockedEnv', { name: locked }) : t('opt.data.crunchShHelp'), b);
+    const st = s.crunchShStatus || null;
+    const stateText = st
+      ? {
+          local: t('opt.data.crunchShStateLocal'),
+          release: t('opt.data.crunchShStateRelease', { tag: st.tag || '' }),
+          env: t('opt.data.crunchShStateEnv'),
+          disabled: t('opt.data.crunchShStateDisabled'),
+          missing: t('opt.data.crunchShStateMissing'),
+        }[st.source] || ''
+      : '';
+    this.note(stateText ? `${stateText} — ${t('opt.data.crunchShNote')}` : t('opt.data.crunchShNote'));
   }
 
   // a new version of Crunch Code (server/update.js): the daily check's switch, "check now", and what the last check

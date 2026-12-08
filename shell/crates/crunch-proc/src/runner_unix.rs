@@ -1,0 +1,316 @@
+#![cfg(unix)]
+
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::io::{Read, Write};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::{AbortHandle, ExternalResult, SessionPipeReader, SessionStdin, SessionWaiter};
+
+const ORPHAN_DRAIN_MS: u64 = 150;
+const KILL_GRACE_MS: u64 = 200;
+
+pub fn resolve_executable(
+    cmd_name: &OsStr,
+    cwd: &Path,
+    env: &HashMap<OsString, OsString>,
+) -> Result<PathBuf, String> {
+    let raw = cmd_name.to_string_lossy();
+    if raw.contains('/') {
+        let p = PathBuf::from(cmd_name);
+        let cand = if p.is_absolute() { p } else { cwd.join(p) };
+        if cand.is_file() {
+            return Ok(cand);
+        }
+        return Err(format!("{}: command not found", raw));
+    }
+    let path_var = env.get(OsStr::new("PATH")).map(|v| v.as_os_str());
+    which::which_in(cmd_name, path_var, cwd)
+        .map_err(|e| format!("{}: command not found ({})", raw, e))
+}
+
+fn kill_process_group(pgid: i32) {
+    if pgid <= 0 {
+        return;
+    }
+    unsafe {
+        libc::kill(-pgid, libc::SIGTERM);
+    }
+    thread::sleep(Duration::from_millis(KILL_GRACE_MS));
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+}
+
+pub fn run_external<R: Read + Send + 'static>(
+    program: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env: &HashMap<OsString, OsString>,
+    stdin_reader: Option<R>,
+    deadline: Option<Instant>,
+    abort: &AbortHandle,
+) -> Result<ExternalResult, String> {
+    if abort.is_aborted() || deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return Ok(ExternalResult {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            exit_code: 124,
+            reaped_helpers: 0,
+            timed_out: true,
+        });
+    }
+
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env)
+        .stdin(if stdin_reader.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("spawn('{}') failed: {e}", program.display()))?;
+    let pgid = child.id() as i32;
+
+    let eof_state = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let mut stdout_pipe = child.stdout.take().expect("stdout");
+    let mut stderr_pipe = child.stderr.take().expect("stderr");
+    let stdin_pipe = child.stdin.take();
+
+    let eof_out = eof_state.clone();
+    let stdout_thread = thread::spawn(move || {
+        let mut data = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut data);
+        let (lock, cvar) = &*eof_out;
+        if let Ok(mut g) = lock.lock() {
+            g.0 = true;
+            cvar.notify_all();
+        }
+        data
+    });
+
+    let eof_err = eof_state.clone();
+    let stderr_thread = thread::spawn(move || {
+        let mut data = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut data);
+        let (lock, cvar) = &*eof_err;
+        if let Ok(mut g) = lock.lock() {
+            g.1 = true;
+            cvar.notify_all();
+        }
+        data
+    });
+
+    let stdin_thread = match (stdin_reader, stdin_pipe) {
+        (Some(mut reader), Some(mut writer)) => Some(thread::spawn(move || {
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if writer.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            drop(writer);
+        })),
+        _ => None,
+    };
+
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if abort.is_aborted() || deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    timed_out = true;
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => break None,
+        }
+    };
+
+    let mut reaped_helpers = 0usize;
+    let exit_code = if timed_out {
+        kill_process_group(pgid);
+        let _ = child.wait();
+        124
+    } else {
+        let code = status
+            .map(|st| {
+                st.code()
+                    .unwrap_or_else(|| 128 + st.signal().unwrap_or(1))
+            })
+            .unwrap_or(1);
+
+        let (lock, cvar) = &*eof_state;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let drain_deadline = Instant::now() + Duration::from_millis(ORPHAN_DRAIN_MS);
+        while !(guard.0 && guard.1) {
+            let now = Instant::now();
+            if now >= drain_deadline {
+                break;
+            }
+            let (new_guard, wait_res) = cvar
+                .wait_timeout(guard, drain_deadline.duration_since(now))
+                .unwrap_or_else(|e| e.into_inner());
+            guard = new_guard;
+            if wait_res.timed_out() {
+                break;
+            }
+        }
+        let pipes_closed = guard.0 && guard.1;
+        drop(guard);
+
+        if !pipes_closed {
+            reaped_helpers = 1;
+            kill_process_group(pgid);
+        } else {
+            // Reap any lingering group members quietly.
+            unsafe {
+                if libc::kill(-pgid, 0) == 0 {
+                    reaped_helpers = 1;
+                    libc::kill(-pgid, libc::SIGTERM);
+                }
+            }
+        }
+        code
+    };
+
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    drop(stdin_thread);
+
+    Ok(ExternalResult {
+        stdout,
+        stderr,
+        exit_code,
+        reaped_helpers,
+        timed_out,
+    })
+}
+
+pub fn run_wrap_passthrough(program: &OsStr, args: &[OsString]) -> Result<i32, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("spawn('{}') failed: {e}", program.to_string_lossy()))?;
+    let pgid = child.id() as i32;
+    let status = child.wait().map_err(|e| format!("wait failed: {e}"))?;
+    kill_process_group(pgid);
+    Ok(status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)))
+}
+
+pub struct UnixSessionProcess {
+    pub pid: u32,
+    pgid: i32,
+    child: Option<std::process::Child>,
+}
+
+impl UnixSessionProcess {
+    pub fn spawn(
+        program: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env: &HashMap<OsString, OsString>,
+    ) -> Result<Self, String> {
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .envs(env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("spawn('{}') failed: {e}", program.display()))?;
+        let pid = child.id();
+        Ok(Self {
+            pid,
+            pgid: pid as i32,
+            child: Some(child),
+        })
+    }
+
+    pub fn spawn_sh_raw(
+        raw: &str,
+        cwd: &Path,
+        env: &HashMap<OsString, OsString>,
+    ) -> Result<Self, String> {
+        Self::spawn(
+            Path::new("/bin/sh"),
+            &[OsString::from("-c"), OsString::from(raw)],
+            cwd,
+            env,
+        )
+    }
+
+    pub fn take_io(
+        &mut self,
+    ) -> Option<(SessionStdin, SessionPipeReader, SessionPipeReader, SessionWaiter)> {
+        let mut child = self.child.take()?;
+        let stdin = SessionStdin {
+            file: child.stdin.take()?,
+        };
+        let stdout = SessionPipeReader {
+            reader: Box::new(child.stdout.take()?),
+        };
+        let stderr = SessionPipeReader {
+            reader: Box::new(child.stderr.take()?),
+        };
+        let waiter = SessionWaiter { child };
+        Some((stdin, stdout, stderr, waiter))
+    }
+
+    pub fn terminate(&self) {
+        kill_process_group(self.pgid);
+    }
+}

@@ -8,7 +8,8 @@ import { exec, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runMockTurn } from './mock.js';
 import { runAgentTurn } from './agent.js';
-import { answerApproval, approvalState, cardRefusal, gmCardRefusal, turnRefusal } from './approvals.js';
+import { answerApproval, approvalState, askChanged, cardRefusal, gmCardRefusal, turnRefusal, writesNothingCommand } from './approvals.js';
+import { outcomeGuard } from './outcome.js';
 import { rootOf, loadProhibitions, readRules, promptMaterial, LIMITS as RULE_LIMITS, DIR as PROHIBITIONS_DIR, setBuiltinState, builtinsOf } from './prohibitions.js';
 import { exampleMatches, sameAs } from './prohibit-match.js';
 import { suggestState } from './rules-suggest.js';
@@ -22,7 +23,7 @@ import { setBgLimit } from './harness/claude.js';
 import { usageList, noteLimit, startAutoRecord, nearLimit, limitHolds } from './usage.js';
 import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, PRESETS, gitBranch } from './settings.js';
 import { envOf } from './env.js';
-import { replyRules, scratchRules, editRules, prohibitionRules, GLOBAL_INSTRUCTIONS } from './prompt.js';
+import { replyRules, scratchRules, editRules, prohibitionRules, crunchShRules, GLOBAL_INSTRUCTIONS } from './prompt.js';
 import { Orchestrator } from './orchestrator/index.js';
 import { runMockWorker } from './orchestrator/mockplay.js';
 import { resolveMedia, sendMedia, MEDIA_TYPES } from './media.js';
@@ -63,6 +64,7 @@ import { SwarmHost } from './swarm/host.js';
 import { CrunchServer } from './crunch-server/host.js';
 import { PartnerHomes } from './crunch-server/home.js';
 import { mcpRoute } from './swarm/mcp.js';
+import { ShHost, shKit, shBinaryStatus } from './sh/index.js';
 import { GmHost } from './gm/host.js';
 import { userFolders } from './gm/tools.js';
 import { takeOver, listenAgain, Restarter } from './restart.js';
@@ -236,23 +238,91 @@ settings.crunchServer = crunchServer;
 // sessionId: the session the turn belongs to (a CrunchServer partner keeps its memory per conversation: relayFor)
 // watched: the outcome guard looks at this turn's commands (sessions.js: our own loop and Claude Code in a session):
 // the rules for changing files allow commands and scripts, and AUTO EDIT lets them through (approvals.js O6)
-function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false }) {
+async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false }) {
   const m = model || settings.resolve(settings.defaultModel);
+  const useSh = settings.crunchSh && shHost.isAvailable();
   if (m.provider === 'harness') {
+    const caps = harnesses.caps(m.harness);
+    const canShMcp = useSh && (m.harness === 'claude-code' || m.harness === 'codex' || !!(caps && caps.acp && caps.equip !== false));
     // the harness runs its own loop and tools in the folder; we add the scratch folder, the repository's rules
     // and prohibitions (.crunch-code/) and our reply rules to its prompt
-    const appended = [...(system ? [system, ''] : []), ...(scratch ? [...scratchRules(scratch), ''] : []), ...editRules(undefined, { watched: watched && m.harness === 'claude-code' }), '', ...prohibitionRules(promptMaterial(workspace)), '', ...replyRules(replyLang)];
+    const appended = [
+      ...(system ? [system, ''] : []),
+      ...(scratch ? [...scratchRules(scratch), ''] : []),
+      ...(canShMcp ? [...crunchShRules(), ''] : []),
+      ...editRules(undefined, { watched: watched && m.harness === 'claude-code' }),
+      '',
+      ...prohibitionRules(promptMaterial(workspace)),
+      '',
+      ...replyRules(replyLang),
+    ];
     // a limit notice of the harness: a used-up window holds its models until it resets (server/usage.js)
     const emitH = (ev) => {
       if (ev && ev.type === 'limit') noteLimit(ev);
       emit(ev);
     };
-    return harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit, scratch, notice, carryHistory, inbox, ...(env ? { env } : {}), ...(ask ? { ask } : {}), ...(skillCall ? { skillCall } : {}), ...(folders && folders.length ? { addDirs: folders } : {}) });
+    let shLease = null;
+    let ownOutcome = null;
+    let shTurnId = null;
+    let onShAbort = null;
+    let kit = equipKit;
+    if (canShMcp) {
+      shTurnId = `sh-${sessionId || 'anon'}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+      const isGmTurn = Array.isArray(folders) && folders.length > 0;
+      const liveMode = () => {
+        try {
+          return (sessionId && store.sessions.get(sessionId)?.permission) || permission;
+        } catch {
+          return permission;
+        }
+      };
+      // Reuse Claude Code's turn outcome guard when present; for Codex and ACP (which lack synchronous native shell
+      // hooks), attach a per-turn outcome guard inside POST /api/sh/mcp so protected-file changes are detected and
+      // restored synchronously before the MCP tool result returns.
+      let shOutcome = approve && approve.outcome ? approve.outcome : null;
+      if (!shOutcome && !isGmTurn && workspace) {
+        ownOutcome = outcomeGuard({
+          scope: sessionId || shTurnId,
+          workspace,
+          scratch,
+          emit: emitH,
+          readsOnly: writesNothingCommand,
+          askChanged: (o) => askChanged({ ...o, emit: emitH, scope: sessionId || shTurnId, mode: liveMode() }),
+          patrolMs: 0,
+        });
+        shOutcome = ownOutcome;
+      }
+      shLease = shHost.issue(shTurnId, {
+        scope: sessionId || '',
+        turnId: shTurnId,
+        workspace,
+        scratch,
+        roots: [...(scratch ? [scratch] : []), ...(Array.isArray(folders) ? folders : [])],
+        env,
+        approve,
+        emit: emitH,
+        outcome: shOutcome,
+        signal,
+      });
+      kit = shKit({ url: shLease.url, token: shLease.token, base: equipKit });
+      if (signal) {
+        onShAbort = () => shHost.cancelTurn(shTurnId);
+        if (signal.aborted) onShAbort();
+        else signal.addEventListener('abort', onShAbort, { once: true });
+      }
+    }
+    try {
+      return await harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit: kit, scratch, notice, carryHistory, inbox, ...(env ? { env } : {}), ...(ask ? { ask } : {}), ...(skillCall ? { skillCall } : {}), ...(folders && folders.length ? { addDirs: folders } : {}) });
+    } finally {
+      if (signal && onShAbort) signal.removeEventListener('abort', onShAbort);
+      if (shLease) shLease.revoke();
+      if (ownOutcome) await ownOutcome.end({ signal }).catch(() => {});
+    }
   }
   if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit, workspace, inbox, ask, extraTools });
   // a CrunchServer partner: our own loop, with each step's request waiting in the partner's mailbox (config.relay)
   const partner = m.relay ? { relay: crunchServer.relayFor(m, sessionId), ...(m.contextLimit ? { contextLimit: m.contextLimit } : {}) } : {};
-  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, ...partner, ...(folders && folders.length ? { folders } : {}), ...(swarmTools || {}), ...(ask ? { ask } : {}), ...(watched ? { watched: true } : {}) };
+  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, sessionId, shClient: shHost.client, crunchSh: useSh, ...partner, ...(folders && folders.length ? { folders } : {}), ...(swarmTools || {}), ...(ask ? { ask } : {}), ...(watched ? { watched: true } : {}) };
   return runAgentTurn({ config, messages, emit, signal, approve, inbox });
 }
 
@@ -284,7 +354,9 @@ const store = new SessionStore({ dir: SESSIONS_DIR, runner: runTurn, settings })
 // orchestrator mode: a RAID is a session turn whose workers are child dispatches of runTurn
 const orchestrator = new Orchestrator({ settings, harnesses, runner: runTurn });
 store.orchestrator = orchestrator;
-// the Swarm (⚔ PARTY → 🐝): one session turn whose agents organise themselves on a board (server/swarm/host.js)
+// dedicated Rust shell host (server/sh/): resident crunch-sh process and Streamable HTTP MCP at /api/sh/mcp
+const shHost = new ShHost({ mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/sh/mcp` });
+// a Swarm (⚔ PARTY → 🐝): one session turn whose agents organise themselves on a board (server/swarm/host.js)
 // (its Claude Code / Codex agents reach the board over MCP at mcpUrl: server/swarm/mcp.js)
 const swarms = new SwarmHost({ settings, harnesses, runner: runTurn, config: () => orchestrator.store.config, mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/swarm/mcp` });
 store.swarm = swarms;
@@ -675,7 +747,7 @@ const localModels = (models, lang) =>
 // sessionsDir: where the sessions are saved (OPTIONS → DATA shows the place only, never what is in it)
 const publicSettings = (req) => {
   const pub = settings.public();
-  return { ...pub, models: localModels(pub.models || [], reqLang(req)), sessionsDir: SESSIONS_DIR };
+  return { ...pub, crunchShStatus: shBinaryStatus(), models: localModels(pub.models || [], reqLang(req)), sessionsDir: SESSIONS_DIR };
 };
 
 async function route(req, res, url) {
@@ -827,6 +899,8 @@ async function route(req, res, url) {
   if (p === '/api/kernel' && m === 'GET') return sendJson(res, 200, await kernelInfo());
   // a Swarm agent's MCP calls (Claude Code, Codex): its own token says which Swarm and agent (server/swarm/mcp.js)
   if (p === '/api/swarm/mcp') return mcpRoute(req, res, swarms.tokens);
+  // crunch-sh Streamable HTTP MCP endpoint (server/sh/mcp.js): per-session 32-byte Bearer token
+  if (p === '/api/sh/mcp') return shHost.route(req, res);
   // GameMaster (server/routes/gm.js); NEXT: none of its paths matched
   const gr = await gmRoute(req, res, url, p, m, deps);
   if (gr !== NEXT) return gr;
@@ -911,6 +985,7 @@ const restarter = new Restarter({
     battle.write();
     progress.write();
     equipments.pool.stopAll(); // the MCP servers end with this process (the new one starts its own)
+    shHost.stop();
     crunchServer.doors.close({ keepServe: true }); // the new server opens the partner doors again (the same entry)
   },
   tell: (ev) => store.tell(ev),
@@ -940,6 +1015,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     battle.write();
     progress.write();
     equipments.pool.stopAll(); // the MCP servers end with us
+    shHost.stop();
     crunchServer.doors.closeNow(); // and the partner doors (the tailscale serve entry they added goes)
     process.exit(0);
   });

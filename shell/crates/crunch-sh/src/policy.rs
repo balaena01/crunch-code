@@ -1,0 +1,469 @@
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_KEY_FILES: &[&str] = &[
+    "config.json",
+    "push.json",
+    "equipments/*/env.json",
+    "run/",
+    "browser-profiles/",
+    "signin.json",
+    "page-pass.json",
+    "crunch-server.json",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum PathAccess {
+    Read,
+    List,
+    Write,
+    Unlink,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AccessPolicy {
+    #[serde(default)]
+    pub workspace: Option<PathBuf>,
+    #[serde(default)]
+    pub extra_roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub off_limits: Vec<PathBuf>,
+    #[serde(default)]
+    pub off_limits_except: Vec<PathBuf>,
+    #[serde(default = "default_key_files")]
+    pub key_files: Vec<String>,
+    #[serde(default)]
+    pub write_fence: Option<Vec<PathBuf>>,
+    #[serde(default)]
+    pub allow_keys: bool,
+}
+
+fn default_key_files() -> Vec<String> {
+    DEFAULT_KEY_FILES.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// Strips Windows `\\?\` extended-length prefixes into normal paths.
+pub fn strip_verbatim_prefix(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    p.to_path_buf()
+}
+
+/// Normalizes MSYS/Git-Bash paths (`/c/foo`) and slashes on Windows.
+pub fn normalize_platform_path(raw: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let trimmed = raw.trim();
+        let bytes = trimmed.as_bytes();
+        if bytes.len() >= 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() {
+            if bytes.len() == 2 {
+                let drive = (bytes[1] as char).to_ascii_uppercase();
+                return PathBuf::from(format!("{drive}:\\"));
+            }
+            if bytes[2] == b'/' {
+                let drive = (bytes[1] as char).to_ascii_uppercase();
+                let rest = trimmed[3..].replace('/', "\\");
+                return PathBuf::from(format!("{drive}:\\{rest}"));
+            }
+        }
+        PathBuf::from(trimmed.replace('/', "\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(raw.trim())
+    }
+}
+
+/// Resolves a raw path string against `cwd`.
+pub fn resolve_arg_path(cwd: &Path, raw: &str) -> PathBuf {
+    let p = normalize_platform_path(raw);
+    if p.is_absolute() || matches!(p.components().next(), Some(Component::Prefix(_))) {
+        p
+    } else {
+        cwd.join(p)
+    }
+}
+
+/// Lexically cleans `.` and `..` without touching the filesystem.
+pub fn lexical_clean(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(
+                    out.components().next_back(),
+                    None | Some(Component::RootDir) | Some(Component::Prefix(_))
+                ) {
+                    out.pop();
+                }
+            }
+            Component::Normal(c) => out.push(c),
+        }
+    }
+    out
+}
+
+/// Resolves symlinks and NTFS junctions by canonicalizing the deepest existing
+/// ancestor and appending any remaining non-existent path components.
+pub fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        lexical_clean(path)
+    } else if let Ok(cwd) = std::env::current_dir() {
+        lexical_clean(&cwd.join(path))
+    } else {
+        lexical_clean(path)
+    };
+
+    let mut cur = abs.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(canon) = fs::canonicalize(cur) {
+            let mut result = strip_verbatim_prefix(&canon);
+            for part in tail.into_iter().rev() {
+                result.push(part);
+            }
+            return lexical_clean(&result);
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) if parent != cur => {
+                tail.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return abs,
+        }
+    }
+}
+
+fn segs_of_str(s: &str) -> Vec<String> {
+    s.split(['/', '\\'])
+        .filter(|seg| !seg.is_empty())
+        .map(|seg| seg.to_string())
+        .collect()
+}
+
+fn seg_eq(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        a.eq_ignore_ascii_case(b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+fn pattern_seg_eq(pat: &str, seg: &str) -> bool {
+    if pat == "*" {
+        !seg.starts_with('.')
+    } else {
+        seg_eq(pat, seg)
+    }
+}
+
+/// Returns the relative segments of `abs` strictly inside or equal to `root`, or `None`.
+fn segments_below(root: &Path, abs: &Path) -> Option<Vec<String>> {
+    let r_segs = segs_of_str(&strip_verbatim_prefix(&lexical_clean(root)).to_string_lossy());
+    let a_segs = segs_of_str(&strip_verbatim_prefix(&lexical_clean(abs)).to_string_lossy());
+    if a_segs.len() < r_segs.len() {
+        return None;
+    }
+    for (rs, asg) in r_segs.iter().zip(a_segs.iter()) {
+        if !seg_eq(rs, asg) {
+            return None;
+        }
+    }
+    Some(a_segs[r_segs.len()..].to_vec())
+}
+
+fn is_within(dir: &Path, candidate: &Path) -> bool {
+    segments_below(dir, candidate).is_some()
+}
+
+impl AccessPolicy {
+    /// Checks if `abs` falls under any configured `key_files` shape inside `off_limits`.
+    pub fn matched_key_shape(&self, abs: &Path) -> Option<String> {
+        for root in &self.off_limits {
+            let root_real = canonicalize_best_effort(root);
+            let Some(segs) = segments_below(root, abs).or_else(|| segments_below(&root_real, abs))
+            else {
+                continue;
+            };
+            if segs.is_empty() {
+                continue;
+            }
+            for shape in &self.key_files {
+                let is_folder = shape.ends_with('/');
+                let ps = segs_of_str(shape);
+                if ps.is_empty() {
+                    continue;
+                }
+                let matched = if is_folder {
+                    segs.len() >= ps.len()
+                        && ps
+                            .iter()
+                            .zip(segs.iter())
+                            .all(|(p, s)| pattern_seg_eq(p, s))
+                } else {
+                    segs.len() == ps.len()
+                        && ps
+                            .iter()
+                            .zip(segs.iter())
+                            .all(|(p, s)| pattern_seg_eq(p, s))
+                };
+                if matched {
+                    return Some(shape.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns true when `path` (or its symlink/junction target) points to a protected key file/folder.
+    pub fn is_key_path(&self, path: &Path) -> bool {
+        if self.allow_keys {
+            return false;
+        }
+        if self.matched_key_shape(path).is_some() {
+            return true;
+        }
+        let real = canonicalize_best_effort(path);
+        self.matched_key_shape(&real).is_some()
+    }
+
+    fn is_in_off_limits_non_except(&self, abs: &Path) -> bool {
+        let in_off = self.off_limits.iter().any(|r| {
+            is_within(r, abs) || is_within(&canonicalize_best_effort(r), abs)
+        });
+        if !in_off {
+            return false;
+        }
+        let in_except = self.off_limits_except.iter().any(|e| {
+            is_within(e, abs) || is_within(&canonicalize_best_effort(e), abs)
+        });
+        !in_except
+    }
+
+    /// Returns false for any key file or non-excepted off-limits path (ignoring `allow_keys`),
+    /// guaranteeing sensitive files are never placed into the in-memory cache.
+    pub fn is_cacheable_path(&self, abs: &Path) -> bool {
+        if self.matched_key_shape(abs).is_some() || self.is_in_off_limits_non_except(abs) {
+            return false;
+        }
+        let real = canonicalize_best_effort(abs);
+        self.matched_key_shape(&real).is_none() && !self.is_in_off_limits_non_except(&real)
+    }
+
+    fn is_within_write_fence(&self, abs: &Path) -> bool {
+        let Some(ref dirs) = self.write_fence else {
+            return true;
+        };
+        if dirs.is_empty() {
+            return false;
+        }
+        dirs.iter().any(|d| {
+            is_within(d, abs) || is_within(&canonicalize_best_effort(d), abs)
+        })
+    }
+
+    /// Validates `raw` resolved from `cwd` for the requested `access` level.
+    /// Checks both lexical and canonical (symlink / NTFS junction resolved) paths.
+    pub fn check_path(
+        &self,
+        cwd: &Path,
+        raw: &str,
+        access: PathAccess,
+    ) -> Result<PathBuf, String> {
+        let candidate = lexical_clean(&resolve_arg_path(cwd, raw));
+        self.check_abs_path(&candidate, access)
+    }
+
+    pub fn check_abs_path(&self, candidate: &Path, access: PathAccess) -> Result<PathBuf, String> {
+        let lex = lexical_clean(candidate);
+        let real = canonicalize_best_effort(&lex);
+
+        if !self.allow_keys {
+            if let Some(shape) = self
+                .matched_key_shape(&lex)
+                .or_else(|| self.matched_key_shape(&real))
+            {
+                return Err(format!(
+                    "[blocked by policy: key file '{shape}' is protected]"
+                ));
+            }
+        }
+
+        if matches!(access, PathAccess::Write | PathAccess::Unlink) {
+            if !self.is_within_write_fence(&lex) || !self.is_within_write_fence(&real) {
+                return Err(format!(
+                    "[blocked by write_fence: path '{}' is outside allowed write folders]",
+                    lex.display()
+                ));
+            }
+            if !self.allow_keys
+                && (self.is_in_off_limits_non_except(&lex)
+                    || self.is_in_off_limits_non_except(&real))
+            {
+                return Err(format!(
+                    "[blocked by policy: cannot modify off-limits data folder '{}']",
+                    lex.display()
+                ));
+            }
+        }
+
+        Ok(real)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_base(name: &str) -> PathBuf {
+        let scratch = std::env::var_os("CRUNCH_SCRATCH")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = scratch.join(format!("crunch_sh_policy_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn key_files_are_blocked_for_read_write_and_unlink() {
+        let base = test_base("keys");
+        let data = base.join(".crunch-code");
+        let eq = data.join("equipments").join("github");
+        let run_dir = data.join("run");
+        let scratch = data.join("scratch").join("s1");
+        fs::create_dir_all(&eq).unwrap();
+        fs::create_dir_all(&run_dir).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
+        fs::write(data.join("config.json"), "{}").unwrap();
+        fs::write(eq.join("env.json"), "{}").unwrap();
+        fs::write(run_dir.join("mcp-1.json"), "{}").unwrap();
+        fs::write(scratch.join("ok.txt"), "hi").unwrap();
+
+        let policy = AccessPolicy {
+            workspace: Some(base.clone()),
+            extra_roots: vec![scratch.clone()],
+            off_limits: vec![data.clone()],
+            off_limits_except: vec![data.join("scratch")],
+            key_files: default_key_files(),
+            write_fence: None,
+            allow_keys: false,
+        };
+
+        assert!(policy
+            .check_abs_path(&data.join("config.json"), PathAccess::Read)
+            .is_err());
+        assert!(policy
+            .check_abs_path(&eq.join("env.json"), PathAccess::Read)
+            .is_err());
+        assert!(policy
+            .check_abs_path(&run_dir.join("mcp-1.json"), PathAccess::Read)
+            .is_err());
+        assert!(policy
+            .check_abs_path(&data.join("config.json"), PathAccess::Write)
+            .is_err());
+        assert!(policy
+            .check_abs_path(&data.join("config.json"), PathAccess::Unlink)
+            .is_err());
+        // Listing the data directory itself is allowed (ls/du), while reading key files is blocked.
+        assert!(policy.check_abs_path(&data, PathAccess::List).is_ok());
+        // Scratch exception is allowed for read and write.
+        assert!(policy
+            .check_abs_path(&scratch.join("ok.txt"), PathAccess::Read)
+            .is_ok());
+        assert!(policy
+            .check_abs_path(&scratch.join("new.txt"), PathAccess::Write)
+            .is_ok());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn write_fence_blocks_writes_outside_and_allows_inside() {
+        let base = test_base("fence");
+        let allowed = base.join("draft");
+        let repo = base.join("repo");
+        fs::create_dir_all(&allowed).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+
+        let policy = AccessPolicy {
+            workspace: Some(repo.clone()),
+            write_fence: Some(vec![allowed.clone()]),
+            ..Default::default()
+        };
+
+        assert!(policy
+            .check_abs_path(&allowed.join("SKILL.md"), PathAccess::Write)
+            .is_ok());
+        assert!(policy
+            .check_abs_path(&repo.join("README.md"), PathAccess::Write)
+            .is_err());
+        assert!(policy
+            .check_abs_path(&repo.join("README.md"), PathAccess::Read)
+            .is_ok());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ntfs_junction_to_key_folder_is_blocked() {
+        let base = test_base("junction");
+        let data = base.join(".crunch-code");
+        let run_dir = data.join("run");
+        let ws = base.join("ws");
+        fs::create_dir_all(&run_dir).unwrap();
+        fs::create_dir_all(&ws).unwrap();
+        fs::write(run_dir.join("secret.json"), "secret").unwrap();
+
+        let link = ws.join("sneaky_link");
+        let status = std::process::Command::new("cmd.exe")
+            .args([
+                "/d",
+                "/c",
+                "mklink",
+                "/J",
+                &link.to_string_lossy(),
+                &run_dir.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+
+        let policy = AccessPolicy {
+            workspace: Some(ws.clone()),
+            off_limits: vec![data.clone()],
+            off_limits_except: vec![],
+            key_files: default_key_files(),
+            write_fence: Some(vec![ws.clone()]),
+            allow_keys: false,
+            ..Default::default()
+        };
+
+        assert!(policy
+            .check_abs_path(&link.join("secret.json"), PathAccess::Read)
+            .is_err());
+        assert!(policy
+            .check_abs_path(&link.join("new.txt"), PathAccess::Write)
+            .is_err());
+
+        let _ = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "rmdir", &link.to_string_lossy()])
+            .status();
+        let _ = fs::remove_dir_all(&base);
+    }
+}

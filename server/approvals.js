@@ -159,6 +159,7 @@ const NULL_TARGET = /^(\/dev\/null|nul|\$null)$/i;
 export function readsOnlyCommand(details) {
   const op = details && details.op;
   if (!op || op.kind !== 'command' || details.sensitive || details.risk === 'high') return false;
+  if (details.shReadOnly) return true;
   const heads = Array.isArray(details.heads) ? details.heads.filter(Boolean) : [];
   const ro = new Set(Array.isArray(details.headsReadOnly) ? details.headsReadOnly : []);
   if (!heads.length || !heads.every((h) => ro.has(h))) return false;
@@ -183,6 +184,7 @@ export function readsOnlyCommand(details) {
 // data folder or a place outside the work folder counts too: reading there changes nothing (whether it may read there
 // is the approval's question, asked before it runs)
 export function writesNothingCommand(details) {
+  if (details && details.shReadOnly) return true;
   return !!details && readsOnlyCommand({ ...details, sensitive: false, risk: 'medium' });
 }
 
@@ -209,6 +211,13 @@ export function setGameMasterOf(fn) {
 let fenceOf = () => null;
 export function setFenceOf(fn) {
   fenceOf = typeof fn === 'function' ? fn : () => null;
+}
+export function getFenceOf(scope) {
+  try {
+    return fenceOf(scope) || null;
+  } catch {
+    return null;
+  }
 }
 const inDir = (dir, p) => {
   const rel = path.relative(path.resolve(dir), path.resolve(p));

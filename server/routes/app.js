@@ -145,6 +145,7 @@ export async function appRoute(req, res, url, p, m, { settings, harnesses, resta
     wrap(() => {
       if (body.maxSteps !== undefined) settings.setMaxSteps(body.maxSteps);
       if (body.usageAuto !== undefined) settings.setUsageAuto(body.usageAuto === true);
+      if (body.crunchSh !== undefined) settings.setCrunchSh(body.crunchSh === true);
       if (body.bgLimitMin !== undefined) settings.setBgLimitMin(body.bgLimitMin);
       // the storage (server/storage.js): days a session's scratch is kept, and the free space that is told of
       if (body.cleanupDays !== undefined) settings.setCleanupDays(body.cleanupDays);

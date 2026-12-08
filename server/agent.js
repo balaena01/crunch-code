@@ -11,6 +11,7 @@ import { envOf } from './env.js';
 import { askUserTool } from './questions.js';
 import { Cruncher, tooLong, learnLimit } from './crunch.js';
 import { relayCompletion, PARTNER_NOTE } from './crunch-server/relay.js';
+import { isCrunchShAvailable, getSharedShClient, RUN_BATCH_TOOL_DEF, runGuarded, runBatchGuarded } from './sh/index.js';
 
 // How long a model may stay silent (Issue #5): before its first byte, and between two pieces of the stream
 // once it is talking. Keep-alive lines count as talking. CRUNCH_FIRST_BYTE_TIMEOUT / CRUNCH_STREAM_IDLE_TIMEOUT
@@ -266,8 +267,9 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   const extra = new Map([...(config.extraTools || []), ...(typeof config.ask === 'function' ? [askUserTool(config.ask)] : [])].map((x) => [x.def.function.name, x]));
   // the skills (server/skills/): use_skill opens one, when the work folder has any
   const skillDefs = config.workspace && config.skills !== false && skillListing(config.workspace) ? SKILL_TOOL_DEFS : [];
+  const shOn = !config.runCommand && config.crunchSh !== false && isCrunchShAvailable();
   const baseDefs = config.commandDef ? TOOL_DEFS.map((d) => (d.function.name === 'run_command' ? config.commandDef : d)) : TOOL_DEFS;
-  const defs = [...baseDefs, ...RULE_TOOL_DEFS, ...(kit ? EQUIP_TOOL_DEFS : []), ...skillDefs, ...[...extra.values()].map((x) => x.def)];
+  const defs = [...baseDefs, ...(shOn ? [RUN_BATCH_TOOL_DEF] : []), ...RULE_TOOL_DEFS, ...(kit ? EQUIP_TOOL_DEFS : []), ...skillDefs, ...[...extra.values()].map((x) => x.def)];
   const known = new Set(defs.map((d) => d.function.name));
   // the prohibitions alone (approvals.js checkProhibited), when the session gives it: read tools ask it first
   const check = typeof approve.check === 'function' ? approve.check : null;
@@ -307,7 +309,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   // (GameMaster: the user's folders, index.js runTurn)
   // (env: CRUNCH_SCRATCH, the session's scratch folder, for the commands it runs; scripts/lib/cdp.mjs keeps a test
   // browser's profile there)
-  const toolOpts = { roots: [...(config.scratch ? [config.scratch] : []), ...(Array.isArray(config.folders) ? config.folders : [])], full: typeof approve.full === 'function' ? approve.full : false, ...(config.scratch ? { env: { CRUNCH_SCRATCH: config.scratch } } : {}) };
+  const toolOpts = { roots: [...(config.scratch ? [config.scratch] : []), ...(Array.isArray(config.folders) ? config.folders : [])], full: typeof approve.full === 'function' ? approve.full : false, ...(config.crunchSh === false ? { crunchSh: false } : {}), ...(config.scratch ? { env: { CRUNCH_SCRATCH: config.scratch } } : {}) };
   const convo = [sys, ...messages];
   // the equipped listing: a session keeps it in its history (prompt.js contextUpdate); a RAID worker's
   // fresh conversation gets it here, just before the task
@@ -498,7 +500,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
 
     // Mutating tools wait for approval and then run one at a time; read-only batches run in
     // parallel and are presented as a one-phase workflow.
-    const gated = assistant.tool_calls.some((tc) => needsApproval(tc.function.name) || tc.function.name === 'request_prohibition_change');
+    const gated = assistant.tool_calls.some((tc) => needsApproval(tc.function.name) || tc.function.name === 'run_batch' || tc.function.name === 'request_prohibition_change');
     // what the AI said before its tool calls: the warning shows its last sentence as the AI's reason
     const why = lastSentence(r.content);
     const wfId = !gated && toolCalls.length >= 2 ? `wf_${Date.now()}` : null;
@@ -559,7 +561,41 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       if (wfId) emit({ type: 'workflow.update', id: wfId, phaseId: 'p1', memberId: tc.id, status: 'running' });
       const started = Date.now();
       let res;
-      if (needsApproval(name)) {
+      if (shOn && (name === 'run_command' || name === 'run_batch')) {
+        let parsedArgs = {};
+        try {
+          parsedArgs = args && args.trim() ? JSON.parse(args) : {};
+        } catch (err) {
+          res = { ok: false, output: `invalid JSON arguments: ${err.message}`, summary: 'bad args' };
+          parsedArgs = null;
+        }
+        if (parsedArgs) {
+          const shCtx = {
+            client: config.shClient || getSharedShClient(),
+            scope: config.sessionId || '',
+            turnId: config.turnId || null,
+            workspace: config.workspace,
+            scratch: config.scratch || null,
+            roots: toolOpts.roots,
+            env: toolOpts.env || null,
+            approve,
+            emit,
+            outcome: approve.outcome || null,
+            signal,
+            callId: tc.id,
+            why,
+          };
+          res = name === 'run_batch' ? await runBatchGuarded(shCtx, parsedArgs) : await runGuarded(shCtx, parsedArgs);
+          if (!res.blocked && config.afterTool) {
+            try {
+              const more = await config.afterTool(name, args, res);
+              if (more) res = { ...res, output: `${res.output}${more}` };
+            } catch {
+              /* nothing added */
+            }
+          }
+        }
+      } else if (needsApproval(name)) {
         const details = await describeForApproval(name, args, config.workspace, { roots: toolOpts.roots, full: toolOpts.full });
         if (why) details.why = why;
         let reason = null; // a prohibition's words

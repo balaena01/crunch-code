@@ -95,7 +95,7 @@ export class PagePass {
 // the changes that need no pass: the pass itself, the LAN sign-in page (it has none yet), the MCP endpoints (the
 // agents' own tools, each with its own token: server/mcp-serve.js), and the restart's handover (the new server asks
 // the old one; restart.js checks it itself)
-const OPEN = new Set(['/api/pass', '/api/signin', '/api/signout', '/api/gm/mcp', '/api/swarm/mcp', '/api/server/handover']);
+const OPEN = new Set(['/api/pass', '/api/signin', '/api/signout', '/api/gm/mcp', '/api/swarm/mcp', '/api/sh/mcp', '/api/server/handover']);
 export function needsPass(method, pathname) {
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return false;
   return pathname.startsWith('/api/') && !OPEN.has(pathname);

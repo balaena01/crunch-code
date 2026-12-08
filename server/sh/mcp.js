@@ -1,0 +1,127 @@
+// Streamable HTTP MCP endpoint for crunch-sh (`POST /api/sh/mcp`).
+// Exposes strictly 3 tools (`run`, `run_batch`, `session`) with flat JSON schemas (0 anyOf/oneOf).
+// Authenticated with a per-session 32-byte random Bearer token via server/mcp-serve.js.
+import { serveMcp, rpcError } from '../mcp-serve.js';
+import { runGuarded, runBatchGuarded, sessionGuarded } from './gate.js';
+
+export const SH_MCP_TOOLS = [
+  {
+    name: 'run',
+    description: 'Run one POSIX command through crunch-sh with Crunch Code guard checks, output cap, and scratch spill.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cmd: { type: 'string', description: 'POSIX command line to execute.' },
+        cwd: { type: 'string', description: 'Optional working directory (absolute or workspace-relative).' },
+        timeout_ms: { type: 'integer', description: 'Timeout in milliseconds (1000..300000, default 60000).' },
+        max_output_bytes: { type: 'integer', description: 'Maximum inline output bytes before spilling to CRUNCH_SCRATCH.' },
+      },
+      required: ['cmd'],
+    },
+  },
+  {
+    name: 'run_batch',
+    description: 'Run multiple POSIX commands in parallel or as a dependency DAG (id, after, after_any, $OUT_<id>, $FILE_<id>) through crunch-sh after checking every command against Crunch Code guards.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jobs: {
+          type: 'array',
+          description: 'List of commands to run in parallel or DAG order (1..32 items).',
+          items: {
+            type: 'object',
+            properties: {
+              cmd: { type: 'string', description: 'POSIX command line to execute.' },
+              id: { type: 'string', description: 'Optional DAG job ID ([A-Za-z0-9_-]+) exposing $OUT_<id> and $FILE_<id> to downstream jobs.' },
+              after: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Optional job IDs that must succeed (exit 0) before this job runs.',
+              },
+              after_any: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Optional job IDs that must finish (any exit code) before this job runs.',
+              },
+              cwd: { type: 'string', description: 'Optional working directory for this command.' },
+              timeout_ms: { type: 'integer', description: 'Optional per-job timeout in milliseconds.' },
+              max_output_bytes: { type: 'integer', description: 'Optional per-job output cap in bytes.' },
+            },
+            required: ['cmd'],
+          },
+        },
+        cwd: { type: 'string', description: 'Default working directory for jobs that omit cwd.' },
+        max_concurrency: { type: 'integer', description: 'Maximum parallel workers (1..8, default 4).' },
+        fail_fast: { type: 'boolean', description: 'Cancel remaining jobs when any job exits non-zero.' },
+        timeout_ms: { type: 'integer', description: 'Default timeout in milliseconds (1000..300000, default 60000).' },
+        max_output_bytes: { type: 'integer', description: 'Default inline output cap in bytes.' },
+      },
+      required: ['jobs'],
+    },
+  },
+  {
+    name: 'session',
+    description: 'Manage a persistent background process session (start, read, write, kill) inside crunch-sh.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['start', 'read', 'write', 'kill'], description: 'Session action.' },
+        session_id: { type: 'string', description: 'Session ID returned by start (required for read, write, kill).' },
+        cmd: { type: 'string', description: 'Command to start (required for action="start").' },
+        cwd: { type: 'string', description: 'Optional working directory for action="start".' },
+        input: { type: 'string', description: 'Text to write to stdin for action="write".' },
+        wait_for: { type: 'string', description: 'Optional regex or "port:<N>" readiness condition to wait for.' },
+        timeout_ms: { type: 'integer', description: 'Wait timeout in milliseconds.' },
+      },
+      required: ['action'],
+    },
+  },
+];
+
+// Function-calling definition for Crunch Code's own API loop (server/agent.js) for parallel run_batch.
+export const RUN_BATCH_TOOL_DEF = {
+  type: 'function',
+  function: {
+    name: 'run_batch',
+    description: 'Run multiple POSIX shell commands in parallel through crunch-sh. Each command is checked individually against prohibitions and approvals before any command executes.',
+    parameters: SH_MCP_TOOLS[1].inputSchema,
+  },
+};
+
+const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
+
+export function shMcpRoute(req, res, { tokens, client, ownedSessions }) {
+  return serveMcp(req, res, {
+    find: (t) => tokens.find(t),
+    answer: async (msg, ctx) => {
+      if (!msg || typeof msg !== 'object') return rpcError(null, -32600, 'invalid request');
+      const notify = msg.id === undefined;
+      if (msg.method === 'notifications/initialized' || (notify && String(msg.method || '').startsWith('notifications/'))) return null;
+      if (msg.method === 'initialize') {
+        return ok(msg.id, {
+          protocolVersion: (msg.params && msg.params.protocolVersion) || '2025-03-26',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'crunch-sh', version: '0.1.0' },
+        });
+      }
+      if (msg.method === 'ping') return ok(msg.id, {});
+      if (msg.method === 'tools/list') return ok(msg.id, { tools: SH_MCP_TOOLS });
+      if (msg.method === 'tools/call') {
+        const name = msg.params && msg.params.name;
+        const args = (msg.params && msg.params.arguments) || {};
+        const execCtx = { ...ctx, client, ownedSessions };
+        let r;
+        if (name === 'run') r = await runGuarded(execCtx, args);
+        else if (name === 'run_batch') r = await runBatchGuarded(execCtx, args);
+        else if (name === 'session') r = await sessionGuarded(execCtx, args);
+        else return rpcError(msg.id, -32602, `unknown tool: ${name}`);
+
+        return ok(msg.id, {
+          content: [{ type: 'text', text: String(r.output || '') }],
+          isError: !r.ok,
+        });
+      }
+      return rpcError(msg.id, -32601, `unknown method: ${msg.method}`);
+    },
+  });
+}
