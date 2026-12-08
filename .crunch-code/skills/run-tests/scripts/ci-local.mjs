@@ -11,7 +11,7 @@ const HELP = `usage: node ci-local.mjs [options]
 
   --repo <dir>       repository (default: current folder)
   --workflow <file>  workflow file, relative to the repo (default: .github/workflows/test.yml)
-  --out <dir>        folder for the logs and summary.txt (default: a new folder in the OS temp folder)
+  --out <dir>        folder for the logs and summary.txt (default: a new folder in CRUNCH_SCRATCH or OS temp; must be outside the repo)
   --list             only print the steps and what would run; run nothing
   --split            run each part of an "npm test" chain (package.json "test") as its own step
   --only <n,n>       run only these step numbers (from --list)
@@ -20,11 +20,17 @@ const HELP = `usage: node ci-local.mjs [options]
   --help             this text
 
 Steps with "git config --global" are never run (they change your own git settings).
-Exit code: 0 when every step that ran passed, 1 otherwise.`;
+Exit code: 0 when every step that ran passed and git status stayed the same, 1 otherwise.`;
 
 const argv = process.argv.slice(2);
-const opt = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
-if (argv.includes('--help')) { console.log(HELP); process.exit(0); }
+const opt = (name) => {
+  const i = argv.indexOf(name);
+  if (i < 0) return undefined;
+  const v = argv[i + 1];
+  if (v === undefined || v.startsWith('--')) { console.error(`${name} needs a value`); process.exit(2); }
+  return v;
+};
+if (argv.includes('--help') || argv.includes('-h')) { console.log(HELP); process.exit(0); }
 
 const repo = path.resolve(opt('--repo') || '.');
 const wfPath = path.join(repo, opt('--workflow') || '.github/workflows/test.yml');
@@ -82,19 +88,63 @@ if (argv.includes('--list')) {
   process.exit(0);
 }
 
-const out = path.resolve(opt('--out') || fs.mkdtempSync(path.join(os.tmpdir(), 'ci-local-')));
+const realOrResolve = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+const insideRepo = (target) => {
+  const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const rel = path.relative(cmp(realOrResolve(repo)), cmp(realOrResolve(target)));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+};
+
+const tmpBase = process.env.CRUNCH_SCRATCH ? path.resolve(process.env.CRUNCH_SCRATCH) : os.tmpdir();
+const outArg = opt('--out');
+const out = outArg
+  ? path.resolve(outArg)
+  : (fs.mkdirSync(tmpBase, { recursive: true }), fs.mkdtempSync(path.join(tmpBase, 'crunch-ci-local-')));
+if (insideRepo(out)) {
+  console.error(`--out must be outside the repository (use your scratch folder): ${out}`);
+  process.exit(2);
+}
 fs.mkdirSync(out, { recursive: true });
 const gitStatus = () => execFileSync('git', ['status', '--short'], { cwd: repo, encoding: 'utf8' });
 const before = gitStatus();
 fs.writeFileSync(path.join(out, 'git-status-before.txt'), before);
 
+let activeChild = null;
+const killTree = (pid) => {
+  if (!pid) return;
+  try {
+    if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    else {
+      try { process.kill(-pid, 'SIGKILL'); } catch { process.kill(pid, 'SIGKILL'); }
+    }
+  } catch { /* already gone */ }
+};
+const onSig = () => {
+  if (activeChild?.pid) killTree(activeChild.pid);
+  process.exit(1);
+};
+process.once('SIGINT', onSig);
+process.once('SIGTERM', onSig);
+
 const runOne = (s, logFile) => new Promise((resolve) => {
   const log = fs.createWriteStream(logFile);
-  const child = spawn(s.run, { cwd: repo, shell: true, env: process.env });
+  const cmdStr = process.platform === 'win32'
+    ? s.run.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join(' && ')
+    : s.run;
+  const child = spawn(cmdStr, { cwd: repo, shell: true, env: process.env, windowsHide: true, detached: process.platform !== 'win32' });
+  activeChild = child;
+  let settled = false;
+  const done = (code) => {
+    if (settled) return;
+    settled = true;
+    activeChild = null;
+    log.end();
+    log.once('finish', () => resolve(code));
+  };
   child.stdout.pipe(log, { end: false });
   child.stderr.pipe(log, { end: false });
-  child.on('close', (code) => { log.end(); log.on('finish', () => resolve(code ?? 1)); });
-  child.on('error', (e) => { log.write(`spawn error: ${e.message}\n`); });
+  child.on('close', (code) => done(code ?? 1));
+  child.on('error', (e) => { log.write(`spawn error: ${e.message}\n`); done(1); });
 });
 
 const summary = [];

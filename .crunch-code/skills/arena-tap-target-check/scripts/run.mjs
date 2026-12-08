@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const HELP = `Usage: node scripts/run.mjs [options]   (run from the Crunch Code repository folder)
+const HELP = `Usage: node <skill>/scripts/run.mjs [options]   (run from the Crunch Code repository folder)
 
 Checks where the coins of a TAP on the idle ARENA land: on the ◆ of the Cr counter, or on its "Cr" label.
 Views: desk (1440x900), phone (390x844, upright), phone-landscape (844x390).
@@ -38,10 +38,17 @@ function parseArgs(argv) {
     else if (a === '--help' || a === '-h') o.help = true;
     else throw new Error(`unknown option ${a}`);
   }
-  if (!Number.isInteger(o.port) || o.port <= 0) throw new Error('--port needs a number');
-  if (o.port === 3939) throw new Error('port 3939 is the main server: use another port');
+  if (!Number.isInteger(o.port) || o.port < 1024 || o.port > 65534) throw new Error('--port needs an integer from 1024 to 65534');
+  if (o.port === 3939 || (o.base && o.port + 1 === 3939)) throw new Error('port 3939 is the main server: use another port');
   if (o.base && !o.work) throw new Error('--base needs --work <your scratch folder>');
-  if (o.work && o.work.startsWith(path.resolve(o.root) + path.sep)) throw new Error('--work must be outside the repository');
+  if (o.work) {
+    const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+    const norm = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+    const rel = path.relative(norm(real(o.root)), norm(real(o.work)));
+    if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) {
+      throw new Error('--work must be outside the repository');
+    }
+  }
   return o;
 }
 
@@ -65,7 +72,12 @@ function runOnce(o, root, port, label) {
     if (m) views[m[2]] = { ok: m[1] === '✓', gem: Number(m[3]), label: Number(m[4]) };
     else if (/^✗ |^\d+ failed|^all passed/.test(line)) console.log(`[${label}] ${line}`);
   }
-  return { views, code: r.status ?? 1 };
+  if (r.error) console.error(`[${label}] spawn error: ${r.error.code || r.error.message}`);
+  else if ((r.status ?? 1) !== 0 && !Object.keys(views).length) {
+    const tail = out.trim().split(/\r?\n/).slice(-5).join('\n');
+    if (tail) console.error(`[${label}] ${tail}`);
+  }
+  return { views, code: r.error ? 1 : (r.status ?? 1) };
 }
 
 function main() {

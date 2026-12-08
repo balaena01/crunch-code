@@ -36,13 +36,31 @@ Options:
 const argv = process.argv.slice(2);
 if (!argv.length || argv.includes('--help') || argv.includes('-h')) { console.log(HELP); process.exit(0); }
 const step = argv[0];
-const opt = (name, def) => { const i = argv.indexOf(name); return i > 0 && argv[i + 1] !== undefined ? argv[i + 1] : def; };
-const has = (name) => argv.includes(name);
 if (!['ci', 'compare', 'full'].includes(step)) { console.error(`unknown step: ${step} (ci, compare, full; --help)`); process.exit(2); }
+const VALUED = new Set(['--run', '--sha', '--only', '--lang', '--langs', '--check', '--out', '--root', '--timeout']);
+const FLAGS = new Set(['--worktree', '--dry-run']);
+const optMap = new Map();
+const flagSet = new Set();
+for (let i = 1; i < argv.length; i++) {
+  const a = argv[i];
+  if (VALUED.has(a)) {
+    const v = argv[++i];
+    if (v === undefined || v.startsWith('--')) { console.error(`${a} needs a value`); process.exit(2); }
+    optMap.set(a, v);
+  } else if (FLAGS.has(a)) {
+    flagSet.add(a);
+  } else {
+    console.error(`unknown argument: ${a} (see --help)`); process.exit(2);
+  }
+}
+const opt = (name, def) => (optMap.has(name) ? optMap.get(name) : def);
+const has = (name) => flagSet.has(name);
 
 const ROOT = path.resolve(opt('--root', process.cwd()));
 const DRY = has('--dry-run');
-const TIMEOUT = Number(opt('--timeout', 600)) * 1000;
+const timeoutSec = Number(opt('--timeout', '600'));
+if (!Number.isFinite(timeoutSec) || timeoutSec <= 0) { console.error('--timeout must be a positive number'); process.exit(2); }
+const TIMEOUT = timeoutSec * 1000;
 const SCENARIO = path.join(ROOT, '.crunch-code/skills/test-server-scenario/scripts/scenario.mjs');
 const run = (cmd, args, o = {}) => execFileSync(cmd, args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...o });
 const short = (sha) => String(sha).slice(0, 7);
@@ -53,8 +71,12 @@ function outDir() {
   const out = opt('--out');
   if (!out) { console.error('--out <scratch folder> is needed'); process.exit(2); }
   const abs = path.resolve(out);
-  const rel = path.relative(ROOT, abs);
-  if (!rel.startsWith('..') && !path.isAbsolute(rel)) { console.error(`--out is inside the repository (${abs}); use your scratch folder`); process.exit(2); }
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const norm = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const rel = path.relative(norm(real(ROOT)), norm(real(abs)));
+  if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) {
+    console.error(`--out is inside the repository (${abs}); use your scratch folder`); process.exit(2);
+  }
   if (!DRY) fs.mkdirSync(abs, { recursive: true });
   return abs;
 }
@@ -113,14 +135,15 @@ function stepCi() {
     const after = run('git', ['log', '--format=%h|%ad|%s', '--date=format:%m/%d %H:%M', `${r.headSha}..HEAD`]).trim().split('\n').filter(Boolean);
     console.log(`after it ${after.length} commit(s) (* = touches web/ or scripts/sweep.mjs):`);
     for (const c of after.slice(0, 20)) {
-      const [h, d, s] = c.split('|');
+      const [h, d, ...rest] = c.split('|');
+      const s = rest.join('|');
       const files = run('git', ['show', '--name-only', '--format=', h]).split('\n');
       const mark = files.some((f) => f.startsWith('web/') || f === 'scripts/sweep.mjs') ? '*' : ' ';
       console.log(`  ${mark} ${h} ${d} ${s.slice(0, 90)}`);
     }
   } else if (head === r.headSha) console.log('HEAD is the failed commit itself: nothing after it yet');
   const words = [...new Set(fails.map((f) => f.label.toLowerCase()))];
-  if (words.length) console.log(`next     node triage.mjs compare --sha ${short(r.headSha)} --only "${words.join(',')}" --out <scratch>`);
+  if (words.length) console.log(`next     node <skill>/scripts/triage.mjs compare --sha ${short(r.headSha)} --only "${words.join(',')}" --out <scratch>`);
 }
 
 function failedSha() {
@@ -143,13 +166,38 @@ function copyOf(sha, dir) {
   return dir;
 }
 
+function killTree(pid) {
+  if (!pid) return;
+  try {
+    if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    else {
+      try { process.kill(-pid, 'SIGKILL'); } catch { process.kill(pid, 'SIGKILL'); }
+    }
+  } catch { /* already gone */ }
+}
+
 function spawnLog(cmd, args, { cwd, env, log }) {
   if (DRY) { console.log(`[dry] (cd ${cwd}) ${Object.entries(env || {}).map(([k, v]) => `${k}=${v} `).join('')}${cmd} ${args.join(' ')} > ${log}`); return Promise.resolve(0); }
   return new Promise((resolve) => {
     const fd = fs.openSync(log, 'w');
-    const child = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', fd, fd] });
-    const timer = setTimeout(() => { child.kill(); fs.appendFileSync(log, `\n[triage] stopped after ${TIMEOUT / 1000}s\n`); }, TIMEOUT);
-    child.on('exit', (code) => { clearTimeout(timer); fs.closeSync(fd); resolve(code ?? 1); });
+    const child = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', fd, fd], windowsHide: true, detached: process.platform !== 'win32' });
+    let settled = false;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { fs.closeSync(fd); } catch {}
+      resolve(code);
+    };
+    const timer = setTimeout(() => {
+      killTree(child.pid);
+      try { fs.appendFileSync(log, `\n[triage] stopped after ${TIMEOUT / 1000}s\n`); } catch {}
+    }, TIMEOUT);
+    child.on('error', (err) => {
+      try { fs.appendFileSync(log, `\n[triage] spawn error: ${err.code || err.message}\n`); } catch {}
+      finish(1);
+    });
+    child.on('exit', (code) => finish(code ?? 1));
   });
 }
 
@@ -160,7 +208,7 @@ function summarize(log) {
     ok: lines.filter((l) => /^ok\s/.test(l)).length,
     fails: sweepFailures(lines),
     result: lines.find((l) => /^[✓✗] sweep:|^skip sweep|\[triage\] stopped/.test(l)) || '(no result line: read the log)',
-    errors: lines.filter((l) => /page errors/.test(l)),
+    errors: lines.filter((l) => /PAGE ERROR/i.test(l) && !/no page error/i.test(l)),
   };
 }
 
@@ -168,7 +216,7 @@ async function sweep(dir, env, log) {
   const t = Date.now();
   const code = await spawnLog(process.execPath, ['scripts/sweep.mjs'], { cwd: dir, env, log });
   if (!DRY) console.log(`  done in ${Math.round((Date.now() - t) / 1000)}s, exit ${code}: ${log}`);
-  return summarize(log);
+  return { ...summarize(log), code };
 }
 
 function printSide(name, s) {
@@ -202,6 +250,7 @@ async function stepCompare() {
   printSide(`old ${short(sha)}`, a);
   printSide(`new ${newName}`, b);
   const check = opt('--check');
+  let checkBad = false;
   if (check) {
     const mod = path.resolve(check);
     if (!fs.existsSync(SCENARIO)) { console.error(`no ${SCENARIO}`); process.exit(2); }
@@ -210,9 +259,10 @@ async function stepCompare() {
     const la = path.join(out, `check-old-${short(sha)}.log`);
     const lb = path.join(out, `check-new-${short(head)}.log`);
     console.log(`\ncheck ${path.basename(mod)} old ...`);
-    await spawnLog(process.execPath, args(oldDir, port), { cwd: ROOT, log: la });
+    const ca = await spawnLog(process.execPath, args(oldDir, port), { cwd: ROOT, log: la });
     console.log('check new ...');
-    await spawnLog(process.execPath, args(newDir, port + 1), { cwd: ROOT, log: lb });
+    const cb = await spawnLog(process.execPath, args(newDir, port + 1), { cwd: ROOT, log: lb });
+    if (cb !== 0) checkBad = true;
     const A = jsonLines(la), B = jsonLines(lb);
     const keys = [...new Set([...A, ...B].map((o, i) => o.label ?? `#${i}`))];
     console.log(`\nmeasured old ${short(sha)} -> new (only values that differ are marked *)`);
@@ -221,17 +271,25 @@ async function stepCompare() {
       const fields = [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((f) => f !== 'label');
       console.log(`  ${k}: ${fields.map((f) => `${JSON.stringify(x[f]) === JSON.stringify(y[f]) ? '' : '*'}${f} ${JSON.stringify(x[f])} -> ${JSON.stringify(y[f])}`).join(' · ')}`);
     }
-    for (const [n, l] of [['old', la], ['new', lb]]) {
+    for (const [n, l, c] of [['old', la, ca], ['new', lb, cb]]) {
       if (DRY || !fs.existsSync(l)) continue;
+      if (c !== 0) console.log(`  ${n}: check exited ${c}`);
       const tail = fs.readFileSync(l, 'utf8').split(/\r?\n/).filter((s) => /FAIL|✗|fail/i.test(s)).slice(0, 4);
       for (const s of tail) console.log(`  ${n}: ${s.trim().slice(0, 160)}`);
     }
   }
   if (!DRY) {
-    const verdict = a.fails.length && !b.fails.length ? 'the old commit fails here as on CI and the new one passes: fixed'
-      : !a.fails.length && !b.fails.length ? 'both pass here: the CI failure did not come back on this PC (try the other --lang, or Linux: wsl-linux-ci-repro)'
-      : b.fails.length ? 'the new one still fails' : '?';
+    const aBad = a.code !== 0 || a.fails.length > 0;
+    const bBad = b.code !== 0 || b.fails.length > 0;
+    const verdict = bBad
+      ? (b.fails.length ? 'the new one still fails' : `the new sweep exited ${b.code} without a pass (read the log)`)
+      : a.code !== 0 && !a.fails.length
+        ? `the old sweep exited ${a.code} without sweep failure lines (read the log)`
+        : aBad
+          ? 'the old commit fails here as on CI and the new one passes: fixed'
+          : 'both pass here: the CI failure did not come back on this PC (try the other --lang, or Linux: wsl-linux-ci-repro)';
     console.log(`\nverdict  ${verdict}`);
+    if (bBad || checkBad) process.exitCode = 1;
   }
 }
 
@@ -246,6 +304,7 @@ async function stepFull() {
   }
   console.log('');
   for (const [lang, s] of results) printSide(lang, s);
+  if (!DRY && results.some(([, s]) => s.code !== 0 || s.fails.length > 0)) process.exitCode = 1;
 }
 
 try {

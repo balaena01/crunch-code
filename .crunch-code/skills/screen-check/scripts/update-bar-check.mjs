@@ -65,10 +65,17 @@ export function parseArgs(argv) {
     if (!m) throw new Error(`--sizes: "${s}" is not WxH or phone`);
     return { label: s, width: Number(m[1]), height: Number(m[2]), mobile: false };
   });
+  if (!o.sizes.length) throw new Error('--sizes wants at least one WxH or phone');
   if (o.port === 3939) throw new Error('port 3939 is the server in daily use: use another port (3948)');
   if (!Number.isInteger(o.port) || o.port < 1024 || o.port > 65535) throw new Error('--port wants a port number (1024–65535)');
-  if (o.langs.some((l) => !['ja', 'en'].includes(l))) throw new Error('--langs wants ja and/or en');
+  if (!o.langs.length || o.langs.some((l) => !['ja', 'en'].includes(l))) throw new Error('--langs wants ja and/or en');
   if (!fs.existsSync(path.join(o.root, 'server', 'update.js'))) throw new Error(`${o.root} is not the Crunch Code repository (run from it, or give --root)`);
+  const real = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+  const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const rel = path.relative(cmp(real(o.root)), cmp(real(o.out)));
+  if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) {
+    throw new Error('--out must be outside the repository (use your scratch folder)');
+  }
   return o;
 }
 

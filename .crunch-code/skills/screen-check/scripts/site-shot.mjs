@@ -13,7 +13,7 @@ const HELP = `node site-shot.mjs --out <dir> [options]
 Shoots site/ (top page and changelog) at several widths in ja and en, and counts sideways overflow.
 
   --out <dir>          where the PNG files go (required; your scratch folder, not the repository)
-  --widths 1440,820,390  widths in px (default). 390 and below open as a phone (DPR 2, touch, iPhone UA)
+  --widths 1440,820,390  widths in px (default). 430 and below open as a phone (DPR 2, touch, iPhone UA)
   --langs ja,en        languages (default ja,en)
   --pages top,changelog  pages (default both): top = /, changelog = /changelog.html
   --section <css>      also shoot this element alone, e.g. "#boss" (repeatable). Default: the first screen only
@@ -61,6 +61,12 @@ export function parseArgs(argv) {
   if (o.port === 3939) throw new Error('port 3939 is the server in daily use: use another port (4180)');
   if (!Number.isInteger(o.port) || o.port < 1024 || o.port > 65535) throw new Error('--port wants a port number (1024–65535)');
   if (!fs.existsSync(path.join(o.root, 'scripts', 'site-serve.mjs'))) throw new Error(`${o.root} is not the Crunch Code repository (run from it, or give --root)`);
+  const real = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+  const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const rel = path.relative(cmp(real(o.root)), cmp(real(o.out)));
+  if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) {
+    throw new Error('--out must be outside the repository (use your scratch folder)');
+  }
   return o;
 }
 
@@ -143,10 +149,16 @@ async function main() {
   try {
     server = spawn(process.execPath, [path.join(o.root, 'scripts', 'site-serve.mjs'), path.join(o.root, 'site'), String(o.port)], { stdio: 'ignore', windowsHide: true });
     keep.track(server.pid, 'site server');
-    for (let i = 0; i < 40 && !(await portAnswers(o.port)); i++) await sleep(150);
-    browser = await launchBrowser();
+    let ready = false;
+    for (let i = 0; i < 40; i++) {
+      if (server.exitCode !== null) throw new Error(`site-serve.mjs exited ${server.exitCode} while starting`);
+      if (await portAnswers(o.port)) { ready = true; break; }
+      await sleep(150);
+    }
+    if (!ready) throw new Error(`site-serve.mjs did not answer on port ${o.port}`);
+    browser = await launchBrowser({ group: true });
     if (!browser) throw new Error('no Chrome / Edge / Chromium found (set CHROME_PATH)');
-    keep.track(browser.pid, `browser (${browser.kind})`);
+    keep.track(browser.pid, `browser (${browser.kind})`, process.platform !== 'win32');
     for (const { w, lang, p } of runs) {
       const phone = w <= 430;
       const page = await browser.page({ width: w, height: phone ? 844 : 900, mobile: phone, userAgent: phone ? IPHONE : null });

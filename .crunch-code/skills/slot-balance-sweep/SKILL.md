@@ -11,7 +11,7 @@ server/slot.js を何度も直して slot-sim を流し直す代わりに、候�
 
 ## 手順
 
-1. 変えたい数値の場所を server/slot.js で確かめる（`QUOTAS`、`ODDS`、`PRICES`、`TICKETS`、`BUG_RATES`、`RETURNS`、`KINDS`、`PATCHES` / `PATCH` など）。
+1. 変えたい数値の場所を server/slot.js で確かめる（`QUOTAS`、`ODDS`、`PRICES`、`TICKETS`、`BUG_RATES`、`RETURNS`、`KINDS`、`FAVORITES`、`PATCHES` / `PATCH` など）。
 2. リポジトリのフォルダで、候補を `--try` で並べて流す。最初の行 `base` は今のファイルのまま。
 
    ```
@@ -19,7 +19,7 @@ server/slot.js を何度も直して slot-sim を流し直す代わりに、候�
    ```
 
    - `--try` 1つが候補1つ。1つの候補で複数の値を変えるときはカンマでつなぐ。
-   - `--` の後ろは、リポジトリの scripts フォルダにある slot-sim.mjs（以下 slot-sim）にそのまま渡す。比べるときは `--runs 1000`、範囲の判定も見るときは `--check` を付ける。
+   - `--` の後ろは、リポジトリの scripts フォルダにある slot-sim.mjs（以下 slot-sim）にそのまま渡す。比べるときは `--runs 1000`、範囲の判定も見るときは `--check`、ディーラーの推し絵柄を変えるときは `--fav <symbol|none>` を付ける。
    - 候補ごとに別の子プロセスで流すので、前の候補の値は残らない。
    - 全部の出力を見たいときは `--raw`。
 3. 表を読む。列は greedy の到達率（v0.1〜v1.0）・greedy の戻り・random の戻り・greedy の時間（p50 / max 分）・check（`ok`、外れた項目の `FAIL ...`、`--check` なしは `-`）。範囲は slot-sim の `ranges` にある。
@@ -36,8 +36,8 @@ server/slot.js を何度も直して slot-sim を流し直す代わりに、候�
 
 ## 変えられるもの・変えられないもの
 
-- 変えられる：export されたオブジェクトや配列の中身（`QUOTAS.3`、`ODDS.epic`、`TICKETS.start`、`BUG_RATES.0`、`KINDS.full`、`PATCH.<id>.rarity`、`PATCH.<id>.fx.luck`）。`PATCH` と `PATCHES` は同じオブジェクトなので、`PATCH.<id>` を変えれば両方に効く。
-- 変えられない：数だけの export（`SPINS`、`ROUNDS`、`SPRINTS`、`SLOTS`、`OFFERS`）。tune.mjs は ERROR の行を出す。これを試すときは、リポジトリの外（作業場所）に slot.js をコピーして直す。
+- 変えられる：export されたオブジェクトや配列の中身（`QUOTAS.3`、`ODDS.epic`、`TICKETS.start`、`BUG_RATES.0`、`KINDS.full`、`FAVORITES.kujira`、`PATCH.<id>.rarity`、`PATCH.<id>.fx.luck`）。`PATCH` と `PATCHES` は同じオブジェクトなので、`PATCH.<id>` を変えれば両方に効く。
+- 変えられない：数だけの export（`SPINS`、`ROUNDS`、`SPRINTS`、`SLOTS`、`OFFERS`、`FAVORITE_BONUS`）。tune.mjs は ERROR の行を出す。これを試すときは、リポジトリの外（作業場所）に slot.js をコピーして直す。
 - ない名前（打ち間違い）は ERROR の行になり、終了コードは 1。
 - 読み込みの時に1回だけ計算される値（`SHAPES` など）は、元の値を変えても計算し直されない。
 

@@ -21,7 +21,7 @@ metadata:
    - パスを足すとき: `--path /js/arena.js --path /manifest.webmanifest`
    - 結果を残すとき: `--json <scratch>/probe.json`（scratch フォルダに置く。リポジトリの中に作らない）
 3. 表を読む。1行が1つの検査で、最後の列が `OK` か `FAIL`。最後の行は `RESULT: <n> OK, <m> FAIL`。終了コードは 0 = 全部 OK、1 = FAIL あり、2 = 動かせなかった。
-4. 変更の前と後で比べたいときは、最後のコミットのコピーを scratch に作り（`git archive HEAD | tar -x -C <scratch>/base`）、`--root <scratch>/base` で同じ検査を流して2つの表を並べる。
+4. 変更の前と後で比べたいときは、perf-before-after スキルの `make-before.mjs` で最後のコミットのコピーを scratch に作り（または `mkdir -p <scratch>/base && git archive HEAD | (cd <scratch>/base && tar -x -f -)`）、`--root <scratch>/base` で同じ検査を流して2つの表を並べる。
 
 ## 検査の中身
 
@@ -34,7 +34,7 @@ metadata:
 | 304 weak/list | If-None-Match: `"x", W/<ETag>` | 304 |
 | 200 other tag | 違う ETag | 200、GET と同じバイト数 |
 | folder | `/fonts/` | 404（フォルダの中身を出さない） |
-| api | `/api/config` | 200、JSON |
+| api | `/api/config` | 200、JSON、`Cache-Control: no-store` |
 | traversal | `/../`・`%2f`・`%2e%2e`・`%5c` を含むパス | 200 以外（403 か 404） |
 | bad % | 壊れた % の並び | 400 |
 

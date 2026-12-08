@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const HELP = `node scenario.mjs [options] [-- <more scripts/shot.mjs options>]
+const HELP = `node <skill>/scripts/scenario.mjs [options] [-- <more scripts/shot.mjs options>]
 
 Starts a test server (mock model), builds a session state, then shoots and/or checks.
 
@@ -69,12 +69,33 @@ export function parseArgs(argv) {
   if (o.queue.length + (o.files ? 1 : 0) > 3) throw new Error('the queue holds 3 prompts at most');
   if (o.port === 3939) throw new Error('port 3939 is the server in daily use: use another port (3945)');
   if (!Number.isInteger(o.port) || o.port < 1024 || o.port > 65535) throw new Error('--port wants a port number (1024–65535)');
-  if (o.langs.some((l) => !['ja', 'en'].includes(l))) throw new Error('--langs wants ja and/or en');
+  if (!o.langs.length || o.langs.some((l) => !['ja', 'en'].includes(l))) throw new Error('--langs wants ja and/or en');
+  if (!/^[\w.-]+$/.test(o.name) || o.name.length > 40) throw new Error('--name wants 1-40 chars matching [A-Za-z0-9_.-]');
   if (o.shot && !o.out) throw new Error('--shot needs --out <dir> (your scratch folder)');
+  if (o.out && isInsideDir(o.root, o.out)) throw new Error('--out must be outside the repository (use your scratch folder)');
   if (!o.shot && !o.check) throw new Error('give --shot and/or --check (else nothing is looked at)');
   if (o.check && !fs.existsSync(o.check)) throw new Error(`--check: no file ${o.check}`);
   if (!fs.existsSync(path.join(o.root, 'scripts', 'lib', 'testserver.mjs'))) throw new Error(`${o.root} is not the Crunch Code repository (run from it, or give --root)`);
   return o;
+}
+
+function realOrParent(p) {
+  const abs = path.resolve(p);
+  let cur = abs;
+  const tail = [];
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+  }
+  const baseReal = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
+  return path.join(baseReal, ...tail);
+}
+function isInsideDir(base, target) {
+  const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const rel = path.relative(norm(realOrParent(base)), norm(realOrParent(target)));
+  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
 }
 
 const body = (text) => ({ content: text, display: { text, info: { power: 0, mult: 1, lines: 0 } } });
@@ -116,7 +137,8 @@ async function main() {
   const { keeper, request, startServer } = await lib('testserver.mjs');
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const keep = keeper({ log: console.log });
-  const world = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-scenario-'));
+  const scratchBase = process.env.CRUNCH_SCRATCH && fs.existsSync(process.env.CRUNCH_SCRATCH) ? process.env.CRUNCH_SCRATCH : os.tmpdir();
+  const world = fs.mkdtempSync(path.join(scratchBase, 'crunch-scenario-'));
   keep.dirs.add(world);
   const P = o.port;
   let server = null;
@@ -126,12 +148,22 @@ async function main() {
     console.log(`${cond ? '✓' : '✗'} ${what}`);
     if (!cond) fails++;
   };
-  const meta = async (id) => (await request(P, 'GET', `/api/sessions/${id}`)).session;
+  const meta = async (id) => {
+    const r = await request(P, 'GET', `/api/sessions/${id}`);
+    if (!r || r.error || !r.session) throw new Error(`GET session failed: ${JSON.stringify(r).slice(0, 160)}`);
+    return r.session;
+  };
+  const checkedReq = async (method, urlPath, payload) => {
+    const r = await request(P, method, urlPath, payload);
+    if (!r || r.error) throw new Error(`${method} ${urlPath} failed: ${JSON.stringify(r).slice(0, 160)}`);
+    return r;
+  };
   try {
     server = await startServer({ root: o.root, world, port: P, keep });
-    const s = await request(P, 'POST', '/api/sessions', { workspace: server.ws });
+    const s = await checkedReq('POST', '/api/sessions', { workspace: server.ws });
+    if (!s.id) throw new Error(`session missing id: ${JSON.stringify(s).slice(0, 160)}`);
     console.log(`session: ${s.id}`);
-    await request(P, 'POST', `/api/sessions/${s.id}/turn`, body(o.prompt));
+    await checkedReq('POST', `/api/sessions/${s.id}/turn`, body(o.prompt));
     if (o.until !== 'none') {
       let m = null;
       for (let i = 0; i < 75; i++) {
@@ -141,11 +173,11 @@ async function main() {
       }
       if (o.until === 'blocked' ? m.state !== 'blocked' : m.running) throw new Error(`the session did not become ${o.until} (state ${m.state})`);
     }
-    for (const q of o.queue) console.log('queue:', JSON.stringify(await request(P, 'POST', `/api/sessions/${s.id}/queue`, body(q))).slice(0, 160));
-    if (o.files) console.log('queue:', JSON.stringify(await request(P, 'POST', `/api/sessions/${s.id}/queue`, FILES)).slice(0, 160));
-    if (o.steer) console.log('steer:', JSON.stringify(await request(P, 'POST', `/api/sessions/${s.id}/steer`, body(o.steer))).slice(0, 160));
+    for (const q of o.queue) console.log('queue:', JSON.stringify(await checkedReq('POST', `/api/sessions/${s.id}/queue`, body(q))).slice(0, 160));
+    if (o.files) console.log('queue:', JSON.stringify(await checkedReq('POST', `/api/sessions/${s.id}/queue`, FILES)).slice(0, 160));
+    if (o.steer) console.log('steer:', JSON.stringify(await checkedReq('POST', `/api/sessions/${s.id}/steer`, body(o.steer))).slice(0, 160));
     if (o.abort) {
-      await request(P, 'POST', `/api/sessions/${s.id}/abort`, {});
+      await checkedReq('POST', `/api/sessions/${s.id}/abort`, {});
       for (let i = 0; i < 60 && (await meta(s.id)).running; i++) await sleep(300);
       await sleep(500);
     }
@@ -167,14 +199,19 @@ async function main() {
       const check = (await import(pathToFileURL(o.check).href)).default;
       if (typeof check !== 'function') throw new Error('--check: the module has no default export function');
       browser = await launchBrowser({ group: process.platform !== 'win32' });
+      if (!browser) throw new Error('No Chrome / Edge / Chromium found (set CHROME_PATH)');
       keep.track(browser.pid, 'browser', process.platform !== 'win32');
       const page = await browser.page({ width: 1440, height: 900 });
-      await page.go(`http://127.0.0.1:${P}/#${s.id}`);
-      await sleep(3000);
-      const E = (js) => page.eval(js);
-      await check({ E, page, sid: s.id, port: P, request, sleep, ok });
-      for (const e of page.errors) ok(false, `page error: ${e}`);
-      page.close();
+      try {
+        await page.go(`http://127.0.0.1:${P}/#${s.id}`);
+        await sleep(3000);
+        const E = (js) => page.eval(js);
+        await check({ E, page, sid: s.id, port: P, request, sleep, ok });
+        for (const e of page.errors) ok(false, `page error: ${e}`);
+      } finally {
+        await page.send('Page.close').catch(() => {});
+        page.close();
+      }
     }
   } catch (e) {
     ok(false, e.message);

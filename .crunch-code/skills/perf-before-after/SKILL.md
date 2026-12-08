@@ -47,7 +47,7 @@ metadata:
    - `sessionKB`、`liveKB`: セッションの JSON と、追いつくまでのイベントの大きさ（KB）。
    - `wireKB`: 遅い回線（`-net`、`-slow`）で、サーバーが実際に送ったバイト数（gzip 後）。通信量はこれで判断する。
    - `longMs`、`layouts`: 長いタスクの合計と、レイアウトの回数。
-   - `check`: 最新のツールの行と TOOL の表示が画面に出ていたか。`true` から `false` になったら、速くなっていても失敗。
+   - `check`: `{ phase, newestRow, gap, nodes }` のオブジェクト。最新のツールの行と TOOL の表示が画面に出ていたか。`newestRow` が `true` から `false` になったら、速くなっていても失敗。
 
 5. 構文の確認を流す。
 

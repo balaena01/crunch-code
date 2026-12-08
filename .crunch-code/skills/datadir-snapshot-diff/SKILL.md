@@ -10,7 +10,7 @@ metadata:
 - `scripts/snap.mjs`: データフォルダを読むだけ。撮ったもの（`snap-<名前>.json`）は `--store` のフォルダにだけ書く。
 - `scripts/temp-snap.mjs`: OS の一時フォルダ（TEMP）の直下にある `crunch-*` の名前・種類・更新時刻を撮る（`temp-<名前>.json`）。前と後で増えた名前を出し、`--clean --yes` のときだけ、自分のものと判定した名前を消す。
 
-キーのファイル（`config.json`・`push.json`・`signin.json`・`page-pass.json`・`equipments/*/env.json`・`run/`・`browser-profiles/`）は開きません。数だけ「skipped」に出ます。
+キーのファイル（`config.json`・`push.json`・`signin.json`・`page-pass.json`・`crunch-server.json`・`equipments/*/env.json`・`run/`・`browser-profiles/`）は開きません。数だけ「skipped」に出ます。
 
 ## 手順
 

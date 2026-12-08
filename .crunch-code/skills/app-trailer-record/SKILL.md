@@ -12,6 +12,7 @@ metadata:
 - `record.mjs`: 録る本体。テスト用のサーバー（モックのモデル、偽の CLI、OS の一時フォルダのデータ）とヘッドレスの Chrome / Edge で、ページの時計を 1 フレームずつ進めて ffmpeg に渡す。本物のモデルは呼ばない。
 - `scenes.mjs`: 台本（シーンごとの開くページ、大きさ、いつ何が起きるか）。
 - `content.mjs`: 画面に出す言葉（日本語と英語）。
+- `edit.mjs`・`timeline.mjs`・`camera.mjs`・`titles.mjs`・`inject.mjs`: 録った素材の編集・カット割り・字幕・静止画の出力。
 - `README.md`: 詳しい説明。
 
 確かめる道具は、このスキルの次の 2 つ。どちらも ffprobe / ffmpeg を execFile で呼び、シートの PNG 以外は何も書かない。
@@ -84,19 +85,19 @@ S=<セッションの作業場所>      # scratch。動画・シート・ログ�
    node <このスキル>/scripts/check-video.mjs --results $S/trailer --lang ja
    ```
 
-   `FAIL`（シーンが止まった）か `ERR`（page errors がある）の行があれば、そのシーンを手順 3 から直す。全部の mp4 の形は `check-video.mjs $S/trailer/ja/*.mp4` で一度に見られる。
+   `FAIL`（シーンが止まった）か `ERR`（page errors がある）の行があれば、そのシーンを手順 3 から直す。全部の mp4 の形は Git Bash なら `check-video.mjs $S/trailer/ja/*.mp4`（PowerShell なら `Get-ChildItem "$S/trailer/ja/*.mp4"` で展開）で一度に見られる。
 
 8. 静止画を、番号つきの一覧シート 1 枚にして見る。ffmpeg の xstack・tile を手で組まない。
 
    ```
    node <このスキル>/scripts/still-sheet.mjs $S/trailer/ja/stills --sheet $S/peek/stills-ja.png --cols 5 --width 360
-   node <このスキル>/scripts/still-sheet.mjs <edit.mjs の --out>/stills-ja-v1 --expect-from $T/edit.mjs --sheet $S/peek/t-ja.png
+   node <このスキル>/scripts/still-sheet.mjs <edit.mjs の --out>/stills-ja-v1 --expect-from $T/timeline.mjs --sheet $S/peek/t-ja.png
    ```
 
    - 並べる順: `t<秒>.png`（edit.mjs が作る）は秒の順で、`thumb.png` は 0.0 秒として先頭。ほかの名前（record.mjs の `01-thinking.png` など）は名前の順。
    - 各絵の左上に「番号  名前」が出る。フォントは `C:/Windows/Fonts/arial.ttf`。無い PC では `--font <ttf>` を付ける。
    - 端末には番号・名前・秒・大きさの一覧が出る。大きさが揃っているかを見る。
-   - `--expect-from $T/edit.mjs` は edit.mjs の `STILL_AT` の秒と比べる。`MISSING`（あるはずの秒の絵が無い）、`EXTRA`（STILL_AT に無い秒の絵）、`SAME TIME`（同じ秒の絵が 2 枚）が出たら、終了コードは 1。古い版の edit.mjs で作った静止画のときにも出る。
+   - `--expect-from $T/timeline.mjs`（`$T/edit.mjs` を渡しても隣の `timeline.mjs` を読む）は、`timeline.mjs` の `SHOTS` から `edit.mjs` と同じ式で静止画の秒を算出して比べる。`MISSING`（あるはずの秒の絵が無い）、`EXTRA`（計画に無い秒の絵）、`SAME TIME`（同じ秒の絵が 2 枚）が出たら、終了コードは 1。古い版の edit.mjs で作った静止画のときにも出る。
    - シートを Read で開き、番号の順に、話の流れ（タイトル → シーン）が合っているか、抜けた場面が無いかを見る。
 
 ## しないこと

@@ -6,28 +6,32 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const HELP = `usage:
-  node poster.mjs frames  --video <camera.mp4 | work-<lang> folder> --times 0.3,12.3,27.56 --out <folder>
+  node <skill>/scripts/poster.mjs frames  --video <camera.mp4 | work-<lang> folder> --times 0.3,12.3,27.56 --out <folder>
       one PNG per second (c<s>.png) and sheet.png: every frame small, numbered 1, 2, 3 ... in --times order
-  node poster.mjs webp    --png <chosen.png> --out <folder> [--q 68,75,82] [--size 1280x720]
+  node <skill>/scripts/poster.mjs webp    --png <chosen.png> --out <folder> [--q 68,75,82] [--size 1280x720]
       poster-q<N>.webp for each quality, scaled with lanczos; prints a table of sizes in KB
-  node poster.mjs install --png <chosen.png> --q <N> [--dest site/assets/img/trailer-poster.webp] [--size 1280x720] [--dry-run]
+  node <skill>/scripts/poster.mjs install --png <chosen.png> --q <N> [--dest site/assets/img/trailer-poster.webp] [--size 1280x720] [--dry-run]
       writes the WebP to --dest (relative to the current folder), then reads its width and height back with ffprobe
 
 --out must be outside the current git repository (the video and the PNGs never go into it).
 `;
 
 function args(argv) {
-  const o = { cmd: argv[0], q: '68,75,82', size: '1280x720', dest: 'site/assets/img/trailer-poster.webp', dryRun: false };
+  const o = { cmd: argv[0], q: '68,75,82', size: '1280x720', dest: 'site/assets/img/trailer-poster.webp', destGiven: false, dryRun: false };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
-    const take = () => { if (i + 1 >= argv.length) throw new Error(`${a} needs a value`); return argv[++i]; };
+    const take = () => {
+      const v = argv[++i];
+      if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value`);
+      return v;
+    };
     if (a === '--video') o.video = take();
     else if (a === '--times') o.times = take();
     else if (a === '--out') o.out = take();
     else if (a === '--png') o.png = take();
     else if (a === '--q') o.q = take();
     else if (a === '--size') o.size = take();
-    else if (a === '--dest') o.dest = take();
+    else if (a === '--dest') { o.dest = take(); o.destGiven = true; }
     else if (a === '--dry-run') o.dryRun = true;
     else if (a === '--help' || a === '-h') o.cmd = 'help';
     else throw new Error(`unknown argument ${a}`);
@@ -35,16 +39,39 @@ function args(argv) {
   return o;
 }
 
-const ff = (a) => execFileSync('ffmpeg', ['-v', 'error', '-y', ...a], { stdio: ['ignore', 'ignore', 'pipe'] });
+function ff(a) {
+  try {
+    execFileSync('ffmpeg', ['-v', 'error', '-y', ...a], { stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
+  } catch (e) {
+    const detail = String(e.stderr || e.message || '').trim().split(/\r?\n/).slice(0, 3).join(' | ');
+    throw new Error(`ffmpeg failed: ${detail || 'unknown error'}`);
+  }
+}
 const kb = (f) => (fs.statSync(f).size / 1024).toFixed(1);
 function repoRoot() {
   try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
 }
+function realOrParent(p) {
+  const abs = path.resolve(p);
+  let cur = abs;
+  const tail = [];
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+  }
+  const baseReal = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
+  return path.join(baseReal, ...tail);
+}
 function outsideRepo(dir) {
   const root = repoRoot();
   if (!root) return;
-  const rel = path.relative(path.resolve(root), path.resolve(dir));
-  if (!rel.startsWith('..') && !path.isAbsolute(rel)) throw new Error(`--out ${dir} is inside the repository; use the scratch folder`);
+  const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const rel = path.relative(norm(realOrParent(root)), norm(realOrParent(dir)));
+  if (rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))) {
+    throw new Error(`--out ${dir} is inside the repository; use the scratch folder`);
+  }
 }
 function size(s) {
   const m = /^(\d+)x(\d+)$/.exec(s);
@@ -113,9 +140,11 @@ function compare(o) {
   outsideRepo(o.out);
   fs.mkdirSync(o.out, { recursive: true });
   const wh = size(o.size);
+  const qs = o.q.split(',').map((s) => s.trim()).filter(Boolean).map(Number);
+  if (!qs.length || qs.some((q) => !Number.isFinite(q) || q < 0 || q > 100)) throw new Error(`--q wants comma-separated numbers between 0 and 100, not "${o.q}"`);
   console.log(`png: ${o.png} (${kb(o.png)} KB)`);
   console.log('  quality      KB  file');
-  for (const q of o.q.split(',').map(Number)) {
+  for (const q of qs) {
     const f = path.join(o.out, `poster-q${q}.webp`);
     webp(o, f, q, wh);
     console.log(`  q${String(q).padEnd(6)} ${kb(f).padStart(7)}  ${f}`);
@@ -125,11 +154,15 @@ function compare(o) {
 function install(o) {
   needFile(o.png, '--png');
   const q = Number(o.q);
-  if (!(q >= 0 && q <= 100) || o.q.includes(',')) throw new Error('install needs one --q between 0 and 100');
+  if (!Number.isFinite(q) || q < 0 || q > 100 || o.q.includes(',')) throw new Error('install needs one --q between 0 and 100');
   const wh = size(o.size);
+  if (!o.destGiven && !fs.existsSync(path.join(process.cwd(), 'site', 'assets', 'img'))) {
+    throw new Error('run install from the repository root (site/assets/img not found), or pass --dest <path>');
+  }
   const dest = path.resolve(o.dest);
   const before = fs.existsSync(dest) ? `${kb(dest)} KB` : 'none';
   if (o.dryRun) { console.log(`dry run: would write ${dest} at q${q}, ${wh.join('x')} (now: ${before})`); return; }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
   webp(o, dest, q, wh);
   const got = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', dest], { encoding: 'utf8' }).trim();
   const ok = got === `${wh[0]},${wh[1]}`;

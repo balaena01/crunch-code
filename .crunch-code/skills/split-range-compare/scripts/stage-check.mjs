@@ -10,11 +10,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { graph } from './module-graph.mjs';
 import { unusedImports } from './unused-imports.mjs';
 
-const HELP = `node scripts/stage-check.mjs --before <copy> --after <copy> --file <path> --rev <commit> [options]
+const HELP = `node <skill>/scripts/stage-check.mjs --before <copy> --after <copy> --file <path> --rev <commit> [options]
 
   --before   a copy of the repository before the stage (git archive of the commit before it)
   --after    a copy after the stage (or the repository itself)
@@ -33,16 +32,25 @@ const o = { repo: process.cwd(), skipSim: false };
 for (let i = 0; i < a.length; i++) {
   const k = a[i];
   if (k === '--skip-sim') o.skipSim = true;
-  else if (['--before', '--after', '--file', '--rev', '--repo', '--new', '--out'].includes(k)) o[k.slice(2)] = a[++i];
-  else { console.error(`unknown argument: ${k}`); process.exit(2); }
+  else if (['--before', '--after', '--file', '--rev', '--repo', '--new', '--out'].includes(k)) {
+    const v = a[++i];
+    if (v === undefined || v.startsWith('--')) { console.error(`${k} needs a value`); process.exit(2); }
+    o[k.slice(2)] = v;
+  } else { console.error(`unknown argument: ${k}`); process.exit(2); }
 }
 for (const k of ['before', 'after', 'file', 'rev']) if (!o[k]) { console.error(`need --${k} (see --help)`); process.exit(2); }
 o.before = path.resolve(o.before); o.after = path.resolve(o.after); o.repo = path.resolve(o.repo);
 for (const d of [o.before, o.after]) if (!fs.existsSync(path.join(d, o.file))) { console.error(`no ${o.file} in ${d}`); process.exit(2); }
-const out = o.out ? path.resolve(o.out) : fs.mkdtempSync(path.join(os.tmpdir(), 'stage-check-'));
-fs.mkdirSync(out, { recursive: true });
-const insideRepo = (p) => !path.relative(o.repo, p).startsWith('..') && !path.isAbsolute(path.relative(o.repo, p));
+const tmpBase = process.env.CRUNCH_SCRATCH ? path.resolve(process.env.CRUNCH_SCRATCH) : os.tmpdir();
+const out = o.out ? path.resolve(o.out) : (fs.mkdirSync(tmpBase, { recursive: true }), fs.mkdtempSync(path.join(tmpBase, 'crunch-stage-check-')));
+const realOrResolve = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+const insideRepo = (p) => {
+  const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const rel = path.relative(cmp(realOrResolve(o.repo)), cmp(realOrResolve(p)));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+};
 if (o.out && insideRepo(out)) { console.error('--out must be outside the repository'); process.exit(2); }
+fs.mkdirSync(out, { recursive: true });
 
 // rev must exist (git through execFile, no shell)
 try { execFileSync('git', ['rev-parse', '--verify', `${o.rev}^{commit}`], { cwd: o.repo, stdio: 'ignore' }); }
@@ -58,18 +66,14 @@ const run = (name, cwd, args, counts = true) => {
 };
 const last = (text, re) => (text.match(re) || [])[0] || '';
 
-// 1. split-check --moved
-// vs HEAD: after a mixin stage was committed, check 3 says the committed mixin methods are "new" (HEAD's arena.js
-// alone is "before"), so only check 5 (lines only moved) counts there. vs --rev: every check counts.
+// 1. split-check --moved (both vs HEAD and vs --rev count every check)
 const sc = path.join(o.repo, 'scripts', 'split-check.mjs');
-const s1 = run('split-check-head', o.repo, [sc, o.file, '--moved', '--root', o.after], false);
+const s1 = run('split-check-head', o.repo, [sc, o.file, '--moved', '--root', o.after]);
 const s2 = run('split-check-rev', o.repo, [sc, o.file, '--moved', '--rev', o.rev, '--root', o.after]);
 const moved = last(s1.text, /^(ok|FAIL) +5\.[^\n]*/m);
-const isNew = (s1.text.match(/ is new \(/g) || []).length;
-if (!moved.startsWith('ok')) bad++;
+if (!moved.startsWith('ok') && s1.code === 0) bad++;
 console.log('1. split-check --moved (after copy)');
-console.log(`   vs HEAD        exit ${s1.code}  check 5: ${moved ? moved.slice(0, 110) : 'missing (see the log)'}`);
-if (s1.code && isNew) console.log(`                  (${isNew} "method is new" lines: methods of mixin files already in HEAD; not counted)`);
+console.log(`   vs HEAD        exit ${s1.code}  ${last(s1.text, /[✓✗] split-check[^\n]*/) || (moved ? `check 5: ${moved.slice(0, 110)}` : 'missing (see the log)')}`);
 console.log(`   vs ${o.rev.padEnd(11)} exit ${s2.code}  ${last(s2.text, /[✓✗] split-check[^\n]*/)}`);
 
 // 2. unused imports

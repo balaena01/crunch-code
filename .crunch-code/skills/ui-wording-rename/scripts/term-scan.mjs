@@ -8,8 +8,8 @@ import path from 'node:path';
 const HELP = `term-scan.mjs: find old UI words in locales, server/i18n.js and the guides (read-only)
 
 Usage:
-  node term-scan.mjs --table <rename.json> [--root <repo>] [--check] [--max <n>]
-  node term-scan.mjs --term <word> [--term <word> ...] [--root <repo>]
+  node <skill>/scripts/term-scan.mjs --table <rename.json> [--root <repo>] [--check] [--max <n>]
+  node <skill>/scripts/term-scan.mjs --term <word> [--term <word> ...] [--root <repo>]
 
   --table   rename table (JSON, see below)
   --term    quick search for one or more words without a table
@@ -42,17 +42,26 @@ Then a count per term and file, and a SUMMARY line.`;
 
 const args = process.argv.slice(2);
 if (!args.length || args.includes('--help') || args.includes('-h')) { console.log(HELP); process.exit(0); }
+const die = (msg) => { console.error('term-scan: ' + msg); process.exit(2); };
 const opt = { root: process.cwd(), check: false, max: 200, terms: [], extra: [], table: null };
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
-  if (a === '--table') opt.table = args[++i];
-  else if (a === '--root') opt.root = path.resolve(args[++i]);
+  const take = (allowDash = false) => {
+    const v = args[++i];
+    if (v === undefined || (!allowDash && v.startsWith('-'))) die('missing value for ' + a);
+    return v;
+  };
+  if (a === '--table') opt.table = take();
+  else if (a === '--root') opt.root = path.resolve(take());
   else if (a === '--check') opt.check = true;
   else if (a === '--strict') { opt.check = true; opt.strict = true; }
-  else if (a === '--max') opt.max = Number(args[++i]) || 200;
-  else if (a === '--term') opt.terms.push(args[++i]);
-  else if (a === '--extra') opt.extra.push(args[++i]);
-  else { console.error('unknown argument: ' + a + '\n(see --help)'); process.exit(2); }
+  else if (a === '--max') {
+    const n = Number(take());
+    if (!Number.isInteger(n) || n < 1) die('--max wants a positive integer');
+    opt.max = n;
+  } else if (a === '--term') opt.terms.push(take(true));
+  else if (a === '--extra') opt.extra.push(take());
+  else die('unknown argument: ' + a + ' (see --help)');
 }
 
 let table = { terms: [], keep: [] };
@@ -69,9 +78,14 @@ if (!table.terms.length) { console.error('no terms: give --table or --term'); pr
 
 // Files to scan, with a fixed side for the guides.
 const files = [];
+const missingPaths = [];
 function walk(rel, side) {
   const abs = path.join(opt.root, rel);
-  if (!fs.existsSync(abs)) { console.error('missing: ' + rel); return; }
+  if (!fs.existsSync(abs)) {
+    missingPaths.push(rel);
+    console.error('missing: ' + rel);
+    return;
+  }
   const st = fs.statSync(abs);
   if (st.isFile()) { files.push({ rel: rel.split(path.sep).join('/'), side }); return; }
   for (const name of fs.readdirSync(abs).sort()) {
@@ -85,7 +99,11 @@ walk('web/js/locales', 'section');
 walk('server/i18n.js', 'section');
 walk('docs/guide', 'ja');
 walk('docs/en/guide', 'en');
-for (const x of opt.extra) walk(x, /\.ja\.|\/guide\//.test(x) && !/\/en\//.test(x) ? 'ja' : (/^docs\/en\/|README\.md$/.test(x) ? 'en' : '-'));
+for (const x of opt.extra) {
+  const nx = x.replace(/\\/g, '/');
+  walk(x, /\.ja\.|(^|\/)guide\//.test(nx) && !/(^|\/)en\//.test(nx) ? 'ja' : (/^docs\/en\/|(^|\/)README\.md$/.test(nx) ? 'en' : '-'));
+}
+if (missingPaths.length) die(`missing scan path(s) under ${opt.root}: ${missingPaths.join(', ')}`);
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const rows = [];
@@ -101,11 +119,11 @@ for (const f of files) {
       for (const lang of ['ja', 'en']) {
         for (const word of (t.old && t.old[lang]) || []) {
           // English words: whole-word match, case as written.
-          const re = new RegExp(lang === 'en' ? '(?<![A-Za-z])' + esc(word) + '(?![a-z])' : esc(word), 'g');
+          const re = new RegExp(lang === 'en' ? '(?<![A-Za-z])' + esc(word) + '(?![A-Za-z])' : esc(word), 'g');
           let m;
           while ((m = re.exec(text))) {
             let kind = 'TEXT';
-            const head = text.match(/^\s*'([^']+)'\s*:/);
+            const head = text.match(/^\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_$][\w$]*))\s*:/);
             if (f.side === 'section' && /^\s*(\/\/|\/?\*)/.test(text)) kind = 'COMMENT';
             else if (head && m.index < head[0].length) kind = 'KEY';
             else if (side !== '-' && side !== lang) kind = 'WRONG';

@@ -19,11 +19,11 @@ metadata:
 
 1. 何を流すか確かめる（何も起動しない）:
    ```
-   node scripts/lan-signin.mjs --repo <リポジトリ> --dry-run
+   node <このスキル>/scripts/lan-signin.mjs --repo <リポジトリ> --dry-run
    ```
 2. 全部を流す。撮った PNG は作業場所（scratch）に置く:
    ```
-   node scripts/lan-signin.mjs --repo <リポジトリ> --out <scratch>/shots
+   node <このスキル>/scripts/lan-signin.mjs --repo <リポジトリ> --out <scratch>/shots
    ```
    - 時間は 2〜4 分。シェルのタイムアウトは 400 秒ほどにする。
    - ポートが使われているときは `--port 3983` などにする。

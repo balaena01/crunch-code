@@ -42,18 +42,24 @@ for (let i = 0; i < argv.length; i++) {
 const ROOT = path.resolve(opts.root || process.cwd());
 const DIRS = (opts.dirs || 'scripts,.crunch-code/skills').split(',').map((s) => s.trim()).filter(Boolean);
 const ONLY = opts.only ? new Set(opts.only.split(',').map((s) => s.trim())) : null;
-if (opts.save && path.resolve(opts.save).toLowerCase().startsWith(ROOT.toLowerCase() + path.sep)) {
-  console.error('--save must be outside the repository (use the scratch folder)');
-  process.exit(2);
+if (opts.save) {
+  const realOrResolve = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+  const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const rel = path.relative(cmp(realOrResolve(ROOT)), cmp(realOrResolve(opts.save)));
+  if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) {
+    console.error('--save must be outside the repository (use the scratch folder)');
+    process.exit(2);
+  }
 }
 
 const SYNC = 'rmSync|rmdirSync|writeFileSync|appendFileSync|unlinkSync|renameSync|mkdirSync|copyFileSync|cpSync|mkdtempSync|symlinkSync|truncateSync|createWriteStream';
 const ASYNC = 'writeFile|appendFile|rm|rmdir|unlink|rename|mkdir|copyFile|cp|mkdtemp|truncate';
-const CALL = new RegExp(`(?:\\b(?:fs|fsp|fsPromises|promises)\\.)?\\b(${SYNC})\\s*\\(|\\b(?:fsp|fsPromises|promises|fs\\.promises)\\.(${ASYNC})\\s*\\(`, 'g');
-const TWO_ARGS = /^(renameSync|copyFileSync|cpSync|symlinkSync|rename|copyFile|cp)$/;
+const CALL = new RegExp(`(?:\\b(?:fs|fsp|fsPromises|promises)\\.)?\\b(${SYNC})\\s*\\(|\\b(?:fs|fsp|fsPromises|promises|fs\\.promises)\\.(${ASYNC})\\s*\\(`, 'g');
+const BOTH_ARGS = /^(renameSync|rename)$/;
+const SECOND_ARG = /^(copyFileSync|cpSync|symlinkSync|copyFile|cp)$/;
 
 const GUARD = /\btestPath\s*\(|\bTEST_DATA_DIR\b|\bmustBeTestDir\s*\(/;
-const DATA_STRONG = /\b(DATA_DIR|DEFAULT_DATA_DIR|GM_ROOT|SKILLS_DIR|SESSIONS_DIR|EQUIP_DIR|EQUIP_IMAGE_DIR|FORGE_DIR|ORCH_DIR|RUNS_DIR|userDataDir|homedir)\b/;
+const DATA_STRONG = /\b(DATA_DIR|DEFAULT_DATA_DIR|GM_ROOT|SKILLS_DIR|SKILLS_ROOT|SKILL_LINKS_ROOT|LINKS_ROOT|SCRATCH_ROOT|SESSIONS_DIR|EQUIP_DIR|EQUIP_IMAGE_DIR|FORGE_DIR|ORCH_DIR|RUNS_DIR|OUTCOME_DIR|TOOL_IMAGE_DIR|PARTNERS_ROOT|WORKTREES_DIR|SWARM_RUNS_DIR|SAVEPOINTS_DIR|LOG_FILE|IMAGE_DIR|userDataDir|homedir)\b/;
 const DATA_WEAK = /\b(CRUNCH_DATA_DIR|dataDir)\b/;
 const TEMP = /\btmpdir\b|\bmkdtemp(Sync)?\b|\bTEMP\b|\bTMP(DIR)?\b|\bscratch\b|['"]--?out['"]|\bOUT(_DIR)?\b|\bout(Dir)?\b/;
 const ARG = /\bopts?\s*\(|\bargv\b|\bargs\b|\bopts?\.\w+|\bo\.\w+/;
@@ -76,8 +82,8 @@ function walk(dir, out) {
   return out;
 }
 
-// the argument text from the '(' at `at`: first argument, or the first two for rename/copy
-function args(text, at, two) {
+// the argument text from the '(' at `at`: 'first' (1st arg), 'second' (2nd arg for copy/symlink destination), or 'both' (rename)
+function args(text, at, mode) {
   let depth = 0;
   let quote = '';
   let start = at + 1;
@@ -102,7 +108,10 @@ function args(text, at, two) {
       start = i + 1;
     }
   }
-  return parts.slice(0, two ? 2 : 1).map((s) => s.replace(/\s+/g, ' ').trim()).join(' , ');
+  const clean = parts.map((s) => s.replace(/\s+/g, ' ').trim());
+  if (mode === 'second') return clean[1] ?? clean[0] ?? '';
+  if (mode === 'both') return clean.slice(0, 2).join(' , ');
+  return clean[0] ?? '';
 }
 
 const lineAt = (starts, pos) => {
@@ -203,7 +212,8 @@ for (const [f, src] of srcOf) {
     if (/^\s*(\/\/|\*)/.test(lineText) || before.includes('//')) continue;
     if (/\bfunction\s+$|\.\s*$/.test(before) && !m[0].includes('.')) continue;
     const call = m[1] || m[2];
-    const target = args(src, m.index + m[0].length - 1, TWO_ARGS.test(call));
+    const mode = BOTH_ARGS.test(call) ? 'both' : SECOND_ARG.test(call) ? 'second' : 'first';
+    const target = args(src, m.index + m[0].length - 1, mode);
     const ch = chain(src, starts, target, m.index);
     rows.push({ file: rel(f), line, call, target, chain: ch.join(' | '), cls: classify(target, ch.join(' '), envFirst.get(f)) });
   }
@@ -223,11 +233,22 @@ const notEnv = [...envFirst].filter(([f, ok]) => !ok && rows.some((r) => r.file 
 if (notEnv.length) console.log(`files with DATA rows that do not run after scripts/lib/test-env.mjs: ${notEnv.join(', ')}`);
 
 if (opts.save) {
+  fs.mkdirSync(path.dirname(path.resolve(opts.save)), { recursive: true });
   fs.writeFileSync(opts.save, JSON.stringify(rows, null, 1));
   console.log(`saved ${rows.length} rows to ${opts.save}`);
 }
 if (opts.compare) {
-  const key = (r) => `${r.file}\u0000${r.call}\u0000${r.target}`;
+  const indexRows = (list) => {
+    const map = new Map();
+    const seen = new Map();
+    for (const r of list) {
+      const base = `${r.file}\u0000${r.call}\u0000${r.target}`;
+      const n = seen.get(base) || 0;
+      seen.set(base, n + 1);
+      map.set(`${base}\u0000${n}`, r);
+    }
+    return map;
+  };
   let old;
   try {
     old = JSON.parse(fs.readFileSync(opts.compare, 'utf8'));
@@ -235,8 +256,8 @@ if (opts.compare) {
     console.error(`cannot read --compare file: ${e.message}`);
     process.exit(2);
   }
-  const before = new Map(old.map((r) => [key(r), r]));
-  const after = new Map(rows.map((r) => [key(r), r]));
+  const before = indexRows(old);
+  const after = indexRows(rows);
   const diff = [];
   for (const [k, r] of before) if (!after.has(k)) diff.push(`gone     ${r.cls.padEnd(8)}        ${r.file}:${r.line} ${r.call}(${cut(r.target, 60)})`);
   for (const [k, r] of after) {

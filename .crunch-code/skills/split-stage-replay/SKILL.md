@@ -17,7 +17,7 @@ metadata:
 1. 別の git を作る。HEAD を複製し、`replay` という枝で取り出す。
 
    ```
-   node scripts/stage-replay.mjs init --dir <scratch>/replay
+   node <このスキル>/scripts/stage-replay.mjs init --dir <scratch>/replay
    ```
 
    - 中身は `git clone --no-checkout` と `checkout`。履歴も入るので、`--rev HEAD~1` なども使える。
@@ -26,7 +26,7 @@ metadata:
 2. 前の段までを、段ごとにコミットする。段で変えたファイルだけを `--files` に並べる。
 
    ```
-   node scripts/stage-replay.mjs commit --dir <scratch>/replay \
+   node <このスキル>/scripts/stage-replay.mjs commit --dir <scratch>/replay \
      --files web/js/main.js,web/js/app-state.js,docs/architecture.md \
      --msg "Split: move main.js's shared state to app-state.js (#8, stage M0)"
    ```
@@ -39,20 +39,20 @@ metadata:
 3. ツリーと改行を確かめる（いつでも流せる）。
 
    ```
-   node scripts/stage-replay.mjs verify --dir <scratch>/replay --rev <比べるコミット>
+   node <このスキル>/scripts/stage-replay.mjs verify --dir <scratch>/replay --rev <比べるコミット>
    ```
 
    - `index with CRLF` が別の git だけで増えていたら、改行の取り違え。
    - `replay status` に、改行だけ違うファイルが出たときは `renormalize` を流してから verify し直す。
 
    ```
-   node scripts/stage-replay.mjs renormalize --dir <scratch>/replay
+   node <このスキル>/scripts/stage-replay.mjs renormalize --dir <scratch>/replay
    ```
 
 4. 今の段を、前の段を HEAD として検査する。
 
    ```
-   node scripts/stage-replay.mjs moved --dir <scratch>/replay --file web/js/main.js \
+   node <このスキル>/scripts/stage-replay.mjs moved --dir <scratch>/replay --file web/js/main.js \
      --into web/js/toast.js,web/js/quest-log.js --files web/style.css
    ```
 

@@ -7,7 +7,7 @@ metadata:
 
 # GameMaster の道具を足すときの確認
 
-道具を 1 つ足すと、数（例 36 → 37）と名前の一覧が 7 か所以上で変わる。手で数えず、`scripts/gm-tool-touchpoints.mjs` の表で直す場所を決め、最後にもう一度流して MISMATCH が 0 であることを確かめる。
+道具を 1 つ足すと、数（例 42 → 43）と名前の一覧が 7 か所以上で変わる。手で数えず、`scripts/gm-tool-touchpoints.mjs` の表で直す場所を決め、最後にもう一度流して MISMATCH が 0 であることを確かめる。
 
 ## 手順
 
@@ -24,8 +24,8 @@ metadata:
    - `server/gm/tools.js`: `DEFS` に `{ name, level, description, properties }` を 1 行、`handlers` に `name: async (a = {}) => {…}`。キャラ工房の道具なら `server/gm/studio.js`。
    - `server/gm/mock.js`: テストでモックの GameMaster に呼ばせるなら、印（例 `[gm-ci-watch]`）と `call('<name>', …)`。先頭のコメントの印の一覧にも足す。
    - `server/gm/prompts.js`: GameMaster に使いどころを伝える 1 行。
-   - `web/js/gm.js` の `GM_TOOLS` に名前。
-   - `web/js/locales/gmaster.js`: `gmaster.tool.<name>`（日英）。まねる道具に `gmaster.ask.<name>` があれば、それも日英で。
+   - `web/js/gm.js` の `GM_TOOLS` に名前。毎回ユーザーに聞く（`level: 'danger'` や保留カードになる）道具なら、`DEFERRABLE` にも名前。
+   - `web/js/locales/gmaster.js`: `gmaster.tool.<name>`（日英）。`DEFERRABLE` に入る道具は `gmaster.ask.<name>` も日英で。
 
 3. 検査を新しい数に合わせる: リポジトリの scripts フォルダの lib にある `gm-checks.mjs` の `T.NAMES.size === N`、`` `N tools; `` の文、`T.MCP_TOOLS.length === N`。`level: 'read'` の道具なら `const reads = [...]` にも名前を足す。新しい道具の動きの検査も足す。
 
@@ -44,7 +44,7 @@ metadata:
    - リポジトリの scripts フォルダにある `i18n-check.js`（日英の言葉）。
 
    見ること:
-   - 表の MISMATCH が 0（終了コード 0）、`--tool` の一覧で `server/gm/studio.js` 以外（キャラ工房の道具なら `server/gm/tools.js` 以外）が全部 `yes`。
+   - 表の MISMATCH が 0（終了コード 0）、`--tool` の一覧で `server/gm/studio.js`（キャラ工房の道具なら `server/gm/tools.js`）と任意の `server/gm/mock.js` 以外が全部 `yes`。
    - GameMaster の検査そのもの（`gm-checks.mjs`）は、リポジトリの scripts フォルダにある `server-test.js` で流れる。長いので、ユーザーに頼まれたときか CI に任せる。
 
 ## 表の読み方

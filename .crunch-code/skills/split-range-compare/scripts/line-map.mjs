@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 
-const HELP = `node scripts/line-map.mjs --src <file> [--rev <commit>] --range <from>-<to> [--range ...] --to <file>[:<from>-<to>] [--to ...] [options]
+const HELP = `node <skill>/scripts/line-map.mjs --src <file> [--rev <commit>] --range <from>-<to> [--range ...] --to <file>[:<from>-<to>] [--to ...] [options]
 
   --src            the file the lines came from (for example web/js/main.js)
   --rev            read --src from this commit (git show <rev>:<src>), usually HEAD when the
@@ -35,20 +35,25 @@ function args(argv) {
   const o = { src: null, rev: null, ranges: [], to: [], ignoreIndent: false, minRun: 3, show: 10, root: process.cwd() };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    const take = () => { if (i + 1 >= argv.length) { console.error(`${a} needs a value`); process.exit(2); } return argv[++i]; };
     if (a === '--help' || a === '-h') o.help = true;
-    else if (a === '--src') o.src = argv[++i];
-    else if (a === '--rev') o.rev = argv[++i];
+    else if (a === '--src') o.src = take();
+    else if (a === '--rev') o.rev = take();
     else if (a === '--ignore-indent') o.ignoreIndent = true;
-    else if (a === '--min-run') o.minRun = Math.max(1, Number(argv[++i]) || 3);
-    else if (a === '--show') o.show = Number(argv[++i]);
-    else if (a === '--root') o.root = argv[++i];
+    else if (a === '--min-run') o.minRun = Math.max(1, Number(take()) || 3);
+    else if (a === '--show') {
+      o.show = Number(take());
+      if (!Number.isInteger(o.show) || o.show < 0) { console.error('--show must be a non-negative integer'); process.exit(2); }
+    } else if (a === '--root') o.root = take();
     else if (a === '--range') {
-      const m = String(argv[++i] || '').match(/^(\d+)-(\d+)$/);
-      if (!m || +m[1] > +m[2]) { console.error(`bad --range "${argv[i]}": use <from>-<to>`); process.exit(2); }
+      const s = take();
+      const m = s.match(/^(\d+)-(\d+)$/);
+      if (!m || +m[1] < 1 || +m[1] > +m[2]) { console.error(`bad --range "${s}": use <from>-<to> (1-based)`); process.exit(2); }
       o.ranges.push({ from: +m[1], to: +m[2] });
     } else if (a === '--to') {
-      const s = String(argv[++i] || '');
+      const s = take();
       const m = s.match(/^(.+):(\d+)-(\d+)$/);
+      if (m && (+m[2] < 1 || +m[2] > +m[3])) { console.error(`bad --to range "${s}": use 1-based <from>-<to>`); process.exit(2); }
       o.to.push(m ? { file: m[1], from: +m[2], to: +m[3] } : { file: s, from: 1, to: Infinity });
     } else { console.error(`unknown argument: ${a}`); process.exit(2); }
   }
@@ -203,8 +208,8 @@ const kind = (x) => {
 };
 const extra = T.filter((x) => x.s < 0);
 console.log(`\ntarget lines not from the ranges: ${extra.length}`);
-for (const f of o.to) {
-  const mine = extra.filter((x) => x.file === f.file);
+for (const [fi, f] of o.to.entries()) {
+  const mine = extra.filter((x) => x.fi === fi);
   if (!mine.length) continue;
   const counts = {};
   for (const x of mine) counts[kind(x)] = (counts[kind(x)] || 0) + 1;

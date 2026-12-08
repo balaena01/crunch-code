@@ -28,6 +28,7 @@ export default async function ({ E, page, port, sleep, ok }) {
     if (!found) { console.log(JSON.stringify({ label: `${w}x${h}`, found: false })); continue; }
     const m = await E(`(() => {
       const el = document.querySelector(${JSON.stringify(sel)});
+      if (!el) return { label: '${w}x${h}', found: false };
       const r = el.getBoundingClientRect(); const s = getComputedStyle(el); const fs = parseFloat(s.fontSize);
       return { label: '${w}x${h}', w: +r.width.toFixed(1), h: +r.height.toFixed(1), fontSize: fs,
         squeezed: r.width < 56 && r.height > fs * 3.2, right: +r.right.toFixed(1), out: r.right > innerWidth + 0.5,

@@ -9,12 +9,12 @@ import os from 'node:os';
 const HELP = `usage: node setting-touchpoints.mjs --name <settingName> [--also <word>]... [--root <repo>] [--config <file>] [--internal]
 
   --name <settingName>  name of the setting to look for (e.g. linkIgnoredDirs). Required.
-  --also <word>    extra text to look for, e.g. the screen label ("Shared folders", "共有するフォルダー").
+  --also <word>    extra text to look for, e.g. the screen label ("Shared folders", "共有するフォルダ").
                    May be given more than once.
   --root <repo>    repository root (default: current folder).
   --config <file>  a saved settings JSON (e.g. <data dir>/orchestrator/config.json). Read only;
                    prints only "v" and the key's value. Key files (data dir config.json, push.json,
-                   env.json, signin.json, page-pass.json) are refused.
+                   env.json, signin.json, page-pass.json, crunch-server.json) are refused.
   --internal       also list docs/internal (skipped by default).
 
 Output: one table row per line found (role, file:line, text), then counts per role,
@@ -26,10 +26,14 @@ let key = null, root = process.cwd(), config = null, internal = false;
 const also = [];
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
-  if (a === '--name') key = args[++i];
-  else if (a === '--also') also.push(args[++i]);
-  else if (a === '--root') root = path.resolve(args[++i]);
-  else if (a === '--config') config = path.resolve(args[++i]);
+  const take = () => {
+    if (i + 1 >= args.length) { console.error(`${a} needs a value`); process.exit(2); }
+    return args[++i];
+  };
+  if (a === '--name') key = take();
+  else if (a === '--also') also.push(take());
+  else if (a === '--root') root = path.resolve(take());
+  else if (a === '--config') config = path.resolve(take());
   else if (a === '--internal') internal = true;
   else { console.error(`unknown argument: ${a}\n\n${HELP}`); process.exit(2); }
 }
@@ -62,7 +66,7 @@ function role(rel, line) {
   const code = line.replace(/\/\/.*$/, '');
   if (/\bthrow\b|keyed\(|err\.|clean|validate|sanitize/i.test(code)) return 'SAVE';
   if (/\.v\b|\bv\s*[:=<>!]|Number\([^)]*\.v\)|CONFIG_V|isArray|\.length|legacy|\bold|migrat/i.test(code) && keyRe.test(code)) return 'MIGRATE';
-  if (new RegExp(`^\\s*['"]?${esc(key)}['"]?\\s*:`).test(line) && !/\(/.test(line.split(':').slice(1).join(':').slice(0, 1))) {
+  if (new RegExp(`^\\s*['"]?${esc(key)}['"]?\\s*:`).test(line) && !/\(/.test(line.split(':').slice(1).join(':').trimStart().slice(0, 1))) {
     return r.startsWith('web/') ? 'UI-DEFAULT' : 'DEFAULT';
   }
   if (r.startsWith('web/')) return 'UI';
@@ -118,12 +122,15 @@ console.log('\nchecks for these folders (run in a test environment, never agains
 for (const c of checks) console.log(`  ${c}`);
 
 if (config) {
-  const home = path.join(os.homedir(), '.crunch-code');
-  const dataDir = process.env.CRUNCH_DATA_DIR ? path.resolve(process.env.CRUNCH_DATA_DIR) : home;
-  const base = path.basename(config).toLowerCase();
-  const inData = [home, dataDir].some((d) => path.dirname(config).toLowerCase() === d.toLowerCase());
-  const keyFile = (inData && base === 'config.json') || ['push.json', 'env.json', 'signin.json', 'page-pass.json'].includes(base)
-    || /[\\/](run|browser-profiles)[\\/]/i.test(config);
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const realCfg = real(config);
+  const home = real(path.join(os.homedir(), '.crunch-code'));
+  const dataDir = process.env.CRUNCH_DATA_DIR ? real(process.env.CRUNCH_DATA_DIR) : home;
+  const base = path.basename(realCfg).toLowerCase();
+  const inData = [home, dataDir].some((d) => path.dirname(realCfg).toLowerCase() === d.toLowerCase());
+  const keyFile = (inData && base === 'config.json')
+    || ['push.json', 'env.json', 'signin.json', 'page-pass.json', 'crunch-server.json'].includes(base)
+    || /[\\/](run|browser-profiles)([\\/]|$)/i.test(realCfg);
   console.log(`\nsaved settings: ${path.relative(root, config).startsWith('..') ? path.basename(path.dirname(config)) + '/' + path.basename(config) : path.relative(root, config)}`);
   if (keyFile) { console.log('  REFUSED: this is a key file. It is not read.'); process.exit(1); }
   let j;

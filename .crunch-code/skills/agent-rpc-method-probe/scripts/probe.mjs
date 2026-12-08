@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 const HELP = `probe.mjs: call JSON-RPC methods of an ACP agent CLI in a throwaway data folder.
 
-  node scripts/probe.mjs --repo <crunch-code repo> [options]
+  node <skill>/scripts/probe.mjs --repo <crunch-code repo> [options]
 
   --agent grok|gemini     which CLI (default grok). grok: "grok agent stdio", gemini: "gemini --experimental-acp"
   --fake                  use the repository's scripts/fixtures/fake-acp.mjs instead of the real CLI
@@ -51,9 +51,13 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--steer') o.steer = val();
   else if (a === '--meta') o.meta = val();
   else if (a === '--allow-tools') o.allowTools = true;
-  else if (a === '--timeout') o.timeout = Number(val());
-  else if (a === '--lines') o.lines = Number(val());
-  else if (a === '--keep') o.keep = true;
+  else if (a === '--timeout') {
+    o.timeout = Number(val());
+    if (!Number.isFinite(o.timeout) || o.timeout <= 0) fail('--timeout must be a positive number');
+  } else if (a === '--lines') {
+    o.lines = Number(val());
+    if (!Number.isInteger(o.lines) || o.lines <= 0) fail('--lines must be a positive integer');
+  } else if (a === '--keep') o.keep = true;
   else if (a === '--dry-run') o.dry = true;
   else fail(`unknown option ${a} (see --help)`);
 }
@@ -64,8 +68,8 @@ function fail(msg) {
 }
 
 const AGENTS = {
-  grok: { name: 'grok', env: 'GROK_BIN', args: ['agent', 'stdio'], label: 'Grok' },
-  gemini: { name: 'gemini', env: 'GEMINI_BIN', args: ['--experimental-acp'], label: 'Gemini' },
+  grok: { name: 'grok', env: 'GROK_BIN', args: ['agent', 'stdio'], label: 'Grok', authPrefer: ['cached_token', 'xai.api_key'] },
+  gemini: { name: 'gemini', env: 'GEMINI_BIN', args: ['--experimental-acp'], label: 'Gemini', authPrefer: ['gemini-api-key', 'vertex-ai', 'oauth-personal'] },
 };
 const ag = AGENTS[o.agent];
 if (!ag) fail(`--agent must be one of ${Object.keys(AGENTS).join(', ')}`);
@@ -74,22 +78,32 @@ const repo = path.resolve(o.repo);
 if (!fs.existsSync(path.join(repo, 'server', 'harness', 'acp.js'))) fail(`no server/harness/acp.js under ${repo}`);
 if (o.prompt && !o.fake && !o.realTurn) fail('--prompt on the real CLI runs a model turn: add --real-turn only when the user asked for it');
 if (o.steer && !o.prompt) fail('--steer needs --prompt');
-const meta = o.meta ? JSON.parse(o.meta) : null;
+let meta = null;
+if (o.meta) {
+  try { meta = JSON.parse(o.meta); } catch (e) { fail(`bad --meta JSON: ${e.message}`); }
+}
 const calls = o.calls.map((c) => {
   const k = c.indexOf('=');
   return k < 0 ? { method: c, json: '{}' } : { method: c.slice(0, k), json: c.slice(k + 1) };
 });
-for (const c of calls) JSON.parse(c.json.replaceAll('$SESSION', 'x')); // fail early on bad JSON
+for (const c of calls) {
+  try { JSON.parse(c.json.replaceAll('$SESSION', 'x')); } catch (e) { fail(`bad --call JSON for ${c.method}: ${e.message}`); }
+}
 const needSession = o.session || !!o.prompt || calls.some((c) => c.json.includes('$SESSION'));
 
 // ── output: hidden secrets, at most --lines lines ─────────────────────────
-const SECRET_KEY = /token|secret|password|api.?key|email|user.?id|org/i;
+const SECRET_KEY = /token|secret|password|key|email|user.?id|org/i;
+let tmpRaw = '';
 let tmpShown = ''; // the temp folder as it appears in JSON (backslashes doubled); printed as <tmp>
-const hide = (s) =>
-  String(s)
-    .split(tmpShown || '\0').join('<tmp>')
-    .replace(/"([^"]+)":\s*"[^"]*"/g, (m, k) => (SECRET_KEY.test(k) ? `"${k}":"<hidden>"` : m))
+const hide = (s) => {
+  let out = String(s);
+  if (tmpShown) out = out.split(tmpShown).join('<tmp>');
+  if (tmpRaw) out = out.split(tmpRaw).join('<tmp>');
+  return out
+    .replace(/"([^"]+)":\s*"(?:\\.|[^"\\])*"/g, (m, k) => (SECRET_KEY.test(k) ? `"${k}":"<hidden>"` : m))
+    .replace(/"([^"]+)":\s*\d+/g, (m, k) => (/user.?id|org.?id/i.test(k) ? `"${k}":"<hidden>"` : m))
     .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '<hidden>');
+};
 let printed = 0;
 let cut = 0;
 const t0 = Date.now();
@@ -116,7 +130,10 @@ if (o.dry) {
 }
 
 // ── the throwaway folder: set before the repository's modules load ────────
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-probe-'));
+const tmpBase = process.env.CRUNCH_SCRATCH ? path.resolve(process.env.CRUNCH_SCRATCH) : os.tmpdir();
+fs.mkdirSync(tmpBase, { recursive: true });
+const tmp = fs.mkdtempSync(path.join(tmpBase, 'crunch-probe-'));
+tmpRaw = tmp;
 tmpShown = JSON.stringify(tmp).slice(1, -1);
 const work = path.join(tmp, 'work');
 fs.mkdirSync(work);
@@ -124,7 +141,10 @@ process.env.CRUNCH_DATA_DIR = path.join(tmp, 'data');
 if (o.fake) process.env[`CRUNCH_${ag.env}`] = path.join(repo, 'scripts', 'fixtures', 'fake-acp.mjs');
 const cleanup = () => {
   if (o.keep) console.log(`kept: ${tmp}`);
-  else fs.rmSync(tmp, { recursive: true, force: true });
+  else {
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+    catch { /* Windows file lock: left for scratch cleanup */ }
+  }
 };
 
 const imp = (f) => import(pathToFileURL(path.join(repo, 'server', 'harness', f)).href);
@@ -181,9 +201,10 @@ const ask = async (method, params) => {
 };
 
 let code = 0;
-const limit = setTimeout(() => {
+const limit = setTimeout(async () => {
   log('time limit');
   peer.close();
+  await Promise.race([peer.exited, new Promise((r) => setTimeout(r, 2000))]);
   cleanup();
   process.exit(1);
 }, o.timeout * 1000);
@@ -191,12 +212,14 @@ try {
   const init = await peer.initialize();
   log('initialize agentCapabilities', short(init.agentCapabilities || {}, 800));
   if (init._meta) log('initialize _meta', short(init._meta, 1500));
-  log('authMethods', short((init.authMethods || []).map((m) => m.id)));
-  await authenticate(peer, init.authMethods || [], ['cached_token']);
+  const methods = init.authMethods || [];
+  log('authMethods', short(methods.map((m) => m.id)));
+  if (methods.length) await authenticate(peer, methods, ag.authPrefer);
   if (needSession) {
     const mcpServers = o.mcp ? [{ name: 'dice', command: process.execPath, args: [path.join(repo, 'scripts', 'fixtures', 'fake-mcp.mjs')], env: [] }] : [];
     const s = await ask('session/new', { cwd: work, mcpServers });
     sid = (s && s.sessionId) || '';
+    if (!sid) throw new Error('session/new returned no sessionId');
   }
   for (const c of calls) await ask(c.method, JSON.parse(c.json.replaceAll('$SESSION', sid)));
   if (o.prompt) {

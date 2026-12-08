@@ -3,14 +3,17 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+// a session in either form as one object (the new form: its head, messages.json and turn files)
+import { readSession } from '../../../../server/session-files.js';
 
-const HELP = `Usage: node breakdown.mjs [options]
+const HELP = `Usage: node <skill>/scripts/breakdown.mjs [options]
 
-Lists the biggest session files (<data dir>/sessions/*.json) and, for each one:
+Lists the biggest session files (<data dir>/sessions/*.json and v2 <id>/ folders) and, for each one:
   size, kind, turn count, event count, the keys outside "turns" over 20 KB,
   bytes per event type for the whole file, and for the newest --last turns
   as the page gets them when a session is opened (lean: tool outputs over 200
-  characters emptied, decided approvals without preview/diff/change).
+  characters emptied, decided approvals without preview/diff/change, and
+  files.changed without diff).
 Nothing is written. No session text is printed.
 
 Options:
@@ -26,10 +29,20 @@ if (argv.includes('--help') || argv.includes('-h')) {
   console.log(HELP);
   process.exit(0);
 }
-const opt = (name, def) => {
-  const i = argv.indexOf(name);
-  return i >= 0 && argv[i + 1] != null ? argv[i + 1] : def;
+const die = (msg) => {
+  console.error(`breakdown: ${msg}`);
+  process.exit(2);
 };
+const opts = {};
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === '--top' || a === '--last' || a === '--dir' || a === '--id') {
+    const v = argv[++i];
+    if (v === undefined || v.startsWith('-')) die(`missing value for ${a}`);
+    opts[a] = v;
+  } else die(`unknown option or argument: ${a} (see --help)`);
+}
+const opt = (name, def) => (opts[name] !== undefined ? opts[name] : def);
 
 function historyPage() {
   try {
@@ -39,10 +52,12 @@ function historyPage() {
   return 3;
 }
 
-const DIR = opt('--dir', path.join(process.env.CRUNCH_DATA_DIR || path.join(os.homedir(), '.crunch-code'), 'sessions'));
+const DIR = path.resolve(opt('--dir', path.join(process.env.CRUNCH_DATA_DIR || path.join(os.homedir(), '.crunch-code'), 'sessions')));
 const TOP = Number(opt('--top', 5));
 const LAST = Number(opt('--last', historyPage()));
 const ONLY = opt('--id', null);
+if (!Number.isInteger(TOP) || TOP < 1) die('--top wants a positive integer');
+if (!Number.isInteger(LAST) || LAST < 0) die('--last wants a non-negative integer');
 const LEAN_OUTPUT = 200; // server/sessions.js LEAN_OUTPUT
 
 if (!fs.existsSync(DIR)) {
@@ -58,6 +73,9 @@ function lean(events) {
   const decided = new Set(events.filter((e) => e.type === 'approval.resolved').map((e) => e.id));
   return events.map((e) => {
     if (e.type === 'tool.result' && typeof e.output === 'string' && e.output.length > LEAN_OUTPUT) return { ...e, output: '', outputCut: e.output.length };
+    if (e.type === 'files.changed' && Array.isArray(e.files)) {
+      return { ...e, files: e.files.map((f) => { if (!f || typeof f !== 'object' || !('diff' in f)) return f; const { diff, ...rest } = f; return rest; }) };
+    }
     if (/^approval\.(request|auto|resolved)$/.test(e.type) && (e.type !== 'approval.request' || decided.has(e.id))) {
       const { preview, diff, change, ...rest } = e; // eslint-disable-line no-unused-vars
       return rest;
@@ -88,10 +106,19 @@ const table = (rows, max = 8) =>
     .map(([k, v]) => `    ${k.padEnd(20)} ×${String(v.n).padStart(5)}  ${kb(v.bytes).padStart(7)}`)
     .join('\n');
 
+// a session's bytes on disk: its file, and in the new form its folder (<id>/: index, messages, turn files) too
+const bytesOf = (p) => {
+  try {
+    const st = fs.statSync(p);
+    return st.isDirectory() ? fs.readdirSync(p).reduce((a, n) => a + bytesOf(path.join(p, n)), 0) : st.size;
+  } catch {
+    return 0;
+  }
+};
 const files = fs
   .readdirSync(DIR)
   .filter((f) => /^[a-z0-9_-]+\.json$/i.test(f) && (!ONLY || f === `${ONLY}.json`))
-  .map((f) => ({ f, size: fs.statSync(path.join(DIR, f)).size }))
+  .map((f) => ({ f, size: bytesOf(path.join(DIR, f)) + bytesOf(path.join(DIR, f.replace(/\.json$/, ''))) }))
   .sort((a, b) => b.size - a.size);
 const total = files.reduce((a, b) => a + b.size, 0);
 console.log(`${DIR}: ${files.length} session files, ${kb(total)} in all. Newest turns on open: ${LAST}`);
@@ -99,14 +126,15 @@ console.log(`${DIR}: ${files.length} session files, ${kb(total)} in all. Newest 
 for (const { f, size } of files.slice(0, TOP)) {
   let s;
   try {
-    s = JSON.parse(fs.readFileSync(path.join(DIR, f), 'utf8'));
+    s = readSession(DIR, f.replace(/\.json$/, ''));
+    if (!s) throw Object.assign(new Error('not readable'), { code: 'EJSON' });
   } catch (err) {
     console.log(`\n${f}: ${kb(size)}, not readable as JSON (${err.code || err.name})`);
     continue;
   }
   const turns = Array.isArray(s.turns) ? s.turns : [];
   const all = byType(turns, false);
-  const last = turns.slice(-LAST);
+  const last = LAST > 0 ? turns.slice(-LAST) : [];
   const open = byType(last, true);
   const openBytes = len(last.map((t) => ({ ...t, events: lean(Array.isArray(t.events) ? t.events : []) })));
   const other = Object.keys(s)

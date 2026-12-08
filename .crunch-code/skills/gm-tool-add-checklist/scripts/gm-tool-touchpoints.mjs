@@ -4,12 +4,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const HELP = `usage: node gm-tool-touchpoints.mjs [--like <tool>] [--tool <new_tool>] [--root <repo>] [--json]
+const HELP = `usage: node <skill>/scripts/gm-tool-touchpoints.mjs [--like <tool>] [--tool <new_tool>] [--root <repo>] [--json]
 
 Reads the tool definitions (server/gm/tools.js DEFS + server/gm/studio.js STUDIO_DEFS) and checks
 that every other place agrees with them:
   handlers in tools.js/studio.js, scripts/lib/gm-checks.mjs (NAMES.size, MCP_TOOLS.length, "N tools",
-  the reads list), web/js/gm.js GM_TOOLS, web/js/locales/gmaster.js (gmaster.tool.* ja/en,
+  the reads list), web/js/gm.js (GM_TOOLS, DEFERRABLE), web/js/locales/gmaster.js (gmaster.tool.* ja/en,
   gmaster.ask.* ja/en), docs/guide/gamemaster.md and docs/en/guide/gamemaster.md (the count and the names),
   server/gm/mock.js and server/gm/prompts.js (named or not), docs/architecture.md (its count).
 
@@ -18,15 +18,28 @@ that every other place agrees with them:
   --root <repo>   repository folder (default: the current folder)
   --json          print the rows as JSON
 
-Exit code: 0 when no row is MISMATCH, 1 otherwise. Changes no file.`;
+Exit code: 0 when no row is MISMATCH, 1 otherwise, 2 on usage error. Changes no file.`;
 
 const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) { console.log(HELP); process.exit(0); }
-const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : null; };
-const root = path.resolve(opt('--root') || '.');
-const like = opt('--like');
-const tool = opt('--tool');
-const asJson = args.includes('--json');
+const die = (msg) => { console.error(`gm-tool-touchpoints: ${msg}`); process.exit(2); };
+const opts = {};
+let asJson = false;
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === '--json') { asJson = true; continue; }
+  if (a === '--root' || a === '--like' || a === '--tool') {
+    const v = args[++i];
+    if (v === undefined || v.startsWith('-')) die(`missing value for ${a}`);
+    opts[a] = v;
+    continue;
+  }
+  die(`unknown option or argument: ${a} (see --help)`);
+}
+const root = path.resolve(opts['--root'] || '.');
+const like = opts['--like'] || null;
+const tool = opts['--tool'] || null;
+const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const read = (rel) => { try { return fs.readFileSync(path.join(root, rel), 'utf8'); } catch { return null; } };
 const lineOf = (text, idx) => text.slice(0, idx).split('\n').length;
@@ -73,13 +86,23 @@ if (chk) {
   } else row('reads list (level read)', CHK, 'not found', reads.length, false);
 }
 
-// web/js/gm.js GM_TOOLS
+// web/js/gm.js GM_TOOLS and DEFERRABLE
 const GMJS = 'web/js/gm.js', gmjs = read(GMJS);
+const dangers = defs.filter((d) => d.level === 'danger').map((d) => d.name);
+const deferrable = new Set();
 if (gmjs) {
   const f = findLine(gmjs, /GM_TOOLS = new Set\(\[([^\]]*)\]/);
   const set = new Set(f ? [...f.m[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]) : []);
   const ms = missing(names, set);
-  row('GM_TOOLS (screen)', f ? `${GMJS}:${f.line}` : GMJS, `${set.size}${ms.length ? ` (${fmtMissing(ms)})` : ''}`, N, f ? ms.length === 0 && set.size === N : false);
+  const extra = [...set].filter((n) => !names.includes(n));
+  row('GM_TOOLS (screen)', f ? `${GMJS}:${f.line}` : GMJS, `${set.size}${ms.length ? ` (${fmtMissing(ms)})` : ''}${extra.length ? ` (extra: ${extra.join(', ')})` : ''}`, N, f ? ms.length === 0 && extra.length === 0 : false);
+  const df = findLine(gmjs, /DEFERRABLE = new Set\(\[([^\]]*)\]/);
+  if (df) {
+    for (const m of df.m[1].matchAll(/'([a-z_]+)'/g)) deferrable.add(m[1]);
+    const msD = missing(dangers, deferrable);
+    const extraD = [...deferrable].filter((n) => !names.includes(n));
+    row('DEFERRABLE (danger tools)', `${GMJS}:${df.line}`, `${deferrable.size}${msD.length ? ` (${fmtMissing(msD)})` : ''}${extraD.length ? ` (extra: ${extraD.join(', ')})` : ''}`, `includes all ${dangers.length} danger`, msD.length === 0 && extraD.length === 0);
+  } else row('DEFERRABLE (danger tools)', GMJS, 'not found', `includes all ${dangers.length} danger`, false);
 }
 
 // web/js/locales/gmaster.js: ja block, then en block
@@ -91,12 +114,20 @@ if (loc) {
   for (const lang of ['ja', 'en']) {
     const have = new Set([...blocks[lang].matchAll(/'gmaster\.tool\.([a-z_]+)'/g)].map((m) => m[1]));
     const ms = missing(names, have);
-    row(`gmaster.tool.* (${lang})`, LOC, `${names.length - ms.length}/${N}${ms.length ? ` (${fmtMissing(ms)})` : ''}`, `${N}/${N}`, ms.length === 0);
+    const extra = [...have].filter((n) => n !== 'deferred' && !names.includes(n));
+    row(`gmaster.tool.* (${lang})`, LOC, `${names.length - ms.length}/${N}${ms.length ? ` (${fmtMissing(ms)})` : ''}${extra.length ? ` (extra: ${extra.join(', ')})` : ''}`, `${N}/${N}`, ms.length === 0 && extra.length === 0);
   }
   const askJa = new Set([...blocks.ja.matchAll(/'gmaster\.ask\.([a-z_]+)'/g)].map((m) => m[1]));
   const askEn = new Set([...blocks.en.matchAll(/'gmaster\.ask\.([a-z_]+)'/g)].map((m) => m[1]));
   const onlyOne = [...new Set([...askJa, ...askEn])].filter((n) => names.includes(n) && askJa.has(n) !== askEn.has(n));
-  row('gmaster.ask.* (ja = en)', LOC, `ja ${askJa.size} · en ${askEn.size}${onlyOne.length ? ` (only one language: ${onlyOne.join(', ')})` : ''}`, 'same names', onlyOne.length === 0);
+  const missAskJa = [...deferrable].filter((n) => !askJa.has(n));
+  const missAskEn = [...deferrable].filter((n) => !askEn.has(n));
+  const askNotes = [
+    onlyOne.length ? `only one language: ${onlyOne.join(', ')}` : '',
+    missAskJa.length ? `missing ja for DEFERRABLE: ${missAskJa.join(', ')}` : '',
+    missAskEn.length ? `missing en for DEFERRABLE: ${missAskEn.join(', ')}` : '',
+  ].filter(Boolean);
+  row('gmaster.ask.* (DEFERRABLE ja/en)', LOC, `ja ${askJa.size} · en ${askEn.size}${askNotes.length ? ` (${askNotes.join('; ')})` : ''}`, `ja = en & all ${deferrable.size} DEFERRABLE`, onlyOne.length === 0 && missAskJa.length === 0 && missAskEn.length === 0);
   if (like) {
     const k = keyLine('ja', `gmaster.ask.${like}`);
     row(`gmaster.ask.${like} exists`, k ? `${LOC}:${k}` : LOC, k ? 'yes' : 'no', '(copy it when the new tool has one too)', null);
@@ -109,7 +140,7 @@ for (const [GUIDE, re] of [['docs/guide/gamemaster.md', /次の (\d+) 個/], ['d
   if (!g) { row('guide count', GUIDE, 'file not found', N, false); continue; }
   const f = findLine(g, re);
   row('guide count', f ? `${GUIDE}:${f.line}` : GUIDE, f ? f.m[1] : 'not found', N, f ? Number(f.m[1]) === N : false);
-  const ms = names.filter((n) => !g.includes('`' + n));
+  const ms = names.filter((n) => !new RegExp('`' + escRe(n) + '(?:`|\\b)').test(g));
   row('guide names (`name`)', GUIDE, `${N - ms.length}/${N}${ms.length ? ` (${fmtMissing(ms)})` : ''}`, `${N}/${N}`, ms.length === 0);
 }
 
@@ -133,7 +164,7 @@ const grepLines = (name) => {
   for (const F of FILES) {
     const t = read(F);
     if (!t) continue;
-    t.split('\n').forEach((l, i) => { if (new RegExp(`\\b${name}\\b`).test(l)) out.push({ where: `${F}:${i + 1}`, text: l.trim().slice(0, 110) }); });
+    t.split('\n').forEach((l, i) => { if (new RegExp(`\\b${escRe(name)}\\b`).test(l)) out.push({ where: `${F}:${i + 1}`, text: l.trim().slice(0, 110) }); });
   }
   return out;
 };

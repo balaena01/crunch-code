@@ -1,6 +1,6 @@
 ---
 name: session-run-metrics
-description: 保存済みのセッション（データフォルダの sessions/*.json）から、ターンごとの時間・モデルへの要求の回数（ステップ）・道具の呼び出し（コマンド・編集・読む）・入力と出力のトークン・キャッシュ・いちばん大きい要求（文脈の山）・聞かれた承認・禁則事項の警告・コマンドが変えたファイル（files.changed）を Markdown の表にする。タイトルの印（[old] / [new] など）でまとめた平均の表も出す。読むだけで、指示や出力の文は出さない。決まりの文を変える前と後で、同じ仕事の速さとトークンを比べるとき（docs/internal/outcome-guard.md 10 章の測り）に使う。数えるスクリプトを毎回 scratch に書かずに scripts/metrics.mjs を使う。
+description: 保存済みのセッション（データフォルダの sessions/*.json および v2 の sessions/<id>/）から、ターンごとの時間・モデルへの要求の回数（ステップ）・道具の呼び出し（コマンド・編集・読む）・入力と出力のトークン・キャッシュ・いちばん大きい要求（文脈の山）・聞かれた承認・禁則事項の警告・コマンドが変えたファイル（files.changed）を Markdown の表にする。タイトルの印（[old] / [new] など）でまとめた平均の表も出す。読むだけで、指示や出力の文は出さない。決まりの文を変える前と後で、同じ仕事の速さとトークンを比べるとき（docs/internal/outcome-guard.md 10 章の測り）に使う。数えるスクリプトを毎回 scratch に書かずに scripts/metrics.mjs を使う。
 metadata:
   crunch-icon: "📏"
 ---
@@ -12,7 +12,7 @@ metadata:
 1. 道具が正しく数えるかを先に確かめる（偽の記録を一時フォルダに作って数える）。
 
    ```
-   node scripts/metrics.mjs --selftest
+   node <このスキル>/scripts/metrics.mjs --selftest
    ```
 
    `selftest OK` が出ればよい。
@@ -20,9 +20,9 @@ metadata:
 2. 測りたいセッションを選んで表にする。
 
    ```
-   node scripts/metrics.mjs --since 3h --model haiku
-   node scripts/metrics.mjs --id <セッション id> --id <セッション id>
-   node scripts/metrics.mjs --title "swarm-test" --group "\[(old|new)\]"
+   node <このスキル>/scripts/metrics.mjs --since 3h --model haiku
+   node <このスキル>/scripts/metrics.mjs --id <セッション id> --id <セッション id>
+   node <このスキル>/scripts/metrics.mjs --title "swarm-test" --group "\[(old|new)\]"
    ```
 
    - `--dir PATH`: sessions フォルダ（既定は `CRUNCH_DATA_DIR/sessions`、無ければ `~/.crunch-code/sessions`）

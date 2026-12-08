@@ -16,24 +16,50 @@ if (!argv.length || argv.includes('--help') || argv.includes('-h')) {
   console.log(HELP);
   process.exit(argv.length ? 0 : 2);
 }
-let file = path.resolve(argv[0]);
+let target = null;
+let only = null;
+let all = false;
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === '--only') {
+    const v = argv[++i];
+    if (v === undefined || v.startsWith('--')) { console.error('--only needs a value'); process.exit(2); }
+    only = new Set(v.split(',').map((s) => s.trim()).filter(Boolean));
+  } else if (a === '--all') all = true;
+  else if (a.startsWith('--')) { console.error(`unknown option: ${a}`); process.exit(2); }
+  else if (!target) target = a;
+  else { console.error(`unexpected extra argument: ${a}`); process.exit(2); }
+}
+if (!target) { console.error('missing <results.jsonl | results folder>'); process.exit(2); }
+let file = path.resolve(target);
 if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'results.jsonl');
 if (!fs.existsSync(file)) {
   console.error(`no such file: ${file}`);
   process.exit(2);
 }
-const oi = argv.indexOf('--only');
-const only = oi >= 0 && argv[oi + 1] ? new Set(argv[oi + 1].split(',')) : null;
-const all = argv.includes('--all');
 
 const rows = fs
   .readFileSync(file, 'utf8')
-  .split('\n')
+  .split(/\r?\n/)
   .filter((l) => l.trim())
   .map((l) => JSON.parse(l));
-const pick = (v) => new Map(rows.filter((r) => r.version === v).map((r) => [r.name, r]));
-const before = pick('before');
-const after = pick('after');
+const pick = (v) => {
+  const map = new Map();
+  let dupes = 0;
+  for (const r of rows) {
+    if (r.version !== v) continue;
+    if (map.has(r.name)) dupes++;
+    map.set(r.name, r);
+  }
+  return { map, dupes };
+};
+const bRes = pick('before');
+const aRes = pick('after');
+const before = bRes.map;
+const after = aRes.map;
+if (bRes.dupes || aRes.dupes) {
+  console.log(`WARNING: results.jsonl has repeated runs (before dupes: ${bRes.dupes}, after dupes: ${aRes.dupes}); comparing the last row of each name`);
+}
 if (!before.size || !after.size) {
   console.error(`no before/after rows in ${file} (was it run with --base?). versions: ${[...new Set(rows.map((r) => r.version))].join(', ')}`);
   process.exit(1);
@@ -60,7 +86,10 @@ for (const [name, a] of after) {
   }
   console.log(`${name}${lines.length ? '' : ': no number changed'}`);
   for (const l of lines) console.log(l);
-  if (a.check != null || b.check != null) console.log(`  check          ${JSON.stringify(b.check)} → ${JSON.stringify(a.check)}`);
+  if (a.check != null || b.check != null) {
+    console.log(`  check          ${JSON.stringify(b.check)} → ${JSON.stringify(a.check)}`);
+    if (b.check?.newestRow === true && a.check?.newestRow === false) process.exitCode = 1;
+  }
   shown++;
 }
 if (!shown) console.log('no screen matched');

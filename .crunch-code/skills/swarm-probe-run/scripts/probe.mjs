@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-const HELP = `Usage: node probe.mjs --goal "<goal with [marker]>" [options]
+const HELP = `Usage: node <skill>/scripts/probe.mjs --goal "<goal with [marker]>" [options]
 
 Runs the goal as a mock Swarm turn on a test server (fake CLIs, temp data folder),
 once for each mode, and compares the results.
@@ -31,28 +31,40 @@ if (argv.includes('--help') || argv.includes('-h')) {
   console.log(HELP);
   process.exit(0);
 }
-const opt = (name, def) => {
-  const i = argv.indexOf(`--${name}`);
-  return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : def;
+const die = (msg) => {
+  console.error(`swarm-probe: ${msg}`);
+  process.exit(2);
 };
+const opts = {};
+const VAL_FLAGS = new Set(['--goal', '--repo', '--port', '--modes', '--files', '--agents', '--wait']);
+let link = false;
+let quiet = false;
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === '--link') { link = true; continue; }
+  if (a === '--quiet') { quiet = true; continue; }
+  if (VAL_FLAGS.has(a)) {
+    const v = argv[++i];
+    if (v === undefined || (a !== '--goal' && v.startsWith('-'))) die(`missing value for ${a}`);
+    opts[a] = v;
+    continue;
+  }
+  die(`unknown option or argument: ${a}`);
+}
+const opt = (name, def) => (opts[`--${name}`] !== undefined ? opts[`--${name}`] : def);
 const list = (s) => String(s).split(',').map((x) => x.trim()).filter(Boolean);
 const goal = opt('goal', null);
-if (!goal) {
-  console.error('--goal is needed (see --help)');
-  process.exit(2);
-}
+if (!goal) die('--goal is needed (see --help)');
 const root = path.resolve(opt('repo', process.cwd()));
 const port = Number(opt('port', 3946));
 const modes = list(opt('modes', 'full,edit'));
 const files = list(opt('files', 'b.txt,c.txt'));
 const agents = list(opt('agents', 'A,B,C'));
 const waitS = Number(opt('wait', 200));
-const link = argv.includes('--link');
-const quiet = argv.includes('--quiet');
-if (port === 3939) {
-  console.error('port 3939 is the server in daily use: use another port');
-  process.exit(2);
-}
+if (port === 3939) die('port 3939 is the server in daily use: use another port');
+if (!Number.isInteger(port) || port < 1024 || port > 65535) die('--port wants an integer (1024-65535)');
+if (!Number.isFinite(waitS) || waitS <= 0) die('--wait wants a positive number of seconds');
+if (!modes.length) die('--modes must list at least one mode');
 const lib = path.join(root, 'scripts', 'lib', 'testserver.mjs');
 if (!fs.existsSync(lib)) {
   console.error(`not a Crunch Code repository (no scripts/lib/testserver.mjs): ${root}`);
@@ -67,7 +79,9 @@ const say = (...a) => {
 const one = (s, n) => String(s == null ? '' : s).replace(/\s+/g, ' ').slice(0, n);
 
 async function runMode(mode) {
-  const world = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-swprobe-'));
+  const scratchBase = process.env.CRUNCH_SCRATCH && fs.existsSync(process.env.CRUNCH_SCRATCH) ? process.env.CRUNCH_SCRATCH : os.tmpdir();
+  const world = fs.mkdtempSync(path.join(scratchBase, 'crunch-swprobe-'));
+  keep.dirs.add(world);
   const out = { mode, status: '(none)', end: '', counts: {}, files: {} };
   let srv = null;
   try {
@@ -86,11 +100,13 @@ async function runMode(mode) {
       fs.mkdirSync(path.join(ws, 'node_modules', 'dep'), { recursive: true });
       fs.writeFileSync(path.join(ws, 'node_modules', 'dep', 'index.js'), 'module.exports = 1;\n');
       const put = await request(port, 'PUT', '/api/orchestrator/config', { linkIgnoredDirs: ['node_modules'] });
-      say('config linkIgnoredDirs:', JSON.stringify(put && put.linkIgnoredDirs));
+      if (!put || put.error) throw new Error(`config PUT failed: ${one(JSON.stringify(put), 200)}`);
+      say('config linkIgnoredDirs:', JSON.stringify(put.linkIgnoredDirs));
     }
     const S = await request(port, 'POST', '/api/sessions', { workspace: ws, permission: mode, orch: { enabled: true, kind: 'swarm' } });
     if (!S || !S.id) throw new Error(`session not made: ${one(JSON.stringify(S), 200)}`);
-    await request(port, 'POST', `/api/sessions/${S.id}/turn`, { content: goal, display: { text: goal } });
+    const turnRes = await request(port, 'POST', `/api/sessions/${S.id}/turn`, { content: goal, display: { text: goal } });
+    if (!turnRes || turnRes.error || !turnRes.turnId) throw new Error(`turn not started: ${one(JSON.stringify(turnRes), 200)}`);
     let last = null;
     for (let i = 0; i < waitS * 2; i++) {
       const d = await request(port, 'GET', `/api/sessions/${S.id}`);
@@ -114,6 +130,7 @@ async function runMode(mode) {
     const count = (k) => (out.counts[k] = (out.counts[k] || 0) + 1);
     for (const e of evs) if (String(e.type).startsWith('swarm.')) count(e.type);
     for (const a of agents) {
+      if (!start.id) continue;
       const l = await request(port, 'GET', `/api/sessions/${S.id}/swarm/agents/${a}?run=${start.id}`);
       say(`-- ${a}`);
       for (const e of (l && l.events) || []) {
@@ -169,5 +186,5 @@ for (const [name, get] of rows) {
   console.log(`| ${cell(name)} | ${v.map(cell).join(' | ')} | ${same ? 'SAME' : 'DIFF'} |`);
 }
 console.log(`\nrows: ${rows.length}, DIFF: ${diff}`);
-const bad = results.some((r) => r.status.startsWith('(error'));
+const bad = results.some((r) => r.status.startsWith('(error') || r.status.startsWith('(no status'));
 process.exit(bad ? 1 : 0);

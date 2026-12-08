@@ -8,10 +8,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { unusedImports } from './unused-imports.mjs';
 
-const HELP = `node scripts/route-wiring.mjs [options]
+const HELP = `node <skill>/scripts/route-wiring.mjs [options]
 
 Run from the repository folder.
   --index <file>      the file that calls the routes (default server/index.js)
@@ -29,14 +28,15 @@ if (a.includes('--help') || a.includes('-h')) { console.log(HELP); process.exit(
 const opt = { index: 'server/index.js', routes: 'server/routes', rev: 'HEAD', old: null, out: null, json: false, stages: [] };
 for (let i = 0; i < a.length; i++) {
   const k = a[i];
-  if (k === '--index') opt.index = a[++i];
-  else if (k === '--routes') opt.routes = a[++i];
-  else if (k === '--rev') opt.rev = a[++i];
-  else if (k === '--old') opt.old = a[++i];
-  else if (k === '--out') opt.out = a[++i];
+  const take = () => { if (i + 1 >= a.length) { console.error(`${k} needs a value`); process.exit(2); } return a[++i]; };
+  if (k === '--index') opt.index = take();
+  else if (k === '--routes') opt.routes = take();
+  else if (k === '--rev') opt.rev = take();
+  else if (k === '--old') opt.old = take();
+  else if (k === '--out') opt.out = take();
   else if (k === '--json') opt.json = true;
   else if (k === '--stage') {
-    const [n, fl] = String(a[++i] || '').split('=');
+    const [n, fl] = String(take()).split('=');
     if (!n || !fl) { console.error('bad --stage, use name=file,file'); process.exit(2); }
     opt.stages.push({ name: n, files: fl.split(',').filter(Boolean) });
   } else { console.error(`unknown argument: ${k}\n\n${HELP}`); process.exit(2); }
@@ -91,6 +91,9 @@ function exportsOf(src) {
   for (const m of src.matchAll(/^export\s*\{([^}]*)\}/gm)) for (const r of m[1].split(',')) { const n = r.trim().split(/\s+as\s+/).pop(); if (n) names.set(n, m.index); }
   return names;
 }
+const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' ')).replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
+const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const indexCode = stripComments(indexSrc);
 const wiring = [];
 for (const imp of imports.filter((i) => i.fromRoutes)) {
   const src = routeSrc[imp.file];
@@ -98,13 +101,14 @@ for (const imp of imports.filter((i) => i.fromRoutes)) {
   if (!src) { row.status = 'FAIL no file'; fails.push(`${imp.name}: ${imp.file} does not exist`); wiring.push(row); continue; }
   const ex = exportsOf(src);
   row.exported = ex.has(imp.name);
-  const fm = new RegExp(`export\\s+(?:async\\s+)?function\\s+${imp.name}\\s*\\(`).exec(src);
+  const nameRe = escRe(imp.name);
+  const fm = new RegExp(`export\\s+(?:async\\s+)?function\\s+${nameRe}\\s*\\(`).exec(src);
   if (fm) row.params = splitTop(parenText(src, fm.index + fm[0].length - 1));
-  for (const m of indexSrc.matchAll(new RegExp(`\\b${imp.name}\\s*\\(`, 'g'))) {
-    const before = indexSrc.slice(Math.max(0, m.index - 20), m.index);
-    const args = splitTop(parenText(indexSrc, m.index + m[0].length - 1));
+  for (const m of indexCode.matchAll(new RegExp(`\\b${nameRe}\\s*\\(`, 'g'))) {
+    const before = indexCode.slice(Math.max(0, m.index - 20), m.index);
+    const args = splitTop(parenText(indexCode, m.index + m[0].length - 1));
     const order = row.params ? args.map((x, i) => (row.params[i] && /^[\w$]+$/.test(row.params[i]) && /^[\w$]+$/.test(x) && row.params[i] !== x ? `${i + 1}:${x}≠${row.params[i]}` : null)).filter(Boolean) : [];
-    row.calls.push({ line: lineOf(indexSrc, m.index), returned: /return\s+(await\s+)?$/.test(before) || /=\s*(await\s+)?$/.test(before), args, order, countDiffers: !!row.params && args.length !== row.params.length });
+    row.calls.push({ line: lineOf(indexCode, m.index), returned: /return\s+(await\s+)?$/.test(before) || /=\s*(await\s+)?$/.test(before), args, order, countDiffers: !!row.params && args.length !== row.params.length });
   }
   if (!row.exported) { row.status = 'FAIL not exported'; fails.push(`${imp.name}: not exported by ${imp.file}`); }
   else if (!row.calls.length && !/^[A-Z_]+$/.test(imp.name)) { row.status = 'FAIL never called'; fails.push(`${imp.name}: imported at index.js:${imp.line} but never called`); }
@@ -126,18 +130,37 @@ const orphanFiles = routeFiles.filter((f) => !importedFiles.has(f));
 for (const f of orphanFiles) fails.push(`${f}: not imported by ${rel(opt.index)} or a route file`);
 
 // ---- 2. paths
-let oldSrc = '';
-if (opt.old) oldSrc = read(opt.old);
-else {
-  try { oldSrc = execFileSync('git', ['show', `${opt.rev}:${rel(opt.index)}`], { encoding: 'utf8', maxBuffer: 64 << 20 }); }
-  catch { console.error(`git show ${opt.rev}:${rel(opt.index)} failed; give --old <file>`); process.exit(2); }
-}
 const pathsIn = (src) => {
+  const clean = stripComments(src);
   const m = new Map();
-  for (const x of src.matchAll(/(['"`])(\/api\/[^'"`$\s]*)/g)) if (!m.has(x[2])) m.set(x[2], lineOf(src, x.index));
+  for (const x of clean.matchAll(/(['"`])(\/api\/[^'"`$\s]*)/g)) if (!m.has(x[2])) m.set(x[2], lineOf(clean, x.index));
+  for (const x of clean.matchAll(/\/\^\\\/api\\\/([A-Za-z0-9_/-]+(?:\\\/[A-Za-z0-9_/-]+)*)/g)) {
+    const p = '/api/' + x[1].replace(/\\\//g, '/');
+    if (!m.has(p)) m.set(p, lineOf(clean, x.index));
+  }
   return m;
 };
-const oldPaths = pathsIn(oldSrc), nowIndexPaths = pathsIn(indexSrc);
+const oldPaths = new Map();
+if (opt.old) {
+  for (const [p, line] of pathsIn(read(opt.old))) oldPaths.set(p, `old:${line}`);
+} else {
+  let oldIndex = '';
+  try { oldIndex = execFileSync('git', ['show', `${opt.rev}:${rel(opt.index)}`], { encoding: 'utf8', maxBuffer: 64 << 20 }); }
+  catch { console.error(`git show ${opt.rev}:${rel(opt.index)} failed; give --old <file>`); process.exit(2); }
+  for (const [p, line] of pathsIn(oldIndex)) oldPaths.set(p, `${line}`);
+  // Also include routes already split at --rev so incremental stages on HEAD work cleanly.
+  let oldRouteNames = [];
+  try {
+    oldRouteNames = execFileSync('git', ['ls-tree', '-r', '--name-only', opt.rev, '--', routesRel], { encoding: 'utf8' }).split(/\r?\n/).filter((f) => f.endsWith('.js'));
+  } catch {}
+  for (const rf of oldRouteNames) {
+    try {
+      const rs = execFileSync('git', ['show', `${opt.rev}:${rf}`], { encoding: 'utf8', maxBuffer: 64 << 20 });
+      for (const [p, line] of pathsIn(rs)) if (!oldPaths.has(p)) oldPaths.set(p, `${path.basename(rf)}:${line}`);
+    } catch {}
+  }
+}
+const nowIndexPaths = pathsIn(indexSrc);
 const paths = [];
 const inRoutes = new Set();
 for (const f of routeFiles) for (const [p, line] of pathsIn(routeSrc[f])) {

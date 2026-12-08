@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 
-const HELP = `node scripts/stage-replay.mjs <command> [options]
+const HELP = `node <skill>/scripts/stage-replay.mjs <command> [options]
 
 Commands:
   init     --dir <replay> [--repo <repo>] [--rev HEAD] [--autocrlf true|false|input]
@@ -34,7 +34,10 @@ function args(argv) {
   const o = { cmd: argv[0], repo: process.cwd(), rev: 'HEAD', files: [], into: [] };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
-    const v = () => argv[++i];
+    const v = () => {
+      if (i + 1 >= argv.length) { console.error(`${a} needs a value`); process.exit(2); }
+      return argv[++i];
+    };
     if (a === '--dir') o.dir = path.resolve(v());
     else if (a === '--repo') o.repo = path.resolve(v());
     else if (a === '--rev') o.rev = v();
@@ -105,11 +108,24 @@ function verify(o) {
   return a === b ? 0 : 1;
 }
 
+function realOrResolve(p) {
+  const abs = path.resolve(p);
+  try { return fs.realpathSync(abs); } catch { return abs; }
+}
+
+function insideRepo(target, repo) {
+  const a = realOrResolve(repo);
+  const b = realOrResolve(target);
+  const norm = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const rel = path.relative(norm(a), norm(b));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
 function main() {
   const o = args(process.argv.slice(2));
-  if (o.help || !o.cmd || o.cmd.startsWith('-')) { console.log(HELP); process.exit(o.help || o.cmd === '--help' ? 0 : 2); }
+  if (o.help || !o.cmd || o.cmd.startsWith('-')) { console.log(HELP); process.exit(o.help || o.cmd === '--help' || o.cmd === '-h' ? 0 : 2); }
   if (!o.dir) { console.error('--dir is required'); process.exit(2); }
-  if (path.resolve(o.dir).toLowerCase().startsWith(path.resolve(o.repo).toLowerCase() + path.sep)) {
+  if (insideRepo(o.dir, o.repo)) {
     console.error('--dir must be outside the repository (use the scratch folder)'); process.exit(2);
   }
 
@@ -137,6 +153,8 @@ function main() {
   if (o.cmd === 'commit') {
     if (!o.files.length || !o.msg) { console.error('commit needs --files and --msg'); process.exit(2); }
     const from = o.from || o.repo;
+    // Clear any leftover staged entries (e.g. from renormalize) so only --files are committed.
+    git(o.dir, ['reset', '-q']);
     const gone = copyIn(from, o.dir, o.files);
     for (const f of gone) git(o.dir, ['rm', '-q', '--', f]);
     if (nodeCheck(o.dir, o.files)) { console.log('FAIL node --check; nothing committed'); process.exit(1); }
@@ -151,13 +169,26 @@ function main() {
   if (o.cmd === 'moved') {
     if (!o.file) { console.error('moved needs --file'); process.exit(2); }
     const files = [...new Set([o.file, ...o.into, ...o.files])];
-    copyIn(o.repo, o.dir, [...files, 'scripts/split-check.mjs']);
-    if (nodeCheck(o.dir, files)) { console.log('FAIL node --check; split-check not run'); process.exit(1); }
-    const a = [path.join(o.dir, 'scripts', 'split-check.mjs'), o.file, '--moved', '--rev', o.rev];
-    if (o.into.length) a.push('--into', o.into.join(','));
-    console.log(`$ node scripts/split-check.mjs ${a.slice(1).join(' ')}   (in the replay)`);
-    const r = spawnSync(process.execPath, a, { cwd: o.dir, stdio: 'inherit' });
-    process.exit(r.status == null ? 1 : r.status);
+    const checkTool = 'scripts/split-check.mjs';
+    const checkToolInFiles = files.includes(checkTool);
+    const checkToolTracked = !checkToolInFiles && gitTry(o.dir, ['ls-files', '--error-unmatch', checkTool]) !== null;
+    const gone = copyIn(o.repo, o.dir, files);
+    for (const f of gone) fs.rmSync(path.join(o.dir, f), { force: true });
+    if (!checkToolInFiles) copyIn(o.repo, o.dir, [checkTool]);
+    try {
+      if (nodeCheck(o.dir, files)) { console.log('FAIL node --check; split-check not run'); process.exit(1); }
+      const a = [path.join(o.dir, 'scripts', 'split-check.mjs'), o.file, '--moved', '--rev', o.rev];
+      if (o.into.length) a.push('--into', o.into.join(','));
+      console.log(`$ node scripts/split-check.mjs ${a.slice(1).join(' ')}   (in the replay)`);
+      const r = spawnSync(process.execPath, a, { cwd: o.dir, stdio: 'inherit' });
+      process.exitCode = r.status == null ? 1 : r.status;
+    } finally {
+      if (!checkToolInFiles) {
+        if (checkToolTracked) gitTry(o.dir, ['checkout', '-q', '--', checkTool]);
+        else fs.rmSync(path.join(o.dir, checkTool), { force: true });
+      }
+    }
+    process.exit(process.exitCode ?? 0);
   }
   console.error(`unknown command: ${o.cmd}`); process.exit(2);
 }

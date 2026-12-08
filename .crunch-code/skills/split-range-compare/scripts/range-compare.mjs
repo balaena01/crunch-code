@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 
-const HELP = `node scripts/range-compare.mjs --src <file> [--rev <commit>] --pair <target>:<from>-<to>@<srcStart> [--pair ...] [--show N] [--ignore-export] [--root <dir>]
+const HELP = `node <skill>/scripts/range-compare.mjs --src <file> [--rev <commit>] --pair <target>:<from>-<to>@<srcStart> [--pair ...] [--show N] [--ignore-export] [--root <dir>]
 
   --src     the file the lines came from (for example web/js/arena.js)
   --rev     read --src from this commit (git show <rev>:<src>) instead of the working tree.
@@ -30,16 +30,22 @@ function args(argv) {
   const o = { src: null, rev: null, pairs: [], show: 5, root: process.cwd(), ignoreExport: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    const take = () => { if (i + 1 >= argv.length) { console.error(`${a} needs a value`); process.exit(2); } return argv[++i]; };
     if (a === '--help' || a === '-h') o.help = true;
     else if (a === '--ignore-export') o.ignoreExport = true;
-    else if (a === '--src') o.src = argv[++i];
-    else if (a === '--rev') o.rev = argv[++i];
-    else if (a === '--show') o.show = Number(argv[++i]);
-    else if (a === '--root') o.root = argv[++i];
+    else if (a === '--src') o.src = take();
+    else if (a === '--rev') o.rev = take();
+    else if (a === '--show') {
+      o.show = Number(take());
+      if (!Number.isInteger(o.show) || o.show < 0) { console.error('--show must be a non-negative integer'); process.exit(2); }
+    } else if (a === '--root') o.root = take();
     else if (a === '--pair') {
-      const s = argv[++i] || '';
+      const s = take();
       const m = s.match(/^(.+):(\d+)-(\d+)@(\d+|auto)$/);
-      if (!m) { console.error(`bad --pair "${s}": use <target>:<from>-<to>@<srcStart|auto>`); process.exit(2); }
+      if (!m || +m[2] < 1 || +m[3] < +m[2] || (m[4] !== 'auto' && +m[4] < 1)) {
+        console.error(`bad --pair "${s}": use <target>:<from>-<to>@<srcStart|auto> (1-based line numbers)`);
+        process.exit(2);
+      }
       o.pairs.push({ target: m[1], from: +m[2], to: +m[3], at: m[4] === 'auto' ? 'auto' : +m[4] });
     } else { console.error(`unknown argument: ${a}`); process.exit(2); }
   }
@@ -69,8 +75,13 @@ if (!o.src || !o.pairs.length) { console.error('need --src and at least one --pa
 const norm = (s) => (o.ignoreExport ? s.replace(/^(\s*)export\s+(?!default\b)/, '$1') : s);
 
 let srcText;
-if (o.rev) srcText = execFileSync('git', ['show', `${o.rev}:${o.src.replace(/\\/g, '/')}`], { cwd: o.root, encoding: 'utf8', maxBuffer: 64 << 20 });
-else srcText = readFileSync(resolve(o.root, o.src), 'utf8');
+try {
+  if (o.rev) srcText = execFileSync('git', ['show', `${o.rev}:${o.src.replace(/\\/g, '/')}`], { cwd: o.root, encoding: 'utf8', maxBuffer: 64 << 20 });
+  else srcText = readFileSync(resolve(o.root, o.src), 'utf8');
+} catch (e) {
+  console.error(`cannot read ${o.rev ? `${o.rev}:` : ''}${o.src}: ${String(e.message || e).split('\n')[0]}`);
+  process.exit(2);
+}
 const src = lines(srcText);
 const srcName = o.rev ? `${o.rev}:${o.src}` : o.src;
 console.log(`source ${srcName}: ${src.length} lines`);
@@ -78,7 +89,10 @@ console.log(`source ${srcName}: ${src.length} lines`);
 let bad = 0;
 const rows = [];
 for (const p of o.pairs) {
-  const t = lines(readFileSync(resolve(o.root, p.target), 'utf8'));
+  let tText;
+  try { tText = readFileSync(resolve(o.root, p.target), 'utf8'); }
+  catch (e) { console.error(`cannot read ${p.target}: ${e.code || e.message}`); process.exit(2); }
+  const t = lines(tText);
   const n = p.to - p.from + 1;
   if (p.at === 'auto') {
     const k = Math.min(3, n), head = t.slice(p.from - 1, p.from - 1 + k);
@@ -87,7 +101,7 @@ for (const p of o.pairs) {
     if (hits.length !== 1) {
       bad++;
       console.log(`\nFAIL ${p.target}:${p.from}-${p.to} @auto: ${hits.length} places in the source match the first ${k} lines${hits.length ? ` (${hits.slice(0, 10).join(', ')})` : ''}; give @<srcStart>`);
-      rows.push([`${p.target}:${p.from}-${p.to} <- auto`, n, 'NO START', '-', '-', '-']);
+      rows.push([`${p.target}:${p.from}-${p.to} <- auto`, n, 'NO START', ...(o.ignoreExport ? ['-'] : []), '-', '-', '-']);
       continue;
     }
     p.at = hits[0];
@@ -97,7 +111,7 @@ for (const p of o.pairs) {
   if (n < 1 || p.to > t.length || p.at + n - 1 > src.length) {
     bad++;
     console.log(`\nFAIL ${label}: out of the file (target has ${t.length} lines, source ${src.length})`);
-    rows.push([label, n, 'OUT', '-', '-', '-']);
+    rows.push([label, n, 'OUT', ...(o.ignoreExport ? ['-'] : []), '-', '-', '-']);
     continue;
   }
   const A = t.slice(p.from - 1, p.to), B = src.slice(p.at - 1, p.at - 1 + n);

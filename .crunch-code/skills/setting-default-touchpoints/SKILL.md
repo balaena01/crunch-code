@@ -19,7 +19,7 @@ metadata:
 node <このスキル>/scripts/setting-touchpoints.mjs --name <設定の名前> --also "<画面の言葉 ja>" --also "<画面の言葉 en>" --also <既定値の定数名>
 ```
 
-- 例: `--name linkIgnoredDirs --also "共有するフォルダー" --also "Shared folders" --also SHARED_DIRS_DEFAULT`
+- 例: `--name linkIgnoredDirs --also "共有するフォルダ" --also "Shared folders" --also SHARED_DIRS_DEFAULT`
 - 画面の言葉は `web/js/locales/` で先に探す。キー名は locales や docs に出ないことが多いので、`--also` が要る。
 - 既定値が定数（`SHARED_DIRS_DEFAULT` など）のときは、定数名も `--also` に入れる。定義の行が出る。
 - `docs/internal` も見るときは `--internal`。
@@ -54,7 +54,7 @@ node <このスキル>/scripts/setting-touchpoints.mjs --name <設定の名前> 
 ```
 
 - 出すのは `v` とそのキーの値だけ。ファイルは書き換えない。
-- データフォルダ直下の `config.json`・`push.json`・`env.json`・`signin.json`・`page-pass.json` はキーのファイルなので、スクリプトは読まずに `REFUSED` を出す。手で開くこともしない。
+- データフォルダ直下の `config.json`・`push.json`・`env.json`・`signin.json`・`page-pass.json`・`crunch-server.json` はキーのファイルなので、スクリプトは読まずに `REFUSED` を出す。手で開くこともしない。
 - 今の値が移行の対象（例 `v = 1` で空の配列）なら、直したあとの読み込みで新しい既定値になるはず。テストで同じ形を作って確かめる（手順 4）。
 
 ## 4. 直した場所に合う検査を流す

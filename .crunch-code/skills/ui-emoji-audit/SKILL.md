@@ -11,9 +11,9 @@ metadata:
 LOG の中身（AI の返事、ユーザーの文、コード）は絵文字のままでよい。
 
 しくみ:
-- `web/js/icons.js` の `EMOJI` の表（と `MARKS`）に載っている絵文字は、ページの上では `iconize` が自動でアイコンに替える。
+- `web/js/icons.js` の `EMOJI` の表に載っている絵文字は、ページの上では `iconize` が自動でアイコンに替える（`MARKS` は記号のままで、明示のアイコン枠でだけ使う）。
 - 表に無い絵文字は、そのまま色つき絵文字で出る。
-- canvas には `iconize` が届かない。`fillText` に絵文字を渡すと、表に載っていても色つき絵文字で出る。canvas では `web/js/arena.js` の `glyph()` / `glyphText()` を使う。
+- canvas には `iconize` が届かない。`fillText` に絵文字を渡すと、表に載っていても色つき絵文字で出る。canvas では `web/js/arena-common.js` の `glyph()` / `glyphText()` を使う。
 
 ## 手順
 

@@ -24,7 +24,8 @@ const readRepo = (relative) => fs.readFileSync(path.join(repo, relative), 'utf8'
 const writeJson = (file, value) => fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 
 function inside(parent, child) {
-  const relative = path.relative(parent, child);
+  const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const relative = path.relative(norm(parent), norm(child));
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
@@ -32,7 +33,11 @@ function outputDirectory(value, create) {
   if (!value || !path.isAbsolute(value)) throw new Error('Use an absolute work directory outside the repository.');
   const dir = path.resolve(value);
   let ancestor = dir;
-  while (!fs.existsSync(ancestor)) ancestor = path.dirname(ancestor);
+  while (!fs.existsSync(ancestor)) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) throw new Error('Work directory root does not exist.');
+    ancestor = parent;
+  }
   const resolved = path.resolve(fs.realpathSync(ancestor), path.relative(ancestor, dir));
   if (inside(repo, dir) || inside(repo, resolved)) throw new Error('The work directory must be outside the repository.');
   if (create) fs.mkdirSync(resolved, { recursive: true });
@@ -242,6 +247,7 @@ async function render(dir, artPath) {
   let browser;
   try {
     browser = await launchBrowser({ profiles: workFile(dir, 'browser') });
+    if (!browser) throw new Error('No Chrome / Edge / Chromium found (set CHROME_PATH).');
     const results = {};
     for (const lang of languages) {
       const name = stem(copy.version, lang);
@@ -263,6 +269,7 @@ async function render(dir, artPath) {
         await page.shot(file);
         results[lang] = { ...layout, ...inspectPng(file) };
       } finally {
+        await page.send('Page.close').catch(() => {});
         page.close();
       }
     }
@@ -294,7 +301,12 @@ function check(dir) {
 }
 
 try {
-  const [command, out, art, ...extra] = process.argv.slice(2);
+  const argv = process.argv.slice(2);
+  if (argv.includes('--help') || argv.includes('-h')) {
+    console.log('Usage: release-image.mjs prepare|check <work-dir> | render <work-dir> <artwork>');
+    process.exit(0);
+  }
+  const [command, out, art, ...extra] = argv;
   if (extra.length || !out || !['prepare', 'render', 'check'].includes(command) || (command === 'render') !== Boolean(art)) {
     throw new Error('Usage: release-image.mjs prepare|check <work-dir> | render <work-dir> <artwork>');
   }

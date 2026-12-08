@@ -43,7 +43,7 @@ metadata:
 | `--check <file.mjs>` | ヘッドレスのブラウザでセッションを開き、そのファイルの関数で DOM を調べる |
 | `--port 3946` | 3945 が使われているときに別のポートを使う |
 
-ほかの動きのモックが欲しいときは、`docs/testing.md` の「モックの印」を `--prompt` に入れる。API の形は `server/index.js` の `/api/sessions/:id/queue` の上のコメントにある。
+ほかの動きのモックが欲しいときは、`server/mock.js` と `docs/testing.md` の「モックの印」を `--prompt` に入れる。API の形は `server/routes/sessions.js` の `/api/sessions/:id/queue` の上のコメントにある。
 
 ## 守ること
 

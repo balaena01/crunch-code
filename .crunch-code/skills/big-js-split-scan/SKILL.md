@@ -14,13 +14,13 @@ metadata:
 
 1. 対象を決める。行数の多い順に見る:
    ```
-   node scripts/split-scan.mjs web/js/arena.js web/js/main.js web/js/guild.js --only sections
+   node <このスキル>/scripts/split-scan.mjs web/js/arena.js web/js/main.js web/js/guild.js --only sections
    ```
    最初の行に、行数・import の数・トップレベルの名前の数・節の数・クラスの数が出る。
 
 2. 1つのファイルを全部出し、ログを作業場所（scratch）に残す。出力は長いので、ファイルに書いてから読む:
    ```
-   node scripts/split-scan.mjs web/js/main.js > <scratch>/split-main.log
+   node <このスキル>/scripts/split-scan.mjs web/js/main.js > <scratch>/split-main.log
    ```
    出る表（`--only` で選べる。カンマ区切り）:
    - `decl`: import（行・モジュール・名前）と、トップレベルの宣言（function・class・const・let・var、行番号つき）
@@ -34,9 +34,9 @@ metadata:
    - SHARED の let は、分けると `export let` では外から代入できない。代入する節が多い let は、状態をまとめるオブジェクトか setter 関数にする計画を立てる。
    - クラスは、this-calls と `this.fields written in 2+ groups` が少ないまとまりから外に出す（mixin や別クラス）。
 
-4. 切り出す範囲を決めたら、分ける前に import の過不足を出す。範囲は行（`4373-4774`）、節の id（`S17`）、節の並び（`S17-S18`）で書き、カンマで複数つなげる。`--to` に分け先のパスを書くと、相対 import のパスを分け先から見た形に直して出す:
+4. 切り出す範囲を決めたら、分ける前に import の過不足を出す。範囲は行（`120-340`）、節の id（`S5`）、節の並び（`S5-S7`）で書き、カンマで複数つなげる。`--to` に分け先のパスを書くと、相対 import のパスを分け先から見た形に直して出す:
    ```
-   node scripts/split-scan.mjs web/js/main.js --move S17-S18 --to web/js/shop.js
+   node <このスキル>/scripts/split-scan.mjs web/js/main.js --move S5-S7 --to web/js/part.js
    ```
    出る表:
    - `[1]` 分け先が要る import。そのまま貼れる `import … from '…';` の行で出る
@@ -61,7 +61,7 @@ metadata:
 
 ## 注意
 
-- 正規表現で数えているので、構文解析ではない。数は目安。コメントと `'…'` `"…"` の中身は数えない。テンプレート文字列の中は数える。
+- 正規表現で数えているので、構文解析ではない。数は目安。コメント、`'…'` `"…"`、正規表現リテラル、テンプレート文字列の地の文は数えず、`${…}` の中のコードは数える。
 - トップレベルの宣言は 0 桁目から始まる行だけ。クラスの本体は、`class X` から次の 0 桁目の `}` まで。クラスのメソッドは 2文字下げの行だけ見る。
 - 見出しのないファイルは、全体が 1つの節（`(top)`）になる。そのときは `--header` で別の区切り（例 `^// ---`）を試す。
 - `--move` も名前の文字で数える。関数の中の同じ名前の変数（シャドーイング）や、オブジェクトのキー `name:` も「使う」に数えるので、`[2]` と `[4]` は多めに出ることがある。消す前に grep で確かめる。

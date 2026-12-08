@@ -74,22 +74,25 @@ try {
   if (!o.repo || !fs.existsSync(path.join(o.repo, 'scripts', 'lib', 'signin-checks.mjs'))) throw new Error('--repo wants the Crunch Code folder (scripts/lib/signin-checks.mjs not found)');
   if (!Number.isInteger(o.port) || o.port < 1024 || o.port > 65535) throw new Error('--port wants a port number (1024-65535)');
   if (o.port === 3939) throw new Error('port 3939 is the server in daily use: use another port');
-  if (o.only.some((s) => !['checks', 'shots', 'qr'].includes(s))) throw new Error('--only wants checks, shots and/or qr');
+  if (!o.only.length || o.only.some((s) => !['checks', 'shots', 'qr'].includes(s))) throw new Error('--only wants one or more of checks, shots, qr');
   if (!['ja', 'en'].includes(o.lang)) throw new Error('--lang wants ja or en');
 } catch (err) {
   console.error(`lan-signin: ${err.message}\n\n${HELP}`);
   process.exit(2);
 }
 
+const TAILNET_IP = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./;
 const lanAddress = () => {
   const a = Object.values(os.networkInterfaces())
     .flat()
-    .find((x) => x && !x.internal && x.family === 'IPv4' && !/^100\./.test(x.address) && !/^169\.254\./.test(x.address));
+    .find((x) => x && !x.internal && x.family === 'IPv4' && !TAILNET_IP.test(x.address) && !/^169\.254\./.test(x.address));
   return a ? a.address : '';
 };
 const ip = lanAddress();
 const needServer = o.only.includes('shots') || o.only.includes('qr');
-const out = o.out || (needServer && !o.dry ? fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-lan-signin-')) : '');
+const needOut = o.only.includes('shots');
+const tmpRoot = process.env.CRUNCH_SCRATCH ? path.resolve(process.env.CRUNCH_SCRATCH) : os.tmpdir();
+const out = o.out || (needOut && !o.dry ? (fs.mkdirSync(tmpRoot, { recursive: true }), fs.mkdtempSync(path.join(tmpRoot, 'crunch-lan-signin-'))) : '');
 
 if (o.dry) {
   console.log(`steps: ${o.only.join(', ')}`);
@@ -108,14 +111,17 @@ const row = (ok, name, detail = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  | ${clean(detail).slice(0, 220)}` : ''}`);
 };
 
+let activeChild = null;
 const runNode = (args, env = {}) =>
   new Promise((resolve) => {
     const p = spawn(process.execPath, args, { cwd: o.repo, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    activeChild = p;
     let so = '';
     let se = '';
     p.stdout.on('data', (c) => (so += c));
     p.stderr.on('data', (c) => (se += c));
-    p.on('close', (code) => resolve({ code, so, se }));
+    p.on('error', (err) => { activeChild = null; resolve({ code: 1, so, se: `${se}\n${err.message}` }); });
+    p.on('close', (code) => { activeChild = null; resolve({ code, so, se }); });
   });
 
 // a POST from this PC carries the page pass, as from the page (the repository's scripts/lib/page-pass.mjs)
@@ -123,10 +129,11 @@ const post = async (port, p) => {
   const pp = await import(pathToFileURL(path.join(o.repo, 'scripts', 'lib', 'page-pass.mjs')).href);
   const pass = await pp.passFor(port);
   return new Promise((resolve, reject) => {
-    const r = http.request({ host: '127.0.0.1', port, path: p, method: 'POST', headers: { 'Content-Type': 'application/json', ...pp.passHeaders(pass) } }, (res) => {
+    const r = http.request({ host: '127.0.0.1', port, path: p, method: 'POST', timeout: 15000, headers: { 'Content-Type': 'application/json', ...pp.passHeaders(pass) } }, (res) => {
       let b = '';
       res.on('data', (c) => (b += c));
       res.on('end', () => {
+        if (res.statusCode && res.statusCode >= 400) return reject(new Error(`POST ${p} -> HTTP ${res.statusCode}: ${b.slice(0, 120)}`));
         try {
           resolve(JSON.parse(b));
         } catch {
@@ -134,6 +141,7 @@ const post = async (port, p) => {
         }
       });
     });
+    r.on('timeout', () => r.destroy(new Error(`POST ${p} timed out`)));
     r.on('error', reject);
     r.end('{}');
   });
@@ -142,9 +150,23 @@ const post = async (port, p) => {
 // ── 1. checks ──
 if (o.only.includes('checks')) {
   console.log('== checks (scripts/lib/signin-checks.mjs)');
-  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-signin-data-'));
-  const r = await runNode([fileURLToPath(import.meta.url), '--child-checks', o.repo], { CRUNCH_DATA_DIR: data });
-  fs.rmSync(data, { recursive: true, force: true });
+  fs.mkdirSync(tmpRoot, { recursive: true });
+  const data = fs.mkdtempSync(path.join(tmpRoot, 'crunch-signin-data-'));
+  let r;
+  const onSigChecks = () => {
+    try { activeChild?.kill(); } catch {}
+    try { fs.rmSync(data, { recursive: true, force: true }); } catch {}
+    process.exit(1);
+  };
+  process.once('SIGINT', onSigChecks);
+  process.once('SIGTERM', onSigChecks);
+  try {
+    r = await runNode([fileURLToPath(import.meta.url), '--child-checks', o.repo], { CRUNCH_DATA_DIR: data });
+  } finally {
+    process.removeListener('SIGINT', onSigChecks);
+    process.removeListener('SIGTERM', onSigChecks);
+    try { fs.rmSync(data, { recursive: true, force: true }); } catch {}
+  }
   let rows = null;
   try {
     rows = JSON.parse(r.so);
@@ -161,16 +183,27 @@ if (needServer && ip) {
   const { keeper, startServer } = await import(tsUrl);
   const keep = keeper({ log: null });
   const world = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-lan-world-'));
+  keep.dirs.add(world);
   let srv = null;
+  let browser = null;
   const stopAll = async () => {
+    if (activeChild) { try { activeChild.kill(); } catch {} activeChild = null; }
+    if (browser) {
+      const b = browser;
+      browser = null;
+      await b.close().catch(() => {});
+      keep.stop(b.pid);
+    }
     if (srv) await keep.stopAndWait(srv.pid);
     srv = null;
     await keep.removeDir(world);
   };
-  process.on('SIGINT', async () => {
+  const onSig = async () => {
     await stopAll();
     process.exit(1);
-  });
+  };
+  process.once('SIGINT', onSig);
+  process.once('SIGTERM', onSig);
   try {
     srv = await startServer({ root: o.repo, world, port: o.port, keep, env: { HOST: '0.0.0.0', CRUNCH_ALLOWED_HOSTS: `${ip}:${o.port}` } });
     console.log(`== LAN test server ready: port ${o.port} (pid ${srv.pid})`);
@@ -198,6 +231,8 @@ if (needServer && ip) {
       const b = await launchBrowser();
       if (!b) row(false, 'qr: a browser (Chrome / Edge) was found');
       else {
+        browser = b;
+        keep.track(b.pid, 'browser');
         const at = `http://${ip}:${o.port}`;
         const inApp = `!document.getElementById('tok') && !!document.querySelector('#input, #btn-send')`;
         try {
@@ -229,13 +264,17 @@ if (needServer && ip) {
         } catch (err) {
           row(false, 'qr: the browser steps ran', err.message);
         } finally {
+          browser = null;
           await b.close();
+          keep.stop(b.pid);
         }
       }
     }
   } catch (err) {
     row(false, 'LAN test server steps ran', err.message);
   } finally {
+    process.removeListener('SIGINT', onSig);
+    process.removeListener('SIGTERM', onSig);
     await stopAll();
     console.log('== LAN test server stopped');
   }

@@ -11,10 +11,28 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+// a session in either form as one object (the new form: its head, messages.json and turn files)
+import { readSession } from '../../../../server/session-files.js';
 
-const COMMANDS = new Set(['Bash', 'PowerShell', 'Monitor', 'run_command', 'shell', 'command', 'commandExecution', 'execute']);
+const HELP = `Usage: node <skill>/scripts/metrics.mjs [options]
+
+  --dir <path>      sessions folder (default: CRUNCH_DATA_DIR/sessions or ~/.crunch-code/sessions)
+  --id <id>         session id to include (repeatable)
+  --since <2h|ISO>  only turns started at or after this time
+  --model <regex>   filter by session modelRef
+  --title <regex>   filter by session title
+  --group <regex>   capture group (1) from title to build a per-group mean table
+  --last <N>        keep only the last N turns per session
+  --titles          include session titles in the table (omitted by default)
+  --json            print JSON instead of Markdown
+  --selftest        run a self-test against temp v1 + v2 fixtures
+  -h, --help        this text`;
+
+const COMMANDS = new Set(['Bash', 'PowerShell', 'Monitor', 'run_command', 'shell', 'command', 'commandExecution', 'execute', 'run', 'run_batch', 'mcp__crunch-sh__run', 'mcp__crunch-sh__run_batch']);
 const EDITS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'edit_file', 'write_file', 'apply_patch', 'fileChange', 'edit']);
-const READS = new Set(['Read', 'Grep', 'Glob', 'LS', 'read_file', 'grep', 'list_files', 'read', 'search']);
+const READS = new Set(['Read', 'Grep', 'Glob', 'LS', 'read_file', 'grep', 'list_files', 'list_dir', 'read', 'search']);
+const isCommandTool = (name) => COMMANDS.has(name) || /^mcp__crunch-sh__run/.test(String(name || ''));
 
 // one turn's numbers
 export function turnMetrics(turn) {
@@ -37,7 +55,7 @@ export function turnMetrics(turn) {
     ms,
     steps: ev.filter((e) => e.type === 'step.start').length,
     tools: calls.length,
-    commands: calls.filter((c) => COMMANDS.has(c.name)).length,
+    commands: calls.filter((c) => isCommandTool(c.name)).length,
     edits: calls.filter((c) => EDITS.has(c.name)).length,
     reads: calls.filter((c) => READS.has(c.name)).length,
     input: sum('prompt'),
@@ -60,7 +78,7 @@ const parseSince = (v) => {
   const m = /^(\d+)([mhd])$/.exec(v);
   if (m) return Date.now() - Number(m[1]) * { m: 60000, h: 3600000, d: 86400000 }[m[2]];
   const t = Date.parse(v);
-  return Number.isFinite(t) ? t : 0;
+  return Number.isFinite(t) ? t : null;
 };
 const k = (n) => (n >= 10000 ? `${(n / 1000).toFixed(0)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 const sec = (ms) => `${(ms / 1000).toFixed(1)}s`;
@@ -85,10 +103,11 @@ export function collect({ dir, ids = [], since = 0, model = null, title = null, 
     if (since && fs.statSync(p).mtimeMs < since) continue;
     let s;
     try {
-      s = JSON.parse(fs.readFileSync(p, 'utf8'));
+      s = readSession(dir, f.replace(/\.json$/, ''));
     } catch {
       continue;
     }
+    if (!s) continue;
     if (ids.length && !ids.includes(s.id)) continue;
     if (model && !model.test(String(s.modelRef || ''))) continue;
     if (title && !title.test(String(s.title || ''))) continue;
@@ -102,10 +121,12 @@ export function collect({ dir, ids = [], since = 0, model = null, title = null, 
   return rows.sort((a, b) => (a.label || '').localeCompare(b.label || '') || a.seq - b.seq);
 }
 
+const cell = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+
 export function table(rows, { titles = false } = {}) {
   const head = ['#', 'model', ...(rows.some((r) => r.label) ? ['group'] : []), ...(titles ? ['title'] : []), 'time', 'steps', 'tools (cmd/edit/read)', 'in', 'out', 'cache', 'peak ctx', 'asked', 'warn', 'files', 'outcome'];
   const lines = [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`];
-  for (const r of rows) lines.push(`| ${[`#${r.seq}`, r.model, ...(rows.some((x) => x.label) ? [r.label] : []), ...(titles ? [String(r.title).slice(0, 40)] : []), sec(r.ms), r.steps, `${r.tools} (${r.commands}/${r.edits}/${r.reads})`, k(r.input), k(r.output), k(r.cache), `${k(r.peak)}${r.peakFrom === 'estimate' ? '~' : ''}`, r.asked, r.warnings, r.filesChanged + (r.restored ? ` (${r.restored} back)` : ''), r.outcome].join(' | ')} |`);
+  for (const r of rows) lines.push(`| ${[`#${r.seq}`, r.model, ...(rows.some((x) => x.label) ? [r.label] : []), ...(titles ? [String(r.title).slice(0, 40)] : []), sec(r.ms), r.steps, `${r.tools} (${r.commands}/${r.edits}/${r.reads})`, k(r.input), k(r.output), k(r.cache), `${k(r.peak)}${r.peakFrom === 'estimate' ? '~' : ''}`, r.asked, r.warnings, r.filesChanged + (r.restored ? ` (${r.restored} back)` : ''), r.outcome].map(cell).join(' | ')} |`);
   return lines.join('\n');
 }
 
@@ -120,12 +141,13 @@ export function groups(rows) {
   const mean = (list, key) => list.reduce((s, r) => s + r[key], 0) / list.length;
   const head = ['group', 'turns', 'time', 'steps', 'tools', 'commands', 'edits', 'in', 'out', 'peak ctx', 'asked', 'warn', 'ok'];
   const lines = [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`];
-  for (const [label, list] of by) lines.push(`| ${[label, list.length, sec(mean(list, 'ms')), mean(list, 'steps').toFixed(1), mean(list, 'tools').toFixed(1), mean(list, 'commands').toFixed(1), mean(list, 'edits').toFixed(1), k(Math.round(mean(list, 'input'))), k(Math.round(mean(list, 'output'))), k(Math.round(mean(list, 'peak'))), mean(list, 'asked').toFixed(1), mean(list, 'warnings').toFixed(1), `${list.filter((r) => r.outcome === 'done' || r.outcome === 'ok' || r.outcome === 'success').length}/${list.length}`].join(' | ')} |`);
+  for (const [label, list] of by) lines.push(`| ${[label, list.length, sec(mean(list, 'ms')), mean(list, 'steps').toFixed(1), mean(list, 'tools').toFixed(1), mean(list, 'commands').toFixed(1), mean(list, 'edits').toFixed(1), k(Math.round(mean(list, 'input'))), k(Math.round(mean(list, 'output'))), k(Math.round(mean(list, 'peak'))), mean(list, 'asked').toFixed(1), mean(list, 'warnings').toFixed(1), `${list.filter((r) => r.outcome === 'done' || r.outcome === 'ok' || r.outcome === 'success').length}/${list.length}`].map(cell).join(' | ')} |`);
   return lines.join('\n');
 }
 
 function selftest() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-metrics-'));
+  const base = process.env.CRUNCH_SCRATCH && fs.existsSync(process.env.CRUNCH_SCRATCH) ? process.env.CRUNCH_SCRATCH : os.tmpdir();
+  const dir = fs.mkdtempSync(path.join(base, 'crunch-metrics-'));
   try {
     const ev = [
       { type: 'turn.start', t: 1 },
@@ -147,38 +169,103 @@ function selftest() {
     ];
     const session = { id: 'mtest01', seq: 7, title: 'rename [new]', modelRef: 'claude-code/haiku', turns: [{ id: 't1', startedAt: 1000, endedAt: 13500, outcome: 'done', events: ev }] };
     fs.writeFileSync(path.join(dir, 'mtest01.json'), JSON.stringify(session));
+    // v2 fixture: head json (store: 2) + sessions/<id>/{index.jsonl,messages.json,turns/<tid>.json}
+    const v2Row = { id: 't1', startedAt: 2000, endedAt: 7000, outcome: 'done' };
+    const v2Head = { store: 2, id: 'mtest02', seq: 8, title: 'rename [v2]', modelRef: 'claude-code/haiku', turns: [{ ...v2Row, events: [] }], messages: [] };
+    const v2Turn = { ...v2Row, events: [{ type: 'step.start', step: 1 }, { type: 'tool.call', id: 'r1', name: 'mcp__crunch-sh__run' }, { type: 'tool.call', id: 'r2', name: 'list_dir' }] };
+    fs.writeFileSync(path.join(dir, 'mtest02.json'), JSON.stringify(v2Head));
+    fs.mkdirSync(path.join(dir, 'mtest02', 'turns'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'mtest02', 'index.jsonl'), JSON.stringify(v2Row) + '\n');
+    fs.writeFileSync(path.join(dir, 'mtest02', 'messages.json'), '[]');
+    fs.writeFileSync(path.join(dir, 'mtest02', 'turns', 't1.json'), JSON.stringify(v2Turn));
     const rows = collect({ dir, group: /\[(\w+)\]/ });
-    const r = rows[0] || {};
+    const r = rows.find((x) => x.session === 'mtest01') || {};
+    const r2 = rows.find((x) => x.session === 'mtest02') || {};
     const want = { ms: 12500, steps: 2, tools: 3, commands: 1, edits: 1, reads: 1, input: 4000, output: 300, cache: 1000, peak: 3100, peakFrom: 'cli', asked: 1, warnings: 1, auto: 1, filesChanged: 2, restored: 1, label: 'new' };
     const bad = Object.entries(want).filter(([key, v]) => r[key] !== v);
+    if (r2.ms !== 5000 || r2.commands !== 1 || r2.reads !== 1) bad.push(['v2', `got ms=${r2.ms} cmd=${r2.commands} read=${r2.reads}`]);
     console.log(table(rows));
     console.log(groups(rows));
     if (bad.length) {
       console.log(`selftest FAIL: ${bad.map(([key, v]) => `${key}=${r[key]} (want ${v})`).join(', ')}`);
       process.exit(1);
     }
-    console.log(`selftest OK (${Object.keys(want).length} numbers)`);
+    console.log(`selftest OK (${Object.keys(want).length} numbers + v2)`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
-const argv = process.argv.slice(2);
-if (argv.includes('--selftest')) {
-  selftest();
-  process.exit(0);
+function startedAsScript() {
+  if (!process.argv[1]) return false;
+  const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+  const a = real(process.argv[1]);
+  const b = real(fileURLToPath(import.meta.url));
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
-const opt = (name) => {
-  const i = argv.indexOf(name);
-  return i >= 0 ? argv[i + 1] : null;
-};
-const ids = argv.flatMap((a, i) => (a === '--id' && argv[i + 1] ? [argv[i + 1]] : []));
-const dir = sessionsDir(opt('--dir'));
-const rows = collect({ dir, ids, since: parseSince(opt('--since')), model: opt('--model') ? new RegExp(opt('--model'), 'i') : null, title: opt('--title') ? new RegExp(opt('--title'), 'i') : null, group: opt('--group') ? new RegExp(opt('--group')) : null, last: Number(opt('--last')) || 0 });
-if (argv.includes('--json')) {
-  console.log(JSON.stringify(rows.map(({ title, ...r }) => (argv.includes('--titles') ? { title, ...r } : r)), null, 1));
-} else {
-  console.log(`sessions folder: ${dir} · ${rows.length} turn(s)`);
-  if (rows.length) console.log(table(rows, { titles: argv.includes('--titles') }));
-  if (rows.some((r) => r.label)) console.log(`\n${groups(rows)}`);
+
+if (startedAsScript()) {
+  const argv = process.argv.slice(2);
+  if (argv.includes('--help') || argv.includes('-h')) {
+    console.log(HELP);
+    process.exit(0);
+  }
+  const die = (msg) => {
+    console.error(`metrics: ${msg}`);
+    process.exit(2);
+  };
+  let runSelf = false;
+  let dirArg = null;
+  let sinceArg = null;
+  let modelArg = null;
+  let titleArg = null;
+  let groupArg = null;
+  let last = 0;
+  let showTitles = false;
+  let asJson = false;
+  const ids = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const take = (allowDash = false) => {
+      const v = argv[++i];
+      if (v === undefined || (!allowDash && v.startsWith('-'))) die(`missing value for ${a}`);
+      return v;
+    };
+    if (a === '--selftest') runSelf = true;
+    else if (a === '--dir') dirArg = take();
+    else if (a === '--id') ids.push(take());
+    else if (a === '--since') sinceArg = take();
+    else if (a === '--model') modelArg = take(true);
+    else if (a === '--title') titleArg = take(true);
+    else if (a === '--group') groupArg = take(true);
+    else if (a === '--last') {
+      const n = Number(take());
+      if (!Number.isInteger(n) || n < 0) die('--last wants a non-negative integer');
+      last = n;
+    } else if (a === '--titles') showTitles = true;
+    else if (a === '--json') asJson = true;
+    else die(`unknown option or argument: ${a} (see --help)`);
+  }
+  if (runSelf) {
+    selftest();
+    process.exit(0);
+  }
+  const since = parseSince(sinceArg);
+  if (since === null) die(`invalid --since value: ${sinceArg}`);
+  const mkRe = (flag, pat, f) => {
+    if (!pat) return null;
+    try { return new RegExp(pat, f); } catch (e) { die(`invalid regex for ${flag}: ${e.message}`); }
+  };
+  const modelRe = mkRe('--model', modelArg, 'i');
+  const titleRe = mkRe('--title', titleArg, 'i');
+  const groupRe = mkRe('--group', groupArg);
+  const dir = sessionsDir(dirArg);
+  const rows = collect({ dir, ids, since, model: modelRe, title: titleRe, group: groupRe, last });
+  if (asJson) {
+    console.log(JSON.stringify(rows.map(({ title, ...r }) => (showTitles ? { title, ...r } : r)), null, 1));
+  } else {
+    console.log(`sessions folder: ${dir} · ${rows.length} turn(s)`);
+    if (rows.length) console.log(table(rows, { titles: showTitles }));
+    if (rows.some((r) => r.label)) console.log(`\n${groups(rows)}`);
+  }
 }

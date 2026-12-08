@@ -4,7 +4,7 @@
 // run on the unchanged copy. The repository is only read (git ls-files, git show, git diff); all writes go to --work.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 
 const HELP = `Usage: node bisect.mjs --work <folder> [groups] [check] [options]
 
@@ -33,32 +33,49 @@ Output: the table on screen, <work>/bisect-<time>.md and .json, and each run's o
 Exit code: 0 done, 2 wrong arguments.`;
 
 const argv = process.argv.slice(2);
-if (!argv.length || argv.includes('--help')) {
-  console.log(HELP);
-  process.exit(argv.length ? 0 : 2);
-}
 const dash = argv.indexOf('--');
 const own = dash >= 0 ? argv.slice(0, dash) : argv;
 const custom = dash >= 0 ? argv.slice(dash + 1) : null;
-const opt = (n) => {
-  const i = own.indexOf(n);
-  return i >= 0 ? own[i + 1] : undefined;
-};
-const all = (n) => own.flatMap((a, i) => (a === n && own[i + 1] ? [own[i + 1]] : []));
-const has = (n) => own.includes(n);
+if (!argv.length || own.includes('--help') || own.includes('-h')) {
+  console.log(HELP);
+  process.exit(argv.length ? 0 : 2);
+}
 const bad = (m) => {
   console.log(`bisect: ${m}\n\n${HELP}`);
   process.exit(2);
 };
+const VALUED = new Set(['--file', '--match', '--gm', '--repo', '--work', '--timeout']);
+const FLAGS = new Set(['--each-changed', '--restart', '--reuse', '--no-baseline', '--dry-run']);
+const parsed = { files: [], flags: new Set(), vals: new Map() };
+for (let i = 0; i < own.length; i++) {
+  const a = own[i];
+  if (VALUED.has(a)) {
+    const v = own[++i];
+    if (v === undefined || v.startsWith('--')) bad(`${a} needs a value`);
+    if (a === '--file') parsed.files.push(v);
+    else parsed.vals.set(a, v);
+  } else if (FLAGS.has(a)) {
+    parsed.flags.add(a);
+  } else {
+    bad(`unknown argument: ${a}`);
+  }
+}
+const opt = (n) => parsed.vals.get(n);
+const all = (n) => (n === '--file' ? parsed.files : []);
+const has = (n) => parsed.flags.has(n);
 
+const realOrResolve = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+const normCmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
 const repo = path.resolve(opt('--repo') || process.cwd());
 const work = opt('--work');
 if (!work || !path.isAbsolute(work)) bad('--work must be an absolute path');
-const rel = path.relative(repo, path.resolve(work));
-if (!rel || (!rel.startsWith('..') && !path.isAbsolute(rel))) bad('--work must be outside the repository');
+const rel = path.relative(normCmp(realOrResolve(repo)), normCmp(realOrResolve(work)));
+if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) bad('--work must be outside the repository');
 const copy = path.join(work, 'copy');
 const MARK = '.bisect-copy';
-const timeout = Number(opt('--timeout') || 900) * 1000;
+const timeoutSec = opt('--timeout') === undefined ? 900 : Number(opt('--timeout'));
+if (!Number.isFinite(timeoutSec) || timeoutSec <= 0) bad('--timeout must be a positive number');
+const timeout = timeoutSec * 1000;
 const gmMode = opt('--gm') || (custom ? null : 'server');
 if (gmMode && !['unit', 'server', 'all'].includes(gmMode)) bad('--gm must be unit, server or all');
 if (custom && !custom.length) bad('nothing after --');
@@ -82,8 +99,8 @@ const inHead = (p) => {
 // groups
 let groups = all('--file').map((g) => g.split('+').map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean));
 if (has('--each-changed')) {
-  const changed = gitText('diff', '--name-only', 'HEAD').split('\n');
-  const untracked = gitText('ls-files', '--others', '--exclude-standard').split('\n');
+  const changed = gitText('diff', '--name-only', '-z', 'HEAD').split('\0');
+  const untracked = gitText('ls-files', '--others', '--exclude-standard', '-z').split('\0');
   const re = opt('--match') ? new RegExp(opt('--match')) : null;
   const list = [...new Set([...changed, ...untracked].filter(Boolean))].filter((p) => !re || re.test(p));
   groups.push(...list.map((p) => [p]));
@@ -146,21 +163,61 @@ const toWorktree = (p) => {
   } else fs.rmSync(dst, { force: true });
 };
 
+function killTree(pid) {
+  if (!pid) return;
+  try {
+    if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    else {
+      try { process.kill(-pid, 'SIGKILL'); } catch { process.kill(pid, 'SIGKILL'); }
+    }
+  } catch { /* already gone */ }
+}
+
+function spawnTimed(bin, args, cwd, timeoutMs) {
+  return new Promise((resolve) => {
+    const child = spawn(bin, args, {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+    });
+    let out = '';
+    const append = (d) => { if (out.length < 32 * 1024 * 1024) out += d.toString('utf8'); };
+    child.stdout.on('data', append);
+    child.stderr.on('data', append);
+    let timedOut = false;
+    let done = false;
+    const finish = (code, errCode) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve({ status: code, error: errCode ? { code: errCode } : null, out });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child.pid);
+    }, timeoutMs);
+    child.on('error', (e) => finish(null, e.code || 'ERR'));
+    child.on('close', (code) => finish(timedOut ? null : code, timedOut ? 'ETIMEDOUT' : null));
+  });
+}
+
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const runsDir = path.join(work, 'runs', stamp);
-const runOne = (label, idx) => {
+const runOne = async (label, idx) => {
   const outDir = path.join(runsDir, String(idx));
   fs.mkdirSync(outDir, { recursive: true });
   const [bin, ...args] = command(outDir);
   const t0 = Date.now();
-  const r = spawnSync(bin, args, { cwd: copy, encoding: 'utf8', timeout, maxBuffer: 1 << 28, windowsHide: true });
-  const text = `${r.stdout || ''}${r.stderr || ''}`;
+  const r = await spawnTimed(bin, args, copy, timeout);
+  const text = r.out || '';
   fs.writeFileSync(path.join(outDir, 'output.txt'), text);
   const fails = [...new Set(text.split(/\r?\n/).filter((l) => /^\s*(SYNTAX )?FAIL\b/.test(l)).map((l) => l.trim().slice(0, 200)))];
-  const sum = text.match(/\bFAIL (\d+)\b/);
+  const sum = text.match(/\bchecks \d+, PASS \d+, FAIL (\d+)\b/);
+  const exit = r.error?.code === 'ETIMEDOUT' ? 'timeout' : (r.status ?? r.error?.code ?? 'error');
   const res = {
     label,
-    exit: r.error?.code === 'ETIMEDOUT' ? 'timeout' : r.status,
+    exit,
     failCount: sum ? Number(sum[1]) : fails.length,
     fails,
     seconds: Math.round((Date.now() - t0) / 1000),
@@ -171,23 +228,32 @@ const runOne = (label, idx) => {
 };
 
 const results = [];
-const base = has('--no-baseline') ? null : runOne('baseline (working tree)', 0);
+const base = has('--no-baseline') ? null : await runOne('baseline (working tree)', 0);
 if (base) results.push(base);
-groups.forEach((g, i) => {
+for (let i = 0; i < groups.length; i++) {
+  const g = groups[i];
   try {
     for (const p of g) toHead(p);
-    results.push({ group: g, ...runOne(`HEAD: ${g.join(' + ')}`, i + 1) });
+    results.push({ group: g, ...(await runOne(`HEAD: ${g.join(' + ')}`, i + 1)) });
   } finally {
     for (const p of g) toWorktree(p);
   }
-});
+}
 
 // table
+const escCell = (s) => String(s ?? '').replace(/\|/g, '\\|');
 const baseSet = new Set(base?.fails || []);
 const rows = results.map((r) => {
   const gone = base && r !== base ? base.fails.filter((f) => !r.fails.includes(f)) : [];
   const added = base && r !== base ? r.fails.filter((f) => !baseSet.has(f)) : [];
-  const verdict = !base || r === base ? '' : r.failCount === 0 && base.failCount > 0 ? 'SUSPECT (all FAIL gone)' : gone.length ? 'PARTLY (some FAIL gone)' : added.length ? 'new FAIL with HEAD' : 'no change';
+  let verdict = '';
+  if (base && r !== base) {
+    if (r.exit === 0 && r.failCount === 0 && base.failCount > 0) verdict = 'SUSPECT (all FAIL gone)';
+    else if (r.exit !== 0 && r.failCount === 0) verdict = `ERROR (exit ${r.exit})`;
+    else if (gone.length) verdict = 'PARTLY (some FAIL gone)';
+    else if (added.length) verdict = 'new FAIL with HEAD';
+    else verdict = 'no change';
+  }
   return { ...r, gone, added, verdict };
 });
 const md = [
@@ -197,7 +263,7 @@ const md = [
   '',
   '| run | exit | FAIL | gone | new | verdict |',
   '|---|---|---|---|---|---|',
-  ...rows.map((r) => `| ${r.label} | ${r.exit} | ${r.failCount} | ${r.gone.length} | ${r.added.length} | ${r.verdict} |`),
+  ...rows.map((r) => `| ${escCell(r.label)} | ${r.exit} | ${r.failCount} | ${r.gone.length} | ${r.added.length} | ${r.verdict} |`),
   '',
   ...rows.filter((r) => r.gone.length || r.added.length).flatMap((r) => [`## ${r.label}`, ...r.gone.map((f) => `- gone: ${f}`), ...r.added.map((f) => `- new: ${f}`), '']),
   ...(base?.fails.length ? ['## baseline FAIL lines', ...base.fails.map((f) => `- ${f}`), ''] : []),

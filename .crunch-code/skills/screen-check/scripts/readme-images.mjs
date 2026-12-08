@@ -48,10 +48,16 @@ function parse(argv) {
     if (a === '--root') o.root = path.resolve(v());
     else if (a === '--old') o.old = path.resolve(v());
     else if (a === '--new') o.new = path.resolve(v());
-    else if (a === '--threshold') o.threshold = Number(v());
-    else if (a === '--out') o.out = path.resolve(v());
-    else if (a === '--port') o.port = v();
-    else if (a === '--dry-run') o.dry = true;
+    else if (a === '--threshold') {
+      o.threshold = Number(v());
+      if (!Number.isFinite(o.threshold) || o.threshold < 0 || o.threshold > 255) throw new Error('--threshold must be a number from 0 to 255');
+    } else if (a === '--out') o.out = path.resolve(v());
+    else if (a === '--port') {
+      const p = Number(v());
+      if (!Number.isInteger(p) || p < 1024 || p > 65535) throw new Error('--port must be an integer from 1024 to 65535');
+      if (p === 3939) throw new Error('port 3939 is the server in daily use: use another --port');
+      o.port = String(p);
+    } else if (a === '--dry-run') o.dry = true;
     else if (a === '--help' || a === '-h') o.cmd = 'help';
     else if (o.cmd === 'shoot' && !/^--/.test(a)) o.names.push(a);
     else throw new Error(`unknown option: ${a}`);
@@ -264,8 +270,12 @@ function shoot(o) {
   const script = path.join(o.root, 'scripts', 'readme-shots.mjs');
   if (!fs.existsSync(script)) throw new Error(`no scripts/readme-shots.mjs under ${o.root} (run from the repository, or --root)`);
   if (!o.out) throw new Error('shoot needs --out <dir> (without it, readme-shots.mjs writes docs/images)');
-  const rel = path.relative(o.root, o.out);
-  if (!rel.startsWith('..') && !path.isAbsolute(rel)) throw new Error(`--out is inside the repository (${rel || '.'}): use the scratch folder`);
+  const real = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+  const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const rel = path.relative(cmp(real(o.root)), cmp(real(o.out)));
+  if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) {
+    throw new Error(`--out is inside the repository (${rel || '.'}): use the scratch folder`);
+  }
   const known = shotNames(o.root);
   const bad = o.names.filter((n) => ![...known.values()].includes(n));
   if (bad.length) throw new Error(`unknown picture name: ${bad.join(', ')} (see: names)`);

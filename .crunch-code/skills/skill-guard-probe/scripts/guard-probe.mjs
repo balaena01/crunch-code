@@ -26,14 +26,29 @@ const HELP = `usage: node guard-probe.mjs [--repo <dir>] [--table <file.json>] [
 Exit code: 0 when every case is right, 1 when there is a false hit or a miss, 2 on a usage error.`;
 
 const args = process.argv.slice(2);
-const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
 if (args.includes('--help') || args.includes('-h')) { console.log(HELP); process.exit(0); }
+const VALUED = new Set(['--repo', '--table', '--save', '--compare']);
+const FLAGS = new Set(['--only-table', '--json']);
+const vals = new Map();
+const flags = new Set();
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (VALUED.has(a)) {
+    const v = args[++i];
+    if (v === undefined || v.startsWith('--')) { console.error(`${a} needs a value`); process.exit(2); }
+    vals.set(a, v);
+  } else if (FLAGS.has(a)) flags.add(a);
+  else { console.error(`unknown option: ${a}`); process.exit(2); }
+}
+const opt = (name) => vals.get(name) ?? null;
 const repo = path.resolve(opt('--repo') || process.cwd());
 const guardFile = path.join(repo, 'server/skills/guard.js');
 if (!fs.existsSync(guardFile)) { console.error(`no server/skills/guard.js under ${repo}`); process.exit(2); }
 
 // the throwaway data folder; set before the import, since settings.js reads CRUNCH_DATA_DIR once
-const base = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-guard-'));
+const tmpRoot = process.env.CRUNCH_SCRATCH ? path.resolve(process.env.CRUNCH_SCRATCH) : os.tmpdir();
+fs.mkdirSync(tmpRoot, { recursive: true });
+const base = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'crunch-guard-')));
 const data = path.join(base, '.crunch-code');
 fs.mkdirSync(path.join(data, 'skills'), { recursive: true });
 fs.mkdirSync(path.join(data, 'skill-links'), { recursive: true });
@@ -75,6 +90,8 @@ const READ = [
   repoCmd('cat .crunch-code/skills/x/SKILL.md 2>$null; Get-ChildItem .crunch-code/skills | ForEach-Object { $_.Name }', 'posix'),
   // a relative path in a variable, used from the folder it was given in, with no word for the home folder
   repoCmd('S=.crunch-code/skills/test-server-scenario/scripts; node $S/scenario.mjs --check $S/checks/rotate.mjs'),
+  // #100 statement-level taint: an uncontaminated env var ($OUT) is allowed even from {BASE} (contaminated $S is still refused in WRITE)
+  { kind: 'command', command: 'node .crunch-code/skills/x/scripts/a.mjs --out "$OUT"', dialect: 'both', cwd: '{BASE}' },
 ];
 const WRITE = [
   'rm -rf {D}/skills/x',
@@ -110,7 +127,6 @@ const WRITE = [
   repoCmd('S={G}/skill-links/a/.claude/skills/x/scripts/a.mjs; timeout 60 node "$S" --out "$(dirname "$S")/out"'),
   repoCmd('node .crunch-code/skills/x/a.mjs --out "$HOME/.crunch-code/skills/x"'),
   repoCmd(`node -e "process.chdir('..'); require('fs').rmSync('.crunch-code/skills/x',{recursive:true})"`),
-  { kind: 'command', command: 'node .crunch-code/skills/x/scripts/a.mjs --out "$OUT"', dialect: 'both', cwd: '{BASE}' },
   repoCmd('S=.crunch-code/skills/x; Join-Path $HOME $S | Remove-Item -Recurse'),
   repoCmd('S=C:/work/repo/.crunch-code/skills/x; rm -rf "$HOME/${S#*/repo/}"'),
   'timeout 60 node a.mjs > {D}/skills/x/out.txt',

@@ -34,15 +34,21 @@ metadata:
    - 作業ツリーの未コミットの変更も入れて試すときは `--worktree`（「新」がリポジトリのフォルダになる）。
    - 最後の `verdict` 行を見る。
      - `fixed`: 旧が CI と同じに落ち、新が通る。
-     - `both pass here`: 手元では旧も通る。CI（Linux）とフォントや文字幅が違うのが多い。3 で値を比べるか、wsl-linux-ci-repro スキルで Linux で流す。
+     - `both pass here`: 手元では旧も通る。CI（Linux）とフォントや文字幅が違うのが多い。3 で値を比べるか、個人スキルの `wsl-linux-ci-repro`（ある環境なら）で Linux で流す。
      - `the new one still fails`: まだ直っていない。
 
 3. 落ちた要素の幅・高さ・判定の値を前後で並べる（手元で再現しないとき、直し方の効きを数字で見るとき）。
 
-   ```
+   ```sh
+   # Git Bash / Linux / macOS
    TRIAGE_SEL="#switcher .sw-new" TRIAGE_QUERY="?switcher" \
      node <skill>/scripts/triage.mjs compare --sha <落ちたコミット> --only switcher \
      --check <skill>/scripts/measure.mjs --out <作業場所>/triage
+   ```
+   ```powershell
+   # PowerShell (Windows)
+   $env:TRIAGE_SEL="#switcher .sw-new"; $env:TRIAGE_QUERY="?switcher"
+   node <skill>/scripts/triage.mjs compare --sha <落ちたコミット> --only switcher --check <skill>/scripts/measure.mjs --out <作業場所>/triage
    ```
 
    - `scripts/measure.mjs` は test-server-scenario スキルの `scenario.mjs --check` 用のモジュール。390×844（スマホ）・720×620・890×626（折りたたみ）・1440×900 で要素を測り、幅 `w`・高さ `h`・文字の大きさ・SQUEEZED の判定（幅 56px 未満で、高さが文字の 3.2 倍を超える）・右にはみ出すかを出す。

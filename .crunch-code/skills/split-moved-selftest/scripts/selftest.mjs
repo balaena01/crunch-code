@@ -19,7 +19,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 
-const HELP = `node scripts/selftest.mjs --out <scratch dir> [options]   (run from the repository folder)
+const HELP = `node <skill>/scripts/selftest.mjs --out <scratch dir> [options]   (run from the repository folder)
   --out <dir>        where the copies go (required; outside the repository). Each variant: <dir>/<variant>/
   --file <path>      the file to split (default web/js/arena.js)
   --class <Name>     the class in it (default Arena)
@@ -32,15 +32,32 @@ const HELP = `node scripts/selftest.mjs --out <scratch dir> [options]   (run fro
   --verbose          print every line of split-check, not only ok / FAIL / warn
 Exit: 0 every result matched the expectation, 1 one did not, 2 wrong options or the file has no such anchors.`;
 
+const die = (m) => {
+  console.error(`selftest: ${m}`);
+  process.exit(2);
+};
 const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) {
   console.log(HELP);
   process.exit(0);
 }
-const opt = (k, d) => {
-  const i = args.indexOf(k);
-  return i >= 0 && args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : d;
-};
+const opts = {};
+const VAL_FLAGS = new Set(['--out', '--file', '--class', '--from', '--to', '--drop', '--rev', '--only']);
+let SIM = true;
+let VERBOSE = false;
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === '--no-sim') { SIM = false; continue; }
+  if (a === '--verbose') { VERBOSE = true; continue; }
+  if (VAL_FLAGS.has(a)) {
+    const v = args[++i];
+    if (v === undefined || v.startsWith('-')) die(`missing value for ${a}`);
+    opts[a] = v;
+    continue;
+  }
+  die(`unknown option or argument: ${a}`);
+}
+const opt = (k, d) => (opts[k] !== undefined ? opts[k] : d);
 const REPO = process.cwd();
 const out = opt('--out');
 const FILE = opt('--file', 'web/js/arena.js').replace(/\\/g, '/');
@@ -49,17 +66,29 @@ const FROM = opt('--from', 'spawn');
 const TO = opt('--to', 'setDraft');
 const REV = opt('--rev', 'HEAD');
 const VARIANTS = opt('--only', 'good,bad,extra,deep,write').split(',').filter(Boolean);
-const SIM = !args.includes('--no-sim');
-const VERBOSE = args.includes('--verbose');
-const die = (m) => {
-  console.error(`selftest: ${m}`);
-  process.exit(2);
-};
 if (!out) die('--out <dir> is required (see --help)');
+if (!VARIANTS.length) die('--only must list at least one variant');
 if (!fs.existsSync(path.join(REPO, 'scripts/split-check.mjs'))) die('run it from the repository folder (scripts/split-check.mjs not found)');
+function realOrParent(p) {
+  const abs = path.resolve(p);
+  let cur = abs;
+  const tail = [];
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+  }
+  const baseReal = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
+  return path.join(baseReal, ...tail);
+}
+function isInsideDir(base, target) {
+  const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const rel = path.relative(norm(realOrParent(base)), norm(realOrParent(target)));
+  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+}
 const outAbs = path.resolve(out);
-const rel = path.relative(REPO, outAbs);
-if (!rel.startsWith('..') && !path.isAbsolute(rel)) die('--out must be outside the repository');
+if (isInsideDir(REPO, outAbs)) die('--out must be outside the repository');
 for (const v of VARIANTS) if (!['good', 'bad', 'extra', 'deep', 'write'].includes(v)) die(`unknown variant ${v}`);
 const { analyze } = await import(pathToFileURL(path.join(REPO, 'scripts/split-check.mjs')).href);
 
@@ -87,7 +116,7 @@ const revDir = path.join(outAbs, '_rev');
 
 const base = path.basename(FILE, '.js');
 const dir = path.posix.dirname(FILE);
-const srcText = fs.readFileSync(path.join(revDir, FILE), 'utf8');
+const srcText = fs.readFileSync(path.join(revDir, FILE), 'utf8').replace(/\r\n/g, '\n');
 const src = srcText.split('\n');
 const A = analyze(srcText);
 const classAt = src.findIndex((l) => new RegExp(`^(?:export\\s+)?class ${CLS}\\b`).test(l));
@@ -108,7 +137,7 @@ const importLines = src.slice(0, lastImport + 1);
 const commonBody = OLD ? src.slice(lastImport + 1, classAt) : [];
 const DECL = /^(?:export\s+)?(?:async\s+)?(?:function\*?|const|let|class)\s+([A-Za-z_$][\w$]*)/;
 const names = commonBody.map((l) => (l.match(DECL) || [])[1]).filter(Boolean);
-const exportedBefore = commonBody.filter((l) => /^export /.test(l)).map((l) => l.match(DECL)[1]);
+const exportedBefore = commonBody.filter((l) => /^export /.test(l)).map((l) => (l.match(DECL) || [])[1]).filter(Boolean);
 // the names the moved methods use: top-level names (old shape) or imports of the file (today's shape)
 const usedTop = names.filter((n) => usedIn(n, movedText));
 const usedImports = [...A.imports.keys()].filter((n) => usedIn(n, movedText));
