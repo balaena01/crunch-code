@@ -14,6 +14,7 @@ on:
       - 'server/outcome.js'
       - 'server/storage.js'
       - 'server/characters/**'
+      - 'scripts/sh-release.mjs'
       - 'scripts/sh-test.mjs'
       - 'scripts/lib/sh-*.mjs'
       - 'scripts/*rust-test.mjs'
@@ -28,6 +29,7 @@ on:
       - 'server/outcome.js'
       - 'server/storage.js'
       - 'server/characters/**'
+      - 'scripts/sh-release.mjs'
       - 'scripts/sh-test.mjs'
       - 'scripts/lib/sh-*.mjs'
       - 'scripts/*rust-test.mjs'
@@ -67,6 +69,8 @@ jobs:
         run: cargo build --release --locked
       - name: Verify pinned release (if any)
         run: node scripts/sh-release.mjs verify
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: crunch-sh integration checks
         run: node scripts/sh-test.mjs
         env:
