@@ -11,6 +11,7 @@
 //   [gm-delete-each:<n>:<m>:…]   deletes them one session_delete at a time (as a model that does not use ids);
 //                      full=<k>: then sets session #k to FULL ACCESS (another dangerous tool)
 //   [gm-set-full:<n>]  sets session #n to FULL ACCESS (the user is asked); then back to ask (no question)
+//   [gm-group:<n>]     sets session #n's group via session_set (group="…"; empty removes it from its group)
 //   [gm-self]          tries its tools on itself (refused)
 //   [gm-list]          sessions_list and boss_list
 //   [gm-chara-make]    the studio: characters_list, character_create (name= romaji= ref=<an image in the user's
@@ -142,12 +143,13 @@ export async function runMockGm({ prompt, tools, emit, signal, instructions = ''
     const boss = /\[gm-boss\]/.test(prompt);
     const named = (prompt.match(/title="([^"]{1,60})"/) || [])[1];
     const task = (prompt.match(/task="([^"]{1,200})"/) || [])[1];
+    const group = (prompt.match(/group="([^"]{1,40})"/) || [])[1];
     if (boss) {
       const note = (prompt.match(/note="([^"]{1,400})"/) || [])[1];
       const then = (prompt.match(/then="([^"]{1,300})"/) || [])[1];
       if (note || then) staged = { note: note || '', then: then || '' };
     }
-    const c = json(await call('session_create', { ...(/\bnotitle\b/.test(prompt) ? {} : { title: named || (boss ? 'boss child' : 'child') }), permission: 'edit' }));
+    const c = json(await call('session_create', { ...(/\bnotitle\b/.test(prompt) ? {} : { title: named || (boss ? 'boss child' : 'child') }), permission: 'edit', ...(group ? { group } : {}) }));
     // a screenshot's turn (say=) names the session as a model writes it (#n); tests keep its id
     if (c.id) await call('session_send', { id: said && c.n ? `#${c.n}` : c.id, text: task || (boss ? '[skill-repeat] boss' : '[img:README.md] look'), title: c.title });
   } else if (mark(/\[gm-party\]/)) {
@@ -233,6 +235,10 @@ export async function runMockGm({ prompt, tools, emit, signal, instructions = ''
     const k = mark(/\[gm-set-full:(\d+)\]/)[1];
     await call('session_set', { id: `#${k}`, permission: 'full' });
     await call('session_set', { id: `#${k}`, permission: 'ask' });
+  } else if (mark(/\[gm-group:(\d+)\]/)) {
+    const k = mark(/\[gm-group:(\d+)\]/)[1];
+    const g = (prompt.match(/group="([^"]{0,40})"/) || [])[1] ?? '';
+    await call('session_set', { id: `#${k}`, group: g });
   } else if (mark(/\[gm-self\]/)) {
     const list = json(await call('models_list'));
     const me = (prompt.match(/self=([0-9a-f]+)/) || [])[1] || '';

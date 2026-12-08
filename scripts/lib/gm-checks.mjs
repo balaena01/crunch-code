@@ -1123,6 +1123,10 @@ export async function gmUnitChecks({ check }) {
     const send = T.MCP_TOOLS.find((x) => x.name === 'session_send');
     const pm = send && send.inputSchema.properties.party;
     c(pm && J(pm.properties.mode.enum) === J(['draft', 'auto', 'manual', 'swarm', 'off']) && pm.required.includes('mode') && T.MCP_TOOLS.find((x) => x.name === 'session_create').inputSchema.properties.party, `session_send and session_create take party { mode: draft | auto | manual | swarm | off, workflow } (${J(pm && pm.properties.mode.enum)})`);
+    const crGrp = T.MCP_TOOLS.find((x) => x.name === 'session_create').inputSchema.properties.group;
+    const setGrp = T.MCP_TOOLS.find((x) => x.name === 'session_set').inputSchema.properties.group;
+    const listGrp = T.MCP_TOOLS.find((x) => x.name === 'sessions_list').inputSchema.properties.group;
+    c(crGrp && crGrp.type === 'string' && setGrp && setGrp.type === 'string' && listGrp && listGrp.type === 'string', 'session_create, session_set and sessions_list take group (string)');
     c(![...T.NAMES].some((n) => /git|answer|approve|always_add/.test(n)) && [...T.NAMES].filter((n) => /restart|stop_server|kill/.test(n)).join() === 'server_restart', `no tool answers a BOSS, adds an ALWAYS or runs git; the server restarts only through server_restart (${[...T.NAMES].join(' ')})`);
   });
 
@@ -3232,6 +3236,62 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     } finally {
       fs.rmSync(instrFile, { force: true });
     }
+  });
+
+  await part(c, 'session groups: API and GameMaster tools', async () => {
+    await request('PATCH', `/api/sessions/${gmId}`, { modelRef: 'mock/mock-agent', permission: 'edit' });
+    await quiet();
+    // API: create, rename, assign, archive keeps group, GameMaster refused, delete keeps sessions
+    const g1 = await request('POST', '/api/groups', { name: 'Alpha' });
+    const gid = g1.json && g1.json.group && g1.json.group.id;
+    c(g1.status === 201 && /^g[0-9a-f]{8}$/.test(gid || '') && g1.json.group.name === 'Alpha', `POST /api/groups creates a group (${g1.status} ${J(g1.json)})`);
+    const dup = await request('POST', '/api/groups', { name: 'alpha' });
+    c(dup.status === 200 && dup.json && dup.json.group && dup.json.group.id === gid && dup.json.created === false, `creating a duplicate name returns the existing group (${dup.status} ${J(dup.json)})`);
+    const ren = await request('PATCH', `/api/groups/${gid}`, { name: 'Alpha Renamed' });
+    c(ren.status === 200 && ren.json && ren.json.group && ren.json.group.name === 'Alpha Renamed', `PATCH /api/groups/:id renames (${ren.status})`);
+    const s1 = await request('POST', '/api/sessions', { title: 'grouped api', group: gid });
+    const s1Id = s1.json && s1.json.id;
+    if (s1Id) made.push(s1Id);
+    c(s1.status === 201 && s1.json && s1.json.group === gid, `POST /api/sessions attaches group (${s1.status} ${J(s1.json && s1.json.group)})`);
+    const arc = await request('PATCH', `/api/sessions/${s1Id}`, { archived: true });
+    c(arc.status === 200 && arc.json && arc.json.archived === true && arc.json.group === gid, 'archiving a session keeps its group');
+    const gmBad = await request('PATCH', `/api/sessions/${gmId}`, { group: gid });
+    c(gmBad.status === 400, `GameMaster cannot be placed in a group (${gmBad.status})`);
+    const del = await request('DELETE', `/api/groups/${gid}`);
+    const afterDel = await meta(s1Id);
+    c(del.status === 200 && afterDel && afterDel.id === s1Id && afterDel.group === null, `DELETE /api/groups/:id keeps the session and clears its group (${del.status} ${J(afterDel && afterDel.group)})`);
+
+    // GameMaster: session_create with group, sessions_list shows group, session_set moves & removes
+    const n0 = (await record(gmId)).turns.length;
+    await turn(gmId, '[gm-create] title="gm grouped" group="GM Work"');
+    const [tCreate] = (await gmTurnsAfter(n0, 15000)) || [];
+    const child = (await sessions()).find((s) => s.title === 'gm grouped');
+    if (child) made.push(child.id);
+    const allGroups = (await request('GET', '/api/groups')).json.groups || [];
+    const gmGrp = allGroups.find((x) => x.name === 'GM Work');
+    c(tCreate && child && gmGrp && child.group === gmGrp.id && /"group":"GM Work"/.test(said(tCreate)), `GameMaster session_create creates and assigns group (${J(child && child.group)} / ${J(gmGrp)})`);
+
+    const n1 = (await record(gmId)).turns.length;
+    await turn(gmId, '[gm-list]');
+    const [tList] = (await gmTurnsAfter(n1, 15000)) || [];
+    c(tList && /"title":"gm grouped"[^}]*"group":"GM Work"/.test(said(tList)), `sessions_list includes each session's group name (${said(tList).slice(0, 260)})`);
+
+    const n2 = (await record(gmId)).turns.length;
+    await turn(gmId, `[gm-group:${child.seq}] group="GM Moved"`);
+    const [tMove] = (await gmTurnsAfter(n2, 15000)) || [];
+    const movedGroups = (await request('GET', '/api/groups')).json.groups || [];
+    const mvGrp = movedGroups.find((x) => x.name === 'GM Moved');
+    const afterMove = await meta(child.id);
+    c(tMove && mvGrp && afterMove && afterMove.group === mvGrp.id, `GameMaster session_set moves session to a new group (${J(afterMove && afterMove.group)})`);
+
+    const n3 = (await record(gmId)).turns.length;
+    await turn(gmId, `[gm-group:${child.seq}] group=""`);
+    const [tOut] = (await gmTurnsAfter(n3, 15000)) || [];
+    const afterOut = await meta(child.id);
+    c(tOut && afterOut && afterOut.group === null, `GameMaster session_set with "" removes session from its group (${J(afterOut && afterOut.group)})`);
+
+    // clean up created groups
+    for (const gg of [gmGrp, mvGrp]) if (gg) await request('DELETE', `/api/groups/${gg.id}`);
   });
 
   await part(c, 'Claude Code as GameMaster (MCP), a notice in its running turn', async () => {

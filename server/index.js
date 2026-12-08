@@ -41,6 +41,7 @@ import { characterRoute } from './routes/characters.js';
 import { orchRoute } from './routes/orch.js';
 import { swarmRoute } from './routes/swarm.js';
 import { sessionRoute } from './routes/sessions.js';
+import { groupRoute } from './routes/groups.js';
 import { appRoute, pageRoute } from './routes/app.js';
 import { gmRoute } from './routes/gm.js';
 import { savepointRoute } from './routes/savepoints.js';
@@ -714,11 +715,15 @@ async function route(req, res, url) {
   // of its paths matched
   const pr = await pageRoute(req, res, url, p, m, deps);
   if (pr !== NEXT) return pr;
-  if (p === '/api/sessions' && m === 'GET') return sendJson(res, 200, { sessions: store.list() });
+  if (p === '/api/sessions' && m === 'GET') return sendJson(res, 200, { sessions: store.list(), groups: store.groups.list() });
   if (p === '/api/sessions' && m === 'POST') {
     const body = await readJson(req, 64 * 1024);
-    const s = wrap(() => store.create({ title: body.title, workspace: body.workspace, modelRef: body.modelRef, effort: body.effort, permission: body.permission, orch: body.orch }));
+    const s = wrap(() => store.create({ title: body.title, workspace: body.workspace, modelRef: body.modelRef, effort: body.effort, permission: body.permission, orch: body.orch, group: body.group, groupName: body.groupName }));
     return sendJson(res, 201, store.meta(s));
+  }
+  if (p === '/api/groups' || p.startsWith('/api/groups/')) {
+    const gr2 = await groupRoute(req, res, url, p, m, deps);
+    if (gr2 !== NEXT) return gr2;
   }
   if (p.startsWith('/api/orchestrator/')) return orchRoute(req, res, url, p, m, deps);
   // ── a session's RAID: snapshot, party gate, task cancel, live worker transcripts ──

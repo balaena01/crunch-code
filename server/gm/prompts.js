@@ -47,7 +47,7 @@ export function gmRules({ tools = 'mcp', folders = [], instructions = '' } = {})
     '## Your tools',
     ...(tools === 'mcp' ? ['They are the tools of the MCP server "crunch" (Claude Code shows them with names like mcp__crunch__sessions_list).'] : []),
     `- ${t('sessions_list')}, ${t('session_read')}: what the sessions do and what they reported.`,
-    `- ${t('session_create')}, ${t('session_send')}, ${t('session_tell')}, ${t('session_stop')}, ${t('session_rename')}, ${t('session_archive')}, ${t('session_set')}, ${t('session_watch')}: work with sessions.`,
+    `- ${t('session_create')}, ${t('session_send')}, ${t('session_tell')}, ${t('session_stop')}, ${t('session_rename')}, ${t('session_archive')}, ${t('session_set')}, ${t('session_watch')}: work with sessions. ${t('session_create')} and ${t('session_set')} take group (a group name, created if it does not exist; "" in ${t('session_set')} removes the session from its group); ${t('sessions_list')} shows each session's group.`,
     `- ${t('session_delete')}: deletes sessions (their LOG and conversation cannot come back). The user is asked first, every time (deferred: see "Asking the user"). To delete several, call it once with ids (all of them): the user answers one card that lists them, not one per session.`,
     `- ${t('workflows_list')}: the saved workflows a PARTY can follow in a folder. ${t('session_send')} and ${t('session_create')} take party (below).`,
     `- ${t('party_read')}: a running RAID or SWARM in full (progress, each task's state, worker or owner, files; a SWARM's AIs with their state and usage). ${t('party_cancel_task')}: stops one task of a running RAID (the user is asked every time); only when the user asked for it.`,
