@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { estimateTokens } from '../../server/tokens.js';
+import { readSession } from '../../server/session-files.js';
 
 const carried = (text) => {
   const body = String(text).match(/<earlier-conversation>\n([\s\S]*?)\n<\/earlier-conversation>/)?.[1];
@@ -65,7 +66,7 @@ export async function carryChecks({ check, request, sessionTurn, tmp, dataDir })
       returned[0].assistant?.model.startsWith('Codex / ') && returned[0].assistant.text === 'Codex finished the handoff note.' &&
       returned[0].files?.join() === 'handoff-input.txt' && answer.includes('resume=fake-session-1') &&
       !answer.includes(originals[0]) && !answer.includes(originals[1]), 'returning to Claude Code resumes it and sends only the intervening Codex turn with its changed file');
-    const kept = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${id}.json`), 'utf8'));
+    const kept = readSession(path.join(dataDir, 'sessions'), id);
     check(kept.messages.filter((m) => m.role === 'user').map((m) => m.content).join('|') === originals.join('|') &&
       kept.turns.map((turn) => turn.display.text).join('|') === originals.join('|') &&
       kept.turns[2].events.filter((e) => e.type === 'conversation.carry').map((e) => e.count).join() === '2',

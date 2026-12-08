@@ -47,7 +47,9 @@ function turnData(turn, modelName, charLimit = MAX_TEXT) {
   return JSON.stringify(data).replace(/</g, '\\u003c');
 }
 
-export function carryConversation(turns, { harness, resuming, modelName }) {
+// turns: the session's turns, oldest first. full(turn) → the whole turn (its events, its whole prompt): a stored turn of
+// the new form is a row until read (server/session-disk.js); only the turns looked at are read, newest first
+export function carryConversation(turns, { harness, resuming, modelName, full = (t) => t }) {
   let start = 0;
   if (resuming) {
     let otherTurn = false;
@@ -55,7 +57,7 @@ export function carryConversation(turns, { harness, resuming, modelName }) {
       const turn = turns[i];
       const same = !turn.kind && !turn.stats?.raid && turn.model?.ref?.startsWith(`${harness}/`);
       if (!same) otherTurn = true;
-      else if (!turn.handoffDeferred && (turn.outcome === 'ok' || turn.events?.some((e) => e.type === 'text.delta' && e.text))) {
+      else if (!turn.handoffDeferred && (turn.outcome === 'ok' || full(turn).events?.some((e) => e.type === 'text.delta' && e.text))) {
         start = i + 1;
         break;
       }
@@ -68,8 +70,8 @@ export function carryConversation(turns, { harness, resuming, modelName }) {
   const newest = [];
   let tokens = estimateTokens(`${head}\n${open}\n${close}`);
   for (let i = turns.length - 1; i >= start; i--) {
-    const turn = turns[i];
-    if (turn.handoffDeferred) continue; // /compact is a CLI command, not a request for an answer
+    if (turns[i].handoffDeferred) continue; // /compact is a CLI command, not a request for an answer
+    const turn = full(turns[i]);
     let line = turnData(turn, modelName);
     if (!line) continue;
     // A single turn with unusually long paths or heavily escaped text still gets through.

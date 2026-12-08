@@ -9,6 +9,7 @@ npm run sim     # シミュレーションの詳細出力（--trace でシーン
 node scripts/split-check.mjs web/js/arena.js --moved   # 大きいファイルを分けたあと、名前の行き先と import を確かめる（下の「大きいファイルを分けるとき」）
 node scripts/server-test.js --casino   # AI が止まっているときの Cr のゲーム（DOUBLE UP・HOLD'EM・SHIP IT）の検査だけ（下の「カジノ」）
 node scripts/server-test.js --storage  # 作業場所の自動の削除・大きさ・空きの知らせの検査だけ（下の「作業場所と空き」）
+node scripts/session-store-test.mjs --server   # セッションの保存（新しい形・移し・書きかけの直し）の検査だけ（下の「セッションの保存」）
 node scripts/server-test.js --media    # LOG の画像と動画（/api/sessions/:id/file: 出す場所・断る場所・種類・大きさ・動画の Range）の検査だけ（scripts/lib/media-checks.mjs。動画のファイルはテストの中で一時フォルダに作る）
 node scripts/slot-sim.mjs --check      # SHIP IT のつり合いと 1 回の長さの見積もり（下の「カジノ」）
 npm run record  # 全承認のデモターンを録画して web/dev/replay.json を更新
@@ -239,9 +240,30 @@ node scripts/perf.mjs --base /tmp/crunch-before --only idle-phone,turn-phone
 `server/storage.js`（OPTIONS → DATA の STORAGE、[docs/guide/start.md](guide/start.md#作業場所と空きoptions--data--storage)）の検査。通常の `server-test.js` の中で流れ、`--storage` でこれだけ流す。
 
 - 決まりの検査は、自分の一時フォルダの中に、偽のデータフォルダ（作業場所）・偽の一時フォルダ（`claude`・`crunch-*`・`wsl-crashes`）・偽のセッションの一覧を作って流す。本物の `~/.crunch-code` と本物の `%TEMP%` は見ない。消すのは、その一時フォルダの中だけ。
+- 移す前のセッションの写し（`sessions-v1/`）と削除済みのセッションのフォルダ（`sessions-trash/`）: 画面に大きさが出る、自動では削除しない、手で選べば日数によらず出て削除する、`sessions/` そのものは削除できない。
 - 確かめること: 古い使っていないセッションの作業場所とその Claude Code の一時フォルダが消える。動いているセッション・BOSS を待っているセッション・スキルを作っているセッション・GameMaster・最近書いたファイルがあるセッションは残る。日数が効く。OFF なら何も消さない。削除済みのセッションの Claude Code の一時フォルダは消え、知らないものは手で選んだときだけ。テストの一時フォルダと WSL の記録は手で選んだときだけ。中のリンクは外すだけで、指す先は残る。読み取り専用のファイルも消える。`storage.json` とサーバーのログに残る。空きが少ないと画面と GameMaster に 1 回だけ知らせ、戻ったことも知らせる。
 - API の検査は、テスト用サーバーで `GET /api/storage`・`/api/storage/status`・設定・`POST /api/storage/plan`・`/clean`（画面の通行証つき）を流す。テスト用サーバーは、`CRUNCH_TEST_TEMP_ROOT`（`scripts/lib/testserver.mjs`・`server-test.js`・`sweep.mjs` が渡す）で自分の一時フォルダだけを見る。
 - テスト用の環境変数（`CRUNCH_TEST_HOOKS=1` のとき）: `CRUNCH_TEST_DISK_FREE`（空きのバイト数を決める。帯を出して撮るとき）、`CRUNCH_TEST_DISK_FIRST_MS`・`CRUNCH_TEST_DISK_EVERY_MS`（空きを確かめる時刻）、`CRUNCH_TEST_STORAGE_FIRST_MS`・`CRUNCH_TEST_STORAGE_EVERY_MS`（自動の削除の時刻）。
+
+## セッションの保存（`scripts/lib/session-store-checks.mjs`）
+
+`server/session-files.js` と `server/session-disk.js`（[architecture.md](architecture.md) の「セッションの保存」）の検査。単体の検査は通常の `server-test.js` の中でも流れる。
+
+```sh
+node scripts/session-store-test.mjs            # 単体の検査だけ（一時フォルダ。サーバーなし）
+node scripts/session-store-test.mjs --server   # テスト用サーバー（ポート 3946、自分の一時のデータフォルダ、mock、偽の CLI）でも
+node scripts/session-store-test.mjs --server --old-root <前のコミットの写し>   # 前の版に戻ってまた戻る検査も
+```
+
+- `--old-root` の写しは、たとえば `git archive --format=tar -o <scratch>/head.tar HEAD` を scratch のフォルダに展開して作る（Windows の Git Bash の `tar` は `C:` を相手のホストと読むので、`%SystemRoot%\System32\tar.exe` を使う）。
+
+- 単体: 読み書き・一覧と上書きの行・キャッシュの上限・400 字の切り・古い形からの移し（`sessions-v1/` の写し、前の版が読める見出し、前の版が書き戻したターン・候補・会話の取り込み）・書きかけで落ちたときの直し・`SessionDisk`（見出しの 1.5 秒、追記の 1 秒とすぐ、非同期のターンの終わり、止めるときの書き切り、凍結、削除、起動時の空きによる移しの有無）。
+- 単体（段 3）: 起動時は行だけを持ち、行の `events` を読むと例外（`CRUNCH_TEST_HOOKS=1`）、`turnOf` で全部が戻る（400 字で切った指示も）、キャッシュの上限、`edits.jsonl` を 1 回だけ作る、`files_changed` の結果が全部のターンを読んだときと同じ、GameMaster の `carryFor` が予算の分のターンだけを読んで同じ文を作る。
+- サーバー: 起動時に古い形を移す。`stream.end` が届いたときに、ターンのファイルと一覧の行がもうある。BOSS で待つ間にサーバーを止めて起動し直すと、そのターンが追記のファイルから「中断」で戻る。起動し直したあと、LOG の頁（新しい 3 ターン、その前、省いた出力）がターンのファイルから全部そろう（テスト用サーバーは `CRUNCH_TEST_HOOKS=1` なので、読み漏れがあれば 500 になる）。ストレージの API で `sessions-v1/` を削除でき、セッションは残る。空きが足りないときは古い形のまま動く。
+- 前の版（`--old-root`）: 新しいサーバーで移したデータを前の版のサーバーで開くと、セッションが見え、作業場所は残り、前の版のターンが見出しに書かれる。新しいサーバーに戻すと、そのターンと会話が取り込まれる。
+- テスト用の環境変数（`CRUNCH_TEST_HOOKS=1` のとき）: `CRUNCH_TEST_STORE_FREE`（起動時の移しで使う空きのバイト数）。
+- テストがセッションの中身を確かめるときは、`sessions/<id>.json` を直接読まず、`readSession(<sessions フォルダ>, id)`（`server/session-files.js`）を使う。新しい形では、見出しに `messages` と古いターンのイベントがない。
+- 本物のデータの写しで確かめるとき（手元だけ。本物のフォルダは読むだけ）: `node scripts/session-store.mjs verify --from <写しの sessions> --work <新しいフォルダ>`（移して組み立て直し、元と同じか）、`bench --work <同じフォルダ>`（読み込みと保存の止まり）。
 
 ## 大きいファイルを分けるとき（Issue #8）
 

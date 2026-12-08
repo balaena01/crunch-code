@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { readSession } from '../../server/session-files.js'; // (reads nothing when it loads)
 
 // base: where to make it (the server checks use the test's work folder, removed at the end of the whole test: a
 // session's folder becomes the "last folder" new sessions start in, so it must stay until then)
@@ -202,7 +203,7 @@ export async function suggestServerChecks({ check, request, sse, sleep, dataDir,
   check(f1 && f1.declined.length === 1 && f1.declined[0].text === 'コミットとプッシュは、頼まれたときだけ' && f1.declined[0].source.line === 4 && f1.sources.length === 1 && f1.sources[0].file === 'AGENTS.md' && f1.sources[0].sha256 === sha(AGENTS), `"do not add": kept in declined; sources updated (${JSON.stringify(f1 && { declined: f1.declined, sources: f1.sources })})`);
   const order = types(t1);
   check(order.indexOf('rules.scan.start') < order.indexOf('rules.review.request') && order.indexOf('rules.review.resolved') < order.indexOf('turn.start') && t1.evs.find((e) => e.type === 'rules.review.resolved').action === 'save' && t1.evs[t1.evs.length - 1].outcome === 'ok', `the AI starts after the review (${order.join(' ')})`);
-  const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${S1.id}.json`), 'utf8'));
+  const stored = readSession(path.join(dataDir, 'sessions'), S1.id);
   const rem = stored.messages.find((m) => m._kind === 'prohibitions');
   check(rem && rem.content.includes('git add -A を使わない。ファイルを1つずつ指定する') && rem.content.includes('.env を書き換えない') && !rem.content.includes('コミットとプッシュ'), 'the first turn\'s reminder already has the items just added (not the declined one)');
 

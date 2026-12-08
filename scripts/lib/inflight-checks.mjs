@@ -28,6 +28,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { readSession } from '../../server/session-files.js'; // (reads nothing when it loads)
 
 // how many checks ran and failed in this file (server-test.js prints it at the end)
 export const inflightStats = { checks: 0, failed: 0 };
@@ -421,7 +422,8 @@ function kit({ request, sse, sleep, dataDir }) {
   };
   const said = (evs) => evs.filter((e) => e.type === 'text.delta').map((e) => e.text).join('');
   const answerOf = (turn) => said(turn.events || []);
-  const sessionFile = (id) => JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${id}.json`), 'utf8'));
+  // the saved session as one object (its head, messages.json and turn files: server/session-files.js)
+  const sessionFile = (id) => readSession(path.join(dataDir, 'sessions'), id);
   return { until, detail, metaOf, turnsOf, startTurn, queue, steer, abort, create, follow, autoBoss, hold, idle, settled, cleanup, said, answerOf, sessionFile };
 }
 

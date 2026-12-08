@@ -57,6 +57,8 @@ import { casinoServerChecks, casinoUnitChecks } from './lib/casino-checks.mjs';
 import { slotServerChecks, slotUnitChecks } from './lib/slot-checks.mjs';
 import { storageUnitChecks, storageServerChecks, storageStats } from './lib/storage-checks.mjs';
 import { outcomeUnitChecks, outcomeServerChecks, outcomeCheckStats } from './lib/outcome-checks.mjs';
+import { sessionStoreUnitChecks } from './lib/session-store-checks.mjs';
+import { readSession } from '../server/session-files.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
@@ -69,6 +71,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-code-'));
 const dataDir = TEST_DATA_DIR; // made by scripts/lib/test-env.mjs, the first import (a new folder in the temp folder)
+// a saved session as one object (its head, messages.json and turn files put together: server/session-files.js)
+const storedSession = (id) => readSession(path.join(dataDir, 'sessions'), id);
 process.env.CRUNCH_DATA_DIR = dataDir; // the in-process unit checks import server modules too
 process.env.CRUNCH_CLI_SKILLS = 'off'; // the skills in this PC's ~/.claude, ~/.agents, ~/.codex stay out (server/skills/)
 process.env.CRUNCH_SKILLS_FIND = 'off'; // no skill candidates after the turns, except in the checks that turn it on
@@ -585,6 +589,8 @@ if (!record) await gmUnitChecks({ check });
 if (!record) await diagnosticsUnitChecks({ check });
 // the outcome guard's rules (scripts/lib/outcome-checks.mjs: temp folders of their own)
 if (!record && !process.argv.includes('--outcome')) await outcomeUnitChecks({ check });
+// the sessions on disk, form 2 (server/session-files.js; scripts/lib/session-store-checks.mjs: temp folders of their own)
+if (!record) await sessionStoreUnitChecks({ check });
 
 {
   const ok = await guardedWriteTurn(false);
@@ -1906,7 +1912,7 @@ const ctx1 = td1.evs.find((e) => e.type === 'context');
 check(t1[0] === 'turn.start' && t1[1] === 'context' && ctx1.instructions.status === 'loaded' && ctx1.instructions.files.length === 3 && ctx1.runtime.branch === 'feature/boss', `the turn announces the loaded AGENTS.md right after turn.start: ${t1.slice(0, 3)} ${JSON.stringify(ctx1 && ctx1.instructions && ctx1.instructions.status)}`);
 check(td1.evs.some((e) => e.type === 'prefill.start' && e.segments.some((s) => s.label === 'CONTEXT' && s.tokens > 0)), 'the prefill wall gets a CONTEXT brick for the new reminders');
 check(td1.evs.some((e) => e.type === 'workflow.start'), 'reminders do not make the first turn look like a follow-up');
-const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${D.id}.json`), 'utf8'));
+const stored = storedSession(D.id);
 check(stored.messages.map((m) => m._kind || m.role).join(',') === 'instructions,prohibitions,runtime,user,assistant' && stored.messages[0].content.includes('Always answer like a pirate.') && stored.messages[0].content.includes('Use pnpm.'), `reminders are stored in the history before the prompt: ${stored.messages.map((m) => m._kind || m.role)}`);
 cx = (await request('GET', `/api/sessions/${D.id}/context`)).json;
 check(cx.instructions.sent && !cx.instructions.pending && !cx.runtime.pending, 'after the turn the context counts as sent');
@@ -1921,7 +1927,7 @@ const td3 = await sessionTurn(D.id, '更新した？', () => 'allow');
 await td3.st.done;
 const ctx3 = td3.evs.find((e) => e.type === 'context');
 check(ctx3 && ctx3.instructions && ctx3.instructions.status === 'updated' && !ctx3.runtime, `an edited AGENTS.md is re-sent as an update (only that): ${JSON.stringify(ctx3)}`);
-const stored3 = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${D.id}.json`), 'utf8'));
+const stored3 = storedSession(D.id);
 check(stored3.messages.filter((m) => m._kind === 'instructions').length === 2 && stored3.messages[0].content === stored.messages[0].content, 'earlier reminders are never rewritten (the cached prefix holds)');
 fs.writeFileSync(path.join(repo, 'pkg', 'CLAUDE.md'), `# big\n${'あ'.repeat(30000)}\n`);
 cx = (await request('GET', `/api/sessions/${D.id}/context`)).json;
@@ -2247,7 +2253,7 @@ check(th1.evs.some((e) => e.type === 'thinking.delta') && th1.evs.some((e) => e.
   check(served.status === 200 && served.body.length > 0, `the LOG's file route serves the kept copy (status ${served.status})`);
   check(r2 && !r2.images && r2.imagesOver === 1 && fs.readdirSync(toolDir).length === 1, `a picture over 5 MB is not kept and the event says so (${JSON.stringify(r2 && { images: r2.images, over: r2.imagesOver })}, ${fs.existsSync(toolDir) ? fs.readdirSync(toolDir).length : 0} file(s) kept)`);
   await sleep(300);
-  const rec = fs.readFileSync(path.join(dataDir, 'sessions', `${H1.id}.json`), 'utf8');
+  const rec = JSON.stringify(storedSession(H1.id));
   check(rec.includes(JSON.stringify(kept).slice(1, -1)) && !rec.includes(sample.toString('base64').slice(0, 120)) && rec.length < 500000, `the stored session holds the path, not the picture (${rec.length} bytes)`);
   // the same picture read again is one file (named by its content)
   const ta = await sessionTurn(H1.id, 'look again [read-image]', () => 'deny');
@@ -2260,7 +2266,7 @@ await th2.st.done;
 check(said(th2).includes('resume=fake-session-1') && said(th2).includes('allowed=false'), `the next turn resumes the Claude Code session, and "deny" reaches it: ${said(th2)}`);
 const hctx = (await request('GET', `/api/sessions/${H1.id}/context`)).json;
 check(hctx.harness && hctx.harness.id === 'claude-code' && hctx.harness.session === 'fake-session-1' && hctx.system.text.includes('ADHD readers') && hctx.system.text.includes(`Scratch folder: ${scratchH1}`), 'GRIMOIRE shows what is added to Claude Code (the scratch folder and the reply rules)');
-const storedH = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${H1.id}.json`), 'utf8'));
+const storedH = storedSession(H1.id);
 check(!storedH.messages.some((m) => m._kind) && storedH.harnessSessions['claude-code'] === 'fake-session-1', 'a harness session stores the harness session id and gets no AGENTS.md reminders');
 {
   // after a result Claude Code may go on: background work reports back and it starts a turn of its own, or a resumed
@@ -2296,7 +2302,7 @@ check(!storedH.messages.some((m) => m._kind) && storedH.harnessSessions['claude-
   check(lim1.status === 200 && lim1.json.bgLimitMin === 60 && limBad.status === 400 && /none, 1 hour/.test(limBad.json.error) && lim0.json.bgLimitMin === 0 && lim0.json.bgLimits.join() === '0,60,180,600',
     `OPTIONS → MODELS: the background work limit is none by default and takes 1 / 3 / 10 hours (${limBad.json && limBad.json.error})`);
   await sleep(300);
-  const storedBG = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${BG.id}.json`), 'utf8'));
+  const storedBG = storedSession(BG.id);
   const answerBG = storedBG.messages[storedBG.messages.length - 1];
   check(answerBG && answerBG.role === 'assistant' && String(answerBG.content).includes('I will wait for its notice') && String(answerBG.content).includes('bg-continue'), `the turn's answer keeps both results (${JSON.stringify(answerBG && answerBG.content).slice(0, 160)})`);
   // a CLI that reports no state: the background list alone keeps stdin open
@@ -2844,7 +2850,7 @@ check(list.length === 2 && list[0].id === A.id && list[0].title === 'ログイ�
 {
   // ALWAYS is kept with the session: it is still there after the restart, and taking one back is kept too
   const aAlways = list[0].always || [];
-  const savedA = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${A.id}.json`), 'utf8'));
+  const savedA = storedSession(A.id);
   check(aAlways.some((e) => e.tool === 'run_command' && e.head === 'npm test' && e.key === 'run_command:npm test') && Array.isArray(savedA.always) && savedA.always.some((e) => e.head === 'npm test'), `ALWAYS survives a server restart (kept in the session file): ${JSON.stringify(aAlways)}`);
   check(!(list[1].always || []).length, 'the other session still has none');
   await request('PATCH', `/api/sessions/${A.id}`, { revokeAlways: 'run_command:npm test' });
@@ -3222,7 +3228,7 @@ async function orchestratorChecks() {
     const tB = await raid(SB.id, 'Doomed change [tasks: implement, review] [fail:t1]');
     await tB.st.done;
     const statusOf = (t, id) => evOf(t, 'orch.task').filter((e) => e.taskId === id).pop();
-    const storedB = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${SB.id}.json`), 'utf8'));
+    const storedB = storedSession(SB.id);
     check(statusOf(tB, 't1').status === 'failed' && statusOf(tB, 't2').status === 'blocked' && evOf(tB, 'orch.dispatch.end').length === 2 && one(tB, 'error') && one(tB, 'orch.end').status === 'failed' && endOf(tB).outcome === 'error', `a failed task blocks its dependents; all failing is a run-level error (end: ${endOf(tB).outcome})`);
     check(storedB.messages[storedB.messages.length - 1].role === 'assistant' && /t1/.test(storedB.messages[storedB.messages.length - 1].content), 'the RAID report is committed to the conversation even when every task failed');
     done.push(SB.id);

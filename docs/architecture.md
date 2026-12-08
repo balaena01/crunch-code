@@ -12,6 +12,8 @@ server/
   pass.js     画面の通行証（D7 の軽い形）: /api/ への GET 以外は、Cookie `crunch_pass`（id とその印、HttpOnly・SameSite=Strict）と X-Crunch-Pass（同じ id の別の印）がそろうときだけ通す（ないと 403 `pass: 'needed'`）。POST /api/pass は Origin があり、Sec-Fetch-Site が送られたら same-origin のときだけ渡す。印は HMAC-SHA256、秘密は DATA_DIR/page-pass.json（0600、keyfiles.js の鍵のファイル。再起動のあとも同じ）。いらないもの: /api/pass・/api/signin・/api/signout・/api/gm/mcp・/api/swarm/mcp・/api/server/handover。画面は web/js/api.js の getPass（断られたら取り直して1回だけ送り直す）、テストの道具は scripts/lib/page-pass.mjs
   qr.js       依存なしの QR コード（makeQR、qrToSvg など。scripts/lib/qr.mjs は同じものを出すだけ）
   sessions.js セッション: サーバー側で並列に実行、状態の導出、保存と復元、SSE の配信
+  session-disk.js  セッションの保存のしかた（下の「セッションの保存」）: 見出し・ターンの追記・ターンの終わり（非同期）・止めるときの書き切り・起動時の移し
+  session-files.js セッションのファイルの読み書きの部品（アプリのほかのモジュールを import しない）: 移す・取り込む・書きかけの直し・読むだけの組み立て（readSession）
   battle.js   共通バトル: 全部のセッションで1つの倍率・BATTLE・POWER・色の段。時計、DATA_DIR/battle.json、/api/events の battle（計算は web/js/battle-core.js）
   progress.js Cr・LV・SHOP・STREAK・STATS・TOOL DEX の記録（DATA_DIR/progress.json）。端末ごとの番号で二重を防ぐ、買う、引き継ぎ、ターンの結果と配当（計算は web/js/progress-core.js）
   slot.js     SHIP IT（カジノの 4 つ目のゲーム、3×5 のスロット）の中身: 盤・絵柄・BUG・役の判定・払い出し・運・パッチ・店・ノルマ・精算。同じ種なら同じ 1 回になる。casino.js が game 'slot' として呼び、progress.json の casino.slot に保存する。画面は web/js/slot.js・web/slot.css、音は web/js/slot-sfx.js
@@ -172,15 +174,39 @@ POST /api/update/check               latest.json を今読む（OFF のときは
 
 ### 作業場所と空き（`server/storage.js`）
 
-- 4 か所を見る: データフォルダの `scratch/<セッション id>/`、`<一時フォルダ>/claude/<プロジェクト>/<Claude Code のセッション id>/`、`<一時フォルダ>/crunch-*`、`<一時フォルダ>/wsl-crashes`。大きさは、リンクとジャンクションをたどらずに数える。
+- 見る場所: データフォルダの `scratch/<セッション id>/`、`<一時フォルダ>/claude/<プロジェクト>/<Claude Code のセッション id>/`、`<一時フォルダ>/crunch-*`、`<一時フォルダ>/wsl-crashes`、データフォルダの `sessions-v1/`（移す前のセッションの写し: グループ `v1`）と `sessions-trash/<id>/`（削除済みのセッションのフォルダ: グループ `trash`）。大きさは、リンクとジャンクションをたどらずに数える。
+- `v1`・`trash` は「今すぐ片付ける」だけ。日数によらず出て、画面では最初はチェックが外れている（入れたときだけ削除）。自動の削除には入らない。`allowed` は `v1` では `sessions-v1` そのもの、`trash` ではその中のフォルダだけを通す（`sessions/` は通さない）。
 - 自動の削除: 起動の 10 分後と 1 時間ごと。`settings.cleanupDays`（`config.json`、既定 7、0 で OFF）日のあいだ使っていないセッションの作業場所と、そのセッションの Claude Code の一時フォルダ（`s.harnessSessions['claude-code']`）。削除済みのセッションの Claude Code の一時フォルダは、`storage.json` に残した id で見つけ、1 日たったら削除する。「使った」は `s.updatedAt` と作業場所のいちばん新しいファイルの時刻の新しいほう。対象外: `store.runs` にあるセッション、`meta().state` が `working`・`blocked`、`kind` が `skill`・`gm`。
 - 削除は `removeTree`: 読み取り専用のファイルは書けるようにしてから消す。リンクとジャンクションはリンクだけを外す。消せないファイルがあっても、残りを消し続け、残った数と大きさを返す。削除する前に、場所の中か（場所そのものでないか）を `allowed` で確かめる。
-- 「今すぐ片付ける」: `POST /api/storage/plan` と `/clean` は `{ days, groups }` だけを受け取り（`days`: 1・3・7・14・30、`groups`: scratch・claude・leftovers・wsl）、削除するものをサーバーで決め直す。画面がパスを送ることはない。
+- 「今すぐ片付ける」: `POST /api/storage/plan` と `/clean` は `{ days, groups }` だけを受け取り（`days`: 1・3・7・14・30、`groups`: scratch・claude・leftovers・wsl・v1・trash）、削除するものをサーバーで決め直す。画面がパスを送ることはない。
 - 空き: `diskFree`（Node 18.15 以上は `fs.statfs`、Node 16 の Windows は PowerShell の `System.IO.DriveInfo`、ほかは `df -kP`）。5 分ごと。`settings.lowDiskGb`（既定 5、0 で OFF）を下回ると、全部のページに `{ type: 'storage', storage }`（`/api/events`。帯は `web/js/storage-bar.js`）と、GameMaster の `addNotice({ kind: 'disk', key: 'disk:<ドライブ>:<日付>', … })`。1 GB 上に戻ると、もう一度 `{ type: 'storage' }`。
 - 記録: `storage.json`（最後の 20 回の削除、Claude Code のセッション id と Crunch Code のセッション id の組）。サーバーのログに `▶ storage: deleted …`。
 - 子プロセスの環境変数 `CRUNCH_SCRATCH`: 自前のループの `run_command`（`server/agent.js`）、Claude Code（`harness/claude.js`）、Codex（`harness/codex.js`）、ACP のエージェント（`harness/acp.js`）に、セッションの作業場所を渡す（指示文の「一時ファイルはここに」と同じ場所）。
 - テストのブラウザのプロフィールは、共有の `scratch/_test-browsers/`（`scripts/lib/cdp.mjs`、[testing.md](testing.md)）。名前がセッションの id ではないので、自動の削除も起動時の掃除も触らない。STORAGE は大きさだけを出す。
 - テスト: `CRUNCH_TEST_TEMP_ROOT` で一時フォルダを差し替える（テスト用サーバーは必ず渡す）。`scripts/lib/storage-checks.mjs`。
+
+### セッションの保存（`server/session-disk.js`・`server/session-files.js`）
+
+- ファイル（新しい形）:
+  - `sessions/<id>.json`: 見出し。セッションの設定と状態、新しい 20 ターンの行（どれも `events: []`）、`messages: []`、`store: 2`、`turnsTotal`、動いているターン（`running`）。前の版の Crunch Code も読める（古いターンは中身のない行に見える）。
+  - `sessions/<id>/index.jsonl`: 終わったターンの行（イベントなし、指示の文は 400 字まで、添付の縮小画像なし）。1 行に 1 ターン、追記だけ。あとからの変更（`result`・`clientStats`）は `{"patch": <ターン id>, "set": {…}}` の行。上書きの行が 2 割を超えたら書き直す。
+  - `sessions/<id>/messages.json`: モデルが読む会話。
+  - `sessions/<id>/turns/<ターン id>.json`: 終わったターンの全部。`turns/<ターン id>.jsonl`: 動いているターン（1 行目が `_turn`、そのあとイベント、ときどき `_stats`）。
+  - `sessions-v1/`: 移す前のファイルの写し（アプリは消さない）。`sessions-trash/`: 見出しのないフォルダ（消さずに移す）。
+- 起動（`SessionDisk.load`）: 古い形（1 つの JSON）のファイルは、ドライブの空きが「その大きさの 2 倍 ＋ 64 MB」以上のときだけ移す。足りないときは古い形のまま読み、古い形のまま保存する（`write`・`writeNow`。ログに 1 行）。空きは Node 18.15 以上は `fs.statfsSync`、Node 16 の Windows は PowerShell、ほかは `df -kP`。書きかけのファイル（`.tmp`、切れた行、残った追記のファイル、前の版が見出しに書き戻したもの）は `loadSession` が直す。
+- メモリ（新しい形）: 見出し、一覧の行（イベントなし、指示の文は 400 字まで）、`messages`。ターンの全部（イベントと指示の全文）は、要るときに `store.turnOf(s, 行)`・`eventsOf` がターンのファイルから読む。読んだターンはキャッシュ（`TurnCache`。ファイルの大きさの合計が 32 MB を超えたら、いちばん前に使ったものから外す）に入る。書きかけの終わりのターンは、ファイルの代わりにメモリのものを使う。
+  - 読む所: LOG（`detail`・`turns`・`output`・`diff`）、CLI に会話を渡す（`carry.js`: 新しい順に、要る分だけ）、GameMaster の `session_read`・`party_read`・報告の確かめ・`carryFor`（新しい順に、予算の分だけ。読まなかった古いターンは行から数える）、スキルの候補（`noteTurn`・`renoteCandidate`）、Swarm の再開（行が中断した Swarm のときだけ）。
+  - `files_changed`: ターンの終わりに `sessions/<id>/edits.jsonl` に「そのターンのファイルの道具が書いたファイルと、最後に書いた時刻」を 1 行書く（`gm/commits.js turnEditsOf`）。`files_changed` はこれを読み（`editsByFile`）、ブロックの持ち主を出すとき（`hunks`）だけ、そのファイルを書いたターンを読む（`withLines`）。行のないターン（移したばかり）は、最初に聞かれたときに 1 回だけファイルから作る。
+  - テスト（`CRUNCH_TEST_HOOKS=1`）: 一覧の行の `events` を読むと例外になる（`guardRow`）。行から直接イベントを読む所が残っていれば、テストで見つかる。
+  - 古い形のセッション（空きが足りずに移さなかったもの）は、今までどおり全部のターンをメモリに持つ。
+- 保存（新しい形）:
+  - 見出し: `save(s, true)` はすぐ。`save(s)` は最初の変更から 1.5 秒あと（あとの変更で延ばさない）。`messages.json` は、長さ・最初・最後の要素が前に書いたときと違えば、見出しと一緒に書く。
+  - 動いているターン: 新しいイベントを、多くても 1 秒に 1 回、追記のファイルに足す。BOSS・選択のカード・エラーなど、画面が待つもの（`onEvent` の `urgent`）はすぐ。見出しは、自分のフィールド（queue・harnessSessions など）が変わったときだけ書く。
+  - ターンの終わり: 追記のファイルを書き切ってから、非同期で `messages.json` → ターンのファイル → 一覧の行（ここでターンが残る）→ 見出し → 追記のファイルを消す。1 つのセッションの終わりは 1 つずつ。`stream.end` と、それに続く知らせ（タブ・通知・GameMaster・キューの次）は、書き終わってから。
+  - あとからの変更: スキルの候補はそのターンのファイルだけを書き直す。`result`・`clientStats` は一覧に上書きの行を足す（`store.turnChanged`）。どちらも、そのセッションの書きかけの終わりのあと。
+  - 止めるとき・再起動の引き継ぎ（`flushAll`）: 追記のファイル・書きかけの終わり・見出しを、その場で全部書く。そのあと `freeze` で書くのをやめる。
+- 古い形と新しい形の `compact`（文字の差分をつなぐ）は同じもの（`compactEvents`）。
+- 道具: `node scripts/session-store.mjs check | verify | export-v1 | restore-v1 | bench`（[testing.md](testing.md)）。テストやスキルがセッションを読むときは `readSession`（どちらの形でも、前の形の 1 つの JSON にして返す）。
 
 ### サーバーの再起動（`server/restart.js`）
 

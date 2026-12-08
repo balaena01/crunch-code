@@ -151,6 +151,22 @@ export async function storageUnitChecks({ check }) {
     // by hand: the leftovers and WSL's dumps
     const r2 = await st.clean({ days: 7, groups: ['leftovers', 'wsl'], by: 'user' });
     c(!ex(temp, 'crunch-sweep-old') && ex(temp, 'crunch-sweep-new') && ex(temp, 'other-app', 'x.txt') && !ex(temp, 'wsl-crashes', 'old.dmp') && ex(temp, 'wsl-crashes', 'new.dmp') && r2.bytes === 9000, `by hand: the old crunch-* folder and the old dump go; the new ones and another app's folder stay (${J({ bytes: r2.bytes, count: r2.count })})`);
+    // the sessions' old copies (sessions-v1) and the folders of deleted sessions (sessions-trash): by hand only,
+    // whatever the days; never the sessions folder itself
+    put(path.join(data, 'sessions-v1', 'aaaaaaaaaaa1.json'), 6000);
+    put(path.join(data, 'sessions-v1', 'bbbbbbbbbbb1.json'), 1000);
+    put(path.join(data, 'sessions-trash', '888888888888', 'index.jsonl'), 700);
+    put(path.join(data, 'sessions', 'aaaaaaaaaaa1.json'), 300);
+    st.cache = null;
+    const rep = await st.report({ fresh: true });
+    await st.autoPass();
+    const autoKept = ex(data, 'sessions-v1', 'aaaaaaaaaaa1.json') && ex(data, 'sessions-trash', '888888888888');
+    const planV = await st.preview({ days: 30, groups: ['v1', 'trash'] });
+    const onlyNew = planV.items.map((x) => `${x.group}:${x.name}:${x.bytes}`).sort();
+    c(rep.v1 && rep.v1.bytes === 7000 && rep.v1.count === 2 && rep.trash && rep.trash.bytes === 700 && rep.trash.count === 1 && autoKept && J(onlyNew) === J(['trash:888888888888:700', 'v1:sessions-v1:7000']), `the sessions' old copies and a deleted session's folder: on the screen with their sizes, never by itself, offered by hand whatever the days (30 days: ${J(onlyNew)})`);
+    c(!st.allowed({ group: 'v1', dir: path.join(data, 'sessions') }) && !st.allowed({ group: 'trash', dir: path.join(data, 'sessions-trash') }) && !st.allowed({ group: 'trash', dir: path.join(data, 'sessions', 'aaaaaaaaaaa1.json') }) && st.allowed({ group: 'v1', dir: path.join(data, 'sessions-v1') }), 'the old copies\' group allows only sessions-v1 itself, the trash only a folder inside it: never the sessions folder');
+    const r3 = await st.clean({ days: 30, groups: ['v1', 'trash'], by: 'user' });
+    c(!ex(data, 'sessions-v1') && !ex(data, 'sessions-trash', '888888888888') && ex(data, 'sessions', 'aaaaaaaaaaa1.json') && r3.bytes === 7700 && r3.count === 2, `by hand: the old copies and the deleted session's folder are deleted; the sessions stay (${J({ bytes: r3.bytes, count: r3.count })})`);
     // a session that started meanwhile is left (the server asks again)
     put(path.join(scratch, ids.t, 'x.bin'), 10);
     age(path.join(scratch, ids.t), old);

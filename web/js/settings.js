@@ -1316,7 +1316,11 @@ export class OptionsMenu {
     rows.push(line('st-line', t('opt.storage.g.claude'), t('opt.storage.claudeSize', { size: fmtBytes(r.claude.bytes), mine: fmtBytes(r.claude.mine), n: r.claude.count })));
     rows.push(line('st-line', t('opt.storage.g.leftovers'), t('opt.storage.countSize', { size: fmtBytes(r.leftovers.bytes), n: r.leftovers.count })));
     rows.push(line('st-line', t('opt.storage.g.wsl'), t('opt.storage.countSize', { size: fmtBytes(r.wsl.bytes), n: r.wsl.count })));
-    if (r.browsers) rows.push(line('st-line', t('opt.storage.browsers'), t('opt.storage.countSize', { size: fmtBytes(r.browsers.bytes), n: r.browsers.count })));
+    // the sessions' old copies (made when they were moved to the new form) and the folders of deleted sessions: only
+    // when there are some
+    if (r.v1 && r.v1.bytes) rows.push(line('st-line', t('opt.storage.g.v1'), t('opt.storage.countSize', { size: fmtBytes(r.v1.bytes), n: r.v1.count })));
+    if (r.trash && r.trash.bytes) rows.push(line('st-line', t('opt.storage.g.trash'), t('opt.storage.countSize', { size: fmtBytes(r.trash.bytes), n: r.trash.count })));
+    if (r.browsers)rows.push(line('st-line', t('opt.storage.browsers'), t('opt.storage.countSize', { size: fmtBytes(r.browsers.bytes), n: r.browsers.count })));
     const items = (r.scratch.items || []).filter((x) => x.bytes > 0).slice(0, 12);
     if (items.length) {
       rows.push(el('b', 'st-h', t('opt.storage.bySession')));
@@ -1342,7 +1346,9 @@ export class OptionsMenu {
   async storagePreview(pv, days, reload) {
     pv.hidden = false;
     pv.replaceChildren(el('small', '', t('opt.storage.looking')));
-    const GROUPS = ['scratch', 'claude', 'leftovers', 'wsl'];
+    const GROUPS = ['scratch', 'claude', 'leftovers', 'wsl', 'v1', 'trash'];
+    // (the sessions' old copies and the folders of deleted sessions: deleted only when ticked here)
+    const ASK_FIRST = new Set(['v1', 'trash']);
     let plan;
     try {
       plan = await api('POST', '/api/storage/plan', { days, groups: GROUPS });
@@ -1366,7 +1372,7 @@ export class OptionsMenu {
       const lab = el('label', 'st-group');
       const cb = el('input');
       cb.type = 'checkbox';
-      cb.checked = true;
+      cb.checked = !ASK_FIRST.has(g);
       checks[g] = cb;
       lab.append(cb, el('span', 'st-gname', t(`opt.storage.g.${g}`)), el('span', 'st-size', t('opt.storage.countSize', { size: fmtBytes(sum), n: items.length })));
       parts.push(lab);

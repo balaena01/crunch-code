@@ -13,8 +13,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
+import { readSession } from '../../server/session-files.js'; // (reads nothing when it loads)
 
-const BIG = (tag, n) => `${tag} ${'lorem ipsum dolor sit amet '.repeat(Math.ceil(n / 27))}`.slice(0, n);
+const BIG =(tag, n) => `${tag} ${'lorem ipsum dolor sit amet '.repeat(Math.ceil(n / 27))}`.slice(0, n);
 const rem = (kind, key, text) => ({ role: 'user', _kind: kind, _key: key, content: `<system-reminder>\n${text}\n</system-reminder>` });
 const isSummaryReq = (body) => /You write the memory/.test(String((body.messages && body.messages[0] && body.messages[0].content) || ''));
 
@@ -226,7 +227,7 @@ export async function crunchServerChecks({ check, request, sessionTurn, sleep, t
   };
   const messagesOf = (id) => {
     try {
-      return JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${id}.json`), 'utf8')).messages || [];
+      return readSession(path.join(dataDir, 'sessions'), id).messages || [];
     } catch {
       return [];
     }

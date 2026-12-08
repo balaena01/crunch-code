@@ -144,6 +144,54 @@ export function editsOfEvents(events, workspace, at) {
   }
   return out;
 }
+// a finished turn's file writes in short, kept per session (server/session-disk.js edits.jsonl) so files_changed does
+// not read every turn: the files its file tools wrote, each with the time of its last write → { turn, at, files: [[abs,
+// at], …] }
+export function turnEditsOf(rec, workspace) {
+  const at = rec.endedAt || rec.startedAt || 0;
+  const last = new Map();
+  for (const x of editsOfEvents(rec.events, workspace, at)) last.set(x.abs, Math.max(last.get(x.abs) || 0, x.at || 0));
+  return { turn: rec.id, at, files: [...last.entries()] };
+}
+
+// Every session's file edits, by file (files_changed): keyOf(abs) → [{ who, at, turn? , added?, removed? }]. A finished
+// turn gives one entry per file it wrote (its last write's time; no lines: withLines adds them when asked for), from
+// store.turnEdits; a running turn one per write, with its lines (store.runs, run.events)
+export function editsByFile(store, keyOf) {
+  const out = new Map();
+  const put = (abs, e) => {
+    const k = keyOf(abs);
+    if (!out.has(k)) out.set(k, []);
+    out.get(k).push(e);
+  };
+  for (const s of store.sessions.values()) {
+    for (const te of store.turnEdits(s)) for (const [abs, at] of te.files) put(abs, { who: s.id, at, turn: te.turn });
+    const run = store.runs.get(s.id);
+    if (run) for (const x of editsOfEvents(run.events, s.workspace, Date.now())) put(x.abs, { who: s.id, at: x.at, added: x.added, removed: x.removed });
+  }
+  return out;
+}
+// entries of one file (editsByFile) with their lines, for ownersOf: a finished turn's entry becomes its writes of that
+// file at or after `since`, read from the turn (store.turnOf). memo: Map kept by the caller for one call
+export function withLines(store, entries, fileKey, keyOf, since = 0, memo = new Map()) {
+  const out = [];
+  for (const e of entries) {
+    if (e.added) {
+      out.push(e);
+      continue;
+    }
+    const memoKey = `${e.who}/${e.turn}`;
+    if (!memo.has(memoKey)) {
+      const s = store.sessions.get(e.who);
+      const row = s && s.turns.find((t) => t.id === e.turn);
+      const t = row ? store.turnOf(s, row) : null;
+      memo.set(memoKey, t ? editsOfEvents(t.events, s.workspace, t.endedAt || t.startedAt || 0) : []);
+    }
+    for (const x of memo.get(memoKey)) if (keyOf(x.abs) === fileKey && (x.at || 0) >= since) out.push({ who: e.who, at: x.at, added: x.added, removed: x.removed });
+  }
+  return out;
+}
+
 // the sessions whose writes hold a block's lines: edits = [{ who, at, added, removed }] of the file (after its last
 // commit) → [who] (most lines first, then the newest), or [] (by hand, a command, a session's LOG cut short)
 export function ownersOf(hunk, edits) {
