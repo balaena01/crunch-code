@@ -349,7 +349,8 @@ if ((settings.mascot || 'kujira') !== 'kujira') {
 // heroes with their own character (GUILD → CHARACTERS → who plays whom)
 arena.setCast(settings.cast || {});
 loadCharList();
-// a picture appeared in the LOG (media.js): くじら says "look!" and holds it up in a bubble for a moment
+// a picture or a video appeared in the LOG (media.js): くじら says "look!" and holds it up in a bubble for a moment (a
+// video: its first frame, silent, not playing)
 let lookAt = 0;
 window.addEventListener('crunch:log-image', (e) => {
   const now = performance.now();
@@ -360,17 +361,25 @@ window.addEventListener('crunch:log-image', (e) => {
   if (!host || host.hidden || !host.offsetParent) return;
   const old = host.querySelector('.kj-bubble');
   if (old) old.remove();
-  const { url, name } = e.detail || {};
+  const { url, name, video } = e.detail || {};
   const b = document.createElement('button');
   b.type = 'button';
   b.className = 'kj-bubble';
-  b.title = `${name} · ${t('main.media.open')}`;
-  const img = document.createElement('img');
-  img.src = url;
-  img.alt = name || '';
+  b.title = `${name} · ${t(video ? 'main.media.play' : 'main.media.open')}`;
+  const pic = document.createElement(video ? 'video' : 'img');
+  if (video) {
+    pic.muted = true;
+    pic.playsInline = true;
+    pic.setAttribute('playsinline', '');
+    pic.preload = 'metadata';
+    pic.src = `${url}#t=0.1`;
+  } else {
+    pic.src = url;
+    pic.alt = name || '';
+  }
   const cap = document.createElement('span');
   cap.textContent = t('main.kujira.look');
-  b.append(img, cap);
+  b.append(pic, cap);
   b.addEventListener('click', () => lightbox(url, name));
   host.appendChild(b);
   setTimeout(() => b.classList.add('out'), 2700);

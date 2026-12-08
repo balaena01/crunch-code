@@ -314,6 +314,19 @@ When the AI makes or reads a picture, a small picture of it shows in the LOG. Cl
 - **Save · share** (SAVE · SHARE at the top right of the large picture): a phone opens the share menu ("Save Image" puts it in Photos on an iPhone). Where the share menu is not there (a LAN page without https, for example), the picture opens in a new tab: long-press it there to save it. A computer downloads it.
 - **Long press on a phone**: long-press the large picture to get the browser's usual menu (Save to Photos, Share, Download image and so on). Pinch, double tap and drag work as before.
 
+### Videos in the LOG
+
+When a reply points to a video, a small preview shows in the same place as a picture's.
+
+- **Formats**: mp4 / webm / mov (what the browser plays as it is; nothing is converted; mkv, avi and so on do not show).
+- **Named the same ways as a picture**: `![description](out/demo.mp4)`, a path in backquotes, a path in the text, a `file:///` link. A video file a tool wrote, a video an autonomous agent sent, and a video in GameMaster's chat show the same way. Together with the pictures, one reply shows 8 at most.
+- **The preview**: the video's first frame with a ▶ mark. It does not play by itself. Under it: the name, the size and the length (for example `0:12`).
+- **Playing**: press the preview to show it large and play it (with the browser's usual controls; a phone plays it inside the page). Tap or click outside it, or press ✕ or Esc, to close it. Closing stops it.
+- **Save · share**: SAVE · SHARE at the top right. A phone opens the share menu ("Save Video" puts it in Photos on an iPhone). A video over 100 MB, or a page where the share menu is not there, opens the video in a new tab instead. A computer downloads it.
+- **Size**: up to 500 MB (a picture: up to 25 MB). A video over 500 MB does not play; the LOG shows one line instead ("… is a video over 500 MB, so the LOG does not play it").
+- **Read from the same places as pictures**: only inside the session's folders. Another session's scratch and a key file's place are refused. Videos on the internet are not read.
+- While it plays, only the part being watched is read, a little at a time (skip ahead, and it reads from there).
+
 ## Links in the LOG
 
 URLs in a reply become links you can press. Pressed, they open in a new tab.

@@ -432,7 +432,7 @@ export class WorkerLog {
     for (const f of r.files) {
       const b = el('button', `wl-file${f.path === this.picked ? ' on' : ''}`);
       b.type = 'button';
-      b.append(el('span', 'wl-file-name', `${f.image ? '🖼' : '📄'} ${f.path}`), el('span', 'wl-file-info', `${fmtSize(f.size)} · ${fmtClock(f.mtime)}`));
+      b.append(el('span', 'wl-file-name', `${f.image ? '🖼' : f.video ? '▶' : '📄'} ${f.path}`), el('span', 'wl-file-info', `${fmtSize(f.size)} · ${fmtClock(f.mtime)}`));
       b.addEventListener('click', () => this.openFile(f));
       const li = el('li');
       li.appendChild(b);
@@ -441,10 +441,11 @@ export class WorkerLog {
     if (r.more) list.appendChild(el('li', 'wl-files-more', t('orch.wl.files.more', { n: r.more })));
   }
 
-  // a picture opens large (the LOG's own viewer); a text file opens under the list, a second click closes it
+  // a picture or a video opens large (the LOG's own viewer; a video plays there); a text file opens under the list, a
+  // second click closes it
   async openFile(f) {
     const view = this.root.querySelector('.wl-files-view');
-    if (f.image) {
+    if (f.image || f.video) {
       if (!this.info.events) lightbox(this.filesUrl(f.path), f.path); // (the demo has no picture to show)
       return;
     }

@@ -25,7 +25,7 @@ import { envOf } from './env.js';
 import { replyRules, scratchRules, editRules, prohibitionRules, GLOBAL_INSTRUCTIONS } from './prompt.js';
 import { Orchestrator } from './orchestrator/index.js';
 import { runMockWorker } from './orchestrator/mockplay.js';
-import { resolveImage, sendImage, IMAGE_TYPES } from './media.js';
+import { resolveMedia, sendMedia, MEDIA_TYPES } from './media.js';
 import { listFiles, readTextFile } from './scratch-files.js';
 import { CharacterStudio } from './characters/studio.js';
 import { Push } from './push.js';
@@ -741,7 +741,8 @@ async function route(req, res, url) {
   }
   // ── a RAID worker's scratch folder, for the WORKER LOG (server/scratch-files.js) ──
   //   GET /api/sessions/:id/orch/scratch?run=&dispatch=             → { files, more } (newest first)
-  //   GET /api/sessions/:id/orch/scratch/file?run=&dispatch=&path=  → a picture, or { path, size, text, cut } / { binary }
+  //   GET /api/sessions/:id/orch/scratch/file?run=&dispatch=&path=  → a picture or a video (Range: a part of it), or
+  //                                                                   { path, size, text, cut } / { binary }
   const scm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/orch\/scratch(\/file)?$/);
   if (scm && m === 'GET') {
     const s = store.get(scm[1]);
@@ -749,10 +750,10 @@ async function route(req, res, url) {
     if (!dir) return sendJson(res, 404, { error: 'this worker has no scratch folder' });
     if (!scm[2]) return sendJson(res, 200, listFiles(dir));
     const want = url.searchParams.get('path');
-    if (IMAGE_TYPES[path.extname(String(want || '')).toLowerCase()]) {
-      const hit = resolveImage(want, { base: dir, roots: [dir] });
+    if (MEDIA_TYPES[path.extname(String(want || '')).toLowerCase()]) {
+      const hit = resolveMedia(want, { base: dir, roots: [dir] });
       if (hit.status) return sendJson(res, hit.status, { error: hit.error });
-      return sendImage(res, hit);
+      return sendMedia(req, res, hit);
     }
     const r = readTextFile(dir, want);
     return sendJson(res, r.status || 200, r.status ? { error: r.error } : r);
@@ -762,7 +763,8 @@ async function route(req, res, url) {
   //   GET /api/sessions/:id/swarm/agents/:A/stream?run=&from=N    → the agent's events (SSE: replay, stream.live, live)
   //   GET /api/sessions/:id/swarm/agents/:A?run=                  → { agent, label, model, state, events }
   //   GET /api/sessions/:id/swarm/scratch?run=&agent=             → { files, more }
-  //   GET /api/sessions/:id/swarm/scratch/file?run=&agent=&path=  → a picture, or { path, size, text, cut } / { binary }
+  //   GET /api/sessions/:id/swarm/scratch/file?run=&agent=&path=  → a picture or a video, or { path, size, text, cut } /
+  //                                                                 { binary }
   //   POST /api/sessions/:id/savepoint/gate {gateId, action: start|cancel, exclude} → the SAVE POINT check's answer
   //                                         (a Swarm's or a RAID's)
   const swg = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/savepoint\/gate$/);
@@ -795,10 +797,10 @@ async function route(req, res, url) {
     if (!dir) return sendJson(res, 404, { error: 'this agent has no scratch folder' });
     if (!file) return sendJson(res, 200, listFiles(dir));
     const want = url.searchParams.get('path');
-    if (IMAGE_TYPES[path.extname(String(want || '')).toLowerCase()]) {
-      const hit = resolveImage(want, { base: dir, roots: [dir] });
+    if (MEDIA_TYPES[path.extname(String(want || '')).toLowerCase()]) {
+      const hit = resolveMedia(want, { base: dir, roots: [dir] });
       if (hit.status) return sendJson(res, hit.status, { error: hit.error });
-      return sendImage(res, hit);
+      return sendMedia(req, res, hit);
     }
     const r = readTextFile(dir, want);
     return sendJson(res, r.status || 200, r.status ? { error: r.error } : r);

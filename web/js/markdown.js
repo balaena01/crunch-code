@@ -7,6 +7,7 @@
 // formula once its closing delimiter has come. A code block and a quote have a COPY button (below).
 import { ic } from './icons.js';
 import { t } from './i18n.js';
+import { isVideo } from './media.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -211,7 +212,8 @@ const inline = (s) => {
   t = t.replace(/`([^`]+)`/g, (_, code) => hold(`<code>${esc(code)}</code>`));
   // formulas before links: a URL inside a formula stays part of it
   t = findMath(t, hold);
-  t = t.replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g, (_, alt, src) => hold(`<span class="md-imgref">${ic('image')}${esc(alt || src.split(/[\\/]/).pop())}</span>`));
+  // (a picture's or a video's name in the text, with its mark; the thumbnail is under the reply: media.js)
+  t = t.replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g, (_, alt, src) => hold(`<span class="md-imgref">${ic(isVideo(src) ? 'play' : 'image')}${esc(alt || src.split(/[\\/]/).pop())}</span>`));
   t = t.replace(MD_LINK, (m, text, url) => (hostOk(url) ? hold(linkHtml(url, emphasis(esc(text)))) : m));
   t = t.replace(ANGLE_LINK, (m, url) => (hostOk(url) ? hold(linkHtml(url, esc(url))) : m));
   t = t.replace(BARE_URL, (m) => {

@@ -1,7 +1,7 @@
 // The files a CrunchServer partner sent (relay.js addFile: a partner/ folder in the session's scratch folder), for the
 // LOG's buttons: GET /api/sessions/:id/partner-file?path=<the event's path>[&save=1] (server/routes/sessions.js).
-//   open    a text file as plain text, a PDF as a PDF, a picture as a picture. Nothing else opens: a page or a script
-//           from a partner never runs on this page's origin (text/plain, nosniff, CSP sandbox)
+//   open    a text file as plain text, a PDF as a PDF, a picture as a picture, a video as a video. Nothing else opens: a
+//           page or a script from a partner never runs on this page's origin (text/plain, nosniff, CSP sandbox)
 //   save=1  any of them as a download
 // The real path (links and junctions followed) must be a file in a folder named partner, right in the session's own
 // real scratch folder or one folder below it (a RAID worker's or a Swarm agent's scratch folder), and never a key
@@ -9,22 +9,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { keyShapeIn } from '../keyfiles.js';
+import { VIDEO_TYPES as VIDEO } from '../media.js';
 
 export const PARTNER_FOLDER = 'partner';
 const MAX_BYTES = 25 * 1024 * 1024; // relay.js LIMITS.fileBytes is 20 MB
 const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+// (VIDEO: mp4, webm, mov, as the LOG plays them: server/media.js)
 const TEXT = /\.(txt|text|md|markdown|json|jsonl|ndjson|csv|tsv|log|ya?ml|toml|ini|cfg|conf|xml|html?|svg|css|scss|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|ps1|bat|cmd|sql|diff|patch|tex|rst|srt|vtt)$/i;
 const WIN = process.platform === 'win32';
 
-// how the LOG shows a file of this name: 'image' (its thumbnail), 'text' or 'pdf' (an open button), '' (save only)
+// how the LOG shows a file of this name: 'image' or 'video' (its thumbnail, the viewer), 'text' or 'pdf' (an open
+// button), '' (save only)
 export const openKindOf = (name) => {
   const ext = path.extname(String(name || '')).toLowerCase();
-  return IMAGE[ext] ? 'image' : TEXT.test(ext) ? 'text' : ext === '.pdf' ? 'pdf' : '';
+  return IMAGE[ext] ? 'image' : VIDEO[ext] ? 'video' : TEXT.test(ext) ? 'text' : ext === '.pdf' ? 'pdf' : '';
 };
 
 // a partner's file into dir (a partner/ folder): a plain name (letters, digits, ".", "_", "-"; never a path), "-2",
 // "-3" … when the name is taken. data: a Buffer. → { file, name, size (words: "12 KB"), kind }
-const MIME_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
+const MIME_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov' };
 export function saveFile(dir, { name, mime, data }) {
   let base = path.basename(String(name || '').replace(/\\/g, '/')).normalize('NFC').replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(0, 100);
   if (!base || /^[._]+$/.test(base)) base = `file${MIME_EXT[String(mime || '').toLowerCase()] || '.bin'}`;
@@ -75,7 +78,8 @@ export function partnerFileOf(requested, { scratch, dataDirs = [] }) {
 // the answer: open (inline, only the kinds above) or save (a download of any file)
 export function sendPartnerFile(req, res, hit, save) {
   const open = !save && !!hit.kind;
-  const type = !open ? 'application/octet-stream' : hit.kind === 'text' ? 'text/plain; charset=utf-8' : hit.kind === 'pdf' ? 'application/pdf' : IMAGE[path.extname(hit.name).toLowerCase()];
+  const ext = path.extname(hit.name).toLowerCase();
+  const type = !open ? 'application/octet-stream' : hit.kind === 'text' ? 'text/plain; charset=utf-8' : hit.kind === 'pdf' ? 'application/pdf' : IMAGE[ext] || VIDEO[ext];
   // (the names relay.js makes are letters, digits, ".", "_" and "-": the plain name is for older browsers)
   const plain = hit.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
   res.writeHead(200, {

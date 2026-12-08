@@ -1660,6 +1660,25 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   check(!leakedFile.length && web.every(isExternal) && fileUrlPath('file:///C:/a.png') === 'C:/a.png' && fileUrlPath('https://example.com/a.png') === null, `reply pictures: no file:// URL of another computer, another extension, a broken code or in a code block; web pictures stay URLs (${leakedFile.map((s) => `${JSON.stringify(s)} → ${JSON.stringify(srcs(s))}`).join(' · ') || 'ok'})`);
   const names = [saveName('shot.png', '/x'), saveName('スクショ', '/api/sessions/ab/file?path=out%2Fa.webp'), saveName('a/b:c', 'data:image/jpeg;base64,AAAA'), saveName('', '/x')];
   check(JSON.stringify(names) === JSON.stringify(['shot.png', 'スクショ.webp', 'a_b_c.jpg', 'image.png']), `saved file names keep or get the picture's extension (${names.join(' · ')})`);
+  // videos (mp4 / webm / mov) are named the same ways and counted with the pictures; mkv, avi and m4v are not (the
+  // browser does not play them); the viewer knows a video by its URL's path= (isVideo); its length (clockOf); a saved
+  // video keeps its extension; a video a tool's arguments name (not the command's words)
+  const { isVideo, clockOf, imagesInArgs } = await import('../web/js/media.js');
+  const vidCases = [
+    ['動画を作りました: C:\\Users\\me\\.crunch-code\\scratch\\abc\\demo.mp4', ['C:\\Users\\me\\.crunch-code\\scratch\\abc\\demo.mp4']],
+    ['![clip](out/a.webm) and `docs/b.MOV`', ['out/a.webm', 'docs/b.MOV']],
+    ['録画: [rec.mp4](file:///C:/My%20Videos/rec.mp4)', ['C:/My Videos/rec.mp4']],
+    ['See out/clip.mp4. Then shots/phone.png', ['out/clip.mp4', 'shots/phone.png']],
+  ];
+  const wrongVid = vidCases.filter(([s, want]) => JSON.stringify(srcs(s)) !== JSON.stringify(want));
+  const noVid = ['out/a.mkv and b.avi, c.m4v', 'https://example.com/a.mp4 and file://server/x.webm', '```\nffmpeg -i in.mov out.mp4\n```'];
+  const leakedVid = noVid.filter((s) => srcs(s).length);
+  check(!wrongVid.length && !leakedVid.length && pics(Array.from({ length: 6 }, (_, i) => `v${i}.mp4 p${i}.png`).join(' ')).length === MAX_REPLY_IMAGES, `reply videos: named like pictures, counted with them; no mkv / avi / m4v, URL or code block (${[...wrongVid.map(([s, w]) => `${JSON.stringify(s)} → ${JSON.stringify(srcs(s))} (want ${JSON.stringify(w)})`), ...leakedVid.map((s) => `${JSON.stringify(s)} → ${JSON.stringify(srcs(s))}`)].join(' · ') || 'ok'})`);
+  const vidUrls = ['/api/sessions/ab/file?path=out%2Fa.mp4&v=12', '/api/sessions/ab/orch/scratch/file?run=1&dispatch=2&path=x.webm', 'C:\\x\\a.MOV', '/api/sessions/ab/file?path=out%2Fa.png', 'data:image/png;base64,AAAA', '/studio/x.mp4.png'].map(isVideo);
+  const clocks = [7.4, 754, 3723, NaN, Infinity].map(clockOf);
+  const vidNames = [saveName('録画', '/api/sessions/ab/file?path=out%2Fa.webm'), saveName('', '/api/sessions/ab/file?path=x.mov'), saveName('clip.mp4', '/x')];
+  const argVids = imagesInArgs({ path: 'out/demo.mp4', command: 'ffmpeg -i a.mov b.mp4' });
+  check(JSON.stringify(vidUrls) === '[true,true,true,false,false,false]' && JSON.stringify(clocks) === '["0:07","12:34","1:02:03","",""]' && JSON.stringify(vidNames) === '["録画.webm","video.mov","clip.mp4"]' && JSON.stringify(argVids) === '["out/demo.mp4"]', `videos: known by the URL's path, their length, a saved video's name, a tool's argument (${JSON.stringify({ vidUrls, clocks, vidNames, argVids })})`);
 }
 check(maxActive < 700, `audio voice budget exceeded in party mode: ${maxActive} active sources`);
 check(fx.rockets.length === 0 && fx.stars.length === 0 && fx.bolts.length === 0 && fx.queue.length === 0, 'fx styles left objects behind after the party RAID');

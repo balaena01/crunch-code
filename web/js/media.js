@@ -1,29 +1,46 @@
-// Pictures in the LOG. When the agent writes, reads or generates an image file, or names one in its reply
-// (![alt](path), `path.png`, a path in its text, or a file:/// URL: Antigravity's [name](file:///C:/…)), a thumbnail
-// appears under it; a click opens it large, with a
-// SAVE · SHARE button (and a phone's own long-press menu on the picture). Files come from the
-// server's /api/sessions/<id>/file route, which only hands out image files inside the session's own
+// Pictures and videos in the LOG. When the agent writes, reads or generates an image or video file, or names one in
+// its reply (![alt](path), `path.png`, a path in its text, or a file:/// URL: Antigravity's [name](file:///C:/…)), a
+// thumbnail appears under it; a click opens it large (a video plays there), with a
+// SAVE · SHARE button (and a phone's own long-press menu on a picture). Files come from the
+// server's /api/sessions/<id>/file route, which only hands out image and video files inside the session's own
 // folders (server/media.js). A picture a tool handed to the agent (a Read of an image file, an MCP tool's
 // picture, Codex's view_image) comes as the server's saved copy (server/tool-images.js), so a file outside the
-// work folder shows too. Pictures on the internet are never loaded: a reply could use one to leak data.
+// work folder shows too. Pictures and videos on the internet are never loaded: a reply could use one to leak data.
 import { t } from './i18n.js';
 import { ic } from './icons.js';
 
 export const IMAGE_PATH = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
+// videos the browser plays itself (server/media.js VIDEO_TYPES; nothing is converted): the LOG shows their first
+// frame, the viewer plays them
+export const VIDEO_PATH = /\.(mp4|webm|mov)$/i;
+const MEDIA_PATH = /\.(png|jpe?g|gif|webp|bmp|avif|mp4|webm|mov)$/i;
 const DATA_URL = /^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,[a-z0-9+/=\s]+$/i;
 
-const looksLikeImage = (s) => typeof s === 'string' && s.length < 1024 && !/[\n\r\0]/.test(s) && IMAGE_PATH.test(s.trim()) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(s.trim());
+const looksLikeMedia = (s) => typeof s === 'string' && s.length < 1024 && !/[\n\r\0]/.test(s) && MEDIA_PATH.test(s.trim()) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(s.trim());
 
 export const isExternal = (s) => /^(https?:)?\/\//i.test(String(s).trim());
+// a path (or a URL whose path= or own path is one) of a video
+export const isVideo = (s) => {
+  const raw = String(s || '');
+  let p = raw.split(/[?#]/)[0];
+  if (/[?&]path=/.test(raw)) {
+    try {
+      p = new URL(raw, 'http://x/').searchParams.get('path') || p;
+    } catch {
+      /* not a URL: the path itself */
+    }
+  }
+  return VIDEO_PATH.test(p);
+};
 
-// image files named in a tool call's arguments (path, file_path, files: [...], …)
+// image and video files named in a tool call's arguments (path, file_path, files: [...], …)
 export function imagesInArgs(args) {
   let obj = args;
   if (typeof args === 'string') {
     try {
       obj = JSON.parse(args);
     } catch {
-      return looksLikeImage(args) ? [args.trim()] : [];
+      return looksLikeMedia(args) ? [args.trim()] : [];
     }
   }
   const out = [];
@@ -31,7 +48,7 @@ export function imagesInArgs(args) {
   const walk = (v, depth) => {
     if (depth > 3 || out.length >= 8) return;
     if (typeof v === 'string') {
-      if (looksLikeImage(v)) out.push(v.trim());
+      if (looksLikeMedia(v)) out.push(v.trim());
     } else if (Array.isArray(v)) v.forEach((x) => walk(x, depth + 1));
     else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) if (!SKIP.has(k)) walk(x, depth + 1);
   };
@@ -39,17 +56,18 @@ export function imagesInArgs(args) {
   return [...new Set(out)];
 }
 
-// the most pictures one reply shows (the paths it names after that are left as text)
+// the most pictures and videos one reply shows (the paths it names after that are left as text)
 export const MAX_REPLY_IMAGES = 8;
 // a path written in the reply's text: a Windows path (C:\…, C:/…, \\server\…), an absolute or relative path, or a
-// file name, ending in .png .jpg .jpeg .gif .webp. It starts after a space, a bracket, a quote or a colon and ends
-// before a space, a closing bracket, a quote or the sentence's punctuation (a path with spaces only in `…`)
-const BARE_IMAGE = /(?:^|[\s(（「『"'：:=])((?:[A-Za-z]:[\\/]|\\\\)?[^\s"'`<>|*?()（）「」『』、。，]+\.(?:png|jpe?g|gif|webp))(?=$|[\s)）」』"'、。，,.;:!?])/gi;
+// file name, ending in .png .jpg .jpeg .gif .webp, or a video's .mp4 .webm .mov. It starts after a space, a bracket, a
+// quote or a colon and ends before a space, a closing bracket, a quote or the sentence's punctuation (a path with
+// spaces only in `…`)
+const BARE_IMAGE = /(?:^|[\s(（「『"'：:=])((?:[A-Za-z]:[\\/]|\\\\)?[^\s"'`<>|*?()（）「」『』、。，]+\.(?:png|jpe?g|gif|webp|mp4|webm|mov))(?=$|[\s)）」』"'、。，,.;:!?])/gi;
 
-// a file:// URL of a picture on this computer → its path: file:///C:/My%20Pics/a.png → C:/My Pics/a.png,
+// a file:// URL of a picture or a video on this computer → its path: file:///C:/My%20Pics/a.png → C:/My Pics/a.png,
 // file:///home/me/a.png → /home/me/a.png (file://localhost/… the same). %-codes are decoded. Another computer
-// (file://host/…), a broken %-code, or a file that is not a picture (by its extension) → null. The server still
-// hands out only pictures in the session's own folders (server/media.js)
+// (file://host/…), a broken %-code, or a file that is neither (by its extension) → null. The server still hands out
+// only pictures and videos in the session's own folders (server/media.js)
 export function fileUrlPath(url) {
   const m = /^file:\/\/(?:localhost)?(\/[^?#]*)(?:[?#].*)?$/i.exec(String(url).trim());
   if (!m) return null;
@@ -60,18 +78,18 @@ export function fileUrlPath(url) {
     return null;
   }
   if (/^\/[A-Za-z]:[\\/]/.test(p)) p = p.slice(1); // Windows: /C:/… → C:/…
-  return looksLikeImage(p) ? p : null;
+  return looksLikeMedia(p) ? p : null;
 }
-// a file:// URL written in the text: it ends right after the picture's extension (before a bracket, a sentence's
-// punctuation or Japanese written right after it)
-const FILE_URL = /file:\/\/[^\s<>"'`]*?\.(?:png|jpe?g|gif|webp|bmp|avif)(?=$|[^\w%/.\-])/gi;
-// a link to a picture on this computer: [name](file:///…) (not ![…](…), read above it)
+// a file:// URL written in the text: it ends right after the picture's or video's extension (before a bracket, a
+// sentence's punctuation or Japanese written right after it)
+const FILE_URL = /file:\/\/[^\s<>"'`]*?\.(?:png|jpe?g|gif|webp|bmp|avif|mp4|webm|mov)(?=$|[^\w%/.\-])/gi;
+// a link to a picture or a video on this computer: [name](file:///…) (not ![…](…), read above it)
 const FILE_LINK = /(?:^|[^!])\[([^\]\n]*)\]\(\s*<?(file:\/\/[^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/gi;
 
-// images a reply points at: ![alt](src), [name](file:///…), `some/file.png`, and a path or file:/// URL written in
-// its text ("Made it: C:\…\shot.png"), in that order, each once, MAX_REPLY_IMAGES at most. A file:// URL counts as
-// its path (fileUrlPath). Not in a ``` block, never a web URL (a picture on the internet is never loaded). A path the
-// server does not hand out (outside the session's folders) shows nothing
+// images and videos a reply points at: ![alt](src), [name](file:///…), `some/file.png`, and a path or file:/// URL
+// written in its text ("Made it: C:\…\shot.png", "out/clip.mp4"), in that order, each once, MAX_REPLY_IMAGES at most.
+// A file:// URL counts as its path (fileUrlPath). Not in a ``` block, never a web URL (a picture or a video on the
+// internet is never loaded). A path the server does not hand out (outside the session's folders) shows nothing
 export function imagesInMarkdown(src) {
   const text = String(src);
   const out = [];
@@ -87,7 +105,7 @@ export function imagesInMarkdown(src) {
     if (p) out.push({ src: p, alt: m[1].trim() });
   }
   for (const m of text.matchAll(/`([^`\n]+)`/g)) {
-    const p = /^\s*file:\/\//i.test(m[1]) ? fileUrlPath(m[1]) : looksLikeImage(m[1]) ? m[1].trim() : null;
+    const p = /^\s*file:\/\//i.test(m[1]) ? fileUrlPath(m[1]) : looksLikeMedia(m[1]) ? m[1].trim() : null;
     if (p) out.push({ src: p, alt: '' });
   }
   // without inline code too: file:/// URLs written in the text, then (all URLs taken out) the paths
@@ -100,7 +118,7 @@ export function imagesInMarkdown(src) {
     // words written right before a drive ("作りました:C:\…") are not part of the path
     const drive = m[1].search(/[A-Za-z]:[\\/]/);
     const p = drive > 0 ? m[1].slice(drive) : m[1];
-    if (looksLikeImage(p)) out.push({ src: p, alt: '' });
+    if (looksLikeMedia(p)) out.push({ src: p, alt: '' });
   }
   const seen = new Set();
   return out.filter((x) => (seen.has(x.src) ? false : seen.add(x.src))).slice(0, MAX_REPLY_IMAGES);
@@ -108,19 +126,99 @@ export function imagesInMarkdown(src) {
 
 const fileUrl = (sid, p, v) => `/api/sessions/${encodeURIComponent(sid)}/file?path=${encodeURIComponent(p)}${v ? `&v=${v}` : ''}`;
 
+// a video's length as the player shows it: 0:07, 12:34, 1:02:03 ('' when the player does not know it)
+export function clockOf(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '';
+  const s = Math.round(sec);
+  const two = (n) => String(n).padStart(2, '0');
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
+}
+
+// one byte of a file (Range): → { ok, status, size (the whole file's, from Content-Range), maxBytes (a 413: the
+// server's size limit) }. A video's thumbnail asks this first: a <video> that cannot load says nothing of why
+async function probe(url) {
+  try {
+    const r = await fetch(url, { headers: { Range: 'bytes=0-0' } });
+    const total = /\/(\d+)\s*$/.exec(r.headers.get('content-range') || '');
+    let maxBytes = 0;
+    if (r.status === 413) maxBytes = Number(((await r.json().catch(() => null)) || {}).maxBytes) || 0;
+    else r.body?.cancel?.().catch(() => {});
+    return { ok: r.ok, status: r.status, size: total ? Number(total[1]) : Number(r.headers.get('content-length')) || 0, maxBytes };
+  } catch {
+    return { ok: false, status: 0, size: 0, maxBytes: 0 };
+  }
+}
+
+// a video's thumbnail: its first frame (preload="metadata": the player reads only the start of the file; "#t=0.1"
+// makes Safari draw that frame) with ▶ on it, and its size and length. It never plays here: a click plays it in the
+// viewer. Like a picture it stays hidden until it has loaded and goes away when it cannot be loaded; a video over the
+// server's size limit (413) leaves one line that says so instead
+function videoThumb(url, name, { announce }) {
+  const a = document.createElement('button');
+  a.type = 'button';
+  a.className = 'log-img log-vid';
+  a.hidden = true;
+  a.title = `${name} · ${t('main.media.play')}`;
+  const frame = document.createElement('span');
+  frame.className = 'vid-frame';
+  const cap = document.createElement('span');
+  cap.className = 'cap';
+  cap.textContent = name;
+  a.append(frame, cap);
+  a.addEventListener('click', () => lightbox(url, name));
+  probe(url).then((r) => {
+    if (r.status === 413) {
+      const note = document.createElement('span');
+      note.className = 'log-img-ext log-vid-big';
+      note.innerHTML = `${ic('play')} `;
+      note.append(t('main.media.videoTooBig', { name, mb: Math.round(r.maxBytes / 1024 / 1024) }));
+      note.title = name;
+      a.replaceWith(note);
+      return;
+    }
+    if (!r.ok) {
+      a.remove();
+      return;
+    }
+    const v = document.createElement('video');
+    v.muted = true;
+    v.defaultMuted = true;
+    v.playsInline = true;
+    v.setAttribute('playsinline', '');
+    v.preload = 'metadata';
+    v.disablePictureInPicture = true;
+    v.tabIndex = -1;
+    v.onloadedmetadata = () => {
+      if (announce && a.hidden) window.dispatchEvent(new CustomEvent('crunch:log-image', { detail: { url, name, video: true } }));
+      a.hidden = false;
+      a.dataset.size = `${v.videoWidth}×${v.videoHeight}`;
+      cap.textContent = [name, v.videoWidth ? a.dataset.size : '', clockOf(v.duration)].filter(Boolean).join(' · ');
+    };
+    v.onerror = () => a.remove();
+    v.src = `${url}#t=0.1`;
+    const mark = document.createElement('span');
+    mark.className = 'vid-play';
+    mark.innerHTML = ic('play');
+    frame.append(v, mark);
+  });
+  return a;
+}
+
 // one thumbnail. It stays hidden until the picture has loaded, and goes away if it cannot be loaded
-// (a file that is gone, outside the folder, not an image), so a wrong guess never leaves a broken box.
+// (a file that is gone, outside the folder, not an image), so a wrong guess never leaves a broken box. A video's path
+// gets a video's thumbnail (videoThumb)
 export function thumb(sid, src, { alt = '', bust = false, announce = false } = {}) {
   const s = String(src || '').trim();
   let url = '';
   if (DATA_URL.test(s)) url = s.replace(/\s+/g, '');
-  else if (!isExternal(s) && sid && IMAGE_PATH.test(s.split(/[?#]/)[0])) url = fileUrl(sid, s, bust ? Date.now() : 0);
+  else if (!isExternal(s) && sid && MEDIA_PATH.test(s.split(/[?#]/)[0])) url = fileUrl(sid, s, bust ? Date.now() : 0);
   if (!url) return null;
+  const name = alt || s.split(/[\\/]/).pop();
+  if (isVideo(s)) return videoThumb(url, name, { announce });
   const a = document.createElement('button');
   a.type = 'button';
   a.className = 'log-img';
   a.hidden = true;
-  const name = alt || s.split(/[\\/]/).pop();
   a.title = `${name} · ${t('main.media.open')}`;
   const img = document.createElement('img');
   img.alt = name;
@@ -177,10 +275,10 @@ export function addThumbs(after, sid, items, opts = {}) {
   return row;
 }
 
-// the file name a saved picture gets: the name shown, with the picture's own extension when the name has none
-const SAVE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
+// the file name a saved picture or video gets: the name shown, with the file's own extension when the name has none
+const SAVE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif|mp4|webm|mov)$/i;
 export function saveName(name, url) {
-  const base = String(name || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').trim().slice(0, 120) || 'image';
+  const base = String(name || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').trim().slice(0, 120);
   if (SAVE_EXT.test(base)) return base;
   let ext = '';
   try {
@@ -192,30 +290,37 @@ export function saveName(name, url) {
   }
   const d = /^data:image\/(png|jpe?g|gif|webp|bmp|avif)/i.exec(String(url));
   if (!ext && d) ext = `.${d[1].toLowerCase() === 'jpeg' ? 'jpg' : d[1].toLowerCase()}`;
-  return base + (ext || '.png');
+  return (base || (VIDEO_PATH.test(ext) ? 'video' : 'image')) + (ext || '.png');
 }
 
-// SAVE · SHARE in the viewer. A phone shares the file (Web Share with a file: iPhone's share sheet has "Save Image",
-// Android's has its apps); where that is not there (a page over plain http on the LAN, an older browser) it opens the
-// picture in a new tab, where a long press saves it. A computer downloads it. On a phone the file is fetched when
-// the viewer opens, so the share starts inside the press: iPhone's Safari refuses a share that comes after a wait.
+// a phone gets a video ready to share only up to this size (it is held in the phone's memory until the viewer
+// closes); a larger one opens in a new tab instead, where the browser's own menu saves it
+const SHARE_VIDEO_MAX = 100 * 1024 * 1024;
+
+// SAVE · SHARE in the viewer. A phone shares the file (Web Share with a file: iPhone's share sheet has "Save Image" /
+// "Save Video", Android's has its apps); where that is not there (a page over plain http on the LAN, an older browser,
+// a video over SHARE_VIDEO_MAX) it opens the picture or the video in a new tab, where a long press or the browser's
+// menu saves it. A computer downloads it. On a phone the file is fetched when the viewer opens, so the share starts
+// inside the press: iPhone's Safari refuses a share that comes after a wait.
 // The phone's own long-press menu on the picture works too (style.css lets it through).
-function saveButton(url, name, touch) {
+function saveButton(url, name, touch, video = false) {
   const b = document.createElement('button');
   b.type = 'button';
   b.className = 'lb-save chip';
   b.innerHTML = `${ic('disk')} `;
   b.append(t('main.media.save'));
-  b.title = t(touch ? 'main.media.saveTouch' : 'main.media.saveMouse');
+  b.title = t(touch ? (video ? 'main.media.saveTouchVideo' : 'main.media.saveTouch') : video ? 'main.media.saveMouseVideo' : 'main.media.saveMouse', { mb: SHARE_VIDEO_MAX / 1024 / 1024 });
   const fileName = saveName(name, url);
   let file = null;
   let blobUrl = '';
   if (touch) {
-    fetch(url)
-      .then((r) => (r.ok ? r.blob() : null))
+    // (a video: its size first, from one byte of it)
+    (video ? probe(url).then((r) => r.ok && r.size <= SHARE_VIDEO_MAX) : Promise.resolve(true))
+      .then((small) => (small ? fetch(url) : null))
+      .then((r) => (r && r.ok ? r.blob() : null))
       .then((blob) => {
         if (!blob) return;
-        file = new File([blob], fileName, { type: blob.type || 'image/png' });
+        file = new File([blob], fileName, { type: blob.type || (video ? 'video/mp4' : 'image/png') });
         if (String(url).startsWith('data:')) blobUrl = URL.createObjectURL(blob); // a new tab does not open data: URLs
       })
       .catch(() => {});
@@ -240,12 +345,65 @@ function saveButton(url, name, touch) {
   return b;
 }
 
+// a video, large, over everything: it plays at once (it was opened with a press) with the browser's own controls (on a
+// phone inline: playsinline). A tap or click outside the video, ✕ or Esc closes it; closing stops it and its download
+function videoBox(url, name) {
+  const box = document.createElement('div');
+  box.className = 'lightbox is-video';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-label', name);
+  const stage = document.createElement('div');
+  stage.className = 'lb-stage';
+  const v = document.createElement('video');
+  v.controls = true;
+  v.playsInline = true;
+  v.setAttribute('playsinline', '');
+  v.preload = 'metadata';
+  v.src = url;
+  stage.appendChild(v);
+  const shut = document.createElement('button');
+  shut.type = 'button';
+  shut.className = 'lb-close chip';
+  shut.textContent = '✕';
+  shut.setAttribute('aria-label', t('main.media.closeBtn'));
+  const touch = window.matchMedia('(pointer: coarse)').matches;
+  const cap = document.createElement('div');
+  cap.className = 'lb-cap';
+  const hint = t(touch ? 'main.media.videoTouch' : 'main.media.videoMouse');
+  cap.textContent = `${name} · ${hint}`;
+  v.onloadedmetadata = () => (cap.textContent = [name, v.videoWidth ? `${v.videoWidth}×${v.videoHeight}` : '', clockOf(v.duration), hint].filter(Boolean).join(' · '));
+  const save = saveButton(url, name, touch, true);
+  box.append(stage, save, shut, cap);
+  const close = () => {
+    v.pause();
+    v.removeAttribute('src');
+    v.load(); // (stops the download too)
+    box.remove();
+    document.removeEventListener('keydown', onKey, true);
+  };
+  const onKey = (e) => {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation();
+    e.preventDefault();
+    close();
+  };
+  stage.addEventListener('click', (e) => e.target === stage && close());
+  shut.addEventListener('click', close);
+  cap.addEventListener('click', close);
+  document.addEventListener('keydown', onKey, true);
+  document.body.appendChild(box);
+  v.focus({ preventScroll: true });
+  v.play().catch(() => {}); // (a browser that does not start it leaves the ▶ of its controls)
+}
+
 // the picture, large, over everything, with its own zoom (the page itself never needs to be zoomed):
 //   touch: pinch, double-tap (2.5× there / back), drag when zoomed; a tap outside the picture or ✕ closes
 //   mouse: click the picture (2.5× there / back), wheel, drag when zoomed; a click outside, ✕ or Esc closes
 // Pixel art stays sharp: once one source pixel covers 2+ screen pixels it is drawn without smoothing.
+// A video's URL (its path= or its own path ends in .mp4 .webm .mov) opens in videoBox instead.
 const MAX_ZOOM = 8;
 export function lightbox(url, name) {
+  if (isVideo(url)) return videoBox(url, name);
   const box = document.createElement('div');
   box.className = 'lightbox';
   box.setAttribute('role', 'dialog');
