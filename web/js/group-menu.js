@@ -29,6 +29,7 @@ export class GroupMenu {
   }
 
   close(refocus = false) {
+    this.modeKey = null;
     hidePopover(this, refocus);
   }
 
@@ -76,7 +77,9 @@ export class GroupMenu {
   openSession(sessionId, anchor) {
     const s = this.hub.get(sessionId);
     if (!s || s.kind === 'gm' || s.partner) return;
-    if (this.isOpen && this.popAnchor === anchor) return this.close();
+    const key = `session:${sessionId}`;
+    if (this.isOpen && this.popAnchor === anchor && this.modeKey === key) return this.close();
+    this.modeKey = key;
     this.root.setAttribute('aria-label', t('grp.menu.sessionAria'));
     this.root.innerHTML = '';
     this.addHead(`${s.sigil || '◆'} ${s.title}`, s.seq ? `#${s.seq}` : '');
@@ -145,7 +148,9 @@ export class GroupMenu {
   openGroup(groupId, anchor) {
     const g = this.hub.group(groupId);
     if (!g) return;
-    if (this.isOpen && this.popAnchor === anchor) return this.close();
+    const key = `group:${groupId}`;
+    if (this.isOpen && this.popAnchor === anchor && this.modeKey === key) return this.close();
+    this.modeKey = key;
     this.root.setAttribute('aria-label', t('grp.menu.groupAria'));
     this.root.innerHTML = '';
     const count = this.hub.open().filter((s) => s.group === g.id).length;

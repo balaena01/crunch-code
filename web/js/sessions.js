@@ -9,6 +9,7 @@ import { readSSE } from './api.js';
 import { t } from './i18n.js';
 import { ic } from './icons.js';
 import { waitCount } from './gm-todo.js';
+import { showPopover, hidePopover, closeOnOutside } from './popover.js';
 import { groupHue } from './group-menu.js';
 
 export const STATES = {
@@ -291,25 +292,6 @@ function stateNode(s) {
   return s.state === 'working' ? '<i class="spin"></i>' : st.glyph;
 }
 
-const COLLAPSED_KEY = 'adhd-herness:collapsed-groups';
-
-function loadCollapsed() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]');
-    return new Set(Array.isArray(raw) ? raw.filter((x) => typeof x === 'string') : []);
-  } catch {
-    return new Set();
-  }
-}
-
-function saveCollapsed(set) {
-  try {
-    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...set]));
-  } catch {
-    /* non-persistent */
-  }
-}
-
 // Right-click (mouse) or 500 ms long-press (touch): opens the element's menu and swallows the following click so a
 // touch long-press neither selects the tab nor flips mobile.js back to the LOG page
 function bindContext(el, onMenu) {
@@ -385,10 +367,32 @@ export class SessionBar {
       this.onGm();
     });
     this.tabs = new Map();
-    this.groupEls = new Map(); // groupId → { wrap, head, items, statesHtml }
-    this.collapsed = loadCollapsed();
+    this.popTabs = new Map(); // sessionId → row element inside the open group popover
+    this.groupEls = new Map(); // groupId → { wrap, head, statesHtml }
+    this.openGroupId = null;
     this.draggingId = null;
+    this.dragFromPop = false;
+    this.draggingEl = null;
     this.lastFocus = null;
+    // Floating vertical session list popover for the active group button (mounted on document.body via popover.js)
+    const popRoot = document.createElement('div');
+    popRoot.className = 'model-menu sgrp-pop';
+    popRoot.hidden = true;
+    popRoot.setAttribute('role', 'menu');
+    popRoot.innerHTML = `<div class="mm-head sgrp-pop-head"><i class="sgrp-pop-dot"></i><b class="sgrp-pop-title"></b><small class="sgrp-pop-count"></small><button type="button" class="sgrp-pop-more" title="${t('grp.pop.more')}" aria-label="${t('grp.pop.more')}">⋯</button></div><div class="sgrp-pop-list"></div>`;
+    this.popList = popRoot.querySelector('.sgrp-pop-list');
+    popRoot.querySelector('.sgrp-pop-more').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const gid = this.openGroupId;
+      const rec = gid && this.groupEls.get(gid);
+      if (gid && rec) this.onGroupMenu(gid, rec.head);
+    });
+    document.body.appendChild(popRoot);
+    this.groupPop = {
+      root: popRoot,
+      close: (refocus = false, opts = {}) => this.closeGroupPop({ refocus, force: !!opts.force }),
+    };
+    closeOnOutside(this.groupPop);
     // Drop target shown while dragging a grouped session, so you can drag it out even when no ungrouped tab exists
     this.ungroupDrop = document.createElement('div');
     this.ungroupDrop.className = 'stab-ungroup-drop';
@@ -406,9 +410,11 @@ export class SessionBar {
       if (!sid) return;
       e.preventDefault();
       e.stopPropagation();
-      this.clearDropOver();
+      const fromPop = this.dragFromPop;
+      this.endDrag();
       const s = this.hub.get(sid);
       if (s && s.group) this.onSetGroup(sid, null);
+      if (fromPop) this.closeGroupPop({ force: true });
     });
     // Dropping a grouped tab onto the strip outside any group also removes it from its group
     this.list.addEventListener('dragover', (e) => {
@@ -425,8 +431,10 @@ export class SessionBar {
       const s = sid && this.hub.get(sid);
       if (!s || !s.group) return;
       e.preventDefault();
-      this.clearDropOver();
+      const fromPop = this.dragFromPop;
+      this.endDrag();
       this.onSetGroup(sid, null);
+      if (fromPop) this.closeGroupPop({ force: true });
     });
     el.querySelector('.stab-new').addEventListener('click', () => this.onNew());
     el.querySelector('.sbar-all').addEventListener('click', () => this.onSwitcher());
@@ -455,22 +463,109 @@ export class SessionBar {
     for (const g of this.groupEls.values()) g.wrap.classList.remove('drop-over');
   }
 
-  toggleGroup(gid) {
-    if (this.collapsed.has(gid)) this.collapsed.delete(gid);
-    else this.collapsed.add(gid);
-    saveCollapsed(this.collapsed);
+  beginDrag(s, el, e, { fromPop = false } = {}) {
+    const cur = this.hub.get(s.id) || s;
+    this.draggingId = s.id;
+    this.dragFromPop = fromPop;
+    this.draggingEl = el;
+    el.classList.add('dragging');
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/crunch-session', s.id);
+      e.dataTransfer.setData('text/plain', s.id);
+    }
+    this.ungroupDrop.hidden = !cur.group;
+  }
+
+  endDrag(el = null) {
+    const target = el || this.draggingEl;
+    if (target) target.classList.remove('dragging');
+    this.draggingId = null;
+    this.dragFromPop = false;
+    this.draggingEl = null;
+    this.ungroupDrop.hidden = true;
+    this.clearDropOver();
+  }
+
+  openGroupPop(gid) {
+    const g = this.hub.group(gid);
+    const rec = this.groupEls.get(gid);
+    if (!g || !rec) return;
+    if (this.openGroupId === gid && !this.groupPop.root.hidden) {
+      this.closeGroupPop({ force: true });
+      return;
+    }
+    this.openGroupId = gid;
+    this.renderGroupPop();
+    showPopover(this.groupPop, rec.head);
     this.render();
+  }
+
+  closeGroupPop({ refocus = false, force = false } = {}) {
+    if (this.draggingId && !force) return;
+    const wasOpen = !this.groupPop.root.hidden || this.openGroupId != null;
+    this.openGroupId = null;
+    this.popTabs.clear();
+    this.popList.innerHTML = '';
+    if (!this.groupPop.root.hidden) hidePopover(this.groupPop, refocus);
+    if (wasOpen) this.render();
+  }
+
+  renderGroupPop() {
+    const gid = this.openGroupId;
+    if (!gid) return;
+    const g = this.hub.group(gid);
+    const open = this.hub.open();
+    const fid = this.focused();
+    const members = [];
+    open.forEach((s, i) => {
+      if (!s.partner && s.group === gid) members.push({ s, i });
+    });
+    if (!g || !members.length) {
+      this.closeGroupPop({ force: true });
+      return;
+    }
+    const root = this.groupPop.root;
+    root.style.setProperty('--ghue', groupHue(g.id));
+    root.setAttribute('aria-label', g.name);
+    const titleEl = root.querySelector('.sgrp-pop-title');
+    if (titleEl.textContent !== g.name) titleEl.textContent = g.name;
+    const countEl = root.querySelector('.sgrp-pop-count');
+    const cnt = String(members.length);
+    if (countEl.textContent !== cnt) countEl.textContent = cnt;
+
+    const wantIds = members.map((m) => m.s.id);
+    for (const [id, row] of this.popTabs) {
+      if (!wantIds.includes(id)) {
+        row.remove();
+        this.popTabs.delete(id);
+      }
+    }
+    const desired = [];
+    for (const { s, i } of members) {
+      let row = this.popTabs.get(s.id);
+      if (!row) {
+        row = this.make(s, { inPop: true });
+        this.popTabs.set(s.id, row);
+      }
+      this.fill(row, s, i, s.id === fid);
+      desired.push(row);
+    }
+    const cur = [...this.popList.children];
+    if (cur.length !== desired.length || cur.some((n, idx) => n !== desired[idx])) {
+      desired.forEach((n) => this.popList.appendChild(n));
+    }
   }
 
   setOnline(on) {
     this.el.querySelector('.sbar-offline').hidden = on;
   }
 
-  make(s) {
+  make(s, { inPop = false } = {}) {
     const tab = document.createElement('div');
-    tab.className = 'stab';
+    tab.className = inPop ? 'stab sgrp-row' : 'stab';
     tab.dataset.id = s.id;
-    tab.setAttribute('role', 'tab');
+    tab.setAttribute('role', inPop ? 'menuitem' : 'tab');
     tab.draggable = !s.partner;
     // stab-no: the session's number (#34, the one GameMaster writes), before what it does; stab-raid: the RAID mark on
     // the sigil's corner, where GameMaster's mark is (both: they take turns, see tick)
@@ -478,7 +573,15 @@ export class SessionBar {
     // (a partner's own session is never closed: its × is hidden, and the middle click does nothing there)
     const pinned = () => !!(this.hub.get(s.id) || s).partner;
     const held = bindContext(tab, () => {
-      if (!pinned()) this.onSessionMenu(s.id, tab);
+      if (pinned()) return;
+      if (inPop) {
+        // Anchor to the visible group button in the tab bar so the context menu stays positioned after popover.js closes the list
+        const cur = this.hub.get(s.id) || s;
+        const rec = cur.group && this.groupEls.get(cur.group);
+        this.onSessionMenu(s.id, (rec && rec.head) || tab);
+      } else {
+        this.onSessionMenu(s.id, tab);
+      }
     });
     tab.addEventListener('click', (e) => {
       if (held()) {
@@ -487,7 +590,10 @@ export class SessionBar {
       }
       if (e.target.closest('.stab-x')) {
         if (!pinned()) this.onClose(s.id);
-      } else this.onSelect(s.id);
+      } else {
+        if (inPop) this.closeGroupPop({ force: true });
+        this.onSelect(s.id);
+      }
     });
     tab.addEventListener('auxclick', (e) => {
       if (e.button === 1) {
@@ -504,21 +610,10 @@ export class SessionBar {
         e.preventDefault();
         return;
       }
-      const cur = this.hub.get(s.id) || s;
-      this.draggingId = s.id;
-      tab.classList.add('dragging');
-      if (e.dataTransfer) {
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/crunch-session', s.id);
-        e.dataTransfer.setData('text/plain', s.id);
-      }
-      this.ungroupDrop.hidden = !cur.group;
+      this.beginDrag(s, tab, e, { fromPop: inPop });
     });
     tab.addEventListener('dragend', () => {
-      this.draggingId = null;
-      tab.classList.remove('dragging');
-      this.ungroupDrop.hidden = true;
-      this.clearDropOver();
+      this.endDrag(tab);
     });
     return tab;
   }
@@ -530,15 +625,13 @@ export class SessionBar {
     const head = document.createElement('button');
     head.type = 'button';
     head.className = 'sgrp-head';
-    head.innerHTML = `<span class="sgrp-caret"></span><span class="sgrp-name"></span><span class="sgrp-count"></span><span class="sgrp-states"></span><i class="stab-bar"></i>`;
-    const items = document.createElement('div');
-    items.className = 'sgrp-items';
-    wrap.append(head, items);
+    head.innerHTML = `<span class="sgrp-body"><span class="sgrp-top"><span class="sgrp-caret"></span><span class="sgrp-name"></span><span class="sgrp-count"></span></span><span class="sgrp-active" hidden></span></span><span class="sgrp-states"></span><i class="stab-bar"></i>`;
+    wrap.append(head);
     const held = bindContext(head, () => this.onGroupMenu(g.id, head));
     head.addEventListener('click', (e) => {
       e.stopPropagation();
       if (held()) return;
-      this.toggleGroup(g.id);
+      this.openGroupPop(g.id);
     });
     wrap.addEventListener('dragover', (e) => {
       const sid = this.draggedId(e);
@@ -557,26 +650,33 @@ export class SessionBar {
       if (!s || s.partner) return;
       e.preventDefault();
       e.stopPropagation();
-      this.clearDropOver();
+      const fromPop = this.dragFromPop;
+      this.endDrag();
       if (s.group !== g.id) this.onSetGroup(sid, g.id);
+      if (fromPop) this.closeGroupPop({ force: true });
     });
-    return { wrap, head, items, statesHtml: '' };
+    return { wrap, head, statesHtml: '' };
   }
 
   fillGroup(rec, g, members, fid) {
-    const collapsed = this.collapsed.has(g.id);
-    const { wrap, head, items } = rec;
+    const isOpen = this.openGroupId === g.id && !this.groupPop.root.hidden;
+    const { wrap, head } = rec;
     wrap.style.setProperty('--ghue', groupHue(g.id));
-    wrap.classList.toggle('is-collapsed', collapsed);
-    wrap.classList.toggle('is-open', !collapsed);
-    items.hidden = collapsed;
-    head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-    head.querySelector('.sgrp-caret').textContent = collapsed ? '▸' : '▾';
+    head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    head.classList.toggle('pop-open', isOpen);
+    head.querySelector('.sgrp-caret').textContent = isOpen ? '▴' : '▾';
     const nameEl = head.querySelector('.sgrp-name');
     if (nameEl.textContent !== g.name) nameEl.textContent = g.name;
     const countEl = head.querySelector('.sgrp-count');
     const cnt = String(members.length);
     if (countEl.textContent !== cnt) countEl.textContent = cnt;
+
+    const active = members.find((s) => s.id === fid) || null;
+    head.classList.toggle('has-active', !!active);
+    const activeEl = head.querySelector('.sgrp-active');
+    const activeTxt = active ? `${active.seq ? `#${active.seq} ` : ''}${active.title}` : '';
+    activeEl.hidden = !active;
+    if (activeEl.textContent !== activeTxt) activeEl.textContent = activeTxt;
 
     const blocked = members.filter((s) => s.state === 'blocked');
     const errors = members.filter((s) => s.state === 'error');
@@ -584,20 +684,16 @@ export class SessionBar {
     const working = members.filter((s) => s.state === 'working');
     const topState = blocked.length ? 'blocked' : errors.length ? 'error' : dones.length ? 'done' : working.length ? 'working' : 'idle';
     head.dataset.state = topState;
-    head.classList.toggle('has-active', members.some((s) => s.id === fid));
 
-    let html = '';
-    if (collapsed) {
-      const parts = [];
-      if (blocked.length) {
-        const icon = blocked.every((x) => x.pending && x.pending.prohibited) ? '☣' : blocked.every((x) => x.pending && x.pending.kind === 'question') ? '❓' : '☠'; // i18n-ok
-        parts.push(`<span class="sgrp-st sgrp-st-blocked">${icon}${blocked.length}</span>`);
-      }
-      if (errors.length) parts.push(`<span class="sgrp-st sgrp-st-error">⚠${errors.length}</span>`);
-      if (dones.length) parts.push(`<span class="sgrp-st sgrp-st-done">🎁${dones.length}</span>`);
-      if (working.length) parts.push(`<span class="sgrp-st sgrp-st-working"><i class="spin"></i>${working.length}</span>`);
-      html = parts.join('');
+    const parts = [];
+    if (blocked.length) {
+      const icon = blocked.every((x) => x.pending && x.pending.prohibited) ? '☣' : blocked.every((x) => x.pending && x.pending.kind === 'question') ? '❓' : '☠'; // i18n-ok
+      parts.push(`<span class="sgrp-st sgrp-st-blocked">${icon}${blocked.length}</span>`);
     }
+    if (errors.length) parts.push(`<span class="sgrp-st sgrp-st-error">⚠${errors.length}</span>`);
+    if (dones.length) parts.push(`<span class="sgrp-st sgrp-st-done">🎁${dones.length}</span>`);
+    if (working.length) parts.push(`<span class="sgrp-st sgrp-st-working"><i class="spin"></i>${working.length}</span>`);
+    const html = parts.join('');
     if (rec.statesHtml !== html) {
       rec.statesHtml = html;
       head.querySelector('.sgrp-states').innerHTML = html;
@@ -609,13 +705,18 @@ export class SessionBar {
       dones.length ? t('grp.tab.done', { n: dones.length }) : '',
       working.length ? t('grp.tab.working', { n: working.length }) : '',
     ].filter(Boolean);
-    head.title = `${g.name} (${members.length})${summary.length ? `\n${summary.join(' · ')}` : ''}\n${collapsed ? t('grp.tab.expand') : t('grp.tab.collapse')} · ${t('grp.tab.menuHint')}`;
+    head.title = `${g.name} (${members.length})${summary.length ? `\n${summary.join(' · ')}` : ''}\n${isOpen ? t('grp.tab.closeList') : t('grp.tab.openList')} · ${t('grp.tab.menuHint')}`;
   }
 
   rename(id) {
-    const tab = this.tabs.get(id);
     const s = this.hub.get(id);
-    if (!tab || !s || s.partner) return; // (a partner's session is named as the partner: OPTIONS → MODELS)
+    if (!s || s.partner) return; // (a partner's session is named as the partner: OPTIONS → MODELS)
+    let tab = this.tabs.get(id);
+    if (!tab && s.group && this.hub.group(s.group)) {
+      if (this.openGroupId !== s.group || this.groupPop.root.hidden) this.openGroupPop(s.group);
+      tab = this.popTabs.get(id);
+    }
+    if (!tab) return;
     inlineEdit(tab.querySelector('.stab-title'), s.title, (v) => this.onRename(id, v));
   }
 
@@ -690,33 +791,10 @@ export class SessionBar {
   render() {
     const open = this.hub.open();
     const fid = this.focused();
-    // Focusing a session inside a collapsed group expands that group so the active tab is visible
-    if (fid !== this.lastFocus) {
-      const fs = this.hub.get(fid);
-      if (fs && fs.group && this.collapsed.has(fs.group)) {
-        this.collapsed.delete(fs.group);
-        saveCollapsed(this.collapsed);
-      }
-    }
     this.renderGm(fid);
     this.multiFolder = new Set(open.map((s) => s.workspace)).size > 1;
-    const ids = open.map((s) => s.id);
-    for (const [id, tab] of this.tabs) {
-      if (!ids.includes(id)) {
-        tab.remove();
-        this.tabs.delete(id);
-      }
-    }
-    open.forEach((s, i) => {
-      let tab = this.tabs.get(s.id);
-      if (!tab) {
-        tab = this.make(s);
-        this.tabs.set(s.id, tab);
-        tab.animate([{ transform: 'translateY(-14px) scale(0.85)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 260, easing: 'cubic-bezier(.2,1.5,.4,1)' });
-      }
-      this.fill(tab, s, i, s.id === fid);
-    });
 
+    const indexById = new Map(open.map((s, i) => [s.id, i]));
     const partners = open.filter((s) => s.partner);
     const rest = open.filter((s) => !s.partner);
     const byGroup = new Map();
@@ -727,6 +805,24 @@ export class SessionBar {
         byGroup.get(s.group).push(s);
       } else ungrouped.push(s);
     }
+    const barSessions = [...partners, ...ungrouped];
+    const barIds = new Set(barSessions.map((s) => s.id));
+    for (const [id, tab] of this.tabs) {
+      if (!barIds.has(id)) {
+        tab.remove();
+        this.tabs.delete(id);
+      }
+    }
+    for (const s of barSessions) {
+      let tab = this.tabs.get(s.id);
+      if (!tab) {
+        tab = this.make(s);
+        this.tabs.set(s.id, tab);
+        tab.animate([{ transform: 'translateY(-14px) scale(0.85)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 260, easing: 'cubic-bezier(.2,1.5,.4,1)' });
+      }
+      this.fill(tab, s, indexById.get(s.id) ?? 0, s.id === fid);
+    }
+
     const activeGroups = this.hub.groupList().filter((g) => byGroup.has(g.id));
     const activeGids = new Set(activeGroups.map((g) => g.id));
     for (const [gid, rec] of this.groupEls) {
@@ -744,13 +840,7 @@ export class SessionBar {
         rec = this.makeGroup(g);
         this.groupEls.set(g.id, rec);
       }
-      const members = byGroup.get(g.id);
-      this.fillGroup(rec, g, members, fid);
-      const wantKids = members.map((s) => this.tabs.get(s.id));
-      const curKids = [...rec.items.children];
-      if (curKids.length !== wantKids.length || curKids.some((n, idx) => n !== wantKids[idx])) {
-        wantKids.forEach((n) => rec.items.appendChild(n));
-      }
+      this.fillGroup(rec, g, byGroup.get(g.id), fid);
       desiredTop.push(rec.wrap);
     }
     for (const s of ungrouped) desiredTop.push(this.tabs.get(s.id));
@@ -759,6 +849,11 @@ export class SessionBar {
     const curTop = [...this.list.children];
     if (curTop.length !== desiredTop.length || curTop.some((n, idx) => n !== desiredTop[idx])) {
       desiredTop.forEach((n) => this.list.appendChild(n));
+    }
+
+    if (this.openGroupId && !this.groupPop.root.hidden) {
+      if (!activeGids.has(this.openGroupId)) this.closeGroupPop({ force: true });
+      else this.renderGroupPop();
     }
 
     // attention pill: what needs you, by kind
@@ -787,10 +882,10 @@ export class SessionBar {
     }
   }
 
-  // Visible tab element for a session: its own tab when shown, or its collapsed group header when hidden inside one
+  // Visible tab element for a session: its own tab when ungrouped, or its group button in the tab bar when grouped
   visibleEl(id) {
     const s = this.hub.get(id);
-    if (s && s.group && this.collapsed.has(s.group)) {
+    if (s && !s.partner && s.group) {
       const rec = this.groupEls.get(s.group);
       if (rec) return rec.head;
     }
@@ -802,9 +897,16 @@ export class SessionBar {
     // with less motion, the OS's or CALM, the RAID mark stays)
     const swap = Math.floor(Date.now() / 3000) % 2 === 1;
     if (this.el.classList.contains('mark-swap') !== swap) this.el.classList.toggle('mark-swap', swap);
+    if (this.groupPop.root.classList.contains('mark-swap') !== swap) this.groupPop.root.classList.toggle('mark-swap', swap);
     for (const [id, tab] of this.tabs) {
       const s = this.hub.get(id);
       if (s) tab.querySelector('.stab-act').textContent = this.folderTag(s) + activityText(s);
+    }
+    if (!this.groupPop.root.hidden) {
+      for (const [id, row] of this.popTabs) {
+        const s = this.hub.get(id);
+        if (s) row.querySelector('.stab-act').textContent = this.folderTag(s) + activityText(s);
+      }
     }
     const g = this.hub.gm();
     if (g && !this.gmTab.hidden) this.gmTab.querySelector('.gmaster-act').textContent = activityText(g);
