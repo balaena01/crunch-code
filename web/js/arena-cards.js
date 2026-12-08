@@ -222,7 +222,8 @@ export class ArenaCards {
       if (c.phase === 'exit') this.settleCard(c);
       return;
     }
-    // keep the stage while a card is mid-show (a stuck tool releases the stage after 8s)
+    // keep the stage while a card is mid-show (a stuck tool stops renewing the lock after 8 s; the scenes asked for
+    // meanwhile still wait while its card is on: Arena.theaterKeeps. A BOSS takes the stage at once either way)
     if (c.phase !== 'exit' && !(c.phase === 'work' && this.t - c.workStart > 8)) this.lockUntil = Math.max(this.lockUntil, this.t + 0.3);
     c.kick = Math.max(0, c.kick - dt * 5);
     const box = this.stageBox();

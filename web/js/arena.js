@@ -225,11 +225,21 @@ export class Arena {
       return;
     }
     const hold = this.holdScene();
-    if (this.t < this.lockUntil || (hold && scene !== hold && scene !== 'clear')) {
+    if (this.t < this.lockUntil || (hold && scene !== hold && scene !== 'clear') || this.theaterKeeps(scene)) {
       this.queued = scene;
       return;
     }
     this.setScene(scene);
+  }
+
+  // The SKILL CAST keeps the stage while its card is on: the scene asked for waits in the queue. frame() takes the stage
+  // back for the theater whenever its card is on (not for a BOSS, nor while a PARTY or a RAID holds it), so letting
+  // the other scene in would only last until that check, in the same frame. A card that has worked more than 8 s stops
+  // renewing its lock (arena-cards.js updateTools): without this, the stage went to the other scene and back on every
+  // frame, and each change started the scene wipe again — its colour (the SKILL CAST's cyan at 22 %) stayed over the
+  // whole arena until the command ended
+  theaterKeeps(scene) {
+    return this.scene === 'tool' && scene !== 'tool' && scene !== 'boss' && !this.holdScene() && this.theaterBusy();
   }
 
   setScene(scene) {
@@ -677,7 +687,7 @@ export class Arena {
   frame(dt) {
     this.t += dt;
     const hold = this.holdScene();
-    if (this.queued && this.t >= this.lockUntil && !(hold && this.queued !== hold && this.queued !== 'clear')) this.setScene(this.queued);
+    if (this.queued && this.t >= this.lockUntil && !(hold && this.queued !== hold && this.queued !== 'clear') && !this.theaterKeeps(this.queued)) this.setScene(this.queued);
     // the theater reclaims the stage while results are waiting to be shown, so another scene
     // (prefill / thinking / text) can never strand finished tool cards. A raid or a pending
     // approval keeps the stage; whatever was requested meanwhile plays after the theater.

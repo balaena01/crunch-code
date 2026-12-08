@@ -797,6 +797,30 @@ try {
   const { grandBonus } = await import('../web/js/arena.js');
   check(stamps.length === stampsBefore + 1 && !arena.tl.cur, 'the long card still lands its stamp when the result comes');
   check(waits.release === 5 && looted.includes(grandBonus(5, econ.effect('dividend'))) && grandBonus(5) > grandBonus(1) * 10 && !sfx.drone, `the spell is released and pays by its stage, and the drone stops (release LV ${waits.release}, loot ${looted.join('/')})`);
+  // a long command while the AI thinks meanwhile (Antigravity sends thought chunks while its command runs): after 8 s
+  // the card stops renewing its lock, and THINK asked for then waits in the queue. It used to take the stage and be
+  // taken back in the same frame, on every frame: each change started the scene wipe again, and its cyan stayed over
+  // the whole arena until the command ended
+  arena.toolCall({ id: 'long2', name: 'Bash', args: JSON.stringify({ command: "wsl -d Ubuntu -- bash -lc 'make'" }) }, { level: 1 });
+  arena.request('tool');
+  quietFrom = arena.t;
+  frames(10, () => arena.t - quietFrom);
+  let sceneChanges = 0;
+  const onSceneWas = arena.onScene;
+  arena.onScene = (...a) => {
+    sceneChanges++;
+    if (onSceneWas) onSceneWas(...a);
+  };
+  for (let i = 0; i < 5; i++) {
+    arena.request('think');
+    frames(2, () => arena.t - quietFrom);
+  }
+  arena.onScene = onSceneWas;
+  check(arena.scene === 'tool' && sceneChanges === 0 && arena.wipe === 0 && arena.queued === 'think', `a long command keeps the SKILL CAST while THINK waits in the queue: no scene change, the wipe done (scene ${arena.scene}, changes ${sceneChanges}, wipe ${arena.wipe.toFixed(2)}, queued ${arena.queued})`);
+  arena.toolResult({ id: 'long2', ok: true, summary: 'exit 0', output: 'built' });
+  arena.waiting(0);
+  frames(4);
+  check(arena.scene === 'think' && !arena.tl.cur, `once its card has played out, THINK takes the stage (${arena.scene})`);
   // write / boss lines, and no wait while a BOSS waits on you
   arena.request('write');
   arena.textDelta('hello world', 3, 3);
