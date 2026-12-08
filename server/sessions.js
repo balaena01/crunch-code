@@ -1213,6 +1213,8 @@ export class SessionStore {
     // our loop's file tools reach the app's data folder (except its key files) while the session is in FULL
     // (server/tools.js resolveInside); a RAID worker's or a Swarm agent's stay in their own folders
     approve.full = () => s.permission === 'full';
+    // the live mode (server/sh/gate.js: in READ a crunch-sh command runs with no write allowed)
+    approve.mode = () => s.permission || 'ask';
     const caps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
     run.reasonsLater = !!(caps && !caps.reasons);
     // (a RAID's own agent hears the last RAID's result in its plan instead: Raid.takeNote)

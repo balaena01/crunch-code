@@ -19,6 +19,7 @@ import {
   sha256,
   PLATFORM,
   LOCAL_BIN,
+  buildPolicy,
 } from '../../server/sh/index.js';
 import { requestApproval, answerApproval, setWorkspaceOf, forgetScope } from '../../server/approvals.js';
 
@@ -258,6 +259,50 @@ export async function shPhase3Checks({ check }) {
     forgetScope(scope);
     mcpServer.close();
     host.stop();
+  }
+
+  // ── 3b. READ mode through the MCP: a command that only reads inside the work folder runs; a write, a place outside
+  // and a batch with one write are refused before anything runs; and the binary itself gets an empty write fence, so a
+  // write that got past the approval still writes nothing (server/approvals.js readsInsideOnly, server/sh/gate.js) ──
+  {
+    const readClient = new CrunchShClient();
+    const readHost = new ShHost({ client: readClient });
+    const readServer = http.createServer((req, res) => readHost.route(req, res));
+    await new Promise((r) => readServer.listen(0, '127.0.0.1', r));
+    const readUrl = `http://127.0.0.1:${readServer.address().port}/api/sh/mcp`;
+    const readScope = 'p3-read-scope';
+    setWorkspaceOf((sc) => (sc === readScope ? wsDir : null));
+    const autos = [];
+    const readApprove = (opts) => requestApproval({ ...opts, scope: readScope, mode: 'read' });
+    readApprove.mode = () => 'read';
+    const readLease = readHost.issue('p3-read-owner', { scope: readScope, turnId: 'p3-read-turn', workspace: wsDir, scratch: scratchDir, roots: [scratchDir], approve: readApprove, emit: (ev) => ev.type === 'approval.auto' && autos.push(ev), outcome: null, signal: null });
+    const call = async (name, args, id) => {
+      const r = await postJson(readUrl, { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }, readLease.token);
+      return { isError: r.json?.result?.isError === true, text: r.json?.result?.content?.[0]?.text || '' };
+    };
+    try {
+      const cat = await call('run', { cmd: 'cat nums.txt' }, 41);
+      const rg = await call('run', { cmd: 'rg -n alpha .' }, 42);
+      check(!cat.isError && /a 10/.test(cat.text) && !rg.isError && /alpha/.test(rg.text) && autos.some((e) => e.reason === 'mode:read:read' && e.decision === 'allow'), `READ: a command that only reads inside the work folder runs through crunch-sh (cat, rg) (${cat.text.slice(0, 40)} / ${rg.text.slice(0, 40)})`);
+      const made = path.join(wsDir, 'made-in-read.txt');
+      const write = await call('run', { cmd: 'echo hi > made-in-read.txt' }, 43);
+      const out = await call('run', { cmd: 'ls ..' }, 44);
+      const batchMark = path.join(wsDir, 'batch-in-read.txt');
+      const batch = await call('run_batch', { jobs: [{ cmd: 'cat nums.txt' }, { cmd: 'touch batch-in-read.txt' }] }, 45);
+      check(write.isError && !fs.existsSync(made) && out.isError && batch.isError && !fs.existsSync(batchMark), `READ: a write, a place outside the work folder, and a batch with one write are refused before anything runs (${write.text.slice(0, 60)} | ${out.text.slice(0, 60)})`);
+      check(/refused this command: the session is in READ mode/.test(write.text) && /READ mode/.test(batch.text) && !/The user denied/.test(write.text), `READ: the AI hears that READ mode refused it (not the user) and what does run (${write.text.slice(0, 90)})`);
+      // the binary's own wall: an empty write fence (buildPolicy readOnly) refuses a write even with no approval asked
+      const fenced = path.join(wsDir, 'fenced.txt');
+      const direct = await readClient.run({ cmd: 'echo hi > fenced.txt', cwd: wsDir, policy: buildPolicy({ workspace: wsDir, scratch: scratchDir, readOnly: true }) });
+      const directText = `${direct.text || ''}${direct.stdout || ''}${direct.stderr || ''}`;
+      const ro = buildPolicy({ workspace: wsDir, readOnly: true, allowKeys: true, writeFence: [wsDir] });
+      check(!fs.existsSync(fenced) && /write_fence/.test(directText) && Array.isArray(ro.write_fence) && ro.write_fence.length === 0 && ro.allow_keys === false, `READ: crunch-sh gets an empty write fence and no key access, so a write is refused by the binary too (${directText.replace(/\s+/g, ' ').slice(0, 100)})`);
+    } finally {
+      readLease.revoke();
+      forgetScope(readScope);
+      readServer.close();
+      readHost.stop();
+    }
   }
 
   // ── 4. 3-OS release verification & SHA-256 / sourceHash checks (local HTTP mock, zero external network) ──

@@ -24,11 +24,13 @@ import path from 'node:path';
 import { spawnBin, readJsonLines } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, keyShapeOf, hideKeyArgs, safeEnv } from '../tools.js';
+import { stopTurnTree, settleStop } from './proc-tree.js';
 import { PS_LOOK } from '../write-cmds.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
 import { skillsText } from '../skills/index.js';
 import { usage } from '../skills/usage.js';
 import { crunchEvent } from '../crunch.js';
+import { elicitationQuestions, elicitationResult } from '../questions.js';
 
 const CLIENT_INFO = { name: 'crunch-code', title: 'Crunch Code', version: '0.1.0' };
 const IMAGE_FILE = /(?:[A-Za-z]:[\\/]|\/)[^\s"'<>|*?\n]+?\.(?:png|jpe?g|gif|webp|bmp|avif)\b/gi;
@@ -38,6 +40,7 @@ export class AcpPeer {
   // env: variables added to the agent's environment (a Swarm agent's ports and name: its commands inherit them)
   constructor(bin, args, { cwd, label = 'agent', env = null } = {}) {
     this.label = label;
+    this.stopping = null; // a STOP's tree stop (runAcpTurn onAbort)
     this.child = spawnBin(bin, args, { cwd: cwd || process.cwd(), ...(env ? { env: { ...safeEnv(bin.keep), ...env } } : {}) });
     this.nextId = 1;
     this.pending = new Map();
@@ -104,8 +107,10 @@ export class AcpPeer {
     this.write({ id, error: { code, message } });
   }
 
-  initialize() {
-    return this.request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: CLIENT_INFO }, 60000);
+  // elicitation: this client answers elicitation/create with a choice card (runAcpTurn: a turn that can show one, for
+  // an agent that asks that way: Antigravity's ask_question). Said only then: an agent that sees it may send them
+  initialize({ elicitation = false } = {}) {
+    return this.request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, ...(elicitation ? { elicitation: { form: {} } } : {}) }, clientInfo: CLIENT_INFO }, 60000);
   }
 
   close() {
@@ -114,6 +119,9 @@ export class AcpPeer {
     } catch {
       /* gone */
     }
+    // a STOP's tree stop (proc-tree.js) ends the process if it stays: a kill of this process alone would cut its
+    // commands off from it first
+    if (this.stopping) return;
     const t = setTimeout(() => {
       try {
         this.child.kill();
@@ -170,6 +178,31 @@ export async function authenticate(peer, authMethods, prefer) {
 const blockText = (b) => (b && b.type === 'text' ? String(b.text || '') : '');
 // a /compact typed as the prompt (the same words as server/skills/command.js compactCommand)
 const COMPACT = /^\s*\/compact(?:[ \t]+|\r?\n|$)/;
+// what a crunch-sh command its guard refused answers with (server/sh/gate.js, server/approvals.js blockedReason)
+const SH_REFUSED = /The user denied (this action|starting this session)|was denied by the user|Crunch Code stopped this action|Crunch Code refused this command/;
+
+// READ (the session's mode at the start of the turn): what an ACP agent can do, said with the prompt. Its permission
+// requests for commands that only read inside these folders are let through (server/approvals.js readsInsideOnly)
+export function readModeWords({ workspace, scratch = null, crunchSh = false }) {
+  return [
+    'This session is in READ mode (Crunch Code). You may only look:',
+    `- Commands that only read inside the work folder (${workspace})${scratch ? ` or the scratch folder (${scratch})` : ''} run: list, search and show files, for example ls, find, grep, rg, cat, head, tail, wc, sed -n '1,40p', git status / log / diff / show, Get-ChildItem, Select-String, Get-Content. Write their paths inside those folders (relative paths are fine); a path outside, ~, .., a variable ($HOME, $env:…, %VAR%) or a redirect into a file makes Crunch Code refuse the command.${crunchSh ? ' The crunch-sh MCP tool `run` takes the same commands.' : ''}`,
+    '- Anything that writes, moves or deletes a file, installs something or runs another program is refused.',
+    '- When an action is refused, do not stop silently: say in your reply what you could not do and why, and answer with what you could read.',
+  ].join('\n');
+}
+
+// the end of a turn with no reply at all → the error words that say why, or null. refused: the actions refused this
+// turn; tools: how many tool calls it made
+export function silentEnd({ label, text, refused = [], tools = 0, read = false }) {
+  if (String(text || '').trim()) return null;
+  if (refused.length) {
+    const list = refused.slice(0, 3).map((r) => `${r.tool} ${String(r.target || '').replace(/\s+/g, ' ').slice(0, 120)}`).join('; ');
+    return `${label} ended its turn without a reply after Crunch Code refused ${refused.length} of its action${refused.length > 1 ? 's' : ''} (${list}${refused.length > 3 ? '; …' : ''}).${read ? ' The session is in READ mode: only commands that read inside the work folder and its scratch folder run.' : ''} Nothing else was done.`;
+  }
+  if (!tools) return `${label} ended its turn without a reply and without doing anything.`;
+  return null;
+}
 
 function contentOut(content) {
   const out = [];
@@ -322,7 +355,15 @@ function toPrompt(content, { images }) {
 // env: variables for the agent's process (a Swarm agent's ports and name)
 // inbox: the instructions sent while the turn runs (sessions.js run.inbox; only when CAPS.steer), or null
 // noTools: a backstage call (server/backstage.js): no skills in the words (its tools are refused when they ask)
-export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '', carryHistory = null, skills = true, equipKit = null, env = null, inbox = null, noTools = false }) {
+// permission: the session's mode when the turn starts (server/approvals.js): READ adds words on what can run (readModeWords)
+// ask: the session's choice cards (server/sessions.js ask → server/questions.js askUser). An agent whose list line says
+// ask: 'elicitation' (cfg.ask: Antigravity) is told at initialize that this client answers elicitation/create, and its
+// own question tool (ask_question) becomes a card; with no ask (a backstage call, a RAID's planner) nothing is said
+export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '', carryHistory = null, skills = true, equipKit = null, env = null, inbox = null, noTools = false, permission = null, ask = null }) {
+  const canAsk = cfg.ask === 'elicitation' && typeof ask === 'function' && !noTools;
+  // the actions refused this turn ({ tool, target }): a permission request answered no, or a crunch-sh command its
+  // guard refused. A turn that ends with no reply after them is an error that names them (silentEnd)
+  const refused = [];
   const b = cfg.bin();
   if (!b) throw new Error(`${cfg.label} is not installed`);
   const last = messages[messages.length - 1];
@@ -423,6 +464,10 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     const kept = keepToolImages((t.content || []).filter((c) => c && c.type === 'content' && c.content && c.content.type === 'image' && typeof c.content.data === 'string').map((c) => ({ mime: c.content.mimeType, data: c.content.data })));
     const pics = { images: [...images, ...kept.images], over: kept.over };
     emit({ type: 'tool.result', id: t.toolCallId, ok, summary: ok ? String(t.title || 'done').slice(0, 80) : t.status === 'failed' ? 'failed' : String(t.status || 'done'), output, ...imageFields(pics) });
+    // a crunch-sh command its own guard refused (POST /api/sh/mcp answers with these words; the ACP request itself
+    // was let through: selfGuarded) counts as a refused action
+    const eq = asEquip(t);
+    if (eq && eq.selfGuarded && SH_REFUSED.test(output)) refused.push({ tool: eq.full, target: String(equipArgs(t.rawInput).cmd || t.title || '').slice(0, 200) });
     needStep = true;
   };
 
@@ -505,7 +550,29 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     }
   };
 
+  // the agent's own question tool (Antigravity's ask_question) as a choice card: elicitation/create → the card →
+  // { action, content } (server/questions.js elicitationQuestions, elicitationResult). Without a card to show (canAsk
+  // false: it was never told this client answers them) it is declined, and the agent asks in its reply instead
+  let tellNow = null; // (set once the prompt is out: words for the running turn, for an agent that takes them)
+  const answerElicitation = async (msg) => {
+    const asked = canAsk ? elicitationQuestions(msg.params) : null;
+    if (!asked) return peer.respond(msg.id, { action: 'decline' });
+    endPrefill();
+    closeThinking();
+    let answer;
+    try {
+      answer = await ask({ id: `elicit-${msg.id}`, source: cfg.id, title: asked.title, questions: asked.questions, signal });
+    } catch {
+      answer = { how: 'aborted' };
+    }
+    const result = elicitationResult(asked, answer);
+    peer.respond(msg.id, result);
+    // the user wrote in the input box instead, and no question of the card takes free text: the words go to the turn
+    if (answer && answer.how === 'chat' && result.action === 'decline' && tellNow) tellNow(`The user answered your question in the chat instead of on the card: ${answer.text}`);
+  };
+
   peer.onRequest = async (msg) => {
+    if (msg.method === 'elicitation/create') return answerElicitation(msg);
     if (msg.method !== 'session/request_permission') return peer.respondError(msg.id, -32601, `method not supported: ${msg.method}`);
     const p = msg.params || {};
     const tc = p.toolCall || {};
@@ -515,6 +582,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     }
     const u = { ...(tools.get(tc.toolCallId) || {}), ...tc };
     let decision = 'deny';
+    let asked = { tool: toolName(u), target: String(u.title || '') };
     try {
       const eq = asEquip(u);
       // Self-guarded built-in MCP servers (crunch-sh): POST /api/sh/mcp handles approval, prohibitions,
@@ -526,11 +594,14 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
         const { tool, details } = eq
           ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
           : await describePermission(u, workspace, scratch);
+        asked = { tool, target: String((details && details.target) || asked.target) };
         decision = await approve({ id: tc.toolCallId || `perm-${msg.id}`, tool, emit, signal, details });
       }
     } catch {
       decision = 'deny';
     }
+    // a refused action, for the end of the turn: a turn that then ends with no reply says so (see the end)
+    if (decision === 'deny' && !cancelled) refused.push(asked);
     // allowed by ALWAYS is answered "allow once": the CLI's own "always" can be wider (a whole program, every
     // edit) and would stop it from asking, past our list and the prohibitions; our list decides the next one
     if (decision === 'always') decision = 'allow';
@@ -547,9 +618,17 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     peer.respond(msg.id, { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } });
   };
 
+  // STOP: the processes under the agent (one per turn: no other session's) are listed, the agent gets session/cancel,
+  // and when it has exited (its stdin closed 4 s on, or the turn ended), or 6 s on, whatever of them still runs is
+  // stopped (proc-tree.js)
   const onAbort = () => {
     cancelled = true;
-    if (sessionId) peer.notify('session/cancel', { sessionId });
+    peer.stopping = stopTurnTree(peer.child, {
+      graceMs: 6000,
+      polite: () => {
+        if (sessionId) peer.notify('session/cancel', { sessionId });
+      },
+    });
     setTimeout(() => peer.close(), 4000);
   };
   if (signal) signal.addEventListener('abort', onAbort, { once: true });
@@ -557,7 +636,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
   try {
     emit({ type: 'turn.start' });
     startStep('PROMPT', estimateTokens(contentText(last && last.content)));
-    const init = await peer.initialize();
+    const init = await peer.initialize({ elicitation: canAsk });
     const caps = init.agentCapabilities || {};
     const authMethods = init.authMethods || [];
     const open = async () => {
@@ -618,6 +697,8 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     const appended = compacting ? '' : [appendSystemPrompt, skillWords].filter(Boolean).join('\n\n');
     if (appended) before.push({ type: 'text', text: `<system-reminder>\n${appended}\n</system-reminder>` });
     if (notice && !compacting) before.push({ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` });
+    // READ: what it may do (only reading inside its folders), so a refused write is no surprise (readModeWords)
+    if (permission === 'read' && !compacting) before.push({ type: 'text', text: `<system-reminder>\n${readModeWords({ workspace, scratch, crunchSh: !!(ax && ax.ids.includes('crunch-sh')) })}\n</system-reminder>` });
     if (!compacting) {
       const h = carryHistory ? carryHistory(opened.loaded) : !opened.loaded ? historyText(messages) : '';
       if (h) before.push({ type: 'text', text: carryHistory ? h : `<earlier-conversation>\n${h}\n</earlier-conversation>` });
@@ -645,6 +726,19 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       newest.catch(() => {});
       emit({ type: 'steer.read', ids: got.map((it) => it.id) });
     };
+    // words for the running turn that come from here (a choice card answered in the input box), the same way
+    if (cfg.steer && !noTools && !compacting) {
+      tellNow = (text) => {
+        if (steerOff || !newest) return;
+        const prev = newest;
+        const p = peer.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }, 0);
+        newest = p.catch((err) => {
+          if (cancelled || steerOff) throw err;
+          return prev;
+        });
+        newest.catch(() => {});
+      };
+    }
     let res;
     try {
       newest = peer.request('session/prompt', { sessionId, prompt: [...before, ...prompt] }, 0);
@@ -670,7 +764,9 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
         tellLimits(evs.length ? evs : [{ type: 'limit', source: cfg.id, label: cfg.label, level: 'reached', minutes: null, scope: '', usedPercent: null, resetsAt: null }]);
       }
       if (crunch) emit(crunchEvent({ id: crunch, phase: 'failed', by: cfg.label, reason: cancelled ? 'cancelled' : String((err && err.message) || err) }));
-      throw err;
+      // stopped: an agent that did not hear its cancel is ended by the STOP (proc-tree.js), and its open prompt fails
+      // with "exited": the turn was still stopped, not broken
+      throw cancelled ? new Error('aborted') : err;
     } finally {
       steerOff = true;
     }
@@ -685,6 +781,10 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     }
     ended = true;
     if (crunch) emit(crunchEvent({ id: crunch, phase: 'done', by: cfg.label, trigger: 'manual', before: ctxBefore, limit: ctxSize }));
+    // no reply at all: after refused actions, or with nothing done, the turn is an error that says so (it is no
+    // silent ✓); the conversation still keeps it (turn.end below)
+    const silent = !compacting && res.stopReason !== 'refusal' ? silentEnd({ label: cfg.label, text: finalText, refused, tools: tools.size, read: permission === 'read' }) : null;
+    if (silent) emit({ type: 'error', message: silent });
     if (res.stopReason === 'refusal') emit({ type: 'error', message: `${cfg.label} refused the request` });
     else emit({ type: 'turn.end', messages: [{ role: 'assistant', content: finalText }] });
   } finally {
@@ -693,6 +793,8 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     offPush();
     if (signal) signal.removeEventListener('abort', onAbort);
     peer.close();
+    // stopped: the turn ends once what it started is gone too
+    await settleStop(peer.stopping);
   }
 }
 

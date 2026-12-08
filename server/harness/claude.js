@@ -36,7 +36,8 @@ import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
 import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
-import { describeForApproval, safeEnv, hideKeyArgs, inDataFolder } from '../tools.js';
+import { describeForApproval, safeEnv, hideKeyArgs, inDataFolder, killTree } from '../tools.js';
+import { stopTurnTree, settleStop } from './proc-tree.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
 import { linkSkills } from '../skills/links.js';
 import { cleanQuestions, claudeInput } from '../questions.js';
@@ -452,13 +453,8 @@ function stopProcess(child, exited) {
   } catch {
     /* gone */
   }
-  const kill = setTimeout(() => {
-    try {
-      child.kill();
-    } catch {
-      /* gone */
-    }
-  }, 3000);
+  // (still running after 3 s: it and what runs under it, so no command of the old process goes on)
+  const kill = setTimeout(() => killTree(child), 3000);
   return Promise.race([exited, new Promise((r) => setTimeout(r, 6000))]).finally(() => clearTimeout(kill));
 }
 
@@ -773,17 +769,18 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     };
     const offPush = steerInbox ? steerInbox.onPush(writeSteer) : () => {};
 
+    // STOP: the processes under Claude Code are listed, Claude Code gets its interrupt (and end_session with
+    // background work running: it ends that work itself), and 2.5 s later, or when it has exited, whatever of them
+    // still runs is stopped (proc-tree.js: its commands' children would go on after it, on Windows above all)
+    let stopping = null;
     const onAbort = () => {
-      send({ type: 'control_request', request_id: `interrupt-${Date.now()}`, request: { subtype: 'interrupt' } });
-      // background work running: Claude Code ends it (a killed process would leave it running)
-      if (bg.size) send({ type: 'control_request', request_id: `end-${Date.now()}`, request: { subtype: 'end_session' } });
-      setTimeout(() => {
-        try {
-          child.kill();
-        } catch {
-          /* gone */
-        }
-      }, 2500);
+      stopping = stopTurnTree(child, {
+        graceMs: 2500,
+        polite: () => {
+          send({ type: 'control_request', request_id: `interrupt-${Date.now()}`, request: { subtype: 'interrupt' } });
+          if (bg.size) send({ type: 'control_request', request_id: `end-${Date.now()}`, request: { subtype: 'end_session' } });
+        },
+      });
     };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
@@ -805,7 +802,8 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
       if (signal) signal.removeEventListener('abort', onAbort);
       endPrefill();
       closeThinking();
-      if (signal && signal.aborted) return reject(new Error('aborted'));
+      // stopped: the turn ends once what it started is gone too
+      if (signal && signal.aborted) return settleStop(stopping).then(() => reject(new Error('aborted')));
       // a compaction whose compact_boundary never came: its line ends anyway
       if (crunchId) emit(crunchEvent({ id: crunchId, ...(crunchOk ? { phase: 'done' } : { phase: 'failed', reason: 'ended' }), by: 'Claude Code' }));
       if (failed) emit({ type: 'error', message: failed });

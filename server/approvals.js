@@ -22,7 +22,8 @@
 //                   (server/gm/folder-guard.js); never for GameMaster's own scope; its diff is shown
 //
 // Permission modes (per session), read when a request arrives:
-//   read  everything that writes or runs is refused automatically (AUTO DODGE)
+//   read  everything that writes or runs is refused automatically (AUTO DODGE); a command that only reads, and only
+//         inside the work folder and its scratch folder, goes through (readsInsideOnly: list, search, show files)
 //   ask   every request waits for the user (BOSS ENCOUNTER) — the default
 //   edit  file edits and commands that only read (readsOnlyCommand) go through automatically; other commands ask.
 //         A watched session (watched: the outcome guard looks at its commands, server/outcome.js — our own loop and
@@ -51,9 +52,9 @@
 
 import path from 'node:path';
 import { envOf } from './env.js';
-import { reviseSavedHead, keyShapeOf, touchesKeys, touchesKeysFromParsed, realPathSync, OFF_LIMITS, READ_ONLY } from './tools.js';
-import { checkOperation, changeTexts, lineDiff, LIMITS, BUILTINS, rootOf, builtinApplies, builtinsOf } from './prohibitions.js';
-import { parseCommand, progNameOf, PS_LOOK } from './prohibit-match.js';
+import { reviseSavedHead, keyShapeOf, touchesKeys, touchesKeysFromParsed, realPathSync, OFF_LIMITS, OFF_LIMITS_EXCEPT, SKILLS_ROOT, SKILL_LINKS_ROOT, READ_ONLY } from './tools.js';
+import { checkOperation, loadProhibitions, changeTexts, lineDiff, LIMITS, BUILTINS, rootOf, builtinApplies, builtinsOf } from './prohibitions.js';
+import { parseCommand, progNameOf, placeWord, PS_LOOK } from './prohibit-match.js';
 import { NULL_DEVICE } from './write-cmds.js';
 import { holdsKeysIn } from './keyfiles.js';
 import { skillsHomeWrite } from './skills/guard.js';
@@ -140,6 +141,9 @@ function decideByMode(mode, tool, details) {
   if (details && details.asEdit && mode === 'edit') return 'allow';
   // a command that only reads (readsOnlyCommand): EDIT lets it through like a file edit
   if (details && details.readsOnly && mode === 'edit' && COMMAND_TOOLS.has(tool) && details.risk !== 'high') return 'allow';
+  // READ: a command that only reads, and only inside the work folder and its scratch folder (readsInsideOnly): listing,
+  // searching and showing files go through; everything else is refused below
+  if (details && details.readsOnly && details.readsInside && mode === 'read' && COMMAND_TOOLS.has(tool) && details.risk !== 'high' && !details.sensitive) return 'allow';
   // O6: any command of a watched session (the outcome guard looks at what it changes and stops on a protected file):
   // EDIT lets it through too, except a high-risk one and one that names the data folder (sensitive, above)
   if (details && details.watched && mode === 'edit' && COMMAND_TOOLS.has(tool) && details.risk !== 'high') return 'allow';
@@ -179,6 +183,166 @@ export function readsOnlyCommand(details) {
   }
   return true;
 }
+// ── READ mode: commands that list, search and show files ────────────────
+// READ refuses what writes or runs. A command that only reads (readsOnlyCommand) goes through in READ too when
+// readsInsideOnly says every place it reads is inside the session's work folder or its scratch folder: ls, find,
+// grep, rg, cat, head, sed -n, Get-ChildItem, Select-String, Get-Content … Refused, as before:
+//   - a place outside: an absolute path, .., ~, a cd out of the folder, a read redirect (< file) outside
+//   - a word with a variable ($HOME, %USERPROFILE%, $env:…) or a part that cannot be read ($( ) …): its place is unknown
+//   - forms that read or write more than their words say: git -c / --config-env / --exec-path / --output / --ext-diff,
+//     find -exec / -ok / -delete / -fprint / -fls, uniq with an output file, sort -o, sed -f or a sed script other than
+//     printing lines (N,Mp, /re/p, s/a/b/ with g, i, p or a number), awk -f or an awk program with getline, ENVIRON,
+//     system( or a pipe
+// A cmd.exe switch (dir /s) reads like a path at the root, so it is refused too (the safe side). Prohibitions (the key
+// files among them) and the fence are checked first (requestApproval); a crunch-sh command runs with no write allowed
+// (server/sh/gate.js)
+const GREP_LIKE = new Set(['grep', 'egrep', 'fgrep', 'zgrep', 'rg', 'ag', 'ack']);
+const GREP_VALUE = new Set(['-A', '-B', '-C', '-m', '--max-count', '-g', '--glob', '-t', '--type', '-T', '--type-not', '--include', '--exclude', '--exclude-dir', '-d', '-D', '--context', '--after-context', '--before-context', '--max-depth', '--maxdepth', '-M', '--max-columns', '-j', '--threads', '--color', '--colors']);
+const SED_SAFE = (() => {
+  const re = '\\/(?:[^/\\\\]|\\\\.)*\\/';
+  const addr = `(?:\\d+|\\$|${re})`;
+  const print = new RegExp(`^\\s*(?:${addr}(?:\\s*,\\s*${addr})?)?\\s*[pq]?\\s*$`);
+  const subst = /^\s*(?:\d+(?:\s*,\s*\d+)?\s*)?s(.)(?:(?!\1)[^\\]|\\.)*\1(?:(?!\1)[^\\]|\\.)*\1[gip0-9]*\s*$/;
+  // (cmd.exe keeps '…' as part of the word: the quotes around the whole script are not part of it)
+  return (script) => String(script).replace(/^(['"])([\s\S]*)\1$/, '$2').split(/[;\n]/).every((part) => !part.trim() || print.test(part) || subst.test(part));
+})();
+const AWK_UNSAFE = /getline|ENVIRON|PROCINFO|system\s*\(|\|\s*["$\w]|close\s*\(|fflush|@load|@include/;
+
+// the words of one unit that are no place (a grep pattern, a sed / awk script) → { skip: Set of indexes } | null (a
+// form READ refuses)
+function notPlaces(u) {
+  const args = u.args || [];
+  const alt = (w) => String((w && w.alt) || '');
+  const skip = new Set();
+  const prog = u.prog;
+  if (prog === 'git' && args.some((w) => /^(-c|--config-env|--exec-path|--output|--ext-diff)(=|$)|^-c\S/.test(alt(w)))) return null;
+  if (prog === 'find' && args.some((w) => /^-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/.test(alt(w)))) return null;
+  if (prog === 'sort' && args.some((w) => /^(-o|--output)(=|$)|^-o\S/.test(alt(w)))) return null;
+  if (prog === 'uniq' && args.filter((w) => !/^-/.test(alt(w))).length > 1) return null;
+  if (GREP_LIKE.has(prog)) {
+    const given = args.some((w) => /^(-e|--regexp)(=|$)|^-e\S/.test(alt(w)));
+    if (args.some((w) => /^(-f|--file)(=|$)/.test(alt(w)))) return null; // patterns from a file: its place is a read
+    let pattern = given;
+    for (let k = 0; k < args.length; k++) {
+      const a = alt(args[k]);
+      if (a === '-e' || a === '--regexp') skip.add(++k);
+      else if (GREP_VALUE.has(a)) k++;
+      else if (!pattern && !/^-/.test(a)) {
+        skip.add(k);
+        pattern = true;
+      }
+    }
+    return { skip };
+  }
+  if (prog === 'select-string' || prog === 'sls') {
+    const named = args.findIndex((w) => /^-pattern$/i.test(alt(w)));
+    if (named >= 0) skip.add(named + 1);
+    else {
+      const k = args.findIndex((w) => !/^-/.test(alt(w)));
+      if (k >= 0) skip.add(k);
+    }
+    return { skip };
+  }
+  if (prog === 'sed' || prog === 'gsed') {
+    if (args.some((w) => /^(-f|--file)(=|$)/.test(alt(w)))) return null;
+    const scripts = [];
+    for (let k = 0; k < args.length; k++) {
+      const a = alt(args[k]);
+      if (a === '-e' || a === '--expression') {
+        skip.add(k + 1);
+        scripts.push(alt(args[++k]));
+      } else if (/^--expression=/.test(a)) scripts.push(a.slice(a.indexOf('=') + 1));
+    }
+    if (!scripts.length) {
+      const k = args.findIndex((w) => !/^-/.test(alt(w)));
+      if (k >= 0) {
+        skip.add(k);
+        scripts.push(alt(args[k]));
+      }
+    }
+    return scripts.every(SED_SAFE) ? { skip } : null;
+  }
+  if (/^(awk|gawk|mawk|nawk)$/.test(prog)) {
+    if (args.some((w) => /^(-f|--file)(=|$)/.test(alt(w)))) return null;
+    for (let k = 0; k < args.length; k++) {
+      const a = alt(args[k]);
+      if (/^(-F|-v|--assign|--field-separator)$/.test(a)) {
+        skip.add(++k);
+        continue;
+      }
+      if (/^-/.test(a)) continue;
+      skip.add(k);
+      return AWK_UNSAFE.test(a) ? null : { skip };
+    }
+    return { skip };
+  }
+  return { skip };
+}
+
+// is every place this command reads inside roots (the session's work folder, its scratch folder)? See above
+export function readsInsideOnly(details, roots) {
+  const op = details && details.op;
+  if (!op || op.kind !== 'command') return false;
+  const base = (Array.isArray(roots) ? roots : [roots]).filter(Boolean).map((r) => path.resolve(String(r)));
+  if (!base.length) return false;
+  const inside = (abs) => base.some((r) => {
+    const rel = path.relative(r, abs);
+    return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+  });
+  let p;
+  try {
+    p = op.parsed || parseCommand(String(op.command || ''), op.dialect || 'both', op.cwd || null);
+  } catch {
+    return false;
+  }
+  if (!p || !Array.isArray(p.units) || !p.units.length) return false;
+  if (op.cwd && !inside(path.resolve(String(op.cwd)))) return false;
+  const placeOk = (word, cwd) => {
+    const s = String(word == null ? '' : word);
+    if (!s || s === '-') return true;
+    if (s.includes('\u0000') || /\$/.test(s) || /%[^%\s]+%/.test(s)) return false;
+    const abs = placeWord(s, cwd);
+    return !!abs && inside(abs);
+  };
+  for (const u of p.units) {
+    const cwd = u.cwd || op.cwd || null;
+    if (!cwd || !inside(path.resolve(String(cwd)))) return false;
+    const np = notPlaces(u);
+    if (!np) return false;
+    const args = u.args || [];
+    for (let k = 0; k < args.length; k++) {
+      if (np.skip.has(k)) continue;
+      for (const raw of new Set([args[k].text, args[k].alt].filter((x) => typeof x === 'string'))) {
+        // an option: its value when it carries one (--file=x, -Path:x); a flag alone is no place
+        const opt = /^--?[\w-]+[=:](.+)$/s.exec(raw);
+        if (/^-/.test(raw) && !opt) continue;
+        if (!placeOk(opt ? opt[1] : raw, cwd)) return false;
+      }
+    }
+    for (const r of u.redirects || []) {
+      const w = r && r.word ? r.word.alt : '';
+      if (NULL_TARGET.test(String(w))) continue;
+      if (!placeOk(w, cwd)) return false;
+    }
+  }
+  return true;
+}
+// the places a READ-mode command may read: the session's work folder (or folders) and its scratch folder; the
+// command's own folder only when no session is known
+function readRootsOf(scope, details) {
+  const op = (details && details.op) || {};
+  let ws = null;
+  try {
+    ws = workspaceOf(scope, op);
+  } catch {
+    ws = null;
+  }
+  const list = (Array.isArray(ws) ? ws : [ws]).filter(Boolean);
+  if (!list.length && op.cwd) list.push(op.cwd);
+  const scratch = op.vars && op.vars.CRUNCH_SCRATCH;
+  return [...list, ...(scratch ? [scratch] : [])];
+}
+
 // a command that changes no file, wherever it reads (cat, ls, grep … with no redirect into a file): the outcome guard
 // opens no window for it and looks at nothing (server/outcome.js). Unlike readsOnlyCommand, a command that names the
 // data folder or a place outside the work folder counts too: reading there changes nothing (whether it may read there
@@ -667,11 +831,14 @@ export function requestApproval({ id, tool, emit, signal, details = {}, scope = 
   if (!entries) noAlways = true; // a command whose heads are unknown: asked every time
   const key = scope ? `${scope}:${id}` : String(id);
   const eff = narrow(mode, cap);
+  // READ: whether a command that only reads stays inside the work folder and its scratch folder (readsInsideOnly)
+  if (eff === 'read' && COMMAND_TOOLS.has(tool) && details.readsOnly) details = { ...details, readsInside: readsInsideOnly(details, readRootsOf(scope, details)) };
   const pub = publicOf(details);
   const byMode = decideByMode(eff, tool, { ...details, watched });
   if (byMode) {
     const editCmd = byMode === 'allow' && eff === 'edit' && COMMAND_TOOLS.has(tool);
-    emit({ type: 'approval.auto', id: key, tool, reason: autoReason || (editCmd && details.readsOnly ? 'mode:edit:read' : editCmd && watched ? 'mode:edit:watched' : `mode:${eff}`), mode: eff, decision: byMode, ...pub });
+    const readCmd = byMode === 'allow' && eff === 'read';
+    emit({ type: 'approval.auto', id: key, tool, reason: autoReason || (readCmd ? 'mode:read:read' : editCmd && details.readsOnly ? 'mode:edit:read' : editCmd && watched ? 'mode:edit:watched' : `mode:${eff}`), mode: eff, decision: byMode, ...pub });
     return Promise.resolve(byMode);
   }
   const trusted = always.get(scope);

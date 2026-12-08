@@ -22,6 +22,8 @@
 // ("steered: none" when none came).
 // "[compact]": a compaction before the usual turn (thread/tokenUsage/updated 210 000 of 258 400, a contextCompaction
 // item, thread/compacted).
+// "[spawn-tree]" / "[spawn-tree-stuck]": a command tree for the STOP test (scripts/harness-abort-test.mjs; see below).
+// "[sandbox-test]": a test run with or without the sandbox words (scripts/codex-sandbox-test.mjs; see runTurn).
 // "[ask-user]": request_user_input (item/tool/requestUserInput), only with -c features.default_mode_request_user_input=true
 // and initialize's experimentalApi, as Codex 0.172 does; the answer echoes what came back (a secret one as its length).
 // A Swarm agent (CRUNCH_SWARM_AGENT set, -c mcp_servers.crunch.url=…): the board is the MCP server "crunch", reached
@@ -38,9 +40,17 @@ import readline from 'node:readline';
 import fsMod from 'node:fs';
 import pathMod from 'node:path';
 import { mcpClient, boardOf, taskId } from './fake-mcp-client.mjs';
+import { startTree } from './fake-tree.mjs';
 
 const argv = process.argv.slice(2);
 let extraRoots = []; // skills/extraRoots/set
+// "[spawn-tree]" in the prompt (scripts/harness-abort-test.mjs): a child that starts a grandchild (fake-tree.mjs),
+// and the turn waits for turn/interrupt, which ends only the child (the grandchild keeps running).
+// "[spawn-tree-stuck]": turn/interrupt gets no answer (it only starts one more tree: tree-pids-late.json) and stdin
+// closing does not end the process (only a kill does)
+let tree = null;
+let treeStuck = false;
+let lateTree = null;
 // the skills (folders with a SKILL.md) in one skills folder, as skills/list lists them
 const skillsIn = (dir, scope) => {
   let names = [];
@@ -203,6 +213,40 @@ async function runTurn(params, thread, turnId) {
   // a skill called by name: Codex's own skill input ({ type: 'skill', name, path }); the answer names it (skill=)
   const skillIn = (params.input || []).find((i) => i.type === 'skill') || null;
   notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+  if (text.includes('[spawn-tree')) {
+    treeStuck = text.includes('[spawn-tree-stuck]');
+    tree = startTree();
+    return; // the turn waits for turn/interrupt
+  }
+  // "[sandbox-test]" (scripts/codex-sandbox-test.mjs): a test run, as the model did it in the Swarm runs of 2026-12-07
+  // with and without the sandbox words in its developer instructions (server/harness/codex.js sandboxWords). With
+  // them: it asks for escalation on the first try. Without them: `npm test` runs in the read-only sandbox first and
+  // fails there (exit 1, no output, as on Windows), and it asks only after that. The command runs only when the
+  // approval says accept. The answer: words, first=escalated|sandbox-failed, decision, ran, sandbox (thread/start),
+  // policy (turn/start)
+  if (text.includes('[sandbox-test]')) {
+    const words = (thread.instructions || '').includes('Ask for escalated permissions for such a command on the first try');
+    const command = 'npm test';
+    const cmdItem = (id, extra) => ({ type: 'commandExecution', id, command, cwd: process.cwd(), ...extra });
+    let first = 'escalated';
+    if (!words) {
+      first = 'sandbox-failed';
+      notify('item/started', { threadId, turnId, item: cmdItem('sb-1', { status: 'inProgress' }) });
+      notify('item/completed', { threadId, turnId, item: cmdItem('sb-1', { status: 'failed', exitCode: 1, aggregatedOutput: '' }) });
+    }
+    notify('item/started', { threadId, turnId, item: cmdItem('sb-2', { status: 'inProgress' }) });
+    const r = await ask('item/commandExecution/requestApproval', { threadId, turnId, itemId: 'sb-2', command, cwd: process.cwd(), reason: 'Run the tests outside the read-only sandbox', availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'] });
+    if (current && current.interrupted) return;
+    const ran = !!r && (r.decision === 'accept' || r.decision === 'acceptForSession');
+    notify('item/completed', { threadId, turnId, item: cmdItem('sb-2', ran ? { status: 'completed', exitCode: 0, aggregatedOutput: 'tests: 3 passed' } : { status: 'declined' }) });
+    const answer = `sandbox-test | words=${words ? 'yes' : 'no'} | rules=${(thread.instructions || '').includes('ADHD readers') ? 'yes' : 'no'} | first=${first} | decision=${r && r.decision} | ran=${ran ? 'yes' : 'no'} | sandbox=${thread.sandbox || 'none'} | policy=${(params.sandboxPolicy && params.sandboxPolicy.type) || 'none'}`;
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'sb-answer', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'sb-answer', delta: answer });
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'sb-answer', text: answer } });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+    return;
+  }
   if (process.env.CRUNCH_SWARM_AGENT && argOf('mcp_servers.crunch.url')) return swarmTurn(params, thread, turnId, text);
   // Capture the received prompt in a test workspace; the answer itself does not echo it.
   if ((params.input || []).some((i) => i.type === 'text' && i.text === '[handoff-write]')) {
@@ -525,7 +569,7 @@ rl.on('line', (line) => {
   }
   if (method === 'thread/start') {
     const tid = `thr_${Math.random().toString(36).slice(2, 8)}`;
-    threads.set(tid, { instructions: params.developerInstructions || '', model: params.model, resumed: false });
+    threads.set(tid, { instructions: params.developerInstructions || '', model: params.model, resumed: false, sandbox: params.sandbox || null });
     return out({ id, result: { thread: { id: tid }, model: params.model || 'fake-codex', cwd: params.cwd, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' } } });
   }
   if (method === 'thread/resume') {
@@ -553,6 +597,11 @@ rl.on('line', (line) => {
     return;
   }
   if (method === 'turn/interrupt') {
+    if (treeStuck) {
+      if (!lateTree) lateTree = startTree(undefined, 'tree-pids-late.json');
+      return;
+    }
+    if (tree) tree.dropChild();
     if (current) {
       current.interrupted = true;
       out({ id, result: {} });
@@ -563,4 +612,6 @@ rl.on('line', (line) => {
   }
   out({ id, error: { code: -32601, message: `unknown method ${method}` } });
 });
-rl.on('close', () => process.exit(0));
+rl.on('close', () => {
+  if (!treeStuck) process.exit(0);
+});

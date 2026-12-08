@@ -6,10 +6,13 @@ import { KEY_FILES } from '../keyfiles.js';
 
 const TOKEN_KEY = /^CRUNCH_.*_TOKEN$/i;
 
-export function buildPolicy({ workspace, scratch = null, roots = [], writeFence = null, allowKeys = false } = {}) {
+// readOnly: the session is in READ (server/approvals.js lets only commands that read inside its folders through): the
+// binary gets an empty write fence, which refuses every write and removal (shell/crates/crunch-sh/src/policy.rs
+// is_within_write_fence: Some([]) → false), so a command misjudged as reading still writes nothing
+export function buildPolicy({ workspace, scratch = null, roots = [], writeFence = null, allowKeys = false, readOnly = false } = {}) {
   const ws = path.resolve(String(workspace || '.'));
   const extraRoots = [...new Set([scratch, ...(Array.isArray(roots) ? roots : [])].filter(Boolean).map((p) => path.resolve(String(p))))];
-  const fence = Array.isArray(writeFence) && writeFence.length ? writeFence.map((p) => path.resolve(String(p))) : null;
+  const fence = readOnly ? [] : Array.isArray(writeFence) && writeFence.length ? writeFence.map((p) => path.resolve(String(p))) : null;
   return {
     workspace: ws,
     extra_roots: extraRoots,
@@ -17,7 +20,7 @@ export function buildPolicy({ workspace, scratch = null, roots = [], writeFence 
     off_limits_except: OFF_LIMITS_EXCEPT.map((p) => path.resolve(String(p))),
     key_files: KEY_FILES.slice(),
     write_fence: fence,
-    allow_keys: !!allowKeys,
+    allow_keys: readOnly ? false : !!allowKeys,
   };
 }
 

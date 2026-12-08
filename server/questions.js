@@ -8,6 +8,10 @@
 //                experimentalApi)
 //   our loop     the tool ask_user (server/agent.js), answered as text
 //   the mock     "[ask]" in the prompt (server/mock.js)
+//   ACP elicitation  Antigravity's ask_question: its ACP server sends the client elicitation/create { sessionId,
+//                toolCallId, message, requestedSchema: { type: 'object', properties: { <name>: … }, required } } when
+//                the client said clientCapabilities.elicitation.form (server/harness/acp.js); the answer is { action:
+//                'accept' | 'decline' | 'cancel', content: { <name>: value } } (elicitationQuestions, elicitationResult)
 // Grok Build's _x.ai/ask_user_question comes later (its answer's shape is checked first); Gemini CLI has no such
 // tool over ACP.
 //
@@ -57,19 +61,22 @@ export function cleanQuestions(raw, from) {
     const options = opts.filter((o) => !labels.has(o.label) && labels.add(o.label)).slice(0, LIMITS.options);
     let kind = q.kind === 'text' || q.kind === 'number' ? q.kind : 'choice';
     if (kind === 'choice' && options.length < 2) kind = 'text'; // nothing to pick from: a box to write in
-    let id = from === 'codex' && typeof q.id === 'string' && ID_OK.test(q.id) ? q.id : `q${i + 1}`;
+    // (Codex and an ACP elicitation want the answer under the question's own id: its key)
+    const byId = from === 'codex' || from === 'elicitation';
+    let id = byId && typeof q.id === 'string' && ID_OK.test(q.id) ? q.id : `q${i + 1}`;
     while (seen.has(id)) id = `${id}_`;
     seen.add(id);
     const out = {
       id,
-      key: from === 'codex' ? (typeof q.id === 'string' && q.id ? q.id : id) : q.question,
+      key: byId ? (typeof q.id === 'string' && q.id ? q.id : id) : q.question,
       header: cut(q.header, LIMITS.header).trim(),
       question: cut(q.question, LIMITS.question).trim(),
       kind,
       options: kind === 'choice' ? options : [],
       multi: kind === 'choice' && (q.multiSelect === true || q.multi === true),
-      // Claude Code and our loop always give the "other" box; Codex says so per question
-      other: from === 'codex' ? q.isOther === true || kind !== 'choice' : true,
+      // Claude Code and our loop always give the "other" box; Codex says so per question; an elicitation's choice takes
+      // only its listed values
+      other: from === 'codex' || from === 'elicitation' ? q.isOther === true || kind !== 'choice' : true,
       secret: from === 'codex' && q.isSecret === true,
     };
     if (kind === 'number') {
@@ -177,6 +184,91 @@ export function codexAnswers(questions, answer) {
     }
   } else if (answer && answer.how === 'chat' && questions.length) out[questions[0].key] = { answers: [answer.text] };
   return { answers: out };
+}
+
+// ── an ACP elicitation (elicitation/create: Antigravity's ask_question) ──
+// params.requestedSchema.properties, in their order, become the questions (at most LIMITS.questions):
+//   a choice   type string with oneOf [{ const, title }] or enum (+ enumNames); type array with items.anyOf / items.enum
+//              (several may be picked; minItems / maxItems kept for the check); type boolean (Yes / No)
+//   a number   type number / integer (minimum, maximum)
+//   a text     type string with no choices
+// A choice with more than LIMITS.options values is a text box that lists them (the typed text is matched to one).
+// The question's words: its description, else its title; its title is the header when both are there.
+// → { title, questions, kinds: Map(key → { type, values: Map(label → value), list?: [values] }) } or null
+export function elicitationQuestions(params) {
+  const p = params && typeof params === 'object' ? params : {};
+  const schema = p.requestedSchema && typeof p.requestedSchema === 'object' ? p.requestedSchema : p.schema && typeof p.schema === 'object' ? p.schema : null;
+  const props = schema && schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties) ? schema.properties : null;
+  if (!props) return null;
+  const raw = [];
+  const kinds = new Map();
+  const choicesOf = (prop) => {
+    if (Array.isArray(prop.oneOf)) return prop.oneOf.filter((o) => o && o.const != null).map((o) => ({ value: o.const, label: String(o.title || o.const) }));
+    if (Array.isArray(prop.enum)) return prop.enum.map((v, i) => ({ value: v, label: String((Array.isArray(prop.enumNames) && prop.enumNames[i]) || v) }));
+    return null;
+  };
+  for (const [name, prop] of Object.entries(props)) {
+    if (!prop || typeof prop !== 'object' || raw.length >= LIMITS.questions) continue;
+    const words = String(prop.description || prop.title || name).trim();
+    const header = prop.description && prop.title ? String(prop.title) : '';
+    let choices = null;
+    let multi = false;
+    if (prop.type === 'array') {
+      choices = choicesOf({ ...(prop.items || {}), oneOf: prop.items && prop.items.anyOf });
+      multi = true;
+    } else if (prop.type === 'boolean') choices = [{ value: true, label: 'Yes' }, { value: false, label: 'No' }];
+    else choices = choicesOf(prop);
+    const values = new Map((choices || []).map((c) => [c.label, c.value]));
+    if (choices && choices.length >= 2 && choices.length <= LIMITS.options) {
+      raw.push({ id: name, question: words, header, options: choices.map((c) => ({ label: c.label })), multiSelect: multi });
+      kinds.set(name, { type: prop.type === 'array' ? 'array' : prop.type === 'boolean' ? 'boolean' : 'choice', values });
+    } else if (choices && choices.length > LIMITS.options) {
+      raw.push({ id: name, question: words, header, kind: 'text', description: `One of: ${choices.map((c) => c.label).join(', ')}${multi ? ' (several: separate them with commas)' : ''}`.slice(0, LIMITS.description) });
+      kinds.set(name, { type: multi ? 'array' : 'choice', values, list: choices });
+    } else if (prop.type === 'number' || prop.type === 'integer') {
+      raw.push({ id: name, question: words, header, kind: 'number', ...(num(prop.minimum) !== undefined ? { min: prop.minimum } : {}), ...(num(prop.maximum) !== undefined ? { max: prop.maximum } : {}), ...(prop.type === 'integer' ? { step: 1 } : {}) });
+      kinds.set(name, { type: prop.type, values });
+    } else {
+      raw.push({ id: name, question: words, header, kind: 'text' });
+      kinds.set(name, { type: 'string', values });
+    }
+  }
+  const cleaned = cleanQuestions({ title: typeof p.message === 'string' ? p.message : '', questions: raw }, 'elicitation');
+  return cleaned ? { ...cleaned, kinds } : null;
+}
+
+// the card's answer → elicitation/create's result. accept: each answered question's value under its name; a text
+// typed for a long list is matched to a value (title or value, case does not count; unmatched: the text as it is).
+// chat (the user wrote in the input box): the first text question takes it, else decline (server/harness/acp.js then
+// tells the running turn the words, when the agent takes words mid-turn). skipped: decline. aborted: cancel
+export function elicitationResult(asked, answer) {
+  if (!answer || answer.how === 'aborted') return { action: 'cancel' };
+  if (answer.how === 'skipped') return { action: 'decline' };
+  const { questions, kinds } = asked;
+  if (answer.how === 'chat') {
+    const textQ = questions.find((q) => q.kind === 'text' && !(kinds.get(q.key) || {}).list);
+    return textQ ? { action: 'accept', content: { [textQ.key]: answer.text } } : { action: 'decline' };
+  }
+  const content = {};
+  const match = (k, text) => {
+    const t = String(text).trim().toLowerCase();
+    const hit = (k.list || []).find((c) => c.label.toLowerCase() === t || String(c.value).toLowerCase() === t);
+    return hit ? hit.value : String(text).trim();
+  };
+  for (const q of questions) {
+    const a = answer.answers && answer.answers[q.id];
+    if (!a) continue;
+    const k = kinds.get(q.key) || { type: 'string', values: new Map() };
+    const picked = (a.picked || []).map((l) => (k.values.has(l) ? k.values.get(l) : l));
+    if (k.type === 'array') content[q.key] = k.list ? String(a.text || '').split(',').map((s) => s.trim()).filter(Boolean).map((s) => match(k, s)) : picked;
+    else if (k.type === 'boolean') content[q.key] = picked[0] === true;
+    else if (k.type === 'number' || k.type === 'integer') {
+      const n = Number(a.text);
+      if (Number.isFinite(n)) content[q.key] = n;
+    } else if (k.type === 'choice') content[q.key] = k.list ? match(k, a.text || '') : picked[0];
+    else if (a.text) content[q.key] = a.text;
+  }
+  return { action: 'accept', content };
 }
 
 // our loop's ask_user: the tool result's text

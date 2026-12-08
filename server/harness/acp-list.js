@@ -28,6 +28,8 @@
 //             models for the 'auto' steps, used only when acp-agents.js BACKSTAGE_AUTO is true
 //   localCwd  true: with a network work folder (\\server\share, \\wsl.localhost\…) its process starts in a local
 //             folder (the session's scratch); session/new still gets the work folder (acp.js processCwd)
+//   ask       'elicitation': its own question tool reaches the client as elicitation/create when initialize says
+//             clientCapabilities.elicitation.form; Crunch Code shows it as a choice card (acp.js, server/questions.js)
 // The login is checked over ACP for every one: initialize, then session/list (an agent that is not signed in
 // answers -32000, "Authentication required"); nothing to sign in to = signed in.
 // Instructions while a turn runs (steer): only the ones whose `works` says so; the others wait for the next turn, as
@@ -72,6 +74,13 @@ export const ACP_AGENTS = [
     // read as "not signed in" in Crunch Code); started in a local folder, the same path as session/new's cwd opens.
     // So its process starts in the session's scratch folder then (acp.js processCwd)
     localCwd: true,
+    // ask_question (agy 1.5.26, read from the binary on 2026-12-08, no model call): its ACP server (acp/server
+    // buildQuestionElicitation, questionAnswersFromElicitation) sends the client elicitation/create { sessionId,
+    // toolCallId, requestedSchema } when the client's capabilities say elicitation.form (schema
+    // ClientElicitationCapabilities.SupportsForm, json "form"); else it logs "elicitation/create rejected … asking in
+    // chat instead" or ends the step: the "Tool execution was canceled" GameMaster saw. The answer is { action,
+    // content } (CreateElicitationResult). Not tried with a real call yet
+    ask: 'elicitation',
     checked: '1.5.23',
     works: ['steer', 'equip', 'compact'],
     // its "-low" models (thought level low) for the 'auto' steps, if BACKSTAGE_AUTO is ever turned on
