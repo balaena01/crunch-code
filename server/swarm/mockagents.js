@@ -48,6 +48,7 @@
 //              the folder), and finishes the task with what it saw in the summary
 import fs from 'node:fs';
 import path from 'node:path';
+import { isCrunchShAvailable } from '../sh/client.js';
 
 const STEP = () => (Number(process.env.CRUNCH_MOCK_SPEED) ? 20 : 120);
 const STORIES = ['mail', 'wake', 'reclaim', 'you', 'chatter', 'slow', 'limit', 'empty', 'cmd', 'agentsmd', 'bgkeep', 'sp'];
@@ -537,7 +538,8 @@ const PLAYS = {
       N.status = (await c.cmd('git status')).ok;
       N.commit = (await c.cmd('git commit -m x')).output;
       N.other = (await c.cmd(`${WIN ? 'dir' : 'ls'} "${sw.place.roots.get('C').wt}"`)).output;
-      N.port = String((await c.cmd(WIN ? 'echo %PORT% %CRUNCH_SWARM_PORTS%' : 'echo $PORT $CRUNCH_SWARM_PORTS')).output || '');
+      const posix = !WIN || ((sw.host && sw.host.settings ? sw.host.settings.crunchSh !== false : true) && isCrunchShAvailable());
+      N.port = String((await c.cmd(posix ? 'echo $PORT $CRUNCH_SWARM_PORTS' : 'echo %PORT% %CRUNCH_SWARM_PORTS%')).output || '');
       await c.write('cmd.md', `port: ${N.port.split('\n')[0].trim()}\n`);
       N.stray = (await c.cmd('echo hi> stray.txt')).output;
       // a file staged that no task holds (as if a harness slipped it in): the commit takes only the held paths

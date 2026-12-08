@@ -520,7 +520,10 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
   if (mcp) args.push('--mcp-config', mcp.file);
   const asEquip = (name) => {
     const m = /^mcp__(.+?)__(.+)$/.exec(String(name || ''));
-    return m && mcp && mcp.ids.includes(m[1]) ? equipKit.resolve(`${m[1]}/${m[2]}`) : null;
+    if (!m || !mcp) return null;
+    const srv = m[1];
+    if (!mcp.ids.includes(srv) && !(srv === 'crunch_sh' && mcp.ids.includes('crunch-sh'))) return null;
+    return equipKit.resolve(`${srv}/${m[2]}`);
   };
   // the prohibitions alone (approvals.js checkProhibited), when the session gives it: the hook is registered then
   const hookCheck = approve && typeof approve.check === 'function' ? approve.check : null;
@@ -1008,6 +1011,14 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                 break;
               }
               const eq = asEquip(req.tool_name);
+              // Self-guarded built-in MCP servers (crunch-sh): POST /api/sh/mcp runs approval, prohibitions,
+              // and outcome guard once, so pass through here without a second BOSS encounter.
+              if (eq && eq.selfGuarded) {
+                if (signal) signal.removeEventListener('abort', onTurnAbort);
+                asking.delete(msg.request_id);
+                send({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { behavior: 'allow', updatedInput: input, toolUseID: req.tool_use_id } } });
+                break;
+              }
               const { tool, details } = eq
                 ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
                 : await approvalFor(req.tool_name, input, workspace, extra);

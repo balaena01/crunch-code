@@ -271,6 +271,50 @@ async function runTurn(params, thread, turnId) {
   // request_user_input (Codex 0.172): offered in Default mode only with the feature default_mode_request_user_input, and
   // sent only to a client that initialized with experimentalApi; without both the model is told it is unavailable.
   // Two questions: one with options and "other", one secret (its answer is echoed only as its length)
+  if (text.includes('[crunch-sh]')) {
+    const rawUrl = argOf('mcp_servers.crunch_sh.url');
+    const rawTokVar = argOf('mcp_servers.crunch_sh.bearer_token_env_var');
+    const hideTok = argOf('shell_environment_policy.set.CRUNCH_SH_TOKEN') === '""';
+    const answerOut = (ans) => {
+      notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
+      notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: ans });
+      notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: ans } });
+      notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+      current = null;
+    };
+    if (!rawUrl) {
+      answerOut('crunch-sh | present=no');
+      return;
+    }
+    const url = JSON.parse(rawUrl);
+    const tokenVar = rawTokVar ? JSON.parse(rawTokVar) : '';
+    const token = tokenVar ? process.env[tokenVar] || '' : '';
+    const client = mcpClient({ url, token });
+    const init = await client.init();
+    const cmdM = /\[crunch-sh:cmd=([^\]]+)\]/.exec(text);
+    let cliOk = true;
+    let callRes = { text: '', isError: false };
+    if (cmdM) {
+      const cmd = cmdM[1];
+      notify('item/started', { threadId, turnId, item: { type: 'mcpToolCall', id: 'sh1', server: 'crunch_sh', tool: 'run', arguments: { cmd }, status: 'inProgress' } });
+      const e = await ask('mcpServer/elicitation/request', {
+        threadId,
+        turnId,
+        serverName: 'crunch_sh',
+        mode: 'form',
+        _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'run', tool_params: { cmd } },
+        message: 'Allow crunch_sh to run?',
+        requestedSchema: { type: 'object', properties: {} },
+      });
+      if (current && current.interrupted) return;
+      cliOk = !!(e && e.action === 'accept');
+      if (cliOk) callRes = await client.call('run', { cmd });
+      notify('item/completed', { threadId, turnId, item: { type: 'mcpToolCall', id: 'sh1', server: 'crunch_sh', tool: 'run', status: cliOk ? 'completed' : 'failed', result: cliOk ? { content: [{ type: 'text', text: callRes.text }], isError: callRes.isError } : null } });
+    }
+    const tokPart = text.includes('[crunch-sh:token]') ? ` | token=${token}` : '';
+    answerOut(`crunch-sh | present=yes | tools=${(init.tools || []).length} | token_env=${tokenVar} | hide_token=${hideTok ? 'yes' : 'no'} | cli_ok=${cliOk ? 'yes' : 'no'} | isError=${callRes.isError ? 'yes' : 'no'}${tokPart} | text=${String(callRes.text || '').replace(/\s+/g, ' ').slice(0, 400)}`);
+    return;
+  }
   if (text.includes('[ask-user]')) {
     const flag = argOf('features.default_mode_request_user_input') === 'true';
     let said = 'request_user_input is unavailable in Default mode';

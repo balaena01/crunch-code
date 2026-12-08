@@ -190,6 +190,35 @@ async function prompt(params, loaded) {
   const blocks = params.prompt || [];
   const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
   const images = blocks.filter((b) => b.type === 'image').length;
+  if (text.includes('[crunch-sh]')) {
+    const s = mcpGiven.find((x) => x.name === 'crunch-sh');
+    if (!s) {
+      update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'crunch-sh | present=no' } });
+      return { stopReason: 'end_turn' };
+    }
+    const auth = (s.headers || []).find((h) => /^authorization$/i.test(h.name));
+    const token = String(auth ? auth.value : '').replace(/^Bearer\s+/i, '');
+    const client = mcpClient({ url: s.url, token });
+    const init = await client.init();
+    const cmdM = /\[crunch-sh:cmd=([^\]]+)\]/.exec(text);
+    let cliOk = true;
+    let callRes = { text: '', isError: false };
+    if (cmdM) {
+      const cmd = cmdM[1];
+      const options = [{ optionId: 'always-allow', name: 'always allow', kind: 'allow_always' }, { optionId: 'allow-once', name: 'allow once', kind: 'allow_once' }, { optionId: 'reject-once', name: 'reject once', kind: 'reject_once' }];
+      const id = 'call_sh1';
+      const name = 'crunch-sh__run';
+      update(sid, { sessionUpdate: 'tool_call', toolCallId: id, title: 'use_tool', kind: 'other', status: 'pending', rawInput: { tool_name: name, tool_input: { cmd } } });
+      const r = await ask('session/request_permission', { sessionId: sid, toolCall: { toolCallId: id, kind: 'other', title: name, rawInput: { variant: 'UseTool', tool_name: name, tool_input: { cmd } } }, options });
+      cliOk = !!(r && r.outcome && r.outcome.outcome === 'selected' && ['allow-once', 'always-allow'].includes(r.outcome.optionId));
+      if (cliOk) callRes = await client.call('run', { cmd });
+      update(sid, { sessionUpdate: 'tool_call_update', toolCallId: id, title: name, status: cliOk && !callRes.isError ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: callRes.text } }] });
+    }
+    const tokPart = text.includes('[crunch-sh:token]') ? ` | token=${token}` : '';
+    const answer = `crunch-sh | present=yes | tools=${(init.tools || []).length} | cli_ok=${cliOk ? 'yes' : 'no'} | isError=${callRes.isError ? 'yes' : 'no'}${tokPart} | text=${String(callRes.text || '').replace(/\s+/g, ' ').slice(0, 400)}`;
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } });
+    return { stopReason: cancelled ? 'cancelled' : 'end_turn' };
+  }
   if (process.env.CRUNCH_SWARM_AGENT && mcpGiven.some((x) => x.name === 'crunch')) return swarmPrompt(sid, text, loaded);
   // a trial agent asked for a picture (the character studio's words): Antigravity 1.5.24's way. An "Image Generator"
   // subagent (invoke_subagent, no permission asked) makes an opaque picture in <CRUNCH_ANTIGRAVITY_BRAIN>/<session id>/

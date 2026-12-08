@@ -5,6 +5,9 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import { DATA_DIR } from './settings.js';
+import { isCrunchShAvailable, getSharedShClient } from './sh/client.js';
+import { buildPolicy, buildCommandEnv } from './sh/policy.js';
+import { formatRunOutput } from './sh/gate.js';
 import { keyShapeIn, holdsKeysIn, globReachesKeysIn, KEY_NAMES } from './keyfiles.js';
 import { READ_ONLY } from './write-cmds.js';
 import { parseCommand, placeWord } from './prohibit-match.js';
@@ -1655,10 +1658,41 @@ async function editFile(workspace, args, signal, ctx = {}) {
 }
 
 // ctx.env: more variables for the command (a Swarm agent's PORT and CRUNCH_SWARM_PORTS)
-function runCommand(workspace, args, signal, ctx = {}) {
+async function runCommand(workspace, args, signal, ctx = {}) {
   const command = String(args.command || '').trim();
   if (!command) throw new Error('empty command');
   const timeout = Math.max(1000, Math.min(300000, Number(args.timeout_ms) || 60000));
+  if (ctx.crunchSh !== false && isCrunchShAvailable()) {
+    try {
+      const client = ctx.sh || getSharedShClient();
+      const scratch = ctx.scratch || (ctx.env && ctx.env.CRUNCH_SCRATCH) || null;
+      const env = buildCommandEnv({ scratch, extraEnv: ctx.env });
+      const policy = buildPolicy({
+        workspace,
+        scratch,
+        roots: ctx.roots || [],
+        writeFence: ctx.writeFence || null,
+        allowKeys: !!(ctx.access && ctx.access.keys),
+      });
+      const res = await client.run(
+        {
+          cmd: command,
+          cwd: path.resolve(workspace),
+          env,
+          policy,
+          timeout_ms: timeout,
+          ...(scratch ? { spill_dir: path.resolve(String(scratch)) } : {}),
+        },
+        { signal },
+      );
+      return formatRunOutput(res, timeout, '', !!(signal && signal.aborted));
+    } catch (err) {
+      if ((signal && signal.aborted) || (err && err.code === 'ABORT_ERR')) {
+        return { ok: false, output: '(no output)\n… aborted\n[exit 130]', summary: 'aborted' };
+      }
+      // Binary missing or crashed to start: fall back to legacy shell below.
+    }
+  }
   // UTF-8 console on Windows so Japanese output doesn't turn into mojibake
   const line = process.platform === 'win32' ? `chcp 65001>nul & ${command}` : command;
   return new Promise((resolve) => {
@@ -1777,7 +1811,7 @@ export async function executeTool(name, rawArgs, workspace, signal, opts = {}) {
   }
   try {
     const full = typeof opts.full === 'function' ? !!opts.full() : !!opts.full;
-    const r = await impl(workspace, args, signal, { roots: opts.roots || [], access: { full, keys: !!opts.keys }, ...(opts.env ? { env: opts.env } : {}) });
+    const r = await impl(workspace, args, signal, { roots: opts.roots || [], access: { full, keys: !!opts.keys }, ...(opts.crunchSh === false ? { crunchSh: false } : {}), ...(opts.env ? { env: opts.env } : {}) });
     return { ok: true, ...r };
   } catch (err) {
     return { ok: false, output: `error: ${err.message}`, summary: err.message.slice(0, 80) };

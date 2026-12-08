@@ -114,6 +114,14 @@ export function systemPrompt({ workspace, replyLang, permission = 'ask', scratch
 
 // The scratch folder, for our own loop (in the system prompt) and for an external harness (appended to its
 // own prompt with scratchRules)
+export function crunchShRules() {
+  return [
+    '# Dedicated shell (crunch-sh MCP)',
+    '- Prefer the `crunch-sh` MCP tools (`run`, `run_batch`, `session`) for running POSIX commands, fast workspace search (`rg`, `fd`, `cat`, `slice`), parallel read/check batches (`run_batch`), and background dev servers (`session`).',
+    '- Your built-in shell tools remain available if needed. Crunch Code checks prohibitions, approvals, and modified files inside `crunch-sh` automatically.',
+  ];
+}
+
 function scratchLines(scratch) {
   return [
     `- Scratch folder: ${scratch}`,

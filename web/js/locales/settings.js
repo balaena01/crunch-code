@@ -420,6 +420,14 @@ export default {
     'opt.data.usageAuto': 'USAGE を30分ごとに記録',
     'opt.data.usageAutoHelp': 'ON: ページを閉じていても、サーバーが30分ごとに使用量を読んで残します。OFF: ページを開いている間だけ記録します',
     'opt.data.usageAutoNote': 'Claude Code は <code>claude -p /usage</code> を30分に1回動かします（モデルは動きません）。Codex には app-server で、Grok Build には <code>_x.ai/billing</code> で、30分に1回聞きます。API の提供元（Ollama Cloud・DeepSeek・OpenRouter）には、残高の API を30分に1回呼びます。記録は直近7日のグラフと、使い切る時刻の予測に使います。',
+    'opt.data.crunchSh': '専用シェル（crunch-sh）を使う',
+    'opt.data.crunchShHelp': 'ON: 内蔵シェル（crunch-sh）と HTTP MCP を使います。OFF: 従来のシェルだけで動かします',
+    'opt.data.crunchShNote': 'ON のとき、外部 CLI には HTTP MCP（<code>run</code>・<code>run_batch</code>・<code>session</code>）を渡し、自前 API ループでは <code>run_command</code> と <code>run_batch</code> を <code>crunch-sh</code> で動かします。各 CLI 標準のシェルはそのまま残ります。環境変数 <code>CRUNCH_SH=off</code> で強制的に OFF にできます。',
+    'opt.data.crunchShStateLocal': '状態: 手元ビルドを使用中',
+    'opt.data.crunchShStateRelease': '状態: 取得済みバイナリを使用中（{tag}）',
+    'opt.data.crunchShStateEnv': '状態: 環境変数 CRUNCH_SH のバイナリを使用中',
+    'opt.data.crunchShStateDisabled': '状態: 環境変数 CRUNCH_SH=off で無効',
+    'opt.data.crunchShStateMissing': '状態: バイナリ未導入（従来のシェルで動作）',
 
     // DATA → STORAGE (server/storage.js)
     'opt.storage.title': 'STORAGE · 作業場所と空き',
@@ -956,6 +964,14 @@ export default {
     'opt.data.usageAuto': 'Record USAGE every 30 minutes',
     'opt.data.usageAutoHelp': 'ON: the server reads usage every 30 minutes and keeps it, even with no page open. OFF: recorded only while a page is open',
     'opt.data.usageAutoNote': 'Claude Code runs <code>claude -p /usage</code> once every 30 minutes (no model runs). Codex is asked through its app-server, and Grok Build through <code>_x.ai/billing</code>, once every 30 minutes. API providers (Ollama Cloud, DeepSeek, OpenRouter) get one call to their balance API every 30 minutes. The record feeds the 7-day graph and the forecast of when a window is used up.',
+    'opt.data.crunchSh': 'Use dedicated shell (crunch-sh)',
+    'opt.data.crunchShHelp': 'ON: use the built-in crunch-sh shell and HTTP MCP. OFF: run with the standard shell only',
+    'opt.data.crunchShNote': 'When ON, external CLIs receive the HTTP MCP tools (<code>run</code>, <code>run_batch</code>, <code>session</code>) and the built-in API loop runs <code>run_command</code> and <code>run_batch</code> through <code>crunch-sh</code>. Each CLI\'s own shell stays available. Set <code>CRUNCH_SH=off</code> to force it OFF.',
+    'opt.data.crunchShStateLocal': 'Status: using local build',
+    'opt.data.crunchShStateRelease': 'Status: using downloaded binary ({tag})',
+    'opt.data.crunchShStateEnv': 'Status: using CRUNCH_SH binary path',
+    'opt.data.crunchShStateDisabled': 'Status: disabled by CRUNCH_SH=off',
+    'opt.data.crunchShStateMissing': 'Status: binary not installed (running with standard shell)',
 
     // DATA → STORAGE (server/storage.js)
     'opt.storage.title': 'STORAGE · work folders and free space',

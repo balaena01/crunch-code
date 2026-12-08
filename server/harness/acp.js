@@ -347,11 +347,13 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
   // the session's equipment, for an agent that takes MCP servers (cfg.mcp). cfg.mcpTool(update) names the MCP server
   // and tool behind a call (Grok: its use_tool's tool_name "<server>__<tool>"; Gemini: the permission request's
   // _meta["gemini-cli"].mcp); such a call is shown and asked as the equipment's own tool (the RELIC WARDEN)
-  const ax = cfg.mcp && equipKit ? equipKit.acpConfig() : null;
+  const ax = cfg.mcp && equipKit && !noTools ? equipKit.acpConfig() : null;
   const asEquip = (u) => {
     if (!ax || !u || !cfg.mcpTool) return null;
     const x = cfg.mcpTool(u, ax.ids);
-    return x && ax.ids.includes(x.server) ? equipKit.resolve(`${x.server}/${x.tool}`) : null;
+    if (!x) return null;
+    if (!ax.ids.includes(x.server) && !(x.server === 'crunch_sh' && ax.ids.includes('crunch-sh'))) return null;
+    return equipKit.resolve(`${x.server}/${x.tool}`);
   };
   // an MCP call's arguments: Grok's rawInput.tool_input, else rawInput without the agent's own words about the call
   // (Antigravity adds "toolSummary")
@@ -515,11 +517,17 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     let decision = 'deny';
     try {
       const eq = asEquip(u);
-      const input = equipArgs(u.rawInput);
-      const { tool, details } = eq
-        ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
-        : await describePermission(u, workspace, scratch);
-      decision = await approve({ id: tc.toolCallId || `perm-${msg.id}`, tool, emit, signal, details });
+      // Self-guarded built-in MCP servers (crunch-sh): POST /api/sh/mcp handles approval, prohibitions,
+      // and outcome guard once, so allow here without a second BOSS encounter.
+      if (eq && eq.selfGuarded) {
+        decision = 'allow';
+      } else {
+        const input = equipArgs(u.rawInput);
+        const { tool, details } = eq
+          ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
+          : await describePermission(u, workspace, scratch);
+        decision = await approve({ id: tc.toolCallId || `perm-${msg.id}`, tool, emit, signal, details });
+      }
     } catch {
       decision = 'deny';
     }

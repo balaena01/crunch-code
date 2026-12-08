@@ -1,0 +1,83 @@
+# Dedicated Rust shell (crunch-sh) release workflow.
+# Push a tag `sh-v<version>` to build and test crunch-sh on Linux (x64), Windows (x64), and macOS (arm64),
+# then publish all three binaries with SHA256SUMS, SOURCE, and THIRD_PARTY_LICENSES.txt as a GitHub Release
+# on this same repository (balaena01/crunch-code) with `--latest=false` using the built-in GITHUB_TOKEN.
+# After publishing, run `node scripts/sh-release.mjs pin <tag>` to update shell/release.json.
+name: sh-release
+on:
+  push:
+    tags: ['sh-v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Clippy
+        working-directory: shell
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        working-directory: shell
+        run: cargo test --locked --workspace
+      - name: Build release binary
+        working-directory: shell
+        run: cargo build --release --locked
+      - name: Stage platform binary
+        shell: bash
+        run: |
+          node -e "
+            const fs = require('fs');
+            const p = process.platform + '-' + process.arch;
+            const exe = process.platform === 'win32' ? '.exe' : '';
+            fs.mkdirSync('out', { recursive: true });
+            fs.copyFileSync('shell/target/release/crunch-sh' + exe, 'out/crunch-sh-' + p + exe);
+          "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crunch-sh-${{ matrix.os }}
+          path: out/*
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS, SOURCE, and license bundle
+        run: |
+          cp shell/THIRD_PARTY_LICENSES.txt dist/THIRD_PARTY_LICENSES.txt
+          cd dist && sha256sum crunch-sh-* > SHA256SUMS && cat SHA256SUMS && cd ..
+          node --input-type=module -e "import('./server/sh/release.js').then((m) => process.stdout.write(m.sourceHash() + '\n'))" > dist/SOURCE
+          cat dist/SOURCE
+      - name: Publish release (--latest=false, same repo)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --pattern SOURCE --dir published
+            diff published/SHA256SUMS dist/SHA256SUMS
+            diff published/SOURCE dist/SOURCE
+            echo "release already exists and checksums match"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --target main --latest=false \
+              --title "crunch-sh $GITHUB_REF_NAME" \
+              --notes "Prebuilt Crunch Code dedicated shell binaries (Linux x64, Windows x64, macOS arm64), built and tested by CI from $GITHUB_REPOSITORY@$GITHUB_SHA. Verify with SHA256SUMS and SOURCE (pinned in shell/release.json)."
+          fi

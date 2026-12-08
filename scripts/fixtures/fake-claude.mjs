@@ -741,6 +741,51 @@ const onLine = async (line) => {
       st('idle');
       return done();
     }
+    if (prompt.includes('[crunch-sh]')) {
+      st('running');
+      const cfgPath = flag('--mcp-config');
+      let srv = null;
+      if (cfgPath) {
+        try {
+          const j = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+          srv = (j.mcpServers || {})['crunch-sh'] || null;
+        } catch {
+          srv = null;
+        }
+      }
+      if (!srv) {
+        const answer = 'crunch-sh | present=no';
+        speak(answer);
+        result(answer);
+        st('idle');
+        return done();
+      }
+      const token = String((srv.headers || {}).Authorization || '').replace(/^Bearer\s+/i, '');
+      const client = mcpClient({ url: srv.url, token });
+      const init = await client.init();
+      const cmdM = /\[crunch-sh:cmd=([^\]]+)\]/.exec(prompt);
+      const sessM = /\[crunch-sh:session=([^\]]+)\]/.exec(prompt);
+      let cliOk = true;
+      let callRes = { text: '', isError: false };
+      if (cmdM) {
+        const cmd = cmdM[1];
+        const u = await useTool('toolu_sh1', 'mcp__crunch-sh__run', { cmd });
+        cliOk = u.how === 'ran';
+        if (cliOk) callRes = await client.call('run', { cmd });
+      } else if (sessM) {
+        const cmd = sessM[1];
+        const u = await useTool('toolu_shs1', 'mcp__crunch-sh__session', { action: 'start', cmd, wait_for: 'SESS_READY', timeout_ms: 8000 });
+        cliOk = u.how === 'ran';
+        if (cliOk) callRes = await client.call('session', { action: 'start', cmd, wait_for: 'SESS_READY', timeout_ms: 8000 });
+        if (prompt.includes('[crunch-sh:hold]')) await sleep(15000);
+      }
+      const tokPart = prompt.includes('[crunch-sh:token]') ? ` | token=${token}` : '';
+      const answer = `crunch-sh | present=yes | tools=${(init.tools || []).length} | cli_ok=${cliOk ? 'yes' : 'no'} | isError=${callRes.isError ? 'yes' : 'no'}${tokPart} | text=${String(callRes.text || '').replace(/\s+/g, ' ').slice(0, 400)}`;
+      speak(answer);
+      result(answer);
+      st('idle');
+      return done();
+    }
     if (prompt.includes('[orphan-notice]')) {
       busy++;
       st('running');

@@ -672,6 +672,9 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       const meta = p._meta || {};
       if (meta.codex_approval_kind !== 'mcp_tool_call') return s.respond(msg.id, { action: 'decline', content: null, _meta: null });
       const eq = asEquip(p.serverName, meta.tool_name);
+      // Self-guarded built-in MCP servers (crunch-sh): POST /api/sh/mcp handles approval, prohibitions,
+      // and outcome guard once, so accept here without a second BOSS encounter.
+      if (eq && eq.selfGuarded) return s.respond(msg.id, { action: 'accept', content: {}, _meta: null });
       const full = eq ? eq.full : `${p.serverName || 'mcp'}/${meta.tool_name || 'tool'}`;
       const details = { target: full, preview: `${full}\n${JSON.stringify(meta.tool_params || {}, null, 2)}`.slice(0, 2000), risk: 'medium', ...(eq ? { equip: eq.equip } : { note: String(p.message || '').slice(0, 200) }) };
       let decision = 'deny';

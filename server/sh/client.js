@@ -1,0 +1,309 @@
+// Resident NDJSON client for crunch-sh (`crunch-sh serve`).
+// Multiplexes concurrent requests over stdin/stdout, forwards AbortSignal to `cancel`,
+// auto-restarts on unexpected exit, and unrefs the child when idle so scripts exit cleanly.
+import { spawn } from 'node:child_process';
+import { safeEnv } from '../tools.js';
+import { resolveShBinary } from './release.js';
+
+export function resolveBinary(env = process.env) {
+  return resolveShBinary({ env }).path;
+}
+
+export function isCrunchShAvailable(env = process.env) {
+  return !!resolveBinary(env);
+}
+
+export class CrunchShClient {
+  constructor({ binary = null, env = () => process.env, helloTimeoutMs = 5000 } = {}) {
+    this._explicitBinary = binary;
+    this._envOf = typeof env === 'function' ? env : () => env;
+    this._helloTimeoutMs = helloTimeoutMs;
+    this._proc = null;
+    this._starting = null;
+    this._hello = null;
+    this._buf = '';
+    this._nextId = 1;
+    this._pending = new Map();
+    this._activeSessions = new Set();
+    this._closed = false;
+    this._onProcessExit = () => this._killSync();
+    this._hooked = false;
+  }
+
+  binaryPath() {
+    if (this._explicitBinary) return this._explicitBinary;
+    return resolveBinary(this._envOf());
+  }
+
+  isAvailable() {
+    return !this._closed && !!this.binaryPath();
+  }
+
+  get pid() {
+    return this._proc ? this._proc.pid : null;
+  }
+
+  get protocolInfo() {
+    return this._hello;
+  }
+
+  _updateRef() {
+    const p = this._proc;
+    if (!p || p.exitCode !== null || p.killed) return;
+    const busy = this._pending.size > 0 || this._activeSessions.size > 0 || !!this._starting;
+    const fn = busy ? 'ref' : 'unref';
+    if (typeof p[fn] === 'function') p[fn]();
+    for (const s of [p.stdin, p.stdout, p.stderr]) {
+      if (s && typeof s[fn] === 'function') s[fn]();
+    }
+  }
+
+  _killSync() {
+    const p = this._proc;
+    this._proc = null;
+    this._hello = null;
+    if (!p || p.exitCode !== null) return;
+    try {
+      p.kill('SIGKILL');
+    } catch {
+      /* already exited */
+    }
+  }
+
+  _rejectAll(reason) {
+    for (const [id, entry] of this._pending) {
+      this._pending.delete(id);
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+    }
+    this._activeSessions.clear();
+  }
+
+  _onStdout(chunk) {
+    this._buf += chunk.toString('utf8');
+    let nl;
+    while ((nl = this._buf.indexOf('\n')) >= 0) {
+      const line = this._buf.slice(0, nl).trim();
+      this._buf = this._buf.slice(nl + 1);
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const entry = this._pending.get(msg.id);
+      if (!entry) continue;
+      this._pending.delete(msg.id);
+      if (entry.timer) clearTimeout(entry.timer);
+      if (entry.onAbort && entry.signal) entry.signal.removeEventListener('abort', entry.onAbort);
+      this._updateRef();
+      if (msg.ok) entry.resolve('result' in msg ? msg.result : msg);
+      else entry.reject(new Error(msg.error || 'crunch-sh error'));
+    }
+  }
+
+  async ensureReady() {
+    if (this._closed) throw new Error('crunch-sh client is closed');
+    if (this._proc && this._proc.exitCode === null && this._hello) return this._hello;
+    if (this._starting) return this._starting;
+    const bin = this.binaryPath();
+    if (!bin) throw new Error('crunch-sh binary is unavailable');
+
+    this._starting = (async () => {
+      const child = spawn(bin, ['serve'], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: safeEnv(),
+      });
+      this._proc = child;
+      this._buf = '';
+      this._hello = null;
+      if (!this._hooked) {
+        this._hooked = true;
+        process.once('exit', this._onProcessExit);
+      }
+      let stderrTail = '';
+      child.stdout.on('data', (d) => this._onStdout(d));
+      child.stderr.on('data', (d) => {
+        if (stderrTail.length < 4000) stderrTail += d.toString('utf8');
+      });
+      child.on('error', (err) => {
+        if (this._proc === child) {
+          this._proc = null;
+          this._hello = null;
+        }
+        this._rejectAll(`crunch-sh spawn error: ${err.message}`);
+      });
+      child.on('close', (code, sig) => {
+        if (this._proc === child) {
+          this._proc = null;
+          this._hello = null;
+        }
+        const detail = stderrTail.trim() ? `: ${stderrTail.trim().slice(0, 300)}` : '';
+        this._rejectAll(`crunch-sh exited (${sig || code})${detail}`);
+      });
+      const hello = await this._sendRaw('hello', {}, { timeoutMs: this._helloTimeoutMs });
+      if (!hello || hello.engine !== 'crunch-sh') {
+        this._killSync();
+        throw new Error(`unexpected crunch-sh hello: ${JSON.stringify(hello)}`);
+      }
+      this._hello = hello;
+      this._updateRef();
+      return hello;
+    })();
+
+    try {
+      return await this._starting;
+    } finally {
+      this._starting = null;
+      this._updateRef();
+    }
+  }
+
+  _sendRaw(method, params = {}, { signal = null, timeoutMs = 0, cancellable = false } = {}) {
+    const p = this._proc;
+    if (!p || p.exitCode !== null || !p.stdin || p.stdin.destroyed) {
+      return Promise.reject(new Error('crunch-sh process is not running'));
+    }
+    if (signal && signal.aborted) {
+      return Promise.reject(Object.assign(new Error('aborted'), { code: 'ABORT_ERR' }));
+    }
+    const id = this._nextId++;
+    const line = `${JSON.stringify({ id, method, params })}\n`;
+    return new Promise((resolve, reject) => {
+      const entry = { resolve, reject, timer: null, signal, onAbort: null };
+      if (timeoutMs > 0) {
+        entry.timer = setTimeout(() => {
+          if (!this._pending.delete(id)) return;
+          if (entry.onAbort && signal) signal.removeEventListener('abort', entry.onAbort);
+          if (cancellable) this._fireCancel({ request_id: id });
+          this._updateRef();
+          reject(new Error(`crunch-sh ${method} timed out after ${timeoutMs} ms`));
+        }, timeoutMs);
+        if (entry.timer.unref) entry.timer.unref();
+      }
+      if (signal) {
+        entry.onAbort = () => {
+          if (cancellable) this._fireCancel({ request_id: id });
+          // Give crunch-sh a brief window to reply with cancelled result, then reject if still pending.
+          const grace = setTimeout(() => {
+            if (!this._pending.delete(id)) return;
+            if (entry.timer) clearTimeout(entry.timer);
+            this._updateRef();
+            reject(Object.assign(new Error('aborted'), { code: 'ABORT_ERR' }));
+          }, 1500);
+          if (grace.unref) grace.unref();
+        };
+        signal.addEventListener('abort', entry.onAbort, { once: true });
+      }
+      this._pending.set(id, entry);
+      this._updateRef();
+      p.stdin.write(line, (err) => {
+        if (!err) return;
+        if (!this._pending.delete(id)) return;
+        if (entry.timer) clearTimeout(entry.timer);
+        if (entry.onAbort && signal) signal.removeEventListener('abort', entry.onAbort);
+        this._updateRef();
+        reject(err);
+      });
+    });
+  }
+
+  _fireCancel(params) {
+    const p = this._proc;
+    if (!p || p.exitCode !== null || !p.stdin || p.stdin.destroyed) return;
+    const id = this._nextId++;
+    try {
+      p.stdin.write(`${JSON.stringify({ id, method: 'cancel', params })}\n`);
+    } catch {
+      /* process closing */
+    }
+  }
+
+  async request(method, params = {}, opts = {}) {
+    await this.ensureReady();
+    return this._sendRaw(method, params, opts);
+  }
+
+  async inspect(cmd, { cwd = null, env = null, signal = null } = {}) {
+    return this.request('inspect', { cmd, ...(cwd ? { cwd } : {}), ...(env ? { env_vars: env } : {}) }, { signal, timeoutMs: 10000 });
+  }
+
+  async run(payload, { signal = null } = {}) {
+    const timeout = Math.max(1000, Math.min(300000, Number(payload.timeout_ms) || 60000));
+    return this.request('run', { ...payload, timeout_ms: timeout }, { signal, timeoutMs: timeout + 15000, cancellable: true });
+  }
+
+  async runBatch(payload, { signal = null } = {}) {
+    const timeout = Math.max(1000, Math.min(300000, Number(payload.timeout_ms) || 60000));
+    return this.request('run_batch', { ...payload, timeout_ms: timeout }, { signal, timeoutMs: timeout + 20000, cancellable: true });
+  }
+
+  async session(payload, { signal = null } = {}) {
+    const timeout = Math.max(1000, Math.min(300000, Number(payload.timeout_ms) || 15000));
+    const params = { ...payload };
+    if (params.session_id && !params.id) {
+      params.id = params.session_id;
+      delete params.session_id;
+    }
+    const res = await this.request('session', params, { signal, timeoutMs: timeout + 15000, cancellable: true });
+    const sid = (res && res.id) || params.id || null;
+    if (params.action === 'start' && sid && !res.exited) this._activeSessions.add(sid);
+    if (params.action === 'kill' && sid) this._activeSessions.delete(sid);
+    if (sid && res && res.exited) this._activeSessions.delete(sid);
+    this._updateRef();
+    return res;
+  }
+
+  async cancel(payload = {}) {
+    if (!this._proc || this._proc.exitCode !== null) return { cancelled: 0 };
+    try {
+      return await this._sendRaw('cancel', payload, { timeoutMs: 5000 });
+    } catch {
+      return { cancelled: 0 };
+    }
+  }
+
+  async cacheStats() {
+    return this.request('cache_stats', {}, { timeoutMs: 5000 });
+  }
+
+  close() {
+    this._closed = true;
+    this._rejectAll('crunch-sh client closed');
+    const p = this._proc;
+    this._proc = null;
+    this._hello = null;
+    if (this._hooked) {
+      this._hooked = false;
+      process.removeListener('exit', this._onProcessExit);
+    }
+    if (!p || p.exitCode !== null) return;
+    try {
+      if (p.stdin && !p.stdin.destroyed) p.stdin.end();
+    } catch {
+      /* ignore */
+    }
+    const killer = setTimeout(() => {
+      try {
+        if (p.exitCode === null) p.kill('SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }, 500);
+    if (killer.unref) killer.unref();
+  }
+}
+
+let sharedClient = null;
+export function getSharedShClient() {
+  if (!sharedClient || sharedClient._closed) sharedClient = new CrunchShClient();
+  return sharedClient;
+}
+
+export function closeSharedShClient() {
+  if (!sharedClient) return;
+  sharedClient.close();
+  sharedClient = null;
+}

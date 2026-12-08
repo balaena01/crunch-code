@@ -1213,7 +1213,13 @@ export class Swarm {
     if (args.background) {
       return this.bg.start(agent.id, { command: String(args.command || ''), cwd: root, env: agent.env, dir: this.scratchFor(agent.id) });
     }
-    return executeTool('run_command', args, root, signal, { env: agent.env });
+    const scratch = this.scratchFor(agent.id);
+    const useSh = !(this.host && this.host.settings && this.host.settings.crunchSh === false);
+    return executeTool('run_command', args, root, signal, {
+      env: agent.env,
+      ...(scratch ? { roots: [scratch] } : {}),
+      ...(useSh ? {} : { crunchSh: false }),
+    });
   }
 
   // after a command ran: its line on the board, and what it changed outside the agent's tasks

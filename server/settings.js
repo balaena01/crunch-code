@@ -192,6 +192,7 @@ export class Settings {
     if (out.defaultModel) out.locks.defaultModel = provider === 'mock' ? envKey('PROVIDER') : envKey('BASE_URL');
     if (envOf('MAX_STEPS')) out.locks.maxSteps = envKey('MAX_STEPS');
     if (envOf('USAGE_AUTO')) out.locks.usageAuto = envKey('USAGE_AUTO');
+    if (envOf('SH')) out.locks.crunchSh = envKey('SH');
     if (envOf('BG_LIMIT_MIN')) out.locks.bgLimitMin = envKey('BG_LIMIT_MIN');
     return out;
   }
@@ -384,6 +385,19 @@ export class Settings {
     this.save();
   }
 
+  // Dedicated Rust shell (server/sh/): ON by default. CRUNCH_SH=off (or 0 / false / no) forces it off and locks it.
+  get crunchSh() {
+    const e = envOf('SH');
+    if (e !== undefined) return !/^(off|0|false|no)$/i.test(e.trim());
+    return this.file.crunchSh !== false;
+  }
+
+  setCrunchSh(v) {
+    if (this.env.locks.crunchSh) throw keyed('err.crunchShLocked');
+    this.file.crunchSh = !!v;
+    this.save();
+  }
+
   // the time an agent's background work may go on after its last answer, in minutes (server/harness/claude.js):
   // 0 = no limit, the default. A long job (training a model, a long test run) is never stopped by itself: the tab
   // says it works in the background, and the user stops it (STOP). CRUNCH_BG_LIMIT_MIN locks it
@@ -511,6 +525,7 @@ export class Settings {
       defaultEffort: this.defaultEffort,
       maxSteps: this.maxSteps,
       usageAuto: this.usageAuto,
+      crunchSh: this.crunchSh,
       bgLimitMin: this.bgLimitMin,
       bgLimits: BG_LIMITS,
       cleanupDays: this.cleanupDays,
