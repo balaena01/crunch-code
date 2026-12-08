@@ -134,6 +134,13 @@ export function flushText() {
 // A finished turn drawn at once builds only the blocks it shows (AssistantView.drawStored). The others are
 // placeholders { ghost: true, kind, index } in the folded list until "＋ 作業過程を表示" builds them
 const isGhost = (x) => !!(x && x.ghost);
+// A turn's work folded under one line (AssistantView.paintWork): the LOG shows the prompt, that line and the answer.
+// The blocks of these kinds are not steps of the work (the answer's text, your own lines, an error, a file list)
+const NOT_STEPS = new Set(['text', 'steer', 'desk', 'err']);
+// the blocks the answer's place is found past (markFinal): its pictures, an error, your own lines (TELL NOW, a
+// question to the desk). Any other block is work: the text before it is not the answer
+const PAST_ANSWER = '.err, .steer-line, .desk';
+const ANSWER_MEDIA = '.log-media, .log-img-ext';
 // tools that change a file: their rows get "± 差分" (the DIFF panel; server/diffs.js makes the lines). Claude Code's
 // file tools, our agent loop's (and an ACP CLI's edit: edit_file), Codex's patches
 const DIFF_TOOLS = /^(Edit|MultiEdit|Write|NotebookEdit|edit_file|write_file|apply_patch)$/;
@@ -182,6 +189,9 @@ export class Transcript {
     // (the ARENA or MENU page) the follow waits, and runs once when the LOG comes back (scrollLater)
     this.onScreen = true;
     this.scrollLater = false;
+    // each turn's work (thinking, tools, commands…) folded under one line (AssistantView.paintWork); a WORKER LOG
+    // shows its worker's steps as they are (main.js sets it off)
+    this.foldWork = true;
     watchOnScreen(this, el);
     if (el && el.addEventListener) {
       el.addEventListener('scroll', () => this.onScroll(), { passive: true });
@@ -603,6 +613,16 @@ class AssistantView {
     this.source = null; // drawStored: build(from, to) makes the placeholders' blocks
     this.stored = false; // a turn that ended, drawn from its record (main.js drawTurns): no waiting time counts on
     this.pwait = null; // a CrunchServer partner's waiting line not picked up yet (partner)
+    // the turn's work folded under one line (paintWork): its steps counted, built or not (placeholders too); the
+    // answer's blocks (markFinal); whether you opened it (it stays as you left it, also after the turn ends)
+    this.counts = { steps: 0, tool: 0, think: 0, appr: 0, fail: 0 };
+    this.workOpen = false;
+    this.workRow = null;
+    this.workQueued = false;
+    this.finals = [];
+    this.lastWork = null;
+    this.writing = false;
+    if (tr.foldWork) this.root.classList.add('work-folded');
   }
 
   push(el, kind) {
@@ -610,6 +630,9 @@ class AssistantView {
     this.blocks.appendChild(el);
     this.shown++;
     this.last = { el, kind };
+    this.count(kind);
+    this.markFinal();
+    this.paintWorkSoon();
     this.trim();
     this.tr.scroll();
   }
@@ -620,7 +643,120 @@ class AssistantView {
     const g = { ghost: true, kind, index: this.nBlocks++, ...extra };
     this.folded.push(g);
     this.last = { el: g, kind };
+    this.count(kind);
     return g;
+  }
+
+  // ── the turn's work under one line ──
+  // The LOG shows a turn as its prompt, one line for its work and its answer. The work (thinking, tools, commands,
+  // edits, the RAID's and the Swarm's lines…) is folded under that line; a press on it shows every step as before,
+  // and folds them again. What needs you stays in sight while folded (style.css .work-folded): a BOSS that waits, a
+  // choice card not answered, PARTY SELECT and the rules' or SAVE POINT's gate still open, a request waiting for a
+  // partner, a GameMaster tool held for you, an error, your own lines (TELL NOW, the desk), a RAID's report, the
+  // pictures the answer names. While the turn runs, the line says its newest step; the text being written shows.
+  // A view that only builds or counts blocks for another one (extras off, keepAll) has no line.
+  folds() {
+    return this.tr.foldWork && this.extras && !this.keepAll;
+  }
+
+  count(kind) {
+    const c = this.counts;
+    if (kind === 'tool') c.tool++;
+    else if (kind === 'think') c.think++;
+    if (!NOT_STEPS.has(kind)) c.steps++;
+  }
+
+  // the answer: the text blocks at the end of the turn, past nothing but its pictures, an error or your own lines
+  // (.final; style.css shows them while the work is folded). The block before it is the newest step (lastWork)
+  markFinal() {
+    if (!this.folds()) return;
+    for (const n of this.finals) n.classList.remove('final');
+    this.finals = [];
+    this.lastWork = null;
+    const end = this.blocks.lastElementChild;
+    this.writing = !!end && end.classList.contains('md');
+    let media = [];
+    for (let n = end; n; n = n.previousElementSibling) {
+      if (n.classList.contains('md')) {
+        for (const x of [n, ...media]) {
+          x.classList.add('final');
+          this.finals.push(x);
+        }
+        media = [];
+      } else if (n.matches(ANSWER_MEDIA)) media.push(n);
+      else if (!n.matches(PAST_ANSWER)) {
+        this.lastWork = n;
+        break;
+      }
+    }
+  }
+
+  // a picture the answer names that was shown under a tool's row (one picture once per reply): its row stays in sight
+  // while the work is folded
+  keepNamedMedia() {
+    if (!this.folds()) return;
+    const named = new Set();
+    for (const m of this.finals) if (m.classList.contains('md')) for (const p of imagesInMarkdown(m.src)) named.add(p.src);
+    for (const row of this.blocks.querySelectorAll(':scope > .log-media')) row.classList.toggle('named', !row.classList.contains('final') && !!row.seen && [...row.seen].some((s) => named.has(s)));
+  }
+
+  // the line, at most once a frame while the turn runs
+  paintWorkSoon() {
+    if (this.workQueued || !this.folds()) return;
+    this.workQueued = true;
+    requestAnimationFrame(() => {
+      this.workQueued = false;
+      this.paintWork();
+    });
+  }
+
+  // the newest step in a few words: a tool's name and what it works on, THINKING, a BOSS's name with its tool and
+  // target, who asks on a choice card, or the words of the block's parts
+  nowText() {
+    if (this.writing) return t('tr.work.writing');
+    const n = this.lastWork;
+    if (!n || n === this.foldRow) return '';
+    const part = (sel) => ((n.querySelector(sel) || {}).textContent || '').trim();
+    const has = (cls) => n.classList.contains(cls);
+    // (a card: the words of its head, ".wf-head", ".rr-head"…; a line: its parts)
+    const head = n.querySelector(':scope > [class*="-head"]');
+    const s = has('tool') ? `${part('.tname')} ${part('.targ')}` : has('think') ? 'THINKING' : has('appr') ? `${part('b')} ${part('code')} ${part('.appr-target')}` : has('ask-card') ? part('.ask-who') : head ? head.textContent : [...n.children].map((c) => c.textContent.trim()).filter(Boolean).join(' ') || n.textContent;
+    return String(s).replace(/\s+/g, ' ').trim().slice(0, 160);
+  }
+
+  // the line: ▸ WORK · its numbers (· now: its newest step, while it runs) · show / hide. No line for a turn without
+  // a step (an answer alone)
+  paintWork() {
+    if (!this.folds() || !this.counts.steps) return;
+    if (!this.workRow) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'turn-work';
+      b.addEventListener('click', () => this.toggleWork());
+      this.root.insertBefore(b, this.blocks);
+      this.workRow = b;
+    }
+    const c = this.counts;
+    const live = this.root.classList.contains('live');
+    const open = this.workOpen;
+    const parts = [c.tool && t('tr.work.tools', { n: c.tool }), c.think && t('tr.work.thinks', { n: c.think }), c.appr && t('tr.work.bosses', { n: c.appr }), c.fail && t('tr.work.failed', { n: c.fail })].filter(Boolean);
+    if (!parts.length) parts.push(t('tr.work.steps', { n: c.steps }));
+    const now = live ? this.nowText() : '';
+    const b = this.workRow;
+    b.classList.toggle('open', open);
+    b.classList.toggle('run', live);
+    b.setAttribute('aria-expanded', String(open));
+    b.title = t(open ? 'tr.work.closeTitle' : 'tr.work.openTitle');
+    b.innerHTML = `<i class="tw-arrow">${open ? '▾' : '▸'}</i><b class="tw-name">${esc(t(live ? 'tr.work.live' : 'tr.work.label'))}</b><span class="tw-parts">${esc(parts.join(' · '))}</span><span class="tw-now">${now ? esc(t('tr.work.now', { step: now })) : ''}</span><em class="tw-act">${esc(t(open ? 'tr.work.close' : 'tr.work.open'))}</em>`;
+  }
+
+  // a press on the line: the work shown or folded again, the line kept where it is on the screen
+  toggleWork() {
+    this.workOpen = !this.workOpen;
+    this.tr.keepPlace(this.workRow, () => {
+      this.root.classList.toggle('work-folded', !this.workOpen);
+      this.paintWork();
+    });
   }
 
   // A finished turn drawn at once (a session opened, an older page of it): only the blocks it shows are built.
@@ -645,6 +781,7 @@ class AssistantView {
       apply(this, ev);
     });
     this.ghostNow = false;
+    this.paintWork(); // (a turn joined while it runs has no finish() yet: its line now)
     if (!first) return;
     // blocks from … to-1, built by a view off the page that plays the events again and builds only the blocks the
     // events between them make. → Map block place → [the block, the lines put under it (its pictures)]
@@ -766,7 +903,15 @@ class AssistantView {
         m.innerHTML = renderMarkdown(m.src);
         m.rendered = m.src.length;
         const pics = imagesInMarkdown(m.src);
-        if (pics.length) addThumbs(m, this.tr.sid, pics, { seen: this.pics, announce: !this.tr.quiet });
+        const row = pics.length ? addThumbs(m, this.tr.sid, pics, { seen: this.pics, announce: !this.tr.quiet }) : null;
+        // the answer's own pictures are part of it while the work is folded; a picture it names under a tool's row too
+        if (m.classList.contains('final')) {
+          if (row && !row.classList.contains('final')) {
+            row.classList.add('final');
+            this.finals.push(row);
+          }
+          if (pics.length) this.keepNamedMedia();
+        }
       }
     });
   }
@@ -954,6 +1099,10 @@ class AssistantView {
   toolResult(ev) {
     const d = this.tools.get(ev.id);
     if (!d) return;
+    if (ev.ok === false) {
+      this.counts.fail++; // (the turn's line: the tools that failed)
+      this.paintWorkSoon();
+    }
     // an image file this tool wrote, read or generated: shown under the card (re-fetched, it may be new). Pictures
     // the tool returned (for a Read, the server's copy of what the agent saw) take the place of the files named in
     // its arguments, so a picture read from inside the folder is not shown twice
@@ -1125,6 +1274,7 @@ class AssistantView {
   }
 
   approval(ev, bossName) {
+    this.counts.appr++; // (the turn's line: the BOSSes that asked you; the ones decided by the mode are not counted)
     if (this.ghostNow) {
       this.approvals = this.approvals || new Map();
       this.approvals.set(ev.id, this.ghost('appr'));
@@ -2165,6 +2315,10 @@ class AssistantView {
     this.thinkingEnd();
     this.partnerStop(0); // a partner never came for the last request (STOP): its time stops here
     this.root.classList.remove('live');
+    // the work under its line with the turn's numbers; the answer's place and the pictures it names
+    this.markFinal();
+    this.keepNamedMedia();
+    this.paintWork();
     const bits = [`${stats.time.toFixed(1)}s`];
     if (stats.ttft != null) bits.push(`TTFT ${stats.ttft.toFixed(2)}s`);
     bits.push(`in ${fmt(stats.tokIn)}`, `out ${fmt(stats.tokOut)}`);

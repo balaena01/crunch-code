@@ -129,6 +129,7 @@ const workerLog = new WorkerLog($('worker-log'), {
   createView: (body, label) => {
     const tr = new Transcript(body);
     tr.sid = focusId; // a worker's pictures come from the same session's folders
+    tr.foldWork = false; // (a worker's steps are what its log is opened for: not folded under one line)
     return tr.startAssistant(label);
   },
 });
