@@ -558,3 +558,60 @@ fn fold_compact_and_fence_truncation_work_via_run() {
     cli.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn session_kill_does_not_hang_when_setsid_grandchild_holds_pipe() {
+    let dir = scratch_dir("session_setsid_pipe");
+    let pid_file = dir.join("setsid_gc.pid");
+    let script = dir.join("setsid_repl.mjs");
+    std::fs::write(
+        &script,
+        format!(
+            "import fs from 'node:fs';\nimport {{ spawn }} from 'node:child_process';\nconst g = spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 8000)'], {{ detached: true, stdio: 'inherit' }});\ng.unref();\nfs.writeFileSync({}, String(g.pid));\nconsole.log('SETSID_READY');\nsetInterval(() => {{}}, 1000);\n",
+            serde_json::to_string(&pid_file.to_string_lossy().into_owned()).unwrap()
+        ),
+    )
+    .unwrap();
+
+    let mut cli = NdjsonClient::start();
+    let s = cli.call(
+        "session",
+        json!({
+            "action": "start",
+            "cmd": format!("node \"{}\"", script.to_string_lossy()),
+            "cwd": dir,
+            "wait_for": "SETSID_READY",
+            "timeout_ms": 5000
+        }),
+    );
+    assert_eq!(s["ok"], true);
+    assert_eq!(s["result"]["matched"], true);
+    let sid = s["result"]["id"].as_str().unwrap().to_string();
+
+    let gpid: u32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    let t0 = Instant::now();
+    let k = cli.call("session", json!({ "action": "kill", "id": sid }));
+    let elapsed = t0.elapsed();
+
+    // Clean up our test's setsid grandchild before asserting.
+    unsafe {
+        libc::kill(gpid as i32, libc::SIGKILL);
+    }
+
+    assert_eq!(k["ok"], true);
+    assert_eq!(k["result"]["exited"], true);
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "session kill hung for {:?} waiting on setsid pipe holder",
+        elapsed
+    );
+
+    cli.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -552,7 +552,7 @@ export function startDataWatch() {
   }
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    watcher = fs.watch(DATA_DIR, { recursive: true }, (type, name) => {
+    watcher = fs.watch(DATA_DIR, { recursive: true, persistent: false }, (type, name) => {
       if (!name) return;
       const rel = slash(String(name));
       dataEvents.push({ rel, at: Date.now() });

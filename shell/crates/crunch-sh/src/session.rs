@@ -22,6 +22,7 @@ const MAX_SESSION_BUF_BYTES: usize = 1024 * 1024;
 const DEFAULT_WAIT_FOR_TIMEOUT_MS: u64 = 10_000;
 const MAX_WAIT_FOR_TIMEOUT_MS: u64 = 30_000;
 const MAX_WAIT_MS: u64 = 10_000;
+const SHUTDOWN_PIPE_DRAIN_MS: u64 = 250;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct SessionParams {
@@ -162,7 +163,8 @@ struct LiveSession {
     proc: SessionProcess,
     stdin: Arc<Mutex<Option<SessionStdin>>>,
     shared: Arc<(Mutex<SessionOutputState>, Condvar)>,
-    threads: Vec<JoinHandle<()>>,
+    watch_thread: Option<JoinHandle<()>>,
+    reader_threads: Vec<JoinHandle<()>>,
 }
 
 impl LiveSession {
@@ -171,8 +173,32 @@ impl LiveSession {
             let _ = guard.take();
         }
         self.proc.terminate();
-        for th in self.threads.drain(..) {
-            let _ = th.join();
+        if let Some(watch_th) = self.watch_thread.take() {
+            let _ = watch_th.join();
+        }
+        // Wait briefly for stdout/stderr reader threads to hit EOF after termination.
+        // If a Unix setsid() grandchild still holds an inherited pipe fd open, detach
+        // the reader threads rather than hanging session kill / cancel forever.
+        let (lock, cvar) = &*self.shared;
+        let deadline = Instant::now() + Duration::from_millis(SHUTDOWN_PIPE_DRAIN_MS);
+        let mut g = lock_unpoisoned(lock);
+        while !(g.stdout_eof && g.stderr_eof) {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let (ng, res) = wait_timeout_unpoisoned(cvar, g, deadline.duration_since(now));
+            g = ng;
+            if res.timed_out() {
+                break;
+            }
+        }
+        let pipes_closed = g.stdout_eof && g.stderr_eof;
+        drop(g);
+        if pipes_closed {
+            for th in self.reader_threads.drain(..) {
+                let _ = th.join();
+            }
         }
     }
 }
@@ -283,7 +309,8 @@ impl SessionManager {
             proc,
             stdin: Arc::new(Mutex::new(Some(stdin_w))),
             shared: shared.clone(),
-            threads: vec![out_th, err_th, watch_th],
+            watch_thread: Some(watch_th),
+            reader_threads: vec![out_th, err_th],
         };
         lock_unpoisoned(&self.sessions).insert(id.clone(), session);
 
