@@ -20,14 +20,25 @@ if (argv.includes('--help') || argv.includes('-h')) {
   console.log(HELP);
   process.exit(0);
 }
-const opt = (name, def) => {
-  const i = argv.indexOf(`--${name}`);
-  return i >= 0 && argv[i + 1] != null ? argv[i + 1] : def;
-};
-const out = opt('out', null);
-const rev = opt('rev', 'HEAD');
-const repo = path.resolve(opt('repo', '.'));
-const dry = argv.includes('--dry-run');
+const VALUED = new Set(['--out', '--rev', '--repo']);
+const FLAGS = new Set(['--dry-run']);
+const vals = new Map();
+let dry = false;
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (VALUED.has(a)) {
+    const v = argv[++i];
+    if (v === undefined || v.startsWith('--')) { console.error(`${a} needs a value`); process.exit(2); }
+    vals.set(a, v);
+  } else if (FLAGS.has(a)) {
+    dry = true;
+  } else {
+    console.error(`unknown option: ${a}`); process.exit(2);
+  }
+}
+const out = vals.get('--out') || null;
+const rev = vals.get('--rev') || 'HEAD';
+const repo = path.resolve(vals.get('--repo') || '.');
 if (!out) {
   console.error('missing --out <folder>\n');
   console.error(HELP);
@@ -36,7 +47,10 @@ if (!out) {
 const dest = path.resolve(out);
 const parts = ['server', 'web', 'scripts', 'package.json'];
 
-if (dest.startsWith(repo + path.sep) || dest === repo) {
+const realOrResolve = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+const rel = path.relative(cmp(realOrResolve(repo)), cmp(realOrResolve(dest)));
+if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) {
   console.error(`refused: ${dest} is inside the repository. Use your scratch folder.`);
   process.exit(2);
 }
@@ -57,8 +71,18 @@ const git = spawn('git', ['-C', repo, 'archive', '--format=tar', rev, ...parts],
 const tar = spawn('tar', ['-x', '-f', '-'], { cwd: dest, stdio: ['pipe', 'inherit', 'inherit'] });
 tar.stdin.on('error', () => {}); // tar failed early: its exit code is reported below
 git.stdout.pipe(tar.stdin);
-const done = (p) => new Promise((resolve) => p.on('close', resolve));
-const [g, t] = await Promise.all([done(git), done(tar)]);
+const done = (p, name, peer) =>
+  new Promise((resolve) => {
+    let settled = false;
+    const finish = (code) => { if (!settled) { settled = true; resolve(code); } };
+    p.on('error', (err) => {
+      console.error(`${name}: ${err.code || err.message}`);
+      try { peer.kill(); } catch {}
+      finish(1);
+    });
+    p.on('close', (code) => finish(code ?? 1));
+  });
+const [g, t] = await Promise.all([done(git, 'git', tar), done(tar, 'tar', git)]);
 if (g !== 0 || t !== 0) {
   console.error(`failed: git exit ${g}, tar exit ${t}`);
   process.exit(1);

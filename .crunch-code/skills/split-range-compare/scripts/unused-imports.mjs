@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
-const HELP = `node scripts/unused-imports.mjs [--repo <repository>] [--json] <file> [<file> ...]
+const HELP = `node <skill>/scripts/unused-imports.mjs [--repo <repository>] [--json] <file> [<file> ...]
 
   --repo   the repository whose scripts/split-check.mjs is used (default: the current folder)
   --json   print [{ file, imported, unused: [...], reexported }] instead of lines
@@ -29,10 +29,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   let repo = process.cwd(), json = false;
   const files = [];
   for (let i = 0; i < a.length; i++) {
-    if (a[i] === '--repo') repo = a[++i];
-    else if (a[i] === '--json') json = true;
+    if (a[i] === '--repo') {
+      if (i + 1 >= a.length || a[i + 1].startsWith('--')) { console.error('--repo needs a value'); process.exit(2); }
+      repo = a[++i];
+    } else if (a[i] === '--json') json = true;
+    else if (a[i].startsWith('--')) { console.error(`unknown option: ${a[i]}`); process.exit(2); }
     else files.push(a[i]);
   }
+  if (!files.length) { console.error('give at least one file (see --help)'); process.exit(2); }
   const rows = await unusedImports(repo, files);
   if (json) console.log(JSON.stringify(rows, null, 2));
   else for (const r of rows) console.log(`${r.file}: ${r.imported} imported, unused ${r.unused.length}: ${r.unused.join(', ') || '-'} · re-exports ${r.reexported}`);

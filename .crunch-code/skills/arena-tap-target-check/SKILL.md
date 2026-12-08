@@ -44,7 +44,7 @@ metadata:
 
 - デスクトップ: 上の HUD の `#dopa`。
 - スマホ: STATUS ページ（`#m-pager` の 2 ページ目）で見えている `#m-cr` か `#cr-row`。UA を iPhone にし、タッチ操作を有効にして再読み込みする。
-- ◆ は箱の中の `.gem`、「Cr」は箱の中の `small`。箱の作りを変えたら `scripts/coin-check.mjs` の `AIMS` を直す。
+- ◆ は箱の中の `.gem`、「Cr」は箱の中の `small`（`#dopa` と `#cr-row` にある。`#m-cr` は数値のみで `small` が無い）。箱の作りを変えたら `scripts/coin-check.mjs` の `AIMS` を直す。
 
 ## 守ること
 

@@ -11,10 +11,10 @@ import path from 'node:path';
 
 const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) {
-  console.log(`usage: node site-drift.mjs [--since <commit>] [--repo <dir>] [--section commits|missing|siteonly|numbers]
+  console.log(`usage: node <skill>/scripts/site-drift.mjs [--since <commit>] [--repo <dir>] [--section commits|missing|siteonly|numbers]
 
-Compares site/ (index.html, main.js, changelog.json) with docs/guide/*.md, README.md, README.ja.md
-and the git log since <commit>. Changes nothing.
+Compares site/ (index.html, main.js, changelog.html, changelog.json) with docs/guide/*.md,
+docs/en/guide/*.md, README.md, README.ja.md and the git log since <commit>. Changes nothing.
 
   --since <commit>  base commit (default: the last commit that touched site/)
   --repo <dir>      repository folder (default: current folder)
@@ -23,21 +23,38 @@ and the git log since <commit>. Changes nothing.
 Lines look like:  KIND  file:line  word  | context`);
   process.exit(0);
 }
-const opt = (name, def) => { const i = args.indexOf(name); return i >= 0 && args[i + 1] ? args[i + 1] : def; };
-const repo = path.resolve(opt('--repo', '.'));
-const only = opt('--section', null);
-const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+const die = (msg) => { console.error(`site-drift: ${msg}`); process.exit(2); };
+const opts = {};
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === '--since' || a === '--repo' || a === '--section') {
+    const v = args[++i];
+    if (v === undefined || v.startsWith('-')) die(`missing value for ${a}`);
+    opts[a] = v;
+  } else die(`unknown option or argument: ${a} (see --help)`);
+}
+const repo = path.resolve(opts['--repo'] || '.');
+const only = opts['--section'] || null;
+const VALID_SECTIONS = new Set(['commits', 'missing', 'siteonly', 'numbers']);
+if (only && !VALID_SECTIONS.has(only)) die(`unknown --section: ${only} (want commits|missing|siteonly|numbers)`);
+const git = (...a) => {
+  try {
+    return execFileSync('git', a, { cwd: repo, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  } catch (e) {
+    die(`git ${a[0]} failed: ${String(e.stderr || e.message).trim().split(/\r?\n/)[0]}`);
+  }
+};
 const read = (rel) => { try { return fs.readFileSync(path.join(repo, rel), 'utf8'); } catch { return ''; } };
 const listDir = (rel, ext) => { try { return fs.readdirSync(path.join(repo, rel)).filter((f) => f.endsWith(ext)).map((f) => `${rel}/${f}`); } catch { return []; } };
 
-let since = opt('--since', null);
+let since = opts['--since'] || null;
 if (!since) since = git('log', '-1', '--format=%h', '--', 'site/');
-if (!since) { console.error('no commit touched site/; pass --since <commit>'); process.exit(2); }
-try { git('rev-parse', '--verify', `${since}^{commit}`); } catch { console.error(`unknown commit: ${since}`); process.exit(2); }
+if (!since) die('no commit touched site/; pass --since <commit>');
+try { execFileSync('git', ['rev-parse', '--verify', `${since}^{commit}`], { cwd: repo, stdio: 'ignore' }); } catch { die(`unknown commit: ${since}`); }
 
-const SITE = ['site/index.html', 'site/main.js', 'site/changelog.json'];
-const GUIDE = [...listDir('docs/guide', '.md'), 'README.md', 'README.ja.md'];
-const REF = [...GUIDE, ...listDir('docs/en/guide', '.md'), ...listDir('web/js/locales', '.js')];
+const SITE = ['site/index.html', 'site/main.js', 'site/changelog.html', 'site/changelog.json'];
+const GUIDE = [...listDir('docs/guide', '.md'), ...listDir('docs/en/guide', '.md'), 'README.md', 'README.ja.md'];
+const REF = [...GUIDE, ...listDir('web/js/locales', '.js')];
 const lines = (files) => files.flatMap((f) => read(f).split(/\r?\n/).map((t, i) => ({ f, n: i + 1, t })));
 const siteLines = lines(SITE).filter((l) => !/^\s*const ICONS\s*=/.test(l.t)); // skip the pixel icon data
 const siteText = siteLines.map((l) => l.t).join('\n');
@@ -56,16 +73,25 @@ const words = (s) => {
   return out;
 };
 
-// 1. commits
-const log = git('log', `${since}..HEAD`, '--no-merges', '--format=%h\t%ad\t%s', '--date=short');
+// 1. commits (single git log --name-only call instead of N+1 git show calls)
+const log = git('log', `${since}..HEAD`, '--no-merges', '--name-only', '--format=__COMMIT__\t%h\t%ad\t%s', '--date=short');
 const commits = [];
-for (const row of log ? log.split('\n') : []) {
-  const [h, d, s] = row.split('\t');
-  const files = git('show', '--name-only', '--format=', h).split('\n').filter(Boolean);
-  const app = files.filter((f) => /^(web|server|docs\/guide)\//.test(f) || f === 'README.md');
-  if (!app.length) continue;
-  commits.push({ h, d, s, guide: files.some((f) => f.startsWith('docs/guide/')) });
+let cur = null;
+const flushCommit = () => {
+  if (!cur) return;
+  const app = cur.files.filter((f) => /^(web|server|docs\/guide)\//.test(f) || f === 'README.md');
+  if (app.length) commits.push({ h: cur.h, d: cur.d, s: cur.s, guide: cur.files.some((f) => f.startsWith('docs/guide/')) });
+};
+for (const row of log ? log.split(/\r?\n/) : []) {
+  if (row.startsWith('__COMMIT__\t')) {
+    flushCommit();
+    const [, h, d, ...rest] = row.split('\t');
+    cur = { h, d, s: rest.join('\t'), files: [] };
+  } else if (cur && row.trim()) {
+    cur.files.push(row.trim());
+  }
 }
+flushCommit();
 if (section('commits', `COMMITS since ${since} that touch web/ server/ docs/guide/ README.md (${commits.length})`)) {
   for (const c of commits) console.log(`COMMIT  ${c.h} ${c.d} ${c.guide ? '[guide]' : '       '} ${cut(c.s, 100)}`);
 }
@@ -85,7 +111,7 @@ if (section('siteonly', 'SITE-ONLY: screen words on site/ missing from docs/guid
   for (const l of siteLines) {
     if (/^\s*(\/\/|\*)/.test(l.t)) continue;
     // in main.js only the text inside quotes is copy; names like const ROWS are code
-    const text = l.f.endsWith('.js') ? [...l.t.matchAll(/'([^'\\]*)'|`([^`]*)`|"([^"\\]*)"/g)].map((m) => m[1] ?? m[2] ?? m[3]).join(' ') : l.t.replace(/<[^>]+>/g, ' ');
+    const text = l.f.endsWith('.js') ? [...l.t.matchAll(/'((?:\\.|[^'\\])*)'|`((?:\\.|[^`\\])*)`|"((?:\\.|[^"\\])*)"/g)].map((m) => m[1] ?? m[2] ?? m[3]).join(' ') : l.t.replace(/<[^>]+>/g, ' ');
     for (const w of words(text)) {
       if (done.has(w) || has(refLower, w.toLowerCase())) continue;
       done.add(w);

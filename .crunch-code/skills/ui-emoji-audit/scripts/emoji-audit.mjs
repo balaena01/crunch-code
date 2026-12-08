@@ -4,13 +4,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const HELP = `usage: node emoji-audit.mjs [mode] [--root <repo>] [--all] [--strict]
+const HELP = `usage: node <skill>/scripts/emoji-audit.mjs [mode] [--root <repo>] [--all] [--strict]
 
 modes:
   web      (default) web/js (not locales), web/*.html, web/*.css: emoji with no icon in icons.js
   server   server/: the same check for text the server sends to the screen
   canvas   web/js: lines that call fillText / strokeText with an emoji in the line
-           (the page's icon swap does not reach a canvas: use glyph() / glyphText() in arena.js)
+           (the page's icon swap does not reach a canvas: use glyph() / glyphText() in arena-common.js)
   locales  web/js/locales: emoji in the strings with no icon, with the string's key
            (decide by hand: LOG content may keep emoji, buttons and labels may not)
 
@@ -28,18 +28,29 @@ if (argv.includes('--help') || argv.includes('-h')) {
   console.log(HELP);
   process.exit(0);
 }
-const opt = (name) => {
-  const i = argv.indexOf(name);
-  return i >= 0 ? argv[i + 1] : undefined;
-};
-const ROOT = path.resolve(opt('--root') || process.cwd());
-const ALL = argv.includes('--all');
-const STRICT = argv.includes('--strict');
-const mode = argv.find((a, i) => !a.startsWith('--') && argv[i - 1] !== '--root') || 'web';
-if (!['web', 'server', 'canvas', 'locales'].includes(mode)) {
-  console.error(`unknown mode: ${mode} (see --help)`);
+const die = (msg) => {
+  console.error(`emoji-audit: ${msg}`);
   process.exit(2);
+};
+let rootArg = null;
+let ALL = false;
+let STRICT = false;
+let mode = null;
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === '--root') {
+    const v = argv[++i];
+    if (v === undefined || v.startsWith('-')) die('missing value for --root');
+    rootArg = v;
+  } else if (a === '--all') ALL = true;
+  else if (a === '--strict') STRICT = true;
+  else if (a.startsWith('-')) die(`unknown option: ${a} (see --help)`);
+  else if (!mode) mode = a;
+  else die(`unexpected argument: ${a} (see --help)`);
 }
+mode = mode || 'web';
+const ROOT = path.resolve(rootArg || process.cwd());
+if (!['web', 'server', 'canvas', 'locales'].includes(mode)) die(`unknown mode: ${mode} (see --help)`);
 
 const ICONS_JS = path.join(ROOT, 'web', 'js', 'icons.js');
 if (!fs.existsSync(ICONS_JS)) {
@@ -95,11 +106,42 @@ const distinct = new Map();
 
 for (const file of files()) {
   if (path.resolve(file) === path.resolve(ICONS_JS)) continue;
+  const isHtml = path.extname(file).toLowerCase() === '.html';
   const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+  let inBlock = false;
+  let inHtml = false;
   lines.forEach((line, i) => {
-    const t = line.trim();
-    if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) return;
-    const code = line.replace(/\s\/\/\s.*$/, ''); // a comment after the code
+    let code = line;
+    if (isHtml) {
+      if (inHtml) {
+        const end = code.indexOf('-->');
+        if (end < 0) return;
+        code = code.slice(end + 3);
+        inHtml = false;
+      }
+      code = code.replace(/<!--[\s\S]*?-->/g, '');
+      const open = code.indexOf('<!--');
+      if (open >= 0) {
+        code = code.slice(0, open);
+        inHtml = true;
+      }
+    } else {
+      if (inBlock) {
+        const end = code.indexOf('*/');
+        if (end < 0) return;
+        code = code.slice(end + 2);
+        inBlock = false;
+      }
+      code = code.replace(/\/\*[\s\S]*?\*\//g, '');
+      const open = code.indexOf('/*');
+      if (open >= 0) {
+        code = code.slice(0, open);
+        inBlock = true;
+      }
+      const t = code.trim();
+      if (t.startsWith('//')) return;
+      code = code.replace(/\s\/\/\s.*$/, ''); // a comment after the code
+    }
     const found = [...new Set((code.match(EMOJI_RE) || []).map(norm))];
     if (!found.length) return;
     let hits;

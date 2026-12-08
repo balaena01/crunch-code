@@ -17,7 +17,7 @@ metadata:
 リポジトリの一番上で流す。ファイルは書き換えない。
 
 ```
-node scripts/agent-touchpoints.mjs --agent <id> --label "<画面の名前>"
+node <このスキル>/scripts/agent-touchpoints.mjs --agent <id> --label "<画面の名前>"
 ```
 
 - `<id>` は `server/harness/<id>.js` の名前（例 `gemini`）。
@@ -27,7 +27,7 @@ node scripts/agent-touchpoints.mjs --agent <id> --label "<画面の名前>"
 
 ## 2. 起動と検出（server/harness/）
 
-1. `server/harness/<id>.js` を作る。`ID`・`LABEL`・`INSTALL_HINT`・`status()`・`LOGIN_METHODS`・`login()`・`logout()`・`listModels()`・`runTurn()`・`usage()`・`CAPS` を出す。ACP で話す CLI なら `server/harness/acp.js` を使う。
+1. 通常の ACP 対応 CLI を一覧で足すだけなら `server/harness/acp-list.js` と `server/harness/acp-agents.js` に定義を足す（`server/harness/index.js` が `ACP_HARNESSES` を自動展開する）。専用ハーネスとして作るときは `server/harness/<id>.js` を作り、`ID`・`LABEL`・`INSTALL_HINT`・`status()`・`LOGIN_METHODS`・`login()`・`logout()`・`listModels()`・`runTurn()`・`usage()`・`CAPS` を出す。ACP で話す CLI なら `server/harness/acp.js` を使う。
 2. 実行ファイルの場所を上書きする環境変数を決める（`BIN_ENV = '<ID>_BIN'` → `CRUNCH_<ID>_BIN`）。
 3. `server/harness/index.js` の `MODULES` に足す。
 4. `server/harness/bin.js` の `OWN_ENV` に、そのエージェントの環境変数の頭（例 `/^(XAI|GROK)_/i`）を足す。
@@ -57,8 +57,8 @@ node scripts/agent-touchpoints.mjs --agent <id> --label "<画面の名前>"
 
 ## 6. 文書
 
-1. `docs/guide/privacy.md`: そのエージェントがどこと通信するか。
-2. `docs/guide/sessions.md` と、README の両方（`README.md` の「Supported AI」、`README.ja.md` の「使える AI」）に名前を足す。
+1. `docs/guide/privacy.md` と `docs/en/guide/privacy.md`: そのエージェントがどこと通信するか。
+2. `docs/guide/sessions.md` と `docs/en/guide/sessions.md`、README の両方（`README.md` の「Supported AI」、`README.ja.md` の「使える AI」）に名前を足す。
 
 ## 7. 手で確かめる（スクリプトでは見られない所）
 

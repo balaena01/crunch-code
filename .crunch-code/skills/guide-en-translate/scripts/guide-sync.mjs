@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Helpers for keeping docs/en/guide in step with docs/guide (Japanese).
 // Run from the repository root. Reads files only; writes only the --save file you name.
-import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { join, dirname, resolve } from 'node:path';
@@ -42,7 +42,17 @@ function gitTime(p) {
   } catch { return { t: 0, label: 'git?' }; }
 }
 
-function opt(name) { const i = args.indexOf(name); if (i < 0) return null; const v = args[i + 1]; args.splice(i, 2); return v; }
+function opt(name) {
+  const i = args.indexOf(name);
+  if (i < 0) return null;
+  const v = args[i + 1];
+  if (v === undefined || v.startsWith('--')) { console.error(`${name} needs a value`); process.exit(2); }
+  args.splice(i, 2);
+  return v;
+}
+function stripFences(text) {
+  return text.replace(/\r\n/g, '\n').replace(/^[ \t]*(?:```+|~~~+)[^\n]*\n[\s\S]*?^[ \t]*(?:```+|~~~+)[ \t]*$/gm, '');
+}
 
 if (cmd === 'status') {
   console.log('file              lines  ja-hash       en     ja-commit         en-commit         note');
@@ -65,16 +75,29 @@ if (cmd === 'status') {
   if (check) {
     const old = Object.fromEntries(readFileSync(check, 'utf8').split(/\r?\n/).filter(Boolean).map((l) => l.split(' ')));
     let changed = 0;
+    const seen = new Set();
     for (const [n, h] of now) {
+      seen.add(n);
       const s = !(n in old) ? 'NEW' : old[n] === h ? 'SAME' : 'CHANGED';
       if (s !== 'SAME') changed++;
       console.log(`${s.padEnd(8)} ${n} ${old[n] || '-'} -> ${h}`);
     }
+    for (const n of Object.keys(old)) {
+      if (!seen.has(n)) {
+        changed++;
+        console.log(`${'REMOVED'.padEnd(8)} ${n} ${old[n]} -> -`);
+      }
+    }
     console.log(changed ? `${changed} file(s) changed since ${check} was saved` : 'all files unchanged');
+    if (changed) process.exitCode = 1;
   } else {
     for (const [n, h] of now) console.log(`${n} ${h}`);
   }
-  if (save) { writeFileSync(save, now.map(([n, h]) => `${n} ${h}`).join('\n') + '\n'); console.log(`saved ${now.length} hashes to ${save}`); }
+  if (save) {
+    mkdirSync(dirname(resolve(save)), { recursive: true });
+    writeFileSync(save, now.map(([n, h]) => `${n} ${h}`).join('\n') + '\n');
+    console.log(`saved ${now.length} hashes to ${save}`);
+  }
 } else if (cmd === 'terms' || cmd === 'keys') {
   const all = [];
   for (const f of readdirSync(LOCALES).filter((x) => x.endsWith('.js')).sort()) {
@@ -104,7 +127,7 @@ if (cmd === 'status') {
   const anchorCache = new Map();
   let bad = 0, count = 0;
   for (const p of files) {
-    const text = readFileSync(p, 'utf8').replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
+    const text = stripFences(readFileSync(p, 'utf8')).replace(/`[^`\n]*`/g, '');
     for (const m of text.matchAll(/\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
       const href = m[1];
       if (/^(https?:|mailto:)/.test(href)) continue;
@@ -126,7 +149,7 @@ function show(v) { return v == null ? '(none)' : typeof v === 'function' ? 'fn '
 // GitHub-style heading anchors: lower case, punctuation removed, spaces -> '-', duplicates get -1, -2 ...
 function anchors(p) {
   const set = new Set(), seen = new Map();
-  const text = readFileSync(p, 'utf8').replace(/```[\s\S]*?```/g, '');
+  const text = stripFences(readFileSync(p, 'utf8'));
   for (const m of text.matchAll(/^#{1,6}\s+(.+?)\s*#*\s*$/gm)) {
     const base = m[1].replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<[^>]+>/g, '').toLowerCase()
       .replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '').trim().replace(/\s/g, '-');

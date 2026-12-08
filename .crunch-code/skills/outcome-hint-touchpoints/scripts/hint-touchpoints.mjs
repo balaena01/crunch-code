@@ -7,14 +7,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-const HELP = `usage: node hint-touchpoints.mjs [--root <repo>] [--id <text id>]... [--fixes] [--check] [--unit] [--all]
+const HELP = `usage: node <skill>/scripts/hint-touchpoints.mjs [--root <repo>] [--id <text id>]... [--fixes] [--check] [--unit] [--all]
 
   --id <text id>  where the text id (e.g. tr.files.restoreFailed) is used (literal and dynamic) and whether ja / en text exists (repeatable)
   --fixes       KEY_FIX kinds of server/outcome.js (keyFixOf) against tr.files.fix.<kind> in ja / en
-  --check       node --check on outcome.js, transcript.js, locales/misc.js, outcome-checks.mjs; i18n-check tail
+  --check       node --check on outcome.js, approvals.js, transcript.js, locales/misc.js, outcome-checks.mjs; i18n-check tail
   --unit        run outcomeUnitChecks (scripts/lib/outcome-checks.mjs) with CRUNCH_DATA_DIR set to a new temp
                 folder (the checks write config.json there); prints FAIL lines and the count
   --all         --fixes --check --unit (plus any --id)
@@ -28,16 +28,22 @@ if (!argv.length || argv.includes('--help') || argv.includes('-h')) {
   process.exit(0);
 }
 const opt = { keys: [], root: process.cwd() };
+const die = (msg) => {
+  console.error(`hint-touchpoints: ${msg}`);
+  process.exit(2);
+};
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
-  if (a === '--id') opt.keys.push(argv[++i]);
-  else if (a === '--root') opt.root = path.resolve(argv[++i]);
+  const take = () => {
+    const v = argv[++i];
+    if (v === undefined || v.startsWith('-')) die(`missing value for ${a}`);
+    return v;
+  };
+  if (a === '--id') opt.keys.push(take());
+  else if (a === '--root') opt.root = path.resolve(take());
   else if (a === '--all') Object.assign(opt, { fixes: true, check: true, unit: true });
   else if (['--fixes', '--check', '--unit'].includes(a)) opt[a.slice(2)] = true;
-  else {
-    console.error(`unknown argument: ${a}\n\n${HELP}`);
-    process.exit(2);
-  }
+  else die(`unknown argument: ${a} (see --help)`);
 }
 const ROOT = opt.root;
 const R = (...p) => path.join(ROOT, ...p);
@@ -123,10 +129,19 @@ function keyReport(key, locales) {
 
 // a temp data folder for anything that imports server/settings.js (it reads CRUNCH_DATA_DIR at import)
 let tempData = null;
+function cleanupTemp() {
+  if (!tempData) return;
+  try { fs.rmSync(tempData, { recursive: true, force: true, maxRetries: 3 }); } catch {}
+  tempData = null;
+}
 function useTempData() {
   if (!tempData) {
-    tempData = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-hint-data-'));
+    const base = process.env.CRUNCH_SCRATCH && fs.existsSync(process.env.CRUNCH_SCRATCH) ? process.env.CRUNCH_SCRATCH : os.tmpdir();
+    tempData = fs.mkdtempSync(path.join(base, 'crunch-hint-data-'));
     process.env.CRUNCH_DATA_DIR = tempData;
+    const onSig = (sig) => { cleanupTemp(); process.exit(sig === 'SIGINT' ? 130 : 143); };
+    process.once('SIGINT', onSig);
+    process.once('SIGTERM', onSig);
   }
   return tempData;
 }
@@ -145,10 +160,12 @@ async function fixesReport(locales) {
   for (const k of kinds) {
     const loc = locales.get(`tr.files.fix.${k.fix}`) || { ja: [], en: [] };
     const sample = k.re.replace(/\\/g, '').replace(/^\^/, '').replace(/\$$/, '').replace(/\(\[\^\/\]\+\)/, 'x').replace(/\(.*?\)/g, 'x');
-    const en = k.re.startsWith('(none') ? keyFixOf('zz-not-a-key-file.json').en : keyFixOf(sample).en;
+    const res = k.re.startsWith('(none') ? keyFixOf('zz-not-a-key-file.json') : keyFixOf(sample);
+    const en = res.en;
+    const matchNote = res.fix === k.fix ? '' : ` [sample "${sample}" matched ${res.fix}]`;
     const ok = (a) => (a.length ? 'OK' : 'MISSING');
     if (!loc.ja.length || !loc.en.length) problems++;
-    console.log(`| ${k.fix} | \`${k.re}\` | ${String(en).slice(0, 80)} | ${ok(loc.ja)} | ${ok(loc.en)} |`);
+    console.log(`| ${k.fix} | \`${k.re}\` | ${String(en).slice(0, 80)}${matchNote} | ${ok(loc.ja)} | ${ok(loc.en)} |`);
   }
   // keys written in the locales with no KEY_FIX kind
   const extra = [...locales.keys()].filter((k) => k.startsWith('tr.files.fix.') && !kinds.some((x) => `tr.files.fix.${x.fix}` === k));
@@ -158,7 +175,7 @@ async function fixesReport(locales) {
 // ── --check ──
 function checkReport() {
   console.log('\n## node --check and i18n-check\n');
-  const files = ['server/outcome.js', 'web/js/transcript.js', 'web/js/locales/misc.js', 'scripts/lib/outcome-checks.mjs'];
+  const files = ['server/outcome.js', 'server/approvals.js', 'web/js/transcript.js', 'web/js/locales/misc.js', 'scripts/lib/outcome-checks.mjs'];
   for (const f of files) {
     const r = spawnSync(process.execPath, ['--check', R(f)], { encoding: 'utf8', windowsHide: true });
     if (r.status !== 0) problems++;
@@ -195,10 +212,13 @@ async function unitReport() {
 }
 
 const locales = localeTable();
-for (const k of opt.keys) keyReport(k, locales);
-if (opt.fixes) await fixesReport(locales);
-if (opt.check) checkReport();
-if (opt.unit) await unitReport();
-if (tempData) fs.rmSync(tempData, { recursive: true, force: true, maxRetries: 3 });
+try {
+  for (const k of opt.keys) keyReport(k, locales);
+  if (opt.fixes) await fixesReport(locales);
+  if (opt.check) checkReport();
+  if (opt.unit) await unitReport();
+} finally {
+  cleanupTemp();
+}
 console.log(`\n${problems ? `PROBLEMS: ${problems}` : 'no problems found'}`);
 process.exit(problems ? 1 : 0);

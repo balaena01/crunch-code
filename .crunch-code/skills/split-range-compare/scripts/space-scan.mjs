@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 
-const HELP = `node scripts/space-scan.mjs --src <file> [--rev <commit>] --range <a-b[,c-d...]> [--range ...] [--to <file>[:<a-b>]] [--to ...] [options]
+const HELP = `node <skill>/scripts/space-scan.mjs --src <file> [--rev <commit>] --range <a-b[,c-d...]> [--range ...] [--to <file>[:<a-b>]] [--to ...] [options]
 
   --src     the file the lines came from (for example web/js/main.js)
   --rev     read --src from this commit (git show <rev>:<src>); usually HEAD after the split
@@ -36,20 +36,22 @@ function args(argv) {
   const bad = (m) => { console.error(m); process.exit(2); };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    const take = () => { if (i + 1 >= argv.length) bad(`${a} needs a value`); return argv[++i]; };
     if (a === '--help' || a === '-h') o.help = true;
     else if (a === '--whole') o.whole = true;
-    else if (a === '--src') o.src = argv[++i];
-    else if (a === '--rev') o.rev = argv[++i];
-    else if (a === '--root') o.root = argv[++i];
+    else if (a === '--src') o.src = take();
+    else if (a === '--rev') o.rev = take();
+    else if (a === '--root') o.root = take();
     else if (a === '--range') {
-      for (const part of String(argv[++i] || '').split(',')) {
+      for (const part of take().split(',')) {
         const m = part.trim().match(/^(\d+)-(\d+)$/);
-        if (!m || +m[1] > +m[2]) bad(`bad --range part "${part}": use a-b or a-b,c-d`);
+        if (!m || +m[1] < 1 || +m[1] > +m[2]) bad(`bad --range part "${part}": use 1-based a-b or a-b,c-d`);
         o.ranges.push([+m[1], +m[2]]);
       }
     } else if (a === '--to') {
-      const s = String(argv[++i] || '');
+      const s = take();
       const m = s.match(/^(.+):(\d+)-(\d+)$/);
+      if (m && (+m[2] < 1 || +m[2] > +m[3])) bad(`bad --to range "${s}": use 1-based a-b`);
       o.to.push(m ? { file: m[1], from: +m[2], to: +m[3] } : { file: s, from: 1, to: Infinity });
     } else bad(`unknown argument: ${a}`);
   }
@@ -77,13 +79,17 @@ function found(line) {
 const codesOf = (f) => f.map((x) => x.code).join(' ');
 function countBy(list, into) { for (const x of list) into[x.code] = (into[x.code] || 0) + 1; return into; }
 
-const src = splitLines(readSrc());
+let src;
+try { src = splitLines(readSrc()); }
+catch (e) { console.error(`cannot read ${o.rev ? `${o.rev}:` : ''}${o.src}: ${String(e.message || e).split('\n')[0]}`); process.exit(2); }
 for (const [a, b] of o.ranges) {
   if (b > src.length) { console.error(`range ${a}-${b} is past the end of ${o.src} (${src.length} lines)`); process.exit(2); }
 }
 
 const targets = o.to.map((t) => {
-  const ls = splitLines(readFileSync(resolve(o.root, t.file), 'utf8'));
+  let ls;
+  try { ls = splitLines(readFileSync(resolve(o.root, t.file), 'utf8')); }
+  catch (e) { console.error(`cannot read ${t.file}: ${e.code || e.message}`); process.exit(2); }
   const to = Math.min(t.to, ls.length);
   const rows = [];
   for (let i = t.from; i <= to; i++) rows.push({ n: i, text: ls[i - 1] });
@@ -112,7 +118,7 @@ for (const [a, b] of o.ranges) {
       for (const t of targets) for (const r of t.rows) {
         const rowId = t.file + ':' + r.n;
         if (!exact && !used.has(rowId) && norm(r.text) === want) exact = { t, r, rowId };
-        if (!loose && plain(r.text) === plain(src[h.n - 1])) loose = { t, r };
+        if (!loose && !used.has(rowId) && plain(r.text) === plain(src[h.n - 1])) loose = { t, r };
       }
       if (exact) { used.add(exact.rowId); res = `  -> ${exact.t.file}:${exact.r.n} same`; }
       else if (loose) {

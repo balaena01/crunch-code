@@ -66,7 +66,7 @@ node "<このスキル>/scripts/isolated-shot.mjs" "<作業場所>" -- --phone -
 4. 片方だけでよいときは `--only list` か `--only studio`。言語は `--langs ja` で絞る。`--` の後ろは `npm run shot` のオプションとしてそのまま渡る（例 `-- --phone --wait 2500`）。
 5. 結果（どの PNG で何を見たか、崩れていた所）を、返事か作業メモに書く。
 
-描く AI の表示（Codex・Grok Build は「使える」、Gemini CLI は「拡張がない」）は偽の CLI での値。本物のログイン状態ではない。絵を描かせる操作（試し描き・本番）はしない。
+描く AI の表示（Codex・Grok Build・Gemini CLI・Antigravity）は偽の CLI での値。本物のログイン状態ではない。絵を描かせる操作（試し描き・本番）はしない。
 
 ## 画面の動きを、変更の前と後で比べる（DOM 検査）
 
@@ -178,7 +178,7 @@ ARENA の演出・カットイン・紙吹雪などは、1 枚のスクリーン
 7. 直したら、PROB の出た大きさと言語だけ流し直す（例 `--sizes phone --langs ja`）。
 8. 結果（PROB の数、帯の位置、どの PNG で何を見たか）を、返事か作業メモに書く。
 
-よく使うオプション: `--sizes 1440x900,phone`、`--langs ja`、`--version 0.2.0`（package.json より新しい版にする。古いと帯が出ず `failed`）、`--targets "<CSS>"`（調べるボタンを変える）、`--port <n>`。
+よく使うオプション: `--sizes 1440x900,phone`、`--langs ja`、`--version 9.9.9`（package.json より新しい版にする。古いと帯が出ず `failed`）、`--targets "<CSS>"`（調べるボタンを変える）、`--port <n>`。
 
 偽の latest.json サーバーを別のプロセスで立てない。立てると、止めるときに PID を控えて `taskkill` で止める手間が増える。このスクリプトは同じプロセスの中で閉じるので、その手間が無い。
 

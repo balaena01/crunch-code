@@ -11,9 +11,9 @@ metadata:
 
 組み込みの表は3つ。
 
-- 読むだけ（24件）: `ls`、`cat`、`realpath`、スクリプトの実行、`node -e` で読むだけ、`S=$(…)` に入れて実行、など。2026-12-03 にセッションを止めた5つのコマンド（リポジトリの中の `.crunch-code/skills` のスクリプト、スキルへの入口 `skill-links` のスクリプトを変数で流すもの）も入っている。
-- 書く（36件）: `rm -rf`、`mv`、`cp … skills/`、`>`、`sed -i`、`node -e` / `python -c` で書く、`xargs`、`$c` に入れたコマンド、heredoc、`%S%`、ファイルの書き込み（`kind: "write"`）など。リポジトリから `../`、`cd ..`、`cd "$X"`、Git Bash の `/c/…` でホームのフォルダに書くものも入っている。
-- わざと止める（1件）: 読むだけだが、判定がわざと止める形（相対パスを変数に入れて使う `S=.crunch-code/skills/…`）。`KEPT` として出し、件数には入れない。
+- 読むだけ（31件）: `ls`、`cat`、`realpath`、スクリプトの実行、`node -e` で読むだけ、`S=$(…)` に入れて実行、など。2026-12-03 にセッションを止めた5つのコマンド（リポジトリの中の `.crunch-code/skills` のスクリプト、スキルへの入口 `skill-links` のスクリプトを変数で流すもの）、2026-12-04 の PowerShell / 相対パス変数、文単位テイントで汚染されていない `$OUT` を使うケースも入っている。
+- 書く（44件）: `rm -rf`、`mv`、`cp … skills/`、`>`、`sed -i`、`node -e` / `python -c` で書く、`xargs`、`$c` に入れたコマンド、heredoc、`%S%`、ファイルの書き込み（`kind: "write"`）など。リポジトリから `../`、`cd ..`、`cd "$X"`、Git Bash の `/c/…` でホームのフォルダに書くものも入っている。
+- わざと止める（現在 0 件）: 読むだけだが判定がわざと止めるケース用。`KEPT` として出し、件数には入れない。
 
 リポジトリの代わりに、データフォルダの隣の `{BASE}/repo` を `cwd` にしたケースがある。そこにも `.crunch-code/skills` がある形で、ホームのフォルダとは別のフォルダ。
 
@@ -22,7 +22,7 @@ metadata:
 1. 直す前の結果を保存する。保存先は作業場所（scratch）にする。リポジトリの中に置かない。
 
    ```
-   node scripts/guard-probe.mjs --repo <リポジトリ> --save <scratch>/before.json
+   node <このスキル>/scripts/guard-probe.mjs --repo <リポジトリ> --save <scratch>/before.json
    ```
 
    出力の最後の行が `FALSE HITS: n  MISSES: m`。終了コードは、全部正しければ 0、外れがあれば 1。
@@ -45,59 +45,43 @@ metadata:
 3. 判定を直したら、同じ表で流して比べる。
 
    ```
-   node scripts/guard-probe.mjs --repo <リポジトリ> [--table <file>] --compare <scratch>/before.json
+   node <このスキル>/scripts/guard-probe.mjs --repo <リポジトリ> [--table <file>] --compare <scratch>/before.json
    ```
 
    `before: FALSE HITS … MISSES …` と、判定の変わったケース（`[read] write -> read: …`）が出る。直したケース以外が変わっていたら、ほかの判定を変えてしまっている。
 
-4. 外れが 0 になったら、表に足したケースのうち大事なものを、リポジトリのサーバーのテスト（スキルの検査をしているファイル `skills-checks.mjs`）に移すか、移すかどうかをユーザーに聞く。最後に run-tests スキルの手順で、サーバーのテストを流して確かめる。
+4. 外れが 0 になったら、表に足したケースのうち大事なものを、リポジトリのテスト（`scripts/lib/skills-checks.mjs` や、記録された警告のコーパス `scripts/lib/warnings-corpus.json` / `warnings-run.mjs`）に移すか、ユーザーに聞く。最後に run-tests スキルの手順で、サーバーのテストを流して確かめる。
 
 ## 実際の警告で確かめる
 
-ユーザーが「読むだけなのに警告が出た」と言ったときや、判定を直したあとに使う。表のケースだけでは、実際に止まったコマンドの形（PowerShell、長い `&&` のつながり、heredoc など）を全部は再現できない。`scripts/replay-warnings.mjs` は、セッションのログ（データフォルダの `sessions/*.json` だけ）から警告を集め、2つのコピーのリポジトリで判定し直す。判定は子プロセスで、使い捨てのデータフォルダを `CRUNCH_DATA_DIR` にして行う。警告の中のホームフォルダのパス（`C:\Users\…`、`C:/Users/…`、`/c/Users/…`）は、その使い捨てのフォルダに置き換えてから判定する。
+ユーザーが「読むだけなのに警告が出た」と言ったときや、判定を直したあとに使う。実セッションの警告を集めるのは `scripts/replay-warnings.mjs collect`、回帰の判定はリポジトリ公式のコーパス検査（`scripts/lib/warnings-corpus.json` / `scripts/lib/warnings-checks.mjs`）に一本化している。
 
 作業場所（scratch）を `$S` とする。リポジトリの中に何も作らない。
 
-1. 警告を集める。`--since` でその日から後だけにする。
+1. セッションの記録（`sessions/` を `readSession` で v1 / v2 の両方とも読む）から警告を集める。`--since` でその日から後だけにする。
 
    ```
-   node scripts/replay-warnings.mjs collect --since 2026-12-04 --out $S/warnings.json
+   node <このスキル>/scripts/replay-warnings.mjs collect --since 2026-12-04 --out $S/warnings.json
    ```
 
-   警告ごとに `n`（番号）、`session`、`harness`、`workspace`、`answer`、`op`（判定に渡す形）が入る。`answer` は、ユーザーの答え: `once`（その1回だけ通した）、`stopped`（止めた）、`fixed`、`none`（答えていない）。
-   - 既定ではホームのスキルの禁則（`builtin:skills`）の警告だけ。ほかの禁則も見るときは `--item all`。ただし判定し直すのは `skillsHomeWrite` だけ。
-   - `op.dialect` はハーネスで決まる（Claude Code と Codex は `posix`、ACP のエージェントは `both`、Crunch Code 自身のループは Windows で `cmd`）。違うときは warnings.json の中で直す。
+   警告ごとに `n`（番号）、`session`、`harness`、`workspace`、`answer`、`op`（判定に渡す形）が入る。`answer` はユーザーの答え（`once`・`stopped`・`fixed`・`none`）。
+   - 既定ではホームのスキルの禁則（`builtin:skills`）の警告だけ。ほかの禁則も見るときは `--item all`。
+   - `op.dialect` はハーネスとコマンドの形（`pwsh`・`posix`・`both`・`cmd`）で決まる。
 
-2. 正解を付ける。
+2. 新しい誤検知・見逃しを見つけたら、本物のパスを `<repo>`・`<home>`・`<data>`・`<temp>` に置き換えて `scripts/lib/warnings-corpus.json` に足す（手順は `docs/rules.md` の「Recorded warnings」）。
 
-   ```
-   node scripts/replay-warnings.mjs cases --warnings $S/warnings.json --out $S/cases.json
-   ```
-
-   `want` の最初の値は `answer` から決めた推測（`once` → `read`、`stopped` → `write`）で、`"guess": true` が付く。1件ずつコマンドを読み、本当にホームのスキルに書くなら `write`、読むだけなら `read` に直して `guess` を消す。見たい件だけにするときは `--pick 2,3,18`。ユーザーが通した警告でも、本当に書くコマンドなら `write` にする。
-
-3. 最後のコミットのコピーを作る（`git archive`）。
+3. 公式のコーパス検査を流す（`scripts/lib/warnings-checks.mjs` の `runCorpus` を呼ぶ）。
 
    ```
-   node scripts/replay-warnings.mjs head-copy --repo . --out $S/head
+   node <このスキル>/scripts/replay-warnings.mjs judge --repo . --which all
    ```
 
-   `--out` は空のフォルダか、まだ無いフォルダ。リポジトリの中は指定できない。
-
-4. 同じ warnings.json と cases.json で、前（コピー）と後（作業ツリー）を判定し直す。
-
-   ```
-   node scripts/replay-warnings.mjs judge --before $S/head --after . --warnings $S/warnings.json --cases $S/cases.json
-   ```
-
-   出力:
-   - `warnings still stopped`: 今も止まる警告の数（前 -> 後）
-   - `FALSE HITS (cases)`、`MISSES (cases)`: 正解を付けた件の誤検知と見逃し（前 -> 後）
-   - `rows that got worse`: 前は正しく、後で外れた件。`#番号` は warnings.json の `n`
-   - `changed verdicts`: 判定が変わった全部の件（`stop -> pass` など）
-
-   終了コードは、悪くなった件が無く、後の誤検知と見逃しが 0 なら 0。`still guesses` が出ていたら、正解を付け終わっていない。
-   直したい件が `pass` になり、ほかの件が変わっていないことを確かめる。直しても止まる件は、コマンドを `{D}` に書き換えて `--table` 用の表に入れ、上の「手順」の 2〜3 で原因を絞る。
+   - `--which` は `all`（既定）・`skills`・`rules` から選べる。別のコーパス JSON を試すときは `--corpus $S/test-corpus.json`。
+   - 終了コードは、想定と外れた件（`failed`）が 0 なら 0、1 件以上あれば 1。
+   - 最後のコミットのコピーが必要なとき（下の `git-repo-probe.mjs` での前後比較など）は `head-copy` を使う:
+     ```
+     node <このスキル>/scripts/replay-warnings.mjs head-copy --repo . --out $S/head
+     ```
 
 ## git の禁則を一時リポジトリで確かめる
 
@@ -118,7 +102,7 @@ metadata:
 1. 直す前の結果を保存する。
 
    ```
-   node scripts/git-repo-probe.mjs --repo . --save $S/git-before.json
+   node <このスキル>/scripts/git-repo-probe.mjs --repo . --save $S/git-before.json
    ```
 
    各行が `ok` か `WRONG` で、最後の行が `WRONG: n / 19`。終了コードは、全部が想定どおりなら 0、外れがあれば 1。
@@ -139,7 +123,7 @@ metadata:
 3. 直したら、同じ表で流して比べる。
 
    ```
-   node scripts/git-repo-probe.mjs --repo . [--cases $S/cases.json] --compare $S/git-before.json
+   node <このスキル>/scripts/git-repo-probe.mjs --repo . [--cases $S/cases.json] --compare $S/git-before.json
    ```
 
    `before: WRONG n` と、判定の変わった行（`pass -> hit (want pass): …`）が出る。直した行以外が変わっていたら、ほかの判定を変えてしまっている。

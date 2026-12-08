@@ -22,13 +22,13 @@ metadata:
 リポジトリのルートで:
 
 ```
-node scripts/builtin-touchpoints.mjs --id builtin:<名前> [--fixed] [--like builtin:gamemaster]
+node <このスキル>/scripts/builtin-touchpoints.mjs --id builtin:<名前> [--fixed] [--like builtin:gamemaster]
 ```
 
 - まだ BUILTINS に無い id のときは `--fixed` を付けて固定として調べる（付けないと、固定の場所を出さない）。
 - 出力の part 1 は決まった場所、part 2 は `--like` の項目か新しい項目の名前が出る server・web/js・scripts・docs の全ファイル。
-- 各行: `OK / MISSING / CHECK`、`見つけた数/要る数`、場所（`file:line`）。MISSING の行は「copy from」に、まねる元の行を出す。
-- 終了コード: MISSING が 0 なら 0、1つでもあれば 1。
+- 各行: `OK / MISSING / CHECK`、`見つけた数/要る数`、場所（`file:line`）。MISSING・CHECK の行は「copy from」に、まねる元の行を出す。
+- 終了コード: part 1 の MISSING が 0 なら 0、1つでもあれば 1（part 2 の CHECK だけでは 0）。
 - `--json` で同じ内容を JSON にする（結果を残すとき）。
 
 ## 3. 一覧の行を読んで印を確かめる
@@ -41,12 +41,12 @@ node scripts/builtin-touchpoints.mjs --id builtin:<名前> [--fixed] [--like bui
   - 固定なら: `FIXED_ERR` の行と、その `err.rules.*` の日英2行
 - `builtins.length === N (BUILTINS has M)` が MISSING なら、リポジトリの scripts フォルダの lib にある rules-checks.mjs の数を、BUILTINS の数に合わせる。
 - part 1 の CHECK（GRIMOIRE の固定の注記）は、`web/js/grimoire.js` が id ごとに注記を選ぶ所。専用の注記（`rules.gm.builtin*Note`）が要るときだけ足す。
-- part 2 の MISSING は、まねる元だけが出てくるファイル。行を読んで、その項目に固有の話なら直さない（例: `server/gm/folder-guard.js` は builtin:gamemaster だけのもの）。
+- part 2 の CHECK は、まねる元だけが出てくるファイル。行を読んで、その項目に固有の話なら直さない（例: `server/gm/folder-guard.js` は builtin:gamemaster だけのもの）。
 - スクリプトが見ない場所: `server/approvals.js` の `builtinHits` の配列に、新しいヒットの関数を足したか。`grep -n "function builtinHits" -A4 server/approvals.js` で目で確かめる。
 
 ## 4. 直したあとの検査
 
-1. もう一度 `node scripts/builtin-touchpoints.mjs --id builtin:<名前>` を流し、part 1 の MISSING が 0 か見る。
+1. もう一度 `node <このスキル>/scripts/builtin-touchpoints.mjs --id builtin:<名前>` を流し、part 1 の MISSING が 0 か見る。
 2. リポジトリの scripts フォルダにある check.js（構文）と i18n-check.js（日英の鍵）を、リポジトリのルートで node で流す。
 3. GameMaster の検査は、run-tests スキルの gm-run.mjs で流す（`--mode unit`、通ったら `--mode server`。使い方は run-tests スキルの SKILL.md）。禁則・鍵・スキルの検査（rules-checks・keys-checks・skills-checks）は `server-test.js` に入っているので、run-tests スキルの手順で一時環境で流す。
 4. 出力はセッションの作業場所（scratch）に保存し、終了コードと FAIL の行を報告に書く。

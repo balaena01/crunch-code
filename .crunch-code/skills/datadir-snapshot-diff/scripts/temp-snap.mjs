@@ -36,6 +36,10 @@ deleted.`;
 const argv = process.argv.slice(2);
 if (!argv.length || argv.includes('--help') || argv.includes('-h')) { console.log(HELP); process.exit(0); }
 const VALUED = new Set(['--store', '--temp', '--prefix', '--log', '--mine']);
+const FLAGS = new Set(['--diff', '--clean', '--list', '--yes', '--json']);
+for (const a of argv) {
+  if (a.startsWith('--') && !VALUED.has(a) && !FLAGS.has(a)) { console.error(`error: unknown option ${a}`); process.exit(2); }
+}
 const opt = (k, d) => { const i = argv.indexOf(k); return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1].startsWith('--') ? argv[i + 1] : d; };
 const flag = (k) => argv.includes(k);
 const pos = argv.filter((a, i) => !a.startsWith('--') && !VALUED.has(argv[i - 1]));
@@ -66,16 +70,22 @@ if (flag('--diff') || flag('--clean')) {
   if (a.temp !== b.temp || a.prefix !== b.prefix) { console.error(`error: snapshots differ in temp folder or prefix (${a.temp} ${a.prefix} vs ${b.temp} ${b.prefix})`); process.exit(2); }
   const logPath = opt('--log');
   if (clean && !logPath && !opt('--mine')) { console.error('error: --clean needs --log <file> (or --mine a,b) to tell your names from others'); process.exit(2); }
+  if (logPath && !fs.existsSync(logPath)) { console.error(`error: no log file ${logPath}`); process.exit(2); }
   const logText = logPath ? fs.readFileSync(logPath, 'utf8').replace(/\\/g, '/') : null;
   const mine = new Set((opt('--mine') || '').split(',').map((s) => s.trim()).filter(Boolean));
   const judge = logText !== null || mine.size > 0;
+  const inLog = (n) => {
+    if (!logText) return false;
+    const esc = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[\\s"'` + '`' + `/\\\\:;,.()\\[\\]{}])${esc}(?=$|[\\s"'` + '`' + `/\\\\:;,.()\\[\\]{}])`).test(logText);
+  };
 
   const added = Object.keys(b.entries).filter((n) => !a.entries[n]).sort();
   const removed = Object.keys(a.entries).filter((n) => !b.entries[n]).length;
   const rows = added.map((n) => {
     const e = b.entries[n];
     let owner = '-';
-    if (judge) owner = mine.has(n) || (logText && logText.includes(n)) ? 'MINE' : 'OTHER';
+    if (judge) owner = mine.has(n) || inLog(n) ? 'MINE' : 'OTHER';
     return { name: n, type: e.dir ? 'dir' : 'file', mtime: new Date(e.mtime).toISOString(), owner, action: '' };
   });
 

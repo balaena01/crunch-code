@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const HELP = `usage: node scripts/probe.mjs [--root <repo>] [--port <n>] [--path <p>]... [--json <file>]
+const HELP = `usage: node <skill>/scripts/probe.mjs [--root <repo>] [--port <n>] [--path <p>]... [--json <file>]
 
   --root   the Crunch Code copy to start (default: the current folder). A commit copy works too.
   --port   test port (default 3986). 3939 is refused (the server in daily use).
@@ -25,18 +25,50 @@ if (args.includes('--help') || args.includes('-h')) {
   console.log(HELP);
   process.exit(0);
 }
-const opt = (name, def) => {
-  const i = args.indexOf(name);
-  return i >= 0 && args[i + 1] ? args[i + 1] : def;
-};
-const extra = args.flatMap((a, i) => (a === '--path' && args[i + 1] ? [args[i + 1]] : []));
-const ROOT = path.resolve(opt('--root', process.cwd()));
-const PORT = Number(opt('--port', 3986));
-const JSON_OUT = opt('--json', null);
-if (PORT === 3939) {
-  console.error('port 3939 is the server in daily use: use another port (3943, 3986)');
+const die = (msg) => {
+  console.error(`http-cache-probe: ${msg}`);
   process.exit(2);
+};
+let rootArg = null;
+let portArg = '3986';
+let JSON_OUT = null;
+const extra = [];
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  const take = () => {
+    const v = args[++i];
+    if (v === undefined || v.startsWith('-')) die(`missing value for ${a}`);
+    return v;
+  };
+  if (a === '--root') rootArg = take();
+  else if (a === '--port') portArg = take();
+  else if (a === '--path') extra.push(take());
+  else if (a === '--json') JSON_OUT = take();
+  else die(`unknown option or argument: ${a} (see --help)`);
 }
+const ROOT = path.resolve(rootArg || process.cwd());
+const PORT = Number(portArg);
+if (PORT === 3939) die('port 3939 is the server in daily use: use another port (3943, 3986)');
+if (!Number.isInteger(PORT) || PORT < 1024 || PORT > 65535) die('--port wants an integer (1024-65535)');
+function realOrParent(p) {
+  const abs = path.resolve(p);
+  let cur = abs;
+  const tail = [];
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+  }
+  const baseReal = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
+  return path.join(baseReal, ...tail);
+}
+function isInsideDir(base, target) {
+  const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const rel = path.relative(norm(realOrParent(base)), norm(realOrParent(target)));
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+if (JSON_OUT && isInsideDir(ROOT, JSON_OUT)) die('--json must be outside the repository (use your scratch folder)');
 const helper = path.join(ROOT, 'scripts', 'lib', 'testserver.mjs');
 if (!fs.existsSync(helper) || !fs.existsSync(path.join(ROOT, 'server', 'index.js'))) {
   console.error(`not a Crunch Code folder (no scripts/lib/testserver.mjs or server/index.js): ${ROOT}`);
@@ -96,9 +128,18 @@ async function probeFile(p) {
 }
 
 const keep = keeper({ log: null });
-const world = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-http-probe-'));
+const scratchBase = process.env.CRUNCH_SCRATCH && fs.existsSync(process.env.CRUNCH_SCRATCH) ? process.env.CRUNCH_SCRATCH : os.tmpdir();
+const world = fs.mkdtempSync(path.join(scratchBase, 'crunch-http-probe-'));
+keep.dirs.add(world);
 let srv = null;
 let code = 0;
+const onSig = (sig) => {
+  keep.stopAll();
+  try { fs.rmSync(world, { recursive: true, force: true }); } catch {}
+  process.exit(sig === 'SIGINT' ? 130 : 143);
+};
+process.once('SIGINT', onSig);
+process.once('SIGTERM', onSig);
 try {
   srv = await startServer({ root: ROOT, world, port: PORT, keep });
   const paths = [...new Set(['/', '/index.html', '/js/main.js', '/style.css', ...fontPaths(), ...extra])];
@@ -107,7 +148,7 @@ try {
   const dirr = await send('/fonts/');
   row('folder', '/fonts/', 'GET', dirr, dirr.status === 404, 'no folder listing');
   const cfg = await send('/api/config');
-  row('api', '/api/config', 'GET', cfg, cfg.status === 200 && /json/.test(cfg.ct) && cfg.bytes > 0, cfg.cc ? '' : 'no Cache-Control');
+  row('api', '/api/config', 'GET', cfg, cfg.status === 200 && /json/.test(cfg.ct) && cfg.bytes > 0 && cfg.cc === 'no-store', cfg.cc === 'no-store' ? '' : `expected no-store, got ${cfg.cc || '(none)'}`);
   for (const t of ['/../package.json', '/..%2f..%2fpackage.json', '/%2e%2e/%2e%2e/package.json', '/js/..%2f..%2fserver%2findex.js', '/..%5c..%5cpackage.json']) {
     const r = await send(t);
     row('traversal', t, 'GET', r, r.status !== 200 && r.status !== 0, 'must not be 200');
@@ -141,6 +182,9 @@ if (rows.length) {
   const fails = rows.filter((r) => !r.ok).length;
   console.log(`RESULT: ${rows.length - fails} OK, ${fails} FAIL`);
   if (fails && !code) code = 1;
-  if (JSON_OUT) fs.writeFileSync(JSON_OUT, JSON.stringify(rows, null, 2));
+  if (JSON_OUT) {
+    fs.mkdirSync(path.dirname(path.resolve(JSON_OUT)), { recursive: true });
+    fs.writeFileSync(JSON_OUT, JSON.stringify(rows, null, 2));
+  }
 }
 process.exit(code);

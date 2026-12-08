@@ -17,7 +17,7 @@ outcome ガード（server/outcome.js）が出す案内は、5つのファイル
 | 自動で決めた理由（outcome:keys など） | server/approvals.js |
 | 画面の行（理由から文を選ぶ式、「変わったファイル」の行） | web/js/transcript.js（approval.auto の `why`、`tfiles-prot` の行） |
 | 日英の文 | web/js/locales/misc.js（ja と en の両方） |
-| 色 | web/style.css（`.tfiles .tfiles-prot.<種類>`） |
+| 色 | web/style.css（`.tfiles .tfiles-prot.tfiles-fix` と状態クラス `.tfiles .tfiles-prot.<状態>`） |
 | 単体検査 | リポジトリの scripts フォルダの lib にある outcome-checks.mjs（keyFixOf の表の検査、outcome:keys の検査） |
 
 ## 手順

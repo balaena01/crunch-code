@@ -11,7 +11,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-const HELP = `usage: node backdrop-eval.mjs [--repo <path>] [--base] [--images <dir>] [--png <dir>] [--no-fake] [--no-unit]
+const HELP = `usage: node <skill>/scripts/backdrop-eval.mjs [--repo <path>] [--base] [--images <dir>] [--png <dir>] [--no-fake] [--no-unit]
 
   --repo <path>   the repository (default: the current folder)
   --base          also run the last commit's pipeline.js (git show HEAD:...) and print "base -> now"
@@ -31,20 +31,58 @@ if (args.includes('-h') || args.includes('--help')) {
   console.log(HELP);
   process.exit(0);
 }
-const opt = (k) => {
-  const i = args.indexOf(k);
-  return i >= 0 ? args[i + 1] : null;
-};
-const repo = path.resolve(opt('--repo') || process.cwd());
-const imagesDir = opt('--images');
-const pngDir = opt('--png');
-const withBase = args.includes('--base');
-if (!fs.existsSync(path.join(repo, 'server', 'characters', 'pipeline.js'))) {
-  console.error(`not the repository (no server/characters/pipeline.js): ${repo}`);
+const die = (msg) => {
+  console.error(`backdrop-eval: ${msg}`);
   process.exit(2);
+};
+let repoArg = null;
+let imagesDir = null;
+let pngDir = null;
+let withBase = false;
+let noFake = false;
+let noUnit = false;
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  const take = () => {
+    const v = args[++i];
+    if (v === undefined || v.startsWith('-')) die(`missing value for ${a}`);
+    return v;
+  };
+  if (a === '--repo') repoArg = take();
+  else if (a === '--images') imagesDir = take();
+  else if (a === '--png') pngDir = take();
+  else if (a === '--base') withBase = true;
+  else if (a === '--no-fake') noFake = true;
+  else if (a === '--no-unit') noUnit = true;
+  else die(`unknown option or argument: ${a}`);
 }
+const repo = path.resolve(repoArg || process.cwd());
+if (!fs.existsSync(path.join(repo, 'server', 'characters', 'pipeline.js'))) {
+  die(`not the repository (no server/characters/pipeline.js): ${repo}`);
+}
+function realOrParent(p) {
+  const abs = path.resolve(p);
+  let cur = abs;
+  const tail = [];
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+  }
+  const baseReal = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
+  return path.join(baseReal, ...tail);
+}
+function isInsideDir(base, target) {
+  const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const rel = path.relative(norm(realOrParent(base)), norm(realOrParent(target)));
+  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+}
+if (pngDir && isInsideDir(repo, pngDir)) die('--png must be outside the repository (use your scratch folder)');
+if (imagesDir && !fs.existsSync(imagesDir)) die(`--images folder not found: ${imagesDir}`);
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'backdrop-eval-'));
+const scratchBase = process.env.CRUNCH_SCRATCH && fs.existsSync(process.env.CRUNCH_SCRATCH) ? process.env.CRUNCH_SCRATCH : os.tmpdir();
+const tmp = fs.mkdtempSync(path.join(scratchBase, 'crunch-backdrop-eval-'));
 process.env.CRUNCH_DATA_DIR = path.join(tmp, 'data');
 fs.mkdirSync(process.env.CRUNCH_DATA_DIR);
 const imp = (root, rel) => import(pathToFileURL(path.join(root, rel)).href);
@@ -109,7 +147,8 @@ function writePng(side, name, img, mask) {
   fs.writeFileSync(path.join(pngDir, `${safe}-out.png`), side.encodePNG(cut));
 }
 
-let worse = 0;
+let worseRows = 0;
+let unitFails = 0;
 try {
   const now = await load(repo);
   const base = withBase ? await load(baseCopy()) : null;
@@ -134,14 +173,14 @@ try {
         if (s.now.bgOut < s.base.bgOut - 0.01 || s.now.chKept < s.base.chKept - 0.01 || (c.hole && s.base.holeOut && !s.now.holeOut)) bad = '  WORSE';
         else bad = '  CHANGED';
       }
-      if (bad === '  WORSE') worse++;
+      if (bad === '  WORSE') worseRows++;
       console.log(`${c.name} | ${c.want} | ${cell((k) => pct(s[k].bgOut))} | ${cell((k) => pct(s[k].chKept))} | ${cell(hole)} | ${cell((k) => r[k].mark)} | ${cell((k) => r[k].ms)}${bad}`);
       writePng(now, `case-${c.name}`, c.img, r.now.mask);
     }
   } else console.log('== made-up cases: scripts/lib/backdrop-checks.mjs not found, skipped');
 
   // 2. the fake drawing AI's opaque pictures, each layout on each backdrop
-  if (!args.includes('--no-fake') && now.fake) {
+  if (!noFake && now.fake) {
     console.log(`\n== fake drawing AI (scripts/fixtures/fake-draw.mjs)${base ? '  [base -> now]' : ''}`);
     console.log('asset | backdrop | kept% | mark | ms');
     for (const asset of ['cutin-go', 'arena-idle', 'portrait']) {
@@ -180,17 +219,21 @@ try {
   }
 
   // 4. the unit checks (current code only; the same checks as scripts/server-test.js)
-  if (!args.includes('--no-unit') && fs.existsSync(casesFile)) {
+  if (!noUnit && fs.existsSync(casesFile)) {
     const { backdropUnitChecks } = await import(pathToFileURL(casesFile).href);
     const fails = [];
     let n = 0;
     await backdropUnitChecks({ check: (ok, msg) => { n++; if (!ok) fails.push(msg); } });
     console.log(`\nunit checks: ${n} run, ${fails.length ? `${fails.length} FAILED\n  ${fails.join('\n  ')}` : 'all passed'}`);
-    if (fails.length) worse++;
+    unitFails = fails.length;
   }
-  if (base) console.log(`\nWORSE rows: ${worse}`);
+  if (base) console.log(`\nWORSE rows: ${worseRows}`);
   if (pngDir) console.log(`pictures written to ${pngDir}`);
 } finally {
-  fs.rmSync(tmp, { recursive: true, force: true });
+  try {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (e) {
+    console.error(`(could not remove ${tmp}: ${e.message})`);
+  }
 }
-process.exit(worse ? 1 : 0);
+process.exit(worseRows || unitFails ? 1 : 0);

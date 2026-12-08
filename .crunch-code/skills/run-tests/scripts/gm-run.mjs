@@ -45,12 +45,18 @@ const mode = opt('--mode');
 const out = opt('--out');
 const show = opt('--show') ? new RegExp(opt('--show')) : null;
 const wantPort = opt('--port') ? Number(opt('--port')) : null;
+const realOrResolve = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+const insideRepo = (target) => {
+  const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const rel = path.relative(cmp(realOrResolve(repo)), cmp(realOrResolve(target)));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+};
 if (!repo || !fs.existsSync(path.join(repo, 'scripts', 'lib', 'gm-checks.mjs'))) bad('--repo must be a Crunch Code folder (scripts/lib/gm-checks.mjs not found)');
 if (!['unit', 'server', 'all'].includes(mode)) bad('--mode must be unit, server or all');
 if (!out || !path.isAbsolute(out)) bad('--out must be an absolute path');
-if (path.resolve(out).toLowerCase().startsWith(repo.toLowerCase() + path.sep)) bad('--out must be outside the repository');
+if (insideRepo(out)) bad('--out must be outside the repository');
 if (wantPort === 3939) bad('port 3939 is the server in daily use');
-if (wantPort !== null && !(wantPort > 0 && wantPort < 65536)) bad('--port must be a number');
+if (wantPort !== null && (!Number.isInteger(wantPort) || wantPort < 1024 || wantPort > 65535)) bad('--port must be an integer from 1024 to 65535');
 
 // syntax first (node --check on server/gm/*.js and the checks file): a broken file stops here, before any server
 {
@@ -114,6 +120,8 @@ const imp = (rel) => import(pathToFileURL(path.join(repo, rel)).href);
   const got = norm(DATA_DIR);
   if (got !== norm(dataDir) || got === user || got.startsWith(`${user}/`) || user.startsWith(`${got}/`)) {
     console.error(`STOP: server/settings.js DATA_DIR is ${DATA_DIR}, not this run's temp folder ${dataDir}. Nothing was written.`);
+    log.end();
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
     process.exit(1);
   }
 }
@@ -188,6 +196,7 @@ function serverEnv() {
     CRUNCH_PROVIDER: 'mock',
     CRUNCH_WORKSPACE: tmp,
     CRUNCH_DATA_DIR: dataDir,
+    CRUNCH_TEST_TEMP_ROOT: path.join(tmp, 'temp'),
     CRUNCH_AUTO_APPROVE: '',
     CRUNCH_MOCK_SPEED: '4',
     CRUNCH_CLAUDE_BIN: path.join(F, 'fake-claude.mjs'),
@@ -248,7 +257,7 @@ async function stopServer() {
   server = null;
   const gone = s.exitCode !== null ? Promise.resolve() : new Promise((r) => s.once('exit', r));
   try {
-    if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(s.pid), '/T', '/F'], { stdio: 'ignore' });
+    if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(s.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
     else s.kill();
   } catch {
     // already gone
@@ -256,6 +265,14 @@ async function stopServer() {
   await Promise.race([gone, sleep(10000)]);
   console.log(`stopped server pid ${s.pid}`);
 }
+
+const onSig = async () => {
+  await stopServer();
+  if (!argv.includes('--keep-temp')) try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+  process.exit(1);
+};
+process.once('SIGINT', onSig);
+process.once('SIGTERM', onSig);
 
 async function part(name, fn) {
   try {

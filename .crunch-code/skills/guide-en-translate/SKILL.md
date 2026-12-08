@@ -7,28 +7,28 @@ metadata:
 
 # docs/guide → docs/en/guide
 
-Run every command from the repository root. The script only reads files. It writes nothing except the `--save` file you name.
+Run every command from the repository root (`<skill>` is this skill's folder, `.crunch-code/skills/guide-en-translate`). The script only reads files. It writes nothing except the `--save` file you name.
 The translation rules are in `docs/en/glossary.md` ("How to write"). Read them first.
 
 ## Steps
 
 1. Find what needs work:
    ```sh
-   node scripts/guide-sync.mjs status
+   node <skill>/scripts/guide-sync.mjs status
    ```
    - `NO ENGLISH FILE`: the English file does not exist yet.
    - `JA NEWER`: the Japanese file was committed after the English one. Read `git log -p -- docs/guide/<file>.md` from the English file's commit on.
    - `uncommitted`: git dates cannot tell. Use the hashes (step 2).
 2. Before you translate, save the Japanese hashes to the scratch folder (not in the repository):
    ```sh
-   node scripts/guide-sync.mjs hash --save <scratch>/ja-hash.txt
+   node <skill>/scripts/guide-sync.mjs hash --save <scratch>/ja-hash.txt
    ```
    The hash covers the body only. The first language-link line (`[English](...)` / `[日本語](...)`) is left out.
 3. Look up every screen word in the Japanese text before you write its English:
    ```sh
-   node scripts/guide-sync.mjs terms サーバーを再起動 次に回す
-   node scripts/guide-sync.mjs terms --file <scratch>/words.txt   # one word per line, # = comment
-   node scripts/guide-sync.mjs keys restart. opt.data            # all ja/en for key prefixes
+   node <skill>/scripts/guide-sync.mjs terms サーバーを再起動 次に回す
+   node <skill>/scripts/guide-sync.mjs terms --file <scratch>/words.txt   # one word per line, # = comment
+   node <skill>/scripts/guide-sync.mjs keys restart. opt.data            # all ja/en for key prefixes
    ```
    - Use the `en` text exactly as the app shows it.
    - A `glossary:` row is the agreed word. It wins over your own wording.
@@ -40,12 +40,12 @@ The translation rules are in `docs/en/glossary.md` ("How to write"). Read them f
    - the other English files that link to `../../guide/<file>.md ... (Japanese)` changed to the English file.
 5. Check the links and anchors:
    ```sh
-   node scripts/guide-sync.mjs links
+   node <skill>/scripts/guide-sync.mjs links
    ```
    It exits with 1 and prints `MISSING FILE` / `MISSING ANCHOR` lines. An anchor must match the English heading of the target (GitHub style: lower case, punctuation removed, spaces → `-`).
 6. Check that the Japanese side did not change while you worked (another session may edit the same folder):
    ```sh
-   node scripts/guide-sync.mjs hash --check <scratch>/ja-hash.txt
+   node <skill>/scripts/guide-sync.mjs hash --check <scratch>/ja-hash.txt
    ```
    `CHANGED` means: read the new Japanese text and fix the English file again.
 

@@ -10,7 +10,7 @@ const HELP = `snap.mjs - snapshot a data folder before/after a test and list wha
 
   node snap.mjs <name> --store <dir> [--root <dir>] [--only a,b] [--exclude a,b]
       Save snap-<name>.json in --store. Each file: size, mtime, sha256 (first 16 hex).
-  node snap.mjs --compare <before> <after> --store <dir> [--since <name>]
+  node snap.mjs --compare <before> <after> --store <dir>
       Compare two saved snapshots. Prints a table of CHANGED / ADDED / REMOVED
       entries grouped by top folder. Exit code 1 when something changed.
   node snap.mjs --list --store <dir>
@@ -24,13 +24,17 @@ Options
   --json     with --compare: print the diff as JSON
 
 Key files are never read: config.json, push.json, signin.json, page-pass.json,
-equipments/*/env.json, run/, browser-profiles/. They are counted as "skipped".`;
+crunch-server.json, equipments/*/env.json, run/, browser-profiles/. They are counted as "skipped".`;
 
 const argv = process.argv.slice(2);
 if (!argv.length || argv.includes('--help') || argv.includes('-h')) { console.log(HELP); process.exit(0); }
 const opt = (k, d) => { const i = argv.indexOf(k); return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1].startsWith('--') ? argv[i + 1] : d; };
 const flag = (k) => argv.includes(k);
 const VALUED = new Set(['--root', '--store', '--only', '--exclude']);
+const FLAGS = new Set(['--compare', '--list', '--json']);
+for (const a of argv) {
+  if (a.startsWith('--') && !VALUED.has(a) && !FLAGS.has(a)) { console.error(`error: unknown option ${a}`); process.exit(2); }
+}
 const pos = argv.filter((a, i) => !a.startsWith('--') && !VALUED.has(argv[i - 1]));
 
 const store = opt('--store');
@@ -38,10 +42,10 @@ if (!store) { console.error('error: --store <dir> is required (use your scratch 
 const snapFile = (n) => path.join(store, `snap-${n}.json`);
 const norm = (p) => p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
 
-// Key files: never read, never hash.
-const isKey = (rel) => /^(config|push|signin|page-pass)\.json$/.test(rel)
-  || /^equipments\/[^/]+\/env\.json$/.test(rel)
-  || /^(run|browser-profiles)(\/|$)/.test(rel);
+// Key files: never read, never hash (matches server/keyfiles.js, case-insensitive on Windows).
+const isKey = (rel) => /^(config|push|signin|page-pass|crunch-server)\.json$/i.test(rel)
+  || /^equipments\/[^/]+\/env\.json$/i.test(rel)
+  || /^(run|browser-profiles)(\/|$)/i.test(rel);
 
 if (flag('--list')) {
   if (!fs.existsSync(store)) { console.log('(no snapshots)'); process.exit(0); }
@@ -55,6 +59,8 @@ if (flag('--list')) {
 if (flag('--compare')) {
   const [an, bn] = pos;
   if (!an || !bn) { console.error('error: --compare needs two names'); process.exit(2); }
+  if (!fs.existsSync(snapFile(an))) { console.error(`error: no snapshot ${snapFile(an)}`); process.exit(2); }
+  if (!fs.existsSync(snapFile(bn))) { console.error(`error: no snapshot ${snapFile(bn)}`); process.exit(2); }
   const a = JSON.parse(fs.readFileSync(snapFile(an), 'utf8'));
   const b = JSON.parse(fs.readFileSync(snapFile(bn), 'utf8'));
   if (a.root !== b.root) console.log(`warning: different roots (${a.root} vs ${b.root})`);
@@ -93,6 +99,19 @@ if (!name || !/^[\w.-]+$/.test(name)) { console.error('error: give a snapshot na
 const root = path.resolve(opt('--root', process.env.CRUNCH_DATA_DIR || path.join(os.homedir(), '.crunch-code')));
 if (!fs.existsSync(root)) { console.error(`error: no such folder: ${root}`); process.exit(2); }
 const storeAbs = path.resolve(store);
+const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+const HASH_BUF = Buffer.allocUnsafe(256 * 1024);
+function hashFile(file) {
+  const h = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  try {
+    let n;
+    while ((n = fs.readSync(fd, HASH_BUF, 0, HASH_BUF.length, null)) > 0) h.update(HASH_BUF.subarray(0, n));
+  } finally {
+    fs.closeSync(fd);
+  }
+  return h.digest('hex').slice(0, 16);
+}
 const only = (opt('--only') || '').split(',').map(norm).filter(Boolean);
 const exclude = (opt('--exclude', 'scratch')).split(',').map(norm).filter(Boolean);
 const under = (rel, list) => list.some((p) => rel === p || rel.startsWith(p + '/'));
@@ -105,7 +124,7 @@ const walk = (dir) => {
     const rel = norm(path.relative(root, abs));
     if (isKey(rel)) { skipped++; continue; }
     if (under(rel, exclude)) continue;
-    if (path.resolve(abs) === storeAbs) continue;
+    if (samePath(path.resolve(abs), storeAbs)) continue;
     if (e.isDirectory()) {
       if (only.length && !under(rel, only) && !only.some((p) => p.startsWith(rel + '/'))) continue;
       walk(abs);
@@ -113,7 +132,7 @@ const walk = (dir) => {
       if (only.length && !under(rel, only)) continue;
       try {
         const st = fs.statSync(abs);
-        const sha = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex').slice(0, 16);
+        const sha = hashFile(abs);
         files[rel] = { size: st.size, mtime: Math.round(st.mtimeMs), sha };
       } catch { /* file vanished or locked */ }
     }

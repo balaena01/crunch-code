@@ -9,8 +9,8 @@ metadata:
 
 `scripts/probe.mjs` が全部をまとめて行う。
 
-- OS の一時フォルダに `crunch-probe-*` を作り、`CRUNCH_DATA_DIR` をそこに向ける（本物のデータフォルダには触らない）。
-- リポジトリの `server/harness/acp.js` の `AcpPeer` で CLI を起動し、`initialize` と `authenticate`（保存済みのログインだけ）を送る。
+- `CRUNCH_SCRATCH`（無ければ OS の一時フォルダ）に `crunch-probe-*` を作り、`CRUNCH_DATA_DIR` をそこに向ける（本物のデータフォルダには触らない）。
+- リポジトリの `server/harness/acp.js` の `AcpPeer` で CLI を起動し、`initialize` と `authenticate`（エージェント別の認証方式）を送る。
 - 指定したメソッドを順に送り、返事かエラー（code、message、data）を1行ずつ出す。
 - 最後に CLI を閉じ、一時フォルダを消す。
 

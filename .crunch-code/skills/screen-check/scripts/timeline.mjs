@@ -113,10 +113,17 @@ export function parseArgs(argv, env = process.env) {
   if (!Number.isInteger(o.port) || o.port < 1024 || o.port > 65534) throw new Error('--port wants a port number (1024-65534)');
   if (o.port === 3939 || o.port + 1 === 3939) throw new Error('port 3939 is the server in daily use: use another --port (3949)');
   if (!(o.thumb >= 40)) throw new Error('--thumb wants a width in px (40 or more)');
+  if (!Number.isFinite(o.minDiff) || o.minDiff < 0) throw new Error('--min-diff wants a number (0 or more)');
   if (o.scenario && !fs.existsSync(o.scenario)) throw new Error(`--scenario: no file ${o.scenario}`);
   if (o.before && !fs.existsSync(path.join(o.before, 'server', 'index.js'))) throw new Error(`--before: ${o.before} has no server/index.js`);
   if (!fs.existsSync(path.join(o.root, 'scripts', 'lib', 'testserver.mjs'))) throw new Error(`${o.root} is not the Crunch Code repository (run from it, or give --root)`);
-  const inRepo = (p) => p && (p === o.root || p.toLowerCase().startsWith((o.root + path.sep).toLowerCase()));
+  const real = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+  const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const inRepo = (p) => {
+    if (!p) return false;
+    const rel = path.relative(cmp(real(o.root)), cmp(real(p)));
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  };
   if (inRepo(o.out) || inRepo(o.before)) throw new Error('--out and --before must be outside the repository (use your scratch folder)');
   return o;
 }
@@ -136,8 +143,12 @@ async function makeCopy(root, rev, dest) {
   const tar = spawn('tar', ['-x', '-f', '-'], { cwd: dest, stdio: ['pipe', 'inherit', 'inherit'] });
   tar.stdin.on('error', () => {});
   git.stdout.pipe(tar.stdin);
-  const done = (p) => new Promise((resolve) => p.on('close', resolve));
-  const [g, t] = await Promise.all([done(git), done(tar)]);
+  const done = (p, name, peer) =>
+    new Promise((resolve, reject) => {
+      p.once('error', (err) => { try { peer.kill(); } catch {} reject(new Error(`${name}: ${err.code || err.message}`)); });
+      p.once('close', (code) => resolve(code ?? 1));
+    });
+  const [g, t] = await Promise.all([done(git, 'git', tar), done(tar, 'tar', git)]);
   if (g !== 0 || t !== 0) throw new Error(`git archive ${rev} failed (git exit ${g}, tar exit ${t})`);
 }
 
@@ -181,54 +192,63 @@ async function shootOne({ o, side, size, root, port, scenario, lib, times, dir }
     if (!browser) throw new Error('no Chrome / Edge / Chromium found (set CHROME_PATH)');
     keep.track(browser.pid, `browser (${browser.kind})`, process.platform !== 'win32');
     const base = `http://127.0.0.1:${port}`;
-    const page = await browser.page({ width: size.width, height: size.height, mobile: size.mobile, userAgent: size.mobile ? IPHONE : null, logs: true });
-    await page.go(`${base}/api/config`);
-    await sleep(300);
-    await page.eval(`localStorage.setItem(${JSON.stringify(LANG_PREF)}, ${JSON.stringify(o.lang)}); true`);
-    await page.go(`${base}/${o.query ? `?${o.query}` : ''}${sid ? `#${sid}` : ''}`);
-    for (const end = Date.now() + 10000; Date.now() < end; ) {
-      if (await page.eval(`document.readyState === 'complete' && !!document.getElementById('input')`).catch(() => false)) break;
-      await sleep(200);
-    }
-    await sleep(800);
-    const E = (js) => page.eval(js);
-    if (size.mobile) {
-      const turned = await E(`(() => { const p = document.getElementById('m-pager'); if (!p || !p.goPage) return false; p.goPage(${o.phonePage}); return true; })()`).catch(() => false);
-      if (!turned) console.error(`${side} ${size.label}: no phone pager (m-pager.goPage): page not turned`);
-      await sleep(500);
-    }
-    const waitFor = async (css, ms = 15000) => {
-      for (const end = Date.now() + ms; Date.now() < end; ) {
-        if (await E(`!!document.querySelector(${JSON.stringify(css)})`).catch(() => false)) return true;
+    let page = null;
+    try {
+      page = await browser.page({ width: size.width, height: size.height, mobile: size.mobile, userAgent: size.mobile ? IPHONE : null, logs: true });
+      await page.go(`${base}/api/config`);
+      await sleep(300);
+      await page.eval(`localStorage.setItem(${JSON.stringify(LANG_PREF)}, ${JSON.stringify(o.lang)}); true`);
+      await page.go(`${base}/${o.query ? `?${o.query}` : ''}${sid ? `#${sid}` : ''}`);
+      for (const end = Date.now() + 10000; Date.now() < end; ) {
+        if (await page.eval(`document.readyState === 'complete' && !!document.getElementById('input')`).catch(() => false)) break;
         await sleep(200);
       }
-      console.error(`${side} ${size.label}: waitFor ${css}: not found within ${ms} ms`);
-      return false;
-    };
-    const prompt = async (text) => {
-      if (!sid) throw new Error('prompt: no session was made');
-      await request(port, 'POST', `/api/sessions/${sid}/turn`, { content: text, display: { text } });
-    };
-    const h = {
-      E, waitFor, sleep, prompt, sid, side, size: size.label, port,
-      async click(css) {
-        if (!(await waitFor(css, 8000))) return false;
-        await E(`document.querySelector(${JSON.stringify(css)}).click(); true`);
-        return true;
-      },
-    };
-    if (scenario) await scenario(h);
-    else if (o.prompt) await prompt(o.prompt);
-    const t0 = Date.now();
-    const taken = [];
-    for (let k = 0; k < times.length; k++) {
-      const wait = t0 + times[k] * 1000 - Date.now();
-      if (wait > 0) await sleep(wait);
-      const at = (Date.now() - t0) / 1000;
-      await page.shot(path.join(dir, `${side}-${nn(k)}.png`));
-      taken.push(Math.round(at * 1000) / 1000);
+      await sleep(800);
+      const E = (js) => page.eval(js);
+      if (size.mobile) {
+        const turned = await E(`(() => { const p = document.getElementById('m-pager'); if (!p || !p.goPage) return false; p.goPage(${o.phonePage}); return true; })()`).catch(() => false);
+        if (!turned) console.error(`${side} ${size.label}: no phone pager (m-pager.goPage): page not turned`);
+        await sleep(500);
+      }
+      const waitFor = async (css, ms = 15000) => {
+        for (const end = Date.now() + ms; Date.now() < end; ) {
+          if (await E(`!!document.querySelector(${JSON.stringify(css)})`).catch(() => false)) return true;
+          await sleep(200);
+        }
+        console.error(`${side} ${size.label}: waitFor ${css}: not found within ${ms} ms`);
+        return false;
+      };
+      const prompt = async (text) => {
+        if (!sid) throw new Error('prompt: no session was made');
+        const tr = await request(port, 'POST', `/api/sessions/${sid}/turn`, { content: text, display: { text } });
+        if (tr && tr.error) throw new Error(`POST /turn failed: ${JSON.stringify(tr).slice(0, 200)}`);
+      };
+      const h = {
+        E, waitFor, sleep, prompt, sid, side, size: size.label, port,
+        async click(css) {
+          if (!(await waitFor(css, 8000))) return false;
+          await E(`document.querySelector(${JSON.stringify(css)}).click(); true`);
+          return true;
+        },
+      };
+      if (scenario) await scenario(h);
+      else if (o.prompt) await prompt(o.prompt);
+      const t0 = Date.now();
+      const taken = [];
+      for (let k = 0; k < times.length; k++) {
+        const wait = t0 + times[k] * 1000 - Date.now();
+        if (wait > 0) await sleep(wait);
+        const at = (Date.now() - t0) / 1000;
+        await page.shot(path.join(dir, `${side}-${nn(k)}.png`));
+        taken.push(Math.round(at * 1000) / 1000);
+      }
+      return { taken, errors: [...page.errors, ...page.consoleErrors] };
+    } finally {
+      if (page) {
+        await page.send('Page.close').catch(() => {});
+        page.close();
+      }
     }
-    return { taken, errors: [...page.errors, ...page.consoleErrors] };
   } finally {
     if (browser) {
       await browser.close().catch(() => {});
@@ -465,4 +485,7 @@ function startedAsScript() {
   const b = real(fileURLToPath(import.meta.url));
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
-if (startedAsScript()) await main();
+if (startedAsScript()) {
+  await main();
+  process.exit(process.exitCode || 0);
+}

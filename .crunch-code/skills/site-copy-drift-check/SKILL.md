@@ -14,7 +14,7 @@ metadata:
 リポジトリのフォルダで流す。
 
 ```
-node scripts/site-drift.mjs
+node <このスキル>/scripts/site-drift.mjs
 ```
 
 - 比べる起点は、最後に site/ を変えたコミット。別の起点にするときは `--since <コミット>`。
@@ -42,10 +42,10 @@ node scripts/site-drift.mjs
 git show <コミット> -- docs/guide/
 ```
 
-その説明に当たる site/main.js の JA の行と、site/index.html の英語の行を grep で探して読み比べる。
+その説明に当たる site/main.js の JA の行と、site/index.html の英語の行を探して読み比べる（PowerShell なら `Select-String` か `rg -n`）。
 
 ```
-grep -n "<語>" site/index.html site/main.js site/changelog.json
+rg -n "<語>" site/index.html site/main.js site/changelog.json
 ```
 
 ## 3. 表にまとめる

@@ -18,14 +18,15 @@ metadata:
 1. 全体を数える（読むだけ。1〜2 分かかることがある）。
 
    ```
-   node scripts/temp-inventory.mjs
+   node <このスキル>/scripts/temp-inventory.mjs
    ```
 
    - 表は合計 MB の大きい順。`group` は、フォルダ名の最後の `-XXXXXX`（mkdtemp の 6 文字）を除いた名前。
-   - `scratch:session` は、データフォルダの `scratch/<セッション id>/`。動いているセッションのものもある。
-   - `oldest-file open` は、最新のフォルダの一番古いファイルを、中身を変えずに書き込みで開いた結果。
+   - `scratch:session` は、データフォルダの `scratch/<12桁のセッション id>/`（入れ子の `crunch-*` は別行に分け、二重に数えない）。動いているセッションのものもある。
+   - `scratch:_test-browsers` は、テスト用の共有ブラウザプロフィール（消すと次回から作り直し。普段は消さない）。
+   - `oldest-file open` は、最新のフォルダの一番古いファイルを、中身を変えずに書き込みで開いた結果（`scratch:_test-browsers` と直近 5 分以内に更新された `scratch:session` は開かない）。
      - `ok`: 開ける。
-     - `EPERM`: ACL で拒否（ヘッドレスの Chrome のプロフィールでよく出る）。
+     - `EPERM`: 書き込み・削除の拒否（Windows のセキュリティソフトのフィルタ等で起きる。`docs/testing.md` 参照）。
      - `EPERM/RO`: 読み取り専用の属性。
      - `EBUSY`: どれかのプロセスが使っている。
    - `*`（STUCK?）が付いた group は、消そうとすると失敗する候補。
@@ -33,7 +34,7 @@ metadata:
 2. 書き込みと削除の可否を確かめる。各 group の最新のフォルダに試しのファイルを 1 つ書き、すぐ消す。
 
    ```
-   node scripts/temp-inventory.mjs --probe
+   node <このスキル>/scripts/temp-inventory.mjs --probe
    ```
 
    - `probe write` / `probe del` が `ok` なら、そのフォルダの中で新しいファイルは作れて消せる。古いファイルだけが消せない、と分かる。
@@ -41,7 +42,7 @@ metadata:
 3. 気になる group の中身を見る。
 
    ```
-   node scripts/temp-inventory.mjs --prefix crunch-slot-shot --list crunch-slot-shot
+   node <このスキル>/scripts/temp-inventory.mjs --prefix crunch-slot-shot --list crunch-slot-shot
    ```
 
    - `--list` で、その group の全部のフォルダを古い順に、MB と日時つきで出す。
@@ -54,7 +55,7 @@ metadata:
    - 消したあと、もう一度手順 1 を流して、MB が減ったことを確かめる。
 
 5. 消せないものは、原因と一緒に報告する。
-   - `EPERM`（RO なし）: ヘッドレスの Chrome がサンドボックス用に付けた ACL。所有者が自分でも消せないことがある。そのまま残し、残る MB を伝える。
+   - `EPERM`（RO なし）: 所有者が自分でも、Windows のセキュリティソフト（ESET 等）のファイルシステムフィルタで書き込み・削除が拒否されることがある（`docs/testing.md` 参照）。そのまま残し、残る MB を伝える。
    - `EPERM/RO`: 読み取り専用の属性。ユーザーが頼んだときだけ属性を外して消す。
    - `EBUSY`: 使っているプロセスがある。自分が起動したプロセスの PID が分かるときだけ、それを止めてからもう一度試す。
 
@@ -80,4 +81,4 @@ metadata:
 ## 補足
 
 - 所有者は Windows PowerShell の `Get-Acl` で読む。PowerShell 7 から起動すると `PSModulePath` のせいで `Get-Acl` が読み込めないので、スクリプトはその変数を外して呼ぶ。
-- Windows の `%TEMP%\wsl-crashes` も大きくなることがある。このスクリプトは数えないので、空きが戻らないときは別に見る。
+- Windows の `%TEMP%\wsl-crashes` や `%TEMP%\claude` も大きくなることがある。通常の掃除はアプリの `OPTIONS → DATA`（`server/storage.js`）でも行える。このスクリプトは `%TEMP%\crunch-*` と `scratch/` の原因切り分けに使う。

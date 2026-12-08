@@ -34,7 +34,7 @@ metadata:
    node <skill>/scripts/poster.mjs install --png "<scratch>/poster-en/c27.56.png" --q 90
    ```
    書いたあと ffprobe で幅・高さを読み直し、`1280x720 OK` と出る。`WRONG` なら終了コード 1。サイトの index.html の `<img>` は width=1280 height=720 なので、大きさは変えない。
-6. `npm run check`（構文の検査）を流す。サイトの見た目を確かめるときは、screen-check スキルのサイト用の撮影（site-shot）を使う。
+6. サイトの見た目を確かめるために、screen-check スキルのサイト用の撮影（`site-shot.mjs`）を使う（`npm run check` は JS/CSS の構文検査のみで、`site/` の画像や `.webp` は検査しない）。
 
 ## しないこと
 

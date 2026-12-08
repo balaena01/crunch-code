@@ -17,7 +17,7 @@ import した `let` は読めるが、代入できない（代入した行が動
 
 2. dry run で計画を見る。何も書かない:
    ```
-   node scripts/let-setter-move.mjs web/js/main.js focusId,turn,busy --to web/js/app-state.js
+   node <このスキル>/scripts/let-setter-move.mjs web/js/main.js focusId,turn,busy --to web/js/app-state.js
    ```
    出るもの:
    - 名前ごとの表: 宣言の行、代入（writes）の数、読む（reads）数、setter の名前
@@ -28,13 +28,13 @@ import した `let` は読めるが、代入できない（代入した行が動
 
 3. 結果のファイルを作業場所（scratch）に出して読む。リポジトリは変わらない:
    ```
-   node scripts/let-setter-move.mjs web/js/main.js focusId,turn,busy --to web/js/app-state.js --setter busy=setBusyState --out <scratch>/let-move
+   node <このスキル>/scripts/let-setter-move.mjs web/js/main.js focusId,turn,busy --to web/js/app-state.js --setter busy=setBusyState --out <scratch>/let-move
    git diff --no-index web/js/main.js <scratch>/let-move/main.js
    ```
 
 4. よければ書き込む。`check after` に FAIL があると書かない:
    ```
-   node scripts/let-setter-move.mjs web/js/main.js focusId,turn,busy --to web/js/app-state.js --setter busy=setBusyState --write
+   node <このスキル>/scripts/let-setter-move.mjs web/js/main.js focusId,turn,busy --to web/js/app-state.js --setter busy=setBusyState --write
    ```
    - モジュールが無ければ作る。あれば、最後の `export let` の後ろに宣言を、ファイルの最後に setter を足す。
    - import のパスは元のファイルからの相対パス（`./app-state.js`）。違う書き方にそろえるときは `--from ./app-state.js`。同じパスの import の行がもうあれば、その行に名前を足す。

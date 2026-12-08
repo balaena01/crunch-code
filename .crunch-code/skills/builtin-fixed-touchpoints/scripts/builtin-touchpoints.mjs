@@ -11,7 +11,7 @@ import path from 'node:path';
 const HELP = `builtin-touchpoints: list the files where a built-in prohibition must appear, with OK / MISSING.
 
 Usage:
-  node scripts/builtin-touchpoints.mjs --id builtin:<name> [--like <id>] [--fixed] [--repo <dir>] [--json]
+  node <skill>/scripts/builtin-touchpoints.mjs --id builtin:<name> [--like <id>] [--fixed] [--repo <dir>] [--json]
 
   --id     the built-in item to check (e.g. builtin:skills). The "builtin:" prefix may be left out.
   --like   a built-in item that is already done, shown as the one to copy (default: builtin:gamemaster
@@ -24,19 +24,35 @@ Usage:
 
 Part 1 checks the known places (BUILTINS, approvals.js, i18n, locales, grimoire, rules-checks).
 Part 2 counts the id in every file under server, web/js, scripts and docs, next to the --like item:
-a file that names the --like item but not the new one is MISSING (it may be fine: read the line).
-Nothing is changed. Exit code 0 when no row is MISSING, 1 when one is, 2 on a usage error.`;
+a file that names the --like item but not the new one is CHECK (read the line; it may be specific to --like).
+Nothing is changed. Exit code 0 when no part 1 row is MISSING, 1 when one is, 2 on a usage error.`;
 
 const args = process.argv.slice(2);
-const has = (n) => args.includes(`--${n}`);
-const opt = (name, def) => {
-  const i = args.indexOf(`--${name}`);
-  return i >= 0 && args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : def;
-};
-if (has('help') || args.includes('-h')) {
+if (args.includes('--help') || args.includes('-h')) {
   console.log(HELP);
   process.exit(0);
 }
+const opts = {};
+const flags = new Set();
+const VAL_FLAGS = new Set(['--id', '--like', '--repo']);
+const BOOL_FLAGS = new Set(['--fixed', '--json']);
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (BOOL_FLAGS.has(a)) { flags.add(a); continue; }
+  if (VAL_FLAGS.has(a)) {
+    const v = args[++i];
+    if (v === undefined || v.startsWith('-')) {
+      console.error(`builtin-touchpoints: missing value for ${a}`);
+      process.exit(2);
+    }
+    opts[a] = v;
+    continue;
+  }
+  console.error(`builtin-touchpoints: unknown option or argument: ${a}`);
+  process.exit(2);
+}
+const has = (n) => flags.has(`--${n}`);
+const opt = (name, def) => (opts[`--${name}`] !== undefined ? opts[`--${name}`] : def);
 if (!opt('id')) {
   console.log(HELP);
   process.exit(2);
@@ -79,8 +95,16 @@ proText.split('\n').forEach((l, i) => {
   if (m) builtins.set(m[1], { line: i + 1, fixed: /\bfixed:\s*true\b/.test(l) });
 });
 const fixedErr = new Map();
+const fixedErrLine = new Map();
 const fe = /const FIXED_ERR\s*=\s*\{([^}]*)\}/.exec(proText);
-if (fe) for (const m of fe[1].matchAll(/'(builtin:[^']+)'\s*:\s*'([^']+)'/g)) fixedErr.set(m[1], m[2]);
+if (fe) {
+  const baseOffset = fe.index;
+  for (const m of fe[1].matchAll(/'(builtin:[^']+)'\s*:\s*'([^']+)'/g)) {
+    fixedErr.set(m[1], m[2]);
+    const line = proText.slice(0, baseOffset + fe[0].indexOf(m[0])).split('\n').length;
+    fixedErrLine.set(m[1], line);
+  }
+}
 const fixedConst = (/export const BUILTIN_FIXED\s*=\s*'([^']+)'/.exec(proText) || [])[1] || '';
 
 const fixed = has('fixed') || !!(builtins.get(id) && builtins.get(id).fixed);
@@ -99,7 +123,7 @@ if (!builtins.has(like)) {
 // re(x): what must match for item x; min: how many lines (ja + en = 2); when: only for a fixed item
 const PLACES = [
   { what: 'BUILTINS entry', file: PRO, re: (x) => new RegExp(`^\\s*\\{\\s*id:\\s*'${esc(x)}'`) },
-  { what: 'FIXED_ERR entry (fixed only)', file: PRO, re: (x) => new RegExp(`FIXED_ERR.*'${esc(x)}'`), when: 'fixed' },
+  { what: 'FIXED_ERR entry (fixed only)', file: PRO, checkFixedErr: true, when: 'fixed' },
   { what: 'err.rules.* for FIXED_ERR (ja + en)', file: 'server/i18n.js', key: (x) => fixedErr.get(x), min: 2, when: 'fixed' },
   { what: 'header comment (what it guards)', file: 'server/approvals.js', re: (x) => new RegExp(`^//\\s+${esc(x)}\\b`) },
   { what: 'hit object (id: ...)', file: 'server/approvals.js', re: (x) => new RegExp(`id:\\s*'${esc(x)}'`) },
@@ -109,6 +133,10 @@ const PLACES = [
 ];
 
 function place(p, x) {
+  if (p.checkFixedErr) {
+    const ok = fixedErr.has(x);
+    return { n: ok ? 1 : 0, first: ok ? `${p.file}:${fixedErrLine.get(x)}` : null };
+  }
   if (p.key) {
     const k = x === id || fixedErr.has(x) ? p.key(x) : null;
     if (!k) return { n: 0, first: null };
@@ -162,7 +190,7 @@ for (const f of files) {
   const l = hits(f, anyRe(like)) || [];
   const m = hits(f, anyRe(id)) || [];
   if (!l.length && !m.length) continue;
-  rows.push({ part: 2, what: 'names the item', file: f, status: m.length ? 'OK' : 'MISSING', found: m.length, need: l.length, at: m[0] ? `${f}:${m[0].line}` : null, like: l[0] ? `${f}:${l[0].line}` : '', note: '' });
+  rows.push({ part: 2, what: 'names the item', file: f, status: m.length ? 'OK' : 'CHECK', found: m.length, need: l.length, at: m[0] ? `${f}:${m[0].line}` : null, like: l[0] ? `${f}:${l[0].line}` : '', note: '' });
 }
 
 if (has('json')) {

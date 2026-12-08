@@ -4,8 +4,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+// a session in either form as one object (the new form: its head, messages.json and turn files)
+import { readSession } from '../../../../server/session-files.js';
 
-const HELP = `Usage: node scripts/runs.mjs [count] [--id <runId>] [--data <dir>] [--json]
+const HELP = `Usage: node <skill>/scripts/runs.mjs [count] [--id <runId>] [--data <dir>] [--json]
 
 Lists the newest Swarm run records as a Markdown table.
   count        how many runs, newest first (default 5)
@@ -15,20 +17,28 @@ Lists the newest Swarm run records as a Markdown table.
 
 Columns: run, session, turn, status, timeLimitMin (cfg / limits), task and
 turn limits, turns, active time, leader, agents folder, verification
-(status and result count, from sessions/<sessionId>.json), workspace.
+(status and result count, from sessions/ via readSession), workspace.
 "TIME=0" marks a run whose time limit is 0 (no time limit).`;
 
 const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) { console.log(HELP); process.exit(0); }
+const die = (msg) => { console.error(`runs: ${msg}`); process.exit(2); };
 let count = 5, only = null, json = false;
 let dataDir = process.env.CRUNCH_DATA_DIR || path.join(os.homedir(), '.crunch-code');
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
-  if (a === '--id') only = args[++i];
-  else if (a === '--data') dataDir = args[++i];
+  const take = () => {
+    const val = args[++i];
+    if (val === undefined || val.startsWith('-')) die(`missing value for ${a}`);
+    return val;
+  };
+  if (a === '--id') only = take();
+  else if (a === '--data') dataDir = take();
   else if (a === '--json') json = true;
-  else if (/^\d+$/.test(a)) count = Number(a);
-  else { console.error(`Unknown argument: ${a}\n\n${HELP}`); process.exit(2); }
+  else if (/^\d+$/.test(a)) {
+    count = Number(a);
+    if (count < 1) die('count must be >= 1');
+  } else die(`Unknown argument: ${a} (see --help)`);
 }
 
 const runsDir = path.join(dataDir, 'swarm', 'runs');
@@ -40,7 +50,7 @@ const fmtMs = (ms) => {
   const s = Math.round(ms / 1000);
   return s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${s}s`;
 };
-const v = (x) => (x === undefined || x === null ? '-' : typeof x === 'object' ? JSON.stringify(x) : String(x));
+const v = (x) => (x === undefined || x === null ? '-' : typeof x === 'object' ? JSON.stringify(x) : String(x)).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 
 let dirs = fs.readdirSync(runsDir, { withFileTypes: true }).filter((d) => d.isDirectory())
   .map((d) => {
@@ -57,7 +67,15 @@ if (!dirs.length) { console.error(only ? `No run.json for ${only}` : 'No run.jso
 const sessionCache = new Map();
 function verificationOf(sessionId, turnId) {
   if (!sessionId) return '-';
-  if (!sessionCache.has(sessionId)) sessionCache.set(sessionId, readJson(path.join(dataDir, 'sessions', `${sessionId}.json`)));
+  if (!sessionCache.has(sessionId)) {
+    let s = null;
+    try {
+      s = readSession(path.join(dataDir, 'sessions'), sessionId, { events: false });
+    } catch {
+      s = null;
+    }
+    sessionCache.set(sessionId, s);
+  }
   const s = sessionCache.get(sessionId);
   if (!s) return 'no session';
   const turns = Array.isArray(s.turns) ? s.turns : [];

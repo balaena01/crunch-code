@@ -4,7 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
-const usage = 'Usage: node probe.mjs --scratch <absolute path> [--stdio ignore|pipe|inherit] [--case label:0,1,0]... [--dry-run]';
+const usage = 'Usage: node <skill>/scripts/probe.mjs --scratch <absolute path> [--stdio ignore|pipe|inherit] [--case label:0,1,0]... [--dry-run] [--help|-h]';
 const flags = ['detached', 'windowsHide', 'shell'];
 const unknown = { Session: 'unknown', Console: 'unknown', ConsoleVisible: 'unknown', MainWindow: 'unknown' };
 const payload = `
@@ -122,9 +122,12 @@ async function measure(runDir, entry, stdio, systemRoot) {
     const encoded = Buffer.from(observer, 'utf16le').toString('base64');
     const inspection = spawnSync(path.join(system, 'WindowsPowerShell/v1.0/powershell.exe'),
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-      { cwd, env: { ...env, PROBE_LAUNCHER: String(launcher.pid) }, windowsHide: true, timeout: 8000, stdio: 'ignore' });
+      { cwd, env: { ...env, PROBE_LAUNCHER: String(launcher.pid) }, windowsHide: true, timeout: 15000, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
     if (inspection.error) throw inspection.error;
-    if (inspection.status !== 0) throw new Error('PowerShell observer exited with status ' + inspection.status);
+    if (inspection.status !== 0) {
+      const errText = String(inspection.stderr || '').trim().split(/\r?\n/).slice(0, 3).join(' | ');
+      throw new Error('PowerShell observer exited with status ' + inspection.status + (errText ? ': ' + errText : ''));
+    }
     const observation = JSON.parse(readFileSync(path.join(cwd, 'observation.json'), 'utf8'));
     return { ...entry, nodePid, launcherPid: launcher.pid, ...observation };
   } catch (error) {
@@ -133,15 +136,51 @@ async function measure(runDir, entry, stdio, systemRoot) {
     writeFileSync(path.join(cwd, 'stop'), '');
     await Promise.race([completion, delay(1000, undefined, { ref: false })]);
     if (!finished) {
-      launcher.kill();
-      await completion;
+      const killTree = (pid) => {
+        if (!Number.isSafeInteger(pid) || pid <= 0) return;
+        spawnSync(path.join(system, 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+      };
+      killTree(launcher.pid);
+      if (nodePid && nodePid !== launcher.pid) killTree(nodePid);
+      try { launcher.kill(); } catch {}
+      await Promise.race([completion, delay(3000, undefined, { ref: false })]);
     }
   }
 }
 
+function findGitRoot(startDir) {
+  let cur = path.resolve(startDir);
+  while (true) {
+    if (existsSync(path.join(cur, '.git'))) return cur;
+    const parent = path.dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+function realOrParent(p) {
+  const abs = path.resolve(p);
+  let cur = abs;
+  const tail = [];
+  while (!existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+  }
+  const baseReal = existsSync(cur) ? realpathSync(cur) : cur;
+  return path.join(baseReal, ...tail);
+}
+
+function isInsideDir(base, target) {
+  const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const rel = path.relative(norm(realOrParent(base)), norm(realOrParent(target)));
+  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+}
+
 async function main() {
   const { values } = parseArgs({ options: {
-    help: { type: 'boolean' },
+    help: { type: 'boolean', short: 'h' },
     scratch: { type: 'string' },
     stdio: { type: 'string' },
     case: { type: 'string', multiple: true },
@@ -153,6 +192,8 @@ async function main() {
     return;
   }
   if (!values.scratch || !path.isAbsolute(values.scratch)) throw new Error(usage);
+  const gitRoot = findGitRoot(process.cwd());
+  if (gitRoot && isInsideDir(gitRoot, values.scratch)) throw new Error('--scratch must be outside the git repository.');
   const stdio = values.stdio ?? 'ignore';
   if (!['ignore', 'pipe', 'inherit'].includes(stdio)) throw new Error('Invalid --stdio.');
   const config = values.case ?? Array.from({ length: 8 }, (_, i) => {
@@ -169,6 +210,7 @@ async function main() {
   if (process.platform !== 'win32') throw new Error('Live measurement requires Windows.');
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot) throw new Error('SystemRoot is required.');
+  mkdirSync(values.scratch, { recursive: true });
   const runDir = mkdtempSync(path.join(realpathSync(values.scratch), 'win-console-'));
   const rows = [];
   for (const entry of cases) rows.push(await measure(runDir, entry, stdio, systemRoot));

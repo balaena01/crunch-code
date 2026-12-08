@@ -20,7 +20,7 @@ metadata:
 2. リポジトリのフォルダで流す。元のファイルがもう行を失っているときは `--rev HEAD`。
 
    ```
-   node scripts/line-map.mjs --src web/js/main.js --rev HEAD \
+   node <このスキル>/scripts/line-map.mjs --src web/js/main.js --rev HEAD \
      --range 5176-5505 --to web/js/boss-ui.js --ignore-indent
    ```
 
@@ -44,7 +44,7 @@ metadata:
 3. リポジトリのフォルダで流す（範囲の数だけ `--pair` を並べる）。
 
    ```
-   node scripts/range-compare.mjs --src web/js/arena.js --rev HEAD \
+   node <このスキル>/scripts/range-compare.mjs --src web/js/arena.js --rev HEAD \
      --pair web/js/arena-idle.js:9-218@auto \
      --pair web/js/arena-prefill.js:7-400@auto \
      --pair web/js/arena-think.js:7-335@997
@@ -63,19 +63,19 @@ metadata:
 ## B. 段全体を前後で比べる（stage-check と lp-load）
 
 1. 作業場所（scratch）に2つのコピーを作る。リポジトリの中には作らない。
-   - 前: その段の前のコミットを取り出す。`git archive <段の前のコミット> server web scripts package.json | tar -x -C <scratch>/a3-before`
+   - 前: その段の前のコミットを取り出す（例: `mkdir -p <scratch>/a3-before && git archive <段の前のコミット> server web scripts package.json | (cd <scratch>/a3-before && tar -x -f -)`。または `perf-before-after` スキルの `make-before.mjs`）。
    - 後: 前のコピーを丸ごと複製し、その段で変えたファイル（元のファイルと新しいファイル）だけを作業ツリーから上書きする。ほかのセッションの変更が混ざらない。
-2. stage-check を、リポジトリのフォルダで流す。`--rev` には分割を始める前のコミットを渡す（arena.js なら `805cbde~1`。HEAD だけを前にすると、コミット済みの mixin の段のメソッドが「new」と出るため）。
+2. stage-check を、リポジトリのフォルダで流す。`--rev` には分割を始める前のコミットを渡す（arena.js なら `805cbde~1`）。
 
    ```
-   node scripts/stage-check.mjs --before <scratch>/a3-before --after <scratch>/a3-after \
+   node <このスキル>/scripts/stage-check.mjs --before <scratch>/a3-before --after <scratch>/a3-after \
      --file web/js/arena.js --rev 805cbde~1 --out <scratch>/a3-stage
    ```
 
    - 新しいファイルは、前のコピーに無い `<名前>-*.js` を自分で探す。別の名前なら `--new web/js/a.js,web/js/b.js` で渡す。
    - simulate は 1 コピーで約 1 分かかる。急ぐときだけ `--skip-sim`（報告では「simulate は流していない」と書く）。
 3. 表を読む。
-   - 1: `vs HEAD` は check 5（行が移っただけか）だけを見る。「method is new」の行は数えない。`vs <rev>` は全部の検査が ok で exit 0。
+   - 1: `vs HEAD` と `vs <rev>` の両方で `split-check --moved` の全検査が ok（exit 0）。
    - 2: 未使用の import（unused）は 0 が目標。再エクスポート（re-exports）は数だけ記録する。
    - 3: i18n-check と simulate が両方 exit 0。simulate の「never」（一度も呼ばれないメソッド）が増えていないか。`ReferenceError!` が出たら import の落とし。
    - 4: max depth が増えたら FAIL。`new at depth` の行で、どのモジュールが深くなったかを見る。移すコードだけが import していたモジュールは、元のファイルに名前なしの import（`import './theater.js';`）を残すと深さが戻る。
@@ -84,8 +84,8 @@ metadata:
 4. 読み込み時間を、HTTP/1.1 と HTTP/2 で1回ずつ測る（ヘッドレスの Chrome / Edge と、使い捨てのテストサーバーを使う。ポート 3980 から。3939 は使わない）。
 
    ```
-   node scripts/lp-load.mjs --rounds 9 before=<scratch>/a3-before after=<scratch>/a3-after
-   node scripts/lp-load.mjs --rounds 9 --h2 before=<scratch>/a3-before after=<scratch>/a3-after
+   node <このスキル>/scripts/lp-load.mjs --rounds 9 before=<scratch>/a3-before after=<scratch>/a3-after
+   node <このスキル>/scripts/lp-load.mjs --rounds 9 --h2 before=<scratch>/a3-before after=<scratch>/a3-after
    ```
 
    - 片道 100 ms・下り 10 Mbps・キャッシュなしが既定（8 節と同じ）。HTTP/2 は openssl で使い捨ての証明書を一時フォルダに作る。
@@ -102,7 +102,7 @@ server/index.js のルートを server/routes/ へ移した段ごとに使う。
 1. リポジトリのフォルダで流す。`--rev` は前の index.js があるコミット（ルートがまだ index.js にあった版。既定 HEAD）。
 
    ```
-   node scripts/route-wiring.mjs --rev HEAD
+   node <このスキル>/scripts/route-wiring.mjs --rev HEAD
    ```
 
    - 段を分けて見るときは `--stage O1=server/routes/push.js,server/routes/equip.js --stage O2=server/index.js` のように並べる。付けないと、index.js とルートのファイルが1つずつ別の段になる。
@@ -122,7 +122,7 @@ server/index.js のルートを server/routes/ へ移した段ごとに使う。
 1. 移す前（どの行に混ざるかを知りたいとき）は、元のファイルと範囲だけを渡す。範囲は `a-b,c-d` で1つの `--range` にまとめられる。
 
    ```
-   node scripts/space-scan.mjs --src web/js/main.js --range 300-420,4534-4852
+   node <このスキル>/scripts/space-scan.mjs --src web/js/main.js --range 300-420,4534-4852
    ```
 
    - `s:318  U+00A0@38` は、元の 318 行目の 38 文字目が U+00A0 という意味。
@@ -130,7 +130,7 @@ server/index.js のルートを server/routes/ へ移した段ごとに使う。
 2. 移したあとは、元のファイルを `--rev HEAD` で読み、移し先を `--to` で並べる。移し先の一部だけなら `--to web/js/celebrate.js:120-200`。どこへ移ったか分からないときは、候補のファイルを全部 `--to` に並べる。
 
    ```
-   node scripts/space-scan.mjs --src web/js/main.js --rev HEAD --range 300-420 \
+   node <このスキル>/scripts/space-scan.mjs --src web/js/main.js --rev HEAD --range 300-420 \
      --to web/js/celebrate.js --to web/js/main.js
    ```
 

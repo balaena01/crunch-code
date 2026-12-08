@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-const HELP = `usage: node split-scan.mjs <file.js> [more files] [options]
+const HELP = `usage: node <skill>/scripts/split-scan.mjs <file.js> [more files] [options]
 
 Reads each file (never writes) and prints:
   1. lines, imports, top-level declarations (function/class/const/let/var)
@@ -37,31 +37,50 @@ options:
   --help          this text
 
 examples:
-  node split-scan.mjs web/js/main.js --only sections,deps,lets
-  node split-scan.mjs web/js/main.js --move S17-S18 --to web/js/shop.js`;
+  node <skill>/scripts/split-scan.mjs web/js/main.js --only sections,deps,lets
+  node <skill>/scripts/split-scan.mjs web/js/main.js --move S5-S7 --to web/js/part.js`;
 
 const args = process.argv.slice(2);
 if (!args.length || args.includes('--help') || args.includes('-h')) {
   console.log(HELP);
-  process.exit(args.length ? 0 : 1);
+  process.exit(args.length ? 0 : 2);
 }
+const die = (msg) => { console.error(`split-scan: ${msg}`); process.exit(2); };
+const VALID_ONLY = new Set(['decl', 'sections', 'deps', 'lets', 'class', 'move']);
 const opt = { only: null, top: 6, chunk: 400, header: /^\s*\/\/ ──/, json: false, move: null, to: null };
 const files = [];
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
-  if (a === '--only') opt.only = new Set(args[++i].split(','));
-  else if (a === '--move') opt.move = args[++i];
-  else if (a === '--to') opt.to = args[++i];
-  else if (a === '--top') opt.top = Number(args[++i]) || 6;
-  else if (a === '--chunk') opt.chunk = Number(args[++i]) || 400;
-  else if (a === '--header') opt.header = new RegExp(args[++i]);
-  else if (a === '--json') opt.json = true;
-  else if (a.startsWith('--')) { console.error(`unknown option ${a}`); process.exit(1); }
+  const take = (allowDash = false) => {
+    const v = args[++i];
+    if (v === undefined || (!allowDash && v.startsWith('-'))) die(`missing value for ${a}`);
+    return v;
+  };
+  if (a === '--only') {
+    const parts = take().split(',').map((s) => s.trim()).filter(Boolean);
+    if (!parts.length || parts.some((p) => !VALID_ONLY.has(p))) die(`bad --only: ${parts.join(',')} (want decl,sections,deps,lets,class,move)`);
+    opt.only = new Set(parts);
+  } else if (a === '--move') opt.move = take();
+  else if (a === '--to') opt.to = take();
+  else if (a === '--top') {
+    const n = Number(take());
+    if (!Number.isInteger(n) || n < 1) die('--top wants a positive integer');
+    opt.top = n;
+  } else if (a === '--chunk') {
+    const n = Number(take());
+    if (!Number.isInteger(n) || n < 1) die('--chunk wants a positive integer');
+    opt.chunk = n;
+  } else if (a === '--header') {
+    const pat = take(true);
+    try { opt.header = new RegExp(pat); } catch (e) { die(`invalid --header regex: ${e.message}`); }
+  } else if (a === '--json') opt.json = true;
+  else if (a.startsWith('-')) die(`unknown option ${a} (see --help)`);
   else files.push(a);
 }
+if (!files.length) die('need at least one JS file (see --help)');
 if (opt.move && !opt.only) opt.only = new Set(['move']);
-if (opt.move && files.length !== 1) { console.error('--move takes exactly one file'); process.exit(1); }
-if (opt.to && !opt.move) { console.error('--to needs --move'); process.exit(1); }
+if (opt.move && files.length !== 1) die('--move takes exactly one file');
+if (opt.to && !opt.move) die('--to needs --move');
 const want = (p) => !opt.only || opt.only.has(p);
 
 const KEYWORDS = new Set(('if for while switch catch return function class const let var new typeof ' +

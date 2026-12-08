@@ -27,7 +27,8 @@ metadata:
    - HEAD に無いファイル（新しいファイル）は、その回だけコピーから消す。
    - 各回のあと、戻したファイルは作業ツリーの版に戻す。次の回に持ち越さない。
 4. 結果を読む。表は画面と `$W/bisect/bisect-<時刻>.md`（と `.json`）に出る。各回の出力は `$W/bisect/runs/<時刻>/<回>/output.txt`。
-   - `SUSPECT (all FAIL gone)`: そのファイルを戻すと FAIL が全部消えた。原因の第一候補。
+   - `SUSPECT (all FAIL gone)`: そのファイルを戻すと終了コード 0 で FAIL が全部消えた。原因の第一候補。
+   - `ERROR (exit ...)`: 戻したせいで検査が途中で落ちた・時間切れになった（FAIL 行が 0 件でも SUSPECT にはしない）。
    - `PARTLY (some FAIL gone)`: 一部の FAIL だけ消えた。原因が複数ファイルにある。まとめて戻す回（`--file a+b`）を足して確かめる。
    - `new FAIL with HEAD`: 戻すと別の FAIL が出た。ほかの変更がそのファイルの変更に頼っている。`+` で一緒に戻す。
    - `no change`: そのファイルは関係しない。
@@ -40,7 +41,7 @@ metadata:
 ```
 node <このスキル>/scripts/bisect.mjs --work "$W/bisect" --each-changed --match "^server/" -- node "{copy}/<リポジトリから見た検査の js のパス>"
 ```
-FAIL の数え方: 出力の `FAIL <数>`（gm-run.mjs の要約の形）があればそれを使い、無ければ `FAIL` で始まる行を数える。
+FAIL の数え方: 出力の `checks N, PASS P, FAIL F`（gm-run.mjs の要約の形）があればその `F` を使い、無ければ `FAIL` で始まる行を数える。`{copy}` には `.git` フォルダが無いので、コピー内で `git` を直接読む検査には使わない。
 
 ## そのほかのオプション
 

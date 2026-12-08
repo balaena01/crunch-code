@@ -5,14 +5,13 @@
 // Text-based: strings, comments, regex and template literals are masked first; names declared again inside a
 // function (let/const/var, parameters, catch) are skipped inside that function. Not a full parser.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const HELP = `let-setter-move: move shared top-level lets into a state module with setters
 
 usage:
-  node let-setter-move.mjs <file> <name,name,...> --to <state module> [options]
+  node <skill>/scripts/let-setter-move.mjs <file> <name,name,...> --to <state module> [options]
 
 options:
   --to <path>          the state module (created when missing, extended when present)
@@ -34,27 +33,44 @@ if (!argv.length || argv.includes('--help') || argv.includes('-h')) {
   process.exit(argv.length ? 0 : 2);
 }
 const opt = { setter: {}, pos: [] };
+const IDENT = /^[A-Za-z_$][\w$]*$/;
+function takeVal(flag, i) {
+  const v = argv[i + 1];
+  if (v === undefined || v.startsWith('-')) die(`missing value for ${flag}`);
+  return v;
+}
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
-  if (a === '--to') opt.to = argv[++i];
-  else if (a === '--from') opt.from = argv[++i];
-  else if (a === '--out') opt.out = argv[++i];
+  if (a === '--to') { opt.to = takeVal(a, i); i++; }
+  else if (a === '--from') { opt.from = takeVal(a, i); i++; }
+  else if (a === '--out') { opt.out = takeVal(a, i); i++; }
   else if (a === '--write') opt.write = true;
   else if (a === '--quiet') opt.quiet = true;
   else if (a === '--setter') {
-    for (const pair of String(argv[++i] || '').split(',')) {
-      const [k, v] = pair.split('=');
-      if (k && v) opt.setter[k.trim()] = v.trim();
+    const raw = takeVal(a, i);
+    i++;
+    for (const pair of raw.split(',')) {
+      const eq = pair.indexOf('=');
+      if (eq < 1) die(`bad --setter entry: ${pair} (want name=setterName)`);
+      const k = pair.slice(0, eq).trim();
+      const v = pair.slice(eq + 1).trim();
+      if (!IDENT.test(k) || !IDENT.test(v)) die(`invalid identifier in --setter: ${pair}`);
+      opt.setter[k] = v;
     }
-  } else if (a.startsWith('--')) die(`unknown option ${a}`);
+  } else if (a.startsWith('-')) die(`unknown option ${a}`);
   else opt.pos.push(a);
 }
 if (opt.pos.length !== 2 || !opt.to) die('need <file> <names> and --to <path> (see --help)');
 const FILE = path.resolve(opt.pos[0]);
 const TO = path.resolve(opt.to);
+if (FILE === TO) die('--to must be a different file from <file>');
+if (opt.out && path.basename(FILE).toLowerCase() === path.basename(TO).toLowerCase()) {
+  die(`--out cannot write both files because they share the same basename: ${path.basename(FILE)}`);
+}
 const NAMES = opt.pos[1].split(',').map((s) => s.trim()).filter(Boolean);
+if (!NAMES.length) die('need at least one variable name');
 if (!fs.existsSync(FILE)) die(`no such file: ${opt.pos[0]}`);
-for (const n of NAMES) if (!/^[A-Za-z_$][\w$]*$/.test(n)) die(`not a name: ${n}`);
+for (const n of NAMES) if (!IDENT.test(n)) die(`not a name: ${n}`);
 const setterOf = (n) => opt.setter[n] || 'set' + n[0].toUpperCase() + n.slice(1);
 let spec = opt.from;
 if (!spec) {
@@ -436,7 +452,7 @@ function findWrites(src, m, names, skip) {
         replacement = `${setter}(${name} ${op} 1)`;
         rhsEnd = end;
         // the value of x++ used in an expression?
-        const after = m.slice(end).trimStart()[0] || '';
+        const after = m.slice(end).replace(/^[ \t\r]+/, '')[0] || '';
         const beforeCh = m.slice(0, from).trimEnd().slice(-1);
         if (!(';}\n'.includes(after) || after === '') || !('{};)'.includes(beforeCh) || beforeCh === '')) warns.push(`line ${line}: ${name}${op}${op} may be used as a value — check by hand`);
       } else {
@@ -501,13 +517,25 @@ function findWrites(src, m, names, skip) {
 
 // ── the import line ───────────────────────────────────────────────────
 function importEdit(src, m, spec, wanted) {
-  // top-level import statements (start at column 0)
-  const re = /^import\b/gm;
+  // top-level import statements (start at column 0; excludes import(...) and import.meta)
+  const re = /^import(?:\s+[\w*{'"`]|\s*\{|\s*\*)/gm;
   let lastEnd = -1;
   let existing = null;
   for (let r; (r = re.exec(m)); ) {
-    const semi = m.indexOf(';', r.index);
-    const end = semi < 0 ? lineEndIdx(m, r.index) : semi + 1;
+    let end = r.index;
+    let depth = 0;
+    while (end < m.length) {
+      const ch = m[end];
+      if (ch === '{') depth++;
+      else if (ch === '}') depth = Math.max(0, depth - 1);
+      else if (depth === 0 && ch === ';') { end++; break; }
+      else if (depth === 0 && ch === '\n') {
+        const soFar = src.slice(r.index, end);
+        if (/\bfrom\s*['"][^'"]*['"]\s*$|^import\s*['"][^'"]*['"]\s*$/.test(soFar)) break;
+      }
+      end++;
+    }
+    if (end > r.index && src[end - 1] === '\r') end--;
     const text = src.slice(r.index, end);
     lastEnd = end;
     const mm = text.match(/^import\s*\{([^}]*)\}\s*from\s*(['"])(.*?)\2/s);
@@ -538,11 +566,12 @@ function buildModule(oldText, decls, names, nl, relFile) {
   for (let r; (r = re.exec(m)); ) {
     const e = exprEnd(m, r.index, { stopComma: false });
     lastEnd = lineEndIdx(oldText, e);
+    if (lastEnd > 0 && oldText[lastEnd - 1] === '\r') lastEnd--;
   }
   let out = oldText;
   if (lastEnd >= 0) out = out.slice(0, lastEnd) + nl + declLines + out.slice(lastEnd);
   else out = declLines + nl + nl + out;
-  out = out.replace(/\s*$/, '') + nl + setters + nl;
+  out = out.replace(/[ \t\r\n]*$/, '') + nl + setters + nl;
   return out;
 }
 
@@ -562,16 +591,11 @@ function countAfter(newSrc, newMod, names) {
   return rows;
 }
 function syntaxCheck(text, label) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'let-setter-'));
-  const f = path.join(dir, 'check.mjs');
-  fs.writeFileSync(f, text);
   try {
-    execFileSync(process.execPath, ['--check', f], { stdio: 'pipe' });
+    execFileSync(process.execPath, ['--input-type=module', '--check'], { input: text, stdio: ['pipe', 'ignore', 'pipe'] });
     return null;
   } catch (e) {
     return `${label}: ${String(e.stderr || e.message).split('\n').filter((l) => /Error/.test(l))[0] || 'syntax error'}`;
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 

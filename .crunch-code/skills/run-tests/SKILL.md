@@ -48,7 +48,10 @@ npm run i18n    # 画面の言葉。日本語と英語の両方があるか（i1
 
 | 変えた場所 | 流すもの |
 |---|---|
-| `server/`（セッション、ハーネス、承認、API） | `run-isolated.mjs server`（`server-test.js`） |
+| `server/`（セッション、ハーネス、承認、API） | `run-isolated.mjs server`（`server-test.js`。単体で絞るときは `--carry`・`--media`・`--casino`・`--storage`・`--outcome`） |
+| `server/session-files.js`・`server/session-disk.js` | `node scripts/session-store-test.mjs`（`--server` でサーバー込み） |
+| `server/sh/`・`shell/` | `node scripts/sh-test.mjs` |
+| `server/slot.js` | `node scripts/slot-sim.mjs --check` |
 | `server/gm/` と GameMaster の検査（リポジトリの scripts フォルダの lib にある `gm-checks.mjs`） | まず `gm-run.mjs`（下の節）。通ったら `run-isolated.mjs server` |
 | `server/orchestrator/`、RAID、PARTY | `run-isolated.mjs orch`（`server-test.js --orch`） |
 | `web/js/arena.js`、`audio.js`、`fx.js`、`economy.js`（ARENA の演出・音・Cr） | `simulate.js` |
@@ -144,7 +147,7 @@ CI（`.github/workflows/test.yml`）のステップを、作業ツリーのま�
 3. 結果を見る。`summary.txt` に、ステップごとの `ok` / `FAIL`、終了コード、秒数と、ログの `FAIL` / `✗` / `warn` の行が出る。ログは `step-NN.log`。
 4. 報告する。summary をそのまま示す。落ちたステップは、ログの該当行を引く。ファイルは直さず、コミットもしない。
 
-CI との違い: 手元は Windows と手元の Node で流れる。CI は ubuntu-latest と Node 22。手元で通って CI で落ちるときは、スキル `wsl-linux-ci-repro` を使う。
+CI との違い: 手元は Windows と手元の Node で流れる。CI は ubuntu-latest と Node 22。手元で通って CI で落ちるときは、個人スキル `wsl-linux-ci-repro`（ある環境なら）を使う。
 
 ## 守ること
 

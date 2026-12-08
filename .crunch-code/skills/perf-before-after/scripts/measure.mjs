@@ -27,6 +27,10 @@ const take = (name) => {
   const i = argv.indexOf(`--${name}`);
   if (i < 0) return null;
   const v = argv[i + 1];
+  if (v === undefined || v.startsWith('--')) {
+    console.error(`--${name} needs a value`);
+    process.exit(2);
+  }
   argv.splice(i, 2);
   return v;
 };
@@ -50,12 +54,18 @@ if (!fs.existsSync(path.join(before, 'server', 'index.js'))) {
   process.exit(2);
 }
 const pi = argv.indexOf('--port');
-if (pi >= 0 && argv[pi + 1] === '3939') {
-  console.error('refused: 3939 is the server in daily use. Use --port 3946 or another free port.');
+const spi = argv.indexOf('--slow-port');
+const port = pi >= 0 ? Number(argv[pi + 1]) : null;
+const slowPort = spi >= 0 ? Number(argv[spi + 1]) : null;
+if (port === 3939 || slowPort === 3939 || (port === 3938 && slowPort === null)) {
+  console.error('refused: port 3939 (or port 3938 whose slow-port defaults to 3939) is the server in daily use. Use --port 3946 or another free port.');
   process.exit(2);
 }
 const outDir = path.resolve(out);
-if (outDir.startsWith(repo + path.sep)) {
+const realOrResolve = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+const rel = path.relative(cmp(realOrResolve(repo)), cmp(realOrResolve(outDir)));
+if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) {
   console.error(`refused: ${outDir} is inside the repository. Use your scratch folder.`);
   process.exit(2);
 }

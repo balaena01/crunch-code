@@ -10,7 +10,7 @@ import path from 'node:path';
 const HELP = `agent-touchpoints: list the files where a new agent must appear, and say OK / MISSING for each.
 
 Usage:
-  node scripts/agent-touchpoints.mjs --agent <id> [--label "<Label>"] [--like <id>] [--repo <dir>]
+  node <skill>/scripts/agent-touchpoints.mjs --agent <id> [--label "<Label>"] [--like <id>] [--repo <dir>]
 
   --agent  the new agent's id, as in server/harness/<id>.js (e.g. gemini)
   --label  its name on screen (e.g. "Gemini CLI"); docs are searched for it too
@@ -35,28 +35,30 @@ const label = opt('label', '');
 const like = opt('like', 'grok');
 const repo = path.resolve(opt('repo', '.'));
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const ENV = agent.toUpperCase().replace(/[^A-Z0-9]/g, '_');
+const envOf = (id) => id.toUpperCase().replace(/[^A-Z0-9]/g, '_');
 
 // what: the checklist item. file: repository path. re(id): what must match for that agent.
 const ITEMS = [
   { what: 'harness module (status, login, models, runTurn, usage)', file: (id) => `server/harness/${id}.js`, exists: true },
   { what: 'harness list', file: 'server/harness/index.js', re: (id) => new RegExp(`from './${esc(id)}\\.js'`) },
-  { what: 'own env vars kept from other agents', file: 'server/harness/bin.js', re: (id) => new RegExp(`\\b${esc(id)}\\s*:`) },
+  { what: 'own env vars kept from other agents', file: 'server/harness/bin.js', re: (id) => new RegExp(`(?:\\b|['"])${esc(id)}['"]?\\s*:`) },
   { what: 'USAGE read (plan windows, reset times)', file: 'server/usage.js', re: (id) => new RegExp(`h\\.id === '${esc(id)}'`) },
   { what: 'reserved provider id', file: 'server/settings.js', re: (id) => new RegExp(`'${esc(id)}'`) },
-  { what: 'RAID providerLimits', file: 'server/orchestrator/store.js', re: (id) => new RegExp(`\\b${esc(id)}:\\s*\\d`) },
-  { what: 'GUILD providerLimits default', file: 'web/js/guild.js', re: (id) => new RegExp(`\\b${esc(id)}:\\s*\\d`) },
+  { what: 'RAID providerLimits', file: 'server/orchestrator/store.js', re: (id) => new RegExp(`(?:\\b|['"])${esc(id)}['"]?:\\s*\\d`) },
+  { what: 'GUILD providerLimits default', file: 'web/js/guild.js', re: (id) => new RegExp(`(?:\\b|['"])${esc(id)}['"]?:\\s*\\d`) },
   { what: 'character drawing backend (only if it can make images)', file: 'server/characters/backends.js', re: (id) => new RegExp(`id: '${esc(id)}'`), optional: true },
-  { what: 'PARTY icon', file: 'web/js/party.js', re: (id) => new RegExp(`\\b${esc(id)}:\\s*'`) },
-  { what: 'ARENA look', file: 'web/js/arena.js', re: (id) => new RegExp(`\\b${esc(id)}:\\s*\\{`) },
+  { what: 'PARTY icon', file: 'web/js/party.js', re: (id) => new RegExp(`(?:\\b|['"])${esc(id)}['"]?:\\s*'`) },
+  { what: 'ARENA look', file: 'web/js/arena-common.js', re: (id) => new RegExp(`(?:\\b|['"])${esc(id)}['"]?:\\s*\\{`) },
   { what: 'skills delivery', file: 'web/js/skills.js', re: (id) => new RegExp(`id: '${esc(id)}'`) },
   { what: 'equipments (MCP) route', file: 'web/js/equipments.js', re: (id) => new RegExp(`'${esc(id)}'`) },
   { what: 'OPTIONS login / install words (ja + en)', file: 'web/js/locales/settings.js', re: (id) => new RegExp(`opt\\.hx\\.(login|install)\\.${esc(id)}\\b`) },
-  { what: 'fake CLI env in tests', file: 'scripts/server-test.js', re: () => new RegExp(`CRUNCH_${ENV}_BIN`) },
+  { what: 'fake CLI env in tests', file: 'scripts/server-test.js', re: (id) => new RegExp(`CRUNCH_${envOf(id)}_BIN`) },
   { what: 'USAGE test (/api/usage/item)', file: 'scripts/server-test.js', re: (id) => new RegExp(`h%3A${esc(id)}\\b`) },
   { what: 'fake CLI answers', file: 'scripts/fixtures', dir: true, re: (id, lb) => new RegExp(`${esc(id)}${lb ? `|${esc(lb)}` : ''}`, 'i') },
-  { what: 'privacy: where it talks to', file: 'docs/guide/privacy.md', re: (id, lb) => new RegExp(lb ? esc(lb) : `\\b${esc(id)}\\b`, 'i') },
-  { what: 'sessions guide', file: 'docs/guide/sessions.md', re: (id, lb) => new RegExp(lb ? esc(lb) : `\\b${esc(id)}\\b`, 'i') },
+  { what: 'privacy guide (Japanese)', file: 'docs/guide/privacy.md', re: (id, lb) => new RegExp(lb ? esc(lb) : `\\b${esc(id)}\\b`, 'i') },
+  { what: 'privacy guide (English)', file: 'docs/en/guide/privacy.md', re: (id, lb) => new RegExp(lb ? esc(lb) : `\\b${esc(id)}\\b`, 'i') },
+  { what: 'sessions guide (Japanese)', file: 'docs/guide/sessions.md', re: (id, lb) => new RegExp(lb ? esc(lb) : `\\b${esc(id)}\\b`, 'i') },
+  { what: 'sessions guide (English)', file: 'docs/en/guide/sessions.md', re: (id, lb) => new RegExp(lb ? esc(lb) : `\\b${esc(id)}\\b`, 'i') },
   { what: 'README "Supported AI" (English)', file: 'README.md', re: (id, lb) => new RegExp(lb ? esc(lb) : `\\b${esc(id)}\\b`, 'i') },
   { what: 'README.ja "使える AI" (Japanese)', file: 'README.ja.md', re: (id, lb) => new RegExp(lb ? esc(lb) : `\\b${esc(id)}\\b`, 'i') },
 ];

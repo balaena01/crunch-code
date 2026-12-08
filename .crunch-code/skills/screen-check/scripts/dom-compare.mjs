@@ -98,7 +98,13 @@ export function parseArgs(argv) {
   if (o.only && !['before', 'after'].includes(o.only)) throw new Error('--only wants before or after');
   if (o.before && !fs.existsSync(path.join(o.before, 'server', 'index.js'))) throw new Error(`--before: ${o.before} has no server/index.js`);
   if (!fs.existsSync(path.join(o.root, 'scripts', 'lib', 'testserver.mjs'))) throw new Error(`${o.root} is not the Crunch Code repository (run from it, or give --root)`);
-  const inRepo = (p) => p && (p === o.root || p.startsWith(o.root + path.sep));
+  const real = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+  const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const inRepo = (p) => {
+    if (!p) return false;
+    const rel = path.relative(cmp(real(o.root)), cmp(real(p)));
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  };
   if (inRepo(o.before) || inRepo(o.json)) throw new Error('--before and --json must be outside the repository (use your scratch folder)');
   return o;
 }
@@ -110,8 +116,12 @@ async function makeCopy(root, rev, dest) {
   const tar = spawn('tar', ['-x', '-f', '-'], { cwd: dest, stdio: ['pipe', 'inherit', 'inherit'] });
   tar.stdin.on('error', () => {});
   git.stdout.pipe(tar.stdin);
-  const done = (p) => new Promise((resolve) => p.on('close', resolve));
-  const [g, t] = await Promise.all([done(git), done(tar)]);
+  const done = (p, name, peer) =>
+    new Promise((resolve, reject) => {
+      p.once('error', (err) => { try { peer.kill(); } catch {} reject(new Error(`${name}: ${err.code || err.message}`)); });
+      p.once('close', (code) => resolve(code ?? 1));
+    });
+  const [g, t] = await Promise.all([done(git, 'git', tar), done(tar, 'tar', git)]);
   if (g !== 0 || t !== 0) throw new Error(`git archive ${rev} failed (git exit ${g}, tar exit ${t})`);
   if (!fs.existsSync(path.join(dest, 'server', 'index.js'))) throw new Error(`the copy of ${rev} has no server/index.js`);
 }
@@ -158,7 +168,8 @@ async function runSide({ o, side, root, port, check, lib }) {
     if (o.prompt) {
       const s = await request(port, 'POST', '/api/sessions', { workspace: server.ws });
       if (!s || !s.id) throw new Error(`could not make a session: ${JSON.stringify(s).slice(0, 200)}`);
-      await request(port, 'POST', `/api/sessions/${s.id}/turn`, { content: o.prompt, display: { text: o.prompt } });
+      const tRes = await request(port, 'POST', `/api/sessions/${s.id}/turn`, { content: o.prompt, display: { text: o.prompt } });
+      if (tRes && tRes.error) throw new Error(`POST /turn failed: ${JSON.stringify(tRes).slice(0, 200)}`);
       for (const end = Date.now() + 60000; Date.now() < end; ) {
         await sleep(400);
         const d = await request(port, 'GET', `/api/sessions/${s.id}`);
@@ -171,68 +182,76 @@ async function runSide({ o, side, root, port, check, lib }) {
     if (!browser) throw new Error('no Chrome / Edge / Chromium found (set CHROME_PATH)');
     keep.track(browser.pid, `browser (${browser.kind})`, process.platform !== 'win32');
     const base = `http://127.0.0.1:${port}`;
-    const page = await browser.page({ width: o.size.width, height: o.size.height, mobile: o.size.mobile, userAgent: o.size.mobile ? IPHONE : null });
-    await page.go(`${base}/api/config`);
-    await sleep(300);
-    await page.eval(`localStorage.setItem(${JSON.stringify(LANG_PREF)}, ${JSON.stringify(o.lang)}); true`);
-    await page.go(`${base}/${o.query ? `?${o.query}` : ''}${sid ? `#${sid}` : ''}`);
-    for (const end = Date.now() + 10000; Date.now() < end; ) {
-      if (await page.eval(`document.readyState === 'complete' && !!document.getElementById('input')`).catch(() => false)) break;
-      await sleep(200);
-    }
-    await sleep(500);
-    const E = (js) => page.eval(js);
-    const waitFor = async (css, ms = 15000) => {
-      for (const end = Date.now() + ms; Date.now() < end; ) {
-        if (await E(`!!document.querySelector(${JSON.stringify(css)})`).catch(() => false)) return true;
+    let page = null;
+    try {
+      page = await browser.page({ width: o.size.width, height: o.size.height, mobile: o.size.mobile, userAgent: o.size.mobile ? IPHONE : null });
+      await page.go(`${base}/api/config`);
+      await sleep(300);
+      await page.eval(`localStorage.setItem(${JSON.stringify(LANG_PREF)}, ${JSON.stringify(o.lang)}); true`);
+      await page.go(`${base}/${o.query ? `?${o.query}` : ''}${sid ? `#${sid}` : ''}`);
+      for (const end = Date.now() + 10000; Date.now() < end; ) {
+        if (await page.eval(`document.readyState === 'complete' && !!document.getElementById('input')`).catch(() => false)) break;
         await sleep(200);
       }
-      console.error(`${side}: waitFor ${css}: not found within ${ms} ms`);
-      return false;
-    };
-    const focus = async (css) => {
-      if (css && (await waitFor(css, 8000))) await E(`document.querySelector(${JSON.stringify(css)}).focus(); true`);
-    };
-    const h = {
-      E,
-      sleep,
-      waitFor,
-      sid,
-      side,
-      port,
-      async click(css) {
-        if (!(await waitFor(css, 8000))) return false;
-        await E(`document.querySelector(${JSON.stringify(css)}).click(); true`);
-        await sleep(150);
-        return true;
-      },
-      async key(name, css) {
-        await focus(css);
-        const k = KEYS[name] || (name.length === 1 ? [name.toUpperCase().charCodeAt(0), `Key${name.toUpperCase()}`, name] : null);
-        if (!k) throw new Error(`key: unknown key ${name}`);
-        const [code, kc, text] = k;
-        const p = { key: name === ' ' ? ' ' : name, code: kc, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code };
-        // a key that types text is a "keyDown" with text; Escape, arrows and the like are a "rawKeyDown"
-        let down = 'rawKeyDown';
-        if (text) down = 'keyDown';
-        await page.send('Input.dispatchKeyEvent', { type: down, ...p, ...(text ? { text } : {}) });
-        await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...p });
-        await sleep(150);
-      },
-      async type(text, css) {
-        await focus(css);
-        await page.send('Input.insertText', { text });
-        await sleep(150);
-      },
-      async scroll(css, top) {
-        await waitFor(css, 8000);
-        const v = top === 'bottom' ? 'e.scrollHeight' : Number(top);
-        await E(`(() => { const e = document.querySelector(${JSON.stringify(css)}); e.scrollTop = ${v}; e.dispatchEvent(new Event('scroll')); return e.scrollTop; })()`);
-        await sleep(200);
-      },
-    };
-    const values = (await check(h)) || {};
-    return { values, errors: page.errors.slice() };
+      await sleep(500);
+      const E = (js) => page.eval(js);
+      const waitFor = async (css, ms = 15000) => {
+        for (const end = Date.now() + ms; Date.now() < end; ) {
+          if (await E(`!!document.querySelector(${JSON.stringify(css)})`).catch(() => false)) return true;
+          await sleep(200);
+        }
+        console.error(`${side}: waitFor ${css}: not found within ${ms} ms`);
+        return false;
+      };
+      const focus = async (css) => {
+        if (css && (await waitFor(css, 8000))) await E(`document.querySelector(${JSON.stringify(css)}).focus(); true`);
+      };
+      const h = {
+        E,
+        sleep,
+        waitFor,
+        sid,
+        side,
+        port,
+        async click(css) {
+          if (!(await waitFor(css, 8000))) return false;
+          await E(`document.querySelector(${JSON.stringify(css)}).click(); true`);
+          await sleep(150);
+          return true;
+        },
+        async key(name, css) {
+          await focus(css);
+          const k = KEYS[name] || (name.length === 1 ? [name.toUpperCase().charCodeAt(0), `Key${name.toUpperCase()}`, name] : null);
+          if (!k) throw new Error(`key: unknown key ${name}`);
+          const [code, kc, text] = k;
+          const p = { key: name === ' ' ? ' ' : name, code: kc, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code };
+          // a key that types text is a "keyDown" with text; Escape, arrows and the like are a "rawKeyDown"
+          let down = 'rawKeyDown';
+          if (text) down = 'keyDown';
+          await page.send('Input.dispatchKeyEvent', { type: down, ...p, ...(text ? { text } : {}) });
+          await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...p });
+          await sleep(150);
+        },
+        async type(text, css) {
+          await focus(css);
+          await page.send('Input.insertText', { text });
+          await sleep(150);
+        },
+        async scroll(css, top) {
+          await waitFor(css, 8000);
+          const v = top === 'bottom' ? 'e.scrollHeight' : Number(top);
+          await E(`(() => { const e = document.querySelector(${JSON.stringify(css)}); e.scrollTop = ${v}; e.dispatchEvent(new Event('scroll')); return e.scrollTop; })()`);
+          await sleep(200);
+        },
+      };
+      const values = (await check(h)) || {};
+      return { values, errors: page.errors.slice() };
+    } finally {
+      if (page) {
+        await page.send('Page.close').catch(() => {});
+        page.close();
+      }
+    }
   } finally {
     if (browser) {
       await browser.close().catch(() => {});
@@ -334,4 +353,7 @@ function startedAsScript() {
   const b = real(fileURLToPath(import.meta.url));
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
-if (startedAsScript()) await main();
+if (startedAsScript()) {
+  await main();
+  process.exit(process.exitCode || 0);
+}

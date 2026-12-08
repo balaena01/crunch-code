@@ -58,10 +58,16 @@ export function parseArgs(argv) {
   if (!['both', 'list', 'studio'].includes(o.only)) throw new Error('--only wants list or studio');
   if (o.port === 3939) throw new Error('port 3939 is the server in daily use: use another port (3946)');
   if (!Number.isInteger(o.port) || o.port < 1024 || o.port > 65535) throw new Error('--port wants a port number (1024–65535)');
-  if (o.langs.some((l) => !['ja', 'en'].includes(l))) throw new Error('--langs wants ja and/or en');
+  if (!o.langs.length || o.langs.some((l) => !['ja', 'en'].includes(l))) throw new Error('--langs wants ja and/or en');
   if (o.ref && !/\.png$/i.test(o.ref)) throw new Error('--ref wants a .png file');
   if (o.ref && !fs.existsSync(o.ref)) throw new Error(`--ref: no file ${o.ref}`);
   if (!fs.existsSync(path.join(o.root, 'scripts', 'shot.mjs'))) throw new Error(`${o.root} is not the Crunch Code repository (run from it, or give --root)`);
+  const real = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+  const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const rel = path.relative(cmp(real(o.root)), cmp(real(o.out)));
+  if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) {
+    throw new Error('--out must be outside the repository (use your scratch folder)');
+  }
   return o;
 }
 

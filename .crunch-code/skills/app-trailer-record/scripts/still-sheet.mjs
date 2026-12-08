@@ -4,15 +4,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 const HELP = `usage:
-  node still-sheet.mjs <stills folder> [--sheet <file.png>] [--expect-from scripts/trailer/edit.mjs]
+  node still-sheet.mjs <stills folder> [--sheet <file.png>] [--expect-from scripts/trailer/timeline.mjs]
                        [--expect 0.6,3.2,...] [--cols 4] [--width 480] [--font <file.ttf>] [--no-label]
 
   <stills folder>  a folder of PNG stills. t<seconds>.png sort by the seconds (thumb.png counts as 0.0),
                    other names sort by name (01-..., 04a-..., 04b-...)
   --sheet          write the sheet PNG here (without it: only the list and the checks)
-  --expect-from    read the expected times from STILL_AT in this file (edit.mjs), to find missing times
+  --expect-from    compute expected times from timeline.mjs SHOTS (or edit.mjs, reading sibling timeline.mjs;
+                   also supports legacy STILL_AT = [...])
   --expect         the expected times, comma separated (instead of --expect-from)
   --cols           sheet columns (default 4); --width: each picture's width in the sheet (default 480)
   --font           TTF for the labels (default C:/Windows/Fonts/arial.ttf when it is there; else no labels)
@@ -40,7 +42,7 @@ function parse(argv) {
     else if (!o.dir) o.dir = path.resolve(a);
     else throw new Error('one stills folder only');
   }
-  if (!(o.cols >= 1) || !(o.width >= 16)) throw new Error('--cols >= 1 and --width >= 16');
+  if (!Number.isInteger(o.cols) || o.cols < 1 || !Number.isInteger(o.width) || o.width < 16) throw new Error('--cols >= 1 and --width >= 16 (integers)');
   if (o.expect && o.expect.some((n) => !Number.isFinite(n))) throw new Error('--expect is numbers, comma separated');
   return o;
 }
@@ -64,13 +66,26 @@ function collect(dir) {
   return items;
 }
 
-function expectedTimes(o) {
+async function expectedTimes(o) {
   if (o.expect) return o.expect;
   if (!o.expectFrom) return null;
   const src = fs.readFileSync(o.expectFrom, 'utf8');
   const m = src.match(/STILL_AT\s*=\s*\[([^\]]*)\]/);
-  if (!m) throw new Error(`no STILL_AT = [...] in ${o.expectFrom}`);
-  return m[1].split(',').map((s) => Number(s.trim())).filter(Number.isFinite);
+  if (m) return m[1].split(',').map((s) => s.trim()).filter(Boolean).map(Number).filter(Number.isFinite);
+  // Current edit.mjs derives still times from sibling timeline.mjs (SHOTS, at, LENGTH).
+  const tlPath = path.basename(o.expectFrom) === 'timeline.mjs'
+    ? o.expectFrom
+    : path.join(path.dirname(o.expectFrom), 'timeline.mjs');
+  if (!fs.existsSync(tlPath)) throw new Error(`no STILL_AT = [...] in ${o.expectFrom} and no sibling timeline.mjs`);
+  const tl = await import(pathToFileURL(tlPath).href);
+  if (!Array.isArray(tl.SHOTS) || typeof tl.at !== 'function' || !Number.isFinite(tl.LENGTH)) {
+    throw new Error(`${tlPath} does not export SHOTS, at, LENGTH`);
+  }
+  return tl.SHOTS.map((s, i) => {
+    const t0 = tl.at(s.beat);
+    const t1 = i + 1 < tl.SHOTS.length ? tl.at(tl.SHOTS[i + 1].beat) : tl.LENGTH;
+    return Math.min(t1 - 0.05, t0 + Math.min(0.5, (t1 - t0) * 0.45));
+  });
 }
 
 function size(file) {
@@ -97,7 +112,8 @@ function sheet(items, o) {
     if (font) {
       const text = `${i + 1}  ${it.name.replace(/\.png$/i, '')}`.replace(/[^\w.\- ]/g, '_');
       const fs_ = Math.max(12, Math.round(W / 20));
-      f += `,drawtext=fontfile=${path.basename(font)}:text='${text}':x=8:y=8:fontsize=${fs_}:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=6`;
+      const fontBase = path.basename(font).replace(/[':\\]/g, '\\$&');
+      f += `,drawtext=fontfile='${fontBase}':text='${text}':x=8:y=8:fontsize=${fs_}:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=6`;
     }
     return `${f}[v${i}]`;
   });
@@ -116,7 +132,7 @@ function sheet(items, o) {
   console.log(`sheet: ${o.sheet} (${items.length} pictures, ${cols}x${rows}, each ${W}x${H})`);
 }
 
-function main() {
+async function main() {
   let o;
   try { o = parse(process.argv.slice(2)); } catch (e) { console.error(`still-sheet: ${e.message}\n\n${HELP}`); process.exit(2); }
   if (o.help || !o.dir) { console.log(HELP); return; }
@@ -134,7 +150,7 @@ function main() {
   const dup = times.filter((t, i) => times.indexOf(t) !== i);
   for (const t of new Set(dup)) { bad++; console.log(`SAME TIME ${t.toFixed(1)} s (two pictures)`); }
   let want;
-  try { want = expectedTimes(o); } catch (e) { console.error(`still-sheet: ${e.message}`); process.exit(2); }
+  try { want = await expectedTimes(o); } catch (e) { console.error(`still-sheet: ${e.message}`); process.exit(2); }
   if (want) {
     const near = (a, b) => Math.abs(a - b) < 0.05;
     for (const t of want) if (!times.some((x) => near(x, t))) { bad++; console.log(`MISSING  t${t.toFixed(1)} (expected, no picture)`); }
@@ -146,4 +162,4 @@ function main() {
   if (bad) process.exitCode = 1;
 }
 
-main();
+await main();

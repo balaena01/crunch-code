@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { closeSync, mkdirSync, mkdtempSync, openSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, mkdtempSync, openSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const help = `Usage: node run-isolated.mjs <check|server|orch> --scratch <absolute-path>
 
-Run from the repository root. Pass the existing Crunch Code scratch folder.
+Run from the repository root. Pass the existing Crunch Code scratch folder (must be outside the repository).
 Each run saves test.log and exit-code.txt in its own scratch subfolder.`;
 
 const tests = new Map([
@@ -13,7 +13,7 @@ const tests = new Map([
   ['orch', ['scripts/server-test.js', '--orch']],
 ]);
 const [test, option, scratch, ...extra] = process.argv.slice(2);
-if (test === '--help') {
+if (test === '--help' || test === '-h') {
   console.log(help);
   process.exit(0);
 }
@@ -24,6 +24,15 @@ if (!args || option !== '--scratch' || !scratch || !path.isAbsolute(scratch) || 
   process.exit(2);
 }
 
+const realOrResolve = (p) => { try { return realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+const rel = path.relative(cmp(realOrResolve(process.cwd())), cmp(realOrResolve(scratch)));
+if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) {
+  console.error('--scratch must be outside the repository');
+  process.exit(2);
+}
+
+mkdirSync(scratch, { recursive: true });
 const runDir = mkdtempSync(path.join(scratch, 'run-tests-'));
 const dataDir = path.join(runDir, 'data');
 mkdirSync(dataDir);

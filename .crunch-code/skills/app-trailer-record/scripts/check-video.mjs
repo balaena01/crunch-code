@@ -39,22 +39,36 @@ function parse(argv) {
     else if (a.startsWith('--')) throw new Error(`unknown option ${a}`);
     else o.videos.push(path.resolve(a));
   }
-  if (o.range && !/^\d+-\d+$/.test(o.range)) throw new Error('--range is a-b (frame numbers)');
+  if (o.range) {
+    if (!/^\d+-\d+$/.test(o.range)) throw new Error('--range is a-b (frame numbers)');
+    const [a, b] = o.range.split('-').map(Number);
+    if (b < a) throw new Error('--range must have a <= b');
+  }
   if (o.crop && !/^\d+:\d+:\d+:\d+$/.test(o.crop)) throw new Error('--crop is w:h:x:y');
+  if (!Number.isInteger(o.cols) || o.cols < 1) throw new Error('--cols must be an integer >= 1');
+  if (!Number.isInteger(o.width) || o.width < 16) throw new Error('--width must be an integer >= 16');
+  if (!Number.isFinite(o.freeze) || o.freeze < 0) throw new Error('--freeze must be a number >= 0');
   return o;
 }
 
 function probe(file) {
   const out = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-count_frames',
     '-show_entries', 'stream=codec_name,width,height,r_frame_rate,nb_read_frames:format=duration', '-of', 'json', file], { encoding: 'utf8' });
-  const j = JSON.parse(out);
-  const s = j.streams[0] || {};
+  const j = JSON.parse(out || '{}');
+  const s = (j.streams && j.streams[0]) || {};
+  const fmt = j.format || {};
+  if (!s.width || !s.height) throw new Error(`ffprobe found no video stream in ${file}`);
   const [n, d] = String(s.r_frame_rate || '0/1').split('/').map(Number);
-  return { codec: s.codec_name, width: s.width, height: s.height, fps: d ? n / d : 0, frames: Number(s.nb_read_frames), seconds: Number(j.format.duration) };
+  return { codec: s.codec_name, width: s.width, height: s.height, fps: d ? n / d : 0, frames: Number(s.nb_read_frames) || 0, seconds: Number(fmt.duration) || 0 };
 }
 
 function stills(file, minSec) {
   const r = spawnSync('ffmpeg', ['-v', 'info', '-hide_banner', '-nostats', '-i', file, '-vf', `freezedetect=n=-60dB:d=${minSec}`, '-an', '-f', 'null', '-'], { encoding: 'utf8', windowsHide: true });
+  if (r.error) throw new Error(`ffmpeg failed to start: ${r.error.code || r.error.message}`);
+  if (r.status !== 0) {
+    const tail = String(r.stderr || '').trim().split(/\r?\n/).slice(-3).join(' | ');
+    throw new Error(`ffmpeg freezedetect exited ${r.status}${tail ? `: ${tail}` : ''}`);
+  }
   const found = [];
   let start = null;
   for (const line of String(r.stderr).split(/\r?\n/)) {
@@ -110,14 +124,19 @@ function main() {
   if (o.sheet && o.videos.length !== 1) { console.error('check-video: --sheet takes one video'); process.exit(2); }
   for (const v of o.videos) {
     if (!fs.existsSync(v)) { console.log(`MISSING ${v}`); process.exitCode = 1; continue; }
-    const info = probe(v);
-    console.log(`${path.basename(v)}: ${info.width}x${info.height} ${info.fps.toFixed(2)} fps, ${info.frames} frames, ${info.seconds.toFixed(2)} s, ${info.codec}`);
-    if (o.freeze > 0) {
-      const st = stills(v, o.freeze);
-      if (!st.length) console.log(`  still stretches (>= ${o.freeze} s): none`);
-      for (const [a, b] of st) console.log(`  still: ${a.toFixed(2)} s → ${b == null ? 'end' : `${b.toFixed(2)} s (${(b - a).toFixed(2)} s)`}`);
+    try {
+      const info = probe(v);
+      console.log(`${path.basename(v)}: ${info.width}x${info.height} ${info.fps.toFixed(2)} fps, ${info.frames} frames, ${info.seconds.toFixed(2)} s, ${info.codec}`);
+      if (o.freeze > 0) {
+        const st = stills(v, o.freeze);
+        if (!st.length) console.log(`  still stretches (>= ${o.freeze} s): none`);
+        for (const [a, b] of st) console.log(`  still: ${a.toFixed(2)} s → ${b == null ? 'end' : `${b.toFixed(2)} s (${(b - a).toFixed(2)} s)`}`);
+      }
+      if (o.sheet) sheet(v, info, o);
+    } catch (e) {
+      console.error(`ERROR ${v}: ${e.message}`);
+      process.exitCode = 1;
     }
-    if (o.sheet) sheet(v, info, o);
   }
 }
 
