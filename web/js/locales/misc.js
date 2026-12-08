@@ -2,7 +2,7 @@
 export default {
   ja: {
     'tr.appr.autoParry': '⚡ AUTO-PARRY · 許可モードで自動許可',
-    'tr.appr.autoParryRead': '⚡ AUTO-PARRY · 読むだけのコマンドなので、編集は自動で通した',
+    'tr.appr.autoParryRead': '⚡ AUTO-PARRY · 読むだけのコマンドのため「編集は自動」で許可',
     'tr.appr.autoParryWatched': '⚡ AUTO-PARRY · 編集は自動: 変わったファイルを記録するので、コマンドも通した',
     'tr.appr.autoDodgeSkillFence': '↯ AUTO-DODGE · スキル作りのセッションは、作業場所（下書き）の外に書けない',
     'tr.appr.autoTrusted': '⚔ TRUSTED · 常に許可',
@@ -25,7 +25,7 @@ export default {
     'common.perm.coverLifted': 'カバーが開いています',
     'common.perm.coverOpen': 'もう一度押すとフルアクセスになります（Enter でもよい）。押さないと、あと {s} 秒でカバーが閉じます',
     'common.perm.coverShort': 'もう一度押す',
-    'common.perm.menuNote': "すぐ効きます。いま待っているボスも、新しいモードで決まるものはその場で進みます。フルアクセスは新しいセッションの既定にはなりません（スキル作りのセッションだけは、最初からフルアクセス）。",
+    'common.perm.menuNote': "すぐ効きます。いま待っている BOSS も、新しいモードで決まるものはその場で進みます。フルアクセスは新しいセッションの既定にはなりません（スキル作りのセッションだけは、最初からフルアクセス）。",
     'common.perm.label': "許可",
     'common.perm.changed': "許可モード: {mode}",
     'common.perm.fullTab': "フルアクセス: 禁則事項に当たるもののほかは、確認なしで書き込み・コマンドを実行します",
@@ -52,7 +52,7 @@ export default {
     'tr.ctx.title': 'AI に渡した指示書・環境情報を見る（Alt+I）',
     'tr.ctx.carry': '前の会話を {n} 件渡した',
     // transcript.js — CRUNCH: a long conversation made shorter (server/crunch.js)
-    'tr.crunch.title': 'CRUNCH: 会話がモデルの上限に近づいたので、古い部分を短くしました。LOG の行は消えません',
+    'tr.crunch.title': 'CRUNCH: 会話がモデルの上限に近づいたので、古い部分を短くしました。LOG の行は削除されません',
     'tr.crunch.running': '{before} tok を短くしています',
     'tr.crunch.runningNoNum': '会話を短くしています',
     'tr.crunch.chars': '要約 {n} 字',
@@ -73,7 +73,7 @@ export default {
     'eco.what.chain': '入力のコンボがつながる時間',
     'eco.what.rate': '1文字で増える入力の倍率',
     'eco.what.crit': '打鍵とタップのクリティカル率',
-    'eco.what.drill': '壁とボスへのダメージ',
+    'eco.what.drill': '壁と BOSS へのダメージ',
     'eco.what.tap': 'タップの Cr',
     'eco.what.dividend': 'AI の出力からの Cr',
     'eco.what.insight': '思考トークンの Cr',
@@ -92,7 +92,7 @@ export default {
     // attachments.js
     'att.max': '添付は{n}件までです',
     'att.tooBig': '大きすぎます（{size}KB > {max}KB）',
-    'att.binary': 'バイナリファイルは添付できません（テキストか画像のみ）',
+    'att.binary': 'テキスト・画像以外のファイルは添付できません',
     // transcript.js: the newest-line button, a long turn's folded blocks
     'tr.newest': '▼ 最新へ',
     // n: the turn's rows still folded (its tools, thinking, approvals and the AI's text on the way), k: shown per press
@@ -127,15 +127,15 @@ export default {
     // a key file the guard could not put back: what the user does (server/outcome.js keyFixOf)
     'tr.files.fix.equip': '{file}: GUILD → EQUIPMENTS で、装備「{name}」の値を入れ直してください',
     'tr.files.fix.signin': '{file}: OPTIONS → DATA の「LAN のサインイン」で「作り直す」を押してください',
-    'tr.files.fix.crunchServer': '{file}: OPTIONS → MODELS → CRUNCHSERVER で自律型エージェントの一覧を確かめ、それぞれ「合言葉を作り直す」を押してください',
-    'tr.files.fix.pagePass': '{file}: Crunch Code を止めてから、データフォルダの page-pass.json を削除し、起動し直してください（新しい合言葉を作ります）',
+    'tr.files.fix.crunchServer': '{file}: OPTIONS → MODELS → CRUNCHSERVER で自律型エージェントの一覧を確かめ、それぞれ「トークンを作り直す」を押してください',
+    'tr.files.fix.pagePass': '{file}: Crunch Code を止めてから、データフォルダの page-pass.json を削除し、起動し直してください（新しいトークンを作ります）',
     'tr.files.fix.run': '{file}: ターンごとにアプリが作り直すファイルです。することはありません',
     'tr.files.fix.browser': '{file}: 画面のテストのブラウザのログインです。要るときは、そのブラウザでもう一度ログインしてください',
     'tr.files.fix.key': '{file}: Crunch Code の鍵のファイルです。中身を確かめ、アプリの画面で値を入れ直してください',
     'tr.files.diffTitle': 'このコマンドが変えたファイルの差分を開く',
     'tr.diff.close': '差分を閉じる',
     'tr.diff.loading': '読み込み中…',
-    'tr.diff.none': 'この道具の呼び出しには、表示できるファイルの変更がありません',
+    'tr.diff.none': 'このツールの呼び出しには、表示できるファイルの変更がありません',
     'tr.diff.failed': '差分を読み込めませんでした（{error}）',
     'tr.diff.whole': '書き込んだ新しい内容（前の内容は残っていないので、全部を追加として出しています）',
     'tr.diff.part': '置き換えた部分だけ（ファイル全体の行番号はありません）',
@@ -160,7 +160,7 @@ export default {
     'arena.tap.thinkCore': '中心の核を叩いて Cr。続けて叩くと倍率が上がる',
     'arena.tap.write': 'コインを出して Cr。続けて叩くと倍率が上がる',
     'arena.tap.tool': '針が金色に重なったときに押す。続けて当てるほど倍率が上がる',
-    'arena.tap.raid': 'ボスをハンマーで叩く。ミニオンは叩くと消える',
+    'arena.tap.raid': 'BOSS をハンマーで叩く。ミニオンは叩くと倒せる',
     'arena.tap.rush': 'ラッシュ（毎秒 約12発）',
     'arena.tap.partyGate': 'PARTY SELECT を開き直す（叩いて Cr も入る）',
     'arena.tap.partyPlan': '光る文字を叩いて Cr。続けて叩くと倍率が上がる',

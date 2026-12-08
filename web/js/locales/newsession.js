@@ -1,7 +1,7 @@
 // newsession strings. Keys: see web/js/i18n.js.
 export default {
   ja: {
-    'ns.ws.sessions': '{n} sessions',
+    'ns.ws.sessions': '{n} セッション',
     // model badges
     'ns.badge.vision': '画像入力に対応',
     'ns.badge.effort': '思考の強さを選べる',

@@ -53,7 +53,7 @@ export default {
     'ses.sw.confirmDelete': '削除する？',
     'ses.sw.empty': '見つかりません',
     'ses.sw.current': '表示中',
-    'ses.sw.turns': '{n} turns',
+    'ses.sw.turns': '{n} ターン',
   },
   en: {
     'ses.state.blocked': 'Waiting for approval',
