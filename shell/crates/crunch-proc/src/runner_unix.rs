@@ -314,3 +314,71 @@ impl UnixSessionProcess {
         kill_process_group(self.pgid);
     }
 }
+
+/// Application-wide process-group tracker (Unix equivalent of `WinAppJob`).
+pub struct UnixAppJob {
+    pgids: Mutex<Vec<i32>>,
+}
+
+impl UnixAppJob {
+    pub fn new() -> Result<Self, String> {
+        Ok(Self {
+            pgids: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn spawn_piped(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env: &HashMap<OsString, OsString>,
+    ) -> Result<
+        (
+            u32,
+            SessionStdin,
+            SessionPipeReader,
+            SessionPipeReader,
+            SessionWaiter,
+        ),
+        String,
+    > {
+        let mut proc = UnixSessionProcess::spawn(program, args, cwd, env)?;
+        let pid = proc.pid;
+        if let Ok(mut g) = self.pgids.lock() {
+            g.push(pid as i32);
+        }
+        let (stdin, stdout, stderr, waiter) = proc
+            .take_io()
+            .ok_or_else(|| "failed to acquire child stdio pipes".to_string())?;
+        Ok((pid, stdin, stdout, stderr, waiter))
+    }
+
+    pub fn active_pids(&self) -> Vec<u32> {
+        let Ok(g) = self.pgids.lock() else {
+            return Vec::new();
+        };
+        g.iter()
+            .copied()
+            .filter(|&pgid| unsafe { libc::kill(pgid, 0) == 0 })
+            .map(|p| p as u32)
+            .collect()
+    }
+
+    pub fn terminate_all(&self) {
+        let list: Vec<i32> = self
+            .pgids
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        for pgid in list {
+            kill_process_group(pgid);
+        }
+    }
+}
+
+impl Drop for UnixAppJob {
+    fn drop(&mut self) {
+        self.terminate_all();
+    }
+}

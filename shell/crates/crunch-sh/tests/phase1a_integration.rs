@@ -386,7 +386,7 @@ fn run_batch_parallel_spill_fail_fast_and_cancel() {
     std::fs::write(
         &script,
         format!(
-            "import fs from 'node:fs';\nimport {{ spawn }} from 'node:child_process';\nconst c = spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 30000)'], {{ detached: true, stdio: 'ignore' }});\nc.unref();\nfs.writeFileSync({}, String(c.pid));\nsetTimeout(() => {{}}, 30000);\n",
+            "import fs from 'node:fs';\nimport {{ spawn }} from 'node:child_process';\nconst c = spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 30000)'], {{ detached: process.platform === 'win32', stdio: 'ignore' }});\nc.unref();\nfs.writeFileSync({}, String(c.pid));\nsetTimeout(() => {{}}, 30000);\n",
             serde_json::to_string(&pid_file.to_string_lossy().into_owned()).unwrap()
         ),
     )
@@ -481,7 +481,7 @@ fn session_repl_wait_for_port_and_kill_reaps_grandchildren() {
     std::fs::write(
         &srv_script,
         format!(
-            "import net from 'node:net';\nimport fs from 'node:fs';\nimport {{ spawn }} from 'node:child_process';\nconst g = spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 30000)'], {{ detached: true, stdio: 'ignore' }});\ng.unref();\nfs.writeFileSync({}, String(g.pid));\nconst s = net.createServer((sock) => sock.end('ok'));\ns.listen({free_port}, '127.0.0.1', () => console.log('LISTENING'));\n",
+            "import net from 'node:net';\nimport fs from 'node:fs';\nimport {{ spawn }} from 'node:child_process';\nconst g = spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 30000)'], {{ detached: process.platform === 'win32', stdio: 'ignore' }});\ng.unref();\nfs.writeFileSync({}, String(g.pid));\nconst s = net.createServer((sock) => sock.end('ok'));\ns.listen({free_port}, '127.0.0.1', () => console.log('LISTENING'));\n",
             serde_json::to_string(&pid_file.to_string_lossy().into_owned()).unwrap()
         ),
     )

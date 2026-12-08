@@ -1,0 +1,190 @@
+//! Supervisor control protocol (`CRUNCH_SUPERVISOR=desktop`) and boot-secret helpers.
+
+use serde::Deserialize;
+
+/// Structured control events emitted by `server/index.js` and `server/restart.js`
+/// on stdout as single-line JSON with `"crunch": "supervisor"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SupervisorEvent {
+    Ready {
+        host: String,
+        port: u16,
+        pid: u32,
+        boot_id: String,
+        url: String,
+    },
+    Restarted {
+        pid: u32,
+        boot_id: String,
+    },
+    Quitting {
+        reason: String,
+        pid: u32,
+    },
+    LockBusy {
+        pid: Option<u32>,
+        port: Option<u16>,
+        data_dir: String,
+    },
+    Pong {
+        pid: u32,
+        boot_id: String,
+    },
+}
+
+#[derive(Deserialize)]
+struct RawEnvelope {
+    crunch: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    host: Option<String>,
+    port: Option<u16>,
+    pid: Option<u32>,
+    #[serde(rename = "bootId")]
+    boot_id: Option<String>,
+    url: Option<String>,
+    reason: Option<String>,
+    #[serde(rename = "dataDir")]
+    data_dir: Option<String>,
+}
+
+/// Parses one stdout line from the Node server. Returns `None` for normal log lines.
+pub fn parse_supervisor_line(line: &str) -> Option<SupervisorEvent> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('{') || !trimmed.contains("\"supervisor\"") {
+        return None;
+    }
+    let env: RawEnvelope = serde_json::from_str(trimmed).ok()?;
+    if env.crunch.as_deref() != Some("supervisor") {
+        return None;
+    }
+    match env.kind.as_deref()? {
+        "ready" => {
+            let port = env.port?;
+            let host = env.host.unwrap_or_else(|| "127.0.0.1".to_string());
+            let pid = env.pid.unwrap_or(0);
+            let boot_id = env.boot_id.unwrap_or_default();
+            let url = env.url.unwrap_or_else(|| format!("http://{host}:{port}"));
+            Some(SupervisorEvent::Ready {
+                host,
+                port,
+                pid,
+                boot_id,
+                url,
+            })
+        }
+        "restarted" => Some(SupervisorEvent::Restarted {
+            pid: env.pid?,
+            boot_id: env.boot_id.unwrap_or_default(),
+        }),
+        "quitting" => Some(SupervisorEvent::Quitting {
+            reason: env.reason.unwrap_or_default(),
+            pid: env.pid.unwrap_or(0),
+        }),
+        "lock_busy" => Some(SupervisorEvent::LockBusy {
+            pid: env.pid,
+            port: env.port,
+            data_dir: env.data_dir.unwrap_or_default(),
+        }),
+        "pong" => Some(SupervisorEvent::Pong {
+            pid: env.pid.unwrap_or(0),
+            boot_id: env.boot_id.unwrap_or_default(),
+        }),
+        _ => None,
+    }
+}
+
+/// Foundation for R7 (strong desktop page pass): generates a 32-byte random hex secret
+/// kept strictly in memory (never written to disk, env, or logs).
+pub fn generate_boot_secret() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("CSPRNG failed: {e}"))?;
+    let mut out = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Ok(out)
+}
+
+/// Redacts common bearer/token/key patterns before writing server output to the log file.
+pub fn redact_log_line(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("authorization:")
+        || lower.contains("bearer ")
+        || lower.contains("sk-ant-")
+        || lower.contains("sk-proj-")
+        || lower.contains("ghp_")
+        || lower.contains("x-crunch-pass")
+    {
+        return "[redacted sensitive line]".to_string();
+    }
+    line.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_all_supervisor_events_and_ignores_plain_logs() {
+        assert_eq!(parse_supervisor_line("  ◆ CRUNCH CODE"), None);
+        assert_eq!(parse_supervisor_line("{\"type\":\"ready\"}"), None);
+
+        let ready = parse_supervisor_line(
+            r#"{"crunch":"supervisor","type":"ready","host":"127.0.0.1","port":3943,"pid":4242,"bootId":"abc123","url":"http://127.0.0.1:3943"}"#,
+        );
+        assert_eq!(
+            ready,
+            Some(SupervisorEvent::Ready {
+                host: "127.0.0.1".to_string(),
+                port: 3943,
+                pid: 4242,
+                boot_id: "abc123".to_string(),
+                url: "http://127.0.0.1:3943".to_string(),
+            })
+        );
+
+        let restarted = parse_supervisor_line(
+            r#"{"crunch":"supervisor","type":"restarted","pid":9001,"bootId":"def456"}"#,
+        );
+        assert_eq!(
+            restarted,
+            Some(SupervisorEvent::Restarted {
+                pid: 9001,
+                boot_id: "def456".to_string(),
+            })
+        );
+
+        let busy = parse_supervisor_line(
+            r#"{"crunch":"supervisor","type":"lock_busy","pid":777,"port":3939,"dataDir":"C:/data"}"#,
+        );
+        assert_eq!(
+            busy,
+            Some(SupervisorEvent::LockBusy {
+                pid: Some(777),
+                port: Some(3939),
+                data_dir: "C:/data".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn generates_distinct_64_hex_boot_secrets() {
+        let a = generate_boot_secret().expect("secret a");
+        let b = generate_boot_secret().expect("secret b");
+        assert_eq!(a.len(), 64);
+        assert_eq!(b.len(), 64);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn redacts_sensitive_log_lines() {
+        assert_eq!(
+            redact_log_line("Authorization: Bearer secret123"),
+            "[redacted sensitive line]"
+        );
+        assert_eq!(redact_log_line("server listening on 3939"), "server listening on 3939");
+    }
+}

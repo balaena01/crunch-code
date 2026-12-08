@@ -18,6 +18,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { DATA_DIR } from './settings.js';
+import { envOf } from './env.js';
 
 export const BOOT_ID = crypto.randomBytes(6).toString('hex');
 export const BOOTED_AT = Date.now();
@@ -98,9 +99,10 @@ function tail(file, n = 12) {
 
 export class Restarter {
   // server: the http server; port, host: where it listens; store: SessionStore; saveAll(): everything else the
-  // server keeps (the battle, the progress, the MCP servers' end); tell(ev): to every page
-  constructor({ server, port, host, store, saveAll = () => {}, tell = () => {} }) {
-    Object.assign(this, { server, port, host, store, saveAll, tell });
+  // server keeps (the battle, the progress, the MCP servers' end); tell(ev): to every page;
+  // releaseLock / acquireLock: data-folder single-instance lock hooks across handover and rollback
+  constructor({ server, port, host, store, saveAll = () => {}, tell = () => {}, releaseLock = () => {}, acquireLock = () => true }) {
+    Object.assign(this, { server, port, host, store, saveAll, tell, releaseLock, acquireLock });
     this.state = null; // { phase: waiting | starting | handing | waitNew | failed, when, by, after, since, why?, log? }
     this.sockets = new Set();
     server.on('connection', (s) => {
@@ -252,8 +254,14 @@ export class Restarter {
       }
       if (r && r.status === 200 && r.json && r.json.bootId && r.json.bootId !== BOOT_ID) {
         console.log(`  ⟳ restart: the new server answers (pid ${r.json.pid}, output in ${LOG_FILE}); this one ends`);
-        if (typeof process.send === 'function' && process.connected) process.send({ type: 'restarted', pid: r.json.pid }, () => process.exit(0));
-        else process.exit(0);
+        const finish = () => {
+          if (typeof process.send === 'function' && process.connected) process.send({ type: 'restarted', pid: r.json.pid }, () => process.exit(0));
+          else process.exit(0);
+        };
+        if (envOf('SUPERVISOR') === 'desktop') {
+          const line = `${JSON.stringify({ crunch: 'supervisor', type: 'restarted', pid: r.json.pid, bootId: r.json.bootId })}\n`;
+          process.stdout.write(line, finish);
+        } else finish();
         return;
       }
       if (Date.now() > until) return this.fail('the new server did not answer on the port in time', 'noAnswer');
@@ -282,6 +290,11 @@ export class Restarter {
     Object.assign(st, { phase: 'failed', why: String(why).slice(0, 300), whyKey, detail: String(detail || '').slice(0, 200), log: tail(LOG_FILE), token: null });
     console.warn(`  ✗ restart failed: ${st.why}`);
     if (was === 'handing' || was === 'waitNew') {
+      try {
+        this.acquireLock();
+      } catch {
+        /* best effort: port takeover proceeds */
+      }
       this.store.thaw();
       try {
         this.store.flushAll();

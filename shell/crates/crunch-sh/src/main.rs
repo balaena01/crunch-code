@@ -55,6 +55,160 @@ fn main() {
             println!("{}", protocol::hello_payload());
             return;
         }
+        "img" => {
+            use std::io::{Read, Write};
+            let op = args
+                .get(2)
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            match op {
+                "import-character" => {
+                    let raw = if let Some(arg) = args.get(3) {
+                        arg.to_string_lossy().into_owned()
+                    } else {
+                        let mut buf = String::new();
+                        if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+                            eprintln!("stdin read error: {e}");
+                            std::process::exit(2);
+                        }
+                        buf
+                    };
+                    match serde_json::from_str::<crunch_img::ImportCharacterRequest>(&raw)
+                        .map_err(|e| format!("bad json: {e}"))
+                        .and_then(|req| crunch_img::import_character(&req))
+                    {
+                        Ok(res) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string())
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("{e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                "decode-png" | "decode-jpeg" => {
+                    let mut buf = Vec::new();
+                    if let Err(e) = std::io::stdin().read_to_end(&mut buf) {
+                        eprintln!("stdin read error: {e}");
+                        std::process::exit(2);
+                    }
+                    let img = if op == "decode-png" {
+                        crunch_img::decode_png(&buf)
+                    } else {
+                        crunch_img::decode_jpeg(&buf).ok_or_else(|| "invalid jpeg".to_string())
+                    };
+                    match img {
+                        Ok(im) => {
+                            let mut out = std::io::stdout().lock();
+                            let _ = out.write_all(&(im.width as u32).to_le_bytes());
+                            let _ = out.write_all(&(im.height as u32).to_le_bytes());
+                            let _ = out.write_all(&im.data);
+                            let _ = out.flush();
+                        }
+                        Err(e) => {
+                            eprintln!("{e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                "encode-png" => {
+                    let mut buf = Vec::new();
+                    if let Err(e) = std::io::stdin().read_to_end(&mut buf) {
+                        eprintln!("stdin read error: {e}");
+                        std::process::exit(2);
+                    }
+                    if buf.len() < 8 {
+                        eprintln!("truncated header");
+                        std::process::exit(2);
+                    }
+                    let w = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+                    let h = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+                    let im = crunch_img::RgbaImage {
+                        width: w,
+                        height: h,
+                        data: buf[8..].to_vec(),
+                    };
+                    match crunch_img::encode_png(&im) {
+                        Ok(png) => {
+                            let mut out = std::io::stdout().lock();
+                            let _ = out.write_all(&png);
+                            let _ = out.flush();
+                        }
+                        Err(e) => {
+                            eprintln!("{e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                "mask" => {
+                    let cols = args
+                        .get(3)
+                        .and_then(|s| s.to_str())
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(1);
+                    let rows = args
+                        .get(4)
+                        .and_then(|s| s.to_str())
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(1);
+                    let mut buf = Vec::new();
+                    if let Err(e) = std::io::stdin().read_to_end(&mut buf) {
+                        eprintln!("stdin read error: {e}");
+                        std::process::exit(2);
+                    }
+                    if buf.len() < 8 {
+                        eprintln!("truncated header");
+                        std::process::exit(2);
+                    }
+                    let w = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+                    let h = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+                    let im = crunch_img::RgbaImage {
+                        width: w,
+                        height: h,
+                        data: buf[8..].to_vec(),
+                    };
+                    let mask = crunch_img::mask_of(&im, cols, rows);
+                    let mut out = std::io::stdout().lock();
+                    let _ = out.write_all(&mask);
+                    let _ = out.flush();
+                }
+                _ => {
+                    eprintln!("usage: crunch-sh img <import-character|decode-png|decode-jpeg|encode-png|mask>");
+                    std::process::exit(2);
+                }
+            }
+            return;
+        }
+        "guard" => {
+            use std::io::Read;
+            let raw = if let Some(arg) = args.get(2) {
+                arg.to_string_lossy().into_owned()
+            } else {
+                let mut buf = String::new();
+                if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+                    eprintln!("failed to read stdin: {e}");
+                    std::process::exit(2);
+                }
+                buf
+            };
+            match serde_json::from_str::<crunch_guard::EvaluateRequest>(&raw) {
+                Ok(req) => {
+                    let res = crunch_guard::evaluate_guard(&req);
+                    println!(
+                        "{}",
+                        serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string())
+                    );
+                }
+                Err(e) => {
+                    eprintln!("bad guard json: {e}");
+                    std::process::exit(2);
+                }
+            }
+            return;
+        }
         "inspect" => {
             let Some(cmd) = args.get(2).map(|s| s.to_string_lossy().into_owned()) else {
                 eprintln!("usage: crunch-sh inspect <cmd> [--cwd <dir>]");
@@ -146,7 +300,7 @@ fn main() {
                 res.exit_code
             }
             other => {
-                eprintln!("unknown subcommand '{other}' (expected: serve, run, inspect, hello, wrap)");
+                eprintln!("unknown subcommand '{other}' (expected: serve, run, inspect, guard, img, hello, wrap)");
                 2
             }
         }
@@ -320,7 +474,7 @@ mod integration_tests {
         std::fs::write(
             &script,
             format!(
-                "import fs from 'node:fs';\nimport {{ spawn }} from 'node:child_process';\nconst c = spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 30000)'], {{ detached: true, stdio: 'inherit' }});\nc.unref();\nfs.writeFileSync({}, String(c.pid));\nconsole.log('PARENT_READY');\nprocess.exit(0);\n",
+                "import fs from 'node:fs';\nimport {{ spawn }} from 'node:child_process';\nconst c = spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 30000)'], {{ detached: process.platform === 'win32', stdio: 'inherit' }});\nc.unref();\nfs.writeFileSync({}, String(c.pid));\nconsole.log('PARENT_READY');\nprocess.exit(0);\n",
                 serde_json::to_string(&pid_file.to_string_lossy().into_owned()).unwrap()
             ),
         )

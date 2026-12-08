@@ -2,8 +2,8 @@
 // inspect -> AST adapter -> Crunch Code approval/prohibition/keys/fence -> outcome.before -> crunch-sh -> outcome.after.
 // Shared by both POST /api/sh/mcp and Crunch Code's own API loop (server/agent.js).
 import path from 'node:path';
-import { keyHit, getFenceOf } from '../approvals.js';
-import { inspectToParsed, buildCommandDetails } from './adapter.js';
+import { keyHit, getFenceOf, prepareGuardRequest } from '../approvals.js';
+import { inspectToParsed, evaluateGuardViaSh, buildCommandDetails } from './adapter.js';
 import { buildPolicy, buildCommandEnv } from './policy.js';
 
 const MAX_BATCH_JOBS = 32;
@@ -80,6 +80,17 @@ async function safeInspect(client, cmd, cwd, env, signal) {
   }
 }
 
+async function safeEvaluateGuard(ctx, cmd, cwd, vars) {
+  try {
+    const op = { kind: 'command', command: cmd, dialect: 'posix', cwd, ...(vars ? { vars } : {}) };
+    const { payload, meta } = prepareGuardRequest(ctx.scope, op, { fenceDirs: resolveWriteFence(ctx), includeParsed: true });
+    const res = await evaluateGuardViaSh(ctx.client, payload, { signal: ctx.signal });
+    return res ? { res, meta } : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function runGuarded(ctx, args = {}) {
   const cmd = String(args.cmd ?? args.command ?? '').trim();
   if (!cmd) return { ok: false, output: 'error: empty command', summary: 'empty command' };
@@ -90,11 +101,16 @@ export async function runGuarded(ctx, args = {}) {
   const vars = ctx.scratch ? { CRUNCH_SCRATCH: path.resolve(String(ctx.scratch)) } : null;
   const callId = ctx.callId || `sh_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
-  const inspect = await safeInspect(ctx.client, cmd, cwd, env, ctx.signal);
-  const parsed = inspectToParsed(inspect, cmd, cwd, { dialect: 'posix', vars });
+  const [inspect, guardEval] = await Promise.all([
+    safeInspect(ctx.client, cmd, cwd, env, ctx.signal),
+    safeEvaluateGuard(ctx, cmd, cwd, vars),
+  ]);
+  const parsed = guardEval?.res?.parsedJs || inspectToParsed(inspect, cmd, cwd, { dialect: 'posix', vars });
   const details = await buildCommandDetails(cmd, cwd, {
     inspect,
     parsed,
+    guardResult: guardEval ? guardEval.res : null,
+    guardMeta: guardEval ? guardEval.meta : null,
     roots: ctx.roots,
     scratch: ctx.scratch,
     why: ctx.why,
@@ -210,10 +226,20 @@ export async function runBatchGuarded(ctx, args = {}) {
       const obj = typeof raw === 'string' ? { cmd: raw } : raw && typeof raw === 'object' ? raw : {};
       const cmd = String(obj.cmd ?? obj.command ?? '').trim();
       const cwd = obj.cwd ? resolveCwd(ctx.workspace, obj.cwd) : batchCwd;
-      const inspect = cmd ? await safeInspect(ctx.client, cmd, cwd, env, ctx.signal) : null;
-      const parsed = cmd ? inspectToParsed(inspect, cmd, cwd, { dialect: 'posix', vars }) : null;
+      const [inspect, guardEval] = cmd
+        ? await Promise.all([safeInspect(ctx.client, cmd, cwd, env, ctx.signal), safeEvaluateGuard(ctx, cmd, cwd, vars)])
+        : [null, null];
+      const parsed = cmd ? guardEval?.res?.parsedJs || inspectToParsed(inspect, cmd, cwd, { dialect: 'posix', vars }) : null;
       const details = cmd
-        ? await buildCommandDetails(cmd, cwd, { inspect, parsed, roots: ctx.roots, scratch: ctx.scratch, why: ctx.why })
+        ? await buildCommandDetails(cmd, cwd, {
+            inspect,
+            parsed,
+            guardResult: guardEval ? guardEval.res : null,
+            guardMeta: guardEval ? guardEval.meta : null,
+            roots: ctx.roots,
+            scratch: ctx.scratch,
+            why: ctx.why,
+          })
         : null;
       return {
         index,
@@ -382,9 +408,20 @@ export async function sessionGuarded(ctx, args = {}) {
     const vars = ctx.scratch ? { CRUNCH_SCRATCH: path.resolve(String(ctx.scratch)) } : null;
     const callId = ctx.callId || `shs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
-    const inspect = await safeInspect(ctx.client, cmd, cwd, env, ctx.signal);
-    const parsed = inspectToParsed(inspect, cmd, cwd, { dialect: 'posix', vars });
-    const details = await buildCommandDetails(cmd, cwd, { inspect, parsed, roots: ctx.roots, scratch: ctx.scratch, why: ctx.why });
+    const [inspect, guardEval] = await Promise.all([
+      safeInspect(ctx.client, cmd, cwd, env, ctx.signal),
+      safeEvaluateGuard(ctx, cmd, cwd, vars),
+    ]);
+    const parsed = guardEval?.res?.parsedJs || inspectToParsed(inspect, cmd, cwd, { dialect: 'posix', vars });
+    const details = await buildCommandDetails(cmd, cwd, {
+      inspect,
+      parsed,
+      guardResult: guardEval ? guardEval.res : null,
+      guardMeta: guardEval ? guardEval.meta : null,
+      roots: ctx.roots,
+      scratch: ctx.scratch,
+      why: ctx.why,
+    });
 
     let reason = null;
     const decision = await ctx.approve({

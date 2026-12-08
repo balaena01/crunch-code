@@ -67,7 +67,7 @@ import { mcpRoute } from './swarm/mcp.js';
 import { ShHost, shKit, shBinaryStatus } from './sh/index.js';
 import { GmHost } from './gm/host.js';
 import { userFolders } from './gm/tools.js';
-import { takeOver, listenAgain, Restarter } from './restart.js';
+import { BOOT_ID, fromRestart, takeOver, listenAgain, Restarter } from './restart.js';
 import { UpdateCheck } from './update.js';
 import { recordError, recentErrors, cleanText, diagnosticsText } from './diagnostics.js';
 import { recordAppWrites, onRestore } from './written.js';
@@ -186,10 +186,109 @@ async function diagnostics() {
   return { text: diagnosticsText(facts, clean) };
 }
 
+// Desktop supervisor mode (CRUNCH_SUPERVISOR=desktop, docs/internal/tauri-rust.md):
+//   - emits 1-line JSON control events to stdout ({ crunch: 'supervisor', type, ... })
+//   - accepts `quit` / `{"type":"quit"}` or EOF on stdin for graceful shutdown on Windows
+//   - suppresses `--open` (the desktop window opens the URL itself)
+const DESKTOP_SUPERVISED = envOf('SUPERVISOR') === 'desktop';
+function supervisorSend(ev) {
+  if (!DESKTOP_SUPERVISED) return;
+  try {
+    process.stdout.write(`${JSON.stringify({ crunch: 'supervisor', ...ev })}\n`);
+  } catch {
+    /* stdout closed */
+  }
+}
+
+// Single-instance lock per DATA_DIR (server.lock): prevents two servers on different ports
+// (e.g. desktop exe and `npm start`) from writing the same data folder concurrently.
+const DATA_LOCK_FILE = path.join(DATA_DIR, 'server.lock');
+let ownsDataLock = false;
+function pidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return !!(err && err.code === 'EPERM');
+  }
+}
+function readDataLock() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(DATA_LOCK_FILE, 'utf8'));
+    return raw && typeof raw === 'object' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+function tryAcquireDataLock() {
+  if (ownsDataLock) return { ok: true };
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const payload = `${JSON.stringify({ pid: process.pid, port: PORT, host: HOST, bootId: BOOT_ID, startedAt: Date.now(), supervisor: envOf('SUPERVISOR') || '' })}\n`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = fs.openSync(DATA_LOCK_FILE, 'wx');
+      try {
+        fs.writeFileSync(fd, payload, 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      ownsDataLock = true;
+      return { ok: true };
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') return { ok: true }; // unreadable/RO edge case: do not break startup
+      const existing = readDataLock();
+      if (existing && existing.pid === process.pid) {
+        ownsDataLock = true;
+        return { ok: true };
+      }
+      if (existing && pidAlive(existing.pid)) {
+        return { ok: false, holder: existing };
+      }
+      // Stale lock from a crashed process (or corrupt file): remove once and retry.
+      try {
+        fs.rmSync(DATA_LOCK_FILE, { force: true });
+      } catch {
+        return { ok: false, holder: existing };
+      }
+    }
+  }
+  return { ok: false, holder: readDataLock() };
+}
+function releaseDataLock() {
+  if (!ownsDataLock) return;
+  ownsDataLock = false;
+  try {
+    const existing = readDataLock();
+    if (!existing || existing.pid === process.pid) fs.rmSync(DATA_LOCK_FILE, { force: true });
+  } catch {
+    /* already removed */
+  }
+}
+
 // a restart (server/restart.js): this process was started by the server it replaces. Every module above has loaded
 // (a file that cannot load ends it before this line, and the old server goes on); now the old one saves and frees the
 // port, and only then is anything read from the data folder
 await takeOver();
+
+// Acquire the per-DATA_DIR lock after handover (on restart, retry briefly while the old server releases its lock).
+if (envOf('DATA_LOCK') !== 'off') {
+  let lockRes = tryAcquireDataLock();
+  if (!lockRes.ok && fromRestart) {
+    for (let i = 0; i < 20 && !lockRes.ok; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      lockRes = tryAcquireDataLock();
+    }
+  }
+  if (!lockRes.ok) {
+    const h = lockRes.holder || {};
+    supervisorSend({ type: 'lock_busy', pid: h.pid || null, port: h.port || null, dataDir: DATA_DIR });
+    console.error(`\n  ✗ data folder ${DATA_DIR} is already in use by Crunch Code (pid ${h.pid || '?'}, port ${h.port || '?'})\n`);
+    process.exit(1);
+  }
+  process.on('exit', releaseDataLock);
+}
 
 // every write of this process is the app's own, never a session command's (server/written.js; the outcome guard
 // leaves it out of a command's window)
@@ -989,6 +1088,8 @@ const restarter = new Restarter({
     crunchServer.doors.close({ keepServe: true }); // the new server opens the partner doors again (the same entry)
   },
   tell: (ev) => store.tell(ev),
+  releaseLock: releaseDataLock,
+  acquireLock: () => tryAcquireDataLock().ok,
 });
 // a new version of Crunch Code: latest.json, read by this server once a day (server/update.js)
 const updates = new UpdateCheck({ file: path.join(DATA_DIR, 'update.json'), version: PKG_VERSION, root: ROOT, tell: (ev) => store.tell(ev) });
@@ -1008,17 +1109,71 @@ server.on('error', (err) => {
   throw err;
 });
 
-// save running sessions on Ctrl+C so they come back (as interrupted) next time
-for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => {
+// save running sessions on Ctrl+C / SIGTERM / desktop supervisor quit so they come back (as interrupted) next time
+let shuttingDown = false;
+function shutdown(reason = 'signal') {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  supervisorSend({ type: 'quitting', reason, pid: process.pid });
+  try {
     store.flushAll();
     battle.write();
     progress.write();
     equipments.pool.stopAll(); // the MCP servers end with us
     shHost.stop();
     crunchServer.doors.closeNow(); // and the partner doors (the tailscale serve entry they added goes)
-    process.exit(0);
-  });
+  } finally {
+    releaseDataLock();
+  }
+  process.exit(0);
+}
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => shutdown(sig));
+}
+if (DESKTOP_SUPERVISED) {
+  if (!fromRestart && process.stdin && !process.stdin.isTTY) {
+    let inBuf = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      inBuf += chunk;
+      let nl;
+      while ((nl = inBuf.indexOf('\n')) >= 0) {
+        const line = inBuf.slice(0, nl).trim();
+        inBuf = inBuf.slice(nl + 1);
+        if (!line) continue;
+        if (line === 'quit') {
+          shutdown('stdin-quit');
+          return;
+        }
+        try {
+          const cmd = JSON.parse(line);
+          if (cmd && cmd.type === 'quit') {
+            shutdown('stdin-quit');
+            return;
+          }
+          if (cmd && cmd.type === 'ping') supervisorSend({ type: 'pong', pid: process.pid, bootId: BOOT_ID });
+        } catch {
+          /* ignore non-JSON supervisor lines */
+        }
+      }
+    });
+    process.stdin.on('end', () => shutdown('stdin-eof'));
+    process.stdin.resume();
+  } else if (fromRestart) {
+    // A self-restarted server does not inherit the supervisor's stdin pipe; allow graceful stop via DATA_DIR/run/quit-<pid>.
+    const quitSignalFile = path.join(DATA_DIR, 'run', `quit-${process.pid}`);
+    const quitPoll = setInterval(() => {
+      if (!fs.existsSync(quitSignalFile)) return;
+      try {
+        fs.rmSync(quitSignalFile, { force: true });
+      } catch {
+        /* best effort */
+      }
+      clearInterval(quitPoll);
+      shutdown('supervisor-signal');
+    }, 250);
+    if (quitPoll.unref) quitPoll.unref();
+  }
 }
 
 // CrunchServer's partner doors open once this server listens (again, after a restart that failed: server/restart.js),
@@ -1064,7 +1219,8 @@ server.listen(PORT, HOST, () => {
   console.log(`  ▶ USAGE    : ${settings.usageAuto ? 'the server reads it every 30 min (OPTIONS → DATA to stop)' : 'recorded only while a page is open'}${settings.env.locks.usageAuto ? ` (${settings.env.locks.usageAuto})` : ''}`);
   console.log(`  ▶ version  : ${PKG_VERSION || '?'} · ${updates.allowed ? `new versions: ${updates.url} once a day (OPTIONS → DATA to stop)` : 'new versions are not checked'}${updates.locked ? ` (${updates.locked})` : ''}`);
   console.log('');
-  if (process.argv.includes('--open')) {
+  supervisorSend({ type: 'ready', host: HOST, port: PORT, pid: process.pid, bootId: BOOT_ID, url });
+  if (process.argv.includes('--open') && !DESKTOP_SUPERVISED) {
     const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
     exec(cmd, () => {});
   }

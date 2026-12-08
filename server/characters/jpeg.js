@@ -1,7 +1,31 @@
 // A small JPEG reader with no dependencies, for image tools that save JPEG (Grok's image_gen): baseline
 // and extended sequential Huffman JPEG, 8-bit, grey or YCbCr, any chroma subsampling, restart markers.
 // Progressive, lossless and arithmetic-coded JPEGs are refused (→ null).
+import { execFileSync } from 'node:child_process';
 import { blank } from './png.js';
+import { resolveShBinary } from '../sh/release.js';
+
+function rustImgBin() {
+  if (String(process.env.CRUNCH_IMG || '').trim().toLowerCase() === 'off') return null;
+  if (String(process.env.CRUNCH_SH || '').trim().toLowerCase() === 'off') return null;
+  return resolveShBinary().path;
+}
+
+export function decodeJPEGViaRust(buf) {
+  const bin = rustImgBin();
+  if (!bin) return null;
+  try {
+    const out = execFileSync(bin, ['img', 'decode-jpeg'], { input: buf, windowsHide: true, maxBuffer: 128 * 1024 * 1024 });
+    if (!Buffer.isBuffer(out) || out.length < 8) return null;
+    const width = out.readUInt32LE(0);
+    const height = out.readUInt32LE(4);
+    if (out.length !== 8 + width * height * 4) return null;
+    const view = new Uint8ClampedArray(out.buffer, out.byteOffset + 8, width * height * 4);
+    return { width, height, data: new Uint8ClampedArray(view) };
+  } catch {
+    return null;
+  }
+}
 
 const ZIGZAG = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63];
 
@@ -149,6 +173,10 @@ function decodeScan(buf, start, frame, scomps, qt, restart) {
 
 export function decodeJPEG(buf) {
   if (buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+  if (buf.length >= 32768) {
+    const fast = decodeJPEGViaRust(buf);
+    if (fast) return fast;
+  }
   const u16 = (i) => (buf[i] << 8) | buf[i + 1];
   const qt = [];
   const dc = [];

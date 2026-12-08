@@ -277,3 +277,65 @@ pub fn run_wrap_passthrough(program: &OsStr, args: &[OsString]) -> Result<i32, S
         runner_unix::run_wrap_passthrough(program, args)
     }
 }
+
+/// A supervised child process spawned inside an [`AppJob`].
+pub struct SupervisedChild {
+    pub pid: u32,
+    pub stdin: SessionStdin,
+    pub stdout: SessionPipeReader,
+    pub stderr: SessionPipeReader,
+    pub waiter: SessionWaiter,
+}
+
+/// Application-wide process-tree container used by the desktop shell to own
+/// the Node sidecar and all of its descendant processes (CLIs, MCP servers, `crunch-sh`).
+/// On Windows this is backed by a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+pub struct AppJob {
+    #[cfg(windows)]
+    inner: runner_win::WinAppJob,
+    #[cfg(unix)]
+    inner: runner_unix::UnixAppJob,
+}
+
+impl AppJob {
+    pub fn new() -> Result<Self, String> {
+        #[cfg(windows)]
+        {
+            Ok(Self {
+                inner: runner_win::WinAppJob::new()?,
+            })
+        }
+        #[cfg(unix)]
+        {
+            Ok(Self {
+                inner: runner_unix::UnixAppJob::new()?,
+            })
+        }
+    }
+
+    pub fn spawn_piped(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env: &HashMap<OsString, OsString>,
+    ) -> Result<SupervisedChild, String> {
+        let (pid, stdin, stdout, stderr, waiter) =
+            self.inner.spawn_piped(program, args, cwd, env)?;
+        Ok(SupervisedChild {
+            pid,
+            stdin,
+            stdout,
+            stderr,
+            waiter,
+        })
+    }
+
+    pub fn active_pids(&self) -> Vec<u32> {
+        self.inner.active_pids()
+    }
+
+    pub fn terminate_all(&self) {
+        self.inner.terminate_all();
+    }
+}

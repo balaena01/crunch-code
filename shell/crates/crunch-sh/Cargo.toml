@@ -10,6 +10,9 @@ name = "crunch-sh"
 path = "src/main.rs"
 
 [dependencies]
+crunch-fs = { path = "../crunch-fs" }
+crunch-guard = { path = "../crunch-guard" }
+crunch-img = { path = "../crunch-img" }
 crunch-proc = { path = "../crunch-proc" }
 deno_task_shell = "0.33"
 futures = "0.3"
@@ -22,3 +25,6 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-std", "io-util"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

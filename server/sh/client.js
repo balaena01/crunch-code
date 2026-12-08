@@ -47,6 +47,10 @@ export class CrunchShClient {
     return this._hello;
   }
 
+  hasFeature(name) {
+    return !!(this._hello && Array.isArray(this._hello.features) && this._hello.features.includes(name));
+  }
+
   _updateRef() {
     const p = this._proc;
     if (!p || p.exitCode !== null || p.killed) return;
@@ -228,6 +232,50 @@ export class CrunchShClient {
 
   async inspect(cmd, { cwd = null, env = null, signal = null } = {}) {
     return this.request('inspect', { cmd, ...(cwd ? { cwd } : {}), ...(env ? { env_vars: env } : {}) }, { signal, timeoutMs: 10000 });
+  }
+
+  async evaluateGuard(payload, { signal = null, timeoutMs = 10000 } = {}) {
+    return this.request('evaluate_guard', payload, { signal, timeoutMs });
+  }
+
+  async fsDiskFree(dir, { signal = null, timeoutMs = 5000 } = {}) {
+    return this.request('fs_disk_free', { path: String(dir) }, { signal, timeoutMs });
+  }
+
+  async fsMeasure(dir, { max = null, signal = null, timeoutMs = 60000 } = {}) {
+    return this.request('fs_measure', { path: String(dir), ...(max ? { max } : {}) }, { signal, timeoutMs });
+  }
+
+  async fsHashFiles(payload, { signal = null, timeoutMs = 60000 } = {}) {
+    return this.request('fs_hash_files', payload, { signal, timeoutMs });
+  }
+
+  async fsScanTree(payload, { signal = null, timeoutMs = 60000 } = {}) {
+    return this.request('fs_scan_tree', payload, { signal, timeoutMs });
+  }
+
+  async fsWatchStart(dir, { signal = null, timeoutMs = 10000 } = {}) {
+    return this.request('fs_watch_start', { path: String(dir) }, { signal, timeoutMs });
+  }
+
+  async fsWatchPoll(watchId, sinceMs = 0, { signal = null, timeoutMs = 5000 } = {}) {
+    return this.request('fs_watch_poll', { watch_id: watchId, since_ms: sinceMs }, { signal, timeoutMs });
+  }
+
+  async fsWatchStop(watchId, { signal = null, timeoutMs = 5000 } = {}) {
+    return this.request('fs_watch_stop', { watch_id: watchId }, { signal, timeoutMs });
+  }
+
+  async imgCutoutFile(payload, { signal = null, timeoutMs = 60000 } = {}) {
+    return this.request('img_cutout_file', payload, { signal, timeoutMs });
+  }
+
+  async imgDecodeFile(payload, { signal = null, timeoutMs = 60000 } = {}) {
+    return this.request('img_decode_file', payload, { signal, timeoutMs });
+  }
+
+  async imgImportCharacter(payload, { signal = null, timeoutMs = 120000 } = {}) {
+    return this.request('img_import_character', payload, { signal, timeoutMs });
   }
 
   async run(payload, { signal = null } = {}) {

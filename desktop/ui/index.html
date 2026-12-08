@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Crunch Code</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #08090a;
+      color: #e8e8e8;
+      font: 15px/1.6 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .card {
+      max-width: 460px;
+      padding: 28px 32px;
+      border: 1px solid #26292e;
+      border-radius: 10px;
+      background: #101216;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 18px;
+      letter-spacing: 0.04em;
+    }
+    p { margin: 0; color: #b4bcc8; }
+    #detail {
+      margin-top: 12px;
+      font-size: 13px;
+      color: #8f98a6;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .err { color: #ff8080 !important; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>◆ CRUNCH CODE</h1>
+    <p id="status">Starting local server…</p>
+    <p id="detail"></p>
+  </div>
+  <script>
+    window.__crunchDesktopStatus = function (msg, detail, isError) {
+      var st = document.getElementById('status');
+      var dt = document.getElementById('detail');
+      if (st) st.textContent = msg || '';
+      if (dt) {
+        dt.textContent = detail || '';
+        dt.className = isError ? 'err' : '';
+      }
+    };
+  </script>
+</body>
+</html>

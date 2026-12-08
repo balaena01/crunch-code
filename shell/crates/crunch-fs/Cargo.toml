@@ -1,0 +1,17 @@
+[package]
+name = "crunch-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fast filesystem scanning, SHA-1 snapshotting, recursive watching, and disk free space for Crunch Code"
+
+[dependencies]
+notify = { version = "6", default-features = false, features = ["macos_fsevent"] }
+serde = { version = "1", features = ["derive"] }
+walkdir = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

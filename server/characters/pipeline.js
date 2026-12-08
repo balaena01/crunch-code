@@ -10,8 +10,37 @@
 // A character folder: character.json, ref/ (reference images), raw/, compare/, preview.png.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { decodePNG, encodePNG, blank } from './png.js';
+import { resolveShBinary } from '../sh/release.js';
+import { isCrunchShAvailable, getSharedShClient } from '../sh/client.js';
+
+function rustImgBin() {
+  if (String(process.env.CRUNCH_IMG || '').trim().toLowerCase() === 'off') return null;
+  if (String(process.env.CRUNCH_SH || '').trim().toLowerCase() === 'off') return null;
+  return resolveShBinary().path;
+}
+
+export function maskOfViaRust(img, { cols = 1, rows = 1 } = {}) {
+  const bin = rustImgBin();
+  if (!bin) return null;
+  try {
+    const hdr = Buffer.allocUnsafe(8);
+    hdr.writeUInt32LE(img.width, 0);
+    hdr.writeUInt32LE(img.height, 4);
+    const body = Buffer.from(img.data.buffer, img.data.byteOffset, img.width * img.height * 4);
+    const out = execFileSync(bin, ['img', 'mask', String(cols), String(rows)], {
+      input: Buffer.concat([hdr, body]),
+      windowsHide: true,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (!Buffer.isBuffer(out) || out.length !== img.width * img.height) return null;
+    return new Uint8Array(out.buffer, out.byteOffset, out.length);
+  } catch {
+    return null;
+  }
+}
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const PROMPTS = path.join(ROOT, 'art', 'characters', 'prompts');
@@ -361,6 +390,10 @@ const px = (img, x, y) => (y * img.width + x) * 4;
 // sharp step, so the growth stops there and colours inside the character survive. This also catches a
 // backdrop drawn on an image that does have transparency around it (the image AI sometimes does that).
 export function maskOf(img, { cols = 1, rows = 1 } = {}) {
+  if (img.width * img.height >= 262144) {
+    const fast = maskOfViaRust(img, { cols, rows });
+    if (fast) return fast;
+  }
   const { width: w, height: h, data } = img;
   let clear = 0;
   for (let i = 3; i < data.length; i += 4) if (data[i] < 128) clear++;
@@ -763,7 +796,57 @@ function mono(im) {
 // only: e.g. ['portrait'] or ['cutin'] re-imports just those; the rest of the app's files stay as they were
 
 // only: e.g. ['portrait'] or ['cutin'] re-imports just those; the rest of the app's files stay as they were
+export async function importCharacterAsync({ dir, outDir, id = path.basename(dir), only = null }) {
+  if (
+    String(process.env.CRUNCH_IMG || '').trim().toLowerCase() !== 'off' &&
+    String(process.env.CRUNCH_SH || '').trim().toLowerCase() !== 'off' &&
+    isCrunchShAvailable()
+  ) {
+    try {
+      const client = getSharedShClient();
+      await client.ensureReady();
+      if (client.hasFeature('crunch_img')) {
+        const res = await client.imgImportCharacter({
+          dir: path.resolve(dir),
+          out_dir: path.resolve(outDir),
+          id,
+          only: Array.isArray(only) ? only : null,
+          target_height: TARGET_HEIGHT,
+        });
+        if (res && res.manifest) return { report: res.report || [], out: res.out || outDir, manifest: res.manifest };
+      }
+    } catch {
+      /* fall back to sync/JS implementation */
+    }
+  }
+  return importCharacter({ dir, outDir, id, only });
+}
+
 export function importCharacter({ dir, outDir, id = path.basename(dir), only = null }) {
+  const bin = rustImgBin();
+  if (bin) {
+    try {
+      const payload = JSON.stringify({
+        dir: path.resolve(dir),
+        out_dir: path.resolve(outDir),
+        id,
+        only: Array.isArray(only) ? only : null,
+        target_height: TARGET_HEIGHT,
+      });
+      const raw = execFileSync(bin, ['img', 'import-character'], {
+        input: payload,
+        encoding: 'utf8',
+        windowsHide: true,
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      const parsed = JSON.parse(String(raw || '').trim());
+      if (parsed && parsed.manifest) {
+        return { report: parsed.report || [], out: parsed.out || outDir, manifest: parsed.manifest };
+      }
+    } catch {
+      /* fall back to JS implementation */
+    }
+  }
   const { sheet } = loadSheet(dir);
   fs.mkdirSync(outDir, { recursive: true });
   const want = (name) => !only || only.some((o) => name === o || name.startsWith(`${o}-`) || o.startsWith(`${name}-`));

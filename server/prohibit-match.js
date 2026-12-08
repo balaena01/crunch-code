@@ -112,6 +112,7 @@ export const SESSION_ENV = {
   CRUNCH_SWARM_TOKEN: 'value', // the Swarm board's MCP token (swarm/mcp.js)
   CRUNCH_GM_TOKEN: 'value', // GameMaster's MCP token (gm/host.js)
   GOOSE_MODE: 'value', // a trial agent's setting (harness/acp-list.js)
+  CRUNCH_PROC_NO_WINDOW: 'value', // 1 for hidden Windows background commands (swarm/commands.js)
 };
 // op.vars → Map(name → value): only the folders of SESSION_ENV, as absolute paths with /
 function sessionVars(vars) {

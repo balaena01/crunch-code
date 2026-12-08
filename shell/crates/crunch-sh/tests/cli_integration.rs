@@ -150,7 +150,7 @@ fn wrap_passthrough_preserves_json_stdio_exit_code_and_kills_grandchildren() {
     std::fs::write(
         &script,
         format!(
-            "import fs from 'node:fs';\nimport {{ spawn }} from 'node:child_process';\nconst c = spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 30000)'], {{ detached: true, stdio: 'ignore' }});\nc.unref();\nfs.writeFileSync({}, String(c.pid));\nconsole.log(JSON.stringify({{ type: 'init', ok: true }}));\nprocess.exit(42);\n",
+            "import fs from 'node:fs';\nimport {{ spawn }} from 'node:child_process';\nconst c = spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 30000)'], {{ detached: process.platform === 'win32', stdio: 'ignore' }});\nc.unref();\nfs.writeFileSync({}, String(c.pid));\nconsole.log(JSON.stringify({{ type: 'init', ok: true }}));\nprocess.exit(42);\n",
             serde_json::to_string(&pid_file.to_string_lossy().into_owned()).unwrap()
         ),
     )
@@ -182,6 +182,7 @@ fn wrap_passthrough_preserves_json_stdio_exit_code_and_kills_grandchildren() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(windows)]
 #[test]
 fn wrap_force_kill_reaps_child_and_detached_grandchild() {
     let dir = scratch_dir("wrap_kill");

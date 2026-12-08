@@ -345,6 +345,7 @@ pub fn preprocess_command(cmd: &str) -> String {
     }
 }
 
+#[cfg(any(windows, test))]
 pub fn preprocess_windows_command(cmd: &str) -> String {
     let bytes = cmd.as_bytes();
     let mut out = String::with_capacity(cmd.len() + 8);

@@ -1,0 +1,1058 @@
+//! Home-skills write guard (`server/skills/guard.js`).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+use regex::Regex;
+
+use crate::matcher::{
+    code_writes, command_writes_from_parsed, replace_var_in_form, CommandWrites, VarProg, VarWord,
+    WordEntry,
+};
+use crate::parser::parse_command;
+use crate::paths::{
+    dir_within, is_abs_str, norm_key, path_basename, path_dirname, place_word, resolve_path_str,
+    NUL,
+};
+use crate::types::{Assign, AssignVal, Operation, ParsedCommand, SkillsHit};
+use crate::write_cmds::looks_like_powershell;
+
+#[derive(Clone)]
+pub struct SkillsConfig {
+    pub data_dir: String,
+    pub skills_dir: String,
+    pub links_root: String,
+    pub home_dir: String,
+    pub is_win: bool,
+}
+
+impl SkillsConfig {
+    fn data_name(&self) -> String {
+        path_basename(&self.data_dir).to_ascii_lowercase()
+    }
+
+    fn roots(&self) -> [String; 2] {
+        [
+            norm_key(&self.skills_dir, self.is_win),
+            norm_key(&self.links_root, self.is_win),
+        ]
+    }
+
+    fn inside_home(&self, abs: &str) -> bool {
+        let a = norm_key(abs, self.is_win);
+        self.roots()
+            .iter()
+            .any(|r| a == *r || a.starts_with(&format!("{r}/")))
+    }
+
+    fn names_home(&self, text: &str) -> bool {
+        let t = text.replace('\\', "/");
+        let low = if self.is_win {
+            t.to_ascii_lowercase()
+        } else {
+            t.clone()
+        };
+        for r in self.roots() {
+            if matches_with_end(&low, &r) {
+                return true;
+            }
+        }
+        let low_all = t.to_ascii_lowercase();
+        let nm = self.data_name();
+        matches_with_end(&low_all, &format!("{nm}/skills"))
+            || matches_with_end(&low_all, &format!("{nm}/skill-links"))
+    }
+
+    fn names_data(&self, text: &str) -> bool {
+        let t = text.replace('\\', "/");
+        let low = if self.is_win {
+            t.to_ascii_lowercase()
+        } else {
+            t.clone()
+        };
+        let data = norm_key(&self.data_dir, self.is_win);
+        let mut forms = vec![data.clone()];
+        let b = data.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            let drv = (b[0] as char).to_ascii_lowercase();
+            forms.push(format!("/{drv}{}", &data[2..]));
+        }
+        let has_full = forms.iter().any(|r| matches_with_end(&low, r));
+        let low_all = t.to_ascii_lowercase();
+        let nm = self.data_name();
+        let has_name = find_data_name_mentions(&low_all, &nm).next().is_some();
+        if !has_full && !has_name {
+            return false;
+        }
+        if has_dotdot(&t) {
+            return true;
+        }
+        let mut saw = false;
+        for end_idx in find_data_name_mentions(&low_all, &nm) {
+            saw = true;
+            let after = &low_all[end_idx..];
+            let sub = extract_following_segment(after);
+            match sub {
+                Some("scratch" | "worktrees" | "gamemaster" | "partners") => {}
+                _ => return true,
+            }
+        }
+        !saw
+    }
+
+    fn deep_absolute(&self, text: &str) -> bool {
+        let t = text.replace('\\', "/");
+        let b = t.as_bytes();
+        let root_len = if self.is_win {
+            if b.len() >= 3
+                && b[2] == b'/'
+                && ((b[0].is_ascii_alphabetic() && b[1] == b':')
+                    || (b[0] == b'/' && b[1].is_ascii_alphabetic()))
+            {
+                3
+            } else {
+                return false;
+            }
+        } else if t.starts_with('/') {
+            1
+        } else {
+            return false;
+        };
+        let needle = format!("/{}/", self.data_name());
+        match t.to_ascii_lowercase().find(&needle) {
+            None => true,
+            Some(at) => at + 1 > root_len,
+        }
+    }
+
+    fn home_base(&self, text: &str) -> bool {
+        let t = text.replace('\\', "/");
+        if home_words_re().is_match(&t) {
+            return true;
+        }
+        // Check `~` with boundary
+        if tilde_home_match(&t) {
+            return true;
+        }
+        let low = t.to_ascii_lowercase();
+        let parent = path_dirname(&self.data_dir, self.is_win)
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let mut forms = vec![parent.clone()];
+        let pb = parent.as_bytes();
+        if pb.len() >= 2 && pb[0].is_ascii_alphabetic() && pb[1] == b':' {
+            let drv = (pb[0] as char).to_ascii_lowercase();
+            forms.push(format!("/{drv}{}", &parent[2..]));
+        }
+        for p in forms {
+            if p.is_empty() {
+                continue;
+            }
+            let mut from = 0usize;
+            while let Some(pos) = low[from..].find(&p) {
+                let at = from + pos;
+                let after = &low[at + p.len()..];
+                let after = after.strip_prefix('/').unwrap_or(after);
+                let next = after.chars().next();
+                if next.is_none()
+                    || next.is_some_and(|c| {
+                        c.is_whitespace()
+                            || matches!(c, '"' | '\'' | ';' | '|' | '&' | ')' | ',' | '$' | '%')
+                    })
+                {
+                    return true;
+                }
+                from = at + 1;
+            }
+        }
+        false
+    }
+}
+
+fn is_end_boundary(ch: Option<char>) -> bool {
+    match ch {
+        None => true,
+        Some(c) => {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '/' | '"' | '\'' | ';' | '|' | '&' | ')' | ',' | '*' | '?' | '`' | '$' | '}'
+                )
+        }
+    }
+}
+
+fn matches_with_end(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut from = 0usize;
+    while let Some(pos) = haystack[from..].find(needle) {
+        let at = from + pos;
+        let next = haystack[at + needle.len()..].chars().next();
+        if is_end_boundary(next) {
+            return true;
+        }
+        from = at + 1;
+    }
+    false
+}
+
+fn find_data_name_mentions<'a>(low: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let mut hits = Vec::new();
+    if !name.is_empty() {
+        let mut from = 0usize;
+        while let Some(pos) = low[from..].find(name) {
+            let at = from + pos;
+            let prev_ok = if at == 0 {
+                true
+            } else {
+                low[..at].chars().next_back().is_some_and(|c| {
+                    c.is_whitespace()
+                        || matches!(c, '"' | '\'' | '=' | '(' | ':' | '/' | '~')
+                })
+            };
+            let end = at + name.len();
+            let next_ok = is_end_boundary(low[end..].chars().next());
+            if prev_ok && next_ok {
+                hits.push(end);
+            }
+            from = at + 1;
+        }
+    }
+    hits.into_iter()
+}
+
+fn extract_following_segment(after: &str) -> Option<&str> {
+    let rest = after.strip_prefix('/')?;
+    let mut len = 0usize;
+    for ch in rest.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            len += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if len == 0 {
+        return None;
+    }
+    let next = rest[len..].chars().next();
+    if is_end_boundary(next) {
+        Some(&rest[..len])
+    } else {
+        None
+    }
+}
+
+fn has_dotdot(t: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(pos) = t[from..].find("..") {
+        let at = from + pos;
+        let prev_ok = if at == 0 {
+            true
+        } else {
+            t[..at].chars().next_back().is_some_and(|c| {
+                c.is_whitespace()
+                    || matches!(c, '\\' | '/' | '"' | '\'' | ';' | '|' | '&' | '(' | ',' | '=')
+            })
+        };
+        let end = at + 2;
+        let next = t[end..].chars().next();
+        let next_ok = is_end_boundary(next) || next == Some('\\');
+        if prev_ok && next_ok {
+            return true;
+        }
+        from = at + 1;
+    }
+    false
+}
+
+fn has_skill_word(t: &str) -> bool {
+    let low = t.to_ascii_lowercase();
+    for kw in ["skills", "skill-links"] {
+        let mut from = 0usize;
+        while let Some(pos) = low[from..].find(kw) {
+            let at = from + pos;
+            let prev_ok = if at == 0 {
+                true
+            } else {
+                low[..at].chars().next_back().is_some_and(|c| {
+                    c.is_whitespace()
+                        || matches!(c, '\\' | '/' | '"' | '\'' | ';' | '|' | '&' | '(' | ',' | '=')
+                })
+            };
+            let end = at + kw.len();
+            let next = low[end..].chars().next();
+            let next_ok = is_end_boundary(next) || next == Some('\\');
+            if prev_ok && next_ok {
+                return true;
+            }
+            from = at + 1;
+        }
+    }
+    false
+}
+
+fn home_words_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?i)\$\{?HOME\b|\$env:(HOME|USERPROFILE|HOMEDRIVE|HOMEPATH)\b|%(USERPROFILE|HOMEPATH|HOMEDRIVE|HOME)%|\$\{?USERPROFILE\b|homedir|expanduser|Path\.home|GetFolderPath|getenv\(\s*['"](HOME|USERPROFILE)|environ(\.get\(|\[)\s*['"](HOME|USERPROFILE)|env\.(HOME|USERPROFILE)\b"#).expect("home_words")
+    })
+}
+
+fn tilde_home_match(t: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(pos) = t[from..].find('~') {
+        let at = from + pos;
+        let prev_ok = if at == 0 {
+            true
+        } else {
+            t[..at].chars().next_back().is_some_and(|c| {
+                c.is_whitespace()
+                    || matches!(c, '"' | '\'' | '=' | '(' | ':' | ';' | '|' | '&' | ',')
+            })
+        };
+        let next = t[at + 1..].chars().next();
+        let next_ok = next.is_none()
+            || next.is_some_and(|c| {
+                c.is_whitespace()
+                    || matches!(c, '\\' | '/' | '"' | '\'' | ';' | '|' | '&' | ')' | ',')
+            });
+        if prev_ok && next_ok {
+            return true;
+        }
+        from = at + 1;
+    }
+    false
+}
+
+fn plain(t: &str) -> bool {
+    !t.contains(['$', '%', '~'])
+}
+
+fn is_not_var(low: &str) -> bool {
+    matches!(
+        low,
+        "null"
+            | "true"
+            | "false"
+            | "lastexitcode"
+            | "erroractionpreference"
+            | "psversiontable"
+            | "psscriptroot"
+            | "pid"
+            | "matches"
+            | "args"
+            | "input"
+            | "pscmdlet"
+            | "iswindows"
+            | "islinux"
+            | "ismacos"
+    )
+}
+
+fn vars_in(text: &str) -> Vec<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%").expect("vars_in")
+    });
+    re.captures_iter(text)
+        .filter_map(|c| c.get(1).or_else(|| c.get(2)).map(|m| m.as_str().to_string()))
+        .filter(|n| !is_not_var(&n.to_ascii_lowercase()))
+        .collect()
+}
+
+struct GuardCtx<'a> {
+    cfg: &'a SkillsConfig,
+    home_base: bool,
+    cwds: &'a [Option<String>],
+    ps: bool,
+    command: &'a str,
+    cwd: Option<&'a str>,
+    vars: &'a HashMap<String, String>,
+}
+
+fn elsewhere(wd: &WordEntry, ctx: &GuardCtx<'_>) -> bool {
+    if wd.abs.is_empty() || !wd.abs.iter().all(|a| !ctx.cfg.inside_home(a)) {
+        return false;
+    }
+    if wd.script || (ctx.cfg.deep_absolute(&wd.text) && ctx.cfg.deep_absolute(&wd.alt)) {
+        return true;
+    }
+    !is_abs_str(&wd.text)
+        && !is_abs_str(&wd.alt)
+        && plain(&wd.text)
+        && !wd.dir_opt
+        && !ctx.home_base
+}
+
+fn value_elsewhere(v: Option<&AssignVal>, ctx: &GuardCtx<'_>) -> bool {
+    let Some(val) = v else {
+        return false;
+    };
+    if !plain(&val.text) || !plain(&val.alt) {
+        return false;
+    }
+    if ctx.cfg.deep_absolute(&val.text) && ctx.cfg.deep_absolute(&val.alt) {
+        return [val.text.as_str(), val.alt.as_str()].iter().all(|t| {
+            place_word(t, None, &ctx.cfg.home_dir, ctx.cfg.is_win)
+                .is_some_and(|a| !ctx.cfg.inside_home(&a))
+        });
+    }
+    if is_abs_str(&val.text)
+        || is_abs_str(&val.alt)
+        || ctx.home_base
+        || ctx.cwds.is_empty()
+        || ctx.cwds.iter().any(|c| c.is_none())
+    {
+        return false;
+    }
+    ctx.cwds.iter().all(|c| {
+        let c_ref = c.as_deref();
+        [val.text.as_str(), val.alt.as_str()].iter().all(|t| {
+            place_word(t, c_ref, &ctx.cfg.home_dir, ctx.cfg.is_win)
+                .is_some_and(|a| !ctx.cfg.inside_home(&a))
+        })
+    })
+}
+
+fn named_left(command: &str, w: &CommandWrites, ctx: &GuardCtx<'_>) -> bool {
+    let mut found: HashMap<String, HashSet<String>> = HashMap::new();
+    for wd in &w.words {
+        if ctx.cfg.names_home(&wd.text) && elsewhere(wd, ctx) {
+            found
+                .entry(wd.text.clone())
+                .or_default()
+                .insert(wd.src.clone());
+        }
+    }
+    for a in &w.assigns {
+        for v in a.vals.iter().flatten() {
+            if ctx.cfg.names_home(&v.text) && value_elsewhere(Some(v), ctx) {
+                found
+                    .entry(v.text.clone())
+                    .or_default()
+                    .insert(a.src.clone());
+            }
+        }
+    }
+    let mut left: String = command
+        .chars()
+        .filter(|&c| c != '"' && c != '\'')
+        .collect();
+    for (text, srcs) in &found {
+        for _ in 0..srcs.len() {
+            let Some(at) = left.find(text.as_str()) else {
+                break;
+            };
+            left.replace_range(at..at + text.len(), "");
+        }
+    }
+    ctx.cfg.names_home(&left)
+}
+
+fn sure_value(name: &str, assigns: &[Assign], line: &str) -> Option<String> {
+    let low = name.to_ascii_lowercase();
+    let recs: Vec<&Assign> = assigns
+        .iter()
+        .filter(|a| a.names.iter().any(|x| x.to_ascii_lowercase() == low))
+        .collect();
+    if recs.is_empty() || recs.iter().any(|a| !a.sure || a.chain.is_some()) {
+        return None;
+    }
+    let mut vals: HashSet<Option<String>> = HashSet::new();
+    for a in &recs {
+        let idx = a
+            .names
+            .iter()
+            .position(|x| x.to_ascii_lowercase() == low)
+            .unwrap_or(0);
+        let item = a.vals.get(idx).and_then(|v| v.as_ref()).and_then(|v| {
+            if v.text == v.alt
+                && !v.text.is_empty()
+                && !v.text.contains(['$', '%', '`', '*', '?', '[', ']', NUL])
+            {
+                Some(v.text.clone())
+            } else {
+                None
+            }
+        });
+        vals.insert(item);
+    }
+    if vals.len() != 1 {
+        return None;
+    }
+    let val = vals.into_iter().next().flatten()?;
+
+    let esc = regex::escape(name);
+    let set_re = Regex::new(&format!(
+        r"(?i)(?:^|[\s;&|(])(?:(?:export|set|local|declare|typeset|readonly)\s+)?{esc}="
+    ))
+    .ok()?;
+    let sets = set_re.find_iter(line).count();
+    let other_arg = count_lead_arg(name, line);
+    let other_plus = Regex::new(&format!(r"(?i)(?:^|[\s;&|(]){esc}\+="))
+        .map(|re| re.find_iter(line).count())
+        .unwrap_or(0);
+    let other_br = Regex::new(&format!(r"(?i)\$\{{{esc}[^}}\w]"))
+        .map(|re| re.find_iter(line).count())
+        .unwrap_or(0);
+    let other_ps = count_ps_eq(name, line);
+    if sets != 1 || other_arg + other_plus + other_br + other_ps > 0 {
+        return None;
+    }
+    let set_at = set_re.find(line)?.start();
+    let use_at = find_var_use(name, line)?;
+    if set_at < use_at {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+fn count_lead_arg(name: &str, line: &str) -> usize {
+    let esc = regex::escape(name);
+    let Ok(re) = Regex::new(&format!(r"(?i)(?:^|[\s;&|(]){esc}")) else {
+        return 0;
+    };
+    let mut n = 0usize;
+    for m in re.find_iter(line) {
+        let after = line.as_bytes().get(m.end()).copied();
+        if matches!(
+            after,
+            None | Some(b' ')
+                | Some(b'\t')
+                | Some(b'\r')
+                | Some(b'\n')
+                | Some(b';')
+                | Some(b'&')
+                | Some(b'|')
+                | Some(b')')
+        ) {
+            n += 1;
+        }
+    }
+    n
+}
+
+fn count_ps_eq(name: &str, line: &str) -> usize {
+    let esc = regex::escape(name);
+    let Ok(re) = Regex::new(&format!(r"(?i)\${esc}\s*=")) else {
+        return 0;
+    };
+    let mut n = 0usize;
+    for m in re.find_iter(line) {
+        if line.as_bytes().get(m.end()).copied() != Some(b'=') {
+            n += 1;
+        }
+    }
+    n
+}
+
+fn find_var_use(name: &str, line: &str) -> Option<usize> {
+    let esc = regex::escape(name);
+    let re = Regex::new(&format!(r"(?i)\$\{{{esc}\}}|\${esc}|%{esc}%")).ok()?;
+    for m in re.find_iter(line) {
+        let ms = m.as_str();
+        if ms.starts_with('$') && !ms.starts_with("${") {
+            let after = line.as_bytes().get(m.end()).copied();
+            if after.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                continue;
+            }
+        }
+        return Some(m.start());
+    }
+    None
+}
+
+fn value_place(x: &VarWord, w: &CommandWrites, line: &str, cfg: &SkillsConfig) -> Option<String> {
+    if x.sub {
+        return None;
+    }
+    let names = vars_in(&x.text);
+    if names.is_empty() {
+        return None;
+    }
+    let mut out = x.text.clone();
+    for n in &names {
+        let v = sure_value(n, &w.assigns, line)?;
+        out = replace_var_in_form(&out, &regex::escape(n), &v);
+    }
+    if out.contains(['$', '%', '`', NUL]) {
+        None
+    } else {
+        place_word(&out, x.cwd.as_deref(), &cfg.home_dir, cfg.is_win)
+    }
+}
+
+fn value_places(x: &VarWord, w: &CommandWrites, cfg: &SkillsConfig) -> Vec<String> {
+    if x.sub {
+        return Vec::new();
+    }
+    let mut forms = vec![x.text.clone()];
+    for n in vars_in(&x.text) {
+        let low = n.to_ascii_lowercase();
+        let mut vals = Vec::new();
+        let mut seen = HashSet::new();
+        for a in &w.assigns {
+            for (k, nm) in a.names.iter().enumerate() {
+                if nm.to_ascii_lowercase() == low {
+                    if let Some(Some(v)) = a.vals.get(k) {
+                        if v.text == v.alt
+                            && !v.text.is_empty()
+                            && !v.text.contains(['$', '%', '`', '*', '?', '[', ']', NUL])
+                            && seen.insert(v.text.clone())
+                        {
+                            vals.push(v.text.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if vals.is_empty() {
+            return Vec::new();
+        }
+        let esc = regex::escape(&n);
+        let mut next = Vec::new();
+        for f in &forms {
+            for v in &vals {
+                next.push(replace_var_in_form(f, &esc, v));
+                if next.len() >= 16 {
+                    break;
+                }
+            }
+            if next.len() >= 16 {
+                break;
+            }
+        }
+        forms = next;
+    }
+    forms
+        .into_iter()
+        .filter(|f| !f.contains(['$', '%', '`', NUL]))
+        .filter_map(|f| place_word(&f, x.cwd.as_deref(), &cfg.home_dir, cfg.is_win))
+        .collect()
+}
+
+fn src_elsewhere(src: &str, ctx: &GuardCtx<'_>) -> bool {
+    if ctx.cfg.home_base(src) || ctx.home_base || has_dotdot(src) {
+        return false;
+    }
+    let refs: Vec<&str> = src
+        .split(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '\'' | '"' | '`' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '&' | '<' | '>' | '='
+                )
+        })
+        .filter(|t| !t.is_empty() && ctx.cfg.names_home(t))
+        .collect();
+    if refs.is_empty() {
+        return false;
+    }
+    refs.iter().all(|&t| {
+        if !plain(t) {
+            return false;
+        }
+        if ctx.cfg.deep_absolute(t) {
+            return place_word(t, None, &ctx.cfg.home_dir, ctx.cfg.is_win)
+                .is_some_and(|a| !ctx.cfg.inside_home(&a));
+        }
+        if is_abs_str(t) || ctx.cwds.is_empty() || ctx.cwds.iter().any(|c| c.is_none()) {
+            return false;
+        }
+        ctx.cwds.iter().all(|c| {
+            place_word(t, c.as_deref(), &ctx.cfg.home_dir, ctx.cfg.is_win)
+                .is_some_and(|a| !ctx.cfg.inside_home(&a))
+        })
+    })
+}
+
+fn calls_var(command: &str, n: &str) -> bool {
+    let esc = regex::escape(n);
+    Regex::new(&format!(
+        r#"(?i)(^|[\s;|&({{])(&|\.|iex|Invoke-Expression)\s+["']?\$\{{?{esc}\b"#
+    ))
+    .is_ok_and(|re| re.is_match(command))
+}
+
+fn reads_file_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(^|[\s|;&(])(cat|head|tail|type|gc|get-content|less|more|tac|sed|awk|jq|sort|uniq|cut|grep|rg|findstr|select-string|xargs)\b|<").expect("reads_file")
+    })
+}
+
+#[derive(Clone)]
+struct TrackedVal {
+    text: String,
+    alt: String,
+    block: bool,
+}
+
+fn unplaced(w: &CommandWrites, named: bool, ctx: &GuardCtx<'_>) -> Option<String> {
+    let mut given: HashSet<String> = HashSet::new();
+    let mut home: HashSet<String> = HashSet::new();
+    let mut data_vars: HashSet<String> = HashSet::new();
+    let mut cut: HashSet<String> = HashSet::new();
+    let mut values: HashMap<String, Vec<Option<TrackedVal>>> = HashMap::new();
+
+    for a in &w.assigns {
+        for (k, n) in a.names.iter().enumerate() {
+            let low = n.to_ascii_lowercase();
+            given.insert(low.clone());
+            let v = a.vals.get(k).and_then(|x| x.as_ref());
+            let tracked = v.map(|av| TrackedVal {
+                text: av.text.clone(),
+                alt: av.alt.clone(),
+                block: a.block,
+            });
+            values.entry(low.clone()).or_default().push(tracked);
+            if ctx.cfg.names_home(&a.src) {
+                cut.insert(low.clone());
+                if !value_elsewhere(v, ctx) && !src_elsewhere(&a.src, ctx) {
+                    home.insert(low);
+                }
+            } else if ctx.cfg.names_data(&a.src) {
+                data_vars.insert(low.clone());
+                if has_skill_word(&a.src) {
+                    home.insert(low);
+                }
+            }
+        }
+    }
+
+    for _ in 0..4 {
+        let mut changed = false;
+        for a in &w.assigns {
+            let used: Vec<String> = vars_in(&a.src)
+                .into_iter()
+                .map(|x| x.to_ascii_lowercase())
+                .collect();
+            let hits_home = used.iter().any(|u| home.contains(u))
+                || (used.iter().any(|u| data_vars.contains(u)) && has_skill_word(&a.src));
+            let hits_data = used.iter().any(|u| data_vars.contains(u));
+            for n in &a.names {
+                let low = n.to_ascii_lowercase();
+                if hits_home && home.insert(low.clone()) {
+                    changed = true;
+                }
+                if hits_data && data_vars.insert(low) {
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    static CARVE_RE: OnceLock<Regex> = OnceLock::new();
+    let carve_re = CARVE_RE.get_or_init(|| Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)[#%/]").expect("carve"));
+    let carved = |text: &str| -> bool {
+        carve_re
+            .captures_iter(text)
+            .any(|c| cut.contains(&c[1].to_ascii_lowercase()))
+    };
+    let holds_home = |text: &str| -> bool {
+        ctx.cfg.names_home(text)
+            || carved(text)
+            || vars_in(text).into_iter().any(|n| {
+                let low = n.to_ascii_lowercase();
+                home.contains(&low) || (data_vars.contains(&low) && has_skill_word(text))
+            })
+    };
+    let data_root = norm_key(&ctx.cfg.data_dir, ctx.cfg.is_win);
+    let pipe_holds_home = |pipe_from: &[String], cwd: Option<&str>| -> bool {
+        pipe_from.iter().any(|s| {
+            holds_home(s)
+                || (ctx.cfg.names_data(s) && has_skill_word(s))
+                || (cwd.is_some_and(|c| norm_key(c, ctx.cfg.is_win) == data_root)
+                    && has_skill_word(s))
+        })
+    };
+    let tainted_block_call = w
+        .block_calls
+        .iter()
+        .any(|bc| bc.args.iter().any(|a| holds_home(a)));
+    let sub_home = |x: &VarWord| -> bool {
+        x.subs
+            .iter()
+            .any(|t| holds_home(t) || (named && reads_file_re().is_match(t)))
+            || (x.subs.is_empty() && named)
+    };
+
+    if let Some(word) = w.var_words.iter().find(|x| {
+        if value_place(x, w, ctx.command, ctx.cfg).is_some() {
+            return false;
+        }
+        if holds_home(&x.text) || x.cwd.as_deref().is_some_and(|c| ctx.cfg.inside_home(c)) {
+            return true;
+        }
+        if x.sub && sub_home(x) {
+            return true;
+        }
+        let used: Vec<String> = vars_in(&x.text)
+            .into_iter()
+            .map(|n| n.to_ascii_lowercase())
+            .collect();
+        if used.iter().any(|n| n == "_" || n == "psitem")
+            && pipe_holds_home(&x.pipe_from, x.cwd.as_deref())
+        {
+            return true;
+        }
+        if tainted_block_call
+            && x.via.iter().any(|v| v == "{ }")
+            && used.iter().any(|n| !given.contains(n))
+        {
+            return true;
+        }
+        false
+    }) {
+        return Some(format!("a word written: {}", word.text));
+    }
+
+    let prog_home = |vp: &VarProg| -> bool {
+        let Some(n) = vars_in(&vp.text).into_iter().next() else {
+            return false;
+        };
+        let low = n.to_ascii_lowercase();
+        let ran_by = vp
+            .via
+            .iter()
+            .any(|v| !matches!(v.as_str(), "( )" | "{ }" | "$( )" | "` `"));
+        if ctx.ps && !ran_by && !vp.call_op && !calls_var(ctx.command, &n) {
+            return false;
+        }
+        if !given.contains(&low) {
+            return vp.args.iter().any(|a| holds_home(a))
+                || pipe_holds_home(&vp.pipe_from, None);
+        }
+        let vals = values.get(&low).map(|v| v.as_slice()).unwrap_or(&[]);
+        if !vals.is_empty()
+            && vals
+                .iter()
+                .all(|v| v.as_ref().is_some_and(|tv| tv.block))
+        {
+            return false;
+        }
+        let one_word = |v: &Option<TrackedVal>| -> bool {
+            let Some(tv) = v else {
+                return false;
+            };
+            !tv.text.trim().chars().any(char::is_whitespace)
+                && !tv.alt.trim().chars().any(char::is_whitespace)
+                && !ctx.cfg.names_home(&tv.text)
+                && !ctx.cfg.names_home(&tv.alt)
+                && !carved(&tv.text)
+                && !vars_in(&tv.text)
+                    .into_iter()
+                    .any(|m| home.contains(&m.to_ascii_lowercase()))
+        };
+        if !vals.is_empty() && vals.iter().all(one_word) {
+            return vp.args.iter().any(|a| holds_home(a));
+        }
+        if vals.iter().any(|v| match v {
+            None => true,
+            Some(tv) => !plain(&tv.text) || !plain(&tv.alt),
+        }) {
+            return home.contains(&low) || vp.args.iter().any(|a| holds_home(a));
+        }
+        vals.iter().any(|v| {
+            let Some(tv) = v else {
+                return false;
+            };
+            if !tv.alt.trim().chars().any(char::is_whitespace) {
+                return false;
+            }
+            let mut parts = vec![tv.alt.clone()];
+            parts.extend(vp.args.iter().cloned());
+            let sub_op = Operation {
+                kind: "command".to_string(),
+                command: Some(parts.join(" ")),
+                dialect: Some("posix".to_string()),
+                cwd: ctx.cwd.map(str::to_string),
+                vars: ctx.vars.clone(),
+                ..Default::default()
+            };
+            skills_home_write(&sub_op, None, ctx.cfg).is_some()
+        })
+    };
+
+    if let Some(prog) = w.var_progs.iter().find(|vp| prog_home(vp)) {
+        return Some(format!("a program in a variable: {}", prog.text));
+    }
+
+    if let Some(fed_hit) = w.fed.iter().find(|f| {
+        if f.cwd.as_deref().is_some_and(|c| ctx.cfg.inside_home(c)) {
+            return true;
+        }
+        if !f.pipe_from.is_empty() {
+            return pipe_holds_home(&f.pipe_from, f.cwd.as_deref());
+        }
+        named || (ctx.cfg.names_data(ctx.command) && has_skill_word(ctx.command))
+    }) {
+        return Some(format!("a program xargs feeds: {}", fed_hit.prog));
+    }
+
+    let cd_tainted = w
+        .cd_targets
+        .iter()
+        .any(|c| holds_home(&c.text) || ctx.cfg.names_data(&c.text));
+    if let Some(rel_hit) = w.rels.iter().find(|r| {
+        ctx.cfg.names_home(r)
+            || (has_skill_word(r) && (ctx.cfg.names_data(ctx.command) || named))
+            || cd_tainted
+    }) {
+        return Some(format!("a path after cd to a folder not known: {rel_hit}"));
+    }
+
+    let uses_home = |text: &str| -> bool {
+        home.iter().any(|n| {
+            Regex::new(&format!(r"(?i)\b{}\b", regex::escape(n)))
+                .is_ok_and(|re| re.is_match(text))
+        })
+    };
+
+    if let Some(code) = w.codes.iter().find(|c| {
+        code_writes(&c.text)
+            && (ctx.cfg.names_home(&c.text)
+                || uses_home(&c.text)
+                || carved(&c.text)
+                || c.cwd.as_deref().is_some_and(|d| ctx.cfg.inside_home(d)))
+    }) {
+        let preview: String = code.text.chars().take(80).collect();
+        return Some(format!("code that writes: {preview}"));
+    }
+
+    if let Some(other) = w
+        .others
+        .iter()
+        .find(|t| ctx.cfg.names_home(t) || uses_home(t))
+    {
+        let preview: String = other.chars().take(80).collect();
+        return Some(format!("text that can't be read: {preview}"));
+    }
+
+    None
+}
+
+pub fn skills_home_write(
+    op: &Operation,
+    parsed: Option<&ParsedCommand>,
+    cfg: &SkillsConfig,
+) -> Option<SkillsHit> {
+    if op.kind == "write" {
+        let hit: Vec<String> = op
+            .paths
+            .iter()
+            .filter(|p| cfg.inside_home(p))
+            .cloned()
+            .collect();
+        return if hit.is_empty() {
+            None
+        } else {
+            Some(SkillsHit {
+                paths: hit,
+                why: None,
+            })
+        };
+    }
+
+    if op.kind != "command" {
+        return None;
+    }
+    let command = op.command.as_deref().unwrap_or("");
+    if command.is_empty() {
+        return None;
+    }
+
+    let names = cfg.names_home(command);
+    let via_vars = op.vars.keys().any(|k| {
+        let esc = regex::escape(k);
+        if let Ok(re) = Regex::new(&format!(r"(?i)\$\{{?(?:env:)?{esc}|%{esc}%")) {
+            for m in re.find_iter(command) {
+                let ms = m.as_str();
+                if ms.starts_with('%') {
+                    return true;
+                }
+                let after = command.as_bytes().get(m.end()).copied();
+                if !after.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                    return true;
+                }
+            }
+        }
+        false
+    });
+    if !names && !cfg.names_data(command) && !via_vars {
+        return None;
+    }
+
+    let owned_parsed;
+    let p = match parsed {
+        Some(existing) => existing,
+        None => {
+            owned_parsed = parse_command(
+                command,
+                op.dialect.as_deref().unwrap_or("both"),
+                op.cwd.as_deref(),
+                true,
+                &op.vars,
+                &cfg.home_dir,
+                cfg.is_win,
+            );
+            &owned_parsed
+        }
+    };
+
+    let w = command_writes_from_parsed(p, op.cwd.as_deref(), &cfg.home_dir, cfg.is_win);
+    let mut hit: Vec<String> = w
+        .paths
+        .iter()
+        .filter(|abs| cfg.inside_home(abs))
+        .cloned()
+        .collect();
+    if let Some(ref cwd) = op.cwd {
+        if cfg.inside_home(cwd) {
+            for r in &w.rels {
+                hit.push(resolve_path_str(r, Some(cwd), cfg.is_win));
+            }
+        }
+    }
+    for x in &w.var_words {
+        for place in value_places(x, &w, cfg) {
+            if cfg.inside_home(&place) {
+                hit.push(place);
+            }
+        }
+    }
+    if !hit.is_empty() {
+        return Some(SkillsHit {
+            paths: hit,
+            why: Some("path".to_string()),
+        });
+    }
+
+    let ctx = GuardCtx {
+        cfg,
+        home_base: cfg.home_base(command),
+        cwds: &w.cwds,
+        ps: looks_like_powershell(command),
+        command,
+        cwd: op.cwd.as_deref(),
+        vars: &op.vars,
+    };
+    let left_named = named_left(command, &w, &ctx);
+    let why = unplaced(&w, left_named, &ctx)?;
+    Some(SkillsHit {
+        paths: vec![cfg.skills_dir.clone()],
+        why: Some(why),
+    })
+}
+
+/// Keep `dir_within` import used if needed by future extensions.
+#[allow(dead_code)]
+fn _check_within(a: &str, b: &str, is_win: bool) -> bool {
+    dir_within(a, b, is_win)
+}

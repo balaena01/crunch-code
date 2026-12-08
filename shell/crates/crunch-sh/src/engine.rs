@@ -119,7 +119,7 @@ pub async fn run_command_with_cache(
         );
     }
 
-    let (mut list, info) = match ast::inspect_command(&params.cmd, &resolved_cwd, params.env.as_ref()) {
+    let (list, info) = match ast::inspect_command(&params.cmd, &resolved_cwd, params.env.as_ref()) {
         Ok(pair) => pair,
         Err(e) => return quick_error(start, &e, 2),
     };
@@ -151,6 +151,8 @@ pub async fn run_command_with_cache(
         }
     }
 
+    #[cfg(windows)]
+    let mut list = list;
     #[cfg(windows)]
     ast::uppercase_var_names(&mut list);
 

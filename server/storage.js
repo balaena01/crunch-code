@@ -30,6 +30,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { backupDirOf, trashDirOf } from './session-files.js';
+import { isCrunchShAvailable, getSharedShClient } from './sh/client.js';
+
+function useRustFs() {
+  if (String(process.env.CRUNCH_FS || '').trim().toLowerCase() === 'off') return false;
+  if (String(process.env.CRUNCH_SH || '').trim().toLowerCase() === 'off') return false;
+  return isCrunchShAvailable();
+}
 
 export const GROUPS = ['scratch', 'claude', 'leftovers', 'wsl', 'v1', 'trash'];
 export const MANUAL_DAYS = [1, 3, 7, 14, 30]; // "clean now": not used for this many days
@@ -68,6 +75,20 @@ const inside = (p, root) => {
 // the size of a folder, its file count and its newest time (a file's, or the folder's own). Links and junctions are
 // not followed (their own size is not counted). cut: more entries than max (the numbers are then a part)
 export async function measure(dir, { max = WALK_MAX } = {}) {
+  if (useRustFs()) {
+    try {
+      const client = getSharedShClient();
+      await client.ensureReady();
+      if (client.hasFeature('crunch_fs')) {
+        const res = await client.fsMeasure(dir, { max });
+        if (res && typeof res.bytes === 'number') {
+          return { bytes: res.bytes, files: res.files, newest: Math.round(res.newest || 0), cut: !!res.cut };
+        }
+      }
+    } catch {
+      /* fall back to Node walker */
+    }
+  }
   let bytes = 0;
   let files = 0;
   let newest = 0;
@@ -200,6 +221,22 @@ export async function diskFree(dir) {
   if (testHooks() && process.env.CRUNCH_TEST_DISK_FREE) {
     const free = Number(process.env.CRUNCH_TEST_DISK_FREE);
     if (Number.isFinite(free) && free >= 0) return { drive, free, total: Math.max(free * 4, 100 * GB) };
+  }
+  if (useRustFs()) {
+    try {
+      const client = getSharedShClient();
+      await client.ensureReady();
+      if (client.hasFeature('crunch_fs')) {
+        const res = await client.fsDiskFree(abs);
+        if (res && Number.isFinite(res.free) && Number.isFinite(res.total) && res.total > 0) {
+          return { drive: res.drive || drive, free: Number(res.free), total: Number(res.total) };
+        }
+        // Network share or non-drive path on Windows returns null directly without spawning PowerShell.
+        if (res === null && process.platform === 'win32' && !/^([A-Za-z]):$/.test(drive)) return null;
+      }
+    } catch {
+      /* fall back to Node / PowerShell / df */
+    }
   }
   if (typeof fsp.statfs === 'function') {
     try {
