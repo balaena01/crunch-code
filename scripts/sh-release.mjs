@@ -5,7 +5,7 @@
 //   node scripts/sh-release.mjs fetch       download and verify this platform's binary into DATA_DIR/sh/
 //   node scripts/sh-release.mjs pin <tag>   download SHA256SUMS + SOURCE from a `sh-v*` release and write shell/release.json
 //   node scripts/sh-release.mjs verify      verify pinned release matches source (byte-identical local build, or fetched asset SHA-256 + hello parity)
-//   node scripts/sh-release.mjs place       ensure a verified binary is available for tests
+//   node scripts/sh-release.mjs place       ensure a verified binary is placed at shell/target/release/ for tests
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -117,14 +117,21 @@ if (cmd === 'status') {
   }
 } else if (cmd === 'place') {
   const sel = resolveShBinary();
-  if (sel.source === 'local' || sel.source === 'release') {
+  if (sel.source === 'local' || sel.source === 'env') {
     console.log(`ok   crunch-sh ready (${sel.source}): ${sel.path}`);
+  } else if (sel.source === 'disabled') {
+    console.log('ok   crunch-sh disabled by CRUNCH_SH');
   } else {
-    const r = await fetchShBinary({ log: (m) => console.log(m) });
+    const r = sel.source === 'release' ? { path: sel.path, why: '' } : await fetchShBinary({ log: (m) => console.log(m) });
     if (!r.path) {
       console.log(`::warning::tests will run without prebuilt crunch-sh: ${r.why}`);
+    } else if (fs.existsSync(LOCAL_BIN)) {
+      console.log(`ok   using pinned crunch-sh in cache: ${r.path}`);
     } else {
-      console.log(`ok   crunch-sh fetched at ${r.path}`);
+      fs.mkdirSync(path.dirname(LOCAL_BIN), { recursive: true });
+      fs.copyFileSync(r.path, LOCAL_BIN);
+      if (process.platform !== 'win32') fs.chmodSync(LOCAL_BIN, 0o755);
+      console.log(`ok   pinned crunch-sh placed at ${path.relative(ROOT, LOCAL_BIN)}`);
     }
   }
 } else {
