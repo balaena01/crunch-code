@@ -344,7 +344,7 @@ try {
   fs.writeFileSync(sessScript, \`
     const { spawn } = require('child_process');
     const fs = require('fs');
-    const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'inherit' });
+    const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: process.platform === 'win32', stdio: 'inherit' });
     gc.unref();
     fs.writeFileSync(\${JSON.stringify(sessPidFile)}, String(gc.pid));
     console.log('REPL_READY');
@@ -482,7 +482,7 @@ try {
   fs.writeFileSync(abortScript, \`
     const { spawn } = require('child_process');
     const fs = require('fs');
-    const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'inherit' });
+    const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: process.platform === 'win32', stdio: 'inherit' });
     gc.unref();
     fs.writeFileSync(\${JSON.stringify(abortPidFile)}, String(gc.pid));
     console.log('GC_SPAWNED');
@@ -551,6 +551,7 @@ try {
     check(sawRunBatchDef, 'agent.js exposes run_batch tool when crunch-sh is available');
     check(/beta/.test(combinedTools) && /gamma/.test(combinedTools), 'agent.js executes run_batch and run_command through crunch-sh');
   } finally {
+    fakeLlm.closeAllConnections?.();
     fakeLlm.close();
   }
 
@@ -635,6 +636,7 @@ try {
   }
 } finally {
   await outcome.end().catch(() => {});
+  mcpServer.closeAllConnections?.();
   mcpServer.close();
   shHost.stop();
   closeSharedShClient();

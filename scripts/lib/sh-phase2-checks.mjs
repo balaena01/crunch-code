@@ -353,7 +353,7 @@ export async function shPhase2Checks({ check }) {
       gcScript,
       `const { spawn } = require('child_process');
 const fs = require('fs');
-const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'inherit' });
+const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: process.platform === 'win32', stdio: 'inherit' });
 gc.unref();
 fs.writeFileSync(${JSON.stringify(gcPidFile)}, String(gc.pid));
 console.log('SESS_READY');
