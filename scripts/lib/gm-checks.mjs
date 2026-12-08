@@ -1125,9 +1125,14 @@ export async function gmUnitChecks({ check }) {
   });
 
   await part(c, 'tools and levels', async () => {
-    const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'files_changed', 'commit_plan', 'workflows_list', 'party_read', 'ci_watch', 'todo_list', 'todo_add', 'todo_update', 'timer_add', 'timer_list', 'timer_remove', 'deferred_list', 'deferred_cancel', 'characters_list', 'character_read', 'character_image'];
-    c(T.NAMES.size === 42 && T.LEVEL.notify_user === 'normal' && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.server_restart === 'danger' && T.LEVEL.folder_add === 'danger' && T.LEVEL.party_cancel_task === 'danger' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && T.LEVEL.boss_note === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `42 tools; notify_user acts as the mode says; the reads (commit_plan too: it writes in its own folder only; the TODO's, the timers and the deferred approvals: lists on the user's screen; party_read) ask nothing, delete, the server's restart, adding a folder and stopping a RAID task are dangerous, a note on a card and the studio's changes ask as the mode says (${J(T.LEVEL)})`);
-    c(T.MCP_TOOLS.length === 42 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
+    const reads = ['sessions_list', 'session_read', 'boss_list', 'boss_detail', 'always_list', 'usage_read', 'models_list', 'folder_read', 'files_changed', 'commit_plan', 'workflows_list', 'workflow_read', 'party_read', 'ci_watch', 'todo_list', 'todo_add', 'todo_update', 'timer_add', 'timer_list', 'timer_remove', 'deferred_list', 'deferred_cancel', 'characters_list', 'character_read', 'character_image'];
+    c(T.NAMES.size === 45 && T.LEVEL.notify_user === 'normal' && reads.every((n) => T.LEVEL[n] === 'read') && T.LEVEL.session_delete === 'danger' && T.LEVEL.server_restart === 'danger' && T.LEVEL.folder_add === 'danger' && T.LEVEL.party_cancel_task === 'danger' && T.LEVEL.workflow_delete === 'danger' && T.LEVEL.workflow_save === 'normal' && T.LEVEL.session_send === 'normal' && T.LEVEL.always_revoke === 'normal' && T.LEVEL.boss_note === 'normal' && ['character_create', 'character_set', 'character_run'].every((n) => T.LEVEL[n] === 'normal'), `45 tools; notify_user acts as the mode says; the reads (commit_plan too: it writes in its own folder only; the TODO's, the timers and the deferred approvals: lists on the user's screen; party_read; workflow_read) ask nothing, delete (sessions, a workflow), the server's restart, adding a folder and stopping a RAID task are dangerous, a note on a card, saving a workflow and the studio's changes ask as the mode says (${J(T.LEVEL)})`);
+    c(T.MCP_TOOLS.length === 45 && T.MCP_TOOLS.every((x) => x.inputSchema && x.inputSchema.type === 'object' && x.description) && T.FUNCTION_DEFS.every((x) => x.type === 'function' && x.function.parameters), 'the same tools for MCP (inputSchema) and for our loop (function definitions)');
+    // (Antigravity's and Gemini CLI's MCP read plain schemas: no anyOf, oneOf or $ref anywhere in a tool's input)
+    const fancy = T.MCP_TOOLS.filter((x) => /"(anyOf|oneOf|allOf|\$ref)"/.test(J(x.inputSchema))).map((x) => x.name);
+    const wfSave = T.MCP_TOOLS.find((x) => x.name === 'workflow_save');
+    const wfTask = wfSave && wfSave.inputSchema.properties.phases.items.properties.tasks.items;
+    c(!fancy.length && wfSave && J(wfSave.inputSchema.required) === J(['id', 'scope', 'phases']) && J(wfSave.inputSchema.properties.scope.enum) === J(['global', 'project']) && wfTask && wfTask.required.includes('type') && wfTask.properties.dependsOn.type === 'array', `no tool's schema uses anyOf, oneOf or $ref (${J(fancy)}); workflow_save takes id, scope (global | project) and phases of tasks (type required)`);
     const send = T.MCP_TOOLS.find((x) => x.name === 'session_send');
     const pm = send && send.inputSchema.properties.party;
     c(pm && J(pm.properties.mode.enum) === J(['draft', 'auto', 'manual', 'swarm', 'off']) && pm.required.includes('mode') && T.MCP_TOOLS.find((x) => x.name === 'session_create').inputSchema.properties.party, `session_send and session_create take party { mode: draft | auto | manual | swarm | off, workflow } (${J(pm && pm.properties.mode.enum)})`);
@@ -2405,6 +2410,68 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       c(t6 && /session_send: ok \| [^\n]*normal turn/.test(said(t6)) && m6 && !m6.orch.enabled && last6 && last6.display && last6.display.text === '[img:README.md] look' && last6.kind !== 'orch', `party off: a normal turn, and the lever is off (${J(m6 && m6.orch)} ${last6 && [last6.kind, last6.display && last6.display.text]})`);
     } finally {
       fs.rmSync(wfFile, { force: true });
+    }
+  });
+
+  await part(c, 'workflows from GameMaster: workflow_read, workflow_save (global and project, checked first), workflow_delete (asked every time)', async () => {
+    const last = (await request('GET', '/api/workspaces')).json.last;
+    const globalFile = testPath(path.join(dataDir, 'orchestrator', 'workflows', 'gm-wf-global.json')); // (the test's data folder)
+    const projFile = testPath(path.join(last, '.crunch-code', 'workflows', 'gm-wf-proj.json'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-wf-out-')); // (not one of the user's folders)
+    const listed = async () => (((await request('GET', `/api/orchestrator/workflows?workspace=${encodeURIComponent(last)}`)).json || {}).workflows || []).map((w) => w.id);
+    const gmSays = async (text) => {
+      await quiet();
+      const n = (await record(gmId)).turns.length;
+      await turn(gmId, text);
+      const [t] = (await gmTurnsAfter(n, 20000)) || [];
+      return { t, text: said(t) };
+    };
+    const mode = (await meta(gmId)).permission;
+    await request('PATCH', `/api/sessions/${gmId}`, { permission: 'edit' });
+    try {
+      // 1. global: saved by the same store as GUILD → WORKFLOWS (in EDIT not asked, its line in the LOG); read back in full
+      const s1 = await gmSays('save one [gm-wf-save] id=gm-wf-global scope=global title="GM global"');
+      const r1 = await gmSays('read it [gm-wf-read] id=gm-wf-global');
+      const k1 = { said: /workflow_save: ok \| \{"saved":"created","workflow":\{"id":"gm-wf-global","title":"GM global"[^\n]*"source":"global"/.test(s1.text), log: !!(s1.t && s1.t.events.some((e) => e.type === 'approval.auto' && e.tool === 'gm:workflow_save')), file: fs.existsSync(globalFile), listed: (await listed()).includes('gm-wf-global') };
+      c(Object.values(k1).every(Boolean), `a global workflow is saved in the data folder and listed as GUILD lists it; its save is a line in the LOG ${J(k1)} ${s1.text.slice(0, 220)}`);
+      c(/workflow_read: ok \| <session-output[^>]*>[^]*"id":"gm-wf-global"[^]*"phases":\[\{"id":"p1","title":"LOOK","tasks":\[\{"key":"scan","type":"research","title":"read the code","count":1,"spec":"Read the code for \{\{objective\}\}\."\}\]\}[^]*"key":"check","type":"review","title":"look it over","count":2,"spec":null,"dependsOn":\["fix"\][^]*"types":\[[^\]]*"research"/.test(r1.text), `workflow_read gives it in full, as data: each task's key, type, title, count, spec and dependsOn, and the task types ${r1.text.slice(0, 300)}`);
+      // 2. project: a file in the folder's .crunch-code/workflows; the same id again replaces it
+      const s2 = await gmSays(`save it there [gm-wf-save] id=gm-wf-proj scope=project folder=${last}`);
+      const s3 = await gmSays(`again [gm-wf-save] id=project:gm-wf-proj folder=${last} title="GM project v2"`);
+      const onDisk = fs.existsSync(projFile) ? JSON.parse(fs.readFileSync(projFile, 'utf8')) : null;
+      const k2 = { created: /workflow_save: ok \| \{"saved":"created"[^\n]*"id":"project:gm-wf-proj"/.test(s2.text), replaced: /workflow_save: ok \| \{"saved":"replaced"/.test(s3.text), file: !!(onDisk && onDisk.title === 'GM project v2' && onDisk.phases.length === 2), listed: (await listed()).includes('project:gm-wf-proj') };
+      c(Object.values(k2).every(Boolean), `a project workflow is a file in the folder's .crunch-code/workflows; the same id again replaces it ${J(k2)} (${onDisk && onDisk.title}) ${s3.text.slice(0, 160)}`);
+      // 3. checked before anything is asked or written: an unknown task type, a task that waits for a later one, a bad id,
+      //    no scope, a folder that is not one of the user's
+      const bad = await gmSays('wrong type [gm-wf-save] id=gm-wf-bad scope=global bad');
+      const cyc = await gmSays('wrong order [gm-wf-save] id=gm-wf-bad scope=global cycle');
+      const badId = await gmSays('wrong id [gm-wf-save] id=Bad_ID scope=global');
+      const noScope = await gmSays('no scope [gm-wf-save] id=gm-wf-bad');
+      const notReg = await gmSays(`elsewhere [gm-wf-save] id=gm-wf-bad scope=project folder=${outside}`);
+      const nothing = !fs.existsSync(path.join(dataDir, 'orchestrator', 'workflows', 'gm-wf-bad.json')) && !fs.existsSync(path.join(outside, '.crunch-code'));
+      const asked = [bad, cyc, badId, noScope, notReg].some((x) => x.t && x.t.events.some((e) => e.tool === 'gm:workflow_save' && /^approval\./.test(e.type)));
+      const k3 = { type: /workflow_save: refused \| Not saved: No task type called no-such-type\./.test(bad.text), order: /workflow_save: refused \| Not saved: The workflow is not valid: phase 2 task 2: dependsOn/.test(cyc.text), id: /workflow_save: refused \| Not saved: Workflow ID/.test(badId.text), scope: /workflow_save: refused \| scope is global/.test(noScope.text), folder: /workflow_save: refused \| Only one of the user's folders/.test(notReg.text), nothing, notAsked: !asked };
+      const k3off = [['type', bad], ['order', cyc], ['id', badId], ['scope', noScope], ['folder', notReg]].filter(([k]) => !k3[k]).map(([k, x]) => `${k}: ${x.text.slice(0, 200)}`);
+      c(Object.values(k3).every(Boolean), `refused with why, nothing asked or written: an unknown type, dependsOn a later task, a bad id, no scope, a folder not registered ${J(k3)} ${k3off.join(' / ')}`);
+      // 4. delete: an id that is not there is refused at once; one that is: deferred, its card says what goes; refused,
+      //    the file stays; allowed, the server deletes it once and GameMaster hears the result
+      const none = await gmSays('delete [gm-wf-delete] id=no-such-wf');
+      c(/workflow_delete: refused \| No workflow "no-such-wf"/.test(none.text) && !((await meta(gmId)).pendings || []).some((p) => p.deferred && p.tool === 'gm:workflow_delete'), `an id that is not there: refused, no card ${none.text.slice(0, 160)}`);
+      const D = await deferTurn(`delete it [gm-wf-delete] id=project:gm-wf-proj folder=${last}`);
+      c(D.t && /workflow_delete: ok \| Deferred \(d[0-9a-f]{6}\)/.test(said(D.t)) && D.p && D.p.tool === 'gm:workflow_delete' && D.p.risk === 'high' && D.ev && /project:gm-wf-proj · GM project v2/.test(D.ev.target || '') && /ワークフローを削除する（元に戻せない）/.test(J(D.ev)) && fs.existsSync(projFile), `deleting is deferred: its card names the workflow and says it cannot come back; nothing is deleted yet ${J(D.ev && { target: D.ev.target, note: D.ev.note })}`);
+      const D2 = await answerDeferred(D.p, 'deny');
+      c(D2.st && D2.st.state === 'refused' && fs.existsSync(projFile), `refused: the file stays (${D2.st && D2.st.state})`);
+      const E = await deferTurn(`delete it [gm-wf-delete] id=project:gm-wf-proj folder=${last}`, { but: D.p ? [D.p.id] : [] });
+      const E2 = await answerDeferred(E.p, 'allow');
+      c(E2.st && E2.st.state === 'done' && !fs.existsSync(projFile) && /Its result: \{"id":"project:gm-wf-proj","deleted":true\}/.test(E2.text) && !(await listed()).includes('project:gm-wf-proj'), `allowed: the server deletes it once, and GameMaster hears the result ${E2.text.slice(0, 200)}`);
+      const G = await deferTurn('delete [gm-wf-delete] id=gm-wf-global', { but: [D.p && D.p.id, E.p && E.p.id].filter(Boolean) });
+      const G2 = await answerDeferred(G.p, 'allow');
+      c(G2.st && G2.st.state === 'done' && !fs.existsSync(globalFile) && !(await listed()).includes('gm-wf-global'), `a global one too, once allowed (${G2.st && G2.st.state})`);
+    } finally {
+      await request('PATCH', `/api/sessions/${gmId}`, { permission: mode || 'edit' });
+      fs.rmSync(globalFile, { force: true });
+      fs.rmSync(projFile, { force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
     }
   });
 

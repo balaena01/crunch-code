@@ -44,6 +44,9 @@
 //                      swarm|off>, workflow=<id> }. on=<n>: sent to session #n instead (title="…": its title, as the
 //                      send needs one). via=create: the party given to session_create, the task sent without one
 //   [gm-ci-watch]      ci_watch (folder=<path> sha=<sha>, both optional; one call for each sha=)
+//   [gm-wf-read] / [gm-wf-save] / [gm-wf-delete]   workflow_read / workflow_save / workflow_delete with id=<id>
+//                      folder=<path>; save: scope=<global|project>, title="…", a fixed workflow of two phases (bad: an
+//                      unknown task type; cycle: a task waits for a later one)
 //   [gm-instr]         its answer quotes the instructions.md it was given (instructions: "…")
 //   [gm-create] notitle   session_create with no title (refused: a title is required)
 //   [gm-detail:<n>:<item>]   boss_detail of item <item> of #n (PARTY SELECT: its gate id)
@@ -174,6 +177,24 @@ export async function runMockGm({ prompt, tools, emit, signal, instructions = ''
     const folder = (prompt.match(/folder=(\S+)/) || [])[1];
     const shas = [...prompt.matchAll(/\bsha=([0-9a-f]{7,40})\b/gi)].map((m) => m[1]);
     for (const sha of shas.length ? shas : [null]) await call('ci_watch', { ...(folder ? { folder } : {}), ...(sha ? { sha } : {}) });
+  } else if (mark(/\[gm-wf-(read|save|delete)\]/)) {
+    // the workflow tools: id=<id> folder=<path>; save: scope=<global|project> (none: left out), title="…", and a fixed
+    // workflow of two phases (bad: a task of a type that is not there; cycle: a task that waits for a later one)
+    const which = mark(/\[gm-wf-(read|save|delete)\]/)[1];
+    const kv = (k) => (prompt.match(new RegExp(`\\b${k}=(\\S+)`)) || [])[1];
+    const base = { ...(kv('id') ? { id: kv('id') } : {}), ...(kv('folder') ? { folder: kv('folder') } : {}) };
+    if (which === 'read') await call('workflow_read', base);
+    else if (which === 'delete') await call('workflow_delete', base);
+    else {
+      const named = (prompt.match(/title="([^"]{1,80})"/) || [])[1] || 'GameMaster check';
+      // (bad and cycle as words of their own, so an id such as gm-wf-bad is not taken for them)
+      const word = (w) => new RegExp(`(?:^|\\s)${w}(?=\\s|$)`).test(prompt);
+      const phases = [
+        { title: 'LOOK', tasks: [{ key: 'scan', type: word('bad') ? 'no-such-type' : 'research', title: 'read the code', spec: 'Read the code for {{objective}}.' }] },
+        { title: 'FIX', tasks: [{ key: 'fix', type: 'implement', title: 'make the change', dependsOn: ['scan'] }, { key: 'check', type: 'review', title: 'look it over', count: 2, dependsOn: [word('cycle') ? 'later' : 'fix'] }] },
+      ];
+      await call('workflow_save', { ...base, ...(kv('scope') ? { scope: kv('scope') } : {}), title: named, description: 'Made by the GameMaster check.', phases });
+    }
   } else if (mark(/\[gm-detail:(\d+):([a-z0-9-]+)\]/)) {
     const m = mark(/\[gm-detail:(\d+):([a-z0-9-]+)\]/);
     await call('boss_detail', { id: `#${m[1]}`, item: m[2] });
