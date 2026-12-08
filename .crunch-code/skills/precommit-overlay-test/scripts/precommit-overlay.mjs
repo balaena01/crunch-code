@@ -3,35 +3,41 @@
 // (minus local-only files), copies chosen untracked files, and checks that the worktree now matches what will be
 // committed. Also removes that worktree afterwards. Runs git with execFile (no shell). Never commits.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
-const HELP = `usage: node precommit-overlay.mjs <make|check|remove> [options]
+const HELP = `usage: node precommit-overlay.mjs <make|check|sh-prep|remove> [options]
 
   make     create a detached worktree of HEAD at --dir, apply "git diff --binary HEAD" (minus --exclude),
            copy the --add files, then run "check"
   check    compare the worktree with the repository: every changed path (minus --exclude) must have the
            same content (git hash-object, so line-ending filters apply the same way); print the worktree's
            "git status --short"
+  sh-prep  prepare shell/target/release/crunch-sh(.exe) inside --dir: reuse a matching binary when shell/
+           has no changes, or run cargo clippy + test + release build using a shared CARGO_TARGET_DIR
   remove   "git worktree remove --force" the folder (only a folder listed by "git worktree list")
 
-  --repo <dir>        repository (default: current folder)
-  --dir <dir>         the worktree folder (must not exist for make; put it in your scratch folder)
-  --logs <dir>        where head.txt, work.patch and the lists go (default: <dir>-logs)
-  --exclude <path>    leave this path out of the patch (repeatable). Default: .crunch-code/prohibitions.json
+  --repo <dir>          repository (default: current folder)
+  --dir <dir>           the worktree folder (must not exist for make; put it in your scratch folder)
+  --logs <dir>          where head.txt, work.patch and the lists go (default: <dir>-logs)
+  --cargo-target <dir>  shared CARGO_TARGET_DIR for sh-prep (default: env CARGO_TARGET_DIR, or sibling cargo-target)
+  --force-build         sh-prep: run cargo clippy + test + build even when shell/ is unchanged
+  --exclude <path>      leave this path out of the patch (repeatable). Default: .crunch-code/prohibitions.json
   --no-default-exclude  drop the default exclude
-  --add <path>        also copy this untracked file or folder (repeatable). Untracked files are NOT in the patch
-  --add-all-untracked copy every untracked file (git ls-files --others --exclude-standard) except --exclude
-  --dry-run           make: print what would happen, create nothing
-  --help              this text
+  --add <path>          also copy this untracked file or folder (repeatable). Untracked files are NOT in the patch
+  --add-all-untracked   copy every untracked file (git ls-files --others --exclude-standard) except --exclude
+  --dry-run             make/sh-prep: print what would happen, create nothing
+  --help                this text
 
 Exit code: 0 = ok (check: every path SAME), 1 = a step failed or a path differs, 2 = bad arguments.`;
 
 const argv = process.argv.slice(2);
 if (!argv.length || argv.includes('--help') || argv.includes('-h')) { console.log(HELP); process.exit(argv.length ? 0 : 2); }
 const cmd = argv[0];
-const VALUED = new Set(['--repo', '--dir', '--logs', '--exclude', '--add']);
-const FLAGS = new Set(['--no-default-exclude', '--add-all-untracked', '--dry-run']);
+const VALUED = new Set(['--repo', '--dir', '--logs', '--exclude', '--add', '--cargo-target']);
+const FLAGS = new Set(['--no-default-exclude', '--add-all-untracked', '--dry-run', '--force-build']);
 const vals = new Map();
 const flagSet = new Set();
 for (let i = 1; i < argv.length; i++) {
@@ -60,13 +66,14 @@ const adds = many('--add').map(norm);
 const dry = has('--dry-run');
 
 const realOrResolve = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
-const insideRepo = (target) => {
+const insideDir = (base, target) => {
   const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
-  const rel = path.relative(cmp(realOrResolve(repo)), cmp(realOrResolve(target)));
+  const rel = path.relative(cmp(realOrResolve(base)), cmp(realOrResolve(target)));
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
+const insideRepo = (target) => insideDir(repo, target);
 
-if (!['make', 'check', 'remove'].includes(cmd)) { console.error(`unknown command: ${cmd}\n`); console.log(HELP); process.exit(2); }
+if (!['make', 'check', 'sh-prep', 'remove'].includes(cmd)) { console.error(`unknown command: ${cmd}\n`); console.log(HELP); process.exit(2); }
 if (!dir) { console.error('--dir is required'); process.exit(2); }
 if (insideRepo(dir)) {
   console.error('--dir must be outside the repository (use your scratch folder)'); process.exit(2);
@@ -179,6 +186,195 @@ function make() {
   return check();
 }
 
+function isFile(p) {
+  try { return fs.existsSync(p) && fs.statSync(p).isFile(); } catch { return false; }
+}
+
+function readStamp(p) {
+  try { return fs.readFileSync(p, 'utf8').trim(); } catch { return ''; }
+}
+
+function newestMtimeMs(baseDir, relFiles) {
+  let max = 0;
+  for (const rel of relFiles) {
+    try {
+      const m = fs.statSync(path.join(baseDir, rel)).mtimeMs;
+      if (m > max) max = m;
+    } catch {}
+  }
+  return max;
+}
+
+function findCargo() {
+  const exe = process.platform === 'win32' ? 'cargo.exe' : 'cargo';
+  const homeBin = path.join(os.homedir(), '.cargo', 'bin');
+  const homeCargo = path.join(homeBin, exe);
+  const pathEntries = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of pathEntries) {
+    const p = path.join(dir, exe);
+    if (isFile(p)) return { bin: p, extraDir: null };
+  }
+  if (isFile(homeCargo)) return { bin: homeCargo, extraDir: homeBin };
+  return { bin: 'cargo', extraDir: null };
+}
+
+function defaultCargoTarget() {
+  if (one('--cargo-target')) return path.resolve(one('--cargo-target'));
+  if (process.env.CARGO_TARGET_DIR && process.env.CARGO_TARGET_DIR.trim()) {
+    return path.resolve(process.env.CARGO_TARGET_DIR.trim());
+  }
+  if (process.env.CRUNCH_SCRATCH && process.env.CRUNCH_SCRATCH.trim()) {
+    return path.join(path.resolve(process.env.CRUNCH_SCRATCH.trim()), 'cargo-target');
+  }
+  return path.join(path.dirname(dir), 'cargo-target');
+}
+
+async function shPrep() {
+  const workSh = path.join(dir, 'shell');
+  const releaseMod = path.join(dir, 'server', 'sh', 'release.js');
+  if (!fs.existsSync(path.join(workSh, 'Cargo.toml'))) {
+    console.error(`STOP: ${path.join(workSh, 'Cargo.toml')} not found (run "make" first).`);
+    return 1;
+  }
+  if (!fs.existsSync(releaseMod)) {
+    console.error(`STOP: ${releaseMod} not found.`);
+    return 1;
+  }
+  const cargoTarget = defaultCargoTarget();
+  if (insideRepo(cargoTarget) || insideDir(dir, cargoTarget)) {
+    console.error(`STOP: --cargo-target (${cargoTarget}) must be outside both --repo and --dir.`);
+    return 2;
+  }
+  const { sourceHash, shSources, EXE } = await import(pathToFileURL(releaseMod).href);
+  const wantHash = sourceHash(workSh);
+  const shortHash = wantHash.slice(0, 12);
+  const shellChanges = lines(git(dir, ['status', '--porcelain', '--', 'shell']));
+  const shellChanged = shellChanges.length > 0;
+  const workDesktop = path.join(dir, 'desktop');
+  const desktopChanges = fs.existsSync(path.join(workDesktop, 'Cargo.toml'))
+    ? lines(git(dir, ['status', '--porcelain', '--', 'desktop']))
+    : [];
+  const desktopChanged = desktopChanges.length > 0;
+  const forceBuild = has('--force-build');
+
+  const destBin = path.join(workSh, 'target', 'release', EXE);
+  const destStamp = `${destBin}.source-hash`;
+  const cachedBin = path.join(cargoTarget, 'release', EXE);
+  const cachedStamp = `${cachedBin}.source-hash`;
+  const repoSh = path.join(repo, 'shell');
+  const repoBin = path.join(repoSh, 'target', 'release', EXE);
+
+  console.log(`worktree     ${dir}`);
+  console.log(`cargo-target ${cargoTarget}`);
+  console.log(`sourceHash   ${shortHash}`);
+  console.log(`shell/ diff  ${shellChanged ? `${shellChanges.length} path(s)` : 'none'}`);
+  if (fs.existsSync(path.join(workDesktop, 'Cargo.toml'))) {
+    console.log(`desktop/ diff ${desktopChanged ? `${desktopChanges.length} path(s)` : 'none'}`);
+  }
+
+  const runDesktopChecks = () => {
+    if (!fs.existsSync(path.join(workDesktop, 'Cargo.toml'))) return;
+    if (!desktopChanged && !forceBuild) return;
+    if (process.platform !== 'win32') {
+      console.log('sh-prep: SKIP desktop/ Rust checks on non-Windows (Tauri v2 dependencies are Windows-only in sh.yml)');
+      return;
+    }
+    const desktopSteps = [
+      ['clippy', '--all-targets', '--locked', '--', '-D', 'warnings'],
+      ['test', '--locked'],
+    ];
+    if (dry) {
+      console.log(`DRY RUN: would run in ${workDesktop} with CARGO_TARGET_DIR=${cargoTarget}:`);
+      for (const args of desktopSteps) console.log(`  cargo ${args.join(' ')}`);
+      return;
+    }
+    const { bin: cargoBin, extraDir } = findCargo();
+    const cargoPath = extraDir ? `${extraDir}${path.delimiter}${process.env.PATH || ''}` : process.env.PATH;
+    const cargoEnv = { ...process.env, CARGO_TARGET_DIR: cargoTarget, ...(cargoPath ? { PATH: cargoPath } : {}) };
+    console.log(`sh-prep: desktop/ Rust check (${forceBuild ? '--force-build' : `desktop/ changed (${desktopChanges.length} path(s))`})`);
+    for (const args of desktopSteps) {
+      console.log(`$ (desktop) cargo ${args.join(' ')}`);
+      execFileSync(cargoBin, args, { cwd: workDesktop, env: cargoEnv, stdio: 'inherit' });
+    }
+    console.log('sh-prep: desktop/ CHECK OK');
+  };
+
+  let reuseFrom = null;
+  let reuseLabel = '';
+  if (!shellChanged && !forceBuild) {
+    if (isFile(destBin) && readStamp(destStamp) === wantHash) {
+      reuseFrom = destBin;
+      reuseLabel = 'existing worktree binary';
+    } else if (isFile(cachedBin) && readStamp(cachedStamp) === wantHash) {
+      reuseFrom = cachedBin;
+      reuseLabel = 'shared CARGO_TARGET_DIR cache';
+    } else if (isFile(repoBin) && fs.existsSync(path.join(repoSh, 'Cargo.toml'))) {
+      const repoHash = sourceHash(repoSh);
+      const binMtime = fs.statSync(repoBin).mtimeMs;
+      const srcMtime = newestMtimeMs(repoSh, shSources(repoSh));
+      if (repoHash === wantHash && binMtime >= srcMtime) {
+        reuseFrom = repoBin;
+        reuseLabel = 'repo shell/target/release build';
+      }
+    }
+  }
+
+  if (reuseFrom) {
+    console.log(`sh-prep: SKIP Rust build (shell/ unchanged, ${shortHash} matched ${reuseLabel})`);
+    if (dry) {
+      if (reuseFrom !== destBin) console.log(`DRY RUN: would copy ${reuseFrom} -> ${destBin}`);
+      runDesktopChecks();
+      return 0;
+    }
+    if (reuseFrom !== destBin) {
+      fs.mkdirSync(path.dirname(destBin), { recursive: true });
+      fs.copyFileSync(reuseFrom, destBin);
+      fs.writeFileSync(destStamp, wantHash + '\n');
+    }
+    if (reuseFrom === repoBin && (!isFile(cachedBin) || readStamp(cachedStamp) !== wantHash)) {
+      fs.mkdirSync(path.dirname(cachedBin), { recursive: true });
+      fs.copyFileSync(reuseFrom, cachedBin);
+      fs.writeFileSync(cachedStamp, wantHash + '\n');
+    }
+    console.log(`sh-prep: placed ${destBin}`);
+    runDesktopChecks();
+    return 0;
+  }
+
+  const reason = forceBuild ? '--force-build' : shellChanged ? `shell/ changed (${shellChanges.slice(0, 5).join(', ')})` : `no cached binary for ${shortHash}`;
+  console.log(`sh-prep: FULL Rust check+build (${reason})`);
+  const cargoSteps = [
+    ['clippy', '--all-targets', '--locked', '--', '-D', 'warnings'],
+    ['test', '--locked', '--workspace'],
+    ['build', '--release', '--locked'],
+  ];
+  if (dry) {
+    console.log(`DRY RUN: would run in ${workSh} with CARGO_TARGET_DIR=${cargoTarget}:`);
+    for (const args of cargoSteps) console.log(`  cargo ${args.join(' ')}`);
+    console.log(`  copy ${cachedBin} -> ${destBin}`);
+    runDesktopChecks();
+    return 0;
+  }
+  const { bin: cargoBin, extraDir } = findCargo();
+  const cargoPath = extraDir ? `${extraDir}${path.delimiter}${process.env.PATH || ''}` : process.env.PATH;
+  const cargoEnv = { ...process.env, CARGO_TARGET_DIR: cargoTarget, ...(cargoPath ? { PATH: cargoPath } : {}) };
+  for (const args of cargoSteps) {
+    console.log(`$ cargo ${args.join(' ')}`);
+    execFileSync(cargoBin, args, { cwd: workSh, env: cargoEnv, stdio: 'inherit' });
+  }
+  if (!isFile(cachedBin)) {
+    console.error(`STOP: expected built binary at ${cachedBin}, not found.`);
+    return 1;
+  }
+  fs.writeFileSync(cachedStamp, wantHash + '\n');
+  fs.mkdirSync(path.dirname(destBin), { recursive: true });
+  fs.copyFileSync(cachedBin, destBin);
+  fs.writeFileSync(destStamp, wantHash + '\n');
+  console.log(`sh-prep: BUILD OK (${shortHash}) -> ${destBin}`);
+  runDesktopChecks();
+  return 0;
+}
+
 function remove() {
   if (!listedWorktrees().includes(dir.toLowerCase())) { console.error(`STOP: git does not list a worktree at ${dir}; nothing removed.`); return 1; }
   git(repo, ['worktree', 'remove', '--force', dir]);
@@ -187,7 +383,8 @@ function remove() {
 }
 
 try {
-  process.exit(cmd === 'make' ? make() : cmd === 'check' ? check() : remove());
+  const code = cmd === 'make' ? make() : cmd === 'check' ? check() : cmd === 'sh-prep' ? await shPrep() : remove();
+  process.exit(code);
 } catch (e) {
   console.error(`ERROR: ${String(e.stderr || e.message).trim()}`);
   process.exit(1);

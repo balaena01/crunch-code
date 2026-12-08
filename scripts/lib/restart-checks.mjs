@@ -91,7 +91,7 @@ export async function restartChecks({ check, root }) {
     }, ms);
   const waiting = (sid) => until(async () => ((await req('GET', `/api/sessions/${sid}`)).json.session.pendings || [])[0], 20000);
   try {
-    const server = await startServer({ root, world, port: PORT, keep, env: { CRUNCH_TEST_HOOKS: '1', CRUNCH_ALLOWED_HOSTS: 'box.restart.test' } });
+    const server = await startServer({ root, world, port: PORT, keep, env: { CRUNCH_TEST_HOOKS: '1', CRUNCH_ALLOWED_HOSTS: 'box.restart.test', CRUNCH_TEST_HARNESSES: 'off' } });
     pids.add(server.pid);
     const v1 = (await req('GET', '/api/server')).json;
     // now, nothing running
