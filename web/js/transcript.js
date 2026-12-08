@@ -1,7 +1,7 @@
 import { toVar } from './theme.js';
 import { rarityOf, argsLabel, fmt } from './theme.js';
 import { t } from './i18n.js';
-import { typeInfo, typeLabel, authOf, trialBadge } from './orch.js';
+import { typeInfo, typeLabel, authOf } from './orch.js';
 import { refusalText } from './relics.js';
 import { RANK_COLORS } from './radar.js';
 import { ic, equipGlyph, skillGlyph } from './icons.js';
@@ -1854,11 +1854,6 @@ class AssistantView {
           sp.querySelector('span').textContent = t('orch.sw.spAbout', { days: ev.place.days || 7 });
           card.querySelector('.sw-head').after(sp);
         }
-        // the Swarm is a preview: said once, right under its head
-        const trial = document.createElement('div');
-        trial.className = 'sw-trial';
-        trial.append(trialBadge(), t('orch.swarm.trialNote'));
-        card.querySelector('.sw-head').after(trial);
         sw.card = card;
         this.push(card, 'swarm');
         return;

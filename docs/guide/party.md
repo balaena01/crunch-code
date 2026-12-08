@@ -103,15 +103,13 @@ PARTY が作業している間も、セッションの AI に話しかけられ�
 
 計画役を置かず、複数の AI が1つの目標に向けて、タスクを出す・取る・待つ・成果物を渡す、を自分たちで行うモード。すべての操作をカーネルが確認する（強制）。
 
-**Swarm は試用版。** 動き・画面・設定は、これから変わることがある。PARTY のメニュー・NEW SESSION の SWARM の横に「試用版」の札が出る。Swarm のターンの LOG の札にも、試用版であることを1行で出す。
-
 ### 始め方
 
 1. 入力欄の下の ⚔ PARTY のレバーを、いちばん右の 🐝 SWARM にする（押すたびに OFF → Ⅰ → Ⅱ → Ⅲ → SWARM。右クリックか長押しでメニュー）。SEND が「SWARM ▶」になる。
 2. 目標を書いて送る。指示がそのまま Swarm の目標になる。Swarm は、そのセッションの1ターンとして動く。
 - **AI の人数とモデル**: ⚔ PARTY のメニューで SWARM を選ぶと、その下で人数（2〜5）と、AI ごとのモデルを選べる。最初は、全員セッションのモデル。選べるのは、自前のループのモデル・Claude Code・Codex・Grok Build・モック。混ぜてよい（たとえば A は Claude Code、B は Codex、C は Grok Build）。Claude Code のセッションなら、何も選ばずに始めると全員 Claude Code になる。
 - **始まらないとき**（ターンは失敗で終わり、LOG に理由が出る）: カーネルがない、許可モードが「読むだけ」、AI のモデルが Gemini CLI（まだ Swarm の AI になれない）、準備ができていないモデル、全員が使用量の上限で休み、git が入っていない、git リポジトリだがブランチにいない（またはマージの途中）、git でないフォルダのうちドライブの一番上・ホーム・データフォルダの中。
-- **GameMaster から始める**: GameMaster に頼むと、GameMaster が `session_send` の `party: { mode: "swarm", swarm: { agents, models } }` で始める（人数と AI ごとのモデルを GameMaster が決める。A がリーダー）。毎回「SWARM 出発カード」に、目的・AI と人数・使用量・時間、タスク数、ターン合計の上限・場所が出る。Gemini CLI と試用の ACP エージェントは、Swarm が試用版でなくなるまで AI に選べない。RAID と同じく、レバーが ON のセッションには毎回 `party` で形を書いて送る（書かないと断られる）。詳しくは [gamemaster.md](gamemaster.md) の「PARTY（RAID・Swarm）で送る」。
+- **GameMaster から始める**: GameMaster に頼むと、GameMaster が `session_send` の `party: { mode: "swarm", swarm: { agents, models } }` で始める（人数と AI ごとのモデルを GameMaster が決める。A がリーダー）。毎回「SWARM 出発カード」に、目的・AI と人数・使用量・時間、タスク数、ターン合計の上限・場所が出る。Gemini CLI と試用の ACP エージェントは、まだ Swarm の AI に対応していないので選べない。RAID と同じく、レバーが ON のセッションには毎回 `party` で形を書いて送る（書かないと断られる）。詳しくは [gamemaster.md](gamemaster.md) の「PARTY（RAID・Swarm）で送る」。
 - **GameMaster が見張る**: GameMaster が送った RAID と Swarm は、GameMaster が見張る。PARTY SELECT の計画を読んでカードに見立てを書く（答えるのはユーザー）。`party_read` で進み具合（タスク・ワーカーや持ち主・AI の状態と使用量）を読む。タスクの失敗・マージの失敗・Swarm の AI が止まった・動ける AI がいない・時間の上限の 80% で GameMaster が起きる。RAID のタスク 1 つを止める道具（`party_cancel_task`）は、毎回ユーザーに聞く。GameMaster の TODO の「動いている」に、進み具合の 1 行（「RAID: 3/6 タスク終わり · MERGE 待ち」など）が出る。詳しくは [gamemaster.md](gamemaster.md) の「PARTY を見張る」。
 
 ### LOG と作業ログ

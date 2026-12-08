@@ -1355,10 +1355,13 @@ export class SessionStore {
     return { turnId: run.turnId };
   }
 
-  abort(id) {
+  // reason: 'restart' when a restart's handover stops the turn (server/restart.js): a Swarm then keeps what it made so
+  // the new server can continue it (server/swarm/run.js suspend); none for the user's STOP
+  abort(id, reason = null) {
     this.get(id);
     const run = this.runs.get(id);
     if (!run) return false;
+    if (reason) run.abortReason = reason;
     run.ac.abort();
     return true;
   }

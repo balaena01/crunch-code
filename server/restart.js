@@ -224,7 +224,13 @@ export class Restarter {
     // from now on this process writes no session: what is on disk is what the new server loads (a running turn as
     // its partial turn: it comes back as interrupted). Its turns stop (their harnesses end with them)
     this.store.freeze();
-    for (const id of [...this.store.runs.keys()]) this.store.abort(id);
+    // (the reason tells a Swarm this is no STOP: it keeps its branch, SAVE POINT and record for the new server)
+    for (const id of [...this.store.runs.keys()]) this.store.abort(id, 'restart');
+    try {
+      this.releaseLock();
+    } catch {
+      /* new server will retry lock acquisition */
+    }
     return true;
   }
 

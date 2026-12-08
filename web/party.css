@@ -15,12 +15,6 @@
 .orch-row.on { border-color: color-mix(in srgb, var(--a) 60%, var(--line)); background: color-mix(in srgb, var(--a) 9%, var(--bg2)); }
 .orch-row .mm-check { color: var(--a); }
 .om-def { font-style: normal; font-weight: 700; font-size: 9.5px; color: var(--dim); margin-left: 7px; border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; vertical-align: 1px; }
-/* the Swarm is a preview: its badge in the PARTY menu, NEW SESSION and the Swarm's card (orch.js trialBadge) */
-.om-trial { font-style: normal; font-weight: 700; font-size: 9.5px; color: var(--orange); margin-left: 7px; border: 1px solid color-mix(in srgb, var(--orange) 60%, var(--line)); border-radius: 5px; padding: 0 5px; vertical-align: 1px; white-space: nowrap; letter-spacing: 0; }
-.orch-seg button .om-trial { margin-left: 5px; }
-.orch-seg button.on .om-trial { color: var(--on); border-color: currentColor; }
-.sw-trial { font-size: 11px; color: var(--orange); }
-.sw-trial .om-trial { margin: 0 6px 0 0; }
 .om-wf { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 8px 10px 4px; border-top: 1px dashed var(--line); margin-top: 4px; }
 .om-wf-label { font: 700 11px var(--body); color: var(--lemon); white-space: nowrap; }
 .om-wf .opt-select { width: auto; flex: 1 1 160px; min-width: 0; font-family: var(--body); }

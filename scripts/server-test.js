@@ -4760,6 +4760,107 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     }
   }
 
+  // 14b. The same after a normal restart (POST /api/server/restart now: server/restart.js handover). The old server
+  // lives on a moment after it hands over; its running Swarm is suspended there, not stopped: its record does not say
+  // "stopped", its shared branch (git) or SAVE POINT stays, and the new server can continue it to the end. Then the
+  // server the restart made is stopped by its process id, and this test starts its own again for the checks after
+  {
+    const gitFolder = makeRepo('swarm-handover-state').dir;
+    const spFolder = path.join(tmp, 'swarm-handover-savepoint');
+    fs.mkdirSync(spFolder, { recursive: true });
+    fs.writeFileSync(path.join(spFolder, 'README.md'), '# Resume after a handover\n');
+    const fixtures = [];
+    for (const folder of [gitFolder, spFolder]) {
+      const S = await newSes('edit', { swarm: { agents: 2, models: [] } }, folder);
+      done.push(S.id);
+      const t = await swarmTurn(S.id, 'Continue only remaining work [resume-story]', { wait: false });
+      const file = () => path.join(dataDir, 'swarm', 'runs', idOf(t), 'kernel.jsonl');
+      for (let i = 0; i < 240; i++) {
+        if (idOf(t) && fs.existsSync(file())) {
+          const lines = fs.readFileSync(file(), 'utf8').trim().split('\n');
+          const dump = lines.slice(1).reverse().map((line) => JSON.parse(line)).find((row) => row.line === 'dump');
+          if (dump?.res?.locks?.some((l) => l.key === 'fs:unfinished.txt')) break;
+        }
+        await sleep(100);
+      }
+      fixtures.push({ S, folder, t, id: idOf(t) });
+    }
+    const alive = (pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const before = (await request('GET', '/api/server')).json || {};
+    const old = server;
+    const oldGone = new Promise((resolve) => old.once('exit', resolve));
+    const restarted = await request('POST', '/api/server/restart', { when: 'now' }).catch(() => ({ status: 0 }));
+    let next = null;
+    for (let i = 0; i < 360 && !next; i++) {
+      const v = await request('GET', '/api/server').catch(() => null);
+      if (v && v.status === 200 && v.json && v.json.bootId && v.json.bootId !== before.bootId) next = v.json;
+      else await sleep(250);
+    }
+    await Promise.race([oldGone, sleep(30000)]);
+    server = null;
+    try {
+      for (const { S, folder, t, id } of fixtures) {
+        const original = await lastTurn(S.id);
+        const route = `/api/sessions/${S.id}/swarm/resume`;
+        const read = async () => (await request('GET', `${route}?turn=${original.id}`)).json?.recovery;
+        const available = await read();
+        let rec = null;
+        try {
+          rec = JSON.parse(fs.readFileSync(path.join(dataDir, 'swarm', 'runs', id, 'run.json'), 'utf8'));
+        } catch {
+          rec = null;
+        }
+        const sp = folder === spFolder;
+        const sharedKept = sp
+          ? (() => {
+              try {
+                const m = JSON.parse(fs.readFileSync(path.join(dataDir, 'savepoints', id, 'meta.json'), 'utf8'));
+                return m.status === 'kept' && m.interrupted === true;
+              } catch {
+                return false;
+              }
+            })()
+          : (() => {
+              try {
+                execFileSync('git', ['rev-parse', '--verify', '-q', `refs/heads/crunch-code/swarm-${id}/shared`], { cwd: folder, stdio: ['ignore', 'pipe', 'pipe'] });
+                return true;
+              } catch {
+                return false;
+              }
+            })();
+        check(restarted.status === 200 && next && next.pid !== old.pid && original?.outcome === 'interrupted' && rec?.status === 'interrupted' && !rec.finalizing &&
+          sharedKept && available?.resumable === true && available.tasks?.done === 1,
+        `after a normal restart (handover) a running Swarm in ${sp ? 'a SAVE POINT' : 'Git'} is interrupted, not stopped: its record, its ${sp ? 'SAVE POINT' : 'shared branch'} and the continuation stay (${JSON.stringify({ restart: restarted.status, pid: next && next.pid, outcome: original?.outcome, record: rec && rec.status, finalizing: rec && rec.finalizing, kept: sharedKept, recovery: available })})`);
+        const result = await request('POST', route, { turn: original.id });
+        const resumed = { evs: [] };
+        if (result.status === 202) await sse('GET', `/api/sessions/${S.id}/stream?from=0`, undefined, (event) => resumed.evs.push(event)).done;
+        const start = of(resumed, 'swarm.start')[0];
+        const end = endOf(resumed);
+        check(result.status === 202 && start?.continuedFrom === idOf(t) && end.status === 'met' && end.tasks?.done === 2 &&
+          fs.existsSync(path.join(folder, 'first-result.txt')) && fs.existsSync(path.join(folder, 'goal-result.txt')) && !fs.existsSync(path.join(folder, 'unfinished.txt')),
+        `the Swarm cut off by a normal restart in ${sp ? 'a SAVE POINT' : 'Git'} continues to the end (${JSON.stringify({ status: result.status, end: { status: end.status, tasks: end.tasks, merge: end.merge } })})`);
+      }
+    } finally {
+      if (next && alive(next.pid)) {
+        try {
+          process.kill(next.pid);
+        } catch {
+          /* it ended by itself */
+        }
+        for (let i = 0; i < 100 && alive(next.pid); i++) await sleep(100);
+      }
+      await sleep(500);
+      await startServer({ CRUNCH_TEST_HARNESSES: 'off', CRUNCH_USAGE_AUTO: 'off' });
+    }
+  }
+
   // 15. A running Swarm stops when the kernel dies.
   {
     const S = await newSes('edit');

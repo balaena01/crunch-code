@@ -25,8 +25,8 @@ import { partyRead, partyEnd, partyProgress } from './party.js';
 
 const PERMS = ['read', 'ask', 'edit', 'full'];
 // the AIs a Swarm agent can be (server/swarm/run.js SWARM_HARNESSES, which refuses the others when it starts): Claude
-// Code, Codex, Grok Build, our own loop (an API model) and the mock. Gemini CLI and the trial ACP agents wait until the
-// Swarm leaves its trial (docs/internal/swarm-gm.md D8)
+// Code, Codex, Grok Build, our own loop (an API model) and the mock. Gemini CLI and the trial ACP agents are not
+// supported as a Swarm's AI yet (docs/internal/swarm-gm.md D8)
 const SWARM_HARNESSES = new Set(['claude-code', 'codex', 'grok']);
 // (a model of settings.resolve: provider 'harness', harness <id>; one of settings.models(): provider <id>, harness true)
 const cliOf = (m) => (m && m.provider === 'harness' ? m.harness : m && m.harness === true ? m.provider : null);
@@ -50,17 +50,17 @@ const TITLE_NEEDED = {
 };
 const id = { type: 'string', description: 'The session id (from sessions_list), or its number written as "#3".' };
 // a PARTY (docs/guide/party.md): the session's PARTY lever, set as the PARTY menu sets it. draft = PARTY Ⅱ, auto = Ⅰ,
-// manual = Ⅲ, swarm = 🐝 SWARM (a trial version), off = a normal turn
+// manual = Ⅲ, swarm = 🐝 SWARM, off = a normal turn
 const PARTY_MODES = {
   draft: { kind: 'raid', authority: 2, label: 'PARTY DRAFT' },
   auto: { kind: 'raid', authority: 1, label: 'PARTY AUTO' },
   manual: { kind: 'raid', authority: 3, label: 'PARTY MANUAL' },
-  swarm: { kind: 'swarm', label: 'SWARM (trial version)' },
+  swarm: { kind: 'swarm', label: 'SWARM' },
 };
 const party = {
   type: 'object',
   description:
-    "Run it as a PARTY: several AIs share the work in one turn of that session. mode: draft (the one to pick: the session's AI plans the tasks, then PARTY SELECT waits for the user to check the team before it starts), auto (the plan and the team start at once, with no check: several models run at the same time and use their plans; the user is asked first, every time), manual (PARTY SELECT starts empty: the user picks the tasks and the models), swarm (a trial version: the AIs share the work with no plan; the user is asked first, every time), off (a normal turn again). workflow: an id from workflows_list (draft or auto): the workflow's saved phases and tasks are the plan, instead of the AI's. It sets the session's PARTY lever, as the user does in the PARTY menu. While the lever is on, every task sent to that session must say its form with party (a task without party is refused, naming the lever); mode off makes it a normal turn again.",
+    "Run it as a PARTY: several AIs share the work in one turn of that session. mode: draft (the one to pick: the session's AI plans the tasks, then PARTY SELECT waits for the user to check the team before it starts), auto (the plan and the team start at once, with no check: several models run at the same time and use their plans; the user is asked first, every time), manual (PARTY SELECT starts empty: the user picks the tasks and the models), swarm (the AIs share the work with no plan; the user is asked first, every time), off (a normal turn again). workflow: an id from workflows_list (draft or auto): the workflow's saved phases and tasks are the plan, instead of the AI's. It sets the session's PARTY lever, as the user does in the PARTY menu. While the lever is on, every task sent to that session must say its form with party (a task without party is refused, naming the lever); mode off makes it a normal turn again.",
   properties: {
     mode: { type: 'string', enum: ['draft', 'auto', 'manual', 'swarm', 'off'] },
     workflow: { type: 'string', description: 'A workflow id from workflows_list for the session\'s folder (draft or auto only).' },
@@ -419,7 +419,7 @@ export function handlers(deps) {
         const m = settings.resolve(ref || sessionRef);
         const who = `AI ${'ABCDE'[i]}`;
         if (!m) return { err: `${who}: no model "${short(ref || sessionRef, 80)}". Read models_list.` };
-        if (!swarmable(m)) return { err: `${who}: ${m.providerLabel ? `${m.providerLabel} · ` : ''}${m.label} cannot be a Swarm's AI yet (Gemini CLI and the trial ACP agents wait until the Swarm leaves its trial). Pick Claude Code, Codex, Grok Build, an API model or the mock (models_list: swarm true).` };
+        if (!swarmable(m)) return { err: `${who}: ${m.providerLabel ? `${m.providerLabel} · ` : ''}${m.label} cannot be a Swarm's AI yet (Gemini CLI and the trial ACP agents are not supported in a Swarm yet). Pick Claude Code, Codex, Grok Build, an API model or the mock (models_list: swarm true).` };
         if (!m.ready) return { err: `${who}: ${m.label} is not ready.` };
         models.push(ref);
       }
@@ -455,7 +455,7 @@ export function handlers(deps) {
   const partyLine = (lever, workspace, forUser = false) => {
     if (!lever) return '';
     const w = lever.workflow ? workflowsIn(workspace).find((x) => x.id === lever.workflow) : null;
-    const label = `${forUser && lever.mode === 'swarm' ? `SWARM (${say('gmAsk.trial')})` : PARTY_MODES[lever.mode].label}${lever.mode === 'swarm' && lever.agents ? ` ×${lever.agents}` : ''}`;
+    const label = `${PARTY_MODES[lever.mode].label}${lever.mode === 'swarm' && lever.agents ? ` ×${lever.agents}` : ''}`;
     const tasks = w ? (forUser ? say('gmAsk.tasks', { n: wfBrief(w).tasks }) : `${wfBrief(w).tasks} tasks`) : '';
     return `${label}${lever.workflow ? ` · workflow ${lever.workflow}${tasks ? ` (${tasks})` : ''}` : ''}`;
   };
@@ -463,7 +463,7 @@ export function handlers(deps) {
     draft: 'PARTY SELECT waits for the user to check the team; the RAID starts after that. You never answer it (you get a notice when it waits): tell the user it waits for them.',
     auto: 'The plan and the team start at once, with no check.',
     manual: 'PARTY SELECT waits for the user, who picks the tasks and the models. You never answer it: tell the user it waits for them.',
-    swarm: 'SWARM is a trial version: how it works, its screens and its settings may change. Say so to the user.',
+    swarm: 'The AIs start at once, with no plan: A posts the tasks first, then the others take them. You get a notice when it ends.',
   };
 
   return {
