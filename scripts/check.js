@@ -1,12 +1,15 @@
-// Syntax-checks every JS file (server + browser modules, including subfolders) with node --check.
-import { execFileSync } from 'node:child_process';
+// Syntax-checks every JS file (server + browser modules, including subfolders) with node --check,
+// using a bounded parallel pool so large repositories stay fast without changing the output order.
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const roots = ['server', 'web/js', 'scripts'];
 const SKIP = new Set(['node_modules', 'fixtures']);
 let failed = 0;
 
+const files = [];
 function walk(dir) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
@@ -15,17 +18,37 @@ function walk(dir) {
       continue;
     }
     if (!/\.(m?js)$/.test(e.name)) continue;
-    try {
-      execFileSync(process.execPath, ['--check', p], { stdio: 'pipe' });
-      console.log(`ok   ${p}`);
-    } catch (err) {
-      failed++;
-      console.log(`FAIL ${p}\n${err.stderr}`);
-    }
+    files.push(p);
   }
 }
 
 for (const r of roots) walk(r);
+
+const checkOne = (p) => new Promise((resolve) => {
+  execFile(process.execPath, ['--check', p], { windowsHide: true }, (err, _stdout, stderr) => {
+    resolve(err ? { p, ok: false, stderr: stderr || err.message } : { p, ok: true, stderr: '' });
+  });
+});
+
+const cpuCount = typeof os.availableParallelism === 'function' ? os.availableParallelism() : (os.cpus().length || 4);
+const rawJobs = Number(process.env.CHECK_JOBS);
+const jobs = Math.max(1, Math.min(files.length || 1, Number.isFinite(rawJobs) && rawJobs > 0 ? Math.floor(rawJobs) : Math.min(cpuCount, 8)));
+const results = new Array(files.length);
+let next = 0;
+await Promise.all(Array.from({ length: jobs }, async () => {
+  while (next < files.length) {
+    const idx = next++;
+    results[idx] = await checkOne(files[idx]);
+  }
+}));
+for (const r of results) {
+  if (r.ok) {
+    console.log(`ok   ${r.p}`);
+  } else {
+    failed++;
+    console.log(`FAIL ${r.p}\n${r.stderr}`);
+  }
+}
 
 // CSS: a custom property defined from itself (--gold: var(--gold)) is invalid, and everything inside that
 // rule which uses it silently loses its colour or border

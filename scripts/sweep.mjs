@@ -27,12 +27,14 @@
 // Without Chrome / Edge / Chromium installed it says so and passes (set CHROME_PATH to point at one).
 //   SWEEP_ONLY=guild,options npm run sweep     only the screens whose name contains one of these words
 //   SWEEP_CSS="..." npm run sweep             add CSS first (to check that the sweep catches a broken layout)
-//   SWEEP_LANG=en npm run sweep               the screen language (en / ja; else the browser's own: English on
-//                                             CI, Japanese on a Japanese Windows). English words do not break
+//   SWEEP_LANG=en npm run sweep               the screen language (ja / en / both / ja,en / default; unset runs
+//                                             both ja and en in one server + browser). English words do not break
 //                                             anywhere, so they are the first to be pressed into a column
+//   SWEEP_CONCURRENCY=6 npm run sweep         number of parallel browser tabs (default 6; 1 for serial)
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -43,7 +45,19 @@ import { passFor, passHeaders, changes } from './lib/page-pass.mjs';
 import { encodePNG, blank } from '../server/characters/png.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 4300 + Math.floor(Math.random() * 300);
+async function pickFreePort(from = 4300, span = 300) {
+  const start = from + Math.floor(Math.random() * span);
+  for (let i = 0; i < span; i++) {
+    const p = from + ((start - from + i) % span);
+    const ok = await new Promise((resolve) => {
+      const s = net.createServer().once('error', () => resolve(false)).once('listening', () => s.close(() => resolve(true)));
+      s.listen(p, '127.0.0.1');
+    });
+    if (ok) return p;
+  }
+  throw new Error(`no free port in ${from}..${from + span - 1}`);
+}
+const PORT = await pickFreePort(4300, 300);
 const BASE = `http://127.0.0.1:${PORT}`;
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 const FOLD_UA = 'Mozilla/5.0 (Linux; Android 14; SM-F946B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -53,14 +67,22 @@ const FOLDS = [
   { width: 890, height: 626 },
 ];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const LANG = ['en', 'ja'].includes(process.env.SWEEP_LANG) ? process.env.SWEEP_LANG : null;
+function parseLangs(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || s === 'both') return ['ja', 'en'];
+  if (s === 'default') return [null];
+  const list = s.split(',').map((x) => x.trim()).filter((x) => x === 'en' || x === 'ja');
+  return list.length ? [...new Set(list)] : [null];
+}
+const LANGS = parseLangs(process.env.SWEEP_LANG);
+const CONCURRENCY = Math.max(1, Math.min(12, Number(process.env.SWEEP_CONCURRENCY) || 6));
 
 const browser = await launchBrowser();
 if (!browser) {
   console.log('skip sweep: no Chrome / Edge / Chromium found (set CHROME_PATH)');
   process.exit(0);
 }
-console.log(`browser: ${browser.kind} · pid ${browser.pid}${LANG ? ` · screen language: ${LANG}` : ''}`);
+console.log(`browser: ${browser.kind} · pid ${browser.pid} · screen language: ${LANGS.map((l) => l || 'default').join(', ')} · tabs: ${CONCURRENCY}`);
 
 // ── a throwaway world ──
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-sweep-'));
@@ -166,13 +188,13 @@ try {
     await sleep(250);
   }
 
-  // a page in the chosen language: the app reads its language from this key (web/js/i18n.js) before it draws
-  const pageAt = async (opts) => {
-    const p = await browser.page({ ...opts, logs: true });
-    if (LANG) await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('adhd-herness:lang', ${JSON.stringify(LANG)}); } catch {}` });
+  // a page in the chosen language (and its own BrowserContext when running multiple languages in parallel):
+  // the app reads its language from this key (web/js/i18n.js) before it draws
+  const pageAt = async (opts, { lang = null, contextId = undefined } = {}) => {
+    const p = await browser.page({ ...opts, logs: true, contextId });
+    if (lang) await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('adhd-herness:lang', ${JSON.stringify(lang)}); } catch {}` });
     return p;
   };
-  const page = await pageAt({ width: 390, height: 844, mobile: true, userAgent: IPHONE });
   // the screen check, run in the page: cheap tests first, styles only for candidates
   const probe = `(() => {
     const W = innerWidth, H = innerHeight;
@@ -260,7 +282,7 @@ try {
     }
     return res;
   })()`;
-  const READY = { newsession: '#newsession:not([hidden]) .ns-ws-row', switcher: '#switcher:not([hidden]) .sw-row', studio: '#studio .st-block', party: '.ps-card .hero', folderbrowser: '.fb-list > *', workerlog: '#worker-log:not([hidden])', shop: '#shop:not([hidden])', records: '#records:not([hidden])', 'records=dex': '#records:not([hidden]) #rec-dex > *', grimoire: '#grimoire:not([hidden])', modelmenu: '#model-menu:not([hidden])', permmenu: '#perm-menu:not([hidden])', equipmenu: '#equip-menu:not([hidden])', 'SHIP IT': '.cz-panel[data-game="slot"]:not([hidden]) .sl-board .sl-cell[data-sym]' };
+  const READY = { 'LOG (a finished turn)': '#transcript > *', newsession: '#newsession:not([hidden]) .ns-ws-row', switcher: '#switcher:not([hidden]) .sw-row', studio: '#studio .st-block', party: '.ps-card .hero', folderbrowser: '.fb-list > *', workerlog: '#worker-log:not([hidden])', shop: '#shop:not([hidden])', records: '#records:not([hidden])', 'records=dex': '#records:not([hidden]) #rec-dex > *', grimoire: '#grimoire:not([hidden])', modelmenu: '#model-menu:not([hidden])', permmenu: '#perm-menu:not([hidden])', equipmenu: '#equip-menu:not([hidden])', orchmenu: '#orch-menu:not([hidden])', 'SHIP IT': '.cz-panel[data-game="slot"]:not([hidden]) .sl-board .sl-cell[data-sym]' };
   const ready = (label) => READY[label] || (label.startsWith('GUILD') ? '#guild:not([hidden]) .gd-body > :not(.gd-loading)' : label.startsWith('OPTIONS') ? '.opt-body > *' : label.startsWith('BOSS') ? '#encounter:not([hidden]) .enc-actions' : label.startsWith('warning') ? '.hz-card' : null);
   const screens = [
     ['LOG (a finished turn)', `#${chat.id}`],
@@ -279,68 +301,83 @@ try {
   let checked = 0;
   let errorScreens = 0;
   const only = String(process.env.SWEEP_ONLY || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean);
+  const matchOnly = (label) => !only.length || only.some((w) => label.toLowerCase().includes(w));
   // PAGE ERROR (the header): what the page threw, and the console / browser error lines that are JS errors
   // (a module file that answers 404 shows only as the browser's network line "Failed to load resource … (…/x.js)":
   // a moved file with a wrong name or a file left out of the commit)
   const JS_ERROR = /\b(ReferenceError|TypeError|SyntaxError|RangeError|EvalError|URIError)\b|is not defined|is not a function|Cannot read propert|does not provide an export|Failed to load module script|Failed to fetch dynamically imported module|Importing a module script failed|^log network: Failed to load resource\b.*\([^)]*\.m?js(\?[^)]*)?\)$/i;
   const markOf = (page) => ({ e: page.errors.length, c: page.consoleErrors.length });
-  const pageErrors = (page, mark, where) => {
+  const pageErrors = (page, mark, where, out) => {
     const found = [...page.errors.slice(mark.e), ...page.consoleErrors.slice(mark.c).filter((s) => JS_ERROR.test(s))];
     if (!found.length) return;
     bad++;
     errorScreens++;
-    console.log(`✗    ${where}: PAGE ERROR${found.length > 1 ? ` ×${found.length}` : ''}\n       ${found.slice(0, 4).join('\n       ')}`);
+    out.push(`✗    ${where}: PAGE ERROR${found.length > 1 ? ` ×${found.length}` : ''}\n       ${found.slice(0, 4).join('\n       ')}`);
   };
-  // one size: phone (the pages MENU / LOG / STATUS) or a foldable (the computer layout and foldProbe)
-  async function sweepAt(page, list, { phone, size }) {
+  const waitUntil = async (fn, { timeout = 6000, step = 40 } = {}) => {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+      if (await fn().catch(() => false)) return true;
+      if (Date.now() >= deadline) return false;
+      await sleep(step);
+    }
+  };
+  const waitFrames = (page) =>
+    page.eval('(async () => { try { await document.fonts.ready; } catch {} await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); })()').catch(() => {});
+  const activeNet = (page) => page.pending().filter((u) => !/\/api\/events(\?|$)|\/stream(\?|$)/.test(u));
+  // one size (or shard of a size): phone (the pages MENU / LOG / STATUS) or a foldable (the computer layout and foldProbe)
+  async function sweepAt(page, list, { phone, size, out }) {
     const start = markOf(page);
     for (const [label, q] of list) {
-      if (only.length && !only.some((w) => label.toLowerCase().includes(w))) continue;
+      if (!matchOnly(label)) continue;
       const mark = markOf(page);
       try {
-        await sweepScreen(page, label, q, { phone, size });
+        await sweepScreen(page, label, q, { phone, size, out });
       } finally {
-        pageErrors(page, mark, `${size}${label}`);
+        pageErrors(page, mark, `${size}${label}`, out);
       }
     }
     const other = page.consoleErrors.slice(start.c).filter((s) => !JS_ERROR.test(s));
-    if (other.length) console.log(`  console errors that do not fail${size ? ` (${size.trim()})` : ''}: ${other.length} · ${other.slice(0, 3).join(' | ')}`);
+    if (other.length) out.push(`  console errors that do not fail${size ? ` (${size.trim()})` : ''}: ${other.length} · ${other.slice(0, 3).join(' | ')}`);
   }
-  // one screen (the block is the loop body it was before, unchanged)
-  async function sweepScreen(page, label, q, { phone, size }) {
+  async function sweepScreen(page, label, q, { phone, size, out }) {
     {
       checked++;
       await page.go(`${BASE}/?sweep=${n++}${q.startsWith('?') ? `&${q.slice(1)}` : q}`);
       // the page settles: the layout is on, async lists arrived, the screen opened
-      for (let i = 0; i < 40; i++) {
-        await sleep(150);
-        if (await page.eval(`document.readyState === 'complete' && ${phone ? '' : '!'}document.documentElement.classList.contains('is-mobile') && !!document.getElementById('btn-send')`).catch(() => false)) break;
-      }
+      await waitUntil(
+        () => page.eval(`document.readyState === 'complete' && ${phone ? '' : '!'}document.documentElement.classList.contains('is-mobile') && !!document.getElementById('btn-send')`),
+        { timeout: 6000, step: 35 },
+      );
       const sel = ready(label);
-      let opened = !sel;
-      for (let i = 0; sel && i < 75; i++) {
-        if (await page.eval(`!!document.querySelector(${JSON.stringify(sel)}) && !document.querySelector('.gd-loading, .ns-loading')`).catch(() => false)) {
-          opened = true;
-          break;
-        }
-        await sleep(200);
-      }
+      const opened = !sel || (await waitUntil(
+        () => page.eval(`!!document.querySelector(${JSON.stringify(sel)}) && !document.querySelector('.gd-loading, .ns-loading')`),
+        { timeout: 15000, step: 40 },
+      ));
       if (!opened) {
         // a screen that never opened was not checked: that is a failure, not a pass
         bad++;
         const seen = await page.eval(`(() => { const g = document.getElementById('guild'); const slow = performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/')).map((e) => e.name.replace(location.origin, '') + ' ' + Math.round(e.duration) + 'ms').join(' | '); return (g ? 'guild ' + (g.hidden ? 'hidden' : 'open') : 'no guild') + ' · api: ' + slow; })()`).catch((e) => e.message);
-        console.log(`✗    ${size}${label}: never opened (${sel}) · ${seen} · still waiting for: ${page.pending().map((u) => u.replace(BASE, '')).join(' | ')}`);
+        out.push(`✗    ${size}${label}: never opened (${sel}) · ${seen} · still waiting for: ${page.pending().map((u) => u.replace(BASE, '')).join(' | ')}`);
         return;
       }
-      await sleep(1600);
-      if (process.env.SWEEP_CSS) await page.eval(`(() => { const st = document.createElement('style'); st.textContent = ${JSON.stringify(process.env.SWEEP_CSS)}; document.head.appendChild(st); })()`);
-      await sleep(process.env.SWEEP_CSS ? 300 : 0);
+      // condition-based settle: non-SSE fetches finished, fonts + 2 frames painted, plus a short margin for CSS/WebGL/BOSS
+      await waitUntil(async () => activeNet(page).length === 0, { timeout: 3000, step: 35 });
+      await waitFrames(page);
+      const settleMs = !sel || label.startsWith('BOSS') || label.startsWith('warning') ? 250 : 150;
+      await sleep(settleMs);
+      if (process.env.SWEEP_CSS) {
+        await page.eval(`(() => { const st = document.createElement('style'); st.textContent = ${JSON.stringify(process.env.SWEEP_CSS)}; document.head.appendChild(st); })()`);
+        await waitFrames(page);
+        await sleep(100);
+      }
       if (label.startsWith('studio')) await page.eval(`document.querySelectorAll('#studio .st-block').forEach((d) => (d.open = true))`).catch(() => {});
       for (const pane of phone && label.startsWith('LOG (a finished') ? [1, 0, 2] : phone && label === 'SHIP IT' ? [2] : [null]) {
         if (pane != null) {
           // the page, at once (web/js/mobile.js moves the pages with transforms: the pager does not scroll)
           await page.eval(`document.getElementById('m-pager').goPage(${pane})`);
-          await sleep(400);
+          await waitFrames(page);
+          await sleep(100);
         }
         const where = `${size}${pane == null ? label : `${label} · ${['MENU', 'LOG', 'STATUS'][pane]}`}`;
         let r;
@@ -352,7 +389,7 @@ try {
           r = await page.eval(probe);
           if (!phone) f = await page.eval(foldProbe);
         } catch (err) {
-          console.log(`?    ${where}: could not check (${err.message.slice(0, 80)})`);
+          out.push(`?    ${where}: could not check (${err.message.slice(0, 80)})`);
           continue;
         }
         const problems = [
@@ -367,8 +404,8 @@ try {
         ];
         if (problems.length) {
           bad++;
-          console.log(`✗    ${where}\n       ${problems.slice(0, 8).join('\n       ')}`);
-        } else console.log(`ok   ${where}${f && f.size ? ` · arena ${f.size}` : ''}`);
+          out.push(`✗    ${where}\n       ${problems.slice(0, 8).join('\n       ')}`);
+        } else out.push(`ok   ${where}${f && f.size ? ` · arena ${f.size}` : ''}`);
       }
     }
   }
@@ -425,23 +462,66 @@ try {
     assert.deepEqual((await items()).map((x) => x.id), [todoItems[1].id], 'Remove only deletes the confirmed item');
     console.log('ok   GameMaster TODO · working controls, Cancel, keyboard, stale confirmation, Remove');
   }
-  // a page that is done goes to about:blank (the app stops drawing there); Browser.close at the end closes the tabs
-  await sweepAt(page, screens, { phone: true, size: '' });
-  if (!only.length || only.some((w) => 'gamemaster todo'.includes(w))) {
-    const mark = markOf(page);
-    await checkTodo(page);
-    pageErrors(page, mark, 'GameMaster TODO');
+  // Build read-only sweep tasks across all requested languages and viewport sizes.
+  // Each worker gets its own BrowserContext so localStorage['adhd-herness:lang'] and Chrome's
+  // 6-connection HTTP/1.1 pool (with persistent /api/events SSE) stay completely isolated per tab.
+  const tasks = [];
+  const phoneScreens = screens.filter(([label]) => matchOnly(label));
+  const foldList = foldScreens.filter(([label]) => matchOnly(label));
+  const half = Math.ceil(phoneScreens.length / 2);
+  for (const lang of LANGS) {
+    const tag = LANGS.length > 1 ? `[${lang || 'default'}] ` : '';
+    const phoneShards = CONCURRENCY > 1 && phoneScreens.length > 12
+      ? [phoneScreens.slice(0, half), phoneScreens.slice(half)]
+      : [phoneScreens];
+    for (const shard of phoneShards) {
+      if (!shard.length) continue;
+      tasks.push({ lang, opts: { width: 390, height: 844, mobile: true, userAgent: IPHONE }, list: shard, phone: true, size: tag, out: [] });
+    }
+    for (const fold of FOLDS) {
+      if (!foldList.length) continue;
+      tasks.push({ lang, opts: { ...fold, mobile: true, userAgent: FOLD_UA }, list: foldList, phone: false, size: `${tag}${fold.width}×${fold.height} `, out: [] });
+    }
   }
-  await page.go('about:blank');
-  page.close();
-  for (const fold of FOLDS) {
-    const fp = await pageAt({ ...fold, mobile: true, userAgent: FOLD_UA });
-    await sweepAt(fp, foldScreens, { phone: false, size: `${fold.width}×${fold.height} ` });
-    await fp.go('about:blank');
-    fp.close();
+  let nextTask = 0;
+  const runWorker = async () => {
+    while (nextTask < tasks.length) {
+      const task = tasks[nextTask++];
+      const ctx = await browser.createContext();
+      const p = await pageAt(task.opts, { lang: task.lang, contextId: ctx.id });
+      try {
+        await sweepAt(p, task.list, { phone: task.phone, size: task.size, out: task.out });
+      } finally {
+        await p.go('about:blank').catch(() => {});
+        p.close();
+        await ctx.dispose();
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(1, tasks.length)) }, runWorker));
+  for (const task of tasks) {
+    for (const line of task.out) console.log(line);
+  }
+  // GameMaster TODO mutates gm-todo.json, so run it sequentially once after the read-only sweeps finish.
+  if (!only.length || only.some((w) => 'gamemaster todo'.includes(w))) {
+    const firstLang = LANGS[0];
+    const todoCtx = await browser.createContext();
+    const todoPage = await pageAt({ width: 390, height: 844, mobile: true, userAgent: IPHONE }, { lang: firstLang, contextId: todoCtx.id });
+    const todoOut = [];
+    try {
+      const mark = markOf(todoPage);
+      await checkTodo(todoPage);
+      pageErrors(todoPage, mark, 'GameMaster TODO', todoOut);
+    } finally {
+      for (const line of todoOut) console.log(line);
+      await todoPage.go('about:blank').catch(() => {});
+      todoPage.close();
+      await todoCtx.dispose();
+    }
   }
   const sizes = `a phone (390px) and open foldables (${FOLDS.map((f) => `${f.width}×${f.height}`).join(', ')})`;
-  console.log(bad ? `\n✗ sweep: ${bad} screen(s) that do not fit ${sizes}${errorScreens ? ` (${errorScreens} of them with a PAGE ERROR)` : ''}` : `\n✓ sweep: ${checked} screens fit ${sizes}, with no page error`);
+  const langNote = LANGS.length > 1 ? ` (${LANGS.join(' + ')})` : '';
+  console.log(bad ? `\n✗ sweep: ${bad} screen(s) that do not fit ${sizes}${langNote}${errorScreens ? ` (${errorScreens} of them with a PAGE ERROR)` : ''}` : `\n✓ sweep: ${checked} screens fit ${sizes}${langNote}, with no page error`);
   finish(bad ? 1 : 0);
 } catch (err) {
   console.error(err);

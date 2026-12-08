@@ -1,0 +1,92 @@
+# Dedicated Rust shell (shell/) and desktop shell (desktop/) CI workflow (sister to kernel.yml).
+# Runs on Linux and Windows when shell/, desktop/, server/sh/, guard/storage/outcome/character callers, or the
+# Rust-backed test scripts change (and by hand: workflow_dispatch).
+# macOS release builds run in sh-release.yml on sh-v* tags.
+name: sh
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'shell/**'
+      - 'desktop/**'
+      - 'server/sh/**'
+      - 'server/approvals.js'
+      - 'server/outcome.js'
+      - 'server/storage.js'
+      - 'server/characters/**'
+      - 'scripts/sh-test.mjs'
+      - 'scripts/lib/sh-*.mjs'
+      - 'scripts/*rust-test.mjs'
+      - 'scripts/desktop-test.mjs'
+      - '.github/workflows/sh.yml'
+  pull_request:
+    paths:
+      - 'shell/**'
+      - 'desktop/**'
+      - 'server/sh/**'
+      - 'server/approvals.js'
+      - 'server/outcome.js'
+      - 'server/storage.js'
+      - 'server/characters/**'
+      - 'scripts/sh-test.mjs'
+      - 'scripts/lib/sh-*.mjs'
+      - 'scripts/*rust-test.mjs'
+      - 'scripts/desktop-test.mjs'
+      - '.github/workflows/sh.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  sh:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: git config --global user.name ci && git config --global user.email ci@example.invalid
+      - name: Clippy (shell)
+        working-directory: shell
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Cargo test (shell)
+        working-directory: shell
+        run: cargo test --locked --workspace
+      - name: Build release binary (shell)
+        working-directory: shell
+        run: cargo build --release --locked
+      - name: Verify pinned release (if any)
+        run: node scripts/sh-release.mjs verify
+      - name: crunch-sh integration checks
+        run: node scripts/sh-test.mjs
+        env:
+          CRUNCH_SH_REQUIRE: '1'
+      - name: crunch-guard parity checks
+        run: node scripts/guard-rust-test.mjs
+        env:
+          CRUNCH_SH_REQUIRE: '1'
+      - name: crunch-fs and crunch-img parity checks
+        run: node scripts/fs-img-rust-test.mjs
+        env:
+          CRUNCH_SH_REQUIRE: '1'
+      - name: Desktop supervisor and crunch-proc checks
+        run: node scripts/desktop-test.mjs
+      # desktop/ uses Tauri v2 (WebView2 on Windows, GTK/WebKitGTK system libs on Linux); run its Rust checks on Windows
+      - name: Clippy (desktop, Windows)
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Cargo test (desktop, Windows)
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        run: cargo test --locked

@@ -590,7 +590,7 @@ export async function sessionStoreServerChecks({ check: report, root }) {
     const b = makeSession('b2b2b2b2b2b2', { turns: 2, running: true });
     const w1 = newWorld([a, b]);
     // (CRUNCH_TEST_HOOKS=1: a stored turn's row throws when its events are read, so a read that was missed answers 500)
-    const HOOKS = { CRUNCH_TEST_HOOKS: '1' };
+    const HOOKS = { CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_HARNESSES: 'off' };
     let srv = await startServer({ root, world: w1.world, port: PORT, keep, env: HOOKS });
     const listed = ((await get('/api/sessions')) || {}).sessions || [];
     const headA = JSON.parse(fs.readFileSync(path.join(w1.dir, `${a.id}.json`), 'utf8'));
@@ -656,7 +656,7 @@ export async function sessionStoreServerChecks({ check: report, root }) {
     // ── a drive without room: the old form stays, and still keeps a turn ──
     const c = makeSession('c3c3c3c3c3c3', { turns: 1 });
     const w2 = newWorld([c]);
-    srv = await startServer({ root, world: w2.world, port: PORT, keep, env: { CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_STORE_FREE: '1000' } });
+    srv = await startServer({ root, world: w2.world, port: PORT, keep, env: { CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_STORE_FREE: '1000', CRUNCH_TEST_HARNESSES: 'off' } });
     await turn(c.id, QUICK);
     await until(async () => (await turnsOf(c.id)).length === 2 && !(await runningOf(c.id)));
     const file = JSON.parse(fs.readFileSync(path.join(w2.dir, `${c.id}.json`), 'utf8'));
@@ -707,13 +707,14 @@ export async function sessionStoreRollbackChecks({ check: report, root, oldRoot 
       return false;
     };
     // the new server: moved, and one turn in the new form
-    let srv = await startServer({ root, world, port: PORT, keep });
+    const NO_HARNESS = { CRUNCH_TEST_HARNESSES: 'off' };
+    let srv = await startServer({ root, world, port: PORT, keep, env: NO_HARNESS });
     await request(PORT, 'POST', `/api/sessions/${a.id}/turn`, { content: QUICK, display: { text: QUICK } });
     await idle(4);
     await keep.stopAndWait(srv.pid);
     const moved = JSON.parse(fs.readFileSync(path.join(dir, `${a.id}.json`), 'utf8'));
     // the older server on the same data: it sees the session (its old turns as rows with no events) and its scratch stays
-    srv = await startServer({ root: oldRoot, world, port: PORT, keep });
+    srv = await startServer({ root: oldRoot, world, port: PORT, keep, env: NO_HARNESS });
     const seen = ((await request(PORT, 'GET', '/api/sessions')) || {}).sessions || [];
     const oldTurns = await turnsOf();
     await request(PORT, 'POST', `/api/sessions/${a.id}/turn`, { content: `${QUICK} in the older version`, display: { text: 'asked in the older version' } });
@@ -722,7 +723,7 @@ export async function sessionStoreRollbackChecks({ check: report, root, oldRoot 
     const written = JSON.parse(fs.readFileSync(path.join(dir, `${a.id}.json`), 'utf8'));
     check(moved.store === 2 && seen.some((x) => x.id === a.id) && oldTurns.length === 4 && fs.existsSync(scratchFile) && written.turns.length === 5 && Array.isArray(written.turns[4].events) && written.turns[4].events.length > 0, `the older version reads the moved session (${oldTurns.length} turns, rows with no events), keeps its scratch folder and saves its own turn into the head (${written.turns.length} turns there)`);
     // the new server again: the older version's turn and messages are taken in, the head is form 2 again
-    srv = await startServer({ root, world, port: PORT, keep });
+    srv = await startServer({ root, world, port: PORT, keep, env: NO_HARNESS });
     const back = await turnsOf();
     const disk = F.readSession(dir, a.id);
     const head = JSON.parse(fs.readFileSync(path.join(dir, `${a.id}.json`), 'utf8'));

@@ -36,26 +36,42 @@ const repo = path.resolve(opt('--repo') || '.');
 const wfPath = path.join(repo, opt('--workflow') || '.github/workflows/test.yml');
 const only = opt('--only') ? new Set(opt('--only').split(',').map(Number)) : null;
 
-// Minimal reader for the steps of a GitHub workflow: "- run: cmd", "- name: x" + "run: cmd", "run: |" blocks.
+// Minimal reader for the steps of a GitHub workflow: "- run: cmd", "- name: x" + "run: cmd", "run: |" blocks,
+// step-level "working-directory:", "if:", and "env:" key/value pairs.
 function readSteps(text) {
   const lines = text.split(/\r?\n/);
   const steps = [];
   let cur = null;
+  let inEnv = false;
+  let envIndent = -1;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const item = /^(\s*)-\s+(.*)$/.exec(line);
     const body = item ? item[2] : line.trim();
-    if (item) { cur = { name: '', run: '', uses: '' }; steps.push(cur); }
+    const indent = /^\s*/.exec(line)[0].length;
+    if (item) { cur = { name: '', run: '', uses: '', cwd: '', cond: '', env: {} }; steps.push(cur); inEnv = false; envIndent = -1; }
     if (!cur) continue;
+    if (inEnv) {
+      if (line.trim() === '') continue;
+      if (indent > envIndent) {
+        const kv = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/.exec(body);
+        if (kv && !/\$\{\{/.test(kv[2])) cur.env[kv[1]] = kv[2].trim().replace(/^['"]|['"]$/g, '');
+        continue;
+      }
+      inEnv = false;
+    }
     let m;
     if ((m = /^name:\s*(.*)$/.exec(body))) cur.name = m[1].replace(/^['"]|['"]$/g, '');
     else if ((m = /^uses:\s*(.*)$/.exec(body))) cur.uses = m[1];
+    else if ((m = /^working-directory:\s*(.*)$/.exec(body))) cur.cwd = m[1].trim().replace(/^['"]|['"]$/g, '');
+    else if ((m = /^if:\s*(.*)$/.exec(body))) cur.cond = m[1].trim().replace(/^(['"])(.*)\1$/, '$2');
+    else if (/^env:\s*$/.test(body)) { inEnv = true; envIndent = indent; }
     else if ((m = /^run:\s*(.*)$/.exec(body))) {
       if (/^[|>]-?$/.test(m[1])) {
-        const indent = /^\s*/.exec(lines[i + 1] || '')[0].length;
+        const blockIndent = /^\s*/.exec(lines[i + 1] || '')[0].length;
         const block = [];
-        while (i + 1 < lines.length && (lines[i + 1].trim() === '' || /^\s*/.exec(lines[i + 1])[0].length >= indent)) {
-          block.push(lines[++i].slice(indent));
+        while (i + 1 < lines.length && (lines[i + 1].trim() === '' || /^\s*/.exec(lines[i + 1])[0].length >= blockIndent)) {
+          block.push(lines[++i].slice(blockIndent));
         }
         cur.run = block.join('\n').trim();
       } else cur.run = m[1];
@@ -72,19 +88,27 @@ if (argv.includes('--split')) {
   const pkg = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'));
   const parts = String(pkg.scripts?.test || '').split('&&').map((s) => s.trim()).filter(Boolean);
   steps = steps.flatMap((s) => (s.run.trim() === 'npm test' && parts.length
-    ? parts.map((p) => ({ name: `npm test: ${p}`, run: p })) : [s]));
+    ? parts.map((p) => ({ name: `npm test: ${p}`, run: p, env: { ...(s.env || {}) } })) : [s]));
 }
 
+const runnerOs = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux';
 steps.forEach((s, i) => {
   s.n = i + 1;
+  const osMatch = /^runner\.os\s*==\s*['"](Windows|Linux|macOS)['"]$/.exec(s.cond || '');
   if (/git\s+config\s+--global/.test(s.run)) s.skip = 'changes your global git config';
   else if (/kernel-release\.mjs\s+place/.test(s.run) && !argv.includes('--with-place')) s.skip = 'writes kernel/.lake (use --with-place)';
+  else if (/sh-release\.mjs\s+place/.test(s.run) && !argv.includes('--with-place')) s.skip = 'fetches crunch-sh release (use --with-place or sh-prep)';
+  else if (osMatch && osMatch[1] !== runnerOs) s.skip = `only on ${osMatch[1]}`;
   else if (only && !only.has(s.n)) s.skip = 'not in --only';
 });
 
 if (argv.includes('--list')) {
   console.log(`workflow: ${path.relative(repo, wfPath)}`);
-  for (const s of steps) console.log(`${String(s.n).padStart(2)}. ${s.skip ? 'SKIP' : 'RUN '} ${s.run.replace(/\n/g, ' ; ')}${s.skip ? `   (${s.skip})` : ''}`);
+  for (const s of steps) {
+    const cwdNote = s.cwd ? ` (in ${s.cwd})` : '';
+    const envNote = s.env && Object.keys(s.env).length ? ` [${Object.entries(s.env).map(([k, v]) => `${k}=${v}`).join(' ')}]` : '';
+    console.log(`${String(s.n).padStart(2)}. ${s.skip ? 'SKIP' : 'RUN '} ${s.run.replace(/\n/g, ' ; ')}${cwdNote}${envNote}${s.skip ? `   (${s.skip})` : ''}`);
+  }
   process.exit(0);
 }
 
@@ -131,7 +155,15 @@ const runOne = (s, logFile) => new Promise((resolve) => {
   const cmdStr = process.platform === 'win32'
     ? s.run.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join(' && ')
     : s.run;
-  const child = spawn(cmdStr, { cwd: repo, shell: true, env: process.env, windowsHide: true, detached: process.platform !== 'win32' });
+  const stepEnv = { ...process.env, ...(s.env || {}) };
+  if (/\bcargo\b/.test(cmdStr)) {
+    const cargoBin = path.join(os.homedir(), '.cargo', 'bin');
+    if (fs.existsSync(cargoBin) && !String(stepEnv.PATH || '').toLowerCase().includes(cargoBin.toLowerCase())) {
+      stepEnv.PATH = `${cargoBin}${path.delimiter}${stepEnv.PATH || ''}`;
+    }
+  }
+  const stepCwd = s.cwd ? path.join(repo, s.cwd) : repo;
+  const child = spawn(cmdStr, { cwd: stepCwd, shell: true, env: stepEnv, windowsHide: true, detached: process.platform !== 'win32' });
   activeChild = child;
   let settled = false;
   const done = (code) => {

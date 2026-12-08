@@ -9,6 +9,7 @@
 //     BOSS, conflicts, retries, timeouts, STOP, serial mode, structured output, restart recovery
 //
 //   node scripts/server-test.js            run the checks
+//   node scripts/server-test.js --no-orch  run the checks without section 8 (also CRUNCH_TEST_NO_ORCH=1, for CI)
 //   node scripts/server-test.js --orch     only the orchestrator checks (section 8)
 //   node scripts/server-test.js --carry    only the CLI conversation handoff
 //   node scripts/server-test.js --media    only the LOG's pictures and videos (scripts/lib/media-checks.mjs)
@@ -62,6 +63,10 @@ import { readSession } from '../server/session-files.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const record = process.argv.includes('--record');
+const onlyOrch = process.argv.includes('--orch');
+const noOrch = !onlyOrch && (process.argv.includes('--no-orch') || /^(1|true|yes|on)$/i.test(String(process.env.CRUNCH_TEST_NO_ORCH || '')));
+const skipTopUnits = record || onlyOrch;
+const ORCH_HARNESSES = 'claude-code,codex,grok,gemini';
 const failures = [];
 const check = (ok, msg) => {
   if (!ok) failures.push(msg);
@@ -82,11 +87,11 @@ await checkDataDir(); // a test folder (in the system temp folder, not ~/.crunch
 fs.writeFileSync(path.join(tmp, 'a.txt'), 'alpha\nbeta\nbeta\n');
 
 // ── 0. the test's data folder (docs/testing.md): a run that would read ~/.crunch-code stops before it writes ──
-await (await import('./lib/datadir-checks.mjs')).dataDirChecks({ check, tmp });
+if (!onlyOrch) await (await import('./lib/datadir-checks.mjs')).dataDirChecks({ check, tmp });
 
 // ── 1. tools ───────────────────────────────────────────────────────────
-const { executeTool, describeForApproval, needsApproval } = await import('../server/tools.js');
-if (!record) {
+if (!skipTopUnits) {
+  const { executeTool, describeForApproval, needsApproval } = await import('../server/tools.js');
   let r = await executeTool('write_file', { path: 'out/new.txt', content: 'hello\nworld' }, tmp);
   check(r.ok && fs.readFileSync(path.join(tmp, 'out/new.txt'), 'utf8') === 'hello\nworld', `write_file failed: ${r.output}`);
   r = await executeTool('edit_file', { path: 'a.txt', old_string: 'alpha', new_string: 'ALPHA' }, tmp);
@@ -571,35 +576,35 @@ if (!record) {
   }
 }
 // 1a. rules and prohibitions, and the ALWAYS head fixes (scripts/lib/rules-checks.mjs)
-if (!record) await rulesUnitChecks({ check, sleep });
+if (!skipTopUnits) await rulesUnitChecks({ check, sleep });
 // 1a'. the prohibition suggestions from CLAUDE.md / AGENTS.md and the backstage model (scripts/lib/rules-suggest-checks.mjs)
-if (!record) await suggestUnitChecks({ check });
+if (!skipTopUnits) await suggestUnitChecks({ check });
 // 1a''. the backstage model's call times and the BOSS's one-line description (scripts/lib/backstage-checks.mjs)
-if (!record) await backstageUnitChecks({ check, sleep });
+if (!skipTopUnits) await backstageUnitChecks({ check, sleep });
 // CRUNCH: our own loop makes a long conversation shorter (scripts/lib/crunch-checks.mjs)
-if (!record) await crunchUnitChecks({ check, tmp });
+if (!skipTopUnits) await crunchUnitChecks({ check, tmp });
 // CrunchServer: outside AI partners as models, their mailbox and our loop with it (scripts/lib/crunch-server-checks.mjs)
-if (!record) await crunchServerUnitChecks({ check, tmp });
+if (!skipTopUnits) await crunchServerUnitChecks({ check, tmp });
 // the trial ACP agents: Antigravity, OpenCode … through the fake ACP CLI (scripts/lib/acp-agents-checks.mjs)
-if (!record) await acpAgentsUnitChecks({ check });
+if (!skipTopUnits) await acpAgentsUnitChecks({ check });
 // the background taken out of drawn character pictures, and the drawing words per backend (scripts/lib/backdrop-checks.mjs)
-if (!record) await backdropUnitChecks({ check });
+if (!skipTopUnits) await backdropUnitChecks({ check });
 // 1a'''. the skills: places, how each harness gets them, uses and levels (scripts/lib/skills-checks.mjs)
-if (!record) await skillsUnitChecks({ check });
+if (!skipTopUnits) await skillsUnitChecks({ check });
 // 1a''''. prompts sent while a turn runs: CAPS.steer, our own loop's inbox, the typing box and the battle in node (scripts/lib/inflight-checks.mjs)
-if (!record) await inflightUnitChecks({ check, tmp });
+if (!skipTopUnits) await inflightUnitChecks({ check, tmp });
 // 1a''''''. the choice cards: their shapes, the waiting cards, each harness with its fake (scripts/lib/question-checks.mjs)
-if (!record) await questionUnitChecks({ check, tmp });
+if (!skipTopUnits) await questionUnitChecks({ check, tmp });
 // 1a'''''''. GameMaster: its tools and levels, text from other sessions as data, the kits (scripts/lib/gm-checks.mjs)
-if (!record) await gmUnitChecks({ check });
+if (!skipTopUnits) await gmUnitChecks({ check });
 // 1a'''''. the diagnostics: what is taken out of the text (scripts/lib/diagnostics-checks.mjs)
-if (!record) await diagnosticsUnitChecks({ check });
+if (!skipTopUnits) await diagnosticsUnitChecks({ check });
 // the outcome guard's rules (scripts/lib/outcome-checks.mjs: temp folders of their own)
-if (!record && !process.argv.includes('--outcome')) await outcomeUnitChecks({ check });
+if (!skipTopUnits && !process.argv.includes('--outcome')) await outcomeUnitChecks({ check });
 // the sessions on disk, form 2 (server/session-files.js; scripts/lib/session-store-checks.mjs: temp folders of their own)
-if (!record) await sessionStoreUnitChecks({ check });
+if (!skipTopUnits) await sessionStoreUnitChecks({ check });
 
-{
+if (!skipTopUnits) {
   const ok = await guardedWriteTurn(false);
   check(ok.asked.length === 1 && ok.asked[0] === ok.target && ok.written && ok.result && ok.result.ok, `our own loop asks the write guard with the absolute path, and writes when allowed (${JSON.stringify(ok.asked)}, written ${ok.written})`);
   const no = await guardedWriteTurn(true);
@@ -714,7 +719,7 @@ async function fakeModelTurn({ maxSteps, toolsUntil = Infinity, toolOnLast = fal
     leaked: JSON.stringify(msgs).includes('Step limit reached'),
   };
 }
-if (!record) {
+if (!skipTopUnits) {
   // a model that keeps calling tools: one extra request without tools gets the final answer
   const hit = await fakeModelTurn({ maxSteps: 2 });
   const lastReq = hit.reqs[hit.reqs.length - 1] || { messages: [] };
@@ -907,7 +912,12 @@ function sse(method, pathname, body, onEvent) {
   }
   fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, backstage: { model: 'auto', jobs: { prohibitions: 'off', bossLine: 'off' } } }, null, 2));
 }
-await startServer();
+const initialServerEnv = onlyOrch
+  ? { CRUNCH_TEST_HARNESSES: ORCH_HARNESSES, CRUNCH_USAGE_AUTO: 'off' }
+  : process.argv.includes('--casino') || process.argv.includes('--media') || process.argv.includes('--storage')
+    ? { CRUNCH_TEST_HARNESSES: 'off', CRUNCH_USAGE_AUTO: 'off' }
+    : {};
+await startServer(initialServerEnv);
 
 if (process.argv.includes('--casino')) {
   // the casino's checks alone. The record gets some Cr first (an old browser save, taken whole on a new record): the
@@ -919,7 +929,7 @@ if (process.argv.includes('--casino')) {
     await casinoServerChecks({ check, request, progressNow });
     await slotServerChecks({ check, request, progressNow, restart: async () => {
       await stopServer();
-      await startServer();
+      await startServer({ CRUNCH_TEST_HARNESSES: 'off', CRUNCH_USAGE_AUTO: 'off' });
     } });
     await casinoUnitChecks({ check });
     await slotUnitChecks({ check });
@@ -2822,7 +2832,7 @@ feedStream.close();
 closeRunning.st.close();
 await stopServer();
 check(fs.readdirSync(path.join(dataDir, 'sessions')).filter((f) => f.endsWith('.json')).length >= 2, 'sessions should be saved under the data dir');
-await startServer();
+await startServer({ CRUNCH_TEST_HARNESSES: 'claude-code,codex', CRUNCH_USAGE_AUTO: 'off' });
 await passRestartChecks(passMark, { check, port: PORT });
 const after = (await request('GET', `/api/sessions/${B.id}`)).json;
 check(after && after.session.state === 'error' && after.session.summaryKey === 'interrupted' && after.turns[after.turns.length - 1].outcome === 'interrupted', `a turn cut off by a restart comes back as interrupted (got ${after && after.session.state})`);
@@ -2863,7 +2873,7 @@ check(list.length === 2 && list[0].id === A.id && list[0].title === 'ログイ�
   await request('PATCH', `/api/sessions/${A.id}`, { revokeAlways: 'run_command:npm test' });
   await sleep(1700); // let the debounced save land
   await stopServer();
-  await startServer();
+  await startServer({ CRUNCH_TEST_HARNESSES: 'off', CRUNCH_USAGE_AUTO: 'off' });
   const a2 = (await request('GET', `/api/sessions/${A.id}`)).json.session;
   check(a2 && !a2.always.some((e) => e.head === 'npm test'), `an ALWAYS taken back stays taken back after a restart: ${JSON.stringify(a2 && a2.always)}`);
 }
@@ -2874,7 +2884,7 @@ check(list.length === 2 && list[0].id === A.id && list[0].title === 'ログイ�
   // a new battle (the test's own data folder): the long battle of the checks above would come back cooling, with
   // its records, and reach many steps at once
   fs.rmSync(path.join(dataDir, 'battle.json'), { force: true });
-  await startServer({ CRUNCH_TEST_GOALS: 'on' });
+  await startServer({ CRUNCH_TEST_GOALS: 'on', CRUNCH_TEST_HARNESSES: 'off', CRUNCH_USAGE_AUTO: 'off' });
   const goals = [];
   const gfeed = sse('GET', '/api/events', undefined, (ev) => ev.type === 'goal' && goals.push(ev.goal));
   await sleep(300);
@@ -2902,11 +2912,11 @@ check(list.length === 2 && list[0].id === A.id && list[0].title === 'ログイ�
   await request('DELETE', `/api/sessions/${G.id}`);
   // they stay after a restart
   await stopServer();
-  await startServer();
+  await startServer({ CRUNCH_TEST_HARNESSES: noOrch ? 'off' : ORCH_HARNESSES, CRUNCH_USAGE_AUTO: 'off' });
   const g3 = (await request('GET', '/api/progress')).json.progress;
   check(g3.goals.battle >= 1 && g3.records.battle >= 10, `GOALS and their records survive a restart (${JSON.stringify(g3.goals)})`);
 }
-await orchestratorChecks();
+if (!noOrch) await orchestratorChecks();
 if (!record) {
   try {
     await openAIProviderChecks({ check, port: PORT, workspace: path.join(dataDir, 'scratch', 'openai-fixture'), serverLog: () => serverOut });
@@ -3486,7 +3496,7 @@ async function orchestratorChecks() {
     await sleep(1700); // the debounced session save
     tX.st.close();
     await stopServer();
-    await startServer();
+    await startServer({ CRUNCH_TEST_HARNESSES: ORCH_HARNESSES, CRUNCH_USAGE_AUTO: 'off' });
     const recovered = await until(() => {
       try {
         return runJson(runX).status === 'interrupted' && !fs.existsSync(wtDir(runX));
@@ -4778,7 +4788,7 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     old.kill('SIGKILL');
     await gone;
     await sleep(500);
-    await startServer();
+    await startServer({ CRUNCH_TEST_HARNESSES: 'off', CRUNCH_USAGE_AUTO: 'off' });
     for (const { S, folder, file, t, agents } of fixtures) {
       const original = await lastTurn(S.id);
       const route = `/api/sessions/${S.id}/swarm/resume`;

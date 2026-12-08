@@ -232,7 +232,7 @@ export async function shPhase2Checks({ check }) {
   execFileSync('git', ['-C', wsDir, 'commit', '-q', '-m', 'init'], { stdio: 'ignore', windowsHide: true });
 
   const port = 3948;
-  const srv = startTestServer(port, dataDir);
+  const srv = startTestServer(port, dataDir, { CRUNCH_TEST_HARNESSES: 'claude-code,codex,grok,opencode' });
   try {
     const up = await waitServerReady(port);
     check(up, `Phase 2 test server started on port ${port}${up ? '' : `: ${srv.logs().slice(-300)}`}`);
@@ -381,7 +381,7 @@ setInterval(() => {}, 1000);
   const portOff = 3949;
   const dataOff = path.join(base, 'data-off');
   fs.mkdirSync(dataOff, { recursive: true });
-  const srvOff = startTestServer(portOff, dataOff, { CRUNCH_SH: 'off' });
+  const srvOff = startTestServer(portOff, dataOff, { CRUNCH_SH: 'off', CRUNCH_TEST_HARNESSES: 'claude-code' });
   try {
     const up = await waitServerReady(portOff);
     check(up, `CRUNCH_SH=off test server started on port ${portOff}`);

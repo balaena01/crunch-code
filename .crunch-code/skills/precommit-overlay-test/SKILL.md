@@ -51,16 +51,19 @@ node <このスキル>/scripts/precommit-overlay.mjs make --dir <scratch>/pre-co
 
 最後が `CHECK OK` のときだけ先へ進む。「untracked ... NOT copied」の一覧に、コミットするファイルが無いかも見る。あれば `remove` してから `--add` を足して作り直す。作業場所の `git status --short` は `<dir>-logs/worktree-status.txt` にある。
 
-全体テストは作業場所の中で流す。新しい作業場所にはカーネルが無いので、先に、作業場所の中のリポジトリの scripts フォルダにある kernel-release.mjs の `place` で置く。
+全体テストは作業場所の中で流す。新しい作業場所にはカーネルと `crunch-sh` のバイナリが無い。カーネルは作業場所の `scripts/kernel-release.mjs place` で置き、`crunch-sh` は `sh-prep` で用意する。
 
 ```sh
 cd <scratch>/pre-commit/scripts
 node kernel-release.mjs place > <scratch>/pre-commit-logs/kernel-place.log 2>&1
-cd <scratch>/pre-commit
-npm test > <scratch>/pre-commit-logs/test.log 2>&1
+cd <リポジトリ>
+node <このスキル>/scripts/precommit-overlay.mjs sh-prep --dir <scratch>/pre-commit > <scratch>/pre-commit-logs/sh-prep.log 2>&1
+node <run-testsスキル>/scripts/ci-local.mjs --repo <scratch>/pre-commit --split --out <scratch>/pre-commit-logs/ci
 ```
 
-- ステップごとのログが欲しいときは、スキル `run-tests` の `ci-local.mjs` を `--repo <scratch>/pre-commit --split --out <scratch>/pre-commit-logs/ci` で使う。
+- `sh-prep` は `shell/` に変更が無く、`sourceHash()` が一致する既存のバイナリ（共有の `CARGO_TARGET_DIR` または元リポジトリの `shell/target/release/`）があれば、それを作業場所の `shell/target/release/` へ写して Rust の再ビルドを省く。
+- `shell/` に変更があるとき、一致するバイナリが無いとき、`--force-build` を付けたときは、共有の `CARGO_TARGET_DIR`（`--cargo-target`、環境変数 `CARGO_TARGET_DIR`、無ければ scratch 内の `cargo-target`）で `cargo clippy --all-targets --locked -- -D warnings`・`cargo test --locked --workspace`・`cargo build --release --locked` を全部流して配置する。Windows で `desktop/` にも変更があれば、`desktop/` の `cargo clippy`・`cargo test` も同じ `CARGO_TARGET_DIR` で流す。
+- その後 `ci-local.mjs --repo <scratch>/pre-commit --split` を流すと、`test.yml` の全ステップ（`npm test` 展開分・`slot-sim`・`acp-checks`・`harness-abort-test`・`codex-sandbox-test`・`desktop-test`・配置済みバイナリでの `sh-test` / `guard-rust-test` / `fs-img-rust-test`・`server-test --orch`・`sweep`）が一括で通る。`sh.yml` 全体を手元で流すときは `--workflow .github/workflows/sh.yml` を指定する。
 - ログは scratch に置く。リポジトリの中に書かない。
 - テストの途中で作業ツリーを直したら、`remove` して `make` からやり直す（作業場所には自動で入らない）。直したあと `check` を流すと DIFF で分かる。
 

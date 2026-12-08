@@ -145,7 +145,7 @@ export async function signinServerChecks({ check }) {
   const port = await freePort(4380);
   let srv = null;
   try {
-    srv = await startServer({ root: ROOT, world, port, keep, env: { HOST: '0.0.0.0', CRUNCH_ALLOWED_HOSTS: `${ip}:${port}` } });
+    srv = await startServer({ root: ROOT, world, port, keep, env: { HOST: '0.0.0.0', CRUNCH_ALLOWED_HOSTS: `${ip}:${port}`, CRUNCH_TEST_HARNESSES: 'off' } });
     // this PC's changes carry the page pass, as from the page (server/pass.js)
     const localPass = await fetchPass(port);
     const local = (m, p, o = {}) => ask('127.0.0.1', port, m, p, { pass: changes(m) ? localPass : null, ...o });

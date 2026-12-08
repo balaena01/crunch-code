@@ -1,8 +1,8 @@
 # npm test on every push and pull request: syntax, secrets, i18n, the effect simulation, the kernel's tests, the
-# server tests, then SHIP IT's balance (slot-sim.mjs --check), the RAID and Swarm tests (server-test.js --orch) and
-# every screen at phone size. Fake Claude Code / Codex / Grok / Gemini, no real model and no API key. No dependencies
-# to install.
-# kernel.yml builds and checks the kernel on Linux and Windows. macOS builds run in kernel-release.yml.
+# server tests, SHIP IT's balance (slot-sim.mjs --check), focused harness/desktop checks, crunch-sh tests (when a
+# pinned binary is available), the RAID and Swarm tests (server-test.js --orch) and every screen at phone size.
+# Fake Claude Code / Codex / Grok / Gemini, no real model and no API key. No dependencies to install.
+# kernel.yml builds and checks the Lean kernel on Linux and Windows. sh.yml builds and checks Rust crunch-sh and desktop.
 name: test
 on:
   push:
@@ -33,10 +33,30 @@ jobs:
       - run: node scripts/kernel-release.mjs place
         env:
           GH_TOKEN: ${{ github.token }}
+      # the crunch-sh binary pinned in shell/release.json (same pattern as kernel-release.mjs place): when unpinned
+      # or for an older source, emits a warning and the Rust-backed crunch-sh tests below skip cleanly (sh.yml builds
+      # and enforces them on Linux and Windows whenever shell/ or its callers change)
+      - run: node scripts/sh-release.mjs place
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # CRUNCH_TEST_NO_ORCH=1 skips section 8 inside npm test so RAID and Swarm run once in the --orch step below
       - run: npm test
+        env:
+          CRUNCH_TEST_NO_ORCH: '1'
       # SHIP IT's balance and run length on fixed seeds (server/slot.js played by bots, no server): how far a run gets,
       # what the bet brings back, how long a run takes. Exit 1 when a number leaves its range (docs/internal/slot.md)
       - run: node scripts/slot-sim.mjs --check
+      # focused Node-only suites: ACP READ mode + Antigravity choice cards, STOP process-tree cleanup,
+      # Codex read-only sandbox wording, and CRUNCH_SUPERVISOR=desktop lifecycle + lock
+      - run: node scripts/lib/acp-checks.mjs
+      - run: node scripts/harness-abort-test.mjs
+      - run: node scripts/codex-sandbox-test.mjs
+      - run: node scripts/desktop-test.mjs
+      # Rust-backed crunch-sh / crunch-guard / crunch-fs / crunch-img checks: run whenever a matching binary is
+      # present (pinned release or local build), skip with a warning otherwise (enforced with CRUNCH_SH_REQUIRE=1 in sh.yml)
+      - run: node scripts/sh-test.mjs
+      - run: node scripts/guard-rust-test.mjs
+      - run: node scripts/fs-img-rust-test.mjs
       # the RAID and Swarm tests (with the kernel above: the RAIDs watched by it, the Swarm through it)
       - run: node scripts/server-test.js --orch
       # every screen at phone size in headless Chrome: nothing sticking out, scrolling sideways, cut off or

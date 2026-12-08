@@ -12,6 +12,13 @@ node scripts/server-test.js --storage  # 作業場所の自動の削除・大き
 node scripts/session-store-test.mjs --server   # セッションの保存（新しい形・移し・書きかけの直し）の検査だけ（下の「セッションの保存」）
 node scripts/server-test.js --media    # LOG の画像と動画（/api/sessions/:id/file: 出す場所・断る場所・種類・大きさ・動画の Range）の検査だけ（scripts/lib/media-checks.mjs。動画のファイルはテストの中で一時フォルダに作る）
 node scripts/slot-sim.mjs --check      # SHIP IT のつり合いと 1 回の長さの見積もり（下の「カジノ」）
+node scripts/lib/acp-checks.mjs        # ACP の READ モードと Antigravity の選択肢カード（19 件）
+node scripts/harness-abort-test.mjs    # STOP 時に CLI の子・孫プロセスごと止まるか（26 件）
+node scripts/codex-sandbox-test.mjs    # Codex の read-only サンドボックス案内（12 件）
+node scripts/desktop-test.mjs          # CRUNCH_SUPERVISOR=desktop の起動・再起動・ロックと grep / crunch-proc（31 件）
+node scripts/sh-test.mjs               # 専用シェル crunch-sh の統合検査（バイナリが無ければ警告でスキップ、CRUNCH_SH_REQUIRE=1 で必須）
+node scripts/guard-rust-test.mjs       # crunch-guard と JS ガードの一致検査（81 件。バイナリ不在時は同上）
+node scripts/fs-img-rust-test.mjs      # crunch-fs・crunch-img と JS の一致検査（68 件。バイナリ不在時は同上）
 npm run record  # 全承認のデモターンを録画して web/dev/replay.json を更新
 node scripts/perf.mjs  # 画面の重さを測る（Chrome / Edge が要る。CI では動かさない。下の「画面の重さ」）
 npm run shot -- --phone --desk --query guild=skills   # 画面のスクリーンショット（下の「スクリーンショット」）
@@ -69,17 +76,24 @@ node scripts/readme-shots.mjs --out <作業場所>     # 別のフォルダに�
 - 画面が変わっていない画像は撮り直さない（git に同じような画像が増えるため）。撮り直したら画像を開いて中身を確かめ、README（英語の `README.md` と日本語の `README.ja.md` の両方）と `docs/guide/` の alt の文が合っているかも見る。
 - 終わりのコード: 0 書けた、1 書けない画像があった（画像ごとに理由を出す）、2 オプションの間違い、3 ポートを断った・使われている、4 ブラウザがない。
 
-GitHub の CI は2つのワークフローに分かれている。
+GitHub の CI は 3 つのワークフローに分かれている。
 
-- `.github/workflows/test.yml`: ブランチへの push と pull request のたびに、Linux で次の順に動く。タグの push では動かない。
+- `.github/workflows/test.yml`: ブランチへの push と pull request のたびに、Linux（Node 22、Rust なし）で次の順に動く。タグの push では動かない。
   1. `node scripts/kernel-release.mjs place`: `kernel/release.json` の `repo`（現在は `balaena01/crunch-code-kernel`）にあるリリースから Linux 用カーネルを取得する。`gh` で取得できなければ公開 HTTPS を使う。pin がこのソースのもので、SHA-256 が合うときだけ、ビルドと同じ場所（`kernel/.lake/build/bin/`）に置く。合わないときは警告を出して、カーネルなしで進む。
-  2. `npm test`（カーネルがあれば `kernel-test.mjs` も動く）。
-  3. `node scripts/server-test.js --orch`（RAID と Swarm。カーネルがないと、カーネルの確認と Swarm の確認は飛ばす）。
-  4. `npm run sweep`。
+  2. `node scripts/sh-release.mjs place`: `shell/release.json` に pin された `crunch-sh` がこのソースに合うときだけ取得する。未 pin またはソース変更直後は警告を出してそのまま進む。
+  3. `npm test`（`CRUNCH_TEST_NO_ORCH=1`。カーネルがあれば `kernel-test.mjs` も動く。RAID / Swarm は後ろの `--orch` で 1 回だけ流す）。
+  4. `node scripts/slot-sim.mjs --check`。
+  5. Node だけで動く個別テスト 4 本: `scripts/lib/acp-checks.mjs`、`scripts/harness-abort-test.mjs`、`scripts/codex-sandbox-test.mjs`、`scripts/desktop-test.mjs`。
+  6. Rust バイナリを使う 3 本: `scripts/sh-test.mjs`、`scripts/guard-rust-test.mjs`、`scripts/fs-img-rust-test.mjs`。一致する `crunch-sh` バイナリがあれば全部流し、無ければ警告を出して終了コード 0 で飛ばす（`test.yml` は赤くならない）。
+  7. `node scripts/server-test.js --orch`（RAID と Swarm。カーネルがないと、カーネルの確認と Swarm の確認は飛ばす）。
+  8. `npm run sweep`。
 - `.github/workflows/kernel.yml`: カーネルに関わるファイルが変わった push と pull request のときだけ、Linux と Windows で動く。Actions の画面から手で動かすこともできる（`workflow_dispatch`）。Mac のビルドは、リリースのとき（`kernel-v*` のタグ、`kernel-release.yml`）だけ動く。Mac は分数が 10 倍で数えられるため。
   - 関わるファイル: `kernel/**`（Lean のソース・`lean-toolchain`・`lakefile.lean`・`lake-manifest.json`・`release.json`）、`.gitattributes`（カーネルのファイルの改行）、`server/kernel/**`（指紋 `sourceHash`・カーネルの起動と形式・RAID と Swarm のゲート）、`scripts/kernel-*.mjs`、`kernel.yml` 自身。
   - 中身: `lake build`、`kernel-release.mjs verify`、`kernel-test.mjs`。Linux では、ビルドしたものが pin したカーネルと違うとき（カーネルのソースが変わったとき）と、手で動かしたときだけ `server-test.js --orch` も流す。pin がこのソースのものなら、`verify` でビルドと pin が同じバイトだと分かっていて、`test.yml` が同じカーネルで流しているため。
-- どちらも、同じブランチに新しい push が来たら古い run を止める（`concurrency`）。
+- `.github/workflows/sh.yml`: Rust の専用シェル（`shell/`）やデスクトップ殻（`desktop/`）に関わるファイルが変わった push・pull request と、`workflow_dispatch` で Linux・Windows の両方で動く（`kernel.yml` の姉妹ワークフロー）。Mac のリリースビルドは `sh-v*` タグの `sh-release.yml` だけ。
+  - 関わるファイル: `shell/**`、`desktop/**`、`server/sh/**`、`server/approvals.js`、`server/outcome.js`、`server/storage.js`、`server/characters/**`、`scripts/sh-test.mjs`、`scripts/lib/sh-*.mjs`、`scripts/*rust-test.mjs`、`scripts/desktop-test.mjs`、`.github/workflows/sh.yml`。
+  - 中身: `shell/` で `cargo clippy --all-targets --locked -- -D warnings`・`cargo test --locked --workspace`・`cargo build --release --locked`、`scripts/sh-release.mjs verify` のあと、`CRUNCH_SH_REQUIRE=1` 付きで `sh-test.mjs`・`guard-rust-test.mjs`・`fs-img-rust-test.mjs`（バイナリ不在なら必ず失敗）と `desktop-test.mjs` を流す。Windows ジョブでは続けて `desktop/` の `cargo clippy --all-targets --locked -- -D warnings` と `cargo test --locked` も流す（Linux では Tauri のシステム依存を避けて飛ばす）。
+- どのワークフローも、同じブランチに新しい push が来たら古い run を止める（`concurrency`）。
 - 1回の push の分数の目安（非公開のリポジトリの数え方: Linux 1倍・Windows 2倍・Mac 10倍、ジョブごとに分を切り上げ。2026-12-03 の実行の時間から）:
   - カーネルが変わらないとき: 約 15 分（`test.yml` だけ）。
   - 変わったとき: 約 21〜24 分（`test.yml` の約 15 分に、`kernel.yml` の Windows 約 4〜6 分・Linux 約 2〜3 分）。
@@ -343,7 +357,17 @@ node scripts/split-check.mjs --free web/js/main.js       # 宣言も import も�
 
 ## オーケストレーター
 
-- `node scripts/server-test.js --orch` で、オーケストレーターの確認だけを動かす（`npm test` には入っていない。CI では `test.yml` が `npm test` のあとに流す）。
+- `node scripts/server-test.js --orch` で、オーケストレーターの確認だけを動かす（CI の `test.yml` では `npm test` に `CRUNCH_TEST_NO_ORCH=1` を付けて省き、後ろの `--orch` で 1 回だけ流す）。
+
+## 専用シェル・ハーネス・デスクトップの個別テスト
+
+本物のモデル・API・ポート 3939・`~/.crunch-code` には触れず、一時フォルダと偽の CLI で動かす。
+
+- `node scripts/lib/acp-checks.mjs`（19 件）: ACP エージェントの READ モード（作業フォルダと作業場所の中の読むコマンドだけ通し、書き込みや外への読みは拒否、禁止事項を優先、拒否後の無言終了をエラーにする）と、Antigravity の `elicitation/create` 選択肢カード（`ask_question` → カード → 回答・スキップ・入力欄からの返答、Grok Build には出さない）。
+- `node scripts/harness-abort-test.mjs`（26 件）: 偽の Claude Code / Codex / Grok Build に子・孫プロセスを生ませ、STOP（abort）で CLI・子・孫ごと止まり、テスト外の別プロセスには触れないことを確かめる（`server/harness/proc-tree.js`）。
+- `node scripts/codex-sandbox-test.mjs`（12 件）: `server/harness/codex.js` の read-only サンドボックス案内がツールありのスレッドだけに届き、テストコマンドが最初から昇格許可を求めて承認を通ることを確かめる。
+- `node scripts/desktop-test.mjs`（31 件、Linux では Windows 専用 1 件を除く 30 件）: `CRUNCH_SUPERVISOR=desktop` の起動・ping/pong・`server.lock` 排他と古いロック回収・自己再起動・`quit-<pid>` 終了・通常モード非破壊・`tools.js` の `crunch-sh` grep とフォールバック・`swarm/commands.js` の `crunch-proc` とフォールバックを確かめる。
+- `node scripts/sh-test.mjs`（84 件）・`node scripts/guard-rust-test.mjs`（81 件）・`node scripts/fs-img-rust-test.mjs`（68 件）: Rust 製 `crunch-sh` の MCP・ガード一致（`warnings-corpus.json` 全 156 件含む）・`crunch-fs`（容量・空き・`outcome` スナップショット・監視）・`crunch-img`（背景抜き・キャラ取り込み）と `CRUNCH_SH=off` / `CRUNCH_FS=off` / `CRUNCH_IMG=off` フォールバックを確かめる。`crunch-sh` バイナリが無い環境では警告を出して終了コード 0 でスキップし、`CRUNCH_SH_REQUIRE=1`（または `--require-bin`）を付けるとバイナリ不在で失敗する。
 - `CHECK_LIVE=1` を付けると、落ちた確認をその場で1行ずつ出す（途中で例外で止まったときに、それまでに落ちたものが分かる）。
 - 一時的な git リポジトリと、偽の Claude Code / Codex を使う。
 - モックの動きは、指示の中の印で決める: `[tasks: research, implement*2, review]` `[conflict]` `[fail:t2@1]` `[hang:t1]` `[file:t2=app.txt]` `[badjson]` `[commit:Add the login form]`（計画役が英語のコミットの題を書く。印がなければ書かない）。

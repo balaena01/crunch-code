@@ -48,9 +48,13 @@ npm run i18n    # 画面の言葉。日本語と英語の両方があるか（i1
 
 | 変えた場所 | 流すもの |
 |---|---|
-| `server/`（セッション、ハーネス、承認、API） | `run-isolated.mjs server`（`server-test.js`。単体で絞るときは `--carry`・`--media`・`--casino`・`--storage`・`--outcome`） |
+| `server/`（セッション、ハーネス、承認、API） | `run-isolated.mjs server`（`server-test.js`。単体で絞るときは `--carry`・`--media`・`--casino`・`--storage`・`--outcome`、オーケストレーターを省くときは `--no-orch`） |
 | `server/session-files.js`・`server/session-disk.js` | `node scripts/session-store-test.mjs`（`--server` でサーバー込み） |
-| `server/sh/`・`shell/` | `node scripts/sh-test.mjs` |
+| `server/sh/`・`shell/` | `node scripts/sh-test.mjs`、`node scripts/guard-rust-test.mjs`、`node scripts/fs-img-rust-test.mjs` |
+| `desktop/`・`CRUNCH_SUPERVISOR=desktop` | `node scripts/desktop-test.mjs`（Windows なら `desktop/` で `cargo clippy`・`cargo test` も） |
+| `server/harness/acp.js`（READ・Antigravity 選択肢カード） | `node scripts/lib/acp-checks.mjs` |
+| `server/harness/proc-tree.js`（STOP 時の孫プロセス停止） | `node scripts/harness-abort-test.mjs` |
+| `server/harness/codex.js`（read-only サンドボックス案内） | `node scripts/codex-sandbox-test.mjs` |
 | `server/slot.js` | `node scripts/slot-sim.mjs --check` |
 | `server/gm/` と GameMaster の検査（リポジトリの scripts フォルダの lib にある `gm-checks.mjs`） | まず `gm-run.mjs`（下の節）。通ったら `run-isolated.mjs server` |
 | `server/orchestrator/`、RAID、PARTY | `run-isolated.mjs orch`（`server-test.js --orch`） |
@@ -133,9 +137,10 @@ CI（`.github/workflows/test.yml`）のステップを、作業ツリーのま�
    node <このスキル>/scripts/ci-local.mjs --list --split
    ```
 
-   - `--split` は `npm test` の中身（構文、秘密の値、言葉、演出、カーネル、サーバー）を 1 つずつのステップに分ける。どこで落ちたかがわかる。
+   - `--split` は `npm test` の中身（構文、秘密の値、言葉、演出、カーネル、サーバー）を 1 つずつのステップに分ける。どこで落ちたかがわかる。ワークフローの各ステップに `env:`（例: `CRUNCH_TEST_NO_ORCH=1`）があればそのまま引き継ぐ。
    - `git config --global` のステップは流さない（自分の git の設定が変わる）。
-   - `kernel-release.mjs place` は流さない（`kernel/.lake/build/bin` にカーネルを置く）。要るときだけ `--with-place` を付ける。
+   - `kernel-release.mjs place` と `sh-release.mjs place` は流さない（ローカルにバイナリを書く）。要るときだけ `--with-place` を付ける。
+   - Rust / `crunch-sh` / `desktop` のワークフローを流すときは `--workflow .github/workflows/sh.yml` を付ける（`working-directory` と `if: runner.os == ...` に従ってこの OS のステップだけを流す）。
 2. 流す。ログの置き場所は作業場所（scratch）にする。リポジトリの中にしない。時間がかかるので裏で流してよい。
 
    ```sh

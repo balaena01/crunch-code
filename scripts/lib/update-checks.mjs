@@ -110,7 +110,7 @@ export async function updateChecks({ check, root }) {
   };
   let server = null;
   const start = async (w, env) => {
-    server =await startServer({ root, world: w, port: PORT, keep, env: { CRUNCH_TEST_HOOKS: '1', ...env } });
+    server = await startServer({ root, world: w, port: PORT, keep, env: { CRUNCH_TEST_HOOKS: '1', CRUNCH_TEST_HARNESSES: 'off', ...env } });
   };
   const stop = async () => {
     if (server) await keep.stopAndWait(server.pid);

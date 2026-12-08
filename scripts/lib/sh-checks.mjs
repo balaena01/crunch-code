@@ -142,6 +142,7 @@ export async function shChecks({ check }) {
       PORT: String(testPort),
       CRUNCH_DATA_DIR: srvData,
       CRUNCH_USAGE_AUTO: 'off',
+      CRUNCH_TEST_HARNESSES: 'off',
       CRUNCH_CLAUDE_BIN: path.join(FIXTURES, 'fake-claude.mjs'),
       CRUNCH_CODEX_BIN: path.join(FIXTURES, 'fake-codex.mjs'),
       CRUNCH_GROK_BIN: path.join(FIXTURES, 'fake-acp.mjs'),

@@ -637,7 +637,7 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
 
   let srv = null;
   try {
-    srv = await startServer({ root, world, port: PORT, keep, env: { CRUNCH_SERVER_LISTEN: `127.0.0.1:${DOOR}`, CRUNCH_PARTNER_LEASE: '3', CRUNCH_PARTNER_IDLE_TIMEOUT: '6', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_PUSH_ALLOW_LOCAL: '1' } });
+    srv = await startServer({ root, world, port: PORT, keep, env: { CRUNCH_SERVER_LISTEN: `127.0.0.1:${DOOR}`, CRUNCH_PARTNER_LEASE: '3', CRUNCH_PARTNER_IDLE_TIMEOUT: '6', CRUNCH_KERNEL_FETCH: 'off', CRUNCH_PUSH_ALLOW_LOCAL: '1', CRUNCH_TEST_HARNESSES: 'off' } });
     const dataDir = path.join(world, 'data');
 
     // A. the page's routes: a partner with its token once, the models, the door open

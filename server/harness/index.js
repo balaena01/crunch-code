@@ -18,6 +18,18 @@ import { ACP_HARNESSES } from './acp-agents.js';
 const MODULES = [claude, codex, grok, ...ACP_HARNESSES, gemini];
 const STALE_MS = 10 * 60 * 1000;
 
+// Opt-in test hook (CRUNCH_TEST_HARNESSES): restrict background CLI probing at boot
+// in test servers that only need a subset of harnesses (or "off"/"none"/"0" for none).
+// Production leaves this unset so every harness refreshes normally.
+function testHarnessFilter() {
+  const raw = process.env.CRUNCH_TEST_HARNESSES;
+  if (raw == null || !String(raw).trim()) return null;
+  const s = String(raw).trim().toLowerCase();
+  if (s === 'off' || s === 'none' || s === '0' || s === 'false') return new Set();
+  if (s === 'all' || s === '*') return null;
+  return new Set(s.split(',').map((x) => x.trim()).filter(Boolean));
+}
+
 export const HARNESS_IDS = MODULES.map((m) => m.ID);
 
 export class HarnessRegistry {
@@ -78,7 +90,19 @@ export class HarnessRegistry {
   }
 
   refreshAll(opts) {
-    return Promise.all(HARNESS_IDS.map((id) => this.refresh(id, opts)));
+    const allow = testHarnessFilter();
+    if (!allow) return Promise.all(HARNESS_IDS.map((id) => this.refresh(id, opts)));
+    const now = Date.now();
+    return Promise.all(
+      HARNESS_IDS.map((id) => {
+        if (allow.has(id)) return this.refresh(id, opts);
+        const s = this.state.get(id);
+        if (s && !s.checkedAt) {
+          Object.assign(s, { checking: false, checkedAt: now, installed: false, loggedIn: false, version: '', account: null, models: [], error: null });
+        }
+        return Promise.resolve(s);
+      }),
+    );
   }
 
   // provider entries for the model registry (server/settings.js)

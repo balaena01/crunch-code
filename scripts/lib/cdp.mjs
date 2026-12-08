@@ -321,15 +321,34 @@ export async function launchBrowser({ group = false, profiles = null } = {}) {
     port,
     profile,
     close,
+    // Create an additional isolated browser context (separate cookies / localStorage) inside this browser.
+    async createContext() {
+      if (!browserWs) return { id: null, dispose: async () => {} };
+      try {
+        const r = await browserWs.send('Target.createBrowserContext', {});
+        const id = (r.result && r.result.browserContextId) || null;
+        return {
+          id,
+          dispose: async () => {
+            if (id && browserWs) await browserWs.send('Target.disposeBrowserContext', { browserContextId: id }).catch(() => {});
+          },
+        };
+      } catch {
+        return { id: null, dispose: async () => {} };
+      }
+    },
     // errors: what the page threw and nobody caught (Runtime.exceptionThrown). consoleErrors: console.error calls,
     // and with logs: true also the browser's own error lines (Log.entryAdded: a module script that failed to load,
     // a request that failed), each "console: …" or "log <source>: …"
-    async page({ width = 1440, height = 960, mobile = false, userAgent = null, logs = false } = {}) {
+    async page({ width = 1440, height = 960, mobile = false, userAgent = null, logs = false, contextId: customCtx = undefined } = {}) {
       let wsUrl;
-      if (contextId) {
-        const r = await browserWs.send('Target.createTarget', { url: 'about:blank', browserContextId: contextId });
+      let targetId = null;
+      const useCtx = customCtx === undefined ? contextId : customCtx;
+      if (useCtx && browserWs) {
+        const r = await browserWs.send('Target.createTarget', { url: 'about:blank', browserContextId: useCtx });
         if (r.error) throw new Error(r.error.message);
-        wsUrl = `ws://127.0.0.1:${port}/devtools/page/${r.result.targetId}`;
+        targetId = r.result.targetId;
+        wsUrl = `ws://127.0.0.1:${port}/devtools/page/${targetId}`;
       } else wsUrl = (await getJSON(port, '/json/new?about:blank', 'PUT')).webSocketDebuggerUrl;
       const c = await connect(wsUrl);
       const errors = [];
@@ -360,14 +379,20 @@ export async function launchBrowser({ group = false, profiles = null } = {}) {
           if (r.error) throw new Error(r.error.message);
           fs.writeFileSync(file, Buffer.from(r.result.data, 'base64'));
         },
-        go: (url) => c.send('Page.navigate', { url }),
+        go: (url) => {
+          inflight.clear();
+          return c.send('Page.navigate', { url });
+        },
         async eval(expression) {
           const r = await c.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
           if (r.error) throw new Error(r.error.message);
           if (r.result && r.result.exceptionDetails) throw new Error(r.result.exceptionDetails.exception ? r.result.exceptionDetails.exception.description : r.result.exceptionDetails.text);
           return r.result && r.result.result ? r.result.result.value : undefined;
         },
-        close: () => c.close(),
+        close: () => {
+          if (targetId && browserWs) browserWs.send('Target.closeTarget', { targetId }).catch(() => {});
+          c.close();
+        },
       };
     },
   };
