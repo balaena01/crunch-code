@@ -1,5 +1,6 @@
-// Images for the LOG: the browser asks for a picture the agent wrote, read, generated or named in its reply, and gets
-// it only when it is an image file inside one of the allowed folders: the session's work folder, the session's own
+// Images and videos for the LOG: the browser asks for a picture or a video the agent wrote, read, generated or named in
+// its reply, and gets it only when it is an image or video file inside one of the allowed folders: the session's work
+// folder, the session's own
 // scratch folder, the orchestrator's worktrees (workers write there), the folders where Codex and Grok save the
 // pictures they generate, the folders of this session's own Antigravity conversations (harnessPictureDirs), and the
 // copies of pictures a tool handed to the agent (tool-images.js). Nothing else on the disk, and never a URL from the
@@ -24,6 +25,15 @@ export const IMAGE_TYPES = {
 };
 // SVG is left out on purpose: opened directly in a tab it could run script on this page's origin
 const MAX_BYTES = 25 * 1024 * 1024;
+// videos the browser plays itself (nothing is converted): the LOG shows their first frame, the viewer plays them.
+// A video has its own size limit; its player asks for the part it needs (Range, sendMedia below)
+export const VIDEO_TYPES = {
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+};
+export const MAX_VIDEO_BYTES = 500 * 1024 * 1024;
+export const MEDIA_TYPES = { ...IMAGE_TYPES, ...VIDEO_TYPES };
 
 // where Codex's built-in image_gen saves its pictures
 export const codexImageDir = () => path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'generated_images');
@@ -72,18 +82,20 @@ const inside = (child, parent) => {
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 };
 
-// → { file, type, size } or { status, error }. The real path (links and junctions followed) must be inside a root.
-// guard: { dataDirs } (the LOG's route): the data folders' rules above
-export function resolveImage(requested, { base, roots, guard = null }) {
+// → { file, type, size, video } or { status, error }. The real path (links and junctions followed) must be inside a
+// root, and its own extension decides the kind and the size limit. guard: { dataDirs } (the LOG's route): the data
+// folders' rules above
+export function resolveMedia(requested, { base, roots, guard = null }) {
   const want = String(requested || '');
   if (!want || want.includes('\0') || want.length > 2048) return { status: 400, error: 'bad path' };
   if (!base) return { status: 404, error: 'the session has no work folder' };
   const abs = path.resolve(base, want);
-  if (!IMAGE_TYPES[path.extname(abs).toLowerCase()]) return { status: 415, error: 'not an image file' };
+  if (!MEDIA_TYPES[path.extname(abs).toLowerCase()]) return { status: 415, error: 'not an image or video file' };
   const file = real(abs);
   if (!file) return { status: 404, error: 'no such file' };
-  const type = IMAGE_TYPES[path.extname(file).toLowerCase()];
-  if (!type) return { status: 415, error: 'not an image file' };
+  const type = MEDIA_TYPES[path.extname(file).toLowerCase()];
+  if (!type) return { status: 415, error: 'not an image or video file' };
+  const video = !!VIDEO_TYPES[path.extname(file).toLowerCase()];
   const realRoots = roots.map((r) => r && real(r)).filter(Boolean);
   const ok = realRoots.some((r) => inside(file, r));
   if (!ok) return { status: 403, error: 'outside the work folder' };
@@ -100,18 +112,52 @@ export function resolveImage(requested, { base, roots, guard = null }) {
     return { status: 404, error: 'no such file' };
   }
   if (!st.isFile()) return { status: 404, error: 'no such file' };
-  if (st.size > MAX_BYTES) return { status: 413, error: 'image too large' };
-  return { file, type, size: st.size };
+  if (video && st.size > MAX_VIDEO_BYTES) return { status: 413, error: 'video too large', maxBytes: MAX_VIDEO_BYTES };
+  if (!video && st.size > MAX_BYTES) return { status: 413, error: 'image too large', maxBytes: MAX_BYTES };
+  return { file, type, size: st.size, video };
 }
 
-export function sendImage(res, hit) {
-  res.writeHead(200, {
+// the part of a file a Range header asks for: "bytes=a-b", "bytes=a-" or "bytes=-n" (the last n bytes) → { start, end }
+// (end included); a part that starts past the end → 'unsatisfiable'. No header, or a form this does not read (several
+// parts at once) → null: the whole file
+export function rangeOf(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(header || '').trim());
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  let start;
+  let end;
+  if (m[1] === '') {
+    const n = Number(m[2]);
+    if (!n) return 'unsatisfiable';
+    start = Math.max(0, size - n);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+  }
+  if (!Number.isSafeInteger(start) || start >= size || end < start) return 'unsatisfiable';
+  return { start, end };
+}
+
+// the file found by resolveMedia: whole (200), or the part a Range header asks for (206 with Content-Range: a video's
+// player asks for the part it seeks to). A part past the end: 416 with the file's size. HEAD: the headers only
+export function sendMedia(req, res, hit) {
+  const head = {
     'Content-Type': hit.type,
-    'Content-Length': hit.size,
+    'Accept-Ranges': 'bytes',
     'Cache-Control': 'no-cache',
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; sandbox",
     'Content-Disposition': 'inline',
-  });
-  fs.createReadStream(hit.file).pipe(res);
+  };
+  const part = rangeOf(req && req.headers && req.headers.range, hit.size);
+  if (part === 'unsatisfiable') {
+    res.writeHead(416, { ...head, 'Content-Range': `bytes */${hit.size}`, 'Content-Length': 0 });
+    return res.end();
+  }
+  if (part) res.writeHead(206, { ...head, 'Content-Range': `bytes ${part.start}-${part.end}/${hit.size}`, 'Content-Length': part.end - part.start + 1 });
+  else res.writeHead(200, { ...head, 'Content-Length': hit.size });
+  if (req && req.method === 'HEAD') return res.end();
+  fs.createReadStream(hit.file, part || undefined)
+    .on('error', () => res.destroy())
+    .pipe(res);
 }

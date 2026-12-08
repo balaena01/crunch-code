@@ -9,7 +9,7 @@ import { suggestNow, stopScan, reviewOf, answerReview, jobNow } from '../rules-s
 import { HttpError, httpError, acceptsGzip } from '../sessions.js';
 import { reqLang } from '../i18n.js';
 import { WORKTREES_DIR } from '../orchestrator/worktree.js';
-import { resolveImage, sendImage, codexImageDir, harnessPictureDirs } from '../media.js';
+import { resolveMedia, sendMedia, codexImageDir, harnessPictureDirs } from '../media.js';
 import { scratchDirOf, OFF_LIMITS } from '../tools.js';
 import { TOOL_IMAGE_DIR } from '../tool-images.js';
 import { IMAGE_DIR as GROK_IMAGE_DIR } from '../harness/grok.js';
@@ -41,7 +41,8 @@ function testProhibition(s, body, ws = s.workspace) {
 }
 
 export async function sessionRoute(req, res, url, p, m, { store, settings, gm, studio, readJson, sendJson, rulesFolder, rulesView }) {
-  // ── a picture for the LOG: only image files in the session's own folders (server/media.js) ──
+  // ── a picture or a video for the LOG: only image and video files in the session's own folders (server/media.js);
+  // a video's player gets the part it asks for (Range → 206) ──
   const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/file$/);
   if (fm && (m === 'GET' || m === 'HEAD')) {
     const s = store.get(fm[1]);
@@ -50,9 +51,10 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
     // folder only through these roots, never a key file (server/media.js guard). Antigravity: only the folders of
     // this session's own conversations (harnessPictureDirs), never its whole brain folder
     const scratch = scratchDirOf(s.id);
-    const hit = resolveImage(url.searchParams.get('path'), { base: s.workspace || scratch, roots: [s.workspace, scratch, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR, EQUIP_IMAGE_DIR, TOOL_IMAGE_DIR, ...harnessPictureDirs(s), ...(s.kind === 'gm' ? gm.mediaRoots(studio.root) : [])], guard: { dataDirs: OFF_LIMITS } });
-    if (hit.status) return sendJson(res, hit.status, { error: hit.error });
-    return sendImage(res, hit);
+    const hit = resolveMedia(url.searchParams.get('path'), { base: s.workspace || scratch, roots: [s.workspace, scratch, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR, EQUIP_IMAGE_DIR, TOOL_IMAGE_DIR, ...harnessPictureDirs(s), ...(s.kind === 'gm' ? gm.mediaRoots(studio.root) : [])], guard: { dataDirs: OFF_LIMITS } });
+    // (a file over the size limit: its limit too, the LOG says it: web/js/media.js)
+    if (hit.status) return sendJson(res, hit.status, { error: hit.error, ...(hit.maxBytes ? { maxBytes: hit.maxBytes } : {}) });
+    return sendMedia(req, res, hit);
   }
   // ── a file a CrunchServer partner sent, for the LOG's open and save buttons: only from a partner/ folder of the
   // session's own scratch folder (server/crunch-server/files.js) ──

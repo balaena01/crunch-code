@@ -364,7 +364,7 @@ export class Transcript {
       const pics = [];
       for (const f of files) {
         if (!f || !f.path) continue;
-        if (f.kind === 'image') {
+        if (f.kind === 'image' || f.kind === 'video') {
           pics.push({ src: f.path, alt: f.name || '' });
           continue;
         }
@@ -1502,9 +1502,11 @@ class AssistantView {
     div.className = 'notice partner-file';
     div.innerHTML = `<i class="pf-icon">${ic('file')}</i><span class="pf-text"></span>`;
     div.querySelector('.pf-text').textContent = t('srv.notice.partner.file', { label: ev.label || '', name: ev.name || '', size: ev.size || '' });
-    if (sid && ev.path && ev.kind !== 'image') div.appendChild(partnerFileActs(sid, ev));
+    // (a picture or a video: its thumbnail, saved from the viewer)
+    const shown = ev.kind === 'image' || ev.kind === 'video';
+    if (sid && ev.path && !shown) div.appendChild(partnerFileActs(sid, ev));
     this.push(div, 'notice');
-    if (ev.kind === 'image' && ev.path) addThumbs(div, sid, [{ src: ev.path, alt: ev.name || '' }], { seen: this.pics, announce: !this.tr.quiet });
+    if (shown && ev.path) addThumbs(div, sid, [{ src: ev.path, alt: ev.name || '' }], { seen: this.pics, announce: !this.tr.quiet });
   }
 
   // GameMaster's conversation started anew and its earlier one from the LOG went in front of the prompt

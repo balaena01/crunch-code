@@ -11,6 +11,7 @@
 //   node scripts/server-test.js            run the checks
 //   node scripts/server-test.js --orch     only the orchestrator checks (section 8)
 //   node scripts/server-test.js --carry    only the CLI conversation handoff
+//   node scripts/server-test.js --media    only the LOG's pictures and videos (scripts/lib/media-checks.mjs)
 //   node scripts/server-test.js --casino   only the idle ARENA's Cr games (DOUBLE UP, HOLD'EM, SHIP IT)
 //   node scripts/server-test.js --storage  only the storage (deleting unused scratch, sizes, low free space)
 //   node scripts/server-test.js --outcome  only the outcome guard (the files a command really changed)
@@ -48,7 +49,7 @@ import { questionUnitChecks, questionServerChecks, questionRestartPrepare, quest
 import { gmUnitChecks, gmServerChecks, gmRestartChecks, gmStats, ciEnv } from './lib/gm-checks.mjs';
 import { restartChecks, restartStats } from './lib/restart-checks.mjs';
 import { updateChecks, updateStats } from './lib/update-checks.mjs';
-import { mediaChecks, antigravityMediaChecks } from './lib/media-checks.mjs';
+import { mediaChecks, videoChecks, antigravityMediaChecks } from './lib/media-checks.mjs';
 import { openAIProviderChecks } from './lib/openai-checks.mjs';
 import { sponsorsChecks } from './lib/sponsors-checks.mjs';
 import { carryChecks } from './lib/carry-checks.mjs';
@@ -794,13 +795,16 @@ async function stopServer() {
   await gone;
 }
 
-// a GET that keeps the bytes and headers (for pictures)
+// a GET that keeps the bytes and headers (for pictures and videos): bytes (the count) and body (the bytes)
 function rawGet(pathname, headers = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port: PORT, path: pathname, method: 'GET', headers }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, bytes: Buffer.concat(chunks).length }));
+      res.on('end', () => {
+        const body = Buffer.concat(chunks);
+        resolve({ status: res.statusCode, headers: res.headers, bytes: body.length, body });
+      });
     });
     req.on('error', reject);
     req.end();
@@ -916,6 +920,29 @@ if (process.argv.includes('--casino')) {
     process.exit(1);
   }
   console.log('✓ casino checks passed');
+  process.exit(0);
+}
+
+if (process.argv.includes('--media')) {
+  // the LOG's pictures and videos alone (scripts/lib/media-checks.mjs), with a session on the test's own folder
+  // (Antigravity's pictures need the trial agents' checks first: they run in the full run only)
+  try {
+    const M = await request('POST', '/api/sessions', { workspace: tmp });
+    check(M.status === 201 && !!M.json.id, `media: a session on the test's folder (${M.status})`);
+    if (M.json && M.json.id) {
+      await mediaChecks({ check, request, rawGet, tmp, dataDir, sid: M.json.id });
+      await videoChecks({ check, request, rawGet, tmp, dataDir, sid: M.json.id });
+    }
+  } finally {
+    await stopServer();
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+  if (failures.length) {
+    console.error(`\n✗ ${failures.length} check(s) failed (the media checks, and the checks every mode runs first):\n- ${failures.join('\n- ')}`);
+    process.exit(1);
+  }
+  console.log('✓ media checks passed (the LOG\'s pictures and videos)');
   process.exit(0);
 }
 
@@ -1632,8 +1659,8 @@ check(disc.status === 502, `model discovery reports an unreachable endpoint (got
   // a picture a tool returns: saved for the LOG (png yes, svg no), the model reads that the user sees it
   const pic = await kit.call('a/picture', {});
   const picFile = pic.images && pic.images[0];
-  const { resolveImage } = await import('../server/media.js');
-  const served = picFile ? resolveImage(picFile, { base: tmp, roots: [path.join(dir, '.images')] }) : {};
+  const { resolveMedia } = await import('../server/media.js');
+  const served = picFile ? resolveMedia(picFile, { base: tmp, roots: [path.join(dir, '.images')] }) : {};
   check(pic.ok && pic.images && pic.images.length === 1 && /\.png$/.test(picFile) && fs.existsSync(picFile) && path.dirname(picFile) === path.join(dir, '.images') && /shown to the user in the LOG/.test(pic.output) && /image\/svg\+xml.*not shown/.test(pic.output) && !pic.pictures && served.type === 'image/png',
     `a tool's picture is saved for the LOG and the model is told the user sees it; an SVG is not shown (${JSON.stringify({ images: pic.images, output: pic.output, served: served.type || served.error })})`);
   mgr.pool.stopAll();
@@ -1815,6 +1842,8 @@ check(repoint.status === 200 && repoint.json.workspace === tmp, 'an empty sessio
   check(evil.status === 421, `the picture route keeps the Host guard (got ${evil.status})`);
   // the session's scratch, a work folder that holds the data folder, key files, junctions, sizes (lib/media-checks.mjs)
   await mediaChecks({ check, request, rawGet, tmp, dataDir, sid: C2.json.id });
+  // videos: their types, a part of one (Range), the same folders, their own size limit
+  await videoChecks({ check, request, rawGet, tmp, dataDir, sid: C2.json.id });
 }
 const lockedWs = await request('PATCH', `/api/sessions/${A.id}`, { workspace: path.join(tmp, 'proj-b') });
 check(lockedWs.status === 409, `a session that has worked keeps its folder (got ${lockedWs.status})`);

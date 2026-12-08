@@ -9,6 +9,7 @@ npm run sim     # シミュレーションの詳細出力（--trace でシーン
 node scripts/split-check.mjs web/js/arena.js --moved   # 大きいファイルを分けたあと、名前の行き先と import を確かめる（下の「大きいファイルを分けるとき」）
 node scripts/server-test.js --casino   # AI が止まっているときの Cr のゲーム（DOUBLE UP・HOLD'EM・SHIP IT）の検査だけ（下の「カジノ」）
 node scripts/server-test.js --storage  # 作業場所の自動の削除・大きさ・空きの知らせの検査だけ（下の「作業場所と空き」）
+node scripts/server-test.js --media    # LOG の画像と動画（/api/sessions/:id/file: 出す場所・断る場所・種類・大きさ・動画の Range）の検査だけ（scripts/lib/media-checks.mjs。動画のファイルはテストの中で一時フォルダに作る）
 node scripts/slot-sim.mjs --check      # SHIP IT のつり合いと 1 回の長さの見積もり（下の「カジノ」）
 npm run record  # 全承認のデモターンを録画して web/dev/replay.json を更新
 node scripts/perf.mjs  # 画面の重さを測る（Chrome / Edge が要る。CI では動かさない。下の「画面の重さ」）

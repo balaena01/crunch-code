@@ -1,10 +1,10 @@
 // The files in a scratch folder, for the screen (the WORKER LOG of a RAID worker): a list, and one text file to read.
-// Pictures go through media.js (resolveImage / sendImage). Links are never followed out of the folder: the list
-// skips them, and a file is read only when its real place is inside the folder. Text is shown with keys, tokens and
-// e-mail addresses taken out (skills/digest.js redactText), like everything else the screen shows.
+// Pictures and videos go through media.js (resolveMedia / sendMedia). Links are never followed out of the folder: the
+// list skips them, and a file is read only when its real place is inside the folder. Text is shown with keys, tokens
+// and e-mail addresses taken out (skills/digest.js redactText), like everything else the screen shows.
 import fs from 'node:fs';
 import path from 'node:path';
-import { IMAGE_TYPES } from './media.js';
+import { IMAGE_TYPES, VIDEO_TYPES } from './media.js';
 import { redactText } from './skills/digest.js';
 
 export const TEXT_MAX = 256 * 1024; // the part of a text file the screen gets
@@ -24,7 +24,7 @@ const inside = (child, parent) => {
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 };
 
-// → { files: [{ path (relative, with /), size, mtime, image }], more (files left out) }; newest first
+// → { files: [{ path (relative, with /), size, mtime, image, video }], more (files left out) }; newest first
 export function listFiles(dir) {
   const out = [];
   let seen = 0;
@@ -51,7 +51,8 @@ export function listFiles(dir) {
       } catch {
         continue;
       }
-      out.push({ path: r, size: st.size, mtime: Math.round(st.mtimeMs), image: !!IMAGE_TYPES[path.extname(e.name).toLowerCase()] });
+      const ext = path.extname(e.name).toLowerCase();
+      out.push({ path: r, size: st.size, mtime: Math.round(st.mtimeMs), image: !!IMAGE_TYPES[ext], video: !!VIDEO_TYPES[ext] });
     }
   };
   walk(dir, '', 0);
