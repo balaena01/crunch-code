@@ -163,7 +163,7 @@ export function acpHarness(def) {
   // equipment when CAPS.equip (sessions.js equipWorksFor). steer / compact: see runAcpTurn (acp.js)
   function runTurn(opts) {
     const env = def.env || opts.env ? { ...(def.env || {}), ...(opts.env || {}) } : null;
-    return runAcpTurn({ id: ID, label: LABEL, bin, args: () => def.args, authPrefer: () => [], mcp: true, mcpTool, mode: def.mode || null, steer: works.has('steer'), compact: works.has('compact'), localCwd: !!def.localCwd }, { ...opts, env });
+    return runAcpTurn({ id: ID, label: LABEL, bin, args: () => def.args, authPrefer: () => [], mcp: true, mcpTool, mode: def.mode || null, steer: works.has('steer'), compact: works.has('compact'), localCwd: !!def.localCwd, ask: def.ask || null }, { ...opts, env });
   }
 
   // the plan's usage, from a command that prints it as JSON (no model call)
@@ -193,7 +193,8 @@ export function acpHarness(def) {
     MISSING: missing,
     HELPER: helper,
     BACKSTAGE: backstage ? (backstage.auto ? 'auto' : 'chosen') : null,
-    CAPS: { ...ACP_CAPS, helper, steer: works.has('steer'), equip: works.has('equip'), ...(backstage ? { backstage } : {}) },
+    // ask: how its own question tool becomes a choice card ('elicitation': elicitation/create, harness/acp.js)
+    CAPS: { ...ACP_CAPS, helper, steer: works.has('steer'), equip: works.has('equip'), ...(def.ask ? { ask: def.ask } : {}), ...(backstage ? { backstage } : {}) },
     status,
     login,
     logout,

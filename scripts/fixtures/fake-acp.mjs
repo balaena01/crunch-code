@@ -38,6 +38,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { mcpClient, boardOf, taskId } from './fake-mcp-client.mjs';
+import { startTree } from './fake-tree.mjs';
+
+// "[spawn-tree]" in the prompt (scripts/harness-abort-test.mjs): a child that starts a grandchild (fake-tree.mjs),
+// and the prompt waits for session/cancel, which ends only the child (the grandchild keeps running) and answers the
+// prompt "cancelled". "[spawn-tree-stuck]": session/cancel is not heard (it only starts one more tree:
+// tree-pids-late.json; the process stays until a kill: the children keep it running after stdin closes)
+let tree = null;
+let treeStuck = false;
+let lateTree = null;
+let treePrompt = null; // the id of the prompt that waits
 
 const argv = process.argv.slice(2);
 if (argv[0] === '--version') {
@@ -100,6 +110,7 @@ const ask = (method, params) =>
 
 let authed = newStyle ? process.env.FAKE_ACP_NEW_SIGNOUT !== '1' : process.env.FAKE_ACP_SIGNIN !== '1';
 let signedOutHere = false; // a "fake-signed-out" work folder was refused: session/list asks for a sign-in too
+let canElicit = false; // initialize said clientCapabilities.elicitation.form
 let cwd = process.cwd();
 let model = argModel || 'grok-fake-1';
 let mode = 'auto'; // a trial agent's own permission mode (config option "mode"): Crunch Code pins it
@@ -190,6 +201,44 @@ async function prompt(params, loaded) {
   const blocks = params.prompt || [];
   const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
   const images = blocks.filter((b) => b.type === 'image').length;
+  // "[ask-question]": the agent's own question tool, as Antigravity 1.5.26's ACP server sends it (elicitation/create with
+  // a form: a single choice with oneOf, a multiple choice with items.anyOf, a text). With no elicitation said at
+  // initialize it asks in its reply instead. The answer says what came back
+  // the words Crunch Code sends into the turn when a card with no text box was answered in the input box
+  if (/answered your question in the chat instead of on the card: /.test(text)) {
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ` | heard-chat=${text.split('on the card: ')[1].trim()}` } });
+    return { stopReason: 'end_turn' };
+  }
+  // "[ask-choice-only]": the same with one choice and no text box
+  if (text.includes('[ask-choice-only]') && canElicit) {
+    const r = await ask('elicitation/create', { sessionId: sid, toolCallId: 'call_q2', message: 'Pick one', requestedSchema: { type: 'object', properties: { color: { type: 'string', title: 'Color', description: 'Which color?', oneOf: [{ const: 'red', title: 'Red' }, { const: 'blue', title: 'Blue' }] } }, required: ['color'] } });
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `asked | action=${r && r.action}` } });
+    return { stopReason: 'end_turn' };
+  }
+  if (text.includes('[ask-question]')) {
+    if (!canElicit) {
+      update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'asked | no-elicitation' } });
+      return { stopReason: 'end_turn' };
+    }
+    update(sid, { sessionUpdate: 'tool_call', toolCallId: 'call_q', title: 'Ask question', kind: 'other', status: 'in_progress', rawInput: {} });
+    const r = await ask('elicitation/create', {
+      sessionId: sid,
+      toolCallId: 'call_q',
+      message: 'Before I start',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          color: { type: 'string', title: 'Color', description: 'Which color should the button be?', oneOf: [{ const: 'red', title: 'Red (Recommended)' }, { const: 'blue', title: 'Blue' }] },
+          extras: { type: 'array', title: 'Extras', description: 'Which extras?', items: { anyOf: [{ const: 'shadow', title: 'Shadow' }, { const: 'border', title: 'Border' }, { const: 'glow', title: 'Glow' }] } },
+          note: { type: 'string', title: 'Note', description: 'Anything else?' },
+        },
+        required: ['color'],
+      },
+    });
+    update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_q', status: r && r.action === 'accept' ? 'completed' : 'failed' });
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `asked | action=${r && r.action} | content=${JSON.stringify((r && r.content) || {})}` } });
+    return { stopReason: cancelled ? 'cancelled' : 'end_turn' };
+  }
   if (text.includes('[crunch-sh]')) {
     const s = mcpGiven.find((x) => x.name === 'crunch-sh');
     if (!s) {
@@ -421,6 +470,8 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   const fail = (code, message) => out({ id: msg.id, error: { code, message } });
   switch (msg.method) {
     case 'initialize':
+      // the client answers elicitation/create ("[ask-question]" then asks with one, as Antigravity's ask_question does)
+      canElicit = !!(msg.params && msg.params.clientCapabilities && msg.params.clientCapabilities.elicitation && msg.params.clientCapabilities.elicitation.form);
       if (newStyle) return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { list: {} } }, authMethods: [{ id: 'agent-login', name: 'Sign in in a terminal' }] });
       return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } }, authMethods: [{ id: 'cached_token', name: 'Cached login' }, { id: 'oauth-personal', name: 'Google' }] });
     case 'session/list':
@@ -470,12 +521,27 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
       return reply({});
     case 'session/prompt': {
       const words = (msg.params.prompt || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+      if (words.includes('[spawn-tree')) {
+        treeStuck = words.includes('[spawn-tree-stuck]');
+        tree = startTree();
+        treePrompt = msg.id;
+        return undefined;
+      }
       if (newStyle && longRun) return longRun.take(msg.id, words);
       if (newStyle && words.includes('[long]')) return longPrompt(msg);
       return reply(await prompt(msg.params, loadedSessions.has(msg.params.sessionId)));
     }
     case 'session/cancel':
+      if (treeStuck) {
+        if (!lateTree) lateTree = startTree(undefined, 'tree-pids-late.json');
+        return undefined;
+      }
       cancelled = true;
+      if (tree) tree.dropChild();
+      if (treePrompt != null) {
+        out({ id: treePrompt, result: { stopReason: 'cancelled' } });
+        treePrompt = null;
+      }
       return undefined;
     // Grok's plan usage (its ACP extension method, the shape grok 1.0.98 sends; Gemini has no such method). A user
     // id and an e-mail address are added here so the tests can see they never pass on

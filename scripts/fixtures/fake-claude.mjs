@@ -98,8 +98,16 @@ import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
 import { mcpClient, boardOf, taskId } from './fake-mcp-client.mjs';
+import { startTree } from './fake-tree.mjs';
 
 const argv = process.argv.slice(2);
+// "[spawn-tree]" in the prompt (scripts/harness-abort-test.mjs): a child that starts a grandchild (fake-tree.mjs),
+// and the turn waits for STOP; the interrupt ends only the child (the grandchild keeps running) and the process.
+// "[spawn-tree-stuck]": the interrupt is not heard (it only starts one more tree: tree-pids-late.json), and stdin
+// closing does not end the process (only a kill does)
+let tree = null;
+let treeStuck = false;
+let lateTree = null;
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const flag = (name) => {
   const i = argv.indexOf(name);
@@ -567,9 +575,14 @@ const onLine = async (line) => {
     return;
   }
   if (msg.type === 'control_request' && msg.request.subtype === 'interrupt') {
+    if (treeStuck) {
+      if (!lateTree) lateTree = startTree(undefined, 'tree-pids-late.json');
+      return;
+    }
     interrupted = true;
     out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } });
     out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'interrupted', session_id: session, usage: {} });
+    if (tree) tree.dropChild();
     process.exit(0);
   }
   if (msg.type === 'control_response' && msg.response && waits.has(msg.response.request_id)) {
@@ -642,6 +655,12 @@ const onLine = async (line) => {
     const result = (text, usage = someUsage, turns = 2) => out({ type: 'result', subtype: 'success', is_error: false, result: text, num_turns: turns, session_id: session, usage });
     const tail = () => `state=${withState ? 'yes' : 'no'} | input=${inputClosed ? 'closed' : 'open'}`;
     userTurns++;
+    if (prompt.includes('[spawn-tree')) {
+      treeStuck = prompt.includes('[spawn-tree-stuck]');
+      tree = startTree();
+      busy++; // the turn goes on until STOP
+      return;
+    }
     // a Swarm agent (its board is the MCP server "crunch")
     if (process.env.CRUNCH_SWARM_AGENT && flag('--mcp-config')) {
       busy++;

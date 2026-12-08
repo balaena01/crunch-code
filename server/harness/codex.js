@@ -25,6 +25,7 @@ import { resultText } from '../equipments/mcp.js';
 import { keepToolImages, pictureFromFile, imageFields } from '../tool-images.js';
 import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, safeEnv, keyShapeOf } from '../tools.js';
+import { stopTurnTree, settleStop } from './proc-tree.js';
 import { linkSkills } from '../skills/links.js';
 import { cleanQuestions, codexAnswers } from '../questions.js';
 import { crunchEvent } from '../crunch.js';
@@ -44,6 +45,7 @@ class AppServer {
   // item/tool/requestUserInput, only then)
   constructor(b, { cwd, extraArgs = [], env = null, experimental = false } = {}) {
     this.experimental = experimental;
+    this.stopping = null; // a STOP's tree stop (runTurn onAbort)
     this.child = spawnBin(b, ['app-server', ...extraArgs], { cwd: cwd || process.cwd(), ...(env ? { env: { ...safeEnv(b.keep), ...env } } : {}) });
     this.nextId = 1;
     this.pending = new Map();
@@ -114,6 +116,9 @@ class AppServer {
     } catch {
       /* gone */
     }
+    // a STOP's tree stop (proc-tree.js) ends the process if it stays: a kill of this process alone would cut its
+    // commands off from it first
+    if (this.stopping) return;
     const t = setTimeout(() => {
       try {
         this.child.kill();
@@ -347,6 +352,26 @@ export function noToolsConfig(home = process.env.CODEX_HOME || path.join(os.home
     if (name) config[m[1]][name] = { enabled: false };
   }
   return config;
+}
+
+// Words about the sandbox, added to developerInstructions when a thread with tools starts (TODO tda0676).
+// Codex runs a shell command in its read-only sandbox (thread/start sandbox, turn/start sandboxPolicy below) unless the
+// model asks for escalated permissions; only then does it ask us (item/commandExecution/requestApproval: a BOSS, or
+// the session's permission mode). Without these words the model tries a test run in the sandbox first. In the
+// Swarm runs of 2026-12-07 (Codex 0.172, Windows) every first `npm test` failed there (exit 1, no output); the model
+// then looked for the reason (Get-Command npm, package.json, `node test/run.mjs` → EPERM: lstat 'C:\Users\<name>')
+// and asked for escalation 23.6 s and 26.4 s after the first try, and one agent took the failure for a failing
+// test. On Windows node can't start in that sandbox: its user can't read the user's folder above the work folder,
+// and node reads every folder of its script's path at start. pwsh, git and reading files work there.
+// The words change nothing that is allowed: the sandbox stays read-only, and an escalated command is still asked.
+export function sandboxWords(platform = process.platform) {
+  const lines = [
+    '# Shell commands (Crunch Code)',
+    'Your shell commands run in a read-only sandbox without network access, unless you ask for escalated permissions for the command. Reading files, searching and read-only git commands (status, diff, log) work in the sandbox: run them without escalation.',
+    'A command that writes files or needs the network fails in the sandbox: a build, a test run, an install, a formatter that writes, a dev server, git commit. Ask for escalated permissions for such a command on the first try, with a one-line justification. Do not try it in the sandbox first. The user or the session\'s permission mode then answers, as for every change.',
+  ];
+  if (platform === 'win32') lines.push('On this Windows computer, node, npm, npx and everything started through them (npm test, test runners, build scripts) cannot start in the sandbox at all: they fail with EPERM or exit 1 with no output. Always ask for escalated permissions for them. An exit 1 with no output from such a command in the sandbox is not a test result.');
+  return lines.join('\n');
 }
 
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt,
@@ -688,8 +713,16 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     return s.respondError(msg.id, -32000, `unsupported request: ${msg.method}`);
   };
 
+  // STOP: the processes under the app-server (one per turn: no other session's) are listed, the turn gets
+  // turn/interrupt, and when the app-server has exited (the turn is over, its stdin closed), or 6 s on, whatever of
+  // them still runs is stopped (proc-tree.js)
   const onAbort = () => {
-    if (threadId && turnId) s.request('turn/interrupt', { threadId, turnId }, 5000).catch(() => {});
+    s.stopping = stopTurnTree(s.child, {
+      graceMs: 6000,
+      polite: () => {
+        if (threadId && turnId) s.request('turn/interrupt', { threadId, turnId }, 5000).catch(() => {});
+      },
+    });
     setTimeout(() => done('interrupted'), 4000);
   };
   if (signal) signal.addEventListener('abort', onAbort, { once: true });
@@ -712,7 +745,9 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       }
     }
     const resumed = !!opened;
-    if (!opened) opened = await s.request('thread/start', { cwd: workspace, ...(model && model !== 'default' ? { model } : {}), ...POLICY, sandbox, threadSource: 'user', ...(appendSystemPrompt ? { developerInstructions: appendSystemPrompt } : {}), ...(noTools ? { ephemeral: true, config: noToolsConfig() } : {}) });
+    // (a thread with tools also gets the words on its sandbox: sandboxWords)
+    const developerInstructions = [appendSystemPrompt, noTools ? '' : sandboxWords()].filter(Boolean).join('\n\n');
+    if (!opened) opened = await s.request('thread/start', { cwd: workspace, ...(model && model !== 'default' ? { model } : {}), ...POLICY, sandbox, threadSource: 'user', ...(developerInstructions ? { developerInstructions } : {}), ...(noTools ? { ephemeral: true, config: noToolsConfig() } : {}) });
     threadId = opened.thread && opened.thread.id;
     // fresh: the thread asked for could not be resumed, this one is new (the prompt below is read after this call:
     // GameMaster's turn may still put its earlier conversation in front of it, sessions.js)
@@ -746,6 +781,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     steerOff = true;
     offPush();
     s.close();
+    // stopped: the turn ends once what it started is gone too
+    await settleStop(s.stopping);
     // a steer still on its way: its answer (or the process's end) puts it back in the inbox before the turn ends
     await steering;
     for (const f of tempFiles) fs.rmSync(f, { force: true });

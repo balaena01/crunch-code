@@ -39,6 +39,24 @@ export function formatRunOutput(res, timeoutMs = 60000, outcomeNote = '', aborte
   return { ok, output, summary, exit_code: code, spill_path: spillPath };
 }
 
+// the session is in READ now (its approve function tells the live mode: server/sessions.js approve.mode): the
+// command runs with no write allowed at all (policy.js buildPolicy readOnly)
+function readOnlyMode(ctx) {
+  try {
+    const m = typeof ctx.mode === 'function' ? ctx.mode() : ctx.approve && typeof ctx.approve.mode === 'function' ? ctx.approve.mode() : null;
+    return m === 'read';
+  } catch {
+    return false;
+  }
+}
+
+// the words for the AI when a command is refused with no prohibition behind it: in READ the mode refused it (not the
+// user), and it hears what does run
+function deniedWords(ctx, fallback) {
+  if (!readOnlyMode(ctx)) return fallback;
+  return 'Crunch Code refused this command: the session is in READ mode. Only commands that read inside the work folder or the scratch folder run (ls, find, grep, rg, cat, head, sed -n, git log / diff / show …, with paths inside those folders, no variables, no redirect into a file). Do not retry it. Say in your reply what you could not do, and go on with what you can read.';
+}
+
 function resolveWriteFence(ctx) {
   if (Array.isArray(ctx.writeFence) && ctx.writeFence.length) return ctx.writeFence;
   if (ctx.scope) {
@@ -95,8 +113,8 @@ export async function runGuarded(ctx, args = {}) {
     return {
       ok: false,
       blocked: true,
-      output: reason || 'The user denied this action. Do not retry it; ask the user or choose another approach.',
-      summary: reason ? 'stopped by a prohibition' : 'denied by user',
+      output: reason || deniedWords(ctx, 'The user denied this action. Do not retry it; ask the user or choose another approach.'),
+      summary: reason ? 'stopped by a prohibition' : readOnlyMode(ctx) ? 'refused in READ mode' : 'denied by user',
     };
   }
 
@@ -108,6 +126,7 @@ export async function runGuarded(ctx, args = {}) {
     roots: ctx.roots,
     writeFence,
     allowKeys,
+    readOnly: readOnlyMode(ctx),
   });
 
   const outcome = ctx.outcome || (ctx.approve && ctx.approve.outcome) || null;
@@ -236,8 +255,8 @@ export async function runBatchGuarded(ctx, args = {}) {
         blocked: true,
         failed_index: job.index,
         results: [],
-        output: reason || `Job #${job.index + 1} (${job.cmd}) was denied by the user. Batch cancelled before execution.`,
-        summary: reason ? 'stopped by a prohibition' : 'denied by user',
+        output: reason || (readOnlyMode(ctx) ? `Job #${job.index + 1} (${job.cmd}): ${deniedWords(ctx, '')} Batch cancelled before execution.` : `Job #${job.index + 1} (${job.cmd}) was denied by the user. Batch cancelled before execution.`),
+        summary: reason ? 'stopped by a prohibition' : readOnlyMode(ctx) ? 'refused in READ mode' : 'denied by user',
       };
     }
     if (job.details && job.details.op && keyHit(job.details.op)) anyKeysAllowed = true;
@@ -270,6 +289,7 @@ export async function runBatchGuarded(ctx, args = {}) {
     roots: ctx.roots,
     writeFence,
     allowKeys: anyKeysAllowed,
+    readOnly: readOnlyMode(ctx),
   });
 
   let res;
@@ -379,14 +399,14 @@ export async function sessionGuarded(ctx, args = {}) {
       return {
         ok: false,
         blocked: true,
-        output: reason || 'The user denied starting this session.',
-        summary: reason ? 'stopped by a prohibition' : 'denied by user',
+        output: reason || deniedWords(ctx, 'The user denied starting this session.'),
+        summary: reason ? 'stopped by a prohibition' : readOnlyMode(ctx) ? 'refused in READ mode' : 'denied by user',
       };
     }
 
     const allowKeys = !!(details.op && keyHit(details.op));
     const writeFence = resolveWriteFence(ctx);
-    const policy = buildPolicy({ workspace: ctx.workspace, scratch: ctx.scratch, roots: ctx.roots, writeFence, allowKeys });
+    const policy = buildPolicy({ workspace: ctx.workspace, scratch: ctx.scratch, roots: ctx.roots, writeFence, allowKeys, readOnly: readOnlyMode(ctx) });
     const outcome = ctx.outcome || (ctx.approve && ctx.approve.outcome) || null;
     let win = null;
     if (outcome) {

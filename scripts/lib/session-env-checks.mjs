@@ -19,6 +19,7 @@ const FILES = ['server/agent.js', 'server/tools.js', 'server/gm/host.js'];
 export const NOT_SESSION = {
   INSTALL_HINT: 'a field of a trial agent\'s definition (harness/acp-agents.js), not a variable',
   GIT_INDEX_FILE: "the index of Crunch Code's own git for a SAVE POINT (swarm/savepoint.js), not given to an AI's commands",
+  LC_ALL: "used when Crunch Code's own proc-tree.js runs ps (harness/proc-tree.js), not given to an AI's commands",
 };
 
 // → Map(name → [files]): the keys NAME: (UPPER_SNAKE, or PORT) of the objects, and [X_ENV]: with const X_ENV = 'NAME'
